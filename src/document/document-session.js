@@ -5,9 +5,9 @@ import { createCoreDocumentReadModel } from './core-document-read-model.js';
 export function createDocumentSession({ initialProject, onTransition = () => {}, createWorker, referenceOnlyGeometry = false } = {}) {
   const documentModel = createCoreDocumentReadModel(initialProject);
   const commandOwner = createCoreDocumentClient({ referenceOnlyGeometry, ...(createWorker ? { createWorker } : {}),
-    onTransition(result, operation, payload, verifiedResources) {
-      documentModel.acceptTransition(result, operation, verifiedResources);
-      onTransition(result, operation, payload);
-    } });
+    prepareTransition:(result,operation,_payload,verifiedResources,options)=>
+      documentModel.prepareTransition(result,operation,verifiedResources,options),
+    onTransition:(result,operation,payload)=>onTransition(result,operation,payload),
+  });
   return Object.freeze({ documentModel, commandOwner });
 }

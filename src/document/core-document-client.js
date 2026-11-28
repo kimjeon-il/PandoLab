@@ -2,6 +2,7 @@ import { createWorkerRpcClient } from '../runtime/worker-rpc.js';
 import { createVerifiedCoreWorker } from '../runtime/core-wasm-loader.js';
 import { workerAssetUrl } from '../runtime/worker-asset-url.js';
 import { viewerPolicy } from '../app/viewer-policy.js';
+import { createCoreMetadataPageReceiver } from './core-metadata-pages.js';
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const stateResponses = new Set(['core.document-state']);
@@ -10,13 +11,14 @@ const stateResponses = new Set(['core.document-state']);
 export function createCoreDocumentClient({
   createWorker = () => createVerifiedCoreWorker(workerAssetUrl(new URL('../workers/core-viewer-session-worker.js', import.meta.url)), { type: 'module' }),
   onTransition = () => {},
+  prepareTransition = null,
   referenceOnlyGeometry = false,
 } = {}) {
   let currentState = null;
   let disposed = false;
   let queue = Promise.resolve();
   let geometryLoader = null;
-  let documentGeneration = 0;
+  let documentGeneration = 0, transportGeneration = 0;
   const staleGeometryReceipt = Symbol('stale geometry preparation');
   const geometryReceipts = new WeakMap();
   const verifiedResourceAdmissions = new WeakMap();
@@ -37,7 +39,7 @@ export function createCoreDocumentClient({
   // After a lost reply the document state is unknown. Only load or initialize
   // can open a new session, since all other operations require currentState.
   const rpc = createWorkerRpcClient({ createWorker, isCurrent: () => true,
-    onCrash: () => { currentState = null; } });
+    onCrash: () => { transportGeneration++; currentState = null; } });
   function ordered(operation, payload, options = {}, requiresDocument = true, atomic = false, injectEpoch = requiresDocument, geometryReceipt = null) {
     const result = queue.then(async () => {
       viewerPolicy.assertOperation(operation);
@@ -59,8 +61,20 @@ export function createCoreDocumentClient({
       // A native commit cannot be interrupted. Likewise, speculative work
       // must receive its acknowledgement so that cancelled handles can be
       // explicitly released rather than leaking after a lost Worker result.
-      const { result } = await rpc.request(operation, request, atomic || speculative
-        ? { timeoutMs: 0, transfer } : { signal: options.signal, transfer });
+      const pages = createCoreMetadataPageReceiver(operation);
+      let result;
+      try {
+        const response = await rpc.request(operation, request, {
+          ...(atomic || speculative ? {timeoutMs:0} : {signal:options.signal}),
+          transfer, onRequestEvent:pages.accept,
+        });
+        result = pages.finish(response.result);
+      } catch (error) {
+        if (atomic && (pages.started() || error?.code==='PL-CORE-METADATA-PAGES'))
+          currentState = null;
+        throw error;
+      }
+      const acceptedTransport = transportGeneration;
       if (disposed) throw Object.assign(new Error('The C++ document owner was disposed.'),
         { code: 'PL-CORE-CANCELLED', name: 'AbortError', cancelled: true });
       if (speculative && (options.signal?.aborted || options.isCurrent?.() === false)) {
@@ -80,17 +94,22 @@ export function createCoreDocumentClient({
       // transition. The accepted adopt response alone publishes Core state.
       if (detachedOps.has(operation))
         return result;
-      if (replacesDocument.has(operation))documentGeneration++;
-      const next = stateResponses.has(operation) ? result : result?.state;
-      if (next) {
-        if (!Number.isSafeInteger(next.epoch) || next.epoch < 0) fail('PL-CORE-RESPONSE', 'A current document operation epoch is required.');
-        currentState = Object.freeze({ ...next, ...(Array.isArray(next.dirtyTerritorialIds)
-          ? { dirtyTerritorialIds: Object.freeze([...next.dirtyTerritorialIds]) }: {}) });
-      }
       try {
-        onTransition(result, operation, payload, verifiedResourceAdmissions.get(payload));
-        // Accepted read projections publish synchronously in this queue. A
-        // subscriber must not dispatch and await another queued Core request.
+        const next = stateResponses.has(operation) ? result : result?.state;
+        if (next && (!Number.isSafeInteger(next.epoch) || next.epoch < 0))
+          fail('PL-CORE-RESPONSE', 'A current document operation epoch is required.');
+        const verified = verifiedResourceAdmissions.get(payload);
+        const isCurrent = () => !disposed && transportGeneration===acceptedTransport;
+        const publish = prepareTransition
+          ? await prepareTransition(result, operation, payload, verified, {isCurrent}) : null;
+        if (!isCurrent()) throw cancelled('PL-CORE-STALE','The Core acknowledgement transport was retired.');
+        // Prepare privately across browser tasks; publish the read model and
+        // its epoch together before notifying any synchronous subscriber.
+        if (replacesDocument.has(operation)) documentGeneration++;
+        if (next) currentState = Object.freeze({ ...next, ...(Array.isArray(next.dirtyTerritorialIds)
+          ? { dirtyTerritorialIds: Object.freeze([...next.dirtyTerritorialIds]) }: {}) });
+        publish?.();
+        onTransition(result, operation, payload, verified);
         for (const listener of subscribers) listener(result, operation, payload);
       }
       catch (error) {

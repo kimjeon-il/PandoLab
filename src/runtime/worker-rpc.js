@@ -166,6 +166,14 @@ export function createWorkerRpcClient({
         && completed > entry.progressCompleted && completed <= entry.progress.total) {
         entry.progressCompleted = completed; entry.renewTimeout?.();
       }
+      if (entry?.onRequestEvent && decoded.projectRevision===entry.projectRevision) {
+        try {
+          if (entry.onRequestEvent(decoded)===true) entry.renewTimeout?.();
+        } catch (error) {
+          handleCrash('PL-WORKER-RPC-MESSAGEERROR', error?.message || 'Worker request event failed.');
+          return;
+        }
+      }
       onEvent(decoded);
       return;
     }
@@ -308,7 +316,10 @@ export function createWorkerRpcClient({
     transfer = [],
     metadata = null,
     progress = null,
+    onRequestEvent = null,
   } = {}) {
+    if (onRequestEvent!==null && typeof onRequestEvent!=='function')
+      throw new TypeError('Worker request event callback must be a function.');
     if (progress && (!text(progress.operation) || !Number.isSafeInteger(progress.total) || progress.total <= 0))
       throw new TypeError('Worker progress requires an operation and a positive finite total.');
     const resolvedOperation = text(operation);
@@ -360,6 +371,7 @@ export function createWorkerRpcClient({
       timeoutHandle: null,
       progress: progress ? { operation: progress.operation, total: progress.total } : null,
       progressCompleted: 0,
+      onRequestEvent,
       timeoutVersion: 0,
       signal,
       detachAbort: null,

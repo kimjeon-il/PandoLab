@@ -15,6 +15,7 @@
         "tests/core/world-bundle.test.mjs",
         "tests/core/builtin-geometry-packs.test.mjs",
         "tests/unit/data/core-timeline-preparation.test.mjs",
+        "tests/unit/data/core-metadata-pages.test.mjs",
         "tests/unit/data/globe-camera.test.mjs",
         "tests/unit/data/globe-mesh.test.mjs",
         "tests/unit/data/globe-render-resources.test.mjs",

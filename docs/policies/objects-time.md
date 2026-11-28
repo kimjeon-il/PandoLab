@@ -8,6 +8,8 @@
 - 프로젝트 객체 ID, typed `ObjectRef {domain,id}`, 기록 ID, 형상 `{id,version}`, 원자료 `sourceEntityId`·FID·형상 versionId 및 렌더링 ID는 별개다. 같은 논리 객체의 시점이 바뀌어도 ID를 바꾸지 않으며 ID 도메인 변환은 명시적인 경계에서만 한다.
 - `src/runtime/version-contract.js`의 현재 프로젝트 스키마는 14, territorial model은 6, Generic은 2, provenance는 1, layer presentation은 5다. `src/document/timeline-records.js`는 타임라인 3, `timeline-storage.js`는 체크포인트 1을 소유한다. 이전 개발 형식·별칭·자동 마이그레이션을 추가하지 않는다. 스키마 변경 시 reader·writer·autosave·복원·Undo·Worker·직접 소비자와 fixture를 함께 갱신한다.
 
+- Core의 대용량 객체 메타데이터는 Worker 응답을 요청별 최대 256개 행으로 분할하고, 수신 순서·전체 행 수를 검증한 뒤 기존 epoch 승인 경계에서 원자적으로 게시한다. 메인 스레드는 수신한 불변 행을 재복제하지 않고 재사용하며, 전체 세계 투영 및 대규모 변경 투영은 같은 단위로 점진적으로 준비한다. 부분 응답은 지도·선택·문서 정본으로 노출하지 않는다.
+
 ## 시간 의미
 
 - 커서는 `YYYY-MM` 달 단위이며 그 달 마지막 날 상태를 뜻한다. 자료 endpoint는 연·월·일 문자열과 기존 parser의 확장·음수 연도를 허용한다. 연도 0은 없고 BCE/CE 연결에서도 0을 건너뛴다. 윤년은 공통 C++의 proleptic Gregorian 계산을 따른다.

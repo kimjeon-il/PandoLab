@@ -1,5 +1,6 @@
 import { createDocumentSessionRuntime } from '../document/core-document-runtime.js';
 import { viewerPolicy } from '../app/viewer-policy.js';
+import { streamCoreMetadataResponse } from '../document/core-metadata-pages.js';
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const documentMethods = Object.freeze({
@@ -48,7 +49,7 @@ export function createCoreWorkerRuntime({ loadModule, validateFlagDataUrl, refer
       if (!loaded && !admission) fail('PL-CORE-NOT-LOADED','The complete C++ document is not active.');
       const outcome = await document[method](payload, context);
       if (admission) loaded = true;
-      return outcome;
+      return streamCoreMetadataResponse(outcome, context);
     });
     queue = result.catch (() => {});
     return result;

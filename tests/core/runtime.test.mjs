@@ -496,7 +496,9 @@ test('the actual WASM runtime publishes immutable dated read models with epoch-p
  const context={throwIfCancelled(){}};
  try{
   const loaded=await runtime.load({storageJson:JSON.stringify(fixture)},context);
-  model.acceptTransition(loaded,'core.document-load');
+  const publish=await model.prepareTransition(loaded,'core.document-load');
+  assert.equal(model.world(),null);
+  publish();
   const move=async month=>{
    const result=await runtime.setTimelineCursor({month,expectedEpoch:model.world().sourceEpoch},context);
    model.acceptTransition(result,'core.document-timeline-cursor');

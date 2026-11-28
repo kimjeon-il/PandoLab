@@ -6,6 +6,7 @@ import { createWorldLookup } from './world-view-lookup.js';
 import { normalizeTemporalInterval, temporalMonthEnd } from './temporal.js';
 import { createWorldBindingIndex, sourceBindingCertificate } from './world-binding-index.js';
 import { refKey, invalid, freeze } from './core-read-contract.js';
+import { CORE_METADATA_PAGE_ROWS, copyCoreMetadataRecord, finishCoreMetadataSteps, prepareCoreMetadataSteps } from './core-metadata-pages.js';
 import { worldEntityPayload, validateWorldDelta, collectWorldChanges, stableWorldOrder, assembleWorldRows } from './core-world-delta.js';
 
 const sameDisplayValue = (left, right) => sameStructuredValue(left, right, Object.is);
@@ -20,18 +21,22 @@ export function createCoreWorldProjection({readProject, readGeometries}) {
   // snapshot: a geometry-only delta does not invalidate object identities.
   const identityIndexes = new WeakMap(), bindingIndexes = new WeakMap(), projectionSources = new WeakMap(), resourceIndexes = new WeakMap();
   const worldBindingWindows = new WeakMap(), viewsByRow = new WeakMap(), worldLookups = new WeakMap(), viewOffsets = new WeakMap();
-  function identityIndex(identities) {
-    let index = identityIndexes.get(identities);
-    if (!index) {index = new Map(identities.map(identity => [identity.id, identity])); identityIndexes.set(identities, index);}
+  function* indexSteps(cache, rows, key) {
+    let index=cache.get(rows);
+    if (index) return index;
+    index=new Map();
+    for (let i=0;i<rows.length;i++) {
+      index.set(key(rows[i]),rows[i]);
+      if ((i+1)%CORE_METADATA_PAGE_ROWS===0 && i+1<rows.length) yield;
+    }
+    cache.set(rows,index);
     return index;
   }
-  function resourceIndex(project) {
-    const resources = project.geometryResources;
-    if (!resources)return null;
-    let index = resourceIndexes.get(resources);
-    if (!index) {index = new Map(resources.map(row=>[refKey(row),row]));resourceIndexes.set(resources,index);}
-    return index;
-  }
+  const identitySteps=rows=>indexSteps(identityIndexes,rows,row=>row.id);
+  const resourceSteps=rows=>indexSteps(resourceIndexes,rows,refKey);
+  const identityIndex=rows=>finishCoreMetadataSteps(identitySteps(rows));
+  const resourceIndex=project=>project.geometryResources
+    ?finishCoreMetadataSteps(resourceSteps(project.geometryResources)):null;
   function sourceBindingCandidates(identity, ref) {
     const bindings = identity.properties?.metadata?.historicalTimeline?.geometryBindings;
     if (!Array.isArray(bindings))return [];
@@ -57,24 +62,30 @@ export function createCoreWorldProjection({readProject, readGeometries}) {
     const window = worldBindingWindows.get(world.entities);
     return !!window&&window.allows(temporalMonthEnd(month));
   }
-  function worldAgainst(responseWorld,expectedEpoch,sourceProject,sourceGeometries,detached = false) {
+  function* worldAgainstSteps(responseWorld,expectedEpoch,sourceProject,sourceGeometries,detached=false,
+    previousWorld=detached?null:world) {
     if (!responseWorld || !Array.isArray(responseWorld.entities) || typeof responseWorld.month !== 'string')
       invalid('A source-pinned C++ world response is required.');
     if (detached ? Object.hasOwn(responseWorld,'sourceEpoch') : !Number.isSafeInteger(responseWorld.sourceEpoch) || !Number.isSafeInteger(expectedEpoch))
       invalid('A detached import world must be distinct from an epoch-pinned active read model.');
     if (!detached && responseWorld.sourceEpoch !== expectedEpoch) throw Object.assign(new Error('The C++ world belongs to another document operation epoch.'),
       { code: 'PL-CORE-STALE', name: 'AbortError', cancelled: true });
-    const identities={territorial:identityIndex(sourceProject.territorialEntities),hydro:identityIndex(sourceProject.hydroEdits)};
-    const referenceDate=temporalMonthEnd(responseWorld.month), resources=resourceIndex(sourceProject);
-    const previousWorld = !detached ? world : null;
+    const territorial=yield* identitySteps(sourceProject.territorialEntities);
+    const hydro=yield* identitySteps(sourceProject.hydroEdits);
+    const identities={territorial,hydro};
+    const referenceDate=temporalMonthEnd(responseWorld.month);
+    const resources=sourceProject.geometryResources
+      ?yield* resourceSteps(sourceProject.geometryResources):null;
     const ranges=[];
     const lookup=createWorldLookup();
-    const rows=responseWorld.entities.map(row=>{
-      const key=timelineObjectKey(row.objectRef);
+    const rows=new Array(responseWorld.entities.length);
+    for(let i=0;i<rows.length;i++){
+      const row=responseWorld.entities[i],key=timelineObjectKey(row.objectRef);
       if(lookup.has(key))invalid('Duplicate C++ world identity: '+row.objectRef.id);
       const projected=projectRow(row,identities,sourceGeometries,resources,referenceDate,previousWorld,range=>ranges.push(range));
-      lookup.set(key,projected);return projected;
-    });
+      lookup.set(key,projected);rows[i]=projected;
+      if ((i+1)%CORE_METADATA_PAGE_ROWS===0 && i+1<rows.length) yield;
+    }
     return makeWorld(responseWorld,rows,lookup,createWorldBindingIndex(ranges),detached);
   }
   function makeWorld(response,rows,lookup,window,detached=false){
@@ -118,16 +129,19 @@ export function createCoreWorldProjection({readProject, readGeometries}) {
           sourceGeometryVersion:sourceVersion}}):temporalIdentity;
       const effectiveIdentity=row.objectRef.domain==='hydro'
         ?freeze({...datedIdentity,properties:{...datedIdentity.properties,...row.rendering}}):datedIdentity;
-      const projected = freeze({ ...structuredClone(worldEntityPayload(row)), id:row.objectRef.id, identity:effectiveIdentity, geometry, ...(resource?{geometryResource:resource}:{}) });
+      const projected = freeze({ ...copyCoreMetadataRecord(worldEntityPayload(row)), id:row.objectRef.id, identity:effectiveIdentity, geometry, ...(resource?{geometryResource:resource}:{}) });
       projectionSources.set(projected,{identity,version:sourceVersion,binding:sourceBinding});
       return projected;
   }
-  const projectWorld=(value,expectedEpoch) => worldAgainst(value,expectedEpoch,readProject(),readGeometries());
-  function viewForRow(row){
+  const projectWorld=(value,expectedEpoch) => finishCoreMetadataSteps(
+    worldAgainstSteps(value,expectedEpoch,readProject(),readGeometries()));
+  const projectWorldProgressive=(value,expectedEpoch,options) => prepareCoreMetadataSteps(
+    worldAgainstSteps(value,expectedEpoch,readProject(),readGeometries()),options);
+  function viewForRow(row,previousWorld=world){
     const isHydro=row.objectRef.domain==='hydro';
       let view=viewsByRow.get(row);
       if(!view){
-        const prior=world?.byId.getObject(row.objectRef),priorView=prior&&viewsByRow.get(prior);
+        const prior=previousWorld?.byId.getObject(row.objectRef),priorView=prior&&viewsByRow.get(prior);
         if(priorView&&prior.geometry===row.geometry&&prior.geometryResource===row.geometryResource
           &&(prior.identity===row.identity||(prior.identity.id===row.identity.id&&sameDisplayValue(prior.identity.properties,row.identity.properties)))
           &&['parentId','coverageMode','validFrom','validTo'].every(field=>prior[field]===row[field]))view=priorView;
@@ -138,29 +152,45 @@ export function createCoreWorldProjection({readProject, readGeometries}) {
       }
     return view;
   }
-  function viewsForWorld(nextWorld) {
+  function* viewsForWorldSteps(nextWorld,previousWorld=world,previousTerritorial=territorialViews,previousHydro=hydroViews) {
     const territorial=[],hydro=[],territorialOffsets=new Map(),hydroOffsets=new Map();
     let sameTerritorial=true,sameHydro=true;
-    for(const row of nextWorld.entities){
-      const isHydro=row.objectRef.domain==='hydro';
-      const target=isHydro?hydro:territorial,previous=isHydro?hydroViews:territorialViews;
-      const view=viewForRow(row);
+    for(let i=0;i<nextWorld.entities.length;i++){
+      const row=nextWorld.entities[i],isHydro=row.objectRef.domain==='hydro';
+      const target=isHydro?hydro:territorial,previous=isHydro?previousHydro:previousTerritorial;
+      const view=viewForRow(row,previousWorld);
       if(view!==previous[target.length]){if(isHydro)sameHydro=false;else sameTerritorial=false;}
       (isHydro?hydroOffsets:territorialOffsets).set(row.id,target.length);
       target.push(view);
+      if ((i+1)%CORE_METADATA_PAGE_ROWS===0 && i+1<nextWorld.entities.length) yield;
     }
-    const nextTerritorial=sameTerritorial&&territorial.length===territorialViews.length?territorialViews:Object.freeze(territorial);
-    const nextHydro=sameHydro&&hydro.length===hydroViews.length?hydroViews:Object.freeze(hydro);
+    const nextTerritorial=sameTerritorial&&territorial.length===previousTerritorial.length?previousTerritorial:Object.freeze(territorial);
+    const nextHydro=sameHydro&&hydro.length===previousHydro.length?previousHydro:Object.freeze(hydro);
     viewOffsets.set(nextTerritorial,territorialOffsets);viewOffsets.set(nextHydro,hydroOffsets);
     return {territorial:nextTerritorial,hydro:nextHydro};
   }
-  function acceptWorld(value,expectedEpoch) {
-    const nextWorld=projectWorld(value,expectedEpoch);
-    const views=viewsForWorld(nextWorld);
+  function* prepareWorldSteps(value,expectedEpoch,sourceProject=readProject(),sourceGeometries=readGeometries(),reset=false) {
+    const previous=reset?null:world;
+    const nextWorld=yield* worldAgainstSteps(value,expectedEpoch,sourceProject,sourceGeometries,false,previous);
+    const empty=Object.freeze([]);
+    const views=yield* viewsForWorldSteps(nextWorld,previous,reset?empty:territorialViews,reset?empty:hydroViews);
+    return {nextWorld,views,sourceProject};
+  }
+  function* prepareWorldDeltaSteps(delta,state,sourceProject,sourceGeometries) {
+    validateWorldDelta(world,delta,state);
+    const changes=collectWorldChanges(world,delta);
+    const entities=assembleWorldRows(world,delta,changes);
+    return yield* prepareWorldSteps({month:delta.month,sourceEpoch:delta.sourceEpoch,entities},
+      state.epoch,sourceProject,sourceGeometries);
+  }
+  function publishPreparedWorld({nextWorld,views,sourceProject}) {
     world=nextWorld;
-    worldSourceProject=readProject();
+    worldSourceProject=sourceProject;
     territorialViews=views.territorial;hydroViews=views.hydro;
     return nextWorld;
+  }
+  function acceptWorld(value,expectedEpoch) {
+    return publishPreparedWorld(finishCoreMetadataSteps(prepareWorldSteps(value,expectedEpoch)));
   }
   function acceptStableWorldDelta(delta,positions){
     const project=readProject(), geometries=readGeometries();
@@ -252,7 +282,8 @@ export function createCoreWorldProjection({readProject, readGeometries}) {
   }
   return Object.freeze({
     getIdentity:(identities,id) => identityIndex(identities).get(id)||null,
-    projectWorld, acceptWorld, acceptWorldDelta, rebaseWorld, reset, rebaseGeometrySource,
+    projectWorld, projectWorldProgressive, prepareWorldSteps, prepareWorldDeltaSteps, publishPreparedWorld,
+    acceptWorld, acceptWorldDelta, rebaseWorld, reset, rebaseGeometrySource,
     world:() => world, territorialViews:() => territorialViews, hydroViews:() => hydroViews,
   });
 }

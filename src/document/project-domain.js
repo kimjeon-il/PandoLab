@@ -105,10 +105,14 @@ export function createProjectDomain({
 
   const resolveWorld = async (month, options) => {
     assertActive();
-    if (typeof commandOwner?.resolveWorld!=='function' || typeof documentModel?.projectWorld!=='function')
+    if (typeof commandOwner?.resolveWorld!=='function' || typeof documentModel?.projectWorldProgressive!=='function')
       throw new TypeError('Project timeline requires the same C++ document query and accepted read model.');
-    const result = await commandOwner.resolveWorld(month, options);
-    return documentModel.projectWorld(result, commandOwner.state().epoch);
+    const result=await commandOwner.resolveWorld(month,options);
+    const epoch=commandOwner.state()?.epoch,source=documentModel.snapshot(),generation=readGeneration();
+    return documentModel.projectWorldProgressive(result,epoch,{
+      isCurrent:()=>!disposed&&readGeneration()===generation&&commandOwner.state()?.epoch===epoch&&
+        documentModel.snapshot()===source&&options?.isCurrent?.()!==false&&!options?.signal?.aborted,
+    });
   };
 
   return Object.freeze({

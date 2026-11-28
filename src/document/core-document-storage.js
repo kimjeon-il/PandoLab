@@ -1,5 +1,6 @@
 import { createCanonicalGeometryVersionStore as createGeometryVersionStore } from '../geometry/geometry-version-store.js';
 import { fields, refKey, invalid, freeze } from './core-read-contract.js';
+import { copyCoreMetadata, copyCoreMetadataRecord } from './core-metadata-pages.js';
 
 const headerFields = new Set(['format','schemaVersion','version','savedAt','baseDataset','landObjectModel','territorialModel',
   'distributionModel','projectSetup','documentId','physicalSourceInfo','sourceInfo']);
@@ -12,7 +13,7 @@ export function loadAcceptedStorage(value, reuse) {
   for (const field of Object.values(fields)) if (!Array.isArray(value[field]))
     invalid(`Required accepted C++ loaded domain is missing: ${field}`);
   const {geometries:geometryRows, ...properties} = value;
-  const candidate = structuredClone(properties);
+  const candidate = copyCoreMetadataRecord(properties);
   if (Object.hasOwn(candidate,'geometryResources')) {
     const rows = candidate.geometryResources;
     if (!Array.isArray(rows))invalid('Invalid Core geometry resource catalog.');
@@ -72,7 +73,7 @@ export function candidateForDelta(project, geometries, provenance, delta, verifi
     for (const row of rows.filter(row => row.value !== null).sort((a, b) => a.index - b.index)) {
       if (!Number.isInteger(row.index) || row.index < 0 || row.index > values.length || row.value.id !== row.ref.id)
         invalid('Authoritative C++ object delta vector index/value is required.');
-      values.splice(row.index, 0, freeze(structuredClone(row.value)));
+      values.splice(row.index, 0, freeze(copyCoreMetadata(row.value)));
     }
     candidate[field] = Object.freeze(values);
   }
@@ -104,7 +105,7 @@ export function candidateForDelta(project, geometries, provenance, delta, verifi
     nextGeometries = createGeometryVersionStore(entries, { reuse: geometries, verifiedContentHashes });
     candidate.geometries = nextGeometries.snapshot();
   }
-  if (delta.timelineRecords !== null) candidate.timelineRecords = freeze(structuredClone(delta.timelineRecords));
+  if (delta.timelineRecords !== null) candidate.timelineRecords = freeze(copyCoreMetadata(delta.timelineRecords));
   if (delta.presentation !== null) Object.assign(candidate, freeze(structuredClone(delta.presentation)));
   if (delta.header!==null) {
     const { set, removedKeys } = delta.header;

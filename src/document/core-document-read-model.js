@@ -1,6 +1,7 @@
 import { createCanonicalGeometryVersionStore as createGeometryVersionStore } from '../geometry/geometry-version-store.js';
 import { fields, invalid, freeze } from './core-read-contract.js';
 import { loadAcceptedStorage, candidateForDelta, candidateForGeometryAdmission } from './core-document-storage.js';
+import { CORE_METADATA_PAGE_ROWS, finishCoreMetadataSteps, prepareCoreMetadataSteps } from './core-metadata-pages.js';
 import { createCoreWorldProjection } from './core-world-projection.js';
 
 /** Publishes immutable storage and world projections from the same accepted Core responses. */
@@ -38,16 +39,62 @@ export function createCoreDocumentReadModel(initialProject) {
     geometries = next.geometries;
     projection.rebaseGeometrySource(previousProject);
   }
-  function acceptTransition(result,operation,verifiedResources) {
+  const fullOperations=new Set(['core.document-load','core.document-load-baseline',
+    'core.document-initialize','core.document-replacement-rollback']);
+
+  function* transitionSteps(result,operation,verifiedResources) {
+    let complete=fullOperations.has(operation);
     if(operation==='core.document-temporal-candidate-adopt') {
-      const complete=Object.hasOwn(result||{},'project'),delta=result?.delta!=null;
+      complete=Object.hasOwn(result||{},'project');
+      const delta=result?.delta!=null;
       if(complete===delta)invalid('Core adoption requires exactly one complete project or temporal delta.');
       if(delta&&(!result.worldDelta||result.world))invalid('Core delta adoption requires its authoritative world delta.');
-      if(complete)acceptLoadedProject(result.project);
     }
-    if (['core.document-load','core.document-load-baseline','core.document-initialize',
-      'core.document-replacement-rollback'].includes(operation))
-      acceptLoadedProject(result.project);
+    if(complete) {
+      if(result?.delta!=null||result?.worldDelta!=null)
+        invalid('A complete Core snapshot cannot contain a temporal delta.');
+      const next=loadAcceptedStorage(result.project,geometries);
+      const prepared=result.world
+        ?yield* projection.prepareWorldSteps(result.world,result.state.epoch,next.project,next.geometries,true)
+        :null;
+      return ()=>{
+        project=next.project;geometries=next.geometries;provenance=null;
+        if(prepared)projection.publishPreparedWorld(prepared);else projection.reset();
+        return project;
+      };
+    }
+
+    const temporal=operation==='core.document-timeline-cursor'||
+      (operation==='core.document-temporal-candidate-adopt'&&result?.delta!=null);
+    const delta=result?.worldDelta;
+    const large=temporal&&delta&&(
+      [delta.upserts,delta.removed,delta.retainedOrder].some(rows=>Array.isArray(rows)&&rows.length>CORE_METADATA_PAGE_ROWS)||
+      (delta.entityCount>CORE_METADATA_PAGE_ROWS&&(
+        delta.entityCount!==projection.world()?.entities.length||delta.removed?.length||
+        Object.hasOwn(delta,'retainedOrder'))));
+    if(large) {
+      let next={project,geometries,provenance};
+      if(operation==='core.document-timeline-cursor') {
+        if(!result?.geometryDelta)invalid('Core resource transition requires a geometry receipt.');
+        const admitted=candidateForGeometryAdmission(next.project,next.geometries,result.geometryDelta,verifiedResources);
+        if(admitted)next={...next,...admitted};
+      }
+      if(result.delta)next=candidateForDelta(next.project,next.geometries,next.provenance,result.delta,verifiedResources);
+      const prepared=yield* projection.prepareWorldDeltaSteps(delta,result.state,next.project,next.geometries);
+      return ()=>{
+        project=next.project;geometries=next.geometries;provenance=next.provenance;
+        projection.publishPreparedWorld(prepared);
+        return project;
+      };
+    }
+    return ()=>acceptOtherTransition(result,operation,verifiedResources);
+  }
+  const acceptTransition=(result,operation,verifiedResources)=>
+    finishCoreMetadataSteps(transitionSteps(result,operation,verifiedResources))();
+  const prepareTransition=(result,operation,verifiedResources,options)=>
+    prepareCoreMetadataSteps(transitionSteps(result,operation,verifiedResources),options);
+
+  function acceptOtherTransition(result,operation,verifiedResources) {
     if(operation==='core.document-geometry-admit'||operation==='core.document-timeline-cursor'){
       if(!result?.geometryDelta)invalid('Core resource transition requires a geometry receipt.');
       applyGeometryAdmission(result.geometryDelta,verifiedResources);
@@ -75,6 +122,7 @@ export function createCoreDocumentReadModel(initialProject) {
   return Object.freeze({
     snapshot:() => project, get, list, geometry:ref => geometries.get(ref), provenance:() => provenance,
     acceptLoadedProject, apply, projectWorld:projection.projectWorld, acceptWorld:projection.acceptWorld,
-    acceptTransition, world:projection.world, territorialViews:projection.territorialViews,
+    acceptTransition, prepareTransition, projectWorldProgressive:projection.projectWorldProgressive,
+    world:projection.world, territorialViews:projection.territorialViews,
   });
 }
