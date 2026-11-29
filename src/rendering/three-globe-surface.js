@@ -87,7 +87,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   // Resident and newly activated frames share one cull/submit path.
   function prepareDraw(globeCamera,width,height,allowOptional=true,optionalFaults=new Map(),residentOnly=false,keepOutlines=false){
     updateGpuCamera(globeCamera,width,height);
-    if(residentOnly?!paint.ready():!paint.flush())return false;
+    if(!paint.flush())return false;
     const stats=emptySpatialStats(),getCuller=cameraCuller(globeCamera,width,height);
     geometry.update(getCuller,globeCamera.view.zoom,stats);
     const requiredStats={...stats};
