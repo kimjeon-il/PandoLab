@@ -19,7 +19,7 @@ export function createGlobeFramePreservation({canvas,host,residency,maxBytes,cap
     if(closed||pending||!captureBitmap)return false;
     const time=now(),interval=moving?1000:350,settled=lastMoving&&!moving;
     lastMoving=moving;
-    if(!force&&!settled&&snapshot&&time-lastAttempt<interval)return false;
+    if(!force&&!settled&&time-lastAttempt<interval)return false;
     if(!force&&time-lastAttempt<100)return false;
     lastAttempt=time;
     const width=canvas.width,height=canvas.height,bytes=width*height*4;

@@ -68,7 +68,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
   // The logical visibility/ownership of a packet is independent of which
   // spatial ranges its current camera actually submits.
   function spatialResource(objects, material, update, pointResources = [], retained = null, {disposeExtra=()=>{}}={}) {
-    let enabled = true, disposed = false;
+    let enabled = false, disposed = false;
     const materials = globeMeshMaterials(objects);
     if (material)materials.add(material);
     const immutableBuffers = renderPacketBuffers(retained);
@@ -85,8 +85,8 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
       set visible(value) {
         if (disposed||enabled===Boolean(value))return;
         enabled = Boolean(value);
-        if (enabled) {resource.lastUsed = performance.now(); activeSpatialResources.add(resource);}
-        else {activeSpatialResources.delete(resource);for (const mesh of objects)mesh.visible=false;}
+        if(enabled){resource.lastUsed=performance.now();activeSpatialResources.add(resource);for(const mesh of objects)scene.add(mesh);}
+        else {activeSpatialResources.delete(resource);for(const mesh of objects){mesh.visible=false;scene.remove(mesh);}}
       },
       dispose() {
         if (disposed)return;
@@ -97,8 +97,10 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
         });
       },
     };
-    for (const mesh of objects) {mesh.visible = false; scene.add(mesh);}
-    spatialResources.add(resource); activeSpatialResources.add(resource); meshLedger.track(resource, readFootprint);
+    for(const mesh of objects)mesh.visible=false;
+    // A cached GPU mesh need not remain in the Three scene graph. Keep
+    // its buffers resident, but never traverse standby objects each frame.
+    spatialResources.add(resource);meshLedger.track(resource,readFootprint);
     return resource;
   }
   function strokePadding(options, maxWidth) {
@@ -433,7 +435,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
       outlineResidentBytes+=entry.bytes();
       for (const [key, value] of Object.entries(entry.stats()))outlineChunks[key]+=value;
     }
-    return {meshes:residentMeshes.size, meshResidentBytes:meshLedger.groupBytes('mesh'), meshLedger:meshLedger.stats(), meshCache:{...meshCacheStats}, gpuObjects:{geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures}, outlines:outlineCache.size, outlineResidentBytes, outlineChunks};
+    return {meshes:residentMeshes.size,activeSpatialResources:activeSpatialResources.size,standbySpatialResources:spatialResources.size-activeSpatialResources.size, meshResidentBytes:meshLedger.groupBytes('mesh'), meshLedger:meshLedger.stats(), meshCache:{...meshCacheStats}, gpuObjects:{geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures}, outlines:outlineCache.size, outlineResidentBytes, outlineChunks};
   }
 
   function update(getCuller,zoom,stats){

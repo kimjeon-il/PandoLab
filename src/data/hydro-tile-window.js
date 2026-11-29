@@ -122,13 +122,11 @@ export function createHydroTileWindow({
   });
 }
 
-export function hydroTileSpecsForWindow(tileWindow) {
-  const specs = [];
-  for (const window of tileWindow?.windows || []) {
-    if (window.yEnd < window.yStart) continue;
-    for (let y = window.yStart; y <= window.yEnd; y += 1) {
-      for (const x of window.xIndices) specs.push({ stage: window.stage, x, y });
-    }
+export function* iterateHydroTileSpecsForWindow(tileWindow){
+  for(const window of tileWindow?.windows||[]){
+    if(window.yEnd<window.yStart)continue;
+    for(let y=window.yStart;y<=window.yEnd;y++)
+      for(const x of window.xIndices)yield {stage:window.stage,x,y};
   }
-  return specs;
 }
+export function hydroTileSpecsForWindow(tileWindow){return Array.from(iterateHydroTileSpecsForWindow(tileWindow));}

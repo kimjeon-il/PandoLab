@@ -1,6 +1,6 @@
 import { touchLruEntry, trimLruEntries } from '../runtime/lru-cache.js';
 import { trackPending } from '../runtime/async-request.js';
-import { createHydroTileWindow, hydroTileSpecsForWindow } from './hydro-tile-window.js';
+import { createHydroTileWindow, iterateHydroTileSpecsForWindow } from './hydro-tile-window.js';
 import { decodePlaceTile } from './place-codec.js';
 import { comparePlaces, normalizePlace, normalizePlaceQuery, selectedPlaceNames, PLACE_LIMITS } from '../document/place-contract.js';
 import { resolvePlaceLabelRows, placeLabelRowsAtMonth } from '../ui/place-name-display.js';
@@ -113,12 +113,66 @@ export function validatePlaceManifest(raw) {
   return raw;
 }
 
+// Streaming top-K page selection retains exact previous ranking and stable
+// order without materializing/sorting every page of a dense world window.
+const compareTilePages=(a,b)=>(Number(b.priority)||0)-(Number(a.priority)||0)||
+  (Number(b.population)||0)-(Number(a.population)||0)||String(a.shard).localeCompare(String(b.shard))||a.offset-b.offset;
+export function selectPlaceViewportPages(manifest,view,limit=PLACE_LIMITS.queryTiles){
+  const zoom=Number(view.threshold||0),stages=manifest.stages.filter(stage=>isWithinDisplayZoom(zoom,stage.minZoom)).sort((a,b)=>b.minZoom-a.minZoom);
+  let tileWindow=null,rows=[],spatialPagesOmitted=false,examinedPages=0,peakRankedPages=0;
+  for(let stageIndex=0;stageIndex<stages.length;stageIndex++){
+    const stage=stages[stageIndex],last=stageIndex===stages.length-1;
+    const window=createHydroTileWindow({...view,manifest:{stages:[stage]}});
+    const heap=[];let count=0,overflow=false;
+    const compare=(a,b)=>compareTilePages(a.row,b.row)||a.order-b.order;
+    function push(row){
+      const entry={row,order:count++};examinedPages++;
+      if(heap.length<limit){
+        let i=heap.length;heap.push(entry);
+        while(i){const parent=(i-1)>>1;if(compare(heap[parent],entry)>=0)break;heap[i]=heap[parent];i=parent;heap[i]=entry;}
+      }else if(compare(entry,heap[0])<0){
+        heap[0]=entry;let i=0;
+        for(;;){let child=i*2+1;if(child>=heap.length)break;
+          if(child+1<heap.length&&compare(heap[child+1],heap[child])>0)child++;
+          if(compare(heap[i],heap[child])>=0)break;
+          [heap[i],heap[child]]=[heap[child],heap[i]];i=child;}
+      }
+      peakRankedPages=Math.max(peakRankedPages,heap.length);
+    }
+    scan:for(const spec of iterateHydroTileSpecsForWindow(window)){
+      const value=manifest.tiles[`${spec.stage}/${spec.x}-${spec.y}`];
+      if(value===undefined)continue;
+      for(const row of Array.isArray(value)?value:[value]){
+        push(row);
+        if(count>limit){overflow=true;if(!last)break scan;}
+      }
+    }
+    if(overflow&&!last)continue;
+    tileWindow=window;rows=heap.sort(compare).map(item=>item.row);spatialPagesOmitted=overflow;break;
+  }
+  return {tileWindow,rows,spatialPagesOmitted,examinedPages,peakRankedPages};
+}
+
+// The retained side is already ordered. Sort only new arrivals, then merge
+// two sorted lists, preserving last-arrival identity replacement semantics.
+export function mergePlaceCandidates(retained,incoming,limit){
+  const fresh=new Map();
+  for(const record of incoming)fresh.set(record.id,record);
+  const old=retained.filter(record=>!fresh.has(record.id)),next=[...fresh.values()].sort(comparePlaces);
+  const records=[];let a=0,b=0;
+  while(records.length<limit&&(a<old.length||b<next.length)){
+    if(b>=next.length||a<old.length&&comparePlaces(old[a],next[b])<=0)records.push(old[a++]);
+    else records.push(next[b++]);
+  }
+  return {records,truncated:old.length+next.length>limit};
+}
+
 /** Worker-only owner of loaded tile data. No project objects or DOM here. */
 export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localhost/', fetchBytes = null, cacheBytes = PLACE_LIMITS.cacheBytes } = {}) {
   const manifest = validatePlaceManifest(raw), cache = new Map(), inflight = new Map();
   const inflightShards = new Map();
   const budget = Math.max(0, Math.min(PLACE_LIMITS.cacheBytes, Number(cacheBytes) || 0));
-  let used = 0; const metrics = { queryCount: 0, networkCount: 0, evictions: 0, lastTileCount: 0, lastCandidateCount: 0, peakWorkingRecords: 0 };
+  let used = 0; const metrics = { queryCount: 0, networkCount: 0, evictions: 0, lastTileCount: 0, lastCandidateCount: 0, peakWorkingRecords: 0, examinedPages:0,peakRankedPages:0 };
   function get(key) {return touchLruEntry(cache, key)?.value??null;}
   function put(key, value, bytes) {
     if (bytes > budget) return value;
@@ -227,30 +281,17 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
       context.throwIfCancelled();
       const batch=await Promise.all(rows.slice(i,i+4).map(row => loadTile(row,context)));
       metrics.peakWorkingRecords=Math.max(metrics.peakWorkingRecords,records.length+batch.reduce((sum,tile)=>sum+tile.length,0));
-      const unique=new Map(records.map(record=>[record.id,record]));
-      for (const tile of batch) for (const record of tile) if (accepts(record)) unique.set(record.id,record);
-      truncated ||= unique.size > limit;
-      records=[...unique.values()].sort(comparePlaces).slice(0,limit);
+      const incoming=[];
+      for(const tile of batch)for(const record of tile)if(accepts(record))incoming.push(record);
+      const merged=mergePlaceCandidates(records,incoming,limit);records=merged.records;truncated||=merged.truncated;
     }
     return {records,truncated};
   }
   async function queryViewport(view, context=noCancellation) {
     metrics.queryCount++; context.throwIfCancelled();
     const zoom=Number(view.threshold || 0);
-    const stages=manifest.stages.filter(stage => isWithinDisplayZoom(zoom,stage.minZoom)).sort((a,b) => b.minZoom-a.minZoom);
-    let tileWindow=null,rows=[],spatialPagesOmitted=false;
-    const compareTilePages=(a,b)=>(Number(b.priority)||0)-(Number(a.priority)||0)||
-      (Number(b.population)||0)-(Number(a.population)||0)||String(a.shard).localeCompare(String(b.shard))||a.offset-b.offset;
-    for(const stage of stages) {
-      const candidateWindow=createHydroTileWindow({...view,manifest:{stages:[stage]}}),specs=hydroTileSpecsForWindow(candidateWindow);
-      const candidateRows=specs.flatMap(spec=>{
-        const value=manifest.tiles[`${spec.stage}/${spec.x}-${spec.y}`];
-        return value===undefined?[]:Array.isArray(value)?value:[value];
-      }).sort(compareTilePages);
-      tileWindow=candidateWindow;rows=candidateRows;
-      if(rows.length<=PLACE_LIMITS.queryTiles)break;
-    }
-    if(rows.length>PLACE_LIMITS.queryTiles){rows=rows.slice(0,PLACE_LIMITS.queryTiles);spatialPagesOmitted=true;}
+    const {tileWindow,rows,spatialPagesOmitted,examinedPages,peakRankedPages}=selectPlaceViewportPages(manifest,view);
+    metrics.examinedPages=examinedPages;metrics.peakRankedPages=Math.max(metrics.peakRankedPages,peakRankedPages);
     const inViewport=viewportPredicate(view);
     const loaded=await loadRows(rows,context,record =>
       isWithinDisplayZoom(zoom,placeDisplayMinZoom(record.minZoom))&&inViewport(record),PLACE_LIMITS.candidates);

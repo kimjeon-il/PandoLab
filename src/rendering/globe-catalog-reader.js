@@ -92,6 +92,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   function ensure(prepared,identity){
     const {needed,guard,padded}=navigationCatalogRequests(prepared,identity);
     const covered=catalogCovers(active,needed);
+    if(covered&&readScene().ready===false)return active;
     if(catalogCovers(active,guard))return active;
     if(pending&&covered)return active;
     if(pending?.required&&!covered&&catalogCovers(pending.request,needed))return null;

@@ -295,7 +295,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       budgetTier,publishedBase:geometry.publishedBase,publishedPhysical:geometry.publishedPhysical,publishedPlanRevision:geometry.publishedPlanRevision,recovering:pressureRecovery.active()})});
   const {currentGeometryLod,clear:clearViewPlans}=planner;
   const catalog=createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
-    readHistory:()=>history.directory,readScene:()=>({generation,territories:geometry.territories,identity:geometry.physical?.spec.identity,recovering:pressureRecovery.active()}),
+    readHistory:()=>history.directory,readScene:()=>({generation,ready,territories:geometry.territories,identity:geometry.physical?.spec.identity,recovering:pressureRecovery.active()}),
     onChanged:()=>{residencyDirty=true;clearViewPlans();drawing?.clearAdmission();outlines.invalidatePlan();},
     onRequiredError:cause=>{if(!recoverGeometryPressure(cause))failMapPreparation(cause);},
     onOptionalError:cause=>reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH'),invalidate});
