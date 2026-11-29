@@ -223,6 +223,10 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
 
   renderingDomain = createViewerRenderingDomain({
     mapRenderer:renderer, selectionDomain,
+    onFrameSample:(duration,options)=>{
+      if (renderQuality.renderQualityController.recordFrame(duration,options))
+        renderQuality.applyAdaptiveRenderQuality({reason:'measured-frame-budget'});
+    },
     labelResources:{
       preparePlaces:labelOwner.preparePlaces,
       beginPlaceInteraction:() => {

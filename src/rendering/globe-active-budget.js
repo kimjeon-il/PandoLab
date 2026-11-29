@@ -143,7 +143,7 @@ export function reserveGlobeMinimumLimits(limits,cost,transitionBytes=0) {
 // Ordinary and speculative plans remain bounded. Only the visible mandatory
 // fallback may reserve the measured minimum; never cut land or water meshes.
 export function chooseGlobeActivePlan({requestedLod,minLod=0,limits,build,aggregateLevels=[],
-  reserveMinimum=false,forceEssential=false}) {
+  reserveMinimum=false,forceEssential=false,preferTarget=false}) {
   let fallback=null,aggregateFallback=null,last=null;
   const minimumCandidates=[];
   const fits=(candidate,hard=limits.hard,transition=limits.transitionBytes??Infinity)=>
@@ -153,22 +153,39 @@ export function chooseGlobeActivePlan({requestedLod,minLod=0,limits,build,aggreg
     targetExceeded:!globeCostFits(candidate.cost,limits.target)});
   const reserve=candidate=>({...candidate,minimumReserved:true,budgetLimited:true,targetExceeded:true,
     limits:reserveGlobeMinimumLimits(limits,candidate.cost,candidate.transitionBytes??0)});
+  // A refinement may fit once the published coarse frame is retired, yet
+  // exceed the ordinary overlap allowance. Temporarily reclaim only bounded
+  // optional headroom; never relax the steady-state geometry or device limit.
+  const transitionHeadroom=candidate=>{
+    if (!reserveMinimum||!globeCostFits(candidate.cost,limits.hard)||
+        !Number.isFinite(candidate.transitionBytes)||candidate.transitionBytes<0||
+        candidate.transitionBytes>(limits.minimumTransitionBytes??0))return null;
+    return {...candidate,transitionReserved:true,limits:{...limits,optional:emptyGlobeCost(),
+      labelCandidates:0,transitionBytes:Math.max(limits.transitionBytes??0,candidate.transitionBytes)}};
+  };
   if (!forceEssential) for (let lod=requestedLod;lod>=minLod;lod--) {
-    const candidate=build(lod,0,0),cost=candidate.cost;last=candidate;
+    const candidate=build(lod,0,0);last=candidate;
     if (lod===minLod)minimumCandidates.push(result(candidate,lod,0));
-    if (!globeCostFits(cost,limits.hard)||(candidate.transitionBytes??0)>(limits.transitionBytes??Infinity))continue;
-    fallback={...candidate,lod,aggregationLevel:0,targetExceeded:true,budgetLimited:lod!==requestedLod};
-    if (globeCostFits(cost,limits.target))return {...fallback,targetExceeded:false};
+    const ordinary=result(candidate,lod,0);
+    if (!fits(candidate)) {
+      // Preserve the requested settled precision when only the temporary
+      // overlap, not its resident cost, needs the optional allocation.
+      if (!preferTarget) {const borrowed=transitionHeadroom(ordinary);if (borrowed)return borrowed;}
+      continue;
+    }
+    if (!preferTarget||!ordinary.targetExceeded)return ordinary;
+    fallback=ordinary;
   }
-  // Only after every ordinary LOD has failed its soft target do we trade
-  // line identity/precision for bounded spatial-network aggregation.
+  // Settled views keep the finest complete plan that fits hard limits.
+  // During measured pressure, prefer the soft target; if necessary, try
+  // bounded spatial-network aggregation of the minimum LOD.
   if (!forceEssential) for (const level of aggregateLevels) {
-    const candidate=build(minLod,0,level),cost=candidate.cost;last=candidate;
+    const candidate=build(minLod,0,level);last=candidate;
     minimumCandidates.push(result(candidate,minLod,level));
-    if (!globeCostFits(cost,limits.hard)||(candidate.transitionBytes??0)>(limits.transitionBytes??Infinity))continue;
-    aggregateFallback={...candidate,lod:minLod,aggregationLevel:level,aggregateFallback:true,
-      targetExceeded:true,budgetLimited:true};
-    if (globeCostFits(cost,limits.target))return {...aggregateFallback,targetExceeded:false};
+    if (!fits(candidate))continue;
+    const aggregated=result(candidate,minLod,level);
+    if (!preferTarget||!aggregated.targetExceeded)return aggregated;
+    aggregateFallback=aggregated;
   }
   if (fallback)return fallback;
   if (aggregateFallback)return aggregateFallback;
@@ -200,6 +217,36 @@ export function chooseGlobeActivePlan({requestedLod,minLod=0,limits,build,aggreg
   }
   throw error;
 }
+// Recovery is scoped to the last failed view, not to the entire document
+// lifetime. Only one trial is admitted for unchanged pressure and view.
+export function isGlobeMemoryPressure(cause) {
+  return cause?.memoryPressure===true||
+    ['PL-THREE-ACTIVE-BUDGET','PL-THREE-GPU-FRAME-BUDGET','PL-THREE-CATALOG-BUDGET'].includes(cause?.code);
+}
+
+export function createGlobePressureRecovery({now=()=>globalThis.performance?.now?.()??Date.now(),cooldownMs=1200}={}) {
+  let active=false, retryAt=0, lastProbe=null, attempts=0, reason=null;
+  const used=pressure=>pressure.protectedBytes+pressure.workingBytes;
+  function enter(cause) {
+    if (active||!isGlobeMemoryPressure(cause))return false;
+    active=true;reason=cause.code??'memory-pressure';
+    retryAt=now()+Math.max(0,cooldownMs);return true;
+  }
+  function nextDelay(key,pressure) {
+    const bytes=used(pressure),cap=pressure.byteBudget;
+    if (!active||!Number.isFinite(bytes)||!Number.isFinite(cap)||cap<=0||bytes>cap*.8)return null;
+    if (lastProbe?.key===key&&lastProbe.bytes-bytes<Math.max(4*MiB,cap*.1))return null;
+    return Math.max(0,retryAt-now());
+  }
+  function restore(key,pressure) {
+    if (nextDelay(key,pressure)!==0)return false;
+    lastProbe={key,bytes:used(pressure)};attempts++;active=false;return true;
+  }
+  function reset() {active=false;retryAt=0;lastProbe=null;attempts=0;reason=null;}
+  return Object.freeze({enter,nextDelay,restore,reset,active:()=>active,
+    stats:()=>({active,attempts,reason,retryAt})});
+}
+
 // Rank optional resources at the caller (selection role/viewport distance).
 // Only admit whole chunks and preserve the original drawing order afterwards.
 export function admitGlobeOptional(rows,{required,limits,optionalUsed=emptyGlobeCost()}={}) {

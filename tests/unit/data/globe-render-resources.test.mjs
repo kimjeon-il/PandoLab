@@ -445,11 +445,15 @@ test('active geometry admission chooses one complete affordable LOD across both 
   const physical={lod,cost:cost(20,[20,80,150][lod],200)};
   return {base,physical,cost:sumGlobeCosts(base.cost,physical.cost),transitionBytes:400};
  };
- const chosen=chooseGlobeActivePlan({requestedLod:2,limits:{hard,target,transitionBytes:1000},build});
+ const settled=chooseGlobeActivePlan({requestedLod:2,limits:{hard,target,transitionBytes:1000},build});
+ assert.equal(settled.lod,2);assert.equal(settled.targetExceeded,true);
+ assert.equal(settled.budgetLimited,false);assert.deepEqual(visited,[2]);
+ visited.length=0;
+ const chosen=chooseGlobeActivePlan({requestedLod:2,limits:{hard,target,transitionBytes:1000},preferTarget:true,build});
  assert.equal(chosen.lod,0);assert.equal(chosen.base.lod,chosen.physical.lod);
  assert.deepEqual(visited,[2,1,0]);assert.equal(chosen.budgetLimited,true);
  assert.equal(chosen.targetExceeded,false);
- const fallback=chooseGlobeActivePlan({requestedLod:1,limits:{hard,target:{...target,triangles:1}},build});
+ const fallback=chooseGlobeActivePlan({requestedLod:1,limits:{hard,target:{...target,triangles:1}},preferTarget:true,build});
  assert.equal(fallback.lod,0);assert.equal(fallback.targetExceeded,true);
  assert.throws(()=>chooseGlobeActivePlan({requestedLod:2,minLod:2,limits:{hard:{...hard,triangles:1},target},build}),{code:'PL-THREE-ACTIVE-BUDGET'});
  assert.throws(()=>chooseGlobeActivePlan({requestedLod:1,limits:{hard,target,transitionBytes:399},build}),error=>
@@ -675,4 +679,59 @@ test('mobile minimum map reclaims optional headroom instead of rejecting complet
   assert.equal(fallback.lod,0);assert.equal(fallback.essentialOnly,true);
   assert.equal(fallback.minimumReserved,true);
   assert.ok(globeCostFits(fallback.cost,fallback.limits.hard));
+});
+
+test('settled refinement borrows only bounded transition headroom and restores optional capacity after publication',async()=>{
+  const {chooseGlobeActivePlan,emptyGlobeCost}=await import('../../../src/rendering/globe-active-budget.js');
+  const hard={triangles:100,segments:100,drawCalls:100,bytes:100,chunks:100};
+  const limits={hard,target:{...hard,bytes:60},minimumHard:{...hard,bytes:120},
+    transitionBytes:110,minimumTransitionBytes:140,optional:{...hard,bytes:20},labelCandidates:64};
+  let published=true;
+  const build=lod=>({cost:{...emptyGlobeCost(),triangles:20,bytes:lod===2?90:40},
+    transitionBytes:lod===2&&published?130:lod===2?90:60});
+  const refinement=chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,build});
+  assert.equal(refinement.lod,2);assert.equal(refinement.transitionReserved,true);
+  assert.equal(refinement.limits.hard,hard);
+  assert.equal(refinement.limits.transitionBytes,130);
+  assert.deepEqual(refinement.limits.optional,emptyGlobeCost());
+  published=false;
+  const settled=chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,build});
+  assert.equal(settled.lod,2);assert.equal(settled.transitionReserved,undefined);
+  published=true;
+  const bounded=chooseGlobeActivePlan({requestedLod:2,limits:{...limits,minimumTransitionBytes:125},reserveMinimum:true,build});
+  assert.equal(bounded.lod,1);
+});
+
+test('memory recovery retries a settled minimum frame only after cooldown and genuine headroom or changed view',async()=>{
+  const {createGlobePressureRecovery}=await import('../../../src/rendering/globe-active-budget.js');
+  const MiB=1024*1024;let now=0;
+  const recovery=createGlobePressureRecovery({now:()=>now,cooldownMs:1000});
+  const pressure=(resident,working=0)=>({protectedBytes:resident*MiB,workingBytes:working*MiB,byteBudget:100*MiB});
+  const failure={code:'PL-THREE-ACTIVE-BUDGET'};
+  assert.equal(recovery.enter({code:'PL-THREE-IDENTITY'}),false);
+  assert.equal(recovery.enter(failure),true);assert.equal(recovery.enter(failure),false);
+  assert.equal(recovery.nextDelay('view-a',pressure(50,35)),null);
+  assert.equal(recovery.nextDelay('view-a',pressure(60)),1000);
+  assert.equal(recovery.restore('view-a',pressure(60)),false);
+  now=1000;
+  assert.equal(recovery.restore('view-a',pressure(60)),true);
+  assert.equal(recovery.active(),false);
+  assert.equal(recovery.enter(failure),true);
+  now=2000;
+  assert.equal(recovery.nextDelay('view-a',pressure(59)),null,'unchanged failed view cannot loop');
+  assert.equal(recovery.nextDelay('view-a',pressure(49)),0);
+  assert.equal(recovery.restore('view-b',pressure(59)),true,'changed viewport may refine');
+  assert.equal(recovery.stats().attempts,2);
+  recovery.reset();assert.equal(recovery.stats().attempts,0);
+});
+
+test('coarse browser hints alone do not activate measured frame pressure',async()=>{
+  const {createAdaptiveRenderQualityController}=await import('../../../src/rendering/adaptive-render-quality.js');
+  const quality=createAdaptiveRenderQualityController({deviceMemory:4,hardwareConcurrency:8});
+  assert.equal(quality.profile().tier,'coarse');
+  assert.equal(quality.profile().framePressure,false);
+  for(let i=0;i<40;i++)quality.recordFrame(4,{frameIntervalMs:50});
+  assert.equal(quality.profile().framePressure,true);
+  for(let i=0;i<120;i++)quality.recordFrame(4,{frameIntervalMs:16});
+  assert.equal(quality.profile().framePressure,false);
 });

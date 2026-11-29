@@ -52,3 +52,29 @@ test('a failed optional place refresh is reported without failing an already-rea
     assert.equal(events.some(row=>row[0]==='fatal-error'),false);
   } finally {domain.dispose();globalThis.requestAnimationFrame=previous;}
 });
+
+test('quality sampling measures only committed frames and excludes waits and independent idle paints',async()=>{
+  const previous=globalThis.requestAnimationFrame,queued=[],samples=[];
+  globalThis.requestAnimationFrame=callback=>{queued.push(callback);return queued.length;};
+  let deferred=true;
+  const domain=createViewerRenderingDomain({
+    mapRenderer:{loaded:true,getRuntimeState:()=>({mapReady:true,webglContextLost:false,moving:false,memoryPressure:true}),
+      setSelection(){},renderFrame:()=>({deferred}),canPresentVisualFrame:()=>true,commitVisualFrame:()=>true,
+      failMapPreparation:error=>assert.fail(error),reportAncillaryError:error=>assert.fail(error)},
+    selectionDomain:{snapshot:()=>({})},prepareView:({frameId})=>({frameId}),
+    labelResources:{preparePlaces:()=>new Promise(()=>{}),beginPlaceInteraction(){},disposePlaces(){}},
+    onFrameSample:(duration,details)=>samples.push({duration,...details}),
+  });
+  try {
+    domain.invalidateView('waiting');queued.shift()(16);
+    assert.deepEqual(samples,[{duration:0,waiting:true}]);
+    deferred=false;
+    domain.invalidateView('ready');queued.shift()(32);
+    domain.invalidateView('idle-repaint');queued.shift()(5000);
+    assert.equal(samples.length,3);
+    for(const sample of samples.slice(1)){
+      assert.ok(sample.duration>=0);assert.equal(sample.frameIntervalMs,0);
+      assert.equal(sample.memoryPressure,true);assert.equal(sample.waiting,undefined);
+    }
+  } finally {domain.dispose();globalThis.requestAnimationFrame=previous;}
+});

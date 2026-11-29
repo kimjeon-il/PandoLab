@@ -2,7 +2,7 @@
 export function createViewerRenderingDomain(options) {
   const {mapRenderer:renderer, selectionDomain, prepareView, labelResources} = options;
   let disposed = false, queued = false, frameId = 0, contentDirty = true, selectionDirty = true;
-  let pendingPlaceViewport = null;
+  let pendingPlaceViewport = null, previousMovingFrameAt=null;
   const stats = {invalidations:0, visualFrameCommittedCount:0};
   function invalidate(reason = 'map-change', content = false) {
     if (disposed)return false;
@@ -29,17 +29,35 @@ export function createViewerRenderingDomain(options) {
       else renderer.reportAncillaryError(error,'날짜 전환 후 지명 데이터를 불러오지 못했습니다.','PL-THREE-PLACE-001');
     });
   }
+  function sampleQuality(duration,details) {
+    try {options.onFrameSample?.(duration,details);}
+    catch (error) {renderer.reportAncillaryError(error,'렌더링 품질을 갱신하지 못했습니다.','PL-THREE-QUALITY');}
+  }
   function render() {
     queued = false;
-    if (disposed||!renderer.loaded||renderer.getRuntimeState().webglContextLost)return;
+    if (disposed)return;
+    if (!renderer.loaded||renderer.getRuntimeState().webglContextLost) {
+      previousMovingFrameAt=null;sampleQuality(0,{suspended:true});return;
+    }
     try {
+      const started=globalThis.performance.now(),moving=renderer.getRuntimeState().moving===true;
       const frame = prepareView({frameId:++frameId});
       if (contentDirty) {contentDirty = false; preparePlacesForPublication();}
       if (selectionDirty) {selectionDirty = false; renderer.setSelection(selectionDomain.snapshot());}
       const result = renderer.renderFrame(frame);
-      if (result.deferred||!renderer.canPresentVisualFrame(frame, result)||!renderer.commitVisualFrame(frame))return;
+      if (result.deferred||!renderer.canPresentVisualFrame(frame, result)||!renderer.commitVisualFrame(frame)) {
+        previousMovingFrameAt=null;sampleQuality(0,{waiting:true});return;
+      }
       stats.visualFrameCommittedCount++;
       stats.lastCommittedVisualFrameId = frame.frameId;
+      // Measure actual submitted/committed frames only. Neither download
+      // waits nor the time between independent idle paints is frame latency.
+      const duration=globalThis.performance.now()-started;
+      const suspended=globalThis.document?.hidden===true;
+      const interval=!suspended&&moving&&previousMovingFrameAt!==null?started-previousMovingFrameAt:0;
+      previousMovingFrameAt=moving&&!suspended?started:null;
+      sampleQuality(duration,{frameIntervalMs:interval,suspended,
+        memoryPressure:renderer.getRuntimeState().memoryPressure===true});
     }catch (error) {renderer.failMapPreparation(error);}
   }
   const methods = {
@@ -55,9 +73,9 @@ export function createViewerRenderingDomain(options) {
     },
     invalidateQuality:reason => invalidate(reason),
     invalidateOverlayStyle:reason => invalidate(reason, renderer.invalidatePresentationStyle?.()===true),
-    beginInteraction() {labelResources.beginPlaceInteraction();},
-    endInteraction(reason) {preparePlacesForPublication(); return invalidate(reason);},
-    resetProjectGeneration(generation, presentation) {renderer.resetProjectRenderState({generation, ...presentation}); return invalidate('project-generation', true);},
+    beginInteraction() {previousMovingFrameAt=null;labelResources.beginPlaceInteraction();},
+    endInteraction(reason) {previousMovingFrameAt=null;preparePlacesForPublication(); return invalidate(reason);},
+    resetProjectGeneration(generation, presentation) {previousMovingFrameAt=null;renderer.resetProjectRenderState({generation, ...presentation}); return invalidate('project-generation', true);},
     getStats:() => ({...stats, lastFrameId:frameId}), getDistributionRenderRows:options.getDistributionRenderRows,
     dispose() {disposed = true; labelResources.disposePlaces();},
   };
