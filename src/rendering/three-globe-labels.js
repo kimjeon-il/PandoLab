@@ -458,7 +458,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     geometry.instanceCount=0;mesh.visible=false;scene.add(mesh);
     cacheDirty=true;dirtyBatchPages.add(page);pageLedger.mark(page);return {values,boxes,upload:textureState(boxes),mesh,capacity:allocated,count:0,gpuReady:false};
   }
-  function updateBatch(batch, rows, first, count) {
+  function updateBatch(page, batch, rows, first, count) {
     let dirtyStart = -1;
     for (let i = 0; i<count; i++) {
       const {uv, left, top, right, bottom} = rows[first+i];
@@ -612,7 +612,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
         const count = Math.min(maxRows, rows.length-first);
         const batch=createBatch(page,count,page.batches[batchIndex]);
         if (!batch) {batchCreationPending=true;break;}
-        page.batches[batchIndex++]=batch;updateBatch(batch,rows,first,count);
+        page.batches[batchIndex++]=batch;updateBatch(page,batch,rows,first,count);
       }
       hideBatches(page,batchIndex);
     }
