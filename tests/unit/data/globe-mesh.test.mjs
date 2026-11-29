@@ -410,3 +410,18 @@ test('initial live globe land mask preserves land, ocean, holes and the antimeri
     assert.equal(at(lon,lat),expected);
   assert.throws(()=>decodeInitialGlobeLandMask({...spec,bits:'AA=='}),/Incomplete/);
 });
+
+
+test('tracked spatial queries are reusable only while every visited box decision stays stable',async()=>{
+  const {createGlobeRangeCuller}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const frame={eye:[0,0,3],right:[1,0,0],up:[0,1,0],forward:[0,0,-1],focal:600,center:[200,200]};
+  const boxes=[[-.01,-.01,.99,.01,.01,1],[-.01,-.01,-1,.01,.01,-.99],[-.7,-.1,.6,-.6,.1,.7]];
+  const tracked=createGlobeRangeCuller(frame,400,400,0,{track:true});
+  const before=boxes.map(box=>tracked(box));
+  const nearby={...frame,eye:[.000001,0,3]};
+  assert.equal(tracked.stableFor(nearby,400,400),true);
+  const actual=createGlobeRangeCuller(nearby,400,400);
+  assert.deepEqual(boxes.map(box=>actual(box)),before);
+  const opposite={...frame,eye:[0,0,-3],forward:[0,0,1]};
+  assert.equal(tracked.stableFor(opposite,400,400),false);
+});
