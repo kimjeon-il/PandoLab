@@ -65,7 +65,8 @@ export function createGlobeDecodeBatcher(dispatch, {
         const off=rows.map(row=>row.priority?.subscribe?.(notify));
         return ()=>{for(const detach of off)detach?.();};
       };
-      const results=await dispatch(rows.map(row=>row.packet),{signal:controller.signal,priority});
+      const results=await dispatch(rows.map(row=>row.packet),{signal:controller.signal,
+        priority:rows.some(row=>typeof row.priority==='function')?priority:priority()});
       if (!Array.isArray(results)||results.length!==rows.length)throw Error('Globe decode batch returned an invalid result count');
       for (let i=0;i<rows.length;i++) {
         const row = rows[i], result = results[i];
