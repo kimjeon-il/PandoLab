@@ -57,9 +57,8 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   async function preparePhysicalContext(month, {isCurrent = () => true} = {}) {
     const controller=startRequest('physical-prefetch');
     try {
-      await initialize();
       if (!requestCurrent('physical-prefetch',controller)||!isCurrent())throw new DOMException('Physical preparation superseded','AbortError');
-      const identity=await requirePhysicalSource(month,physicalResources.physicalSourceIdentityAtMonth(month),controller.signal);
+      const [identity]=await Promise.all([requirePhysicalSource(month,physicalResources.physicalSourceIdentityAtMonth(month),controller.signal),initialize()]);
       if (!requestCurrent('physical-prefetch',controller)||!isCurrent())throw new DOMException('Physical preparation superseded','AbortError');
       return identity;
     }finally {controller.abort();finishRequest('physical-prefetch',controller);}
@@ -76,7 +75,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   }
   function releasePreparedStartupResources() {
     for (const name of ['country-prefetch','physical-prefetch'])cancelRequest(name);
-    preparedDate=null;prefetchTerritoryPlan = null; prefetchPhysical = null;
+    preparedDate=null;prefetchTerritoryPlan = null; prefetchPhysical = null;catalog.clearPrepared?.();
     retainCpuResources();
   }
   async function prepareDatedTerritories(month,references,options={}) {
@@ -92,13 +91,13 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
     preparedDate=null;prefetchTerritoryPlan=prefetchPhysical=null;retainCpuResources();
     let plan, physicalTarget;
     try {
-      // Establish the initial camera/viewport before spatially selecting the
-      // startup chunks; a null camera would otherwise admit the whole catalog.
-      await initialize();
+      // Resolve immutable source identities while renderer and camera initialize.
+      // Spatial selection still waits for the actual viewport.
       if (!requestCurrent('country-prefetch', controller)||!isCurrent())throw new DOMException('Territorial preparation superseded','AbortError');
       const [prepared,identity]=await Promise.all([
         requireTerritorialGeometry(month,references,controller.signal),
         requirePhysicalSource(month,physicalResources.physicalSourceIdentityAtMonth(month),controller.signal),
+        initialize(),
       ]);
       if (!requestCurrent('country-prefetch', controller)||!isCurrent())throw new DOMException('Territorial preparation superseded','AbortError');
       const visibility=includeAllObjects?{objectsVisible:true,bordersVisible:true,lakesVisible:true,riversVisible:true}:null;
@@ -118,7 +117,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
       if (requestCurrent('country-prefetch',controller)) {
         if (prefetchTerritoryPlan===plan)prefetchTerritoryPlan=null;
         if (prefetchPhysical===physicalTarget)prefetchPhysical=null;
-        retainCpuResources();
+        catalog.clearPrepared?.();retainCpuResources();
       }
       throw error;
     }finally {controller.abort(); finishRequest('country-prefetch', controller);}
@@ -195,7 +194,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
       throw error;
     }finally {
       if (requests.get('territory-apply')===controller) {
-        preparedDate=null;prefetchTerritoryPlan=prefetchPhysical=null;retainCpuResources();
+        preparedDate=null;prefetchTerritoryPlan=prefetchPhysical=null;catalog.clearPrepared?.();retainCpuResources();
       }
       controller.abort(); finishRequest('territory-apply', controller);
     }

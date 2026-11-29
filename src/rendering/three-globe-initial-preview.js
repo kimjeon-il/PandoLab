@@ -46,18 +46,21 @@ export function decodeInitialGlobeLandMask(spec,decode=globalThis.atob) {
   const packed=decode(bits);
   if(packed.length!==width*height/8)throw Error('Incomplete initial globe land mask');
   const pixels=new Uint8Array(width*height);
-  for(let i=0;i<pixels.length;i++)pixels[i]=(packed.charCodeAt(i>>3)&(1<<(i&7)))?255:0;
+  for(let i=0;i<packed.length;i++){
+    const byte=packed.charCodeAt(i),at=i*8;
+    for(let bit=0;bit<8;bit++)pixels[at+bit]=byte&(1<<bit)?255:0;
+  }
   return {width,height,pixels};
 }
 /** Noncanonical startup display. Never used to fill missing map tiles. */
 export function createInitialGlobePreview(THREE,{renderer,scene,camera,cameraUniforms,initialLandMask,gpuFrameBudget,residency,readPalette}){
-  let initialGlobe=null;
+  let initialGlobe=null,maskUploaded=false,lastDraw=null;
   function releaseInitialGlobe() {
     if (!initialGlobe)return;
     residency.remove(initialGlobe);
     scene.remove(initialGlobe);initialGlobe.geometry.dispose();
     initialGlobe.material.uniforms.landMask.value.dispose();initialGlobe.material.dispose();
-    initialGlobe=null;
+    initialGlobe=null;maskUploaded=false;lastDraw=null;
   }
   function prepareInitialGlobe() {
     if (!initialGlobe) {
@@ -78,11 +81,15 @@ export function createInitialGlobePreview(THREE,{renderer,scene,camera,cameraUni
       initialGlobe.layers.set(1);scene.add(initialGlobe);
       residency.set(initialGlobe,{...gpuResourceFootprint([geometry],[landMask]),protected:true});
     }
+    if(!maskUploaded){const texture=initialGlobe.material.uniforms.landMask.value;
+      if(!gpuFrameBudget.admitUpload(texture.image.data.byteLength,1))return false;
+      renderer.initTexture(texture);maskUploaded=true;}
     return true;
   }
   function drawInitialGlobe(globeCamera,width,height) {
-    if(!initialGlobe)return null;
+    if(!initialGlobe||!maskUploaded)return null;
     const {frame,view}=globeCamera,u=initialGlobe.material.uniforms,palette=readPalette();
+    if(lastDraw?.camera===globeCamera&&lastDraw.width===width&&lastDraw.height===height&&lastDraw.palette===palette)return 'retained';
     u.viewSize.value.set(width,height);
     u.viewCenter.value.set(frame.center[0],height-frame.center[1]);
     u.focal.value=frame.focal;
@@ -95,9 +102,9 @@ export function createInitialGlobePreview(THREE,{renderer,scene,camera,cameraUni
     // Startup/error previews upload and draw only the loading globe.
     // Canonical territorial and water geometry are activated atomically.
     const previousMask=camera.layers.mask;
-    try {camera.layers.set(1);renderer.render(scene,camera);return 'globe';}
+    try {camera.layers.set(1);renderer.render(scene,camera);lastDraw={camera:globeCamera,width,height,palette};return 'globe';}
     finally {camera.layers.mask=previousMask;}
   }
   return {prepare:prepareInitialGlobe,draw:drawInitialGlobe,dispose:releaseInitialGlobe,
-    restore:()=>{if(initialGlobe)initialGlobe.material.uniforms.landMask.value.needsUpdate=true;}};
+    restore:()=>{maskUploaded=false;lastDraw=null;if(initialGlobe)initialGlobe.material.uniforms.landMask.value.needsUpdate=true;}};
 }

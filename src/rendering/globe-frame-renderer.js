@@ -26,7 +26,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     if (has())return true;
     if (failedLineLayers.has(name)||requests.has(name))return false;
     const controller = startRequest(name);
-    load(row,'stroke', {phase:'background', priority:5, label, signal:controller.signal}).then(packet => {
+    load(row,'stroke', {phase:'background', priority:2, label, signal:controller.signal}).then(packet => {
       if (!requestCurrent(name, controller))return;
       install(packet); invalidate('three-'+name+'-ready');
     }).catch (error => {
@@ -67,19 +67,19 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     // Do not paint a newly exposed area with an incomplete old world. Hold
     // the last complete canvas until coverage and resources are verified.
     const defer = () => {
-      let previewRendered=false;
+      let previewRendered=false,previewRetained=false;
       if (!ready&&initialViewInteractive()&&surface&&camera&&viewport&&frame.projectGeneration===generation) {
         paint.refreshPalette(surface);
-        const phase=surface.drawInitialGlobe(camera,viewport.width,viewport.height)||
-          (prepareInitialPreview(context)?surface.drawInitialGlobe(camera,viewport.width,viewport.height):null);
+        const phase=prepareInitialPreview(context)?surface.drawInitialGlobe(camera,viewport.width,viewport.height):null;
         if(!phase&&initialGlobeFailureContext!==contextRevision)invalidate('three-initial-globe-pending');
-        if (phase) {
+        if(phase==='retained')previewRetained=true;
+        else if (phase) {
           onDraftRendered();previewRendered=true;
           initialGlobeFrame={frameId:frame.frameId,camera:camera.view,
             size:{width:viewport.width,height:viewport.height},dpr:viewport.dpr,phase,drawCount:++initialGlobeDrawCount};
         }
       }
-      if(previewRendered)input.onFramePresented();
+      if(previewRendered||previewRetained)input.onFramePresented();
       else if(error||lost||viewportFailure)input.onFrameUnavailable();
       else if((ready||initialViewInteractive())&&camera)input.onFrameDeferred();
       return {...base,deferred:true,previewRendered};
@@ -148,6 +148,8 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     // Only missing resources consume the existing bounded upload allowance.
     const physicalChanged=!surface.hasActivePhysical(renderPhysical);
     gpuPairPreparing=true;
+    // Initialize real paint before first offscreen geometry upload, avoiding a zero-filled texture followed by a full rewrite.
+    if(paint.needsUpdate())metrics.run('three.paint',()=>paint.updatePaint(surface,{activeSlots:geometry.activeSlots,activeSlotByKey:geometry.activeSlotByKey,features:geometry.features,bordersNeeded}));
     if(!surface.prepareGpuFrame(camera,viewport.width,viewport.height)||
       !surface.activateTerritorialChunks(geometry.territories.view,renderBase.parts)||
       !surface.activatePhysicalContext(renderPhysical)){

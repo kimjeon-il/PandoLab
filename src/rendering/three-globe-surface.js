@@ -74,7 +74,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   function prepareGpuFrame(globeCamera,width,height){updateGpuCamera(globeCamera,width,height);return paint.flush();}
   function prepareInitialGlobe(){return preview.prepare();}
   function drawInitialGlobe(globeCamera,width,height){
-    updateGpuCamera(globeCamera,width,height);deferredSize.commit();const phase=preview.draw(globeCamera,width,height);if(phase)visibleDrawCalls=renderer.info.render.calls;return phase;
+    updateGpuCamera(globeCamera,width,height);deferredSize.commit();const phase=preview.draw(globeCamera,width,height);if(phase==='globe')visibleDrawCalls=renderer.info.render.calls;return phase;
   }
   // Resident and newly activated frames share one cull/submit path.
   function prepareDraw(globeCamera,width,height,allowOptional=true,optionalFaults=new Map(),residentOnly=false,keepOutlines=false,keepLabels=false){
