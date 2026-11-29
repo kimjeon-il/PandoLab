@@ -474,6 +474,74 @@ test('Three globe keeps tiles and the graticule visible on every covered navigat
   expect(await grid()).toBeGreaterThan(0);
 });
 
+test('Three globe warm navigation reuses immutable tiles and prepared GPU buffers',async({page})=>{
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await page.addInitScript(()=>{
+  const p=WebGL2RenderingContext.prototype;
+  window.__warmGeometryWrites=0;
+  for(const name of ['bufferData','bufferSubData']){
+   const original=p[name];
+   p[name]=function(...args){
+    if(this.canvas?.closest?.('#map'))window.__warmGeometryWrites++;
+    return original.apply(this,args);
+   };
+  }
+ });
+ const requested=new Map();
+ page.on('request',request=>{
+  const path=new URL(request.url()).pathname;
+  if(/\/globe-preview\/(countries|borders|water|waters|lakes|rivers)\//.test(path))requested.set(path,(requested.get(path)??0)+1);
+ });
+ await open(page);
+ // Below the label threshold, no label layout work can obscure a geometry
+ // buffer upload. Warm both directions and the guard region before sampling.
+ await goToCoordinate(page,[3.12,45.78],2.75);
+ const box=await page.locator('#map canvas').boundingBox(),x=box.x+box.width*.5,y=box.y+box.height*.5;
+ const drag=async()=>{
+  await page.mouse.move(x,y);await page.mouse.down();
+  try{
+   for(const dx of [8,16,24,16,8,0]){
+    const before=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().frameId);
+    await page.mouse.move(x+dx,y);
+    await ready(page,'warm resident drag',{afterFrame:before});
+    const s=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats());
+    expect(s.spatialRendering.graticuleDrawCalls).toBeGreaterThan(0);
+    expect(s.spatialRendering.compactionUploadBytes).toBe(0);
+    expect(s.optionalErrors).toEqual([]);
+   }
+  }finally{await page.mouse.up();}
+  await ready(page,'warm resident settle',{settled:true});
+ };
+ await drag();await drag();
+ await expect.poll(()=>page.evaluate(()=>{
+  const s=window.__PANDOLAB_VIEWER__.rendererStats();
+  return s.loadGate.active+s.loadGate.queued+s.packetWorker.running+s.loadGate.reservedBytes;
+ }),{timeout:60000}).toBe(0);
+ // Allow the already scheduled settled refinement/prefetch to finish.
+ await page.waitForTimeout(500);
+ await expect.poll(()=>page.evaluate(()=>{
+  const s=window.__PANDOLAB_VIEWER__.rendererStats();
+  return s.loadGate.active+s.loadGate.queued+s.packetWorker.running+s.loadGate.reservedBytes;
+ }),{timeout:60000}).toBe(0);
+ const snapshot=()=>page.evaluate(()=>{
+  const s=window.__PANDOLAB_VIEWER__.rendererStats();
+  return {geometryWrites:window.__warmGeometryWrites,workerCancelled:s.packetWorker.cancelled,
+   cacheMisses:s.territorialChunkCache.misses+s.physicalCache.misses,
+   deferred:s.navigation.coverageDeferredFrames,fast:s.navigation.coveredFastFrames,
+   reclaimPasses:s.residency.reclaimPasses,draws:s.drawCount};
+ });
+ const before=await snapshot(),networkBefore=[...requested.values()].reduce((a,b)=>a+b,0);
+ await drag();
+ const after=await snapshot(),networkAfter=[...requested.values()].reduce((a,b)=>a+b,0);
+ console.log('[viewer-warm-navigation]',JSON.stringify({before,after,networkBefore,networkAfter}));
+ expect(after.geometryWrites).toBe(before.geometryWrites);
+ expect(after.workerCancelled).toBe(before.workerCancelled);
+ expect(after.cacheMisses).toBe(before.cacheMisses);
+ expect(after.deferred).toBe(before.deferred);
+ expect(after.fast).toBeGreaterThan(before.fast);
+ expect(networkAfter).toBe(networkBefore);
+});
+
 test('Three globe places and selects a built-in city at its geographic position', async ({page})=>{
  await page.goto('./?debug=1');
  await ready(page,'Three globe city startup');
