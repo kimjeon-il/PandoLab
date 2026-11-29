@@ -5,8 +5,6 @@ import { prepareGlobeSpatialPacket } from '../globe-spatial-partition.js';
 import { indexGlobeOutlineChunks } from '../globe-outline-index.js';
 import { GLOBE_HISTORY_CATALOG_VERSION } from '../globe-history-catalog.js';
 import { GLOBE_SPATIAL_CATALOG_VERSION } from '../globe-spatial-catalog.js';
-import { GLOBE_LODS } from '../globe-lod.js';
-import { createGlobeRiverJunctionGuard,simplifyGlobeRiverPacket,aggregateGlobeStrokePacket } from '../globe-river-simplification.js';
 
 const rpc = self.PandoLabWorkerRpc;
 function transfer(value) {
@@ -63,21 +61,6 @@ async function decodePacket({kind,bytes,spec,ownerCount,outlineOwners,identityCo
   return {value,transferable:kind!=='hydro'&&kind!=='catalog'&&kind!=='catalog-page'&&kind!=='spatial-catalog-page'};
 }
 rpc.install({handlers:{
-  'globe.aggregate-stored-strokes':async({packets,lod=0,errorScale=16,maxRun=512,protectedBounds=null,gridDivisions=0,preserveOwners=true},context)=>{
-    if(!Array.isArray(packets)||packets.length<1||packets.length>128||lod!==0||!Number.isFinite(errorScale)||errorScale<1||errorScale>64||
-      !Number.isInteger(maxRun)||maxRun<32||maxRun>512||!([0,20,64,128].includes(gridDivisions))||typeof preserveOwners!=='boolean'||protectedBounds!==null&&(!Array.isArray(protectedBounds)||protectedBounds.length!==6||!protectedBounds.every(Number.isFinite)))
-      throw Error('Invalid hierarchical stroke aggregate request');
-    const maxPoints=packets.reduce((sum,row)=>sum+Math.floor(row.spec.decodedBytes/24),0);
-    const decodedPackets=await Promise.all(packets.map(async row=>{
-      context.throwIfCancelled();const decoded=await decodeStoredBuffer(row.bytes,row.spec,'worker','stroke-aggregate','선형 공간 집계',context.signal);
-      validateAssetLength(decoded,row.spec,'하천 공간 집계');return decodeGlobeStrokes(decoded.buffer);
-    }));
-    context.throwIfCancelled();const guard=createGlobeRiverJunctionGuard(decodedPackets),builder=createGlobeStrokeBatchBuilder(maxPoints);
-    for(const packet of decodedPackets){context.throwIfCancelled();builder.append(packet);}
-    const simplified=simplifyGlobeRiverPacket(builder.finish(),GLOBE_LODS[lod],guard,{maxRun,errorScale,protectedBounds});
-    const aggregated=gridDivisions?aggregateGlobeStrokePacket(simplified,{gridDivisions,preserveOwners}):simplified;
-    context.throwIfCancelled();return transfer(prepareGlobeSpatialPacket(aggregated));
-  },
   'globe.combine-stored-strokes':async({packets}, context) => {
     if(!Array.isArray(packets)||packets.length<1||packets.length>64)throw Error('Invalid stored stroke batch size');
     const maxPoints=packets.reduce((sum,row)=>sum+Math.floor(row.spec.decodedBytes/24),0);
