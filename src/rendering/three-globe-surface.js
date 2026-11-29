@@ -329,8 +329,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     for(let i=0;i<ranges.length;i+=2){const first=ranges[i],end=ranges[i+1];writes.push({first,end,offset});offset+=end-first;}
     return writes;
   }
-  function copyPrefix(attribute,source,writes,count){
-    const stride=attribute.itemSize;
+  function copyPrefix(attribute,source,writes,count,stride=attribute.itemSize){
     for(const {first,end,offset} of writes)attribute.array.set(source.subarray(first*stride,end*stride),offset*stride);
     return uploadPrefix(attribute,count);
   }
@@ -452,7 +451,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
             compactIndex=new THREE.BufferAttribute(new Uint32Array(packet.indices.length),1).setUsage(THREE.DynamicDrawUsage);
             compact=makeGeometry(compactIndex);resource.markFootprint();
           }
-          stats.compactionUploadBytes+=copyPrefix(compactIndex,packet.indices,prefixWrites(ranges),count*3);
+          stats.compactionUploadBytes+=copyPrefix(compactIndex,packet.indices,prefixWrites(ranges),count*3,3);
           compact.clearGroups();compact.addGroup(0,count*3,0);compact.setDrawRange(0,count*3);
           mesh.geometry=compact;calls=1;
         }
