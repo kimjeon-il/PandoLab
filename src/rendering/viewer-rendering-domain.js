@@ -9,7 +9,6 @@ export function createViewerRenderingDomain(options) {
     contentDirty||=content;
     selectionDirty||=content;
     stats.invalidations++; stats.lastReason = reason;
-    renderer.noteFrameInvalidation?.(reason);
     if (!queued) {queued = true; requestAnimationFrame(render);}
     return true;
   }
@@ -46,7 +45,9 @@ export function createViewerRenderingDomain(options) {
       previousMovingFrameAt=blockedSince=null;sampleQuality(0,{suspended:true});return;
     }
     try {
-      const started=globalThis.performance.now(),runtime=renderer.getRuntimeState(),moving=runtime.moving===true;
+      const started=globalThis.performance.now();
+      renderer.flushInput?.();
+      const runtime=renderer.getRuntimeState(),moving=runtime.moving===true;
       const frame = prepareView({frameId:++frameId});
       if (contentDirty) {contentDirty = false; preparePlacesForPublication();}
       if (selectionDirty) {selectionDirty = false; renderer.setSelection(selectionDomain.snapshot());}
