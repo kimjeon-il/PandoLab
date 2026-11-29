@@ -5,7 +5,6 @@ import { coordinateBounds } from '../geometry/coordinate-bounds.js';
 import { layerStyle } from '../ui/layer-presentation.js';
 import { createGlobePresentationSync } from './globe-presentation-sync.js';
 import { createGlobeNeighborPrefetch } from './globe-neighbor-prefetch.js';
-import { createGlobeNavigationPrefetch } from './globe-navigation-prefetch.js';
 import { createGlobeOutlinePresentation } from './globe-outline-presentation.js';
 import { createGlobeLabelFont } from './globe-label-font.js';
 import { createGlobePaintState } from './globe-paint-state.js';
@@ -98,7 +97,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   const cancelNeighborPrefetch = () => neighbor.cancel();
   function clearPreparation() {
-    cancelNeighborPrefetch();navigationPrefetch.cancel();
+    cancelNeighborPrefetch();
     for (const name of ['country-prefetch','physical-prefetch','territory-apply','view-geometry','neighbor-prefetch','pick-click','pick-hover'])cancelRequest(name);
     geometry.clearPending();viewFailures.clear();
     catalog.cancel();drawing.clearGpuPair();surface?.cancelGpuActivations();geometry.retainCpuResources();
@@ -167,7 +166,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     return invalidate('map-retry');
   }
   function setCamera(next,{invalidateFrame=true}={}) {
-    if(!input.isMoving()){cancelNeighborPrefetch();navigationPrefetch.cancel();}camera=next;view=next.view;
+    if(!input.isMoving()){cancelNeighborPrefetch();}camera=next;view=next.view;
     if (failedViewport&&failedViewport.key!==pressureViewKey()) {
       failedViewport=null;navigationFallback=true;viewFailures.clear();clearViewPlans();
       notify('loading','지도 갱신 중');
@@ -176,7 +175,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   const input = createGlobeViewerInput({
     getCamera:() => camera, getViewport:() => viewport, setCamera, invalidate,
-    beforeMovement:()=>{cancelPressureRecoveryTimer();cancelNeighborPrefetch();navigationPrefetch.cancel();},
+    beforeMovement:()=>{cancelPressureRecoveryTimer();cancelNeighborPrefetch();},
     onMovementStart:() => deps.domains.renderingDomain.beginInteraction('three-move'),
     onMovementEnd:() => {
       onWorldFitChange();labelContent.invalidate({countries:false});
@@ -193,7 +192,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     framePreserver=createGlobeFramePreservation({canvas,host,residency,maxBytes:Math.floor(cacheBudget.totalRenderBytes*.08)});
     const listen = (type, fn) => canvas.addEventListener(type, fn, {signal:lifetime.signal});
     listen('webglcontextlost', event => {
-      event.preventDefault();cancelPressureRecoveryTimer();navigationPrefetch.cancel();lost=true;contextRevision++;
+      event.preventDefault();cancelPressureRecoveryTimer();lost=true;contextRevision++;
       framePreserver.show(generation);input.onFrameUnavailable();ready=false;
       cancelRequest('pick-click');cancelRequest('pick-hover');notify('loading','그래픽 연결 복구 중');
     });
@@ -257,7 +256,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function recoverGeometryPressure(cause) {
     if (!pressureRecovery.enter(cause))return false;
     cancelPressureRecoveryTimer();optionalPressureBlocked=true;
-    cancelNeighborPrefetch();navigationPrefetch.cancel();cancelOutlines();
+    cancelNeighborPrefetch();cancelOutlines();
     drawing.clearGpuPair();surface?.labels.cancelPending();surface?.cancelGpuActivations();labelContent.invalidate();
     // Release unpublished refinement packets without replacing the current
     // document's accepted geometry or reviving a previous historical scene.
@@ -310,9 +309,6 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     readScene:()=>({disposed,lost,moving:input.isMoving(),framePreserved,temporalPending:presentation.temporalPending(),ready,
       pendingView:geometry.pendingView,physical:geometry.physical,recovering:pressureRecovery.active(),lastAdmission:drawing?.lastAdmission??null,publishedPhysical:geometry.publishedPhysical,monthDirection,basePrepared:geometry.basePrepared,generation}),
     readMonth:()=>state.timelineCursor});
-  const navigationPrefetch=createGlobeNavigationPrefetch({planner,catalog,territorialAssets,physicalAssets,cacheBudget,residency,lodEnabled,
-    readScene:()=>({valid:ready&&!disposed&&!lost&&!error&&!framePreserved&&!presentation.temporalPending()&&!pressureRecovery.active(),
-      camera,generation,territories:geometry.territories,identity:geometry.physical?.spec.identity})});
   const reportError=(...args)=>deps.feedback.reportOperationError(...args);
   const outlines=createGlobeOutlinePresentation({paint,territorialAssets,planner,readScene:()=>({ready,camera,viewport,surface,disposed}),invalidate,reportError});
   const styles=createGlobePresentationSync({state,readPreferences:()=>deps.preferences.userPreferences,readActiveSlots:()=>geometry.activeSlotByKey,paint,labelContent});
@@ -356,7 +352,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   function syncCameraFromState(next = state.view) {
     if (!viewport)return;
-    input.resetFrameWait();navigationPrefetch.cancel();setCamera(createGlobeCamera(copyCamera(next, view), viewport));
+    input.resetFrameWait();setCamera(createGlobeCamera(copyCamera(next, view), viewport));
     if (loaded&&!input.isMoving())deps.domains.renderingDomain.invalidateViewport('three-camera-jump');
   }
   function worldFit() {
@@ -391,11 +387,11 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const drawing=createGlobeFrameRenderer({spec,state,geometry,planner,catalog,requests,paint,styles,outlines,labelFont,labelContent,presentation,input,metrics,residency,pressureRecovery,
     optionalFaults,optionalWork,load,readContext:()=>({surface,camera,viewport,view,generation,contextRevision,lost,ready,error,disposed,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved}),
     readOptionalBlocked:()=>optionalPressureBlocked,setOptionalBlocked:value=>{optionalPressureBlocked=value;},
-    checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,bordersNeeded,reportError,reportOptionalError,navigationPrefetch,
+    checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,bordersNeeded,reportError,reportOptionalError ,
     recoverGeometryPressure,failMapPreparation,reconcileResidency,invalidate,onDraftRendered:()=>{draftVisible=true;},onPickingChanged:()=>{pickingChanged=true;}});
   function detailStats(){
-    const rows=acceptedRiverChunks,segments=rows.reduce((sum,row)=>sum+row.packet.count,0),submitted=surface?.coverageStats()?.roles.detail.actual;
-    return {requestedChunks:rows.length,visibleChunks:rows.length,activeSegments:segments,submittedDrawParts:submitted?.draws??0,submittedSegments:submitted?.primitives??0};
+    const rows=acceptedRiverChunks,segments=rows.reduce((sum,row)=>sum+row.packet.count,0);
+    return {requestedChunks:rows.length,visibleChunks:rows.length,activeSegments:segments};
   }
   const buildPickSnapshot=createGlobePickSnapshotBuilder();
   function publishPickSnapshot(draw){
@@ -532,19 +528,19 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         generation:lastFrame.projectGeneration, month:publishedMonth, camera:lastCamera.view, size:lastFrame.size, dpr:lastFrame.dpr,
         territorialSlots:acceptedTerritories.slots, riverDetailChunks:acceptedRiverChunks.length,
         riverDetailSegments:acceptedRiverChunks.reduce((count,row) => count+row.packet.count,0)}:null,
-      drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,geometryCoverage:surface?.coverageStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),
+      drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),
       geometryLod:{requested:currentGeometryLod(),displayed:acceptedPhysical?.plan.lod??null,finest:GLOBE_FINE_LOD,enabled:lodEnabled},
       geometryPressureRecovery:pressureRecovery.stats(),
       draftVisible,errorCode:lastFailureCode,viewportError:failedViewport?.cause?.message??null,optionalErrors:[...optionalFaults].map(([kind,cause])=>({kind,code:cause?.code??null,message:cause?.message??String(cause)})),pickingError:pickingFailure?.message??null,
       countrySlotCount:acceptedTerritories.slots.length, activeHistoricalTerritories:acceptedTerritories.slots.filter(slot => slot>=baseSlots.length).length,
       physicalWaterIds:acceptedPhysical?.spec.waters.map(row => row.id)??[], visibleWaterChunks:acceptedPhysical?.waters.length??0,
-      baseChunks:geometry.publishedBase?.parts.filter(row => row.role==='country'&&row.historySlot===undefined).length??0, territorialChunks:geometry.publishedBase?.parts.length??0, neighborPrefetch:neighbor.stats(),navigationPrefetch:navigationPrefetch.stats(),
+      baseChunks:geometry.publishedBase?.parts.filter(row => row.role==='country'&&row.historySlot===undefined).length??0, territorialChunks:geometry.publishedBase?.parts.length??0, neighborPrefetch:neighbor.stats(),
       countryLabelCount:surface?.labels.visibleCount(false)??0,
       placeLabelCount:surface?.labels.visibleCount(true)??0, riverDetail:detailStats(),
       labelAtlasEntries:surface?.labels.atlasEntryCount()??0,
       territorialChunkCache:territorialAssets.stats(), historyCatalog:history.stats(),spatialCatalog:catalog.stats(), historicalMetadata:history.index.stats(), temporalPresentation:geometry.temporalStats(), paintWork:{...paint.stats(), ...outlines.stats(), ...labelContent.stats()}, physicalCache:physicalAssets.stats(), residentCache:surface?.cacheStats()??null,
       labelAtlas:surface?.labels.cacheStats()??null, hydroTextureUploads:surface?.hydroUploadStats()??null, packetWorker:packetTasks.stats(), workScheduler:workScheduler.stats(), residency:residency.stats(), persistence:assetReader.stats(), loadGate:loadGate.stats(), errorMessage:error?.message??null, initialLoading}),
-    dispose() {drawing.clearGpuPair();navigationPrefetch.cancel();cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); history.dispose();catalog.dispose(); territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose();framePreserver?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
+    dispose() {drawing.clearGpuPair();cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); history.dispose();catalog.dispose(); territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose();framePreserver?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
       acceptedPick = acceptedPhysical = hydroMetadata = null; drawing.reset(); geometry.dispose();
       acceptedRiverChunks = []; hydroSlots.clear(); paint.dispose(); labelContent.dispose(); clearViewPlans(); surface=null;},
   });

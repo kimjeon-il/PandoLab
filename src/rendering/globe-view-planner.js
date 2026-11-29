@@ -177,12 +177,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     return {key:JSON.stringify([identity,historical,territorial,physical]),historical,territorial,physical,context,pages};
     },viewContext);
   }
-  function speculativePlan(prepared,identity,selection,context){
-    const lod=selectGlobeLod({zoom:context.view.zoom,enabled:lodEnabled});
-    const base=territorialPlan(prepared,0,null,lod,selection,context),physical=physicalPlan(identity,0,null,lod,selection,context);
-    return {base,physical,lod,cost:activeCost(base,physical)};
-  }
   const basePlanKey = rows => {let key = planKeys.get(rows); if (key===undefined) {key = globeChunkPlanKey(rows); planKeys.set(rows, key);}return key;};
   return {currentGeometryLod,basePlanKey,viewCull,strokePadding,physicalPlan,territorialPlan,territorialContext,activeCost,navigationMargins,
-    admitView,catalogRequest,speculativePlan,clear:clearViewPlans,clearAdmission:()=>{admissionCache=null;}};
+    admitView,catalogRequest,clear:clearViewPlans,clearAdmission:()=>{admissionCache=null;}};
 }

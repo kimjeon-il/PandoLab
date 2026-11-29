@@ -493,10 +493,10 @@ test('Three globe keeps tiles and the graticule visible on every covered navigat
         return Math.min(...last);
       },{timeout:45000,message:'France inland fill '+stage}).toBeGreaterThanOrEqual(.5);
     }finally{console.log('[viewer-france-patches]',JSON.stringify({stage,samples,matchingFractions:last}));}
-    const coverage=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryCoverage);
-    expect(coverage?.complete).toBe(true);
-    expect(coverage.roles.country.actual.draws).toBeGreaterThan(0);
-    expect(coverage.roles.border.actual.draws).toBeGreaterThan(0);
+    const spatial=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().spatialRendering);
+    expect(spatial.meshDrawCalls).toBeGreaterThan(0);
+    expect(spatial.submittedTriangles).toBeGreaterThan(0);
+    expect(spatial.strokeDrawCalls).toBeGreaterThan(0);
   };
   await checkFill('before drag');
   const canvas=page.locator('#map canvas'),box=await canvas.boundingBox();
@@ -705,7 +705,6 @@ test('Three globe switches to changed historical meshes and reuses them on retur
   await expect.poll(active).toEqual({month:value,slots:expected,count:expected.length,
    changed:expected.filter(slot=>slot>=baseCount).length});
   expect((await camera(page)).camera).toEqual(initialCamera);
-  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryCoverage?.complete)).toBe(true);
  };
  await assertMonth(base.month);
  await month(page,'2020-12');
@@ -850,13 +849,10 @@ test('Three globe switches historical territories and water in the same dated fr
  expect(dated.territories).toBeLessThan(before.territories);
  expect((await camera(page)).camera).toEqual(initialCamera);
  await expect.poll(colorAtAral,{timeout:15000}).toEqual([255,255,255]);
- const coverage=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryCoverage);
- await expect.poll(async()=> (await coverage())?.complete).toBe(true);
- expect((await coverage()).roles.water.actual.draws).toBeGreaterThan(0);
+
  await month(page,before.month);
  expect(await state()).toEqual(before);
  await expect.poll(colorAtAral,{timeout:15000}).toEqual(land);
- await expect.poll(async()=> (await coverage())?.complete).toBe(true);
 });
 
 test('Three globe selects rendered rivers and dated water with Core identities',async({page})=>{
@@ -931,7 +927,6 @@ test('Dniester Liman and two Finnish lakes render as Hydro over territory',async
         pixel=await readGeographicPixel(page,coordinate);return pixel;
       },{timeout:45000,message:(enabled?'Visible Hydro lake':'Territorial fill')+' at '+coordinate.join(',')}).toEqual(expected);
     }finally{console.log('[viewer-lake-pixel]',JSON.stringify({coordinate,enabled,expected,actual:pixel}));}
-    expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryCoverage?.complete)).toBe(true);
   };
   await sample(false,territory);await sample(true,[255,255,255]);
  };
@@ -1330,32 +1325,6 @@ test('Viewer A/B frame benchmark',async({browser,baseURL},testInfo)=>{
   test.setTimeout(40*60*1000);
   const {runFrameBenchmark}=await import('./frame-benchmark.mjs');
   await runFrameBenchmark({browser,baseURL,testInfo,open,ready,goToCoordinate});
-});
-
-
-test('Three globe stages actual immutable buffer uploads away from the visible framebuffer',async({page})=>{
-  await page.addInitScript(()=>{
-    const proto=WebGL2RenderingContext.prototype,targets=new WeakMap();
-    window.__globePreflightUploads={offscreen:0,visible:0};
-    const bind=proto.bindFramebuffer,buffer=proto.bufferData;
-    proto.bindFramebuffer=function(target,framebuffer){
-      if(target===this.FRAMEBUFFER||target===this.DRAW_FRAMEBUFFER)targets.set(this,framebuffer);
-      return bind.call(this,target,framebuffer);
-    };
-    proto.bufferData=function(target,source,...rest){
-      if(this.canvas?.closest?.('#map')&&(target===this.ARRAY_BUFFER||target===this.ELEMENT_ARRAY_BUFFER)&&
-        (typeof source==='number'?source:source?.byteLength??0)>=4096){
-        window.__globePreflightUploads[targets.get(this)?'offscreen':'visible']++;
-      }
-      return buffer.call(this,target,source,...rest);
-    };
-  });
-  await open(page);
-  await goToCoordinate(page,[10,45],6);
-  const stats=await page.evaluate(()=>({uploads:window.__globePreflightUploads,
-    gpu:window.__PANDOLAB_VIEWER__.rendererStats().gpuFrame?.preupload}));
-  expect(stats.uploads.offscreen).toBeGreaterThan(0);
-  expect(stats.gpu.geometryUploads).toBeGreaterThan(0);
 });
 
 

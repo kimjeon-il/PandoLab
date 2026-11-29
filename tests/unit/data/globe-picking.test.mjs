@@ -177,23 +177,3 @@ test('pick indexes build on demand and are not reused after backing packets chan
   assert.notEqual(next.index,first.index);
   assert.equal(next.index.query(()=>true)[0],b);
 });
-
-
-test('in-place broad phase exactly matches source order for dense and adversarial bounds',async()=>{
-  const {createGlobePacketIndex}=await import('../../../src/rendering/globe-picking.js');
-  const n=process.env.PANDOLAB_SCALE_STRESS==='1'?100_000:4000;
-  let seed=123456;
-  const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
-  const rows=Array.from({length:n},(_,id)=>{
-    const x=random()*2-1,y=random()*2-1,z=random()*2-1;return {id,bounds:[x,y,z,x+.002,y+.002,z+.002]};
-  });
-  const index=createGlobePacketIndex(rows,row=>row.bounds);
-  for(let i=0;i<30;i++){
-    const x=i/15-1,predicate=b=>b[0]<=x+.08&&b[3]>=x-.08&&b[1]<.1&&b[4]>-.1&&b[2]<.1&&b[5]>-.1;
-    assert.deepEqual(index.query(predicate),rows.filter(row=>predicate(row.bounds)));
-  }
-  const coincident=rows.slice(0,1024).map(row=>({...row,bounds:[0,0,0,1,1,1]})).reverse();
-  const dense=createGlobePacketIndex(coincident,row=>row.bounds);
-  assert.deepEqual(dense.query(()=>true),coincident);
-  assert.deepEqual(await dense.queryCooperative(()=>true,{step:()=>null,check(){}}),coincident);
-});

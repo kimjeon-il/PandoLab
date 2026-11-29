@@ -743,30 +743,6 @@ test('unchanged protected cache metadata does not re-account backing buffers',as
 });
 
 
-test('globe immutable uploads are preflighted offscreen, budgeted and reused until context restoration',async()=>{
-  const {createGlobeGpuPreupload}=await import('../../../src/rendering/globe-gpu-preupload.js');
-  const {createGlobeGpuFrameBudget}=await import('../../../src/rendering/globe-gpu-frame-budget.js');
-  class Scene { constructor(){this.children=[];} add(row){this.children.push(row);} remove(row){this.children=this.children.filter(value=>value!==row);} }
-  class Mesh {constructor(geometry,material){this.geometry=geometry;this.material=material;}}
-  class WebGLRenderTarget {dispose(){}}
-  const budget=createGlobeGpuFrameBudget({limits:{createBytes:16,createOperations:2,maxSingleCreateBytes:16,
-    uploadBytes:16,uploadOperations:1,maxSingleUploadBytes:16,compactionBytes:0}});
-  let target=null,draws=0,textures=0;
-  const renderer={getRenderTarget:()=>target,setRenderTarget:next=>{target=next;},initTexture:()=>textures++,
-    render(scene){assert.ok(target instanceof WebGLRenderTarget);assert.equal(scene.children.length,1);
-      assert.equal(scene.children[0].geometry.drawRange.count,3);draws++;}};
-  const make=()=>({geometry:{attributes:{position:{array:new Float32Array(3),count:3}},index:null,
-    drawRange:{start:0,count:Infinity},setDrawRange(start,count){this.drawRange={start,count};}},material:{}});
-  const a=make(),b=make(),texture={texture:{image:{data:new Uint8Array(4)}}};
-  const pre=createGlobeGpuPreupload({Scene,Mesh,WebGLRenderTarget},{renderer,camera:{},budget});
-  budget.beginFrame(1);assert.equal(pre.prepare([a,b],[texture]),false);assert.equal(textures,1);assert.equal(draws,0);
-  budget.beginFrame(2);assert.equal(pre.prepare([a,b],[texture]),false);assert.equal(draws,1);
-  budget.beginFrame(3);assert.equal(pre.prepare([a,b],[texture]),true);assert.equal(draws,2);
-  assert.equal(a.geometry.drawRange.count,Infinity);assert.equal(target,null);
-  budget.beginFrame(4);assert.equal(pre.prepare([a,b],[texture]),true);assert.equal(draws,2);assert.equal(textures,1);
-  pre.restore();assert.equal(pre.ready([a,b],[texture]),false);pre.dispose();
-});
-
 test('deferred globe frames bound pending input and allow a fresh gesture to escape a cold stall',async()=>{
   const {createGlobeViewerInput}=await import('../../../src/map/globe-viewer-input.js');
   let time=0,applied=0;const reasons=[],listeners=new Map();
@@ -837,28 +813,6 @@ test('dated prefetch hands the prepared geometry pair directly to temporal apply
   geometry.dispose();
 });
 
-test('globe packet and canonical submission audit rejects omitted and shortened geometry',async()=>{
-  const {assertGlobePacketCoverage,createGlobeSubmissionAudit}=await import('../../../src/rendering/globe-submission-audit.js');
-  const row={key:'lake',kind:'mesh',first:0,end:2};
-  const packet={indices:new Uint32Array(6),spatial:{count:2}};
-  assert.doesNotThrow(()=>assertGlobePacketCoverage(row,packet));
-  assert.throws(()=>assertGlobePacketCoverage(row,{indices:new Uint32Array(3),spatial:{count:1}}),{code:'PL-THREE-GEOMETRY-COVERAGE'});
-  const stroke={key:'river',kind:'stroke',first:0,end:4};
-  assert.throws(()=>assertGlobePacketCoverage(stroke,{count:4,spatialParts:[{first:0,end:2,packet:{count:2},index:{count:2}}]}),{code:'PL-THREE-GEOMETRY-COVERAGE'});
-  const audit=createGlobeSubmissionAudit(),lake={geometry:{index:{count:6},drawRange:{start:0,count:Infinity}}},river={geometry:{instanceCount:4}};
-  audit.track(lake,'lake');audit.track(river,'river',true);
-  audit.beginPlan();audit.expect(lake,2);audit.expect(river,4);audit.beginSubmission();lake.onAfterRender();
-  assert.throws(()=>audit.finishSubmission(),{code:'PL-THREE-GEOMETRY-COVERAGE'});
-  assert.equal(audit.stats().missingDraws,1);
-  audit.beginSubmission();lake.onAfterRender();river.onAfterRender();
-  assert.equal(audit.finishSubmission().complete,true);
-  audit.beginSubmission();lake.onAfterRender();river.geometry.instanceCount=3;river.onAfterRender();
-  assert.throws(()=>audit.finishSubmission(),{code:'PL-THREE-GEOMETRY-COVERAGE'});
-  assert.equal(audit.stats().wrongPrimitiveCounts,1);
-  audit.beginPlan();audit.expect(lake,2);audit.beginSubmission();lake.onAfterRender();
-  assert.equal(audit.finishSubmission().complete,true);
-});
-
 test('residency evicts unused speculation before revisits and preserves zero-byte CPU aliases',async()=>{
   const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
   const ledger=createRenderResidencyBudget(100),shared=new ArrayBuffer(40),victims=[];
@@ -880,7 +834,7 @@ test('residency evicts unused speculation before revisits and preserves zero-byt
 
 
 test('GPU staging resumes the first unavailable item without repeating ready batches',async()=>{
-  const {advanceGlobeStage}=await import('../../../src/rendering/globe-gpu-preupload.js');
+  const {advanceGlobeStage}=await import('../../../src/rendering/globe-gpu-stage.js');
   const progress=new Map(),items=[1,2,3,4],attempts=[];
   let allowance=2;
   const prepare=item=>{attempts.push(item);return allowance-->0?'gpu-'+item:null;};
@@ -893,18 +847,6 @@ test('GPU staging resumes the first unavailable item without repeating ready bat
   assert.equal(advanceGlobeStage(progress,'mesh',items,prepare).rows,second.rows);
   assert.deepEqual(attempts,[1,2,3,3,4]);
   allowance=1;assert.deepEqual(advanceGlobeStage(progress,'mesh',[5],prepare).rows,['gpu-5']);
-});
-
-test('stable frame culling never changes the exact conservative decision for new or retained bounds',async()=>{
-  const {createGlobeFrameCullCache,createGlobeRangeCuller}=await import('../../../src/rendering/globe-spatial-partition.js');
-  const frame=x=>({eye:[0,0,3],right:[1,0,0],up:[0,1,0],forward:[0,0,-1],focal:500,center:[400+x,300]});
-  const cache=createGlobeFrameCullCache(),bounds=[[0,0,.95,.05,.05,1],[-.05,-.05,-1,.05,.05,-.95]];
-  for(const offset of [0,.001,.002,30,400,-400,0]){
-    const f=frame(offset),query=cache.begin(f,800,600)(24),exact=createGlobeRangeCuller(f,800,600,24);
-    for(const box of [...bounds,[.7,-.1,.65,.75,.1,.71]])assert.equal(query(box),exact(box));
-    for(const box of bounds)assert.equal(query(box),exact(box));
-  }
-  assert.ok(cache.stats().hits>0);assert.ok(cache.stats().stableViews>0);
 });
 
 test('outline window keeps the same selected GPU owners while moving and switches only to the requested LOD',async()=>{
@@ -1023,36 +965,6 @@ test('startup catalog preparation waits only for required pages and reuses its a
   for(let i=0;i<24;i++)await Promise.resolve();
   assert.equal(reads.length,2);owner.dispose();ledger.dispose();
 });
-
-test('large immutable packet stress preserves all triangles and river segments',{skip:process.env.PANDOLAB_SCALE_STRESS!=='1'},async()=>{
-  const {prepareGlobeSpatialPacket}=await import('../../../src/rendering/globe-spatial-partition.js');
-  const {assertGlobePacketCoverage}=await import('../../../src/rendering/globe-submission-audit.js');
-  const n=32768,blocks=32;let triangles=0,vertices=0,segments=0;
-  const assertPermutation=order=>{
-    const seen=new Uint8Array(order.length);
-    for(const i of order){assert.ok(i<seen.length&&!seen[i]);seen[i]=1;}
-    assert.ok(seen.every(Boolean));
-  };
-  for(let block=0;block<blocks;block++){
-    const positions=new Float32Array(n*9),residuals=new Float32Array(n*9),indices=new Uint32Array(n*3),slots=new Uint16Array(n*3);
-    for(let i=0;i<n;i++){
-      const x=(i%256)/256*.2+block*.001,y=Math.floor(i/256)/128*.2,z=.95;
-      positions.set([x,y,z,x+.0001,y,z,x,y+.0001,z],i*9);
-      indices[i*3]=i*3;indices[i*3+1]=i*3+1;indices[i*3+2]=i*3+2;slots.fill(block,i*3,i*3+3);
-    }
-    const packet=prepareGlobeSpatialPacket({positions,residuals,indices,slots});
-    assertGlobePacketCoverage({key:'mesh-'+block,kind:'mesh',first:0,end:n},packet);assertPermutation(packet.spatial.order);
-    triangles+=packet.spatial.count;vertices+=positions.length/3;
-    const points=new Float32Array((n+1)*6),endpointIndices=new Uint32Array(n*2);
-    for(let i=0;i<=n;i++){points[i*6]=i%256*.0001;points[i*6+1]=Math.floor(i/256)*.0001;points[i*6+2]=.95;}
-    for(let i=0;i<n;i++){endpointIndices[i*2]=i;endpointIndices[i*2+1]=i+1;}
-    const stroke=prepareGlobeSpatialPacket({count:n,points,endpointIndices,widths:new Float32Array(),ownerGroups:new Uint16Array(n)});
-    assertGlobePacketCoverage({key:'river-'+block,kind:'stroke',first:0,end:n},stroke);
-    for(const part of stroke.spatialParts){assertPermutation(part.index.order);segments+=part.packet.count;}
-  }
-  assert.equal(triangles,1_048_576);assert.equal(vertices,3_145_728);assert.equal(segments,1_048_576);
-});
-
 
 test('unchanged outline owner bytes do not require a dynamic upload on reactivation',async()=>{
   const {planGlobeOutlineRoleWrites}=await import('../../../src/rendering/globe-outline-cache.js');

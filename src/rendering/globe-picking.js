@@ -129,75 +129,42 @@ export async function pickGlobeStrokeSlotsCooperative(packet, index, camera, poi
 
 /** Broad phase across active packets. Median splitting on actual bound
   * centres keeps disjoint water/territory packets out of the query entirely. */
-// Partition the shared entry array in place. Recursive full sorts and
-// copied child arrays multiply memory and CPU work on dense catalogs.
-export function createGlobePacketIndex(rows,boundsOf){
-  const entries=[];
-  for(let order=0;order<rows.length;order++){
-    const row=rows[order],bounds=boundsOf(row);
-    if(bounds)entries.push({row,order,bounds});
-  }
-  const swap=(a,b)=>{const tmp=entries[a];entries[a]=entries[b];entries[b]=tmp;};
-  function median(first,end,middle,axis){
-    const compare=(a,b)=>a.bounds[axis]+a.bounds[axis+3]-b.bounds[axis]-b.bounds[axis+3]||a.order-b.order;
-    let lo=first,hi=end-1,attempts=0;
-    // Median-of-three pivot plus a bounded fallback protects adversarial data.
-    while(lo<hi){
-      if(++attempts>2*Math.ceil(Math.log2(end-first+1))+4){
-        const sorted=entries.slice(lo,hi+1).sort(compare);
-        for(let i=0;i<sorted.length;i++)entries[lo+i]=sorted[i];
-        break;
-      }
-      const mid=(lo+hi)>>1;
-      if(compare(entries[lo],entries[mid])>0)swap(lo,mid);
-      if(compare(entries[mid],entries[hi])>0)swap(mid,hi);
-      if(compare(entries[lo],entries[mid])>0)swap(lo,mid);
-      const pivot=entries[mid];let i=lo,j=hi;
-      while(i<=j){
-        while(compare(entries[i],pivot)<0)i++;
-        while(compare(entries[j],pivot)>0)j--;
-        if(i<=j)swap(i++,j--);
-      }
-      if(middle<=j)hi=j;else if(middle>=i)lo=i;else break;
+export function createGlobePacketIndex(rows, boundsOf) {
+  const entries = rows.map((row, order) => ({row, order, bounds:boundsOf(row)})).filter(row => row.bounds);
+  function build(items) {
+    if (!items.length)return null;
+    const bounds = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (const {bounds:box} of items)for (let axis = 0; axis<3; axis++) {
+      bounds[axis] = Math.min(bounds[axis], box[axis]); bounds[axis+3] = Math.max(bounds[axis+3], box[axis+3]);
     }
+    if (items.length<=4)return {bounds, items};
+    let axis = 0;
+    for (let i = 1; i<3; i++)if (bounds[i+3]-bounds[i]>bounds[axis+3]-bounds[axis])axis = i;
+    items.sort((a, b) => a.bounds[axis]+a.bounds[axis+3]-b.bounds[axis]-b.bounds[axis+3]||a.order-b.order);
+    const middle = items.length>>1;
+    return {bounds, left:build(items.slice(0, middle)), right:build(items.slice(middle))};
   }
-  function build(first,end){
-    if(first===end)return null;
-    const bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
-    for(let i=first;i<end;i++){
-      const box=entries[i].bounds;
-      for(let axis=0;axis<3;axis++){
-        bounds[axis]=Math.min(bounds[axis],box[axis]);bounds[axis+3]=Math.max(bounds[axis+3],box[axis+3]);
-      }
+  const root = build(entries);
+  function query(predicate) {
+    const found = [];
+    function visit(node) {
+      if (!node||!predicate(node.bounds))return;
+      if (node.items) {for (const item of node.items)if (predicate(item.bounds))found.push(item);}
+      else {visit(node.left); visit(node.right);}
     }
-    if(end-first<=4)return {bounds,first,end};
-    let axis=0;
-    for(let i=1;i<3;i++)if(bounds[i+3]-bounds[i]>bounds[axis+3]-bounds[axis])axis=i;
-    const middle=first+((end-first)>>1);median(first,end,middle,axis);
-    return {bounds,left:build(first,middle),right:build(middle,end)};
+    visit(root);
+    return found.sort((a, b) => a.order-b.order).map(item => item.row);
   }
-  const root=build(0,entries.length),ordered=found=>found.sort((a,b)=>a.order-b.order).map(item=>item.row);
-  function visitLeaf(node,predicate,found){
-    for(let i=node.first;i<node.end;i++){const item=entries[i];if(predicate(item.bounds))found.push(item);}
-  }
-  function query(predicate){
-    const found=[],stack=root?[root]:[];
-    while(stack.length){
-      const node=stack.pop();if(!predicate(node.bounds))continue;
-      if(node.first!==undefined)visitLeaf(node,predicate,found);
-      else stack.push(node.right,node.left);
+  async function queryCooperative(predicate, budget) {
+    const found = [], stack = root?[root]:[];
+    while (stack.length) {
+      const pause = budget.step(); if (pause)await pause;
+      const node = stack.pop();
+      if (!predicate(node.bounds))continue;
+      if (node.items) {for (const item of node.items)if (predicate(item.bounds))found.push(item);}
+      else {stack.push(node.right, node.left);}
     }
-    return ordered(found);
+    budget.check(); return found.sort((a, b) => a.order-b.order).map(item => item.row);
   }
-  async function queryCooperative(predicate,budget){
-    const found=[],stack=root?[root]:[];
-    while(stack.length){
-      const pause=budget.step();if(pause)await pause;
-      const node=stack.pop();if(!predicate(node.bounds))continue;
-      if(node.first!==undefined)visitLeaf(node,predicate,found);
-      else stack.push(node.right,node.left);
-    }
-    budget.check();return ordered(found);
-  }
-  return {query,queryCooperative};
+  return {query, queryCooperative};
 }

@@ -275,38 +275,3 @@ export function prepareGlobeSpatialPacket(packet, {outline = false} = {}) {
   }
   return {...packet, spatialParts:parts, spatialBounds:globeSpatialUnion(parts.map(row => row.index.rootBounds))};
 }
-
-
-// Reuse only culling decisions with a conservative, proven unchanged
-// separating-plane margin. Unknown bounds are always checked at the new
-// camera; no approximation or geometry precision change is involved.
-export function createGlobeFrameCullCache({limit=24}={}){
-  const rows=new Map(),counters={hits:0,tests:0,stableViews:0};
-  function begin(frame,width,height){
-    return padding=>{
-      let row=rows.get(padding);
-      if(row?.frame===frame&&row.width===width&&row.height===height)return row.query;
-      const baseline=row?.baseline;
-      const stable=baseline?.test.stableFor(frame,width,height);
-      const test=createGlobeRangeCuller(frame,width,height,padding,{track:true});
-      const current={test,results:new WeakMap()};
-      const base=stable?baseline:current;
-      if(stable)counters.stableViews++;
-      const query=(bounds,at=0)=>{
-        if(at!==0){counters.tests++;return test(bounds,at);}
-        if(base.results.has(bounds)){counters.hits++;return base.results.get(bounds);}
-        if(current.results.has(bounds)){counters.hits++;return current.results.get(bounds);}
-        counters.tests++;
-        const result=test(bounds);
-        current.results.set(bounds,result);
-        if(base!==current&&base.test(bounds)===result)base.results.set(bounds,result);
-        return result;
-      };
-      row={frame,width,height,baseline:base,query};
-      rows.delete(padding);rows.set(padding,row);
-      if(rows.size>limit)rows.delete(rows.keys().next().value);
-      return query;
-    };
-  }
-  return {begin,clear:()=>rows.clear(),stats:()=>({...counters,paddings:rows.size})};
-}
