@@ -41,6 +41,12 @@ const vertexShader = `
   #ifdef WIDTH_PROFILE
     attribute float sourceWidth;
   #endif
+  #ifdef BORDER_OWNERS
+    attribute float ownerGroup;
+    uniform sampler2D borderVisibility;
+    uniform vec2 borderSize;
+    uniform float borderCount;
+  #endif
   #ifdef OUTLINE_OWNERS
     attribute float ownerGroup;
     uniform vec2 outlineStyles[5];
@@ -61,6 +67,12 @@ const vertexShader = `
     strokeRadius = radius;
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
     if (zoom < minZoom) return;
+    #ifdef BORDER_OWNERS
+      if(ownerGroup >= 0.0 && ownerGroup < borderCount) {
+        vec2 pixel = vec2(mod(ownerGroup,borderSize.x),floor(ownerGroup/borderSize.x));
+        if(texture2D(borderVisibility,(pixel+0.5)/borderSize).r < 0.5) return;
+      }
+    #endif
     #ifdef WIDTH_PROFILE
       strokeRadius *= mix(sourceWidth, max(1.5, sourceWidth), clamp(4.0 - zoom, 0.0, 1.0));
     #endif
@@ -143,7 +155,7 @@ export function createGlobeStrokePointTexture(THREE, points, maxTextureSize) {
   return {texture, bytes:data.byteLength, uniforms:{pointCoordinates:{value:texture}, pointTextureWidth:{value:width}, pointTextureMask:{value:width-1}, pointTextureShift:{value:shift}}};
 }
 
-export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, viewport, margin, multisampling, order, minZoom = -2, outlineUniforms, hydroUniforms, pointUniforms, sharedMaterial }) {
+export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, viewport, margin, multisampling, order, minZoom = -2, outlineUniforms, hydroUniforms, borderUniforms, pointUniforms, sharedMaterial }) {
   const geometry = new THREE.InstancedBufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(Float32Array.of(0, -1, 0, 1, -1, 0, 0, 1, 0, 1, 1, 0), 3));
   geometry.setIndex([0, 1, 2, 2, 1, 3]);
@@ -156,14 +168,14 @@ export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, 
     geometry.setAttribute('endpointIndices', endpoints);
   }
   if (packet.widths.length) geometry.setAttribute('sourceWidth', new THREE.InstancedBufferAttribute(packet.widths, 1));
-  if (outlineUniforms||hydroUniforms) geometry.setAttribute('ownerGroup', new THREE.InstancedBufferAttribute(packet.ownerGroups, 1));
+  if (outlineUniforms||hydroUniforms||borderUniforms) geometry.setAttribute('ownerGroup', new THREE.InstancedBufferAttribute(packet.ownerGroups, 1));
   geometry.instanceCount = packet.count;
   const material = sharedMaterial??new THREE.ShaderMaterial({ vertexShader, fragmentShader,
     depthTest: false, depthWrite: false, alphaToCoverage: multisampling, transparent: !multisampling,
     defines: { ...(direct?{DIRECT_ENDPOINTS:1}:{}), ...(packet.widths.length?{WIDTH_PROFILE:1}:{}), ...(outlineUniforms?{OUTLINE_OWNERS:1}:{}),
-      ...(hydroUniforms?{RIVER_PALETTE:1}:{}) },
+      ...(hydroUniforms?{RIVER_PALETTE:1}:{}), ...(borderUniforms?{BORDER_OWNERS:1}:{}) },
     uniforms: { ...cameraUniforms, viewport, margin, minZoom: { value: minZoom },
       radius: { value: style.width / 2 }, strokeColor: { value: new THREE.Color(style.color) },
-      strokeOpacity:{value:style.opacity??1}, ...pointUniforms, ...outlineUniforms, ...hydroUniforms } });
+      strokeOpacity:{value:style.opacity??1}, ...pointUniforms, ...outlineUniforms, ...hydroUniforms, ...borderUniforms } });
   return createGlobeMesh(THREE, geometry, material, order);
 }
