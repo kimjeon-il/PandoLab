@@ -72,7 +72,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const temporalReuse = {countryPreparationsSkipped:0, physicalPreparationsSkipped:0, unchangedGeometryTransitions:0};
   const pendingOutlines = new Map(), requestScopes = new Map();
   let prefetchTerritoryPlan = null, prefetchPhysical = null, visiblePhysicalPlan = null, publishedPhysical = null;
-  let basePrepared = null, basePreparing = null, publishedBase = null, baseJobRequired = false, physicalJobRequired = false;
+  let basePrepared = null, basePreparing = null, basePreparingContext = null, publishedBase = null;
   const baseFailures = createGlobePlanFailures({residency, onRetry:() => invalidate('three-territory-memory-recovered')});
   const physicalFailures = createGlobePlanFailures({residency, onRetry:() => invalidate('three-physical-memory-recovered')});
   let neighborTimer = null, neighborIdleOff = null, publishedMonth = null, monthDirection = 0;
@@ -1020,16 +1020,16 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (covered&&(!ready||framePreserved||presentation.temporalPending()))return true;
     // During motion, keep common requests and warm a margin rather than
     // waiting until the next missing chunk enters the viewport.
-    const target = (covered||ready)?admission.margin.base:required, key = context+'|'+basePlanKey(target);
+    const target = covered?admission.margin.base:required, key = context+'|'+basePlanKey(target);
     if (covered&&basePlanKey(basePrepared.plan)===basePlanKey(target)) {
       baseFailures.clear();
       if (basePreparing&&!requestScopes.has('territory-apply')) {cancelRequest('base-view'); basePreparing = null; retainCpuResources();}
       return true;
     }
-    if (basePreparing&&basePlanKey(basePreparing)===basePlanKey(target)&&(!covered?baseJobRequired:true))return covered;
+    if(basePreparing&&basePreparingContext===context&&globeChunkSetContains(basePreparing,required))return covered;
     if (!baseFailures.allow(key, !covered&&!retainedCoverage))return covered;
     const controller = startRequest('base-view'), expectedGeneration = generation, expectedTerritories = territories;
-    basePreparing = target; baseJobRequired = !covered; retainCpuResources();
+    basePreparing = target; basePreparingContext=context; retainCpuResources();
     territorialAssets.prepare(target, {signal:controller.signal, priority:covered?5:20}).then(parts => {
       if (!requestCurrent('base-view', controller)||generation!==expectedGeneration||territories!==expectedTerritories)return;
       basePrepared = {plan:target, parts, context}; baseFailures.clear(); pickingChanged = true; invalidate('three-territory-chunks-ready');
@@ -1045,7 +1045,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       else if (current&&!sameRequired&&!baseWithinAdmission(basePrepared,current))invalidate('three-required-territory-retry');
       else if (failure==='permanent')deps.feedback.reportOperationError(error,'추가 영토·국경선 형상을 불러오지 못했습니다.','PL-THREE-BASE-CHUNK-001');
     }).finally(() => {
-      if (requestScopes.get('base-view')===controller) {basePreparing = null; retainCpuResources();}
+      if (requestScopes.get('base-view')===controller) {basePreparing = basePreparingContext = null; retainCpuResources();}
       controller.abort(); finishRequest('base-view', controller);
     });
     return covered;
@@ -1054,16 +1054,16 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (!physical)return false;
     const required=admission.physical,covered=physicalWithinAdmission(physical,admission);
     if (covered&&(!ready||framePreserved||presentation.temporalPending()))return true;
-    const target = (covered||ready)?admission.margin.physical:required;
+    const target = covered?admission.margin.physical:required;
     if (physical.plan.key===target.key) {
       physicalFailures.clear();
       if (visiblePhysicalPlan) {cancelRequest('physical-view'); visiblePhysicalPlan = null; retainCpuResources();}
       return true;
     }
-    if (visiblePhysicalPlan?.key===target.key&&(!covered?physicalJobRequired:true))return covered;
+    if(visiblePhysicalPlan&&physicalAssets.covers(visiblePhysicalPlan,required))return covered;
     if (!physicalFailures.allow(target.key, !covered&&!retainedCoverage))return covered;
     const controller = startRequest('physical-view'), requestedGeneration = generation;
-    visiblePhysicalPlan = target; physicalJobRequired = !covered; retainCpuResources();
+    visiblePhysicalPlan = target; retainCpuResources();
     physicalAssets.prepare(target, {signal:controller.signal, priority:covered?5:20}).then(next => {
       if (!requestCurrent('physical-view', controller)||generation!==requestedGeneration||physical?.spec.identity!==target.spec.identity)return;
       physical = next; physicalFailures.clear(); paint.markHydroStyle(); pickingChanged = true; invalidate('three-physical-chunks-ready');
@@ -1209,13 +1209,11 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function renderFrameOnce(frame) {
     const base = {frameId:frame.frameId, viewRevision:frame.viewRevision, projectionRevision:frame.projectionRevision};
     if(surface&&!lost)surface.beginGpuFrame(frame.frameId);
-    const residentDraw=(canonical=false)=>{
-      if(!canRetainPublishedWorld()||!surface||!camera||!viewport||frame.projectGeneration!==generation)return false;
-      if(canonical&&(paint.needsUpdate()||!surface.hasActivePair(publishedBase.parts,publishedPhysical,territories.view)))return false;
-      if(!canonical&&motionPreview&&previewCamera===camera&&previewViewport===viewport)return false;
-      const drawn=metrics.run('three.resident-submit',()=>surface.drawResident(camera,viewport.width,viewport.height,publishedBase.parts,publishedPhysical));
-      if(drawn){motionPreview=true;previewCamera=camera;previewViewport=viewport;}
-      return drawn;
+    const residentDraw=()=>{
+      if(!canRetainPublishedWorld()||!surface||!camera||!viewport||frame.projectGeneration!==generation||
+        paint.needsUpdate()||!surface.hasActivePair(publishedBase.parts,publishedPhysical,territories.view))return false;
+      return metrics.run('three.resident-submit',()=>surface.drawResident(camera,viewport.width,viewport.height,publishedBase.parts,publishedPhysical,
+        state.layerVisibility.rivers!==false&&!optionalFaults.has('rivers')&&!optionalPressureBlocked));
     };
     // Do not paint a newly exposed area with an incomplete old world. Hold
     // the last complete canvas until coverage and resources are verified.
@@ -1261,9 +1259,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const renderPhysical=usingPublished?publishedPhysical:physical;
     // Covered motion uses the published resources and current visibility,
     // without allocating a replacement world or preparing optional layers.
-    if(moving&&renderBase===publishedBase&&renderPhysical===publishedPhysical&&residentDraw(true)){
+    if(moving&&renderBase===publishedBase&&renderPhysical===publishedPhysical&&residentDraw()){
       drawnFrame={frame,camera,viewport,territories,basePrepared:renderBase,physical:renderPhysical,
-        visibleSlots:paint.visibleSlots(),riverChunks:[],pickTerritoryPlan:admission.base,pickPhysicalPlan:admission.physical,
+        visibleSlots:paint.visibleSlots(),riverChunks:riverDetail.activeEntries(),pickTerritoryPlan:admission.base,pickPhysicalPlan:admission.physical,
         labelHit:surface.labels.hitSnapshot(),lakesVisible:!admission.essentialOnly&&state.layerVisibility.lakes!==false,
         riversVisible:!admission.essentialOnly&&state.layerVisibility.rivers!==false,generation,contextRevision,month:state.timelineCursor,
         hydroVisibilityKey:JSON.stringify([presentationInputs.hydroItems,presentationInputs.hydroLayers,presentationInputs.builtinHydro]),residentOnly:true};
@@ -1313,7 +1311,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (paint.needsUpdate())metrics.run('three.paint', () => paint.updatePaint(surface, {activeSlots, activeSlotByKey, features, bordersNeeded}));
     const pressure=residency.pressure(),protectedAndWorking=pressure.protectedBytes+pressure.workingBytes;
     optionalPressureBlocked=optionalPressureBlocked?protectedAndWorking>pressure.byteBudget*.75:protectedAndWorking>=pressure.byteBudget*.9;
-    const allowOptional=!moving&&ready&&!draftVisible&&!admission.minimumReserved&&!admission.transitionReserved&&!pressureRecovery.active()&&!optionalPressureBlocked&&!optionalFaults.has('draw');
+    const allowAncillary=ready&&!draftVisible&&!admission.minimumReserved&&!admission.transitionReserved&&!pressureRecovery.active()&&!optionalPressureBlocked&&!optionalFaults.has('draw');
+    const allowOptional=!moving&&allowAncillary;
     const grid=admitGlobeOptional(allowOptional&&!optionalFaults.has('graticule')&&graticuleNeeded()?gridBudgetRows:[],
       {required:requiredCost,limits:admission.limits});
     optionalWork('graticule',()=>ensureLineLayer('graticule',grid.rows.length>0,surface.hasGraticule,surface.installGraticule,spec.graticule,'경위선'),false);
@@ -1342,7 +1341,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     }
     const usedOutline=sumGlobeCosts(grid.cost,outlineCost);
     const showRivers=state.layerVisibility.rivers!==false,
-      detailAllowed=showRivers&&!moving&&!usingPublished&&allowOptional&&!optionalFaults.has('rivers');
+      detailAllowed=showRivers&&allowAncillary&&!optionalFaults.has('rivers');
     const detailRequest=optionalWork('rivers',()=>detailAllowed?detailCatalogRequest(renderPhysical.spec,renderPhysical.plan.riverLod??admission.lod):null,null);
     const detailCatalog=optionalWork('rivers',()=>ensureDetailCatalog(detailRequest),null);
     optionalWork('rivers',()=>{
@@ -1368,7 +1367,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       limits:admission.limits,
       required:admission.cost,active:requiredCost,transitionBytes:admission.transitionBytes,gpuFrame:surface.gpuFrameStats(),optional:{outlineOmitted:outlineBudgetOmitted,detailOmitted:detailBudgetOmitted,allowed:allowOptional}};
     return metrics.run('three.prepare-surface',()=>surface.prepareDraw(camera,viewport.width,viewport.height,
-      admission.limits.hard,allowOptional,admission.minimumReserved===true,optionalFaults,moving));
+      admission.limits.hard,allowOptional,admission.minimumReserved===true,optionalFaults,moving,detailAllowed));
     }
   }
   const pickCountryRows=new WeakMap();
@@ -1523,7 +1522,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         territorialSlots:acceptedTerritories.slots, riverDetailChunks:acceptedRiverChunks.length,
         riverDetailSegments:acceptedRiverChunks.reduce((count,row) => count+row.packet.count,0)}:null,
       drawCount,drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),
-      geometryLod:{requested:currentGeometryLod(),displayed:acceptedPhysical?.plan.lod??null,finest:GLOBE_FINE_LOD,enabled:lodEnabled},
+      geometryLod:{requested:currentGeometryLod(),displayed:acceptedPhysical?.plan.lod??null,riverRequested:currentRiverLod(),riverDisplayed:acceptedPhysical?.plan.riverLod??null,finest:GLOBE_FINE_LOD,enabled:lodEnabled},
       activeRenderBudget:activeBudgetStats,geometryPressureRecovery:pressureRecovery.stats(),initialGlobeFrame,
       draftVisible,errorCode:lastFailureCode,viewportError:failedViewport?.cause?.message??null,optionalErrors:[...optionalFaults].map(([kind,cause])=>({kind,code:cause?.code??null,message:cause?.message??String(cause)})),pickingError:pickingFailure?.message??null,
       countrySlotCount:acceptedTerritories.slots.length, activeHistoricalTerritories:acceptedTerritories.slots.filter(slot => slot>=baseSlots.length).length,
