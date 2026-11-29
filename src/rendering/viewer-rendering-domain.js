@@ -2,7 +2,7 @@
 export function createViewerRenderingDomain(options) {
   const {mapRenderer:renderer, selectionDomain, prepareView, labelResources} = options;
   let disposed = false, queued = false, frameId = 0, contentDirty = true, selectionDirty = true;
-  let pendingPlaceViewport = null, previousMovingFrameAt=null;
+  let pendingPlaceViewport = null, previousMovingFrameAt=null, blockedSince=null;
   const stats = {invalidations:0, visualFrameCommittedCount:0};
   function invalidate(reason = 'map-change', content = false) {
     if (disposed)return false;
@@ -42,7 +42,7 @@ export function createViewerRenderingDomain(options) {
     queued = false;
     if (disposed)return;
     if (!renderer.loaded||renderer.getRuntimeState().webglContextLost) {
-      previousMovingFrameAt=null;sampleQuality(0,{suspended:true});return;
+      previousMovingFrameAt=blockedSince=null;sampleQuality(0,{suspended:true});return;
     }
     try {
       const started=globalThis.performance.now(),runtime=renderer.getRuntimeState(),moving=runtime.moving===true;
@@ -50,18 +50,25 @@ export function createViewerRenderingDomain(options) {
       if (contentDirty) {contentDirty = false; preparePlacesForPublication();}
       if (selectionDirty) {selectionDirty = false; renderer.setSelection(selectionDomain.snapshot());}
       const result = renderer.renderFrame(frame);
+      const suspended=globalThis.document?.hidden===true;
       if (result.deferred||!renderer.canPresentVisualFrame(frame, result)||!renderer.commitVisualFrame(frame)) {
-        previousMovingFrameAt=null;sampleQuality(0,{waiting:true});return;
+        const waitingForVisible=runtime.mapReady&&moving&&!suspended;
+        if (waitingForVisible)blockedSince??=previousMovingFrameAt??started;
+        else if (!moving||suspended)blockedSince=null;
+        sampleQuality(globalThis.performance.now()-started,{waiting:true,suspended,moving:waitingForVisible,
+          frameIntervalMs:waitingForVisible?globalThis.performance.now()-blockedSince:0,
+          memoryPressure:renderer.getRuntimeState().memoryPressure===true});return;
       }
       stats.visualFrameCommittedCount++;
       stats.lastCommittedVisualFrameId = frame.frameId;
       if (runtime.initialViewInteractive)preparePlacesForPublication();
-      // Measure actual submitted/committed frames only. Neither download
-      // waits nor the time between independent idle paints is frame latency.
+      // A motion frame delayed by preparation is visible latency too.
+      // Keep independent idle paints and initial/temporal loading separate.
       const duration=globalThis.performance.now()-started;
-      const suspended=globalThis.document?.hidden===true;
-      const interval=!suspended&&moving&&previousMovingFrameAt!==null?started-previousMovingFrameAt:0;
-      previousMovingFrameAt=moving&&!suspended?started:null;
+      const interval=!suspended&&(moving||blockedSince!==null)?Math.max(0,
+        previousMovingFrameAt===null?0:started-previousMovingFrameAt,
+        blockedSince===null?0:globalThis.performance.now()-blockedSince):0;
+      blockedSince=null;previousMovingFrameAt=moving&&!suspended?started:null;
       sampleQuality(duration,{frameIntervalMs:interval,suspended,
         memoryPressure:renderer.getRuntimeState().memoryPressure===true});
     }catch (error) {renderer.failMapPreparation(error);}
@@ -79,9 +86,9 @@ export function createViewerRenderingDomain(options) {
     },
     invalidateQuality:reason => invalidate(reason),
     invalidateOverlayStyle:reason => invalidate(reason, renderer.invalidatePresentationStyle?.()===true),
-    beginInteraction() {previousMovingFrameAt=null;labelResources.beginPlaceInteraction();},
+    beginInteraction() {previousMovingFrameAt=blockedSince=null;labelResources.beginPlaceInteraction();},
     endInteraction(reason) {previousMovingFrameAt=null;preparePlacesForPublication(); return invalidate(reason);},
-    resetProjectGeneration(generation, presentation) {previousMovingFrameAt=null;renderer.resetProjectRenderState({generation, ...presentation}); return invalidate('project-generation', true);},
+    resetProjectGeneration(generation, presentation) {previousMovingFrameAt=blockedSince=null;renderer.resetProjectRenderState({generation, ...presentation}); return invalidate('project-generation', true);},
     getStats:() => ({...stats, lastFrameId:frameId}), getDistributionRenderRows:options.getDistributionRenderRows,
     dispose() {disposed = true; labelResources.disposePlaces();},
   };
