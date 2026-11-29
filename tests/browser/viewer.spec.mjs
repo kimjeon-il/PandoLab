@@ -10,7 +10,7 @@ import { COUNTRY_DEFAULT_COLORS } from '../../src/ui/country-default-colors.js';
 
 // Only accepted frames can certify a camera jump, timeline change or screen sample.
 // The host's current camera may already have changed while the canvas still shows the old frame.
-function readPresentedFrame({month=null,camera=null,afterFrame=null,coordinate=null,settled=false,riverDetail=false}={}){
+function readPresentedFrame({month=null,camera=null,afterFrame=null,coordinate=null,coordinates=null,settled=false,riverDetail=false}={}){
   const viewer=window.__PANDOLAB_VIEWER__,stats=viewer?.rendererStats(),host=window.__PANDOLAB_MAP_HOST__;
   const status=document.querySelector('#viewerStatus'),frame=stats?.presentedFrame;
   const current=host?.getViewState({withGeographicBounds:false}),cursor=viewer?.documentState()?.timelineCursor;
@@ -33,15 +33,16 @@ function readPresentedFrame({month=null,camera=null,afterFrame=null,coordinate=n
     riverDetailPresented:!riverDetail||Boolean(frame&&stats?.riverDetail?.requestedChunks>0
       &&frame.riverDetailChunks===stats.riverDetail.requestedChunks&&frame.riverDetailSegments>0),
   };
-  let point=null,rect=null;
-  if(coordinate!==null){
+  let point=null,points=null,rect=null;
+  const targets=coordinates??(coordinate!==null?[coordinate]:null);
+  if(targets!==null){
     const bounds=document.querySelector('#map canvas')?.getBoundingClientRect();
     if(bounds)rect={x:bounds.x,y:bounds.y,width:bounds.width,height:bounds.height};
-    if(Object.values(checks).every(Boolean))point=host.project(coordinate);
-    checks.projectedCoordinate=Boolean(rect&&Array.isArray(point)&&point.length===2&&point.every(Number.isFinite)
-      &&point[0]>=0&&point[0]<rect.width&&point[1]>=0&&point[1]<rect.height);
+    if(Object.values(checks).every(Boolean)){points=targets.map(target=>host.project(target));point=points[0]??null;}
+    checks.projectedCoordinate=Boolean(rect&&points?.length===targets.length&&points.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)
+      &&p[0]>=0&&p[0]<rect.width&&p[1]>=0&&p[1]<rect.height));
   }
-  return {blockers:Object.keys(checks).filter(key=>!checks[key]),frame:frame??null,point,rect,
+  return {blockers:Object.keys(checks).filter(key=>!checks[key]),frame:frame??null,point,points,rect,
     rendererStatus:stats?.mapReadiness?.status??null,errorMessage:stats?.errorMessage??null,
     webglContextLost:stats?.webglContextLost??null,sourceRevision:stats?.sourceRevision??null,
     displayedRevision:stats?.displayedRevision??null,viewerStatus:status?.textContent??null,loadingKind:status?.dataset.loadingKind??null,geometryLod:stats?.geometryLod??null,navigation:stats?.navigation??null,
@@ -85,26 +86,39 @@ async function clickGeographicPoint(page,coordinate,expected={}){
   await page.mouse.click(sample.rect.x+sample.point[0],sample.rect.y+sample.point[1]);
 }
 
-async function readGeographicPixel(page,coordinate){
-  const before=await page.evaluate(readPresentedFrame,{coordinate});
+// Sample the projected coordinate of an accepted frame, not the physical
+// canvas midpoint (the camera's safe insets shift that midpoint). A patch
+// detects territorial fill independently of thin labels/strokes.
+async function readGeographicSamples(page,coordinates,radius=0){
+  const before=await page.evaluate(readPresentedFrame,{coordinates});
   if(before.blockers.length)return null;
-  const png=await page.locator('#map canvas').screenshot({scale:'device'});
-  const after=await page.evaluate(readPresentedFrame,{coordinate});
-  // Retry a sample if the accepted view changed during capture; a later
-  // draw of the same view is valid because its geographic projection is identical.
+  const png=await page.locator('#map canvas:not([data-globe-preserved-frame])').screenshot({scale:'device'});
+  const after=await page.evaluate(readPresentedFrame,{coordinates});
   if(after.blockers.length||before.frame.generation!==after.frame.generation
     ||before.frame.viewRevision!==after.frame.viewRevision||before.frame.month!==after.frame.month
-    ||JSON.stringify(before.point)!==JSON.stringify(after.point)
+    ||JSON.stringify(before.points)!==JSON.stringify(after.points)
     ||before.rect.width!==after.rect.width||before.rect.height!==after.rect.height)return null;
-  return page.evaluate(async({encoded,point,width,height})=>{
+  return page.evaluate(async({encoded,points,width,height,radius})=>{
     const image=await createImageBitmap(new Blob([Uint8Array.from(atob(encoded),char=>char.charCodeAt(0))]));
-    // Use actual screenshot dimensions, not an assumed device-pixel ratio.
-    const x=Math.floor(point[0]*image.width/width),y=Math.floor(point[1]*image.height/height);
-    if(x<0||y<0||x>=image.width||y>=image.height){image.close();return null;}
-    const pixel=new OffscreenCanvas(1,1).getContext('2d');
-    pixel.drawImage(image,x,y,1,1,0,0,1,1);image.close();
-    return [...pixel.getImageData(0,0,1,1).data].slice(0,3);
-  },{encoded:png.toString('base64'),point:before.point,width:before.rect.width,height:before.rect.height});
+    const size=2*radius+1,ctx=new OffscreenCanvas(size,size).getContext('2d',{willReadFrequently:true});
+    try{
+      return points.map(point=>{
+        const x=Math.floor(point[0]*image.width/width),y=Math.floor(point[1]*image.height/height);
+        if(x-radius<0||y-radius<0||x+radius>=image.width||y+radius>=image.height)return null;
+        ctx.drawImage(image,x-radius,y-radius,size,size,0,0,size,size);
+        const pixels=ctx.getImageData(0,0,size,size).data,result=[];
+        for(let i=0;i<pixels.length;i+=4)result.push([pixels[i],pixels[i+1],pixels[i+2]]);
+        return result;
+      });
+    }finally{image.close();}
+  },{encoded:png.toString('base64'),points:before.points,width:before.rect.width,height:before.rect.height,radius});
+}
+async function readGeographicPixel(page,coordinate){
+  return (await readGeographicSamples(page,[coordinate]))?.[0]?.[0]??null;
+}
+const rgbError=(pixel,expected)=>Math.max(...pixel.map((value,i)=>Math.abs(value-expected[i])));
+function matchingPatchFraction(patch,expected,tolerance=2){
+  return patch?patch.filter(pixel=>rgbError(pixel,expected)<=tolerance).length/patch.length:0;
 }
 
 async function open(page,query=''){
@@ -457,10 +471,34 @@ test('Viewer graticule can be hidden and restored on the globe',async({page})=>{
 });
 
 test('Three globe keeps tiles and the graticule visible on every covered navigation frame',async({page})=>{
+  // Keep actual map labels/grid/rivers enabled. Do not confuse selection
+  // paint with missing territorial fill.
+  await page.addInitScript(()=>localStorage.setItem('pandolab-user-preferences',JSON.stringify({version:2,selection:{fillStrength:0}})));
   await open(page);
   await goToCoordinate(page,[10,45],4);
   const grid=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().spatialRendering?.graticuleDrawCalls??0);
   await expect.poll(grid).toBeGreaterThan(0);
+  const expected=COUNTRY_DEFAULT_COLORS.FRA.slice(1).match(/../g).map(value=>parseInt(value,16));
+  // Three geographically independent inland samples. A majority of each
+  // patch must be filled, rather than expecting a single pixel to be free
+  // of the now-continuously displayed label, river and graticule strokes.
+  const samples=[[3.12,45.78],[1.2,46.72],[2.48,46.52]];
+  const checkFill=async(stage)=>{
+    let last=null;
+    try{
+      await expect.poll(async()=>{
+        const pixels=await readGeographicSamples(page,samples,7);
+        if(!pixels)return 0;
+        last=pixels.map(patch=>matchingPatchFraction(patch,expected));
+        return Math.min(...last);
+      },{timeout:45000,message:'France inland fill '+stage}).toBeGreaterThanOrEqual(.5);
+    }finally{console.log('[viewer-france-patches]',JSON.stringify({stage,samples,matchingFractions:last}));}
+    const coverage=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryCoverage);
+    expect(coverage?.complete).toBe(true);
+    expect(coverage.roles.country.actual.draws).toBeGreaterThan(0);
+    expect(coverage.roles.border.actual.draws).toBeGreaterThan(0);
+  };
+  await checkFill('before drag');
   const canvas=page.locator('#map canvas'),box=await canvas.boundingBox();
   const x=box.x+box.width*.5,y=box.y+box.height*.5;
   await page.mouse.move(x,y);await page.mouse.down();
@@ -470,11 +508,7 @@ test('Three globe keeps tiles and the graticule visible on every covered navigat
       await page.mouse.move(x+step*12,y+step*3);
       await ready(page,'covered graticule drag '+step,{afterFrame:after});
       expect(await grid()).toBeGreaterThan(0);
-      const expected=COUNTRY_DEFAULT_COLORS.FRA.slice(1).match(/../g).map(value=>parseInt(value,16));
-      await expect.poll(async()=>{
-        const pixel=await readGeographicPixel(page,[3.12,45.78]);
-        return pixel?Math.max(...pixel.map((value,i)=>Math.abs(value-expected[i]))):Infinity;
-      },{message:'France must remain filled while the map is moving'}).toBeLessThanOrEqual(2);
+      await checkFill('drag '+step);
     }
   }finally{await page.mouse.up();}
   await ready(page,'settled graticule',{settled:true});
@@ -485,13 +519,27 @@ test('Three globe warm navigation reuses immutable tiles and prepared GPU buffer
  await page.emulateMedia({reducedMotion:'reduce'});
  await page.addInitScript(()=>{
   const p=WebGL2RenderingContext.prototype;
-  window.__warmGeometryWrites=0;window.__warmWriteKinds={};
+  window.__warmGeometryWrites=0;window.__warmDynamicWrites=0;window.__warmWriteKinds={};
+  // Track the actual buffer's declared usage, not every write to the map.
+  // Hover/selection outlines intentionally use DynamicDrawUsage.
+  const bindings=new WeakMap(),usages=new WeakMap(),bind=p.bindBuffer;
+  p.bindBuffer=function(target,buffer){
+    const result=bind.call(this,target,buffer);
+    if(this.canvas?.closest?.('#map')){
+      let rows=bindings.get(this);if(!rows){rows=new Map();bindings.set(this,rows);}rows.set(target,buffer);
+    }
+    return result;
+  };
   for(const name of ['bufferData','bufferSubData']){
    const original=p[name];
    p[name]=function(...args){
     if(this.canvas?.closest?.('#map')){
-     window.__warmGeometryWrites++;
-     const key=name+':'+args[0]+':'+(name==='bufferData'?args[2]:0)+':'+(args[name==='bufferData'?1:2]?.byteLength??0);
+     const buffer=bindings.get(this)?.get(args[0]);
+     if(name==='bufferData'&&buffer)usages.set(buffer,args[2]);
+     const usage=buffer?usages.get(buffer):undefined;
+     if(usage===this.DYNAMIC_DRAW||usage===this.STREAM_DRAW)window.__warmDynamicWrites++;
+     else window.__warmGeometryWrites++; // Unknown buffers remain strict.
+     const key=name+':'+args[0]+':'+(usage??'unknown')+':'+(args[name==='bufferData'?1:2]?.byteLength??0);
      window.__warmWriteKinds[key]=(window.__warmWriteKinds[key]??0)+1;
     }
     return original.apply(this,args);
@@ -537,7 +585,7 @@ test('Three globe warm navigation reuses immutable tiles and prepared GPU buffer
  }),{timeout:60000}).toBe(0);
  const snapshot=()=>page.evaluate(()=>{
   const s=window.__PANDOLAB_VIEWER__.rendererStats();
-  return {geometryWrites:window.__warmGeometryWrites,writeKinds:{...window.__warmWriteKinds},workerCancelled:s.packetWorker.cancelled,
+  return {geometryWrites:window.__warmGeometryWrites,dynamicWrites:window.__warmDynamicWrites,writeKinds:{...window.__warmWriteKinds},workerCancelled:s.packetWorker.cancelled,
    cacheMisses:s.territorialChunkCache.misses+s.physicalCache.misses,
    deferred:s.navigation.coverageDeferredFrames,fast:s.navigation.coveredFastFrames,
    reclaimPasses:s.residency.reclaimPasses,draws:s.drawCount};
@@ -858,31 +906,34 @@ test('Three globe selects rendered rivers and dated water with Core identities',
 });
 
 test('Dniester Liman and two Finnish lakes render as Hydro over territory',async({page})=>{
+ await page.addInitScript(()=>localStorage.setItem('pandolab-user-preferences',JSON.stringify({version:2,backgrounds:{viewer:{graticule:false}},selection:{fillStrength:0}})));
  await page.goto('./?debug=1');
  await ready(page,'Reviewed lakes startup');
  await expect.poll(()=>page.evaluate(()=>window.PANDOLAB_BUILD_META.projectCatalogs.rivers.version))
   .toBe(HYDRO_DATA_VERSION);
- const canvas=page.locator('#map canvas');
- const middlePixel=async()=>page.evaluate(async encoded=>{
-  const bytes=Uint8Array.from(atob(encoded),character=>character.charCodeAt(0));
-  const image=await createImageBitmap(new Blob([bytes]));
-  const pixel=new OffscreenCanvas(1,1).getContext('2d');
-  pixel.drawImage(image,Math.floor(image.width/2),Math.floor(image.height/2),1,1,0,0,1,1);
-  image.close();
-  return Array.from(pixel.getImageData(0,0,1,1).data).slice(0,3);
- },(await canvas.screenshot()).toString('base64'));
  const toggleLakes=async enabled=>{
   await page.locator('#preferencesBtn').click();
   await page.locator('#preferencesLakesInput').setChecked(enabled);
   await page.locator('#preferencesCloseBtn').click();
  };
  const verifyLake=async(lon,lat,territory)=>{
-  await page.evaluate(([lon,lat])=>window.__PANDOLAB_MAP_HOST__.setViewState({projection:'globe',
-   view:{zoom:10,globeRotation:[-lon,-lat,0]}}),[lon,lat]);
-  await toggleLakes(false);
-  await expect.poll(middlePixel,{message:`Territorial fill at ${lon}, ${lat}`}).toEqual(territory);
-  await toggleLakes(true);
-  await expect.poll(middlePixel,{message:`Visible Hydro lake at ${lon}, ${lat}`}).toEqual([255,255,255]);
+  const coordinate=[lon,lat];
+  await goToCoordinate(page,coordinate,10);
+  const sample=async(enabled,expected)=>{
+    const previous=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().frameId);
+    await toggleLakes(enabled);
+    await ready(page,'lake visibility '+enabled+' '+coordinate.join(','),{afterFrame:previous,settled:true});
+    let pixel=null;
+    try{
+      // Verify the actual reviewed coordinate at the accepted camera.
+      // The canvas centre is displaced by the safe-inset projection.
+      await expect.poll(async()=>{
+        pixel=await readGeographicPixel(page,coordinate);return pixel;
+      },{timeout:45000,message:(enabled?'Visible Hydro lake':'Territorial fill')+' at '+coordinate.join(',')}).toEqual(expected);
+    }finally{console.log('[viewer-lake-pixel]',JSON.stringify({coordinate,enabled,expected,actual:pixel}));}
+    expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryCoverage?.complete)).toBe(true);
+  };
+  await sample(false,territory);await sample(true,[255,255,255]);
  };
  const ukraine=COUNTRY_DEFAULT_COLORS.UKR.slice(1).match(/../g).map(value=>parseInt(value,16));
  await verifyLake(30.36,46.24,ukraine);
