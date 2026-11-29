@@ -649,7 +649,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       pages.push(page);bytes+=cost;
     }
     pages.sort((a,b)=>a.id-b.id);
-    return {context,pages,ids:pages.map(page=>page.id),bytes,omitted:ids.length-pages.length,
+    return {context,lod,pages,ids:pages.map(page=>page.id),bytes,omitted:ids.length-pages.length,
       key:JSON.stringify([context.identity,lod,pages.map(page=>page.id)])};
   }
   function ensureDetailCatalog(request) {
@@ -658,8 +658,14 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       if (detailCatalogPendingKey!==null) {cancelRequest('detail-catalog');detailCatalogPendingKey=null;}
       return detailCatalogSelection;
     }
-    if (detailCatalogPendingKey===request.key||detailCatalogFailedKey===request.key)return null;
-    clearDetailCatalog();
+    // A same-context, same-LOD catalog is still safe for its own visible
+    // rows while adjacent descriptor pages arrive. A different LOD must
+    // never retain its old detailed river geometry in the new frame.
+    const previous=detailCatalogSelection?.context===request.context&&detailCatalogSelection.lod===request.lod?
+      detailCatalogSelection:null;
+    if (detailCatalogPendingKey===request.key||detailCatalogFailedKey===request.key)return previous;
+    if(!previous||!request.pages.length)clearDetailCatalog();
+    else {cancelRequest('detail-catalog');detailCatalogPendingKey=detailCatalogFailedKey=null;}
     if (!request.pages.length) {
       detailCatalogSelection={...request,index:physicalAssets.createDetailDescriptor([])};
       return detailCatalogSelection;
@@ -680,7 +686,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       if (requestScopes.get('detail-catalog')===controller)detailCatalogPendingKey=null;
       controller.abort();finishRequest('detail-catalog',controller);
     });
-    return null;
+    return previous;
   }
   const basePlanKey = rows => {let key = planKeys.get(rows); if (key===undefined) {key = globeChunkPlanKey(rows); planKeys.set(rows, key);}return key;};
   function initialize() {
