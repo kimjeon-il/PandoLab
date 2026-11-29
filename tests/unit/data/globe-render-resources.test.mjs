@@ -987,3 +987,60 @@ test('deferred pan applies the latest accumulated endpoint without artificial ca
   assert.equal(distance,650);pointer('pointerup',750);
   assert.equal(input.flushInput(),false);assert.equal(input.isMoving(),false);input.dispose();
 });
+
+
+test('immutable draw blocks reject offscreen primitive ranges and merge consecutive visible ranges',async()=>{
+  const {buildGlobeSpatialIndex,appendGlobeVisibleDrawRanges,globePrimitiveBounds}=await import('../../../src/rendering/globe-spatial-partition.js');
+  // Deliberately keep source/owner order, with an offscreen run between two
+  // visible runs. The block boundary must not omit crossing primitives.
+  const positions=Float32Array.of(
+    1,0,0,1,.01,0,1,0,.01,
+    1,.02,0,1,.03,0,1,.02,.01,
+    -1,0,0,-1,.01,0,-1,0,.01,
+    -1,.02,0,-1,.03,0,-1,.02,.01,
+    1,.04,0,1,.05,0,1,.04,.01,
+    1,.06,0,1,.07,0,1,.06,.01,
+    1,.08,0,1,.09,0,1,.08,.01,
+    1,.10,0,1,.11,0,1,.10,.01,
+    -1,0,0,1,0,0,1,.01,.01
+  );
+  const packet={positions,residuals:new Float32Array(positions.length),
+    indices:Uint32Array.from({length:positions.length/3},(_,i)=>i),slots:Uint16Array.from({length:positions.length/3},(_,i)=>Math.floor(i/9))};
+  const index=buildGlobeSpatialIndex(packet,{drawBlockSize:2}),near=(bounds,at=0)=>bounds[at+3]>0;
+  const ranges=[],original=packet.indices.slice();
+  assert.equal(appendGlobeVisibleDrawRanges(index,near,ranges),7);
+  assert.deepEqual(ranges,[0,2,4,9]);
+  const exact=[];
+  for(let i=0;i<index.count;i++){const bounds=[];globePrimitiveBounds(packet,i,bounds);if(near(bounds))exact.push(i);}
+  assert.ok(exact.every(id=>ranges.some((first,i)=>i%2===0&&id>=first&&id<ranges[i+1])));
+  assert.deepEqual(packet.indices,original);
+  const full=[];assert.equal(appendGlobeVisibleDrawRanges(index,()=>true,full,0),9);
+  assert.equal(appendGlobeVisibleDrawRanges(index,()=>true,full,9),9);assert.deepEqual(full,[0,18]);
+  const none=[];assert.equal(appendGlobeVisibleDrawRanges(index,()=>false,none),0);assert.deepEqual(none,[]);
+});
+
+test('stroke range views share immutable instance storage and account for it only once',async()=>{
+  const THREE=await import('three');
+  const {createGlobeStrokeRangeViews}=await import('../../../src/rendering/three-globe-strokes.js');
+  const {gpuResourceFootprint}=await import('../../../src/rendering/globe-gpu-resources.js');
+  const geometry=new THREE.InstancedBufferGeometry();
+  geometry.setAttribute('position',new THREE.BufferAttribute(Float32Array.of(0,0,0,1,0,0,0,1,0,1,1,0),3));
+  geometry.setIndex([0,1,2,2,1,3]);
+  const endpoints=new THREE.InstancedBufferAttribute(Uint32Array.from({length:18},(_,i)=>i),2);
+  endpoints.gpuType=THREE.IntType;geometry.setAttribute('endpointIndices',endpoints);
+  const owners=new THREE.InstancedBufferAttribute(Uint16Array.from({length:9},(_,i)=>i%3),1);
+  geometry.setAttribute('ownerGroup',owners);geometry.instanceCount=9;
+  const mesh=new THREE.Mesh(geometry,new THREE.ShaderMaterial());
+  const {views,size}=createGlobeStrokeRangeViews(THREE,mesh,{count:9,drawBlocks:{size:4}});
+  assert.equal(size,4);assert.equal(views.length,3);assert.equal(views[0],mesh);
+  for(let i=1;i<views.length;i++){
+    const target=views[i].geometry,attribute=target.getAttribute('endpointIndices');
+    assert.equal(attribute.data,endpoints);assert.equal(attribute.offset,i*size*2);
+    assert.equal(attribute.gpuType,THREE.IntType);assert.equal(target.getAttribute('ownerGroup').data,owners);
+    assert.equal(target.getAttribute('position'),geometry.getAttribute('position'));assert.equal(target.index,geometry.index);
+    assert.equal(views[i].material,mesh.material);
+  }
+  assert.equal(views[2].geometry.instanceCount,1);
+  assert.equal(gpuResourceFootprint(views.map(row=>row.geometry)).extraBytes,gpuResourceFootprint([geometry]).extraBytes);
+  for(const view of views)view.geometry.dispose();mesh.material.dispose();
+});

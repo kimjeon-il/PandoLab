@@ -185,7 +185,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       stats.triangles+=count;stats.ranges+=blockCount;
       ranges.length=0;let submitted=0;
       const cull=getCuller(24);
-      if(count>0&&currentZoom>=minZoom&&bounds&&cull(bounds)){
+      if(count>0&&currentZoom>=minZoom&&bounds&&(parts.length===1||cull(bounds))){
         for(const {index,offset} of parts)submitted+=appendGlobeVisibleDrawRanges(index,cull,ranges,offset);
       }
       mesh.visible=submitted>0;

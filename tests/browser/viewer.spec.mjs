@@ -1355,3 +1355,10 @@ test('Three globe preserves cached geographic labels during small covered drags'
   await ready(page,'settled labels',{settled:true});
   expect((await sample()).motionLayouts).toBeGreaterThan(before.motionLayouts);
 });
+
+
+test('Viewer A/B visible geometry submission benchmark',async({browser,baseURL},testInfo)=>{
+  test.setTimeout(20*60*1000);
+  const {runSpatialDrawBenchmark}=await import('./frame-benchmark.mjs');
+  await runSpatialDrawBenchmark({browser,baseURL,testInfo,open,ready,goToCoordinate});
+});

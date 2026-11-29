@@ -75,7 +75,7 @@ function installProbe(){
   const get=gl=>{
     let state=states.get(gl);
     if(!state){
-      state={map:false,framebuffer:null,drawn:false};
+      state={map:false,framebuffer:null,drawn:false,work:{calls:0,triangles:0,instances:0,instancedTriangles:0}};
       states.set(gl,state);
     }
     if(!state.map&&gl.canvas instanceof HTMLCanvasElement&&gl.canvas.closest('#map')){
@@ -91,13 +91,24 @@ function installProbe(){
   };
   p.clear=function(mask){
     const result=clear.call(this,mask),state=get(this);
-    if(state.map&&!state.framebuffer&&(mask&this.COLOR_BUFFER_BIT))state.drawn=false;
+    if(state.map&&!state.framebuffer&&(mask&this.COLOR_BUFFER_BIT)){
+      state.drawn=false;state.work={calls:0,triangles:0,instances:0,instancedTriangles:0};
+    }
     return result;
   };
   for(const method of ['drawArrays','drawElements','drawArraysInstanced','drawElementsInstanced','drawRangeElements']){
     const original=p[method];if(typeof original!=='function')continue;
     p[method]=function(...args){
       const result=original.apply(this,args),state=states.get(this);
+      if(state?.map&&!state.framebuffer){
+        const work=state.work;work.calls++;
+        if(args[0]===this.TRIANGLES){
+          const count=method==='drawRangeElements'?args[3]:method.startsWith('drawArrays')?args[2]:args[1];
+          if(method.endsWith('Instanced')){
+            const instances=args.at(-1);work.instances+=instances;work.instancedTriangles+=count/3*instances;
+          }else work.triangles+=count/3;
+        }
+      }
       if(sample&&state?.map&&!state.framebuffer&&!state.drawn){
         state.drawn=true;
         const now=performance.now();
@@ -123,6 +134,10 @@ function installProbe(){
   window.__pandoFrameProbe={
     begin(ms){const start=performance.now()+100;sample={start,end:start+ms,draws:[],raf:[],events:[],latencies:[],eventQueue:[],pendingInputs:[]};},
     end(){const out=sample;sample=null;return out;},
+    drawWork(){
+      if(!glContext)throw Error('Map WebGL2 context missing');
+      return {...states.get(glContext).work,glError:glContext.getError()};
+    },
     info(){
       if(!glContext)throw Error('Map WebGL2 context missing');
       const debug=glContext.getExtension('WEBGL_debug_renderer_info');
@@ -245,6 +260,67 @@ export async function runFrameBenchmark({browser,baseURL,testInfo,open,ready,goT
     await writeFile(file,JSON.stringify(report,null,2)+'\n');
     await testInfo.attach('frame-ab',{path:file,contentType:'application/json'});
     console.log('[viewer-frame-ab-summary]',JSON.stringify(summaries));
+    return report;
+  }finally{await previous.close();}
+}
+
+
+// A small, real-data A/B comparison of submitted geometry, independent of
+// FPS, GPU timing and synthetic scale tests. Both renderers use the same
+// viewport, camera, data pin and WebGL implementation.
+export async function runSpatialDrawBenchmark({browser,baseURL,testInfo,open,ready,goToCoordinate}){
+  if(process.env.PANDO_PUBLIC_URL||process.env.PANDOLAB_TEST_BASE_URL)
+    throw Error('Spatial draw comparison requires the local pinned-data Viewer test server');
+  const root=resolve(process.cwd()),candidate=git(root,'rev-parse','HEAD'),previous=await startBaseline(root),results=[];
+  const views=[{center:[10,45],zoom:4},{center:[10,48],zoom:5},{center:[30.36,46.24],zoom:10}];
+  try{
+    for(const variant of ['before','after']){
+      const commit=variant==='before'?baseline:candidate,url=variant==='before'?previous.url:baseURL;
+      const context=await browser.newContext({baseURL:url,viewport:{width:1024,height:768},deviceScaleFactor:1,reducedMotion:'reduce'});
+      try{
+        await context.addInitScript(installProbe);
+        const page=await context.newPage(),headers=(await page.request.get('./__preview_health')).headers();
+        if(headers['x-pando-test-source-commit']!==commit||headers['x-pando-test-data-pin']!==previous.pin)throw Error('Wrong source or data pin');
+        await open(page);
+        for(const target of views){
+          await goToCoordinate(page,target.center,target.zoom);
+          await page.waitForFunction(()=>{
+            const s=window.__PANDOLAB_VIEWER__.rendererStats(),n=s.navigation;
+            return !s.loadGate.active&&!s.loadGate.queued&&!s.packetWorker.running&&
+              !n.basePending&&!n.physicalPending&&!n.catalogPending;
+          },null,{timeout:90000});
+          const afterFrame=await page.evaluate(()=>{
+            const frameId=window.__PANDOLAB_VIEWER__.rendererStats().frameId;
+            window.__PANDOLAB_MAP_HOST__.requestRepaint('spatial-draw-benchmark');
+            return frameId;
+          });
+          await ready(page,'fixed spatial draw '+variant+' '+target.zoom,{afterFrame,settled:true});
+          const measured=await page.evaluate(()=>{
+            const s=window.__PANDOLAB_VIEWER__.rendererStats();
+            return {camera:s.presentedFrame.camera,size:s.presentedFrame.size,dpr:s.presentedFrame.dpr,
+              lod:s.geometryLod,spatial:s.spatialRendering,drawCalls:s.drawCalls,
+              errors:s.optionalErrors,actual:window.__pandoFrameProbe.drawWork(),info:window.__pandoFrameProbe.info()};
+          });
+          const row={variant,commit,target,...measured};results.push(row);
+          console.log('[viewer-spatial-draw]',JSON.stringify(row));
+          if(row.actual.glError!==0||row.lod.displayed!==row.lod.requested||row.errors.length||
+            row.actual.triangles!==row.spatial.submittedTriangles||row.actual.instances<row.spatial.submittedSegments)
+            throw Error('Invalid actual draw measurement: '+JSON.stringify(row));
+        }
+      }finally{await context.close();}
+    }
+    const comparisons=views.map((target,i)=>{
+      const before=results[i],after=results[views.length+i];
+      for(const key of ['camera','size','dpr','info','lod'])if(JSON.stringify(before[key])!==JSON.stringify(after[key]))throw Error('Unmatched spatial view: '+key);
+      return {target,before:{triangles:before.actual.triangles,segments:before.spatial.submittedSegments,calls:before.actual.calls},
+        after:{triangles:after.actual.triangles,segments:after.spatial.submittedSegments,calls:after.actual.calls}};
+    });
+    const report={baseline,candidate,dataPin:previous.pin,comparisons,results};
+    const file=testInfo.outputPath('spatial-draw-ab.json');await writeFile(file,JSON.stringify(report,null,2)+'\n');
+    await testInfo.attach('spatial-draw-ab',{path:file,contentType:'application/json'});
+    console.log('[viewer-spatial-draw-summary]',JSON.stringify(comparisons));
+    if(!comparisons.some(row=>row.after.triangles<row.before.triangles)||!comparisons.some(row=>row.after.segments<row.before.segments))
+      throw Error('No real reduction in both geometry families was demonstrated');
     return report;
   }finally{await previous.close();}
 }
