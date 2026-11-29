@@ -462,10 +462,9 @@ test('stroke descriptor batches aggregate consecutive neighboring cells within s
    cell:(i<18?0:i<35?1:i<53?2:3)+':0:0',key:'r'+i,bounds:[i,0,0,i+1,1,1],slots:[i%3],
    spec:{sha256:'r'+i,decodedBytes:100,compressedBytes:20}}));
  const batches=batchGlobeStrokeDescriptors(rows,{prefix:'river',byteBudget:100000,maxSources:32,
-   groupKey:row=>'supercell:'+Math.floor(Number(row.cell.split(':')[0])/2),
-   aggregate:sources=>({aggregateErrorScale:16,aggregateReductionEstimate:4,force:true})});
+   groupKey:row=>'supercell:'+Math.floor(Number(row.cell.split(':')[0])/2)});
  assert.ok(batches.length<rows.length);
- assert.ok(batches.every(row=>row.sources.length<=32&&row.aggregateErrorScale===16));
+ assert.ok(batches.every(row=>row.sources.length<=32&&!row.aggregateErrorScale));
  assert.deepEqual(batches.flatMap(row=>row.sources.map(source=>source.key)),rows.map(row=>row.key));
  assert.ok(batches.every(row=>row.bounds.every(Number.isFinite)));
 });
@@ -489,48 +488,33 @@ test('historical border chunks from different owner groups share bounded draw ba
  assets.dispose();
 });
 
-test('physical river plans expose progressively coarser spatial aggregation without changing water identity',async()=>{
+test('physical river LOD is independent of terrain and keeps source identities',async()=>{
  const {createGlobePhysicalAssets}=await import('../../../src/rendering/three-globe-physical.js');
- const rows=Array.from({length:70},(_,i)=>({role:'river',kind:'stroke',lod:0,minZoom:2,cell:(i<35?0:1)+':0:0',
-  key:'river-'+i,bounds:[-.8,-.1,-.1,.8,.1,.1],first:0,end:320,
-  spec:{sha256:'river-'+i,decodedBytes:320*24,compressedBytes:128}}));
- const assets=createGlobePhysicalAssets({loadMesh:async()=>({}),loadStroke:async(spec,signal,priority,descriptor)=>({
-  count:2,points:new Float32Array(18),endpointIndices:Uint32Array.of(0,1,1,2),widths:new Float32Array(2),ownerGroups:new Uint16Array(0),
- })});
+ const rows=[0,1,2].flatMap(lod=>Array.from({length:70},(_,i)=>({role:'river',kind:'stroke',lod,minZoom:2,
+  key:'river-'+lod+'-'+i,bounds:[-.8,-.1,-.1,.8,.1,.1],first:0,end:320,
+  spec:{sha256:'river-'+lod+'-'+i,decodedBytes:320*24,compressedBytes:128}})));
+ const assets=createGlobePhysicalAssets({loadMesh:async()=>({}),loadStroke:async()=>({count:1})});
  const source=assets.createDescriptor({identity:'world',waters:[],riverMinZoom:2},rows);
- const normal=assets.plan(source,{zoom:3,lod:0,aggregationLevel:0});
- assert.equal(normal.riverChunks.length,2);
- assert.deepEqual(normal.riverChunks.map(row=>row.sources.length),[64,6]);
- const medium=assets.plan(source,{zoom:3,lod:0,aggregationLevel:1});
- const coarse=assets.plan(source,{zoom:3,lod:0,aggregationLevel:2});
- const emergency=assets.plan(source,{zoom:3,lod:0,aggregationLevel:3});
- assert.equal(normal.aggregationLevel,0);assert.equal(medium.aggregationLevel,1);
- assert.ok(medium.riverChunks.every(row=>row.aggregateGridDivisions===128&&row.aggregatePreserveOwners));
- assert.ok(coarse.riverChunks.every(row=>row.aggregateGridDivisions===64&&row.pickable===false));
- assert.ok(emergency.riverChunks.every(row=>row.aggregateGridDivisions===20&&row.pickable===false));
- assert.ok(emergency.riverChunks.every(row=>row.sources.length<=128));
- const prepared=await assets.prepare(emergency);
- assert.equal(prepared.plan.aggregationLevel,3);
- assert.ok(prepared.plan.riverChunks.every(row=>row.end===2&&!row.sources));
- assert.equal(assets.covers(prepared.plan,normal),false);
+ const plan=assets.plan(source,{zoom:6,lod:2,riverLod:1});
+ assert.equal(plan.lod,2);assert.equal(plan.riverLod,1);
+ assert.equal(plan.riverChunks.length,2);
+ assert.deepEqual(plan.riverChunks.map(row=>row.sources.length),[64,6]);
+ assert.ok(plan.riverChunks.every(row=>row.lod===1&&!row.aggregateErrorScale&&row.pickable!==false));
+ const prepared=await assets.prepare(plan);
+ assert.equal(assets.covers(prepared.plan,plan),true);
+ assert.equal(assets.covers(prepared.plan,assets.plan(source,{zoom:6,lod:2,riverLod:2})),false);
  assets.dispose();
 });
 
-
-test('dense base borders use the same bounded aggregation tiers while retaining owner groups',async()=>{
+test('base borders retain all owner groups without runtime coordinate aggregation',async()=>{
  const {createGlobeTerritorialAssets}=await import('../../../src/rendering/globe-view-mesh-assets.js');
  const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
- const budget=renderCacheBudget(8),rows=[];
- for(let lod=0;lod<3;lod++)for(let i=0;i<70;i++)rows.push({role:'border',kind:'stroke',baseBorder:true,lod,
-  key:'border-'+lod+'-'+i,slots:[i%4],bounds:[-.8,-.1,-.1,.8,.1,.1],first:0,end:320,
-  spec:{sha256:'border-'+lod+'-'+i,decodedBytes:320*24,compressedBytes:128}});
- const assets=createGlobeTerritorialAssets({lodVersion:1},{baseSlots:[],cacheBudget:budget,loadMesh:async()=>({}),loadStroke:async()=>({})});
- const selection=assets.createSelection(rows);
- for(const [level,grid] of [[1,128],[2,64],[3,20]]) {
-  const plan=assets.plan(()=>true,()=>true,0,selection,level);
-  assert.ok(plan.length<70);
-  assert.ok(plan.every(row=>row.aggregateGridDivisions===grid&&row.aggregatePreserveOwners===true));
-  assert.ok(plan.every(row=>row.sources.length<=128));
- }
+ const rows=Array.from({length:70},(_,i)=>({role:'border',kind:'stroke',baseBorder:true,lod:0,
+  key:'border-'+i,slots:[i%4],bounds:[-.8,-.1,-.1,.8,.1,.1],first:0,end:320,
+  spec:{sha256:'border-'+i,decodedBytes:320*24,compressedBytes:128}}));
+ const assets=createGlobeTerritorialAssets({lodVersion:1},{baseSlots:[],cacheBudget:renderCacheBudget(8),loadMesh:async()=>({}),loadStroke:async()=>({})});
+ const plan=assets.plan(()=>true,()=>true,0,assets.createSelection(rows));
+ assert.deepEqual(plan.flatMap(row=>row.sources??[row]).map(row=>row.key),rows.map(row=>row.key));
+ assert.ok(plan.every(row=>!row.aggregateGridDivisions&&(!row.sources||row.sources.length<=64)));
  assets.dispose();
 });
