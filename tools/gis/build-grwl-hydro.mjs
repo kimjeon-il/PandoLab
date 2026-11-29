@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { decodeHydroIndex, decodeHydroMetadata, decodeHydroPack } from '../../src/data/hydro-pack.js';
-import { encodeHydroRepairPlan } from './hydro-encoding-native.mjs';
+import { encodeHydroRepairPlan, hydroGeometryBounds } from './hydro-encoding-native.mjs';
+import { measureHydroLakeDisplayZoom } from './hydro-lake-display.mjs';
+import { HYDRO_DISPLAY_ZOOMS } from '../../src/map/map-display-zoom.js';
 import { buildHydroPack } from './hydro-pack-layout.mjs';
 import { GRWL_DATASET, GRWL_SOURCE, prepareGrwlFeatures, prepareReviewedGrwlMainstems } from './grwl-hydro.mjs';
 import { readGrwlRiverArchive } from './hydro-source-reader.mjs';
@@ -13,6 +15,8 @@ import { readGrwlRiverArchive } from './hydro-source-reader.mjs';
 export const GRWL_HYDRO_VERSION = '0.14.0';
 export const GRWL_HYDRONYM_VERSION = '0.14.1';
 export const GRWL_MAINSTEM_VERSION = '0.14.2';
+export const REVIEWED_HYDRO_LAKE_BASE_VERSION = '0.14.3';
+export const REVIEWED_HYDRO_LAKE_VERSION = '0.14.4';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export function applyGrwlHydronyms({ manifest, binary, bindings }) {
@@ -184,6 +188,67 @@ export async function buildGrwlMainstemEdition({ manifest, binary, archive, bind
     sources:{ ...manifest.sources, reviewedGrwlMainstems:{
       packageVersion:manifest.version, packageSha256:manifest.container.sha256, bindings, review,
     }},
+  };
+  return { manifest:next, binary:packed };
+}
+
+export async function buildReviewedHydroLakeEdition({ manifest, binary, edits }, options={}) {
+  if (manifest.version !== REVIEWED_HYDRO_LAKE_BASE_VERSION || !Array.isArray(edits) ||
+      !edits.length || new Set(edits.map(edit => edit.awId)).size !== edits.length) {
+    throw Error('An explicit set of lake edits and their current Hydro baseline are required');
+  }
+  const encodedByFid = new Map();
+  const { existing } = readHydroEdition(manifest, binary, (id, logicalFid, feature) => {
+    encodedByFid.set(id, { fid:id, logicalFid, feature });
+  });
+  const layer = manifest.layers.find(row => row.category === 'lake');
+  if (!layer) throw Error('The current Hydro baseline has no lake layer');
+  let nextFid = 1 + Math.max(...existing.map(row => row.metadata.fid));
+  let nextLogicalFid = 1 + Math.max(...existing.map(row => row.metadata.logicalFid));
+  const updated = [], reviews = [];
+  for (const { awId, name, before, geometry, source, fit } of edits) {
+    const rings = geometry?.type === 'Polygon' ? [geometry.coordinates] :
+      geometry?.type === 'MultiPolygon' ? geometry.coordinates : [];
+    if (typeof awId !== 'string' || !awId || !URL.canParse(source?.url) || new URL(source.url).protocol !== 'https:' ||
+        !/^[a-f0-9]{64}$/.test(source.sha256) || typeof source.featureId !== 'string' ||
+        !rings.length || rings.some(polygon => !Array.isArray(polygon) || !polygon.length || polygon.some(ring =>
+          !Array.isArray(ring) || ring.length < 4 || !isDeepStrictEqual(ring[0], ring.at(-1)))) ||
+        isDeepStrictEqual(before, geometry)) throw Error('A reviewed lake polygon and its source are required');
+    const index = existing.findIndex(row => row.metadata.awId === awId);
+    if (index < 0 && (before !== null || typeof name !== 'string' || !name.trim() ||
+        typeof source.edition !== 'string' || !source.edition.trim())) throw Error('A new lake requires a name and a source edition');
+    if (index >= 0 && (existing[index].metadata.category !== 'lake' ||
+        !isDeepStrictEqual(existing[index].geometry, before))) throw Error('Reviewed lake geometry differs from its Hydro preimage');
+    const metadata = index >= 0 ? existing[index].metadata : {
+      fid:nextFid++, logicalFid:nextLogicalFid++, awId, name, layerId:layer.id, category:'lake',
+      stage:HYDRO_DISPLAY_ZOOMS.indexOf(measureHydroLakeDisplayZoom(geometry)),
+      sourceId:source.featureId, source:source.edition, width:1,
+      bounds:hydroGeometryBounds(geometry).map(value => Math.round(value * 1e6)),
+      flags:0, fragmentIndex:0, fragmentCount:1,
+    };
+    const row = { geometry, metadata:{ ...metadata, independentSourceUrls:[source.url] } };
+    if (index < 0) existing.push(row);
+    else existing[index] = row;
+    updated.push(row);
+    reviews.push({ fid:metadata.fid, awId, source, fit });
+  }
+  const changedFeatureIds = updated.map(row => row.metadata.fid);
+  for (const lake of await encodeHydroRepairPlan({features:updated, changedFeatureIds,
+    boundsPendingFor:changedFeatureIds}, options)) encodedByFid.set(lake.fid, lake);
+  const encoded = existing.map(row => encodedByFid.get(row.metadata.fid));
+  const pack = await buildHydroPack({ features:existing, encoded, changedFeatureIds },
+    { ...options, metadataFloatFields:true });
+  const { layout, binary:packed, container } = packContainer(pack);
+  const version = REVIEWED_HYDRO_LAKE_VERSION;
+  const next = {
+    ...manifest, version, index:layout.index, metadata:layout.metadata, shards:layout.shards,
+    stats:pack.stats, container,
+    layers:manifest.layers.map(row => row.category==='lake' ? { ...row, label:'호수' } : row),
+    cache:{ ...manifest.cache, name:'pandolab-water-v'+version+'-'+container.sha256.slice(0,16) },
+    sources:{ ...manifest.sources, reviewedLakeUpdates:{
+      packageVersion:manifest.version, packageSha256:manifest.container.sha256,
+      lakes:reviews,
+    } },
   };
   return { manifest:next, binary:packed };
 }
