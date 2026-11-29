@@ -430,6 +430,26 @@ test('Viewer graticule can be hidden and restored on the globe',async({page})=>{
  await expect.poll(async()=>(await canvas.screenshot()).equals(initial)).toBe(true);
 });
 
+test('Three globe keeps the graticule visible on every covered navigation frame',async({page})=>{
+  await open(page);
+  await goToCoordinate(page,[10,45],4);
+  const grid=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().spatialRendering?.graticuleDrawCalls??0);
+  await expect.poll(grid).toBeGreaterThan(0);
+  const canvas=page.locator('#map canvas'),box=await canvas.boundingBox();
+  const x=box.x+box.width*.5,y=box.y+box.height*.5;
+  await page.mouse.move(x,y);await page.mouse.down();
+  try{
+    for(let step=1;step<=5;step++){
+      const after=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().frameId);
+      await page.mouse.move(x+step*12,y+step*3);
+      await ready(page,'covered graticule drag '+step,{afterFrame:after});
+      expect(await grid()).toBeGreaterThan(0);
+    }
+  }finally{await page.mouse.up();}
+  await ready(page,'settled graticule',{settled:true});
+  expect(await grid()).toBeGreaterThan(0);
+});
+
 test('Three globe places and selects a built-in city at its geographic position', async ({page})=>{
  await page.goto('./?debug=1');
  await ready(page,'Three globe city startup');

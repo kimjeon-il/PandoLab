@@ -421,7 +421,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // hardware allocation count.
     const fixedBytes=historyCatalogBytes+selection.bytes+(hydroMetadata?spec.hydroMetadata.decodedBytes*2+hydroSlots.size*64:0)
       +Math.ceil((viewport?.width??0)*(viewport?.height??0)*(viewport?.dpr??1)**2*12);
-    const key=JSON.stringify([territorialContext(prepared,visibility,requestedLod),identity,
+    const availableMargins=[192,96,48].filter(padding=>catalogCovers(selection,catalogRequest(prepared,identity,visibility,padding)));
+    const key=JSON.stringify([territorialContext(prepared,visibility,requestedLod),identity,availableMargins,
       visibility?.lakesVisible??state.layerVisibility.lakes!==false,visibility?.riversVisible??state.layerVisibility.rivers!==false,
       strokePadding(),budgetTier,fixedBytes,publishedPlanRevision,selection.key,pressureRecovery.active()]);
     const cached=admissions.get(key);
@@ -449,14 +450,19 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // Prefer a useful guard band for smooth navigation; the actual culler
     // submits only visible primitives. The combined memory/hard admission
     // still bounds all resident resources.
-    let margin=selected;
+    let margin=selected,guard=selected;
     if(!selected.transitionReserved&&!selected.minimumReserved){
       for(const padding of [192,96]){
+        if(!availableMargins.includes(padding))continue;
         const padded=build(selected.lod,padding,0,selected.essentialOnly===true);
-        if(globeCostFits(padded.cost,limits.hard)&&padded.transitionBytes<=limits.transitionBytes){margin=padded;break;}
+        if(globeCostFits(padded.cost,limits.hard)&&padded.transitionBytes<=limits.transitionBytes){
+          margin=padded;
+          guard=build(selected.lod,padding/2,0,selected.essentialOnly===true);
+          break;
+        }
       }
     }
-    const result={...selected,requestedLod,limits,margin,selection};
+    const result={...selected,requestedLod,limits,margin,guard,selection};
     if (admissions.size>=6&&!admissions.has(key))admissions.delete(admissions.keys().next().value);
     admissions.set(key,{result,probes,camera,viewport}); return result;
   }
@@ -470,9 +476,18 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     };
   }
   const baseWithinAdmission=memoCoverage((candidate,admission)=>candidate.context===admission.context&&
-    globeChunkSetContains(candidate.plan,admission.base)&&globeChunkSetContains(admission.margin.base,candidate.plan));
+    globeChunkSetContains(candidate.plan,admission.base)&&(admission.reuseBase===candidate||globeChunkSetContains(admission.margin.base,candidate.plan)));
   const physicalWithinAdmission=memoCoverage((candidate,admission)=>physicalAssets.covers(candidate.plan,admission.physical)&&
-    physicalAssets.covers(admission.margin.physical,candidate.plan));
+    (admission.reusePhysical===candidate||physicalAssets.covers(admission.margin.physical,candidate.plan)));
+  function retainCoveringPair(admission) {
+    if(!canRetainPublishedWorld()||pressureRecovery.active())return admission;
+    const base=basePrepared,water=physical;
+    if(!base||!water||base.context!==admission.context||
+      !globeChunkSetContains(base.plan,admission.base)||!physicalAssets.covers(water.plan,admission.physical)||
+      Boolean(water.plan.essentialOnly)!==Boolean(admission.essentialOnly)||
+      !globeCostFits(activeCost(base.plan,water.plan),admission.limits.hard))return admission;
+    return {...admission,reuseBase:base,reusePhysical:water};
+  }
   // A pending view/LOD plan may reuse only a complete, coherent pair from
   // the last published frame. Re-evaluate coverage at its actual LOD and
   // current viewport; never mix land/water tiers or historical contexts.
@@ -481,6 +496,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         acceptedTerritories!==territories||!publishedBase||!publishedPhysical||
         publishedPhysical.spec.identity!==physical?.spec.identity)return null;
     const lod=publishedPhysical.plan.lod;
+    if(pressureRecovery.active()&&lod!==(lodEnabled?0:GLOBE_FINE_LOD))return null;
     const context=territorialContext(territories,null,lod);
     const base=territorialPlan(territories,0,null,lod,admission.selection);
     const essentialOnly=publishedPhysical.plan.essentialOnly===true;
@@ -530,10 +546,10 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const physicalDirectoryFor=identity=>identity===spec.physical.identity?spec.physical:
     historyDirectory?.physicalContexts.find(row=>row.identity===identity);
   const hasPhysicalSource=identity=>Boolean(physicalDirectoryFor(identity));
-  function catalogRequest(prepared,identity,visibility=null) {
+  function catalogRequest(prepared,identity,visibility=null,margin=192) {
     const context=physicalDirectoryFor(identity);
     if (!context||prepared.view&&!historyDirectory)throw Error('Missing globe catalog directory');
-    const padding=192+strokePadding()+32,maxLod=pressureRecovery.active()&&lodEnabled?0:Math.max(currentGeometryLod(),publishedPhysical?.plan.lod??0);
+    const padding=margin+strokePadding()+32,maxLod=pressureRecovery.active()&&lodEnabled?0:Math.max(currentGeometryLod(),publishedPhysical?.plan.lod??0);
     const objectsVisible=visibility?.objectsVisible??state.layerVisibility.objects!==false;
     const bordersVisible=objectsVisible&&(visibility?.bordersVisible??bordersNeeded());
     const territoryRoles=objectsVisible?(pressureRecovery.active()?['country']:['country','outline']):[];if (bordersVisible)territoryRoles.push('border');
@@ -604,35 +620,47 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     residencyDirty=true;clearViewPlans();lastAdmission=null;outlinePlanDirty=true;riverCamera=null;
   }
   function currentCatalogSelection(prepared,identity) {
-    const request=catalogRequest(prepared,identity);
+    const request=catalogRequest(prepared,identity,null,0);
     return catalogCovers(activeCatalogSelection,request)?activeCatalogSelection:null;
   }
   function ensureViewportCatalog(prepared,identity) {
-    const request=catalogRequest(prepared,identity);
-    if(catalogCovers(activeCatalogSelection,request)){
-      // A smaller camera footprint is already covered. Do not rebuild the
-      // descriptor hierarchy or cancel a useful adjacent-page request.
-      return activeCatalogSelection;
-    }
-    if(catalogViewRequest&&catalogCovers(catalogViewRequest,request))return null;
+    const needed=catalogRequest(prepared,identity,null,0);
+    const padded=catalogRequest(prepared,identity);
+    const covered=catalogCovers(activeCatalogSelection,needed);
+    if(catalogCovers(activeCatalogSelection,padded))return activeCatalogSelection;
+    // Never hold a complete visible viewport waiting for speculative pages.
+    // While covered, let the useful pending read finish instead of cancelling
+    // it whenever the outer guard band changes.
+    if(catalogViewRequest&&(covered||catalogCovers(catalogViewRequest,needed)))return covered?activeCatalogSelection:null;
+    const request=catalogBytes(padded.pages)<=cacheBudget.totalRenderBytes/4?padded:needed;
+    if(catalogCovers(activeCatalogSelection,request))return activeCatalogSelection;
     const controller=startRequest('catalog-view'),epoch=generation;
     catalogViewKey=request.key;catalogViewRequest=request;
     readCatalogSelection(request,controller.signal).then(selection=>{
-      if (!requestCurrent('catalog-view',controller)||generation!==epoch)return;
-      if(physical){const needed=catalogRequest(territories,physical.spec.identity);
-        if(!catalogCovers(activeCatalogSelection,needed)&&catalogCovers(selection,needed))activateCatalogSelection(selection);}
+      if(!requestCurrent('catalog-view',controller)||generation!==epoch)return;
+      if(physical){
+        const current=catalogRequest(territories,physical.spec.identity,null,0);
+        const margin=catalogRequest(territories,physical.spec.identity);
+        if(catalogCovers(selection,current)&&(!catalogCovers(activeCatalogSelection,current)||
+          !catalogCovers(activeCatalogSelection,margin)&&catalogCovers(selection,margin)))activateCatalogSelection(selection);
+      }
       invalidate('three-catalog-pages-ready');
     }).catch(cause=>{
-      if (!requestCurrent('catalog-view',controller)||generation!==epoch)return;
-      if (physical&&catalogCovers(request,catalogRequest(territories,physical.spec.identity))&&!catalogCovers(activeCatalogSelection,catalogRequest(territories,physical.spec.identity))) {
-        if (!recoverGeometryPressure(cause))failMapPreparation(cause);
+      if(!requestCurrent('catalog-view',controller)||generation!==epoch)return;
+      if(physical){
+        const current=catalogRequest(territories,physical.spec.identity,null,0);
+        if(catalogCovers(request,current)&&!catalogCovers(activeCatalogSelection,current)){
+          if(!recoverGeometryPressure(cause))failMapPreparation(cause);
+          return;
+        }
       }
-      else invalidate('three-catalog-pages-superseded');
+      // A speculative margin failure must not disturb the accepted map.
+      if(!cause?.memoryPressure)reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH');
     }).finally(()=>{
-      if (requestScopes.get('catalog-view')===controller)catalogViewKey=catalogViewRequest=null;
+      if(requestScopes.get('catalog-view')===controller)catalogViewKey=catalogViewRequest=null;
       controller.abort();finishRequest('catalog-view',controller);
     });
-    return null;
+    return covered?activeCatalogSelection:null;
   }
   function clearDetailCatalog() {
     cancelRequest('detail-catalog');detailCatalogPendingKey=detailCatalogFailedKey=null;
@@ -1026,10 +1054,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // During motion, keep common requests and warm a margin rather than
     // waiting until the next missing chunk enters the viewport.
     const target = covered?admission.margin.base:required, key = context+'|'+basePlanKey(target);
-    if (covered&&basePlanKey(basePrepared.plan)===basePlanKey(target)) {
-      baseFailures.clear();
-      if (basePreparing&&!requestScopes.has('territory-apply')) {cancelRequest('base-view'); basePreparing = null; retainCpuResources();}
-      return true;
+    if(covered&&globeChunkSetContains(basePrepared.plan,admission.guard?.base??required)){
+      baseFailures.clear();return true;
     }
     if(basePreparing&&basePreparingContext===context&&globeChunkSetContains(basePreparing,required))return covered;
     if (!baseFailures.allow(key, !covered&&!retainedCoverage))return covered;
@@ -1060,10 +1086,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const required=admission.physical,covered=physicalWithinAdmission(physical,admission);
     if (covered&&(!ready||framePreserved||presentation.temporalPending()))return true;
     const target = covered?admission.margin.physical:required;
-    if (physical.plan.key===target.key) {
-      physicalFailures.clear();
-      if (visiblePhysicalPlan) {cancelRequest('physical-view'); visiblePhysicalPlan = null; retainCpuResources();}
-      return true;
+    if(covered&&physicalAssets.covers(physical.plan,admission.guard?.physical??required)){
+      physicalFailures.clear();return true;
     }
     if(visiblePhysicalPlan&&physicalAssets.covers(visiblePhysicalPlan,required))return covered;
     if (!physicalFailures.allow(target.key, !covered&&!retainedCoverage))return covered;
@@ -1249,10 +1273,13 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (!features||lost||error||frame.projectGeneration!==generation||requestScopes.has('territory-apply')||!presentation.countrySourceAdmitted(territories.key))return defer();
     syncPresentationInputs();paint.refreshPalette(surface);
     if (!physical)return defer();
+    const gridWanted=graticuleNeeded()&&!optionalFaults.has('graticule');
+    optionalWork('graticule',()=>ensureLineLayer('graticule',gridWanted,surface.hasGraticule,surface.installGraticule,spec.graticule,'경위선'),false);
+    if(!gridWanted)surface.setLayerVisibility('graticule',false);
     const moving=movingGeometry();
     const selection=ensureViewportCatalog(territories,physical.spec.identity);
     if (!selection)return defer();
-    const targetAdmission=admitView(territories,physical.spec.identity,null,selection);
+    const targetAdmission=retainCoveringPair(admitView(territories,physical.spec.identity,null,selection));
     lastAdmission=targetAdmission;
     const retained=(moving||!baseWithinAdmission(basePrepared,targetAdmission)||!physicalWithinAdmission(physical,targetAdmission))?
       publishedCoverage(targetAdmission):null;
@@ -1270,6 +1297,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         labelHit:surface.labels.hitSnapshot(),lakesVisible:!admission.essentialOnly&&state.layerVisibility.lakes!==false,
         riversVisible:!admission.essentialOnly&&state.layerVisibility.rivers!==false,generation,contextRevision,month:state.timelineCursor,
         hydroVisibilityKey:JSON.stringify([presentationInputs.hydroItems,presentationInputs.hydroLayers,presentationInputs.builtinHydro]),residentOnly:true};
+      const pendingGpu=surface.gpuFrameStats().deferred;
+      if(pendingGpu.create||pendingGpu.upload||pendingGpu.compaction)invalidate('three-gpu-frame-work-pending');
       drawCount++;input.advanceInertia();return {...base,succeeded:true,presentationReady:true};
     }
     // Retain an older complete view while moving, but allow a replacement
@@ -1318,10 +1347,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     optionalPressureBlocked=optionalPressureBlocked?protectedAndWorking>pressure.byteBudget*.75:protectedAndWorking>=pressure.byteBudget*.9;
     const allowAncillary=ready&&!draftVisible&&!admission.minimumReserved&&!admission.transitionReserved&&!pressureRecovery.active()&&!optionalPressureBlocked&&!optionalFaults.has('draw');
     const allowOptional=!moving&&allowAncillary;
-    const grid=admitGlobeOptional(allowOptional&&!optionalFaults.has('graticule')&&graticuleNeeded()?gridBudgetRows:[],
-      {required:requiredCost,limits:admission.limits});
-    optionalWork('graticule',()=>ensureLineLayer('graticule',grid.rows.length>0,surface.hasGraticule,surface.installGraticule,spec.graticule,'경위선'),false);
-    if(!allowOptional||optionalFaults.has('graticule'))surface.setLayerVisibility('graticule',false);
+    const grid={cost:gridWanted?estimateGlobePlanCost(gridBudgetRows):emptyGlobeCost()};
     const allowLabels=allowOptional&&!optionalFaults.has('labels');
     let labelLimit=allowLabels?(moving?Math.max(1,Math.floor(admission.limits.labelCandidates/2)):admission.limits.labelCandidates):0;
     if (allowLabels) {

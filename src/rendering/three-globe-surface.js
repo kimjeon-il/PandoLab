@@ -523,10 +523,24 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
         multisampling:false,strokeKind:null,style:{color:'#aaaaaa',width:.55,opacity:.34}});
       addLayer('graticule',graticule);graticulePacket=null;residency.remove(graticuleStagingKey);
     }
-    if (!graticule)return true;
+    if (!graticule)return false;
     const ready=graticule.warmGpu();
     graticule.visible=ready&&graticuleVisible;
     return ready;
+  }
+  function updateGraticule(getCuller,currentZoom,stats) {
+    stats.graticuleDrawCalls=0;
+    if(!graticuleVisible)return;
+    try {
+      if(!prepareGraticule())return;
+      const before=stats.strokeDrawCalls;
+      graticule.drawReady=graticule.update(getCuller,currentZoom,stats)!==false;
+      if(!graticule.drawReady)graticule.hideObjects();
+      stats.graticuleDrawCalls=stats.strokeDrawCalls-before;
+    }catch(cause){
+      if(graticule){graticule.drawReady=false;graticule.visible=false;}
+      graticuleVisible=false;onOptionalError('graticule',cause);
+    }
   }
   if (packets.graticule)installGraticule(packets.graticule);
   const stages={territory:{input:null,resources:new Set()},physical:{input:null,resources:new Set()}};
@@ -865,10 +879,10 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     updateGpuCamera(globeCamera,width,height);
     const stats=emptySpatialStats();
     for (const resource of activeSpatialResources)if(!resource.optional)resource.update(getCuller,globeCamera.view.zoom,stats,true);
-    // Retain already uploaded detailed rivers at the same accepted LOD;
-    // only labels, outlines and the grid are suspended during a gesture.
-    for(const resource of activeSpatialResources)if(resource.optional){
-      if(allowRiverDetail&&resource!==graticule&&resource.drawReady){
+    updateGraticule(getCuller,globeCamera.view.zoom,stats);
+    // Retain the enabled grid and uploaded detailed rivers on every view.
+    for(const resource of activeSpatialResources)if(resource.optional&&resource!==graticule){
+      if(allowRiverDetail&&resource.drawReady){
         try{resource.drawReady=resource.update(getCuller,globeCamera.view.zoom,stats,true)!==false;}
         catch(cause){resource.drawReady=false;onOptionalError('rivers',cause);}
         if(!resource.drawReady)resource.hideObjects();
@@ -901,16 +915,10 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       throw globeBudgetError(actual(),activeLimits);
     const optionalFits=()=>!activeLimits||globeCostFits(actual(),activeLimits);
     const optionalAllowed=kind=>(kind==='rivers'?allowRiverDetail:allowOptional)&&!optionalFaults.has('draw')&&!optionalFaults.has(kind)&&optionalFits();
+    updateGraticule(getCuller,view.zoom,stats);
     const requiredStats={...stats};
-    if (optionalAllowed('graticule')&&graticuleVisible) {
-      try {prepareGraticule();}
-      catch (cause) {
-        if(graticule)graticule.visible=false;
-        onOptionalError('graticule',cause);
-      }
-    }
-    for (const resource of activeSpatialResources)if (resource.optional) {
-      const kind=resource===graticule?'graticule':'rivers';
+    for (const resource of activeSpatialResources)if (resource.optional&&resource!==graticule) {
+      const kind='rivers';
       if (!optionalAllowed(kind)) {resource.drawReady=false;resource.hideObjects();continue;}
       const before={...stats};
       try {resource.drawReady=resource.update(getCuller,view.zoom,stats)!==false;}
@@ -921,8 +929,8 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     }
     // If one optional resource failed, hide other resources of that kind
     // that were prepared earlier in this frame before submission.
-    for (const resource of activeSpatialResources)if(resource.optional&&
-      optionalFaults.has(resource===graticule?'graticule':'rivers')) {resource.drawReady=false;resource.hideObjects();}
+    for (const resource of activeSpatialResources)if(resource.optional&&resource!==graticule&&
+      optionalFaults.has('rivers')) {resource.drawReady=false;resource.hideObjects();}
     for (const outline of paintedOutlines) {
       if (!optionalAllowed('outlines')) {outline.suppress();continue;}
       const before={...stats};
@@ -946,10 +954,16 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       if (!allowOptional||optionalFaults.has('draw'))throw cause;
       // Shader/driver errors during the combined submission may originate
       // in an optional draw. Verify that the mandatory scene can still draw.
-      for(const resource of activeSpatialResources)if(resource.optional){resource.drawReady=false;resource.hideObjects();}
+      for(const resource of activeSpatialResources)if(resource.optional&&resource!==graticule){resource.drawReady=false;resource.hideObjects();}
       for(const outline of paintedOutlines)outline.suppress();
       labels.suppress();Object.assign(stats,requiredStats);
-      renderer.render(scene,camera);onOptionalError('draw',cause);
+      try{renderer.render(scene,camera);}
+      catch(gridError){
+        if(!graticule?.drawReady)throw gridError;
+        graticule.visible=false;graticuleVisible=false;stats.graticuleDrawCalls=0;
+        onOptionalError('graticule',gridError);renderer.render(scene,camera);
+      }
+      onOptionalError('draw',cause);
     }
     return true;
   }
