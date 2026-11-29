@@ -658,6 +658,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       invalidate('three-catalog-pages-ready');
     }).catch(cause=>{
       if(!requestCurrent('catalog-view',controller)||generation!==epoch)return;
+      // Release remaining consumers when one member of the plan fails.
+      controller.abort();
       if(physical){
         const current=catalogRequest(territories,physical.spec.identity,null,0);
         if(!catalogCovers(activeCatalogSelection,current)){
@@ -722,6 +724,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       invalidate('three-detail-catalog-ready');
     }).catch(cause=>{
       if (!requestCurrent('detail-catalog',controller)||generation!==epoch)return;
+      // Release remaining consumers when one member of the plan fails.
+      controller.abort();
       detailCatalogFailedKey=request.key;
       deps.feedback.reportOperationError(cause,'상세 하천 카탈로그를 불러오지 못했습니다.','PL-THREE-DETAIL-CATALOG');
     }).finally(()=>{
@@ -1083,6 +1087,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       basePrepared = {plan:target, parts, context}; baseFailures.clear(); pickingChanged = true; invalidate('three-territory-chunks-ready');
     }).catch (error => {
       if (!requestCurrent('base-view', controller))return;
+      // Release remaining consumers when one member of the plan fails.
+      controller.abort();
       let current;
       try {const selection=physical&&currentCatalogSelection(territories,physical.spec.identity);current=selection&&admitView(territories,physical.spec.identity,null,selection);}catch {invalidate('three-active-budget-recheck');return;}
       const sameRequired=current&&context===current.context&&basePlanKey(current.base)===basePlanKey(target);
@@ -1120,6 +1126,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       physical = next; physicalFailures.clear(); paint.markHydroStyle(); pickingChanged = true; invalidate('three-physical-chunks-ready');
     }).catch (error => {
       if (!requestCurrent('physical-view', controller))return;
+      // Release remaining consumers when one member of the plan fails.
+      controller.abort();
       let current;
       try {const selection=physical&&currentCatalogSelection(territories,physical.spec.identity);current=selection&&admitView(territories,physical.spec.identity,null,selection);}catch {invalidate('three-active-budget-recheck');return;}
       const sameRequired=current?.physical.key===target.key;

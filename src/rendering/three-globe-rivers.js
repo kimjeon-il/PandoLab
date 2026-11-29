@@ -54,9 +54,9 @@ export function createGlobeRiverDetail({byteBudget, load, attach, invalidate, on
     entry.resource.setResidency({protected:wanted.has(row.id)||published.has(row.id), evict:() => discard(row.id, entry),
       onBytesChanged:bytes => {
         if (entries.get(row.id)!==entry)return;
-        residentBytes+=bytes-entry.bytes;entry.bytes=bytes;
+        residentBytes+=bytes-entry.bytes;entry.bytes=bytes;trim();
       }});
-    return true;
+    trim();return true;
   }
   async function prepare(row,entry) {
     try {
