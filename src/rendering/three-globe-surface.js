@@ -857,35 +857,27 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       return cullers.get(padding);
     };
   }
-  function drawResident(globeCamera,width,height,rows,parts) {
+  function drawResident(globeCamera,width,height,rows,parts,allowRiverDetail=false) {
     if(!countryTextureUploaded||!hydroUploaded||countryPendingFull||hydroPendingFull||countryDirtySlots.size||hydroDirtySlots.size)return false;
     const getCuller=cameraCuller(globeCamera,width,height);
-    if(!hasActivePair(rows,parts)){
-      // A prepared but not yet published replacement must not hide the
-      // previous certified scene. Its protected meshes can be drawn in an
-      // isolated camera layer while catalog/packet requests are in flight.
-      const replay=publishedReplay;
-      if(!replay||replay.rows!==rows||replay.parts!==parts||replay.view!==activeView||replay.borderRevision!==borderVisibilityRevision)return false;
-      updateGpuCamera(globeCamera,width,height);
-      const stats=emptySpatialStats(),restore=[],mask=camera.layers.mask;
-      try{
-        camera.layers.set(2);
-        for(const {resource,order} of replay.resources){restore.push(resource.beginReplay(order));resource.update(getCuller,globeCamera.view.zoom,stats,true);}
-        renderer.render(scene,camera);spatialStats=stats;return true;
-      }finally{camera.layers.mask=mask;for(const finish of restore)finish();}
-    }
+    if(!hasActivePair(rows,parts))return false;
     for (const resource of activeSpatialResources)if(!resource.optional&&!resource.drawReady)return false;
     updateGpuCamera(globeCamera,width,height);
     const stats=emptySpatialStats();
     for (const resource of activeSpatialResources)if(!resource.optional)resource.update(getCuller,globeCamera.view.zoom,stats,true);
+    // Retain already uploaded detailed rivers at the same accepted LOD;
+    // only labels, outlines and the grid are suspended during a gesture.
+    for(const resource of activeSpatialResources)if(resource.optional){
+      if(allowRiverDetail&&resource!==graticule&&resource.drawReady)resource.update(getCuller,globeCamera.view.zoom,stats,true);
+      else{resource.drawReady=false;resource.hideObjects();}
+    }
     if(!residentDrawMode){
-      for(const resource of activeSpatialResources)if(resource.optional)resource.hideObjects();
       for(const outline of paintedOutlines)outline.suppress();
       labels.suppress();residentDrawMode=true;
     }
     spatialStats=stats;renderer.render(scene,camera);return true;
   }
-  function prepareDraw(globeCamera,width,height,activeLimits=null,allowOptional=true,minimumReserved=false,optionalFaults=new Map(),residentOnly=false) {
+  function prepareDraw(globeCamera,width,height,activeLimits=null,allowOptional=true,minimumReserved=false,optionalFaults=new Map(),residentOnly=false,allowRiverDetail=allowOptional) {
     residentDrawMode=false;
     updateGpuCamera(globeCamera,width,height);
     const {view}=globeCamera,getCuller=cameraCuller(globeCamera,width,height);
@@ -905,7 +897,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     if (activeLimits&&!globeCostFits(actual(),activeLimits)&&!minimumReserved)
       throw globeBudgetError(actual(),activeLimits);
     const optionalFits=()=>!activeLimits||globeCostFits(actual(),activeLimits);
-    const optionalAllowed=kind=>allowOptional&&!optionalFaults.has('draw')&&!optionalFaults.has(kind)&&optionalFits();
+    const optionalAllowed=kind=>(kind==='rivers'?allowRiverDetail:allowOptional)&&!optionalFaults.has('draw')&&!optionalFaults.has(kind)&&optionalFits();
     const requiredStats={...stats};
     if (optionalAllowed('graticule')&&graticuleVisible) {
       try {prepareGraticule();}
@@ -941,7 +933,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       catch(cause){labels.suppress();onOptionalError('labels',cause);}
     } else labels.suppress();
     if (activeLimits&&!globeCostFits({...actual(),drawCalls:actual().drawCalls+labels.drawCalls()},activeLimits))labels.suppress();
-    return {stats,requiredStats,allowOptional,optionalFaults};
+    return {stats,requiredStats,allowOptional:allowOptional||allowRiverDetail,optionalFaults};
   }
   function submitPreparedDraw(prepared,globeCamera,width,height) {
     const {stats,requiredStats,allowOptional,optionalFaults}=prepared;
