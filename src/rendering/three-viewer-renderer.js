@@ -190,7 +190,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none';
     host.appendChild(canvas); input.attach(canvas);
     const listen = (type, fn) => canvas.addEventListener(type, fn, {signal:lifetime.signal});
-    listen('webglcontextlost', event => {event.preventDefault(); cancelPressureRecoveryTimer(); navigationPrefetch.cancel();input.onFrameUnavailable();lost = true; ready = false; notify('loading','그래픽 연결 복구 중');});
+    listen('webglcontextlost', event => {event.preventDefault(); cancelPressureRecoveryTimer(); navigationPrefetch.cancel();lost = true;input.onFrameUnavailable(); ready = false; notify('loading','그래픽 연결 복구 중');});
     listen('webglcontextrestored', () => {lost = false; contextRevision++; surface?.restoreCountryPaint(); pickingChanged = true; presentation.rebaseContext(); invalidate('three-context-restored');});
   }
   const assetReader = createGlobeAssetReader({

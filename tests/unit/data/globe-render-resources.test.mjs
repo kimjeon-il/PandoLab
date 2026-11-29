@@ -741,3 +741,51 @@ test('unchanged protected cache metadata does not re-account backing buffers',as
   release();assert.equal(ledger.stats().workingBytes,0);
   ledger.dispose();
 });
+
+
+test('globe immutable uploads are preflighted offscreen, budgeted and reused until context restoration',async()=>{
+  const {createGlobeGpuPreupload}=await import('../../../src/rendering/globe-gpu-preupload.js');
+  const {createGlobeGpuFrameBudget}=await import('../../../src/rendering/globe-gpu-frame-budget.js');
+  class Scene { constructor(){this.children=[];} add(row){this.children.push(row);} remove(row){this.children=this.children.filter(value=>value!==row);} }
+  class Mesh {constructor(geometry,material){this.geometry=geometry;this.material=material;}}
+  class WebGLRenderTarget {dispose(){}}
+  const budget=createGlobeGpuFrameBudget({limits:{createBytes:16,createOperations:2,maxSingleCreateBytes:16,
+    uploadBytes:16,uploadOperations:1,maxSingleUploadBytes:16,compactionBytes:0}});
+  let target=null,draws=0,textures=0;
+  const renderer={getRenderTarget:()=>target,setRenderTarget:next=>{target=next;},initTexture:()=>textures++,
+    render(scene){assert.ok(target instanceof WebGLRenderTarget);assert.equal(scene.children.length,1);
+      assert.equal(scene.children[0].geometry.drawRange.count,3);draws++;}};
+  const make=()=>({geometry:{attributes:{position:{array:new Float32Array(3),count:3}},index:null,
+    drawRange:{start:0,count:Infinity},setDrawRange(start,count){this.drawRange={start,count};}},material:{}});
+  const a=make(),b=make(),texture={texture:{image:{data:new Uint8Array(4)}}};
+  const pre=createGlobeGpuPreupload({Scene,Mesh,WebGLRenderTarget},{renderer,camera:{},budget});
+  budget.beginFrame(1);assert.equal(pre.prepare([a,b],[texture]),false);assert.equal(textures,1);assert.equal(draws,0);
+  budget.beginFrame(2);assert.equal(pre.prepare([a,b],[texture]),false);assert.equal(draws,1);
+  budget.beginFrame(3);assert.equal(pre.prepare([a,b],[texture]),true);assert.equal(draws,2);
+  assert.equal(a.geometry.drawRange.count,Infinity);assert.equal(target,null);
+  budget.beginFrame(4);assert.equal(pre.prepare([a,b],[texture]),true);assert.equal(draws,2);assert.equal(textures,1);
+  pre.restore();assert.equal(pre.ready([a,b],[texture]),false);pre.dispose();
+});
+
+test('deferred globe frames bound pending input and allow a fresh gesture to escape a cold stall',async()=>{
+  const {createGlobeViewerInput}=await import('../../../src/map/globe-viewer-input.js');
+  let time=0,applied=0;const reasons=[],listeners=new Map();
+  const makeCamera=zoom=>({view:{zoom,center:[0,0]},frame:{center:[400,300]},
+    drag(from,to){applied+=Math.hypot(to[0]-from[0],to[1]-from[1]);return makeCamera(zoom);},
+    zoomAt(point,delta){return makeCamera(zoom+delta);}});
+  let camera=makeCamera(4);
+  const input=createGlobeViewerInput({getCamera:()=>camera,getViewport:()=>({width:800,height:600}),
+    setCamera:next=>{camera=next;},invalidate:reason=>reasons.push(reason),beforeMovement(){},onMovementStart(){},onMovementEnd(){},
+    now:()=>time,reducedMotion:()=>true});
+  const canvas={addEventListener:(type,fn)=>listeners.set(type,fn),getBoundingClientRect:()=>({left:0,top:0}),setPointerCapture(){}};
+  const pointer=(type,x)=>listeners.get(type)({type,button:0,pointerId:1,clientX:x,clientY:300});
+  input.attach(canvas);pointer('pointerdown',100);time=16;pointer('pointermove',300);
+  assert.equal(input.flushInput(),true);assert.ok(applied<=128);
+  input.onFrameDeferred();const held=applied;
+  time=32;pointer('pointermove',600);assert.equal(input.flushInput(),false);input.advanceInertia();assert.equal(applied,held);
+  time=240;pointer('pointermove',650);assert.ok(reasons.includes('three-camera-retarget'));
+  assert.equal(input.flushInput(),true);assert.ok(applied-held<=64);
+  input.onFrameDeferred();input.onFramePresented();assert.equal(input.flushInput(),true);
+  assert.ok(input.frameStats().catchupSteps>0);assert.equal(input.frameStats().retargets,1);
+  pointer('pointerup',650);input.dispose();
+});

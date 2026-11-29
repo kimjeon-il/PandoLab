@@ -4,12 +4,14 @@ import { estimateGlobeWorkingBytes } from './globe-work-scheduler.js';
 // Prediction is speculative only: no activation, no replacement of the
 // requested zoom or accepted scene, no eviction of active resources.
 export function createGlobeNavigationPrefetch({planner,catalog,territorialAssets,physicalAssets,cacheBudget,residency,lodEnabled,readScene,now=()=>performance.now()}){
-  let job=null,lastKey=null,lastStart=-Infinity;
+  let job=null,lastKey=null,lastProbe=-Infinity;
   const counters={runs:0,completed:0,cancelled:0,skipped:0,directional:0,adjacent:0,claimedBytes:0};
   const context=(camera,viewport)=>({camera,viewport,view:camera.view});
   function cancel(){if(job){job.controller.abort();job=null;counters.cancelled++;}lastKey=null;}
-  function schedule(prediction,viewport){
-    if(!prediction||!viewport||now()-lastStart<90)return;
+  function schedule(predict,viewport){
+    if(job||!viewport||now()-lastProbe<90)return;
+    lastProbe=now();
+    const prediction=predict();if(!prediction)return;
     const scene=readScene();
     if(!scene.valid||!scene.identity||residency.isUnderPressure()||residency.pressure().protectedBytes>cacheBudget.totalRenderBytes*.72)return;
     const current=scene.camera,requested=selectGlobeLod({zoom:current.view.zoom,enabled:lodEnabled});
@@ -38,8 +40,8 @@ export function createGlobeNavigationPrefetch({planner,catalog,territorialAssets
       const scale=512*2**ctx.view.zoom/360/128;
       return [kind,lod,request.key,Math.round(ctx.view.zoom*4),...ctx.view.center.map(value=>Math.round(value*scale))];
     })]);
-    if(key===lastKey||job)return;
-    lastKey=key;lastStart=now();counters.runs++;
+    if(key===lastKey)return;
+    lastKey=key;counters.runs++;
     const controller=new AbortController(),signal=controller.signal,own={controller};job=own;
     let remaining=Math.min(32*1024*1024,Math.floor(cacheBudget.pendingBytes/2));
     const valid=()=>{const live=readScene();return job===own&&!signal.aborted&&live.valid&&live.generation===scene.generation&&live.territories===scene.territories&&live.identity===scene.identity&&!residency.isUnderPressure();};

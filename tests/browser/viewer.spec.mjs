@@ -1270,3 +1270,29 @@ test('Viewer A/B frame benchmark',async({browser,baseURL},testInfo)=>{
   const {runFrameBenchmark}=await import('./frame-benchmark.mjs');
   await runFrameBenchmark({browser,baseURL,testInfo,open,ready,goToCoordinate});
 });
+
+
+test('Three globe stages actual immutable buffer uploads away from the visible framebuffer',async({page})=>{
+  await page.addInitScript(()=>{
+    const proto=WebGL2RenderingContext.prototype,targets=new WeakMap();
+    window.__globePreflightUploads={offscreen:0,visible:0};
+    const bind=proto.bindFramebuffer,buffer=proto.bufferData;
+    proto.bindFramebuffer=function(target,framebuffer){
+      if(target===this.FRAMEBUFFER||target===this.DRAW_FRAMEBUFFER)targets.set(this,framebuffer);
+      return bind.call(this,target,framebuffer);
+    };
+    proto.bufferData=function(target,source,...rest){
+      if(this.canvas?.closest?.('#map')&&(target===this.ARRAY_BUFFER||target===this.ELEMENT_ARRAY_BUFFER)&&
+        (typeof source==='number'?source:source?.byteLength??0)>=4096){
+        window.__globePreflightUploads[targets.get(this)?'offscreen':'visible']++;
+      }
+      return buffer.call(this,target,source,...rest);
+    };
+  });
+  await open(page);
+  await goToCoordinate(page,[10,45],6);
+  const stats=await page.evaluate(()=>({uploads:window.__globePreflightUploads,
+    gpu:window.__PANDOLAB_VIEWER__.rendererStats().gpuFrame?.preupload}));
+  expect(stats.uploads.offscreen).toBeGreaterThan(0);
+  expect(stats.gpu.geometryUploads).toBeGreaterThan(0);
+});

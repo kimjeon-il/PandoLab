@@ -3,22 +3,23 @@ const centerOf = ([a, b]) => [(a[0]+b[0])/2,(a[1]+b[1])/2];
 const span = ([a, b]) => Math.max(1, Math.hypot(a[0]-b[0], a[1]-b[1]));
 export function createGlobeViewerInput({
   getCamera, getViewport, setCamera, invalidate, beforeMovement, onMovementStart, onMovementEnd, signal,
+  now=()=>performance.now(),reducedMotion=()=>matchMedia('(prefers-reduced-motion: reduce)').matches,
 }) {
   const events = new Map(), pointers = new Map();
   let moving = false, moveTimer, velocity, pointerTravel = 0, lastPointerMove = 0, pending = null;
-  let motion=null,waitingForFrame=false,catchingUp=false;
-  const backlogStats={heldFrames:0,catchupSteps:0,coalescedGestures:0};
+  let motion=null,waitingForFrame=false,waitingSince=0,catchingUp=false;
+  const backlogStats={heldFrames:0,catchupSteps:0,coalescedGestures:0,retargets:0};
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
   function recordMotion(kind,from,to,zoom){
-    const now=performance.now(),prior=motion?.kind===kind&&now-motion.time<140?motion:null;
-    const dt=prior?clamp(now-prior.time,8,80):16,blend=.55;
+    const time=now(),prior=motion?.kind===kind&&time-motion.time<140?motion:null;
+    const dt=prior?clamp(time-prior.time,8,80):16,blend=.55;
     const vx=kind==='wheel'?0:(to[0]-from[0])/dt,vy=kind==='wheel'?0:(to[1]-from[1])/dt,vz=kind==='pan'?0:zoom/dt;
-    motion={kind,time:now,point:to,vx:prior?prior.vx*(1-blend)+vx*blend:vx,vy:prior?prior.vy*(1-blend)+vy*blend:vy,vz:prior?prior.vz*(1-blend)+vz*blend:vz};
+    motion={kind,time,point:to,vx:prior?prior.vx*(1-blend)+vx*blend:vx,vy:prior?prior.vy*(1-blend)+vy*blend:vy,vz:prior?prior.vz*(1-blend)+vz*blend:vz};
   }
   function predict(){
     const camera=getCamera(),viewport=getViewport();
     if(!moving||!camera||!viewport||!motion)return null;
-    const age=Math.max(0,performance.now()-motion.time);
+    const age=Math.max(0,now()-motion.time);
     if(age>180)return null;
     const lead=180*Math.exp(-age/150),max=Math.min(320,Math.min(viewport.width,viewport.height)*.45),point=camera.frame.center;
     const dx=clamp(motion.vx*lead,-max,max),dy=clamp(motion.vy*lead,-max,max);
@@ -74,7 +75,10 @@ export function createGlobeViewerInput({
       }
       if(Math.abs(pending.zoom)>.85){pending.zoom=clamp(pending.zoom,-.85,.85);backlogStats.coalescedGestures++;}
     }
-    if(first&&!waitingForFrame)invalidate('three-camera-input');
+    // A stalled cold request must not trap the pointer indefinitely. A
+    // fresh input can retarget a bounded step, with shared reads left intact.
+    if(waitingForFrame&&now()-waitingSince>=200){waitingForFrame=false;backlogStats.retargets++;invalidate('three-camera-retarget');}
+    else if(first&&!waitingForFrame)invalidate('three-camera-input');
   }
   function finishMovement() {
     clearTimeout(moveTimer); if (!moving)return;
@@ -94,13 +98,13 @@ export function createGlobeViewerInput({
       if(!pointers.size&&waitingForFrame){pending=null;motion=null;}
       else if(!waitingForFrame)flushInput();
       if (!pointers.size)pointerTravel = 0;
-      velocity = null;lastPointerMove=performance.now();pointers.set(event.pointerId, screenPoint(event)); canvas.setPointerCapture(event.pointerId);
+      velocity = null;lastPointerMove=now();pointers.set(event.pointerId, screenPoint(event)); canvas.setPointerCapture(event.pointerId);
     });
     listen('pointermove', event => {
       const point = screenPoint(event), previous = pointers.get(event.pointerId);
       if (!previous) {emit('mousemove', {point, originalEvent:event}); return;}
       if (pointers.size>2)return;
-      const now = performance.now(), dt = Math.max(8, now-lastPointerMove); lastPointerMove = now;
+      const time = now(), dt = Math.max(8, time-lastPointerMove); lastPointerMove = time;
       pointerTravel+=Math.hypot(point[0]-previous[0], point[1]-previous[1]);
       pointers.set(event.pointerId, point);
       if (pointerTravel<3&&pointers.size===1)return;
@@ -117,7 +121,7 @@ export function createGlobeViewerInput({
       if (!pointers.has(event.pointerId))return;
       pointers.delete(event.pointerId);if(pointers.size)return;
       if (event.type==='pointerup'&&pointerTravel<3&&!moving)emit('click', {point:screenPoint(event), originalEvent:event});
-      if (event.type!=='pointerup'||matchMedia('(prefers-reduced-motion: reduce)').matches||performance.now()-lastPointerMove>75||!velocity)finishMovement();
+      if (event.type!=='pointerup'||reducedMotion()||now()-lastPointerMove>75||!velocity)finishMovement();
       else if(waitingForFrame){velocity=null;finishMovement();}
       else invalidate('three-inertia');
     };
@@ -134,6 +138,7 @@ export function createGlobeViewerInput({
 
   function onFrameDeferred(){
     backlogStats.heldFrames++;
+    if(!waitingForFrame)waitingSince=now();
     waitingForFrame=true;catchingUp=true;
     // Do not integrate motion against a framebuffer which has not advanced.
     if(moving&&!pointers.size&&velocity){velocity=null;finishMovement();}
@@ -148,21 +153,26 @@ export function createGlobeViewerInput({
     if(moving&&!pointers.size)finishMovement();
     if(wasWaiting&&pending)invalidate('three-camera-retry-input');
   }
-  function resetFrameWait(){waitingForFrame=catchingUp=false;pending=null;velocity=null;motion=null;}
+  function resetFrameWait({finish=true}={}){waitingForFrame=catchingUp=false;pending=null;velocity=null;motion=null;if(finish&&moving&&!pointers.size)finishMovement();}
   function advanceInertia() {
     if (!waitingForFrame&&!pending&&moving&&!pointers.size&&velocity) {
-      const now = performance.now(), elapsed = Math.max(0, now-lastPointerMove); lastPointerMove = now;
+      const time = now(), elapsed = Math.max(0, time-lastPointerMove); lastPointerMove = time;
       // Bound a single camera step, but decay velocity by actual wall time.
       // Slow asset preparation or software rendering must not prolong inertia.
       const dt = Math.min(32, elapsed), point = getCamera().frame.center;
       velocity = velocity.map(value => value*Math.exp(-elapsed/135));
       if (Math.hypot(...velocity)<0.02)finishMovement();
-      else setCamera(getCamera().drag(point, [point[0]+velocity[0]*dt, point[1]+velocity[1]*dt]));
+      else {
+        const distance=Math.hypot(...velocity)*dt,step=Math.min(dt,96/Math.max(.0001,Math.hypot(...velocity)));
+        motion={kind:'pan',time,point,vx:velocity[0],vy:velocity[1],vz:0};
+        if(distance>0)setCamera(getCamera().drag(point,[point[0]+velocity[0]*step,point[1]+velocity[1]*step]));
+        else invalidate('three-inertia-tick');
+      }
     }
   }
   function panBy(dx, dy) {if (!getCamera())return false; beginMovement(); const point = getCamera().frame.center; queueGesture('pan',point,[point[0]+dx,point[1]+dy]); if(!waitingForFrame)flushInput(); finishMovement(); return true;}
   function dispose() {
-    clearTimeout(moveTimer);resetFrameWait();
+    clearTimeout(moveTimer);resetFrameWait({finish:false});
     events.clear();
     pointers.clear();
   }

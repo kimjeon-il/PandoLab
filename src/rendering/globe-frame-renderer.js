@@ -96,7 +96,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     if(!gridWanted)surface.setLayerVisibility('graticule',false);
     const moving=ready&&input.isMoving()&&!framePreserved&&!presentation.temporalPending();
     optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();setOptionalBlocked(optionalPressureBlocked);
-    if(moving&&!optionalPressureBlocked)optionalWork('navigation-prefetch',()=>navigationPrefetch.schedule(input.predict(),viewport));
+    if(moving&&!optionalPressureBlocked)optionalWork('navigation-prefetch',()=>navigationPrefetch.schedule(input.predict,viewport));
     const completeFrame=(basePrepared,physical,residentOnly=false)=>{
       const gpuFrame=surface.gpuFrameStats();
       if(Object.values(gpuFrame.deferred).some(Boolean))invalidate('three-gpu-frame-work-pending');
@@ -116,7 +116,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     // batch plan. Prove coverage against the complete indexed catalog.
     if(moving&&!optionalPressureBlocked&&canRetainPublishedWorld()&&!paint.needsUpdate()&&
       !geometry.pendingView&&!catalog.pending&&geometry.basePrepared===geometry.publishedBase&&geometry.physical===geometry.publishedPhysical&&
-      lastAdmission?.selection===catalog.active&&lastAdmission.guardPadding>0&&currentGeometryLod()===geometry.publishedPhysical.plan.lod){
+      lastAdmission?.selection===catalog.active&&lastAdmission?.guardPadding>0&&currentGeometryLod()===geometry.publishedPhysical.plan.lod){
       const guard=lastAdmission.guardPadding??0;
       if(catalogCovers(catalog.active,catalogRequest(geometry.territories,geometry.physical.spec.identity,null,guard))){
         const coverage=geometry.publishedCoverage(lastAdmission,guard);
