@@ -159,12 +159,11 @@ async function gesture(page,kind,measure){
       const phase=2*Math.PI*i/(steps-1);
       if(kind==='pan')tasks.push(dispatch('mouseMoved',{button:'none',buttons:1,
         x:x+rect.width*.22*Math.sin(phase),y:y+rect.height*.13*Math.sin(phase*2)}));
-      else if(i%4===0)tasks.push(dispatch('mouseWheel',{deltaX:0,deltaY:i%32<16?-50:50}));
+      else tasks.push(dispatch('mouseWheel',{deltaX:0,deltaY:i%32<16?-12.5:12.5}));
     }
     await Promise.all(tasks);
     if(kind==='pan')await dispatch('mouseReleased',{button:'left',buttons:0,clickCount:1});
-    await sleep(400);
-    return measure?await page.evaluate(()=>window.__pandoFrameProbe.end()):null;
+    if(!measure)await sleep(400);
   }finally{await cdp.detach();}
 }
 async function collectRun({browser,url,profile,kind,open,ready,goToCoordinate,expectedCommit,pin}){
@@ -190,10 +189,10 @@ async function collectRun({browser,url,profile,kind,open,ready,goToCoordinate,ex
     await goToCoordinate(page,center,zoom);
     await ready(page,'benchmark starting view',{settled:true});
     const before=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame);
-    const sample=await gesture(page,kind,true);
-    const settleStart=performance.now();
+    await gesture(page,kind,true);
     await ready(page,'benchmark final view',{settled:true,afterFrame:before.frameId});
-    const settleMs=round(performance.now()-settleStart);
+    const {sample,finished}=await page.evaluate(()=>({sample:window.__pandoFrameProbe.end(),finished:performance.now()}));
+    const settleMs=round(Math.max(0,finished-sample.end));
     const after=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats());
     if(!sample||!sample.events.length||!sample.draws.length||!after.presentedFrame||after.projectRenderBlocked||after.webglContextLost)
       throw Error('No valid map frame measurement');
