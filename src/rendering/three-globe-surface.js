@@ -349,11 +349,34 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       const output = {count:source.count, widths:new Float32Array(source.widths.length), ownerGroups:new Uint16Array(options.hydroUniforms?source.ownerGroups.length:0)};
       if (direct)for (const name of ['start','startLow','end','endLow'])output[name] = new Float32Array(source.count*3);
       else output.endpointIndices = new Uint32Array(source.count*2);
+      // Build the initial required stroke stream before the first GPU upload.
+      // Never allocate and then upload a zero-filled stream which has to be
+      // compacted on the first visible frame. Historical owner changes still
+      // use the existing bounded rewrite path.
+      let initialRanges=new Uint32Array();
+      if(!options.optional){
+        const ranges=[];
+        if(options.baseBorder){
+          for(let at=0;at<source.count;){
+            if(!borderOwnerVisible(source.ownerGroups[at])){at++;continue;}
+            const first=at++;while(at<source.count&&borderOwnerVisible(source.ownerGroups[at]))at++;
+            ranges.push(first,at);
+          }
+        }else if(source.count)ranges.push(0,source.count);
+        initialRanges=Uint32Array.from(ranges);
+        const writes=planGlobeCompactionUpdates(initialRanges);
+        if(direct)writeDirectGlobeStrokes(output,source,writes);
+        for(const {first,end,offset} of writes){
+          if(!direct)output.endpointIndices.set(source.endpointIndices.subarray(first*2,end*2),offset*2);
+          if(output.widths.length)output.widths.set(source.widths.subarray(first,end),offset);
+          if(output.ownerGroups.length)output.ownerGroups.set(source.ownerGroups.subarray(first,end),offset);
+        }
+      }
       const mesh = createThreeGlobeStrokes(THREE, {...options, packet:output, pointUniforms:points?.uniforms});
       const attributes = Object.values(mesh.geometry.attributes).filter(attribute => attribute.isInstancedBufferAttribute);
       for (const attribute of attributes)attribute.setUsage(THREE.DynamicDrawUsage);
       mesh.geometry.instanceCount = 0;
-      drawParts.push({source, mesh, output, direct, prior:new Uint32Array(), pending:null, parts:group.parts.map(row => ({
+      drawParts.push({source, mesh, output, direct, prior:initialRanges, pending:null, parts:group.parts.map(row => ({
         ...row, offset:row.first-group.first, selection:createGlobeSpatialSelection(row.packet, row.index), ownerRevision:options.baseBorder?localOwnerRevision(row.packet.ownerGroups, borderSlotRevisions, () => borderVisibilityRevision):() => 0
       }))});
     }
