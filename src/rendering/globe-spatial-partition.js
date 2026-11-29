@@ -40,28 +40,52 @@ function minNormSquared(bounds, at = 0) {
   * Chord interiors and stroke-expanded endpoints are included. Never cull
   * simply because all individual vertices lie outside the viewport.
   */
-export function createGlobeRangeCuller(frame, width, height, padding = 0) {
-  const {eye, right, up, forward, focal, center} = frame;
-  const planes = [];
-  const add = (axis, sign, slope) => {
-    const vector = axis.map((value, i) => sign*value+slope*forward[i]);
-    planes.push([vector, dot(vector, eye)]);
+function globeCullPlanes(frame,width,height,padding) {
+  const {eye,right,up,forward,focal,center}=frame,planes=[];
+  const add=(axis,sign,slope)=>{
+    const vector=axis.map((value,i)=>sign*value+slope*forward[i]);
+    planes.push([vector,dot(vector,eye)]);
   };
-  add(right, 1, (center[0]+padding)/focal);
-  add(right, -1, (width-center[0]+padding)/focal);
-  add(up, 1, (height-center[1]+padding)/focal);
-  add(up, -1, (center[1]+padding)/focal);
-  planes.push([forward, dot(forward, eye)]);
-  // High/low attributes and shader arithmetic are float32. Keep a small
-  // conservative allowance at silhouettes, clip edges and extreme zoom.
-  const epsilon = 2e-6*(1+Math.hypot(...eye));
-  for (const plane of planes)plane[1]-=epsilon*Math.max(1, Math.hypot(...plane[0]));
-  return (bounds, at = 0) => {
-    if (maxDot(bounds, eye, at)<minNormSquared(bounds, at)-epsilon)return false;
-    for (const [normal, offset] of planes)
-      if (maxDot(bounds, normal, at)<offset)return false;
+  add(right,1,(center[0]+padding)/focal);
+  add(right,-1,(width-center[0]+padding)/focal);
+  add(up,1,(height-center[1]+padding)/focal);
+  add(up,-1,(center[1]+padding)/focal);
+  planes.push([forward,dot(forward,eye)]);
+  const epsilon=2e-6*(1+Math.hypot(...eye));
+  for(const plane of planes)plane[1]-=epsilon*Math.max(1,Math.hypot(...plane[0]));
+  return {eye,epsilon,planes};
+}
+export function createGlobeRangeCuller(frame,width,height,padding=0,{track=false}={}) {
+  const {eye,epsilon,planes}=globeCullPlanes(frame,width,height,padding);
+  let clearance=Infinity,extent=0;
+  const test=(bounds,at=0)=>{
+    let margin=maxDot(bounds,eye,at)-minNormSquared(bounds,at)+epsilon;
+    if(track){
+      for(let i=0;i<3;i++)extent=Math.max(extent,Math.abs(bounds[at+i]),Math.abs(bounds[at+i+3]));
+    }
+    if(margin<0){if(track)clearance=Math.min(clearance,-margin);return false;}
+    let accepted=margin;
+    for(const [normal,offset] of planes){
+      margin=maxDot(bounds,normal,at)-offset;
+      if(margin<0){if(track)clearance=Math.min(clearance,-margin);return false;}
+      accepted=Math.min(accepted,margin);
+    }
+    if(track)clearance=Math.min(clearance,accepted);
     return true;
   };
+  // Each visited AABB has a recorded separating/accepting margin. The
+  // maximum change in its support value is bounded by extent * L1(delta).
+  // If the bound is smaller than the least clearance, every decision in
+  // the previous spatial query (including rejected subtrees) is unchanged.
+  if(track)test.stableFor=(nextFrame,nextWidth,nextHeight)=>{
+    if(nextFrame===frame&&nextWidth===width&&nextHeight===height)return true;
+    const next=globeCullPlanes(nextFrame,nextWidth,nextHeight,padding);
+    const difference=(a,b)=>extent*(Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])+Math.abs(a[2]-b[2]));
+    let delta=difference(eye,next.eye)+Math.abs(epsilon-next.epsilon);
+    for(let i=0;i<planes.length;i++)delta=Math.max(delta,difference(planes[i][0],next.planes[i][0])+Math.abs(planes[i][1]-next.planes[i][1]));
+    return Number.isFinite(delta)&&delta+1e-12<clearance;
+  };
+  return test;
 }
 
 // Sparse Morton octree. Leaf membership depends on exact Cartesian primitive
