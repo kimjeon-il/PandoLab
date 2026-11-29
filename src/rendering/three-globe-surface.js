@@ -4,7 +4,7 @@ import { createGlobeDataTexture, createGlobeMesh, globeMeshMaterials, gpuResourc
 import { GLOBE_FIELD_OF_VIEW } from './globe-camera.js';
 import { createThreeGlobeStrokes, createGlobeStrokePointTexture, hydroStyleLookup } from './three-globe-strokes.js';
 import { createGlobeOutlineCache } from './globe-outline-cache.js';
-import { mergeGlobeDrawRanges, useDirectGlobeStrokeAttributes, writeDirectGlobeStrokes, groupGlobeGpuMeshes, combineGlobeDrawMeshes } from './globe-draw-compaction.js';
+import { mergeGlobeDrawRanges, planGlobeCompactionUpdates, useDirectGlobeStrokeAttributes, writeDirectGlobeStrokes, groupGlobeGpuMeshes, combineGlobeDrawMeshes } from './globe-draw-compaction.js';
 export { indexGlobeOutlineRanges, selectGlobeOutlineGroups, globeOutlineRanges } from './globe-outline-cache.js';
 import { createThreeGlobeLabels } from './three-globe-labels.js';
 import { PLACE_LIMITS } from '../document/place-limits.js';
@@ -143,7 +143,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   const camera = new THREE.PerspectiveCamera(GLOBE_FIELD_OF_VIEW, 1);
   const countryWidth = Math.min(maxPointTextureSize, Math.max(1, countryCount)), countryHeight = Math.ceil(Math.max(1, countryCount)/countryWidth);
   const channels = new Uint8Array(countryWidth*countryHeight*4);
-  let borderVisibilityRevision = 0;
+  let borderVisibilityRevision = 0, countryVisibilityRevision=0;
   const borderSlotRevisions = new Float64Array(Math.max(1, packets.borderGroupCount));
   const texture = createGlobeDataTexture(THREE, channels, countryWidth, countryHeight);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -185,6 +185,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       reusableColor.convertLinearToSRGB();
       const offset = index*4, next = [Math.round(reusableColor.r*255), Math.round(reusableColor.g*255), Math.round(reusableColor.b*255), visible?255:0];
       if (next.every((value, channel) => value===channels[offset+channel]))continue;
+      if(channels[offset+3]!==next[3])countryVisibilityRevision++;
       channels.set(next, offset); countryDirtySlots.add(index);
     }
   }
@@ -324,16 +325,13 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     attribute.clearUpdateRanges();attribute.addUpdateRange(0,count*attribute.itemSize);attribute.needsUpdate=true;
     return count*attribute.itemSize*attribute.array.BYTES_PER_ELEMENT;
   }
-  function prefixWrites(ranges){
-    const writes=[];let offset=0;
-    for(let i=0;i<ranges.length;i+=2){const first=ranges[i],end=ranges[i+1];writes.push({first,end,offset});offset+=end-first;}
-    return writes;
-  }
   function copyPrefix(attribute,source,writes,count,stride=attribute.itemSize){
+    if(!writes.length)return 0;
     for(const {first,end,offset} of writes)attribute.array.set(source.subarray(first*stride,end*stride),offset*stride);
     return uploadPrefix(attribute,count);
   }
   const borderOwnerVisible=slot=>slot==null||slot<0||borderBytes[slot]!==0;
+  const countryOwnerVisible=slot=>slot<0||channels[slot*4+3]!==0;
   function localOwnerRevision(slots) {
     const owners=[...new Set(slots)];let global=-1,local=0;
     return ()=>{
@@ -365,7 +363,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       for(const attribute of Object.values(mesh.geometry.attributes))if(attribute.isInstancedBufferAttribute)attribute.setUsage(THREE.DynamicDrawUsage);
       mesh.geometry.instanceCount=0;
       drawParts.push({source,mesh,output,direct,index:row.index,
-        selection:createGlobeSpatialSelection(source,row.index),
+        selection:createGlobeSpatialSelection(source,row.index),priorRanges:new Uint32Array(),
         ownerRevision:options.baseBorder?localOwnerRevision(source.ownerGroups):()=>0});
     }
     const resource=spatialResource(drawParts.map(row=>row.mesh),null,(getCuller,currentZoom,stats,moving=false)=>{
@@ -375,12 +373,13 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
         const {source,mesh,output,direct,index,selection,ownerRevision}=batch;
         const selected=selection.select(cull,ownerRevision(),options.baseBorder?borderOwnerVisible:null);
         stats.ranges+=index.leafCount;
-        if(selected.changed&&selected.count){
-          const writes=prefixWrites(selected.ranges);
-          if(direct){
+        if(selected.changed){
+          const writes=planGlobeCompactionUpdates(selected.ranges,batch.priorRanges);
+          batch.priorRanges=selected.ranges;
+          if(writes.length&&direct){
             writeDirectGlobeStrokes(output,source,writes);
             for(const name of ['start','startLow','end','endLow'])stats.compactionUploadBytes+=uploadPrefix(mesh.geometry.getAttribute(name),selected.count);
-          }else stats.compactionUploadBytes+=copyPrefix(mesh.geometry.getAttribute('endpointIndices'),source.endpointIndices,writes,selected.count);
+          }else if(writes.length)stats.compactionUploadBytes+=copyPrefix(mesh.geometry.getAttribute('endpointIndices'),source.endpointIndices,writes,selected.count);
           if(output.widths.length)stats.compactionUploadBytes+=copyPrefix(mesh.geometry.getAttribute('sourceWidth'),source.widths,writes,selected.count);
           if(output.ownerGroups.length)stats.compactionUploadBytes+=copyPrefix(mesh.geometry.getAttribute('ownerGroup'),source.ownerGroups,writes,selected.count);
         }
@@ -420,7 +419,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     }
     const source=makeGeometry(new THREE.BufferAttribute(packet.indices,1));
     source.addGroup(0,packet.indices.length,0);
-    let compact=null,compactIndex=null,submitted=0,visibleLeaves=0,calls=0;
+    let compact=null,compactIndex=null,compactRanges=new Uint32Array(),submitted=0,visibleLeaves=0,calls=0;
     const material=new THREE.ShaderMaterial({
       vertexShader:surfaceVertex,fragmentShader:surfaceFragment,depthTest:false,depthWrite:false,side:THREE.DoubleSide,
       defines:style==='country'?{COUNTRY_PALETTE:1}:style==='lake'?{HYDRO_PALETTE:1}:{},
@@ -434,7 +433,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       const cull=currentZoom>=minZoom?getCuller(moving?24:0):admitNone;
       let changed=false,count=0,leaves=0;
       const selections=parts.map(row=>{
-        const selected=row.selection.select(cull);
+        const selected=row.selection.select(cull,style==='country'?countryVisibilityRevision:0,style==='country'?countryOwnerVisible:null);
         changed||=selected.changed;count+=selected.count;leaves+=selected.leaves;
         return {ranges:selected.ranges,offset:row.offset};
       });
@@ -452,7 +451,8 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
             compactIndex=new THREE.BufferAttribute(new Uint32Array(packet.indices.length),1).setUsage(THREE.DynamicDrawUsage);
             compact=makeGeometry(compactIndex);resource.markFootprint();
           }
-          stats.compactionUploadBytes+=copyPrefix(compactIndex,packet.indices,prefixWrites(ranges),count*3,3);
+          const writes=planGlobeCompactionUpdates(ranges,compactRanges);compactRanges=ranges;
+          stats.compactionUploadBytes+=copyPrefix(compactIndex,packet.indices,writes,count*3,3);
           compact.clearGroups();compact.addGroup(0,count*3,0);compact.setDrawRange(0,count*3);
           mesh.geometry=compact;calls=1;
         }
@@ -464,7 +464,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       if(mesh.geometry===source)stats.immutableIndexTriangles+=submitted;
       return true;
     },[],packet,{geometries:()=>[source,...(compact?[compact]:[])],
-      workspace:()=>parts.flatMap(row=>row.selection.footprint()),
+      workspace:()=>[compactRanges,...parts.flatMap(row=>row.selection.footprint())],
       warm:()=>{const old=mesh.geometry;try{mesh.geometry=source;return prepareGpuMesh(mesh);}finally{mesh.geometry=old;}}});
     if(name)addLayer(name,resource);
     return resource;
@@ -845,12 +845,21 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   let residentDrawMode=false;
   function hasActivePair(rows,parts,view=activeView) {return activeTerritoryInput===rows&&activePhysical===parts&&activeView===view;}
   function hasWarmActivePair(rows,parts,view){return hasActivePair(rows,parts,view)&&countryTextureUploaded&&hydroUploaded;}
-  function drawResident(globeCamera,width,height,rows,parts) {
-    if(!countryTextureUploaded||!hydroUploaded||countryPendingFull||hydroPendingFull||countryDirtySlots.size||hydroDirtySlots.size)return false;
-    const cullers=new Map(),getCuller=padding=>{
+  // Use the same culling identities for both the moving and settled paths.
+  // A repaint at an unchanged camera (e.g. a packet completion) must not
+  // rewalk every spatial tree.
+  function cameraCuller(globeCamera,width,height){
+    if(globeCamera!==cullingCamera||width!==cullingWidth||height!==cullingHeight){
+      cullingCamera=globeCamera;cullingWidth=width;cullingHeight=height;cullers=new Map();
+    }
+    return padding=>{
       if(!cullers.has(padding))cullers.set(padding,createGlobeRangeCuller(globeCamera.frame,width,height,padding));
       return cullers.get(padding);
     };
+  }
+  function drawResident(globeCamera,width,height,rows,parts) {
+    if(!countryTextureUploaded||!hydroUploaded||countryPendingFull||hydroPendingFull||countryDirtySlots.size||hydroDirtySlots.size)return false;
+    const getCuller=cameraCuller(globeCamera,width,height);
     if(!hasActivePair(rows,parts)){
       // A prepared but not yet published replacement must not hide the
       // previous certified scene. Its protected meshes can be drawn in an
@@ -879,14 +888,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   function prepareDraw(globeCamera,width,height,activeLimits=null,allowOptional=true,minimumReserved=false,optionalFaults=new Map(),residentOnly=false) {
     residentDrawMode=false;
     updateGpuCamera(globeCamera,width,height);
-    const {frame,view}=globeCamera;
-    if (globeCamera!==cullingCamera||width!==cullingWidth||height!==cullingHeight) {
-      cullingCamera = globeCamera; cullingWidth = width; cullingHeight = height; cullers = new Map();
-    }
-    const getCuller = padding => {
-      if (!cullers.has(padding))cullers.set(padding, createGlobeRangeCuller(frame, width, height, padding));
-      return cullers.get(padding);
-    };
+    const {view}=globeCamera,getCuller=cameraCuller(globeCamera,width,height);
     const countryReady=flushCountryPaint(),hydroReady=flushHydroPaint();
     if (!countryReady||!hydroReady)return false;
     const stats = emptySpatialStats();
