@@ -248,6 +248,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     }
     dirtyChunks.clear();
   }
+  function restoreGpu(){for(const chunk of chunks.values())disposeGpu(chunk);}
   function dispose() {
     residency?.remove(baseKey);
     for (const chunk of chunks.values()) {disposeGpu(chunk);residency?.remove(chunk);}
@@ -260,5 +261,5 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     return {residentChunks:resident,pendingChunks:0,visibleChunks:visible,activeChunks:activeChunks.size,evictedChunks,createdChunks,shrunkBuffers,updatedChunks,subsetHits,subsetBuilds};
   }
   function suppress() {for (const chunk of activeChunks)hideMesh(chunk);}
-  return {paint, hide, suppress, update, dispose, bytes, syncResidency, stats, get lastUsed() {return lastUsed;}};
+  return {paint, hide, suppress, update, restoreGpu, dispose, bytes, syncResidency, stats, get lastUsed() {return lastUsed;}};
 }

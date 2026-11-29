@@ -7,6 +7,7 @@ import { createThreeGlobeLabels } from './three-globe-labels.js';
 import { PLACE_LIMITS } from '../document/place-limits.js';
 import { renderCacheBudget } from './render-cache-budget.js';
 import { createGlobeFrameCullCache } from './globe-spatial-partition.js';
+import { createGlobeDeferredSize } from './globe-frame-preservation.js';
 export { globeHydroTextureRects } from './three-globe-paint.js';
 export { decodeInitialGlobeLandMask } from './three-globe-initial-preview.js';
 export { indexGlobeOutlineRanges, selectGlobeOutlineGroups, globeOutlineRanges } from './globe-outline-cache.js';
@@ -17,8 +18,9 @@ const emptySpatialStats = () => ({triangles:0, submittedTriangles:0, segments:0,
 
 /** Coordinate one scene, one camera and one real draw path. */
 export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,countryCount,hydroCount,initialLandMask,
-  cacheBudget=renderCacheBudget(),residency,workScheduler=null,onLabelReady=()=>{},onLabelError=()=>{},onOptionalError=()=>{}}){
+  cacheBudget=renderCacheBudget(),residency,workScheduler=null,onBeforeResize=()=>{},onLabelReady=()=>{},onLabelError=()=>{},onOptionalError=()=>{}}){
   const renderer = new THREE.WebGLRenderer({ canvas, context });
+  const deferredSize=createGlobeDeferredSize((width,height,dpr)=>renderer.setDrawingBufferSize(width,height,dpr),onBeforeResize);
   const gpuFrameBudget=createGlobeGpuFrameBudget({totalRenderBytes:cacheBudget.totalRenderBytes});
   const maxPointTextureSize = renderer.capabilities.maxTextureSize;
   renderer.setClearColor(palette.ocean);
@@ -55,8 +57,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   function resize(width, height, dpr) {
     viewport.value.set(width, height);
     margin.value = 0.5 / dpr;
-    renderer.setPixelRatio(dpr);
-    renderer.setSize(width, height, false);
+    deferredSize.request(width,height,dpr);
   }
   function prepareLabels(globeCamera,width,height,requireComplete=false,candidateLimit=Infinity,options) {
     return labels.update(globeCamera,width,height,culling.begin(globeCamera.frame,width,height)(0),requireComplete,candidateLimit,options);
@@ -69,11 +70,11 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     geometry.setPalette(next);
     palette=next;
   }
-  function restoreCountryPaint(){gpuCamera=null;culling.clear();geometry.restoreGpu();paint.restore();preview.restore();labels.restoreTextures();}
+  function restoreCountryPaint(){deferredSize.restore();gpuCamera=null;culling.clear();geometry.restoreGpu();paint.restore();preview.restore();labels.restoreTextures();}
   function prepareGpuFrame(globeCamera,width,height){updateGpuCamera(globeCamera,width,height);return paint.flush();}
   function prepareInitialGlobe(){return preview.prepare();}
   function drawInitialGlobe(globeCamera,width,height){
-    updateGpuCamera(globeCamera,width,height);const phase=preview.draw(globeCamera,width,height);if(phase)visibleDrawCalls=renderer.info.render.calls;return phase;
+    updateGpuCamera(globeCamera,width,height);deferredSize.commit();const phase=preview.draw(globeCamera,width,height);if(phase)visibleDrawCalls=renderer.info.render.calls;return phase;
   }
   // Resident and newly activated frames share one cull/submit path.
   function prepareDraw(globeCamera,width,height,allowOptional=true,optionalFaults=new Map(),residentOnly=false,keepOutlines=false,keepLabels=false){
@@ -93,7 +94,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   }
   function submitPreparedDraw(prepared){
     const {stats,requiredStats,allowOptional,optionalFaults}=prepared;
-    spatialStats=stats;
+    deferredSize.commit();spatialStats=stats;
     const draw=()=>{geometry.beginSubmission();try{renderer.render(scene,camera);}catch(cause){geometry.cancelSubmission();throw cause;}};
     try{draw();}
     catch(cause){
@@ -124,7 +125,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     prepareInitialGlobe,drawInitialGlobe,releaseInitialGlobe:preview.dispose,beginGpuFrame,prepareGpuFrame,
     activateTerritorialChunks:geometry.activateTerritorialChunks,activatePhysicalContext:geometry.activatePhysicalContext,
     commitGpuActivations:geometry.commitGpuActivations,cancelGpuActivations:geometry.cancelGpuActivations,commitGpuPublication:geometry.commitGpuPublication,
-    gpuFrameStats:()=>({...gpuFrameBudget.stats(),preupload:geometry.preuploadStats()}),setPalette,setCountryPaint:paint.setCountryPaint,restoreCountryPaint,
+    gpuFrameStats:()=>({...gpuFrameBudget.stats(),preupload:geometry.preuploadStats(),size:deferredSize.stats()}),setPalette,setCountryPaint:paint.setCountryPaint,restoreCountryPaint,
     setHydroPaint:paint.setHydroPaint,installGraticule:geometry.installGraticule,hasGraticule:geometry.hasGraticule,
     installOutlines:geometry.installOutlines,hasOutlines:geometry.hasOutlines,setOutlinePaint:geometry.setOutlinePaint,setLayerVisibility:geometry.setLayerVisibility,
     prepareLabels,trimResidency,cacheStats:geometry.cacheStats,labels,dispose,drawCalls:()=>visibleDrawCalls,

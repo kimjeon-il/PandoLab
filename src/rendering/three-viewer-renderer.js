@@ -30,6 +30,7 @@ import { createGlobePhysicalAssets } from './three-globe-physical.js';
 import { GLOBE_FINE_LOD, globeLodEnabled } from './globe-lod.js';
 import { globeRenderPixelRatio, createGlobePressureRecovery } from './globe-active-budget.js';
 import { createGlobeFrameRenderer } from './globe-frame-renderer.js';
+import { createGlobeFramePreservation } from './globe-frame-preservation.js';
 
 const copyCamera = (view, backup) => ({...backup, ...view, center:view?.center??(view?.globeRotation&&view.globeRotation.slice(0, 2).map(v => -v))??backup.center});
 
@@ -52,7 +53,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const invalidate = reason => deps.domains.renderingDomain.invalidateView(reason);
   const lifetime = new AbortController();
   const metrics = createRenderingMetrics(), packetTasks = createGlobePacketTasks({scheduler:workScheduler});
-  let host, canvas, surface, camera, viewport, pending, disposed = false, lost = false, loaded = false, ready = false, error;
+  let host, canvas, surface, camera, viewport, pending,framePreserver, disposed = false, lost = false, loaded = false, ready = false, error;
   let generation = 0, contextRevision = 0, revision = 0, lastFrame = null, lastCamera = null;
   let acceptedTerritories = baseTerritories;
   let pickingRevision = 0, pickingChanged = false;
@@ -188,10 +189,24 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function attach(element) {
     host = element; canvas = document.createElement('canvas');
     canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none';
-    host.appendChild(canvas); input.attach(canvas);
+    host.appendChild(canvas);input.attach(canvas);
+    framePreserver=createGlobeFramePreservation({canvas,host,residency,maxBytes:Math.floor(cacheBudget.totalRenderBytes*.08)});
     const listen = (type, fn) => canvas.addEventListener(type, fn, {signal:lifetime.signal});
-    listen('webglcontextlost', event => {event.preventDefault(); cancelPressureRecoveryTimer(); navigationPrefetch.cancel();lost = true;input.onFrameUnavailable(); ready = false; notify('loading','그래픽 연결 복구 중');});
-    listen('webglcontextrestored', () => {lost = false; contextRevision++; surface?.restoreCountryPaint(); pickingChanged = true; presentation.rebaseContext(); invalidate('three-context-restored');});
+    listen('webglcontextlost', event => {
+      event.preventDefault();cancelPressureRecoveryTimer();navigationPrefetch.cancel();lost=true;contextRevision++;
+      framePreserver.show(generation);input.onFrameUnavailable();ready=false;
+      cancelRequest('pick-click');cancelRequest('pick-hover');notify('loading','그래픽 연결 복구 중');
+    });
+    listen('webglcontextrestored',()=>{
+      const epoch=contextRevision;
+      // Three's own restore listener is registered later on this canvas.
+      // Do not touch its GL resource owners until that listener has run.
+      queueMicrotask(()=>{
+        if(disposed||!lost||epoch!==contextRevision)return;
+        surface?.restoreCountryPaint();lost=false;contextRevision++;pickingChanged=true;
+        presentation.rebaseContext();verifyLayout();invalidate('three-context-restored');
+      });
+    });
   }
   const assetReader = createGlobeAssetReader({
     dataRevision:meta.dataRevision, cacheBudget, residency, loadGate, packetTasks, metrics, lifetime,
@@ -314,6 +329,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       lifetime.signal.throwIfAborted();
       const palette = paint.initializePalette();
       surface = createThreeGlobeSurface(THREE, {canvas, context, palette, countryCount, hydroCount:spec.hydroCount, initialLandMask:spec.initialLandMask, cacheBudget, residency, workScheduler,
+        onBeforeResize:()=>{if(firstCanonicalFrame)framePreserver.show(generation);},
         onOptionalError:(kind,cause)=>disableOptionalResource(kind,cause),
         onLabelReady:() => invalidate('three-label-sdf-ready'), onLabelError:(cause, {terminal = false} = {}) => deps.feedback.reportOperationError(cause, terminal?'지도 지명 SDF 계산에 실패하여 자동 재시도를 중단했습니다.':'지도 지명 SDF Worker를 사용할 수 없어 로컬 계산으로 전환했습니다.',terminal?'PL-THREE-SDF-002':'PL-THREE-SDF-001'), packets:{
         borderGroupCount:spec.borderOwners.length,
@@ -415,6 +431,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       planChanged=geometry.publish(draw,first);
     })) {drawing.discard(); return false;}
     if (!firstCanonicalFrame)firstCanonicalFrame=true;
+    afterPublication('frame-preservation',()=>{framePreserver.hide();framePreserver.capture(generation,frame.frameId,{moving:input.isMoving(),force:first||draw.month!==publishedMonth});});
     if(draw.residentOnly){
       afterPublication('cache-retirement',()=>reconcileResidency({moving:true}));
       revision++;optionalWork('render-observer',()=>input.emit('render'));input.onFramePresented();return true;
@@ -497,13 +514,13 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     finishTemporalViewTransition, waitForMapPresentation:presentation.waitForMapPresentation,
     waitForTemporalPresentation:presentation.waitForTemporalPresentation, getProjectGeneration:() => generation,
     preserveTemporalFrame() {cancelNeighborPrefetch(); framePreserved = true;}, isFramePreserved:() => framePreserved,
-    resetProjectRenderState(options) {input.resetFrameWait();drawing.clearGpuPair();generation = options.generation; geometry.clearFeatures(); ready = false; error = null;
+    resetProjectRenderState(options) {framePreserver?.clear();input.resetFrameWait();drawing.clearGpuPair();generation = options.generation; geometry.clearFeatures(); ready = false; error = null;
         failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;navigationFallback=false;
         drawing.reset(); surface?.labels.cancelPending(); clearPreparation(); neighbor.reset(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); geometry.resetTemporal(); paint.resetProject(); labelContent.resetProject(); styles.reset(); outlines.reset();optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
     measureWork:metrics.track, measureSyncWork:metrics.run, failMapPreparation,
     reportAncillaryError:reportOptionalError,
     retryMapPreparation, getRuntimeState,
-    getStats:() => ({...getRuntimeState(),gpuPairPreparing:drawing.gpuPairPreparing,...drawing.stats(),inputBackpressure:input.frameStats(),mapReadiness:readyState(), displayedRevision:ready&&!draftVisible?revision:0, sourceRevision:revision,
+    getStats:() => ({...getRuntimeState(),gpuPairPreparing:drawing.gpuPairPreparing,...drawing.stats(),preservedScreen:framePreserver?.stats()??null,inputBackpressure:input.frameStats(),mapReadiness:readyState(), displayedRevision:ready&&!draftVisible?revision:0, sourceRevision:revision,
       generation, certifiedRevision:ready&&!draftVisible&&!lost&&!presentation.temporalPending()?revision:null,
       frameId:lastFrame?.frameId,
       presentedFrame:ready&&!draftVisible&&lastFrame&&lastCamera&&lastFrame.projectGeneration===generation?{frameId:lastFrame.frameId, viewRevision:lastFrame.viewRevision,
@@ -522,7 +539,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       labelAtlasEntries:surface?.labels.atlasEntryCount()??0,
       territorialChunkCache:territorialAssets.stats(), historyCatalog:history.stats(),spatialCatalog:catalog.stats(), historicalMetadata:history.index.stats(), temporalPresentation:geometry.temporalStats(), paintWork:{...paint.stats(), ...outlines.stats(), ...labelContent.stats()}, physicalCache:physicalAssets.stats(), residentCache:surface?.cacheStats()??null,
       labelAtlas:surface?.labels.cacheStats()??null, hydroTextureUploads:surface?.hydroUploadStats()??null, packetWorker:packetTasks.stats(), workScheduler:workScheduler.stats(), residency:residency.stats(), persistence:assetReader.stats(), loadGate:loadGate.stats(), errorMessage:error?.message??null, initialLoading}),
-    dispose() {drawing.clearGpuPair();navigationPrefetch.cancel();cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); history.dispose();catalog.dispose(); territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
+    dispose() {drawing.clearGpuPair();navigationPrefetch.cancel();cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); history.dispose();catalog.dispose(); territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose();framePreserver?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
       acceptedPick = acceptedPhysical = hydroMetadata = null; drawing.reset(); geometry.dispose();
       acceptedRiverChunks = []; hydroSlots.clear(); paint.dispose(); labelContent.dispose(); clearViewPlans(); surface=null;},
   });

@@ -1,0 +1,68 @@
+// The canvas is the input surface throughout recovery. A bounded, optional
+// copy of a previously accepted frame is not a new geographic presentation.
+export function createGlobeFramePreservation({canvas,host,residency,maxBytes,captureBitmap=globalThis.createImageBitmap?.bind(globalThis),now=()=>performance.now()}){
+  let snapshot=null,pending=null,wanted=null,epoch=0,closed=false,lastAttempt=-Infinity,lastMoving=false;
+  const counters={captures:0,skipped:0,failed:0,shows:0};
+  const key={};
+  function detach(){snapshot?.element.remove();}
+  function drop(){detach();if(snapshot){snapshot.element.width=snapshot.element.height=1;snapshot=null;}residency.remove(key);}
+  function sync(){
+    if(!snapshot)return;
+    const visible=wanted!==null&&wanted===snapshot.generation;
+    residency.set(key,{extraBytes:snapshot.bytes,protected:visible,evictionPriority:0,lastUsed:snapshot.at,evict:drop});
+    if(visible&&!snapshot.element.isConnected){host.appendChild(snapshot.element);counters.shows++;}
+    else if(!visible)detach();
+  }
+  function show(generation){if(closed)return;wanted=generation;sync();}
+  function hide(){wanted=null;sync();}
+  function capture(generation,frameId,{moving=false,force=false}={}){
+    if(closed||pending||!captureBitmap)return false;
+    const time=now(),interval=moving?1000:350,settled=lastMoving&&!moving;
+    lastMoving=moving;
+    if(!force&&!settled&&snapshot&&time-lastAttempt<interval)return false;
+    if(!force&&time-lastAttempt<100)return false;
+    lastAttempt=time;
+    const width=canvas.width,height=canvas.height,bytes=width*height*4;
+    if(!bytes||bytes>maxBytes||residency.isUnderPressure()){counters.skipped++;return false;}
+    // Bound overlapping old snapshot, incoming bitmap and canvas backing.
+    const release=residency.reserve(bytes*2,{kind:'frame-snapshot',optional:true,trimFirst:false});
+    if(!release){counters.skipped++;return false;}
+    const job={epoch,generation};pending=job;
+    let task;
+    try{task=captureBitmap(canvas);}catch(cause){pending=null;release();counters.failed++;return false;}
+    Promise.resolve(task).then(bitmap=>{
+      try{
+        if(closed||job.epoch!==epoch||bitmap.width!==width||bitmap.height!==height)return;
+        const element=canvas.ownerDocument.createElement('canvas');
+        element.width=width;element.height=height;
+        element.dataset.globePreservedFrame=String(frameId);
+        element.setAttribute('aria-hidden','true');
+        element.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;z-index:1';
+        const target=element.getContext('bitmaprenderer');
+        if(target)target.transferFromImageBitmap(bitmap);
+        else {const ctx=element.getContext('2d');if(!ctx)throw Error('Frame snapshot context unavailable');ctx.drawImage(bitmap,0,0);}
+        drop();snapshot={element,bytes,generation,frameId,at:time};counters.captures++;sync();
+      }finally{bitmap.close?.();}
+    }).catch(()=>{counters.failed++;}).finally(()=>{release();if(pending===job)pending=null;});
+    return true;
+  }
+  function clear(){epoch++;wanted=null;lastAttempt=-Infinity;lastMoving=false;drop();}
+  return {capture,show,hide,clear,dispose(){closed=true;clear();},stats:()=>({...counters,pending:!!pending,
+    frameId:snapshot?.frameId??null,bytes:snapshot?.bytes??0,visible:!!snapshot?.element.isConnected})};
+}
+
+// Update shader dimensions during preparation, but do not clear the real
+// canvas until the complete replacement is about to be submitted.
+export function createGlobeDeferredSize(apply,beforeApply=()=>{}){
+  let requested=null,applied=null,changes=0;
+  function request(width,height,dpr){
+    if(width>0&&height>0&&dpr>0)requested={width,height,dpr};
+  }
+  function commit(){
+    if(!requested)return false;
+    const {width,height,dpr}=requested;
+    if(applied&&width===applied.width&&height===applied.height&&dpr===applied.dpr)return false;
+    beforeApply(applied);apply(width,height,dpr);applied=requested;changes++;return true;
+  }
+  return {request,commit,restore(){applied=null;},stats:()=>({requested,applied,changes})};
+}
