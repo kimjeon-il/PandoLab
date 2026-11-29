@@ -623,6 +623,12 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
   function cancelPending() {desiredKeys.clear(); cancelSdf(); sdfRecovery.reset(); layoutCache = null; lastCamera = null; cacheDirty = true; syncLabelMemory();}
   // The optional label owner can withdraw its own GPU draws and picking
   // without running another layout, allocating a batch, or clearing the map.
+  // Screen-space boxes cannot be reused at another camera, but their
+  // backing buffers, atlas runs and already executing SDF job can be.
+  function pause(){
+    for(const page of activePages)for(const batch of page.batches)batch.mesh.visible=false;
+    visibleKeys.clear();hitSnapshot=()=>null;lastCamera=null;
+  }
   function suppress() {
     if (!activePages.size&&!desiredKeys.size&&!pendingSdf&&!layoutCache&&!batchCreationPending)return;
     for (const page of activePages) {page.count=0;hideBatches(page);}
@@ -686,7 +692,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       batchCapacity:pages.reduce((sum, page) => sum+page.batches.reduce((n, batch) => n+batch.capacity, 0), 0),
       measuredTexts:metricsCache.size, ...counters, sdfWorker:{...sdfTasks.stats(), workerRaster, fallback:sdfRecovery.fallback, localFailures:sdfRecovery.localFailures, failed:!!sdfRecovery.error, pendingMaskBytes}, layout:{...layoutStats}};
   }
-  return Object.freeze({setCandidates,setCandidateGroups,update,trim,flushUploads,dispose,cancelPending,suppress,restoreTextures,setPalette, sdfError:() => sdfRecovery.error, hitSnapshot:() => hitSnapshot, cacheStats,
+  return Object.freeze({setCandidates,setCandidateGroups,update,trim,flushUploads,dispose,cancelPending,pause,suppress,restoreTextures,setPalette, sdfError:() => sdfRecovery.error, hitSnapshot:() => hitSnapshot, cacheStats,
     visibleCount:place=>placed.filter(row=>Boolean(row.place)===place&&visibleKeys.has(row.key)).length,
     drawCalls:() => [...activePages].reduce((count,page)=>count+page.batches.filter(batch=>batch.mesh.visible&&batch.count>0).length,0),atlasEntryCount:() => cache.size, hitTest:point => hitSnapshot(point)});
 }

@@ -753,7 +753,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     }
     if(!residentDrawMode){
       for(const outline of paintedOutlines)outline.suppress();
-      labels.suppress();residentDrawMode=true;
+      labels.pause();residentDrawMode=true;
     }
     spatialStats=stats;renderer.render(scene,camera);return true;
   }
@@ -799,7 +799,8 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     if (optionalAllowed('labels')) {
       try {labels.flushUploads();}
       catch(cause){labels.suppress();onOptionalError('labels',cause);}
-    } else labels.suppress();
+    }else if(residentOnly&&!optionalFaults.has('labels')&&!optionalFaults.has('draw'))labels.pause();
+    else labels.suppress();
     return {stats,requiredStats,allowOptional:allowOptional||allowRiverDetail,optionalFaults};
   }
   function submitPreparedDraw(prepared,globeCamera,width,height) {

@@ -486,6 +486,23 @@ test('geometry admission uses one memory allowance instead of independent primit
  assert.throws(()=>chooseGlobeActivePlan({requestedLod:2,minLod:2,limits:{...limits,bytes:850},build}),{code:'PL-THREE-ACTIVE-BUDGET'});
 });
 
+test('historical border batches retain identity when a neighboring catalog page arrives',async()=>{
+ const {createGlobeTerritorialAssets}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+ const make=(id,catalogPage)=>({catalogPage,chunks:[0,1,2].map(lod=>({
+  lod,bounds:[-.9,-.9,-.9,.9,.9,.9],first:0,end:1,slots:[id],
+  spec:{sha256:'border-'+id+'-'+lod,decodedBytes:64,compressedBytes:32}
+ }))});
+ const historicalBorders=[make(0,'a'),make(1,'b'),make(2,'a')];
+ const partial=[historicalBorders[0],,historicalBorders[2]];
+ const assets=createGlobeTerritorialAssets({lodVersion:1},{baseSlots:[],
+  cacheBudget:{borderBatchBytes:1024,historicalCpuBytes:1024},loadMesh:async()=>{},loadStroke:async()=>{}});
+ const view={borders:[0,1,2]},select=rows=>assets.createSelection([],{lodVersion:1,historicalCountries:[],historicalBorders:rows});
+ const before=assets.planHistoryBorders(view,()=>true,0,select(partial));
+ const after=assets.planHistoryBorders(view,()=>true,0,select(historicalBorders));
+ assert.equal(before.length,2);assert.ok(before.every(row=>after.some(other=>other.key===row.key)));
+ assets.dispose();
+});
+
 test('active geometry counts whole packet ranges and merged sources before I/O',async()=>{
  const {estimateGlobePlanCost,estimateGlobeTransitionBytes,estimateGlobeChunkCost}=await import('../../../src/rendering/globe-active-budget.js');
  const row=(key,role,count)=>({key,role,first:100,end:100+count,spec:{decodedBytes:count*40}});

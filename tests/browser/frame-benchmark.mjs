@@ -7,7 +7,8 @@ import {once} from 'node:events';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {libraryCheckout} from '../../tools/data/library-context.mjs';
 
-const baseline='b38fe281fdca4c6f2c4b045ad8e69ea13b663eae';
+const baseline=process.env.PANDOLAB_FRAME_BENCHMARK_BASELINE??'b38fe281fdca4c6f2c4b045ad8e69ea13b663eae';
+if(!/^[0-9a-f]{40}$/i.test(baseline))throw Error('Benchmark baseline must be a full commit SHA');
 const duration=5000,interval=1000/60;
 const profiles=[
   {name:'desktop',viewport:{width:1024,height:768},deviceScaleFactor:1.5},
@@ -147,23 +148,31 @@ async function gesture(page,kind,measure){
   const rect=await page.locator('#map canvas').boundingBox();
   if(!rect||rect.width<=0||rect.height<=0)throw Error('Missing map canvas');
   const x=rect.x+rect.width*.5,y=rect.y+rect.height*.45;
-  const cdp=await page.context().newCDPSession(page),tasks=[];
+  const cdp=await page.context().newCDPSession(page);
+  let dispatched=0,skipped=0;
   const dispatch=(type,fields={})=>cdp.send('Input.dispatchMouseEvent',{type,x,y,modifiers:0,timestamp:Date.now()/1000,...fields});
   try{
     if(kind==='pan')await dispatch('mousePressed',{button:'left',buttons:1,clickCount:1});
     if(measure)await page.evaluate(ms=>window.__pandoFrameProbe.begin(ms),duration);
     const started=performance.now()+100,steps=Math.floor(duration/interval);
-    for(let i=0;i<steps;i++){
-      const due=started+i*interval;
+    let previous=-1;
+    while(previous<steps-1){
+      const next=previous+1,due=started+next*interval;
       if(due>performance.now())await sleep(due-performance.now());
+      const i=Math.max(next,Math.min(steps-1,Math.floor((performance.now()-started)/interval)));
       const phase=2*Math.PI*i/(steps-1);
-      if(kind==='pan')tasks.push(dispatch('mouseMoved',{button:'none',buttons:1,
-        x:x+rect.width*.22*Math.sin(phase),y:y+rect.height*.13*Math.sin(phase*2)}));
-      else tasks.push(dispatch('mouseWheel',{deltaX:0,deltaY:i%32<16?-12.5:12.5}));
+      skipped+=i-next;
+      if(kind==='pan')await dispatch('mouseMoved',{button:'none',buttons:1,
+        x:x+rect.width*.22*Math.sin(phase),y:y+rect.height*.13*Math.sin(phase*2)});
+      else{
+        let deltaY=0;for(let j=next;j<=i;j++)deltaY+=j%32<16?-12.5:12.5;
+        if(deltaY)await dispatch('mouseWheel',{deltaX:0,deltaY});
+      }
+      dispatched++;previous=i;
     }
-    await Promise.all(tasks);
     if(kind==='pan')await dispatch('mouseReleased',{button:'left',buttons:0,clickCount:1});
     if(!measure)await sleep(400);
+    return {dispatched,skipped,elapsedMs:round(Math.max(0,performance.now()-started))};
   }finally{await cdp.detach();}
 }
 async function collectRun({browser,url,profile,kind,open,ready,goToCoordinate,expectedCommit,pin}){
@@ -189,7 +198,7 @@ async function collectRun({browser,url,profile,kind,open,ready,goToCoordinate,ex
     await goToCoordinate(page,center,zoom);
     await ready(page,'benchmark starting view',{settled:true});
     const before=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame);
-    await gesture(page,kind,true);
+    const input=await gesture(page,kind,true);
     await ready(page,'benchmark final view',{settled:true,afterFrame:before.frameId});
     const {sample,finished}=await page.evaluate(()=>({sample:window.__pandoFrameProbe.end(),finished:performance.now()}));
     const settleMs=round(Math.max(0,finished-sample.end));
@@ -198,7 +207,7 @@ async function collectRun({browser,url,profile,kind,open,ready,goToCoordinate,ex
       throw Error('No valid map frame measurement');
     return {commit:expectedCommit,profile:profile.name,kind,info,data,startCamera:before.camera,
       startSize:before.size,actualDpr:before.dpr,endCamera:after.presentedFrame.camera,
-      ...summarize(sample),settleMs,drawCallsAfter:after.drawCalls};
+      ...summarize(sample),input,settleMs,drawCallsAfter:after.drawCalls};
   }finally{await context.close();}
 }
 export async function runFrameBenchmark({browser,baseURL,testInfo,open,ready,goToCoordinate}){
@@ -224,14 +233,14 @@ export async function runFrameBenchmark({browser,baseURL,testInfo,open,ready,goT
     const summaries=profiles.flatMap(profile=>['pan','zoom'].map(kind=>{
       const variants=['before','after'].map(variant=>{
         const rows=results.filter(row=>row.profile===profile.name&&row.kind===kind&&row.variant===variant);
-        const metrics=['fps','rafFps','frameGapP95Ms','frameGapP99Ms','maxFrameGapMs','inputToNextDrawP95Ms','inputQueueP95Ms','settleMs'];
+        const metrics=['fps','rafFps','frameGapP95Ms','frameGapP99Ms','maxFrameGapMs','inputToNextDrawP95Ms','inputQueueP95Ms','settleMs','deliveredInputs','totalDeliveredInputs','unansweredInputs','gapsOver50Ms'];
         return {variant,...Object.fromEntries(metrics.map(key=>[key,rows.every(row=>Number.isFinite(row[key]))?
           round(rows.reduce((sum,row)=>sum+row[key],0)/rows.length):null]))};
       });
       return {profile:profile.name,kind,before:variants[0],after:variants[1]};
     }));
     const report={baseline,candidate,dataPin:previous.pin,chromium:browser.version(),platform:platform(),os:release(),
-      cpu:cpus()[0]?.model,logicalCores:cpus().length,durationMs:duration,method:'default framebuffer draw submissions, not compositor scanout',results,summaries};
+      cpu:cpus()[0]?.model,logicalCores:cpus().length,durationMs:duration,method:'default framebuffer draw submissions, not compositor scanout; one in-flight input, coalesced elapsed samples',results,summaries};
     const file=testInfo.outputPath('frame-ab.json');
     await writeFile(file,JSON.stringify(report,null,2)+'\n');
     await testInfo.attach('frame-ab',{path:file,contentType:'application/json'});
