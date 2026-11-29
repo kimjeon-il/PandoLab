@@ -1082,3 +1082,12 @@ test('unsupported WebGL ends initial loading with a visible map error',async({pa
  await expect(page.locator('#viewerStatus')).toHaveAttribute('data-ready','false');
  await expect(page.locator('#viewer')).toHaveAttribute('data-initial-loading','false');
 });
+
+
+test('Viewer A/B frame benchmark',async({browser,baseURL},testInfo)=>{
+  // Deliberately opt-in; this focused measurement launches the historical
+  // Viewer next to the current pinned-data browser server on the same host.
+  test.setTimeout(40*60*1000);
+  const {runFrameBenchmark}=await import('./frame-benchmark.mjs');
+  await runFrameBenchmark({browser,baseURL,testInfo,open,ready,goToCoordinate});
+});
