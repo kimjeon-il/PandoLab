@@ -54,7 +54,7 @@ const surfaceFragment = `
 
 
 /** Own immutable meshes, staged replacements and their residency. */
-export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,palette,countryCount,maxPointTextureSize,cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,onOptionalError}){
+export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,palette,countryCount,maxPointTextureSize,cacheBudget,cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,onOptionalError}){
   const {countryUniforms,borderUniforms,hydroUniforms,hydroStyles}=paint;
   const preupload=createGlobeGpuPreupload(THREE,{renderer,camera,budget:gpuFrameBudget}),audit=createGlobeSubmissionAudit();
   const residentMeshes=new Map();
@@ -185,7 +185,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
       const estimate=group.vertices*26+group.triangles*12+4096;
       const resource=useMesh(role,group.gpuKey,()=>{
         const packet=group.rows.length===1?group.rows[0].mesh.packet:
-          residency.withTemporary(group.vertices*52+group.triangles*24,'gpu-mesh-batch',()=>combineGlobeDrawMeshes(group.rows));
+          combineGlobeDrawMeshes(group.rows);
         return create(packet,group.rows[0]);
       },estimate,stage);
       if (!resource)return {rows:result,complete:false};
@@ -240,9 +240,8 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
   }
   const newStage=()=>({input:null,resources:new Set(),byKey:new Map()});
   const stages={territory:newStage(),physical:newStage()};
-  let publishedMeshes=new Set();
-  const isActiveMesh=resource=>activeBase.includes(resource)||activeBorders.includes(resource)||
-    Object.values(physicalLayers??{}).some(rows=>rows.includes(resource));
+  let publishedMeshes=new Set(),activeTerritoryMeshes=new Set(),activePhysicalMeshes=new Set();
+  const isActiveMesh=resource=>activeTerritoryMeshes.has(resource)||activePhysicalMeshes.has(resource);
   function retireMesh(resource) {
     if (!isActiveMesh(resource)&&!publishedMeshes.has(resource)&&
         !Object.values(stages).some(stage=>stage.resources.has(resource)))meshLedger.protect(resource,false);
@@ -263,9 +262,23 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     if (estimatedBytes>gpuFrameBudget.stats().limits.maxSingleCreateBytes)
       throw Object.assign(new RangeError('GPU mesh exceeds single creation allowance'),{code:'PL-THREE-GPU-FRAME-BUDGET'});
     if (!gpuFrameBudget.admitCreate(estimatedBytes,1))return null;
-    meshCacheStats.misses++;
-    const mesh=prepare(),entry={mesh};mesh.visible=false;residentMeshes.set(key,entry);stage.resources.add(mesh);stage.byKey.set(key,mesh);
-    meshLedger.configure(mesh,{group:'mesh',evict:()=>evictMesh(key,entry)});
+    // Publish prior protections before reclaiming. Account for CPU-side
+    // assembly plus GPU buffers while old and new scenes coexist.
+    meshLedger.flush();
+    const bytes=Math.ceil(estimatedBytes*2);
+    let release=residency.reserve(bytes,{kind:'gpu-mesh-create',optional:true});
+    if(!release){
+      const pressure=residency.pressure();
+      if(pressure.protectedBytes+pressure.workingBytes+bytes>pressure.byteBudget+cacheBudget.pendingBytes)
+        throw Object.assign(new RangeError('Globe GPU staging exceeds memory headroom'),{code:'PL-THREE-MEMORY-PRESSURE',memoryPressure:true,requestedBytes:bytes});
+      release=residency.reserve(bytes,{kind:'gpu-mesh-create',trimFirst:false});
+    }
+    let mesh;
+    try{
+      mesh=prepare();const entry={mesh};mesh.visible=false;residentMeshes.set(key,entry);stage.resources.add(mesh);stage.byKey.set(key,mesh);
+      meshLedger.configure(mesh,{group:'mesh',evict:()=>evictMesh(key,entry)});
+      meshLedger.flush();meshCacheStats.misses++;
+    }finally{release();}
     return mesh.prepareGpu()?mesh:null;
   }
   let pendingPhysicalActivation=null,pendingTerritoryActivation=null,territoryGpuReady=true,physicalGpuReady=true;
@@ -297,16 +310,14 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
       if (!resource)return false;
       (row.role==='detail'?detailRivers:baseRivers).push(resource);rivers.push(resource);
     }
-    baseRivers.forEach((resource,i)=>resource.setOrder(3+.9*i/Math.max(1,baseRivers.length)));
-    detailRivers.forEach((resource,i)=>resource.setOrder(4+.49*i/Math.max(1,detailRivers.length)));
     const nextLayers={
-      waters:water.rows.map(({resource},i)=>{resource.setOrder(1.6+.3*i/Math.max(1,water.rows.length));return resource;}),
-      lakes:lakes.rows.map(({resource},i)=>{resource.setOrder(2+.9*i/Math.max(1,lakes.rows.length));return resource;}),
+      waters:water.rows.map(({resource})=>resource),
+      lakes:lakes.rows.map(({resource})=>resource),
       rivers,
     };
     const nextWaterMeshes=new Map();
     water.rows.forEach(({rows,resource})=>{const id=rows[0].id;let group=nextWaterMeshes.get(id);if(!group){group=[];nextWaterMeshes.set(id,group);}group.push(resource);});
-    pendingPhysicalActivation={parts,physicalLayers:nextLayers,waterMeshes:nextWaterMeshes};return true;
+    pendingPhysicalActivation={parts,physicalLayers:nextLayers,waterMeshes:nextWaterMeshes,baseRivers,detailRivers};return true;
   }
   const territoryRolesByRows=new WeakMap();
   function activateTerritorialChunks(view,rows) {
@@ -321,7 +332,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     const {countries,borders}=split;
     const groups=registerGpuGroups(countries,'territory',()=> 'country',packet=>register(packet,palette.defaultLand,1,-2,'country'),stage);
     if (!groups.complete)return false;
-    const nextBase=groups.rows.map(({resource},i)=>{resource.setOrder(1+.5*i/Math.max(1,groups.rows.length));return resource;});
+    const nextBase=groups.rows.map(({resource})=>resource);
     const nextBorders=[],borderKeys=new Map();
     for (const row of borders) {
       const packet=row.packet,estimate=strokeCreationBytes(packet);assertGlobePacketCoverage(row,packet);
@@ -329,7 +340,6 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
       if (!resource)return false;
       nextBorders.push(resource);
     }
-    nextBorders.forEach((resource,i)=>resource.setOrder(5+.4*i/Math.max(1,nextBorders.length),.4/Math.max(1,nextBorders.length)));
     pendingTerritoryActivation={view,rows,activeBase:nextBase,activeBorders:nextBorders};return true;
   }
   function commitGpuActivations() {
@@ -337,6 +347,9 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
       const {view,rows,activeBase:nextBase,activeBorders:nextBorders}=pendingTerritoryActivation;
       const previous=[...activeBase,...activeBorders];
       activeBase=nextBase;activeBorders=nextBorders;activeTerritoryInput=rows;territoryGpuReady=true;
+      activeTerritoryMeshes=new Set([...nextBase,...nextBorders]);
+      nextBase.forEach((resource,i)=>resource.setOrder(1+.5*i/Math.max(1,nextBase.length)));
+      nextBorders.forEach((resource,i)=>resource.setOrder(5+.4*i/Math.max(1,nextBorders.length),.4/Math.max(1,nextBorders.length)));
       for (const resource of previous)if (!isActiveMesh(resource)) {resource.visible=false;retireMesh(resource);}
       if (view!==activeView) {
         activeView=view;paint.setHiddenBorders(view?.hiddenBorders);
@@ -346,10 +359,14 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
       pendingTerritoryActivation=null;
     }
     if (pendingPhysicalActivation) {
-      const {parts,physicalLayers:nextLayers,waterMeshes:nextWaterMeshes}=pendingPhysicalActivation;
+      const {parts,physicalLayers:nextLayers,waterMeshes:nextWaterMeshes,baseRivers,detailRivers}=pendingPhysicalActivation;
+      nextLayers.waters.forEach((resource,i)=>resource.setOrder(1.6+.3*i/Math.max(1,nextLayers.waters.length)));
+      nextLayers.lakes.forEach((resource,i)=>resource.setOrder(2+.9*i/Math.max(1,nextLayers.lakes.length)));
+      baseRivers.forEach((resource,i)=>resource.setOrder(3+.9*i/Math.max(1,baseRivers.length)));
+      detailRivers.forEach((resource,i)=>resource.setOrder(4+.49*i/Math.max(1,detailRivers.length)));
       const previous=new Set(Object.values(physicalLayers??{}).flat());
       for (const [role,meshes] of Object.entries(nextLayers))for (const resource of meshes) {resource.visible=visibleLayers[role]!==false;previous.delete(resource);}
-      physicalLayers=nextLayers;activePhysical=parts;physicalGpuReady=true;paint.setWaterMeshes(nextWaterMeshes);
+      physicalLayers=nextLayers;activePhysical=parts;physicalGpuReady=true;activePhysicalMeshes=new Set(Object.values(nextLayers).flat());paint.setWaterMeshes(nextWaterMeshes);
       for(const resource of nextLayers.lakes)resource.material.uniforms.surfaceColor.value.set(palette.ocean);
       for (const resource of previous) {resource.visible=false;retireMesh(resource);}
       pendingPhysicalActivation=null;
@@ -436,7 +453,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     outlineCache.clear();paintedOutlines.clear();dirtyOutlineOwners.clear();residentMeshes.clear();
     residency.remove(graticuleStagingKey);
     for(const resource of [...spatialResources])resource.dispose();
-    publishedMeshes.clear();preupload.dispose();
+    publishedMeshes.clear();activeTerritoryMeshes.clear();activePhysicalMeshes.clear();preupload.dispose();
   }
   return {activateTerritorialChunks,activatePhysicalContext,commitGpuActivations,cancelGpuActivations,commitGpuPublication,
     hasActivePair:(rows,parts,view=activeView)=>activeTerritoryInput===rows&&activePhysical===parts&&activeView===view&&territoryGpuReady&&physicalGpuReady,

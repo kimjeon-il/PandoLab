@@ -255,7 +255,10 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     viewFailures.clear();clearViewPlans();
     catalog.cancelUnused();territorialAssets.cancelUnused();physicalAssets.cancelUnused();
     territorialAssets.releaseWarm();physicalAssets.releaseWarm();
-    residency.reclaim(cacheBudget.pendingBytes/2);invalidate('three-same-lod-memory-recovery');return true;
+    surface?.trimResidency({trimLabels:false});
+    const needed=Number(cause?.requestedBytes);
+    residency.reclaim(Number.isFinite(needed)&&needed>0?Math.min(needed,cacheBudget.pendingBytes):0);
+    invalidate('three-same-lod-memory-recovery');return true;
   }
   let pressureWakeQueued=false;
   const offBudgetPressure=residency.onChange(()=>{

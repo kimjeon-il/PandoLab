@@ -79,7 +79,7 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
       if(protectedNow&&entry.ledgerProtected===true&&entry.ledgerBuffers===entry.buffers)return;
       entry.ledgerProtected=protectedNow;entry.ledgerBuffers=entry.buffers;
       entry.evict??=()=>remove(key,entry);
-      residency.set(entry,{buffers:entry.buffers,extraBytes:entry.extraBytes,lastUsed:entry.lastUsed+(isWarm?5000:0),protected:protectedNow,evict:entry.evict});
+      residency.set(entry,{buffers:entry.buffers,extraBytes:entry.extraBytes,lastUsed:entry.lastUsed,evictionPriority:entry.speculativeOnly?0:1,protected:protectedNow,evict:entry.evict});
     }
   }
   function remove(key, entry, {abort = false, notify = true} = {}) {
@@ -138,18 +138,19 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
   function promote(key,priority){
     const entry=entries.get(key);
     if(!entry?.pending||priority<=entry.priority)return false;
-    entry.priority=priority;for(const notify of entry.priorityListeners)notify();return true;
+    entry.priority=priority;if(priority>=0)entry.speculativeOnly=false;for(const notify of entry.priorityListeners)notify();return true;
   }
   function read(key, load, signal = null, {priority = 0} = {}) {
     if (disposed||signal?.aborted)return Promise.reject(signal?.reason??new DOMException('Render packet cache disposed','AbortError'));
     const existing = entries.get(key);
     if (existing) {
       if (existing.pending)counters.joinedPending++; else counters.hits++;
+      if(priority>=0)existing.speculativeOnly=false;
       if (priority>=0&&warm.delete(key))warmBytes-=existing.bytes;
       promote(key,priority);
       return consume(key, existing, signal);
     }
-    const entry = {pending:true, bytes:0, promise:null, controller:new AbortController(), users:0, unscoped:false, lastUsed:performance.now(), buffers:null, priority, priorityListeners:new Set()};
+    const entry = {pending:true, bytes:0, promise:null, controller:new AbortController(), users:0, unscoped:false, lastUsed:performance.now(), buffers:null, priority,speculativeOnly:priority<0, priorityListeners:new Set()};
     const readPriority = () => entry.priority;
     readPriority.subscribe = notify => {entry.priorityListeners.add(notify); return () => entry.priorityListeners.delete(notify);};
     entries.set(key, entry); pendingCount++; counters.misses++;
@@ -207,7 +208,7 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
   const rows = new Map(), refs = new Map(), standby = new Map(), standbyGroups = new Map(), owners = new Set(), dirtyOwners = new Set(), totals = new Map();
   let cpu = 0, extra = 0, protectedCpu = 0, protectedExtra = 0, protectedEntries = 0, evicted = 0, updates = 0, ownerRefreshes = 0;
   const reservations = new Map(), listeners = new Set(); let workingBytes = 0, peakWorkingBytes = 0, peakTotalBytes = 0, overflowCount = 0;
-  let reclaimDirty=true,pressureBlocked=false,reclaimPasses=0;
+  let reclaimDirty=true,pressureBlocked=false,reclaimPasses=0,avoidedAliasEvictions=0;
   function updatePressure(){
     const used=protectedCpu+protectedExtra+workingBytes;
     pressureBlocked=pressureBlocked?used>byteBudget*.75:used>=byteBudget*.9;
@@ -238,7 +239,7 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
     // totals. Keep the existing entry in the standby/group indexes.
     if(old&&old.buffers===buffers&&old.extraBytes===(source.extraBytes??0)&&Boolean(old.protected)===Boolean(source.protected)&&
        Boolean(old.evict)===Boolean(source.evict)&&(old.groups??[]).length===(source.groups??[]).length&&(old.groups??[]).every((group,i)=>group===source.groups[i])){
-      old.lastUsed=source.lastUsed;old.evict=source.evict;return;
+      old.lastUsed=source.lastUsed;old.evictionPriority=source.evictionPriority;old.evict=source.evict;return;
     }
     const row = {...source, buffers, extraBytes:source.extraBytes??0,
       localBytes:renderFootprintBytes({buffers, extraBytes:source.extraBytes})};
@@ -285,14 +286,36 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
       owner.keys = next;
     }
   }
-  function evictUntil(over, candidates) {
+  function reclaimableBytes(row){
+    let bytes=row.extraBytes;
+    for(const buffer of row.buffers)if(refs.get(buffer)?.count===1)bytes+=buffer.byteLength;
+    return bytes;
+  }
+  function evictUntil(over, candidates, global=false) {
     if (!over()||!candidates?.size)return;
-    // Sort once per actual pressure event, never once per eviction.
-    const ordered = [...candidates].sort((a, b) => (a[1].lastUsed??0)-(b[1].lastUsed??0));
-    for (const [key, row] of ordered) {
-      if (!over())break;
-      if (standby.get(key)!==row)continue;
-      remove(key); evicted++; row.evict();
+    // Speculative content first; preserve costly, reusable GPU resources
+    // and foreground CPU packets until their space is actually needed.
+    const ordered=[...candidates].sort((a,b)=>global?
+      (a[1].evictionPriority??1)-(b[1].evictionPriority??1)||(a[1].lastUsed??0)-(b[1].lastUsed??0):
+      (a[1].lastUsed??0)-(b[1].lastUsed??0));
+    const aliases=[];
+    const evict=(key,row)=>{remove(key);evicted++;row.evict();};
+    for(const [key,row] of ordered){
+      if(!over())break;
+      if(standby.get(key)!==row)continue;
+      // A CPU cache alias can share its entire backing store with a
+      // resident GPU resource. Dropping it alone frees nothing and
+      // unnecessarily forces a later decode. Only fall back if necessary.
+      if(global&&reclaimableBytes(row)===0){aliases.push([key,row]);continue;}
+      evict(key,row);
+    }
+    for(const [key,row] of aliases){
+      if(standby.get(key)!==row)continue;
+      if(!over()){avoidedAliasEvictions++;continue;}
+      // Removing all-standby aliases may release a shared backing store.
+      // Never discard an alias whose buffers are still protected.
+      if(!reclaimableBytes(row)&&[...row.buffers].every(buffer=>(refs.get(buffer)?.protectedCount??0)>0)){avoidedAliasEvictions++;continue;}
+      evict(key,row);
     }
   }
   // Reclaim only after a changed owner/footprint or a real allocation needs
@@ -307,7 +330,7 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
         evictUntil(over,standbyGroups.get(group));
       }
     }
-    evictUntil(()=>cpu+extra+workingBytes+headroom>byteBudget,standby);
+    evictUntil(()=>cpu+extra+workingBytes+headroom>byteBudget,standby,true);
     return evicted!==before;
   }
   function trim(headroom=0){reclaim(headroom);return stats();}
@@ -338,7 +361,7 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
     return {residentBytes:cpu+extra, cpuBytes:cpu, deviceAndOtherBytes:extra, workingBytes, totalBytes:cpu+extra+workingBytes,
       protectedBytes:protectedCpu+protectedExtra, protectedCpuBytes:protectedCpu, protectedDeviceAndOtherBytes:protectedExtra,protectedEntries,
       unprotectedBytes:cpu+extra-protectedCpu-protectedExtra,
-      peakWorkingBytes, peakTotalBytes, overflowCount, workingByKind:byKind, evicted, byteBudget, entries:rows.size, standby:standby.size, updates, ownerRefreshes,reclaimPasses};
+      peakWorkingBytes, peakTotalBytes, overflowCount, workingByKind:byKind, evicted,avoidedAliasEvictions, byteBudget, entries:rows.size, standby:standby.size, updates, ownerRefreshes,reclaimPasses};
   }
   function dispose() {owners.clear(); dirtyOwners.clear(); rows.clear(); refs.clear(); standby.clear(); standbyGroups.clear(); totals.clear(); reservations.clear(); listeners.clear(); cpu = extra = workingBytes = protectedCpu = protectedExtra = protectedEntries = 0;pressureBlocked=false;reclaimDirty=true;}
   return Object.freeze({register,set,remove,trim,reclaim,reserve,withTemporary,onChange,stats,dispose,isUnderPressure:()=>pressureBlocked,
@@ -374,7 +397,7 @@ export function createRenderLoadGate({concurrency, byteBudget, residency = null,
         const pressure=residency?.pressure();
         const allowOverflow=row.priority>=10&&active===0&&bytes===0&&(!pressure||
           pressure.protectedBytes+pressure.workingBytes+row.bytes<=pressure.byteBudget+overflowAllowance);
-        const release = residency?residency.reserve(row.bytes, {kind:row.kind, optional:!allowOverflow}):() => {};
+        const release = residency?residency.reserve(row.bytes, {kind:row.kind, optional:!allowOverflow,trimFirst:row.priority>=0}):() => {};
         if (!release) {
           // Visible-margin work can wait for admitted loads to release their
           // reservations; speculative work still yields to the foreground.

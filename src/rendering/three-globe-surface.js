@@ -35,7 +35,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   const labels=createThreeGlobeLabels(THREE,{scene,renderer,palette:palette.labels,capacity:PLACE_LIMITS.layoutCandidates,maxTextureSize:maxPointTextureSize,viewport,byteBudget:cacheBudget.labelAtlasBytes,residency,workScheduler,gpuFrameBudget,onReady:onLabelReady,onError:onLabelError});
   const paint=createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,countryCount,hydroCount,
     borderCount:Math.max(1,packets.borderGroupCount??0),maxPointTextureSize,readPalette:()=>palette});
-  const geometry=createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,palette,countryCount,maxPointTextureSize,
+  const geometry=createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,palette,countryCount,maxPointTextureSize,cacheBudget,
     cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,onOptionalError});
   const preview=createInitialGlobePreview(THREE,{renderer,scene,camera,cameraUniforms,initialLandMask,
     gpuFrameBudget,residency,readPalette:()=>palette});

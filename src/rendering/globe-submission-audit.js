@@ -22,33 +22,39 @@ export function assertGlobePacketCoverage(row,packet){
   checkedRows.set(row,packet);
 }
 const empty=()=>({draws:0,primitives:0});
+const roleNames=['country','border','water','lake','river','detail'];
 export function createGlobeSubmissionAudit(){
-  const registered=new WeakMap();
-  let expected=new Map(),seen=new Set(),roles={},unexpected=0,wrongCount=0,collecting=false,last=null;
+  const registered=new WeakMap(),roles=Object.fromEntries(roleNames.map(role=>[role,{expected:empty(),actual:empty()}]));
+  let planEpoch=0,submissionEpoch=0,expectedDraws=0,seenExpected=0,unexpected=0,wrongCount=0,collecting=false,last=null;
   function track(mesh,role,stroke=false){
     if(!role)return;
-    registered.set(mesh,{role,stroke});
+    const record={role,stroke,plan:-1,submission:-1,count:0};registered.set(mesh,record);
     mesh.onAfterRender=()=>{
       if(!collecting)return;
-      const row=expected.get(mesh),record=roles[role]??=( {expected:empty(),actual:empty()} );
-      if(seen.has(mesh)||!row)unexpected++;
-      seen.add(mesh);
+      const eligible=record.plan===planEpoch,duplicate=record.submission===submissionEpoch;
+      if(!eligible||duplicate)unexpected++;else seenExpected++;
+      record.submission=submissionEpoch;
       const g=mesh.geometry,count=stroke?g.instanceCount:Math.max(0,Math.min(g.index.count-g.drawRange.start,g.drawRange.count))/3;
-      if(row&&row.count!==count)wrongCount++;
-      record.actual.draws++;record.actual.primitives+=count;
+      if(eligible&&record.count!==count)wrongCount++;
+      const actual=roles[role].actual;actual.draws++;actual.primitives+=count;
     };
   }
-  function beginPlan(){expected.clear();}
-  function expect(mesh,count){const meta=registered.get(mesh);if(meta)expected.set(mesh,{count,role:meta.role});}
+  function beginPlan(){planEpoch++;expectedDraws=0;for(const role of roleNames){roles[role].expected.draws=roles[role].expected.primitives=0;}}
+  function expect(mesh,count){
+    const record=registered.get(mesh);if(!record||record.plan===planEpoch)return;
+    record.plan=planEpoch;record.count=count;expectedDraws++;
+    const row=roles[record.role].expected;row.draws++;row.primitives+=count;
+  }
   function beginSubmission(){
-    seen.clear();roles={};unexpected=wrongCount=0;
-    for(const row of expected.values()){const rec=roles[row.role]??={expected:empty(),actual:empty()};rec.expected.draws++;rec.expected.primitives+=row.count;}
+    submissionEpoch++;seenExpected=unexpected=wrongCount=0;
+    for(const role of roleNames){roles[role].actual.draws=roles[role].actual.primitives=0;}
     collecting=true;
   }
   function finishSubmission(){
-    collecting=false;
-    let missing=0;for(const mesh of expected.keys())if(!seen.has(mesh))missing++;
-    last={missingDraws:missing,unexpectedDraws:unexpected,wrongPrimitiveCounts:wrongCount,roles,complete:!missing&&!unexpected&&!wrongCount};
+    collecting=false;const missing=expectedDraws-seenExpected;
+    last={missingDraws:missing,unexpectedDraws:unexpected,wrongPrimitiveCounts:wrongCount,
+      roles:Object.fromEntries(roleNames.map(role=>[role,{expected:{...roles[role].expected},actual:{...roles[role].actual}}])),
+      complete:!missing&&!unexpected&&!wrongCount};
     if(!last.complete)throw coverageError('Required globe draw submission incomplete',last);
     return last;
   }
