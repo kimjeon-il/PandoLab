@@ -248,8 +248,6 @@ body .app-root[data-layout="phone-landscape"] .mobile-global-menu { display: gri
 /* P1 shell: do not reserve a status strip when no status is actually visible. */
 :root:not(:has(
   #projectSaveStatus:not([hidden]),
-  #mapPreparationStatus:not([hidden]),
-  #mapPreparationRetry:not([hidden]),
   #statusSelection:not(.hidden):not([hidden])
 )) {
   --ui-shell-statusbar-height: 0px;

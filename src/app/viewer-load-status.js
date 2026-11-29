@@ -1,20 +1,19 @@
-/** Present loading feedback without owning document or renderer readiness. */
+import { getViewerNotifications } from '../ui/notification-presentation.js';
+
+/** Keep readiness metadata separate from the document-owned notifications. */
 export function presentViewerLoadStatus(element, message, {error = false, retry = null, loading = false} = {}) {
-  // Initial progress remains visible without covering or intercepting the
-  // map canvas. Normal live-region updates do not need a visual notice.
-  element.className = error ? 'ui-floating-surface viewer-map-error'
-    : loading ? 'ui-floating-surface viewer-map-loading' : 'ui-visually-hidden';
-  element.setAttribute('role', error ? 'alert' : 'status');
-  element.setAttribute('aria-live', error ? 'assertive' : 'polite');
-  element.setAttribute('aria-atomic', 'true');
-  element.hidden = false;
   element.textContent = message;
-  if (retry) {
-    const button = element.ownerDocument.createElement('button');
-    button.type = 'button';
-    button.className = 'ui-button btn';
-    button.textContent = '다시 시도';
-    button.addEventListener('click', retry);
-    element.appendChild(button);
+  const notifications = getViewerNotifications(element.ownerDocument);
+  const key = 'viewer-load';
+  if (error) {
+    // Startup recovery owns retry for this failure, not the renderer detail notice.
+    notifications.clearNotification('map-preparation');
+    const action = retry ? {label:'다시 시도', run:retry}
+      : {label:'새로고침', run:() => element.ownerDocument.defaultView.location.reload()};
+    notifications.setActionStatus(message, 'error', 0, {key, action, forceVisible:true});
+  } else if (loading) {
+    notifications.setActionStatus(message, 'working', 3500, {key, forceVisible:true});
+  } else {
+    notifications.clearNotification(key);
   }
 }

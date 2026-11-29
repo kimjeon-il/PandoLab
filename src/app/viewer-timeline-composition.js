@@ -6,7 +6,7 @@ import { installTimelineControls } from '../ui/timeline-controls.js';
 /** Owns the Viewer date-control, C++ cursor transition, and temporal recovery flow. */
 export function createViewerTimelineComposition({
   document, window, map, projectDomain, activeSession, status, preferencePresentation,
-  postPresentation, openBuiltinProject, report, getPresentedMonth, setPresentedMonth,
+  postPresentation, openBuiltinProject, report, notify, getPresentedMonth, setPresentedMonth,
 }) {
   const deferredMembershipPrune = applied => applied.membershipMayHaveChanged?[() => {
     if (territorialMembershipDelta(applied.before, applied.after).changed)
@@ -97,7 +97,7 @@ export function createViewerTimelineComposition({
 
   let clock;
   const disposeControls = installTimelineControls({
-    document, window,
+    document, window, notify,
     getMonth:() => {
       const accepted = getPresentedMonth();
       return accepted&&(projectDomain.isOpening()||accepted.scope===projectDomain.activeProjectScope())

@@ -6,7 +6,7 @@ export function shiftTimelineMonth(value, delta) {
 }
 
 /** Owns transient date input; the session cursor and Core own committed time. */
-export function installTimelineControls({ document, window, getMonth, getRange = () => null, isPending = () => false, setMonth, now = () => new Date() }) {
+export function installTimelineControls({ document, window, getMonth, getRange = () => null, isPending = () => false, setMonth, notify = null, now = () => new Date() }) {
   const get = id => document.getElementById(id);
   const root = get('timelineControls'), popover = get('timelinePopover'), form = get('timelineDateForm');
   const year = get('timelineYearInput'), month = get('timelineMonthInput'), go = get('timelineGoBtn');
@@ -34,6 +34,8 @@ export function installTimelineControls({ document, window, getMonth, getRange =
   const showError = message => {
     error.textContent = message;
     error.hidden = !message;
+    if (message) notify?.(message, 'error', 4400, {key:'timeline'});
+    else notify?.('', 'ready', 0, {key:'timeline'});
     year.setAttribute('aria-invalid', String(!!message));
     month.setAttribute('aria-invalid', String(!!message));
   };

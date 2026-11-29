@@ -172,7 +172,7 @@ function renderGeometryPair(document, geometries) {
 }
 
 /** Overlay-only UI owner; does not own the map, Core document, or Git write access. */
-export function createViewerReviewPanel({document, window, map, documentSession, isBuiltinMap, meta = {}, onError = () => {},
+export function createViewerReviewPanel({document, window, map, documentSession, isBuiltinMap, meta = {}, onError = () => {}, notify = () => {},
   readDiagnostics = () => [], readPerformance = () => null, readMonth = () =>''} = {}) {
   if (!document||!window||!map||typeof documentSession?.documentModel?.snapshot!=='function'||typeof isBuiltinMap!=='function')
     throw new TypeError('Review presentation requires the current read-only map and document session.');
@@ -181,8 +181,18 @@ export function createViewerReviewPanel({document, window, map, documentSession,
   if (!panel||!button)throw new TypeError('Review panel markup is missing.');
   const subscriptions = [];
   const listen = (node, type, fn) => {node?.addEventListener(type, fn); subscriptions.push(() => node?.removeEventListener(type, fn));};
-  const err = (message) => {const node = get('reviewLoadStatus'); text(node, message); node.dataset.tone = 'error';};
-  const feedback = (id, message, tone) => {const node = get(id); text(node, message); if (node)node.dataset.tone = tone||'';};
+  const feedback = (id, message, tone) => {
+    const node = get(id);
+    if (node) {
+      text(node, message);
+      node.dataset.tone = tone || '';
+      node.classList.toggle('ui-visually-hidden', !!tone);
+      node.removeAttribute('aria-live');
+      node.removeAttribute('role');
+    }
+    if (tone) notify(message, tone);
+  };
+  const err = message => feedback('reviewLoadStatus', message, 'error');
   let current = null, chosenEntity = null, chosenChange = null, activeFetch = null, requestSerial = 0;
   let trigger = null, disposed = false, rawObjectBytes = new Map(), loadSerial = 0;
   // Verified change rows are indexed once; presenters only consume the index.
@@ -265,7 +275,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
       const link = element(document,'a'); link.href = url;
       link.download = 'pando-viewer-inspection-'+Date.now()+'.json';
       document.body.appendChild(link); link.click(); link.remove();
-      feedback('reviewExportStatus','진단 결과를 로컬 JSON으로 저장했습니다. 외부로 전송하지 않았습니다.');
+      feedback('reviewExportStatus','진단 JSON을 저장했습니다.','success');
     }finally {window.URL.revokeObjectURL(url);}
   }
   function open(sourceButton = button, {tab = 'changes'} = {}) {
@@ -386,15 +396,15 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     for (const issue of current.diff.issues.slice(0, 15))
       list.appendChild(element(document,'li','', issue.sourceEntityId+' · '+issue.code+' : '+issue.detail));
     get('reviewBrowse').hidden = false;
-    text(get('reviewLoadStatus'), current.proposal?.proposal.proposalId
+    feedback('reviewLoadStatus', current.proposal?.proposal.proposalId
       ?'검수 자료 읽기 완료 · '+current.proposal.proposal.proposalId
       :'검수 자료 읽기 완료 · 제안서 없음');
-    get('reviewLoadStatus').dataset.tone = '';
+    notify('검수 자료 읽기 완료', 'success');
   }
   async function loadEvidence(inputFiles) {
     if (disposed)return;
     const ticket = ++loadSerial;
-    feedback('reviewLoadStatus','검수 파일과 SHA-256을 검사하는 중…');
+    feedback('reviewLoadStatus','검수 파일 검사 중…','working');
     try {
       const result = await readReviewEvidenceFiles(inputFiles, {subtle:window.crypto?.subtle});
       if (ticket!==loadSerial||disposed)return;
@@ -419,7 +429,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
       ||(generation!==undefined&&generation!==documentSession.projectDomain.getGeneration()))return;
     const focused = await map.objectQuery.focusObjectRef(ref, {announce:false});
     if (disposed||panel.hidden||ticket!==loadSerial||entity!==chosenEntity)return;
-    feedback('reviewFocusStatus', focused?'현재 자료의 객체로 이동했습니다. 변경 후 지도라는 뜻은 아닙니다.':'현재 지도에서 해당 형상을 표시할 수 없습니다.');
+    feedback('reviewFocusStatus', focused?'현재 자료의 객체로 이동했습니다.':'현재 지도에서 해당 형상을 표시할 수 없습니다.', focused?'success':'warning');
   }
   function clearPreview() {get('reviewGeometryPreviews').hidden = true;}
   async function compare({useLocal = false} = {}) {
@@ -433,7 +443,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
       &&(generation===undefined||generation===documentSession.projectDomain.getGeneration());
     activeFetch?.abort(); activeFetch = new AbortController();
     get('reviewFetchGeometry').disabled = true;
-    feedback('reviewCompareStatus','원본 객체·형상 SHA를 확인하는 중…'); clearPreview();
+    feedback('reviewCompareStatus','원본 형상 확인 중…','working'); clearPreview();
     try {
       const pair = await readReviewGeometry(current, entity, change, {
         fetchFn:window.fetch?.bind(window), subtle:window.crypto?.subtle,
@@ -443,6 +453,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
       renderGeometryPair(document, pair);
       get('reviewGeometryPreviews').hidden = false;
       feedback('reviewCompareStatus','두 형상 원본 SHA-256 검증 완료. 같은 투영으로 비교 표시 중 (국경 위상·역사 정확성 미검증).');
+       notify('원본 형상 비교 완료','success');
     }catch (error) {
       if (isCurrent()) {
         feedback('reviewCompareStatus','형상 비교 불가: '+error.message+' (원본 JSON을 직접 선택할 수 있습니다.)','error');
@@ -492,7 +503,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
         const a = element(document,'a'); a.href = url;
         a.download = 'pando-review-correction-'+safeName(chosenEntity)+'-'+Date.now()+'.json';
         document.body.appendChild(a); a.click(); a.remove();
-        feedback('reviewCorrectionStatus','로컬 수정 요청서가 생성됐습니다. GitHub나 데이터 저장소로 전송되지 않았습니다.');
+        feedback('reviewCorrectionStatus','로컬 수정 요청서를 저장했습니다.','success');
       }finally {window.URL.revokeObjectURL(url);}
     }catch (error) {feedback('reviewCorrectionStatus', error.message,'error');}
   }

@@ -1,8 +1,6 @@
 /* Canonical components / feedback. */
 
 .viewer-loading { padding: var(--ui-space-2) var(--ui-space-3); border-radius: var(--ui-radius-control); background: var(--panel); color: var(--text); }
-.viewer-map-error { display: flex; align-items: center; gap: var(--ui-space-3); padding: var(--ui-space-2) var(--ui-space-3); color: var(--text); }
-.viewer-map-error button { flex: 0 0 auto; }
 .timeline-year-hint { color: var(--text-soft); font-size: var(--ui-font-sm); }
 .timeline-error { color: var(--danger); font-size: var(--ui-font-sm); white-space: normal; }
 
@@ -26,7 +24,7 @@
   font-weight: var(--ui-weight-semibold);
 }
 
-.action-status.ui-toast .notification-close {
+.action-status:is(.ui-toast, .ui-snackbar) .notification-close {
   display: grid;
   place-items: center;
 }
@@ -54,7 +52,7 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--design-status-success-dot) 14%, transparent);
 }
 
-.action-status.ui-toast.success .status-dot {
+.action-status:is(.ui-toast, .ui-snackbar).success .status-dot {
   width: var(--ui-icon-size);
   height: var(--ui-icon-size);
   display: grid;
@@ -65,7 +63,7 @@
   box-shadow: none;
 }
 
-.action-status.ui-toast.success .status-dot::after {
+.action-status:is(.ui-toast, .ui-snackbar).success .status-dot::after {
   content: '✓';
   font-size: 0.625rem;
   font-weight: var(--ui-weight-bold);
@@ -295,7 +293,7 @@ body.is-loading .app-root {
   }
 }
 
-.action-status.ui-toast {
+.action-status:is(.ui-toast, .ui-snackbar) {
   width: max-content;
   min-width: 0;
   max-width: calc(100vw - (var(--ui-space-2) * 2));
@@ -307,30 +305,30 @@ body.is-loading .app-root {
   box-shadow: var(--control-shadow);
 }
 
-.action-status.ui-toast strong {
+.action-status:is(.ui-toast, .ui-snackbar) strong {
   text-align: left;
   font-size: var(--ui-font-sm);
   font-weight: var(--ui-weight-semibold);
 }
 
-.action-status.ui-toast.working {
+.action-status:is(.ui-toast, .ui-snackbar).working {
   border-color: var(--design-feedback-working-border);
   background: var(--design-feedback-working-bg);
   color: var(--design-feedback-working-text);
 }
 
-.action-status.ui-toast.working .status-dot {
+.action-status:is(.ui-toast, .ui-snackbar).working .status-dot {
   background: var(--design-feedback-working-dot);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--design-feedback-working-dot) 14%, transparent);
 }
 
-.action-status.ui-toast.warning {
+.action-status:is(.ui-toast, .ui-snackbar).warning {
   border-color: var(--design-feedback-warning-border);
   background: var(--design-feedback-warning-bg);
   color: var(--design-feedback-warning-text);
 }
 
-.action-status.ui-toast.warning .status-dot {
+.action-status:is(.ui-toast, .ui-snackbar).warning .status-dot {
   background: var(--design-feedback-warning-dot);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--design-feedback-warning-dot) 14%, transparent);
 }
@@ -410,7 +408,7 @@ body.is-loading .app-root {
 }
 
 @media (max-width: 799px) {
-  .app-root[data-layout="mobile"] .action-status.ui-toast {
+  .app-root[data-layout="mobile"] .action-status:is(.ui-toast, .ui-snackbar) {
     width: max-content;
     min-width: 0;
     max-width: calc(100vw - var(--ui-space-4));
@@ -420,7 +418,7 @@ body.is-loading .app-root {
 }
 
 @media (max-width: 799px) {
-  .action-status.ui-toast strong {
+  .action-status:is(.ui-toast, .ui-snackbar) strong {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -428,8 +426,54 @@ body.is-loading .app-root {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .action-status.ui-toast.working .status-dot {
+  .action-status:is(.ui-toast, .ui-snackbar).working .status-dot {
     animation: none;
   }
 }
 
+
+/* The host is independent of the desktop-only topbar. Only notification
+   controls take pointer input; the map underneath remains interactive. */
+.app-root .notification-host {
+  position: fixed;
+  z-index: 12600;
+  top: calc(max(var(--ui-shell-topbar-height), env(safe-area-inset-top)) + var(--ui-space-2));
+  left: max(var(--ui-space-2), env(safe-area-inset-left));
+  right: max(var(--ui-space-2), env(safe-area-inset-right));
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.app-root .notification-host .action-status:is(.ui-toast, .ui-snackbar) {
+  pointer-events: none;
+  min-height: var(--ui-touch-height);
+  height: auto;
+  max-width: min(100%, var(--action-status-max-width));
+  padding-block: var(--ui-space-1);
+}
+.app-root .notification-host .action-status strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.notification-host .action-status.ui-snackbar {
+  grid-template-columns: var(--ui-icon-size) minmax(0, 1fr) auto var(--ui-icon-control-size);
+}
+.notification-host :is(.notification-action, .notification-close) {
+  pointer-events: auto;
+}
+.notification-action {
+  padding: 0 var(--ui-space-2);
+  min-height: var(--ui-touch-height);
+  color: currentColor;
+  border: 0;
+  background: transparent;
+  font-weight: var(--ui-weight-semibold);
+  white-space: nowrap;
+}
+.notification-action:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.notification-host .action-status.hidden,
+.notification-host .notification-action[hidden] { display: none; }

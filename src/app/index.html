@@ -54,8 +54,8 @@
         <button id="reviewPanelBtn" class="ui-button topbar-command topbar-text-command" type="button" aria-controls="reviewPanel" aria-expanded="false" hidden>점검</button>
         <button id="preferencesBtn" class="ui-button topbar-command topbar-text-command" type="button" aria-haspopup="dialog">설정</button>
       </div>
-      <!-- include:notification -->
     </header>
+    <!-- include:notification -->
     <div id="viewerWorkspace" class="workspace">
       <main class="map-wrap" aria-label="지도 작업 공간">
         <div class="ui-toolbar ui-floating-surface ui-floating-toolbar mobile-menu-toolbar">
@@ -73,13 +73,7 @@
         </div>
         <!-- include:timeline -->
         </div>
-        <div class="viewer-map-notices">
-          <span id="viewerStatus" class="ui-floating-surface viewer-map-loading" role="status" aria-live="polite" aria-atomic="true">지도 불러오는 중…</span>
-          <div id="mapPreparationNotice" class="ui-floating-surface viewer-map-error" role="alert" hidden>
-            <span id="mapPreparationStatus"></span>
-            <button id="mapPreparationRetry" class="ui-button btn" type="button" hidden>다시 시도</button>
-          </div>
-        </div>
+        <span id="viewerStatus" aria-hidden="true" hidden>지도 불러오는 중…</span>
         <span id="viewerSelectionStatus" class="ui-visually-hidden" role="status" aria-live="polite"></span>
       </main>
 

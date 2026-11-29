@@ -3,7 +3,7 @@ import { viewerPolicy } from './viewer-policy.js';
 import { createRuntimeContext } from '../runtime/runtime-context.js';
 import { createMapProjectRuntime } from '../data/map-project-runtime.js';
 import { createBrowserProjectStorage, createViewerViewStorage } from '../data/browser-project-storage.js';
-import { createNotificationPresentation } from '../ui/notification-presentation.js';
+import { getViewerNotifications } from '../ui/notification-presentation.js';
 import { createApplicationLifecycle } from './application-lifecycle.js';
 import { createPreferencePresentation } from '../ui/preference-presentation.js';
 import { createMapOwners } from './map-owner-composition.js';
@@ -81,14 +81,14 @@ export async function composeViewer({ meta }) {
   const owners = createMapOwners({buildMeta:runtimeContext.meta, onViewingChange:persistViewing, resolveVisibilityGroup:ref => map.objectQuery.layerGroupForObjectRef(ref), isObjectVisible:(group, id) => map.objectQuery.objectRefVisible(map.objectQuery.layerItemObjectRef(group, id)), closeActiveOverlay:() => surfaces.closeMobileSheets()});
   const surfaces = owners.workspaceSurfaces;
   const selectController = createSelectController({document, window}); selectController.enhanceAll();
-  const notifications = createNotificationPresentation({document, getElement:get, isMobile:() => surfaces.isMobile(), protectErrorNotices:true});
+  const notifications = getViewerNotifications(document);
   const report = (error, message = '작업을 완료하지 못했습니다.', code = 'PL-MAP-OPERATION') => notifications.reportOperationError(error, message, code);
   const readSavedCamera = () => viewStorage.readCamera().catch (error => {
     report(error,'지도 위치를 복원하지 못했습니다.','PL-WORKSPACE-READ-001');
     return null;
   });
   const documentSession = createDocumentSession({initialProject:createInitialDocument({appVersion:meta.appVersion}), referenceOnlyGeometry:true});
-  const disposables = [tooltipController, selectController, preferencePresentation, surfaces, notifications, documentSession.commandOwner, initialPresentation];
+  const disposables = [tooltipController, selectController, preferencePresentation, surfaces, documentSession.commandOwner, initialPresentation];
   function composeMap() {
   let openingPreserved = null;
   const projectDomain = createProjectDomain({commandOwner:documentSession.commandOwner, documentModel:documentSession.documentModel,
@@ -213,6 +213,7 @@ export async function composeViewer({ meta }) {
       return createViewerReviewPanel({document, window, map, documentSession:activeSession,
         isBuiltinMap:() => projectDomain.activeProject()?.source==='builtin', meta:runtimeContext.meta,
         readMonth:() => activeSession.commandOwner.state().timelineCursor,
+        notify:notifications.setActionStatus,
         readDiagnostics:() => diagnostics.snapshot(),
         readPerformance:() => typeof window.__PANDOLAB_PERFORMANCE_REPORT__==='function'
           ?window.__PANDOLAB_PERFORMANCE_REPORT__():null,
@@ -339,7 +340,7 @@ export async function composeViewer({ meta }) {
   };
   const timeline = createViewerTimelineComposition({
     document, window, map, projectDomain, activeSession, owners, status, preferencePresentation,
-    postPresentation, report,
+    postPresentation, report, notify:notifications.setActionStatus,
     getPresentedMonth:() => presentedMonth,
     setPresentedMonth:value => {presentedMonth = value;},
     openBuiltinProject:(month, isCurrent) => open(() => map.prepareBuiltinProject(month, {isCurrent}), {
@@ -427,7 +428,7 @@ export async function composeViewer({ meta }) {
       get('viewer').dataset.initialLoading = 'false';
       const unsupported = map?.renderer.getRuntimeState().renderer==='failed';
       presentViewerLoadStatus(status, unsupported?'WebGL2를 지원하는 브라우저와 GPU가 필요합니다.':'지도를 불러오지 못했습니다. 새로고침해 다시 시도하세요.', {error:true});
-      report(error,'지도를 불러오지 못했습니다.','PL-MAP-START');
+      console.error('[PL-MAP-START]',error);
     }, reportDisposeError:error => console.error('[PL-DISPOSE]', error)});
   await lifecycle.start();
 }

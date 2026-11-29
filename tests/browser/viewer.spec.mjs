@@ -181,7 +181,7 @@ test('Viewer startup globe accepts camera gestures and retains the same canvas a
  await page.mouse.down();await page.mouse.move(rect.x+rect.width*.5+40,rect.y+rect.height*.45,{steps:4});await page.mouse.up();
  await expect.poll(async()=>(await camera(page)).camera.center).not.toEqual(beforeNavigation.center);
  await ready(page,'post-startup camera navigation',{settled:true});
- await expect(page.locator('#mapPreparationNotice')).toBeHidden();
+ await expect(page.locator('#actionStatus.ui-snackbar')).toBeHidden();
 });
 
 test('Three globe keeps its map ready and reuses loaded spatial chunks while navigating', async ({ browser, baseURL }) => {
@@ -1044,7 +1044,14 @@ test('built-in map opens in the read-only inspector and exports diagnostics with
 test('unsupported WebGL ends initial loading with a visible map error',async({page})=>{
  await page.addInitScript(()=>{const getContext=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(kind,...args){return /webgl/.test(kind)?null:getContext.call(this,kind,...args);};});
  await page.goto('./?debug=1',{waitUntil:'domcontentloaded'});
- await expect(page.locator('#viewerStatus')).toHaveAttribute('role','alert',{timeout:60000});
+ await expect(page.locator('#actionStatus')).toHaveClass(/ui-snackbar/,{timeout:60000});
+ await expect(page.locator('#actionStatus')).toBeVisible();
+ await expect(page.locator('#notificationActionBtn')).toHaveText('새로고침');
+ await page.setViewportSize({width:390,height:844});
+ await page.locator('#viewer').evaluate(root=>{root.dataset.layout='mobile';});
+ await expect(page.locator('#viewer .topbar')).toBeHidden();
+ await expect(page.locator('#actionStatus')).toBeVisible();
+ await expect(page.locator('#notificationActionBtn')).toBeEnabled();
  await expect(page.locator('#viewerStatus')).toHaveAttribute('data-ready','false');
  await expect(page.locator('#viewer')).toHaveAttribute('data-initial-loading','false');
 });

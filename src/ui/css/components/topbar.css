@@ -12,38 +12,12 @@
   z-index: 20;
 }
 
-.topbar-center {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  justify-self: center;
-  padding: 0 var(--ui-space-2);
-  pointer-events: none;
-}
 
 .app-root[data-layout="mobile"] .topbar {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
-.app-root[data-layout="mobile"] .topbar-center {
-  display: flex;
-  position: fixed;
-  z-index: 85;
-  top: calc(var(--ui-topbar-height) + var(--ui-popover-screen-edge));
-  right: var(--ui-space-2);
-  left: var(--ui-space-2);
-  width: auto;
-  min-width: 0;
-  padding: 0;
-  pointer-events: none;
-}
 
-@media (max-width: 799px) {
-  .app-root .topbar-center {
-    padding: 0;
-  }
-}
 
 .app-root .topbar {
   min-width: 0;
@@ -104,21 +78,6 @@
   --topbar-command-background: var(--ui-control-bg-pressed);
 }
 
-.app-root .topbar-center {
-  position: fixed;
-  z-index: 85;
-  top: calc(var(--ui-shell-topbar-height) + var(--ui-popover-screen-edge));
-  right: var(--ui-space-2);
-  left: var(--ui-space-2);
-  width: auto;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 1 1 auto;
-  padding: 0 var(--ui-space-2);
-  pointer-events: none;
-}
 
 @media (max-width: 799px) {
   .app-root[data-layout="mobile"] .topbar {

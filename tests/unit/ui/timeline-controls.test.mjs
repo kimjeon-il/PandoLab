@@ -18,17 +18,17 @@ function fixture(){
   'timelineGoBtn','timelineDateButton','timelineDateButtonText','timelineDateError','timelineViewUnit','timelineMonthFields',...stepIds];
  const nodes=new Map(ids.map(id=>[id,node()])),get=id=>nodes.get(id);
  const window=node(),document={...node(),getElementById:get};
- let month='2025-12';const requests=[];
+ let month='2025-12';const requests=[],notifications=[];
  const clock=createProjectMonthClock({now:()=>new Date(2026,10,25),coalesceRequests:false,
   onPendingChange:()=>window.fire('pandolab:timeline-pending'),
   applyMonth:(value,{commit})=>new Promise((resolve,reject)=>requests.push({value,complete:()=>{
    month=value;commit();resolve(true);
   },reject,cancel:()=>resolve(false)}))});
  const dispose=installTimelineControls({document,window,getMonth:()=>month,isPending:clock.isPending,
-  setMonth:clock.selectMonth,getRange:()=>({start:'1900-12',end:'2026-11'}),now:()=>new Date(2026,10,25)});
+  setMonth:clock.selectMonth,notify:(...args)=>notifications.push(args),getRange:()=>({start:'1900-12',end:'2026-11'}),now:()=>new Date(2026,10,25)});
  const locked=()=>[...stepIds,'timelineDateButton','timelineGoBtn','timelineYearInput','timelineMonthInput','timelineViewUnit'].every(id=>get(id).disabled);
  const flush=async()=>{for(let i=0;i<24;i++)await Promise.resolve();};
- return {get,window,clock,requests,locked,flush,dispose(){dispose();clock.dispose();}};
+ return {get,window,clock,requests,notifications,locked,flush,dispose(){dispose();clock.dispose();}};
 }
 
 test('timeline buttons reject repeated and synthetic input until the date promise settles',async()=>{
@@ -51,6 +51,7 @@ test('timeline buttons reject repeated and synthetic input until the date promis
   requests[1].reject(Error('date preparation failed'));await f.flush();
   assert.equal(get('timelineGoBtn').disabled,false);
   assert.equal(get('timelineYearInput').value,'1922');assert.equal(get('timelineDateError').textContent,'date preparation failed');
+  assert.deepEqual(f.notifications.at(-1),['date preparation failed','error',4400,{key:'timeline'}]);
   get('timelineDateForm').fire('submit');assert.equal(requests.length,3);
   requests[2].cancel();await f.flush();assert.equal(get('timelineGoBtn').disabled,false);
   get('timelineDateForm').fire('submit');requests[3].complete();await f.flush();

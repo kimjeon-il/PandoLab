@@ -79,7 +79,6 @@ export function createNavigationBindings() {
     });
     listen(document, 'pointerdown', event => {
       searchToolbarPointer = !!event.target.closest('#resetViewBtn');
-      if (!event.target.closest('#notificationCloseBtn')) (0, dependencies.readinessUi.clearErrorNotification)();
     }, true);
     listen(document, 'click', e => {
       if (!e.target.closest('#mobileGlobalMenu, #mobileMenuBtn')) closeMobileMenu();
@@ -109,7 +108,6 @@ export function createNavigationBindings() {
       event.stopPropagation();
       closeMobileMenu({ restoreFocus: true });
     });
-    listen((0, dependencies.platform.$)('notificationCloseBtn'), 'click', dependencies.readinessUi.clearNotification);
     listen((0, dependencies.platform.$)('objectSearchBtn'), 'click', event => toggleWorkspaceSurface('search', event.currentTarget));
     listen((0, dependencies.platform.$)('resetViewBtn'), 'click', () => {
       if (!isMobileWorkspaceLayout(dependencies.surfaces.layoutMode)) (0, dependencies.workspaceUi.closeSurface)('search');
