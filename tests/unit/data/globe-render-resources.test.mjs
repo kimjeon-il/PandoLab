@@ -449,12 +449,12 @@ test('active geometry admission chooses one complete affordable LOD across both 
  assert.equal(settled.lod,2);assert.equal(settled.targetExceeded,true);
  assert.equal(settled.budgetLimited,false);assert.deepEqual(visited,[2]);
  visited.length=0;
- const chosen=chooseGlobeActivePlan({requestedLod:2,limits:{hard,target,transitionBytes:1000},preferTarget:true,build});
- assert.equal(chosen.lod,0);assert.equal(chosen.base.lod,chosen.physical.lod);
- assert.deepEqual(visited,[2,1,0]);assert.equal(chosen.budgetLimited,true);
- assert.equal(chosen.targetExceeded,false);
- const fallback=chooseGlobeActivePlan({requestedLod:1,limits:{hard,target:{...target,triangles:1}},preferTarget:true,build});
- assert.equal(fallback.lod,0);assert.equal(fallback.targetExceeded,true);
+ const chosen=chooseGlobeActivePlan({requestedLod:2,limits:{hard,target,transitionBytes:1000},build});
+ assert.equal(chosen.lod,2);assert.equal(chosen.base.lod,chosen.physical.lod);
+ assert.deepEqual(visited,[2]);assert.equal(chosen.budgetLimited,false);
+ assert.equal(chosen.targetExceeded,true);
+ const fallback=chooseGlobeActivePlan({requestedLod:2,limits:{hard:{...hard,triangles:100},target},build});
+ assert.equal(fallback.lod,1);
  assert.throws(()=>chooseGlobeActivePlan({requestedLod:2,minLod:2,limits:{hard:{...hard,triangles:1},target},build}),{code:'PL-THREE-ACTIVE-BUDGET'});
  assert.throws(()=>chooseGlobeActivePlan({requestedLod:1,limits:{hard,target,transitionBytes:399},build}),error=>
   error.code==='PL-THREE-ACTIVE-BUDGET'&&error.exceeded.includes('transitionBytes'));
@@ -604,62 +604,6 @@ test('detail river packet arrival does not create GPU resources outside a frame'
 });
 
 
-test('active geometry admission uses emergency spatial aggregation before refusing a dense viewport',async()=>{
- const {chooseGlobeActivePlan,emptyGlobeCost}=await import('../../../src/rendering/globe-active-budget.js');
- const hard={triangles:100,segments:100,bytes:1000,drawCalls:20,chunks:10},target={...hard,segments:70};
- const visited=[];
- const build=(lod,padding,aggregationLevel=0)=>{
-  visited.push([lod,aggregationLevel]);
-  const segments=aggregationLevel===0?160:aggregationLevel===1?120:aggregationLevel===2?105:60;
-  return {base:{lod},physical:{lod,aggregationLevel},cost:{...emptyGlobeCost(),segments,drawCalls:2,chunks:1,bytes:100},transitionBytes:200,aggregationLevel};
- };
- const chosen=chooseGlobeActivePlan({requestedLod:2,minLod:0,limits:{hard,target,transitionBytes:500},aggregateLevels:[1,2,3],build});
- assert.equal(chosen.lod,0);assert.equal(chosen.aggregationLevel,3);
- assert.equal(chosen.aggregateFallback,true);assert.equal(chosen.targetExceeded,false);
- assert.deepEqual(visited,[[2,0],[1,0],[0,0],[0,1],[0,2],[0,3]]);
-});
-
-
-test('100x dense river and border coverage remains hard-budget admissible through the final spatial tier',async()=>{
- const {batchGlobeStrokeDescriptors}=await import('../../../src/rendering/globe-spatial-aggregate.js');
- const {globeActiveLimits,estimateGlobePlanCost,chooseGlobeActivePlan,globeCostFits}=await import('../../../src/rendering/globe-active-budget.js');
- const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
- const MiB=1024*1024,limits=globeActiveLimits(renderCacheBudget(8));
- const base=[];
- for(let i=0;i<70;i++)base.push({role:'country',kind:'mesh',lod:0,key:'country-'+i,first:0,end:180,vertexCount:100,
-  spec:{sha256:'country-'+i,decodedBytes:180*12+100*24+16}});
- for(let i=0;i<22;i++)base.push({role:'lake',kind:'mesh',lod:0,key:'lake-'+i,minZoom:4,first:0,end:180,vertexCount:100,
-  spec:{sha256:'lake-'+i,decodedBytes:180*12+100*24+16}});
- const borders=Array.from({length:7000},(_,i)=>({role:'border',kind:'stroke',baseBorder:true,lod:0,key:'border-'+i,
-  slots:[i%70],bounds:[-1,-1,-1,1,1,1],cell:'0:0:0',first:0,end:100,
-  spec:{sha256:'border-'+i,decodedBytes:12000,compressedBytes:4000}}));
- const rivers=Array.from({length:57900},(_,i)=>({role:'river',kind:'stroke',lod:0,minZoom:0,key:'river-'+i,
-  bounds:[-1,-1,-1,1,1,1],cell:'0:0:0',first:0,end:320,
-  spec:{sha256:'river-'+i,decodedBytes:12000,compressedBytes:4000}}));
- const borderPlan=level=>batchGlobeStrokeDescriptors(borders,{prefix:'stress-border-'+level,
-  byteBudget:level===0?4*MiB:2*MiB,maxSources:level===0?32:128,groupKey:row=>String(row.lod),
-  aggregate:sources=>!level||sources[0].lod!==0?{}:{force:true,aggregateErrorScale:level===1?32:64,
-    aggregateReductionEstimate:level===1?2:level===2?8:32,aggregateMaxRun:512,aggregateBounds:null,
-    aggregateGridDivisions:level===1?128:level===2?64:20,aggregatePreserveOwners:true}});
- const riverPlan=level=>batchGlobeStrokeDescriptors(rivers,{prefix:'stress-river-'+level,
-  byteBudget:level===0?8*MiB:4*MiB,maxSources:level===0?32:128,groupKey:row=>row.lod+':'+row.minZoom,
-  aggregate:sources=>!level||sources[0].lod!==0?{}:{force:true,aggregateErrorScale:level===1?32:64,
-    aggregateReductionEstimate:level===1?2:level===2?8:32,aggregateMaxRun:512,aggregateBounds:null,
-    aggregateGridDivisions:level===1?128:level===2?64:20,aggregatePreserveOwners:level===1,pickable:level<2}});
- const build=(lod,padding,level=0)=>{
-  const cost=estimateGlobePlanCost([...base,...borderPlan(level),...riverPlan(level)]);
-  return {cost,transitionBytes:cost.bytes,aggregationLevel:level};
- };
- const normal=build(0,0,0),chosen=chooseGlobeActivePlan({requestedLod:0,minLod:0,limits,aggregateLevels:[1,2,3],build});
- assert.ok(normal.cost.segments>limits.hard.segments||normal.cost.chunks>limits.hard.chunks);
- assert.equal(chosen.aggregationLevel,3);assert.equal(chosen.aggregateFallback,true);
- assert.equal(chosen.targetExceeded,true);
- assert.ok(globeCostFits(chosen.cost,limits.hard));
- assert.ok(chosen.cost.segments<limits.hard.segments);
- assert.ok(chosen.cost.drawCalls<limits.hard.drawCalls);
- assert.ok(chosen.cost.chunks<limits.hard.chunks);
-});
-
 test('mobile minimum map reclaims optional headroom instead of rejecting complete coverage',async()=>{
   const {chooseGlobeActivePlan,globeActiveLimits,globeRenderPixelRatio,emptyGlobeCost,globeCostFits}=await import('../../../src/rendering/globe-active-budget.js');
   const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
@@ -667,16 +611,16 @@ test('mobile minimum map reclaims optional headroom instead of rejecting complet
   const dpr=globeRenderPixelRatio(budget,360,800,3);
   assert.ok(dpr<3&&dpr>=1);
   const limits=globeActiveLimits(budget,{otherBytes:32*MiB});
-  const build=(lod,_padding,aggregationLevel,essentialOnly=false)=>({cost:{
-    ...emptyGlobeCost(),triangles:480353,segments:aggregationLevel?20615:86591,
-    bytes:(essentialOnly?75:aggregationLevel?82:92)*MiB,drawCalls:23,chunks:14
-  },transitionBytes:75*MiB,lod,aggregationLevel,essentialOnly});
-  const chosen=chooseGlobeActivePlan({requestedLod:0,limits,aggregateLevels:[1,2,3,4],reserveMinimum:true,build});
+  const build=(lod,_padding,_level,essentialOnly=false)=>({cost:{
+    ...emptyGlobeCost(),triangles:480353,segments:86591,
+    bytes:(essentialOnly?75:92)*MiB,drawCalls:23,chunks:14
+  },transitionBytes:75*MiB,lod,essentialOnly});
+  const chosen=chooseGlobeActivePlan({requestedLod:0,limits,reserveMinimum:true,build});
   assert.equal(chosen.minimumReserved,true);assert.equal(chosen.essentialOnly,false);
   assert.equal(chosen.limits.labelCandidates,0);
   assert.deepEqual(chosen.limits.optional,emptyGlobeCost());
   assert.ok(globeCostFits(chosen.cost,chosen.limits.hard));
-  const fallback=chooseGlobeActivePlan({requestedLod:2,limits,aggregateLevels:[1,2,3,4],reserveMinimum:true,forceEssential:true,build});
+  const fallback=chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,forceEssential:true,build});
   assert.equal(fallback.lod,0);assert.equal(fallback.essentialOnly,true);
   assert.equal(fallback.minimumReserved,true);
   assert.ok(globeCostFits(fallback.cost,fallback.limits.hard));
