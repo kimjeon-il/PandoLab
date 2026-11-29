@@ -89,7 +89,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   }
   async function prepareDatedTerritoriesOnce(month, references, {isCurrent = () => true, includeAllObjects = false} = {}) {
     const controller = startRequest('country-prefetch'),epoch=readGeneration();
-    preparedDate=null;retainCpuResources();
+    preparedDate=null;prefetchTerritoryPlan=prefetchPhysical=null;retainCpuResources();
     let plan, physicalTarget;
     try {
       // Establish the initial camera/viewport before spatially selecting the

@@ -144,9 +144,15 @@ export function globeDrawGroups(blocks) {
 
 // GPU identity follows immutable packet bytes and shader semantics rather
 // than a catalog ordinal, date, URL or viewport-specific descriptor alias.
+const gpuRowIdentities=new WeakMap();
+function gpuRowIdentity(row){
+  let identity=gpuRowIdentities.get(row);
+  if(!identity){identity=[row.role??row.kind??null,row.lod??2,row.role==='water'?row.id??null:null,
+    row.minZoom??null,Boolean(row.baseBorder),row.spec?.sha256??row.key];gpuRowIdentities.set(row,identity);}
+  return identity;
+}
 export function globeGpuContentKey(rows,style=null){
-  return JSON.stringify([style,rows.map(row=>[row.role??row.kind??null,row.lod??2,
-    row.role==='water'?row.id??null:null,row.minZoom??null,Boolean(row.baseBorder),row.spec?.sha256??row.key])]);
+  return JSON.stringify([style,rows.map(gpuRowIdentity)]);
 }
 export function uniqueGlobeGpuKey(key,seen){
   const occurrence=seen.get(key)??0;seen.set(key,occurrence+1);

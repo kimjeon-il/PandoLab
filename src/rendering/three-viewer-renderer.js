@@ -378,8 +378,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,bordersNeeded,reportError,reportOptionalError,navigationPrefetch,
     recoverGeometryPressure,failMapPreparation,reconcileResidency,invalidate,onDraftRendered:()=>{draftVisible=true;},onPickingChanged:()=>{pickingChanged=true;}});
   function detailStats(){
-    const rows=acceptedRiverChunks,segments=rows.reduce((sum,row)=>sum+row.packet.count,0);
-    return {requestedChunks:rows.length,visibleChunks:rows.length,activeSegments:segments};
+    const rows=acceptedRiverChunks,segments=rows.reduce((sum,row)=>sum+row.packet.count,0),submitted=surface?.coverageStats()?.roles.detail.actual;
+    return {requestedChunks:rows.length,visibleChunks:rows.length,activeSegments:segments,submittedDrawParts:submitted?.draws??0,submittedSegments:submitted?.primitives??0};
   }
   const buildPickSnapshot=createGlobePickSnapshotBuilder();
   function publishPickSnapshot(draw){

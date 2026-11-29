@@ -652,6 +652,7 @@ test('Three globe switches to changed historical meshes and reuses them on retur
   await expect.poll(active).toEqual({month:value,slots:expected,count:expected.length,
    changed:expected.filter(slot=>slot>=baseCount).length});
   expect((await camera(page)).camera).toEqual(initialCamera);
+  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryCoverage?.complete)).toBe(true);
  };
  await assertMonth(base.month);
  await month(page,'2020-12');
@@ -796,9 +797,13 @@ test('Three globe switches historical territories and water in the same dated fr
  expect(dated.territories).toBeLessThan(before.territories);
  expect((await camera(page)).camera).toEqual(initialCamera);
  await expect.poll(colorAtAral,{timeout:15000}).toEqual([255,255,255]);
+ const coverage=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryCoverage);
+ await expect.poll(async()=> (await coverage())?.complete).toBe(true);
+ expect((await coverage()).roles.water.actual.draws).toBeGreaterThan(0);
  await month(page,before.month);
  expect(await state()).toEqual(before);
  await expect.poll(colorAtAral,{timeout:15000}).toEqual(land);
+ await expect.poll(async()=> (await coverage())?.complete).toBe(true);
 });
 
 test('Three globe selects rendered rivers and dated water with Core identities',async({page})=>{

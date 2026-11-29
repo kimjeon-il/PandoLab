@@ -789,3 +789,91 @@ test('deferred globe frames bound pending input and allow a fresh gesture to esc
   assert.ok(input.frameStats().catchupSteps>0);assert.equal(input.frameStats().retargets,1);
   pointer('pointerup',650);input.dispose();
 });
+
+
+test('immutable GPU identity survives ordinal changes but rejects changed historical content and style',async()=>{
+  const {globeGpuContentKey,groupGlobeGpuMeshes}=await import('../../../src/rendering/globe-draw-compaction.js');
+  const {globeChunkSetContains}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+  const {batchGlobeStrokeDescriptors}=await import('../../../src/rendering/globe-spatial-aggregate.js');
+  const row=(key,sha256,role='country',minZoom=-2)=>({key,role,kind:role==='country'?'mesh':'stroke',lod:2,minZoom,
+    cell:'0:0:0',bounds:[0,0,0,1,1,1],spec:{sha256,decodedBytes:128,compressedBytes:64},
+    mesh:{packet:{indices:Uint32Array.of(0,1,2),positions:new Float32Array(9)}}});
+  const a=row('old-ordinal','same'),b=row('new-ordinal','same');
+  assert.equal(globeGpuContentKey([a]),globeGpuContentKey([b]));
+  assert.equal(groupGlobeGpuMeshes([a],()=> 'country')[0].gpuKey,groupGlobeGpuMeshes([b],()=> 'country')[0].gpuKey);
+  const detail=row('detail:2:river-id','old-hash','detail',5),changed=row(detail.key,'new-hash','detail',5);
+  assert.equal(globeChunkSetContains([detail],[changed]),false);
+  assert.notEqual(globeGpuContentKey([detail]),globeGpuContentKey([changed]));
+  assert.notEqual(globeGpuContentKey([detail]),globeGpuContentKey([{...detail,minZoom:6}]));
+  const batch=rows=>batchGlobeStrokeDescriptors(rows,{prefix:'river',byteBudget:4096})[0];
+  const old=batch([row('r0','p','river'),row('r1','q','river')]);
+  const next=batch([row('r6','p','river'),row('r7','q','river')]);
+  assert.notEqual(old.key,next.key);assert.equal(old.spec.sha256,next.spec.sha256);
+});
+
+test('dated prefetch hands the prepared geometry pair directly to temporal apply',async()=>{
+  const {createGlobeSceneGeometry}=await import('../../../src/rendering/globe-scene-geometry.js');
+  const state={timelineCursor:'1923-11'},baseTerritories={key:'base',slots:[],view:null},requestsMap=new Map();
+  const base=[{key:'country',spec:{sha256:'same'}}],physicalPlan={key:'water',spec:{identity:'water'},rows:[]};
+  const admission={base,physical:physicalPlan,context:'base|2|1|1'};
+  let territoryReads=0,physicalReads=0;
+  const noop=()=>{},paint={markCountryRoles:noop,markHydroInputs:noop,markCountryBase:noop,pendingCountrySlots:()=>0,markHydroRoles:noop};
+  const labelContent={invalidate:noop,pendingCountrySlots:()=>0};
+  const requests={startRequest(name){const controller=new AbortController();requestsMap.set(name,controller);return controller;},
+    requestCurrent:(name,c)=>requestsMap.get(name)===c&&!c.signal.aborted,finishRequest:(name,c)=>{if(requestsMap.get(name)===c)requestsMap.delete(name);},
+    cancelRequest:noop,get:name=>requestsMap.get(name)};
+  const geometry=createGlobeSceneGeometry({state,history:{baseTerritories,refs:[],requireTerritorial:async()=>baseTerritories,requirePhysical:async()=> 'water'},
+    physicalResources:{physicalSourceIdentityAtMonth:()=> 'water',physicalSourceIdentity:'water'},
+    territorialAssets:{retain:noop,prepare:async plan=>{territoryReads++;return plan;}},
+    physicalAssets:{retain:noop,covers:(a,b)=>a===b,prepare:async plan=>{physicalReads++;return {plan,spec:plan.spec};}},
+    planner:{admitView:()=>admission},catalog:{prepare:async()=>({}),activate:noop},requests,viewFailures:{clear:noop},paint,labelContent,
+    initialize:async()=>true,readGeneration:()=>1,isDisposed:()=>false,readFrame:()=>({ready:false,acceptedTerritories:baseTerritories}),
+    cancelNeighborPrefetch:noop,recoverGeometryPressure:()=>false,failMapPreparation:noop,reportOptionalError:noop,invalidate:noop,
+    onPickingChanged:noop,onOutlineChanged:noop,onRetentionChanged:noop});
+  assert.equal(await geometry.prepareDatedTerritories(state.timelineCursor,new Map()),true);
+  assert.equal(await geometry.setTerritorialFeatures([]),true);
+  assert.equal(territoryReads,1);assert.equal(physicalReads,1);assert.equal(geometry.temporalStats().preparedPairReuses,1);
+  assert.equal(geometry.basePrepared.parts,base);assert.equal(geometry.physical.plan,physicalPlan);
+  geometry.dispose();
+});
+
+test('globe packet and canonical submission audit rejects omitted and shortened geometry',async()=>{
+  const {assertGlobePacketCoverage,createGlobeSubmissionAudit}=await import('../../../src/rendering/globe-submission-audit.js');
+  const row={key:'lake',kind:'mesh',first:0,end:2};
+  const packet={indices:new Uint32Array(6),spatial:{count:2}};
+  assert.doesNotThrow(()=>assertGlobePacketCoverage(row,packet));
+  assert.throws(()=>assertGlobePacketCoverage(row,{indices:new Uint32Array(3),spatial:{count:1}}),{code:'PL-THREE-GEOMETRY-COVERAGE'});
+  const stroke={key:'river',kind:'stroke',first:0,end:4};
+  assert.throws(()=>assertGlobePacketCoverage(stroke,{count:4,spatialParts:[{first:0,end:2,packet:{count:2},index:{count:2}}]}),{code:'PL-THREE-GEOMETRY-COVERAGE'});
+  const audit=createGlobeSubmissionAudit(),lake={geometry:{index:{count:6},drawRange:{start:0,count:Infinity}}},river={geometry:{instanceCount:4}};
+  audit.track(lake,'lake');audit.track(river,'river',true);
+  audit.beginPlan();audit.expect(lake,2);audit.expect(river,4);audit.beginSubmission();lake.onAfterRender();
+  assert.throws(()=>audit.finishSubmission(),{code:'PL-THREE-GEOMETRY-COVERAGE'});
+  assert.equal(audit.stats().missingDraws,1);
+  audit.beginSubmission();lake.onAfterRender();river.onAfterRender();
+  assert.equal(audit.finishSubmission().complete,true);
+  audit.beginSubmission();lake.onAfterRender();river.geometry.instanceCount=3;river.onAfterRender();
+  assert.throws(()=>audit.finishSubmission(),{code:'PL-THREE-GEOMETRY-COVERAGE'});
+  assert.equal(audit.stats().wrongPrimitiveCounts,1);
+  audit.beginPlan();audit.expect(lake,2);audit.beginSubmission();lake.onAfterRender();
+  assert.equal(audit.finishSubmission().complete,true);
+});
+
+test('residency evicts unused speculation before revisits and preserves zero-byte CPU aliases',async()=>{
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const ledger=createRenderResidencyBudget(100),shared=new ArrayBuffer(40),victims=[];
+  ledger.set('published',{buffers:new Set([shared]),extraBytes:10,protected:true});
+  ledger.set('cpu-alias',{buffers:new Set([shared]),evictionPriority:0,lastUsed:0,evict:()=>victims.push('alias')});
+  ledger.set('gpu-revisit',{extraBytes:20,evictionPriority:2,lastUsed:1,evict:()=>victims.push('gpu')});
+  ledger.set('foreground',{extraBytes:10,evictionPriority:1,lastUsed:2,evict:()=>victims.push('foreground')});
+  ledger.set('speculation',{extraBytes:20,evictionPriority:0,lastUsed:3,evict:()=>victims.push('speculation')});
+  ledger.reclaim();assert.deepEqual(victims,[]);
+  const release=ledger.reserve(15,{kind:'required'});assert.deepEqual(victims,['speculation']);release();
+  assert.ok(ledger.stats().avoidedAliasEvictions>0);
+  assert.equal(ledger.stats().protectedBytes,50);
+  assert.equal(ledger.stats().residentBytes,80);
+  assert.equal(ledger.reserve(25,{kind:'speculative',optional:true,trimFirst:false}),null);
+  assert.deepEqual(victims,['speculation']);
+  const required=ledger.reserve(25,{kind:'required'});assert.deepEqual(victims,['speculation','foreground']);required();
+  ledger.dispose();
+});
