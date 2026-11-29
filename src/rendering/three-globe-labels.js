@@ -220,6 +220,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
   let pendingSdf = null, desiredKeys = new Set(), pendingMaskBytes = 0;
   const sdfRecovery = createGlobeLabelSdfRecovery();
   let activePages = new Set(),hitSnapshot=()=>null,layoutStats={},visibleKeys=new Set(),batchCreationPending=false;
+  let layoutUploadRevision=0,flushedRevision=-1,flushedComplete=false;
   const counters = {rasterizedRuns:0, textMeasurements:0, fullUploadBytes:0, partialUploadBytes:0, partialUploads:0, fullUploads:0, evictedPages:0, compactedPages:0, shrunkBatches:0, workerRasterRuns:0, documentRasterRuns:0, rasterFallbacks:0, reusedRects:0, reclaimedRuns:0, compactionDeferrals:0, motionLayouts:0, spatialWindowHits:0, spatialWindowQueries:0};
 
   function textureState(texture) {
@@ -438,7 +439,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       finally {
         release();
         if (!disposed&&pendingSdf===job) {
-          pendingSdf = null; pendingMaskBytes = 0; lastCamera = null; cacheDirty = true; onReady();
+          pendingSdf = null; pendingMaskBytes = 0; lastCamera = null; if(lastMoving)layoutCache=null; cacheDirty = true; onReady();
         }
       }
     });
@@ -645,7 +646,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       }
       hideBatches(page,batchIndex);
     }
-    activePages = new Set(byPage.keys()); layoutStats.placed = placed.length;
+    activePages = new Set(byPage.keys());layoutUploadRevision++;layoutStats.placed = placed.length;
     if (batchCreationPending)lastCamera=null;
     syncLabelMemory();return lastComplete;
   }
@@ -656,22 +657,24 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
   // backing buffers, atlas runs and already executing SDF job can be.
   function pause(){
     for(const page of activePages)for(const batch of page.batches)batch.mesh.visible=false;
-    visibleKeys.clear();hitSnapshot=()=>null;lastCamera=null;
+    visibleKeys.clear();hitSnapshot=()=>null;lastCamera=null;flushedRevision=-1;
   }
   function suppress() {
     if (!activePages.size&&!desiredKeys.size&&!pendingSdf&&!layoutCache&&!batchCreationPending)return;
     for (const page of activePages) {page.count=0;hideBatches(page);}
     activePages.clear();placed=[];visibleKeys.clear();previous.clear();hitSnapshot=()=>null;
-    batchCreationPending=false;cacheDirty=true;cancelPending();
+    batchCreationPending=false;cacheDirty=true;flushedRevision=-1;cancelPending();
   }
   function setPalette(next) {
     if (next.text)textColor.set(next.text);
     if (next.halo) {const color = String(next.halo).replace(/^rgba\(([^,]+,[^,]+,[^,]+),[^)]+\)$/,'rgb($1)');haloColor.set(color);}
   }
   function restoreTextures() {
+    flushedRevision=-1;
     for (const page of pages) {restoreTexture(page.upload);for (const batch of page.batches){restoreTexture(batch.upload);batch.mesh.visible=false;}}
   }
   function flushUploads() {
+    if(flushedComplete&&flushedRevision===layoutUploadRevision)return true;
     let complete=!batchCreationPending;
     const keys=new Set();
     for (const page of activePages) {
@@ -693,6 +696,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       // uploaded keys. No per-frame clone of the collision grid.
       hitSnapshot=([x,y])=>x<0||y<0||x>width||y>height?null:(cells.get(Math.floor(y/cellSize)*columns+Math.floor(x/cellSize))??[]).find(row=>keys.has(row.key)&&x>=row.left&&x<=row.right&&y>=row.top&&y<=row.bottom)?.ref??null;
     }else hitSnapshot=()=>null;
+    flushedRevision=layoutUploadRevision;flushedComplete=complete;
     return complete;
   }
   function syncLabelMemory() {

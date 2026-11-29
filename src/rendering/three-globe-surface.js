@@ -6,7 +6,7 @@ import { createInitialGlobePreview } from './three-globe-initial-preview.js';
 import { createThreeGlobeLabels } from './three-globe-labels.js';
 import { PLACE_LIMITS } from '../document/place-limits.js';
 import { renderCacheBudget } from './render-cache-budget.js';
-import { createGlobeRangeCuller } from './globe-spatial-partition.js';
+import { createGlobeFrameCullCache } from './globe-spatial-partition.js';
 export { globeHydroTextureRects } from './three-globe-paint.js';
 export { decodeInitialGlobeLandMask } from './three-globe-initial-preview.js';
 export { indexGlobeOutlineRanges, selectGlobeOutlineGroups, globeOutlineRanges } from './globe-outline-cache.js';
@@ -40,10 +40,13 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   const preview=createInitialGlobePreview(THREE,{renderer,scene,camera,cameraUniforms,initialLandMask,
     gpuFrameBudget,residency,readPalette:()=>palette});
   let spatialStats=emptySpatialStats(),visibleDrawCalls=0;
-  let cullingCamera=null,cullingWidth=0,cullingHeight=0,cullers=new Map();
+  const culling=createGlobeFrameCullCache();
+  let gpuCamera=null,gpuWidth=0,gpuHeight=0;
   function updateGpuCamera(globeCamera,width,height) {
+    if(gpuCamera===globeCamera&&gpuWidth===width&&gpuHeight===height)return;
+    gpuCamera=globeCamera;gpuWidth=width;gpuHeight=height;
     const {frame,view}=globeCamera;
-    zoom.value=view.zoom;eyeHigh.fromArray(frame.eye.map(Math.fround));
+    zoom.value=view.zoom;eyeHigh.set(Math.fround(frame.eye[0]),Math.fround(frame.eye[1]),Math.fround(frame.eye[2]));
     eyeLow.set(frame.eye[0]-eyeHigh.x,frame.eye[1]-eyeHigh.y,frame.eye[2]-eyeHigh.z);
     viewRotation.set(...frame.right,...frame.up,...frame.forward.map(value=>-value));
     camera.near=frame.distance*.01;camera.far=frame.distance+4;
@@ -56,18 +59,9 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     renderer.setSize(width, height, false);
   }
   function prepareLabels(globeCamera,width,height,requireComplete=false,candidateLimit=Infinity,options) {
-    return labels.update(globeCamera,width,height,createGlobeRangeCuller(globeCamera.frame,width,height),requireComplete,candidateLimit,options);
+    return labels.update(globeCamera,width,height,culling.begin(globeCamera.frame,width,height)(0),requireComplete,candidateLimit,options);
   }
   function beginGpuFrame(frameId) {gpuFrameBudget.beginFrame(frameId);}
-  function cameraCuller(globeCamera,width,height){
-    if(globeCamera!==cullingCamera||width!==cullingWidth||height!==cullingHeight){
-      cullingCamera=globeCamera;cullingWidth=width;cullingHeight=height;cullers=new Map();
-    }
-    return padding=>{
-      if(!cullers.has(padding))cullers.set(padding,createGlobeRangeCuller(globeCamera.frame,width,height,padding));
-      return cullers.get(padding);
-    };
-  }
   function setPalette(next){
     if(!next)return;
     if(palette.ocean!==next.ocean)renderer.setClearColor(next.ocean);
@@ -75,7 +69,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     geometry.setPalette(next);
     palette=next;
   }
-  function restoreCountryPaint(){geometry.restoreGpu();paint.restore();preview.restore();labels.restoreTextures();}
+  function restoreCountryPaint(){gpuCamera=null;culling.clear();geometry.restoreGpu();paint.restore();preview.restore();labels.restoreTextures();}
   function prepareGpuFrame(globeCamera,width,height){updateGpuCamera(globeCamera,width,height);return paint.flush();}
   function prepareInitialGlobe(){return preview.prepare();}
   function drawInitialGlobe(globeCamera,width,height){
@@ -85,7 +79,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   function prepareDraw(globeCamera,width,height,allowOptional=true,optionalFaults=new Map(),residentOnly=false,keepOutlines=false,keepLabels=false){
     updateGpuCamera(globeCamera,width,height);
     if(!paint.flush())return false;
-    const stats=emptySpatialStats(),getCuller=cameraCuller(globeCamera,width,height);
+    const stats=emptySpatialStats(),getCuller=culling.begin(globeCamera.frame,width,height);
     geometry.update(getCuller,globeCamera.view.zoom,stats);
     const requiredStats={...stats};
     const allowed=kind=>allowOptional&&!optionalFaults.has('draw')&&!optionalFaults.has(kind);
@@ -134,5 +128,5 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     setHydroPaint:paint.setHydroPaint,installGraticule:geometry.installGraticule,hasGraticule:geometry.hasGraticule,
     installOutlines:geometry.installOutlines,hasOutlines:geometry.hasOutlines,setOutlinePaint:geometry.setOutlinePaint,setLayerVisibility:geometry.setLayerVisibility,
     prepareLabels,trimResidency,cacheStats:geometry.cacheStats,labels,dispose,drawCalls:()=>visibleDrawCalls,
-    coverageStats:geometry.coverageStats,hydroUploadStats:paint.hydroUploadStats,spatialStats:()=>({...spatialStats})});
+    coverageStats:geometry.coverageStats,hydroUploadStats:paint.hydroUploadStats,spatialStats:()=>({...spatialStats,culling:culling.stats()})});
 }

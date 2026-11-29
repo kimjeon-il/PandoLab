@@ -8,11 +8,11 @@ export function createGlobeOutlinePresentation({paint,territorialAssets,planner,
   const pendingOutlines=new Map(),outlineFailed=new Set();
   const outlineStats={outlinePlans:0,outlineDownloads:0,outlineWindowHits:0,outlinePaintUpdates:0};
   let outlineTargets=new Map(),outlinePlanDirty=true,lastOutlineLod=null,outlinePaintDirty=true,windowCull=null,lastSource=null;
-  let outlineBudgetKey=null,outlineBudgetOmitted=0;
+  let outlineBudgetKey=null,outlineBudgetOmitted=0,queueDirty=true;
   function cancel(){
     for(const controller of pendingOutlines.values())controller.abort();
     pendingOutlines.clear();outlineTargets=new Map();outlineFailed.clear();outlinePlanDirty=outlinePaintDirty=true;
-    windowCull=lastSource=null;lastOutlineLod=null;
+    windowCull=lastSource=null;lastOutlineLod=null;queueDirty=true;
   }
   function distance(row,camera){
     const b=row.bounds,eye=camera.frame.eye;
@@ -48,13 +48,15 @@ export function createGlobeOutlinePresentation({paint,territorialAssets,planner,
         return !previous||previous.roles.size!==row.roles.size||[...row.roles].some(([slot,code])=>previous.roles.get(slot)!==code);
       });
       if(changed){for(const id of outlineFailed)if(!next.has(id))outlineFailed.delete(id);outlineTargets=next;outlinePaintDirty=true;}
-      lastOutlineLod=lod;lastSource=source;outlinePlanDirty=false;outlineStats.outlinePlans++;
+      lastOutlineLod=lod;lastSource=source;outlinePlanDirty=false;queueDirty=true;outlineStats.outlinePlans++;
       for(const [id,controller] of pendingOutlines)if(!outlineTargets.has(id)){pendingOutlines.delete(id);controller.abort();}
     }else outlineStats.outlineWindowHits++;
     // Limit background fanout; completion wakes the next batch. Existing
     // chunks are painted immediately, without waiting for the full window.
-    if(allowOptional)for(const [id,{descriptor}] of outlineTargets){
-      if(pendingOutlines.size>=4)break;
+    if(allowOptional&&queueDirty){
+      queueDirty=false;
+      for(const [id,{descriptor}] of outlineTargets){
+      if(pendingOutlines.size>=4){queueDirty=true;break;}
       if(pendingOutlines.has(id)||surface.hasOutlines(id)||outlineFailed.has(id))continue;
       const controller=new AbortController();pendingOutlines.set(id,controller);outlineStats.outlineDownloads++;
       territorialAssets.loadOutlines(descriptor,controller.signal).then(data=>{
@@ -65,8 +67,9 @@ export function createGlobeOutlinePresentation({paint,territorialAssets,planner,
         outlineFailed.add(id);
         if(!cause?.memoryPressure)reportError(cause,'선택 윤곽선을 불러오지 못했습니다.','PL-THREE-OUTLINE-001');
       }).finally(()=>{
-        if(pendingOutlines.get(id)===controller){pendingOutlines.delete(id);invalidate('three-outlines-ready');}
+        if(pendingOutlines.get(id)===controller){pendingOutlines.delete(id);queueDirty=true;invalidate('three-outlines-ready');}
       });
+      }
     }
     if(outlinePaintDirty){
       surface.setOutlinePaint(new Map([...outlineTargets].map(([id,row])=>[id,row.roles])),paint.roleStyles(),paint.outlineColor());

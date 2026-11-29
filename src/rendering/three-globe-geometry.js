@@ -4,7 +4,7 @@ import { createGlobeOutlineCache } from './globe-outline-cache.js';
 import { useDirectGlobeStrokeAttributes, writeDirectGlobeStrokes, groupGlobeGpuMeshes, combineGlobeDrawMeshes, globeGpuContentKey, uniqueGlobeGpuKey } from './globe-draw-compaction.js';
 import { renderPacketBuffers, touchRenderCache } from './render-cache-budget.js';
 import { globeSpatialUnion } from './globe-spatial-partition.js';
-import { createGlobeGpuPreupload } from './globe-gpu-preupload.js';
+import { createGlobeGpuPreupload, advanceGlobeStage } from './globe-gpu-preupload.js';
 import { assertGlobePacketCoverage, createGlobeSubmissionAudit } from './globe-submission-audit.js';
 
 const surfaceVertex = `
@@ -180,18 +180,27 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
   const gpuGroupsByRows=new WeakMap();
   function registerGpuGroups(rows,role,compatibility,create,stage) {
     let groups=gpuGroupsByRows.get(rows);if(!groups){for(const row of rows)assertGlobePacketCoverage(row,row.mesh.packet);groups=groupGlobeGpuMeshes(rows,compatibility);gpuGroupsByRows.set(rows,groups);}
-    const result=[];
-    for (const group of groups) {
+    return advanceGlobeStage(stage.progress,role,groups,group=>{
       const estimate=group.vertices*26+group.triangles*12+4096;
       const resource=useMesh(role,group.gpuKey,()=>{
-        const packet=group.rows.length===1?group.rows[0].mesh.packet:
-          combineGlobeDrawMeshes(group.rows);
+        const packet=group.rows.length===1?group.rows[0].mesh.packet:combineGlobeDrawMeshes(group.rows);
         return create(packet,group.rows[0]);
       },estimate,stage);
-      if (!resource)return {rows:result,complete:false};
-      result.push({resource,rows:group.rows});
+      return resource?{resource,rows:group.rows}:null;
+    });
+  }
+  const gpuStrokesByRows=new WeakMap();
+  function registerGpuStrokes(rows,role,create,stage){
+    let items=gpuStrokesByRows.get(rows);
+    if(!items){
+      const seen=new Map();
+      items=rows.map(row=>({row,key:uniqueGlobeGpuKey(globeGpuContentKey([row]),seen)}));
+      gpuStrokesByRows.set(rows,items);
     }
-    return {rows:result,complete:true};
+    return advanceGlobeStage(stage.progress,role,items,({row,key})=>{
+      const packet=row.packet;assertGlobePacketCoverage(row,packet);
+      return useMesh(role,key,()=>create(row,packet),strokeCreationBytes(packet),stage);
+    });
   }
   const multisampling = Boolean(context.getContextAttributes().antialias);
   const riverStyle = { ...palette.strokes.river, color: palette.ocean };
@@ -238,7 +247,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
       graticuleVisible=false;onOptionalError('graticule',cause);
     }
   }
-  const newStage=()=>({input:null,resources:new Set(),byKey:new Map()});
+  const newStage=()=>({input:null,resources:new Set(),byKey:new Map(),progress:new Map()});
   const stages={territory:newStage(),physical:newStage()};
   let publishedMeshes=new Set(),activeTerritoryMeshes=new Set(),activePhysicalMeshes=new Set();
   const isActiveMesh=resource=>activeTerritoryMeshes.has(resource)||activePhysicalMeshes.has(resource);
@@ -248,7 +257,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
   }
   function resetStage(stage,input=null) {
     if (stage.input===input)return;
-    const old=stage.resources;stage.resources=new Set();stage.byKey.clear();stage.input=input;
+    const old=stage.resources;stage.resources=new Set();stage.byKey.clear();stage.progress.clear();stage.input=input;
     for (const resource of old)retireMesh(resource);
   }
   function useMesh(role,identity,prepare,estimatedBytes,stage) {
@@ -295,6 +304,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
   function activatePhysicalContext(parts) {
     const stage=stages.physical;
     if (stage.input!==parts) {pendingPhysicalActivation=null;resetStage(stage,parts);}
+    if(pendingPhysicalActivation?.parts===parts)return true;
     if (activePhysical===parts) {
       pendingPhysicalActivation=null;
       return physicalGpuReady||=(Object.values(physicalLayers??{}).every(rows=>rows.every(resource=>resource.prepareGpu())));
@@ -303,13 +313,10 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     if (!water.complete)return false;
     const lakes=registerGpuGroups(parts.lakes,'lake',row=>String(row.minZoom),(packet,row)=>register(packet,palette.ocean,2,row.minZoom,'lake'),stage);
     if (!lakes.complete)return false;
-    const rivers=[],baseRivers=[],detailRivers=[],riverKeys=new Map();
-    for (const row of parts.riverChunks) {
-      const packet=row.packet,estimate=strokeCreationBytes(packet);assertGlobePacketCoverage(row,packet);
-      const resource=useMesh('river',uniqueGlobeGpuKey(globeGpuContentKey([row]),riverKeys),()=>riverMesh(packet,row.minZoom,row.role),estimate,stage);
-      if (!resource)return false;
-      (row.role==='detail'?detailRivers:baseRivers).push(resource);rivers.push(resource);
-    }
+    const stagedRivers=registerGpuStrokes(parts.riverChunks,'river',(row,packet)=>riverMesh(packet,row.minZoom,row.role),stage);
+    if(!stagedRivers.complete)return false;
+    const rivers=stagedRivers.rows,baseRivers=[],detailRivers=[];
+    for(let i=0;i<rivers.length;i++)(parts.riverChunks[i].role==='detail'?detailRivers:baseRivers).push(rivers[i]);
     const nextLayers={
       waters:water.rows.map(({resource})=>resource),
       lakes:lakes.rows.map(({resource})=>resource),
@@ -323,6 +330,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
   function activateTerritorialChunks(view,rows) {
     const stage=stages.territory;
     if (stage.input!==rows) {pendingTerritoryActivation=null;resetStage(stage,rows);}
+    if(pendingTerritoryActivation?.rows===rows&&pendingTerritoryActivation.view===view)return true;
     if (activeTerritoryInput===rows&&view===activeView) {
       pendingTerritoryActivation=null;
       return territoryGpuReady||=(activeBase.every(resource=>resource.prepareGpu())&&activeBorders.every(resource=>resource.prepareGpu()));
@@ -333,14 +341,9 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     const groups=registerGpuGroups(countries,'territory',()=> 'country',packet=>register(packet,palette.defaultLand,1,-2,'country'),stage);
     if (!groups.complete)return false;
     const nextBase=groups.rows.map(({resource})=>resource);
-    const nextBorders=[],borderKeys=new Map();
-    for (const row of borders) {
-      const packet=row.packet,estimate=strokeCreationBytes(packet);assertGlobePacketCoverage(row,packet);
-      const resource=useMesh('border',uniqueGlobeGpuKey(globeGpuContentKey([row]),borderKeys),()=>spatialStrokes(packet,{...strokeOptions,order:5,coverageRole:'border',baseBorder:row.baseBorder===true}),estimate,stage);
-      if (!resource)return false;
-      nextBorders.push(resource);
-    }
-    pendingTerritoryActivation={view,rows,activeBase:nextBase,activeBorders:nextBorders};return true;
+    const stagedBorders=registerGpuStrokes(borders,'border',(row,packet)=>spatialStrokes(packet,{...strokeOptions,order:5,coverageRole:'border',baseBorder:row.baseBorder===true}),stage);
+    if(!stagedBorders.complete)return false;
+    pendingTerritoryActivation={view,rows,activeBase:nextBase,activeBorders:stagedBorders.rows};return true;
   }
   function commitGpuActivations() {
     if (pendingTerritoryActivation) {
@@ -460,5 +463,5 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     hasGraticule:()=>Boolean(graticule||graticulePacket),hasVisibleGraticule:()=>Boolean(graticule?.visible&&graticuleVisible),
     installOutlines,hasOutlines:key=>outlineCache.has(key),setOutlinePaint,update,updateOutlines,
     suppressOutlines:()=>{for(const outline of paintedOutlines)outline.suppress();},
-    trimResidency,cacheStats,beginSubmission:audit.beginSubmission,finishSubmission:audit.finishSubmission,cancelSubmission:audit.cancelSubmission,coverageStats:audit.stats,restoreGpu:()=>{territoryGpuReady=physicalGpuReady=false;preupload.restore();},preuploadStats:preupload.stats,dispose};
+    trimResidency,cacheStats,beginSubmission:audit.beginSubmission,finishSubmission:audit.finishSubmission,cancelSubmission:audit.cancelSubmission,coverageStats:audit.stats,restoreGpu:()=>{cancelGpuActivations();territoryGpuReady=physicalGpuReady=false;preupload.restore();},preuploadStats:preupload.stats,dispose};
 }
