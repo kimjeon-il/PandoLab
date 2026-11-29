@@ -175,6 +175,17 @@ test('Viewer startup globe accepts camera gestures and retains the same canvas a
  await expect(canvas).toBeVisible();
  expect(await node.evaluate(element=>element===document.querySelector('#map canvas'))).toBe(true);
  await expect(page.locator('#viewer')).toHaveAttribute('data-initial-loading','false');
+ // The physical context must survive repeated frames after GPU activation.
+ // In particular, a frame that reuses an already active context must not
+ // reference the next-context local variables before their declaration.
+ for(let i=0;i<3;i++){
+  const previous=await page.evaluate(()=>{
+   const frame=window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame;
+   window.__PANDOLAB_MAP_HOST__.requestRepaint('physical-context-reuse');
+   return frame.frameId;
+  });
+  await ready(page,'active physical context reuse '+i,{afterFrame:previous,settled:true});
+ }
  const beforeNavigation=(await camera(page)).camera;
  const rect=await canvas.boundingBox();
  await page.mouse.move(rect.x+rect.width*.5,rect.y+rect.height*.45);

@@ -657,14 +657,14 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       if (!resource||!resource.warmGpu())return false;
       rivers.push(resource);
     }
-    const physicalLayers={
+    const nextLayers={
       waters:water.rows.map(({resource},i)=>{resource.setOrder(1.6+.3*i/Math.max(1,water.rows.length));return resource;}),
       lakes:lakes.rows.map(({resource},i)=>{resource.setOrder(2+.9*i/Math.max(1,lakes.rows.length));return resource;}),
       rivers:rivers.map((resource,i)=>{resource.setOrder(3+.9*i/Math.max(1,rivers.length));return resource;}),
     };
-    const waterMeshes=new Map();
-    water.rows.forEach(({rows,resource})=>{const id=rows[0].id;let group=waterMeshes.get(id);if(!group){group=[];waterMeshes.set(id,group);}group.push(resource);});
-    pendingPhysicalActivation={parts,physicalLayers,waterMeshes};return true;
+    const nextWaterMeshes=new Map();
+    water.rows.forEach(({rows,resource})=>{const id=rows[0].id;let group=nextWaterMeshes.get(id);if(!group){group=[];nextWaterMeshes.set(id,group);}group.push(resource);});
+    pendingPhysicalActivation={parts,physicalLayers:nextLayers,waterMeshes:nextWaterMeshes};return true;
   }
   function activateTerritorialChunks(view,rows) {
     const stage=stages.territory;
