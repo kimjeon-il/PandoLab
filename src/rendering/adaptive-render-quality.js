@@ -169,8 +169,9 @@ export function createAdaptiveRenderQualityController({
     return false;
   }
 
-  function recordFrame(durationMs, { frameIntervalMs = 0, suspended = false, waiting = false, memoryPressure:pressure = false } = {}) {
-    if (suspended||waiting) {stableActiveMs = 0; windowActiveMs = 0; underBudgetWindows = 0; return false;}
+  function recordFrame(durationMs, { frameIntervalMs = 0, suspended = false, waiting = false, moving = false, memoryPressure:pressure = false } = {}) {
+    if (suspended||(waiting&&!moving)) {stableActiveMs = 0; windowActiveMs = 0; underBudgetWindows = 0; return false;}
+    if (waiting) {stableActiveMs = 0; underBudgetWindows = 0;}
     memoryPressure = pressure;
     const duration = Math.max(0, Number(durationMs) || 0, Number(frameIntervalMs)||0);
     if (!duration) return false;
