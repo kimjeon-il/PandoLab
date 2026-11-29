@@ -106,16 +106,14 @@ export function createGlobeRiverDetail({byteBudget, load, attach, invalidate, on
     trim(); scheduleRetry(); return true;
   }
   const activeEntries = () => [...wanted].map(id=>entries.get(id)).filter(entry=>entry?.resource&&(!deferGpuAttach||entry.resource.drawReady?.()!==false));
-  function prepareGpuUploads() {
+  function prepareResources() {
     let ready=true;
     for (const id of wanted) {
       const entry=entries.get(id);
       if (!entry?.packet)continue;
       try {
         if (!attachPrepared(entry)) {ready=false;continue;}
-        const available=entry.resource.warmGpu?.()??true;
-        entry.resource.setVisible(available);
-        if (!available)ready=false;
+        entry.resource.setVisible(true);
       }catch(error) {
         discard(id,entry);failed.set(id,{attempts:MAX_RETRIES+1,retryAt:Infinity});onError(error,entry.row);
       }
@@ -142,5 +140,5 @@ export function createGlobeRiverDetail({byteBudget, load, attach, invalidate, on
     for (const [id, entry] of entries)discard(id, entry);
     wanted.clear(); published.clear(); failed.clear();
   }
-  return Object.freeze({update,retryDue,commit,trim,stats,activeEntries,prepareGpuUploads,dispose});
+  return Object.freeze({update,retryDue,commit,trim,stats,activeEntries,prepareResources,dispose});
 }

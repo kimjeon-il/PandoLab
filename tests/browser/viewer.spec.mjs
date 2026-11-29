@@ -121,6 +121,23 @@ async function open(page,query=''){
 const camera=page=>page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.getViewState());
 
 test('Viewer startup globe accepts camera gestures and retains the same canvas and camera at first map publication', async ({page})=>{
+ // Count actual submissions, including any hidden framebuffer draw.
+ await page.addInitScript(()=>{
+  const prototype=WebGL2RenderingContext.prototype,targets=new WeakMap();
+  window.__pandoOffscreenDraws=0;
+  const bind=prototype.bindFramebuffer;
+  prototype.bindFramebuffer=function(target,buffer){
+   if(target===this.FRAMEBUFFER||target===this.DRAW_FRAMEBUFFER)targets.set(this,buffer);
+   return bind.call(this,target,buffer);
+  };
+  for(const method of ['drawArrays','drawElements','drawArraysInstanced','drawElementsInstanced','drawRangeElements']){
+   const draw=prototype[method];if(typeof draw!=='function')continue;
+   prototype[method]=function(...args){
+    if(this.canvas?.closest?.('#map')&&targets.get(this))window.__pandoOffscreenDraws++;
+    return draw.apply(this,args);
+   };
+  }
+ });
  let release;
  const pending=new Promise(resolve=>{release=resolve;});
  await page.emulateMedia({reducedMotion:'reduce'});
@@ -194,6 +211,7 @@ test('Viewer startup globe accepts camera gestures and retains the same canvas a
  await expect.poll(async()=>(await camera(page)).camera.center).not.toEqual(beforeNavigation.center);
  await ready(page,'post-startup camera navigation',{settled:true});
  await expect(page.locator('#actionStatus.ui-snackbar')).toBeHidden();
+ expect(await page.evaluate(()=>window.__pandoOffscreenDraws)).toBe(0);
 });
 
 test('Three globe keeps its map ready and reuses loaded spatial chunks while navigating', async ({ browser, baseURL }) => {

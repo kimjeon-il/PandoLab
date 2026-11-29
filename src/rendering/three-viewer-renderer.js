@@ -1319,7 +1319,6 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // Only missing resources consume the existing bounded upload allowance.
     gpuPairPreparing=true;
     if(!surface.prepareGpuFrame(camera,viewport.width,viewport.height)||
-      !surface.prepareStaticGpuResources(false)||
       !surface.activateTerritorialChunks(territories.view,renderBase.parts)||
       !surface.activatePhysicalContext(renderPhysical)){
       const changed=surface.trimResidency();
@@ -1405,7 +1404,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         detailBudgetOmitted=candidates.filter(row=>!keys.has(row.key)).length;
         if (riverDetail.update([...retained,...selected.rows]))residencyDirty=true;
       }
-      if (!riverDetail.prepareGpuUploads())invalidate('three-river-gpu-stage');
+      if (!riverDetail.prepareResources())invalidate('three-river-resource-pending');
     });
     if(optionalFaults.has('rivers')){clearDetailCatalog();if(riverDetail.update([]))residencyDirty=true;riverContext=null;}
     activeBudgetStats={requestedLod:targetAdmission.requestedLod,targetLod:targetAdmission.lod,admittedLod:admission.lod,

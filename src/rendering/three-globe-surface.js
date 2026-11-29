@@ -130,9 +130,9 @@ export function decodeInitialGlobeLandMask(spec,decode=globalThis.atob) {
 export function createThreeGlobeSurface(THREE, { canvas, context, palette, packets, countryCount, baseCountryCount = countryCount, hydroCount, initialLandMask, cacheBudget = renderCacheBudget(), residency, workScheduler = null, onLabelReady = () => {}, onLabelError = () => {}, onOptionalError = () => {} }) {
   const renderer = new THREE.WebGLRenderer({ canvas, context });
   const gpuFrameBudget=createGlobeGpuFrameBudget({totalRenderBytes:cacheBudget.totalRenderBytes});
-  const uploadScene=new THREE.Scene(),uploadTarget=new THREE.WebGLRenderTarget(1,1);
-  let warmedGeometries=new WeakSet(),warmedTextures=new WeakSet();
-  let initialGlobe=null, initialGlobeUploaded=false;
+  // Immutable geometry and point textures upload on their first real draw.
+  // CPU resource construction remains subject to the frame allowance.
+  let initialGlobe=null;
   const maxPointTextureSize = renderer.capabilities.maxTextureSize;
   renderer.setClearColor(palette.ocean);
   renderer.debug.onShaderError = (gl, program, vertexShader, fragmentShader) => {
@@ -176,11 +176,11 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   const zoom = { value: 0 };
   const cameraUniforms = { eyeHigh: { value: eyeHigh }, eyeLow: { value: eyeLow }, viewRotation: { value: viewRotation }, zoom };
   const viewport = { value: new THREE.Vector2() }, margin = { value: 0.5 };
-  const labels=createThreeGlobeLabels(THREE,{scene,renderer,palette:palette.labels,capacity:PLACE_LIMITS.layoutCandidates,maxTextureSize:maxPointTextureSize,viewport,byteBudget:cacheBudget.labelAtlasBytes,residency,workScheduler,gpuFrameBudget,prepareGpuMesh,onReady:onLabelReady,onError:onLabelError});
+  const labels=createThreeGlobeLabels(THREE,{scene,renderer,palette:palette.labels,capacity:PLACE_LIMITS.layoutCandidates,maxTextureSize:maxPointTextureSize,viewport,byteBudget:cacheBudget.labelAtlasBytes,residency,workScheduler,gpuFrameBudget,onReady:onLabelReady,onError:onLabelError});
   const reusableColor = new THREE.Color(), highlightColor = new THREE.Color();
   function restoreCountryPaint() {
     publishedReplay=null;publishedReplayDirty=true;
-    warmedGeometries=new WeakSet();warmedTextures=new WeakSet();initialGlobeUploaded=false;
+    if(initialGlobe)initialGlobe.material.uniforms.landMask.value.needsUpdate=true;
     countryTextureUploaded=false;countryPendingFull=true;texture.clearUpdateRanges();
     hydroUploaded=false;hydroPendingFull=true;hydroDirtySlots.clear();borderPaintDirty=true;labels.restoreTextures();
   }
@@ -220,51 +220,9 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     if (!layers.has(name))layers.set(name, []);
     layers.get(name).push(mesh);
   }
-  function geometryUploadBytes(geometry) {
-    const attributes=new Set(Object.values(geometry.attributes??{}));let bytes=0;
-    for (const attribute of attributes)bytes+=attribute.array?.byteLength??0;
-    if (geometry.index)bytes+=geometry.index.array?.byteLength??0;
-    return bytes;
-  }
   function assertSingleUpload(bytes) {
-    if (bytes>gpuFrameBudget.stats().limits.maxSingleUploadBytes)
+    if(bytes>gpuFrameBudget.stats().limits.maxSingleUploadBytes)
       throw Object.assign(new RangeError('GPU resource exceeds single upload allowance'),{code:'PL-THREE-GPU-FRAME-BUDGET'});
-  }
-  function prepareGpuMesh(mesh) {
-    const texture=mesh.material?.uniforms?.pointCoordinates?.value??null;
-    if (texture&&!warmedTextures.has(texture)) {
-      const bytes=texture.image?.data?.byteLength??0;
-      assertSingleUpload(bytes);
-      if (!gpuFrameBudget.admitUpload(bytes,1))return false;
-      texture.needsUpdate=true;renderer.initTexture(texture);warmedTextures.add(texture);
-    }
-    const geometry=mesh.geometry;
-    if (!warmedGeometries.has(geometry)) {
-      const bytes=geometryUploadBytes(geometry);assertSingleUpload(bytes);
-      if (!gpuFrameBudget.admitUpload(bytes,1))return false;
-      stageGpuMesh(mesh);warmedGeometries.add(geometry);
-    }
-    return true;
-  }
-  function stageGpuMesh(mesh) {
-    const geometry=mesh.geometry,parent=mesh.parent,visible=mesh.visible;
-    const drawRange={...geometry.drawRange},instanceCount=geometry.instanceCount;
-    const previousTarget=renderer.getRenderTarget(),previousAutoClear=renderer.autoClear;
-    parent?.remove(mesh);uploadScene.add(mesh);mesh.visible=true;
-    if (instanceCount!==undefined)geometry.instanceCount=1;
-    if (geometry.setDrawRange) {
-      const available=geometry.index?.count??geometry.getAttribute?.('position')?.count??3;
-      geometry.setDrawRange(0,Math.min(3,available));
-    }
-    try {
-      renderer.setRenderTarget(uploadTarget);renderer.autoClear=true;renderer.clear(true,true,true);
-      renderer.render(uploadScene,camera);
-    } finally {
-      uploadScene.remove(mesh);parent?.add(mesh);mesh.visible=visible;
-      if (geometry.setDrawRange)geometry.setDrawRange(drawRange.start,drawRange.count);
-      if (instanceCount!==undefined)geometry.instanceCount=instanceCount;
-      renderer.setRenderTarget(previousTarget);renderer.autoClear=previousAutoClear;
-    }
   }
   function updateGpuCamera(globeCamera,width,height) {
     const {frame,view}=globeCamera;
@@ -276,7 +234,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   }
   // The logical visibility/ownership of a packet is independent of which
   // spatial ranges its current camera actually submits.
-  function spatialResource(objects, material, update, pointResources = [], retained = null, {geometries = null, workspace = () => [], disposeExtra = () => {}, optional = false, warm = null} = {}) {
+  function spatialResource(objects, material, update, pointResources = [], retained = null, {geometries = null, workspace = () => [], disposeExtra = () => {}, optional = false} = {}) {
     let enabled = true, disposed = false;
     const materials = globeMeshMaterials(objects);
     if (material)materials.add(material);
@@ -288,7 +246,6 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     const resource = {
       material,optional,drawReady:false,update, lastUsed:performance.now(),
       markFootprint:() => meshLedger.mark(resource),
-      warmGpu() {if (warm)return warm();for (const mesh of objects)if (!prepareGpuMesh(mesh))return false;return true;},
       hideObjects() {for (const mesh of objects)mesh.visible=false;},
       replayOrder:()=>objects.map(mesh=>mesh.renderOrder),
       beginReplay(order){
@@ -405,7 +362,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
           residency.withTemporary(group.vertices*52+group.triangles*24,'gpu-mesh-batch',()=>combineGlobeDrawMeshes(group.rows));
         return create(packet,group.rows[0]);
       },estimate,stage);
-      if (!resource||!resource.warmGpu())return {rows:result,complete:false};
+      if (!resource)return {rows:result,complete:false};
       result.push({resource,rows:group.rows});
     }
     return {rows:result,complete:true};
@@ -425,7 +382,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     if (!gpuFrameBudget.admitCreate(estimate,1))return null;
     const resource = riverMesh(packet, row.minZoom,true);resource.visible=false;
     const order = Math.max(0, row.order??0); resource.setOrder(4+.49*order/(order+1));
-    return {residentBytes:meshLedger.bytes(resource),warmGpu:()=>resource.warmGpu(),drawReady:()=>resource.drawReady,
+    return {residentBytes:meshLedger.bytes(resource),drawReady:()=>resource.drawReady,
       setResidency:options=>meshLedger.configure(resource,options),
       setProtected:value=>meshLedger.protect(resource,value),
       setVisible:visible=>{resource.visible=visible;},dispose:()=>resource.dispose()};
@@ -451,9 +408,8 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       addLayer('graticule',graticule);graticulePacket=null;residency.remove(graticuleStagingKey);
     }
     if (!graticule)return false;
-    const ready=graticule.warmGpu();
-    graticule.visible=ready&&graticuleVisible;
-    return ready;
+    graticule.visible=graticuleVisible;
+    return true;
   }
   function updateGraticule(getCuller,currentZoom,stats) {
     stats.graticuleDrawCalls=0;
@@ -520,7 +476,6 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     if (stage.input!==parts) {pendingPhysicalActivation=null;resetStage(stage,parts);}
     if (activePhysical===parts) {
       pendingPhysicalActivation=null;
-      for (const resource of Object.values(physicalLayers??{}).flat())if (!resource.warmGpu())return false;
       return true;
     }
     const water=registerGpuGroups(parts.waters,'water',row=>row.id,packet=>register(null,packet,palette.ocean,2),stage);
@@ -531,7 +486,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     for (const row of parts.riverChunks) {
       const packet=row.packet,estimate=strokeCreationBytes(packet);
       const resource=useMesh('river',row.key,()=>riverMesh(packet,row.minZoom),estimate,stage);
-      if (!resource||!resource.warmGpu())return false;
+      if (!resource)return false;
       rivers.push(resource);
     }
     const nextLayers={
@@ -548,7 +503,6 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     if (stage.input!==rows) {pendingTerritoryActivation=null;resetStage(stage,rows);}
     if (activeTerritoryInput===rows&&view===activeView) {
       pendingTerritoryActivation=null;
-      for (const resource of [...activeBase,...activeBorders])if (!resource.warmGpu())return false;
       return true;
     }
     const countries=rows.filter(row=>row.role==='country'),borders=rows.filter(row=>row.role==='border');
@@ -559,7 +513,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     for (const row of borders) {
       const packet=row.packet,estimate=strokeCreationBytes(packet);
       const resource=useMesh('border',row.key,()=>spatialStrokes(packet,{...strokeOptions,order:5,baseBorder:row.baseBorder===true}),estimate,stage);
-      if (!resource||!resource.warmGpu())return false;
+      if (!resource)return false;
       nextBorders.push(resource);
     }
     nextBorders.forEach((resource,i)=>resource.setOrder(5+.4*i/Math.max(1,nextBorders.length),.4/Math.max(1,nextBorders.length)));
@@ -644,7 +598,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     if (outlineCache.has(key))return;
     const outline=createGlobeOutlineCache(THREE,{scene,...data,strokeOptions,maxTextureSize:maxPointTextureSize,
       orderForChunk:(part,parts)=>6+.9*((slot===null?0:slot+1)+(order+(part+1)/(parts+1))/Math.max(1,count))/(countryCount+1),
-      residency,gpuFrameBudget,prepareGpuMesh,onResidencyChange:()=>{dirtyOutlineOwners.set(outline,key);}});
+      residency,gpuFrameBudget,onResidencyChange:()=>{dirtyOutlineOwners.set(outline,key);}});
     outlineCache.set(key, outline); dirtyOutlineOwners.set(outline, key);
   }
   function setOutlinePaint(requested, styles, color) {
@@ -716,16 +670,12 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     const country=flushCountryPaint(),hydro=flushHydroPaint(),borders=flushBorderPaint();
     return country&&hydro&&borders&&countryTextureUploaded&&hydroUploaded;
   }
-  function prepareStaticGpuResources(required) {
-    for (const name of ['objects','borders'])for (const resource of layers.get(name)??[])if (resource.visible&&!resource.warmGpu())return false;
-    return !required||prepareGraticule();
-  }
   function releaseInitialGlobe() {
     if (!initialGlobe)return;
     residency.remove(initialGlobe);
     scene.remove(initialGlobe);initialGlobe.geometry.dispose();
     initialGlobe.material.uniforms.landMask.value.dispose();initialGlobe.material.dispose();
-    initialGlobe=null;initialGlobeUploaded=false;
+    initialGlobe=null;
   }
   function prepareInitialGlobe(globeCamera,width,height) {
     updateGpuCamera(globeCamera,width,height);
@@ -747,24 +697,10 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       initialGlobe.layers.set(1);scene.add(initialGlobe);
       residency.set(initialGlobe,{...gpuResourceFootprint([geometry],[landMask]),protected:true});
     }
-    if (!initialGlobeUploaded) {
-      const mask=initialGlobe.material.uniforms.landMask.value;
-      if(!warmedTextures.has(mask)){
-        const bytes=mask.image.data.byteLength;assertSingleUpload(bytes);
-        if(!gpuFrameBudget.admitUpload(bytes,1))return false;
-        mask.needsUpdate=true;renderer.initTexture(mask);warmedTextures.add(mask);
-      }
-      const previousMask=camera.layers.mask;
-      try {
-        camera.layers.set(1);
-        if(!prepareGpuMesh(initialGlobe))return false;
-      }finally{camera.layers.mask=previousMask;}
-      initialGlobeUploaded=true;
-    }
     return true;
   }
   function drawInitialGlobe(globeCamera,width,height) {
-    if(!initialGlobeUploaded||!initialGlobe)return null;
+    if(!initialGlobe)return null;
     updateGpuCamera(globeCamera,width,height);
     const {frame,view}=globeCamera,u=initialGlobe.material.uniforms;
     u.viewSize.value.set(width,height);
@@ -776,7 +712,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     u.landColor.value.set(palette.loadingSurface?.land??palette.defaultLand);
     u.oceanColor.value.set(palette.loadingSurface?.ocean??palette.ocean);
     u.gridColor.value.set(palette.strokes.country.color);
-    // Startup/error previews submit only the already uploaded land mask.
+    // Startup/error previews upload and draw only the loading globe.
     // Canonical territorial and water geometry are activated atomically.
     const previousMask=camera.layers.mask;
     try {camera.layers.set(1);renderer.render(scene,camera);return 'globe';}
@@ -784,7 +720,6 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   }
   let residentDrawMode=false;
   function hasActivePair(rows,parts,view=activeView) {return activeTerritoryInput===rows&&activePhysical===parts&&activeView===view;}
-  function hasWarmActivePair(rows,parts,view){return hasActivePair(rows,parts,view)&&countryTextureUploaded&&hydroUploaded;}
   // Use the same culling identities for both the moving and settled paths.
   // A repaint at an unchanged camera (e.g. a packet completion) must not
   // rewalk every spatial tree.
@@ -887,7 +822,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     return true;
   }
   function dispose() {
-    releaseInitialGlobe();labels.dispose();uploadTarget.dispose();
+    releaseInitialGlobe();labels.dispose();
     for (const entry of outlineCache.values())entry.dispose();
     outlineCache.clear(); paintedOutlines.clear(); dirtyOutlineOwners.clear(); residentMeshes.clear();
     residency.remove(channels);residency.remove(graticuleStagingKey);graticulePacket=null;
@@ -896,7 +831,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     texture.dispose(); hydroTexture.dispose(); borderTexture.dispose(); hydroCopier.dispose();
     renderer.dispose();
   }
-  return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,hasActivePair,hasWarmActivePair,prepareInitialGlobe,drawInitialGlobe,releaseInitialGlobe,beginGpuFrame,prepareGpuFrame,prepareStaticGpuResources,
+  return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,hasActivePair,prepareInitialGlobe,drawInitialGlobe,releaseInitialGlobe,beginGpuFrame,prepareGpuFrame,
     activateTerritorialChunks,activatePhysicalContext,commitGpuActivations,cancelGpuActivations,commitGpuPublication,refreshPublishedReplay,gpuFrameStats:()=>gpuFrameBudget.stats(),setPalette, setCountryPaint, restoreCountryPaint, installGraticule, hasGraticule:()=>Boolean(graticule||graticulePacket), installBaseBorders, hasBaseBorders:() => baseBordersInstalled, installOutlines, hasOutlines:slot => outlineCache.has(slot), setOutlinePaint, setHydroPaint, setLayerVisibility, attachRiverDetail, prepareLabels, trimResidency, cacheStats, labels, dispose,
     drawCalls:() => renderer.info.render.calls, hydroUploadStats:() => ({...hydroUploadStats}), spatialStats:() => ({...spatialStats})});
 }

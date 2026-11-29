@@ -582,13 +582,14 @@ test('detail river packet arrival does not create GPU resources outside a frame'
  const {createGlobeRiverDetail}=await import('../../../src/rendering/three-globe-rivers.js');
  const loaded=Promise.withResolvers(),arrived=Promise.withResolvers();let attempts=0,ready=false,visible=false;
  const detail=createGlobeRiverDetail({byteBudget:1000,deferGpuAttach:true,load:()=>loaded.promise,
-   attach:()=>{attempts++;if(attempts===1)return null;return {residentBytes:10,setResidency(){},setProtected(){},setVisible:value=>{visible=value;},warmGpu:()=>ready,drawReady:()=>ready&&visible,dispose(){}};},
+   attach:()=>{attempts++;if(attempts===1)return null;return {residentBytes:10,setResidency(){},setProtected(){},setVisible:value=>{visible=value;},drawReady:()=>ready&&visible,dispose(){}};},
    invalidate:()=>arrived.resolve(),onError:error=>assert.fail(error)});
  detail.update([{id:'a'}]);loaded.resolve({count:1});await arrived.promise;
  assert.equal(attempts,0);assert.deepEqual(detail.activeEntries(),[]);
- assert.equal(detail.prepareGpuUploads(),false);assert.equal(attempts,1);
- assert.equal(detail.prepareGpuUploads(),false);assert.equal(attempts,2);
- ready=true;assert.equal(detail.prepareGpuUploads(),true);assert.equal(detail.activeEntries().length,1);
+ assert.equal(detail.prepareResources(),false);assert.equal(attempts,1);
+ assert.equal(detail.prepareResources(),true);assert.equal(attempts,2);
+ assert.equal(visible,true);assert.deepEqual(detail.activeEntries(),[]);
+ ready=true;assert.equal(detail.activeEntries().length,1);
  detail.update([]);assert.equal(visible,false);detail.dispose();
 });
 

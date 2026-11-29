@@ -199,7 +199,7 @@ const equalCoordinate = (a, b) => a?.[0]===b?.[0]&&a?.[1]===b?.[1];
 const sameLabel = (a, b) => a&&b&&labelFields.every(key => a[key]===b[key])&&a.ref?.key===b.ref?.key&&
   equalCoordinate(a.coordinate, b.coordinate)&&a.lines.length===b.lines.length&&a.lines.every((line, i) => line===b.lines[i]);
 
-export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,viewport,maxTextureSize=2048,byteBudget=renderCacheBudget().labelAtlasBytes,onReady=()=>{},onError=()=>{},createSdfTasks=createGlobeLabelSdfTasks,residency=null,workScheduler=null,gpuFrameBudget=null,prepareGpuMesh=null}) {
+export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,viewport,maxTextureSize=2048,byteBudget=renderCacheBudget().labelAtlasBytes,onReady=()=>{},onError=()=>{},createSdfTasks=createGlobeLabelSdfTasks,residency=null,workScheduler=null,gpuFrameBudget=null}) {
   const rasterOwner = createGlobeLabelRaster(), {canvas:raster, context} = rasterOwner;
   const fontUrl = new URL(GLOBE_LABEL_FONT_PATH, document.baseURI).href;
   let probes = null, workerRaster = true;
@@ -456,7 +456,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       uniforms:{atlas:{value:page.atlas}, atlasSize:{value:size}, boxes:{value:boxes}, capacity:{value:allocated}, viewport, textColor:{value:textColor}, haloColor:{value:haloColor}}});
     const mesh = createGlobeMesh(THREE, geometry, material, 7);
     geometry.instanceCount=0;mesh.visible=false;scene.add(mesh);
-    cacheDirty=true;dirtyBatchPages.add(page);pageLedger.mark(page);return {values,boxes,upload:textureState(boxes),mesh,capacity:allocated,count:0,gpuReady:false};
+    cacheDirty=true;dirtyBatchPages.add(page);pageLedger.mark(page);return {values,boxes,upload:textureState(boxes),mesh,capacity:allocated,count:0};
   }
   function updateBatch(page, batch, rows, first, count) {
     let dirtyStart = -1;
@@ -474,7 +474,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     if (dirtyStart>=0)dirty(batch.upload, 0, dirtyStart, 2, count-dirtyStart);
     if (batch.count!==count)cacheDirty = true;
     batch.count=count;batch.keys=rows.slice(first,first+count).map(row=>row.key);batch.mesh.geometry.instanceCount=count;
-    batch.mesh.visible=count>0&&batch.gpuReady&&page.upload.uploaded&&batch.upload.uploaded;
+    batch.mesh.visible=count>0&&page.upload.uploaded&&batch.upload.uploaded;
   }
   function hideBatches(page, first = 0) {
     for (let i = first; i<page.batches.length; i++) {
@@ -634,7 +634,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     if (next.halo) {const color = String(next.halo).replace(/^rgba\(([^,]+,[^,]+,[^,]+),[^)]+\)$/,'rgb($1)');haloColor.set(color);}
   }
   function restoreTextures() {
-    for (const page of pages) {restoreTexture(page.upload);for (const batch of page.batches){restoreTexture(batch.upload);batch.gpuReady=false;batch.mesh.visible=false;}}
+    for (const page of pages) {restoreTexture(page.upload);for (const batch of page.batches){restoreTexture(batch.upload);batch.mesh.visible=false;}}
   }
   function flushUploads() {
     let complete=!batchCreationPending;
@@ -645,10 +645,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
         if (!batch.count)continue;
         if (batch.upload.pendingFull&&!uploadFull(batch.upload)) {complete=false;batch.mesh.visible=false;continue;}
         if (batch.upload.rects.length&&!flush(batch.upload)) {complete=false;batch.mesh.visible=false;continue;}
-        if (!batch.gpuReady) {
-          if (prepareGpuMesh&&!prepareGpuMesh(batch.mesh)) {complete=false;batch.mesh.visible=false;continue;}
-          batch.gpuReady=true;
-        }
+        // Three.js initializes the quad and instance buffer on the actual draw.
         batch.mesh.visible=batch.count>0;
         if (batch.mesh.visible)for (const key of batch.keys??[])keys.add(key);
       }
