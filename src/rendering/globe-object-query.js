@@ -18,17 +18,36 @@ export function sameGlobePickScene(a,b){
 // Only visible required fill chunks participate in hover. A padded margin
 // download cannot change hits on the current viewport, and labels/river
 // strokes are deliberately excluded by the hover query contract.
-export function reconcileGlobeFillPickIndex(previous, requiredRows, preparedRows) {
-  if (previous?.requiredRows===requiredRows)return previous;
-  const keys = requiredRows.map(row => row.key);
-  const prepared = new Map(preparedRows.map(row => [row.key, row]));
-  const rows = keys.map(key => {
-    const row = prepared.get(key);
-    if (!row)throw Error('Missing admitted fill pick coverage');
+// Defer the broad-phase tree until the first actual hit query. A frame
+// publication can compare these stable handles without building either tree.
+export function lazyGlobePickIndex(build) {
+  let index=null;
+  const get=()=>index??=build();
+  return Object.freeze({
+    query:predicate=>get().query(predicate),
+    queryCooperative:(predicate,budget)=>{budget.check();return get().queryCooperative(predicate,budget);},
+  });
+}
+const preparedLookups=new WeakMap();
+function preparedLookup(rows){
+  let lookup=preparedLookups.get(rows);
+  if(!lookup){lookup=new Map(rows.map(row=>[row.key,row]));preparedLookups.set(rows,lookup);}
+  return lookup;
+}
+export function reconcileGlobeFillPickIndex(previous,requiredRows,preparedRows) {
+  if(previous?.requiredRows===requiredRows&&previous.preparedRows===preparedRows)return previous;
+  const keys=requiredRows.map(row=>row.key),prepared=preparedLookup(preparedRows);
+  const rows=keys.map(key=>{
+    const row=prepared.get(key);
+    if(!row)throw Error('Missing admitted fill pick coverage');
     return row;
   });
-  const same = previous&&keys.length===previous.keys.length&&keys.every((key, i) => key===previous.keys[i]);
-  return {requiredRows, keys, index:same?previous.index:createGlobePacketIndex(rows, row => row.mesh.packet.spatialBounds)};
+  // Equal keys are not enough after eviction: an index must not retain an
+  // old, unaccounted CPU backing buffer when a packet has been reloaded.
+  const same=previous&&keys.length===previous.keys.length&&keys.every((key,i)=>
+    key===previous.keys[i]&&rows[i].mesh.packet===previous.rows[i].mesh.packet&&rows[i].feature===previous.rows[i].feature);
+  return {requiredRows,preparedRows,keys,rows,index:same?previous.index:
+    lazyGlobePickIndex(()=>createGlobePacketIndex(rows,row=>row.mesh.packet.spatialBounds))};
 }
 export function sameGlobeHoverScene(a, b) {
   return !!a&&!!b&&a.generation===b.generation&&a.contextRevision===b.contextRevision&&a.month===b.month
