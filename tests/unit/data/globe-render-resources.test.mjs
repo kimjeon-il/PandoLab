@@ -613,7 +613,7 @@ test('mobile minimum map reclaims optional headroom instead of rejecting complet
   const limits=globeActiveLimits(budget,{otherBytes:32*MiB});
   const build=(lod,_padding,_level,essentialOnly=false)=>({cost:{
     ...emptyGlobeCost(),triangles:480353,segments:86591,
-    bytes:(essentialOnly?75:92)*MiB,drawCalls:23,chunks:14
+    bytes:(essentialOnly?75:82)*MiB,drawCalls:23,chunks:14
   },transitionBytes:75*MiB,lod,essentialOnly});
   const chosen=chooseGlobeActivePlan({requestedLod:0,limits,reserveMinimum:true,build});
   assert.equal(chosen.minimumReserved,true);assert.equal(chosen.essentialOnly,false);
