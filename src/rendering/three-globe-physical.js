@@ -12,7 +12,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     // Lossless batching only. Source LOD is the sole simplification step.
     return batchGlobeStrokeDescriptors(rows,{
       prefix:'river-batch',byteBudget:strokeBatchBytes,maxSources:64,
-      groupKey:row=>String(globeChunkLod(row))+':'+String(row.minZoom??''),
+      groupKey:row=>String(globeChunkLod(row))+':'+String(row.minZoom??'')+':'+String(row.catalogPage??''),
     });
   }
   let retained = [], disposed = false;
@@ -36,7 +36,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     const {spec}=source,identity=spec.identity,meshes=source.meshes.select(cull,row=>row.role==='water'||lakesVisible&&zoom>=row.minZoom,lod);
     const waters = meshes.filter(row => row.role==='water'), lakes = meshes.filter(row => row.role==='lake');
     const rivers = riversVisible&&zoom>=spec.riverMinZoom;
-    const riverChunks = rivers?source.strokes.select(strokeCull,row=>zoom>=row.minZoom,riverLod):[];
+    const riverChunks = rivers?source.strokes.select(strokeCull,row=>zoom>=(row.minZoom??spec.riverMinZoom),riverLod):[];
     const rows = [...waters, ...lakes, ...riverChunks], key = JSON.stringify([identity,lod,riverLod,rivers,rows.map(row => row.key)]);
     return {key,spec,lod,riverLod,waters,lakes,rivers,riverChunks,rows,keys:rows.map(keyOf)};
   }
