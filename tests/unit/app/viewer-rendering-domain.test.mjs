@@ -156,3 +156,34 @@ test('debug notification retains the original startup exception and nested failu
   assert.match(details,/restoreError: Error: Restore failed/);
   assert.ok(details.length<=4000);
 });
+
+test('compact notifications hide controls on plain toasts and retain actions and debug dismissal',async()=>{
+  const {createNotificationPresentation}=await import('../../../src/ui/notification-presentation.js');
+  const makeNode=()=>{
+    const names=new Set(),listeners=new Map();
+    return {hidden:false,textContent:'',dataset:{},classList:{add:(...values)=>values.forEach(value=>names.add(value)),
+      remove:(...values)=>values.forEach(value=>names.delete(value)),contains:value=>names.has(value)},
+      addEventListener:(type,listener)=>listeners.set(type,listener),removeEventListener:type=>listeners.delete(type),
+      setAttribute(){},removeAttribute(){},listeners};
+  };
+  const strong=makeNode(),notice=makeNode(),action=makeNode(),close=makeNode(),details=makeNode(),body=makeNode();
+  notice.querySelector=()=>strong;
+  const document={body,defaultView:{location:{search:'?debug=1'}}};
+  const nodes={actionStatus:notice,notificationActionBtn:action,notificationCloseBtn:close,notificationDebugDetails:details};
+  const notifications=createNotificationPresentation({document,getElement:key=>nodes[key],isMobile:()=>true});
+  let retries=0;
+  try {
+    notifications.setActionStatus('지도 준비 중…','working');
+    assert.equal(notice.classList.contains('ui-toast'),true);
+    assert.equal(strong.textContent,'지도 준비 중…');assert.equal(action.hidden,true);assert.equal(close.hidden,true);
+    notifications.setActionStatus('지도 불러오기 실패','error',0,{key:'viewer-load',action:{label:'다시 시도',run:()=>retries++}});
+    assert.equal(notice.classList.contains('ui-snackbar'),true);
+    assert.equal(action.hidden,false);assert.equal(close.hidden,false);
+    action.listeners.get('click')();await Promise.resolve();assert.equal(retries,1);
+    notifications.clearNotification('operation');
+    notifications.setActionStatus('작업 오류','error',4400,{cause:Error('diagnostic')});
+    assert.equal(notice.classList.contains('ui-toast'),true);
+    assert.equal(action.hidden,true);assert.equal(close.hidden,false);assert.equal(details.hidden,false);
+    close.listeners.get('click')();assert.equal(notice.classList.contains('hidden'),true);
+  }finally{notifications.dispose();}
+});

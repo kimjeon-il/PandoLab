@@ -61,6 +61,8 @@ export function createNotificationPresentation(ports) {
       || b.revision - a.revision)[0] || null;
     if (next === current) return;
     current = next;
+    // Ordinary toasts are text-only; only actionable/debug notices need a close control.
+    if(closeButton)closeButton.hidden=!(next?.action||next?.debugDetails);
     if(details) {
       details.textContent=next?.debugDetails||'';
       details.hidden=!next?.debugDetails;
