@@ -9,6 +9,7 @@ export function createViewerRenderingDomain(options) {
     contentDirty||=content;
     selectionDirty||=content;
     stats.invalidations++; stats.lastReason = reason;
+    renderer.noteFrameInvalidation?.(reason);
     if (!queued) {queued = true; requestAnimationFrame(render);}
     return true;
   }
