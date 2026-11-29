@@ -20,7 +20,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     const features=new Map(spec.waters.map(row=>[row.id,row.feature]));
     const meshes=rows.filter(row=>row.kind==='mesh').map(row=>row.role==='water'?{...row,feature:features.get(row.id)}:row);
     const rivers=rows.filter(row=>row.role==='river');
-    return {spec,meshes:createGlobeChunkCatalog(meshes,{fixedMeshes:true}),strokes:createGlobeChunkCatalog(batchRiverChunks(rivers))};
+    return {spec,meshes:createGlobeChunkCatalog(meshes,{fixedMeshes:true}),strokes:createGlobeChunkCatalog([...batchRiverChunks(rivers),...rows.filter(row=>row.role==='detail')])};
   }
   function createDetailDescriptor(rows) {return createGlobeChunkCatalog(rows.filter(row=>row.role==='detail'));}
   const keyOf = row => row.kind+':'+row.spec.sha256;
@@ -35,8 +35,8 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     if (!source)throw Error('Three.js physical context is missing');
     const {spec}=source,identity=spec.identity,meshes=source.meshes.select(cull,row=>row.role==='water'||lakesVisible&&zoom>=row.minZoom,lod);
     const waters = meshes.filter(row => row.role==='water'), lakes = meshes.filter(row => row.role==='lake');
-    const rivers = riversVisible&&zoom>=spec.riverMinZoom;
-    const riverChunks = rivers?source.strokes.select(strokeCull,row=>zoom>=(row.minZoom??spec.riverMinZoom),lod):[];
+    const riverChunks=riversVisible?source.strokes.select(strokeCull,row=>zoom>=(row.minZoom??spec.riverMinZoom),lod):[];
+    const rivers=riversVisible&&(zoom>=spec.riverMinZoom||riverChunks.length>0);
     const rows = [...waters, ...lakes, ...riverChunks], key = JSON.stringify([identity,lod,rivers,rows.map(row => row.key)]);
     return {key,spec,lod,waters,lakes,rivers,riverChunks,rows,keys:rows.map(keyOf)};
   }

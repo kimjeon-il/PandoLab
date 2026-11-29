@@ -166,7 +166,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     }
     return chunk.selected={revision:chunk.membershipRevision,count:chunk.selectedCount,ranges:Uint32Array.from(merged),leaves:merged.length/2};
   }
-  function update(getCuller, strokePadding, stats) {
+  function update(getCuller, strokePadding, stats,residentOnly=false) {
     const cull = getCuller(strokePadding(options, 1));
     for (const chunk of activeChunks) {
       const partition = partitions[chunk.id], part = partition.packet;
@@ -176,7 +176,8 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
       if(prior!==selected)markChunk(chunk);
       stats.submittedSegments+=selected.count; stats.visibleRanges+=selected.leaves;
       if (!selected.count) {hideMesh(chunk); continue;}
-      const gpu=ensureGpu(chunk,selected.count);if(!gpu){hideMesh(chunk);continue;}
+      const gpu=residentOnly?chunk.gpu:ensureGpu(chunk,selected.count);
+      if(!gpu||residentOnly&&(gpu.ranges!==selected.ranges||gpu.roleRevision!==chunk.roleRevision)){hideMesh(chunk);continue;}
       const {mesh,output,subset}=gpu;
       const rangesChanged = gpu.ranges!==selected.ranges, rolesChanged = gpu.roleRevision!==chunk.roleRevision;
       if (rangesChanged||rolesChanged) {

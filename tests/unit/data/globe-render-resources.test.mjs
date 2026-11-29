@@ -482,8 +482,7 @@ test('geometry admission uses one memory allowance instead of independent primit
  assert.equal(chosen.lod,2);assert.equal(chosen.memoryOverBudget,false);assert.deepEqual(visited,[2]);
  visited.length=0;
  const fallback=chooseGlobeActivePlan({requestedLod:2,limits:{...limits,bytes:600},build});
- assert.equal(fallback.lod,1);assert.deepEqual(visited,[2,1]);
- assert.throws(()=>chooseGlobeActivePlan({requestedLod:2,minLod:2,limits:{...limits,bytes:850},build}),{code:'PL-THREE-ACTIVE-BUDGET'});
+ assert.equal(fallback.lod,2);assert.equal(fallback.memoryOverBudget,true);assert.deepEqual(visited,[2]);
 });
 
 test('historical border batches retain identity when a neighboring catalog page arrives',async()=>{
@@ -649,26 +648,15 @@ test('detail river packet arrival does not create GPU resources outside a frame'
 });
 
 
-test('minimum coverage stays complete when the memory estimate exceeds the allowance',async()=>{
- const {chooseGlobeActivePlan,globeActiveLimits,globeRenderPixelRatio,emptyGlobeCost}=await import('../../../src/rendering/globe-active-budget.js');
- const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
- const MiB=1024*1024,budget=renderCacheBudget(2);
- assert.ok(globeRenderPixelRatio(budget,360,800,3)<3);
- const limits=globeActiveLimits(budget,{otherBytes:32*MiB});
- const build=(lod,_padding,essentialOnly=false)=>({cost:{...emptyGlobeCost(),bytes:essentialOnly?45*MiB:100*MiB},transitionBytes:100*MiB,lod,essentialOnly});
- const chosen=chooseGlobeActivePlan({requestedLod:0,limits,reserveMinimum:true,build});
- assert.equal(chosen.minimumReserved,true);assert.equal(chosen.essentialOnly,false);
- const recovery=chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,forceEssential:true,build});
- assert.equal(recovery.lod,0);assert.equal(recovery.essentialOnly,true);
-});
-
-test('replacement overlap uses the same memory ceiling as resident geometry',async()=>{
+test('required zoom geometry never downgrades or omits water under memory pressure',async()=>{
  const {chooseGlobeActivePlan,emptyGlobeCost}=await import('../../../src/rendering/globe-active-budget.js');
- const limits={bytes:100,labelCandidates:64};let published=true;
- const build=lod=>({cost:{...emptyGlobeCost(),bytes:lod===2?90:40},transitionBytes:lod===2&&published?130:lod===2?90:60});
- assert.equal(chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,build}).lod,1);
- published=false;
- assert.equal(chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,build}).lod,2);
+ const seen=[];
+ const build=(lod,padding,essentialOnly)=>{seen.push([lod,padding,essentialOnly]);return {cost:{...emptyGlobeCost(),bytes:100},transitionBytes:150};};
+ for(const lod of [0,1,2])for(const bytes of [0,50,100,200])for(const forceEssential of [true,false]){
+   const result=chooseGlobeActivePlan({requestedLod:lod,limits:{bytes},forceEssential,build});
+   assert.equal(result.lod,lod);assert.equal(result.memoryOverBudget,bytes<150);
+   assert.equal(result.essentialOnly,undefined);assert.deepEqual(seen.at(-1),[lod,0,undefined]);
+ }
 });
 
 test('memory recovery retries a settled minimum frame only after cooldown and genuine headroom or changed view',async()=>{

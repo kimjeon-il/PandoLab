@@ -51,13 +51,13 @@ export function renderFootprintBytes({buffers, extraBytes = 0}) {
 
 // Navigation may briefly lose all consumers during a view-plan replacement.
  // Keep only a few immutable packet reads alive for that short handoff.
-export const GLOBE_NAVIGATION_CACHE_REUSE=Object.freeze({orphanGraceMs:300,maxOrphans:4});
+export const GLOBE_NAVIGATION_CACHE_REUSE=Object.freeze({orphanGraceMs:300,maxOrphans:4,sharedStandby:true});
 
 // Decoded packet LRU with independent consumers of the same in-flight read.
 // Consumers cancel immediately; opt-in navigation caches delay abandoning
 // a bounded number of foreground reads so the next viewport can rejoin them.
 export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, residency=null, estimateExtraBytes=()=>0,
-  orphanGraceMs=0,maxOrphans=0,setTimer=setTimeout,clearTimer=clearTimeout}){
+  orphanGraceMs=0,maxOrphans=0,sharedStandby=false,setTimer=setTimeout,clearTimer=clearTimeout}){
 
   const entries = new Map(), standby = new Map();
   let retained = new Set(), disposed = false, cancelled = 0, residentBytes = 0, pendingCount = 0, warmBytes = 0;
@@ -92,6 +92,9 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
     return true;
   }
   function trim() {
+    // Navigation packets share the global standby allowance. Per-layer
+    // quotas must not evict useful revisits while there is spare memory.
+    if(sharedStandby&&residency)return;
     // No scan or byte summation unless the standby budget is exceeded.
     while (residentBytes>byteBudget||entries.size>entryLimit) {
       const victim = standby.entries().next().value??[...warm].find(([key, entry]) => !protectedEntry(key, entry));

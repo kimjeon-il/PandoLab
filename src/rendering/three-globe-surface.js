@@ -375,18 +375,6 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   function strokeCreationBytes(packet) {
     return packet.points.byteLength+packet.count*16+Math.min(packet.count,2048)*48+4096;
   }
-  function attachRiverDetail(row, packet) {
-    const estimate=strokeCreationBytes(packet);
-    if (estimate>gpuFrameBudget.stats().limits.maxSingleCreateBytes)
-      throw Object.assign(new RangeError('Detailed river exceeds GPU creation allowance'),{code:'PL-THREE-GPU-FRAME-BUDGET'});
-    if (!gpuFrameBudget.admitCreate(estimate,1))return null;
-    const resource = riverMesh(packet, row.minZoom,true);resource.visible=false;
-    const order = Math.max(0, row.order??0); resource.setOrder(4+.49*order/(order+1));
-    return {residentBytes:meshLedger.bytes(resource),drawReady:()=>resource.drawReady,
-      setResidency:options=>meshLedger.configure(resource,options),
-      setProtected:value=>meshLedger.protect(resource,value),
-      setVisible:visible=>{resource.visible=visible;},dispose:()=>resource.dispose()};
-  }
   const countryStrokeStyle = {...palette.strokes.country};
   const strokeOptions = {style:countryStrokeStyle, cameraUniforms, viewport, margin, multisampling, strokeKind:'country'};
   let graticule=null,graticulePacket=null,graticuleVisible=true;
@@ -482,17 +470,19 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     if (!water.complete)return false;
     const lakes=registerGpuGroups(parts.lakes,'lake',row=>String(row.minZoom),(packet,row)=>register(null,packet,palette.ocean,2,row.minZoom,'lake'),stage);
     if (!lakes.complete)return false;
-    const rivers=[];
+    const rivers=[],baseRivers=[],detailRivers=[];
     for (const row of parts.riverChunks) {
       const packet=row.packet,estimate=strokeCreationBytes(packet);
       const resource=useMesh('river',row.key,()=>riverMesh(packet,row.minZoom),estimate,stage);
       if (!resource)return false;
-      rivers.push(resource);
+      (row.role==='detail'?detailRivers:baseRivers).push(resource);rivers.push(resource);
     }
+    baseRivers.forEach((resource,i)=>resource.setOrder(3+.9*i/Math.max(1,baseRivers.length)));
+    detailRivers.forEach((resource,i)=>resource.setOrder(4+.49*i/Math.max(1,detailRivers.length)));
     const nextLayers={
       waters:water.rows.map(({resource},i)=>{resource.setOrder(1.6+.3*i/Math.max(1,water.rows.length));return resource;}),
       lakes:lakes.rows.map(({resource},i)=>{resource.setOrder(2+.9*i/Math.max(1,lakes.rows.length));return resource;}),
-      rivers:rivers.map((resource,i)=>{resource.setOrder(3+.9*i/Math.max(1,rivers.length));return resource;}),
+      rivers,
     };
     const nextWaterMeshes=new Map();
     water.rows.forEach(({rows,resource})=>{const id=rows[0].id;let group=nextWaterMeshes.get(id);if(!group){group=[];nextWaterMeshes.set(id,group);}group.push(resource);});
@@ -734,7 +724,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       return cullers.get(padding);
     };
   }
-  function drawResident(globeCamera,width,height,rows,parts,allowRiverDetail=false) {
+  function drawResident(globeCamera,width,height,rows,parts,keepOutlines=false) {
     if(!countryTextureUploaded||!hydroUploaded||countryPendingFull||hydroPendingFull||countryDirtySlots.size||hydroDirtySlots.size||borderPaintDirty)return false;
     const getCuller=cameraCuller(globeCamera,width,height);
     if(!hasActivePair(rows,parts))return false;
@@ -743,21 +733,15 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     const stats=emptySpatialStats();
     for (const resource of activeSpatialResources)if(!resource.optional)resource.update(getCuller,globeCamera.view.zoom,stats,true);
     updateGraticule(getCuller,globeCamera.view.zoom,stats);
-    // Retain the enabled grid and uploaded detailed rivers on every view.
-    for(const resource of activeSpatialResources)if(resource.optional&&resource!==graticule){
-      if(allowRiverDetail&&resource.drawReady){
-        try{resource.drawReady=resource.update(getCuller,globeCamera.view.zoom,stats,true)!==false;}
-        catch(cause){resource.drawReady=false;onOptionalError('rivers',cause);}
-        if(!resource.drawReady)resource.hideObjects();
-      }else{resource.drawReady=false;resource.hideObjects();}
-    }
+    if(keepOutlines){
+      for(const outline of paintedOutlines)outline.update(getCuller,strokePadding,stats,true);
+    }else for(const outline of paintedOutlines)outline.suppress();
     if(!residentDrawMode){
-      for(const outline of paintedOutlines)outline.suppress();
       labels.pause();residentDrawMode=true;
     }
     spatialStats=stats;renderer.render(scene,camera);return true;
   }
-  function prepareDraw(globeCamera,width,height,allowOptional=true,optionalFaults=new Map(),residentOnly=false,allowRiverDetail=allowOptional) {
+  function prepareDraw(globeCamera,width,height,allowOptional=true,optionalFaults=new Map(),residentOnly=false,keepOutlines=false) {
     residentDrawMode=false;
     updateGpuCamera(globeCamera,width,height);
     const {view}=globeCamera,getCuller=cameraCuller(globeCamera,width,height);
@@ -772,27 +756,13 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     if (!requiredReady)return false;
     // Geometry admission has already been decided by the plan owner.
     // Draw only the approved resources; no second geometry budget here.
-    const optionalAllowed=kind=>(kind==='rivers'?allowRiverDetail:allowOptional)&&!optionalFaults.has('draw')&&!optionalFaults.has(kind);
+    const optionalAllowed=kind=>allowOptional&&!optionalFaults.has('draw')&&!optionalFaults.has(kind);
     updateGraticule(getCuller,view.zoom,stats);
     const requiredStats={...stats};
-    for (const resource of activeSpatialResources)if (resource.optional&&resource!==graticule) {
-      const kind='rivers';
-      if (!optionalAllowed(kind)) {resource.drawReady=false;resource.hideObjects();continue;}
-      const before={...stats};
-      try {resource.drawReady=resource.update(getCuller,view.zoom,stats)!==false;}
-      catch (cause) {resource.drawReady=false;onOptionalError(kind,cause);}
-      if (!resource.drawReady) {
-        resource.drawReady=false;resource.hideObjects();Object.assign(stats,before);
-      }
-    }
-    // If one optional resource failed, hide other resources of that kind
-    // that were prepared earlier in this frame before submission.
-    for (const resource of activeSpatialResources)if(resource.optional&&resource!==graticule&&
-      optionalFaults.has('rivers')) {resource.drawReady=false;resource.hideObjects();}
     for (const outline of paintedOutlines) {
-      if (!optionalAllowed('outlines')) {outline.suppress();continue;}
+      if (!optionalAllowed('outlines')&&!keepOutlines) {outline.suppress();continue;}
       const before={...stats};
-      try {outline.update(getCuller,strokePadding,stats);}
+      try {outline.update(getCuller,strokePadding,stats,residentOnly);}
       catch (cause) {outline.suppress();Object.assign(stats,before);onOptionalError('outlines',cause);continue;}
     }
     if(optionalFaults.has('outlines'))for(const outline of paintedOutlines)outline.suppress();
@@ -801,7 +771,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       catch(cause){labels.suppress();onOptionalError('labels',cause);}
     }else if(residentOnly&&!optionalFaults.has('labels')&&!optionalFaults.has('draw'))labels.pause();
     else labels.suppress();
-    return {stats,requiredStats,allowOptional:allowOptional||allowRiverDetail,optionalFaults};
+    return {stats,requiredStats,allowOptional:allowOptional||keepOutlines,optionalFaults};
   }
   function submitPreparedDraw(prepared,globeCamera,width,height) {
     const {stats,requiredStats,allowOptional,optionalFaults}=prepared;
@@ -835,6 +805,6 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     renderer.dispose();
   }
   return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,hasActivePair,prepareInitialGlobe,drawInitialGlobe,releaseInitialGlobe,beginGpuFrame,prepareGpuFrame,
-    activateTerritorialChunks,activatePhysicalContext,commitGpuActivations,cancelGpuActivations,commitGpuPublication,refreshPublishedReplay,gpuFrameStats:()=>gpuFrameBudget.stats(),setPalette, setCountryPaint, restoreCountryPaint, installGraticule, hasGraticule:()=>Boolean(graticule||graticulePacket), installBaseBorders, hasBaseBorders:() => baseBordersInstalled, installOutlines, hasOutlines:slot => outlineCache.has(slot), setOutlinePaint, setHydroPaint, setLayerVisibility, attachRiverDetail, prepareLabels, trimResidency, cacheStats, labels, dispose,
+    activateTerritorialChunks,activatePhysicalContext,commitGpuActivations,cancelGpuActivations,commitGpuPublication,refreshPublishedReplay,gpuFrameStats:()=>gpuFrameBudget.stats(),setPalette, setCountryPaint, restoreCountryPaint, installGraticule, hasGraticule:()=>Boolean(graticule||graticulePacket), installBaseBorders, hasBaseBorders:() => baseBordersInstalled, installOutlines, hasOutlines:slot => outlineCache.has(slot), setOutlinePaint, setHydroPaint, setLayerVisibility, prepareLabels, trimResidency, cacheStats, labels, dispose,
     drawCalls:() => renderer.info.render.calls, hydroUploadStats:() => ({...hydroUploadStats}), spatialStats:() => ({...spatialStats})});
 }

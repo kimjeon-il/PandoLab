@@ -518,3 +518,20 @@ test('base borders retain all owner groups without runtime coordinate aggregatio
  assert.ok(plan.every(row=>!row.aggregateGridDivisions&&(!row.sources||row.sources.length<=64)));
  assets.dispose();
 });
+
+
+test('physical plans require every eligible detail river at the selected zoom LOD',async()=>{
+ const {createGlobePhysicalAssets}=await import('../../../src/rendering/three-globe-physical.js');
+ const assets=createGlobePhysicalAssets({loadMesh:async()=>({}),loadStroke:async()=>({count:1})});
+ const bounds=[-.5,-.5,-.5,.5,.5,.5],spec={identity:'world',waters:[],riverMinZoom:2};
+ const rows=[0,1,2].flatMap(lod=>['river','detail'].map(role=>({kind:'stroke',role,lod,minZoom:role==='detail'?3:2,key:role+lod,id:role+lod,bounds,spec:{sha256:role+lod,decodedBytes:64}})));
+ const source=assets.createDescriptor(spec,rows);
+ for(const lod of [0,1,2]){
+  const low=assets.plan(source,{zoom:2,lod}),high=assets.plan(source,{zoom:4,lod});
+  assert.deepEqual(low.riverChunks.map(row=>row.key),['river'+lod]);
+  assert.deepEqual(high.riverChunks.map(row=>row.key),['river'+lod,'detail'+lod]);
+  assert.equal(assets.covers(low,high),false);
+  assert.equal(assets.plan(source,{zoom:4,lod,riversVisible:false}).riverChunks.length,0);
+ }
+ assets.dispose();
+});

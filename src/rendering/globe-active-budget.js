@@ -114,32 +114,13 @@ export function globeRenderPixelRatio(cacheBudget,width,height,nativeDpr=1) {
   return Math.max(1,Math.min(native,cap));
 }
 
-// Admit the complete requested LOD against the same memory ceiling, including
-// the old/new overlap. Never lower the LOD just because of a draw-count
-// estimate. An estimate that exceeds the ceiling may not blank the minimum
-// complete map; the actual shared residency owner remains authoritative.
-export function chooseGlobeActivePlan({requestedLod,minLod=0,limits,build,reserveMinimum=false,forceEssential=false}) {
-  let last=null;
-  function candidate(lod,essentialOnly=false){
-    const plan=build(lod,0,essentialOnly);
-    const overlap=plan.transitionBytes??plan.cost.bytes;
-    if(!Number.isFinite(plan.cost.bytes)||plan.cost.bytes<0||!Number.isFinite(overlap)||overlap<0)
-      throw globeBudgetError(plan.cost,{bytes:limits.bytes});
-    return {...plan,lod,essentialOnly,budgetLimited:lod!==requestedLod||essentialOnly,
-      memoryOverBudget:!globePlanFits(plan.cost,limits,overlap)};
-  }
-  if(!forceEssential)for(let lod=requestedLod;lod>=minLod;lod--){
-    last=candidate(lod);
-    if(!last.memoryOverBudget)return last;
-  }
-  if(reserveMinimum){
-    // On a real pressure failure, use the minimum essential plan. Otherwise
-    // retain complete minimum coverage including enabled water layers.
-    return {...(forceEssential?candidate(minLod,true):last??candidate(minLod)),minimumReserved:true};
-  }
-  const cost={...last.cost,bytes:Math.max(last.cost.bytes,last.transitionBytes??0)};
-  throw Object.assign(new RangeError('Required globe geometry exceeds shared memory allowance'),
-    {code:'PL-THREE-ACTIVE-BUDGET',cost,limits:{bytes:limits.bytes},exceeded:['bytes']});
+// The zoom policy alone owns precision. A memory estimate can limit
+// speculative margins, never the required geometry or its display tier.
+export function chooseGlobeActivePlan({requestedLod,limits,build}){
+  const plan=build(requestedLod,0),overlap=plan.transitionBytes??plan.cost.bytes;
+  if(!Number.isFinite(plan.cost.bytes)||plan.cost.bytes<0||!Number.isFinite(overlap)||overlap<0)
+    throw globeBudgetError(plan.cost,{bytes:limits.bytes});
+  return {...plan,lod:requestedLod,memoryOverBudget:!globePlanFits(plan.cost,limits,overlap)};
 }
 // Recovery is scoped to the last failed view, not to the entire document
 // lifetime. Only one trial is admitted for unchanged pressure and view.
