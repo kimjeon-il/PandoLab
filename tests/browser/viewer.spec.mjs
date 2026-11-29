@@ -478,11 +478,15 @@ test('Three globe warm navigation reuses immutable tiles and prepared GPU buffer
  await page.emulateMedia({reducedMotion:'reduce'});
  await page.addInitScript(()=>{
   const p=WebGL2RenderingContext.prototype;
-  window.__warmGeometryWrites=0;
+  window.__warmGeometryWrites=0;window.__warmWriteKinds={};
   for(const name of ['bufferData','bufferSubData']){
    const original=p[name];
    p[name]=function(...args){
-    if(this.canvas?.closest?.('#map'))window.__warmGeometryWrites++;
+    if(this.canvas?.closest?.('#map')){
+     window.__warmGeometryWrites++;
+     const key=name+':'+args[0]+':'+(name==='bufferData'?args[2]:0)+':'+(args[name==='bufferData'?1:2]?.byteLength??0);
+     window.__warmWriteKinds[key]=(window.__warmWriteKinds[key]??0)+1;
+    }
     return original.apply(this,args);
    };
   }
@@ -490,7 +494,7 @@ test('Three globe warm navigation reuses immutable tiles and prepared GPU buffer
  const requested=new Map();
  page.on('request',request=>{
   const path=new URL(request.url()).pathname;
-  if(/\/globe-preview\/(countries|borders|water|waters|lakes|rivers)\//.test(path))requested.set(path,(requested.get(path)??0)+1);
+  if(/\/globe-preview\/(countries|borders|water|waters|lakes|rivers|river-detail)\//.test(path))requested.set(path,(requested.get(path)??0)+1);
  });
  await open(page);
  // Below the label threshold, no label layout work can obscure a geometry
@@ -507,6 +511,7 @@ test('Three globe warm navigation reuses immutable tiles and prepared GPU buffer
     const s=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats());
     expect(s.spatialRendering.graticuleDrawCalls).toBeGreaterThan(0);
     expect(s.spatialRendering.compactionUploadBytes).toBe(0);
+    expect(s.geometryLod.displayed).toBe(s.geometryLod.requested);
     expect(s.optionalErrors).toEqual([]);
    }
   }finally{await page.mouse.up();}
@@ -525,7 +530,7 @@ test('Three globe warm navigation reuses immutable tiles and prepared GPU buffer
  }),{timeout:60000}).toBe(0);
  const snapshot=()=>page.evaluate(()=>{
   const s=window.__PANDOLAB_VIEWER__.rendererStats();
-  return {geometryWrites:window.__warmGeometryWrites,workerCancelled:s.packetWorker.cancelled,
+  return {geometryWrites:window.__warmGeometryWrites,writeKinds:{...window.__warmWriteKinds},workerCancelled:s.packetWorker.cancelled,
    cacheMisses:s.territorialChunkCache.misses+s.physicalCache.misses,
    deferred:s.navigation.coverageDeferredFrames,fast:s.navigation.coveredFastFrames,
    reclaimPasses:s.residency.reclaimPasses,draws:s.drawCount};
@@ -540,6 +545,21 @@ test('Three globe warm navigation reuses immutable tiles and prepared GPU buffer
  expect(after.deferred).toBe(before.deferred);
  expect(after.fast).toBeGreaterThan(before.fast);
  expect(networkAfter).toBe(networkBefore);
+});
+
+test('Three globe LOD follows only zoom while all eligible hydro remains in the accepted plan',async({page})=>{
+ await open(page);
+ for(const zoom of [2.75,4,6,8,4,2.75]){
+  await goToCoordinate(page,[2.3488,48.8534],zoom);
+  const stats=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats());
+  expect(stats.geometryLod.displayed).toBe(stats.geometryLod.requested);
+  expect(stats.optionalErrors).toEqual([]);
+  expect(stats.riverDetail.visibleChunks).toBe(stats.riverDetail.requestedChunks);
+  const lod=stats.geometryLod.displayed;
+  await page.setViewportSize({width:840,height:680});
+  await ready(page,'same zoom resized',{settled:true});
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryLod.displayed)).toBe(lod);
+ }
 });
 
 test('Three globe places and selects a built-in city at its geographic position', async ({page})=>{

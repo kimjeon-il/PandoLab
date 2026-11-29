@@ -12,7 +12,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     // Lossless batching only. Source LOD is the sole simplification step.
     return batchGlobeStrokeDescriptors(rows,{
       prefix:'river-batch',byteBudget:strokeBatchBytes,maxSources:64,
-      groupKey:row=>String(globeChunkLod(row))+':'+String(row.minZoom??'')+':'+String(row.catalogPage??''),
+      groupKey:row=>row.role+':'+String(globeChunkLod(row))+':'+String(row.minZoom??'')+':'+String(row.catalogPage??''),
     });
   }
   let retained = [], disposed = false;
@@ -20,7 +20,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     const features=new Map(spec.waters.map(row=>[row.id,row.feature]));
     const meshes=rows.filter(row=>row.kind==='mesh').map(row=>row.role==='water'?{...row,feature:features.get(row.id)}:row);
     const rivers=rows.filter(row=>row.role==='river');
-    return {spec,meshes:createGlobeChunkCatalog(meshes,{fixedMeshes:true}),strokes:createGlobeChunkCatalog([...batchRiverChunks(rivers),...rows.filter(row=>row.role==='detail')])};
+    return {spec,meshes:createGlobeChunkCatalog(meshes,{fixedMeshes:true}),strokes:createGlobeChunkCatalog([...batchRiverChunks(rivers),...batchRiverChunks(rows.filter(row=>row.role==='detail'))])};
   }
   function createDetailDescriptor(rows) {return createGlobeChunkCatalog(rows.filter(row=>row.role==='detail'));}
   const keyOf = row => row.kind+':'+row.spec.sha256;

@@ -91,6 +91,20 @@ test('residency reclaims only changed owners or allocation pressure and keeps a 
  const work=ledger.reserve(20);assert.equal(removed,true);work();ledger.dispose();
 });
 
+test('navigation standby uses spare shared memory before evicting layer cache entries',async()=>{
+ const {createRenderPacketCache,createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+ const ledger=createRenderResidencyBudget(64);
+ const cache=createRenderPacketCache({byteBudget:8,entryLimit:1,residency:ledger,sharedStandby:true});
+ let reads=0;
+ const read=key=>cache.read(key,async()=>{reads++;return new Uint8Array(8);});
+ await read('a');await read('b');ledger.reclaim();
+ assert.equal(cache.has('a'),true);assert.equal(cache.has('b'),true);
+ await read('a');assert.equal(reads,2);
+ const release=ledger.reserve(56);
+ assert.equal(cache.stats().residentBytes,8);
+ release();cache.dispose();ledger.dispose();
+});
+
 test('global residency counts shared CPU backing stores once and protects published entries',async()=>{
   const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
   const shared=new ArrayBuffer(16),standby=new ArrayBuffer(8);

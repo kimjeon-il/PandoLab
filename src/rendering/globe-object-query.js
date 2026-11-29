@@ -100,7 +100,7 @@ export function createGlobeObjectQuery({
       let hydroRefs = [];
       if (includeHydro) {
         const slots = new Set(lakeSlots);
-        if (sample.riversVisible&&sampledCamera.view.zoom>=sample.physical.spec.riverMinZoom) {
+        if (sample.riversVisible&&sample.physical.riverChunks.length) {
           const predicate = globeStrokePickPredicate(sampledCamera, point, 5);
           for (const row of await sample.riverIndex.queryCooperative(predicate, budget)) {
             if (sampledCamera.view.zoom<row.minZoom)continue;

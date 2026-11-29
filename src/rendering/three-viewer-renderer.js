@@ -252,7 +252,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     byteBudget:cacheBudget.physicalCpuBytes, strokeBatchBytes:Math.floor(cacheBudget.borderBatchBytes/2), residency,
   });
   let budgetTier='medium', lastAdmission=null, activeBudgetStats=null, outlineBudgetKey=null;
-  const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0};
+  const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0};
   let publishedPlanRevision=0;
   let outlineBudgetCost=emptyGlobeCost(),outlineBudgetOmitted=0,optionalPressureBlocked=false;
   const pressureRecovery=createGlobePressureRecovery();
@@ -449,18 +449,18 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // Prefer a useful guard band for smooth navigation; the actual culler
     // submits only visible primitives. The combined memory/hard admission
     // still bounds all resident resources.
-    let margin=selected,guard=selected;
+    let margin=selected,guard=selected,guardPadding=0;
     if(!selected.memoryOverBudget&&!pressureRecovery.active()){
       for(const padding of availableMargins){
         const padded=build(selected.lod,padding);
         if(globePlanFits(padded.cost,limits,padded.transitionBytes)){
           margin=padded;
-          guard=build(selected.lod,padding/2);
+          guardPadding=padding/2;guard=build(selected.lod,guardPadding);
           break;
         }
       }
     }
-    const result={...selected,requestedLod,limits,margin,guard,selection};
+    const result={...selected,requestedLod,limits,margin,guard,guardPadding,selection};
     if (admissions.size>=6&&!admissions.has(key))admissions.delete(admissions.keys().next().value);
     admissions.set(key,{result,probes,camera,viewport}); return result;
   }
@@ -1035,7 +1035,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       if(lastAdmission&&!physicalAssets.covers(next.plan,lastAdmission.physical)){
         invalidate('three-physical-chunks-superseded');return;
       }
-      physical = next; physicalFailures.clear(); paint.markHydroStyle(); pickingChanged = true; invalidate('three-physical-chunks-ready');
+      physical=next;physicalFailures.clear();pickingChanged=true; invalidate('three-physical-chunks-ready');
     }).catch (error => {
       if (!requestCurrent('physical-view', controller))return;
       // Release remaining consumers when one member of the plan fails.
@@ -1236,8 +1236,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // batch plan. Prove coverage against the complete indexed catalog.
     if(moving&&!optionalPressureBlocked&&canRetainPublishedWorld()&&!paint.needsUpdate()&&
       !basePreparing&&!visiblePhysicalPlan&&!catalogViewRequest&&basePrepared===publishedBase&&physical===publishedPhysical&&
-      lastAdmission?.selection===activeCatalogSelection&&currentGeometryLod()===publishedPhysical.plan.lod){
-      const guard=navigationMargins()[0]/2;
+      lastAdmission?.selection===activeCatalogSelection&&lastAdmission.guardPadding>0&&currentGeometryLod()===publishedPhysical.plan.lod){
+      const guard=lastAdmission.guardPadding??0;
       if(catalogCovers(activeCatalogSelection,catalogRequest(territories,physical.spec.identity,null,guard))){
         const coverage=publishedCoverage(lastAdmission,guard);
         if(coverage){const result=publishResident(coverage);if(result){navigationStats.coveredFastFrames++;return result;}}
@@ -1248,8 +1248,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (!selection){navigationStats.coverageDeferredFrames++;return defer();}
     const targetAdmission=admitView(territories,physical.spec.identity,null,selection);
     lastAdmission=targetAdmission;
-    const retained=(moving||!baseWithinAdmission(basePrepared,targetAdmission)||!physicalWithinAdmission(physical,targetAdmission))?
-      publishedCoverage(targetAdmission):null;
+    const retained=publishedCoverage(targetAdmission);
     const baseReady = ensureVisibleBase(targetAdmission,retained), physicalReady = ensureVisiblePhysical(targetAdmission,retained);
     const usingPublished=!baseReady||!physicalReady;
     if(usingPublished&&!retained){navigationStats.coverageDeferredFrames++;return defer();}
@@ -1266,14 +1265,20 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // display missing regions until the pointer was released.
     // The usual settled frame has a single preparation/submission path.
     // Only missing resources consume the existing bounded upload allowance.
+    const physicalChanged=!surface.hasActivePhysical(renderPhysical);
     gpuPairPreparing=true;
     if(!surface.prepareGpuFrame(camera,viewport.width,viewport.height)||
       !surface.activateTerritorialChunks(territories.view,renderBase.parts)||
       !surface.activatePhysicalContext(renderPhysical)){
       reconcileResidency({moving});
-      invalidate('three-gpu-pair-pending');return defer();
+      invalidate('three-gpu-pair-pending');
+      // Stage new CPU-side GPU objects while still displaying the complete
+      // resident region. No missing tile or alternate LOD may be published.
+      if(retained){const result=publishResident(retained);if(result){navigationStats.stagedReuseFrames++;return result;}}
+      navigationStats.gpuDeferredFrames++;return defer();
     }
     surface.commitGpuActivations();
+    if(physicalChanged)paint.markHydroStyle();
     gpuPairPreparing=false;
     presentation.markTemporalFrame(frame);
     if(!presentation.canPresentVisualFrame(frame))return defer();
@@ -1335,7 +1340,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(!value||state.layerVisibility.rivers===false)return noDetails;
     let rows=detailRowsByPhysical.get(value);
     if(!rows){rows=value.riverChunks.filter(row=>row.role==='detail');detailRowsByPhysical.set(value,rows);}
-    return rows;
+    return rows.every(row=>view.zoom>=row.minZoom)?rows:rows.filter(row=>view.zoom>=row.minZoom);
   }
   function detailStats(){
     const rows=acceptedRiverChunks,segments=rows.reduce((sum,row)=>sum+row.packet.count,0);

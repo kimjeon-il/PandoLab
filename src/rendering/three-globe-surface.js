@@ -353,8 +353,10 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     if(name)addLayer(name,resource);
     return resource;
   }
+  const gpuGroupsByRows=new WeakMap();
   function registerGpuGroups(rows,role,compatibility,create,stage) {
-    const groups=groupGlobeGpuMeshes(rows,compatibility),result=[];
+    let groups=gpuGroupsByRows.get(rows);if(!groups){groups=groupGlobeGpuMeshes(rows,compatibility);gpuGroupsByRows.set(rows,groups);}
+    const result=[];
     for (const group of groups) {
       const estimate=group.vertices*26+group.triangles*12+4096;
       const resource=useMesh(role,group.key,()=>{
@@ -414,7 +416,8 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     }
   }
   if (packets.graticule)installGraticule(packets.graticule);
-  const stages={territory:{input:null,resources:new Set()},physical:{input:null,resources:new Set()}};
+  const newStage=()=>({input:null,resources:new Set(),byKey:new Map()});
+  const stages={territory:newStage(),physical:newStage()};
   let publishedMeshes=new Set(),publishedReplay=null,publishedReplayDirty=true;
   const isActiveMesh=resource=>activeBase.includes(resource)||activeBorders.includes(resource)||
     Object.values(physicalLayers??{}).some(rows=>rows.includes(resource));
@@ -424,20 +427,22 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   }
   function resetStage(stage,input=null) {
     if (stage.input===input)return;
-    const old=stage.resources;stage.resources=new Set();stage.input=input;
+    const old=stage.resources;stage.resources=new Set();stage.byKey.clear();stage.input=input;
     for (const resource of old)retireMesh(resource);
   }
   function useMesh(role,identity,prepare,estimatedBytes,stage) {
-    const key=role+':'+identity,existing=residentMeshes.get(key);
+    const key=role+':'+identity;
+    if(stage.byKey.has(key))return stage.byKey.get(key);
+    const existing=residentMeshes.get(key);
     if (existing) {
-      meshCacheStats.hits++;stage.resources.add(existing.mesh);meshLedger.protect(existing.mesh,true);
+      meshCacheStats.hits++;stage.resources.add(existing.mesh);stage.byKey.set(key,existing.mesh);meshLedger.protect(existing.mesh,true);
       return existing.mesh;
     }
     if (estimatedBytes>gpuFrameBudget.stats().limits.maxSingleCreateBytes)
       throw Object.assign(new RangeError('GPU mesh exceeds single creation allowance'),{code:'PL-THREE-GPU-FRAME-BUDGET'});
     if (!gpuFrameBudget.admitCreate(estimatedBytes,1))return null;
     meshCacheStats.misses++;
-    const mesh=prepare(),entry={mesh};mesh.visible=false;residentMeshes.set(key,entry);stage.resources.add(mesh);
+    const mesh=prepare(),entry={mesh};mesh.visible=false;residentMeshes.set(key,entry);stage.resources.add(mesh);stage.byKey.set(key,mesh);
     meshLedger.configure(mesh,{group:'mesh',evict:()=>evictMesh(key,entry)});
     return mesh;
   }
@@ -488,6 +493,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     water.rows.forEach(({rows,resource})=>{const id=rows[0].id;let group=nextWaterMeshes.get(id);if(!group){group=[];nextWaterMeshes.set(id,group);}group.push(resource);});
     pendingPhysicalActivation={parts,physicalLayers:nextLayers,waterMeshes:nextWaterMeshes};return true;
   }
+  const territoryRolesByRows=new WeakMap();
   function activateTerritorialChunks(view,rows) {
     const stage=stages.territory;
     if (stage.input!==rows) {pendingTerritoryActivation=null;resetStage(stage,rows);}
@@ -495,7 +501,9 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       pendingTerritoryActivation=null;
       return true;
     }
-    const countries=rows.filter(row=>row.role==='country'),borders=rows.filter(row=>row.role==='border');
+    let split=territoryRolesByRows.get(rows);
+    if(!split){split={countries:rows.filter(row=>row.role==='country'),borders:rows.filter(row=>row.role==='border')};territoryRolesByRows.set(rows,split);}
+    const {countries,borders}=split;
     const groups=registerGpuGroups(countries,'territory',()=> 'country',packet=>register(null,packet,palette.defaultLand,1,-2,'country'),stage);
     if (!groups.complete)return false;
     const nextBase=groups.rows.map(({resource},i)=>{resource.setOrder(1+.5*i/Math.max(1,groups.rows.length));return resource;});
@@ -734,7 +742,9 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     for (const resource of activeSpatialResources)if(!resource.optional)resource.update(getCuller,globeCamera.view.zoom,stats,true);
     updateGraticule(getCuller,globeCamera.view.zoom,stats);
     if(keepOutlines){
-      for(const outline of paintedOutlines)outline.update(getCuller,strokePadding,stats,true);
+      for(const outline of paintedOutlines){
+        try{outline.update(getCuller,strokePadding,stats,true);}catch(cause){outline.suppress();onOptionalError('outlines',cause);}
+      }
     }else for(const outline of paintedOutlines)outline.suppress();
     if(!residentDrawMode){
       labels.pause();residentDrawMode=true;
@@ -804,7 +814,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     texture.dispose(); hydroTexture.dispose(); borderTexture.dispose(); hydroCopier.dispose();
     renderer.dispose();
   }
-  return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,hasActivePair,prepareInitialGlobe,drawInitialGlobe,releaseInitialGlobe,beginGpuFrame,prepareGpuFrame,
+  return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,hasActivePair,hasActivePhysical:parts=>activePhysical===parts,prepareInitialGlobe,drawInitialGlobe,releaseInitialGlobe,beginGpuFrame,prepareGpuFrame,
     activateTerritorialChunks,activatePhysicalContext,commitGpuActivations,cancelGpuActivations,commitGpuPublication,refreshPublishedReplay,gpuFrameStats:()=>gpuFrameBudget.stats(),setPalette, setCountryPaint, restoreCountryPaint, installGraticule, hasGraticule:()=>Boolean(graticule||graticulePacket), installBaseBorders, hasBaseBorders:() => baseBordersInstalled, installOutlines, hasOutlines:slot => outlineCache.has(slot), setOutlinePaint, setHydroPaint, setLayerVisibility, prepareLabels, trimResidency, cacheStats, labels, dispose,
     drawCalls:() => renderer.info.render.calls, hydroUploadStats:() => ({...hydroUploadStats}), spatialStats:() => ({...spatialStats})});
 }
