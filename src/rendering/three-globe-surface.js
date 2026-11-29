@@ -94,7 +94,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   }
   function submitPreparedDraw(prepared){
     const {stats,requiredStats,allowOptional,optionalFaults}=prepared;
-    deferredSize.commit();spatialStats=stats;
+    preview.invalidateDraw();deferredSize.commit();spatialStats=stats;
     const draw=()=>{geometry.beginSubmission();try{renderer.render(scene,camera);}catch(cause){geometry.cancelSubmission();throw cause;}};
     try{draw();}
     catch(cause){

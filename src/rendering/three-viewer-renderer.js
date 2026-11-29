@@ -292,10 +292,10 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const planner=createGlobeViewPlanner({spec,state,territorialAssets,physicalAssets,cacheBudget,paint,bordersNeeded,
     readView:()=>({camera,viewport,view}),readHistory:()=>history.directory,
     readAdmissionState:()=>({historyCatalogBytes:history.bytes,hydroMetadataBytes:hydroMetadata?spec.hydroMetadata.decodedBytes*2+hydroSlots.size*64:0,
-      budgetTier,publishedBase:geometry.publishedBase,publishedPhysical:geometry.publishedPhysical,publishedPlanRevision:geometry.publishedPlanRevision,recovering:pressureRecovery.active()})});
+      budgetTier,publishedBase:geometry.publishedBase,publishedPhysical:geometry.publishedPhysical,publishedPlanRevision:geometry.publishedPlanRevision,recovering:pressureRecovery.active(),preparing:!ready||framePreserved||presentation.temporalPending()})});
   const {currentGeometryLod,clear:clearViewPlans}=planner;
   const catalog=createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
-    readHistory:()=>history.directory,readScene:()=>({generation,ready,territories:geometry.territories,identity:geometry.physical?.spec.identity,recovering:pressureRecovery.active()}),
+    readHistory:()=>history.directory,readScene:()=>({generation,ready,temporalPending:presentation.temporalPending(),territories:geometry.territories,identity:geometry.physical?.spec.identity,recovering:pressureRecovery.active()}),
     onChanged:()=>{residencyDirty=true;clearViewPlans();drawing?.clearAdmission();outlines.invalidatePlan();},
     onRequiredError:cause=>{if(!recoverGeometryPressure(cause))failMapPreparation(cause);},
     onOptionalError:cause=>reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH'),invalidate});

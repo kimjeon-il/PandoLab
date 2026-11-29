@@ -82,7 +82,8 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   }
   function navigationCatalogRequests(prepared,identity,visibility=null) {
     const needed=catalogRequest(prepared,identity,visibility,0);
-    for(const padding of readScene().recovering?[]:navigationMargins()){
+    const scene=readScene();
+    for(const padding of scene.recovering||scene.ready===false||scene.temporalPending?[]:navigationMargins()){
       const padded=catalogRequest(prepared,identity,visibility,padding);
       if(catalogBytes(padded.pages)<=cacheBudget.totalRenderBytes/4)
         return {needed,guard:catalogRequest(prepared,identity,visibility,padding/2),padded};

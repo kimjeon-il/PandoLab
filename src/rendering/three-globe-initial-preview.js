@@ -105,6 +105,6 @@ export function createInitialGlobePreview(THREE,{renderer,scene,camera,cameraUni
     try {camera.layers.set(1);renderer.render(scene,camera);lastDraw={camera:globeCamera,width,height,palette};return 'globe';}
     finally {camera.layers.mask=previousMask;}
   }
-  return {prepare:prepareInitialGlobe,draw:drawInitialGlobe,dispose:releaseInitialGlobe,
+  return {prepare:prepareInitialGlobe,draw:drawInitialGlobe,dispose:releaseInitialGlobe,invalidateDraw:()=>{lastDraw=null;},
     restore:()=>{maskUploaded=false;lastDraw=null;if(initialGlobe)initialGlobe.material.uniforms.landMask.value.needsUpdate=true;}};
 }

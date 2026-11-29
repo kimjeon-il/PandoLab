@@ -388,14 +388,19 @@ test('Three globe keeps its map ready and reuses loaded spatial chunks while nav
   expect((await camera(page)).camera).toEqual(dateCamera);
   expectNoDuplicateBaseRequests();
   const viewBeforeContextLoss = (await camera(page)).camera;
+  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().preservedScreen?.frameId??0)).toBeGreaterThan(0);
   await canvas.evaluate(element => {
    window.threeContextControl = element.getContext('webgl2').getExtension('WEBGL_lose_context');
    window.threeContextControl.loseContext();
   });
   await expect.poll(() => page.evaluate(() => window.__PANDOLAB_VIEWER__.rendererStats().webglContextLost)).toBe(true);
+  await expect(page.locator('#map canvas[data-globe-preserved-frame]')).toBeVisible();
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().mapReadiness.mapReady)).toBe(false);
   await page.evaluate(() => window.threeContextControl.restoreContext());
   await expect.poll(() => page.evaluate(() => window.__PANDOLAB_VIEWER__.rendererStats().mapReadiness.mapReady)).toBe(true);
   expect((await camera(page)).camera).toEqual(viewBeforeContextLoss);
+  await expect(page.locator('#map canvas[data-globe-preserved-frame]')).toHaveCount(0);
+  await expect(canvas).toHaveCount(1);
   expectNoDuplicateBaseRequests();
  } finally {
   allowOutlines();

@@ -105,17 +105,17 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
   }
   function admitView(prepared,identity,visibility,selection){
     const {camera,viewport}=readView();
-    const {historyCatalogBytes,hydroMetadataBytes,budgetTier,publishedBase,publishedPhysical,publishedPlanRevision,recovering}=readAdmissionState();
+    const {historyCatalogBytes,hydroMetadataBytes,budgetTier,publishedBase,publishedPhysical,publishedPlanRevision,recovering,preparing}=readAdmissionState();
     const requestedLod=currentGeometryLod();
     // Include fixed framebuffers and pinned metadata in the common budget.
     // Browser/driver memory remains estimated, never presented as an exact
     // hardware allocation count.
     const fixedBytes=historyCatalogBytes+selection.bytes+hydroMetadataBytes
       +Math.ceil((viewport?.width??0)*(viewport?.height??0)*(viewport?.dpr??1)**2*12);
-    const availableMargins=navigationMargins().filter(padding=>catalogCovers(selection,catalogRequest(prepared,identity,visibility,padding)));
+    const availableMargins=preparing||recovering?[]:navigationMargins().filter(padding=>catalogCovers(selection,catalogRequest(prepared,identity,visibility,padding)));
     const key=JSON.stringify([territorialContext(prepared,visibility,requestedLod),identity,availableMargins,
       visibility?.lakesVisible??state.layerVisibility.lakes!==false,visibility?.riversVisible??state.layerVisibility.rivers!==false,
-      strokePadding(),budgetTier,fixedBytes,publishedPlanRevision,selection.key,recovering]);
+      strokePadding(),budgetTier,fixedBytes,publishedPlanRevision,selection.key,recovering,preparing]);
     const cached=admissionCache?.key===key?admissionCache:null;
     if(cached?.camera===camera&&cached.viewport===viewport)return cached.result;
     const probe=(lod,padding)=>({

@@ -56,3 +56,25 @@ test('city viewport worker selects the finest affordable spatial stage and retai
  assert.ok(search.records.some(row=>row.sourceId==='1'));
  store.dispose?.();
 });
+
+
+test('dense city viewport selects bounded pages and retains exact candidate rank',async()=>{
+  const {selectPlaceViewportPages,mergePlaceCandidates}=await import('../../../src/data/place-worker-store.js');
+  const total=process.env.PANDOLAB_SCALE_STRESS==='1'?1_000_000:100_000,chunk=512;
+  const stages=[{id:0,minZoom:0,columns:8,rows:8},{id:1,minZoom:4.5,columns:16,rows:16},{id:2,minZoom:7,columns:32,rows:32}],tiles={};
+  const pages=Array.from({length:Math.ceil(total/chunk)},(_,i)=>({shard:'s'+String(i).padStart(5,'0'),offset:0,length:128,
+    recordCount:Math.min(chunk,total-i*chunk),priority:(i*43)%99,population:(i*7919)%500000}));
+  for(const stage of stages)tiles[stage.id+'/'+stage.columns/2+'-'+stage.rows/2]=pages;
+  const result=selectPlaceViewportPages({stages,tiles},{projection:'globe',threshold:8,width:1280,height:720,bounds:[-10,-10,10,10]});
+  const expected=[...pages].sort((a,b)=>b.priority-a.priority||b.population-a.population||a.shard.localeCompare(b.shard)||a.offset-b.offset).slice(0,96);
+  assert.deepEqual(result.rows,expected);assert.equal(result.peakRankedPages,96);assert.equal(result.spatialPagesOmitted,true);
+  assert.equal(result.examinedPages,pages.length+2*97);
+  let records=[],peak=0;
+  for(let first=0;first<total;first+=2048){
+    const incoming=[];for(let i=first;i<Math.min(total,first+2048);i++)incoming.push({id:String(i),priority:i%99,population:i});
+    peak=Math.max(peak,records.length+incoming.length);records=mergePlaceCandidates(records,incoming,1500).records;
+  }
+  const top=[];for(let priority=98;priority>=0&&top.length<1500;priority--)for(let i=total-1;i>=0&&top.length<1500;i--)
+    if(i%99===priority)top.push(String(i));
+  assert.deepEqual(records.map(row=>row.id),top);assert.ok(peak<=3548);
+});

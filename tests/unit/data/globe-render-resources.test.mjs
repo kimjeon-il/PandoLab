@@ -957,3 +957,98 @@ test('wheel gestures keep their anchor order, hover is coalesced and cancelled p
   pointer('pointercancel',350);assert.equal(input.flushInput(),false);assert.equal(input.isMoving(),false);assert.ok(ends>0);
   input.dispose();
 });
+
+
+test('globe framebuffer resize waits for submission and reapplies once after context restoration',async()=>{
+  const {createGlobeDeferredSize}=await import('../../../src/rendering/globe-frame-preservation.js');
+  const sizes=[],before=[];
+  const owner=createGlobeDeferredSize((...size)=>sizes.push(size),old=>before.push(old));
+  owner.request(800,600,1);assert.equal(sizes.length,0);
+  assert.equal(owner.commit(),true);assert.deepEqual(sizes,[[800,600,1]]);
+  owner.request(1000,700,1.5);owner.request(1200,700,1.5);assert.equal(sizes.length,1);
+  assert.equal(owner.commit(),true);assert.deepEqual(sizes.at(-1),[1200,700,1.5]);
+  assert.deepEqual(before.at(-1),{width:800,height:600,dpr:1});
+  assert.equal(owner.commit(),false);owner.restore();assert.equal(owner.commit(),true);
+  assert.equal(sizes.length,3);
+});
+
+test('accepted frame snapshot is optional, generation scoped and released after recovery',async()=>{
+  const {createGlobeFramePreservation}=await import('../../../src/rendering/globe-frame-preservation.js');
+  const ledger=new Map(),host={appendChild(node){node.isConnected=true;}};
+  const element=()=>({width:1,height:1,dataset:{},style:{},isConnected:false,setAttribute(){},
+    remove(){this.isConnected=false;},getContext(){return {transferFromImageBitmap(){}};}});
+  const canvas={width:800,height:600,ownerDocument:{createElement:element}};
+  let capture=0,closed=0,releases=0,time=1000,resolve;
+  const pres=createGlobeFramePreservation({canvas,host,maxBytes:10_000_000,now:()=>time,
+    residency:{set:(key,row)=>ledger.set(key,row),remove:key=>ledger.delete(key),reserve:()=>()=>{releases++;},isUnderPressure:()=>false},
+    captureBitmap:()=>{capture++;return new Promise(done=>{resolve=done;});}});
+  assert.equal(pres.capture(1,10,{force:true}),true);
+  pres.show(1);assert.equal(pres.stats().visible,false);
+  resolve({width:800,height:600,close(){closed++;}});for(let i=0;i<6;i++)await Promise.resolve();
+  assert.equal(pres.stats().visible,true);assert.equal(pres.stats().frameId,10);assert.equal([...ledger.values()][0].protected,true);
+  pres.hide();assert.equal(pres.stats().visible,false);assert.equal([...ledger.values()][0].protected,false);
+  time+=1000;assert.equal(pres.capture(1,11),true);pres.clear();pres.show(2);
+  resolve({width:800,height:600,close(){closed++;}});for(let i=0;i<6;i++)await Promise.resolve();
+  assert.equal(pres.stats().visible,false);assert.equal(pres.stats().frameId,null);assert.equal(ledger.size,0);
+  assert.equal(capture,2);assert.equal(closed,2);assert.equal(releases,2);pres.dispose();
+});
+
+test('startup catalog preparation waits only for required pages and reuses its assembled selection',async()=>{
+  const {createGlobeCatalogReader}=await import('../../../src/rendering/globe-catalog-reader.js');
+  const {partitionGlobeSpatialCatalog}=await import('../../../src/rendering/globe-spatial-catalog.js');
+  const {partitionGlobePhysicalCatalog}=await import('../../../src/rendering/globe-physical-catalog.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const payloads=new Map();let serial=0;
+  const emit=value=>{const sha256='page-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:128};};
+  const bounds=[0,0,0,1,1,1],row=(id)=>({key:id,role:'country',kind:'mesh',bounds,spec:{sha256:id,decodedBytes:32}});
+  const territorialCatalog=partitionGlobeSpatialCatalog({country:[row('near'),row('margin')],border:[],outline:[]},undefined,emit,{maxRows:1});
+  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[],riverChunks:[],riverDetail:[],riverMinZoom:0},undefined,emit);
+  const request=margin=>{
+    const territorial=margin?[0,1]:[0],historical=[],physicalIds=[];
+    return {key:JSON.stringify(['water',historical,territorial,physicalIds]),context:physical,historical,territorial,physical:physicalIds,
+      pages:territorial.map(id=>({kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec}))};
+  };
+  let ready=false;const reads=[],ledger=createRenderResidencyBudget(1_000_000);
+  const prepared={key:'base'},owner=createGlobeCatalogReader({spec:{territorialCatalog},cacheBudget:{neighborBytes:10000,totalRenderBytes:1000000},
+    residency:ledger,load:async spec=>{reads.push(spec.sha256);return payloads.get(spec.sha256);},
+    territorialAssets:{createSelection:rows=>rows},physicalAssets:{createDescriptor:()=>({})},
+    planner:{catalogRequest:(_p,_id,_visibility,margin)=>request(margin),navigationMargins:()=>[256]},
+    readHistory:()=>null,readScene:()=>({generation:1,ready,territories:prepared,identity:'water'}),onChanged(){},
+    onRequiredError:error=>{throw error;},onOptionalError:error=>{throw error;},invalidate(){}});
+  const controller=new AbortController(),first=await owner.prepare(prepared,'water',controller.signal);
+  assert.equal(first.territorial.length,1);assert.equal(reads.length,1);
+  assert.equal(await owner.prepare(prepared,'water',controller.signal),first);assert.equal(owner.stats().preparedHits,1);
+  owner.activate(first);assert.equal(owner.ensure(prepared,'water'),first);assert.equal(reads.length,1);
+  ready=true;assert.equal(owner.ensure(prepared,'water'),first);
+  for(let i=0;i<24;i++)await Promise.resolve();
+  assert.equal(reads.length,2);owner.dispose();ledger.dispose();
+});
+
+test('large immutable packet stress preserves all triangles and river segments',{skip:process.env.PANDOLAB_SCALE_STRESS!=='1'},async()=>{
+  const {prepareGlobeSpatialPacket}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const {assertGlobePacketCoverage}=await import('../../../src/rendering/globe-submission-audit.js');
+  const n=32768,blocks=32;let triangles=0,vertices=0,segments=0;
+  const assertPermutation=order=>{
+    const seen=new Uint8Array(order.length);
+    for(const i of order){assert.ok(i<seen.length&&!seen[i]);seen[i]=1;}
+    assert.ok(seen.every(Boolean));
+  };
+  for(let block=0;block<blocks;block++){
+    const positions=new Float32Array(n*9),residuals=new Float32Array(n*9),indices=new Uint32Array(n*3),slots=new Uint16Array(n*3);
+    for(let i=0;i<n;i++){
+      const x=(i%256)/256*.2+block*.001,y=Math.floor(i/256)/128*.2,z=.95;
+      positions.set([x,y,z,x+.0001,y,z,x,y+.0001,z],i*9);
+      indices[i*3]=i*3;indices[i*3+1]=i*3+1;indices[i*3+2]=i*3+2;slots.fill(block,i*3,i*3+3);
+    }
+    const packet=prepareGlobeSpatialPacket({positions,residuals,indices,slots});
+    assertGlobePacketCoverage({key:'mesh-'+block,kind:'mesh',first:0,end:n},packet);assertPermutation(packet.spatial.order);
+    triangles+=packet.spatial.count;vertices+=positions.length/3;
+    const points=new Float32Array((n+1)*6),endpointIndices=new Uint32Array(n*2);
+    for(let i=0;i<=n;i++){points[i*6]=i%256*.0001;points[i*6+1]=Math.floor(i/256)*.0001;points[i*6+2]=.95;}
+    for(let i=0;i<n;i++){endpointIndices[i*2]=i;endpointIndices[i*2+1]=i+1;}
+    const stroke=prepareGlobeSpatialPacket({count:n,points,endpointIndices,widths:new Float32Array(),ownerGroups:new Uint16Array(n)});
+    assertGlobePacketCoverage({key:'river-'+block,kind:'stroke',first:0,end:n},stroke);
+    for(const part of stroke.spatialParts){assertPermutation(part.index.order);segments+=part.packet.count;}
+  }
+  assert.equal(triangles,1_048_576);assert.equal(vertices,3_145_728);assert.equal(segments,1_048_576);
+});

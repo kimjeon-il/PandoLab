@@ -118,6 +118,7 @@ export function validatePlaceManifest(raw) {
 const compareTilePages=(a,b)=>(Number(b.priority)||0)-(Number(a.priority)||0)||
   (Number(b.population)||0)-(Number(a.population)||0)||String(a.shard).localeCompare(String(b.shard))||a.offset-b.offset;
 export function selectPlaceViewportPages(manifest,view,limit=PLACE_LIMITS.queryTiles){
+  limit=Math.max(1,Math.floor(limit)||1);
   const zoom=Number(view.threshold||0),stages=manifest.stages.filter(stage=>isWithinDisplayZoom(zoom,stage.minZoom)).sort((a,b)=>b.minZoom-a.minZoom);
   let tileWindow=null,rows=[],spatialPagesOmitted=false,examinedPages=0,peakRankedPages=0;
   for(let stageIndex=0;stageIndex<stages.length;stageIndex++){
