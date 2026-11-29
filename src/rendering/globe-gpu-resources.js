@@ -78,8 +78,8 @@ export function createGlobeGpuResidency(residency = null, {now = () => performan
     // Refresh recency on both cache hits and release. A resource's standby
     // age starts when it was last used, not when it first became active.
     resource.lastUsed = now();
-    if (row.protected!==value)row.protected = value;
-    dirty.add(resource);
+    if(row.protected===value&&value)return;
+    row.protected=value;dirty.add(resource);
   }
   function flush() {
     if (!dirty.size)return false;
