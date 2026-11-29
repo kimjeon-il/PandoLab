@@ -170,7 +170,7 @@ export function createGlobeViewerInput({
       const units = event.deltaMode===1?16:event.deltaMode===2?getViewport().height:1;
       const point=screenPoint(event);
       queueGesture('wheel',point,point,Math.max(-1,Math.min(1,-event.deltaY*units/400)));
-      moveTimer = setTimeout(finishMovement, 140);
+      moveTimer=setTimeout(()=>{if(!pointers.size)finishMovement();},140);
     }, {passive:false});
   }
 

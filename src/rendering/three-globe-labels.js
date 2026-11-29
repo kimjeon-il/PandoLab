@@ -365,7 +365,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     const missing = new Map();
     for (const row of wanted)if (!cachedRun(row.atlasKey))missing.set(row.atlasKey, row);
     if (!missing.size)return true;
-    if (pendingSdf||sdfRecovery.error)return false;
+    if (pendingSdf||sdfRecovery.error||moving&&sdfRecovery.fallback)return false;
     const labels = new Map(); let bytes = 0;
     for (const label of missing.values()) {
       const estimate = label.width*label.height;

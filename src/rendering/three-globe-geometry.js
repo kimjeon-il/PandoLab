@@ -340,10 +340,9 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     const {countries,borders}=split;
     const groups=registerGpuGroups(countries,'territory',()=> 'country',packet=>register(packet,palette.defaultLand,1,-2,'country'),stage);
     if (!groups.complete)return false;
-    const nextBase=groups.rows.map(({resource})=>resource);
     const stagedBorders=registerGpuStrokes(borders,'border',(row,packet)=>spatialStrokes(packet,{...strokeOptions,order:5,coverageRole:'border',baseBorder:row.baseBorder===true}),stage);
     if(!stagedBorders.complete)return false;
-    pendingTerritoryActivation={view,rows,activeBase:nextBase,activeBorders:stagedBorders.rows};return true;
+    pendingTerritoryActivation={view,rows,activeBase:groups.rows.map(({resource})=>resource),activeBorders:stagedBorders.rows};return true;
   }
   function commitGpuActivations() {
     if (pendingTerritoryActivation) {

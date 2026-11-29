@@ -1301,3 +1301,32 @@ test('Three globe stages actual immutable buffer uploads away from the visible f
   expect(stats.uploads.offscreen).toBeGreaterThan(0);
   expect(stats.gpu.geometryUploads).toBeGreaterThan(0);
 });
+
+
+test('Three globe preserves cached geographic labels during small covered drags',async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await open(page);
+  await goToCoordinate(page,[10,45],4);
+  const sample=()=>page.evaluate(()=>{
+    const stats=window.__PANDOLAB_VIEWER__.rendererStats();
+    return {labels:stats.countryLabelCount+stats.placeLabelCount,moving:stats.moving,
+      lod:stats.geometryLod.displayed,requested:stats.geometryLod.requested,
+      motionLayouts:stats.labelAtlas?.motionLayouts??0,errors:stats.optionalErrors};
+  });
+  await expect.poll(async()=>(await sample()).labels,{timeout:60_000}).toBeGreaterThan(0);
+  const before=await sample(),box=await page.locator('#map canvas').boundingBox();
+  const x=box.x+box.width*.5,y=box.y+box.height*.5;
+  await page.mouse.move(x,y);await page.mouse.down();
+  try{
+    for(const dx of [8,16,24,16,8]){
+      const afterFrame=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().frameId);
+      await page.mouse.move(x+dx,y);
+      await ready(page,'cached geographic label drag',{afterFrame});
+      const current=await sample();
+      expect(current.moving).toBe(true);expect(current.labels).toBeGreaterThan(0);
+      expect(current.lod).toBe(current.requested);expect(current.errors).toEqual([]);
+    }
+  }finally{await page.mouse.up();}
+  await ready(page,'settled labels',{settled:true});
+  expect((await sample()).motionLayouts).toBeGreaterThan(before.motionLayouts);
+});

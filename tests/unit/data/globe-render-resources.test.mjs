@@ -877,3 +877,83 @@ test('residency evicts unused speculation before revisits and preserves zero-byt
   const required=ledger.reserve(25,{kind:'required'});assert.deepEqual(victims,['speculation','foreground']);required();
   ledger.dispose();
 });
+
+
+test('GPU staging resumes the first unavailable item without repeating ready batches',async()=>{
+  const {advanceGlobeStage}=await import('../../../src/rendering/globe-gpu-preupload.js');
+  const progress=new Map(),items=[1,2,3,4],attempts=[];
+  let allowance=2;
+  const prepare=item=>{attempts.push(item);return allowance-->0?'gpu-'+item:null;};
+  const first=advanceGlobeStage(progress,'mesh',items,prepare);
+  assert.equal(first.complete,false);assert.deepEqual(first.rows,['gpu-1','gpu-2']);
+  allowance=2;
+  const second=advanceGlobeStage(progress,'mesh',items,prepare);
+  assert.equal(second.complete,true);assert.deepEqual(second.rows,['gpu-1','gpu-2','gpu-3','gpu-4']);
+  assert.deepEqual(attempts,[1,2,3,3,4]);
+  assert.equal(advanceGlobeStage(progress,'mesh',items,prepare).rows,second.rows);
+  assert.deepEqual(attempts,[1,2,3,3,4]);
+  allowance=1;assert.deepEqual(advanceGlobeStage(progress,'mesh',[5],prepare).rows,['gpu-5']);
+});
+
+test('stable frame culling never changes the exact conservative decision for new or retained bounds',async()=>{
+  const {createGlobeFrameCullCache,createGlobeRangeCuller}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const frame=x=>({eye:[0,0,3],right:[1,0,0],up:[0,1,0],forward:[0,0,-1],focal:500,center:[400+x,300]});
+  const cache=createGlobeFrameCullCache(),bounds=[[0,0,.95,.05,.05,1],[-.05,-.05,-1,.05,.05,-.95]];
+  for(const offset of [0,.001,.002,30,400,-400,0]){
+    const f=frame(offset),query=cache.begin(f,800,600)(24),exact=createGlobeRangeCuller(f,800,600,24);
+    for(const box of [...bounds,[.7,-.1,.65,.75,.1,.71]])assert.equal(query(box),exact(box));
+    for(const box of bounds)assert.equal(query(box),exact(box));
+  }
+  assert.ok(cache.stats().hits>0);assert.ok(cache.stats().stableViews>0);
+});
+
+test('outline window keeps the same selected GPU owners while moving and switches only to the requested LOD',async()=>{
+  const {createGlobeOutlinePresentation}=await import('../../../src/rendering/globe-outline-presentation.js');
+  const frame=x=>({eye:[0,0,3],right:[1,0,0],up:[0,1,0],forward:[0,0,-1],focal:500,center:[400+x,300]});
+  const roles=new Map([[0,4]]),style=[{}, {}, {}, {}, {width:2,alpha:1}],source={},loaded=new Set(),downloads=[],paints=[];
+  const row=lod=>({key:'outline-'+lod,role:'outline',kind:'stroke',bounds:[0,0,.95,.05,.05,1],spec:{decodedBytes:64}});
+  const surface={hasOutlines:id=>loaded.has(id),installOutlines:id=>loaded.add(id),
+    setOutlinePaint:map=>paints.push([...map.keys()])};
+  const scene={ready:true,camera:{frame:frame(0)},viewport:{width:800,height:600},surface,disposed:false};
+  const owner=createGlobeOutlinePresentation({paint:{countryRoles:()=>roles,roleStyles:()=>style,outlineColor:()=> '#ff00ff'},
+    territorialAssets:{outlineDescriptors:(_slot,lod)=>[row(lod)],loadOutlines:async descriptor=>{downloads.push(descriptor.key);return {};}},
+    planner:{strokePadding:()=>5},readScene:()=>scene,invalidate(){},reportError(error){throw error;}});
+  const admission=lod=>({lod,limits:{bytes:1000000},selection:{territorialSource:source}});
+  owner.request(admission(2),{bytes:0},true);
+  for(let j=0;j<6;j++)await Promise.resolve();
+  owner.request(admission(2),{bytes:0},true);
+  scene.camera={frame:frame(.001)};owner.request(admission(2),{bytes:0},true);
+  assert.deepEqual(downloads,['outline-2']);assert.deepEqual(paints.at(-1),['outline-2']);assert.ok(owner.stats().outlineWindowHits>0);
+  owner.request(admission(1),{bytes:0},true);
+  assert.deepEqual(paints.at(-1),['outline-1']);
+  for(let j=0;j<6;j++)await Promise.resolve();
+  owner.request(admission(1),{bytes:0},true);
+  assert.deepEqual(downloads,['outline-2','outline-1']);assert.deepEqual(paints.at(-1),['outline-1']);
+  owner.cancel();
+});
+
+test('wheel gestures keep their anchor order, hover is coalesced and cancelled pointers do not replay input',async()=>{
+  const {createGlobeViewerInput}=await import('../../../src/map/globe-viewer-input.js');
+  const events=new Map(),frames=new Map(),anchors=[],hovers=[];let time=0,nextFrame=0,ends=0,rectReads=0;
+  const viewport={width:800,height:600},make=zoom=>({view:{zoom,center:[0,0]},frame:{center:[400,300]},
+    drag(){return make(zoom);},zoomAt(point,delta){anchors.push([point[0],delta]);return make(zoom+delta);}});
+  let camera=make(4);
+  const input=createGlobeViewerInput({getCamera:()=>camera,getViewport:()=>viewport,setCamera:next=>{camera=next;},
+    invalidate(){},beforeMovement(){},onMovementStart(){},onMovementEnd(){ends++;},now:()=>time,reducedMotion:()=>true,
+    requestFrame:fn=>{frames.set(++nextFrame,fn);return nextFrame;},cancelFrame:id=>frames.delete(id)});
+  input.attach({addEventListener:(type,fn)=>events.set(type,fn),getBoundingClientRect:()=>{rectReads++;return {left:0,top:0};},setPointerCapture(){}});
+  input.subscribeInput('mousemove',event=>hovers.push(event.point[0]));
+  for(let x=1;x<=10;x++)events.get('pointermove')({pointerId:9,clientX:x,clientY:100});
+  assert.equal(frames.size,1);assert.equal(rectReads,0);
+  for(const fn of frames.values())fn();frames.clear();
+  assert.deepEqual(hovers,[10]);assert.equal(rectReads,1);
+  const wheel=x=>events.get('wheel')({clientX:x,clientY:200,deltaMode:0,deltaY:-100,preventDefault(){}});
+  wheel(100);time=10;wheel(250);
+  assert.equal(input.flushInput(),true);input.onFramePresented();
+  assert.equal(input.flushInput(),true);input.onFramePresented();
+  assert.deepEqual(anchors,[[100,.25],[250,.25]]);
+  const pointer=(type,x)=>events.get(type)({type,button:0,pointerId:1,clientX:x,clientY:300});
+  pointer('pointerdown',200);time=20;pointer('pointermove',350);
+  pointer('pointercancel',350);assert.equal(input.flushInput(),false);assert.equal(input.isMoving(),false);assert.ok(ends>0);
+  input.dispose();
+});
