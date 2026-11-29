@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
 import {decodeGlobeHistoryList,globeHistoryMonthKey} from '../../src/rendering/globe-history-index.js';
 
+import {HYDRO_DATA_VERSION} from '../../src/data/physical-layer-service.js';
 import { COUNTRY_DEFAULT_COLORS } from '../../src/ui/country-default-colors.js';
 
 // Only accepted frames can certify a camera jump, timeline change or screen sample.
@@ -712,7 +713,7 @@ test('Three globe selects rendered rivers and dated water with Core identities',
  };
  // A vertex from the reviewed GRWL eastern mouth, with the retained river ID.
  const nakdong=[128.96075,35.1557],nakdongId='hydro-system:40505530';
- expect(await page.evaluate(()=>window.PANDOLAB_BUILD_META.projectCatalogs.rivers.version)).toBe('0.14.2');
+ expect(await page.evaluate(()=>window.PANDOLAB_BUILD_META.projectCatalogs.rivers.version)).toBe(HYDRO_DATA_VERSION);
  // Keep the Busan place label clear of the river hit target.
  await selectRiver(nakdong,nakdongId,'낙동강');
  const canvas=page.locator('#map canvas');
@@ -736,6 +737,51 @@ test('Three globe selects rendered rivers and dated water with Core identities',
  await click(caspian);
  await expect.poll(selection).toEqual(['waterbody:caspian']);
  await expect.poll(async()=>(await canvas.screenshot()).equals(unselectedLake)).toBe(false);
+});
+
+test('Dniester Liman and two Finnish lakes render as Hydro over territory',async({page})=>{
+ await page.goto('./?debug=1');
+ await ready(page,'Reviewed lakes startup');
+ await expect.poll(()=>page.evaluate(()=>window.PANDOLAB_BUILD_META.projectCatalogs.rivers.version))
+  .toBe(HYDRO_DATA_VERSION);
+ const canvas=page.locator('#map canvas');
+ const middlePixel=async()=>page.evaluate(async encoded=>{
+  const bytes=Uint8Array.from(atob(encoded),character=>character.charCodeAt(0));
+  const image=await createImageBitmap(new Blob([bytes]));
+  const pixel=new OffscreenCanvas(1,1).getContext('2d');
+  pixel.drawImage(image,Math.floor(image.width/2),Math.floor(image.height/2),1,1,0,0,1,1);
+  image.close();
+  return Array.from(pixel.getImageData(0,0,1,1).data).slice(0,3);
+ },(await canvas.screenshot()).toString('base64'));
+ const toggleLakes=async enabled=>{
+  await page.locator('#preferencesBtn').click();
+  await page.locator('#preferencesLakesInput').setChecked(enabled);
+  await page.locator('#preferencesCloseBtn').click();
+ };
+ const verifyLake=async(lon,lat,territory)=>{
+  await page.evaluate(([lon,lat])=>window.__PANDOLAB_MAP_HOST__.setViewState({projection:'globe',
+   view:{zoom:10,globeRotation:[-lon,-lat,0]}}),[lon,lat]);
+  await toggleLakes(false);
+  await expect.poll(middlePixel,{message:`Territorial fill at ${lon}, ${lat}`}).toEqual(territory);
+  await toggleLakes(true);
+  await expect.poll(middlePixel,{message:`Visible Hydro lake at ${lon}, ${lat}`}).toEqual([255,255,255]);
+ };
+ const ukraine=COUNTRY_DEFAULT_COLORS.UKR.slice(1).match(/../g).map(value=>parseInt(value,16));
+ await verifyLake(30.36,46.24,ukraine);
+ // Finland's default color is also white. Disable country colors so the lake and land differ.
+ await page.locator('#preferencesBtn').click();
+ await page.locator('#preferencesObjectColorsInput').setChecked(false);
+ await page.locator('#preferencesCloseBtn').click();
+ await verifyLake(21.288,60.864,[241,241,241]);
+ await verifyLake(22.87,63.73,[241,241,241]);
+ const inspector=await page.context().newPage();
+ try{
+  await inspector.goto('./?inspect=1&debug=1');
+  await ready(inspector,'Dniester Liman inspector');
+  await expect.poll(()=>inspector.evaluate(()=>({readOnly:window.__PANDOLAB_VIEWER__.readOnly,
+   hydroVersion:window.PANDOLAB_BUILD_META.projectCatalogs.lakes.version})))
+   .toEqual({readOnly:true,hydroVersion:HYDRO_DATA_VERSION});
+ }finally{await inspector.close();}
 });
 
 test('Viewer paints the correct search layout before startup completes',async({browser,baseURL})=>{

@@ -1,4 +1,4 @@
-export const HYDRO_DATA_VERSION = '0.14.2';
+export const HYDRO_DATA_VERSION = '0.14.4';
 
 async function fetchManifest({ fetchWithRetry, url, operation, onRetry, signal }) {
   return fetchWithRetry(url, {signal}, {
