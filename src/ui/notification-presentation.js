@@ -4,6 +4,21 @@ const presentations = new WeakMap();
 const tones = ['working', 'success', 'error', 'info', 'warning'];
 const defaultKey = 'operation';
 
+// Readable on mobile without developer tools, bookmarklets or external logging.
+export function formatNotificationErrorDetails(error) {
+  const rows=[],seen=new Set();
+  function append(value,label='',depth=0) {
+    if(value==null||depth>3||seen.has(value))return;
+    seen.add(value);
+    const name=String(value?.name||'Error'),message=String(value?.message??value);
+    rows.push(label+name+(value?.code?' ['+value.code+']':'')+': '+message);
+    if(typeof value?.stack==='string')rows.push(...value.stack.split('\n').filter(line=>line.trim().startsWith('at ')).slice(0,6));
+    for(const key of ['cause','restoreError','cleanupError'])append(value?.[key],key+': ',depth+1);
+  }
+  append(error);
+  return rows.join('\n').slice(0,4000);
+}
+
 /** A single document-owned notification surface, including preflight and recovery. */
 export function getViewerNotifications(document) {
   let presentation = presentations.get(document);
@@ -24,6 +39,8 @@ export function createNotificationPresentation(ports) {
   const notice = ports.getElement('actionStatus');
   const actionButton = ports.getElement('notificationActionBtn');
   const closeButton = ports.getElement('notificationCloseBtn');
+  const details = ports.getElement('notificationDebugDetails');
+  const debugEnabled = new URLSearchParams(ports.document.defaultView?.location?.search||'').get('debug')==='1';
   const pending = new Map(), dismissed = new Map();
   let current = null, revision = 0, disposed = false;
 
@@ -44,6 +61,10 @@ export function createNotificationPresentation(ports) {
       || b.revision - a.revision)[0] || null;
     if (next === current) return;
     current = next;
+    if(details) {
+      details.textContent=next?.debugDetails||'';
+      details.hidden=!next?.debugDetails;
+    }
     notice.classList.remove('ready', ...tones, 'ui-toast', 'ui-snackbar');
     if (!next) {
       notice.classList.add('hidden', 'ready', 'ui-toast');
@@ -88,13 +109,14 @@ export function createNotificationPresentation(ports) {
   }
 
   function setActionStatus(message, tone = 'success', timeout = 3500,
-    { forceVisible = false, action = null, key = defaultKey } = {}) {
+    { forceVisible = false, action = null, key = defaultKey, cause = null } = {}) {
     if (disposed || !notice) return;
     const full = String(message ?? '').replace(/\s+/g, ' ').trim();
     if (!full || !tones.includes(tone)) { clearNotification(key); return; }
     if (key === 'map-preparation' && pending.get('viewer-load')?.action) return;
     if (!action?.label || typeof action.run !== 'function') action = null;
-    const signature = JSON.stringify([full, tone, action?.label || '']);
+    const debugDetails=debugEnabled&&tone==='error'&&cause!=null?formatNotificationErrorDetails(cause):'';
+    const signature = JSON.stringify([full, tone, action?.label || '',debugDetails]);
     if (dismissed.get(key) === signature) return;
     dismissed.delete(key);
     const previous = pending.get(key);
@@ -109,7 +131,7 @@ export function createNotificationPresentation(ports) {
     const visible = compactNotificationMessage(full, {
       tone, maxLength: ports.isMobile() ? 36 : 64,
     });
-    const item = {key, signature, message:full, visible, tone, action, revision:++revision, timer:null};
+    const item = {key, signature, message:full, visible, tone, action, debugDetails, revision:++revision, timer:null};
     pending.set(key, item);
     if (!action) {
       // Toasts always expire; snackbars retain their action until dismissed
@@ -136,7 +158,7 @@ export function createNotificationPresentation(ports) {
     const detail = isSafeKoreanErrorMessage(error) ? String(error.message).trim() : '';
     const fallbackSummary = String(fallbackMessage || '').split(/(?<=[.!?])\s+/u)[0];
     const message = detail ? `${detail} · ${code}` : `${fallbackSummary} · ${code}`;
-    setActionStatus(message, 'error', timeout);
+    setActionStatus(message, 'error', timeout,{cause:error});
     return message;
   }
 

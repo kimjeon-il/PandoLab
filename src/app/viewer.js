@@ -54,7 +54,7 @@ function start() {
     retryPending = !handedOff && (isRecoverableLoadError(error) || importTransportError);
     // start contains its own error boundary and never replays composed UI.
     presentViewerLoadStatus(status, retryPending ? '연결이 복구되면 지도를 다시 불러옵니다. ' : '지도를 열지 못했습니다. 새로고침해 다시 시도하세요.',
-      {error: true, retry: retryPending ? start : null});
+      {error: true, retry: retryPending ? start : null,cause:error});
     if (!retryPending) detach();
   }).finally(() => {
     pending = null;

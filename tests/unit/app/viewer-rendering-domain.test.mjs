@@ -144,3 +144,15 @@ test('a manual startup retry keeps the live renderer and never retries on focus 
     assert.deepEqual(events,['pandolab:ready']);
   } finally {lifecycle.dispose();}
 });
+
+test('debug notification retains the original startup exception and nested failure details',async()=>{
+  const {formatNotificationErrorDetails}=await import('../../../src/ui/notification-presentation.js');
+  const cause=new TypeError('Cannot read properties of undefined');
+  const error=Object.assign(new Error('Map startup failed',{cause}),{code:'PL-MAP-START'});
+  error.restoreError=new Error('Restore failed');error.cleanupError=error;
+  const details=formatNotificationErrorDetails(error);
+  assert.match(details,/PL-MAP-START/);
+  assert.match(details,/TypeError: Cannot read properties of undefined/);
+  assert.match(details,/restoreError: Error: Restore failed/);
+  assert.ok(details.length<=4000);
+});

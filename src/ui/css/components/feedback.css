@@ -477,3 +477,22 @@ body.is-loading .app-root {
 .notification-action:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
 .notification-host .action-status.hidden,
 .notification-host .notification-action[hidden] { display: none; }
+
+/* Debug-only raw exception output; normal toast/snackbar layout is unchanged. */
+.notification-host .notification-debug-details {
+  grid-column: 1 / -1;
+  min-width: 0;
+  width: 100%;
+  max-height: min(40dvh, 18rem);
+  margin: 0;
+  padding: var(--ui-space-2);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.notification-host .notification-debug-details[hidden] { display: none; }

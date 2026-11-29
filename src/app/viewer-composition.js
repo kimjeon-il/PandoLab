@@ -48,7 +48,7 @@ export async function composeViewer({ meta }) {
   try {physical = await projectRuntime.hydratePhysicalMetadata();}
   catch (error) {
     status.dataset.ready = 'false';
-    presentViewerLoadStatus(status,'프로젝트 자료 카탈로그를 확인하지 못했습니다.', {error:true});
+    presentViewerLoadStatus(status,'프로젝트 자료 카탈로그를 확인하지 못했습니다.', {error:true,cause:error});
     throw error;
   }
   const runtimeMeta = Object.freeze({...meta, mapProject:projectRuntime.project, ...physical});
@@ -323,7 +323,7 @@ export async function composeViewer({ meta }) {
         &&(previouslyReady||retainingDatedFrame||initialPresentation.hasPresented()));
       if (error.code==='PL-GPU-UNAVAILABLE') {
         get('viewer').dataset.initialLoading = 'false';
-        presentViewerLoadStatus(status,'WebGL2를 지원하는 브라우저와 GPU가 필요합니다.', {error:true});
+        presentViewerLoadStatus(status,'WebGL2를 지원하는 브라우저와 GPU가 필요합니다.', {error:true,cause:error});
       }else presentViewerLoadStatus(status,'지도를 불러오지 못했습니다.');
       throw error;
     }return false;}
@@ -419,7 +419,7 @@ export async function composeViewer({ meta }) {
       if(!automatic&&map?.renderer.loaded)map.renderer.failMapPreparation(error);
       const message=automatic?'연결이 복구되면 지도를 다시 불러옵니다. ':
         '지도 상세 자료 불러오기 실패 ('+(error?.code??'PL-MAP-START')+'). ';
-      presentViewerLoadStatus(status,message,{error:true,retry:()=>{
+      presentViewerLoadStatus(status,message,{error:true,cause:error,retry:()=>{
         if(map?.renderer.loaded)map.renderer.retryMapPreparation();
         retry().catch(report);
       }});
@@ -427,7 +427,7 @@ export async function composeViewer({ meta }) {
     onError:error => {
       get('viewer').dataset.initialLoading = 'false';
       const unsupported = map?.renderer.getRuntimeState().renderer==='failed';
-      presentViewerLoadStatus(status, unsupported?'WebGL2를 지원하는 브라우저와 GPU가 필요합니다.':'지도를 불러오지 못했습니다. 새로고침해 다시 시도하세요.', {error:true});
+      presentViewerLoadStatus(status, unsupported?'WebGL2를 지원하는 브라우저와 GPU가 필요합니다.':'지도를 불러오지 못했습니다. 새로고침해 다시 시도하세요.', {error:true,cause:error});
       console.error('[PL-MAP-START]',error);
     }, reportDisposeError:error => console.error('[PL-DISPOSE]', error)});
   await lifecycle.start();
