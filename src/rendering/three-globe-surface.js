@@ -419,6 +419,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       geometry.setIndex(index);return geometry;
     }
     const source=makeGeometry(new THREE.BufferAttribute(packet.indices,1));
+    source.addGroup(0,packet.indices.length,0);
     let compact=null,compactIndex=null,submitted=0,visibleLeaves=0,calls=0;
     const material=new THREE.ShaderMaterial({
       vertexShader:surfaceVertex,fragmentShader:surfaceFragment,depthTest:false,depthWrite:false,side:THREE.DoubleSide,
