@@ -156,13 +156,6 @@ export function createGlobePacketTasks({
       return value;
     });
   }
-  function aggregateStoredStrokes(inputs,{signal,priority=10,lod=0,errorScale=16,maxRun=512,protectedBounds=null,gridDivisions=0,preserveOwners=true}={}) {
-    signal?.throwIfAborted();
-    if(!Array.isArray(inputs)||inputs.length<1||inputs.length>128)throw new RangeError('Invalid spatial stroke aggregate batch');
-    const transfer=[...new Set(inputs.map(row=>row.bytes))];
-    const packets=inputs.map(({bytes,spec})=>({bytes,spec:{encoding:spec.encoding,decodedBytes:spec.decodedBytes,maxDecodedBytes:spec.maxDecodedBytes}}));
-    return request('globe.aggregate-stored-strokes',{packets,lod,errorScale,maxRun,protectedBounds,gridDivisions,preserveOwners},transfer,{priority,signal});
-  }
   function combineStoredStrokes(inputs, {signal, priority = 10} = {}) {
     signal?.throwIfAborted();
     if(!Array.isArray(inputs)||inputs.length<1||inputs.length>64)throw new RangeError('Invalid stored stroke batch size');
@@ -173,5 +166,5 @@ export function createGlobePacketTasks({
     return request('globe.combine-stored-strokes', {packets}, transfer, {priority, signal});
   }
   function dispose() {disposed = true; decodeBatcher.dispose(); if (owned)work.dispose(); for (const lane of lanes) {lane.worker.dispose('globe-packet-disposed');}}
-  return Object.freeze({decode, combineStoredStrokes, aggregateStoredStrokes, dispose, stats:() => ({submitted, completed, cancelled, workerLimit:count, workers:lanes.filter(row => row.worker.active).length, running, peakRunning, spatialIndexedPackets, decodeBatches, decodeBatchPackets, decodeBatcher:decodeBatcher.stats(), ...(owned?{scheduler:work.stats()}:{})})});
+  return Object.freeze({decode, combineStoredStrokes, dispose, stats:() => ({submitted, completed, cancelled, workerLimit:count, workers:lanes.filter(row => row.worker.active).length, running, peakRunning, spatialIndexedPackets, decodeBatches, decodeBatchPackets, decodeBatcher:decodeBatcher.stats(), ...(owned?{scheduler:work.stats()}:{})})});
 }
