@@ -128,10 +128,20 @@ function mortonCode(bounds) {
 // Shared offline and Worker spatial sort. Every primitive retains its
 // source ID. Preserve painter order between distinct owner runs when
 // rendering colors may differ (territories, lakes, highlighted rivers).
-function sortGlobePrimitives(packet, count) {
-  const codes = new Uint32Array(count), scratch = emptyBounds();
-  let order = new Uint32Array(count), temp = new Uint32Array(count);
-  for (let i = 0; i<count; i++) {globePrimitiveBounds(packet, i, scratch); codes[i] = mortonCode(scratch); order[i] = i;}
+function sortGlobePrimitives(packet,count,drawBlockSize=0) {
+  const codes=new Uint32Array(count),scratch=emptyBounds();
+  let order=new Uint32Array(count),temp=new Uint32Array(count);
+  // Reuse the existing primitive-bounds pass in the Worker. Each block
+  // covers a consecutive source-order range; nothing is reordered or lost.
+  const drawBounds=drawBlockSize>0&&count>drawBlockSize?new Float64Array(Math.ceil(count/drawBlockSize)*6):null;
+  let blockBounds=drawBounds?emptyBounds():null,block=0;
+  for(let i=0;i<count;i++){
+    globePrimitiveBounds(packet,i,scratch);codes[i]=mortonCode(scratch);order[i]=i;
+    if(blockBounds){
+      extend(blockBounds,scratch);
+      if((i+1)%drawBlockSize===0||i+1===count){drawBounds.set(blockBounds,block++*6);blockBounds=emptyBounds();}
+    }
+  }
   // Stable linear-time radix sort of the spatial keys. Ties retain source order.
   for (let shift = 0; shift<21; shift+=7) {
     const offsets = new Uint32Array(128);
@@ -141,7 +151,7 @@ function sortGlobePrimitives(packet, count) {
     [order, temp] = [temp, order];
   }
 
-  return {codes, order};
+  return {codes,order,drawBlocks:drawBounds?{size:drawBlockSize,bounds:drawBounds}:null};
 }
 export function globeSpatialPrimitiveOrder(packet, {preserveOwnerOrder = true} = {}) {
   const count = packet.indices?packet.indices.length/3:packet.count;
@@ -158,10 +168,10 @@ export function globeSpatialPrimitiveOrder(packet, {preserveOwnerOrder = true} =
   }
   return result;
 }
-export function buildGlobeSpatialIndex(packet, {leafSize = LEAF_SIZE} = {}) {
+export function buildGlobeSpatialIndex(packet,{leafSize=LEAF_SIZE,drawBlockSize=0}={}) {
   const count = packet.indices?packet.indices.length/3:packet.count;
   if (!count)return {count:0, leafCount:0, order:new Uint32Array(), bounds:new Float64Array(), nodes:new Uint32Array(), owners:new Int32Array(), rootBounds:null};
-  const {codes, order} = sortGlobePrimitives(packet, count), scratch = emptyBounds();
+  const {codes,order,drawBlocks}=sortGlobePrimitives(packet,count,drawBlockSize),scratch=emptyBounds();
   const rows = [], boxes = [], owners = []; let leafCount = 0;
   function node(first, end, depth) {
     const index = owners.length;
@@ -188,7 +198,7 @@ export function buildGlobeSpatialIndex(packet, {leafSize = LEAF_SIZE} = {}) {
     return {bounds, owner};
   }
   const root = node(0, count, 0);
-  return {count, leafCount, order, bounds:Float64Array.from(boxes), nodes:Uint32Array.from(rows), owners:Int32Array.from(owners), rootBounds:root.bounds};
+  return {count, leafCount, order, bounds:Float64Array.from(boxes), nodes:Uint32Array.from(rows), owners:Int32Array.from(owners),rootBounds:root.bounds,drawBlocks};
 }
 
 export function walkGlobeSpatialLeaves(index, admit, visit, ownerVisible = null) {
@@ -264,14 +274,35 @@ export function createGlobeSpatialSelection(packet, index) {
   */
 export function prepareGlobeSpatialPacket(packet, {outline = false} = {}) {
   if (packet.indices) {
-    const spatial = buildGlobeSpatialIndex(packet);
+    const spatial=buildGlobeSpatialIndex(packet,{drawBlockSize:2048});
     return {...packet, spatial, spatialBounds:spatial.rootBounds};
   }
   const parts = [], share = outline||packet.points.length/6<=1_000_000,batchSize=outline?8192:STROKE_BATCH_SIZE;
   for (let first = 0; first<packet.count; first+=batchSize) {
     const end = Math.min(packet.count, first+batchSize);
     const part = share?globeStrokeRange(packet, first, end):compactGlobeStrokeRange(packet, first, end);
-    parts.push({first, end, packet:part, index:buildGlobeSpatialIndex(part)});
+    parts.push({first, end, packet:part, index:buildGlobeSpatialIndex(part,{drawBlockSize:outline?0:4096})});
   }
   return {...packet, spatialParts:parts, spatialBounds:globeSpatialUnion(parts.map(row => row.index.rootBounds))};
+}
+
+// Select conservative, immutable source-order draw runs. Adjacent admitted
+// blocks (including consecutive source packets in a merged mesh) share one
+// draw. Never clip or alter coordinates, ownership, or primitive indices.
+export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0){
+  if(!index?.count||!index.rootBounds||!cull(index.rootBounds))return 0;
+  const {drawBlocks,count}=index;
+  let selected=0;
+  function append(first,end){
+    first+=offset;end+=offset;
+    if(out.length&&out[out.length-1]===first)out[out.length-1]=end;
+    else out.push(first,end);
+  }
+  if(!drawBlocks){append(0,count);return count;}
+  const {size,bounds}=drawBlocks;
+  for(let first=0,at=0;first<count;first+=size,at+=6){
+    if(!cull(bounds,at))continue;
+    const end=Math.min(count,first+size);append(first,end);selected+=end-first;
+  }
+  return selected;
 }

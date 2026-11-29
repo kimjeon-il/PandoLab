@@ -179,3 +179,24 @@ export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, 
       strokeOpacity:{value:style.opacity??1}, ...pointUniforms, ...outlineUniforms, ...hydroUniforms, ...borderUniforms } });
   return createGlobeMesh(THREE, geometry, material, order);
 }
+
+
+// Three r187 supports an InterleavedBufferAttribute view of an existing
+// InstancedBufferAttribute. A fixed instance offset needs only a VAO
+// binding, not an extra coordinate buffer or an upload. All views are
+// owned and disposed together with the source mesh.
+export function createGlobeStrokeRangeViews(THREE,mesh,index){
+  const size=index.drawBlocks?.size??index.count,views=[mesh],source=mesh.geometry;
+  for(let first=size;first<index.count;first+=size){
+    const geometry=new THREE.InstancedBufferGeometry();
+    geometry.setIndex(source.index);
+    for(const [name,attribute] of Object.entries(source.attributes)){
+      if(!attribute.isInstancedBufferAttribute){geometry.setAttribute(name,attribute);continue;}
+      const view=new THREE.InterleavedBufferAttribute(attribute,attribute.itemSize,first*attribute.itemSize,attribute.normalized);
+      view.gpuType=attribute.gpuType;geometry.setAttribute(name,view);
+    }
+    geometry.instanceCount=Math.min(size,index.count-first);
+    views.push(createGlobeMesh(THREE,geometry,mesh.material,mesh.renderOrder));
+  }
+  return {views,size};
+}

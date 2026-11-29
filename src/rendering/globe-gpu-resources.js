@@ -27,7 +27,7 @@ export function gpuResourceFootprint(geometries, textures = [], retained = [], i
   for (const buffer of immutableBuffers??[])buffers.add(buffer);
   let extraBytes = 0;
   for (const geometry of geometries) {
-    for (const attribute of Object.values(geometry.attributes))attributes.add(attribute);
+    for (const attribute of Object.values(geometry.attributes))attributes.add(attribute.isInterleavedBufferAttribute?attribute.data:attribute);
     if (geometry.index)attributes.add(geometry.index);
   }
   for (const attribute of attributes) {

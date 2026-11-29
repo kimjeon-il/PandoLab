@@ -1,9 +1,9 @@
 import { createGlobeMesh, globeMeshMaterials, gpuResourceFootprint, createGlobeGpuResidency, disposeGlobeGpuResources } from './globe-gpu-resources.js';
-import { createThreeGlobeStrokes, createGlobeStrokePointTexture, hydroStyleLookup } from './three-globe-strokes.js';
+import { createThreeGlobeStrokes, createGlobeStrokePointTexture, createGlobeStrokeRangeViews, hydroStyleLookup } from './three-globe-strokes.js';
 import { createGlobeOutlineCache } from './globe-outline-cache.js';
 import { useDirectGlobeStrokeAttributes, writeDirectGlobeStrokes, groupGlobeGpuMeshes, combineGlobeDrawMeshes, globeGpuContentKey, uniqueGlobeGpuKey } from './globe-draw-compaction.js';
 import { renderPacketBuffers, touchRenderCache } from './render-cache-budget.js';
-import { globeSpatialUnion } from './globe-spatial-partition.js';
+import { globeSpatialUnion, appendGlobeVisibleDrawRanges } from './globe-spatial-partition.js';
 import { advanceGlobeStage } from './globe-gpu-stage.js';
 
 const surfaceVertex = `
@@ -107,8 +107,8 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     // Include the end cap and normal expansion in both screen axes.
     return 2*(radius+margin.value)+1;
   }
-  // Geometry is immutable after its first upload. Only whole packet bounds
-  // participate in camera culling; GPU shaders handle horizon and owner masks.
+  // Immutable coordinate/instance buffers with conservative range-level
+  // CPU culling. The shader still handles exact clipping and owner masks.
   function spatialStrokes(packet,options) {
     const pointResources=[],textures=new Map(),drawParts=[];
     let maxWidth=1;
@@ -127,15 +127,28 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       }
       const mesh=createThreeGlobeStrokes(THREE,{...options,packet:drawPacket,pointUniforms:points?.uniforms,
         borderUniforms:options.baseBorder&&source.ownerGroups.length?borderUniforms:undefined});
-      drawParts.push({mesh,count:source.count,direct,bounds:index.rootBounds});
+      const {views,size}=createGlobeStrokeRangeViews(THREE,mesh,index);
+      drawParts.push({views,size,count:source.count,direct,index,ranges:[],visible:[]});
     }
-    const resource=spatialResource(drawParts.map(row=>row.mesh),null,(getCuller,currentZoom,stats)=>{
-      stats.segments+=packet.count;stats.strokeBatches+=drawParts.length;stats.ranges+=drawParts.length;
+    const resource=spatialResource(drawParts.flatMap(row=>row.views),null,(getCuller,currentZoom,stats)=>{
+      stats.segments+=packet.count;stats.strokeBatches+=drawParts.length;
       const visible=currentZoom>=(options.minZoom??-2);
       const cull=getCuller(strokePadding(options,maxWidth)+24);
-      for(const {mesh,count,direct,bounds} of drawParts){
-        mesh.visible=visible&&!!bounds&&cull(bounds);
-        if(mesh.visible){stats.visibleRanges++;stats.submittedSegments+=count;stats.strokeDrawCalls++;if(direct)stats.directStrokeSegments+=count;}
+      for(const part of drawParts){
+        const {views,size,index,direct,ranges,visible:previous}=part;
+        stats.ranges+=views.length;
+        ranges.length=0;
+        if(visible)appendGlobeVisibleDrawRanges(index,cull,ranges);
+        // One contiguous run uses the view at its first block, with a
+        // variable instance count. No buffer changes or per-frame VAOs.
+        for(const mesh of previous)mesh.visible=false;
+        previous.length=0;
+        for(let at=0;at<ranges.length;at+=2){
+          const first=ranges[at],count=ranges[at+1]-first,mesh=views[first/size];
+          mesh.geometry.instanceCount=count;mesh.visible=true;previous.push(mesh);
+          stats.visibleRanges++;stats.submittedSegments+=count;stats.strokeDrawCalls++;
+          if(direct)stats.directStrokeSegments+=count;
+        }
       }
       return true;
     },pointResources,packet,{disposeExtra:()=>strokeResources[options.strokeKind]?.delete(resource)});
@@ -164,12 +177,30 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       defines:style==='country'?{COUNTRY_PALETTE:1}:style==='lake'?{HYDRO_PALETTE:1}:{},
       uniforms:{...cameraUniforms,surfaceColor:{value:new THREE.Color(color)},...countryUniforms,minZoom:{value:minZoom},...hydroUniforms},
     });
-    const bounds=packet.spatialBounds??globeSpatialUnion((packet.drawParts??[]).map(row=>row.index.rootBounds));
-    const count=packet.indices.length/3,mesh=createGlobeMesh(THREE,geometry,material,order);
+    const parts=packet.drawParts??[{index:packet.spatial,offset:0}];
+    const bounds=packet.spatialBounds??globeSpatialUnion(parts.map(row=>row.index.rootBounds));
+    const count=packet.indices.length/3,mesh=createGlobeMesh(THREE,geometry,[material],order);
+    const ranges=[],blockCount=parts.reduce((sum,{index})=>sum+(index.drawBlocks?index.drawBlocks.bounds.length/6:1),0);
     const resource=spatialResource([mesh],material,(getCuller,currentZoom,stats)=>{
-      mesh.visible=count>0&&currentZoom>=minZoom&&!!bounds&&getCuller(24)(bounds);
-      stats.triangles+=count;stats.ranges++;
-      if(mesh.visible){stats.submittedTriangles+=count;stats.visibleRanges++;stats.meshDrawCalls++;stats.immutableIndexTriangles+=count;}
+      stats.triangles+=count;stats.ranges+=blockCount;
+      ranges.length=0;let submitted=0;
+      const cull=getCuller(24);
+      if(count>0&&currentZoom>=minZoom&&bounds&&cull(bounds)){
+        for(const {index,offset} of parts)submitted+=appendGlobeVisibleDrawRanges(index,cull,ranges,offset);
+      }
+      mesh.visible=submitted>0;
+      if(mesh.visible){
+        // Three's groups are index ranges of the SAME immutable EBO.
+        // Consecutive visible blocks merge into a single real draw.
+        const groups=geometry.groups,n=ranges.length/2;
+        groups.length=Math.min(groups.length,n);
+        for(let i=0;i<n;i++){
+          const start=ranges[i*2]*3,length=(ranges[i*2+1]-ranges[i*2])*3;
+          if(i<groups.length){groups[i].start=start;groups[i].count=length;}
+          else geometry.addGroup(start,length,0);
+        }
+        stats.submittedTriangles+=submitted;stats.visibleRanges+=n;stats.meshDrawCalls+=n;stats.immutableIndexTriangles+=submitted;
+      }
       return true;
     },[],packet);
     return resource;
