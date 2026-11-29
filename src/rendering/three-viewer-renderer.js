@@ -17,6 +17,7 @@ import { createGlobeTerritorialAssets, globeChunkSetContains, createGlobePlanFai
 import { createGlobeHistoryIndex, globeHistoryMonthKey, createGlobeNeighborPrefetchKey } from './globe-history-index.js';
 import { validateGlobeHistoryDirectory } from './globe-history-catalog.js';
 import { validateGlobePhysicalCatalog } from './globe-physical-catalog.js';
+import { validateGlobeSpatialCatalog } from './globe-spatial-catalog.js';
 import { createGlobeTemporalPresentation } from './globe-temporal-presentation.js';
 import { createGlobePacketTasks, globePacketWorkerCount } from './globe-packet-tasks.js';
 import { createGlobeWorkScheduler, estimateGlobeWorkingBytes } from './globe-work-scheduler.js';
@@ -30,7 +31,7 @@ import { createGlobePhysicalAssets } from './three-globe-physical.js';
 import { GLOBE_FINE_LOD, globeLodEnabled } from './globe-lod.js';
 import { emptyGlobeCost, sumGlobeCosts,
   estimateGlobePlanCost, admitGlobeOptional,
-  globeRenderPixelRatio, createGlobePressureRecovery, isGlobeMemoryPressure } from './globe-active-budget.js';
+  globeRenderPixelRatio, createGlobePressureRecovery } from './globe-active-budget.js';
 
 const copyCamera = (view, backup) => ({...backup, ...view, center:view?.center??(view?.globeRotation&&view.globeRotation.slice(0, 2).map(v => -v))??backup.center});
 
@@ -291,8 +292,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (ready&&!framePreserved&&!presentation.temporalPending()&&acceptedTerritories===territories&&
         publishedMonth===state.timelineCursor&&acceptedPick?.generation===generation&&
         publishedBase&&publishedPhysical&&physical?.spec.identity===publishedPhysical.spec.identity) {
-      cancelRequest('view-geometry');catalog.cancel();
-      pendingView=null;catalog.cancel();
+      cancelRequest('view-geometry');pendingView=null;catalog.cancel();
       basePrepared=publishedBase;physical=publishedPhysical;paint.markHydroStyle();retainCpuResources();
     }
     viewFailures.clear();clearViewPlans();
