@@ -203,7 +203,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(loaded&&!lost)invalidate('three-error-view');
   }
   function retryMapPreparation() {
-    error=null;failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;
+    error=null;failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;initialGlobeFailureContext=-1;
     navigationFallback=draftVisible;
     resetGeometryPressure();clearViewPlans();detailCatalogFailedKey=null;surface?.labels.cancelPending();
     baseFailures.clear();physicalFailures.clear();failedLineLayers.clear();fontFailed=false;
@@ -262,7 +262,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   let outlineBudgetCost=emptyGlobeCost(),outlineBudgetOmitted=0,detailBudgetOmitted=0,optionalPressureBlocked=false;
   const pressureRecovery=createGlobePressureRecovery();
   let pressureRecoveryTimer=null;
-  let gpuPairStage=null,surfacePreparation=null,initialGlobeJob=null,motionPreview=false;
+  let gpuPairStage=null,surfacePreparation=null,initialGlobeJob=null,initialGlobeFailureContext=-1,motionPreview=false;
   let preparationRevision=0;
   function noteFrameInvalidation(reason){
     if(!['three-camera','three-inertia','three-gpu-pair-ready','three-surface-prepared','three-initial-globe-prepared'].includes(reason))preparationRevision++;
@@ -275,14 +275,14 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     preparationQueued=true;
     requestAnimationFrame(()=>setTimeout(()=>{
       preparationQueued=false;if(disposed){preparationQueue.clear();return;}
-      const kind=preparationQueue.has('initial')?'initial':preparationQueue.keys().next().value;
+      const kind=preparationQueue.keys().next().value;
       const work=preparationQueue.get(kind);preparationQueue.delete(kind);
       work?.();schedulePreparation();
     },0));
   }
   function afterVisibleFrame(kind,work){preparationQueue.set(kind,work);schedulePreparation();}
   function prepareInitialPreview(){
-    if(initialGlobeJob||disposed||lost||!surface||!camera||!viewport)return;
+    if(initialGlobeJob||initialGlobeFailureContext===contextRevision||disposed||lost||!surface||!camera||!viewport)return;
     const job={generation,context:contextRevision};initialGlobeJob=job;
     afterVisibleFrame('initial',()=>{
       if(initialGlobeJob!==job)return;
@@ -292,7 +292,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         surface.beginGpuFrame({});
         if(surface.prepareInitialGlobe(camera,viewport.width,viewport.height))invalidate('three-initial-globe-prepared');
         else prepareInitialPreview();
-      }catch(cause){reportOptionalError(cause,'초기 지도 미리보기 준비 실패','PL-THREE-DRAFT');}
+      }catch(cause){initialGlobeFailureContext=contextRevision;reportOptionalError(cause,'초기 지도 미리보기 준비 실패','PL-THREE-DRAFT');}
     });
   }
   // WebGL calls still belong to the main thread. Run mandatory allocation and
