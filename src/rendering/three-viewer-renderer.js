@@ -10,13 +10,13 @@ import { createGlobeLabelContent } from './globe-label-content.js';
 import { PLACE_DISPLAY_ZOOM_FLOOR } from '../map/map-display-zoom.js';
 import { createGlobeCamera } from './globe-camera.js';
 import { createGlobeViewPlanner, catalogCovers } from './globe-view-planner.js';
+import { createGlobeCatalogReader } from './globe-catalog-reader.js';
 import { COUNTRY_LABEL_MIN_ZOOM } from './three-globe-labels.js';
 import { globeTerritoryKey } from './globe-mesh.js';
 import { createGlobeTerritorialAssets, globeChunkSetContains, createGlobePlanFailures, reuseGlobeTerritorialCoverage, reuseGlobePhysicalCoverage } from './globe-view-mesh-assets.js';
 import { createGlobeHistoryIndex, globeHistoryMonthKey, createGlobeNeighborPrefetchKey } from './globe-history-index.js';
-import { validateGlobeHistoryDirectory,collectGlobeHistoryPages } from './globe-history-catalog.js';
-import { validateGlobePhysicalCatalog,collectGlobePhysicalPages } from './globe-physical-catalog.js';
-import { validateGlobeSpatialCatalog,collectGlobeSpatialPages } from './globe-spatial-catalog.js';
+import { validateGlobeHistoryDirectory } from './globe-history-catalog.js';
+import { validateGlobePhysicalCatalog } from './globe-physical-catalog.js';
 import { createGlobeTemporalPresentation } from './globe-temporal-presentation.js';
 import { createGlobePacketTasks, globePacketWorkerCount } from './globe-packet-tasks.js';
 import { createGlobeWorkScheduler, estimateGlobeWorkingBytes } from './globe-work-scheduler.js';
@@ -25,7 +25,7 @@ import { createGlobeObjectQuery, sameGlobePickScene, reconcileGlobeFillPickIndex
 import { createMapPresentationSession } from './map-presentation-session.js';
 import { createThreeGlobeSurface } from './three-globe-surface.js';
 import { createRenderingMetrics } from './rendering-metrics.js';
-import { createRenderPacketCache, renderCacheBudget, createRenderResidencyBudget, createRenderLoadGate, GLOBE_NAVIGATION_CACHE_REUSE } from './render-cache-budget.js';
+import { createRenderPacketCache, renderCacheBudget, createRenderResidencyBudget, createRenderLoadGate } from './render-cache-budget.js';
 import { createGlobePhysicalAssets } from './three-globe-physical.js';
 import { GLOBE_FINE_LOD, globeLodEnabled } from './globe-lod.js';
 import { emptyGlobeCost, sumGlobeCosts,
@@ -43,9 +43,6 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const refs = slots.map(({id}) => normalizeObjectRef({domain:'territorial', type:'entity', id}));
   let historyIndex = createGlobeHistoryIndex({version:1, stride:32, rows:[]}, baseSlots.length);
   let historyLoaded = false, historyCatalogBytes = 0, historyDirectory=null;
-  const baseCatalogSelection=Object.freeze({key:null,pages:[],territorialSource:null,physicalSource:null,bytes:0});
-  let activeCatalogSelection=baseCatalogSelection,catalogViewKey=null,catalogViewRequest=null,catalogMarginFailedKey=null;
-  const activeCatalogKey={};
   const historyCatalogKey = {};
   if (!Number.isSafeInteger(spec.historySlotCount)||spec.historySlotCount<0||!spec.historyCatalog)throw Error('Missing Three.js history catalog');
   const countryCount = baseSlots.length+spec.historySlotCount;
@@ -55,8 +52,6 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // Only the shared residency ceiling reclaims inactive mesh/outline owners.
   }});
   const historyCatalogCache = createRenderPacketCache({byteBudget:Infinity, entryLimit:1});
-  const catalogPages=createRenderPacketCache({byteBudget:cacheBudget.neighborBytes,entryLimit:64,residency,...GLOBE_NAVIGATION_CACHE_REUSE,
-    estimateExtraBytes:value=>value.estimatedBytes});
   const loadGate = createRenderLoadGate({concurrency:cacheBudget.concurrentLoads,byteBudget:cacheBudget.pendingBytes,residency,overflowAllowance:cacheBudget.pendingBytes});
   const workScheduler = createGlobeWorkScheduler({maxConcurrent:globePacketWorkerCount(), residency});
   const hydroMetadataCache = createRenderPacketCache({byteBudget:16*1024*1024, entryLimit:1});
@@ -132,9 +127,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   function clearPreparation() {
     cancelNeighborPrefetch();
-    for (const name of ['country-prefetch','physical-prefetch','territory-apply','view-geometry','catalog-view','neighbor-prefetch','pick-click','pick-hover'])cancelRequest(name);
+    for (const name of ['country-prefetch','physical-prefetch','territory-apply','view-geometry','neighbor-prefetch','pick-click','pick-hover'])cancelRequest(name);
     prefetchTerritoryPlan=prefetchPhysical=pendingView=null;viewFailures.clear();
-    catalogViewKey=catalogViewRequest=catalogMarginFailedKey=null;gpuPairPreparing=false;surface?.cancelGpuActivations();retainCpuResources();
+    catalog.cancel();gpuPairPreparing=false;surface?.cancelGpuActivations();retainCpuResources();
   }
   function cancelOutlines() {
     for (const controller of pendingOutlines.values())controller.abort();
@@ -197,7 +192,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function retryMapPreparation() {
     error=null;failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;initialGlobeFailureContext=-1;
     navigationFallback=draftVisible;
-    resetGeometryPressure();clearViewPlans();catalogMarginFailedKey=null;surface?.labels.cancelPending();
+    resetGeometryPressure();clearViewPlans();catalog.clearFailure();surface?.labels.cancelPending();
     viewFailures.clear();failedLineLayers.clear();fontFailed=false;
     outlineFailed.clear();outlinePlanDirty=true;labelContent.invalidate();
     return invalidate('map-retry');
@@ -271,7 +266,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     physical?.spec.identity??null,view.center,view.zoom,view.bearing,view.pitch,view.roll,
     viewport?.width,viewport?.height,viewport?.dpr,state.layerVisibility.objects,state.layerVisibility.lakes,state.layerVisibility.rivers,bordersNeeded()]);
   const canRestoreGeometry=()=>ready&&!disposed&&!lost&&!error&&!input.isMoving()&&!framePreserved&&!presentation.temporalPending()&&
-    !requestScopes.has('territory-apply')&&!requestScopes.has('view-geometry')&&!requestScopes.has('catalog-view');
+    !requestScopes.has('territory-apply')&&!requestScopes.has('view-geometry')&&!catalog.pending;
   function schedulePressureRecovery() {
     if (!pressureRecovery.active()||pressureRecoveryTimer!==null||!canRestoreGeometry())return;
     const delay=pressureRecovery.nextDelay(pressureViewKey(),residency.pressure());
@@ -296,12 +291,12 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (ready&&!framePreserved&&!presentation.temporalPending()&&acceptedTerritories===territories&&
         publishedMonth===state.timelineCursor&&acceptedPick?.generation===generation&&
         publishedBase&&publishedPhysical&&physical?.spec.identity===publishedPhysical.spec.identity) {
-      cancelRequest('view-geometry');cancelRequest('catalog-view');
-      pendingView=null;catalogViewKey=catalogViewRequest=null;
+      cancelRequest('view-geometry');catalog.cancel();
+      pendingView=null;catalog.cancel();
       basePrepared=publishedBase;physical=publishedPhysical;paint.markHydroStyle();retainCpuResources();
     }
     viewFailures.clear();clearViewPlans();
-    catalogPages.cancelUnused();territorialAssets.cancelUnused();physicalAssets.cancelUnused();
+    catalog.cancelUnused();territorialAssets.cancelUnused();physicalAssets.cancelUnused();
     territorialAssets.releaseWarm();physicalAssets.releaseWarm();
     residency.reclaim(cacheBudget.pendingBytes/2);invalidate('three-same-lod-memory-recovery');return true;
   }
@@ -380,103 +375,13 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const physicalDirectoryFor=identity=>identity===spec.physical.identity?spec.physical:
     historyDirectory?.physicalContexts.find(row=>row.identity===identity);
   const hasPhysicalSource=identity=>Boolean(physicalDirectoryFor(identity));
-  async function readCatalogPage(page,signal,priority) {
-    const row=page.spec,key=page.kind+':'+row.sha256;
-    return catalogPages.read(key,async(readSignal,readPriority)=>({
-      value:await load(row,page.kind,{signal:readSignal,priority:readPriority}),estimatedBytes:row.decodedBytes*3,
-    }),signal,{priority});
-  }
-  const catalogBytes=pages=>pages.reduce((sum,page)=>sum+page.spec.decodedBytes*3,0);
-  async function readCatalogSelection(request,signal,priority=20,claim=null) {
-    if(catalogCovers(activeCatalogSelection,request))return activeCatalogSelection;
-    const bytes=catalogBytes(request.pages);
-    if(claim&&bytes>cacheBudget.totalRenderBytes/4)return null;
-    // Required pages may exceed a heuristic allowance, but the load gate
-    // still bounds real in-flight allocations.
-    if (claim)for (const page of request.pages)
-      if (!catalogPages.has(page.kind+':'+page.spec.sha256)&&!claim(page.spec,page.kind))return null;
-    const results=await Promise.all(request.pages.map(page=>readCatalogPage(page,signal,priority)));
-    signal?.throwIfAborted();
-    const n=request.historical.length,m=n+request.territorial.length;
-    const historical=n?collectGlobeHistoryPages(historyDirectory,request.historical,results.slice(0,n).map(row=>row.value)):null;
-    const territorial=collectGlobeSpatialPages(spec.territorialCatalog,request.territorial,results.slice(n,m).map(row=>row.value));
-    const physical=collectGlobePhysicalPages(request.context,request.physical,results.slice(m).map(row=>row.value));
-    return {...request,territorialSource:territorialAssets.createSelection(territorial,historical),
-      physicalSource:physicalAssets.createDescriptor(request.context,physical),bytes};
-  }
-  async function prepareCatalogSelection(prepared,identity,signal,priority=20,claim=null,visibility=null) {
-    for (;;) {
-      const {padded:request}=navigationCatalogRequests(prepared,identity,visibility);
-      const selection=await readCatalogSelection(request,signal,priority,claim);
-      signal.throwIfAborted();
-      if (!selection||catalogCovers(selection,navigationCatalogRequests(prepared,identity,visibility).needed))return selection;
-      if (claim)return null;
-    }
-  }
-  function activateCatalogSelection(selection) {
-    if (selection===activeCatalogSelection)return;
-    activeCatalogSelection=selection;
-    // The indexed active selection owns its metadata independently of the
-    // reclaimable decoded page cache. Conservatively charge both lifetimes.
-    if (selection.bytes)residency.set(activeCatalogKey,{protected:true,extraBytes:selection.bytes});
-    else residency.remove(activeCatalogKey);
-    residencyDirty=true;clearViewPlans();lastAdmission=null;outlinePlanDirty=true;
-  }
-  function currentCatalogSelection(prepared,identity) {
-    const request=catalogRequest(prepared,identity,null,0);
-    return catalogCovers(activeCatalogSelection,request)?activeCatalogSelection:null;
-  }
-  function navigationCatalogRequests(prepared,identity,visibility=null) {
-    const needed=catalogRequest(prepared,identity,visibility,0);
-    for(const padding of pressureRecovery.active()?[]:navigationMargins()){
-      const padded=catalogRequest(prepared,identity,visibility,padding);
-      if(catalogBytes(padded.pages)<=cacheBudget.totalRenderBytes/4)
-        return {needed,guard:catalogRequest(prepared,identity,visibility,padding/2),padded};
-    }
-    return {needed,guard:needed,padded:needed};
-  }
-  function ensureViewportCatalog(prepared,identity) {
-    const {needed,guard,padded}=navigationCatalogRequests(prepared,identity);
-    const covered=catalogCovers(activeCatalogSelection,needed);
-    if(catalogCovers(activeCatalogSelection,guard))return activeCatalogSelection;
-    // Never hold a complete visible viewport waiting for speculative pages.
-    // While covered, let the useful pending read finish instead of cancelling
-    // it whenever the outer guard band changes.
-    if(catalogViewRequest&&(covered||catalogCovers(catalogViewRequest,needed)))return covered?activeCatalogSelection:null;
-    const request=padded;
-    if(catalogCovers(activeCatalogSelection,request)||covered&&catalogMarginFailedKey===request.key)return activeCatalogSelection;
-    const controller=startRequest('catalog-view'),epoch=generation;
-    catalogViewKey=request.key;catalogViewRequest=request;
-    readCatalogSelection(request,controller.signal).then(selection=>{
-      if(!requestCurrent('catalog-view',controller)||generation!==epoch)return;
-      if(physical){
-        const {needed:current,guard:currentGuard}=navigationCatalogRequests(territories,physical.spec.identity);
-        if(catalogCovers(selection,current)&&(!catalogCovers(activeCatalogSelection,current)||
-          !catalogCovers(activeCatalogSelection,currentGuard)&&catalogCovers(selection,currentGuard)))activateCatalogSelection(selection);
-        catalogMarginFailedKey=null;
-      }
-      invalidate('three-catalog-pages-ready');
-    }).catch(cause=>{
-      if(!requestCurrent('catalog-view',controller)||generation!==epoch)return;
-      // Release remaining consumers when one member of the plan fails.
-      controller.abort();
-      if(physical){
-        const current=catalogRequest(territories,physical.spec.identity,null,0);
-        if(!catalogCovers(activeCatalogSelection,current)){
-          if(catalogCovers(request,current)){if(!recoverGeometryPressure(cause))failMapPreparation(cause);}
-          else invalidate('three-catalog-pages-superseded');
-          return;
-        }
-      }
-      catalogMarginFailedKey=request.key;
-      // A speculative margin failure must not disturb the accepted map.
-      if(!cause?.memoryPressure)reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH');
-    }).finally(()=>{
-      if(requestScopes.get('catalog-view')===controller)catalogViewKey=catalogViewRequest=null;
-      finishRequest('catalog-view',controller);
-    });
-    return covered?activeCatalogSelection:null;
-  }
+  const catalog=createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
+    readHistory:()=>historyDirectory,readScene:()=>({generation,territories,identity:physical?.spec.identity,recovering:pressureRecovery.active()}),
+    onChanged:()=>{residencyDirty=true;clearViewPlans();lastAdmission=null;outlinePlanDirty=true;},
+    onRequiredError:cause=>{if(!recoverGeometryPressure(cause))failMapPreparation(cause);},
+    onOptionalError:cause=>reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH'),invalidate});
+  const {prepare:prepareCatalogSelection,activate:activateCatalogSelection,ensure:ensureViewportCatalog}=catalog;
+
   function initialize() {
     if (pending)return pending;
     pending = (async() => {
@@ -592,7 +497,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   // Warm only verified neighboring geometry/physical states after a
   // committed stable frame. No speculative result changes the active scene.
   function scheduleNeighborPrefetch(month) {
-    if (disposed||lost||input.isMoving()||framePreserved||presentation.temporalPending()||!ready||pendingView||catalogViewKey!==null||!physical||pressureRecovery.active()||lastAdmission?.memoryOverBudget||lastAdmission?.lod!==publishedPhysical?.plan.lod||residency.pressure().protectedBytes>cacheBudget.totalRenderBytes*.75)return;
+    if (disposed||lost||input.isMoving()||framePreserved||presentation.temporalPending()||!ready||pendingView||catalog.pending||!physical||pressureRecovery.active()||lastAdmission?.memoryOverBudget||lastAdmission?.lod!==publishedPhysical?.plan.lod||residency.pressure().protectedBytes>cacheBudget.totalRenderBytes*.75)return;
     const interval = historyLoaded?historyIndex.intervalKey(month):'catalog';
     const key = interval+'|'+Math.sign(monthDirection)+'|'+basePlanKey(basePrepared?.plan??[])+'|'+physical.plan.key;
     if (neighborKey.has(key)||neighborTimer!==null||requestScopes.has('neighbor-prefetch'))return;
@@ -1016,10 +921,10 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // a replacement admission, transition-cost calculation, or new GPU
     // batch plan. Prove coverage against the complete indexed catalog.
     if(moving&&!optionalPressureBlocked&&canRetainPublishedWorld()&&!paint.needsUpdate()&&
-      !pendingView&&!catalogViewRequest&&basePrepared===publishedBase&&physical===publishedPhysical&&
-      lastAdmission?.selection===activeCatalogSelection&&lastAdmission.guardPadding>0&&currentGeometryLod()===publishedPhysical.plan.lod){
+      !pendingView&&!catalog.pending&&basePrepared===publishedBase&&physical===publishedPhysical&&
+      lastAdmission?.selection===catalog.active&&lastAdmission.guardPadding>0&&currentGeometryLod()===publishedPhysical.plan.lod){
       const guard=lastAdmission.guardPadding??0;
-      if(catalogCovers(activeCatalogSelection,catalogRequest(territories,physical.spec.identity,null,guard))){
+      if(catalogCovers(catalog.active,catalogRequest(territories,physical.spec.identity,null,guard))){
         const coverage=publishedCoverage(lastAdmission,guard);
         if(coverage){const result=publishResident(coverage);if(result){navigationStats.coveredFastFrames++;return result;}}
       }
@@ -1270,7 +1175,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     preserveTemporalFrame() {cancelNeighborPrefetch(); framePreserved = true;}, isFramePreserved:() => framePreserved,
     resetProjectRenderState(options) {gpuPairPreparing=false;generation = options.generation; features = null; ready = false; error = null;
         failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;navigationFallback=false;
-        drawnFrame = null; surface?.labels.cancelPending(); clearPreparation(); neighborKey.clear(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); temporalInputs.reset(); paint.resetProject(); labelContent.resetProject(); presentationInputs = null; lastAdmission=activeBudgetStats=null;outlineBudgetKey=null;outlineBudgetCost=emptyGlobeCost();outlineBudgetOmitted=0;optionalPressureBlocked=false;resetGeometryPressure();activateCatalogSelection(baseCatalogSelection);clearViewPlans();presentation.resetForProject(options);},
+        drawnFrame = null; surface?.labels.cancelPending(); clearPreparation(); neighborKey.clear(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); temporalInputs.reset(); paint.resetProject(); labelContent.resetProject(); presentationInputs = null; lastAdmission=activeBudgetStats=null;outlineBudgetKey=null;outlineBudgetCost=emptyGlobeCost();outlineBudgetOmitted=0;optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
     measureWork:metrics.track, measureSyncWork:metrics.run, failMapPreparation,
     reportAncillaryError:reportOptionalError,
     retryMapPreparation, getRuntimeState,
@@ -1281,7 +1186,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         generation:lastFrame.projectGeneration, month:publishedMonth, camera:lastCamera.view, size:lastFrame.size, dpr:lastFrame.dpr,
         territorialSlots:acceptedTerritories.slots, riverDetailChunks:acceptedRiverChunks.length,
         riverDetailSegments:acceptedRiverChunks.reduce((count,row) => count+row.packet.count,0)}:null,
-      navigation:{...navigationStats,basePending:pendingView?.base.length??0,physicalPending:pendingView?.physical.rows.length??0,catalogPending:catalogViewRequest?.pages.length??0},drawCount,drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),
+      navigation:{...navigationStats,basePending:pendingView?.base.length??0,physicalPending:pendingView?.physical.rows.length??0,catalogPending:catalog.pending?.pages.length??0},drawCount,drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),
       geometryLod:{requested:currentGeometryLod(),displayed:acceptedPhysical?.plan.lod??null,finest:GLOBE_FINE_LOD,enabled:lodEnabled},
       activeRenderBudget:activeBudgetStats,geometryPressureRecovery:pressureRecovery.stats(),initialGlobeFrame,
       draftVisible,errorCode:lastFailureCode,viewportError:failedViewport?.cause?.message??null,optionalErrors:[...optionalFaults].map(([kind,cause])=>({kind,code:cause?.code??null,message:cause?.message??String(cause)})),pickingError:pickingFailure?.message??null,
@@ -1291,9 +1196,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       countryLabelCount:surface?.labels.visibleCount(false)??0,
       placeLabelCount:surface?.labels.visibleCount(true)??0, riverDetail:detailStats(),
       labelAtlasEntries:surface?.labels.atlasEntryCount()??0,
-      territorialChunkCache:territorialAssets.stats(), historyCatalog:{loaded:historyLoaded,estimatedBytes:historyCatalogBytes,totalPages:historyDirectory?.pages.length??0},spatialCatalog:{cache:catalogPages.stats(),activePages:activeCatalogSelection.pages.length,activeBytes:activeCatalogSelection.bytes}, historicalMetadata:historyIndex.stats(), temporalPresentation:{...temporalStats, ...temporalReuse}, paintWork:{...paint.stats(), ...outlineStats, ...labelContent.stats()}, physicalCache:physicalAssets.stats(), residentCache:surface?.cacheStats()??null,
+      territorialChunkCache:territorialAssets.stats(), historyCatalog:{loaded:historyLoaded,estimatedBytes:historyCatalogBytes,totalPages:historyDirectory?.pages.length??0},spatialCatalog:catalog.stats(), historicalMetadata:historyIndex.stats(), temporalPresentation:{...temporalStats, ...temporalReuse}, paintWork:{...paint.stats(), ...outlineStats, ...labelContent.stats()}, physicalCache:physicalAssets.stats(), residentCache:surface?.cacheStats()??null,
       labelAtlas:surface?.labels.cacheStats()??null, hydroTextureUploads:surface?.hydroUploadStats()??null, packetWorker:packetTasks.stats(), workScheduler:workScheduler.stats(), residency:residency.stats(), persistence:assetReader.stats(), loadGate:loadGate.stats(), errorMessage:error?.message??null, initialLoading}),
-    dispose() {gpuPairPreparing=false;cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); historyCatalogCache.dispose();catalogPages.dispose();activateCatalogSelection(baseCatalogSelection);historyDirectory=null; territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
+    dispose() {gpuPairPreparing=false;cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); historyCatalogCache.dispose();catalog.dispose();historyDirectory=null; territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
       acceptedPick = drawnFrame = features = basePrepared = publishedBase = pendingView = physical = acceptedPhysical = publishedPhysical = hydroMetadata = null;
       acceptedRiverChunks = []; hydroSlots.clear(); paint.dispose(); temporalInputs.reset(); labelContent.dispose(); clearViewPlans(); surface=null;},
   });
