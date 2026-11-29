@@ -263,6 +263,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const pressureRecovery=createGlobePressureRecovery();
   let pressureRecoveryTimer=null;
   let gpuPairPreparing=false,initialGlobeFailureContext=-1,motionPreview=false,lastMotionPlanAt=-Infinity;
+  let previewCamera=null,previewViewport=null;
   function prepareInitialPreview(){
     if(initialGlobeFailureContext===contextRevision||disposed||lost||!surface||!camera||!viewport)return false;
     try{return surface.prepareInitialGlobe(camera,viewport.width,viewport.height);}
@@ -1208,8 +1209,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const residentDraw=(canonical=false)=>{
       if(!canRetainPublishedWorld()||!surface||!camera||!viewport||frame.projectGeneration!==generation)return false;
       if(canonical&&(paint.needsUpdate()||!surface.hasActivePair(publishedBase.parts,publishedPhysical,territories.view)))return false;
+      if(!canonical&&motionPreview&&previewCamera===camera&&previewViewport===viewport)return false;
       const drawn=metrics.run('three.resident-submit',()=>surface.drawResident(camera,viewport.width,viewport.height,publishedBase.parts,publishedPhysical));
-      if(drawn){motionPreview=true;}
+      if(drawn){motionPreview=true;previewCamera=camera;previewViewport=viewport;}
       return drawn;
     };
     // Deferred uploads/downloads must not leave inertia waiting for a draw.
@@ -1256,10 +1258,10 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (!selection)return defer();
     const targetAdmission=admitView(territories,physical.spec.identity,null,selection);
     lastAdmission=targetAdmission;
-    const retained=(!baseWithinAdmission(basePrepared,targetAdmission)||!physicalWithinAdmission(physical,targetAdmission))?
+    const retained=(moving||!baseWithinAdmission(basePrepared,targetAdmission)||!physicalWithinAdmission(physical,targetAdmission))?
       publishedCoverage(targetAdmission):null;
     const baseReady = ensureVisibleBase(targetAdmission,retained), physicalReady = ensureVisiblePhysical(targetAdmission,retained);
-    const usingPublished=!baseReady||!physicalReady;
+    const usingPublished=!baseReady||!physicalReady||(moving&&!!retained);
     if (usingPublished&&!retained)return defer();
     let admission=usingPublished?retained:targetAdmission;
     const renderBase=usingPublished?publishedBase:basePrepared;
@@ -1274,10 +1276,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         hydroVisibilityKey:JSON.stringify([presentationInputs.hydroItems,presentationInputs.hydroLayers,presentationInputs.builtinHydro]),residentOnly:true};
       drawCount++;input.advanceInertia();return {...base,succeeded:true,presentationReady:true};
     }
-    // During a gesture keep the already published map responsive. Catalog
-    // and CPU packet reads may progress, but a replacement GPU pair is
-    // prepared after movement ends instead of racing every camera sample.
-    if(moving&&canRetainPublishedWorld()&&surface.hasWarmActivePair(publishedBase.parts,publishedPhysical,territories.view))return defer();
+    // Retain an older complete view while moving, but allow a replacement
+    // when the gesture leaves its coverage. Otherwise a long drag would
+    // display missing regions until the pointer was released.
     // The usual settled frame has a single preparation/submission path.
     // Only missing resources consume the existing bounded upload allowance.
     gpuPairPreparing=true;
@@ -1410,7 +1411,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const first = !ready;
     let planChanged=false;
     if (!presentation.commitVisualFrame(frame, () => {
-      ready = true;draftVisible=false;motionPreview=false;navigationFallback=false;lastFrame = frame; lastCamera = draw.camera;
+      ready = true;draftVisible=false;motionPreview=false;previewCamera=previewViewport=null;navigationFallback=false;lastFrame = frame; lastCamera = draw.camera;
       acceptedTerritories = draw.territories; acceptedPhysical = draw.physical; acceptedRiverChunks = draw.riverChunks;
       // Pixel publication and picking are different responsibilities. If
       // an index fails, withdraw picking; never certify stale hit coverage.
@@ -1490,7 +1491,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     hydroFeatureById:id => deps.hydroModel.hydroFeatureById(id),
     admitHydroFeatures:(rows, options) => deps.physicalResources.admitHydroFeatures(rows, options),
   });
-  const displayCamera = () => !draftVisible&&!motionPreview&&acceptedPick?.generation===generation?acceptedPick.camera:camera;
+  const displayCamera = () => motionPreview&&previewCamera?previewCamera:!draftVisible&&acceptedPick?.generation===generation?acceptedPick.camera:camera;
   const projection = Object.freeze({projectCoordinate:coord => displayCamera()?.projectCoordinate(coord)??null,
     projectVisibleCoordinate:(coord, options) => displayCamera()?.projectVisibleCoordinate(coord, options)??null,
     screenToGeo:point => canPickFrame()?acceptedPick.camera.screenToGeo(point):null, geographicBounds:() => camera?.geographicBounds()??null});
@@ -1515,14 +1516,14 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     finishTemporalViewTransition, waitForMapPresentation:presentation.waitForMapPresentation,
     waitForTemporalPresentation:presentation.waitForTemporalPresentation, getProjectGeneration:() => generation,
     preserveTemporalFrame() {cancelNeighborPrefetch(); framePreserved = true;}, isFramePreserved:() => framePreserved,
-    resetProjectRenderState(options) {gpuPairPreparing=false;motionPreview=false;generation = options.generation; features = null; ready = false; error = null;
+    resetProjectRenderState(options) {gpuPairPreparing=false;motionPreview=false;previewCamera=previewViewport=null;generation = options.generation; features = null; ready = false; error = null;
         failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;navigationFallback=false;
         drawnFrame = null; riverDetail?.update([]); riverCamera = null; surface?.labels.cancelPending(); clearPreparation(); neighborKey.clear(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); temporalInputs.reset(); paint.resetProject(); labelContent.resetProject(); presentationInputs = null; lastAdmission=activeBudgetStats=null;outlineBudgetKey=riverBudgetKey=null;outlineBudgetCost=emptyGlobeCost();outlineBudgetOmitted=detailBudgetOmitted=0;optionalPressureBlocked=false;resetGeometryPressure();activateCatalogSelection(baseCatalogSelection);clearViewPlans();presentation.resetForProject(options);},
     measureWork:metrics.track, measureSyncWork:metrics.run, failMapPreparation,
     reportAncillaryError:reportOptionalError,
     retryMapPreparation, getRuntimeState,
     getStats:() => ({...getRuntimeState(), motionPreview,gpuPairPreparing,mapReadiness:readyState(), displayedRevision:ready&&!draftVisible?revision:0, sourceRevision:revision,
-      generation, certifiedRevision:ready&&!draftVisible&&!lost&&!presentation.temporalPending()?revision:null,
+      generation, certifiedRevision:ready&&!draftVisible&&!motionPreview&&!lost&&!presentation.temporalPending()?revision:null,
       frameId:lastFrame?.frameId,
       presentedFrame:ready&&!draftVisible&&lastFrame&&lastCamera&&lastFrame.projectGeneration===generation?{frameId:lastFrame.frameId, viewRevision:lastFrame.viewRevision,
         generation:lastFrame.projectGeneration, month:publishedMonth, camera:lastCamera.view, size:lastFrame.size, dpr:lastFrame.dpr,
