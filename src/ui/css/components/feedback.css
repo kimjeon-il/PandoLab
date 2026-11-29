@@ -279,34 +279,23 @@ body.is-loading .app-root {
   min-height: 0;
   height: auto;
   margin: 0;
-  padding: 6px 12px;
-  border: 1px solid var(--design-color-border);
-  border-radius: var(--ui-radius-pill);
-  background: var(--panel);
-  color: var(--text-strong);
-  box-shadow: none;
-  pointer-events: none;
 }
 .notification-host .action-status strong {
   display: block;
   min-width: 0;
-  font-size: var(--ui-font-sm);
-  font-weight: var(--ui-weight-medium);
-  line-height: 1.35;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
   text-align: left;
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.notification-host .action-status.error { color: var(--danger-text); }
-.notification-host .action-status.warning { color: var(--design-status-working-text); }
+/* Tone is conveyed by wording and ARIA role, not separate surface colors. */
 .notification-host .action-status.ui-snackbar {
   grid-template-columns: minmax(0, 1fr) auto auto;
-  padding: 0 4px 0 10px;
-  border-radius: var(--ui-radius-control);
 }
 .notification-host .action-status.ui-toast:has(.notification-debug-details:not([hidden])) {
   grid-template-columns: minmax(0, 1fr) auto;
-  border-radius: var(--ui-radius-control);
 }
 .notification-host :is(.notification-action, .notification-close) {
   display: grid;
@@ -322,7 +311,7 @@ body.is-loading .app-root {
   background: transparent;
   color: currentColor;
   box-shadow: none;
-  font-size: var(--ui-font-sm);
+  font-size: inherit;
   font-weight: var(--ui-weight-medium);
   white-space: nowrap;
   pointer-events: auto;

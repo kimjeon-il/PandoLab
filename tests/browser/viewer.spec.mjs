@@ -1058,6 +1058,22 @@ test('unsupported WebGL ends initial loading with a visible map error',async({pa
  await expect(page.locator('#actionStatus')).toHaveClass(/ui-snackbar/,{timeout:60000});
  await expect(page.locator('#actionStatus')).toBeVisible();
  await expect(page.locator('#notificationActionBtn')).toHaveText('새로고침');
+ // Compare the computed appearance with the existing tooltip for every tone.
+ const appearance=await page.evaluate(()=>{
+  const notice=document.getElementById('actionStatus'),tooltip=document.getElementById('uiTooltip');
+  const fields=['backgroundColor','color','borderTopColor','borderTopWidth','borderTopLeftRadius',
+    'borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius','boxShadow','fontSize','lineHeight'];
+  const read=element=>Object.fromEntries(fields.map(key=>[key,getComputedStyle(element)[key]]));
+  const original=notice.className,variants={tooltip:read(tooltip),snackbar:read(notice)};
+  try {
+   for(const tone of ['working','success','error','warning','info']){
+    notice.className='ui-status action-status ui-toast '+tone;
+    variants[tone]=read(notice);
+   }
+  }finally{notice.className=original;}
+  return variants;
+ });
+ for(const [kind,style] of Object.entries(appearance))expect(style,kind).toEqual(appearance.tooltip);
  await page.setViewportSize({width:390,height:844});
  await page.locator('#viewer').evaluate(root=>{root.dataset.layout='mobile';});
  await expect(page.locator('#viewer .topbar')).toBeHidden();
