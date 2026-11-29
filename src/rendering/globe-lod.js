@@ -24,20 +24,28 @@ export function globeChunkLod(row) {
 // Estimated chord deviation in physical screen pixels. This is a conservative
 // quality heuristic, not a certified bound for every source polygon or pitch.
 // High zoom always falls back to the exact tier.
-export function selectGlobeLod({zoom, dpr = 1, pitch = 0, enabled = true, previous = null, moving = false} = {}) {
+export function selectGlobeLod({zoom, dpr = 1, pitch = 0, enabled = true, previous = null} = {}) {
   if (!enabled||!Number.isFinite(zoom)||!Number.isFinite(dpr)||dpr<=0||!Number.isFinite(pitch))return GLOBE_FINE_LOD;
   const radians = Math.PI/180;
   const scale = referenceZoomPixelsPerDegree(zoom)/radians*Math.max(1,dpr)
     /Math.max(.5,Math.cos(Math.abs(pitch)*radians));
   for (const lod of GLOBE_LODS) {
     if (lod.id===GLOBE_FINE_LOD)return lod.id;
-    const error = Math.max(1-Math.cos(lod.maxEdgeDegrees*radians/2),lod.riverError);
-    // Motion tolerates a wider estimated screen error, without forcing a
-    // coarse tier at extreme zoom. The stationary hysteresis is independent.
-    const limit = (previous!==null&&lod.id<previous ? .48 : .6)*(moving?4:1);
+    const error = 1-Math.cos(lod.maxEdgeDegrees*radians/2);
+    const limit = previous!==null&&lod.id<previous ? .48 : .6;
     if (scale*error<=limit)return lod.id;
   }
   return GLOBE_FINE_LOD;
+}
+
+// River detail follows its own geometric error, not the polygon tessellation
+// tier, interaction phase, or optional-work budget. Never snap the source
+// network to a spatial grid. The prebuilt tiers preserve exact endpoints.
+export function selectGlobeRiverLod({zoom,dpr=1,pitch=0,enabled=true}={}) {
+  if(!enabled||!Number.isFinite(zoom)||!Number.isFinite(dpr)||dpr<=0||!Number.isFinite(pitch))return GLOBE_FINE_LOD;
+  const radians=Math.PI/180;
+  const scale=referenceZoomPixelsPerDegree(zoom)/radians*Math.max(1,dpr)/Math.max(.5,Math.cos(Math.abs(pitch)*radians));
+  return GLOBE_LODS.find(lod=>scale*lod.riverError<=.6)?.id??GLOBE_FINE_LOD;
 }
 
 // Versioned asset families must contain all tiers. Legacy manifests contain
