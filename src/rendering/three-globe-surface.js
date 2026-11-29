@@ -914,7 +914,9 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     if (activeLimits&&!globeCostFits(actual(),activeLimits)&&!minimumReserved)
       throw globeBudgetError(actual(),activeLimits);
     const optionalFits=()=>!activeLimits||globeCostFits(actual(),activeLimits);
-    const optionalAllowed=kind=>(kind==='rivers'?allowRiverDetail:allowOptional)&&!optionalFaults.has('draw')&&!optionalFaults.has(kind)&&optionalFits();
+    // Ready river chunks were admitted when requested. Do not withdraw them
+    // from a visible frame just because estimated spare draw capacity changed.
+    const optionalAllowed=kind=>(kind==='rivers'?allowRiverDetail:allowOptional&&optionalFits())&&!optionalFaults.has('draw')&&!optionalFaults.has(kind);
     updateGraticule(getCuller,view.zoom,stats);
     const requiredStats={...stats};
     for (const resource of activeSpatialResources)if (resource.optional&&resource!==graticule) {
@@ -951,7 +953,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     updateGpuCamera(globeCamera,width,height);spatialStats=stats;
     try {renderer.render(scene,camera);}
     catch (cause) {
-      if (!allowOptional||optionalFaults.has('draw'))throw cause;
+      if ((!allowOptional||optionalFaults.has('draw'))&&!graticule?.drawReady)throw cause;
       // Shader/driver errors during the combined submission may originate
       // in an optional draw. Verify that the mandatory scene can still draw.
       for(const resource of activeSpatialResources)if(resource.optional&&resource!==graticule){resource.drawReady=false;resource.hideObjects();}

@@ -45,7 +45,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   let historyIndex = createGlobeHistoryIndex({version:1, stride:32, rows:[]}, baseSlots.length);
   let historyLoaded = false, historyCatalogBytes = 0, historyDirectory=null;
   const baseCatalogSelection=Object.freeze({key:null,pages:[],territorialSource:null,physicalSource:null,bytes:0});
-  let activeCatalogSelection=baseCatalogSelection,catalogViewKey=null,catalogViewRequest=null;
+  let activeCatalogSelection=baseCatalogSelection,catalogViewKey=null,catalogViewRequest=null,catalogMarginFailedKey=null;
   let detailCatalogSelection=null,detailCatalogPendingKey=null,detailCatalogFailedKey=null;
   const activeCatalogKey={},detailCatalogKey={};
   const historyCatalogKey = {};
@@ -142,7 +142,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     cancelNeighborPrefetch();
     for (const name of ['country-prefetch','physical-prefetch','territory-apply','physical-view','base-view','catalog-view','neighbor-prefetch','pick-click','pick-hover'])cancelRequest(name);
     prefetchTerritoryPlan = null; prefetchPhysical = null; visiblePhysicalPlan = null; basePreparing = null; baseFailures.clear(); physicalFailures.clear();
-    catalogViewKey=catalogViewRequest=null;gpuPairPreparing=false;clearDetailCatalog();surface?.cancelGpuActivations();retainCpuResources();
+    catalogViewKey=catalogViewRequest=catalogMarginFailedKey=null;gpuPairPreparing=false;clearDetailCatalog();surface?.cancelGpuActivations();retainCpuResources();
   }
   function cancelOutlines() {
     for (const controller of pendingOutlines.values())controller.abort();
@@ -205,7 +205,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function retryMapPreparation() {
     error=null;failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;initialGlobeFailureContext=-1;
     navigationFallback=draftVisible;
-    resetGeometryPressure();clearViewPlans();detailCatalogFailedKey=null;surface?.labels.cancelPending();
+    resetGeometryPressure();clearViewPlans();detailCatalogFailedKey=catalogMarginFailedKey=null;surface?.labels.cancelPending();
     baseFailures.clear();physicalFailures.clear();failedLineLayers.clear();fontFailed=false;
     outlineFailed.clear();outlinePlanDirty=true;labelContent.invalidate();riverCamera=null;
     return invalidate('map-retry');
@@ -623,37 +623,44 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const request=catalogRequest(prepared,identity,null,0);
     return catalogCovers(activeCatalogSelection,request)?activeCatalogSelection:null;
   }
-  function ensureViewportCatalog(prepared,identity) {
+  function navigationCatalogRequests(prepared,identity) {
     const needed=catalogRequest(prepared,identity,null,0);
-    const padded=catalogRequest(prepared,identity);
+    const padded=[192,96].map(padding=>catalogRequest(prepared,identity,null,padding))
+      .find(request=>catalogBytes(request.pages)<=cacheBudget.totalRenderBytes/4)??needed;
+    return {needed,padded};
+  }
+  function ensureViewportCatalog(prepared,identity) {
+    const {needed,padded}=navigationCatalogRequests(prepared,identity);
     const covered=catalogCovers(activeCatalogSelection,needed);
     if(catalogCovers(activeCatalogSelection,padded))return activeCatalogSelection;
     // Never hold a complete visible viewport waiting for speculative pages.
     // While covered, let the useful pending read finish instead of cancelling
     // it whenever the outer guard band changes.
     if(catalogViewRequest&&(covered||catalogCovers(catalogViewRequest,needed)))return covered?activeCatalogSelection:null;
-    const request=catalogBytes(padded.pages)<=cacheBudget.totalRenderBytes/4?padded:needed;
-    if(catalogCovers(activeCatalogSelection,request))return activeCatalogSelection;
+    const request=padded;
+    if(catalogCovers(activeCatalogSelection,request)||covered&&catalogMarginFailedKey===request.key)return activeCatalogSelection;
     const controller=startRequest('catalog-view'),epoch=generation;
     catalogViewKey=request.key;catalogViewRequest=request;
     readCatalogSelection(request,controller.signal).then(selection=>{
       if(!requestCurrent('catalog-view',controller)||generation!==epoch)return;
       if(physical){
-        const current=catalogRequest(territories,physical.spec.identity,null,0);
-        const margin=catalogRequest(territories,physical.spec.identity);
+        const {needed:current,padded:margin}=navigationCatalogRequests(territories,physical.spec.identity);
         if(catalogCovers(selection,current)&&(!catalogCovers(activeCatalogSelection,current)||
           !catalogCovers(activeCatalogSelection,margin)&&catalogCovers(selection,margin)))activateCatalogSelection(selection);
+        catalogMarginFailedKey=null;
       }
       invalidate('three-catalog-pages-ready');
     }).catch(cause=>{
       if(!requestCurrent('catalog-view',controller)||generation!==epoch)return;
       if(physical){
         const current=catalogRequest(territories,physical.spec.identity,null,0);
-        if(catalogCovers(request,current)&&!catalogCovers(activeCatalogSelection,current)){
-          if(!recoverGeometryPressure(cause))failMapPreparation(cause);
+        if(!catalogCovers(activeCatalogSelection,current)){
+          if(catalogCovers(request,current)){if(!recoverGeometryPressure(cause))failMapPreparation(cause);}
+          else invalidate('three-catalog-pages-superseded');
           return;
         }
       }
+      catalogMarginFailedKey=request.key;
       // A speculative margin failure must not disturb the accepted map.
       if(!cause?.memoryPressure)reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH');
     }).finally(()=>{
@@ -667,7 +674,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (detailCatalogSelection) {detailCatalogSelection=null;residency.remove(detailCatalogKey);residencyDirty=true;}
   }
   function detailCatalogRequest(context,lod) {
-    const ids=selectGlobeSpatialPages(context.catalog,{cull:viewCull(strokePadding()),roles:['detail'],zoom:view.zoom,lod});
+    const ids=selectGlobeSpatialPages(context.catalog,{cull:viewCull(strokePadding()+64),roles:['detail'],zoom:view.zoom,lod});
     const ranked=ids.map(id=>({kind:'spatial-catalog-page',id,spec:context.catalog.pages[id].spec,
       bounds:context.catalog.pages[id].bounds})).sort((a,b)=>optionalDistance(a)-optionalDistance(b));
     const pages=[];let bytes=0;
@@ -1347,7 +1354,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     optionalPressureBlocked=optionalPressureBlocked?protectedAndWorking>pressure.byteBudget*.75:protectedAndWorking>=pressure.byteBudget*.9;
     const allowAncillary=ready&&!draftVisible&&!admission.minimumReserved&&!admission.transitionReserved&&!pressureRecovery.active()&&!optionalPressureBlocked&&!optionalFaults.has('draw');
     const allowOptional=!moving&&allowAncillary;
-    const grid={cost:gridWanted?estimateGlobePlanCost(gridBudgetRows):emptyGlobeCost()};
+    const gridCost=gridWanted?estimateGlobePlanCost(gridBudgetRows):emptyGlobeCost();
+    const requiredWithGrid=sumGlobeCosts(requiredCost,gridCost);
     const allowLabels=allowOptional&&!optionalFaults.has('labels');
     let labelLimit=allowLabels?(moving?Math.max(1,Math.floor(admission.limits.labelCandidates/2)):admission.limits.labelCandidates):0;
     if (allowLabels) {
@@ -1365,34 +1373,43 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       labelLimit=0;surface.labels.suppress();
     }
     const outlineCost=optionalWork('outlines',
-      ()=>requestOutlines(admission,sumGlobeCosts(requiredCost,grid.cost),allowOptional&&!optionalFaults.has('outlines')),emptyGlobeCost());
+      ()=>requestOutlines(admission,requiredWithGrid,allowOptional&&!optionalFaults.has('outlines')),emptyGlobeCost());
     if (!allowOptional||optionalFaults.has('outlines')) {
       if (outlineTargets.size||pendingOutlines.size)cancelOutlines();
       // The surface hides optional outlines without rebuilding their cache.
     }
-    const usedOutline=sumGlobeCosts(grid.cost,outlineCost);
     const showRivers=state.layerVisibility.rivers!==false,
-      detailAllowed=showRivers&&allowAncillary&&!optionalFaults.has('rivers');
-    const detailRequest=optionalWork('rivers',()=>detailAllowed?detailCatalogRequest(renderPhysical.spec,admission.lod):null,null);
-    const detailCatalog=optionalWork('rivers',()=>ensureDetailCatalog(detailRequest),null);
-    optionalWork('rivers',()=>{
-      const detailKey=JSON.stringify([requiredCost,usedOutline,admission.limits.optional,allowOptional,detailAllowed,detailRequest?.key,detailCatalog?.key]);
+      detailAllowed=showRivers&&ready&&!draftVisible&&!pressureRecovery.active()&&!optionalPressureBlocked&&!optionalFaults.has('rivers')&&!optionalFaults.has('draw'),
+      prepareDetail=detailAllowed&&allowAncillary;
+    const compatibleDetail=riverContext?.spec.identity===renderPhysical.spec.identity&&riverContext?.plan.lod===admission.lod;
+    const detailRequest=optionalWork('rivers',()=>prepareDetail?detailCatalogRequest(renderPhysical.spec,admission.lod):null,null);
+    const detailCatalog=optionalWork('rivers',()=>prepareDetail?ensureDetailCatalog(detailRequest):null,null);
+    if(!detailAllowed||!compatibleDetail&&!prepareDetail){
+      clearDetailCatalog();if(riverDetail.update([]))residencyDirty=true;riverContext=null;
+    }else if(prepareDetail)optionalWork('rivers',()=>{
+      const detailKey=JSON.stringify([requiredWithGrid,outlineCost,admission.limits.optional,detailRequest?.key,detailCatalog?.key]);
       if (riverCamera!==camera||riverVisible!==showRivers||riverContext!==renderPhysical||riverBudgetKey!==detailKey||riverDetail.retryDue()) {
+        const cull=viewCull(strokePadding()+32);
+        // Already published, compatible lines keep their admission while
+        // they intersect the guard band. Only new tiles spend the residual
+        // optional budget; an outline or margin change cannot evict them.
+        const retained=compatibleDetail?riverDetail.activeEntries().map(entry=>entry.row)
+          .filter(row=>view.zoom>=row.minZoom&&(!row.bounds||cull(row.bounds))):[];
+        const retainedKeys=new Set(retained.map(row=>row.key));
         riverCamera=camera;riverVisible=showRivers;riverContext=renderPhysical;riverBudgetKey=detailKey;
-        const candidates=detailCatalog?physicalAssets.detailPlan(detailCatalog.index,{zoom:view.zoom,lod:admission.lod,strokeCull:viewCull(strokePadding())}):[];
-        const ranked=detailAllowed?[...candidates].sort((a,b)=>optionalDistance(a)-optionalDistance(b)):[];
-        const selected=admitGlobeOptional(ranked,{required:requiredCost,limits:admission.limits,optionalUsed:usedOutline});
-        const keys=new Set(selected.rows.map(row=>row.key));
-        detailBudgetOmitted=candidates.length-keys.size;
-        if (riverDetail.update(candidates.filter(row=>keys.has(row.key))))residencyDirty=true;
+        const candidates=detailCatalog?physicalAssets.detailPlan(detailCatalog.index,{zoom:view.zoom,lod:admission.lod,strokeCull:cull}):[];
+        const ranked=candidates.filter(row=>!retainedKeys.has(row.key)).sort((a,b)=>optionalDistance(a)-optionalDistance(b));
+        const selected=admitGlobeOptional(ranked,{required:requiredWithGrid,limits:admission.limits,
+          optionalUsed:sumGlobeCosts(outlineCost,estimateGlobePlanCost(retained))});
+        const keys=new Set([...retainedKeys,...selected.rows.map(row=>row.key)]);
+        detailBudgetOmitted=candidates.filter(row=>!keys.has(row.key)).length;
+        if (riverDetail.update([...retained,...selected.rows]))residencyDirty=true;
       }
       if (!riverDetail.prepareGpuUploads())invalidate('three-river-gpu-stage');
     });
-    if (!detailAllowed||optionalFaults.has('rivers')) {
-      clearDetailCatalog();if(riverDetail.update([]))residencyDirty=true;
-    }
+    if(optionalFaults.has('rivers')){clearDetailCatalog();if(riverDetail.update([]))residencyDirty=true;riverContext=null;}
     activeBudgetStats={requestedLod:targetAdmission.requestedLod,targetLod:targetAdmission.lod,admittedLod:admission.lod,
-      moving,usingPublishedCoverage:usingPublished,labelCandidateLimit:labelLimit,detailDeferred:showRivers&&(!detailAllowed||!detailCatalog),detailCatalogOmitted:detailRequest?.omitted??0,
+      moving,usingPublishedCoverage:usingPublished,labelCandidateLimit:labelLimit,detailDeferred:showRivers&&(!prepareDetail||!detailCatalog),detailCatalogOmitted:detailRequest?.omitted??0,
       budgetLimited:admission.budgetLimited,targetExceeded:admission.targetExceeded,
        minimumReserved:admission.minimumReserved===true,essentialOnly:admission.essentialOnly===true,memoryRecovery:pressureRecovery.active(),transitionReserved:admission.transitionReserved===true,
       limits:admission.limits,

@@ -430,7 +430,7 @@ test('Viewer graticule can be hidden and restored on the globe',async({page})=>{
  await expect.poll(async()=>(await canvas.screenshot()).equals(initial)).toBe(true);
 });
 
-test('Three globe keeps the graticule visible on every covered navigation frame',async({page})=>{
+test('Three globe keeps tiles and the graticule visible on every covered navigation frame',async({page})=>{
   await open(page);
   await goToCoordinate(page,[10,45],4);
   const grid=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().spatialRendering?.graticuleDrawCalls??0);
@@ -444,6 +444,11 @@ test('Three globe keeps the graticule visible on every covered navigation frame'
       await page.mouse.move(x+step*12,y+step*3);
       await ready(page,'covered graticule drag '+step,{afterFrame:after});
       expect(await grid()).toBeGreaterThan(0);
+      const expected=COUNTRY_DEFAULT_COLORS.FRA.slice(1).match(/../g).map(value=>parseInt(value,16));
+      await expect.poll(async()=>{
+        const pixel=await readGeographicPixel(page,[3.12,45.78]);
+        return pixel?Math.max(...pixel.map((value,i)=>Math.abs(value-expected[i]))):Infinity;
+      },{message:'France must remain filled while the map is moving'}).toBeLessThanOrEqual(2);
     }
   }finally{await page.mouse.up();}
   await ready(page,'settled graticule',{settled:true});
