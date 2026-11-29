@@ -128,7 +128,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     return {mesh,texture,output,capacity,subset,direct,names,sourceGroups:new Set(chunk.roles.keys()),membershipRevision:chunk.membershipRevision,roleRevision:-1,ranges:null};
   }
   function ensureGpu(chunk,needed) {
-    const gpu=chunk.gpu,part=partitions[chunk.id].packet,capacity=outlineInstanceCapacity(gpu?.capacity??0,needed,part.count);
+    const gpu=chunk.gpu,part=partitions[chunk.id].packet,capacity=gpu?.capacity>=needed?gpu.capacity:outlineInstanceCapacity(gpu?.capacity??0,needed,part.count);
     const direct=useDirectGlobeStrokeAttributes({count:capacity});
     if (gpu&&gpu.capacity===capacity&&gpu.direct===direct&&(direct||gpu.membershipRevision===chunk.membershipRevision))
       return gpu;
@@ -174,7 +174,6 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
       if (!partition.index.rootBounds||!cull(partition.index.rootBounds)) {hideMesh(chunk); continue;}
       const prior=chunk.selected,selected=selectedOwnerRanges(chunk);
       if(prior!==selected)markChunk(chunk);
-      stats.submittedSegments+=selected.count; stats.visibleRanges+=selected.leaves;
       if (!selected.count) {hideMesh(chunk); continue;}
       const gpu=residentOnly?chunk.gpu:ensureGpu(chunk,selected.count);
       if(!gpu||residentOnly&&(gpu.ranges!==selected.ranges||gpu.roleRevision!==chunk.roleRevision)){hideMesh(chunk);continue;}
@@ -209,10 +208,10 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
         }else stats.compactionUploadBytes+=applyGlobeDrawWrites(mesh.geometry.getAttribute('ownerGroup'), writes);
         gpu.ranges = selected.ranges; gpu.roleRevision = chunk.roleRevision; markChunk(chunk);
       }
+      stats.submittedSegments+=selected.count;stats.visibleRanges+=selected.leaves;
       stats.strokeDrawCalls++; if (gpu.direct)stats.directStrokeSegments+=selected.count;
       mesh.geometry.instanceCount = selected.count;
-      if (!mesh.visible) {mesh.visible = true; markChunk(chunk);}
-      chunk.lastUsed = lastUsed = performance.now();
+      if (!mesh.visible) {mesh.visible = true;chunk.lastUsed=lastUsed=performance.now();markChunk(chunk);}
     }
   }
   function chunkFootprint(chunk) {

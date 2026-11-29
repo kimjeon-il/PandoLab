@@ -216,7 +216,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
   const candidateGroups = [{source:null, rows:[], index:createGlobeLabelSpatialIndex([])}, {source:null, rows:[], index:createGlobeLabelSpatialIndex([])}];
   const sdfTasks = createSdfTasks({scheduler:workScheduler});
   let placed = [], previous = new Set(), lastCamera = null, cacheDirty = true, lastComplete = true, lastStrict = false, lastCandidateLimit=Infinity,disposed = false;
-  let layoutCache = null, candidateRevision = 0, candidateWindow=null, lastMoving=false, motionLayoutRevision=0;
+  let layoutCache = null, candidateRevision = 0, candidateWindow=null, lastMoving=false, motionLayoutRevision=0,lastMotionWarm=-Infinity;
   let pendingSdf = null, desiredKeys = new Set(), pendingMaskBytes = 0;
   const sdfRecovery = createGlobeLabelSdfRecovery();
   let activePages = new Set(),hitSnapshot=()=>null,layoutStats={},visibleKeys=new Set(),batchCreationPending=false;
@@ -354,27 +354,29 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     const old = pendingSdf; pendingSdf = null; pendingMaskBytes = 0;
     old.controller.abort(); cacheDirty = true;
   }
-  function prepareMissing(layout,{moving=false}={}) {
-    desiredKeys = new Set(layout.map(row => row.atlasKey));
+  function prepareMissing(layout,{moving=false,warm=[]}={}) {
+    const wanted=moving?[...layout,...warm]:layout;
+    desiredKeys = new Set(wanted.map(row => row.atlasKey));
     // A moving viewport can briefly leave and re-enter a glyph's range.
     // Finish already admitted bounded SDF work instead of restarting it.
     if (pendingSdf&&moving)for(const key of pendingSdf.labels.keys())desiredKeys.add(key);
     if (pendingSdf&&![...pendingSdf.labels.keys()].some(key => desiredKeys.has(key)))cancelSdf();
     const missing = new Map();
-    for (const row of layout)if (!cachedRun(row.atlasKey))missing.set(row.atlasKey, row);
+    for (const row of wanted)if (!cachedRun(row.atlasKey))missing.set(row.atlasKey, row);
     if (!missing.size)return true;
-    if (pendingSdf||sdfRecovery.error||moving)return false;
+    if (pendingSdf||sdfRecovery.error)return false;
     const labels = new Map(); let bytes = 0;
     for (const label of missing.values()) {
       const estimate = label.width*label.height;
-      if (labels.size&&(labels.size>=24||bytes+estimate>512*1024))break;
+      if (labels.size&&(labels.size>=(moving?6:24)||bytes+estimate>(moving?128:512)*1024))break;
       labels.set(label.atlasKey, label); bytes+=estimate;
     }
     const controller = new AbortController(), job = {controller, labels};
-    pendingSdf = job; pendingMaskBytes = bytes; cacheDirty = true;
     // Reserve before rasterization; include RGBA readback, alpha mask,
     // two distance arrays, result and possible atlas page allocation.
-    const release = residency?.reserve(bytes*14+2*size*size, {kind:'label-sdf', trimFirst:false})??(() => {});
+    const release=residency?residency.reserve(bytes*14+2*size*size,{kind:'label-sdf',optional:moving,trimFirst:false}):()=>{};
+    if(!release)return false;
+    pendingSdf=job;pendingMaskBytes=bytes;cacheDirty=true;
     const yieldTask = () => new Promise(resolve => setTimeout(resolve, 0));
     async function masksFor(list) {
       const rows = [];
@@ -382,7 +384,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       rasterOwner.reset(); return rows;
     }
     const execute = async() => {
-      const priority = lastStrict?25:8;
+      const priority = lastStrict?25:moving?-5:8;
       if (sdfRecovery.fallback) {
         const workspace = createGlobeDistanceWorkspace(), result = [];
         // Bound local fallback to one label at a time and yield to input.
@@ -601,17 +603,22 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       let hitGrid=null;
       // During a gesture, cached glyphs compete only with cached glyphs.
       // An unavailable SDF must not displace a label already on screen.
-      let candidates=visible;
+      let candidates=visible,warm=[];
       if(moving){
         candidates=visible.filter(row=>cachedRun(row.atlasKey));
+        if(!pendingSdf&&performance.now()-lastMotionWarm>=150){
+          lastMotionWarm=performance.now();
+          const missing=visible.filter(row=>!cachedRun(row.atlasKey)).slice(0,32);
+          warm=placeGlobeLabels(missing,camera,{width,height},previous,null,measureLabel,null,128*1024).slice(0,6);
+        }
         counters.motionLayouts++;motionLayoutRevision++;
       }
       stats.budgetCandidates=Math.min(candidates.length,candidateLimit);stats.budgetOmitted=visible.length-stats.budgetCandidates;
       const layout=placeGlobeLabels(candidates.slice(0,candidateLimit),camera,{width,height},previous,(cells,columns,cellSize)=>{hitGrid={cells,columns,cellSize};},measureLabel,stats,Math.floor(byteBudget/4));
-      layoutCache={camera,width,height,revision:candidateRevision,candidateLimit,moving,layout,hitGrid,stats};
+      layoutCache={camera,width,height,revision:candidateRevision,candidateLimit,moving,layout,hitGrid,stats,warm};
     }
     const {layout,stats}=layoutCache;layoutStats={...stats,moving,motionLayoutRevision};
-    lastComplete=prepareMissing(layout,{moving});
+    lastComplete=prepareMissing(layout,{moving,warm:layoutCache.warm});
     layoutStats.pending = layout.filter(row => !cachedRun(row.atlasKey)).length;
     // Initial/temporal frames retain the previous label buffers until the
     // entire exact placement has a ready SDF. Moving frames may display

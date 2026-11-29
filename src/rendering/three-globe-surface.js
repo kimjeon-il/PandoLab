@@ -89,7 +89,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     geometry.update(getCuller,globeCamera.view.zoom,stats);
     const requiredStats={...stats};
     const allowed=kind=>allowOptional&&!optionalFaults.has('draw')&&!optionalFaults.has(kind);
-    geometry.updateOutlines(getCuller,stats,keepOutlines||allowed('outlines'),residentOnly);
+    geometry.updateOutlines(getCuller,stats,keepOutlines||allowed('outlines'),residentOnly&&!keepOutlines);
     if(optionalFaults.has('outlines'))geometry.suppressOutlines();
     if((keepLabels||allowed('labels'))&&!optionalFaults.has('labels')&&!optionalFaults.has('draw')){
       try{labels.flushUploads();}catch(cause){labels.suppress();onOptionalError('labels',cause);}

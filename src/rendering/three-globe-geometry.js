@@ -372,14 +372,14 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
       pendingPhysicalActivation=null;
     }
   }
-  const outlineCache = new Map();
+  const outlineCache = new Map(),outlineKeys=new WeakMap();
   let paintedOutlines = new Set();
   function installOutlines(key, data, {slot = null, order = 0, count = 1} = {}) {
     if (outlineCache.has(key))return;
     const outline=createGlobeOutlineCache(THREE,{scene,...data,strokeOptions,maxTextureSize:maxPointTextureSize,
       orderForChunk:(part,parts)=>6+.9*((slot===null?0:slot+1)+(order+(part+1)/(parts+1))/Math.max(1,count))/(countryCount+1),
       residency,gpuFrameBudget,onResidencyChange:()=>{dirtyOutlineOwners.set(outline,key);}});
-    outlineCache.set(key, outline); dirtyOutlineOwners.set(outline, key);
+    outlineCache.set(key, outline);outlineKeys.set(outline,key);dirtyOutlineOwners.set(outline,key);
   }
   function setOutlinePaint(requested, styles, color) {
     const targets = new Map();
@@ -387,8 +387,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
       const target = touchRenderCache(outlineCache, key); if (target)targets.set(target, roles);
     }
     for(const target of paintedOutlines)if(!targets.has(target)){
-      target.suppress();
-      for(const [key,entry] of outlineCache)if(entry===target){dirtyOutlineOwners.set(target,key);break;}
+      target.hide();dirtyOutlineOwners.set(target,outlineKeys.get(target));
     }
     paintedOutlines = new Set([...targets].filter(([target, local]) => target.paint(local, styles, color)).map(([target]) => target));
   }

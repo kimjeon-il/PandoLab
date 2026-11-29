@@ -299,7 +299,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     readScene:()=>({valid:ready&&!disposed&&!lost&&!error&&!framePreserved&&!presentation.temporalPending()&&!pressureRecovery.active(),
       camera,generation,territories:geometry.territories,identity:geometry.physical?.spec.identity})});
   const reportError=(...args)=>deps.feedback.reportOperationError(...args);
-  const outlines=createGlobeOutlinePresentation({paint,territorialAssets,planner,readScene:()=>({ready,camera,surface,disposed}),invalidate,reportError});
+  const outlines=createGlobeOutlinePresentation({paint,territorialAssets,planner,readScene:()=>({ready,camera,viewport,surface,disposed}),invalidate,reportError});
   const styles=createGlobePresentationSync({state,readPreferences:()=>deps.preferences.userPreferences,readActiveSlots:()=>geometry.activeSlotByKey,paint,labelContent});
   const labelFont=createGlobeLabelFont({state,readView:()=>view,isDisposed:()=>disposed,labelContent,invalidate,reportError});
 

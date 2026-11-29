@@ -60,8 +60,9 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       if(!canRetainPublishedWorld()||!surface||!camera||!viewport||frame.projectGeneration!==generation||
         paint.needsUpdate()||!surface.hasActivePair(geometry.publishedBase.parts,geometry.publishedPhysical,geometry.territories.view))return false;
       const keepLabels=prepareFrameLabels(lastAdmission?.limits.labelCandidates??0,true,!optionalPressureBlocked);
+      const keepOutlines=prepareFrameOutlines(lastAdmission,activeCost(geometry.publishedBase.plan,geometry.publishedPhysical.plan),!optionalPressureBlocked);
       return metrics.run('three.resident-submit',()=>surface.drawResident(camera,viewport.width,viewport.height,geometry.publishedBase.parts,geometry.publishedPhysical,
-        outlines.canRetain(currentGeometryLod())&&!optionalPressureBlocked,keepLabels,optionalFaults));
+        keepOutlines,keepLabels,optionalFaults));
     };
     // Do not paint a newly exposed area with an incomplete old world. Hold
     // the last complete canvas until coverage and resources are verified.
@@ -179,6 +180,11 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
         return true;
       },false);
     }
+    function prepareFrameOutlines(admission,requiredCost,allowed){
+      if(!admission)return false;
+      const gridCost=gridWanted?estimateGlobePlanCost(gridBudgetRows):emptyGlobeCost();
+      return optionalWork('outlines',()=>outlines.request(admission,sumGlobeCosts(requiredCost,gridCost),allowed&&!optionalFaults.has('draw')),false);
+    }
     function prepareSurface(){
     const requiredCost=activeCost(renderBase.plan,renderPhysical.plan);
     if(lastCamera!==camera||acceptedTerritories!==geometry.territories||acceptedPhysical!==renderPhysical)onPickingChanged();
@@ -186,14 +192,10 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();setOptionalBlocked(optionalPressureBlocked);
     const allowAncillary=ready&&!draftVisible&&!pressureRecovery.active()&&!optionalPressureBlocked&&!optionalFaults.has('draw');
     const allowOptional=!moving&&allowAncillary;
-    const gridCost=gridWanted?estimateGlobePlanCost(gridBudgetRows):emptyGlobeCost();
-    const requiredWithGrid=sumGlobeCosts(requiredCost,gridCost);
     const labelLimit=allowAncillary&&!optionalFaults.has('labels')?admission.limits.labelCandidates:0;
     const keepLabels=prepareFrameLabels(labelLimit,moving,allowAncillary);
     if(!keepLabels&&optionalPressureBlocked)labelContent.invalidate({countries:false});
-    const keepOutlines=moving&&outlines.canRetain(admission.lod)&&!optionalPressureBlocked&&!optionalFaults.has('outlines');
-    if(!moving)optionalWork('outlines',()=>outlines.request(admission,requiredWithGrid,allowOptional&&!optionalFaults.has('outlines')));
-    else if(optionalPressureBlocked||outlines.needsCancel(admission.lod)){if(outlines.hasWork())outlines.cancel();}
+    const keepOutlines=prepareFrameOutlines(admission,requiredCost,allowAncillary);
     activeBudgetStats={requestedLod:targetAdmission.requestedLod,targetLod:targetAdmission.lod,admittedLod:admission.lod,
       moving,usingPublishedCoverage:usingPublished,labelCandidateLimit:labelLimit,memoryOverBudget:admission.memoryOverBudget,memoryRecovery:pressureRecovery.active(),
       limits:admission.limits,
