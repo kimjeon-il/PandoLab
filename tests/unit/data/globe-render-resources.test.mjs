@@ -736,3 +736,20 @@ test('coarse browser hints alone do not activate measured frame pressure',async(
   for(let i=0;i<120;i++)quality.recordFrame(4,{frameIntervalMs:16});
   assert.equal(quality.profile().framePressure,false);
 });
+
+
+test('unchanged protected cache metadata does not re-account backing buffers',async()=>{
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const ledger=createRenderResidencyBudget(1024),buffers=new Set([new ArrayBuffer(16)]),evict=()=>{};
+  ledger.set('packet',{buffers,extraBytes:4,protected:true,lastUsed:1,evict});
+  const before=ledger.stats();
+  ledger.set('packet',{buffers,extraBytes:4,protected:true,lastUsed:2,evict});
+  assert.equal(ledger.stats().updates,before.updates);
+  assert.equal(ledger.stats().totalBytes,20);
+  ledger.set('packet',{buffers,extraBytes:4,protected:false,lastUsed:3,evict});
+  assert.equal(ledger.stats().protectedBytes,0);
+  const release=ledger.reserve(32);
+  assert.equal(ledger.stats().workingBytes,32);
+  release();assert.equal(ledger.stats().workingBytes,0);
+  ledger.dispose();
+});
