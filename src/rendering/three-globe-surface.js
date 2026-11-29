@@ -381,7 +381,15 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       }))});
     }
     const count = packet.count;
-    const resource = spatialResource(drawParts.map(row => row.mesh), null, (getCuller, currentZoom, stats) => {
+    const residentFields=['segments','strokeBatches','ranges','visibleRanges','submittedSegments','strokeDrawCalls','directStrokeSegments'];
+    let residentStats=null,residentOwnerRevision=-1;
+    const resource = spatialResource(drawParts.map(row => row.mesh), null, (getCuller, currentZoom, stats,residentOnly=false) => {
+      const ownerRevision=options.baseBorder?borderVisibilityRevision:0;
+      if(residentOnly&&!options.optional&&resource.drawReady&&residentStats&&residentOwnerRevision===ownerRevision){
+        for(const field of residentFields)stats[field]+=residentStats[field];
+        return true;
+      }
+      const before=options.optional?null:residentFields.map(field=>stats[field]);
       // Required strokes are immutable at the viewport-chunk level. The
       // shader clips them to the live camera; only owner changes can require
       // compaction. Optional detail retains its finer culling.
@@ -428,6 +436,10 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
         stats.submittedSegments+=total;
         if (total) {stats.strokeDrawCalls++; if (direct)stats.directStrokeSegments+=total;}
       }
+      if(before&&complete){
+        residentStats=Object.fromEntries(residentFields.map((field,i)=>[field,stats[field]-before[i]]));
+        residentOwnerRevision=ownerRevision;
+      }else residentStats=null;
       return complete;
     }, pointResources, packet, {optional:Boolean(options.optional),workspace:() => drawParts.flatMap(row => [row.prior,row.pending?.ranges,...row.parts.flatMap(part => part.selection.footprint())]), disposeExtra:() => strokeResources[options.strokeKind]?.delete(resource)});
     if (options.strokeKind)strokeResources[options.strokeKind].add(resource);
