@@ -53,7 +53,7 @@ test('a failed optional place refresh is reported without failing an already-rea
   } finally {domain.dispose();globalThis.requestAnimationFrame=previous;}
 });
 
-test('quality sampling measures only committed frames and excludes waits and independent idle paints',async()=>{
+test('quality sampling excludes non-interactive waits and independent idle paints',async()=>{
   const previous=globalThis.requestAnimationFrame,queued=[],samples=[];
   globalThis.requestAnimationFrame=callback=>{queued.push(callback);return queued.length;};
   let deferred=true;
@@ -67,7 +67,9 @@ test('quality sampling measures only committed frames and excludes waits and ind
   });
   try {
     domain.invalidateView('waiting');queued.shift()(16);
-    assert.deepEqual(samples,[{duration:0,waiting:true}]);
+    assert.equal(samples.length,1);
+    assert.equal(samples[0].waiting,true);assert.equal(samples[0].moving,false);
+    assert.equal(samples[0].frameIntervalMs,0);
     deferred=false;
     domain.invalidateView('ready');queued.shift()(32);
     domain.invalidateView('idle-repaint');queued.shift()(5000);
@@ -186,4 +188,28 @@ test('compact notifications hide controls on plain toasts and retain actions and
     assert.equal(action.hidden,true);assert.equal(close.hidden,false);assert.equal(details.hidden,false);
     close.listeners.get('click')();assert.equal(notice.classList.contains('hidden'),true);
   }finally{notifications.dispose();}
+});
+
+test('deferred motion contributes to quality sampling without committing the frame',()=>{
+  const previous=globalThis.requestAnimationFrame,queued=[],samples=[];
+  globalThis.requestAnimationFrame=callback=>{queued.push(callback);return queued.length;};
+  let deferred=true,previewRendered=false,commits=0;
+  const domain=createViewerRenderingDomain({
+    mapRenderer:{loaded:true,getRuntimeState:()=>({mapReady:true,webglContextLost:false,moving:true}),
+      setSelection(){},renderFrame:()=>({deferred,previewRendered}),canPresentVisualFrame:()=>true,
+      commitVisualFrame:()=>{commits++;return true;},failMapPreparation:error=>assert.fail(error),
+      reportAncillaryError:error=>assert.fail(error)},
+    selectionDomain:{snapshot:()=>({})},prepareView:({frameId})=>({frameId}),
+    labelResources:{preparePlaces:()=>new Promise(()=>{}),beginPlaceInteraction(){},disposePlaces(){}},
+    onFrameSample:(duration,details)=>samples.push({duration,...details}),
+  });
+  try{
+    domain.invalidateView('blocked');queued.shift()();
+    assert.equal(samples[0].moving,true);assert.equal(samples[0].waiting,true);
+    assert.ok(samples[0].frameIntervalMs>=0);assert.equal(commits,0);
+    previewRendered=true;domain.invalidateView('preview');queued.shift()();
+    assert.equal(samples[1].waiting,false);assert.equal(commits,0);
+    deferred=false;domain.invalidateView('canonical');queued.shift()();
+    assert.equal(commits,1);
+  }finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
 });
