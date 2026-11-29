@@ -868,8 +868,11 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     // Retain already uploaded detailed rivers at the same accepted LOD;
     // only labels, outlines and the grid are suspended during a gesture.
     for(const resource of activeSpatialResources)if(resource.optional){
-      if(allowRiverDetail&&resource!==graticule&&resource.drawReady)resource.update(getCuller,globeCamera.view.zoom,stats,true);
-      else{resource.drawReady=false;resource.hideObjects();}
+      if(allowRiverDetail&&resource!==graticule&&resource.drawReady){
+        try{resource.drawReady=resource.update(getCuller,globeCamera.view.zoom,stats,true)!==false;}
+        catch(cause){resource.drawReady=false;onOptionalError('rivers',cause);}
+        if(!resource.drawReady)resource.hideObjects();
+      }else{resource.drawReady=false;resource.hideObjects();}
     }
     if(!residentDrawMode){
       for(const outline of paintedOutlines)outline.suppress();
@@ -890,7 +893,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       requiredReady&&=resource.drawReady;
     }
     if (!requiredReady)return false;
-    const actual=()=>({triangles:stats.triangles,segments:stats.segments,
+    const actual=()=>({triangles:stats.submittedTriangles,segments:stats.submittedSegments,
       drawCalls:stats.meshDrawCalls+stats.strokeDrawCalls,bytes:0,chunks:0});
     // Mandatory coverage has priority over every optional draw. At minimum
     // precision, an imperfect count estimate cannot invalidate the map.
