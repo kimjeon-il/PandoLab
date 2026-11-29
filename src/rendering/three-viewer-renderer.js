@@ -235,7 +235,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       if (generation!==expectedGeneration||!canRestoreGeometry())return;
       if (!pressureRecovery.restore(pressureViewKey(),residency.pressure())) {schedulePressureRecovery();return;}
       cancelNeighborPrefetch();viewFailures.clear();
-      clearViewPlans();outlines.invalidatePlan();labelContent.invalidate();
+      clearViewPlans();outlines.retry();labelContent.invalidate();
       invalidate('three-refine-after-memory-recovery');
     },delay);
   }
@@ -415,10 +415,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       planChanged=geometry.publish(draw,first);
     })) {drawing.discard(); return false;}
     if (!firstCanonicalFrame)firstCanonicalFrame=true;
-    input.onFramePresented();
     if(draw.residentOnly){
       afterPublication('cache-retirement',()=>reconcileResidency({moving:true}));
-      revision++;optionalWork('render-observer',()=>input.emit('render'));return true;
+      revision++;optionalWork('render-observer',()=>input.emit('render'));input.onFramePresented();return true;
     }
     // GPU disposal/cache cleanup follows publication. A cleanup exception
     // cannot retroactively reject the successfully displayed frame.
@@ -440,7 +439,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (monthChanged)invalidate('three-adjacent-viewport-chunks');
     if (pressureRecovery.active())schedulePressureRecovery();
     else optionalWork('prefetch',()=>neighbor.schedule(month));
-    revision++;optionalWork('render-observer',()=>input.emit('render'));return true;
+    revision++;optionalWork('render-observer',()=>input.emit('render'));input.onFramePresented();return true;
   }
   async function hydroFeaturesForSlots(slots, waterFeatures, signal) {
     if (!slots.size)return waterFeatures;

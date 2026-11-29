@@ -4,11 +4,15 @@ const span = ([a, b]) => Math.max(1, Math.hypot(a[0]-b[0], a[1]-b[1]));
 export function createGlobeViewerInput({
   getCamera, getViewport, setCamera, invalidate, beforeMovement, onMovementStart, onMovementEnd, signal,
   now=()=>performance.now(),reducedMotion=()=>matchMedia('(prefers-reduced-motion: reduce)').matches,
+  requestFrame=fn=>globalThis.requestAnimationFrame(fn),cancelFrame=id=>globalThis.cancelAnimationFrame(id),
 }) {
   const events = new Map(), pointers = new Map();
   let moving = false, moveTimer, velocity, pointerTravel = 0, lastPointerMove = 0, pending = null;
-  let motion=null,waitingForFrame=false,waitingSince=0,catchingUp=false;
-  const backlogStats={heldFrames:0,catchupSteps:0,coalescedGestures:0,retargets:0};
+  let motion=null,waitingForFrame=false,waitingSince=0,catchingUp=false,endRequested=false;
+  const queued=[];
+  let hoverEvent=null,hoverFrame=null,screenRect=null,rectViewport=null;
+  const clearGestures=()=>{pending=null;queued.length=0;};
+  const backlogStats={heldFrames:0,catchupSteps:0,coalescedGestures:0,retargets:0,hoverEvents:0,hoverDispatches:0,gestureSwitches:0};
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
   function recordMotion(kind,from,to,zoom){
     const time=now(),prior=motion?.kind===kind&&time-motion.time<140?motion:null;
@@ -36,6 +40,7 @@ export function createGlobeViewerInput({
   // Coalesce event bursts before the next map frame. Camera math and
   // invalidation must not scale with the input device's sampling rate.
   function flushInput(){
+    screenRect=null;
     const gesture=pending,camera=getCamera();
     if(waitingForFrame||!gesture||!camera)return false;
     const viewport=getViewport(),panLimit=Math.max(24,Math.min(catchingUp?64:128,Math.min(viewport.width,viewport.height)*.2));
@@ -46,71 +51,102 @@ export function createGlobeViewerInput({
     const next=gesture.kind==='wheel'?camera.zoomAt(to,delta):
       gesture.kind==='pinch'?camera.drag(gesture.from,to).zoomAt(to,delta):
       camera.drag(gesture.from,to);
-    if(ratio>=1)pending=null;
+    if(ratio>=1)pending=queued.shift()??null;
     else {pending={...gesture,from:to,zoom:gesture.zoom-delta};backlogStats.catchupSteps++;}
     setCamera(next,{invalidateFrame:false});return true;
   }
   function queueGesture(kind,from,to,zoom=0){
     recordMotion(kind,from,to,zoom);
-    if(pending&&pending.kind!==kind){
-      if(!waitingForFrame)flushInput();
-      // A new gesture kind has a different anchor. Do not replay old wheel
-      // or pinch deltas against the new anchor after a long wait.
-      if(pending){pending=null;backlogStats.coalescedGestures++;}
+    const first=!pending,tail=queued.at(-1)??pending;
+    const anchorChanged=kind==='wheel'&&tail?.kind===kind&&Math.hypot(to[0]-tail.to[0],to[1]-tail.to[1])>12;
+    let target=tail;
+    if(!target||target.kind!==kind||anchorChanged){
+      target={kind,from,to,zoom:0};
+      if(!pending)pending=target;
+      else if(waitingForFrame){
+        clearGestures();pending=target;backlogStats.coalescedGestures++;
+      }else{
+        // Keep a short ordered queue rather than replay a different
+        // gesture's remaining zoom at a new pointer anchor.
+        if(queued.length>=4){queued.shift();backlogStats.coalescedGestures++;}
+        queued.push(target);backlogStats.gestureSwitches++;
+      }
     }
-    const first=!pending;
-    if(first)pending={kind,from,to,zoom:0};
-    pending.to=to;
+    if(kind!=='wheel')target.to=to;
     if(kind!=='pan'){
-      const current=getCamera().view?.zoom;
-      const accumulated=pending.zoom+zoom;
-      pending.zoom=Number.isFinite(current)?Math.max(-2-current,Math.min(22-current,accumulated)):accumulated;
+      const current=getCamera().view?.zoom,other=(pending!==target?pending?.zoom??0:0)+queued.reduce((sum,row)=>sum+(row!==target?row.zoom:0),0);
+      const accumulated=target.zoom+zoom;
+      target.zoom=Number.isFinite(current)?clamp(accumulated,-2-current-other,22-current-other):accumulated;
     }
     if(waitingForFrame||catchingUp){
-      // Keep recent intent, not an arbitrarily long sequence of stale poses.
       const viewport=getViewport(),limit=Math.min(256,Math.min(viewport.width,viewport.height)*.45);
-      const dx=pending.to[0]-pending.from[0],dy=pending.to[1]-pending.from[1],distance=Math.hypot(dx,dy);
+      const dx=target.to[0]-target.from[0],dy=target.to[1]-target.from[1],distance=Math.hypot(dx,dy);
       if(kind!=='wheel'&&distance>limit){
-        pending.from=[pending.to[0]-dx*limit/distance,pending.to[1]-dy*limit/distance];backlogStats.coalescedGestures++;
+        target.from=[target.to[0]-dx*limit/distance,target.to[1]-dy*limit/distance];backlogStats.coalescedGestures++;
       }
-      if(Math.abs(pending.zoom)>.85){pending.zoom=clamp(pending.zoom,-.85,.85);backlogStats.coalescedGestures++;}
+      if(Math.abs(target.zoom)>.85){target.zoom=clamp(target.zoom,-.85,.85);backlogStats.coalescedGestures++;}
     }
-    // A stalled cold request must not trap the pointer indefinitely. A
-    // fresh input can retarget a bounded step, with shared reads left intact.
     if(waitingForFrame&&now()-waitingSince>=200){waitingForFrame=false;backlogStats.retargets++;invalidate('three-camera-retarget');}
     else if(first&&!waitingForFrame)invalidate('three-camera-input');
   }
-  function finishMovement() {
-    clearTimeout(moveTimer); if (!moving)return;
-    moving = false; velocity = null; motion=null; emit('moveend'); onMovementEnd();
+  function cancelHover(){
+    hoverEvent=null;
+    if(hoverFrame!==null){cancelFrame(hoverFrame);hoverFrame=null;}
   }
-  function beginMovement() {
-    clearTimeout(moveTimer); if (moving)return;
-    beforeMovement(); moving = true; emit('movestart'); onMovementStart();
+  function finishMovement({force=false}={}){
+    clearTimeout(moveTimer);if(!moving)return;
+    if(pending&&!force){
+      endRequested=true;velocity=null;
+      if(!waitingForFrame)invalidate('three-camera-tail');
+      return;
+    }
+    moving=false;endRequested=false;velocity=null;motion=null;emit('moveend');onMovementEnd();
+  }
+  function beginMovement(){
+    clearTimeout(moveTimer);endRequested=false;cancelHover();
+    if(moving)return;
+    beforeMovement();moving=true;emit('movestart');onMovementStart();
   }
   function attach(canvas) {
-  function screenPoint(event) {const rect = canvas.getBoundingClientRect(); return [event.clientX-rect.left, event.clientY-rect.top];}
+    function screenPoint(event,fresh=false){
+      const viewport=getViewport();
+      if(fresh||!screenRect||rectViewport!==viewport){screenRect=canvas.getBoundingClientRect();rectViewport=viewport;}
+      return [event.clientX-screenRect.left,event.clientY-screenRect.top];
+    }
+    function queueHover(event){
+      hoverEvent=event;backlogStats.hoverEvents++;
+      if(hoverFrame!==null)return;
+      hoverFrame=requestFrame(()=>{
+        hoverFrame=null;const latest=hoverEvent;hoverEvent=null;
+        if(!latest||pointers.size||moving)return;
+        backlogStats.hoverDispatches++;emit('mousemove',{point:screenPoint(latest,true),originalEvent:latest});
+      });
+    }
     const listen = (type, fn, options) => canvas.addEventListener(type, fn, {signal, ...options});
     listen('pointerdown', event => {
       if (!getCamera()||event.button!==0)return;
       // Finish any queued wheel math before a pointer changes the gesture.
-      clearTimeout(moveTimer);
-      if(!pointers.size&&waitingForFrame){pending=null;motion=null;}
+      clearTimeout(moveTimer);cancelHover();endRequested=false;
+      if(!pointers.size&&waitingForFrame){clearGestures();motion=null;}
       else if(!waitingForFrame)flushInput();
       if (!pointers.size)pointerTravel = 0;
-      velocity = null;lastPointerMove=now();pointers.set(event.pointerId, screenPoint(event)); canvas.setPointerCapture(event.pointerId);
+      velocity = null;lastPointerMove=now();pointers.set(event.pointerId, screenPoint(event,true)); canvas.setPointerCapture(event.pointerId);
     });
     listen('pointermove', event => {
-      const point = screenPoint(event), previous = pointers.get(event.pointerId);
-      if (!previous) {emit('mousemove', {point, originalEvent:event}); return;}
-      if (pointers.size>2)return;
-      const time = now(), dt = Math.max(8, time-lastPointerMove); lastPointerMove = time;
+      const previous=pointers.get(event.pointerId);
+      if(!previous){if(!pointers.size&&!moving)queueHover(event);return;}
+      const point=screenPoint(event);
+      if(pointers.size>2){pointers.set(event.pointerId,point);velocity=null;return;}
+      const time=now(),elapsed=time-lastPointerMove,dt=clamp(elapsed,8,80);lastPointerMove=time;
       pointerTravel+=Math.hypot(point[0]-previous[0], point[1]-previous[1]);
       pointers.set(event.pointerId, point);
       if (pointerTravel<3&&pointers.size===1)return;
       beginMovement();
       if (pointers.size===1) {
-        velocity = [(point[0]-previous[0])/dt,(point[1]-previous[1])/dt];
+        const vx=(point[0]-previous[0])/dt,vy=(point[1]-previous[1])/dt;
+        const blend=1-Math.exp(-dt/32),prior=elapsed<=80?velocity:null;
+        velocity=prior?[prior[0]+(vx-prior[0])*blend,prior[1]+(vy-prior[1])*blend]:[vx,vy];
+        const speed=Math.hypot(...velocity);if(speed>4.5)velocity=velocity.map(value=>value*4.5/speed);
         queueGesture('pan',previous,point);
       }else {
         const other = [...pointers].find(([id]) => id!==event.pointerId)[1], from = centerOf([previous, other]), to = centerOf([point, other]);
@@ -119,14 +155,16 @@ export function createGlobeViewerInput({
     });
     const end = event => {
       if (!pointers.has(event.pointerId))return;
-      pointers.delete(event.pointerId);if(pointers.size)return;
-      if (event.type==='pointerup'&&pointerTravel<3&&!moving)emit('click', {point:screenPoint(event), originalEvent:event});
-      if (event.type!=='pointerup'||reducedMotion()||now()-lastPointerMove>75||!velocity)finishMovement();
+      pointers.delete(event.pointerId);
+      if(event.type!=='pointerup'){clearGestures();velocity=null;motion=null;if(!pointers.size)finishMovement({force:true});return;}
+      if(pointers.size){velocity=null;return;}
+      if(pointerTravel<3&&!moving)emit('click',{point:screenPoint(event,true),originalEvent:event});
+      if(reducedMotion()||now()-lastPointerMove>75||!velocity)finishMovement();
       else if(waitingForFrame){velocity=null;finishMovement();}
       else invalidate('three-inertia');
     };
     for (const type of ['pointerup','pointercancel','lostpointercapture'])listen(type, end);
-    listen('pointerleave', () => emit('mouseout'));
+    listen('pointerleave',()=>{cancelHover();emit('mouseout');});
     listen('wheel', event => {
       if (!getCamera())return; event.preventDefault(); beginMovement(); velocity = null;
       const units = event.deltaMode===1?16:event.deltaMode===2?getViewport().height:1;
@@ -146,14 +184,14 @@ export function createGlobeViewerInput({
   function onFramePresented(){
     waitingForFrame=false;
     if(pending){invalidate('three-camera-backlog');return;}
-    catchingUp=false;advanceInertia();
+    catchingUp=false;if(endRequested){finishMovement();return;}advanceInertia();
   }
   function onFrameUnavailable(){
     const wasWaiting=waitingForFrame;waitingForFrame=false;catchingUp=false;velocity=null;
-    if(moving&&!pointers.size)finishMovement();
+    if(moving&&!pointers.size)finishMovement({force:true});
     if(wasWaiting&&pending)invalidate('three-camera-retry-input');
   }
-  function resetFrameWait({finish=true}={}){waitingForFrame=catchingUp=false;pending=null;velocity=null;motion=null;if(finish&&moving&&!pointers.size)finishMovement();}
+  function resetFrameWait({finish=true}={}){waitingForFrame=catchingUp=endRequested=false;clearGestures();cancelHover();screenRect=null;velocity=null;motion=null;if(finish&&moving&&!pointers.size)finishMovement({force:true});}
   function advanceInertia() {
     if (!waitingForFrame&&!pending&&moving&&!pointers.size&&velocity) {
       const time = now(), elapsed = Math.max(0, time-lastPointerMove); lastPointerMove = time;
@@ -170,11 +208,11 @@ export function createGlobeViewerInput({
       }
     }
   }
-  function panBy(dx, dy) {if (!getCamera())return false; beginMovement(); const point = getCamera().frame.center; queueGesture('pan',point,[point[0]+dx,point[1]+dy]); if(!waitingForFrame)flushInput(); finishMovement(); return true;}
+  function panBy(dx, dy) {if (!getCamera())return false; beginMovement(); const point = getCamera().frame.center; queueGesture('pan',point,[point[0]+dx,point[1]+dy]); if(!waitingForFrame)flushInput();if(!pointers.size)finishMovement();return true;}
   function dispose() {
     clearTimeout(moveTimer);resetFrameWait({finish:false});
     events.clear();
     pointers.clear();
   }
-  return Object.freeze({attach, subscribeInput, emit,predict, isMoving:() => moving, flushInput, advanceInertia,onFrameDeferred,onFramePresented,onFrameUnavailable,resetFrameWait,frameStats:()=>({...backlogStats,waitingForFrame,catchingUp,pending:!!pending}), panBy, dispose});
+  return Object.freeze({attach, subscribeInput, emit,predict, isMoving:() => moving, flushInput, advanceInertia,onFrameDeferred,onFramePresented,onFrameUnavailable,resetFrameWait,frameStats:()=>({...backlogStats,waitingForFrame,catchingUp,pending:!!pending,queued:queued.length,endRequested}), panBy, dispose});
 }

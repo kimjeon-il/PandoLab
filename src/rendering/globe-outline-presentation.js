@@ -56,7 +56,7 @@ export function createGlobeOutlinePresentation({paint,territorialAssets,planner,
     if(allowOptional&&queueDirty){
       queueDirty=false;
       for(const [id,{descriptor}] of outlineTargets){
-      if(pendingOutlines.size>=4){queueDirty=true;break;}
+      if(pendingOutlines.size>=4)break;
       if(pendingOutlines.has(id)||surface.hasOutlines(id)||outlineFailed.has(id))continue;
       const controller=new AbortController();pendingOutlines.set(id,controller);outlineStats.outlineDownloads++;
       territorialAssets.loadOutlines(descriptor,controller.signal).then(data=>{
