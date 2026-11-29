@@ -925,10 +925,16 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     }
     if (!initialGlobeUploaded) {
       const mask=initialGlobe.material.uniforms.landMask.value;
-      if(!gpuFrameBudget.admitUpload(geometryUploadBytes(initialGlobe.geometry)+mask.image.data.byteLength,2))return null;
-      mask.needsUpdate=true;renderer.initTexture(mask);
+      if(!warmedTextures.has(mask)){
+        const bytes=mask.image.data.byteLength;assertSingleUpload(bytes);
+        if(!gpuFrameBudget.admitUpload(bytes,1))return false;
+        mask.needsUpdate=true;renderer.initTexture(mask);warmedTextures.add(mask);
+      }
       const previousMask=camera.layers.mask;
-      try {camera.layers.set(1);stageGpuMesh(initialGlobe);}finally{camera.layers.mask=previousMask;}
+      try {
+        camera.layers.set(1);
+        if(!prepareGpuMesh(initialGlobe))return false;
+      }finally{camera.layers.mask=previousMask;}
       initialGlobeUploaded=true;
     }
     return true;
