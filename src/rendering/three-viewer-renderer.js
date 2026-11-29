@@ -161,7 +161,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const value = {status, label, mapReady:ready&&!draftVisible, retry:status==='error'&&loaded&&!!features&&!presentation.temporalPending()};
     presentMapPreparation(value, {retry:retryMapPreparation}); onMapPreparationStatus?.(value, generation);
   }
-  const canRetainPublishedWorld=()=>!!publishedBase&&!!publishedPhysical&&!!lastFrame&&
+  const canRetainPublishedWorld=()=>ready&&!!publishedBase&&!!publishedPhysical&&!!lastFrame&&
     lastFrame.projectGeneration===generation&&publishedMonth===state.timelineCursor&&
     acceptedTerritories===territories&&!framePreserved&&!presentation.temporalPending()&&!lost;
   function reportOptionalError(cause,message,code) {
@@ -267,11 +267,24 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function noteFrameInvalidation(reason){
     if(!['three-camera','three-inertia','three-gpu-pair-ready','three-surface-prepared','three-initial-globe-prepared'].includes(reason))preparationRevision++;
   }
-  const afterVisibleFrame=work=>requestAnimationFrame(()=>setTimeout(work,0));
+  // At most one preparation slice per browser frame. Superseded work of
+  // the same kind is replaced, not accumulated behind camera input.
+  const preparationQueue=new Map();let preparationQueued=false;
+  function schedulePreparation(){
+    if(preparationQueued||!preparationQueue.size||disposed)return;
+    preparationQueued=true;
+    requestAnimationFrame(()=>setTimeout(()=>{
+      preparationQueued=false;if(disposed){preparationQueue.clear();return;}
+      const kind=preparationQueue.has('initial')?'initial':preparationQueue.keys().next().value;
+      const work=preparationQueue.get(kind);preparationQueue.delete(kind);
+      work?.();schedulePreparation();
+    },0));
+  }
+  function afterVisibleFrame(kind,work){preparationQueue.set(kind,work);schedulePreparation();}
   function prepareInitialPreview(){
     if(initialGlobeJob||disposed||lost||!surface||!camera||!viewport)return;
     const job={generation,context:contextRevision};initialGlobeJob=job;
-    afterVisibleFrame(()=>{
+    afterVisibleFrame('initial',()=>{
       if(initialGlobeJob!==job)return;
       initialGlobeJob=null;
       if(disposed||lost||job.generation!==generation||job.context!==contextRevision||!initialViewInteractive())return;
@@ -288,13 +301,14 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function stageGpuPair(base,parts) {
     if(gpuPairStage?.base===base&&gpuPairStage.parts===parts&&gpuPairStage.territories===territories&&gpuPairStage.generation===generation&&gpuPairStage.context===contextRevision)return gpuPairStage.ready;
     if(ready&&publishedBase===base&&publishedPhysical===parts&&surface.hasWarmActivePair(base.parts,parts,territories.view)){
-      if(gpuPairStage){gpuPairStage=null;surface.cancelGpuActivations();}
+      if(gpuPairStage){gpuPairStage=surfacePreparation=null;surface.cancelGpuActivations();}
       return true;
     }
+    surfacePreparation=null;
     if(gpuPairStage)surface.cancelGpuActivations();
     const stage={base,parts,territories,generation,context:contextRevision,ready:false};gpuPairStage=stage;
     const current=()=>gpuPairStage===stage&&!disposed&&!lost&&!error&&stage.generation===generation&&stage.context===contextRevision&&stage.territories===territories;
-    function queue(){afterVisibleFrame(work);}
+    function queue(){afterVisibleFrame('pair',work);}
     function work(){
       if(!current()){if(gpuPairStage===stage){gpuPairStage=null;surface?.cancelGpuActivations();}return;}
       try{
@@ -1285,11 +1299,11 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(!matches(surfacePreparation)||!surfacePreparation.prepared){
       if(!matches(surfacePreparation)){
         const job={generation,context:contextRevision,territories,month:state.timelineCursor,base:renderBase,parts:renderPhysical,
-          viewport,camera,moving,revision:preparationRevision,prepared:null};
+          viewport,camera,moving,stage:gpuPairStage,revision:preparationRevision,prepared:null};
         surfacePreparation=job;
-        afterVisibleFrame(()=>{
+        afterVisibleFrame('surface',()=>{
           if(surfacePreparation!==job)return;
-          if(disposed||lost||error||!matches(job)||moving!==movingGeometry()||(!moving&&job.camera!==camera)){
+          if(disposed||lost||error||job.stage!==gpuPairStage||!matches(job)||moving!==movingGeometry()||(!moving&&job.camera!==camera)){
             surfacePreparation=null;if(!disposed&&!lost&&!error)invalidate('three-surface-prepared');return;
           }
           try{
@@ -1300,7 +1314,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
             if(!prepared){surfacePreparation=null;surface.trimResidency();residency.trim();invalidate('three-surface-prepared');return;}
             job.prepared=prepared;invalidate('three-surface-prepared');
           }catch(cause){
-            surfacePreparation=null;gpuPairStage=null;
+            surfacePreparation=null;gpuPairStage=null;surface.cancelGpuActivations();
             if(!recoverGeometryPressure(cause))failMapPreparation(cause);
           }
         });
@@ -1554,7 +1568,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       labelAtlasEntries:surface?.labels.atlasEntryCount()??0,
       territorialChunkCache:territorialAssets.stats(), historyCatalog:{loaded:historyLoaded,estimatedBytes:historyCatalogBytes,totalPages:historyDirectory?.pages.length??0},spatialCatalog:{cache:catalogPages.stats(),activePages:activeCatalogSelection.pages.length,activeBytes:activeCatalogSelection.bytes,detailPages:detailCatalogSelection?.pages.length??0,detailBytes:detailCatalogSelection?.bytes??0}, historicalMetadata:historyIndex.stats(), temporalPresentation:{...temporalStats, ...temporalReuse}, paintWork:{...paint.stats(), ...outlineStats, ...labelContent.stats()}, physicalCache:physicalAssets.stats(), residentCache:surface?.cacheStats()??null,
       labelAtlas:surface?.labels.cacheStats()??null, hydroTextureUploads:surface?.hydroUploadStats()??null, packetWorker:packetTasks.stats(), workScheduler:workScheduler.stats(), residency:residency.stats(), persistence:assetReader.stats(), loadGate:loadGate.stats(), errorMessage:error?.message??null, initialLoading}),
-    dispose() {gpuPairStage=surfacePreparation=initialGlobeJob=null;cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); baseFailures.clear(); physicalFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); historyCatalogCache.dispose();clearDetailCatalog();catalogPages.dispose();activateCatalogSelection(baseCatalogSelection);historyDirectory=null; territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); riverDetail?.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
+    dispose() {gpuPairStage=surfacePreparation=initialGlobeJob=null;preparationQueue.clear();cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); baseFailures.clear(); physicalFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); historyCatalogCache.dispose();clearDetailCatalog();catalogPages.dispose();activateCatalogSelection(baseCatalogSelection);historyDirectory=null; territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); riverDetail?.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
       acceptedPick = drawnFrame = features = basePrepared = publishedBase = basePreparing = physical = acceptedPhysical = publishedPhysical = hydroMetadata = null;
       acceptedRiverChunks = []; hydroSlots.clear(); paint.dispose(); temporalInputs.reset(); labelContent.dispose(); clearViewPlans(); surface = riverDetail = null;},
   });
