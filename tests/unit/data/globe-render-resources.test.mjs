@@ -654,3 +654,25 @@ test('100x dense river and border coverage remains hard-budget admissible throug
  assert.ok(chosen.cost.drawCalls<limits.hard.drawCalls);
  assert.ok(chosen.cost.chunks<limits.hard.chunks);
 });
+
+test('mobile minimum map reclaims optional headroom instead of rejecting complete coverage',async()=>{
+  const {chooseGlobeActivePlan,globeActiveLimits,globeRenderPixelRatio,emptyGlobeCost,globeCostFits}=await import('../../../src/rendering/globe-active-budget.js');
+  const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const MiB=1024*1024,budget=renderCacheBudget(2);
+  const dpr=globeRenderPixelRatio(budget,360,800,3);
+  assert.ok(dpr<3&&dpr>=1);
+  const limits=globeActiveLimits(budget,{otherBytes:32*MiB});
+  const build=(lod,_padding,aggregationLevel,essentialOnly=false)=>({cost:{
+    ...emptyGlobeCost(),triangles:480353,segments:aggregationLevel?20615:86591,
+    bytes:(essentialOnly?75:aggregationLevel?82:92)*MiB,drawCalls:23,chunks:14
+  },transitionBytes:75*MiB,lod,aggregationLevel,essentialOnly});
+  const chosen=chooseGlobeActivePlan({requestedLod:0,limits,aggregateLevels:[1,2,3,4],reserveMinimum:true,build});
+  assert.equal(chosen.minimumReserved,true);assert.equal(chosen.essentialOnly,false);
+  assert.equal(chosen.limits.labelCandidates,0);
+  assert.deepEqual(chosen.limits.optional,emptyGlobeCost());
+  assert.ok(globeCostFits(chosen.cost,chosen.limits.hard));
+  const fallback=chooseGlobeActivePlan({requestedLod:2,limits,aggregateLevels:[1,2,3,4],reserveMinimum:true,forceEssential:true,build});
+  assert.equal(fallback.lod,0);assert.equal(fallback.essentialOnly,true);
+  assert.equal(fallback.minimumReserved,true);
+  assert.ok(globeCostFits(fallback.cost,fallback.limits.hard));
+});

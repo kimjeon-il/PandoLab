@@ -26,8 +26,8 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
           aggregateMaxRun:512,aggregateBounds:null,aggregateGridDivisions:128,aggregatePreserveOwners:true};
         if(aggregationLevel===2)return {force:true,aggregateErrorScale:64,aggregateReductionEstimate:8,
           aggregateMaxRun:512,aggregateBounds:null,aggregateGridDivisions:64,aggregatePreserveOwners:false,pickable:false};
-        if(aggregationLevel===3)return {force:true,aggregateErrorScale:64,aggregateReductionEstimate:32,
-          aggregateMaxRun:512,aggregateBounds:null,aggregateGridDivisions:20,aggregatePreserveOwners:false,pickable:false};
+        if(aggregationLevel>=3)return {force:true,aggregateErrorScale:64,aggregateReductionEstimate:aggregationLevel===3?32:48,
+          aggregateMaxRun:512,aggregateBounds:null,aggregateGridDivisions:aggregationLevel===3?20:16,aggregatePreserveOwners:false,pickable:false};
         if(cell.length!==3||!cell.every(Number.isInteger))return {};
         const supercell=cell.map(value=>Math.floor(value/2)),min=supercell.map(value=>value-1),max=supercell;
         return {aggregateErrorScale:16,aggregateReductionEstimate:4,aggregateMaxRun:512,aggregateBounds:[...min,...max]};

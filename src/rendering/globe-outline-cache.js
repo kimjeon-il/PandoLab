@@ -264,5 +264,6 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     for (const chunk of chunks.values()) {if(chunk.gpu){resident++;if(chunk.gpu.mesh.visible)visible++;}if(chunk.pendingGpu)pending++;}
     return {residentChunks:resident,pendingChunks:pending,visibleChunks:visible,activeChunks:activeChunks.size,evictedChunks,createdChunks,shrunkBuffers,updatedChunks,subsetHits,subsetBuilds};
   }
-  return {paint, hide, update, dispose, bytes, syncResidency, stats, get lastUsed() {return lastUsed;}};
+  function suppress() {for (const chunk of activeChunks)hideMesh(chunk);}
+  return {paint, hide, suppress, update, dispose, bytes, syncResidency, stats, get lastUsed() {return lastUsed;}};
 }

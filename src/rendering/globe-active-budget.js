@@ -23,8 +23,12 @@ export function globeActiveLimits(cacheBudget,{tier='medium',otherBytes=0}={}) {
   const quality=tier==='coarse' ? .65 : tier==='high' ? 1.2 : 1;
   // Leave shared headroom for labels, transient decoding/upload, frame
   // buffers and metadata. The global residency ledger still counts these.
+  const fixedBytes=Math.max(8*MiB*memoryFactor,otherBytes);
   const bytes=Math.max(0,Math.floor(cacheBudget.totalRenderBytes-cacheBudget.labelAtlasBytes-
-    cacheBudget.pendingBytes/2-Math.max(8*MiB*memoryFactor,otherBytes)));
+    cacheBudget.pendingBytes/2-fixedBytes));
+  // Labels and standby work have no claim on the minimum complete map.
+  const minimumBytes=Math.max(bytes,Math.floor(cacheBudget.totalRenderBytes-fixedBytes-
+    Math.min(4*MiB,cacheBudget.pendingBytes/4)));
   const hard={triangles:Math.floor(2_000_000*memoryFactor),segments:Math.floor(800_000*memoryFactor),
     drawCalls:Math.floor(1400*memoryFactor),bytes,chunks:Math.floor(800*memoryFactor)};
   const target={triangles:Math.min(hard.triangles,Math.floor(600_000*quality*memoryFactor)),
@@ -33,7 +37,9 @@ export function globeActiveLimits(cacheBudget,{tier='medium',otherBytes=0}={}) {
     bytes:Math.floor(bytes*.72),chunks:Math.min(hard.chunks,Math.floor(240*quality*memoryFactor))};
   const optional={triangles:0,segments:Math.floor(90_000*quality*memoryFactor),
     drawCalls:Math.floor(96*quality*memoryFactor),bytes:Math.floor(bytes*.12),chunks:Math.floor(64*quality*memoryFactor)};
-  return {hard,target,optional,transitionBytes:bytes+Math.floor(cacheBudget.pendingBytes/2),labelCandidates:Math.floor(768*quality*memoryFactor)};
+  return {hard,target,optional,minimumHard:{...hard,bytes:minimumBytes},
+    minimumTransitionBytes:minimumBytes+Math.floor(cacheBudget.pendingBytes/2),
+    transitionBytes:bytes+Math.floor(cacheBudget.pendingBytes/2),labelCandidates:Math.floor(768*quality*memoryFactor)};
 }
 
 function primitiveCount(row,kind) {
@@ -116,21 +122,49 @@ export function globeBudgetError(cost,limits) {
   return Object.assign(new RangeError('Required globe geometry exceeds active render budget: '+exceeded.join(', ')),
     {code:'PL-THREE-ACTIVE-BUDGET',cost:{...cost},limits:{...limits},exceeded});
 }
-// Prefer the highest affordable tier at or below the camera request. If the
-// soft target is unattainable, use the coarsest hard-admissible complete
-// coverage. If even that is too large, do not download or publish a partial map.
-export function chooseGlobeActivePlan({requestedLod,minLod=0,limits,build,aggregateLevels=[]}) {
+// Reduce framebuffer allocation before borrowing memory from mandatory geometry.
+export function globeRenderPixelRatio(cacheBudget,width,height,nativeDpr=1) {
+  const native=Math.max(1,Number(nativeDpr)||1),pixels=Math.max(1,width*height);
+  const cap=Math.floor(Math.sqrt(cacheBudget.totalRenderBytes*.12/(pixels*12))*4)/4;
+  return Math.max(1,Math.min(native,cap));
+}
+
+// Only a complete minimum-coverage plan can borrow the optional allocation.
+// These are estimates, not physical RAM limits; a real allocation failure
+// still goes through the renderer's memory-pressure recovery boundary.
+export function reserveGlobeMinimumLimits(limits,cost,transitionBytes=0) {
+  if (fields.some(field=>!Number.isFinite(cost[field])||cost[field]<0)||
+      !Number.isFinite(transitionBytes)||transitionBytes<0)throw globeBudgetError(cost,limits.hard);
+  const hard=Object.fromEntries(fields.map(field=>[field,Math.max(limits.hard[field],Math.ceil(cost[field]))]));
+  return {...limits,hard,optional:emptyGlobeCost(),labelCandidates:0,
+    transitionBytes:Math.max(limits.transitionBytes??0,transitionBytes,cost.bytes),minimumReserved:true};
+}
+
+// Ordinary and speculative plans remain bounded. Only the visible mandatory
+// fallback may reserve the measured minimum; never cut land or water meshes.
+export function chooseGlobeActivePlan({requestedLod,minLod=0,limits,build,aggregateLevels=[],
+  reserveMinimum=false,forceEssential=false}) {
   let fallback=null,aggregateFallback=null,last=null;
-  for (let lod=requestedLod;lod>=minLod;lod--) {
+  const minimumCandidates=[];
+  const fits=(candidate,hard=limits.hard,transition=limits.transitionBytes??Infinity)=>
+    globeCostFits(candidate.cost,hard)&&(candidate.transitionBytes??0)<=transition;
+  const result=(candidate,lod,level,essentialOnly=false)=>({...candidate,lod,aggregationLevel:level,
+    aggregateFallback:level>0,essentialOnly,budgetLimited:lod!==requestedLod||level>0||essentialOnly,
+    targetExceeded:!globeCostFits(candidate.cost,limits.target)});
+  const reserve=candidate=>({...candidate,minimumReserved:true,budgetLimited:true,targetExceeded:true,
+    limits:reserveGlobeMinimumLimits(limits,candidate.cost,candidate.transitionBytes??0)});
+  if (!forceEssential) for (let lod=requestedLod;lod>=minLod;lod--) {
     const candidate=build(lod,0,0),cost=candidate.cost;last=candidate;
+    if (lod===minLod)minimumCandidates.push(result(candidate,lod,0));
     if (!globeCostFits(cost,limits.hard)||(candidate.transitionBytes??0)>(limits.transitionBytes??Infinity))continue;
     fallback={...candidate,lod,aggregationLevel:0,targetExceeded:true,budgetLimited:lod!==requestedLod};
     if (globeCostFits(cost,limits.target))return {...fallback,targetExceeded:false};
   }
   // Only after every ordinary LOD has failed its soft target do we trade
   // line identity/precision for bounded spatial-network aggregation.
-  for (const level of aggregateLevels) {
+  if (!forceEssential) for (const level of aggregateLevels) {
     const candidate=build(minLod,0,level),cost=candidate.cost;last=candidate;
+    minimumCandidates.push(result(candidate,minLod,level));
     if (!globeCostFits(cost,limits.hard)||(candidate.transitionBytes??0)>(limits.transitionBytes??Infinity))continue;
     aggregateFallback={...candidate,lod:minLod,aggregationLevel:level,aggregateFallback:true,
       targetExceeded:true,budgetLimited:true};
@@ -138,6 +172,25 @@ export function chooseGlobeActivePlan({requestedLod,minLod=0,limits,build,aggreg
   }
   if (fallback)return fallback;
   if (aggregateFallback)return aggregateFallback;
+  if (reserveMinimum) {
+    // First reclaim optional headroom for the cheapest complete ordinary or
+    // aggregated plan. If that is insufficient, defer the secondary lake/river
+    // layer while preserving all territory, borders and principal water.
+    const rank=(left,right)=>left.cost.bytes-right.cost.bytes||
+      (left.transitionBytes??0)-(right.transitionBytes??0)||left.cost.segments-right.cost.segments;
+    if (!forceEssential&&limits.minimumHard) {
+      const full=minimumCandidates.filter(candidate=>fits(candidate,limits.minimumHard,
+        limits.minimumTransitionBytes??limits.transitionBytes)).sort(rank)[0];
+      if (full)return reserve(full);
+    }
+    const levels=[0,...aggregateLevels];
+    const essential=levels.map(level=>result(build(minLod,0,level,true),minLod,level,true)).sort(rank);
+    const affordable=essential.find(candidate=>fits(candidate));
+    // A forced pressure recovery must not immediately re-enable secondary
+    // layers, even when the essential plan now fits the ordinary budget.
+    if (affordable)return reserve(affordable);
+    if (essential.length)return reserve(essential[0]);
+  }
   const error=globeBudgetError(last?.cost??emptyGlobeCost(),limits.hard);
   if ((last?.transitionBytes??0)>(limits.transitionBytes??Infinity)) {
     error.exceeded.push('transitionBytes');

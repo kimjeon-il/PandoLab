@@ -137,8 +137,8 @@ export function createGlobeTerritorialAssets(spec, {
       maxSources:aggregationLevel===0?64:128,groupKey:row=>String(globeChunkLod(row)),
       aggregate:sources=>{
         const row=sources[0];if(aggregationLevel===0||row.lod!==0)return {};
-        const gridDivisions=aggregationLevel===1?128:aggregationLevel===2?64:20;
-        const aggregateReductionEstimate=aggregationLevel===1?2:aggregationLevel===2?8:32;
+        const gridDivisions=aggregationLevel===1?128:aggregationLevel===2?64:aggregationLevel===3?20:16;
+        const aggregateReductionEstimate=aggregationLevel===1?2:aggregationLevel===2?8:aggregationLevel===3?32:48;
         return {force:true,aggregateErrorScale:aggregationLevel===1?32:64,aggregateReductionEstimate,
           aggregateMaxRun:512,aggregateBounds:null,aggregateGridDivisions:gridDivisions,aggregatePreserveOwners:true};
       },

@@ -784,10 +784,9 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   }
   function prepareStaticGpuResources(required) {
     for (const name of ['objects','borders'])for (const resource of layers.get(name)??[])if (resource.visible&&!resource.warmGpu())return false;
-    const gridReady=prepareGraticule();
-    return gridReady||!required;
+    return !required||prepareGraticule();
   }
-  function draw(globeCamera,width,height,activeLimits=null,requireLabels=false) {
+  function draw(globeCamera,width,height,activeLimits=null,allowOptional=true,minimumReserved=false) {
     updateGpuCamera(globeCamera,width,height);
     const {frame,view}=globeCamera;
     if (globeCamera!==cullingCamera||width!==cullingWidth||height!==cullingHeight) {
@@ -806,23 +805,39 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       requiredReady&&=resource.drawReady;
     }
     if (!requiredReady)return false;
-    if (requireLabels&&graticule?.visible) {
-      graticule.drawReady=graticule.update(getCuller,view.zoom,stats)!==false;
-      if (!graticule.drawReady)return false;
+    const actual=()=>({triangles:stats.triangles,segments:stats.segments,
+      drawCalls:stats.meshDrawCalls+stats.strokeDrawCalls,bytes:0,chunks:0});
+    // Mandatory coverage has priority over every optional draw. At minimum
+    // precision, an imperfect count estimate cannot invalidate the map.
+    if (activeLimits&&!globeCostFits(actual(),activeLimits)&&!minimumReserved)
+      throw globeBudgetError(actual(),activeLimits);
+    const optionalFits=()=>!activeLimits||globeCostFits(actual(),activeLimits);
+    if (allowOptional&&graticuleVisible) {
+      try {prepareGraticule();}
+      catch (cause) {
+        if (cause?.code!=='PL-THREE-GPU-FRAME-BUDGET')throw cause;
+        graticuleVisible=false;if(graticule)graticule.visible=false;
+      }
     }
-    if (!labels.flushUploads()&&requireLabels)return false;
-    for (const resource of activeSpatialResources)if (resource.optional&&(!requireLabels||resource!==graticule)) {
+    for (const resource of activeSpatialResources)if (resource.optional) {
+      if (!allowOptional||!optionalFits()) {resource.drawReady=false;resource.hideObjects();continue;}
+      const before={...stats};
       resource.drawReady=resource.update(getCuller,view.zoom,stats)!==false;
-      if (!resource.drawReady)resource.hideObjects();
+      if (!resource.drawReady||!optionalFits()) {
+        resource.drawReady=false;resource.hideObjects();Object.assign(stats,before);
+      }
     }
-    for (const outline of paintedOutlines)outline.update(getCuller,strokePadding,stats);
-    spatialStats = stats;
-    // Reject a misestimated or malformed packet plan before submitting
-    // excessive primitives to WebGL. The previously published canvas stays.
-    if (activeLimits) {
-      const actual={triangles:stats.triangles,segments:stats.segments,drawCalls:stats.meshDrawCalls+stats.strokeDrawCalls+labels.drawCalls(),bytes:0,chunks:0};
-      if (!globeCostFits(actual,activeLimits))throw globeBudgetError(actual,activeLimits);
+    for (const outline of paintedOutlines) {
+      if (!allowOptional||!optionalFits()) {outline.suppress();continue;}
+      const before={...stats};outline.update(getCuller,strokePadding,stats);
+      if (!optionalFits()) {outline.suppress();Object.assign(stats,before);}
     }
+    if (!allowOptional||!optionalFits())prepareLabels(globeCamera,width,height,false,0);
+    labels.flushUploads();
+    if (activeLimits&&!globeCostFits({...actual(),drawCalls:actual().drawCalls+labels.drawCalls()},activeLimits)) {
+      prepareLabels(globeCamera,width,height,false,0);labels.flushUploads();
+    }
+    spatialStats=stats;
     renderer.render(scene,camera);return true;
   }
   function dispose() {
