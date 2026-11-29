@@ -1,4 +1,3 @@
-import { globeBudgetError, globeCostFits } from './globe-active-budget.js';
 import { createGlobeGpuFrameBudget } from './globe-gpu-frame-budget.js';
 import { createGlobeDataTexture, createGlobeMesh, globeMeshMaterials, gpuResourceFootprint, createGlobeGpuResidency, disposeGlobeGpuResources, createGlobeTextureCopier } from './globe-gpu-resources.js';
 import { GLOBE_FIELD_OF_VIEW } from './globe-camera.js';
@@ -821,7 +820,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     }
     spatialStats=stats;renderer.render(scene,camera);return true;
   }
-  function prepareDraw(globeCamera,width,height,activeLimits=null,allowOptional=true,minimumReserved=false,optionalFaults=new Map(),residentOnly=false,allowRiverDetail=allowOptional) {
+  function prepareDraw(globeCamera,width,height,allowOptional=true,optionalFaults=new Map(),residentOnly=false,allowRiverDetail=allowOptional) {
     residentDrawMode=false;
     updateGpuCamera(globeCamera,width,height);
     const {view}=globeCamera,getCuller=cameraCuller(globeCamera,width,height);
@@ -834,16 +833,9 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       requiredReady&&=resource.drawReady;
     }
     if (!requiredReady)return false;
-    const actual=()=>({triangles:stats.submittedTriangles,segments:stats.submittedSegments,
-      drawCalls:stats.meshDrawCalls+stats.strokeDrawCalls,bytes:0,chunks:0});
-    // Mandatory coverage has priority over every optional draw. At minimum
-    // precision, an imperfect count estimate cannot invalidate the map.
-    if (activeLimits&&!globeCostFits(actual(),activeLimits)&&!minimumReserved)
-      throw globeBudgetError(actual(),activeLimits);
-    const optionalFits=()=>!activeLimits||globeCostFits(actual(),activeLimits);
-    // Ready river chunks were admitted when requested. Do not withdraw them
-    // from a visible frame just because estimated spare draw capacity changed.
-    const optionalAllowed=kind=>(kind==='rivers'?allowRiverDetail:allowOptional&&optionalFits())&&!optionalFaults.has('draw')&&!optionalFaults.has(kind);
+    // Geometry admission has already been decided by the plan owner.
+    // Draw only the approved resources; no second geometry budget here.
+    const optionalAllowed=kind=>(kind==='rivers'?allowRiverDetail:allowOptional)&&!optionalFaults.has('draw')&&!optionalFaults.has(kind);
     updateGraticule(getCuller,view.zoom,stats);
     const requiredStats={...stats};
     for (const resource of activeSpatialResources)if (resource.optional&&resource!==graticule) {
@@ -852,7 +844,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       const before={...stats};
       try {resource.drawReady=resource.update(getCuller,view.zoom,stats)!==false;}
       catch (cause) {resource.drawReady=false;onOptionalError(kind,cause);}
-      if (!resource.drawReady||!optionalAllowed(kind)) {
+      if (!resource.drawReady) {
         resource.drawReady=false;resource.hideObjects();Object.assign(stats,before);
       }
     }
@@ -865,14 +857,12 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       const before={...stats};
       try {outline.update(getCuller,strokePadding,stats);}
       catch (cause) {outline.suppress();Object.assign(stats,before);onOptionalError('outlines',cause);continue;}
-      if (!optionalFits()) {outline.suppress();Object.assign(stats,before);}
     }
     if(optionalFaults.has('outlines'))for(const outline of paintedOutlines)outline.suppress();
     if (optionalAllowed('labels')) {
       try {labels.flushUploads();}
       catch(cause){labels.suppress();onOptionalError('labels',cause);}
     } else labels.suppress();
-    if (activeLimits&&!globeCostFits({...actual(),drawCalls:actual().drawCalls+labels.drawCalls()},activeLimits))labels.suppress();
     return {stats,requiredStats,allowOptional:allowOptional||allowRiverDetail,optionalFaults};
   }
   function submitPreparedDraw(prepared,globeCamera,width,height) {

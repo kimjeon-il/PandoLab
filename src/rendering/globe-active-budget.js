@@ -18,29 +18,18 @@ export function globeCostFits(cost,limit) {
 export function globeBudgetViolations(cost,limit) {
   return fields.filter(field=>!Number.isFinite(cost[field])||cost[field]>limit[field]);
 }
+// One geometry memory ceiling. Primitive and draw counts are diagnostics,
+ // not independent reasons to reduce precision or withdraw visible layers.
 export function globeActiveLimits(cacheBudget,{tier='medium',otherBytes=0}={}) {
   const memoryFactor=Math.max(.25,Math.min(1,cacheBudget.totalRenderBytes/(320*MiB)));
-  const quality=tier==='coarse' ? .65 : tier==='high' ? 1.2 : 1;
-  // Leave shared headroom for labels, transient decoding/upload, frame
-  // buffers and metadata. The global residency ledger still counts these.
+  const quality=tier==='coarse'?.65:tier==='high'?1.2:1;
   const fixedBytes=Math.max(8*MiB*memoryFactor,otherBytes);
-  const bytes=Math.max(0,Math.floor(cacheBudget.totalRenderBytes-cacheBudget.labelAtlasBytes-
-    cacheBudget.pendingBytes/2-fixedBytes));
-  // Labels and standby work have no claim on the minimum complete map.
-  const minimumBytes=Math.max(bytes,Math.floor(cacheBudget.totalRenderBytes-fixedBytes-
-    Math.min(4*MiB,cacheBudget.pendingBytes/4)));
-  const hard={triangles:Math.floor(2_000_000*memoryFactor),segments:Math.floor(800_000*memoryFactor),
-    drawCalls:Math.floor(1400*memoryFactor),bytes,chunks:Math.floor(800*memoryFactor)};
-  const target={triangles:Math.min(hard.triangles,Math.floor(600_000*quality*memoryFactor)),
-    segments:Math.min(hard.segments,Math.floor(180_000*quality*memoryFactor)),
-    drawCalls:Math.min(hard.drawCalls,Math.floor(300*quality*memoryFactor)),
-    bytes:Math.floor(bytes*.72),chunks:Math.min(hard.chunks,Math.floor(240*quality*memoryFactor))};
-  const optional={triangles:0,segments:Math.floor(90_000*quality*memoryFactor),
-    drawCalls:Math.floor(96*quality*memoryFactor),bytes:Math.floor(bytes*.12),chunks:Math.floor(64*quality*memoryFactor)};
-  return {hard,target,optional,minimumHard:{...hard,bytes:minimumBytes},
-    minimumTransitionBytes:minimumBytes+Math.floor(cacheBudget.pendingBytes/2),
-    transitionBytes:bytes+Math.floor(cacheBudget.pendingBytes/2),labelCandidates:Math.floor(768*quality*memoryFactor)};
+  const bytes=Math.max(0,Math.floor(cacheBudget.totalRenderBytes-fixedBytes-cacheBudget.pendingBytes/2));
+  return {bytes, labelCandidates:Math.floor(768*quality*memoryFactor)};
 }
+export const globePlanFits=(cost,limits,overlapBytes=cost.bytes)=>
+  Number.isFinite(cost.bytes)&&cost.bytes>=0&&cost.bytes<=limits.bytes&&
+  Number.isFinite(overlapBytes)&&overlapBytes>=0&&overlapBytes<=limits.bytes;
 
 function primitiveCount(row,kind) {
   if (row.sources?.length)return row.sources.reduce((count,source)=>count+primitiveCount(source,kind),0);
@@ -55,10 +44,10 @@ export function estimateGlobeChunkCost(row) {
   const kind=row.kind==='stroke'||['border','river','detail','outline','graticule'].includes(row.role)?'stroke':'mesh';
   const count=primitiveCount(row,kind);
   const decoded=Math.max(0,Number(row.spec?.decodedBytes)||0);
-  // CPU packet + spatial tree + copied/compacted buffers + GPU storage.
+  // CPU packet + spatial tree + immutable GPU storage.
   // These are accounting estimates, not hardware-reported allocations.
   const cost={triangles:kind==='mesh'?count:0,segments:kind==='stroke'?count:0,
-    drawCalls:kind==='mesh'?2:Math.max(1,Math.ceil(count/(row.role==='outline'?8192:250_000))),
+    drawCalls:kind==='mesh'?1:Math.max(1,Math.ceil(count/(row.role==='outline'?8192:250_000))),
     bytes:Math.ceil(decoded*(kind==='stroke'?4:3)+count*(kind==='stroke'?24:20)+4096),chunks:1};
   rowCosts.set(row,cost); return cost;
 }
@@ -79,7 +68,7 @@ export function estimateGlobePlanCost(rows) {
   const flush=()=>{
     if(!group)return;
     for(const row of group.rows){const next=estimateGlobeChunkCost(row);cost.triangles+=next.triangles;cost.bytes+=next.bytes;}
-    cost.drawCalls+=2;cost.chunks++;
+    cost.drawCalls++;cost.chunks++;
     if(group.rows.length>1)cost.bytes+=group.vertices*26+group.triangles*12;
     group=null;
   };
@@ -125,51 +114,32 @@ export function globeRenderPixelRatio(cacheBudget,width,height,nativeDpr=1) {
   return Math.max(1,Math.min(native,cap));
 }
 
-// Only a complete minimum-coverage plan can borrow the optional allocation.
-// These are estimates, not physical RAM limits; a real allocation failure
-// still goes through the renderer's memory-pressure recovery boundary.
-export function reserveGlobeMinimumLimits(limits,cost,transitionBytes=0) {
-  if (fields.some(field=>!Number.isFinite(cost[field])||cost[field]<0)||
-      !Number.isFinite(transitionBytes)||transitionBytes<0)throw globeBudgetError(cost,limits.hard);
-  const hard=Object.fromEntries(fields.map(field=>[field,Math.max(limits.hard[field],Math.ceil(cost[field]))]));
-  return {...limits,hard,optional:emptyGlobeCost(),labelCandidates:0,
-    transitionBytes:Math.max(limits.transitionBytes??0,transitionBytes,cost.bytes),minimumReserved:true};
-}
-
-// Ordinary and speculative plans remain bounded. Only the visible mandatory
-// fallback may reserve the measured minimum; never cut land or water meshes.
+// Admit the complete requested LOD against the same memory ceiling, including
+// the old/new overlap. Never lower the LOD just because of a draw-count
+// estimate. An estimate that exceeds the ceiling may not blank the minimum
+// complete map; the actual shared residency owner remains authoritative.
 export function chooseGlobeActivePlan({requestedLod,minLod=0,limits,build,reserveMinimum=false,forceEssential=false}) {
-  let last=null,minimum=null;
-  const fits=(candidate,hard=limits.hard,transition=limits.transitionBytes??Infinity)=>
-    globeCostFits(candidate.cost,hard)&&(candidate.transitionBytes??0)<=transition;
-  const result=(candidate,lod,essentialOnly=false)=>({...candidate,lod,essentialOnly,
-    budgetLimited:lod!==requestedLod||essentialOnly,targetExceeded:!globeCostFits(candidate.cost,limits.target)});
-  const reserve=candidate=>({...candidate,minimumReserved:true,budgetLimited:true,targetExceeded:true,
-    limits:reserveGlobeMinimumLimits(limits,candidate.cost,candidate.transitionBytes??0)});
+  let last=null;
+  function candidate(lod,essentialOnly=false){
+    const plan=build(lod,0,essentialOnly);
+    const overlap=plan.transitionBytes??plan.cost.bytes;
+    if(!Number.isFinite(plan.cost.bytes)||plan.cost.bytes<0||!Number.isFinite(overlap)||overlap<0)
+      throw globeBudgetError(plan.cost,{bytes:limits.bytes});
+    return {...plan,lod,essentialOnly,budgetLimited:lod!==requestedLod||essentialOnly,
+      memoryOverBudget:!globePlanFits(plan.cost,limits,overlap)};
+  }
   if(!forceEssential)for(let lod=requestedLod;lod>=minLod;lod--){
-    const candidate=result(build(lod,0,0,false),lod);last=candidate;
-    if(lod===minLod)minimum=candidate;
-    if(fits(candidate))return candidate;
-    // Borrow bounded optional headroom for an otherwise valid replacement.
-    if(reserveMinimum&&globeCostFits(candidate.cost,limits.hard)&&
-      Number.isFinite(candidate.transitionBytes)&&candidate.transitionBytes>=0&&candidate.transitionBytes<=(limits.minimumTransitionBytes??0))
-      return {...candidate,transitionReserved:true,limits:{...limits,optional:emptyGlobeCost(),labelCandidates:0,
-        transitionBytes:Math.max(limits.transitionBytes??0,candidate.transitionBytes)}};
+    last=candidate(lod);
+    if(!last.memoryOverBudget)return last;
   }
   if(reserveMinimum){
-    if(!forceEssential&&minimum&&limits.minimumHard&&Number.isFinite(minimum.cost.bytes)&&minimum.cost.bytes<=limits.minimumHard.bytes&&
-      (minimum.transitionBytes??0)<=(limits.minimumTransitionBytes??limits.transitionBytes??Infinity))
-      return reserve(minimum);
-    // Actual memory pressure can withdraw secondary water layers, never
-    // replace their coordinates or discard mandatory territorial coverage.
-    return reserve(result(build(minLod,0,0,true),minLod,true));
+    // On a real pressure failure, use the minimum essential plan. Otherwise
+    // retain complete minimum coverage including enabled water layers.
+    return {...(forceEssential?candidate(minLod,true):last??candidate(minLod)),minimumReserved:true};
   }
-  const error=globeBudgetError(last?.cost??emptyGlobeCost(),limits.hard);
-  if((last?.transitionBytes??0)>(limits.transitionBytes??Infinity)){
-    error.exceeded.push('transitionBytes');error.cost.transitionBytes=last.transitionBytes;error.limits.transitionBytes=limits.transitionBytes;
-    error.message='Required globe geometry exceeds active render budget: '+error.exceeded.join(', ');
-  }
-  throw error;
+  const cost={...last.cost,bytes:Math.max(last.cost.bytes,last.transitionBytes??0)};
+  throw Object.assign(new RangeError('Required globe geometry exceeds shared memory allowance'),
+    {code:'PL-THREE-ACTIVE-BUDGET',cost,limits:{bytes:limits.bytes},exceeded:['bytes']});
 }
 // Recovery is scoped to the last failed view, not to the entire document
 // lifetime. Only one trial is admitted for unchanged pressure and view.
@@ -201,15 +171,16 @@ export function createGlobePressureRecovery({now=()=>globalThis.performance?.now
     stats:()=>({active,attempts,reason,retryAt})});
 }
 
-// Rank optional resources at the caller (selection role/viewport distance).
-// Only admit whole chunks and preserve the original drawing order afterwards.
+// Outlines and detailed rivers share the same remaining memory allowance.
+ // Do not re-test independent segment, chunk or draw-count caps.
 export function admitGlobeOptional(rows,{required,limits,optionalUsed=emptyGlobeCost()}={}) {
   const admitted=[],used={...optionalUsed};
-  for (const row of rows) {
-    const cost=estimateGlobeChunkCost(row),next=sumGlobeCosts(used,cost);
-    if (!globeCostFits(next,limits.optional)||!globeCostFits(sumGlobeCosts(required,next),limits.hard))continue;
+  const available=Math.max(0,limits.bytes-required.bytes);
+  for(const row of rows){
+    const cost=estimateGlobeChunkCost(row);
+    if(!Number.isFinite(cost.bytes)||cost.bytes<0||used.bytes+cost.bytes>available)continue;
     admitted.push(row);
-    for (const field of fields)used[field]=next[field];
+    for(const field of fields)used[field]+=cost[field];
   }
   return {rows:admitted,cost:used,omitted:rows.length-admitted.length};
 }

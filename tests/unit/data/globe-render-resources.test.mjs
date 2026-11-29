@@ -433,31 +433,19 @@ test('mesh batches retain source order and respect style, cell and size boundari
 });
 
 
-test('active geometry admission chooses one complete affordable LOD across both layers',async()=>{
- const {chooseGlobeActivePlan,emptyGlobeCost,sumGlobeCosts}=await import('../../../src/rendering/globe-active-budget.js');
- const cost=(triangles,segments,bytes)=>({...emptyGlobeCost(),triangles,segments,bytes,drawCalls:4,chunks:2});
- const hard={triangles:200,segments:160,bytes:1000,drawCalls:20,chunks:10};
- const target={...hard,triangles:100,segments:80,bytes:700};
- const visited=[];
+test('geometry admission uses one memory allowance instead of independent primitive caps',async()=>{
+ const {chooseGlobeActivePlan,emptyGlobeCost}=await import('../../../src/rendering/globe-active-budget.js');
+ const limits={bytes:1000,labelCandidates:64},visited=[];
  const build=lod=>{
   visited.push(lod);
-  const base={lod,cost:cost([30,70,140][lod],10,200)};
-  const physical={lod,cost:cost(20,[20,80,150][lod],200)};
-  return {base,physical,cost:sumGlobeCosts(base.cost,physical.cost),transitionBytes:400};
+  return {base:{lod},physical:{lod},cost:{...emptyGlobeCost(),triangles:2_500_000,segments:900_000,drawCalls:1500,bytes:[200,400,800][lod]},transitionBytes:[300,500,900][lod]};
  };
- const settled=chooseGlobeActivePlan({requestedLod:2,limits:{hard,target,transitionBytes:1000},build});
- assert.equal(settled.lod,2);assert.equal(settled.targetExceeded,true);
- assert.equal(settled.budgetLimited,false);assert.deepEqual(visited,[2]);
+ const chosen=chooseGlobeActivePlan({requestedLod:2,limits,build});
+ assert.equal(chosen.lod,2);assert.equal(chosen.memoryOverBudget,false);assert.deepEqual(visited,[2]);
  visited.length=0;
- const chosen=chooseGlobeActivePlan({requestedLod:2,limits:{hard,target,transitionBytes:1000},build});
- assert.equal(chosen.lod,2);assert.equal(chosen.base.lod,chosen.physical.lod);
- assert.deepEqual(visited,[2]);assert.equal(chosen.budgetLimited,false);
- assert.equal(chosen.targetExceeded,true);
- const fallback=chooseGlobeActivePlan({requestedLod:2,limits:{hard:{...hard,triangles:100},target},build});
- assert.equal(fallback.lod,1);
- assert.throws(()=>chooseGlobeActivePlan({requestedLod:2,minLod:2,limits:{hard:{...hard,triangles:1},target},build}),{code:'PL-THREE-ACTIVE-BUDGET'});
- assert.throws(()=>chooseGlobeActivePlan({requestedLod:1,limits:{hard,target,transitionBytes:399},build}),error=>
-  error.code==='PL-THREE-ACTIVE-BUDGET'&&error.exceeded.includes('transitionBytes'));
+ const fallback=chooseGlobeActivePlan({requestedLod:2,limits:{...limits,bytes:600},build});
+ assert.equal(fallback.lod,1);assert.deepEqual(visited,[2,1]);
+ assert.throws(()=>chooseGlobeActivePlan({requestedLod:2,minLod:2,limits:{...limits,bytes:850},build}),{code:'PL-THREE-ACTIVE-BUDGET'});
 });
 
 test('active geometry counts whole packet ranges and merged sources before I/O',async()=>{
@@ -471,17 +459,18 @@ test('active geometry counts whole packet ranges and merged sources before I/O',
  assert.equal(estimateGlobeTransitionBytes([land],[{...land,role:'lake'}]),2*estimateGlobeChunkCost(land).bytes);
 });
 
-test('outline and detail river admission share the same residual active budget',async()=>{
+test('outline and detail river admission share the same residual memory',async()=>{
  const {admitGlobeOptional,emptyGlobeCost,estimateGlobeChunkCost}=await import('../../../src/rendering/globe-active-budget.js');
  const outline={role:'outline',first:0,end:10,spec:{decodedBytes:400}},river={role:'detail',first:0,end:20,spec:{decodedBytes:800}};
- const limits={hard:{triangles:100,segments:100,drawCalls:10,bytes:100000,chunks:10},
-  optional:{triangles:0,segments:25,drawCalls:5,bytes:100000,chunks:5}};
- const required={...emptyGlobeCost(),segments:70};
+ const required={...emptyGlobeCost(),bytes:1000};
+ const a=estimateGlobeChunkCost(outline),b=estimateGlobeChunkCost(river);
+ const limits={bytes:required.bytes+a.bytes+b.bytes-1};
  const first=admitGlobeOptional([outline],{required,limits});
  assert.deepEqual(first.rows,[outline]);
  const second=admitGlobeOptional([river],{required,limits,optionalUsed:first.cost});
- assert.deepEqual(second.rows,[]);assert.equal(second.omitted,1);
- assert.deepEqual(second.cost,estimateGlobeChunkCost(outline));
+ assert.deepEqual(second.rows,[]);
+ assert.equal(second.omitted,1);
+ assert.equal(second.cost.bytes,a.bytes);
 });
 
 test('protected residency counts shared backing buffers only once and moves them out of active accounting',async()=>{
@@ -604,47 +593,26 @@ test('detail river packet arrival does not create GPU resources outside a frame'
 });
 
 
-test('mobile minimum map reclaims optional headroom instead of rejecting complete coverage',async()=>{
-  const {chooseGlobeActivePlan,globeActiveLimits,globeRenderPixelRatio,emptyGlobeCost,globeCostFits}=await import('../../../src/rendering/globe-active-budget.js');
-  const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
-  const MiB=1024*1024,budget=renderCacheBudget(2);
-  const dpr=globeRenderPixelRatio(budget,360,800,3);
-  assert.ok(dpr<3&&dpr>=1);
-  const limits=globeActiveLimits(budget,{otherBytes:32*MiB});
-  const build=(lod,_padding,_level,essentialOnly=false)=>({cost:{
-    ...emptyGlobeCost(),triangles:480353,segments:86591,
-    bytes:(essentialOnly?75:82)*MiB,drawCalls:23,chunks:14
-  },transitionBytes:75*MiB,lod,essentialOnly});
-  const chosen=chooseGlobeActivePlan({requestedLod:0,limits,reserveMinimum:true,build});
-  assert.equal(chosen.minimumReserved,true);assert.equal(chosen.essentialOnly,false);
-  assert.equal(chosen.limits.labelCandidates,0);
-  assert.deepEqual(chosen.limits.optional,emptyGlobeCost());
-  assert.ok(globeCostFits(chosen.cost,chosen.limits.hard));
-  const fallback=chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,forceEssential:true,build});
-  assert.equal(fallback.lod,0);assert.equal(fallback.essentialOnly,true);
-  assert.equal(fallback.minimumReserved,true);
-  assert.ok(globeCostFits(fallback.cost,fallback.limits.hard));
+test('minimum coverage stays complete when the memory estimate exceeds the allowance',async()=>{
+ const {chooseGlobeActivePlan,globeActiveLimits,globeRenderPixelRatio,emptyGlobeCost}=await import('../../../src/rendering/globe-active-budget.js');
+ const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
+ const MiB=1024*1024,budget=renderCacheBudget(2);
+ assert.ok(globeRenderPixelRatio(budget,360,800,3)<3);
+ const limits=globeActiveLimits(budget,{otherBytes:32*MiB});
+ const build=(lod,_padding,essentialOnly=false)=>({cost:{...emptyGlobeCost(),bytes:essentialOnly?45*MiB:100*MiB},transitionBytes:100*MiB,lod,essentialOnly});
+ const chosen=chooseGlobeActivePlan({requestedLod:0,limits,reserveMinimum:true,build});
+ assert.equal(chosen.minimumReserved,true);assert.equal(chosen.essentialOnly,false);
+ const recovery=chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,forceEssential:true,build});
+ assert.equal(recovery.lod,0);assert.equal(recovery.essentialOnly,true);
 });
 
-test('settled refinement borrows only bounded transition headroom and restores optional capacity after publication',async()=>{
-  const {chooseGlobeActivePlan,emptyGlobeCost}=await import('../../../src/rendering/globe-active-budget.js');
-  const hard={triangles:100,segments:100,drawCalls:100,bytes:100,chunks:100};
-  const limits={hard,target:{...hard,bytes:60},minimumHard:{...hard,bytes:120},
-    transitionBytes:110,minimumTransitionBytes:140,optional:{...hard,bytes:20},labelCandidates:64};
-  let published=true;
-  const build=lod=>({cost:{...emptyGlobeCost(),triangles:20,bytes:lod===2?90:40},
-    transitionBytes:lod===2&&published?130:lod===2?90:60});
-  const refinement=chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,build});
-  assert.equal(refinement.lod,2);assert.equal(refinement.transitionReserved,true);
-  assert.equal(refinement.limits.hard,hard);
-  assert.equal(refinement.limits.transitionBytes,130);
-  assert.deepEqual(refinement.limits.optional,emptyGlobeCost());
-  published=false;
-  const settled=chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,build});
-  assert.equal(settled.lod,2);assert.equal(settled.transitionReserved,undefined);
-  published=true;
-  const bounded=chooseGlobeActivePlan({requestedLod:2,limits:{...limits,minimumTransitionBytes:125},reserveMinimum:true,build});
-  assert.equal(bounded.lod,1);
+test('replacement overlap uses the same memory ceiling as resident geometry',async()=>{
+ const {chooseGlobeActivePlan,emptyGlobeCost}=await import('../../../src/rendering/globe-active-budget.js');
+ const limits={bytes:100,labelCandidates:64};let published=true;
+ const build=lod=>({cost:{...emptyGlobeCost(),bytes:lod===2?90:40},transitionBytes:lod===2&&published?130:lod===2?90:60});
+ assert.equal(chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,build}).lod,1);
+ published=false;
+ assert.equal(chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,build}).lod,2);
 });
 
 test('memory recovery retries a settled minimum frame only after cooldown and genuine headroom or changed view',async()=>{

@@ -381,7 +381,7 @@ test('GPU mesh batches span neighboring cells while retaining owner order and sp
  assert.equal(combined.drawParts.length,64);
  assert.deepEqual([...combined.slots.slice(0,3)],[0,1,2]);
  const cost=estimateGlobePlanCost(rows);
- assert.equal(cost.chunks,2);assert.equal(cost.drawCalls,4);assert.equal(cost.triangles,70);
+ assert.equal(cost.chunks,2);assert.equal(cost.drawCalls,2);assert.equal(cost.triangles,70);
 });
 
 
