@@ -24,15 +24,15 @@ export function createGlobeViewerInput({
   }
   function queueGesture(kind,from,to,zoom=0){
     if(pending&&pending.kind!==kind)flushInput();
-    if(pending){
-      pending.to=to;
-      if(kind!=='pan'){
-        if(kind==='wheel'){
-          const current=getCamera().view?.zoom;
-          pending.zoom=Number.isFinite(current)?Math.max(-2-current,Math.min(22-current,pending.zoom+zoom)):pending.zoom+zoom;
-        }else pending.zoom+=zoom;
-      }
-    }else{pending={kind,from,to,zoom};invalidate('three-camera-input');}
+    const first=!pending;
+    if(first)pending={kind,from,to,zoom:0};
+    pending.to=to;
+    if(kind!=='pan'){
+      const current=getCamera().view?.zoom;
+      const accumulated=pending.zoom+zoom;
+      pending.zoom=Number.isFinite(current)?Math.max(-2-current,Math.min(22-current,accumulated)):accumulated;
+    }
+    if(first)invalidate('three-camera-input');
   }
   function finishMovement() {
     clearTimeout(moveTimer); if (!moving)return;
@@ -48,9 +48,10 @@ export function createGlobeViewerInput({
     const listen = (type, fn, options) => canvas.addEventListener(type, fn, {signal, ...options});
     listen('pointerdown', event => {
       if (!getCamera()||event.button!==0)return;
+      // Finish any queued wheel math before a pointer changes the gesture.
+      clearTimeout(moveTimer);flushInput();
       if (!pointers.size)pointerTravel = 0;
-      else flushInput();
-      velocity = null; pointers.set(event.pointerId, screenPoint(event)); canvas.setPointerCapture(event.pointerId);
+      velocity = null;lastPointerMove=performance.now();pointers.set(event.pointerId, screenPoint(event)); canvas.setPointerCapture(event.pointerId);
     });
     listen('pointermove', event => {
       const point = screenPoint(event), previous = pointers.get(event.pointerId);
