@@ -183,6 +183,34 @@ export function includeGlobeMeshCell(group,cell) {
   }
 }
 
+// Assign fixed membership before viewport filtering. A loaded catalog page
+// contains the complete original run, even when neighboring pages are absent.
+// Do not combine across an ordinal gap, a historical family, or a LOD.
+export function fixedGlobeMeshBatches(rows) {
+  const result=[];let group=null;
+  for(const row of rows){
+    const ordinal=row.catalogOrder;
+    if(row.kind!=='mesh'||!row.catalogPage||!Number.isSafeInteger(ordinal)||
+      !Number.isSafeInteger(row.first)||!Number.isSafeInteger(row.end)||row.end<=row.first){
+      group=null;result.push(row);continue;
+    }
+    const scope=JSON.stringify([row.catalogPage,row.role,row.lod??2,row.historySlot??null,
+      row.role==='water'?row.id:null,row.role==='lake'?row.minZoom:null]);
+    const triangles=row.end-row.first,vertices=Number.isSafeInteger(row.vertexCount)?row.vertexCount:
+      Math.max(0,Math.ceil((row.spec.decodedBytes-16-triangles*12)/24));
+    const cell=globeMeshCellKey(row),limits=GLOBE_GPU_MESH_BATCH_LIMITS;
+    if(!group||group.scope!==scope||ordinal!==group.last+1||group.count>=limits.maxChunks||
+      group.triangles+triangles>limits.maxTriangles||group.vertices+vertices>limits.maxVertices||
+      !canAppendGlobeMeshCell(group,cell)){
+      group={scope,key:row.key,first:ordinal,last:ordinal,count:0,triangles:0,vertices:0,...globeMeshCellState(cell)};
+    }
+    includeGlobeMeshCell(group,cell);
+    group.count++;group.triangles+=triangles;group.vertices+=vertices;group.last=ordinal;
+    result.push({...row,gpuBatchKey:group.key});
+  }
+  return result;
+}
+
 /** Merge consecutive compatible packets in a bounded spatial neighborhood.
   * Preserve painter order and each source packet's spatial sub-index. */
 export function groupGlobeGpuMeshes(rows, compatibility, {
@@ -195,10 +223,10 @@ export function groupGlobeGpuMeshes(rows, compatibility, {
   for(const row of rows) {
     const packet=row.mesh.packet,triangles=packet.indices.length/3,vertices=packet.positions.length/3;
     const style=compatibility(row),cell=globeMeshCellKey(row),prior=result.at(-1);
-    if(prior&&prior.style===style&&canAppendGlobeMeshCell(prior,cell,maxCellSpan)&&
+    if(prior&&prior.style===style&&prior.batchKey===row.gpuBatchKey&&canAppendGlobeMeshCell(prior,cell,maxCellSpan)&&
       prior.rows.length<maxChunks&&prior.triangles+triangles<=maxTriangles&&prior.vertices+vertices<=maxVertices) {
       prior.rows.push(row);prior.triangles+=triangles;prior.vertices+=vertices;includeGlobeMeshCell(prior,cell);
-    }else result.push({rows:[row],style,cell,triangles,vertices,...globeMeshCellState(cell)});
+    }else result.push({rows:[row],style,batchKey:row.gpuBatchKey,cell,triangles,vertices,...globeMeshCellState(cell)});
   }
   return result.map(group=>({...group,key:group.rows.length===1?group.rows[0].key:
     'gpu-batch:'+JSON.stringify(group.rows.map(row=>row.key))}));

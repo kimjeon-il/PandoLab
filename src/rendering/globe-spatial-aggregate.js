@@ -24,7 +24,12 @@ export function batchGlobeStrokeDescriptors(rows,{prefix='stroke-batch',byteBudg
     sources=[];bytes=0;activeKey=null;
   };
   for(const row of rows){const key=groupKey(row),size=bytesOf(row);
-    if(sources.length&&(key!==activeKey||sources.length>=maxSources||bytes+size>byteBudget))flush();
+    const previous=sources.at(-1);
+    // Catalog pages can interleave in the global painter order. A missing
+    // page must not join two previously separate runs into a new GPU batch.
+    const ordinalGap=previous&&row.catalogPage&&row.historyBorder===undefined&&
+      Number.isSafeInteger(row.catalogOrder)&&Number.isSafeInteger(previous.catalogOrder)&&row.catalogOrder!==previous.catalogOrder+1;
+    if(sources.length&&(key!==activeKey||ordinalGap||sources.length>=maxSources||bytes+size>byteBudget))flush();
     if(!sources.length)activeKey=key;sources.push(row);bytes+=size;
   }
   flush();return result;

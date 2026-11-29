@@ -4,6 +4,7 @@ import { createRenderPacketCache, renderCacheBudget } from './render-cache-budge
 import { createGlobePacketIndex } from './globe-picking.js';
 import { GLOBE_FINE_LOD, globeChunkLod, validateGlobeLodChunks } from './globe-lod.js';
 import { batchGlobeStrokeDescriptors } from './globe-spatial-aggregate.js';
+import { fixedGlobeMeshBatches } from './globe-draw-compaction.js';
 
 const all = () => true;
 export function globeViewChunkCuller(camera, viewport, padding = 0) {
@@ -28,13 +29,17 @@ export function reuseGlobePhysicalCoverage(required, covers, ...candidates) {
 
 // Build the descriptor hierarchy once, not on every camera change. All
 // published chunks have Cartesian bounds; preserve descriptor order.
-export function createGlobeChunkCatalog(descriptors) {
-  const rows = descriptors.map((row, index) => ({...row, key:row.key??index+':'+row.spec.sha256, order:row.order??index, catalogOrder:index}));
+export function createGlobeChunkCatalog(descriptors,{fixedMeshes=false}={}) {
+  const source=fixedMeshes?fixedGlobeMeshBatches(descriptors):descriptors;
+  const rows = source.map((row, index) => ({...row, key:row.key??index+':'+row.spec.sha256, order:row.order??index, catalogOrder:index}));
   if (rows.some(row => !Array.isArray(row.bounds)||row.bounds.length!==6||!row.bounds.every(Number.isFinite)
       ||row.bounds.slice(0,3).some((value, axis) => value>row.bounds[axis+3])))
     throw Error('Invalid Cartesian globe chunk bounds');
-  const byLod = new Map(), indexes = new Map();
+  const byLod = new Map(), indexes = new Map(), meshBatches=new Map();
   for (const row of rows) {
+    if(row.gpuBatchKey!==undefined){
+      let batch=meshBatches.get(row.gpuBatchKey);if(!batch){batch=[];meshBatches.set(row.gpuBatchKey,batch);}batch.push(row);
+    }
     const lod=globeChunkLod(row);
     if (!byLod.has(lod))byLod.set(lod,[]);
     byLod.get(lod).push(row);
@@ -43,7 +48,15 @@ export function createGlobeChunkCatalog(descriptors) {
   // camera never traverses every exact/detail descriptor.
   function select(cull = all, accept = all, lod = GLOBE_FINE_LOD) {
     if (!indexes.has(lod))indexes.set(lod,createGlobePacketIndex(byLod.get(lod)??[], row => row.bounds));
-    return indexes.get(lod).query(cull).filter(accept);
+    const visible=indexes.get(lod).query(cull).filter(accept);
+    if(!meshBatches.size)return visible;
+    // One intersecting member admits its complete fixed batch. Owner/style
+    // masking is done by the shader, not by changing the batch membership.
+    const selected=new Set(visible),included=new Set();
+    for(const row of visible)if(row.gpuBatchKey!==undefined&&!included.has(row.gpuBatchKey)){
+      included.add(row.gpuBatchKey);for(const member of meshBatches.get(row.gpuBatchKey))selected.add(member);
+    }
+    return [...selected].sort((a,b)=>a.catalogOrder-b.catalogOrder);
   }
   return {rows, select};
 }
@@ -143,7 +156,7 @@ export function createGlobeTerritorialAssets(spec, {
     if (catalog.lodVersion!==version)throw Error('Historical globe LOD version mismatch');
     return [
       ...catalog.historicalCountries.flatMap((country,i)=>chunks(country.countryChunks).map((row,j)=>({
-        ...row,role:'country',kind:'mesh',historySlot:baseSlots.length+i,catalogPage:country.catalogPage,key:'history-country:'+globeChunkLod(row)+':'+i+':'+j+':'+row.spec.sha256,
+        ...row,role:'country',kind:'mesh',historySlot:baseSlots.length+i,catalogPage:country.catalogPage,catalogOrder:j,key:'history-country:'+globeChunkLod(row)+':'+i+':'+j+':'+row.spec.sha256,
       }))),
       ...catalog.historicalBorders.flatMap((border,i)=>chunks(border.chunks).map((row,j)=>({
         ...row,role:'border',kind:'stroke',historyBorder:i,catalogPage:border.catalogPage,key:'history-border:'+globeChunkLod(row)+':'+i+':'+j+':'+row.spec.sha256,
@@ -153,7 +166,7 @@ export function createGlobeTerritorialAssets(spec, {
   const assets=createGlobeChunkAssets([],{loadMesh,loadStroke,residency,byteBudget:cacheBudget.historicalCpuBytes});
   function createSelection(baseRows,catalog=null) {
     const historicalRows=historyDescriptors(catalog),outlines=new Map();
-    const index=createGlobeChunkCatalog([...combineBorderRows(baseRows.filter(row=>row.role!=='outline'),true),...historicalRows]);
+    const index=createGlobeChunkCatalog([...combineBorderRows(baseRows.filter(row=>row.role!=='outline'),true),...historicalRows],{fixedMeshes:true});
     const add=descriptor=>{
       for (const owner of descriptor.ownerSlots) {
         const key=globeChunkLod(descriptor)+':'+owner;let rows=outlines.get(key);

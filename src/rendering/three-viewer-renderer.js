@@ -141,7 +141,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function clearPreparation() {
     cancelNeighborPrefetch();
     for (const name of ['country-prefetch','physical-prefetch','territory-apply','physical-view','base-view','catalog-view','neighbor-prefetch','pick-click','pick-hover'])cancelRequest(name);
-    prefetchTerritoryPlan = null; prefetchPhysical = null; visiblePhysicalPlan = null; basePreparing = null; baseFailures.clear(); physicalFailures.clear();
+    prefetchTerritoryPlan = null; prefetchPhysical = null; visiblePhysicalPlan = null; basePreparing = basePreparingContext = null; baseFailures.clear(); physicalFailures.clear();
     catalogViewKey=catalogViewRequest=catalogMarginFailedKey=null;gpuPairPreparing=false;clearDetailCatalog();surface?.cancelGpuActivations();retainCpuResources();
   }
   function cancelOutlines() {
@@ -413,6 +413,12 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(!cost){cost=sumGlobeCosts(estimateGlobePlanCost(basePlan),estimateGlobePlanCost(physicalTarget.rows));costs.set(physicalTarget.rows,cost);}
     return cost;
   }
+  // Retain a regional window rather than a tightly fitted viewport. The
+  // inner half is the only threshold for requesting a replacement window.
+  function navigationMargins(){
+    const outer=Math.max(192,Math.min(384,Math.ceil(Math.min(viewport.width,viewport.height)/2)));
+    return [outer,outer/2];
+  }
   function admitView(prepared,identity,visibility = null,selection=activeCatalogSelection) {
     syncViewPlans();
     const requestedLod=currentGeometryLod();
@@ -421,7 +427,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // hardware allocation count.
     const fixedBytes=historyCatalogBytes+selection.bytes+(hydroMetadata?spec.hydroMetadata.decodedBytes*2+hydroSlots.size*64:0)
       +Math.ceil((viewport?.width??0)*(viewport?.height??0)*(viewport?.dpr??1)**2*12);
-    const availableMargins=[192,96,48].filter(padding=>catalogCovers(selection,catalogRequest(prepared,identity,visibility,padding)));
+    const availableMargins=navigationMargins().filter(padding=>catalogCovers(selection,catalogRequest(prepared,identity,visibility,padding)));
     const key=JSON.stringify([territorialContext(prepared,visibility,requestedLod),identity,availableMargins,
       visibility?.lakesVisible??state.layerVisibility.lakes!==false,visibility?.riversVisible??state.layerVisibility.rivers!==false,
       strokePadding(),budgetTier,fixedBytes,publishedPlanRevision,selection.key,pressureRecovery.active()]);
@@ -452,8 +458,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // still bounds all resident resources.
     let margin=selected,guard=selected;
     if(!selected.transitionReserved&&!selected.minimumReserved){
-      for(const padding of [192,96]){
-        if(!availableMargins.includes(padding))continue;
+      for(const padding of availableMargins){
         const padded=build(selected.lod,padding,0,selected.essentialOnly===true);
         if(globeCostFits(padded.cost,limits.hard)&&padded.transitionBytes<=limits.transitionBytes){
           margin=padded;
@@ -604,9 +609,10 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   async function prepareCatalogSelection(prepared,identity,signal,priority=20,claim=null,visibility=null) {
     for (;;) {
-      const request=catalogRequest(prepared,identity,visibility),selection=await readCatalogSelection(request,signal,priority,claim);
+      const {padded:request}=navigationCatalogRequests(prepared,identity,visibility);
+      const selection=await readCatalogSelection(request,signal,priority,claim);
       signal.throwIfAborted();
-      if (!selection||catalogCovers(selection,catalogRequest(prepared,identity,visibility)))return selection;
+      if (!selection||catalogCovers(selection,navigationCatalogRequests(prepared,identity,visibility).needed))return selection;
       if (claim)return null;
     }
   }
@@ -623,16 +629,19 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const request=catalogRequest(prepared,identity,null,0);
     return catalogCovers(activeCatalogSelection,request)?activeCatalogSelection:null;
   }
-  function navigationCatalogRequests(prepared,identity) {
-    const needed=catalogRequest(prepared,identity,null,0);
-    const padded=[192,96].map(padding=>catalogRequest(prepared,identity,null,padding))
-      .find(request=>catalogBytes(request.pages)<=cacheBudget.totalRenderBytes/4)??needed;
-    return {needed,padded};
+  function navigationCatalogRequests(prepared,identity,visibility=null) {
+    const needed=catalogRequest(prepared,identity,visibility,0);
+    for(const padding of navigationMargins()){
+      const padded=catalogRequest(prepared,identity,visibility,padding);
+      if(catalogBytes(padded.pages)<=cacheBudget.totalRenderBytes/4)
+        return {needed,guard:catalogRequest(prepared,identity,visibility,padding/2),padded};
+    }
+    return {needed,guard:needed,padded:needed};
   }
   function ensureViewportCatalog(prepared,identity) {
-    const {needed,padded}=navigationCatalogRequests(prepared,identity);
+    const {needed,guard,padded}=navigationCatalogRequests(prepared,identity);
     const covered=catalogCovers(activeCatalogSelection,needed);
-    if(catalogCovers(activeCatalogSelection,padded))return activeCatalogSelection;
+    if(catalogCovers(activeCatalogSelection,guard))return activeCatalogSelection;
     // Never hold a complete visible viewport waiting for speculative pages.
     // While covered, let the useful pending read finish instead of cancelling
     // it whenever the outer guard band changes.
@@ -644,9 +653,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     readCatalogSelection(request,controller.signal).then(selection=>{
       if(!requestCurrent('catalog-view',controller)||generation!==epoch)return;
       if(physical){
-        const {needed:current,padded:margin}=navigationCatalogRequests(territories,physical.spec.identity);
+        const {needed:current,guard:currentGuard}=navigationCatalogRequests(territories,physical.spec.identity);
         if(catalogCovers(selection,current)&&(!catalogCovers(activeCatalogSelection,current)||
-          !catalogCovers(activeCatalogSelection,margin)&&catalogCovers(selection,margin)))activateCatalogSelection(selection);
+          !catalogCovers(activeCatalogSelection,currentGuard)&&catalogCovers(selection,currentGuard)))activateCatalogSelection(selection);
         catalogMarginFailedKey=null;
       }
       invalidate('three-catalog-pages-ready');

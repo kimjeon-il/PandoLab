@@ -88,11 +88,11 @@ export function estimateGlobePlanCost(rows) {
     if(compatibility!==null&&row.kind!=='stroke'){
       const triangles=next.triangles,vertices=meshVertexEstimate(row,triangles);
       const cell=globeMeshCellKey(row);
-      if(group&&(group.compatibility!==compatibility||!canAppendGlobeMeshCell(group,cell)||
+      if(group&&(group.compatibility!==compatibility||group.batchKey!==row.gpuBatchKey||!canAppendGlobeMeshCell(group,cell)||
         group.rows.length>=GLOBE_GPU_MESH_BATCH_LIMITS.maxChunks||
         group.triangles+triangles>GLOBE_GPU_MESH_BATCH_LIMITS.maxTriangles||
         group.vertices+vertices>GLOBE_GPU_MESH_BATCH_LIMITS.maxVertices))flush();
-      if(!group)group={compatibility,rows:[],triangles:0,vertices:0,...globeMeshCellState(cell)};
+      if(!group)group={compatibility,batchKey:row.gpuBatchKey,rows:[],triangles:0,vertices:0,...globeMeshCellState(cell)};
       else includeGlobeMeshCell(group,cell);
       group.rows.push(row);group.triangles+=triangles;group.vertices+=vertices;
     }else{flush();for(const field of fields)cost[field]+=next[field];}

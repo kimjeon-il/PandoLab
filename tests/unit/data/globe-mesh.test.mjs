@@ -385,6 +385,27 @@ test('GPU mesh batches span neighboring cells while retaining owner order and sp
 });
 
 
+test('fixed GPU batches retain complete membership across neighboring viewport and catalog changes',async()=>{
+ const {createGlobeChunkCatalog}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+ const {groupGlobeGpuMeshes}=await import('../../../src/rendering/globe-draw-compaction.js');
+ const rows=Array.from({length:8},(_,i)=>({
+  role:'country',kind:'mesh',lod:2,key:'country-'+i,catalogPage:i===3?'other-page':'page',
+  catalogOrder:i,cell:'0:0:0',first:0,end:1,vertexCount:3,
+  bounds:[i,0,0,i+.4,1,1],spec:{sha256:'country-'+i,decodedBytes:106},
+  mesh:{packet:{indices:Uint32Array.of(0,1,2),positions:new Float32Array(9)}},
+ }));
+ const full=createGlobeChunkCatalog(rows,{fixedMeshes:true});
+ const subset=createGlobeChunkCatalog(rows.filter(row=>row.catalogPage==='page'),{fixedMeshes:true});
+ const select=(catalog,min,max)=>catalog.select(bounds=>bounds[0]<=max&&bounds[3]>=min,()=>true,2);
+ const group=plan=>groupGlobeGpuMeshes(plan,()=> 'country').map(row=>row.key);
+ const first=select(full,0,0.5),second=select(full,1,1.5);
+ assert.deepEqual(first.map(row=>row.key),['country-0','country-1','country-2']);
+ assert.deepEqual(group(first),group(second));
+ assert.deepEqual(group(first),group(select(subset,1,1.5)));
+ assert.deepEqual(group(select(full,4,4.5)),group(select(subset,5,5.5)));
+ assert.equal(group(select(subset,0,7)).length,2,'never join across an absent page');
+});
+
 test('initial live globe land mask preserves land, ocean, holes and the antimeridian',()=>{
   const d3Source=readFileSync(new URL('../../../assets/js-vendor/d3.min.js',import.meta.url));
   const land={type:'MultiPolygon',coordinates:[

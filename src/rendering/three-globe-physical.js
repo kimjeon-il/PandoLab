@@ -20,7 +20,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     const features=new Map(spec.waters.map(row=>[row.id,row.feature]));
     const meshes=rows.filter(row=>row.kind==='mesh').map(row=>row.role==='water'?{...row,feature:features.get(row.id)}:row);
     const rivers=rows.filter(row=>row.role==='river');
-    return {spec,meshes:createGlobeChunkCatalog(meshes),strokes:createGlobeChunkCatalog(batchRiverChunks(rivers))};
+    return {spec,meshes:createGlobeChunkCatalog(meshes,{fixedMeshes:true}),strokes:createGlobeChunkCatalog(batchRiverChunks(rivers))};
   }
   function createDetailDescriptor(rows) {return createGlobeChunkCatalog(rows.filter(row=>row.role==='detail'));}
   const keyOf = row => row.kind+':'+row.spec.sha256;
