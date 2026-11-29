@@ -1477,7 +1477,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function invalidateHydroVisibility() {paint.markHydroInputs(); syncPresentationInputs(true); paint.markLayers(); invalidate('three-hydro-visibility');}
   function invalidatePresentationStyle() {const placesChanged = syncPresentationInputs(true); paint.markPalette(); invalidate('three-presentation-style'); return placesChanged;}
   function setRenderQuality(value) {
-    const key=JSON.stringify([value?.tier,value?.phase,value?.revision,value?.framePressure===true]);
+    const key=value?.tier??'medium';
     if (key===qualityKey)return;
     qualityKey=key;budgetTier=value?.tier??'medium';
     admissions.clear();invalidate('three-quality');
