@@ -1,49 +1,26 @@
 import { createRenderPacketCache, renderCacheBudget, touchRenderCache } from './render-cache-budget.js';
 import { createGlobeChunkCatalog, globeChunkSetContains } from './globe-view-mesh-assets.js';
 import { GLOBE_FINE_LOD, globeChunkLod } from './globe-lod.js';
-import { batchGlobeStrokeDescriptors,globeStrokePacketDecodedBytes } from './globe-spatial-aggregate.js';
+import { batchGlobeStrokeDescriptors } from './globe-spatial-aggregate.js';
 
 // The same immutable Cartesian descriptor index is used for water, lakes
 // and all river tiers.
 export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=renderCacheBudget().physicalCpuBytes,
   strokeBatchBytes=renderCacheBudget().borderBatchBytes,residency=null}) {
   const contexts=new Map(),pending=new Map();
-  function batchRiverChunks(rows,aggregationLevel=0) {
+  function batchRiverChunks(rows) {
+    // Lossless batching only. Source LOD is the sole simplification step.
     return batchGlobeStrokeDescriptors(rows,{
-      prefix:'river-batch-'+aggregationLevel,byteBudget:aggregationLevel===0?strokeBatchBytes:Math.max(256*1024,Math.floor(strokeBatchBytes/2)),
-      maxSources:aggregationLevel===0?64:128,
-      groupKey:row=>{
-        const cell=String(row.cell??'').split(':').map(Number);
-        if(aggregationLevel===0&&row.lod===0&&cell.length===3&&cell.every(Number.isInteger))
-          return 'lod0:'+String(row.minZoom)+':'+cell.map(value=>Math.floor(value/2)).join(':');
-        if(aggregationLevel>0&&row.lod===0)return 'aggregate'+aggregationLevel+':'+String(row.minZoom??'');
-        return 'lod:'+globeChunkLod(row)+':'+String(row.minZoom??'');
-      },
-      aggregate:sources=>{
-        const row=sources[0],cell=String(row.cell??'').split(':').map(Number);
-        if(row.lod!==0)return {};
-        if(aggregationLevel===1)return {force:true,aggregateErrorScale:32,aggregateReductionEstimate:2,
-          aggregateMaxRun:512,aggregateBounds:null,aggregateGridDivisions:128,aggregatePreserveOwners:true};
-        if(aggregationLevel===2)return {force:true,aggregateErrorScale:64,aggregateReductionEstimate:8,
-          aggregateMaxRun:512,aggregateBounds:null,aggregateGridDivisions:64,aggregatePreserveOwners:false,pickable:false};
-        if(aggregationLevel>=3)return {force:true,aggregateErrorScale:64,aggregateReductionEstimate:aggregationLevel===3?32:48,
-          aggregateMaxRun:512,aggregateBounds:null,aggregateGridDivisions:aggregationLevel===3?20:16,aggregatePreserveOwners:false,pickable:false};
-        if(cell.length!==3||!cell.every(Number.isInteger))return {};
-        const supercell=cell.map(value=>Math.floor(value/2)),min=supercell.map(value=>value-1),max=supercell;
-        return {aggregateErrorScale:16,aggregateReductionEstimate:4,aggregateMaxRun:512,aggregateBounds:[...min,...max]};
-      },
+      prefix:'river-batch',byteBudget:strokeBatchBytes,maxSources:64,
+      groupKey:row=>String(globeChunkLod(row))+':'+String(row.minZoom??''),
     });
   }
   let retained = [], disposed = false;
   function createDescriptor(spec,rows) {
     const features=new Map(spec.waters.map(row=>[row.id,row.feature]));
     const meshes=rows.filter(row=>row.kind==='mesh').map(row=>row.role==='water'?{...row,feature:features.get(row.id)}:row);
-    const riverRows=rows.filter(row=>row.role==='river'),strokeIndexes=new Map();
-    const strokesFor=level=>{
-      if(!strokeIndexes.has(level))strokeIndexes.set(level,createGlobeChunkCatalog(batchRiverChunks(riverRows,level)));
-      return strokeIndexes.get(level);
-    };
-    return {spec,meshes:createGlobeChunkCatalog(meshes),strokes:strokesFor(0),strokesFor};
+    const rivers=rows.filter(row=>row.role==='river');
+    return {spec,meshes:createGlobeChunkCatalog(meshes),strokes:createGlobeChunkCatalog(batchRiverChunks(rivers))};
   }
   function createDetailDescriptor(rows) {return createGlobeChunkCatalog(rows.filter(row=>row.role==='detail'));}
   const keyOf = row => row.kind+':'+row.spec.sha256;
@@ -54,15 +31,14 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     return files.read(keyOf(row), (readSignal, readPriority) => row.kind==='stroke'?
       loadStroke(row.spec, readSignal, readPriority, row):loadMesh(row.spec, readSignal, readPriority), signal, {priority});
   }
-  function plan(source,{zoom=Infinity,lod=GLOBE_FINE_LOD,lakesVisible=true,riversVisible=true,cull=()=>true,strokeCull=cull,aggregationLevel=0}={}) {
+  function plan(source,{zoom=Infinity,lod=GLOBE_FINE_LOD,lakesVisible=true,riversVisible=true,cull=()=>true,strokeCull=cull,riverLod=lod}={}) {
     if (!source)throw Error('Three.js physical context is missing');
     const {spec}=source,identity=spec.identity,meshes=source.meshes.select(cull,row=>row.role==='water'||lakesVisible&&zoom>=row.minZoom,lod);
     const waters = meshes.filter(row => row.role==='water'), lakes = meshes.filter(row => row.role==='lake');
     const rivers = riversVisible&&zoom>=spec.riverMinZoom;
-    const strokeCatalog=source.strokesFor?.(aggregationLevel)??source.strokes;
-    const riverChunks = rivers?strokeCatalog.select(strokeCull,()=>true,lod):[];
-    const rows = [...waters, ...lakes, ...riverChunks], key = JSON.stringify([identity,lod,aggregationLevel,rivers,rows.map(row => row.key)]);
-    return {key,spec,lod,aggregationLevel,waters,lakes,rivers,riverChunks,rows,keys:rows.map(keyOf)};
+    const riverChunks = rivers?source.strokes.select(strokeCull,row=>zoom>=row.minZoom,riverLod):[];
+    const rows = [...waters, ...lakes, ...riverChunks], key = JSON.stringify([identity,lod,riverLod,rivers,rows.map(row => row.key)]);
+    return {key,spec,lod,riverLod,waters,lakes,rivers,riverChunks,rows,keys:rows.map(keyOf)};
   }
   function refresh() {
     if (disposed)return;
@@ -81,14 +57,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
       const [waters, lakes, riverChunks] = await Promise.all([
         Promise.all(target.waters.map(async row => ({...row, mesh:await read(row, signal, priority)}))),
         Promise.all(target.lakes.map(async row => ({...row, mesh:await read(row, signal, priority)}))),
-        Promise.all(target.riverChunks.map(async row=>{
-          const packet=await read(row,signal,priority);
-          if(!row.aggregateErrorScale)return {...row,packet};
-          const {sources,aggregateErrorScale,aggregateReductionEstimate,aggregateMaxRun,aggregateBounds,aggregateGridDivisions,aggregatePreserveOwners,...descriptor}=row;
-          const decodedBytes=globeStrokePacketDecodedBytes(packet);
-          return {...descriptor,first:0,end:packet.count,
-            spec:{...row.spec,decodedBytes,estimatedBytes:decodedBytes*4+packet.count*24+4096},packet};
-        })),
+        Promise.all(target.riverChunks.map(async row=>({...row,packet:await read(row,signal,priority)}))),
       ]);
       signal?.throwIfAborted(); if (disposed)throw new DOMException('Physical cache disposed','AbortError');
       const concurrent = touchRenderCache(contexts, target.key); if (concurrent)return concurrent;
@@ -101,8 +70,8 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     }
   }
   function coversWaters(have, needed) {return !!have&&have.spec.identity===needed.spec.identity&&have.lod===needed.lod&&
-    (have.aggregationLevel??0)===(needed.aggregationLevel??0)&&globeChunkSetContains(have.waters, needed.waters);}
-  function covers(have, needed) {return coversWaters(have, needed)&&(!needed.rivers||have.rivers)&&
+    globeChunkSetContains(have.waters, needed.waters);}
+  function covers(have, needed) {return coversWaters(have, needed)&&(!needed.rivers||have.rivers&&(have.riverLod??have.lod)===(needed.riverLod??needed.lod))&&
     globeChunkSetContains(have.lakes, needed.lakes)&&globeChunkSetContains(have.riverChunks, needed.riverChunks);}
   async function warm(target, {signal, priority = -20, claim, holdBytes = 0}) {
     for (const row of target.rows) {signal?.throwIfAborted(); if (files.has(keyOf(row))) {if (holdBytes)files.holdWarm(keyOf(row), holdBytes); continue;}if (!claim(row.spec, row.kind))continue; await read(row, signal, priority); if (holdBytes)files.holdWarm(keyOf(row), holdBytes);}
