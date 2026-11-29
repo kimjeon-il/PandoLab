@@ -1,5 +1,7 @@
 import {partitionGlobeSpatialCatalog,describeGlobeTerritorialChunks} from '../../src/rendering/globe-spatial-catalog.js';
 import { createHash } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
+import { loadPhysicalLandGeometry, selectPhysicalLandAsset } from '../../src/data/physical-land-patch.js';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { globeVector } from '../../src/rendering/globe-camera.js';
 import { GLOBE_LODS, GLOBE_FINE_LOD, GLOBE_LOD_VERSION, validateGlobeLodChunks } from '../../src/rendering/globe-lod.js';
@@ -28,6 +30,51 @@ import { createCountryBoundaryOutput } from '../../src/rendering/country-boundar
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const archivePath = url => url.startsWith('assets/data/') ? url : 'assets/data/' + url;
 const toBuffer = value => value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength);
+
+// A small, longitude/latitude land mask is embedded in the verified build
+// metadata. Rasterization is display-only; the canonical polygon bytes and
+// mesh LODs remain unchanged. Unlike the retired SVG, this mask has no view.
+export function buildInitialGlobeLandMask(land,d3Source,{width=1024,height=512}={}) {
+  if(land?.type!=='MultiPolygon'||!Array.isArray(land.coordinates)||
+      !Number.isInteger(width)||!Number.isInteger(height)||width!==height*2||width%8!==0||
+      width<16||width>2048)throw Error('Invalid initial globe land mask input');
+  const context={};runInNewContext(String(d3Source),context);
+  const geo=context.d3.geo,projection=geo.equirectangular()
+    .scale(width/(2*Math.PI)).translate([width/2,height/2]).precision(.15)
+    .clipExtent([[0,0],[width,height]]);
+  // Normalize the exterior winding to D3's spherical convention, including
+  // Antarctica and polygons split at the antimeridian.
+  const coordinates=land.coordinates.map(rings=>
+    geo.area({type:'Polygon',coordinates:[rings[0]]})>2*Math.PI
+      ?rings.map(ring=>ring.slice().reverse()):rings);
+  const crossings=Array.from({length:height},()=>[]);
+  let first=null,previous=null;
+  function edge(a,b) {
+    if(!a||!b||a[1]===b[1])return;
+    const low=Math.max(0,Math.ceil(Math.min(a[1],b[1])-.5));
+    const high=Math.min(height,Math.ceil(Math.max(a[1],b[1])-.5));
+    for(let y=low;y<high;y++)crossings[y].push(a[0]+(y+.5-a[1])*(b[0]-a[0])/(b[1]-a[1]));
+  }
+  geo.path().projection(projection).context({
+    moveTo(x,y){first=previous=[x,y];},
+    lineTo(x,y){const next=[x,y];edge(previous,next);previous=next;},
+    closePath(){edge(previous,first);first=previous=null;},
+  })({type:'MultiPolygon',coordinates});
+  const packed=Buffer.alloc(width*height/8);
+  let landPixels=0;
+  for(let y=0;y<height;y++){
+    const row=crossings[y].sort((a,b)=>a-b);
+    if(row.length%2)throw Error('Unclosed initial land mask scanline');
+    for(let i=0;i<row.length;i+=2){
+      const left=Math.max(0,Math.ceil(row[i]-.5)),right=Math.min(width,Math.ceil(row[i+1]-.5));
+      for(let x=left;x<right;x++){
+        const bit=y*width+x;packed[bit>>3]|=1<<(bit&7);landPixels++;
+      }
+    }
+  }
+  if(!landPixels||landPixels>=width*height)throw Error('Initial globe land mask has no land/ocean contrast');
+  return {width,height,bits:packed.toString('base64')};
+}
 
 function writePosition(high, low, offset, longitude, latitude) {
   if (!Number.isFinite(longitude) || !Number.isFinite(latitude) || Math.abs(latitude) > 90) throw new Error('Invalid globe mesh coordinate');
@@ -357,7 +404,7 @@ function readGlobeHydro({ hydro, hydroPath, readPinnedData, waterVisibility, slo
   return {...buildGlobeRiverPackets(activeRivers(),stages,slotFor),lakesByZoom};
 }
 
-export async function buildGlobePreviewAssets({ territorial, physical, prepared, hydro, hydroPath, month, readPinnedData, readPinnedDataBatch, readGeometryAssets,boundarySeed,computeLabelAnchor }) {
+export async function buildGlobePreviewAssets({ territorial, physical, prepared, hydro, hydroPath, month, readPinnedData, readPinnedDataBatch, readGeometryAssets,boundarySeed,computeLabelAnchor,d3Source }) {
   const { resolvePhysicalWaterObjects, physicalWaterContextKey, physicalWaterReferenceView } = await import('../../src/data/physical-water-model.js');
   const { timelineObjectKey } = await import('../../src/document/timeline-records.js');
   const assets = new Map();
@@ -473,6 +520,7 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
   const outlineChunks=emitOutlineLods(features.map(feature=>feature.geometry),'outlines/');
   const readGeometry = async spec => JSON.parse(source(spec));
   const physicalContexts=new Map(),waterParts=new Map(),hydroParts=new Map();
+  let initialLandMask;
   const hydroSlots=new Map(),hydroObjects=[];
   function hydroSlot(feature){
     const id=String(feature.id),bounds=feature.__awBounds;
@@ -493,6 +541,13 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
     const selected=resolvePhysicalWaterObjects(physical.waterObjects,target)
       .sort((a,b)=>timelineObjectKey(a.objectRef).localeCompare(timelineObjectKey(b.objectRef)));
     const identity=physicalWaterContextKey(selected);
+    if(target===month&&!initialLandMask){
+      if(selected.some(row=>row.assets.land.sha256!==selected[0].assets.land.sha256))
+        throw Error('Initial globe sources use different land surfaces');
+      const landSpec=selectPhysicalLandAsset(physical.asset,physical.modernCoast,selected[0]?.assets.land??physical.asset,target);
+      const geometry=await loadPhysicalLandGeometry(landSpec,{loadGeometry:readGeometry,loadPatch:readGeometry});
+      initialLandMask=buildInitialGlobeLandMask(geometry,d3Source);
+    }
     if(physicalContexts.has(identity))return physicalContexts.get(identity);
     const waters=[];
     for(const row of selected){
@@ -612,6 +667,7 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
     history:encodeGlobeHistoricalViews(historicalViews),historyTimeline:timeline.map(row=>[row.month,viewBySignature.get(row.signature),physicalIndex.get(row.physicalIdentity)])})),'catalog/');
   const territorialCatalog=partitionGlobeSpatialCatalog(describeGlobeTerritorialChunks({countryChunks,borderChunks,outlineChunks},GLOBE_LOD_VERSION),
     GLOBE_LOD_VERSION,page=>emit(Buffer.from(JSON.stringify(page)),'catalog/territorial/'));
-  return {assets,preview:{lodVersion:GLOBE_LOD_VERSION,territorialCatalog,countrySlots,countryLabels,borderOwners,graticule:emit(buildGraticule()),hydroMetadata,hydroCount:hydroObjects.length,
+  if(!initialLandMask)throw Error('Missing initial globe land mask');
+  return {assets,preview:{initialLandMask,lodVersion:GLOBE_LOD_VERSION,territorialCatalog,countrySlots,countryLabels,borderOwners,graticule:emit(buildGraticule()),hydroMetadata,hydroCount:hydroObjects.length,
     physical:physicalDirectory(basePhysical),physicalMonth:month,historySlotCount:historicalCountries.length,historyCatalog}};
 }

@@ -114,9 +114,16 @@ export async function composeViewer({ meta }) {
         else map.navigation.resetView();
       }
     }}); await map.renderer.waitForTemporalPresentation(); return true;},
-    restoreReplacement:async(_project, _generation, previousActive) => {await map.setSession(activeSession, {
-      source:previousActive?.source==='builtin'?'builtin':'project', view:previousView});
-      await map.renderer.waitForTemporalPresentation();}});
+    restoreReplacement:async(_project,_generation,previousActive)=>{
+      // The first open rolls back to an empty admission document. It has
+      // no dated territory/physical scene and must not enter map preparation.
+      if (!previousActive) {
+        map.projectSession.setViewingPresentation(previousView||{},{reset:true});
+        return;
+      }
+      await map.setSession(activeSession,{source:previousActive.source==='builtin'?'builtin':'project',view:previousView});
+      await map.renderer.waitForTemporalPresentation();
+    }});
   disposables.push(projectDomain);
   let selectionUiController;
   function presentMapHover({hover}) {
@@ -400,12 +407,21 @@ export async function composeViewer({ meta }) {
       void Promise.resolve().then(() => isActive()&&inspectorController?.openAfterStartup()).catch (report);
     },
     shouldRetryCompose:(error, index) => index===0&&isRecoverableLoadError(error),
-    shouldRetryStartup:isRecoverableLoadError,
+    // A composed WebGL viewer remains navigable even when mandatory data
+    // admission fails. Only explicit retry is allowed for non-network errors.
+    shouldRetryStartup:error=>isRecoverableLoadError(error)||
+      (map?.renderer.loaded&&!error?.restoreError&&!error?.cleanupError?'manual':false),
     getDisposables:() => [...disposables].reverse(),
-    onRecoverableError:(error, {retry}) => {
-      console.warn('[PL-MAP-START-RETRY]', error);
-      status.dataset.ready = 'false';
-      presentViewerLoadStatus(status,'연결이 복구되면 지도를 다시 불러옵니다. ', {error:true, retry:() => {retry().catch (report);}});
+    onRecoverableError:(error,{retry,automatic})=>{
+      console.warn('[PL-MAP-START-RETRY]',error);
+      status.dataset.ready='false';
+      if(!automatic&&map?.renderer.loaded)map.renderer.failMapPreparation(error);
+      const message=automatic?'연결이 복구되면 지도를 다시 불러옵니다. ':
+        '지도 상세 자료 불러오기 실패 ('+(error?.code??'PL-MAP-START')+'). ';
+      presentViewerLoadStatus(status,message,{error:true,retry:()=>{
+        if(map?.renderer.loaded)map.renderer.retryMapPreparation();
+        retry().catch(report);
+      }});
     },
     onError:error => {
       get('viewer').dataset.initialLoading = 'false';

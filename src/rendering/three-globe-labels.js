@@ -621,6 +621,14 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     syncLabelMemory();return lastComplete;
   }
   function cancelPending() {desiredKeys.clear(); cancelSdf(); sdfRecovery.reset(); layoutCache = null; lastCamera = null; cacheDirty = true; syncLabelMemory();}
+  // The optional label owner can withdraw its own GPU draws and picking
+  // without running another layout, allocating a batch, or clearing the map.
+  function suppress() {
+    if (!activePages.size&&!desiredKeys.size&&!pendingSdf&&!layoutCache&&!batchCreationPending)return;
+    for (const page of activePages) {page.count=0;hideBatches(page);}
+    activePages.clear();placed=[];visibleKeys.clear();previous.clear();hitSnapshot=()=>null;
+    batchCreationPending=false;cacheDirty=true;cancelPending();
+  }
   function setPalette(next) {
     if (next.text)textColor.set(next.text);
     if (next.halo) {const color = String(next.halo).replace(/^rgba\(([^,]+,[^,]+,[^,]+),[^)]+\)$/,'rgb($1)');haloColor.set(color);}
@@ -681,7 +689,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       batchCapacity:pages.reduce((sum, page) => sum+page.batches.reduce((n, batch) => n+batch.capacity, 0), 0),
       measuredTexts:metricsCache.size, ...counters, sdfWorker:{...sdfTasks.stats(), workerRaster, fallback:sdfRecovery.fallback, localFailures:sdfRecovery.localFailures, failed:!!sdfRecovery.error, pendingMaskBytes}, layout:{...layoutStats}};
   }
-  return Object.freeze({setCandidates,setCandidateGroups,update,trim,flushUploads,dispose,cancelPending,restoreTextures,setPalette, sdfError:() => sdfRecovery.error, hitSnapshot:() => hitSnapshot, cacheStats,
+  return Object.freeze({setCandidates,setCandidateGroups,update,trim,flushUploads,dispose,cancelPending,suppress,restoreTextures,setPalette, sdfError:() => sdfRecovery.error, hitSnapshot:() => hitSnapshot, cacheStats,
     visibleCount:place=>placed.filter(row=>Boolean(row.place)===place&&visibleKeys.has(row.key)).length,
     drawCalls:() => [...activePages].reduce((count,page)=>count+page.batches.filter(batch=>batch.mesh.visible&&batch.count>0).length,0),atlasEntryCount:() => cache.size, hitTest:point => hitSnapshot(point)});
 }

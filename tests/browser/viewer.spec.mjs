@@ -140,7 +140,23 @@ test('Viewer startup globe accepts camera gestures and retains the same canvas a
   expect(before.phase).toBe('globe');
   expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.initialMapPresented())).toBe(false);
   expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().certifiedRevision)).toBeNull();
-  const initialPixels=createHash('sha256').update(await canvas.screenshot()).digest('hex');
+  const initialShot=await canvas.screenshot({scale:'css'});
+  const initialPixels=createHash('sha256').update(initialShot).digest('hex');
+  const colors=await page.evaluate(async encoded=>{
+    const image=await createImageBitmap(new Blob([Uint8Array.from(atob(encoded),char=>char.charCodeAt(0))]));
+    const context=new OffscreenCanvas(image.width,image.height).getContext('2d');
+    context.drawImage(image,0,0);image.close();
+    const host=window.__PANDOLAB_MAP_HOST__,size=host.getViewState().size;
+    const sample=coordinate=>{
+      const point=host.project(coordinate);
+      if(!point)return null;
+      return [...context.getImageData(Math.floor(point[0]*context.canvas.width/size.width),
+        Math.floor(point[1]*context.canvas.height/size.height),1,1).data].slice(0,3);
+    };
+    return {land:sample([22,17]),ocean:sample([-22,13])};
+  },initialShot.toString('base64'));
+  expect(colors.land).not.toBeNull();expect(colors.ocean).not.toBeNull();
+  expect(colors.land[0]).toBeLessThan(colors.ocean[0]);
   const rect=await canvas.boundingBox();
   await page.mouse.move(rect.x+rect.width*.5,rect.y+rect.height*.45);
   await page.mouse.down();
@@ -159,6 +175,13 @@ test('Viewer startup globe accepts camera gestures and retains the same canvas a
  await expect(canvas).toBeVisible();
  expect(await node.evaluate(element=>element===document.querySelector('#map canvas'))).toBe(true);
  await expect(page.locator('#viewer')).toHaveAttribute('data-initial-loading','false');
+ const beforeNavigation=(await camera(page)).camera;
+ const rect=await canvas.boundingBox();
+ await page.mouse.move(rect.x+rect.width*.5,rect.y+rect.height*.45);
+ await page.mouse.down();await page.mouse.move(rect.x+rect.width*.5+40,rect.y+rect.height*.45,{steps:4});await page.mouse.up();
+ await expect.poll(async()=>(await camera(page)).camera.center).not.toEqual(beforeNavigation.center);
+ await ready(page,'post-startup camera navigation',{settled:true});
+ await expect(page.locator('#mapPreparationNotice')).toBeHidden();
 });
 
 test('Three globe keeps its map ready and reuses loaded spatial chunks while navigating', async ({ browser, baseURL }) => {

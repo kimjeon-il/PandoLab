@@ -15,18 +15,22 @@ export function createViewerRenderingDomain(options) {
   function preparePlacesForPublication() {
     // Startup navigation needs only the camera and mandatory globe geometry.
     if (renderer.getRuntimeState().initialViewInteractive)return;
-    const task = labelResources.preparePlaces();
+    let task;
+    try {task=Promise.resolve(labelResources.preparePlaces());}
+    catch (error) {renderer.reportAncillaryError(error,'지명 데이터를 불러오지 못했습니다.','PL-THREE-PLACE-001');return;}
     pendingPlaceViewport = task;
     task.then(() => {
       if (pendingPlaceViewport!==task||disposed)return;
       pendingPlaceViewport = null;
-      if (renderer.labelZoomVisibility().places) {
-        renderer.invalidateLabelContent({countries:false});
-        invalidate('settled-place-viewport');
-      }else if (renderer.isFramePreserved())invalidate('settled-place-viewport');
-    }, error => {
+      try {
+        if (renderer.labelZoomVisibility().places) {
+          renderer.invalidateLabelContent({countries:false});
+          invalidate('settled-place-viewport');
+        }else if (renderer.isFramePreserved())invalidate('settled-place-viewport');
+      }catch(error){renderer.reportAncillaryError(error,'지명 데이터를 표시하지 못했습니다.','PL-THREE-PLACE-001');}
+    },error => {
       if (pendingPlaceViewport!==task||disposed)return;
-      pendingPlaceViewport = null;
+      pendingPlaceViewport=null;
       renderer.reportAncillaryError(error,'지명 데이터를 불러오지 못했습니다.','PL-THREE-PLACE-001');
     });
   }

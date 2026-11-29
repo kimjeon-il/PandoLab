@@ -13,14 +13,14 @@ export function createApplicationLifecycle({
   reportDisposeError = () => {},
 } = {}) {
   let started;
-  let disposed = false, composed = false, running = false, retryPending = false, listening = false;
+  let disposed = false, composed = false, running = false, retryPending = false, automaticRetry=false, listening = false;
   let wakeRevision = 0, compositionIndex = 0;
   const pagehide = event => { if (!event.persisted) dispose(); };
   const available = () => document?.visibilityState !== 'hidden' && window.navigator?.onLine !== false;
   const wake = () => {
     if (disposed || !available()) return;
     wakeRevision++;
-    if (retryPending && !running) resume();
+    if (retryPending&&automaticRetry&&!running)resume();
   };
   function resume() {
     start().catch (error => {
@@ -62,7 +62,7 @@ export function createApplicationLifecycle({
     if (started && (running || !retryPending)) return started;
     listen();
     running = true;
-    retryPending = false;
+    retryPending = false;automaticRetry=false;
     const attemptWakeRevision = wakeRevision;
     let phase = 'compose';
     // Reentrant callers share this attempt. Composition is never replayed.
@@ -87,10 +87,11 @@ export function createApplicationLifecycle({
     }).catch (error => {
       if (disposed) return false;
       try {
-        if ((phase === 'startup' && shouldRetryStartup?.(error))
-          || (phase === 'compose' && shouldRetryCompose?.(error, compositionIndex))) {
-          retryPending = true;
-          onRecoverableError(error, { retry: start });
+        const recovery=phase==='startup'?shouldRetryStartup?.(error):
+          phase==='compose'?shouldRetryCompose?.(error,compositionIndex):false;
+        if(recovery) {
+          retryPending=true;automaticRetry=recovery!=='manual';
+          onRecoverableError(error,{retry:start,automatic:automaticRetry});
           return false;
         }
       } catch (recoveryError) { return fatal(recoveryError); }
@@ -98,7 +99,7 @@ export function createApplicationLifecycle({
     }).finally(() => {
       running = false;
       // A resume event may arrive just before the interrupted request rejects.
-      if (!disposed && retryPending && available() && wakeRevision > attemptWakeRevision) resume();
+      if (!disposed&&retryPending&&automaticRetry&&available()&&wakeRevision>attemptWakeRevision)resume();
     });
     return started;
   }

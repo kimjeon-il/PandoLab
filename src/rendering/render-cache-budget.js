@@ -317,7 +317,8 @@ export function createRenderLoadGate({concurrency, byteBudget, residency = null,
           // reservations; speculative work still yields to the foreground.
           if (row.priority>=0&&(active>0||bytes>0))break;
           pending.take(at); pressureSkips++;
-          row.reject(Object.assign(new Error('Render preparation memory pressure'), {name:'AbortError', memoryPressure:true, requestedBytes:row.bytes})); continue;
+          row.reject(Object.assign(new RangeError('Render preparation memory pressure'), {
+            code:'PL-THREE-MEMORY-PRESSURE',memoryPressure:true,requestedBytes:row.bytes})); continue;
         }
         pending.take(at);
         const isSpeculative = row.priority<0;

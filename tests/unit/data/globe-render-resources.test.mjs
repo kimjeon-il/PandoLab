@@ -505,7 +505,8 @@ test('required geometry reservations cannot consume unbounded protected-memory o
  const ledger=createRenderResidencyBudget(100);
  ledger.set('published',{protected:true,extraBytes:90});
  const gate=createRenderLoadGate({concurrency:1,byteBudget:50,residency:ledger,overflowAllowance:20});
- await assert.rejects(gate.run({bytes:31,priority:20},()=>assert.fail('over-limit load ran')),error=>error.memoryPressure===true);
+ await assert.rejects(gate.run({bytes:31,priority:20},()=>assert.fail('over-limit load ran')),error=>
+   error.memoryPressure===true&&error.name==='RangeError'&&error.code==='PL-THREE-MEMORY-PRESSURE');
  assert.equal(await gate.run({bytes:20,priority:20},()=>42),42);
  assert.equal(ledger.stats().workingBytes,0);
  assert.equal(ledger.stats().overflowCount,1);

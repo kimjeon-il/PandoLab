@@ -100,3 +100,47 @@ test('startup globe draws do not commit readiness or launch place preparation un
     assert.deepEqual([draws,commits,places],[3,1,1]);
   } finally {domain.dispose();globalThis.requestAnimationFrame=previous;}
 });
+
+test('a synchronous optional place preparation exception cannot block startup publication or camera draws',()=>{
+  const previous=globalThis.requestAnimationFrame,queue=[],events=[];
+  globalThis.requestAnimationFrame=callback=>{queue.push(callback);return queue.length;};
+  let initial=true;
+  const failure=Error('optional raster preparation');
+  const domain=createViewerRenderingDomain({
+    mapRenderer:{loaded:true,getRuntimeState:()=>({mapReady:!initial,initialViewInteractive:initial,webglContextLost:false}),
+      setSelection(){},renderFrame:()=>({succeeded:true}),canPresentVisualFrame:()=>true,
+      commitVisualFrame(){initial=false;events.push('commit');return true;},
+      reportAncillaryError:error=>events.push(error),failMapPreparation:error=>assert.fail(error)},
+    selectionDomain:{snapshot:()=>({})},prepareView:({frameId})=>({frameId}),
+    labelResources:{preparePlaces(){throw failure;},beginPlaceInteraction(){},disposePlaces(){}},
+  });
+  try{
+    domain.invalidateProject('startup');queue.shift()();
+    assert.deepEqual(events,['commit',failure]);
+    domain.invalidateView('camera');queue.shift()();
+    assert.deepEqual(events,['commit',failure,'commit']);
+  }finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
+});
+
+test('a manual startup retry keeps the live renderer and never retries on focus alone',async()=>{
+  const {createApplicationLifecycle}=await import('../../../src/app/application-lifecycle.js');
+  const handlers=new Map(),events=[];
+  const window={navigator:{onLine:true},addEventListener:(type,fn)=>handlers.set(type,fn),
+    removeEventListener:type=>handlers.delete(type),CustomEvent:class{constructor(type){this.type=type;}},
+    dispatchEvent:event=>events.push(event.type)};
+  const document={visibilityState:'visible',addEventListener(){},removeEventListener(){}};
+  let attempts=0,disposed=0,retry;
+  const lifecycle=createApplicationLifecycle({
+    window,document,startup:async()=>{if(++attempts===1)throw Error('map admission');return true;},
+    getDisposables:()=>[{dispose(){disposed++;}}],shouldRetryStartup:()=>'manual',
+    onRecoverableError:(_error,options)=>{assert.equal(options.automatic,false);retry=options.retry;},
+    onError:error=>assert.fail(error),
+  });
+  try {
+    assert.equal(await lifecycle.start(),false);assert.equal(disposed,0);
+    handlers.get('focus')();await Promise.resolve();
+    assert.equal(attempts,1);
+    assert.equal(await retry(),true);assert.equal(disposed,0);
+    assert.deepEqual(events,['pandolab:ready']);
+  } finally {lifecycle.dispose();}
+});
