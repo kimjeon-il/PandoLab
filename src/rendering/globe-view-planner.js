@@ -96,14 +96,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     return internPlan(stableTerritoryPlans,JSON.stringify([key,basePlanKey(rows)]),rows);
     });
   }
-  const combinedCosts=new WeakMap();
-  function activeCost(basePlan,physicalTarget){
-    let costs=combinedCosts.get(basePlan);
-    if(!costs){costs=new WeakMap();combinedCosts.set(basePlan,costs);}
-    let cost=costs.get(physicalTarget.rows);
-    if(!cost){cost=sumGlobeCosts(estimateGlobePlanCost(basePlan),estimateGlobePlanCost(physicalTarget.rows));costs.set(physicalTarget.rows,cost);}
-    return cost;
-  }
+  const activeCost=(base,physical)=>sumGlobeCosts(estimateGlobePlanCost(base),estimateGlobePlanCost(physical.rows));
   // Retain a regional window rather than a tightly fitted viewport. The
   // inner half is the only threshold for requesting a replacement window.
   function navigationMargins(){

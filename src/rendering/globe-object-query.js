@@ -132,3 +132,30 @@ export function createGlobeObjectQuery({
   }
   return Object.freeze({queryObjectRefs});
 }
+
+/** Stable broad-phase indexes for accepted visual frames. */
+export function createGlobePickSnapshotBuilder(){
+  const pickCountryRows=new WeakMap();
+  function countryRows(plan){let rows=pickCountryRows.get(plan);if(!rows){rows=plan.filter(row=>row.role==='country');pickCountryRows.set(plan,rows);}return rows;}
+  function build(previous,draw,pickingChanged){
+    const riverChunks=draw.riverChunks;
+    const sameRivers = previous&&riverChunks.length===previous.riverChunks.length&&riverChunks.every((row, i) => row.packet===previous.riverChunks[i].packet);
+    const sameCountries = previous&&draw.basePrepared===previous.basePrepared&&draw.pickTerritoryPlan===previous.pickTerritoryPlan;
+    const samePhysical = previous&&draw.physical===previous.physical&&draw.pickPhysicalPlan===previous.pickPhysicalPlan;
+    const sameScene = sameGlobePickScene(previous,draw);
+    if (!pickingChanged&&sameScene&&sameCountries&&samePhysical&&sameRivers&&previous.labelHit===draw.labelHit)return previous;
+    const active = draw.physical;
+    const countryCoverage=sameCountries?previous.countryCoverage:
+      reconcileGlobeFillPickIndex(previous?.countryCoverage,countryRows(draw.pickTerritoryPlan),draw.basePrepared.parts);
+    const waterCoverage = reconcileGlobeFillPickIndex(previous?.waterCoverage, draw.pickPhysicalPlan.waters, active.waters);
+    const lakeCoverage = reconcileGlobeFillPickIndex(previous?.lakeCoverage, draw.pickPhysicalPlan.lakes, active.lakes);
+    const next = {...draw, countryCoverage, waterCoverage, lakeCoverage,
+      countryIndex:countryCoverage.index, waterIndex:waterCoverage.index, lakeIndex:lakeCoverage.index,
+      riverIndex:previous&&draw.physical===previous.physical&&sameRivers?previous.riverIndex:lazyGlobePickIndex(()=>createGlobePacketIndex([
+        ...active.riverChunks.filter(row=>row.pickable!==false).map(row => ({packet:row.packet, minZoom:row.minZoom})),
+      ].flatMap(row => row.packet.spatialParts.map(part => ({...part, minZoom:row.minZoom}))), row => row.index.rootBounds)),
+    };
+    return next;
+  }
+  return build;
+}

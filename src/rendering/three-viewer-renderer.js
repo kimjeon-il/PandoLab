@@ -19,8 +19,7 @@ import { validateGlobeSpatialCatalog } from './globe-spatial-catalog.js';
 import { createGlobeTemporalPresentation } from './globe-temporal-presentation.js';
 import { createGlobePacketTasks, globePacketWorkerCount } from './globe-packet-tasks.js';
 import { createGlobeWorkScheduler, estimateGlobeWorkingBytes } from './globe-work-scheduler.js';
-import { createGlobePacketIndex } from './globe-picking.js';
-import { createGlobeObjectQuery, sameGlobePickScene, reconcileGlobeFillPickIndex, sameGlobeHoverScene, lazyGlobePickIndex } from './globe-object-query.js';
+import { createGlobeObjectQuery,createGlobePickSnapshotBuilder,sameGlobePickScene,sameGlobeHoverScene } from './globe-object-query.js';
 import { createMapPresentationSession } from './map-presentation-session.js';
 import { createThreeGlobeSurface } from './three-globe-surface.js';
 import { createRenderingMetrics } from './rendering-metrics.js';
@@ -236,7 +235,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   let budgetTier='medium', lastAdmission=null, activeBudgetStats=null, outlineBudgetKey=null;
   const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0};
   let publishedPlanRevision=0;
-  let outlineBudgetCost=emptyGlobeCost(),outlineBudgetOmitted=0,optionalPressureBlocked=false;
+  let outlineBudgetOmitted=0,optionalPressureBlocked=false;
   const pressureRecovery=createGlobePressureRecovery();
   let pressureRecoveryTimer=null;
   let gpuPairPreparing=false,initialGlobeFailureContext=-1;
@@ -705,7 +704,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     return bounds?eye.reduce((sum,value,axis)=>sum+(value-(bounds[axis]+bounds[axis+3])/2)**2,0):Infinity;
   }
   function requestOutlines(admission,requiredCost,allowOptional) {
-    if (!ready||!camera||!surface)return emptyGlobeCost();
+    if(!ready||!camera||!surface)return;
     const lod=admission.lod,key=JSON.stringify([requiredCost.bytes,admission.limits.bytes,allowOptional]);
     if (lastOutlineCamera!==camera||lastOutlineLod!==lod||outlinePlanDirty||outlineBudgetKey!==key) {
       const cull = viewCull(strokePadding()+32), targets = new Map();
@@ -723,7 +722,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         optionalDistance(a.descriptor)-optionalDistance(b.descriptor));
       const admitted=admitGlobeOptional(allowOptional?ranked.map(row=>row.descriptor):[],{required:requiredCost,limits:admission.limits});
       const kept=new Set(admitted.rows.map(row=>row.key));
-      outlineBudgetCost=admitted.cost;outlineBudgetOmitted=targets.size-kept.size;outlineBudgetKey=key;
+      outlineBudgetOmitted=targets.size-kept.size;outlineBudgetKey=key;
       for (const id of targets.keys())if (!kept.has(id))targets.delete(id);
       const changed = targets.size!==outlineTargets.size||[...targets].some(([key, row]) => {
         const previous = outlineTargets.get(key);
@@ -752,7 +751,6 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       surface.setOutlinePaint(new Map([...outlineTargets].map(([key, row]) => [key, row.roles])), paint.roleStyles(), paint.outlineColor());
       outlinePaintDirty = false;
     }
-    return outlineBudgetCost;
   }
   function syncPresentationInputs(force = false) {
     const next = readPresentationInputs(state, deps.preferences.userPreferences, {force}), old = presentationInputs;
@@ -832,17 +830,20 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(!gridWanted)surface.setLayerVisibility('graticule',false);
     const moving=movingGeometry();
     optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();
-    const publishResident=admission=>{
-      if(!residentDraw())return null;
-      drawnFrame={frame,camera,viewport,territories,basePrepared:publishedBase,physical:publishedPhysical,
-        visibleSlots:paint.visibleSlots(),riverChunks:detailRows(publishedPhysical),pickTerritoryPlan:publishedBase.plan,pickPhysicalPlan:publishedPhysical.plan,
+    const completeFrame=(basePrepared,physical,residentOnly=false)=>{
+      const gpuFrame=surface.gpuFrameStats();
+      if(Object.values(gpuFrame.deferred).some(Boolean))invalidate('three-gpu-frame-work-pending');
+      if(!residentOnly)activeBudgetStats={...activeBudgetStats,gpuFrame};
+      drawCount++;
+      drawnFrame={frame,camera,viewport,territories,basePrepared,physical,
+        visibleSlots:paint.visibleSlots(),riverChunks:detailRows(physical),
+        pickTerritoryPlan:basePrepared.plan,pickPhysicalPlan:physical.plan,
         labelHit:surface.labels.hitSnapshot(),lakesVisible:state.layerVisibility.lakes!==false,
         riversVisible:state.layerVisibility.rivers!==false,generation,contextRevision,month:state.timelineCursor,
-        hydroVisibilityKey:JSON.stringify([presentationInputs.hydroItems,presentationInputs.hydroLayers,presentationInputs.builtinHydro]),residentOnly:true};
-      const pendingGpu=surface.gpuFrameStats().deferred;
-      if(pendingGpu.create||pendingGpu.upload||pendingGpu.compaction)invalidate('three-gpu-frame-work-pending');
-      drawCount++;input.advanceInertia();return {...base,succeeded:true,presentationReady:true};
+        hydroVisibilityKey:JSON.stringify([presentationInputs.hydroItems,presentationInputs.hydroLayers,presentationInputs.builtinHydro]),residentOnly};
+      input.advanceInertia();return {...base,succeeded:true,presentationReady:true};
     };
+    const publishResident=()=>residentDraw()?completeFrame(publishedBase,publishedPhysical,true):null;
     // Steady navigation over a fully resident guard region does not need
     // a replacement admission, transition-cost calculation, or new GPU
     // batch plan. Prove coverage against the complete indexed catalog.
@@ -852,7 +853,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       const guard=lastAdmission.guardPadding??0;
       if(catalogCovers(catalog.active,catalogRequest(territories,physical.spec.identity,null,guard))){
         const coverage=publishedCoverage(lastAdmission,guard);
-        if(coverage){const result=publishResident(coverage);if(result){navigationStats.coveredFastFrames++;return result;}}
+        if(coverage){const result=publishResident();if(result){navigationStats.coveredFastFrames++;return result;}}
       }
     }
     navigationStats.plannedFrames++;
@@ -869,7 +870,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // Covered motion uses the published resources and current visibility,
     // without allocating a replacement world or preparing optional layers.
     if(moving&&renderBase===publishedBase&&renderPhysical===publishedPhysical){
-      const result=publishResident(admission);if(result)return result;
+      const result=publishResident();if(result)return result;
     }
     // Retain an older complete view while moving, but allow a replacement
     // when the gesture leaves its coverage. Otherwise a long drag would
@@ -884,7 +885,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       invalidate('three-gpu-pair-pending');
       // Stage new CPU-side GPU objects while still displaying the complete
       // resident region. No missing tile or alternate LOD may be published.
-      if(retained){const result=publishResident(retained);if(result){navigationStats.stagedReuseFrames++;return result;}}
+      if(retained){const result=publishResident();if(result){navigationStats.stagedReuseFrames++;return result;}}
       navigationStats.gpuDeferredFrames++;return defer();
     }
     surface.commitGpuActivations();
@@ -896,17 +897,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(!prepared){reconcileResidency({moving});invalidate('three-gpu-frame-work-pending');return defer();}
     const submitted=metrics.run('three.submit-frame',()=>surface.submitPreparedDraw(prepared,camera,viewport.width,viewport.height));
     if(!submitted)return defer();
-    const gpuDeferred=surface.gpuFrameStats().deferred;
-    if(gpuDeferred.create||gpuDeferred.upload||gpuDeferred.compaction)invalidate('three-gpu-frame-work-pending');
-    activeBudgetStats={...activeBudgetStats,gpuFrame:surface.gpuFrameStats()};
-    drawCount++;
-    drawnFrame = {frame, camera, viewport, territories, basePrepared:renderBase, physical:renderPhysical, visibleSlots:paint.visibleSlots(), riverChunks:detailRows(renderPhysical),
-      pickTerritoryPlan:admission.base, pickPhysicalPlan:admission.physical,
-      labelHit:surface.labels.hitSnapshot(), lakesVisible:state.layerVisibility.lakes!==false,
-      riversVisible:state.layerVisibility.rivers!==false,generation,
-      contextRevision, month:state.timelineCursor, hydroVisibilityKey:JSON.stringify([presentationInputs.hydroItems,presentationInputs.hydroLayers,presentationInputs.builtinHydro])};
-    input.advanceInertia();
-    return {...base,succeeded:true,presentationReady:true};
+    return completeFrame(renderBase,renderPhysical);
 
     function prepareSurface(){
     const requiredCost=activeCost(renderBase.plan,renderPhysical.plan);
@@ -918,7 +909,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const gridCost=gridWanted?estimateGlobePlanCost(gridBudgetRows):emptyGlobeCost();
     const requiredWithGrid=sumGlobeCosts(requiredCost,gridCost);
     const allowLabels=allowOptional&&!optionalFaults.has('labels');
-    let labelLimit=allowLabels?(moving?Math.max(1,Math.floor(admission.limits.labelCandidates/2)):admission.limits.labelCandidates):0;
+    let labelLimit=allowLabels?admission.limits.labelCandidates:0;
     if (allowLabels) {
       optionalWork('labels',()=>{
         const fontAvailable=ensureLabelFont(labelsNeeded());
@@ -931,11 +922,10 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     }
     if (!allowLabels||optionalFaults.has('labels')) {
       labelLimit=0;
-      if(moving&&!optionalPressureBlocked&&!optionalFaults.has('labels'))surface.labels.pause();
-      else surface.labels.suppress();
+
     }
     const keepOutlines=moving&&lastOutlineLod===admission.lod&&!outlinePlanDirty&&!outlinePaintDirty&&!optionalPressureBlocked&&!optionalFaults.has('outlines');
-    if(!moving)optionalWork('outlines',()=>requestOutlines(admission,requiredWithGrid,allowOptional&&!optionalFaults.has('outlines')),emptyGlobeCost());
+    if(!moving)optionalWork('outlines',()=>requestOutlines(admission,requiredWithGrid,allowOptional&&!optionalFaults.has('outlines')));
     else if(optionalPressureBlocked||lastOutlineLod!==admission.lod){if(outlineTargets.size||pendingOutlines.size)cancelOutlines();}
     activeBudgetStats={requestedLod:targetAdmission.requestedLod,targetLod:targetAdmission.lod,admittedLod:admission.lod,
       moving,usingPublishedCoverage:usingPublished,labelCandidateLimit:labelLimit,memoryOverBudget:admission.memoryOverBudget,memoryRecovery:pressureRecovery.active(),
@@ -956,31 +946,13 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const rows=acceptedRiverChunks,segments=rows.reduce((sum,row)=>sum+row.packet.count,0);
     return {requestedChunks:rows.length,visibleChunks:rows.length,activeSegments:segments};
   }
-  const pickCountryRows=new WeakMap();
-  function countryRows(plan){let rows=pickCountryRows.get(plan);if(!rows){rows=plan.filter(row=>row.role==='country');pickCountryRows.set(plan,rows);}return rows;}
-  function publishPickSnapshot(draw) {
-    const previous = acceptedPick, riverChunks = draw.riverChunks;
-    const sameRivers = previous&&riverChunks.length===previous.riverChunks.length&&riverChunks.every((row, i) => row.packet===previous.riverChunks[i].packet);
-    const sameCountries = previous&&draw.basePrepared===previous.basePrepared&&draw.pickTerritoryPlan===previous.pickTerritoryPlan;
-    const samePhysical = previous&&draw.physical===previous.physical&&draw.pickPhysicalPlan===previous.pickPhysicalPlan;
-    const sameScene = sameGlobePickScene(previous,draw);
-    if (!pickingChanged&&sameScene&&sameCountries&&samePhysical&&sameRivers&&previous.labelHit===draw.labelHit)return;
-    const active = draw.physical;
-    const countryCoverage=sameCountries?previous.countryCoverage:
-      reconcileGlobeFillPickIndex(previous?.countryCoverage,countryRows(draw.pickTerritoryPlan),draw.basePrepared.parts);
-    const waterCoverage = reconcileGlobeFillPickIndex(previous?.waterCoverage, draw.pickPhysicalPlan.waters, active.waters);
-    const lakeCoverage = reconcileGlobeFillPickIndex(previous?.lakeCoverage, draw.pickPhysicalPlan.lakes, active.lakes);
-    const next = {...draw, countryCoverage, waterCoverage, lakeCoverage,
-      countryIndex:countryCoverage.index, waterIndex:waterCoverage.index, lakeIndex:lakeCoverage.index,
-      riverIndex:previous&&draw.physical===previous.physical&&sameRivers?previous.riverIndex:lazyGlobePickIndex(()=>createGlobePacketIndex([
-        ...active.riverChunks.filter(row=>row.pickable!==false).map(row => ({packet:row.packet, minZoom:row.minZoom})),
-      ].flatMap(row => row.packet.spatialParts.map(part => ({...part, minZoom:row.minZoom}))), row => row.index.rootBounds)),
-    };
-    if (!sameScene)cancelRequest('pick-click');
-    // The input controller also uses this revision to supersede pending
-    // hover work. Label, outline and optional river arrivals do not affect it.
-    if (!sameGlobeHoverScene(previous,next)) {cancelRequest('pick-hover'); pickingRevision++;}
-    acceptedPick = next; pickingChanged = false;
+  const buildPickSnapshot=createGlobePickSnapshotBuilder();
+  function publishPickSnapshot(draw){
+    const previous=acceptedPick,next=buildPickSnapshot(previous,draw,pickingChanged);
+    if(next===previous)return;
+    if(!sameGlobePickScene(previous,next))cancelRequest('pick-click');
+    if(!sameGlobeHoverScene(previous,next)){cancelRequest('pick-hover');pickingRevision++;}
+    acceptedPick=next;pickingChanged=false;
   }
   function reconcileResidency({moving=input.isMoving(),first=false}={}){
     const surfaceChanged=surface.trimResidency({trimLabels:!moving});
@@ -1100,7 +1072,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     preserveTemporalFrame() {cancelNeighborPrefetch(); framePreserved = true;}, isFramePreserved:() => framePreserved,
     resetProjectRenderState(options) {gpuPairPreparing=false;generation = options.generation; features = null; ready = false; error = null;
         failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;navigationFallback=false;
-        drawnFrame = null; surface?.labels.cancelPending(); clearPreparation(); neighborKey.clear(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); temporalInputs.reset(); paint.resetProject(); labelContent.resetProject(); presentationInputs = null; lastAdmission=activeBudgetStats=null;outlineBudgetKey=null;outlineBudgetCost=emptyGlobeCost();outlineBudgetOmitted=0;optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
+        drawnFrame = null; surface?.labels.cancelPending(); clearPreparation(); neighborKey.clear(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); temporalInputs.reset(); paint.resetProject(); labelContent.resetProject(); presentationInputs = null; lastAdmission=activeBudgetStats=null;outlineBudgetKey=null;outlineBudgetOmitted=0;optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
     measureWork:metrics.track, measureSyncWork:metrics.run, failMapPreparation,
     reportAncillaryError:reportOptionalError,
     retryMapPreparation, getRuntimeState,
