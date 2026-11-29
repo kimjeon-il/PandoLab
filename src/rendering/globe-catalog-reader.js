@@ -1,5 +1,8 @@
 import { createRenderPacketCache, GLOBE_NAVIGATION_CACHE_REUSE } from './render-cache-budget.js';
-import { collectGlobeHistoryPages } from './globe-history-catalog.js';
+import { normalizeObjectRef } from '../document/object-ref-identity.js';
+import { globeTerritoryKey } from './globe-mesh.js';
+import { createGlobeHistoryIndex } from './globe-history-index.js';
+import { collectGlobeHistoryPages, validateGlobeHistoryDirectory } from './globe-history-catalog.js';
 import { collectGlobeSpatialPages } from './globe-spatial-catalog.js';
 import { collectGlobePhysicalPages } from './globe-physical-catalog.js';
 import { catalogCovers } from './globe-view-planner.js';
@@ -104,4 +107,77 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     get active(){return active;},get pending(){return pending?.request??null;},
     cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes}),
     dispose(){cancel();pages.dispose();residency.remove(activeKey);active=emptySelection;}};
+}
+
+/** Immutable historical identity and directory owner; arrays remain stable for paint and labels. */
+export function createGlobeHistorySource({spec,load,residency,onChanged}){
+  const baseSlots=spec.countrySlots;
+  const slots = [...baseSlots];
+  const slotByKey = new Map(slots.map(({id, geometry}, slot) => [globeTerritoryKey(id, geometry), slot]));
+  const labelsBySlot = baseSlots.map(row => spec.countryLabels[row.id]);
+  const refs = slots.map(({id}) => normalizeObjectRef({domain:'territorial', type:'entity', id}));
+  let historyIndex = createGlobeHistoryIndex({version:1, stride:32, rows:[]}, baseSlots.length);
+  let historyLoaded = false, historyCatalogBytes = 0, historyDirectory=null;
+  const historyCatalogKey = {};
+  if (!Number.isSafeInteger(spec.historySlotCount)||spec.historySlotCount<0||!spec.historyCatalog)throw Error('Missing Three.js history catalog');
+  const countryCount = baseSlots.length+spec.historySlotCount;
+  const baseTerritories = historyIndex.base;
+  const historyCatalogCache=createRenderPacketCache({byteBudget:Infinity,entryLimit:1});
+  function installHistoryCatalog(catalog) {
+    if (historyLoaded)return;
+    validateGlobeHistoryDirectory(catalog,{lodVersion:spec.lodVersion,slotCount:countryCount-baseSlots.length});
+    if (catalog.physicalContexts.some(row=>row.identity===spec.physical.identity))throw Error('Duplicate base physical context');
+    const index = createGlobeHistoryIndex(catalog.history, baseSlots.length, {timeline:catalog.historyTimeline,
+      physicalIdentities:[spec.physical, ...catalog.physicalContexts].map(row => row.identity)});
+    const keys = new Set(slotByKey.keys()), identities = catalog.historicalCountries.map(row => {
+      const key = globeTerritoryKey(row.id, row.geometry), ref = normalizeObjectRef({domain:'territorial', type:'entity', id:row.id});
+      if (keys.has(key)||!ref)throw Error('Invalid or duplicate historical territory identity');
+      keys.add(key); return {row, key, ref};
+    });
+    historyDirectory=catalog;
+    for (const {row, key, ref} of identities) {
+      const slot = slots.length; slots.push(row); slotByKey.set(key, slot);
+      labelsBySlot.push(row.label); refs.push(ref);
+    }
+    historyIndex = index; historyLoaded = true;
+    historyCatalogBytes = spec.historyCatalog.decodedBytes*3;
+    residency.set(historyCatalogKey, {protected:true, extraBytes:historyCatalogBytes}); onChanged();
+  }
+  async function ensureHistoryCatalog(signal, priority = 20) {
+    if (historyLoaded)return true;
+    await historyCatalogCache.read('history-catalog', async(readSignal, readPriority) => {
+      const catalog = await load(spec.historyCatalog,'catalog', {signal:readSignal, priority:readPriority});
+      readSignal.throwIfAborted(); installHistoryCatalog(catalog); return true;
+    }, signal, {priority});
+    signal?.throwIfAborted(); return historyLoaded;
+  }
+  const physicalDirectoryFor=identity=>identity===spec.physical.identity?spec.physical:
+    historyDirectory?.physicalContexts.find(row=>row.identity===identity);
+  const hasPhysicalSource=identity=>Boolean(physicalDirectoryFor(identity));
+  async function requirePhysicalSource(month, identity, signal) {
+    if (!hasPhysicalSource(identity))await ensureHistoryCatalog(signal);
+    if (!hasPhysicalSource(identity))
+      throw Object.assign(Error(`${month}에 준비된 Three.js 물리 지도가 없습니다.`), {code:'PL-THREE-MONTH'});
+    return identity;
+  }
+  async function requireTerritorialGeometry(month, references, signal) {
+    const find = () => {
+      const active = [];
+      for (const [id, reference] of references) {
+        const slot = slotByKey.get(globeTerritoryKey(id, reference));
+        if (slot===undefined||!reference||(reference.contentSha256!==undefined&&reference.contentSha256!==slots[slot].geometry.contentSha256))return null;
+        active.push(slot);
+      }
+      return historyIndex.find(active.sort((a, b) => a-b));
+    };
+    let match = find();
+    if (!match&&!historyLoaded) {await ensureHistoryCatalog(signal); match = find();}
+    if (!match)throw Object.assign(Error(`${month}에 준비된 Three.js 영토 형상이 없습니다.`), {code:'PL-THREE-IDENTITY'});
+    return match;
+  }
+  return {baseSlots,baseTerritories,countryCount,slots,refs,labelsBySlot,
+    get index(){return historyIndex;},get loaded(){return historyLoaded;},get directory(){return historyDirectory;},get bytes(){return historyCatalogBytes;},
+    ensure:ensureHistoryCatalog,requireTerritorial:requireTerritorialGeometry,requirePhysical:requirePhysicalSource,hasPhysical:hasPhysicalSource,
+    stats:()=>({loaded:historyLoaded,estimatedBytes:historyCatalogBytes,totalPages:historyDirectory?.pages.length??0}),
+    dispose(){historyCatalogCache.dispose();residency.remove(historyCatalogKey);historyDirectory=null;}};
 }

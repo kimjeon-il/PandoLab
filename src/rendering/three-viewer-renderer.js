@@ -10,12 +10,10 @@ import { createGlobeLabelContent } from './globe-label-content.js';
 import { PLACE_DISPLAY_ZOOM_FLOOR } from '../map/map-display-zoom.js';
 import { createGlobeCamera } from './globe-camera.js';
 import { createGlobeViewPlanner, catalogCovers } from './globe-view-planner.js';
-import { createGlobeCatalogReader } from './globe-catalog-reader.js';
+import { createGlobeCatalogReader, createGlobeHistorySource } from './globe-catalog-reader.js';
 import { COUNTRY_LABEL_MIN_ZOOM } from './three-globe-labels.js';
-import { globeTerritoryKey } from './globe-mesh.js';
 import { createGlobeTerritorialAssets, globeChunkSetContains, createGlobePlanFailures, reuseGlobeTerritorialCoverage, reuseGlobePhysicalCoverage } from './globe-view-mesh-assets.js';
-import { createGlobeHistoryIndex, globeHistoryMonthKey, createGlobeNeighborPrefetchKey } from './globe-history-index.js';
-import { validateGlobeHistoryDirectory } from './globe-history-catalog.js';
+import { globeHistoryMonthKey, createGlobeNeighborPrefetchKey } from './globe-history-index.js';
 import { validateGlobePhysicalCatalog } from './globe-physical-catalog.js';
 import { validateGlobeSpatialCatalog } from './globe-spatial-catalog.js';
 import { createGlobeTemporalPresentation } from './globe-temporal-presentation.js';
@@ -37,22 +35,12 @@ const copyCamera = (view, backup) => ({...backup, ...view, center:view?.center??
 
 export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMapPreparation, onMapPreparationStatus, readSafeInsets, onWorldFitChange}) {
   const {state} = deps.projectState;
-  const spec = meta.globePreview, baseSlots = spec.countrySlots, lodEnabled=globeLodEnabled(spec.lodVersion);
-  const slots = [...baseSlots];
-  const slotByKey = new Map(slots.map(({id, geometry}, slot) => [globeTerritoryKey(id, geometry), slot]));
-  const labelsBySlot = baseSlots.map(row => spec.countryLabels[row.id]);
-  const refs = slots.map(({id}) => normalizeObjectRef({domain:'territorial', type:'entity', id}));
-  let historyIndex = createGlobeHistoryIndex({version:1, stride:32, rows:[]}, baseSlots.length);
-  let historyLoaded = false, historyCatalogBytes = 0, historyDirectory=null;
-  const historyCatalogKey = {};
-  if (!Number.isSafeInteger(spec.historySlotCount)||spec.historySlotCount<0||!spec.historyCatalog)throw Error('Missing Three.js history catalog');
-  const countryCount = baseSlots.length+spec.historySlotCount;
-  const baseTerritories = historyIndex.base;
-  const cacheBudget = renderCacheBudget();
-  const residency = createRenderResidencyBudget(cacheBudget.totalRenderBytes, {groups:{
-    // Only the shared residency ceiling reclaims inactive mesh/outline owners.
-  }});
-  const historyCatalogCache = createRenderPacketCache({byteBudget:Infinity, entryLimit:1});
+  const spec=meta.globePreview,lodEnabled=globeLodEnabled(spec.lodVersion);
+  const cacheBudget=renderCacheBudget(),residency=createRenderResidencyBudget(cacheBudget.totalRenderBytes);
+  const history=createGlobeHistorySource({spec,residency,load:(...args)=>load(...args),
+    onChanged:()=>{clearViewPlans();residencyDirty=true;}});
+  const {baseSlots,baseTerritories,countryCount,slots,refs,labelsBySlot,ensure:ensureHistoryCatalog,
+    requireTerritorial:requireTerritorialGeometry,requirePhysical:requirePhysicalSource,hasPhysical:hasPhysicalSource}=history;
   const loadGate = createRenderLoadGate({concurrency:cacheBudget.concurrentLoads,byteBudget:cacheBudget.pendingBytes,residency,overflowAllowance:cacheBudget.pendingBytes});
   const workScheduler = createGlobeWorkScheduler({maxConcurrent:globePacketWorkerCount(), residency});
   const hydroMetadataCache = createRenderPacketCache({byteBudget:16*1024*1024, entryLimit:1});
@@ -318,8 +306,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const movingGeometry = () => ready&&input.isMoving()&&!framePreserved&&!presentation.temporalPending();
   const initialViewInteractive=()=>loaded&&!lost&&(initialLoading&&!firstCanonicalFrame||!!error||navigationFallback);
   const planner=createGlobeViewPlanner({spec,state,territorialAssets,physicalAssets,cacheBudget,paint,bordersNeeded,
-    readView:()=>({camera,viewport,view}),readHistory:()=>historyDirectory,
-    readAdmissionState:()=>({historyCatalogBytes,hydroMetadataBytes:hydroMetadata?spec.hydroMetadata.decodedBytes*2+hydroSlots.size*64:0,
+    readView:()=>({camera,viewport,view}),readHistory:()=>history.directory,
+    readAdmissionState:()=>({historyCatalogBytes:history.bytes,hydroMetadataBytes:hydroMetadata?spec.hydroMetadata.decodedBytes*2+hydroSlots.size*64:0,
       budgetTier,publishedBase,publishedPhysical,publishedPlanRevision,recovering:pressureRecovery.active()})});
   const {currentGeometryLod,basePlanKey,viewCull,strokePadding,physicalPlan,territorialPlan,territorialContext,activeCost,navigationMargins,
     admitView,catalogRequest,clear:clearViewPlans}=planner;
@@ -343,40 +331,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // Its use is a coverage/identity decision, not a second budget decision.
     return {...admission,lod,context,base,physical:water,cost:activeCost(publishedBase.plan,publishedPhysical.plan)};
   }
-  function installHistoryCatalog(catalog) {
-    if (historyLoaded)return;
-    validateGlobeHistoryDirectory(catalog,{lodVersion:spec.lodVersion,slotCount:countryCount-baseSlots.length});
-    if (catalog.physicalContexts.some(row=>row.identity===spec.physical.identity))throw Error('Duplicate base physical context');
-    const index = createGlobeHistoryIndex(catalog.history, baseSlots.length, {timeline:catalog.historyTimeline,
-      physicalIdentities:[spec.physical, ...catalog.physicalContexts].map(row => row.identity)});
-    const keys = new Set(slotByKey.keys()), identities = catalog.historicalCountries.map(row => {
-      const key = globeTerritoryKey(row.id, row.geometry), ref = normalizeObjectRef({domain:'territorial', type:'entity', id:row.id});
-      if (keys.has(key)||!ref)throw Error('Invalid or duplicate historical territory identity');
-      keys.add(key); return {row, key, ref};
-    });
-    historyDirectory=catalog;
-    for (const {row, key, ref} of identities) {
-      const slot = slots.length; slots.push(row); slotByKey.set(key, slot);
-      labelsBySlot.push(row.label); refs.push(ref);
-    }
-    clearViewPlans();
-    historyIndex = index; historyLoaded = true;
-    historyCatalogBytes = spec.historyCatalog.decodedBytes*3;
-    residency.set(historyCatalogKey, {protected:true, extraBytes:historyCatalogBytes}); residencyDirty = true;
-  }
-  async function ensureHistoryCatalog(signal = lifetime.signal, priority = 20) {
-    if (historyLoaded)return true;
-    await historyCatalogCache.read('history-catalog', async(readSignal, readPriority) => {
-      const catalog = await load(spec.historyCatalog,'catalog', {signal:readSignal, priority:readPriority});
-      readSignal.throwIfAborted(); installHistoryCatalog(catalog); return true;
-    }, signal, {priority});
-    signal?.throwIfAborted(); return historyLoaded;
-  }
-  const physicalDirectoryFor=identity=>identity===spec.physical.identity?spec.physical:
-    historyDirectory?.physicalContexts.find(row=>row.identity===identity);
-  const hasPhysicalSource=identity=>Boolean(physicalDirectoryFor(identity));
   const catalog=createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
-    readHistory:()=>historyDirectory,readScene:()=>({generation,territories,identity:physical?.spec.identity,recovering:pressureRecovery.active()}),
+    readHistory:()=>history.directory,readScene:()=>({generation,territories,identity:physical?.spec.identity,recovering:pressureRecovery.active()}),
     onChanged:()=>{residencyDirty=true;clearViewPlans();lastAdmission=null;outlinePlanDirty=true;},
     onRequiredError:cause=>{if(!recoverGeometryPressure(cause))failMapPreparation(cause);},
     onOptionalError:cause=>reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH'),invalidate});
@@ -447,15 +403,15 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   // Keep the published resources preferred over an unpublished margin plan
   // so an unchanged date does not replace GPU groups or repeat packet reads.
-  const reuseTerritories = admission => reuseGlobeTerritorialCoverage(admission.context,admission.base,
-    ...[publishedBase,basePrepared].filter(candidate=>baseWithinAdmission(candidate,admission)));
-  const reusePhysical = admission => reuseGlobePhysicalCoverage(admission.physical,physicalAssets.covers,
-    ...[publishedPhysical,physical].filter(candidate=>physicalWithinAdmission(candidate,admission)));
-  async function requirePhysicalSource(month, identity, signal) {
-    if (!hasPhysicalSource(identity))await ensureHistoryCatalog(signal);
-    if (!hasPhysicalSource(identity))
-      throw Object.assign(Error(`${month}에 준비된 Three.js 물리 지도가 없습니다.`), {code:'PL-THREE-MONTH'});
-    return identity;
+  function reusePair(admission){
+    return {base:reuseGlobeTerritorialCoverage(admission.context,admission.base,publishedBase,basePrepared),
+      physical:reuseGlobePhysicalCoverage(admission.physical,physicalAssets.covers,publishedPhysical,physical)};
+  }
+  function preparePair(admission,reused,{signal,priority=20}){
+    return Promise.all([
+      reused.base??territorialAssets.prepare(admission.base,{signal,priority}).then(parts=>({plan:admission.base,parts,context:admission.context})),
+      reused.physical??physicalAssets.prepare(admission.physical,{signal,priority}),
+    ]);
   }
   // Resolve the physical source independently of Core/territorial references.
   // Actual packet downloads wait for the joint active-plan admission below.
@@ -468,21 +424,6 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       if (!requestCurrent('physical-prefetch',controller)||!isCurrent())throw new DOMException('Physical preparation superseded','AbortError');
       return identity;
     }finally {controller.abort();finishRequest('physical-prefetch',controller);}
-  }
-  async function requireTerritorialGeometry(month, references, signal = lifetime.signal) {
-    const find = () => {
-      const active = [];
-      for (const [id, reference] of references) {
-        const slot = slotByKey.get(globeTerritoryKey(id, reference));
-        if (slot===undefined||!reference||(reference.contentSha256!==undefined&&reference.contentSha256!==slots[slot].geometry.contentSha256))return null;
-        active.push(slot);
-      }
-      return historyIndex.find(active.sort((a, b) => a-b));
-    };
-    let match = find();
-    if (!match&&!historyLoaded) {await ensureHistoryCatalog(signal); match = find();}
-    if (!match)throw Object.assign(Error(`${month}에 준비된 Three.js 영토 형상이 없습니다.`), {code:'PL-THREE-IDENTITY'});
-    return match;
   }
   function featureRefs(rows) {return new Map(rows.map(row => [String(row.id), featureGeometryReference(row)]));}
   let retainedTerritoryPlans=[],retainedPhysicalPlans=[];
@@ -498,13 +439,13 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   // committed stable frame. No speculative result changes the active scene.
   function scheduleNeighborPrefetch(month) {
     if (disposed||lost||input.isMoving()||framePreserved||presentation.temporalPending()||!ready||pendingView||catalog.pending||!physical||pressureRecovery.active()||lastAdmission?.memoryOverBudget||lastAdmission?.lod!==publishedPhysical?.plan.lod||residency.pressure().protectedBytes>cacheBudget.totalRenderBytes*.75)return;
-    const interval = historyLoaded?historyIndex.intervalKey(month):'catalog';
+    const interval = history.loaded?history.index.intervalKey(month):'catalog';
     const key = interval+'|'+Math.sign(monthDirection)+'|'+basePlanKey(basePrepared?.plan??[])+'|'+physical.plan.key;
     if (neighborKey.has(key)||neighborTimer!==null||requestScopes.has('neighbor-prefetch'))return;
     const keyClaim = neighborKey.claim(key);
     const epoch = generation;
     const valid = () => !disposed&&!lost&&!input.isMoving()&&!framePreserved&&!presentation.temporalPending()&&generation===epoch&&ready&&
-      (!historyLoaded||historyIndex.intervalKey(state.timelineCursor)===interval||interval==='catalog');
+      (!history.loaded||history.index.intervalKey(state.timelineCursor)===interval||interval==='catalog');
     const begin = () => {
       neighborTimer = null;
       if (!valid()) {neighborKey.clear(keyClaim); return;}
@@ -520,7 +461,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       neighborStats.runs++;
       let completed = false;
       (async() => {
-        if (!historyLoaded) {
+        if (!history.loaded) {
           const catalogEstimate = estimateGlobeWorkingBytes(spec.historyCatalog,'catalog');
           // Catalog acquisition is independently bounded; a large one is
           // deliberately left to a required history request.
@@ -528,7 +469,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
           neighborStats.claimedBytes+=catalogEstimate;
           await ensureHistoryCatalog(signal, -15);
         }
-        const targets = historyIndex.neighbors(state.timelineCursor, monthDirection);
+        const targets = history.index.neighbors(state.timelineCursor, monthDirection);
         // Hold a bounded portion of each cache against ordinary local LRU,
         // but leave speculative results reclaimable by the global budget.
         const territorialHold = Math.floor(holdBytes*.65), physicalHold = holdBytes-territorialHold;
@@ -556,8 +497,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
           // Failed or superseded preparation must not certify an interval,
           // including when the catalog was loaded before a later failure.
           if (!current||!completed)neighborKey.clear(keyClaim);
-          else if (historyLoaded&&interval==='catalog') {
-            neighborKey.complete(keyClaim, historyIndex.intervalKey(state.timelineCursor)+'|'+Math.sign(monthDirection)+'|'+basePlanKey(basePrepared?.plan??[])+'|'+physical.plan.key);
+          else if (history.loaded&&interval==='catalog') {
+            neighborKey.complete(keyClaim, history.index.intervalKey(state.timelineCursor)+'|'+Math.sign(monthDirection)+'|'+basePlanKey(basePrepared?.plan??[])+'|'+physical.plan.key);
           }else neighborKey.complete(keyClaim);
         });
     };
@@ -594,16 +535,11 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       if (!requestCurrent('country-prefetch',controller)||!isCurrent())throw new DOMException('Territorial preparation superseded','AbortError');
       const admission=admitView(prepared,identity,visibility,selection);
       plan=admission.base;physicalTarget=admission.physical;
-      const baseHit=reuseTerritories(admission),physicalHit=reusePhysical(admission);
-      if (baseHit)temporalReuse.countryPreparationsSkipped++;
-      if (physicalHit)temporalReuse.physicalPreparationsSkipped++;
+      const reused=reusePair(admission);
+      if(reused.base)temporalReuse.countryPreparationsSkipped++;
+      if(reused.physical)temporalReuse.physicalPreparationsSkipped++;
       prefetchTerritoryPlan=plan;prefetchPhysical=physicalTarget;retainCpuResources();
-      // Both geometry owners may now load concurrently within the same
-      // admitted precision and combined active-work budget.
-      await Promise.all([
-        baseHit??territorialAssets.prepare(plan,{signal:controller.signal}),
-        physicalHit??physicalAssets.prepare(physicalTarget,{signal:controller.signal}),
-      ]);
+      await preparePair(admission,reused,{signal:controller.signal});
       if (!requestCurrent('country-prefetch', controller)||!isCurrent())throw new DOMException('Territorial preparation superseded','AbortError');
       return true;
     }catch (error) {
@@ -639,21 +575,15 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       if (!requestCurrent('territory-apply',controller)||requestGeneration!==generation||month!==state.timelineCursor)return false;
       const admission=admitView(prepared,identity,null,selection),target=admission.physical,baseTarget=admission.base,context=admission.context;
       const oldView=requestScopes.get('view-geometry');
-      const reusedBase = reuseTerritories(admission), reusedPhysical = reusePhysical(admission);
+      const reused=reusePair(admission),reusedBase=reused.base,reusedPhysical=reused.physical;
       const unchangedGeometry = Boolean(ready&&features&&prepared.key===acceptedTerritories.key&&
         reusedBase===publishedBase&&reusedPhysical===publishedPhysical&&reusedBase&&reusedPhysical);
       viewFailures.clear();
-      let nextBase = reusedBase, nextPhysical = reusedPhysical;
-      if (!reusedBase||!reusedPhysical) {
-        prefetchTerritoryPlan = reusedBase?.plan??baseTarget; prefetchPhysical = reusedPhysical?.plan??target;
-        retainCpuResources();
-        const nextBaseTask = reusedBase??territorialAssets.prepare(baseTarget, {signal:controller.signal}).then(parts => ({plan:baseTarget, parts, context}));
-        const nextPhysicalTask = reusedPhysical??physicalAssets.prepare(target, {signal:controller.signal});
-        if(oldView&&oldView===requestScopes.get('view-geometry')){cancelRequest('view-geometry');pendingView=null;retainCpuResources();}
-        [nextPhysical, nextBase] = await Promise.all([nextPhysicalTask, nextBaseTask]);
-      }else {
-        if(oldView&&oldView===requestScopes.get('view-geometry')){cancelRequest('view-geometry');pendingView=null;retainCpuResources();}
-      }
+      prefetchTerritoryPlan=reusedBase?.plan??baseTarget;prefetchPhysical=reusedPhysical?.plan??target;
+      retainCpuResources();
+      const pair=preparePair(admission,reused,{signal:controller.signal});
+      if(oldView&&oldView===requestScopes.get('view-geometry')){cancelRequest('view-geometry');pendingView=null;retainCpuResources();}
+      const [nextBase,nextPhysical]=await pair;
       if (!requestCurrent('territory-apply', controller)||request!==territorialRequest||requestGeneration!==generation||month!==state.timelineCursor)return false;
       activateCatalogSelection(selection);
       if (unchangedGeometry)temporalReuse.unchangedGeometryTransitions++;
@@ -716,11 +646,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const controller=startRequest('view-geometry'),epoch=generation,source=territories;
     pendingView=target;retainCpuResources();
     const priority=covered?5:20;
-    const base=baseWithinAdmission(basePrepared,target)?basePrepared:
-      territorialAssets.prepare(target.base,{signal:controller.signal,priority}).then(parts=>({plan:target.base,parts,context:target.context}));
-    const water=physicalWithinAdmission(physical,target)?physical:
-      physicalAssets.prepare(target.physical,{signal:controller.signal,priority});
-    Promise.all([base,water]).then(([nextBase,nextWater])=>{
+    preparePair(target,reusePair(target),{signal:controller.signal,priority}).then(([nextBase,nextWater])=>{
       if(!requestCurrent('view-geometry',controller)||generation!==epoch||territories!==source)return;
       // The render path independently proves the latest camera coverage.
       basePrepared=nextBase;physical=nextWater;pickingChanged=true;viewFailures.clear();
@@ -952,8 +878,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // Only missing resources consume the existing bounded upload allowance.
     const physicalChanged=!surface.hasActivePhysical(renderPhysical);
     gpuPairPreparing=true;
-    if(!surface.prepareGpuFrame(camera,viewport.width,viewport.height)||
-      !surface.activateTerritorialChunks(territories.view,renderBase.parts)||
+    if(!surface.activateTerritorialChunks(territories.view,renderBase.parts)||
       !surface.activatePhysicalContext(renderPhysical)){
       reconcileResidency({moving});
       invalidate('three-gpu-pair-pending');
@@ -1196,9 +1121,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       countryLabelCount:surface?.labels.visibleCount(false)??0,
       placeLabelCount:surface?.labels.visibleCount(true)??0, riverDetail:detailStats(),
       labelAtlasEntries:surface?.labels.atlasEntryCount()??0,
-      territorialChunkCache:territorialAssets.stats(), historyCatalog:{loaded:historyLoaded,estimatedBytes:historyCatalogBytes,totalPages:historyDirectory?.pages.length??0},spatialCatalog:catalog.stats(), historicalMetadata:historyIndex.stats(), temporalPresentation:{...temporalStats, ...temporalReuse}, paintWork:{...paint.stats(), ...outlineStats, ...labelContent.stats()}, physicalCache:physicalAssets.stats(), residentCache:surface?.cacheStats()??null,
+      territorialChunkCache:territorialAssets.stats(), historyCatalog:history.stats(),spatialCatalog:catalog.stats(), historicalMetadata:history.index.stats(), temporalPresentation:{...temporalStats, ...temporalReuse}, paintWork:{...paint.stats(), ...outlineStats, ...labelContent.stats()}, physicalCache:physicalAssets.stats(), residentCache:surface?.cacheStats()??null,
       labelAtlas:surface?.labels.cacheStats()??null, hydroTextureUploads:surface?.hydroUploadStats()??null, packetWorker:packetTasks.stats(), workScheduler:workScheduler.stats(), residency:residency.stats(), persistence:assetReader.stats(), loadGate:loadGate.stats(), errorMessage:error?.message??null, initialLoading}),
-    dispose() {gpuPairPreparing=false;cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); historyCatalogCache.dispose();catalog.dispose();historyDirectory=null; territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
+    dispose() {gpuPairPreparing=false;cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); history.dispose();catalog.dispose(); territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
       acceptedPick = drawnFrame = features = basePrepared = publishedBase = pendingView = physical = acceptedPhysical = publishedPhysical = hydroMetadata = null;
       acceptedRiverChunks = []; hydroSlots.clear(); paint.dispose(); temporalInputs.reset(); labelContent.dispose(); clearViewPlans(); surface=null;},
   });

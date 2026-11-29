@@ -75,10 +75,6 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     geometry.setPalette(next);
     palette=next;
   }
-  function prepareGpuFrame(globeCamera,width,height){
-    updateGpuCamera(globeCamera,width,height);
-    return paint.flush();
-  }
   function restoreCountryPaint(){paint.restore();preview.restore();labels.restoreTextures();}
   function prepareInitialGlobe(){return preview.prepare();}
   function drawInitialGlobe(globeCamera,width,height){
@@ -129,7 +125,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   function dispose(){preview.dispose();labels.dispose();geometry.dispose();paint.dispose();renderer.dispose();}
   return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,
     hasActivePair:geometry.hasActivePair,hasActivePhysical:geometry.hasActivePhysical,
-    prepareInitialGlobe,drawInitialGlobe,releaseInitialGlobe:preview.dispose,beginGpuFrame,prepareGpuFrame,
+    prepareInitialGlobe,drawInitialGlobe,releaseInitialGlobe:preview.dispose,beginGpuFrame,
     activateTerritorialChunks:geometry.activateTerritorialChunks,activatePhysicalContext:geometry.activatePhysicalContext,
     commitGpuActivations:geometry.commitGpuActivations,cancelGpuActivations:geometry.cancelGpuActivations,commitGpuPublication:geometry.commitGpuPublication,
     gpuFrameStats:()=>gpuFrameBudget.stats(),setPalette,setCountryPaint:paint.setCountryPaint,restoreCountryPaint,

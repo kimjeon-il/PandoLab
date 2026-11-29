@@ -361,7 +361,10 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     for (const [key, roles] of requested) {
       const target = touchRenderCache(outlineCache, key); if (target)targets.set(target, roles);
     }
-    for(const target of paintedOutlines)if(!targets.has(target))target.suppress();
+    for(const target of paintedOutlines)if(!targets.has(target)){
+      target.suppress();
+      for(const [key,entry] of outlineCache)if(entry===target){dirtyOutlineOwners.set(target,key);break;}
+    }
     paintedOutlines = new Set([...targets].filter(([target, local]) => target.paint(local, styles, color)).map(([target]) => target));
   }
   function setPalette(next) {
