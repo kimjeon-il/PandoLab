@@ -17,9 +17,10 @@ export function batchGlobeStrokeDescriptors(rows,{prefix='stroke-batch',byteBudg
     else {
       const key=prefix+':'+sources.map(row=>row.key??row.spec.sha256).join(',');
       const decodedBytes=sources.reduce((sum,row)=>sum+bytesOf(row),0),compressedBytes=sources.reduce((sum,row)=>sum+compressedOf(row),0);
+      const contentKey=JSON.stringify(sources.map(row=>row.spec.sha256));
       const first=sources[0],slots=[...new Set(sources.flatMap(row=>row.slots??[]))].sort((a,b)=>a-b);
       result.push({...first,key,sources:[...sources],bounds:unionBounds(sources),slots,cell:null,
-        spec:{sha256:key,decodedBytes,compressedBytes,estimatedBytes:compressedBytes*3+decodedBytes*7+64*1024}});
+        spec:{sha256:'stroke-content:'+contentKey,decodedBytes,compressedBytes,estimatedBytes:compressedBytes*3+decodedBytes*7+64*1024}});
     }
     sources=[];bytes=0;activeKey=null;
   };

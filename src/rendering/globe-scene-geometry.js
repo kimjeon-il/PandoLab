@@ -15,8 +15,8 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   const {prepare:prepareCatalogSelection,activate:activateCatalogSelection}=catalog;
   const temporalInputs=createGlobeTemporalPresentation();
   let temporalStats={};
-  const temporalReuse={countryPreparationsSkipped:0,physicalPreparationsSkipped:0,unchangedGeometryTransitions:0};
-  let prefetchTerritoryPlan=null,prefetchPhysical=null,publishedPhysical=null,publishedBase=null,basePrepared=null,pendingView=null,physical=null;
+  const temporalReuse={countryPreparationsSkipped:0,physicalPreparationsSkipped:0,unchangedGeometryTransitions:0,preparedPairReuses:0};
+  let preparedDate=null,prefetchTerritoryPlan=null,prefetchPhysical=null,publishedPhysical=null,publishedBase=null,basePrepared=null,pendingView=null,physical=null;
   let publishedPlanRevision=0,features=null,territories=baseTerritories,activeSlots=new Set(baseTerritories.slots);
   let activeSlotByKey=new Map(baseTerritories.slots.map(slot=>[refs[slot].key,slot]));
   const baseWithinAdmission=(candidate,admission)=>candidate?.context===admission.context&&globeChunkSetContains(candidate.plan,admission.base);
@@ -42,13 +42,13 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   }
   // Keep the published resources preferred over an unpublished margin plan
   // so an unchanged date does not replace GPU groups or repeat packet reads.
-  function reusePair(admission){
-    return {base:reuseGlobeTerritorialCoverage(admission.context,admission.base,publishedBase,basePrepared),
-      physical:reuseGlobePhysicalCoverage(admission.physical,physicalAssets.covers,publishedPhysical,physical)};
+  function reusePair(admission,dated=null){
+    return {base:reuseGlobeTerritorialCoverage(admission.context,admission.base,publishedBase,basePrepared,dated?.base),
+      physical:reuseGlobePhysicalCoverage(admission.physical,physicalAssets.covers,publishedPhysical,physical,dated?.physical)};
   }
   function preparePair(admission,reused,{signal,priority=20}){
     return Promise.all([
-      reused.base??territorialAssets.prepare(admission.base,{signal,priority}).then(parts=>({plan:admission.base,parts,context:admission.context})),
+      reused.base??territorialAssets.prepare(admission.base,{signal,priority,reuseParts:[publishedBase?.parts,basePrepared?.parts,preparedDate?.base.parts]}).then(parts=>({plan:admission.base,parts,context:admission.context})),
       reused.physical??physicalAssets.prepare(admission.physical,{signal,priority}),
     ]);
   }
@@ -68,15 +68,15 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   let retainedTerritoryPlans=[],retainedPhysicalPlans=[];
   function retainCpuResources() {
     if(isDisposed())return;
-    const territorial=[prefetchTerritoryPlan,basePrepared?.plan,pendingView?.base,publishedBase?.plan].filter(Boolean);
-    const water=[prefetchPhysical,pendingView?.physical,physical?.plan,publishedPhysical?.plan].filter(Boolean);
+    const territorial=[prefetchTerritoryPlan,preparedDate?.base.plan,basePrepared?.plan,pendingView?.base,publishedBase?.plan].filter(Boolean);
+    const water=[prefetchPhysical,preparedDate?.physical.plan,pendingView?.physical,physical?.plan,publishedPhysical?.plan].filter(Boolean);
     const same=(a,b)=>a.length===b.length&&a.every((row,i)=>row===b[i]);
     if(!same(retainedTerritoryPlans,territorial)){retainedTerritoryPlans=territorial;territorialAssets.retain(territorial);onRetentionChanged();}
     if(!same(retainedPhysicalPlans,water)){retainedPhysicalPlans=water;physicalAssets.retain(water);onRetentionChanged();}
   }
   function releasePreparedStartupResources() {
     for (const name of ['country-prefetch','physical-prefetch'])cancelRequest(name);
-    prefetchTerritoryPlan = null; prefetchPhysical = null;
+    preparedDate=null;prefetchTerritoryPlan = null; prefetchPhysical = null;
     retainCpuResources();
   }
   async function prepareDatedTerritories(month,references,options={}) {
@@ -88,7 +88,8 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
     }
   }
   async function prepareDatedTerritoriesOnce(month, references, {isCurrent = () => true, includeAllObjects = false} = {}) {
-    const controller = startRequest('country-prefetch');
+    const controller = startRequest('country-prefetch'),epoch=readGeneration();
+    preparedDate=null;retainCpuResources();
     let plan, physicalTarget;
     try {
       // Establish the initial camera/viewport before spatially selecting the
@@ -109,8 +110,9 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
       if(reused.base)temporalReuse.countryPreparationsSkipped++;
       if(reused.physical)temporalReuse.physicalPreparationsSkipped++;
       prefetchTerritoryPlan=plan;prefetchPhysical=physicalTarget;retainCpuResources();
-      await preparePair(admission,reused,{signal:controller.signal});
-      if (!requestCurrent('country-prefetch', controller)||!isCurrent())throw new DOMException('Territorial preparation superseded','AbortError');
+      const [base,physical]=await preparePair(admission,reused,{signal:controller.signal});
+      if (!requestCurrent('country-prefetch', controller)||!isCurrent()||epoch!==readGeneration())throw new DOMException('Territorial preparation superseded','AbortError');
+      preparedDate={month,generation:epoch,base,physical};retainCpuResources();
       return true;
     }catch (error) {
       if (requestCurrent('country-prefetch',controller)) {
@@ -145,7 +147,9 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
       if (!requestCurrent('territory-apply',controller)||requestGeneration!==readGeneration()||month!==state.timelineCursor)return false;
       const admission=admitView(prepared,identity,null,selection),target=admission.physical,baseTarget=admission.base,context=admission.context;
       const oldView=requests.get('view-geometry');
-      const reused=reusePair(admission),reusedBase=reused.base,reusedPhysical=reused.physical;
+      const dated=preparedDate?.month===month&&preparedDate.generation===requestGeneration?preparedDate:null;
+      const reused=reusePair(admission,dated),reusedBase=reused.base,reusedPhysical=reused.physical;
+      if(dated&&(reusedBase===dated.base||reusedPhysical===dated.physical))temporalReuse.preparedPairReuses++;
       const {ready,acceptedTerritories}=readFrame();
       const unchangedGeometry = Boolean(ready&&features&&prepared.key===acceptedTerritories.key&&
         reusedBase===publishedBase&&reusedPhysical===publishedPhysical&&reusedBase&&reusedPhysical);
@@ -191,7 +195,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
       throw error;
     }finally {
       if (requests.get('territory-apply')===controller) {
-        prefetchTerritoryPlan=prefetchPhysical=null;retainCpuResources();
+        preparedDate=null;prefetchTerritoryPlan=prefetchPhysical=null;retainCpuResources();
       }
       controller.abort(); finishRequest('territory-apply', controller);
     }
@@ -246,9 +250,9 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
     if(prefetchPhysical?.key===publishedPhysical?.plan.key)prefetchPhysical=null;
     return true;
   }
-  function clearPending(){prefetchTerritoryPlan=prefetchPhysical=pendingView=null;}
+  function clearPending(){preparedDate=null;prefetchTerritoryPlan=prefetchPhysical=pendingView=null;}
   function restorePublished(){basePrepared=publishedBase;physical=publishedPhysical;paint.markHydroStyle();retainCpuResources();}
-  function dispose(){features=basePrepared=publishedBase=pendingView=physical=publishedPhysical=null;temporalInputs.reset();}
+  function dispose(){preparedDate=null;features=basePrepared=publishedBase=pendingView=physical=publishedPhysical=null;temporalInputs.reset();}
   return Object.freeze({get territories(){return territories;},get activeSlots(){return activeSlots;},get activeSlotByKey(){return activeSlotByKey;},
     get features(){return features;},get basePrepared(){return basePrepared;},get physical(){return physical;},get pendingView(){return pendingView;},
     get publishedBase(){return publishedBase;},get publishedPhysical(){return publishedPhysical;},get publishedPlanRevision(){return publishedPlanRevision;},

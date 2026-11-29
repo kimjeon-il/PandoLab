@@ -1,4 +1,4 @@
-import { GLOBE_GPU_MESH_BATCH_LIMITS, canAppendGlobeMeshCell, includeGlobeMeshCell, globeMeshCellKey, globeMeshCellState } from './globe-draw-compaction.js';
+import { GLOBE_GPU_MESH_BATCH_LIMITS, canAppendGlobeMeshCell, includeGlobeMeshCell, globeMeshCellKey, globeMeshCellState, globeGpuContentKey } from './globe-draw-compaction.js';
 
 // Bound active viewport work before packet I/O, not just standby cache bytes.
 // Estimates deliberately include all primitives in admitted chunks, even
@@ -96,7 +96,7 @@ export function estimateGlobeTransitionBytes(...plans) {
   let bytes=0;
   const seen=new Set();
   for (const rows of plans)for (const row of rows??[]) {
-    const key=row.key===undefined?row:(row.role??row.kind??'mesh')+':'+row.key;
+    const key=row.key===undefined?row:globeGpuContentKey([row]);
     if (seen.has(key))continue;
     seen.add(key);bytes+=estimateGlobeChunkCost(row).bytes;
   }

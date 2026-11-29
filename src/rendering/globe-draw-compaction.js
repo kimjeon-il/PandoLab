@@ -142,6 +142,17 @@ export function globeDrawGroups(blocks) {
   return groups;
 }
 
+// GPU identity follows immutable packet bytes and shader semantics rather
+// than a catalog ordinal, date, URL or viewport-specific descriptor alias.
+export function globeGpuContentKey(rows,style=null){
+  return JSON.stringify([style,rows.map(row=>[row.role??row.kind??null,row.lod??2,
+    row.role==='water'?row.id??null:null,row.minZoom??null,Boolean(row.baseBorder),row.spec?.sha256??row.key])]);
+}
+export function uniqueGlobeGpuKey(key,seen){
+  const occurrence=seen.get(key)??0;seen.set(key,occurrence+1);
+  return occurrence?key+'#'+occurrence:key;
+}
+
 export const GLOBE_GPU_MESH_BATCH_LIMITS = Object.freeze({
   maxTriangles:65_536,maxVertices:262_144,maxChunks:64,maxCellSpan:4,
 });
@@ -228,8 +239,9 @@ export function groupGlobeGpuMeshes(rows, compatibility, {
       prior.rows.push(row);prior.triangles+=triangles;prior.vertices+=vertices;includeGlobeMeshCell(prior,cell);
     }else result.push({rows:[row],style,batchKey:row.gpuBatchKey,cell,triangles,vertices,...globeMeshCellState(cell)});
   }
+  const seen=new Map();
   return result.map(group=>({...group,key:group.rows.length===1?group.rows[0].key:
-    'gpu-batch:'+JSON.stringify(group.rows.map(row=>row.key))}));
+    'gpu-batch:'+JSON.stringify(group.rows.map(row=>row.key)),gpuKey:uniqueGlobeGpuKey(globeGpuContentKey(group.rows,group.style),seen)}));
 }
 export function combineGlobeDrawMeshes(rows) {
   if (rows.length===1)return rows[0].mesh.packet;

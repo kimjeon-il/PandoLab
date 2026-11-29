@@ -1,5 +1,5 @@
 import { createRenderPacketCache, renderCacheBudget, touchRenderCache, GLOBE_NAVIGATION_CACHE_REUSE } from './render-cache-budget.js';
-import { createGlobeChunkCatalog, globeChunkSetContains } from './globe-view-mesh-assets.js';
+import { createGlobeChunkCatalog, globeChunkSetContains, globeChunkContentIdentity } from './globe-view-mesh-assets.js';
 import { GLOBE_FINE_LOD, globeChunkLod } from './globe-lod.js';
 import { batchGlobeStrokeDescriptors } from './globe-spatial-aggregate.js';
 
@@ -37,7 +37,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     const waters = meshes.filter(row => row.role==='water'), lakes = meshes.filter(row => row.role==='lake');
     const riverChunks=riversVisible?source.strokes.select(strokeCull,row=>zoom>=(row.minZoom??spec.riverMinZoom),lod):[];
     const rivers=riversVisible&&(zoom>=spec.riverMinZoom||riverChunks.length>0);
-    const rows = [...waters, ...lakes, ...riverChunks], key = JSON.stringify([identity,lod,rivers,rows.map(row => row.key)]);
+    const rows = [...waters, ...lakes, ...riverChunks], key = JSON.stringify([identity,lod,rivers,rows.map(globeChunkContentIdentity)]);
     return {key,spec,lod,waters,lakes,rivers,riverChunks,rows,keys:rows.map(keyOf)};
   }
   function refresh() {

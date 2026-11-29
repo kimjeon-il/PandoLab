@@ -10,13 +10,18 @@ const all = () => true;
 export function globeViewChunkCuller(camera, viewport, padding = 0) {
   return camera&&viewport?createGlobeRangeCuller(camera.frame, viewport.width, viewport.height, padding):all;
 }
-const chunkKeys = new WeakMap();
+const chunkKeys = new WeakMap(),chunkIdentities=new WeakMap();
+export function globeChunkContentIdentity(row){
+  let key=chunkIdentities.get(row);
+  if(key===undefined){key=JSON.stringify([row.key,row.spec?.sha256??null,row.role??null,row.lod??2,row.id??null,row.minZoom??null,Boolean(row.baseBorder)]);chunkIdentities.set(row,key);}
+  return key;
+}
 export function globeChunkSetContains(have, needed) {
   if (have===needed)return true;
-  let keys = chunkKeys.get(have); if (!keys) {keys = new Set(have.map(row => row.key)); chunkKeys.set(have, keys);}
-  return needed.every(row => keys.has(row.key));
+  let keys = chunkKeys.get(have); if (!keys) {keys = new Set(have.map(globeChunkContentIdentity)); chunkKeys.set(have, keys);}
+  return needed.every(row => keys.has(globeChunkContentIdentity(row)));
 }
-export const globeChunkPlanKey = rows => rows.map(row => row.key).join('|');
+export const globeChunkPlanKey = rows => JSON.stringify(rows.map(globeChunkContentIdentity));
 
 // Reuse an already admitted plan even if it retains a padded margin.
 // Matching a date or a chunk count alone never proves coverage or identity.
@@ -74,9 +79,16 @@ export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, resid
   function read(row, signal, priority) {
     return packets.read(keyOf(row), (readSignal, readPriority) => row.kind==='stroke'?loadStroke(row.spec, readSignal, readPriority, row):loadMesh(row.spec, readSignal, readPriority), signal, {priority});
   }
-  async function prepare(plan, {signal, priority = 20} = {}) {
+  async function prepare(plan, {signal, priority = 20,reuseParts=[]} = {}) {
     signal?.throwIfAborted();
-    return Promise.all(plan.map(async row => ({...row, [row.kind==='stroke'?'packet':'mesh']:await read(row, signal, priority)})));
+    const previous=new Map();
+    for(const parts of reuseParts)for(const row of parts??[])previous.set(keyOf(row),row);
+    return Promise.all(plan.map(async row=>{
+      const field=row.kind==='stroke'?'packet':'mesh',old=previous.get(keyOf(row));
+      // Use the new descriptor/owner metadata even when the packet is identical.
+      const value=old?.[field]&&packets.has(keyOf(row))?old[field]:await read(row,signal,priority);
+      return {...row,[field]:value};
+    }));
   }
   async function warm(plan, {signal, priority = -20, claim, holdBytes = 0}) {
     for (const row of plan) {

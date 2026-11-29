@@ -1,7 +1,7 @@
 import { createGlobeMesh, globeMeshMaterials, gpuResourceFootprint, createGlobeGpuResidency, disposeGlobeGpuResources } from './globe-gpu-resources.js';
 import { createThreeGlobeStrokes, createGlobeStrokePointTexture, hydroStyleLookup } from './three-globe-strokes.js';
 import { createGlobeOutlineCache } from './globe-outline-cache.js';
-import { useDirectGlobeStrokeAttributes, writeDirectGlobeStrokes, groupGlobeGpuMeshes, combineGlobeDrawMeshes } from './globe-draw-compaction.js';
+import { useDirectGlobeStrokeAttributes, writeDirectGlobeStrokes, groupGlobeGpuMeshes, combineGlobeDrawMeshes, globeGpuContentKey, uniqueGlobeGpuKey } from './globe-draw-compaction.js';
 import { renderPacketBuffers, touchRenderCache } from './render-cache-budget.js';
 import { globeSpatialUnion } from './globe-spatial-partition.js';
 import { createGlobeGpuPreupload } from './globe-gpu-preupload.js';
@@ -180,7 +180,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     const result=[];
     for (const group of groups) {
       const estimate=group.vertices*26+group.triangles*12+4096;
-      const resource=useMesh(role,group.key,()=>{
+      const resource=useMesh(role,group.gpuKey,()=>{
         const packet=group.rows.length===1?group.rows[0].mesh.packet:
           residency.withTemporary(group.vertices*52+group.triangles*24,'gpu-mesh-batch',()=>combineGlobeDrawMeshes(group.rows));
         return create(packet,group.rows[0]);
@@ -287,10 +287,10 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     if (!water.complete)return false;
     const lakes=registerGpuGroups(parts.lakes,'lake',row=>String(row.minZoom),(packet,row)=>register(packet,palette.ocean,2,row.minZoom,'lake'),stage);
     if (!lakes.complete)return false;
-    const rivers=[],baseRivers=[],detailRivers=[];
+    const rivers=[],baseRivers=[],detailRivers=[],riverKeys=new Map();
     for (const row of parts.riverChunks) {
       const packet=row.packet,estimate=strokeCreationBytes(packet);
-      const resource=useMesh('river',row.key,()=>riverMesh(packet,row.minZoom),estimate,stage);
+      const resource=useMesh('river',uniqueGlobeGpuKey(globeGpuContentKey([row]),riverKeys),()=>riverMesh(packet,row.minZoom),estimate,stage);
       if (!resource)return false;
       (row.role==='detail'?detailRivers:baseRivers).push(resource);rivers.push(resource);
     }
@@ -319,10 +319,10 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     const groups=registerGpuGroups(countries,'territory',()=> 'country',packet=>register(packet,palette.defaultLand,1,-2,'country'),stage);
     if (!groups.complete)return false;
     const nextBase=groups.rows.map(({resource},i)=>{resource.setOrder(1+.5*i/Math.max(1,groups.rows.length));return resource;});
-    const nextBorders=[];
+    const nextBorders=[],borderKeys=new Map();
     for (const row of borders) {
       const packet=row.packet,estimate=strokeCreationBytes(packet);
-      const resource=useMesh('border',row.key,()=>spatialStrokes(packet,{...strokeOptions,order:5,baseBorder:row.baseBorder===true}),estimate,stage);
+      const resource=useMesh('border',uniqueGlobeGpuKey(globeGpuContentKey([row]),borderKeys),()=>spatialStrokes(packet,{...strokeOptions,order:5,baseBorder:row.baseBorder===true}),estimate,stage);
       if (!resource)return false;
       nextBorders.push(resource);
     }
