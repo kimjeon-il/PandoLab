@@ -11,7 +11,7 @@ import { createGlobePaintState } from './globe-paint-state.js';
 import { createGlobeLabelContent } from './globe-label-content.js';
 import { PLACE_DISPLAY_ZOOM_FLOOR } from '../map/map-display-zoom.js';
 import { createGlobeCamera } from './globe-camera.js';
-import { createGlobeViewPlanner, catalogCovers } from './globe-view-planner.js';
+import { createGlobeViewPlanner } from './globe-view-planner.js';
 import { createGlobeCatalogReader, createGlobeHistorySource } from './globe-catalog-reader.js';
 import { COUNTRY_LABEL_MIN_ZOOM } from './three-globe-labels.js';
 import { createGlobeTerritorialAssets, createGlobePlanFailures } from './globe-view-mesh-assets.js';
@@ -27,8 +27,8 @@ import { createRenderingMetrics } from './rendering-metrics.js';
 import { createRenderPacketCache, renderCacheBudget, createRenderResidencyBudget, createRenderLoadGate } from './render-cache-budget.js';
 import { createGlobePhysicalAssets } from './three-globe-physical.js';
 import { GLOBE_FINE_LOD, globeLodEnabled } from './globe-lod.js';
-import { emptyGlobeCost, sumGlobeCosts, estimateGlobePlanCost,
-  globeRenderPixelRatio, createGlobePressureRecovery } from './globe-active-budget.js';
+import { globeRenderPixelRatio, createGlobePressureRecovery } from './globe-active-budget.js';
+import { createGlobeFrameRenderer } from './globe-frame-renderer.js';
 
 const copyCamera = (view, backup) => ({...backup, ...view, center:view?.center??(view?.globeRotation&&view.globeRotation.slice(0, 2).map(v => -v))??backup.center});
 
@@ -44,11 +44,10 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const workScheduler = createGlobeWorkScheduler({maxConcurrent:globePacketWorkerCount(), residency});
   const hydroMetadataCache = createRenderPacketCache({byteBudget:16*1024*1024, entryLimit:1});
   let refreshHydroLedger = () => {};
-  let acceptedPick = null, drawnFrame = null, residencyDirty = true;
+  let acceptedPick = null, residencyDirty = true;
   const requestScopes = new Map();
   const viewFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-geometry-memory-recovered')});
   let publishedMonth=null,monthDirection=0;
-  const failedLineLayers = new Set();
   const invalidate = reason => deps.domains.renderingDomain.invalidateView(reason);
   const lifetime = new AbortController();
   const metrics = createRenderingMetrics(), packetTasks = createGlobePacketTasks({scheduler:workScheduler});
@@ -57,8 +56,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   let acceptedTerritories = baseTerritories;
   let pickingRevision = 0, pickingChanged = false;
   let qualityKey = null;
-  let framePreserved = false, initialLoading = true, drawCount = 0, unsupported = false;
-  let firstCanonicalFrame=false,initialGlobeFrame=null,initialGlobeDrawCount=0;
+  let framePreserved = false, initialLoading = true, unsupported = false, firstCanonicalFrame=false;
   const optionalFaults=new Map();
   let failedViewport=null,lastFailureCode=null,pickingFailure=null,draftVisible=false,navigationFallback=false;
   let acceptedPhysical = null;
@@ -101,7 +99,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     cancelNeighborPrefetch();
     for (const name of ['country-prefetch','physical-prefetch','territory-apply','view-geometry','neighbor-prefetch','pick-click','pick-hover'])cancelRequest(name);
     geometry.clearPending();viewFailures.clear();
-    catalog.cancel();gpuPairPreparing=false;surface?.cancelGpuActivations();geometry.retainCpuResources();
+    catalog.cancel();drawing.clearGpuPair();surface?.cancelGpuActivations();geometry.retainCpuResources();
   }
   const cancelOutlines = () => outlines.cancel();
   function beginTemporalViewTransition(...args) {clearPreparation(); return presentation.beginTemporalViewTransition(...args);}
@@ -159,10 +157,10 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(loaded&&!lost)invalidate('three-error-view');
   }
   function retryMapPreparation() {
-    error=null;failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;initialGlobeFailureContext=-1;
+    error=null;failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;drawing.retry();
     navigationFallback=draftVisible;
     resetGeometryPressure();clearViewPlans();catalog.clearFailure();surface?.labels.cancelPending();
-    viewFailures.clear();failedLineLayers.clear();labelFont.retry();
+    viewFailures.clear();labelFont.retry();
     outlines.retry();labelContent.invalidate();
     return invalidate('map-retry');
   }
@@ -204,7 +202,6 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const territorialAssets = createGlobeTerritorialAssets(spec, {
     baseSlots, cacheBudget, residency, loadMesh, loadStroke:loadTerritorialStroke, load, slotCount:() => slots.length,
   });
-  const graticuleNeeded = () => state.backgroundSettings?.graticule!==false&&state.resourceCapabilities?.graticule!==false;
   const bordersNeeded = () => state.layerVisibility.objects!==false&&layerStyle(state.layerPresentation,'objects').boundaryVisible!==false;
   validateGlobePhysicalCatalog(spec.physical,spec.lodVersion);
   const physicalAssets = createGlobePhysicalAssets({
@@ -213,18 +210,10 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       :load(row,'stroke',{signal,priority}),
     byteBudget:cacheBudget.physicalCpuBytes, strokeBatchBytes:Math.floor(cacheBudget.borderBatchBytes/2), residency,
   });
-  let budgetTier='medium', lastAdmission=null, activeBudgetStats=null;
-  const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0};
+  let budgetTier='medium';
   let optionalPressureBlocked=false;
   const pressureRecovery=createGlobePressureRecovery();
   let pressureRecoveryTimer=null;
-  let gpuPairPreparing=false,initialGlobeFailureContext=-1;
-  function prepareInitialPreview(){
-    if(initialGlobeFailureContext===contextRevision||disposed||lost||!surface||!camera||!viewport)return false;
-    try{return surface.prepareInitialGlobe(camera,viewport.width,viewport.height);}
-    catch(cause){initialGlobeFailureContext=contextRevision;reportOptionalError(cause,'초기 지도 미리보기 준비 실패','PL-THREE-DRAFT');return false;}
-  }
-  const gridBudgetRows=[{role:'graticule',kind:'stroke',spec:spec.graticule}];
   function cancelPressureRecoveryTimer() {
     if (pressureRecoveryTimer!==null)clearTimeout(pressureRecoveryTimer);
     pressureRecoveryTimer=null;
@@ -253,7 +242,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (!pressureRecovery.enter(cause))return false;
     cancelPressureRecoveryTimer();optionalPressureBlocked=true;
     cancelNeighborPrefetch();cancelOutlines();
-    gpuPairPreparing=false;surface?.labels.cancelPending();surface?.cancelGpuActivations();labelContent.invalidate();
+    drawing.clearGpuPair();surface?.labels.cancelPending();surface?.cancelGpuActivations();labelContent.invalidate();
     // Release unpublished refinement packets without replacing the current
     // document's accepted geometry or reviving a previous historical scene.
     if (ready&&!framePreserved&&!presentation.temporalPending()&&acceptedTerritories===geometry.territories&&
@@ -280,31 +269,27 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       }
     });
   });
-  // Use the input controller's actual gesture/inertia lifetime, not a
-  // separate settle timer. Initial and temporal frames keep their normal LOD.
-  const movingGeometry = () => ready&&input.isMoving()&&!framePreserved&&!presentation.temporalPending();
   const initialViewInteractive=()=>loaded&&!lost&&(initialLoading&&!firstCanonicalFrame||!!error||navigationFallback);
   const planner=createGlobeViewPlanner({spec,state,territorialAssets,physicalAssets,cacheBudget,paint,bordersNeeded,
     readView:()=>({camera,viewport,view}),readHistory:()=>history.directory,
     readAdmissionState:()=>({historyCatalogBytes:history.bytes,hydroMetadataBytes:hydroMetadata?spec.hydroMetadata.decodedBytes*2+hydroSlots.size*64:0,
       budgetTier,publishedBase:geometry.publishedBase,publishedPhysical:geometry.publishedPhysical,publishedPlanRevision:geometry.publishedPlanRevision,recovering:pressureRecovery.active()})});
-  const {currentGeometryLod,activeCost,admitView,catalogRequest,clear:clearViewPlans}=planner;
+  const {currentGeometryLod,clear:clearViewPlans}=planner;
   const catalog=createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
     readHistory:()=>history.directory,readScene:()=>({generation,territories:geometry.territories,identity:geometry.physical?.spec.identity,recovering:pressureRecovery.active()}),
-    onChanged:()=>{residencyDirty=true;clearViewPlans();lastAdmission=null;outlines.invalidatePlan();},
+    onChanged:()=>{residencyDirty=true;clearViewPlans();drawing?.clearAdmission();outlines.invalidatePlan();},
     onRequiredError:cause=>{if(!recoverGeometryPressure(cause))failMapPreparation(cause);},
     onOptionalError:cause=>reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH'),invalidate});
-  const {ensure:ensureViewportCatalog}=catalog;
   const requests={startRequest,requestCurrent,finishRequest,cancelRequest,has:name=>requestScopes.has(name),get:name=>requestScopes.get(name)};
   const geometry=createGlobeSceneGeometry({state,history,physicalResources:deps.physicalResources,territorialAssets,physicalAssets,planner,catalog,requests,viewFailures,paint,labelContent,
     initialize,readGeneration:()=>generation,isDisposed:()=>disposed,
-    readFrame:()=>({ready,acceptedTerritories,framePreserved,temporalPending:presentation.temporalPending(),publishedMonth,lastAdmission}),
+    readFrame:()=>({ready,acceptedTerritories,framePreserved,temporalPending:presentation.temporalPending(),publishedMonth,lastAdmission:drawing?.lastAdmission??null}),
     cancelNeighborPrefetch,recoverGeometryPressure,failMapPreparation,reportOptionalError,invalidate,
     onPickingChanged:()=>{pickingChanged=true;},onOutlineChanged:()=>outlines.invalidatePlan(),onRetentionChanged:()=>{residencyDirty=true;}});
   const neighbor=createGlobeNeighborPrefetch({spec,history,catalog,planner,territorialAssets,physicalAssets,cacheBudget,residency,
     requests,
     readScene:()=>({disposed,lost,moving:input.isMoving(),framePreserved,temporalPending:presentation.temporalPending(),ready,
-      pendingView:geometry.pendingView,physical:geometry.physical,recovering:pressureRecovery.active(),lastAdmission,publishedPhysical:geometry.publishedPhysical,monthDirection,basePrepared:geometry.basePrepared,generation}),
+      pendingView:geometry.pendingView,physical:geometry.physical,recovering:pressureRecovery.active(),lastAdmission:drawing?.lastAdmission??null,publishedPhysical:geometry.publishedPhysical,monthDirection,basePrepared:geometry.basePrepared,generation}),
     readMonth:()=>state.timelineCursor});
   const reportError=(...args)=>deps.feedback.reportOperationError(...args);
   const outlines=createGlobeOutlinePresentation({paint,territorialAssets,planner,readScene:()=>({ready,camera,surface,disposed}),invalidate,reportError});
@@ -374,190 +359,17 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     return Boolean(valid.length)&&fitMapBounds([[Math.min(...valid.map(box => box[0])), Math.min(...valid.map(box => box[1]))],
       [Math.max(...valid.map(box => box[2])), Math.max(...valid.map(box => box[3]))]]);
   }
-  function ensureLineLayer(name, wanted, has, install, row, label) {
-    surface.setLayerVisibility(name, wanted);
-    if (!wanted) {cancelRequest(name); failedLineLayers.delete(name); return true;}
-    if (has())return true;
-    if (failedLineLayers.has(name)||requestScopes.has(name))return false;
-    const controller = startRequest(name);
-    load(row,'stroke', {phase:'background', priority:5, label, signal:controller.signal}).then(packet => {
-      if (!requestCurrent(name, controller))return;
-      install(packet); invalidate('three-'+name+'-ready');
-    }).catch (error => {
-      if (!requestCurrent(name, controller))return;
-      failedLineLayers.add(name);
-      if (!error?.memoryPressure)deps.feedback.reportOperationError(error, label+'을 불러오지 못했습니다.','PL-THREE-LINE-LAYER-001');
-    }).finally(() => finishRequest(name, controller));
-    return false;
+  // The frame renderer may hold the accepted bitmap or draw an uncertified initial preview.
+  function checkViewportFailure(){
+    if(failedViewport&&failedViewport.key===pressureViewKey())return navigationFallback?'draft':'hold';
+    if(failedViewport){failedViewport=null;navigationFallback=true;viewFailures.clear();clearViewPlans();}
+    return null;
   }
-  function renderFrame(frame) {
-    try {return renderFrameOnce(frame);}
-    catch (cause) {
-      if (!error&&!recoverGeometryPressure(cause)) {
-        failMapPreparation(cause);
-      } else if (error) {
-        // The fallback itself failed (e.g. shader/context loss). Do not
-        // schedule an endless sequence of attempts for the same error.
-        reportOptionalError(cause,'초기 지도 표시를 갱신하지 못했습니다.','PL-THREE-DRAFT');
-      }
-      return {frameId:frame.frameId,viewRevision:frame.viewRevision,projectionRevision:frame.projectionRevision,deferred:true};
-    }
-  }
-  function renderFrameOnce(frame) {
-    const base = {frameId:frame.frameId, viewRevision:frame.viewRevision, projectionRevision:frame.projectionRevision};
-    if(surface&&!lost)surface.beginGpuFrame(frame.frameId);
-    const residentDraw=()=>{
-      if(!canRetainPublishedWorld()||!surface||!camera||!viewport||frame.projectGeneration!==generation||
-        paint.needsUpdate()||!surface.hasActivePair(geometry.publishedBase.parts,geometry.publishedPhysical,geometry.territories.view))return false;
-      return metrics.run('three.resident-submit',()=>surface.drawResident(camera,viewport.width,viewport.height,geometry.publishedBase.parts,geometry.publishedPhysical,
-        outlines.canRetain(currentGeometryLod())&&!optionalPressureBlocked));
-    };
-    // Do not paint a newly exposed area with an incomplete old world. Hold
-    // the last complete canvas until coverage and resources are verified.
-    const defer = () => {
-      let previewRendered=false;
-      if (!ready&&initialViewInteractive()&&surface&&camera&&viewport&&frame.projectGeneration===generation) {
-        paint.refreshPalette(surface);
-        const phase=surface.drawInitialGlobe(camera,viewport.width,viewport.height)||
-          (prepareInitialPreview()?surface.drawInitialGlobe(camera,viewport.width,viewport.height):null);
-        if(!phase&&initialGlobeFailureContext!==contextRevision)invalidate('three-initial-globe-pending');
-        if (phase) {
-          draftVisible=true;previewRendered=true;
-          initialGlobeFrame={frameId:frame.frameId,camera:camera.view,
-            size:{width:viewport.width,height:viewport.height},dpr:viewport.dpr,phase,drawCount:++initialGlobeDrawCount};
-        }
-      }
-      if ((ready||initialViewInteractive())&&!lost&&camera)input.advanceInertia();
-      return {...base,deferred:true,previewRendered};
-    };
-    if (failedViewport&&failedViewport.key===pressureViewKey()) {
-      // Keep the accepted bitmap for the unchanged view. A new camera
-      // request will retry instead of being permanently blocked.
-      if (navigationFallback)return defer();
-      if (!lost&&camera)input.advanceInertia();
-      return {...base,deferred:true};
-    }
-    if (failedViewport) {failedViewport=null;navigationFallback=true;viewFailures.clear();clearViewPlans();}
-    if (!geometry.features||lost||error||frame.projectGeneration!==generation||requestScopes.has('territory-apply')||!presentation.countrySourceAdmitted(geometry.territories.key))return defer();
-    styles.sync();paint.refreshPalette(surface);
-    if (!geometry.physical)return defer();
-    const gridWanted=graticuleNeeded()&&!optionalFaults.has('graticule');
-    optionalWork('graticule',()=>ensureLineLayer('graticule',gridWanted,surface.hasGraticule,surface.installGraticule,spec.graticule,'경위선'),false);
-    if(!gridWanted)surface.setLayerVisibility('graticule',false);
-    const moving=movingGeometry();
-    optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();
-    const completeFrame=(basePrepared,physical,residentOnly=false)=>{
-      const gpuFrame=surface.gpuFrameStats();
-      if(Object.values(gpuFrame.deferred).some(Boolean))invalidate('three-gpu-frame-work-pending');
-      if(!residentOnly)activeBudgetStats={...activeBudgetStats,gpuFrame};
-      drawCount++;
-      drawnFrame={frame,camera,viewport,territories:geometry.territories,basePrepared,physical,
-        visibleSlots:paint.visibleSlots(),riverChunks:detailRows(physical),
-        pickTerritoryPlan:basePrepared.plan,pickPhysicalPlan:physical.plan,
-        labelHit:surface.labels.hitSnapshot(),lakesVisible:state.layerVisibility.lakes!==false,
-        riversVisible:state.layerVisibility.rivers!==false,generation,contextRevision,month:state.timelineCursor,
-        hydroVisibilityKey:styles.hydroVisibilityKey(),residentOnly};
-      input.advanceInertia();return {...base,succeeded:true,presentationReady:true};
-    };
-    const publishResident=()=>residentDraw()?completeFrame(geometry.publishedBase,geometry.publishedPhysical,true):null;
-    // Steady navigation over a fully resident guard region does not need
-    // a replacement admission, transition-cost calculation, or new GPU
-    // batch plan. Prove coverage against the complete indexed catalog.
-    if(moving&&!optionalPressureBlocked&&canRetainPublishedWorld()&&!paint.needsUpdate()&&
-      !geometry.pendingView&&!catalog.pending&&geometry.basePrepared===geometry.publishedBase&&geometry.physical===geometry.publishedPhysical&&
-      lastAdmission?.selection===catalog.active&&lastAdmission.guardPadding>0&&currentGeometryLod()===geometry.publishedPhysical.plan.lod){
-      const guard=lastAdmission.guardPadding??0;
-      if(catalogCovers(catalog.active,catalogRequest(geometry.territories,geometry.physical.spec.identity,null,guard))){
-        const coverage=geometry.publishedCoverage(lastAdmission,guard);
-        if(coverage){const result=publishResident();if(result){navigationStats.coveredFastFrames++;return result;}}
-      }
-    }
-    navigationStats.plannedFrames++;
-    const selection=ensureViewportCatalog(geometry.territories,geometry.physical.spec.identity);
-    if (!selection){navigationStats.coverageDeferredFrames++;return defer();}
-    const targetAdmission=admitView(geometry.territories,geometry.physical.spec.identity,null,selection);
-    lastAdmission=targetAdmission;
-    const retained=geometry.publishedCoverage(targetAdmission);
-    const usingPublished=!geometry.ensureViewportGeometry(targetAdmission,retained);
-    if(usingPublished&&!retained){navigationStats.coverageDeferredFrames++;return defer();}
-    let admission=usingPublished?retained:targetAdmission;
-    const renderBase=usingPublished?geometry.publishedBase:geometry.basePrepared;
-    const renderPhysical=usingPublished?geometry.publishedPhysical:geometry.physical;
-    // Covered motion uses the published resources and current visibility,
-    // without allocating a replacement world or preparing optional layers.
-    if(moving&&renderBase===geometry.publishedBase&&renderPhysical===geometry.publishedPhysical){
-      const result=publishResident();if(result)return result;
-    }
-    // Retain an older complete view while moving, but allow a replacement
-    // when the gesture leaves its coverage. Otherwise a long drag would
-    // display missing regions until the pointer was released.
-    // The usual settled frame has a single preparation/submission path.
-    // Only missing resources consume the existing bounded upload allowance.
-    const physicalChanged=!surface.hasActivePhysical(renderPhysical);
-    gpuPairPreparing=true;
-    if(!surface.activateTerritorialChunks(geometry.territories.view,renderBase.parts)||
-      !surface.activatePhysicalContext(renderPhysical)){
-      reconcileResidency({moving});
-      invalidate('three-gpu-pair-pending');
-      // Stage new CPU-side GPU objects while still displaying the complete
-      // resident region. No missing tile or alternate LOD may be published.
-      if(retained){const result=publishResident();if(result){navigationStats.stagedReuseFrames++;return result;}}
-      navigationStats.gpuDeferredFrames++;return defer();
-    }
-    surface.commitGpuActivations();
-    if(physicalChanged)paint.markHydroStyle();
-    gpuPairPreparing=false;
-    presentation.markTemporalFrame(frame);
-    if(!presentation.canPresentVisualFrame(frame))return defer();
-    const prepared=prepareSurface();
-    if(!prepared){reconcileResidency({moving});invalidate('three-gpu-frame-work-pending');return defer();}
-    const submitted=metrics.run('three.submit-frame',()=>surface.submitPreparedDraw(prepared,camera,viewport.width,viewport.height));
-    if(!submitted)return defer();
-    return completeFrame(renderBase,renderPhysical);
-
-    function prepareSurface(){
-    const requiredCost=activeCost(renderBase.plan,renderPhysical.plan);
-    pickingChanged||=lastCamera!==camera||acceptedTerritories!==geometry.territories||acceptedPhysical!==renderPhysical;
-    if (paint.needsUpdate())metrics.run('three.paint', () => paint.updatePaint(surface, {activeSlots:geometry.activeSlots, activeSlotByKey:geometry.activeSlotByKey, features:geometry.features, bordersNeeded}));
-    optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();
-    const allowAncillary=ready&&!draftVisible&&!pressureRecovery.active()&&!optionalPressureBlocked&&!optionalFaults.has('draw');
-    const allowOptional=!moving&&allowAncillary;
-    const gridCost=gridWanted?estimateGlobePlanCost(gridBudgetRows):emptyGlobeCost();
-    const requiredWithGrid=sumGlobeCosts(requiredCost,gridCost);
-    const allowLabels=allowOptional&&!optionalFaults.has('labels');
-    let labelLimit=allowLabels?admission.limits.labelCandidates:0;
-    if (allowLabels) {
-      optionalWork('labels',()=>{
-        const fontAvailable=labelFont.ensure(labelFont.needed());
-        if (labelContent.needsUpdate())metrics.run('three.label-content',()=>labelContent.update({
-          surface,camera,view,features:geometry.features,activeSlots:geometry.activeSlots,fontReady:fontAvailable&&labelFont.ready(),needed:labelFont.needed()}));
-        surface.prepareLabels(camera,viewport.width,viewport.height,false,labelLimit);
-      });
-    } else {
-      if(!moving||optionalPressureBlocked){labelFont.ensure(false);labelContent.invalidate();}
-    }
-    if (!allowLabels||optionalFaults.has('labels')) {
-      labelLimit=0;
-
-    }
-    const keepOutlines=moving&&outlines.canRetain(admission.lod)&&!optionalPressureBlocked&&!optionalFaults.has('outlines');
-    if(!moving)optionalWork('outlines',()=>outlines.request(admission,requiredWithGrid,allowOptional&&!optionalFaults.has('outlines')));
-    else if(optionalPressureBlocked||outlines.needsCancel(admission.lod)){if(outlines.hasWork())cancelOutlines();}
-    activeBudgetStats={requestedLod:targetAdmission.requestedLod,targetLod:targetAdmission.lod,admittedLod:admission.lod,
-      moving,usingPublishedCoverage:usingPublished,labelCandidateLimit:labelLimit,memoryOverBudget:admission.memoryOverBudget,memoryRecovery:pressureRecovery.active(),
-      limits:admission.limits,
-      required:admission.cost,active:requiredCost,transitionBytes:admission.transitionBytes,gpuFrame:surface.gpuFrameStats(),optional:{outlineOmitted:outlines.omitted(),allowed:allowOptional}};
-    return metrics.run('three.prepare-surface',()=>surface.prepareDraw(camera,viewport.width,viewport.height,
-      allowOptional,optionalFaults,moving,keepOutlines));
-    }
-  }
-  const detailRowsByPhysical=new WeakMap(),noDetails=Object.freeze([]);
-  function detailRows(value){
-    if(!value||state.layerVisibility.rivers===false)return noDetails;
-    let rows=detailRowsByPhysical.get(value);
-    if(!rows){rows=value.riverChunks.filter(row=>row.role==='detail');detailRowsByPhysical.set(value,rows);}
-    return rows.every(row=>view.zoom>=row.minZoom)?rows:rows.filter(row=>view.zoom>=row.minZoom);
-  }
+  const drawing=createGlobeFrameRenderer({spec,state,geometry,planner,catalog,requests,paint,styles,outlines,labelFont,labelContent,presentation,input,metrics,residency,pressureRecovery,
+    optionalFaults,optionalWork,load,readContext:()=>({surface,camera,viewport,view,generation,contextRevision,lost,ready,error,disposed,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved}),
+    readOptionalBlocked:()=>optionalPressureBlocked,setOptionalBlocked:value=>{optionalPressureBlocked=value;},
+    checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,bordersNeeded,reportError,reportOptionalError,
+    recoverGeometryPressure,failMapPreparation,reconcileResidency,invalidate,onDraftRendered:()=>{draftVisible=true;},onPickingChanged:()=>{pickingChanged=true;}});
   function detailStats(){
     const rows=acceptedRiverChunks,segments=rows.reduce((sum,row)=>sum+row.packet.count,0);
     return {requestedChunks:rows.length,visibleChunks:rows.length,activeSegments:segments};
@@ -577,7 +389,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     }
   }
   function commitVisualFrame(frame) {
-    const draw = drawnFrame;
+    const draw = drawing.frame;
     if (!draw||draw.frame!==frame)return false;
     const first = !ready;
     let planChanged=false;
@@ -592,9 +404,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         if (!pickingFailure)reportOptionalError(cause,'지도를 표시했지만 객체 선택 색인을 준비하지 못했습니다.','PL-THREE-PICK-INDEX');
         pickingFailure=cause;
       }
-      drawnFrame = null;
+      drawing.discard();
       planChanged=geometry.publish(draw,first);
-    })) {drawnFrame = null; return false;}
+    })) {drawing.discard(); return false;}
     if (!firstCanonicalFrame)firstCanonicalFrame=true;
     if(draw.residentOnly){
       afterPublication('cache-retirement',()=>reconcileResidency({moving:true}));
@@ -603,16 +415,11 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // GPU disposal/cache cleanup follows publication. A cleanup exception
     // cannot retroactively reject the successfully displayed frame.
     if(planChanged)afterPublication('gpu-retirement',()=>surface.commitGpuPublication());
-    else if(!gpuPairPreparing)afterPublication('gpu-stage-release',surface.cancelGpuActivations);
+    else if(!drawing.gpuPairPreparing)afterPublication('gpu-stage-release',surface.cancelGpuActivations);
     afterPublication('draft-retirement',()=>surface.releaseInitialGlobe());
     if(planChanged)afterPublication('packet-retention',geometry.retainCpuResources);
     afterPublication('cache-retirement',()=>reconcileResidency({first}));
-    if (activeBudgetStats&&(!input.isMoving()||planChanged)) {
-      const measured=residency.pressure(),spatial=surface.spatialStats();
-      activeBudgetStats={...activeBudgetStats,measured:{protectedBytes:measured.protectedBytes,workingBytes:measured.workingBytes,
-        totalBytes:measured.totalBytes,byteBudget:measured.byteBudget,triangles:spatial.triangles,segments:spatial.segments,drawCalls:surface.drawCalls(),
-        memoryOverBudget:measured.protectedBytes+measured.workingBytes>measured.byteBudget}};
-    }
+    drawing.measurePublication(planChanged);
     if (first) {
       optionalWork('metrics',()=>metrics.publish());
       notify('ready','지도 표시 준비 완료');invalidate('three-adjacent-viewport-chunks');
@@ -677,28 +484,28 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     labelZoomVisibility:() => ({country:Boolean(camera&&camera.view.zoom>=COUNTRY_LABEL_MIN_ZOOM),
       places:Boolean(camera&&camera.view.zoom>=PLACE_DISPLAY_ZOOM_FLOOR)}),
     invalidateLabelContent:labelContent.invalidate, getPickingRevision:() => pickingRevision, canPickFrame, queryObjectRefs:objectQuery.queryObjectRefs,
-    setInitialMapLoading(value) {initialLoading = value;}, isStyleReady:() => loaded, flushInput:input.flushInput, renderFrame, commitVisualFrame,
+    setInitialMapLoading(value) {initialLoading = value;}, isStyleReady:() => loaded, flushInput:input.flushInput, renderFrame:drawing.renderFrame, commitVisualFrame,
     canPresentVisualFrame:presentation.canPresentVisualFrame, prepareTemporalCountrySource:presentation.prepareTemporalCountrySource,
     beginTemporalViewTransition, admitTemporalViewTransition:presentation.admitTemporalViewTransition,
     finishTemporalViewTransition, waitForMapPresentation:presentation.waitForMapPresentation,
     waitForTemporalPresentation:presentation.waitForTemporalPresentation, getProjectGeneration:() => generation,
     preserveTemporalFrame() {cancelNeighborPrefetch(); framePreserved = true;}, isFramePreserved:() => framePreserved,
-    resetProjectRenderState(options) {gpuPairPreparing=false;generation = options.generation; geometry.clearFeatures(); ready = false; error = null;
+    resetProjectRenderState(options) {drawing.clearGpuPair();generation = options.generation; geometry.clearFeatures(); ready = false; error = null;
         failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;navigationFallback=false;
-        drawnFrame = null; surface?.labels.cancelPending(); clearPreparation(); neighbor.reset(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); geometry.resetTemporal(); paint.resetProject(); labelContent.resetProject(); styles.reset(); lastAdmission=activeBudgetStats=null;outlines.reset();optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
+        drawing.reset(); surface?.labels.cancelPending(); clearPreparation(); neighbor.reset(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); geometry.resetTemporal(); paint.resetProject(); labelContent.resetProject(); styles.reset(); outlines.reset();optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
     measureWork:metrics.track, measureSyncWork:metrics.run, failMapPreparation,
     reportAncillaryError:reportOptionalError,
     retryMapPreparation, getRuntimeState,
-    getStats:() => ({...getRuntimeState(),gpuPairPreparing,mapReadiness:readyState(), displayedRevision:ready&&!draftVisible?revision:0, sourceRevision:revision,
+    getStats:() => ({...getRuntimeState(),gpuPairPreparing:drawing.gpuPairPreparing,...drawing.stats(),mapReadiness:readyState(), displayedRevision:ready&&!draftVisible?revision:0, sourceRevision:revision,
       generation, certifiedRevision:ready&&!draftVisible&&!lost&&!presentation.temporalPending()?revision:null,
       frameId:lastFrame?.frameId,
       presentedFrame:ready&&!draftVisible&&lastFrame&&lastCamera&&lastFrame.projectGeneration===generation?{frameId:lastFrame.frameId, viewRevision:lastFrame.viewRevision,
         generation:lastFrame.projectGeneration, month:publishedMonth, camera:lastCamera.view, size:lastFrame.size, dpr:lastFrame.dpr,
         territorialSlots:acceptedTerritories.slots, riverDetailChunks:acceptedRiverChunks.length,
         riverDetailSegments:acceptedRiverChunks.reduce((count,row) => count+row.packet.count,0)}:null,
-      navigation:{...navigationStats,basePending:geometry.pendingView?.base.length??0,physicalPending:geometry.pendingView?.physical.rows.length??0,catalogPending:catalog.pending?.pages.length??0},drawCount,drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),
+      drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),
       geometryLod:{requested:currentGeometryLod(),displayed:acceptedPhysical?.plan.lod??null,finest:GLOBE_FINE_LOD,enabled:lodEnabled},
-      activeRenderBudget:activeBudgetStats,geometryPressureRecovery:pressureRecovery.stats(),initialGlobeFrame,
+      geometryPressureRecovery:pressureRecovery.stats(),
       draftVisible,errorCode:lastFailureCode,viewportError:failedViewport?.cause?.message??null,optionalErrors:[...optionalFaults].map(([kind,cause])=>({kind,code:cause?.code??null,message:cause?.message??String(cause)})),pickingError:pickingFailure?.message??null,
       countrySlotCount:acceptedTerritories.slots.length, activeHistoricalTerritories:acceptedTerritories.slots.filter(slot => slot>=baseSlots.length).length,
       physicalWaterIds:acceptedPhysical?.spec.waters.map(row => row.id)??[], visibleWaterChunks:acceptedPhysical?.waters.length??0,
@@ -708,8 +515,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       labelAtlasEntries:surface?.labels.atlasEntryCount()??0,
       territorialChunkCache:territorialAssets.stats(), historyCatalog:history.stats(),spatialCatalog:catalog.stats(), historicalMetadata:history.index.stats(), temporalPresentation:geometry.temporalStats(), paintWork:{...paint.stats(), ...outlines.stats(), ...labelContent.stats()}, physicalCache:physicalAssets.stats(), residentCache:surface?.cacheStats()??null,
       labelAtlas:surface?.labels.cacheStats()??null, hydroTextureUploads:surface?.hydroUploadStats()??null, packetWorker:packetTasks.stats(), workScheduler:workScheduler.stats(), residency:residency.stats(), persistence:assetReader.stats(), loadGate:loadGate.stats(), errorMessage:error?.message??null, initialLoading}),
-    dispose() {gpuPairPreparing=false;cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); history.dispose();catalog.dispose(); territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
-      acceptedPick = drawnFrame = acceptedPhysical = hydroMetadata = null; geometry.dispose();
+    dispose() {drawing.clearGpuPair();cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); history.dispose();catalog.dispose(); territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
+      acceptedPick = acceptedPhysical = hydroMetadata = null; drawing.reset(); geometry.dispose();
       acceptedRiverChunks = []; hydroSlots.clear(); paint.dispose(); labelContent.dispose(); clearViewPlans(); surface=null;},
   });
 }
