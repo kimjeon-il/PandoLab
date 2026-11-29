@@ -56,6 +56,46 @@ const surfaceFragment = `
   }
 `;
 
+
+/* The startup surface is a two-triangle analytic unit sphere on the same
+ * WebGL scene and camera as the map. No fixed geographic picture or second
+ * camera can move independently of the map. Only the startup pass sees it. */
+const initialGlobeVertex = `
+  varying vec2 screen;
+  void main() {
+    screen = position.xy * 0.5 + 0.5;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+const initialGlobeFragment = `
+  uniform vec3 eyeHigh, eyeLow, globeColor, gridColor;
+  uniform mat3 viewRotation;
+  uniform vec2 viewSize, viewCenter;
+  uniform float focal, sphereC, gridStep;
+  varying vec2 screen;
+  void main() {
+    vec3 v = vec3((screen * viewSize - viewCenter) / focal, -1.0);
+    vec3 ray = normalize(vec3(dot(viewRotation[0], v),
+      dot(viewRotation[1], v), dot(viewRotation[2], v)));
+    float b = dot(eyeHigh, ray) + dot(eyeLow, ray);
+    float disc = b * b - sphereC;
+    if (b >= 0.0 || disc < 0.0) discard;
+    float t = sphereC / (-b + sqrt(disc));
+    vec3 p = normalize(eyeHigh + (eyeLow + t * ray));
+    vec2 cell = vec2(atan(p.y, p.x), asin(clamp(p.z, -1.0, 1.0))) / gridStep;
+    vec2 gap = abs(fract(cell + 0.5) - 0.5);
+    vec2 width = max(fwidth(cell), vec2(0.0000001));
+    // Suppress meridian aliasing where angular derivatives become very large.
+    vec2 line = (1.0 - smoothstep(vec2(0.0), width, gap))
+      * (1.0 - smoothstep(vec2(0.15), vec2(0.5), width));
+    gl_FragColor = vec4(mix(globeColor, gridColor, 0.40 * max(line.x, line.y)), 1.0);
+    #include <colorspace_fragment>
+  }
+`;
+const emptySpatialStats = () => ({triangles:0, submittedTriangles:0, segments:0,
+  submittedSegments:0, ranges:0, visibleRanges:0, strokeBatches:0, strokeDrawCalls:0,
+  directStrokeSegments:0, compactionUploadBytes:0, meshDrawCalls:0, immutableIndexTriangles:0, rewrittenBlocks:0});
+
 // Consecutive changed bytes in one texture row form one upload. Identical
 // spans in adjacent rows merge into one rectangle.
 export function globeHydroTextureRects(slots, width) {
@@ -79,6 +119,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   const gpuFrameBudget=createGlobeGpuFrameBudget({totalRenderBytes:cacheBudget.totalRenderBytes});
   const uploadScene=new THREE.Scene(),uploadTarget=new THREE.WebGLRenderTarget(1,1);
   let warmedGeometries=new WeakSet(),warmedTextures=new WeakSet();
+  let initialGlobe=null, initialGlobeUploaded=false;
   const maxPointTextureSize = renderer.capabilities.maxTextureSize;
   renderer.setClearColor(palette.ocean);
   renderer.debug.onShaderError = (gl, program, vertexShader, fragmentShader) => {
@@ -115,7 +156,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   const labels=createThreeGlobeLabels(THREE,{scene,renderer,palette:palette.labels,capacity:PLACE_LIMITS.layoutCandidates,maxTextureSize:maxPointTextureSize,viewport,byteBudget:cacheBudget.labelAtlasBytes,residency,workScheduler,gpuFrameBudget,prepareGpuMesh,onReady:onLabelReady,onError:onLabelError});
   const reusableColor = new THREE.Color(), highlightColor = new THREE.Color();
   function restoreCountryPaint() {
-    warmedGeometries=new WeakSet();warmedTextures=new WeakSet();
+    warmedGeometries=new WeakSet();warmedTextures=new WeakSet();initialGlobeUploaded=false;
     countryTextureUploaded=false;countryPendingFull=true;texture.clearUpdateRanges();
     hydroUploaded=false;hydroPendingFull=true;hydroDirtySlots.clear();labels.restoreTextures();
   }
@@ -147,7 +188,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   const meshCacheStats = {hits:0, misses:0, evictions:0};
   const spatialResources = new Set(), activeSpatialResources = new Set(), dirtyOutlineOwners = new Map();
   const strokeResources = {country:new Set(), river:new Set()};
-  let spatialStats = {triangles:0, submittedTriangles:0, segments:0, submittedSegments:0, ranges:0, visibleRanges:0, strokeBatches:0, strokeDrawCalls:0, directStrokeSegments:0, compactionUploadBytes:0, meshDrawCalls:0, immutableIndexTriangles:0, rewrittenBlocks:0};
+  let spatialStats = emptySpatialStats();
   let cullingCamera = null, cullingWidth = 0, cullingHeight = 0, cullers = new Map();
   let activePhysical = null, physicalLayers = null;
   const visibleLayers = {lakes:true, rivers:true};
@@ -226,6 +267,9 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       markFootprint:() => meshLedger.mark(resource),
       warmGpu() {if (warm)return warm();for (const mesh of objects)if (!prepareGpuMesh(mesh))return false;return true;},
       hideObjects() {for (const mesh of objects)mesh.visible=false;},
+      setInitialLayer(value) {for (const mesh of objects) {
+        if (value)mesh.layers.enable(1);else mesh.layers.disable(1);
+      }},
       setOrder(order, span = 0) {objects.forEach((mesh, i) => {mesh.renderOrder = order+span*i/Math.max(1,objects.length);});},
       setStrokeStyle(style) {for (const material of materials) {const u = material.uniforms; if (u.radius)u.radius.value = style.width/2;if(u.strokeColor)u.strokeColor.value.set(style.color);if(u.strokeOpacity)u.strokeOpacity.value=style.opacity??style.alpha??1;}},
       get visible() {return enabled;},
@@ -786,6 +830,64 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     for (const name of ['objects','borders'])for (const resource of layers.get(name)??[])if (resource.visible&&!resource.warmGpu())return false;
     return !required||prepareGraticule();
   }
+  function releaseInitialGlobe() {
+    if (!initialGlobe)return;
+    residency.remove(initialGlobe);
+    scene.remove(initialGlobe);initialGlobe.geometry.dispose();initialGlobe.material.dispose();
+    initialGlobe=null;initialGlobeUploaded=false;
+  }
+  function drawInitialGlobe(globeCamera,width,height,frameId,{territorial=false}={}) {
+    beginGpuFrame(frameId);
+    updateGpuCamera(globeCamera,width,height);
+    if (!initialGlobe) {
+      if (!gpuFrameBudget.admitCreate(256,1))return null;
+      const geometry=new THREE.PlaneGeometry(2,2);
+      const material=new THREE.ShaderMaterial({
+        vertexShader:initialGlobeVertex,fragmentShader:initialGlobeFragment,
+        depthTest:false,depthWrite:false,
+        uniforms:{...cameraUniforms,viewSize:{value:new THREE.Vector2()},viewCenter:{value:new THREE.Vector2()},
+          focal:{value:1},sphereC:{value:1},gridStep:{value:1},globeColor:{value:new THREE.Color()},gridColor:{value:new THREE.Color()}},
+      });
+      initialGlobe=createGlobeMesh(THREE,geometry,material,0);
+      initialGlobe.layers.set(1);scene.add(initialGlobe);
+      residency.set(initialGlobe,{...gpuResourceFootprint([geometry]),protected:true});
+    }
+    if (!initialGlobeUploaded&&!gpuFrameBudget.admitUpload(geometryUploadBytes(initialGlobe.geometry),1))return null;
+    const {frame,view}=globeCamera,u=initialGlobe.material.uniforms;
+    u.viewSize.value.set(width,height);
+    u.viewCenter.value.set(frame.center[0],height-frame.center[1]);
+    u.focal.value=frame.focal;
+    u.sphereC.value=frame.distance*(frame.distance+2*Math.cos(view.pitch*Math.PI/180));
+    const gridDegrees=view.zoom<3?30:view.zoom<6?10:view.zoom<10?1:10**(-Math.floor((view.zoom-7)/3));
+    u.gridStep.value=gridDegrees*Math.PI/180;
+    u.globeColor.value.set(palette.ocean).lerp(reusableColor.set(palette.defaultLand),.15);
+    u.gridColor.value.set(palette.strokes.country.color);
+    // The draft may include only the current Core-approved territorial
+    // resources which have completed their own GPU stage. It never draws
+    // older physical resources, labels or publishes a pick/readiness receipt.
+    const shown=[];
+    const previousMask=camera.layers.mask;
+    try {
+      if (territorial&&flushCountryPaint()) {
+        const stats=emptySpatialStats(),cullers=new Map();
+        const getCuller=padding=>{
+          if (!cullers.has(padding))cullers.set(padding,createGlobeRangeCuller(frame,width,height,padding));
+          return cullers.get(padding);
+        };
+        for (const resource of [...activeBase,...activeBorders])if (resource.visible) {
+          if (resource.update(getCuller,view.zoom,stats)!==false) {
+            resource.setInitialLayer(true);shown.push(resource);
+          }
+        }
+      }
+      camera.layers.set(1);
+      renderer.render(scene,camera);initialGlobeUploaded=true;
+      return shown.length?'territories':'globe';
+    } finally {
+      camera.layers.mask=previousMask;
+      for (const resource of shown)resource.setInitialLayer(false);
+    }
+  }
   function draw(globeCamera,width,height,activeLimits=null,allowOptional=true,minimumReserved=false) {
     updateGpuCamera(globeCamera,width,height);
     const {frame,view}=globeCamera;
@@ -798,7 +900,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     };
     const countryReady=flushCountryPaint(),hydroReady=flushHydroPaint();
     if (!countryReady||!hydroReady)return false;
-    const stats = {triangles:0, submittedTriangles:0, segments:0, submittedSegments:0, ranges:0, visibleRanges:0, strokeBatches:0, strokeDrawCalls:0, directStrokeSegments:0, compactionUploadBytes:0, meshDrawCalls:0, immutableIndexTriangles:0, rewrittenBlocks:0};
+    const stats = emptySpatialStats();
     let requiredReady=true;
     for (const resource of activeSpatialResources)if (!resource.optional) {
       resource.drawReady=resource.update(getCuller,view.zoom,stats)!==false;
@@ -841,7 +943,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     renderer.render(scene,camera);return true;
   }
   function dispose() {
-    labels.dispose();uploadTarget.dispose();
+    releaseInitialGlobe();labels.dispose();uploadTarget.dispose();
     for (const entry of outlineCache.values())entry.dispose();
     outlineCache.clear(); paintedOutlines.clear(); dirtyOutlineOwners.clear(); residentMeshes.clear();
     residency.remove(channels);residency.remove(graticuleStagingKey);graticulePacket=null;
@@ -850,7 +952,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     texture.dispose(); hydroTexture.dispose(); hydroCopier.dispose();
     renderer.dispose();
   }
-  return Object.freeze({resize,draw,beginGpuFrame,prepareGpuFrame,prepareStaticGpuResources,
+  return Object.freeze({resize,draw,drawInitialGlobe,releaseInitialGlobe,beginGpuFrame,prepareGpuFrame,prepareStaticGpuResources,
     activateTerritorialChunks,activatePhysicalContext,commitGpuActivations,cancelGpuActivations,commitGpuPublication,gpuFrameStats:()=>gpuFrameBudget.stats(),setPalette, setCountryPaint, restoreCountryPaint, installGraticule, hasGraticule:()=>Boolean(graticule||graticulePacket), installBaseBorders, hasBaseBorders:() => baseBordersInstalled, installOutlines, hasOutlines:slot => outlineCache.has(slot), setOutlinePaint, setHydroPaint, setLayerVisibility, attachRiverDetail, prepareLabels, trimResidency, cacheStats, labels, dispose,
     drawCalls:() => renderer.info.render.calls, hydroUploadStats:() => ({...hydroUploadStats}), spatialStats:() => ({...spatialStats})});
 }

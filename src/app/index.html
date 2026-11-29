@@ -62,9 +62,7 @@
           <button id="mobileMenuBtn" class="ui-button icon-btn mobile-menu-trigger" type="button" aria-label="메뉴 열기" data-tooltip="메뉴 열기" aria-haspopup="menu" aria-controls="mobileGlobalMenu" aria-expanded="false"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
         </div>
         <!-- include:object-chooser -->
-        <div id="map" class="map-stage" aria-label="지도" tabindex="0">
-          <!-- viewer:map-skeleton -->
-        </div>
+        <div id="map" class="map-stage" aria-label="지도" tabindex="0"></div>
         <div class="viewer-map-tools">
         <div class="ui-toolbar ui-floating-surface ui-floating-toolbar map-command-toolbar" aria-label="지도 명령">
           <div class="map-command-search">
@@ -76,7 +74,7 @@
         <!-- include:timeline -->
         </div>
         <div class="viewer-map-notices">
-          <span id="viewerStatus" class="ui-visually-hidden" role="status" aria-live="polite" aria-atomic="true">지도 불러오는 중…</span>
+          <span id="viewerStatus" class="ui-floating-surface viewer-map-loading" role="status" aria-live="polite" aria-atomic="true">지도 불러오는 중…</span>
           <div id="mapPreparationNotice" class="ui-floating-surface viewer-map-error" role="alert" hidden>
             <span id="mapPreparationStatus"></span>
             <button id="mapPreparationRetry" class="ui-button btn" type="button" hidden>다시 시도</button>

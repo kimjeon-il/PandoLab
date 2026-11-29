@@ -27,7 +27,6 @@ import { bindProjectDocumentIdentity } from '../data/map-project-identity.js';
 import { createInitialDocument } from '../document/initial-document.js';
 import { createViewerMap } from './viewer-map.js';
 import { createViewerInitialPresentation } from './viewer-initial-presentation.js';
-import { createViewerInitialMapSkeleton } from './viewer-initial-map-skeleton.js';
 import { createViewerPostPresentation } from './viewer-post-presentation.js';
 import { createViewerTimelineComposition } from './viewer-timeline-composition.js';
 import { createViewerInspectorController } from '../ui/inspector/viewer-inspector-controller.js';
@@ -57,11 +56,10 @@ export async function composeViewer({ meta }) {
   let map, previousView, projectClock, syncStatus, preferencesDialog, presentedMonth = null;
   const inspectParams = new URLSearchParams(window.location.search);
   let inspectorController = null, objectDetailsPanel = null;
-  const mapSkeleton = createViewerInitialMapSkeleton({
-    setLoading:loading => {get('viewer').dataset.initialLoading = String(loading); map.renderer.setInitialMapLoading(loading);},
-    readRenderer:() => map?.renderer,
-  });
-  const initialPresentation = createViewerInitialPresentation({onPresented:mapSkeleton.onFirstMapPresented});
+  const initialPresentation = createViewerInitialPresentation({onPresented:() => {
+    get('viewer').dataset.initialLoading = 'false';
+    map.renderer.setInitialMapLoading(false);
+  }});
   const preferencePresentation = createPreferencePresentation({document, window, onChange:change => {
     if (!map)return;
     map.refreshAppearance(change);
@@ -187,7 +185,7 @@ export async function composeViewer({ meta }) {
   const syncResetView = () => resetView.classList.toggle('is-world-view', map.renderer.isAtWorldView());
   map = createViewerMap({owners, runtimeContext, projectDomain, documentSession:activeSession, diagnostics, getInteractionStyle:() => preferencePresentation.interactionStyle, onStatus:notifications.setActionStatus, getPreferences:() => preferencePresentation.current, onPlacesSettled:action => {if (action==='cancel')searchController.cancelSearch(); else searchController.render();}, onError:report,
     initialCamera:readSavedCamera(), onWorldFitChange:syncResetView,
-    onMapPreparationStatus:(presentation, generation) => {initialPresentation.observe(presentation, generation); mapSkeleton.reconsider();}});
+    onMapPreparationStatus:initialPresentation.observe});
   map.renderer.setInitialMapLoading(true);
   map.ready.then(() => {
     const unsubscribe = map.renderer.subscribeInput('moveend', () => {persistViewing(); syncResetView();});
@@ -279,7 +277,8 @@ export async function composeViewer({ meta }) {
     const retainingDatedFrame = options?.presentation==='temporal' && !!activeSession.commandOwner.state().timelineCursor;
     const firstMap = initialPresentation.track(() => request===projectDomain.getOpenRevision()&&(options?.isCurrent?.()??true));
     status.dataset.loadingKind = initialPresentation.hasPresented()?(options?.presentation==='temporal'?'temporal':'project'):'initial';
-    presentViewerLoadStatus(status, options?.presentation==='temporal'?'다음 시점 준비 중…':'지도 불러오는 중…');
+    presentViewerLoadStatus(status, options?.presentation==='temporal'?'다음 시점 준비 중…':'지도 불러오는 중…',
+      {loading:!initialPresentation.hasPresented()});
     status.dataset.ready = 'false';
     try {
     if (!await projectDomain.open(reader, options)) {

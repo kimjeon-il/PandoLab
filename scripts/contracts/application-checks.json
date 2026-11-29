@@ -34,7 +34,7 @@
         "tests/unit/data/seam-source-admission.test.mjs",
         "tests/unit/ui/timeline-controls.test.mjs",
         "tests/unit/data/grwl-hydro.test.mjs",
-        "tests/unit/app/viewer-initial-map-skeleton.test.mjs",
+        "tests/unit/app/viewer-initial-presentation.test.mjs",
         "tests/unit/data/buffer-json.test.mjs",
         "tests/unit/data/chunked-original-source.test.mjs",
         "tests/unit/data/library-archive-chunks.test.mjs",

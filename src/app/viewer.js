@@ -28,7 +28,7 @@ function start() {
   if (pending || handedOff || controller.signal.aborted) return pending;
   retryPending = false;
   status.dataset.ready = 'false';
-  presentViewerLoadStatus(status, '지도 불러오는 중…');
+  presentViewerLoadStatus(status, '지도 불러오는 중…', {loading:true});
   const attemptWakeRevision = wakeRevision;
   let importing = false;
   pending = Promise.resolve().then(async () => {

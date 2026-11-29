@@ -1,8 +1,9 @@
 /** Present loading feedback without owning document or renderer readiness. */
-export function presentViewerLoadStatus(element, message, {error = false, retry = null} = {}) {
-  // The normal live region stays in the accessibility tree. Only errors use
-  // the top notice stack; retries remain ordinary, focusable shared buttons.
-  element.className = error ? 'ui-floating-surface viewer-map-error' : 'ui-visually-hidden';
+export function presentViewerLoadStatus(element, message, {error = false, retry = null, loading = false} = {}) {
+  // Initial progress remains visible without covering or intercepting the
+  // map canvas. Normal live-region updates do not need a visual notice.
+  element.className = error ? 'ui-floating-surface viewer-map-error'
+    : loading ? 'ui-floating-surface viewer-map-loading' : 'ui-visually-hidden';
   element.setAttribute('role', error ? 'alert' : 'status');
   element.setAttribute('aria-live', error ? 'assertive' : 'polite');
   element.setAttribute('aria-atomic', 'true');

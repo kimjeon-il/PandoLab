@@ -17,7 +17,7 @@ export function createMapInputPresentation({renderer, initialized, ports}) {
     if (disposed)return;
     const container = renderer.inputElement();
     const blockReplacementInput = event => {
-      if (!ports.projectState.state.projectReplacing)return;
+      if (!ports.projectState.state.projectReplacing||renderer.getRuntimeState().initialViewInteractive)return;
       if (event.type==='keydown'&&!/^(Arrow|Page|Home|End)|^[+\-=]$/.test(event.key))return;
       event.preventDefault(); event.stopImmediatePropagation();
     };

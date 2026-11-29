@@ -78,3 +78,25 @@ test('quality sampling measures only committed frames and excludes waits and ind
     }
   } finally {domain.dispose();globalThis.requestAnimationFrame=previous;}
 });
+
+test('startup globe draws do not commit readiness or launch place preparation until the canonical map frame',()=>{
+  const previous=globalThis.requestAnimationFrame,queued=[];
+  globalThis.requestAnimationFrame=callback=>{queued.push(callback);return queued.length;};
+  let initial=true,deferred=true,places=0,commits=0,draws=0;
+  const domain=createViewerRenderingDomain({
+    mapRenderer:{loaded:true,getRuntimeState:()=>({initialViewInteractive:initial,mapReady:!initial,webglContextLost:false}),
+      setSelection(){},renderFrame:()=>{draws++;return {deferred};},
+      canPresentVisualFrame:()=>!deferred,commitVisualFrame:()=>{commits++;initial=false;return true;},
+      failMapPreparation:error=>assert.fail(error),reportAncillaryError:error=>assert.fail(error)},
+    selectionDomain:{snapshot:()=>({})},prepareView:({frameId})=>({frameId}),
+    labelResources:{preparePlaces:()=>{places++;return new Promise(()=>{});},beginPlaceInteraction(){},disposePlaces(){}}
+  });
+  try {
+    domain.invalidateProject('startup');queued.shift()();
+    assert.deepEqual([draws,commits,places],[1,0,0]);
+    domain.endInteraction('loading-camera');queued.shift()();
+    assert.deepEqual([draws,commits,places],[2,0,0]);
+    deferred=false;domain.invalidateProject('canonical-ready');queued.shift()();
+    assert.deepEqual([draws,commits,places],[3,1,1]);
+  } finally {domain.dispose();globalThis.requestAnimationFrame=previous;}
+});

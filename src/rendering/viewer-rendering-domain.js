@@ -13,6 +13,8 @@ export function createViewerRenderingDomain(options) {
     return true;
   }
   function preparePlacesForPublication() {
+    // Startup navigation needs only the camera and mandatory globe geometry.
+    if (renderer.getRuntimeState().initialViewInteractive)return;
     const task = labelResources.preparePlaces();
     pendingPlaceViewport = task;
     task.then(() => {
@@ -25,8 +27,7 @@ export function createViewerRenderingDomain(options) {
     }, error => {
       if (pendingPlaceViewport!==task||disposed)return;
       pendingPlaceViewport = null;
-      if (!renderer.getRuntimeState().mapReady)renderer.failMapPreparation(error);
-      else renderer.reportAncillaryError(error,'날짜 전환 후 지명 데이터를 불러오지 못했습니다.','PL-THREE-PLACE-001');
+      renderer.reportAncillaryError(error,'지명 데이터를 불러오지 못했습니다.','PL-THREE-PLACE-001');
     });
   }
   function sampleQuality(duration,details) {
@@ -40,7 +41,7 @@ export function createViewerRenderingDomain(options) {
       previousMovingFrameAt=null;sampleQuality(0,{suspended:true});return;
     }
     try {
-      const started=globalThis.performance.now(),moving=renderer.getRuntimeState().moving===true;
+      const started=globalThis.performance.now(),runtime=renderer.getRuntimeState(),moving=runtime.moving===true;
       const frame = prepareView({frameId:++frameId});
       if (contentDirty) {contentDirty = false; preparePlacesForPublication();}
       if (selectionDirty) {selectionDirty = false; renderer.setSelection(selectionDomain.snapshot());}
@@ -50,6 +51,7 @@ export function createViewerRenderingDomain(options) {
       }
       stats.visualFrameCommittedCount++;
       stats.lastCommittedVisualFrameId = frame.frameId;
+      if (runtime.initialViewInteractive)preparePlacesForPublication();
       // Measure actual submitted/committed frames only. Neither download
       // waits nor the time between independent idle paints is frame latency.
       const duration=globalThis.performance.now()-started;

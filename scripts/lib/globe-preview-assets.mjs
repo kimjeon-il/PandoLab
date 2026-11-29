@@ -1,6 +1,5 @@
 import {partitionGlobeSpatialCatalog,describeGlobeTerritorialChunks} from '../../src/rendering/globe-spatial-catalog.js';
 import { createHash } from 'node:crypto';
-import { runInNewContext } from 'node:vm';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { globeVector } from '../../src/rendering/globe-camera.js';
 import { GLOBE_LODS, GLOBE_FINE_LOD, GLOBE_LOD_VERSION, validateGlobeLodChunks } from '../../src/rendering/globe-lod.js';
@@ -13,7 +12,6 @@ import { decodeGlobeMesh, decodeGlobeStrokes, packGlobeMesh, GLOBE_MESH_HEADER_B
   createGlobeStrokePointTable, encodeIndexedGlobeStrokes, globeTerritoryKey } from '../../src/rendering/globe-mesh.js';
 import { decodePolygonMesh } from '../../src/rendering/polygon-mesh-codec.js';
 import { applyPreparedMeshDelta, preparedMeshDeltaLayout } from '../../src/data/prepared-mesh-delta.js';
-import { loadPhysicalLandGeometry, selectPhysicalLandAsset } from '../../src/data/physical-land-patch.js';
 import { decodeHydroIndex, decodeHydroMetadata, decodeHydroPack } from '../../src/data/hydro-pack.js';
 import { hydroDisplayStages } from '../../src/map/map-display-zoom.js';
 import { readBuiltinGeometryRows } from './builtin-geometry-packs.mjs';
@@ -30,47 +28,6 @@ import { createCountryBoundaryOutput } from '../../src/rendering/country-boundar
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const archivePath = url => url.startsWith('assets/data/') ? url : 'assets/data/' + url;
 const toBuffer = value => value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength);
-
-export function buildGlobeSkeleton(land, d3Source) {
-  const context = {};
-  runInNewContext(String(d3Source), context);
-  const geo = context.d3.geo;
-  const size = 768, radius = size / 2;
-  const projection = geo.orthographic().rotate([-15, -12]).clipAngle(90)
-    .translate([radius, radius]).scale(radius).precision(0.25);
-  const coordinates = land.coordinates.map(rings =>
-    geo.area({type: 'Polygon', coordinates: [rings[0]]}) > 2 * Math.PI
-      ? rings.map(ring => ring.slice().reverse()) : rings);
-  let ring = [];
-  const paths = [];
-  const drawing = {
-    moveTo(x, y) {
-      ring = [[Math.round(x), Math.round(y)]];
-    },
-    lineTo(x, y) {
-      const point = [Math.round(x), Math.round(y)], previous = ring.at(-1);
-      if (point[0] === previous[0] && point[1] === previous[1]) return;
-      // Preserve shared edges. Only collapse a point on the same straight segment.
-      const start = ring.at(-2);
-      if (start) {
-        const dx = previous[0] - start[0], dy = previous[1] - start[1];
-        const nextX = point[0] - previous[0], nextY = point[1] - previous[1];
-        if (dx * nextY === dy * nextX && dx * nextX + dy * nextY > 0) {
-          ring[ring.length - 1] = point;
-          return;
-        }
-      }
-      ring.push(point);
-    },
-    closePath() {
-      if (ring.length < 3) return;
-      const offsets = ring.slice(1).map(([x, y], index) => [x - ring[index][0], y - ring[index][1]].join(','));
-      paths.push(`M${ring[0]}l${offsets.join(' ')}Z`);
-    },
-  };
-  geo.path().projection(projection).context(drawing)({type: 'MultiPolygon', coordinates});
-  return {size,path:paths.join('')};
-}
 
 function writePosition(high, low, offset, longitude, latitude) {
   if (!Number.isFinite(longitude) || !Number.isFinite(latitude) || Math.abs(latitude) > 90) throw new Error('Invalid globe mesh coordinate');
@@ -400,7 +357,7 @@ function readGlobeHydro({ hydro, hydroPath, readPinnedData, waterVisibility, slo
   return {...buildGlobeRiverPackets(activeRivers(),stages,slotFor),lakesByZoom};
 }
 
-export async function buildGlobePreviewAssets({ territorial, physical, prepared, hydro, hydroPath, month, readPinnedData, readPinnedDataBatch, readGeometryAssets,boundarySeed,computeLabelAnchor,d3Source }) {
+export async function buildGlobePreviewAssets({ territorial, physical, prepared, hydro, hydroPath, month, readPinnedData, readPinnedDataBatch, readGeometryAssets,boundarySeed,computeLabelAnchor }) {
   const { resolvePhysicalWaterObjects, physicalWaterContextKey, physicalWaterReferenceView } = await import('../../src/data/physical-water-model.js');
   const { timelineObjectKey } = await import('../../src/document/timeline-records.js');
   const assets = new Map();
@@ -516,7 +473,6 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
   const outlineChunks=emitOutlineLods(features.map(feature=>feature.geometry),'outlines/');
   const readGeometry = async spec => JSON.parse(source(spec));
   const physicalContexts=new Map(),waterParts=new Map(),hydroParts=new Map();
-  let skeleton;
   const hydroSlots=new Map(),hydroObjects=[];
   function hydroSlot(feature){
     const id=String(feature.id),bounds=feature.__awBounds;
@@ -538,12 +494,6 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
       .sort((a,b)=>timelineObjectKey(a.objectRef).localeCompare(timelineObjectKey(b.objectRef)));
     const identity=physicalWaterContextKey(selected);
     if(physicalContexts.has(identity))return physicalContexts.get(identity);
-    if(target===month){
-      if(selected.some(row=>row.assets.land.sha256!==selected[0].assets.land.sha256))throw Error('Globe skeleton sources use different land surfaces');
-      const landSpec=selectPhysicalLandAsset(physical.asset,physical.modernCoast,selected[0]?.assets.land??physical.asset,target);
-      const geometry=await loadPhysicalLandGeometry(landSpec,{loadGeometry:readGeometry,loadPatch:readGeometry});
-      skeleton=buildGlobeSkeleton(geometry,d3Source);
-    }
     const waters=[];
     for(const row of selected){
       const asset=row.assets.asset,id=row.objectRef.id;
@@ -662,6 +612,6 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
     history:encodeGlobeHistoricalViews(historicalViews),historyTimeline:timeline.map(row=>[row.month,viewBySignature.get(row.signature),physicalIndex.get(row.physicalIdentity)])})),'catalog/');
   const territorialCatalog=partitionGlobeSpatialCatalog(describeGlobeTerritorialChunks({countryChunks,borderChunks,outlineChunks},GLOBE_LOD_VERSION),
     GLOBE_LOD_VERSION,page=>emit(Buffer.from(JSON.stringify(page)),'catalog/territorial/'));
-  return {assets,skeleton,preview:{lodVersion:GLOBE_LOD_VERSION,territorialCatalog,countrySlots,countryLabels,borderOwners,graticule:emit(buildGraticule()),hydroMetadata,hydroCount:hydroObjects.length,
+  return {assets,preview:{lodVersion:GLOBE_LOD_VERSION,territorialCatalog,countrySlots,countryLabels,borderOwners,graticule:emit(buildGraticule()),hydroMetadata,hydroCount:hydroObjects.length,
     physical:physicalDirectory(basePhysical),physicalMonth:month,historySlotCount:historicalCountries.length,historyCatalog}};
 }

@@ -119,39 +119,46 @@ async function open(page,query=''){
 
 const camera=page=>page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.getViewState());
 
-test('Viewer shows the land skeleton while the first globe frame is loading', async ({page})=>{
+test('Viewer startup globe accepts camera gestures and retains the same canvas and camera at first map publication', async ({page})=>{
  let release;
  const pending=new Promise(resolve=>{release=resolve;});
+ await page.emulateMedia({reducedMotion:'reduce'});
  await page.route('**/assets/data/globe-preview/**',async route=>{
   await pending;
   await route.continue();
  });
- const canvas=page.locator('#map canvas'),skeleton=page.locator('#mapSkeleton');
+ const canvas=page.locator('#map canvas');
+ const initialFrame=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__?.rendererStats().initialGlobeFrame??null);
+ let node,expected;
  try{
   await page.goto('./?debug=1',{waitUntil:'domcontentloaded'});
-  await canvas.waitFor({state:'attached'});
-  await expect(canvas).toBeHidden({timeout:3000});
-  await expect(skeleton).toBeVisible();
-  await expect(skeleton.locator('path')).toHaveAttribute('d',/^M.+Z$/);
-  // This inland sample used to fall through a crack between simplified rings.
-  const landAlpha=await skeleton.evaluate(async element=>{
-   const svg=element.cloneNode(true);
-   svg.setAttribute('xmlns','http://www.w3.org/2000/svg');
-   svg.setAttribute('width','768');svg.setAttribute('height','768');
-   const url=URL.createObjectURL(new Blob([svg.outerHTML],{type:'image/svg+xml'}));
-   try{
-    const image=new Image();image.src=url;await image.decode();
-    const context=new OffscreenCanvas(768,768).getContext('2d');
-    context.drawImage(image,0,0);
-    return context.getImageData(356,453,1,1).data[3];
-   }finally{URL.revokeObjectURL(url);}
-  });
-  expect(landAlpha).toBe(255);
-  await expect(skeleton).toHaveCSS('fill','rgb(241, 241, 241)');
+  await expect(canvas).toBeVisible();
+  await expect(page.locator('#mapSkeleton')).toHaveCount(0);
+  await expect.poll(async()=>Boolean(await initialFrame()),{timeout:30000}).toBe(true);
+  node=await canvas.elementHandle();
+  const before=await initialFrame();
+  expect(before.phase).toBe('globe');
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.initialMapPresented())).toBe(false);
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().certifiedRevision)).toBeNull();
+  const initialPixels=createHash('sha256').update(await canvas.screenshot()).digest('hex');
+  const rect=await canvas.boundingBox();
+  await page.mouse.move(rect.x+rect.width*.5,rect.y+rect.height*.45);
+  await page.mouse.down();
+  await page.mouse.move(rect.x+rect.width*.5+70,rect.y+rect.height*.45+20,{steps:5});
+  await page.mouse.up();
+  await expect.poll(async()=>(await initialFrame()).camera.center).not.toEqual(before.camera.center);
+  await page.mouse.wheel(0,-300);
+  await expect.poll(async()=>(await initialFrame()).camera.zoom).toBeGreaterThan(before.camera.zoom);
+  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().moving)).toBe(false);
+  expected=await initialFrame();
+  expect(expected.drawCount).toBeGreaterThan(before.drawCount);
+  expect(createHash('sha256').update(await canvas.screenshot()).digest('hex')).not.toBe(initialPixels);
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.initialMapPresented())).toBe(false);
  }finally{release();}
- await ready(page,'globe reveal');
+ await ready(page,'interactive startup globe publication',{camera:expected.camera,settled:true});
  await expect(canvas).toBeVisible();
- await expect(skeleton).toBeHidden();
+ expect(await node.evaluate(element=>element===document.querySelector('#map canvas'))).toBe(true);
+ await expect(page.locator('#viewer')).toHaveAttribute('data-initial-loading','false');
 });
 
 test('Three globe keeps its map ready and reuses loaded spatial chunks while navigating', async ({ browser, baseURL }) => {

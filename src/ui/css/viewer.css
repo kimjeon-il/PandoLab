@@ -110,30 +110,10 @@
   --projection-safe-right: calc(var(--phone-panel-width) + var(--viewer-dock-right));
 }
 
-/* The landing silhouette is available before WebGL and the map data. */
-#mapSkeleton {
-  position: absolute;
-  inset: 0;
-  width: 86%;
-  height: 86%;
-  margin: auto;
-  fill: #f1f1f1;
+.viewer-root .viewer-map-loading {
   pointer-events: none;
-  visibility: hidden;
-}
-.viewer-root[data-initial-loading='true'] #map canvas {
-  visibility: hidden;
-}
-.viewer-root[data-initial-loading='true'] #mapSkeleton {
-  visibility: visible;
-  animation: viewer-map-skeleton-pulse 2.4s ease-in-out infinite;
-}
-@keyframes viewer-map-skeleton-pulse {
-  0%, 100% { filter: brightness(1); }
-  50% { filter: brightness(1.02); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .viewer-root[data-initial-loading='true'] #mapSkeleton { animation: none; }
+  padding: var(--ui-space-2) var(--ui-space-3);
+  white-space: nowrap;
 }
 
 /* E4: independent read-only review, no map-viewport ownership or edit gestures. */
