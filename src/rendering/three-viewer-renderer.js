@@ -258,8 +258,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   let outlineBudgetCost=emptyGlobeCost(),outlineBudgetOmitted=0,optionalPressureBlocked=false;
   const pressureRecovery=createGlobePressureRecovery();
   let pressureRecoveryTimer=null;
-  let gpuPairPreparing=false,initialGlobeFailureContext=-1,motionPreview=false;
-  let previewCamera=null,previewViewport=null;
+  let gpuPairPreparing=false,initialGlobeFailureContext=-1;
   function prepareInitialPreview(){
     if(initialGlobeFailureContext===contextRevision||disposed||lost||!surface||!camera||!viewport)return false;
     try{return surface.prepareInitialGlobe(camera,viewport.width,viewport.height);}
@@ -664,7 +663,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       const [THREE, restored] = await Promise.all([import(threeUrl.href), initialCamera]);
       lifetime.signal.throwIfAborted();
       const palette = paint.initializePalette();
-      surface = createThreeGlobeSurface(THREE, {canvas, context, palette, countryCount, baseCountryCount:baseSlots.length, hydroCount:spec.hydroCount, initialLandMask:spec.initialLandMask, cacheBudget, residency, workScheduler,
+      surface = createThreeGlobeSurface(THREE, {canvas, context, palette, countryCount, hydroCount:spec.hydroCount, initialLandMask:spec.initialLandMask, cacheBudget, residency, workScheduler,
         onOptionalError:(kind,cause)=>disableOptionalResource(kind,cause),
         onLabelReady:() => invalidate('three-label-sdf-ready'), onLabelError:(cause, {terminal = false} = {}) => deps.feedback.reportOperationError(cause, terminal?'지도 지명 SDF 계산에 실패하여 자동 재시도를 중단했습니다.':'지도 지명 SDF Worker를 사용할 수 없어 로컬 계산으로 전환했습니다.',terminal?'PL-THREE-SDF-002':'PL-THREE-SDF-001'), packets:{
         borderGroupCount:spec.borderOwners.length,
@@ -1391,7 +1390,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const first = !ready;
     let planChanged=false;
     if (!presentation.commitVisualFrame(frame, () => {
-      ready = true;draftVisible=false;motionPreview=false;previewCamera=previewViewport=null;navigationFallback=false;lastFrame = frame; lastCamera = draw.camera;
+      ready = true;draftVisible=false;navigationFallback=false;lastFrame = frame; lastCamera = draw.camera;
       acceptedTerritories = draw.territories; acceptedPhysical = draw.physical; acceptedRiverChunks = draw.riverChunks;
       // Pixel publication and picking are different responsibilities. If
       // an index fails, withdraw picking; never certify stale hit coverage.
@@ -1416,7 +1415,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // GPU disposal/cache cleanup follows publication. A cleanup exception
     // cannot retroactively reject the successfully displayed frame.
     if(planChanged)afterPublication('gpu-retirement',()=>surface.commitGpuPublication());
-    else afterPublication('gpu-stage-release',()=>{surface.cancelGpuActivations();surface.refreshPublishedReplay();});
+    else if(!gpuPairPreparing)afterPublication('gpu-stage-release',surface.cancelGpuActivations);
     afterPublication('draft-retirement',()=>surface.releaseInitialGlobe());
     if(planChanged)afterPublication('packet-retention',retainCpuResources);
     afterPublication('cache-retirement',()=>reconcileResidency({first}));
@@ -1462,7 +1461,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     qualityKey=key;budgetTier=value?.tier??'medium';
     admissions.clear();invalidate('three-quality');
   }
-  const canPickFrame = () => !!acceptedPick&&ready&&!draftVisible&&!motionPreview&&!disposed&&!lost&&!framePreserved&&acceptedPick.generation===generation&&acceptedPick.viewport===viewport;
+  const canPickFrame = () => !!acceptedPick&&ready&&!draftVisible&&!disposed&&!lost&&!framePreserved&&acceptedPick.generation===generation&&acceptedPick.viewport===viewport;
   const objectQuery = createGlobeObjectQuery({
     getAcceptedPick:() => acceptedPick, canPickFrame, cancelNeighborPrefetch, startRequest, finishRequest, refs,
     hydroFeaturesForSlots,
@@ -1470,7 +1469,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     hydroFeatureById:id => deps.hydroModel.hydroFeatureById(id),
     admitHydroFeatures:(rows, options) => deps.physicalResources.admitHydroFeatures(rows, options),
   });
-  const displayCamera = () => motionPreview&&previewCamera?previewCamera:!draftVisible&&acceptedPick?.generation===generation?acceptedPick.camera:camera;
+  const displayCamera = () => !draftVisible&&acceptedPick?.generation===generation?acceptedPick.camera:camera;
   const projection = Object.freeze({projectCoordinate:coord => displayCamera()?.projectCoordinate(coord)??null,
     projectVisibleCoordinate:(coord, options) => displayCamera()?.projectVisibleCoordinate(coord, options)??null,
     screenToGeo:point => canPickFrame()?acceptedPick.camera.screenToGeo(point):null, geographicBounds:() => camera?.geographicBounds()??null});
@@ -1495,14 +1494,14 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     finishTemporalViewTransition, waitForMapPresentation:presentation.waitForMapPresentation,
     waitForTemporalPresentation:presentation.waitForTemporalPresentation, getProjectGeneration:() => generation,
     preserveTemporalFrame() {cancelNeighborPrefetch(); framePreserved = true;}, isFramePreserved:() => framePreserved,
-    resetProjectRenderState(options) {gpuPairPreparing=false;motionPreview=false;previewCamera=previewViewport=null;generation = options.generation; features = null; ready = false; error = null;
+    resetProjectRenderState(options) {gpuPairPreparing=false;generation = options.generation; features = null; ready = false; error = null;
         failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;navigationFallback=false;
         drawnFrame = null; surface?.labels.cancelPending(); clearPreparation(); neighborKey.clear(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); temporalInputs.reset(); paint.resetProject(); labelContent.resetProject(); presentationInputs = null; lastAdmission=activeBudgetStats=null;outlineBudgetKey=null;outlineBudgetCost=emptyGlobeCost();outlineBudgetOmitted=0;optionalPressureBlocked=false;resetGeometryPressure();activateCatalogSelection(baseCatalogSelection);clearViewPlans();presentation.resetForProject(options);},
     measureWork:metrics.track, measureSyncWork:metrics.run, failMapPreparation,
     reportAncillaryError:reportOptionalError,
     retryMapPreparation, getRuntimeState,
-    getStats:() => ({...getRuntimeState(), motionPreview,gpuPairPreparing,mapReadiness:readyState(), displayedRevision:ready&&!draftVisible?revision:0, sourceRevision:revision,
-      generation, certifiedRevision:ready&&!draftVisible&&!motionPreview&&!lost&&!presentation.temporalPending()?revision:null,
+    getStats:() => ({...getRuntimeState(),gpuPairPreparing,mapReadiness:readyState(), displayedRevision:ready&&!draftVisible?revision:0, sourceRevision:revision,
+      generation, certifiedRevision:ready&&!draftVisible&&!lost&&!presentation.temporalPending()?revision:null,
       frameId:lastFrame?.frameId,
       presentedFrame:ready&&!draftVisible&&lastFrame&&lastCamera&&lastFrame.projectGeneration===generation?{frameId:lastFrame.frameId, viewRevision:lastFrame.viewRevision,
         generation:lastFrame.projectGeneration, month:publishedMonth, camera:lastCamera.view, size:lastFrame.size, dpr:lastFrame.dpr,

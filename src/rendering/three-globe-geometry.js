@@ -1,0 +1,436 @@
+import { createGlobeMesh, globeMeshMaterials, gpuResourceFootprint, createGlobeGpuResidency, disposeGlobeGpuResources } from './globe-gpu-resources.js';
+import { createThreeGlobeStrokes, createGlobeStrokePointTexture, hydroStyleLookup } from './three-globe-strokes.js';
+import { createGlobeOutlineCache } from './globe-outline-cache.js';
+import { useDirectGlobeStrokeAttributes, writeDirectGlobeStrokes, groupGlobeGpuMeshes, combineGlobeDrawMeshes } from './globe-draw-compaction.js';
+import { renderPacketBuffers, touchRenderCache } from './render-cache-budget.js';
+import { globeSpatialUnion } from './globe-spatial-partition.js';
+
+const surfaceVertex = `
+  attribute vec3 positionLow;
+  #ifdef COUNTRY_PALETTE
+    attribute float objectSlot;
+    uniform sampler2D objectColors;
+    uniform vec2 objectSize;
+  #endif
+  #ifdef HYDRO_PALETTE
+    attribute float objectSlot;
+    ${hydroStyleLookup}
+  #endif
+  uniform vec3 eyeHigh, eyeLow, surfaceColor;
+  uniform float zoom, minZoom;
+  uniform mat3 viewRotation;
+  varying vec3 surfaceNormal, surfaceRay;
+  varying vec4 paint;
+  void main() {
+    if (zoom < minZoom) {
+      gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+      return;
+    }
+    surfaceNormal = position;
+    surfaceRay = (position - eyeHigh) + (positionLow - eyeLow);
+    #ifdef COUNTRY_PALETTE
+      vec2 pixel=vec2(mod(objectSlot,objectSize.x),floor(objectSlot/objectSize.x));
+      paint=texture2D(objectColors,(pixel+0.5)/objectSize);
+    #elif defined(HYDRO_PALETTE)
+      paint = vec4(mix(surfaceColor, hydroTint, hydroStyle(objectSlot).z), 1.0);
+    #else
+      paint = vec4(surfaceColor,1.0);
+    #endif
+    gl_Position = projectionMatrix * vec4(viewRotation * surfaceRay, 1.0);
+  }
+`;
+
+const surfaceFragment = `
+  varying vec3 surfaceNormal, surfaceRay;
+  varying vec4 paint;
+  void main() {
+    if (paint.a == 0.0 || dot(surfaceNormal, surfaceRay) >= 0.0) discard;
+    gl_FragColor = paint;
+    #include <colorspace_fragment>
+  }
+`;
+
+
+/** Own immutable meshes, staged replacements and their residency. */
+export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,countryCount,maxPointTextureSize,cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,onOptionalError}){
+  const {countryUniforms,borderUniforms,hydroUniforms,hydroStyles}=paint;
+  const residentMeshes=new Map();
+  const meshLedger = createGlobeGpuResidency(residency);
+  const meshCacheStats = {hits:0, misses:0, evictions:0};
+  const spatialResources = new Set(), activeSpatialResources = new Set(), dirtyOutlineOwners = new Map();
+  const strokeResources = {country:new Set(), river:new Set()};
+  let activePhysical = null, physicalLayers = null;
+  const visibleLayers = {lakes:true, rivers:true};
+  let activeView = null, activeTerritoryInput = null, activeBorders = [], activeBase = [], showBorders = true;
+  // The logical visibility/ownership of a packet is independent of which
+  // spatial ranges its current camera actually submits.
+  function spatialResource(objects, material, update, pointResources = [], retained = null, {disposeExtra=()=>{}}={}) {
+    let enabled = true, disposed = false;
+    const materials = globeMeshMaterials(objects);
+    if (material)materials.add(material);
+    const immutableBuffers = renderPacketBuffers(retained);
+    function readFootprint() {
+      return gpuResourceFootprint(objects.map(mesh=>mesh.geometry),pointResources.map(row=>row.texture),[],immutableBuffers);
+    }
+    const resource = {
+      material,update,lastUsed:performance.now(),
+      hideObjects() {for (const mesh of objects)mesh.visible=false;},
+      setOrder(order, span = 0) {objects.forEach((mesh, i) => {mesh.renderOrder = order+span*i/Math.max(1,objects.length);});},
+      setStrokeStyle(style) {for (const material of materials) {const u = material.uniforms; if (u.radius)u.radius.value = style.width/2;if(u.strokeColor)u.strokeColor.value.set(style.color);if(u.strokeOpacity)u.strokeOpacity.value=style.opacity??style.alpha??1;}},
+      get visible() {return enabled;},
+      set visible(value) {
+        if (disposed||enabled===Boolean(value))return;
+        enabled = Boolean(value);
+        if (enabled) {resource.lastUsed = performance.now(); activeSpatialResources.add(resource);}
+        else {activeSpatialResources.delete(resource);for (const mesh of objects)mesh.visible=false;}
+      },
+      dispose() {
+        if (disposed)return;
+        disposed = true; activeSpatialResources.delete(resource); spatialResources.delete(resource); meshLedger.remove(resource);
+        disposeGlobeGpuResources(scene, objects, {
+          geometries:objects.map(mesh=>mesh.geometry),materials,
+          textures:pointResources.map(row => row.texture), afterGeometry:disposeExtra,
+        });
+      },
+    };
+    for (const mesh of objects) {mesh.visible = false; scene.add(mesh);}
+    spatialResources.add(resource); activeSpatialResources.add(resource); meshLedger.track(resource, readFootprint);
+    return resource;
+  }
+  function strokePadding(options, maxWidth) {
+    let radius = options.style.width/2*maxWidth;
+    if (options.hydroUniforms)for (const role of hydroStyles)if (role.y>0)radius = Math.max(radius, role.x/2);
+    if (options.outlineUniforms)for (const role of options.outlineUniforms.outlineStyles.value)if (role.y>0)radius = Math.max(radius, role.x);
+    // Include the end cap and normal expansion in both screen axes.
+    return 2*(radius+margin.value)+1;
+  }
+  // Geometry is immutable after its first upload. Only whole packet bounds
+  // participate in camera culling; GPU shaders handle horizon and owner masks.
+  function spatialStrokes(packet,options) {
+    const pointResources=[],textures=new Map(),drawParts=[];
+    let maxWidth=1;
+    if(packet.widths.length){maxWidth=1.5;for(const width of packet.widths)maxWidth=Math.max(maxWidth,width);}
+    for(const {packet:source,index} of packet.spatialParts){
+      if(!source.count)continue;
+      const direct=useDirectGlobeStrokeAttributes(source);
+      let points=null,drawPacket=source;
+      if(direct){
+        drawPacket={...source};
+        for(const name of ['start','startLow','end','endLow'])drawPacket[name]=new Float32Array(source.count*3);
+        writeDirectGlobeStrokes(drawPacket,source,[{first:0,end:source.count,offset:0}]);
+      }else{
+        points=textures.get(source.points);
+        if(!points){points=createGlobeStrokePointTexture(THREE,source.points,maxPointTextureSize);textures.set(source.points,points);pointResources.push(points);}
+      }
+      const mesh=createThreeGlobeStrokes(THREE,{...options,packet:drawPacket,pointUniforms:points?.uniforms,
+        borderUniforms:options.baseBorder&&source.ownerGroups.length?borderUniforms:undefined});
+      drawParts.push({mesh,count:source.count,direct,bounds:index.rootBounds});
+    }
+    const resource=spatialResource(drawParts.map(row=>row.mesh),null,(getCuller,currentZoom,stats)=>{
+      stats.segments+=packet.count;stats.strokeBatches+=drawParts.length;stats.ranges+=drawParts.length;
+      const visible=currentZoom>=(options.minZoom??-2);
+      const cull=getCuller(strokePadding(options,maxWidth)+24);
+      for(const {mesh,count,direct,bounds} of drawParts){
+        mesh.visible=visible&&!!bounds&&cull(bounds);
+        if(mesh.visible){stats.visibleRanges++;stats.submittedSegments+=count;stats.strokeDrawCalls++;if(direct)stats.directStrokeSegments+=count;}
+      }
+      return true;
+    },pointResources,packet,{disposeExtra:()=>strokeResources[options.strokeKind]?.delete(resource)});
+    if(options.strokeKind)strokeResources[options.strokeKind].add(resource);
+    return resource;
+  }
+  function setLayerVisibility(name, visible) {
+    if(name==='graticule'){graticuleVisible=visible;if(graticule)graticule.visible=visible;}
+    if (Object.hasOwn(visibleLayers, name)) {
+      visibleLayers[name] = visible;
+      for (const mesh of physicalLayers?.[name]??[])mesh.visible = visible;
+    }
+    if (name==='borders') {
+      showBorders = visible;
+      for (const mesh of activeBorders)mesh.visible = visible;
+    }
+  }
+  function register(packet,color,order,minZoom=-2,style='') {
+    const geometry=new THREE.BufferGeometry();
+    geometry.setAttribute('position',new THREE.BufferAttribute(packet.positions,3));
+    geometry.setAttribute('positionLow',new THREE.BufferAttribute(packet.residuals,3));
+    if(packet.slots.length)geometry.setAttribute('objectSlot',new THREE.BufferAttribute(packet.slots,1));
+    geometry.setIndex(new THREE.BufferAttribute(packet.indices,1));
+    const material=new THREE.ShaderMaterial({
+      vertexShader:surfaceVertex,fragmentShader:surfaceFragment,depthTest:false,depthWrite:false,side:THREE.DoubleSide,
+      defines:style==='country'?{COUNTRY_PALETTE:1}:style==='lake'?{HYDRO_PALETTE:1}:{},
+      uniforms:{...cameraUniforms,surfaceColor:{value:new THREE.Color(color)},...countryUniforms,minZoom:{value:minZoom},...hydroUniforms},
+    });
+    const bounds=packet.spatialBounds??globeSpatialUnion((packet.drawParts??[]).map(row=>row.index.rootBounds));
+    const count=packet.indices.length/3,mesh=createGlobeMesh(THREE,geometry,material,order);
+    const resource=spatialResource([mesh],material,(getCuller,currentZoom,stats)=>{
+      mesh.visible=count>0&&currentZoom>=minZoom&&!!bounds&&getCuller(24)(bounds);
+      stats.triangles+=count;stats.ranges++;
+      if(mesh.visible){stats.submittedTriangles+=count;stats.visibleRanges++;stats.meshDrawCalls++;stats.immutableIndexTriangles+=count;}
+      return true;
+    },[],packet);
+    return resource;
+  }
+  const gpuGroupsByRows=new WeakMap();
+  function registerGpuGroups(rows,role,compatibility,create,stage) {
+    let groups=gpuGroupsByRows.get(rows);if(!groups){groups=groupGlobeGpuMeshes(rows,compatibility);gpuGroupsByRows.set(rows,groups);}
+    const result=[];
+    for (const group of groups) {
+      const estimate=group.vertices*26+group.triangles*12+4096;
+      const resource=useMesh(role,group.key,()=>{
+        const packet=group.rows.length===1?group.rows[0].mesh.packet:
+          residency.withTemporary(group.vertices*52+group.triangles*24,'gpu-mesh-batch',()=>combineGlobeDrawMeshes(group.rows));
+        return create(packet,group.rows[0]);
+      },estimate,stage);
+      if (!resource)return {rows:result,complete:false};
+      result.push({resource,rows:group.rows});
+    }
+    return {rows:result,complete:true};
+  }
+  const multisampling = Boolean(context.getContextAttributes().antialias);
+  const riverStyle = { ...palette.strokes.river, color: palette.ocean };
+  const riverMesh=(packet,minZoom)=>spatialStrokes(packet,{order:3,minZoom,strokeKind:'river',
+    style:riverStyle, cameraUniforms, viewport, margin, multisampling, hydroUniforms});
+  function strokeCreationBytes(packet) {
+    return packet.points.byteLength+packet.count*16+Math.min(packet.count,2048)*48+4096;
+  }
+  const countryStrokeStyle = {...palette.strokes.country};
+  const strokeOptions = {style:countryStrokeStyle, cameraUniforms, viewport, margin, multisampling, strokeKind:'country'};
+  let graticule=null,graticulePacket=null,graticuleVisible=true;
+  const graticuleStagingKey={};
+  function installGraticule(packet) {
+    if (graticule||graticulePacket)return;
+    graticulePacket=packet;
+    residency.set(graticuleStagingKey,{buffers:renderPacketBuffers(packet),protected:true});
+  }
+  function prepareGraticule() {
+    if (!graticuleVisible)return true;
+    if (!graticule&&graticulePacket) {
+      const estimate=strokeCreationBytes(graticulePacket);
+      if (estimate>gpuFrameBudget.stats().limits.maxSingleCreateBytes)
+        throw Object.assign(new RangeError('Graticule exceeds GPU creation allowance'),{code:'PL-THREE-GPU-FRAME-BUDGET'});
+      if (!gpuFrameBudget.admitCreate(estimate,1))return false;
+      graticule=spatialStrokes(graticulePacket,{...strokeOptions,order:5.5,
+        multisampling:false,strokeKind:null,style:{color:'#aaaaaa',width:.55,opacity:.34}});
+      graticulePacket=null;residency.remove(graticuleStagingKey);
+    }
+    if (!graticule)return false;
+    graticule.visible=graticuleVisible;
+    return true;
+  }
+  function updateGraticule(getCuller,currentZoom,stats) {
+    stats.graticuleDrawCalls=0;
+    if(!graticuleVisible)return;
+    try {
+      if(!prepareGraticule())return;
+      const before=stats.strokeDrawCalls;
+      graticule.update(getCuller,currentZoom,stats);
+      stats.graticuleDrawCalls=stats.strokeDrawCalls-before;
+    }catch(cause){
+      if(graticule)graticule.visible=false;
+      graticuleVisible=false;onOptionalError('graticule',cause);
+    }
+  }
+  const newStage=()=>({input:null,resources:new Set(),byKey:new Map()});
+  const stages={territory:newStage(),physical:newStage()};
+  let publishedMeshes=new Set();
+  const isActiveMesh=resource=>activeBase.includes(resource)||activeBorders.includes(resource)||
+    Object.values(physicalLayers??{}).some(rows=>rows.includes(resource));
+  function retireMesh(resource) {
+    if (!isActiveMesh(resource)&&!publishedMeshes.has(resource)&&
+        !Object.values(stages).some(stage=>stage.resources.has(resource)))meshLedger.protect(resource,false);
+  }
+  function resetStage(stage,input=null) {
+    if (stage.input===input)return;
+    const old=stage.resources;stage.resources=new Set();stage.byKey.clear();stage.input=input;
+    for (const resource of old)retireMesh(resource);
+  }
+  function useMesh(role,identity,prepare,estimatedBytes,stage) {
+    const key=role+':'+identity;
+    if(stage.byKey.has(key))return stage.byKey.get(key);
+    const existing=residentMeshes.get(key);
+    if (existing) {
+      meshCacheStats.hits++;stage.resources.add(existing.mesh);stage.byKey.set(key,existing.mesh);meshLedger.protect(existing.mesh,true);
+      return existing.mesh;
+    }
+    if (estimatedBytes>gpuFrameBudget.stats().limits.maxSingleCreateBytes)
+      throw Object.assign(new RangeError('GPU mesh exceeds single creation allowance'),{code:'PL-THREE-GPU-FRAME-BUDGET'});
+    if (!gpuFrameBudget.admitCreate(estimatedBytes,1))return null;
+    meshCacheStats.misses++;
+    const mesh=prepare(),entry={mesh};mesh.visible=false;residentMeshes.set(key,entry);stage.resources.add(mesh);stage.byKey.set(key,mesh);
+    meshLedger.configure(mesh,{group:'mesh',evict:()=>evictMesh(key,entry)});
+    return mesh;
+  }
+  let pendingPhysicalActivation=null,pendingTerritoryActivation=null;
+  function cancelGpuActivations() {
+    pendingPhysicalActivation=pendingTerritoryActivation=null;
+    resetStage(stages.territory);resetStage(stages.physical);
+  }
+  function commitGpuPublication() {
+    const previous=publishedMeshes;
+    publishedMeshes=new Set([...activeBase,...activeBorders,...Object.values(physicalLayers??{}).flat()]);
+    for (const resource of previous)retireMesh(resource);
+    resetStage(stages.territory);resetStage(stages.physical);
+  }
+  function activatePhysicalContext(parts) {
+    const stage=stages.physical;
+    if (stage.input!==parts) {pendingPhysicalActivation=null;resetStage(stage,parts);}
+    if (activePhysical===parts) {
+      pendingPhysicalActivation=null;
+      return true;
+    }
+    const water=registerGpuGroups(parts.waters,'water',row=>row.id,packet=>register(packet,palette.ocean,2),stage);
+    if (!water.complete)return false;
+    const lakes=registerGpuGroups(parts.lakes,'lake',row=>String(row.minZoom),(packet,row)=>register(packet,palette.ocean,2,row.minZoom,'lake'),stage);
+    if (!lakes.complete)return false;
+    const rivers=[],baseRivers=[],detailRivers=[];
+    for (const row of parts.riverChunks) {
+      const packet=row.packet,estimate=strokeCreationBytes(packet);
+      const resource=useMesh('river',row.key,()=>riverMesh(packet,row.minZoom),estimate,stage);
+      if (!resource)return false;
+      (row.role==='detail'?detailRivers:baseRivers).push(resource);rivers.push(resource);
+    }
+    baseRivers.forEach((resource,i)=>resource.setOrder(3+.9*i/Math.max(1,baseRivers.length)));
+    detailRivers.forEach((resource,i)=>resource.setOrder(4+.49*i/Math.max(1,detailRivers.length)));
+    const nextLayers={
+      waters:water.rows.map(({resource},i)=>{resource.setOrder(1.6+.3*i/Math.max(1,water.rows.length));return resource;}),
+      lakes:lakes.rows.map(({resource},i)=>{resource.setOrder(2+.9*i/Math.max(1,lakes.rows.length));return resource;}),
+      rivers,
+    };
+    const nextWaterMeshes=new Map();
+    water.rows.forEach(({rows,resource})=>{const id=rows[0].id;let group=nextWaterMeshes.get(id);if(!group){group=[];nextWaterMeshes.set(id,group);}group.push(resource);});
+    pendingPhysicalActivation={parts,physicalLayers:nextLayers,waterMeshes:nextWaterMeshes};return true;
+  }
+  const territoryRolesByRows=new WeakMap();
+  function activateTerritorialChunks(view,rows) {
+    const stage=stages.territory;
+    if (stage.input!==rows) {pendingTerritoryActivation=null;resetStage(stage,rows);}
+    if (activeTerritoryInput===rows&&view===activeView) {
+      pendingTerritoryActivation=null;
+      return true;
+    }
+    let split=territoryRolesByRows.get(rows);
+    if(!split){split={countries:rows.filter(row=>row.role==='country'),borders:rows.filter(row=>row.role==='border')};territoryRolesByRows.set(rows,split);}
+    const {countries,borders}=split;
+    const groups=registerGpuGroups(countries,'territory',()=> 'country',packet=>register(packet,palette.defaultLand,1,-2,'country'),stage);
+    if (!groups.complete)return false;
+    const nextBase=groups.rows.map(({resource},i)=>{resource.setOrder(1+.5*i/Math.max(1,groups.rows.length));return resource;});
+    const nextBorders=[];
+    for (const row of borders) {
+      const packet=row.packet,estimate=strokeCreationBytes(packet);
+      const resource=useMesh('border',row.key,()=>spatialStrokes(packet,{...strokeOptions,order:5,baseBorder:row.baseBorder===true}),estimate,stage);
+      if (!resource)return false;
+      nextBorders.push(resource);
+    }
+    nextBorders.forEach((resource,i)=>resource.setOrder(5+.4*i/Math.max(1,nextBorders.length),.4/Math.max(1,nextBorders.length)));
+    pendingTerritoryActivation={view,rows,activeBase:nextBase,activeBorders:nextBorders};return true;
+  }
+  function commitGpuActivations() {
+    if (pendingTerritoryActivation) {
+      const {view,rows,activeBase:nextBase,activeBorders:nextBorders}=pendingTerritoryActivation;
+      const previous=[...activeBase,...activeBorders];
+      activeBase=nextBase;activeBorders=nextBorders;activeTerritoryInput=rows;
+      for (const resource of previous)if (!isActiveMesh(resource)) {resource.visible=false;retireMesh(resource);}
+      if (view!==activeView) {
+        activeView=view;paint.setHiddenBorders(view?.hiddenBorders);
+      }
+      for (const resource of activeBase)resource.visible=true;
+      for (const resource of activeBorders)resource.visible=showBorders;
+      pendingTerritoryActivation=null;
+    }
+    if (pendingPhysicalActivation) {
+      const {parts,physicalLayers:nextLayers,waterMeshes:nextWaterMeshes}=pendingPhysicalActivation;
+      const previous=new Set(Object.values(physicalLayers??{}).flat());
+      for (const [role,meshes] of Object.entries(nextLayers))for (const resource of meshes) {resource.visible=visibleLayers[role]!==false;previous.delete(resource);}
+      physicalLayers=nextLayers;activePhysical=parts;paint.setWaterMeshes(nextWaterMeshes);
+      for (const resource of previous) {resource.visible=false;retireMesh(resource);}
+      pendingPhysicalActivation=null;
+    }
+  }
+  const outlineCache = new Map();
+  let paintedOutlines = new Set();
+  function installOutlines(key, data, {slot = null, order = 0, count = 1} = {}) {
+    if (outlineCache.has(key))return;
+    const outline=createGlobeOutlineCache(THREE,{scene,...data,strokeOptions,maxTextureSize:maxPointTextureSize,
+      orderForChunk:(part,parts)=>6+.9*((slot===null?0:slot+1)+(order+(part+1)/(parts+1))/Math.max(1,count))/(countryCount+1),
+      residency,gpuFrameBudget,onResidencyChange:()=>{dirtyOutlineOwners.set(outline,key);}});
+    outlineCache.set(key, outline); dirtyOutlineOwners.set(outline, key);
+  }
+  function setOutlinePaint(requested, styles, color) {
+    const targets = new Map();
+    for (const [key, roles] of requested) {
+      const target = touchRenderCache(outlineCache, key); if (target)targets.set(target, roles);
+    }
+    for (const target of paintedOutlines)if (!targets.has(target))target.hide();
+    paintedOutlines = new Set([...targets].filter(([target, local]) => target.paint(local, styles, color)).map(([target]) => target));
+  }
+  function setPalette(next) {
+    if (!next)return;
+    if (palette.ocean!==next.ocean) {paint.invalidateWaterPaint();
+      for (const resource of physicalLayers?.lakes??[])resource.material.uniforms.surfaceColor.value.set(next.ocean);}
+    const styles = {country:next.strokes.country, river:{...next.strokes.river, color:next.ocean}};
+    for (const [kind, target] of [['country', countryStrokeStyle], ['river', riverStyle]]) {
+      const value = styles[kind];
+      if (target.width===value.width&&target.color===value.color&&target.alpha===value.alpha&&target.opacity===value.opacity)continue;
+      Object.assign(target, value);
+      for (const resource of strokeResources[kind])resource.setStrokeStyle(target);
+    }
+    palette = next;
+  }
+
+
+  // Only called after successful visual publication. Never dispose the
+  // previously published scene while a replacement is still being drawn.
+  function evictMesh(key, entry) {
+    if (residentMeshes.get(key)!==entry)return;
+    residentMeshes.delete(key); meshCacheStats.evictions++; entry.mesh.dispose();
+  }
+  function evictOutline(slot, entry) {
+    if (outlineCache.get(slot)!==entry)return;
+    outlineCache.delete(slot); dirtyOutlineOwners.delete(entry); entry.dispose(); dirtyOutlineOwners.delete(entry);
+  }
+  function trimResidency(){
+    const meshChanged = meshLedger.flush(), outlineChanged = dirtyOutlineOwners.size>0;
+    for (const [entry, slot] of dirtyOutlineOwners) {
+      if (outlineCache.get(slot)===entry)entry.syncResidency({active:paintedOutlines.has(entry), evict:() => evictOutline(slot, entry)});
+    }
+    dirtyOutlineOwners.clear();
+    return meshChanged||outlineChanged;
+  }
+  function cacheStats() {
+    const outlineChunks = {residentChunks:0, visibleChunks:0, activeChunks:0, evictedChunks:0, createdChunks:0, shrunkBuffers:0, updatedChunks:0, subsetHits:0, subsetBuilds:0};
+    let outlineResidentBytes = 0;
+    for (const entry of outlineCache.values()) {
+      outlineResidentBytes+=entry.bytes();
+      for (const [key, value] of Object.entries(entry.stats()))outlineChunks[key]+=value;
+    }
+    return {meshes:residentMeshes.size, meshResidentBytes:meshLedger.groupBytes('mesh'), meshLedger:meshLedger.stats(), meshCache:{...meshCacheStats}, gpuObjects:{geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures}, outlines:outlineCache.size, outlineResidentBytes, outlineChunks};
+  }
+
+  function update(getCuller,zoom,stats){
+    for(const resource of activeSpatialResources)if(resource!==graticule)resource.update(getCuller,zoom,stats);
+    updateGraticule(getCuller,zoom,stats);
+  }
+  function updateOutlines(getCuller,stats,allow,residentOnly){
+    for(const outline of paintedOutlines){
+      if(!allow){outline.suppress();continue;}
+      const before={...stats};
+      try{outline.update(getCuller,strokePadding,stats,residentOnly);}
+      catch(cause){outline.suppress();Object.assign(stats,before);onOptionalError('outlines',cause);}
+    }
+  }
+  function dispose(){
+    for(const entry of outlineCache.values())entry.dispose();
+    outlineCache.clear();paintedOutlines.clear();dirtyOutlineOwners.clear();residentMeshes.clear();
+    residency.remove(graticuleStagingKey);
+    for(const resource of [...spatialResources])resource.dispose();
+    publishedMeshes.clear();
+  }
+  return {activateTerritorialChunks,activatePhysicalContext,commitGpuActivations,cancelGpuActivations,commitGpuPublication,
+    hasActivePair:(rows,parts,view=activeView)=>activeTerritoryInput===rows&&activePhysical===parts&&activeView===view,
+    hasActivePhysical:parts=>activePhysical===parts,setPalette,setLayerVisibility,installGraticule,
+    hasGraticule:()=>Boolean(graticule||graticulePacket),hasVisibleGraticule:()=>Boolean(graticule?.visible&&graticuleVisible),
+    installOutlines,hasOutlines:key=>outlineCache.has(key),setOutlinePaint,update,updateOutlines,
+    suppressOutlines:()=>{for(const outline of paintedOutlines)outline.suppress();},
+    trimResidency,cacheStats,dispose};
+}
