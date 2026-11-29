@@ -222,7 +222,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     beforeMovement:()=>{cancelPressureRecoveryTimer();cancelNeighborPrefetch();clearDetailCatalog();},
     onMovementStart:() => deps.domains.renderingDomain.beginInteraction('three-move'),
     onMovementEnd:() => {
-      onWorldFitChange();
+      onWorldFitChange();labelContent.invalidate();
       deps.domains.renderingDomain.endInteraction('three-move-end');
       invalidate('three-motion-refine');schedulePressureRecovery();
     },
@@ -266,13 +266,17 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   // upload in a separate task after the presentation callback, never as a
   // prerequisite of a resident camera-only draw. The old pair remains active.
   function stageGpuPair(base,parts) {
-    if(surface.hasActivePair(base.parts,parts)){gpuPairStage=null;return true;}
+    if(surface.hasActivePair(base.parts,parts)){
+      if(gpuPairStage){gpuPairStage=null;surface.cancelGpuActivations();}
+      return true;
+    }
     if(gpuPairStage?.base===base&&gpuPairStage.parts===parts&&gpuPairStage.territories===territories&&gpuPairStage.generation===generation&&gpuPairStage.context===contextRevision)return gpuPairStage.ready;
+    if(gpuPairStage)surface.cancelGpuActivations();
     const stage={base,parts,territories,generation,context:contextRevision,ready:false};gpuPairStage=stage;
     const current=()=>gpuPairStage===stage&&!disposed&&!lost&&!error&&ready&&!framePreserved&&!presentation.temporalPending()&&stage.generation===generation&&stage.context===contextRevision&&stage.territories===territories;
     function queue(){requestAnimationFrame(()=>setTimeout(work,0));}
     function work(){
-      if(!current()){if(gpuPairStage===stage)gpuPairStage=null;return;}
+      if(!current()){if(gpuPairStage===stage){gpuPairStage=null;surface?.cancelGpuActivations();}return;}
       try{
         surface.beginGpuFrame({});
         if(!surface.prepareGpuFrame(camera,viewport.width,viewport.height)||!surface.prepareStaticGpuResources(false)||
@@ -1168,10 +1172,10 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   function renderFrameOnce(frame) {
     const base = {frameId:frame.frameId, viewRevision:frame.viewRevision, projectionRevision:frame.projectionRevision};
-    const residentDraw=()=>{
-      if(!canRetainPublishedWorld()||paint.needsUpdate()||!surface||!camera||!viewport||frame.projectGeneration!==generation)return false;
+    const residentDraw=(canonical=false)=>{
+      if(!canRetainPublishedWorld()||canonical&&paint.needsUpdate()||!surface||!camera||!viewport||frame.projectGeneration!==generation)return false;
       const drawn=metrics.run('three.resident-submit',()=>surface.drawResident(camera,viewport.width,viewport.height,publishedBase.parts,publishedPhysical));
-      if(drawn){motionPreview=true;labelContent.invalidate();}
+      if(drawn){motionPreview=true;}
       return drawn;
     };
     // Deferred uploads/downloads must not leave inertia waiting for a draw.
@@ -1218,8 +1222,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const renderPhysical=usingPublished?publishedPhysical:physical;
     // A covered moving view never waits for allocations, label preparation,
     // per-leaf compaction or speculative GPU uploads.
-    if(moving&&renderBase===publishedBase&&renderPhysical===publishedPhysical&&residentDraw()){
-      if(baseReady&&physicalReady&&targetAdmission.lod!==publishedPhysical.plan.lod)invalidate('three-motion-refine');
+    if(moving&&renderBase===publishedBase&&renderPhysical===publishedPhysical&&residentDraw(true)){
       drawnFrame={frame,camera,viewport,territories,basePrepared:renderBase,physical:renderPhysical,
         visibleSlots:paint.visibleSlots(),riverChunks:[],pickTerritoryPlan:admission.base,pickPhysicalPlan:admission.physical,
         labelHit:surface.labels.hitSnapshot(),lakesVisible:!admission.essentialOnly&&state.layerVisibility.lakes!==false,
@@ -1231,6 +1234,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // remains available to camera-only rendering. Startup/temporal recovery
     // retains its existing atomic publication path.
     const separate=ready&&!framePreserved&&!presentation.temporalPending();
+    if(!separate&&gpuPairStage){gpuPairStage=null;surface.cancelGpuActivations();}
     if(separate&&!stageGpuPair(renderBase,renderPhysical))return defer();
     if(!surface.prepareGpuFrame(camera,viewport.width,viewport.height)){invalidate('three-gpu-shared-texture-budget');return defer();}
     if (!separate&&!surface.prepareStaticGpuResources(false)) {invalidate('three-gpu-static-stage');return defer();}
@@ -1470,7 +1474,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     measureWork:metrics.track, measureSyncWork:metrics.run, failMapPreparation,
     reportAncillaryError:reportOptionalError,
     retryMapPreparation, getRuntimeState,
-    getStats:() => ({...getRuntimeState(), mapReadiness:readyState(), displayedRevision:ready&&!draftVisible?revision:0, sourceRevision:revision,
+    getStats:() => ({...getRuntimeState(), motionPreview,gpuPairPreparing:!!gpuPairStage&&!gpuPairStage.ready,mapReadiness:readyState(), displayedRevision:ready&&!draftVisible?revision:0, sourceRevision:revision,
       generation, certifiedRevision:ready&&!draftVisible&&!lost&&!presentation.temporalPending()?revision:null,
       frameId:lastFrame?.frameId,
       presentedFrame:ready&&!draftVisible&&lastFrame&&lastCamera&&lastFrame.projectGeneration===generation?{frameId:lastFrame.frameId, viewRevision:lastFrame.viewRevision,
