@@ -508,7 +508,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         generation:lastFrame.projectGeneration, month:publishedMonth, camera:lastCamera.view, size:lastFrame.size, dpr:lastFrame.dpr,
         territorialSlots:acceptedTerritories.slots, riverDetailChunks:acceptedRiverChunks.length,
         riverDetailSegments:acceptedRiverChunks.reduce((count,row) => count+row.packet.count,0)}:null,
-      drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),
+      drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,geometryCoverage:surface?.coverageStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),
       geometryLod:{requested:currentGeometryLod(),displayed:acceptedPhysical?.plan.lod??null,finest:GLOBE_FINE_LOD,enabled:lodEnabled},
       geometryPressureRecovery:pressureRecovery.stats(),
       draftVisible,errorCode:lastFailureCode,viewportError:failedViewport?.cause?.message??null,optionalErrors:[...optionalFaults].map(([kind,cause])=>({kind,code:cause?.code??null,message:cause?.message??String(cause)})),pickingError:pickingFailure?.message??null,

@@ -100,19 +100,20 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   function submitPreparedDraw(prepared){
     const {stats,requiredStats,allowOptional,optionalFaults}=prepared;
     spatialStats=stats;
-    try{renderer.render(scene,camera);}
+    const draw=()=>{geometry.beginSubmission();try{renderer.render(scene,camera);}catch(cause){geometry.cancelSubmission();throw cause;}};
+    try{draw();}
     catch(cause){
       if((!allowOptional||optionalFaults.has('draw'))&&!geometry.hasVisibleGraticule())throw cause;
       geometry.suppressOutlines();labels.suppress();Object.assign(stats,requiredStats);
-      try{renderer.render(scene,camera);}
+      try{draw();}
       catch(gridError){
         if(!geometry.hasVisibleGraticule())throw gridError;
         geometry.setLayerVisibility('graticule',false);stats.graticuleDrawCalls=0;
-        onOptionalError('graticule',gridError);renderer.render(scene,camera);
+        onOptionalError('graticule',gridError);draw();
       }
       onOptionalError('draw',cause);
     }
-    visibleDrawCalls=renderer.info.render.calls;return true;
+    geometry.finishSubmission();visibleDrawCalls=renderer.info.render.calls;return true;
   }
   function drawResident(globeCamera,width,height,rows,parts,keepOutlines=false){
     if(!geometry.hasActivePair(rows,parts)||!paint.ready())return false;
@@ -133,5 +134,5 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     setHydroPaint:paint.setHydroPaint,installGraticule:geometry.installGraticule,hasGraticule:geometry.hasGraticule,
     installOutlines:geometry.installOutlines,hasOutlines:geometry.hasOutlines,setOutlinePaint:geometry.setOutlinePaint,setLayerVisibility:geometry.setLayerVisibility,
     prepareLabels,trimResidency,cacheStats:geometry.cacheStats,labels,dispose,drawCalls:()=>visibleDrawCalls,
-    hydroUploadStats:paint.hydroUploadStats,spatialStats:()=>({...spatialStats})});
+    coverageStats:geometry.coverageStats,hydroUploadStats:paint.hydroUploadStats,spatialStats:()=>({...spatialStats})});
 }

@@ -5,6 +5,7 @@ import { useDirectGlobeStrokeAttributes, writeDirectGlobeStrokes, groupGlobeGpuM
 import { renderPacketBuffers, touchRenderCache } from './render-cache-budget.js';
 import { globeSpatialUnion } from './globe-spatial-partition.js';
 import { createGlobeGpuPreupload } from './globe-gpu-preupload.js';
+import { assertGlobePacketCoverage, createGlobeSubmissionAudit } from './globe-submission-audit.js';
 
 const surfaceVertex = `
   attribute vec3 positionLow;
@@ -55,7 +56,7 @@ const surfaceFragment = `
 /** Own immutable meshes, staged replacements and their residency. */
 export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,palette,countryCount,maxPointTextureSize,cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,onOptionalError}){
   const {countryUniforms,borderUniforms,hydroUniforms,hydroStyles}=paint;
-  const preupload=createGlobeGpuPreupload(THREE,{renderer,camera,budget:gpuFrameBudget});
+  const preupload=createGlobeGpuPreupload(THREE,{renderer,camera,budget:gpuFrameBudget}),audit=createGlobeSubmissionAudit();
   const residentMeshes=new Map();
   const meshLedger = createGlobeGpuResidency(residency);
   const meshCacheStats = {hits:0, misses:0, evictions:0};
@@ -127,6 +128,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
       }
       const mesh=createThreeGlobeStrokes(THREE,{...options,packet:drawPacket,pointUniforms:points?.uniforms,
         borderUniforms:options.baseBorder&&source.ownerGroups.length?borderUniforms:undefined});
+      audit.track(mesh,options.coverageRole,true);
       drawParts.push({mesh,count:source.count,direct,bounds:index.rootBounds});
     }
     const resource=spatialResource(drawParts.map(row=>row.mesh),null,(getCuller,currentZoom,stats)=>{
@@ -135,7 +137,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
       const cull=getCuller(strokePadding(options,maxWidth)+24);
       for(const {mesh,count,direct,bounds} of drawParts){
         mesh.visible=visible&&!!bounds&&cull(bounds);
-        if(mesh.visible){stats.visibleRanges++;stats.submittedSegments+=count;stats.strokeDrawCalls++;if(direct)stats.directStrokeSegments+=count;}
+        if(mesh.visible){audit.expect(mesh,count);stats.visibleRanges++;stats.submittedSegments+=count;stats.strokeDrawCalls++;if(direct)stats.directStrokeSegments+=count;}
       }
       return true;
     },pointResources,packet,{disposeExtra:()=>strokeResources[options.strokeKind]?.delete(resource)});
@@ -166,17 +168,18 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     });
     const bounds=packet.spatialBounds??globeSpatialUnion((packet.drawParts??[]).map(row=>row.index.rootBounds));
     const count=packet.indices.length/3,mesh=createGlobeMesh(THREE,geometry,material,order);
+    audit.track(mesh,style==='country'?'country':style==='lake'?'lake':'water');
     const resource=spatialResource([mesh],material,(getCuller,currentZoom,stats)=>{
       mesh.visible=count>0&&currentZoom>=minZoom&&!!bounds&&getCuller(24)(bounds);
       stats.triangles+=count;stats.ranges++;
-      if(mesh.visible){stats.submittedTriangles+=count;stats.visibleRanges++;stats.meshDrawCalls++;stats.immutableIndexTriangles+=count;}
+      if(mesh.visible){audit.expect(mesh,count);stats.submittedTriangles+=count;stats.visibleRanges++;stats.meshDrawCalls++;stats.immutableIndexTriangles+=count;}
       return true;
     },[],packet);
     return resource;
   }
   const gpuGroupsByRows=new WeakMap();
   function registerGpuGroups(rows,role,compatibility,create,stage) {
-    let groups=gpuGroupsByRows.get(rows);if(!groups){groups=groupGlobeGpuMeshes(rows,compatibility);gpuGroupsByRows.set(rows,groups);}
+    let groups=gpuGroupsByRows.get(rows);if(!groups){for(const row of rows)assertGlobePacketCoverage(row,row.mesh.packet);groups=groupGlobeGpuMeshes(rows,compatibility);gpuGroupsByRows.set(rows,groups);}
     const result=[];
     for (const group of groups) {
       const estimate=group.vertices*26+group.triangles*12+4096;
@@ -192,7 +195,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
   }
   const multisampling = Boolean(context.getContextAttributes().antialias);
   const riverStyle = { ...palette.strokes.river, color: palette.ocean };
-  const riverMesh=(packet,minZoom)=>spatialStrokes(packet,{order:3,minZoom,strokeKind:'river',
+  const riverMesh=(packet,minZoom,coverageRole)=>spatialStrokes(packet,{order:3,minZoom,coverageRole,strokeKind:'river',
     style:riverStyle, cameraUniforms, viewport, margin, multisampling, hydroUniforms});
   function strokeCreationBytes(packet) {
     return packet.points.byteLength+packet.count*16+Math.min(packet.count,2048)*48+4096;
@@ -289,8 +292,8 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     if (!lakes.complete)return false;
     const rivers=[],baseRivers=[],detailRivers=[],riverKeys=new Map();
     for (const row of parts.riverChunks) {
-      const packet=row.packet,estimate=strokeCreationBytes(packet);
-      const resource=useMesh('river',uniqueGlobeGpuKey(globeGpuContentKey([row]),riverKeys),()=>riverMesh(packet,row.minZoom),estimate,stage);
+      const packet=row.packet,estimate=strokeCreationBytes(packet);assertGlobePacketCoverage(row,packet);
+      const resource=useMesh('river',uniqueGlobeGpuKey(globeGpuContentKey([row]),riverKeys),()=>riverMesh(packet,row.minZoom,row.role),estimate,stage);
       if (!resource)return false;
       (row.role==='detail'?detailRivers:baseRivers).push(resource);rivers.push(resource);
     }
@@ -321,8 +324,8 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     const nextBase=groups.rows.map(({resource},i)=>{resource.setOrder(1+.5*i/Math.max(1,groups.rows.length));return resource;});
     const nextBorders=[],borderKeys=new Map();
     for (const row of borders) {
-      const packet=row.packet,estimate=strokeCreationBytes(packet);
-      const resource=useMesh('border',uniqueGlobeGpuKey(globeGpuContentKey([row]),borderKeys),()=>spatialStrokes(packet,{...strokeOptions,order:5,baseBorder:row.baseBorder===true}),estimate,stage);
+      const packet=row.packet,estimate=strokeCreationBytes(packet);assertGlobePacketCoverage(row,packet);
+      const resource=useMesh('border',uniqueGlobeGpuKey(globeGpuContentKey([row]),borderKeys),()=>spatialStrokes(packet,{...strokeOptions,order:5,coverageRole:'border',baseBorder:row.baseBorder===true}),estimate,stage);
       if (!resource)return false;
       nextBorders.push(resource);
     }
@@ -347,6 +350,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
       const previous=new Set(Object.values(physicalLayers??{}).flat());
       for (const [role,meshes] of Object.entries(nextLayers))for (const resource of meshes) {resource.visible=visibleLayers[role]!==false;previous.delete(resource);}
       physicalLayers=nextLayers;activePhysical=parts;physicalGpuReady=true;paint.setWaterMeshes(nextWaterMeshes);
+      for(const resource of nextLayers.lakes)resource.material.uniforms.surfaceColor.value.set(palette.ocean);
       for (const resource of previous) {resource.visible=false;retireMesh(resource);}
       pendingPhysicalActivation=null;
     }
@@ -415,6 +419,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
   }
 
   function update(getCuller,zoom,stats){
+    audit.beginPlan();
     for(const resource of activeSpatialResources)if(resource!==graticule)resource.update(getCuller,zoom,stats);
     updateGraticule(getCuller,zoom,stats);
   }
@@ -439,5 +444,5 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     hasGraticule:()=>Boolean(graticule||graticulePacket),hasVisibleGraticule:()=>Boolean(graticule?.visible&&graticuleVisible),
     installOutlines,hasOutlines:key=>outlineCache.has(key),setOutlinePaint,update,updateOutlines,
     suppressOutlines:()=>{for(const outline of paintedOutlines)outline.suppress();},
-    trimResidency,cacheStats,restoreGpu:()=>{territoryGpuReady=physicalGpuReady=false;preupload.restore();},preuploadStats:preupload.stats,dispose};
+    trimResidency,cacheStats,beginSubmission:audit.beginSubmission,finishSubmission:audit.finishSubmission,cancelSubmission:audit.cancelSubmission,coverageStats:audit.stats,restoreGpu:()=>{territoryGpuReady=physicalGpuReady=false;preupload.restore();},preuploadStats:preupload.stats,dispose};
 }
