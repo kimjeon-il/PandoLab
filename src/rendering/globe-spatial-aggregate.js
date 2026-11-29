@@ -9,18 +9,16 @@ const compressedOf=row=>Math.max(0,Number(row.spec?.compressedBytes)||0);
 // combined packet keeps its own spatial index, so union bounds do not disable
 // fine-grained culling or reorder painter/owner runs.
 export function batchGlobeStrokeDescriptors(rows,{prefix='stroke-batch',byteBudget=8*1024*1024,maxSources=32,
-  groupKey=row=>String(row.lod??2)+':'+String(row.minZoom??''),aggregate=null}={}) {
+  groupKey=row=>String(row.lod??2)+':'+String(row.minZoom??'')}={}) {
   const result=[];let sources=[],bytes=0,activeKey=null;
   const flush=()=>{
     if(!sources.length)return;
-    const metadata=aggregate?.(sources)??{}, {force=false,...extra}=metadata;
-    if(sources.length===1&&!force)result.push({...sources[0],...extra});
+    if(sources.length===1)result.push(sources[0]);
     else {
-      const aggregateKey=JSON.stringify(Object.fromEntries(Object.entries(extra).filter(([name])=>name.startsWith('aggregate'))));
-      const key=prefix+':'+aggregateKey+':'+sources.map(row=>row.key??row.spec.sha256).join(',');
+      const key=prefix+':'+sources.map(row=>row.key??row.spec.sha256).join(',');
       const decodedBytes=sources.reduce((sum,row)=>sum+bytesOf(row),0),compressedBytes=sources.reduce((sum,row)=>sum+compressedOf(row),0);
       const first=sources[0],slots=[...new Set(sources.flatMap(row=>row.slots??[]))].sort((a,b)=>a-b);
-      result.push({...first,...extra,key,sources:[...sources],bounds:unionBounds(sources),slots,cell:null,
+      result.push({...first,key,sources:[...sources],bounds:unionBounds(sources),slots,cell:null,
         spec:{sha256:key,decodedBytes,compressedBytes,estimatedBytes:compressedBytes*3+decodedBytes*7+64*1024}});
     }
     sources=[];bytes=0;activeKey=null;
