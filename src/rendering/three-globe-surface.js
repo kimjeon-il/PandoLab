@@ -968,7 +968,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     }
     spatialStats=stats;renderer.render(scene,camera);return true;
   }
-  function draw(globeCamera,width,height,activeLimits=null,allowOptional=true,minimumReserved=false,optionalFaults=new Map()) {
+  function draw(globeCamera,width,height,activeLimits=null,allowOptional=true,minimumReserved=false,optionalFaults=new Map(),residentOnly=false) {
     residentDrawMode=false;
     updateGpuCamera(globeCamera,width,height);
     const {frame,view}=globeCamera;
@@ -984,7 +984,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     const stats = emptySpatialStats();
     let requiredReady=true;
     for (const resource of activeSpatialResources)if (!resource.optional) {
-      resource.drawReady=resource.update(getCuller,view.zoom,stats)!==false;
+      resource.drawReady=resource.update(getCuller,view.zoom,stats,residentOnly)!==false;
       requiredReady&&=resource.drawReady;
     }
     if (!requiredReady)return false;
