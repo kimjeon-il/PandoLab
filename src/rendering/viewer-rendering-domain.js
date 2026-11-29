@@ -52,12 +52,16 @@ export function createViewerRenderingDomain(options) {
       const result = renderer.renderFrame(frame);
       const suspended=globalThis.document?.hidden===true;
       if (result.deferred||!renderer.canPresentVisualFrame(frame, result)||!renderer.commitVisualFrame(frame)) {
-        const waitingForVisible=runtime.mapReady&&moving&&!suspended;
-        if (waitingForVisible)blockedSince??=previousMovingFrameAt??started;
-        else if (!moving||suspended)blockedSince=null;
-        sampleQuality(globalThis.performance.now()-started,{waiting:true,suspended,moving:waitingForVisible,
-          frameIntervalMs:waitingForVisible?globalThis.performance.now()-blockedSince:0,
-          memoryPressure:renderer.getRuntimeState().memoryPressure===true});return;
+        const finished=globalThis.performance.now();
+        const activeMotion=runtime.mapReady&&!suspended&&(moving||blockedSince!==null);
+        if(activeMotion)blockedSince??=previousMovingFrameAt??started;
+        const interval=activeMotion?Math.max(0,finished-blockedSince):0;
+        // A resident preview actually repainted the viewport. It ends a
+        // visible stall, but never commits a canonical/picking frame.
+        if(result.previewRendered){blockedSince=null;previousMovingFrameAt=moving&&!suspended?started:null;}
+        else if(!activeMotion){blockedSince=null;previousMovingFrameAt=null;}
+        sampleQuality(finished-started,{waiting:!result.previewRendered,suspended,moving:activeMotion,
+          frameIntervalMs:interval,memoryPressure:renderer.getRuntimeState().memoryPressure===true});return;
       }
       stats.visualFrameCommittedCount++;
       stats.lastCommittedVisualFrameId = frame.frameId;
