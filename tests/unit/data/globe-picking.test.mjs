@@ -162,3 +162,18 @@ test('hover fill coverage ignores optional margins and label or river refreshes'
   await started.promise;
   sample = {...sample,countryIndex:changed.index}; gate.resolve(); await rejected;
 });
+
+
+test('pick indexes build on demand and are not reused after backing packets change',async()=>{
+  const {lazyGlobePickIndex,reconcileGlobeFillPickIndex}=await import('../../../src/rendering/globe-object-query.js');
+  let builds=0;
+  const lazy=lazyGlobePickIndex(()=>{builds++;return createGlobePacketIndex([],()=>null);});
+  assert.equal(builds,0);assert.deepEqual(lazy.query(()=>true),[]);
+  assert.deepEqual(lazy.query(()=>true),[]);assert.equal(builds,1);
+  const row=()=>({key:'same',mesh:{packet:{spatialBounds:[-1,-1,-1,1,1,1]}}});
+  const a=row(),b=row(),required=[a];
+  const first=reconcileGlobeFillPickIndex(null,required,[a]);
+  const next=reconcileGlobeFillPickIndex(first,required,[b]);
+  assert.notEqual(next.index,first.index);
+  assert.equal(next.index.query(()=>true)[0],b);
+});
