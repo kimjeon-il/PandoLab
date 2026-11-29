@@ -1052,3 +1052,50 @@ test('large immutable packet stress preserves all triangles and river segments',
   }
   assert.equal(triangles,1_048_576);assert.equal(vertices,3_145_728);assert.equal(segments,1_048_576);
 });
+
+
+test('unchanged outline owner bytes do not require a dynamic upload on reactivation',async()=>{
+  const {planGlobeOutlineRoleWrites}=await import('../../../src/rendering/globe-outline-cache.js');
+  const groups=Uint16Array.of(2,2,3,3,2,3),roles=new Map([[2,{code:2}],[3,{code:4}]]);
+  const ranges=Uint32Array.of(0,3,4,6),output=Uint16Array.of(2,2,4,2,4,0);
+  assert.deepEqual(planGlobeOutlineRoleWrites(ranges,groups,roles,output),[]);
+  roles.set(3,{code:3});
+  const writes=planGlobeOutlineRoleWrites(ranges,groups,roles,output);
+  assert.deepEqual(writes,[{first:2,end:3,offset:2,code:3},{first:4,end:5,offset:4,code:3}]);
+  for(const {first,end,code}of writes)output.fill(code,first,end);
+  assert.deepEqual(planGlobeOutlineRoleWrites(ranges,groups,roles,output),[]);
+});
+
+test('frame snapshot readback skips motion and unchanged settled views',async()=>{
+  const {createGlobeFramePreservation}=await import('../../../src/rendering/globe-frame-preservation.js');
+  let time=1000,captures=0;
+  const element=()=>({width:1,height:1,dataset:{},style:{},isConnected:false,setAttribute(){},remove(){this.isConnected=false;},getContext(){return {transferFromImageBitmap(){}};}});
+  const canvas={width:800,height:600,ownerDocument:{createElement:element}};
+  const pres=createGlobeFramePreservation({canvas,host:{appendChild(el){el.isConnected=true;}},maxBytes:10_000_000,now:()=>time,
+    residency:{set(){},remove(){},reserve:()=>()=>{},isUnderPressure:()=>false},
+    captureBitmap:async()=>{captures++;return {width:800,height:600,close(){}};}});
+  assert.equal(pres.capture(1,1,{force:true,pose:'a'}),true);
+  for(let i=0;i<6;i++)await Promise.resolve();
+  time+=2000;assert.equal(pres.capture(1,2,{moving:true,pose:'b'}),false);
+  assert.equal(pres.capture(1,3,{pose:'b'}),true);
+  for(let i=0;i<6;i++)await Promise.resolve();
+  time+=2000;assert.equal(pres.capture(1,4,{pose:'b'}),false);assert.equal(captures,2);
+  pres.show(1);assert.equal(pres.stats().frameId,3);assert.equal(pres.stats().visible,true);pres.dispose();
+});
+
+test('deferred pan retains the full accumulated endpoint through bounded catch-up steps',async()=>{
+  const {createGlobeViewerInput}=await import('../../../src/map/globe-viewer-input.js');
+  let time=0,distance=0;
+  const listeners=new Map(),make=()=>({view:{zoom:4,center:[0,0]},frame:{center:[400,300]},
+    drag(from,to){distance+=to[0]-from[0];return make();}});
+  let camera=make();const viewport={width:800,height:600};
+  const input=createGlobeViewerInput({getCamera:()=>camera,getViewport:()=>viewport,setCamera:next=>{camera=next;},
+    invalidate(){},beforeMovement(){},onMovementStart(){},onMovementEnd(){},now:()=>time,reducedMotion:()=>true});
+  input.attach({addEventListener:(type,fn)=>listeners.set(type,fn),getBoundingClientRect:()=>({left:0,top:0}),setPointerCapture(){}});
+  const pointer=(type,x)=>listeners.get(type)({type,button:0,pointerId:1,clientX:x,clientY:300});
+  pointer('pointerdown',100);time=16;pointer('pointermove',300);input.flushInput();input.onFrameDeferred();
+  time=32;pointer('pointermove',750);pointer('pointerup',750);
+  input.onFramePresented();
+  let steps=0;while(input.frameStats().pending&&steps++<20){const before=distance;input.flushInput();assert.ok(distance-before<=64.001);input.onFramePresented();}
+  assert.equal(distance,650);assert.equal(input.isMoving(),false);input.dispose();
+});

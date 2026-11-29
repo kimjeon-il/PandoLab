@@ -2,7 +2,7 @@
 // copy of a previously accepted frame is not a new geographic presentation.
 export function createGlobeFramePreservation({canvas,host,residency,maxBytes,captureBitmap=globalThis.createImageBitmap?.bind(globalThis),now=()=>performance.now()}){
   let snapshot=null,pending=null,wanted=null,epoch=0,closed=false,lastAttempt=-Infinity,lastMoving=false;
-  const counters={captures:0,skipped:0,failed:0,shows:0};
+  const counters={captures:0,skipped:0,motionSkips:0,unchangedSkips:0,failed:0,shows:0};
   const key={};
   function detach(){snapshot?.element.remove();}
   function drop(){detach();if(snapshot){snapshot.element.width=snapshot.element.height=1;snapshot=null;}residency.remove(key);}
@@ -13,14 +13,18 @@ export function createGlobeFramePreservation({canvas,host,residency,maxBytes,cap
     if(visible&&!snapshot.element.isConnected){host.appendChild(snapshot.element);counters.shows++;}
     else if(!visible)detach();
   }
-  function show(generation){if(closed)return;wanted=generation;sync();}
-  function hide(){wanted=null;sync();}
-  function capture(generation,frameId,{moving=false,force=false}={}){
-    if(closed||pending||!captureBitmap)return false;
-    const time=now(),interval=moving?1000:350,settled=lastMoving&&!moving;
+  function show(generation){if(closed||wanted===generation)return;wanted=generation;sync();}
+  function hide(){if(wanted===null)return;wanted=null;sync();}
+  function capture(generation,frameId,{moving=false,force=false,pose=null}={}){
+    if(closed||!captureBitmap)return false;
+    const time=now(),settled=lastMoving&&!moving;
     lastMoving=moving;
-    if(!force&&!settled&&time-lastAttempt<interval)return false;
-    if(!force&&time-lastAttempt<100)return false;
+    // Canvas readback can synchronously wait for GPU completion. Preserve
+    // the most recent settled frame throughout a gesture instead.
+    if(moving&&!force){counters.motionSkips++;return false;}
+    if(pending)return false;
+    if(!force&&snapshot?.generation===generation&&pose!==null&&snapshot.pose===pose){counters.unchangedSkips++;return false;}
+    if(!force&&!settled&&time-lastAttempt<350)return false;
     lastAttempt=time;
     const width=canvas.width,height=canvas.height,bytes=width*height*4;
     if(!bytes||bytes>maxBytes||residency.isUnderPressure()){counters.skipped++;return false;}
@@ -41,7 +45,7 @@ export function createGlobeFramePreservation({canvas,host,residency,maxBytes,cap
         const target=element.getContext('bitmaprenderer');
         if(target)target.transferFromImageBitmap(bitmap);
         else {const ctx=element.getContext('2d');if(!ctx)throw Error('Frame snapshot context unavailable');ctx.drawImage(bitmap,0,0);}
-        drop();snapshot={element,bytes,generation,frameId,at:time};counters.captures++;sync();
+        drop();snapshot={element,bytes,generation,frameId,pose,at:time};counters.captures++;sync();
       }finally{bitmap.close?.();}
     }).catch(()=>{counters.failed++;}).finally(()=>{release();if(pending===job)pending=null;});
     return true;

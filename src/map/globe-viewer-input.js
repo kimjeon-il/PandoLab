@@ -78,14 +78,9 @@ export function createGlobeViewerInput({
       const accumulated=target.zoom+zoom;
       target.zoom=Number.isFinite(current)?clamp(accumulated,-2-current-other,22-current-other):accumulated;
     }
-    if(waitingForFrame||catchingUp){
-      const viewport=getViewport(),limit=Math.min(256,Math.min(viewport.width,viewport.height)*.45);
-      const dx=target.to[0]-target.from[0],dy=target.to[1]-target.from[1],distance=Math.hypot(dx,dy);
-      if(kind!=='wheel'&&distance>limit){
-        target.from=[target.to[0]-dx*limit/distance,target.to[1]-dy*limit/distance];backlogStats.coalescedGestures++;
-      }
-      if(Math.abs(target.zoom)>.85){target.zoom=clamp(target.zoom,-.85,.85);backlogStats.coalescedGestures++;}
-    }
+    // Keep the cumulative endpoint/zoom intent. The queue is already
+    // bounded in entries; only the applied camera step is limited.
+    // Clipping the pending distance discarded displacement on slow draws.
     if(waitingForFrame&&now()-waitingSince>=200){waitingForFrame=false;backlogStats.retargets++;invalidate('three-camera-retarget');}
     else if(first&&!waitingForFrame)invalidate('three-camera-input');
   }

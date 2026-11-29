@@ -32,6 +32,21 @@ export function buildGlobeOutlinePointSubset(packet, ranges) {
   return {points:new Float32Array(words.slice(0, pointCount*6).buffer), endpointIndices, segmentOffsets, count};
 }
 
+// The destination stream may have been hidden and made active again
+// without changing either its geometry or its role bytes. Compare the
+// actual contents, not only the selection revision, before uploading.
+export function planGlobeOutlineRoleWrites(ranges,sourceGroups,roles,output){
+  const writes=[];let offset=0;
+  for(let i=0;i<ranges.length;i+=2)for(let id=ranges[i];id<ranges[i+1];id++,offset++){
+    const code=roles.get(sourceGroups[id]).code;
+    if(output[offset]===code)continue;
+    const last=writes.at(-1);
+    if(last&&last.end===offset&&last.code===code)last.end++;
+    else writes.push({first:offset,end:offset+1,offset,code});
+  }
+  return writes;
+}
+
 export function outlineInstanceCapacity(current, needed, limit) {
   if (needed>limit)throw Error('Outline selection exceeds chunk capacity');
   return globeBufferCapacity(current, needed, limit, 32, current);
@@ -181,7 +196,8 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
       const rangesChanged = gpu.ranges!==selected.ranges, rolesChanged = gpu.roleRevision!==chunk.roleRevision;
       if (rangesChanged||rolesChanged) {
         const writes=planGlobeCompactionUpdates(selected.ranges,gpu.ranges??new Uint32Array());
-        const uploadBytes=estimateGlobeDrawWriteBytes(writes,gpu.direct?48:8)+(rolesChanged?selected.count*2:estimateGlobeDrawWriteBytes(writes,2));
+        const roleWrites=planGlobeOutlineRoleWrites(selected.ranges,part.ownerGroups,chunk.roles,output.ownerGroups);
+        const uploadBytes=estimateGlobeDrawWriteBytes(writes,gpu.direct?48:8)+estimateGlobeDrawWriteBytes(roleWrites,2);
         if (uploadBytes&&gpuFrameBudget&&!gpuFrameBudget.admitCompaction(uploadBytes,1)) {hideMesh(chunk);continue;}
         for (const {first, end, offset} of writes) {
           let dst = offset;
@@ -196,16 +212,11 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
               const at = subset.segmentOffsets[id]*2;
               output.endpointIndices[dst*2] = subset.endpointIndices[at]; output.endpointIndices[dst*2+1] = subset.endpointIndices[at+1];
             }
-            output.ownerGroups[dst] = chunk.roles.get(part.ownerGroups[id]).code;
           }
         }
         for (const name of gpu.names)stats.compactionUploadBytes+=applyGlobeDrawWrites(mesh.geometry.getAttribute(name), writes);
-        if (rolesChanged) {
-          let offset = 0;
-          for (let i = 0; i<selected.ranges.length; i+=2)for (let id = selected.ranges[i]; id<selected.ranges[i+1]; id++)
-            output.ownerGroups[offset++] = chunk.roles.get(part.ownerGroups[id]).code;
-          stats.compactionUploadBytes+=applyGlobeDrawWrites(mesh.geometry.getAttribute('ownerGroup'), [{first:0, end:selected.count, offset:0}]);
-        }else stats.compactionUploadBytes+=applyGlobeDrawWrites(mesh.geometry.getAttribute('ownerGroup'), writes);
+        for(const {first,end,code} of roleWrites)output.ownerGroups.fill(code,first,end);
+        stats.compactionUploadBytes+=applyGlobeDrawWrites(mesh.geometry.getAttribute('ownerGroup'),roleWrites);
         gpu.ranges = selected.ranges; gpu.roleRevision = chunk.roleRevision; markChunk(chunk);
       }
       stats.submittedSegments+=selected.count;stats.visibleRanges+=selected.leaves;

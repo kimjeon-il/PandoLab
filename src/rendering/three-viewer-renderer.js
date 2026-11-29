@@ -431,7 +431,12 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       planChanged=geometry.publish(draw,first);
     })) {drawing.discard(); return false;}
     if (!firstCanonicalFrame)firstCanonicalFrame=true;
-    afterPublication('frame-preservation',()=>{framePreserver.hide();framePreserver.capture(generation,frame.frameId,{moving:input.isMoving(),force:first||draw.month!==publishedMonth});});
+    afterPublication('frame-preservation',()=>{
+      framePreserver.hide();
+      const moving=input.isMoving(),force=first||draw.month!==publishedMonth;
+      const pose=moving&&!force?null:JSON.stringify([draw.month,draw.camera.view,draw.viewport.width,draw.viewport.height,draw.viewport.dpr]);
+      framePreserver.capture(generation,frame.frameId,{moving,force,pose});
+    });
     if(draw.residentOnly){
       afterPublication('cache-retirement',()=>reconcileResidency({moving:true}));
       revision++;optionalWork('render-observer',()=>input.emit('render'));input.onFramePresented();return true;
