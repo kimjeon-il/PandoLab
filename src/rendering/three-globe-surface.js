@@ -313,7 +313,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     // Include the end cap and normal expansion in both screen axes.
     return 2*(radius+margin.value)+1;
   }
-  const admitNone = () => false;
+  const admitNone = () => false, admitAll = () => true;
   const countryOwnerVisible = slot => slot<0||countryVisible[slot]===1;
   const borderOwnerVisible = slot => slot<0||borderBytes[slot]!==0;
   function localOwnerRevision(slots, versions, current) {
@@ -359,7 +359,10 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     }
     const count = packet.count;
     const resource = spatialResource(drawParts.map(row => row.mesh), null, (getCuller, currentZoom, stats) => {
-      const cull = currentZoom>=(options.minZoom??-2)?getCuller(strokePadding(options, maxWidth)):admitNone;
+      // Required strokes are immutable at the viewport-chunk level. The
+      // shader clips them to the live camera; only owner changes can require
+      // compaction. Optional detail retains its finer culling.
+      const cull = !options.optional?admitAll:currentZoom>=(options.minZoom??-2)?getCuller(strokePadding(options, maxWidth)):admitNone;
       stats.segments+=count; stats.strokeBatches+=drawParts.length;
       let complete=true;
       for (const batch of drawParts) {
@@ -444,7 +447,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     }));
     const primitiveCount = packet.indices.length/3;
     const mesh = createGlobeMesh(THREE, sourceGeometry, [material], order);
-    let priorSelection = new Uint32Array(), submitted = 0, visibleLeaves = 0, totalLeaves = parts.reduce((sum, row) => sum+row.index.leafCount, 0), activeCalls = 0;
+    let residentSelection=false, priorSelection = new Uint32Array(), submitted = 0, visibleLeaves = 0, totalLeaves = parts.reduce((sum, row) => sum+row.index.leafCount, 0), activeCalls = 0;
     function releaseDynamic() {
       if (!dynamicGeometry)return;
       for (const key of Object.keys(attributes))dynamicGeometry.deleteAttribute(key);
@@ -500,7 +503,20 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       stats.rewrittenBlocks+=new Set(writes.map(write=>Math.floor(write.first/globeDrawBlockSize(primitiveCount)))).size;
       return true;
     }
-    const resource = spatialResource([mesh], material, (getCuller, currentZoom, stats) => {
+    const resource = spatialResource([mesh], material, (getCuller, currentZoom, stats, residentOnly=false) => {
+      // The immutable index is already uploaded. During motion, submit the
+      // admitted chunk without rewriting its indices or visiting its leaves.
+      if (residentOnly) {
+        if (mesh.geometry!==sourceGeometry||submitted!==primitiveCount||activeCalls!==1) {
+          mesh.geometry=sourceGeometry;setGroups(sourceGeometry,[{start:0,count:packet.indices.length}]);
+          submitted=primitiveCount;activeCalls=1;visibleLeaves=totalLeaves;
+          // Force the settled selection to reapply even if its leaves are unchanged.
+          residentSelection=true;
+        }
+        mesh.visible=primitiveCount>0;stats.triangles+=primitiveCount;stats.submittedTriangles+=primitiveCount;
+        stats.ranges+=totalLeaves;stats.visibleRanges+=totalLeaves;stats.meshDrawCalls+=primitiveCount?1:0;
+        stats.immutableIndexTriangles+=primitiveCount;return true;
+      }
       const cull = currentZoom>=minZoom?getCuller(0):admitNone;
       let changed = false, count = 0, leaves = 0;
       const selections = parts.map(row => {
@@ -508,7 +524,8 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
         changed||=selected.changed; count+=selected.count; leaves+=selected.leaves;
         return {ranges:selected.ranges, offset:row.offset};
       });
-      if (changed) {
+      if (changed||residentSelection) {
+        residentSelection=false;
         const {ranges} = mergeGlobeDrawRanges(selections);
         if (!count) {priorSelection=ranges;submitted=count;visibleLeaves=leaves;resource.markFootprint();activeCalls=0;mesh.visible=false;}
         else if (ranges.length<=4) {
@@ -913,7 +930,23 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       for (const resource of shown)resource.setInitialLayer(false);
     }
   }
+  let residentDrawMode=false;
+  function hasActivePair(rows,parts) {return activeTerritoryInput===rows&&activePhysical===parts;}
+  function drawResident(globeCamera,width,height,rows,parts) {
+    if (!hasActivePair(rows,parts)||!countryTextureUploaded||!hydroUploaded||countryPendingFull||hydroPendingFull||countryDirtySlots.size||hydroDirtySlots.size)return false;
+    for (const resource of activeSpatialResources)if(!resource.optional&&!resource.drawReady)return false;
+    updateGpuCamera(globeCamera,width,height);
+    const stats=emptySpatialStats();
+    for (const resource of activeSpatialResources)if(!resource.optional)resource.update(()=>admitAll,globeCamera.view.zoom,stats,true);
+    if(!residentDrawMode){
+      for(const resource of activeSpatialResources)if(resource.optional)resource.hideObjects();
+      for(const outline of paintedOutlines)outline.suppress();
+      labels.suppress();residentDrawMode=true;
+    }
+    spatialStats=stats;renderer.render(scene,camera);return true;
+  }
   function draw(globeCamera,width,height,activeLimits=null,allowOptional=true,minimumReserved=false,optionalFaults=new Map()) {
+    residentDrawMode=false;
     updateGpuCamera(globeCamera,width,height);
     const {frame,view}=globeCamera;
     if (globeCamera!==cullingCamera||width!==cullingWidth||height!==cullingHeight) {
@@ -998,7 +1031,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     texture.dispose(); hydroTexture.dispose(); hydroCopier.dispose();
     renderer.dispose();
   }
-  return Object.freeze({resize,draw,drawInitialGlobe,releaseInitialGlobe,beginGpuFrame,prepareGpuFrame,prepareStaticGpuResources,
+  return Object.freeze({resize,draw,drawResident,hasActivePair,drawInitialGlobe,releaseInitialGlobe,beginGpuFrame,prepareGpuFrame,prepareStaticGpuResources,
     activateTerritorialChunks,activatePhysicalContext,commitGpuActivations,cancelGpuActivations,commitGpuPublication,gpuFrameStats:()=>gpuFrameBudget.stats(),setPalette, setCountryPaint, restoreCountryPaint, installGraticule, hasGraticule:()=>Boolean(graticule||graticulePacket), installBaseBorders, hasBaseBorders:() => baseBordersInstalled, installOutlines, hasOutlines:slot => outlineCache.has(slot), setOutlinePaint, setHydroPaint, setLayerVisibility, attachRiverDetail, prepareLabels, trimResidency, cacheStats, labels, dispose,
     drawCalls:() => renderer.info.render.calls, hydroUploadStats:() => ({...hydroUploadStats}), spatialStats:() => ({...spatialStats})});
 }
