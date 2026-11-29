@@ -12,6 +12,7 @@ export function createGlobeLabelContent({
   const dirtyCountryLabels = new Set(), countryLabels = new Map();
   let allCountryLabelsDirty = true, labelContentDirty = true, placeLabelContentDirty = true;
   let countryLabelList = [], placeLabelList = [], selection = null, placeCandidateUpdates = 0;
+  let lastPlaceCamera=null,lastPlaceZoom=null,lastPlaceUpdate=-Infinity,lastNamesVisible=null,lastPlacesVisible=null;
   function invalidate({countries = true, places = true} = {}) {
     labelContentDirty = true;
     if (countries)allCountryLabelsDirty = true;
@@ -23,6 +24,14 @@ export function createGlobeLabelContent({
     const next = (value?.selection?.items??[]).filter(ref => ref.domain==='label').map(ref => ref.key);
     if (prior.length!==next.length||prior.some((key, i) => key!==next[i]))invalidate({countries:false});
     selection = value;
+  }
+  function refreshView({camera,view,moving=false,now=performance.now()}){
+    const names=territorialNamesVisible(state)&&view.zoom>=COUNTRY_LABEL_MIN_ZOOM;
+    const places=state.layerVisibility.labels!==false&&view.zoom>=PLACE_DISPLAY_ZOOM_FLOOR;
+    if(names!==lastNamesVisible||places!==lastPlacesVisible){
+      lastNamesVisible=names;lastPlacesVisible=places;invalidate({countries:names,places:true});
+    }
+    if(places&&camera!==lastPlaceCamera&&(!moving||now-lastPlaceUpdate>=100||lastPlaceZoom===null||Math.abs(view.zoom-lastPlaceZoom)>=.5))invalidate({countries:false});
   }
   function update({surface, camera, view, features, activeSlots, fontReady, needed}) {
     if (!needed||!fontReady) {surface.labels.setCandidateGroups([], []); labelContentDirty = false; return;}
@@ -57,14 +66,14 @@ export function createGlobeLabelContent({
         marker:['capital','city','town'].includes(row.source.kind)?row.source.kind:'',
         minZoom:row.minZoom, maxZoom:row.maxZoom, lines:row.rows.map(label => label.text)}];
       });
-      placeLabelContentDirty = false; placeCandidateUpdates++;
+      placeLabelContentDirty = false; lastPlaceCamera=camera;lastPlaceZoom=view.zoom;lastPlaceUpdate=performance.now();placeCandidateUpdates++;
     }
     surface.labels.setCandidateGroups(namesVisible?countryLabelList:[], view.zoom>=PLACE_DISPLAY_ZOOM_FLOOR&&state.layerVisibility.labels!==false?placeLabelList:[]); labelContentDirty = false;
   }
-  function clear() {countryLabels.clear(); countryLabelList = []; dirtyCountryLabels.clear(); placeLabelList = [];}
+  function clear() {countryLabels.clear(); countryLabelList = []; dirtyCountryLabels.clear(); placeLabelList = [];lastPlaceCamera=null;lastPlaceZoom=null;lastPlaceUpdate=-Infinity;lastNamesVisible=lastPlacesVisible=null;}
   function resetProject() {clear(); invalidate();}
   return Object.freeze({
-    invalidate, markCountrySlot, setSelection, update, resetProject,
+    invalidate, markCountrySlot, setSelection, refreshView, update, resetProject,
     needsUpdate:() => labelContentDirty, pendingCountrySlots:() => dirtyCountryLabels.size,
     stats:() => ({placeCandidateUpdates}), dispose:clear,
   });

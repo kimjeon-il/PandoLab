@@ -178,7 +178,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     beforeMovement:()=>{cancelPressureRecoveryTimer();cancelNeighborPrefetch();navigationPrefetch.cancel();},
     onMovementStart:() => deps.domains.renderingDomain.beginInteraction('three-move'),
     onMovementEnd:() => {
-      onWorldFitChange();labelContent.invalidate();
+      onWorldFitChange();labelContent.invalidate({countries:false});
       deps.domains.renderingDomain.endInteraction('three-move-end');
       invalidate('three-motion-refine');schedulePressureRecovery();
     },

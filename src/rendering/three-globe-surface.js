@@ -55,8 +55,8 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     renderer.setPixelRatio(dpr);
     renderer.setSize(width, height, false);
   }
-  function prepareLabels(globeCamera,width,height,requireComplete=false,candidateLimit=Infinity) {
-    return labels.update(globeCamera,width,height,createGlobeRangeCuller(globeCamera.frame,width,height),requireComplete,candidateLimit);
+  function prepareLabels(globeCamera,width,height,requireComplete=false,candidateLimit=Infinity,options) {
+    return labels.update(globeCamera,width,height,createGlobeRangeCuller(globeCamera.frame,width,height),requireComplete,candidateLimit,options);
   }
   function beginGpuFrame(frameId) {gpuFrameBudget.beginFrame(frameId);}
   function cameraCuller(globeCamera,width,height){
@@ -82,7 +82,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     updateGpuCamera(globeCamera,width,height);const phase=preview.draw(globeCamera,width,height);if(phase)visibleDrawCalls=renderer.info.render.calls;return phase;
   }
   // Resident and newly activated frames share one cull/submit path.
-  function prepareDraw(globeCamera,width,height,allowOptional=true,optionalFaults=new Map(),residentOnly=false,keepOutlines=false){
+  function prepareDraw(globeCamera,width,height,allowOptional=true,optionalFaults=new Map(),residentOnly=false,keepOutlines=false,keepLabels=false){
     updateGpuCamera(globeCamera,width,height);
     if(!paint.flush())return false;
     const stats=emptySpatialStats(),getCuller=cameraCuller(globeCamera,width,height);
@@ -91,11 +91,11 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     const allowed=kind=>allowOptional&&!optionalFaults.has('draw')&&!optionalFaults.has(kind);
     geometry.updateOutlines(getCuller,stats,keepOutlines||allowed('outlines'),residentOnly);
     if(optionalFaults.has('outlines'))geometry.suppressOutlines();
-    if(allowed('labels')){
+    if((keepLabels||allowed('labels'))&&!optionalFaults.has('labels')&&!optionalFaults.has('draw')){
       try{labels.flushUploads();}catch(cause){labels.suppress();onOptionalError('labels',cause);}
     }else if(residentOnly&&!optionalFaults.has('labels')&&!optionalFaults.has('draw'))labels.pause();
     else labels.suppress();
-    return {stats,requiredStats,allowOptional:allowOptional||keepOutlines,optionalFaults};
+    return {stats,requiredStats,allowOptional:allowOptional||keepOutlines||keepLabels,optionalFaults};
   }
   function submitPreparedDraw(prepared){
     const {stats,requiredStats,allowOptional,optionalFaults}=prepared;
@@ -115,9 +115,9 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     }
     geometry.finishSubmission();visibleDrawCalls=renderer.info.render.calls;return true;
   }
-  function drawResident(globeCamera,width,height,rows,parts,keepOutlines=false){
+  function drawResident(globeCamera,width,height,rows,parts,keepOutlines=false,keepLabels=false,optionalFaults=new Map()){
     if(!geometry.hasActivePair(rows,parts)||!paint.ready())return false;
-    const prepared=prepareDraw(globeCamera,width,height,false,new Map(),true,keepOutlines);
+    const prepared=prepareDraw(globeCamera,width,height,false,optionalFaults,true,keepOutlines,keepLabels);
     return Boolean(prepared&&submitPreparedDraw(prepared));
   }
   function trimResidency({trimLabels=true}={}){

@@ -59,8 +59,9 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     const residentDraw=()=>{
       if(!canRetainPublishedWorld()||!surface||!camera||!viewport||frame.projectGeneration!==generation||
         paint.needsUpdate()||!surface.hasActivePair(geometry.publishedBase.parts,geometry.publishedPhysical,geometry.territories.view))return false;
+      const keepLabels=prepareFrameLabels(lastAdmission?.limits.labelCandidates??0,true,!optionalPressureBlocked);
       return metrics.run('three.resident-submit',()=>surface.drawResident(camera,viewport.width,viewport.height,geometry.publishedBase.parts,geometry.publishedPhysical,
-        outlines.canRetain(currentGeometryLod())&&!optionalPressureBlocked));
+        outlines.canRetain(currentGeometryLod())&&!optionalPressureBlocked,keepLabels,optionalFaults));
     };
     // Do not paint a newly exposed area with an incomplete old world. Hold
     // the last complete canvas until coverage and resources are verified.
@@ -167,6 +168,17 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     if(!submitted)return defer();
     return completeFrame(renderBase,renderPhysical);
 
+    function prepareFrameLabels(limit,motion,allowed){
+      if(!allowed||optionalFaults.has('labels')||optionalFaults.has('draw'))return false;
+      return optionalWork('labels',()=>{
+        const needed=labelFont.needed(),fontAvailable=labelFont.ensure(needed);
+        labelContent.refreshView({camera,view,moving:motion});
+        if(labelContent.needsUpdate())metrics.run('three.label-content',()=>labelContent.update({
+          surface,camera,view,features:geometry.features,activeSlots:geometry.activeSlots,fontReady:fontAvailable&&labelFont.ready(),needed}));
+        surface.prepareLabels(camera,viewport.width,viewport.height,false,limit,{moving:motion});
+        return true;
+      },false);
+    }
     function prepareSurface(){
     const requiredCost=activeCost(renderBase.plan,renderPhysical.plan);
     if(lastCamera!==camera||acceptedTerritories!==geometry.territories||acceptedPhysical!==renderPhysical)onPickingChanged();
@@ -176,19 +188,9 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     const allowOptional=!moving&&allowAncillary;
     const gridCost=gridWanted?estimateGlobePlanCost(gridBudgetRows):emptyGlobeCost();
     const requiredWithGrid=sumGlobeCosts(requiredCost,gridCost);
-    const allowLabels=allowOptional&&!optionalFaults.has('labels');
-    let labelLimit=allowLabels?admission.limits.labelCandidates:0;
-    if (allowLabels) {
-      optionalWork('labels',()=>{
-        const fontAvailable=labelFont.ensure(labelFont.needed());
-        if (labelContent.needsUpdate())metrics.run('three.label-content',()=>labelContent.update({
-          surface,camera,view,features:geometry.features,activeSlots:geometry.activeSlots,fontReady:fontAvailable&&labelFont.ready(),needed:labelFont.needed()}));
-        surface.prepareLabels(camera,viewport.width,viewport.height,false,labelLimit);
-      });
-    } else {
-      if(!moving||optionalPressureBlocked){labelFont.ensure(false);labelContent.invalidate();}
-    }
-    if (!allowLabels||optionalFaults.has('labels'))labelLimit=0;
+    const labelLimit=allowAncillary&&!optionalFaults.has('labels')?admission.limits.labelCandidates:0;
+    const keepLabels=prepareFrameLabels(labelLimit,moving,allowAncillary);
+    if(!keepLabels&&optionalPressureBlocked)labelContent.invalidate({countries:false});
     const keepOutlines=moving&&outlines.canRetain(admission.lod)&&!optionalPressureBlocked&&!optionalFaults.has('outlines');
     if(!moving)optionalWork('outlines',()=>outlines.request(admission,requiredWithGrid,allowOptional&&!optionalFaults.has('outlines')));
     else if(optionalPressureBlocked||outlines.needsCancel(admission.lod)){if(outlines.hasWork())outlines.cancel();}
@@ -197,7 +199,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       limits:admission.limits,
       required:admission.cost,active:requiredCost,transitionBytes:admission.transitionBytes,gpuFrame:surface.gpuFrameStats(),optional:{outlineOmitted:outlines.omitted(),allowed:allowOptional}};
     return metrics.run('three.prepare-surface',()=>surface.prepareDraw(camera,viewport.width,viewport.height,
-      allowOptional,optionalFaults,moving,keepOutlines));
+      allowOptional,optionalFaults,moving,keepOutlines,keepLabels));
     }
   }
   const detailRowsByPhysical=new WeakMap(),noDetails=Object.freeze([]);
