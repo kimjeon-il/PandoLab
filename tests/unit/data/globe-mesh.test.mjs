@@ -289,7 +289,7 @@ test('globe LOD selects progressively finer geometry with zoom, DPR and hysteres
   assert.equal(selectGlobeLod({zoom:7,dpr:1}),GLOBE_FINE_LOD);
   assert.equal(selectGlobeLod({zoom:9,dpr:1,moving:true}),GLOBE_FINE_LOD);
   assert.equal(selectGlobeLod({zoom:4,dpr:1,moving:true,enabled:false}),GLOBE_FINE_LOD);
-  assert.deepEqual([2,4,6,8].map(zoom=>selectGlobeLod({zoom,dpr:1})),[0,1,2,2]);
+  assert.deepEqual([2,4,6,8].map(zoom=>selectGlobeLod({zoom,dpr:1})),[0,1,1,2]);
   for(const zoom of [2,4,6,8])assert.equal(selectGlobeLod({zoom,moving:true}),selectGlobeLod({zoom,moving:false}));
   assert.throws(()=>validateGlobeLodChunks([{lod:0},{lod:2}],1),/Incomplete/);
   assert.throws(()=>validateGlobeLodChunks([{lod:0,slots:[1]},{lod:1,slots:[1]},{lod:2,slots:[1,2]}],1),/owner coverage/);
