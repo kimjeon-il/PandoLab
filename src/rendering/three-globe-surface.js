@@ -891,8 +891,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     initialGlobe.material.uniforms.landMask.value.dispose();initialGlobe.material.dispose();
     initialGlobe=null;initialGlobeUploaded=false;
   }
-  function drawInitialGlobe(globeCamera,width,height,frameId,{territorial=false}={}) {
-    beginGpuFrame(frameId);
+  function prepareInitialGlobe(globeCamera,width,height) {
     updateGpuCamera(globeCamera,width,height);
     if (!initialGlobe) {
       const bytes=initialLandMask.width*initialLandMask.height;
@@ -915,8 +914,16 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     if (!initialGlobeUploaded) {
       const mask=initialGlobe.material.uniforms.landMask.value;
       if(!gpuFrameBudget.admitUpload(geometryUploadBytes(initialGlobe.geometry)+mask.image.data.byteLength,2))return null;
-      mask.needsUpdate=true;
+      mask.needsUpdate=true;renderer.initTexture(mask);
+      const previousMask=camera.layers.mask;
+      try {camera.layers.set(1);stageGpuMesh(initialGlobe);}finally{camera.layers.mask=previousMask;}
+      initialGlobeUploaded=true;
     }
+    return true;
+  }
+  function drawInitialGlobe(globeCamera,width,height) {
+    if(!initialGlobeUploaded||!initialGlobe)return null;
+    updateGpuCamera(globeCamera,width,height);
     const {frame,view}=globeCamera,u=initialGlobe.material.uniforms;
     u.viewSize.value.set(width,height);
     u.viewCenter.value.set(frame.center[0],height-frame.center[1]);
@@ -927,34 +934,15 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     u.landColor.value.set(palette.loadingSurface?.land??palette.defaultLand);
     u.oceanColor.value.set(palette.loadingSurface?.ocean??palette.ocean);
     u.gridColor.value.set(palette.strokes.country.color);
-    // The draft may include only the current Core-approved territorial
-    // resources which have completed their own GPU stage. It never draws
-    // older physical resources, labels or publishes a pick/readiness receipt.
-    const shown=[];
+    // Startup/error previews submit only the already uploaded land mask.
+    // Canonical territorial and water geometry are activated atomically.
     const previousMask=camera.layers.mask;
-    try {
-      if (territorial&&flushCountryPaint()) {
-        const stats=emptySpatialStats(),cullers=new Map();
-        const getCuller=padding=>{
-          if (!cullers.has(padding))cullers.set(padding,createGlobeRangeCuller(frame,width,height,padding));
-          return cullers.get(padding);
-        };
-        for (const resource of [...activeBase,...activeBorders])if (resource.visible) {
-          if (resource.update(getCuller,view.zoom,stats)!==false) {
-            resource.setInitialLayer(true);shown.push(resource);
-          }
-        }
-      }
-      camera.layers.set(1);
-      renderer.render(scene,camera);initialGlobeUploaded=true;
-      return shown.length?'territories':'globe';
-    } finally {
-      camera.layers.mask=previousMask;
-      for (const resource of shown)resource.setInitialLayer(false);
-    }
+    try {camera.layers.set(1);renderer.render(scene,camera);return 'globe';}
+    finally {camera.layers.mask=previousMask;}
   }
   let residentDrawMode=false;
-  function hasActivePair(rows,parts) {return activeTerritoryInput===rows&&activePhysical===parts;}
+  function hasActivePair(rows,parts,view=activeView) {return activeTerritoryInput===rows&&activePhysical===parts&&activeView===view;}
+  function hasWarmActivePair(rows,parts,view){return hasActivePair(rows,parts,view)&&countryTextureUploaded&&hydroUploaded;}
   function drawResident(globeCamera,width,height,rows,parts) {
     if (!hasActivePair(rows,parts)||!countryTextureUploaded||!hydroUploaded||countryPendingFull||hydroPendingFull||countryDirtySlots.size||hydroDirtySlots.size)return false;
     for (const resource of activeSpatialResources)if(!resource.optional&&!resource.drawReady)return false;
@@ -968,7 +956,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     }
     spatialStats=stats;renderer.render(scene,camera);return true;
   }
-  function draw(globeCamera,width,height,activeLimits=null,allowOptional=true,minimumReserved=false,optionalFaults=new Map(),residentOnly=false) {
+  function prepareDraw(globeCamera,width,height,activeLimits=null,allowOptional=true,minimumReserved=false,optionalFaults=new Map(),residentOnly=false) {
     residentDrawMode=false;
     updateGpuCamera(globeCamera,width,height);
     const {frame,view}=globeCamera;
@@ -1031,7 +1019,11 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
       catch(cause){labels.suppress();onOptionalError('labels',cause);}
     } else labels.suppress();
     if (activeLimits&&!globeCostFits({...actual(),drawCalls:actual().drawCalls+labels.drawCalls()},activeLimits))labels.suppress();
-    spatialStats=stats;
+    return {stats,requiredStats,allowOptional,optionalFaults};
+  }
+  function submitPreparedDraw(prepared,globeCamera,width,height) {
+    const {stats,requiredStats,allowOptional,optionalFaults}=prepared;
+    updateGpuCamera(globeCamera,width,height);spatialStats=stats;
     try {renderer.render(scene,camera);}
     catch (cause) {
       if (!allowOptional||optionalFaults.has('draw'))throw cause;
@@ -1054,7 +1046,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     texture.dispose(); hydroTexture.dispose(); hydroCopier.dispose();
     renderer.dispose();
   }
-  return Object.freeze({resize,draw,drawResident,hasActivePair,drawInitialGlobe,releaseInitialGlobe,beginGpuFrame,prepareGpuFrame,prepareStaticGpuResources,
+  return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,hasActivePair,hasWarmActivePair,prepareInitialGlobe,drawInitialGlobe,releaseInitialGlobe,beginGpuFrame,prepareGpuFrame,prepareStaticGpuResources,
     activateTerritorialChunks,activatePhysicalContext,commitGpuActivations,cancelGpuActivations,commitGpuPublication,gpuFrameStats:()=>gpuFrameBudget.stats(),setPalette, setCountryPaint, restoreCountryPaint, installGraticule, hasGraticule:()=>Boolean(graticule||graticulePacket), installBaseBorders, hasBaseBorders:() => baseBordersInstalled, installOutlines, hasOutlines:slot => outlineCache.has(slot), setOutlinePaint, setHydroPaint, setLayerVisibility, attachRiverDetail, prepareLabels, trimResidency, cacheStats, labels, dispose,
     drawCalls:() => renderer.info.render.calls, hydroUploadStats:() => ({...hydroUploadStats}), spatialStats:() => ({...spatialStats})});
 }
