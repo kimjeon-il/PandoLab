@@ -60,9 +60,16 @@ export function createRenderPacketCache({byteBudget, entryLimit = 256, onEvict, 
   function sync(key, entry) {
     standby.delete(key);
     if (entries.get(key)!==entry)return;
-    if (!protectedEntry(key, entry)&&!warm.has(key))standby.set(key, entry);
-    if (!entry.pending)residency?.set(entry, {buffers:entry.buffers, extraBytes:entry.extraBytes, lastUsed:entry.lastUsed+(warm.has(key)?5000:0),
-      protected:protectedEntry(key, entry), evict:() => remove(key, entry)});
+    const protectedNow=protectedEntry(key,entry),isWarm=warm.has(key);
+    if(!protectedNow&&!isWarm)standby.set(key,entry);
+    if(!entry.pending&&residency){
+      // Protected entries cannot be evicted. Their recency can be published
+      // once, when they become standby, rather than on every shared read.
+      if(protectedNow&&entry.ledgerProtected===true&&entry.ledgerBuffers===entry.buffers)return;
+      entry.ledgerProtected=protectedNow;entry.ledgerBuffers=entry.buffers;
+      entry.evict??=()=>remove(key,entry);
+      residency.set(entry,{buffers:entry.buffers,extraBytes:entry.extraBytes,lastUsed:entry.lastUsed+(isWarm?5000:0),protected:protectedNow,evict:entry.evict});
+    }
   }
   function remove(key, entry, {abort = false, notify = true} = {}) {
     if (entries.get(key)!==entry)return false;
@@ -128,10 +135,11 @@ export function createRenderPacketCache({byteBudget, entryLimit = 256, onEvict, 
     return consume(key, entry, signal);
   }
   function retain(keys) {
-    const next = new Set(keys), changed = new Set();
+    const next=keys instanceof Set?keys:new Set(keys),changed=new Set();
+    if(retained.size===next.size&&[...retained].every(key=>next.has(key)))return;
     for (const key of retained)if (!next.has(key))changed.add(key);
     for (const key of next)if (!retained.has(key))changed.add(key);
-    retained = next;
+    retained = new Set(next);
     for (const key of changed) {const entry = entries.get(key); if (entry) {entry.lastUsed = performance.now(); sync(key, entry);}}
     trim();
   }
@@ -184,6 +192,12 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
   function set(key, source) {
     const before = cpu+extra, old = rows.get(key);
     const buffers = source.buffers instanceof Set?source.buffers:new Set(source.buffers??[]);
+    // Recency-only updates do not change backing-buffer references or byte
+    // totals. Keep the existing entry in the standby/group indexes.
+    if(old&&old.buffers===buffers&&old.extraBytes===(source.extraBytes??0)&&Boolean(old.protected)===Boolean(source.protected)&&
+       Boolean(old.evict)===Boolean(source.evict)&&(old.groups??[]).length===(source.groups??[]).length&&(old.groups??[]).every((group,i)=>group===source.groups[i])){
+      old.lastUsed=source.lastUsed;old.evict=source.evict;return;
+    }
     const row = {...source, buffers, extraBytes:source.extraBytes??0,
       localBytes:renderFootprintBytes({buffers, extraBytes:source.extraBytes})};
     if (old)detach(key, old);
@@ -239,19 +253,19 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
       remove(key); evicted++; row.evict();
     }
   }
-  function trim(headroom = 0) {
+  function trimPressure(headroom=0) {
     refreshOwners();
     for (const [group, limit] of Object.entries(groups)) {
       const over = () => {const total = totals.get(group); return total&&(total.bytes>(limit.byteBudget??Infinity)||total.count>(limit.entryLimit??Infinity));};
       evictUntil(over, standbyGroups.get(group));
     }
-    evictUntil(() => cpu+extra+workingBytes+headroom>byteBudget, standby);
-    return stats();
+    evictUntil(() => cpu+extra+workingBytes+headroom>byteBudget,standby);
   }
+  function trim(headroom=0){trimPressure(headroom);return stats();}
   // Reserve work before I/O/allocation; optional work may be declined.
   function reserve(bytes, {kind = 'work', optional = false, trimFirst = true} = {}) {
     const size = Math.max(0, Number(bytes)||0);
-    if (trimFirst)trim(size);
+    if (trimFirst)trimPressure(size);
     if (cpu+extra+workingBytes+size>byteBudget) {
       if (optional)return null;
       overflowCount++;
