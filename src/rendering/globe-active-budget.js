@@ -43,8 +43,6 @@ export function globeActiveLimits(cacheBudget,{tier='medium',otherBytes=0}={}) {
 }
 
 function primitiveCount(row,kind) {
-  if (row.aggregateReductionEstimate&&row.sources?.length)
-    return Math.max(1,Math.ceil(row.sources.reduce((count,source)=>count+primitiveCount(source,kind),0)/row.aggregateReductionEstimate));
   if (row.sources?.length)return row.sources.reduce((count,source)=>count+primitiveCount(source,kind),0);
   if (Number.isSafeInteger(row.end)&&Number.isSafeInteger(row.first)&&row.end>=row.first)return row.end-row.first;
   // Legacy unpartitioned lines (graticule) have no descriptor range.
@@ -56,13 +54,11 @@ export function estimateGlobeChunkCost(row) {
   const prior=rowCosts.get(row); if (prior)return prior;
   const kind=row.kind==='stroke'||['border','river','detail','outline','graticule'].includes(row.role)?'stroke':'mesh';
   const count=primitiveCount(row,kind);
-  const rawDecoded=Math.max(0,Number(row.spec?.decodedBytes)||0);
-  const decoded=row.aggregateReductionEstimate&&row.sources?.length
-    ?Math.ceil(rawDecoded/row.aggregateReductionEstimate):rawDecoded;
+  const decoded=Math.max(0,Number(row.spec?.decodedBytes)||0);
   // CPU packet + spatial tree + copied/compacted buffers + GPU storage.
   // These are accounting estimates, not hardware-reported allocations.
   const cost={triangles:kind==='mesh'?count:0,segments:kind==='stroke'?count:0,
-    drawCalls:kind==='mesh'?2:Math.max(1,Math.ceil(count/(row.role==='outline'?8192:500_000))),
+    drawCalls:kind==='mesh'?2:Math.max(1,Math.ceil(count/(row.role==='outline'?8192:250_000))),
     bytes:Math.ceil(decoded*(kind==='stroke'?4:3)+count*(kind==='stroke'?24:20)+4096),chunks:1};
   rowCosts.set(row,cost); return cost;
 }
@@ -142,77 +138,34 @@ export function reserveGlobeMinimumLimits(limits,cost,transitionBytes=0) {
 
 // Ordinary and speculative plans remain bounded. Only the visible mandatory
 // fallback may reserve the measured minimum; never cut land or water meshes.
-export function chooseGlobeActivePlan({requestedLod,minLod=0,limits,build,aggregateLevels=[],
-  reserveMinimum=false,forceEssential=false,preferTarget=false}) {
-  let fallback=null,aggregateFallback=null,last=null;
-  const minimumCandidates=[];
+export function chooseGlobeActivePlan({requestedLod,minLod=0,limits,build,reserveMinimum=false,forceEssential=false}) {
+  let last=null,minimum=null;
   const fits=(candidate,hard=limits.hard,transition=limits.transitionBytes??Infinity)=>
     globeCostFits(candidate.cost,hard)&&(candidate.transitionBytes??0)<=transition;
-  const result=(candidate,lod,level,essentialOnly=false)=>({...candidate,lod,aggregationLevel:level,
-    aggregateFallback:level>0,essentialOnly,budgetLimited:lod!==requestedLod||level>0||essentialOnly,
-    targetExceeded:!globeCostFits(candidate.cost,limits.target)});
+  const result=(candidate,lod,essentialOnly=false)=>({...candidate,lod,essentialOnly,
+    budgetLimited:lod!==requestedLod||essentialOnly,targetExceeded:!globeCostFits(candidate.cost,limits.target)});
   const reserve=candidate=>({...candidate,minimumReserved:true,budgetLimited:true,targetExceeded:true,
     limits:reserveGlobeMinimumLimits(limits,candidate.cost,candidate.transitionBytes??0)});
-  // A refinement may fit once the published coarse frame is retired, yet
-  // exceed the ordinary overlap allowance. Temporarily reclaim only bounded
-  // optional headroom; never relax the steady-state geometry or device limit.
-  const transitionHeadroom=candidate=>{
-    if (!reserveMinimum||!globeCostFits(candidate.cost,limits.hard)||
-        !Number.isFinite(candidate.transitionBytes)||candidate.transitionBytes<0||
-        candidate.transitionBytes>(limits.minimumTransitionBytes??0))return null;
-    return {...candidate,transitionReserved:true,limits:{...limits,optional:emptyGlobeCost(),
-      labelCandidates:0,transitionBytes:Math.max(limits.transitionBytes??0,candidate.transitionBytes)}};
-  };
-  if (!forceEssential) for (let lod=requestedLod;lod>=minLod;lod--) {
-    const candidate=build(lod,0,0);last=candidate;
-    if (lod===minLod)minimumCandidates.push(result(candidate,lod,0));
-    const ordinary=result(candidate,lod,0);
-    if (!fits(candidate)) {
-      // Preserve the requested settled precision when only the temporary
-      // overlap, not its resident cost, needs the optional allocation.
-      if (!preferTarget) {const borrowed=transitionHeadroom(ordinary);if (borrowed)return borrowed;}
-      continue;
-    }
-    if (!preferTarget||!ordinary.targetExceeded)return ordinary;
-    fallback=ordinary;
+  if(!forceEssential)for(let lod=requestedLod;lod>=minLod;lod--){
+    const candidate=result(build(lod,0,0,false),lod);last=candidate;
+    if(lod===minLod)minimum=candidate;
+    if(fits(candidate))return candidate;
+    // Borrow bounded optional headroom for an otherwise valid replacement.
+    if(reserveMinimum&&globeCostFits(candidate.cost,limits.hard)&&
+      Number.isFinite(candidate.transitionBytes)&&candidate.transitionBytes>=0&&candidate.transitionBytes<=(limits.minimumTransitionBytes??0))
+      return {...candidate,transitionReserved:true,limits:{...limits,optional:emptyGlobeCost(),labelCandidates:0,
+        transitionBytes:Math.max(limits.transitionBytes??0,candidate.transitionBytes)}};
   }
-  // Settled views keep the finest complete plan that fits hard limits.
-  // During measured pressure, prefer the soft target; if necessary, try
-  // bounded spatial-network aggregation of the minimum LOD.
-  if (!forceEssential) for (const level of aggregateLevels) {
-    const candidate=build(minLod,0,level);last=candidate;
-    minimumCandidates.push(result(candidate,minLod,level));
-    if (!fits(candidate))continue;
-    const aggregated=result(candidate,minLod,level);
-    if (!preferTarget||!aggregated.targetExceeded)return aggregated;
-    aggregateFallback=aggregated;
-  }
-  if (fallback)return fallback;
-  if (aggregateFallback)return aggregateFallback;
-  if (reserveMinimum) {
-    // First reclaim optional headroom for the cheapest complete ordinary or
-    // aggregated plan. If that is insufficient, defer the secondary lake/river
-    // layer while preserving all territory, borders and principal water.
-    const rank=(left,right)=>left.cost.bytes-right.cost.bytes||
-      (left.transitionBytes??0)-(right.transitionBytes??0)||left.cost.segments-right.cost.segments;
-    if (!forceEssential&&limits.minimumHard) {
-      const full=minimumCandidates.filter(candidate=>fits(candidate,limits.minimumHard,
-        limits.minimumTransitionBytes??limits.transitionBytes)).sort(rank)[0];
-      if (full)return reserve(full);
-    }
-    const levels=[0,...aggregateLevels];
-    const essential=levels.map(level=>result(build(minLod,0,level,true),minLod,level,true)).sort(rank);
-    const affordable=essential.find(candidate=>fits(candidate));
-    // A forced pressure recovery must not immediately re-enable secondary
-    // layers, even when the essential plan now fits the ordinary budget.
-    if (affordable)return reserve(affordable);
-    if (essential.length)return reserve(essential[0]);
+  if(reserveMinimum){
+    if(!forceEssential&&minimum&&limits.minimumHard&&fits(minimum,limits.minimumHard,limits.minimumTransitionBytes??limits.transitionBytes))
+      return reserve(minimum);
+    // Actual memory pressure can withdraw secondary water layers, never
+    // replace their coordinates or discard mandatory territorial coverage.
+    return reserve(result(build(minLod,0,0,true),minLod,true));
   }
   const error=globeBudgetError(last?.cost??emptyGlobeCost(),limits.hard);
-  if ((last?.transitionBytes??0)>(limits.transitionBytes??Infinity)) {
-    error.exceeded.push('transitionBytes');
-    error.cost.transitionBytes=last.transitionBytes;
-    error.limits.transitionBytes=limits.transitionBytes;
+  if((last?.transitionBytes??0)>(limits.transitionBytes??Infinity)){
+    error.exceeded.push('transitionBytes');error.cost.transitionBytes=last.transitionBytes;error.limits.transitionBytes=limits.transitionBytes;
     error.message='Required globe geometry exceeds active render budget: '+error.exceeded.join(', ');
   }
   throw error;
