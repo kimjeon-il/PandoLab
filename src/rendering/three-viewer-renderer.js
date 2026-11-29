@@ -1259,7 +1259,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function renderFrameOnce(frame) {
     const base = {frameId:frame.frameId, viewRevision:frame.viewRevision, projectionRevision:frame.projectionRevision};
     const residentDraw=(canonical=false)=>{
-      if(!canRetainPublishedWorld()||canonical&&paint.needsUpdate()||!surface||!camera||!viewport||frame.projectGeneration!==generation)return false;
+      if(!canRetainPublishedWorld()||!surface||!camera||!viewport||frame.projectGeneration!==generation)return false;
+      if(canonical&&(paint.needsUpdate()||!surface.hasActivePair(publishedBase.parts,publishedPhysical,territories.view)))return false;
       const drawn=metrics.run('three.resident-submit',()=>surface.drawResident(camera,viewport.width,viewport.height,publishedBase.parts,publishedPhysical));
       if(drawn){motionPreview=true;}
       return drawn;
@@ -1370,7 +1371,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
 
     function prepareSurface(){
     const requiredCost=activeCost(renderBase.plan,renderPhysical.plan);
-    if (!globeCostFits(requiredCost,admission.limits.hard)) {
+    if (requiredCost!==admission.cost&&!globeCostFits(requiredCost,admission.limits.hard)) {
       if (!admission.minimumReserved)throw globeBudgetError(requiredCost,admission.limits.hard);
       admission={...admission,limits:reserveGlobeMinimumLimits(admission.limits,requiredCost,admission.transitionBytes)};
     }
@@ -1491,14 +1492,14 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // GPU disposal/cache cleanup follows publication. A cleanup exception
     // cannot retroactively reject the successfully displayed frame.
     if(planChanged)afterPublication('gpu-retirement',()=>surface.commitGpuPublication());
-    else afterPublication('gpu-stage-release',()=>surface.cancelGpuActivations());
+    else afterPublication('gpu-stage-release',()=>{surface.cancelGpuActivations();surface.refreshPublishedReplay();});
     afterPublication('draft-retirement',()=>surface.releaseInitialGlobe());
     if(planChanged)afterPublication('packet-retention',retainCpuResources);
     afterPublication('cache-retirement',()=>{
       const riverChanged=riverDetail.commit(acceptedRiverChunks),surfaceChanged=surface.trimResidency(),riverTrimmed=riverDetail.trim();
       if(first||residencyDirty||riverChanged||surfaceChanged||riverTrimmed){residencyDirty=false;residency.trim();}
     });
-    if (activeBudgetStats&&(planChanged||residencyDirty||!activeBudgetStats.measured)) {
+    if (activeBudgetStats) {
       const measured=residency.pressure(),spatial=surface.spatialStats();
       activeBudgetStats={...activeBudgetStats,measured:{protectedBytes:measured.protectedBytes,workingBytes:measured.workingBytes,
         totalBytes:measured.totalBytes,byteBudget:measured.byteBudget,triangles:spatial.triangles,segments:spatial.segments,drawCalls:surface.drawCalls(),
