@@ -521,7 +521,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     measureWork:metrics.track, measureSyncWork:metrics.run, failMapPreparation,
     reportAncillaryError:reportOptionalError,
     retryMapPreparation, getRuntimeState,
-    getStats:() => ({...getRuntimeState(),gpuPairPreparing:drawing.gpuPairPreparing,...drawing.stats(),preservedScreen:framePreserver?.stats()??null,inputBackpressure:input.frameStats(),mapReadiness:readyState(), displayedRevision:ready&&!draftVisible?revision:0, sourceRevision:revision,
+    getStats:() => ({...getRuntimeState(),gpuPairPreparing:drawing.gpuPairPreparing,...drawing.stats(),preservedScreen:framePreserver?.stats()??null,inputWork:input.frameStats(),mapReadiness:readyState(), displayedRevision:ready&&!draftVisible?revision:0, sourceRevision:revision,
       generation, certifiedRevision:ready&&!draftVisible&&!lost&&!presentation.temporalPending()?revision:null,
       frameId:lastFrame?.frameId,
       presentedFrame:ready&&!draftVisible&&lastFrame&&lastCamera&&lastFrame.projectGeneration===generation?{frameId:lastFrame.frameId, viewRevision:lastFrame.viewRevision,

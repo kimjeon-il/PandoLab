@@ -743,30 +743,6 @@ test('unchanged protected cache metadata does not re-account backing buffers',as
 });
 
 
-test('deferred globe frames bound pending input and allow a fresh gesture to escape a cold stall',async()=>{
-  const {createGlobeViewerInput}=await import('../../../src/map/globe-viewer-input.js');
-  let time=0,applied=0;const reasons=[],listeners=new Map();
-  const makeCamera=zoom=>({view:{zoom,center:[0,0]},frame:{center:[400,300]},
-    drag(from,to){applied+=Math.hypot(to[0]-from[0],to[1]-from[1]);return makeCamera(zoom);},
-    zoomAt(point,delta){return makeCamera(zoom+delta);}});
-  let camera=makeCamera(4);
-  const input=createGlobeViewerInput({getCamera:()=>camera,getViewport:()=>({width:800,height:600}),
-    setCamera:next=>{camera=next;},invalidate:reason=>reasons.push(reason),beforeMovement(){},onMovementStart(){},onMovementEnd(){},
-    now:()=>time,reducedMotion:()=>true});
-  const canvas={addEventListener:(type,fn)=>listeners.set(type,fn),getBoundingClientRect:()=>({left:0,top:0}),setPointerCapture(){}};
-  const pointer=(type,x)=>listeners.get(type)({type,button:0,pointerId:1,clientX:x,clientY:300});
-  input.attach(canvas);pointer('pointerdown',100);time=16;pointer('pointermove',300);
-  assert.equal(input.flushInput(),true);assert.ok(applied<=128);
-  input.onFrameDeferred();const held=applied;
-  time=32;pointer('pointermove',600);assert.equal(input.flushInput(),false);input.advanceInertia();assert.equal(applied,held);
-  time=240;pointer('pointermove',650);assert.ok(reasons.includes('three-camera-retarget'));
-  assert.equal(input.flushInput(),true);assert.ok(applied-held<=64);
-  input.onFrameDeferred();input.onFramePresented();assert.equal(input.flushInput(),true);
-  assert.ok(input.frameStats().catchupSteps>0);assert.equal(input.frameStats().retargets,1);
-  pointer('pointerup',650);input.dispose();
-});
-
-
 test('immutable GPU identity survives ordinal changes but rejects changed historical content and style',async()=>{
   const {globeGpuContentKey,groupGlobeGpuMeshes}=await import('../../../src/rendering/globe-draw-compaction.js');
   const {globeChunkSetContains}=await import('../../../src/rendering/globe-view-mesh-assets.js');
@@ -892,7 +868,7 @@ test('wheel gestures keep their anchor order, hover is coalesced and cancelled p
   const wheel=x=>events.get('wheel')({clientX:x,clientY:200,deltaMode:0,deltaY:-100,preventDefault(){}});
   wheel(100);time=10;wheel(250);
   assert.equal(input.flushInput(),true);input.onFramePresented();
-  assert.equal(input.flushInput(),true);input.onFramePresented();
+  assert.equal(input.flushInput(),false);
   assert.deepEqual(anchors,[[100,.25],[250,.25]]);
   const pointer=(type,x)=>events.get(type)({type,button:0,pointerId:1,clientX:x,clientY:300});
   pointer('pointerdown',200);time=20;pointer('pointermove',350);
@@ -995,7 +971,7 @@ test('frame snapshot readback skips motion and unchanged settled views',async()=
   pres.show(1);assert.equal(pres.stats().frameId,3);assert.equal(pres.stats().visible,true);pres.dispose();
 });
 
-test('deferred pan retains the full accumulated endpoint through bounded catch-up steps',async()=>{
+test('deferred pan applies the latest accumulated endpoint without artificial catch-up frames',async()=>{
   const {createGlobeViewerInput}=await import('../../../src/map/globe-viewer-input.js');
   let time=0,distance=0;
   const listeners=new Map(),make=()=>({view:{zoom:4,center:[0,0]},frame:{center:[400,300]},
@@ -1006,8 +982,8 @@ test('deferred pan retains the full accumulated endpoint through bounded catch-u
   input.attach({addEventListener:(type,fn)=>listeners.set(type,fn),getBoundingClientRect:()=>({left:0,top:0}),setPointerCapture(){}});
   const pointer=(type,x)=>listeners.get(type)({type,button:0,pointerId:1,clientX:x,clientY:300});
   pointer('pointerdown',100);time=16;pointer('pointermove',300);input.flushInput();input.onFrameDeferred();
-  time=32;pointer('pointermove',750);pointer('pointerup',750);
-  input.onFramePresented();
-  let steps=0;while(input.frameStats().pending&&steps++<20){const before=distance;input.flushInput();assert.ok(distance-before<=64.001);input.onFramePresented();}
-  assert.equal(distance,650);assert.equal(input.isMoving(),false);input.dispose();
+  assert.equal(distance,200);
+  time=32;pointer('pointermove',750);assert.equal(input.flushInput(),true);
+  assert.equal(distance,650);pointer('pointerup',750);
+  assert.equal(input.flushInput(),false);assert.equal(input.isMoving(),false);input.dispose();
 });

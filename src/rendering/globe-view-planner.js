@@ -24,15 +24,16 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
   let admissionCache=null;
   const stableTerritoryPlans=new Map(),stablePhysicalPlans=new Map(),catalogRequests=new Map();
   const zoomThresholds=new WeakMap();
-  function zoomBand(source,rows,extra=null,otherRows=[],zoom=readView().view.zoom){
+  function zoomBand(source,rows,extra=null,otherRows=[]){
+    const zoom=readView().view.zoom;
     let thresholds=zoomThresholds.get(source);
     if(!thresholds){thresholds=[...new Set([...rows.map(row=>row.minZoom),...otherRows.map(row=>row.minZoom),extra].filter(Number.isFinite))].sort((a,b)=>a-b);zoomThresholds.set(source,thresholds);}
     let lo=0,hi=thresholds.length;
     while(lo<hi){const mid=(lo+hi)>>1;if(zoom>=thresholds[mid])lo=mid+1;else hi=mid;}
     return lo;
   }
-  function stableViewQuery(cache,key,build,context=readView()){
-    const {camera,viewport}=context;
+  function stableViewQuery(cache,key,build){
+    const {camera,viewport}=readView();
     const prior=cache.get(key);
     if(prior&&prior.cullers.every(cull=>cull.stableFor(camera.frame,viewport.width,viewport.height)))return prior.value;
     const byPadding=new Map();
@@ -67,18 +68,18 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     for (const row of paint.roleStyles())width = Math.max(width, row?.width??0);
     return Math.max(5, Math.ceil(width+2*(0.5/(viewport?.dpr||1))+2));
   };
-  function physicalPlan(identity,padding,visibility,lod,selection,context=readView()){
-    const {view}=context; const extra=strokePadding(),lakesVisible=visibility?.lakesVisible??state.layerVisibility.lakes!==false,
+  function physicalPlan(identity,padding,visibility,lod,selection){
+    const {view}=readView(); const extra=strokePadding(),lakesVisible=visibility?.lakesVisible??state.layerVisibility.lakes!==false,
       riversVisible=visibility?.riversVisible??state.layerVisibility.rivers!==false;
     const source=selection.physicalSource;
-    const key=JSON.stringify([identity,lod,padding,extra,lakesVisible,riversVisible,zoomBand(source,source.meshes.rows,source.spec.riverMinZoom,source.strokes.rows,view.zoom),selection.key]);
+    const key=JSON.stringify([identity,lod,padding,extra,lakesVisible,riversVisible,zoomBand(source,source.meshes.rows,source.spec.riverMinZoom,source.strokes.rows),selection.key]);
     return stableViewQuery(physicalPlans,key,cullAt=>{
       const plan=physicalAssets.plan(source,{zoom:view.zoom,lod,cull:cullAt(padding),strokeCull:cullAt(padding+extra),lakesVisible,riversVisible});
       return internPlan(stablePhysicalPlans,JSON.stringify([selection.key,plan.key]),plan);
-    },context);
+    });
   }
   const territorialContext = (prepared, visibility = null, lod = currentGeometryLod()) => prepared.key+'|'+lod+'|'+Number(visibility?.objectsVisible??state.layerVisibility.objects!==false)+'|'+Number(visibility?.bordersVisible??bordersNeeded());
-  function territorialPlan(prepared,padding,visibility,lod,selection,context=readView()){ const extra = strokePadding(), objectsVisible = visibility?.objectsVisible??state.layerVisibility.objects!==false,
+  function territorialPlan(prepared,padding,visibility,lod,selection){ const extra = strokePadding(), objectsVisible = visibility?.objectsVisible??state.layerVisibility.objects!==false,
       boundariesVisible = visibility?.bordersVisible??bordersNeeded(), key = territorialContext(prepared,visibility,lod)+'|'+padding+'|'+extra+'|'+selection.key;
     return stableViewQuery(territoryPlans,key,cullAt=>{
     if (!objectsVisible)return internPlan(stableTerritoryPlans,key,[]);
@@ -93,7 +94,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     if (boundariesVisible&&prepared.view)
       rows.push(...territorialAssets.planHistoryBorders(prepared.view, cullAt(padding+extra),lod,selection.territorialSource));
     return internPlan(stableTerritoryPlans,JSON.stringify([key,basePlanKey(rows)]),rows);
-    },context);
+    });
   }
   const activeCost=(base,physical)=>sumGlobeCosts(estimateGlobePlanCost(base),estimateGlobePlanCost(physical.rows));
   // Retain a regional window rather than a tightly fitted viewport. The
@@ -154,8 +155,8 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     const result={...selected,requestedLod,limits,margin,guard,guardPadding,selection};
     admissionCache={key,result,probes,camera,viewport};return result;
   }
-  function catalogRequest(prepared,identity,visibility=null,margin=192,viewContext=readView()) {
-    const historyDirectory=readHistory(),{view}=viewContext;
+  function catalogRequest(prepared,identity,visibility=null,margin=192) {
+    const historyDirectory=readHistory(),{view}=readView();
     const context=identity===spec.physical.identity?spec.physical:historyDirectory?.physicalContexts.find(row=>row.identity===identity);
     if (!context||prepared.view&&!historyDirectory)throw Error('Missing globe catalog directory');
     const padding=margin+strokePadding()+32,lod=selectGlobeLod({zoom:view.zoom,enabled:lodEnabled});
@@ -165,7 +166,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     const roles=['water'];
     if(visibility?.lakesVisible??state.layerVisibility.lakes!==false)roles.push('lake');
     if(visibility?.riversVisible??state.layerVisibility.rivers!==false)roles.push('river','detail');
-    const key=JSON.stringify([prepared.key,identity,!!historyDirectory,padding,lod,territoryRoles,roles,zoomBand(context.catalog,context.catalog.pages,null,[],view.zoom)]);
+    const key=JSON.stringify([prepared.key,identity,!!historyDirectory,padding,lod,territoryRoles,roles,zoomBand(context.catalog,context.catalog.pages)]);
     return stableViewQuery(catalogRequests,key,cullAt=>{
     const cull=cullAt(padding);
     const historical=historyDirectory&&objectsVisible?selectGlobeHistoryPages(historyDirectory,prepared,{baseCount:baseSlots.length,cull}):[];
@@ -175,7 +176,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
       ...territorial.map(id=>({kind:'spatial-catalog-page',id,spec:spec.territorialCatalog.pages[id].spec})),
       ...physical.map(id=>({kind:'spatial-catalog-page',id,spec:context.catalog.pages[id].spec}))];
     return {key:JSON.stringify([identity,historical,territorial,physical]),historical,territorial,physical,context,pages};
-    },viewContext);
+    });
   }
   const basePlanKey = rows => {let key = planKeys.get(rows); if (key===undefined) {key = globeChunkPlanKey(rows); planKeys.set(rows, key);}return key;};
   return {currentGeometryLod,basePlanKey,viewCull,strokePadding,physicalPlan,territorialPlan,territorialContext,activeCost,navigationMargins,
