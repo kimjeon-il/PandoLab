@@ -5,6 +5,7 @@ import { coordinateBounds } from '../geometry/coordinate-bounds.js';
 import { layerStyle } from '../ui/layer-presentation.js';
 import { createGlobePresentationSync } from './globe-presentation-sync.js';
 import { createGlobeNeighborPrefetch } from './globe-neighbor-prefetch.js';
+import { createGlobeNavigationPrefetch } from './globe-navigation-prefetch.js';
 import { createGlobeOutlinePresentation } from './globe-outline-presentation.js';
 import { createGlobeLabelFont } from './globe-label-font.js';
 import { createGlobePaintState } from './globe-paint-state.js';
@@ -96,7 +97,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   const cancelNeighborPrefetch = () => neighbor.cancel();
   function clearPreparation() {
-    cancelNeighborPrefetch();
+    cancelNeighborPrefetch();navigationPrefetch.cancel();
     for (const name of ['country-prefetch','physical-prefetch','territory-apply','view-geometry','neighbor-prefetch','pick-click','pick-hover'])cancelRequest(name);
     geometry.clearPending();viewFailures.clear();
     catalog.cancel();drawing.clearGpuPair();surface?.cancelGpuActivations();geometry.retainCpuResources();
@@ -241,7 +242,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function recoverGeometryPressure(cause) {
     if (!pressureRecovery.enter(cause))return false;
     cancelPressureRecoveryTimer();optionalPressureBlocked=true;
-    cancelNeighborPrefetch();cancelOutlines();
+    cancelNeighborPrefetch();navigationPrefetch.cancel();cancelOutlines();
     drawing.clearGpuPair();surface?.labels.cancelPending();surface?.cancelGpuActivations();labelContent.invalidate();
     // Release unpublished refinement packets without replacing the current
     // document's accepted geometry or reviving a previous historical scene.
@@ -291,6 +292,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     readScene:()=>({disposed,lost,moving:input.isMoving(),framePreserved,temporalPending:presentation.temporalPending(),ready,
       pendingView:geometry.pendingView,physical:geometry.physical,recovering:pressureRecovery.active(),lastAdmission:drawing?.lastAdmission??null,publishedPhysical:geometry.publishedPhysical,monthDirection,basePrepared:geometry.basePrepared,generation}),
     readMonth:()=>state.timelineCursor});
+  const navigationPrefetch=createGlobeNavigationPrefetch({planner,catalog,territorialAssets,physicalAssets,cacheBudget,residency,lodEnabled,
+    readScene:()=>({valid:ready&&!disposed&&!lost&&!error&&!framePreserved&&!presentation.temporalPending()&&!pressureRecovery.active(),
+      camera,generation,territories:geometry.territories,identity:geometry.physical?.spec.identity})});
   const reportError=(...args)=>deps.feedback.reportOperationError(...args);
   const outlines=createGlobeOutlinePresentation({paint,territorialAssets,planner,readScene:()=>({ready,camera,surface,disposed}),invalidate,reportError});
   const styles=createGlobePresentationSync({state,readPreferences:()=>deps.preferences.userPreferences,readActiveSlots:()=>geometry.activeSlotByKey,paint,labelContent});
@@ -368,7 +372,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const drawing=createGlobeFrameRenderer({spec,state,geometry,planner,catalog,requests,paint,styles,outlines,labelFont,labelContent,presentation,input,metrics,residency,pressureRecovery,
     optionalFaults,optionalWork,load,readContext:()=>({surface,camera,viewport,view,generation,contextRevision,lost,ready,error,disposed,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved}),
     readOptionalBlocked:()=>optionalPressureBlocked,setOptionalBlocked:value=>{optionalPressureBlocked=value;},
-    checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,bordersNeeded,reportError,reportOptionalError,
+    checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,bordersNeeded,reportError,reportOptionalError,navigationPrefetch,
     recoverGeometryPressure,failMapPreparation,reconcileResidency,invalidate,onDraftRendered:()=>{draftVisible=true;},onPickingChanged:()=>{pickingChanged=true;}});
   function detailStats(){
     const rows=acceptedRiverChunks,segments=rows.reduce((sum,row)=>sum+row.packet.count,0);
@@ -509,13 +513,13 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       draftVisible,errorCode:lastFailureCode,viewportError:failedViewport?.cause?.message??null,optionalErrors:[...optionalFaults].map(([kind,cause])=>({kind,code:cause?.code??null,message:cause?.message??String(cause)})),pickingError:pickingFailure?.message??null,
       countrySlotCount:acceptedTerritories.slots.length, activeHistoricalTerritories:acceptedTerritories.slots.filter(slot => slot>=baseSlots.length).length,
       physicalWaterIds:acceptedPhysical?.spec.waters.map(row => row.id)??[], visibleWaterChunks:acceptedPhysical?.waters.length??0,
-      baseChunks:geometry.publishedBase?.parts.filter(row => row.role==='country'&&row.historySlot===undefined).length??0, territorialChunks:geometry.publishedBase?.parts.length??0, neighborPrefetch:neighbor.stats(),
+      baseChunks:geometry.publishedBase?.parts.filter(row => row.role==='country'&&row.historySlot===undefined).length??0, territorialChunks:geometry.publishedBase?.parts.length??0, neighborPrefetch:neighbor.stats(),navigationPrefetch:navigationPrefetch.stats(),
       countryLabelCount:surface?.labels.visibleCount(false)??0,
       placeLabelCount:surface?.labels.visibleCount(true)??0, riverDetail:detailStats(),
       labelAtlasEntries:surface?.labels.atlasEntryCount()??0,
       territorialChunkCache:territorialAssets.stats(), historyCatalog:history.stats(),spatialCatalog:catalog.stats(), historicalMetadata:history.index.stats(), temporalPresentation:geometry.temporalStats(), paintWork:{...paint.stats(), ...outlines.stats(), ...labelContent.stats()}, physicalCache:physicalAssets.stats(), residentCache:surface?.cacheStats()??null,
       labelAtlas:surface?.labels.cacheStats()??null, hydroTextureUploads:surface?.hydroUploadStats()??null, packetWorker:packetTasks.stats(), workScheduler:workScheduler.stats(), residency:residency.stats(), persistence:assetReader.stats(), loadGate:loadGate.stats(), errorMessage:error?.message??null, initialLoading}),
-    dispose() {drawing.clearGpuPair();cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); history.dispose();catalog.dispose(); territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
+    dispose() {drawing.clearGpuPair();navigationPrefetch.cancel();cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); history.dispose();catalog.dispose(); territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
       acceptedPick = acceptedPhysical = hydroMetadata = null; drawing.reset(); geometry.dispose();
       acceptedRiverChunks = []; hydroSlots.clear(); paint.dispose(); labelContent.dispose(); clearViewPlans(); surface=null;},
   });

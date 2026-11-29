@@ -102,7 +102,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     previous?.controller.abort();
     return covered?active:null;
   }
-  return {prepare:prepareCatalogSelection,ensure,activate,cancel,
+  return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,ensure,activate,cancel,
     reset(){cancel();activate(emptySelection);},clearFailure(){failedKey=null;},
     get active(){return active;},get pending(){return pending?.request??null;},
     cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes}),

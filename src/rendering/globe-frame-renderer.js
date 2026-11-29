@@ -5,7 +5,7 @@ import { emptyGlobeCost,sumGlobeCosts,estimateGlobePlanCost } from './globe-acti
 // Canonical publication, readiness and input lifecycle remain with the viewer.
 export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,requests,paint,styles,outlines,labelFont,labelContent,presentation,input,metrics,residency,pressureRecovery,
   optionalFaults,optionalWork,load,readContext,readOptionalBlocked,setOptionalBlocked,checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,
-  bordersNeeded,reportError,reportOptionalError,recoverGeometryPressure,failMapPreparation,reconcileResidency,invalidate,onDraftRendered,onPickingChanged}){
+  bordersNeeded,reportError,reportOptionalError,navigationPrefetch,recoverGeometryPressure,failMapPreparation,reconcileResidency,invalidate,onDraftRendered,onPickingChanged}){
   const {currentGeometryLod,activeCost,admitView,catalogRequest}=planner;
   const {ensure:ensureViewportCatalog}=catalog;
   const {startRequest,requestCurrent,finishRequest,cancelRequest}=requests;
@@ -93,6 +93,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     if(!gridWanted)surface.setLayerVisibility('graticule',false);
     const moving=ready&&input.isMoving()&&!framePreserved&&!presentation.temporalPending();
     optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();setOptionalBlocked(optionalPressureBlocked);
+    if(moving&&!optionalPressureBlocked)optionalWork('navigation-prefetch',()=>navigationPrefetch.schedule(input.predict(),viewport));
     const completeFrame=(basePrepared,physical,residentOnly=false)=>{
       const gpuFrame=surface.gpuFrameStats();
       if(Object.values(gpuFrame.deferred).some(Boolean))invalidate('three-gpu-frame-work-pending');

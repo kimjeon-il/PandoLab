@@ -6,6 +6,26 @@ export function createGlobeViewerInput({
 }) {
   const events = new Map(), pointers = new Map();
   let moving = false, moveTimer, velocity, pointerTravel = 0, lastPointerMove = 0, pending = null;
+  let motion=null;
+  const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
+  function recordMotion(kind,from,to,zoom){
+    const now=performance.now(),prior=motion?.kind===kind&&now-motion.time<140?motion:null;
+    const dt=prior?clamp(now-prior.time,8,80):16,blend=.55;
+    const vx=kind==='wheel'?0:(to[0]-from[0])/dt,vy=kind==='wheel'?0:(to[1]-from[1])/dt,vz=kind==='pan'?0:zoom/dt;
+    motion={kind,time:now,point:to,vx:prior?prior.vx*(1-blend)+vx*blend:vx,vy:prior?prior.vy*(1-blend)+vy*blend:vy,vz:prior?prior.vz*(1-blend)+vz*blend:vz};
+  }
+  function predict(){
+    const camera=getCamera(),viewport=getViewport();
+    if(!moving||!camera||!viewport||!motion)return null;
+    const age=Math.max(0,performance.now()-motion.time);
+    if(age>180)return null;
+    const lead=180*Math.exp(-age/150),max=Math.min(320,Math.min(viewport.width,viewport.height)*.45),point=camera.frame.center;
+    const dx=clamp(motion.vx*lead,-max,max),dy=clamp(motion.vy*lead,-max,max);
+    const pan=Math.hypot(dx,dy)>4?camera.drag(point,[point[0]+dx,point[1]+dy]):camera;
+    const delta=clamp(motion.vz*lead,-1.25,1.25);
+    const zoom=Math.abs(delta)>.05?pan.zoomAt(motion.point,delta):null;
+    return {pan,zoom,zoomDirection:Math.sign(delta),anchor:motion.point};
+  }
   function subscribeInput(type, callback) {
     if (!events.has(type))events.set(type, new Set());
     events.get(type).add(callback); return () => events.get(type)?.delete(callback);
@@ -23,6 +43,7 @@ export function createGlobeViewerInput({
     setCamera(next,{invalidateFrame:false});return true;
   }
   function queueGesture(kind,from,to,zoom=0){
+    recordMotion(kind,from,to,zoom);
     if(pending&&pending.kind!==kind)flushInput();
     const first=!pending;
     if(first)pending={kind,from,to,zoom:0};
@@ -37,7 +58,7 @@ export function createGlobeViewerInput({
   function finishMovement() {
     clearTimeout(moveTimer); if (!moving)return;
     flushInput();
-    moving = false; velocity = null; emit('moveend'); onMovementEnd();
+    moving = false; velocity = null; motion=null; emit('moveend'); onMovementEnd();
   }
   function beginMovement() {
     clearTimeout(moveTimer); if (moving)return;
@@ -105,5 +126,5 @@ export function createGlobeViewerInput({
     events.clear();
     pointers.clear();
   }
-  return Object.freeze({attach, subscribeInput, emit, isMoving:() => moving, flushInput, advanceInertia, panBy, dispose});
+  return Object.freeze({attach, subscribeInput, emit,predict, isMoving:() => moving, flushInput, advanceInertia, panBy, dispose});
 }
