@@ -1180,20 +1180,22 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     };
     // Deferred uploads/downloads must not leave inertia waiting for a draw.
     const defer = (territorial=false) => {
+      let previewRendered=false;
       if (camera!==lastCamera&&residentDraw()) {
+        previewRendered=true;
         // A provisional view is responsive even when newly visible chunks
         // have not arrived. It is not a canonical frame or a picking receipt.
       } else if (initialViewInteractive()&&surface&&camera&&viewport&&frame.projectGeneration===generation) {
         paint.refreshPalette(surface);
         const phase=surface.drawInitialGlobe(camera,viewport.width,viewport.height,frame.frameId,{territorial});
         if (phase) {
-          draftVisible=true;
+          draftVisible=true;previewRendered=true;
           initialGlobeFrame={frameId:frame.frameId,camera:camera.view,
             size:{width:viewport.width,height:viewport.height},dpr:viewport.dpr,phase,drawCount:++initialGlobeDrawCount};
         }
       }
       if ((ready||initialViewInteractive())&&!lost&&camera)input.advanceInertia();
-      return {...base,deferred:true};
+      return {...base,deferred:true,previewRendered};
     };
     if (failedViewport&&failedViewport.key===pressureViewKey()) {
       // Keep the accepted bitmap for the unchanged view. A new camera
@@ -1265,7 +1267,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (paint.needsUpdate())metrics.run('three.paint', () => paint.updatePaint(surface, {activeSlots, activeSlotByKey, features, bordersNeeded}));
     const pressure=residency.pressure(),protectedAndWorking=pressure.protectedBytes+pressure.workingBytes;
     optionalPressureBlocked=optionalPressureBlocked?protectedAndWorking>pressure.byteBudget*.75:protectedAndWorking>=pressure.byteBudget*.9;
-    const allowOptional=ready&&!draftVisible&&!admission.minimumReserved&&!admission.transitionReserved&&!pressureRecovery.active()&&!optionalPressureBlocked&&!optionalFaults.has('draw');
+    const allowOptional=!moving&&ready&&!draftVisible&&!admission.minimumReserved&&!admission.transitionReserved&&!pressureRecovery.active()&&!optionalPressureBlocked&&!optionalFaults.has('draw');
     const grid=admitGlobeOptional(allowOptional&&!optionalFaults.has('graticule')&&graticuleNeeded()?gridBudgetRows:[],
       {required:requiredCost,limits:admission.limits});
     optionalWork('graticule',()=>ensureLineLayer('graticule',grid.rows.length>0,surface.hasGraticule,surface.installGraticule,spec.graticule,'경위선'),false);
@@ -1319,7 +1321,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
        minimumReserved:admission.minimumReserved===true,essentialOnly:admission.essentialOnly===true,memoryRecovery:pressureRecovery.active(),transitionReserved:admission.transitionReserved===true,
       spatialAggregation:!!admission.aggregateFallback,limits:admission.limits,
       required:admission.cost,active:requiredCost,transitionBytes:admission.transitionBytes,gpuFrame:surface.gpuFrameStats(),optional:{outlineOmitted:outlineBudgetOmitted,detailOmitted:detailBudgetOmitted,allowed:allowOptional}};
-    const submitted = metrics.run('three.submit-frame', () => surface.draw(camera,viewport.width,viewport.height,admission.limits.hard,allowOptional,admission.minimumReserved===true,optionalFaults));
+    const submitted = metrics.run('three.submit-frame', () => surface.draw(camera,viewport.width,viewport.height,admission.limits.hard,allowOptional,admission.minimumReserved===true,optionalFaults,moving));
     if (!submitted) {surface.trimResidency();residency.trim();invalidate('three-gpu-upload-budget');return defer(initialViewInteractive());}
     const gpuDeferred=surface.gpuFrameStats().deferred;
     if (gpuDeferred.create||gpuDeferred.upload||gpuDeferred.compaction)invalidate('three-gpu-frame-work-pending');
