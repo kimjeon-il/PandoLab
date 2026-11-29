@@ -20,7 +20,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     const features=new Map(spec.waters.map(row=>[row.id,row.feature]));
     const meshes=rows.filter(row=>row.kind==='mesh').map(row=>row.role==='water'?{...row,feature:features.get(row.id)}:row);
     const rivers=rows.filter(row=>row.role==='river');
-    return {spec,meshes:createGlobeChunkCatalog(meshes,{fixedMeshes:true}),strokes:createGlobeChunkCatalog([...batchRiverChunks(rivers),...batchRiverChunks(rows.filter(row=>row.role==='detail'))])};
+    return {spec,meshes:createGlobeChunkCatalog(meshes,{fixedMeshes:true}),strokes:createGlobeChunkCatalog([...batchRiverChunks(rivers),...rows.filter(row=>row.role==='detail')])};
   }
   function createDetailDescriptor(rows) {return createGlobeChunkCatalog(rows.filter(row=>row.role==='detail'));}
   const keyOf = row => row.kind+':'+row.spec.sha256;
@@ -81,6 +81,6 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
   }
   function retain(plans) {retained = plans.filter(Boolean); refresh();}
   function dispose() {disposed = true; contexts.clear(); pending.clear(); retained = []; files.dispose();}
-  return Object.freeze({createDescriptor,createDetailDescriptor,plan, prepare, coversWaters, covers, warm, releaseWarm:() => files.releaseWarm(),cancelUnused:files.cancelUnused,detailPlan,
+  return Object.freeze({createDescriptor,createDetailDescriptor,plan, prepare, coversWaters, covers, warm, releaseWarm:() => files.releaseWarm(),cancelUnused:files.cancelUnused,promote:(plan,priority)=>{for(const row of plan.rows)files.promote(keyOf(row),priority);},detailPlan,
     readDetail:(row, signal) => read(row, signal, 5), retain, memoryEntries:files.memoryEntries, stats:() => ({...files.stats(), contexts:contexts.size}), dispose});
 }

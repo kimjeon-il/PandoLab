@@ -272,7 +272,7 @@ test('optional spatial preparation failure cannot blacklist required coverage',a
 });
 
 
-test('globe LOD selects progressively finer geometry with zoom, DPR and hysteresis', async () => {
+test('globe LOD depends only on zoom and preserves geometry family coverage', async () => {
   const {GLOBE_LODS,GLOBE_FINE_LOD,selectGlobeLod,validateGlobeLodChunks}=await import('../../../src/rendering/globe-lod.js');
   assert.deepEqual(GLOBE_LODS.map(row=>row.maxEdgeDegrees),[4,1.5,.499]);
   assert.equal(selectGlobeLod({zoom:2,dpr:1}),0);

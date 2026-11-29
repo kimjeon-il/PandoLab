@@ -105,6 +105,24 @@ test('navigation standby uses spare shared memory before evicting layer cache en
  release();cache.dispose();ledger.dispose();
 });
 
+test('a newly visible pending packet promotes its existing network and worker priority',async()=>{
+ const {createRenderPacketCache}=await import('../../../src/rendering/render-cache-budget.js');
+ const {createGlobeDecodeBatcher}=await import('../../../src/rendering/globe-packet-tasks.js');
+ const cache=createRenderPacketCache({byteBudget:64}),loaded=Promise.withResolvers();
+ let priority,notified=0,loads=0;
+ const read=cache.read('tile',(_signal,p)=>{loads++;priority=p;p.subscribe(()=>notified++);return loaded.promise;},null,{priority:5});
+ await Promise.resolve();
+ const scheduled=[],worker=Promise.withResolvers();let workerPriority;
+ const batcher=createGlobeDecodeBatcher(async(rows,{priority})=>{workerPriority=priority;return worker.promise;},{schedule:fn=>scheduled.push(fn)});
+ const decoded=batcher.enqueue({kind:'mesh',bytes:new Uint8Array(8),spec:{decodedBytes:8}},{priority});
+ scheduled.shift()();await Promise.resolve();
+ assert.equal(workerPriority(),5);
+ assert.equal(cache.promote('tile',25),true);assert.equal(workerPriority(),25);
+ assert.equal(notified,1);assert.equal(loads,1);
+ worker.resolve([{ok:true,value:new Uint8Array(8)}]);loaded.resolve(await decoded);await read;
+ batcher.dispose();cache.dispose();
+});
+
 test('global residency counts shared CPU backing stores once and protects published entries',async()=>{
   const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
   const shared=new ArrayBuffer(16),standby=new ArrayBuffer(8);

@@ -36,7 +36,7 @@ export function createGlobeDecodeBatcher(dispatch, {
     scheduled = false;
     if (closed)return;
     const rows = queue.splice(0).filter(row => !row.cancelled&&!row.settled);
-    rows.sort((a,b) => b.priority-a.priority||a.order-b.order);
+    rows.sort((a,b)=>workerPriority(b.priority)-workerPriority(a.priority)||a.order-b.order);
     while (rows.length) {
       const first = rows.shift(), firstStored = Number(first.packet.bytes?.byteLength)||0;
       const firstDecoded = Number(first.packet.spec?.decodedBytes)||firstStored;
@@ -45,7 +45,7 @@ export function createGlobeDecodeBatcher(dispatch, {
         for (let i=0;i<rows.length&&group.length<maxItems;) {
           const row = rows[i], stored = Number(row.packet.bytes?.byteLength)||0;
           const decoded = Number(row.packet.spec?.decodedBytes)||stored;
-          if (row.priority===first.priority&&eligible(row)&&storedBytes+stored<=maxBytes&&decodedBytes+decoded<=maxDecodedBytes) {
+          if (workerPriority(row.priority)===workerPriority(first.priority)&&eligible(row)&&storedBytes+stored<=maxBytes&&decodedBytes+decoded<=maxDecodedBytes) {
             group.push(...rows.splice(i,1)); storedBytes+=stored; decodedBytes+=decoded;
           }else i++;
         }
@@ -59,7 +59,13 @@ export function createGlobeDecodeBatcher(dispatch, {
     running.add(batch);
     if (rows.length>1) {batches++;packets+=rows.length;batchBytes+=storedBytes;}
     try {
-      const results = await dispatch(rows.map(row => row.packet), {signal:controller.signal,priority:rows[0].priority});
+      // Preserve live promotion across the network-to-Worker handoff.
+      const priority=()=>Math.max(...rows.map(row=>workerPriority(row.priority)));
+      priority.subscribe=notify=>{
+        const off=rows.map(row=>row.priority?.subscribe?.(notify));
+        return ()=>{for(const detach of off)detach?.();};
+      };
+      const results=await dispatch(rows.map(row=>row.packet),{signal:controller.signal,priority});
       if (!Array.isArray(results)||results.length!==rows.length)throw Error('Globe decode batch returned an invalid result count');
       for (let i=0;i<rows.length;i++) {
         const row = rows[i], result = results[i];
@@ -79,7 +85,7 @@ export function createGlobeDecodeBatcher(dispatch, {
   function enqueue(packet,{signal = null,priority = 0} = {}) {
     if (closed||signal?.aborted)return Promise.reject(abortError(signal));
     return new Promise((resolve,reject) => {
-      const row = {packet,signal,priority:Number(priority)||0,resolve,reject,settled:false,cancelled:false,order:order++,batch:null};
+      const row = {packet,signal,priority,resolve,reject,settled:false,cancelled:false,order:order++,batch:null};
       row.onAbort = () => {
         row.cancelled = true; cancelled++; settle(row,'reject',abortError(signal));
         if (row.batch&&row.batch.rows.every(item => item.cancelled||item.settled))row.batch.controller.abort(abortError(signal));

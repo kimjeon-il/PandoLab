@@ -135,13 +135,18 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
       else if (!entry.pending&&!entry.users)trim();
     });
   }
+  function promote(key,priority){
+    const entry=entries.get(key);
+    if(!entry?.pending||priority<=entry.priority)return false;
+    entry.priority=priority;for(const notify of entry.priorityListeners)notify();return true;
+  }
   function read(key, load, signal = null, {priority = 0} = {}) {
     if (disposed||signal?.aborted)return Promise.reject(signal?.reason??new DOMException('Render packet cache disposed','AbortError'));
     const existing = entries.get(key);
     if (existing) {
       if (existing.pending)counters.joinedPending++; else counters.hits++;
       if (priority>=0&&warm.delete(key))warmBytes-=existing.bytes;
-      if (existing.pending&&priority>existing.priority) {existing.priority = priority; for (const notify of existing.priorityListeners)notify();}
+      promote(key,priority);
       return consume(key, existing, signal);
     }
     const entry = {pending:true, bytes:0, promise:null, controller:new AbortController(), users:0, unscoped:false, lastUsed:performance.now(), buffers:null, priority, priorityListeners:new Set()};
@@ -192,7 +197,7 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
   }
   function stats() {return {entries:entries.size, residentBytes, pending:pendingCount, cancelled,gracePending:orphans.size, warmBytes, warmEntries:warm.size, byteBudget, entryLimit, ...counters};}
   function dispose() {disposed = true; for (const [key, entry] of entries)remove(key, entry, {abort:true, notify:false}); retained.clear(); standby.clear();}
-  return Object.freeze({read, retain, holdWarm, releaseWarm,cancelUnused, memoryEntries, has:key => entries.has(key), stats, dispose});
+  return Object.freeze({read,promote, retain, holdWarm, releaseWarm,cancelUnused, memoryEntries, has:key => entries.has(key), stats, dispose});
 }
 
 // Incremental ledger: register immutable CPU backing buffers by identity,

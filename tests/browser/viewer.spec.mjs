@@ -44,7 +44,9 @@ function readPresentedFrame({month=null,camera=null,afterFrame=null,coordinate=n
   return {blockers:Object.keys(checks).filter(key=>!checks[key]),frame:frame??null,point,rect,
     rendererStatus:stats?.mapReadiness?.status??null,errorMessage:stats?.errorMessage??null,
     webglContextLost:stats?.webglContextLost??null,sourceRevision:stats?.sourceRevision??null,
-    displayedRevision:stats?.displayedRevision??null,viewerStatus:status?.textContent??null,loadingKind:status?.dataset.loadingKind??null};
+    displayedRevision:stats?.displayedRevision??null,viewerStatus:status?.textContent??null,loadingKind:status?.dataset.loadingKind??null,geometryLod:stats?.geometryLod??null,navigation:stats?.navigation??null,
+    pending:{loads:stats?.loadGate?.queued??0,worker:stats?.workScheduler?.queued??0,reservedBytes:stats?.loadGate?.reservedBytes??0,gpu:stats?.gpuFrame?.deferred??null},
+    pressure:stats?.geometryPressureRecovery??null,viewportError:stats?.viewportError??null};
 }
 
 async function ready(page,stage='map presentation',expected={}){

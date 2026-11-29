@@ -67,7 +67,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const temporalReuse = {countryPreparationsSkipped:0, physicalPreparationsSkipped:0, unchangedGeometryTransitions:0};
   const pendingOutlines = new Map(), requestScopes = new Map();
   let prefetchTerritoryPlan = null, prefetchPhysical = null, visiblePhysicalPlan = null, publishedPhysical = null;
-  let basePrepared = null, basePreparing = null, basePreparingContext = null, publishedBase = null;
+  let basePrepared=null,basePreparing=null,basePreparingContext=null,publishedBase=null;
+  let promotedBase=null,promotedPhysical=null;
   const baseFailures = createGlobePlanFailures({residency, onRetry:() => invalidate('three-territory-memory-recovered')});
   const physicalFailures = createGlobePlanFailures({residency, onRetry:() => invalidate('three-physical-memory-recovered')});
   let neighborTimer = null, neighborIdleOff = null, publishedMonth = null, monthDirection = 0;
@@ -988,10 +989,13 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(covered&&globeChunkSetContains(basePrepared.plan,admission.guard?.base??required)){
       baseFailures.clear();return true;
     }
-    if(basePreparing&&basePreparingContext===context&&(covered||retainedCoverage||globeChunkSetContains(basePreparing,required)))return covered;
+    if(basePreparing&&basePreparingContext===context&&(covered||retainedCoverage||globeChunkSetContains(basePreparing,required))){
+      if(!covered&&promotedBase!==required){territorialAssets.promote(required,25);promotedBase=required;}
+      return covered;
+    }
     if (!baseFailures.allow(key, !covered&&!retainedCoverage))return covered;
     const controller = startRequest('base-view'), expectedGeneration = generation, expectedTerritories = territories;
-    basePreparing = target; basePreparingContext=context; retainCpuResources();
+    basePreparing=target;basePreparingContext=context;promotedBase=null;retainCpuResources();
     territorialAssets.prepare(target, {signal:controller.signal, priority:covered?5:20}).then(parts => {
       if (!requestCurrent('base-view', controller)||generation!==expectedGeneration||territories!==expectedTerritories)return;
       if(lastAdmission&&(lastAdmission.context!==context||!globeChunkSetContains(target,lastAdmission.base))){
@@ -1026,10 +1030,13 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       physicalFailures.clear();return true;
     }
     if(visiblePhysicalPlan&&(physicalAssets.covers(visiblePhysicalPlan,required)||
-      (covered||retainedCoverage)&&visiblePhysicalPlan.spec.identity===required.spec.identity&&visiblePhysicalPlan.lod===required.lod))return covered;
+      (covered||retainedCoverage)&&visiblePhysicalPlan.spec.identity===required.spec.identity&&visiblePhysicalPlan.lod===required.lod)){
+      if(!covered&&promotedPhysical!==required){physicalAssets.promote(required,25);promotedPhysical=required;}
+      return covered;
+    }
     if (!physicalFailures.allow(target.key, !covered&&!retainedCoverage))return covered;
     const controller = startRequest('physical-view'), requestedGeneration = generation;
-    visiblePhysicalPlan = target; retainCpuResources();
+    visiblePhysicalPlan=target;promotedPhysical=null;retainCpuResources();
     physicalAssets.prepare(target, {signal:controller.signal, priority:covered?5:20}).then(next => {
       if (!requestCurrent('physical-view', controller)||generation!==requestedGeneration||physical?.spec.identity!==target.spec.identity)return;
       if(lastAdmission&&!physicalAssets.covers(next.plan,lastAdmission.physical)){
@@ -1501,7 +1508,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         generation:lastFrame.projectGeneration, month:publishedMonth, camera:lastCamera.view, size:lastFrame.size, dpr:lastFrame.dpr,
         territorialSlots:acceptedTerritories.slots, riverDetailChunks:acceptedRiverChunks.length,
         riverDetailSegments:acceptedRiverChunks.reduce((count,row) => count+row.packet.count,0)}:null,
-      navigation:{...navigationStats},drawCount,drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),
+      navigation:{...navigationStats,basePending:basePreparing?.length??0,physicalPending:visiblePhysicalPlan?.rows.length??0,catalogPending:catalogViewRequest?.pages.length??0},drawCount,drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),
       geometryLod:{requested:currentGeometryLod(),displayed:acceptedPhysical?.plan.lod??null,finest:GLOBE_FINE_LOD,enabled:lodEnabled},
       activeRenderBudget:activeBudgetStats,geometryPressureRecovery:pressureRecovery.stats(),initialGlobeFrame,
       draftVisible,errorCode:lastFailureCode,viewportError:failedViewport?.cause?.message??null,optionalErrors:[...optionalFaults].map(([kind,cause])=>({kind,code:cause?.code??null,message:cause?.message??String(cause)})),pickingError:pickingFailure?.message??null,
