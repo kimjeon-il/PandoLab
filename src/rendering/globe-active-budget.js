@@ -157,7 +157,8 @@ export function chooseGlobeActivePlan({requestedLod,minLod=0,limits,build,reserv
         transitionBytes:Math.max(limits.transitionBytes??0,candidate.transitionBytes)}};
   }
   if(reserveMinimum){
-    if(!forceEssential&&minimum&&limits.minimumHard&&fits(minimum,limits.minimumHard,limits.minimumTransitionBytes??limits.transitionBytes))
+    if(!forceEssential&&minimum&&limits.minimumHard&&Number.isFinite(minimum.cost.bytes)&&minimum.cost.bytes<=limits.minimumHard.bytes&&
+      (minimum.transitionBytes??0)<=(limits.minimumTransitionBytes??limits.transitionBytes??Infinity))
       return reserve(minimum);
     // Actual memory pressure can withdraw secondary water layers, never
     // replace their coordinates or discard mandatory territorial coverage.
