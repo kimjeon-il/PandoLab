@@ -53,6 +53,44 @@ test('obsolete packet consumers cancel only their own reads until the final wait
   cache.dispose();
 });
 
+test('navigation cache lets cancelled consumers rejoin bounded in-flight packet work',async()=>{
+ const {createRenderPacketCache}=await import('../../../src/rendering/render-cache-budget.js');
+ const timers=new Map();let nextTimer=0;
+ const cache=createRenderPacketCache({byteBudget:64,orphanGraceMs:300,maxOrphans:1,
+  setTimer:fn=>{const id=++nextTimer;timers.set(id,fn);return id;},clearTimer:id=>timers.delete(id)});
+ const first=new AbortController(),second=new AbortController(),loaded=Promise.withResolvers();let calls=0,signal;
+ const load=readSignal=>{calls++;signal=readSignal;return loaded.promise;};
+ const pending=cache.read('packet',load,first.signal,{priority:20});
+ await Promise.resolve();first.abort();await assert.rejects(pending,{name:'AbortError'});await Promise.resolve();
+ assert.equal(signal.aborted,false);assert.equal(cache.stats().gracePending,1);
+ const again=cache.read('packet',load,second.signal,{priority:20});
+ assert.equal(timers.size,0);assert.equal(cache.stats().orphanRejoins,1);
+ loaded.resolve(new Uint8Array(8));await again;
+ assert.equal(calls,1);assert.equal(cache.stats().cancelled,0);
+ const third=new AbortController(),late=Promise.withResolvers();
+ const unused=cache.read('unused',()=>late.promise,third.signal,{priority:20});
+ await Promise.resolve();third.abort();await assert.rejects(unused,{name:'AbortError'});await Promise.resolve();
+ assert.equal(cache.stats().gracePending,1);cache.cancelUnused();
+ assert.equal(cache.stats().gracePending,0);assert.equal(cache.has('unused'),false);
+ late.resolve(new Uint8Array(8));cache.dispose();assert.equal(timers.size,0);
+});
+
+test('residency reclaims only changed owners or allocation pressure and keeps a cached pressure flag',async()=>{
+ const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+ const ledger=createRenderResidencyBudget(100);
+ const a={},b={};
+ ledger.set(a,{extraBytes:60,protected:true});ledger.reclaim();
+ const passes=ledger.stats().reclaimPasses;
+ for(let i=0;i<100;i++)ledger.reclaim();
+ assert.equal(ledger.stats().reclaimPasses,passes);
+ const release=ledger.reserve(30);assert.equal(ledger.isUnderPressure(),true);
+ const release2=ledger.reserve(5);release2();assert.equal(ledger.isUnderPressure(),true);
+ release();assert.equal(ledger.isUnderPressure(),false);
+ let removed=false;
+ ledger.set(b,{extraBytes:30,evict:()=>{removed=true;}});ledger.reclaim();
+ const work=ledger.reserve(20);assert.equal(removed,true);work();ledger.dispose();
+});
+
 test('global residency counts shared CPU backing stores once and protects published entries',async()=>{
   const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
   const shared=new ArrayBuffer(16),standby=new ArrayBuffer(8);

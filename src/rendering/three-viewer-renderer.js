@@ -26,7 +26,7 @@ import { createMapPresentationSession } from './map-presentation-session.js';
 import { createThreeGlobeSurface } from './three-globe-surface.js';
 import { createRenderingMetrics } from './rendering-metrics.js';
 import { createGlobeRiverDetail } from './three-globe-rivers.js';
-import { createRenderPacketCache, renderCacheBudget, createRenderResidencyBudget, createRenderLoadGate } from './render-cache-budget.js';
+import { createRenderPacketCache, renderCacheBudget, createRenderResidencyBudget, createRenderLoadGate, GLOBE_NAVIGATION_CACHE_REUSE } from './render-cache-budget.js';
 import { createGlobePhysicalAssets } from './three-globe-physical.js';
 import { GLOBE_FINE_LOD, globeLodEnabled, selectGlobeLod } from './globe-lod.js';
 import { emptyGlobeCost, sumGlobeCosts, globePlanFits, globeActiveLimits,
@@ -46,7 +46,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   let historyLoaded = false, historyCatalogBytes = 0, historyDirectory=null;
   const baseCatalogSelection=Object.freeze({key:null,pages:[],territorialSource:null,physicalSource:null,bytes:0});
   let activeCatalogSelection=baseCatalogSelection,catalogViewKey=null,catalogViewRequest=null,catalogMarginFailedKey=null;
-  let detailCatalogSelection=null,detailCatalogPendingKey=null,detailCatalogFailedKey=null;
+  let detailCatalogSelection=null,detailCatalogPending=null,detailCatalogFailedKey=null;
   const activeCatalogKey={},detailCatalogKey={};
   const historyCatalogKey = {};
   if (!Number.isSafeInteger(spec.historySlotCount)||spec.historySlotCount<0||!spec.historyCatalog)throw Error('Missing Three.js history catalog');
@@ -60,7 +60,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     outlineChunk:{byteBudget:Math.floor(cacheBudget.outlineBytes/4),entryLimit:64,standbyOnly:true},
   }});
   const historyCatalogCache = createRenderPacketCache({byteBudget:Infinity, entryLimit:1});
-  const catalogPages=createRenderPacketCache({byteBudget:cacheBudget.neighborBytes,entryLimit:64,residency,
+  const catalogPages=createRenderPacketCache({byteBudget:cacheBudget.neighborBytes,entryLimit:64,residency,...GLOBE_NAVIGATION_CACHE_REUSE,
     estimateExtraBytes:value=>value.estimatedBytes});
   const loadGate = createRenderLoadGate({concurrency:cacheBudget.concurrentLoads,byteBudget:cacheBudget.pendingBytes,residency,overflowAllowance:cacheBudget.pendingBytes});
   const workScheduler = createGlobeWorkScheduler({maxConcurrent:globePacketWorkerCount(), residency});
@@ -211,7 +211,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     return invalidate('map-retry');
   }
   function setCamera(next,{invalidateFrame=true}={}) {
-    cancelNeighborPrefetch();camera=next;view=next.view;
+    if(!input.isMoving())cancelNeighborPrefetch();camera=next;view=next.view;
     if (failedViewport&&failedViewport.key!==pressureViewKey()) {
       failedViewport=null;navigationFallback=true;baseFailures.clear();physicalFailures.clear();clearViewPlans();
       notify('loading','지도 갱신 중');
@@ -305,22 +305,24 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         publishedMonth===state.timelineCursor&&acceptedPick?.generation===generation&&
         publishedBase&&publishedPhysical&&physical?.spec.identity===publishedPhysical.spec.identity) {
       cancelRequest('base-view');cancelRequest('physical-view');cancelRequest('catalog-view');
-      basePreparing=null;visiblePhysicalPlan=null;catalogViewKey=catalogViewRequest=null;
+      basePreparing=basePreparingContext=null;visiblePhysicalPlan=null;catalogViewKey=catalogViewRequest=null;
       basePrepared=publishedBase;physical=publishedPhysical;paint.markHydroStyle();retainCpuResources();
     }
     baseFailures.clear();physicalFailures.clear();clearViewPlans();
-    residency.trim();invalidate('three-minimum-coverage-recovery');return true;
+    catalogPages.cancelUnused();territorialAssets.cancelUnused();physicalAssets.cancelUnused();
+    residency.reclaim();invalidate('three-minimum-coverage-recovery');return true;
   }
   let pressureWakeQueued=false;
   const offBudgetPressure=residency.onChange(()=>{
     if (pressureRecovery.active())schedulePressureRecovery();
     if (!optionalPressureBlocked||pressureWakeQueued||disposed||!ready)return;
-    const pressure=residency.pressure();
-    if (pressure.protectedBytes+pressure.workingBytes>pressure.byteBudget*.75)return;
+    if(residency.isUnderPressure())return;
     pressureWakeQueued=true;
     queueMicrotask(()=>{
       pressureWakeQueued=false;
-      if (!disposed&&ready&&optionalPressureBlocked)invalidate('three-active-budget-recovered');
+      if(!disposed&&ready&&optionalPressureBlocked&&!residency.isUnderPressure()&&!pressureRecovery.active()){
+        optionalPressureBlocked=false;invalidate('three-active-budget-recovered');
+      }
     });
   });
   // Use the input controller's actual gesture/inertia lifetime, not a
@@ -669,12 +671,12 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       if(!cause?.memoryPressure)reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH');
     }).finally(()=>{
       if(requestScopes.get('catalog-view')===controller)catalogViewKey=catalogViewRequest=null;
-      controller.abort();finishRequest('catalog-view',controller);
+      finishRequest('catalog-view',controller);
     });
     return covered?activeCatalogSelection:null;
   }
   function clearDetailCatalog() {
-    cancelRequest('detail-catalog');detailCatalogPendingKey=detailCatalogFailedKey=null;
+    cancelRequest('detail-catalog');detailCatalogPending=detailCatalogFailedKey=null;
     if (detailCatalogSelection) {detailCatalogSelection=null;residency.remove(detailCatalogKey);residencyDirty=true;}
   }
   function detailCatalogRequest(context,lod) {
@@ -693,26 +695,27 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   function ensureDetailCatalog(request) {
     if (!request) {clearDetailCatalog();return null;}
-    if (detailCatalogSelection?.key===request.key) {
-      if (detailCatalogPendingKey!==null) {cancelRequest('detail-catalog');detailCatalogPendingKey=null;}
-      return detailCatalogSelection;
+    const compatible=row=>row?.context.identity===request.context.identity&&row.lod===request.lod;
+    const previous=compatible(detailCatalogSelection)?detailCatalogSelection:null;
+    if(detailCatalogPending&&!compatible(detailCatalogPending)){
+      cancelRequest('detail-catalog');detailCatalogPending=null;
     }
-    // A same-context, same-LOD catalog is still safe for its own visible
-    // rows while adjacent descriptor pages arrive. A different LOD must
-    // never retain its old detailed river geometry in the new frame.
-    const previous=detailCatalogSelection?.context===request.context&&detailCatalogSelection.lod===request.lod?
-      detailCatalogSelection:null;
-    if (detailCatalogPendingKey===request.key||detailCatalogFailedKey===request.key)return previous;
-    if(!previous||!request.pages.length)clearDetailCatalog();
-    else {cancelRequest('detail-catalog');detailCatalogPendingKey=detailCatalogFailedKey=null;}
+    if(previous&&request.ids.every(id=>previous.ids.includes(id)))return previous;
+    // Let one same-context, same-LOD read finish. Camera movement alone
+    // must not repeatedly restart the descriptor Worker.
+    if(detailCatalogPending||detailCatalogFailedKey===request.key)return previous;
+    if(!previous)clearDetailCatalog();
+    detailCatalogFailedKey=null;
     if (!request.pages.length) {
       detailCatalogSelection={...request,index:physicalAssets.createDetailDescriptor([])};
       return detailCatalogSelection;
     }
     const controller=startRequest('detail-catalog'),epoch=generation;
-    detailCatalogPendingKey=request.key;
+    detailCatalogPending=request;
     Promise.all(request.pages.map(page=>readCatalogPage(page,controller.signal,5))).then(results=>{
       if (!requestCurrent('detail-catalog',controller)||generation!==epoch)return;
+      const latest=detailCatalogRequest(request.context,request.lod);
+      if(previous&&!latest.ids.every(id=>request.ids.includes(id))){invalidate('three-detail-catalog-superseded');return;}
       const rows=collectGlobePhysicalPages(request.context,request.ids,results.map(row=>row.value));
       detailCatalogSelection={...request,index:physicalAssets.createDetailDescriptor(rows)};
       residency.set(detailCatalogKey,{protected:true,extraBytes:request.bytes});residencyDirty=true;
@@ -722,8 +725,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       detailCatalogFailedKey=request.key;
       deps.feedback.reportOperationError(cause,'상세 하천 카탈로그를 불러오지 못했습니다.','PL-THREE-DETAIL-CATALOG');
     }).finally(()=>{
-      if (requestScopes.get('detail-catalog')===controller)detailCatalogPendingKey=null;
-      controller.abort();finishRequest('detail-catalog',controller);
+      if (requestScopes.get('detail-catalog')===controller)detailCatalogPending=null;
+      finishRequest('detail-catalog',controller);
     });
     return previous;
   }
@@ -909,7 +912,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
           await physicalAssets.warm(admitted.physical,{signal,priority:-20,claim,holdBytes:physicalHold});
           if (remaining<=0)break;
         }
-        if (requestCurrent('neighbor-prefetch', controller)&&valid()) {residency.trim(); neighborStats.completed++; completed = true;}
+        if (requestCurrent('neighbor-prefetch', controller)&&valid()) {residency.reclaim(); neighborStats.completed++; completed = true;}
       })().catch (cause => {if (cause?.memoryPressure)neighborStats.pressureSkips++;})
         .finally(() => {
           const current = requestCurrent('neighbor-prefetch', controller)&&valid();
@@ -1068,12 +1071,15 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(covered&&globeChunkSetContains(basePrepared.plan,admission.guard?.base??required)){
       baseFailures.clear();return true;
     }
-    if(basePreparing&&basePreparingContext===context&&globeChunkSetContains(basePreparing,required))return covered;
+    if(basePreparing&&basePreparingContext===context&&(covered||retainedCoverage||globeChunkSetContains(basePreparing,required)))return covered;
     if (!baseFailures.allow(key, !covered&&!retainedCoverage))return covered;
     const controller = startRequest('base-view'), expectedGeneration = generation, expectedTerritories = territories;
     basePreparing = target; basePreparingContext=context; retainCpuResources();
     territorialAssets.prepare(target, {signal:controller.signal, priority:covered?5:20}).then(parts => {
       if (!requestCurrent('base-view', controller)||generation!==expectedGeneration||territories!==expectedTerritories)return;
+      if(lastAdmission&&(lastAdmission.context!==context||!globeChunkSetContains(target,lastAdmission.base))){
+        invalidate('three-territory-chunks-superseded');return;
+      }
       basePrepared = {plan:target, parts, context}; baseFailures.clear(); pickingChanged = true; invalidate('three-territory-chunks-ready');
     }).catch (error => {
       if (!requestCurrent('base-view', controller))return;
@@ -1088,7 +1094,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       else if (failure==='permanent')deps.feedback.reportOperationError(error,'추가 영토·국경선 형상을 불러오지 못했습니다.','PL-THREE-BASE-CHUNK-001');
     }).finally(() => {
       if (requestScopes.get('base-view')===controller) {basePreparing = basePreparingContext = null; retainCpuResources();}
-      controller.abort(); finishRequest('base-view', controller);
+      finishRequest('base-view',controller);
     });
     return covered;
   }
@@ -1100,12 +1106,17 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(covered&&physicalAssets.covers(physical.plan,admission.guard?.physical??required)){
       physicalFailures.clear();return true;
     }
-    if(visiblePhysicalPlan&&physicalAssets.covers(visiblePhysicalPlan,required))return covered;
+    if(visiblePhysicalPlan&&(physicalAssets.covers(visiblePhysicalPlan,required)||
+      (covered||retainedCoverage)&&visiblePhysicalPlan.spec.identity===required.spec.identity&&visiblePhysicalPlan.lod===required.lod&&
+      Boolean(visiblePhysicalPlan.essentialOnly)===Boolean(required.essentialOnly)))return covered;
     if (!physicalFailures.allow(target.key, !covered&&!retainedCoverage))return covered;
     const controller = startRequest('physical-view'), requestedGeneration = generation;
     visiblePhysicalPlan = target; retainCpuResources();
     physicalAssets.prepare(target, {signal:controller.signal, priority:covered?5:20}).then(next => {
       if (!requestCurrent('physical-view', controller)||generation!==requestedGeneration||physical?.spec.identity!==target.spec.identity)return;
+      if(lastAdmission&&!physicalAssets.covers(next.plan,lastAdmission.physical)){
+        invalidate('three-physical-chunks-superseded');return;
+      }
       physical = next; physicalFailures.clear(); paint.markHydroStyle(); pickingChanged = true; invalidate('three-physical-chunks-ready');
     }).catch (error => {
       if (!requestCurrent('physical-view', controller))return;
@@ -1120,7 +1131,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       else if (failure==='permanent')deps.feedback.reportOperationError(error,'추가 수계 형상을 불러오지 못했습니다.','PL-THREE-HYDRO-TIER-001');
     }).finally(() => {
       if (requestScopes.get('physical-view')===controller) {visiblePhysicalPlan = null; retainCpuResources();}
-      controller.abort(); finishRequest('physical-view', controller);
+      finishRequest('physical-view',controller);
     });
     return covered;
   }
@@ -1288,6 +1299,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     optionalWork('graticule',()=>ensureLineLayer('graticule',gridWanted,surface.hasGraticule,surface.installGraticule,spec.graticule,'경위선'),false);
     if(!gridWanted)surface.setLayerVisibility('graticule',false);
     const moving=movingGeometry();
+    optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();
     const selection=ensureViewportCatalog(territories,physical.spec.identity);
     if (!selection)return defer();
     const targetAdmission=retainCoveringPair(admitView(territories,physical.spec.identity,null,selection));
@@ -1321,8 +1333,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(!surface.prepareGpuFrame(camera,viewport.width,viewport.height)||
       !surface.activateTerritorialChunks(territories.view,renderBase.parts)||
       !surface.activatePhysicalContext(renderPhysical)){
-      const changed=surface.trimResidency();
-      if(changed||residencyDirty){residencyDirty=false;residency.trim();}
+      reconcileResidency({moving});
       invalidate('three-gpu-pair-pending');return defer();
     }
     surface.commitGpuActivations();
@@ -1330,7 +1341,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     presentation.markTemporalFrame(frame);
     if(!presentation.canPresentVisualFrame(frame))return defer();
     const prepared=prepareSurface();
-    if(!prepared){surface.trimResidency();residency.trim();invalidate('three-gpu-frame-work-pending');return defer();}
+    if(!prepared){reconcileResidency({moving});invalidate('three-gpu-frame-work-pending');return defer();}
     const submitted=metrics.run('three.submit-frame',()=>surface.submitPreparedDraw(prepared,camera,viewport.width,viewport.height));
     if(!submitted)return defer();
     const gpuDeferred=surface.gpuFrameStats().deferred;
@@ -1349,8 +1360,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const requiredCost=activeCost(renderBase.plan,renderPhysical.plan);
     pickingChanged||=lastCamera!==camera||acceptedTerritories!==territories||acceptedPhysical!==renderPhysical;
     if (paint.needsUpdate())metrics.run('three.paint', () => paint.updatePaint(surface, {activeSlots, activeSlotByKey, features, bordersNeeded}));
-    const pressure=residency.pressure(),protectedAndWorking=pressure.protectedBytes+pressure.workingBytes;
-    optionalPressureBlocked=optionalPressureBlocked?protectedAndWorking>pressure.byteBudget*.75:protectedAndWorking>=pressure.byteBudget*.9;
+    optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();
     const allowAncillary=ready&&!draftVisible&&!admission.minimumReserved&&!pressureRecovery.active()&&!optionalPressureBlocked&&!optionalFaults.has('draw');
     const allowOptional=!moving&&allowAncillary;
     const gridCost=gridWanted?estimateGlobePlanCost(gridBudgetRows):emptyGlobeCost();
@@ -1444,10 +1454,18 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (!sameGlobeHoverScene(previous,next)) {cancelRequest('pick-hover'); pickingRevision++;}
     acceptedPick = next; pickingChanged = false;
   }
+  function reconcileResidency({moving=input.isMoving(),commitRivers=false,first=false}={}){
+    const riverChanged=commitRivers&&riverDetail.commit(acceptedRiverChunks);
+    const surfaceChanged=surface.trimResidency({trimLabels:!moving});
+    if(first||residencyDirty||riverChanged||surfaceChanged||residency.isUnderPressure()){
+      residencyDirty=false;residency.reclaim();
+    }
+  }
   function commitVisualFrame(frame) {
     const draw = drawnFrame;
     if (!draw||draw.frame!==frame)return false;
     const first = !ready;
+    const riverChanged=acceptedRiverChunks.length!==draw.riverChunks.length||acceptedRiverChunks.some((entry,i)=>entry!==draw.riverChunks[i]);
     let planChanged=false;
     if (!presentation.commitVisualFrame(frame, () => {
       ready = true;draftVisible=false;motionPreview=false;previewCamera=previewViewport=null;navigationFallback=false;lastFrame = frame; lastCamera = draw.camera;
@@ -1468,18 +1486,18 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       }
     })) {drawnFrame = null; return false;}
     if (!firstCanonicalFrame)firstCanonicalFrame=true;
-    if(draw.residentOnly){revision++;optionalWork('render-observer',()=>input.emit('render'));return true;}
+    if(draw.residentOnly){
+      afterPublication('cache-retirement',()=>reconcileResidency({moving:true,commitRivers:riverChanged}));
+      revision++;optionalWork('render-observer',()=>input.emit('render'));return true;
+    }
     // GPU disposal/cache cleanup follows publication. A cleanup exception
     // cannot retroactively reject the successfully displayed frame.
     if(planChanged)afterPublication('gpu-retirement',()=>surface.commitGpuPublication());
     else afterPublication('gpu-stage-release',()=>{surface.cancelGpuActivations();surface.refreshPublishedReplay();});
     afterPublication('draft-retirement',()=>surface.releaseInitialGlobe());
     if(planChanged)afterPublication('packet-retention',retainCpuResources);
-    afterPublication('cache-retirement',()=>{
-      const riverChanged=riverDetail.commit(acceptedRiverChunks),surfaceChanged=surface.trimResidency(),riverTrimmed=riverDetail.trim();
-      if(first||residencyDirty||riverChanged||surfaceChanged||riverTrimmed){residencyDirty=false;residency.trim();}
-    });
-    if (activeBudgetStats) {
+    afterPublication('cache-retirement',()=>reconcileResidency({commitRivers:first||riverChanged,first}));
+    if (activeBudgetStats&&(!input.isMoving()||planChanged)) {
       const measured=residency.pressure(),spatial=surface.spatialStats();
       activeBudgetStats={...activeBudgetStats,measured:{protectedBytes:measured.protectedBytes,workingBytes:measured.workingBytes,
         totalBytes:measured.totalBytes,byteBudget:measured.byteBudget,triangles:spatial.triangles,segments:spatial.segments,drawCalls:surface.drawCalls(),
@@ -1536,7 +1554,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const getRuntimeState = () => ({renderer:unsupported?'failed':'three', mapReady:ready&&!draftVisible, webglContextLost:lost, projectRenderBlocked:Boolean(error), moving:input.isMoving(),
     temporalPresentationPending:presentation.temporalPending(), temporalSourceAdmitted:presentation.ticket?.sourceAdmitted!==false,
     initialViewInteractive:initialViewInteractive(),
-    memoryPressure:(()=>{const value=residency.pressure();return value.protectedBytes+value.workingBytes>value.byteBudget*.9;})()});
+    memoryPressure:residency.isUnderPressure()});
   return Object.freeze({kind:'three', projection, get loaded() {return loaded;}, inputElement:() => canvas, subscribeInput:input.subscribeInput, isMoving:input.isMoving, attach, initialize,
     cameraSnapshot:() => camera?.view??null, getRenderPixelRatio:() => viewport?.dpr??globeRenderPixelRatio(cacheBudget,host?.clientWidth??1,host?.clientHeight??1,window.devicePixelRatio), verifyLayout, syncCameraFromState, fitWorld, fitMapBounds, fitGeometry,
     isAtWorldView:() => Boolean(viewport&&Math.abs(view.zoom-worldFit().zoom)<0.01&&Math.abs(view.center[0]-15)<0.1&&Math.abs(view.center[1]-12)<0.1),

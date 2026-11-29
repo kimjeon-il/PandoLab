@@ -636,8 +636,10 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     if (outlineCache.get(slot)!==entry)return;
     outlineCache.delete(slot); dirtyOutlineOwners.delete(entry); entry.dispose(); dirtyOutlineOwners.delete(entry);
   }
-  function trimResidency() {
-    const labelsChanged = labels.trim();
+  function trimResidency({trimLabels=true}={}) {
+    // Reconcile dirty GPU owners now, but keep reusable label batches
+    // intact until the camera settles.
+    const labelsChanged=trimLabels&&labels.trim();
     const meshChanged = meshLedger.flush(), outlineChanged = dirtyOutlineOwners.size>0;
     for (const [entry, slot] of dirtyOutlineOwners) {
       if (outlineCache.get(slot)===entry)entry.syncResidency({active:paintedOutlines.has(entry), evict:() => evictOutline(slot, entry)});

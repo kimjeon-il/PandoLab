@@ -49,13 +49,24 @@ export function renderFootprintBytes({buffers, extraBytes = 0}) {
   return renderBufferBytes(buffers, extraBytes);
 }
 
+// Navigation may briefly lose all consumers during a view-plan replacement.
+ // Keep only a few immutable packet reads alive for that short handoff.
+export const GLOBE_NAVIGATION_CACHE_REUSE=Object.freeze({orphanGraceMs:300,maxOrphans:4});
+
 // Decoded packet LRU with independent consumers of the same in-flight read.
-// Last-consumer cancellation propagates through network and Worker restores.
-export function createRenderPacketCache({byteBudget, entryLimit = 256, onEvict, residency = null, estimateExtraBytes = () => 0}) {
+// Consumers cancel immediately; opt-in navigation caches delay abandoning
+// a bounded number of foreground reads so the next viewport can rejoin them.
+export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, residency=null, estimateExtraBytes=()=>0,
+  orphanGraceMs=0,maxOrphans=0,setTimer=setTimeout,clearTimer=clearTimeout}){
+
   const entries = new Map(), standby = new Map();
   let retained = new Set(), disposed = false, cancelled = 0, residentBytes = 0, pendingCount = 0, warmBytes = 0;
-  const warm = new Map();
-  const counters = {hits:0, misses:0, joinedPending:0, evicted:0, failed:0};
+  const warm = new Map(),orphans=new Map();
+  const counters = {hits:0, misses:0, joinedPending:0, evicted:0, failed:0,orphanRejoins:0,orphanCompletions:0};
+  function clearOrphan(key,entry){
+    if(orphans.get(key)!==entry)return false;
+    orphans.delete(key);clearTimer(entry.orphanTimer);entry.orphanTimer=null;return true;
+  }
   function protectedEntry(key, entry) {return entry.pending||entry.users>0||retained.has(key);}
   function sync(key, entry) {
     standby.delete(key);
@@ -73,7 +84,7 @@ export function createRenderPacketCache({byteBudget, entryLimit = 256, onEvict, 
   }
   function remove(key, entry, {abort = false, notify = true} = {}) {
     if (entries.get(key)!==entry)return false;
-    entries.delete(key); standby.delete(key); residency?.remove(entry);
+    clearOrphan(key,entry);entries.delete(key); standby.delete(key); residency?.remove(entry);
     if (warm.delete(key))warmBytes-=entry.bytes;
     if (entry.pending) {pendingCount--; if (abort)entry.controller.abort();}
     else {residentBytes-=entry.bytes; if (notify)counters.evicted++;}
@@ -88,13 +99,30 @@ export function createRenderPacketCache({byteBudget, entryLimit = 256, onEvict, 
       remove(victim[0], victim[1]);
     }
   }
-  function abortUnused(key, entry) {
-    queueMicrotask(() => {
-      if (entries.get(key)!==entry||!entry.pending||entry.users||entry.unscoped)return;
-      cancelled++; remove(key, entry, {abort:true, notify:false});
+  const unused=(key,entry)=>entries.get(key)===entry&&entry.pending&&!entry.users&&!entry.unscoped;
+  function cancelOrphan(key,entry){
+    clearOrphan(key,entry);
+    if(!unused(key,entry))return;
+    cancelled++;remove(key,entry,{abort:true,notify:false});
+  }
+  function cancelUnused(){
+    for(const [key,entry] of [...orphans])cancelOrphan(key,entry);
+  }
+  function abortUnused(key,entry){
+    queueMicrotask(()=>{
+      if(!unused(key,entry))return;
+      if(orphans.has(key))return;
+      if(orphanGraceMs>0&&maxOrphans>0&&entry.priority>=0&&!residency?.isUnderPressure?.()){
+        while(orphans.size>=maxOrphans){
+          const [old,row]=orphans.entries().next().value;cancelOrphan(old,row);
+        }
+        orphans.set(key,entry);
+        entry.orphanTimer=setTimer(()=>cancelOrphan(key,entry),orphanGraceMs);
+      }else cancelOrphan(key,entry);
     });
   }
   function consume(key, entry, signal) {
+    if(clearOrphan(key,entry))counters.orphanRejoins++;
     entry.lastUsed = performance.now();
     if (!signal) {if (entry.pending)entry.unscoped = true; sync(key, entry); return entry.promise;}
     entry.users++; sync(key, entry);
@@ -122,6 +150,7 @@ export function createRenderPacketCache({byteBudget, entryLimit = 256, onEvict, 
     }).then(value => {
       entry.controller.signal.throwIfAborted();
       if (entries.get(key)===entry) {
+        if(clearOrphan(key,entry))counters.orphanCompletions++;
         entry.pending = false; pendingCount--; entry.buffers = renderPacketBuffers(value?.packet??value);
         entry.extraBytes=Math.max(0,Number(estimateExtraBytes(value,key))||0);
         entry.bytes = renderBufferBytes(entry.buffers,entry.extraBytes);
@@ -158,9 +187,9 @@ export function createRenderPacketCache({byteBudget, entryLimit = 256, onEvict, 
     return [...entries].filter(([, entry]) => !entry.pending).map(([key, entry]) => ({key:entry, buffers:entry.buffers, extraBytes:entry.extraBytes, lastUsed:entry.lastUsed,
       protected:protectedEntry(key, entry), evict:() => remove(key, entry)}));
   }
-  function stats() {return {entries:entries.size, residentBytes, pending:pendingCount, cancelled, warmBytes, warmEntries:warm.size, byteBudget, entryLimit, ...counters};}
+  function stats() {return {entries:entries.size, residentBytes, pending:pendingCount, cancelled,gracePending:orphans.size, warmBytes, warmEntries:warm.size, byteBudget, entryLimit, ...counters};}
   function dispose() {disposed = true; for (const [key, entry] of entries)remove(key, entry, {abort:true, notify:false}); retained.clear(); standby.clear();}
-  return Object.freeze({read, retain, holdWarm, releaseWarm, memoryEntries, has:key => entries.has(key), stats, dispose});
+  return Object.freeze({read, retain, holdWarm, releaseWarm,cancelUnused, memoryEntries, has:key => entries.has(key), stats, dispose});
 }
 
 // Incremental ledger: register immutable CPU backing buffers by identity,
@@ -170,8 +199,13 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
   const rows = new Map(), refs = new Map(), standby = new Map(), standbyGroups = new Map(), owners = new Set(), dirtyOwners = new Set(), totals = new Map();
   let cpu = 0, extra = 0, protectedCpu = 0, protectedExtra = 0, protectedEntries = 0, evicted = 0, updates = 0, ownerRefreshes = 0;
   const reservations = new Map(), listeners = new Set(); let workingBytes = 0, peakWorkingBytes = 0, peakTotalBytes = 0, overflowCount = 0;
-  function peak() {peakTotalBytes = Math.max(peakTotalBytes, cpu+extra+workingBytes);}
-  function changed() {for (const listener of listeners)listener();}
+  let reclaimDirty=true,pressureBlocked=false,reclaimPasses=0;
+  function updatePressure(){
+    const used=protectedCpu+protectedExtra+workingBytes;
+    pressureBlocked=pressureBlocked?used>byteBudget*.75:used>=byteBudget*.9;
+  }
+  function peak() {peakTotalBytes = Math.max(peakTotalBytes, cpu+extra+workingBytes);updatePressure();}
+  function changed() {updatePressure();for (const listener of listeners)listener();}
   function groupDelta(row, sign) {
     for (const group of row.groups??[]) {
       const limit = groups[group]; if (!limit||limit.standbyOnly&&row.protected)continue;
@@ -190,7 +224,7 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
     }
   }
   function set(key, source) {
-    const before = cpu+extra, old = rows.get(key);
+    const before=cpu+extra,protectedBefore=protectedCpu+protectedExtra,old=rows.get(key);
     const buffers = source.buffers instanceof Set?source.buffers:new Set(source.buffers??[]);
     // Recency-only updates do not change backing-buffer references or byte
     // totals. Keep the existing entry in the standby/group indexes.
@@ -213,16 +247,16 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
       standby.set(key, row);
       for (const group of row.groups??[]) {let members = standbyGroups.get(group); if (!members) {members = new Map(); standbyGroups.set(group, members);}members.set(key, row);}
     }
-    updates++; peak();
-    if (cpu+extra<before)changed();
+    updates++;reclaimDirty=true;peak();
+    if(cpu+extra<before||protectedCpu+protectedExtra<protectedBefore)changed();
   }
   function remove(key) {
     const row = rows.get(key); if (!row)return false;
-    rows.delete(key); detach(key, row); updates++; changed(); return true;
+    rows.delete(key); detach(key, row); updates++;reclaimDirty=true; changed(); return true;
   }
   function register(read) {
-    const owner = {read, keys:new Map()}; owners.add(owner); dirtyOwners.add(owner);
-    const invalidate = () => {if (owners.has(owner))dirtyOwners.add(owner);};
+    const owner = {read, keys:new Map()}; owners.add(owner); dirtyOwners.add(owner);reclaimDirty=true;
+    const invalidate=()=>{if(owners.has(owner)){dirtyOwners.add(owner);reclaimDirty=true;}};
     invalidate.dispose = () => {
       owners.delete(owner); dirtyOwners.delete(owner);
       for (const key of owner.keys.values())remove(key); owner.keys.clear();
@@ -253,19 +287,26 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
       remove(key); evicted++; row.evict();
     }
   }
-  function trimPressure(headroom=0) {
-    refreshOwners();
-    for (const [group, limit] of Object.entries(groups)) {
-      const over = () => {const total = totals.get(group); return total&&(total.bytes>(limit.byteBudget??Infinity)||total.count>(limit.entryLimit??Infinity));};
-      evictUntil(over, standbyGroups.get(group));
+  // Reclaim only after a changed owner/footprint or a real allocation needs
+  // headroom. Ordinary motion never needs a full diagnostic snapshot.
+  function reclaim(headroom=0){
+    if(!reclaimDirty&&!dirtyOwners.size&&cpu+extra+workingBytes+headroom<=byteBudget)return false;
+    const before=evicted;reclaimPasses++;refreshOwners();
+    if(reclaimDirty){
+      reclaimDirty=false;
+      for(const [group,limit] of Object.entries(groups)){
+        const over=()=>{const total=totals.get(group);return total&&(total.bytes>(limit.byteBudget??Infinity)||total.count>(limit.entryLimit??Infinity));};
+        evictUntil(over,standbyGroups.get(group));
+      }
     }
-    evictUntil(() => cpu+extra+workingBytes+headroom>byteBudget,standby);
+    evictUntil(()=>cpu+extra+workingBytes+headroom>byteBudget,standby);
+    return evicted!==before;
   }
-  function trim(headroom=0){trimPressure(headroom);return stats();}
+  function trim(headroom=0){reclaim(headroom);return stats();}
   // Reserve work before I/O/allocation; optional work may be declined.
   function reserve(bytes, {kind = 'work', optional = false, trimFirst = true} = {}) {
     const size = Math.max(0, Number(bytes)||0);
-    if (trimFirst)trimPressure(size);
+    if(trimFirst)reclaim(size);
     if (cpu+extra+workingBytes+size>byteBudget) {
       if (optional)return null;
       overflowCount++;
@@ -289,10 +330,10 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
     return {residentBytes:cpu+extra, cpuBytes:cpu, deviceAndOtherBytes:extra, workingBytes, totalBytes:cpu+extra+workingBytes,
       protectedBytes:protectedCpu+protectedExtra, protectedCpuBytes:protectedCpu, protectedDeviceAndOtherBytes:protectedExtra,protectedEntries,
       unprotectedBytes:cpu+extra-protectedCpu-protectedExtra,
-      peakWorkingBytes, peakTotalBytes, overflowCount, workingByKind:byKind, evicted, byteBudget, entries:rows.size, standby:standby.size, updates, ownerRefreshes};
+      peakWorkingBytes, peakTotalBytes, overflowCount, workingByKind:byKind, evicted, byteBudget, entries:rows.size, standby:standby.size, updates, ownerRefreshes,reclaimPasses};
   }
-  function dispose() {owners.clear(); dirtyOwners.clear(); rows.clear(); refs.clear(); standby.clear(); standbyGroups.clear(); totals.clear(); reservations.clear(); listeners.clear(); cpu = extra = workingBytes = protectedCpu = protectedExtra = protectedEntries = 0;}
-  return Object.freeze({register, set, remove, trim, reserve, withTemporary, onChange, stats, dispose,
+  function dispose() {owners.clear(); dirtyOwners.clear(); rows.clear(); refs.clear(); standby.clear(); standbyGroups.clear(); totals.clear(); reservations.clear(); listeners.clear(); cpu = extra = workingBytes = protectedCpu = protectedExtra = protectedEntries = 0;pressureBlocked=false;reclaimDirty=true;}
+  return Object.freeze({register,set,remove,trim,reclaim,reserve,withTemporary,onChange,stats,dispose,isUnderPressure:()=>pressureBlocked,
     pressure:() => ({totalBytes:cpu+extra+workingBytes, protectedBytes:protectedCpu+protectedExtra, workingBytes, byteBudget})});
 }
 

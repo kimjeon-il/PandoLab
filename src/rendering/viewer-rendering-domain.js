@@ -41,7 +41,11 @@ export function createViewerRenderingDomain(options) {
   function render() {
     queued = false;
     if (disposed)return;
-    if (!renderer.loaded||renderer.getRuntimeState().webglContextLost) {
+    if(!renderer.loaded){
+      previousMovingFrameAt=blockedSince=null;sampleQuality(0,{suspended:true});return;
+    }
+    const before=renderer.getRuntimeState();
+    if(before.webglContextLost){
       previousMovingFrameAt=blockedSince=null;sampleQuality(0,{suspended:true});return;
     }
     try {

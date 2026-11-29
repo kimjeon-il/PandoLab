@@ -1,4 +1,4 @@
-import { createRenderPacketCache, renderCacheBudget, touchRenderCache } from './render-cache-budget.js';
+import { createRenderPacketCache, renderCacheBudget, touchRenderCache, GLOBE_NAVIGATION_CACHE_REUSE } from './render-cache-budget.js';
 import { createGlobeChunkCatalog, globeChunkSetContains } from './globe-view-mesh-assets.js';
 import { GLOBE_FINE_LOD, globeChunkLod } from './globe-lod.js';
 import { batchGlobeStrokeDescriptors } from './globe-spatial-aggregate.js';
@@ -24,7 +24,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
   }
   function createDetailDescriptor(rows) {return createGlobeChunkCatalog(rows.filter(row=>row.role==='detail'));}
   const keyOf = row => row.kind+':'+row.spec.sha256;
-  const files = createRenderPacketCache({byteBudget, residency, onEvict:key => {
+  const files = createRenderPacketCache({byteBudget,residency,...GLOBE_NAVIGATION_CACHE_REUSE,onEvict:key => {
     for (const [identity, entry] of contexts)if (entry.plan.keys.includes(key))contexts.delete(identity);
   }});
   function read(row, signal, priority) {
@@ -81,6 +81,6 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
   }
   function retain(plans) {retained = plans.filter(Boolean); refresh();}
   function dispose() {disposed = true; contexts.clear(); pending.clear(); retained = []; files.dispose();}
-  return Object.freeze({createDescriptor,createDetailDescriptor,plan, prepare, coversWaters, covers, warm, releaseWarm:() => files.releaseWarm(), detailPlan,
+  return Object.freeze({createDescriptor,createDetailDescriptor,plan, prepare, coversWaters, covers, warm, releaseWarm:() => files.releaseWarm(),cancelUnused:files.cancelUnused,detailPlan,
     readDetail:(row, signal) => read(row, signal, 5), retain, memoryEntries:files.memoryEntries, stats:() => ({...files.stats(), contexts:contexts.size}), dispose});
 }

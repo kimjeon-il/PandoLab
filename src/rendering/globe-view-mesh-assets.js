@@ -1,6 +1,6 @@
 import { describeGlobeOutlineChunks } from './globe-spatial-catalog.js';
 import { createGlobeRangeCuller } from './globe-spatial-partition.js';
-import { createRenderPacketCache, renderCacheBudget } from './render-cache-budget.js';
+import { createRenderPacketCache, renderCacheBudget, GLOBE_NAVIGATION_CACHE_REUSE } from './render-cache-budget.js';
 import { createGlobePacketIndex } from './globe-picking.js';
 import { GLOBE_FINE_LOD, globeChunkLod, validateGlobeLodChunks } from './globe-lod.js';
 import { batchGlobeStrokeDescriptors } from './globe-spatial-aggregate.js';
@@ -66,7 +66,7 @@ export function createGlobeChunkCatalog(descriptors,{fixedMeshes=false}={}) {
   * before aborting obsolete plans, so common packets keep their flight. */
 export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, residency, byteBudget = renderCacheBudget().historicalCpuBytes}) {
   let catalog = createGlobeChunkCatalog(descriptors);
-  const packets = createRenderPacketCache({byteBudget, residency});
+  const packets=createRenderPacketCache({byteBudget,residency,...GLOBE_NAVIGATION_CACHE_REUSE});
   const keyOf = row => (row.kind??'mesh')+':'+row.spec.sha256;
   function plan(cull, accept = all, lod = GLOBE_FINE_LOD) {return catalog.select(cull, accept, lod);}
   function addDescriptors(rows) {const merged = new Map(catalog.rows.map(row => [row.key, row])); for (const row of rows)merged.set(row.key, row); catalog = createGlobeChunkCatalog([...merged.values()]);}
@@ -87,7 +87,7 @@ export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, resid
       if (holdBytes)packets.holdWarm(keyOf(row), holdBytes);
     }
   }
-  return Object.freeze({plan, retain, prepare, warm, releaseWarm:() => packets.releaseWarm(), read, stats:packets.stats, dispose:packets.dispose, addDescriptors});
+  return Object.freeze({plan, retain, prepare, warm, releaseWarm:() => packets.releaseWarm(),cancelUnused:packets.cancelUnused, read, stats:packets.stats, dispose:packets.dispose, addDescriptors});
 }
 /** Required coverage always bypasses optional failures. Retry a declined
   * memory reservation only after actual headroom recovers. If a retry still
