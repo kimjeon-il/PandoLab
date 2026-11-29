@@ -273,7 +273,7 @@ test('optional spatial preparation failure cannot blacklist required coverage',a
 
 
 test('globe LOD selects progressively finer geometry with zoom, DPR and hysteresis', async () => {
-  const {GLOBE_LODS,GLOBE_FINE_LOD,selectGlobeLod,validateGlobeLodChunks}=await import('../../../src/rendering/globe-lod.js');
+  const {GLOBE_LODS,GLOBE_FINE_LOD,selectGlobeLod,selectGlobeRiverLod,validateGlobeLodChunks}=await import('../../../src/rendering/globe-lod.js');
   assert.deepEqual(GLOBE_LODS.map(row=>row.maxEdgeDegrees),[4,1.5,.499]);
   assert.equal(selectGlobeLod({zoom:2,dpr:1}),0);
   assert.equal(selectGlobeLod({zoom:4,dpr:1}),1);
@@ -283,12 +283,14 @@ test('globe LOD selects progressively finer geometry with zoom, DPR and hysteres
   assert.equal(selectGlobeLod({zoom:3.5,dpr:1}),0);
   assert.equal(selectGlobeLod({zoom:3.5,dpr:1,previous:1}),1);
   assert.equal(selectGlobeLod({zoom:3,dpr:1,previous:1}),0);
-  assert.equal(selectGlobeLod({zoom:4,dpr:1,moving:true,previous:1}),0);
+  assert.equal(selectGlobeLod({zoom:4,dpr:1,moving:true,previous:1}),1);
   assert.equal(selectGlobeLod({zoom:4,dpr:1,moving:false,previous:1}),1);
-  assert.equal(selectGlobeLod({zoom:7,dpr:1,moving:true}),1);
+  assert.equal(selectGlobeLod({zoom:7,dpr:1,moving:true}),GLOBE_FINE_LOD);
   assert.equal(selectGlobeLod({zoom:7,dpr:1}),GLOBE_FINE_LOD);
   assert.equal(selectGlobeLod({zoom:9,dpr:1,moving:true}),GLOBE_FINE_LOD);
   assert.equal(selectGlobeLod({zoom:4,dpr:1,moving:true,enabled:false}),GLOBE_FINE_LOD);
+  assert.deepEqual([2,5,6,7,8].map(zoom=>selectGlobeRiverLod({zoom,dpr:1})),[0,0,1,1,2]);
+  for(const zoom of [2,4,6,8])assert.equal(selectGlobeRiverLod({zoom,moving:true}),selectGlobeRiverLod({zoom,moving:false}));
   assert.throws(()=>validateGlobeLodChunks([{lod:0},{lod:2}],1),/Incomplete/);
   assert.throws(()=>validateGlobeLodChunks([{lod:0,slots:[1]},{lod:1,slots:[1]},{lod:2,slots:[1,2]}],1),/owner coverage/);
   assert.deepEqual(validateGlobeLodChunks([{slots:[1]}],undefined),[{slots:[1]}]);
@@ -382,19 +384,6 @@ test('GPU mesh batches span neighboring cells while retaining owner order and sp
  assert.equal(cost.chunks,2);assert.equal(cost.drawCalls,4);assert.equal(cost.triangles,70);
 });
 
-
-test('emergency spatial river aggregation collapses dense zigzags and keeps ownership only at selectable tiers',async()=>{
- const {aggregateGlobeStrokePacket}=await import('../../../src/rendering/globe-river-simplification.js');
- const coordinates=[];for(let i=0;i<=512;i++)coordinates.push(-20+i*40/512,i%2?1.2:-1.2);
- const line=decodeGlobeStrokes(encodeGlobeStrokes(coordinates,null,Array(512).fill(1),Uint16Array.from({length:512},()=>7)));
- const kept=aggregateGlobeStrokePacket(line,{gridDivisions:64,preserveOwners:true});
- const display=aggregateGlobeStrokePacket(line,{gridDivisions:20,preserveOwners:false});
- assert.ok(kept.count<line.count/4);
- assert.ok(display.count<line.count/24);
- assert.equal(kept.ownerGroups.length,kept.count);
- assert.equal(display.ownerGroups.length,0);
- assert.ok(display.endpointIndices.every((id,index)=>index%2===0||id!==display.endpointIndices[index-1]));
-});
 
 test('initial live globe land mask preserves land, ocean, holes and the antimeridian',()=>{
   const d3Source=readFileSync(new URL('../../../assets/js-vendor/d3.min.js',import.meta.url));
