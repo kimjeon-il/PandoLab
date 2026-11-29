@@ -57,6 +57,11 @@ function globeCullPlanes(frame,width,height,padding) {
 }
 export function createGlobeRangeCuller(frame,width,height,padding=0,{track=false}={}) {
   const {eye,epsilon,planes}=globeCullPlanes(frame,width,height,padding);
+  if(!track)return (bounds,at=0)=>{
+    if(maxDot(bounds,eye,at)<minNormSquared(bounds,at)-epsilon)return false;
+    for(const [normal,offset] of planes)if(maxDot(bounds,normal,at)<offset)return false;
+    return true;
+  };
   let clearance=Infinity,extent=0;
   const test=(bounds,at=0)=>{
     let margin=maxDot(bounds,eye,at)-minNormSquared(bounds,at)+epsilon;
