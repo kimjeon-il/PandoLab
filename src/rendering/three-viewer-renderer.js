@@ -220,7 +220,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   const input = createGlobeViewerInput({
     getCamera:() => camera, getViewport:() => viewport, setCamera, invalidate,
-    beforeMovement:()=>{cancelPressureRecoveryTimer();cancelNeighborPrefetch();clearDetailCatalog();},
+    beforeMovement:()=>{lastMotionPlanAt=-Infinity;cancelPressureRecoveryTimer();cancelNeighborPrefetch();clearDetailCatalog();},
     onMovementStart:() => deps.domains.renderingDomain.beginInteraction('three-move'),
     onMovementEnd:() => {
       onWorldFitChange();labelContent.invalidate();
@@ -257,12 +257,12 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       :load(row,'stroke',{signal,priority}),
     byteBudget:cacheBudget.physicalCpuBytes, strokeBatchBytes:Math.floor(cacheBudget.borderBatchBytes/2), residency,
   });
-  let geometryLod=null, budgetTier='medium', framePressure=false, lastAdmission=null, activeBudgetStats=null, outlineBudgetKey=null, riverBudgetKey=null;
+  let geometryLod=null, budgetTier='medium', lastAdmission=null, activeBudgetStats=null, outlineBudgetKey=null, riverBudgetKey=null;
   let publishedPlanRevision=0;
   let outlineBudgetCost=emptyGlobeCost(),outlineBudgetOmitted=0,detailBudgetOmitted=0,optionalPressureBlocked=false;
   const pressureRecovery=createGlobePressureRecovery();
   let pressureRecoveryTimer=null;
-  let gpuPairPreparing=false,initialGlobeFailureContext=-1,motionPreview=false;
+  let gpuPairPreparing=false,initialGlobeFailureContext=-1,motionPreview=false,lastMotionPlanAt=-Infinity;
   function prepareInitialPreview(){
     if(initialGlobeFailureContext===contextRevision||disposed||lost||!surface||!camera||!viewport)return false;
     try{return surface.prepareInitialGlobe(camera,viewport.width,viewport.height);}
@@ -1213,7 +1213,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       return drawn;
     };
     // Deferred uploads/downloads must not leave inertia waiting for a draw.
-    const defer = (territorial=false) => {
+    const defer = () => {
       let previewRendered=false;
       if (camera!==lastCamera&&residentDraw()) {
         previewRendered=true;
@@ -1244,11 +1244,18 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (!features||lost||error||frame.projectGeneration!==generation||requestScopes.has('territory-apply')||!presentation.countrySourceAdmitted(territories.key))return defer();
     syncPresentationInputs();paint.refreshPalette(surface);
     if (!physical)return defer();
+    const moving=movingGeometry(),now=performance.now();
+    // A continuous gesture does not need a fresh catalog and admission
+    // search for every displayed camera. Reuse the published resources
+    // between planning ticks, but always resolve the final stopped view.
+    if(moving&&now-lastMotionPlanAt<100&&camera!==lastCamera&&residentDraw()){
+      input.advanceInertia();return {...base,deferred:true,previewRendered:true};
+    }
+    if(moving)lastMotionPlanAt=now;
     const selection=ensureViewportCatalog(territories,physical.spec.identity);
     if (!selection)return defer();
     const targetAdmission=admitView(territories,physical.spec.identity,null,selection);
     lastAdmission=targetAdmission;
-    const moving=movingGeometry();
     const retained=(!baseWithinAdmission(basePrepared,targetAdmission)||!physicalWithinAdmission(physical,targetAdmission))?
       publishedCoverage(targetAdmission):null;
     const baseReady = ensureVisibleBase(targetAdmission,retained), physicalReady = ensureVisiblePhysical(targetAdmission,retained);
@@ -1257,8 +1264,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     let admission=usingPublished?retained:targetAdmission;
     const renderBase=usingPublished?publishedBase:basePrepared;
     const renderPhysical=usingPublished?publishedPhysical:physical;
-    // A covered moving view never waits for allocations, label preparation,
-    // per-leaf compaction or speculative GPU uploads.
+    // Covered motion uses the published resources and current visibility,
+    // without allocating a replacement world or preparing optional layers.
     if(moving&&renderBase===publishedBase&&renderPhysical===publishedPhysical&&residentDraw(true)){
       drawnFrame={frame,camera,viewport,territories,basePrepared:renderBase,physical:renderPhysical,
         visibleSlots:paint.visibleSlots(),riverChunks:[],pickTerritoryPlan:admission.base,pickPhysicalPlan:admission.physical,
@@ -1270,7 +1277,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // During a gesture keep the already published map responsive. Catalog
     // and CPU packet reads may progress, but a replacement GPU pair is
     // prepared after movement ends instead of racing every camera sample.
-    if(moving&&canRetainPublishedWorld()&&!paint.needsUpdate()&&surface.hasWarmActivePair(publishedBase.parts,publishedPhysical,territories.view))return defer();
+    if(moving&&canRetainPublishedWorld()&&surface.hasWarmActivePair(publishedBase.parts,publishedPhysical,territories.view))return defer();
     // The usual settled frame has a single preparation/submission path.
     // Only missing resources consume the existing bounded upload allowance.
     gpuPairPreparing=true;
@@ -1472,7 +1479,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function setRenderQuality(value) {
     const key=JSON.stringify([value?.tier,value?.phase,value?.revision,value?.framePressure===true]);
     if (key===qualityKey)return;
-    qualityKey=key;budgetTier=value?.tier??'medium';framePressure=value?.framePressure===true;
+    qualityKey=key;budgetTier=value?.tier??'medium';
     admissions.clear();invalidate('three-quality');
   }
   const canPickFrame = () => !!acceptedPick&&ready&&!draftVisible&&!motionPreview&&!disposed&&!lost&&!framePreserved&&acceptedPick.generation===generation&&acceptedPick.viewport===viewport;
