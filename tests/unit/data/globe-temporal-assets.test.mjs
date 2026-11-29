@@ -488,21 +488,21 @@ test('historical border chunks from different owner groups share bounded draw ba
  assets.dispose();
 });
 
-test('physical river LOD is independent of terrain and keeps source identities',async()=>{
+test('physical river and terrain use one LOD and keep source identities',async()=>{
  const {createGlobePhysicalAssets}=await import('../../../src/rendering/three-globe-physical.js');
  const rows=[0,1,2].flatMap(lod=>Array.from({length:70},(_,i)=>({role:'river',kind:'stroke',lod,minZoom:2,
   key:'river-'+lod+'-'+i,bounds:[-.8,-.1,-.1,.8,.1,.1],first:0,end:320,
   spec:{sha256:'river-'+lod+'-'+i,decodedBytes:320*24,compressedBytes:128}})));
  const assets=createGlobePhysicalAssets({loadMesh:async()=>({}),loadStroke:async()=>({count:1})});
  const source=assets.createDescriptor({identity:'world',waters:[],riverMinZoom:2},rows);
- const plan=assets.plan(source,{zoom:6,lod:2,riverLod:1});
- assert.equal(plan.lod,2);assert.equal(plan.riverLod,1);
+ const plan=assets.plan(source,{zoom:4,lod:1});
+ assert.equal(plan.lod,1);
  assert.equal(plan.riverChunks.length,2);
  assert.deepEqual(plan.riverChunks.map(row=>row.sources.length),[64,6]);
  assert.ok(plan.riverChunks.every(row=>row.lod===1&&!row.aggregateErrorScale&&row.pickable!==false));
  const prepared=await assets.prepare(plan);
  assert.equal(assets.covers(prepared.plan,plan),true);
- assert.equal(assets.covers(prepared.plan,assets.plan(source,{zoom:6,lod:2,riverLod:2})),false);
+ assert.equal(assets.covers(prepared.plan,assets.plan(source,{zoom:6,lod:2})),false);
  assets.dispose();
 });
 

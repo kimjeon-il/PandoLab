@@ -31,14 +31,14 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     return files.read(keyOf(row), (readSignal, readPriority) => row.kind==='stroke'?
       loadStroke(row.spec, readSignal, readPriority, row):loadMesh(row.spec, readSignal, readPriority), signal, {priority});
   }
-  function plan(source,{zoom=Infinity,lod=GLOBE_FINE_LOD,lakesVisible=true,riversVisible=true,cull=()=>true,strokeCull=cull,riverLod=lod}={}) {
+  function plan(source,{zoom=Infinity,lod=GLOBE_FINE_LOD,lakesVisible=true,riversVisible=true,cull=()=>true,strokeCull=cull}={}) {
     if (!source)throw Error('Three.js physical context is missing');
     const {spec}=source,identity=spec.identity,meshes=source.meshes.select(cull,row=>row.role==='water'||lakesVisible&&zoom>=row.minZoom,lod);
     const waters = meshes.filter(row => row.role==='water'), lakes = meshes.filter(row => row.role==='lake');
     const rivers = riversVisible&&zoom>=spec.riverMinZoom;
-    const riverChunks = rivers?source.strokes.select(strokeCull,row=>zoom>=(row.minZoom??spec.riverMinZoom),riverLod):[];
-    const rows = [...waters, ...lakes, ...riverChunks], key = JSON.stringify([identity,lod,riverLod,rivers,rows.map(row => row.key)]);
-    return {key,spec,lod,riverLod,waters,lakes,rivers,riverChunks,rows,keys:rows.map(keyOf)};
+    const riverChunks = rivers?source.strokes.select(strokeCull,row=>zoom>=(row.minZoom??spec.riverMinZoom),lod):[];
+    const rows = [...waters, ...lakes, ...riverChunks], key = JSON.stringify([identity,lod,rivers,rows.map(row => row.key)]);
+    return {key,spec,lod,waters,lakes,rivers,riverChunks,rows,keys:rows.map(keyOf)};
   }
   function refresh() {
     if (disposed)return;
@@ -71,7 +71,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
   }
   function coversWaters(have, needed) {return !!have&&have.spec.identity===needed.spec.identity&&have.lod===needed.lod&&
     globeChunkSetContains(have.waters, needed.waters);}
-  function covers(have, needed) {return coversWaters(have, needed)&&(!needed.rivers||have.rivers&&(have.riverLod??have.lod)===(needed.riverLod??needed.lod))&&
+  function covers(have, needed) {return coversWaters(have, needed)&&(!needed.rivers||have.rivers)&&
     globeChunkSetContains(have.lakes, needed.lakes)&&globeChunkSetContains(have.riverChunks, needed.riverChunks);}
   async function warm(target, {signal, priority = -20, claim, holdBytes = 0}) {
     for (const row of target.rows) {signal?.throwIfAborted(); if (files.has(keyOf(row))) {if (holdBytes)files.holdWarm(keyOf(row), holdBytes); continue;}if (!claim(row.spec, row.kind))continue; await read(row, signal, priority); if (holdBytes)files.holdWarm(keyOf(row), holdBytes);}

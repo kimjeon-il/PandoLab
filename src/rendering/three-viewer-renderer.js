@@ -28,7 +28,7 @@ import { createRenderingMetrics } from './rendering-metrics.js';
 import { createGlobeRiverDetail } from './three-globe-rivers.js';
 import { createRenderPacketCache, renderCacheBudget, createRenderResidencyBudget, createRenderLoadGate } from './render-cache-budget.js';
 import { createGlobePhysicalAssets } from './three-globe-physical.js';
-import { GLOBE_FINE_LOD, globeLodEnabled, selectGlobeLod, selectGlobeRiverLod } from './globe-lod.js';
+import { GLOBE_FINE_LOD, globeLodEnabled, selectGlobeLod } from './globe-lod.js';
 import { emptyGlobeCost, sumGlobeCosts, globeCostFits, globeBudgetError, globeActiveLimits,
   estimateGlobePlanCost, estimateGlobeTransitionBytes, chooseGlobeActivePlan, admitGlobeOptional,
   reserveGlobeMinimumLimits, globeRenderPixelRatio, createGlobePressureRecovery, isGlobeMemoryPressure } from './globe-active-budget.js';
@@ -332,7 +332,6 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     geometryLod=selectGlobeLod(options);
     return geometryLod;
   }
-  const currentRiverLod=()=>selectGlobeRiverLod({zoom:view.zoom,pitch:view.pitch??0,dpr:viewport?.dpr??1,enabled:lodEnabled});
   let planCamera = null, planViewport = null; const cullCache = new Map(), territoryPlans = new Map(), physicalPlans = new Map(), admissions = new Map(), planKeys = new WeakMap();
   const stableTerritoryPlans=new Map(),stablePhysicalPlans=new Map(),catalogRequests=new Map();
   const zoomThresholds=new WeakMap();
@@ -377,13 +376,13 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     for (const row of paint.roleStyles())width = Math.max(width, row?.width??0);
     return Math.max(5, Math.ceil(width+2*(0.5/(viewport?.dpr||1))+2));
   };
-  function physicalPlan(identity, padding = 0, visibility = null, lod = currentGeometryLod(),selection=activeCatalogSelection,riverLod=currentRiverLod(),essentialOnly=false) {
+  function physicalPlan(identity, padding = 0, visibility = null, lod = currentGeometryLod(),selection=activeCatalogSelection,essentialOnly=false) {
     syncViewPlans(); const extra = strokePadding(), lakesVisible = !essentialOnly&&(visibility?.lakesVisible??state.layerVisibility.lakes!==false),
       riversVisible = !essentialOnly&&(visibility?.riversVisible??state.layerVisibility.rivers!==false);
     const source=selection.physicalSource;
-    const key=JSON.stringify([identity,lod,riverLod,essentialOnly,padding,extra,lakesVisible,riversVisible,zoomBand(source,source.meshes.rows,source.spec.riverMinZoom),selection.key]);
+    const key=JSON.stringify([identity,lod,essentialOnly,padding,extra,lakesVisible,riversVisible,zoomBand(source,source.meshes.rows,source.spec.riverMinZoom),selection.key]);
     return stableViewQuery(physicalPlans,key,cullAt=>{
-      const plan={...physicalAssets.plan(source,{zoom:view.zoom,lod,riverLod,cull:cullAt(padding),strokeCull:cullAt(padding+extra),lakesVisible,riversVisible}),essentialOnly};
+      const plan={...physicalAssets.plan(source,{zoom:view.zoom,lod,cull:cullAt(padding),strokeCull:cullAt(padding+extra),lakesVisible,riversVisible}),essentialOnly};
       return internPlan(stablePhysicalPlans,JSON.stringify([selection.key,essentialOnly,plan.key]),plan);
     });
   }
@@ -416,7 +415,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   function admitView(prepared,identity,visibility = null,selection=activeCatalogSelection) {
     syncViewPlans();
-    const requestedLod=currentGeometryLod(),riverLod=currentRiverLod();
+    const requestedLod=currentGeometryLod();
     // Include fixed framebuffers and pinned metadata in the common budget.
     // Browser/driver memory remains estimated, never presented as an exact
     // hardware allocation count.
@@ -424,13 +423,13 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       +Math.ceil((viewport?.width??0)*(viewport?.height??0)*(viewport?.dpr??1)**2*12);
     const key=JSON.stringify([territorialContext(prepared,visibility,requestedLod),identity,
       visibility?.lakesVisible??state.layerVisibility.lakes!==false,visibility?.riversVisible??state.layerVisibility.rivers!==false,
-      strokePadding(),budgetTier,fixedBytes,publishedPlanRevision,selection.key,pressureRecovery.active(),riverLod]);
+      strokePadding(),budgetTier,fixedBytes,publishedPlanRevision,selection.key,pressureRecovery.active()]);
     const cached=admissions.get(key);
     if(cached?.camera===camera&&cached.viewport===viewport)return cached.result;
     const probe=(lod,padding,essentialOnly)=>({
       lod,padding,essentialOnly,
       base:territorialPlan(prepared,padding,visibility,lod,selection),
-      physical:physicalPlan(identity,padding,visibility,lod,selection,riverLod,essentialOnly),
+      physical:physicalPlan(identity,padding,visibility,lod,selection,essentialOnly),
     });
     if(cached&&cached.probes.every(prior=>{
       const next=probe(prior.lod,prior.padding,prior.essentialOnly);
@@ -481,11 +480,11 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (!ready||framePreserved||presentation.temporalPending()||publishedMonth!==state.timelineCursor||
         acceptedTerritories!==territories||!publishedBase||!publishedPhysical||
         publishedPhysical.spec.identity!==physical?.spec.identity)return null;
-    const lod=publishedPhysical.plan.lod,riverLod=publishedPhysical.plan.riverLod??lod;
+    const lod=publishedPhysical.plan.lod;
     const context=territorialContext(territories,null,lod);
     const base=territorialPlan(territories,0,null,lod,admission.selection);
     const essentialOnly=publishedPhysical.plan.essentialOnly===true;
-    const water=physicalPlan(publishedPhysical.spec.identity,0,null,lod,admission.selection,riverLod,essentialOnly);
+    const water=physicalPlan(publishedPhysical.spec.identity,0,null,lod,admission.selection,essentialOnly);
     if (publishedBase.context!==context||!globeChunkSetContains(publishedBase.plan,base)||
         !physicalAssets.covers(publishedPhysical.plan,water))return null;
     const cost=activeCost(publishedBase.plan,publishedPhysical.plan);
@@ -534,7 +533,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function catalogRequest(prepared,identity,visibility=null) {
     const context=physicalDirectoryFor(identity);
     if (!context||prepared.view&&!historyDirectory)throw Error('Missing globe catalog directory');
-    const padding=192+strokePadding()+32,maxLod=pressureRecovery.active()&&lodEnabled?0:Math.max(currentGeometryLod(),currentRiverLod(),publishedPhysical?.plan.lod??0,publishedPhysical?.plan.riverLod??0);
+    const padding=192+strokePadding()+32,maxLod=pressureRecovery.active()&&lodEnabled?0:Math.max(currentGeometryLod(),publishedPhysical?.plan.lod??0);
     const objectsVisible=visibility?.objectsVisible??state.layerVisibility.objects!==false;
     const bordersVisible=objectsVisible&&(visibility?.bordersVisible??bordersNeeded());
     const territoryRoles=objectsVisible?(pressureRecovery.active()?['country']:['country','outline']):[];if (bordersVisible)territoryRoles.push('border');
@@ -1342,13 +1341,13 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const usedOutline=sumGlobeCosts(grid.cost,outlineCost);
     const showRivers=state.layerVisibility.rivers!==false,
       detailAllowed=showRivers&&allowAncillary&&!optionalFaults.has('rivers');
-    const detailRequest=optionalWork('rivers',()=>detailAllowed?detailCatalogRequest(renderPhysical.spec,renderPhysical.plan.riverLod??admission.lod):null,null);
+    const detailRequest=optionalWork('rivers',()=>detailAllowed?detailCatalogRequest(renderPhysical.spec,admission.lod):null,null);
     const detailCatalog=optionalWork('rivers',()=>ensureDetailCatalog(detailRequest),null);
     optionalWork('rivers',()=>{
       const detailKey=JSON.stringify([requiredCost,usedOutline,admission.limits.optional,allowOptional,detailAllowed,detailRequest?.key,detailCatalog?.key]);
       if (riverCamera!==camera||riverVisible!==showRivers||riverContext!==renderPhysical||riverBudgetKey!==detailKey||riverDetail.retryDue()) {
         riverCamera=camera;riverVisible=showRivers;riverContext=renderPhysical;riverBudgetKey=detailKey;
-        const candidates=detailCatalog?physicalAssets.detailPlan(detailCatalog.index,{zoom:view.zoom,lod:renderPhysical.plan.riverLod??admission.lod,strokeCull:viewCull(strokePadding())}):[];
+        const candidates=detailCatalog?physicalAssets.detailPlan(detailCatalog.index,{zoom:view.zoom,lod:admission.lod,strokeCull:viewCull(strokePadding())}):[];
         const ranked=detailAllowed?[...candidates].sort((a,b)=>optionalDistance(a)-optionalDistance(b)):[];
         const selected=admitGlobeOptional(ranked,{required:requiredCost,limits:admission.limits,optionalUsed:usedOutline});
         const keys=new Set(selected.rows.map(row=>row.key));
@@ -1362,7 +1361,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     }
     activeBudgetStats={requestedLod:targetAdmission.requestedLod,targetLod:targetAdmission.lod,admittedLod:admission.lod,
       moving,usingPublishedCoverage:usingPublished,labelCandidateLimit:labelLimit,detailDeferred:showRivers&&(!detailAllowed||!detailCatalog),detailCatalogOmitted:detailRequest?.omitted??0,
-      budgetLimited:admission.budgetLimited,targetExceeded:admission.targetExceeded,riverLod:renderPhysical.plan.riverLod??admission.lod,
+      budgetLimited:admission.budgetLimited,targetExceeded:admission.targetExceeded,
        minimumReserved:admission.minimumReserved===true,essentialOnly:admission.essentialOnly===true,memoryRecovery:pressureRecovery.active(),transitionReserved:admission.transitionReserved===true,
       limits:admission.limits,
       required:admission.cost,active:requiredCost,transitionBytes:admission.transitionBytes,gpuFrame:surface.gpuFrameStats(),optional:{outlineOmitted:outlineBudgetOmitted,detailOmitted:detailBudgetOmitted,allowed:allowOptional}};
@@ -1522,7 +1521,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         territorialSlots:acceptedTerritories.slots, riverDetailChunks:acceptedRiverChunks.length,
         riverDetailSegments:acceptedRiverChunks.reduce((count,row) => count+row.packet.count,0)}:null,
       drawCount,drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),
-      geometryLod:{requested:currentGeometryLod(),displayed:acceptedPhysical?.plan.lod??null,riverRequested:currentRiverLod(),riverDisplayed:acceptedPhysical?.plan.riverLod??null,finest:GLOBE_FINE_LOD,enabled:lodEnabled},
+      geometryLod:{requested:currentGeometryLod(),displayed:acceptedPhysical?.plan.lod??null,finest:GLOBE_FINE_LOD,enabled:lodEnabled},
       activeRenderBudget:activeBudgetStats,geometryPressureRecovery:pressureRecovery.stats(),initialGlobeFrame,
       draftVisible,errorCode:lastFailureCode,viewportError:failedViewport?.cause?.message??null,optionalErrors:[...optionalFaults].map(([kind,cause])=>({kind,code:cause?.code??null,message:cause?.message??String(cause)})),pickingError:pickingFailure?.message??null,
       countrySlotCount:acceptedTerritories.slots.length, activeHistoricalTerritories:acceptedTerritories.slots.filter(slot => slot>=baseSlots.length).length,
