@@ -30,6 +30,8 @@ export function createGlobeNavigationPrefetch({planner,catalog,territorialAssets
       }
     }
     if(!targets.length)return;
+    // When the next wheel step crosses a tier, prioritize that tier.
+    targets.sort((a,b)=>Number(b.kind==='adjacent')-Number(a.kind==='adjacent'));
     // Coarse screen-space quantization avoids cancel/restart on each event;
     // include the catalog page identities, LOD and historical source.
     const key=JSON.stringify([scene.generation,scene.territories.key,scene.identity,targets.map(({ctx,request,kind,lod})=>{
@@ -41,15 +43,17 @@ export function createGlobeNavigationPrefetch({planner,catalog,territorialAssets
     const controller=new AbortController(),signal=controller.signal,own={controller};job=own;
     let remaining=Math.min(32*1024*1024,Math.floor(cacheBudget.pendingBytes/2));
     const valid=()=>{const live=readScene();return job===own&&!signal.aborted&&live.valid&&live.generation===scene.generation&&live.territories===scene.territories&&live.identity===scene.identity&&!residency.isUnderPressure();};
+    let targetRemaining=remaining;
     const claim=(row,kind='mesh')=>{
       if(!valid())return false;
       const bytes=estimateGlobeWorkingBytes(row,kind);
-      if(bytes>remaining)return false;
-      remaining-=bytes;counters.claimedBytes+=bytes;return true;
+      if(bytes>remaining||bytes>targetRemaining)return false;
+      remaining-=bytes;targetRemaining-=bytes;counters.claimedBytes+=bytes;return true;
     };
     (async()=>{
-      for(const target of targets){
+      for(const [index,target] of targets.entries()){
         if(!valid()||remaining<=0)break;
+        targetRemaining=Math.floor(remaining/(targets.length-index));
         const selection=await catalog.prefetch(target.request,signal,-10,claim);
         if(!selection||!valid())continue;
         const plan=planner.speculativePlan(scene.territories,scene.identity,selection,target.ctx);
@@ -57,7 +61,7 @@ export function createGlobeNavigationPrefetch({planner,catalog,territorialAssets
         const hold=Math.floor(cacheBudget.neighborBytes/2);
         // Both families participate; a current-view request can join and
         // promote the same content-addressed in-flight decode.
-        const share=Math.floor(remaining/2);
+        const share=Math.floor(targetRemaining/2);
         let territoryRemaining=share;
         const territoryClaim=(row,kind)=>{const bytes=estimateGlobeWorkingBytes(row,kind);if(bytes>territoryRemaining||!claim(row,kind))return false;territoryRemaining-=bytes;return true;};
         await Promise.all([

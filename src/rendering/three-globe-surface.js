@@ -39,7 +39,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,onOptionalError});
   const preview=createInitialGlobePreview(THREE,{renderer,scene,camera,cameraUniforms,initialLandMask,
     gpuFrameBudget,residency,readPalette:()=>palette});
-  let spatialStats=emptySpatialStats();
+  let spatialStats=emptySpatialStats(),visibleDrawCalls=0;
   let cullingCamera=null,cullingWidth=0,cullingHeight=0,cullers=new Map();
   function updateGpuCamera(globeCamera,width,height) {
     const {frame,view}=globeCamera;
@@ -79,7 +79,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   function prepareGpuFrame(globeCamera,width,height){updateGpuCamera(globeCamera,width,height);return paint.flush();}
   function prepareInitialGlobe(){return preview.prepare();}
   function drawInitialGlobe(globeCamera,width,height){
-    updateGpuCamera(globeCamera,width,height);return preview.draw(globeCamera,width,height);
+    updateGpuCamera(globeCamera,width,height);const phase=preview.draw(globeCamera,width,height);if(phase)visibleDrawCalls=renderer.info.render.calls;return phase;
   }
   // Resident and newly activated frames share one cull/submit path.
   function prepareDraw(globeCamera,width,height,allowOptional=true,optionalFaults=new Map(),residentOnly=false,keepOutlines=false){
@@ -112,7 +112,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
       }
       onOptionalError('draw',cause);
     }
-    return true;
+    visibleDrawCalls=renderer.info.render.calls;return true;
   }
   function drawResident(globeCamera,width,height,rows,parts,keepOutlines=false){
     if(!geometry.hasActivePair(rows,parts)||!paint.ready())return false;
@@ -132,6 +132,6 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     gpuFrameStats:()=>({...gpuFrameBudget.stats(),preupload:geometry.preuploadStats()}),setPalette,setCountryPaint:paint.setCountryPaint,restoreCountryPaint,
     setHydroPaint:paint.setHydroPaint,installGraticule:geometry.installGraticule,hasGraticule:geometry.hasGraticule,
     installOutlines:geometry.installOutlines,hasOutlines:geometry.hasOutlines,setOutlinePaint:geometry.setOutlinePaint,setLayerVisibility:geometry.setLayerVisibility,
-    prepareLabels,trimResidency,cacheStats:geometry.cacheStats,labels,dispose,drawCalls:()=>renderer.info.render.calls,
+    prepareLabels,trimResidency,cacheStats:geometry.cacheStats,labels,dispose,drawCalls:()=>visibleDrawCalls,
     hydroUploadStats:paint.hydroUploadStats,spatialStats:()=>({...spatialStats})});
 }

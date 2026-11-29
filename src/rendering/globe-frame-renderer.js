@@ -46,6 +46,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
         // schedule an endless sequence of attempts for the same error.
         reportOptionalError(cause,'초기 지도 표시를 갱신하지 못했습니다.','PL-THREE-DRAFT');
       }
+      input.onFrameUnavailable();
       return {frameId:frame.frameId,viewRevision:frame.viewRevision,projectionRevision:frame.projectionRevision,deferred:true};
     }
   }
@@ -76,13 +77,15 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
             size:{width:viewport.width,height:viewport.height},dpr:viewport.dpr,phase,drawCount:++initialGlobeDrawCount};
         }
       }
-      if ((ready||initialViewInteractive())&&!lost&&camera)input.advanceInertia();
+      if(previewRendered)input.onFramePresented();
+      else if(error||lost||viewportFailure)input.onFrameUnavailable();
+      else if((ready||initialViewInteractive())&&camera)input.onFrameDeferred();
       return {...base,deferred:true,previewRendered};
     };
     const viewportFailure=checkViewportFailure();
     if(viewportFailure==='draft')return defer();
     if(viewportFailure==='hold'){
-      if(!lost&&camera)input.advanceInertia();
+      input.onFrameUnavailable();
       return {...base,deferred:true};
     }
     if (!geometry.features||lost||error||frame.projectGeneration!==generation||requests.has('territory-apply')||!presentation.countrySourceAdmitted(geometry.territories.key))return defer();
@@ -105,7 +108,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
         labelHit:surface.labels.hitSnapshot(),lakesVisible:state.layerVisibility.lakes!==false,
         riversVisible:state.layerVisibility.rivers!==false,generation,contextRevision,month:state.timelineCursor,
         hydroVisibilityKey:styles.hydroVisibilityKey(),residentOnly};
-      input.advanceInertia();return {...base,succeeded:true,presentationReady:true};
+      return {...base,succeeded:true,presentationReady:true};
     };
     const publishResident=()=>residentDraw()?completeFrame(geometry.publishedBase,geometry.publishedPhysical,true):null;
     // Steady navigation over a fully resident guard region does not need

@@ -265,7 +265,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     meshLedger.configure(mesh,{group:'mesh',evict:()=>evictMesh(key,entry)});
     return mesh.prepareGpu()?mesh:null;
   }
-  let pendingPhysicalActivation=null,pendingTerritoryActivation=null;
+  let pendingPhysicalActivation=null,pendingTerritoryActivation=null,territoryGpuReady=true,physicalGpuReady=true;
   function cancelGpuActivations() {
     pendingPhysicalActivation=pendingTerritoryActivation=null;
     resetStage(stages.territory);resetStage(stages.physical);
@@ -281,7 +281,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     if (stage.input!==parts) {pendingPhysicalActivation=null;resetStage(stage,parts);}
     if (activePhysical===parts) {
       pendingPhysicalActivation=null;
-      return Object.values(physicalLayers??{}).every(rows=>rows.every(resource=>resource.prepareGpu()));
+      return physicalGpuReady||=(Object.values(physicalLayers??{}).every(rows=>rows.every(resource=>resource.prepareGpu())));
     }
     const water=registerGpuGroups(parts.waters,'water',row=>row.id,packet=>register(packet,palette.ocean,2),stage);
     if (!water.complete)return false;
@@ -311,7 +311,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     if (stage.input!==rows) {pendingTerritoryActivation=null;resetStage(stage,rows);}
     if (activeTerritoryInput===rows&&view===activeView) {
       pendingTerritoryActivation=null;
-      return [...activeBase,...activeBorders].every(resource=>resource.prepareGpu());
+      return territoryGpuReady||=(activeBase.every(resource=>resource.prepareGpu())&&activeBorders.every(resource=>resource.prepareGpu()));
     }
     let split=territoryRolesByRows.get(rows);
     if(!split){split={countries:rows.filter(row=>row.role==='country'),borders:rows.filter(row=>row.role==='border')};territoryRolesByRows.set(rows,split);}
@@ -333,7 +333,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     if (pendingTerritoryActivation) {
       const {view,rows,activeBase:nextBase,activeBorders:nextBorders}=pendingTerritoryActivation;
       const previous=[...activeBase,...activeBorders];
-      activeBase=nextBase;activeBorders=nextBorders;activeTerritoryInput=rows;
+      activeBase=nextBase;activeBorders=nextBorders;activeTerritoryInput=rows;territoryGpuReady=true;
       for (const resource of previous)if (!isActiveMesh(resource)) {resource.visible=false;retireMesh(resource);}
       if (view!==activeView) {
         activeView=view;paint.setHiddenBorders(view?.hiddenBorders);
@@ -346,7 +346,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
       const {parts,physicalLayers:nextLayers,waterMeshes:nextWaterMeshes}=pendingPhysicalActivation;
       const previous=new Set(Object.values(physicalLayers??{}).flat());
       for (const [role,meshes] of Object.entries(nextLayers))for (const resource of meshes) {resource.visible=visibleLayers[role]!==false;previous.delete(resource);}
-      physicalLayers=nextLayers;activePhysical=parts;paint.setWaterMeshes(nextWaterMeshes);
+      physicalLayers=nextLayers;activePhysical=parts;physicalGpuReady=true;paint.setWaterMeshes(nextWaterMeshes);
       for (const resource of previous) {resource.visible=false;retireMesh(resource);}
       pendingPhysicalActivation=null;
     }
@@ -434,11 +434,10 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,camera,context,pa
     publishedMeshes.clear();preupload.dispose();
   }
   return {activateTerritorialChunks,activatePhysicalContext,commitGpuActivations,cancelGpuActivations,commitGpuPublication,
-    hasActivePair:(rows,parts,view=activeView)=>activeTerritoryInput===rows&&activePhysical===parts&&activeView===view&&
-      [...activeBase,...activeBorders,...Object.values(physicalLayers??{}).flat()].every(resource=>resource.gpuReady()),
+    hasActivePair:(rows,parts,view=activeView)=>activeTerritoryInput===rows&&activePhysical===parts&&activeView===view&&territoryGpuReady&&physicalGpuReady,
     hasActivePhysical:parts=>activePhysical===parts,setPalette,setLayerVisibility,installGraticule,
     hasGraticule:()=>Boolean(graticule||graticulePacket),hasVisibleGraticule:()=>Boolean(graticule?.visible&&graticuleVisible),
     installOutlines,hasOutlines:key=>outlineCache.has(key),setOutlinePaint,update,updateOutlines,
     suppressOutlines:()=>{for(const outline of paintedOutlines)outline.suppress();},
-    trimResidency,cacheStats,restoreGpu:preupload.restore,preuploadStats:preupload.stats,dispose};
+    trimResidency,cacheStats,restoreGpu:()=>{territoryGpuReady=physicalGpuReady=false;preupload.restore();},preuploadStats:preupload.stats,dispose};
 }

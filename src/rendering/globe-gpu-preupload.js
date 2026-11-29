@@ -28,13 +28,20 @@ export function createGlobeGpuPreupload(THREE,{renderer,camera,budget}){
       target??=new THREE.WebGLRenderTarget(1,1,{depthBuffer:false,stencilBuffer:false});
       const proxy=new THREE.Mesh(mesh.geometry,mesh.material);
       proxy.frustumCulled=false;
-      const previous=renderer.getRenderTarget(),face=renderer.getActiveCubeFace(),level=renderer.getActiveMipmapLevel();
+      const previous=renderer.getRenderTarget(),face=renderer.getActiveCubeFace?.()??0,level=renderer.getActiveMipmapLevel?.()??0;
+      const geometry=mesh.geometry,{start,count}=geometry.drawRange,instances=geometry.instanceCount;
       uploadScene.add(proxy);
       try{
+        // All attributes/index are initialized by Three's geometry path;
+        // submit only one triangle/instance to avoid repeating full vertex work.
+        geometry.setDrawRange(0,Math.min(3,geometry.index?.count??geometry.attributes.position.count));
+        if(geometry.isInstancedBufferGeometry)geometry.instanceCount=Math.min(1,instances);
         renderer.setRenderTarget(target);
         renderer.render(uploadScene,camera);
         uploadedGeometry.add(mesh.geometry);counters.geometryUploads++;counters.bytes+=bytes;
       }finally{
+        geometry.setDrawRange(start,count);
+        if(geometry.isInstancedBufferGeometry)geometry.instanceCount=instances;
         uploadScene.remove(proxy);
         renderer.setRenderTarget(previous,face,level);
       }
