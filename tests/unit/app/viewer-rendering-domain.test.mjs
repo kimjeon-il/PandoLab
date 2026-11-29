@@ -229,5 +229,9 @@ test('ordinary map input coalesces wheel and pointer bursts into one camera calc
     for(let i=1;i<=100;i++)handlers.get('pointermove')({pointerId:1,clientX:i*4,clientY:0});
     assert.equal(calculations,1);assert.equal(invalidations,2);
     assert.equal(input.flushInput(),true);assert.equal(calculations,2);assert.equal(input.flushInput(),false);
+    camera.view.zoom=22;
+    handlers.get('wheel')({clientX:100,clientY:100,deltaY:-400,deltaMode:0,preventDefault(){}});
+    handlers.get('wheel')({clientX:100,clientY:100,deltaY:400,deltaMode:0,preventDefault(){}});
+    assert.equal(input.flushInput(),true);assert.equal(camera.view.zoom,21);
   }finally{input.dispose();}
 });
