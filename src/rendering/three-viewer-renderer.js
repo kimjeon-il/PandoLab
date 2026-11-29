@@ -9,14 +9,14 @@ import { createGlobePaintState } from './globe-paint-state.js';
 import { createGlobeLabelContent } from './globe-label-content.js';
 import { PLACE_DISPLAY_ZOOM_FLOOR } from '../map/map-display-zoom.js';
 import { createGlobeCamera } from './globe-camera.js';
-import { createGlobeRangeCuller } from './globe-spatial-partition.js';
+import { createGlobeViewPlanner, catalogCovers } from './globe-view-planner.js';
 import { COUNTRY_LABEL_MIN_ZOOM } from './three-globe-labels.js';
 import { globeTerritoryKey } from './globe-mesh.js';
-import { createGlobeTerritorialAssets, globeViewChunkCuller, globeChunkSetContains, globeChunkPlanKey, createGlobePlanFailures, reuseGlobeTerritorialCoverage, reuseGlobePhysicalCoverage } from './globe-view-mesh-assets.js';
+import { createGlobeTerritorialAssets, globeChunkSetContains, createGlobePlanFailures, reuseGlobeTerritorialCoverage, reuseGlobePhysicalCoverage } from './globe-view-mesh-assets.js';
 import { createGlobeHistoryIndex, globeHistoryMonthKey, createGlobeNeighborPrefetchKey } from './globe-history-index.js';
-import { validateGlobeHistoryDirectory,selectGlobeHistoryPages,collectGlobeHistoryPages } from './globe-history-catalog.js';
+import { validateGlobeHistoryDirectory,collectGlobeHistoryPages } from './globe-history-catalog.js';
 import { validateGlobePhysicalCatalog,collectGlobePhysicalPages } from './globe-physical-catalog.js';
-import { validateGlobeSpatialCatalog,selectGlobeSpatialPages,collectGlobeSpatialPages } from './globe-spatial-catalog.js';
+import { validateGlobeSpatialCatalog,collectGlobeSpatialPages } from './globe-spatial-catalog.js';
 import { createGlobeTemporalPresentation } from './globe-temporal-presentation.js';
 import { createGlobePacketTasks, globePacketWorkerCount } from './globe-packet-tasks.js';
 import { createGlobeWorkScheduler, estimateGlobeWorkingBytes } from './globe-work-scheduler.js';
@@ -27,9 +27,9 @@ import { createThreeGlobeSurface } from './three-globe-surface.js';
 import { createRenderingMetrics } from './rendering-metrics.js';
 import { createRenderPacketCache, renderCacheBudget, createRenderResidencyBudget, createRenderLoadGate, GLOBE_NAVIGATION_CACHE_REUSE } from './render-cache-budget.js';
 import { createGlobePhysicalAssets } from './three-globe-physical.js';
-import { GLOBE_FINE_LOD, globeLodEnabled, selectGlobeLod } from './globe-lod.js';
-import { emptyGlobeCost, sumGlobeCosts, globePlanFits, globeActiveLimits,
-  estimateGlobePlanCost, estimateGlobeTransitionBytes, chooseGlobeActivePlan, admitGlobeOptional,
+import { GLOBE_FINE_LOD, globeLodEnabled } from './globe-lod.js';
+import { emptyGlobeCost, sumGlobeCosts,
+  estimateGlobePlanCost, admitGlobeOptional,
   globeRenderPixelRatio, createGlobePressureRecovery, isGlobeMemoryPressure } from './globe-active-budget.js';
 
 const copyCamera = (view, backup) => ({...backup, ...view, center:view?.center??(view?.globeRotation&&view.globeRotation.slice(0, 2).map(v => -v))??backup.center});
@@ -322,145 +322,12 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   // separate settle timer. Initial and temporal frames keep their normal LOD.
   const movingGeometry = () => ready&&input.isMoving()&&!framePreserved&&!presentation.temporalPending();
   const initialViewInteractive=()=>loaded&&!lost&&(initialLoading&&!firstCanonicalFrame||!!error||navigationFallback);
-  function currentGeometryLod(){return selectGlobeLod({zoom:view.zoom,enabled:lodEnabled});}
-  let planCamera = null, planViewport = null; const cullCache = new Map(), territoryPlans = new Map(), physicalPlans = new Map(), admissions = new Map(), planKeys = new WeakMap();
-  const stableTerritoryPlans=new Map(),stablePhysicalPlans=new Map(),catalogRequests=new Map();
-  const zoomThresholds=new WeakMap();
-  function zoomBand(source,rows,extra=null,otherRows=[]){
-    let thresholds=zoomThresholds.get(source);
-    if(!thresholds){thresholds=[...new Set([...rows.map(row=>row.minZoom),...otherRows.map(row=>row.minZoom),extra].filter(Number.isFinite))].sort((a,b)=>a-b);zoomThresholds.set(source,thresholds);}
-    let lo=0,hi=thresholds.length;
-    while(lo<hi){const mid=(lo+hi)>>1;if(view.zoom>=thresholds[mid])lo=mid+1;else hi=mid;}
-    return lo;
-  }
-  function stableViewQuery(cache,key,build){
-    const prior=cache.get(key);
-    if(prior&&prior.cullers.every(cull=>cull.stableFor(camera.frame,viewport.width,viewport.height)))return prior.value;
-    const byPadding=new Map();
-    const cullAt=padding=>{
-      if(!byPadding.has(padding))byPadding.set(padding,createGlobeRangeCuller(camera.frame,viewport.width,viewport.height,padding,{track:true}));
-      return byPadding.get(padding);
-    };
-    const value=build(cullAt);
-    if(cache.size>=24&&!cache.has(key))cache.delete(cache.keys().next().value);
-    cache.set(key,{value,cullers:[...byPadding.values()]});return value;
-  }
-  function internPlan(cache,key,value) {
-    if(cache.has(key))return cache.get(key);
-    if(cache.size>=24)cache.delete(cache.keys().next().value);
-    cache.set(key,value);return value;
-  }
-  function clearViewPlans() {planCamera = null; planViewport = null; cullCache.clear(); territoryPlans.clear(); physicalPlans.clear(); catalogRequests.clear(); admissions.clear();stableTerritoryPlans.clear();stablePhysicalPlans.clear();}
-  function syncViewPlans() {
-    if (planCamera===camera&&planViewport===viewport)return;
-    // Only visibility queries depend on the precise camera. Preserve the
-    // identities and admission costs of unchanged chunk sets across motion.
-    cullCache.clear();planCamera = camera; planViewport = viewport;
-  }
-  const viewCull = (padding = 0) => {
-    syncViewPlans(); let cull = cullCache.get(padding);
-    if (!cull) {cull = globeViewChunkCuller(camera, viewport, padding); cullCache.set(padding, cull);}return cull;
-  };
-  const strokePadding = () => {
-    const palette = paint.currentPalette();
-    let width = Math.max(1, Number(palette.strokes.country.width)||1, (Number(palette.strokes.river.width)||1)*3);
-    for (const row of paint.roleStyles())width = Math.max(width, row?.width??0);
-    return Math.max(5, Math.ceil(width+2*(0.5/(viewport?.dpr||1))+2));
-  };
-  function physicalPlan(identity, padding = 0, visibility = null, lod = currentGeometryLod(),selection=activeCatalogSelection) {
-    syncViewPlans(); const extra=strokePadding(),lakesVisible=visibility?.lakesVisible??state.layerVisibility.lakes!==false,
-      riversVisible=visibility?.riversVisible??state.layerVisibility.rivers!==false;
-    const source=selection.physicalSource;
-    const key=JSON.stringify([identity,lod,padding,extra,lakesVisible,riversVisible,zoomBand(source,source.meshes.rows,source.spec.riverMinZoom,source.strokes.rows),selection.key]);
-    return stableViewQuery(physicalPlans,key,cullAt=>{
-      const plan=physicalAssets.plan(source,{zoom:view.zoom,lod,cull:cullAt(padding),strokeCull:cullAt(padding+extra),lakesVisible,riversVisible});
-      return internPlan(stablePhysicalPlans,JSON.stringify([selection.key,plan.key]),plan);
-    });
-  }
-  const territorialContext = (prepared, visibility = null, lod = currentGeometryLod()) => prepared.key+'|'+lod+'|'+Number(visibility?.objectsVisible??state.layerVisibility.objects!==false)+'|'+Number(visibility?.bordersVisible??bordersNeeded());
-  function territorialPlan(prepared = territories, padding = 0, visibility = null, lod = currentGeometryLod(),selection=activeCatalogSelection) {
-    syncViewPlans(); const extra = strokePadding(), objectsVisible = visibility?.objectsVisible??state.layerVisibility.objects!==false,
-      boundariesVisible = visibility?.bordersVisible??bordersNeeded(), key = territorialContext(prepared,visibility,lod)+'|'+padding+'|'+extra+'|'+selection.key;
-    return stableViewQuery(territoryPlans,key,cullAt=>{
-    if (!objectsVisible)return internPlan(stableTerritoryPlans,key,[]);
-    const selectedSlots = new Set(prepared.slots), hidden = new Set(prepared.view?.hiddenBorders??[]);
-    const cull = cullAt(padding);
-    const rows = territorialAssets.plan(cullAt(padding+extra), row => {
-      if (row.role==='country')return (!row.bounds||cull(row.bounds))&&
-        (row.historySlot!==undefined?selectedSlots.has(row.historySlot):!row.slots?.length||row.slots.some(slot => selectedSlots.has(slot)));
-      if (!boundariesVisible)return false;
-      return row.baseBorder&&(!row.slots?.length||row.slots.some(group => !hidden.has(group)));
-    },lod,selection.territorialSource);
-    if (boundariesVisible&&prepared.view)
-      rows.push(...territorialAssets.planHistoryBorders(prepared.view, cullAt(padding+extra),lod,selection.territorialSource));
-    return internPlan(stableTerritoryPlans,JSON.stringify([key,basePlanKey(rows)]),rows);
-    });
-  }
-  const combinedCosts=new WeakMap();
-  function activeCost(basePlan,physicalTarget){
-    let costs=combinedCosts.get(basePlan);
-    if(!costs){costs=new WeakMap();combinedCosts.set(basePlan,costs);}
-    let cost=costs.get(physicalTarget.rows);
-    if(!cost){cost=sumGlobeCosts(estimateGlobePlanCost(basePlan),estimateGlobePlanCost(physicalTarget.rows));costs.set(physicalTarget.rows,cost);}
-    return cost;
-  }
-  // Retain a regional window rather than a tightly fitted viewport. The
-  // inner half is the only threshold for requesting a replacement window.
-  function navigationMargins(){
-    const outer=Math.round(Math.max(256,Math.min(640,Math.min(viewport.width,viewport.height)*.75)));
-    return [outer,Math.ceil(outer/2),Math.ceil(outer/4)];
-  }
-  function admitView(prepared,identity,visibility = null,selection=activeCatalogSelection) {
-    syncViewPlans();
-    const requestedLod=currentGeometryLod();
-    // Include fixed framebuffers and pinned metadata in the common budget.
-    // Browser/driver memory remains estimated, never presented as an exact
-    // hardware allocation count.
-    const fixedBytes=historyCatalogBytes+selection.bytes+(hydroMetadata?spec.hydroMetadata.decodedBytes*2+hydroSlots.size*64:0)
-      +Math.ceil((viewport?.width??0)*(viewport?.height??0)*(viewport?.dpr??1)**2*12);
-    const availableMargins=navigationMargins().filter(padding=>catalogCovers(selection,catalogRequest(prepared,identity,visibility,padding)));
-    const key=JSON.stringify([territorialContext(prepared,visibility,requestedLod),identity,availableMargins,
-      visibility?.lakesVisible??state.layerVisibility.lakes!==false,visibility?.riversVisible??state.layerVisibility.rivers!==false,
-      strokePadding(),budgetTier,fixedBytes,publishedPlanRevision,selection.key,pressureRecovery.active()]);
-    const cached=admissions.get(key);
-    if(cached?.camera===camera&&cached.viewport===viewport)return cached.result;
-    const probe=(lod,padding)=>({
-      lod,padding,
-      base:territorialPlan(prepared,padding,visibility,lod,selection),
-      physical:physicalPlan(identity,padding,visibility,lod,selection),
-    });
-    if(cached&&cached.probes.every(prior=>{
-      const next=probe(prior.lod,prior.padding);
-      return next.base===prior.base&&next.physical===prior.physical;
-    })){cached.camera=camera;cached.viewport=viewport;return cached.result;}
-    const probes=[];
-    const ordinaryLimits=globeActiveLimits(cacheBudget,{tier:budgetTier,otherBytes:fixedBytes});
-    const build=(lod,padding=0)=>{
-      const candidate=probe(lod,padding),{base,physical}=candidate;
-      probes.push(candidate);
-      const transitionBytes=estimateGlobeTransitionBytes(publishedBase?.plan,publishedPhysical?.plan.rows,base,physical.rows);
-      return {base,physical,context:territorialContext(prepared,visibility,lod),cost:activeCost(base,physical),transitionBytes};
-    };
-    const selected=chooseGlobeActivePlan({requestedLod,limits:ordinaryLimits,build});
-    const limits=ordinaryLimits;
-    // Prefer a useful guard band for smooth navigation; the actual culler
-    // submits only visible primitives. The combined memory/hard admission
-    // still bounds all resident resources.
-    let margin=selected,guard=selected,guardPadding=0;
-    if(!selected.memoryOverBudget&&!pressureRecovery.active()){
-      for(const padding of availableMargins){
-        const padded=build(selected.lod,padding);
-        if(globePlanFits(padded.cost,limits,padded.transitionBytes)){
-          margin=padded;
-          guardPadding=padding/2;guard=build(selected.lod,guardPadding);
-          break;
-        }
-      }
-    }
-    const result={...selected,requestedLod,limits,margin,guard,guardPadding,selection};
-    if (admissions.size>=6&&!admissions.has(key))admissions.delete(admissions.keys().next().value);
-    admissions.set(key,{result,probes,camera,viewport}); return result;
-  }
+  const planner=createGlobeViewPlanner({spec,state,territorialAssets,physicalAssets,cacheBudget,paint,bordersNeeded,
+    readView:()=>({camera,viewport,view}),readHistory:()=>historyDirectory,
+    readAdmissionState:()=>({historyCatalogBytes,hydroMetadataBytes:hydroMetadata?spec.hydroMetadata.decodedBytes*2+hydroSlots.size*64:0,
+      budgetTier,publishedBase,publishedPhysical,publishedPlanRevision,recovering:pressureRecovery.active()})});
+  const {currentGeometryLod,basePlanKey,viewCull,strokePadding,physicalPlan,territorialPlan,territorialContext,activeCost,navigationMargins,
+    admitView,catalogRequest,clear:clearViewPlans}=planner;
   const baseWithinAdmission=(candidate,admission)=>candidate?.context===admission.context&&globeChunkSetContains(candidate.plan,admission.base);
   const physicalWithinAdmission=(candidate,admission)=>candidate&&physicalAssets.covers(candidate.plan,admission.physical);
   // A pending view/LOD plan may reuse only a complete, coherent pair from
@@ -513,28 +380,6 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const physicalDirectoryFor=identity=>identity===spec.physical.identity?spec.physical:
     historyDirectory?.physicalContexts.find(row=>row.identity===identity);
   const hasPhysicalSource=identity=>Boolean(physicalDirectoryFor(identity));
-  function catalogRequest(prepared,identity,visibility=null,margin=192) {
-    const context=physicalDirectoryFor(identity);
-    if (!context||prepared.view&&!historyDirectory)throw Error('Missing globe catalog directory');
-    const padding=margin+strokePadding()+32,lod=currentGeometryLod();
-    const objectsVisible=visibility?.objectsVisible??state.layerVisibility.objects!==false;
-    const bordersVisible=objectsVisible&&(visibility?.bordersVisible??bordersNeeded());
-    const territoryRoles=objectsVisible?['country','outline']:[];if (bordersVisible)territoryRoles.push('border');
-    const roles=['water'];
-    if(visibility?.lakesVisible??state.layerVisibility.lakes!==false)roles.push('lake');
-    if(visibility?.riversVisible??state.layerVisibility.rivers!==false)roles.push('river','detail');
-    const key=JSON.stringify([prepared.key,identity,!!historyDirectory,padding,lod,territoryRoles,roles,zoomBand(context.catalog,context.catalog.pages)]);
-    return stableViewQuery(catalogRequests,key,cullAt=>{
-    const cull=cullAt(padding);
-    const historical=historyDirectory&&objectsVisible?selectGlobeHistoryPages(historyDirectory,prepared,{baseCount:baseSlots.length,cull}):[];
-    const territorial=selectGlobeSpatialPages(spec.territorialCatalog,{cull,roles:territoryRoles,lod});
-    const physical=selectGlobeSpatialPages(context.catalog,{cull,roles,zoom:view.zoom,lod});
-    const pages=[...historical.map(id=>({kind:'catalog-page',id,spec:historyDirectory.pages[id].spec})),
-      ...territorial.map(id=>({kind:'spatial-catalog-page',id,spec:spec.territorialCatalog.pages[id].spec})),
-      ...physical.map(id=>({kind:'spatial-catalog-page',id,spec:context.catalog.pages[id].spec}))];
-    return {key:JSON.stringify([identity,historical,territorial,physical]),historical,territorial,physical,context,pages};
-    });
-  }
   async function readCatalogPage(page,signal,priority) {
     const row=page.spec,key=page.kind+':'+row.sha256;
     return catalogPages.read(key,async(readSignal,readPriority)=>({
@@ -542,14 +387,6 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     }),signal,{priority});
   }
   const catalogBytes=pages=>pages.reduce((sum,page)=>sum+page.spec.decodedBytes*3,0);
-  const catalogPageSets=new WeakMap();
-  function catalogCovers(have,needed){
-    if(!have?.context||have.context.identity!==needed.context.identity)return false;
-    if(have.key===needed.key)return true;
-    let sets=catalogPageSets.get(have);
-    if(!sets){sets=['historical','territorial','physical'].map(kind=>new Set(have[kind]));catalogPageSets.set(have,sets);}
-    return ['historical','territorial','physical'].every((kind,i)=>needed[kind].every(id=>sets[i].has(id)));
-  }
   async function readCatalogSelection(request,signal,priority=20,claim=null) {
     if(catalogCovers(activeCatalogSelection,request))return activeCatalogSelection;
     const bytes=catalogBytes(request.pages);
@@ -640,7 +477,6 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     });
     return covered?activeCatalogSelection:null;
   }
-  const basePlanKey = rows => {let key = planKeys.get(rows); if (key===undefined) {key = globeChunkPlanKey(rows); planKeys.set(rows, key);}return key;};
   function initialize() {
     if (pending)return pending;
     pending = (async() => {
@@ -1397,7 +1233,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const key=value?.tier??'medium';
     if (key===qualityKey)return;
     qualityKey=key;budgetTier=value?.tier??'medium';
-    admissions.clear();invalidate('three-quality');
+    planner.clearAdmission();invalidate('three-quality');
   }
   const canPickFrame = () => !!acceptedPick&&ready&&!draftVisible&&!disposed&&!lost&&!framePreserved&&acceptedPick.generation===generation&&acceptedPick.viewport===viewport;
   const objectQuery = createGlobeObjectQuery({
