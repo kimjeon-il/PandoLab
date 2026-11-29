@@ -142,7 +142,8 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     // Only missing resources consume the existing bounded upload allowance.
     const physicalChanged=!surface.hasActivePhysical(renderPhysical);
     gpuPairPreparing=true;
-    if(!surface.activateTerritorialChunks(geometry.territories.view,renderBase.parts)||
+    if(!surface.prepareGpuFrame(camera,viewport.width,viewport.height)||
+      !surface.activateTerritorialChunks(geometry.territories.view,renderBase.parts)||
       !surface.activatePhysicalContext(renderPhysical)){
       reconcileResidency({moving});
       invalidate('three-gpu-pair-pending');

@@ -1,0 +1,46 @@
+// Three.js allocates immutable attributes lazily when a mesh first renders.
+// Preflight the real geometry in a tiny offscreen target, never the map canvas.
+export function createGlobeGpuPreupload(THREE,{renderer,camera,budget}){
+  let uploadedGeometry=new WeakSet(),uploadedTexture=new WeakSet(),target=null;
+  const uploadScene=new THREE.Scene();
+  const counters={geometryUploads:0,textureUploads:0,bytes:0};
+  function admit(bytes){
+    if(bytes>budget.stats().limits.maxSingleUploadBytes)
+      throw Object.assign(new RangeError('Immutable GPU resource exceeds single upload allowance'),{code:'PL-THREE-GPU-FRAME-BUDGET'});
+    return budget.admitUpload(bytes,1);
+  }
+  function ready(objects,textures){
+    return objects.every(mesh=>uploadedGeometry.has(mesh.geometry))&&textures.every(row=>uploadedTexture.has(row.texture));
+  }
+  function prepare(objects,textures){
+    for(const {texture} of textures){
+      if(uploadedTexture.has(texture))continue;
+      const bytes=texture.image.data.byteLength;
+      if(!admit(bytes))return false;
+      renderer.initTexture(texture);uploadedTexture.add(texture);counters.textureUploads++;counters.bytes+=bytes;
+    }
+    for(const mesh of objects){
+      if(uploadedGeometry.has(mesh.geometry))continue;
+      const attributes=new Set(Object.values(mesh.geometry.attributes));
+      if(mesh.geometry.index)attributes.add(mesh.geometry.index);
+      const bytes=[...attributes].reduce((sum,row)=>sum+row.array.byteLength,0);
+      if(!admit(bytes))return false;
+      target??=new THREE.WebGLRenderTarget(1,1,{depthBuffer:false,stencilBuffer:false});
+      const proxy=new THREE.Mesh(mesh.geometry,mesh.material);
+      proxy.frustumCulled=false;
+      const previous=renderer.getRenderTarget(),face=renderer.getActiveCubeFace(),level=renderer.getActiveMipmapLevel();
+      uploadScene.add(proxy);
+      try{
+        renderer.setRenderTarget(target);
+        renderer.render(uploadScene,camera);
+        uploadedGeometry.add(mesh.geometry);counters.geometryUploads++;counters.bytes+=bytes;
+      }finally{
+        uploadScene.remove(proxy);
+        renderer.setRenderTarget(previous,face,level);
+      }
+    }
+    return true;
+  }
+  function restore(){uploadedGeometry=new WeakSet();uploadedTexture=new WeakSet();target?.dispose();target=null;}
+  return {ready,prepare,restore,dispose:restore,stats:()=>({...counters})};
+}
