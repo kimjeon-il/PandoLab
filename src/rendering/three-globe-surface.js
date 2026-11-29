@@ -170,6 +170,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   const labels=createThreeGlobeLabels(THREE,{scene,renderer,palette:palette.labels,capacity:PLACE_LIMITS.layoutCandidates,maxTextureSize:maxPointTextureSize,viewport,byteBudget:cacheBudget.labelAtlasBytes,residency,workScheduler,gpuFrameBudget,prepareGpuMesh,onReady:onLabelReady,onError:onLabelError});
   const reusableColor = new THREE.Color(), highlightColor = new THREE.Color();
   function restoreCountryPaint() {
+    publishedReplay=null;publishedReplayDirty=true;
     warmedGeometries=new WeakSet();warmedTextures=new WeakSet();initialGlobeUploaded=false;
     countryTextureUploaded=false;countryPendingFull=true;texture.clearUpdateRanges();
     hydroUploaded=false;hydroPendingFull=true;hydroDirtySlots.clear();labels.restoreTextures();
@@ -419,6 +420,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
     return resource;
   }
   function setLayerVisibility(name, visible) {
+    if((name==='borders'&&showBorders!==visible)||(Object.hasOwn(visibleLayers,name)&&visibleLayers[name]!==visible))publishedReplayDirty=true;
     if (name==='graticule')graticuleVisible = visible;
     for (const mesh of layers.get(name)??[])mesh.visible = visible;
     if (Object.hasOwn(visibleLayers, name)) {
@@ -522,7 +524,7 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   }
   if (packets.graticule)installGraticule(packets.graticule);
   const stages={territory:{input:null,resources:new Set()},physical:{input:null,resources:new Set()}};
-  let publishedMeshes=new Set(),publishedReplay=null;
+  let publishedMeshes=new Set(),publishedReplay=null,publishedReplayDirty=true;
   const isActiveMesh=resource=>activeBase.includes(resource)||activeBorders.includes(resource)||
     Object.values(physicalLayers??{}).some(rows=>rows.includes(resource));
   function retireMesh(resource) {
@@ -556,11 +558,13 @@ export function createThreeGlobeSurface(THREE, { canvas, context, palette, packe
   function commitGpuPublication() {
     const previous=publishedMeshes;
     publishedMeshes=new Set([...activeBase,...activeBorders,...Object.values(physicalLayers??{}).flat()]);
-    refreshPublishedReplay();
+    publishedReplayDirty=true;refreshPublishedReplay();
     for (const resource of previous)retireMesh(resource);
     resetStage(stages.territory);resetStage(stages.physical);
   }
   function refreshPublishedReplay(){
+    if(!publishedReplayDirty)return;
+    publishedReplayDirty=false;
     publishedReplay={rows:activeTerritoryInput,parts:activePhysical,view:activeView,borderRevision:borderVisibilityRevision,
       resources:[...publishedMeshes].filter(resource=>resource.visible&&resource.drawReady).map(resource=>({resource,order:resource.replayOrder()}))};
   }
