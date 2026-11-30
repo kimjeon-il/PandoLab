@@ -121,7 +121,11 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       const guard=lastAdmission.guardPadding??0;
       if(catalogCovers(catalog.active,catalogRequest(geometry.territories,geometry.physical.spec.identity,null,guard))){
         const coverage=geometry.publishedCoverage(lastAdmission,guard);
-        if(coverage){const result=publishResident();if(result){navigationStats.coveredFastFrames++;return result;}}
+        if(coverage){
+          geometry.discardObsoleteViewportPreparation(coverage);
+          if(gpuPairPreparing){surface.cancelGpuActivations();gpuPairPreparing=false;}
+          const result=publishResident();if(result){navigationStats.coveredFastFrames++;return result;}
+        }
       }
     }
     navigationStats.plannedFrames++;
@@ -138,6 +142,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     // Covered motion uses the published resources and current visibility,
     // without allocating a replacement world or preparing optional layers.
     if(moving&&renderBase===geometry.publishedBase&&renderPhysical===geometry.publishedPhysical){
+      if(gpuPairPreparing){surface.cancelGpuActivations();gpuPairPreparing=false;}
       const result=publishResident();if(result)return result;
     }
     // Retain an older complete view while moving, but allow a replacement
@@ -147,8 +152,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     // Only missing resources consume the existing bounded upload allowance.
     const physicalChanged=!surface.hasActivePhysical(renderPhysical);
     gpuPairPreparing=true;
-    if(!surface.activateTerritorialChunks(geometry.territories.view,renderBase.parts)||
-      !surface.activatePhysicalContext(renderPhysical)){
+    if(!surface.prepareGpuPair(geometry.territories.view,renderBase.parts,renderPhysical)){
       reconcileResidency({moving});
       invalidate('three-gpu-pair-pending');
       // Stage new CPU-side GPU objects while still displaying the complete

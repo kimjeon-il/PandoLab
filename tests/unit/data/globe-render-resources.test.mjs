@@ -1203,7 +1203,8 @@ test('reactivated GPU mesh is protected before optional resource reservation',as
     residuals:new Float32Array(9),indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(0,0,0),
     spatial:{count:1,rootBounds:[0,0,0,1,1,1]}}}}];
   const a=make('a'),b=make('b');
-  const activate=rows=>{assert.equal(geometry.activateTerritorialChunks(null,rows),true);geometry.commitGpuActivations();};
+  const emptyPhysical={waters:[],lakes:[],riverChunks:[]};
+  const activate=rows=>{assert.equal(geometry.prepareGpuPair(null,rows,emptyPhysical),true);geometry.commitGpuActivations();};
   try{
     for(const rows of [a,b]){activate(rows);geometry.commitGpuPublication();geometry.trimResidency();}
     activate(a);

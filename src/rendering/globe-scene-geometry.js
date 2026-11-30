@@ -201,23 +201,29 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   }
   // Prepare a coherent pair from one request. Independent downloads still
   // run concurrently, and common packet consumers share their in-flight read.
+  function coversViewport(target,required){
+    return target.context===required.context&&globeChunkSetContains(target.base,required.base)&&physicalAssets.covers(target.physical,required.physical);
+  }
+  function discardObsoleteViewportPreparation(coverage){
+    if(!pendingView||coversViewport(pendingView,coverage))return false;
+    cancelRequest('view-geometry');pendingView=null;retainCpuResources();return true;
+  }
   function ensureViewportGeometry(admission,retained){
     const covered=baseWithinAdmission(basePrepared,admission)&&physicalWithinAdmission(physical,admission);
     const {ready,framePreserved,temporalPending}=readFrame();
     if(covered&&(!ready||framePreserved||temporalPending))return true;
     const guard=admission.guard,hasGuard=covered&&globeChunkSetContains(basePrepared.plan,guard.base)&&physicalAssets.covers(physical.plan,guard.physical);
-    if(hasGuard){viewFailures.clear();return true;}
-    const covers=(target,required)=>target.context===required.context&&globeChunkSetContains(target.base,required.base)&&physicalAssets.covers(target.physical,required.physical);
+    if(hasGuard){discardObsoleteViewportPreparation(guard);viewFailures.clear();return true;}
     const planKey=plan=>plan.context+'|'+basePlanKey(plan.base)+'|'+plan.physical.key;
     const hasCoverage=covered||Boolean(retained);
     const target=hasCoverage?admission.margin:admission;
     const key=planKey(target);
-    if(pendingView&&covers(pendingView,admission)){
+    if(pendingView&&coversViewport(pendingView,admission)){
       if(!hasCoverage&&planKey(pendingView)===key){
         territorialAssets.promote(admission.base,25);physicalAssets.promote(admission.physical,25);
         return covered;
       }
-      if(hasCoverage&&covers(pendingView,guard))return covered;
+      if(hasCoverage&&coversViewport(pendingView,guard))return covered;
     }
     // Start a required-only consumer immediately on coverage loss. Shared
     // packet loads are joined before the previous request is aborted.
@@ -228,7 +234,10 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
     const priority=hasCoverage?5:20;
     preparePair(target,reusePair(target),{signal:controller.signal,priority}).then(([nextBase,nextWater])=>{
       if(!requestCurrent('view-geometry',controller)||readGeneration()!==epoch||territories!==source)return;
-      // The render path independently proves the latest camera coverage.
+      // Never replace a complete prepared pair with an obsolete viewport
+      // result. The next frame will plan against the current catalog.
+      const latest=readFrame().lastAdmission;
+      if(latest&&(!baseWithinAdmission(nextBase,latest)||!physicalWithinAdmission(nextWater,latest)))return;
       basePrepared=nextBase;physical=nextWater;onPickingChanged();viewFailures.clear();
       invalidate('three-geometry-ready');
     }).catch(cause=>{
@@ -260,7 +269,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   return Object.freeze({get territories(){return territories;},get activeSlots(){return activeSlots;},get activeSlotByKey(){return activeSlotByKey;},
     get features(){return features;},get basePrepared(){return basePrepared;},get physical(){return physical;},get pendingView(){return pendingView;},
     get publishedBase(){return publishedBase;},get publishedPhysical(){return publishedPhysical;},get publishedPlanRevision(){return publishedPlanRevision;},
-    preparePhysicalContext,prepareDatedTerritories,setTerritorialFeatures,releasePreparedStartupResources,ensureViewportGeometry,publishedCoverage,
+    preparePhysicalContext,prepareDatedTerritories,setTerritorialFeatures,releasePreparedStartupResources,ensureViewportGeometry,publishedCoverage,discardObsoleteViewportPreparation,
     retainCpuResources,publish,clearPending,clearPendingView:()=>{pendingView=null;},restorePublished,clearFeatures:()=>{features=null;},
     resetTemporal:()=>temporalInputs.reset(),temporalStats:()=>({...temporalStats,...temporalReuse}),dispose});
 }

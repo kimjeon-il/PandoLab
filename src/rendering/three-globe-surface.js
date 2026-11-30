@@ -129,7 +129,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,
     hasActivePair:geometry.hasActivePair,hasActivePhysical:geometry.hasActivePhysical,
     prepareInitialGlobe,drawInitialGlobe,releaseInitialGlobe:preview.dispose,beginGpuFrame,
-    activateTerritorialChunks:geometry.activateTerritorialChunks,activatePhysicalContext:geometry.activatePhysicalContext,
+    prepareGpuPair:geometry.prepareGpuPair,
     commitGpuActivations:geometry.commitGpuActivations,cancelGpuActivations:geometry.cancelGpuActivations,commitGpuPublication:geometry.commitGpuPublication,
     gpuFrameStats:()=>({...gpuFrameBudget.stats(),size:deferredSize.stats()}),setPalette,setCountryPaint:paint.setCountryPaint,restoreCountryPaint,
     setHydroPaint:paint.setHydroPaint,installGraticule:geometry.installGraticule,hasGraticule:geometry.hasGraticule,
