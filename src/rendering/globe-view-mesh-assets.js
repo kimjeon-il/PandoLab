@@ -121,7 +121,9 @@ export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, resid
     return parts;
   }
   const claimCached=rows=>{for(const row of rows)packets.claimReady(keyOf(row));};
-  return Object.freeze({plan, retain, prepare, prepareCached,claimCached,warm, peek, packetState:row=>packets.packetState(keyOf(row)), releaseWarm:() => packets.releaseWarm(),cancelUnused:packets.cancelUnused,promote:(rows,priority)=>{for(const row of rows)packets.promote(keyOf(row),priority);}, read, stats:()=>({...packets.stats(),synchronousPacketHits}), dispose:packets.dispose, addDescriptors});
+  const markPublished=(rows,epoch)=>{for(const row of rows)packets.markPublished(keyOf(row),epoch);};
+  const wasPublishedBefore=(rows,epoch)=>rows.every(row=>packets.wasPublishedBefore(keyOf(row),epoch));
+  return Object.freeze({plan, retain, prepare, prepareCached,claimCached,markPublished,wasPublishedBefore,warm, peek, packetState:row=>packets.packetState(keyOf(row)), releaseWarm:() => packets.releaseWarm(),cancelUnused:packets.cancelUnused,promote:(rows,priority)=>{for(const row of rows)packets.promote(keyOf(row),priority);}, read, stats:()=>({...packets.stats(),synchronousPacketHits}), dispose:packets.dispose, addDescriptors});
 }
 /** Required coverage always bypasses optional failures. Retry a declined
   * memory reservation only after actual headroom recovers. If a retry still

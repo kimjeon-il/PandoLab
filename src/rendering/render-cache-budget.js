@@ -63,7 +63,7 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
   let retained = new Set(), disposed = false, cancelled = 0, residentBytes = 0, pendingCount = 0, warmBytes = 0;
   const warm = new Map(),orphans=new Map(),speculativeStandby=new Map();
   let speculativeBytes=0,speculativeEntries=0;
-  const counters = {hits:0, misses:0, joinedPending:0, evicted:0, failed:0,orphanRejoins:0,orphanCompletions:0,speculativePromotions:0,speculativeEvictions:0,speculativeDeclines:0};
+  const counters = {hits:0, misses:0, joinedPending:0, evicted:0, failed:0,orphanRejoins:0,orphanCompletions:0,speculativePromotions:0,speculativeEvictions:0,speculativeDeclines:0,publishedEntries:0};
   function accountSpeculative(entry,wanted){
     if(Boolean(entry.speculativeAccounted)===wanted)return;
     entry.speculativeAccounted=wanted;
@@ -206,6 +206,19 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
     if(warm.delete(key))warmBytes-=entry.bytes;
     entry.lastUsed=performance.now();sync(key,entry);return true;
   }
+  // Remember only the first successful publication of a resident packet.
+  // The mark belongs to that entry, not a second unbounded history cache;
+  // eviction removes it, and a missing packet can never prove warm coverage.
+  function markPublished(key,epoch){
+    const entry=entries.get(key);
+    if(!entry||entry.pending||!Number.isSafeInteger(epoch)||epoch<0)return false;
+    if(entry.publishedEpoch===undefined){entry.publishedEpoch=epoch;counters.publishedEntries++;return true;}
+    return false;
+  }
+  function wasPublishedBefore(key,epoch){
+    const entry=entries.get(key);
+    return !!entry&&!entry.pending&&entry.publishedEpoch!==undefined&&entry.publishedEpoch<epoch;
+  }
   function retain(keys) {
     const next=keys instanceof Set?keys:new Set(keys),changed=new Set();
     if(retained.size===next.size&&[...retained].every(key=>next.has(key)))return;
@@ -234,7 +247,7 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
     speculativeByteBudget:Number.isFinite(speculativeByteBudget)?speculativeByteBudget:null,
     speculativeEntryLimit:Number.isFinite(speculativeEntryLimit)?speculativeEntryLimit:null,byteBudget, entryLimit, ...counters};}
   function dispose() {disposed = true; for (const [key, entry] of entries)remove(key, entry, {abort:true, notify:false}); retained.clear(); standby.clear();}
-  return Object.freeze({read,promote,claimReady, retain, holdWarm, releaseWarm,cancelUnused, memoryEntries, has:key => entries.has(key),
+  return Object.freeze({read,promote,claimReady,markPublished,wasPublishedBefore, retain, holdWarm, releaseWarm,cancelUnused, memoryEntries, has:key => entries.has(key),
     // Synchronous optional GPU warming never starts I/O or changes recency.
     peek(key){const entry=entries.get(key);return entry&&!entry.pending?entry.value:undefined;},
     packetState:key=>{const entry=entries.get(key);return !entry?'missing':entry.pending?'pending':'ready';},canSpeculate,stats, dispose});

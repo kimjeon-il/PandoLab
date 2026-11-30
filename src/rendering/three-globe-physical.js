@@ -101,5 +101,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     for(const row of value.plan.rows)files.claimReady(keyOf(row));
     contexts.delete(value.plan.key);contexts.set(value.plan.key,value);refresh();
   }
-  return Object.freeze({createDescriptor,plan, prepare,prepareCached,claimCached,covers, warm, peek, packetState:row=>files.packetState(keyOf(row)), releaseWarm:() => files.releaseWarm(),cancelUnused:files.cancelUnused,promote:(plan,priority)=>{for(const row of plan.rows)files.promote(keyOf(row),priority);},retain, memoryEntries:files.memoryEntries, stats:() => ({...files.stats(), contexts:contexts.size,synchronousPacketHits}), dispose});
+  const markPublished=(plan,epoch)=>{for(const key of plan.keys)files.markPublished(key,epoch);};
+  const wasPublishedBefore=(plan,epoch)=>plan.keys.every(key=>files.wasPublishedBefore(key,epoch));
+  return Object.freeze({createDescriptor,plan, prepare,prepareCached,claimCached,markPublished,wasPublishedBefore,covers, warm, peek, packetState:row=>files.packetState(keyOf(row)), releaseWarm:() => files.releaseWarm(),cancelUnused:files.cancelUnused,promote:(plan,priority)=>{for(const row of plan.rows)files.promote(keyOf(row),priority);},retain, memoryEntries:files.memoryEntries, stats:() => ({...files.stats(), contexts:contexts.size,synchronousPacketHits}), dispose});
 }
