@@ -264,7 +264,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       if (!gpuFrameBudget.admitCreate(estimate,1,{required:true}))return false;
       graticule=spatialStrokes(graticulePacket,{...strokeOptions,order:5.5,
         multisampling:false,strokeKind:null,style:{color:'#aaaaaa',width:.55,opacity:.34}});
-      graticulePacket=null;residency.remove(graticuleStagingKey);
+      graticulePacket=null;meshLedger.flush();residency.remove(graticuleStagingKey);
     }
     if (!graticule)return false;
     graticule.visible=graticuleVisible;

@@ -20,7 +20,7 @@ const emptySpatialStats = () => ({triangles:0, submittedTriangles:0, segments:0,
 export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,countryCount,hydroCount,initialLandMask,
   cacheBudget=renderCacheBudget(),residency,workScheduler=null,onBeforeResize=()=>{},onLabelReady=()=>{},onLabelError=()=>{},onOptionalError=()=>{},onOutlineReady=()=>{},onOutlineEvicted=()=>{}}){
   const renderer = new THREE.WebGLRenderer({ canvas, context });
-  const deferredSize=createGlobeDeferredSize((width,height,dpr)=>renderer.setDrawingBufferSize(width,height,dpr),onBeforeResize);
+  const deferredSize=createGlobeDeferredSize((width,height,dpr)=>renderer.setDrawingBufferSize(width,height,dpr),onBeforeResize,residency);
   const gpuFrameBudget=createGlobeGpuFrameBudget({totalRenderBytes:cacheBudget.totalRenderBytes});
   const maxPointTextureSize = renderer.capabilities.maxTextureSize;
   renderer.setClearColor(palette.ocean);
@@ -125,7 +125,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     const changed=trimLabels&&labels.trim();
     return geometry.trimResidency()||changed;
   }
-  function dispose(){preview.dispose();labels.dispose();geometry.dispose();paint.dispose();renderer.dispose();}
+  function dispose(){preview.dispose();labels.dispose();geometry.dispose();paint.dispose();renderer.dispose();deferredSize.dispose();}
   return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,
     hasActivePair:geometry.hasActivePair,hasActivePhysical:geometry.hasActivePhysical,
     prepareInitialGlobe,drawInitialGlobe,releaseInitialGlobe:preview.dispose,beginGpuFrame,

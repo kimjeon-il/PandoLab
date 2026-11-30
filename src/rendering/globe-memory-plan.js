@@ -50,14 +50,17 @@ function meshVertexEstimate(row,triangles) {
   const decoded=Math.max(0,Number(row.spec?.decodedBytes)||0);
   return Math.max(0,Math.floor((decoded-16-triangles*12)/24));
 }
-export function estimateGlobePlanCost(rows) {
-  let cost=planCosts.get(rows); if(cost)return cost;
-  cost=emptyGlobeCost();let group=null;
+function estimateGlobePlan(rows) {
+  let estimate=planCosts.get(rows);if(estimate)return estimate;
+  const cost=emptyGlobeCost(),merged=[];let group=null;
   const flush=()=>{
     if(!group)return;
     for(const row of group.rows){const next=estimateGlobeChunkCost(row);cost.triangles+=next.triangles;cost.bytes+=next.bytes;}
     cost.drawCalls++;cost.chunks++;
-    if(group.rows.length>1)cost.bytes+=group.vertices*26+group.triangles*12;
+    if(group.rows.length>1){
+      const bytes=group.vertices*26+group.triangles*12;
+      cost.bytes+=bytes;merged.push({key:globeGpuContentKey(group.rows,group.compatibility),bytes});
+    }
     group=null;
   };
   for(const row of rows){
@@ -73,20 +76,32 @@ export function estimateGlobePlanCost(rows) {
       group.rows.push(row);group.triangles+=triangles;group.vertices+=vertices;
     }else{flush();for(const field of fields)cost[field]+=next[field];}
   }
-  flush();planCosts.set(rows,cost);return cost;
+  flush();estimate={cost,merged};planCosts.set(rows,estimate);return estimate;
 }
+export function estimateGlobePlanCost(rows){return estimateGlobePlan(rows).cost;}
 
 // Reused chunks are charged once while the previous accepted scene and its
 // replacement must coexist. Content aliases with different GPU keys remain
 // conservative separate charges.
 export function estimateGlobeTransitionBytes(...plans) {
   let bytes=0;
-  const seen=new Set();
-  for (const rows of plans)for (const row of rows??[]) {
-    let key=transitionKeys.get(row);
-    if(key===undefined){key=row.key===undefined?row:globeGpuContentKey([row]);transitionKeys.set(row,key);}
-    if (seen.has(key))continue;
-    seen.add(key);bytes+=estimateGlobeChunkCost(row).bytes;
+  const seenRows=new Map(),seenBatches=new Map();
+  // Deduplicate across old/new plans, not within one plan: duplicate
+  // draw resources may have distinct GPU instances. Include each immutable
+  // merged allocation as well as its underlying source packets.
+  function charge(seen,counts,key,size){
+    const occurrence=(counts.get(key)??0)+1;counts.set(key,occurrence);
+    if(occurrence>(seen.get(key)??0)){seen.set(key,occurrence);bytes+=size;}
+  }
+  for(const rows of plans){
+    if(!rows)continue;
+    const rowCounts=new Map(),batchCounts=new Map();
+    for(const row of rows){
+      let key=transitionKeys.get(row);
+      if(key===undefined){key=row.key===undefined?row:globeGpuContentKey([row]);transitionKeys.set(row,key);}
+      charge(seenRows,rowCounts,key,estimateGlobeChunkCost(row).bytes);
+    }
+    for(const batch of estimateGlobePlan(rows).merged)charge(seenBatches,batchCounts,batch.key,batch.bytes);
   }
   return bytes;
 }

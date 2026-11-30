@@ -57,18 +57,32 @@ export function createGlobeFramePreservation({canvas,host,residency,maxBytes,cap
 
 // Update shader dimensions during preparation, but do not clear the real
 // canvas until the complete replacement is about to be submitted.
-export function createGlobeDeferredSize(apply,beforeApply=()=>{}){
-  let requested=null,applied=null,changes=0;
+// Conservative framebuffer estimate, not driver-reported memory. The same
+// estimate is used by viewport planning and the shared residency ledger.
+export function estimateGlobeFramebufferBytes(width,height,dpr=1){
+  return Math.max(0,Math.floor(width*dpr)*Math.floor(height*dpr)*12);
+}
+export function createGlobeDeferredSize(apply,beforeApply=()=>{},residency=null){
+  let requested=null,applied=null,changes=0,chargedBytes=0;
+  const key={},bytes=size=>size?estimateGlobeFramebufferBytes(size.width,size.height,size.dpr):0;
+  function syncMemory(){
+    const next=Math.max(bytes(requested),bytes(applied));
+    if(next===chargedBytes)return;
+    chargedBytes=next;
+    if(next)residency?.set(key,{protected:true,extraBytes:next});
+    else residency?.remove(key);
+  }
   function request(width,height,dpr){
-    if(width>0&&height>0&&dpr>0)requested={width,height,dpr};
+    if(width>0&&height>0&&dpr>0){requested={width,height,dpr};syncMemory();}
   }
   function commit(){
     if(!requested)return false;
     const {width,height,dpr}=requested;
     if(applied&&width===applied.width&&height===applied.height&&dpr===applied.dpr)return false;
-    beforeApply(applied);apply(width,height,dpr);applied=requested;changes++;return true;
+    beforeApply(applied);apply(width,height,dpr);applied=requested;changes++;syncMemory();return true;
   }
-  return {request,commit,restore(){applied=null;},stats:()=>({requested,applied,changes})};
+  return {request,commit,restore(){applied=null;syncMemory();},dispose(){requested=applied=null;syncMemory();},
+    stats:()=>({requested,applied,changes,estimatedBytes:chargedBytes})};
 }
 
 // Resolution follows the device, except for actual framebuffer limits.

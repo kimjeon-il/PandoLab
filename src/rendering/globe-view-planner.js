@@ -3,6 +3,7 @@ import { globeChunkPlanKey } from './globe-view-mesh-assets.js';
 import { selectGlobeHistoryPages } from './globe-history-catalog.js';
 import { selectGlobeSpatialPages } from './globe-spatial-catalog.js';
 import { globeLodEnabled, selectGlobeLod } from './globe-lod.js';
+import { estimateGlobeFramebufferBytes } from './globe-frame-preservation.js';
 import { sumGlobeCosts, estimateGlobePlanCost, estimateGlobeTransitionBytes, globeMemoryLimits, measureGlobePlanMemory } from './globe-memory-plan.js';
 
 const pageSets=new WeakMap();
@@ -105,7 +106,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     // Browser/driver memory remains estimated, never presented as an exact
     // hardware allocation count.
     const fixedBytes=historyCatalogBytes+selection.bytes+hydroMetadataBytes
-      +Math.ceil((viewport?.width??0)*(viewport?.height??0)*(viewport?.dpr??1)**2*12);
+      +estimateGlobeFramebufferBytes(viewport?.width??0,viewport?.height??0,viewport?.dpr??1);
     const availableMargins=preparing||recovering?[]:navigationMargins().filter(padding=>catalogCovers(selection,catalogRequest(prepared,identity,visibility,padding)));
     const key=JSON.stringify([territorialContext(prepared,visibility,lod),identity,availableMargins,
       visibility?.lakesVisible??state.layerVisibility.lakes!==false,visibility?.riversVisible??state.layerVisibility.rivers!==false,
