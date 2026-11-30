@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createGlobeViewerInput,globeInertiaStep} from '../../../src/map/globe-viewer-input.js';
+import {createGlobeViewerInput,globeInertiaStep,GLOBE_INERTIA_MAX_MS,globeInertiaDistanceLimit} from '../../../src/map/globe-viewer-input.js';
 import {createGlobeCamera} from '../../../src/rendering/globe-camera.js';
 
 const size={width:1000,height:800},point=[650,350];
@@ -208,5 +208,45 @@ test('opposite wheel deltas at different anchors preserve the composed translati
     near(h.camera.view.center[1],expected.view.center[1]);
     assert.notEqual(h.camera.view.center[0],initial.view.center[0]);
     assert.equal(h.stats().calculations,1);
+  }finally{h.dispose();}
+});
+
+test('inertia is bounded by elapsed wall time and cumulative CSS pixel distance',()=>{
+  const h=harness();
+  try{
+    h.pointer('pointerdown',400,400);h.tick(16);h.pointer('pointermove',650,400);
+    h.input.flushInput();h.present();h.pointer('pointerup',650,400);
+    const released=h.input.frameStats().inertiaDistance;
+    for(let elapsed=0;elapsed<=GLOBE_INERTIA_MAX_MS+16;elapsed+=16){
+      h.tick(16);h.input.flushInput();h.present();
+    }
+    assert.equal(h.input.isMoving(),false);
+    assert.ok(h.input.frameStats().inertiaDistance-released<=globeInertiaDistanceLimit(size)+1e-6);
+    assert.ok(h.input.frameStats().inertiaSteps>0);
+  }finally{h.dispose();}
+});
+test('a blocked inertia-only step returns to the accepted camera, not to an unseen endpoint',()=>{
+  const h=harness();
+  try{
+    h.pointer('pointerdown',400,400);h.tick(16);h.pointer('pointermove',450,400);
+    h.input.flushInput();h.present();const accepted=h.presented;
+    h.pointer('pointerup',450,400);h.tick(16);h.present();
+    assert.notEqual(h.camera,accepted);
+    h.input.onFrameDeferred();
+    assert.equal(h.camera,accepted);
+    assert.equal(h.input.isMoving(),false);
+    assert.equal(h.input.frameStats().inertiaBlockedStops,1);
+  }finally{h.dispose();}
+});
+test('expiration during a cold final drag keeps the actual drag request',()=>{
+  const h=harness();
+  try{
+    h.pointer('pointerdown',400,400);h.tick(16);h.pointer('pointermove',450,400);
+    h.input.flushInput();const target=h.camera;
+    h.pointer('pointerup',450,400);h.input.onFrameDeferred();
+    h.tick(GLOBE_INERTIA_MAX_MS+1);
+    assert.equal(h.camera,target);
+    assert.equal(h.input.isMoving(),false);
+    assert.equal(h.input.frameStats().inertiaDeadlineStops,1);
   }finally{h.dispose();}
 });

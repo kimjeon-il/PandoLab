@@ -3,7 +3,9 @@ const centerOf = ([a, b]) => [(a[0]+b[0])/2,(a[1]+b[1])/2];
 const span = ([a, b]) => Math.max(1, Math.hypot(a[0]-b[0], a[1]-b[1]));
 const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
 const WHEEL_TAU=52, WHEEL_EPSILON=.002, WHEEL_SETTLE_MS=180;
-const INERTIA_TAU=135, INERTIA_MIN_SPEED=.02, INERTIA_MAX_STEP=96;
+const INERTIA_TAU=90, INERTIA_MIN_SPEED=.02, INERTIA_MAX_STEP=32;
+export const GLOBE_INERTIA_MAX_MS=240;
+export const globeInertiaDistanceLimit=viewport=>Math.max(0,Math.min(96,Math.min(viewport?.width??0,viewport?.height??0)*.12));
 
 // Integrate exponential decay over the portion that can actually be shown
 // this frame. A long stall still consumes wall-clock velocity, not distance.
@@ -22,12 +24,16 @@ export function createGlobeViewerInput({
 }) {
   const events = new Map(), pointers = new Map();
   let moving = false, moveTimer, velocity, pointerTravel = 0, lastPointerMove = 0, pending = null;
-  let wheel=null,wheelWake=false,wheelIdle=true,inertiaAt=null;
+  let wheel=null,wheelWake=false,wheelIdle=true,inertiaAt=null,inertiaDeadline=null,inertiaRemaining=0,inertiaTimer=null,inertiaRequested=false;
   const queued=[];
   let hoverEvent=null,hoverFrame=null,screenRect=null,rectViewport=null;
   const clearGestures=()=>{pending=null;queued.length=0;};
-  const clearAnimation=()=>{wheel=null;wheelWake=false;wheelIdle=true;velocity=null;inertiaAt=null;};
-  const inputStats={hoverEvents:0,hoverDispatches:0,coalescedGestures:0,wheelSteps:0,inertiaSteps:0,deferredMotionFrames:0,wheelCatchUps:0,wheelDeferredWakes:0};
+  function clearInertia(){
+    if(inertiaTimer!==null){clearTimer(inertiaTimer);inertiaTimer=null;}
+    velocity=null;inertiaAt=null;inertiaDeadline=null;inertiaRemaining=0;inertiaRequested=false;
+  }
+  const clearAnimation=()=>{wheel=null;wheelWake=false;wheelIdle=true;clearInertia();};
+  const inputStats={hoverEvents:0,hoverDispatches:0,coalescedGestures:0,wheelSteps:0,inertiaSteps:0,deferredMotionFrames:0,wheelCatchUps:0,wheelDeferredWakes:0,inertiaDistance:0,inertiaDeadlineStops:0,inertiaDistanceStops:0,inertiaBlockedStops:0};
   function subscribeInput(type, callback) {
     if (!events.has(type))events.set(type, new Set());
     events.get(type).add(callback); return () => events.get(type)?.delete(callback);
@@ -142,6 +148,19 @@ export function createGlobeViewerInput({
     if(!force)flushDirectInput();
     clearAnimation();moving=false;emit('moveend');onMovementEnd();
   }
+  // Only an unaccepted inertia-only step may be withdrawn. Never drop
+  // the user's final drag endpoint just because that endpoint is cold.
+  function stopInertia(reason,{withdraw=false}={}){
+    if(inertiaAt===null)return;
+    if(reason==='deadline')inputStats.inertiaDeadlineStops++;
+    if(reason==='distance')inputStats.inertiaDistanceStops++;
+    if(reason==='blocked')inputStats.inertiaBlockedStops++;
+    if(withdraw&&inertiaRequested){
+      const presented=getPresentedCamera();
+      if(presented&&presented!==getCamera())setCamera(presented);
+    }
+    finishMovement();
+  }
   function interruptAnimation({rebase=false}={}){
     clearAnimation();clearTimer(moveTimer);moveTimer=null;
     // A fresh gesture grabs the actual globe. This also covers a direct
@@ -210,10 +229,15 @@ export function createGlobeViewerInput({
       if(pointers.size){velocity=null;return;}
       if(pointerTravel<3&&!moving)emit('click',{point:screenPoint(event,true),originalEvent:event});
       const releasedAt=now(),age=Math.max(0,releasedAt-lastPointerMove);
-      if(reducedMotion()||age>75||!velocity)finishMovement();
+      if(reducedMotion()||age>75||!velocity||Math.hypot(...velocity)<INERTIA_MIN_SPEED||globeInertiaDistanceLimit(getViewport())<=0)finishMovement();
       else {
         velocity=velocity.map(value=>value*Math.exp(-age/INERTIA_TAU));
-        inertiaAt=releasedAt;invalidate('three-inertia');
+        inertiaAt=releasedAt;inertiaDeadline=releasedAt+GLOBE_INERTIA_MAX_MS;
+        inertiaRemaining=globeInertiaDistanceLimit(getViewport());inertiaRequested=false;
+        inertiaTimer=setTimer(()=>{inertiaTimer=null;stopInertia('deadline',{withdraw:true});},GLOBE_INERTIA_MAX_MS);
+        // The final direct gesture is flushed and presented before inertia
+        // can request its first additional camera displacement.
+        invalidate('three-inertia');
       }
     };
     for (const type of ['pointerup','pointercancel','lostpointercapture'])listen(type, end);
@@ -234,7 +258,11 @@ export function createGlobeViewerInput({
 
   function onFrameDeferred(){
     if(moving&&(wheel||inertiaAt!==null))inputStats.deferredMotionFrames++;
-    if(!wheel)return;
+    if(!wheel){
+      if(inertiaAt!==null&&inertiaRequested)stopInertia('blocked',{withdraw:true});
+      else if(inertiaAt!==null&&now()>=inertiaDeadline)stopInertia('deadline');
+      return;
+    }
     wheel.blocked=true;
     // Request the endpoint once if an intermediate pose was blocked.
     // Once the endpoint is requested, wait for normal resource wakeups;
@@ -255,6 +283,7 @@ export function createGlobeViewerInput({
       }else invalidate('three-wheel-tick');
       return;
     }
+    inertiaRequested=false;
     advanceInertia();
   }
   function onFrameUnavailable(){
@@ -269,13 +298,19 @@ export function createGlobeViewerInput({
     if (pending||!moving||pointers.size||!velocity||inertiaAt===null||wheel)return;
     if(reducedMotion()){finishMovement();return;}
     const camera=getCamera();if(!camera){finishMovement({force:true});return;}
-    const time=now(),elapsed=Math.max(0,time-inertiaAt);inertiaAt=time;
+    const time=now();
+    if(time>=inertiaDeadline){stopInertia('deadline');return;}
+    if(inertiaRemaining<=1e-6){stopInertia('distance');return;}
+    const elapsed=Math.max(0,time-inertiaAt);inertiaAt=time;
     const step=globeInertiaStep(velocity,elapsed);velocity=step.velocity;
     if(Math.hypot(...velocity)<INERTIA_MIN_SPEED){finishMovement();return;}
-    const point=camera.frame.center;
-    if(Math.hypot(...step.delta)>0){
-      inputStats.inertiaSteps++;
-      setCamera(camera.drag(point,[point[0]+step.delta[0],point[1]+step.delta[1]]));
+    const point=camera.frame.center,travel=Math.hypot(...step.delta);
+    if(travel>0){
+      const distance=Math.min(travel,inertiaRemaining),scale=distance/travel;
+      const delta=step.delta.map(value=>value*scale);
+      inertiaRemaining-=distance;inertiaRequested=true;
+      inputStats.inertiaSteps++;inputStats.inertiaDistance+=distance;
+      setCamera(camera.drag(point,[point[0]+delta[0],point[1]+delta[1]]));
     }else invalidate('three-inertia-tick');
   }
   function panBy(dx, dy) {if (!getCamera())return false;interruptAnimation({rebase:!!wheel||inertiaAt!==null});beginMovement(); const point = getCamera().frame.center; queueGesture('pan',point,[point[0]+dx,point[1]+dy]); flushDirectInput();if(!pointers.size)finishMovement();return true;}
@@ -285,5 +320,5 @@ export function createGlobeViewerInput({
     pointers.clear();
   }
   return Object.freeze({attach, subscribeInput, emit, isMoving:() => moving, flushInput, advanceInertia,onFrameDeferred,onFramePresented,onFrameUnavailable,resetFrameWait,frameStats:()=>({...inputStats,pending:!!pending||!!wheel,queued:queued.length,
-    wheelTarget:wheel?.target??null,wheelAwaiting:!!wheel?.awaiting,inertiaActive:inertiaAt!==null}), panBy, dispose});
+    wheelTarget:wheel?.target??null,wheelAwaiting:!!wheel?.awaiting,inertiaActive:inertiaAt!==null,inertiaRemaining,inertiaDeadline}), panBy, dispose});
 }
