@@ -113,8 +113,9 @@ test('LOD bridge submits the resident pose but never certifies it or cancels the
   const bridge=residentLodTransitionPose({presented:first,target,lod});
   const noop=()=>{},events=[],publishedBase={parts:[],plan:[]},publishedPhysical={plan:{lod,rows:[]},spec:{identity:'water'},riverChunks:[]};
   const nextBase={parts:[{}],plan:[]},nextPhysical={plan:{lod:targetLod,rows:[]},spec:{identity:'water'},riverChunks:[]};
-  const territories={key:'base',view:null},selection={key:'next'},admission={lod:targetLod,selection,limits:{bytes:1000},cost:{bytes:0},margin:{cost:{bytes:0}},guardPadding:0};
+  const territories={key:'base',view:null},selection={key:'next',context:{identity:'water'},historical:[],territorial:[],physical:[]},admission={lod:targetLod,selection,limits:{bytes:1000},cost:{bytes:0},margin:{cost:{bytes:0}},guardPadding:0};
   let catalogReady=false,cpuReady=false,gpuReady=false,activePhysical=publishedPhysical,allowBridge=true,pressure=false;
+  const cpuPreparations=[],admissionOptions=[];
   const surface={beginGpuFrame:noop,setLayerVisibility:noop,hasGraticule:()=>false,installGraticule:noop,
     hasActivePair:(_rows,parts)=>parts===activePhysical,hasActivePhysical:parts=>parts===activePhysical,hasDeferredGpuWork:()=>false,
     prepareLabels:noop,labels:{hitSnapshot:()=>null},drawResident(pose){events.push(['preview',pose]);return true;},
@@ -122,12 +123,13 @@ test('LOD bridge submits the resident pose but never certifies it or cancels the
     cancelGpuActivations(){events.push(['cancel']);},commitGpuActivations(){activePhysical=nextPhysical;events.push(['activate']);},
     prepareDraw(pose){events.push(['prepare',pose]);return {};},submitPreparedDraw(){events.push(['submit']);return true;}};
   const geometry={features:new Map(),territories,publishedBase,publishedPhysical,basePrepared:nextBase,physical:nextPhysical,
-    activeSlots:new Set(),publishedCoverage:()=>null,ensureViewportGeometry:()=>cpuReady,noteViewportUnplanned:noop};
+    activeSlots:new Set(),publishedCoverage:()=>null,ensureViewportGeometry:plan=>{cpuPreparations.push(plan);return cpuReady;},noteViewportUnplanned:noop};
   const context={surface,camera:target,viewport:{...viewport,dpr:1},view:target.view,generation:1,contextRevision:0,ready:true,lastCamera:first,
     acceptedTerritories:territories,acceptedPhysical:publishedPhysical};
   const frame=createGlobeFrameRenderer({spec:{},state:{timelineCursor:'2026-11',layerVisibility:{},backgroundSettings:{graticule:false}},geometry,
-    planner:{currentGeometryLod:()=>targetLod,activeCost:()=>({bytes:0}),admitView:()=>admission},
-    catalog:{ensure:()=>catalogReady?selection:null},requests:{has:()=>false,cancelRequest:noop},
+    planner:{currentGeometryLod:()=>targetLod,activeCost:()=>({bytes:0}),catalogRequest:()=>selection,
+      admitView:(_t,_i,_v,_s,options)=>{admissionOptions.push(options);return admission;}},
+    catalog:{ensure:()=>catalogReady?selection:null,get active(){return catalogReady?selection:null;}},requests:{has:()=>false,cancelRequest:noop},
     paint:{needsUpdate:()=>false,refreshPalette:noop,markHydroStyle:noop,visibleSlots:()=>new Set()},styles:{sync:noop,hydroVisibilityKey:()=>''},
     outlines:{request:()=>true},labelFont:{needed:()=>false,ensure:()=>true,ready:()=>true},labelContent:{refreshView:noop,needsUpdate:()=>false},
     presentation:{temporalPending:()=>false,countrySourceAdmitted:()=>true,markTemporalFrame:noop,canPresentVisualFrame:()=>true},
@@ -142,7 +144,14 @@ test('LOD bridge submits the resident pose but never certifies it or cancels the
   let result=run(1);
   assert.equal(result.deferred,true);assert.equal(result.transitionPreview.camera,bridge);assert.equal(frame.frame,null);
   assert.deepEqual(events.map(x=>x[0]),['preview','deferred']);
-  catalogReady=true;allowBridge=false;
+  assert.equal(frame.prepareRequiredLodGeometry(selection),false);
+  catalogReady=true;allowBridge=false;events.length=0;
+  context.framePreserved=true;assert.equal(frame.prepareRequiredLodGeometry(selection),false);context.framePreserved=false;
+  pressure=true;assert.equal(frame.prepareRequiredLodGeometry(selection),false);pressure=false;
+  assert.equal(frame.prepareRequiredLodGeometry(selection),true);
+  assert.deepEqual(cpuPreparations,[admission]);assert.deepEqual(admissionOptions,[{requiredOnly:true}]);
+  assert.deepEqual(events,[],'early CPU preparation cannot draw, activate, or certify a frame');
+  assert.equal(frame.frame,null);assert.equal(frame.lastAdmission,admission);
   result=run(2);assert.equal(result.deferred,true);assert.equal(result.transitionPreview,null);assert.equal(frame.lastAdmission,admission);
   cpuReady=true;allowBridge=true;events.length=0;
   result=run(3);assert.equal(result.deferred,true);assert.equal(frame.gpuPairPreparing,true);
@@ -154,4 +163,6 @@ test('LOD bridge submits the resident pose but never certifies it or cancels the
   result=run(5);assert.equal(result.succeeded,true);assert.equal(frame.frame.camera,target);
   assert.deepEqual(events.map(x=>x[0]),['stage','activate','prepare','submit']);
   assert.equal(frame.gpuPairPreparing,false);assert.equal(frame.stats().navigation.lodTransitionPreviewFrames,2);
+  assert.equal(frame.stats().navigation.eagerLodPreparations,1);
+  assert.ok(admissionOptions.every(options=>options.requiredOnly===true));
 });

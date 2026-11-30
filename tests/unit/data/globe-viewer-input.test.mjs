@@ -250,3 +250,20 @@ test('expiration during a cold final drag keeps the actual drag request',()=>{
     assert.equal(h.input.frameStats().inertiaDeadlineStops,1);
   }finally{h.dispose();}
 });
+
+
+test('eager geometry preparation can distinguish queued input from an already requested wheel endpoint',()=>{
+  const h=harness();
+  try{
+    assert.equal(h.input.hasPendingCameraInput(),false);
+    h.wheel(-400);assert.equal(h.input.hasPendingCameraInput(),true);
+    h.tick(16);h.input.flushInput();assert.equal(h.input.hasPendingCameraInput(),true);
+    h.input.onFrameDeferred();h.tick(16);h.input.flushInput();
+    near(h.camera.view.zoom,5);assert.equal(h.input.hasPendingCameraInput(),false);
+    h.wheel(100);assert.equal(h.input.hasPendingCameraInput(),true);
+    h.input.resetFrameWait();
+    h.pointer('pointerdown',450,350);h.tick(16);h.pointer('pointermove',480,350);
+    assert.equal(h.input.hasPendingCameraInput(),true);
+    h.input.flushInput();assert.equal(h.input.hasPendingCameraInput(),false);
+  }finally{h.dispose();}
+});

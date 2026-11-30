@@ -684,6 +684,12 @@ test('viewport admission changes only its guard margin when memory is constraine
  };
  const lod=selectGlobeLod({zoom:view.zoom});
  assert.ok(verify(lod,false).guardPadding>0);
+ const exact=planner.admitView(prepared,'world',null,selection,{requiredOnly:true});
+ assert.equal(exact.lod,lod);assert.equal(exact.guardPadding,0);
+ assert.equal(exact.base,exact.margin.base);assert.equal(exact.physical,exact.guard.physical);
+ assert.deepEqual(exact.base.map(row=>row.role),['country']);
+ assert.deepEqual(exact.physical.rows.map(row=>row.role),['water','river']);
+ assert.ok(planner.admitView(prepared,'world',null,selection).guardPadding>0);
  historyCatalogBytes=32*MiB;visited.length=0;planner.clear();
  const limited=verify(lod,true);assert.equal(limited.guardPadding,0);assert.equal(limited.margin.base,limited.base);
  view.zoom=9;visited.length=0;planner.clear();
@@ -1635,4 +1641,93 @@ test('complete cached LOD pairs advance synchronously; incomplete pairs do not r
     for(let i=0;i<100;i++)await Promise.resolve();
     assert.equal(geometry.physical.plan.lod,2);
   }finally{for(const controller of requestsMap.values())controller.abort();geometry.dispose();territorialAssets.dispose();physicalAssets.dispose();ledger.dispose();}
+});
+
+
+test('required catalog selection starts geometry immediately and reuses decoded pages and independent sources',async()=>{
+  const {createGlobeCatalogReader}=await import('../../../src/rendering/globe-catalog-reader.js');
+  const {partitionGlobeSpatialCatalog}=await import('../../../src/rendering/globe-spatial-catalog.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const payloads=new Map();let serial=0,reads=0,territoryBuilds=0,physicalBuilds=0,marginProbes=0;
+  const emit=value=>{const sha256='lod-page-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:256};};
+  const bounds=[0,0,0,1,1,1],row=(key,role)=>({key,role,kind:'mesh',bounds,...(role==='water'?{id:'sea'}:{}),spec:{sha256:key,decodedBytes:32}});
+  const territorialCatalog=partitionGlobeSpatialCatalog({country:[row('a','country'),row('b','country'),row('c','country')],border:[],outline:[]},undefined,emit,{maxRows:1});
+  const physical={identity:'world',waters:[{id:'sea'}],riverMinZoom:0,catalog:partitionGlobeSpatialCatalog({water:[row('x','water'),row('y','water')],lake:[],river:[],detail:[]},undefined,emit,{maxRows:1})};
+  const request=(territorial,physicalIds)=>({key:JSON.stringify(['world',[],territorial,physicalIds]),context:physical,historical:[],territorial,physical:physicalIds,
+    pages:[...territorial.map(id=>({kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec})),...physicalIds.map(id=>({kind:'spatial-catalog-page',id,spec:physical.catalog.pages[id].spec}))]});
+  let wanted=request([0],[0]);const prepared={key:'base'},ledger=createRenderResidencyBudget(2_000_000),callbacks=[],errors=[];
+  const owner=createGlobeCatalogReader({spec:{territorialCatalog},cacheBudget:{neighborBytes:100000,totalRenderBytes:2000000},
+    residency:ledger,load:async spec=>{reads++;return payloads.get(spec.sha256);},
+    territorialAssets:{createSelection:rows=>{territoryBuilds++;return {rows};}},physicalAssets:{createDescriptor:(_spec,rows)=>{physicalBuilds++;return {rows};}},
+    planner:{catalogRequest:(_p,_id,_visibility,margin)=>{if(margin)marginProbes++;return wanted;},navigationMargins:()=>[256]},
+    readHistory:()=>null,readScene:()=>({generation:1,ready:true,territories:prepared,identity:'world'}),
+    onChanged(){},onRequiredReady:selection=>callbacks.push([selection.key,owner.active===selection]),
+    onRequiredError:error=>errors.push(error),onOptionalError:error=>errors.push(error),invalidate(){}});
+  const settle=async()=>{for(let i=0;i<100;i++)await Promise.resolve();};
+  try{
+    owner.activate(await owner.prepare(prepared,'world',new AbortController().signal));
+    const first=owner.active;assert.equal(reads,2);
+    wanted=request([1],[0]);assert.equal(owner.ensure(prepared,'world'),null);
+    assert.equal(marginProbes,0);assert.equal(owner.ensure(prepared,'world'),null);assert.equal(marginProbes,0);
+    await settle();const second=owner.active;
+    assert.equal(second.physicalSource,first.physicalSource);assert.equal(physicalBuilds,1);
+    assert.equal(reads,3);assert.deepEqual(callbacks,[[wanted.key,true]]);
+    wanted=request([1],[1]);assert.equal(owner.ensure(prepared,'world'),null);await settle();
+    assert.equal(owner.active.territorialSource,second.territorialSource);assert.equal(territoryBuilds,2);assert.equal(reads,4);
+    const latestPhysical=owner.active.physicalSource;
+    wanted=request([0,1],[1]);
+    const direct=owner.ensure(prepared,'world');
+    assert.equal(owner.active,direct);assert.equal(direct.key,wanted.key);assert.equal(reads,4);
+    assert.equal(direct.physicalSource,latestPhysical);
+    assert.deepEqual(direct.territorialSource.rows.map(row=>row.key),['a','b']);
+    assert.equal(callbacks.length,2,'only asynchronous mandatory activation calls eager geometry');
+    assert.equal(owner.stats().synchronousPageSelections,1);
+    assert.ok(owner.stats().normalizedPageHits>=2);
+    assert.ok(owner.stats().reusedPhysicalSources>=2);
+    assert.equal(owner.stats().reusedTerritorialSources,1);
+    assert.deepEqual(errors,[]);
+  }finally{owner.dispose();ledger.dispose();}
+});
+
+test('catalog memoization does not bypass validation of a different directory or overlapping rows',async()=>{
+  const {createGlobeCatalogReader}=await import('../../../src/rendering/globe-catalog-reader.js');
+  const {partitionGlobeSpatialCatalog}=await import('../../../src/rendering/globe-spatial-catalog.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const payloads=new Map();let serial=0;
+  const emit=value=>{const sha256='validated-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:256};};
+  const bounds=[0,0,0,1,1,1],row=(key,role)=>({key,role,kind:'mesh',bounds,...(role==='water'?{id:'sea'}:{}),spec:{sha256:key,decodedBytes:32}});
+  const territorialCatalog=partitionGlobeSpatialCatalog({country:[row('same','country'),row('same','country')],border:[],outline:[]},undefined,emit,{maxRows:1});
+  const catalog=partitionGlobeSpatialCatalog({water:[row('water','water')],lake:[],river:[],detail:[]},undefined,emit,{maxRows:1});
+  const physical={identity:'world',waters:[{id:'sea'}],riverMinZoom:0,catalog};
+  const invalid={...physical,identity:'other',catalog:{...catalog,pages:[{...catalog.pages[0],bounds:[0,0,0,2,1,1]}]}};
+  const request=(ids,context)=>({key:JSON.stringify([context.identity,[],ids,[0]]),context,historical:[],territorial:ids,physical:[0],
+    pages:[...ids.map(id=>({kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec})),{kind:'spatial-catalog-page',id:0,spec:context.catalog.pages[0].spec}]});
+  const prepared={key:'base'},ledger=createRenderResidencyBudget(1_000_000);
+  const owner=createGlobeCatalogReader({spec:{territorialCatalog},cacheBudget:{neighborBytes:100000,totalRenderBytes:1000000},
+    residency:ledger,load:async spec=>payloads.get(spec.sha256),territorialAssets:{createSelection:rows=>({rows})},physicalAssets:{createDescriptor:(_s,rows)=>({rows})},
+    planner:{catalogRequest:()=>request([0],physical),navigationMargins:()=>[]},readHistory:()=>null,
+    readScene:()=>({generation:1,ready:true,territories:prepared,identity:'world'}),onChanged(){},onRequiredError:assert.fail,onOptionalError:assert.fail,invalidate(){}});
+  try{
+    const signal=new AbortController().signal;
+    owner.activate(await owner.prepare(prepared,'world',signal));
+    await owner.warmSelection(request([1],physical),signal,-8,()=>true);
+    await assert.rejects(owner.prefetch(request([0,1],physical),signal,25),/Duplicate spatial catalog row/);
+    await assert.rejects(owner.prefetch(request([0],invalid),signal,25),/Spatial catalog page bounds mismatch/);
+    assert.equal(owner.active.context,physical);
+  }finally{owner.dispose();ledger.dispose();}
+});
+
+test('mixed cached and cold geometry rows await only the missing reads and preserve metadata and painter order',async()=>{
+  const {prepareGlobeChunkRows}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+  const gate=Promise.withResolvers(),controller=new AbortController(),read=[],claims=[],hits=[];
+  const rows=[{key:'a',kind:'mesh',owner:7},{key:'b',kind:'stroke',owner:9},{key:'c',kind:'mesh',owner:11}];
+  const a={value:'cached a'},c={value:'cached c'},b={value:'cold b'};
+  const options={signal:controller.signal,priority:20,peek:row=>row.key==='a'?a:row.key==='c'?c:undefined,
+    claimReady:row=>{claims.push(row.key);return true;},read:row=>{read.push(row.key);return gate.promise;},
+    onReadyHit:()=>hits.push(true)};
+  const prepared=prepareGlobeChunkRows(rows,options);
+  assert.deepEqual(read,['b']);assert.deepEqual(claims,['a','c']);assert.equal(hits.length,2);
+  gate.resolve(b);assert.deepEqual(await prepared,[{...rows[0],mesh:a},{...rows[1],packet:b},{...rows[2],mesh:c}]);
+  const aborted=new AbortController();aborted.abort();
+  await assert.rejects(prepareGlobeChunkRows(rows,{...options,signal:aborted.signal}),{name:'AbortError'});
 });
