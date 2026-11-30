@@ -379,7 +379,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       return {...scene,eligible:scene.eligible&&!pressure,
         lod:geometry.publishedPhysical?.plan.lod,
         canWork:!!surface&&!isNavigationMoving()&&!geometry.pendingView&&!catalog.pending&&!drawing?.gpuPairPreparing&&
-          !requests.has('territory-apply')&&!framePreserver?.stats().pending&&globalThis.document?.hidden!==true};
+          !requests.has('territory-apply')&&globalThis.document?.hidden!==true};
     },
     peek:peekLookahead,
     prepare:(item,key)=>metrics.run('three.gpu-lookahead',()=>surface.prepareGpuLookaheadItem(item,row=>peekLookahead(item.role,row),key)),

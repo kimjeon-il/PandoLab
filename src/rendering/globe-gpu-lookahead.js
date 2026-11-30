@@ -43,8 +43,8 @@ export function collectGlobeGpuLookaheadItems(plan,peek,{limit=64}={}){
 export function createGlobeGpuLookahead({readScene,prepare,peek,now=()=>performance.now(),
   setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id),
   requestIdle=globalThis.requestIdleCallback?.bind(globalThis),cancelIdle=globalThis.cancelIdleCallback?.bind(globalThis)}){
-  let job=null,timer=null,idle=null,closed=false;
-  const counters={plans:0,completed:0,cancelled:0,ready:0,cached:0,missing:0,skipped:0,retries:0,failures:0,workMs:0,maxWorkMs:0};
+  let job=null,timer=null,idle=null,closed=false,lastCompleted=null;
+  const counters={plans:0,completed:0,cancelled:0,duplicatePlans:0,ready:0,cached:0,missing:0,skipped:0,retries:0,failures:0,workMs:0,maxWorkMs:0};
   function pause(){
     if(timer!==null){clearTimer(timer);timer=null;}
     if(idle!==null){cancelIdle?.(idle);idle=null;}
@@ -72,7 +72,7 @@ export function createGlobeGpuLookahead({readScene,prepare,peek,now=()=>performa
     if(closed)return false;
     const scene=readScene();
     if(!scene?.eligible||scene.key!==contextKey||scene.lod===lod)return false;
-    if(job?.key===plan.key)return false;
+    if(job?.key===plan.key||lastCompleted?.key===plan.key&&lastCompleted.contextKey===contextKey&&now()-lastCompleted.at<4000){counters.duplicatePlans++;return false;}
     const items=collectGlobeGpuLookaheadItems(plan,peek);
     if(!items.length)return false;
     cancel();job={key:plan.key,contextKey,lod,items,cursor:0,retry:0};counters.plans++;
@@ -97,7 +97,7 @@ export function createGlobeGpuLookahead({readScene,prepare,peek,now=()=>performa
       else counters.skipped++;
       task.retry=0;task.cursor++;
     }
-    if(task.cursor>=task.items.length){job=null;counters.completed++;return;}
+    if(task.cursor>=task.items.length){lastCompleted={key:task.key,contextKey:task.contextKey,at:now()};job=null;counters.completed++;return;}
     wake();
   }
   return Object.freeze({submit,wake,pause,cancel,dispose(){closed=true;cancel();},

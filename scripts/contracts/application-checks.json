@@ -22,6 +22,7 @@
         "tests/unit/data/globe-viewer-input.test.mjs",
         "tests/unit/data/globe-navigation-hot-path.test.mjs",
         "tests/unit/data/globe-frame-preservation.test.mjs",
+        "tests/unit/data/globe-gpu-lookahead.test.mjs",
         "tests/unit/data/globe-mesh.test.mjs",
         "tests/unit/data/globe-render-resources.test.mjs",
         "tests/unit/data/globe-temporal-assets.test.mjs",

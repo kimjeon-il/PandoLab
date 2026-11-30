@@ -358,7 +358,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       return existing.mesh;
     }
     const speculative=stage.speculative===true,bytes=Math.ceil(estimatedBytes*2);
-    if(speculative&&(!admitSpeculativeMesh(bytes,stage.planKey)||!gpuFrameBudget.admitCreate(estimatedBytes,1,{required:false}))){
+    if(speculative&&(!gpuFrameBudget.admitCreate(estimatedBytes,1,{required:false})||!admitSpeculativeMesh(bytes,stage.planKey))){
       meshCacheStats.prefetchDeclined++;return null;
     }
     if(!speculative&&!gpuFrameBudget.admitCreate(estimatedBytes,1,{required:true}))return null;
@@ -379,7 +379,8 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       meshLedger.configure(mesh,{group:'mesh',evictionPriority:speculative?0:2,evict:()=>evictMesh(key,entry)});
       if(speculative){
         const actual=meshLedger.bytes(mesh);
-        if(speculativeBytes+actual>speculativeLimit){
+        const pressure=residency.pressure();
+        if(speculativeBytes+actual>speculativeLimit||pressure.totalBytes-bytes+actual>pressure.byteBudget*.85){
           stage.resources.delete(mesh);stage.byKey.delete(key);evictMesh(key,entry);meshCacheStats.prefetchDeclined++;return null;
         }
         entry.speculativeBytes=actual;entry.planKey=stage.planKey;
