@@ -1039,7 +1039,7 @@ test('immutable draw blocks reject offscreen primitive ranges and merge consecut
   );
   const packet={positions,residuals:new Float32Array(positions.length),
     indices:Uint32Array.from({length:positions.length/3},(_,i)=>i),slots:Uint16Array.from({length:positions.length/3},(_,i)=>Math.floor(i/9))};
-  const index=buildGlobeSpatialIndex(packet,{drawBlockSize:2}),near=(bounds,at=0)=>bounds[at+3]>0;
+  const index=buildGlobeSpatialIndex(packet,{drawPolicy:{maxPrimitives:2,minPrimitives:2,maxSpan:Infinity}}),near=(bounds,at=0)=>bounds[at+3]>0;
   const ranges=[],original=packet.indices.slice();
   assert.equal(appendGlobeVisibleDrawRanges(index,near,ranges),7);
   assert.deepEqual(ranges,[0,2,4,9]);
@@ -1064,11 +1064,12 @@ test('stroke range views share immutable instance storage and account for it onl
   const owners=new THREE.InstancedBufferAttribute(Uint16Array.from({length:9},(_,i)=>i%3),1);
   geometry.setAttribute('ownerGroup',owners);geometry.instanceCount=9;
   const mesh=new THREE.Mesh(geometry,new THREE.ShaderMaterial());
-  const {views,size}=createGlobeStrokeRangeViews(THREE,mesh,{count:9,drawBlocks:{size:4}});
-  assert.equal(size,4);assert.equal(views.length,3);assert.equal(views[0],mesh);
+  const starts=Uint32Array.of(0,3,8,9);
+  const {views,byFirst}=createGlobeStrokeRangeViews(THREE,mesh,{count:9,drawRanges:{starts}});
+  assert.equal(byFirst.get(8),views[2]);assert.equal(views.length,3);assert.equal(views[0],mesh);
   for(let i=1;i<views.length;i++){
     const target=views[i].geometry,attribute=target.getAttribute('endpointIndices');
-    assert.equal(attribute.data,endpoints);assert.equal(attribute.offset,i*size*2);
+    assert.equal(attribute.data,endpoints);assert.equal(attribute.offset,starts[i]*2);
     assert.equal(attribute.gpuType,THREE.IntType);assert.equal(target.getAttribute('ownerGroup').data,owners);
     assert.equal(target.getAttribute('position'),geometry.getAttribute('position'));assert.equal(target.index,geometry.index);
     assert.equal(views[i].material,mesh.material);
@@ -1088,14 +1089,26 @@ test('native framebuffer DPR clamps only real canvas limits',async()=>{
 });
 
 
-test('refined immutable mesh ranges trim rejected edges and preserve source offsets',async()=>{
-  const {appendGlobeRefinedMeshRanges}=await import('../../../src/rendering/globe-spatial-partition.js');
-  const index={count:8,rootBounds:[0,0,0,8,1,1],drawBlocks:{size:4,bounds:[0,0,0,4,1,1,4,0,0,8,1,1]},
-    refineBlocks:{size:2,bounds:[0,0,0,2,1,1,2,0,0,4,1,1,4,0,0,6,1,1,6,0,0,8,1,1]}};
-  const cull=(bounds,at=0)=>bounds[at+3]>2&&bounds[at]<6;
-  const coarse=[],refined=[],scratch=[];
-  assert.deepEqual(appendGlobeRefinedMeshRanges(index,cull,coarse,refined,scratch,10),{submitted:8,refinedCount:4});
-  assert.deepEqual(coarse,[10,18]);assert.deepEqual(refined,[12,16]);
+test('hierarchical variable draw ranges reject interior gaps without changing source order',async()=>{
+  const {buildGlobeSpatialIndex,appendGlobeVisibleDrawRanges,globePrimitiveBounds,mergeGlobeDrawGaps}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const positions=new Float32Array(12*9);
+  for(let i=0;i<12;i++){const x=i<4||i>=8?1:-1;positions.set([x,0,0,x,.001,0,x,0,.001],i*9);}
+  const packet={positions,residuals:new Float32Array(positions.length),indices:Uint32Array.from({length:36},(_,i)=>i),slots:new Uint16Array(36)};
+  const index=buildGlobeSpatialIndex(packet,{drawPolicy:{maxPrimitives:3,minPrimitives:1,maxSpan:.025}});
+  assert.deepEqual([...index.drawRanges.starts],[0,3,4,7,8,11,12]);
+  const cull=(bounds,at=0)=>bounds[at+3]>0,ranges=[];
+  assert.equal(appendGlobeVisibleDrawRanges(index,cull,ranges,10),8);
+  assert.deepEqual(ranges,[10,14,18,22]);
+  let tests=0;assert.equal(appendGlobeVisibleDrawRanges(index,()=>{tests++;return false;},[]),0);assert.equal(tests,1);
+  const original=packet.indices.slice(),bounds=[];
+  for(let i=0;i<12;i++){globePrimitiveBounds(packet,i,bounds);if(cull(bounds))assert.ok(ranges.some((first,j)=>j%2===0&&i+10>=first&&i+10<ranges[j+1]));}
+  assert.deepEqual(packet.indices,original);
+  assert.deepEqual(mergeGlobeDrawGaps(ranges,4,1/8),{submitted:8,extra:0,savedDraws:0});
+  assert.deepEqual(mergeGlobeDrawGaps(ranges,4,1/2),{submitted:12,extra:4,savedDraws:1});
+  assert.deepEqual(ranges,[10,22]);
+  const mixed=[0,100,120,220,225,325,335,435];
+  assert.deepEqual(mergeGlobeDrawGaps(mixed,32,.04),{submitted:415,extra:15,savedDraws:2});
+  assert.deepEqual(mixed,[0,100,120,435]);
 });
 
 

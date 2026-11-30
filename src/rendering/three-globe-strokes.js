@@ -1,4 +1,5 @@
 import { createGlobeDataTexture, createGlobeMesh } from './globe-gpu-resources.js';
+import { globeDrawRangeStarts } from './globe-spatial-partition.js';
 
 export const hydroStyleLookup=`
   uniform sampler2D hydroRoles;
@@ -190,9 +191,11 @@ export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, 
 // InstancedBufferAttribute. A fixed instance offset needs only a VAO
 // binding, not an extra coordinate buffer or an upload. All views are
 // owned and disposed together with the source mesh.
+export const GLOBE_STROKE_VIEW_BYTES=2048; // estimated object/VAO metadata, not buffer bytes
 export function createGlobeStrokeRangeViews(THREE,mesh,index){
-  const size=index.drawBlocks?.size??index.count,views=[mesh],source=mesh.geometry;
-  for(let first=size;first<index.count;first+=size){
+  const starts=globeDrawRangeStarts(index),views=[mesh],byFirst=new Map([[0,mesh]]),source=mesh.geometry;
+  for(let i=1;i<starts.length-1;i++){
+    const first=starts[i];
     const geometry=new THREE.InstancedBufferGeometry();
     geometry.setIndex(source.index);
     for(const [name,attribute] of Object.entries(source.attributes)){
@@ -200,8 +203,26 @@ export function createGlobeStrokeRangeViews(THREE,mesh,index){
       const view=new THREE.InterleavedBufferAttribute(attribute,attribute.itemSize,first*attribute.itemSize,attribute.normalized);
       view.gpuType=attribute.gpuType;geometry.setAttribute(name,view);
     }
-    geometry.instanceCount=Math.min(size,index.count-first);
-    views.push(createGlobeMesh(THREE,geometry,mesh.material,mesh.renderOrder));
+    geometry.instanceCount=starts[i+1]-first;
+    const view=createGlobeMesh(THREE,geometry,mesh.material,mesh.renderOrder);
+    views.push(view);byFirst.set(first,view);
   }
-  return {views,size};
+  return {views,byFirst};
+}
+
+// Only submitted views belong to the scene. Their geometry, attributes and
+// VAO identity stay stable across camera changes; range counts alone change.
+export function updateGlobeStrokeRangeViews(scene,byFirst,ranges,visible,next){
+  next.length=0;
+  for(let i=0;i<ranges.length;i+=2){
+    const mesh=byFirst.get(ranges[i]);
+    if(!mesh)throw Error('Missing immutable stroke range view');
+    mesh.geometry.instanceCount=ranges[i+1]-ranges[i];mesh.visible=true;
+    if(mesh.parent!==scene)scene.add(mesh);
+    next.push(mesh);
+  }
+  // Marked views from this update can be identified by a short-lived Set.
+  const selected=new Set(next);
+  for(const old of visible)if(!selected.has(old)){old.visible=false;scene.remove(old);}
+  visible.length=0;for(const mesh of next)visible.push(mesh);
 }

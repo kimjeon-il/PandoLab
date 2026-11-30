@@ -14,7 +14,7 @@ export { indexGlobeOutlineRanges, selectGlobeOutlineGroups, globeOutlineRanges }
 
 const emptySpatialStats = () => ({triangles:0, submittedTriangles:0, segments:0,
   submittedSegments:0, ranges:0, visibleRanges:0, strokeBatches:0, strokeDrawCalls:0,
-  directStrokeSegments:0, meshDrawCalls:0, coarseSubmittedTriangles:0, coarseMeshDrawCalls:0, refinedTriangleSavings:0});
+  directStrokeSegments:0, meshDrawCalls:0, mergedGapTriangles:0, mergedGapSegments:0, savedDrawCalls:0});
 
 /** Coordinate one scene, one camera and one real draw path. */
 export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,countryCount,hydroCount,initialLandMask,

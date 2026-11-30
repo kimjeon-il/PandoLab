@@ -95,7 +95,8 @@ export function createGlobeRangeCuller(frame,width,height,padding=0,{track=false
 
 // Sparse Morton octree. Leaf membership depends on exact Cartesian primitive
 // centres, not their source order. Each node stores the union of the original
-// vertex/endpoint bounds. The leaf permutation is shared by draw and picking.
+// vertex/endpoint bounds. The Morton permutation serves picking; the separate
+// source-order hierarchy serves immutable GPU draw ranges.
 const MORTON_DEPTH = 7, LEAF_SIZE = 128, STROKE_BATCH_SIZE = 250_000;
 export function globePrimitiveBounds(packet, i, out) {
   for (let axis = 0; axis<3; axis++) {out[axis] = Infinity; out[axis+3] = -Infinity;}
@@ -128,25 +129,48 @@ function mortonCode(bounds) {
 // Shared offline and Worker spatial sort. Every primitive retains its
 // source ID. Preserve painter order between distinct owner runs when
 // rendering colors may differ (territories, lakes, highlighted rivers).
-function sortGlobePrimitives(packet,count,drawBlockSize=0,refineBlockSize=0) {
+export const GLOBE_DRAW_RANGE_POLICY=Object.freeze({maxPrimitives:512,minPrimitives:32,maxSpan:.025});
+export const GLOBE_DRAW_GAP_POLICY=Object.freeze({mesh:512,stroke:256,maxExtraRatio:1/8});
+
+// Variable-length, source-contiguous leaves from the same bounds pass as
+// Morton sorting. A small lower bound prevents fragmented/long primitives
+// from creating one GPU view per primitive. Never split or reorder geometry.
+function createDrawRangeBuilder({maxPrimitives=512,minPrimitives=32,maxSpan=.025}){
+  const starts=[0],leafBounds=[];
+  let first=0,bounds=emptyBounds();
+  function close(end){leafBounds.push(bounds);starts.push(end);first=end;bounds=emptyBounds();}
+  function add(id,primitive){
+    let span=0;
+    for(let axis=0;axis<3;axis++)span=Math.max(span,Math.max(bounds[axis+3],primitive[axis+3])-Math.min(bounds[axis],primitive[axis]));
+    if(id>first&&(id-first>=maxPrimitives||id-first>=minPrimitives&&span>maxSpan))close(id);
+    extend(bounds,primitive);
+  }
+  function finish(count){
+    close(count);
+    const nodes=[],boxes=[];
+    function node(first,end){
+      const id=nodes.length/3,box=emptyBounds();nodes.push(first,end,0);boxes.push(0,0,0,0,0,0);
+      if(end-first===1)extend(box,leafBounds[first]);
+      else{
+        const step=Math.ceil((end-first)/8);
+        for(let at=first;at<end;at+=step)extend(box,node(at,Math.min(end,at+step)));
+      }
+      nodes[id*3+2]=nodes.length/3;
+      for(let axis=0;axis<6;axis++)boxes[id*6+axis]=box[axis];
+      return box;
+    }
+    node(0,leafBounds.length);
+    return {starts:Uint32Array.from(starts),nodes:Uint32Array.from(nodes),bounds:Float64Array.from(boxes)};
+  }
+  return {add,finish};
+}
+function sortGlobePrimitives(packet,count,drawPolicy=null) {
   const codes=new Uint32Array(count),scratch=emptyBounds();
   let order=new Uint32Array(count),temp=new Uint32Array(count);
-  // Reuse the existing primitive-bounds pass in the Worker. Each block
-  // covers a consecutive source-order range; nothing is reordered or lost.
-  const drawBounds=drawBlockSize>0&&count>drawBlockSize?new Float64Array(Math.ceil(count/drawBlockSize)*6):null;
-  let blockBounds=drawBounds?emptyBounds():null,block=0;
-  const refineBounds=refineBlockSize>0&&count>refineBlockSize?new Float64Array(Math.ceil(count/refineBlockSize)*6):null;
-  let refined=refineBounds?emptyBounds():null,refineBlock=0;
+  const draw=drawPolicy?createDrawRangeBuilder(drawPolicy):null;
   for(let i=0;i<count;i++){
     globePrimitiveBounds(packet,i,scratch);codes[i]=mortonCode(scratch);order[i]=i;
-    if(refined){
-      extend(refined,scratch);
-      if((i+1)%refineBlockSize===0||i+1===count){refineBounds.set(refined,refineBlock++*6);refined=emptyBounds();}
-    }
-    if(blockBounds){
-      extend(blockBounds,scratch);
-      if((i+1)%drawBlockSize===0||i+1===count){drawBounds.set(blockBounds,block++*6);blockBounds=emptyBounds();}
-    }
+    draw?.add(i,scratch);
   }
   // Stable linear-time radix sort of the spatial keys. Ties retain source order.
   for (let shift = 0; shift<21; shift+=7) {
@@ -157,8 +181,7 @@ function sortGlobePrimitives(packet,count,drawBlockSize=0,refineBlockSize=0) {
     [order, temp] = [temp, order];
   }
 
-  return {codes,order,drawBlocks:drawBounds?{size:drawBlockSize,bounds:drawBounds}:null,
-    refineBlocks:refineBounds?{size:refineBlockSize,bounds:refineBounds}:null};
+  return {codes,order,drawRanges:draw?.finish(count)??null};
 }
 export function globeSpatialPrimitiveOrder(packet, {preserveOwnerOrder = true} = {}) {
   const count = packet.indices?packet.indices.length/3:packet.count;
@@ -175,10 +198,10 @@ export function globeSpatialPrimitiveOrder(packet, {preserveOwnerOrder = true} =
   }
   return result;
 }
-export function buildGlobeSpatialIndex(packet,{leafSize=LEAF_SIZE,drawBlockSize=0,refineBlockSize=0}={}) {
+export function buildGlobeSpatialIndex(packet,{leafSize=LEAF_SIZE,drawPolicy=null}={}) {
   const count = packet.indices?packet.indices.length/3:packet.count;
   if (!count)return {count:0, leafCount:0, order:new Uint32Array(), bounds:new Float64Array(), nodes:new Uint32Array(), owners:new Int32Array(), rootBounds:null};
-  const {codes,order,drawBlocks,refineBlocks}=sortGlobePrimitives(packet,count,drawBlockSize,refineBlockSize),scratch=emptyBounds();
+  const {codes,order,drawRanges}=sortGlobePrimitives(packet,count,drawPolicy),scratch=emptyBounds();
   const rows = [], boxes = [], owners = []; let leafCount = 0;
   function node(first, end, depth) {
     const index = owners.length;
@@ -205,7 +228,7 @@ export function buildGlobeSpatialIndex(packet,{leafSize=LEAF_SIZE,drawBlockSize=
     return {bounds, owner};
   }
   const root = node(0, count, 0);
-  return {count, leafCount, order, bounds:Float64Array.from(boxes), nodes:Uint32Array.from(rows), owners:Int32Array.from(owners),rootBounds:root.bounds,drawBlocks,refineBlocks};
+  return {count, leafCount, order, bounds:Float64Array.from(boxes), nodes:Uint32Array.from(rows), owners:Int32Array.from(owners),rootBounds:root.bounds,drawRanges};
 }
 
 export function walkGlobeSpatialLeaves(index, admit, visit, ownerVisible = null) {
@@ -229,58 +252,69 @@ export function globeSpatialUnion(boundsList) {
   */
 export function prepareGlobeSpatialPacket(packet, {outline = false} = {}) {
   if (packet.indices) {
-    const spatial=buildGlobeSpatialIndex(packet,{drawBlockSize:2048,refineBlockSize:512});
+    const spatial=buildGlobeSpatialIndex(packet,{drawPolicy:GLOBE_DRAW_RANGE_POLICY});
     return {...packet, spatial, spatialBounds:spatial.rootBounds};
   }
   const parts = [], share = outline||packet.points.length/6<=1_000_000,batchSize=outline?8192:STROKE_BATCH_SIZE;
   for (let first = 0; first<packet.count; first+=batchSize) {
     const end = Math.min(packet.count, first+batchSize);
     const part = share?globeStrokeRange(packet, first, end):compactGlobeStrokeRange(packet, first, end);
-    parts.push({first, end, packet:part, index:buildGlobeSpatialIndex(part,{drawBlockSize:outline?512:4096})});
+    parts.push({first, end, packet:part, index:buildGlobeSpatialIndex(part,{drawPolicy:GLOBE_DRAW_RANGE_POLICY})});
   }
   return {...packet, spatialParts:parts, spatialBounds:globeSpatialUnion(parts.map(row => row.index.rootBounds))};
 }
 
-// Select conservative, immutable source-order draw runs. Adjacent admitted
-// blocks (including consecutive source packets in a merged mesh) share one
-// draw. Never clip or alter coordinates, ownership, or primitive indices.
+// Starts include a sentinel at count. Each drawable view is anchored to
+// one immutable leaf start; merged runs may extend across later leaves.
+export const globeDrawRangeCount=index=>index.drawRanges?index.drawRanges.starts.length-1:Number(index.count>0);
+export function globeDrawRangeStarts(index){return index.drawRanges?.starts??(index.count?Uint32Array.of(0,index.count):Uint32Array.of(0));}
+
+// Reject entire invisible subtrees, then examine every intersecting leaf,
+// including holes inside previously admitted coarse ranges. Output is in
+// original source order, never a new primitive buffer.
 export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,blockVisible=null){
-  if(!index?.count||!index.rootBounds||!cull(index.rootBounds))return 0;
-  const {drawBlocks,count}=index;
+  if(!index?.count||!index.rootBounds)return 0;
+  const tree=index.drawRanges;
   let selected=0;
   function append(first,end){
-    first+=offset;end+=offset;
-    if(out.length&&out[out.length-1]===first)out[out.length-1]=end;
-    else out.push(first,end);
+    selected+=end-first;first+=offset;end+=offset;
+    if(out.length&&out.at(-1)===first)out[out.length-1]=end;else out.push(first,end);
   }
-  if(!drawBlocks){if(blockVisible&&!blockVisible(0))return 0;append(0,count);return count;}
-  const {size,bounds}=drawBlocks;
-  for(let first=0,at=0;first<count;first+=size,at+=6){
-    if((blockVisible&&!blockVisible(at/6))||!cull(bounds,at))continue;
-    const end=Math.min(count,first+size);append(first,end);selected+=end-first;
+  if(!tree){
+    if(cull(index.rootBounds)&&(!blockVisible||blockVisible(0)))append(0,index.count);
+    return selected;
+  }
+  const {starts,nodes,bounds}=tree;
+  for(let id=0;id<nodes.length/3;){
+    const at=id*3,first=nodes[at],end=nodes[at+1],escape=nodes[at+2];
+    if(!cull(bounds,id*6)){id=escape;continue;}
+    if(escape===id+1&&(!blockVisible||blockVisible(first)))append(starts[first],starts[end]);
+    id++;
   }
   return selected;
 }
 
-// Trim invisible fine blocks from the edges of a coarse run. Compare the
-// resulting ranges across the entire fixed GPU batch before submitting.
-export function appendGlobeRefinedMeshRanges(index,cull,coarse,refined,scratch,offset=0){
-  scratch.length=0;
-  const submitted=appendGlobeVisibleDrawRanges(index,cull,scratch);
-  const fine=index.refineBlocks;
-  function append(out,first,end){
-    first+=offset;end+=offset;
-    if(out.length&&out.at(-1)===first)out[out.length-1]=end;else out.push(first,end);
+// Merge short rejected gaps only when the estimated saved draw overhead
+// justifies their primitive cost. A per-batch extra-work budget prevents
+// a sparse view from turning into a large offscreen submission. Prefer the
+// cheapest gaps if there is not enough allowance to merge all candidates.
+export function mergeGlobeDrawGaps(ranges,maxGap,maxExtraRatio=GLOBE_DRAW_GAP_POLICY.maxExtraRatio){
+  let selected=0,candidateBytes=0;
+  const candidates=[];
+  for(let i=0;i<ranges.length;i+=2){
+    selected+=ranges[i+1]-ranges[i];
+    if(i){const gap=ranges[i]-ranges[i-1];if(gap<=maxGap){candidates.push({at:i,gap});candidateBytes+=gap;}}
   }
-  let refinedCount=0;
-  for(let i=0;i<scratch.length;i+=2){
-    let first=scratch[i],end=scratch[i+1];append(coarse,first,end);
-    if(fine){
-      const {size,bounds}=fine;
-      while(first<end&&!cull(bounds,Math.floor(first/size)*6))first=Math.min(end,first+size);
-      while(end>first&&!cull(bounds,Math.floor((end-1)/size)*6))end=Math.max(first,Math.floor((end-1)/size)*size);
-    }
-    if(end>first){append(refined,first,end);refinedCount+=end-first;}
+  let allowance=Math.max(0,Math.floor(selected*maxExtraRatio)),merge=null;
+  if(candidateBytes>allowance){
+    merge=new Set();candidates.sort((a,b)=>a.gap-b.gap||a.at-b.at);
+    for(const row of candidates){if(row.gap>allowance)break;allowance-=row.gap;merge.add(row.at);}
   }
-  return {submitted,refinedCount};
+  let at=0,extra=0,savedDraws=0;
+  for(let i=0;i<ranges.length;i+=2){
+    const first=ranges[i],end=ranges[i+1],gap=at?first-ranges[at-1]:Infinity;
+    if(at&&gap<=maxGap&&(!merge||merge.has(i))){ranges[at-1]=end;extra+=gap;savedDraws++;}
+    else{ranges[at++]=first;ranges[at++]=end;}
+  }
+  ranges.length=at;return {submitted:selected+extra,extra,savedDraws};
 }

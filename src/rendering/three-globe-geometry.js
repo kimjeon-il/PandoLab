@@ -1,9 +1,9 @@
 import { createGlobeMesh, globeMeshMaterials, gpuResourceFootprint, createGlobeGpuResidency, disposeGlobeGpuResources } from './globe-gpu-resources.js';
-import { createThreeGlobeStrokes, createGlobeStrokePointTexture, createGlobeStrokeRangeViews, hydroStyleLookup } from './three-globe-strokes.js';
+import { createThreeGlobeStrokes, createGlobeStrokePointTexture, createGlobeStrokeRangeViews, updateGlobeStrokeRangeViews, GLOBE_STROKE_VIEW_BYTES, hydroStyleLookup } from './three-globe-strokes.js';
 import { createGlobeOutlineCache } from './globe-outline-cache.js';
 import { useDirectGlobeStrokeAttributes, createDirectGlobeStrokePacket, groupGlobeGpuMeshes, combineGlobeDrawMeshes, globeGpuContentKey, uniqueGlobeGpuKey } from './globe-gpu-batches.js';
 import { renderPacketBuffers, touchRenderCache } from './render-cache-budget.js';
-import { globeSpatialUnion, appendGlobeRefinedMeshRanges, appendGlobeVisibleDrawRanges } from './globe-spatial-partition.js';
+import { globeSpatialUnion, appendGlobeVisibleDrawRanges, mergeGlobeDrawGaps, globeDrawRangeCount, GLOBE_DRAW_GAP_POLICY } from './globe-spatial-partition.js';
 import { advanceGlobeStage } from './globe-gpu-stage.js';
 
 const surfaceVertex = `
@@ -65,13 +65,15 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   let activeView = null, activeTerritoryInput = null, activeBorders = [], activeBase = [], showBorders = true;
   // The logical visibility/ownership of a packet is independent of which
   // spatial ranges its current camera actually submits.
-  function spatialResource(objects, material, update, pointResources = [], retained = null, {disposeExtra=()=>{}}={}) {
+  function spatialResource(objects, material, update, pointResources = [], retained = null, {disposeExtra=()=>{},rangeViews=false}={}) {
     let enabled = false, disposed = false;
     const materials = globeMeshMaterials(objects);
     if (material)materials.add(material);
     const immutableBuffers = renderPacketBuffers(retained);
     function readFootprint() {
-      return gpuResourceFootprint(objects.map(mesh=>mesh.geometry),pointResources.map(row=>row.texture),[],immutableBuffers);
+      const footprint=gpuResourceFootprint(objects.map(mesh=>mesh.geometry),pointResources.map(row=>row.texture),[],immutableBuffers);
+      if(rangeViews)footprint.extraBytes+=objects.length*GLOBE_STROKE_VIEW_BYTES;
+      return footprint;
     }
     const resource = {
       material,update,lastUsed:performance.now(),
@@ -82,7 +84,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       set visible(value) {
         if (disposed||enabled===Boolean(value))return;
         enabled = Boolean(value);
-        if(enabled){resource.lastUsed=performance.now();activeSpatialResources.add(resource);for(const mesh of objects)scene.add(mesh);}
+        if(enabled){resource.lastUsed=performance.now();activeSpatialResources.add(resource);if(!rangeViews)for(const mesh of objects)scene.add(mesh);}
         else {activeSpatialResources.delete(resource);for(const mesh of objects){mesh.visible=false;scene.remove(mesh);}}
       },
       dispose() {
@@ -125,31 +127,26 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       }
       const mesh=createThreeGlobeStrokes(THREE,{...options,packet:drawPacket,pointUniforms:points?.uniforms,
         borderUniforms:options.baseBorder&&source.ownerGroups.length?borderUniforms:undefined});
-      const {views,size}=createGlobeStrokeRangeViews(THREE,mesh,index);
-      drawParts.push({views,size,count:source.count,direct,index,ranges:[],visible:[]});
+      const {views,byFirst}=createGlobeStrokeRangeViews(THREE,mesh,index);
+      drawParts.push({views,byFirst,direct,index,ranges:[],visible:[],next:[]});
     }
     const resource=spatialResource(drawParts.flatMap(row=>row.views),null,(getCuller,currentZoom,stats)=>{
       stats.segments+=packet.count;stats.strokeBatches+=drawParts.length;
       const visible=currentZoom>=(options.minZoom??-2);
-      const cull=getCuller(strokePadding(options,maxWidth)+24);
+      const cull=getCuller(strokePadding(options,maxWidth));
       for(const part of drawParts){
-        const {views,size,index,direct,ranges,visible:previous}=part;
+        const {views,byFirst,index,direct,ranges,visible:previous,next}=part;
         stats.ranges+=views.length;
         ranges.length=0;
         if(visible)appendGlobeVisibleDrawRanges(index,cull,ranges);
-        // One contiguous run uses the view at its first block, with a
-        // variable instance count. No buffer changes or per-frame VAOs.
-        for(const mesh of previous)mesh.visible=false;
-        previous.length=0;
-        for(let at=0;at<ranges.length;at+=2){
-          const first=ranges[at],count=ranges[at+1]-first,mesh=views[first/size];
-          mesh.geometry.instanceCount=count;mesh.visible=true;previous.push(mesh);
-          stats.visibleRanges++;stats.submittedSegments+=count;stats.strokeDrawCalls++;
-          if(direct)stats.directStrokeSegments+=count;
-        }
+        const {submitted,extra,savedDraws}=mergeGlobeDrawGaps(ranges,GLOBE_DRAW_GAP_POLICY.stroke);
+        updateGlobeStrokeRangeViews(scene,byFirst,ranges,previous,next);
+        stats.visibleRanges+=ranges.length/2;stats.strokeDrawCalls+=ranges.length/2;
+        stats.submittedSegments+=submitted;stats.mergedGapSegments+=extra;stats.savedDrawCalls+=savedDraws;
+        if(direct)stats.directStrokeSegments+=submitted;
       }
       return true;
-    },pointResources,packet,{disposeExtra:()=>strokeResources[options.strokeKind]?.delete(resource)});
+    },pointResources,packet,{rangeViews:true,disposeExtra:()=>strokeResources[options.strokeKind]?.delete(resource)});
     if(options.strokeKind)strokeResources[options.strokeKind].add(resource);
     return resource;
   }
@@ -178,21 +175,15 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     const parts=packet.drawParts??[{index:packet.spatial,offset:0}];
     const bounds=packet.spatialBounds??globeSpatialUnion(parts.map(row=>row.index.rootBounds));
     const count=packet.indices.length/3,mesh=createGlobeMesh(THREE,geometry,[material],order);
-    const coarse=[],refined=[],scratch=[],blockCount=parts.reduce((sum,{index})=>sum+(index.drawBlocks?index.drawBlocks.bounds.length/6:1),0);
+    const ranges=[],blockCount=parts.reduce((sum,{index})=>sum+globeDrawRangeCount(index),0);
     const resource=spatialResource([mesh],material,(getCuller,currentZoom,stats)=>{
-      stats.triangles+=count;stats.ranges+=blockCount;
-      coarse.length=refined.length=0;let coarseCount=0,fineCount=0;
-      const cull=getCuller(24);
+      stats.triangles+=count;stats.ranges+=blockCount;ranges.length=0;
+      const cull=getCuller(0);
       if(count>0&&currentZoom>=minZoom&&bounds&&(parts.length===1||cull(bounds))){
-        for(const {index,offset} of parts){
-          const result=appendGlobeRefinedMeshRanges(index,cull,coarse,refined,scratch,offset);
-          coarseCount+=result.submitted;fineCount+=result.refinedCount;
-        }
+        for(const {index,offset} of parts)appendGlobeVisibleDrawRanges(index,cull,ranges,offset);
       }
-      // Refine only when the real range count does not increase Draw Calls.
-      const useFine=refined.length<=coarse.length,ranges=useFine?refined:coarse,submitted=useFine?fineCount:coarseCount;
-      stats.coarseSubmittedTriangles+=coarseCount;stats.coarseMeshDrawCalls+=coarse.length/2;
-      stats.refinedTriangleSavings+=coarseCount-submitted;
+      const {submitted,extra,savedDraws}=mergeGlobeDrawGaps(ranges,GLOBE_DRAW_GAP_POLICY.mesh);
+      stats.mergedGapTriangles+=extra;stats.savedDrawCalls+=savedDraws;
       mesh.visible=submitted>0;
       if(mesh.visible){
         // Three's groups are index ranges of the SAME immutable EBO.
@@ -246,7 +237,8 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   const riverMesh=(packet,minZoom)=>spatialStrokes(packet,{order:3,minZoom,strokeKind:'river',
     style:riverStyle, cameraUniforms, viewport, margin, multisampling, hydroUniforms});
   function strokeCreationBytes(packet) {
-    return packet.points.byteLength+packet.count*16+Math.min(packet.count,2048)*48+4096;
+    return packet.points.byteLength+packet.count*16+Math.min(packet.count,2048)*48+4096+
+      packet.spatialParts.reduce((sum,part)=>sum+globeDrawRangeCount(part.index)*GLOBE_STROKE_VIEW_BYTES,0);
   }
   const countryStrokeStyle = {...palette.strokes.country};
   const strokeOptions = {style:countryStrokeStyle, cameraUniforms, viewport, margin, multisampling, strokeKind:'country'};

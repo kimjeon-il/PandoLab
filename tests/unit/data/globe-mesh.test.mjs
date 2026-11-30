@@ -183,7 +183,7 @@ test('indexed point texture keeps six coordinate words per point and pads only t
   assert.equal(resource.bytes,resource.texture.image.data.byteLength);
 });
 
-test('outline chunks index owner memberships and select fixed source blocks',async()=>{
+test('outline chunks index owner memberships and select variable source blocks',async()=>{
   const {indexGlobeOutlineChunks,globeOutlineBlockMask}=await import('../../../src/rendering/globe-outline-cache.js');
   const {globeStrokeRange}=await import('../../../src/rendering/globe-spatial-partition.js');
   const source=decodeGlobeStrokes(encodeGlobeStrokes([0,0,1,0,1,0,2,0,2,0,3,0,3,0,4,0],null,[],Uint16Array.of(0,1,0,2)));
@@ -193,8 +193,8 @@ test('outline chunks index owner memberships and select fixed source blocks',asy
   assert.deepEqual(index.chunksByGroup[0].map(row=>[row.chunkId,row.count,row.ranges]),[[0,1,[[0,1]]],[1,1,[[0,1]]]]);
   assert.equal(index.chunksByGroup[2][0].chunkId,1);
   const roles=new Map([[0,{row:{ranges:[[0,1],[4,7]]}}],[2,{row:{ranges:[[8,9]]}}]]);
-  assert.deepEqual([...globeOutlineBlockMask(10,2,roles)],[1,0,1,1,1]);
-  roles.delete(2);assert.deepEqual([...globeOutlineBlockMask(10,2,roles)],[1,0,1,1,0]);
+  assert.deepEqual([...globeOutlineBlockMask(Uint32Array.of(0,2,4,6,8,10),roles)],[1,0,1,1,1]);
+  roles.delete(2);assert.deepEqual([...globeOutlineBlockMask(Uint32Array.of(0,2,4,6,8,10),roles)],[1,0,1,1,0]);
 });
 
 test('incremental stroke merge consumes packets in exact source order',async()=>{
