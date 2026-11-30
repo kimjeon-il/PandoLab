@@ -1,4 +1,4 @@
-import { GLOBE_GPU_MESH_BATCH_LIMITS, canAppendGlobeMeshCell, includeGlobeMeshCell, globeMeshCellKey, globeMeshCellState, globeGpuContentKey } from './globe-draw-compaction.js';
+import { GLOBE_GPU_MESH_BATCH_LIMITS, globeMeshCellKey, globeGpuContentKey } from './globe-draw-compaction.js';
 
 // Bound active viewport work before packet I/O, not just standby cache bytes.
 // Estimates deliberately include all primitives in admitted chunks, even
@@ -71,12 +71,11 @@ export function estimateGlobePlanCost(rows) {
     if(compatibility!==null&&row.kind!=='stroke'){
       const triangles=next.triangles,vertices=meshVertexEstimate(row,triangles);
       const cell=globeMeshCellKey(row);
-      if(group&&(group.compatibility!==compatibility||group.batchKey!==row.gpuBatchKey||!canAppendGlobeMeshCell(group,cell)||
+      if(group&&(group.compatibility!==compatibility||group.batchKey!==row.gpuBatchKey||cell===null||group.cell!==cell||
         group.rows.length>=GLOBE_GPU_MESH_BATCH_LIMITS.maxChunks||
         group.triangles+triangles>GLOBE_GPU_MESH_BATCH_LIMITS.maxTriangles||
         group.vertices+vertices>GLOBE_GPU_MESH_BATCH_LIMITS.maxVertices))flush();
-      if(!group)group={compatibility,batchKey:row.gpuBatchKey,rows:[],triangles:0,vertices:0,...globeMeshCellState(cell)};
-      else includeGlobeMeshCell(group,cell);
+      if(!group)group={compatibility,batchKey:row.gpuBatchKey,rows:[],triangles:0,vertices:0,cell};
       group.rows.push(row);group.triangles+=triangles;group.vertices+=vertices;
     }else{flush();for(const field of fields)cost[field]+=next[field];}
   }
@@ -141,16 +140,15 @@ export function createGlobePressureRecovery({now=()=>globalThis.performance?.now
     stats:()=>({active,attempts,reason,retryAt})});
 }
 
-// Outlines and detailed rivers share the same remaining memory allowance.
- // Do not re-test independent segment, chunk or draw-count caps.
-export function admitGlobeOptional(rows,{required,limits,optionalUsed=emptyGlobeCost()}={}) {
-  const admitted=[],used={...optionalUsed};
+// Only selection outlines are optional. Every eligible river, including
+// detail, is already part of required geometry in the physical plan.
+export function admitGlobeOutlines(rows,{required,limits}){
+  const admitted=[];let used=0;
   const available=Math.max(0,limits.bytes-required.bytes);
   for(const row of rows){
-    const cost=estimateGlobeChunkCost(row);
-    if(!Number.isFinite(cost.bytes)||cost.bytes<0||used.bytes+cost.bytes>available)continue;
-    admitted.push(row);
-    for(const field of fields)used[field]+=cost[field];
+    const {bytes}=estimateGlobeChunkCost(row);
+    if(!Number.isFinite(bytes)||bytes<0||used+bytes>available)continue;
+    admitted.push(row);used+=bytes;
   }
-  return {rows:admitted,cost:used,omitted:rows.length-admitted.length};
+  return admitted;
 }

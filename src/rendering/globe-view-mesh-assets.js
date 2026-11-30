@@ -3,7 +3,7 @@ import { createGlobeRangeCuller } from './globe-spatial-partition.js';
 import { createRenderPacketCache, renderCacheBudget, GLOBE_NAVIGATION_CACHE_REUSE } from './render-cache-budget.js';
 import { createGlobePacketIndex } from './globe-picking.js';
 import { GLOBE_FINE_LOD, globeChunkLod, validateGlobeLodChunks } from './globe-lod.js';
-import { batchGlobeStrokeDescriptors } from './globe-spatial-aggregate.js';
+import { batchGlobeStrokeDescriptors } from './globe-stroke-batches.js';
 import { fixedGlobeMeshBatches } from './globe-draw-compaction.js';
 
 const all = () => true;

@@ -1,7 +1,7 @@
 import { createRenderPacketCache, renderCacheBudget, touchRenderCache, GLOBE_NAVIGATION_CACHE_REUSE } from './render-cache-budget.js';
 import { createGlobeChunkCatalog, globeChunkSetContains, globeChunkContentIdentity } from './globe-view-mesh-assets.js';
 import { GLOBE_FINE_LOD, globeChunkLod } from './globe-lod.js';
-import { batchGlobeStrokeDescriptors } from './globe-spatial-aggregate.js';
+import { batchGlobeStrokeDescriptors } from './globe-stroke-batches.js';
 
 // The same immutable Cartesian descriptor index is used for water, lakes
 // and all river tiers.
@@ -22,7 +22,6 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     const rivers=rows.filter(row=>row.role==='river');
     return {spec,meshes:createGlobeChunkCatalog(meshes,{fixedMeshes:true}),strokes:createGlobeChunkCatalog([...batchRiverChunks(rivers),...rows.filter(row=>row.role==='detail')])};
   }
-  function createDetailDescriptor(rows) {return createGlobeChunkCatalog(rows.filter(row=>row.role==='detail'));}
   const keyOf = row => row.kind+':'+row.spec.sha256;
   const files = createRenderPacketCache({byteBudget,residency,...GLOBE_NAVIGATION_CACHE_REUSE,onEvict:key => {
     for (const [identity, entry] of contexts)if (entry.plan.keys.includes(key))contexts.delete(identity);
@@ -76,11 +75,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
   async function warm(target, {signal, priority = -20, claim, holdBytes = 0}) {
     for (const row of target.rows) {signal?.throwIfAborted(); if (files.has(keyOf(row))) {if (holdBytes)files.holdWarm(keyOf(row), holdBytes); continue;}if (!claim(row.spec, row.kind))continue; await read(row, signal, priority); if (holdBytes)files.holdWarm(keyOf(row), holdBytes);}
   }
-  function detailPlan(source,{zoom,lod=GLOBE_FINE_LOD,strokeCull=()=>true}) {
-    return source?source.select(strokeCull,row=>zoom>=row.minZoom,lod):[];
-  }
   function retain(plans) {retained = plans.filter(Boolean); refresh();}
   function dispose() {disposed = true; contexts.clear(); pending.clear(); retained = []; files.dispose();}
-  return Object.freeze({createDescriptor,createDetailDescriptor,plan, prepare, coversWaters, covers, warm, releaseWarm:() => files.releaseWarm(),cancelUnused:files.cancelUnused,promote:(plan,priority)=>{for(const row of plan.rows)files.promote(keyOf(row),priority);},detailPlan,
-    readDetail:(row, signal) => read(row, signal, 5), retain, memoryEntries:files.memoryEntries, stats:() => ({...files.stats(), contexts:contexts.size}), dispose});
+  return Object.freeze({createDescriptor,plan, prepare, covers, warm, releaseWarm:() => files.releaseWarm(),cancelUnused:files.cancelUnused,promote:(plan,priority)=>{for(const row of plan.rows)files.promote(keyOf(row),priority);},retain, memoryEntries:files.memoryEntries, stats:() => ({...files.stats(), contexts:contexts.size}), dispose});
 }

@@ -27,34 +27,6 @@ test('river derivation keeps the basic stage global and admits detail across the
   assert.equal(select(4).length,2);
 });
 
-test('detail view replaces stale loads and reuses a recently uploaded river chunk', async () => {
-  const {createGlobeRiverDetail}=await import('../../../src/rendering/three-globe-rivers.js');
-  const pending=new Map(), uploads=[], evicted=[];
-  const chunk=id=>({id,spec:{decodedBytes:10}});
-  const detail=createGlobeRiverDetail({byteBudget:20,
-    load(row,signal){return new Promise(resolve=>pending.set(row.id,{signal,resolve}));},
-    attach(row){uploads.push(row.id);return {residentBytes:10,setVisible(){},setResidency(){},setProtected(){},dispose(){evicted.push(row.id);}};},
-    invalidate(){},onError:assert.fail,
-  });
-  detail.update([chunk('a'),chunk('stale')]);
-  pending.get('a').resolve({count:4});
-  await new Promise(setImmediate);
-  detail.update([chunk('b')]);
-  assert.equal(pending.get('stale').signal.aborted,true);
-  pending.get('stale').resolve({count:8});
-  pending.get('b').resolve({count:3});
-  await new Promise(setImmediate);
-  detail.update([chunk('a')]);
-  assert.deepEqual(uploads,['a','b']);
-  assert.equal(detail.stats().activeSegments,4);
-  detail.update([chunk('c')]);
-  pending.get('c').resolve({count:2});
-  await new Promise(setImmediate);
-  assert.deepEqual(evicted,['b']);
-  detail.dispose();
-  assert.deepEqual(evicted,['b','a','c']);
-});
-
 test('historical country layers reserve slots for changed shapes and retain unchanged base ranges', () => {
   const vertices=Float64Array.of(1,1,2,1,1,2),indices=Uint32Array.of(0,1,2);
   const shape=(id,version)=>({id,geometry:{id,version},vertices,indices});
@@ -211,7 +183,7 @@ test('physical view plans only read visible exact water chunks',async()=>{
  assets.retain([near]);const prepared=await assets.prepare(near);
  assert.deepEqual(reads,['near']);assert.equal(prepared.waters[0].id,'sea');
  const far=assets.plan('world',{zoom:2,cull:box=>box[0]<0});
- assert.equal(assets.coversWaters(near,far),false);
+ assert.equal(assets.covers(near,far),false);
  assets.dispose();
 });
 
@@ -224,60 +196,10 @@ test('physical catalog selects lake and base/detail river chunks through Cartesi
   ]}],{loadMesh:load,loadStroke:load});
  const cull=box=>box[3]>0,plan=assets.plan('world',{zoom:5,cull,strokeCull:cull});
  assets.retain([plan]);const prepared=await assets.prepare(plan);
- assert.equal(prepared.lakes.length,1);assert.equal(prepared.riverChunks.length,1);
- assert.deepEqual(reads.sort(),['lake-near','river-near']);
- assert.deepEqual(assets.detailPlan('world',{zoom:5,strokeCull:cull}).map(row=>row.id),['d1']);
+ assert.equal(prepared.lakes.length,1);assert.equal(prepared.riverChunks.length,2);
+ assert.deepEqual(reads.sort(),['detail-near','lake-near','river-near']);
+ assert.deepEqual(prepared.riverChunks.filter(row=>row.role==='detail').map(row=>row.id),['d1']);
  assets.dispose();
-});
-
-
-test('detail river retries wake a stationary viewport, back off and stop at exhaustion', async () => {
-  const {createGlobeRiverDetail} = await import('../../../src/rendering/three-globe-rivers.js');
-  const row = {id:'river'};
-  let clock = 0, timer = null, attempts = 0, wakes = 0, errors = 0, succeed = false;
-  const detail = createGlobeRiverDetail({
-    byteBudget:20, now:() => clock,
-    setTimer(fn, delay) {assert.equal(timer, null); return timer = {fn, at:clock+delay};},
-    clearTimer(handle) {assert.equal(timer, handle); timer = null;},
-    load:async () => {attempts++; if (!succeed)throw Error('river unavailable'); return {count:7};},
-    attach:() => ({residentBytes:10, setVisible(){}, setResidency(){}, setProtected(){}, dispose(){}}),
-    invalidate:() => {wakes++;}, onError:() => {errors++;},
-  });
-  async function settle() {await new Promise(setImmediate);}
-  async function advance(delay) {
-    assert.ok(timer); assert.equal(timer.at-clock, delay);
-    clock = timer.at;
-    const fn = timer.fn; timer = null; fn();
-    assert.equal(detail.retryDue(), true);
-    // Renderer reuses the same plan without a camera movement.
-    detail.update([row]); await settle();
-  }
-  detail.update([row]); await settle();
-  assert.equal(detail.retryDue(), false);
-  for (const delay of [1500,3000,6000])await advance(delay);
-  assert.equal(attempts,4); assert.equal(wakes,3); assert.equal(errors,1);
-  assert.equal(timer,null); assert.equal(detail.stats().retryExhausted,1);
-  assert.equal(detail.update([row]),false);
-  detail.update([]); detail.update([row]); await settle();
-  assert.ok(timer);
-  detail.update([]); assert.equal(timer,null);
-  succeed = true; detail.update([row]); await settle();
-  assert.equal(detail.stats().activeSegments,7); assert.equal(detail.stats().retryExhausted,0);
-  detail.dispose(); assert.equal(timer,null);
-});
-
-test('detail river retry timer is cancelled when the owner is disposed', async () => {
-  const {createGlobeRiverDetail} = await import('../../../src/rendering/three-globe-rivers.js');
-  let timer = null;
-  const detail = createGlobeRiverDetail({
-    byteBudget:20, now:() => 0, setTimer(fn) {return timer = {fn};},
-    clearTimer(handle) {assert.equal(timer, handle); timer = null;},
-    load:async () => {throw Error('offline');}, attach:assert.fail,
-    invalidate:assert.fail, onError:assert.fail,
-  });
-  detail.update([{id:'river'}]); await new Promise(setImmediate);
-  assert.ok(timer); detail.dispose(); assert.equal(timer,null);
-  assert.equal(detail.retryDue(),false);
 });
 
 
@@ -298,27 +220,6 @@ test('failed neighbor prefetch releases the same interval without overwriting a 
   assert.equal(key.has('interval-43'),false);
   key.claim('interval-43');
   assert.equal(key.has('interval-43'),true);
-});
-
-
-test('detail river residency updates only the altered resource and releases obsolete buffers', async () => {
-  const {createGlobeRiverDetail} = await import('../../../src/rendering/three-globe-rivers.js');
-  const policies = new Map(), evicted = [];
-  const detail = createGlobeRiverDetail({byteBudget:20,load:async()=>({count:1}),
-    attach:row=>({residentBytes:8,setVisible(){},setResidency:policy=>policies.set(row.id,policy),
-      setProtected:value=>{policies.get(row.id).protected=value;},dispose:()=>evicted.push(row.id)}),
-    invalidate(){},onError:assert.fail});
-  detail.update([{id:'a'},{id:'b'}]); await new Promise(setImmediate);
-  detail.commit(detail.activeEntries());
-  detail.update([{id:'a'}]); detail.commit(detail.activeEntries());
-  assert.equal(policies.get('a').protected,true);
-  assert.equal(policies.get('b').protected,false);
-  policies.get('a').onBytesChanged(16);
-  assert.equal(detail.stats().residentBytes,24);
-  assert.equal(detail.trim(),true);
-  assert.deepEqual(evicted,['b']);
-  assert.equal(detail.stats().residentBytes,16);
-  detail.dispose();
 });
 
 
@@ -418,7 +319,7 @@ test('physical LOD plans retain zoom thresholds and never admit other geometry t
   assert.equal(assets.covers(fine,coarse),false);
   await assets.prepare(coarse);
   assert.deepEqual(reads.sort(),['river-0','sea-0']);
-  assert.deepEqual(assets.detailPlan('world',{zoom:6,lod:1}).map(row=>row.spec.sha256),['detail-1']);
+  assert.deepEqual(assets.plan('world',{zoom:6,lod:1}).riverChunks.filter(row=>row.role==='detail').map(row=>row.spec.sha256),['detail-1']);
   assets.dispose();
 });
 
@@ -445,53 +346,54 @@ test('historical border and outline selections do not mix LODs or lose owner mem
 async function createPhysicalFixture(specs,options) {
  const {createGlobePhysicalAssets}=await import('../../../src/rendering/three-globe-physical.js');
  const {describeGlobePhysicalChunks}=await import('../../../src/rendering/globe-physical-catalog.js');
- const assets=createGlobePhysicalAssets(options),contexts=new Map(),details=new Map();
+ const assets=createGlobePhysicalAssets(options),contexts=new Map();
  for(const spec of specs) {
   const roles=describeGlobePhysicalChunks(spec,options.lodVersion);
-  contexts.set(spec.identity,assets.createDescriptor(spec,[...roles.water,...roles.lake,...roles.river]));
-  details.set(spec.identity,assets.createDetailDescriptor(roles.detail));
+  contexts.set(spec.identity,assets.createDescriptor(spec,[...roles.water,...roles.lake,...roles.river,...roles.detail]));
  }
- return {...assets,plan:(identity,options)=>assets.plan(contexts.get(identity),options),
-  detailPlan:(identity,options)=>assets.detailPlan(details.get(identity),options)};
+ return {...assets,plan:(identity,options)=>assets.plan(contexts.get(identity),options)};
 }
 
 
-test('stroke descriptor batches combine consecutive neighboring cells within source and byte caps',async()=>{
- const {batchGlobeStrokeDescriptors}=await import('../../../src/rendering/globe-spatial-aggregate.js');
- const rows=Array.from({length:70},(_,i)=>({role:'river',kind:'stroke',lod:0,minZoom:2,
-   cell:(i<18?0:i<35?1:i<53?2:3)+':0:0',key:'r'+i,bounds:[i,0,0,i+1,1,1],slots:[i%3],
-   spec:{sha256:'r'+i,decodedBytes:100,compressedBytes:20}}));
- const batches=batchGlobeStrokeDescriptors(rows,{prefix:'river',byteBudget:100000,maxSources:32,
-   groupKey:row=>'supercell:'+Math.floor(Number(row.cell.split(':')[0])/2)});
- assert.ok(batches.length<rows.length);
- assert.ok(batches.every(row=>row.sources.length<=32));
- assert.deepEqual(batches.flatMap(row=>row.sources.map(source=>source.key)),rows.map(row=>row.key));
- assert.ok(batches.every(row=>row.bounds.every(Number.isFinite)));
+test('lossless stroke batches preserve cell and painter order and do not read remote cells',async()=>{
+ const {batchGlobeStrokeDescriptors}=await import('../../../src/rendering/globe-stroke-batches.js');
+ const {createGlobeChunkCatalog}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+ const row=(key,cell,bounds)=>({role:'river',kind:'stroke',lod:0,minZoom:2,cell,key,bounds,slots:[0],
+   spec:{sha256:key,decodedBytes:100,compressedBytes:20}});
+ const rows=[row('a','0:0:0',[-1,-.1,0,-.8,.1,.1]),row('b','0:0:0',[-.9,-.1,0,-.7,.1,.1]),
+   row('c','3:0:0',[.7,-.1,0,1,.1,.1]),row('d','3:0:0',[.8,-.1,0,1,.1,.1]),
+   row('unknown',undefined,[-.2,-.1,0,.2,.1,.1])];
+ const batches=batchGlobeStrokeDescriptors(rows,{prefix:'river',byteBudget:1000,maxSources:32});
+ assert.deepEqual(batches.map(row=>(row.sources??[row]).map(source=>source.key)),[['a','b'],['c','d'],['unknown']]);
+ const catalog=createGlobeChunkCatalog(batches);
+ assert.deepEqual(catalog.select(bounds=>bounds[0]>.5,()=>true,0).flatMap(row=>row.sources??[row]).map(row=>row.key),['c','d']);
+ const ungrouped=batchGlobeStrokeDescriptors(rows,{byteBudget:150});
+ assert.deepEqual(ungrouped.map(row=>row.key),rows.map(row=>row.key));
 });
 
-
-test('historical border chunks from different owner groups share bounded draw batches',async()=>{
+test('historical border batches retain each historical owner and do not merge distant cells',async()=>{
  const {createGlobeTerritorialAssets}=await import('../../../src/rendering/globe-view-mesh-assets.js');
  const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
  const assets=createGlobeTerritorialAssets({lodVersion:1},{baseSlots:[],cacheBudget:renderCacheBudget(8),
   loadMesh:async()=>({}),loadStroke:async()=>({})});
- const historicalBorders=Array.from({length:70},(_,owner)=>({chunks:[0,1,2].map(lod=>({
-  role:'border',kind:'stroke',lod,bounds:[-.2,-.2,-.2,.2,.2,.2],first:0,end:10,
-  spec:{sha256:'border-'+owner+'-'+lod,decodedBytes:240,compressedBytes:80},
- }))}));
+ const historicalBorders=[0,1].map(owner=>({chunks:[0,1,2].flatMap(lod=>[0,1,2].map(part=>({
+  role:'border',kind:'stroke',lod,cell:part===2?'3:0:0':'0:0:0',bounds:part===2?[.7,0,0,1,.2,.2]:[-1,0,0,-.7,.2,.2],first:part*10,end:(part+1)*10,
+  spec:{sha256:'border-'+owner+'-'+lod+'-'+part,decodedBytes:240,compressedBytes:80},
+ })))}));
  const selection=assets.createSelection([],{lodVersion:1,historicalCountries:[],historicalBorders});
- const view={borders:Array.from({length:70},(_,i)=>i)};
- const plan=assets.planHistoryBorders(view,()=>true,0,selection);
- assert.equal(plan.length,2);
- assert.deepEqual(plan.map(row=>row.sources.length),[64,6]);
- assert.deepEqual(plan.flatMap(row=>row.sources.map(source=>source.historyBorder)),Array.from({length:70},(_,i)=>i));
+ const view={borders:[0,1]},plan=assets.planHistoryBorders(view,()=>true,0,selection);
+ assert.equal(plan.length,4);
+ assert.ok(plan.every(row=>!row.sources||row.sources.every(source=>source.historyBorder===row.historyBorder&&source.cell===row.cell)));
+ assert.deepEqual(plan.flatMap(row=>row.sources??[row]).map(row=>row.historyBorder),[0,0,0,1,1,1]);
+ const local=assets.planHistoryBorders(view,bounds=>bounds[0]>.5,0,selection);
+ assert.deepEqual(local.map(row=>row.historyBorder),[0,1]);
  assets.dispose();
 });
 
 test('physical river and terrain use one LOD and keep source identities',async()=>{
  const {createGlobePhysicalAssets}=await import('../../../src/rendering/three-globe-physical.js');
  const rows=[0,1,2].flatMap(lod=>Array.from({length:70},(_,i)=>({role:'river',kind:'stroke',lod,minZoom:2,
-  key:'river-'+lod+'-'+i,bounds:[-.8,-.1,-.1,.8,.1,.1],first:0,end:320,
+  key:'river-'+lod+'-'+i,cell:'0:0:0',bounds:[-.8,-.1,-.1,-.6,.1,.1],first:0,end:320,
   spec:{sha256:'river-'+lod+'-'+i,decodedBytes:320*24,compressedBytes:128}})));
  const assets=createGlobePhysicalAssets({loadMesh:async()=>({}),loadStroke:async()=>({count:1})});
  const source=assets.createDescriptor({identity:'world',waters:[],riverMinZoom:2},rows);
@@ -510,7 +412,7 @@ test('base borders retain all owner groups without runtime coordinate aggregatio
  const {createGlobeTerritorialAssets}=await import('../../../src/rendering/globe-view-mesh-assets.js');
  const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
  const rows=Array.from({length:70},(_,i)=>({role:'border',kind:'stroke',baseBorder:true,lod:0,
-  key:'border-'+i,slots:[i%4],bounds:[-.8,-.1,-.1,.8,.1,.1],first:0,end:320,
+  key:'border-'+i,cell:'0:0:0',slots:[i%4],bounds:[-.8,-.1,-.1,-.6,.1,.1],first:0,end:320,
   spec:{sha256:'border-'+i,decodedBytes:320*24,compressedBytes:128}}));
  const assets=createGlobeTerritorialAssets({lodVersion:1},{baseSlots:[],cacheBudget:renderCacheBudget(8),loadMesh:async()=>({}),loadStroke:async()=>({})});
  const plan=assets.plan(()=>true,()=>true,0,assets.createSelection(rows));

@@ -536,18 +536,13 @@ test('active geometry counts whole packet ranges and merged sources before I/O',
  assert.equal(estimateGlobeTransitionBytes([land],[{...land,role:'lake'}]),2*estimateGlobeChunkCost(land).bytes);
 });
 
-test('outline and detail river admission share the same residual memory',async()=>{
- const {admitGlobeOptional,emptyGlobeCost,estimateGlobeChunkCost}=await import('../../../src/rendering/globe-active-budget.js');
- const outline={role:'outline',first:0,end:10,spec:{decodedBytes:400}},river={role:'detail',first:0,end:20,spec:{decodedBytes:800}};
- const required={...emptyGlobeCost(),bytes:1000};
- const a=estimateGlobeChunkCost(outline),b=estimateGlobeChunkCost(river);
- const limits={bytes:required.bytes+a.bytes+b.bytes-1};
- const first=admitGlobeOptional([outline],{required,limits});
- assert.deepEqual(first.rows,[outline]);
- const second=admitGlobeOptional([river],{required,limits,optionalUsed:first.cost});
- assert.deepEqual(second.rows,[]);
- assert.equal(second.omitted,1);
- assert.equal(second.cost.bytes,a.bytes);
+test('required hydro is charged before optional selection outline admission',async()=>{
+ const {admitGlobeOutlines,estimateGlobePlanCost,estimateGlobeChunkCost}=await import('../../../src/rendering/globe-active-budget.js');
+ const river={role:'detail',first:0,end:20,spec:{decodedBytes:800}};
+ const required=estimateGlobePlanCost([river]),outline={role:'outline',first:0,end:10,spec:{decodedBytes:400}};
+ const bytes=estimateGlobeChunkCost(outline).bytes;
+ assert.deepEqual(admitGlobeOutlines([outline],{required,limits:{bytes:required.bytes+bytes-1}}),[]);
+ assert.deepEqual(admitGlobeOutlines([outline],{required,limits:{bytes:required.bytes+bytes}}),[outline]);
 });
 
 test('protected residency counts shared backing buffers only once and moves them out of active accounting',async()=>{
@@ -619,34 +614,18 @@ test('GPU frame budget scales with shared render memory and never mutates its li
 });
 
 
-test('detail river packet arrival does not create GPU resources outside a frame',async()=>{
- const {createGlobeRiverDetail}=await import('../../../src/rendering/three-globe-rivers.js');
- const loaded=Promise.withResolvers(),arrived=Promise.withResolvers();let attempts=0,ready=false,visible=false;
- const detail=createGlobeRiverDetail({byteBudget:1000,deferGpuAttach:true,load:()=>loaded.promise,
-   attach:()=>{attempts++;if(attempts===1)return null;return {residentBytes:10,setResidency(){},setProtected(){},setVisible:value=>{visible=value;},drawReady:()=>ready&&visible,dispose(){}};},
-   invalidate:()=>arrived.resolve(),onError:error=>assert.fail(error)});
- detail.update([{id:'a'}]);loaded.resolve({count:1});await arrived.promise;
- assert.equal(attempts,0);assert.deepEqual(detail.activeEntries(),[]);
- assert.equal(detail.prepareResources(),false);assert.equal(attempts,1);
- assert.equal(detail.prepareResources(),true);assert.equal(attempts,2);
- assert.equal(visible,true);assert.deepEqual(detail.activeEntries(),[]);
- ready=true;assert.equal(detail.activeEntries().length,1);
- detail.update([]);assert.equal(visible,false);detail.dispose();
-});
-
-
 test('required zoom geometry never downgrades or omits water under memory pressure',async()=>{
  const {chooseGlobeActivePlan,emptyGlobeCost}=await import('../../../src/rendering/globe-active-budget.js');
  const seen=[];
- const build=(lod,padding,essentialOnly)=>{seen.push([lod,padding,essentialOnly]);return {cost:{...emptyGlobeCost(),bytes:100},transitionBytes:150};};
- for(const lod of [0,1,2])for(const bytes of [0,50,100,200])for(const forceEssential of [true,false]){
-   const result=chooseGlobeActivePlan({requestedLod:lod,limits:{bytes},forceEssential,build});
+ const build=(lod,padding)=>{seen.push([lod,padding]);return {cost:{...emptyGlobeCost(),bytes:100},transitionBytes:150};};
+ for(const lod of [0,1,2])for(const bytes of [0,50,100,200]){
+   const result=chooseGlobeActivePlan({requestedLod:lod,limits:{bytes},build});
    assert.equal(result.lod,lod);assert.equal(result.memoryOverBudget,bytes<150);
-   assert.equal(result.essentialOnly,undefined);assert.deepEqual(seen.at(-1),[lod,0,undefined]);
+   assert.deepEqual(seen.at(-1),[lod,0]);
  }
 });
 
-test('memory recovery retries a settled minimum frame only after cooldown and genuine headroom or changed view',async()=>{
+test('memory recovery retries the same requested frame only after cooldown and genuine headroom or changed view',async()=>{
   const {createGlobePressureRecovery}=await import('../../../src/rendering/globe-active-budget.js');
   const MiB=1024*1024;let now=0;
   const recovery=createGlobePressureRecovery({now:()=>now,cooldownMs:1000});
@@ -689,7 +668,7 @@ test('unchanged protected cache metadata does not re-account backing buffers',as
 test('immutable GPU identity survives ordinal changes but rejects changed historical content and style',async()=>{
   const {globeGpuContentKey,groupGlobeGpuMeshes}=await import('../../../src/rendering/globe-draw-compaction.js');
   const {globeChunkSetContains}=await import('../../../src/rendering/globe-view-mesh-assets.js');
-  const {batchGlobeStrokeDescriptors}=await import('../../../src/rendering/globe-spatial-aggregate.js');
+  const {batchGlobeStrokeDescriptors}=await import('../../../src/rendering/globe-stroke-batches.js');
   const row=(key,sha256,role='country',minZoom=-2)=>({key,role,kind:role==='country'?'mesh':'stroke',lod:2,minZoom,
     cell:'0:0:0',bounds:[0,0,0,1,1,1],spec:{sha256,decodedBytes:128,compressedBytes:64},
     mesh:{packet:{indices:Uint32Array.of(0,1,2),positions:new Float32Array(9)}}});

@@ -356,22 +356,22 @@ test('coarse native globe tessellation reduces interior triangles without editin
 });
 
 
-test('GPU mesh batches span neighboring cells while retaining owner order and spatial sub-indexes',async()=>{
+test('GPU mesh batches remain within a cell and preserve owner order and spatial sub-indexes',async()=>{
  const {groupGlobeGpuMeshes,combineGlobeDrawMeshes}=await import('../../../src/rendering/globe-draw-compaction.js');
  const {estimateGlobePlanCost}=await import('../../../src/rendering/globe-active-budget.js');
- const rows=Array.from({length:70},(_,i)=>{
+ const rows=Array.from({length:6},(_,i)=>{
   const packet={positions:new Float32Array(9),residuals:new Float32Array(9),indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(i,i,i),spatial:{count:1}};
-  return {key:'mesh'+i,cell:(i%4)+':0:0',role:'country',kind:'mesh',mesh:{packet},first:0,end:1,
+  return {key:'mesh'+i,cell:Math.floor(i/3)+':0:0',role:'country',kind:'mesh',mesh:{packet},first:0,end:1,
     spec:{sha256:'mesh'+i,decodedBytes:106}};
  });
  const groups=groupGlobeGpuMeshes(rows,()=> 'country');
  assert.equal(groups.length,2);
  assert.deepEqual(groups.flatMap(group=>group.rows.map(row=>row.key)),rows.map(row=>row.key));
  const combined=combineGlobeDrawMeshes(groups[0].rows);
- assert.equal(combined.drawParts.length,64);
+ assert.equal(combined.drawParts.length,3);
  assert.deepEqual([...combined.slots.slice(0,3)],[0,1,2]);
  const cost=estimateGlobePlanCost(rows);
- assert.equal(cost.chunks,2);assert.equal(cost.drawCalls,2);assert.equal(cost.triangles,70);
+ assert.equal(cost.chunks,2);assert.equal(cost.drawCalls,2);assert.equal(cost.triangles,6);
 });
 
 

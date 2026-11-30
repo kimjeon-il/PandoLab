@@ -1,4 +1,4 @@
-import { admitGlobeOptional } from './globe-active-budget.js';
+import { admitGlobeOutlines } from './globe-active-budget.js';
 import { createGlobeRangeCuller } from './globe-spatial-partition.js';
 
 // Plan a padded, exact-LOD outline window. Stable selected chunks are
@@ -39,8 +39,8 @@ export function createGlobeOutlinePresentation({paint,territorialAssets,planner,
       const ranked=[...targets.values()].sort((a,b)=>b.priority-a.priority||
         Number(surface.hasOutlines(b.descriptor.key))-Number(surface.hasOutlines(a.descriptor.key))||
         distance(a.descriptor,camera)-distance(b.descriptor,camera));
-      const admitted=admitGlobeOptional(ranked.map(row=>row.descriptor),{required:requiredCost,limits:admission.limits});
-      const kept=new Set(admitted.rows.map(row=>row.key));
+      const admitted=admitGlobeOutlines(ranked.map(row=>row.descriptor),{required:requiredCost,limits:admission.limits});
+      const kept=new Set(admitted.map(row=>row.key));
       outlineBudgetOmitted=targets.size-kept.size;outlineBudgetKey=key;
       const next=new Map(ranked.filter(row=>kept.has(row.descriptor.key)).map(row=>[row.descriptor.key,row]));
       const changed=next.size!==outlineTargets.size||[...next].some(([id,row])=>{
