@@ -233,7 +233,10 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     if(previous){counters.supersededViewportReads++;previous.controller.abort();}
     return covered?active:null;
   }
-  return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,warmSelection,ensure,activate,cancel,clearPrepared,
+  // Read-only coverage query for an already displayed tier. No activation,
+  // packet request, cache promotion, or modification of the target plan.
+  const peekSelection=request=>catalogCovers(active,request)?active:findStandby(request);
+  return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,warmSelection,peekSelection,ensure,activate,cancel,clearPrepared,
     reset(){cancel();activate(emptySelection);clearStandby();},clearFailure:marginFailures.clear,
     get active(){return active;},get pending(){return pending?.request??null;},
     cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes,preparedBytes:preparedSelection?.bytes??0,standbySelections:standby.size,speculativeSelections:speculativeStandby.size,speculativeSelectionBytes,speculativeCatalogLimit,pendingSelectionBuilds:selectionBuilds.size,...counters}),

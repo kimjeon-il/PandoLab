@@ -4,8 +4,7 @@ import { PLACE_DISPLAY_ZOOM_FLOOR } from '../map/map-display-zoom.js';
 
 export function createGlobeLabelFont({state,readView,isDisposed,labelContent,invalidate,reportError}){
   let fontReady=false,fontPending=null,fontFailed=false,lastLabelsNeeded=false;
-  function needed() {
-    const view=readView();
+  function needed(view=readView()) {
     return view.zoom>=COUNTRY_LABEL_MIN_ZOOM&&territorialNamesVisible(state)||view.zoom>=PLACE_DISPLAY_ZOOM_FLOOR&&state.layerVisibility.labels!==false;
   }
   function ensure(wanted = needed()) {

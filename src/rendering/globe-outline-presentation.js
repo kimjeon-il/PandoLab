@@ -21,11 +21,11 @@ export function createGlobeOutlinePresentation({paint,territorialAssets,planner,
     const b=row.bounds,eye=camera.frame.eye;
     return b?(eye[0]-(b[0]+b[3])/2)**2+(eye[1]-(b[1]+b[4])/2)**2+(eye[2]-(b[2]+b[5])/2)**2:Infinity;
   }
-  function request(admission,requiredCost,allowOptional){
-    const {ready,camera,viewport,surface}=readScene();
+  function request(admission,requiredCost,allowOptional,{camera:overrideCamera=null,residentOnly=false}={}){
+    const {ready,camera:currentCamera,viewport,surface}=readScene(),camera=overrideCamera??currentCamera;
     if(!ready||!camera||!viewport||!surface||!admission)return false;
     const lod=admission.lod,source=admission.selection.territorialSource,padding=strokePadding()+96;
-    const key=JSON.stringify([requiredCost.bytes,admission.limits.bytes,allowOptional,padding]);
+    const key=JSON.stringify([requiredCost.bytes,admission.limits.bytes,allowOptional,padding,residentOnly]);
     const stable=windowCull?.stableFor(camera.frame,viewport.width,viewport.height);
     if(!stable||lastOutlineLod!==lod||lastSource!==source||outlinePlanDirty||outlineBudgetKey!==key){
       windowCull=createGlobeRangeCuller(camera.frame,viewport.width,viewport.height,padding,{track:true});
@@ -33,7 +33,7 @@ export function createGlobeOutlinePresentation({paint,territorialAssets,planner,
       if(allowOptional)for(const [slot,code] of paint.countryRoles()){
         if(!(roleStyles[code]?.width>0&&roleStyles[code]?.alpha>0))continue;
         for(const descriptor of territorialAssets.outlineDescriptors(slot,lod,source)){
-          if(descriptor.bounds&&!windowCull(descriptor.bounds))continue;
+          if(descriptor.bounds&&!windowCull(descriptor.bounds)||residentOnly&&!surface.hasOutlines(descriptor.key))continue;
           let target=targets.get(descriptor.key);
           if(!target){target={descriptor,roles:new Map(),priority:0};targets.set(descriptor.key,target);}
           target.roles.set(slot,code);target.priority=Math.max(target.priority,code);
@@ -56,7 +56,7 @@ export function createGlobeOutlinePresentation({paint,territorialAssets,planner,
     }else outlineStats.outlineWindowHits++;
     // Limit background fanout; completion wakes the next batch. Existing
     // chunks are painted immediately, without waiting for the full window.
-    if(allowOptional&&queueDirty){
+    if(allowOptional&&!residentOnly&&queueDirty){
       queueDirty=false;
       for(const [id,{descriptor}] of outlineTargets){
       if(pendingOutlines.size>=4)break;
