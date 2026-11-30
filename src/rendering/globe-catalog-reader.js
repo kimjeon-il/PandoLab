@@ -20,7 +20,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   let speculativeSelectionBytes=0;
   let active=emptySelection,pending=null,preparedSelection=null,prepareRevision=0;
   const marginFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-catalog-memory-recovered')});
-  const counters={selectionsBuilt:0,preparedHits:0,requiredReads:0,marginReads:0,promotions:0,standbyHits:0,prefetchSelections:0,synchronousStandbyHits:0,joinedSelections:0,retainedViewportReads:0,supersededViewportReads:0,unusedSelectionsCached:0,synchronousPageSelections:0,reusedTerritorialSources:0,reusedPhysicalSources:0,territorialSourceBuilds:0,physicalSourceBuilds:0,requiredOnlyRequests:0,synchronousPageReads:0,normalizedPageHits:0,normalizedPagesBuilt:0};
+  const counters={selectionsBuilt:0,preparedHits:0,requiredReads:0,marginReads:0,promotions:0,standbyHits:0,prefetchSelections:0,synchronousStandbyHits:0,joinedSelections:0,retainedViewportReads:0,supersededViewportReads:0,unusedSelectionsCached:0,synchronousPageSelections:0,reusedTerritorialSources:0,reusedPhysicalSources:0,territorialSourceBuilds:0,physicalSourceBuilds:0,requiredOnlyRequests:0,synchronousPageReads:0,normalizedPageHits:0,normalizedPagesBuilt:0,cachedMarginHits:0,revisitMarginSkips:0,cacheOnlyPrefetchHits:0,cacheOnlyPrefetchMisses:0};
   const {catalogRequest,navigationMargins}=planner;
   // Each verified immutable page can retain at most one normalized
   // directory/id variant. The weak key follows the decoded page lifetime;
@@ -236,7 +236,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     }
     return {needed,guard:needed,padded:needed};
   }
-  function ensure(prepared,identity){
+  function ensure(prepared,identity,{requiredOnly=false,cacheOnlyMargin=()=>false}={}){
     const needed=catalogRequest(prepared,identity,null,0);
     const covered=catalogCovers(active,needed),scene=readScene();
     const sameContext=job=>job.generation===scene.generation&&job.territoryKey===prepared.key&&job.request.context.identity===identity;
@@ -260,7 +260,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
       }
       counters.requiredOnlyRequests++;
     }
-    if(covered&&scene.ready===false)return active;
+    if(covered&&(scene.ready===false||requiredOnly))return active;
     const {guard,padded}=navigationCatalogRequests(prepared,identity,null,needed,scene,true);
     if(catalogCovers(active,guard))return active;
     // A covered viewport has no deadline for its optional margin. Do not
@@ -279,6 +279,21 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
       if(covered&&catalogCovers(pending.request,guard))return active;
     }
     if(covered&&(catalogCovers(active,padded)||!marginFailures.allow(padded.key,false)))return active;
+    if(covered&&cacheOnlyMargin(active)){
+      // Prefer a complete previously assembled wider selection. If it is
+      // absent, compose only from ready pages; neither path starts I/O.
+      for(const desired of [...new Set([padded,guard])]){
+        if(catalogCovers(active,desired))continue;
+        try{
+          const cached=findStandby(desired)??(!selectionBuilds.has(desired.key)?assembleReadySelection(desired):null);
+          if(cached){activate(cached);counters.cachedMarginHits++;return active;}
+        }catch(cause){
+          if(marginFailures.fail(desired.key,false,cause)==='permanent')onOptionalError(cause);
+          break;
+        }
+      }
+      counters.revisitMarginSkips++;return active;
+    }
     const request=covered?padded:needed,priority=covered?5:25;
     const previous=pending,controller=new AbortController(),job={controller,request,generation:scene.generation,territoryKey:prepared.key,optional:covered};
     pending=job;
@@ -319,7 +334,18 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   // Read-only coverage query for an already displayed tier. No activation,
   // packet request, cache promotion, or modification of the target plan.
   const peekSelection=request=>catalogCovers(active,request)?active:findStandby(request);
-  return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,warmSelection,peekSelection,ensure,activate,cancel,clearPrepared,
+  function warmCachedSelection(request){
+    const existing=peekSelection(request);
+    if(existing){counters.cacheOnlyPrefetchHits++;return existing;}
+    if(catalogBytes(request.pages)>speculativeCatalogLimit||selectionBuilds.has(request.key)){
+      counters.cacheOnlyPrefetchMisses++;return null;
+    }
+    const selection=assembleReadySelection(request,-8);
+    if(!selection){counters.cacheOnlyPrefetchMisses++;return null;}
+    if(keepStandby(selection,{speculative:true}))counters.prefetchSelections++;
+    counters.cacheOnlyPrefetchHits++;return selection;
+  }
+  return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,warmSelection,warmCachedSelection,peekSelection,ensure,activate,cancel,clearPrepared,
     reset(){cancel();activate(emptySelection);clearStandby();},clearFailure:marginFailures.clear,
     get active(){return active;},get pending(){return pending?.request??null;},get requiredPending(){return !!pending&&!pending.optional;},
     cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes,preparedBytes:preparedSelection?.bytes??0,standbySelections:standby.size,speculativeSelections:speculativeStandby.size,speculativeSelectionBytes,speculativeCatalogLimit,pendingSelectionBuilds:selectionBuilds.size,...counters}),
