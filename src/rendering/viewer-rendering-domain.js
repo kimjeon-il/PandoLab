@@ -1,6 +1,7 @@
 /** Schedule and publish the next drawn Viewer frame. */
 export function createViewerRenderingDomain(options) {
   const {mapRenderer:renderer, selectionDomain, prepareView, labelResources} = options;
+  const measure=(name,work)=>renderer.measureSyncWork?renderer.measureSyncWork(name,work):work();
   let disposed = false, queued = false, frameId = 0, contentDirty = true, selectionDirty = true;
   let pendingPlaceViewport = null, previousMovingFrameAt=null, blockedSince=null;
   const stats = {invalidations:0, visualFrameCommittedCount:0};
@@ -46,14 +47,14 @@ export function createViewerRenderingDomain(options) {
     }
     try {
       const started=globalThis.performance.now();
-      renderer.flushInput?.();
+      measure('viewer.input',()=>renderer.flushInput?.());
       const runtime=renderer.getRuntimeState(),moving=runtime.moving===true;
-      const frame = prepareView({frameId:++frameId});
+      const frame=measure('viewer.prepare-view',()=>prepareView({frameId:++frameId}));
       if (contentDirty) {contentDirty = false; preparePlacesForPublication();}
       if (selectionDirty) {selectionDirty = false; renderer.setSelection(selectionDomain.snapshot());}
-      const result = renderer.renderFrame(frame);
+      const result=measure('viewer.render-frame',()=>renderer.renderFrame(frame));
       const suspended=globalThis.document?.hidden===true;
-      if (result.deferred||!renderer.canPresentVisualFrame(frame, result)||!renderer.commitVisualFrame(frame)) {
+      if (result.deferred||!renderer.canPresentVisualFrame(frame, result)||!measure('viewer.commit-frame',()=>renderer.commitVisualFrame(frame))) {
         const finished=globalThis.performance.now();
         const activeMotion=runtime.mapReady&&!suspended&&(moving||blockedSince!==null);
         if(activeMotion)blockedSince??=previousMovingFrameAt??started;

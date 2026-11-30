@@ -131,9 +131,9 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       }
     }
     navigationStats.plannedFrames++;
-    const selection=ensureViewportCatalog(geometry.territories,geometry.physical.spec.identity);
+    const selection=metrics.run('three.catalog-plan',()=>ensureViewportCatalog(geometry.territories,geometry.physical.spec.identity));
     if (!selection){navigationStats.coverageDeferredFrames++;return defer();}
-    const targetAdmission=admitView(geometry.territories,geometry.physical.spec.identity,null,selection);
+    const targetAdmission=metrics.run('three.coverage-plan',()=>admitView(geometry.territories,geometry.physical.spec.identity,null,selection));
     lastAdmission=targetAdmission;
     const retained=geometry.publishedCoverage(targetAdmission);
     const usingPublished=!geometry.ensureViewportGeometry(targetAdmission,retained);
@@ -154,7 +154,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     // Only missing resources consume the existing bounded upload allowance.
     const physicalChanged=!surface.hasActivePhysical(renderPhysical);
     gpuPairPreparing=true;
-    if(!surface.prepareGpuPair(geometry.territories.view,renderBase.parts,renderPhysical)){
+    if(!metrics.run('three.gpu-prepare',()=>surface.prepareGpuPair(geometry.territories.view,renderBase.parts,renderPhysical))){
       reconcileResidency({moving});
       invalidate('three-gpu-pair-pending');
       // Stage new CPU-side GPU objects while still displaying the complete
@@ -180,14 +180,14 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
         labelContent.refreshView({camera,view,moving:motion});
         if(labelContent.needsUpdate())metrics.run('three.label-content',()=>labelContent.update({
           surface,camera,view,features:geometry.features,activeSlots:geometry.activeSlots,fontReady:fontAvailable&&labelFont.ready(),needed}));
-        surface.prepareLabels(camera,viewport.width,viewport.height,false,limit,{moving:motion});
+        metrics.run('three.label-layout',()=>surface.prepareLabels(camera,viewport.width,viewport.height,false,limit,{moving:motion}));
         return true;
       },false);
     }
     function prepareFrameOutlines(admission,requiredCost,allowed){
       if(!admission||optionalFaults.has('outlines')||optionalFaults.has('draw'))return false;
       const gridCost=gridWanted?estimateGlobePlanCost(gridBudgetRows):emptyGlobeCost();
-      return optionalWork('outlines',()=>outlines.request(admission,sumGlobeCosts(requiredCost,gridCost),allowed&&!optionalFaults.has('draw')),false);
+      return optionalWork('outlines',()=>metrics.run('three.outline-plan',()=>outlines.request(admission,sumGlobeCosts(requiredCost,gridCost),allowed&&!optionalFaults.has('draw'))),false);
     }
     function prepareSurface(){
     const requiredCost=activeCost(renderBase.plan,renderPhysical.plan);
@@ -207,9 +207,16 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
   const detailRowsByPhysical=new WeakMap(),noDetails=Object.freeze([]);
   function detailRows(value,zoom){
     if(!value||state.layerVisibility.rivers===false)return noDetails;
-    let rows=detailRowsByPhysical.get(value);
-    if(!rows){rows=value.riverChunks.filter(row=>row.role==='detail');detailRowsByPhysical.set(value,rows);}
-    return rows.every(row=>zoom>=row.minZoom)?rows:rows.filter(row=>zoom>=row.minZoom);
+    let index=detailRowsByPhysical.get(value);
+    if(!index){
+      const rows=value.riverChunks.filter(row=>row.role==='detail');
+      index={rows,thresholds:[...new Set(rows.map(row=>row.minZoom))].sort((a,b)=>a-b),band:-1,selected:noDetails};
+      detailRowsByPhysical.set(value,index);
+    }
+    let lo=0,hi=index.thresholds.length;
+    while(lo<hi){const mid=(lo+hi)>>1;if(index.thresholds[mid]<=zoom)lo=mid+1;else hi=mid;}
+    if(lo!==index.band){index.band=lo;index.selected=lo===index.thresholds.length?index.rows:index.rows.filter(row=>zoom>=row.minZoom);}
+    return index.selected;
   }
   // Only estimates from the latest viewport plan belong here. Live residency,
   // actual draw counts and GPU work have their own renderer statistics.

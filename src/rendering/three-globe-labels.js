@@ -477,13 +477,17 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
   function disposeBatch(batch) {
     disposeGlobeGpuResources(scene, [batch.mesh], {textures:[batch.boxes]});
   }
-  function createBatch(page,needed,old){
-    // Keep existing capacity across temporary layout changes. Only the
-    // shared memory-pressure/retirement path may discard inactive batches.
+  function createBatch(page,needed,index){
+    const old=page.batches[index];
+    // Retain capacity until real pressure, and protect the current/next
+    // atlas pages before any allocation can reclaim a standby page.
     const allocated=old?.capacity>=needed?old.capacity:labelInstanceCapacity(old?.capacity??0,needed,maxRows);
-    if (old&&allocated===old.capacity)return old;
-    if (gpuFrameBudget&&!gpuFrameBudget.admitCreate(allocated*36+4096,1))return null;
-    if (old) {if (allocated<old.capacity)counters.shrunkBatches++; disposeBatch(old);}
+    if(old&&allocated===old.capacity)return old;
+    const bytes=allocated*36+4096;
+    if(gpuFrameBudget&&!gpuFrameBudget.admitCreate(bytes,1))return null;
+    const release=residency?residency.reserve(bytes*2,{kind:'label-batch',optional:true}):()=>{};
+    if(!release)return null;
+    try{
     const values = new Float32Array(allocated*8), boxes = createGlobeDataTexture(THREE, values, 2, allocated, {format:THREE.RGBAFormat, type:THREE.FloatType});
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0), 3));
@@ -493,7 +497,11 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       uniforms:{atlas:{value:page.atlas}, atlasSize:{value:size}, boxes:{value:boxes}, capacity:{value:allocated}, viewport, textColor:{value:textColor}, haloColor:{value:haloColor}}});
     const mesh = createGlobeMesh(THREE, geometry, material, 7);
     geometry.instanceCount=0;mesh.visible=false;
-    cacheDirty=true;dirtyBatchPages.add(page);pageLedger.mark(page);return {values,boxes,upload:textureState(boxes),mesh,capacity:allocated,count:0};
+    const batch={values,boxes,upload:textureState(boxes),mesh,capacity:allocated,count:0};
+    page.batches[index]=batch;cacheDirty=true;dirtyBatchPages.add(page);pageLedger.mark(page);pageLedger.flush();
+    if(old)disposeBatch(old);
+    return batch;
+    }finally{release();}
   }
   function updateBatch(page, batch, rows, first, count) {
     let dirtyStart = -1;
@@ -598,15 +606,17 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     return changedCountries||changedPlaces;
   }
   function setCandidates(rows) {return setCandidateGroups(rows.filter(row => !row.place), rows.filter(row => row.place));}
+  function trimNeeded(){return cacheDirty||ledgerChanged||pageLedger.stats().bytes>byteBudget||!!residency?.isUnderPressure();}
   function trim() {
-    if(!cacheDirty&&!ledgerChanged&&pageLedger.stats().bytes<=byteBudget&&!residency?.isUnderPressure())return false;
-    cacheDirty = false; ledgerChanged = false;
-    if(pageLedger.stats().bytes>byteBudget||residency?.isUnderPressure())for (const page of dirtyBatchPages) {
+    if(!trimNeeded())return false;
+    cacheDirty=false;ledgerChanged=false;
+    const pressure=pageLedger.stats().bytes>byteBudget||residency?.isUnderPressure();
+    if(pressure)for(const page of dirtyBatchPages){
       const before = page.batches.length;
       while (page.batches.length&&page.batches.at(-1).count===0)disposeBatch(page.batches.pop());
       if (before!==page.batches.length)pageLedger.mark(page);
     }
-    if(pageLedger.stats().bytes>byteBudget||residency?.isUnderPressure())dirtyBatchPages.clear();
+    if(pressure)dirtyBatchPages.clear();
     // The layout/SDF owner already reconciled protection and metadata.
     // Trimming only changes GPU buffers on the affected pages.
     pageLedger.flush();
@@ -646,7 +656,11 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     placed = layout.filter(row => cachedRun(row.atlasKey));
     batchCreationPending=false;
     const readyRows=placed.map(row=>({...row,...cachedRun(row.atlasKey)}));
+    // New active pages may still be standby from the previous viewport.
+    // Protect them before compaction or GPU-batch reservations.
+    if(readyRows.some(row=>!protectedPages.has(row.page)))syncLabelMemory();
     const renderRows=moving?readyRows:compactActivePages(readyRows);
+    if(renderRows!==readyRows)syncLabelMemory();
     const byPage = new Map();
     for (const row of renderRows) {
       let rows = byPage.get(row.page); if (!rows) {rows = []; byPage.set(row.page, rows);}rows.push(row);
@@ -658,7 +672,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       let batchIndex = 0;
       for (let first = 0; first<rows.length; first+=maxRows) {
         const count = Math.min(maxRows, rows.length-first);
-        const batch=createBatch(page,count,page.batches[batchIndex]);
+        const batch=createBatch(page,count,batchIndex);
         if (!batch) {batchCreationPending=true;break;}
         page.batches[batchIndex++]=batch;updateBatch(page,batch,rows,first,count);
       }
@@ -741,7 +755,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       batchCapacity:pages.reduce((sum, page) => sum+page.batches.reduce((n, batch) => n+batch.capacity, 0), 0),
       measuredTexts:metricsCache.size, ...counters, sdfWorker:{...sdfTasks.stats(), workerRaster, fallback:sdfRecovery.fallback, localFailures:sdfRecovery.localFailures, failed:!!sdfRecovery.error, pendingMaskBytes}, layout:{...layoutStats}};
   }
-  return Object.freeze({setCandidates,setCandidateGroups,update,trim,flushUploads,dispose,cancelPending,pause,suppress,restoreTextures,setPalette, sdfError:() => sdfRecovery.error, hitSnapshot:() => hitSnapshot, cacheStats,
+  return Object.freeze({setCandidates,setCandidateGroups,update,trim,trimNeeded,flushUploads,dispose,cancelPending,pause,suppress,restoreTextures,setPalette, sdfError:() => sdfRecovery.error, hitSnapshot:() => hitSnapshot, cacheStats,
     visibleCount:place=>placed.filter(row=>Boolean(row.place)===place&&visibleKeys.has(row.key)).length,
     drawCalls:() => [...activePages].reduce((count,page)=>count+page.batches.filter(batch=>batch.mesh.visible&&batch.count>0).length,0),atlasEntryCount:() => cache.size, hitTest:point => hitSnapshot(point)});
 }

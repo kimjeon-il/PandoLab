@@ -139,7 +139,7 @@ export function createGlobePickSnapshotBuilder(){
   function countryRows(plan){let rows=pickCountryRows.get(plan);if(!rows){rows=plan.filter(row=>row.role==='country');pickCountryRows.set(plan,rows);}return rows;}
   function build(previous,draw,pickingChanged){
     const riverChunks=draw.riverChunks;
-    const sameRivers = previous&&riverChunks.length===previous.riverChunks.length&&riverChunks.every((row, i) => row.packet===previous.riverChunks[i].packet);
+    const sameRivers=previous&&(riverChunks===previous.riverChunks||riverChunks.length===previous.riverChunks.length&&riverChunks.every((row,i)=>row.packet===previous.riverChunks[i].packet));
     const sameCountries = previous&&draw.basePrepared===previous.basePrepared&&draw.pickTerritoryPlan===previous.pickTerritoryPlan;
     const samePhysical = previous&&draw.physical===previous.physical&&draw.pickPhysicalPlan===previous.pickPhysicalPlan;
     const sameScene = sameGlobePickScene(previous,draw);
@@ -147,8 +147,8 @@ export function createGlobePickSnapshotBuilder(){
     const active = draw.physical;
     const countryCoverage=sameCountries?previous.countryCoverage:
       reconcileGlobeFillPickIndex(previous?.countryCoverage,countryRows(draw.pickTerritoryPlan),draw.basePrepared.parts);
-    const waterCoverage = reconcileGlobeFillPickIndex(previous?.waterCoverage, draw.pickPhysicalPlan.waters, active.waters);
-    const lakeCoverage = reconcileGlobeFillPickIndex(previous?.lakeCoverage, draw.pickPhysicalPlan.lakes, active.lakes);
+    const waterCoverage=samePhysical?previous.waterCoverage:reconcileGlobeFillPickIndex(previous?.waterCoverage,draw.pickPhysicalPlan.waters,active.waters);
+    const lakeCoverage=samePhysical?previous.lakeCoverage:reconcileGlobeFillPickIndex(previous?.lakeCoverage,draw.pickPhysicalPlan.lakes,active.lakes);
     const next = {...draw, countryCoverage, waterCoverage, lakeCoverage,
       countryIndex:countryCoverage.index, waterIndex:waterCoverage.index, lakeIndex:lakeCoverage.index,
       riverIndex:previous&&draw.physical===previous.physical&&sameRivers?previous.riverIndex:lazyGlobePickIndex(()=>createGlobePacketIndex([

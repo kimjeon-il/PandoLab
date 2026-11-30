@@ -19,7 +19,7 @@ const emptySpatialStats = () => ({triangles:0, submittedTriangles:0, segments:0,
 
 /** Coordinate one scene, one camera and one real draw path. */
 export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,countryCount,hydroCount,initialLandMask,
-  cacheBudget=renderCacheBudget(),residency,workScheduler=null,onBeforeResize=()=>{},onLabelReady=()=>{},onLabelError=()=>{},onOptionalError=()=>{},onOutlineReady=()=>{},onOutlineEvicted=()=>{}}){
+  cacheBudget=renderCacheBudget(),residency,workScheduler=null,measure=(_name,work)=>work(),onBeforeResize=()=>{},onLabelReady=()=>{},onLabelError=()=>{},onOptionalError=()=>{},onOutlineReady=()=>{},onOutlineEvicted=()=>{}}){
   const renderer = new THREE.WebGLRenderer({ canvas, context });
   const deferredSize=createGlobeDeferredSize((width,height,dpr)=>renderer.setDrawingBufferSize(width,height,dpr),onBeforeResize,residency);
   const gpuFrameBudget=createGlobeGpuFrameBudget({totalRenderBytes:cacheBudget.totalRenderBytes});
@@ -86,16 +86,16 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     updateGpuCamera(globeCamera,width,height);
     if(!geometry.warmActive()||!paint.flush())return false;
     const stats=emptySpatialStats(),getCuller=cameraCuller(globeCamera,width,height);
-    const withoutGrid=geometry.update(getCuller,globeCamera.view.zoom,stats);
+    const withoutGrid=measure('three.geometry-cull',()=>geometry.update(getCuller,globeCamera.view.zoom,stats));
     const requiredStats={...stats};
     const allowed=kind=>allowOptional&&!optionalFaults.has('draw')&&!optionalFaults.has(kind);
     const showOutlines=!optionalFaults.has('outlines')&&!optionalFaults.has('draw')&&(keepOutlines||allowed('outlines'));
-    geometry.updateOutlines(getCuller,stats,showOutlines,residentOnly&&!keepOutlines);
+    measure('three.outline-cull',()=>geometry.updateOutlines(getCuller,stats,showOutlines,residentOnly&&!keepOutlines));
     if(optionalFaults.has('outlines')||optionalFaults.has('draw')){
       geometry.suppressOutlines();Object.assign(stats,requiredStats);
     }
     if((keepLabels||allowed('labels'))&&!optionalFaults.has('labels')&&!optionalFaults.has('draw')){
-      try{labels.flushUploads();}catch(cause){labels.suppress();onOptionalError('labels',cause);}
+      try{measure('three.label-upload',()=>labels.flushUploads());}catch(cause){labels.suppress();onOptionalError('labels',cause);}
     }else if(residentOnly&&!optionalFaults.has('labels')&&!optionalFaults.has('draw'))labels.pause();
     else labels.suppress();
     return {stats,requiredStats,withoutGrid,allowOptional:allowOptional||keepOutlines||keepLabels,optionalFaults};
@@ -103,7 +103,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   function submitPreparedDraw(prepared){
     const {stats,requiredStats,withoutGrid,allowOptional,optionalFaults}=prepared;
     preview.invalidateDraw();deferredSize.commit();
-    const draw=()=>renderer.render(scene,camera);
+    const draw=()=>measure('three.webgl-submit',()=>renderer.render(scene,camera));
     try{draw();}
     catch(cause){
       if((!allowOptional||optionalFaults.has('draw'))&&!geometry.hasVisibleGraticule())throw cause;
@@ -136,6 +136,6 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     gpuFrameStats:()=>({...gpuFrameBudget.stats(),preparation:gpuPreparation.stats(),size:deferredSize.stats()}),setPalette,setCountryPaint:paint.setCountryPaint,restoreCountryPaint,
     setHydroPaint:paint.setHydroPaint,installGraticule:geometry.installGraticule,hasGraticule:geometry.hasGraticule,
     installOutlines:geometry.installOutlines,hasOutlines:geometry.hasOutlines,setOutlinePaint:geometry.setOutlinePaint,setLayerVisibility:geometry.setLayerVisibility,
-    prepareLabels,trimResidency,cacheStats:geometry.cacheStats,labels,dispose,drawCalls:()=>visibleDrawCalls,
+    prepareLabels,trimResidency,hasDeferredCleanup:labels.trimNeeded,cacheStats:geometry.cacheStats,labels,dispose,drawCalls:()=>visibleDrawCalls,
     hydroUploadStats:paint.hydroUploadStats,spatialStats:()=>({...spatialStats})});
 }

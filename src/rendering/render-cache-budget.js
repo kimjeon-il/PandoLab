@@ -364,7 +364,7 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
       peakWorkingBytes, peakTotalBytes, overflowCount, workingByKind:byKind, evicted,avoidedAliasEvictions, byteBudget, entries:rows.size, standby:standby.size, updates, ownerRefreshes,reclaimPasses};
   }
   function dispose() {owners.clear(); dirtyOwners.clear(); rows.clear(); refs.clear(); standby.clear(); standbyGroups.clear(); totals.clear(); reservations.clear(); listeners.clear(); cpu = extra = workingBytes = protectedCpu = protectedExtra = protectedEntries = 0;pressureBlocked=false;reclaimDirty=true;}
-  return Object.freeze({register,set,remove,trim,reclaim,reserve,withTemporary,onChange,stats,dispose,isUnderPressure:()=>pressureBlocked,
+  return Object.freeze({register,set,remove,trim,reclaim,reserve,withTemporary,onChange,stats,dispose,syncOwners:refreshOwners,isUnderPressure:()=>pressureBlocked,
     pressure:() => ({totalBytes:cpu+extra+workingBytes, protectedBytes:protectedCpu+protectedExtra, workingBytes, byteBudget})});
 }
 
