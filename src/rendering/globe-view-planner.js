@@ -64,7 +64,11 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     if(cache.size>=24)cache.delete(cache.keys().next().value);
     cache.set(key,value);return value;
   }
-  function clearViewPlans() {territoryPlans.clear(); physicalPlans.clear(); catalogRequests.clear();admissionCache=null;stableTerritoryPlans.clear();stablePhysicalPlans.clear();stableCatalogRequests.clear();}
+  function clearCatalogSelectionPlans(){
+    territoryPlans.clear();physicalPlans.clear();admissionCache=null;
+    stableTerritoryPlans.clear();stablePhysicalPlans.clear();
+  }
+  function clearViewPlans() {clearCatalogSelectionPlans();catalogRequests.clear();stableCatalogRequests.clear();}
   const strokePadding = () => {
     const palette=paint.currentPalette(),{viewport}=readView();
     let width = Math.max(1, Number(palette.strokes.country.width)||1, (Number(palette.strokes.river.width)||1)*3);
@@ -191,5 +195,5 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
   }
   const basePlanKey = rows => {let key = planKeys.get(rows); if (key===undefined) {key = globeChunkPlanKey(rows); planKeys.set(rows, key);}return key;};
   return {currentGeometryLod,basePlanKey,strokePadding,physicalPlan,territorialPlan,territorialContext,activeCost,navigationMargins,
-    admitView,catalogRequest,clear:clearViewPlans,clearAdmission:()=>{admissionCache=null;}};
+    admitView,catalogRequest,clear:clearViewPlans,clearCatalogSelectionPlans,clearAdmission:()=>{admissionCache=null;}};
 }

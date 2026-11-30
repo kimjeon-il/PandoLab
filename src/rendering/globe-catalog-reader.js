@@ -20,7 +20,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   let speculativeSelectionBytes=0;
   let active=emptySelection,pending=null,preparedSelection=null,prepareRevision=0;
   const marginFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-catalog-memory-recovered')});
-  const counters={selectionsBuilt:0,preparedHits:0,requiredReads:0,marginReads:0,promotions:0,standbyHits:0,prefetchSelections:0,synchronousStandbyHits:0,joinedSelections:0,retainedViewportReads:0,supersededViewportReads:0,unusedSelectionsCached:0};
+  const counters={selectionsBuilt:0,preparedHits:0,requiredReads:0,marginReads:0,promotions:0,standbyHits:0,prefetchSelections:0,synchronousStandbyHits:0,joinedSelections:0,retainedViewportReads:0,supersededViewportReads:0,unusedSelectionsCached:0,synchronousPageSelections:0,reusedTerritorialSources:0,reusedPhysicalSources:0,territorialSourceBuilds:0,physicalSourceBuilds:0,requiredOnlyRequests:0};
   const {catalogRequest,navigationMargins}=planner;
   async function readCatalogPage(page,signal,priority) {
     const row=page.spec,key=page.kind+':'+row.sha256;
@@ -62,6 +62,60 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     }
     return cached&&catalogCovers(cached,request)?cached:null;
   }
+  const samePages=(a,b)=>a.length===b.length&&a.every((id,i)=>id===b[i]);
+  // Reuse the two immutable descriptor sources independently. Only inspect
+  // already accounted active/prepared/standby selections; this adds no
+  // independent resident cache or hidden reference across asynchronous work.
+  function reusableSources(request){
+    let territory=null,physical=null;
+    for(const candidate of [active,preparedSelection,...standby.values()]){
+      if(!candidate?.key)continue;
+      if(!territory&&candidate.territorialSource&&samePages(candidate.historical,request.historical)&&
+        samePages(candidate.territorial,request.territorial))territory=candidate.territorialSource;
+      if(!physical&&candidate.physicalSource&&candidate.context===request.context&&
+        samePages(candidate.physical,request.physical))physical=candidate.physicalSource;
+      if(territory&&physical)break;
+    }
+    return {territory,physical};
+  }
+  function assembleSelection(request,results,sources=reusableSources(request)){
+    const n=request.historical.length,m=n+request.territorial.length;
+    let territorialSource=sources.territory,physicalSource=sources.physical;
+    if(territorialSource)counters.reusedTerritorialSources++;
+    else{
+      const historical=n?collectGlobeHistoryPages(readHistory(),request.historical,results.slice(0,n).map(row=>row.value)):null;
+      const territorial=collectGlobeSpatialPages(spec.territorialCatalog,request.territorial,results.slice(n,m).map(row=>row.value));
+      territorialSource=territorialAssets.createSelection(territorial,historical);counters.territorialSourceBuilds++;
+    }
+    if(physicalSource)counters.reusedPhysicalSources++;
+    else{
+      const physical=collectGlobePhysicalPages(request.context,request.physical,results.slice(m).map(row=>row.value));
+      physicalSource=physicalAssets.createDescriptor(request.context,physical);counters.physicalSourceBuilds++;
+    }
+    counters.selectionsBuilt++;
+    // Retain the original conservative full selection estimate even when
+    // sources are shared. Admission and eviction remain budgeted.
+    return {...request,territorialSource,physicalSource,bytes:catalogBytes(request.pages)};
+  }
+  function assembleReadySelection(request,priority=25){
+    const sources=reusableSources(request);
+    const m=request.historical.length+request.territorial.length,results=[];
+    for(let i=0;i<request.pages.length;i++){
+      // A complete matching retained source is already validated. Its raw
+      // pages may have been evicted; never fetch them again just to assemble.
+      if(i<m?sources.territory:sources.physical){results.push(null);continue;}
+      const page=request.pages[i],entry=pages.peek(page.kind+':'+page.spec.sha256);
+      if(!entry)return null;
+      results.push(entry);
+    }
+    const selection=assembleSelection(request,results,sources);
+    if(priority>=0)for(let i=0;i<results.length;i++){
+      if(!results[i])continue;
+      const page=request.pages[i];pages.claimReady(page.kind+':'+page.spec.sha256);
+    }
+    counters.synchronousPageSelections++;
+    return selection;
+  }
   async function readCatalogSelection(request,signal,priority=20,claim=null) {
     signal?.throwIfAborted();
     if(catalogCovers(active,request))return active;
@@ -74,6 +128,8 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     }
     const bytes=catalogBytes(request.pages);
     if(claim&&bytes>cacheBudget.totalRenderBytes/4)return null;
+    const synchronous=assembleReadySelection(request,priority);
+    if(synchronous)return synchronous;
     // Required pages may exceed a heuristic allowance, but the load gate
     // still bounds real in-flight allocations.
     if(claim){
@@ -96,13 +152,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
       if(catalogCovers(active,request))return build.selection=active;
       const ready=findStandby(request);
       if(ready)return build.selection=ready;
-      const n=request.historical.length,m=n+request.territorial.length;
-      const historical=n?collectGlobeHistoryPages(readHistory(),request.historical,results.slice(0,n).map(row=>row.value)):null;
-      const territorial=collectGlobeSpatialPages(spec.territorialCatalog,request.territorial,results.slice(n,m).map(row=>row.value));
-      const physical=collectGlobePhysicalPages(request.context,request.physical,results.slice(m).map(row=>row.value));
-      counters.selectionsBuilt++;
-      return build.selection={...request,territorialSource:territorialAssets.createSelection(territorial,historical),
-        physicalSource:physicalAssets.createDescriptor(request.context,physical),bytes};
+      return build.selection=assembleSelection(request,results);
     }finally{
       if(--build.users===0&&selectionBuilds.get(buildKey)===build)selectionBuilds.delete(buildKey);
     }
@@ -151,9 +201,11 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     const previous=pending;pending=null;marginFailures.clear();clearPrepared();
     previous?.controller.abort();
   }
-  function navigationCatalogRequests(prepared,identity,visibility=null) {
-    const needed=catalogRequest(prepared,identity,visibility,0);
-    const scene=readScene();
+  function navigationCatalogRequests(prepared,identity,visibility=null,needed=catalogRequest(prepared,identity,visibility,0),scene=readScene()) {
+    // An uncovered viewport needs exactly the mandatory pages first.
+    // Margin probes cannot improve the current frame and must not be
+    // repeated on every retry while the mandatory selection is absent.
+    if(!catalogCovers(active,needed))return {needed,guard:needed,padded:needed};
     const requiredKeys=new Set(needed.pages.map(page=>page.kind+':'+page.spec.sha256));
     const marginLimit=Math.min(cacheBudget.neighborBytes,cacheBudget.totalRenderBytes/4);
     for(const padding of scene.recovering||scene.ready===false||scene.temporalPending?[]:navigationMargins()){
@@ -168,7 +220,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     return {needed,guard:needed,padded:needed};
   }
   function ensure(prepared,identity){
-    const {needed,guard,padded}=navigationCatalogRequests(prepared,identity);
+    const needed=catalogRequest(prepared,identity,null,0);
     const covered=catalogCovers(active,needed),scene=readScene();
     const sameContext=job=>job.generation===scene.generation&&job.territoryKey===prepared.key&&job.request.context.identity===identity;
     if(pending&&!sameContext(pending)){pending.controller.abort();pending=null;counters.supersededViewportReads++;}
@@ -183,8 +235,16 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
         if(pending)counters.retainedViewportReads++;
         counters.standbyHits++;counters.synchronousStandbyHits++;return active;
       }
+      if(!pending||pending.request.key!==needed.key){
+        try{
+          const synchronous=assembleReadySelection(needed);
+          if(synchronous){activate(synchronous);return active;}
+        }catch(cause){onRequiredError(cause);return null;}
+      }
+      counters.requiredOnlyRequests++;
     }
     if(covered&&scene.ready===false)return active;
+    const {guard,padded}=navigationCatalogRequests(prepared,identity,null,needed,scene);
     if(catalogCovers(active,guard))return active;
     // A covered viewport has no deadline for its optional margin. Do not
     // restart an already admitted read just because the guard moved.
