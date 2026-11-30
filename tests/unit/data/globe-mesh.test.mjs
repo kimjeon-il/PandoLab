@@ -183,8 +183,8 @@ test('indexed point texture keeps six coordinate words per point and pads only t
   assert.equal(resource.bytes,resource.texture.image.data.byteLength);
 });
 
-test('outline chunks index owner memberships and retain only selected point words',async()=>{
-  const {indexGlobeOutlineChunks,buildGlobeOutlinePointSubset,outlineInstanceCapacity}=await import('../../../src/rendering/globe-outline-cache.js');
+test('outline chunks index owner memberships and select fixed source blocks',async()=>{
+  const {indexGlobeOutlineChunks,globeOutlineBlockMask}=await import('../../../src/rendering/globe-outline-cache.js');
   const {globeStrokeRange}=await import('../../../src/rendering/globe-spatial-partition.js');
   const source=decodeGlobeStrokes(encodeGlobeStrokes([0,0,1,0,1,0,2,0,2,0,3,0,3,0,4,0],null,[],Uint16Array.of(0,1,0,2)));
   const packet={...source,spatialParts:[{packet:globeStrokeRange(source,0,2)},{packet:globeStrokeRange(source,2,4)}]};
@@ -192,18 +192,9 @@ test('outline chunks index owner memberships and retain only selected point word
   assert.deepEqual(index.groupsBySlot.get(1),[0,1]);
   assert.deepEqual(index.chunksByGroup[0].map(row=>[row.chunkId,row.count,row.ranges]),[[0,1,[[0,1]]],[1,1,[[0,1]]]]);
   assert.equal(index.chunksByGroup[2][0].chunkId,1);
-  const subset=buildGlobeOutlinePointSubset(source,[[0,1],[2,3]]);
-  assert.equal(subset.count,2);
-  assert.deepEqual([...subset.segmentOffsets],[0,-1,1,-1]);
-  assert.deepEqual([...subset.endpointIndices],[0,1,2,3]);
-  const originalWords=new Uint32Array(source.points.buffer,source.points.byteOffset,source.points.length);
-  const subsetWords=new Uint32Array(subset.points.buffer);
-  for(const [offset,sourceId] of [0,1,2,3].entries()){
-    assert.deepEqual(subsetWords.subarray(offset*6,offset*6+6),originalWords.subarray(sourceId*6,sourceId*6+6));
-  }
-  assert.equal(outlineInstanceCapacity(0,70,8192),128);
-  assert.equal(outlineInstanceCapacity(1024,400,8192),1024);
-  assert.equal(outlineInstanceCapacity(1024,200,8192),256);
+  const roles=new Map([[0,{row:{ranges:[[0,1],[4,7]]}}],[2,{row:{ranges:[[8,9]]}}]]);
+  assert.deepEqual([...globeOutlineBlockMask(10,2,roles)],[1,0,1,1,1]);
+  roles.delete(2);assert.deepEqual([...globeOutlineBlockMask(10,2,roles)],[1,0,1,1,0]);
 });
 
 test('incremental stroke merge consumes packets in exact source order',async()=>{

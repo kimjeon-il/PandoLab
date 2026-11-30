@@ -247,9 +247,10 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     const texture=state.texture,{width,height,data}=texture.image,rects=mergeLabelTextureRects(state.rects);
     if (!state.uploaded)return false;
     const area=rects.reduce((sum,row)=>sum+row.width*row.height,0);
-    if (!renderer?.copyTextureToTexture||area>=width*height*.6||rects.length>(gpuFrameBudget?.stats().limits.uploadOperations??64)) {restoreTexture(state);return uploadFull(state);}
-    const bytesPerTexel=data.byteLength/(width*height),bytes=area*bytesPerTexel;
-    if (gpuFrameBudget&&!gpuFrameBudget.admitUpload(bytes,rects.length))return false;
+    if (!renderer?.copyTextureToTexture||area>=width*height*.6||rects.length>32) {
+      state.rects.length=0;state.pendingFull=true;state.texture.needsUpdate=true;renderer.initTexture(state.texture);return state.uploaded;
+    }
+    const bytesPerTexel=data.byteLength/(width*height);
     state.rects.length=0;
     textureCopier.copy(texture,rects,pixels=>{counters.partialUploads++;counters.partialUploadBytes+=pixels*bytesPerTexel;});
     return true;

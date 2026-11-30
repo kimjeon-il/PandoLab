@@ -32,8 +32,9 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
     const lod=publishedPhysical.plan.lod;
     if(lod!==currentGeometryLod())return null;
     const context=territorialContext(territories,null,lod);
-    const base=territorialPlan(territories,padding,null,lod,admission.selection);
-    const water=physicalPlan(publishedPhysical.spec.identity,padding,null,lod,admission.selection);
+    const known=padding===0&&admission.context===context&&admission.lod===lod?admission:null;
+    const base=known?.base??territorialPlan(territories,padding,null,lod,admission.selection);
+    const water=known?.physical??physicalPlan(publishedPhysical.spec.identity,padding,null,lod,admission.selection);
     if (publishedBase.context!==context||!globeChunkSetContains(publishedBase.plan,base)||
         !physicalAssets.covers(publishedPhysical.plan,water))return null;
     // The already published coherent pair has paid its admission cost.
@@ -209,7 +210,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
     if(hasGuard){viewFailures.clear();return true;}
     const covers=(target,required)=>target.context===required.context&&globeChunkSetContains(target.base,required.base)&&physicalAssets.covers(target.physical,required.physical);
     if(pendingView&&pendingView.context===admission.context&&pendingView.physical.spec.identity===admission.physical.spec.identity&&
-       (covered||retained||covers(pendingView,admission))){
+       covers(pendingView,admission)&&(!(covered||retained)||covers(pendingView,guard))){
       if(!covered&&!retained){
         territorialAssets.promote(admission.base,25);physicalAssets.promote(admission.physical,25);
       }

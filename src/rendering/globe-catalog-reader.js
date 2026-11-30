@@ -88,7 +88,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     for(const padding of scene.recovering||scene.ready===false||scene.temporalPending?[]:navigationMargins()){
       const padded=catalogRequest(prepared,identity,visibility,padding);
       if(catalogBytes(padded.pages)<=cacheBudget.totalRenderBytes/4)
-        return {needed,guard:catalogRequest(prepared,identity,visibility,padding/2),padded};
+        return {needed,guard:catalogRequest(prepared,identity,visibility,Math.ceil(padding*2/3)),padded};
     }
     return {needed,guard:needed,padded:needed};
   }
@@ -97,8 +97,15 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     const covered=catalogCovers(active,needed);
     if(covered&&readScene().ready===false)return active;
     if(catalogCovers(active,guard))return active;
-    if(pending&&covered)return active;
-    if(pending?.required&&!covered&&catalogCovers(pending.request,needed))return null;
+    if(pending&&catalogCovers(pending.request,needed)){
+      if(!covered){
+        pending.required=true;
+        for(const page of needed.pages)if(pages.promote(page.kind+':'+page.spec.sha256,25))counters.promotions++;
+        return null;
+      }
+      // Keep useful in-flight work, not a margin for a viewport already left.
+      if(catalogCovers(pending.request,guard))return active;
+    }
     if(covered&&(catalogCovers(active,padded)||!marginFailures.allow(padded.key,false)))return active;
     const request=covered?padded:needed,priority=covered?5:25;
     const previous=pending,controller=new AbortController(),job={controller,request,required:!covered,generation:readScene().generation};

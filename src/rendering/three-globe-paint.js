@@ -23,7 +23,7 @@ export function globeHydroTextureRects(slots, width) {
 export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,countryCount,hydroCount,borderCount,maxPointTextureSize,readPalette}){
   const countryWidth = Math.min(maxPointTextureSize, Math.max(1, countryCount)), countryHeight = Math.ceil(Math.max(1, countryCount)/countryWidth);
   const channels = new Uint8Array(countryWidth*countryHeight*4);
-  let borderPaintDirty=true;
+  let borderPaintDirty=true,borderUploaded=false;
   const borderWidth=Math.min(maxPointTextureSize,borderCount),borderHeight=Math.ceil(borderCount/borderWidth);
   if(borderHeight>maxPointTextureSize)throw Error('Globe border palette exceeds texture capacity');
   const borderBytes=new Uint8Array(borderWidth*borderHeight).fill(255);
@@ -31,8 +31,8 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
   const borderUniforms={borderVisibility:{value:borderTexture},borderSize:{value:new THREE.Vector2(borderWidth,borderHeight)},borderCount:{value:borderCount}};
   function flushBorderPaint(){
     if(!borderPaintDirty)return true;
-    if(!gpuFrameBudget.admitUpload(borderBytes.byteLength,1,{required:true}))return false;
-    borderTexture.needsUpdate=true;renderer.initTexture(borderTexture);borderPaintDirty=false;return true;
+    if(!borderUploaded&&!gpuFrameBudget.admitUpload(borderBytes.byteLength,1,{required:true}))return false;
+    borderTexture.needsUpdate=true;renderer.initTexture(borderTexture);borderPaintDirty=false;borderUploaded=true;return true;
   }
   const texture = createGlobeDataTexture(THREE, channels, countryWidth, countryHeight);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -54,7 +54,7 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
   const reusableColor = new THREE.Color(), highlightColor = new THREE.Color();
   function restore() {
     countryTextureUploaded=false;countryPendingFull=true;texture.clearUpdateRanges();
-    hydroUploaded=false;hydroPendingFull=true;hydroDirtySlots.clear();borderPaintDirty=true;
+    hydroUploaded=false;hydroPendingFull=true;hydroDirtySlots.clear();borderPaintDirty=true;borderUploaded=false;
   }
   function setCountryPaint(paint, {full = false} = {}) {
     // Keep unconsumed full and partial writes across deferred frames.
@@ -72,7 +72,7 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
   function flushCountryPaint() {
     if (!countryPendingFull&&!countryDirtySlots.size)return true;
     const full=countryPendingFull,bytes=full?channels.byteLength:countryDirtySlots.size*4;
-    if (!gpuFrameBudget.admitUpload(bytes,1,{required:true}))return false;
+    if (!countryTextureUploaded&&!gpuFrameBudget.admitUpload(bytes,1,{required:true}))return false;
     texture.clearUpdateRanges();
     if (countryTextureUploaded&&!full)for (const slot of countryDirtySlots)texture.addUpdateRange(slot*4,4);
     texture.needsUpdate=true;renderer.initTexture(texture);return true;
@@ -97,20 +97,16 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
   }
   function flushHydroPaint() {
     if (hydroPendingFull) {
-      if (!gpuFrameBudget.admitUpload(hydroBytes.byteLength,1,{required:true}))return false;
+      if (!hydroUploaded&&!gpuFrameBudget.admitUpload(hydroBytes.byteLength,1,{required:true}))return false;
       hydroTexture.needsUpdate=true;renderer.initTexture(hydroTexture);return true;
     }
     if (!hydroDirtySlots.size)return true;
     const rects=globeHydroTextureRects(hydroDirtySlots,hydroWidth),area=rects.reduce((sum,row)=>sum+row.width*row.height,0);
     if (!hydroUploaded) {hydroPendingFull=true;return flushHydroPaint();}
-    const limits=gpuFrameBudget.stats().limits;
-    // Several rectangles can exceed the frame allowance even on an empty
-    // frame. In that case the indivisible, existing full texture is safer.
-    if (rects.length>limits.uploadOperations||rects.length>1&&area>limits.uploadBytes||area>=hydroBytes.length*.6||!renderer.copyTextureToTexture) {
-      if (!gpuFrameBudget.admitUpload(hydroBytes.byteLength,1,{required:true}))return false;
+    // Existing palette updates are part of the current draw, not new work.
+    if (rects.length>32||area>=hydroBytes.length*.6||!renderer.copyTextureToTexture) {
       hydroPendingFull=true;hydroTexture.needsUpdate=true;renderer.initTexture(hydroTexture);return true;
     }
-    if (!gpuFrameBudget.admitUpload(area,rects.length,{required:true}))return false;
     hydroCopier.copy(hydroTexture,rects,pixels=>{hydroUploadStats.partialUploads++;hydroUploadStats.partialBytes+=pixels;});
     hydroDirtySlots.clear();return true;
   }

@@ -22,7 +22,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
   function currentGeometryLod(){return selectGlobeLod({zoom:readView().view.zoom,enabled:lodEnabled});}
   const territoryPlans=new Map(),physicalPlans=new Map(),planKeys=new WeakMap();
   let admissionCache=null;
-  const stableTerritoryPlans=new Map(),stablePhysicalPlans=new Map(),catalogRequests=new Map();
+  const stableTerritoryPlans=new Map(),stablePhysicalPlans=new Map(),catalogRequests=new Map(),stableCatalogRequests=new Map();
   const zoomThresholds=new WeakMap();
   function zoomBand(source,rows,extra=null,otherRows=[]){
     const zoom=readView().view.zoom;
@@ -50,7 +50,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     if(cache.size>=24)cache.delete(cache.keys().next().value);
     cache.set(key,value);return value;
   }
-  function clearViewPlans() {territoryPlans.clear(); physicalPlans.clear(); catalogRequests.clear();admissionCache=null;stableTerritoryPlans.clear();stablePhysicalPlans.clear();}
+  function clearViewPlans() {territoryPlans.clear(); physicalPlans.clear(); catalogRequests.clear();admissionCache=null;stableTerritoryPlans.clear();stablePhysicalPlans.clear();stableCatalogRequests.clear();}
   const strokePadding = () => {
     const palette=paint.currentPalette(),{viewport}=readView();
     let width = Math.max(1, Number(palette.strokes.country.width)||1, (Number(palette.strokes.river.width)||1)*3);
@@ -85,12 +85,17 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     return internPlan(stableTerritoryPlans,JSON.stringify([key,basePlanKey(rows)]),rows);
     });
   }
-  const activeCost=(base,physical)=>sumGlobeCosts(estimateGlobePlanCost(base),estimateGlobePlanCost(physical.rows));
+  const planCosts=new WeakMap(),combinedCosts=new WeakMap();
+  const costOf=rows=>{let cost=planCosts.get(rows);if(!cost){cost=estimateGlobePlanCost(rows);planCosts.set(rows,cost);}return cost;};
+  const activeCost=(base,physical)=>{
+    let costs=combinedCosts.get(base);if(!costs){costs=new WeakMap();combinedCosts.set(base,costs);}
+    let cost=costs.get(physical.rows);if(!cost){cost=sumGlobeCosts(costOf(base),costOf(physical.rows));costs.set(physical.rows,cost);}return cost;
+  };
   // Retain a regional window rather than a tightly fitted viewport. The
-  // inner half is the only threshold for requesting a replacement window.
+  // inner two-thirds is the threshold for requesting a replacement window.
   function navigationMargins(){
     const {viewport}=readView();
-    const outer=Math.round(Math.max(256,Math.min(640,Math.min(viewport.width,viewport.height)*.75)));
+    const outer=Math.round(Math.max(384,Math.min(1024,Math.min(viewport.width,viewport.height))));
     return [outer,Math.ceil(outer/2),Math.ceil(outer/4)];
   }
   function admitView(prepared,identity,visibility,selection){
@@ -136,7 +141,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
         const padded=build(padding);
         if(!padded.memoryOverBudget){
           margin=padded;
-          guardPadding=padding/2;guard=build(guardPadding);
+          guardPadding=Math.ceil(padding*2/3);guard=build(guardPadding);
           break;
         }
       }
@@ -164,7 +169,8 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     const pages=[...historical.map(id=>({kind:'catalog-page',id,spec:historyDirectory.pages[id].spec})),
       ...territorial.map(id=>({kind:'spatial-catalog-page',id,spec:spec.territorialCatalog.pages[id].spec})),
       ...physical.map(id=>({kind:'spatial-catalog-page',id,spec:context.catalog.pages[id].spec}))];
-    return {key:JSON.stringify([identity,historical,territorial,physical]),historical,territorial,physical,context,pages};
+    const key=JSON.stringify([identity,historical,territorial,physical]);
+    return internPlan(stableCatalogRequests,key,{key,historical,territorial,physical,context,pages});
     });
   }
   const basePlanKey = rows => {let key = planKeys.get(rows); if (key===undefined) {key = globeChunkPlanKey(rows); planKeys.set(rows, key);}return key;};

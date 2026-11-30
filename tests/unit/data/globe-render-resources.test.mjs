@@ -971,16 +971,14 @@ test('catalog margin memory failure retries after real headroom returns without 
  owner.dispose();ledger.dispose();
 });
 
-test('unchanged outline owner bytes do not require a dynamic upload on reactivation',async()=>{
-  const {planGlobeOutlineRoleWrites}=await import('../../../src/rendering/globe-outline-cache.js');
-  const groups=Uint16Array.of(2,2,3,3,2,3),roles=new Map([[2,{code:2}],[3,{code:4}]]);
-  const ranges=Uint32Array.of(0,3,4,6),output=Uint16Array.of(2,2,4,2,4,0);
-  assert.deepEqual(planGlobeOutlineRoleWrites(ranges,groups,roles,output),[]);
-  roles.set(3,{code:3});
-  const writes=planGlobeOutlineRoleWrites(ranges,groups,roles,output);
-  assert.deepEqual(writes,[{first:2,end:3,offset:2,code:3},{first:4,end:5,offset:4,code:3}]);
-  for(const {first,end,code}of writes)output.fill(code,first,end);
-  assert.deepEqual(planGlobeOutlineRoleWrites(ranges,groups,roles,output),[]);
+test('outline roles change only the owner palette, not immutable segment data',async()=>{
+  const {updateGlobeOutlineRoleBytes}=await import('../../../src/rendering/globe-outline-cache.js');
+  const bytes=Uint8Array.of(0,0,2,4),before=new Map([[2,2],[3,4]]);
+  assert.equal(updateGlobeOutlineRoleBytes(bytes,before,before),false);
+  const next=new Map([[3,3]]);
+  assert.equal(updateGlobeOutlineRoleBytes(bytes,before,next),true);
+  assert.deepEqual([...bytes],[0,0,0,3]);
+  assert.equal(updateGlobeOutlineRoleBytes(bytes,next,next),false);
 });
 
 test('frame snapshot readback skips motion and unchanged settled views',async()=>{

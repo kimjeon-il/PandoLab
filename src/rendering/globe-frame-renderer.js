@@ -117,7 +117,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     // a replacement admission, transition-cost calculation, or new GPU
     // batch plan. Prove coverage against the complete indexed catalog.
     if(moving&&!optionalPressureBlocked&&canRetainPublishedWorld()&&!paint.needsUpdate()&&
-      !geometry.pendingView&&!catalog.pending&&geometry.basePrepared===geometry.publishedBase&&geometry.physical===geometry.publishedPhysical&&
+      geometry.basePrepared===geometry.publishedBase&&geometry.physical===geometry.publishedPhysical&&
       lastAdmission?.selection===catalog.active&&lastAdmission?.guardPadding>0&&currentGeometryLod()===geometry.publishedPhysical.plan.lod){
       const guard=lastAdmission.guardPadding??0;
       if(catalogCovers(catalog.active,catalogRequest(geometry.territories,geometry.physical.spec.identity,null,guard))){

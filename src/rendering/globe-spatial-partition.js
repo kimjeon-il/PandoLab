@@ -229,7 +229,7 @@ export function prepareGlobeSpatialPacket(packet, {outline = false} = {}) {
   for (let first = 0; first<packet.count; first+=batchSize) {
     const end = Math.min(packet.count, first+batchSize);
     const part = share?globeStrokeRange(packet, first, end):compactGlobeStrokeRange(packet, first, end);
-    parts.push({first, end, packet:part, index:buildGlobeSpatialIndex(part,{drawBlockSize:outline?0:4096})});
+    parts.push({first, end, packet:part, index:buildGlobeSpatialIndex(part,{drawBlockSize:outline?512:4096})});
   }
   return {...packet, spatialParts:parts, spatialBounds:globeSpatialUnion(parts.map(row => row.index.rootBounds))};
 }
@@ -237,7 +237,7 @@ export function prepareGlobeSpatialPacket(packet, {outline = false} = {}) {
 // Select conservative, immutable source-order draw runs. Adjacent admitted
 // blocks (including consecutive source packets in a merged mesh) share one
 // draw. Never clip or alter coordinates, ownership, or primitive indices.
-export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0){
+export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,blockVisible=null){
   if(!index?.count||!index.rootBounds||!cull(index.rootBounds))return 0;
   const {drawBlocks,count}=index;
   let selected=0;
@@ -246,10 +246,10 @@ export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0){
     if(out.length&&out[out.length-1]===first)out[out.length-1]=end;
     else out.push(first,end);
   }
-  if(!drawBlocks){append(0,count);return count;}
+  if(!drawBlocks){if(blockVisible&&!blockVisible(0))return 0;append(0,count);return count;}
   const {size,bounds}=drawBlocks;
   for(let first=0,at=0;first<count;first+=size,at+=6){
-    if(!cull(bounds,at))continue;
+    if((blockVisible&&!blockVisible(at/6))||!cull(bounds,at))continue;
     const end=Math.min(count,first+size);append(first,end);selected+=end-first;
   }
   return selected;

@@ -50,6 +50,8 @@ const vertexShader = `
   #ifdef OUTLINE_OWNERS
     attribute float ownerGroup;
     uniform vec2 outlineStyles[5];
+    uniform sampler2D outlineRoles;
+    uniform vec2 outlineRoleSize;
     varying float strokeAlpha;
   #endif
   #ifdef RIVER_PALETTE
@@ -77,7 +79,9 @@ const vertexShader = `
       strokeRadius *= mix(sourceWidth, max(1.5, sourceWidth), clamp(4.0 - zoom, 0.0, 1.0));
     #endif
     #ifdef OUTLINE_OWNERS
-      vec2 style = outlineStyles[int(ownerGroup + 0.5)];
+      vec2 pixel = vec2(mod(ownerGroup,outlineRoleSize.x),floor(ownerGroup/outlineRoleSize.x));
+      int code = int(texture2D(outlineRoles,(pixel+0.5)/outlineRoleSize).r*255.0+0.5);
+      vec2 style = outlineStyles[code];
       strokeRadius = style.x;
       strokeAlpha = style.y;
       if (strokeRadius <= 0.0 || strokeAlpha <= 0.0) return;
