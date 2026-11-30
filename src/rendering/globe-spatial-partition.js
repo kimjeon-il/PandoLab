@@ -67,6 +67,20 @@ function globeCullPlanes(frame,width,height,padding) {
 // surface's culler or make a camera-dependent buffer. Compare against the
 // current planes once they already exist, without reconstructing them.
 const cullStates=new WeakMap();
+const l1=(a,b)=>Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])+Math.abs(a[2]-b[2]);
+function sameCullFrame(a,b){
+  return !!b&&a.frame===b.frame&&a.width===b.width&&a.height===b.height&&a.padding===b.padding;
+}
+function cullDelta(from,to){
+  const cached=to.deltas?.get(from);if(cached)return cached;
+  let normal=0,offset=0;
+  for(let i=0;i<from.planes.length;i++){
+    normal=Math.max(normal,l1(from.planes[i][0],to.planes[i][0]));
+    offset=Math.max(offset,Math.abs(from.planes[i][1]-to.planes[i][1]));
+  }
+  const result={normal,offset,eye:l1(from.eye,to.eye),epsilon:Math.abs(from.epsilon-to.epsilon)};
+  (to.deltas??=new WeakMap()).set(from,result);return result;
+}
 function trackGlobeCuller(state,rootBounds=null){
   const {frame,width,height,padding,eye,epsilon,planes}=state;
   let clearance=Infinity,extent=0;
@@ -92,22 +106,22 @@ function trackGlobeCuller(state,rootBounds=null){
     // Full containment is a distinct decision: certify both accepting and
     // rejecting witnesses so a previously skipped subtree stays valid.
     let margin=minDot(bounds,eye,at)-maxNormSquared(bounds,at)+epsilon;
-    if(margin<0){clearance=Math.min(clearance,-margin);return false;}
+    // A failed containment test is not a selection decision: its
+    // descendants were examined and their decisions certify the result.
+    if(margin<0)return false;
     let accepted=margin;
     for(const [normal,offset] of planes){
       margin=minDot(bounds,normal,at)-offset;
-      if(margin<0){clearance=Math.min(clearance,-margin);return false;}
+      if(margin<0)return false;
       accepted=Math.min(accepted,margin);
     }
     clearance=Math.min(clearance,accepted);return true;
   };
   function stable(next){
     if(!next||next.padding!==padding)return false;
-    if(next.frame===frame&&next.width===width&&next.height===height)return true;
-    const difference=(a,b)=>extent*(Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])+Math.abs(a[2]-b[2]));
-    let delta=difference(eye,next.eye)+Math.abs(epsilon-next.epsilon);
-    for(let i=0;i<planes.length;i++)delta=Math.max(delta,
-      difference(planes[i][0],next.planes[i][0])+Math.abs(planes[i][1]-next.planes[i][1]));
+    if(sameCullFrame(state,next))return true;
+    const change=cullDelta(state,next);
+    const delta=Math.max(extent*change.eye+change.epsilon,extent*change.normal+change.offset);
     return Number.isFinite(delta)&&delta+1e-12<clearance;
   }
   test.stableAgainst=next=>stable(cullStates.get(next));
@@ -132,6 +146,17 @@ export function createGlobeRangeCuller(frame,width,height,padding=0,{track=false
     return true;
   };
   test.track=rootBounds=>trackGlobeCuller(state,rootBounds);
+  test.sameFrameAs=prior=>sameCullFrame(state,cullStates.get(prior));
+  // Collect a new whole-batch proof only when the recent camera change is
+  // small enough to make reuse likely. This affects CPU work only, never
+  // the selected geometry, precision, padding or layer visibility.
+  test.shouldTrack=prior=>{
+    const from=cullStates.get(prior);if(!from)return true;
+    if(from.padding!==padding||from.width!==width||from.height!==height)return false;
+    const delta=cullDelta(from,state);
+    const distance=frame.distance??Math.max(1e-6,Math.hypot(...eye)-1);
+    return Math.max(delta.eye+delta.epsilon,delta.normal+delta.offset)*frame.focal/Math.max(1e-6,distance)<=1.5;
+  };
   cullStates.set(test,state);return test;
 }
 
@@ -172,7 +197,7 @@ function mortonCode(bounds) {
 // source ID. Preserve painter order between distinct owner runs when
 // rendering colors may differ (territories, lakes, highlighted rivers).
 export const GLOBE_DRAW_RANGE_POLICY=Object.freeze({maxPrimitives:512,minPrimitives:32,maxSpan:.025});
-export const GLOBE_DRAW_GAP_POLICY=Object.freeze({mesh:512,stroke:512,maxExtraRatio:1/4});
+export const GLOBE_DRAW_GAP_POLICY=Object.freeze({mesh:1024,stroke:512,maxExtraRatio:1/4});
 
 // Variable-length, source-contiguous leaves from the same bounds pass as
 // Morton sorting. A small lower bound prevents fragmented/long primitives
@@ -439,25 +464,28 @@ export function createGlobeDrawOwnerFilter(parts,visibility){
 // Cache selection and merged runs per immutable source batch. The culler
 // proves the prior decisions are still valid; otherwise recompute.
 export function createGlobeDrawSelection(parts,{visibility=null,maxGap=0,bounds=globeSpatialUnion(parts.map(row=>row.index.rootBounds))}={}){
-  const ranges=[],readFilter=createGlobeDrawOwnerFilter(parts,visibility);
-  let priorFilter=null,priorEnabled=null,tracker=null,result=null;
+  const ranges=[],scratch=[],readFilter=createGlobeDrawOwnerFilter(parts,visibility);
+  let priorFilter=null,priorEnabled=null,priorCull=null,tracker=null,result=null;
   function select(cull,enabled=true,externalFilter=null){
     const filter=externalFilter??readFilter();
     if(result&&enabled===priorEnabled&&filter===priorFilter&&
-      (!enabled||tracker?.stableAgainst(cull))){
-      result.reused=true;return result;
+      (!enabled||cull.sameFrameAs?.(priorCull)||tracker?.stableAgainst(cull))){
+      result.reused=true;result.changed=false;return result;
     }
-    tracker=cull.track?.(bounds)??null;
+    tracker=enabled&&(!cull.shouldTrack||cull.shouldTrack(priorCull))?cull.track?.(bounds)??null:null;
     const admit=tracker??cull;
-    ranges.length=0;
+    scratch.length=0;
     if(enabled&&bounds&&(parts.length===1||admit(bounds))){
       for(let i=0;i<parts.length;i++){
         const {index,offset=0}=parts[i];
-        appendGlobeVisibleDrawRanges(index,admit,ranges,offset,filter?.masks[i]??null);
+        appendGlobeVisibleDrawRanges(index,admit,scratch,offset,filter?.masks[i]??null);
       }
     }
-    priorFilter=filter;priorEnabled=enabled;
-    result={ranges,...mergeGlobeDrawGaps(ranges,maxGap,GLOBE_DRAW_GAP_POLICY.maxExtraRatio,filter?.canMerge),reused:false};
+    const merged=mergeGlobeDrawGaps(scratch,maxGap,GLOBE_DRAW_GAP_POLICY.maxExtraRatio,filter?.canMerge);
+    const changed=!result||ranges.length!==scratch.length||scratch.some((value,i)=>ranges[i]!==value);
+    if(changed){ranges.length=0;for(const value of scratch)ranges.push(value);}
+    priorFilter=filter;priorEnabled=enabled;priorCull=cull;
+    result={ranges,...merged,reused:false,changed};
     return result;
   }
   return {select};

@@ -100,7 +100,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       set visible(value) {
         if (disposed||enabled===Boolean(value))return;
         enabled = Boolean(value);
-        if(enabled){resource.lastUsed=performance.now();activeSpatialResources.add(resource);if(!strokeParts)for(const mesh of objects)scene.add(mesh);}
+        if(enabled){resource.lastUsed=performance.now();activeSpatialResources.add(resource);}
         else {
           activeSpatialResources.delete(resource);
           if(strokeParts)for(const part of strokeParts){
@@ -161,9 +161,9 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       for(const part of drawParts){
         const {rangeViews,selection,direct,visible:previous,next}=part;
         stats.ranges+=rangeViews.count;
-        const {ranges,submitted,extra,savedDraws,reused}=selection.select(cull,visible);
+        const {ranges,submitted,extra,savedDraws,reused,changed}=selection.select(cull,visible);
         if(reused)stats.reusedDrawSelections++;else stats.drawSelections++;
-        if(!reused||!part.applied){
+        if(changed||!part.applied){
           if(updateGlobeStrokeRangeViews(scene,rangeViews,ranges,previous,next))meshLedger.mark(resource);
           part.applied=true;
         }
@@ -205,14 +205,15 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     const selection=createGlobeDrawSelection(parts,{bounds,maxGap:GLOBE_DRAW_GAP_POLICY.mesh,visibility:style==='country'?paint.countryVisibility:null});
     const resource=spatialResource([mesh],material,(getCuller,currentZoom,stats)=>{
       stats.triangles+=count;stats.ranges+=blockCount;
-      const {ranges,submitted,extra,savedDraws,reused}=selection.select(getCuller(0),count>0&&currentZoom>=minZoom);
+      const {ranges,submitted,extra,savedDraws,reused,changed}=selection.select(getCuller(0),count>0&&currentZoom>=minZoom);
       if(reused)stats.reusedDrawSelections++;else stats.drawSelections++;
       stats.mergedGapTriangles+=extra;stats.savedDrawCalls+=savedDraws;
       mesh.visible=submitted>0;
       if(mesh.visible){
+        if(mesh.parent!==scene)scene.add(mesh);
         // Existing groups need no writes while the selection is valid.
         const n=ranges.length/2;
-        if(!reused){
+        if(changed){
           const groups=geometry.groups;groups.length=Math.min(groups.length,n);
           for(let i=0;i<n;i++){
             const start=ranges[i*2]*3,length=(ranges[i*2+1]-ranges[i*2])*3;
@@ -221,7 +222,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
           }
         }
         stats.submittedTriangles+=submitted;stats.visibleRanges+=n;stats.meshDrawCalls+=n;
-      }
+      }else if(mesh.parent===scene)scene.remove(mesh);
       return true;
     },[],packet);
     return resource;

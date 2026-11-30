@@ -152,7 +152,7 @@ export function createGlobeTextureCopier(THREE, renderer) {
 // A dedicated target and shader avoid touching the published canvas, the
 // actual selection uniforms or palette-upload acknowledgements.
 export function createGlobeGpuPreparation(THREE,{renderer,camera,gpuFrameBudget}){
-  let warmAttributes=new WeakSet(),warmTextures=new WeakSet(),compiledMaterials=new WeakSet();
+  let warmAttributes=new WeakSet(),warmTextures=new WeakSet(),compiledMaterials=new WeakSet(),warmMeshes=new WeakSet();
   let stage=null,target=null,uploadMaterial=null,revision=0;
   const counters={bufferBytes:0,textureBytes:0,bufferPreparations:0,texturePreparations:0,programPreparations:0};
   function attributes(geometry){
@@ -170,10 +170,11 @@ export function createGlobeGpuPreparation(THREE,{renderer,camera,gpuFrameBudget}
   }
   function prepare(mesh,textures=[],required=true){
     for(const texture of textures)if(texture&&!prepareTexture(texture,required))return false;
+    if(warmMeshes.has(mesh))return true;
     const {geometry}=mesh,materials=Array.isArray(mesh.material)?mesh.material:[mesh.material];
     const pending=[...attributes(geometry)].filter(attribute=>!warmAttributes.has(attribute));
     const programs=materials.filter(material=>!compiledMaterials.has(material));
-    if(!pending.length&&!programs.length)return true;
+    if(!pending.length&&!programs.length){warmMeshes.add(mesh);return true;}
     const bytes=pending.reduce((sum,attribute)=>sum+attribute.array.byteLength,0);
     if(!gpuFrameBudget.admitUpload(bytes,1,{required}))return false;
     stage??=new THREE.Scene();
@@ -213,10 +214,10 @@ export function createGlobeGpuPreparation(THREE,{renderer,camera,gpuFrameBudget}
     }finally{
       stage.remove(proxy);renderer.setRenderTarget(previousTarget);renderer.autoClear=previousAutoClear;
     }
-    return true;
+    warmMeshes.add(mesh);return true;
   }
   function restore(){
-    warmAttributes=new WeakSet();warmTextures=new WeakSet();compiledMaterials=new WeakSet();revision++;
+    warmMeshes=new WeakSet();warmAttributes=new WeakSet();warmTextures=new WeakSet();compiledMaterials=new WeakSet();revision++;
     target?.dispose();target=null;
   }
   return {prepare,restore,revision:()=>revision,stats:()=>({...counters}),dispose(){target?.dispose();uploadMaterial?.dispose();stage=null;target=null;uploadMaterial=null;}};

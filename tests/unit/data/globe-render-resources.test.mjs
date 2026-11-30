@@ -1465,3 +1465,21 @@ test('first GPU preparation uploads immutable storage once before publication an
   budget.beginFrame(4);assert.equal(prepare.prepare(mesh,[texture]),true);assert.equal(draws,2);assert.equal(uploads,2);
   prepare.dispose();geometry.dispose();mesh.material.dispose();
 });
+
+
+test('large camera changes skip expensive proof collection and unchanged draw ranges keep their identity',async()=>{
+  const {buildGlobeSpatialIndex,createGlobeDrawSelection,createGlobeRangeCuller}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const positions=Float32Array.of(1,0,0,1,.001,0,1,0,.001);
+  const packet={positions,residuals:new Float32Array(positions.length),indices:Uint32Array.of(0,1,2),slots:new Uint16Array(3)};
+  const index=buildGlobeSpatialIndex(packet,{drawPolicy:{maxPrimitives:1,minPrimitives:1,maxSpan:.025}});
+  const frame={eye:[3,0,0],right:[0,1,0],up:[0,0,1],forward:[-1,0,0],center:[400,300],focal:900,distance:2};
+  const select=createGlobeDrawSelection([{index}]),a=createGlobeRangeCuller(frame,800,600);
+  assert.equal(select.select(a).changed,true);
+  const move={...frame,eye:[3,.2,0]},b=createGlobeRangeCuller(move,800,600);
+  assert.equal(b.shouldTrack(a),false);
+  const moved=select.select(b);
+  assert.deepEqual(moved.ranges,[0,1]);assert.equal(moved.changed,false);
+  assert.equal(select.select(createGlobeRangeCuller(move,800,600)).reused,true);
+  const reverse={...frame,eye:[-3,0,0],forward:[1,0,0]};
+  const c=select.select(createGlobeRangeCuller(reverse,800,600));assert.equal(c.changed,true);assert.equal(c.submitted,0);
+});

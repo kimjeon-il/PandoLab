@@ -161,14 +161,14 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
         chunk.mask={masks:[globeDrawMaskPrefix(globeOutlineBlockMask(globeDrawRangeStarts(index),chunk.roles))]};
         markChunk(chunk);
       }
-      const {ranges,submitted,reused}=chunk.selection.select(cull,true,chunk.mask);
+      const {ranges,submitted,reused,changed}=chunk.selection.select(cull,true,chunk.mask);
       if(reused)stats.reusedDrawSelections++;else stats.drawSelections++;
       if(!submitted){hideMesh(chunk);continue;}
       const gpu=chunk.gpu??(residentOnly?null:ensureGpu(chunk));
       if(!gpu)continue;
       if(gpuPreparation&&!gpuPreparation.prepare(gpu.rangeViews.views[0],gpu.texture?[gpu.texture.texture]:[],false))continue;
       const {rangeViews,visible,direct,next}=gpu,wasVisible=visible.length>0;
-      const created=!reused||!wasVisible?updateGlobeStrokeRangeViews(scene,rangeViews,ranges,visible,next):0;
+      const created=changed||!wasVisible?updateGlobeStrokeRangeViews(scene,rangeViews,ranges,visible,next):0;
       stats.visibleRanges+=ranges.length/2;stats.strokeDrawCalls+=ranges.length/2;
       stats.submittedSegments+=submitted;if(direct)stats.directStrokeSegments+=submitted;
       if(!wasVisible||created){chunk.lastUsed=lastUsed=performance.now();markChunk(chunk);syncChunk(chunk,true);}
