@@ -366,7 +366,7 @@ test('lossless stroke batches preserve cell and painter order and do not read re
  const batches=batchGlobeStrokeDescriptors(rows,{prefix:'river',byteBudget:1000,maxSources:32});
  assert.deepEqual(batches.map(row=>(row.sources??[row]).map(source=>source.key)),[['a','b'],['c','d'],['unknown']]);
  const catalog=createGlobeChunkCatalog(batches);
- assert.deepEqual(catalog.select(bounds=>bounds[0]>.5,()=>true,0).flatMap(row=>row.sources??[row]).map(row=>row.key),['c','d']);
+ assert.deepEqual(catalog.select(bounds=>bounds[3]>.5,()=>true,0).flatMap(row=>row.sources??[row]).map(row=>row.key),['c','d']);
  const ungrouped=batchGlobeStrokeDescriptors(rows,{byteBudget:150});
  assert.deepEqual(ungrouped.map(row=>row.key),rows.map(row=>row.key));
 });
@@ -385,7 +385,7 @@ test('historical border batches retain each historical owner and do not merge di
  assert.equal(plan.length,4);
  assert.ok(plan.every(row=>!row.sources||row.sources.every(source=>source.historyBorder===row.historyBorder&&source.cell===row.cell)));
  assert.deepEqual(plan.flatMap(row=>row.sources??[row]).map(row=>row.historyBorder),[0,0,0,1,1,1]);
- const local=assets.planHistoryBorders(view,bounds=>bounds[0]>.5,0,selection);
+ const local=assets.planHistoryBorders(view,bounds=>bounds[3]>.5,0,selection);
  assert.deepEqual(local.map(row=>row.historyBorder),[0,1]);
  assets.dispose();
 });
