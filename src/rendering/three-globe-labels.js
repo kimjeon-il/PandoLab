@@ -226,6 +226,19 @@ const equalCoordinate = (a, b) => a?.[0]===b?.[0]&&a?.[1]===b?.[1];
 const sameLabel = (a, b) => a&&b&&labelFields.every(key => a[key]===b[key])&&a.ref?.key===b.ref?.key&&
   equalCoordinate(a.coordinate, b.coordinate)&&a.lines.length===b.lines.length&&a.lines.every((line, i) => line===b.lines[i]);
 
+// Exact placement is already complete. Keep all consumers of that placement
+// in one pass rather than repeatedly filtering/looking up identical runs.
+export function collectGlobeLabelRuns(layout,lookup){
+  const placed=[],readyRows=[],missing=new Map(),desired=new Set();let missingCount=0;
+  for(const row of layout){
+    desired.add(row.atlasKey);
+    const run=lookup(row.atlasKey);
+    if(run){placed.push(row);readyRows.push({...row,...run});}
+    else{missing.set(row.atlasKey,row);missingCount++;}
+  }
+  return {placed,readyRows,missing,desired,missingCount};
+}
+
 export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,viewport,maxTextureSize=2048,byteBudget=renderCacheBudget().labelAtlasBytes,onReady=()=>{},onError=()=>{},createSdfTasks=createGlobeLabelSdfTasks,residency=null,workScheduler=null,gpuFrameBudget=null,gpuPreparation=null}) {
   const rasterOwner = createGlobeLabelRaster(), {canvas:raster, context} = rasterOwner;
   const fontUrl = new URL(GLOBE_LABEL_FONT_PATH, document.baseURI).href;
@@ -647,13 +660,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     }
     const {layout,stats}=layoutCache;layoutStats={...stats,moving,motionLayoutRevision};
     // One exact placement pass supplies SDF demand, ready runs and counts.
-    const nextPlaced=[],readyRows=[],missing=new Map(),desired=new Set();let missingCount=0;
-    for(const row of layout){
-      desired.add(row.atlasKey);
-      const run=cachedRun(row.atlasKey);
-      if(run){nextPlaced.push(row);readyRows.push({...row,...run});}
-      else{missing.set(row.atlasKey,row);missingCount++;}
-    }
+    const {placed:nextPlaced,readyRows,missing,desired,missingCount}=collectGlobeLabelRuns(layout,cachedRun);
     lastComplete=prepareMissing(desired,missing,{moving});
     layoutStats.pending = missingCount;
     // Initial/temporal frames retain the previous label buffers until the
