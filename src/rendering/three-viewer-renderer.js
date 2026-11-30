@@ -359,7 +359,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     initialize,readGeneration:()=>generation,isDisposed:()=>disposed,
     readFrame:()=>({ready,acceptedTerritories,framePreserved,temporalPending:presentation.temporalPending(),publishedMonth,lastAdmission:drawing?.lastAdmission??null}),
     cancelNeighborPrefetch,recoverGeometryPressure,failMapPreparation,reportOptionalError,invalidate,
-    onPickingChanged:()=>{pickingChanged=true;},onOutlineChanged:()=>outlines.invalidatePlan(),onRetentionChanged:()=>{residencyDirty=true;}});
+    onPickingChanged:()=>{pickingChanged=true;},onOutlineChanged:()=>outlines.invalidatePlan(),onRetentionChanged:()=>{residencyDirty=true;gpuLookahead.wake();}});
   const neighbor=createGlobeNeighborPrefetch({spec,history,catalog,planner,territorialAssets,physicalAssets,cacheBudget,residency,
     requests,
     readScene:()=>({disposed,lost,moving:isNavigationMoving(),framePreserved,temporalPending:presentation.temporalPending(),ready,
