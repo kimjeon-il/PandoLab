@@ -1,5 +1,5 @@
 import { createGlobeMesh, globeMeshMaterials, gpuResourceFootprint, createGlobeGpuResidency, disposeGlobeGpuResources } from './globe-gpu-resources.js';
-import { createThreeGlobeStrokes, createGlobeStrokePointTexture, createGlobeStrokeRangeViews, updateGlobeStrokeRangeViews, GLOBE_STROKE_VIEW_BYTES, hydroStyleLookup } from './three-globe-strokes.js';
+import { createGlobeStrokeBatch, createGlobeStrokePointTexture, createGlobeStrokeRangeViews, updateGlobeStrokeRangeViews, GLOBE_STROKE_VIEW_BYTES, hydroStyleLookup } from './three-globe-strokes.js';
 import { createGlobeOutlineCache } from './globe-outline-cache.js';
 import { useDirectGlobeStrokeAttributes, createDirectGlobeStrokePacket, groupGlobeGpuMeshes, combineGlobeDrawMeshes, globeGpuContentKey, uniqueGlobeGpuKey } from './globe-gpu-batches.js';
 import { renderPacketBuffers, touchRenderCache } from './render-cache-budget.js';
@@ -78,7 +78,6 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     }
     const resource = {
       material,update,lastUsed:performance.now(),
-      hideObjects() {for (const mesh of allObjects())mesh.visible=false;},
       setOrder(order,span=0){
         if(strokeParts){
           const step=span/Math.max(1,strokeParts.length);
@@ -95,7 +94,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
           activeSpatialResources.delete(resource);
           if(strokeParts)for(const part of strokeParts){
             for(const mesh of part.visible){mesh.visible=false;if(mesh.parent===scene)scene.remove(mesh);}
-            part.visible.length=0;
+            part.visible.length=0;part.applied=false;
           }else for(const mesh of objects){mesh.visible=false;if(mesh.parent===scene)scene.remove(mesh);}
         }
       },
@@ -125,7 +124,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   // Immutable coordinate/instance buffers with conservative range-level
   // CPU culling. The shader still handles exact clipping and owner masks.
   function spatialStrokes(packet,options) {
-    const pointResources=[],textures=new Map(),drawParts=[];
+    const pointResources=[],textures=new Map(),drawParts=[],createBatchMesh=createGlobeStrokeBatch(THREE,options);
     let maxWidth=1;
     if(packet.widths.length){maxWidth=1.5;for(const width of packet.widths)maxWidth=Math.max(maxWidth,width);}
     for(const {packet:source,index} of packet.spatialParts){
@@ -138,12 +137,11 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
         points=textures.get(source.points);
         if(!points){points=createGlobeStrokePointTexture(THREE,source.points,maxPointTextureSize);textures.set(source.points,points);pointResources.push(points);}
       }
-      const mesh=createThreeGlobeStrokes(THREE,{...options,packet:drawPacket,pointUniforms:points?.uniforms,
-        borderUniforms:options.baseBorder&&source.ownerGroups.length?borderUniforms:undefined});
+      const mesh=createBatchMesh(drawPacket,points?.uniforms,options.baseBorder&&source.ownerGroups.length?borderUniforms:undefined);
       const rangeViews=createGlobeStrokeRangeViews(THREE,mesh,index);
       const selection=createGlobeDrawSelection([{index}],{maxGap:GLOBE_DRAW_GAP_POLICY.stroke,
         visibility:options.baseBorder&&source.ownerGroups.length?paint.borderVisibility:null});
-      drawParts.push({rangeViews,direct,selection,visible:[],next:[]});
+      drawParts.push({rangeViews,direct,selection,visible:[],next:[],applied:false});
     }
     const resource=spatialResource(drawParts.map(row=>row.rangeViews.views[0]),null,(getCuller,currentZoom,stats)=>{
       stats.segments+=packet.count;stats.strokeBatches+=drawParts.length;
@@ -154,7 +152,10 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
         stats.ranges+=rangeViews.count;
         const {ranges,submitted,extra,savedDraws,reused}=selection.select(cull,visible);
         if(reused)stats.reusedDrawSelections++;else stats.drawSelections++;
-        if(updateGlobeStrokeRangeViews(scene,rangeViews,ranges,previous,next))meshLedger.mark(resource);
+        if(!reused||!part.applied){
+          if(updateGlobeStrokeRangeViews(scene,rangeViews,ranges,previous,next))meshLedger.mark(resource);
+          part.applied=true;
+        }
         stats.visibleRanges+=ranges.length/2;stats.strokeDrawCalls+=ranges.length/2;
         stats.submittedSegments+=submitted;stats.mergedGapSegments+=extra;stats.savedDrawCalls+=savedDraws;
         if(direct)stats.directStrokeSegments+=submitted;

@@ -1410,3 +1410,33 @@ test('draw selection proofs reuse only valid camera, zoom and owner decisions',a
   assert.equal(selection.select(make(reverse),false).reused,true);
   assert.deepEqual(selection.select(make(reverse),true).ranges,[1,2]);
 });
+
+
+test('stroke batch shares compatible material and static quad within one resource',async()=>{
+  const THREE=await import('three');
+  const {createGlobeStrokeBatch,createGlobeStrokeRangeViews,updateGlobeStrokeRangeViews}=await import('../../../src/rendering/three-globe-strokes.js');
+  const {gpuResourceFootprint,disposeGlobeGpuResources}=await import('../../../src/rendering/globe-gpu-resources.js');
+  const batch=createGlobeStrokeBatch(THREE,{style:{color:'#123456',width:2},order:3});
+  const packet={count:4,endpointIndices:Uint32Array.of(0,1,1,2,2,3,3,4),widths:new Float32Array(),ownerGroups:Uint16Array.of(1,2,3,4)};
+  const points={pointCoordinates:{value:null}},borders={borderVisibility:{value:null}},otherPoints={pointCoordinates:{value:null}};
+  const a=batch(packet,points,borders),b=batch({...packet,endpointIndices:packet.endpointIndices.slice()},points,borders),
+    c=batch(packet,otherPoints,borders),d=batch(packet,points,undefined);
+  assert.equal(a.material,b.material);assert.notEqual(a.material,c.material);assert.notEqual(a.material,d.material);
+  for(const mesh of [b,c,d]){
+    assert.equal(mesh.geometry.getAttribute('position'),a.geometry.getAttribute('position'));assert.equal(mesh.geometry.index,a.geometry.index);
+  }
+  const footprint=gpuResourceFootprint([a.geometry,b.geometry]);
+  assert.ok(footprint.extraBytes<gpuResourceFootprint([a.geometry]).extraBytes+gpuResourceFootprint([b.geometry]).extraBytes);
+  const index={count:4,drawRanges:{starts:Uint32Array.of(0,1,2,3,4)}};
+  const views=createGlobeStrokeRangeViews(THREE,a,index),scene=new THREE.Scene(),visible=[],next=[];
+  views.setOrder(3,.5);
+  updateGlobeStrokeRangeViews(scene,views,[0,1,2,4],visible,next);
+  const first=visible[0],last=visible[1];let adds=0,removes=0;
+  const add=scene.add.bind(scene),remove=scene.remove.bind(scene);scene.add=mesh=>{adds++;return add(mesh)};scene.remove=mesh=>{removes++;return remove(mesh)};
+  assert.equal(updateGlobeStrokeRangeViews(scene,views,[0,1,2,4],visible,next),0);
+  assert.equal(adds,0);assert.equal(removes,0);assert.equal(visible[0],first);assert.equal(visible[1],last);
+  updateGlobeStrokeRangeViews(scene,views,[0,2,3,4],visible,next);
+  assert.equal(adds,1);assert.equal(removes,1);assert.equal(visible[0],first);
+  assert.equal(first.geometry.instanceCount,2);assert.equal(first.geometry.getAttribute('endpointIndices').version,0);
+  disposeGlobeGpuResources(scene,[...views.views,b,c,d]);assert.equal(scene.children.length,0);
+});

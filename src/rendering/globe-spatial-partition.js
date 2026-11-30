@@ -402,7 +402,8 @@ export function globeDrawOwnerMask(index,visible){
 // membership changes, even if an unrelated owner's visibility was edited.
 export function createGlobeDrawOwnerFilter(parts,visibility){
   let revision=-1,localRevision=-1,filter=null;
-  const relevant=visibility?.slotRevision?new Set(parts.flatMap(({index})=>Array.from(index.drawRanges?.ownerIds??[]).filter(id=>id>=0))):null;
+  const relevant=visibility?.slotRevision?new Set():null;
+  if(relevant)for(const {index} of parts)for(const owner of index.drawRanges?.ownerIds??[])if(owner>=0)relevant.add(owner);
   return ()=>{
     if(!visibility)return null;
     const nextRevision=visibility.revision();

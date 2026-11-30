@@ -19,7 +19,7 @@ export function updateGlobeOutlineRoleBytes(bytes,previous,next){
   return changed;
 }
 
-// Mark only fixed source blocks containing an active owner. Camera culling
+// Mark only immutable source blocks containing an active owner. Camera culling
 // may omit more blocks; the shader masks inactive owners in mixed blocks.
 export function globeOutlineBlockMask(starts,roles){
   const mask=new Uint8Array(starts.length-1);
@@ -167,7 +167,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
       const gpu=chunk.gpu??(residentOnly?null:ensureGpu(chunk));
       if(!gpu)continue;
       const {rangeViews,visible,direct,next}=gpu,wasVisible=visible.length>0;
-      const created=updateGlobeStrokeRangeViews(scene,rangeViews,ranges,visible,next);
+      const created=!reused||!wasVisible?updateGlobeStrokeRangeViews(scene,rangeViews,ranges,visible,next):0;
       stats.visibleRanges+=ranges.length/2;stats.strokeDrawCalls+=ranges.length/2;
       stats.submittedSegments+=submitted;if(direct)stats.directStrokeSegments+=submitted;
       if(!wasVisible||created){chunk.lastUsed=lastUsed=performance.now();markChunk(chunk);syncChunk(chunk,true);}
