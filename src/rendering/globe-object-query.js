@@ -152,7 +152,7 @@ export function createGlobePickSnapshotBuilder(){
     const next = {...draw, countryCoverage, waterCoverage, lakeCoverage,
       countryIndex:countryCoverage.index, waterIndex:waterCoverage.index, lakeIndex:lakeCoverage.index,
       riverIndex:previous&&draw.physical===previous.physical&&sameRivers?previous.riverIndex:lazyGlobePickIndex(()=>createGlobePacketIndex([
-        ...active.riverChunks.filter(row=>row.pickable!==false).map(row => ({packet:row.packet, minZoom:row.minZoom})),
+        ...active.riverChunks.map(row => ({packet:row.packet, minZoom:row.minZoom})),
       ].flatMap(row => row.packet.spatialParts.map(part => ({...part, minZoom:row.minZoom}))), row => row.index.rootBounds)),
     };
     return next;

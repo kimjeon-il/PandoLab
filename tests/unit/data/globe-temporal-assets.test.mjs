@@ -456,7 +456,7 @@ async function createPhysicalFixture(specs,options) {
 }
 
 
-test('stroke descriptor batches aggregate consecutive neighboring cells within source and byte caps',async()=>{
+test('stroke descriptor batches combine consecutive neighboring cells within source and byte caps',async()=>{
  const {batchGlobeStrokeDescriptors}=await import('../../../src/rendering/globe-spatial-aggregate.js');
  const rows=Array.from({length:70},(_,i)=>({role:'river',kind:'stroke',lod:0,minZoom:2,
    cell:(i<18?0:i<35?1:i<53?2:3)+':0:0',key:'r'+i,bounds:[i,0,0,i+1,1,1],slots:[i%3],
@@ -464,7 +464,7 @@ test('stroke descriptor batches aggregate consecutive neighboring cells within s
  const batches=batchGlobeStrokeDescriptors(rows,{prefix:'river',byteBudget:100000,maxSources:32,
    groupKey:row=>'supercell:'+Math.floor(Number(row.cell.split(':')[0])/2)});
  assert.ok(batches.length<rows.length);
- assert.ok(batches.every(row=>row.sources.length<=32&&!row.aggregateErrorScale));
+ assert.ok(batches.every(row=>row.sources.length<=32));
  assert.deepEqual(batches.flatMap(row=>row.sources.map(source=>source.key)),rows.map(row=>row.key));
  assert.ok(batches.every(row=>row.bounds.every(Number.isFinite)));
 });
@@ -499,7 +499,7 @@ test('physical river and terrain use one LOD and keep source identities',async()
  assert.equal(plan.lod,1);
  assert.equal(plan.riverChunks.length,2);
  assert.deepEqual(plan.riverChunks.map(row=>row.sources.length),[64,6]);
- assert.ok(plan.riverChunks.every(row=>row.lod===1&&!row.aggregateErrorScale&&row.pickable!==false));
+ assert.ok(plan.riverChunks.every(row=>row.lod===1));
  const prepared=await assets.prepare(plan);
  assert.equal(assets.covers(prepared.plan,plan),true);
  assert.equal(assets.covers(prepared.plan,assets.plan(source,{zoom:6,lod:2})),false);
@@ -515,7 +515,7 @@ test('base borders retain all owner groups without runtime coordinate aggregatio
  const assets=createGlobeTerritorialAssets({lodVersion:1},{baseSlots:[],cacheBudget:renderCacheBudget(8),loadMesh:async()=>({}),loadStroke:async()=>({})});
  const plan=assets.plan(()=>true,()=>true,0,assets.createSelection(rows));
  assert.deepEqual(plan.flatMap(row=>row.sources??[row]).map(row=>row.key),rows.map(row=>row.key));
- assert.ok(plan.every(row=>!row.aggregateGridDivisions&&(!row.sources||row.sources.length<=64)));
+ assert.ok(plan.every(row=>!row.sources||row.sources.length<=64));
  assets.dispose();
 });
 

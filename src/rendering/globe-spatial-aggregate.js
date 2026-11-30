@@ -35,6 +35,3 @@ export function batchGlobeStrokeDescriptors(rows,{prefix='stroke-batch',byteBudg
   }
   flush();return result;
 }
-export function globeStrokePacketDecodedBytes(packet){
-  return 20+packet.points.byteLength+packet.endpointIndices.byteLength+packet.widths.byteLength+packet.ownerGroups.byteLength;
-}

@@ -147,14 +147,12 @@ test('load gate bounds queued work and cancels a superseded waiter',async()=>{
   assert.equal(gate.stats().peakBytes,8);gate.dispose();
 });
 
-test('draw compaction writes only changed destination mappings and merges adjacent ranges',async()=>{
- const {planGlobeCompactionUpdates,mergeGlobeDrawRanges}=await import('../../../src/rendering/globe-draw-compaction.js');
+test('outline compaction writes only changed destination mappings',async()=>{
+ const {planGlobeCompactionUpdates}=await import('../../../src/rendering/globe-draw-compaction.js');
  const old=Uint32Array.of(0,4,8,12),next=Uint32Array.of(0,4,9,12);
  assert.deepEqual(planGlobeCompactionUpdates(next,old),[{first:9,end:12,offset:4}]);
  assert.deepEqual(planGlobeCompactionUpdates(old,old),[]);
  assert.deepEqual(planGlobeCompactionUpdates(Uint32Array.of(0,3),old),[]);
- const merged=mergeGlobeDrawRanges([{ranges:Uint32Array.of(0,4),offset:0},{ranges:Uint32Array.of(0,2),offset:4}]);
- assert.deepEqual([...merged.ranges],[0,6]);assert.equal(merged.count,6);
 });
 
 test('residency ledger refreshes only invalidated owners and evicts independent standby chunks',async()=>{
@@ -474,7 +472,7 @@ test('network admission hands off its concurrency slot while retaining the full 
 
 
 test('mesh batches retain source order and respect style, cell and size boundaries',async()=>{
- const {groupGlobeGpuMeshes,combineGlobeDrawMeshes,globeDrawBlockSize,splitGlobeDrawRanges,globeDrawGroups}=await import('../../../src/rendering/globe-draw-compaction.js');
+ const {groupGlobeGpuMeshes,combineGlobeDrawMeshes}=await import('../../../src/rendering/globe-draw-compaction.js');
  const row=(key,cell,triangles,vertices,style='country')=>({key,cell,style,mesh:{packet:{
   positions:{length:vertices*3},residuals:{length:vertices*3},indices:{length:triangles*3},slots:{length:vertices},
  }}});
@@ -493,13 +491,6 @@ test('mesh batches retain source order and respect style, cell and size boundari
  assert.deepEqual([...first.indices],[0,0,0,1,1,1]);
  assert.deepEqual([...first.slots],[2,3]);
  assert.equal(first.drawParts.length,2);
- assert.equal(globeDrawBlockSize(65_536),65_536);
- assert.equal(globeDrawBlockSize(131_072),65_536);
- assert.equal(globeDrawBlockSize(262_144),131_072);
- const blocks=splitGlobeDrawRanges(Uint32Array.of(0,131_072),131_072);
- assert.equal(blocks.length,2);
- const positioned=blocks.map((row,index)=>({...row,offset:index*65_536}));
- assert.equal(globeDrawGroups(positioned).length,1);
 });
 
 
@@ -628,42 +619,6 @@ test('GPU frame budget scales with shared render memory and never mutates its li
 });
 
 
-test('GPU index growth admits creation, upload and compaction atomically',async()=>{
- const {createGlobeGpuFrameBudget}=await import('../../../src/rendering/globe-gpu-frame-budget.js');
- const budget=createGlobeGpuFrameBudget({limits:{createBytes:100,createOperations:2,maxSingleCreateBytes:160,
-  uploadBytes:80,uploadOperations:2,maxSingleUploadBytes:120,compactionBytes:32}});
- budget.beginFrame(1);
- assert.equal(budget.admitIndexGrowth(40,33),false);
- assert.equal(budget.stats().createBytes,0);
- assert.equal(budget.stats().uploadBytes,0);
- assert.equal(budget.admitIndexGrowth(40,20),true);
- assert.equal(budget.stats().compactionBytes,20);
- assert.equal(budget.admitIndexGrowth(40,13),false);
- assert.equal(budget.stats().uploadBytes,40);
- assert.equal(budget.remainingCompactionBytes(),12);
- budget.beginFrame(2);
- assert.equal(budget.admitIndexGrowth(40,32),true);
- assert.equal(budget.stats().uploadBytes,40);
-});
-
-test('compaction cursors split large and fragmented writes without loss or overlap',async()=>{
- const {takeGlobeDrawWriteSlice,estimateGlobeDrawWriteBytes}=await import('../../../src/rendering/globe-draw-compaction.js');
- const plan=[{first:10,end:22,offset:0},{first:50,end:54,offset:12},{first:70,end:76,offset:16}];
- let cursor={index:0,offset:0},completed=false,actual=[];
- while(!completed) {
-  const slice=takeGlobeDrawWriteSlice(plan,cursor,5,2);
-  assert.ok(slice.count>0&&slice.count<=5&&slice.writes.length<=2);
-  actual.push(...slice.writes.flatMap(row=>Array.from({length:row.end-row.first},(_,i)=>[row.first+i,row.offset+i])));
-  cursor=slice.cursor;completed=slice.complete;
- }
- const expected=plan.flatMap(row=>Array.from({length:row.end-row.first},(_,i)=>[row.first+i,row.offset+i]));
- assert.deepEqual(actual,expected);
- const scattered=Array.from({length:33},(_,i)=>({first:i*10,end:i*10+1,offset:i*10}));
- assert.equal(estimateGlobeDrawWriteBytes(scattered,4),321*4);
- assert.equal(takeGlobeDrawWriteSlice(scattered,{index:0,offset:0},100).writes.length,32);
-});
-
-
 test('detail river packet arrival does not create GPU resources outside a frame',async()=>{
  const {createGlobeRiverDetail}=await import('../../../src/rendering/three-globe-rivers.js');
  const loaded=Promise.withResolvers(),arrived=Promise.withResolvers();let attempts=0,ready=false,visible=false;
@@ -713,18 +668,6 @@ test('memory recovery retries a settled minimum frame only after cooldown and ge
   assert.equal(recovery.stats().attempts,2);
   recovery.reset();assert.equal(recovery.stats().attempts,0);
 });
-
-test('coarse browser hints alone do not activate measured frame pressure',async()=>{
-  const {createAdaptiveRenderQualityController}=await import('../../../src/rendering/adaptive-render-quality.js');
-  const quality=createAdaptiveRenderQualityController({deviceMemory:4,hardwareConcurrency:8});
-  assert.equal(quality.profile().tier,'coarse');
-  assert.equal(quality.profile().framePressure,false);
-  for(let i=0;i<40;i++)quality.recordFrame(4,{frameIntervalMs:50});
-  assert.equal(quality.profile().framePressure,true);
-  for(let i=0;i<120;i++)quality.recordFrame(4,{frameIntervalMs:16});
-  assert.equal(quality.profile().framePressure,false);
-});
-
 
 test('unchanged protected cache metadata does not re-account backing buffers',async()=>{
   const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');

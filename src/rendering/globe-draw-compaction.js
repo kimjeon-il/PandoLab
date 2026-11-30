@@ -26,20 +26,6 @@ export function planGlobeCompactionUpdates(next, previous = new Uint32Array()) {
   return writes;
 }
 
-// Limit both bytes and interval count. More than 32 intervals would widen
-// applyGlobeDrawWrites' actual upload beyond the selected slice.
-export function takeGlobeDrawWriteSlice(writes,cursor,maxPrimitives,maxRanges=32) {
-  let index=cursor.index,offset=cursor.offset,remaining=Math.max(0,Math.floor(maxPrimitives)),count=0;
-  const rows=[];
-  while(index<writes.length&&remaining>0&&rows.length<maxRanges) {
-    const row=writes[index],size=Math.min(remaining,row.end-row.first-offset);
-    if (size<=0) {index++;offset=0;continue;}
-    rows.push({first:row.first+offset,end:row.first+offset+size,offset:row.offset+offset});
-    count+=size;remaining-=size;offset+=size;
-    if(offset===row.end-row.first){index++;offset=0;}
-  }
-  return {writes:rows,cursor:{index,offset},count,complete:index>=writes.length};
-}
 export function estimateGlobeDrawWriteBytes(writes,bytesPerPrimitive) {
   if (!writes.length)return 0;
   if (writes.length>32) {
@@ -48,17 +34,6 @@ export function estimateGlobeDrawWriteBytes(writes,bytesPerPrimitive) {
   }
   return writes.reduce((sum,row)=>sum+row.end-row.first,0)*bytesPerPrimitive;
 }
-export function mergeGlobeDrawRanges(parts) {
-  const result = []; let count = 0;
-  for (const {ranges, offset = 0} of parts)for (let i = 0; i<ranges.length; i+=2) {
-    const first = ranges[i]+offset, end = ranges[i+1]+offset;
-    if (result.length&&result.at(-1)===first)result[result.length-1] = end;
-    else result.push(first, end);
-    count+=end-first;
-  }
-  return {ranges:Uint32Array.from(result), count};
-}
-
 export function applyGlobeDrawWrites(attribute, writes, stride = attribute.itemSize) {
   if (!writes.length)return 0;
   attribute.clearUpdateRanges();
@@ -81,11 +56,6 @@ export function applyGlobeDrawWrites(attribute, writes, stride = attribute.itemS
   return uploaded*attribute.array.BYTES_PER_ELEMENT;
 }
 
-export function copyGlobeDrawWrites(attribute, source, writes, stride = attribute.itemSize) {
-  for (const {first, end, offset} of writes)attribute.array.set(source.subarray(first*stride, end*stride), offset*stride);
-  return applyGlobeDrawWrites(attribute, writes, stride);
-}
-
 // Small packets use vertex attributes instead of four texture fetches per
 // quad vertex. This avoids paying the texture indirection for sparse batches,
 // while keeping large packets in the compact indexed format.
@@ -106,42 +76,11 @@ export function writeDirectGlobeStrokes(output, packet, writes) {
   }
 }
 
-// A few fixed source blocks bound the amount of data shifted by an insertion.
-// Keep the small-packet one-draw path, and never create a draw per leaf.
-export function globeDrawBlockSize(count) {
-  return count<=65536?Math.max(1, count):Math.max(32768, Math.ceil(count/2));
-}
 export function globeBufferCapacity(current, needed, limit, minimum, empty = 0) {
   if (!needed)return empty;
   if (current>=needed&&needed>current/4)return current;
   return Math.min(limit, Math.max(minimum, 2**Math.ceil(Math.log2(needed))));
 }
-export function globeDrawCapacity(current, needed, limit) {
-  return globeBufferCapacity(current, needed, limit, 128);
-}
-export function splitGlobeDrawRanges(ranges, count, blockSize = globeDrawBlockSize(count)) {
-  const blocks = new Map();
-  for (let i = 0; i<ranges.length; i+=2) {
-    let at = ranges[i]; const end = ranges[i+1];
-    while (at<end) {
-      const block = Math.floor(at/blockSize),first=block*blockSize,last=Math.min(end,first+blockSize);
-      let row = blocks.get(block); if (!row) {row = {id:block, limit:Math.min(blockSize, count-first), ranges:[], count:0}; blocks.set(block, row);}
-      row.ranges.push(at, last); row.count+=last-at; at = last;
-    }
-  }
-  return [...blocks.values()].map(row => ({...row, ranges:Uint32Array.from(row.ranges)}));
-}
-export function globeDrawGroups(blocks) {
-  const groups = [];
-  for (const {offset, count} of blocks) {
-    if (!count)continue;
-    const prior = groups.at(-1);
-    if (prior&&prior.start+prior.count===offset*3)prior.count+=count*3;
-    else groups.push({start:offset*3, count:count*3});
-  }
-  return groups;
-}
-
 // GPU identity follows immutable packet bytes and shader semantics rather
 // than a catalog ordinal, date, URL or viewport-specific descriptor alias.
 const gpuRowIdentities=new WeakMap();

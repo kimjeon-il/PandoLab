@@ -12,12 +12,6 @@ export function sumGlobeCosts(...costs) {
   for (const cost of costs)for (const field of fields)total[field]+=cost[field]??0;
   return total;
 }
-export function globeCostFits(cost,limit) {
-  return fields.every(field=>Number.isFinite(cost[field])&&cost[field]>=0&&cost[field]<=limit[field]);
-}
-export function globeBudgetViolations(cost,limit) {
-  return fields.filter(field=>!Number.isFinite(cost[field])||cost[field]>limit[field]);
-}
 // One geometry memory ceiling. Primitive and draw counts are diagnostics,
  // not independent reasons to reduce precision or withdraw visible layers.
 export function globeActiveLimits(cacheBudget,{tier='medium',otherBytes=0}={}) {
@@ -102,11 +96,6 @@ export function estimateGlobeTransitionBytes(...plans) {
   }
   return bytes;
 }
-export function globeBudgetError(cost,limits) {
-  const exceeded=globeBudgetViolations(cost,limits);
-  return Object.assign(new RangeError('Required globe geometry exceeds active render budget: '+exceeded.join(', ')),
-    {code:'PL-THREE-ACTIVE-BUDGET',cost:{...cost},limits:{...limits},exceeded});
-}
 // Reduce framebuffer allocation before borrowing memory from mandatory geometry.
 export function globeRenderPixelRatio(cacheBudget,width,height,nativeDpr=1) {
   const native=Math.max(1,Number(nativeDpr)||1),pixels=Math.max(1,width*height);
@@ -119,7 +108,7 @@ export function globeRenderPixelRatio(cacheBudget,width,height,nativeDpr=1) {
 export function chooseGlobeActivePlan({requestedLod,limits,build}){
   const plan=build(requestedLod,0),overlap=plan.transitionBytes??plan.cost.bytes;
   if(!Number.isFinite(plan.cost.bytes)||plan.cost.bytes<0||!Number.isFinite(overlap)||overlap<0)
-    throw globeBudgetError(plan.cost,{bytes:limits.bytes});
+    throw Object.assign(new RangeError('Invalid globe plan memory estimate'),{code:'PL-THREE-ACTIVE-BUDGET',cost:{...plan.cost},limits:{bytes:limits.bytes},exceeded:['bytes']});
   return {...plan,lod:requestedLod,memoryOverBudget:!globePlanFits(plan.cost,limits,overlap)};
 }
 // Recovery is scoped to the last failed view, not to the entire document

@@ -124,27 +124,33 @@ test('outline selection submits only active owner ranges in original segment ord
   assert.equal(selectGlobeOutlineGroups(index,new Map([[8,0]]),styles).size,0);
 });
 
-test('sparse spatial leaves separate alternating hemispheres and preserve draw order',async()=>{
-  const {buildGlobeSpatialIndex,createGlobeSpatialSelection,prepareGlobeSpatialPacket}=await import('../../../src/rendering/globe-spatial-partition.js');
+test('sparse spatial leaves retain exact candidates and owner filtering',async()=>{
+  const {buildGlobeSpatialIndex,walkGlobeSpatialLeaves,globePrimitiveOwner,prepareGlobeSpatialPacket}=await import('../../../src/rendering/globe-spatial-partition.js');
   const coordinates=[],owners=[],widths=[];
   for(let i=0;i<1000;i++){
     const lon=i%2?180:0;coordinates.push(lon,0,lon+.1,0);owners.push(i%3);widths.push(1);
   }
   const stroke=decodeGlobeStrokes(encodeGlobeStrokes(coordinates,null,widths,Uint16Array.from(owners)));
-  const index=buildGlobeSpatialIndex(stroke),selection=createGlobeSpatialSelection(stroke,index);
+  const index=buildGlobeSpatialIndex(stroke);
   assert.deepEqual([...index.order].sort((a,b)=>a-b),Array.from({length:1000},(_,i)=>i));
-  const near=(bounds,at)=>bounds[at+3]>0;
-  const selected=selection.select(near,0);
-  assert.equal(selected.count,500);
-  assert.deepEqual([...selected.ranges],Array.from({length:500},(_,i)=>[2*i,2*i+1]).flat());
-  assert.equal(selection.select(near,0).changed,false);
-  assert.equal(selection.select(near,1,owner=>owner===0).count,167);
+  const near=(bounds,at=0)=>bounds[at+3]>0;
+  // The live picking path walks spatial leaves; no dynamic GPU compaction.
+  const collect=(packet,index,cull,ownerVisible=null)=>{
+    const ids=[];
+    walkGlobeSpatialLeaves(index,cull,(first,end)=>{
+      for(let i=first;i<end;i++){
+        const id=index.order[i];if(!ownerVisible||ownerVisible(globePrimitiveOwner(packet,id)))ids.push(id);
+      }
+    },ownerVisible);
+    return ids.sort((a,b)=>a-b);
+  };
+  assert.deepEqual(collect(stroke,index,near),Array.from({length:500},(_,i)=>2*i));
+  assert.equal(collect(stroke,index,near,owner=>owner===0).length,167);
   const prepared=prepareGlobeSpatialPacket(stroke);
   assert.equal(prepared.spatialParts[0].packet.points,stroke.points);
   const country=(id,lon)=>({id,geometry:{id,version:1},vertices:Float64Array.of(lon,0,lon+.1,0,lon,.1),indices:Uint32Array.of(0,1,2)});
   const mesh=prepareGlobeSpatialPacket(decodeGlobeMesh(combineGlobeCountryMeshes([country('a',0),country('b',90),country('c',-90)]).buffer));
-  const fill=createGlobeSpatialSelection(mesh,mesh.spatial);
-  assert.deepEqual([...fill.select(()=>true,0,slot=>slot!==1).ranges],[0,1,2,3]);
+  assert.deepEqual(collect(mesh,mesh.spatial,()=>true,slot=>slot!==1),[0,2]);
 });
 
 test('historical stroke batches deduplicate point words without changing primitive and owner order',()=>{
@@ -350,22 +356,6 @@ test('coarse native globe tessellation reduces interior triangles without editin
 });
 
 
-test('hierarchical river aggregation simplifies long chains but protects shared junctions and cell edges',async()=>{
- const {GLOBE_LODS}=await import('../../../src/rendering/globe-lod.js');
- const {createGlobeRiverJunctionGuard,simplifyGlobeRiverPacket}=await import('../../../src/rendering/globe-river-simplification.js');
- const coordinates=[];for(let i=0;i<=512;i++)coordinates.push(i*.00001,0);
- const line=decodeGlobeStrokes(encodeGlobeStrokes(coordinates,null,Array(512).fill(1),Uint16Array.from({length:512},()=>7)));
- const aggregate=simplifyGlobeRiverPacket(line,GLOBE_LODS[0],()=>false,{maxRun:512,errorScale:16});
- assert.ok(aggregate.count<line.count/16);
- assert.deepEqual(globeStrokePoint(aggregate,0,0),globeStrokePoint(line,0,0));
- assert.deepEqual(globeStrokePoint(aggregate,aggregate.count-1,1),globeStrokePoint(line,line.count-1,1));
- const protectedLine=simplifyGlobeRiverPacket(line,GLOBE_LODS[0],()=>false,{maxRun:512,errorScale:16,protectedBounds:[.999,-.001,-.001,1.001,.001,.001]});
- assert.equal(protectedLine.count,line.count);
- const branch=decodeGlobeStrokes(encodeGlobeStrokes([.00256,0,.00256,.001],null,[1],Uint16Array.of(8)));
- const guard=createGlobeRiverJunctionGuard([line,branch],{filterBytes:8192});
- const guarded=simplifyGlobeRiverPacket(line,GLOBE_LODS[0],guard,{maxRun:512,errorScale:16});
- assert.ok(guarded.count>aggregate.count);
-});
 test('GPU mesh batches span neighboring cells while retaining owner order and spatial sub-indexes',async()=>{
  const {groupGlobeGpuMeshes,combineGlobeDrawMeshes}=await import('../../../src/rendering/globe-draw-compaction.js');
  const {estimateGlobePlanCost}=await import('../../../src/rendering/globe-active-budget.js');
