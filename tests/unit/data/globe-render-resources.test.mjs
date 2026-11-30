@@ -1145,11 +1145,11 @@ test('leaving geometry margin coverage does not wait for or fail with unrelated 
   const {createGlobeSceneGeometry}=await import('../../../src/rendering/globe-scene-geometry.js');
   const {globeChunkPlanKey,globeChunkSetContains}=await import('../../../src/rendering/globe-view-mesh-assets.js');
   const state={timelineCursor:'1923-11'},baseTerritories={key:'base',slots:[],view:null},requestsMap=new Map();
-  const row=key=>({key,spec:{sha256:key}}),a=row('a'),b=row('b'),c=row('c');
+  const row=key=>({key,spec:{sha256:key}}),a=row('a'),b=row('b'),c=row('c'),d=row('d');
   const water={key:'water',spec:{identity:'water'},rows:[],lod:2};
   const simple=base=>({base,physical:water,context:'base|2|1|1',lod:2,selection:{}});
   const admit=(base,guard=base,margin=base)=>({...simple(base),guard:simple(guard),margin:simple(margin)});
-  const bReady=Promise.withResolvers(),cReady=Promise.withResolvers(),reads=[],errors=[];
+  const bReady=Promise.withResolvers(),cReady=Promise.withResolvers(),dReady=Promise.withResolvers(),reads=[],errors=[];
   let admission=admit([a]),ready=false;
   const noop=()=>{},settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
   const requests={startRequest(name){
@@ -1161,7 +1161,7 @@ test('leaving geometry margin coverage does not wait for or fail with unrelated 
   const paint={markCountryRoles:noop,markHydroInputs:noop,markCountryBase:noop,pendingCountrySlots:()=>0,markHydroRoles:noop,markHydroStyle:noop};
   const geometry=createGlobeSceneGeometry({state,history:{baseTerritories,refs:[],requireTerritorial:async()=>baseTerritories,requirePhysical:async()=> 'water'},
     physicalResources:{physicalSourceIdentityAtMonth:()=> 'water',physicalSourceIdentity:'water'},
-    territorialAssets:{retain:noop,promote:noop,prepare:async rows=>{reads.push(rows.map(row=>row.key));await Promise.all(rows.map(row=>row===b?bReady.promise:row===c?cReady.promise:null));return rows;}},
+    territorialAssets:{retain:noop,promote:noop,prepare:async rows=>{reads.push(rows.map(row=>row.key));await Promise.all(rows.map(row=>row===b?bReady.promise:row===c?cReady.promise:row===d?dReady.promise:null));return rows;}},
     physicalAssets:{retain:noop,promote:noop,covers:(a,b)=>a===b,prepare:async plan=>({plan,spec:plan.spec})},
     planner:{admitView:()=>admission,basePlanKey:globeChunkPlanKey,currentGeometryLod:()=>2,territorialContext:()=>admission.context,
       territorialPlan:()=>admission.base,physicalPlan:()=>water,activeCost:()=>({})},catalog:{prepare:async()=>({}),activate:noop},requests,
@@ -1178,7 +1178,13 @@ test('leaving geometry margin coverage does not wait for or fail with unrelated 
     bReady.resolve();await settle();assert.ok(globeChunkSetContains(geometry.basePrepared.plan,[b]));
     assert.deepEqual(reads,[['a'],['a','b','c'],['b']]);
     cReady.reject(Error('unrelated geometry failed'));await settle();assert.deepEqual(errors,[]);
-  }finally{bReady.resolve();cReady.resolve();geometry.dispose();}
+    geometry.publish({basePrepared:geometry.basePrepared,physical:geometry.physical},false);
+    admission=admit([d]);assert.equal(geometry.ensureViewportGeometry(admission,null),false);await settle();
+    admission=admit([b]);assert.equal(geometry.ensureViewportGeometry(admission,geometry.publishedCoverage(admission)),true);
+    assert.equal(geometry.pendingView,null,'returning to a covered viewport releases the obsolete request');
+    dReady.resolve();await settle();assert.deepEqual(geometry.basePrepared.plan,[b]);
+    assert.deepEqual(errors,[]);
+  }finally{bReady.resolve();cReady.resolve();dReady.resolve();geometry.dispose();}
 });
 
 test('outline memory estimates do not withdraw already resident packets',async()=>{
@@ -1194,11 +1200,12 @@ test('reactivated GPU mesh is protected before optional resource reservation',as
   const {createThreeGlobeGeometry}=await import('../../../src/rendering/three-globe-geometry.js');
   const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
   const residency=createRenderResidencyBudget(100000),scene=new THREE.Scene(),noop=()=>{};
+  let allowance=Infinity;
   const geometry=createThreeGlobeGeometry(THREE,{scene,renderer:{info:{memory:{geometries:0,textures:0}}},
     context:{getContextAttributes:()=>({antialias:false})},palette:{ocean:'#000000',defaultLand:'#ffffff',strokes:{country:{width:1},river:{width:1}}},
     countryCount:1,maxPointTextureSize:2048,cacheBudget:{pendingBytes:100000},cameraUniforms:{},viewport:{},margin:{value:.5},
     paint:{countryUniforms:{},borderUniforms:{},hydroUniforms:{},hydroStyles:[],setHiddenBorders:noop,setWaterMeshes:noop},
-    residency,gpuFrameBudget:{admitCreate:()=>true},onOptionalError:error=>{throw error;}});
+    residency,gpuFrameBudget:{admitCreate:()=>allowance-->0},onOptionalError:error=>{throw error;}});
   const make=key=>[{key,role:'country',spec:{sha256:key},mesh:{packet:{positions:new Float32Array(9),
     residuals:new Float32Array(9),indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(0,0,0),
     spatial:{count:1,rootBounds:[0,0,0,1,1,1]}}}}];
@@ -1214,6 +1221,21 @@ test('reactivated GPU mesh is protected before optional resource reservation',as
     assert.equal(release,null);
     assert.equal(scene.children.length,1);
     assert.equal(geometry.cacheStats().meshCache.evictions,0);
+    geometry.commitGpuPublication();geometry.trimResidency();
+    const publishedBytes=residency.pressure().protectedBytes;
+    const waterRow=key=>({...make(key)[0],role:'water',id:key});
+    const x=waterRow('x'),y=waterRow('y'),physical={waters:[x,y],lakes:[],riverChunks:[]};
+    allowance=2;
+    assert.equal(geometry.prepareGpuPair(null,make('c'),physical),false);
+    geometry.trimResidency();const stagedBytes=residency.pressure().protectedBytes;
+    assert.ok(stagedBytes>publishedBytes);
+    allowance=0;
+    const retained={waters:[x],lakes:[],riverChunks:[]};
+    assert.equal(geometry.prepareGpuPair(null,make('d'),retained),false);
+    geometry.trimResidency();const sharedBytes=residency.pressure().protectedBytes;
+    assert.ok(sharedBytes>publishedBytes&&sharedBytes<stagedBytes,'keep only the common staged water');
+    assert.equal(geometry.prepareGpuPair(null,make('e'),emptyPhysical),false);
+    geometry.trimResidency();assert.equal(residency.pressure().protectedBytes,publishedBytes,'obsolete water staging must not stay pinned');
   }finally{geometry.dispose();residency.dispose();}
 });
 
@@ -1252,17 +1274,55 @@ test('outline GPU allocation waits for memory without overflowing the residency 
   const part={count:1,points:Float32Array.of(1,0,0,0,0,0,0,1,0,0,0,0),
     endpointIndices:Uint32Array.of(0,1),widths:new Float32Array(),ownerGroups:Uint16Array.of(0)};
   const packet={...part,spatialParts:[{packet:part,index:{count:1,rootBounds:[0,0,0,1,1,0]}}]};
-  let wakes=0;
+  let wakes=0,allowCreate=false,standbyEvicted=false;
+  residency.set('standby',{extraBytes:1000,protected:false,evict:()=>{standbyEvicted=true;}});
   const owner=createGlobeOutlineCache(THREE,{scene,packet,owners:[[0]],strokeOptions:{style:{width:1,color:'#ffffff'},
-    cameraUniforms:{},viewport:{},margin:{value:.5},multisampling:false},maxTextureSize:2048,orderForChunk:()=>6,residency,onReady:()=>{wakes++;}});
+    cameraUniforms:{},viewport:{},margin:{value:.5},multisampling:false},maxTextureSize:2048,orderForChunk:()=>6,residency,gpuFrameBudget:{admitCreate:()=>allowCreate},onReady:()=>{wakes++;}});
   const stats=()=>({segments:0,ranges:0,visibleRanges:0,strokeDrawCalls:0,submittedSegments:0,directStrokeSegments:0});
   const update=()=>owner.update(()=>()=>true,()=>0,stats());
   try{
     owner.paint(new Map([[0,1]]),[{}, {width:1,alpha:1}],'#ffffff');
     owner.syncResidency({active:true,evict(){}});
+    update();assert.equal(standbyEvicted,false,'frame-budget deferral must not reclaim standby cache');
+    allowCreate=true;
     update();assert.equal(owner.stats().createdChunks,0);assert.equal(residency.stats().overflowCount,0);
     residency.remove('pin');for(let i=0;i<12;i++)await Promise.resolve();assert.equal(wakes,1);
     update();assert.equal(owner.stats().createdChunks,1);assert.equal(owner.stats().visibleChunks,1);
     assert.equal(scene.children.length,1);assert.equal(residency.stats().overflowCount,0);
+    owner.hide();owner.syncResidency({active:false,evict(){}});
+    assert.equal(scene.children.length,0,'standby outline views must leave the scene');
+    assert.equal(owner.stats().residentChunks,1);
+    owner.paint(new Map([[0,1]]),[{}, {width:1,alpha:1}],'#ffffff');
+    owner.syncResidency({active:true,evict(){}});update();
+    assert.equal(owner.stats().createdChunks,1,'reactivation reuses immutable GPU views');
+    assert.equal(scene.children.length,1);
   }finally{owner.dispose();residency.dispose();}
+});
+
+
+test('transition estimates include merged GPU allocations without double charging unchanged batches',async()=>{
+  const {estimateGlobeChunkCost,estimateGlobePlanCost,estimateGlobeTransitionBytes}=await import('../../../src/rendering/globe-memory-plan.js');
+  const row=key=>({key,role:'country',kind:'mesh',cell:'cell',gpuBatchKey:'batch',first:0,end:1000,
+    vertexCount:3000,spec:{sha256:key,decodedBytes:84016}});
+  const a=row('a'),b=row('b'),c=row('c'),old=[a,b],next=[b,c];
+  const mergedBytes=6000*26+2000*12;
+  assert.equal(estimateGlobeTransitionBytes(old,old),estimateGlobePlanCost(old).bytes);
+  assert.equal(estimateGlobeTransitionBytes(old,next),
+    [a,b,c].reduce((sum,row)=>sum+estimateGlobeChunkCost(row).bytes,0)+mergedBytes*2);
+  const duplicate={...a,key:'alias',cell:'another'};
+  assert.equal(estimateGlobeTransitionBytes([a,duplicate]),estimateGlobeChunkCost(a).bytes*2);
+});
+
+test('framebuffer residency accounts native resolution while a smaller resize is pending',async()=>{
+  const {createGlobeDeferredSize,estimateGlobeFramebufferBytes}=await import('../../../src/rendering/globe-frame-preservation.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const residency=createRenderResidencyBudget(100000000),owner=createGlobeDeferredSize(()=>{},()=>{},residency);
+  const large=estimateGlobeFramebufferBytes(1200,800,2),small=estimateGlobeFramebufferBytes(600,400,1);
+  try{
+    owner.request(1200,800,2);assert.equal(residency.pressure().protectedBytes,large);
+    owner.commit();owner.request(600,400,1);
+    assert.equal(residency.pressure().protectedBytes,large,'old framebuffer persists before submission');
+    owner.commit();assert.equal(residency.pressure().protectedBytes,small);
+    owner.restore();owner.commit();assert.equal(residency.pressure().protectedBytes,small);
+  }finally{owner.dispose();assert.equal(residency.pressure().protectedBytes,0);residency.dispose();}
 });
