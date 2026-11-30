@@ -27,7 +27,7 @@ export function gpuResourceFootprint(geometries, textures = [], retained = [], i
   for (const buffer of immutableBuffers??[])buffers.add(buffer);
   let extraBytes = 0;
   for (const geometry of geometries) {
-    for (const attribute of Object.values(geometry.attributes))attributes.add(attribute);
+    for (const attribute of Object.values(geometry.attributes))attributes.add(attribute.isInterleavedBufferAttribute?attribute.data:attribute);
     if (geometry.index)attributes.add(geometry.index);
   }
   for (const attribute of attributes) {
@@ -93,7 +93,7 @@ export function createGlobeGpuResidency(residency = null, {now = () => performan
       else {groupDelta(row.accountedGroup, -previous); groupDelta(row.group, bytes);}
       row.accounted = bytes; row.accountedGroup = row.group;
       residency?.set(resource, {...footprint, lastUsed:resource.lastUsed, protected:row.protected,
-        groups:row.group?[row.group]:[], evict:row.evict});
+        groups:row.group?[row.group]:[],evictionPriority:row.group==='mesh'?2:1, evict:row.evict});
       updates++;
       if (previous!==bytes)row.onBytesChanged?.(bytes);
     }

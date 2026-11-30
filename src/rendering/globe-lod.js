@@ -21,19 +21,16 @@ export function globeChunkLod(row) {
   return id;
 }
 
-// One display tier for every geometry family. Use the larger of the mesh
-// chord-error and river simplification-error estimates, in physical pixels.
-// This is a quality heuristic, not a certified source-coordinate error bound.
-export function selectGlobeLod({zoom, dpr = 1, pitch = 0, enabled = true, previous = null} = {}) {
-  if (!enabled||!Number.isFinite(zoom)||!Number.isFinite(dpr)||dpr<=0||!Number.isFinite(pitch))return GLOBE_FINE_LOD;
-  const radians = Math.PI/180;
-  const scale = referenceZoomPixelsPerDegree(zoom)/radians*Math.max(1,dpr)
-    /Math.max(.5,Math.cos(Math.abs(pitch)*radians));
-  for (const lod of GLOBE_LODS) {
-    if (lod.id===GLOBE_FINE_LOD)return lod.id;
-    const error = Math.max(1-Math.cos(lod.maxEdgeDegrees*radians/2),lod.riverError);
-    const limit = previous!==null&&lod.id<previous ? .48 : .6;
-    if (scale*error<=limit)return lod.id;
+// Pure zoom-based display policy, shared by every geometry family.
+// Device pixel ratio, pitch, gesture state, pressure and previous tier
+// cannot change which geometry is drawn at a given zoom.
+export function selectGlobeLod({zoom,enabled=true}={}){
+  if(!enabled||!Number.isFinite(zoom))return GLOBE_FINE_LOD;
+  const radians=Math.PI/180,scale=referenceZoomPixelsPerDegree(zoom)/radians;
+  for(const lod of GLOBE_LODS){
+    if(lod.id===GLOBE_FINE_LOD)return lod.id;
+    const error=Math.max(1-Math.cos(lod.maxEdgeDegrees*radians/2),lod.riverError);
+    if(scale*error<=.6)return lod.id;
   }
   return GLOBE_FINE_LOD;
 }

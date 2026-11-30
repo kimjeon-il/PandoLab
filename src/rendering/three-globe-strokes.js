@@ -1,4 +1,5 @@
 import { createGlobeDataTexture, createGlobeMesh } from './globe-gpu-resources.js';
+import { globeDrawRangeStarts } from './globe-spatial-partition.js';
 
 export const hydroStyleLookup=`
   uniform sampler2D hydroRoles;
@@ -41,9 +42,17 @@ const vertexShader = `
   #ifdef WIDTH_PROFILE
     attribute float sourceWidth;
   #endif
+  #ifdef BORDER_OWNERS
+    attribute float ownerGroup;
+    uniform sampler2D borderVisibility;
+    uniform vec2 borderSize;
+    uniform float borderCount;
+  #endif
   #ifdef OUTLINE_OWNERS
     attribute float ownerGroup;
     uniform vec2 outlineStyles[5];
+    uniform sampler2D outlineRoles;
+    uniform vec2 outlineRoleSize;
     varying float strokeAlpha;
   #endif
   #ifdef RIVER_PALETTE
@@ -61,11 +70,20 @@ const vertexShader = `
     strokeRadius = radius;
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
     if (zoom < minZoom) return;
+    #ifdef BORDER_OWNERS
+      if(ownerGroup >= 0.0 && ownerGroup < borderCount) {
+        vec2 pixel = vec2(mod(ownerGroup,borderSize.x),floor(ownerGroup/borderSize.x));
+        if(texture2D(borderVisibility,(pixel+0.5)/borderSize).r < 0.5) return;
+      }
+    #endif
     #ifdef WIDTH_PROFILE
       strokeRadius *= mix(sourceWidth, max(1.5, sourceWidth), clamp(4.0 - zoom, 0.0, 1.0));
     #endif
     #ifdef OUTLINE_OWNERS
-      vec2 style = outlineStyles[int(ownerGroup + 0.5)];
+      vec2 pixel = vec2(mod(ownerGroup,outlineRoleSize.x),floor(ownerGroup/outlineRoleSize.x));
+      int code = int(texture2D(outlineRoles,(pixel+0.5)/outlineRoleSize).r*255.0+0.5);
+      if (code == 0) return;
+      vec2 style = outlineStyles[code];
       strokeRadius = style.x;
       strokeAlpha = style.y;
       if (strokeRadius <= 0.0 || strokeAlpha <= 0.0) return;
@@ -143,7 +161,7 @@ export function createGlobeStrokePointTexture(THREE, points, maxTextureSize) {
   return {texture, bytes:data.byteLength, uniforms:{pointCoordinates:{value:texture}, pointTextureWidth:{value:width}, pointTextureMask:{value:width-1}, pointTextureShift:{value:shift}}};
 }
 
-export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, viewport, margin, multisampling, order, minZoom = -2, outlineUniforms, hydroUniforms, pointUniforms, sharedMaterial }) {
+export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, viewport, margin, multisampling, order, minZoom = -2, outlineUniforms, hydroUniforms, borderUniforms, pointUniforms, sharedMaterial }) {
   const geometry = new THREE.InstancedBufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(Float32Array.of(0, -1, 0, 1, -1, 0, 0, 1, 0, 1, 1, 0), 3));
   geometry.setIndex([0, 1, 2, 2, 1, 3]);
@@ -156,14 +174,67 @@ export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, 
     geometry.setAttribute('endpointIndices', endpoints);
   }
   if (packet.widths.length) geometry.setAttribute('sourceWidth', new THREE.InstancedBufferAttribute(packet.widths, 1));
-  if (outlineUniforms||hydroUniforms) geometry.setAttribute('ownerGroup', new THREE.InstancedBufferAttribute(packet.ownerGroups, 1));
+  if (outlineUniforms||hydroUniforms||borderUniforms) geometry.setAttribute('ownerGroup', new THREE.InstancedBufferAttribute(packet.ownerGroups, 1));
   geometry.instanceCount = packet.count;
   const material = sharedMaterial??new THREE.ShaderMaterial({ vertexShader, fragmentShader,
     depthTest: false, depthWrite: false, alphaToCoverage: multisampling, transparent: !multisampling,
     defines: { ...(direct?{DIRECT_ENDPOINTS:1}:{}), ...(packet.widths.length?{WIDTH_PROFILE:1}:{}), ...(outlineUniforms?{OUTLINE_OWNERS:1}:{}),
-      ...(hydroUniforms?{RIVER_PALETTE:1}:{}) },
+      ...(hydroUniforms?{RIVER_PALETTE:1}:{}), ...(borderUniforms?{BORDER_OWNERS:1}:{}) },
     uniforms: { ...cameraUniforms, viewport, margin, minZoom: { value: minZoom },
       radius: { value: style.width / 2 }, strokeColor: { value: new THREE.Color(style.color) },
-      strokeOpacity:{value:style.opacity??1}, ...pointUniforms, ...outlineUniforms, ...hydroUniforms } });
+      strokeOpacity:{value:style.opacity??1}, ...pointUniforms, ...outlineUniforms, ...hydroUniforms, ...borderUniforms } });
   return createGlobeMesh(THREE, geometry, material, order);
+}
+
+
+// Three r187 supports an InterleavedBufferAttribute view of an existing
+// InstancedBufferAttribute. A fixed instance offset needs only a VAO
+// binding, not an extra coordinate buffer or an upload. All views are
+// owned and disposed together with the source mesh.
+export const GLOBE_STROKE_VIEW_BYTES=2048; // estimated object/VAO metadata, not buffer bytes
+export function createGlobeStrokeRangeViews(THREE,mesh,index){
+  const starts=globeDrawRangeStarts(index),views=[mesh],byFirst=new Map([[0,mesh]]),source=mesh.geometry;
+  let order=mesh.renderOrder,span=0;
+  function orderAt(first){return order+span*first/Math.max(1,index.count);}
+  function get(first){
+    let view=byFirst.get(first);if(view)return view;
+    let lo=0,hi=starts.length-1;
+    while(lo<hi){const mid=(lo+hi)>>1;if(starts[mid]<first)lo=mid+1;else hi=mid;}
+    if(starts[lo]!==first||lo>=starts.length-1)throw Error('Missing immutable stroke range start');
+    // Create a fixed binding view only when its source offset is first used.
+    // All actual arrays, index and material are the already owned objects.
+    const geometry=new THREE.InstancedBufferGeometry();geometry.setIndex(source.index);
+    for(const [name,attribute] of Object.entries(source.attributes)){
+      if(!attribute.isInstancedBufferAttribute){geometry.setAttribute(name,attribute);continue;}
+      const attributeView=new THREE.InterleavedBufferAttribute(attribute,attribute.itemSize,first*attribute.itemSize,attribute.normalized);
+      attributeView.gpuType=attribute.gpuType;geometry.setAttribute(name,attributeView);
+    }
+    geometry.instanceCount=starts[lo+1]-first;
+    view=createGlobeMesh(THREE,geometry,mesh.material,orderAt(first));view.visible=false;
+    views.push(view);byFirst.set(first,view);return view;
+  }
+  function setOrder(nextOrder,nextSpan=0){
+    order=nextOrder;span=nextSpan;
+    for(const [first,view] of byFirst)view.renderOrder=orderAt(first);
+  }
+  return {views,get,setOrder,count:starts.length-1};
+}
+
+// Only submitted views belong to the scene. Their geometry, attributes and
+// VAO identity stay stable across camera changes; range counts alone change.
+export function updateGlobeStrokeRangeViews(scene,rangeViews,ranges,visible,next){
+  const prior=rangeViews.views.length;
+  next.length=0;
+  for(let i=0;i<ranges.length;i+=2){
+    const mesh=rangeViews.get(ranges[i]);
+    next.push(mesh);
+  }
+  for(const old of visible)old.visible=false;
+  for(let i=0;i<next.length;i++){
+    const mesh=next[i];mesh.geometry.instanceCount=ranges[i*2+1]-ranges[i*2];mesh.visible=true;
+    if(mesh.parent!==scene)scene.add(mesh);
+  }
+  for(const old of visible)if(!old.visible)scene.remove(old);
+  visible.length=0;for(const mesh of next)visible.push(mesh);
+  return rangeViews.views.length-prior;
 }

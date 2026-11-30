@@ -40,21 +40,14 @@ export function renderQualityProfile(tier, {
   revision = 0,
   metrics = {},
   reason = '',
-  devicePixelRatio = 1,
-  framePressure = false,
 } = {}) {
   const normalized = normalizedTier(tier);
-  const nativeDpr = Number(devicePixelRatio);
-  const admittedDpr = Number.isFinite(nativeDpr)&&nativeDpr>0?nativeDpr:1;
-  // Only live Viewer consumers own quality fields. Old mesh LOD, GPU upload
-  // and cache budgets do not change the base globe.
+  // The tier informs label admission; geometry and framebuffer resolution
+  // are owned by their respective renderer policies.
   return Object.freeze({
     tier:normalized,
     phase:phase==='interaction'?'interaction':'settle',
     revision:Number(revision)||0,
-    framePressure:framePressure===true,
-    labelCandidateLimit:{coarse:128, medium:256, high:512}[normalized],
-    dprCap:admittedDpr,
     metrics:Object.freeze({
       p95FrameMs:Number(metrics.p95FrameMs)||0,
       p99FrameMs:Number(metrics.p99FrameMs)||0,
@@ -68,7 +61,6 @@ export function createAdaptiveRenderQualityController({
   deviceMemory = null,
   hardwareConcurrency = null,
   saveData = false,
-  devicePixelRatio = 1,
   evaluationWindow = 20,
   degradeWindows = 2,
   upgradeWindows = 6,
@@ -87,7 +79,7 @@ export function createAdaptiveRenderQualityController({
   let longFrameCount = 0;
   const frameSamples = [];
   const maximumTierIndex = 2;
-  let memoryPressure = false, framePressure = false, stableActiveMs = 0, windowActiveMs = 0;
+  let memoryPressure = false, stableActiveMs = 0, windowActiveMs = 0;
 
   function metrics() {
     return {
@@ -98,8 +90,7 @@ export function createAdaptiveRenderQualityController({
   }
 
   function profile() {
-    return renderQualityProfile(tier, { phase, revision, metrics: metrics(), reason: lastReason,
-      devicePixelRatio, framePressure });
+    return renderQualityProfile(tier, { phase, revision, metrics: metrics(), reason: lastReason });
   }
 
   function changeTier(nextTier, reason) {
@@ -141,23 +132,16 @@ export function createAdaptiveRenderQualityController({
       overBudgetWindows = 0;
       underBudgetWindows = 0;
     }
-    // Device hints choose an initial tier; only sustained measured pressure
-    // can ask the moving geometry planner to favor its soft target.
-    const constrained=overBudgetWindows>=degradeWindows?true:
-      underBudgetWindows>=2?false:framePressure;
-    const pressureChanged=constrained!==framePressure;
-    if (pressureChanged) {
-      framePressure=constrained;revision++;
-      lastReason=constrained?'measured-frame-pressure':'measured-frame-recovery';
-    }
-    if (now() - lastChangeAt < changeCooldownMs) return pressureChanged;
+    // A measured tier change affects label admission only; the former
+    // separate geometry-pressure signal no longer has a consumer.
+    if (now() - lastChangeAt < changeCooldownMs) return false;
     stableActiveMs = comfortable ? stableActiveMs + windowActiveMs : 0;
     windowActiveMs = 0;
     const index = TIER_ORDER.indexOf(tier);
     if (overBudgetWindows>=degradeWindows) {
       if (index>0)return changeTier(TIER_ORDER[index-1],'frame-p95-over-budget');
     }
-    return promoteIfStable()||pressureChanged;
+    return promoteIfStable();
   }
 
   function promoteIfStable() {

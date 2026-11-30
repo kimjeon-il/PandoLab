@@ -1,4 +1,4 @@
-import { globeChunkLod, globeLodEnabled, validateGlobeLodChunks } from './globe-lod.js';
+import { GLOBE_FINE_LOD, globeChunkLod, globeLodEnabled, validateGlobeLodChunks } from './globe-lod.js';
 import { createGlobePacketIndex } from './globe-picking.js';
 
 export const GLOBE_SPATIAL_CATALOG_VERSION=1;
@@ -93,14 +93,19 @@ function validateGlobeSpatialPage(catalog,index,value) {
   return value;
 }
 const indexes=new WeakMap();
-export function selectGlobeSpatialPages(catalog,{cull=()=>true,zoom=Infinity,roles=Object.keys(catalog.counts),lod=null,maxLod=Infinity}={}) {
-  let index=indexes.get(catalog);
-  if (!index) {
-    index=createGlobePacketIndex(catalog.pages.map((page,i)=>({page,i})),row=>row.page.bounds);
-    indexes.set(catalog,index);
+export function selectGlobeSpatialPages(catalog,{cull=()=>true,zoom=Infinity,roles=Object.keys(catalog.counts),lod=GLOBE_FINE_LOD}={}) {
+  // A viewport requests a single zoom-selected tier, not a range of
+  // possible degradation tiers. Build and query only that tier's pages.
+  const tier=globeChunkLod({lod});
+  let levels=indexes.get(catalog);
+  if(!levels){levels=new Map();indexes.set(catalog,levels);}
+  let index=levels.get(tier);
+  if(!index){
+    const rows=catalog.pages.flatMap((page,i)=>page.lod===tier?[{page,i}]:[]);
+    index=createGlobePacketIndex(rows,row=>row.page.bounds);levels.set(tier,index);
   }
   const allowed=new Set(roles);
-  return index.query(cull).filter(({page})=>allowed.has(page.role)&&(lod===null||page.lod===lod)&&page.lod<=maxLod&&
+  return index.query(cull).filter(({page})=>allowed.has(page.role)&&
     (page.minZoom===null||zoom>=page.minZoom)).map(row=>row.i);
 }
 export function collectGlobeSpatialPages(catalog,ids,values,{complete=false}={}) {

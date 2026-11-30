@@ -53,6 +53,76 @@ test('obsolete packet consumers cancel only their own reads until the final wait
   cache.dispose();
 });
 
+test('navigation cache lets cancelled consumers rejoin bounded in-flight packet work',async()=>{
+ const {createRenderPacketCache}=await import('../../../src/rendering/render-cache-budget.js');
+ const timers=new Map();let nextTimer=0;
+ const cache=createRenderPacketCache({byteBudget:64,orphanGraceMs:300,maxOrphans:1,
+  setTimer:fn=>{const id=++nextTimer;timers.set(id,fn);return id;},clearTimer:id=>timers.delete(id)});
+ const first=new AbortController(),second=new AbortController(),loaded=Promise.withResolvers();let calls=0,signal;
+ const load=readSignal=>{calls++;signal=readSignal;return loaded.promise;};
+ const pending=cache.read('packet',load,first.signal,{priority:20});
+ await Promise.resolve();first.abort();await assert.rejects(pending,{name:'AbortError'});await Promise.resolve();
+ assert.equal(signal.aborted,false);assert.equal(cache.stats().gracePending,1);
+ const again=cache.read('packet',load,second.signal,{priority:20});
+ assert.equal(timers.size,0);assert.equal(cache.stats().orphanRejoins,1);
+ loaded.resolve(new Uint8Array(8));await again;
+ assert.equal(calls,1);assert.equal(cache.stats().cancelled,0);
+ const third=new AbortController(),late=Promise.withResolvers();
+ const unused=cache.read('unused',()=>late.promise,third.signal,{priority:20});
+ await Promise.resolve();third.abort();await assert.rejects(unused,{name:'AbortError'});await Promise.resolve();
+ assert.equal(cache.stats().gracePending,1);cache.cancelUnused();
+ assert.equal(cache.stats().gracePending,0);assert.equal(cache.has('unused'),false);
+ late.resolve(new Uint8Array(8));cache.dispose();assert.equal(timers.size,0);
+});
+
+test('residency reclaims only changed owners or allocation pressure and keeps a cached pressure flag',async()=>{
+ const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+ const ledger=createRenderResidencyBudget(100);
+ const a={},b={};
+ ledger.set(a,{extraBytes:60,protected:true});ledger.reclaim();
+ const passes=ledger.stats().reclaimPasses;
+ for(let i=0;i<100;i++)ledger.reclaim();
+ assert.equal(ledger.stats().reclaimPasses,passes);
+ const release=ledger.reserve(30);assert.equal(ledger.isUnderPressure(),true);
+ const release2=ledger.reserve(5);release2();assert.equal(ledger.isUnderPressure(),true);
+ release();assert.equal(ledger.isUnderPressure(),false);
+ let removed=false;
+ ledger.set(b,{extraBytes:30,evict:()=>{removed=true;}});ledger.reclaim();
+ const work=ledger.reserve(20);assert.equal(removed,true);work();ledger.dispose();
+});
+
+test('navigation standby uses spare shared memory before evicting layer cache entries',async()=>{
+ const {createRenderPacketCache,createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+ const ledger=createRenderResidencyBudget(64);
+ const cache=createRenderPacketCache({byteBudget:8,entryLimit:1,residency:ledger,sharedStandby:true});
+ let reads=0;
+ const read=key=>cache.read(key,async()=>{reads++;return new Uint8Array(8);});
+ await read('a');await read('b');ledger.reclaim();
+ assert.equal(cache.has('a'),true);assert.equal(cache.has('b'),true);
+ await read('a');assert.equal(reads,2);
+ const release=ledger.reserve(56);
+ assert.equal(cache.stats().residentBytes,8);
+ release();cache.dispose();ledger.dispose();
+});
+
+test('a newly visible pending packet promotes its existing network and worker priority',async()=>{
+ const {createRenderPacketCache}=await import('../../../src/rendering/render-cache-budget.js');
+ const {createGlobeDecodeBatcher}=await import('../../../src/rendering/globe-packet-tasks.js');
+ const cache=createRenderPacketCache({byteBudget:64}),loaded=Promise.withResolvers();
+ let priority,notified=0,loads=0;
+ const read=cache.read('tile',(_signal,p)=>{loads++;priority=p;p.subscribe(()=>notified++);return loaded.promise;},null,{priority:5});
+ await Promise.resolve();
+ const scheduled=[],worker=Promise.withResolvers();let workerPriority;
+ const batcher=createGlobeDecodeBatcher(async(rows,{priority})=>{workerPriority=priority;return worker.promise;},{schedule:fn=>scheduled.push(fn)});
+ const decoded=batcher.enqueue({kind:'mesh',bytes:new Uint8Array(8),spec:{decodedBytes:8}},{priority});
+ scheduled.shift()();await Promise.resolve();
+ assert.equal(workerPriority(),5);
+ assert.equal(cache.promote('tile',25),true);assert.equal(workerPriority(),25);
+ assert.equal(notified,1);assert.equal(loads,1);
+ worker.resolve([{ok:true,value:new Uint8Array(8)}]);loaded.resolve(await decoded);await read;
+ batcher.dispose();cache.dispose();
+});
+
 test('global residency counts shared CPU backing stores once and protects published entries',async()=>{
   const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
   const shared=new ArrayBuffer(16),standby=new ArrayBuffer(8);
@@ -77,14 +147,18 @@ test('load gate bounds queued work and cancels a superseded waiter',async()=>{
   assert.equal(gate.stats().peakBytes,8);gate.dispose();
 });
 
-test('draw compaction writes only changed destination mappings and merges adjacent ranges',async()=>{
- const {planGlobeCompactionUpdates,mergeGlobeDrawRanges}=await import('../../../src/rendering/globe-draw-compaction.js');
- const old=Uint32Array.of(0,4,8,12),next=Uint32Array.of(0,4,9,12);
- assert.deepEqual(planGlobeCompactionUpdates(next,old),[{first:9,end:12,offset:4}]);
- assert.deepEqual(planGlobeCompactionUpdates(old,old),[]);
- assert.deepEqual(planGlobeCompactionUpdates(Uint32Array.of(0,3),old),[]);
- const merged=mergeGlobeDrawRanges([{ranges:Uint32Array.of(0,4),offset:0},{ranges:Uint32Array.of(0,2),offset:4}]);
- assert.deepEqual([...merged.ranges],[0,6]);assert.equal(merged.count,6);
+test('small immutable stroke packets expand original endpoints without rewriting source data',async()=>{
+ const {createDirectGlobeStrokePacket}=await import('../../../src/rendering/globe-gpu-batches.js');
+ const packet={count:2,points:Float32Array.of(1,2,3,4,5,6,7,8,9,10,11,12),
+  endpointIndices:Uint32Array.of(1,0,0,1)};
+ const direct=createDirectGlobeStrokePacket(packet);
+ assert.deepEqual([...direct.start],[7,8,9,1,2,3]);
+ assert.deepEqual([...direct.startLow],[10,11,12,4,5,6]);
+ assert.deepEqual([...direct.end],[1,2,3,7,8,9]);
+ assert.deepEqual([...direct.endLow],[4,5,6,10,11,12]);
+ assert.equal(direct.points,packet.points);
+ assert.equal(direct.endpointIndices,packet.endpointIndices);
+ assert.equal(packet.start,undefined);
 });
 
 test('residency ledger refreshes only invalidated owners and evicts independent standby chunks',async()=>{
@@ -262,6 +336,26 @@ test('optional globe plans retry on recovered headroom without spinning or block
   failures.clear(); gate.dispose(); residency.dispose();
 });
 
+test('released protection permits a retry before standby cache is physically evicted',async()=>{
+ const {createGlobePlanFailures}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+ const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+ const ledger=createRenderResidencyBudget(100);let wakes=0;
+ const failures=createGlobePlanFailures({residency:ledger,onRetry:()=>wakes++}),cause={memoryPressure:true,requestedBytes:20};
+ const evict=()=>{};
+ ledger.set('visible',{protected:true,extraBytes:60});
+ ledger.set('previous',{protected:true,extraBytes:30,evict});
+ assert.equal(failures.fail('margin',false,cause),'temporary');
+ assert.equal(failures.allow('margin',false),false);
+ ledger.set('previous',{protected:false,extraBytes:30,evict});
+ await Promise.resolve();
+ assert.equal(ledger.pressure().totalBytes,90);
+ assert.equal(wakes,1);assert.equal(failures.allow('margin',false),true);
+ const release=ledger.reserve(20,{optional:true});
+ assert.ok(release);assert.equal(ledger.pressure().protectedBytes,60);
+ assert.equal(ledger.stats().evicted,1);
+ release();failures.clear();ledger.dispose();
+});
+
 test('visible margin loads wait for active reservations before being declined', async () => {
   const {createRenderResidencyBudget, createRenderLoadGate} = await import('../../../src/rendering/render-cache-budget.js');
   const residency = createRenderResidencyBudget(10);
@@ -404,7 +498,7 @@ test('network admission hands off its concurrency slot while retaining the full 
 
 
 test('mesh batches retain source order and respect style, cell and size boundaries',async()=>{
- const {groupGlobeGpuMeshes,combineGlobeDrawMeshes,globeDrawBlockSize,splitGlobeDrawRanges,globeDrawGroups}=await import('../../../src/rendering/globe-draw-compaction.js');
+ const {groupGlobeGpuMeshes,combineGlobeDrawMeshes}=await import('../../../src/rendering/globe-gpu-batches.js');
  const row=(key,cell,triangles,vertices,style='country')=>({key,cell,style,mesh:{packet:{
   positions:{length:vertices*3},residuals:{length:vertices*3},indices:{length:triangles*3},slots:{length:vertices},
  }}});
@@ -423,45 +517,37 @@ test('mesh batches retain source order and respect style, cell and size boundari
  assert.deepEqual([...first.indices],[0,0,0,1,1,1]);
  assert.deepEqual([...first.slots],[2,3]);
  assert.equal(first.drawParts.length,2);
- assert.equal(globeDrawBlockSize(65_536),65_536);
- assert.equal(globeDrawBlockSize(131_072),65_536);
- assert.equal(globeDrawBlockSize(262_144),131_072);
- const blocks=splitGlobeDrawRanges(Uint32Array.of(0,131_072),131_072);
- assert.equal(blocks.length,2);
- const positioned=blocks.map((row,index)=>({...row,offset:index*65_536}));
- assert.equal(globeDrawGroups(positioned).length,1);
 });
 
 
-test('active geometry admission chooses one complete affordable LOD across both layers',async()=>{
- const {chooseGlobeActivePlan,emptyGlobeCost,sumGlobeCosts}=await import('../../../src/rendering/globe-active-budget.js');
- const cost=(triangles,segments,bytes)=>({...emptyGlobeCost(),triangles,segments,bytes,drawCalls:4,chunks:2});
- const hard={triangles:200,segments:160,bytes:1000,drawCalls:20,chunks:10};
- const target={...hard,triangles:100,segments:80,bytes:700};
- const visited=[];
- const build=lod=>{
-  visited.push(lod);
-  const base={lod,cost:cost([30,70,140][lod],10,200)};
-  const physical={lod,cost:cost(20,[20,80,150][lod],200)};
-  return {base,physical,cost:sumGlobeCosts(base.cost,physical.cost),transitionBytes:400};
- };
- const settled=chooseGlobeActivePlan({requestedLod:2,limits:{hard,target,transitionBytes:1000},build});
- assert.equal(settled.lod,2);assert.equal(settled.targetExceeded,true);
- assert.equal(settled.budgetLimited,false);assert.deepEqual(visited,[2]);
- visited.length=0;
- const chosen=chooseGlobeActivePlan({requestedLod:2,limits:{hard,target,transitionBytes:1000},build});
- assert.equal(chosen.lod,2);assert.equal(chosen.base.lod,chosen.physical.lod);
- assert.deepEqual(visited,[2]);assert.equal(chosen.budgetLimited,false);
- assert.equal(chosen.targetExceeded,true);
- const fallback=chooseGlobeActivePlan({requestedLod:2,limits:{hard:{...hard,triangles:100},target},build});
- assert.equal(fallback.lod,1);
- assert.throws(()=>chooseGlobeActivePlan({requestedLod:2,minLod:2,limits:{hard:{...hard,triangles:1},target},build}),{code:'PL-THREE-ACTIVE-BUDGET'});
- assert.throws(()=>chooseGlobeActivePlan({requestedLod:1,limits:{hard,target,transitionBytes:399},build}),error=>
-  error.code==='PL-THREE-ACTIVE-BUDGET'&&error.exceeded.includes('transitionBytes'));
+test('geometry memory measurement does not impose independent primitive caps',async()=>{
+ const {measureGlobePlanMemory}=await import('../../../src/rendering/globe-memory-plan.js');
+ const cost={triangles:654346,segments:228295,drawCalls:175,chunks:140,bytes:800};
+ assert.equal(measureGlobePlanMemory(cost,{bytes:1000},900),false);
+ assert.equal(measureGlobePlanMemory(cost,{bytes:600},900),true);
+ assert.equal(measureGlobePlanMemory(cost,{bytes:850},900),true);
+ assert.throws(()=>measureGlobePlanMemory({...cost,bytes:NaN},{bytes:1000}),{code:'PL-THREE-PLAN-COST'});
+});
+
+test('historical border batches retain identity when a neighboring catalog page arrives',async()=>{
+ const {createGlobeTerritorialAssets}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+ const make=(id,catalogPage)=>({catalogPage,chunks:[0,1,2].map(lod=>({
+  lod,bounds:[-.9,-.9,-.9,.9,.9,.9],first:0,end:1,slots:[id],
+  spec:{sha256:'border-'+id+'-'+lod,decodedBytes:64,compressedBytes:32}
+ }))});
+ const historicalBorders=[make(0,'a'),make(1,'b'),make(2,'a')];
+ const partial=[historicalBorders[0],,historicalBorders[2]];
+ const assets=createGlobeTerritorialAssets({lodVersion:1},{baseSlots:[],
+  cacheBudget:{borderBatchBytes:1024,historicalCpuBytes:1024},loadMesh:async()=>{},loadStroke:async()=>{}});
+ const view={borders:[0,1,2]},select=rows=>assets.createSelection([],{lodVersion:1,historicalCountries:[],historicalBorders:rows});
+ const before=assets.planHistoryBorders(view,()=>true,0,select(partial));
+ const after=assets.planHistoryBorders(view,()=>true,0,select(historicalBorders));
+ assert.equal(before.length,2);assert.ok(before.every(row=>after.some(other=>other.key===row.key)));
+ assets.dispose();
 });
 
 test('active geometry counts whole packet ranges and merged sources before I/O',async()=>{
- const {estimateGlobePlanCost,estimateGlobeTransitionBytes,estimateGlobeChunkCost}=await import('../../../src/rendering/globe-active-budget.js');
+ const {estimateGlobePlanCost,estimateGlobeTransitionBytes,estimateGlobeChunkCost}=await import('../../../src/rendering/globe-memory-plan.js');
  const row=(key,role,count)=>({key,role,first:100,end:100+count,spec:{decodedBytes:count*40}});
  const land=row('land','country',12),water=row('water','water',10),riverA=row('a','river',20),riverB=row('b','river',21);
  const batch={role:'river',key:'batch',sources:[riverA,riverB],spec:{decodedBytes:41*40}};
@@ -471,17 +557,13 @@ test('active geometry counts whole packet ranges and merged sources before I/O',
  assert.equal(estimateGlobeTransitionBytes([land],[{...land,role:'lake'}]),2*estimateGlobeChunkCost(land).bytes);
 });
 
-test('outline and detail river admission share the same residual active budget',async()=>{
- const {admitGlobeOptional,emptyGlobeCost,estimateGlobeChunkCost}=await import('../../../src/rendering/globe-active-budget.js');
- const outline={role:'outline',first:0,end:10,spec:{decodedBytes:400}},river={role:'detail',first:0,end:20,spec:{decodedBytes:800}};
- const limits={hard:{triangles:100,segments:100,drawCalls:10,bytes:100000,chunks:10},
-  optional:{triangles:0,segments:25,drawCalls:5,bytes:100000,chunks:5}};
- const required={...emptyGlobeCost(),segments:70};
- const first=admitGlobeOptional([outline],{required,limits});
- assert.deepEqual(first.rows,[outline]);
- const second=admitGlobeOptional([river],{required,limits,optionalUsed:first.cost});
- assert.deepEqual(second.rows,[]);assert.equal(second.omitted,1);
- assert.deepEqual(second.cost,estimateGlobeChunkCost(outline));
+test('required hydro is charged before optional selection outline admission',async()=>{
+ const {admitGlobeOutlines,estimateGlobePlanCost,estimateGlobeChunkCost}=await import('../../../src/rendering/globe-memory-plan.js');
+ const river={role:'detail',first:0,end:20,spec:{decodedBytes:800}};
+ const required=estimateGlobePlanCost([river]),outline={role:'outline',first:0,end:10,spec:{decodedBytes:400}};
+ const bytes=estimateGlobeChunkCost(outline).bytes;
+ assert.deepEqual(admitGlobeOutlines([outline],{required,limits:{bytes:required.bytes+bytes-1}}),[]);
+ assert.deepEqual(admitGlobeOutlines([outline],{required,limits:{bytes:required.bytes+bytes}}),[outline]);
 });
 
 test('protected residency counts shared backing buffers only once and moves them out of active accounting',async()=>{
@@ -517,20 +599,19 @@ test('required geometry reservations cannot consume unbounded protected-memory o
 test('per-frame GPU creation and upload budgets reset without allowing cumulative overflow',async()=>{
  const {createGlobeGpuFrameBudget}=await import('../../../src/rendering/globe-gpu-frame-budget.js');
  const budget=createGlobeGpuFrameBudget({limits:{createBytes:100,createOperations:2,maxSingleCreateBytes:160,
-  uploadBytes:80,uploadOperations:2,maxSingleUploadBytes:120,compactionBytes:32}});
+  uploadBytes:80,uploadOperations:2,maxSingleUploadBytes:120}});
  assert.equal(budget.beginFrame(1),true);
  assert.equal(budget.admitCreate(40),true);
  assert.equal(budget.admitCreate(40),true);
  assert.equal(budget.admitCreate(1),false);
  assert.equal(budget.admitUpload(50),true);
  assert.equal(budget.admitUpload(31),false);
- assert.equal(budget.admitCompaction(20),true);
- assert.equal(budget.admitCompaction(20),false);
+ assert.equal(budget.admitUpload(20),true);
+ assert.equal(budget.admitUpload(20),false);
  const first=budget.stats();
  assert.equal(first.createBytes,80);
  assert.equal(first.uploadBytes,70);
- assert.equal(first.compactionBytes,20);
- assert.deepEqual(first.deferred,{create:1,upload:1,compaction:1});
+ assert.deepEqual(first.deferred,{create:1,upload:2});
  assert.equal(budget.beginFrame(1),false);
  assert.equal(budget.beginFrame(2),true);
  assert.equal(budget.admitUpload(120),true,'a bounded oversize resource may run alone');
@@ -538,7 +619,26 @@ test('per-frame GPU creation and upload budgets reset without allowing cumulativ
  assert.equal(budget.stats().uploadBytes,120);
  assert.equal(budget.beginFrame(3),true);
  assert.equal(budget.admitUpload(80),true);
- assert.equal(budget.admitCompaction(32),false,'compaction cannot exceed its independent frame cap');
+ assert.equal(budget.admitUpload(1),false,'new uploads cannot exceed the frame cap');
+});
+
+test('indivisible required GPU work runs alone instead of being rejected by a frame estimate',async()=>{
+ const {createGlobeGpuFrameBudget}=await import('../../../src/rendering/globe-gpu-frame-budget.js');
+ const budget=createGlobeGpuFrameBudget({limits:{createBytes:100,createOperations:2,maxSingleCreateBytes:160,
+  uploadBytes:80,uploadOperations:2,maxSingleUploadBytes:120}});
+ budget.beginFrame(1);
+ assert.equal(budget.admitCreate(161),false);assert.equal(budget.admitUpload(121),false);
+ assert.equal(budget.admitCreate(161,1,{required:true}),true);
+ assert.equal(budget.admitUpload(121,1,{required:true}),true);
+ assert.equal(budget.admitCreate(1,1,{required:true}),false);
+ assert.equal(budget.admitUpload(1,1,{required:true}),false);
+ budget.beginFrame(2);
+ assert.equal(budget.admitCreate(1),true);assert.equal(budget.admitUpload(1),true);
+ assert.equal(budget.admitCreate(161,1,{required:true}),false);
+ assert.equal(budget.admitUpload(121,1,{required:true}),false);
+ budget.beginFrame(3);
+ assert.equal(budget.admitCreate(161,1,{required:true}),true);
+ assert.equal(budget.admitUpload(121,1,{required:true}),true);
 });
 
 test('GPU frame budget scales with shared render memory and never mutates its limits',async()=>{
@@ -553,106 +653,58 @@ test('GPU frame budget scales with shared render memory and never mutates its li
 });
 
 
-test('GPU index growth admits creation, upload and compaction atomically',async()=>{
- const {createGlobeGpuFrameBudget}=await import('../../../src/rendering/globe-gpu-frame-budget.js');
- const budget=createGlobeGpuFrameBudget({limits:{createBytes:100,createOperations:2,maxSingleCreateBytes:160,
-  uploadBytes:80,uploadOperations:2,maxSingleUploadBytes:120,compactionBytes:32}});
- budget.beginFrame(1);
- assert.equal(budget.admitIndexGrowth(40,33),false);
- assert.equal(budget.stats().createBytes,0);
- assert.equal(budget.stats().uploadBytes,0);
- assert.equal(budget.admitIndexGrowth(40,20),true);
- assert.equal(budget.stats().compactionBytes,20);
- assert.equal(budget.admitIndexGrowth(40,13),false);
- assert.equal(budget.stats().uploadBytes,40);
- assert.equal(budget.remainingCompactionBytes(),12);
- budget.beginFrame(2);
- assert.equal(budget.admitIndexGrowth(40,32),true);
- assert.equal(budget.stats().uploadBytes,40);
+test('viewport admission changes only its guard margin when memory is constrained',async()=>{
+ const {createGlobeViewPlanner}=await import('../../../src/rendering/globe-view-planner.js');
+ const {selectGlobeLod}=await import('../../../src/rendering/globe-lod.js');
+ const MiB=1024*1024,viewport={width:800,height:600,dpr:1},view={zoom:5};
+ const camera={frame:{eye:[2,0,0],right:[0,1,0],up:[0,0,1],forward:[-1,0,0],focal:500,center:[400,300]}};
+ const catalog={pages:[],counts:{}},spec={lodVersion:1,countrySlots:[{}],territorialCatalog:catalog,
+  physical:{identity:'world',catalog,riverMinZoom:2}};
+ const selection={key:'pages',context:spec.physical,bytes:0,historical:[],territorial:[],physical:[],
+  territorialSource:{},physicalSource:{spec:spec.physical,meshes:{rows:[]},strokes:{rows:[]}}};
+ const visited=[],row=(role,lod)=>({key:role+lod,role,kind:role==='river'?'stroke':'mesh',lod,
+  first:0,end:12,slots:[0],spec:{sha256:role+lod,decodedBytes:512}});
+ let historyCatalogBytes=0;
+ const planner=createGlobeViewPlanner({spec,state:{layerVisibility:{}},
+  territorialAssets:{plan:(cull,accept,lod)=>{visited.push(lod);return [row('country',lod)].filter(accept);}},
+  physicalAssets:{plan:(source,{lod})=>{visited.push(lod);return {lod,key:'physical'+lod,rows:[row('water',lod),row('river',lod)]};}},
+  cacheBudget:{totalRenderBytes:32*MiB,pendingBytes:2*MiB},
+  paint:{currentPalette:()=>({strokes:{country:{width:1},river:{width:1}}}),roleStyles:()=>[]},
+  readView:()=>({camera,viewport,view}),readHistory:()=>null,bordersNeeded:()=>true,
+  readAdmissionState:()=>({historyCatalogBytes,hydroMetadataBytes:0,publishedPlanRevision:0,
+   publishedBase:null,publishedPhysical:null,recovering:false,preparing:false})});
+ const prepared={key:'base',slots:[0],view:null};
+ const verify=(expected,underPressure)=>{
+  const plan=planner.admitView(prepared,'world',null,selection);
+  assert.equal(plan.lod,expected);assert.equal(plan.memoryOverBudget,underPressure);
+  assert.deepEqual(plan.base.map(row=>row.role),['country']);
+  assert.deepEqual(plan.physical.rows.map(row=>row.role),['water','river']);
+  assert.ok(visited.length&&visited.every(lod=>lod===expected));
+  return plan;
+ };
+ const lod=selectGlobeLod({zoom:view.zoom});
+ assert.ok(verify(lod,false).guardPadding>0);
+ historyCatalogBytes=32*MiB;visited.length=0;planner.clear();
+ const limited=verify(lod,true);assert.equal(limited.guardPadding,0);assert.equal(limited.margin.base,limited.base);
+ view.zoom=9;visited.length=0;planner.clear();
+ verify(selectGlobeLod({zoom:view.zoom}),true);
 });
 
-test('compaction cursors split large and fragmented writes without loss or overlap',async()=>{
- const {takeGlobeDrawWriteSlice,estimateGlobeDrawWriteBytes}=await import('../../../src/rendering/globe-draw-compaction.js');
- const plan=[{first:10,end:22,offset:0},{first:50,end:54,offset:12},{first:70,end:76,offset:16}];
- let cursor={index:0,offset:0},completed=false,actual=[];
- while(!completed) {
-  const slice=takeGlobeDrawWriteSlice(plan,cursor,5,2);
-  assert.ok(slice.count>0&&slice.count<=5&&slice.writes.length<=2);
-  actual.push(...slice.writes.flatMap(row=>Array.from({length:row.end-row.first},(_,i)=>[row.first+i,row.offset+i])));
-  cursor=slice.cursor;completed=slice.complete;
+test('invalid plan estimates cannot enter memory pressure recovery',async()=>{
+ const {measureGlobePlanMemory,isGlobeMemoryPressure}=await import('../../../src/rendering/globe-memory-plan.js');
+ for(const bytes of [NaN,-1,Infinity]){
+   assert.throws(()=>measureGlobePlanMemory({bytes},{bytes:100}),error=>error.code==='PL-THREE-PLAN-COST'&&!isGlobeMemoryPressure(error));
  }
- const expected=plan.flatMap(row=>Array.from({length:row.end-row.first},(_,i)=>[row.first+i,row.offset+i]));
- assert.deepEqual(actual,expected);
- const scattered=Array.from({length:33},(_,i)=>({first:i*10,end:i*10+1,offset:i*10}));
- assert.equal(estimateGlobeDrawWriteBytes(scattered,4),321*4);
- assert.equal(takeGlobeDrawWriteSlice(scattered,{index:0,offset:0},100).writes.length,32);
+ assert.equal(isGlobeMemoryPressure({memoryPressure:true}),true);
+ assert.equal(isGlobeMemoryPressure({code:'PL-THREE-GPU-FRAME-BUDGET'}),false);
 });
 
-
-test('detail river packet arrival does not create GPU resources outside a frame',async()=>{
- const {createGlobeRiverDetail}=await import('../../../src/rendering/three-globe-rivers.js');
- const loaded=Promise.withResolvers(),arrived=Promise.withResolvers();let attempts=0,ready=false,visible=false;
- const detail=createGlobeRiverDetail({byteBudget:1000,deferGpuAttach:true,load:()=>loaded.promise,
-   attach:()=>{attempts++;if(attempts===1)return null;return {residentBytes:10,setResidency(){},setProtected(){},setVisible:value=>{visible=value;},warmGpu:()=>ready,drawReady:()=>ready&&visible,dispose(){}};},
-   invalidate:()=>arrived.resolve(),onError:error=>assert.fail(error)});
- detail.update([{id:'a'}]);loaded.resolve({count:1});await arrived.promise;
- assert.equal(attempts,0);assert.deepEqual(detail.activeEntries(),[]);
- assert.equal(detail.prepareGpuUploads(),false);assert.equal(attempts,1);
- assert.equal(detail.prepareGpuUploads(),false);assert.equal(attempts,2);
- ready=true;assert.equal(detail.prepareGpuUploads(),true);assert.equal(detail.activeEntries().length,1);
- detail.update([]);assert.equal(visible,false);detail.dispose();
-});
-
-
-test('mobile minimum map reclaims optional headroom instead of rejecting complete coverage',async()=>{
-  const {chooseGlobeActivePlan,globeActiveLimits,globeRenderPixelRatio,emptyGlobeCost,globeCostFits}=await import('../../../src/rendering/globe-active-budget.js');
-  const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
-  const MiB=1024*1024,budget=renderCacheBudget(2);
-  const dpr=globeRenderPixelRatio(budget,360,800,3);
-  assert.ok(dpr<3&&dpr>=1);
-  const limits=globeActiveLimits(budget,{otherBytes:32*MiB});
-  const build=(lod,_padding,_level,essentialOnly=false)=>({cost:{
-    ...emptyGlobeCost(),triangles:480353,segments:86591,
-    bytes:(essentialOnly?75:82)*MiB,drawCalls:23,chunks:14
-  },transitionBytes:75*MiB,lod,essentialOnly});
-  const chosen=chooseGlobeActivePlan({requestedLod:0,limits,reserveMinimum:true,build});
-  assert.equal(chosen.minimumReserved,true);assert.equal(chosen.essentialOnly,false);
-  assert.equal(chosen.limits.labelCandidates,0);
-  assert.deepEqual(chosen.limits.optional,emptyGlobeCost());
-  assert.ok(globeCostFits(chosen.cost,chosen.limits.hard));
-  const fallback=chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,forceEssential:true,build});
-  assert.equal(fallback.lod,0);assert.equal(fallback.essentialOnly,true);
-  assert.equal(fallback.minimumReserved,true);
-  assert.ok(globeCostFits(fallback.cost,fallback.limits.hard));
-});
-
-test('settled refinement borrows only bounded transition headroom and restores optional capacity after publication',async()=>{
-  const {chooseGlobeActivePlan,emptyGlobeCost}=await import('../../../src/rendering/globe-active-budget.js');
-  const hard={triangles:100,segments:100,drawCalls:100,bytes:100,chunks:100};
-  const limits={hard,target:{...hard,bytes:60},minimumHard:{...hard,bytes:120},
-    transitionBytes:110,minimumTransitionBytes:140,optional:{...hard,bytes:20},labelCandidates:64};
-  let published=true;
-  const build=lod=>({cost:{...emptyGlobeCost(),triangles:20,bytes:lod===2?90:40},
-    transitionBytes:lod===2&&published?130:lod===2?90:60});
-  const refinement=chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,build});
-  assert.equal(refinement.lod,2);assert.equal(refinement.transitionReserved,true);
-  assert.equal(refinement.limits.hard,hard);
-  assert.equal(refinement.limits.transitionBytes,130);
-  assert.deepEqual(refinement.limits.optional,emptyGlobeCost());
-  published=false;
-  const settled=chooseGlobeActivePlan({requestedLod:2,limits,reserveMinimum:true,build});
-  assert.equal(settled.lod,2);assert.equal(settled.transitionReserved,undefined);
-  published=true;
-  const bounded=chooseGlobeActivePlan({requestedLod:2,limits:{...limits,minimumTransitionBytes:125},reserveMinimum:true,build});
-  assert.equal(bounded.lod,1);
-});
-
-test('memory recovery retries a settled minimum frame only after cooldown and genuine headroom or changed view',async()=>{
-  const {createGlobePressureRecovery}=await import('../../../src/rendering/globe-active-budget.js');
+test('memory recovery retries the same requested frame only after cooldown and genuine headroom or changed view',async()=>{
+  const {createGlobePressureRecovery}=await import('../../../src/rendering/globe-memory-plan.js');
   const MiB=1024*1024;let now=0;
   const recovery=createGlobePressureRecovery({now:()=>now,cooldownMs:1000});
   const pressure=(resident,working=0)=>({protectedBytes:resident*MiB,workingBytes:working*MiB,byteBudget:100*MiB});
-  const failure={code:'PL-THREE-ACTIVE-BUDGET'};
+  const failure={code:'PL-THREE-MEMORY-PRESSURE',memoryPressure:true};
   assert.equal(recovery.enter({code:'PL-THREE-IDENTITY'}),false);
   assert.equal(recovery.enter(failure),true);assert.equal(recovery.enter(failure),false);
   assert.equal(recovery.nextDelay('view-a',pressure(50,35)),null);
@@ -670,18 +722,6 @@ test('memory recovery retries a settled minimum frame only after cooldown and ge
   recovery.reset();assert.equal(recovery.stats().attempts,0);
 });
 
-test('coarse browser hints alone do not activate measured frame pressure',async()=>{
-  const {createAdaptiveRenderQualityController}=await import('../../../src/rendering/adaptive-render-quality.js');
-  const quality=createAdaptiveRenderQualityController({deviceMemory:4,hardwareConcurrency:8});
-  assert.equal(quality.profile().tier,'coarse');
-  assert.equal(quality.profile().framePressure,false);
-  for(let i=0;i<40;i++)quality.recordFrame(4,{frameIntervalMs:50});
-  assert.equal(quality.profile().framePressure,true);
-  for(let i=0;i<120;i++)quality.recordFrame(4,{frameIntervalMs:16});
-  assert.equal(quality.profile().framePressure,false);
-});
-
-
 test('unchanged protected cache metadata does not re-account backing buffers',async()=>{
   const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
   const ledger=createRenderResidencyBudget(1024),buffers=new Set([new ArrayBuffer(16)]),evict=()=>{};
@@ -696,4 +736,626 @@ test('unchanged protected cache metadata does not re-account backing buffers',as
   assert.equal(ledger.stats().workingBytes,32);
   release();assert.equal(ledger.stats().workingBytes,0);
   ledger.dispose();
+});
+
+
+test('immutable GPU identity survives ordinal changes but rejects changed historical content and style',async()=>{
+  const {globeGpuContentKey,groupGlobeGpuMeshes}=await import('../../../src/rendering/globe-gpu-batches.js');
+  const {globeChunkSetContains}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+  const {batchGlobeStrokeDescriptors}=await import('../../../src/rendering/globe-stroke-batches.js');
+  const row=(key,sha256,role='country',minZoom=-2)=>({key,role,kind:role==='country'?'mesh':'stroke',lod:2,minZoom,
+    cell:'0:0:0',bounds:[0,0,0,1,1,1],spec:{sha256,decodedBytes:128,compressedBytes:64},
+    mesh:{packet:{indices:Uint32Array.of(0,1,2),positions:new Float32Array(9)}}});
+  const a=row('old-ordinal','same'),b=row('new-ordinal','same');
+  assert.equal(globeGpuContentKey([a]),globeGpuContentKey([b]));
+  assert.equal(globeGpuContentKey([a]),globeGpuContentKey([{...b,lod:0}]));
+  assert.equal(groupGlobeGpuMeshes([a],()=> 'country')[0].gpuKey,groupGlobeGpuMeshes([b],()=> 'country')[0].gpuKey);
+  const detail=row('detail:2:river-id','old-hash','detail',5),changed=row(detail.key,'new-hash','detail',5);
+  assert.equal(globeChunkSetContains([detail],[changed]),false);
+  assert.notEqual(globeGpuContentKey([detail]),globeGpuContentKey([changed]));
+  assert.notEqual(globeGpuContentKey([detail]),globeGpuContentKey([{...detail,minZoom:6}]));
+  const batch=rows=>batchGlobeStrokeDescriptors(rows,{prefix:'river',byteBudget:4096})[0];
+  const old=batch([row('r0','p','river'),row('r1','q','river')]);
+  const next=batch([row('r6','p','river'),row('r7','q','river')]);
+  assert.notEqual(old.key,next.key);assert.equal(old.spec.sha256,next.spec.sha256);
+});
+
+test('dated prefetch hands the prepared geometry pair directly to temporal apply',async()=>{
+  const {createGlobeSceneGeometry}=await import('../../../src/rendering/globe-scene-geometry.js');
+  const state={timelineCursor:'1923-11'},baseTerritories={key:'base',slots:[],view:null},requestsMap=new Map();
+  const base=[{key:'country',spec:{sha256:'same'}}],physicalPlan={key:'water',spec:{identity:'water'},rows:[]};
+  const admission={base,physical:physicalPlan,context:'base|2|1|1'};
+  let territoryReads=0,physicalReads=0;
+  const noop=()=>{},paint={markCountryRoles:noop,markHydroInputs:noop,markCountryBase:noop,pendingCountrySlots:()=>0,markHydroRoles:noop};
+  const labelContent={invalidate:noop,pendingCountrySlots:()=>0};
+  const requests={startRequest(name){const controller=new AbortController();requestsMap.set(name,controller);return controller;},
+    requestCurrent:(name,c)=>requestsMap.get(name)===c&&!c.signal.aborted,finishRequest:(name,c)=>{if(requestsMap.get(name)===c)requestsMap.delete(name);},
+    cancelRequest:noop,get:name=>requestsMap.get(name)};
+  const geometry=createGlobeSceneGeometry({state,history:{baseTerritories,refs:[],requireTerritorial:async()=>baseTerritories,requirePhysical:async()=> 'water'},
+    physicalResources:{physicalSourceIdentityAtMonth:()=> 'water',physicalSourceIdentity:'water'},
+    territorialAssets:{retain:noop,prepare:async plan=>{territoryReads++;return plan;}},
+    physicalAssets:{retain:noop,covers:(a,b)=>a===b,prepare:async plan=>{physicalReads++;return {plan,spec:plan.spec};}},
+    planner:{admitView:()=>admission},catalog:{prepare:async()=>({}),activate:noop},requests,viewFailures:{clear:noop},paint,labelContent,
+    initialize:async()=>true,readGeneration:()=>1,isDisposed:()=>false,readFrame:()=>({ready:false,acceptedTerritories:baseTerritories}),
+    cancelNeighborPrefetch:noop,recoverGeometryPressure:()=>false,failMapPreparation:noop,reportOptionalError:noop,invalidate:noop,
+    onPickingChanged:noop,onOutlineChanged:noop,onRetentionChanged:noop});
+  assert.equal(await geometry.prepareDatedTerritories(state.timelineCursor,new Map()),true);
+  assert.equal(await geometry.setTerritorialFeatures([]),true);
+  assert.equal(territoryReads,1);assert.equal(physicalReads,1);assert.equal(geometry.temporalStats().preparedPairReuses,1);
+  assert.equal(geometry.basePrepared.parts,base);assert.equal(geometry.physical.plan,physicalPlan);
+  geometry.dispose();
+});
+
+test('residency evicts unused speculation before revisits and preserves zero-byte CPU aliases',async()=>{
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const ledger=createRenderResidencyBudget(100),shared=new ArrayBuffer(40),victims=[];
+  ledger.set('published',{buffers:new Set([shared]),extraBytes:10,protected:true});
+  ledger.set('cpu-alias',{buffers:new Set([shared]),evictionPriority:0,lastUsed:0,evict:()=>victims.push('alias')});
+  ledger.set('gpu-revisit',{extraBytes:20,evictionPriority:2,lastUsed:1,evict:()=>victims.push('gpu')});
+  ledger.set('foreground',{extraBytes:10,evictionPriority:1,lastUsed:2,evict:()=>victims.push('foreground')});
+  ledger.set('speculation',{extraBytes:20,evictionPriority:0,lastUsed:3,evict:()=>victims.push('speculation')});
+  ledger.reclaim();assert.deepEqual(victims,[]);
+  const release=ledger.reserve(15,{kind:'required'});assert.deepEqual(victims,['speculation']);release();
+  assert.ok(ledger.stats().avoidedAliasEvictions>0);
+  assert.equal(ledger.stats().protectedBytes,50);
+  assert.equal(ledger.stats().residentBytes,80);
+  assert.equal(ledger.reserve(25,{kind:'speculative',optional:true,trimFirst:false}),null);
+  assert.deepEqual(victims,['speculation']);
+  const required=ledger.reserve(25,{kind:'required'});assert.deepEqual(victims,['speculation','foreground']);required();
+  ledger.dispose();
+});
+
+
+test('GPU staging resumes the first unavailable item without repeating ready batches',async()=>{
+  const {advanceGlobeStage}=await import('../../../src/rendering/globe-gpu-stage.js');
+  const progress=new Map(),items=[1,2,3,4],attempts=[];
+  let allowance=2;
+  const prepare=item=>{attempts.push(item);return allowance-->0?'gpu-'+item:null;};
+  const first=advanceGlobeStage(progress,'mesh',items,prepare);
+  assert.equal(first.complete,false);assert.deepEqual(first.rows,['gpu-1','gpu-2']);
+  allowance=2;
+  const second=advanceGlobeStage(progress,'mesh',items,prepare);
+  assert.equal(second.complete,true);assert.deepEqual(second.rows,['gpu-1','gpu-2','gpu-3','gpu-4']);
+  assert.deepEqual(attempts,[1,2,3,3,4]);
+  assert.equal(advanceGlobeStage(progress,'mesh',items,prepare).rows,second.rows);
+  assert.deepEqual(attempts,[1,2,3,3,4]);
+  allowance=1;assert.deepEqual(advanceGlobeStage(progress,'mesh',[5],prepare).rows,['gpu-5']);
+});
+
+test('outline window keeps the same selected GPU owners while moving and switches only to the requested LOD',async()=>{
+  const {createGlobeOutlinePresentation}=await import('../../../src/rendering/globe-outline-presentation.js');
+  const frame=x=>({eye:[0,0,3],right:[1,0,0],up:[0,1,0],forward:[0,0,-1],focal:500,center:[400+x,300]});
+  const roles=new Map([[0,4]]),style=[{}, {}, {}, {}, {width:2,alpha:1}],source={},loaded=new Set(),downloads=[],paints=[];
+  const row=lod=>({key:'outline-'+lod,role:'outline',kind:'stroke',bounds:[0,0,.95,.05,.05,1],spec:{decodedBytes:64}});
+  const surface={hasOutlines:id=>loaded.has(id),installOutlines:id=>loaded.add(id),
+    setOutlinePaint:map=>paints.push([...map.keys()])};
+  const scene={ready:true,camera:{frame:frame(0)},viewport:{width:800,height:600},surface,disposed:false};
+  const owner=createGlobeOutlinePresentation({paint:{countryRoles:()=>roles,roleStyles:()=>style,outlineColor:()=> '#ff00ff'},
+    territorialAssets:{outlineDescriptors:(_slot,lod)=>[row(lod)],loadOutlines:async descriptor=>{downloads.push(descriptor.key);return {};}},
+    planner:{strokePadding:()=>5},readScene:()=>scene,invalidate(){},reportError(error){throw error;}});
+  const admission=lod=>({lod,limits:{bytes:1000000},selection:{territorialSource:source}});
+  owner.request(admission(2),{bytes:0},true);
+  for(let j=0;j<6;j++)await Promise.resolve();
+  owner.request(admission(2),{bytes:0},true);
+  scene.camera={frame:frame(.001)};owner.request(admission(2),{bytes:0},true);
+  assert.deepEqual(downloads,['outline-2']);assert.deepEqual(paints.at(-1),['outline-2']);assert.ok(owner.stats().outlineWindowHits>0);
+  owner.request(admission(1),{bytes:0},true);
+  assert.deepEqual(paints.at(-1),['outline-1']);
+  for(let j=0;j<6;j++)await Promise.resolve();
+  owner.request(admission(1),{bytes:0},true);
+  assert.deepEqual(downloads,['outline-2','outline-1']);assert.deepEqual(paints.at(-1),['outline-1']);
+  owner.cancel();
+});
+
+test('wheel gestures keep their anchor order, hover is coalesced and cancelled pointers do not replay input',async()=>{
+  const {createGlobeViewerInput}=await import('../../../src/map/globe-viewer-input.js');
+  const events=new Map(),frames=new Map(),anchors=[],hovers=[];let time=0,nextFrame=0,ends=0,rectReads=0;
+  const viewport={width:800,height:600},make=zoom=>({view:{zoom,center:[0,0]},frame:{center:[400,300]},
+    drag(){return make(zoom);},zoomAt(point,delta){anchors.push([point[0],delta]);return make(zoom+delta);}});
+  let camera=make(4);
+  const input=createGlobeViewerInput({getCamera:()=>camera,getViewport:()=>viewport,setCamera:next=>{camera=next;},
+    invalidate(){},beforeMovement(){},onMovementStart(){},onMovementEnd(){ends++;},now:()=>time,reducedMotion:()=>true,
+    requestFrame:fn=>{frames.set(++nextFrame,fn);return nextFrame;},cancelFrame:id=>frames.delete(id)});
+  input.attach({addEventListener:(type,fn)=>events.set(type,fn),getBoundingClientRect:()=>{rectReads++;return {left:0,top:0};},setPointerCapture(){}});
+  input.subscribeInput('mousemove',event=>hovers.push(event.point[0]));
+  for(let x=1;x<=10;x++)events.get('pointermove')({pointerId:9,clientX:x,clientY:100});
+  assert.equal(frames.size,1);assert.equal(rectReads,0);
+  for(const fn of frames.values())fn();frames.clear();
+  assert.deepEqual(hovers,[10]);assert.equal(rectReads,1);
+  const wheel=x=>events.get('wheel')({clientX:x,clientY:200,deltaMode:0,deltaY:-100,preventDefault(){}});
+  wheel(100);time=10;wheel(250);
+  assert.equal(input.flushInput(),true);input.onFramePresented();
+  assert.equal(input.flushInput(),false);
+  assert.deepEqual(anchors,[[100,.25],[250,.25]]);
+  const pointer=(type,x)=>events.get(type)({type,button:0,pointerId:1,clientX:x,clientY:300});
+  pointer('pointerdown',200);time=20;pointer('pointermove',350);
+  pointer('pointercancel',350);assert.equal(input.flushInput(),false);assert.equal(input.isMoving(),false);assert.ok(ends>0);
+  input.dispose();
+});
+
+
+test('globe framebuffer resize waits for submission and reapplies once after context restoration',async()=>{
+  const {createGlobeDeferredSize}=await import('../../../src/rendering/globe-frame-preservation.js');
+  const sizes=[],before=[];
+  const owner=createGlobeDeferredSize((...size)=>sizes.push(size),old=>before.push(old));
+  owner.request(800,600,1);assert.equal(sizes.length,0);
+  assert.equal(owner.commit(),true);assert.deepEqual(sizes,[[800,600,1]]);
+  owner.request(1000,700,1.5);owner.request(1200,700,1.5);assert.equal(sizes.length,1);
+  assert.equal(owner.commit(),true);assert.deepEqual(sizes.at(-1),[1200,700,1.5]);
+  assert.deepEqual(before.at(-1),{width:800,height:600,dpr:1});
+  assert.equal(owner.commit(),false);owner.restore();assert.equal(owner.commit(),true);
+  assert.equal(sizes.length,3);
+});
+
+test('accepted frame snapshot is optional, generation scoped and released after recovery',async()=>{
+  const {createGlobeFramePreservation}=await import('../../../src/rendering/globe-frame-preservation.js');
+  const ledger=new Map(),host={appendChild(node){node.isConnected=true;}};
+  const element=()=>({width:1,height:1,dataset:{},style:{},isConnected:false,setAttribute(){},
+    remove(){this.isConnected=false;},getContext(){return {transferFromImageBitmap(){}};}});
+  const canvas={width:800,height:600,ownerDocument:{createElement:element}};
+  let capture=0,closed=0,releases=0,time=1000,resolve;
+  const pres=createGlobeFramePreservation({canvas,host,maxBytes:10_000_000,now:()=>time,
+    residency:{set:(key,row)=>ledger.set(key,row),remove:key=>ledger.delete(key),reserve:()=>()=>{releases++;},isUnderPressure:()=>false},
+    captureBitmap:()=>{capture++;return new Promise(done=>{resolve=done;});}});
+  assert.equal(pres.capture(1,10,{force:true}),true);
+  pres.show(1);assert.equal(pres.stats().visible,false);
+  resolve({width:800,height:600,close(){closed++;}});for(let i=0;i<6;i++)await Promise.resolve();
+  assert.equal(pres.stats().visible,true);assert.equal(pres.stats().frameId,10);assert.equal([...ledger.values()][0].protected,true);
+  pres.hide();assert.equal(pres.stats().visible,false);assert.equal([...ledger.values()][0].protected,false);
+  time+=1000;assert.equal(pres.capture(1,11),true);pres.clear();pres.show(2);
+  resolve({width:800,height:600,close(){closed++;}});for(let i=0;i<6;i++)await Promise.resolve();
+  assert.equal(pres.stats().visible,false);assert.equal(pres.stats().frameId,null);assert.equal(ledger.size,0);
+  assert.equal(capture,2);assert.equal(closed,2);assert.equal(releases,2);pres.dispose();
+});
+
+test('startup catalog preparation waits only for required pages and reuses its assembled selection',async()=>{
+  const {createGlobeCatalogReader}=await import('../../../src/rendering/globe-catalog-reader.js');
+  const {partitionGlobeSpatialCatalog}=await import('../../../src/rendering/globe-spatial-catalog.js');
+  const {partitionGlobePhysicalCatalog}=await import('../../../src/rendering/globe-physical-catalog.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const payloads=new Map();let serial=0;
+  const emit=value=>{const sha256='page-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:128};};
+  const bounds=[0,0,0,1,1,1],row=(id)=>({key:id,role:'country',kind:'mesh',bounds,spec:{sha256:id,decodedBytes:32}});
+  const territorialCatalog=partitionGlobeSpatialCatalog({country:[row('near'),row('margin')],border:[],outline:[]},undefined,emit,{maxRows:1});
+  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[],riverChunks:[],riverDetail:[],riverMinZoom:0},undefined,emit);
+  const request=margin=>{
+    const territorial=margin?[0,1]:[0],historical=[],physicalIds=[];
+    return {key:JSON.stringify(['water',historical,territorial,physicalIds]),context:physical,historical,territorial,physical:physicalIds,
+      pages:territorial.map(id=>({kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec}))};
+  };
+  let ready=false;const reads=[],ledger=createRenderResidencyBudget(1_000_000);
+  const prepared={key:'base'},owner=createGlobeCatalogReader({spec:{territorialCatalog},cacheBudget:{neighborBytes:10000,totalRenderBytes:1000000},
+    residency:ledger,load:async spec=>{reads.push(spec.sha256);return payloads.get(spec.sha256);},
+    territorialAssets:{createSelection:rows=>rows},physicalAssets:{createDescriptor:()=>({})},
+    planner:{catalogRequest:(_p,_id,_visibility,margin)=>request(margin),navigationMargins:()=>[256]},
+    readHistory:()=>null,readScene:()=>({generation:1,ready,territories:prepared,identity:'water'}),onChanged(){},
+    onRequiredError:error=>{throw error;},onOptionalError:error=>{throw error;},invalidate(){}});
+  const controller=new AbortController(),first=await owner.prepare(prepared,'water',controller.signal);
+  assert.equal(first.territorial.length,1);assert.equal(reads.length,1);
+  assert.equal(await owner.prepare(prepared,'water',controller.signal),first);assert.equal(owner.stats().preparedHits,1);
+  owner.activate(first);assert.equal(owner.ensure(prepared,'water'),first);assert.equal(reads.length,1);
+  ready=true;assert.equal(owner.ensure(prepared,'water'),first);
+  for(let i=0;i<24;i++)await Promise.resolve();
+  assert.equal(reads.length,2);owner.dispose();ledger.dispose();
+});
+
+test('catalog margin memory failure retries after real headroom returns without changing LOD',async()=>{
+ const {createGlobeCatalogReader}=await import('../../../src/rendering/globe-catalog-reader.js');
+ const {partitionGlobeSpatialCatalog}=await import('../../../src/rendering/globe-spatial-catalog.js');
+ const {partitionGlobePhysicalCatalog}=await import('../../../src/rendering/globe-physical-catalog.js');
+ const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+ const payloads=new Map();let serial=0;
+ const emit=value=>{const sha256='page-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:8};};
+ const row=key=>({key,role:'country',kind:'mesh',bounds:[0,0,0,1,1,1],spec:{sha256:key,decodedBytes:8}});
+ const territorialCatalog=partitionGlobeSpatialCatalog({country:[row('near'),row('margin')],border:[],outline:[]},undefined,emit,{maxRows:1});
+ const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[],riverChunks:[],riverDetail:[],riverMinZoom:0},undefined,emit);
+ const request=margin=>{
+   const territorial=margin?[0,1]:[0],historical=[],physicalIds=[];
+   return {key:JSON.stringify(['water',historical,territorial,physicalIds]),context:physical,historical,territorial,physical:physicalIds,
+     pages:territorial.map(id=>({kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec}))};
+ };
+ let ready=false,marginReads=0,wakes=0,deny=true;
+ const prepared={key:'base'},ledger=createRenderResidencyBudget(1000);
+ const owner=createGlobeCatalogReader({spec:{territorialCatalog},cacheBudget:{neighborBytes:1000,totalRenderBytes:1000},
+   residency:ledger,load:async spec=>{
+     if(spec.sha256===territorialCatalog.pages[1].spec.sha256){marginReads++;if(deny)throw Object.assign(Error('temporary memory pressure'),{memoryPressure:true,requestedBytes:80});}
+     return payloads.get(spec.sha256);
+   },territorialAssets:{createSelection:rows=>rows},physicalAssets:{createDescriptor:()=>({})},
+   planner:{catalogRequest:(_p,_id,_visibility,margin)=>request(margin),navigationMargins:()=>[256]},
+   readHistory:()=>null,readScene:()=>({generation:1,ready,territories:prepared,identity:'water'}),
+   onChanged(){},onRequiredError:assert.fail,onOptionalError:assert.fail,invalidate:reason=>{if(reason==='three-catalog-memory-recovered')wakes++;}});
+ const settle=async()=>{for(let i=0;i<60;i++)await Promise.resolve();};
+ const first=await owner.prepare(prepared,'water',new AbortController().signal);
+ owner.activate(first);ready=true;
+ const hold=ledger.reserve(900);
+ assert.equal(owner.ensure(prepared,'water'),first);await settle();
+ assert.equal(marginReads,1);assert.equal(wakes,0);
+ owner.ensure(prepared,'water');await settle();assert.equal(marginReads,1);
+ deny=false;hold();await settle();assert.equal(wakes,1);
+ owner.ensure(prepared,'water');await settle();
+ assert.equal(marginReads,2);assert.deepEqual(owner.active.territorial,[0,1]);
+ owner.dispose();ledger.dispose();
+});
+
+test('outline roles change only the owner palette, not immutable segment data',async()=>{
+  const {updateGlobeOutlineRoleBytes}=await import('../../../src/rendering/globe-outline-cache.js');
+  const bytes=Uint8Array.of(0,0,2,4),before=new Map([[2,2],[3,4]]);
+  assert.equal(updateGlobeOutlineRoleBytes(bytes,before,before),false);
+  const next=new Map([[3,3]]);
+  assert.equal(updateGlobeOutlineRoleBytes(bytes,before,next),true);
+  assert.deepEqual([...bytes],[0,0,0,3]);
+  assert.equal(updateGlobeOutlineRoleBytes(bytes,next,next),false);
+});
+
+test('frame snapshot readback skips motion and unchanged settled views',async()=>{
+  const {createGlobeFramePreservation}=await import('../../../src/rendering/globe-frame-preservation.js');
+  let time=1000,captures=0;
+  const element=()=>({width:1,height:1,dataset:{},style:{},isConnected:false,setAttribute(){},remove(){this.isConnected=false;},getContext(){return {transferFromImageBitmap(){}};}});
+  const canvas={width:800,height:600,ownerDocument:{createElement:element}};
+  const pres=createGlobeFramePreservation({canvas,host:{appendChild(el){el.isConnected=true;}},maxBytes:10_000_000,now:()=>time,
+    residency:{set(){},remove(){},reserve:()=>()=>{},isUnderPressure:()=>false},
+    captureBitmap:async()=>{captures++;return {width:800,height:600,close(){}};}});
+  assert.equal(pres.capture(1,1,{force:true,pose:'a'}),true);
+  for(let i=0;i<6;i++)await Promise.resolve();
+  time+=2000;assert.equal(pres.capture(1,2,{moving:true,pose:'b'}),false);
+  assert.equal(pres.capture(1,3,{pose:'b'}),true);
+  for(let i=0;i<6;i++)await Promise.resolve();
+  time+=2000;assert.equal(pres.capture(1,4,{pose:'b'}),false);assert.equal(captures,2);
+  pres.show(1);assert.equal(pres.stats().frameId,3);assert.equal(pres.stats().visible,true);pres.dispose();
+});
+
+test('deferred pan applies the latest accumulated endpoint without artificial catch-up frames',async()=>{
+  const {createGlobeViewerInput}=await import('../../../src/map/globe-viewer-input.js');
+  let time=0,distance=0;
+  const listeners=new Map(),make=()=>({view:{zoom:4,center:[0,0]},frame:{center:[400,300]},
+    drag(from,to){distance+=to[0]-from[0];return make();}});
+  let camera=make();const viewport={width:800,height:600};
+  const input=createGlobeViewerInput({getCamera:()=>camera,getViewport:()=>viewport,setCamera:next=>{camera=next;},
+    invalidate(){},beforeMovement(){},onMovementStart(){},onMovementEnd(){},now:()=>time,reducedMotion:()=>true});
+  input.attach({addEventListener:(type,fn)=>listeners.set(type,fn),getBoundingClientRect:()=>({left:0,top:0}),setPointerCapture(){}});
+  const pointer=(type,x)=>listeners.get(type)({type,button:0,pointerId:1,clientX:x,clientY:300});
+  pointer('pointerdown',100);time=16;pointer('pointermove',300);input.flushInput();input.onFrameDeferred();
+  assert.equal(distance,200);
+  time=32;pointer('pointermove',750);assert.equal(input.flushInput(),true);
+  assert.equal(distance,650);pointer('pointerup',750);
+  assert.equal(input.flushInput(),false);assert.equal(input.isMoving(),false);input.dispose();
+});
+
+
+test('immutable draw blocks reject offscreen primitive ranges and merge consecutive visible ranges',async()=>{
+  const {buildGlobeSpatialIndex,appendGlobeVisibleDrawRanges,globePrimitiveBounds}=await import('../../../src/rendering/globe-spatial-partition.js');
+  // Deliberately keep source/owner order, with an offscreen run between two
+  // visible runs. The block boundary must not omit crossing primitives.
+  const positions=Float32Array.of(
+    1,0,0,1,.01,0,1,0,.01,
+    1,.02,0,1,.03,0,1,.02,.01,
+    -1,0,0,-1,.01,0,-1,0,.01,
+    -1,.02,0,-1,.03,0,-1,.02,.01,
+    1,.04,0,1,.05,0,1,.04,.01,
+    1,.06,0,1,.07,0,1,.06,.01,
+    1,.08,0,1,.09,0,1,.08,.01,
+    1,.10,0,1,.11,0,1,.10,.01,
+    -1,0,0,1,0,0,1,.01,.01
+  );
+  const packet={positions,residuals:new Float32Array(positions.length),
+    indices:Uint32Array.from({length:positions.length/3},(_,i)=>i),slots:Uint16Array.from({length:positions.length/3},(_,i)=>Math.floor(i/9))};
+  const index=buildGlobeSpatialIndex(packet,{drawPolicy:{maxPrimitives:2,minPrimitives:2,maxSpan:Infinity}}),near=(bounds,at=0)=>bounds[at+3]>0;
+  const ranges=[],original=packet.indices.slice();
+  assert.equal(appendGlobeVisibleDrawRanges(index,near,ranges),7);
+  assert.deepEqual(ranges,[0,2,4,9]);
+  const exact=[];
+  for(let i=0;i<index.count;i++){const bounds=[];globePrimitiveBounds(packet,i,bounds);if(near(bounds))exact.push(i);}
+  assert.ok(exact.every(id=>ranges.some((first,i)=>i%2===0&&id>=first&&id<ranges[i+1])));
+  assert.deepEqual(packet.indices,original);
+  const full=[];assert.equal(appendGlobeVisibleDrawRanges(index,()=>true,full,0),9);
+  assert.equal(appendGlobeVisibleDrawRanges(index,()=>true,full,9),9);assert.deepEqual(full,[0,18]);
+  const none=[];assert.equal(appendGlobeVisibleDrawRanges(index,()=>false,none),0);assert.deepEqual(none,[]);
+});
+
+test('stroke range views share immutable instance storage and account for it only once',async()=>{
+  const THREE=await import('three');
+  const {createGlobeStrokeRangeViews,updateGlobeStrokeRangeViews}=await import('../../../src/rendering/three-globe-strokes.js');
+  const {gpuResourceFootprint}=await import('../../../src/rendering/globe-gpu-resources.js');
+  const geometry=new THREE.InstancedBufferGeometry();
+  geometry.setAttribute('position',new THREE.BufferAttribute(Float32Array.of(0,0,0,1,0,0,0,1,0,1,1,0),3));
+  geometry.setIndex([0,1,2,2,1,3]);
+  const endpoints=new THREE.InstancedBufferAttribute(Uint32Array.from({length:18},(_,i)=>i),2);
+  endpoints.gpuType=THREE.IntType;geometry.setAttribute('endpointIndices',endpoints);
+  const owners=new THREE.InstancedBufferAttribute(Uint16Array.from({length:9},(_,i)=>i%3),1);
+  geometry.setAttribute('ownerGroup',owners);geometry.instanceCount=9;
+  const mesh=new THREE.Mesh(geometry,new THREE.ShaderMaterial());
+  const starts=Uint32Array.of(0,3,8,9);
+  const rangeViews=createGlobeStrokeRangeViews(THREE,mesh,{count:9,drawRanges:{starts}}),{views}=rangeViews;
+  assert.equal(views.length,1);assert.equal(views[0],mesh);
+  rangeViews.setOrder(5,.3);
+  const middle=rangeViews.get(3),last=rangeViews.get(8);
+  assert.equal(rangeViews.get(3),middle);assert.equal(rangeViews.get(8),last);assert.equal(views.length,3);
+  assert.ok(views[0].renderOrder<middle.renderOrder&&middle.renderOrder<last.renderOrder);
+  for(let i=1;i<views.length;i++){
+    const target=views[i].geometry,attribute=target.getAttribute('endpointIndices');
+    assert.equal(attribute.data,endpoints);assert.equal(attribute.offset,starts[i]*2);
+    assert.equal(attribute.gpuType,THREE.IntType);assert.equal(target.getAttribute('ownerGroup').data,owners);
+    assert.equal(target.getAttribute('position'),geometry.getAttribute('position'));assert.equal(target.index,geometry.index);
+    assert.equal(views[i].material,mesh.material);
+  }
+  assert.equal(views[2].geometry.instanceCount,1);
+  assert.equal(gpuResourceFootprint(views.map(row=>row.geometry)).extraBytes,gpuResourceFootprint([geometry]).extraBytes);
+  const scene=new THREE.Scene(),visible=[],next=[],original=endpoints.array.slice();
+  const lazy=createGlobeStrokeRangeViews(THREE,new THREE.Mesh(geometry,mesh.material),{count:9,drawRanges:{starts}});
+  assert.equal(updateGlobeStrokeRangeViews(scene,lazy,[8,9],visible,next),1);
+  assert.equal(lazy.views.length,2);assert.equal(updateGlobeStrokeRangeViews(scene,lazy,[8,9],visible,next),0);
+  updateGlobeStrokeRangeViews(scene,lazy,[],visible,next);
+  updateGlobeStrokeRangeViews(scene,rangeViews,[0,3,8,9],visible,next);
+  assert.deepEqual(scene.children,[views[0],views[2]]);
+  updateGlobeStrokeRangeViews(scene,rangeViews,[3,9],visible,next);
+  assert.deepEqual(scene.children,[views[1]]);assert.equal(views[1].geometry.instanceCount,6);
+  updateGlobeStrokeRangeViews(scene,rangeViews,[0,9],visible,next);
+  assert.deepEqual(scene.children,[views[0]]);assert.equal(views[0].geometry.instanceCount,9);
+  assert.deepEqual(endpoints.array,original);assert.equal(endpoints.version,0);assert.equal(owners.version,0);
+  for(const view of [...views,...lazy.views.slice(1)]){scene.remove(view);view.geometry.dispose();}mesh.material.dispose();
+});
+
+
+test('native framebuffer DPR clamps only real canvas limits',async()=>{
+  const {globeRenderPixelRatio}=await import('../../../src/rendering/globe-frame-preservation.js');
+  assert.equal(globeRenderPixelRatio(1920,1080,3),3);
+  assert.equal(globeRenderPixelRatio(1920,1080,3,3840,4096),2);
+  assert.equal(globeRenderPixelRatio(800,600,1.25,8192,8192),1.25);
+  assert.equal(globeRenderPixelRatio(800,600,0),1);
+});
+
+
+test('hierarchical variable draw ranges reject interior gaps without changing source order',async()=>{
+  const {buildGlobeSpatialIndex,appendGlobeVisibleDrawRanges,globePrimitiveBounds,mergeGlobeDrawGaps}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const positions=new Float32Array(12*9);
+  for(let i=0;i<12;i++){const x=i<4||i>=8?1:-1;positions.set([x,0,0,x,.001,0,x,0,.001],i*9);}
+  const packet={positions,residuals:new Float32Array(positions.length),indices:Uint32Array.from({length:36},(_,i)=>i),slots:new Uint16Array(36)};
+  const index=buildGlobeSpatialIndex(packet,{drawPolicy:{maxPrimitives:3,minPrimitives:1,maxSpan:.025}});
+  assert.deepEqual([...index.drawRanges.starts],[0,3,4,7,8,11,12]);
+  const cull=(bounds,at=0)=>bounds[at+3]>0,ranges=[];
+  assert.equal(appendGlobeVisibleDrawRanges(index,cull,ranges,10),8);
+  assert.deepEqual(ranges,[10,14,18,22]);
+  let tests=0;assert.equal(appendGlobeVisibleDrawRanges(index,()=>{tests++;return false;},[]),0);assert.equal(tests,1);
+  tests=0;const inside=Object.assign(()=>{tests++;return true;},{contains:()=>true}),all=[];
+  assert.equal(appendGlobeVisibleDrawRanges(index,inside,all),12);assert.deepEqual(all,[0,12]);assert.equal(tests,1);
+  const masked=[];assert.equal(appendGlobeVisibleDrawRanges(index,inside,masked,0,id=>id===1||id===4),4);
+  assert.deepEqual(masked,[3,4,8,11]);
+  const original=packet.indices.slice(),bounds=[];
+  for(let i=0;i<12;i++){globePrimitiveBounds(packet,i,bounds);if(cull(bounds))assert.ok(ranges.some((first,j)=>j%2===0&&i+10>=first&&i+10<ranges[j+1]));}
+  assert.deepEqual(packet.indices,original);
+  assert.deepEqual(mergeGlobeDrawGaps(ranges,4,1/8),{submitted:8,extra:0,savedDraws:0});
+  assert.deepEqual(mergeGlobeDrawGaps(ranges,4,1/2),{submitted:12,extra:4,savedDraws:1});
+  assert.deepEqual(ranges,[10,22]);
+  const mixed=[0,100,120,220,225,325,335,435];
+  assert.deepEqual(mergeGlobeDrawGaps(mixed,32,.04),{submitted:415,extra:15,savedDraws:2});
+  assert.deepEqual(mixed,[0,100,120,435]);
+});
+
+
+test('leaving catalog margin coverage joins required pages without waiting for unrelated optional failures',async()=>{
+  const {createGlobeCatalogReader}=await import('../../../src/rendering/globe-catalog-reader.js');
+  const {partitionGlobeSpatialCatalog}=await import('../../../src/rendering/globe-spatial-catalog.js');
+  const {partitionGlobePhysicalCatalog}=await import('../../../src/rendering/globe-physical-catalog.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const payloads=new Map();let serial=0;
+  const emit=value=>{const sha256='page-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:128};};
+  const bounds=[0,0,0,1,1,1],row=id=>({key:id,role:'country',kind:'mesh',bounds,spec:{sha256:id,decodedBytes:32}});
+  const territorialCatalog=partitionGlobeSpatialCatalog({country:[row('a'),row('b'),row('c')],border:[],outline:[]},undefined,emit,{maxRows:1});
+  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[],riverChunks:[],riverDetail:[],riverMinZoom:0},undefined,emit);
+  const prepared={key:'base'},ledger=createRenderResidencyBudget(1_000_000);
+  const b=Promise.withResolvers(),c=Promise.withResolvers(),reads=[],errors=[];
+  let visible=[0],ready=false;
+  const request=ids=>({key:JSON.stringify(['water',[],ids,[]]),context:physical,historical:[],territorial:ids,physical:[],
+    pages:ids.map(id=>({kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec}))});
+  const settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
+  const owner=createGlobeCatalogReader({spec:{territorialCatalog},cacheBudget:{neighborBytes:10000,totalRenderBytes:1000000},
+    residency:ledger,load:async spec=>{
+      reads.push(spec.sha256);
+      if(spec.sha256===territorialCatalog.pages[1].spec.sha256)await b.promise;
+      if(spec.sha256===territorialCatalog.pages[2].spec.sha256)await c.promise;
+      return payloads.get(spec.sha256);
+    },territorialAssets:{createSelection:rows=>rows},physicalAssets:{createDescriptor:()=>({})},
+    planner:{catalogRequest:(_p,_i,_v,padding)=>request(padding?[0,1,2]:visible),navigationMargins:()=>[256]},
+    readHistory:()=>null,readScene:()=>({generation:1,ready,territories:prepared,identity:'water'}),
+    onChanged(){},onRequiredError:error=>errors.push(error),onOptionalError:error=>errors.push(error),invalidate(){}});
+  try{
+    owner.activate(await owner.prepare(prepared,'water',new AbortController().signal));
+    ready=true;owner.ensure(prepared,'water');await settle();
+    visible=[1];assert.equal(owner.ensure(prepared,'water'),null);await settle();
+    b.resolve();await settle();
+    assert.deepEqual(owner.active.territorial,[1]);
+    assert.equal(reads.filter(key=>key===territorialCatalog.pages[1].spec.sha256).length,1,'reuse the in-flight required page');
+    c.reject(Error('unrelated margin failed'));await settle();assert.deepEqual(errors,[]);
+    // A padded selection retained from an earlier visit can serve a subset.
+    const padded={...request([0,1,2]),territorialSource:{},physicalSource:{},bytes:1152};
+    const current=owner.active;owner.activate(padded);owner.activate(current);visible=[2];
+    assert.equal(await owner.prepare(prepared,'water',new AbortController().signal),padded);
+    assert.equal(owner.stats().standbyHits,1);
+  }finally{b.resolve();c.resolve();owner.dispose();ledger.dispose();}
+});
+
+test('leaving geometry margin coverage does not wait for or fail with unrelated optional geometry',async()=>{
+  const {createGlobeSceneGeometry}=await import('../../../src/rendering/globe-scene-geometry.js');
+  const {globeChunkPlanKey,globeChunkSetContains}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+  const state={timelineCursor:'1923-11'},baseTerritories={key:'base',slots:[],view:null},requestsMap=new Map();
+  const row=key=>({key,spec:{sha256:key}}),a=row('a'),b=row('b'),c=row('c'),d=row('d');
+  const water={key:'water',spec:{identity:'water'},rows:[],lod:2};
+  const simple=base=>({base,physical:water,context:'base|2|1|1',lod:2,selection:{}});
+  const admit=(base,guard=base,margin=base)=>({...simple(base),guard:simple(guard),margin:simple(margin)});
+  const bReady=Promise.withResolvers(),cReady=Promise.withResolvers(),dReady=Promise.withResolvers(),reads=[],errors=[];
+  let admission=admit([a]),ready=false;
+  const noop=()=>{},settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
+  const requests={startRequest(name){
+    const previous=requestsMap.get(name),controller=new AbortController();requestsMap.set(name,controller);
+    if(previous)queueMicrotask(()=>previous.abort());return controller;
+  },requestCurrent:(name,controller)=>requestsMap.get(name)===controller&&!controller.signal.aborted,
+    finishRequest:(name,controller)=>{if(requestsMap.get(name)===controller)requestsMap.delete(name);},
+    cancelRequest:name=>{requestsMap.get(name)?.abort();requestsMap.delete(name);},get:name=>requestsMap.get(name)};
+  const paint={markCountryRoles:noop,markHydroInputs:noop,markCountryBase:noop,pendingCountrySlots:()=>0,markHydroRoles:noop,markHydroStyle:noop};
+  const geometry=createGlobeSceneGeometry({state,history:{baseTerritories,refs:[],requireTerritorial:async()=>baseTerritories,requirePhysical:async()=> 'water'},
+    physicalResources:{physicalSourceIdentityAtMonth:()=> 'water',physicalSourceIdentity:'water'},
+    territorialAssets:{retain:noop,promote:noop,prepare:async rows=>{reads.push(rows.map(row=>row.key));await Promise.all(rows.map(row=>row===b?bReady.promise:row===c?cReady.promise:row===d?dReady.promise:null));return rows;}},
+    physicalAssets:{retain:noop,promote:noop,covers:(a,b)=>a===b,prepare:async plan=>({plan,spec:plan.spec})},
+    planner:{admitView:()=>admission,basePlanKey:globeChunkPlanKey,currentGeometryLod:()=>2,territorialContext:()=>admission.context,
+      territorialPlan:()=>admission.base,physicalPlan:()=>water,activeCost:()=>({})},catalog:{prepare:async()=>({}),activate:noop},requests,
+    viewFailures:{clear:noop,allow:()=>true,fail:(_key,fatal)=>fatal?'required':'permanent'},paint,labelContent:{invalidate:noop,pendingCountrySlots:()=>0},
+    initialize:async()=>true,readGeneration:()=>1,isDisposed:()=>false,
+    readFrame:()=>({ready,acceptedTerritories:baseTerritories,publishedMonth:state.timelineCursor,lastAdmission:admission}),
+    cancelNeighborPrefetch:noop,recoverGeometryPressure:()=>false,failMapPreparation:error=>errors.push(error),reportOptionalError:error=>errors.push(error),
+    invalidate:noop,onPickingChanged:noop,onOutlineChanged:noop,onRetentionChanged:noop});
+  try{
+    await geometry.setTerritorialFeatures([]);
+    geometry.publish({basePrepared:geometry.basePrepared,physical:geometry.physical},true);ready=true;
+    admission=admit([a],[a,b],[a,b,c]);assert.equal(geometry.ensureViewportGeometry(admission,geometry.publishedCoverage(admission)),true);await settle();
+    admission=admit([b],[b],[b,c]);assert.equal(geometry.ensureViewportGeometry(admission,null),false);await settle();
+    bReady.resolve();await settle();assert.ok(globeChunkSetContains(geometry.basePrepared.plan,[b]));
+    assert.deepEqual(reads,[['a'],['a','b','c'],['b']]);
+    cReady.reject(Error('unrelated geometry failed'));await settle();assert.deepEqual(errors,[]);
+    geometry.publish({basePrepared:geometry.basePrepared,physical:geometry.physical},false);
+    admission=admit([d]);assert.equal(geometry.ensureViewportGeometry(admission,null),false);await settle();
+    admission=admit([b]);assert.equal(geometry.ensureViewportGeometry(admission,geometry.publishedCoverage(admission)),true);
+    assert.equal(geometry.pendingView,null,'returning to a covered viewport releases the obsolete request');
+    dReady.resolve();await settle();assert.deepEqual(geometry.basePrepared.plan,[b]);
+    assert.deepEqual(errors,[]);
+  }finally{bReady.resolve();cReady.resolve();dReady.resolve();geometry.dispose();}
+});
+
+test('outline memory estimates do not withdraw already resident packets',async()=>{
+  const {admitGlobeOutlines}=await import('../../../src/rendering/globe-memory-plan.js');
+  const row=key=>({key,role:'outline',first:0,end:10,spec:{decodedBytes:400}});
+  const a=row('new'),b=row('resident');
+  assert.deepEqual(admitGlobeOutlines([a,b],{required:{bytes:20000},limits:{bytes:10000},resident:row=>row===b}),[b]);
+});
+
+
+test('reactivated GPU mesh is protected before optional resource reservation',async()=>{
+  const THREE=await import('three');
+  const {createThreeGlobeGeometry}=await import('../../../src/rendering/three-globe-geometry.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const residency=createRenderResidencyBudget(100000),scene=new THREE.Scene(),noop=()=>{};
+  let allowance=Infinity;
+  const geometry=createThreeGlobeGeometry(THREE,{scene,renderer:{info:{memory:{geometries:0,textures:0}}},
+    context:{getContextAttributes:()=>({antialias:false})},palette:{ocean:'#000000',defaultLand:'#ffffff',strokes:{country:{width:1},river:{width:1}}},
+    countryCount:1,maxPointTextureSize:2048,cacheBudget:{pendingBytes:100000},cameraUniforms:{},viewport:{},margin:{value:.5},
+    paint:{countryUniforms:{},borderUniforms:{},hydroUniforms:{},hydroStyles:[],setHiddenBorders:noop,setWaterMeshes:noop},
+    residency,gpuFrameBudget:{admitCreate:()=>allowance-->0},onOptionalError:error=>{throw error;}});
+  const make=key=>[{key,role:'country',spec:{sha256:key},mesh:{packet:{positions:new Float32Array(9),
+    residuals:new Float32Array(9),indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(0,0,0),
+    spatial:{count:1,rootBounds:[0,0,0,1,1,1]}}}}];
+  const a=make('a'),b=make('b');
+  const emptyPhysical={waters:[],lakes:[],riverChunks:[]};
+  const activate=rows=>{assert.equal(geometry.prepareGpuPair(null,rows,emptyPhysical),true);geometry.commitGpuActivations();};
+  try{
+    for(const rows of [a,b]){activate(rows);geometry.commitGpuPublication();geometry.trimResidency();}
+    activate(a);
+    const before=residency.pressure();
+    const release=residency.reserve(before.byteBudget-before.totalBytes+1,{kind:'optional',optional:true});
+    release?.();
+    assert.equal(release,null);
+    assert.equal(scene.children.length,1);
+    assert.equal(geometry.cacheStats().meshCache.evictions,0);
+    geometry.commitGpuPublication();geometry.trimResidency();
+    const publishedBytes=residency.pressure().protectedBytes;
+    const waterRow=key=>({...make(key)[0],role:'water',id:key});
+    const x=waterRow('x'),y=waterRow('y'),physical={waters:[x,y],lakes:[],riverChunks:[]};
+    allowance=2;
+    assert.equal(geometry.prepareGpuPair(null,make('c'),physical),false);
+    geometry.trimResidency();const stagedBytes=residency.pressure().protectedBytes;
+    assert.ok(stagedBytes>publishedBytes);
+    allowance=0;
+    const retained={waters:[x],lakes:[],riverChunks:[]};
+    assert.equal(geometry.prepareGpuPair(null,make('d'),retained),false);
+    geometry.trimResidency();const sharedBytes=residency.pressure().protectedBytes;
+    assert.ok(sharedBytes>publishedBytes&&sharedBytes<stagedBytes,'keep only the common staged water');
+    assert.equal(geometry.prepareGpuPair(null,make('e'),emptyPhysical),false);
+    geometry.trimResidency();assert.equal(residency.pressure().protectedBytes,publishedBytes,'obsolete water staging must not stay pinned');
+  }finally{geometry.dispose();residency.dispose();}
+});
+
+test('outline packet retries after actual memory headroom returns and an evicted target reloads',async()=>{
+  const {createGlobeOutlinePresentation}=await import('../../../src/rendering/globe-outline-presentation.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const residency=createRenderResidencyBudget(100000);
+  residency.set('pin',{protected:true,extraBytes:90000});
+  let loads=0,wakes=0,loaded=false;
+  const errors=[],descriptor={key:'outline',role:'outline',first:0,end:4,spec:{decodedBytes:128}};
+  const surface={hasOutlines:()=>loaded,installOutlines:()=>{loaded=true;},setOutlinePaint(){}};
+  const scene={ready:true,camera:{frame:{eye:[0,0,3],right:[1,0,0],up:[0,1,0],forward:[0,0,-1],focal:500,center:[400,300]}},
+    viewport:{width:800,height:600},surface,disposed:false};
+  const admission={lod:2,selection:{territorialSource:{}},limits:{bytes:100000}};
+  const owner=createGlobeOutlinePresentation({paint:{countryRoles:()=>new Map([[1,1]]),roleStyles:()=>[{}, {width:1,alpha:1}],outlineColor:()=> '#ff0000'},
+    territorialAssets:{outlineDescriptors:()=>[descriptor],loadOutlines:async()=>{
+      loads++;if(loads===1)throw Object.assign(Error('pressure'),{memoryPressure:true,requestedBytes:20000});return {};
+    }},planner:{strokePadding:()=>5},readScene:()=>scene,residency,invalidate:()=>{wakes++;},reportError:error=>errors.push(error)});
+  const settle=async()=>{for(let i=0;i<40;i++)await Promise.resolve();};
+  try{
+    owner.request(admission,{bytes:0},true);await settle();
+    owner.request(admission,{bytes:0},true);await settle();assert.equal(loads,1);
+    const before=wakes;residency.remove('pin');await settle();assert.ok(wakes>before);
+    owner.request(admission,{bytes:0},true);await settle();assert.equal(loads,2);assert.equal(loaded,true);
+    loaded=false;owner.onEvicted(descriptor.key);owner.request(admission,{bytes:0},true);await settle();
+    assert.equal(loads,3);assert.equal(loaded,true);assert.deepEqual(errors,[]);
+  }finally{owner.cancel();residency.dispose();}
+});
+
+test('outline GPU allocation waits for memory without overflowing the residency budget',async()=>{
+  const THREE=await import('three');
+  const {createGlobeOutlineCache}=await import('../../../src/rendering/globe-outline-cache.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const residency=createRenderResidencyBudget(50000),scene=new THREE.Scene();
+  residency.set('pin',{protected:true,extraBytes:48000});
+  const part={count:1,points:Float32Array.of(1,0,0,0,0,0,0,1,0,0,0,0),
+    endpointIndices:Uint32Array.of(0,1),widths:new Float32Array(),ownerGroups:Uint16Array.of(0)};
+  const packet={...part,spatialParts:[{packet:part,index:{count:1,rootBounds:[0,0,0,1,1,0]}}]};
+  let wakes=0,allowCreate=false,standbyEvicted=false;
+  residency.set('standby',{extraBytes:1000,protected:false,evict:()=>{standbyEvicted=true;}});
+  const owner=createGlobeOutlineCache(THREE,{scene,packet,owners:[[0]],strokeOptions:{style:{width:1,color:'#ffffff'},
+    cameraUniforms:{},viewport:{},margin:{value:.5},multisampling:false},maxTextureSize:2048,orderForChunk:()=>6,residency,gpuFrameBudget:{admitCreate:()=>allowCreate},onReady:()=>{wakes++;}});
+  const stats=()=>({segments:0,ranges:0,visibleRanges:0,strokeDrawCalls:0,submittedSegments:0,directStrokeSegments:0});
+  const update=()=>owner.update(()=>()=>true,()=>0,stats());
+  try{
+    owner.paint(new Map([[0,1]]),[{}, {width:1,alpha:1}],'#ffffff');
+    owner.syncResidency({active:true,evict(){}});
+    update();assert.equal(standbyEvicted,false,'frame-budget deferral must not reclaim standby cache');
+    allowCreate=true;
+    update();assert.equal(owner.stats().createdChunks,0);assert.equal(residency.stats().overflowCount,0);
+    residency.remove('pin');for(let i=0;i<12;i++)await Promise.resolve();assert.equal(wakes,1);
+    update();assert.equal(owner.stats().createdChunks,1);assert.equal(owner.stats().visibleChunks,1);
+    assert.equal(scene.children.length,1);assert.equal(residency.stats().overflowCount,0);
+    owner.hide();owner.syncResidency({active:false,evict(){}});
+    assert.equal(scene.children.length,0,'standby outline views must leave the scene');
+    assert.equal(owner.stats().residentChunks,1);
+    owner.paint(new Map([[0,1]]),[{}, {width:1,alpha:1}],'#ffffff');
+    owner.syncResidency({active:true,evict(){}});update();
+    assert.equal(owner.stats().createdChunks,1,'reactivation reuses immutable GPU views');
+    assert.equal(scene.children.length,1);
+  }finally{owner.dispose();residency.dispose();}
+});
+
+
+test('transition estimates include merged GPU allocations without double charging unchanged batches',async()=>{
+  const {estimateGlobeChunkCost,estimateGlobePlanCost,estimateGlobeTransitionBytes}=await import('../../../src/rendering/globe-memory-plan.js');
+  const row=key=>({key,role:'country',kind:'mesh',cell:'cell',gpuBatchKey:'batch',first:0,end:1000,
+    vertexCount:3000,spec:{sha256:key,decodedBytes:84016}});
+  const a=row('a'),b=row('b'),c=row('c'),old=[a,b],next=[b,c];
+  const mergedBytes=6000*26+2000*12;
+  assert.equal(estimateGlobeTransitionBytes(old,old),estimateGlobePlanCost(old).bytes);
+  assert.equal(estimateGlobeTransitionBytes(old,next),
+    [a,b,c].reduce((sum,row)=>sum+estimateGlobeChunkCost(row).bytes,0)+mergedBytes*2);
+  const duplicate={...a,key:'alias',cell:'another'};
+  assert.equal(estimateGlobeTransitionBytes([a,duplicate]),estimateGlobeChunkCost(a).bytes*2);
+});
+
+test('framebuffer residency accounts native resolution while a smaller resize is pending',async()=>{
+  const {createGlobeDeferredSize,estimateGlobeFramebufferBytes}=await import('../../../src/rendering/globe-frame-preservation.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const residency=createRenderResidencyBudget(100000000),owner=createGlobeDeferredSize(()=>{},()=>{},residency);
+  const large=estimateGlobeFramebufferBytes(1200,800,2),small=estimateGlobeFramebufferBytes(600,400,1);
+  try{
+    owner.request(1200,800,2);assert.equal(residency.pressure().protectedBytes,large);
+    owner.commit();owner.request(600,400,1);
+    assert.equal(residency.pressure().protectedBytes,large,'old framebuffer persists before submission');
+    owner.commit();assert.equal(residency.pressure().protectedBytes,small);
+    owner.restore();owner.commit();assert.equal(residency.pressure().protectedBytes,small);
+  }finally{owner.dispose();assert.equal(residency.pressure().protectedBytes,0);residency.dispose();}
 });

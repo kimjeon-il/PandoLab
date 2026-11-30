@@ -27,6 +27,14 @@ function maxDot(bounds, vector, at = 0) {
   for (let axis = 0; axis<3; axis++)sum+=vector[axis]*bounds[at+axis+(vector[axis]>=0?3:0)];
   return sum;
 }
+function minDot(bounds,vector,at=0){
+  let sum=0;for(let axis=0;axis<3;axis++)sum+=vector[axis]*bounds[at+axis+(vector[axis]<0?3:0)];
+  return sum;
+}
+function maxNormSquared(bounds,at=0){
+  let sum=0;for(let axis=0;axis<3;axis++){const a=bounds[at+axis],b=bounds[at+axis+3];sum+=Math.max(a*a,b*b);}
+  return sum;
+}
 function minNormSquared(bounds, at = 0) {
   let sum = 0;
   for (let axis = 0; axis<3; axis++) {
@@ -57,11 +65,21 @@ function globeCullPlanes(frame,width,height,padding) {
 }
 export function createGlobeRangeCuller(frame,width,height,padding=0,{track=false}={}) {
   const {eye,epsilon,planes}=globeCullPlanes(frame,width,height,padding);
-  if(!track)return (bounds,at=0)=>{
-    if(maxDot(bounds,eye,at)<minNormSquared(bounds,at)-epsilon)return false;
-    for(const [normal,offset] of planes)if(maxDot(bounds,normal,at)<offset)return false;
-    return true;
-  };
+  if(!track){
+    const test=(bounds,at=0)=>{
+      if(maxDot(bounds,eye,at)<minNormSquared(bounds,at)-epsilon)return false;
+      for(const [normal,offset] of planes)if(maxDot(bounds,normal,at)<offset)return false;
+      return true;
+    };
+    // Strictly inside every plane and the conservative horizon envelope:
+    // every child is admitted, so do not visit its descendants.
+    test.contains=(bounds,at=0)=>{
+      if(minDot(bounds,eye,at)<maxNormSquared(bounds,at)-epsilon)return false;
+      for(const [normal,offset] of planes)if(minDot(bounds,normal,at)<offset)return false;
+      return true;
+    };
+    return test;
+  }
   let clearance=Infinity,extent=0;
   const test=(bounds,at=0)=>{
     let margin=maxDot(bounds,eye,at)-minNormSquared(bounds,at)+epsilon;
@@ -95,7 +113,8 @@ export function createGlobeRangeCuller(frame,width,height,padding=0,{track=false
 
 // Sparse Morton octree. Leaf membership depends on exact Cartesian primitive
 // centres, not their source order. Each node stores the union of the original
-// vertex/endpoint bounds. The leaf permutation is shared by draw and picking.
+// vertex/endpoint bounds. The Morton permutation serves picking; the separate
+// source-order hierarchy serves immutable GPU draw ranges.
 const MORTON_DEPTH = 7, LEAF_SIZE = 128, STROKE_BATCH_SIZE = 250_000;
 export function globePrimitiveBounds(packet, i, out) {
   for (let axis = 0; axis<3; axis++) {out[axis] = Infinity; out[axis+3] = -Infinity;}
@@ -128,10 +147,49 @@ function mortonCode(bounds) {
 // Shared offline and Worker spatial sort. Every primitive retains its
 // source ID. Preserve painter order between distinct owner runs when
 // rendering colors may differ (territories, lakes, highlighted rivers).
-function sortGlobePrimitives(packet, count) {
-  const codes = new Uint32Array(count), scratch = emptyBounds();
-  let order = new Uint32Array(count), temp = new Uint32Array(count);
-  for (let i = 0; i<count; i++) {globePrimitiveBounds(packet, i, scratch); codes[i] = mortonCode(scratch); order[i] = i;}
+export const GLOBE_DRAW_RANGE_POLICY=Object.freeze({maxPrimitives:512,minPrimitives:32,maxSpan:.025});
+export const GLOBE_DRAW_GAP_POLICY=Object.freeze({mesh:512,stroke:512,maxExtraRatio:1/4});
+
+// Variable-length, source-contiguous leaves from the same bounds pass as
+// Morton sorting. A small lower bound prevents fragmented/long primitives
+// from creating one GPU view per primitive. Never split or reorder geometry.
+function createDrawRangeBuilder({maxPrimitives=512,minPrimitives=32,maxSpan=.025}){
+  const starts=[0],leafBounds=[];
+  let first=0,bounds=emptyBounds();
+  function close(end){leafBounds.push(bounds);starts.push(end);first=end;bounds=emptyBounds();}
+  function add(id,primitive){
+    let span=0;
+    for(let axis=0;axis<3;axis++)span=Math.max(span,Math.max(bounds[axis+3],primitive[axis+3])-Math.min(bounds[axis],primitive[axis]));
+    if(id>first&&(id-first>=maxPrimitives||id-first>=minPrimitives&&span>maxSpan))close(id);
+    extend(bounds,primitive);
+  }
+  function finish(count){
+    close(count);
+    const nodes=[],boxes=[];
+    function node(first,end){
+      const id=nodes.length/3,box=emptyBounds();nodes.push(first,end,0);boxes.push(0,0,0,0,0,0);
+      if(end-first===1)extend(box,leafBounds[first]);
+      else{
+        const step=Math.ceil((end-first)/8);
+        for(let at=first;at<end;at+=step)extend(box,node(at,Math.min(end,at+step)));
+      }
+      nodes[id*3+2]=nodes.length/3;
+      for(let axis=0;axis<6;axis++)boxes[id*6+axis]=box[axis];
+      return box;
+    }
+    node(0,leafBounds.length);
+    return {starts:Uint32Array.from(starts),nodes:Uint32Array.from(nodes),bounds:Float64Array.from(boxes)};
+  }
+  return {add,finish};
+}
+function sortGlobePrimitives(packet,count,drawPolicy=null) {
+  const codes=new Uint32Array(count),scratch=emptyBounds();
+  let order=new Uint32Array(count),temp=new Uint32Array(count);
+  const draw=drawPolicy?createDrawRangeBuilder(drawPolicy):null;
+  for(let i=0;i<count;i++){
+    globePrimitiveBounds(packet,i,scratch);codes[i]=mortonCode(scratch);order[i]=i;
+    draw?.add(i,scratch);
+  }
   // Stable linear-time radix sort of the spatial keys. Ties retain source order.
   for (let shift = 0; shift<21; shift+=7) {
     const offsets = new Uint32Array(128);
@@ -141,7 +199,7 @@ function sortGlobePrimitives(packet, count) {
     [order, temp] = [temp, order];
   }
 
-  return {codes, order};
+  return {codes,order,drawRanges:draw?.finish(count)??null};
 }
 export function globeSpatialPrimitiveOrder(packet, {preserveOwnerOrder = true} = {}) {
   const count = packet.indices?packet.indices.length/3:packet.count;
@@ -158,10 +216,10 @@ export function globeSpatialPrimitiveOrder(packet, {preserveOwnerOrder = true} =
   }
   return result;
 }
-export function buildGlobeSpatialIndex(packet, {leafSize = LEAF_SIZE} = {}) {
+export function buildGlobeSpatialIndex(packet,{leafSize=LEAF_SIZE,drawPolicy=null}={}) {
   const count = packet.indices?packet.indices.length/3:packet.count;
   if (!count)return {count:0, leafCount:0, order:new Uint32Array(), bounds:new Float64Array(), nodes:new Uint32Array(), owners:new Int32Array(), rootBounds:null};
-  const {codes, order} = sortGlobePrimitives(packet, count), scratch = emptyBounds();
+  const {codes,order,drawRanges}=sortGlobePrimitives(packet,count,drawPolicy),scratch=emptyBounds();
   const rows = [], boxes = [], owners = []; let leafCount = 0;
   function node(first, end, depth) {
     const index = owners.length;
@@ -188,7 +246,7 @@ export function buildGlobeSpatialIndex(packet, {leafSize = LEAF_SIZE} = {}) {
     return {bounds, owner};
   }
   const root = node(0, count, 0);
-  return {count, leafCount, order, bounds:Float64Array.from(boxes), nodes:Uint32Array.from(rows), owners:Int32Array.from(owners), rootBounds:root.bounds};
+  return {count, leafCount, order, bounds:Float64Array.from(boxes), nodes:Uint32Array.from(rows), owners:Int32Array.from(owners),rootBounds:root.bounds,drawRanges};
 }
 
 export function walkGlobeSpatialLeaves(index, admit, visit, ownerVisible = null) {
@@ -207,71 +265,77 @@ export function globeSpatialUnion(boundsList) {
   return any?bounds:null;
 }
 
-/** Selection retains the previous admitted leaf set and owner revision.
-  * Only a changed set is compacted; original primitive order is restored
-  * before submitting, so overlapping countries and strokes retain priority.
-  */
-export function createGlobeSpatialSelection(packet, index) {
-  let priorLeaves = [], priorRevision = -1, priorCull = null, result = {ranges:new Uint32Array(), count:0, leaves:0, changed:true};
-  const all = index.count;
-  let marks = null, ids = null, nextLeaves = [];
-  const footprint = () => [marks, ids, result.ranges];
-  function select(cull, revision = 0, ownerVisible = null) {
-    if (cull===priorCull&&revision===priorRevision)return {...result, changed:false};
-    const leaves = nextLeaves; leaves.length = 0;
-    walkGlobeSpatialLeaves(index, cull, (first, end, owner, node) => {leaves.push(node);}, ownerVisible);
-    if (revision===priorRevision&&leaves.length===priorLeaves.length&&leaves.every((id, i) => id===priorLeaves[i])) {
-      priorCull = cull; return {...result, changed:false};
-    }
-    nextLeaves = priorLeaves; priorLeaves = leaves; priorRevision = revision; priorCull = cull;
-    let possible = 0;
-    for (const node of leaves)possible+=index.nodes[node*3+1]-index.nodes[node*3];
-    if (possible===all&&!ownerVisible) {result = {ranges:Uint32Array.of(0, all), count:all, leaves:leaves.length, changed:true}; return result;}
-    let n = 0;
-    const dense = possible>all/4;
-    if (dense) {marks??=new Uint8Array(all); marks.fill(0);}
-    else if (!ids||ids.length<possible)ids = new Uint32Array(Math.min(all, Math.max(128, 2**Math.ceil(Math.log2(Math.max(1, possible))))));
-    for (const node of leaves) {
-      const at = node*3, owner = index.owners[node];
-      for (let i = index.nodes[at]; i<index.nodes[at+1]; i++) {
-        const id = index.order[i];
-        if (ownerVisible&&owner<0&&!ownerVisible(globePrimitiveOwner(packet, id)))continue;
-        if (dense)marks[id] = 1; else ids[n] = id; n++;
-      }
-    }
-    if (n===all) {result = {ranges:Uint32Array.of(0, all), count:all, leaves:leaves.length, changed:true}; return result;}
-    const ranges = [];
-    if (dense) {
-      for (let i = 0; i<all;) {
-        if (!marks[i]) {i++; continue;}
-        const first = i++; while (i<all&&marks[i])i++; ranges.push(first, i);
-      }
-    }else {
-      const sorted = ids.subarray(0, n); sorted.sort();
-      for (let i = 0; i<n;) {
-        const first = sorted[i]; let end = first+1; i++;
-        while (i<n&&sorted[i]===end) {end++; i++;}
-        ranges.push(first, end);
-      }
-    }
-    result = {ranges:Uint32Array.from(ranges), count:n, leaves:leaves.length, changed:true}; return result;
-  }
-  return {select, footprint};
-}
-
 /** Run in the packet Worker; GPU slices share the immutable point dictionary
   * unless it exceeds the portable texture cap. No separate pick-grid packet.
   */
 export function prepareGlobeSpatialPacket(packet, {outline = false} = {}) {
   if (packet.indices) {
-    const spatial = buildGlobeSpatialIndex(packet);
+    const spatial=buildGlobeSpatialIndex(packet,{drawPolicy:GLOBE_DRAW_RANGE_POLICY});
     return {...packet, spatial, spatialBounds:spatial.rootBounds};
   }
   const parts = [], share = outline||packet.points.length/6<=1_000_000,batchSize=outline?8192:STROKE_BATCH_SIZE;
   for (let first = 0; first<packet.count; first+=batchSize) {
     const end = Math.min(packet.count, first+batchSize);
     const part = share?globeStrokeRange(packet, first, end):compactGlobeStrokeRange(packet, first, end);
-    parts.push({first, end, packet:part, index:buildGlobeSpatialIndex(part)});
+    parts.push({first, end, packet:part, index:buildGlobeSpatialIndex(part,{drawPolicy:GLOBE_DRAW_RANGE_POLICY})});
   }
   return {...packet, spatialParts:parts, spatialBounds:globeSpatialUnion(parts.map(row => row.index.rootBounds))};
+}
+
+// Starts include a sentinel at count. Each drawable view is anchored to
+// one immutable leaf start; merged runs may extend across later leaves.
+export const globeDrawRangeCount=index=>index.drawRanges?index.drawRanges.starts.length-1:Number(index.count>0);
+export function globeDrawRangeStarts(index){return index.drawRanges?.starts??(index.count?Uint32Array.of(0,index.count):Uint32Array.of(0));}
+
+// Reject entire invisible subtrees, then examine every intersecting leaf,
+// including holes inside previously admitted coarse ranges. Output is in
+// original source order, never a new primitive buffer.
+export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,blockVisible=null){
+  if(!index?.count||!index.rootBounds)return 0;
+  const tree=index.drawRanges;
+  let selected=0;
+  function append(first,end){
+    selected+=end-first;first+=offset;end+=offset;
+    if(out.length&&out.at(-1)===first)out[out.length-1]=end;else out.push(first,end);
+  }
+  if(!tree){
+    if(cull(index.rootBounds)&&(!blockVisible||blockVisible(0)))append(0,index.count);
+    return selected;
+  }
+  const {starts,nodes,bounds}=tree;
+  for(let id=0;id<nodes.length/3;){
+    const at=id*3,first=nodes[at],end=nodes[at+1],escape=nodes[at+2];
+    if(!cull(bounds,id*6)){id=escape;continue;}
+    if(escape===id+1){if(!blockVisible||blockVisible(first))append(starts[first],starts[end]);}
+    else if(!blockVisible&&cull.contains?.(bounds,id*6)){append(starts[first],starts[end]);id=escape;continue;}
+    id++;
+  }
+  return selected;
+}
+
+// Merge short rejected gaps only when the estimated saved draw overhead
+// justifies their primitive cost. A per-batch extra-work budget prevents
+// a sparse view from turning into a large offscreen submission. Prefer the
+// cheapest gaps if there is not enough allowance to merge all candidates.
+export function mergeGlobeDrawGaps(ranges,maxGap,maxExtraRatio=GLOBE_DRAW_GAP_POLICY.maxExtraRatio){
+  let selected=0,eligiblePrimitives=0;
+  for(let i=0;i<ranges.length;i+=2){
+    selected+=ranges[i+1]-ranges[i];
+    if(i){const gap=ranges[i]-ranges[i-1];if(gap<=maxGap)eligiblePrimitives+=gap;}
+  }
+  if(ranges.length<=2)return {submitted:selected,extra:0,savedDraws:0};
+  let allowance=Math.max(0,Math.floor(selected*maxExtraRatio)),merge=null;
+  if(eligiblePrimitives>allowance){
+    const candidates=[];
+    for(let i=2;i<ranges.length;i+=2){const gap=ranges[i]-ranges[i-1];if(gap<=maxGap)candidates.push({at:i,gap});}
+    merge=new Set();candidates.sort((a,b)=>a.gap-b.gap||a.at-b.at);
+    for(const row of candidates){if(row.gap>allowance)break;allowance-=row.gap;merge.add(row.at);}
+  }
+  let at=0,extra=0,savedDraws=0;
+  for(let i=0;i<ranges.length;i+=2){
+    const first=ranges[i],end=ranges[i+1],gap=at?first-ranges[at-1]:Infinity;
+    if(at&&gap<=maxGap&&(!merge||merge.has(i))){ranges[at-1]=end;extra+=gap;savedDraws++;}
+    else{ranges[at++]=first;ranges[at++]=end;}
+  }
+  ranges.length=at;return {submitted:selected+extra,extra,savedDraws};
 }

@@ -143,10 +143,10 @@ test('base territorial descriptor pages preserve keys and outline ordering acros
  const family=(bounds,id)=>[0,1,2].map(lod=>({lod,bounds,ownerSlots:[0],spec:{sha256:id+lod}}));
  const roles=describeGlobeTerritorialChunks({countryChunks:[...family(near,'c'),...family(far,'f')],borderChunks:family(near,'b'),outlineChunks:[...family(far,'o'),...family(near,'p')]},1);
  const values=[],emit=value=>{values.push(value);return {sha256:String(values.length),decodedBytes:JSON.stringify(value).length};};
- const root=partitionGlobeSpatialCatalog(roles,1,emit,{maxRows:1}),ids=selectGlobeSpatialPages(root,{cull:box=>box[3]>0,maxLod:1}),rows=collectGlobeSpatialPages(root,ids,ids.map(i=>values[i]));
- assert.ok(rows.every(row=>row.lod<=1&&row.bounds[3]>0));
- assert.deepEqual(rows.filter(row=>row.role==='outline').map(row=>[row.order,row.count]),[[1,2],[1,2]]);
- assert.equal(rows.find(row=>row.role==='country').key,roles.country[0].key);
+ const root=partitionGlobeSpatialCatalog(roles,1,emit,{maxRows:1}),ids=selectGlobeSpatialPages(root,{cull:box=>box[3]>0,lod:1}),rows=collectGlobeSpatialPages(root,ids,ids.map(i=>values[i]));
+ assert.ok(rows.every(row=>row.lod===1&&row.bounds[3]>0));
+ assert.deepEqual(rows.filter(row=>row.role==='outline').map(row=>[row.order,row.count]),[[1,2]]);
+ assert.equal(rows.find(row=>row.role==='country').key,roles.country.find(row=>row.lod===1&&row.bounds[3]>0).key);
  const f=fixture(),page=f.globe.territorialCatalog.pages[0];f.files.delete(page.spec.url);
  assert.throws(f.verify,{code:'ARTIFACT_DEPLOY_DATA_PIN'});
 });

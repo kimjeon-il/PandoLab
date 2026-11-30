@@ -1,21 +1,23 @@
 import { describeGlobeOutlineChunks } from './globe-spatial-catalog.js';
-import { createGlobeRangeCuller } from './globe-spatial-partition.js';
-import { createRenderPacketCache, renderCacheBudget } from './render-cache-budget.js';
+import { createRenderPacketCache, renderCacheBudget, GLOBE_NAVIGATION_CACHE_REUSE } from './render-cache-budget.js';
 import { createGlobePacketIndex } from './globe-picking.js';
 import { GLOBE_FINE_LOD, globeChunkLod, validateGlobeLodChunks } from './globe-lod.js';
-import { batchGlobeStrokeDescriptors } from './globe-spatial-aggregate.js';
+import { batchGlobeStrokeDescriptors } from './globe-stroke-batches.js';
+import { fixedGlobeMeshBatches } from './globe-gpu-batches.js';
 
 const all = () => true;
-export function globeViewChunkCuller(camera, viewport, padding = 0) {
-  return camera&&viewport?createGlobeRangeCuller(camera.frame, viewport.width, viewport.height, padding):all;
+const chunkKeys = new WeakMap(),chunkIdentities=new WeakMap();
+export function globeChunkContentIdentity(row){
+  let key=chunkIdentities.get(row);
+  if(key===undefined){key=JSON.stringify([row.key,row.spec?.sha256??null,row.role??null,row.lod??2,row.id??null,row.minZoom??null,Boolean(row.baseBorder)]);chunkIdentities.set(row,key);}
+  return key;
 }
-const chunkKeys = new WeakMap();
 export function globeChunkSetContains(have, needed) {
   if (have===needed)return true;
-  let keys = chunkKeys.get(have); if (!keys) {keys = new Set(have.map(row => row.key)); chunkKeys.set(have, keys);}
-  return needed.every(row => keys.has(row.key));
+  let keys = chunkKeys.get(have); if (!keys) {keys = new Set(have.map(globeChunkContentIdentity)); chunkKeys.set(have, keys);}
+  return needed.every(row => keys.has(globeChunkContentIdentity(row)));
 }
-export const globeChunkPlanKey = rows => rows.map(row => row.key).join('|');
+export const globeChunkPlanKey = rows => JSON.stringify(rows.map(globeChunkContentIdentity));
 
 // Reuse an already admitted plan even if it retains a padded margin.
 // Matching a date or a chunk count alone never proves coverage or identity.
@@ -28,13 +30,17 @@ export function reuseGlobePhysicalCoverage(required, covers, ...candidates) {
 
 // Build the descriptor hierarchy once, not on every camera change. All
 // published chunks have Cartesian bounds; preserve descriptor order.
-export function createGlobeChunkCatalog(descriptors) {
-  const rows = descriptors.map((row, index) => ({...row, key:row.key??index+':'+row.spec.sha256, order:row.order??index, catalogOrder:index}));
+export function createGlobeChunkCatalog(descriptors,{fixedMeshes=false}={}) {
+  const source=fixedMeshes?fixedGlobeMeshBatches(descriptors):descriptors;
+  const rows = source.map((row, index) => ({...row, key:row.key??index+':'+row.spec.sha256, order:row.order??index, catalogOrder:index}));
   if (rows.some(row => !Array.isArray(row.bounds)||row.bounds.length!==6||!row.bounds.every(Number.isFinite)
       ||row.bounds.slice(0,3).some((value, axis) => value>row.bounds[axis+3])))
     throw Error('Invalid Cartesian globe chunk bounds');
-  const byLod = new Map(), indexes = new Map();
+  const byLod = new Map(), indexes = new Map(), meshBatches=new Map();
   for (const row of rows) {
+    if(row.gpuBatchKey!==undefined){
+      let batch=meshBatches.get(row.gpuBatchKey);if(!batch){batch=[];meshBatches.set(row.gpuBatchKey,batch);}batch.push(row);
+    }
     const lod=globeChunkLod(row);
     if (!byLod.has(lod))byLod.set(lod,[]);
     byLod.get(lod).push(row);
@@ -43,7 +49,15 @@ export function createGlobeChunkCatalog(descriptors) {
   // camera never traverses every exact/detail descriptor.
   function select(cull = all, accept = all, lod = GLOBE_FINE_LOD) {
     if (!indexes.has(lod))indexes.set(lod,createGlobePacketIndex(byLod.get(lod)??[], row => row.bounds));
-    return indexes.get(lod).query(cull).filter(accept);
+    const visible=indexes.get(lod).query(cull).filter(accept);
+    if(!meshBatches.size)return visible;
+    // One intersecting member admits its complete fixed batch. Owner/style
+    // masking is done by the shader, not by changing the batch membership.
+    const selected=new Set(visible),included=new Set();
+    for(const row of visible)if(row.gpuBatchKey!==undefined&&!included.has(row.gpuBatchKey)){
+      included.add(row.gpuBatchKey);for(const member of meshBatches.get(row.gpuBatchKey))selected.add(member);
+    }
+    return [...selected].sort((a,b)=>a.catalogOrder-b.catalogOrder);
   }
   return {rows, select};
 }
@@ -53,7 +67,7 @@ export function createGlobeChunkCatalog(descriptors) {
   * before aborting obsolete plans, so common packets keep their flight. */
 export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, residency, byteBudget = renderCacheBudget().historicalCpuBytes}) {
   let catalog = createGlobeChunkCatalog(descriptors);
-  const packets = createRenderPacketCache({byteBudget, residency});
+  const packets=createRenderPacketCache({byteBudget,residency,...GLOBE_NAVIGATION_CACHE_REUSE});
   const keyOf = row => (row.kind??'mesh')+':'+row.spec.sha256;
   function plan(cull, accept = all, lod = GLOBE_FINE_LOD) {return catalog.select(cull, accept, lod);}
   function addDescriptors(rows) {const merged = new Map(catalog.rows.map(row => [row.key, row])); for (const row of rows)merged.set(row.key, row); catalog = createGlobeChunkCatalog([...merged.values()]);}
@@ -61,9 +75,16 @@ export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, resid
   function read(row, signal, priority) {
     return packets.read(keyOf(row), (readSignal, readPriority) => row.kind==='stroke'?loadStroke(row.spec, readSignal, readPriority, row):loadMesh(row.spec, readSignal, readPriority), signal, {priority});
   }
-  async function prepare(plan, {signal, priority = 20} = {}) {
+  async function prepare(plan, {signal, priority = 20,reuseParts=[]} = {}) {
     signal?.throwIfAborted();
-    return Promise.all(plan.map(async row => ({...row, [row.kind==='stroke'?'packet':'mesh']:await read(row, signal, priority)})));
+    const previous=new Map();
+    for(const parts of reuseParts)for(const row of parts??[])previous.set(keyOf(row),row);
+    return Promise.all(plan.map(async row=>{
+      const field=row.kind==='stroke'?'packet':'mesh',old=previous.get(keyOf(row));
+      // Use the new descriptor/owner metadata even when the packet is identical.
+      const value=old?.[field]&&packets.has(keyOf(row))?old[field]:await read(row,signal,priority);
+      return {...row,[field]:value};
+    }));
   }
   async function warm(plan, {signal, priority = -20, claim, holdBytes = 0}) {
     for (const row of plan) {
@@ -74,7 +95,7 @@ export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, resid
       if (holdBytes)packets.holdWarm(keyOf(row), holdBytes);
     }
   }
-  return Object.freeze({plan, retain, prepare, warm, releaseWarm:() => packets.releaseWarm(), read, stats:packets.stats, dispose:packets.dispose, addDescriptors});
+  return Object.freeze({plan, retain, prepare, warm, releaseWarm:() => packets.releaseWarm(),cancelUnused:packets.cancelUnused,promote:(rows,priority)=>{for(const row of rows)packets.promote(keyOf(row),priority);}, read, stats:packets.stats, dispose:packets.dispose, addDescriptors});
 }
 /** Required coverage always bypasses optional failures. Retry a declined
   * memory reservation only after actual headroom recovers. If a retry still
@@ -82,15 +103,21 @@ export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, resid
   * release/reload loops; ordinary failures remain blocked for the same plan. */
 export function createGlobePlanFailures({residency, onRetry}) {
   let failure = null, lastRetry = null, unsubscribe = null;
-  const headroom = () => {const {byteBudget, totalBytes} = residency.pressure(); return byteBudget-totalBytes;};
+  // An inactive cache may remain resident until the next reservation.
+  // Count newly reclaimable space as well as already free bytes. Require
+  // either measure to improve after a failed retry, so we cannot spin.
+  const headroom=()=>{
+    const {byteBudget,totalBytes,protectedBytes,workingBytes}=residency.pressure();
+    return {free:byteBudget-totalBytes,reclaimable:byteBudget-protectedBytes-workingBytes};
+  };
   function forgetFailure() {
     unsubscribe?.(); unsubscribe = null; failure = null;
   }
   function clear() {forgetFailure(); lastRetry = null;}
   function canRetry(row) {
-    const available = headroom();
-    return row.temporary&&available>=row.bytes&&
-      (lastRetry?.key!==row.key||available>lastRetry.headroom);
+    const available=headroom(),previous=lastRetry?.headroom;
+    return row.temporary&&Math.max(available.free,available.reclaimable)>=row.bytes&&
+      (lastRetry?.key!==row.key||available.free>previous.free||available.reclaimable>previous.reclaimable);
   }
   function wake() {
     const row = failure;
@@ -133,7 +160,7 @@ export function createGlobeTerritorialAssets(spec, {
     return [...other,...batchGlobeStrokeDescriptors(borders,{
       prefix:baseBorder?'base-border-batch':'border-batch',
       byteBudget:baseBorder?Math.floor(cacheBudget.borderBatchBytes/2):cacheBudget.borderBatchBytes,
-      maxSources:64,groupKey:row=>String(globeChunkLod(row))+':'+String(row.catalogPage??''),
+      maxSources:64,groupKey:row=>String(globeChunkLod(row))+':'+String(row.catalogPage??'')+':'+String(row.historyBorder??''),
     })];
   }
   const version=spec.lodVersion;
@@ -143,7 +170,7 @@ export function createGlobeTerritorialAssets(spec, {
     if (catalog.lodVersion!==version)throw Error('Historical globe LOD version mismatch');
     return [
       ...catalog.historicalCountries.flatMap((country,i)=>chunks(country.countryChunks).map((row,j)=>({
-        ...row,role:'country',kind:'mesh',historySlot:baseSlots.length+i,catalogPage:country.catalogPage,key:'history-country:'+globeChunkLod(row)+':'+i+':'+j+':'+row.spec.sha256,
+        ...row,role:'country',kind:'mesh',historySlot:baseSlots.length+i,catalogPage:country.catalogPage,catalogOrder:j,key:'history-country:'+globeChunkLod(row)+':'+i+':'+j+':'+row.spec.sha256,
       }))),
       ...catalog.historicalBorders.flatMap((border,i)=>chunks(border.chunks).map((row,j)=>({
         ...row,role:'border',kind:'stroke',historyBorder:i,catalogPage:border.catalogPage,key:'history-border:'+globeChunkLod(row)+':'+i+':'+j+':'+row.spec.sha256,
@@ -153,7 +180,7 @@ export function createGlobeTerritorialAssets(spec, {
   const assets=createGlobeChunkAssets([],{loadMesh,loadStroke,residency,byteBudget:cacheBudget.historicalCpuBytes});
   function createSelection(baseRows,catalog=null) {
     const historicalRows=historyDescriptors(catalog),outlines=new Map();
-    const index=createGlobeChunkCatalog([...combineBorderRows(baseRows.filter(row=>row.role!=='outline'),true),...historicalRows]);
+    const index=createGlobeChunkCatalog([...combineBorderRows(baseRows.filter(row=>row.role!=='outline'),true),...historicalRows],{fixedMeshes:true});
     const add=descriptor=>{
       for (const owner of descriptor.ownerSlots) {
         const key=globeChunkLod(descriptor)+':'+owner;let rows=outlines.get(key);
@@ -164,7 +191,7 @@ export function createGlobeTerritorialAssets(spec, {
     catalog?.historicalCountries.forEach((row,i)=>{
       for (const descriptor of describeGlobeOutlineChunks(row.outlineChunks,version,baseSlots.length+i))add(descriptor);
     });
-    return {index,outlines,borderPlansByView:new WeakMap()};
+    return {index,outlines,borderPlansByView:new Map()};
   }
   function plan(cull,accept=all,lod=GLOBE_FINE_LOD,selection) {
     if (!selection)throw Error('Missing territorial catalog selection');
@@ -172,12 +199,13 @@ export function createGlobeTerritorialAssets(spec, {
   }
   function planHistoryBorders(view,cull,lod=GLOBE_FINE_LOD,selection) {
     if (!view||!selection)return [];
-    let levels=selection.borderPlansByView.get(view);
-    if (!levels){levels=new Map();selection.borderPlansByView.set(view,levels);}
-    const cacheKey=lod;let index=levels.get(cacheKey);
+    const cacheKey=JSON.stringify([lod,view.borders]);
+    const plans=selection.borderPlansByView;let index=plans.get(cacheKey);
     if (!index) {
       const groups=new Set(view.borders),rows=selection.index.select(all,row=>row.role==='border'&&!row.baseBorder&&groups.has(row.historyBorder),lod);
-      index=createGlobeChunkCatalog(combineBorderRows(rows,false));levels.set(cacheKey,index);
+      index=createGlobeChunkCatalog(combineBorderRows(rows,false));
+      if(plans.size>=12)plans.delete(plans.keys().next().value);
+      plans.set(cacheKey,index);
     }
     return index.select(cull,all,lod);
   }

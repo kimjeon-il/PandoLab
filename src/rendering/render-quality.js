@@ -50,7 +50,6 @@ export function createRenderQuality() {
       deviceMemory: navigator.deviceMemory,
       hardwareConcurrency: navigator.hardwareConcurrency,
       saveData: navigator.connection?.saveData === true,
-      devicePixelRatio: window.devicePixelRatio || 1,
     }));
 
     (currentRenderQuality = renderQualityController.profile());

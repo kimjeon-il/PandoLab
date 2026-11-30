@@ -124,27 +124,33 @@ test('outline selection submits only active owner ranges in original segment ord
   assert.equal(selectGlobeOutlineGroups(index,new Map([[8,0]]),styles).size,0);
 });
 
-test('sparse spatial leaves separate alternating hemispheres and preserve draw order',async()=>{
-  const {buildGlobeSpatialIndex,createGlobeSpatialSelection,prepareGlobeSpatialPacket}=await import('../../../src/rendering/globe-spatial-partition.js');
+test('sparse spatial leaves retain exact candidates and owner filtering',async()=>{
+  const {buildGlobeSpatialIndex,walkGlobeSpatialLeaves,globePrimitiveOwner,prepareGlobeSpatialPacket}=await import('../../../src/rendering/globe-spatial-partition.js');
   const coordinates=[],owners=[],widths=[];
   for(let i=0;i<1000;i++){
     const lon=i%2?180:0;coordinates.push(lon,0,lon+.1,0);owners.push(i%3);widths.push(1);
   }
   const stroke=decodeGlobeStrokes(encodeGlobeStrokes(coordinates,null,widths,Uint16Array.from(owners)));
-  const index=buildGlobeSpatialIndex(stroke),selection=createGlobeSpatialSelection(stroke,index);
+  const index=buildGlobeSpatialIndex(stroke);
   assert.deepEqual([...index.order].sort((a,b)=>a-b),Array.from({length:1000},(_,i)=>i));
-  const near=(bounds,at)=>bounds[at+3]>0;
-  const selected=selection.select(near,0);
-  assert.equal(selected.count,500);
-  assert.deepEqual([...selected.ranges],Array.from({length:500},(_,i)=>[2*i,2*i+1]).flat());
-  assert.equal(selection.select(near,0).changed,false);
-  assert.equal(selection.select(near,1,owner=>owner===0).count,167);
+  const near=(bounds,at=0)=>bounds[at+3]>0;
+  // The live picking path walks spatial leaves; no dynamic GPU compaction.
+  const collect=(packet,index,cull,ownerVisible=null)=>{
+    const ids=[];
+    walkGlobeSpatialLeaves(index,cull,(first,end)=>{
+      for(let i=first;i<end;i++){
+        const id=index.order[i];if(!ownerVisible||ownerVisible(globePrimitiveOwner(packet,id)))ids.push(id);
+      }
+    },ownerVisible);
+    return ids.sort((a,b)=>a-b);
+  };
+  assert.deepEqual(collect(stroke,index,near),Array.from({length:500},(_,i)=>2*i));
+  assert.equal(collect(stroke,index,near,owner=>owner===0).length,167);
   const prepared=prepareGlobeSpatialPacket(stroke);
   assert.equal(prepared.spatialParts[0].packet.points,stroke.points);
   const country=(id,lon)=>({id,geometry:{id,version:1},vertices:Float64Array.of(lon,0,lon+.1,0,lon,.1),indices:Uint32Array.of(0,1,2)});
   const mesh=prepareGlobeSpatialPacket(decodeGlobeMesh(combineGlobeCountryMeshes([country('a',0),country('b',90),country('c',-90)]).buffer));
-  const fill=createGlobeSpatialSelection(mesh,mesh.spatial);
-  assert.deepEqual([...fill.select(()=>true,0,slot=>slot!==1).ranges],[0,1,2,3]);
+  assert.deepEqual(collect(mesh,mesh.spatial,()=>true,slot=>slot!==1),[0,2]);
 });
 
 test('historical stroke batches deduplicate point words without changing primitive and owner order',()=>{
@@ -177,8 +183,8 @@ test('indexed point texture keeps six coordinate words per point and pads only t
   assert.equal(resource.bytes,resource.texture.image.data.byteLength);
 });
 
-test('outline chunks index owner memberships and retain only selected point words',async()=>{
-  const {indexGlobeOutlineChunks,buildGlobeOutlinePointSubset,outlineInstanceCapacity}=await import('../../../src/rendering/globe-outline-cache.js');
+test('outline chunks index owner memberships and select variable source blocks',async()=>{
+  const {indexGlobeOutlineChunks,globeOutlineBlockMask}=await import('../../../src/rendering/globe-outline-cache.js');
   const {globeStrokeRange}=await import('../../../src/rendering/globe-spatial-partition.js');
   const source=decodeGlobeStrokes(encodeGlobeStrokes([0,0,1,0,1,0,2,0,2,0,3,0,3,0,4,0],null,[],Uint16Array.of(0,1,0,2)));
   const packet={...source,spatialParts:[{packet:globeStrokeRange(source,0,2)},{packet:globeStrokeRange(source,2,4)}]};
@@ -186,18 +192,10 @@ test('outline chunks index owner memberships and retain only selected point word
   assert.deepEqual(index.groupsBySlot.get(1),[0,1]);
   assert.deepEqual(index.chunksByGroup[0].map(row=>[row.chunkId,row.count,row.ranges]),[[0,1,[[0,1]]],[1,1,[[0,1]]]]);
   assert.equal(index.chunksByGroup[2][0].chunkId,1);
-  const subset=buildGlobeOutlinePointSubset(source,[[0,1],[2,3]]);
-  assert.equal(subset.count,2);
-  assert.deepEqual([...subset.segmentOffsets],[0,-1,1,-1]);
-  assert.deepEqual([...subset.endpointIndices],[0,1,2,3]);
-  const originalWords=new Uint32Array(source.points.buffer,source.points.byteOffset,source.points.length);
-  const subsetWords=new Uint32Array(subset.points.buffer);
-  for(const [offset,sourceId] of [0,1,2,3].entries()){
-    assert.deepEqual(subsetWords.subarray(offset*6,offset*6+6),originalWords.subarray(sourceId*6,sourceId*6+6));
-  }
-  assert.equal(outlineInstanceCapacity(0,70,8192),128);
-  assert.equal(outlineInstanceCapacity(1024,400,8192),1024);
-  assert.equal(outlineInstanceCapacity(1024,200,8192),256);
+  const roles=new Map([[0,{row:{ranges:[[0,1],[4,7]]}}],[2,{row:{ranges:[[8,9]]}}]]);
+  assert.deepEqual([...globeOutlineBlockMask(Uint32Array.of(0,2,4,6,8,10),roles)],[1,0,1,1,1]);
+  roles.delete(2);assert.deepEqual([...globeOutlineBlockMask(Uint32Array.of(0,2,4,6,8,10),roles)],[1,0,1,1,0]);
+  assert.deepEqual([...globeOutlineBlockMask(Uint32Array.of(0,3,4,7,9,10),roles)],[1,0,1,0,0]);
 });
 
 test('incremental stroke merge consumes packets in exact source order',async()=>{
@@ -272,16 +270,16 @@ test('optional spatial preparation failure cannot blacklist required coverage',a
 });
 
 
-test('globe LOD selects progressively finer geometry with zoom, DPR and hysteresis', async () => {
+test('globe LOD depends only on zoom and preserves geometry family coverage', async () => {
   const {GLOBE_LODS,GLOBE_FINE_LOD,selectGlobeLod,validateGlobeLodChunks}=await import('../../../src/rendering/globe-lod.js');
   assert.deepEqual(GLOBE_LODS.map(row=>row.maxEdgeDegrees),[4,1.5,.499]);
   assert.equal(selectGlobeLod({zoom:2,dpr:1}),0);
   assert.equal(selectGlobeLod({zoom:4,dpr:1}),1);
   assert.equal(selectGlobeLod({zoom:9,dpr:1}),GLOBE_FINE_LOD);
-  assert.equal(selectGlobeLod({zoom:3,dpr:2}),1);
+  assert.equal(selectGlobeLod({zoom:3,dpr:2}),selectGlobeLod({zoom:3}));
   assert.equal(selectGlobeLod({zoom:2,enabled:false}),GLOBE_FINE_LOD);
   assert.equal(selectGlobeLod({zoom:3.5,dpr:1}),0);
-  assert.equal(selectGlobeLod({zoom:3.5,dpr:1,previous:1}),1);
+  assert.equal(selectGlobeLod({zoom:3.5,dpr:1,previous:1}),0);
   assert.equal(selectGlobeLod({zoom:3,dpr:1,previous:1}),0);
   assert.equal(selectGlobeLod({zoom:4,dpr:1,moving:true,previous:1}),1);
   assert.equal(selectGlobeLod({zoom:4,dpr:1,moving:false,previous:1}),1);
@@ -290,7 +288,7 @@ test('globe LOD selects progressively finer geometry with zoom, DPR and hysteres
   assert.equal(selectGlobeLod({zoom:9,dpr:1,moving:true}),GLOBE_FINE_LOD);
   assert.equal(selectGlobeLod({zoom:4,dpr:1,moving:true,enabled:false}),GLOBE_FINE_LOD);
   assert.deepEqual([2,4,6,8].map(zoom=>selectGlobeLod({zoom,dpr:1})),[0,1,1,2]);
-  for(const zoom of [2,4,6,8])assert.equal(selectGlobeLod({zoom,moving:true}),selectGlobeLod({zoom,moving:false}));
+  for(let zoom=-2;zoom<=22;zoom+=.125)for(const dpr of [1,2,3])for(const pitch of [0,35,60])for(const previous of [0,1,2])assert.equal(selectGlobeLod({zoom,dpr,pitch,previous,moving:true,pressure:true}),selectGlobeLod({zoom}));
   assert.throws(()=>validateGlobeLodChunks([{lod:0},{lod:2}],1),/Incomplete/);
   assert.throws(()=>validateGlobeLodChunks([{lod:0,slots:[1]},{lod:1,slots:[1]},{lod:2,slots:[1,2]}],1),/owner coverage/);
   assert.deepEqual(validateGlobeLodChunks([{slots:[1]}],undefined),[{slots:[1]}]);
@@ -350,40 +348,45 @@ test('coarse native globe tessellation reduces interior triangles without editin
 });
 
 
-test('hierarchical river aggregation simplifies long chains but protects shared junctions and cell edges',async()=>{
- const {GLOBE_LODS}=await import('../../../src/rendering/globe-lod.js');
- const {createGlobeRiverJunctionGuard,simplifyGlobeRiverPacket}=await import('../../../src/rendering/globe-river-simplification.js');
- const coordinates=[];for(let i=0;i<=512;i++)coordinates.push(i*.00001,0);
- const line=decodeGlobeStrokes(encodeGlobeStrokes(coordinates,null,Array(512).fill(1),Uint16Array.from({length:512},()=>7)));
- const aggregate=simplifyGlobeRiverPacket(line,GLOBE_LODS[0],()=>false,{maxRun:512,errorScale:16});
- assert.ok(aggregate.count<line.count/16);
- assert.deepEqual(globeStrokePoint(aggregate,0,0),globeStrokePoint(line,0,0));
- assert.deepEqual(globeStrokePoint(aggregate,aggregate.count-1,1),globeStrokePoint(line,line.count-1,1));
- const protectedLine=simplifyGlobeRiverPacket(line,GLOBE_LODS[0],()=>false,{maxRun:512,errorScale:16,protectedBounds:[.999,-.001,-.001,1.001,.001,.001]});
- assert.equal(protectedLine.count,line.count);
- const branch=decodeGlobeStrokes(encodeGlobeStrokes([.00256,0,.00256,.001],null,[1],Uint16Array.of(8)));
- const guard=createGlobeRiverJunctionGuard([line,branch],{filterBytes:8192});
- const guarded=simplifyGlobeRiverPacket(line,GLOBE_LODS[0],guard,{maxRun:512,errorScale:16});
- assert.ok(guarded.count>aggregate.count);
-});
-test('GPU mesh batches span neighboring cells while retaining owner order and spatial sub-indexes',async()=>{
- const {groupGlobeGpuMeshes,combineGlobeDrawMeshes}=await import('../../../src/rendering/globe-draw-compaction.js');
- const {estimateGlobePlanCost}=await import('../../../src/rendering/globe-active-budget.js');
- const rows=Array.from({length:70},(_,i)=>{
+test('GPU mesh batches remain within a cell and preserve owner order and spatial sub-indexes',async()=>{
+ const {groupGlobeGpuMeshes,combineGlobeDrawMeshes}=await import('../../../src/rendering/globe-gpu-batches.js');
+ const {estimateGlobePlanCost}=await import('../../../src/rendering/globe-memory-plan.js');
+ const rows=Array.from({length:6},(_,i)=>{
   const packet={positions:new Float32Array(9),residuals:new Float32Array(9),indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(i,i,i),spatial:{count:1}};
-  return {key:'mesh'+i,cell:(i%4)+':0:0',role:'country',kind:'mesh',mesh:{packet},first:0,end:1,
+  return {key:'mesh'+i,cell:Math.floor(i/3)+':0:0',role:'country',kind:'mesh',mesh:{packet},first:0,end:1,
     spec:{sha256:'mesh'+i,decodedBytes:106}};
  });
  const groups=groupGlobeGpuMeshes(rows,()=> 'country');
  assert.equal(groups.length,2);
  assert.deepEqual(groups.flatMap(group=>group.rows.map(row=>row.key)),rows.map(row=>row.key));
  const combined=combineGlobeDrawMeshes(groups[0].rows);
- assert.equal(combined.drawParts.length,64);
- assert.deepEqual([...combined.slots.slice(0,3)],[0,1,2]);
+ assert.equal(combined.drawParts.length,3);
+ assert.deepEqual([...combined.slots],[0,0,0,1,1,1,2,2,2]);
  const cost=estimateGlobePlanCost(rows);
- assert.equal(cost.chunks,2);assert.equal(cost.drawCalls,4);assert.equal(cost.triangles,70);
+ assert.equal(cost.chunks,2);assert.equal(cost.drawCalls,2);assert.equal(cost.triangles,6);
 });
 
+
+test('fixed GPU batches retain complete membership across neighboring viewport and catalog changes',async()=>{
+ const {createGlobeChunkCatalog}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+ const {groupGlobeGpuMeshes}=await import('../../../src/rendering/globe-gpu-batches.js');
+ const rows=Array.from({length:8},(_,i)=>({
+  role:'country',kind:'mesh',lod:2,key:'country-'+i,catalogPage:i===3?'other-page':'page',
+  catalogOrder:i,cell:'0:0:0',first:0,end:1,vertexCount:3,
+  bounds:[i,0,0,i+.4,1,1],spec:{sha256:'country-'+i,decodedBytes:106},
+  mesh:{packet:{indices:Uint32Array.of(0,1,2),positions:new Float32Array(9)}},
+ }));
+ const full=createGlobeChunkCatalog(rows,{fixedMeshes:true});
+ const subset=createGlobeChunkCatalog(rows.filter(row=>row.catalogPage==='page'),{fixedMeshes:true});
+ const select=(catalog,min,max)=>catalog.select(bounds=>bounds[0]<=max&&bounds[3]>=min,()=>true,2);
+ const group=plan=>groupGlobeGpuMeshes(plan,()=> 'country').map(row=>row.key);
+ const first=select(full,0,0.5),second=select(full,1,1.5);
+ assert.deepEqual(first.map(row=>row.key),['country-0','country-1','country-2']);
+ assert.deepEqual(group(first),group(second));
+ assert.deepEqual(group(first),group(select(subset,1,1.5)));
+ assert.deepEqual(group(select(full,4,4.5)),group(select(subset,5,5.5)));
+ assert.equal(group(select(subset,0,7)).length,2,'never join across an absent page');
+});
 
 test('initial live globe land mask preserves land, ocean, holes and the antimeridian',()=>{
   const d3Source=readFileSync(new URL('../../../assets/js-vendor/d3.min.js',import.meta.url));
