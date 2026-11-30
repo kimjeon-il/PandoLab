@@ -60,13 +60,10 @@ export function createGlobeNeighborPrefetch({spec,history,catalog,planner,territ
           // The nearest state in the travel direction receives most of the
           // available transfer/work budget; cached hits require no reservation.
           if (!hasPhysicalSource(target.physicalIdentity))continue;
-          let admitted;
-          try {
-            const selection=await prepareCatalogSelection(target.territories,target.physicalIdentity,signal,-20,claim);
-            if (!selection||!valid())continue;
-            admitted=admitView(target.territories,target.physicalIdentity,null,selection);
-          }
-          catch (cause) {if (cause.code==='PL-THREE-ACTIVE-BUDGET')continue;throw cause;}
+          const selection=await prepareCatalogSelection(target.territories,target.physicalIdentity,signal,-20,claim);
+          if (!selection||!valid())continue;
+          const admitted=admitView(target.territories,target.physicalIdentity,null,selection);
+          if(admitted.memoryOverBudget)continue;
           await territorialAssets.warm(admitted.base,{signal,priority:-20,claim,holdBytes:territorialHold});
           await physicalAssets.warm(admitted.physical,{signal,priority:-20,claim,holdBytes:physicalHold});
           if (remaining<=0)break;

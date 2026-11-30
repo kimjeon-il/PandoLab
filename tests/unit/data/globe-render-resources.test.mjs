@@ -494,18 +494,13 @@ test('mesh batches retain source order and respect style, cell and size boundari
 });
 
 
-test('geometry admission uses one memory allowance instead of independent primitive caps',async()=>{
- const {chooseGlobeActivePlan,emptyGlobeCost}=await import('../../../src/rendering/globe-active-budget.js');
- const limits={bytes:1000,labelCandidates:64},visited=[];
- const build=lod=>{
-  visited.push(lod);
-  return {base:{lod},physical:{lod},cost:{...emptyGlobeCost(),triangles:2_500_000,segments:900_000,drawCalls:1500,bytes:[200,400,800][lod]},transitionBytes:[300,500,900][lod]};
- };
- const chosen=chooseGlobeActivePlan({requestedLod:2,limits,build});
- assert.equal(chosen.lod,2);assert.equal(chosen.memoryOverBudget,false);assert.deepEqual(visited,[2]);
- visited.length=0;
- const fallback=chooseGlobeActivePlan({requestedLod:2,limits:{...limits,bytes:600},build});
- assert.equal(fallback.lod,2);assert.equal(fallback.memoryOverBudget,true);assert.deepEqual(visited,[2]);
+test('geometry memory measurement does not impose independent primitive caps',async()=>{
+ const {measureGlobePlanMemory}=await import('../../../src/rendering/globe-active-budget.js');
+ const cost={triangles:654346,segments:228295,drawCalls:175,chunks:140,bytes:800};
+ assert.equal(measureGlobePlanMemory(cost,{bytes:1000},900),false);
+ assert.equal(measureGlobePlanMemory(cost,{bytes:600},900),true);
+ assert.equal(measureGlobePlanMemory(cost,{bytes:850},900),true);
+ assert.throws(()=>measureGlobePlanMemory({...cost,bytes:NaN},{bytes:1000}),{code:'PL-THREE-PLAN-COST'});
 });
 
 test('historical border batches retain identity when a neighboring catalog page arrives',async()=>{
@@ -614,15 +609,13 @@ test('GPU frame budget scales with shared render memory and never mutates its li
 });
 
 
-test('required zoom geometry never downgrades or omits water under memory pressure',async()=>{
- const {chooseGlobeActivePlan,emptyGlobeCost}=await import('../../../src/rendering/globe-active-budget.js');
- const seen=[];
- const build=(lod,padding)=>{seen.push([lod,padding]);return {cost:{...emptyGlobeCost(),bytes:100},transitionBytes:150};};
- for(const lod of [0,1,2])for(const bytes of [0,50,100,200]){
-   const result=chooseGlobeActivePlan({requestedLod:lod,limits:{bytes},build});
-   assert.equal(result.lod,lod);assert.equal(result.memoryOverBudget,bytes<150);
-   assert.deepEqual(seen.at(-1),[lod,0]);
+test('invalid plan estimates cannot enter memory pressure recovery',async()=>{
+ const {measureGlobePlanMemory,isGlobeMemoryPressure}=await import('../../../src/rendering/globe-active-budget.js');
+ for(const bytes of [NaN,-1,Infinity]){
+   assert.throws(()=>measureGlobePlanMemory({bytes},{bytes:100}),error=>error.code==='PL-THREE-PLAN-COST'&&!isGlobeMemoryPressure(error));
  }
+ assert.equal(isGlobeMemoryPressure({memoryPressure:true}),true);
+ assert.equal(isGlobeMemoryPressure({code:'PL-THREE-GPU-FRAME-BUDGET'}),true);
 });
 
 test('memory recovery retries the same requested frame only after cooldown and genuine headroom or changed view',async()=>{
@@ -630,7 +623,7 @@ test('memory recovery retries the same requested frame only after cooldown and g
   const MiB=1024*1024;let now=0;
   const recovery=createGlobePressureRecovery({now:()=>now,cooldownMs:1000});
   const pressure=(resident,working=0)=>({protectedBytes:resident*MiB,workingBytes:working*MiB,byteBudget:100*MiB});
-  const failure={code:'PL-THREE-ACTIVE-BUDGET'};
+  const failure={code:'PL-THREE-MEMORY-PRESSURE',memoryPressure:true};
   assert.equal(recovery.enter({code:'PL-THREE-IDENTITY'}),false);
   assert.equal(recovery.enter(failure),true);assert.equal(recovery.enter(failure),false);
   assert.equal(recovery.nextDelay('view-a',pressure(50,35)),null);

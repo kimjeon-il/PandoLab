@@ -102,19 +102,18 @@ export function globeRenderPixelRatio(cacheBudget,width,height,nativeDpr=1) {
   return Math.max(1,Math.min(native,cap));
 }
 
-// The zoom policy alone owns precision. A memory estimate can limit
-// speculative margins, never the required geometry or its display tier.
-export function chooseGlobeActivePlan({requestedLod,limits,build}){
-  const plan=build(requestedLod,0),overlap=plan.transitionBytes??plan.cost.bytes;
-  if(!Number.isFinite(plan.cost.bytes)||plan.cost.bytes<0||!Number.isFinite(overlap)||overlap<0)
-    throw Object.assign(new RangeError('Invalid globe plan memory estimate'),{code:'PL-THREE-ACTIVE-BUDGET',cost:{...plan.cost},limits:{bytes:limits.bytes},exceeded:['bytes']});
-  return {...plan,lod:requestedLod,memoryOverBudget:!globePlanFits(plan.cost,limits,overlap)};
+// A memory estimate describes an already selected, complete plan. It
+// cannot choose a LOD, invoke another builder, or remove required geometry.
+export function measureGlobePlanMemory(cost,limits,overlapBytes=cost.bytes){
+  if(!Number.isFinite(cost.bytes)||cost.bytes<0||!Number.isFinite(overlapBytes)||overlapBytes<0)
+    throw Object.assign(new RangeError('Invalid globe plan memory estimate'),{code:'PL-THREE-PLAN-COST',cost:{...cost},overlapBytes});
+  return !globePlanFits(cost,limits,overlapBytes);
 }
 // Recovery is scoped to the last failed view, not to the entire document
 // lifetime. Only one trial is admitted for unchanged pressure and view.
 export function isGlobeMemoryPressure(cause) {
   return cause?.memoryPressure===true||
-    ['PL-THREE-ACTIVE-BUDGET','PL-THREE-GPU-FRAME-BUDGET','PL-THREE-CATALOG-BUDGET'].includes(cause?.code);
+    cause?.code==='PL-THREE-GPU-FRAME-BUDGET';
 }
 
 export function createGlobePressureRecovery({now=()=>globalThis.performance?.now?.()??Date.now(),cooldownMs=1200}={}) {
