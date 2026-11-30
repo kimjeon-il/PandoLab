@@ -4,6 +4,7 @@ import { renderPacketBuffers, renderFootprintBytes } from './render-cache-budget
 import { useDirectGlobeStrokeAttributes, createDirectGlobeStrokePacket } from './globe-gpu-batches.js';
 import { compactGlobeStrokeRange } from './globe-mesh.js';
 import { appendGlobeVisibleDrawRanges } from './globe-spatial-partition.js';
+import { createGlobePlanFailures } from './globe-view-mesh-assets.js';
 
 import { indexGlobeOutlineChunks, selectGlobeOutlineGroups } from './globe-outline-index.js';
 export { indexGlobeOutlineRanges, selectGlobeOutlineGroups, globeOutlineRanges, indexGlobeOutlineChunks } from './globe-outline-index.js';
@@ -28,7 +29,7 @@ export function globeOutlineBlockMask(count,size,roles){
   return mask;
 }
 
-export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex=null,strokeOptions,maxTextureSize,orderForChunk,residency,onResidencyChange=()=>{},gpuFrameBudget=null}) {
+export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex=null,strokeOptions,maxTextureSize,orderForChunk,residency,onResidencyChange=()=>{},onReady=()=>{},gpuFrameBudget=null}) {
   const index = preparedIndex??indexGlobeOutlineChunks(packet, owners), partitions = packet.spatialParts;
   const packetBuffers = renderPacketBuffers(packet);
   const outlineStyles = Array.from({length:5}, () => new THREE.Vector2());
@@ -64,7 +65,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
   }
   function clearInactive(chunk) {
     hideMesh(chunk);activeChunks.delete(chunk);
-    chunk.mask=null;
+    chunk.mask=null;chunk.failure?.clear();chunk.failure=null;
     if(!chunk.gpu)chunks.delete(chunk.id);
     markChunk(chunk);
   }
@@ -85,7 +86,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
       if (before===after)continue;
       for (const row of index.chunksByGroup[group]) {
         let chunk = chunks.get(row.chunkId);
-        if (!chunk) {chunk = {id:row.chunkId, roles:new Map(), mask:null, gpu:null, lastUsed:performance.now()}; chunks.set(chunk.id, chunk);}
+        if (!chunk) {chunk = {id:row.chunkId, roles:new Map(),mask:null,ranges:[],gpu:null,failure:null,lastUsed:performance.now()}; chunks.set(chunk.id, chunk);}
         if (after===undefined)chunk.roles.delete(group);
         else chunk.roles.set(group, {code:after, row});
         touched.set(chunk, (touched.get(chunk)??false)||before===undefined||after===undefined);
@@ -113,8 +114,15 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     // A chunk's exact coordinate dictionary is compacted once, independently
     // of the selected owners or camera. All range views share its buffers.
     const bytes=part.count*(direct?104:144)+4096;
-    if(gpuFrameBudget&&!gpuFrameBudget.admitCreate(bytes,1))return null;
-    const create=()=>{
+    if(chunk.failure&&!chunk.failure.allow(chunk.id,false))return null;
+    const release=residency?residency.reserve(bytes,{kind:'outline-gpu',optional:true}):()=>{};
+    if(!release){
+      chunk.failure??=createGlobePlanFailures({residency,onRetry:onReady});
+      chunk.failure.fail(chunk.id,false,Object.assign(new RangeError('Outline GPU preparation memory pressure'),{memoryPressure:true,requestedBytes:bytes}));
+      return null;
+    }
+    try{
+      if(gpuFrameBudget&&!gpuFrameBudget.admitCreate(bytes,1))return null;
       let drawPacket=part,texture=null;
       if(direct){
         drawPacket=createDirectGlobeStrokePacket(part);
@@ -127,10 +135,13 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
       mesh.material.uniforms.strokeColor.value=strokeColor;
       const {views,size}=createGlobeStrokeRangeViews(THREE,mesh,partition.index);
       for(const view of views){view.visible=false;scene.add(view);}
-      return {views,size,texture,direct,ranges:[],visible:[]};
-    };
-    chunk.gpu=residency?residency.withTemporary(bytes,'outline-gpu',create):create();
-    createdChunks++;markChunk(chunk);return chunk.gpu;
+      chunk.gpu={views,size,texture,direct,visible:[]};
+      chunk.failure?.clear();chunk.failure=null;
+      createdChunks++;markChunk(chunk);
+      // Protect the new geometry before releasing its temporary reservation.
+      syncChunk(chunk,true);
+      return chunk.gpu;
+    }finally{release();}
   }
   function update(getCuller,strokePadding,stats,residentOnly=false){
     const cull=getCuller(strokePadding(options,1));
@@ -138,14 +149,14 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
       const {packet:part,index}=partitions[chunk.id];
       stats.segments+=part.count;stats.ranges+=index.drawBlocks?index.drawBlocks.bounds.length/6:1;
       if(!index.rootBounds||!cull(index.rootBounds)){hideMesh(chunk);continue;}
-      const gpu=chunk.gpu??(residentOnly?null:ensureGpu(chunk));
-      if(!gpu)continue;
-      if(!chunk.mask){chunk.mask=globeOutlineBlockMask(part.count,gpu.size,chunk.roles);markChunk(chunk);}
-      const {views,size,ranges,visible,direct}=gpu;
-      ranges.length=0;
+      const size=index.drawBlocks?.size??index.count;
+      if(!chunk.mask){chunk.mask=globeOutlineBlockMask(part.count,size,chunk.roles);markChunk(chunk);}
+      const ranges=chunk.ranges;ranges.length=0;
       const submitted=appendGlobeVisibleDrawRanges(index,cull,ranges,0,block=>chunk.mask[block]===1);
       if(!submitted){hideMesh(chunk);continue;}
-      const wasVisible=visible.length>0;
+      const gpu=chunk.gpu??(residentOnly?null:ensureGpu(chunk));
+      if(!gpu)continue;
+      const {views,visible,direct}=gpu,wasVisible=visible.length>0;
       for(const mesh of visible)mesh.visible=false;
       visible.length=0;
       for(let at=0;at<ranges.length;at+=2){
@@ -154,7 +165,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
         stats.visibleRanges++;stats.strokeDrawCalls++;
       }
       stats.submittedSegments+=submitted;if(direct)stats.directStrokeSegments+=submitted;
-      if(!wasVisible){chunk.lastUsed=lastUsed=performance.now();markChunk(chunk);}
+      if(!wasVisible){chunk.lastUsed=lastUsed=performance.now();markChunk(chunk);syncChunk(chunk,true);}
     }
   }
   function chunkFootprint(chunk){
@@ -182,18 +193,19 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
        groups:['outline','outlinePacket'], evict});
       baseDirty = false; ledgerActive = active;
     }
-    for (const chunk of dirtyChunks) {
-      if (chunks.get(chunk.id)!==chunk) {residency?.remove(chunk); continue;}
-      const row = chunkFootprint(chunk);
-      residency?.set(chunk, {...row, lastUsed:chunk.lastUsed, protected:!chunk.gpu||chunk.gpu.visible.length>0,
-       groups:['outline','outlineChunk'], evict:() => evictChunk(chunk)});
-    }
-    dirtyChunks.clear();
+    for(const chunk of dirtyChunks)syncChunk(chunk);
+  }
+  function syncChunk(chunk,protect=false){
+    dirtyChunks.delete(chunk);
+    if(chunks.get(chunk.id)!==chunk){residency?.remove(chunk);return;}
+    const row=chunkFootprint(chunk);
+    residency?.set(chunk,{...row,lastUsed:chunk.lastUsed,protected:protect||!chunk.gpu||chunk.gpu.visible.length>0,
+      groups:['outline','outlineChunk'],evict:()=>evictChunk(chunk)});
   }
   function restoreGpu(){roleTexture.needsUpdate=true;for(const chunk of chunks.values())disposeGpu(chunk);}
   function dispose() {
     residency?.remove(baseKey);roleTexture.dispose();
-    for (const chunk of chunks.values()) {disposeGpu(chunk);residency?.remove(chunk);}
+    for (const chunk of chunks.values()) {chunk.failure?.clear();disposeGpu(chunk);residency?.remove(chunk);}
     for (const chunk of dirtyChunks)residency?.remove(chunk);
     dirtyChunks.clear(); chunks.clear(); activeChunks.clear(); previousGroups.clear();
   }

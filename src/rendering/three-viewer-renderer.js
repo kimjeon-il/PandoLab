@@ -312,7 +312,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       pendingView:geometry.pendingView,physical:geometry.physical,recovering:pressureRecovery.active(),lastAdmission:drawing?.lastAdmission??null,publishedPhysical:geometry.publishedPhysical,monthDirection,basePrepared:geometry.basePrepared,generation}),
     readMonth:()=>state.timelineCursor});
   const reportError=(...args)=>deps.feedback.reportOperationError(...args);
-  const outlines=createGlobeOutlinePresentation({paint,territorialAssets,planner,readScene:()=>({ready,camera,viewport,surface,disposed}),invalidate,reportError});
+  const outlines=createGlobeOutlinePresentation({paint,territorialAssets,planner,readScene:()=>({ready,camera,viewport,surface,disposed}),residency,invalidate,reportError});
   const styles=createGlobePresentationSync({state,readPreferences:()=>deps.preferences.userPreferences,readActiveSlots:()=>geometry.activeSlotByKey,paint,labelContent});
   const labelFont=createGlobeLabelFont({state,readView:()=>view,isDisposed:()=>disposed,labelContent,invalidate,reportError});
 
@@ -330,7 +330,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       const palette = paint.initializePalette();
       surface = createThreeGlobeSurface(THREE, {canvas, context, palette, countryCount, hydroCount:spec.hydroCount, initialLandMask:spec.initialLandMask, cacheBudget, residency, workScheduler,
         onBeforeResize:()=>{if(firstCanonicalFrame)framePreserver.show(generation);},
-        onOptionalError:(kind,cause)=>disableOptionalResource(kind,cause),
+        onOptionalError:(kind,cause)=>disableOptionalResource(kind,cause),onOutlineReady:()=>invalidate('three-outline-gpu-memory-recovered'),onOutlineEvicted:key=>outlines.onEvicted(key),
         onLabelReady:() => invalidate('three-label-sdf-ready'), onLabelError:(cause, {terminal = false} = {}) => deps.feedback.reportOperationError(cause, terminal?'지도 지명 SDF 계산에 실패하여 자동 재시도를 중단했습니다.':'지도 지명 SDF Worker를 사용할 수 없어 로컬 계산으로 전환했습니다.',terminal?'PL-THREE-SDF-002':'PL-THREE-SDF-001'), packets:{
         borderGroupCount:spec.borderOwners.length,
       }});

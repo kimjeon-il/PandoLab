@@ -53,7 +53,7 @@ const surfaceFragment = `
 
 
 /** Own immutable meshes, staged replacements and their residency. */
-export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,countryCount,maxPointTextureSize,cacheBudget,cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,onOptionalError}){
+export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,countryCount,maxPointTextureSize,cacheBudget,cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,onOptionalError,onOutlineReady=()=>{},onOutlineEvicted=()=>{}}){
   const {countryUniforms,borderUniforms,hydroUniforms,hydroStyles}=paint;
   const residentMeshes=new Map();
   const meshLedger = createGlobeGpuResidency(residency);
@@ -412,7 +412,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     if (outlineCache.has(key))return;
     const outline=createGlobeOutlineCache(THREE,{scene,...data,strokeOptions,maxTextureSize:maxPointTextureSize,
       orderForChunk:(part,parts)=>6+.9*((slot===null?0:slot+1)+(order+(part+1)/(parts+1))/Math.max(1,count))/(countryCount+1),
-      residency,gpuFrameBudget,onResidencyChange:()=>{dirtyOutlineOwners.set(outline,key);}});
+      residency,gpuFrameBudget,onReady:onOutlineReady,onResidencyChange:()=>{dirtyOutlineOwners.set(outline,key);}});
     outlineCache.set(key, outline);outlineKeys.set(outline,key);dirtyOutlineOwners.set(outline,key);
   }
   function setOutlinePaint(requested, styles, color) {
@@ -424,6 +424,8 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       target.hide();dirtyOutlineOwners.set(target,outlineKeys.get(target));
     }
     paintedOutlines = new Set([...targets].filter(([target, local]) => target.paint(local, styles, color)).map(([target]) => target));
+    // The following outline allocations may reclaim standby memory.
+    trimResidency();
   }
   function setPalette(next) {
     if (!next)return;
@@ -448,7 +450,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   }
   function evictOutline(slot, entry) {
     if (outlineCache.get(slot)!==entry)return;
-    outlineCache.delete(slot); dirtyOutlineOwners.delete(entry); entry.dispose(); dirtyOutlineOwners.delete(entry);
+    outlineCache.delete(slot); dirtyOutlineOwners.delete(entry); entry.dispose(); dirtyOutlineOwners.delete(entry);onOutlineEvicted(slot);
   }
   function trimResidency(){
     const meshChanged = meshLedger.flush(), outlineChanged = dirtyOutlineOwners.size>0;

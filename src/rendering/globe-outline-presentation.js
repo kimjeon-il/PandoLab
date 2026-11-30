@@ -1,17 +1,20 @@
 import { admitGlobeOutlines } from './globe-memory-plan.js';
 import { createGlobeRangeCuller } from './globe-spatial-partition.js';
+import { createGlobePlanFailures } from './globe-view-mesh-assets.js';
 
 // Plan a padded, exact-LOD outline window. Stable selected chunks are
 // retained independently of motion; obsolete owner/LOD data is never drawn.
-export function createGlobeOutlinePresentation({paint,territorialAssets,planner,readScene,invalidate,reportError}){
+export function createGlobeOutlinePresentation({paint,territorialAssets,planner,readScene,residency,invalidate,reportError}){
   const {strokePadding}=planner;
-  const pendingOutlines=new Map(),outlineFailed=new Set();
+  const pendingOutlines=new Map(),outlineFailures=new Map();
+  function clearFailure(id){outlineFailures.get(id)?.clear();outlineFailures.delete(id);}
+  function clearFailures(){for(const id of outlineFailures.keys())clearFailure(id);}
   const outlineStats={outlinePlans:0,outlineDownloads:0,outlineWindowHits:0,outlinePaintUpdates:0};
   let outlineTargets=new Map(),outlinePlanDirty=true,lastOutlineLod=null,outlinePaintDirty=true,windowCull=null,lastSource=null;
   let outlineBudgetKey=null,outlineBudgetOmitted=0,queueDirty=true;
   function cancel(){
     for(const controller of pendingOutlines.values())controller.abort();
-    pendingOutlines.clear();outlineTargets=new Map();outlineFailed.clear();outlinePlanDirty=outlinePaintDirty=true;
+    pendingOutlines.clear();outlineTargets=new Map();clearFailures();outlinePlanDirty=outlinePaintDirty=true;
     windowCull=lastSource=null;lastOutlineLod=null;queueDirty=true;
   }
   function distance(row,camera){
@@ -47,7 +50,7 @@ export function createGlobeOutlinePresentation({paint,territorialAssets,planner,
         const previous=outlineTargets.get(id);
         return !previous||previous.roles.size!==row.roles.size||[...row.roles].some(([slot,code])=>previous.roles.get(slot)!==code);
       });
-      if(changed){for(const id of outlineFailed)if(!next.has(id))outlineFailed.delete(id);outlineTargets=next;outlinePaintDirty=true;}
+      if(changed){for(const id of outlineFailures.keys())if(!next.has(id))clearFailure(id);outlineTargets=next;outlinePaintDirty=true;}
       lastOutlineLod=lod;lastSource=source;outlinePlanDirty=false;queueDirty=true;outlineStats.outlinePlans++;
       for(const [id,controller] of pendingOutlines)if(!outlineTargets.has(id)){pendingOutlines.delete(id);controller.abort();}
     }else outlineStats.outlineWindowHits++;
@@ -57,15 +60,18 @@ export function createGlobeOutlinePresentation({paint,territorialAssets,planner,
       queueDirty=false;
       for(const [id,{descriptor}] of outlineTargets){
       if(pendingOutlines.size>=4)break;
-      if(pendingOutlines.has(id)||surface.hasOutlines(id)||outlineFailed.has(id))continue;
+      if(pendingOutlines.has(id)||surface.hasOutlines(id))continue;
+      const failed=outlineFailures.get(id);if(failed&&!failed.allow(id,false))continue;
       const controller=new AbortController();pendingOutlines.set(id,controller);outlineStats.outlineDownloads++;
       territorialAssets.loadOutlines(descriptor,controller.signal).then(data=>{
         if(readScene().disposed||controller.signal.aborted||pendingOutlines.get(id)!==controller||!outlineTargets.has(id))return;
-        surface.installOutlines(id,data,descriptor);outlinePaintDirty=true;
+        surface.installOutlines(id,data,descriptor);clearFailure(id);outlinePaintDirty=true;
       }).catch(cause=>{
         if(readScene().disposed||controller.signal.aborted)return;
-        outlineFailed.add(id);
-        if(!cause?.memoryPressure)reportError(cause,'선택 윤곽선을 불러오지 못했습니다.','PL-THREE-OUTLINE-001');
+        let failures=outlineFailures.get(id);
+        if(!failures){failures=createGlobePlanFailures({residency,onRetry:()=>{queueDirty=true;invalidate('three-outline-memory-recovered');}});outlineFailures.set(id,failures);}
+        const result=failures.fail(id,false,cause);
+        if(result==='permanent')reportError(cause,'선택 윤곽선을 불러오지 못했습니다.','PL-THREE-OUTLINE-001');
       }).finally(()=>{
         if(pendingOutlines.get(id)===controller){pendingOutlines.delete(id);queueDirty=true;invalidate('three-outlines-ready');}
       });
@@ -77,10 +83,11 @@ export function createGlobeOutlinePresentation({paint,territorialAssets,planner,
     }
     return allowOptional;
   }
+  function onEvicted(id){if(outlineTargets.has(id)){queueDirty=outlinePaintDirty=true;invalidate('three-outline-evicted');}}
   function invalidatePlan(){outlinePlanDirty=true;}
   function invalidatePaint(){outlinePlanDirty=outlinePaintDirty=true;}
   function reset(){cancel();outlineBudgetKey=null;outlineBudgetOmitted=0;}
-  return {request,cancel,reset,invalidatePlan,invalidatePaint,retry:()=>{outlineFailed.clear();invalidatePlan();},
+  return {request,cancel,reset,invalidatePlan,invalidatePaint,onEvicted,retry:()=>{clearFailures();invalidatePlan();},
     canRetain:lod=>lastOutlineLod===lod&&!outlinePlanDirty&&!outlinePaintDirty,
     needsCancel:lod=>lastOutlineLod!==lod,hasWork:()=>Boolean(outlineTargets.size||pendingOutlines.size),
     stats:()=>({...outlineStats,memoryOmitted:outlineBudgetOmitted})};

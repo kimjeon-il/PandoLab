@@ -18,7 +18,7 @@ const emptySpatialStats = () => ({triangles:0, submittedTriangles:0, segments:0,
 
 /** Coordinate one scene, one camera and one real draw path. */
 export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,countryCount,hydroCount,initialLandMask,
-  cacheBudget=renderCacheBudget(),residency,workScheduler=null,onBeforeResize=()=>{},onLabelReady=()=>{},onLabelError=()=>{},onOptionalError=()=>{}}){
+  cacheBudget=renderCacheBudget(),residency,workScheduler=null,onBeforeResize=()=>{},onLabelReady=()=>{},onLabelError=()=>{},onOptionalError=()=>{},onOutlineReady=()=>{},onOutlineEvicted=()=>{}}){
   const renderer = new THREE.WebGLRenderer({ canvas, context });
   const deferredSize=createGlobeDeferredSize((width,height,dpr)=>renderer.setDrawingBufferSize(width,height,dpr),onBeforeResize);
   const gpuFrameBudget=createGlobeGpuFrameBudget({totalRenderBytes:cacheBudget.totalRenderBytes});
@@ -38,7 +38,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   const paint=createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,countryCount,hydroCount,
     borderCount:Math.max(1,packets.borderGroupCount??0),maxPointTextureSize,readPalette:()=>palette});
   const geometry=createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,countryCount,maxPointTextureSize,cacheBudget,
-    cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,onOptionalError});
+    cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,onOptionalError,onOutlineReady,onOutlineEvicted});
   const preview=createInitialGlobePreview(THREE,{renderer,scene,camera,cameraUniforms,initialLandMask,
     gpuFrameBudget,residency,readPalette:()=>palette});
   let spatialStats=emptySpatialStats(),visibleDrawCalls=0;
