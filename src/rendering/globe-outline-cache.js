@@ -3,7 +3,7 @@ import { createThreeGlobeStrokes, createGlobeStrokePointTexture, createGlobeStro
 import { renderPacketBuffers, renderFootprintBytes } from './render-cache-budget.js';
 import { useDirectGlobeStrokeAttributes, createDirectGlobeStrokePacket } from './globe-gpu-batches.js';
 import { compactGlobeStrokeRange } from './globe-mesh.js';
-import { appendGlobeVisibleDrawRanges, globeDrawRangeStarts, globeDrawRangeCount } from './globe-spatial-partition.js';
+import { createGlobeDrawSelection, globeDrawMaskPrefix, globeDrawRangeStarts, globeDrawRangeCount } from './globe-spatial-partition.js';
 import { createGlobePlanFailures } from './globe-view-mesh-assets.js';
 
 import { indexGlobeOutlineChunks, selectGlobeOutlineGroups } from './globe-outline-index.js';
@@ -19,7 +19,7 @@ export function updateGlobeOutlineRoleBytes(bytes,previous,next){
   return changed;
 }
 
-// Mark only fixed source blocks containing an active owner. Camera culling
+// Mark only immutable source blocks containing an active owner. Camera culling
 // may omit more blocks; the shader masks inactive owners in mixed blocks.
 export function globeOutlineBlockMask(starts,roles){
   const mask=new Uint8Array(starts.length-1);
@@ -36,7 +36,7 @@ export function globeOutlineBlockMask(starts,roles){
   return mask;
 }
 
-export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex=null,strokeOptions,maxTextureSize,orderForChunk,residency,onResidencyChange=()=>{},onReady=()=>{},gpuFrameBudget=null}) {
+export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex=null,strokeOptions,maxTextureSize,orderForChunk,residency,onResidencyChange=()=>{},onReady=()=>{},gpuFrameBudget=null,gpuPreparation=null}) {
   const index = preparedIndex??indexGlobeOutlineChunks(packet, owners), partitions = packet.spatialParts;
   const packetBuffers = renderPacketBuffers(packet);
   const outlineStyles = Array.from({length:5}, () => new THREE.Vector2());
@@ -93,7 +93,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
       if (before===after)continue;
       for (const row of index.chunksByGroup[group]) {
         let chunk = chunks.get(row.chunkId);
-        if (!chunk) {chunk = {id:row.chunkId, roles:new Map(),mask:null,ranges:[],gpu:null,failure:null,lastUsed:performance.now()}; chunks.set(chunk.id, chunk);}
+        if (!chunk) {chunk = {id:row.chunkId, roles:new Map(),mask:null,selection:createGlobeDrawSelection([{index:partitions[row.chunkId].index}]),gpu:null,failure:null,lastUsed:performance.now()}; chunks.set(chunk.id, chunk);}
         if (after===undefined)chunk.roles.delete(group);
         else chunk.roles.set(group, {code:after, row});
         touched.set(chunk, (touched.get(chunk)??false)||before===undefined||after===undefined);
@@ -157,15 +157,18 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     for(const chunk of activeChunks){
       const {packet:part,index}=partitions[chunk.id];
       stats.segments+=part.count;stats.ranges+=globeDrawRangeCount(index);
-      if(!index.rootBounds||!cull(index.rootBounds)){hideMesh(chunk);continue;}
-      if(!chunk.mask){chunk.mask=globeOutlineBlockMask(globeDrawRangeStarts(index),chunk.roles);markChunk(chunk);}
-      const ranges=chunk.ranges;ranges.length=0;
-      const submitted=appendGlobeVisibleDrawRanges(index,cull,ranges,0,block=>chunk.mask[block]===1);
+      if(!chunk.mask){
+        chunk.mask={masks:[globeDrawMaskPrefix(globeOutlineBlockMask(globeDrawRangeStarts(index),chunk.roles))]};
+        markChunk(chunk);
+      }
+      const {ranges,submitted,reused,changed}=chunk.selection.select(cull,true,chunk.mask);
+      if(reused)stats.reusedDrawSelections++;else stats.drawSelections++;
       if(!submitted){hideMesh(chunk);continue;}
       const gpu=chunk.gpu??(residentOnly?null:ensureGpu(chunk));
       if(!gpu)continue;
+      if(gpuPreparation&&!gpuPreparation.prepare(gpu.rangeViews.views[0],gpu.texture?[gpu.texture.texture]:[],false))continue;
       const {rangeViews,visible,direct,next}=gpu,wasVisible=visible.length>0;
-      const created=updateGlobeStrokeRangeViews(scene,rangeViews,ranges,visible,next);
+      const created=changed||!wasVisible?updateGlobeStrokeRangeViews(scene,rangeViews,ranges,visible,next):0;
       stats.visibleRanges+=ranges.length/2;stats.strokeDrawCalls+=ranges.length/2;
       stats.submittedSegments+=submitted;if(direct)stats.directStrokeSegments+=submitted;
       if(!wasVisible||created){chunk.lastUsed=lastUsed=performance.now();markChunk(chunk);syncChunk(chunk,true);}

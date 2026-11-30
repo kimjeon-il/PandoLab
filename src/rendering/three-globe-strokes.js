@@ -161,10 +161,10 @@ export function createGlobeStrokePointTexture(THREE, points, maxTextureSize) {
   return {texture, bytes:data.byteLength, uniforms:{pointCoordinates:{value:texture}, pointTextureWidth:{value:width}, pointTextureMask:{value:width-1}, pointTextureShift:{value:shift}}};
 }
 
-export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, viewport, margin, multisampling, order, minZoom = -2, outlineUniforms, hydroUniforms, borderUniforms, pointUniforms, sharedMaterial }) {
+export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, viewport, margin, multisampling, order, minZoom = -2, outlineUniforms, hydroUniforms, borderUniforms, pointUniforms, sharedMaterial, sharedQuad }) {
   const geometry = new THREE.InstancedBufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(Float32Array.of(0, -1, 0, 1, -1, 0, 0, 1, 0, 1, 1, 0), 3));
-  geometry.setIndex([0, 1, 2, 2, 1, 3]);
+  geometry.setAttribute('position',sharedQuad?.position??new THREE.BufferAttribute(Float32Array.of(0,-1,0,1,-1,0,0,1,0,1,1,0),3));
+  geometry.setIndex(sharedQuad?.index??[0,1,2,2,1,3]);
   const direct = Boolean(packet.start);
   if (direct) {
     for (const name of ['start','startLow','end','endLow'])geometry.setAttribute(name, new THREE.InstancedBufferAttribute(packet[name], 3));
@@ -187,13 +187,28 @@ export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, 
 }
 
 
+// All members of one stroke resource retire together. Share the static
+// quad and compatible shader materials only within that ownership boundary.
+export function createGlobeStrokeBatch(THREE,options){
+  let sharedQuad=null;
+  const materials=[];
+  return (packet,pointUniforms,borderUniforms)=>{
+    const direct=Boolean(packet.start),widths=Boolean(packet.widths.length);
+    let compatible=materials.find(row=>row.direct===direct&&row.widths===widths&&row.pointUniforms===pointUniforms&&row.borderUniforms===borderUniforms);
+    const mesh=createThreeGlobeStrokes(THREE,{...options,packet,pointUniforms,borderUniforms,sharedQuad,sharedMaterial:compatible?.material});
+    sharedQuad??={position:mesh.geometry.getAttribute('position'),index:mesh.geometry.index};
+    if(!compatible)materials.push({direct,widths,pointUniforms,borderUniforms,material:mesh.material});
+    return mesh;
+  };
+}
+
 // Three r187 supports an InterleavedBufferAttribute view of an existing
 // InstancedBufferAttribute. A fixed instance offset needs only a VAO
 // binding, not an extra coordinate buffer or an upload. All views are
 // owned and disposed together with the source mesh.
 export const GLOBE_STROKE_VIEW_BYTES=2048; // estimated object/VAO metadata, not buffer bytes
 export function createGlobeStrokeRangeViews(THREE,mesh,index){
-  const starts=globeDrawRangeStarts(index),views=[mesh],byFirst=new Map([[0,mesh]]),source=mesh.geometry;
+  const starts=globeDrawRangeStarts(index),views=[mesh],byFirst=new Map([[0,mesh]]),firstByView=new WeakMap([[mesh,0]]),source=mesh.geometry;
   let order=mesh.renderOrder,span=0;
   function orderAt(first){return order+span*first/Math.max(1,index.count);}
   function get(first){
@@ -211,30 +226,31 @@ export function createGlobeStrokeRangeViews(THREE,mesh,index){
     }
     geometry.instanceCount=starts[lo+1]-first;
     view=createGlobeMesh(THREE,geometry,mesh.material,orderAt(first));view.visible=false;
-    views.push(view);byFirst.set(first,view);return view;
+    views.push(view);byFirst.set(first,view);firstByView.set(view,first);return view;
   }
   function setOrder(nextOrder,nextSpan=0){
     order=nextOrder;span=nextSpan;
     for(const [first,view] of byFirst)view.renderOrder=orderAt(first);
   }
-  return {views,get,setOrder,count:starts.length-1};
+  return {views,get,firstOf:view=>firstByView.get(view),setOrder,count:starts.length-1};
 }
 
 // Only submitted views belong to the scene. Their geometry, attributes and
 // VAO identity stay stable across camera changes; range counts alone change.
 export function updateGlobeStrokeRangeViews(scene,rangeViews,ranges,visible,next){
   const prior=rangeViews.views.length;
-  next.length=0;
+  let old=0;next.length=0;
+  function hide(mesh){mesh.visible=false;if(mesh.parent===scene)scene.remove(mesh);}
   for(let i=0;i<ranges.length;i+=2){
-    const mesh=rangeViews.get(ranges[i]);
+    const first=ranges[i],count=ranges[i+1]-first,mesh=rangeViews.get(first);
+    while(old<visible.length&&rangeViews.firstOf(visible[old])<first)hide(visible[old++]);
+    if(visible[old]===mesh)old++;
+    if(mesh.geometry.instanceCount!==count)mesh.geometry.instanceCount=count;
+    if(!mesh.visible)mesh.visible=true;
+    if(mesh.parent!==scene)scene.add(mesh);
     next.push(mesh);
   }
-  for(const old of visible)old.visible=false;
-  for(let i=0;i<next.length;i++){
-    const mesh=next[i];mesh.geometry.instanceCount=ranges[i*2+1]-ranges[i*2];mesh.visible=true;
-    if(mesh.parent!==scene)scene.add(mesh);
-  }
-  for(const old of visible)if(!old.visible)scene.remove(old);
+  while(old<visible.length)hide(visible[old++]);
   visible.length=0;for(const mesh of next)visible.push(mesh);
   return rangeViews.views.length-prior;
 }

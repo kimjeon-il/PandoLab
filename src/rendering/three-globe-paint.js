@@ -23,7 +23,8 @@ export function globeHydroTextureRects(slots, width) {
 export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,countryCount,hydroCount,borderCount,maxPointTextureSize,readPalette}){
   const countryWidth = Math.min(maxPointTextureSize, Math.max(1, countryCount)), countryHeight = Math.ceil(Math.max(1, countryCount)/countryWidth);
   const channels = new Uint8Array(countryWidth*countryHeight*4);
-  let borderPaintDirty=true,borderUploaded=false;
+  let borderPaintDirty=true,borderUploaded=false,countryVisibilityRevision=0,borderVisibilityRevision=0;
+  const countrySlotRevisions=new Float64Array(countryCount),borderSlotRevisions=new Float64Array(borderCount);
   const borderWidth=Math.min(maxPointTextureSize,borderCount),borderHeight=Math.ceil(borderCount/borderWidth);
   if(borderHeight>maxPointTextureSize)throw Error('Globe border palette exceeds texture capacity');
   const borderBytes=new Uint8Array(borderWidth*borderHeight).fill(255);
@@ -66,6 +67,7 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
       reusableColor.convertLinearToSRGB();
       const offset = index*4, next = [Math.round(reusableColor.r*255), Math.round(reusableColor.g*255), Math.round(reusableColor.b*255), visible?255:0];
       if (next.every((value, channel) => value===channels[offset+channel]))continue;
+      if(channels[offset+3]!==next[3])countrySlotRevisions[index]=++countryVisibilityRevision;
       channels.set(next, offset); countryDirtySlots.add(index);
     }
   }
@@ -112,13 +114,13 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
   }
 
   const countryUniforms={objectColors:{value:texture},objectSize:{value:new THREE.Vector2(countryWidth,countryHeight)}};
-  residency.set(channels,{buffers:renderPacketBuffers([channels,hydroBytes,borderBytes]),
+  residency.set(channels,{buffers:renderPacketBuffers([channels,hydroBytes,borderBytes,countrySlotRevisions,borderSlotRevisions]),
     extraBytes:channels.byteLength+hydroBytes.byteLength+borderBytes.byteLength,protected:true});
   function setHiddenBorders(hiddenBorders){
     const hidden=new Set(hiddenBorders??[]);
     for(let slot=0;slot<borderCount;slot++){
       const next=hidden.has(slot)?0:255;
-      if(borderBytes[slot]!==next){borderBytes[slot]=next;borderPaintDirty=true;}
+      if(borderBytes[slot]!==next){borderBytes[slot]=next;borderPaintDirty=true;borderSlotRevisions[slot]=++borderVisibilityRevision;}
     }
   }
   function flush(){
@@ -129,7 +131,10 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
     residency.remove(channels);waterMeshes.clear();
     texture.dispose();hydroTexture.dispose();borderTexture.dispose();hydroCopier.dispose();
   }
-  return {countryUniforms,borderUniforms,hydroUniforms,hydroStyles,setCountryPaint,setHydroPaint,setHiddenBorders,restore,flush,dispose,
+  return {countryUniforms,borderUniforms,hydroUniforms,hydroStyles,
+    countryVisibility:{revision:()=>countryVisibilityRevision,slotRevision:slot=>countrySlotRevisions[slot]??0,visible:slot=>slot<0||slot>=countryCount||channels[slot*4+3]!==0},
+    borderVisibility:{revision:()=>borderVisibilityRevision,slotRevision:slot=>borderSlotRevisions[slot]??0,visible:slot=>slot<0||slot>=borderCount||borderBytes[slot]!==0},
+    setCountryPaint,setHydroPaint,setHiddenBorders,restore,flush,dispose,
     ready:()=>countryTextureUploaded&&hydroUploaded&&!countryPendingFull&&!hydroPendingFull&&!countryDirtySlots.size&&!hydroDirtySlots.size&&!borderPaintDirty,
     setWaterMeshes:rows=>{waterMeshes=rows;waterPaintDirty=true;},
     invalidateWaterPaint:()=>{waterPaintDirty=true;},

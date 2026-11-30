@@ -1,9 +1,9 @@
 import { createGlobeMesh, globeMeshMaterials, gpuResourceFootprint, createGlobeGpuResidency, disposeGlobeGpuResources } from './globe-gpu-resources.js';
-import { createThreeGlobeStrokes, createGlobeStrokePointTexture, createGlobeStrokeRangeViews, updateGlobeStrokeRangeViews, GLOBE_STROKE_VIEW_BYTES, hydroStyleLookup } from './three-globe-strokes.js';
+import { createGlobeStrokeBatch, createGlobeStrokePointTexture, createGlobeStrokeRangeViews, updateGlobeStrokeRangeViews, GLOBE_STROKE_VIEW_BYTES, hydroStyleLookup } from './three-globe-strokes.js';
 import { createGlobeOutlineCache } from './globe-outline-cache.js';
 import { useDirectGlobeStrokeAttributes, createDirectGlobeStrokePacket, groupGlobeGpuMeshes, combineGlobeDrawMeshes, globeGpuContentKey, uniqueGlobeGpuKey } from './globe-gpu-batches.js';
 import { renderPacketBuffers, touchRenderCache } from './render-cache-budget.js';
-import { globeSpatialUnion, appendGlobeVisibleDrawRanges, mergeGlobeDrawGaps, globeDrawRangeCount, GLOBE_DRAW_GAP_POLICY } from './globe-spatial-partition.js';
+import { globeSpatialUnion, createGlobeDrawSelection, globeDrawRangeCount, GLOBE_DRAW_GAP_POLICY } from './globe-spatial-partition.js';
 import { advanceGlobeStage } from './globe-gpu-stage.js';
 
 const surfaceVertex = `
@@ -53,7 +53,7 @@ const surfaceFragment = `
 
 
 /** Own immutable meshes, staged replacements and their residency. */
-export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,countryCount,maxPointTextureSize,cacheBudget,cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,onOptionalError,onOutlineReady=()=>{},onOutlineEvicted=()=>{}}){
+export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,countryCount,maxPointTextureSize,cacheBudget,cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,gpuPreparation=null,onOptionalError,onOutlineReady=()=>{},onOutlineEvicted=()=>{}}){
   const {countryUniforms,borderUniforms,hydroUniforms,hydroStyles}=paint;
   const residentMeshes=new Map();
   const meshLedger = createGlobeGpuResidency(residency);
@@ -66,7 +66,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   // The logical visibility/ownership of a packet is independent of which
   // spatial ranges its current camera actually submits.
   function spatialResource(objects, material, update, pointResources = [], retained = null, {disposeExtra=()=>{},strokeParts=null}={}) {
-    let enabled = false, disposed = false;
+    let enabled=false,disposed=false,warmRevision=-1,warmCursor=0;
     const materials = globeMeshMaterials(objects);
     if (material)materials.add(material);
     const immutableBuffers = renderPacketBuffers(retained);
@@ -78,7 +78,17 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     }
     const resource = {
       material,update,lastUsed:performance.now(),
-      hideObjects() {for (const mesh of allObjects())mesh.visible=false;},
+      warmGpu(required=true){
+        if(!gpuPreparation)return true;
+        const revision=gpuPreparation.revision();
+        if(warmRevision!==revision){warmRevision=revision;warmCursor=0;}
+        while(warmCursor<objects.length){
+          const mesh=objects[warmCursor],texture=mesh.material?.uniforms?.pointCoordinates?.value;
+          if(!gpuPreparation.prepare(mesh,texture?[texture]:[],required))return false;
+          warmCursor++;
+        }
+        return true;
+      },
       setOrder(order,span=0){
         if(strokeParts){
           const step=span/Math.max(1,strokeParts.length);
@@ -90,12 +100,12 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       set visible(value) {
         if (disposed||enabled===Boolean(value))return;
         enabled = Boolean(value);
-        if(enabled){resource.lastUsed=performance.now();activeSpatialResources.add(resource);if(!strokeParts)for(const mesh of objects)scene.add(mesh);}
+        if(enabled){resource.lastUsed=performance.now();activeSpatialResources.add(resource);}
         else {
           activeSpatialResources.delete(resource);
           if(strokeParts)for(const part of strokeParts){
             for(const mesh of part.visible){mesh.visible=false;if(mesh.parent===scene)scene.remove(mesh);}
-            part.visible.length=0;
+            part.visible.length=0;part.applied=false;
           }else for(const mesh of objects){mesh.visible=false;if(mesh.parent===scene)scene.remove(mesh);}
         }
       },
@@ -125,7 +135,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   // Immutable coordinate/instance buffers with conservative range-level
   // CPU culling. The shader still handles exact clipping and owner masks.
   function spatialStrokes(packet,options) {
-    const pointResources=[],textures=new Map(),drawParts=[];
+    const pointResources=[],textures=new Map(),drawParts=[],createBatchMesh=createGlobeStrokeBatch(THREE,options);
     let maxWidth=1;
     if(packet.widths.length){maxWidth=1.5;for(const width of packet.widths)maxWidth=Math.max(maxWidth,width);}
     for(const {packet:source,index} of packet.spatialParts){
@@ -138,22 +148,25 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
         points=textures.get(source.points);
         if(!points){points=createGlobeStrokePointTexture(THREE,source.points,maxPointTextureSize);textures.set(source.points,points);pointResources.push(points);}
       }
-      const mesh=createThreeGlobeStrokes(THREE,{...options,packet:drawPacket,pointUniforms:points?.uniforms,
-        borderUniforms:options.baseBorder&&source.ownerGroups.length?borderUniforms:undefined});
+      const mesh=createBatchMesh(drawPacket,points?.uniforms,options.baseBorder&&source.ownerGroups.length?borderUniforms:undefined);
       const rangeViews=createGlobeStrokeRangeViews(THREE,mesh,index);
-      drawParts.push({rangeViews,direct,index,ranges:[],visible:[],next:[]});
+      const selection=createGlobeDrawSelection([{index}],{maxGap:GLOBE_DRAW_GAP_POLICY.stroke,
+        visibility:options.baseBorder&&source.ownerGroups.length?paint.borderVisibility:null});
+      drawParts.push({rangeViews,direct,selection,visible:[],next:[],applied:false});
     }
     const resource=spatialResource(drawParts.map(row=>row.rangeViews.views[0]),null,(getCuller,currentZoom,stats)=>{
       stats.segments+=packet.count;stats.strokeBatches+=drawParts.length;
       const visible=currentZoom>=(options.minZoom??-2);
       const cull=getCuller(strokePadding(options,maxWidth));
       for(const part of drawParts){
-        const {rangeViews,index,direct,ranges,visible:previous,next}=part;
+        const {rangeViews,selection,direct,visible:previous,next}=part;
         stats.ranges+=rangeViews.count;
-        ranges.length=0;
-        if(visible)appendGlobeVisibleDrawRanges(index,cull,ranges);
-        const {submitted,extra,savedDraws}=mergeGlobeDrawGaps(ranges,GLOBE_DRAW_GAP_POLICY.stroke);
-        if(updateGlobeStrokeRangeViews(scene,rangeViews,ranges,previous,next))meshLedger.mark(resource);
+        const {ranges,submitted,extra,savedDraws,reused,changed}=selection.select(cull,visible);
+        if(reused)stats.reusedDrawSelections++;else stats.drawSelections++;
+        if(changed||!part.applied){
+          if(updateGlobeStrokeRangeViews(scene,rangeViews,ranges,previous,next))meshLedger.mark(resource);
+          part.applied=true;
+        }
         stats.visibleRanges+=ranges.length/2;stats.strokeDrawCalls+=ranges.length/2;
         stats.submittedSegments+=submitted;stats.mergedGapSegments+=extra;stats.savedDrawCalls+=savedDraws;
         if(direct)stats.directStrokeSegments+=submitted;
@@ -188,28 +201,28 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     const parts=packet.drawParts??[{index:packet.spatial,offset:0}];
     const bounds=packet.spatialBounds??globeSpatialUnion(parts.map(row=>row.index.rootBounds));
     const count=packet.indices.length/3,mesh=createGlobeMesh(THREE,geometry,[material],order);
-    const ranges=[],blockCount=parts.reduce((sum,{index})=>sum+globeDrawRangeCount(index),0);
+    const blockCount=parts.reduce((sum,{index})=>sum+globeDrawRangeCount(index),0);
+    const selection=createGlobeDrawSelection(parts,{bounds,maxGap:GLOBE_DRAW_GAP_POLICY.mesh,visibility:style==='country'?paint.countryVisibility:null});
     const resource=spatialResource([mesh],material,(getCuller,currentZoom,stats)=>{
-      stats.triangles+=count;stats.ranges+=blockCount;ranges.length=0;
-      const cull=getCuller(0);
-      if(count>0&&currentZoom>=minZoom&&bounds&&(parts.length===1||cull(bounds))){
-        for(const {index,offset} of parts)appendGlobeVisibleDrawRanges(index,cull,ranges,offset);
-      }
-      const {submitted,extra,savedDraws}=mergeGlobeDrawGaps(ranges,GLOBE_DRAW_GAP_POLICY.mesh);
+      stats.triangles+=count;stats.ranges+=blockCount;
+      const {ranges,submitted,extra,savedDraws,reused,changed}=selection.select(getCuller(0),count>0&&currentZoom>=minZoom);
+      if(reused)stats.reusedDrawSelections++;else stats.drawSelections++;
       stats.mergedGapTriangles+=extra;stats.savedDrawCalls+=savedDraws;
       mesh.visible=submitted>0;
       if(mesh.visible){
-        // Three's groups are index ranges of the SAME immutable EBO.
-        // Consecutive visible blocks merge into a single real draw.
-        const groups=geometry.groups,n=ranges.length/2;
-        groups.length=Math.min(groups.length,n);
-        for(let i=0;i<n;i++){
-          const start=ranges[i*2]*3,length=(ranges[i*2+1]-ranges[i*2])*3;
-          if(i<groups.length){groups[i].start=start;groups[i].count=length;}
-          else geometry.addGroup(start,length,0);
+        if(mesh.parent!==scene)scene.add(mesh);
+        // Existing groups need no writes while the selection is valid.
+        const n=ranges.length/2;
+        if(changed){
+          const groups=geometry.groups;groups.length=Math.min(groups.length,n);
+          for(let i=0;i<n;i++){
+            const start=ranges[i*2]*3,length=(ranges[i*2+1]-ranges[i*2])*3;
+            if(i<groups.length){groups[i].start=start;groups[i].count=length;}
+            else geometry.addGroup(start,length,0);
+          }
         }
         stats.submittedTriangles+=submitted;stats.visibleRanges+=n;stats.meshDrawCalls+=n;
-      }
+      }else if(mesh.parent===scene)scene.remove(mesh);
       return true;
     },[],packet);
     return resource;
@@ -226,7 +239,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
         const packet=group.rows.length===1?group.rows[0].mesh.packet:combineGlobeDrawMeshes(group.rows);
         return create(packet,group.rows[0]);
       },estimate,stage);
-      return resource?{resource,rows:group.rows}:null;
+      return resource&&resource.warmGpu()?{resource,rows:group.rows}:null;
     });
   }
   const gpuStrokesByRows=new WeakMap();
@@ -242,7 +255,8 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   function registerGpuStrokes(rows,role,create,stage){
     return advanceGlobeStage(stage.progress,role,gpuStrokeItems(rows),({row,key})=>{
       const packet=row.packet;
-      return useMesh(role,key,()=>create(row,packet),strokeCreationBytes(packet),stage);
+      const resource=useMesh(role,key,()=>create(row,packet),strokeCreationBytes(packet),stage);
+      return resource&&resource.warmGpu()?resource:null;
     });
   }
   const multisampling = Boolean(context.getContextAttributes().antialias);
@@ -271,7 +285,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
         multisampling:false,strokeKind:null,style:{color:'#aaaaaa',width:.55,opacity:.34}});
       graticulePacket=null;meshLedger.flush();residency.remove(graticuleStagingKey);
     }
-    if (!graticule)return false;
+    if (!graticule||!graticule.warmGpu(false))return false;
     graticule.visible=graticuleVisible;
     return true;
   }
@@ -453,7 +467,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     if (outlineCache.has(key))return;
     const outline=createGlobeOutlineCache(THREE,{scene,...data,strokeOptions,maxTextureSize:maxPointTextureSize,
       orderForChunk:(part,parts)=>6+.9*((slot===null?0:slot+1)+(order+(part+1)/(parts+1))/Math.max(1,count))/(countryCount+1),
-      residency,gpuFrameBudget,onReady:onOutlineReady,onResidencyChange:()=>{dirtyOutlineOwners.set(outline,key);}});
+      residency,gpuFrameBudget,gpuPreparation,onReady:onOutlineReady,onResidencyChange:()=>{dirtyOutlineOwners.set(outline,key);}});
     outlineCache.set(key, outline);outlineKeys.set(outline,key);dirtyOutlineOwners.set(outline,key);
   }
   function setOutlinePaint(requested, styles, color) {
@@ -511,6 +525,12 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     return {meshes:residentMeshes.size,activeSpatialResources:activeSpatialResources.size,standbySpatialResources:spatialResources.size-activeSpatialResources.size, meshResidentBytes:meshLedger.groupBytes('mesh'), meshLedger:meshLedger.stats(), meshCache:{...meshCacheStats}, gpuObjects:{geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures}, outlines:outlineCache.size, outlineResidentBytes, outlineChunks};
   }
 
+  let restorePending=false;
+  function warmActive(){
+    if(!restorePending)return true;
+    for(const resource of activeSpatialResources)if(resource!==graticule&&!resource.warmGpu())return false;
+    restorePending=false;return true;
+  }
   function update(getCuller,zoom,stats){
     for(const resource of activeSpatialResources)if(resource!==graticule)resource.update(getCuller,zoom,stats);
     const withoutGrid={...stats,graticuleDrawCalls:0};
@@ -541,5 +561,5 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     hasGraticule:()=>Boolean(graticule||graticulePacket),hasVisibleGraticule:()=>Boolean(graticule?.visible&&graticuleVisible),
     installOutlines,hasOutlines:key=>outlineCache.has(key),setOutlinePaint,update,updateOutlines,
     suppressOutlines:()=>{for(const outline of paintedOutlines)outline.suppress();},
-    trimResidency,cacheStats,restoreGpu:()=>{cancelGpuActivations();for(const outline of outlineCache.values())outline.restoreGpu();},dispose};
+    trimResidency,cacheStats,warmActive,restoreGpu:()=>{restorePending=true;cancelGpuActivations();for(const outline of outlineCache.values())outline.restoreGpu();},dispose};
 }

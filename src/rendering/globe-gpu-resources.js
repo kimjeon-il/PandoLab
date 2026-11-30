@@ -144,3 +144,81 @@ export function createGlobeTextureCopier(THREE, renderer) {
   }
   return Object.freeze({copy, dispose:() => source.dispose()});
 }
+
+
+// First-use preparation is real WebGL work, not just construction of JS
+// BufferGeometry objects. Three's render path initializes the complete
+// attribute/index storage even when the submitted draw is a single triangle.
+// A dedicated target and shader avoid touching the published canvas, the
+// actual selection uniforms or palette-upload acknowledgements.
+export function createGlobeGpuPreparation(THREE,{renderer,camera,gpuFrameBudget}){
+  let warmAttributes=new WeakSet(),warmTextures=new WeakSet(),compiledMaterials=new WeakSet(),warmMeshes=new WeakSet();
+  let stage=null,target=null,uploadMaterial=null,revision=0;
+  const counters={bufferBytes:0,textureBytes:0,bufferPreparations:0,texturePreparations:0,programPreparations:0};
+  function attributes(geometry){
+    const out=new Set();
+    for(const value of Object.values(geometry.attributes))out.add(value.isInterleavedBufferAttribute?value.data:value);
+    if(geometry.index)out.add(geometry.index);
+    return out;
+  }
+  function prepareTexture(texture,required){
+    if(warmTextures.has(texture))return true;
+    const bytes=texture.image?.data?.byteLength??0;
+    if(!gpuFrameBudget.admitUpload(bytes,1,{required}))return false;
+    renderer.initTexture(texture);
+    warmTextures.add(texture);counters.textureBytes+=bytes;counters.texturePreparations++;return true;
+  }
+  function prepare(mesh,textures=[],required=true){
+    for(const texture of textures)if(texture&&!prepareTexture(texture,required))return false;
+    if(warmMeshes.has(mesh))return true;
+    const {geometry}=mesh,materials=Array.isArray(mesh.material)?mesh.material:[mesh.material];
+    const pending=[...attributes(geometry)].filter(attribute=>!warmAttributes.has(attribute));
+    const programs=materials.filter(material=>!compiledMaterials.has(material));
+    if(!pending.length&&!programs.length){warmMeshes.add(mesh);return true;}
+    const bytes=pending.reduce((sum,attribute)=>sum+attribute.array.byteLength,0);
+    if(!gpuFrameBudget.admitUpload(bytes,1,{required}))return false;
+    stage??=new THREE.Scene();
+    const previousTarget=renderer.getRenderTarget(),previousAutoClear=renderer.autoClear;
+    const proxy=createGlobeMesh(THREE,geometry,mesh.material,0);
+    stage.add(proxy);
+    try{
+      if(programs.length){
+        // Prepare the real default-framebuffer shader variants. Compiling
+        // alone is not sufficient to populate vertex buffers or VAOs.
+        if(previousTarget!==null)renderer.setRenderTarget(null);
+        renderer.compile(stage,camera);
+        for(const material of programs)compiledMaterials.add(material);
+        counters.programPreparations+=programs.length;
+      }
+      if(pending.length){
+        target??=new THREE.WebGLRenderTarget(1,1,{depthBuffer:false,stencilBuffer:false});
+        uploadMaterial??=new THREE.ShaderMaterial({
+          vertexShader:'void main(){gl_Position=vec4(position*0.000001,1.0);}',
+          fragmentShader:'void main(){gl_FragColor=vec4(0.0);}',
+          depthTest:false,depthWrite:false,colorWrite:false,side:THREE.DoubleSide,
+        });
+        const {start,count}=geometry.drawRange,instances=geometry.instanceCount;
+        proxy.material=uploadMaterial;
+        try{
+          geometry.setDrawRange(0,Math.min(3,geometry.index?.count??geometry.attributes.position.count));
+          if(instances!==undefined)geometry.instanceCount=1;
+          renderer.setRenderTarget(target);renderer.autoClear=false;
+          renderer.render(stage,camera);
+        }finally{
+          geometry.setDrawRange(start,count);
+          if(instances!==undefined)geometry.instanceCount=instances;
+        }
+        for(const attribute of pending)warmAttributes.add(attribute);
+        counters.bufferBytes+=bytes;counters.bufferPreparations++;
+      }
+    }finally{
+      stage.remove(proxy);renderer.setRenderTarget(previousTarget);renderer.autoClear=previousAutoClear;
+    }
+    warmMeshes.add(mesh);return true;
+  }
+  function restore(){
+    warmMeshes=new WeakSet();warmAttributes=new WeakSet();warmTextures=new WeakSet();compiledMaterials=new WeakSet();revision++;
+    target?.dispose();target=null;
+  }
+  return {prepare,restore,revision:()=>revision,stats:()=>({...counters}),dispose(){target?.dispose();uploadMaterial?.dispose();stage=null;target=null;uploadMaterial=null;}};
+}

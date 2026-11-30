@@ -133,7 +133,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     try {return work();}catch (cause) {disableOptionalResource(kind,cause);return fallback;}
   }
   function afterPublication(kind,work) {
-    try {work();}catch (cause) {disableOptionalResource(kind,cause);}
+    try {metrics.run('three.after-'+kind,work);}catch (cause) {disableOptionalResource(kind,cause);}
   }
   function failMapPreparation(cause) {
     if (disposed)return;
@@ -328,7 +328,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       const [THREE, restored] = await Promise.all([import(threeUrl.href), initialCamera]);
       lifetime.signal.throwIfAborted();
       const palette = paint.initializePalette();
-      surface = createThreeGlobeSurface(THREE, {canvas, context, palette, countryCount, hydroCount:spec.hydroCount, initialLandMask:spec.initialLandMask, cacheBudget, residency, workScheduler,
+      surface = createThreeGlobeSurface(THREE, {canvas, context, palette, countryCount, hydroCount:spec.hydroCount, initialLandMask:spec.initialLandMask, cacheBudget, residency, workScheduler,measure:metrics.run,
         onBeforeResize:()=>{if(firstCanonicalFrame)framePreserver.show(generation);},
         onOptionalError:(kind,cause)=>disableOptionalResource(kind,cause),onOutlineReady:()=>invalidate('three-outline-gpu-memory-recovered'),onOutlineEvicted:key=>outlines.onEvicted(key),
         onLabelReady:() => invalidate('three-label-sdf-ready'), onLabelError:(cause, {terminal = false} = {}) => deps.feedback.reportOperationError(cause, terminal?'지도 지명 SDF 계산에 실패하여 자동 재시도를 중단했습니다.':'지도 지명 SDF Worker를 사용할 수 없어 로컬 계산으로 전환했습니다.',terminal?'PL-THREE-SDF-002':'PL-THREE-SDF-001'), packets:{
@@ -405,7 +405,36 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(!sameGlobeHoverScene(previous,next)){cancelRequest('pick-hover');pickingRevision++;}
     acceptedPick=next;pickingChanged=false;
   }
-  function reconcileResidency({moving=input.isMoving(),first=false}={}){
+  let cleanupTicket=null;
+  function cancelPublicationCleanup(){
+    if(!cleanupTicket)return;
+    const ticket=cleanupTicket;cleanupTicket=null;
+    if(ticket.idle)globalThis.cancelIdleCallback?.(ticket.handle);else clearTimeout(ticket.handle);
+  }
+  function schedulePublicationCleanup(){
+    if(cleanupTicket||disposed||!surface?.hasDeferredCleanup())return;
+    const ticket={generation,idle:typeof globalThis.requestIdleCallback==='function',handle:null};
+    cleanupTicket=ticket;
+    const run=()=>{
+      if(cleanupTicket!==ticket)return;
+      cleanupTicket=null;
+      if(disposed||lost||ticket.generation!==generation||input.isMoving())return;
+      afterPublication('idle-cache-retirement',()=>reconcileResidency({moving:false}));
+    };
+    ticket.handle=ticket.idle?globalThis.requestIdleCallback(run,{timeout:250}):setTimeout(run,0);
+  }
+  function reconcileResidency({moving=input.isMoving(),first=false,postPublish=false}={}){
+    if(postPublish){
+      // Protection/ledger updates remain synchronous. Optional batch/page
+      // retirement may leave the rAF only while there is real headroom.
+      surface.trimResidency({trimLabels:false});
+      residency.syncOwners();residencyDirty=false;
+      const pressure=residency.pressure();
+      if(pressure.totalBytes>pressure.byteBudget||residency.isUnderPressure()){
+        cancelPublicationCleanup();surface.trimResidency({trimLabels:true});residency.reclaim();
+      }else if(!moving)schedulePublicationCleanup();
+      return;
+    }
     const surfaceChanged=surface.trimResidency({trimLabels:!moving});
     if(first||residencyDirty||surfaceChanged||residency.isUnderPressure()){
       residencyDirty=false;residency.reclaim();
@@ -421,7 +450,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       acceptedTerritories = draw.territories; acceptedPhysical = draw.physical; acceptedRiverChunks = draw.riverChunks;
       // Pixel publication and picking are different responsibilities. If
       // an index fails, withdraw picking; never certify stale hit coverage.
-      try {publishPickSnapshot(draw);pickingFailure=null;}
+      try {metrics.run('three.pick-publication',()=>publishPickSnapshot(draw));pickingFailure=null;}
       catch (cause) {
         acceptedPick=null;pickingChanged=true;cancelRequest('pick-click');cancelRequest('pick-hover');
         if (!pickingFailure)reportOptionalError(cause,'지도를 표시했지만 객체 선택 색인을 준비하지 못했습니다.','PL-THREE-PICK-INDEX');
@@ -438,8 +467,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       framePreserver.capture(generation,frame.frameId,{moving,force,pose});
     });
     if(draw.residentOnly){
-      afterPublication('cache-retirement',()=>reconcileResidency({moving:true}));
-      revision++;optionalWork('render-observer',()=>input.emit('render'));input.onFramePresented();return true;
+      afterPublication('cache-retirement',()=>reconcileResidency({moving:true,postPublish:true}));
+      revision++;optionalWork('render-observer',()=>metrics.run('three.render-observer',()=>input.emit('render')));input.onFramePresented();return true;
     }
     // GPU disposal/cache cleanup follows publication. A cleanup exception
     // cannot retroactively reject the successfully displayed frame.
@@ -447,7 +476,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     else if(!drawing.gpuPairPreparing)afterPublication('gpu-stage-release',surface.cancelGpuActivations);
     afterPublication('draft-retirement',()=>surface.releaseInitialGlobe());
     if(planChanged)afterPublication('packet-retention',geometry.retainCpuResources);
-    afterPublication('cache-retirement',()=>reconcileResidency({first}));
+    afterPublication('cache-retirement',()=>reconcileResidency({first,postPublish:true}));
     if (first) {
       optionalWork('metrics',()=>metrics.publish());
       notify('ready','지도 표시 준비 완료');invalidate('three-adjacent-viewport-chunks');
@@ -460,7 +489,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (monthChanged)invalidate('three-adjacent-viewport-chunks');
     if (pressureRecovery.active())schedulePressureRecovery();
     else optionalWork('prefetch',()=>neighbor.schedule(month));
-    revision++;optionalWork('render-observer',()=>input.emit('render'));input.onFramePresented();return true;
+    revision++;optionalWork('render-observer',()=>metrics.run('three.render-observer',()=>input.emit('render')));input.onFramePresented();return true;
   }
   async function hydroFeaturesForSlots(slots, waterFeatures, signal) {
     if (!slots.size)return waterFeatures;
@@ -518,7 +547,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     finishTemporalViewTransition, waitForMapPresentation:presentation.waitForMapPresentation,
     waitForTemporalPresentation:presentation.waitForTemporalPresentation, getProjectGeneration:() => generation,
     preserveTemporalFrame() {cancelNeighborPrefetch(); framePreserved = true;}, isFramePreserved:() => framePreserved,
-    resetProjectRenderState(options) {framePreserver?.clear();input.resetFrameWait();drawing.clearGpuPair();generation = options.generation; geometry.clearFeatures(); ready = false; error = null;
+    resetProjectRenderState(options) {cancelPublicationCleanup();framePreserver?.clear();input.resetFrameWait();drawing.clearGpuPair();generation = options.generation; geometry.clearFeatures(); ready = false; error = null;
         failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;navigationFallback=false;
         drawing.reset(); surface?.labels.cancelPending(); clearPreparation(); neighbor.reset(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); geometry.resetTemporal(); paint.resetProject(); labelContent.resetProject(); styles.reset(); outlines.reset();optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
     measureWork:metrics.track, measureSyncWork:metrics.run, failMapPreparation,
@@ -543,7 +572,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       labelAtlasEntries:surface?.labels.atlasEntryCount()??0,
       territorialChunkCache:territorialAssets.stats(), historyCatalog:history.stats(),spatialCatalog:catalog.stats(), historicalMetadata:history.index.stats(), temporalPresentation:geometry.temporalStats(), paintWork:{...paint.stats(), ...outlines.stats(), ...labelContent.stats()}, physicalCache:physicalAssets.stats(), residentCache:surface?.cacheStats()??null,
       labelAtlas:surface?.labels.cacheStats()??null, hydroTextureUploads:surface?.hydroUploadStats()??null, packetWorker:packetTasks.stats(), workScheduler:workScheduler.stats(), residency:residency.stats(), persistence:assetReader.stats(), loadGate:loadGate.stats(), errorMessage:error?.message??null, initialLoading}),
-    dispose() {drawing.clearGpuPair();cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); history.dispose();catalog.dispose(); territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose();framePreserver?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
+    dispose() {cancelPublicationCleanup();drawing.clearGpuPair();cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); history.dispose();catalog.dispose(); territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose();framePreserver?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
       acceptedPick = acceptedPhysical = hydroMetadata = null; drawing.reset(); geometry.dispose();
       acceptedRiverChunks = []; hydroSlots.clear(); paint.dispose(); labelContent.dispose(); clearViewPlans(); surface=null;},
   });

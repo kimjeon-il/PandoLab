@@ -1244,7 +1244,11 @@ test('reactivated GPU mesh is protected before optional resource reservation',as
     spatial:{count:1,rootBounds:[0,0,0,1,1,1]}}}}];
   const a=make('a'),b=make('b');
   const emptyPhysical={waters:[],lakes:[],riverChunks:[]};
-  const activate=rows=>{assert.equal(geometry.prepareGpuPair(null,rows,emptyPhysical),true);geometry.commitGpuActivations();};
+  const activate=rows=>{
+    assert.equal(geometry.prepareGpuPair(null,rows,emptyPhysical),true);geometry.commitGpuActivations();
+    geometry.update(()=>()=>true,5,{triangles:0,segments:0,ranges:0,visibleRanges:0,meshDrawCalls:0,strokeDrawCalls:0,
+      submittedTriangles:0,submittedSegments:0,mergedGapTriangles:0,mergedGapSegments:0,savedDrawCalls:0,drawSelections:0,reusedDrawSelections:0});
+  };
   try{
     for(const rows of [a,b]){activate(rows);geometry.commitGpuPublication();geometry.trimResidency();}
     activate(a);
@@ -1358,4 +1362,147 @@ test('framebuffer residency accounts native resolution while a smaller resize is
     owner.commit();assert.equal(residency.pressure().protectedBytes,small);
     owner.restore();owner.commit();assert.equal(residency.pressure().protectedBytes,small);
   }finally{owner.dispose();assert.equal(residency.pressure().protectedBytes,0);residency.dispose();}
+});
+
+
+test('draw owner masks preserve mixed triangles and forbid bridging fully hidden blocks',async()=>{
+  const {buildGlobeSpatialIndex,createGlobeDrawOwnerFilter,createGlobeDrawSelection}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const positions=new Float32Array(4*9);for(let i=0;i<4;i++)positions.set([1,0,0,1,.001,0,1,0,.001],i*9);
+  const packet={positions,residuals:new Float32Array(positions.length),indices:Uint32Array.from({length:12},(_,i)=>i),
+    slots:Uint16Array.of(1,1,1,2,2,2,2,3,2,1,1,1)};
+  const index=buildGlobeSpatialIndex(packet,{drawPolicy:{maxPrimitives:1,minPrimitives:1,maxSpan:.025}});
+  let revision=0;const hidden=new Set([2]),visibility={revision:()=>revision,visible:slot=>!hidden.has(slot)};
+  const parts=[{index,offset:0}],read=createGlobeDrawOwnerFilter(parts,visibility),filter=read();
+  assert.deepEqual([...filter.masks[0]],[0,1,1,2,3]);assert.deepEqual(filter.blocked,[1,2]);
+  const owner=createGlobeDrawSelection(parts,{visibility,maxGap:512});
+  const result=owner.select(()=>true);
+  assert.deepEqual(result.ranges,[0,1,2,4]);assert.equal(result.submitted,3);assert.equal(result.extra,0);
+  hidden.add(9);revision++;assert.equal(read(),filter);
+  hidden.delete(2);revision++;assert.equal(read(),null);
+  assert.deepEqual(owner.select(()=>true).ranges,[0,4]);
+  const stroke={count:4,points:Float32Array.of(1,0,0,0,0,0,1,.001,0,0,0,0),
+    endpointIndices:Uint32Array.of(0,1,0,1,0,1,0,1),widths:new Float32Array(),ownerGroups:Uint16Array.of(2,2,1,2)};
+  hidden.add(2);revision++;
+  const lineIndex=buildGlobeSpatialIndex(stroke,{drawPolicy:{maxPrimitives:1,minPrimitives:1,maxSpan:.025}});
+  const lines=createGlobeDrawSelection([{index:lineIndex}],{visibility,maxGap:512});
+  assert.deepEqual(lines.select(()=>true).ranges,[2,3]);
+});
+
+
+test('draw selection proofs reuse only valid camera, zoom and owner decisions',async()=>{
+  const {buildGlobeSpatialIndex,createGlobeDrawSelection,createGlobeRangeCuller}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const positions=Float32Array.of(1,0,0,1,.001,0,1,0,.001,-1,0,0,-1,.001,0,-1,0,.001);
+  const packet={positions,residuals:new Float32Array(positions.length),indices:Uint32Array.of(0,1,2,3,4,5),slots:Uint16Array.of(1,1,1,2,2,2)};
+  const index=buildGlobeSpatialIndex(packet,{drawPolicy:{maxPrimitives:1,minPrimitives:1,maxSpan:.025}});
+  let revision=0;const hidden=new Set(),slots=new Map(),visibility={revision:()=>revision,slotRevision:id=>slots.get(id)??0,visible:id=>!hidden.has(id)};
+  const parts=[{index}],selection=createGlobeDrawSelection(parts,{visibility,maxGap:512});
+  const frame={eye:[3,0,0],right:[0,1,0],up:[0,0,1],forward:[-1,0,0],center:[400,300],focal:900};
+  const make=(f,pad=0)=>createGlobeRangeCuller(f,800,600,pad);
+  const a=selection.select(make(frame));assert.equal(a.reused,false);assert.deepEqual(a.ranges,[0,1]);
+  const moved={...frame,eye:[3,.00001,0]};
+  const b=selection.select(make(moved));assert.equal(b.reused,true);assert.deepEqual(b.ranges,[0,1]);
+  hidden.add(9);slots.set(9,++revision);
+  assert.equal(selection.select(make(moved)).reused,true,'unrelated owner change retains the local proof');
+  hidden.add(1);slots.set(1,++revision);
+  const c=selection.select(make(moved));assert.equal(c.reused,false);assert.deepEqual(c.ranges,[]);
+  hidden.delete(1);slots.set(1,++revision);
+  assert.deepEqual(selection.select(make(moved)).ranges,[0,1]);
+  assert.equal(selection.select(make(moved,5)).reused,false,'stroke width/padding change invalidates the proof');
+  const reverse={...frame,eye:[-3,0,0],forward:[1,0,0]};
+  const d=selection.select(make(reverse));assert.equal(d.reused,false);assert.deepEqual(d.ranges,[1,2]);
+  assert.equal(selection.select(make(reverse),false).submitted,0);
+  assert.equal(selection.select(make(reverse),false).reused,true);
+  assert.deepEqual(selection.select(make(reverse),true).ranges,[1,2]);
+});
+
+
+test('stroke batch shares compatible material and static quad within one resource',async()=>{
+  const THREE=await import('three');
+  const {createGlobeStrokeBatch,createGlobeStrokeRangeViews,updateGlobeStrokeRangeViews}=await import('../../../src/rendering/three-globe-strokes.js');
+  const {gpuResourceFootprint,disposeGlobeGpuResources}=await import('../../../src/rendering/globe-gpu-resources.js');
+  const batch=createGlobeStrokeBatch(THREE,{style:{color:'#123456',width:2},order:3});
+  const packet={count:4,endpointIndices:Uint32Array.of(0,1,1,2,2,3,3,4),widths:new Float32Array(),ownerGroups:Uint16Array.of(1,2,3,4)};
+  const points={pointCoordinates:{value:null}},borders={borderVisibility:{value:null}},otherPoints={pointCoordinates:{value:null}};
+  const a=batch(packet,points,borders),b=batch({...packet,endpointIndices:packet.endpointIndices.slice()},points,borders),
+    c=batch(packet,otherPoints,borders),d=batch(packet,points,undefined);
+  assert.equal(a.material,b.material);assert.notEqual(a.material,c.material);assert.notEqual(a.material,d.material);
+  for(const mesh of [b,c,d]){
+    assert.equal(mesh.geometry.getAttribute('position'),a.geometry.getAttribute('position'));assert.equal(mesh.geometry.index,a.geometry.index);
+  }
+  const footprint=gpuResourceFootprint([a.geometry,b.geometry]);
+  assert.ok(footprint.extraBytes<gpuResourceFootprint([a.geometry]).extraBytes+gpuResourceFootprint([b.geometry]).extraBytes);
+  const index={count:4,drawRanges:{starts:Uint32Array.of(0,1,2,3,4)}};
+  const views=createGlobeStrokeRangeViews(THREE,a,index),scene=new THREE.Scene(),visible=[],next=[];
+  views.setOrder(3,.5);
+  updateGlobeStrokeRangeViews(scene,views,[0,1,2,4],visible,next);
+  const first=visible[0],last=visible[1];let adds=0,removes=0;
+  const add=scene.add.bind(scene),remove=scene.remove.bind(scene);scene.add=mesh=>{adds++;return add(mesh)};scene.remove=mesh=>{removes++;return remove(mesh)};
+  assert.equal(updateGlobeStrokeRangeViews(scene,views,[0,1,2,4],visible,next),0);
+  assert.equal(adds,0);assert.equal(removes,0);assert.equal(visible[0],first);assert.equal(visible[1],last);
+  updateGlobeStrokeRangeViews(scene,views,[0,2,3,4],visible,next);
+  assert.equal(adds,1);assert.equal(removes,1);assert.equal(visible[0],first);
+  assert.equal(first.geometry.instanceCount,2);assert.equal(first.geometry.getAttribute('endpointIndices').version,0);
+  disposeGlobeGpuResources(scene,[...views.views,b,c,d]);assert.equal(scene.children.length,0);
+});
+
+
+test('first GPU preparation uploads immutable storage once before publication and restores render state',async()=>{
+  const THREE=await import('three');
+  const {createGlobeGpuPreparation}=await import('../../../src/rendering/globe-gpu-resources.js');
+  const {createGlobeGpuFrameBudget}=await import('../../../src/rendering/globe-gpu-frame-budget.js');
+  const budget=createGlobeGpuFrameBudget({limits:{createBytes:4096,createOperations:4,maxSingleCreateBytes:4096,uploadBytes:4096,uploadOperations:1,maxSingleUploadBytes:4096}});
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.BufferAttribute(Float32Array.of(1,0,0,0,1,0,0,0,1),3));
+  geometry.setIndex([0,1,2]);geometry.setDrawRange(0,3);
+  const mesh=new THREE.Mesh(geometry,new THREE.ShaderMaterial()),parent=new THREE.Scene();parent.add(mesh);mesh.visible=false;
+  const texture={image:{data:new Uint8Array(32)}};
+  let target=null,draws=0,compiles=0,uploads=0;
+  const renderer={autoClear:true,getRenderTarget:()=>target,setRenderTarget:value=>{target=value;},
+    initTexture:()=>{uploads++;},compile:(scene)=>{assert.equal(target,null);assert.equal(scene.children[0].material,mesh.material);compiles++;},
+    render:scene=>{assert.ok(target);assert.equal(scene.children.length,1);assert.equal(scene.children[0].geometry,geometry);assert.equal(scene.children[0].material.colorWrite,false);draws++;}};
+  const prepare=createGlobeGpuPreparation(THREE,{renderer,camera:new THREE.PerspectiveCamera(),gpuFrameBudget:budget});
+  budget.beginFrame(1);assert.equal(prepare.prepare(mesh,[texture]),false);assert.equal(uploads,1);assert.equal(draws,0);
+  budget.beginFrame(2);assert.equal(prepare.prepare(mesh,[texture]),true);assert.equal(draws,1);assert.equal(compiles,1);
+  assert.equal(prepare.prepare(mesh,[texture]),true);assert.equal(draws,1);assert.equal(uploads,1);assert.equal(compiles,1);
+  assert.equal(target,null);assert.equal(renderer.autoClear,true);assert.equal(mesh.parent,parent);assert.equal(mesh.visible,false);assert.deepEqual(geometry.drawRange,{start:0,count:3});
+  prepare.restore();budget.beginFrame(3);assert.equal(prepare.prepare(mesh,[texture]),false);
+  budget.beginFrame(4);assert.equal(prepare.prepare(mesh,[texture]),true);assert.equal(draws,2);assert.equal(uploads,2);
+  prepare.dispose();geometry.dispose();mesh.material.dispose();
+});
+
+
+test('large camera changes skip expensive proof collection and unchanged draw ranges keep their identity',async()=>{
+  const {buildGlobeSpatialIndex,createGlobeDrawSelection,createGlobeRangeCuller}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const positions=Float32Array.of(1,0,0,1,.001,0,1,0,.001);
+  const packet={positions,residuals:new Float32Array(positions.length),indices:Uint32Array.of(0,1,2),slots:new Uint16Array(3)};
+  const index=buildGlobeSpatialIndex(packet,{drawPolicy:{maxPrimitives:1,minPrimitives:1,maxSpan:.025}});
+  const frame={eye:[3,0,0],right:[0,1,0],up:[0,0,1],forward:[-1,0,0],center:[400,300],focal:900,distance:2};
+  const select=createGlobeDrawSelection([{index}]),a=createGlobeRangeCuller(frame,800,600);
+  assert.equal(select.select(a).changed,true);
+  const move={...frame,eye:[3,.2,0]},b=createGlobeRangeCuller(move,800,600);
+  assert.equal(b.shouldTrack(a),false);
+  const moved=select.select(b);
+  assert.deepEqual(moved.ranges,[0,1]);assert.equal(moved.changed,false);
+  assert.equal(select.select(createGlobeRangeCuller(move,800,600)).reused,true);
+  const reverse={...frame,eye:[-3,0,0],forward:[1,0,0]};
+  const c=select.select(createGlobeRangeCuller(reverse,800,600));assert.equal(c.changed,true);assert.equal(c.submitted,0);
+});
+
+
+test('label spatial rebind preserves candidate geometry and collision hints preserve exact greedy placement',async()=>{
+  const {createGlobeLabelSpatialIndex,placeGlobeLabels}=await import('../../../src/rendering/three-globe-labels.js');
+  const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+  const viewport={width:800,height:600},camera=createGlobeCamera({center:[0,0],zoom:6},viewport);
+  const labels=Array.from({length:12},(_,i)=>({key:String(i),place:true,priority:100-i,coordinate:[i*.05,0],width:100,height:28,lines:['city']}));
+  const index=createGlobeLabelSpatialIndex(labels);
+  assert.equal(index.rebind(labels.map(row=>({...row,lines:['renamed']}))),true);
+  assert.equal(index.query(()=>true)[0].lines[0],'renamed');
+  assert.equal(index.rebind(labels.map(row=>({...row,coordinate:[1,0]}))),false);
+  const first=new Map(),second=new Map();
+  const layout=placeGlobeLabels(labels,camera,viewport,new Set(),null,null,null,Infinity,{previous:first,next:second});
+  const old=new Set(layout.map(row=>row.key)),stats={projectedCandidates:0,collisionComparisons:0,duplicateCollisionSkips:0};
+  const expected=placeGlobeLabels(labels,camera,viewport,old);
+  const actual=placeGlobeLabels(labels,camera,viewport,old,null,null,stats,Infinity,{previous:second,next:first});
+  assert.deepEqual(actual.map(row=>row.key),expected.map(row=>row.key));
+  assert.ok(stats.collisionHintHits>0);
 });
