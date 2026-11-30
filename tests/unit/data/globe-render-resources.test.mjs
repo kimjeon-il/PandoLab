@@ -742,6 +742,7 @@ test('immutable GPU identity survives ordinal changes but rejects changed histor
     mesh:{packet:{indices:Uint32Array.of(0,1,2),positions:new Float32Array(9)}}});
   const a=row('old-ordinal','same'),b=row('new-ordinal','same');
   assert.equal(globeGpuContentKey([a]),globeGpuContentKey([b]));
+  assert.equal(globeGpuContentKey([a]),globeGpuContentKey([{...b,lod:0}]));
   assert.equal(groupGlobeGpuMeshes([a],()=> 'country')[0].gpuKey,groupGlobeGpuMeshes([b],()=> 'country')[0].gpuKey);
   const detail=row('detail:2:river-id','old-hash','detail',5),changed=row(detail.key,'new-hash','detail',5);
   assert.equal(globeChunkSetContains([detail],[changed]),false);
@@ -1078,4 +1079,15 @@ test('native framebuffer DPR clamps only real canvas limits',async()=>{
   assert.equal(globeRenderPixelRatio(1920,1080,3,3840,4096),2);
   assert.equal(globeRenderPixelRatio(800,600,1.25,8192,8192),1.25);
   assert.equal(globeRenderPixelRatio(800,600,0),1);
+});
+
+
+test('refined immutable mesh ranges trim rejected edges and preserve source offsets',async()=>{
+  const {appendGlobeRefinedMeshRanges}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const index={count:8,rootBounds:[0,0,0,8,1,1],drawBlocks:{size:4,bounds:[0,0,0,4,1,1,4,0,0,8,1,1]},
+    refineBlocks:{size:2,bounds:[0,0,0,2,1,1,2,0,0,4,1,1,4,0,0,6,1,1,6,0,0,8,1,1]}};
+  const cull=(bounds,at=0)=>bounds[at+3]>2&&bounds[at]<6;
+  const coarse=[],refined=[],scratch=[];
+  assert.deepEqual(appendGlobeRefinedMeshRanges(index,cull,coarse,refined,scratch,10),{submitted:8,refinedCount:4});
+  assert.deepEqual(coarse,[10,18]);assert.deepEqual(refined,[12,16]);
 });

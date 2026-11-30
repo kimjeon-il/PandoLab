@@ -128,15 +128,21 @@ function mortonCode(bounds) {
 // Shared offline and Worker spatial sort. Every primitive retains its
 // source ID. Preserve painter order between distinct owner runs when
 // rendering colors may differ (territories, lakes, highlighted rivers).
-function sortGlobePrimitives(packet,count,drawBlockSize=0) {
+function sortGlobePrimitives(packet,count,drawBlockSize=0,refineBlockSize=0) {
   const codes=new Uint32Array(count),scratch=emptyBounds();
   let order=new Uint32Array(count),temp=new Uint32Array(count);
   // Reuse the existing primitive-bounds pass in the Worker. Each block
   // covers a consecutive source-order range; nothing is reordered or lost.
   const drawBounds=drawBlockSize>0&&count>drawBlockSize?new Float64Array(Math.ceil(count/drawBlockSize)*6):null;
   let blockBounds=drawBounds?emptyBounds():null,block=0;
+  const refineBounds=refineBlockSize>0&&count>refineBlockSize?new Float64Array(Math.ceil(count/refineBlockSize)*6):null;
+  let refined=refineBounds?emptyBounds():null,refineBlock=0;
   for(let i=0;i<count;i++){
     globePrimitiveBounds(packet,i,scratch);codes[i]=mortonCode(scratch);order[i]=i;
+    if(refined){
+      extend(refined,scratch);
+      if((i+1)%refineBlockSize===0||i+1===count){refineBounds.set(refined,refineBlock++*6);refined=emptyBounds();}
+    }
     if(blockBounds){
       extend(blockBounds,scratch);
       if((i+1)%drawBlockSize===0||i+1===count){drawBounds.set(blockBounds,block++*6);blockBounds=emptyBounds();}
@@ -151,7 +157,8 @@ function sortGlobePrimitives(packet,count,drawBlockSize=0) {
     [order, temp] = [temp, order];
   }
 
-  return {codes,order,drawBlocks:drawBounds?{size:drawBlockSize,bounds:drawBounds}:null};
+  return {codes,order,drawBlocks:drawBounds?{size:drawBlockSize,bounds:drawBounds}:null,
+    refineBlocks:refineBounds?{size:refineBlockSize,bounds:refineBounds}:null};
 }
 export function globeSpatialPrimitiveOrder(packet, {preserveOwnerOrder = true} = {}) {
   const count = packet.indices?packet.indices.length/3:packet.count;
@@ -168,10 +175,10 @@ export function globeSpatialPrimitiveOrder(packet, {preserveOwnerOrder = true} =
   }
   return result;
 }
-export function buildGlobeSpatialIndex(packet,{leafSize=LEAF_SIZE,drawBlockSize=0}={}) {
+export function buildGlobeSpatialIndex(packet,{leafSize=LEAF_SIZE,drawBlockSize=0,refineBlockSize=0}={}) {
   const count = packet.indices?packet.indices.length/3:packet.count;
   if (!count)return {count:0, leafCount:0, order:new Uint32Array(), bounds:new Float64Array(), nodes:new Uint32Array(), owners:new Int32Array(), rootBounds:null};
-  const {codes,order,drawBlocks}=sortGlobePrimitives(packet,count,drawBlockSize),scratch=emptyBounds();
+  const {codes,order,drawBlocks,refineBlocks}=sortGlobePrimitives(packet,count,drawBlockSize,refineBlockSize),scratch=emptyBounds();
   const rows = [], boxes = [], owners = []; let leafCount = 0;
   function node(first, end, depth) {
     const index = owners.length;
@@ -198,7 +205,7 @@ export function buildGlobeSpatialIndex(packet,{leafSize=LEAF_SIZE,drawBlockSize=
     return {bounds, owner};
   }
   const root = node(0, count, 0);
-  return {count, leafCount, order, bounds:Float64Array.from(boxes), nodes:Uint32Array.from(rows), owners:Int32Array.from(owners),rootBounds:root.bounds,drawBlocks};
+  return {count, leafCount, order, bounds:Float64Array.from(boxes), nodes:Uint32Array.from(rows), owners:Int32Array.from(owners),rootBounds:root.bounds,drawBlocks,refineBlocks};
 }
 
 export function walkGlobeSpatialLeaves(index, admit, visit, ownerVisible = null) {
@@ -222,7 +229,7 @@ export function globeSpatialUnion(boundsList) {
   */
 export function prepareGlobeSpatialPacket(packet, {outline = false} = {}) {
   if (packet.indices) {
-    const spatial=buildGlobeSpatialIndex(packet,{drawBlockSize:2048});
+    const spatial=buildGlobeSpatialIndex(packet,{drawBlockSize:2048,refineBlockSize:512});
     return {...packet, spatial, spatialBounds:spatial.rootBounds};
   }
   const parts = [], share = outline||packet.points.length/6<=1_000_000,batchSize=outline?8192:STROKE_BATCH_SIZE;
@@ -253,4 +260,27 @@ export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,blockVisibl
     const end=Math.min(count,first+size);append(first,end);selected+=end-first;
   }
   return selected;
+}
+
+// Trim invisible fine blocks from the edges of a coarse run. Compare the
+// resulting ranges across the entire fixed GPU batch before submitting.
+export function appendGlobeRefinedMeshRanges(index,cull,coarse,refined,scratch,offset=0){
+  scratch.length=0;
+  const submitted=appendGlobeVisibleDrawRanges(index,cull,scratch);
+  const fine=index.refineBlocks;
+  function append(out,first,end){
+    first+=offset;end+=offset;
+    if(out.length&&out.at(-1)===first)out[out.length-1]=end;else out.push(first,end);
+  }
+  let refinedCount=0;
+  for(let i=0;i<scratch.length;i+=2){
+    let first=scratch[i],end=scratch[i+1];append(coarse,first,end);
+    if(fine){
+      const {size,bounds}=fine;
+      while(first<end&&!cull(bounds,Math.floor(first/size)*6))first=Math.min(end,first+size);
+      while(end>first&&!cull(bounds,Math.floor((end-1)/size)*6))end=Math.max(first,Math.floor((end-1)/size)*size);
+    }
+    if(end>first){append(refined,first,end);refinedCount+=end-first;}
+  }
+  return {submitted,refinedCount};
 }

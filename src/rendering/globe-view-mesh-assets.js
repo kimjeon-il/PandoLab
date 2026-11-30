@@ -191,7 +191,7 @@ export function createGlobeTerritorialAssets(spec, {
     catalog?.historicalCountries.forEach((row,i)=>{
       for (const descriptor of describeGlobeOutlineChunks(row.outlineChunks,version,baseSlots.length+i))add(descriptor);
     });
-    return {index,outlines,borderPlansByView:new WeakMap()};
+    return {index,outlines,borderPlansByView:new Map()};
   }
   function plan(cull,accept=all,lod=GLOBE_FINE_LOD,selection) {
     if (!selection)throw Error('Missing territorial catalog selection');
@@ -199,12 +199,13 @@ export function createGlobeTerritorialAssets(spec, {
   }
   function planHistoryBorders(view,cull,lod=GLOBE_FINE_LOD,selection) {
     if (!view||!selection)return [];
-    let levels=selection.borderPlansByView.get(view);
-    if (!levels){levels=new Map();selection.borderPlansByView.set(view,levels);}
-    const cacheKey=lod;let index=levels.get(cacheKey);
+    const cacheKey=JSON.stringify([lod,view.borders]);
+    const plans=selection.borderPlansByView;let index=plans.get(cacheKey);
     if (!index) {
       const groups=new Set(view.borders),rows=selection.index.select(all,row=>row.role==='border'&&!row.baseBorder&&groups.has(row.historyBorder),lod);
-      index=createGlobeChunkCatalog(combineBorderRows(rows,false));levels.set(cacheKey,index);
+      index=createGlobeChunkCatalog(combineBorderRows(rows,false));
+      if(plans.size>=12)plans.delete(plans.keys().next().value);
+      plans.set(cacheKey,index);
     }
     return index.select(cull,all,lod);
   }

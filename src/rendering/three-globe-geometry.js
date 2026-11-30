@@ -3,7 +3,7 @@ import { createThreeGlobeStrokes, createGlobeStrokePointTexture, createGlobeStro
 import { createGlobeOutlineCache } from './globe-outline-cache.js';
 import { useDirectGlobeStrokeAttributes, writeDirectGlobeStrokes, groupGlobeGpuMeshes, combineGlobeDrawMeshes, globeGpuContentKey, uniqueGlobeGpuKey } from './globe-draw-compaction.js';
 import { renderPacketBuffers, touchRenderCache } from './render-cache-budget.js';
-import { globeSpatialUnion, appendGlobeVisibleDrawRanges } from './globe-spatial-partition.js';
+import { globeSpatialUnion, appendGlobeRefinedMeshRanges, appendGlobeVisibleDrawRanges } from './globe-spatial-partition.js';
 import { advanceGlobeStage } from './globe-gpu-stage.js';
 
 const surfaceVertex = `
@@ -180,14 +180,21 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     const parts=packet.drawParts??[{index:packet.spatial,offset:0}];
     const bounds=packet.spatialBounds??globeSpatialUnion(parts.map(row=>row.index.rootBounds));
     const count=packet.indices.length/3,mesh=createGlobeMesh(THREE,geometry,[material],order);
-    const ranges=[],blockCount=parts.reduce((sum,{index})=>sum+(index.drawBlocks?index.drawBlocks.bounds.length/6:1),0);
+    const coarse=[],refined=[],scratch=[],blockCount=parts.reduce((sum,{index})=>sum+(index.drawBlocks?index.drawBlocks.bounds.length/6:1),0);
     const resource=spatialResource([mesh],material,(getCuller,currentZoom,stats)=>{
       stats.triangles+=count;stats.ranges+=blockCount;
-      ranges.length=0;let submitted=0;
+      coarse.length=refined.length=0;let coarseCount=0,fineCount=0;
       const cull=getCuller(24);
       if(count>0&&currentZoom>=minZoom&&bounds&&(parts.length===1||cull(bounds))){
-        for(const {index,offset} of parts)submitted+=appendGlobeVisibleDrawRanges(index,cull,ranges,offset);
+        for(const {index,offset} of parts){
+          const result=appendGlobeRefinedMeshRanges(index,cull,coarse,refined,scratch,offset);
+          coarseCount+=result.submitted;fineCount+=result.refinedCount;
+        }
       }
+      // Refine only when the real range count does not increase Draw Calls.
+      const useFine=refined.length<=coarse.length,ranges=useFine?refined:coarse,submitted=useFine?fineCount:coarseCount;
+      stats.coarseSubmittedTriangles+=coarseCount;stats.coarseMeshDrawCalls+=coarse.length/2;
+      stats.refinedTriangleSavings+=coarseCount-submitted;
       mesh.visible=submitted>0;
       if(mesh.visible){
         // Three's groups are index ranges of the SAME immutable EBO.

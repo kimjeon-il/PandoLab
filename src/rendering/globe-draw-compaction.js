@@ -86,7 +86,7 @@ export function globeBufferCapacity(current, needed, limit, minimum, empty = 0) 
 const gpuRowIdentities=new WeakMap();
 function gpuRowIdentity(row){
   let identity=gpuRowIdentities.get(row);
-  if(!identity){identity=[row.role??row.kind??null,row.lod??2,row.role==='water'?row.id??null:null,
+  if(!identity){identity=[row.role??row.kind??null,row.role==='water'?row.id??null:null,
     row.minZoom??null,Boolean(row.baseBorder),row.spec?.sha256??row.key];gpuRowIdentities.set(row,identity);}
   return identity;
 }

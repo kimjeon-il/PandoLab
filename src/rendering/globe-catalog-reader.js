@@ -13,12 +13,12 @@ const emptySelection=Object.freeze({key:null,pages:[],territorialSource:null,phy
 /** Own the active descriptor set and its single supersedable viewport read. */
 export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
   readHistory,readScene,onChanged,onRequiredError,onOptionalError,invalidate}){
-  const activeKey={},preparedKey={};
+  const activeKey={},preparedKey={},standby=new Map();
   const pages=createRenderPacketCache({byteBudget:cacheBudget.neighborBytes,entryLimit:64,residency,
     ...GLOBE_NAVIGATION_CACHE_REUSE,estimateExtraBytes:value=>value.estimatedBytes});
   let active=emptySelection,pending=null,preparedSelection=null,prepareRevision=0;
   const marginFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-catalog-memory-recovered')});
-  const counters={selectionsBuilt:0,preparedHits:0,requiredReads:0,marginReads:0,promotions:0};
+  const counters={selectionsBuilt:0,preparedHits:0,requiredReads:0,marginReads:0,promotions:0,standbyHits:0};
   const {catalogRequest,navigationMargins}=planner;
   async function readCatalogPage(page,signal,priority) {
     const row=page.spec,key=page.kind+':'+row.sha256;
@@ -27,8 +27,26 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     }),signal,{priority});
   }
   const catalogBytes=pages=>pages.reduce((sum,page)=>sum+page.spec.decodedBytes*3,0);
+  function dropStandby(selection){
+    if(standby.get(selection.key)!==selection)return;
+    standby.delete(selection.key);residency.remove(selection);
+  }
+  function keepStandby(selection){
+    if(!selection.key||!selection.bytes||selection===active||selection===preparedSelection)return;
+    const prior=standby.get(selection.key);if(prior)dropStandby(prior);
+    standby.set(selection.key,selection);
+    residency.set(selection,{extraBytes:selection.bytes,protected:false,lastUsed:performance.now(),evictionPriority:1,evict:()=>dropStandby(selection)});
+    while(standby.size>4)dropStandby(standby.values().next().value);
+  }
+  function clearStandby(){for(const row of [...standby.values()])dropStandby(row);}
   async function readCatalogSelection(request,signal,priority=20,claim=null) {
+    signal?.throwIfAborted();
     if(catalogCovers(active,request))return active;
+    const cached=standby.get(request.key);
+    if(cached&&catalogCovers(cached,request)){
+      standby.delete(cached.key);standby.set(cached.key,cached);
+      counters.standbyHits++;return cached;
+    }
     const bytes=catalogBytes(request.pages);
     if(claim&&bytes>cacheBudget.totalRenderBytes/4)return null;
     // Required pages may exceed a heuristic allowance, but the load gate
@@ -63,7 +81,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
       if(!selection)return null;
       if(catalogCovers(selection,catalogRequest(prepared,identity,visibility,0))){
         if(required&&revision===prepareRevision&&selection!==active&&selection!==preparedSelection){
-          preparedSelection=selection;residency.set(preparedKey,{protected:true,extraBytes:selection.bytes});
+          dropStandby(selection);preparedSelection=selection;residency.set(preparedKey,{protected:true,extraBytes:selection.bytes});
         }
         return selection;
       }
@@ -73,10 +91,10 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   function activate(selection){
     clearPrepared();
     if(selection===active)return;
-    active=selection;
+    const previous=active;dropStandby(selection);active=selection;
     if(selection.bytes)residency.set(activeKey,{protected:true,extraBytes:selection.bytes});
     else residency.remove(activeKey);
-    onChanged();
+    keepStandby(previous);onChanged();
   }
   function cancel(){
     const previous=pending;pending=null;marginFailures.clear();clearPrepared();
@@ -138,10 +156,10 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     return covered?active:null;
   }
   return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,ensure,activate,cancel,clearPrepared,
-    reset(){cancel();activate(emptySelection);},clearFailure:marginFailures.clear,
+    reset(){cancel();activate(emptySelection);clearStandby();},clearFailure:marginFailures.clear,
     get active(){return active;},get pending(){return pending?.request??null;},
-    cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes,preparedBytes:preparedSelection?.bytes??0,...counters}),
-    dispose(){cancel();pages.dispose();residency.remove(activeKey);active=emptySelection;}};
+    cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes,preparedBytes:preparedSelection?.bytes??0,standbySelections:standby.size,...counters}),
+    dispose(){cancel();clearStandby();pages.dispose();residency.remove(activeKey);active=emptySelection;}};
 }
 
 /** Immutable historical identity and directory owner; arrays remain stable for paint and labels. */
