@@ -62,8 +62,10 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
         paint.needsUpdate()||!surface.hasActivePair(geometry.publishedBase.parts,geometry.publishedPhysical,geometry.territories.view))return false;
       const keepLabels=prepareFrameLabels(readLabelLimit(),true,!optionalPressureBlocked);
       const keepOutlines=prepareFrameOutlines(lastAdmission,activeCost(geometry.publishedBase.plan,geometry.publishedPhysical.plan),!optionalPressureBlocked);
-      return metrics.run('three.resident-submit',()=>surface.drawResident(camera,viewport.width,viewport.height,geometry.publishedBase.parts,geometry.publishedPhysical,
+      const drawn=metrics.run('three.resident-submit',()=>surface.drawResident(camera,viewport.width,viewport.height,geometry.publishedBase.parts,geometry.publishedPhysical,
         keepOutlines,keepLabels,optionalFaults));
+      if(!drawn&&Object.values(surface.gpuFrameStats().deferred).some(Boolean))invalidate('three-gpu-frame-work-pending');
+      return drawn;
     };
     // Do not paint a newly exposed area with an incomplete old world. Hold
     // the last complete canvas until coverage and resources are verified.

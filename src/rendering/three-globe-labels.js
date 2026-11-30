@@ -200,7 +200,7 @@ const equalCoordinate = (a, b) => a?.[0]===b?.[0]&&a?.[1]===b?.[1];
 const sameLabel = (a, b) => a&&b&&labelFields.every(key => a[key]===b[key])&&a.ref?.key===b.ref?.key&&
   equalCoordinate(a.coordinate, b.coordinate)&&a.lines.length===b.lines.length&&a.lines.every((line, i) => line===b.lines[i]);
 
-export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,viewport,maxTextureSize=2048,byteBudget=renderCacheBudget().labelAtlasBytes,onReady=()=>{},onError=()=>{},createSdfTasks=createGlobeLabelSdfTasks,residency=null,workScheduler=null,gpuFrameBudget=null}) {
+export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,viewport,maxTextureSize=2048,byteBudget=renderCacheBudget().labelAtlasBytes,onReady=()=>{},onError=()=>{},createSdfTasks=createGlobeLabelSdfTasks,residency=null,workScheduler=null,gpuFrameBudget=null,gpuPreparation=null}) {
   const rasterOwner = createGlobeLabelRaster(), {canvas:raster, context} = rasterOwner;
   const fontUrl = new URL(GLOBE_LABEL_FONT_PATH, document.baseURI).href;
   let probes = null, workerRaster = true;
@@ -666,7 +666,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
         if (!batch.count)continue;
         if (batch.upload.pendingFull&&!uploadFull(batch.upload)) {complete=false;batch.mesh.visible=false;continue;}
         if (batch.upload.rects.length&&!flush(batch.upload)) {complete=false;batch.mesh.visible=false;continue;}
-        // Three.js initializes the quad and instance buffer on the actual draw.
+        if(gpuPreparation&&!gpuPreparation.prepare(batch.mesh,[],false)){complete=false;batch.mesh.visible=false;continue;}
         batch.mesh.visible=batch.count>0;
         if (batch.mesh.visible)for (const key of batch.keys??[])keys.add(key);
       }

@@ -53,7 +53,7 @@ const surfaceFragment = `
 
 
 /** Own immutable meshes, staged replacements and their residency. */
-export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,countryCount,maxPointTextureSize,cacheBudget,cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,onOptionalError,onOutlineReady=()=>{},onOutlineEvicted=()=>{}}){
+export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,countryCount,maxPointTextureSize,cacheBudget,cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,gpuPreparation=null,onOptionalError,onOutlineReady=()=>{},onOutlineEvicted=()=>{}}){
   const {countryUniforms,borderUniforms,hydroUniforms,hydroStyles}=paint;
   const residentMeshes=new Map();
   const meshLedger = createGlobeGpuResidency(residency);
@@ -66,7 +66,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   // The logical visibility/ownership of a packet is independent of which
   // spatial ranges its current camera actually submits.
   function spatialResource(objects, material, update, pointResources = [], retained = null, {disposeExtra=()=>{},strokeParts=null}={}) {
-    let enabled = false, disposed = false;
+    let enabled=false,disposed=false,warmRevision=-1,warmCursor=0;
     const materials = globeMeshMaterials(objects);
     if (material)materials.add(material);
     const immutableBuffers = renderPacketBuffers(retained);
@@ -78,6 +78,17 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     }
     const resource = {
       material,update,lastUsed:performance.now(),
+      warmGpu(required=true){
+        if(!gpuPreparation)return true;
+        const revision=gpuPreparation.revision();
+        if(warmRevision!==revision){warmRevision=revision;warmCursor=0;}
+        while(warmCursor<objects.length){
+          const mesh=objects[warmCursor],texture=mesh.material?.uniforms?.pointCoordinates?.value;
+          if(!gpuPreparation.prepare(mesh,texture?[texture]:[],required))return false;
+          warmCursor++;
+        }
+        return true;
+      },
       setOrder(order,span=0){
         if(strokeParts){
           const step=span/Math.max(1,strokeParts.length);
@@ -227,7 +238,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
         const packet=group.rows.length===1?group.rows[0].mesh.packet:combineGlobeDrawMeshes(group.rows);
         return create(packet,group.rows[0]);
       },estimate,stage);
-      return resource?{resource,rows:group.rows}:null;
+      return resource&&resource.warmGpu()?{resource,rows:group.rows}:null;
     });
   }
   const gpuStrokesByRows=new WeakMap();
@@ -243,7 +254,8 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   function registerGpuStrokes(rows,role,create,stage){
     return advanceGlobeStage(stage.progress,role,gpuStrokeItems(rows),({row,key})=>{
       const packet=row.packet;
-      return useMesh(role,key,()=>create(row,packet),strokeCreationBytes(packet),stage);
+      const resource=useMesh(role,key,()=>create(row,packet),strokeCreationBytes(packet),stage);
+      return resource&&resource.warmGpu()?resource:null;
     });
   }
   const multisampling = Boolean(context.getContextAttributes().antialias);
@@ -272,7 +284,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
         multisampling:false,strokeKind:null,style:{color:'#aaaaaa',width:.55,opacity:.34}});
       graticulePacket=null;meshLedger.flush();residency.remove(graticuleStagingKey);
     }
-    if (!graticule)return false;
+    if (!graticule||!graticule.warmGpu(false))return false;
     graticule.visible=graticuleVisible;
     return true;
   }
@@ -454,7 +466,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     if (outlineCache.has(key))return;
     const outline=createGlobeOutlineCache(THREE,{scene,...data,strokeOptions,maxTextureSize:maxPointTextureSize,
       orderForChunk:(part,parts)=>6+.9*((slot===null?0:slot+1)+(order+(part+1)/(parts+1))/Math.max(1,count))/(countryCount+1),
-      residency,gpuFrameBudget,onReady:onOutlineReady,onResidencyChange:()=>{dirtyOutlineOwners.set(outline,key);}});
+      residency,gpuFrameBudget,gpuPreparation,onReady:onOutlineReady,onResidencyChange:()=>{dirtyOutlineOwners.set(outline,key);}});
     outlineCache.set(key, outline);outlineKeys.set(outline,key);dirtyOutlineOwners.set(outline,key);
   }
   function setOutlinePaint(requested, styles, color) {
@@ -512,6 +524,12 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     return {meshes:residentMeshes.size,activeSpatialResources:activeSpatialResources.size,standbySpatialResources:spatialResources.size-activeSpatialResources.size, meshResidentBytes:meshLedger.groupBytes('mesh'), meshLedger:meshLedger.stats(), meshCache:{...meshCacheStats}, gpuObjects:{geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures}, outlines:outlineCache.size, outlineResidentBytes, outlineChunks};
   }
 
+  let restorePending=false;
+  function warmActive(){
+    if(!restorePending)return true;
+    for(const resource of activeSpatialResources)if(resource!==graticule&&!resource.warmGpu())return false;
+    restorePending=false;return true;
+  }
   function update(getCuller,zoom,stats){
     for(const resource of activeSpatialResources)if(resource!==graticule)resource.update(getCuller,zoom,stats);
     const withoutGrid={...stats,graticuleDrawCalls:0};
@@ -542,5 +560,5 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     hasGraticule:()=>Boolean(graticule||graticulePacket),hasVisibleGraticule:()=>Boolean(graticule?.visible&&graticuleVisible),
     installOutlines,hasOutlines:key=>outlineCache.has(key),setOutlinePaint,update,updateOutlines,
     suppressOutlines:()=>{for(const outline of paintedOutlines)outline.suppress();},
-    trimResidency,cacheStats,restoreGpu:()=>{cancelGpuActivations();for(const outline of outlineCache.values())outline.restoreGpu();},dispose};
+    trimResidency,cacheStats,warmActive,restoreGpu:()=>{restorePending=true;cancelGpuActivations();for(const outline of outlineCache.values())outline.restoreGpu();},dispose};
 }

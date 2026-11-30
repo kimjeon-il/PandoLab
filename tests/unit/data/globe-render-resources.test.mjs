@@ -1440,3 +1440,28 @@ test('stroke batch shares compatible material and static quad within one resourc
   assert.equal(first.geometry.instanceCount,2);assert.equal(first.geometry.getAttribute('endpointIndices').version,0);
   disposeGlobeGpuResources(scene,[...views.views,b,c,d]);assert.equal(scene.children.length,0);
 });
+
+
+test('first GPU preparation uploads immutable storage once before publication and restores render state',async()=>{
+  const THREE=await import('three');
+  const {createGlobeGpuPreparation}=await import('../../../src/rendering/globe-gpu-resources.js');
+  const {createGlobeGpuFrameBudget}=await import('../../../src/rendering/globe-gpu-frame-budget.js');
+  const budget=createGlobeGpuFrameBudget({limits:{createBytes:4096,createOperations:4,maxSingleCreateBytes:4096,uploadBytes:4096,uploadOperations:1,maxSingleUploadBytes:4096}});
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.BufferAttribute(Float32Array.of(1,0,0,0,1,0,0,0,1),3));
+  geometry.setIndex([0,1,2]);geometry.setDrawRange(0,3);
+  const mesh=new THREE.Mesh(geometry,new THREE.ShaderMaterial()),parent=new THREE.Scene();parent.add(mesh);mesh.visible=false;
+  const texture={image:{data:new Uint8Array(32)}};
+  let target=null,draws=0,compiles=0,uploads=0;
+  const renderer={autoClear:true,getRenderTarget:()=>target,setRenderTarget:value=>{target=value;},
+    initTexture:()=>{uploads++;},compile:(scene)=>{assert.equal(target,null);assert.equal(scene.children[0].material,mesh.material);compiles++;},
+    render:scene=>{assert.ok(target);assert.equal(scene.children.length,1);assert.equal(scene.children[0].geometry,geometry);assert.equal(scene.children[0].material.colorWrite,false);draws++;}};
+  const prepare=createGlobeGpuPreparation(THREE,{renderer,camera:new THREE.PerspectiveCamera(),gpuFrameBudget:budget});
+  budget.beginFrame(1);assert.equal(prepare.prepare(mesh,[texture]),false);assert.equal(uploads,1);assert.equal(draws,0);
+  budget.beginFrame(2);assert.equal(prepare.prepare(mesh,[texture]),true);assert.equal(draws,1);assert.equal(compiles,1);
+  assert.equal(prepare.prepare(mesh,[texture]),true);assert.equal(draws,1);assert.equal(uploads,1);assert.equal(compiles,1);
+  assert.equal(target,null);assert.equal(renderer.autoClear,true);assert.equal(mesh.parent,parent);assert.equal(mesh.visible,false);assert.deepEqual(geometry.drawRange,{start:0,count:3});
+  prepare.restore();budget.beginFrame(3);assert.equal(prepare.prepare(mesh,[texture]),false);
+  budget.beginFrame(4);assert.equal(prepare.prepare(mesh,[texture]),true);assert.equal(draws,2);assert.equal(uploads,2);
+  prepare.dispose();geometry.dispose();mesh.material.dispose();
+});
