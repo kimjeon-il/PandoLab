@@ -143,7 +143,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   const {buildGlobePreviewAssets}=await import('./globe-preview-assets.mjs');
   const globe=await buildGlobePreviewAssets({territorial:territorial.value,physical:physicalCatalog,
    prepared:metadata[resource('preparedMeshes')],hydro:metadata[resource('rivers')],hydroPath:resource('rivers'),
-   month:startupGeometryPacks.month,readPinnedData,readPinnedDataBatch,boundarySeed:prepared,computeLabelAnchor,d3Source,
+   month:startupGeometryPacks.month,readPinnedData,readPinnedDataBatch,boundarySeed:prepared,computeLabelAnchor,
    readGeometryAssets:files=>readBuiltinGeometryPackInputs(territorialPath,files,readPinnedData,readPinnedDataBatch)});
   globePreview={...globe.preview,moduleUrl:'assets/vendor/three/three.module.js'};
   for(const [path,bytes] of globe.assets)generated(path,bytes,'viewer');

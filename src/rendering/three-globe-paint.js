@@ -56,6 +56,7 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
   function restore() {
     countryTextureUploaded=false;countryPendingFull=true;texture.clearUpdateRanges();
     hydroUploaded=false;hydroPendingFull=true;hydroDirtySlots.clear();borderPaintDirty=true;borderUploaded=false;
+    if(loadingTexture)loadingDirty=true;
   }
   function setCountryPaint(paint, {full = false} = {}) {
     // Keep unconsumed full and partial writes across deferred frames.
@@ -113,7 +114,54 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
     hydroDirtySlots.clear();return true;
   }
 
-  const countryUniforms={objectColors:{value:texture},objectSize:{value:new THREE.Vector2(countryWidth,countryHeight)}};
+  const loadingCountry={value:false},loadingLandColor={value:new THREE.Color()};
+  const countryUniforms={objectColors:{value:texture},objectSize:{value:new THREE.Vector2(countryWidth,countryHeight)},loadingCountry,loadingLandColor};
+  // Only the historical slot mask is temporary. The canonical paint bytes
+  // remain untouched, and the pulse changes one uniform, not the texture.
+  let loadingTexture=null,loadingBytes=null,loadingSlots=null,loadingDirty=false;
+  function reviseLoadingVisibility(before,after){
+    for(let slot=0;slot<countryCount;slot++)if(Boolean(before(slot))!==Boolean(after(slot)))
+      countrySlotRevisions[slot]=++countryVisibilityRevision;
+  }
+  function setLoadingPaint(slots,color){
+    if(!loadingTexture){
+      if(!gpuFrameBudget.admitCreate(channels.byteLength,1))return false;
+      loadingBytes=new Uint8Array(channels.length);
+      loadingTexture=createGlobeDataTexture(THREE,loadingBytes,countryWidth,countryHeight);
+      loadingTexture.colorSpace=THREE.SRGBColorSpace;
+      residency.set(loadingBytes,{buffers:renderPacketBuffers([loadingBytes]),extraBytes:loadingBytes.byteLength,protected:true});
+      loadingDirty=true;
+    }
+    if(loadingSlots!==slots){
+      const active=new Set(slots);
+      // Do not mutate an active CPU mask until its replacement upload is admitted.
+      if(!gpuFrameBudget.admitUpload(loadingBytes.byteLength,1))return false;
+      if(loadingCountry.value)reviseLoadingVisibility(slot=>loadingBytes[slot*4+3],slot=>active.has(slot));
+      loadingBytes.fill(0);
+      for(const slot of active)if(slot>=0&&slot<countryCount)loadingBytes[slot*4+3]=255;
+      loadingSlots=slots;
+      loadingTexture.needsUpdate=true;renderer.initTexture(loadingTexture);loadingDirty=false;
+    }else if(loadingDirty){
+      if(!gpuFrameBudget.admitUpload(loadingBytes.byteLength,1))return false;
+      loadingTexture.needsUpdate=true;renderer.initTexture(loadingTexture);loadingDirty=false;
+    }
+    if(!loadingCountry.value){
+      reviseLoadingVisibility(slot=>channels[slot*4+3],slot=>loadingBytes[slot*4+3]);
+      loadingCountry.value=true;countryUniforms.objectColors.value=loadingTexture;
+    }
+    loadingLandColor.value.set(color);
+    return true;
+  }
+  function endLoadingPaint(){
+    if(!loadingCountry.value)return;
+    reviseLoadingVisibility(slot=>loadingBytes[slot*4+3],slot=>channels[slot*4+3]);
+    loadingCountry.value=false;countryUniforms.objectColors.value=texture;
+  }
+  function releaseLoadingPaint(){
+    endLoadingPaint();
+    if(loadingTexture){residency.remove(loadingBytes);loadingTexture.dispose();}
+    loadingTexture=loadingBytes=loadingSlots=null;loadingDirty=false;
+  }
   residency.set(channels,{buffers:renderPacketBuffers([channels,hydroBytes,borderBytes,countrySlotRevisions,borderSlotRevisions]),
     extraBytes:channels.byteLength+hydroBytes.byteLength+borderBytes.byteLength,protected:true});
   function setHiddenBorders(hiddenBorders){
@@ -128,13 +176,13 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
     return country&&hydro&&borders&&countryTextureUploaded&&hydroUploaded;
   }
   function dispose(){
-    residency.remove(channels);waterMeshes.clear();
+    releaseLoadingPaint();residency.remove(channels);waterMeshes.clear();
     texture.dispose();hydroTexture.dispose();borderTexture.dispose();hydroCopier.dispose();
   }
   return {countryUniforms,borderUniforms,hydroUniforms,hydroStyles,
-    countryVisibility:{revision:()=>countryVisibilityRevision,slotRevision:slot=>countrySlotRevisions[slot]??0,visible:slot=>slot<0||slot>=countryCount||channels[slot*4+3]!==0},
+    countryVisibility:{revision:()=>countryVisibilityRevision,slotRevision:slot=>countrySlotRevisions[slot]??0,visible:slot=>slot<0||slot>=countryCount||(loadingCountry.value?loadingBytes:channels)[slot*4+3]!==0},
     borderVisibility:{revision:()=>borderVisibilityRevision,slotRevision:slot=>borderSlotRevisions[slot]??0,visible:slot=>slot<0||slot>=borderCount||borderBytes[slot]!==0},
-    setCountryPaint,setHydroPaint,setHiddenBorders,restore,flush,dispose,
+    setCountryPaint,setHydroPaint,setHiddenBorders,restore,flush,dispose,setLoadingPaint,endLoadingPaint,releaseLoadingPaint,
     ready:()=>countryTextureUploaded&&hydroUploaded&&!countryPendingFull&&!hydroPendingFull&&!countryDirtySlots.size&&!hydroDirtySlots.size&&!borderPaintDirty,
     setWaterMeshes:rows=>{waterMeshes=rows;waterPaintDirty=true;},
     invalidateWaterPaint:()=>{waterPaintDirty=true;},

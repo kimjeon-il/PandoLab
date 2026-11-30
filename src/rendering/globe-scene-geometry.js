@@ -2,6 +2,7 @@ import { normalizeObjectRef } from '../document/object-ref-identity.js';
 import { featureGeometryReference } from '../geometry/geometry-version-store.js';
 import { createGlobeTemporalPresentation } from './globe-temporal-presentation.js';
 import { globeChunkSetContains, reuseGlobeTerritorialCoverage, reuseGlobePhysicalCoverage } from './globe-view-mesh-assets.js';
+import { catalogCovers } from './globe-view-planner.js';
 
 export function globeFeatureRefs(rows){return new Map(rows.map(row=>[String(row.id),featureGeometryReference(row)]));}
 
@@ -111,7 +112,8 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
       prefetchTerritoryPlan=plan;prefetchPhysical=physicalTarget;retainCpuResources();
       const [base,physical]=await preparePair(admission,reused,{signal:controller.signal});
       if (!requestCurrent('country-prefetch', controller)||!isCurrent()||epoch!==readGeneration())throw new DOMException('Territorial preparation superseded','AbortError');
-      preparedDate={month,generation:epoch,base,physical};retainCpuResources();
+      preparedDate={month,generation:epoch,base,physical,territories:prepared,selection,visibility};retainCpuResources();
+      invalidate('three-startup-geometry-ready');
       return true;
     }catch (error) {
       if (requestCurrent('country-prefetch',controller)) {
@@ -121,6 +123,16 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
       }
       throw error;
     }finally {controller.abort(); finishRequest('country-prefetch', controller);}
+  }
+  // Only an admitted pair covering the current camera and historical date
+  // can be used for the startup presentation. It never certifies readiness.
+  function initialPreviewPair(){
+    const row=preparedDate;
+    if(!row||row.generation!==readGeneration()||row.month!==state.timelineCursor)return null;
+    const identity=row.physical.spec.identity;
+    if(!catalogCovers(row.selection,planner.catalogRequest(row.territories,identity,row.visibility,0)))return null;
+    const required=admitView(row.territories,identity,row.visibility,row.selection);
+    return baseWithinAdmission(row.base,required)&&physicalWithinAdmission(row.physical,required)?row:null;
   }
   let territorialRequest = 0;
   async function setTerritorialFeatures(rows,options={}) {
@@ -269,7 +281,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   return Object.freeze({get territories(){return territories;},get activeSlots(){return activeSlots;},get activeSlotByKey(){return activeSlotByKey;},
     get features(){return features;},get basePrepared(){return basePrepared;},get physical(){return physical;},get pendingView(){return pendingView;},
     get publishedBase(){return publishedBase;},get publishedPhysical(){return publishedPhysical;},get publishedPlanRevision(){return publishedPlanRevision;},
-    preparePhysicalContext,prepareDatedTerritories,setTerritorialFeatures,releasePreparedStartupResources,ensureViewportGeometry,publishedCoverage,discardObsoleteViewportPreparation,
+    preparePhysicalContext,prepareDatedTerritories,initialPreviewPair,setTerritorialFeatures,releasePreparedStartupResources,ensureViewportGeometry,publishedCoverage,discardObsoleteViewportPreparation,
     retainCpuResources,publish,clearPending,clearPendingView:()=>{pendingView=null;},restorePublished,clearFeatures:()=>{features=null;},
     resetTemporal:()=>temporalInputs.reset(),temporalStats:()=>({...temporalStats,...temporalReuse}),dispose});
 }

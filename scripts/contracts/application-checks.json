@@ -18,6 +18,7 @@
         "tests/unit/data/core-metadata-pages.test.mjs",
         "tests/unit/data/globe-camera.test.mjs",
         "tests/unit/data/globe-mesh.test.mjs",
+        "tests/unit/data/globe-initial-pulse.test.mjs",
         "tests/unit/data/globe-render-resources.test.mjs",
         "tests/unit/data/globe-temporal-assets.test.mjs",
         "tests/unit/data/globe-preview-identity.test.mjs",
