@@ -194,29 +194,39 @@ export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, 
 export const GLOBE_STROKE_VIEW_BYTES=2048; // estimated object/VAO metadata, not buffer bytes
 export function createGlobeStrokeRangeViews(THREE,mesh,index){
   const starts=globeDrawRangeStarts(index),views=[mesh],byFirst=new Map([[0,mesh]]),source=mesh.geometry;
-  for(let i=1;i<starts.length-1;i++){
-    const first=starts[i];
-    const geometry=new THREE.InstancedBufferGeometry();
-    geometry.setIndex(source.index);
+  let order=mesh.renderOrder,span=0;
+  function orderAt(first){return order+span*first/Math.max(1,index.count);}
+  function get(first){
+    let view=byFirst.get(first);if(view)return view;
+    let lo=0,hi=starts.length-1;
+    while(lo<hi){const mid=(lo+hi)>>1;if(starts[mid]<first)lo=mid+1;else hi=mid;}
+    if(starts[lo]!==first||lo>=starts.length-1)throw Error('Missing immutable stroke range start');
+    // Create a fixed binding view only when its source offset is first used.
+    // All actual arrays, index and material are the already owned objects.
+    const geometry=new THREE.InstancedBufferGeometry();geometry.setIndex(source.index);
     for(const [name,attribute] of Object.entries(source.attributes)){
       if(!attribute.isInstancedBufferAttribute){geometry.setAttribute(name,attribute);continue;}
-      const view=new THREE.InterleavedBufferAttribute(attribute,attribute.itemSize,first*attribute.itemSize,attribute.normalized);
-      view.gpuType=attribute.gpuType;geometry.setAttribute(name,view);
+      const attributeView=new THREE.InterleavedBufferAttribute(attribute,attribute.itemSize,first*attribute.itemSize,attribute.normalized);
+      attributeView.gpuType=attribute.gpuType;geometry.setAttribute(name,attributeView);
     }
-    geometry.instanceCount=starts[i+1]-first;
-    const view=createGlobeMesh(THREE,geometry,mesh.material,mesh.renderOrder);
-    views.push(view);byFirst.set(first,view);
+    geometry.instanceCount=starts[lo+1]-first;
+    view=createGlobeMesh(THREE,geometry,mesh.material,orderAt(first));view.visible=false;
+    views.push(view);byFirst.set(first,view);return view;
   }
-  return {views,byFirst};
+  function setOrder(nextOrder,nextSpan=0){
+    order=nextOrder;span=nextSpan;
+    for(const [first,view] of byFirst)view.renderOrder=orderAt(first);
+  }
+  return {views,get,setOrder,count:starts.length-1};
 }
 
 // Only submitted views belong to the scene. Their geometry, attributes and
 // VAO identity stay stable across camera changes; range counts alone change.
-export function updateGlobeStrokeRangeViews(scene,byFirst,ranges,visible,next){
+export function updateGlobeStrokeRangeViews(scene,rangeViews,ranges,visible,next){
+  const prior=rangeViews.views.length;
   next.length=0;
   for(let i=0;i<ranges.length;i+=2){
-    const mesh=byFirst.get(ranges[i]);
-    if(!mesh)throw Error('Missing immutable stroke range view');
+    const mesh=rangeViews.get(ranges[i]);
     next.push(mesh);
   }
   for(const old of visible)old.visible=false;
@@ -226,4 +236,5 @@ export function updateGlobeStrokeRangeViews(scene,byFirst,ranges,visible,next){
   }
   for(const old of visible)if(!old.visible)scene.remove(old);
   visible.length=0;for(const mesh of next)visible.push(mesh);
+  return rangeViews.views.length-prior;
 }

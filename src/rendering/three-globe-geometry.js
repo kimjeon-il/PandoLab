@@ -65,33 +65,46 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   let activeView = null, activeTerritoryInput = null, activeBorders = [], activeBase = [], showBorders = true;
   // The logical visibility/ownership of a packet is independent of which
   // spatial ranges its current camera actually submits.
-  function spatialResource(objects, material, update, pointResources = [], retained = null, {disposeExtra=()=>{},rangeViews=false}={}) {
+  function spatialResource(objects, material, update, pointResources = [], retained = null, {disposeExtra=()=>{},strokeParts=null}={}) {
     let enabled = false, disposed = false;
     const materials = globeMeshMaterials(objects);
     if (material)materials.add(material);
     const immutableBuffers = renderPacketBuffers(retained);
+    const allObjects=()=>strokeParts?strokeParts.flatMap(part=>part.rangeViews.views):objects;
     function readFootprint() {
       const footprint=gpuResourceFootprint(objects.map(mesh=>mesh.geometry),pointResources.map(row=>row.texture),[],immutableBuffers);
-      if(rangeViews)footprint.extraBytes+=objects.length*GLOBE_STROKE_VIEW_BYTES;
+      if(strokeParts)footprint.extraBytes+=strokeParts.reduce((n,part)=>n+part.rangeViews.views.length,0)*GLOBE_STROKE_VIEW_BYTES;
       return footprint;
     }
     const resource = {
       material,update,lastUsed:performance.now(),
-      hideObjects() {for (const mesh of objects)mesh.visible=false;},
-      setOrder(order, span = 0) {objects.forEach((mesh, i) => {mesh.renderOrder = order+span*i/Math.max(1,objects.length);});},
+      hideObjects() {for (const mesh of allObjects())mesh.visible=false;},
+      setOrder(order,span=0){
+        if(strokeParts){
+          const step=span/Math.max(1,strokeParts.length);
+          strokeParts.forEach((part,i)=>part.rangeViews.setOrder(order+i*step,step));
+        }else objects.forEach((mesh,i)=>{mesh.renderOrder=order+span*i/Math.max(1,objects.length);});
+      },
       setStrokeStyle(style) {for (const material of materials) {const u = material.uniforms; if (u.radius)u.radius.value = style.width/2;if(u.strokeColor)u.strokeColor.value.set(style.color);if(u.strokeOpacity)u.strokeOpacity.value=style.opacity??style.alpha??1;}},
       get visible() {return enabled;},
       set visible(value) {
         if (disposed||enabled===Boolean(value))return;
         enabled = Boolean(value);
-        if(enabled){resource.lastUsed=performance.now();activeSpatialResources.add(resource);if(!rangeViews)for(const mesh of objects)scene.add(mesh);}
-        else {activeSpatialResources.delete(resource);for(const mesh of objects){mesh.visible=false;if(mesh.parent===scene)scene.remove(mesh);}}
+        if(enabled){resource.lastUsed=performance.now();activeSpatialResources.add(resource);if(!strokeParts)for(const mesh of objects)scene.add(mesh);}
+        else {
+          activeSpatialResources.delete(resource);
+          if(strokeParts)for(const part of strokeParts){
+            for(const mesh of part.visible){mesh.visible=false;if(mesh.parent===scene)scene.remove(mesh);}
+            part.visible.length=0;
+          }else for(const mesh of objects){mesh.visible=false;if(mesh.parent===scene)scene.remove(mesh);}
+        }
       },
       dispose() {
         if (disposed)return;
         disposed = true; activeSpatialResources.delete(resource); spatialResources.delete(resource); meshLedger.remove(resource);
-        disposeGlobeGpuResources(scene, objects, {
-          geometries:objects.map(mesh=>mesh.geometry),materials,
+        const retired=allObjects();
+        disposeGlobeGpuResources(scene,retired,{
+          geometries:retired.map(mesh=>mesh.geometry),materials,
           textures:pointResources.map(row => row.texture), afterGeometry:disposeExtra,
         });
       },
@@ -127,26 +140,26 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       }
       const mesh=createThreeGlobeStrokes(THREE,{...options,packet:drawPacket,pointUniforms:points?.uniforms,
         borderUniforms:options.baseBorder&&source.ownerGroups.length?borderUniforms:undefined});
-      const {views,byFirst}=createGlobeStrokeRangeViews(THREE,mesh,index);
-      drawParts.push({views,byFirst,direct,index,ranges:[],visible:[],next:[]});
+      const rangeViews=createGlobeStrokeRangeViews(THREE,mesh,index);
+      drawParts.push({rangeViews,direct,index,ranges:[],visible:[],next:[]});
     }
-    const resource=spatialResource(drawParts.flatMap(row=>row.views),null,(getCuller,currentZoom,stats)=>{
+    const resource=spatialResource(drawParts.map(row=>row.rangeViews.views[0]),null,(getCuller,currentZoom,stats)=>{
       stats.segments+=packet.count;stats.strokeBatches+=drawParts.length;
       const visible=currentZoom>=(options.minZoom??-2);
       const cull=getCuller(strokePadding(options,maxWidth));
       for(const part of drawParts){
-        const {views,byFirst,index,direct,ranges,visible:previous,next}=part;
-        stats.ranges+=views.length;
+        const {rangeViews,index,direct,ranges,visible:previous,next}=part;
+        stats.ranges+=rangeViews.count;
         ranges.length=0;
         if(visible)appendGlobeVisibleDrawRanges(index,cull,ranges);
         const {submitted,extra,savedDraws}=mergeGlobeDrawGaps(ranges,GLOBE_DRAW_GAP_POLICY.stroke);
-        updateGlobeStrokeRangeViews(scene,byFirst,ranges,previous,next);
+        if(updateGlobeStrokeRangeViews(scene,rangeViews,ranges,previous,next))meshLedger.mark(resource);
         stats.visibleRanges+=ranges.length/2;stats.strokeDrawCalls+=ranges.length/2;
         stats.submittedSegments+=submitted;stats.mergedGapSegments+=extra;stats.savedDrawCalls+=savedDraws;
         if(direct)stats.directStrokeSegments+=submitted;
       }
       return true;
-    },pointResources,packet,{rangeViews:true,disposeExtra:()=>strokeResources[options.strokeKind]?.delete(resource)});
+    },pointResources,packet,{strokeParts:drawParts,disposeExtra:()=>strokeResources[options.strokeKind]?.delete(resource)});
     if(options.strokeKind)strokeResources[options.strokeKind].add(resource);
     return resource;
   }
@@ -238,7 +251,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     style:riverStyle, cameraUniforms, viewport, margin, multisampling, hydroUniforms});
   function strokeCreationBytes(packet) {
     return packet.points.byteLength+packet.count*16+Math.min(packet.count,2048)*48+4096+
-      packet.spatialParts.reduce((sum,part)=>sum+globeDrawRangeCount(part.index)*GLOBE_STROKE_VIEW_BYTES,0);
+      packet.spatialParts.length*GLOBE_STROKE_VIEW_BYTES;
   }
   const countryStrokeStyle = {...palette.strokes.country};
   const strokeOptions = {style:countryStrokeStyle, cameraUniforms, viewport, margin, multisampling, strokeKind:'country'};
@@ -502,6 +515,8 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     for(const resource of activeSpatialResources)if(resource!==graticule)resource.update(getCuller,zoom,stats);
     const withoutGrid={...stats,graticuleDrawCalls:0};
     updateGraticule(getCuller,zoom,stats);
+    // First-use binding metadata is accounted before optional allocations.
+    meshLedger.flush();
     if(!graticuleVisible)Object.assign(stats,withoutGrid);
     return withoutGrid;
   }

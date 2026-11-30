@@ -61,7 +61,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
   function disposeGpu(chunk) {
     const gpu=chunk.gpu;
     if(!gpu)return;
-    disposeGlobeGpuResources(scene,gpu.views,{textures:gpu.texture?[gpu.texture.texture]:[]});
+    disposeGlobeGpuResources(scene,gpu.rangeViews.views,{textures:gpu.texture?[gpu.texture.texture]:[]});
     chunk.gpu=null;markChunk(chunk);
   }
   function evictChunk(chunk) {
@@ -120,7 +120,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     const partition=partitions[chunk.id],part=partition.packet,direct=useDirectGlobeStrokeAttributes(part);
     // A chunk's exact coordinate dictionary is compacted once, independently
     // of the selected owners or camera. All range views share its buffers.
-    const bytes=part.count*(direct?104:144)+4096+globeDrawRangeCount(partition.index)*GLOBE_STROKE_VIEW_BYTES;
+    const bytes=part.count*(direct?104:144)+4096+GLOBE_STROKE_VIEW_BYTES;
     if(chunk.failure&&!chunk.failure.allow(chunk.id,false))return null;
     // A deferred GPU operation must not evict standby caches to reserve bytes.
     if(gpuFrameBudget&&!gpuFrameBudget.admitCreate(bytes,1))return null;
@@ -141,9 +141,10 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
       const mesh=createThreeGlobeStrokes(THREE,{...options,order:orderForChunk(chunk.id,partitions.length),
         packet:drawPacket,pointUniforms:texture?.uniforms});
       mesh.material.uniforms.strokeColor.value=strokeColor;
-      const {views,byFirst}=createGlobeStrokeRangeViews(THREE,mesh,partition.index);
-      for(const view of views)view.visible=false;
-      chunk.gpu={views,byFirst,texture,direct,visible:[],next:[]};
+      const rangeViews=createGlobeStrokeRangeViews(THREE,mesh,partition.index);
+      rangeViews.setOrder(mesh.renderOrder,orderForChunk(chunk.id+1,partitions.length)-mesh.renderOrder);
+      mesh.visible=false;
+      chunk.gpu={rangeViews,texture,direct,visible:[],next:[]};
       chunk.failure?.clear();chunk.failure=null;
       createdChunks++;markChunk(chunk);
       // Protect the new geometry before releasing its temporary reservation.
@@ -163,18 +164,18 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
       if(!submitted){hideMesh(chunk);continue;}
       const gpu=chunk.gpu??(residentOnly?null:ensureGpu(chunk));
       if(!gpu)continue;
-      const {byFirst,visible,direct,next}=gpu,wasVisible=visible.length>0;
-      updateGlobeStrokeRangeViews(scene,byFirst,ranges,visible,next);
+      const {rangeViews,visible,direct,next}=gpu,wasVisible=visible.length>0;
+      const created=updateGlobeStrokeRangeViews(scene,rangeViews,ranges,visible,next);
       stats.visibleRanges+=ranges.length/2;stats.strokeDrawCalls+=ranges.length/2;
       stats.submittedSegments+=submitted;if(direct)stats.directStrokeSegments+=submitted;
-      if(!wasVisible){chunk.lastUsed=lastUsed=performance.now();markChunk(chunk);syncChunk(chunk,true);}
+      if(!wasVisible||created){chunk.lastUsed=lastUsed=performance.now();markChunk(chunk);syncChunk(chunk,true);}
     }
   }
   function chunkFootprint(chunk){
     const gpu=chunk.gpu;
-    const row=gpuResourceFootprint(gpu?.views.map(mesh=>mesh.geometry)??[],
+    const row=gpuResourceFootprint(gpu?[gpu.rangeViews.views[0].geometry]:[],
       gpu?.texture?[gpu.texture.texture]:[],[chunk.mask]);
-    row.extraBytes+=chunk.roles.size*48+96+(gpu?.views.length??0)*GLOBE_STROKE_VIEW_BYTES;
+    row.extraBytes+=chunk.roles.size*48+96+(gpu?.rangeViews.views.length??0)*GLOBE_STROKE_VIEW_BYTES;
     return row;
   }
   function footprint() {

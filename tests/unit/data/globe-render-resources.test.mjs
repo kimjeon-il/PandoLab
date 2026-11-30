@@ -1065,8 +1065,12 @@ test('stroke range views share immutable instance storage and account for it onl
   geometry.setAttribute('ownerGroup',owners);geometry.instanceCount=9;
   const mesh=new THREE.Mesh(geometry,new THREE.ShaderMaterial());
   const starts=Uint32Array.of(0,3,8,9);
-  const {views,byFirst}=createGlobeStrokeRangeViews(THREE,mesh,{count:9,drawRanges:{starts}});
-  assert.equal(byFirst.get(8),views[2]);assert.equal(views.length,3);assert.equal(views[0],mesh);
+  const rangeViews=createGlobeStrokeRangeViews(THREE,mesh,{count:9,drawRanges:{starts}}),{views}=rangeViews;
+  assert.equal(views.length,1);assert.equal(views[0],mesh);
+  rangeViews.setOrder(5,.3);
+  const middle=rangeViews.get(3),last=rangeViews.get(8);
+  assert.equal(rangeViews.get(3),middle);assert.equal(rangeViews.get(8),last);assert.equal(views.length,3);
+  assert.ok(views[0].renderOrder<middle.renderOrder&&middle.renderOrder<last.renderOrder);
   for(let i=1;i<views.length;i++){
     const target=views[i].geometry,attribute=target.getAttribute('endpointIndices');
     assert.equal(attribute.data,endpoints);assert.equal(attribute.offset,starts[i]*2);
@@ -1077,14 +1081,18 @@ test('stroke range views share immutable instance storage and account for it onl
   assert.equal(views[2].geometry.instanceCount,1);
   assert.equal(gpuResourceFootprint(views.map(row=>row.geometry)).extraBytes,gpuResourceFootprint([geometry]).extraBytes);
   const scene=new THREE.Scene(),visible=[],next=[],original=endpoints.array.slice();
-  updateGlobeStrokeRangeViews(scene,byFirst,[0,3,8,9],visible,next);
+  const lazy=createGlobeStrokeRangeViews(THREE,new THREE.Mesh(geometry,mesh.material),{count:9,drawRanges:{starts}});
+  assert.equal(updateGlobeStrokeRangeViews(scene,lazy,[8,9],visible,next),1);
+  assert.equal(lazy.views.length,2);assert.equal(updateGlobeStrokeRangeViews(scene,lazy,[8,9],visible,next),0);
+  updateGlobeStrokeRangeViews(scene,lazy,[],visible,next);
+  updateGlobeStrokeRangeViews(scene,rangeViews,[0,3,8,9],visible,next);
   assert.deepEqual(scene.children,[views[0],views[2]]);
-  updateGlobeStrokeRangeViews(scene,byFirst,[3,9],visible,next);
+  updateGlobeStrokeRangeViews(scene,rangeViews,[3,9],visible,next);
   assert.deepEqual(scene.children,[views[1]]);assert.equal(views[1].geometry.instanceCount,6);
-  updateGlobeStrokeRangeViews(scene,byFirst,[0,9],visible,next);
+  updateGlobeStrokeRangeViews(scene,rangeViews,[0,9],visible,next);
   assert.deepEqual(scene.children,[views[0]]);assert.equal(views[0].geometry.instanceCount,9);
   assert.deepEqual(endpoints.array,original);assert.equal(endpoints.version,0);assert.equal(owners.version,0);
-  for(const view of views){scene.remove(view);view.geometry.dispose();}mesh.material.dispose();
+  for(const view of [...views,...lazy.views.slice(1)]){scene.remove(view);view.geometry.dispose();}mesh.material.dispose();
 });
 
 

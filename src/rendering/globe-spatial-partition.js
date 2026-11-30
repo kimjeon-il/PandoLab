@@ -148,7 +148,7 @@ function mortonCode(bounds) {
 // source ID. Preserve painter order between distinct owner runs when
 // rendering colors may differ (territories, lakes, highlighted rivers).
 export const GLOBE_DRAW_RANGE_POLICY=Object.freeze({maxPrimitives:512,minPrimitives:32,maxSpan:.025});
-export const GLOBE_DRAW_GAP_POLICY=Object.freeze({mesh:512,stroke:256,maxExtraRatio:1/8});
+export const GLOBE_DRAW_GAP_POLICY=Object.freeze({mesh:512,stroke:512,maxExtraRatio:1/4});
 
 // Variable-length, source-contiguous leaves from the same bounds pass as
 // Morton sorting. A small lower bound prevents fragmented/long primitives
