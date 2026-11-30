@@ -19,7 +19,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   let preparedDate=null,prefetchTerritoryPlan=null,prefetchPhysical=null,publishedPhysical=null,publishedBase=null,basePrepared=null,pendingView=null,physical=null;
   let publishedPlanRevision=0,features=null,territories=baseTerritories,activeSlots=new Set(baseTerritories.slots);
   let pendingViewOptional=false,viewportDemand='unknown';
-  const navigationRequests={starts:0,requiredStarts:0,marginStarts:0,retained:0,superseded:0,completed:0,cachedOnly:0};
+  const navigationRequests={starts:0,requiredStarts:0,marginStarts:0,retained:0,superseded:0,completed:0,cachedOnly:0,synchronousLodPairs:0};
   let activeSlotByKey=new Map(baseTerritories.slots.map(slot=>[refs[slot].key,slot]));
   const baseWithinAdmission=(candidate,admission)=>candidate?.context===admission.context&&globeChunkSetContains(candidate.plan,admission.base);
   const physicalWithinAdmission=(candidate,admission)=>candidate&&physicalAssets.covers(candidate.plan,admission.physical);
@@ -230,6 +230,29 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
     const hasCoverage=covered||Boolean(retained);
     const target=hasCoverage?admission.margin:admission;
     const key=planKey(target);
+    const lodTransition=ready&&!framePreserved&&!temporalPending&&publishedPhysical&&publishedPhysical.plan.lod!==admission.lod;
+    // A revisited LOD need not wait for Promise.all over already decoded
+    // geometry. Reuse only a COMPLETE pair proven by this exact plan,
+    // and protect both halves before abandoning an obsolete lease.
+    // When the identical request is already running, let its normal
+    // completion publish the pair rather than repeatedly scanning cache.
+    if(lodTransition&&!hasCoverage&&(!pendingView||planKey(pendingView)!==key)&&
+        territorialAssets.prepareCached&&physicalAssets.prepareCached){
+      const reused=reusePair(admission);
+      const parts=reused.base?.parts??territorialAssets.prepareCached(admission.base);
+      const water=parts&&(reused.physical??physicalAssets.prepareCached(admission.physical));
+      if(parts&&water){
+        basePrepared=reused.base??{plan:admission.base,parts,context:admission.context};
+        physical=water;onPickingChanged();viewFailures.clear();
+        const obsolete=!!pendingView;
+        pendingView=null;pendingViewOptional=false;retainCpuResources();
+        if(!reused.base)territorialAssets.claimCached?.(admission.base);
+        if(!reused.physical)physicalAssets.claimCached?.(water);
+        if(obsolete){cancelRequest('view-geometry');navigationRequests.superseded++;}
+        navigationRequests.synchronousLodPairs++;
+        return true;
+      }
+    }
     // Keep one bounded compatible optional plan until it finishes, while
     // the current view is covered. Required coverage can still supersede
     // it immediately with an exact consumer of the same packet reads.

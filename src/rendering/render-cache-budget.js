@@ -195,6 +195,17 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
     });
     return consume(key, entry, signal);
   }
+  // Called only after a complete synchronous pair has been proved ready
+  // and leased. Borrowed speculative packets become ordinary foreground
+  // hits without a new promise, decoder task or network request.
+  function claimReady(key){
+    const entry=entries.get(key);
+    if(!entry||entry.pending)return false;
+    counters.hits++;
+    if(entry.speculativeOnly){entry.speculativeOnly=false;counters.speculativePromotions++;}
+    if(warm.delete(key))warmBytes-=entry.bytes;
+    entry.lastUsed=performance.now();sync(key,entry);return true;
+  }
   function retain(keys) {
     const next=keys instanceof Set?keys:new Set(keys),changed=new Set();
     if(retained.size===next.size&&[...retained].every(key=>next.has(key)))return;
@@ -223,7 +234,7 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
     speculativeByteBudget:Number.isFinite(speculativeByteBudget)?speculativeByteBudget:null,
     speculativeEntryLimit:Number.isFinite(speculativeEntryLimit)?speculativeEntryLimit:null,byteBudget, entryLimit, ...counters};}
   function dispose() {disposed = true; for (const [key, entry] of entries)remove(key, entry, {abort:true, notify:false}); retained.clear(); standby.clear();}
-  return Object.freeze({read,promote, retain, holdWarm, releaseWarm,cancelUnused, memoryEntries, has:key => entries.has(key),
+  return Object.freeze({read,promote,claimReady, retain, holdWarm, releaseWarm,cancelUnused, memoryEntries, has:key => entries.has(key),
     // Synchronous optional GPU warming never starts I/O or changes recency.
     peek(key){const entry=entries.get(key);return entry&&!entry.pending?entry.value:undefined;},
     packetState:key=>{const entry=entries.get(key);return !entry?'missing':entry.pending?'pending':'ready';},canSpeculate,stats, dispose});

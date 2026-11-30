@@ -86,5 +86,19 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
   function retain(plans) {retained = plans.filter(Boolean); refresh();}
   function dispose() {disposed = true; contexts.clear(); pending.clear(); retained = []; files.dispose();}
   const peek=row=>{const value=files.peek(keyOf(row));return value===undefined?null:{...row,[row.kind==='stroke'?'packet':'mesh']:value};};
-  return Object.freeze({createDescriptor,plan, prepare, covers, warm, peek, packetState:row=>files.packetState(keyOf(row)), releaseWarm:() => files.releaseWarm(),cancelUnused:files.cancelUnused,promote:(plan,priority)=>{for(const row of plan.rows)files.promote(keyOf(row),priority);},retain, memoryEntries:files.memoryEntries, stats:() => ({...files.stats(), contexts:contexts.size}), dispose});
+  function prepareCached(target){
+    if(disposed)return null;
+    const existing=contexts.get(target.key);if(existing)return existing;
+    const parts=[];
+    for(const row of target.rows){const part=peek(row);if(!part)return null;parts.push(part);}
+    const n=target.waters.length,m=n+target.lakes.length;
+    const waters=parts.slice(0,n),lakes=parts.slice(n,m),riverChunks=parts.slice(m);
+    const plan=Object.freeze({...target,waters,lakes,riverChunks,rows:parts});
+    return Object.freeze({spec:target.spec,plan,waters,lakes,riverChunks});
+  }
+  function claimCached(value){
+    for(const row of value.plan.rows)files.claimReady(keyOf(row));
+    contexts.delete(value.plan.key);contexts.set(value.plan.key,value);refresh();
+  }
+  return Object.freeze({createDescriptor,plan, prepare,prepareCached,claimCached,covers, warm, peek, packetState:row=>files.packetState(keyOf(row)), releaseWarm:() => files.releaseWarm(),cancelUnused:files.cancelUnused,promote:(plan,priority)=>{for(const row of plan.rows)files.promote(keyOf(row),priority);},retain, memoryEntries:files.memoryEntries, stats:() => ({...files.stats(), contexts:contexts.size}), dispose});
 }
