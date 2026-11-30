@@ -14,7 +14,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
   const graticuleNeeded=()=>state.backgroundSettings?.graticule!==false&&state.resourceCapabilities?.graticule!==false;
   const gridBudgetRows=[{role:'graticule',kind:'stroke',spec:spec.graticule}];
   const lineFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-line-memory-recovered')});
-  const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0,lodTransitionPreviewFrames:0,lodTransitionHeldFrames:0};
+  const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0,lodTransitionPreviewFrames:0,lodTransitionHeldFrames:0,eagerLodPreparations:0,exactLodAdmissions:0};
   let drawnFrame=null,lastAdmission=null,gpuPairPreparing=false,drawCount=0;
   let initialGlobeFrame=null,initialGlobeDrawCount=0,initialGlobeFailureContext=-1;
   function prepareInitialPreview({contextRevision,disposed,lost,surface,camera,viewport}){
@@ -37,6 +37,26 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       if (result==='permanent')reportError(error, label+'을 불러오지 못했습니다.','PL-THREE-LINE-LAYER-001');
     }).finally(() => finishRequest(name, controller));
     return false;
+  }
+  // After an asynchronous required catalog completes, start its exact
+  // geometry work without waiting for another requestAnimationFrame.
+  // The caller verifies that no unprocessed camera input superseded it.
+  // All ordinary geometry admission and error recovery remain in place.
+  function prepareRequiredLodGeometry(selection){
+    const {ready,lost,error,disposed,framePreserved,camera,viewport}=readContext();
+    if(!ready||lost||error||disposed||framePreserved||!camera||!viewport||
+        !input.isMoving()||!geometry.features||!geometry.physical||!geometry.publishedPhysical||
+        !canRetainPublishedWorld()||presentation.temporalPending()||requests.has('territory-apply')||
+        pressureRecovery.active()||residency.isUnderPressure()||
+        geometry.publishedPhysical.plan.lod===currentGeometryLod()||catalog.active!==selection||
+        !presentation.countrySourceAdmitted(geometry.territories.key))return false;
+    const identity=geometry.physical.spec.identity;
+    if(!catalogCovers(selection,catalogRequest(geometry.territories,identity,null,0)))return false;
+    const admission=metrics.run('three.eager-lod-coverage-plan',()=>admitView(geometry.territories,identity,null,selection,{requiredOnly:true}));
+    if(admission.memoryOverBudget)return false;
+    lastAdmission=admission;
+    geometry.ensureViewportGeometry(admission,null);
+    navigationStats.eagerLodPreparations++;return true;
   }
   function renderFrame(frame) {
     try {return renderFrameOnce(frame);}
@@ -152,7 +172,11 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     navigationStats.plannedFrames++;
     const selection=metrics.run('three.catalog-plan',()=>ensureViewportCatalog(geometry.territories,geometry.physical.spec.identity));
     if (!selection){geometry.noteViewportUnplanned();navigationStats.coverageDeferredFrames++;return defer(true);}
-    const targetAdmission=metrics.run('three.coverage-plan',()=>admitView(geometry.territories,geometry.physical.spec.identity,null,selection));
+    // The first publication in a new tier needs the exact viewport only.
+    // Do not calculate or admit guard geometry until that tier is visible.
+    const requiredOnly=Boolean(moving&&geometry.publishedPhysical&&geometry.publishedPhysical.plan.lod!==currentGeometryLod());
+    if(requiredOnly)navigationStats.exactLodAdmissions++;
+    const targetAdmission=metrics.run('three.coverage-plan',()=>admitView(geometry.territories,geometry.physical.spec.identity,null,selection,{requiredOnly}));
     lastAdmission=targetAdmission;
     const retained=geometry.publishedCoverage(targetAdmission);
     const usingPublished=!geometry.ensureViewportGeometry(targetAdmission,retained);
@@ -247,7 +271,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
   }
   function retry(){initialGlobeFailureContext=-1;lineFailures.clear();}
   function reset(){lineFailures.clear();drawnFrame=lastAdmission=null;gpuPairPreparing=false;}
-  return Object.freeze({renderFrame,retry,reset,discard:()=>{drawnFrame=null;},
+  return Object.freeze({renderFrame,prepareRequiredLodGeometry,retry,reset,discard:()=>{drawnFrame=null;},
     clearAdmission:()=>{lastAdmission=null;},clearGpuPair:()=>{gpuPairPreparing=false;},
     get frame(){return drawnFrame;},get lastAdmission(){return lastAdmission;},get gpuPairPreparing(){return gpuPairPreparing;},
     stats:()=>({drawCount,initialGlobeFrame,renderMemoryPlan:memoryPlanStats(),navigation:{...navigationStats,

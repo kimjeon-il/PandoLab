@@ -12,7 +12,7 @@ const emptySelection=Object.freeze({key:null,pages:[],territorialSource:null,phy
 
 /** Own the active descriptor set and its single supersedable viewport read. */
 export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
-  readHistory,readScene,onChanged,onRequiredError,onOptionalError,invalidate}){
+  readHistory,readScene,onChanged,onRequiredError,onOptionalError,invalidate,onRequiredReady=()=>{}}){
   const activeKey={},preparedKey={},standby=new Map(),speculativeStandby=new Set(),selectionBuilds=new Map();
   const speculativeCatalogLimit=Math.min(cacheBudget.neighborBytes,Math.floor(cacheBudget.totalRenderBytes*.04));
   const pages=createRenderPacketCache({byteBudget:cacheBudget.neighborBytes,entryLimit:64,residency,
@@ -291,8 +291,14 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
       const scene=readScene();
       if(scene.generation!==job.generation||scene.identity!==job.request.context.identity||scene.territories?.key!==job.territoryKey)return;
       const {needed:current,guard:inner}=navigationCatalogRequests(scene.territories,scene.identity,null,undefined,scene,true);
-      if(catalogCovers(selection,current)&&(!catalogCovers(active,current)||!catalogCovers(active,inner)&&catalogCovers(selection,inner)))activate(selection);
-      else if(keepStandby(selection,{speculative:job.optional}))counters.unusedSelectionsCached++;
+      const requiredMissing=!catalogCovers(active,current);
+      if(catalogCovers(selection,current)&&(requiredMissing||!catalogCovers(active,inner)&&catalogCovers(selection,inner))){
+        activate(selection);
+        // The accepted catalog can release mandatory geometry preparation
+        // immediately. This callback cannot certify pixels or activate GPU
+        // resources; it is not used for startup, dated or optional margins.
+        if(requiredMissing&&!job.optional)onRequiredReady(selection,scene);
+      }else if(keepStandby(selection,{speculative:job.optional}))counters.unusedSelectionsCached++;
       marginFailures.clear();
     }).catch(cause=>{
       if(pending!==job||controller.signal.aborted)return;

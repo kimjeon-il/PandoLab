@@ -361,6 +361,13 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const catalog=createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
     readHistory:()=>history.directory,readScene:()=>({generation,ready,temporalPending:presentation.temporalPending(),territories:geometry.territories,identity:geometry.physical?.spec.identity,recovering:pressureRecovery.active()}),
     onChanged:()=>{residencyDirty=true;planner.clearCatalogSelectionPlans();drawing?.clearAdmission();outlines.invalidatePlan();},
+    onRequiredReady:(selection,scene)=>{
+      // Do not start I/O for a stale processed pose while a newer raw
+      // pointer/wheel event is still queued for the next frame.
+      if(scene.generation!==generation||scene.territories!==geometry.territories||
+          failedViewport||navigation.target!==camera||input.hasPendingCameraInput())return;
+      optionalWork('eager-lod-preparation',()=>drawing.prepareRequiredLodGeometry(selection));
+    },
     onRequiredError:cause=>{if(!recoverGeometryPressure(cause))failMapPreparation(cause);},
     onOptionalError:cause=>reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH'),invalidate});
   const requests={startRequest,requestCurrent,finishRequest,cancelRequest,has:name=>requestScopes.has(name),get:name=>requestScopes.get(name)};

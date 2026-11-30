@@ -323,5 +323,7 @@ export function createGlobeViewerInput({
     pointers.clear();
   }
   return Object.freeze({attach, subscribeInput, emit, isMoving:() => moving, flushInput, advanceInertia,onFrameDeferred,onFramePresented,onFrameUnavailable,resetFrameWait,frameStats:()=>({...inputStats,pending:!!pending||!!wheel,queued:queued.length,
-    wheelTarget:wheel?.target??null,wheelAwaiting:!!wheel?.awaiting,inertiaActive:inertiaAt!==null,inertiaRemaining,inertiaDeadline}), transitionAnchor:()=>wheel?.point??null, panBy, dispose});
+    wheelTarget:wheel?.target??null,wheelAwaiting:!!wheel?.awaiting,inertiaActive:inertiaAt!==null,inertiaRemaining,inertiaDeadline}), transitionAnchor:()=>wheel?.point??null,
+    hasPendingCameraInput:()=>Boolean(pending||queued.length||wheel&&(wheel.prefix.length||Math.abs(wheel.target-(getCamera()?.view?.zoom??wheel.target))>1e-10)),
+    panBy, dispose});
 }

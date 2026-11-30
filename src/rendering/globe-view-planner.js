@@ -113,7 +113,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
   function navigationMargins(){
     return globeNavigationMargins(readView().viewport,cacheBudget);
   }
-  function admitView(prepared,identity,visibility,selection){
+  function admitView(prepared,identity,visibility,selection,{requiredOnly=false}={}){
     const {camera,viewport}=readView();
     const {historyCatalogBytes,hydroMetadataBytes,publishedBase,publishedPhysical,publishedPlanRevision,recovering,preparing}=readAdmissionState();
     const lod=currentGeometryLod();
@@ -122,7 +122,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     // hardware allocation count.
     const fixedBytes=historyCatalogBytes+selection.bytes+hydroMetadataBytes
       +estimateGlobeFramebufferBytes(viewport?.width??0,viewport?.height??0,viewport?.dpr??1);
-    const availableMargins=preparing||recovering?[]:navigationMargins().filter(padding=>catalogCovers(selection,catalogRequest(prepared,identity,visibility,padding)));
+    const availableMargins=requiredOnly||preparing||recovering?[]:navigationMargins().filter(padding=>catalogCovers(selection,catalogRequest(prepared,identity,visibility,padding)));
     const key=JSON.stringify([territorialContext(prepared,visibility,lod),identity,availableMargins,
       visibility?.lakesVisible??state.layerVisibility.lakes!==false,visibility?.riversVisible??state.layerVisibility.rivers!==false,
       strokePadding(),fixedBytes,publishedPlanRevision,selection.key,recovering,preparing]);
