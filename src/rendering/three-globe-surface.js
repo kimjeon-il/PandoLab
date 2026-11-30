@@ -84,20 +84,23 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     updateGpuCamera(globeCamera,width,height);
     if(!paint.flush())return false;
     const stats=emptySpatialStats(),getCuller=cameraCuller(globeCamera,width,height);
-    geometry.update(getCuller,globeCamera.view.zoom,stats);
+    const withoutGrid=geometry.update(getCuller,globeCamera.view.zoom,stats);
     const requiredStats={...stats};
     const allowed=kind=>allowOptional&&!optionalFaults.has('draw')&&!optionalFaults.has(kind);
-    geometry.updateOutlines(getCuller,stats,keepOutlines||allowed('outlines'),residentOnly&&!keepOutlines);
-    if(optionalFaults.has('outlines'))geometry.suppressOutlines();
+    const showOutlines=!optionalFaults.has('outlines')&&!optionalFaults.has('draw')&&(keepOutlines||allowed('outlines'));
+    geometry.updateOutlines(getCuller,stats,showOutlines,residentOnly&&!keepOutlines);
+    if(optionalFaults.has('outlines')||optionalFaults.has('draw')){
+      geometry.suppressOutlines();Object.assign(stats,requiredStats);
+    }
     if((keepLabels||allowed('labels'))&&!optionalFaults.has('labels')&&!optionalFaults.has('draw')){
       try{labels.flushUploads();}catch(cause){labels.suppress();onOptionalError('labels',cause);}
     }else if(residentOnly&&!optionalFaults.has('labels')&&!optionalFaults.has('draw'))labels.pause();
     else labels.suppress();
-    return {stats,requiredStats,allowOptional:allowOptional||keepOutlines||keepLabels,optionalFaults};
+    return {stats,requiredStats,withoutGrid,allowOptional:allowOptional||keepOutlines||keepLabels,optionalFaults};
   }
   function submitPreparedDraw(prepared){
-    const {stats,requiredStats,allowOptional,optionalFaults}=prepared;
-    preview.invalidateDraw();deferredSize.commit();spatialStats=stats;
+    const {stats,requiredStats,withoutGrid,allowOptional,optionalFaults}=prepared;
+    preview.invalidateDraw();deferredSize.commit();
     const draw=()=>renderer.render(scene,camera);
     try{draw();}
     catch(cause){
@@ -106,12 +109,12 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
       try{draw();}
       catch(gridError){
         if(!geometry.hasVisibleGraticule())throw gridError;
-        geometry.setLayerVisibility('graticule',false);stats.graticuleDrawCalls=0;
+        geometry.setLayerVisibility('graticule',false);Object.assign(stats,withoutGrid);
         onOptionalError('graticule',gridError);draw();
       }
       onOptionalError('draw',cause);
     }
-    visibleDrawCalls=renderer.info.render.calls;return true;
+    spatialStats=stats;visibleDrawCalls=renderer.info.render.calls;return true;
   }
   function drawResident(globeCamera,width,height,rows,parts,keepOutlines=false,keepLabels=false,optionalFaults=new Map()){
     if(!geometry.hasActivePair(rows,parts)||!paint.ready())return false;

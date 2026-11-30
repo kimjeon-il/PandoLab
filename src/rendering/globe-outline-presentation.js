@@ -39,7 +39,7 @@ export function createGlobeOutlinePresentation({paint,territorialAssets,planner,
       const ranked=[...targets.values()].sort((a,b)=>b.priority-a.priority||
         Number(surface.hasOutlines(b.descriptor.key))-Number(surface.hasOutlines(a.descriptor.key))||
         distance(a.descriptor,camera)-distance(b.descriptor,camera));
-      const admitted=admitGlobeOutlines(ranked.map(row=>row.descriptor),{required:requiredCost,limits:admission.limits});
+      const admitted=admitGlobeOutlines(ranked.map(row=>row.descriptor),{required:requiredCost,limits:admission.limits,resident:row=>surface.hasOutlines(row.key)});
       const kept=new Set(admitted.map(row=>row.key));
       outlineBudgetOmitted=targets.size-kept.size;outlineBudgetKey=key;
       const next=new Map(ranked.filter(row=>kept.has(row.descriptor.key)).map(row=>[row.descriptor.key,row]));

@@ -128,13 +128,17 @@ export function createGlobePressureRecovery({now=()=>globalThis.performance?.now
 
 // Only selection outlines are optional. Every eligible river, including
 // detail, is already part of required geometry in the physical plan.
-export function admitGlobeOutlines(rows,{required,limits}){
-  const admitted=[];let used=0;
+export function admitGlobeOutlines(rows,{required,limits,resident=()=>false}){
+  const kept=new Set(rows.filter(resident));
+  // Existing outline packets already occupy memory. Estimates may prevent
+  // new preparation, never withdraw resident outlines merely to fit a plan.
+  let used=[...kept].reduce((sum,row)=>sum+estimateGlobeChunkCost(row).bytes,0);
   const available=Math.max(0,limits.bytes-required.bytes);
   for(const row of rows){
+    if(kept.has(row))continue;
     const {bytes}=estimateGlobeChunkCost(row);
     if(!Number.isFinite(bytes)||bytes<0||used+bytes>available)continue;
-    admitted.push(row);used+=bytes;
+    kept.add(row);used+=bytes;
   }
-  return admitted;
+  return rows.filter(row=>kept.has(row));
 }

@@ -179,7 +179,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       },false);
     }
     function prepareFrameOutlines(admission,requiredCost,allowed){
-      if(!admission)return false;
+      if(!admission||optionalFaults.has('outlines')||optionalFaults.has('draw'))return false;
       const gridCost=gridWanted?estimateGlobePlanCost(gridBudgetRows):emptyGlobeCost();
       return optionalWork('outlines',()=>outlines.request(admission,sumGlobeCosts(requiredCost,gridCost),allowed&&!optionalFaults.has('draw')),false);
     }

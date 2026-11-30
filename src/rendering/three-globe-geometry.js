@@ -401,6 +401,10 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       for (const resource of previous) {resource.visible=false;retireMesh(resource);}
       pendingPhysicalActivation=null;
     }
+    // A cache hit can have been recorded as standby in the shared ledger.
+    // Protect every staged/active mesh before labels or outlines reserve
+    // memory; otherwise their reclaim can dispose a newly reactivated mesh.
+    meshLedger.flush();
   }
   const outlineCache = new Map(),outlineKeys=new WeakMap();
   let paintedOutlines = new Set();
@@ -466,7 +470,10 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
 
   function update(getCuller,zoom,stats){
     for(const resource of activeSpatialResources)if(resource!==graticule)resource.update(getCuller,zoom,stats);
+    const withoutGrid={...stats,graticuleDrawCalls:0};
     updateGraticule(getCuller,zoom,stats);
+    if(!graticuleVisible)Object.assign(stats,withoutGrid);
+    return withoutGrid;
   }
   function updateOutlines(getCuller,stats,allow,residentOnly){
     for(const outline of paintedOutlines){

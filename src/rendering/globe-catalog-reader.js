@@ -42,7 +42,12 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   async function readCatalogSelection(request,signal,priority=20,claim=null) {
     signal?.throwIfAborted();
     if(catalogCovers(active,request))return active;
-    const cached=standby.get(request.key);
+    // A previous padded selection is also a valid hit for a smaller
+    // required request, provided every page and physical identity match.
+    let cached=standby.get(request.key);
+    if(!cached)for(const candidate of standby.values()){
+      if(catalogCovers(candidate,request)&&(!cached||candidate.bytes<cached.bytes))cached=candidate;
+    }
     if(cached&&catalogCovers(cached,request)){
       standby.delete(cached.key);standby.set(cached.key,cached);
       counters.standbyHits++;return cached;
@@ -116,17 +121,18 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     if(covered&&readScene().ready===false)return active;
     if(catalogCovers(active,guard))return active;
     if(pending&&catalogCovers(pending.request,needed)){
-      if(!covered){
-        pending.required=true;
+      if(!covered&&pending.request.key===needed.key){
         for(const page of needed.pages)if(pages.promote(page.kind+':'+page.spec.sha256,25))counters.promotions++;
         return null;
       }
-      // Keep useful in-flight work, not a margin for a viewport already left.
-      if(catalogCovers(pending.request,guard))return active;
+      // Never await a padded Promise.all after leaving published coverage.
+      // The new exact request joins shared page reads before cancelling the
+      // old consumer; unrelated margin failures cannot block the viewport.
+      if(covered&&catalogCovers(pending.request,guard))return active;
     }
     if(covered&&(catalogCovers(active,padded)||!marginFailures.allow(padded.key,false)))return active;
     const request=covered?padded:needed,priority=covered?5:25;
-    const previous=pending,controller=new AbortController(),job={controller,request,required:!covered,generation:readScene().generation};
+    const previous=pending,controller=new AbortController(),job={controller,request,generation:readScene().generation};
     pending=job;
     if(covered)counters.marginReads++;else counters.requiredReads++;
     // Required pages join and promote margin reads without waiting for
@@ -145,7 +151,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
       const scene=readScene();
       if(scene.identity&&scene.generation===job.generation){
         const current=catalogRequest(scene.territories,scene.identity,null,0);
-        if(!catalogCovers(active,current)&&catalogCovers(request,current)){onRequiredError(cause);return;}
+        if(!catalogCovers(active,current)&&request.key===current.key){onRequiredError(cause);return;}
       }
       const result=marginFailures.fail(request.key,false,cause);
       if(result==='permanent')onOptionalError(cause);

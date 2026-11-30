@@ -208,19 +208,24 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
     const guard=admission.guard,hasGuard=covered&&globeChunkSetContains(basePrepared.plan,guard.base)&&physicalAssets.covers(physical.plan,guard.physical);
     if(hasGuard){viewFailures.clear();return true;}
     const covers=(target,required)=>target.context===required.context&&globeChunkSetContains(target.base,required.base)&&physicalAssets.covers(target.physical,required.physical);
-    if(pendingView&&pendingView.context===admission.context&&pendingView.physical.spec.identity===admission.physical.spec.identity&&
-       covers(pendingView,admission)&&(!covered||covers(pendingView,guard))){
-      if(!covered&&!retained){
+    const planKey=plan=>plan.context+'|'+basePlanKey(plan.base)+'|'+plan.physical.key;
+    const hasCoverage=covered||Boolean(retained);
+    const target=hasCoverage?admission.margin:admission;
+    const key=planKey(target);
+    if(pendingView&&covers(pendingView,admission)){
+      if(!hasCoverage&&planKey(pendingView)===key){
         territorialAssets.promote(admission.base,25);physicalAssets.promote(admission.physical,25);
+        return covered;
       }
-      return covered;
+      if(hasCoverage&&covers(pendingView,guard))return covered;
     }
-    const target=covered?admission.margin:admission;
-    const key=target.context+'|'+basePlanKey(target.base)+'|'+target.physical.key;
+    // Start a required-only consumer immediately on coverage loss. Shared
+    // packet loads are joined before the previous request is aborted.
+
     if(!viewFailures.allow(key,!covered&&!retained))return covered;
     const controller=startRequest('view-geometry'),epoch=readGeneration(),source=territories;
     pendingView=target;retainCpuResources();
-    const priority=covered?5:20;
+    const priority=hasCoverage?5:20;
     preparePair(target,reusePair(target),{signal:controller.signal,priority}).then(([nextBase,nextWater])=>{
       if(!requestCurrent('view-geometry',controller)||readGeneration()!==epoch||territories!==source)return;
       // The render path independently proves the latest camera coverage.
@@ -230,7 +235,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
       if(!requestCurrent('view-geometry',controller))return;
       controller.abort();
       const required=readFrame().lastAdmission??admission;
-      const fatal=covers(target,required)&&!publishedCoverage(required)&&
+      const fatal=planKey(target)===planKey(required)&&!publishedCoverage(required)&&
         !(baseWithinAdmission(basePrepared,required)&&physicalWithinAdmission(physical,required));
       const result=viewFailures.fail(key,fatal,cause);
       if(fatal){if(!recoverGeometryPressure(cause))failMapPreparation(cause);}
