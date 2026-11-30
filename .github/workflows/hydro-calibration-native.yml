@@ -14,10 +14,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
       - name: Build and package the calibration engine
@@ -31,7 +31,7 @@ jobs:
           else { $binary = 'build-native/hydro-calibration/native/pando-hydro-calibration' }
           node tools/gis/package-hydro-calibration.mjs --binary $binary --directory build-native/hydro-calibration/artifact
           if ($LASTEXITCODE -ne 0) { throw 'Calibration packaging failed' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: hydro-calibration-${{ matrix.os }}-${{ github.sha }}
           path: build-native/hydro-calibration/artifact/

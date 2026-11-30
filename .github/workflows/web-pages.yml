@@ -49,15 +49,15 @@ jobs:
     env:
       SKIP_DEPLOY_CHECKS: ${{ inputs.skip_checks && '1' || '0' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - name: Prepare pinned external library data
         uses: ./.github/actions/library-data
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Stage exactly the committed viewer dependency closure
         shell: bash
@@ -71,10 +71,10 @@ jobs:
         run: node tools/checks/verify-pages-identity.mjs --root . --stage "$RUNNER_TEMP/pages-site" --manifest "$RUNNER_TEMP/pages-evidence.json" --expect-commit "$GITHUB_SHA"
       # Focused Viewer browser regressions run through application-architecture.yml;
       # deployment validates committed artifacts and the actual public bytes.
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: ${{ runner.temp }}/pages-site
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: pages-evidence-${{ github.sha }}
           path: ${{ runner.temp }}/pages-evidence.json
@@ -91,10 +91,10 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
       - name: Refuse to deploy a superseded main commit
@@ -109,7 +109,7 @@ jobs:
             echo 'deploy=false' >> "$GITHUB_OUTPUT"
             echo "Superseded by $current; preserving the current site" >> "$GITHUB_STEP_SUMMARY"
           fi
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         if: steps.current.outputs.deploy == 'true'
         with:
           name: pages-evidence-${{ github.sha }}
@@ -119,11 +119,11 @@ jobs:
         run: node tools/checks/verify-pages-identity.mjs --root . --manifest "$RUNNER_TEMP/pages-verification/pages-evidence.json" --expect-commit "$GITHUB_SHA" --receipt-only
       - id: deployment
         if: steps.current.outputs.deploy == 'true'
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
       - name: Verify the actual public code and pinned data bytes
         if: steps.current.outputs.deploy == 'true'
         run: node tools/checks/verify-pages-deployment.mjs --url '${{ steps.deployment.outputs.page_url }}' --manifest "$RUNNER_TEMP/pages-verification/pages-evidence.json" --output "$RUNNER_TEMP/pages-verification/live.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always() && steps.current.outputs.deploy == 'true'
         with:
           name: pages-live-${{ github.sha }}

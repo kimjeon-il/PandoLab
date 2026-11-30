@@ -11,16 +11,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: true
           fetch-depth: 2
       - name: Mount pinned Hydro version
         uses: ./.github/actions/library-data
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Recreate immutable Worker execution closure using current source
         run: |-
@@ -28,7 +28,7 @@ jobs:
           node scripts/generate-build-metadata.mjs --check
       - name: Check Hydro provenance and published package identity
         run: node tools/checks/check-current-hydro-layout.mjs --root . --allow-retired false --out "$RUNNER_TEMP/hydro-release-proof.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: gis-hydro-metadata-refresh-evidence
           path: ${{ runner.temp }}/hydro-release-proof.json
