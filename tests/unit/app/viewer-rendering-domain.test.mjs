@@ -235,3 +235,24 @@ test('ordinary map input coalesces wheel and pointer bursts into one camera calc
     assert.equal(input.flushInput(),true);assert.equal(camera.view.zoom,21);
   }finally{input.dispose();}
 });
+
+test('the navigation pose is selected after input and before the immutable visual frame',()=>{
+  const previous=globalThis.requestAnimationFrame,queued=[],events=[];
+  globalThis.requestAnimationFrame=callback=>{queued.push(callback);return queued.length;};
+  let requested=0,pose=0,deferred=true;
+  const renderer={loaded:true,getRuntimeState:()=>({mapReady:true,moving:true,webglContextLost:false}),
+    flushInput(){requested=4;events.push('input');},
+    prepareNavigationFrame(){pose=2;events.push('pose');},
+    setSelection(){},renderFrame(frame){events.push(['draw',frame.pose]);return {deferred};},
+    canPresentVisualFrame:()=>true,commitVisualFrame(frame){events.push(['commit',frame.pose]);return true;},
+    failMapPreparation:error=>assert.fail(error),reportAncillaryError:error=>assert.fail(error)};
+  const domain=createViewerRenderingDomain({mapRenderer:renderer,selectionDomain:{snapshot:()=>({})},
+    prepareView:({frameId})=>{events.push('snapshot');return {frameId,pose};},
+    labelResources:{preparePlaces:()=>new Promise(()=>{}),beginPlaceInteraction(){},disposePlaces(){}}});
+  try{
+    domain.invalidateView('input');queued.shift()();
+    assert.equal(requested,4);assert.deepEqual(events,['input','pose','snapshot',['draw',2]]);
+    deferred=false;domain.invalidateView('ready');queued.shift()();
+    assert.deepEqual(events.slice(4),['input','pose','snapshot',['draw',2],['commit',2]]);
+  }finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
+});

@@ -80,6 +80,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   let view = {center:[15, 12], zoom:2, bearing:0, pitch:0, roll:0};
   const navigation=createGlobeNavigationFrame({createCamera:createGlobeCamera,pixelsPerDegree:referenceZoomPixelsPerDegree});
   const isNavigationMoving=()=>input.isMoving()||navigation.isPending(lastCamera);
+  let settleNavigation=false;
   const readyState = () => ({mapReady:ready&&!draftVisible, status:error||failedViewport?'error':ready&&!draftVisible?'ready':'loading'});
   const presentation = createMapPresentationSession({getGeneration:() => generation, getContextRevision:() => contextRevision,
     isDisposed:() => disposed, getReadiness:readyState, invalidateFrame:invalidate, prepareContentKey:async(rows, isCurrent) => {
@@ -201,17 +202,27 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function renderNavigationFrame(frame){
     const result=drawing.renderFrame(frame);
     if(result.navigationDeferred)navigation.defer(camera);
-    else if(result.deferred)navigation.abandonWait();
+    else if(result.deferred){
+      navigation.abandonWait();
+      if(settleNavigation&&!input.isMoving())finishNavigationInteraction();
+    }
     return result;
+  }
+  function finishNavigationInteraction(){
+    settleNavigation=false;
+    onWorldFitChange();labelContent.invalidate({countries:false});
+    deps.domains.renderingDomain.endInteraction('three-move-end');
+    invalidate('three-motion-refine');schedulePressureRecovery();
   }
   const input = createGlobeViewerInput({
     getCamera:() => navigation.target??camera, getViewport:() => viewport, setCamera:(next,options)=>setCamera(next,{...options,gesture:true}), invalidate,
     beforeMovement:()=>{cancelPressureRecoveryTimer();cancelNeighborPrefetch();},
-    onMovementStart:() => deps.domains.renderingDomain.beginInteraction('three-move'),
+    onMovementStart:() => {settleNavigation=false;deps.domains.renderingDomain.beginInteraction('three-move');},
     onMovementEnd:() => {
-      onWorldFitChange();labelContent.invalidate({countries:false});
-      deps.domains.renderingDomain.endInteraction('three-move-end');
-      invalidate('three-motion-refine');schedulePressureRecovery();
+      // The last input can be accepted after the wheel/pointer ends. Wait
+      // for that complete pose before requesting the settled place viewport.
+      if(navigation.isPending(lastCamera)){settleNavigation=true;invalidate('three-motion-refine');}
+      else finishNavigationInteraction();
     },
     signal:lifetime.signal,
   });
@@ -270,7 +281,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const pressureViewKey=()=>JSON.stringify([generation,state.timelineCursor,geometry.territories.key,
     geometry.physical?.spec.identity??null,view.center,view.zoom,view.bearing,view.pitch,view.roll,
     viewport?.width,viewport?.height,viewport?.dpr,state.layerVisibility.objects,state.layerVisibility.lakes,state.layerVisibility.rivers,bordersNeeded()]);
-  const canRestoreGeometry=()=>ready&&!disposed&&!lost&&!error&&!input.isMoving()&&!framePreserved&&!presentation.temporalPending()&&
+  const canRestoreGeometry=()=>ready&&!disposed&&!lost&&!error&&!isNavigationMoving()&&!framePreserved&&!presentation.temporalPending()&&
     !requestScopes.has('territory-apply')&&!requestScopes.has('view-geometry')&&!catalog.pending;
   function schedulePressureRecovery() {
     if (!pressureRecovery.active()||pressureRecoveryTimer!==null||!canRestoreGeometry())return;
@@ -493,9 +504,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (!firstCanonicalFrame)firstCanonicalFrame=true;
     const motion=navigation.accept(draw.camera);
     if(motion.pending)invalidate('three-navigation-next-pose');
-    else if(motion.settled&&!input.isMoving())afterPublication('navigation-settled',()=>{
-      onWorldFitChange();labelContent.invalidate({countries:false});deps.domains.renderingDomain.endInteraction('three-navigation-settled');
-    });
+    else if(settleNavigation&&!input.isMoving())afterPublication('navigation-settled',finishNavigationInteraction);
     afterPublication('frame-preservation',()=>{
       framePreserver.hide();
       const moving=isNavigationMoving(),force=first||draw.month!==publishedMonth;
