@@ -1,5 +1,4 @@
 import { describeGlobeOutlineChunks } from './globe-spatial-catalog.js';
-import { createGlobeRangeCuller } from './globe-spatial-partition.js';
 import { createRenderPacketCache, renderCacheBudget, GLOBE_NAVIGATION_CACHE_REUSE } from './render-cache-budget.js';
 import { createGlobePacketIndex } from './globe-picking.js';
 import { GLOBE_FINE_LOD, globeChunkLod, validateGlobeLodChunks } from './globe-lod.js';
@@ -7,9 +6,6 @@ import { batchGlobeStrokeDescriptors } from './globe-stroke-batches.js';
 import { fixedGlobeMeshBatches } from './globe-draw-compaction.js';
 
 const all = () => true;
-export function globeViewChunkCuller(camera, viewport, padding = 0) {
-  return camera&&viewport?createGlobeRangeCuller(camera.frame, viewport.width, viewport.height, padding):all;
-}
 const chunkKeys = new WeakMap(),chunkIdentities=new WeakMap();
 export function globeChunkContentIdentity(row){
   let key=chunkIdentities.get(row);
