@@ -433,8 +433,8 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       const {parts,physicalLayers:nextLayers,waterMeshes:nextWaterMeshes,baseRivers,detailRivers}=pendingPhysicalActivation;
       nextLayers.waters.forEach((resource,i)=>resource.setOrder(1.6+.3*i/Math.max(1,nextLayers.waters.length)));
       nextLayers.lakes.forEach((resource,i)=>resource.setOrder(2+.9*i/Math.max(1,nextLayers.lakes.length)));
-      baseRivers.forEach((resource,i)=>resource.setOrder(3+.9*i/Math.max(1,baseRivers.length)));
-      detailRivers.forEach((resource,i)=>resource.setOrder(4+.49*i/Math.max(1,detailRivers.length)));
+      baseRivers.forEach((resource,i)=>resource.setOrder(3+.9*i/Math.max(1,baseRivers.length),.9/Math.max(1,baseRivers.length)));
+      detailRivers.forEach((resource,i)=>resource.setOrder(4+.49*i/Math.max(1,detailRivers.length),.49/Math.max(1,detailRivers.length)));
       const previous=new Set(Object.values(physicalLayers??{}).flat());
       for (const [role,meshes] of Object.entries(nextLayers))for (const resource of meshes) {resource.visible=visibleLayers[role]!==false;previous.delete(resource);}
       physicalLayers=nextLayers;activePhysical=parts;activePhysicalMeshes=new Set(Object.values(nextLayers).flat());paint.setWaterMeshes(nextWaterMeshes);
