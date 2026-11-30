@@ -93,7 +93,7 @@ export function createGlobeGpuResidency(residency = null, {now = () => performan
       else {groupDelta(row.accountedGroup, -previous); groupDelta(row.group, bytes);}
       row.accounted = bytes; row.accountedGroup = row.group;
       residency?.set(resource, {...footprint, lastUsed:resource.lastUsed, protected:row.protected,
-        groups:row.group?[row.group]:[],evictionPriority:row.group==='mesh'?2:1, evict:row.evict});
+        groups:row.group?[row.group]:[],evictionPriority:row.evictionPriority??(row.group==='mesh'?2:1), evict:row.evict});
       updates++;
       if (previous!==bytes)row.onBytesChanged?.(bytes);
     }

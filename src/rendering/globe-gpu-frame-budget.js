@@ -15,6 +15,22 @@ export function globeGpuFrameLimits(totalRenderBytes=320*MiB) {
 export function createGlobeGpuFrameBudget({totalRenderBytes=320*MiB,limits=globeGpuFrameLimits(totalRenderBytes)}={}) {
   let frameId=null,creates=0,createBytes=0,uploads=0,uploadBytes=0;
   const deferred={create:0,upload:0};
+  let speculative=null;
+  const speculativeStats={runs:0,creates:0,createBytes:0,uploads:0,uploadBytes:0,declined:0};
+  const speculativeLimits={createBytes:Math.min(2*MiB,limits.createBytes),uploadBytes:Math.min(3*MiB,limits.uploadBytes),createOperations:1,uploadOperations:Math.min(2,limits.uploadOperations)};
+  function runSpeculative(work){
+    if(speculative)throw Error('Nested speculative GPU work');
+    speculative={creates:0,createBytes:0,uploads:0,uploadBytes:0};speculativeStats.runs++;
+    try{return work();}finally{speculative=null;}
+  }
+  function admitSpeculative(kind,bytes,count){
+    const operations=kind==='create'?'creates':'uploads',size=kind+'Bytes';
+    if(speculative[operations]+count>speculativeLimits[kind+'Operations']||speculative[size]+bytes>speculativeLimits[size]){
+      speculativeStats.declined++;return false;
+    }
+    speculative[operations]+=count;speculative[size]+=bytes;speculativeStats[operations]+=count;speculativeStats[size]+=bytes;
+    return true;
+  }
   function beginFrame(next) {
     if (Object.is(frameId,next))return false;
     frameId=next;creates=createBytes=uploads=uploadBytes=0;
@@ -25,6 +41,7 @@ export function createGlobeGpuFrameBudget({totalRenderBytes=320*MiB,limits=globe
   // exceeds the per-frame target. Total residency is checked independently.
   function admitCreate(bytes=0,operations=1,{required=false}={}) {
     const size=Math.max(0,Number(bytes)||0),count=Math.max(1,Math.floor(operations)||1);
+    if(speculative)return admitSpeculative('create',size,count);
     const fits=createBytes+size<=limits.createBytes&&creates+count<=limits.createOperations;
     const oversize=!creates&&createBytes===0&&count===1&&(required||size<=limits.maxSingleCreateBytes);
     if (!fits&&!oversize) {deferred.create+=count;return false;}
@@ -32,6 +49,7 @@ export function createGlobeGpuFrameBudget({totalRenderBytes=320*MiB,limits=globe
   }
   function admitUpload(bytes=0,operations=1,{required=false}={}) {
     const size=Math.max(0,Number(bytes)||0),count=Math.max(1,Math.floor(operations)||1);
+    if(speculative)return admitSpeculative('upload',size,count);
     const fits=uploadBytes+size<=limits.uploadBytes&&uploads+count<=limits.uploadOperations;
     const oversize=!uploads&&uploadBytes===0&&count===1&&(required||size<=limits.maxSingleUploadBytes);
     if (!fits&&!oversize) {deferred.upload+=count;return false;}
@@ -43,5 +61,6 @@ export function createGlobeGpuFrameBudget({totalRenderBytes=320*MiB,limits=globe
         uploadBytes:Math.max(0,limits.uploadBytes-uploadBytes),
         createOperations:Math.max(0,limits.createOperations-creates),uploadOperations:Math.max(0,limits.uploadOperations-uploads)}};
   }
-  return Object.freeze({beginFrame,admitCreate,admitUpload,stats,hasDeferred:()=>deferred.create>0||deferred.upload>0});
+  return Object.freeze({beginFrame,admitCreate,admitUpload,runSpeculative,speculativeStats:()=>({...speculativeStats,limits:{...speculativeLimits}}),
+    stats,hasDeferred:()=>deferred.create>0||deferred.upload>0});
 }

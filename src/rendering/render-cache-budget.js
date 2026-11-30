@@ -160,7 +160,7 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
       entry.controller.signal.throwIfAborted();
       if (entries.get(key)===entry) {
         if(clearOrphan(key,entry))counters.orphanCompletions++;
-        entry.pending = false; pendingCount--; entry.buffers = renderPacketBuffers(value?.packet??value);
+        entry.pending = false; pendingCount--; entry.value=value; entry.buffers = renderPacketBuffers(value?.packet??value);
         entry.extraBytes=Math.max(0,Number(estimateExtraBytes(value,key))||0);
         entry.bytes = renderBufferBytes(entry.buffers,entry.extraBytes);
         residentBytes+=entry.bytes; sync(key, entry); trim();
@@ -198,7 +198,9 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
   }
   function stats() {return {entries:entries.size, residentBytes, pending:pendingCount, cancelled,gracePending:orphans.size, warmBytes, warmEntries:warm.size, byteBudget, entryLimit, ...counters};}
   function dispose() {disposed = true; for (const [key, entry] of entries)remove(key, entry, {abort:true, notify:false}); retained.clear(); standby.clear();}
-  return Object.freeze({read,promote, retain, holdWarm, releaseWarm,cancelUnused, memoryEntries, has:key => entries.has(key), stats, dispose});
+  return Object.freeze({read,promote, retain, holdWarm, releaseWarm,cancelUnused, memoryEntries, has:key => entries.has(key),
+    // Synchronous optional GPU warming never starts I/O or changes recency.
+    peek(key){const entry=entries.get(key);return entry&&!entry.pending?entry.value:undefined;},stats, dispose});
 }
 
 // Incremental ledger: register immutable CPU backing buffers by identity,

@@ -95,7 +95,8 @@ export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, resid
       if (holdBytes)packets.holdWarm(keyOf(row), holdBytes);
     }
   }
-  return Object.freeze({plan, retain, prepare, warm, releaseWarm:() => packets.releaseWarm(),cancelUnused:packets.cancelUnused,promote:(rows,priority)=>{for(const row of rows)packets.promote(keyOf(row),priority);}, read, stats:packets.stats, dispose:packets.dispose, addDescriptors});
+  const peek=row=>{const value=packets.peek(keyOf(row));return value===undefined?null:{...row,[row.kind==='stroke'?'packet':'mesh']:value};};
+  return Object.freeze({plan, retain, prepare, warm, peek, releaseWarm:() => packets.releaseWarm(),cancelUnused:packets.cancelUnused,promote:(rows,priority)=>{for(const row of rows)packets.promote(keyOf(row),priority);}, read, stats:packets.stats, dispose:packets.dispose, addDescriptors});
 }
 /** Required coverage always bypasses optional failures. Retry a declined
   * memory reservation only after actual headroom recovers. If a retry still
