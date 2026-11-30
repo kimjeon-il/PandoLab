@@ -13,12 +13,12 @@ const emptySelection=Object.freeze({key:null,pages:[],territorialSource:null,phy
 /** Own the active descriptor set and its single supersedable viewport read. */
 export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
   readHistory,readScene,onChanged,onRequiredError,onOptionalError,invalidate}){
-  const activeKey={},preparedKey={},standby=new Map(),speculativeStandby=new Set();
+  const activeKey={},preparedKey={},standby=new Map(),speculativeStandby=new Set(),selectionBuilds=new Map();
   const pages=createRenderPacketCache({byteBudget:cacheBudget.neighborBytes,entryLimit:64,residency,
     ...GLOBE_NAVIGATION_CACHE_REUSE,estimateExtraBytes:value=>value.estimatedBytes});
   let active=emptySelection,pending=null,preparedSelection=null,prepareRevision=0;
   const marginFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-catalog-memory-recovered')});
-  const counters={selectionsBuilt:0,preparedHits:0,requiredReads:0,marginReads:0,promotions:0,standbyHits:0,prefetchSelections:0,synchronousStandbyHits:0};
+  const counters={selectionsBuilt:0,preparedHits:0,requiredReads:0,marginReads:0,promotions:0,standbyHits:0,prefetchSelections:0,synchronousStandbyHits:0,joinedSelections:0,retainedViewportReads:0,supersededViewportReads:0,unusedSelectionsCached:0};
   const {catalogRequest,navigationMargins}=planner;
   async function readCatalogPage(page,signal,priority) {
     const row=page.spec,key=page.kind+':'+row.sha256;
@@ -73,15 +73,31 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     // still bounds real in-flight allocations.
     if (claim)for (const page of request.pages)
       if (!pages.has(page.kind+':'+page.spec.sha256)&&!claim(page.spec,page.kind))return null;
-    const results=await Promise.all(request.pages.map(page=>readCatalogPage(page,signal,priority)));
-    signal?.throwIfAborted();
-    const n=request.historical.length,m=n+request.territorial.length;
-    const historical=n?collectGlobeHistoryPages(readHistory(),request.historical,results.slice(0,n).map(row=>row.value)):null;
-    const territorial=collectGlobeSpatialPages(spec.territorialCatalog,request.territorial,results.slice(n,m).map(row=>row.value));
-    const physical=collectGlobePhysicalPages(request.context,request.physical,results.slice(m).map(row=>row.value));
-    counters.selectionsBuilt++;
-    return {...request,territorialSource:territorialAssets.createSelection(territorial,historical),
-      physicalSource:physicalAssets.createDescriptor(request.context,physical),bytes};
+    // Each caller leases the same packet reads independently. Share the
+    // expensive descriptor assembly too, without tying its lifetime to
+    // whichever caller happened to start first.
+    const buildKey=request.key;
+    let build=selectionBuilds.get(buildKey);
+    if(!build){build={users:0,selection:null};selectionBuilds.set(buildKey,build);}
+    else counters.joinedSelections++;
+    build.users++;
+    try{
+      const results=await Promise.all(request.pages.map(page=>readCatalogPage(page,signal,priority)));
+      signal?.throwIfAborted();
+      if(build.selection)return build.selection;
+      if(catalogCovers(active,request))return build.selection=active;
+      const ready=findStandby(request);
+      if(ready)return build.selection=ready;
+      const n=request.historical.length,m=n+request.territorial.length;
+      const historical=n?collectGlobeHistoryPages(readHistory(),request.historical,results.slice(0,n).map(row=>row.value)):null;
+      const territorial=collectGlobeSpatialPages(spec.territorialCatalog,request.territorial,results.slice(n,m).map(row=>row.value));
+      const physical=collectGlobePhysicalPages(request.context,request.physical,results.slice(m).map(row=>row.value));
+      counters.selectionsBuilt++;
+      return build.selection={...request,territorialSource:territorialAssets.createSelection(territorial,historical),
+        physicalSource:physicalAssets.createDescriptor(request.context,physical),bytes};
+    }finally{
+      if(--build.users===0&&selectionBuilds.get(buildKey)===build)selectionBuilds.delete(buildKey);
+    }
   }
   async function warmSelection(request,signal,priority,claim){
     const selection=await readCatalogSelection(request,signal,priority,claim);
@@ -138,18 +154,28 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   }
   function ensure(prepared,identity){
     const {needed,guard,padded}=navigationCatalogRequests(prepared,identity);
-    const covered=catalogCovers(active,needed);
+    const covered=catalogCovers(active,needed),scene=readScene();
+    const sameContext=job=>job.generation===scene.generation&&job.territoryKey===prepared.key&&job.request.context.identity===identity;
+    if(pending&&!sameContext(pending)){pending.controller.abort();pending=null;counters.supersededViewportReads++;}
     if(!covered){
       const cached=findStandby(needed);
       if(cached){
         // The descriptor set is already decoded and complete. Avoid an
         // additional deferred visual frame just to resolve a cache promise.
-        const previous=pending;pending=null;activate(cached);previous?.controller.abort();
+        // Keep a compatible in-flight read useful for the next movement.
+        // Its completion is revalidated against the then-current viewport.
+        activate(cached);
+        if(pending)counters.retainedViewportReads++;
         counters.standbyHits++;counters.synchronousStandbyHits++;return active;
       }
     }
-    if(covered&&readScene().ready===false)return active;
+    if(covered&&scene.ready===false)return active;
     if(catalogCovers(active,guard))return active;
+    // A covered viewport has no deadline for its optional margin. Do not
+    // restart an already admitted read just because the guard moved.
+    if(covered&&pending&&sameContext(pending)&&!scene.recovering&&!scene.temporalPending){
+      counters.retainedViewportReads++;return active;
+    }
     if(pending&&catalogCovers(pending.request,needed)){
       if(!covered&&pending.request.key===needed.key){
         for(const page of needed.pages)if(pages.promote(page.kind+':'+page.spec.sha256,25))counters.promotions++;
@@ -162,7 +188,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     }
     if(covered&&(catalogCovers(active,padded)||!marginFailures.allow(padded.key,false)))return active;
     const request=covered?padded:needed,priority=covered?5:25;
-    const previous=pending,controller=new AbortController(),job={controller,request,generation:readScene().generation};
+    const previous=pending,controller=new AbortController(),job={controller,request,generation:scene.generation,territoryKey:prepared.key,optional:covered};
     pending=job;
     if(covered)counters.marginReads++;else counters.requiredReads++;
     // Required pages join and promote margin reads without waiting for
@@ -171,30 +197,31 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     readCatalogSelection(request,controller.signal,priority).then(selection=>{
       if(pending!==job||controller.signal.aborted)return;
       const scene=readScene();
-      if(scene.generation!==job.generation||!scene.identity)return;
+      if(scene.generation!==job.generation||scene.identity!==job.request.context.identity||scene.territories?.key!==job.territoryKey)return;
       const {needed:current,guard:inner}=navigationCatalogRequests(scene.territories,scene.identity);
       if(catalogCovers(selection,current)&&(!catalogCovers(active,current)||!catalogCovers(active,inner)&&catalogCovers(selection,inner)))activate(selection);
+      else if(keepStandby(selection,{speculative:job.optional}))counters.unusedSelectionsCached++;
       marginFailures.clear();
     }).catch(cause=>{
       if(pending!==job||controller.signal.aborted)return;
       controller.abort();
       const scene=readScene();
-      if(scene.identity&&scene.generation===job.generation){
-        const current=catalogRequest(scene.territories,scene.identity,null,0);
-        if(!catalogCovers(active,current)&&request.key===current.key){onRequiredError(cause);return;}
-      }
+      if(scene.identity!==job.request.context.identity||scene.generation!==job.generation||scene.territories?.key!==job.territoryKey)return;
+      const {needed:current,padded:latest}=navigationCatalogRequests(scene.territories,scene.identity);
+      if(!catalogCovers(active,current)&&request.key===current.key){onRequiredError(cause);return;}
+      if(request.key!==latest.key)return; // obsolete optional failure is not a current viewport error
       const result=marginFailures.fail(request.key,false,cause);
       if(result==='permanent')onOptionalError(cause);
     }).finally(()=>{
       if(pending===job){pending=null;invalidate('three-catalog-pages-ready');}
     });
-    previous?.controller.abort();
+    if(previous){counters.supersededViewportReads++;previous.controller.abort();}
     return covered?active:null;
   }
   return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,warmSelection,ensure,activate,cancel,clearPrepared,
     reset(){cancel();activate(emptySelection);clearStandby();},clearFailure:marginFailures.clear,
     get active(){return active;},get pending(){return pending?.request??null;},
-    cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes,preparedBytes:preparedSelection?.bytes??0,standbySelections:standby.size,speculativeSelections:speculativeStandby.size,...counters}),
+    cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes,preparedBytes:preparedSelection?.bytes??0,standbySelections:standby.size,speculativeSelections:speculativeStandby.size,pendingSelectionBuilds:selectionBuilds.size,...counters}),
     dispose(){cancel();clearStandby();pages.dispose();residency.remove(activeKey);active=emptySelection;}};
 }
 

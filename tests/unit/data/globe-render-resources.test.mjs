@@ -1161,6 +1161,9 @@ test('leaving catalog margin coverage joins required pages without waiting for u
   try{
     owner.activate(await owner.prepare(prepared,'water',new AbortController().signal));
     ready=true;owner.ensure(prepared,'water');await settle();
+    // While the old view is covered the optional read must not restart.
+    for(let i=0;i<5;i++)assert.equal(owner.ensure(prepared,'water'),owner.active);
+    assert.equal(owner.stats().marginReads,1);
     visible=[1];assert.equal(owner.ensure(prepared,'water'),null);await settle();
     b.resolve();await settle();
     assert.deepEqual(owner.active.territorial,[1]);
@@ -1207,6 +1210,13 @@ test('leaving geometry margin coverage does not wait for or fail with unrelated 
     await geometry.setTerritorialFeatures([]);
     geometry.publish({basePrepared:geometry.basePrepared,physical:geometry.physical},true);ready=true;
     admission=admit([a],[a,b],[a,b,c]);assert.equal(geometry.ensureViewportGeometry(admission,geometry.publishedCoverage(admission)),true);await settle();
+    const pending=geometry.pendingView,signal=requests.get('view-geometry').signal;
+    // Drag back into the complete region, then change the optional guard.
+    admission=admit([a]);assert.equal(geometry.ensureViewportGeometry(admission,geometry.publishedCoverage(admission)),true);
+    assert.equal(geometry.pendingView,pending);assert.equal(signal.aborted,false);
+    admission=admit([a],[a,d],[a,d]);assert.equal(geometry.ensureViewportGeometry(admission,geometry.publishedCoverage(admission)),true);
+    assert.equal(geometry.pendingView,pending);assert.equal(signal.aborted,false);
+    assert.equal(geometry.navigationRequestStats().marginStarts,1);
     admission=admit([b],[b],[b,c]);assert.equal(geometry.ensureViewportGeometry(admission,null),false);await settle();
     bReady.resolve();await settle();assert.ok(globeChunkSetContains(geometry.basePrepared.plan,[b]));
     assert.deepEqual(reads,[['a'],['a','b','c'],['b']]);
@@ -1537,4 +1547,38 @@ test('navigation lookahead reuses complete catalogs synchronously and never disp
     visible=[7];assert.deepEqual(owner.ensure(prepared,'water').territorial,[7]);
     assert.equal(reads,count);assert.equal(owner.stats().synchronousStandbyHits,2);
   }finally{owner.dispose();ledger.dispose();}
+});
+
+test('concurrent catalog consumers share descriptor assembly and cancellation is consumer-local',async()=>{
+  const {createGlobeCatalogReader}=await import('../../../src/rendering/globe-catalog-reader.js');
+  const {partitionGlobeSpatialCatalog}=await import('../../../src/rendering/globe-spatial-catalog.js');
+  const {partitionGlobePhysicalCatalog}=await import('../../../src/rendering/globe-physical-catalog.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const payloads=new Map();let serial=0,reads=0,assemblies=0;
+  const emit=value=>{const sha256='shared-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:128};};
+  const bounds=[0,0,0,1,1,1],row=id=>({key:id,role:'country',kind:'mesh',bounds,spec:{sha256:id,decodedBytes:32}});
+  const territorialCatalog=partitionGlobeSpatialCatalog({country:[row('a'),row('b')],border:[],outline:[]},undefined,emit,{maxRows:1});
+  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[],riverChunks:[],riverDetail:[],riverMinZoom:0},undefined,emit);
+  const gates=[Promise.withResolvers(),Promise.withResolvers()],ledger=createRenderResidencyBudget(1_000_000),prepared={key:'base'};
+  const request=id=>({key:JSON.stringify(['water',[],[id],[]]),context:physical,historical:[],territorial:[id],physical:[],
+    pages:[{kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec}]});
+  const owner=createGlobeCatalogReader({spec:{territorialCatalog},cacheBudget:{neighborBytes:10000,totalRenderBytes:1000000},
+    residency:ledger,load:async spec=>{reads++;await gates[territorialCatalog.pages.findIndex(p=>p.spec.sha256===spec.sha256)].promise;return payloads.get(spec.sha256);},
+    territorialAssets:{createSelection:rows=>{assemblies++;return rows;}},physicalAssets:{createDescriptor:()=>({})},
+    planner:{catalogRequest:()=>request(0),navigationMargins:()=>[]},readHistory:()=>null,
+    readScene:()=>({generation:1,ready:true,territories:prepared,identity:'water'}),onChanged(){},
+    onRequiredError:error=>assert.fail(error),onOptionalError:error=>assert.fail(error),invalidate(){}});
+  try{
+    const a=new AbortController(),b=new AbortController();
+    const x=owner.warmSelection(request(0),a.signal,-8,()=>true);
+    const y=owner.prefetch(request(0),b.signal,25);
+    gates[0].resolve();const [first,second]=await Promise.all([x,y]);
+    assert.equal(first,second);assert.equal(reads,1);assert.equal(assemblies,1);
+    const c=new AbortController(),d=new AbortController();
+    const abandoned=owner.prefetch(request(1),c.signal,5);
+    const surviving=owner.prefetch(request(1),d.signal,25);
+    c.abort();gates[1].resolve();await assert.rejects(abandoned,{name:'AbortError'});
+    assert.deepEqual((await surviving).territorial,[1]);assert.equal(reads,2);assert.equal(assemblies,2);
+    assert.equal(owner.stats().joinedSelections,2);assert.equal(owner.stats().pendingSelectionBuilds,0);
+  }finally{for(const gate of gates)gate.resolve();owner.dispose();ledger.dispose();}
 });

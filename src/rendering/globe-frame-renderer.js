@@ -132,7 +132,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     }
     navigationStats.plannedFrames++;
     const selection=metrics.run('three.catalog-plan',()=>ensureViewportCatalog(geometry.territories,geometry.physical.spec.identity));
-    if (!selection){navigationStats.coverageDeferredFrames++;return defer(true);}
+    if (!selection){geometry.noteViewportUnplanned();navigationStats.coverageDeferredFrames++;return defer(true);}
     const targetAdmission=metrics.run('three.coverage-plan',()=>admitView(geometry.territories,geometry.physical.spec.identity,null,selection));
     lastAdmission=targetAdmission;
     const retained=geometry.publishedCoverage(targetAdmission);
