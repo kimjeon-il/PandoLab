@@ -80,8 +80,8 @@ const vertexShader = `
       strokeRadius *= mix(sourceWidth, max(1.5, sourceWidth), clamp(4.0 - zoom, 0.0, 1.0));
     #endif
     #ifdef OUTLINE_OWNERS
-      vec2 pixel = vec2(mod(ownerGroup,outlineRoleSize.x),floor(ownerGroup/outlineRoleSize.x));
-      int code = int(texture2D(outlineRoles,(pixel+0.5)/outlineRoleSize).r*255.0+0.5);
+      vec2 ownerPixel = vec2(mod(ownerGroup,outlineRoleSize.x),floor(ownerGroup/outlineRoleSize.x));
+      int code = int(texture2D(outlineRoles,(ownerPixel+0.5)/outlineRoleSize).r*255.0+0.5);
       if (code == 0) return;
       vec2 style = outlineStyles[code];
       strokeRadius = style.x;
