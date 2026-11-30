@@ -34,10 +34,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
       - name: Check space for the existing GDAL SDK
@@ -69,7 +69,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Physical source reader packaging failed' }
           $env:PANDO_PHYSICAL_RASTER_DIRECTORY = "$env:GITHUB_WORKSPACE/build-native/physical-raster/artifact"
           if ($LASTEXITCODE -ne 0) { throw 'Physical TIFF source pixels differ' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: physical-raster-${{ matrix.os }}-${{ github.sha }}
           path: build-native/physical-raster/artifact/
@@ -80,14 +80,14 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
       - name: Reuse pinned QGIS SDK archives
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: build-native/qgis-sdk/*.tar.bz2
           key: qgis-sdk-${{ runner.os }}-qgis-3.44.15-qt-5.15.13-gdal-3.13.3-geos-3.15.0-proj-9.8.1-v1
@@ -119,7 +119,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Physical TIFF reader SDK build failed' }
           node tools/gis/package-physical-raster.mjs --binary build-native/physical-raster/Release/pando-physical-raster.exe --directory build-native/physical-raster/artifact
           if ($LASTEXITCODE -ne 0) { throw 'Physical TIFF reader SDK packaging failed' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: inputs.target == 'physical-raster'
         with:
           name: physical-raster-osgeo-windows-${{ github.sha }}
@@ -137,10 +137,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
       - name: Build the Hydro connector for the integrated repair check
@@ -168,7 +168,7 @@ jobs:
           node tools/gis/package-hydro-encoding.mjs --binary $env:PANDO_HYDRO_ENCODING_BINARY --directory build-native/hydro-encoding/artifact
           if ($LASTEXITCODE -ne 0) { throw 'Hydro encoder packaging failed' }
           $env:PANDO_HYDRO_ENCODING_DIRECTORY = "$env:GITHUB_WORKSPACE/build-native/hydro-encoding/artifact"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: hydro-encoding-${{ matrix.os }}-${{ github.sha }}
           path: build-native/hydro-encoding/artifact/
@@ -184,10 +184,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
       - name: Build preview and its image input and output tool
@@ -217,7 +217,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Image packaging failed' }
           $env:PANDO_MAP_PREVIEW_ARTIFACT = "$env:GITHUB_WORKSPACE/build-native/map-preview/artifact"
           $env:PANDO_MAP_IMAGE_ARTIFACT = "$env:GITHUB_WORKSPACE/build-native/map-image/artifact"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: native-map-preview-${{ matrix.os }}-${{ github.sha }}
@@ -235,10 +235,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
       - name: Obtain the pinned MuPDF SDK
@@ -284,7 +284,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Image resize packaging failed' }
           $env:PANDO_MAP_PDF_ARTIFACT = "$env:GITHUB_WORKSPACE/build-native/map-pdf/artifact"
           $env:PANDO_MAP_IMAGE_ARTIFACT = "$env:GITHUB_WORKSPACE/build-native/map-image/artifact"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: native-map-pdf-${{ matrix.os }}-${{ github.sha }}
           path: build-native/map-pdf/artifact/
@@ -301,10 +301,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
       - name: Build the map image tool
@@ -327,7 +327,7 @@ jobs:
 
           $env:PANDO_MAP_IMAGE_ARTIFACT = "$env:GITHUB_WORKSPACE/build-native/map-image/artifact"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: native-map-image-${{ matrix.os }}-${{ github.sha }}
@@ -339,10 +339,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
       - name: Prepare the matching GEOS and PROJ development SDK
@@ -375,7 +375,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Hydro point-screen build failed' }
           node tools/gis/package-hydro-point-screen.mjs --binary build-native/hydro-point-screen/Release/pando-hydro-point-screen.exe --directory build-native/hydro-point-screen/artifact
           if ($LASTEXITCODE -ne 0) { throw 'Hydro point-screen packaging failed' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: native-hydro-point-screen-windows-x64-${{ github.sha }}
           path: build-native/hydro-point-screen/artifact/
@@ -386,10 +386,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
       - name: Install only native geometry development dependencies
@@ -406,10 +406,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
       - name: Build only the standalone C++ Hydro junction engine
@@ -422,7 +422,7 @@ jobs:
           cmake --build build-native/hydro --target pando-hydro-connectivity
       - name: Package source-bound Hydro connectivity engine
         run: node tools/gis/package-hydro-connectivity.mjs --binary build-native/hydro/pando-hydro-connectivity --directory build-native/hydro/artifact
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: hydro-connectivity-linux-${{ github.sha }}
           path: build-native/hydro/artifact/
@@ -432,10 +432,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
       - name: Build and package the Windows Hydro connectivity engine
@@ -447,7 +447,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Hydro build failed' }
           node tools/gis/package-hydro-connectivity.mjs --binary build-native/hydro/Release/pando-hydro-connectivity.exe --directory build-native/hydro/artifact
           if ($LASTEXITCODE -ne 0) { throw 'Hydro packaging failed' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: hydro-connectivity-windows-${{ github.sha }}
           path: build-native/hydro/artifact/
@@ -457,10 +457,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
       - name: Build only the standalone Windows allocation auditor
@@ -469,7 +469,7 @@ jobs:
           cmake --build build-native/pc-allocation --config Release --target pando-pc-file-allocation
       - name: Package source and binary identities
         run: node tools/build/package-native-allocation.mjs --binary build-native/pc-allocation/Release/pando-pc-file-allocation.exe --directory build-native/pc-allocation
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: native-pc-allocation-windows-x64-${{ github.sha }}
           path: |

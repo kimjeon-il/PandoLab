@@ -39,14 +39,14 @@ jobs:
       production: ${{ steps.policy.outputs.production }}
       revision: ${{ steps.policy.outputs.revision }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'main' }}
           fetch-depth: 0
           persist-credentials: false
       - name: Gate before secrets and dependencies
         id: policy
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         env:
           DATA_BRANCH: ${{ inputs.data_branch }}
           DATA_REVISION: ${{ inputs.data_revision }}
@@ -89,13 +89,13 @@ jobs:
       LIBRARY_AUTO_PRODUCTION_ENABLED: ${{ needs.gate.outputs.production }}
       PANDOLAB_LIBRARY_DATA_ROOT: ${{ github.workspace }}/.library-data/repository
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: kimjeon-il/PandoLab
           ref: ${{ needs.gate.outputs.app_branch }}
           fetch-depth: 0
           persist-credentials: true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: kimjeon-il/PandoLab-Data
           ref: ${{ needs.gate.outputs.branch }}
@@ -103,10 +103,10 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.PANDOLAB_LIBRARY_WRITE_TOKEN }}
           persist-credentials: true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "24"
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 11.19.0
           run_install: false
@@ -142,7 +142,7 @@ jobs:
           printf 'job=%s\n' "$JOB_STATUS" >> "$RUNNER_TEMP/library-auto-result/result.txt"
       - name: Preserve small diagnostics, not a completion journal
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: library-auto-result-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/library-auto-result/result.txt
