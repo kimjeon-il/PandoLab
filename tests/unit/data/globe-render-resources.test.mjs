@@ -1359,3 +1359,27 @@ test('framebuffer residency accounts native resolution while a smaller resize is
     owner.restore();owner.commit();assert.equal(residency.pressure().protectedBytes,small);
   }finally{owner.dispose();assert.equal(residency.pressure().protectedBytes,0);residency.dispose();}
 });
+
+
+test('draw owner masks preserve mixed triangles and forbid bridging fully hidden blocks',async()=>{
+  const {buildGlobeSpatialIndex,createGlobeDrawOwnerFilter,createGlobeDrawSelection}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const positions=new Float32Array(4*9);for(let i=0;i<4;i++)positions.set([1,0,0,1,.001,0,1,0,.001],i*9);
+  const packet={positions,residuals:new Float32Array(positions.length),indices:Uint32Array.from({length:12},(_,i)=>i),
+    slots:Uint16Array.of(1,1,1,2,2,2,2,3,2,1,1,1)};
+  const index=buildGlobeSpatialIndex(packet,{drawPolicy:{maxPrimitives:1,minPrimitives:1,maxSpan:.025}});
+  let revision=0;const hidden=new Set([2]),visibility={revision:()=>revision,visible:slot=>!hidden.has(slot)};
+  const parts=[{index,offset:0}],read=createGlobeDrawOwnerFilter(parts,visibility),filter=read();
+  assert.deepEqual([...filter.masks[0]],[0,1,1,2,3]);assert.deepEqual(filter.blocked,[1,2]);
+  const owner=createGlobeDrawSelection(parts,{visibility,maxGap:512});
+  const result=owner.select(()=>true);
+  assert.deepEqual(result.ranges,[0,1,2,4]);assert.equal(result.submitted,3);assert.equal(result.extra,0);
+  hidden.add(9);revision++;assert.equal(read(),filter);
+  hidden.delete(2);revision++;assert.equal(read(),null);
+  assert.deepEqual(owner.select(()=>true).ranges,[0,4]);
+  const stroke={count:4,points:Float32Array.of(1,0,0,0,0,0,1,.001,0,0,0,0),
+    endpointIndices:Uint32Array.of(0,1,0,1,0,1,0,1),widths:new Float32Array(),ownerGroups:Uint16Array.of(2,2,1,2)};
+  hidden.add(2);revision++;
+  const lineIndex=buildGlobeSpatialIndex(stroke,{drawPolicy:{maxPrimitives:1,minPrimitives:1,maxSpan:.025}});
+  const lines=createGlobeDrawSelection([{index:lineIndex}],{visibility,maxGap:512});
+  assert.deepEqual(lines.select(()=>true).ranges,[2,3]);
+});

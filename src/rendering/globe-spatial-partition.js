@@ -154,14 +154,24 @@ export const GLOBE_DRAW_GAP_POLICY=Object.freeze({mesh:512,stroke:512,maxExtraRa
 // Morton sorting. A small lower bound prevents fragmented/long primitives
 // from creating one GPU view per primitive. Never split or reorder geometry.
 function createDrawRangeBuilder({maxPrimitives=512,minPrimitives=32,maxSpan=.025}){
-  const starts=[0],leafBounds=[];
+  const starts=[0],leafBounds=[],ownerOffsets=[0],ownerIds=[],owners=new Set();
   let first=0,bounds=emptyBounds();
-  function close(end){leafBounds.push(bounds);starts.push(end);first=end;bounds=emptyBounds();}
-  function add(id,primitive){
+  function close(end){
+    leafBounds.push(bounds);starts.push(end);
+    for(const owner of owners)ownerIds.push(owner);
+    ownerOffsets.push(ownerIds.length);owners.clear();
+    first=end;bounds=emptyBounds();
+  }
+  function add(id,primitive,packet){
     let span=0;
     for(let axis=0;axis<3;axis++)span=Math.max(span,Math.max(bounds[axis+3],primitive[axis+3])-Math.min(bounds[axis],primitive[axis]));
     if(id>first&&(id-first>=maxPrimitives||id-first>=minPrimitives&&span>maxSpan))close(id);
     extend(bounds,primitive);
+    if(packet.indices){
+      // A mixed-owner triangle can interpolate visible alpha. Include all
+      // three vertex slots, not merely the first vertex's picking owner.
+      for(let at=id*3;at<id*3+3;at++)owners.add(packet.slots[packet.indices[at]]??-1);
+    }else owners.add(packet.ownerGroups[id]??-1);
   }
   function finish(count){
     close(count);
@@ -178,7 +188,8 @@ function createDrawRangeBuilder({maxPrimitives=512,minPrimitives=32,maxSpan=.025
       return box;
     }
     node(0,leafBounds.length);
-    return {starts:Uint32Array.from(starts),nodes:Uint32Array.from(nodes),bounds:Float64Array.from(boxes)};
+    return {starts:Uint32Array.from(starts),nodes:Uint32Array.from(nodes),bounds:Float64Array.from(boxes),
+      ownerOffsets:Uint32Array.from(ownerOffsets),ownerIds:Int32Array.from(ownerIds)};
   }
   return {add,finish};
 }
@@ -188,7 +199,7 @@ function sortGlobePrimitives(packet,count,drawPolicy=null) {
   const draw=drawPolicy?createDrawRangeBuilder(drawPolicy):null;
   for(let i=0;i<count;i++){
     globePrimitiveBounds(packet,i,scratch);codes[i]=mortonCode(scratch);order[i]=i;
-    draw?.add(i,scratch);
+    draw?.add(i,scratch,packet);
   }
   // Stable linear-time radix sort of the spatial keys. Ties retain source order.
   for (let shift = 0; shift<21; shift+=7) {
@@ -290,7 +301,7 @@ export function globeDrawRangeStarts(index){return index.drawRanges?.starts??(in
 // Reject entire invisible subtrees, then examine every intersecting leaf,
 // including holes inside previously admitted coarse ranges. Output is in
 // original source order, never a new primitive buffer.
-export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,blockVisible=null){
+export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,mask=null){
   if(!index?.count||!index.rootBounds)return 0;
   const tree=index.drawRanges;
   let selected=0;
@@ -299,15 +310,16 @@ export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,blockVisibl
     if(out.length&&out.at(-1)===first)out[out.length-1]=end;else out.push(first,end);
   }
   if(!tree){
-    if(cull(index.rootBounds)&&(!blockVisible||blockVisible(0)))append(0,index.count);
+    if(cull(index.rootBounds)&&(!mask||(typeof mask==='function'?mask(0):mask[1]>mask[0])))append(0,index.count);
     return selected;
   }
   const {starts,nodes,bounds}=tree;
   for(let id=0;id<nodes.length/3;){
     const at=id*3,first=nodes[at],end=nodes[at+1],escape=nodes[at+2];
-    if(!cull(bounds,id*6)){id=escape;continue;}
-    if(escape===id+1){if(!blockVisible||blockVisible(first))append(starts[first],starts[end]);}
-    else if(!blockVisible&&cull.contains?.(bounds,id*6)){append(starts[first],starts[end]);id=escape;continue;}
+    const callback=typeof mask==='function',allowed=mask&&!callback?mask[end]-mask[first]:end-first;
+    if(!allowed||!cull(bounds,id*6)){id=escape;continue;}
+    if(escape===id+1){if(!callback||mask(first))append(starts[first],starts[end]);}
+    else if(!callback&&allowed===end-first&&cull.contains?.(bounds,id*6)){append(starts[first],starts[end]);id=escape;continue;}
     id++;
   }
   return selected;
@@ -317,25 +329,105 @@ export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,blockVisibl
 // justifies their primitive cost. A per-batch extra-work budget prevents
 // a sparse view from turning into a large offscreen submission. Prefer the
 // cheapest gaps if there is not enough allowance to merge all candidates.
-export function mergeGlobeDrawGaps(ranges,maxGap,maxExtraRatio=GLOBE_DRAW_GAP_POLICY.maxExtraRatio){
+export function mergeGlobeDrawGaps(ranges,maxGap,maxExtraRatio=GLOBE_DRAW_GAP_POLICY.maxExtraRatio,canMerge=null){
   let selected=0,eligiblePrimitives=0;
   for(let i=0;i<ranges.length;i+=2){
     selected+=ranges[i+1]-ranges[i];
-    if(i){const gap=ranges[i]-ranges[i-1];if(gap<=maxGap)eligiblePrimitives+=gap;}
+    if(i){const gap=ranges[i]-ranges[i-1];if(gap<=maxGap&&(!canMerge||canMerge(ranges[i-1],ranges[i])))eligiblePrimitives+=gap;}
   }
   if(ranges.length<=2)return {submitted:selected,extra:0,savedDraws:0};
   let allowance=Math.max(0,Math.floor(selected*maxExtraRatio)),merge=null;
   if(eligiblePrimitives>allowance){
     const candidates=[];
-    for(let i=2;i<ranges.length;i+=2){const gap=ranges[i]-ranges[i-1];if(gap<=maxGap)candidates.push({at:i,gap});}
+    for(let i=2;i<ranges.length;i+=2){const gap=ranges[i]-ranges[i-1];if(gap<=maxGap&&(!canMerge||canMerge(ranges[i-1],ranges[i])))candidates.push({at:i,gap});}
     merge=new Set();candidates.sort((a,b)=>a.gap-b.gap||a.at-b.at);
     for(const row of candidates){if(row.gap>allowance)break;allowance-=row.gap;merge.add(row.at);}
   }
   let at=0,extra=0,savedDraws=0;
   for(let i=0;i<ranges.length;i+=2){
     const first=ranges[i],end=ranges[i+1],gap=at?first-ranges[at-1]:Infinity;
-    if(at&&gap<=maxGap&&(!merge||merge.has(i))){ranges[at-1]=end;extra+=gap;savedDraws++;}
+    if(at&&gap<=maxGap&&(!canMerge||canMerge(ranges[at-1],first))&&(!merge||merge.has(i))){ranges[at-1]=end;extra+=gap;savedDraws++;}
     else{ranges[at++]=first;ranges[at++]=end;}
   }
   ranges.length=at;return {submitted:selected+extra,extra,savedDraws};
+}
+
+// Prefix counts allow entire owner-hidden subtrees to be skipped, including
+// at the horizon, without scanning owners or primitives on camera movement.
+export function globeDrawMaskPrefix(flags){
+  const prefix=new Uint32Array(flags.length+1);
+  for(let i=0;i<flags.length;i++)prefix[i+1]=prefix[i]+Number(Boolean(flags[i]));
+  return prefix;
+}
+export function globeDrawOwnerMask(index,visible){
+  const tree=index.drawRanges;
+  if(!tree?.ownerOffsets||!tree.ownerIds)return null; // unknown is visible
+  const {starts,ownerOffsets,ownerIds}=tree,prefix=new Uint32Array(starts.length);
+  for(let i=0;i<starts.length-1;i++){
+    let allowed=0;
+    for(let at=ownerOffsets[i];at<ownerOffsets[i+1];at++){
+      const owner=ownerIds[at];
+      if(owner<0||visible(owner)){allowed=1;break;}
+    }
+    prefix[i+1]=prefix[i]+allowed;
+  }
+  return prefix.at(-1)===starts.length-1?null:prefix;
+}
+
+// The owner-filter identity changes only if this resource's actual block
+// membership changes, even if an unrelated owner's visibility was edited.
+export function createGlobeDrawOwnerFilter(parts,visibility){
+  let revision=-1,filter=null;
+  return ()=>{
+    if(!visibility)return null;
+    const nextRevision=visibility.revision();
+    if(nextRevision===revision)return filter;
+    revision=nextRevision;
+    const masks=parts.map(({index})=>globeDrawOwnerMask(index,visibility.visible));
+    if(!masks.some(Boolean)){filter=null;return null;}
+    const blocked=[];
+    for(let p=0;p<parts.length;p++){
+      const mask=masks[p];if(!mask)continue;
+      const {index,offset=0}=parts[p],starts=globeDrawRangeStarts(index);
+      for(let i=0;i<starts.length-1;i++)if(mask[i+1]===mask[i]){
+        const first=starts[i]+offset,end=starts[i+1]+offset;
+        if(blocked.at(-1)===first)blocked[blocked.length-1]=end;else blocked.push(first,end);
+      }
+    }
+    if(filter&&blocked.length===filter.blocked.length&&blocked.every((value,i)=>value===filter.blocked[i]))return filter;
+    // Never bridge a completely hidden owner block, even when it is small.
+    function canMerge(first,end){
+      let lo=0,hi=blocked.length/2;
+      while(lo<hi){const mid=(lo+hi)>>1;if(blocked[mid*2+1]<=first)lo=mid+1;else hi=mid;}
+      return lo===blocked.length/2||blocked[lo*2]>=end;
+    }
+    filter={masks,blocked,canMerge};return filter;
+  };
+}
+
+// Cache selection and merged runs per immutable source batch. The culler
+// proves the prior decisions are still valid; otherwise recompute.
+export function createGlobeDrawSelection(parts,{visibility=null,maxGap=0,bounds=globeSpatialUnion(parts.map(row=>row.index.rootBounds))}={}){
+  const ranges=[],readFilter=createGlobeDrawOwnerFilter(parts,visibility);
+  let priorFilter=null,priorEnabled=null,tracker=null,result=null;
+  function select(cull,enabled=true,externalFilter=null){
+    const filter=externalFilter??readFilter();
+    if(result&&enabled===priorEnabled&&filter===priorFilter&&
+      (!enabled||tracker?.stableAgainst(cull))){
+      result.reused=true;return result;
+    }
+    tracker=cull.track?.(bounds)??null;
+    const admit=tracker??cull;
+    ranges.length=0;
+    if(enabled&&bounds){
+      for(let i=0;i<parts.length;i++){
+        const {index,offset=0}=parts[i];
+        appendGlobeVisibleDrawRanges(index,admit,ranges,offset,filter?.masks[i]??null);
+      }
+    }
+    priorFilter=filter;priorEnabled=enabled;
+    result={ranges,...mergeGlobeDrawGaps(ranges,maxGap,GLOBE_DRAW_GAP_POLICY.maxExtraRatio,filter?.canMerge),reused:false};
+    return result;
+  }
+  return {select};
 }

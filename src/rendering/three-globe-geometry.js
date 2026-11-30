@@ -3,7 +3,7 @@ import { createThreeGlobeStrokes, createGlobeStrokePointTexture, createGlobeStro
 import { createGlobeOutlineCache } from './globe-outline-cache.js';
 import { useDirectGlobeStrokeAttributes, createDirectGlobeStrokePacket, groupGlobeGpuMeshes, combineGlobeDrawMeshes, globeGpuContentKey, uniqueGlobeGpuKey } from './globe-gpu-batches.js';
 import { renderPacketBuffers, touchRenderCache } from './render-cache-budget.js';
-import { globeSpatialUnion, appendGlobeVisibleDrawRanges, mergeGlobeDrawGaps, globeDrawRangeCount, GLOBE_DRAW_GAP_POLICY } from './globe-spatial-partition.js';
+import { globeSpatialUnion, createGlobeDrawSelection, globeDrawRangeCount, GLOBE_DRAW_GAP_POLICY } from './globe-spatial-partition.js';
 import { advanceGlobeStage } from './globe-gpu-stage.js';
 
 const surfaceVertex = `
@@ -141,18 +141,19 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       const mesh=createThreeGlobeStrokes(THREE,{...options,packet:drawPacket,pointUniforms:points?.uniforms,
         borderUniforms:options.baseBorder&&source.ownerGroups.length?borderUniforms:undefined});
       const rangeViews=createGlobeStrokeRangeViews(THREE,mesh,index);
-      drawParts.push({rangeViews,direct,index,ranges:[],visible:[],next:[]});
+      const selection=createGlobeDrawSelection([{index}],{maxGap:GLOBE_DRAW_GAP_POLICY.stroke,
+        visibility:options.baseBorder&&source.ownerGroups.length?paint.borderVisibility:null});
+      drawParts.push({rangeViews,direct,selection,visible:[],next:[]});
     }
     const resource=spatialResource(drawParts.map(row=>row.rangeViews.views[0]),null,(getCuller,currentZoom,stats)=>{
       stats.segments+=packet.count;stats.strokeBatches+=drawParts.length;
       const visible=currentZoom>=(options.minZoom??-2);
       const cull=getCuller(strokePadding(options,maxWidth));
       for(const part of drawParts){
-        const {rangeViews,index,direct,ranges,visible:previous,next}=part;
+        const {rangeViews,selection,direct,visible:previous,next}=part;
         stats.ranges+=rangeViews.count;
-        ranges.length=0;
-        if(visible)appendGlobeVisibleDrawRanges(index,cull,ranges);
-        const {submitted,extra,savedDraws}=mergeGlobeDrawGaps(ranges,GLOBE_DRAW_GAP_POLICY.stroke);
+        const {ranges,submitted,extra,savedDraws,reused}=selection.select(cull,visible);
+        if(reused)stats.reusedDrawSelections++;else stats.drawSelections++;
         if(updateGlobeStrokeRangeViews(scene,rangeViews,ranges,previous,next))meshLedger.mark(resource);
         stats.visibleRanges+=ranges.length/2;stats.strokeDrawCalls+=ranges.length/2;
         stats.submittedSegments+=submitted;stats.mergedGapSegments+=extra;stats.savedDrawCalls+=savedDraws;
@@ -188,25 +189,24 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     const parts=packet.drawParts??[{index:packet.spatial,offset:0}];
     const bounds=packet.spatialBounds??globeSpatialUnion(parts.map(row=>row.index.rootBounds));
     const count=packet.indices.length/3,mesh=createGlobeMesh(THREE,geometry,[material],order);
-    const ranges=[],blockCount=parts.reduce((sum,{index})=>sum+globeDrawRangeCount(index),0);
+    const blockCount=parts.reduce((sum,{index})=>sum+globeDrawRangeCount(index),0);
+    const selection=createGlobeDrawSelection(parts,{bounds,maxGap:GLOBE_DRAW_GAP_POLICY.mesh,visibility:style==='country'?paint.countryVisibility:null});
     const resource=spatialResource([mesh],material,(getCuller,currentZoom,stats)=>{
-      stats.triangles+=count;stats.ranges+=blockCount;ranges.length=0;
-      const cull=getCuller(0);
-      if(count>0&&currentZoom>=minZoom&&bounds&&(parts.length===1||cull(bounds))){
-        for(const {index,offset} of parts)appendGlobeVisibleDrawRanges(index,cull,ranges,offset);
-      }
-      const {submitted,extra,savedDraws}=mergeGlobeDrawGaps(ranges,GLOBE_DRAW_GAP_POLICY.mesh);
+      stats.triangles+=count;stats.ranges+=blockCount;
+      const {ranges,submitted,extra,savedDraws,reused}=selection.select(getCuller(0),count>0&&currentZoom>=minZoom);
+      if(reused)stats.reusedDrawSelections++;else stats.drawSelections++;
       stats.mergedGapTriangles+=extra;stats.savedDrawCalls+=savedDraws;
       mesh.visible=submitted>0;
       if(mesh.visible){
-        // Three's groups are index ranges of the SAME immutable EBO.
-        // Consecutive visible blocks merge into a single real draw.
-        const groups=geometry.groups,n=ranges.length/2;
-        groups.length=Math.min(groups.length,n);
-        for(let i=0;i<n;i++){
-          const start=ranges[i*2]*3,length=(ranges[i*2+1]-ranges[i*2])*3;
-          if(i<groups.length){groups[i].start=start;groups[i].count=length;}
-          else geometry.addGroup(start,length,0);
+        // Existing groups need no writes while the selection is valid.
+        const n=ranges.length/2;
+        if(!reused){
+          const groups=geometry.groups;groups.length=Math.min(groups.length,n);
+          for(let i=0;i<n;i++){
+            const start=ranges[i*2]*3,length=(ranges[i*2+1]-ranges[i*2])*3;
+            if(i<groups.length){groups[i].start=start;groups[i].count=length;}
+            else geometry.addGroup(start,length,0);
+          }
         }
         stats.submittedTriangles+=submitted;stats.visibleRanges+=n;stats.meshDrawCalls+=n;
       }
