@@ -62,7 +62,7 @@ export function predictGlobeNavigationTargets({current,previous,viewport,now,lod
 // The cache's shared consumers promote an in-flight speculative packet when
 // the foreground needs it. No speculative result activates the visible scene.
 export function createGlobeNavigationPrefetch({cacheBudget,residency,readScene,makeRequest,makePlan,warmSelection,warmTerritory,warmPhysical,
-  lodEnabled=true,now=()=>performance.now(),setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id)}){
+  lodEnabled=true,onLodPlan=()=>{},onCancel=()=>{},now=()=>performance.now(),setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id)}){
   let current=null,previous=null,context=null,signature=null,version=0,processed=-1,timer=null,job=null,closed=false;
   const recentPlans=new Map(),stats={runs:0,completed:0,cancelled:0,pressureSkips:0,duplicatePlans:0,catalogSkips:0,claimedBytes:0,spatialTargets:0,lodTargets:0,failures:0};
   const ceiling=Math.min(16*1024*1024,Math.floor(cacheBudget.pendingBytes/4),cacheBudget.neighborBytes);
@@ -73,7 +73,7 @@ export function createGlobeNavigationPrefetch({cacheBudget,residency,readScene,m
   function cancel(){
     if(timer!==null){clearTimer(timer);timer=null;}
     if(job){job.controller.abort();job=null;stats.cancelled++;}
-    context=signature=null;current=previous=null;processed=-1;recentPlans.clear();version++;
+    context=signature=null;current=previous=null;processed=-1;recentPlans.clear();version++;onCancel();
   }
   function valid(scene,key){return !closed&&scene?.eligible&&scene.key===key&&headroom();}
   function queue(){
@@ -124,6 +124,9 @@ export function createGlobeNavigationPrefetch({cacheBudget,residency,readScene,m
         declined=false;
         await warmTerritory(plan.base,{signal:controller.signal,priority,claim,holdBytes:landHold});
         if(live())await warmPhysical(plan.physical,{signal:controller.signal,priority,claim,holdBytes:hold-landHold});
+        // A bounded CPU job may warm only part of a large adjacent tier.
+        // Even then, complete cached GPU batches can be reused later.
+        if(live()&&target.kind==='lod')onLodPlan({plan,lod:target.lod,contextKey:key});
         if(live()&&!declined){
           recentPlans.set(plan.key,now());
           while(recentPlans.size>8)recentPlans.delete(recentPlans.keys().next().value);
