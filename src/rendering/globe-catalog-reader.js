@@ -20,13 +20,28 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   let speculativeSelectionBytes=0;
   let active=emptySelection,pending=null,preparedSelection=null,prepareRevision=0;
   const marginFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-catalog-memory-recovered')});
-  const counters={selectionsBuilt:0,preparedHits:0,requiredReads:0,marginReads:0,promotions:0,standbyHits:0,prefetchSelections:0,synchronousStandbyHits:0,joinedSelections:0,retainedViewportReads:0,supersededViewportReads:0,unusedSelectionsCached:0,synchronousPageSelections:0,reusedTerritorialSources:0,reusedPhysicalSources:0,territorialSourceBuilds:0,physicalSourceBuilds:0,requiredOnlyRequests:0};
+  const counters={selectionsBuilt:0,preparedHits:0,requiredReads:0,marginReads:0,promotions:0,standbyHits:0,prefetchSelections:0,synchronousStandbyHits:0,joinedSelections:0,retainedViewportReads:0,supersededViewportReads:0,unusedSelectionsCached:0,synchronousPageSelections:0,reusedTerritorialSources:0,reusedPhysicalSources:0,territorialSourceBuilds:0,physicalSourceBuilds:0,requiredOnlyRequests:0,synchronousPageReads:0,normalizedPageHits:0,normalizedPagesBuilt:0};
   const {catalogRequest,navigationMargins}=planner;
-  async function readCatalogPage(page,signal,priority) {
+  // Each verified immutable page can retain at most one normalized
+  // directory/id variant. The weak key follows the decoded page lifetime;
+  // a different historical/physical directory is validated independently.
+  const normalizedPages=new WeakMap();
+  function pageMemo(directory,id,value,prepare){
+    const prior=normalizedPages.get(value);
+    if(prior?.directory===directory&&prior.id===id){counters.normalizedPageHits++;return prior.rows;}
+    const rows=prepare();normalizedPages.set(value,{directory,id,rows});counters.normalizedPagesBuilt++;return rows;
+  }
+  function readCatalogPage(page,signal,priority) {
+    signal?.throwIfAborted();
     const row=page.spec,key=page.kind+':'+row.sha256;
-    return pages.read(key,async(readSignal,readPriority)=>({
-      value:await load(row,page.kind,{signal:readSignal,priority:readPriority}),estimatedBytes:row.decodedBytes*3,
-    }),signal,{priority});
+    const ready=priority>=0?pages.peek(key):undefined;
+    if(ready){pages.claimReady(key);counters.synchronousPageReads++;return ready;}
+    return pages.read(key,async(readSignal,readPriority)=>{
+      const value=await load(row,page.kind,{signal:readSignal,priority:readPriority});
+      // Charge the bounded normalized row wrappers to the same page cache.
+      // Existing selection estimates still cover assembled indexes.
+      return {value,estimatedBytes:row.decodedBytes*3+(Array.isArray(value?.entries)?value.entries.length*128:0)};
+    },signal,{priority});
   }
   const catalogBytes=pages=>pages.reduce((sum,page)=>sum+page.spec.decodedBytes*3,0);
   function dropStandby(selection){
@@ -83,13 +98,13 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     let territorialSource=sources.territory,physicalSource=sources.physical;
     if(territorialSource)counters.reusedTerritorialSources++;
     else{
-      const historical=n?collectGlobeHistoryPages(readHistory(),request.historical,results.slice(0,n).map(row=>row.value)):null;
-      const territorial=collectGlobeSpatialPages(spec.territorialCatalog,request.territorial,results.slice(n,m).map(row=>row.value));
+      const historical=n?collectGlobeHistoryPages(readHistory(),request.historical,results.slice(0,n).map(row=>row.value),{pageMemo}):null;
+      const territorial=collectGlobeSpatialPages(spec.territorialCatalog,request.territorial,results.slice(n,m).map(row=>row.value),{pageMemo});
       territorialSource=territorialAssets.createSelection(territorial,historical);counters.territorialSourceBuilds++;
     }
     if(physicalSource)counters.reusedPhysicalSources++;
     else{
-      const physical=collectGlobePhysicalPages(request.context,request.physical,results.slice(m).map(row=>row.value));
+      const physical=collectGlobePhysicalPages(request.context,request.physical,results.slice(m).map(row=>row.value),{pageMemo});
       physicalSource=physicalAssets.createDescriptor(request.context,physical);counters.physicalSourceBuilds++;
     }
     counters.selectionsBuilt++;
@@ -128,8 +143,10 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     }
     const bytes=catalogBytes(request.pages);
     if(claim&&bytes>cacheBudget.totalRenderBytes/4)return null;
-    const synchronous=assembleReadySelection(request,priority);
-    if(synchronous)return synchronous;
+    if(!selectionBuilds.has(request.key)){
+      const synchronous=assembleReadySelection(request,priority);
+      if(synchronous)return synchronous;
+    }
     // Required pages may exceed a heuristic allowance, but the load gate
     // still bounds real in-flight allocations.
     if(claim){
@@ -201,11 +218,11 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     const previous=pending;pending=null;marginFailures.clear();clearPrepared();
     previous?.controller.abort();
   }
-  function navigationCatalogRequests(prepared,identity,visibility=null,needed=catalogRequest(prepared,identity,visibility,0),scene=readScene()) {
+  function navigationCatalogRequests(prepared,identity,visibility=null,needed=catalogRequest(prepared,identity,visibility,0),scene=readScene(),requiredFirst=false) {
     // An uncovered viewport needs exactly the mandatory pages first.
     // Margin probes cannot improve the current frame and must not be
     // repeated on every retry while the mandatory selection is absent.
-    if(!catalogCovers(active,needed))return {needed,guard:needed,padded:needed};
+    if(requiredFirst&&!catalogCovers(active,needed))return {needed,guard:needed,padded:needed};
     const requiredKeys=new Set(needed.pages.map(page=>page.kind+':'+page.spec.sha256));
     const marginLimit=Math.min(cacheBudget.neighborBytes,cacheBudget.totalRenderBytes/4);
     for(const padding of scene.recovering||scene.ready===false||scene.temporalPending?[]:navigationMargins()){
@@ -244,7 +261,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
       counters.requiredOnlyRequests++;
     }
     if(covered&&scene.ready===false)return active;
-    const {guard,padded}=navigationCatalogRequests(prepared,identity,null,needed,scene);
+    const {guard,padded}=navigationCatalogRequests(prepared,identity,null,needed,scene,true);
     if(catalogCovers(active,guard))return active;
     // A covered viewport has no deadline for its optional margin. Do not
     // restart an already admitted read just because the guard moved.
@@ -273,7 +290,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
       if(pending!==job||controller.signal.aborted)return;
       const scene=readScene();
       if(scene.generation!==job.generation||scene.identity!==job.request.context.identity||scene.territories?.key!==job.territoryKey)return;
-      const {needed:current,guard:inner}=navigationCatalogRequests(scene.territories,scene.identity);
+      const {needed:current,guard:inner}=navigationCatalogRequests(scene.territories,scene.identity,null,undefined,scene,true);
       if(catalogCovers(selection,current)&&(!catalogCovers(active,current)||!catalogCovers(active,inner)&&catalogCovers(selection,inner)))activate(selection);
       else if(keepStandby(selection,{speculative:job.optional}))counters.unusedSelectionsCached++;
       marginFailures.clear();
@@ -282,7 +299,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
       controller.abort();
       const scene=readScene();
       if(scene.identity!==job.request.context.identity||scene.generation!==job.generation||scene.territories?.key!==job.territoryKey)return;
-      const {needed:current,padded:latest}=navigationCatalogRequests(scene.territories,scene.identity);
+      const {needed:current,padded:latest}=navigationCatalogRequests(scene.territories,scene.identity,null,undefined,scene,true);
       if(!catalogCovers(active,current)&&request.key===current.key){onRequiredError(cause);return;}
       if(request.key!==latest.key)return; // obsolete optional failure is not a current viewport error
       const result=marginFailures.fail(request.key,false,cause);

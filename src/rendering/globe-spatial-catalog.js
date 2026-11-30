@@ -108,16 +108,19 @@ export function selectGlobeSpatialPages(catalog,{cull=()=>true,zoom=Infinity,rol
   return index.query(cull).filter(({page})=>allowed.has(page.role)&&
     (page.minZoom===null||zoom>=page.minZoom)).map(row=>row.i);
 }
-export function collectGlobeSpatialPages(catalog,ids,values,{complete=false}={}) {
+export function collectGlobeSpatialPages(catalog,ids,values,{complete=false,pageMemo=null}={}) {
   if (ids.length!==values.length)throw Error('Incomplete physical page read');
   const roles=Object.keys(catalog.counts),rows=[],seen=new Set(),keys=new Set();
   for (const [i,id] of ids.entries()) {
-    const value=validateGlobeSpatialPage(catalog,id,values[i]),page=catalog.pages[id];
-    for (const {index,row} of value.entries) {
-      const ordinal=row.role+':'+index;
-      if (seen.has(ordinal)||keys.has(row.key))throw Error('Duplicate spatial catalog row');
-      seen.add(ordinal);keys.add(row.key);
-      rows.push({...row,catalogPage:page.spec.sha256,catalogOrder:index});
+    const prepare=()=>validateGlobeSpatialPage(catalog,id,values[i]).entries.map(({index,row})=>
+      ({...row,catalogPage:catalog.pages[id].spec.sha256,catalogOrder:index}));
+    const normalized=pageMemo?pageMemo(catalog,id,values[i],prepare):prepare();
+    for(const row of normalized){
+      const ordinal=row.role+':'+row.catalogOrder;
+      // Page-local validation may be reused, but overlap between pages
+      // and the canonical global role/ordinal ordering remain mandatory.
+      if(seen.has(ordinal)||keys.has(row.key))throw Error('Duplicate spatial catalog row');
+      seen.add(ordinal);keys.add(row.key);rows.push(row);
     }
   }
   rows.sort((a,b)=>roles.indexOf(a.role)-roles.indexOf(b.role)||a.catalogOrder-b.catalogOrder);
