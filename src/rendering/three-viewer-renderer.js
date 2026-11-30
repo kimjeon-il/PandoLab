@@ -82,7 +82,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   let view = {center:[15, 12], zoom:2, bearing:0, pitch:0, roll:0};
   const navigation=createGlobeNavigationFrame();
   const isNavigationMoving=()=>input.isMoving()||navigation.isPending(lastCamera);
-  let settleNavigation=false,transitionPreview=null,transitionPoseProbe=null;
+  let settleNavigation=false,transitionPreview=null,transitionPoseProbe=null,visitEpoch=0;
   const readyState = () => ({mapReady:ready&&!draftVisible, status:error||failedViewport?'error':ready&&!draftVisible?'ready':'loading'});
   const presentation = createMapPresentationSession({getGeneration:() => generation, getContextRevision:() => contextRevision,
     isDisposed:() => disposed, getReadiness:readyState, invalidateFrame:invalidate, prepareContentKey:async(rows, isCurrent) => {
@@ -183,7 +183,11 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(next!==navigation.target)framePreserver?.cancelScheduled();
     if(!input.isMoving())cancelNeighborPrefetch();
     navigation.request(next,{gesture});
-    if(!gesture){navigationPrefetch.cancel();applyFrameCamera(next);}
+    if(!gesture){
+      if(ready&&camera&&[...next.view.center,next.view.zoom,next.view.bearing,next.view.pitch,next.view.roll].some((value,i)=>
+        value!==[...camera.view.center,camera.view.zoom,camera.view.bearing,camera.view.pitch,camera.view.roll][i]))visitEpoch++;
+      navigationPrefetch.cancel();applyFrameCamera(next);
+    }
     else optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(next,viewport,{gesture:true}));
     if(invalidateFrame)invalidate('three-camera');
   }
@@ -221,7 +225,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     getCamera:() => navigation.target??camera,
     getPresentedCamera:()=>canRetainPublishedWorld()&&lastFrame?.size.width===viewport?.width&&lastFrame?.size.height===viewport?.height&&lastFrame?.dpr===viewport?.dpr?(validTransitionPreview()?transitionPreview.camera:lastCamera):null,
     getViewport:() => viewport, setCamera:(next,options)=>setCamera(next,{...options,gesture:true}), invalidate,
-    beforeMovement:()=>{gpuLookahead.pause();framePreserver?.cancelScheduled();cancelPressureRecoveryTimer();cancelNeighborPrefetch();},
+    beforeMovement:()=>{visitEpoch++;gpuLookahead.pause();framePreserver?.cancelScheduled();cancelPressureRecoveryTimer();cancelNeighborPrefetch();},
     onMovementStart:() => {settleNavigation=false;deps.domains.renderingDomain.beginInteraction('three-move');},
     onMovementEnd:() => {
       // The last input can be accepted after the wheel/pointer ends. Wait
@@ -372,7 +376,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     onOptionalError:cause=>reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH'),invalidate});
   const requests={startRequest,requestCurrent,finishRequest,cancelRequest,has:name=>requestScopes.has(name),get:name=>requestScopes.get(name)};
   const geometry=createGlobeSceneGeometry({state,history,physicalResources:deps.physicalResources,territorialAssets,physicalAssets,planner,catalog,requests,viewFailures,paint,labelContent,
-    initialize,readGeneration:()=>generation,isDisposed:()=>disposed,
+    initialize,readGeneration:()=>generation,isDisposed:()=>disposed,readVisitEpoch:()=>visitEpoch,
     readFrame:()=>({ready,acceptedTerritories,framePreserved,temporalPending:presentation.temporalPending(),publishedMonth,lastAdmission:drawing?.lastAdmission??null}),
     cancelNeighborPrefetch,recoverGeometryPressure,failMapPreparation,reportOptionalError,invalidate,
     onPickingChanged:()=>{pickingChanged=true;},onOutlineChanged:()=>outlines.invalidatePlan(),onRetentionChanged:()=>{residencyDirty=true;gpuLookahead.wake();}});
@@ -418,7 +422,23 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         globeChunkSetContains(publishedBase.plan,base)&&physicalAssets.covers(publishedPhysical?.plan,physical))return null;
       return {base,physical,key:JSON.stringify([scene.key,lookaheadPlanner.basePlanKey(base),physical.key])};
     }),
-    warmSelection:catalog.warmSelection,warmTerritory:territorialAssets.warm,warmPhysical:physicalAssets.warm,
+    warmSelection:catalog.warmSelection,cachedSelection:catalog.warmCachedSelection,
+    useCachedOnly:(snapshot,prior,target,scene)=>{
+      // Do not let a covered repeat drag fetch a hypothetical viewport.
+      // Preserve directional warming for a genuinely new adjacent tier.
+      const zooming=snapshot.gesture&&prior&&Math.abs(snapshot.camera.view.zoom-prior.camera.view.zoom)>.025;
+      if(target.kind==='lod'&&zooming&&!geometry.hasPublishedLod(target.lod))return false;
+      return atLookahead(snapshot.camera,snapshot.viewport,()=>{
+        const request=lookaheadPlanner.catalogRequest(scene.territories,scene.identity,null,0),selection=catalog.peekSelection(request);
+        if(!selection)return false;
+        const lod=lookaheadPlanner.currentGeometryLod();
+        return geometry.isRevisitCoverage({
+          base:lookaheadPlanner.territorialPlan(scene.territories,0,null,lod,selection),
+          physical:lookaheadPlanner.physicalPlan(scene.identity,0,null,lod,selection),
+        });
+      });
+    },
+    warmTerritory:territorialAssets.warm,warmPhysical:physicalAssets.warm,
     packetState:(role,row)=>role==='territory'||role==='border'?territorialAssets.packetState(row):physicalAssets.packetState(row)});
   const reportError=(...args)=>deps.feedback.reportOperationError(...args);
   const outlines=createGlobeOutlinePresentation({paint,territorialAssets,planner,readScene:()=>({ready,camera,viewport,surface,disposed}),residency,invalidate,reportError});
@@ -645,7 +665,11 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (pressureRecovery.active())schedulePressureRecovery();
     else {
       if(!isNavigationMoving())optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(draw.camera,viewport));
-      optionalWork('prefetch',()=>neighbor.schedule(month));
+      // An adjacent-date prediction is not a reason to download more
+      // geometry after a cached spatial revisit. Actual date changes and
+      // first visits retain their existing neighbor preparation path.
+      if(monthChanged||!geometry.isRevisitCoverage({base:draw.basePrepared.plan,physical:draw.physical.plan}))
+        optionalWork('prefetch',()=>neighbor.schedule(month));
     }
     revision++;optionalWork('render-observer',()=>metrics.run('three.render-observer',()=>input.emit('render')));input.onFramePresented({caughtUp:!motion.pending});gpuLookahead.wake();return true;
   }

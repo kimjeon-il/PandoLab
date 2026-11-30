@@ -111,11 +111,11 @@ export function globeNavigationPredictionRelevant(snapshot,target,current,previo
 // A stale prediction stops admitting additional packets, but does not abort
 // the packet already being shared by another viewport.
 export function createGlobeNavigationPrefetch({cacheBudget,residency,readScene,makeRequest,makePlan,warmSelection,warmTerritory,warmPhysical,
-  packetState=()=> 'missing',lodEnabled=true,onLodPlan=()=>{},onCancel=()=>{},now=()=>performance.now(),setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id)}){
+  packetState=()=> 'missing',lodEnabled=true,onLodPlan=()=>{},onCancel=()=>{},cachedSelection=()=>null,useCachedOnly=()=>false,now=()=>performance.now(),setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id)}){
   let current=null,previous=null,context=null,signature=null,version=0,processed=-1,timer=null,job=null,closed=false;
   let windowAt=-Infinity,windowClaimed=0;
   const recentPlans=new Map(),stats={runs:0,completed:0,cancelled:0,pressureSkips:0,duplicatePlans:0,catalogSkips:0,claimedBytes:0,spatialTargets:0,lodTargets:0,failures:0,
-    staleStops:0,partialPlans:0,rateSkips:0,batches:0,batchSkips:0};
+    staleStops:0,partialPlans:0,rateSkips:0,batches:0,batchSkips:0,revisitSpatialSkips:0,revisitCacheOnlyRuns:0,revisitClaimsDeclined:0};
   const ceiling=Math.min(12*1024*1024,Math.floor(cacheBudget.pendingBytes/4),cacheBudget.neighborBytes);
   function headroom(bytes=0){
     const p=residency.pressure();
@@ -153,9 +153,19 @@ export function createGlobeNavigationPrefetch({cacheBudget,residency,readScene,m
     const rangeScale=fraction>.75?.5:fraction>.6?.75:1;
     const target=predictGlobeNavigationTargets({current:snapshot,previous:prior,viewport:snapshot.viewport,now:now(),lodEnabled,rangeScale})[0];
     if(!target)return;
+    let policyVersion=-1,cacheOnly=false;
+    function cachedOnlyNow(){
+      if(policyVersion!==version){
+        policyVersion=version;cacheOnly=useCachedOnly(current,previous,target,readScene())===true;
+      }
+      return cacheOnly;
+    }
+    const cacheOnlyAtStart=cachedOnlyNow();
+    if(cacheOnlyAtStart&&target.kind==='spatial'){stats.revisitSpatialSkips++;return;}
+    if(cacheOnlyAtStart)stats.revisitCacheOnlyRuns++;
     if(now()-windowAt>=1500){windowAt=now();windowClaimed=0;}
     let remaining=Math.min(ceiling-windowClaimed,target.kind==='spatial'?Math.floor(ceiling/2):ceiling);
-    if(remaining<=0){stats.rateSkips++;return;}
+    if(remaining<=0&&!cacheOnlyAtStart){stats.rateSkips++;return;}
     const controller=new AbortController(),task={controller};job=task;stats.runs++;
     let declined=false,stale=false;
     const live=()=>job===task&&!controller.signal.aborted&&valid(readScene(),key);
@@ -168,13 +178,14 @@ export function createGlobeNavigationPrefetch({cacheBudget,residency,readScene,m
     const claim=(row,kind='mesh')=>{
       const bytes=estimateGlobeWorkingBytes(row,kind);
       if(!relevant()||bytes>remaining||!headroom(bytes)){declined=true;return false;}
+      if(cacheOnlyAtStart||cachedOnlyNow()){declined=true;stats.revisitClaimsDeclined++;return false;}
       remaining-=bytes;windowClaimed+=bytes;stats.claimedBytes+=bytes;return true;
     };
     const priority=-8;
     try{
       if(target.kind==='lod')stats.lodTargets++;else stats.spatialTargets++;
       const request=makeRequest(target.view,snapshot.viewport,scene);
-      const selection=await warmSelection(request,controller.signal,priority,claim);
+      const selection=cacheOnlyAtStart?await cachedSelection(request):await warmSelection(request,controller.signal,priority,claim);
       if(!selection){stats.catalogSkips++;return;}
       if(!relevant())return;
       const plan=makePlan(target.view,snapshot.viewport,scene,selection);
@@ -196,7 +207,7 @@ export function createGlobeNavigationPrefetch({cacheBudget,residency,readScene,m
       offer(null);
       const batches=rankGlobeNavigationBatches(plan,target.view,packetState);
       for(const batch of batches){
-        if(!relevant()||remaining<=0){declined=true;break;}
+        if(!relevant()||remaining<=0||cacheOnlyAtStart||cachedOnlyNow()){declined=true;break;}
         if(batch.bytes>remaining){stats.batchSkips++;declined=true;continue;}
         const land=batch.role==='territory'||batch.role==='border';
         const options={signal:controller.signal,priority,claim,holdBytes:0};

@@ -18,7 +18,8 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   const temporalReuse={countryPreparationsSkipped:0,physicalPreparationsSkipped:0,unchangedGeometryTransitions:0,preparedPairReuses:0};
   let preparedDate=null,prefetchTerritoryPlan=null,prefetchPhysical=null,publishedPhysical=null,publishedBase=null,basePrepared=null,pendingView=null,physical=null;
   let publishedPlanRevision=0,features=null,territories=baseTerritories,activeSlots=new Set(baseTerritories.slots);
-  let pendingViewOptional=false,viewportDemand='unknown';
+  let pendingViewOptional=false,viewportDemand='unknown',publishedLodContext=null,publishedLods=0;
+  const lodVisitContext=()=>JSON.stringify([state.timelineCursor,territories.key,physical?.spec.identity]);
   const navigationRequests={starts:0,requiredStarts:0,marginStarts:0,retained:0,superseded:0,completed:0,cachedOnly:0,synchronousLodPairs:0,synchronousRevisitPairs:0,cachedMarginPairs:0,revisitMarginSkips:0};
   let activeSlotByKey=new Map(baseTerritories.slots.map(slot=>[refs[slot].key,slot]));
   const baseWithinAdmission=(candidate,admission)=>candidate?.context===admission.context&&globeChunkSetContains(candidate.plan,admission.base);
@@ -345,7 +346,9 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   function publish(draw,first){
     if(publishedPhysical===draw.physical&&publishedBase===draw.basePrepared&&!first)return false;
     publishedPhysical=draw.physical;publishedBase=draw.basePrepared;publishedPlanRevision++;
-    const epoch=readVisitEpoch();
+    const epoch=readVisitEpoch(),context=lodVisitContext();
+    if(publishedLodContext!==context){publishedLodContext=context;publishedLods=0;}
+    if(Number.isInteger(publishedPhysical.plan.lod))publishedLods|=1<<publishedPhysical.plan.lod;
     territorialAssets.markPublished?.(publishedBase.plan,epoch);
     physicalAssets.markPublished?.(publishedPhysical.plan,epoch);
     prefetchTerritoryPlan=null;
@@ -358,7 +361,8 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   return Object.freeze({get territories(){return territories;},get activeSlots(){return activeSlots;},get activeSlotByKey(){return activeSlotByKey;},
     get features(){return features;},get basePrepared(){return basePrepared;},get physical(){return physical;},get pendingView(){return pendingView;},get requiredPending(){return !!pendingView&&!pendingViewOptional;},
     get publishedBase(){return publishedBase;},get publishedPhysical(){return publishedPhysical;},get publishedPlanRevision(){return publishedPlanRevision;},
-    preparePhysicalContext,prepareDatedTerritories,setTerritorialFeatures,releasePreparedStartupResources,ensureViewportGeometry,publishedCoverage,isRevisitCoverage,discardObsoleteViewportPreparation,noteViewportUnplanned,
+    preparePhysicalContext,prepareDatedTerritories,setTerritorialFeatures,releasePreparedStartupResources,ensureViewportGeometry,publishedCoverage,isRevisitCoverage,
+    hasPublishedLod:lod=>publishedLodContext===lodVisitContext()&&Boolean(publishedLods&(1<<lod)),discardObsoleteViewportPreparation,noteViewportUnplanned,
     retainCpuResources,publish,clearPending,clearPendingView:()=>{pendingView=null;pendingViewOptional=false;viewportDemand='unknown';},restorePublished,clearFeatures:()=>{features=null;},
     resetTemporal:()=>temporalInputs.reset(),temporalStats:()=>({...temporalStats,...temporalReuse}),navigationRequestStats:()=>({...navigationRequests,pendingOptional:!!pendingView&&pendingViewOptional}),dispose});
 }

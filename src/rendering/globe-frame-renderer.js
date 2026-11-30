@@ -170,16 +170,22 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       }
     }
     navigationStats.plannedFrames++;
-    const selection=metrics.run('three.catalog-plan',()=>ensureViewportCatalog(geometry.territories,geometry.physical.spec.identity));
-    if (!selection){geometry.noteViewportUnplanned();navigationStats.coverageDeferredFrames++;return defer(true);}
     // The first publication in a new tier needs the exact viewport only.
     // Do not calculate or admit guard geometry until that tier is visible.
-    const requiredOnly=Boolean(moving&&geometry.publishedPhysical&&geometry.publishedPhysical.plan.lod!==currentGeometryLod());
+    const lod=currentGeometryLod(),identity=geometry.physical.spec.identity;
+    const requiredOnly=Boolean(moving&&geometry.publishedPhysical&&geometry.publishedPhysical.plan.lod!==lod);
+    const cacheOnlyMargin=selection=>Boolean(geometry.isRevisitCoverage?.({
+      base:planner.territorialPlan(geometry.territories,0,null,lod,selection),
+      physical:planner.physicalPlan(identity,0,null,lod,selection),
+    }));
+    const selection=metrics.run('three.catalog-plan',()=>ensureViewportCatalog(geometry.territories,identity,{requiredOnly,cacheOnlyMargin}));
+    if (!selection){geometry.noteViewportUnplanned();navigationStats.coverageDeferredFrames++;return defer(true);}
     if(requiredOnly)navigationStats.exactLodAdmissions++;
     const targetAdmission=metrics.run('three.coverage-plan',()=>admitView(geometry.territories,geometry.physical.spec.identity,null,selection,{requiredOnly}));
     lastAdmission=targetAdmission;
     const retained=geometry.publishedCoverage(targetAdmission);
-    const usingPublished=!geometry.ensureViewportGeometry(targetAdmission,retained);
+    const cacheOnlyMargins=geometry.isRevisitCoverage?.(targetAdmission)===true;
+    const usingPublished=!geometry.ensureViewportGeometry(targetAdmission,retained,{cacheOnlyMargins});
     if(usingPublished&&!retained){navigationStats.coverageDeferredFrames++;return defer(true);}
     const admission=usingPublished?retained:targetAdmission;
     const renderBase=usingPublished?geometry.publishedBase:geometry.basePrepared;
