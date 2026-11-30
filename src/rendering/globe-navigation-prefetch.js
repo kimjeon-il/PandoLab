@@ -206,6 +206,9 @@ export function createGlobeNavigationPrefetch({cacheBudget,residency,readScene,m
         if(target.kind==='lod'&&batch.groupRows.every(row=>packetState(batch.role,row)==='ready'))
           offer([{role:batch.role,rows:batch.groupRows}]);
       }
+      // Include complete groups whose shared reads finished elsewhere.
+      // Already offered groups are deduplicated by the GPU owner.
+      offer(null);
       const complete=groupGlobeLookaheadBatches(plan).every(groups=>groups.every(group=>
         group.rows.every(row=>packetState(group.role,row)==='ready')));
       if(relevant()&&!declined&&complete)stats.completed++;else stats.partialPlans++;

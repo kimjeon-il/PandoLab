@@ -22,7 +22,7 @@ test('GPU lookahead includes only complete cached fixed groups and balances fami
   ready.add('b');
   assert.deepEqual(collectGlobeGpuLookaheadItems(fixture,peek,{limit:2}).map(x=>x.rows.map(r=>r.key)),[['a','b'],['w']]);
 });
-test('GPU queue never competes with movement or staging and does not spin while blocked',()=>{
+test('GPU queue waits for a work opportunity and does not spin while blocked',()=>{
   const time=timerFixture(),calls=[];let scene={eligible:true,canWork:false,key:'world',lod:0};
   const owner=createGlobeGpuLookahead({...time,requestIdle:null,readScene:()=>scene,peek:()=>true,
     prepare:(item)=>{calls.push(item.rows[0].key);return 'ready';}});
@@ -101,7 +101,13 @@ test('speculative mesh preparation shares the exact foreground GPU cache entry w
     geometry.commitGpuActivations();geometry.commitGpuPublication();geometry.trimResidency();
     const protectedBefore=residency.pressure().protectedBytes;
     const before=budget.stats(),active=geometry.cacheStats().activeSpatialResources;
-    assert.equal(geometry.prepareGpuLookaheadItem({role:'territory',rows:[b]},row=>row,'lod-1'),'ready');
+    const oversized=make('oversized');
+    oversized.mesh.packet.positions=new Float32Array(22000*3);
+    oversized.mesh.packet.residuals=new Float32Array(22000*3);
+    assert.equal(geometry.prepareGpuLookaheadItem({role:'territory',rows:[oversized]},row=>row,'lod-1',{moving:true,frameId:1}),'idle-only');
+    assert.equal(uploads.length,1);
+    assert.equal(geometry.prepareGpuLookaheadItem({role:'territory',rows:[b]},row=>row,'lod-1',{moving:true,frameId:1}),'ready');
+    assert.equal(budget.speculativeStats().motionRuns,1);
     assert.equal(uploads.length,2);assert.equal(uploads[1].required,false);
     assert.equal(geometry.cacheStats().activeSpatialResources,active);assert.equal(residency.pressure().protectedBytes,protectedBefore);
     assert.deepEqual(budget.stats(),before);
@@ -114,4 +120,113 @@ test('speculative mesh preparation shares the exact foreground GPU cache entry w
     assert.equal(geometry.cacheStats().gpuLookahead.entries,0);
     assert.equal(geometry.cacheStats().meshCache.evictions,0);
   }finally{geometry.dispose();residency.dispose();}
+});
+
+
+function idleFixture(){
+  let id=0;const pending=new Map();
+  return {requestIdle(fn){const key=++id;pending.set(key,fn);return key;},cancelIdle:key=>pending.delete(key),
+    run(ms=8){const first=pending.entries().next().value;if(!first)return false;pending.delete(first[0]);first[1]({timeRemaining:()=>ms});return true;},
+    count:()=>pending.size};
+}
+const sampleFrame=(owner,scene,options={})=>owner.noteFrame({frameId:scene.frameId,accepted:true,moving:true,durationMs:3,intervalMs:20,...options});
+
+test('motion preparation requires a fresh accepted frame, an idle deadline and a separate rate limit',()=>{
+  const time=timerFixture(),idle=idleFixture(),calls=[];
+  const scene={eligible:true,canWork:true,key:'world',lod:0,moving:true,frameId:1};
+  const owner=createGlobeGpuLookahead({...time,...idle,readScene:()=>scene,peek:()=>true,
+    prepare:(item,_key,options)=>{calls.push([item.rows[0].key,options]);return 'ready';}});
+  try{
+    owner.submit({plan:plan(['a','b','c','d'].map(key=>descriptor(key))),lod:1,contextKey:'world'});
+    assert.equal(idle.count(),0);assert.equal(time.count(),0);
+    sampleFrame(owner,scene,{accepted:false});assert.equal(idle.count(),0);
+    sampleFrame(owner,scene,{durationMs:8});assert.equal(idle.count(),0);
+    sampleFrame(owner,scene,{intervalMs:70});assert.equal(idle.count(),0);
+    sampleFrame(owner,scene);assert.equal(idle.count(),1);
+    idle.run(4);assert.deepEqual(calls,[]);assert.equal(idle.count(),0);assert.equal(time.count(),0);
+    scene.frameId++;sampleFrame(owner,scene);idle.run();
+    assert.deepEqual(calls,[['a',{moving:true,frameId:2}]]);
+    scene.frameId++;time.advance(40);sampleFrame(owner,scene);assert.equal(idle.count(),0);
+    time.advance(40);scene.frameId++;sampleFrame(owner,scene);idle.run();
+    assert.equal(calls.length,2);
+    time.advance(80);scene.frameId++;sampleFrame(owner,scene);time.advance(41);idle.run();
+    assert.equal(calls.length,2,'an expired permit cannot authorize work');
+    scene.frameId++;sampleFrame(owner,scene);scene.canWork=false;idle.run();assert.equal(calls.length,2);
+    scene.canWork=true;scene.frameId++;sampleFrame(owner,scene);sampleFrame(owner,scene,{accepted:false});assert.equal(idle.count(),0);
+    assert.equal(owner.stats().motionReady,2);assert.ok(owner.stats().motionFrameSkips>=4);
+  }finally{owner.dispose();}
+});
+test('motion-only oversize groups return to idle; a slow slice suspends motion work and reversal cancels the job',()=>{
+  const time=timerFixture(),idle=idleFixture(),calls=[];let relevant=true;
+  const scene={eligible:true,canWork:true,key:'world',lod:0,moving:true,frameId:1};
+  const owner=createGlobeGpuLookahead({...time,...idle,readScene:()=>scene,peek:()=>true,
+    prepare:(item,_key,options)=>{
+      const key=item.rows[0].key;calls.push([key,options.moving]);
+      if(key==='large'&&options.moving)return 'idle-only';
+      if(key==='slow'&&options.moving)time.advance(4);
+      return 'ready';
+    }});
+  try{
+    owner.submit({plan:plan(['large','slow','other'].map(key=>descriptor(key))),lod:1,contextKey:'world',relevant:()=>relevant});
+    sampleFrame(owner,scene);idle.run();assert.deepEqual(calls,[['large',true]]);
+    time.advance(80);scene.frameId++;sampleFrame(owner,scene);idle.run();
+    assert.deepEqual(calls,[['large',true],['slow',true]]);assert.equal(owner.stats().motionSlowStops,1);
+    time.advance(80);scene.frameId++;sampleFrame(owner,scene);assert.equal(idle.count(),0);
+    time.advance(320);scene.frameId++;sampleFrame(owner,scene);idle.run();
+    assert.deepEqual(calls,[['large',true],['slow',true],['other',true]]);
+    scene.moving=false;owner.wake();time.advance(40);idle.run();
+    assert.deepEqual(calls.at(-1),['large',false]);assert.equal(owner.stats().pending,false);
+    scene.moving=true;scene.frameId++;time.advance(80);
+    owner.submit({plan:{...plan([descriptor('reverse')]),key:'reverse'},lod:1,contextKey:'world',relevant:()=>relevant});
+    sampleFrame(owner,scene);assert.equal(idle.count(),1);relevant=false;idle.run();
+    assert.equal(owner.stats().stalePlans,1);assert.equal(owner.stats().pending,false);
+  }finally{owner.dispose();}
+});
+test('motion never falls back to a timer when idle callbacks are unavailable',()=>{
+  const time=timerFixture(),scene={eligible:true,canWork:true,key:'world',lod:0,moving:true,frameId:1};
+  let calls=0;
+  const owner=createGlobeGpuLookahead({...time,requestIdle:null,readScene:()=>scene,peek:()=>true,prepare:()=>{calls++;return 'ready';}});
+  try{
+    owner.submit({plan:plan([descriptor('a')]),lod:1,contextKey:'world'});
+    sampleFrame(owner,scene);time.advance(1000);assert.equal(calls,0);assert.equal(time.count(),0);
+    scene.moving=false;owner.wake();time.advance(40);assert.equal(calls,1);
+  }finally{owner.dispose();}
+});
+test('GPU offers augment an existing or recently completed plan without repeating complete groups',()=>{
+  const time=timerFixture(),calls=[],scene={eligible:true,canWork:true,key:'world',lod:0},ready=new Set(['a']);
+  const a=descriptor('a'),b=descriptor('b'),c=descriptor('c'),p=plan([a,b,c]);
+  const owner=createGlobeGpuLookahead({...time,requestIdle:null,readScene:()=>scene,peek:(_role,row)=>ready.has(row.key),
+    prepare:item=>{calls.push(item.rows[0].key);return 'ready';}});
+  try{
+    const submit=items=>owner.submit({plan:p,lod:1,contextKey:'world',items});
+    assert.equal(submit(null),true);
+    ready.add('b');assert.equal(submit([{role:'territory',rows:[b]}]),true);
+    assert.equal(submit(null),false);
+    time.advance(40);time.advance(40);assert.deepEqual(calls,['a','b']);
+    ready.add('c');assert.equal(submit(null),true);time.advance(40);
+    assert.deepEqual(calls,['a','b','c']);assert.equal(submit(null),false);
+  }finally{owner.dispose();}
+});
+test('motion GPU budgets are limited by foreground headroom, one slice per frame and no oversize exception',()=>{
+  const budget=createGlobeGpuFrameBudget({limits:{createBytes:1024*1024,createOperations:8,maxSingleCreateBytes:4*1024*1024,
+    uploadBytes:1024*1024,uploadOperations:6,maxSingleUploadBytes:4*1024*1024}});
+  budget.beginFrame(1);budget.admitCreate(900*1024);budget.admitUpload(700*1024);
+  const before=budget.stats();
+  assert.equal(budget.canRunMotionSpeculative(0),false);
+  assert.equal(budget.canRunMotionSpeculative(1),true);
+  budget.runSpeculative(()=>{
+    assert.equal(budget.admitCreate(125*1024,1,{required:true}),false);
+    assert.equal(budget.admitCreate(124*1024),true);
+    assert.equal(budget.admitUpload(325*1024,1,{required:true}),false);
+    assert.equal(budget.admitUpload(324*1024),true);
+  },{moving:true,frameId:1});
+  assert.deepEqual(budget.stats(),before);assert.equal(budget.hasDeferred(),false);
+  assert.equal(budget.canRunMotionSpeculative(1),false);
+  assert.equal(budget.runSpeculative(()=>assert.fail('second slice'),{moving:true,frameId:1}),'idle-only');
+  assert.equal(budget.speculativeStats().motionCreateBytes,124*1024);
+  assert.equal(budget.speculativeStats().motionUploadBytes,324*1024);
+  budget.beginFrame(2);assert.equal(budget.motionLimits().createBytes,512*1024);
+  assert.equal(budget.motionLimits().uploadBytes,768*1024);
+  assert.equal(budget.admitCreate(1024*1024),true);assert.equal(budget.admitCreate(1),false);
+  assert.equal(budget.canRunMotionSpeculative(2),false);
 });

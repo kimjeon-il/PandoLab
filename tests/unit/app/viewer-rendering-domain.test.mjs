@@ -256,3 +256,25 @@ test('the navigation pose is selected after input and before the immutable visua
     assert.deepEqual(events.slice(4),['input','pose','snapshot',['draw',2],['commit',2]]);
   }finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
 });
+
+
+test('only an accepted full foreground frame grants a navigation GPU scheduling sample',()=>{
+  const previous=globalThis.requestAnimationFrame,queued=[],samples=[];
+  globalThis.requestAnimationFrame=callback=>{queued.push(callback);return queued.length;};
+  let deferred=true,previewRendered=false,commits=0;
+  const domain=createViewerRenderingDomain({
+    mapRenderer:{loaded:true,getRuntimeState:()=>({mapReady:true,moving:true,webglContextLost:false}),
+      setSelection(){},renderFrame:()=>({deferred,previewRendered}),canPresentVisualFrame:()=>true,commitVisualFrame:()=>{commits++;return true;},
+      noteNavigationFrameSample:sample=>samples.push(sample),failMapPreparation:assert.fail,reportAncillaryError:assert.fail},
+    selectionDomain:{snapshot:()=>({})},prepareView:({frameId})=>({frameId}),
+    labelResources:{preparePlaces:()=>new Promise(()=>{}),beginPlaceInteraction(){},disposePlaces(){}}
+  });
+  try{
+    domain.invalidateView('deferred');queued.shift()();
+    previewRendered=true;domain.invalidateView('bridge');queued.shift()();
+    deferred=false;domain.invalidateView('accepted');queued.shift()();
+    assert.deepEqual(samples.map(s=>[s.frameId,s.accepted,s.moving]),[[1,false,true],[2,false,true],[3,true,true]]);
+    assert.equal(commits,1);assert.equal(queued.length,0);
+    assert.ok(samples.every(s=>s.durationMs>=0&&s.intervalMs>=0));
+  }finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
+});
