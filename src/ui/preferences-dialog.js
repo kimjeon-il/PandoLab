@@ -71,7 +71,7 @@ export function createPreferencesDialog({ document, window = globalThis.window,
     get('preferencesSmoothLinesInput').checked = preferences.appearance.smoothLines;
     get('preferencesFormalCountryNamesInput').checked = preferences.appearance.showFormalCountryNames;
     get('preferencesGraticuleInput').checked = view.backgroundSettings?.graticule !== false;
-    for (const [id, group] of [['preferencesRiversInput','rivers'], ['preferencesLakesInput','lakes'],
+    for (const [id, group] of [['preferencesLakesInput','lakes'],
       ['genericFeaturesVisible','genericFeatures'], ['distributionsVisible','distributions']])
       get(id).checked = view.layerVisibility?.[group] !== false;
     const hasGeneric = (view.genericFeatures || []).length > 0;
@@ -124,7 +124,7 @@ export function createPreferencesDialog({ document, window = globalThis.window,
     queueInput(event.currentTarget, value => mapSettings.updateLayerPresentationStyle('objects', {colorVisible:value})));
   listen(get('preferencesNativeNamesInput'),'change', event =>
     queueInput(event.currentTarget, value => mapSettings.setNativeNameOverlay(value)));
-  for (const [id, group] of [['preferencesRiversInput','rivers'], ['preferencesLakesInput','lakes'],
+  for (const [id, group] of [['preferencesLakesInput','lakes'],
     ['genericFeaturesVisible','genericFeatures'], ['distributionsVisible','distributions']])
     listen(get(id),'change', event =>
       queueInput(event.currentTarget, value => mapSettings.setLayerVisibility(group, value)));
@@ -148,8 +148,8 @@ export function createPreferencesDialog({ document, window = globalThis.window,
     }}});
     if (state().layerPresentation?.styles?.objects?.colorVisible === false)
       await mapSettings.updateLayerPresentationStyle('objects', {colorVisible:true});
-    for (const group of ['rivers','lakes']) if (state().layerVisibility?.[group] === false)
-      await mapSettings.setLayerVisibility(group, true);
+    if (state().layerVisibility?.lakes === false)
+      await mapSettings.setLayerVisibility('lakes', true);
     if (state().backgroundSettings?.graticule === false)
       await mapSettings.setBackgroundSetting('graticule', true);
     // Conditional project-owned settings are intentionally not reset.

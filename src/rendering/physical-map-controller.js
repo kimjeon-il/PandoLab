@@ -5,8 +5,8 @@ import { resolvePhysicalWaterObjects, physicalWaterContextKey, physicalWaterRefe
 // Runtime coordinator: the data layer owns source reads and the C++ owner
 // owns admitted identities; this rendering layer owns visual preparation.
 export function createPhysicalResources({ buildMeta, capabilities = {builtinHydro:true, eagerBuiltinHydro:true} } = {}) {
-  // The same Hydro reader currently serves both river and lake layers.
-  const projectHydro = buildMeta?.mapProject?mapProjectResourcePath(buildMeta.mapProject,'rivers'):null;
+  // The default Viewer retains hydro decoding for lakes.
+  const projectHydro = buildMeta?.mapProject?mapProjectResourcePath(buildMeta.mapProject,'lakes'):null;
   let dependencies;
   let hydroService;
   const hydroFeatureCache = new Map();
@@ -61,7 +61,7 @@ export function createPhysicalResources({ buildMeta, capabilities = {builtinHydr
   function hydroDetailEnabled() {
     const visibility = dependencies.projectState.state.layerVisibility;
     return activeSource==='builtin'&&capabilities.builtinHydro
-      && (visibility.rivers!==false||visibility.lakes!==false);
+      && visibility.lakes!==false;
   }
 
   async function loadHydroData(explicit = false) {
@@ -122,7 +122,7 @@ export function createPhysicalResources({ buildMeta, capabilities = {builtinHydr
   function initializeHydroService() {
     if (capabilities.builtinHydro)(hydroService = (0, dependencies.physicalServices.createHydroService)({
       fetchWithRetry: dependencies.physicalServices.fetchWithRetry,
-      dataVersion: buildMeta?.projectCatalogs?.rivers?.version||dependencies.physicalConfig.HYDRO_DATA_VERSION,
+      dataVersion: buildMeta?.projectCatalogs?.lakes?.version||dependencies.physicalConfig.HYDRO_DATA_VERSION,
       manifestUrl: () => {
         const manifestUrl = new URL(projectHydro?projectHydro.slice('assets/data/'.length):
           `hydro/v${dependencies.physicalConfig.HYDRO_DATA_VERSION}/manifest.json`, dependencies.physicalConfig.PHYSICAL_DATA_BASE_URL);

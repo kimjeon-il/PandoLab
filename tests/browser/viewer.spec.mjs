@@ -471,7 +471,7 @@ test('Viewer graticule can be hidden and restored on the globe',async({page})=>{
 });
 
 test('Three globe keeps tiles and the graticule visible on every covered navigation frame',async({page})=>{
-  // Keep actual map labels/grid/rivers enabled. Do not confuse selection
+  // Keep actual map labels and grid enabled. Do not confuse selection
   // paint with missing territorial fill.
   await page.addInitScript(()=>localStorage.setItem('pandolab-user-preferences',JSON.stringify({version:2,selection:{fillStrength:0}})));
   await open(page);
@@ -481,7 +481,7 @@ test('Three globe keeps tiles and the graticule visible on every covered navigat
   const expected=COUNTRY_DEFAULT_COLORS.FRA.slice(1).match(/../g).map(value=>parseInt(value,16));
   // Three geographically independent inland samples. A majority of each
   // patch must be filled, rather than expecting a single pixel to be free
-  // of the now-continuously displayed label, river and graticule strokes.
+  // of the now-continuously displayed label and graticule strokes.
   const samples=[[3.12,45.78],[1.2,46.72],[2.48,46.52]];
   const checkFill=async(stage)=>{
     let last=null;
@@ -613,31 +613,20 @@ test('Three globe places and selects a built-in city at its geographic position'
  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref=>ref.domain))).toEqual(['label']);
 });
 
-test('Three globe draws local detailed rivers and reuses them after hiding the layer', async ({page})=>{
- const detailRequests=[];
- page.on('request',request=>{if(request.url().includes('/globe-preview/river-detail/'))detailRequests.push(request.url());});
+test('Three globe does not fetch or expose river layers', async ({page})=>{
+ const riverRequests=[];
+ page.on('request',request=>{
+  if (/\/globe-preview\/(?:rivers|river-detail)\//.test(request.url())) riverRequests.push(request.url());
+ });
  await page.goto('./?debug=1');
- await ready(page,'Three globe rivers startup');
- expect(detailRequests).toEqual([]);
- const go=zoom=>goToCoordinate(page,[2.3488,48.8534],zoom);
- const detail=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().riverDetail);
- await go(8);
- await expect.poll(async()=>{const state=await detail();return state.visibleChunks>0&&state.visibleChunks===state.requestedChunks;}).toBe(true);
- const first=await detail(),network=detailRequests.length;
- expect(first.activeSegments).toBeGreaterThan(0);
- expect(network).toBeGreaterThan(0);
- expect(network).toBeLessThan(await page.evaluate(()=>window.PANDOLAB_BUILD_META.globePreview.physical.catalog.counts.detail));
- const canvas=page.locator('#map canvas'),before=await canvas.screenshot();
+ await ready(page,'Three globe lakes-only startup');
+ await goToCoordinate(page,[2.3488,48.8534],12);
+ await ready(page,'Three globe lakes-only zoom',{settled:true});
+ expect(riverRequests).toEqual([]);
+ expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().riverDetail.visibleChunks)).toBe(0);
  await page.locator('#preferencesBtn').click();
- await page.locator('#preferencesRiversInput').uncheck();
- await page.locator('#preferencesCloseBtn').click();
- await expect.poll(async()=>(await detail()).visibleChunks).toBe(0);
- await expect.poll(async()=>(await canvas.screenshot()).equals(before)).toBe(false);
- await page.locator('#preferencesBtn').click();
- await page.locator('#preferencesRiversInput').check();
- await page.locator('#preferencesCloseBtn').click();
- await expect.poll(detail).toEqual(first);
- expect(detailRequests).toHaveLength(network);
+ await expect(page.locator('#preferencesRiversInput')).toHaveCount(0);
+ await expect(page.locator('#preferencesLakesInput')).toBeVisible();
 });
 
 // Read the immutable published catalog independently of the running renderer.
@@ -841,57 +830,25 @@ test('Three globe switches historical territories and water in the same dated fr
  await expect.poll(colorAtAral,{timeout:15000}).toEqual(land);
 });
 
-test('Three globe selects rendered rivers and dated water with Core identities',async({page})=>{
+test('Three globe selects dated water with Core identities',async({page})=>{
  await page.setViewportSize({width:1280,height:800});
  await page.addInitScript(()=>localStorage.setItem('pandolab-user-preferences',JSON.stringify({version:2,selection:{color:'#ff00fd',fillStrength:1}})));
  await page.goto('./?debug=1');
  await ready(page,'Three globe hydro selection startup');
- const go=(center,zoom)=>goToCoordinate(page,center,zoom);
- const click=(coordinate,expected)=>clickGeographicPoint(page,coordinate,expected);
- const selection=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref=>ref.id));
- const selectRiver=async(coordinate,id,name)=>{
-  await go(coordinate,12);
-  await ready(page,'presented river '+name,{riverDetail:true,settled:true});
-  await click(coordinate,{riverDetail:true});
-  const option=page.locator('#objectChooserList [role="option"]').filter({hasText:name});
-  await expect.poll(async()=>await option.isVisible()||(await selection()).includes(id),
-   {message:'Rendered river selection: '+name+' ('+id+')'}).toBe(true);
-  if(await option.isVisible())await option.click();
-  await expect.poll(selection).toContain(id);
- };
- // A vertex from the reviewed GRWL eastern mouth, with the retained river ID.
- const nakdong=[128.96075,35.1557],nakdongId='hydro-system:40505530';
- expect(await page.evaluate(()=>window.PANDOLAB_BUILD_META.projectCatalogs.rivers.version)).toBe(HYDRO_DATA_VERSION);
- // Keep the Busan place label clear of the river hit target.
- await selectRiver(nakdong,nakdongId,'낙동강');
  const canvas=page.locator('#map canvas');
- await expect.poll(async()=>page.evaluate(async encoded=>{
-  const image=await createImageBitmap(new Blob([Uint8Array.from(atob(encoded),char=>char.charCodeAt(0))]));
-  const ctx=new OffscreenCanvas(image.width,image.height).getContext('2d');ctx.drawImage(image,0,0);image.close();
-  const rgba=ctx.getImageData(0,0,ctx.canvas.width,ctx.canvas.height).data;
-  for(let i=0;i<rgba.length;i+=4)if(rgba[i]>250&&rgba[i+1]<5&&rgba[i+2]>247)return true;
-  return false;
- },(await canvas.screenshot()).toString('base64'))).toBe(true);
- const thames=[-0.84703,51.54459],thamesId='hydro-grwl:V01.02:17337';
- await selectRiver(thames,thamesId,'템스강');
- await expect(page.locator('#viewerSelectionStatus')).toHaveText('템스강');
- const chao=[100.55509,14.04603],chaoId='hydro-system:41339527';
- await selectRiver(chao,chaoId,'짜오프라야강');
- await expect(page.locator('#viewerSelectionStatus')).toHaveText('짜오프라야강');
  const caspian=[51,42];
- await go(caspian,2.75);
+ await goToCoordinate(page,caspian,2.75);
  await month(page,'1923-11');
  const unselectedLake=await canvas.screenshot();
- await click(caspian);
- await expect.poll(selection).toEqual(['waterbody:caspian']);
+ await clickGeographicPoint(page,caspian);
+ await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref=>ref.id))).toEqual(['waterbody:caspian']);
  await expect.poll(async()=>(await canvas.screenshot()).equals(unselectedLake)).toBe(false);
 });
-
 test('Dniester Liman and two Finnish lakes render as Hydro over territory',async({page})=>{
  await page.addInitScript(()=>localStorage.setItem('pandolab-user-preferences',JSON.stringify({version:2,backgrounds:{viewer:{graticule:false}},selection:{fillStrength:0}})));
  await page.goto('./?debug=1');
  await ready(page,'Reviewed lakes startup');
- await expect.poll(()=>page.evaluate(()=>window.PANDOLAB_BUILD_META.projectCatalogs.rivers.version))
+ await expect.poll(()=>page.evaluate(()=>window.PANDOLAB_BUILD_META.projectCatalogs.lakes.version))
   .toBe(HYDRO_DATA_VERSION);
  const toggleLakes=async enabled=>{
   await page.locator('#preferencesBtn').click();

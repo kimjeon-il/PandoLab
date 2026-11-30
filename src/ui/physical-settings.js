@@ -58,7 +58,7 @@ export function createHydroSettings() {
 
   function hydroLayerVisible(layerId) {
     const category = (0, dependencies.hydroPresentation.hydroCategoryKey)(dependencies.hydroPresentation.HYDRO_LAYER_META[layerId]?.category);
-    return dependencies.projectState.state.layerVisibility[category === 'lake' ? 'lakes' : 'rivers'] !== false
+    return category === 'lake' && dependencies.projectState.state.layerVisibility.lakes !== false
       && dependencies.projectState.state.physicalSettings.hydroLayers?.[layerId] !== false;
   }
 
@@ -67,7 +67,7 @@ export function createHydroSettings() {
     if (!dependencies.physicalResources.isHydroObjectActive(feature))return false;
     if (isHydroEditFeature(feature)) {
       const category = (0, dependencies.hydroPresentation.hydroCategoryKey)(feature.properties?.category);
-      return dependencies.projectState.state.layerVisibility[category === 'lake' ? 'lakes' : 'rivers'] !== false && (0, dependencies.layerPresentation.isLayerItemVisible)('hydro', id);
+      return category === 'lake' && dependencies.projectState.state.layerVisibility.lakes !== false && (0, dependencies.layerPresentation.isLayerItemVisible)('hydro', id);
     }
     if (projectHydroResources().isSourceReplaced(id))
       return false;

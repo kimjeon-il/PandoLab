@@ -26,14 +26,14 @@ export function createMapSettings({ capabilities, viewPresentation } = {}) {
     ports.objectDisplay.invalidateObjectPresentation();
     ports.domains.objectSearchController?.render();
     if (key === 'objects') ports.rendering.mapRenderer.invalidateCountryPalette({base:true, emphasis:true},'country-layer-visibility');
-    if (key === 'rivers' || key === 'lakes') ports.rendering.mapRenderer.invalidateHydroVisibility();
+    if (key === 'lakes') ports.rendering.mapRenderer.invalidateHydroVisibility();
     if (key === 'labels' || key === 'objectNames')
       ports.domains.renderingDomain.invalidateLabels('label-visibility');
     else {
       ports.domains.renderingDomain.invalidateProject('layer-visibility');
       if (key === 'objects') ports.domains.renderingDomain.invalidateLabels('layer-visibility');
     }
-    if (key === 'rivers' || key === 'lakes') await ports.layerResources.loadHydroData(true);
+    if (key === 'lakes') await ports.layerResources.loadHydroData(true);
     if (visible && key === 'labels') await ports.layerResources.preparePlaces({force:true});
     return true;
   }
@@ -49,7 +49,7 @@ export function createMapSettings({ capabilities, viewPresentation } = {}) {
     }
     if (group === 'objects')
       ports.rendering.mapRenderer.invalidateCountryPalette({base:true, emphasis:true},'country-presentation');
-    if (group === 'rivers' || group === 'lakes')
+    if (group === 'lakes')
       ports.rendering.mapRenderer.invalidatePhysicalStyle('hydro-presentation');
     ports.domains.renderingDomain.invalidateOverlayStyle('layer-presentation-style');
     return true;
