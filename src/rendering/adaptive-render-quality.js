@@ -40,19 +40,14 @@ export function renderQualityProfile(tier, {
   revision = 0,
   metrics = {},
   reason = '',
-  devicePixelRatio = 1,
 } = {}) {
   const normalized = normalizedTier(tier);
-  const nativeDpr = Number(devicePixelRatio);
-  const admittedDpr = Number.isFinite(nativeDpr)&&nativeDpr>0?nativeDpr:1;
-  // Only live Viewer consumers own quality fields. Old mesh LOD, GPU upload
-  // and cache budgets do not change the base globe.
+  // The tier informs label admission; geometry and framebuffer resolution
+  // are owned by their respective renderer policies.
   return Object.freeze({
     tier:normalized,
     phase:phase==='interaction'?'interaction':'settle',
     revision:Number(revision)||0,
-    labelCandidateLimit:{coarse:128, medium:256, high:512}[normalized],
-    dprCap:admittedDpr,
     metrics:Object.freeze({
       p95FrameMs:Number(metrics.p95FrameMs)||0,
       p99FrameMs:Number(metrics.p99FrameMs)||0,
@@ -66,7 +61,6 @@ export function createAdaptiveRenderQualityController({
   deviceMemory = null,
   hardwareConcurrency = null,
   saveData = false,
-  devicePixelRatio = 1,
   evaluationWindow = 20,
   degradeWindows = 2,
   upgradeWindows = 6,
@@ -96,8 +90,7 @@ export function createAdaptiveRenderQualityController({
   }
 
   function profile() {
-    return renderQualityProfile(tier, { phase, revision, metrics: metrics(), reason: lastReason,
-      devicePixelRatio });
+    return renderQualityProfile(tier, { phase, revision, metrics: metrics(), reason: lastReason });
   }
 
   function changeTier(nextTier, reason) {

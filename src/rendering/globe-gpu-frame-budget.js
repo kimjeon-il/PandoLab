@@ -37,12 +37,11 @@ export function createGlobeGpuFrameBudget({totalRenderBytes=320*MiB,limits=globe
     if (!fits&&!oversize) {deferred.upload+=count;return false;}
     uploads+=count;uploadBytes+=size;return true;
   }
-  function defer(kind) {if (Object.hasOwn(deferred,kind))deferred[kind]++;}
   function stats() {
     return {frameId,limits:{...limits},creates,createBytes,uploads,uploadBytes,
       deferred:{...deferred},remaining:{createBytes:Math.max(0,limits.createBytes-createBytes),
         uploadBytes:Math.max(0,limits.uploadBytes-uploadBytes),
         createOperations:Math.max(0,limits.createOperations-creates),uploadOperations:Math.max(0,limits.uploadOperations-uploads)}};
   }
-  return Object.freeze({beginFrame,admitCreate,admitUpload,defer,stats});
+  return Object.freeze({beginFrame,admitCreate,admitUpload,stats});
 }

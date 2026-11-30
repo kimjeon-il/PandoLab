@@ -1,9 +1,8 @@
 import { GLOBE_GPU_MESH_BATCH_LIMITS, globeMeshCellKey, globeGpuContentKey } from './globe-gpu-batches.js';
 
-// Bound active viewport work before packet I/O, not just standby cache bytes.
-// Estimates deliberately include all primitives in admitted chunks, even
-// when the GPU/CPU culler will reject part of them. Never drop required land
-// or water chunks to make a fine tier fit.
+// Estimate memory for complete geometry plans and overlapping transitions.
+// Primitive and batch counts are descriptive; actual submissions are measured
+// by the renderer. These estimates never change geometry precision.
 const MiB=1024*1024;
 const fields=['triangles','segments','drawCalls','bytes','chunks'];
 export const emptyGlobeCost=()=>({triangles:0,segments:0,drawCalls:0,bytes:0,chunks:0});
@@ -13,7 +12,7 @@ export function sumGlobeCosts(...costs) {
   return total;
 }
 // One geometry memory ceiling. Primitive and draw counts are diagnostics,
- // not independent reasons to reduce precision or withdraw visible layers.
+// not independent reasons to reduce precision or withdraw visible layers.
 export function globeMemoryLimits(cacheBudget,{otherBytes=0}={}) {
   const memoryFactor=Math.max(.25,Math.min(1,cacheBudget.totalRenderBytes/(320*MiB)));
   const fixedBytes=Math.max(8*MiB*memoryFactor,otherBytes);

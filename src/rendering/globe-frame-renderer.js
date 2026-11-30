@@ -1,6 +1,6 @@
 import { catalogCovers } from './globe-view-planner.js';
 import { createGlobePlanFailures } from './globe-view-mesh-assets.js';
-import { emptyGlobeCost,sumGlobeCosts,estimateGlobePlanCost } from './globe-active-budget.js';
+import { emptyGlobeCost,sumGlobeCosts,estimateGlobePlanCost } from './globe-memory-plan.js';
 
 // Frame assembly owns only the staged draw and its resource/admission diagnostics.
 // Canonical publication, readiness and input lifecycle remain with the viewer.
@@ -14,7 +14,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
   const gridBudgetRows=[{role:'graticule',kind:'stroke',spec:spec.graticule}];
   const lineFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-line-memory-recovered')});
   const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0};
-  let drawnFrame=null,lastAdmission=null,activeBudgetStats=null,gpuPairPreparing=false,drawCount=0;
+  let drawnFrame=null,lastAdmission=null,gpuPairPreparing=false,drawCount=0;
   let initialGlobeFrame=null,initialGlobeDrawCount=0,initialGlobeFailureContext=-1;
   function prepareInitialPreview({contextRevision,disposed,lost,surface,camera,viewport}){
     if(initialGlobeFailureContext===contextRevision||disposed||lost||!surface||!camera||!viewport)return false;
@@ -102,7 +102,6 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     const completeFrame=(basePrepared,physical,residentOnly=false)=>{
       const gpuFrame=surface.gpuFrameStats();
       if(Object.values(gpuFrame.deferred).some(Boolean))invalidate('three-gpu-frame-work-pending');
-      if(!residentOnly)activeBudgetStats={...activeBudgetStats,gpuFrame};
       drawCount++;
       drawnFrame={frame,camera,viewport,territories:geometry.territories,basePrepared,physical,
         visibleSlots:paint.visibleSlots(),riverChunks:detailRows(physical,view.zoom),
@@ -195,10 +194,6 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     const keepLabels=prepareFrameLabels(labelLimit,moving,allowAncillary);
     if(!keepLabels&&optionalPressureBlocked)labelContent.invalidate({countries:false});
     const keepOutlines=prepareFrameOutlines(admission,requiredCost,allowAncillary);
-    activeBudgetStats={requestedLod:targetAdmission.requestedLod,targetLod:targetAdmission.lod,admittedLod:admission.lod,
-      moving,usingPublishedCoverage:usingPublished,labelCandidateLimit:labelLimit,memoryOverBudget:admission.memoryOverBudget,memoryRecovery:pressureRecovery.active(),
-      limits:admission.limits,
-      required:admission.cost,active:requiredCost,transitionBytes:admission.transitionBytes,gpuFrame:surface.gpuFrameStats(),optional:{outlineOmitted:outlines.omitted(),allowed:allowOptional}};
     return metrics.run('three.prepare-surface',()=>surface.prepareDraw(camera,viewport.width,viewport.height,
       allowOptional,optionalFaults,moving,keepOutlines,keepLabels));
     }
@@ -210,20 +205,19 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     if(!rows){rows=value.riverChunks.filter(row=>row.role==='detail');detailRowsByPhysical.set(value,rows);}
     return rows.every(row=>zoom>=row.minZoom)?rows:rows.filter(row=>zoom>=row.minZoom);
   }
-  function measurePublication(planChanged){
-    if (activeBudgetStats&&(!input.isMoving()||planChanged)) {
-      const {surface}=readContext();
-      const measured=residency.pressure(),spatial=surface.spatialStats();
-      activeBudgetStats={...activeBudgetStats,measured:{protectedBytes:measured.protectedBytes,workingBytes:measured.workingBytes,
-        totalBytes:measured.totalBytes,byteBudget:measured.byteBudget,triangles:spatial.triangles,segments:spatial.segments,drawCalls:surface.drawCalls(),
-        memoryOverBudget:measured.protectedBytes+measured.workingBytes>measured.byteBudget}};
-    }
+  // Only estimates from the latest viewport plan belong here. Live residency,
+  // actual draw counts and GPU work have their own renderer statistics.
+  function memoryPlanStats(){
+    const plan=lastAdmission;
+    if(!plan)return null;
+    return {lod:plan.lod,required:plan.cost,transitionBytes:plan.transitionBytes,byteLimit:plan.limits.bytes,
+      memoryOverBudget:plan.memoryOverBudget,guardPadding:plan.guardPadding,margin:plan.margin.cost};
   }
   function retry(){initialGlobeFailureContext=-1;lineFailures.clear();}
-  function reset(){lineFailures.clear();drawnFrame=lastAdmission=activeBudgetStats=null;gpuPairPreparing=false;}
-  return Object.freeze({renderFrame,measurePublication,retry,reset,discard:()=>{drawnFrame=null;},
+  function reset(){lineFailures.clear();drawnFrame=lastAdmission=null;gpuPairPreparing=false;}
+  return Object.freeze({renderFrame,retry,reset,discard:()=>{drawnFrame=null;},
     clearAdmission:()=>{lastAdmission=null;},clearGpuPair:()=>{gpuPairPreparing=false;},
     get frame(){return drawnFrame;},get lastAdmission(){return lastAdmission;},get gpuPairPreparing(){return gpuPairPreparing;},
-    stats:()=>({drawCount,initialGlobeFrame,activeRenderBudget:activeBudgetStats,navigation:{...navigationStats,
+    stats:()=>({drawCount,initialGlobeFrame,renderMemoryPlan:memoryPlanStats(),navigation:{...navigationStats,
       basePending:geometry.pendingView?.base.length??0,physicalPending:geometry.pendingView?.physical.rows.length??0,catalogPending:catalog.pending?.pages.length??0}})});
 }

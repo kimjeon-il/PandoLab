@@ -3,7 +3,7 @@ import { globeChunkPlanKey } from './globe-view-mesh-assets.js';
 import { selectGlobeHistoryPages } from './globe-history-catalog.js';
 import { selectGlobeSpatialPages } from './globe-spatial-catalog.js';
 import { globeLodEnabled, selectGlobeLod } from './globe-lod.js';
-import { sumGlobeCosts, estimateGlobePlanCost, estimateGlobeTransitionBytes, globeMemoryLimits, measureGlobePlanMemory } from './globe-active-budget.js';
+import { sumGlobeCosts, estimateGlobePlanCost, estimateGlobeTransitionBytes, globeMemoryLimits, measureGlobePlanMemory } from './globe-memory-plan.js';
 
 const pageSets=new WeakMap();
 export function catalogCovers(have,needed){
@@ -100,22 +100,22 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
   function admitView(prepared,identity,visibility,selection){
     const {camera,viewport}=readView();
     const {historyCatalogBytes,hydroMetadataBytes,publishedBase,publishedPhysical,publishedPlanRevision,recovering,preparing}=readAdmissionState();
-    const requestedLod=currentGeometryLod();
+    const lod=currentGeometryLod();
     // Include fixed framebuffers and pinned metadata in the common budget.
     // Browser/driver memory remains estimated, never presented as an exact
     // hardware allocation count.
     const fixedBytes=historyCatalogBytes+selection.bytes+hydroMetadataBytes
       +Math.ceil((viewport?.width??0)*(viewport?.height??0)*(viewport?.dpr??1)**2*12);
     const availableMargins=preparing||recovering?[]:navigationMargins().filter(padding=>catalogCovers(selection,catalogRequest(prepared,identity,visibility,padding)));
-    const key=JSON.stringify([territorialContext(prepared,visibility,requestedLod),identity,availableMargins,
+    const key=JSON.stringify([territorialContext(prepared,visibility,lod),identity,availableMargins,
       visibility?.lakesVisible??state.layerVisibility.lakes!==false,visibility?.riversVisible??state.layerVisibility.rivers!==false,
       strokePadding(),fixedBytes,publishedPlanRevision,selection.key,recovering,preparing]);
     const cached=admissionCache?.key===key?admissionCache:null;
     if(cached?.camera===camera&&cached.viewport===viewport)return cached.result;
     const probe=padding=>({
       padding,
-      base:territorialPlan(prepared,padding,visibility,requestedLod,selection),
-      physical:physicalPlan(identity,padding,visibility,requestedLod,selection),
+      base:territorialPlan(prepared,padding,visibility,lod,selection),
+      physical:physicalPlan(identity,padding,visibility,lod,selection),
     });
     if(cached&&cached.probes.every(prior=>{
       const next=probe(prior.padding);
@@ -130,7 +130,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
       probes.push(candidate);
       const transitionBytes=estimateGlobeTransitionBytes(publishedBase?.plan,publishedPhysical?.plan.rows,base,physical.rows);
       const cost=activeCost(base,physical);
-      return {base,physical,lod:requestedLod,context:territorialContext(prepared,visibility,requestedLod),cost,transitionBytes,
+      return {base,physical,lod,context:territorialContext(prepared,visibility,lod),cost,transitionBytes,
         memoryOverBudget:measureGlobePlanMemory(cost,limits,transitionBytes)};
     };
     const required=build(0);
@@ -145,7 +145,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
         }
       }
     }
-    const result={...required,requestedLod,limits,margin,guard,guardPadding,selection};
+    const result={...required,limits,margin,guard,guardPadding,selection};
     admissionCache={key,result,probes,camera,viewport};return result;
   }
   function catalogRequest(prepared,identity,visibility=null,margin=192) {

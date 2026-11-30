@@ -349,7 +349,7 @@ test('coarse native globe tessellation reduces interior triangles without editin
 
 test('GPU mesh batches remain within a cell and preserve owner order and spatial sub-indexes',async()=>{
  const {groupGlobeGpuMeshes,combineGlobeDrawMeshes}=await import('../../../src/rendering/globe-gpu-batches.js');
- const {estimateGlobePlanCost}=await import('../../../src/rendering/globe-active-budget.js');
+ const {estimateGlobePlanCost}=await import('../../../src/rendering/globe-memory-plan.js');
  const rows=Array.from({length:6},(_,i)=>{
   const packet={positions:new Float32Array(9),residuals:new Float32Array(9),indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(i,i,i),spatial:{count:1}};
   return {key:'mesh'+i,cell:Math.floor(i/3)+':0:0',role:'country',kind:'mesh',mesh:{packet},first:0,end:1,

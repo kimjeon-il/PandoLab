@@ -521,7 +521,7 @@ test('mesh batches retain source order and respect style, cell and size boundari
 
 
 test('geometry memory measurement does not impose independent primitive caps',async()=>{
- const {measureGlobePlanMemory}=await import('../../../src/rendering/globe-active-budget.js');
+ const {measureGlobePlanMemory}=await import('../../../src/rendering/globe-memory-plan.js');
  const cost={triangles:654346,segments:228295,drawCalls:175,chunks:140,bytes:800};
  assert.equal(measureGlobePlanMemory(cost,{bytes:1000},900),false);
  assert.equal(measureGlobePlanMemory(cost,{bytes:600},900),true);
@@ -547,7 +547,7 @@ test('historical border batches retain identity when a neighboring catalog page 
 });
 
 test('active geometry counts whole packet ranges and merged sources before I/O',async()=>{
- const {estimateGlobePlanCost,estimateGlobeTransitionBytes,estimateGlobeChunkCost}=await import('../../../src/rendering/globe-active-budget.js');
+ const {estimateGlobePlanCost,estimateGlobeTransitionBytes,estimateGlobeChunkCost}=await import('../../../src/rendering/globe-memory-plan.js');
  const row=(key,role,count)=>({key,role,first:100,end:100+count,spec:{decodedBytes:count*40}});
  const land=row('land','country',12),water=row('water','water',10),riverA=row('a','river',20),riverB=row('b','river',21);
  const batch={role:'river',key:'batch',sources:[riverA,riverB],spec:{decodedBytes:41*40}};
@@ -558,7 +558,7 @@ test('active geometry counts whole packet ranges and merged sources before I/O',
 });
 
 test('required hydro is charged before optional selection outline admission',async()=>{
- const {admitGlobeOutlines,estimateGlobePlanCost,estimateGlobeChunkCost}=await import('../../../src/rendering/globe-active-budget.js');
+ const {admitGlobeOutlines,estimateGlobePlanCost,estimateGlobeChunkCost}=await import('../../../src/rendering/globe-memory-plan.js');
  const river={role:'detail',first:0,end:20,spec:{decodedBytes:800}};
  const required=estimateGlobePlanCost([river]),outline={role:'outline',first:0,end:10,spec:{decodedBytes:400}};
  const bytes=estimateGlobeChunkCost(outline).bytes;
@@ -691,7 +691,7 @@ test('viewport admission changes only its guard margin when memory is constraine
 });
 
 test('invalid plan estimates cannot enter memory pressure recovery',async()=>{
- const {measureGlobePlanMemory,isGlobeMemoryPressure}=await import('../../../src/rendering/globe-active-budget.js');
+ const {measureGlobePlanMemory,isGlobeMemoryPressure}=await import('../../../src/rendering/globe-memory-plan.js');
  for(const bytes of [NaN,-1,Infinity]){
    assert.throws(()=>measureGlobePlanMemory({bytes},{bytes:100}),error=>error.code==='PL-THREE-PLAN-COST'&&!isGlobeMemoryPressure(error));
  }
@@ -700,7 +700,7 @@ test('invalid plan estimates cannot enter memory pressure recovery',async()=>{
 });
 
 test('memory recovery retries the same requested frame only after cooldown and genuine headroom or changed view',async()=>{
-  const {createGlobePressureRecovery}=await import('../../../src/rendering/globe-active-budget.js');
+  const {createGlobePressureRecovery}=await import('../../../src/rendering/globe-memory-plan.js');
   const MiB=1024*1024;let now=0;
   const recovery=createGlobePressureRecovery({now:()=>now,cooldownMs:1000});
   const pressure=(resident,working=0)=>({protectedBytes:resident*MiB,workingBytes:working*MiB,byteBudget:100*MiB});

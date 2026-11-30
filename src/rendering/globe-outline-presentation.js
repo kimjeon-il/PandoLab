@@ -1,4 +1,4 @@
-import { admitGlobeOutlines } from './globe-active-budget.js';
+import { admitGlobeOutlines } from './globe-memory-plan.js';
 import { createGlobeRangeCuller } from './globe-spatial-partition.js';
 
 // Plan a padded, exact-LOD outline window. Stable selected chunks are
@@ -83,5 +83,5 @@ export function createGlobeOutlinePresentation({paint,territorialAssets,planner,
   return {request,cancel,reset,invalidatePlan,invalidatePaint,retry:()=>{outlineFailed.clear();invalidatePlan();},
     canRetain:lod=>lastOutlineLod===lod&&!outlinePlanDirty&&!outlinePaintDirty,
     needsCancel:lod=>lastOutlineLod!==lod,hasWork:()=>Boolean(outlineTargets.size||pendingOutlines.size),
-    omitted:()=>outlineBudgetOmitted,stats:()=>({...outlineStats})};
+    stats:()=>({...outlineStats,memoryOmitted:outlineBudgetOmitted})};
 }

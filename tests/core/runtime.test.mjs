@@ -53,31 +53,21 @@ test('frame admission rejects mismatched and deferred render certificates',()=>{
   session.dispose();
 });
 
-test('render quality preserves native DPR and responds only to sustained active-frame evidence',()=>{
+test('label quality responds only to sustained active-frame evidence',()=>{
   assert.equal(resolveInitialRenderQuality({}), 'medium');
   assert.equal(resolveInitialRenderQuality({deviceMemory:4}), 'coarse');
   assert.equal(resolveInitialRenderQuality({mobile:true}), 'medium');
   assert.equal(resolveInitialRenderQuality({mobile:true,deviceMemory:8,hardwareConcurrency:8}), 'high');
   assert.equal(resolveInitialRenderQuality({mobile:true,deviceMemory:4,hardwareConcurrency:8}), 'coarse');
-  const low=renderQualityProfile('coarse',{devicePixelRatio:2.625}),
-    normal=renderQualityProfile('medium',{devicePixelRatio:2.625}),
-    high=renderQualityProfile('high',{devicePixelRatio:2.625});
-  assert.deepEqual([low.dprCap,normal.dprCap,high.dprCap],[2.625,2.625,2.625]);
-  assert.equal(renderQualityProfile('medium',{phase:'interaction',devicePixelRatio:2.625}).dprCap,2.625);
-  assert.deepEqual([low.labelCandidateLimit,normal.labelCandidateLimit,high.labelCandidateLimit],[128,256,512]);
-  for(const obsolete of ['geometryErrorPx','activeEditLod','selectedLod','backgroundLod','gpuCacheBudgetBytes','cpuCacheBudgetBytes','uploadBudgetBytes','renderPacketCacheBudgetBytes'])
-    assert.equal(Object.hasOwn(normal,obsolete),false,'Retired GPU quality budget should not be exposed: '+obsolete);
+  const normal=renderQualityProfile('medium');
+  assert.deepEqual(Object.keys(normal).sort(),['metrics','phase','reason','revision','tier']);
   assert.deepEqual(normal.metrics,{p95FrameMs:0,p99FrameMs:0,longFrameCount:0});
   let clock=0;
-  const quality=createAdaptiveRenderQualityController({now:()=>clock,devicePixelRatio:2.625,mobile:true});
-  assert.equal(quality.profile().dprCap,2.625,'mobile startup has no artificial backing cap');
+  const quality=createAdaptiveRenderQualityController({now:()=>clock});
   quality.beginInteraction();
-  assert.equal(quality.profile().dprCap,2.625,'a gesture alone does not lower DPR');
   for(let i=0;i<40;i++){clock+=50;quality.recordFrame(3,{frameIntervalMs:50});}
   assert.equal(quality.profile().tier,'coarse','slow GPU cadence matters even when CPU submission is cheap');
-  assert.equal(quality.profile().dprCap,2.625,'slow frames must not reduce map resolution');
   for(let i=0;i<80;i++){clock+=50;quality.recordFrame(3,{frameIntervalMs:50});}
-  assert.equal(quality.profile().dprCap,2.625,'sustained slow frames retain native resolution');
   const activeFrameMetrics=quality.profile().metrics;
   for(let i=0;i<120;i++){clock+=16;quality.recordFrame(3,{frameIntervalMs:16,suspended:true});}
   assert.equal(quality.stats().sampleCount,60,'hidden or waiting frames do not influence quality');
@@ -93,13 +83,11 @@ test('render quality preserves native DPR and responds only to sustained active-
   assert.equal(quality.profile().tier,'coarse','idle time cannot qualify promotion');
   for(let i=0;i<1000;i++){clock+=16;quality.recordFrame(3,{frameIntervalMs:16});}
   assert.equal(quality.profile().tier,'medium');
-  assert.equal(quality.profile().dprCap,2.625,'tier changes keep native resolution');
   quality.beginInteraction();
   for(let i=0;i<1000;i++){clock+=16;quality.recordFrame(3,{frameIntervalMs:16});}
   assert.equal(quality.profile().tier,'medium','promotion waits for interaction to end');
   quality.endInteraction();
   assert.equal(quality.profile().tier,'high','settling uses existing stable evidence without idle benchmark frames');
-  assert.equal(quality.profile().dprCap,2.625,'settling keeps native resolution');
 });
 
 test('quality samples retain slow active display cadence and exclude suspended stability',()=>{

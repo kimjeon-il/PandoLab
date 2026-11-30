@@ -27,7 +27,7 @@ import { createRenderingMetrics } from './rendering-metrics.js';
 import { createRenderPacketCache, renderCacheBudget, createRenderResidencyBudget, createRenderLoadGate } from './render-cache-budget.js';
 import { createGlobePhysicalAssets } from './three-globe-physical.js';
 import { GLOBE_FINE_LOD, globeLodEnabled } from './globe-lod.js';
-import { createGlobePressureRecovery } from './globe-active-budget.js';
+import { createGlobePressureRecovery } from './globe-memory-plan.js';
 import { createGlobeFrameRenderer } from './globe-frame-renderer.js';
 import { createGlobeFramePreservation, globeRenderPixelRatio } from './globe-frame-preservation.js';
 
@@ -448,7 +448,6 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     afterPublication('draft-retirement',()=>surface.releaseInitialGlobe());
     if(planChanged)afterPublication('packet-retention',geometry.retainCpuResources);
     afterPublication('cache-retirement',()=>reconcileResidency({first}));
-    drawing.measurePublication(planChanged);
     if (first) {
       optionalWork('metrics',()=>metrics.publish());
       notify('ready','지도 표시 준비 완료');invalidate('three-adjacent-viewport-chunks');
