@@ -1187,3 +1187,81 @@ test('outline memory estimates do not withdraw already resident packets',async()
   const a=row('new'),b=row('resident');
   assert.deepEqual(admitGlobeOutlines([a,b],{required:{bytes:20000},limits:{bytes:10000},resident:row=>row===b}),[b]);
 });
+
+
+test('reactivated GPU mesh is protected before optional resource reservation',async()=>{
+  const THREE=await import('three');
+  const {createThreeGlobeGeometry}=await import('../../../src/rendering/three-globe-geometry.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const residency=createRenderResidencyBudget(100000),scene=new THREE.Scene(),noop=()=>{};
+  const geometry=createThreeGlobeGeometry(THREE,{scene,renderer:{info:{memory:{geometries:0,textures:0}}},
+    context:{getContextAttributes:()=>({antialias:false})},palette:{ocean:'#000000',defaultLand:'#ffffff',strokes:{country:{width:1},river:{width:1}}},
+    countryCount:1,maxPointTextureSize:2048,cacheBudget:{pendingBytes:100000},cameraUniforms:{},viewport:{},margin:{value:.5},
+    paint:{countryUniforms:{},borderUniforms:{},hydroUniforms:{},hydroStyles:[],setHiddenBorders:noop,setWaterMeshes:noop},
+    residency,gpuFrameBudget:{admitCreate:()=>true},onOptionalError:error=>{throw error;}});
+  const make=key=>[{key,role:'country',spec:{sha256:key},mesh:{packet:{positions:new Float32Array(9),
+    residuals:new Float32Array(9),indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(0,0,0),
+    spatial:{count:1,rootBounds:[0,0,0,1,1,1]}}}}];
+  const a=make('a'),b=make('b');
+  const activate=rows=>{assert.equal(geometry.activateTerritorialChunks(null,rows),true);geometry.commitGpuActivations();};
+  try{
+    for(const rows of [a,b]){activate(rows);geometry.commitGpuPublication();geometry.trimResidency();}
+    activate(a);
+    const before=residency.pressure();
+    const release=residency.reserve(before.byteBudget-before.totalBytes+1,{kind:'optional',optional:true});
+    release?.();
+    assert.equal(release,null);
+    assert.equal(scene.children.length,1);
+    assert.equal(geometry.cacheStats().meshCache.evictions,0);
+  }finally{geometry.dispose();residency.dispose();}
+});
+
+test('outline packet retries after actual memory headroom returns and an evicted target reloads',async()=>{
+  const {createGlobeOutlinePresentation}=await import('../../../src/rendering/globe-outline-presentation.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const residency=createRenderResidencyBudget(100000);
+  residency.set('pin',{protected:true,extraBytes:90000});
+  let loads=0,wakes=0,loaded=false;
+  const errors=[],descriptor={key:'outline',role:'outline',first:0,end:4,spec:{decodedBytes:128}};
+  const surface={hasOutlines:()=>loaded,installOutlines:()=>{loaded=true;},setOutlinePaint(){}};
+  const scene={ready:true,camera:{frame:{eye:[0,0,3],right:[1,0,0],up:[0,1,0],forward:[0,0,-1],focal:500,center:[400,300]}},
+    viewport:{width:800,height:600},surface,disposed:false};
+  const admission={lod:2,selection:{territorialSource:{}},limits:{bytes:100000}};
+  const owner=createGlobeOutlinePresentation({paint:{countryRoles:()=>new Map([[1,1]]),roleStyles:()=>[{}, {width:1,alpha:1}],outlineColor:()=> '#ff0000'},
+    territorialAssets:{outlineDescriptors:()=>[descriptor],loadOutlines:async()=>{
+      loads++;if(loads===1)throw Object.assign(Error('pressure'),{memoryPressure:true,requestedBytes:20000});return {};
+    }},planner:{strokePadding:()=>5},readScene:()=>scene,residency,invalidate:()=>{wakes++;},reportError:error=>errors.push(error)});
+  const settle=async()=>{for(let i=0;i<40;i++)await Promise.resolve();};
+  try{
+    owner.request(admission,{bytes:0},true);await settle();
+    owner.request(admission,{bytes:0},true);await settle();assert.equal(loads,1);
+    const before=wakes;residency.remove('pin');await settle();assert.ok(wakes>before);
+    owner.request(admission,{bytes:0},true);await settle();assert.equal(loads,2);assert.equal(loaded,true);
+    loaded=false;owner.onEvicted(descriptor.key);owner.request(admission,{bytes:0},true);await settle();
+    assert.equal(loads,3);assert.equal(loaded,true);assert.deepEqual(errors,[]);
+  }finally{owner.cancel();residency.dispose();}
+});
+
+test('outline GPU allocation waits for memory without overflowing the residency budget',async()=>{
+  const THREE=await import('three');
+  const {createGlobeOutlineCache}=await import('../../../src/rendering/globe-outline-cache.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const residency=createRenderResidencyBudget(50000),scene=new THREE.Scene();
+  residency.set('pin',{protected:true,extraBytes:48000});
+  const part={count:1,points:Float32Array.of(1,0,0,0,0,0,0,1,0,0,0,0),
+    endpointIndices:Uint32Array.of(0,1),widths:new Float32Array(),ownerGroups:Uint16Array.of(0)};
+  const packet={...part,spatialParts:[{packet:part,index:{count:1,rootBounds:[0,0,0,1,1,0]}}]};
+  let wakes=0;
+  const owner=createGlobeOutlineCache(THREE,{scene,packet,owners:[[0]],strokeOptions:{style:{width:1,color:'#ffffff'},
+    cameraUniforms:{},viewport:{},margin:{value:.5},multisampling:false},maxTextureSize:2048,orderForChunk:()=>6,residency,onReady:()=>{wakes++;}});
+  const stats=()=>({segments:0,ranges:0,visibleRanges:0,strokeDrawCalls:0,submittedSegments:0,directStrokeSegments:0});
+  const update=()=>owner.update(()=>()=>true,()=>0,stats());
+  try{
+    owner.paint(new Map([[0,1]]),[{}, {width:1,alpha:1}],'#ffffff');
+    owner.syncResidency({active:true,evict(){}});
+    update();assert.equal(owner.stats().createdChunks,0);assert.equal(residency.stats().overflowCount,0);
+    residency.remove('pin');for(let i=0;i<12;i++)await Promise.resolve();assert.equal(wakes,1);
+    update();assert.equal(owner.stats().createdChunks,1);assert.equal(owner.stats().visibleChunks,1);
+    assert.equal(scene.children.length,1);assert.equal(residency.stats().overflowCount,0);
+  }finally{owner.dispose();residency.dispose();}
+});
