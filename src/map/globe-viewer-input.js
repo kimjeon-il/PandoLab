@@ -61,7 +61,7 @@ export function createGlobeViewerInput({
         camera=presented;remaining=wheel.target-camera.view.zoom;
         if(Math.abs(remaining)<1e-10){
           wheel.lastStep=0;
-          setCamera(camera,{invalidateFrame:false,latestPose:true});
+          setCamera(camera,{invalidateFrame:false});
           return true;
         }
       }
@@ -77,7 +77,7 @@ export function createGlobeViewerInput({
     if(!step){invalidate('three-wheel-tick');return false;}
     wheel.at=time;wheel.awaiting=true;wheel.lastStep=step;
     if(jump)inputStats.wheelCatchUps++;
-    setCamera(camera.zoomAt(wheel.point,step),{invalidateFrame:false,latestPose:true});
+    setCamera(camera.zoomAt(wheel.point,step),{invalidateFrame:false});
     inputStats.wheelSteps++;return true;
   }
   function flushInput(){
@@ -121,11 +121,11 @@ export function createGlobeViewerInput({
     clearAnimation();moving=false;emit('moveend');onMovementEnd();
   }
   function interruptAnimation({rebase=false}={}){
-    const animated=!!wheel||inertiaAt!==null;
     clearAnimation();clearTimer(moveTimer);moveTimer=null;
-    // Grabbing a moving globe starts from the last real visible pose, not
-    // a wheel/inertia pose that has not been drawn.
-    if(rebase&&animated){
+    // A fresh gesture grabs the actual globe. This also covers a direct
+    // drag whose pointer was released while the final pose was still
+    // awaiting resources; do not inherit that invisible displacement.
+    if(rebase){
       const presented=getPresentedCamera();
       if(presented&&presented!==getCamera())setCamera(presented);
     }
@@ -153,8 +153,9 @@ export function createGlobeViewerInput({
     const listen = (type, fn, options) => canvas.addEventListener(type, fn, {signal, ...options});
     listen('pointerdown', event => {
       if (!getCamera()||event.button!==0)return;
-      // A pointer grab interrupts the animation at its displayed pose.
-      cancelHover();flushDirectInput();interruptAnimation({rebase:true});
+      // Only the start of a new gesture rebases to the visible globe.
+      // Adding another finger must keep the existing gesture trajectory.
+      cancelHover();flushDirectInput();interruptAnimation({rebase:!pointers.size});
       if (!pointers.size)pointerTravel = 0;
       lastPointerMove=now();pointers.set(event.pointerId, screenPoint(event,true)); canvas.setPointerCapture(event.pointerId);
     });
@@ -255,7 +256,7 @@ export function createGlobeViewerInput({
       setCamera(camera.drag(point,[point[0]+step.delta[0],point[1]+step.delta[1]]));
     }else invalidate('three-inertia-tick');
   }
-  function panBy(dx, dy) {if (!getCamera())return false;interruptAnimation({rebase:true});beginMovement(); const point = getCamera().frame.center; queueGesture('pan',point,[point[0]+dx,point[1]+dy]); flushDirectInput();if(!pointers.size)finishMovement();return true;}
+  function panBy(dx, dy) {if (!getCamera())return false;interruptAnimation({rebase:!!wheel||inertiaAt!==null});beginMovement(); const point = getCamera().frame.center; queueGesture('pan',point,[point[0]+dx,point[1]+dy]); flushDirectInput();if(!pointers.size)finishMovement();return true;}
   function dispose() {
     resetFrameWait({finish:false});moving=false;
     events.clear();

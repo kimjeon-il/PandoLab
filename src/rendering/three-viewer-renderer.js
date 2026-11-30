@@ -10,9 +10,9 @@ import { createGlobeOutlinePresentation } from './globe-outline-presentation.js'
 import { createGlobeLabelFont } from './globe-label-font.js';
 import { createGlobePaintState } from './globe-paint-state.js';
 import { createGlobeLabelContent } from './globe-label-content.js';
-import { PLACE_DISPLAY_ZOOM_FLOOR, referenceZoomPixelsPerDegree } from '../map/map-display-zoom.js';
+import { PLACE_DISPLAY_ZOOM_FLOOR } from '../map/map-display-zoom.js';
 import { createGlobeCamera } from './globe-camera.js';
-import { createGlobeViewPlanner, catalogCovers } from './globe-view-planner.js';
+import { createGlobeViewPlanner } from './globe-view-planner.js';
 import { createGlobeNavigationFrame } from './globe-navigation-frame.js';
 import { createGlobeCatalogReader, createGlobeHistorySource } from './globe-catalog-reader.js';
 import { COUNTRY_LABEL_MIN_ZOOM } from './three-globe-labels.js';
@@ -79,7 +79,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     placeLabelCandidates:options => deps.countryLabelModel.placeLabelCandidates(options),
   });
   let view = {center:[15, 12], zoom:2, bearing:0, pitch:0, roll:0};
-  const navigation=createGlobeNavigationFrame({createCamera:createGlobeCamera,pixelsPerDegree:referenceZoomPixelsPerDegree});
+  const navigation=createGlobeNavigationFrame();
   const isNavigationMoving=()=>input.isMoving()||navigation.isPending(lastCamera);
   let settleNavigation=false;
   const readyState = () => ({mapReady:ready&&!draftVisible, status:error||failedViewport?'error':ready&&!draftVisible?'ready':'loading'});
@@ -178,28 +178,19 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       notify('loading','지도 갱신 중');
     }
   }
-  function setCamera(next,{invalidateFrame=true,gesture=false,latestPose=false}={}) {
+  function setCamera(next,{invalidateFrame=true,gesture=false}={}) {
     if(!input.isMoving())cancelNeighborPrefetch();
-    navigation.request(next,{gesture,latestPose});
+    navigation.request(next,{gesture});
     if(!gesture){navigationPrefetch.cancel();applyFrameCamera(next);}
     else optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(next,viewport,{gesture:true}));
     if(invalidateFrame)invalidate('three-camera');
   }
   function prepareNavigationFrame(){
     if(!camera||!viewport)return;
-    const canReuse=!failedViewport&&!error&&canRetainPublishedWorld();
-    const covers=pose=>{
-      if(!canReuse||!surface?.hasActivePair(geometry.publishedBase.parts,geometry.publishedPhysical,geometry.territories.view)||paint.needsUpdate())return false;
-      // Coverage proof only: never activate, fetch, or publish a probe pose.
-      const savedCamera=camera,savedView=view;
-      camera=pose;view=pose.view;
-      try{
-        const selection=catalog.active;
-        return catalogCovers(selection,planner.catalogRequest(geometry.territories,geometry.physical.spec.identity,null,0))&&
-          Boolean(geometry.publishedCoverage({selection},0));
-      }finally{camera=savedCamera;view=savedView;}
-    };
-    applyFrameCamera(navigation.choose(lastCamera,viewport,{canReuse,covers}));
+    // Select the latest pose before immutable frame construction. All
+    // coverage and LOD checks remain in the normal renderer path; there
+    // is no speculative second culling/admission pass on the main thread.
+    applyFrameCamera(navigation.choose(lastCamera));
   }
   function renderNavigationFrame(frame){
     const result=drawing.renderFrame(frame);

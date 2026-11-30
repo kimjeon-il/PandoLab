@@ -152,3 +152,32 @@ test('reversal to the visible zoom drops an obsolete waiting pose immediately',(
     assert.equal(h.input.isMoving(),false);
   }finally{h.dispose();}
 });
+
+test('a new drag grabs the visible globe even if the previous released drag never appeared',()=>{
+  const h=harness({reduced:true});
+  try{
+    const initial=h.camera;
+    h.pointer('pointerdown',500,400);h.tick(16);h.pointer('pointermove',620,400);
+    h.input.flushInput();h.input.onFrameDeferred();
+    assert.notEqual(h.camera,initial);
+    h.pointer('pointerup',620,400);
+    assert.equal(h.input.isMoving(),false);
+    h.pointer('pointerdown',500,400);
+    assert.equal(h.camera,initial);
+    h.tick(16);h.pointer('pointermove',510,400);h.input.flushInput();
+    const expected=initial.drag([500,400],[510,400]);
+    near(h.camera.view.center[0],expected.view.center[0]);
+    near(h.camera.view.center[1],expected.view.center[1]);
+  }finally{h.dispose();}
+});
+
+test('sequential keyboard pan requests retain their entire displacement before publication',()=>{
+  const h=harness({reduced:true});
+  try{
+    const initial=h.camera,point=initial.frame.center;
+    h.input.panBy(20,0);h.input.panBy(20,0);
+    const expected=initial.drag(point,[point[0]+20,point[1]]).drag(point,[point[0]+20,point[1]]);
+    near(h.camera.view.center[0],expected.view.center[0]);
+    near(h.camera.view.center[1],expected.view.center[1]);
+  }finally{h.dispose();}
+});
