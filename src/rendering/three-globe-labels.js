@@ -1,4 +1,3 @@
-import { globeBufferCapacity } from './globe-draw-compaction.js';
 import { createGlobeDataTexture, createGlobeMesh, gpuResourceFootprint, createGlobeGpuResidency, disposeGlobeGpuResources, createGlobeTextureCopier } from './globe-gpu-resources.js';
 import { touchLruEntry, trimLruCount } from '../runtime/lru-cache.js';
 import { referenceZoomPixelsPerDegree } from '../map/map-display-zoom.js';
@@ -192,7 +191,9 @@ export function mergeLabelTextureRects(rects) {
 
 export function labelInstanceCapacity(current, needed, limit) {
   if (needed>limit)throw Error('Label batch exceeds texture capacity');
-  return globeBufferCapacity(current, needed, limit, 16);
+  if (!needed)return 0;
+  if(current>=needed&&needed>current/4)return current;
+  return Math.min(limit,Math.max(16,2**Math.ceil(Math.log2(needed))));
 }
 const labelFields = ['key','area','shortSide','place','selected','priority','marker','minZoom','maxZoom','visible'];
 const equalCoordinate = (a, b) => a?.[0]===b?.[0]&&a?.[1]===b?.[1];

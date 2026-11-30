@@ -147,12 +147,18 @@ test('load gate bounds queued work and cancels a superseded waiter',async()=>{
   assert.equal(gate.stats().peakBytes,8);gate.dispose();
 });
 
-test('outline compaction writes only changed destination mappings',async()=>{
- const {planGlobeCompactionUpdates}=await import('../../../src/rendering/globe-draw-compaction.js');
- const old=Uint32Array.of(0,4,8,12),next=Uint32Array.of(0,4,9,12);
- assert.deepEqual(planGlobeCompactionUpdates(next,old),[{first:9,end:12,offset:4}]);
- assert.deepEqual(planGlobeCompactionUpdates(old,old),[]);
- assert.deepEqual(planGlobeCompactionUpdates(Uint32Array.of(0,3),old),[]);
+test('small immutable stroke packets expand original endpoints without rewriting source data',async()=>{
+ const {createDirectGlobeStrokePacket}=await import('../../../src/rendering/globe-gpu-batches.js');
+ const packet={count:2,points:Float32Array.of(1,2,3,4,5,6,7,8,9,10,11,12),
+  endpointIndices:Uint32Array.of(1,0,0,1)};
+ const direct=createDirectGlobeStrokePacket(packet);
+ assert.deepEqual([...direct.start],[7,8,9,1,2,3]);
+ assert.deepEqual([...direct.startLow],[10,11,12,4,5,6]);
+ assert.deepEqual([...direct.end],[1,2,3,7,8,9]);
+ assert.deepEqual([...direct.endLow],[4,5,6,10,11,12]);
+ assert.equal(direct.points,packet.points);
+ assert.equal(direct.endpointIndices,packet.endpointIndices);
+ assert.equal(packet.start,undefined);
 });
 
 test('residency ledger refreshes only invalidated owners and evicts independent standby chunks',async()=>{
@@ -492,7 +498,7 @@ test('network admission hands off its concurrency slot while retaining the full 
 
 
 test('mesh batches retain source order and respect style, cell and size boundaries',async()=>{
- const {groupGlobeGpuMeshes,combineGlobeDrawMeshes}=await import('../../../src/rendering/globe-draw-compaction.js');
+ const {groupGlobeGpuMeshes,combineGlobeDrawMeshes}=await import('../../../src/rendering/globe-gpu-batches.js');
  const row=(key,cell,triangles,vertices,style='country')=>({key,cell,style,mesh:{packet:{
   positions:{length:vertices*3},residuals:{length:vertices*3},indices:{length:triangles*3},slots:{length:vertices},
  }}});
@@ -734,7 +740,7 @@ test('unchanged protected cache metadata does not re-account backing buffers',as
 
 
 test('immutable GPU identity survives ordinal changes but rejects changed historical content and style',async()=>{
-  const {globeGpuContentKey,groupGlobeGpuMeshes}=await import('../../../src/rendering/globe-draw-compaction.js');
+  const {globeGpuContentKey,groupGlobeGpuMeshes}=await import('../../../src/rendering/globe-gpu-batches.js');
   const {globeChunkSetContains}=await import('../../../src/rendering/globe-view-mesh-assets.js');
   const {batchGlobeStrokeDescriptors}=await import('../../../src/rendering/globe-stroke-batches.js');
   const row=(key,sha256,role='country',minZoom=-2)=>({key,role,kind:role==='country'?'mesh':'stroke',lod:2,minZoom,

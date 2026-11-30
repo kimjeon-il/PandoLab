@@ -519,27 +519,14 @@ test('Three globe warm navigation reuses immutable tiles and prepared GPU buffer
  await page.emulateMedia({reducedMotion:'reduce'});
  await page.addInitScript(()=>{
   const p=WebGL2RenderingContext.prototype;
-  window.__warmGeometryWrites=0;window.__warmDynamicWrites=0;window.__warmWriteKinds={};
-  // Track the actual buffer's declared usage, not every write to the map.
-  // Hover/selection outlines intentionally use DynamicDrawUsage.
-  const bindings=new WeakMap(),usages=new WeakMap(),bind=p.bindBuffer;
-  p.bindBuffer=function(target,buffer){
-    const result=bind.call(this,target,buffer);
-    if(this.canvas?.closest?.('#map')){
-      let rows=bindings.get(this);if(!rows){rows=new Map();bindings.set(this,rows);}rows.set(target,buffer);
-    }
-    return result;
-  };
+  window.__warmGeometryWrites=0;window.__warmWriteKinds={};
+  // Count real vertex/index uploads regardless of the declared usage hint.
   for(const name of ['bufferData','bufferSubData']){
    const original=p[name];
    p[name]=function(...args){
-    if(this.canvas?.closest?.('#map')){
-     const buffer=bindings.get(this)?.get(args[0]);
-     if(name==='bufferData'&&buffer)usages.set(buffer,args[2]);
-     const usage=buffer?usages.get(buffer):undefined;
-     if(usage===this.DYNAMIC_DRAW||usage===this.STREAM_DRAW)window.__warmDynamicWrites++;
-     else window.__warmGeometryWrites++; // Unknown buffers remain strict.
-     const key=name+':'+args[0]+':'+(usage??'unknown')+':'+(args[name==='bufferData'?1:2]?.byteLength??0);
+    if(this.canvas?.closest?.('#map')&&(args[0]===this.ARRAY_BUFFER||args[0]===this.ELEMENT_ARRAY_BUFFER)){
+     window.__warmGeometryWrites++;
+     const key=name+':'+args[0]+':'+(args[name==='bufferData'?1:2]?.byteLength??0);
      window.__warmWriteKinds[key]=(window.__warmWriteKinds[key]??0)+1;
     }
     return original.apply(this,args);
@@ -565,7 +552,6 @@ test('Three globe warm navigation reuses immutable tiles and prepared GPU buffer
     await ready(page,'warm resident drag',{afterFrame:before});
     const s=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats());
     expect(s.spatialRendering.graticuleDrawCalls).toBeGreaterThan(0);
-    expect(s.spatialRendering.compactionUploadBytes).toBe(0);
     expect(s.geometryLod.displayed).toBe(s.geometryLod.requested);
     expect(s.optionalErrors).toEqual([]);
    }
@@ -585,7 +571,7 @@ test('Three globe warm navigation reuses immutable tiles and prepared GPU buffer
  }),{timeout:60000}).toBe(0);
  const snapshot=()=>page.evaluate(()=>{
   const s=window.__PANDOLAB_VIEWER__.rendererStats();
-  return {geometryWrites:window.__warmGeometryWrites,dynamicWrites:window.__warmDynamicWrites,writeKinds:{...window.__warmWriteKinds},workerCancelled:s.packetWorker.cancelled,
+  return {geometryWrites:window.__warmGeometryWrites,writeKinds:{...window.__warmWriteKinds},workerCancelled:s.packetWorker.cancelled,
    cacheMisses:s.territorialChunkCache.misses+s.physicalCache.misses,
    deferred:s.navigation.coverageDeferredFrames,fast:s.navigation.coveredFastFrames,
    reclaimPasses:s.residency.reclaimPasses,draws:s.drawCount};

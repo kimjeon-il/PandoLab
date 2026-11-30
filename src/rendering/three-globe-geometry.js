@@ -1,7 +1,7 @@
 import { createGlobeMesh, globeMeshMaterials, gpuResourceFootprint, createGlobeGpuResidency, disposeGlobeGpuResources } from './globe-gpu-resources.js';
 import { createThreeGlobeStrokes, createGlobeStrokePointTexture, createGlobeStrokeRangeViews, hydroStyleLookup } from './three-globe-strokes.js';
 import { createGlobeOutlineCache } from './globe-outline-cache.js';
-import { useDirectGlobeStrokeAttributes, writeDirectGlobeStrokes, groupGlobeGpuMeshes, combineGlobeDrawMeshes, globeGpuContentKey, uniqueGlobeGpuKey } from './globe-draw-compaction.js';
+import { useDirectGlobeStrokeAttributes, createDirectGlobeStrokePacket, groupGlobeGpuMeshes, combineGlobeDrawMeshes, globeGpuContentKey, uniqueGlobeGpuKey } from './globe-gpu-batches.js';
 import { renderPacketBuffers, touchRenderCache } from './render-cache-budget.js';
 import { globeSpatialUnion, appendGlobeRefinedMeshRanges, appendGlobeVisibleDrawRanges } from './globe-spatial-partition.js';
 import { advanceGlobeStage } from './globe-gpu-stage.js';
@@ -118,9 +118,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       const direct=useDirectGlobeStrokeAttributes(source);
       let points=null,drawPacket=source;
       if(direct){
-        drawPacket={...source};
-        for(const name of ['start','startLow','end','endLow'])drawPacket[name]=new Float32Array(source.count*3);
-        writeDirectGlobeStrokes(drawPacket,source,[{first:0,end:source.count,offset:0}]);
+        drawPacket=createDirectGlobeStrokePacket(source);
       }else{
         points=textures.get(source.points);
         if(!points){points=createGlobeStrokePointTexture(THREE,source.points,maxPointTextureSize);textures.set(source.points,points);pointResources.push(points);}
@@ -206,7 +204,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
           if(i<groups.length){groups[i].start=start;groups[i].count=length;}
           else geometry.addGroup(start,length,0);
         }
-        stats.submittedTriangles+=submitted;stats.visibleRanges+=n;stats.meshDrawCalls+=n;stats.immutableIndexTriangles+=submitted;
+        stats.submittedTriangles+=submitted;stats.visibleRanges+=n;stats.meshDrawCalls+=n;
       }
       return true;
     },[],packet);
@@ -457,7 +455,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     return meshChanged||outlineChanged;
   }
   function cacheStats() {
-    const outlineChunks = {residentChunks:0, visibleChunks:0, activeChunks:0, evictedChunks:0, createdChunks:0, shrunkBuffers:0, updatedChunks:0, subsetHits:0, subsetBuilds:0};
+    const outlineChunks = {residentChunks:0, visibleChunks:0, activeChunks:0, evictedChunks:0, createdChunks:0, updatedChunks:0};
     let outlineResidentBytes = 0;
     for (const entry of outlineCache.values()) {
       outlineResidentBytes+=entry.bytes();

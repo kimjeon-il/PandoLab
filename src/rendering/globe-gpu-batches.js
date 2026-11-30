@@ -1,86 +1,24 @@
-// A compacted GPU stream is the original-order concatenation of selected
-// primitive runs. Compare source positions at the same destination position;
-// copy only intervals whose source mapping actually changed.
-export function planGlobeCompactionUpdates(next, previous = new Uint32Array()) {
-  const writes = []; let prior = 0, priorAt = 0, destination = 0;
-  function add(first, end, offset) {
-    const tail = writes.at(-1);
-    if (tail&&tail.end===first&&tail.offset+tail.end-tail.first===offset)tail.end = end;
-    else writes.push({first, end, offset});
-  }
-  for (let i = 0; i<next.length; i+=2) {
-    let first = next[i], end = next[i+1];
-    while (first<end) {
-      while (prior<previous.length&&priorAt+previous[prior+1]-previous[prior]<=destination) {
-        priorAt+=previous[prior+1]-previous[prior]; prior+=2;
-      }
-      if (prior>=previous.length) {
-        add(first, end, destination); destination+=end-first; break;
-      }
-      const priorSource = previous[prior]+destination-priorAt;
-      const count = Math.min(end-first, previous[prior+1]-priorSource);
-      if (priorSource!==first)add(first, first+count, destination);
-      first+=count; destination+=count;
-    }
-  }
-  return writes;
-}
-
-export function estimateGlobeDrawWriteBytes(writes,bytesPerPrimitive) {
-  if (!writes.length)return 0;
-  if (writes.length>32) {
-    const first=writes[0],last=writes.at(-1);
-    return (last.offset+last.end-last.first-first.offset)*bytesPerPrimitive;
-  }
-  return writes.reduce((sum,row)=>sum+row.end-row.first,0)*bytesPerPrimitive;
-}
-export function applyGlobeDrawWrites(attribute, writes, stride = attribute.itemSize) {
-  if (!writes.length)return 0;
-  attribute.clearUpdateRanges();
-  let uploaded = 0;
-  // Avoid a driver call for every tiny interleaved interval.
-  if (writes.length>32) {
-    const first = writes[0].offset*stride, last = writes.at(-1);
-    const end = (last.offset+last.end-last.first)*stride;
-    attribute.addUpdateRange(first, end-first); uploaded = end-first;
-  }else {
-    let start = -1, end = -1;
-    for (const row of writes) {
-      const a = row.offset*stride, b = (row.offset+row.end-row.first)*stride;
-      if (a<=end)end = Math.max(end, b);
-      else {if (start>=0) {attribute.addUpdateRange(start, end-start); uploaded+=end-start;}start = a; end = b;}
-    }
-    if (start>=0) {attribute.addUpdateRange(start, end-start); uploaded+=end-start;}
-  }
-  attribute.needsUpdate = true;
-  return uploaded*attribute.array.BYTES_PER_ELEMENT;
-}
-
 // Small packets use vertex attributes instead of four texture fetches per
 // quad vertex. This avoids paying the texture indirection for sparse batches,
 // while keeping large packets in the compact indexed format.
 export function useDirectGlobeStrokeAttributes(packet, limit = 2048) {
   return packet.count>0&&packet.count<=limit;
 }
-export function writeDirectGlobeStrokes(output, packet, writes) {
-  const points = packet.points, indices = packet.endpointIndices;
-  for (const {first, end, offset} of writes) {
-    let at = offset*3;
-    for (let segment = first; segment<end; segment++, at+=3) {
-      const a = indices[segment*2]*6, b = indices[segment*2+1]*6;
-      for (let axis = 0; axis<3; axis++) {
-        output.start[at+axis] = points[a+axis]; output.startLow[at+axis] = points[a+axis+3];
-        output.end[at+axis] = points[b+axis]; output.endLow[at+axis] = points[b+axis+3];
-      }
+// Expand small immutable packets once; no destination ranges or incremental writes.
+export function createDirectGlobeStrokePacket(packet) {
+  const output={...packet};
+  for(const name of ['start','startLow','end','endLow'])output[name]=new Float32Array(packet.count*3);
+  const points=packet.points,indices=packet.endpointIndices;
+  for(let segment=0;segment<packet.count;segment++){
+    const a=indices[segment*2]*6,b=indices[segment*2+1]*6,at=segment*3;
+    for(let axis=0;axis<3;axis++){
+      output.start[at+axis]=points[a+axis];output.startLow[at+axis]=points[a+axis+3];
+      output.end[at+axis]=points[b+axis];output.endLow[at+axis]=points[b+axis+3];
     }
   }
+  return output;
 }
 
-export function globeBufferCapacity(current, needed, limit, minimum, empty = 0) {
-  if (!needed)return empty;
-  if (current>=needed&&needed>current/4)return current;
-  return Math.min(limit, Math.max(minimum, 2**Math.ceil(Math.log2(needed))));
-}
 // GPU identity follows immutable packet bytes and shader semantics rather
 // than a catalog ordinal, date, URL or viewport-specific descriptor alias.
 const gpuRowIdentities=new WeakMap();

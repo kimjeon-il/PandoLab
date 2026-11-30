@@ -3,7 +3,7 @@ import { createRenderPacketCache, renderCacheBudget, GLOBE_NAVIGATION_CACHE_REUS
 import { createGlobePacketIndex } from './globe-picking.js';
 import { GLOBE_FINE_LOD, globeChunkLod, validateGlobeLodChunks } from './globe-lod.js';
 import { batchGlobeStrokeDescriptors } from './globe-stroke-batches.js';
-import { fixedGlobeMeshBatches } from './globe-draw-compaction.js';
+import { fixedGlobeMeshBatches } from './globe-gpu-batches.js';
 
 const all = () => true;
 const chunkKeys = new WeakMap(),chunkIdentities=new WeakMap();

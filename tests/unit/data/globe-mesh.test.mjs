@@ -348,7 +348,7 @@ test('coarse native globe tessellation reduces interior triangles without editin
 
 
 test('GPU mesh batches remain within a cell and preserve owner order and spatial sub-indexes',async()=>{
- const {groupGlobeGpuMeshes,combineGlobeDrawMeshes}=await import('../../../src/rendering/globe-draw-compaction.js');
+ const {groupGlobeGpuMeshes,combineGlobeDrawMeshes}=await import('../../../src/rendering/globe-gpu-batches.js');
  const {estimateGlobePlanCost}=await import('../../../src/rendering/globe-active-budget.js');
  const rows=Array.from({length:6},(_,i)=>{
   const packet={positions:new Float32Array(9),residuals:new Float32Array(9),indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(i,i,i),spatial:{count:1}};
@@ -368,7 +368,7 @@ test('GPU mesh batches remain within a cell and preserve owner order and spatial
 
 test('fixed GPU batches retain complete membership across neighboring viewport and catalog changes',async()=>{
  const {createGlobeChunkCatalog}=await import('../../../src/rendering/globe-view-mesh-assets.js');
- const {groupGlobeGpuMeshes}=await import('../../../src/rendering/globe-draw-compaction.js');
+ const {groupGlobeGpuMeshes}=await import('../../../src/rendering/globe-gpu-batches.js');
  const rows=Array.from({length:8},(_,i)=>({
   role:'country',kind:'mesh',lod:2,key:'country-'+i,catalogPage:i===3?'other-page':'page',
   catalogOrder:i,cell:'0:0:0',first:0,end:1,vertexCount:3,

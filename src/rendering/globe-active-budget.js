@@ -1,4 +1,4 @@
-import { GLOBE_GPU_MESH_BATCH_LIMITS, globeMeshCellKey, globeGpuContentKey } from './globe-draw-compaction.js';
+import { GLOBE_GPU_MESH_BATCH_LIMITS, globeMeshCellKey, globeGpuContentKey } from './globe-gpu-batches.js';
 
 // Bound active viewport work before packet I/O, not just standby cache bytes.
 // Estimates deliberately include all primitives in admitted chunks, even

@@ -1,7 +1,7 @@
 import { createGlobeDataTexture, gpuResourceFootprint, disposeGlobeGpuResources } from './globe-gpu-resources.js';
 import { createThreeGlobeStrokes, createGlobeStrokePointTexture, createGlobeStrokeRangeViews } from './three-globe-strokes.js';
 import { renderPacketBuffers, renderFootprintBytes } from './render-cache-budget.js';
-import { useDirectGlobeStrokeAttributes, writeDirectGlobeStrokes } from './globe-draw-compaction.js';
+import { useDirectGlobeStrokeAttributes, createDirectGlobeStrokePacket } from './globe-gpu-batches.js';
 import { compactGlobeStrokeRange } from './globe-mesh.js';
 import { appendGlobeVisibleDrawRanges } from './globe-spatial-partition.js';
 
@@ -44,7 +44,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
   let baseDirty = true, ledgerActive = null;
   function markChunk(chunk) {dirtyChunks.add(chunk); onResidencyChange();}
   let previousGroups = new Map(), previousRoles = null, previousStyles = null, previousColor = null, lastUsed = performance.now();
-  let evictedChunks = 0, createdChunks = 0, shrunkBuffers = 0, updatedChunks = 0, subsetHits = 0, subsetBuilds = 0;
+  let evictedChunks = 0, createdChunks = 0, updatedChunks = 0;
   function hideMesh(chunk) {
     if(!chunk.gpu?.visible.length)return;
     for(const mesh of chunk.gpu.visible)mesh.visible=false;
@@ -85,12 +85,9 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
       if (before===after)continue;
       for (const row of index.chunksByGroup[group]) {
         let chunk = chunks.get(row.chunkId);
-        if (!chunk) {chunk = {id:row.chunkId, roles:new Map(), selectedCount:0, mask:null, gpu:null, lastUsed:performance.now()}; chunks.set(chunk.id, chunk);}
-        if (after===undefined) {chunk.roles.delete(group); chunk.selectedCount-=row.count;}
-        else {
-          chunk.roles.set(group, {code:after, row});
-          if (before===undefined)chunk.selectedCount+=row.count;
-        }
+        if (!chunk) {chunk = {id:row.chunkId, roles:new Map(), mask:null, gpu:null, lastUsed:performance.now()}; chunks.set(chunk.id, chunk);}
+        if (after===undefined)chunk.roles.delete(group);
+        else chunk.roles.set(group, {code:after, row});
         touched.set(chunk, (touched.get(chunk)??false)||before===undefined||after===undefined);
       }
     }
@@ -105,7 +102,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
   function hide() {
     if (!activeChunks.size)return;
     for (const chunk of [...activeChunks]) {
-      chunk.roles.clear();chunk.selectedCount=0;clearInactive(chunk);
+      chunk.roles.clear();clearInactive(chunk);
     }
     if(updateGlobeOutlineRoleBytes(roleBytes,previousGroups,new Map()))roleTexture.needsUpdate=true;
     previousGroups = new Map(); previousRoles = null; lastUsed = performance.now(); baseDirty = true; onResidencyChange();
@@ -120,9 +117,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     const create=()=>{
       let drawPacket=part,texture=null;
       if(direct){
-        drawPacket={...part};
-        for(const name of ['start','startLow','end','endLow'])drawPacket[name]=new Float32Array(part.count*3);
-        writeDirectGlobeStrokes(drawPacket,part,[{first:0,end:part.count,offset:0}]);
+        drawPacket=createDirectGlobeStrokePacket(part);
       }else{
         drawPacket=compactGlobeStrokeRange(part,0,part.count);
         texture=createGlobeStrokePointTexture(THREE,drawPacket.points,maxTextureSize);
@@ -205,7 +200,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
   function stats() {
     let resident=0,visible=0;
     for (const chunk of chunks.values()) {if(chunk.gpu){resident++;if(chunk.gpu.visible.length)visible++;}}
-    return {residentChunks:resident,pendingChunks:0,visibleChunks:visible,activeChunks:activeChunks.size,evictedChunks,createdChunks,shrunkBuffers,updatedChunks,subsetHits,subsetBuilds};
+    return {residentChunks:resident,visibleChunks:visible,activeChunks:activeChunks.size,evictedChunks,createdChunks,updatedChunks};
   }
   function suppress() {for (const chunk of activeChunks)hideMesh(chunk);}
   return {paint, hide, suppress, update, restoreGpu, dispose, bytes, syncResidency, stats, get lastUsed() {return lastUsed;}};
