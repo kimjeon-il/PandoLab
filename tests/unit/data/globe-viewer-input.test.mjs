@@ -38,18 +38,52 @@ test('wheel burst is coalesced and eases to the exact target around the cursor',
   }finally{h.dispose();}
 });
 
-test('deferred frames pause wheel progress; new input can reverse a waiting step',()=>{
+test('deferred wheel frame skips its unseen intermediate and requests the endpoint once',()=>{
   const h=harness();
   try{
-    h.wheel(-100);h.tick(16);h.input.flushInput();
+    h.wheel(-400);h.tick(16);h.input.flushInput();
     const zoom=h.camera.view.zoom,count=h.stats().calculations;
-    h.input.onFrameDeferred();h.tick(150);h.input.flushInput();h.present(false);
-    assert.equal(h.stats().calculations,count);assert.equal(h.input.isMoving(),true);
-    h.wheel(400);h.tick(16);h.input.flushInput();
-    assert.ok(h.camera.view.zoom<zoom,'reverse the outstanding zoom request');
-    h.present();
-    for(let i=0;i<80&&h.input.isMoving();i++)h.frame();
-    near(h.camera.view.zoom,3.25);assert.equal(h.stats().ends,1);
+    assert.ok(zoom>4&&zoom<5);
+    const wakes=h.stats().invalidations;
+    h.input.onFrameDeferred();h.input.onFrameDeferred();
+    assert.equal(h.stats().invalidations,wakes+1);
+    h.tick(150);assert.equal(h.input.flushInput(),true);
+    near(h.camera.view.zoom,5);assert.equal(h.stats().calculations,count+1);
+    const finalWakes=h.stats().invalidations;
+    for(let i=0;i<10;i++){h.input.onFrameDeferred();h.tick(100);assert.equal(h.input.flushInput(),false);}
+    assert.equal(h.stats().invalidations,finalWakes);
+    assert.equal(h.input.isMoving(),true);
+    h.present();assert.equal(h.input.isMoving(),false);
+    assert.equal(h.stats().ends,1);
+  }finally{h.dispose();}
+});
+
+test('slow responsive frames reach the target without accumulated animation debt',()=>{
+  for(const cadence of [1000/60,1000/144,50,200,1000]){
+    const h=harness(),anchor=h.camera.screenToGeo(point);
+    try{
+      h.wheel(-400);
+      let elapsed=0;
+      while(h.input.isMoving()&&elapsed<180+cadence+1){h.frame(cadence);elapsed+=cadence;}
+      near(h.camera.view.zoom,5);
+      assert.equal(h.input.isMoving(),false);
+      assert.ok(elapsed<=180+cadence+1);
+      const p=h.camera.projectVisibleCoordinate(anchor);
+      assert.ok(p&&Math.hypot(p[0]-point[0],p[1]-point[1])<.4);
+      if(cadence>=200)assert.equal(h.input.frameStats().wheelSteps,1);
+    }finally{h.dispose();}
+  }
+});
+
+test('new wheel input supersedes a blocked endpoint instead of queuing more intermediate poses',()=>{
+  const h=harness();
+  try{
+    h.wheel(-400);h.tick(16);h.input.flushInput();h.input.onFrameDeferred();
+    h.tick(16);h.input.flushInput();near(h.camera.view.zoom,5);
+    h.wheel(-400);h.tick(16);h.input.flushInput();near(h.camera.view.zoom,6);
+    h.wheel(400);h.wheel(400);h.tick(16);h.input.flushInput();
+    assert.equal(h.camera,h.presented);near(h.camera.view.zoom,4);
+    h.present();h.tick(140);assert.equal(h.input.isMoving(),false);
   }finally{h.dispose();}
 });
 

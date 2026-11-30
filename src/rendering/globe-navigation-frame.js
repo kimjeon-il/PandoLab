@@ -35,17 +35,22 @@ function stillForward(from,pending,target,pixelsPerDegree,viewport){
 }
 
 export function createGlobeNavigationFrame({createCamera,pixelsPerDegree}){
-  let target=null,blocked=null,interactive=false,recovering=false;
-  let waits=0,steps=0,reversals=0,reusedPending=0;
-  function reset(next=null){target=next;blocked=null;interactive=false;recovering=false;}
-  function request(next,{gesture=false}={}){
+  let target=null,blocked=null,interactive=false,recovering=false,latestPose=false;
+  let waits=0,steps=0,reversals=0,reusedPending=0,skippedWaypoints=0;
+  function reset(next=null){target=next;blocked=null;interactive=false;recovering=false;latestPose=false;}
+  function request(next,{gesture=false,latestPose:latest=false}={}){
     if(!gesture){reset(next);return;}
-    target=next;interactive=true;
+    if(latest&&blocked&&!samePose(blocked,next)){blocked=null;skippedWaypoints++;}
+    target=next;interactive=true;latestPose=latest;
   }
   function choose(last,viewport,{canReuse=false,covers=()=>false}={}){
     if(!target)return last;
     if(!interactive||!last||!canReuse){blocked=null;recovering=false;return target;}
     if(samePose(last,target)){blocked=null;return target;}
+    // Wheel input has already evaluated the current wall-clock trajectory.
+    // Never interpolate it a second time or force an older blocked pose.
+    // The renderer still admits only complete coverage at the actual LOD.
+    if(latestPose)return target;
     const step=stepToward(last,target,viewport,createCamera,pixelsPerDegree);
     if(blocked&&!samePose(blocked,step)){
       // A return to resident coverage must not wait for an obsolete request.
@@ -60,18 +65,18 @@ export function createGlobeNavigationFrame({createCamera,pixelsPerDegree}){
     return blocked??step;
   }
   function defer(pose){if(interactive&&pose){blocked=pose;recovering=true;waits++;}}
-  function abandonWait(){blocked=null;recovering=false;interactive=false;}
+  function abandonWait(){blocked=null;recovering=false;interactive=false;latestPose=false;}
   function accept(pose){
     const recoveringBefore=recovering;
     blocked=null;
     const pending=interactive&&!!target&&!samePose(pose,target);
     recovering=pending;
-    if(!pending)interactive=false;
+    if(!pending){interactive=false;latestPose=false;}
     return {pending,settled:recoveringBefore&&!pending};
   }
   return Object.freeze({request,choose,defer,abandonWait,accept,reset,
     get target(){return target;},
     isPending:last=>interactive&&!!target&&!samePose(last,target),
-    stats:last=>({waits,steps,reversals,reusedPending,pending:interactive&&!!target&&!samePose(last,target),
+    stats:last=>({waits,steps,reversals,reusedPending,skippedWaypoints,latestPose,pending:interactive&&!!target&&!samePose(last,target),
       blocked:blocked?.view??null,requested:target?.view??null,presented:last?.view??null})});
 }

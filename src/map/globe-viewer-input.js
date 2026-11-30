@@ -2,7 +2,7 @@
 const centerOf = ([a, b]) => [(a[0]+b[0])/2,(a[1]+b[1])/2];
 const span = ([a, b]) => Math.max(1, Math.hypot(a[0]-b[0], a[1]-b[1]));
 const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
-const WHEEL_TAU=52, WHEEL_EPSILON=.002, WHEEL_MAX_STEP=.35;
+const WHEEL_TAU=52, WHEEL_EPSILON=.002, WHEEL_SETTLE_MS=180;
 const INERTIA_TAU=135, INERTIA_MIN_SPEED=.02, INERTIA_MAX_STEP=96;
 
 // Integrate exponential decay over the portion that can actually be shown
@@ -27,7 +27,7 @@ export function createGlobeViewerInput({
   let hoverEvent=null,hoverFrame=null,screenRect=null,rectViewport=null;
   const clearGestures=()=>{pending=null;queued.length=0;};
   const clearAnimation=()=>{wheel=null;wheelWake=false;wheelIdle=true;velocity=null;inertiaAt=null;};
-  const inputStats={hoverEvents:0,hoverDispatches:0,coalescedGestures:0,wheelSteps:0,inertiaSteps:0,deferredMotionFrames:0};
+  const inputStats={hoverEvents:0,hoverDispatches:0,coalescedGestures:0,wheelSteps:0,inertiaSteps:0,deferredMotionFrames:0,wheelCatchUps:0,wheelDeferredWakes:0};
   function subscribeInput(type, callback) {
     if (!events.has(type))events.set(type, new Set());
     events.get(type).add(callback); return () => events.get(type)?.delete(callback);
@@ -53,29 +53,31 @@ export function createGlobeViewerInput({
     let camera=getCamera();
     if(!wheel||!camera)return false;
     let remaining=wheel.target-camera.view.zoom;
-    // Do not accumulate unpresented animation steps during data waits.
-    // A fresh opposite wheel input may cancel an outstanding step.
-    if(wheel.awaiting){
-      if(!remaining||Math.sign(remaining)===Math.sign(wheel.lastStep))return false;
+    // Reverse from the actually visible pose if the new target crosses it.
+    // No unseen pose is a prerequisite for accepting a newer wheel input.
+    if(wheel.awaiting&&remaining&&Math.sign(remaining)!==Math.sign(wheel.lastStep)){
       const presented=getPresentedCamera();
-      if(presented&&presented!==camera&&
-        (wheel.target-presented.view.zoom)*wheel.lastStep<=0){
-        // If the user's new target crosses the visible zoom, never advance
-        // through the obsolete unseen pose. Reverse from the actual screen.
+      if(presented&&presented!==camera&&(wheel.target-presented.view.zoom)*wheel.lastStep<=0){
         camera=presented;remaining=wheel.target-camera.view.zoom;
         if(Math.abs(remaining)<1e-10){
-          wheel.lastStep=0;setCamera(camera,{invalidateFrame:false});return true;
+          wheel.lastStep=0;
+          setCamera(camera,{invalidateFrame:false,latestPose:true});
+          return true;
         }
       }
     }
     if(Math.abs(remaining)<1e-10)return false;
-    const time=now(),dt=clamp(time-wheel.at,0,32);
-    const cap=WHEEL_MAX_STEP*Math.min(1,dt/(1000/60));
-    const step=reducedMotion()||Math.abs(remaining)<=WHEEL_EPSILON?remaining:
-      Math.sign(remaining)*Math.min(cap,Math.abs(remaining)*(-Math.expm1(-dt/WHEEL_TAU)));
+    const time=now(),dt=Math.max(0,time-wheel.at);
+    // Smooth a responsive display using actual wall time. A blocked step
+    // or an expired interpolation goes directly to the latest endpoint,
+    // not through a queue of obsolete poses. No 32 ms or zoom-step cap.
+    const jump=wheel.blocked||time>=wheel.deadline;
+    const step=reducedMotion()||jump||Math.abs(remaining)<=WHEEL_EPSILON?remaining:
+      remaining*(-Math.expm1(-dt/WHEEL_TAU));
     if(!step){invalidate('three-wheel-tick');return false;}
     wheel.at=time;wheel.awaiting=true;wheel.lastStep=step;
-    setCamera(camera.zoomAt(wheel.point,step),{invalidateFrame:false});
+    if(jump)inputStats.wheelCatchUps++;
+    setCamera(camera.zoomAt(wheel.point,step),{invalidateFrame:false,latestPose:true});
     inputStats.wheelSteps++;return true;
   }
   function flushInput(){
@@ -85,9 +87,10 @@ export function createGlobeViewerInput({
   }
   function queueWheel(point,delta){
     const camera=getCamera(),time=now();
-    if(!wheel)wheel={target:camera.view.zoom,point,at:time-1000/60,awaiting:false,lastStep:0};
+    if(!wheel)wheel={target:camera.view.zoom,point,at:time-1000/60,awaiting:false,lastStep:0,blocked:false,deadline:time+WHEEL_SETTLE_MS};
     else inputStats.coalescedGestures++;
     wheel.target=clamp(wheel.target+delta,-2,22);wheel.point=point;wheelIdle=false;
+    wheel.deadline=time+WHEEL_SETTLE_MS;
     if(!wheelWake){wheelWake=true;invalidate('three-camera-input');}
   }
   function queueGesture(kind,from,to,zoom=0){
@@ -207,14 +210,22 @@ export function createGlobeViewerInput({
   }
 
   function onFrameDeferred(){
-    // No autonomous animation tick is queued during a resource wait.
-    // Preserve the zoom target and let inertia decay by real wall time.
     if(moving&&(wheel||inertiaAt!==null))inputStats.deferredMotionFrames++;
+    if(!wheel)return;
+    wheel.blocked=true;
+    // Request the endpoint once if an intermediate pose was blocked.
+    // Once the endpoint is requested, wait for normal resource wakeups;
+    // repeated deferrals cannot start a busy animation loop.
+    const camera=getCamera();
+    if(camera&&Math.abs(wheel.target-camera.view.zoom)>1e-10&&!wheelWake){
+      wheelWake=true;inputStats.wheelDeferredWakes++;
+      invalidate('three-wheel-skip-blocked-step');
+    }
   }
   function onFramePresented({caughtUp=true}={}){
     if(!caughtUp)return;
     if(wheel){
-      wheel.awaiting=false;
+      wheel.awaiting=false;wheel.blocked=false;
       if(Math.abs(wheel.target-getCamera().view.zoom)<1e-10){
         wheel=null;wheelWake=false;
         if(wheelIdle&&!pointers.size)finishMovement();

@@ -178,9 +178,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       notify('loading','지도 갱신 중');
     }
   }
-  function setCamera(next,{invalidateFrame=true,gesture=false}={}) {
+  function setCamera(next,{invalidateFrame=true,gesture=false,latestPose=false}={}) {
     if(!input.isMoving())cancelNeighborPrefetch();
-    navigation.request(next,{gesture});
+    navigation.request(next,{gesture,latestPose});
     if(!gesture){navigationPrefetch.cancel();applyFrameCamera(next);}
     else optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(next,viewport,{gesture:true}));
     if(invalidateFrame)invalidate('three-camera');

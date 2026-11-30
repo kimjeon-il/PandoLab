@@ -51,3 +51,21 @@ test('fatal or temporal deferral retires the interactive wait',()=>{
   assert.equal(nav.isPending(last),false);
   assert.equal(nav.choose(last,viewport,policy),target);
 });
+
+test('wheel trajectory poses skip old waypoints and zoom caps without changing drag recovery',()=>{
+  const nav=create(),last=camera(0,4),first=camera(1,4.2),latest=camera(20,7);
+  nav.request(first,{gesture:true,latestPose:true});
+  assert.equal(nav.choose(last,viewport,policy),first);
+  nav.defer(first);
+  nav.request(latest,{gesture:true,latestPose:true});
+  assert.equal(nav.choose(last,viewport,policy),latest);
+  assert.equal(nav.stats(last).skippedWaypoints,1);
+  nav.defer(latest);assert.equal(nav.choose(last,viewport,policy),latest);
+  const reversed=camera(-1,3);
+  nav.request(reversed,{gesture:true,latestPose:true});
+  assert.equal(nav.choose(last,viewport,policy),reversed);
+  assert.equal(nav.accept(reversed).pending,false);
+  const drag=camera(130,3);
+  nav.request(drag,{gesture:true});
+  assert.notEqual(nav.choose(reversed,viewport,policy),drag);
+});
