@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {predictGlobeNavigationTargets,createGlobeNavigationPrefetch} from '../../../src/rendering/globe-navigation-prefetch.js';
+import {predictGlobeNavigationTargets,createGlobeNavigationPrefetch,rankGlobeNavigationBatches,globeNavigationPredictionRelevant} from '../../../src/rendering/globe-navigation-prefetch.js';
+import {globeNavigationMargins,globeNavigationMarginAllowance} from '../../../src/rendering/globe-view-planner.js';
+import {createRenderPacketCache,createRenderResidencyBudget} from '../../../src/rendering/render-cache-budget.js';
 import {selectGlobeLod} from '../../../src/rendering/globe-lod.js';
 
 const viewport={width:1000,height:800,dpr:1};
@@ -75,4 +77,88 @@ test('unchanged and recently warmed plans do not start additional packet reads',
     time=100;controller.observe(camera(.001,z),viewport);const next=timer;timer=null;next();await flush();
     assert.equal(warmCalls,1);assert.ok(controller.stats().duplicatePlans>=1);
   }finally{controller.dispose();}
+});
+
+const MiB=1024*1024;
+const packet=(key,role='country',extra={})=>({key,role,kind:['border','river'].includes(role)?'stroke':'mesh',
+  spec:{sha256:key,decodedBytes:8,estimatedBytes:100},...extra});
+const planFor=(base=[],physical={})=>({key:'plan',base,physical:{waters:[],lakes:[],riverChunks:[],...physical}});
+
+test('optional guard scales with screen size and capacity without changing required LOD',()=>{
+  const high={totalRenderBytes:320*MiB,neighborBytes:12*MiB},low={totalRenderBytes:120*MiB,neighborBytes:4.5*MiB};
+  assert.deepEqual(globeNavigationMargins({width:1024,height:768},high),[416,208,104]);
+  assert.ok(globeNavigationMargins({width:1024,height:768},low)[0]<416);
+  assert.ok(globeNavigationMargins({width:390,height:844},high)[0]<416);
+  assert.equal(globeNavigationMarginAllowance(high),24*MiB);
+  assert.equal(globeNavigationMarginAllowance(low),9*MiB);
+});
+
+test('directional range contracts with memory headroom and idle motion does not speculate spatially',()=>{
+  const current={...sample(1,7,100),gesture:true},previous=sample(0,7,60);
+  const target=scale=>predictGlobeNavigationTargets({current,previous,viewport,now:100,rangeScale:scale});
+  assert.equal(target(1).length,1);assert.equal(target(1)[0].kind,'spatial');
+  assert.ok(target(.5)[0].view.center[0]<target(1)[0].view.center[0]);
+  assert.deepEqual(predictGlobeNavigationTargets({current,previous,viewport,now:800}),[]);
+});
+
+test('missing groups are ranked by target distance and interleaved; cached and pending groups are not loaded',()=>{
+  const a=packet('far','country',{bounds:[-1,0,0,-.9,.1,.1]}),
+    b=packet('near','country',{bounds:[.9,0,0,1,.1,.1]}),
+    c=packet('cached'),d=packet('pending'),e=packet('group1','country',{cell:'x',gpuBatchKey:'g'}),
+    f=packet('group2','country',{cell:'x',gpuBatchKey:'g'}),w=packet('water','water',{id:'ocean'}),line=packet('border','border');
+  const fixture=planFor([a,b,c,d,e,f,line],{waters:[w]});
+  const states=new Map([['cached','ready'],['pending','pending'],['group1','pending']]);
+  const rows=rankGlobeNavigationBatches(fixture,{center:[0,0]},(_role,row)=>states.get(row.key)??'missing');
+  assert.deepEqual(rows.map(row=>[row.role,row.rows.map(row=>row.key)]),[
+    ['territory',['near']],['water',['water']],['border',['border']],['territory',['far']]]);
+  states.set('group1','ready');
+  assert.ok(rankGlobeNavigationBatches(fixture,{center:[0,0]},(_role,row)=>states.get(row.key)??'missing')
+    .some(row=>row.rows.length===1&&row.rows[0]===f));
+});
+
+test('direction reversal and stopping retire stale spatial work without invalidating the in-flight packet',async()=>{
+  const snapshot={...sample(0,7,100),gesture:true,viewport};
+  const target={kind:'spatial',view:{...snapshot.camera.view,center:[1,0]}};
+  const current={...sample(.1,7,150),gesture:true,viewport};
+  assert.equal(globeNavigationPredictionRelevant(snapshot,target,current,snapshot,150),true);
+  assert.equal(globeNavigationPredictionRelevant(snapshot,target,{...sample(-1,7,170),gesture:true,viewport},current,170),false);
+  assert.equal(globeNavigationPredictionRelevant(snapshot,target,{...current,gesture:false},current,170),false);
+  let time=0,timer=null,release,signal;
+  const calls=[],cacheBudget={pendingBytes:64*MiB,neighborBytes:12*MiB};
+  const owner=createGlobeNavigationPrefetch({cacheBudget,residency:{isUnderPressure:()=>false,pressure:()=>({protectedBytes:0,workingBytes:0,totalBytes:0,byteBudget:320*MiB})},
+    readScene:()=>({eligible:true,key:'world'}),now:()=>time,setTimer:fn=>{timer=fn;return 1;},clearTimer:()=>{timer=null;},
+    makeRequest:pose=>pose,makePlan:()=>planFor([packet('a'),packet('b')]),
+    warmSelection:async()=>({}),warmTerritory:(rows,options)=>{
+      calls.push(rows[0].key);signal=options.signal;assert.equal(options.claim(rows[0].spec,'mesh'),true);
+      return new Promise(resolve=>{release=resolve;});
+    },warmPhysical:async()=>{}});
+  try{
+    owner.observe(camera(0,7),viewport,{gesture:true});
+    time=50;owner.observe(camera(1,7),viewport,{gesture:true});
+    const start=timer;timer=null;start();
+    for(let i=0;i<10;i++)await Promise.resolve();
+    assert.equal(calls.length,1);
+    time=100;owner.observe(camera(-1,7),viewport,{gesture:true});
+    assert.equal(signal.aborted,false);release(true);
+    for(let i=0;i<20;i++)await Promise.resolve();
+    assert.equal(calls.length,1);assert.equal(owner.stats().staleStops,1);
+  }finally{owner.dispose();}
+});
+
+test('optional residency ceiling never evicts visited packets and promotion releases speculative allowance',async()=>{
+  const ledger=createRenderResidencyBudget(1024);
+  const cache=createRenderPacketCache({byteBudget:8,entryLimit:1,residency:ledger,sharedStandby:true,
+    speculativeByteBudget:16,speculativeEntryLimit:2});
+  const signal=new AbortController().signal;let reads=0;
+  const read=(key,priority)=>cache.read(key,async()=>{reads++;return new Uint8Array(8);},signal,{priority});
+  try{
+    await read('visited',20);await read('a',-8);await read('b',-8);
+    assert.equal(cache.stats().speculativeBytes,16);assert.equal(cache.canSpeculate(8),false);
+    const count=reads;await read('a',25);assert.equal(reads,count);
+    assert.equal(cache.stats().speculativePromotions,1);assert.equal(cache.canSpeculate(8),true);
+    await read('c',-8);await read('d',-8); // already-admitted overlapping work may exceed the estimate
+    assert.equal(cache.has('visited'),true);assert.equal(cache.has('a'),true);
+    assert.equal(cache.stats().speculativeBytes,16);assert.equal(cache.stats().speculativeEntries,2);
+    assert.equal(cache.stats().speculativeEvictions,1);
+  }finally{cache.dispose();ledger.dispose();}
 });

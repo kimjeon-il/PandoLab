@@ -101,7 +101,8 @@ export function globeNavigationPredictionRelevant(snapshot,target,current,previo
   if(current!==snapshot&&previous&&current.time-previous.time<=350){
     const prior=previous.camera.view,dx=angle(prior.center[0],view.center[0])*cos*scale,dy=(view.center[1]-prior.center[1])*scale;
     if(target.kind==='spatial'&&Math.hypot(dx,dy)>8&&dx*predicted[0]+dy*predicted[1]<0)return false;
-    if(target.kind==='lod'&&Math.abs(view.zoom-prior.zoom)>.04&&(view.zoom-prior.zoom)*(target.view.zoom-from.zoom)<0)return false;
+    if(Math.abs(target.view.zoom-from.zoom)>.04&&Math.abs(view.zoom-prior.zoom)>.04&&
+      (view.zoom-prior.zoom)*(target.view.zoom-from.zoom)<0)return false;
   }
   return true;
 }
@@ -186,7 +187,7 @@ export function createGlobeNavigationPrefetch({cacheBudget,residency,readScene,m
       while(recentPlans.size>16)recentPlans.delete(recentPlans.keys().next().value);
       const batches=rankGlobeNavigationBatches(plan,target.view,packetState);
       for(const batch of batches){
-        if(!relevant()||remaining<=0)break;
+        if(!relevant()||remaining<=0){declined=true;break;}
         if(batch.bytes>remaining){stats.batchSkips++;declined=true;continue;}
         const land=batch.role==='territory'||batch.role==='border';
         const options={signal:controller.signal,priority,claim,holdBytes:0};
@@ -195,7 +196,9 @@ export function createGlobeNavigationPrefetch({cacheBudget,residency,readScene,m
         if(complete===false)declined=true;
       }
       if(relevant()&&target.kind==='lod')onLodPlan({plan,lod:target.lod,contextKey:key});
-      if(relevant()&&!declined)stats.completed++;else stats.partialPlans++;
+      const complete=groupGlobeLookaheadBatches(plan).every(groups=>groups.every(group=>
+        group.rows.every(row=>packetState(group.role,row)==='ready')));
+      if(relevant()&&!declined&&complete)stats.completed++;else stats.partialPlans++;
     }catch(error){
       if(error?.memoryPressure)stats.pressureSkips++;
       else if(error?.name!=='AbortError'&&!controller.signal.aborted)stats.failures++;
