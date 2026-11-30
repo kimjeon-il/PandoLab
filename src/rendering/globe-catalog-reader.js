@@ -6,6 +6,7 @@ import { collectGlobeHistoryPages, validateGlobeHistoryDirectory } from './globe
 import { collectGlobeSpatialPages } from './globe-spatial-catalog.js';
 import { collectGlobePhysicalPages } from './globe-physical-catalog.js';
 import { catalogCovers } from './globe-view-planner.js';
+import { createGlobePlanFailures } from './globe-view-mesh-assets.js';
 
 const emptySelection=Object.freeze({key:null,pages:[],territorialSource:null,physicalSource:null,bytes:0});
 
@@ -15,7 +16,8 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   const activeKey={},preparedKey={};
   const pages=createRenderPacketCache({byteBudget:cacheBudget.neighborBytes,entryLimit:64,residency,
     ...GLOBE_NAVIGATION_CACHE_REUSE,estimateExtraBytes:value=>value.estimatedBytes});
-  let active=emptySelection,pending=null,failedKey=null,preparedSelection=null,prepareRevision=0;
+  let active=emptySelection,pending=null,preparedSelection=null,prepareRevision=0;
+  const marginFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-catalog-memory-recovered')});
   const counters={selectionsBuilt:0,preparedHits:0,requiredReads:0,marginReads:0,promotions:0};
   const {catalogRequest,navigationMargins}=planner;
   async function readCatalogPage(page,signal,priority) {
@@ -77,7 +79,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     onChanged();
   }
   function cancel(){
-    const previous=pending;pending=null;failedKey=null;clearPrepared();
+    const previous=pending;pending=null;marginFailures.clear();clearPrepared();
     previous?.controller.abort();
   }
   function navigationCatalogRequests(prepared,identity,visibility=null) {
@@ -97,7 +99,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     if(catalogCovers(active,guard))return active;
     if(pending&&covered)return active;
     if(pending?.required&&!covered&&catalogCovers(pending.request,needed))return null;
-    if(covered&&(catalogCovers(active,padded)||failedKey===padded.key))return active;
+    if(covered&&(catalogCovers(active,padded)||!marginFailures.allow(padded.key,false)))return active;
     const request=covered?padded:needed,priority=covered?5:25;
     const previous=pending,controller=new AbortController(),job={controller,request,required:!covered,generation:readScene().generation};
     pending=job;
@@ -111,7 +113,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
       if(scene.generation!==job.generation||!scene.identity)return;
       const {needed:current,guard:inner}=navigationCatalogRequests(scene.territories,scene.identity);
       if(catalogCovers(selection,current)&&(!catalogCovers(active,current)||!catalogCovers(active,inner)&&catalogCovers(selection,inner)))activate(selection);
-      failedKey=null;
+      marginFailures.clear();
     }).catch(cause=>{
       if(pending!==job||controller.signal.aborted)return;
       controller.abort();
@@ -120,8 +122,8 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
         const current=catalogRequest(scene.territories,scene.identity,null,0);
         if(!catalogCovers(active,current)&&catalogCovers(request,current)){onRequiredError(cause);return;}
       }
-      failedKey=request.key;
-      if(!cause?.memoryPressure)onOptionalError(cause);
+      const result=marginFailures.fail(request.key,false,cause);
+      if(result==='permanent')onOptionalError(cause);
     }).finally(()=>{
       if(pending===job){pending=null;invalidate('three-catalog-pages-ready');}
     });
@@ -129,7 +131,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     return covered?active:null;
   }
   return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,ensure,activate,cancel,clearPrepared,
-    reset(){cancel();activate(emptySelection);},clearFailure(){failedKey=null;},
+    reset(){cancel();activate(emptySelection);},clearFailure:marginFailures.clear,
     get active(){return active;},get pending(){return pending?.request??null;},
     cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes,preparedBytes:preparedSelection?.bytes??0,...counters}),
     dispose(){cancel();pages.dispose();residency.remove(activeKey);active=emptySelection;}};

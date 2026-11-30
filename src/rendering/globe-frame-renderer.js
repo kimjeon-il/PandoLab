@@ -1,4 +1,5 @@
 import { catalogCovers } from './globe-view-planner.js';
+import { createGlobePlanFailures } from './globe-view-mesh-assets.js';
 import { emptyGlobeCost,sumGlobeCosts,estimateGlobePlanCost } from './globe-active-budget.js';
 
 // Frame assembly owns only the staged draw and its resource/admission diagnostics.
@@ -11,7 +12,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
   const {startRequest,requestCurrent,finishRequest,cancelRequest}=requests;
   const graticuleNeeded=()=>state.backgroundSettings?.graticule!==false&&state.resourceCapabilities?.graticule!==false;
   const gridBudgetRows=[{role:'graticule',kind:'stroke',spec:spec.graticule}];
-  const failedLineLayers=new Set();
+  const lineFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-line-memory-recovered')});
   const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0};
   let drawnFrame=null,lastAdmission=null,activeBudgetStats=null,gpuPairPreparing=false,drawCount=0;
   let initialGlobeFrame=null,initialGlobeDrawCount=0,initialGlobeFailureContext=-1;
@@ -22,17 +23,17 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
   }
   function ensureLineLayer(surface,name, wanted, has, install, row, label) {
     surface.setLayerVisibility(name, wanted);
-    if (!wanted) {cancelRequest(name); failedLineLayers.delete(name); return true;}
+    if (!wanted) {cancelRequest(name); lineFailures.clear(); return true;}
     if (has())return true;
-    if (failedLineLayers.has(name)||requests.has(name))return false;
+    if (requests.has(name)||!lineFailures.allow(name,false))return false;
     const controller = startRequest(name);
     load(row,'stroke', {phase:'background', priority:2, label, signal:controller.signal}).then(packet => {
       if (!requestCurrent(name, controller))return;
-      install(packet); invalidate('three-'+name+'-ready');
+      install(packet);lineFailures.clear();invalidate('three-'+name+'-ready');
     }).catch (error => {
       if (!requestCurrent(name, controller))return;
-      failedLineLayers.add(name);
-      if (!error?.memoryPressure)reportError(error, label+'을 불러오지 못했습니다.','PL-THREE-LINE-LAYER-001');
+      const result=lineFailures.fail(name,false,error);
+      if (result==='permanent')reportError(error, label+'을 불러오지 못했습니다.','PL-THREE-LINE-LAYER-001');
     }).finally(() => finishRequest(name, controller));
     return false;
   }
@@ -218,8 +219,8 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
         memoryOverBudget:measured.protectedBytes+measured.workingBytes>measured.byteBudget}};
     }
   }
-  function retry(){initialGlobeFailureContext=-1;failedLineLayers.clear();}
-  function reset(){drawnFrame=lastAdmission=activeBudgetStats=null;gpuPairPreparing=false;}
+  function retry(){initialGlobeFailureContext=-1;lineFailures.clear();}
+  function reset(){lineFailures.clear();drawnFrame=lastAdmission=activeBudgetStats=null;gpuPairPreparing=false;}
   return Object.freeze({renderFrame,measurePublication,retry,reset,discard:()=>{drawnFrame=null;},
     clearAdmission:()=>{lastAdmission=null;},clearGpuPair:()=>{gpuPairPreparing=false;},
     get frame(){return drawnFrame;},get lastAdmission(){return lastAdmission;},get gpuPairPreparing(){return gpuPairPreparing;},

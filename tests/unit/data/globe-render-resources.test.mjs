@@ -597,6 +597,25 @@ test('per-frame GPU creation and upload budgets reset without allowing cumulativ
  assert.equal(budget.admitCompaction(32),false,'compaction cannot exceed its independent frame cap');
 });
 
+test('indivisible required GPU work runs alone instead of being rejected by a frame estimate',async()=>{
+ const {createGlobeGpuFrameBudget}=await import('../../../src/rendering/globe-gpu-frame-budget.js');
+ const budget=createGlobeGpuFrameBudget({limits:{createBytes:100,createOperations:2,maxSingleCreateBytes:160,
+  uploadBytes:80,uploadOperations:2,maxSingleUploadBytes:120,compactionBytes:32}});
+ budget.beginFrame(1);
+ assert.equal(budget.admitCreate(161),false);assert.equal(budget.admitUpload(121),false);
+ assert.equal(budget.admitCreate(161,1,{required:true}),true);
+ assert.equal(budget.admitUpload(121,1,{required:true}),true);
+ assert.equal(budget.admitCreate(1,1,{required:true}),false);
+ assert.equal(budget.admitUpload(1,1,{required:true}),false);
+ budget.beginFrame(2);
+ assert.equal(budget.admitCreate(1),true);assert.equal(budget.admitUpload(1),true);
+ assert.equal(budget.admitCreate(161,1,{required:true}),false);
+ assert.equal(budget.admitUpload(121,1,{required:true}),false);
+ budget.beginFrame(3);
+ assert.equal(budget.admitCreate(161,1,{required:true}),true);
+ assert.equal(budget.admitUpload(121,1,{required:true}),true);
+});
+
 test('GPU frame budget scales with shared render memory and never mutates its limits',async()=>{
  const {globeGpuFrameLimits,createGlobeGpuFrameBudget}=await import('../../../src/rendering/globe-gpu-frame-budget.js');
  const low=globeGpuFrameLimits(96*1024*1024),high=globeGpuFrameLimits(320*1024*1024);
@@ -652,7 +671,7 @@ test('invalid plan estimates cannot enter memory pressure recovery',async()=>{
    assert.throws(()=>measureGlobePlanMemory({bytes},{bytes:100}),error=>error.code==='PL-THREE-PLAN-COST'&&!isGlobeMemoryPressure(error));
  }
  assert.equal(isGlobeMemoryPressure({memoryPressure:true}),true);
- assert.equal(isGlobeMemoryPressure({code:'PL-THREE-GPU-FRAME-BUDGET'}),true);
+ assert.equal(isGlobeMemoryPressure({code:'PL-THREE-GPU-FRAME-BUDGET'}),false);
 });
 
 test('memory recovery retries the same requested frame only after cooldown and genuine headroom or changed view',async()=>{
@@ -892,6 +911,44 @@ test('startup catalog preparation waits only for required pages and reuses its a
   ready=true;assert.equal(owner.ensure(prepared,'water'),first);
   for(let i=0;i<24;i++)await Promise.resolve();
   assert.equal(reads.length,2);owner.dispose();ledger.dispose();
+});
+
+test('catalog margin memory failure retries after real headroom returns without changing LOD',async()=>{
+ const {createGlobeCatalogReader}=await import('../../../src/rendering/globe-catalog-reader.js');
+ const {partitionGlobeSpatialCatalog}=await import('../../../src/rendering/globe-spatial-catalog.js');
+ const {partitionGlobePhysicalCatalog}=await import('../../../src/rendering/globe-physical-catalog.js');
+ const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+ const payloads=new Map();let serial=0;
+ const emit=value=>{const sha256='page-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:8};};
+ const row=key=>({key,role:'country',kind:'mesh',bounds:[0,0,0,1,1,1],spec:{sha256:key,decodedBytes:8}});
+ const territorialCatalog=partitionGlobeSpatialCatalog({country:[row('near'),row('margin')],border:[],outline:[]},undefined,emit,{maxRows:1});
+ const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[],riverChunks:[],riverDetail:[],riverMinZoom:0},undefined,emit);
+ const request=margin=>{
+   const territorial=margin?[0,1]:[0],historical=[],physicalIds=[];
+   return {key:JSON.stringify(['water',historical,territorial,physicalIds]),context:physical,historical,territorial,physical:physicalIds,
+     pages:territorial.map(id=>({kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec}))};
+ };
+ let ready=false,marginReads=0,wakes=0,deny=true;
+ const prepared={key:'base'},ledger=createRenderResidencyBudget(1000);
+ const owner=createGlobeCatalogReader({spec:{territorialCatalog},cacheBudget:{neighborBytes:1000,totalRenderBytes:1000},
+   residency:ledger,load:async spec=>{
+     if(spec.sha256===territorialCatalog.pages[1].spec.sha256){marginReads++;if(deny)throw Object.assign(Error('temporary memory pressure'),{memoryPressure:true,requestedBytes:80});}
+     return payloads.get(spec.sha256);
+   },territorialAssets:{createSelection:rows=>rows},physicalAssets:{createDescriptor:()=>({})},
+   planner:{catalogRequest:(_p,_id,_visibility,margin)=>request(margin),navigationMargins:()=>[256]},
+   readHistory:()=>null,readScene:()=>({generation:1,ready,territories:prepared,identity:'water'}),
+   onChanged(){},onRequiredError:assert.fail,onOptionalError:assert.fail,invalidate:reason=>{if(reason==='three-catalog-memory-recovered')wakes++;}});
+ const settle=async()=>{for(let i=0;i<60;i++)await Promise.resolve();};
+ const first=await owner.prepare(prepared,'water',new AbortController().signal);
+ owner.activate(first);ready=true;
+ const hold=ledger.reserve(900);
+ assert.equal(owner.ensure(prepared,'water'),first);await settle();
+ assert.equal(marginReads,1);assert.equal(wakes,0);
+ owner.ensure(prepared,'water');await settle();assert.equal(marginReads,1);
+ deny=false;hold();await settle();assert.equal(wakes,1);
+ owner.ensure(prepared,'water');await settle();
+ assert.equal(marginReads,2);assert.deepEqual(owner.active.territorial,[0,1]);
+ owner.dispose();ledger.dispose();
 });
 
 test('unchanged outline owner bytes do not require a dynamic upload on reactivation',async()=>{

@@ -112,8 +112,7 @@ export function measureGlobePlanMemory(cost,limits,overlapBytes=cost.bytes){
 // Recovery is scoped to the last failed view, not to the entire document
 // lifetime. Only one trial is admitted for unchanged pressure and view.
 export function isGlobeMemoryPressure(cause) {
-  return cause?.memoryPressure===true||
-    cause?.code==='PL-THREE-GPU-FRAME-BUDGET';
+  return cause?.memoryPressure===true;
 }
 
 export function createGlobePressureRecovery({now=()=>globalThis.performance?.now?.()??Date.now(),cooldownMs=1200}={}) {

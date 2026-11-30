@@ -250,9 +250,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     if (!graticuleVisible)return true;
     if (!graticule&&graticulePacket) {
       const estimate=strokeCreationBytes(graticulePacket);
-      if (estimate>gpuFrameBudget.stats().limits.maxSingleCreateBytes)
-        throw Object.assign(new RangeError('Graticule exceeds GPU creation allowance'),{code:'PL-THREE-GPU-FRAME-BUDGET'});
-      if (!gpuFrameBudget.admitCreate(estimate,1))return false;
+      if (!gpuFrameBudget.admitCreate(estimate,1,{required:true}))return false;
       graticule=spatialStrokes(graticulePacket,{...strokeOptions,order:5.5,
         multisampling:false,strokeKind:null,style:{color:'#aaaaaa',width:.55,opacity:.34}});
       graticulePacket=null;residency.remove(graticuleStagingKey);
@@ -295,9 +293,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       meshCacheStats.hits++;stage.resources.add(existing.mesh);stage.byKey.set(key,existing.mesh);meshLedger.protect(existing.mesh,true);
       return existing.mesh;
     }
-    if (estimatedBytes>gpuFrameBudget.stats().limits.maxSingleCreateBytes)
-      throw Object.assign(new RangeError('GPU mesh exceeds single creation allowance'),{code:'PL-THREE-GPU-FRAME-BUDGET'});
-    if (!gpuFrameBudget.admitCreate(estimatedBytes,1))return null;
+    if (!gpuFrameBudget.admitCreate(estimatedBytes,1,{required:true}))return null;
     // Publish prior protections before reclaiming. Account for CPU-side
     // assembly plus GPU buffers while old and new scenes coexist.
     meshLedger.flush();

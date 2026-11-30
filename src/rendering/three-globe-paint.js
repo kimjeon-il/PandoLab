@@ -31,7 +31,7 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
   const borderUniforms={borderVisibility:{value:borderTexture},borderSize:{value:new THREE.Vector2(borderWidth,borderHeight)},borderCount:{value:borderCount}};
   function flushBorderPaint(){
     if(!borderPaintDirty)return true;
-    if(!gpuFrameBudget.admitUpload(borderBytes.byteLength,1))return false;
+    if(!gpuFrameBudget.admitUpload(borderBytes.byteLength,1,{required:true}))return false;
     borderTexture.needsUpdate=true;renderer.initTexture(borderTexture);borderPaintDirty=false;return true;
   }
   const texture = createGlobeDataTexture(THREE, channels, countryWidth, countryHeight);
@@ -72,15 +72,10 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
   function flushCountryPaint() {
     if (!countryPendingFull&&!countryDirtySlots.size)return true;
     const full=countryPendingFull,bytes=full?channels.byteLength:countryDirtySlots.size*4;
-    assertSingleUpload(bytes);
-    if (!gpuFrameBudget.admitUpload(bytes,1))return false;
+    if (!gpuFrameBudget.admitUpload(bytes,1,{required:true}))return false;
     texture.clearUpdateRanges();
     if (countryTextureUploaded&&!full)for (const slot of countryDirtySlots)texture.addUpdateRange(slot*4,4);
     texture.needsUpdate=true;renderer.initTexture(texture);return true;
-  }
-  function assertSingleUpload(bytes) {
-    if(bytes>gpuFrameBudget.stats().limits.maxSingleUploadBytes)
-      throw Object.assign(new RangeError('GPU resource exceeds single upload allowance'),{code:'PL-THREE-GPU-FRAME-BUDGET'});
   }
   function setHydroPaint(slots, waters, styles, color) {
     for (const slot of new Set([...previousHydro.keys(), ...slots.keys()])) {
@@ -102,18 +97,20 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
   }
   function flushHydroPaint() {
     if (hydroPendingFull) {
-      assertSingleUpload(hydroBytes.byteLength);
-      if (!gpuFrameBudget.admitUpload(hydroBytes.byteLength,1))return false;
+      if (!gpuFrameBudget.admitUpload(hydroBytes.byteLength,1,{required:true}))return false;
       hydroTexture.needsUpdate=true;renderer.initTexture(hydroTexture);return true;
     }
     if (!hydroDirtySlots.size)return true;
     const rects=globeHydroTextureRects(hydroDirtySlots,hydroWidth),area=rects.reduce((sum,row)=>sum+row.width*row.height,0);
     if (!hydroUploaded) {hydroPendingFull=true;return flushHydroPaint();}
-    if (rects.length>gpuFrameBudget.stats().limits.uploadOperations||area>=hydroBytes.length*.6||!renderer.copyTextureToTexture) {
-      if (!gpuFrameBudget.admitUpload(hydroBytes.byteLength,1))return false;
+    const limits=gpuFrameBudget.stats().limits;
+    // Several rectangles can exceed the frame allowance even on an empty
+    // frame. In that case the indivisible, existing full texture is safer.
+    if (rects.length>limits.uploadOperations||rects.length>1&&area>limits.uploadBytes||area>=hydroBytes.length*.6||!renderer.copyTextureToTexture) {
+      if (!gpuFrameBudget.admitUpload(hydroBytes.byteLength,1,{required:true}))return false;
       hydroPendingFull=true;hydroTexture.needsUpdate=true;renderer.initTexture(hydroTexture);return true;
     }
-    if (!gpuFrameBudget.admitUpload(area,rects.length))return false;
+    if (!gpuFrameBudget.admitUpload(area,rects.length,{required:true}))return false;
     hydroCopier.copy(hydroTexture,rects,pixels=>{hydroUploadStats.partialUploads++;hydroUploadStats.partialBytes+=pixels;});
     hydroDirtySlots.clear();return true;
   }
