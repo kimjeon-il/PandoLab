@@ -1305,3 +1305,35 @@ test('Viewer A/B visible geometry submission benchmark',async({browser,baseURL},
   const {runSpatialDrawBenchmark}=await import('./frame-benchmark.mjs');
   await runSpatialDrawBenchmark({browser,baseURL,testInfo,open,ready,goToCoordinate});
 });
+
+test('Three globe recovery readback is idle-only and restores the accepted image after context loss',async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.addInitScript(()=>{
+    window.__recoveryReadbacks=0;
+    const p=WebGL2RenderingContext.prototype,read=p.readPixels,copy=p.getBufferSubData;
+    p.readPixels=function(...args){if(this.canvas?.closest?.('#map')&&typeof args.at(-1)==='number')window.__recoveryReadbacks++;return read.apply(this,args);};
+    window.__recoveryCopies=0;
+    p.getBufferSubData=function(...args){if(args[0]===this.PIXEL_PACK_BUFFER&&this.canvas?.closest?.('#map'))window.__recoveryCopies++;return copy.apply(this,args);};
+  });
+  await open(page);await goToCoordinate(page,[10,45],4);
+  const counts=()=>page.evaluate(()=>({reads:window.__recoveryReadbacks,copies:window.__recoveryCopies,stats:window.__PANDOLAB_VIEWER__.rendererStats().preservedScreen}));
+  await expect.poll(async()=>(await counts()).stats.frameId??0,{timeout:30000}).toBeGreaterThan(0);
+  const before=await counts(),box=await page.locator('#map canvas').boundingBox(),x=box.x+box.width*.5,y=box.y+box.height*.5;
+  await page.mouse.move(x,y);await page.mouse.down();
+  try{
+    for(const dx of [8,16,24,16,8]){
+      const frame=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().frameId);
+      await page.mouse.move(x+dx,y);await ready(page,'idle-only recovery drag',{afterFrame:frame});
+      const sample=await counts();expect(sample.reads).toBe(before.reads);expect(sample.copies).toBe(before.copies);
+    }
+  }finally{await page.mouse.up();}
+  await ready(page,'recovery capture settled',{settled:true});
+  await expect.poll(async()=>(await counts()).stats.frameId??0,{timeout:30000}).toBeGreaterThan(before.stats.frameId);
+  const after=await counts();expect(after.reads).toBeGreaterThan(before.reads);
+  const canvas=page.locator('#map canvas:not([data-globe-preserved-frame])');
+  await canvas.evaluate(el=>{window.__recoveryContext=el.getContext('webgl2').getExtension('WEBGL_lose_context');window.__recoveryContext.loseContext();});
+  await expect(page.locator('#map canvas[data-globe-preserved-frame]')).toBeVisible();
+  await page.evaluate(()=>window.__recoveryContext.restoreContext());
+  await ready(page,'recovery frame restored',{settled:true});
+  await expect(page.locator('#map canvas[data-globe-preserved-frame]')).toHaveCount(0);
+});

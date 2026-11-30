@@ -54,6 +54,10 @@ export function createGlobeAsyncFrameReadback({
         }catch(error){fail(error);}
       }
       try{
+        // Never copy an upload target or a resized/stale drawing buffer.
+        if(gl.getParameter(gl.READ_FRAMEBUFFER_BINDING)!==null||
+          gl.drawingBufferWidth!==width||gl.drawingBufferHeight!==height)
+          throw Error('Recovery readback requires the accepted default framebuffer');
         signal?.addEventListener('abort',abort,{once:true});
         if(signal?.aborted){abort();return;}
         buffer=gl.createBuffer();if(!buffer)throw Error('Recovery pixel buffer allocation failed');
@@ -73,7 +77,7 @@ export function createGlobeAsyncFrameReadback({
 // The canvas remains the input surface. A recovery image is optional and
 // never certifies a different geographic presentation. Ordinary accepted
 // frames only update idle intent, not pixels or GPU buffers.
-export function createGlobeFramePreservation({canvas,host,residency,maxBytes,captureBitmap=globalThis.createImageBitmap?.bind(globalThis),
+export function createGlobeFramePreservation({canvas,host,residency,maxBytes,captureBitmap,
   now=()=>performance.now(),requestCaptureFrame=()=>{},canCapture=()=>true,idleMs=500,
   setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id)}){
   let snapshot=null,pending=null,wanted=null,epoch=0,closed=false,lastAttempt=-Infinity,lastMoving=false;
