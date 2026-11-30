@@ -593,20 +593,19 @@ test('required geometry reservations cannot consume unbounded protected-memory o
 test('per-frame GPU creation and upload budgets reset without allowing cumulative overflow',async()=>{
  const {createGlobeGpuFrameBudget}=await import('../../../src/rendering/globe-gpu-frame-budget.js');
  const budget=createGlobeGpuFrameBudget({limits:{createBytes:100,createOperations:2,maxSingleCreateBytes:160,
-  uploadBytes:80,uploadOperations:2,maxSingleUploadBytes:120,compactionBytes:32}});
+  uploadBytes:80,uploadOperations:2,maxSingleUploadBytes:120}});
  assert.equal(budget.beginFrame(1),true);
  assert.equal(budget.admitCreate(40),true);
  assert.equal(budget.admitCreate(40),true);
  assert.equal(budget.admitCreate(1),false);
  assert.equal(budget.admitUpload(50),true);
  assert.equal(budget.admitUpload(31),false);
- assert.equal(budget.admitCompaction(20),true);
- assert.equal(budget.admitCompaction(20),false);
+ assert.equal(budget.admitUpload(20),true);
+ assert.equal(budget.admitUpload(20),false);
  const first=budget.stats();
  assert.equal(first.createBytes,80);
  assert.equal(first.uploadBytes,70);
- assert.equal(first.compactionBytes,20);
- assert.deepEqual(first.deferred,{create:1,upload:1,compaction:1});
+ assert.deepEqual(first.deferred,{create:1,upload:2});
  assert.equal(budget.beginFrame(1),false);
  assert.equal(budget.beginFrame(2),true);
  assert.equal(budget.admitUpload(120),true,'a bounded oversize resource may run alone');
@@ -614,13 +613,13 @@ test('per-frame GPU creation and upload budgets reset without allowing cumulativ
  assert.equal(budget.stats().uploadBytes,120);
  assert.equal(budget.beginFrame(3),true);
  assert.equal(budget.admitUpload(80),true);
- assert.equal(budget.admitCompaction(32),false,'compaction cannot exceed its independent frame cap');
+ assert.equal(budget.admitUpload(1),false,'new uploads cannot exceed the frame cap');
 });
 
 test('indivisible required GPU work runs alone instead of being rejected by a frame estimate',async()=>{
  const {createGlobeGpuFrameBudget}=await import('../../../src/rendering/globe-gpu-frame-budget.js');
  const budget=createGlobeGpuFrameBudget({limits:{createBytes:100,createOperations:2,maxSingleCreateBytes:160,
-  uploadBytes:80,uploadOperations:2,maxSingleUploadBytes:120,compactionBytes:32}});
+  uploadBytes:80,uploadOperations:2,maxSingleUploadBytes:120}});
  budget.beginFrame(1);
  assert.equal(budget.admitCreate(161),false);assert.equal(budget.admitUpload(121),false);
  assert.equal(budget.admitCreate(161,1,{required:true}),true);

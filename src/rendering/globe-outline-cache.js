@@ -115,7 +115,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     const partition=partitions[chunk.id],part=partition.packet,direct=useDirectGlobeStrokeAttributes(part);
     // A chunk's exact coordinate dictionary is compacted once, independently
     // of the selected owners or camera. All range views share its buffers.
-    const bytes=part.count*(direct?104:88)+4096;
+    const bytes=part.count*(direct?104:144)+4096;
     if(gpuFrameBudget&&!gpuFrameBudget.admitCreate(bytes,1))return null;
     const create=()=>{
       let drawPacket=part,texture=null;
@@ -141,7 +141,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     const cull=getCuller(strokePadding(options,1));
     for(const chunk of activeChunks){
       const {packet:part,index}=partitions[chunk.id];
-      stats.segments+=chunk.selectedCount;stats.ranges+=index.drawBlocks?index.drawBlocks.bounds.length/6:1;
+      stats.segments+=part.count;stats.ranges+=index.drawBlocks?index.drawBlocks.bounds.length/6:1;
       if(!index.rootBounds||!cull(index.rootBounds)){hideMesh(chunk);continue;}
       const gpu=chunk.gpu??(residentOnly?null:ensureGpu(chunk));
       if(!gpu)continue;
