@@ -74,7 +74,7 @@ export function rankGlobeNavigationBatches(plan,pose,packetState,{limit=48}={}){
     if(states.includes('pending')||group.rows.length>64)return [];
     const missing=group.rows.filter((row,i)=>states[i]==='missing');
     if(!missing.length)return [];
-    return [{role:group.role,rows:missing,distance:Math.min(...group.rows.map(distance)),
+    return [{role:group.role,rows:missing,groupRows:group.rows,distance:Math.min(...group.rows.map(distance)),
       bytes:missing.reduce((n,row)=>n+estimateGlobeWorkingBytes(row.spec,row.kind??'mesh'),0)}];
   }).sort((a,b)=>a.distance-b.distance||a.bytes-b.bytes));
   const ordered=[];
@@ -185,6 +185,15 @@ export function createGlobeNavigationPrefetch({cacheBudget,residency,readScene,m
       // the same absent packets on each slightly different input pose.
       recentPlans.set(plan.key,now());
       while(recentPlans.size>16)recentPlans.delete(recentPlans.keys().next().value);
+      // GPU candidates do not have to wait for all speculative CPU reads.
+      // The queue owns descriptors only; the prediction stays relevant
+      // independently of this CPU job's completion, and is rechecked at
+      // each GPU slice. No additional packet read is initiated by an offer.
+      const predictionRelevant=()=>!closed&&context===key&&globeNavigationPredictionRelevant(snapshot,target,current,previous,now());
+      const offer=items=>{
+        if(target.kind==='lod'&&relevant())onLodPlan({plan,lod:target.lod,contextKey:key,relevant:predictionRelevant,items});
+      };
+      offer(null);
       const batches=rankGlobeNavigationBatches(plan,target.view,packetState);
       for(const batch of batches){
         if(!relevant()||remaining<=0){declined=true;break;}
@@ -194,8 +203,9 @@ export function createGlobeNavigationPrefetch({cacheBudget,residency,readScene,m
         const complete=land?await warmTerritory(batch.rows,options):await warmPhysical({rows:batch.rows},options);
         stats.batches++;
         if(complete===false)declined=true;
+        if(target.kind==='lod'&&batch.groupRows.every(row=>packetState(batch.role,row)==='ready'))
+          offer([{role:batch.role,rows:batch.groupRows}]);
       }
-      if(relevant()&&target.kind==='lod')onLodPlan({plan,lod:target.lod,contextKey:key});
       const complete=groupGlobeLookaheadBatches(plan).every(groups=>groups.every(group=>
         group.rows.every(row=>packetState(group.role,row)==='ready')));
       if(relevant()&&!declined&&complete)stats.completed++;else stats.partialPlans++;

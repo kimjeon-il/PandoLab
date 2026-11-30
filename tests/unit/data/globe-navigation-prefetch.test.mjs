@@ -162,3 +162,34 @@ test('optional residency ceiling never evicts visited packets and promotion rele
     assert.equal(cache.stats().speculativeEvictions,1);
   }finally{cache.dispose();ledger.dispose();}
 });
+
+
+test('adjacent LOD GPU offers start with ready groups and add newly complete groups before all CPU warming ends',async()=>{
+  let time=0,timer=null,release,signal;
+  const a=packet('a'),b=packet('b'),c=packet('c');
+  const states=new Map([['a','ready'],['b','missing'],['c','missing']]),offers=[],loads=[];
+  const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
+  const owner=createGlobeNavigationPrefetch({cacheBudget:{pendingBytes:64*MiB,neighborBytes:12*MiB},
+    residency:{isUnderPressure:()=>false,pressure:()=>({protectedBytes:0,workingBytes:0,totalBytes:0,byteBudget:320*MiB})},
+    readScene:()=>({eligible:true,key:'world'}),now:()=>time,setTimer:fn=>{timer=fn;return 1;},clearTimer:()=>{timer=null;},
+    makeRequest:pose=>pose,makePlan:()=>planFor([a,b,c]),warmSelection:async()=>({}),
+    packetState:(_role,row)=>states.get(row.key),onLodPlan:offer=>offers.push(offer),
+    warmTerritory:(rows,options)=>{
+      loads.push(rows.map(row=>row.key));signal=options.signal;
+      for(const row of rows)assert.equal(options.claim(row.spec,row.kind),true);
+      return new Promise(resolve=>{release=()=>{for(const row of rows)states.set(row.key,'ready');resolve(true);};});
+    },warmPhysical:async()=>true});
+  try{
+    const z=threshold()-.15;
+    owner.observe(camera(0,z),viewport);const run=timer;timer=null;run();await flush();
+    assert.equal(offers.length,1);assert.equal(offers[0].items,null);
+    assert.deepEqual(loads,[['b']]);
+    release();await flush();assert.equal(offers.length,2);
+    assert.deepEqual(offers[1].items.map(item=>item.rows.map(row=>row.key)),[['b']]);
+    assert.deepEqual(loads,[['b'],['c']]);
+    assert.equal(offers[1].relevant(),true);
+    time=100;owner.observe(camera(0,z-.2),viewport,{gesture:true});
+    assert.equal(offers[1].relevant(),false);assert.equal(signal.aborted,false);
+    release();await flush();assert.equal(offers.length,2,'stale groups must not enter GPU queue');
+  }finally{owner.dispose();}
+});
