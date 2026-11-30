@@ -476,8 +476,9 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   }
   // No activation, draw order, visibility or foreground stage is changed.
   // All packet references are borrowed synchronously from the CPU cache.
-  function prepareGpuLookaheadItem(item,peek,planKey){
+  function prepareGpuLookaheadItem(item,peek,planKey,options={}){
     if(!gpuFrameBudget.runSpeculative||restorePending||residency.isUnderPressure())return 'skip';
+    if(options.moving&&!gpuFrameBudget.canRunMotionSpeculative?.(options.frameId))return 'idle-only';
     const rows=item.rows.map(peek);
     if(rows.some(row=>!row))return 'missing';
     let identity,estimate,create;
@@ -507,6 +508,9 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     // order or touch active draw state merely to speculate.
     if(existing&&!speculativeEntries.has(key))return 'cached';
     if(existing?.prefetchReady)return 'cached';
+    // A large indivisible batch still belongs to the idle path. Never
+    // allocate a CPU mesh that cannot fit the small motion slice.
+    if(options.moving&&!existing&&estimate>gpuFrameBudget.motionLimits().createBytes)return 'idle-only';
     const stage={...newStage(),speculative:true,planKey};
     try{
       return gpuFrameBudget.runSpeculative(()=>{
@@ -517,7 +521,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
         const entry=residentMeshes.get(key);
         if(entry&&!entry.prefetchReady){entry.prefetchReady=true;meshCacheStats.prefetchReady++;}
         return 'ready';
-      });
+      },options);
     }catch(error){
       const entry=residentMeshes.get(key);
       if(entry&&speculativeEntries.has(key)){
