@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createGlobeViewerInput,globeInertiaStep} from '../../../src/map/globe-viewer-input.js';
+import {createGlobeCamera} from '../../../src/rendering/globe-camera.js';
+
+const size={width:1000,height:800},point=[650,350];
+function harness({reduced=false}={}){
+  let time=0,serial=0,starts=0,ends=0,invalidations=0,calculations=0;
+  let camera=createGlobeCamera({center:[15,12],zoom:4},size),presented=camera;
+  const handlers=new Map(),timers=new Map(),moves=[];
+  const input=createGlobeViewerInput({getCamera:()=>camera,getPresentedCamera:()=>presented,getViewport:()=>size,
+    setCamera:next=>{camera=next;calculations++;moves.push(next.view);},invalidate:()=>{invalidations++;},
+    beforeMovement(){},onMovementStart(){starts++;},onMovementEnd(){ends++;},
+    now:()=>time,reducedMotion:()=>reduced,setTimer:(fn,ms)=>{timers.set(++serial,{fn,at:time+ms});return serial;},clearTimer:id=>timers.delete(id)});
+  input.attach({addEventListener:(type,fn)=>handlers.set(type,fn),getBoundingClientRect:()=>({left:0,top:0}),setPointerCapture(){}});
+  const wheel=(deltaY,x=point[0],y=point[1])=>handlers.get('wheel')({deltaY,deltaMode:0,clientX:x,clientY:y,preventDefault(){}});
+  const pointer=(type,x,y)=>handlers.get(type)({type,button:0,pointerId:1,clientX:x,clientY:y});
+  function tick(ms){time+=ms;for(const [id,timer] of [...timers])if(timer.at<=time){timers.delete(id);timer.fn();}}
+  function present(caughtUp=true){if(caughtUp)presented=camera;input.onFramePresented({caughtUp});}
+  function frame(ms=1000/60){tick(ms);input.flushInput();present();}
+  return {input,wheel,pointer,tick,present,frame,moves, get camera(){return camera;},get presented(){return presented;},
+    stats:()=>({starts,ends,invalidations,calculations}),dispose:()=>input.dispose()};
+}
+const near=(a,b,eps=1e-8)=>assert.ok(Math.abs(a-b)<=eps,`${a} != ${b}`);
+
+test('wheel burst is coalesced and eases to the exact target around the cursor',()=>{
+  const h=harness(),anchor=h.camera.screenToGeo(point);
+  try{
+    for(let i=0;i<4;i++)h.wheel(-100);
+    assert.equal(h.stats().invalidations,1);
+    h.frame();assert.ok(h.camera.view.zoom>4&&h.camera.view.zoom<5);
+    for(let i=0;i<80&&h.input.isMoving();i++){
+      h.frame();const p=h.camera.projectVisibleCoordinate(anchor);
+      assert.ok(p&&Math.hypot(p[0]-point[0],p[1]-point[1])<.4);
+    }
+    near(h.camera.view.zoom,5);assert.equal(h.stats().starts,1);assert.equal(h.stats().ends,1);
+    assert.ok(h.input.frameStats().wheelSteps>1);
+  }finally{h.dispose();}
+});
+
+test('deferred frames pause wheel progress; new input can reverse a waiting step',()=>{
+  const h=harness();
+  try{
+    h.wheel(-100);h.tick(16);h.input.flushInput();
+    const zoom=h.camera.view.zoom,count=h.stats().calculations;
+    h.input.onFrameDeferred();h.tick(150);h.input.flushInput();h.present(false);
+    assert.equal(h.stats().calculations,count);assert.equal(h.input.isMoving(),true);
+    h.wheel(400);h.tick(16);h.input.flushInput();
+    assert.ok(h.camera.view.zoom<zoom,'reverse the outstanding zoom request');
+    h.present();
+    for(let i=0;i<80&&h.input.isMoving();i++)h.frame();
+    near(h.camera.view.zoom,3.25);assert.equal(h.stats().ends,1);
+  }finally{h.dispose();}
+});
+
+test('pointer grabs interrupt unpresented zoom without snapping to its target',()=>{
+  const h=harness();
+  try{
+    h.wheel(-400);h.tick(16);h.input.flushInput();
+    assert.ok(h.camera.view.zoom>4);h.input.onFrameDeferred();
+    h.pointer('pointerdown',500,400);
+    near(h.camera.view.zoom,4);assert.equal(h.input.frameStats().wheelTarget,null);
+    h.tick(16);h.pointer('pointermove',515,400);h.input.flushInput();h.present();
+    near(h.camera.view.zoom,4);assert.notEqual(h.camera.view.center[0],15);
+  }finally{h.dispose();}
+});
+
+test('analytic inertia is refresh-rate independent and discards stall displacement',()=>{
+  const initial=[2,0];
+  function travel(dt){
+    let v=initial,x=0;
+    for(let elapsed=0;elapsed<480;elapsed+=dt){
+      const step=globeInertiaStep(v,dt);x+=step.delta[0];v=step.velocity;
+    }
+    return {x,v};
+  }
+  const fast=travel(8),slow=travel(16);
+  near(fast.x,slow.x);near(fast.v[0],slow.v[0]);
+  const stall=globeInertiaStep(initial,500);
+  assert.ok(stall.delta[0]<3);assert.ok(stall.velocity[0]<.05);
+  assert.ok(Math.hypot(...globeInertiaStep([4.5,0],32).delta)<=96);
+});
+
+test('short geometry wait preserves inertia and long wait naturally ends it',()=>{
+  const h=harness();
+  try{
+    h.pointer('pointerdown',500,400);h.tick(16);h.pointer('pointermove',530,400);
+    h.input.flushInput();h.present();h.pointer('pointerup',530,400);
+    const before=h.stats().calculations;
+    h.input.onFrameDeferred();h.tick(50);
+    assert.equal(h.input.frameStats().inertiaActive,true);assert.equal(h.stats().ends,0);
+    h.present(false);assert.equal(h.stats().calculations,before);
+    h.present();assert.ok(h.stats().calculations>before);
+    h.input.onFrameDeferred();h.tick(1000);h.present();
+    assert.equal(h.input.isMoving(),false);assert.equal(h.stats().ends,1);
+  }finally{h.dispose();}
+});
+
+test('reduced motion uses direct wheel zoom and no release inertia',()=>{
+  const h=harness({reduced:true});
+  try{
+    h.wheel(-100);h.frame();near(h.camera.view.zoom,4.25);h.tick(140);
+    assert.equal(h.input.isMoving(),false);
+    h.pointer('pointerdown',500,400);h.tick(16);h.pointer('pointermove',530,400);
+    h.input.flushInput();h.present();h.pointer('pointerup',530,400);
+    assert.equal(h.input.frameStats().inertiaActive,false);assert.equal(h.input.isMoving(),false);
+  }finally{h.dispose();}
+});

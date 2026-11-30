@@ -215,11 +215,11 @@ test('deferred motion contributes to quality sampling without committing the fra
 });
 
 
-test('ordinary map input coalesces wheel and pointer bursts into one camera calculation per frame',async()=>{
+test('reduced-motion map input coalesces wheel and pointer bursts into one camera calculation per frame',async()=>{
   const {createGlobeViewerInput}=await import('../../../src/map/globe-viewer-input.js');
   const handlers=new Map();let calculations=0,invalidations=0;
   let camera={view:{zoom:5},frame:{center:[0,0]},drag(){calculations++;return this;},zoomAt(point,delta){calculations++;this.view.zoom=Math.max(-2,Math.min(22,this.view.zoom+delta));return this;}};
-  const input=createGlobeViewerInput({getCamera:()=>camera,getViewport:()=>({height:500}),setCamera:next=>{camera=next;},invalidate:()=>{invalidations++;},beforeMovement(){},onMovementStart(){},onMovementEnd(){}});
+  const input=createGlobeViewerInput({getCamera:()=>camera,getViewport:()=>({height:500}),setCamera:next=>{camera=next;},invalidate:()=>{invalidations++;},beforeMovement(){},onMovementStart(){},onMovementEnd(){},reducedMotion:()=>true});
   input.attach({getBoundingClientRect:()=>({left:0,top:0}),addEventListener:(type,fn)=>handlers.set(type,fn),setPointerCapture(){}});
   try{
     for(let i=0;i<100;i++)handlers.get('wheel')({clientX:100,clientY:100,deltaY:-40,deltaMode:0,preventDefault(){}});

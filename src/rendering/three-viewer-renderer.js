@@ -108,7 +108,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     catalog.cancel();drawing.clearGpuPair();surface?.cancelGpuActivations();geometry.retainCpuResources();
   }
   const cancelOutlines = () => outlines.cancel();
-  function beginTemporalViewTransition(...args) {if(navigation.target){applyFrameCamera(navigation.target);navigation.reset(camera);}clearPreparation(); return presentation.beginTemporalViewTransition(...args);}
+  function beginTemporalViewTransition(...args) {if(navigation.target){applyFrameCamera(navigation.target);navigation.reset(camera);}input.resetFrameWait();clearPreparation(); return presentation.beginTemporalViewTransition(...args);}
   function finishTemporalViewTransition(token) {
     const current = presentation.ticket?.token===token;
     const accepted = presentation.ticket?.presented;
@@ -217,7 +217,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     invalidate('three-motion-refine');schedulePressureRecovery();
   }
   const input = createGlobeViewerInput({
-    getCamera:() => navigation.target??camera, getViewport:() => viewport, setCamera:(next,options)=>setCamera(next,{...options,gesture:true}), invalidate,
+    getCamera:() => navigation.target??camera,
+    getPresentedCamera:()=>canRetainPublishedWorld()&&lastFrame?.size.width===viewport?.width&&lastFrame?.size.height===viewport?.height&&lastFrame?.dpr===viewport?.dpr?lastCamera:null,
+    getViewport:() => viewport, setCamera:(next,options)=>setCamera(next,{...options,gesture:true}), invalidate,
     beforeMovement:()=>{cancelPressureRecoveryTimer();cancelNeighborPrefetch();},
     onMovementStart:() => {settleNavigation=false;deps.domains.renderingDomain.beginInteraction('three-move');},
     onMovementEnd:() => {
@@ -545,7 +547,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(draw.residentOnly){
       afterPublication('cache-retirement',()=>reconcileResidency({moving:true,postPublish:true}));
       if(!isNavigationMoving())optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(draw.camera,viewport));
-      revision++;optionalWork('render-observer',()=>metrics.run('three.render-observer',()=>input.emit('render')));input.onFramePresented();return true;
+      revision++;optionalWork('render-observer',()=>metrics.run('three.render-observer',()=>input.emit('render')));input.onFramePresented({caughtUp:!motion.pending});return true;
     }
     // GPU disposal/cache cleanup follows publication. A cleanup exception
     // cannot retroactively reject the successfully displayed frame.
@@ -569,7 +571,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       if(!isNavigationMoving())optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(draw.camera,viewport));
       optionalWork('prefetch',()=>neighbor.schedule(month));
     }
-    revision++;optionalWork('render-observer',()=>metrics.run('three.render-observer',()=>input.emit('render')));input.onFramePresented();return true;
+    revision++;optionalWork('render-observer',()=>metrics.run('three.render-observer',()=>input.emit('render')));input.onFramePresented({caughtUp:!motion.pending});return true;
   }
   async function hydroFeaturesForSlots(slots, waterFeatures, signal) {
     if (!slots.size)return waterFeatures;
