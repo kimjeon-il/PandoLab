@@ -62,12 +62,35 @@ export function createGlobeChunkCatalog(descriptors,{fixedMeshes=false}={}) {
   return {rows, select};
 }
 
+// Resolve already decoded foreground packets directly; only missing or
+// in-flight rows create asynchronous consumers. Preserve every descriptor,
+// canonical order and cancellation of the entire requested pair.
+export async function prepareGlobeChunkRows(rows,{signal,priority=20,peek,claimReady,read,onReadyHit=()=>{}}){
+  signal?.throwIfAborted();
+  const parts=new Array(rows.length),waiting=[];
+  for(const [i,row] of rows.entries()){
+    const field=row.kind==='stroke'?'packet':'mesh',value=priority>=0?peek(row):undefined;
+    if(value!==undefined&&claimReady(row)){
+      parts[i]={...row,[field]:value};onReadyHit();
+    }else{
+      // Capture synchronous loader exceptions as well as async failures.
+      // All pending consumers are attached to the aggregate before awaiting.
+      const pending=async()=>{parts[i]={...row,[field]:await read(row,signal,priority)};};
+      waiting.push(pending());
+    }
+  }
+  if(waiting.length)await Promise.all(waiting);
+  signal?.throwIfAborted();
+  return parts;
+}
+
 /** Shared CPU packet owner for exact mesh and stroke chunks. Callers lease
   * each required plan while pending/published. Attach replacement consumers
   * before aborting obsolete plans, so common packets keep their flight. */
 export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, residency, byteBudget = renderCacheBudget().historicalCpuBytes,speculativeByteBudget=Infinity}) {
   let catalog = createGlobeChunkCatalog(descriptors);
   const packets=createRenderPacketCache({byteBudget,residency,...GLOBE_NAVIGATION_CACHE_REUSE,speculativeByteBudget,speculativeEntryLimit:192});
+  let synchronousPacketHits=0;
   const keyOf = row => (row.kind??'mesh')+':'+row.spec.sha256;
   function plan(cull, accept = all, lod = GLOBE_FINE_LOD) {return catalog.select(cull, accept, lod);}
   function addDescriptors(rows) {const merged = new Map(catalog.rows.map(row => [row.key, row])); for (const row of rows)merged.set(row.key, row); catalog = createGlobeChunkCatalog([...merged.values()]);}
@@ -75,16 +98,10 @@ export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, resid
   function read(row, signal, priority) {
     return packets.read(keyOf(row), (readSignal, readPriority) => row.kind==='stroke'?loadStroke(row.spec, readSignal, readPriority, row):loadMesh(row.spec, readSignal, readPriority), signal, {priority});
   }
-  async function prepare(plan, {signal, priority = 20,reuseParts=[]} = {}) {
-    signal?.throwIfAborted();
-    const previous=new Map();
-    for(const parts of reuseParts)for(const row of parts??[])previous.set(keyOf(row),row);
-    return Promise.all(plan.map(async row=>{
-      const field=row.kind==='stroke'?'packet':'mesh',old=previous.get(keyOf(row));
-      // Use the new descriptor/owner metadata even when the packet is identical.
-      const value=old?.[field]&&packets.has(keyOf(row))?old[field]:await read(row,signal,priority);
-      return {...row,[field]:value};
-    }));
+  function prepare(plan,{signal,priority=20}={}){
+    return prepareGlobeChunkRows(plan,{signal,priority,read,
+      peek:row=>packets.peek(keyOf(row)),claimReady:row=>packets.claimReady(keyOf(row)),
+      onReadyHit:()=>{synchronousPacketHits++;}});
   }
   async function warm(plan, {signal, priority = -20, claim, holdBytes = 0}) {
     for (const row of plan) {
@@ -104,7 +121,7 @@ export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, resid
     return parts;
   }
   const claimCached=rows=>{for(const row of rows)packets.claimReady(keyOf(row));};
-  return Object.freeze({plan, retain, prepare, prepareCached,claimCached,warm, peek, packetState:row=>packets.packetState(keyOf(row)), releaseWarm:() => packets.releaseWarm(),cancelUnused:packets.cancelUnused,promote:(rows,priority)=>{for(const row of rows)packets.promote(keyOf(row),priority);}, read, stats:packets.stats, dispose:packets.dispose, addDescriptors});
+  return Object.freeze({plan, retain, prepare, prepareCached,claimCached,warm, peek, packetState:row=>packets.packetState(keyOf(row)), releaseWarm:() => packets.releaseWarm(),cancelUnused:packets.cancelUnused,promote:(rows,priority)=>{for(const row of rows)packets.promote(keyOf(row),priority);}, read, stats:()=>({...packets.stats(),synchronousPacketHits}), dispose:packets.dispose, addDescriptors});
 }
 /** Required coverage always bypasses optional failures. Retry a declined
   * memory reservation only after actual headroom recovers. If a retry still

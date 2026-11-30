@@ -50,7 +50,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   }
   function preparePair(admission,reused,{signal,priority=20}){
     return Promise.all([
-      reused.base??territorialAssets.prepare(admission.base,{signal,priority,reuseParts:[publishedBase?.parts,basePrepared?.parts,preparedDate?.base.parts]}).then(parts=>({plan:admission.base,parts,context:admission.context})),
+      reused.base??territorialAssets.prepare(admission.base,{signal,priority}).then(parts=>({plan:admission.base,parts,context:admission.context})),
       reused.physical??physicalAssets.prepare(admission.physical,{signal,priority}),
     ]);
   }
