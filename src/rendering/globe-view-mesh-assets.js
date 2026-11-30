@@ -65,9 +65,9 @@ export function createGlobeChunkCatalog(descriptors,{fixedMeshes=false}={}) {
 /** Shared CPU packet owner for exact mesh and stroke chunks. Callers lease
   * each required plan while pending/published. Attach replacement consumers
   * before aborting obsolete plans, so common packets keep their flight. */
-export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, residency, byteBudget = renderCacheBudget().historicalCpuBytes}) {
+export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, residency, byteBudget = renderCacheBudget().historicalCpuBytes,speculativeByteBudget=Infinity}) {
   let catalog = createGlobeChunkCatalog(descriptors);
-  const packets=createRenderPacketCache({byteBudget,residency,...GLOBE_NAVIGATION_CACHE_REUSE});
+  const packets=createRenderPacketCache({byteBudget,residency,...GLOBE_NAVIGATION_CACHE_REUSE,speculativeByteBudget,speculativeEntryLimit:192});
   const keyOf = row => (row.kind??'mesh')+':'+row.spec.sha256;
   function plan(cull, accept = all, lod = GLOBE_FINE_LOD) {return catalog.select(cull, accept, lod);}
   function addDescriptors(rows) {const merged = new Map(catalog.rows.map(row => [row.key, row])); for (const row of rows)merged.set(row.key, row); catalog = createGlobeChunkCatalog([...merged.values()]);}
@@ -90,13 +90,15 @@ export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, resid
     for (const row of plan) {
       signal?.throwIfAborted();
       if (packets.has(keyOf(row))) {if (holdBytes)packets.holdWarm(keyOf(row), holdBytes); continue;}
+      if (priority<0&&!packets.canSpeculate(row.spec.decodedBytes))return false;
       if (!claim(row.spec, row.kind??'mesh'))continue;
       await read(row, signal, priority);
       if (holdBytes)packets.holdWarm(keyOf(row), holdBytes);
     }
+    return true;
   }
   const peek=row=>{const value=packets.peek(keyOf(row));return value===undefined?null:{...row,[row.kind==='stroke'?'packet':'mesh']:value};};
-  return Object.freeze({plan, retain, prepare, warm, peek, releaseWarm:() => packets.releaseWarm(),cancelUnused:packets.cancelUnused,promote:(rows,priority)=>{for(const row of rows)packets.promote(keyOf(row),priority);}, read, stats:packets.stats, dispose:packets.dispose, addDescriptors});
+  return Object.freeze({plan, retain, prepare, warm, peek, packetState:row=>packets.packetState(keyOf(row)), releaseWarm:() => packets.releaseWarm(),cancelUnused:packets.cancelUnused,promote:(rows,priority)=>{for(const row of rows)packets.promote(keyOf(row),priority);}, read, stats:packets.stats, dispose:packets.dispose, addDescriptors});
 }
 /** Required coverage always bypasses optional failures. Retry a declined
   * memory reservation only after actual headroom recovers. If a retry still
@@ -178,7 +180,7 @@ export function createGlobeTerritorialAssets(spec, {
       }))),
     ];
   }
-  const assets=createGlobeChunkAssets([],{loadMesh,loadStroke,residency,byteBudget:cacheBudget.historicalCpuBytes});
+  const assets=createGlobeChunkAssets([],{loadMesh,loadStroke,residency,byteBudget:cacheBudget.historicalCpuBytes,speculativeByteBudget:Math.floor((cacheBudget.neighborBytes??Infinity)*.65)});
   function createSelection(baseRows,catalog=null) {
     const historicalRows=historyDescriptors(catalog),outlines=new Map();
     const index=createGlobeChunkCatalog([...combineBorderRows(baseRows.filter(row=>row.role!=='outline'),true),...historicalRows],{fixedMeshes:true});

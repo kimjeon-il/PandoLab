@@ -6,7 +6,7 @@ import { batchGlobeStrokeDescriptors } from './globe-stroke-batches.js';
 // The same immutable Cartesian descriptor index is used for water, lakes
 // and all river tiers.
 export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=renderCacheBudget().physicalCpuBytes,
-  strokeBatchBytes=renderCacheBudget().borderBatchBytes,residency=null}) {
+  strokeBatchBytes=renderCacheBudget().borderBatchBytes,residency=null,speculativeByteBudget=Infinity}) {
   const contexts=new Map(),pending=new Map();
   function batchRiverChunks(rows) {
     // Lossless batching only. Source LOD is the sole simplification step.
@@ -23,7 +23,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     return {spec,meshes:createGlobeChunkCatalog(meshes,{fixedMeshes:true}),strokes:createGlobeChunkCatalog([...batchRiverChunks(rivers),...rows.filter(row=>row.role==='detail')])};
   }
   const keyOf = row => row.kind+':'+row.spec.sha256;
-  const files = createRenderPacketCache({byteBudget,residency,...GLOBE_NAVIGATION_CACHE_REUSE,onEvict:key => {
+  const files = createRenderPacketCache({byteBudget,residency,...GLOBE_NAVIGATION_CACHE_REUSE,speculativeByteBudget,speculativeEntryLimit:128,onEvict:key => {
     for (const [identity, entry] of contexts)if (entry.plan.keys.includes(key))contexts.delete(identity);
   }});
   function read(row, signal, priority) {
@@ -73,10 +73,18 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
   function covers(have, needed) {return coversWaters(have, needed)&&(!needed.rivers||have.rivers)&&
     globeChunkSetContains(have.lakes, needed.lakes)&&globeChunkSetContains(have.riverChunks, needed.riverChunks);}
   async function warm(target, {signal, priority = -20, claim, holdBytes = 0}) {
-    for (const row of target.rows) {signal?.throwIfAborted(); if (files.has(keyOf(row))) {if (holdBytes)files.holdWarm(keyOf(row), holdBytes); continue;}if (!claim(row.spec, row.kind))continue; await read(row, signal, priority); if (holdBytes)files.holdWarm(keyOf(row), holdBytes);}
+    for (const row of target.rows) {
+      signal?.throwIfAborted();
+      if(files.has(keyOf(row))){if(holdBytes)files.holdWarm(keyOf(row),holdBytes);continue;}
+      if(priority<0&&!files.canSpeculate(row.spec.decodedBytes))return false;
+      if(!claim(row.spec,row.kind))continue;
+      await read(row,signal,priority);
+      if(holdBytes)files.holdWarm(keyOf(row),holdBytes);
+    }
+    return true;
   }
   function retain(plans) {retained = plans.filter(Boolean); refresh();}
   function dispose() {disposed = true; contexts.clear(); pending.clear(); retained = []; files.dispose();}
   const peek=row=>{const value=files.peek(keyOf(row));return value===undefined?null:{...row,[row.kind==='stroke'?'packet':'mesh']:value};};
-  return Object.freeze({createDescriptor,plan, prepare, covers, warm, peek, releaseWarm:() => files.releaseWarm(),cancelUnused:files.cancelUnused,promote:(plan,priority)=>{for(const row of plan.rows)files.promote(keyOf(row),priority);},retain, memoryEntries:files.memoryEntries, stats:() => ({...files.stats(), contexts:contexts.size}), dispose});
+  return Object.freeze({createDescriptor,plan, prepare, covers, warm, peek, packetState:row=>files.packetState(keyOf(row)), releaseWarm:() => files.releaseWarm(),cancelUnused:files.cancelUnused,promote:(plan,priority)=>{for(const row of plan.rows)files.promote(keyOf(row),priority);},retain, memoryEntries:files.memoryEntries, stats:() => ({...files.stats(), contexts:contexts.size}), dispose});
 }

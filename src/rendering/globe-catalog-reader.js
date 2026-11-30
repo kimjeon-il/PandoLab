@@ -14,8 +14,10 @@ const emptySelection=Object.freeze({key:null,pages:[],territorialSource:null,phy
 export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
   readHistory,readScene,onChanged,onRequiredError,onOptionalError,invalidate}){
   const activeKey={},preparedKey={},standby=new Map(),speculativeStandby=new Set(),selectionBuilds=new Map();
+  const speculativeCatalogLimit=Math.min(cacheBudget.neighborBytes,Math.floor(cacheBudget.totalRenderBytes*.04));
   const pages=createRenderPacketCache({byteBudget:cacheBudget.neighborBytes,entryLimit:64,residency,
-    ...GLOBE_NAVIGATION_CACHE_REUSE,estimateExtraBytes:value=>value.estimatedBytes});
+    ...GLOBE_NAVIGATION_CACHE_REUSE,speculativeByteBudget:Math.floor(speculativeCatalogLimit/2),speculativeEntryLimit:96,estimateExtraBytes:value=>value.estimatedBytes});
+  let speculativeSelectionBytes=0;
   let active=emptySelection,pending=null,preparedSelection=null,prepareRevision=0;
   const marginFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-catalog-memory-recovered')});
   const counters={selectionsBuilt:0,preparedHits:0,requiredReads:0,marginReads:0,promotions:0,standbyHits:0,prefetchSelections:0,synchronousStandbyHits:0,joinedSelections:0,retainedViewportReads:0,supersededViewportReads:0,unusedSelectionsCached:0};
@@ -29,20 +31,23 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   const catalogBytes=pages=>pages.reduce((sum,page)=>sum+page.spec.decodedBytes*3,0);
   function dropStandby(selection){
     if(standby.get(selection.key)!==selection)return;
-    standby.delete(selection.key);speculativeStandby.delete(selection);residency.remove(selection);
+    standby.delete(selection.key);
+    if(speculativeStandby.delete(selection))speculativeSelectionBytes-=selection.bytes;
+    residency.remove(selection);
   }
   function keepStandby(selection,{speculative=false}={}){
     if(!selection.key||!selection.bytes||selection===active||selection===preparedSelection)return false;
     const prior=standby.get(selection.key);
     // Speculation must not replace a catalog already used by the viewer.
     if(prior===selection||speculative&&prior&&!speculativeStandby.has(prior))return false;
+    if(speculative&&selection.bytes>speculativeCatalogLimit)return false;
     if(prior)dropStandby(prior);
     standby.set(selection.key,selection);
-    if(speculative)speculativeStandby.add(selection);
+    if(speculative){speculativeStandby.add(selection);speculativeSelectionBytes+=selection.bytes;}
     residency.set(selection,{extraBytes:selection.bytes,protected:false,lastUsed:performance.now(),evictionPriority:speculative?0:1,evict:()=>dropStandby(selection)});
     // The two optional entries are separate from the four visited entries.
     // Global pressure reclaims speculative descriptors before foreground ones.
-    while(speculativeStandby.size>2)dropStandby(speculativeStandby.values().next().value);
+    while(speculativeStandby.size>2||speculativeSelectionBytes>speculativeCatalogLimit)dropStandby(speculativeStandby.values().next().value);
     while(standby.size-speculativeStandby.size>4){
       const oldest=[...standby.values()].find(row=>!speculativeStandby.has(row));
       dropStandby(oldest);
@@ -71,8 +76,11 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     if(claim&&bytes>cacheBudget.totalRenderBytes/4)return null;
     // Required pages may exceed a heuristic allowance, but the load gate
     // still bounds real in-flight allocations.
-    if (claim)for (const page of request.pages)
-      if (!pages.has(page.kind+':'+page.spec.sha256)&&!claim(page.spec,page.kind))return null;
+    if(claim){
+      const missing=request.pages.filter(page=>!pages.has(page.kind+':'+page.spec.sha256));
+      if(!pages.canSpeculate(catalogBytes(missing),missing.length))return null;
+      for(const page of missing)if(!claim(page.spec,page.kind))return null;
+    }
     // Each caller leases the same packet reads independently. Share the
     // expensive descriptor assembly too, without tying its lifetime to
     // whichever caller happened to start first.
@@ -100,6 +108,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     }
   }
   async function warmSelection(request,signal,priority,claim){
+    if(!catalogCovers(active,request)&&!findStandby(request)&&catalogBytes(request.pages)>speculativeCatalogLimit)return null;
     const selection=await readCatalogSelection(request,signal,priority,claim);
     signal.throwIfAborted();
     if(selection&&keepStandby(selection,{speculative:true}))counters.prefetchSelections++;
@@ -221,7 +230,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,warmSelection,ensure,activate,cancel,clearPrepared,
     reset(){cancel();activate(emptySelection);clearStandby();},clearFailure:marginFailures.clear,
     get active(){return active;},get pending(){return pending?.request??null;},
-    cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes,preparedBytes:preparedSelection?.bytes??0,standbySelections:standby.size,speculativeSelections:speculativeStandby.size,pendingSelectionBuilds:selectionBuilds.size,...counters}),
+    cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes,preparedBytes:preparedSelection?.bytes??0,standbySelections:standby.size,speculativeSelections:speculativeStandby.size,speculativeSelectionBytes,speculativeCatalogLimit,pendingSelectionBuilds:selectionBuilds.size,...counters}),
     dispose(){cancel();clearStandby();pages.dispose();residency.remove(activeKey);active=emptySelection;}};
 }
 

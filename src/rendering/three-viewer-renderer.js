@@ -268,6 +268,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       ?loadTerritorialStroke(row,signal,priority,descriptor,'하천')
       :load(row,'stroke',{signal,priority}),
     byteBudget:cacheBudget.physicalCpuBytes, strokeBatchBytes:Math.floor(cacheBudget.borderBatchBytes/2), residency,
+    speculativeByteBudget:Math.floor(cacheBudget.neighborBytes*.35),
   });
   let labelTier='medium',maxFramebufferWidth=Infinity,maxFramebufferHeight=Infinity;
   const labelCandidateLimit=()=>Math.floor(768*(labelTier==='coarse'?.65:labelTier==='high'?1.2:1)*Math.max(.25,Math.min(1,cacheBudget.totalRenderBytes/(320*1024*1024))));
