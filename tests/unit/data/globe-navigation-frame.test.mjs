@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createGlobeNavigationFrame,residentLodTransitionPose} from '../../../src/rendering/globe-navigation-frame.js';
 import {createGlobeCamera} from '../../../src/rendering/globe-camera.js';
 import {selectGlobeLod} from '../../../src/rendering/globe-lod.js';
+import {createGlobeFrameRenderer} from '../../../src/rendering/globe-frame-renderer.js';
 
 const viewport={width:1000,height:800};
 const camera=(lon,zoom=4)=>createGlobeCamera({center:[lon,0],zoom},viewport);
@@ -105,4 +106,52 @@ test('resident bridge works in both LOD directions but never substitutes a tier 
   }
   assert.equal(residentLodTransitionPose({presented:camera(0,4),target:camera(1,4.01),lod:selectGlobeLod({zoom:4})}),null);
   assert.equal(residentLodTransitionPose({presented:camera(0,3),target:camera(1,9),lod:0,enabled:false}),null);
+});
+
+test('LOD bridge submits the resident pose but never certifies it or cancels the target GPU stage',()=>{
+  const first=camera(10,3.45),target=camera(10,4.45),lod=selectGlobeLod({zoom:first.view.zoom}),targetLod=selectGlobeLod({zoom:target.view.zoom});
+  const bridge=residentLodTransitionPose({presented:first,target,lod});
+  const noop=()=>{},events=[],publishedBase={parts:[],plan:[]},publishedPhysical={plan:{lod,rows:[]},spec:{identity:'water'},riverChunks:[]};
+  const nextBase={parts:[{}],plan:[]},nextPhysical={plan:{lod:targetLod,rows:[]},spec:{identity:'water'},riverChunks:[]};
+  const territories={key:'base',view:null},selection={key:'next'},admission={lod:targetLod,selection,limits:{bytes:1000},cost:{bytes:0}};
+  let catalogReady=false,cpuReady=false,gpuReady=false,activePhysical=publishedPhysical,allowBridge=true,pressure=false;
+  const surface={beginGpuFrame:noop,setLayerVisibility:noop,hasGraticule:()=>false,installGraticule:noop,
+    hasActivePair:(_rows,parts)=>parts===activePhysical,hasActivePhysical:parts=>parts===activePhysical,hasDeferredGpuWork:()=>false,
+    prepareLabels:noop,labels:{hitSnapshot:()=>null},drawResident(pose){events.push(['preview',pose]);return true;},
+    prepareGpuPair(_view,rows,parts){events.push(['stage',rows,parts]);return gpuReady;},
+    cancelGpuActivations(){events.push(['cancel']);},commitGpuActivations(){activePhysical=nextPhysical;events.push(['activate']);},
+    prepareDraw(pose){events.push(['prepare',pose]);return {};},submitPreparedDraw(){events.push(['submit']);return true;}};
+  const geometry={features:new Map(),territories,publishedBase,publishedPhysical,basePrepared:nextBase,physical:nextPhysical,
+    activeSlots:new Set(),publishedCoverage:()=>null,ensureViewportGeometry:()=>cpuReady,noteViewportUnplanned:noop};
+  const context={surface,camera:target,viewport:{...viewport,dpr:1},view:target.view,generation:1,contextRevision:0,ready:true,lastCamera:first,
+    acceptedTerritories:territories,acceptedPhysical:publishedPhysical};
+  const frame=createGlobeFrameRenderer({spec:{},state:{timelineCursor:'2026-11',layerVisibility:{},backgroundSettings:{graticule:false}},geometry,
+    planner:{currentGeometryLod:()=>targetLod,activeCost:()=>({bytes:0}),admitView:()=>admission},
+    catalog:{ensure:()=>catalogReady?selection:null},requests:{has:()=>false,cancelRequest:noop},
+    paint:{needsUpdate:()=>false,refreshPalette:noop,markHydroStyle:noop,visibleSlots:()=>new Set()},styles:{sync:noop,hydroVisibilityKey:()=>''},
+    outlines:{request:()=>true},labelFont:{needed:()=>false,ensure:()=>true,ready:()=>true},labelContent:{refreshView:noop,needsUpdate:()=>false},
+    presentation:{temporalPending:()=>false,countrySourceAdmitted:()=>true,markTemporalFrame:noop,canPresentVisualFrame:()=>true},
+    input:{isMoving:()=>true,onFrameDeferred:()=>events.push(['deferred']),onFramePresented:()=>events.push(['accepted']),onFrameUnavailable:noop},
+    metrics:{run:(_name,work)=>work()},residency:{isUnderPressure:()=>pressure,onChange:()=>noop},pressureRecovery:{active:()=>false},
+    optionalFaults:new Map(),optionalWork:(_name,work)=>work(),readContext:()=>context,readOptionalBlocked:()=>pressure,setOptionalBlocked:noop,
+    checkViewportFailure:()=>null,initialViewInteractive:()=>false,canRetainPublishedWorld:()=>true,
+    reportError:assert.fail,reportOptionalError:assert.fail,recoverGeometryPressure:()=>false,failMapPreparation:assert.fail,
+    reconcileResidency:noop,invalidate:noop,onDraftRendered:noop,onPickingChanged:noop,
+    prepareResidentTransition:()=>allowBridge?{camera:bridge,admission:{lod,limits:{bytes:1000}}}:null});
+  const run=id=>frame.renderFrame({frameId:id,projectGeneration:1});
+  let result=run(1);
+  assert.equal(result.deferred,true);assert.equal(result.transitionPreview.camera,bridge);assert.equal(frame.frame,null);
+  assert.deepEqual(events.map(x=>x[0]),['preview','deferred']);
+  catalogReady=true;allowBridge=false;
+  result=run(2);assert.equal(result.deferred,true);assert.equal(result.transitionPreview,null);assert.equal(frame.lastAdmission,admission);
+  cpuReady=true;allowBridge=true;events.length=0;
+  result=run(3);assert.equal(result.deferred,true);assert.equal(frame.gpuPairPreparing,true);
+  assert.deepEqual(events.map(x=>x[0]),['stage','preview','deferred']);
+  assert.equal(frame.frame,null);assert.equal(frame.lastAdmission,admission);
+  pressure=true;events.length=0;result=run(4);assert.equal(result.transitionPreview,null);
+  assert.deepEqual(events.map(x=>x[0]),['stage','deferred']);
+  pressure=false;gpuReady=true;events.length=0;
+  result=run(5);assert.equal(result.succeeded,true);assert.equal(frame.frame.camera,target);
+  assert.deepEqual(events.map(x=>x[0]),['stage','activate','prepare','submit']);
+  assert.equal(frame.gpuPairPreparing,false);assert.equal(frame.stats().navigation.lodTransitionPreviewFrames,2);
 });

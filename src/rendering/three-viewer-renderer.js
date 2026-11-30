@@ -196,6 +196,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   function renderNavigationFrame(frame){
     const result=drawing.renderFrame(frame);
+    if(result.previewRendered&&!result.transitionPreview)transitionPreview=null;
     if(result.transitionPreview){
       transitionPreview=result.transitionPreview;
       framePreserver?.hide();
@@ -485,7 +486,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     return null;
   }
   function validTransitionPreview(){
-    return !!transitionPreview&&transitionPreview.generation===generation&&transitionPreview.contextRevision===contextRevision&&transitionPreview.viewport===viewport;
+    return !!transitionPreview&&ready&&!draftVisible&&!lost&&!disposed&&transitionPreview.generation===generation&&transitionPreview.contextRevision===contextRevision&&transitionPreview.viewport===viewport;
   }
   function prepareResidentTransition(target){
     if(!lodEnabled||!navigation.isPending(lastCamera)||!canRetainPublishedWorld()||pressureRecovery.active()||

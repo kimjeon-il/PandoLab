@@ -1582,3 +1582,57 @@ test('concurrent catalog consumers share descriptor assembly and cancellation is
     assert.equal(owner.stats().joinedSelections,2);assert.equal(owner.stats().pendingSelectionBuilds,0);
   }finally{for(const gate of gates)gate.resolve();owner.dispose();ledger.dispose();}
 });
+
+
+test('complete cached LOD pairs advance synchronously; incomplete pairs do not replace the published world',async()=>{
+  const {createGlobeSceneGeometry}=await import('../../../src/rendering/globe-scene-geometry.js');
+  const {createGlobeChunkAssets,globeChunkPlanKey}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+  const {createGlobePhysicalAssets}=await import('../../../src/rendering/three-globe-physical.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const ledger=createRenderResidencyBudget(32*1024*1024),state={timelineCursor:'2026-11'},baseTerritories={key:'base',slots:[],view:null},requestsMap=new Map();
+  const bounds=[-.8,-.1,-.1,-.6,.1,.1],physicalSpec={identity:'water',waters:[],riverMinZoom:2};
+  const countries=[0,1,2].map(lod=>({key:'country-'+lod,role:'country',kind:'mesh',lod,bounds,spec:{sha256:'country-'+lod,decodedBytes:100}}));
+  const lakes=[0,1,2].map(lod=>({key:'lake-'+lod,role:'lake',kind:'mesh',lod,minZoom:0,bounds,spec:{sha256:'lake-'+lod,decodedBytes:100}}));
+  const loads=[],loadMesh=async spec=>{loads.push(spec.sha256);return {packet:new Uint8Array(16)};};
+  const territorialAssets=createGlobeChunkAssets(countries,{loadMesh,residency:ledger}),physicalAssets=createGlobePhysicalAssets({loadMesh,residency:ledger});
+  const source=physicalAssets.createDescriptor(physicalSpec,lakes);
+  const admit=lod=>{const target={lod,base:territorialAssets.plan(()=>true,()=>true,lod),physical:physicalAssets.plan(source,{zoom:4,lod}),
+    context:'base|'+lod+'|1|1',selection:{}};return {...target,guard:target,margin:target};};
+  const noop=()=>{};let admission=admit(0),ready=false;
+  const requests={startRequest(name){const previous=requestsMap.get(name),controller=new AbortController();requestsMap.set(name,controller);
+      if(previous)queueMicrotask(()=>previous.abort());return controller;},
+    requestCurrent:(name,controller)=>requestsMap.get(name)===controller&&!controller.signal.aborted,
+    finishRequest:(name,controller)=>{if(requestsMap.get(name)===controller)requestsMap.delete(name);},
+    cancelRequest:name=>{requestsMap.get(name)?.abort();requestsMap.delete(name);},get:name=>requestsMap.get(name)};
+  const geometry=createGlobeSceneGeometry({state,history:{baseTerritories,refs:[],requireTerritorial:async()=>baseTerritories,requirePhysical:async()=> 'water'},
+    physicalResources:{physicalSourceIdentityAtMonth:()=> 'water',physicalSourceIdentity:'water'},
+    territorialAssets,physicalAssets,planner:{admitView:()=>admission,basePlanKey:globeChunkPlanKey,currentGeometryLod:()=>admission.lod,
+      territorialContext:()=>admission.context,territorialPlan:()=>admission.base,physicalPlan:()=>admission.physical,activeCost:()=>({})},
+    catalog:{prepare:async()=>({}),activate:noop},requests,viewFailures:{clear:noop,allow:()=>true,fail:()=> 'required'},
+    paint:{markCountryRoles:noop,markHydroInputs:noop,markCountryBase:noop,pendingCountrySlots:()=>0,markHydroRoles:noop,markHydroStyle:noop},
+    labelContent:{invalidate:noop,pendingCountrySlots:()=>0},initialize:async()=>true,readGeneration:()=>1,isDisposed:()=>false,
+    readFrame:()=>({ready,acceptedTerritories:baseTerritories,publishedMonth:state.timelineCursor,lastAdmission:admission}),
+    cancelNeighborPrefetch:noop,recoverGeometryPressure:()=>false,failMapPreparation:assert.fail,reportOptionalError:assert.fail,invalidate:noop,
+    onPickingChanged:noop,onOutlineChanged:noop,onRetentionChanged:noop});
+  const publish=first=>geometry.publish({basePrepared:geometry.basePrepared,physical:geometry.physical},first);
+  try{
+    await geometry.setTerritorialFeatures([]);publish(true);ready=true;
+    const oldBase=geometry.publishedBase,oldPhysical=geometry.publishedPhysical;
+    admission=admit(1);
+    await territorialAssets.warm(admission.base,{claim:()=>true});
+    await physicalAssets.warm(admission.physical,{claim:()=>true});
+    const count=loads.length;
+    assert.equal(geometry.ensureViewportGeometry(admission,null),true);
+    assert.equal(geometry.navigationRequestStats().synchronousLodPairs,1);
+    assert.equal(geometry.pendingView,null);assert.equal(loads.length,count);
+    assert.equal(geometry.physical.plan.lod,1);assert.equal(geometry.publishedBase,oldBase);assert.equal(geometry.publishedPhysical,oldPhysical);
+    assert.equal(territorialAssets.stats().speculativePromotions,1);assert.equal(physicalAssets.stats().speculativePromotions,1);
+    publish(false);const accepted=geometry.publishedPhysical;
+    admission=admit(2);await territorialAssets.warm(admission.base,{claim:()=>true});
+    assert.equal(geometry.ensureViewportGeometry(admission,null),false);
+    assert.equal(geometry.publishedPhysical,accepted);assert.equal(geometry.physical,accepted);
+    assert.ok(geometry.pendingView);
+    for(let i=0;i<100;i++)await Promise.resolve();
+    assert.equal(geometry.physical.plan.lod,2);
+  }finally{for(const controller of requestsMap.values())controller.abort();geometry.dispose();territorialAssets.dispose();physicalAssets.dispose();ledger.dispose();}
+});

@@ -100,6 +100,9 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     else labels.suppress();
     return {stats,requiredStats,withoutGrid,allowOptional:allowOptional||keepOutlines||keepLabels,optionalFaults};
   }
+  // The external benchmark must sample the actual submitted camera, not
+  // the host's desired view while a certified LOD handover is pending.
+  Object.defineProperty(canvas,'__pandoDrawCamera',{configurable:true,get:()=>gpuCamera?.view??null});
   function submitPreparedDraw(prepared){
     const {stats,requiredStats,withoutGrid,allowOptional,optionalFaults}=prepared;
     preview.invalidateDraw();deferredSize.commit();
@@ -127,7 +130,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     const changed=trimLabels&&labels.trim();
     return geometry.trimResidency()||changed;
   }
-  function dispose(){preview.dispose();labels.dispose();geometry.dispose();paint.dispose();gpuPreparation.dispose();renderer.dispose();deferredSize.dispose();}
+  function dispose(){delete canvas.__pandoDrawCamera;preview.dispose();labels.dispose();geometry.dispose();paint.dispose();gpuPreparation.dispose();renderer.dispose();deferredSize.dispose();}
   return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,
     hasActivePair:geometry.hasActivePair,hasActivePhysical:geometry.hasActivePhysical,
     prepareInitialGlobe,drawInitialGlobe,releaseInitialGlobe:preview.dispose,beginGpuFrame,
