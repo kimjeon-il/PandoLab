@@ -63,52 +63,76 @@ function globeCullPlanes(frame,width,height,padding) {
   for(const plane of planes)plane[1]-=epsilon*Math.max(1,Math.hypot(...plane[0]));
   return {eye,epsilon,planes};
 }
-export function createGlobeRangeCuller(frame,width,height,padding=0,{track=false}={}) {
-  const {eye,epsilon,planes}=globeCullPlanes(frame,width,height,padding);
-  if(!track){
-    const test=(bounds,at=0)=>{
-      if(maxDot(bounds,eye,at)<minNormSquared(bounds,at)-epsilon)return false;
-      for(const [normal,offset] of planes)if(maxDot(bounds,normal,at)<offset)return false;
-      return true;
-    };
-    // Strictly inside every plane and the conservative horizon envelope:
-    // every child is admitted, so do not visit its descendants.
-    test.contains=(bounds,at=0)=>{
-      if(minDot(bounds,eye,at)<maxNormSquared(bounds,at)-epsilon)return false;
-      for(const [normal,offset] of planes)if(minDot(bounds,normal,at)<offset)return false;
-      return true;
-    };
-    return test;
-  }
+// Shared immutable camera planes; resource-local proofs never mutate the
+// surface's culler or make a camera-dependent buffer. Compare against the
+// current planes once they already exist, without reconstructing them.
+const cullStates=new WeakMap();
+function trackGlobeCuller(state,rootBounds=null){
+  const {frame,width,height,padding,eye,epsilon,planes}=state;
   let clearance=Infinity,extent=0;
-  const test=(bounds,at=0)=>{
+  const fixed=Boolean(rootBounds);
+  if(fixed)for(const value of rootBounds)extent=Math.max(extent,Math.abs(value));
+  function recordBounds(bounds,at){
+    if(!fixed)for(let i=0;i<6;i++)extent=Math.max(extent,Math.abs(bounds[at+i]));
+  }
+  function test(bounds,at=0){
+    recordBounds(bounds,at);
     let margin=maxDot(bounds,eye,at)-minNormSquared(bounds,at)+epsilon;
-    if(track){
-      for(let i=0;i<3;i++)extent=Math.max(extent,Math.abs(bounds[at+i]),Math.abs(bounds[at+i+3]));
-    }
-    if(margin<0){if(track)clearance=Math.min(clearance,-margin);return false;}
+    if(margin<0){clearance=Math.min(clearance,-margin);return false;}
     let accepted=margin;
     for(const [normal,offset] of planes){
       margin=maxDot(bounds,normal,at)-offset;
-      if(margin<0){if(track)clearance=Math.min(clearance,-margin);return false;}
+      if(margin<0){clearance=Math.min(clearance,-margin);return false;}
       accepted=Math.min(accepted,margin);
     }
-    if(track)clearance=Math.min(clearance,accepted);
-    return true;
+    clearance=Math.min(clearance,accepted);return true;
+  }
+  test.contains=(bounds,at=0)=>{
+    recordBounds(bounds,at);
+    // Full containment is a distinct decision: certify both accepting and
+    // rejecting witnesses so a previously skipped subtree stays valid.
+    let margin=minDot(bounds,eye,at)-maxNormSquared(bounds,at)+epsilon;
+    if(margin<0){clearance=Math.min(clearance,-margin);return false;}
+    let accepted=margin;
+    for(const [normal,offset] of planes){
+      margin=minDot(bounds,normal,at)-offset;
+      if(margin<0){clearance=Math.min(clearance,-margin);return false;}
+      accepted=Math.min(accepted,margin);
+    }
+    clearance=Math.min(clearance,accepted);return true;
   };
-  // Each visited AABB has a recorded separating/accepting margin. The
-  // maximum change in its support value is bounded by extent * L1(delta).
-  // If the bound is smaller than the least clearance, every decision in
-  // the previous spatial query (including rejected subtrees) is unchanged.
-  if(track)test.stableFor=(nextFrame,nextWidth,nextHeight)=>{
-    if(nextFrame===frame&&nextWidth===width&&nextHeight===height)return true;
-    const next=globeCullPlanes(nextFrame,nextWidth,nextHeight,padding);
+  function stable(next){
+    if(!next||next.padding!==padding)return false;
+    if(next.frame===frame&&next.width===width&&next.height===height)return true;
     const difference=(a,b)=>extent*(Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])+Math.abs(a[2]-b[2]));
     let delta=difference(eye,next.eye)+Math.abs(epsilon-next.epsilon);
-    for(let i=0;i<planes.length;i++)delta=Math.max(delta,difference(planes[i][0],next.planes[i][0])+Math.abs(planes[i][1]-next.planes[i][1]));
+    for(let i=0;i<planes.length;i++)delta=Math.max(delta,
+      difference(planes[i][0],next.planes[i][0])+Math.abs(planes[i][1]-next.planes[i][1]));
     return Number.isFinite(delta)&&delta+1e-12<clearance;
+  }
+  test.stableAgainst=next=>stable(cullStates.get(next));
+  test.stableFor=(nextFrame,nextWidth,nextHeight)=>{
+    if(nextFrame===frame&&nextWidth===width&&nextHeight===height)return true;
+    return stable({frame:nextFrame,width:nextWidth,height:nextHeight,padding,...globeCullPlanes(nextFrame,nextWidth,nextHeight,padding)});
   };
-  return test;
+  cullStates.set(test,state);return test;
+}
+export function createGlobeRangeCuller(frame,width,height,padding=0,{track=false}={}){
+  const state={frame,width,height,padding,...globeCullPlanes(frame,width,height,padding)};
+  if(track)return trackGlobeCuller(state);
+  const {eye,epsilon,planes}=state;
+  const test=(bounds,at=0)=>{
+    if(maxDot(bounds,eye,at)<minNormSquared(bounds,at)-epsilon)return false;
+    for(const [normal,offset] of planes)if(maxDot(bounds,normal,at)<offset)return false;
+    return true;
+  };
+  test.contains=(bounds,at=0)=>{
+    if(minDot(bounds,eye,at)<maxNormSquared(bounds,at)-epsilon)return false;
+    for(const [normal,offset] of planes)if(minDot(bounds,normal,at)<offset)return false;
+    return true;
+  };
+  test.track=rootBounds=>trackGlobeCuller(state,rootBounds);
+  cullStates.set(test,state);return test;
 }
 
 // Sparse Morton octree. Leaf membership depends on exact Cartesian primitive
@@ -313,10 +337,10 @@ export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,mask=null){
     if(cull(index.rootBounds)&&(!mask||(typeof mask==='function'?mask(0):mask[1]>mask[0])))append(0,index.count);
     return selected;
   }
-  const {starts,nodes,bounds}=tree;
+  const {starts,nodes,bounds}=tree,callback=typeof mask==='function';
   for(let id=0;id<nodes.length/3;){
     const at=id*3,first=nodes[at],end=nodes[at+1],escape=nodes[at+2];
-    const callback=typeof mask==='function',allowed=mask&&!callback?mask[end]-mask[first]:end-first;
+    const allowed=mask&&!callback?mask[end]-mask[first]:end-first;
     if(!allowed||!cull(bounds,id*6)){id=escape;continue;}
     if(escape===id+1){if(!callback||mask(first))append(starts[first],starts[end]);}
     else if(!callback&&allowed===end-first&&cull.contains?.(bounds,id*6)){append(starts[first],starts[end]);id=escape;continue;}
@@ -377,12 +401,18 @@ export function globeDrawOwnerMask(index,visible){
 // The owner-filter identity changes only if this resource's actual block
 // membership changes, even if an unrelated owner's visibility was edited.
 export function createGlobeDrawOwnerFilter(parts,visibility){
-  let revision=-1,filter=null;
+  let revision=-1,localRevision=-1,filter=null;
+  const relevant=visibility?.slotRevision?new Set(parts.flatMap(({index})=>Array.from(index.drawRanges?.ownerIds??[]).filter(id=>id>=0))):null;
   return ()=>{
     if(!visibility)return null;
     const nextRevision=visibility.revision();
     if(nextRevision===revision)return filter;
     revision=nextRevision;
+    if(relevant){
+      let local=0;for(const owner of relevant)local=Math.max(local,visibility.slotRevision(owner));
+      if(local===localRevision)return filter;
+      localRevision=local;
+    }
     const masks=parts.map(({index})=>globeDrawOwnerMask(index,visibility.visible));
     if(!masks.some(Boolean)){filter=null;return null;}
     const blocked=[];
@@ -419,7 +449,7 @@ export function createGlobeDrawSelection(parts,{visibility=null,maxGap=0,bounds=
     tracker=cull.track?.(bounds)??null;
     const admit=tracker??cull;
     ranges.length=0;
-    if(enabled&&bounds){
+    if(enabled&&bounds&&(parts.length===1||admit(bounds))){
       for(let i=0;i<parts.length;i++){
         const {index,offset=0}=parts[i];
         appendGlobeVisibleDrawRanges(index,admit,ranges,offset,filter?.masks[i]??null);

@@ -1383,3 +1383,30 @@ test('draw owner masks preserve mixed triangles and forbid bridging fully hidden
   const lines=createGlobeDrawSelection([{index:lineIndex}],{visibility,maxGap:512});
   assert.deepEqual(lines.select(()=>true).ranges,[2,3]);
 });
+
+
+test('draw selection proofs reuse only valid camera, zoom and owner decisions',async()=>{
+  const {buildGlobeSpatialIndex,createGlobeDrawSelection,createGlobeRangeCuller}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const positions=Float32Array.of(1,0,0,1,.001,0,1,0,.001,-1,0,0,-1,.001,0,-1,0,.001);
+  const packet={positions,residuals:new Float32Array(positions.length),indices:Uint32Array.of(0,1,2,3,4,5),slots:Uint16Array.of(1,1,1,2,2,2)};
+  const index=buildGlobeSpatialIndex(packet,{drawPolicy:{maxPrimitives:1,minPrimitives:1,maxSpan:.025}});
+  let revision=0;const hidden=new Set(),slots=new Map(),visibility={revision:()=>revision,slotRevision:id=>slots.get(id)??0,visible:id=>!hidden.has(id)};
+  const parts=[{index}],selection=createGlobeDrawSelection(parts,{visibility,maxGap:512});
+  const frame={eye:[3,0,0],right:[0,1,0],up:[0,0,1],forward:[-1,0,0],center:[400,300],focal:900};
+  const make=(f,pad=0)=>createGlobeRangeCuller(f,800,600,pad);
+  const a=selection.select(make(frame));assert.equal(a.reused,false);assert.deepEqual(a.ranges,[0,1]);
+  const moved={...frame,eye:[3,.00001,0]};
+  const b=selection.select(make(moved));assert.equal(b.reused,true);assert.deepEqual(b.ranges,[0,1]);
+  hidden.add(9);slots.set(9,++revision);
+  assert.equal(selection.select(make(moved)).reused,true,'unrelated owner change retains the local proof');
+  hidden.add(1);slots.set(1,++revision);
+  const c=selection.select(make(moved));assert.equal(c.reused,false);assert.deepEqual(c.ranges,[]);
+  hidden.delete(1);slots.set(1,++revision);
+  assert.deepEqual(selection.select(make(moved)).ranges,[0,1]);
+  assert.equal(selection.select(make(moved,5)).reused,false,'stroke width/padding change invalidates the proof');
+  const reverse={...frame,eye:[-3,0,0],forward:[1,0,0]};
+  const d=selection.select(make(reverse));assert.equal(d.reused,false);assert.deepEqual(d.ranges,[1,2]);
+  assert.equal(selection.select(make(reverse),false).submitted,0);
+  assert.equal(selection.select(make(reverse),false).reused,true);
+  assert.deepEqual(selection.select(make(reverse),true).ranges,[1,2]);
+});
