@@ -57,6 +57,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     let optionalPressureBlocked=readOptionalBlocked();
     const base = {frameId:frame.frameId, viewRevision:frame.viewRevision, projectionRevision:frame.projectionRevision};
     if(surface&&!lost)surface.beginGpuFrame(frame.frameId);
+    const gpuWorkDeferred=()=>surface.hasDeferredGpuWork?surface.hasDeferredGpuWork():Object.values(surface.gpuFrameStats().deferred).some(Boolean);
     const residentDraw=()=>{
       if(!canRetainPublishedWorld()||!surface||!camera||!viewport||frame.projectGeneration!==generation||
         paint.needsUpdate()||!surface.hasActivePair(geometry.publishedBase.parts,geometry.publishedPhysical,geometry.territories.view))return false;
@@ -64,7 +65,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       const keepOutlines=prepareFrameOutlines(lastAdmission,activeCost(geometry.publishedBase.plan,geometry.publishedPhysical.plan),!optionalPressureBlocked);
       const drawn=metrics.run('three.resident-submit',()=>surface.drawResident(camera,viewport.width,viewport.height,geometry.publishedBase.parts,geometry.publishedPhysical,
         keepOutlines,keepLabels,optionalFaults));
-      if(!drawn&&Object.values(surface.gpuFrameStats().deferred).some(Boolean))invalidate('three-gpu-frame-work-pending');
+      if(!drawn&&gpuWorkDeferred())invalidate('three-gpu-frame-work-pending');
       return drawn;
     };
     // Do not paint a newly exposed area with an incomplete old world. Hold
@@ -102,8 +103,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     const moving=ready&&input.isMoving()&&!framePreserved&&!presentation.temporalPending();
     optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();setOptionalBlocked(optionalPressureBlocked);
     const completeFrame=(basePrepared,physical,residentOnly=false)=>{
-      const gpuFrame=surface.gpuFrameStats();
-      if(Object.values(gpuFrame.deferred).some(Boolean))invalidate('three-gpu-frame-work-pending');
+      if(gpuWorkDeferred())invalidate('three-gpu-frame-work-pending');
       drawCount++;
       drawnFrame={frame,camera,viewport,territories:geometry.territories,basePrepared,physical,
         visibleSlots:paint.visibleSlots(),riverChunks:detailRows(physical,view.zoom),
@@ -191,7 +191,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     }
     function prepareSurface(){
     const requiredCost=activeCost(renderBase.plan,renderPhysical.plan);
-    if(lastCamera!==camera||acceptedTerritories!==geometry.territories||acceptedPhysical!==renderPhysical)onPickingChanged();
+    if(acceptedTerritories!==geometry.territories||acceptedPhysical!==renderPhysical)onPickingChanged();
     if (paint.needsUpdate())metrics.run('three.paint', () => paint.updatePaint(surface, {activeSlots:geometry.activeSlots, activeSlotByKey:geometry.activeSlotByKey, features:geometry.features, bordersNeeded}));
     optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();setOptionalBlocked(optionalPressureBlocked);
     const allowAncillary=ready&&!draftVisible&&!pressureRecovery.active()&&!optionalPressureBlocked&&!optionalFaults.has('draw');

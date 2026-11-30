@@ -43,5 +43,5 @@ export function createGlobeGpuFrameBudget({totalRenderBytes=320*MiB,limits=globe
         uploadBytes:Math.max(0,limits.uploadBytes-uploadBytes),
         createOperations:Math.max(0,limits.createOperations-creates),uploadOperations:Math.max(0,limits.uploadOperations-uploads)}};
   }
-  return Object.freeze({beginFrame,admitCreate,admitUpload,stats});
+  return Object.freeze({beginFrame,admitCreate,admitUpload,stats,hasDeferred:()=>deferred.create>0||deferred.upload>0});
 }
