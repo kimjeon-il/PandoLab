@@ -193,3 +193,50 @@ test('adjacent LOD GPU offers start with ready groups and add newly complete gro
     release();await flush();assert.equal(offers.length,2,'stale groups must not enter GPU queue');
   }finally{owner.dispose();}
 });
+
+
+test('revisit prediction skips fresh spatial requests and offers cached adjacent LOD groups without loading missing packets',async()=>{
+  let time=0,timer=null,reads=0,cacheLookups=0,warms=0;
+  const offers=[],cacheBudget={pendingBytes:64*MiB,neighborBytes:12*MiB};
+  const owner=createGlobeNavigationPrefetch({cacheBudget,
+    residency:{isUnderPressure:()=>false,pressure:()=>({protectedBytes:0,workingBytes:0,totalBytes:0,byteBudget:320*MiB})},
+    readScene:()=>({eligible:true,key:'world'}),now:()=>time,setTimer:fn=>{timer=fn;return 1;},clearTimer:()=>{timer=null;},
+    makeRequest:pose=>pose,makePlan:()=>planFor([packet('ready'),packet('missing')]),
+    warmSelection:async()=>{reads++;return {};},cachedSelection:()=>{cacheLookups++;return {};},useCachedOnly:()=>true,
+    packetState:(_role,row)=>row.key==='ready'?'ready':'missing',
+    warmTerritory:async()=>{warms++;},warmPhysical:async()=>{warms++;},onLodPlan:offer=>offers.push(offer)});
+  const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
+  try{
+    owner.observe(camera(0,7),viewport,{gesture:true});
+    time=50;owner.observe(camera(1,7),viewport,{gesture:true});
+    let run=timer;timer=null;run();await flush();
+    assert.equal(owner.stats().revisitSpatialSkips,1);assert.equal(reads,0);assert.equal(cacheLookups,0);
+    time=100;owner.observe(camera(0,threshold()-.15),viewport);
+    run=timer;timer=null;run();await flush();
+    assert.equal(owner.stats().revisitCacheOnlyRuns,1);assert.equal(reads,0);assert.equal(cacheLookups,1);assert.equal(warms,0);
+    assert.equal(owner.stats().claimedBytes,0);
+    assert.ok(offers.length>=1,'already cached adjacent groups are still offered to the GPU owner');
+  }finally{owner.dispose();}
+});
+
+test('a cold prediction stops admitting new optional groups when the latest pose becomes a revisit',async()=>{
+  let time=0,timer=null,release,signal;
+  const calls=[],cacheBudget={pendingBytes:64*MiB,neighborBytes:12*MiB};
+  const owner=createGlobeNavigationPrefetch({cacheBudget,
+    residency:{isUnderPressure:()=>false,pressure:()=>({protectedBytes:0,workingBytes:0,totalBytes:0,byteBudget:320*MiB})},
+    readScene:()=>({eligible:true,key:'world'}),now:()=>time,setTimer:fn=>{timer=fn;return 1;},clearTimer:()=>{timer=null;},
+    makeRequest:pose=>pose,makePlan:()=>planFor([packet('a'),packet('b')]),warmSelection:async()=>({}),
+    useCachedOnly:snapshot=>snapshot.camera.view.center[0]>=1.05,
+    warmTerritory:(rows,options)=>{calls.push(rows[0].key);signal=options.signal;assert.equal(options.claim(rows[0].spec,'mesh'),true);
+      return new Promise(resolve=>{release=resolve;});},warmPhysical:async()=>true});
+  try{
+    owner.observe(camera(0,7),viewport,{gesture:true});
+    time=50;owner.observe(camera(1,7),viewport,{gesture:true});
+    const run=timer;timer=null;run();
+    for(let i=0;i<10;i++)await Promise.resolve();assert.equal(calls.length,1);
+    time=100;owner.observe(camera(1.06,7),viewport,{gesture:true});
+    assert.equal(signal.aborted,false);release(true);
+    for(let i=0;i<30;i++)await Promise.resolve();
+    assert.equal(calls.length,1);assert.equal(signal.aborted,false);
+  }finally{owner.dispose();}
+});
