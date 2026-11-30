@@ -16,7 +16,7 @@ import { createGlobeViewPlanner, catalogCovers } from './globe-view-planner.js';
 import { createGlobeNavigationFrame } from './globe-navigation-frame.js';
 import { createGlobeCatalogReader, createGlobeHistorySource } from './globe-catalog-reader.js';
 import { COUNTRY_LABEL_MIN_ZOOM } from './three-globe-labels.js';
-import { createGlobeTerritorialAssets, createGlobePlanFailures } from './globe-view-mesh-assets.js';
+import { createGlobeTerritorialAssets, createGlobePlanFailures, globeChunkSetContains } from './globe-view-mesh-assets.js';
 import { globeHistoryMonthKey } from './globe-history-index.js';
 import { validateGlobePhysicalCatalog } from './globe-physical-catalog.js';
 import { validateGlobeSpatialCatalog } from './globe-spatial-catalog.js';
@@ -102,7 +102,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   const cancelNeighborPrefetch = () => neighbor.cancel();
   function clearPreparation() {
-    navigationPrefetch.cancel();cancelNeighborPrefetch();
+    navigationPrefetch.cancel();lookaheadPlanner.clear();cancelNeighborPrefetch();
     for (const name of ['country-prefetch','physical-prefetch','territory-apply','view-geometry','neighbor-prefetch','pick-click','pick-hover'])cancelRequest(name);
     geometry.clearPending();viewFailures.clear();
     catalog.cancel();drawing.clearGpuPair();surface?.cancelGpuActivations();geometry.retainCpuResources();
@@ -182,7 +182,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(!input.isMoving())cancelNeighborPrefetch();
     navigation.request(next,{gesture});
     if(!gesture){navigationPrefetch.cancel();applyFrameCamera(next);}
-    else navigationPrefetch.observe(next,viewport,{gesture:true});
+    else optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(next,viewport,{gesture:true}));
     if(invalidateFrame)invalidate('three-camera');
   }
   function prepareNavigationFrame(){
@@ -344,7 +344,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   let lookaheadView=null;
   const lookaheadPlanner=createGlobeViewPlanner({...plannerOptions,readView:()=>lookaheadView});
   function atLookahead(pose,size,work){
-    lookaheadView={camera:createGlobeCamera(pose,size),viewport:size,view:pose};
+    const predicted=createGlobeCamera(pose,size);
+    lookaheadView={camera:predicted,viewport:size,view:predicted.view};
     try{return work();}finally{lookaheadView=null;}
   }
   const {currentGeometryLod,clear:clearViewPlans}=planner;
@@ -377,6 +378,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       const lod=lookaheadPlanner.currentGeometryLod();
       const base=lookaheadPlanner.territorialPlan(scene.territories,0,null,lod,selection);
       const physical=lookaheadPlanner.physicalPlan(scene.identity,0,null,lod,selection);
+      const publishedBase=geometry.publishedBase,publishedPhysical=geometry.publishedPhysical;
+      if(publishedBase?.context===lookaheadPlanner.territorialContext(scene.territories,null,lod)&&
+        globeChunkSetContains(publishedBase.plan,base)&&physicalAssets.covers(publishedPhysical?.plan,physical))return null;
       return {base,physical,key:JSON.stringify([scene.key,lookaheadPlanner.basePlanKey(base),physical.key])};
     }),
     warmSelection:catalog.warmSelection,warmTerritory:territorialAssets.warm,warmPhysical:physicalAssets.warm});
@@ -540,7 +544,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     });
     if(draw.residentOnly){
       afterPublication('cache-retirement',()=>reconcileResidency({moving:true,postPublish:true}));
-      optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(navigation.target??draw.camera,viewport,{gesture:isNavigationMoving()}));
+      if(!isNavigationMoving())optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(draw.camera,viewport));
       revision++;optionalWork('render-observer',()=>metrics.run('three.render-observer',()=>input.emit('render')));input.onFramePresented();return true;
     }
     // GPU disposal/cache cleanup follows publication. A cleanup exception
@@ -562,7 +566,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (monthChanged)invalidate('three-adjacent-viewport-chunks');
     if (pressureRecovery.active())schedulePressureRecovery();
     else {
-      optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(navigation.target??draw.camera,viewport,{gesture:isNavigationMoving()}));
+      if(!isNavigationMoving())optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(draw.camera,viewport));
       optionalWork('prefetch',()=>neighbor.schedule(month));
     }
     revision++;optionalWork('render-observer',()=>metrics.run('three.render-observer',()=>input.emit('render')));input.onFramePresented();return true;

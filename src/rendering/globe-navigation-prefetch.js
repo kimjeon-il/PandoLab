@@ -33,7 +33,7 @@ export function predictGlobeNavigationTargets({current,previous,viewport,now,lod
     const directions=direction?[direction]:[1,-1];
     let nearest=null;
     for(const sign of directions){
-      const end=clamp(zoom+sign*(direction?.9:.4),-2,22);
+      const end=clamp(zoom+sign*(direction ? .9 : .4),-2,22);
       if(selectGlobeLod({zoom:end,enabled:lodEnabled})===lod)continue;
       let same=zoom,other=end;
       for(let i=0;i<24;i++){

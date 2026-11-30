@@ -13,7 +13,7 @@ const emptySelection=Object.freeze({key:null,pages:[],territorialSource:null,phy
 /** Own the active descriptor set and its single supersedable viewport read. */
 export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
   readHistory,readScene,onChanged,onRequiredError,onOptionalError,invalidate}){
-  const activeKey={},preparedKey={},standby=new Map();
+  const activeKey={},preparedKey={},standby=new Map(),speculativeStandby=new Set();
   const pages=createRenderPacketCache({byteBudget:cacheBudget.neighborBytes,entryLimit:64,residency,
     ...GLOBE_NAVIGATION_CACHE_REUSE,estimateExtraBytes:value=>value.estimatedBytes});
   let active=emptySelection,pending=null,preparedSelection=null,prepareRevision=0;
@@ -29,14 +29,25 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   const catalogBytes=pages=>pages.reduce((sum,page)=>sum+page.spec.decodedBytes*3,0);
   function dropStandby(selection){
     if(standby.get(selection.key)!==selection)return;
-    standby.delete(selection.key);residency.remove(selection);
+    standby.delete(selection.key);speculativeStandby.delete(selection);residency.remove(selection);
   }
-  function keepStandby(selection){
-    if(!selection.key||!selection.bytes||selection===active||selection===preparedSelection)return;
-    const prior=standby.get(selection.key);if(prior===selection)return;if(prior)dropStandby(prior);
+  function keepStandby(selection,{speculative=false}={}){
+    if(!selection.key||!selection.bytes||selection===active||selection===preparedSelection)return false;
+    const prior=standby.get(selection.key);
+    // Speculation must not replace a catalog already used by the viewer.
+    if(prior===selection||speculative&&prior&&!speculativeStandby.has(prior))return false;
+    if(prior)dropStandby(prior);
     standby.set(selection.key,selection);
-    residency.set(selection,{extraBytes:selection.bytes,protected:false,lastUsed:performance.now(),evictionPriority:1,evict:()=>dropStandby(selection)});
-    while(standby.size>4)dropStandby(standby.values().next().value);
+    if(speculative)speculativeStandby.add(selection);
+    residency.set(selection,{extraBytes:selection.bytes,protected:false,lastUsed:performance.now(),evictionPriority:speculative?0:1,evict:()=>dropStandby(selection)});
+    // The two optional entries are separate from the four visited entries.
+    // Global pressure reclaims speculative descriptors before foreground ones.
+    while(speculativeStandby.size>2)dropStandby(speculativeStandby.values().next().value);
+    while(standby.size-speculativeStandby.size>4){
+      const oldest=[...standby.values()].find(row=>!speculativeStandby.has(row));
+      dropStandby(oldest);
+    }
+    return true;
   }
   function clearStandby(){for(const row of [...standby.values()])dropStandby(row);}
   function findStandby(request){
@@ -75,7 +86,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   async function warmSelection(request,signal,priority,claim){
     const selection=await readCatalogSelection(request,signal,priority,claim);
     signal.throwIfAborted();
-    if(selection&&selection!==active&&selection!==preparedSelection){keepStandby(selection);counters.prefetchSelections++;}
+    if(selection&&keepStandby(selection,{speculative:true}))counters.prefetchSelections++;
     return selection;
   }
   function clearPrepared(){prepareRevision++;preparedSelection=null;residency.remove(preparedKey);}
@@ -183,7 +194,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,warmSelection,ensure,activate,cancel,clearPrepared,
     reset(){cancel();activate(emptySelection);clearStandby();},clearFailure:marginFailures.clear,
     get active(){return active;},get pending(){return pending?.request??null;},
-    cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes,preparedBytes:preparedSelection?.bytes??0,standbySelections:standby.size,...counters}),
+    cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes,preparedBytes:preparedSelection?.bytes??0,standbySelections:standby.size,speculativeSelections:speculativeStandby.size,...counters}),
     dispose(){cancel();clearStandby();pages.dispose();residency.remove(activeKey);active=emptySelection;}};
 }
 

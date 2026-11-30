@@ -1506,3 +1506,35 @@ test('label spatial rebind preserves candidate geometry and collision hints pres
   assert.deepEqual(actual.map(row=>row.key),expected.map(row=>row.key));
   assert.ok(stats.collisionHintHits>0);
 });
+
+test('navigation lookahead reuses complete catalogs synchronously and never displaces four visited selections',async()=>{
+  const {createGlobeCatalogReader}=await import('../../../src/rendering/globe-catalog-reader.js');
+  const {partitionGlobeSpatialCatalog}=await import('../../../src/rendering/globe-spatial-catalog.js');
+  const {partitionGlobePhysicalCatalog}=await import('../../../src/rendering/globe-physical-catalog.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const payloads=new Map();let serial=0,visible=[0],reads=0;
+  const emit=value=>{const sha256='lookahead-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:128};};
+  const bounds=[0,0,0,1,1,1],row=id=>({key:id,role:'country',kind:'mesh',bounds,spec:{sha256:id,decodedBytes:32}});
+  const territorialCatalog=partitionGlobeSpatialCatalog({country:Array.from({length:8},(_,i)=>row(String(i))),border:[],outline:[]},undefined,emit,{maxRows:1});
+  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[],riverChunks:[],riverDetail:[],riverMinZoom:0},undefined,emit);
+  const prepared={key:'base'},ledger=createRenderResidencyBudget(1_000_000);
+  const request=ids=>({key:JSON.stringify(['water',[],ids,[]]),context:physical,historical:[],territorial:ids,physical:[],
+    pages:ids.map(id=>({kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec}))});
+  const owner=createGlobeCatalogReader({spec:{territorialCatalog},cacheBudget:{neighborBytes:10000,totalRenderBytes:1000000},
+    residency:ledger,load:async spec=>{reads++;return payloads.get(spec.sha256);},
+    territorialAssets:{createSelection:rows=>rows},physicalAssets:{createDescriptor:()=>({})},
+    planner:{catalogRequest:()=>request(visible),navigationMargins:()=>[]},
+    readHistory:()=>null,readScene:()=>({generation:1,ready:true,territories:prepared,identity:'water'}),
+    onChanged(){},onRequiredError:error=>assert.fail(error),onOptionalError:error=>assert.fail(error),invalidate(){}});
+  try{
+    const signal=new AbortController().signal;
+    for(let i=0;i<5;i++){visible=[i];owner.activate(await owner.prepare(prepared,'water',signal));}
+    for(let i=5;i<8;i++)await owner.warmSelection(request([i]),signal,-8,()=>true);
+    assert.equal(owner.stats().standbySelections,6);assert.equal(owner.stats().speculativeSelections,2);
+    assert.deepEqual(owner.active.territorial,[4],'speculation cannot change the active catalog');
+    const count=reads;
+    visible=[0];assert.deepEqual(owner.ensure(prepared,'water').territorial,[0]);
+    visible=[7];assert.deepEqual(owner.ensure(prepared,'water').territorial,[7]);
+    assert.equal(reads,count);assert.equal(owner.stats().synchronousStandbyHits,2);
+  }finally{owner.dispose();ledger.dispose();}
+});

@@ -58,3 +58,21 @@ test('memory pressure prevents speculative requests',()=>{
   controller.observe(camera(0,threshold()-.1),viewport);timer();
   assert.equal(loads,0);assert.equal(controller.stats().pressureSkips,1);controller.dispose();
 });
+
+test('unchanged and recently warmed plans do not start additional packet reads',async()=>{
+  let timer=null,time=0,warmCalls=0;
+  const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};
+  const controller=createGlobeNavigationPrefetch({cacheBudget:{pendingBytes:64*1024*1024,neighborBytes:12*1024*1024},
+    residency:{isUnderPressure:()=>false,pressure:()=>({protectedBytes:0,workingBytes:0,totalBytes:0,byteBudget:320*1024*1024})},
+    readScene:()=>({eligible:true,key:'world'}),now:()=>time,setTimer:fn=>{timer=fn;return 1;},clearTimer:()=>{timer=null;},
+    makeRequest:pose=>pose,makePlan:()=>({key:'same',base:[],physical:{rows:[]}}),
+    warmSelection:async()=>({}),warmTerritory:async()=>{warmCalls++;},warmPhysical:async()=>{}});
+  try{
+    const z=threshold()-.1;
+    controller.observe(camera(0,z),viewport);const run=timer;timer=null;run();await flush();
+    assert.equal(warmCalls,1);
+    controller.observe(camera(0,z),viewport);assert.equal(timer,null);
+    time=100;controller.observe(camera(.001,z),viewport,{gesture:true});const next=timer;timer=null;next();await flush();
+    assert.equal(warmCalls,1);assert.ok(controller.stats().duplicatePlans>=1);
+  }finally{controller.dispose();}
+});
