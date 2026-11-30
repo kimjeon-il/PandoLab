@@ -50,16 +50,29 @@ export function createGlobeViewerInput({
   }
   function flushWheel(){
     wheelWake=false;
-    const camera=getCamera();
+    let camera=getCamera();
     if(!wheel||!camera)return false;
-    const remaining=wheel.target-camera.view.zoom;
+    let remaining=wheel.target-camera.view.zoom;
     // Do not accumulate unpresented animation steps during data waits.
     // A fresh opposite wheel input may cancel an outstanding step.
-    if(wheel.awaiting&&(!remaining||Math.sign(remaining)===Math.sign(wheel.lastStep)))return false;
+    if(wheel.awaiting){
+      if(!remaining||Math.sign(remaining)===Math.sign(wheel.lastStep))return false;
+      const presented=getPresentedCamera();
+      if(presented&&presented!==camera&&
+        (wheel.target-presented.view.zoom)*wheel.lastStep<=0){
+        // If the user's new target crosses the visible zoom, never advance
+        // through the obsolete unseen pose. Reverse from the actual screen.
+        camera=presented;remaining=wheel.target-camera.view.zoom;
+        if(Math.abs(remaining)<1e-10){
+          wheel.lastStep=0;setCamera(camera,{invalidateFrame:false});return true;
+        }
+      }
+    }
     if(Math.abs(remaining)<1e-10)return false;
     const time=now(),dt=clamp(time-wheel.at,0,32);
+    const cap=WHEEL_MAX_STEP*Math.min(1,dt/(1000/60));
     const step=reducedMotion()||Math.abs(remaining)<=WHEEL_EPSILON?remaining:
-      Math.sign(remaining)*Math.min(WHEEL_MAX_STEP,Math.abs(remaining)*(-Math.expm1(-dt/WHEEL_TAU)));
+      Math.sign(remaining)*Math.min(cap,Math.abs(remaining)*(-Math.expm1(-dt/WHEEL_TAU)));
     if(!step){invalidate('three-wheel-tick');return false;}
     wheel.at=time;wheel.awaiting=true;wheel.lastStep=step;
     setCamera(camera.zoomAt(wheel.point,step),{invalidateFrame:false});

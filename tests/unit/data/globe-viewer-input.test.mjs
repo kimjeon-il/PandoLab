@@ -106,3 +106,15 @@ test('reduced motion uses direct wheel zoom and no release inertia',()=>{
     assert.equal(h.input.frameStats().inertiaActive,false);assert.equal(h.input.isMoving(),false);
   }finally{h.dispose();}
 });
+
+test('reversal to the visible zoom drops an obsolete waiting pose immediately',()=>{
+  const h=harness();
+  try{
+    h.wheel(-100);h.tick(16);h.input.flushInput();
+    assert.ok(h.camera.view.zoom>4);h.input.onFrameDeferred();
+    h.wheel(100);h.tick(16);assert.equal(h.input.flushInput(),true);
+    assert.equal(h.camera,h.presented);
+    near(h.camera.view.zoom,4);h.present();h.tick(140);
+    assert.equal(h.input.isMoving(),false);
+  }finally{h.dispose();}
+});

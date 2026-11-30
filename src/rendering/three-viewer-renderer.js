@@ -427,7 +427,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const next = {width, height, dpr, ...safe};
     if (viewport&&Object.keys(next).every(key => viewport[key]===next[key]))return;
     if (!viewport||viewport.width!==width||viewport.height!==height||viewport.dpr!==dpr)surface.resize(width, height, dpr);
-    navigationPrefetch.cancel();lookaheadPlanner.clear();viewport = next; camera = createGlobeCamera(navigation.target?.view??view, viewport);view=camera.view;navigation.reset(camera);
+    navigationPrefetch.cancel();lookaheadPlanner.clear();viewport = next; camera = createGlobeCamera(navigation.target?.view??view, viewport);view=camera.view;navigation.reset(camera);input.resetFrameWait();
   }
   function syncCameraFromState(next = state.view) {
     if (!viewport)return;
