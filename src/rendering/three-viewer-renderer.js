@@ -498,8 +498,16 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     };
     ticket.handle=ticket.idle?globalThis.requestIdleCallback(run,{timeout:250}):setTimeout(run,0);
   }
-  function reconcileResidency({moving=isNavigationMoving(),first=false,postPublish=false}={}){
+  const publicationWork={residentLedgerSkips:0};
+  function reconcileResidency({moving=isNavigationMoving(),first=false,postPublish=false,residentOnly=false}={}){
     if(postPublish){
+      // Skip only when all owner and GPU ledgers are already synchronized.
+      // Actual memory pressure always goes through the existing reclaim path.
+      if(residentOnly&&!residencyDirty&&!residency.isUnderPressure()&&
+        residency.hasDirtyOwners()===false&&surface.hasPendingGeometryResidency()===false){
+        const pressure=residency.pressure();
+        if(pressure.totalBytes<=pressure.byteBudget){publicationWork.residentLedgerSkips++;return;}
+      }
       // Protection/ledger updates remain synchronous. Optional batch/page
       // retirement may leave the rAF only while there is real headroom.
       surface.trimResidency({trimLabels:false});
@@ -545,7 +553,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       framePreserver.capture(generation,frame.frameId,{moving,force,pose});
     });
     if(draw.residentOnly){
-      afterPublication('cache-retirement',()=>reconcileResidency({moving:true,postPublish:true}));
+      afterPublication('cache-retirement',()=>reconcileResidency({moving:true,postPublish:true,residentOnly:true}));
       if(!isNavigationMoving())optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(draw.camera,viewport));
       revision++;optionalWork('render-observer',()=>metrics.run('three.render-observer',()=>input.emit('render')));input.onFramePresented({caughtUp:!motion.pending});return true;
     }
@@ -642,7 +650,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         generation:lastFrame.projectGeneration, month:publishedMonth, camera:lastCamera.view, size:lastFrame.size, dpr:lastFrame.dpr,
         territorialSlots:acceptedTerritories.slots, riverDetailChunks:acceptedRiverChunks.length,
         riverDetailSegments:acceptedRiverChunks.reduce((count,row) => count+row.packet.count,0)}:null,
-      drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),
+      drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),pickPublication:buildPickSnapshot.stats(),publicationWork:{...publicationWork},
       geometryLod:{requested:currentGeometryLod(),displayed:acceptedPhysical?.plan.lod??null,finest:GLOBE_FINE_LOD,enabled:lodEnabled},
       geometryPressureRecovery:pressureRecovery.stats(),
       draftVisible,errorCode:lastFailureCode,viewportError:failedViewport?.cause?.message??null,optionalErrors:[...optionalFaults].map(([kind,cause])=>({kind,code:cause?.code??null,message:cause?.message??String(cause)})),pickingError:pickingFailure?.message??null,

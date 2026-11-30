@@ -561,5 +561,5 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     hasGraticule:()=>Boolean(graticule||graticulePacket),hasVisibleGraticule:()=>Boolean(graticule?.visible&&graticuleVisible),
     installOutlines,hasOutlines:key=>outlineCache.has(key),setOutlinePaint,update,updateOutlines,
     suppressOutlines:()=>{for(const outline of paintedOutlines)outline.suppress();},
-    trimResidency,cacheStats,warmActive,restoreGpu:()=>{restorePending=true;cancelGpuActivations();for(const outline of outlineCache.values())outline.restoreGpu();},dispose};
+    trimResidency,hasPendingResidency:()=>meshLedger.hasDirty()||dirtyOutlineOwners.size>0,cacheStats,warmActive,restoreGpu:()=>{restorePending=true;cancelGpuActivations();for(const outline of outlineCache.values())outline.restoreGpu();},dispose};
 }
