@@ -18,7 +18,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     ...GLOBE_NAVIGATION_CACHE_REUSE,estimateExtraBytes:value=>value.estimatedBytes});
   let active=emptySelection,pending=null,preparedSelection=null,prepareRevision=0;
   const marginFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-catalog-memory-recovered')});
-  const counters={selectionsBuilt:0,preparedHits:0,requiredReads:0,marginReads:0,promotions:0,standbyHits:0};
+  const counters={selectionsBuilt:0,preparedHits:0,requiredReads:0,marginReads:0,promotions:0,standbyHits:0,prefetchSelections:0,synchronousStandbyHits:0};
   const {catalogRequest,navigationMargins}=planner;
   async function readCatalogPage(page,signal,priority) {
     const row=page.spec,key=page.kind+':'+row.sha256;
@@ -33,22 +33,26 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   }
   function keepStandby(selection){
     if(!selection.key||!selection.bytes||selection===active||selection===preparedSelection)return;
-    const prior=standby.get(selection.key);if(prior)dropStandby(prior);
+    const prior=standby.get(selection.key);if(prior===selection)return;if(prior)dropStandby(prior);
     standby.set(selection.key,selection);
     residency.set(selection,{extraBytes:selection.bytes,protected:false,lastUsed:performance.now(),evictionPriority:1,evict:()=>dropStandby(selection)});
     while(standby.size>4)dropStandby(standby.values().next().value);
   }
   function clearStandby(){for(const row of [...standby.values()])dropStandby(row);}
+  function findStandby(request){
+    let cached=standby.get(request.key);
+    if(!cached)for(const candidate of standby.values()){
+      if(catalogCovers(candidate,request)&&(!cached||candidate.bytes<cached.bytes))cached=candidate;
+    }
+    return cached&&catalogCovers(cached,request)?cached:null;
+  }
   async function readCatalogSelection(request,signal,priority=20,claim=null) {
     signal?.throwIfAborted();
     if(catalogCovers(active,request))return active;
     // A previous padded selection is also a valid hit for a smaller
     // required request, provided every page and physical identity match.
-    let cached=standby.get(request.key);
-    if(!cached)for(const candidate of standby.values()){
-      if(catalogCovers(candidate,request)&&(!cached||candidate.bytes<cached.bytes))cached=candidate;
-    }
-    if(cached&&catalogCovers(cached,request)){
+    const cached=findStandby(request);
+    if(cached){
       standby.delete(cached.key);standby.set(cached.key,cached);
       counters.standbyHits++;return cached;
     }
@@ -67,6 +71,12 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     counters.selectionsBuilt++;
     return {...request,territorialSource:territorialAssets.createSelection(territorial,historical),
       physicalSource:physicalAssets.createDescriptor(request.context,physical),bytes};
+  }
+  async function warmSelection(request,signal,priority,claim){
+    const selection=await readCatalogSelection(request,signal,priority,claim);
+    signal.throwIfAborted();
+    if(selection&&selection!==active&&selection!==preparedSelection){keepStandby(selection);counters.prefetchSelections++;}
+    return selection;
   }
   function clearPrepared(){prepareRevision++;preparedSelection=null;residency.remove(preparedKey);}
   async function prepareCatalogSelection(prepared,identity,signal,priority=20,claim=null,visibility=null){
@@ -118,6 +128,15 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   function ensure(prepared,identity){
     const {needed,guard,padded}=navigationCatalogRequests(prepared,identity);
     const covered=catalogCovers(active,needed);
+    if(!covered){
+      const cached=findStandby(needed);
+      if(cached){
+        // The descriptor set is already decoded and complete. Avoid an
+        // additional deferred visual frame just to resolve a cache promise.
+        const previous=pending;pending=null;activate(cached);previous?.controller.abort();
+        counters.standbyHits++;counters.synchronousStandbyHits++;return active;
+      }
+    }
     if(covered&&readScene().ready===false)return active;
     if(catalogCovers(active,guard))return active;
     if(pending&&catalogCovers(pending.request,needed)){
@@ -161,7 +180,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     previous?.controller.abort();
     return covered?active:null;
   }
-  return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,ensure,activate,cancel,clearPrepared,
+  return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,warmSelection,ensure,activate,cancel,clearPrepared,
     reset(){cancel();activate(emptySelection);clearStandby();},clearFailure:marginFailures.clear,
     get active(){return active;},get pending(){return pending?.request??null;},
     cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes,preparedBytes:preparedSelection?.bytes??0,standbySelections:standby.size,...counters}),
