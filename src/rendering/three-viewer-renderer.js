@@ -27,9 +27,9 @@ import { createRenderingMetrics } from './rendering-metrics.js';
 import { createRenderPacketCache, renderCacheBudget, createRenderResidencyBudget, createRenderLoadGate } from './render-cache-budget.js';
 import { createGlobePhysicalAssets } from './three-globe-physical.js';
 import { GLOBE_FINE_LOD, globeLodEnabled } from './globe-lod.js';
-import { globeRenderPixelRatio, createGlobePressureRecovery } from './globe-active-budget.js';
+import { createGlobePressureRecovery } from './globe-active-budget.js';
 import { createGlobeFrameRenderer } from './globe-frame-renderer.js';
-import { createGlobeFramePreservation } from './globe-frame-preservation.js';
+import { createGlobeFramePreservation, globeRenderPixelRatio } from './globe-frame-preservation.js';
 
 const copyCamera = (view, backup) => ({...backup, ...view, center:view?.center??(view?.globeRotation&&view.globeRotation.slice(0, 2).map(v => -v))??backup.center});
 
@@ -225,7 +225,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       :load(row,'stroke',{signal,priority}),
     byteBudget:cacheBudget.physicalCpuBytes, strokeBatchBytes:Math.floor(cacheBudget.borderBatchBytes/2), residency,
   });
-  let budgetTier='medium';
+  let labelTier='medium',maxFramebufferWidth=Infinity,maxFramebufferHeight=Infinity;
+  const labelCandidateLimit=()=>Math.floor(768*(labelTier==='coarse'?.65:labelTier==='high'?1.2:1)*Math.max(.25,Math.min(1,cacheBudget.totalRenderBytes/(320*1024*1024))));
+  const pixelRatio=(width,height)=>globeRenderPixelRatio(width,height,window.devicePixelRatio,maxFramebufferWidth,maxFramebufferHeight);
   let optionalPressureBlocked=false;
   const pressureRecovery=createGlobePressureRecovery();
   let pressureRecoveryTimer=null;
@@ -291,7 +293,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const planner=createGlobeViewPlanner({spec,state,territorialAssets,physicalAssets,cacheBudget,paint,bordersNeeded,
     readView:()=>({camera,viewport,view}),readHistory:()=>history.directory,
     readAdmissionState:()=>({historyCatalogBytes:history.bytes,hydroMetadataBytes:hydroMetadata?spec.hydroMetadata.decodedBytes*2+hydroSlots.size*64:0,
-      budgetTier,publishedBase:geometry.publishedBase,publishedPhysical:geometry.publishedPhysical,publishedPlanRevision:geometry.publishedPlanRevision,recovering:pressureRecovery.active(),preparing:!ready||framePreserved||presentation.temporalPending()})});
+      publishedBase:geometry.publishedBase,publishedPhysical:geometry.publishedPhysical,publishedPlanRevision:geometry.publishedPlanRevision,recovering:pressureRecovery.active(),preparing:!ready||framePreserved||presentation.temporalPending()})});
   const {currentGeometryLod,clear:clearViewPlans}=planner;
   const catalog=createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
     readHistory:()=>history.directory,readScene:()=>({generation,ready,temporalPending:presentation.temporalPending(),territories:geometry.territories,identity:geometry.physical?.spec.identity,recovering:pressureRecovery.active()}),
@@ -320,6 +322,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       notify('loading','지도 불러오는 중');
       const context = canvas.getContext('webgl2', {alpha:false, antialias:true});
       if (!context) {unsupported = true; throw Error('Three.js requires WebGL2');}
+       const dimensions=context.getParameter(context.MAX_VIEWPORT_DIMS),bufferLimit=context.getParameter(context.MAX_RENDERBUFFER_SIZE);
+       if(dimensions&&bufferLimit>0){maxFramebufferWidth=Math.min(dimensions[0],bufferLimit);maxFramebufferHeight=Math.min(dimensions[1],bufferLimit);}
       const threeUrl = new URL(spec.moduleUrl, document.baseURI);
       const [THREE, restored] = await Promise.all([import(threeUrl.href), initialCamera]);
       lifetime.signal.throwIfAborted();
@@ -343,7 +347,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   function verifyLayout() {
     if (!surface)return;
-    const width = host.clientWidth, height = host.clientHeight, dpr = globeRenderPixelRatio(cacheBudget,width,height,window.devicePixelRatio), safe = readSafeInsets();
+    const width = host.clientWidth, height = host.clientHeight, dpr = pixelRatio(width,height), safe = readSafeInsets();
     if (!width||!height)return;
     const next = {width, height, dpr, ...safe};
     if (viewport&&Object.keys(next).every(key => viewport[key]===next[key]))return;
@@ -384,7 +388,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(failedViewport){failedViewport=null;navigationFallback=true;viewFailures.clear();clearViewPlans();}
     return null;
   }
-  const drawing=createGlobeFrameRenderer({spec,state,geometry,planner,catalog,requests,paint,styles,outlines,labelFont,labelContent,presentation,input,metrics,residency,pressureRecovery,
+  const drawing=createGlobeFrameRenderer({spec,state,geometry,planner,catalog,requests,paint,styles,outlines,labelFont,labelContent,presentation,input,metrics,residency,pressureRecovery,readLabelLimit:labelCandidateLimit,
     optionalFaults,optionalWork,load,readContext:()=>({surface,camera,viewport,view,generation,contextRevision,lost,ready,error,disposed,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved}),
     readOptionalBlocked:()=>optionalPressureBlocked,setOptionalBlocked:value=>{optionalPressureBlocked=value;},
     checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,bordersNeeded,reportError,reportOptionalError ,
@@ -478,8 +482,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function setRenderQuality(value) {
     const key=value?.tier??'medium';
     if (key===qualityKey)return;
-    qualityKey=key;budgetTier=value?.tier??'medium';
-    planner.clearAdmission();invalidate('three-quality');
+    qualityKey=key;labelTier=key;
+    invalidate('three-label-quality');
   }
   const canPickFrame = () => !!acceptedPick&&ready&&!draftVisible&&!disposed&&!lost&&!framePreserved&&acceptedPick.generation===generation&&acceptedPick.viewport===viewport;
   const objectQuery = createGlobeObjectQuery({
@@ -498,7 +502,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     initialViewInteractive:initialViewInteractive(),
     memoryPressure:residency.isUnderPressure()});
   return Object.freeze({kind:'three', projection, get loaded() {return loaded;}, inputElement:() => canvas, subscribeInput:input.subscribeInput, isMoving:input.isMoving, attach, initialize,
-    cameraSnapshot:() => camera?.view??null, getRenderPixelRatio:() => viewport?.dpr??globeRenderPixelRatio(cacheBudget,host?.clientWidth??1,host?.clientHeight??1,window.devicePixelRatio), verifyLayout, syncCameraFromState, fitWorld, fitMapBounds, fitGeometry,
+    cameraSnapshot:() => camera?.view??null, getRenderPixelRatio:() => viewport?.dpr??pixelRatio(host?.clientWidth??1,host?.clientHeight??1), verifyLayout, syncCameraFromState, fitWorld, fitMapBounds, fitGeometry,
     isAtWorldView:() => Boolean(viewport&&Math.abs(view.zoom-worldFit().zoom)<0.01&&Math.abs(view.center[0]-15)<0.1&&Math.abs(view.center[1]-12)<0.1),
     panBy:input.panBy,
     setTerritorialFeatures:geometry.setTerritorialFeatures, preparePhysicalContext:geometry.preparePhysicalContext,

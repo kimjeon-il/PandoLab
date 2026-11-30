@@ -5,7 +5,7 @@ import { emptyGlobeCost,sumGlobeCosts,estimateGlobePlanCost } from './globe-acti
 // Frame assembly owns only the staged draw and its resource/admission diagnostics.
 // Canonical publication, readiness and input lifecycle remain with the viewer.
 export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,requests,paint,styles,outlines,labelFont,labelContent,presentation,input,metrics,residency,pressureRecovery,
-  optionalFaults,optionalWork,load,readContext,readOptionalBlocked,setOptionalBlocked,checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,
+  optionalFaults,optionalWork,load,readContext,readLabelLimit=()=>768,readOptionalBlocked,setOptionalBlocked,checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,
   bordersNeeded,reportError,reportOptionalError,recoverGeometryPressure,failMapPreparation,reconcileResidency,invalidate,onDraftRendered,onPickingChanged}){
   const {currentGeometryLod,activeCost,admitView,catalogRequest}=planner;
   const {ensure:ensureViewportCatalog}=catalog;
@@ -60,7 +60,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     const residentDraw=()=>{
       if(!canRetainPublishedWorld()||!surface||!camera||!viewport||frame.projectGeneration!==generation||
         paint.needsUpdate()||!surface.hasActivePair(geometry.publishedBase.parts,geometry.publishedPhysical,geometry.territories.view))return false;
-      const keepLabels=prepareFrameLabels(lastAdmission?.limits.labelCandidates??0,true,!optionalPressureBlocked);
+      const keepLabels=prepareFrameLabels(readLabelLimit(),true,!optionalPressureBlocked);
       const keepOutlines=prepareFrameOutlines(lastAdmission,activeCost(geometry.publishedBase.plan,geometry.publishedPhysical.plan),!optionalPressureBlocked);
       return metrics.run('three.resident-submit',()=>surface.drawResident(camera,viewport.width,viewport.height,geometry.publishedBase.parts,geometry.publishedPhysical,
         keepOutlines,keepLabels,optionalFaults));
@@ -191,7 +191,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();setOptionalBlocked(optionalPressureBlocked);
     const allowAncillary=ready&&!draftVisible&&!pressureRecovery.active()&&!optionalPressureBlocked&&!optionalFaults.has('draw');
     const allowOptional=!moving&&allowAncillary;
-    const labelLimit=allowAncillary&&!optionalFaults.has('labels')?admission.limits.labelCandidates:0;
+    const labelLimit=allowAncillary&&!optionalFaults.has('labels')?readLabelLimit():0;
     const keepLabels=prepareFrameLabels(labelLimit,moving,allowAncillary);
     if(!keepLabels&&optionalPressureBlocked)labelContent.invalidate({countries:false});
     const keepOutlines=prepareFrameOutlines(admission,requiredCost,allowAncillary);

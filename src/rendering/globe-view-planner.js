@@ -3,7 +3,7 @@ import { globeChunkPlanKey } from './globe-view-mesh-assets.js';
 import { selectGlobeHistoryPages } from './globe-history-catalog.js';
 import { selectGlobeSpatialPages } from './globe-spatial-catalog.js';
 import { globeLodEnabled, selectGlobeLod } from './globe-lod.js';
-import { sumGlobeCosts, estimateGlobePlanCost, estimateGlobeTransitionBytes, globeActiveLimits, measureGlobePlanMemory } from './globe-active-budget.js';
+import { sumGlobeCosts, estimateGlobePlanCost, estimateGlobeTransitionBytes, globeMemoryLimits, measureGlobePlanMemory } from './globe-active-budget.js';
 
 const pageSets=new WeakMap();
 export function catalogCovers(have,needed){
@@ -85,11 +85,10 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     return internPlan(stableTerritoryPlans,JSON.stringify([key,basePlanKey(rows)]),rows);
     });
   }
-  const planCosts=new WeakMap(),combinedCosts=new WeakMap();
-  const costOf=rows=>{let cost=planCosts.get(rows);if(!cost){cost=estimateGlobePlanCost(rows);planCosts.set(rows,cost);}return cost;};
+  const combinedCosts=new WeakMap();
   const activeCost=(base,physical)=>{
     let costs=combinedCosts.get(base);if(!costs){costs=new WeakMap();combinedCosts.set(base,costs);}
-    let cost=costs.get(physical.rows);if(!cost){cost=sumGlobeCosts(costOf(base),costOf(physical.rows));costs.set(physical.rows,cost);}return cost;
+    let cost=costs.get(physical.rows);if(!cost){cost=sumGlobeCosts(estimateGlobePlanCost(base),estimateGlobePlanCost(physical.rows));costs.set(physical.rows,cost);}return cost;
   };
   // Retain a regional window rather than a tightly fitted viewport. The
   // inner two-thirds is the threshold for requesting a replacement window.
@@ -100,7 +99,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
   }
   function admitView(prepared,identity,visibility,selection){
     const {camera,viewport}=readView();
-    const {historyCatalogBytes,hydroMetadataBytes,budgetTier,publishedBase,publishedPhysical,publishedPlanRevision,recovering,preparing}=readAdmissionState();
+    const {historyCatalogBytes,hydroMetadataBytes,publishedBase,publishedPhysical,publishedPlanRevision,recovering,preparing}=readAdmissionState();
     const requestedLod=currentGeometryLod();
     // Include fixed framebuffers and pinned metadata in the common budget.
     // Browser/driver memory remains estimated, never presented as an exact
@@ -110,7 +109,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     const availableMargins=preparing||recovering?[]:navigationMargins().filter(padding=>catalogCovers(selection,catalogRequest(prepared,identity,visibility,padding)));
     const key=JSON.stringify([territorialContext(prepared,visibility,requestedLod),identity,availableMargins,
       visibility?.lakesVisible??state.layerVisibility.lakes!==false,visibility?.riversVisible??state.layerVisibility.rivers!==false,
-      strokePadding(),budgetTier,fixedBytes,publishedPlanRevision,selection.key,recovering,preparing]);
+      strokePadding(),fixedBytes,publishedPlanRevision,selection.key,recovering,preparing]);
     const cached=admissionCache?.key===key?admissionCache:null;
     if(cached?.camera===camera&&cached.viewport===viewport)return cached.result;
     const probe=padding=>({
@@ -123,7 +122,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
       return next.base===prior.base&&next.physical===prior.physical;
     })){cached.camera=camera;cached.viewport=viewport;return cached.result;}
     const probes=[];
-    const limits=globeActiveLimits(cacheBudget,{tier:budgetTier,otherBytes:fixedBytes});
+    const limits=globeMemoryLimits(cacheBudget,{otherBytes:fixedBytes});
     // Every plan in this admission has the same zoom-selected LOD. Only
     // the optional surrounding coverage changes with available memory.
     const build=padding=>{

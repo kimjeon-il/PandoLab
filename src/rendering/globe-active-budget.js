@@ -14,17 +14,12 @@ export function sumGlobeCosts(...costs) {
 }
 // One geometry memory ceiling. Primitive and draw counts are diagnostics,
  // not independent reasons to reduce precision or withdraw visible layers.
-export function globeActiveLimits(cacheBudget,{tier='medium',otherBytes=0}={}) {
+export function globeMemoryLimits(cacheBudget,{otherBytes=0}={}) {
   const memoryFactor=Math.max(.25,Math.min(1,cacheBudget.totalRenderBytes/(320*MiB)));
-  const quality=tier==='coarse'?.65:tier==='high'?1.2:1;
   const fixedBytes=Math.max(8*MiB*memoryFactor,otherBytes);
   const bytes=Math.max(0,Math.floor(cacheBudget.totalRenderBytes-fixedBytes-cacheBudget.pendingBytes/2));
-  return {bytes, labelCandidates:Math.floor(768*quality*memoryFactor)};
+  return {bytes};
 }
-export const globePlanFits=(cost,limits,overlapBytes=cost.bytes)=>
-  Number.isFinite(cost.bytes)&&cost.bytes>=0&&cost.bytes<=limits.bytes&&
-  Number.isFinite(overlapBytes)&&overlapBytes>=0&&overlapBytes<=limits.bytes;
-
 function primitiveCount(row,kind) {
   if (row.sources?.length)return row.sources.reduce((count,source)=>count+primitiveCount(source,kind),0);
   if (Number.isSafeInteger(row.end)&&Number.isSafeInteger(row.first)&&row.end>=row.first)return row.end-row.first;
@@ -32,7 +27,7 @@ function primitiveCount(row,kind) {
   // The packed indices alone occupy at least 8/12 bytes per primitive.
   return Math.floor(Math.max(0,Number(row.spec?.decodedBytes)||0)/(kind==='stroke'?8:12));
 }
-const rowCosts=new WeakMap(), planCosts=new WeakMap();
+const rowCosts=new WeakMap(), planCosts=new WeakMap(),transitionKeys=new WeakMap();
 export function estimateGlobeChunkCost(row) {
   const prior=rowCosts.get(row); if (prior)return prior;
   const kind=row.kind==='stroke'||['border','river','detail','outline','graticule'].includes(row.role)?'stroke':'mesh';
@@ -89,25 +84,19 @@ export function estimateGlobeTransitionBytes(...plans) {
   let bytes=0;
   const seen=new Set();
   for (const rows of plans)for (const row of rows??[]) {
-    const key=row.key===undefined?row:globeGpuContentKey([row]);
+    let key=transitionKeys.get(row);
+    if(key===undefined){key=row.key===undefined?row:globeGpuContentKey([row]);transitionKeys.set(row,key);}
     if (seen.has(key))continue;
     seen.add(key);bytes+=estimateGlobeChunkCost(row).bytes;
   }
   return bytes;
 }
-// Reduce framebuffer allocation before borrowing memory from mandatory geometry.
-export function globeRenderPixelRatio(cacheBudget,width,height,nativeDpr=1) {
-  const native=Math.max(1,Number(nativeDpr)||1),pixels=Math.max(1,width*height);
-  const cap=Math.floor(Math.sqrt(cacheBudget.totalRenderBytes*.12/(pixels*12))*4)/4;
-  return Math.max(1,Math.min(native,cap));
-}
-
 // A memory estimate describes an already selected, complete plan. It
 // cannot choose a LOD, invoke another builder, or remove required geometry.
 export function measureGlobePlanMemory(cost,limits,overlapBytes=cost.bytes){
   if(!Number.isFinite(cost.bytes)||cost.bytes<0||!Number.isFinite(overlapBytes)||overlapBytes<0)
     throw Object.assign(new RangeError('Invalid globe plan memory estimate'),{code:'PL-THREE-PLAN-COST',cost:{...cost},overlapBytes});
-  return !globePlanFits(cost,limits,overlapBytes);
+  return cost.bytes>limits.bytes||overlapBytes>limits.bytes;
 }
 // Recovery is scoped to the last failed view, not to the entire document
 // lifetime. Only one trial is admitted for unchanged pressure and view.

@@ -665,7 +665,7 @@ test('viewport admission changes only its guard margin when memory is constraine
   cacheBudget:{totalRenderBytes:32*MiB,pendingBytes:2*MiB},
   paint:{currentPalette:()=>({strokes:{country:{width:1},river:{width:1}}}),roleStyles:()=>[]},
   readView:()=>({camera,viewport,view}),readHistory:()=>null,bordersNeeded:()=>true,
-  readAdmissionState:()=>({historyCatalogBytes,hydroMetadataBytes:0,budgetTier:'medium',publishedPlanRevision:0,
+  readAdmissionState:()=>({historyCatalogBytes,hydroMetadataBytes:0,publishedPlanRevision:0,
    publishedBase:null,publishedPhysical:null,recovering:false,preparing:false})});
  const prepared={key:'base',slots:[0],view:null};
  const verify=(expected,underPressure)=>{
@@ -1069,4 +1069,13 @@ test('stroke range views share immutable instance storage and account for it onl
   assert.equal(views[2].geometry.instanceCount,1);
   assert.equal(gpuResourceFootprint(views.map(row=>row.geometry)).extraBytes,gpuResourceFootprint([geometry]).extraBytes);
   for(const view of views)view.geometry.dispose();mesh.material.dispose();
+});
+
+
+test('native framebuffer DPR clamps only real canvas limits',async()=>{
+  const {globeRenderPixelRatio}=await import('../../../src/rendering/globe-frame-preservation.js');
+  assert.equal(globeRenderPixelRatio(1920,1080,3),3);
+  assert.equal(globeRenderPixelRatio(1920,1080,3,3840,4096),2);
+  assert.equal(globeRenderPixelRatio(800,600,1.25,8192,8192),1.25);
+  assert.equal(globeRenderPixelRatio(800,600,0),1);
 });

@@ -70,3 +70,9 @@ export function createGlobeDeferredSize(apply,beforeApply=()=>{}){
   }
   return {request,commit,restore(){applied=null;},stats:()=>({requested,applied,changes})};
 }
+
+// Resolution follows the device, except for actual framebuffer limits.
+export function globeRenderPixelRatio(width,height,nativeDpr=1,maxWidth=Infinity,maxHeight=Infinity){
+  const value=Number(nativeDpr),native=Number.isFinite(value)&&value>0?value:1;
+  return Math.min(native,maxWidth/Math.max(1,width),maxHeight/Math.max(1,height));
+}
