@@ -181,3 +181,32 @@ test('sequential keyboard pan requests retain their entire displacement before p
     near(h.camera.view.center[1],expected.view.center[1]);
   }finally{h.dispose();}
 });
+
+test('different wheel anchors compose in input order with one requested frame',()=>{
+  const h=harness({reduced:true});
+  try{
+    const a=[350,350],b=[700,460],initial=h.camera;
+    const expected=initial.zoomAt(a,.25).zoomAt(b,.25);
+    h.wheel(-100,...a);h.wheel(-100,...b);
+    h.frame();
+    near(h.camera.view.zoom,expected.view.zoom);
+    near(h.camera.view.center[0],expected.view.center[0]);
+    near(h.camera.view.center[1],expected.view.center[1]);
+    assert.equal(h.stats().calculations,1);
+  }finally{h.dispose();}
+});
+
+test('opposite wheel deltas at different anchors preserve the composed translation',()=>{
+  const h=harness({reduced:true});
+  try{
+    const a=[350,350],b=[700,460],initial=h.camera;
+    const expected=initial.zoomAt(a,.5).zoomAt(b,-.5);
+    h.wheel(-200,...a);h.wheel(200,...b);
+    h.frame();
+    near(h.camera.view.zoom,initial.view.zoom);
+    near(h.camera.view.center[0],expected.view.center[0]);
+    near(h.camera.view.center[1],expected.view.center[1]);
+    assert.notEqual(h.camera.view.center[0],initial.view.center[0]);
+    assert.equal(h.stats().calculations,1);
+  }finally{h.dispose();}
+});

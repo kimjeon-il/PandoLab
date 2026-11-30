@@ -52,10 +52,19 @@ export function createGlobeViewerInput({
     wheelWake=false;
     let camera=getCamera();
     if(!wheel||!camera)return false;
+    // Distinct cursor anchors are compositional camera operations, not
+    // interchangeable zoom deltas. Fold them into one requested pose
+    // without ever requiring a rendered intermediate frame.
+    let folded=false;
+    for(const prefix of wheel.prefix){
+      const delta=prefix.target-camera.view.zoom;
+      if(Math.abs(delta)>1e-10){camera=camera.zoomAt(prefix.point,delta);folded=true;}
+    }
+    wheel.prefix.length=0;
     let remaining=wheel.target-camera.view.zoom;
     // Reverse from the actually visible pose if the new target crosses it.
     // No unseen pose is a prerequisite for accepting a newer wheel input.
-    if(wheel.awaiting&&remaining&&Math.sign(remaining)!==Math.sign(wheel.lastStep)){
+    if(!folded&&wheel.awaiting&&remaining&&Math.sign(remaining)!==Math.sign(wheel.lastStep)){
       const presented=getPresentedCamera();
       if(presented&&presented!==camera&&(wheel.target-presented.view.zoom)*wheel.lastStep<=0){
         camera=presented;remaining=wheel.target-camera.view.zoom;
@@ -66,7 +75,11 @@ export function createGlobeViewerInput({
         }
       }
     }
-    if(Math.abs(remaining)<1e-10)return false;
+    if(Math.abs(remaining)<1e-10){
+      if(!folded)return false;
+      wheel.awaiting=true;wheel.lastStep=0;
+      setCamera(camera,{invalidateFrame:false});inputStats.wheelSteps++;return true;
+    }
     const time=now(),dt=Math.max(0,time-wheel.at);
     // Smooth a responsive display using actual wall time. A blocked step
     // or an expired interpolation goes directly to the latest endpoint,
@@ -74,10 +87,10 @@ export function createGlobeViewerInput({
     const jump=wheel.blocked||time>=wheel.deadline;
     const step=reducedMotion()||jump||Math.abs(remaining)<=WHEEL_EPSILON?remaining:
       remaining*(-Math.expm1(-dt/WHEEL_TAU));
-    if(!step){invalidate('three-wheel-tick');return false;}
+    if(!step&&!folded){invalidate('three-wheel-tick');return false;}
     wheel.at=time;wheel.awaiting=true;wheel.lastStep=step;
     if(jump)inputStats.wheelCatchUps++;
-    setCamera(camera.zoomAt(wheel.point,step),{invalidateFrame:false});
+    setCamera(step?camera.zoomAt(wheel.point,step):camera,{invalidateFrame:false});
     inputStats.wheelSteps++;return true;
   }
   function flushInput(){
@@ -87,8 +100,17 @@ export function createGlobeViewerInput({
   }
   function queueWheel(point,delta){
     const camera=getCamera(),time=now();
-    if(!wheel)wheel={target:camera.view.zoom,point,at:time-1000/60,awaiting:false,lastStep:0,blocked:false,deadline:time+WHEEL_SETTLE_MS};
-    else inputStats.coalescedGestures++;
+    if(!wheel)wheel={target:camera.view.zoom,point,prefix:[],at:time-1000/60,awaiting:false,lastStep:0,blocked:false,deadline:time+WHEEL_SETTLE_MS};
+    else {
+      inputStats.coalescedGestures++;
+      if(Math.hypot(point[0]-wheel.point[0],point[1]-wheel.point[1])>12){
+        // Bound distinct anchor work even during a long frame stall.
+        // Folding at the cap changes only the requested camera; it does
+        // not submit a frame or introduce a resource-wait waypoint.
+        if(wheel.prefix.length>=8)flushWheel();
+        wheel.prefix.push({point:wheel.point,target:wheel.target});
+      }
+    }
     wheel.target=clamp(wheel.target+delta,-2,22);wheel.point=point;wheelIdle=false;
     wheel.deadline=time+WHEEL_SETTLE_MS;
     if(!wheelWake){wheelWake=true;invalidate('three-camera-input');}
