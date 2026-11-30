@@ -27,6 +27,14 @@ function maxDot(bounds, vector, at = 0) {
   for (let axis = 0; axis<3; axis++)sum+=vector[axis]*bounds[at+axis+(vector[axis]>=0?3:0)];
   return sum;
 }
+function minDot(bounds,vector,at=0){
+  let sum=0;for(let axis=0;axis<3;axis++)sum+=vector[axis]*bounds[at+axis+(vector[axis]<0?3:0)];
+  return sum;
+}
+function maxNormSquared(bounds,at=0){
+  let sum=0;for(let axis=0;axis<3;axis++){const a=bounds[at+axis],b=bounds[at+axis+3];sum+=Math.max(a*a,b*b);}
+  return sum;
+}
 function minNormSquared(bounds, at = 0) {
   let sum = 0;
   for (let axis = 0; axis<3; axis++) {
@@ -57,11 +65,21 @@ function globeCullPlanes(frame,width,height,padding) {
 }
 export function createGlobeRangeCuller(frame,width,height,padding=0,{track=false}={}) {
   const {eye,epsilon,planes}=globeCullPlanes(frame,width,height,padding);
-  if(!track)return (bounds,at=0)=>{
-    if(maxDot(bounds,eye,at)<minNormSquared(bounds,at)-epsilon)return false;
-    for(const [normal,offset] of planes)if(maxDot(bounds,normal,at)<offset)return false;
-    return true;
-  };
+  if(!track){
+    const test=(bounds,at=0)=>{
+      if(maxDot(bounds,eye,at)<minNormSquared(bounds,at)-epsilon)return false;
+      for(const [normal,offset] of planes)if(maxDot(bounds,normal,at)<offset)return false;
+      return true;
+    };
+    // Strictly inside every plane and the conservative horizon envelope:
+    // every child is admitted, so do not visit its descendants.
+    test.contains=(bounds,at=0)=>{
+      if(minDot(bounds,eye,at)<maxNormSquared(bounds,at)-epsilon)return false;
+      for(const [normal,offset] of planes)if(minDot(bounds,normal,at)<offset)return false;
+      return true;
+    };
+    return test;
+  }
   let clearance=Infinity,extent=0;
   const test=(bounds,at=0)=>{
     let margin=maxDot(bounds,eye,at)-minNormSquared(bounds,at)+epsilon;
@@ -288,7 +306,8 @@ export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,blockVisibl
   for(let id=0;id<nodes.length/3;){
     const at=id*3,first=nodes[at],end=nodes[at+1],escape=nodes[at+2];
     if(!cull(bounds,id*6)){id=escape;continue;}
-    if(escape===id+1&&(!blockVisible||blockVisible(first)))append(starts[first],starts[end]);
+    if(escape===id+1){if(!blockVisible||blockVisible(first))append(starts[first],starts[end]);}
+    else if(!blockVisible&&cull.contains?.(bounds,id*6)){append(starts[first],starts[end]);id=escape;continue;}
     id++;
   }
   return selected;
@@ -299,14 +318,16 @@ export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,blockVisibl
 // a sparse view from turning into a large offscreen submission. Prefer the
 // cheapest gaps if there is not enough allowance to merge all candidates.
 export function mergeGlobeDrawGaps(ranges,maxGap,maxExtraRatio=GLOBE_DRAW_GAP_POLICY.maxExtraRatio){
-  let selected=0,candidateBytes=0;
-  const candidates=[];
+  let selected=0,eligiblePrimitives=0;
   for(let i=0;i<ranges.length;i+=2){
     selected+=ranges[i+1]-ranges[i];
-    if(i){const gap=ranges[i]-ranges[i-1];if(gap<=maxGap){candidates.push({at:i,gap});candidateBytes+=gap;}}
+    if(i){const gap=ranges[i]-ranges[i-1];if(gap<=maxGap)eligiblePrimitives+=gap;}
   }
+  if(ranges.length<=2)return {submitted:selected,extra:0,savedDraws:0};
   let allowance=Math.max(0,Math.floor(selected*maxExtraRatio)),merge=null;
-  if(candidateBytes>allowance){
+  if(eligiblePrimitives>allowance){
+    const candidates=[];
+    for(let i=2;i<ranges.length;i+=2){const gap=ranges[i]-ranges[i-1];if(gap<=maxGap)candidates.push({at:i,gap});}
     merge=new Set();candidates.sort((a,b)=>a.gap-b.gap||a.at-b.at);
     for(const row of candidates){if(row.gap>allowance)break;allowance-=row.gap;merge.add(row.at);}
   }

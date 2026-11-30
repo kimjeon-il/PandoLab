@@ -85,7 +85,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
         if (disposed||enabled===Boolean(value))return;
         enabled = Boolean(value);
         if(enabled){resource.lastUsed=performance.now();activeSpatialResources.add(resource);if(!rangeViews)for(const mesh of objects)scene.add(mesh);}
-        else {activeSpatialResources.delete(resource);for(const mesh of objects){mesh.visible=false;scene.remove(mesh);}}
+        else {activeSpatialResources.delete(resource);for(const mesh of objects){mesh.visible=false;if(mesh.parent===scene)scene.remove(mesh);}}
       },
       dispose() {
         if (disposed)return;

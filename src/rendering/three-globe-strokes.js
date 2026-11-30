@@ -217,12 +217,13 @@ export function updateGlobeStrokeRangeViews(scene,byFirst,ranges,visible,next){
   for(let i=0;i<ranges.length;i+=2){
     const mesh=byFirst.get(ranges[i]);
     if(!mesh)throw Error('Missing immutable stroke range view');
-    mesh.geometry.instanceCount=ranges[i+1]-ranges[i];mesh.visible=true;
-    if(mesh.parent!==scene)scene.add(mesh);
     next.push(mesh);
   }
-  // Marked views from this update can be identified by a short-lived Set.
-  const selected=new Set(next);
-  for(const old of visible)if(!selected.has(old)){old.visible=false;scene.remove(old);}
+  for(const old of visible)old.visible=false;
+  for(let i=0;i<next.length;i++){
+    const mesh=next[i];mesh.geometry.instanceCount=ranges[i*2+1]-ranges[i*2];mesh.visible=true;
+    if(mesh.parent!==scene)scene.add(mesh);
+  }
+  for(const old of visible)if(!old.visible)scene.remove(old);
   visible.length=0;for(const mesh of next)visible.push(mesh);
 }

@@ -195,6 +195,7 @@ test('outline chunks index owner memberships and select variable source blocks',
   const roles=new Map([[0,{row:{ranges:[[0,1],[4,7]]}}],[2,{row:{ranges:[[8,9]]}}]]);
   assert.deepEqual([...globeOutlineBlockMask(Uint32Array.of(0,2,4,6,8,10),roles)],[1,0,1,1,1]);
   roles.delete(2);assert.deepEqual([...globeOutlineBlockMask(Uint32Array.of(0,2,4,6,8,10),roles)],[1,0,1,1,0]);
+  assert.deepEqual([...globeOutlineBlockMask(Uint32Array.of(0,3,4,7,9,10),roles)],[1,0,1,0,0]);
 });
 
 test('incremental stroke merge consumes packets in exact source order',async()=>{

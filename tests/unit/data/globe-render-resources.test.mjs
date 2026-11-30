@@ -1054,7 +1054,7 @@ test('immutable draw blocks reject offscreen primitive ranges and merge consecut
 
 test('stroke range views share immutable instance storage and account for it only once',async()=>{
   const THREE=await import('three');
-  const {createGlobeStrokeRangeViews}=await import('../../../src/rendering/three-globe-strokes.js');
+  const {createGlobeStrokeRangeViews,updateGlobeStrokeRangeViews}=await import('../../../src/rendering/three-globe-strokes.js');
   const {gpuResourceFootprint}=await import('../../../src/rendering/globe-gpu-resources.js');
   const geometry=new THREE.InstancedBufferGeometry();
   geometry.setAttribute('position',new THREE.BufferAttribute(Float32Array.of(0,0,0,1,0,0,0,1,0,1,1,0),3));
@@ -1076,7 +1076,15 @@ test('stroke range views share immutable instance storage and account for it onl
   }
   assert.equal(views[2].geometry.instanceCount,1);
   assert.equal(gpuResourceFootprint(views.map(row=>row.geometry)).extraBytes,gpuResourceFootprint([geometry]).extraBytes);
-  for(const view of views)view.geometry.dispose();mesh.material.dispose();
+  const scene=new THREE.Scene(),visible=[],next=[],original=endpoints.array.slice();
+  updateGlobeStrokeRangeViews(scene,byFirst,[0,3,8,9],visible,next);
+  assert.deepEqual(scene.children,[views[0],views[2]]);
+  updateGlobeStrokeRangeViews(scene,byFirst,[3,9],visible,next);
+  assert.deepEqual(scene.children,[views[1]]);assert.equal(views[1].geometry.instanceCount,6);
+  updateGlobeStrokeRangeViews(scene,byFirst,[0,9],visible,next);
+  assert.deepEqual(scene.children,[views[0]]);assert.equal(views[0].geometry.instanceCount,9);
+  assert.deepEqual(endpoints.array,original);assert.equal(endpoints.version,0);assert.equal(owners.version,0);
+  for(const view of views){scene.remove(view);view.geometry.dispose();}mesh.material.dispose();
 });
 
 
@@ -1100,6 +1108,10 @@ test('hierarchical variable draw ranges reject interior gaps without changing so
   assert.equal(appendGlobeVisibleDrawRanges(index,cull,ranges,10),8);
   assert.deepEqual(ranges,[10,14,18,22]);
   let tests=0;assert.equal(appendGlobeVisibleDrawRanges(index,()=>{tests++;return false;},[]),0);assert.equal(tests,1);
+  tests=0;const inside=Object.assign(()=>{tests++;return true;},{contains:()=>true}),all=[];
+  assert.equal(appendGlobeVisibleDrawRanges(index,inside,all),12);assert.deepEqual(all,[0,12]);assert.equal(tests,1);
+  const masked=[];assert.equal(appendGlobeVisibleDrawRanges(index,inside,masked,0,id=>id===1||id===4),4);
+  assert.deepEqual(masked,[3,4,8,11]);
   const original=packet.indices.slice(),bounds=[];
   for(let i=0;i<12;i++){globePrimitiveBounds(packet,i,bounds);if(cull(bounds))assert.ok(ranges.some((first,j)=>j%2===0&&i+10>=first&&i+10<ranges[j+1]));}
   assert.deepEqual(packet.indices,original);
