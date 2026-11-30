@@ -1483,3 +1483,22 @@ test('large camera changes skip expensive proof collection and unchanged draw ra
   const reverse={...frame,eye:[-3,0,0],forward:[1,0,0]};
   const c=select.select(createGlobeRangeCuller(reverse,800,600));assert.equal(c.changed,true);assert.equal(c.submitted,0);
 });
+
+
+test('label spatial rebind preserves candidate geometry and collision hints preserve exact greedy placement',async()=>{
+  const {createGlobeLabelSpatialIndex,placeGlobeLabels}=await import('../../../src/rendering/three-globe-labels.js');
+  const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+  const viewport={width:800,height:600},camera=createGlobeCamera({center:[0,0],zoom:6},viewport);
+  const labels=Array.from({length:12},(_,i)=>({key:String(i),place:true,priority:100-i,coordinate:[i*.05,0],width:100,height:28,lines:['city']}));
+  const index=createGlobeLabelSpatialIndex(labels);
+  assert.equal(index.rebind(labels.map(row=>({...row,lines:['renamed']}))),true);
+  assert.equal(index.query(()=>true)[0].lines[0],'renamed');
+  assert.equal(index.rebind(labels.map(row=>({...row,coordinate:[1,0]}))),false);
+  const first=new Map(),second=new Map();
+  const layout=placeGlobeLabels(labels,camera,viewport,new Set(),null,null,null,Infinity,{previous:first,next:second});
+  const old=new Set(layout.map(row=>row.key)),stats={projectedCandidates:0,collisionComparisons:0,duplicateCollisionSkips:0};
+  const expected=placeGlobeLabels(labels,camera,viewport,old);
+  const actual=placeGlobeLabels(labels,camera,viewport,old,null,null,stats,Infinity,{previous:second,next:first});
+  assert.deepEqual(actual.map(row=>row.key),expected.map(row=>row.key));
+  assert.ok(stats.collisionHintHits>0);
+});

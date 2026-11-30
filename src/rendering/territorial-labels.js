@@ -17,13 +17,13 @@ const PLACE_SEARCH_LANGUAGES = Object.freeze({ ko: true, en: true, native: true 
 export function createTerritorialLabels({ capabilities = {builtinPlaces:true, eagerBuiltinPlaces:true},
   placeCatalog = null, placeLifetimesCatalog = null } = {}) {
   let dependencies;
-  let builtinPlaces, activeSource = 'unbound', placeWindow = null;
+  let builtinPlaces, activeSource = 'unbound', placeWindow = null, candidateCache=null;
 
   function setProjectSource(source) {
     if (!['builtin','project','new'].includes(source))throw new TypeError('Unknown map source');
     activeSource = source==='builtin'?'builtin':'project';
 
-    placeWindow = null;
+    placeWindow = null;candidateCache=null;
     builtinPlaces?.resetProject();
   }
   function connect(ports) {
@@ -72,17 +72,31 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
     return builtin;
   }
 
-  function placeLabelCandidates({zoom, geographicBounds}) {
-    const candidates = [];
-    const selectedIds = new Set(dependencies.domains.selectionDomain.snapshot().selection.items.filter(ref => ref.domain === 'label').map(ref => String(ref.id)));
-    const loadedReferences = activeSource==='builtin'?[...new Map([...builtinPlaces.snapshot().records,
+  function placeLabelCandidates({zoom,geographicBounds,reuseViewport=false}) {
+    const state=dependencies.projectState.state;
+    const selectedIds=new Set(dependencies.domains.selectionDomain.snapshot().selection.items.filter(ref=>ref.domain==='label').map(ref=>String(ref.id)));
+    const snapshot=activeSource==='builtin'?builtinPlaces.snapshot():null;
+    const bounds=placeWindow?.bounds??geographicBounds;
+    const showNativeNames=dependencies.preferences.userPreferences.labels.place.showNativeNames===true;
+    const enabled=Boolean(state.layerVisibility.labels&&dependencies.rendering.mapRenderer.labelZoomVisibility().places);
+    const limit=dependencies.renderScene.currentRenderQuality.labelCandidateLimit;
+    const key={source:activeSource,snapshot,labels:state.labels,settings:state.labelSettings,month:state.timelineCursor,showNativeNames,enabled,limit};
+    // Source/style/selection invalidations always rebuild. Camera-only
+    // requests may reuse the exact ranked candidates within their accepted
+    // buffered bounds and unchanged min/max-zoom eligibility interval.
+    const prior=candidateCache;
+    if(reuseViewport&&prior&&Object.keys(key).every(name=>key[name]===prior.key[name])&&
+      (bounds===prior.bounds||bounds?.length===prior.bounds?.length&&bounds?.every((v,i)=>v===prior.bounds[i]))&&
+      selectedIds.size===prior.selected.size&&[...selectedIds].every(id=>prior.selected.has(id))&&zoom>=prior.lower&&zoom<prior.upper)
+      return prior.result;
+    const candidates=[];let lower=-Infinity,upper=Infinity;
+    const loadedReferences = snapshot?[...new Map([...snapshot.records,
       ...[...selectedIds].map(id => builtinPlaces.resolve(id)).filter(Boolean)]
       .map(label => [label.id, label])).values()]:[];
     const resources = projectResourceOverlay('label', dependencies.projectState.state.labels, loadedReferences,
       {isReferenceActive:builtinPlaces.isActive});
     const labelSources = resources.records;
-    const showNativeNames = dependencies.preferences.userPreferences.labels.place.showNativeNames === true;
-    if (dependencies.projectState.state.layerVisibility.labels && dependencies.rendering.mapRenderer.labelZoomVisibility().places) for (const label of labelSources) {
+    if(enabled)for(const label of labelSources){
       const selected = selectedIds.has(String(label.id));
       const settings = (0, dependencies.labelPresentation.automaticLabelSettings)(label.kind, dependencies.projectState.state.labelSettings[(0, dependencies.labelPresentation.labelKey)('label', label.id)] || {});
       // Validated places carry their continuous population/spatial rank from the
@@ -90,9 +104,12 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
       const builtinDisplay = isBuiltinPlaceId(label.id) ? label : null;
       const minZoom = placeDisplayMinZoom(builtinDisplay ? Number(builtinDisplay.minZoom)
         : Math.max(settings.minZoom, Number(label.minZoom || 0)));
+      for(const threshold of [minZoom,settings.maxZoom])if(Number.isFinite(threshold)){
+        if(threshold<=zoom)lower=Math.max(lower,threshold);else upper=Math.min(upper,threshold);
+      }
       if (!isWithinDisplayZoom(zoom, minZoom, settings.maxZoom)) continue;
       const coordinate = settings.pinned && settings.manualPosition ? settings.manualPosition : label.coordinates;
-      const viewportVisible = coordinateInGeographicBounds(coordinate, placeWindow?.bounds??geographicBounds);
+      const viewportVisible = coordinateInGeographicBounds(coordinate,bounds);
       if (!Array.isArray(coordinate)||!Number.isFinite(coordinate[0])||!Number.isFinite(coordinate[1])||Math.abs(coordinate[1])>90)continue;
       const priority = builtinDisplay ? Number(builtinDisplay.priority) : (settings.priority ?? (label.kind === 'capital' ? dependencies.labelPresentation.LABEL_PRIORITIES.capital : label.kind === 'city' ? dependencies.labelPresentation.LABEL_PRIORITIES.majorCity : label.kind === 'region' ? dependencies.labelPresentation.LABEL_PRIORITIES.administrative : dependencies.labelPresentation.LABEL_PRIORITIES.place));
       const rows = builtinDisplay
@@ -106,7 +123,8 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
         selected, viewportVisible,
       });
     }
-    return {rows:selectPlaceLabelCandidates(candidates, dependencies.renderScene.currentRenderQuality.labelCandidateLimit), count:candidates.length};
+    const result={rows:selectPlaceLabelCandidates(candidates,limit),count:candidates.length};
+    candidateCache={key,bounds,selected:selectedIds,lower,upper,result};return result;
   }
 
   function initializePlaceRuntime() {

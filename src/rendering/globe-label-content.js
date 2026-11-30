@@ -11,12 +11,13 @@ export function createGlobeLabelContent({
 }) {
   const dirtyCountryLabels = new Set(), countryLabels = new Map();
   let allCountryLabelsDirty = true, labelContentDirty = true, placeLabelContentDirty = true;
-  let countryLabelList = [], placeLabelList = [], selection = null, placeCandidateUpdates = 0;
+  let countryLabelList=[],placeLabelList=[],selection=null,placeCandidateUpdates=0,placeCandidateHits=0;
+  let placeSourcesDirty=true,priorPlaceRows=null;
   let lastPlaceCamera=null,lastPlaceZoom=null,lastPlaceUpdate=-Infinity,lastNamesVisible=null,lastPlacesVisible=null;
   function invalidate({countries = true, places = true} = {}) {
     labelContentDirty = true;
     if (countries)allCountryLabelsDirty = true;
-    if (places)placeLabelContentDirty = true;
+    if (places){placeLabelContentDirty=true;placeSourcesDirty=true;}
   }
   function markCountrySlot(slot) {dirtyCountryLabels.add(slot); labelContentDirty = true;}
   function setSelection(value) {
@@ -31,7 +32,9 @@ export function createGlobeLabelContent({
     if(names!==lastNamesVisible||places!==lastPlacesVisible){
       lastNamesVisible=names;lastPlacesVisible=places;invalidate({countries:names,places:true});
     }
-    if(places&&camera!==lastPlaceCamera&&(!moving||now-lastPlaceUpdate>=100||lastPlaceZoom===null||Math.abs(view.zoom-lastPlaceZoom)>=.5))invalidate({countries:false});
+    if(places&&camera!==lastPlaceCamera&&(!moving||now-lastPlaceUpdate>=100||lastPlaceZoom===null||Math.abs(view.zoom-lastPlaceZoom)>=.5)){
+      labelContentDirty=placeLabelContentDirty=true;
+    }
   }
   function update({surface, camera, view, features, activeSlots, fontReady, needed}) {
     if (!needed||!fontReady) {surface.labels.setCandidateGroups([], []); labelContentDirty = false; return;}
@@ -58,7 +61,8 @@ export function createGlobeLabelContent({
     }
     if (placeLabelContentDirty) {
       const placeCandidates = view.zoom>=PLACE_DISPLAY_ZOOM_FLOOR&&state.layerVisibility.labels!==false?
-        placeLabelCandidates({zoom:view.zoom, geographicBounds:camera.geographicBounds()}).rows:[];
+        placeLabelCandidates({zoom:view.zoom,geographicBounds:camera.geographicBounds(),reuseViewport:!placeSourcesDirty}).rows:[];
+      if(placeSourcesDirty||placeCandidates!==priorPlaceRows){
       placeLabelList = placeCandidates.filter(row => row.viewportVisible||row.selected).flatMap(row => {
       const ref = normalizeObjectRef({domain:'label', type:row.source.kind, id:row.source.id});
       if (!ref||!objectRefVisible(ref))return [];
@@ -66,15 +70,17 @@ export function createGlobeLabelContent({
         marker:['capital','city','town'].includes(row.source.kind)?row.source.kind:'',
         minZoom:row.minZoom, maxZoom:row.maxZoom, lines:row.rows.map(label => label.text)}];
       });
-      placeLabelContentDirty = false; lastPlaceCamera=camera;lastPlaceZoom=view.zoom;lastPlaceUpdate=performance.now();placeCandidateUpdates++;
+      priorPlaceRows=placeCandidates;placeCandidateUpdates++;
+      }else placeCandidateHits++;
+      placeSourcesDirty=false;placeLabelContentDirty=false;lastPlaceCamera=camera;lastPlaceZoom=view.zoom;lastPlaceUpdate=performance.now();
     }
     surface.labels.setCandidateGroups(namesVisible?countryLabelList:[], view.zoom>=PLACE_DISPLAY_ZOOM_FLOOR&&state.layerVisibility.labels!==false?placeLabelList:[]); labelContentDirty = false;
   }
-  function clear() {countryLabels.clear(); countryLabelList = []; dirtyCountryLabels.clear(); placeLabelList = [];lastPlaceCamera=null;lastPlaceZoom=null;lastPlaceUpdate=-Infinity;lastNamesVisible=lastPlacesVisible=null;}
+  function clear() {countryLabels.clear(); countryLabelList = []; dirtyCountryLabels.clear(); placeLabelList = [];priorPlaceRows=null;placeSourcesDirty=true;lastPlaceCamera=null;lastPlaceZoom=null;lastPlaceUpdate=-Infinity;lastNamesVisible=lastPlacesVisible=null;}
   function resetProject() {clear(); invalidate();}
   return Object.freeze({
     invalidate, markCountrySlot, setSelection, refreshView, update, resetProject,
     needsUpdate:() => labelContentDirty, pendingCountrySlots:() => dirtyCountryLabels.size,
-    stats:() => ({placeCandidateUpdates}), dispose:clear,
+    stats:() => ({placeCandidateUpdates,placeCandidateHits}), dispose:clear,
   });
 }
