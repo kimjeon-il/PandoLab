@@ -31,7 +31,7 @@ import { createGlobePhysicalAssets } from './three-globe-physical.js';
 import { GLOBE_FINE_LOD, globeLodEnabled } from './globe-lod.js';
 import { createGlobePressureRecovery } from './globe-memory-plan.js';
 import { createGlobeFrameRenderer } from './globe-frame-renderer.js';
-import { createGlobeFramePreservation, globeRenderPixelRatio } from './globe-frame-preservation.js';
+import { createGlobeFramePreservation, createGlobeAsyncFrameReadback, globeRenderPixelRatio } from './globe-frame-preservation.js';
 
 const copyCamera = (view, backup) => ({...backup, ...view, center:view?.center??(view?.globeRotation&&view.globeRotation.slice(0, 2).map(v => -v))??backup.center});
 
@@ -108,7 +108,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     catalog.cancel();drawing.clearGpuPair();surface?.cancelGpuActivations();geometry.retainCpuResources();
   }
   const cancelOutlines = () => outlines.cancel();
-  function beginTemporalViewTransition(...args) {if(navigation.target){applyFrameCamera(navigation.target);navigation.reset(camera);}input.resetFrameWait();clearPreparation(); return presentation.beginTemporalViewTransition(...args);}
+  function beginTemporalViewTransition(...args) {framePreserver?.cancelScheduled();if(navigation.target){applyFrameCamera(navigation.target);navigation.reset(camera);}input.resetFrameWait();clearPreparation(); return presentation.beginTemporalViewTransition(...args);}
   function finishTemporalViewTransition(token) {
     const current = presentation.ticket?.token===token;
     const accepted = presentation.ticket?.presented;
@@ -179,6 +179,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     }
   }
   function setCamera(next,{invalidateFrame=true,gesture=false}={}) {
+    if(next!==navigation.target)framePreserver?.cancelScheduled();
     if(!input.isMoving())cancelNeighborPrefetch();
     navigation.request(next,{gesture});
     if(!gesture){navigationPrefetch.cancel();applyFrameCamera(next);}
@@ -211,7 +212,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     getCamera:() => navigation.target??camera,
     getPresentedCamera:()=>canRetainPublishedWorld()&&lastFrame?.size.width===viewport?.width&&lastFrame?.size.height===viewport?.height&&lastFrame?.dpr===viewport?.dpr?lastCamera:null,
     getViewport:() => viewport, setCamera:(next,options)=>setCamera(next,{...options,gesture:true}), invalidate,
-    beforeMovement:()=>{cancelPressureRecoveryTimer();cancelNeighborPrefetch();},
+    beforeMovement:()=>{framePreserver?.cancelScheduled();cancelPressureRecoveryTimer();cancelNeighborPrefetch();},
     onMovementStart:() => {settleNavigation=false;deps.domains.renderingDomain.beginInteraction('three-move');},
     onMovementEnd:() => {
       // The last input can be accepted after the wheel/pointer ends. Wait
@@ -226,10 +227,15 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     host = element; canvas = document.createElement('canvas');
     canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none';
     host.appendChild(canvas);input.attach(canvas);
-    framePreserver=createGlobeFramePreservation({canvas,host,residency,maxBytes:Math.floor(cacheBudget.totalRenderBytes*.08)});
+    const captureRecoveryBitmap=createGlobeAsyncFrameReadback({readContext:()=>canvas.getContext('webgl2')});
+    framePreserver=createGlobeFramePreservation({canvas,host,residency,maxBytes:Math.floor(cacheBudget.totalRenderBytes*.08),
+      captureBitmap:(element,options)=>metrics.track('three.recovery-readback',()=>captureRecoveryBitmap(element,options)),
+      requestCaptureFrame:()=>invalidate('three-idle-recovery-frame'),
+      canCapture:()=>!disposed&&!lost&&ready&&!draftVisible&&!error&&!failedViewport&&!framePreserved&&
+        !presentation.temporalPending()&&!isNavigationMoving()&&globalThis.document?.hidden!==true});
     const listen = (type, fn) => canvas.addEventListener(type, fn, {signal:lifetime.signal});
     listen('webglcontextlost', event => {
-      event.preventDefault();cancelPressureRecoveryTimer();navigationPrefetch.cancel();navigation.reset(camera);lost=true;contextRevision++;
+      event.preventDefault();framePreserver.cancelScheduled();cancelPressureRecoveryTimer();navigationPrefetch.cancel();navigation.reset(camera);lost=true;contextRevision++;
       framePreserver.show(generation);input.onFrameUnavailable();ready=false;
       cancelRequest('pick-click');cancelRequest('pick-hover');notify('loading','그래픽 연결 복구 중');
     });
@@ -417,6 +423,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (!width||!height)return;
     const next = {width, height, dpr, ...safe};
     if (viewport&&Object.keys(next).every(key => viewport[key]===next[key]))return;
+    framePreserver?.cancelScheduled();
     if (!viewport||viewport.width!==width||viewport.height!==height||viewport.dpr!==dpr)surface.resize(width, height, dpr);
     navigationPrefetch.cancel();lookaheadPlanner.clear();viewport = next; camera = createGlobeCamera(navigation.target?.view??view, viewport);view=camera.view;navigation.reset(camera);input.resetFrameWait();
   }
@@ -539,9 +546,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     else if(settleNavigation&&!input.isMoving())afterPublication('navigation-settled',finishNavigationInteraction);
     afterPublication('frame-preservation',()=>{
       framePreserver.hide();
-      const moving=isNavigationMoving(),force=first||draw.month!==publishedMonth;
-      const pose=moving&&!force?null:JSON.stringify([draw.month,draw.camera.view,draw.viewport.width,draw.viewport.height,draw.viewport.dpr]);
-      framePreserver.capture(generation,frame.frameId,{moving,force,pose});
+      const moving=isNavigationMoving(),eligible=!framePreserved&&!presentation.temporalPending()&&!error&&!failedViewport;
+      const pose=moving||!eligible?null:JSON.stringify([draw.month,draw.camera.view,draw.viewport.width,draw.viewport.height,draw.viewport.dpr]);
+      framePreserver.observe(generation,frame.frameId,{moving,eligible,pose});
     });
     if(draw.residentOnly){
       afterPublication('cache-retirement',()=>reconcileResidency({moving:true,postPublish:true,residentOnly:true}));
@@ -627,7 +634,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     beginTemporalViewTransition, admitTemporalViewTransition:presentation.admitTemporalViewTransition,
     finishTemporalViewTransition, waitForMapPresentation:presentation.waitForMapPresentation,
     waitForTemporalPresentation:presentation.waitForTemporalPresentation, getProjectGeneration:() => generation,
-    preserveTemporalFrame() {navigationPrefetch.cancel();cancelNeighborPrefetch(); framePreserved = true;}, isFramePreserved:() => framePreserved,
+    preserveTemporalFrame() {framePreserver?.cancelScheduled();navigationPrefetch.cancel();cancelNeighborPrefetch(); framePreserved = true;}, isFramePreserved:() => framePreserved,
     resetProjectRenderState(options) {cancelPublicationCleanup();framePreserver?.clear();input.resetFrameWait();navigation.reset(camera);drawing.clearGpuPair();generation = options.generation; geometry.clearFeatures(); ready = false; error = null;
         failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;navigationFallback=false;
         drawing.reset(); surface?.labels.cancelPending(); clearPreparation(); neighbor.reset(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); geometry.resetTemporal(); paint.resetProject(); labelContent.resetProject(); styles.reset(); outlines.reset();optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
