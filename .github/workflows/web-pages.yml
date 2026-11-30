@@ -57,6 +57,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "24"
+          package-manager-cache: false
       - uses: pnpm/action-setup@v5
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Stage exactly the committed viewer dependency closure
@@ -97,6 +98,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "24"
+          package-manager-cache: false
       - name: Refuse to deploy a superseded main commit
         id: current
         shell: bash
