@@ -154,9 +154,15 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   function navigationCatalogRequests(prepared,identity,visibility=null) {
     const needed=catalogRequest(prepared,identity,visibility,0);
     const scene=readScene();
+    const requiredKeys=new Set(needed.pages.map(page=>page.kind+':'+page.spec.sha256));
+    const marginLimit=Math.min(cacheBudget.neighborBytes,cacheBudget.totalRenderBytes/4);
     for(const padding of scene.recovering||scene.ready===false||scene.temporalPending?[]:navigationMargins()){
       const padded=catalogRequest(prepared,identity,visibility,padding);
-      if(catalogBytes(padded.pages)<=cacheBudget.totalRenderBytes/4)
+      // Do not count pages already admitted in the active catalog as
+      // incremental margin I/O. The exact required request is never capped.
+      const extra=padded.pages.filter(page=>!requiredKeys.has(page.kind+':'+page.spec.sha256)&&
+        !pages.has(page.kind+':'+page.spec.sha256));
+      if(catalogCovers(active,padded)||catalogBytes(extra)<=marginLimit&&catalogBytes(padded.pages)<=Math.max(catalogBytes(needed.pages),cacheBudget.totalRenderBytes/4))
         return {needed,guard:catalogRequest(prepared,identity,visibility,Math.ceil(padding*2/3)),padded};
     }
     return {needed,guard:needed,padded:needed};
