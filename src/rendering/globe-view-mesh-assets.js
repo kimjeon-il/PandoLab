@@ -103,15 +103,21 @@ export function createGlobeChunkAssets(descriptors, {loadMesh, loadStroke, resid
   * release/reload loops; ordinary failures remain blocked for the same plan. */
 export function createGlobePlanFailures({residency, onRetry}) {
   let failure = null, lastRetry = null, unsubscribe = null;
-  const headroom = () => {const {byteBudget, totalBytes} = residency.pressure(); return byteBudget-totalBytes;};
+  // An inactive cache may remain resident until the next reservation.
+  // Count newly reclaimable space as well as already free bytes. Require
+  // either measure to improve after a failed retry, so we cannot spin.
+  const headroom=()=>{
+    const {byteBudget,totalBytes,protectedBytes,workingBytes}=residency.pressure();
+    return {free:byteBudget-totalBytes,reclaimable:byteBudget-protectedBytes-workingBytes};
+  };
   function forgetFailure() {
     unsubscribe?.(); unsubscribe = null; failure = null;
   }
   function clear() {forgetFailure(); lastRetry = null;}
   function canRetry(row) {
-    const available = headroom();
-    return row.temporary&&available>=row.bytes&&
-      (lastRetry?.key!==row.key||available>lastRetry.headroom);
+    const available=headroom(),previous=lastRetry?.headroom;
+    return row.temporary&&Math.max(available.free,available.reclaimable)>=row.bytes&&
+      (lastRetry?.key!==row.key||available.free>previous.free||available.reclaimable>previous.reclaimable);
   }
   function wake() {
     const row = failure;

@@ -330,6 +330,26 @@ test('optional globe plans retry on recovered headroom without spinning or block
   failures.clear(); gate.dispose(); residency.dispose();
 });
 
+test('released protection permits a retry before standby cache is physically evicted',async()=>{
+ const {createGlobePlanFailures}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+ const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+ const ledger=createRenderResidencyBudget(100);let wakes=0;
+ const failures=createGlobePlanFailures({residency:ledger,onRetry:()=>wakes++}),cause={memoryPressure:true,requestedBytes:20};
+ const evict=()=>{};
+ ledger.set('visible',{protected:true,extraBytes:60});
+ ledger.set('previous',{protected:true,extraBytes:30,evict});
+ assert.equal(failures.fail('margin',false,cause),'temporary');
+ assert.equal(failures.allow('margin',false),false);
+ ledger.set('previous',{protected:false,extraBytes:30,evict});
+ await Promise.resolve();
+ assert.equal(ledger.pressure().totalBytes,90);
+ assert.equal(wakes,1);assert.equal(failures.allow('margin',false),true);
+ const release=ledger.reserve(20,{optional:true});
+ assert.ok(release);assert.equal(ledger.pressure().protectedBytes,60);
+ assert.equal(ledger.stats().evicted,1);
+ release();failures.clear();ledger.dispose();
+});
+
 test('visible margin loads wait for active reservations before being declined', async () => {
   const {createRenderResidencyBudget, createRenderLoadGate} = await import('../../../src/rendering/render-cache-budget.js');
   const residency = createRenderResidencyBudget(10);
