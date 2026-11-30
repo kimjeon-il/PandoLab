@@ -6,14 +6,15 @@ import { emptyGlobeCost,sumGlobeCosts,estimateGlobePlanCost } from './globe-memo
 // Canonical publication, readiness and input lifecycle remain with the viewer.
 export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,requests,paint,styles,outlines,labelFont,labelContent,presentation,input,metrics,residency,pressureRecovery,
   optionalFaults,optionalWork,load,readContext,readLabelLimit=()=>768,readOptionalBlocked,setOptionalBlocked,checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,
-  bordersNeeded,reportError,reportOptionalError,recoverGeometryPressure,failMapPreparation,reconcileResidency,invalidate,onDraftRendered,onPickingChanged}){
+  bordersNeeded,reportError,reportOptionalError,recoverGeometryPressure,failMapPreparation,reconcileResidency,invalidate,onDraftRendered,onPickingChanged,
+  prepareResidentTransition=()=>null}){
   const {currentGeometryLod,activeCost,admitView,catalogRequest}=planner;
   const {ensure:ensureViewportCatalog}=catalog;
   const {startRequest,requestCurrent,finishRequest,cancelRequest}=requests;
   const graticuleNeeded=()=>state.backgroundSettings?.graticule!==false&&state.resourceCapabilities?.graticule!==false;
   const gridBudgetRows=[{role:'graticule',kind:'stroke',spec:spec.graticule}];
   const lineFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-line-memory-recovered')});
-  const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0};
+  const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0,lodTransitionPreviewFrames:0,lodTransitionHeldFrames:0};
   let drawnFrame=null,lastAdmission=null,gpuPairPreparing=false,drawCount=0;
   let initialGlobeFrame=null,initialGlobeDrawCount=0,initialGlobeFailureContext=-1;
   function prepareInitialPreview({contextRevision,disposed,lost,surface,camera,viewport}){
@@ -58,20 +59,35 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     const base = {frameId:frame.frameId, viewRevision:frame.viewRevision, projectionRevision:frame.projectionRevision};
     if(surface&&!lost)surface.beginGpuFrame(frame.frameId);
     const gpuWorkDeferred=()=>surface.hasDeferredGpuWork?surface.hasDeferredGpuWork():Object.values(surface.gpuFrameStats().deferred).some(Boolean);
-    const residentDraw=()=>{
-      if(!canRetainPublishedWorld()||!surface||!camera||!viewport||frame.projectGeneration!==generation||
+    const residentDraw=({drawCamera=camera,admission=lastAdmission,bridge=false}={})=>{
+      if(!canRetainPublishedWorld()||!surface||!drawCamera||!viewport||frame.projectGeneration!==generation||
         paint.needsUpdate()||!surface.hasActivePair(geometry.publishedBase.parts,geometry.publishedPhysical,geometry.territories.view))return false;
-      const keepLabels=prepareFrameLabels(readLabelLimit(),true,!optionalPressureBlocked);
-      const keepOutlines=prepareFrameOutlines(lastAdmission,activeCost(geometry.publishedBase.plan,geometry.publishedPhysical.plan),!optionalPressureBlocked);
-      const drawn=metrics.run('three.resident-submit',()=>surface.drawResident(camera,viewport.width,viewport.height,geometry.publishedBase.parts,geometry.publishedPhysical,
+      const keepLabels=prepareFrameLabels(readLabelLimit(),true,!optionalPressureBlocked,drawCamera);
+      const keepOutlines=prepareFrameOutlines(admission,activeCost(geometry.publishedBase.plan,geometry.publishedPhysical.plan),!optionalPressureBlocked,
+        bridge?{camera:drawCamera,residentOnly:true}:undefined);
+      const drawn=metrics.run(bridge?'three.lod-transition-preview':'three.resident-submit',()=>surface.drawResident(drawCamera,viewport.width,viewport.height,geometry.publishedBase.parts,geometry.publishedPhysical,
         keepOutlines,keepLabels,optionalFaults));
       if(!drawn&&gpuWorkDeferred())invalidate('three-gpu-frame-work-pending');
       return drawn;
     };
-    // Do not paint a newly exposed area with an incomplete old world. Hold
-    // the last complete canvas until coverage and resources are verified.
+    // A bridge redraws only a fully covered pose INSIDE the published
+    // tier. It never changes the target admission or certifies pixels for
+    // a different camera. When no such pose exists, retain the last image.
     const defer = (navigationWait=false) => {
-      let previewRendered=false,previewRetained=false;
+      let previewRendered=false,previewRetained=false,transitionPreview=null;
+      if(navigationWait&&ready&&!framePreserved&&!presentation.temporalPending()&&!error&&!lost&&
+        geometry.publishedPhysical&&currentGeometryLod()!==geometry.publishedPhysical.plan.lod){
+        if(!optionalPressureBlocked&&canRetainPublishedWorld()&&!paint.needsUpdate()&&
+          surface.hasActivePair(geometry.publishedBase.parts,geometry.publishedPhysical,geometry.territories.view)){
+          const bridge=metrics.run('three.lod-transition-coverage',()=>prepareResidentTransition(camera));
+          if(bridge&&residentDraw({drawCamera:bridge.camera,admission:bridge.admission,bridge:true})){
+            transitionPreview={camera:bridge.camera,viewport,frameId:frame.frameId,generation,contextRevision,
+              lod:geometry.publishedPhysical.plan.lod};
+            navigationStats.lodTransitionPreviewFrames++;drawCount++;previewRendered=true;
+          }
+        }
+        if(!transitionPreview)navigationStats.lodTransitionHeldFrames++;
+      }
       if (!ready&&initialViewInteractive()&&surface&&camera&&viewport&&frame.projectGeneration===generation) {
         paint.refreshPalette(surface);
         const phase=prepareInitialPreview(context)?surface.drawInitialGlobe(camera,viewport.width,viewport.height):null;
@@ -83,10 +99,13 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
             size:{width:viewport.width,height:viewport.height},dpr:viewport.dpr,phase,drawCount:++initialGlobeDrawCount};
         }
       }
-      if(previewRendered||previewRetained)input.onFramePresented();
+      // Bridge pixels are NOT an accepted target frame; do not advance
+      // wheel/inertia on their account or release the real preparation.
+      if(transitionPreview)input.onFrameDeferred();
+      else if(previewRendered||previewRetained)input.onFramePresented();
       else if(error||lost||viewportFailure)input.onFrameUnavailable();
       else if((ready||initialViewInteractive())&&camera)input.onFrameDeferred();
-      return {...base,deferred:true,previewRendered,navigationDeferred:navigationWait&&ready&&!framePreserved&&!presentation.temporalPending()};
+      return {...base,deferred:true,previewRendered,transitionPreview,navigationDeferred:navigationWait&&ready&&!framePreserved&&!presentation.temporalPending()};
     };
     const viewportFailure=checkViewportFailure();
     if(viewportFailure==='draft')return defer();
@@ -173,21 +192,21 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     if(!submitted)return defer();
     return completeFrame(renderBase,renderPhysical);
 
-    function prepareFrameLabels(limit,motion,allowed){
+    function prepareFrameLabels(limit,motion,allowed,drawCamera=camera){
       if(!allowed||optionalFaults.has('labels')||optionalFaults.has('draw'))return false;
       return optionalWork('labels',()=>{
-        const needed=labelFont.needed(),fontAvailable=labelFont.ensure(needed);
-        labelContent.refreshView({camera,view,moving:motion});
+        const drawView=drawCamera.view,needed=labelFont.needed(drawView),fontAvailable=labelFont.ensure(needed);
+        labelContent.refreshView({camera:drawCamera,view:drawView,moving:motion});
         if(labelContent.needsUpdate())metrics.run('three.label-content',()=>labelContent.update({
-          surface,camera,view,features:geometry.features,activeSlots:geometry.activeSlots,fontReady:fontAvailable&&labelFont.ready(),needed}));
-        metrics.run('three.label-layout',()=>surface.prepareLabels(camera,viewport.width,viewport.height,false,limit,{moving:motion}));
+          surface,camera:drawCamera,view:drawView,features:geometry.features,activeSlots:geometry.activeSlots,fontReady:fontAvailable&&labelFont.ready(),needed}));
+        metrics.run('three.label-layout',()=>surface.prepareLabels(drawCamera,viewport.width,viewport.height,false,limit,{moving:motion}));
         return true;
       },false);
     }
-    function prepareFrameOutlines(admission,requiredCost,allowed){
+    function prepareFrameOutlines(admission,requiredCost,allowed,options){
       if(!admission||optionalFaults.has('outlines')||optionalFaults.has('draw'))return false;
       const gridCost=gridWanted?estimateGlobePlanCost(gridBudgetRows):emptyGlobeCost();
-      return optionalWork('outlines',()=>metrics.run('three.outline-plan',()=>outlines.request(admission,sumGlobeCosts(requiredCost,gridCost),allowed&&!optionalFaults.has('draw'))),false);
+      return optionalWork('outlines',()=>metrics.run('three.outline-plan',()=>outlines.request(admission,sumGlobeCosts(requiredCost,gridCost),allowed&&!optionalFaults.has('draw'),options)),false);
     }
     function prepareSurface(){
     const requiredCost=activeCost(renderBase.plan,renderPhysical.plan);

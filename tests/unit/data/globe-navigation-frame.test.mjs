@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createGlobeNavigationFrame} from '../../../src/rendering/globe-navigation-frame.js';
+import {createGlobeNavigationFrame,residentLodTransitionPose} from '../../../src/rendering/globe-navigation-frame.js';
 import {createGlobeCamera} from '../../../src/rendering/globe-camera.js';
+import {selectGlobeLod} from '../../../src/rendering/globe-lod.js';
 
 const viewport={width:1000,height:800};
 const camera=(lon,zoom=4)=>createGlobeCamera({center:[lon,0],zoom},viewport);
@@ -77,4 +78,31 @@ test('programmatic jumps and fatal deferrals still bypass gesture state',()=>{
   nav.request(camera(10),{gesture:true});nav.defer(nav.target);nav.abandonWait();
   assert.equal(nav.isPending(last),false);
   assert.equal(nav.choose(last).view.center[0],10);
+});
+
+test('resident transition advances only within the published canonical tier and keeps the newest target intact',()=>{
+  const nav=createGlobeNavigationFrame(),first=camera(10,3.45),anchor=[650,350],target=first.zoomAt(anchor,1);
+  const lod=selectGlobeLod({zoom:first.view.zoom});
+  assert.notEqual(selectGlobeLod({zoom:target.view.zoom}),lod);
+  nav.request(target,{gesture:true});
+  const bridge=residentLodTransitionPose({presented:first,target,lod,anchor});
+  assert.ok(bridge);assert.ok(bridge.view.zoom>first.view.zoom&&bridge.view.zoom<target.view.zoom);
+  assert.equal(selectGlobeLod({zoom:bridge.view.zoom}),lod);
+  const coordinate=target.screenToGeo(anchor),point=bridge.projectVisibleCoordinate(coordinate);
+  assert.ok(point&&Math.hypot(point[0]-anchor[0],point[1]-anchor[1])<.4);
+  assert.equal(nav.choose(first),target);
+  assert.equal(residentLodTransitionPose({presented:bridge,target,lod,anchor}),null);
+  assert.equal(nav.isPending(first),true);
+});
+test('resident bridge works in both LOD directions but never substitutes a tier at the requested zoom',()=>{
+  for(const [from,to] of [[3,5],[5,3],[5,9],[9,5],[3,9],[9,3]]){
+    const first=camera(0,from),target=camera(0,to),lod=selectGlobeLod({zoom:from});
+    if(lod===selectGlobeLod({zoom:to}))continue;
+    const bridge=residentLodTransitionPose({presented:first,target,lod});
+    assert.ok(bridge);
+    assert.equal(selectGlobeLod({zoom:bridge.view.zoom}),lod);
+    assert.ok(bridge.view.zoom>=Math.min(from,to)&&bridge.view.zoom<=Math.max(from,to));
+  }
+  assert.equal(residentLodTransitionPose({presented:camera(0,4),target:camera(1,4.01),lod:selectGlobeLod({zoom:4})}),null);
+  assert.equal(residentLodTransitionPose({presented:camera(0,3),target:camera(1,9),lod:0,enabled:false}),null);
 });
