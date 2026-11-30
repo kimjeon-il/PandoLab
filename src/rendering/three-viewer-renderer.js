@@ -397,7 +397,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         globeChunkSetContains(publishedBase.plan,base)&&physicalAssets.covers(publishedPhysical?.plan,physical))return null;
       return {base,physical,key:JSON.stringify([scene.key,lookaheadPlanner.basePlanKey(base),physical.key])};
     }),
-    warmSelection:catalog.warmSelection,warmTerritory:territorialAssets.warm,warmPhysical:physicalAssets.warm});
+    warmSelection:catalog.warmSelection,warmTerritory:territorialAssets.warm,warmPhysical:physicalAssets.warm,
+    packetState:(role,row)=>role==='territory'||role==='border'?territorialAssets.packetState(row):physicalAssets.packetState(row)});
   const reportError=(...args)=>deps.feedback.reportOperationError(...args);
   const outlines=createGlobeOutlinePresentation({paint,territorialAssets,planner,readScene:()=>({ready,camera,viewport,surface,disposed}),residency,invalidate,reportError});
   const styles=createGlobePresentationSync({state,readPreferences:()=>deps.preferences.userPreferences,readActiveSlots:()=>geometry.activeSlotByKey,paint,labelContent});

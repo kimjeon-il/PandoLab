@@ -1,15 +1,15 @@
 // Build only descriptors for complete, ready immutable batches. Never
 // retain decoded packet objects in the deferred queue. At execution time
 // the CPU cache is checked again; eviction simply skips optional work.
-export function collectGlobeGpuLookaheadItems(plan,peek,{limit=64}={}){
+export function groupGlobeLookaheadBatches(plan){
   const families=[
     ['territory',plan.base.filter(row=>row.role==='country'),()=> 'country',false],
-    ['water',plan.physical.waters,row=>row.id,false],
+    ['water',plan.physical.waters??[],row=>row.id,false],
     ['border',plan.base.filter(row=>row.role==='border'),()=>null,true],
-    ['lake',plan.physical.lakes,row=>String(row.minZoom),false],
-    ['river',plan.physical.riverChunks,()=>null,true],
+    ['lake',plan.physical.lakes??[],row=>String(row.minZoom),false],
+    ['river',plan.physical.riverChunks??[],()=>null,true],
   ];
-  const queues=families.map(([role,rows,style,stroke])=>{
+  return families.map(([role,rows,style,stroke])=>{
     const groups=[];
     for(const row of rows){
       const prior=groups.at(-1),cell=row.cell==null?null:String(row.cell),compat=style(row);
@@ -19,6 +19,9 @@ export function collectGlobeGpuLookaheadItems(plan,peek,{limit=64}={}){
     }
     return groups;
   });
+}
+export function collectGlobeGpuLookaheadItems(plan,peek,{limit=64}={}){
+  const queues=groupGlobeLookaheadBatches(plan);
   const items=[];
   // Give each visible geometry family a chance before filling the small
   // speculative budget with one family alone.
