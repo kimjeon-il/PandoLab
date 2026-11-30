@@ -69,7 +69,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     };
     // Do not paint a newly exposed area with an incomplete old world. Hold
     // the last complete canvas until coverage and resources are verified.
-    const defer = () => {
+    const defer = (navigationWait=false) => {
       let previewRendered=false,previewRetained=false;
       if (!ready&&initialViewInteractive()&&surface&&camera&&viewport&&frame.projectGeneration===generation) {
         paint.refreshPalette(surface);
@@ -85,7 +85,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       if(previewRendered||previewRetained)input.onFramePresented();
       else if(error||lost||viewportFailure)input.onFrameUnavailable();
       else if((ready||initialViewInteractive())&&camera)input.onFrameDeferred();
-      return {...base,deferred:true,previewRendered};
+      return {...base,deferred:true,previewRendered,navigationDeferred:navigationWait&&ready&&!framePreserved&&!presentation.temporalPending()};
     };
     const viewportFailure=checkViewportFailure();
     if(viewportFailure==='draft')return defer();
@@ -132,12 +132,12 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     }
     navigationStats.plannedFrames++;
     const selection=metrics.run('three.catalog-plan',()=>ensureViewportCatalog(geometry.territories,geometry.physical.spec.identity));
-    if (!selection){navigationStats.coverageDeferredFrames++;return defer();}
+    if (!selection){navigationStats.coverageDeferredFrames++;return defer(true);}
     const targetAdmission=metrics.run('three.coverage-plan',()=>admitView(geometry.territories,geometry.physical.spec.identity,null,selection));
     lastAdmission=targetAdmission;
     const retained=geometry.publishedCoverage(targetAdmission);
     const usingPublished=!geometry.ensureViewportGeometry(targetAdmission,retained);
-    if(usingPublished&&!retained){navigationStats.coverageDeferredFrames++;return defer();}
+    if(usingPublished&&!retained){navigationStats.coverageDeferredFrames++;return defer(true);}
     const admission=usingPublished?retained:targetAdmission;
     const renderBase=usingPublished?geometry.publishedBase:geometry.basePrepared;
     const renderPhysical=usingPublished?geometry.publishedPhysical:geometry.physical;
@@ -160,7 +160,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       // Stage new CPU-side GPU objects while still displaying the complete
       // resident region. No missing tile or alternate LOD may be published.
       if(retained){const result=publishResident();if(result){navigationStats.stagedReuseFrames++;return result;}}
-      navigationStats.gpuDeferredFrames++;return defer();
+      navigationStats.gpuDeferredFrames++;return defer(true);
     }
     surface.commitGpuActivations();
     if(physicalChanged)paint.markHydroStyle();
@@ -168,7 +168,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     presentation.markTemporalFrame(frame);
     if(!presentation.canPresentVisualFrame(frame))return defer();
     const prepared=prepareSurface();
-    if(!prepared){reconcileResidency({moving});invalidate('three-gpu-frame-work-pending');return defer();}
+    if(!prepared){reconcileResidency({moving});invalidate('three-gpu-frame-work-pending');return defer(true);}
     const submitted=metrics.run('three.submit-frame',()=>surface.submitPreparedDraw(prepared,camera,viewport.width,viewport.height));
     if(!submitted)return defer();
     return completeFrame(renderBase,renderPhysical);

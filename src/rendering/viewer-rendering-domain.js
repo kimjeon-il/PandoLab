@@ -47,7 +47,7 @@ export function createViewerRenderingDomain(options) {
     }
     try {
       const started=globalThis.performance.now();
-      measure('viewer.input',()=>renderer.flushInput?.());
+      measure('viewer.input',()=>{renderer.flushInput?.();renderer.prepareNavigationFrame?.();});
       const runtime=renderer.getRuntimeState(),moving=runtime.moving===true;
       const frame=measure('viewer.prepare-view',()=>prepareView({frameId:++frameId}));
       if (contentDirty) {contentDirty = false; preparePlacesForPublication();}
