@@ -609,6 +609,43 @@ test('GPU frame budget scales with shared render memory and never mutates its li
 });
 
 
+test('viewport admission changes only its guard margin when memory is constrained',async()=>{
+ const {createGlobeViewPlanner}=await import('../../../src/rendering/globe-view-planner.js');
+ const {selectGlobeLod}=await import('../../../src/rendering/globe-lod.js');
+ const MiB=1024*1024,viewport={width:800,height:600,dpr:1},view={zoom:5};
+ const camera={frame:{eye:[2,0,0],right:[0,1,0],up:[0,0,1],forward:[-1,0,0],focal:500,center:[400,300]}};
+ const catalog={pages:[],counts:{}},spec={lodVersion:1,countrySlots:[{}],territorialCatalog:catalog,
+  physical:{identity:'world',catalog,riverMinZoom:2}};
+ const selection={key:'pages',context:spec.physical,bytes:0,historical:[],territorial:[],physical:[],
+  territorialSource:{},physicalSource:{spec:spec.physical,meshes:{rows:[]},strokes:{rows:[]}}};
+ const visited=[],row=(role,lod)=>({key:role+lod,role,kind:role==='river'?'stroke':'mesh',lod,
+  first:0,end:12,slots:[0],spec:{sha256:role+lod,decodedBytes:512}});
+ let historyCatalogBytes=0;
+ const planner=createGlobeViewPlanner({spec,state:{layerVisibility:{}},
+  territorialAssets:{plan:(cull,accept,lod)=>{visited.push(lod);return [row('country',lod)].filter(accept);}},
+  physicalAssets:{plan:(source,{lod})=>{visited.push(lod);return {lod,key:'physical'+lod,rows:[row('water',lod),row('river',lod)]};}},
+  cacheBudget:{totalRenderBytes:32*MiB,pendingBytes:2*MiB},
+  paint:{currentPalette:()=>({strokes:{country:{width:1},river:{width:1}}}),roleStyles:()=>[]},
+  readView:()=>({camera,viewport,view}),readHistory:()=>null,bordersNeeded:()=>true,
+  readAdmissionState:()=>({historyCatalogBytes,hydroMetadataBytes:0,budgetTier:'medium',publishedPlanRevision:0,
+   publishedBase:null,publishedPhysical:null,recovering:false,preparing:false})});
+ const prepared={key:'base',slots:[0],view:null};
+ const verify=(expected,underPressure)=>{
+  const plan=planner.admitView(prepared,'world',null,selection);
+  assert.equal(plan.lod,expected);assert.equal(plan.memoryOverBudget,underPressure);
+  assert.deepEqual(plan.base.map(row=>row.role),['country']);
+  assert.deepEqual(plan.physical.rows.map(row=>row.role),['water','river']);
+  assert.ok(visited.length&&visited.every(lod=>lod===expected));
+  return plan;
+ };
+ const lod=selectGlobeLod({zoom:view.zoom});
+ assert.ok(verify(lod,false).guardPadding>0);
+ historyCatalogBytes=32*MiB;visited.length=0;planner.clear();
+ const limited=verify(lod,true);assert.equal(limited.guardPadding,0);assert.equal(limited.margin.base,limited.base);
+ view.zoom=9;visited.length=0;planner.clear();
+ verify(selectGlobeLod({zoom:view.zoom}),true);
+});
+
 test('invalid plan estimates cannot enter memory pressure recovery',async()=>{
  const {measureGlobePlanMemory,isGlobeMemoryPressure}=await import('../../../src/rendering/globe-active-budget.js');
  for(const bytes of [NaN,-1,Infinity]){
