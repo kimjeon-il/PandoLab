@@ -295,11 +295,14 @@ export function createGlobeViewerInput({
     if(finish&&moving&&!pointers.size)finishMovement({force:true});
   }
   function advanceInertia() {
-    if (pending||!moving||pointers.size||!velocity||inertiaAt===null||wheel)return;
+    if (!moving||pointers.size||inertiaAt===null||wheel)return;
+    const time=now();
+    // Check expiration before the queued-gesture gate. A long blocked
+    // final drag must still end inertia, retaining its direct endpoint.
+    if(time>=inertiaDeadline){stopInertia('deadline',{withdraw:true});return;}
+    if(pending||!velocity)return;
     if(reducedMotion()){finishMovement();return;}
     const camera=getCamera();if(!camera){finishMovement({force:true});return;}
-    const time=now();
-    if(time>=inertiaDeadline){stopInertia('deadline');return;}
     if(inertiaRemaining<=1e-6){stopInertia('distance');return;}
     const elapsed=Math.max(0,time-inertiaAt);inertiaAt=time;
     const step=globeInertiaStep(velocity,elapsed);velocity=step.velocity;

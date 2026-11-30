@@ -113,7 +113,7 @@ test('LOD bridge submits the resident pose but never certifies it or cancels the
   const bridge=residentLodTransitionPose({presented:first,target,lod});
   const noop=()=>{},events=[],publishedBase={parts:[],plan:[]},publishedPhysical={plan:{lod,rows:[]},spec:{identity:'water'},riverChunks:[]};
   const nextBase={parts:[{}],plan:[]},nextPhysical={plan:{lod:targetLod,rows:[]},spec:{identity:'water'},riverChunks:[]};
-  const territories={key:'base',view:null},selection={key:'next'},admission={lod:targetLod,selection,limits:{bytes:1000},cost:{bytes:0}};
+  const territories={key:'base',view:null},selection={key:'next'},admission={lod:targetLod,selection,limits:{bytes:1000},cost:{bytes:0},margin:{cost:{bytes:0}},guardPadding:0};
   let catalogReady=false,cpuReady=false,gpuReady=false,activePhysical=publishedPhysical,allowBridge=true,pressure=false;
   const surface={beginGpuFrame:noop,setLayerVisibility:noop,hasGraticule:()=>false,installGraticule:noop,
     hasActivePair:(_rows,parts)=>parts===activePhysical,hasActivePhysical:parts=>parts===activePhysical,hasDeferredGpuWork:()=>false,

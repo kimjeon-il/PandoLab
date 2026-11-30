@@ -82,7 +82,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   let view = {center:[15, 12], zoom:2, bearing:0, pitch:0, roll:0};
   const navigation=createGlobeNavigationFrame();
   const isNavigationMoving=()=>input.isMoving()||navigation.isPending(lastCamera);
-  let settleNavigation=false,transitionPreview=null;
+  let settleNavigation=false,transitionPreview=null,transitionPoseProbe=null;
   const readyState = () => ({mapReady:ready&&!draftVisible, status:error||failedViewport?'error':ready&&!draftVisible?'ready':'loading'});
   const presentation = createMapPresentationSession({getGeneration:() => generation, getContextRevision:() => contextRevision,
     isDisposed:() => disposed, getReadiness:readyState, invalidateFrame:invalidate, prepareContentKey:async(rows, isCurrent) => {
@@ -353,7 +353,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   let lookaheadView=null;
   const lookaheadPlanner=createGlobeViewPlanner({...plannerOptions,readView:()=>lookaheadView});
   function atLookahead(pose,size,work){
-    const predicted=createGlobeCamera(pose,size);
+    const predicted=pose?.view&&pose?.frame?pose:createGlobeCamera(pose,size);
     lookaheadView={camera:predicted,viewport:size,view:predicted.view};
     try{return work();}finally{lookaheadView=null;}
   }
@@ -494,12 +494,19 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       lastFrame?.size.width!==viewport.width||lastFrame?.size.height!==viewport.height||lastFrame?.dpr!==viewport.dpr)return null;
     const publishedBase=geometry.publishedBase,publishedPhysical=geometry.publishedPhysical,lod=publishedPhysical.plan.lod;
     const presented=validTransitionPreview()?transitionPreview.camera:lastCamera;
-    const bridge=residentLodTransitionPose({presented,target,lod,enabled:lodEnabled,anchor:input.transitionAnchor()});
+    const anchor=input.transitionAnchor();
+    // Repeated GPU/data wakeups for an unchanged target must not repeat
+    // the boundary search and cursor-anchor solve.
+    if(transitionPoseProbe?.presented!==presented||transitionPoseProbe.target!==target||
+      transitionPoseProbe.viewport!==viewport||transitionPoseProbe.lod!==lod||transitionPoseProbe.anchor!==anchor){
+      transitionPoseProbe={presented,target,viewport,lod,anchor,bridge:residentLodTransitionPose({presented,target,lod,enabled:lodEnabled,anchor})};
+    }
+    const bridge=transitionPoseProbe.bridge;
     if(!bridge)return null;
     // The preview planner is independent from the real target admission.
     // Cache-only lookups cannot fetch pages, change the current catalog,
     // acquire a CPU lease, cancel a pending pair, or activate a GPU mesh.
-    return atLookahead(bridge.view,viewport,()=>{
+    return atLookahead(bridge,viewport,()=>{
       const identity=publishedPhysical.spec.identity,territories=geometry.territories;
       const needed=lookaheadPlanner.catalogRequest(territories,identity,null,0);
       const selection=catalog.peekSelection(needed);
@@ -577,7 +584,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const first = !ready;
     let planChanged=false;
     if (!presentation.commitVisualFrame(frame, () => {
-      ready = true;draftVisible=false;navigationFallback=false;lastFrame = frame; lastCamera = draw.camera;transitionPreview=null;
+      ready = true;draftVisible=false;navigationFallback=false;lastFrame = frame; lastCamera = draw.camera;transitionPreview=null;transitionPoseProbe=null;
       acceptedTerritories = draw.territories; acceptedPhysical = draw.physical; acceptedRiverChunks = draw.riverChunks;
       // Pixel publication and picking are different responsibilities. If
       // an index fails, withdraw picking; never certify stale hit coverage.
