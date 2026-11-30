@@ -64,7 +64,10 @@ export function createViewerRenderingDomain(options) {
         if(result.previewRendered){blockedSince=null;previousMovingFrameAt=moving&&!suspended?started:null;}
         else if(!activeMotion){blockedSince=null;previousMovingFrameAt=null;}
         sampleQuality(finished-started,{waiting:!result.previewRendered,suspended,moving:activeMotion,
-          frameIntervalMs:interval,memoryPressure:renderer.getRuntimeState().memoryPressure===true});return;
+          frameIntervalMs:interval,memoryPressure:renderer.getRuntimeState().memoryPressure===true});
+        renderer.noteNavigationFrameSample?.({frameId:frame.frameId,accepted:false,moving:activeMotion,
+          durationMs:globalThis.performance.now()-started,intervalMs:interval,suspended});
+        return;
       }
       stats.visualFrameCommittedCount++;
       stats.lastCommittedVisualFrameId = frame.frameId;
@@ -78,6 +81,8 @@ export function createViewerRenderingDomain(options) {
       blockedSince=null;previousMovingFrameAt=moving&&!suspended?started:null;
       sampleQuality(duration,{frameIntervalMs:interval,suspended,
         memoryPressure:renderer.getRuntimeState().memoryPressure===true});
+      renderer.noteNavigationFrameSample?.({frameId:frame.frameId,accepted:true,moving,
+        durationMs:globalThis.performance.now()-started,intervalMs:interval,suspended});
     }catch (error) {renderer.failMapPreparation(error);}
   }
   const methods = {

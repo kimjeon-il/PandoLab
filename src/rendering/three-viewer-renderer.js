@@ -29,7 +29,7 @@ import { createThreeGlobeSurface } from './three-globe-surface.js';
 import { createRenderingMetrics } from './rendering-metrics.js';
 import { createRenderPacketCache, renderCacheBudget, createRenderResidencyBudget, createRenderLoadGate } from './render-cache-budget.js';
 import { createGlobePhysicalAssets } from './three-globe-physical.js';
-import { GLOBE_FINE_LOD, globeLodEnabled } from './globe-lod.js';
+import { GLOBE_FINE_LOD, globeLodEnabled, selectGlobeLod } from './globe-lod.js';
 import { createGlobePressureRecovery, globeMemoryLimits } from './globe-memory-plan.js';
 import { createGlobeFrameRenderer } from './globe-frame-renderer.js';
 import { createGlobeFramePreservation, createGlobeAsyncFrameReadback, globeRenderPixelRatio } from './globe-frame-preservation.js';
@@ -385,13 +385,19 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const gpuLookahead=createGlobeGpuLookahead({
     readScene:()=>{
       const scene=readLookaheadScene(),pressure=residency.isUnderPressure();
-      return {...scene,eligible:scene.eligible&&!pressure,
-        lod:geometry.publishedPhysical?.plan.lod,
-        canWork:!!surface&&!isNavigationMoving()&&!geometry.pendingView&&!catalog.pending&&!drawing?.gpuPairPreparing&&
-          !requests.has('territory-apply')&&globalThis.document?.hidden!==true};
+      const lod=geometry.publishedPhysical?.plan.lod,moving=isNavigationMoving(),frameId=lastFrame?.frameId;
+      const free=!!surface&&!drawing?.gpuPairPreparing&&!requests.has('territory-apply')&&globalThis.document?.hidden!==true;
+      // A requested tier different from the published tier already needs
+      // foreground preparation. No optional upload may race that handover.
+      const motionFree=moving&&selectGlobeLod({zoom:navigation.target?.view.zoom??view.zoom,enabled:lodEnabled})===lod&&
+        !transitionPreview&&!geometry.requiredPending&&!catalog.requiredPending&&
+        surface?.canRunMotionGpuLookahead(frameId)===true;
+      return {...scene,eligible:scene.eligible&&!pressure,lod,moving,frameId,
+        canWork:free&&(moving?motionFree:!geometry.pendingView&&!catalog.pending)};
     },
     peek:peekLookahead,
-    prepare:(item,key)=>metrics.run('three.gpu-lookahead',()=>surface.prepareGpuLookaheadItem(item,row=>peekLookahead(item.role,row),key)),
+    prepare:(item,key,options)=>metrics.run(options?.moving?'three.gpu-lookahead-motion':'three.gpu-lookahead',
+      ()=>surface.prepareGpuLookaheadItem(item,row=>peekLookahead(item.role,row),key,options)),
   });
   const navigationPrefetch=createGlobeNavigationPrefetch({cacheBudget,residency,lodEnabled,
     readScene:readLookaheadScene,onLodPlan:job=>gpuLookahead.submit(job),onCancel:()=>gpuLookahead.cancel(),
@@ -695,6 +701,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     resetProjectRenderState(options) {transitionPreview=null;cancelPublicationCleanup();framePreserver?.clear();input.resetFrameWait();navigation.reset(camera);drawing.clearGpuPair();generation = options.generation; geometry.clearFeatures(); ready = false; error = null;
         failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;navigationFallback=false;
         drawing.reset(); surface?.labels.cancelPending(); clearPreparation(); neighbor.reset(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); geometry.resetTemporal(); paint.resetProject(); labelContent.resetProject(); styles.reset(); outlines.reset();optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
+    noteNavigationFrameSample:sample=>optionalWork('gpu-lookahead-scheduling',()=>gpuLookahead.noteFrame(sample)),
     measureWork:metrics.track, measureSyncWork:metrics.run, failMapPreparation,
     reportAncillaryError:reportOptionalError,
     retryMapPreparation, getRuntimeState,

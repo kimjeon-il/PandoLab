@@ -238,7 +238,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
   const peekSelection=request=>catalogCovers(active,request)?active:findStandby(request);
   return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,warmSelection,peekSelection,ensure,activate,cancel,clearPrepared,
     reset(){cancel();activate(emptySelection);clearStandby();},clearFailure:marginFailures.clear,
-    get active(){return active;},get pending(){return pending?.request??null;},
+    get active(){return active;},get pending(){return pending?.request??null;},get requiredPending(){return !!pending&&!pending.optional;},
     cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes,preparedBytes:preparedSelection?.bytes??0,standbySelections:standby.size,speculativeSelections:speculativeStandby.size,speculativeSelectionBytes,speculativeCatalogLimit,pendingSelectionBuilds:selectionBuilds.size,...counters}),
     dispose(){cancel();clearStandby();pages.dispose();residency.remove(activeKey);active=emptySelection;}};
 }
