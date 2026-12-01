@@ -339,3 +339,63 @@ test('label batch position changes upload only the position texel, preserving at
   assert.deepEqual(mergeLabelTextureRects(dirty),[{x:1,y:1,width:1,height:1}]);
   assert.deepEqual(keys,['a','c']);
 });
+
+test('arcball bounds the formerly unstable five-pixel near-limb drag',()=>{
+  const size={width:1280,height:720},first=createGlobeCamera({center:[0,30],zoom:1},size);
+  const from=[508.16583688695687,414.6074983455293],to=[503.16583688695687,414.6074983455293];
+  const next=first.drag(from,to),a=globeVector(first.view.center),b=globeVector(next.view.center);
+  const angle=Math.acos(Math.max(-1,Math.min(1,a.reduce((sum,x,j)=>sum+x*b[j],0))))*180/Math.PI;
+  assert.ok(angle>0&&angle<=5.00001,`unexpected ${angle} degree rotation`);
+  assert.ok(next.view.center.every(Number.isFinite));
+});
+test('arcball keeps interior surface grabs through tilted views, poles and the date line',()=>{
+  const size={width:1280,height:720};
+  for(const zoom of [2,5,12,22])for(const center of [[179.9,0],[0,89.99],[-179.9,-89.99],[15,35]]){
+    const first=createGlobeCamera({center,zoom,bearing:18,pitch:15,roll:2},size);
+    const from=[640,360],to=[646,356],anchor=first.screenToGeo(from);
+    assert.ok(anchor);
+    const next=first.drag(from,to),projected=next.projectVisibleCoordinate(anchor);
+    assert.ok(projected,`anchor lost at ${center} / ${zoom}`);
+    assert.ok(Math.hypot(projected[0]-to[0],projected[1]-to[1])<.25);
+    assert.equal(next.view.pitch,first.view.pitch);assert.equal(next.view.roll,first.view.roll);
+    const back=next.drag(to,from);
+    for(const axis of ['right','up','forward'])close(back.frame[axis],first.frame[axis],1e-7);
+  }
+});
+test('small arcball movements at the limb and in background cannot spin the globe',()=>{
+  const size={width:1280,height:720};
+  for(const zoom of [-2,0,1,2,6,15])for(const latitude of [-90,-80,0,80,90]){
+    const first=createGlobeCamera({center:[179.99,latitude],zoom},size);
+    for(const from of [[640,360],[0,0],[1280,720],[640,80],[540,400],[-50,300],[1500,500]]){
+      const to=[from[0]+5,from[1]-3],next=first.drag(from,to);
+      assert.ok([...next.view.center,next.view.bearing,...next.frame.eye].every(Number.isFinite));
+      const a=globeVector(first.view.center),b=globeVector(next.view.center),dot=a.reduce((sum,x,j)=>sum+x*b[j],0);
+      assert.ok(Math.acos(Math.max(-1,Math.min(1,dot)))<=Math.hypot(5,3)*Math.PI/180+1e-9);
+    }
+  }
+});
+test('wheel zoom uses a bounded spherical anchor correction without changing zoom or pitch',()=>{
+  const size={width:1280,height:720};
+  for(const center of [[179.8,15],[0,89.9],[0,-89.9]]){
+    const first=createGlobeCamera({center,zoom:4,bearing:15,pitch:10,roll:2},size),point=[680,385];
+    const anchor=first.screenToGeo(point),next=first.zoomAt(point,.5);
+    assert.equal(next.view.zoom,4.5);assert.equal(next.view.pitch,10);
+    const projected=next.projectVisibleCoordinate(anchor);
+    assert.ok(projected&&Math.hypot(projected[0]-point[0],projected[1]-point[1])<.25);
+    const back=next.zoomAt(point,-.5);
+    for(const axis of ['right','up','forward'])close(back.frame[axis],first.frame[axis],1e-7);
+  }
+  const far=createGlobeCamera({center:[0,30],zoom:1},size),point=[640,500],next=far.zoomAt(point,-.2);
+  assert.equal(next.view.zoom,.8);assert.ok(next.view.center.every(Number.isFinite));
+});
+test('spherical orientation interpolation does not swing around the pole',async()=>{
+  const {interpolateGlobeOrientation}=await import('../../../src/rendering/globe-camera.js');
+  const a=createGlobeCamera({center:[0,89],zoom:4,bearing:0},viewport),
+    b=createGlobeCamera({center:[180,89],zoom:4,bearing:180},viewport);
+  const mid=createGlobeCamera(interpolateGlobeOrientation(a.view,b.view,.5),viewport);
+  assert.ok(mid.view.center[1]>89.99);
+  for(const axis of ['right','up','forward']){
+    assert.ok(a.frame[axis].reduce((sum,x,j)=>sum+x*mid.frame[axis][j],0)>.999);
+    assert.ok(b.frame[axis].reduce((sum,x,j)=>sum+x*mid.frame[axis][j],0)>.999);
+  }
+});

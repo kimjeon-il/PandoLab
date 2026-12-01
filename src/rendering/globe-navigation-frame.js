@@ -1,4 +1,5 @@
 import {selectGlobeLod} from './globe-lod.js';
+import {interpolateGlobeOrientation} from './globe-camera.js';
 
 // Latest requested camera and accepted pixels are separate. Preparation
 // is keyed by immutable catalog/geometry coverage, never by a synthetic
@@ -47,11 +48,10 @@ const mix=(a,b,t)=>a+(b-a)*t;
 export function interpolateGlobeNavigationPose(from,to,t,makeCamera){
   if(t<=0)return from;
   if(t>=1)return to;
-  const a=from.view,b=to.view;
+  const a=from.view,b=to.view,orientation=interpolateGlobeOrientation(a,b,t);
   const angle=(x,y)=>x+shortestAngle(x,y)*t;
-  return makeCamera({...b,center:[angle(a.center[0],b.center[0]),mix(a.center[1],b.center[1],t)],
-    zoom:mix(a.zoom,b.zoom,t),bearing:angle(a.bearing,b.bearing),
-    pitch:mix(a.pitch,b.pitch,t),roll:angle(a.roll,b.roll)});
+  return makeCamera({...b,center:orientation.center,bearing:orientation.bearing,
+    zoom:mix(a.zoom,b.zoom,t),pitch:mix(a.pitch,b.pitch,t),roll:angle(a.roll,b.roll)});
 }
 
 // Try at most four forward poses against the already complete active
@@ -96,7 +96,7 @@ export function globeRecoveryTierEntry(from,to,lod,enabled=true){
 export function globeRecoveryInterpolator(from,to,makeCamera,anchor=null){
   const linear=t=>interpolateGlobeNavigationPose(from,to,t,makeCamera);
   if(!anchor||from.view.zoom===to.view.zoom||
-    ['bearing','pitch','roll'].some(key=>from.view[key]!==to.view[key]))return linear;
+    ['pitch','roll'].some(key=>from.view[key]!==to.view[key]))return linear;
   const coordinate=to.screenToGeo?.(anchor);
   const nearAnchor=camera=>{
     const point=coordinate&&camera.projectVisibleCoordinate?.(coordinate,{allowOutsideViewport:true});
@@ -108,6 +108,9 @@ export function globeRecoveryInterpolator(from,to,makeCamera,anchor=null){
     if(t<=0||t>=1)return normal;
     const anchored=to.zoomAt(anchor,normal.view.zoom-to.view.zoom);
     if(!nearAnchor(anchored))return normal;
+    // Arcball zoom can transport bearing. Compare real camera axes, not
+    // wrapped Euler values, before accepting a cursor-aligned preview.
+    if(['right','up','forward'].some(key=>normal.frame[key].reduce((sum,x,j)=>sum+x*anchored.frame[key][j],0)<.985))return normal;
     const offset=normal.projectVisibleCoordinate(anchored.view.center,{allowOutsideViewport:true});
     if(!offset||Math.hypot(offset[0]-normal.frame.center[0],offset[1]-normal.frame.center[1])>Math.min(96,normal.frame.focal*.08))return normal;
     return anchored;
