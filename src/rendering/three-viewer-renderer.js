@@ -200,6 +200,11 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   function renderNavigationFrame(frame,timing){
     const result=drawing.renderFrame(frame,timing);
+    // An opaque WebGL buffer can be black before its first real draw.
+    // Reveal the existing canvas only after actual geometry submission;
+    // until then the canonical map-stage ocean background is visible.
+    // Opacity does not disable the existing input surface.
+    if((result.succeeded||result.previewRendered)&&canvas.style.opacity==='0')canvas.style.removeProperty('opacity');
     if(result.previewRendered&&!result.transitionPreview)transitionPreview=null;
     if(result.transitionPreview){
       transitionPreview=result.transitionPreview;
@@ -238,7 +243,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
 
   function attach(element) {
     host = element; canvas = document.createElement('canvas');
-    canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none';
+    canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none;opacity:0';
     host.appendChild(canvas);input.attach(canvas);
     const captureRecoveryBitmap=createGlobeAsyncFrameReadback({readContext:()=>canvas.getContext('webgl2')});
     framePreserver=createGlobeFramePreservation({canvas,host,residency,maxBytes:Math.floor(cacheBudget.totalRenderBytes*.08),

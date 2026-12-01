@@ -172,12 +172,17 @@ test('Viewer startup uses canonical geometry on the same canvas and retains came
   await expect(page.locator('#mapSkeleton')).toHaveCount(0);
   node=await canvas.elementHandle();
   // No substitute geographic image may appear before the real packets arrive.
+  // The single input canvas remains mounted, but its unpainted WebGL
+  // buffer must not cover the existing ocean-colored map stage.
+  await expect(canvas).toHaveCSS('opacity','0');
+  await expect(page.locator('#map')).toHaveCSS('background-color','rgb(255, 255, 255)');
   expect(await initialFrame()).toBeNull();
   expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.initialMapPresented())).toBe(false);
   expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().certifiedRevision)).toBeNull();
  }finally{release();}
  await ready(page,'canonical startup globe publication',{settled:true});
  await expect(canvas).toBeVisible();
+ await expect(canvas).toHaveCSS('opacity','1');
  expect(await node.evaluate(element=>element===document.querySelector('#map canvas'))).toBe(true);
  await expect(page.locator('#viewer')).toHaveAttribute('data-initial-loading','false');
  const draft=await initialFrame();
@@ -186,7 +191,10 @@ test('Viewer startup uses canonical geometry on the same canvas and retains came
  expect(draft.camera).toEqual(actual.camera);
  expect(draft.size).toEqual(actual.size);
  expect(draft.submittedTriangles).toBeGreaterThan(0);
- expect(draft.graticuleDrawCalls).toBeGreaterThan(0);
+ expect(draft.graticuleDrawCalls).toBe(0);
+ // The user's grid preference is unchanged; the real layer appears
+ // after publication without being a dependency of the first globe.
+ await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().spatialRendering?.graticuleDrawCalls??0)).toBeGreaterThan(0);
  expect(draft.lod).toBe(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryLod.displayed));
  // The physical context must survive repeated frames after GPU activation.
  // In particular, a frame that reuses an already active context must not

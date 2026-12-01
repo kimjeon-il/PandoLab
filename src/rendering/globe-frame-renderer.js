@@ -87,11 +87,11 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       moving:ready&&input.isMoving()&&!framePreserved&&!presentation.temporalPending()});
     const gpuWorkDeferred=()=>surface.hasDeferredGpuWork?surface.hasDeferredGpuWork():Object.values(surface.gpuFrameStats().deferred).some(Boolean);
     const gridWanted=graticuleNeeded()&&!optionalFaults.has('graticule');
-    // Startup requests the shared graticule before the canonical pair arrives.
-    // Normal resident navigation keeps the existing admitted draw path.
-    if(!ready&&surface&&!lost&&!error&&frame.projectGeneration===generation){
-      optionalWork('graticule',()=>ensureLineLayer(surface,'graticule',gridWanted,surface.hasGraticule,surface.installGraticule,spec.graticule,'경위선',20),false);
-      if(!gridWanted)surface.setLayerVisibility('graticule',false);
+    // Neither downloading nor warming optional grid geometry may delay
+    // the first actual globe. Preserve the user's setting; enable/request
+    // its existing layer through the normal ready-frame path below.
+    if(!ready&&surface&&!lost&&frame.projectGeneration===generation){
+      surface.setLayerVisibility('graticule',false);
     }
     function drawDraft(pair,alreadyActive=false){
       if(!pair||ready||error||lost||!initialViewInteractive()||!surface||!camera||!viewport||
@@ -106,7 +106,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
         }
         for(const layer of ['lakes','rivers'])surface.setLayerVisibility(layer,state.layerVisibility[layer]!==false);
         const phase=surface.drawInitialGlobe(camera,viewport.width,viewport.height,
-          state.layerVisibility.objects===false?noSlots:pair.territories.slots,{gridWanted,optionalFaults});
+          state.layerVisibility.objects===false?noSlots:pair.territories.slots,{optionalFaults});
         if(!phase){
           if(gpuWorkDeferred())invalidate('three-startup-gpu-work-pending');
           return false;
@@ -336,9 +336,6 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     // Do not delay an accepted canonical map by an artificial timer.
     if(!ready&&initialViewInteractive()&&initialGlobeFailureContext!==contextRevision&&
       (initialGlobeFrame?.generation!==generation||initialGlobeFrame?.contextRevision!==contextRevision)){
-      // Under memory pressure the grid remains optional and cannot block publication.
-      if(gridWanted&&!surface.hasGraticule()&&requests.has('graticule')&&
-        !pressureRecovery.active()&&!residency.isUnderPressure())return defer();
       if(drawDraft(pair,true)){
         invalidate('three-startup-canonical-presentation');input.onFramePresented();
         return {...base,deferred:true,previewRendered:true};

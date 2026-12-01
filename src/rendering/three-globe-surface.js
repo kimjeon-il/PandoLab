@@ -84,8 +84,9 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   function releaseInitialGlobe(){
     geometry.setLoadingMode(false);paint.releaseLoadingPaint();loadingStarted=null;
   }
-  function drawInitialGlobe(globeCamera,width,height,slots,{gridWanted=true,optionalFaults=new Map()}={}){
-    if(gridWanted&&!geometry.prepareGraticule())return null;
+  function drawInitialGlobe(globeCamera,width,height,slots,{optionalFaults=new Map()}={}){
+    // The existing complete territorial/physical pair is sufficient for
+    // the first real draw. Graticule is an optional later refinement.
     loadingStarted??=performance.now();
     if(!paint.setLoadingPaint(slots,initialGlobeLandColor(performance.now()-loadingStarted,reducedMotion())))return null;
     geometry.setLoadingMode(true);
