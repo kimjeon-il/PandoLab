@@ -68,7 +68,7 @@ async function readReference(kind){
 // requestAnimationFrame callbacks as map FPS. Count only real draw calls
 // to the map canvas' default framebuffer, excluding GPU upload targets.
 function installProbe(){
-  const p=WebGL2RenderingContext.prototype,states=new WeakMap();
+  const p=window.WebGL2RenderingContext.prototype,states=new WeakMap();
   let sample=null,glContext=null;
   let replay=null,unexpected=null;
   const audit=e=>{
@@ -80,7 +80,7 @@ function installProbe(){
     unexpected??={type:e.type,onMap:map,replay:replay?.kind??null,time:performance.now()};
   };
   for(const type of ['pointerdown','pointerup','pointermove','pointercancel','wheel','keydown'])
-    addEventListener(type,audit,true);
+    window.addEventListener(type,audit,true);
   function assertNoUnexpected(){
     if(unexpected)throw Error('Unexpected browser input outside the scripted replay: '+JSON.stringify(unexpected));
   }
@@ -144,8 +144,8 @@ function installProbe(){
     sample.events.push(time);sample.pendingInputs.push(time);
     if(Number.isFinite(e.timeStamp)&&e.timeStamp>=0&&e.timeStamp<=time)sample.eventQueue.push(time-e.timeStamp);
   };
-  addEventListener('pointermove',capture,true);
-  addEventListener('wheel',capture,true);
+  window.addEventListener('pointermove',capture,true);
+  window.addEventListener('wheel',capture,true);
   function raf(time){if(sample)sample.raf.push(time);requestAnimationFrame(raf);}
   requestAnimationFrame(raf);
   window.__pandoFrameProbe={
@@ -170,7 +170,7 @@ function installProbe(){
       return {renderer:debug?glContext.getParameter(debug.UNMASKED_RENDERER_WEBGL):glContext.getParameter(glContext.RENDERER),
         vendor:debug?glContext.getParameter(debug.UNMASKED_VENDOR_WEBGL):glContext.getParameter(glContext.VENDOR),
         webgl2:true,unmasked:Boolean(debug),gpuTimerAvailable:Boolean(glContext.getExtension('EXT_disjoint_timer_query_webgl2')),
-        width:glContext.drawingBufferWidth,height:glContext.drawingBufferHeight,devicePixelRatio};
+        width:glContext.drawingBufferWidth,height:glContext.drawingBufferHeight,devicePixelRatio:window.devicePixelRatio};
     },
   };
 }
@@ -236,6 +236,107 @@ async function gesture(page,kind,measure){
     return {dispatched,skipped:0,scheduled:steps,nominalMs:duration,elapsedMs:round(Math.max(0,performance.now()-started)),
       dispatchLatenessP95Ms:percentile(lag,.95),dispatchAckP95Ms:percentile(ack,.95),eventCounts};
   }finally{await cdp.detach();}
+}
+// A cold detail request must not own the camera. Use actual framebuffer
+// submissions and trusted input, including the gaps at both gesture endpoints.
+export async function measureWorldNavigation({browser,baseURL,open,ready,goToCoordinate,kind,delayMs,requireWorld=true}){
+  const [{viewport,deviceScaleFactor}]=profiles;
+  const context=await browser.newContext({baseURL,viewport,deviceScaleFactor,reducedMotion:'no-preference'});
+  try{
+    await context.addInitScript(installProbe);
+    const page=await context.newPage();
+    await open(page,'&perf=1');
+    const info=await page.evaluate(()=>window.__pandoFrameProbe.info());
+    const gpu=classifyGpuEvidence(info,await browserGpuInfo(browser));
+    if(!gpu.hardware)throw Error('Hardware WebGL2 adapter required: '+gpu.reason);
+    await goToCoordinate(page,[10,48],kind==='cold-pan'?7:3.45);
+    await page.waitForFunction(requireWorld=>{
+      const s=window.__PANDOLAB_VIEWER__.rendererStats();
+      return (!requireWorld||s.navigationWorld?.gpuReady&&!s.navigationWorld.displayed)&&s.geometryLod.requested===s.geometryLod.displayed&&
+        !s.loadGate.active&&!s.loadGate.queued&&!s.gpuPairPreparing;
+    },requireWorld,{timeout:90000});
+    let catalogReads=0,packetReads=0;
+    await context.route('**/globe-preview/**',async route=>{
+      if(route.request().url().includes('/globe-preview/catalog/'))catalogReads++;else packetReads++;
+      if(delayMs)await sleep(delayMs);
+      await route.continue().catch(error=>{if(!page.isClosed())throw error;});
+    });
+    const stats=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats());
+    const before=await stats();
+    const input=await gesture(page,kind,true);
+    const sample=await page.evaluate(()=>window.__pandoFrameProbe.end());
+    await ready(page,'final navigation pose',{settled:true,afterFrame:before.frameId});
+    await page.waitForFunction(()=>{
+      const s=window.__PANDOLAB_VIEWER__.rendererStats();
+      return !s.navigationWorld?.displayed&&s.geometryLod.requested===s.geometryLod.displayed;
+    },null,{timeout:30000});
+    const after=await stats();
+    if(!input.eventCounts.matched||!sample.poseDraws.length||after.projectRenderBlocked||after.optionalErrors.length)
+      throw Error('Incomplete navigation replay: '+JSON.stringify([input.eventCounts,after.optionalErrors]));
+    return {kind,delayMs,gpu:gpu.classification,adapter:info.renderer,catalogReads,packetReads,
+      dataPin:await page.evaluate(()=>window.PANDOLAB_BUILD_META.dataRevision),
+      worldFrames:requireWorld?after.navigationWorld.frames-before.navigationWorld.frames:null,
+      firstMapMs:before.navigationWorld?.firstMapAt,worldReadyMs:before.navigationWorld?.readyAt,
+      worldMemory:after.navigationWorld?.memory,residentBytes:after.residency.totalBytes,budgetBytes:after.residency.byteBudget,...summarize(sample)};
+  }finally{await context.close();}
+}
+// Use the same startup drag and visited route for a deployed snapshot and
+// its candidate. All timestamps come from the page's performance time origin.
+export async function measureNavigationRevisit({browser,baseURL,ready,goToCoordinate}){
+  const [{viewport,deviceScaleFactor}]=profiles;
+  const context=await browser.newContext({baseURL,viewport,deviceScaleFactor,reducedMotion:'no-preference'});
+  try{
+    await context.addInitScript(installProbe);
+    await context.addInitScript(()=>{
+      const s=window.__pandoStartupSample={map:null,initialCenter:null,input:null,moved:null};
+      function observe(){
+        const view=document.querySelector('#map canvas')?.__pandoDrawCamera;
+        if(s.map===null&&view&&window.__PANDOLAB_VIEWER__?.initialMapPresented()){
+          s.map=performance.now();s.initialCenter=String(view.center);
+        }
+        if(s.input!==null&&view&&String(view.center)!==s.initialCenter){s.moved=performance.now();return;}
+        requestAnimationFrame(observe);
+      }
+      requestAnimationFrame(observe);
+    });
+    const page=await context.newPage(),reads=[];
+    page.on('response',response=>{
+      if(response.ok()&&response.url().includes('/globe-preview/'))reads.push(response.url());
+    });
+    await page.goto('./?debug=1&perf=1',{waitUntil:'domcontentloaded'});
+    await page.waitForFunction(()=>window.__pandoStartupSample.map!==null,null,{timeout:90000});
+    const rect=await page.locator('#map canvas').first().boundingBox();
+    const x=rect.x+rect.width/2,y=rect.y+rect.height*.45;
+    await page.evaluate(()=>window.__pandoFrameProbe.beginReplay('pan'));
+    await page.mouse.move(x,y);await page.mouse.down();
+    await page.evaluate(()=>{window.__pandoStartupSample.input=performance.now();});
+    await page.mouse.move(x+30,y);
+    await page.waitForFunction(()=>window.__pandoStartupSample.moved!==null);
+    await page.mouse.up();await page.evaluate(()=>window.__pandoFrameProbe.finishReplay({pointerdown:1,pointermove:1,pointerup:1}));
+    const gpu=classifyGpuEvidence(await page.evaluate(()=>window.__pandoFrameProbe.info()),await browserGpuInfo(browser));
+    if(!gpu.hardware)throw Error(gpu.reason);
+    const start=async()=>{
+      await goToCoordinate(page,[10,48],4);
+      await page.waitForFunction(()=>{
+        const s=window.__PANDOLAB_VIEWER__.rendererStats(),w=s.navigationWorld;
+        return (!w||w.gpuReady&&!w.displayed)&&!s.loadGate.active&&!s.loadGate.queued&&!s.gpuPairPreparing;
+      },null,{timeout:90000});
+    };
+    await start();await gesture(page,'pan',false);await ready(page,'visited route',{settled:true});
+    await start();
+    const visited=new Set(reads),offset=reads.length;
+    const input=await gesture(page,'pan',true);
+    const sample=await page.evaluate(()=>window.__pandoFrameProbe.end());
+    await ready(page,'revisited route',{settled:true});
+    if(!input.eventCounts.matched)throw Error('Incomplete revisit input');
+    const result=await page.evaluate(()=>{
+      const {map,input,moved}=window.__pandoStartupSample,s=window.__PANDOLAB_VIEWER__.rendererStats();
+      return {firstMapMs:map,firstMotionMs:moved,firstInputMs:input,firstInputToMotionMs:moved-input,
+        dataPin:window.PANDOLAB_BUILD_META.dataRevision,residentBytes:s.residency.totalBytes,world:s.navigationWorld};
+    });
+    return {...result,revisitRequests:reads.length-offset,repeatResponses:reads.slice(offset).filter(url=>visited.has(url)).length,
+      ...summarize(sample)};
+  }finally{await context.close();}
 }
 async function collectRun({browser,url,profile,kind,open,ready,goToCoordinate,expectedCommit,pin,system}){
   const context=await browser.newContext({baseURL:url,viewport:profile.viewport,deviceScaleFactor:profile.deviceScaleFactor,reducedMotion:'no-preference'});

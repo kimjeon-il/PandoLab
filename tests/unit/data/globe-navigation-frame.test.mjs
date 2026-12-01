@@ -238,6 +238,32 @@ test('LOD bridge submits the resident pose but never certifies it or cancels the
   assert.equal(result.succeeded,true);assert.equal(frame.gpuPairPreparing,false);
   assert.equal(activePhysical,nextPhysical);assert.equal(frame.frame.residentOnly,false);
   assert.deepEqual(events.map(event=>event[0]),['stage','activate','prepare','submit']);
+
+  // Exact detail can take arbitrarily long. A complete, dated world publishes
+  // the latest requested camera and owns its pick geometry in the meantime.
+  const worldBase={plan:[],parts:[]},worldWater={plan:{lod:0,rows:[]},riverChunks:[],spec:publishedPhysical.spec};
+  const world={base:worldBase,physical:worldWater,territories,admission};
+  geometry.prepareWorld=()=>world;
+  surface.prepareWorldGpu=()=>true;
+  surface.activateWorldGpu=()=>{activePhysical=worldWater;};
+  catalogReady=false;residentProof=null;events.length=0;
+  for(const longitude of [35,128,-179]){
+    context.camera=camera(longitude,7);context.view=context.camera.view;
+    assert.equal(run(12+longitude).succeeded,true);
+    assert.equal(frame.frame.camera,context.camera);
+    assert.equal(frame.frame.worldBase,true);
+    assert.equal(frame.frame.pickTerritoryPlan,worldBase.plan);
+    assert.equal(frame.frame.pickPhysicalPlan,worldWater.plan);
+    assert.equal(events.at(-1)[1],context.camera);
+  }
+  context.framePreserved=true;temporal=true;
+  assert.equal(run(200).deferred,true);
+  context.framePreserved=false;temporal=false;
+  catalogReady=true;cpuReady=true;gpuReady=true;events.length=0;
+  assert.equal(run(201).succeeded,true);
+  assert.equal(frame.frame.worldBase,false);
+  assert.equal(frame.frame.camera,context.camera);
+  assert.equal(frame.frame.pickPhysicalPlan,nextPhysical.plan);
 });
 
 const makeCamera=view=>createGlobeCamera(view,viewport);

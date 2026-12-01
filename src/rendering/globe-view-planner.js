@@ -89,19 +89,22 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
   function territorialPlan(prepared,padding,visibility,lod,selection){ const extra = strokePadding(), objectsVisible = visibility?.objectsVisible??state.layerVisibility.objects!==false,
       boundariesVisible = visibility?.bordersVisible??bordersNeeded(), key = territorialContext(prepared,visibility,lod)+'|'+padding+'|'+extra+'|'+selection.key;
     return stableViewQuery(territoryPlans,key,padding,cullAt=>{
-    if (!objectsVisible)return internPlan(stableTerritoryPlans,key,[]);
+      if (!objectsVisible)return internPlan(stableTerritoryPlans,key,[]);
+      const rows=territoryRows(prepared,selection,lod,cullAt(padding),cullAt(padding+extra),boundariesVisible);
+      return internPlan(stableTerritoryPlans,JSON.stringify([key,basePlanKey(rows)]),rows);
+    });
+  }
+  function territoryRows(prepared,selection,lod,cull,strokeCull,boundariesVisible){
     const selectedSlots = new Set(prepared.slots), hidden = new Set(prepared.view?.hiddenBorders??[]);
-    const cull = cullAt(padding);
-    const rows = territorialAssets.plan(cullAt(padding+extra), row => {
+    const rows = territorialAssets.plan(strokeCull, row => {
       if (row.role==='country')return (!row.bounds||cull(row.bounds))&&
         (row.historySlot!==undefined?selectedSlots.has(row.historySlot):!row.slots?.length||row.slots.some(slot => selectedSlots.has(slot)));
       if (!boundariesVisible)return false;
       return row.baseBorder&&(!row.slots?.length||row.slots.some(group => !hidden.has(group)));
     },lod,selection.territorialSource);
     if (boundariesVisible&&prepared.view)
-      rows.push(...territorialAssets.planHistoryBorders(prepared.view, cullAt(padding+extra),lod,selection.territorialSource));
-    return internPlan(stableTerritoryPlans,JSON.stringify([key,basePlanKey(rows)]),rows);
-    });
+      rows.push(...territorialAssets.planHistoryBorders(prepared.view,strokeCull,lod,selection.territorialSource));
+    return rows;
   }
   const combinedCosts=new WeakMap();
   const activeCost=(base,physical)=>{
@@ -192,18 +195,33 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     if(visibility?.riversVisible??state.layerVisibility.rivers!==false)roles.push('river','detail');
     const key=JSON.stringify([prepared.key,identity,!!historyDirectory,padding,margin,lod,territoryRoles,roles,zoomBand(context.catalog,context.catalog.pages)]);
     return stableViewQuery(catalogRequests,key,margin,cullAt=>{
-    const cull=cullAt(padding);
-    const historical=historyDirectory&&objectsVisible?selectGlobeHistoryPages(historyDirectory,prepared,{baseCount:baseSlots.length,cull}):[];
+      return collectPages(prepared,context,historyDirectory,cullAt(padding),lod,view.zoom,territoryRoles,roles);
+    });
+  }
+  const everywhere=()=>true;
+  function worldCatalogRequest(prepared,identity){
+    const historyDirectory=readHistory();
+    const context=identity===spec.physical.identity?spec.physical:historyDirectory?.physicalContexts.find(row=>row.identity===identity);
+    if(!context)throw Error('Missing navigation world physical context');
+    return collectPages(prepared,context,historyDirectory,everywhere,0,Infinity,['country','border','outline'],['water','lake']);
+  }
+  function worldPlan(prepared,selection){
+    const base=territoryRows(prepared,selection,0,everywhere,everywhere,true);
+    const physical=physicalAssets.plan(selection.physicalSource,{zoom:Infinity,lod:0,riversVisible:false});
+    return {base,physical,lod:0,context:territorialContext(prepared,{objectsVisible:true,bordersVisible:true},0),
+      selection,limits:limitsForSelection(selection),cost:activeCost(base,physical)};
+  }
+  function collectPages(prepared,context,historyDirectory,cull,lod,zoom,territoryRoles,roles){
+    const historical=historyDirectory&&territoryRoles.length?selectGlobeHistoryPages(historyDirectory,prepared,{baseCount:baseSlots.length,cull}):[];
     const territorial=selectGlobeSpatialPages(spec.territorialCatalog,{cull,roles:territoryRoles,lod});
-    const physical=selectGlobeSpatialPages(context.catalog,{cull,roles,zoom:view.zoom,lod});
+    const physical=selectGlobeSpatialPages(context.catalog,{cull,roles,zoom,lod});
     const pages=[...historical.map(id=>({kind:'catalog-page',id,spec:historyDirectory.pages[id].spec})),
       ...territorial.map(id=>({kind:'spatial-catalog-page',id,spec:spec.territorialCatalog.pages[id].spec})),
       ...physical.map(id=>({kind:'spatial-catalog-page',id,spec:context.catalog.pages[id].spec}))];
-    const key=JSON.stringify([identity,historical,territorial,physical]);
+    const key=JSON.stringify([context.identity,historical,territorial,physical]);
     return internPlan(stableCatalogRequests,key,{key,historical,territorial,physical,context,pages});
-    });
   }
   const basePlanKey = rows => {let key = planKeys.get(rows); if (key===undefined) {key = globeChunkPlanKey(rows); planKeys.set(rows, key);}return key;};
-  return {currentGeometryLod,basePlanKey,strokePadding,physicalPlan,territorialPlan,territorialContext,activeCost,navigationMargins,
-    admitView,catalogRequest,limitsForSelection,clear:clearViewPlans,clearCatalogSelectionPlans,clearAdmission:()=>{admissionCache=null;}};
+  return {hasWorldLod:lodEnabled,currentGeometryLod,basePlanKey,strokePadding,physicalPlan,territorialPlan,territorialContext,activeCost,navigationMargins,
+    admitView,catalogRequest,worldCatalogRequest,worldPlan,limitsForSelection,clear:clearViewPlans,clearCatalogSelectionPlans,clearAdmission:()=>{admissionCache=null;}};
 }

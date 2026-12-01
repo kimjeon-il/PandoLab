@@ -70,10 +70,62 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   }
 
   let retainedTerritoryPlans=[],retainedPhysicalPlans=[];
+  let world=null,heldWorld=null;
+  function holdWorld(pair){
+    heldWorld=pair;
+    catalog.retainWorld?.(world?.plan?.selection,heldWorld?.admission.selection);
+    retainCpuResources();
+  }
+  // The world lease follows the dated geometry, independently of the viewport.
+  // Its packets use the same verified caches as a foreground selection.
+  function clearWorld(){
+    cancelRequest('navigation-world');
+    world=null;
+    catalog.retainWorld?.(null,heldWorld?.admission.selection);
+    retainCpuResources();
+  }
+  function failWorld(cause){
+    if(!world)return;
+    world.plan=null;world.pair=null;world.error=cause;
+    catalog.retainWorld?.(null,heldWorld?.admission.selection);retainCpuResources();
+    reportOptionalError(cause,'전 세계 저해상도 지도를 준비하지 못했습니다.','PL-THREE-NAVIGATION-WORLD');
+    // A newly requested date may be waiting for this read with no input or animation.
+    invalidate('three-navigation-world-failed');
+  }
+  function prepareWorld(){
+    if(!planner.hasWorldLod||!physical||!features)return null;
+    const identity=physical.spec.identity,source=territories,epoch=readGeneration();
+    if(world?.source===source&&world.identity===identity&&world.epoch===epoch)return world.pair;
+    clearWorld();
+    if(heldWorld?.territories===source&&heldWorld.physical.spec.identity===identity){
+      world={source,identity,epoch,plan:heldWorld.admission,pair:heldWorld,error:null};
+      retainCpuResources();return heldWorld;
+    }
+    const controller=startRequest('navigation-world');
+    const owner=world={source,identity,epoch,plan:null,pair:null,error:null};
+    const current=()=>world===owner&&requestCurrent('navigation-world',controller)&&
+      readGeneration()===epoch&&territories===source&&physical?.spec.identity===identity;
+    (async()=>{
+      const request=planner.worldCatalogRequest(source,identity);
+      const selection=await catalog.prefetch(request,controller.signal,8);
+      if(!current())return;
+      const plan=planner.worldPlan(source,selection);
+      catalog.retainWorld?.(selection,heldWorld?.admission.selection);
+      owner.plan=plan;retainCpuResources();
+      const [base,water]=await preparePair(plan,{}, {signal:controller.signal,priority:8});
+      if(!current())return;
+      owner.pair={base,physical:water,territories:source,admission:plan};
+      invalidate('three-navigation-world-ready');
+    })().catch(cause=>{
+      if(!current())return;
+      failWorld(cause);
+    }).finally(()=>{controller.abort();finishRequest('navigation-world',controller);});
+    return null;
+  }
   function retainCpuResources() {
     if(isDisposed())return;
-    const territorial=[prefetchTerritoryPlan,preparedDate?.base.plan,basePrepared?.plan,pendingView?.base,publishedBase?.plan].filter(Boolean);
-    const water=[prefetchPhysical,preparedDate?.physical.plan,pendingView?.physical,physical?.plan,publishedPhysical?.plan].filter(Boolean);
+    const territorial=[prefetchTerritoryPlan,preparedDate?.base.plan,basePrepared?.plan,pendingView?.base,publishedBase?.plan,world?.plan?.base,heldWorld?.base.plan].filter(Boolean);
+    const water=[prefetchPhysical,preparedDate?.physical.plan,pendingView?.physical,physical?.plan,publishedPhysical?.plan,world?.plan?.physical,heldWorld?.physical.plan].filter(Boolean);
     const same=(a,b)=>a.length===b.length&&a.every((row,i)=>row===b[i]);
     if(!same(retainedTerritoryPlans,territorial)){retainedTerritoryPlans=territorial;territorialAssets.retain(territorial);onRetentionChanged();}
     if(!same(retainedPhysicalPlans,water)){retainedPhysicalPlans=water;physicalAssets.retain(water);onRetentionChanged();}
@@ -399,12 +451,12 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   function clearPendingView(){pendingView=null;pendingViewOptional=false;noteViewportUnplanned();}
   function clearPending(){preparedDate=null;prefetchTerritoryPlan=prefetchPhysical=null;clearPendingView();}
   function restorePublished(){basePrepared=publishedBase;physical=publishedPhysical;paint.markHydroStyle();retainCpuResources();}
-  function dispose(){clearPending();features=basePrepared=publishedBase=physical=publishedPhysical=null;temporalInputs.reset();}
+  function dispose(){heldWorld=null;clearWorld();clearPending();features=basePrepared=publishedBase=physical=publishedPhysical=null;temporalInputs.reset();}
   return Object.freeze({get territories(){return territories;},get activeSlots(){return activeSlots;},get activeSlotByKey(){return activeSlotByKey;},
     get features(){return features;},get basePrepared(){return basePrepared;},get physical(){return physical;},get pendingView(){return pendingView;},get requiredPending(){return !!pendingView&&!pendingViewOptional;},
     get publishedBase(){return publishedBase;},get publishedPhysical(){return publishedPhysical;},get publishedPlanRevision(){return publishedPlanRevision;},
     preparePhysicalContext,prepareDatedTerritories,initialPreviewPair,setTerritorialFeatures,releasePreparedStartupResources,ensureViewportGeometry,publishedCoverage,isRevisitCoverage,coversPreparedPair,
     hasPublishedLod:lod=>publishedLodContext===lodVisitContext()&&Boolean(publishedLods&(1<<lod)),discardObsoleteViewportPreparation,noteViewportUnplanned,
-    retainCpuResources,publish,clearPending,clearPendingView,restorePublished,clearFeatures:()=>{features=null;},
+    retainCpuResources,prepareWorld,clearWorld,holdWorld,failWorld,worldStatus:()=>world?.error?'failed':world?.pair?'decoded':world?'loading':'idle',publish,clearPending,clearPendingView,restorePublished,clearFeatures:()=>{features=null;},
     resetTemporal:()=>temporalInputs.reset(),temporalStats:()=>({...temporalStats,...temporalReuse}),navigationRequestStats:()=>({...navigationRequests,pendingOptional:!!pendingView&&pendingViewOptional}),dispose});
 }

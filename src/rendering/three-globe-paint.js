@@ -184,7 +184,14 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
     borderVisibility:{revision:()=>borderVisibilityRevision,slotRevision:slot=>borderSlotRevisions[slot]??0,visible:slot=>slot<0||slot>=borderCount||borderBytes[slot]!==0},
     setCountryPaint,setHydroPaint,setHiddenBorders,restore,flush,dispose,setLoadingPaint,endLoadingPaint,releaseLoadingPaint,
     ready:()=>countryTextureUploaded&&hydroUploaded&&!countryPendingFull&&!hydroPendingFull&&!countryDirtySlots.size&&!hydroDirtySlots.size&&!borderPaintDirty,
-    setWaterMeshes:rows=>{waterMeshes=rows;waterPaintDirty=true;},
+    setWaterMeshes(rows){
+      waterMeshes=rows;
+      for(const [id,meshes] of rows){
+        const fill=previousWaterStyles[previousWaters.get(id)??0]??0;
+        for(const mesh of meshes)mesh.material.uniforms.surfaceColor.value.set(readPalette().ocean).lerp(hydroTint,fill);
+      }
+      waterPaintDirty=false;
+    },
     invalidateWaterPaint:()=>{waterPaintDirty=true;},
     hydroUploadStats:()=>({...hydroUploadStats})};
 }

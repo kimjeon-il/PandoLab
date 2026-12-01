@@ -1362,7 +1362,7 @@ test('leaving catalog margin coverage joins required pages without waiting for u
   }finally{b.resolve();c.resolve();owner.dispose();ledger.dispose();}
 });
 
-async function withPendingGeometryMargin(run){
+async function withPendingGeometryMargin(run,readWorldCatalog=null){
   const {createGlobeSceneGeometry}=await import('../../../src/rendering/globe-scene-geometry.js');
   const {globeChunkPlanKey,globeChunkSetContains}=await import('../../../src/rendering/globe-view-mesh-assets.js');
   const state={timelineCursor:'1923-11'},baseTerritories={key:'base',slots:[],view:null},requestsMap=new Map();
@@ -1385,7 +1385,9 @@ async function withPendingGeometryMargin(run){
     territorialAssets:{retain:noop,promote:noop,packetState:row=>row===a?'ready':'pending',prepare:async rows=>{reads.push(rows.map(row=>row.key));await Promise.all(rows.map(row=>row===b?bReady.promise:row===c?cReady.promise:row===d?dReady.promise:null));return rows;}},
     physicalAssets:{retain:noop,promote:noop,packetState:()=> 'ready',covers:(a,b)=>a===b,prepare:async plan=>({plan,spec:plan.spec})},
     planner:{admitView:()=>admission,basePlanKey:globeChunkPlanKey,currentGeometryLod:()=>2,territorialContext:()=>admission.context,
-      territorialPlan:()=>admission.base,physicalPlan:()=>water,activeCost:()=>({})},catalog:{prepare:async()=>({}),activate:noop},requests,
+      territorialPlan:()=>admission.base,physicalPlan:()=>water,activeCost:()=>({}),hasWorldLod:!!readWorldCatalog,
+      worldCatalogRequest:()=>({}),worldPlan:(_source,selection)=>({...simple([a]),selection})},
+    catalog:{prepare:async()=>({}),activate:noop,prefetch:readWorldCatalog},requests,
     viewFailures:{clear:noop,allow:()=>true,fail:(_key,fatal)=>fatal?'required':'permanent'},paint,labelContent:{invalidate:noop,pendingCountrySlots:()=>0},
     initialize:async()=>true,readGeneration:()=>1,isDisposed:()=>false,
     readFrame:()=>({ready,acceptedTerritories:baseTerritories,publishedMonth:state.timelineCursor,lastAdmission:admission}),
@@ -1399,6 +1401,24 @@ async function withPendingGeometryMargin(run){
       setView:(...plans)=>admission=admit(...plans)});
   }finally{bReady.resolve();cReady.resolve();dReady.resolve();geometry.dispose();}
 }
+
+test('a dated navigation world wakes an idle frame on failure and ignores late superseded reads',async()=>{
+  const reads=[];
+  await withPendingGeometryMargin(async({geometry,errors,wakeups,settle})=>{
+    geometry.prepareWorld();
+    const failure=Error('unavailable catalog page');
+    reads[0].reject(failure);await settle();
+    assert.equal(geometry.worldStatus(),'failed');
+    assert.deepEqual(errors,[failure]);assert.ok(wakeups.includes('three-navigation-world-failed'));
+    geometry.clearWorld();geometry.prepareWorld();
+    geometry.clearWorld();geometry.prepareWorld();
+    reads[1].resolve({key:'superseded'});await settle();
+    assert.equal(geometry.worldStatus(),'loading');
+    reads[2].resolve({key:'current'});await settle();
+    assert.equal(geometry.prepareWorld().admission.selection.key,'current');
+    assert.equal(wakeups.filter(reason=>reason==='three-navigation-world-ready').length,1);
+  },()=>{const read=Promise.withResolvers();reads.push(read);return read.promise;});
+});
 
 test('covered navigation wakes GPU staging for a useful ring and caches a superseded ring',async()=>{
   for(const keepRing of [true,false]){

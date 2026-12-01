@@ -143,8 +143,8 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
         spatialStats.submittedSegments!==stats.submittedSegments)appearanceRevision++;
     lastLabelHit=labelHit;spatialStats=stats;visibleDrawCalls=renderer.info.render.calls;return true;
   }
-  function drawResident(globeCamera,width,height,rows,parts,keepOutlines=false,keepLabels=false,optionalFaults=new Map()){
-    if(!geometry.hasActivePair(rows,parts)||!paint.ready())return false;
+  function drawResident(globeCamera,width,height,rows,parts,keepOutlines=false,keepLabels=false,optionalFaults=new Map(),flushPaint=false){
+    if(!geometry.hasActivePair(rows,parts)||!flushPaint&&!paint.ready())return false;
     const prepared=prepareDraw(globeCamera,width,height,false,optionalFaults,true,keepOutlines,keepLabels);
     return Boolean(prepared&&submitPreparedDraw(prepared));
   }
@@ -156,7 +156,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,
     hasActivePair:geometry.hasActivePair,hasActivePhysical:geometry.hasActivePhysical,
     drawInitialGlobe,releaseInitialGlobe,reducedMotion,beginGpuFrame,noteGpuFrame:gpuFrameBudget.noteFrame,
-    prepareGpuPair:geometry.prepareGpuPair,prepareGpuLookaheadItem:geometry.prepareGpuLookaheadItem,
+    prepareGpuPair:geometry.prepareGpuPair,prepareWorldGpu:geometry.prepareWorldGpu,worldMemory:geometry.worldMemory,activateWorldGpu:geometry.activateWorldGpu,clearWorldGpu:geometry.clearWorldGpu,prepareGpuLookaheadItem:geometry.prepareGpuLookaheadItem,
     commitGpuActivations:geometry.commitGpuActivations,cancelGpuActivations:geometry.cancelGpuActivations,commitGpuPublication:geometry.commitGpuPublication,
     observeLodPublication:geometry.observeLodPublication,clearLodRetention:geometry.clearLodRetention,
     gpuFrameStats:()=>({...gpuFrameBudget.stats(),preparation:gpuPreparation.stats(),size:deferredSize.stats()}),hasDeferredGpuWork:gpuFrameBudget.hasDeferred,gpuLookaheadStats:gpuFrameBudget.speculativeStats,

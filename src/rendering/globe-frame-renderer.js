@@ -16,6 +16,23 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
   const lineFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-line-memory-recovered')});
   const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0,lodTransitionPreviewFrames:0,lodTransitionHeldFrames:0,spatialTransitionPreviewFrames:0,spatialTransitionHeldFrames:0,recoveryPreviewFrames:0,recoveryResidentFrames:0,recoveryResidentFinishes:0,recoveryDrawFailures:0,eagerLodPreparations:0,exactLodAdmissions:0,eagerSpatialPreparations:0,exactSpatialAdmissions:0,independentResidentFrames:0,retainedGpuStages:0};
   let drawnFrame=null,lastAdmission=null,gpuStagePair=null,recoveryPair=null,drawCount=0;
+  let worldCandidate=null,worldReady=false,worldFrames=0,worldReadyAt=null;
+  let heldWorld=null;
+  function holdTemporalWorld(month,pick){
+    if(heldWorld||!worldReady||!worldCandidate)return;
+    const {lastCamera,viewport}=readContext();
+    heldWorld={pair:worldCandidate,month,pick,camera:lastCamera,viewport};
+    geometry.holdWorld(worldCandidate);
+  }
+  function releaseTemporalWorld(){
+    if(!heldWorld)return;
+    heldWorld=null;geometry.holdWorld(null);
+    readContext().surface?.clearWorldGpu(worldCandidate);
+  }
+  function clearWorldGpu(keep=null){
+    worldCandidate=null;worldReady=false;worldReadyAt=null;
+    readContext().surface?.clearWorldGpu?.(keep);
+  }
   let initialGlobeFrame=null,initialGlobeDrawCount=0,initialGlobeFailureContext=-1;
   const noSlots=Object.freeze([]);
   function ensureLineLayer(surface,name, wanted, has, install, row, label,priority=2) {
@@ -123,23 +140,59 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
         reportOptionalError(cause,'초기 지도 미리보기 준비 실패','PL-THREE-DRAFT');return false;
       }
     }
-    const residentDraw=({drawCamera=camera,admission=lastAdmission,bridge=false,basePrepared=geometry.publishedBase,physical=geometry.publishedPhysical}={})=>{
-      if(!canRetainPublishedWorld()||!surface||!drawCamera||!viewport||frame.projectGeneration!==generation||
+    // Do not compete with the startup viewport. Once it is on screen,
+    // prepare a dated, complete globe independently of the moving detail window.
+    const dated=ready&&presentation.temporalPending()&&presentation.ticket?.kind==='view';
+    const dateSourceReady=dated&&presentation.countrySourceAdmitted(geometry.territories.key)&&!requests.has('territory-apply');
+    if(ready&&!lost&&!error&&frame.projectGeneration===generation&&(canRetainPublishedWorld()||dateSourceReady)){
+      const pair=geometry.prepareWorld?.()??null;
+      if(pair!==worldCandidate){clearWorldGpu(heldWorld?.pair);worldCandidate=pair;}
+      if(pair&&!worldReady){
+        try{
+          worldReady=surface.prepareWorldGpu(pair);
+          if(worldReady)worldReadyAt=performance.now();
+          else invalidate('three-navigation-world-gpu-pending');
+        }catch(cause){
+          clearWorldGpu(heldWorld?.pair);geometry.failWorld(cause);
+        }
+      }
+    }
+    const residentDraw=({drawCamera=camera,admission=lastAdmission,bridge=false,basePrepared=geometry.publishedBase,physical=geometry.publishedPhysical,admitDate=false}={})=>{
+      if((!admitDate&&!canRetainPublishedWorld())||!surface||!drawCamera||!viewport||frame.projectGeneration!==generation||
         paint.needsUpdate()||!surface.hasActivePair(basePrepared.parts,physical,geometry.territories.view))return false;
       const keepLabels=prepareFrameLabels(readLabelLimit(),true,!optionalPressureBlocked,drawCamera);
       const keepOutlines=prepareFrameOutlines(admission,activeCost(basePrepared.plan,physical.plan),!optionalPressureBlocked,
         bridge?{camera:drawCamera,residentOnly:true}:undefined);
       const drawn=metrics.run(bridge?'three.lod-transition-preview':'three.resident-submit',()=>surface.drawResident(drawCamera,viewport.width,viewport.height,basePrepared.parts,physical,
-        keepOutlines,keepLabels,optionalFaults));
+        keepOutlines,keepLabels,optionalFaults,basePrepared===worldCandidate?.base));
       if(!drawn&&gpuWorkDeferred())invalidate('three-gpu-frame-work-pending');
       return drawn;
     };
+    function drawWorld(admitDate){
+      const {base:worldBase,physical,admission}=worldCandidate;
+      const changed=!surface.hasActivePhysical(physical);
+      if(!surface.hasActivePair(worldBase.parts,physical,worldCandidate.territories.view))surface.activateWorldGpu(worldCandidate);
+      if(changed)paint.markHydroStyle();
+      if(paint.needsUpdate())paint.updatePaint(surface,{activeSlots:geometry.activeSlots,
+        activeSlotByKey:geometry.activeSlotByKey,features:geometry.features,bordersNeeded});
+      if(!residentDraw({basePrepared:worldBase,physical,admission,admitDate}))return null;
+      worldFrames++;
+      return completeFrame(worldBase,physical,!admitDate,true);
+    }
     const previewResult=(pose,lod)=>({camera:pose,viewport,frameId:frame.frameId,generation,contextRevision,lod});
     // A bridge redraws only a fully covered pose in the published tier,
     // whether the target crosses a LOD threshold or a spatial boundary.
     // The latest requested pose remains the only preparation target.
     const defer = (navigationWait=false,pair=null,alreadyActive=false) => {
       recoveryPair=null;
+      // Pending detail may never constrain camera motion. Publish the same
+      // pose and pick data as the pixels drawn, and leave exact staging intact.
+      if(navigationWait&&worldReady&&worldCandidate&&!framePreserved&&!presentation.temporalPending()&&canRetainPublishedWorld()&&
+        worldCandidate.territories===geometry.territories&&frame.projectGeneration===generation&&
+        presentation.canPresentVisualFrame(frame)){
+        const submitted=drawWorld(false);
+        if(submitted)return submitted;
+      }
       let previewRendered=drawDraft(pair,alreadyActive),transitionPreview=null;
       if(navigationWait&&ready&&!framePreserved&&!presentation.temporalPending()&&!error&&!lost&&geometry.publishedPhysical){
         const lod=geometry.publishedPhysical.plan.lod,lodChange=currentGeometryLod()!==lod;
@@ -162,7 +215,44 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       return {...base,deferred:true,previewRendered,transitionPreview,navigationDeferred:navigationWait&&ready&&!framePreserved&&!presentation.temporalPending()};
     };
     const viewportFailure=checkViewportFailure();
-    if(viewportFailure==='draft')return defer();
+    if(dated&&(heldWorld||planner.hasWorldLod)&&!lost&&!error&&frame.projectGeneration===generation){
+      if(dateSourceReady&&worldReady&&worldCandidate?.territories===geometry.territories){
+        presentation.markTemporalFrame(frame);
+        if(presentation.canPresentVisualFrame(frame)){
+          styles.sync();paint.refreshPalette(surface);
+          const draw=drawWorld(true);
+          if(draw)return draw;
+          invalidate('three-dated-world-paint');
+          return defer();
+        }
+      }
+      if(geometry.worldStatus?.()==='failed'&&dateSourceReady){
+        // Keep the last coherent date until the timeline owner handles rollback.
+        presentation.failTemporalPresentation(Error('Dated navigation world unavailable'));
+      }
+      if(!heldWorld||heldWorld.camera===camera&&heldWorld.viewport===viewport)return defer();
+      // Only move the previously displayed scene. Its label candidates and
+      // material textures still belong to the old date until drawWorld commits.
+      const held=heldWorld.pair;
+      if(!surface.hasActivePair(held.base.parts,held.physical,held.territories.view))surface.activateWorldGpu(held);
+      const labels=!optionalFaults.has('labels')&&optionalWork('labels',()=>{
+        surface.prepareLabels(camera,viewport.width,viewport.height,false,readLabelLimit(),{moving:true});
+        return true;
+      },false);
+      if(surface.drawResident(camera,viewport.width,viewport.height,held.base.parts,held.physical,true,labels,optionalFaults,true)){
+        heldWorld.camera=camera;heldWorld.viewport=viewport;drawCount++;input.onFramePresented();
+        const pick=heldWorld.pick;
+        const datedPick=pick&&{frame,camera,viewport,generation,contextRevision,month:heldWorld.month,territories:held.territories,
+          basePrepared:held.base,physical:held.physical,pickTerritoryPlan:held.base.plan,pickPhysicalPlan:held.physical.plan,
+          visibleSlots:pick.visibleSlots,lakesVisible:pick.lakesVisible,riversVisible:pick.riversVisible,
+          hydroVisibilityKey:pick.hydroVisibilityKey,riverChunks:noSlots,labelHit:surface.labels.hitSnapshot()};
+        return {...base,deferred:true,previewRendered:true,datedPreview:true,datedPick,
+          transitionPreview:{...previewResult(camera,0),month:heldWorld.month}};
+      }
+      if(gpuWorkDeferred())invalidate('three-held-world-paint');
+      return defer();
+    }
+    if(viewportFailure==='draft')return defer(worldReady);
     if(viewportFailure==='hold'){
       input.onFrameUnavailable();
       return {...base,deferred:true};
@@ -176,7 +266,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     }
     const moving=ready&&input.isMoving()&&!framePreserved&&!presentation.temporalPending();
     optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();setOptionalBlocked(optionalPressureBlocked);
-    const completeFrame=(basePrepared,physical,residentOnly=false)=>{
+    function completeFrame(basePrepared,physical,residentOnly=false,worldBase=false){
       recoveryPair=null;
       if(gpuWorkDeferred())invalidate('three-gpu-frame-work-pending');
       drawCount++;
@@ -185,14 +275,14 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
         pickTerritoryPlan:basePrepared.plan,pickPhysicalPlan:physical.plan,
         labelHit:surface.labels.hitSnapshot(),lakesVisible:state.layerVisibility.lakes!==false,
         riversVisible:state.layerVisibility.rivers!==false,generation,contextRevision,month:state.timelineCursor,
-        hydroVisibilityKey:styles.hydroVisibilityKey(),residentOnly};
+        hydroVisibilityKey:styles.hydroVisibilityKey(),residentOnly,worldBase};
       return {...base,succeeded:true,presentationReady:true};
     };
     // Recovery previews use a complete active pair and never publish a
     // synthetic camera or picking snapshot. The final exact target follows
     // the normal canonical path. No preview may wait for more resources.
     function drawRecovery(basePrepared,physical,draw){
-      if(!moving||optionalPressureBlocked||!canRetainPublishedWorld()||
+      if(worldReady||!moving||optionalPressureBlocked||!canRetainPublishedWorld()||
           !surface.hasActivePair(basePrepared.parts,physical,geometry.territories.view))return null;
       const recovery=metrics.run('three.navigation-recovery-coverage',()=>prepareNavigationRecovery(basePrepared,physical));
       if(!recovery)return null;
@@ -417,10 +507,11 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       memoryOverBudget:plan.memoryOverBudget,guardPadding:plan.guardPadding,margin:plan.margin.cost};
   }
   function retry(){initialGlobeFailureContext=-1;lineFailures.clear();}
-  function reset(){lineFailures.clear();drawnFrame=lastAdmission=null;gpuStagePair=recoveryPair=null;initialGlobeFrame=null;initialGlobeFailureContext=-1;}
-  return Object.freeze({renderFrame,prepareRequiredViewportGeometry,retry,reset,discard:()=>{drawnFrame=null;},
+  function reset(){releaseTemporalWorld();clearWorldGpu();lineFailures.clear();drawnFrame=lastAdmission=null;gpuStagePair=recoveryPair=null;initialGlobeFrame=null;initialGlobeFailureContext=-1;}
+  return Object.freeze({renderFrame,clearWorldGpu,holdTemporalWorld,releaseTemporalWorld,prepareRequiredViewportGeometry,retry,reset,discard:()=>{drawnFrame=null;},
     clearAdmission:()=>{lastAdmission=null;recoveryPair=null;},clearGpuPair:()=>{gpuStagePair=recoveryPair=null;},
     get frame(){return drawnFrame;},get lastAdmission(){return lastAdmission;},get gpuPairPreparing(){return Boolean(gpuStagePair);},
+    worldStats:()=>({cpu:geometry.worldStatus?.(),gpuReady:worldReady,readyAt:worldReadyAt,memory:worldReady?readContext().surface.worldMemory?.(worldCandidate):null,frames:worldFrames}),
     stats:()=>({drawCount,initialGlobeFrame,renderMemoryPlan:memoryPlanStats(),navigation:{...navigationStats,
       basePending:geometry.pendingView?.base.length??0,physicalPending:geometry.pendingView?.physical.rows.length??0,catalogPending:catalog.pending?.pages.length??0}})});
 }

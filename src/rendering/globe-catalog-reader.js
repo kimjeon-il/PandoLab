@@ -13,7 +13,7 @@ const emptySelection=Object.freeze({key:null,pages:[],territorialSource:null,phy
 /** Own the active descriptor set and its single supersedable viewport read. */
 export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
   readHistory,readScene,onChanged,onRequiredError,onOptionalError,invalidate,onRequiredReady=()=>{}}){
-  const activeKey={},preparedKey={},standby=new Map(),speculativeStandby=new Set(),selectionBuilds=new Map();
+  const worldKey={},activeKey={},preparedKey={},standby=new Map(),speculativeStandby=new Set(),selectionBuilds=new Map();
   const speculativeCatalogLimit=Math.min(cacheBudget.neighborBytes,Math.floor(cacheBudget.totalRenderBytes*.04));
   const pages=createRenderPacketCache({byteBudget:cacheBudget.neighborBytes,entryLimit:64,residency,
     ...GLOBE_NAVIGATION_CACHE_REUSE,speculativeByteBudget:Math.floor(speculativeCatalogLimit/2),speculativeEntryLimit:96,estimateExtraBytes:value=>value.estimatedBytes});
@@ -51,7 +51,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     residency.remove(selection);
   }
   function keepStandby(selection,{speculative=false}={}){
-    if(!selection.key||!selection.bytes||selection===active||selection===preparedSelection)return false;
+    if(!selection.key||!selection.bytes||selection===active||selection===preparedSelection||worldSelections.has(selection))return false;
     const prior=standby.get(selection.key);
     // Speculation must not replace a catalog already used by the viewer.
     if(prior===selection||speculative&&prior&&!speculativeStandby.has(prior))return false;
@@ -191,7 +191,19 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     if(selection&&keepStandby(selection,{speculative:true}))counters.prefetchSelections++;
     return selection;
   }
-  function clearPrepared(){prepareRevision++;preparedSelection=null;residency.remove(preparedKey);}
+  let worldSelections=new Set();
+  function syncWorldLease(){
+    let bytes=0;
+    for(const selection of worldSelections)if(selection!==active&&selection!==preparedSelection)bytes+=selection.bytes;
+    if(bytes)residency.set(worldKey,{protected:true,extraBytes:bytes});
+    else residency.remove(worldKey);
+  }
+  function retainWorld(candidate,displayed){
+    worldSelections=new Set([candidate,displayed].filter(Boolean));
+    for(const selection of worldSelections)dropStandby(selection);
+    syncWorldLease();
+  }
+  function clearPrepared(){prepareRevision++;preparedSelection=null;residency.remove(preparedKey);syncWorldLease();}
   async function prepareCatalogSelection(prepared,identity,signal,priority=20,claim=null,visibility=null){
     const required=!claim&&priority>=10,revision=required?++prepareRevision:prepareRevision;
     for(;;){
@@ -209,7 +221,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
       if(!selection)return null;
       if(catalogCovers(selection,catalogRequest(prepared,identity,visibility,0))){
         if(required&&revision===prepareRevision&&selection!==active&&selection!==preparedSelection){
-          dropStandby(selection);preparedSelection=selection;residency.set(preparedKey,{protected:true,extraBytes:selection.bytes});
+          dropStandby(selection);preparedSelection=selection;residency.set(preparedKey,{protected:true,extraBytes:selection.bytes});syncWorldLease();
         }
         return selection;
       }
@@ -222,7 +234,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     const previous=active;dropStandby(selection);active=selection;
     if(selection.bytes)residency.set(activeKey,{protected:true,extraBytes:selection.bytes});
     else residency.remove(activeKey);
-    keepStandby(previous);onChanged();
+    syncWorldLease();keepStandby(previous);onChanged();
   }
   function cancel(){
     const previous=pending;pending=null;marginFailures.clear();clearPrepared();
@@ -367,11 +379,11 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     if(keepStandby(selection,{speculative:true}))counters.prefetchSelections++;
     counters.cacheOnlyPrefetchHits++;return selection;
   }
-  return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,warmSelection,warmCachedSelection,peekSelection,ensure,activate,cancel,clearPrepared,
+  return {prepare:prepareCatalogSelection,prefetch:readCatalogSelection,retainWorld,warmSelection,warmCachedSelection,peekSelection,ensure,activate,cancel,clearPrepared,
     reset(){cancel();activate(emptySelection);clearStandby();},clearFailure:marginFailures.clear,
     get active(){return active;},get pending(){return pending?.request??null;},get requiredPending(){return !!pending&&!pending.optional;},
     cancelUnused:pages.cancelUnused,stats:()=>({cache:pages.stats(),activePages:active.pages.length,activeBytes:active.bytes,preparedBytes:preparedSelection?.bytes??0,standbySelections:standby.size,speculativeSelections:speculativeStandby.size,speculativeSelectionBytes,speculativeCatalogLimit,pendingSelectionBuilds:selectionBuilds.size,...counters}),
-    dispose(){cancel();clearStandby();pages.dispose();residency.remove(activeKey);active=emptySelection;}};
+    dispose(){cancel();retainWorld(null);clearStandby();pages.dispose();residency.remove(activeKey);active=emptySelection;}};
 }
 
 /** Immutable historical identity and directory owner; arrays remain stable for paint and labels. */

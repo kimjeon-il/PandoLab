@@ -1348,6 +1348,119 @@ test('Viewer A/B frame benchmark',async({browser,baseURL},testInfo)=>{
 });
 
 
+test('The displayed month keeps moving while the next dated globe is preparing',async({page})=>{
+  await open(page);
+  await page.waitForFunction(()=>window.__PANDOLAB_VIEWER__.rendererStats().navigationWorld.gpuReady);
+  const initial=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame);
+  let release;
+  const held=new Promise(resolve=>{release=resolve;});
+  await page.route('**/globe-preview/**',async route=>{
+    await held;
+    if(!route.request().failure())await route.fallback();
+  });
+  const date=month(page,'1923-11');
+  try{
+    await page.waitForFunction(()=>window.__PANDOLAB_VIEWER__.rendererStats().temporalPresentationPending);
+    const canvas=page.locator('#map canvas').first(),rect=await canvas.boundingBox();
+    const x=rect.x+rect.width*.5,y=rect.y+rect.height*.45;
+    await page.mouse.move(x,y);await page.mouse.down();
+    await page.mouse.move(x+rect.width*.13,y,{steps:10});
+    const moved=await page.waitForFunction(month=>{
+      const s=window.__PANDOLAB_VIEWER__.rendererStats(),p=s.transitionPreview;
+      if(p?.month!==month||s.presentedFrame.month!==month)return null;
+      const pixels=document.querySelector('#map canvas').__pandoDrawCamera;
+      return pixels?.center.every((value,i)=>value===p.camera.center[i])?p.camera:null;
+    },initial.month);
+    expect((await moved.jsonValue()).center).not.toEqual(initial.camera.center);
+    await page.mouse.up();
+  }finally{release();await date;}
+  const final=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats());
+  expect(final.presentedFrame.month).toBe('1923-11');
+  expect(final.navigationWorld.gpuReady).toBe(true);
+  expect(final.transitionPreview).toBeNull();
+});
+
+test('The coarse globe picks at the displayed camera until exact geometry catches up',async({page})=>{
+  await open(page);
+  await page.waitForFunction(()=>window.__PANDOLAB_VIEWER__.rendererStats().navigationWorld.gpuReady);
+  let release;
+  const held=new Promise(resolve=>{release=resolve;});
+  const pattern='**/globe-preview/catalog/**';
+  await page.route(pattern,async route=>{
+    await held;
+    // The viewport owner can abort a superseded page during the hold.
+    if(!route.request().failure())await route.fallback();
+  });
+  const ant=[20,-85];
+  try{
+    await goToCoordinate(page,ant,7);
+    await page.waitForFunction(()=>window.__PANDOLAB_VIEWER__.rendererStats().navigationWorld.displayed);
+    await clickGeographicPoint(page,ant);
+    await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref=>ref.id))).toContain('ATA');
+    expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryLod.displayed)).toBe(0);
+  }finally{release();}
+  await page.waitForFunction(()=>{
+    const s=window.__PANDOLAB_VIEWER__.rendererStats();
+    return !s.navigationWorld.displayed&&s.geometryLod.displayed===s.geometryLod.requested;
+  });
+  const result=await page.evaluate(()=>({selection:window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref=>ref.id),
+    center:window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame.camera.center}));
+  expect(result.selection).toContain('ATA');expect(result.center).toEqual(ant);
+});
+
+test('Compare startup motion and revisited geometry with the deployed snapshot',async({browser,baseURL})=>{
+  const reference=process.env.PANDOLAB_NAVIGATION_REFERENCE_URL;
+  test.skip(process.env.PANDOLAB_BENCHMARK_CAPTURE!=='1'||!reference,'Local paired navigation capture required');
+  test.setTimeout(12*60*1000);
+  expect(new URL(reference).hostname).toBe('127.0.0.1');
+  const {measureNavigationRevisit}=await import('./frame-benchmark.mjs');
+  const urls={reference,candidate:baseURL};let pin=null;
+  for(let repeat=1;repeat<=3;repeat++){
+    for(const build of repeat%2?['reference','candidate']:['candidate','reference']){
+      const row=await measureNavigationRevisit({browser,baseURL:urls[build],ready,goToCoordinate});
+      pin??=row.dataPin;expect(row.dataPin).toBe(pin);
+      console.log('[navigation-revisit]',JSON.stringify({build,repeat,...row}));
+    }
+  }
+});
+
+test('Cold navigation presents the requested globe camera while detail is loading',async({browser,baseURL})=>{
+  test.skip(process.env.PANDOLAB_BENCHMARK_CAPTURE!=='1','Explicit hardware navigation measurement required');
+  test.setTimeout(12*60*1000);
+  const {measureWorldNavigation}=await import('./frame-benchmark.mjs');
+  const results=[];
+  for(const delayMs of [0,250])for(const kind of ['cold-pan','lod-zoom']){
+    for(let repeat=1;repeat<=3;repeat++){
+      const row=await measureWorldNavigation({browser,baseURL,open,ready,goToCoordinate,kind,delayMs});
+      console.log('[world-navigation]',JSON.stringify({...row,repeat}));results.push(row);
+    }
+  }
+  for(const row of results){
+    // At normal speed exact detail can arrive before it is first needed.
+    // Under injected I/O latency exercise the resident scene in every replay.
+    expect(row.catalogReads+row.packetReads,row.kind).toBeGreaterThan(0);
+    if(row.delayMs)expect(row.worldFrames,row.kind).toBeGreaterThan(0);
+    expect(row.maxPoseGapMs,row.kind+' delay '+row.delayMs).toBeLessThanOrEqual(100);
+  }
+});
+
+for(const delayMs of [0,250])test('Reference globe navigation with '+delayMs+' ms request delay',async({browser,baseURL,request})=>{
+  const reference=process.env.PANDOLAB_NAVIGATION_REFERENCE_URL;
+  test.skip(process.env.PANDOLAB_BENCHMARK_CAPTURE!=='1'||!reference,'Local paired navigation capture required');
+  test.setTimeout(8*60*1000);
+  expect(new URL(reference).hostname).toBe('127.0.0.1');
+  const metadata=await request.get(new URL('./assets/js/build-meta.js',baseURL).href);
+  expect(metadata.ok()).toBe(true);
+  const pin=(await metadata.text()).match(/"dataRevision"\s*:\s*"([^"]+)"/)?.[1];
+  expect(pin).toBeTruthy();
+  const {measureWorldNavigation}=await import('./frame-benchmark.mjs');
+  for(const kind of ['cold-pan','lod-zoom'])for(let repeat=1;repeat<=3;repeat++){
+    const row=await measureWorldNavigation({browser,baseURL:reference,open,ready,goToCoordinate,kind,delayMs,requireWorld:false});
+    expect(row.dataPin).toBe(pin);
+    console.log('[navigation-reference]',JSON.stringify({...row,repeat}));
+  }
+});
+
 test('Three globe preserves cached geographic labels during small covered drags',async({page})=>{
   await page.emulateMedia({reducedMotion:'reduce'});
   await open(page);
