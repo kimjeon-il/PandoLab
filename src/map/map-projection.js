@@ -12,13 +12,6 @@ export function createMapProjection() {
     dependencies = ports;
   }
 
-  function ringRepresentativePoint(ring) {
-    if (!ring?.length) return [0, 0];
-    let x = 0, y = 0, n = Math.max(1, ring.length - 1);
-    for (let i = 0; i < n; i += 1) { x += ring[i][0]; y += ring[i][1]; }
-    return [x / n, y / n];
-  }
-
   // A read adapter around the session's active globe camera.
   const mapProject = coordinate => projectVisibleCoordinate(coordinate);
   mapProject.invert = point => screenToGeo(point);
@@ -122,7 +115,6 @@ export function createMapProjection() {
     projectVisibleCoordinate,
     projectionLayoutMetrics,
     refreshMapLayoutMetrics,
-    ringRepresentativePoint,
     screenToGeo,
   });
 }

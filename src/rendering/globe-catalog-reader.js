@@ -147,13 +147,6 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
       const synchronous=assembleReadySelection(request,priority);
       if(synchronous)return synchronous;
     }
-    // Required pages may exceed a heuristic allowance, but the load gate
-    // still bounds real in-flight allocations.
-    if(claim){
-      const missing=request.pages.filter(page=>!pages.has(page.kind+':'+page.spec.sha256));
-      if(!pages.canSpeculate(catalogBytes(missing),missing.length))return null;
-      for(const page of missing)if(!claim(page.spec,page.kind))return null;
-    }
     // Each caller leases the same packet reads independently. Share the
     // expensive descriptor assembly too, without tying its lifetime to
     // whichever caller happened to start first.
@@ -163,13 +156,30 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     else counters.joinedSelections++;
     build.users++;
     try{
-      const results=await Promise.all(request.pages.map(page=>readCatalogPage(page,signal,priority)));
-      signal?.throwIfAborted();
-      if(build.selection)return build.selection;
-      if(catalogCovers(active,request))return build.selection=active;
-      const ready=findStandby(request);
-      if(ready)return build.selection=ready;
-      return build.selection=assembleSelection(request,results);
+      const results=new Array(request.pages.length),physicalStart=request.historical.length+request.territorial.length;
+      for(;;){
+        signal?.throwIfAborted();
+        if(build.selection)return build.selection;
+        if(catalogCovers(active,request))return build.selection=active;
+        const ready=findStandby(request);
+        if(ready)return build.selection=ready;
+        const needed=[];
+        {
+          // Borrow only currently resident sources at assembly. If their
+          // owner retires during I/O, the next pass reads the missing half.
+          const sources=reusableSources(request);
+          for(let i=0;i<results.length;i++){
+            if(!results[i]&&!(i<physicalStart?sources.territory:sources.physical))needed.push(i);
+          }
+          if(!needed.length)return build.selection=assembleSelection(request,results,sources);
+        }
+        if(claim){
+          const missing=needed.map(i=>request.pages[i]).filter(page=>pages.packetState(page.kind+':'+page.spec.sha256)==='missing');
+          if(!pages.canSpeculate(catalogBytes(missing),missing.length))return null;
+          for(const page of missing)if(!claim(page.spec,page.kind))return null;
+        }
+        await Promise.all(needed.map(async i=>{results[i]=await readCatalogPage(request.pages[i],signal,priority);}));
+      }
     }finally{
       if(--build.users===0&&selectionBuilds.get(buildKey)===build)selectionBuilds.delete(buildKey);
     }
@@ -263,6 +273,18 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
     if(covered&&(scene.ready===false||requiredOnly))return active;
     const {guard,padded}=navigationCatalogRequests(prepared,identity,null,needed,scene,true);
     if(catalogCovers(active,guard))return active;
+    // A warmed subset of the requested margin can unlock nearby geometry
+    // immediately. Only promote a strict superset of the entire active view.
+    if(covered&&speculativeStandby.size){
+      let wider=active;
+      for(const candidate of speculativeStandby){
+        if(candidate.pages.length>wider.pages.length&&catalogCovers(candidate,active)&&catalogCovers(padded,candidate))wider=candidate;
+      }
+      if(wider!==active){
+        activate(wider);counters.cachedMarginHits++;
+        if(catalogCovers(active,guard))return active;
+      }
+    }
     // A covered viewport has no deadline for its optional margin. Do not
     // restart an already admitted read just because the guard moved.
     if(covered&&pending&&sameContext(pending)&&!scene.recovering&&!scene.temporalPending){

@@ -8,6 +8,21 @@ import {globeRayIntersectsBounds,createGlobePacketIndex,pickGlobeSlotsCooperativ
 import { createObjectPicking } from '../../../src/map/object-picking.js';
 import { normalizeObjectRef } from '../../../src/document/object-ref-identity.js';
 
+test('country and subunit label keys resolve to canonical entities across document changes',async()=>{
+ const {createTerritorialScopeResolver}=await import('../../../src/document/territorial-scope.js');
+ const {builtinSubunitId}=await import('../../../src/document/territorial-display-identity.js');
+ const childId=builtinSubunitId('GUF');
+ const general=id=>({id,properties:{entityKind:'general'}});
+ const child={id:childId,properties:{entityKind:'general',parentId:'FRA',metadata:{builtinSubunit:{sourceCountryId:'GUF'}}}};
+ let entities=[general('FRA'),child];
+ const scope=createTerritorialScopeResolver({entityRepository:{list:()=>entities,get:id=>entities.find(row=>row.id===id)}});
+ assert.equal(scope.labelReferences().get('GUF').id,childId);
+ entities=[...entities,general('GUF')];
+ const refs=scope.labelReferences();
+ assert.equal(refs.get('GUF').id,'GUF');
+ assert.equal(refs.get('territorial:entity:'+childId).id,childId);
+});
+
 test('picking returns overlapping visible slots, excludes the far side and skips a hidden slot', async () => {
   const row = (id, lon) => ({ id, geometry: { id, version: 1 },
     vertices: Float64Array.of(lon - 1, -1, lon + 1, -1, lon, 1), indices: Uint32Array.of(0, 1, 2) });
@@ -91,7 +106,7 @@ test('accepted-frame river picking admits Core identities and discards supersede
  const empty=createGlobePacketIndex([],()=>null);
  let sample={camera,waterIndex:empty,lakeIndex:empty,countryIndex:empty,
   riverIndex:createGlobePacketIndex([{packet,index,minZoom:5}],row=>row.index.rootBounds),
-  labelHit:()=>null,lakesVisible:true,riversVisible:true,physical:{spec:{identity:'physical-fixture',riverMinZoom:3}},visibleSlots:new Set(),
+  labelHit:()=>null,lakesVisible:true,riversVisible:true,physical:{spec:{identity:'physical-fixture',riverMinZoom:3},riverChunks:[{packet,minZoom:5}]},visibleSlots:new Set(),
   generation:1,contextRevision:0,month:'2026-11',territories:{key:'base'},viewport:{width:800,height:600},hydroVisibilityKey:'all'};
  const feature={id:'river:fixture',properties:{category:'river'},__awBounds:[-.1,0,.1,0]};
  let hold=null,started=null,completed=0,published=[];

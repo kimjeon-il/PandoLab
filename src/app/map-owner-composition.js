@@ -1,11 +1,9 @@
 import { VIEWER_RESOURCE_CAPABILITIES } from '../runtime/resource-capabilities.js';
-import { createTerritorialSceneRuntime } from '../rendering/territorial-scene-runtime.js';
 import { createWorkspaceSurfaces } from '../ui/workspace-surfaces.js';
 import { createProjectSession } from '../document/project-session.js';
 import { createRenderQuality } from '../rendering/render-quality.js';
 import { createPointerTargets } from '../map/pointer-targets.js';
 import { createCameraNavigation } from '../map/camera-navigation.js';
-import { createCountryIndex } from '../map/country-index.js';
 import { createSpatialIndex } from '../geometry/spatial-index.js';
 import { createMapProjection } from '../map/map-projection.js';
 import { createObjectPresentation } from '../ui/object-presentation.js';
@@ -20,13 +18,11 @@ import { mapProjectResourcePath } from '../data/map-project-manifest.js';
 /** One read-only map owner graph for the Web Viewer. */
 export function createMapOwners({buildMeta, isObjectVisible, resolveVisibilityGroup, closeActiveOverlay = null, onViewingChange = null}) {
   const capabilities = VIEWER_RESOURCE_CAPABILITIES;
-  const territorialSceneRuntime = createTerritorialSceneRuntime();
   const workspaceSurfaces = createWorkspaceSurfaces();
   const projectSession = createProjectSession({resolveVisibilityGroup, onViewingChange});
   const renderQuality = createRenderQuality();
   const pointerTargets = createPointerTargets();
   const cameraNavigation = createCameraNavigation();
-  const countryIndex = createCountryIndex();
   const spatialIndex = createSpatialIndex();
   const mapProjection = createMapProjection();
   const objectPresentation = createObjectPresentation();
@@ -38,5 +34,5 @@ export function createMapOwners({buildMeta, isObjectVisible, resolveVisibilityGr
   const physicalResources = createPhysicalResources({capabilities, buildMeta});
   const mapHost = createMapHost();
   const objectPicking = createObjectPicking({closeActiveOverlay});
-  return Object.freeze({capabilities, territorialSceneRuntime, workspaceSurfaces, projectSession, renderQuality, pointerTargets, cameraNavigation, countryIndex, spatialIndex, mapProjection, objectPresentation, hydroSettings, objectCatalog, territorialLabels, physicalResources, mapHost, objectPicking});
+  return Object.freeze({capabilities, workspaceSurfaces, projectSession, renderQuality, pointerTargets, cameraNavigation, spatialIndex, mapProjection, objectPresentation, hydroSettings, objectCatalog, territorialLabels, physicalResources, mapHost, objectPicking});
 }

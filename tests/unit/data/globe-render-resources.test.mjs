@@ -205,6 +205,153 @@ test('shared pending packet consumer promotes queued priority before speculative
  hold.resolve();assert.equal((await required).length,8);cache.dispose();
 });
 
+test('initial navigation borrows one read and worker slot while foreground work continues',async()=>{
+  const {createRenderLoadGate}=await import('../../../src/rendering/render-cache-budget.js');
+  const {createGlobeWorkScheduler,GLOBE_INITIAL_NAVIGATION_PRIORITY}=await import('../../../src/rendering/globe-work-scheduler.js');
+  for(const owner of [createRenderLoadGate({concurrency:3,byteBudget:100}),createGlobeWorkScheduler({maxConcurrent:3})]){
+    const hold=Promise.withResolvers(),started=[];
+    const job=(id,priority)=>owner.run({priority,bytes:1},()=>{started.push(id);return hold.promise;});
+    const jobs=[job('first',20),...[1,2,3,4].map(i=>job(i,GLOBE_INITIAL_NAVIGATION_PRIORITY))];
+    try{
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(started,['first',1]);
+      jobs.push(job('required',20));
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(started,['first',1,'required']);
+    }finally{hold.resolve();await Promise.all(jobs);owner.dispose();}
+  }
+});
+
+test('stroke batches and single packets share actual read slots and retain bytes through worker handoff',async t=>{
+  const {createGlobeAssetReader}=await import('../../../src/rendering/globe-asset-reader.js');
+  const {createRenderLoadGate}=await import('../../../src/rendering/render-cache-budget.js');
+  const {createHash}=await import('node:crypto');
+  const gate=createRenderLoadGate({concurrency:3,byteBudget:100}),lifetime=new AbortController();
+  const response=Promise.withResolvers(),combine=Promise.withResolvers(),bothDecoded=Promise.withResolvers(),jobs=[];
+  let active=0,peak=0,combined=0;
+  t.mock.method(globalThis,'fetch',async url=>{
+    peak=Math.max(peak,++active);
+    try{await response.promise;return new Response(Uint8Array.of(Number(new URL(url).pathname.slice(1))));}
+    finally{active--;}
+  });
+  const spec=id=>({id,estimatedBytes:10,compressedBytes:1,decodedBytes:1,sha256:createHash('sha256').update(Uint8Array.of(id)).digest('hex')});
+  const reader=createGlobeAssetReader({loadGate:gate,lifetime,cacheBudget:{persistenceBytes:0},resolveUrl:row=>'https://fixture.test/'+row.id,
+    metrics:{track:(_,fn)=>fn()},packetTasks:{decode:()=>true,async combineStoredStrokes(inputs){
+      if(++combined===2)bothDecoded.resolve();
+      await combine.promise;return inputs.map(item=>new Uint8Array(item.bytes)[0]);
+    }}});
+  const ids=[1,2,3,4,5,6,7,8],batch=(values,priority)=>reader.loadTerritorialStroke(null,lifetime.signal,priority,{
+    spec:{estimatedBytes:20},sources:values.map(id=>({spec:spec(id)}))});
+  try{
+    jobs.push(batch(ids,5));await new Promise(resolve=>setImmediate(resolve));
+    jobs.push(batch([9,10],5),reader.load(spec(11),'mesh',{priority:20}));
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(active,3);response.resolve();
+    await jobs[2];
+    await Promise.race([bothDecoded.promise,...jobs.slice(0,2)]);
+    assert.equal(gate.stats().active,0);assert.equal(gate.stats().reservedBytes,40);
+    combine.resolve();assert.deepEqual(await Promise.all(jobs),[ids,[9,10],true]);
+    assert.equal(peak,3);assert.equal(gate.stats().reservedBytes,0);
+  }finally{response.resolve();combine.resolve();await Promise.allSettled(jobs);gate.dispose();}
+});
+
+test('waiting exact geometry takes the next available batch read slot',async t=>{
+  const {createGlobeAssetReader}=await import('../../../src/rendering/globe-asset-reader.js');
+  const {createRenderLoadGate}=await import('../../../src/rendering/render-cache-budget.js');
+  const starts=[],bothStarted=Promise.withResolvers(),unblock=Promise.withResolvers();
+  t.mock.method(globalThis,'fetch',async url=>{
+    const id=Number(new URL(url).pathname.slice(1));
+    starts.push(id);
+    if(starts.length===2)bothStarted.resolve();
+    if(starts.length<=2)await unblock.promise;
+    return new Response(Uint8Array.of(id));
+  });
+  const gate=createRenderLoadGate({concurrency:2,byteBudget:100}),lifetime=new AbortController();
+  const spec=id=>({id,estimatedBytes:10,compressedBytes:1,decodedBytes:1});
+  const reader=createGlobeAssetReader({loadGate:gate,lifetime,cacheBudget:{persistenceBytes:0},
+    resolveUrl:row=>'https://fixture.test/'+row.id,metrics:{track:(_,run)=>run()},
+    packetTasks:{decode:()=>true,combineStoredStrokes:inputs=>inputs.map(({bytes})=>new Uint8Array(bytes)[0])}});
+  const batch=ids=>reader.loadTerritorialStroke(null,lifetime.signal,5,{
+    spec:{estimatedBytes:20},sources:ids.map(id=>({spec:spec(id)}))});
+  const jobs=[batch([1,2,3]),batch([4,5,6])];
+  try{
+    await bothStarted.promise;
+    jobs.push(reader.load(spec(7),'mesh',{priority:20}));
+    unblock.resolve();
+    assert.deepEqual(await Promise.all(jobs),[[1,2,3],[4,5,6],true]);
+    assert.equal(starts[2],7,'Read order: '+starts);
+    assert.equal(gate.stats().peakActive,2);
+  }finally{unblock.resolve();await Promise.allSettled(jobs);gate.dispose();}
+});
+
+test('an admitted batch drains before a mandatory packet that cannot reserve memory',async()=>{
+  const {createRenderLoadGate,createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  for(const limit of ['gate','residency']){
+    const residency=createRenderResidencyBudget(limit==='residency'?20:100);
+    const gate=createRenderLoadGate({concurrency:1,byteBudget:limit==='gate'?20:100,residency});
+    const order=[],reading=Promise.withResolvers(),release=Promise.withResolvers();
+    try{
+      const batch=gate.runBatch({bytes:20,priority:5},[1,2],async id=>{
+        order.push(id);
+        assert.equal(residency.stats().workingBytes,20);
+        if(id===1){reading.resolve();await release.promise;}
+        return id;
+      },values=>{order.push('combine');return values;});
+      await reading.promise;
+      const required=gate.run({bytes:15,priority:20},()=>{order.push('required');});
+      release.resolve();
+      assert.deepEqual(await batch,[1,2]);
+      await required;
+      assert.deepEqual(order,[1,2,'combine','required']);
+      assert.equal(residency.stats().workingBytes,0);
+    }finally{release.resolve();gate.dispose();residency.dispose();}
+  }
+});
+
+test('queued batch files inherit a promotion without re-reading the in-flight file',async()=>{
+  const {createRenderLoadGate}=await import('../../../src/rendering/render-cache-budget.js');
+  const gate=createRenderLoadGate({concurrency:1,byteBudget:100});
+  const first=Promise.withResolvers(),release=Promise.withResolvers(),order=[],listeners=new Set();
+  let level=-1;
+  const priority=()=>level;
+  priority.subscribe=listener=>{listeners.add(listener);return ()=>listeners.delete(listener);};
+  try{
+    const batch=gate.runBatch({bytes:15,priority},[1,2,3],async value=>{
+      order.push(value);
+      if(value===1){first.resolve();await release.promise;}
+      return value;
+    },values=>values);
+    await first.promise;
+    const margin=gate.run({bytes:15,priority:5},()=>order.push('margin'));
+    level=20;for(const listener of listeners)listener();
+    release.resolve();
+    assert.deepEqual(await batch,[1,2,3]);
+    await margin;
+    assert.deepEqual(order,[1,2,3,'margin']);
+  }finally{release.resolve();gate.dispose();}
+});
+
+test('a one-slot stroke batch stops reading after failure or cancellation and releases its reservation',async t=>{
+  const {createGlobeAssetReader}=await import('../../../src/rendering/globe-asset-reader.js');
+  const {createRenderLoadGate}=await import('../../../src/rendering/render-cache-budget.js');
+  const gate=createRenderLoadGate({concurrency:1,byteBudget:100});
+  let calls=0,response;
+  t.mock.method(globalThis,'fetch',async()=>{calls++;return response();});
+  const reader=createGlobeAssetReader({loadGate:gate,cacheBudget:{persistenceBytes:0},resolveUrl:row=>'https://fixture.test/'+row.id,
+    metrics:{track:()=>assert.fail('partial batch reached the Worker')}});
+  const batch=signal=>reader.loadTerritorialStroke(null,signal,5,{
+    spec:{estimatedBytes:20},sources:[1,2,3].map(id=>({spec:{id,compressedBytes:1,decodedBytes:1}}))});
+  try{
+    response=()=>new Response(null,{status:404});
+    await assert.rejects(batch(new AbortController().signal),/404/);
+    assert.equal(calls,1);assert.equal(gate.stats().reservedBytes,0);
+    const controller=new AbortController();
+    response=()=>{controller.abort();return new Response(Uint8Array.of(1));};
+    await assert.rejects(batch(controller.signal),{name:'AbortError'});
+    assert.equal(calls,2);assert.equal(gate.stats().active,0);assert.equal(gate.stats().reservedBytes,0);
+  }finally{gate.dispose();}
+});
+
 test('globe paint owner keeps accepted visibility snapshots and isolates hydro-only updates',async()=>{
  const {createGlobePaintState}=await import('../../../src/rendering/globe-paint-state.js');
  const state={layerPresentation:{},layerVisibility:{}},refs=[{id:'a',key:'territorial:a'}];
@@ -290,6 +437,38 @@ test('label SDF recovery stops after bounded local failures and resets only for 
   assert.equal(recovery.error, null);
   assert.equal(recovery.fallback, false);
   assert.equal(recovery.localFailures, 0);
+});
+
+test('optional label SDF waits for available memory and retries the same camera after release',async t=>{
+  const THREE=await import('three');
+  const {createThreeGlobeLabels}=await import('../../../src/rendering/three-globe-labels.js');
+  const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+  const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  const globals=['OffscreenCanvas','document'].map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]);
+  t.after(()=>{for(const [key,descriptor] of globals){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else delete globalThis[key];}});
+  globalThis.document={baseURI:'https://example.test/'};
+  globalThis.OffscreenCanvas=class {
+    constructor(width,height){Object.assign(this,{width,height});}
+    getContext(){return {measureText:()=>({width:50})};}
+  };
+  let wakes=0;
+  const residency=createRenderResidencyBudget(10*1024**2),viewport={width:600,height:400};
+  residency.set('visible',{protected:true,extraBytes:4*1024**2});
+  const labels=createThreeGlobeLabels(THREE,{residency,scene:new THREE.Scene(),palette:{text:'black'},capacity:100,
+    viewport:{value:new THREE.Vector2(600,400)},onReady:()=>wakes++,createSdfTasks:()=>({dispose(){}})});
+  try{
+    labels.setCandidates([{key:'country',ref:{key:'country'},area:1,shortSide:10,coordinate:[0,0],lines:['Country']}]);
+    const camera=createGlobeCamera({center:[0,0],zoom:5},viewport);
+    const update=()=>labels.update(camera,viewport.width,viewport.height);
+    assert.equal(update(),false);
+    assert.equal(residency.stats().workingBytes,0);
+    assert.equal(residency.stats().overflowCount,0);
+    await Promise.resolve();assert.equal(wakes,0);
+    residency.remove('visible');await Promise.resolve();assert.equal(wakes,1);
+    assert.equal(update(),false);
+    assert.ok(residency.stats().workingByKind['label-sdf']>0);
+    assert.equal(residency.stats().overflowCount,0);
+  }finally{labels.dispose();}
 });
 
 
@@ -1183,7 +1362,7 @@ test('leaving catalog margin coverage joins required pages without waiting for u
   }finally{b.resolve();c.resolve();owner.dispose();ledger.dispose();}
 });
 
-test('leaving geometry margin coverage does not wait for or fail with unrelated optional geometry',async()=>{
+async function withPendingGeometryMargin(run){
   const {createGlobeSceneGeometry}=await import('../../../src/rendering/globe-scene-geometry.js');
   const {globeChunkPlanKey,globeChunkSetContains}=await import('../../../src/rendering/globe-view-mesh-assets.js');
   const state={timelineCursor:'1923-11'},baseTerritories={key:'base',slots:[],view:null},requestsMap=new Map();
@@ -1191,7 +1370,7 @@ test('leaving geometry margin coverage does not wait for or fail with unrelated 
   const water={key:'water',spec:{identity:'water'},rows:[],lod:2};
   const simple=base=>({base,physical:water,context:'base|2|1|1',lod:2,selection:{}});
   const admit=(base,guard=base,margin=base)=>({...simple(base),guard:simple(guard),margin:simple(margin)});
-  const bReady=Promise.withResolvers(),cReady=Promise.withResolvers(),dReady=Promise.withResolvers(),reads=[],errors=[];
+  const bReady=Promise.withResolvers(),cReady=Promise.withResolvers(),dReady=Promise.withResolvers(),reads=[],errors=[],wakeups=[];
   let admission=admit([a]),ready=false;
   const noop=()=>{},settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
   const requests={startRequest(name){
@@ -1203,37 +1382,60 @@ test('leaving geometry margin coverage does not wait for or fail with unrelated 
   const paint={markCountryRoles:noop,markHydroInputs:noop,markCountryBase:noop,pendingCountrySlots:()=>0,markHydroRoles:noop,markHydroStyle:noop};
   const geometry=createGlobeSceneGeometry({state,history:{baseTerritories,refs:[],requireTerritorial:async()=>baseTerritories,requirePhysical:async()=> 'water'},
     physicalResources:{physicalSourceIdentityAtMonth:()=> 'water',physicalSourceIdentity:'water'},
-    territorialAssets:{retain:noop,promote:noop,prepare:async rows=>{reads.push(rows.map(row=>row.key));await Promise.all(rows.map(row=>row===b?bReady.promise:row===c?cReady.promise:row===d?dReady.promise:null));return rows;}},
-    physicalAssets:{retain:noop,promote:noop,covers:(a,b)=>a===b,prepare:async plan=>({plan,spec:plan.spec})},
+    territorialAssets:{retain:noop,promote:noop,packetState:row=>row===a?'ready':'pending',prepare:async rows=>{reads.push(rows.map(row=>row.key));await Promise.all(rows.map(row=>row===b?bReady.promise:row===c?cReady.promise:row===d?dReady.promise:null));return rows;}},
+    physicalAssets:{retain:noop,promote:noop,packetState:()=> 'ready',covers:(a,b)=>a===b,prepare:async plan=>({plan,spec:plan.spec})},
     planner:{admitView:()=>admission,basePlanKey:globeChunkPlanKey,currentGeometryLod:()=>2,territorialContext:()=>admission.context,
       territorialPlan:()=>admission.base,physicalPlan:()=>water,activeCost:()=>({})},catalog:{prepare:async()=>({}),activate:noop},requests,
     viewFailures:{clear:noop,allow:()=>true,fail:(_key,fatal)=>fatal?'required':'permanent'},paint,labelContent:{invalidate:noop,pendingCountrySlots:()=>0},
     initialize:async()=>true,readGeneration:()=>1,isDisposed:()=>false,
     readFrame:()=>({ready,acceptedTerritories:baseTerritories,publishedMonth:state.timelineCursor,lastAdmission:admission}),
     cancelNeighborPrefetch:noop,recoverGeometryPressure:()=>false,failMapPreparation:error=>errors.push(error),reportOptionalError:error=>errors.push(error),
-    invalidate:noop,onPickingChanged:noop,onOutlineChanged:noop,onRetentionChanged:noop});
+    invalidate:reason=>wakeups.push(reason),onPickingChanged:noop,onOutlineChanged:noop,onRetentionChanged:noop});
   try{
     await geometry.setTerritorialFeatures([]);
     geometry.publish({basePrepared:geometry.basePrepared,physical:geometry.physical},true);ready=true;
     admission=admit([a],[a,b],[a,b,c]);assert.equal(geometry.ensureViewportGeometry(admission,geometry.publishedCoverage(admission)),true);await settle();
+    await run({a,b,c,d,bReady,cReady,dReady,reads,errors,wakeups,geometry,requests,settle,globeChunkSetContains,
+      setView:(...plans)=>admission=admit(...plans)});
+  }finally{bReady.resolve();cReady.resolve();dReady.resolve();geometry.dispose();}
+}
+
+test('covered navigation wakes GPU staging for a useful ring and caches a superseded ring',async()=>{
+  for(const keepRing of [true,false]){
+    await withPendingGeometryMargin(async({a,b,c,d,bReady,cReady,geometry,wakeups,setView,settle})=>{
+      const latest=setView([a],[a,b],keepRing?[a,b,c]:[a,b,d]);
+      geometry.discardObsoleteViewportPreparation(geometry.publishedCoverage(latest));
+      wakeups.length=0;bReady.resolve();cReady.resolve();await settle();
+      assert.deepEqual(geometry.basePrepared.plan,keepRing?[a,b,c]:[a]);
+      assert.deepEqual(geometry.publishedBase.plan,[a]);
+      assert.deepEqual(wakeups,keepRing?['three-geometry-ready']:[]);
+    });
+  }
+});
+
+test('leaving geometry margin coverage does not wait for or fail with unrelated optional geometry',async()=>{
+  await withPendingGeometryMargin(async({a,b,c,d,bReady,cReady,dReady,reads,errors,geometry,requests,settle,globeChunkSetContains,setView})=>{
     const pending=geometry.pendingView,signal=requests.get('view-geometry').signal;
     // Drag back into the complete region, then change the optional guard.
-    admission=admit([a]);assert.equal(geometry.ensureViewportGeometry(admission,geometry.publishedCoverage(admission)),true);
+    let admission=setView([a]);assert.equal(geometry.ensureViewportGeometry(admission,geometry.publishedCoverage(admission)),true);
     assert.equal(geometry.pendingView,pending);assert.equal(signal.aborted,false);
-    admission=admit([a],[a,d],[a,d]);assert.equal(geometry.ensureViewportGeometry(admission,geometry.publishedCoverage(admission)),true);
+    admission=setView([a],[a,d],[a,d]);assert.equal(geometry.ensureViewportGeometry(admission,geometry.publishedCoverage(admission)),true);
     assert.equal(geometry.pendingView,pending);assert.equal(signal.aborted,false);
     assert.equal(geometry.navigationRequestStats().marginStarts,1);
-    admission=admit([b],[b],[b,c]);assert.equal(geometry.ensureViewportGeometry(admission,null),false);await settle();
+    admission=setView([b],[b],[b,c]);assert.equal(geometry.ensureViewportGeometry(admission,null),false);await settle();
     bReady.resolve();await settle();assert.ok(globeChunkSetContains(geometry.basePrepared.plan,[b]));
     assert.deepEqual(reads,[['a'],['a','b','c'],['b']]);
     cReady.reject(Error('unrelated geometry failed'));await settle();assert.deepEqual(errors,[]);
     geometry.publish({basePrepared:geometry.basePrepared,physical:geometry.physical},false);
-    admission=admit([d]);assert.equal(geometry.ensureViewportGeometry(admission,null),false);await settle();
-    admission=admit([b]);assert.equal(geometry.ensureViewportGeometry(admission,geometry.publishedCoverage(admission)),true);
+    admission=setView([a,d]);assert.equal(geometry.ensureViewportGeometry(admission,null),false);await settle();
+    const requiredSignal=requests.get('view-geometry').signal;
+    admission=setView([d]);assert.equal(geometry.ensureViewportGeometry(admission,null),false);await settle();
+    assert.equal(requiredSignal.aborted,false,'keep the in-flight missing chunk when only a ready chunk leaves');
+    admission=setView([b]);assert.equal(geometry.ensureViewportGeometry(admission,geometry.publishedCoverage(admission)),true);
     assert.equal(geometry.pendingView,null,'returning to a covered viewport releases the obsolete request');
     dReady.resolve();await settle();assert.deepEqual(geometry.basePrepared.plan,[b]);
     assert.deepEqual(errors,[]);
-  }finally{bReady.resolve();cReady.resolve();dReady.resolve();geometry.dispose();}
+  });
 });
 
 test('outline memory estimates do not withdraw already resident packets',async()=>{
@@ -1657,7 +1859,7 @@ test('required catalog selection starts geometry immediately and reuses decoded 
     pages:[...territorial.map(id=>({kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec})),...physicalIds.map(id=>({kind:'spatial-catalog-page',id,spec:physical.catalog.pages[id].spec}))]});
   let wanted=request([0],[0]);const prepared={key:'base'},ledger=createRenderResidencyBudget(2_000_000),callbacks=[],errors=[];
   const owner=createGlobeCatalogReader({spec:{territorialCatalog},cacheBudget:{neighborBytes:100000,totalRenderBytes:2000000},
-    residency:ledger,load:async spec=>{reads++;return payloads.get(spec.sha256);},
+    residency:ledger,load:async spec=>{reads++;if(!payloads.has(spec.sha256))throw Error('Catalog page unavailable');return payloads.get(spec.sha256);},
     territorialAssets:{createSelection:rows=>{territoryBuilds++;return {rows};}},physicalAssets:{createDescriptor:(_spec,rows)=>{physicalBuilds++;return {rows};}},
     planner:{catalogRequest:(_p,_id,_visibility,margin)=>{if(margin)marginProbes++;return wanted;},navigationMargins:()=>[256]},
     readHistory:()=>null,readScene:()=>({generation:1,ready:true,territories:prepared,identity:'world'}),
@@ -1685,6 +1887,17 @@ test('required catalog selection starts geometry immediately and reuses decoded 
     assert.ok(owner.stats().normalizedPageHits>=2);
     assert.ok(owner.stats().reusedPhysicalSources>=2);
     assert.equal(owner.stats().reusedTerritorialSources,1);
+    // The active territorial source still covers both pages after their raw
+    // payloads are evicted. Only the two cold physical pages are needed.
+    ledger.reclaim(ledger.pressure().byteBudget);
+    assert.equal(owner.stats().cache.entries,0);
+    payloads.delete(territorialCatalog.pages[0].spec.sha256);
+    payloads.delete(territorialCatalog.pages[1].spec.sha256);
+    wanted=request([0,1],[0,1]);
+    assert.equal(owner.ensure(prepared,'world'),null);await settle();
+    assert.equal(owner.active.key,wanted.key);
+    assert.equal(owner.active.territorialSource,direct.territorialSource);
+    assert.equal(reads,6);
     assert.deepEqual(errors,[]);
   }finally{owner.dispose();ledger.dispose();}
 });
@@ -1852,6 +2065,10 @@ test('catalog revisit uses cached guard coverage without new reads, but always r
     assert.equal(owner.ensure(prepared,'water',policy),null);
     for(let i=0;i<100;i++)await Promise.resolve();
     assert.deepEqual(owner.active.territorial,[2]);assert.equal(reads.length,count+1);
+    await owner.warmSelection(request([1,2]),signal,1,()=>true);
+    padded=[0,1,2];
+    assert.deepEqual(owner.ensure(prepared,'water').territorial,[1,2],
+      'use the completed inner margin immediately while the outer margin is prepared');
   }finally{owner.dispose();ledger.dispose();}
 });
 

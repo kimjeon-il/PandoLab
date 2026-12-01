@@ -1,5 +1,6 @@
 import { normalizeClippedPolygonGeometry } from '../geometry/polygon-geometry-utils.js';
 import { admittedGeometryKey } from '../geometry/geometry-version-store.js';
+import { territorialSceneDisplayId } from './territorial-display-identity.js';
 import { worldViewChange } from './world-view-change.js';
 
 const polygons = geometry => geometry?.type === 'Polygon' ? [geometry.coordinates]
@@ -20,7 +21,7 @@ export function createTerritorialScopeResolver({ entityRepository, clipper }) {
   }
   let sourceEntities = null;
   const scopes = new Map();
-  let displayValues = null, displayById = new Map();
+  let displayValues = null, displayById = new Map(), labelRefs = null;
   function refresh() {
     const entities = entityRepository.list();
     if (sourceEntities === entities) return;
@@ -73,6 +74,7 @@ export function createTerritorialScopeResolver({ entityRepository, clipper }) {
       if (changed)for (const i of changed)displayById.set(String(entities[i].id), entities[i]);
       else displayById = new Map(entities.map(entity => [String(entity.id), entity]));
       displayValues = entities;
+      labelRefs = null;
     }
     return displayValues;
   }
@@ -80,5 +82,24 @@ export function createTerritorialScopeResolver({ entityRepository, clipper }) {
     displayEntities();
     return displayById.get(String(typeof value === 'object' ? value?.id : value)) || null;
   }
-  return Object.freeze({ members, scope, displayEntities, displayFeature });
+  function labelReferences() {
+    const entities = displayEntities();
+    if (labelRefs)return labelRefs;
+    const roots = new Set(), refs = new Map();
+    for (const entity of entities) {
+      if (entity.properties.entityKind !== 'general' || entity.properties.parentId)continue;
+      const id = String(entity.id);
+      roots.add(id);
+      refs.set(id, {domain:'territorial', type:'entity', id});
+    }
+    for (const unit of entities) {
+      if (unit.properties.entityKind !== 'regional' && !unit.properties.parentId)continue;
+      refs.set(territorialSceneDisplayId(unit, roots), {domain:'territorial', type:'entity', id:unit.id});
+    }
+    // Mutable inputs have no stable label identity across calls.
+    if (Object.isFrozen(entities) && entities.every(row => Object.isFrozen(row) && Object.isFrozen(row.properties)
+      && Object.isFrozen(row.properties.metadata) && Object.isFrozen(row.properties.metadata?.builtinSubunit)))labelRefs = refs;
+    return refs;
+  }
+  return Object.freeze({ members, scope, displayEntities, displayFeature, labelReferences });
 }

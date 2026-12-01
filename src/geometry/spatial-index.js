@@ -9,7 +9,6 @@ export function createSpatialIndex() {
   let mapObjectDistributionRowCache;
   let mapObjectSpatialIndexSources;
   let mapObjectGeometryRevisions;
-  let viewportCullingMetrics;
   function connect(ports) {
     if (dependencies) throw new Error('spatial-index already connected');
     dependencies = ports;
@@ -22,31 +21,6 @@ export function createSpatialIndex() {
     const bounds = (0, dependencies.geometryBounds.coordinateBounds)(geometry.coordinates);
     geometryBoundsCache.set(geometry, bounds);
     return bounds;
-  }
-
-  function geometryMayIntersectViewport(geometry, overscan = 48) {
-    const bounds = geometryBounds(geometry);
-    if (!bounds.every(Number.isFinite)) return true;
-    const longitudeSpan = bounds[2] - bounds[0];
-    const latitudeSpan = bounds[3] - bounds[1];
-    // The spatial tier query already removes large objects that cannot meet the
-    // current view. Keep the exact projected test conservative for the remaining
-    // large/date-line candidates so culling never creates a visible false negative.
-    if (longitudeSpan > 40 || latitudeSpan > 40 || longitudeSpan < 0) return true;
-    const samples = [
-      [bounds[0], bounds[1]], [bounds[0], bounds[3]],
-      [bounds[2], bounds[1]], [bounds[2], bounds[3]],
-      [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2],
-    ];
-    const projected = samples
-      .filter(coordinate => (0, dependencies.mapView.isCoordVisible)(coordinate))
-      .map(coordinate => (0, dependencies.mapView.activeProjection)()(coordinate))
-      .filter(Boolean);
-    if (!projected.length) return false;
-    const xs = projected.map(point => point[0]);
-    const ys = projected.map(point => point[1]);
-    return Math.max(...xs) >= -overscan && Math.min(...xs) <= dependencies.projectState.state.size.width + overscan
-      && Math.max(...ys) >= -overscan && Math.min(...ys) <= dependencies.projectState.state.size.height + overscan;
   }
 
   function sameSourceParts(left = [], right = []) {
@@ -88,24 +62,6 @@ export function createSpatialIndex() {
 
   function noteTerritorialChange(entities, {propertyOnly = false} = {}) {
     if (!propertyOnly || !retainTerritorialSpatialIndex(entities)) mapObjectGeometryRevisions.territorial += 1;
-  }
-
-  function visibleMapObjectCandidates(domains) {
-    rebuildMapObjectSpatialIndex();
-    const started = performance.now();
-    const records = mapObjectSpatialIndex.querySphericalCap({
-      center: [-Number(dependencies.projectState.state.view.globeRotation?.[0] || 0), -Number(dependencies.projectState.state.view.globeRotation?.[1] || 0)],
-      radius: 91,
-      domains,
-    });
-    viewportCullingMetrics.queryCount += 1;
-    viewportCullingMetrics.candidateCount = records.length;
-    viewportCullingMetrics.queryMs = performance.now() - started;
-    viewportCullingMetrics.lastByDomain[domains.join(',')] = {
-      candidateCount: records.length,
-      queryMs: viewportCullingMetrics.queryMs,
-    };
-    return records;
   }
 
   function pointBounds(coordinate) {
@@ -204,32 +160,15 @@ export function createSpatialIndex() {
     (mapObjectGeometryRevisions = { label: 0, generic: 0, territorial: 0, hydro: 0 });
   }
 
-  function initializeViewportCullingMetrics() {
-    (viewportCullingMetrics = {
-      queryCount: 0,
-      candidateCount: 0,
-      finalVisibleCount: 0,
-      projectedVerificationCount: 0,
-      projectedVerificationMs: 0,
-      lastByDomain: {},
-    });
-  }
-
   return Object.freeze({
     connect,
     initializeGeometryBoundsCache,
     initializeMapObjectSpatialIndex,
-    initializeViewportCullingMetrics,
     get geometryBounds() { return geometryBounds; },
-    get geometryBoundsCache() { return geometryBoundsCache; },
-    get geometryMayIntersectViewport() { return geometryMayIntersectViewport; },
     get indexedDistributionRow() { return indexedDistributionRow; },
     get indexedMapObjectCandidates() { return indexedMapObjectCandidates; },
-    get mapObjectSpatialIndex() { return mapObjectSpatialIndex; },
     get rebuildMapObjectSpatialIndex() { return rebuildMapObjectSpatialIndex; },
     noteTerritorialChange,
     get scheduleMapObjectSpatialIndexRebuild() { return scheduleMapObjectSpatialIndexRebuild; },
-    get viewportCullingMetrics() { return viewportCullingMetrics; },
-    get visibleMapObjectCandidates() { return visibleMapObjectCandidates; },
   });
 }

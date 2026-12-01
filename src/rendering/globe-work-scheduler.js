@@ -1,4 +1,11 @@
 import { createWorkerAdmissionQueue } from '../runtime/worker-admission-queue.js';
+
+export const GLOBE_INITIAL_NAVIGATION_PRIORITY = -1;
+// One startup lookahead may overlap required work. Other speculative
+// jobs use idle capacity only. The caller enforces the device slot limit.
+export function canStartGlobeWork(priority, active, speculative) {
+  return priority>=0||!active||(priority===GLOBE_INITIAL_NAVIGATION_PRIORITY&&!speculative);
+}
 // Shared CPU admission for packet restoration and label SDF. Queued priority
 // is live: a speculative read may become a required read without restarting.
 // Device hints are ceilings, not a promise of available CPU or memory.
@@ -6,6 +13,7 @@ export function createGlobeWorkScheduler({maxConcurrent = 2, residency = null, n
   const limit = Math.max(1, Math.min(3, Math.floor(maxConcurrent)||1));
   let target = limit, closed = false, scheduled = false, serviceMs = 0, waitMs = 0, completed = 0, failed = 0, peak = 0, adjustments = 0;
   const active = new Set();
+  let speculative = 0;
   const schedule = () => {if (closed||scheduled)return; scheduled = true; queueMicrotask(() => {scheduled = false; pump();});};
   const pending = createWorkerAdmissionQueue(schedule), queue = pending.rows;
   function adjust() {
@@ -22,14 +30,14 @@ export function createGlobeWorkScheduler({maxConcurrent = 2, residency = null, n
     pending.sort();
     while (queue.length&&active.size<target) {
       const row = queue[0], priority = row.priority;
-      if (priority<0&&active.size)break;
+      if (!canStartGlobeWork(priority,active.size,speculative))break;
       pending.take();
       if (row.signal?.aborted) {row.reject(row.signal.reason); continue;}
       const started = now(); waitMs = completed?waitMs*.8+(started-row.queuedAt)*.2:started-row.queuedAt;
-      active.add(row); peak = Math.max(peak, active.size);
+      active.add(row); if(priority<0)speculative++; peak = Math.max(peak, active.size);
       Promise.resolve().then(() => {row.signal?.throwIfAborted(); return row.task();}).then(value => {completed++; row.resolve(value);}, error => {failed++; row.reject(error);}).finally(() => {
         const elapsed = now()-started; serviceMs = serviceMs?serviceMs*.8+elapsed*.2:elapsed;
-        active.delete(row); schedule();
+        active.delete(row); if(priority<0)speculative--; schedule();
       });
     }
   }

@@ -96,7 +96,6 @@ export function createViewerRenderingDomain(options) {
     }catch (error) {previousContinuousPaintAt=null;renderer.failMapPreparation(error);}
   }
   const methods = {
-    isPreparingTemporalFrame:() => renderer.getRuntimeState().temporalPresentationPending,
     invalidateView:reason => invalidate(reason, reason==='map-retry'),
     invalidateViewport:reason => {renderer.verifyLayout(); return invalidate(reason, true);},
     invalidateProject:reason => invalidate(reason, true),

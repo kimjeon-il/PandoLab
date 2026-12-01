@@ -135,6 +135,9 @@ export function createGlobeFramePreservation({canvas,host,residency,maxBytes,cap
   }
   function observe(generation,frameId,{moving=false,eligible=true,pose=null}={}){
     if(closed)return false;
+    // These pixels have already been submitted. A recovery image for an
+    // older camera, size, date, or appearance can no longer represent them.
+    if(snapshot&&(snapshot.generation!==generation||snapshot.pose!==pose))drop();
     if(moving||!eligible||pose===null){if(moving)counters.motionSkips++;cancelScheduled();return false;}
     const matches=entry=>entry?.generation===generation&&entry.pose===pose;
     if(armed){

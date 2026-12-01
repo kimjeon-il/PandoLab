@@ -909,7 +909,8 @@ function validSplineReference(reference,ownerCount){
   &&shaPattern.test(sha256);
 }
 
-function assertDecidedSplineBoundary(geometry,sections){
+function collectHeldSplineEdges(geometry,sections){
+ const held=new Set();
  const rings=parts(geometry).map(polygon=>polygon.map(ring=>{
   const body=ring.slice(0,-1);
   const coordinates=body.filter((coordinate,index)=>!equal(coordinate,body[(index+1)%body.length]));
@@ -928,6 +929,7 @@ function assertDecidedSplineBoundary(geometry,sections){
    const edge=end%count;
    if(covered[edge])fail('Spline review must account for the entire country boundary exactly once');
    covered[edge]=1;
+   if(row.status==='held')held.add(splineEdgeKey(coordinates[edge],coordinates[(edge+1)%count]));
    end++;
   }while(end-start<count&&!equal(coordinates[end%count],row.to));
   if(!equal(coordinates[end%count],row.to))
@@ -935,6 +937,7 @@ function assertDecidedSplineBoundary(geometry,sections){
  }
  if(rings.some(polygon=>polygon.some(({covered})=>covered.includes(0))))
   fail('Spline review must account for the entire country boundary');
+ return held;
 }
 
 export function verifySplineAlignmentChanges(receipt,initial){
@@ -942,7 +945,7 @@ export function verifySplineAlignmentChanges(receipt,initial){
  if(!initial.has(target)||!Array.isArray(edits)||!Array.isArray(changes)
   ||(!edits.length&&!receipt.sections?.length)||new Set(changes.map(row=>row.id)).size!==changes.length)
   fail('Invalid spline reach receipt');
- if(receipt.sections)assertDecidedSplineBoundary(initial.get(target),receipt.sections);
+ const held=receipt.sections?collectHeldSplineEdges(initial.get(target),receipt.sections):new Set();
  const indexed=new Map();
  for(const [id,geometry] of initial)for(const polygon of parts(geometry))for(const ring of polygon){
   for(let i=1;i<ring.length;i++){
@@ -956,6 +959,7 @@ export function verifySplineAlignmentChanges(receipt,initial){
   const expected=[...owners].sort();
   for(let i=1;i<coordinates.length;i++){
    const key=splineEdgeKey(coordinates[i-1],coordinates[i]);
+   if(held.has(key))fail('Spline reach attempts to change a held edge');
    if(used.has(key)||!equal([...indexed.get(key)??[]].sort(),expected))
     fail('Spline reach changes boundary ownership or repeats a previously edited edge');
    used.add(key);
@@ -1029,12 +1033,12 @@ export function buildReviewedSplineAlignment({baseline,readBaseline,readBaseline
  const targets=new Set(),scope=new Set();
  for(const document of documents){
   if(document.schemaVersion!==1||document.baseline!==baseline||document.method!=='boundary-approximation-spline'
-   ||document.projection!=='EPSG:3035'||targets.has(document.target)
+   ||!(document.projection==='EPSG:3035'||/^EPSG:32[67](?:0[1-9]|[1-5][0-9]|60)$/.test(document.projection))||targets.has(document.target)
    ||document.source?.boundarySha256!==lsib.masterSha256||document.source?.worldPolygonsSha256!==coast.sourcePackageSha256
    ||document.source?.shorelineLayer!=='DoS_WP_Shoreline'||!entities.has(document.target)
    ||!Array.isArray(document.sections)||!document.sections.length
-   ||document.sections.some(row=>!['corrected','retained','shared-reused','outside-scope'].includes(row.status)
-     ||(row.status==='retained'&&(!row.reason||!row.checkedAgainst)))
+   ||document.sections.some(row=>!['corrected','retained','held','shared-reused','outside-scope'].includes(row.status)
+     ||(row.status==='retained'&&(!row.reason||!row.checkedAgainst))||(row.status==='held'&&!row.reason))
    ||!Array.isArray(document.edits)||document.sections.filter(row=>row.status==='corrected').length!==
     document.edits.reduce((count,edit)=>count+1+(edit.absorbedCoasts?.length??0),0)
    ||!Array.isArray(document.scope)||!document.scope.includes(document.target)

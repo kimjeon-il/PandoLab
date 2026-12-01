@@ -1,7 +1,7 @@
 import { createGlobeAssetReader } from './globe-asset-reader.js';
 import { createGlobeViewerInput } from '../map/globe-viewer-input.js';
 import { createGlobeSceneGeometry, globeFeatureRefs } from './globe-scene-geometry.js';
-import { coordinateBounds } from '../geometry/coordinate-bounds.js';
+import { globeFeatureBounds } from '../geometry/coordinate-bounds.js';
 import { layerStyle } from '../ui/layer-presentation.js';
 import { createGlobePresentationSync } from './globe-presentation-sync.js';
 import { createGlobeNeighborPrefetch } from './globe-neighbor-prefetch.js';
@@ -13,7 +13,7 @@ import { createGlobePaintState } from './globe-paint-state.js';
 import { createGlobeLabelContent } from './globe-label-content.js';
 import { PLACE_DISPLAY_ZOOM_FLOOR } from '../map/map-display-zoom.js';
 import { createGlobeCamera } from './globe-camera.js';
-import { createGlobeViewPlanner, catalogCovers } from './globe-view-planner.js';
+import { createGlobeViewPlanner, catalogCovers, globeNavigationMarginAllowance } from './globe-view-planner.js';
 import { createGlobeNavigationFrame, residentNavigationPose, residentLodTransitionPose } from './globe-navigation-frame.js';
 import { createGlobeCatalogReader, createGlobeHistorySource } from './globe-catalog-reader.js';
 import { COUNTRY_LABEL_MIN_ZOOM } from './three-globe-labels.js';
@@ -22,7 +22,7 @@ import { globeHistoryMonthKey } from './globe-history-index.js';
 import { validateGlobePhysicalCatalog } from './globe-physical-catalog.js';
 import { validateGlobeSpatialCatalog } from './globe-spatial-catalog.js';
 import { createGlobePacketTasks, globePacketWorkerCount } from './globe-packet-tasks.js';
-import { createGlobeWorkScheduler } from './globe-work-scheduler.js';
+import { createGlobeWorkScheduler, GLOBE_INITIAL_NAVIGATION_PRIORITY } from './globe-work-scheduler.js';
 import { createGlobeObjectQuery,createGlobePickSnapshotBuilder,sameGlobePickScene,sameGlobeHoverScene } from './globe-object-query.js';
 import { createMapPresentationSession } from './map-presentation-session.js';
 import { createThreeGlobeSurface } from './three-globe-surface.js';
@@ -104,7 +104,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const cancelNeighborPrefetch = () => neighbor.cancel();
   function clearPreparation() {
     surface?.clearLodRetention();navigationPrefetch.cancel();lookaheadPlanner.clear();cancelNeighborPrefetch();
-    for (const name of ['country-prefetch','physical-prefetch','territory-apply','view-geometry','neighbor-prefetch','pick-click','pick-hover'])cancelRequest(name);
+    for (const name of ['country-prefetch','physical-prefetch','territory-apply','view-geometry','initial-navigation','neighbor-prefetch','pick-click','pick-hover'])cancelRequest(name);
     geometry.clearPending();viewFailures.clear();
     catalog.cancel();drawing.clearGpuPair();surface?.cancelGpuActivations();geometry.retainCpuResources();
   }
@@ -208,7 +208,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if(result.previewRendered&&!result.transitionPreview)transitionPreview=null;
     if(result.transitionPreview){
       transitionPreview=result.transitionPreview;
-      framePreserver?.hide();
+      framePreserver?.clear();
       // A pick index for the previous accepted pose cannot describe these
       // pixels. Keep canonical readiness/picking certification separate.
       cancelRequest('pick-click');cancelRequest('pick-hover');pickingRevision++;
@@ -320,6 +320,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function recoverGeometryPressure(cause) {
     if (!pressureRecovery.enter(cause))return false;
     cancelPressureRecoveryTimer();optionalPressureBlocked=true;
+    cancelRequest('initial-navigation');
     navigationPrefetch.cancel();cancelNeighborPrefetch();cancelOutlines();surface?.clearLodRetention();
     drawing.clearGpuPair();surface?.labels.cancelPending();surface?.cancelGpuActivations();labelContent.invalidate();
     // Release unpublished refinement packets without replacing the current
@@ -366,6 +367,54 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     lookaheadView={camera:predicted,viewport:size,view:predicted.view};
     try{return work();}finally{lookaheadView=null;}
   }
+  // Overlap the first turn's horizon reserve with mandatory startup I/O.
+  // Only immutable offscreen packets are warmed. Ordinary admission owns
+  // the first visible date, GPU publication and all picking.
+  async function warmInitialNavigation(territories,identity,visibility,requiredCatalog){
+    if(!camera||!viewport||disposed||lost||residency.isUnderPressure())return;
+    const pose=camera,size=viewport,controller=startRequest('initial-navigation'),signal=controller.signal;
+    let remaining=Math.min(globeNavigationMarginAllowance(cacheBudget),cacheBudget.neighborBytes);
+    const claim=spec=>{
+      // Cap the sum of decoded input. The load gate separately charges
+      // concurrent transport, worker scratch and restored buffers.
+      const bytes=spec.decodedBytes;
+      if(signal.aborted||disposed||lost||residency.isUnderPressure()||bytes>remaining)return false;
+      remaining-=bytes;return true;
+    };
+    // Below mandatory coverage and ordinary viewport margins.
+    const priority=GLOBE_INITIAL_NAVIGATION_PRIORITY;
+    async function warmPackets(selection,padding){
+      if(!selection||signal.aborted||!remaining)return;
+      const {land,water}=atLookahead(pose,size,()=>{
+        const lod=lookaheadPlanner.currentGeometryLod();
+        const territoryAt=p=>lookaheadPlanner.territorialPlan(territories,p,visibility,lod,selection);
+        const physicalAt=p=>lookaheadPlanner.physicalPlan(identity,p,visibility,lod,selection).rows;
+        const extra=(rows,exact,owner)=>rows.filter(row=>!globeChunkSetContains(exact,[row])&&owner.packetState(row)==='missing');
+        return {land:extra(territoryAt(padding),territoryAt(0),territorialAssets),
+          water:extra(physicalAt(padding),physicalAt(0),physicalAssets)};
+      });
+      const options={signal,priority,claim};
+      await Promise.all([
+        ...water.map(row=>physicalAssets.warm({rows:[row]},options)),
+        ...land.map(row=>territorialAssets.warm([row],options)),
+      ]);
+    }
+    async function warmRing(padding){
+      const request=atLookahead(pose,size,()=>lookaheadPlanner.catalogRequest(territories,identity,visibility,padding));
+      const selection=await catalog.warmSelection(request,signal,priority,claim);
+      if(selection&&!signal.aborted&&ready)invalidate('three-navigation-catalog-ready');
+      await warmPackets(selection,padding);
+    }
+    try{
+      const margins=planner.navigationMargins(),near=margins.at(-1),far=margins[1]??near;
+      // Required pages already describe nearby offscreen packets. Start
+      // those reads without waiting for the last optional catalog page.
+      await Promise.all([requiredCatalog.then(selection=>warmPackets(selection,near)),warmRing(near)]);
+      if(far!==near&&!signal.aborted&&remaining>0)await warmRing(far);
+    }catch(cause){
+      if(!signal.aborted&&!cause?.memoryPressure)reportOptionalError(cause,'첫 회전 주변 자료 준비 실패','PL-THREE-NAVIGATION-PREFETCH');
+    }finally{controller.abort();finishRequest('initial-navigation',controller);}
+  }
   const {currentGeometryLod,clear:clearViewPlans}=planner;
   const catalog=createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
     readHistory:()=>history.directory,readScene:()=>({generation,ready,temporalPending:presentation.temporalPending(),territories:geometry.territories,identity:geometry.physical?.spec.identity,recovering:pressureRecovery.active()}),
@@ -381,7 +430,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     onOptionalError:cause=>reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH'),invalidate});
   const requests={startRequest,requestCurrent,finishRequest,cancelRequest,has:name=>requestScopes.has(name),get:name=>requestScopes.get(name)};
   const geometry=createGlobeSceneGeometry({state,history,physicalResources:deps.physicalResources,territorialAssets,physicalAssets,planner,catalog,requests,viewFailures,paint,labelContent,
-    initialize,readGeneration:()=>generation,isDisposed:()=>disposed,readVisitEpoch:()=>visitEpoch,
+    initialize,readGeneration:()=>generation,isDisposed:()=>disposed,readVisitEpoch:()=>visitEpoch,warmInitialNavigation,
     readFrame:()=>({ready,acceptedTerritories,framePreserved,temporalPending:presentation.temporalPending(),publishedMonth,lastAdmission:drawing?.lastAdmission??null}),
     cancelNeighborPrefetch,recoverGeometryPressure,failMapPreparation,reportOptionalError,invalidate,
     onPickingChanged:()=>{pickingChanged=true;},onOutlineChanged:()=>outlines.invalidatePlan(),onRetentionChanged:()=>{residencyDirty=true;gpuLookahead.wake();}});
@@ -425,6 +474,12 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       const publishedBase=geometry.publishedBase,publishedPhysical=geometry.publishedPhysical;
       if(publishedBase?.context===lookaheadPlanner.territorialContext(scene.territories,null,lod)&&
         globeChunkSetContains(publishedBase.plan,base)&&physicalAssets.covers(publishedPhysical?.plan,physical))return null;
+      // A drag can give work already queued for the surrounding ring a
+      // direction. Promote shared reads above that ring but below the
+      // current viewport. This starts no new loads or GPU work.
+      if(lod===publishedPhysical?.plan.lod){
+        territorialAssets.promote(base,8);physicalAssets.promote(physical,8);
+      }
       return {base,physical,key:JSON.stringify([scene.key,lookaheadPlanner.basePlanKey(base),physical.key])};
     }),
     warmSelection:catalog.warmSelection,cachedSelection:catalog.warmCachedSelection,
@@ -509,13 +564,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     return true;
   }
   function fitGeometry(feature) {
-    const boxes = [];
-    const visit = row => {if (row?.type==='FeatureCollection')row.features.forEach(visit); else if (row?.type==='Feature')visit(row.geometry);
-      else if (row?.type==='GeometryCollection')row.geometries.forEach(visit); else if (row?.coordinates)boxes.push(coordinateBounds(row.coordinates));};
-    visit(feature);
-    const valid = boxes.filter(box => box.every(Number.isFinite));
-    return Boolean(valid.length)&&fitMapBounds([[Math.min(...valid.map(box => box[0])), Math.min(...valid.map(box => box[1]))],
-      [Math.max(...valid.map(box => box[2])), Math.max(...valid.map(box => box[3]))]]);
+    const bounds = globeFeatureBounds(feature);
+    return Boolean(bounds) && fitMapBounds(bounds);
   }
   // The frame renderer may hold the accepted bitmap or draw an uncertified initial preview.
   function checkViewportFailure(){
@@ -663,7 +713,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     afterPublication('frame-preservation',()=>{
       framePreserver.hide();
       const moving=isNavigationMoving(),eligible=!framePreserved&&!presentation.temporalPending()&&!error&&!failedViewport;
-      const pose=moving||!eligible?null:JSON.stringify([draw.month,draw.camera.view,draw.viewport.width,draw.viewport.height,draw.viewport.dpr]);
+      const pose=moving||!eligible?null:JSON.stringify([draw.month,frame.viewRevision,geometry.publishedPlanRevision,surface.appearanceRevision()]);
       framePreserver.observe(generation,frame.frameId,{moving,eligible,pose});
     });
     const lodState={enabled:lodEnabled&&!pressureRecovery.active(),lod:draw.physical.plan.lod,zoom:draw.camera.view.zoom,

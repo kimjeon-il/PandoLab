@@ -204,7 +204,7 @@ export function createObjectPicking({performanceRecorder = null, closeActiveOver
 
   function getTerritorialLabelRef(labelId) {
     const key = String(labelId);
-    const ref = dependencies.countries.builtinTerritorialScene().labelRefs.get(key);
+    const ref = dependencies.territorialObjectModel.territorialScope.labelReferences().get(key);
     const entity = dependencies.territorialModel.entityRepository.get(key);
     return dependencies.selectionServices.normalizeObjectRef(ref || (entity
       ? { domain: 'territorial', type: 'entity', id: entity.id } : null));

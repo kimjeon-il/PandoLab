@@ -45,7 +45,7 @@ export function createObjectCatalog({ isObjectVisible } = {}) {
           flagUrl:effectiveTerritorialFlagUrl(feature, {assetRevision:dependencies.layerPresentation.ASSET_REVISION}),
           searchText:[dependencies.objectPresentation.territorialEntitySearchText(feature),
             root?.id !== feature.id && root?.properties.entityKind === 'general' ? dependencies.objectPresentation.territorialEntitySearchText(root) : ''].join(' '),
-          meta:group==='objectLabels'&&dependencies.labelPresentation.pendingCountryLabelAnchors.has(id)?'계산 중':'',
+          meta:'',
           folderName:'객체', countryId:String(root?.id||''), parentId:String(feature.properties.parentId||''),
           selected:dependencies.projectState.state.selected?.domain==='territorial'&&dependencies.projectState.state.selected.id===id};
       });
@@ -117,7 +117,7 @@ export function createObjectCatalog({ isObjectVisible } = {}) {
         return sourceId?[[String(feature.id), sourceId]]:[];
       }));
     return { hydroLayers, builtinSubunitSources,
-      countryLabelIds:[...(0, dependencies.countries.builtinTerritorialScene)().labelById.keys()] };
+      countryLabelIds:[...dependencies.territorialObjectModel.territorialScope.labelReferences().keys()] };
   }
 
   async function pruneLayerItemVisibility({ catalogAlreadyAdmitted = false } = {}) {
