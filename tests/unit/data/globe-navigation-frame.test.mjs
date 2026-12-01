@@ -330,3 +330,46 @@ test('a failed recovery draw does not retry an unpresented interpolation',()=>{
   assert.equal(nav.choose(first),target);
   assert.equal(nav.accept(target).pending,false);
 });
+
+test('startup displays only the real pair and does not wait for optional graticule preparation',()=>{
+  const noop=()=>{},events=[],pose=camera(10,3),lod=selectGlobeLod({zoom:pose.view.zoom});
+  const pair={base:{parts:[]},physical:{plan:{lod}},territories:{view:null,slots:[0]}};
+  let cpuReady=false,gpuReady=false;
+  const surface={beginGpuFrame:noop,setLayerVisibility:(layer,value)=>events.push(['layer',layer,value]),
+    hasDeferredGpuWork:()=>false,hasGraticule:()=>false,
+    prepareGpuPair(_view,rows,physical){
+      assert.equal(rows,pair.base.parts);assert.equal(physical,pair.physical);
+      events.push(['stage']);return gpuReady;
+    },
+    commitGpuActivations:()=>events.push(['activate']),
+    drawInitialGlobe(_pose,_w,_h,slots,options){
+      assert.equal(_pose,pose);assert.equal(slots,pair.territories.slots);
+      assert.equal(Object.hasOwn(options,'gridWanted'),false);
+      events.push(['real-draw']);return 'globe';
+    },
+    spatialStats:()=>({submittedTriangles:42,graticuleDrawCalls:0}),reducedMotion:()=>true};
+  const owner=createGlobeFrameRenderer({
+    spec:{graticule:{}},state:{timelineCursor:'2026-11',layerVisibility:{},backgroundSettings:{graticule:true}},
+    geometry:{features:null,initialPreviewPair:()=>cpuReady?pair:null},
+    planner:{},catalog:{},requests:{has:()=>false,cancelRequest:noop,startRequest:()=>assert.fail('startup must not request grid')},
+    paint:{refreshPalette:noop},presentation:{temporalPending:()=>false},
+    input:{isMoving:()=>false,onFramePresented:()=>events.push(['input-presented']),onFrameDeferred:noop,onFrameUnavailable:noop},
+    metrics:{run:(_name,work)=>work()},residency:{onChange:()=>noop,isUnderPressure:()=>false},
+    pressureRecovery:{active:()=>false},optionalFaults:new Map(),optionalWork:(_name,work)=>work(),
+    load:()=>assert.fail('startup must not load grid'),readContext:()=>({surface,camera:pose,viewport:{...viewport,dpr:1},
+      generation:1,contextRevision:0,ready:false,lost:false}),readOptionalBlocked:()=>false,setOptionalBlocked:noop,
+    checkViewportFailure:()=>null,initialViewInteractive:()=>true,canRetainPublishedWorld:()=>false,
+    reportError:assert.fail,reportOptionalError:assert.fail,recoverGeometryPressure:()=>false,failMapPreparation:assert.fail,
+    reconcileResidency:noop,invalidate:noop,onDraftRendered:()=>events.push(['draft']),onPickingChanged:noop});
+  const run=id=>owner.renderFrame({frameId:id,projectGeneration:1});
+  assert.equal(run(1).previewRendered,false);assert.equal(owner.stats().initialGlobeFrame,null);
+  cpuReady=true;assert.equal(run(2).previewRendered,false);
+  assert.equal(owner.stats().initialGlobeFrame,null);
+  gpuReady=true;const result=run(3);
+  assert.equal(result.previewRendered,true);assert.equal(result.deferred,true);
+  assert.equal(owner.frame,null,'uncertified startup draw cannot publish picking/readiness');
+  assert.equal(owner.stats().initialGlobeFrame.phase,'globe');
+  assert.equal(owner.stats().initialGlobeFrame.submittedTriangles,42);
+  assert.equal(owner.stats().initialGlobeFrame.graticuleDrawCalls,0);
+  assert.deepEqual(events.filter(row=>row[0]==='real-draw'),[['real-draw']]);
+});

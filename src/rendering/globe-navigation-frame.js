@@ -96,7 +96,7 @@ export function globeRecoveryTierEntry(from,to,lod,enabled=true){
 export function globeRecoveryInterpolator(from,to,makeCamera,anchor=null){
   const linear=t=>interpolateGlobeNavigationPose(from,to,t,makeCamera);
   if(!anchor||from.view.zoom===to.view.zoom||
-    ['pitch','roll'].some(key=>from.view[key]!==to.view[key]))return linear;
+    ['bearing','pitch','roll'].some(key=>from.view[key]!==to.view[key]))return linear;
   const coordinate=to.screenToGeo?.(anchor);
   const nearAnchor=camera=>{
     const point=coordinate&&camera.projectVisibleCoordinate?.(coordinate,{allowOutsideViewport:true});
@@ -108,8 +108,8 @@ export function globeRecoveryInterpolator(from,to,makeCamera,anchor=null){
     if(t<=0||t>=1)return normal;
     const anchored=to.zoomAt(anchor,normal.view.zoom-to.view.zoom);
     if(!nearAnchor(anchored))return normal;
-    // Arcball zoom can transport bearing. Compare real camera axes, not
-    // wrapped Euler values, before accepting a cursor-aligned preview.
+    // Check real camera axes before accepting a cursor-aligned preview.
+    // The constrained wheel path preserves the endpoint bearing.
     if(['right','up','forward'].some(key=>normal.frame[key].reduce((sum,x,j)=>sum+x*anchored.frame[key][j],0)<.985))return normal;
     const offset=normal.projectVisibleCoordinate(anchored.view.center,{allowOutsideViewport:true});
     if(!offset||Math.hypot(offset[0]-normal.frame.center[0],offset[1]-normal.frame.center[1])>Math.min(96,normal.frame.focal*.08))return normal;
