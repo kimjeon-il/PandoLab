@@ -104,6 +104,57 @@ export function placeGlobeLabels(candidates, camera, viewport, previous, onGrid 
   return placed;
 }
 
+// Keep the exact greedy placement as the single layout algorithm. During
+// navigation, run the expensive full candidate scan at a bounded cadence.
+// Between scans, reproject only the preceding complete placement, using
+// its already measured metrics and the current camera/collision grid.
+export const GLOBE_MOTION_LABEL_LAYOUT_MS=40;
+export const GLOBE_MOTION_LABEL_ZOOM_STEP=.25;
+export function createGlobeLabelLayoutCadence({now=()=>performance.now()}={}){
+  let seed=null,collisionHints=new Map(),nextCollisionHints=new Map();
+  function reset(){seed=null;collisionHints.clear();nextCollisionHints.clear();}
+  function update({camera,width,height,revision,candidateLimit=Infinity,moving=false,requireComplete=false,
+    totalCandidates,readVisible,ready,measureLabel,previous,pixelBudget=Infinity}){
+    const time=now(),zoom=camera.view.zoom,motion=moving&&!requireComplete;
+    const reproject=Boolean(motion&&seed&&seed.revision===revision&&seed.width===width&&seed.height===height&&
+      seed.candidateLimit===candidateLimit&&time>=seed.time&&time-seed.time<GLOBE_MOTION_LABEL_LAYOUT_MS&&
+      Math.abs(zoom-seed.zoom)<GLOBE_MOTION_LABEL_ZOOM_STEP&&
+      (zoom>=COUNTRY_LABEL_MIN_ZOOM)===(seed.zoom>=COUNTRY_LABEL_MIN_ZOOM));
+    let candidates,spatialCandidates,budgetOmitted,fullBudgetCandidates;
+    if(reproject){
+      // Do not keep an atlas page alive just because a label was visible at
+      // the last full layout. Evicted runs never block a ready label.
+      candidates=seed.rows.filter(row=>ready(row.atlasKey));
+      spatialCandidates=seed.spatialCandidates;budgetOmitted=seed.budgetOmitted;
+      fullBudgetCandidates=seed.fullBudgetCandidates;
+    }else{
+      const visible=readVisible();
+      spatialCandidates=visible.length;
+      const available=motion?visible.filter(row=>ready(row.atlasKey)):visible;
+      candidates=available.slice(0,candidateLimit);
+      fullBudgetCandidates=candidates.length;budgetOmitted=spatialCandidates-fullBudgetCandidates;
+    }
+    const stats={candidates:totalCandidates,spatialCandidates,projectedCandidates:0,collisionComparisons:0,
+      duplicateCollisionSkips:0,budgetCandidates:candidates.length,budgetOmitted,fullBudgetCandidates,
+      layoutMode:reproject?'reproject':'full',candidateScanSkipped:reproject,
+      candidateChecksSaved:reproject?Math.max(0,fullBudgetCandidates-candidates.length):0};
+    let hitGrid=null;
+    const layout=placeGlobeLabels(candidates,camera,{width,height},previous,
+      (cells,columns,cellSize)=>{hitGrid={cells,columns,cellSize};},
+      reproject?null:measureLabel,stats,pixelBudget,
+      reproject?null:{previous:collisionHints,next:nextCollisionHints});
+    if(!reproject){
+      [collisionHints,nextCollisionHints]=[nextCollisionHints,collisionHints];
+      // Retain the full result, not the latest reduced result: a label
+      // that temporarily crosses the horizon or overlaps can reappear.
+      seed=motion?{rows:layout,width,height,revision,candidateLimit,zoom,time,
+        spatialCandidates,budgetOmitted,fullBudgetCandidates}:null;
+    }
+    return {layout,hitGrid,stats};
+  }
+  return Object.freeze({update,reset,retainedCount:()=>seed?.rows.length??0});
+}
+
 export function createGlobeLabelSpatialIndex(rows) {
   function spatialRows(rows){return rows.filter(row=>row.visible!==false&&Array.isArray(row.coordinate)&&row.coordinate.length===2&&
     row.coordinate.every(Number.isFinite)&&Math.abs(row.coordinate[1])<=90).map(row=>{
@@ -215,6 +266,29 @@ export function mergeLabelTextureRects(rects) {
   return merged;
 }
 
+// Positions and immutable atlas coordinates occupy separate texels.
+// Camera-only motion must not retransmit an unchanged UV column.
+export function writeGlobeLabelBatchRows(values,keys,rows,first,count,onDirty){
+  const starts=[-1,-1];
+  for(let i=0;i<count;i++){
+    const row=rows[first+i];
+    keys[i]=row.key;
+    for(let column=0;column<2;column++){
+      const offset=i*8+column*4;
+      let changed=false;
+      for(let component=0;component<4;component++){
+        const value=Math.fround(column===1?row.uv[component]:
+          component===0?row.left:component===1?row.top:component===2?row.right:row.bottom);
+        if(values[offset+component]!==value){values[offset+component]=value;changed=true;}
+      }
+      if(changed&&starts[column]<0)starts[column]=i;
+      if(!changed&&starts[column]>=0){onDirty(column,starts[column],1,i-starts[column]);starts[column]=-1;}
+    }
+  }
+  for(let column=0;column<2;column++)if(starts[column]>=0)onDirty(column,starts[column],1,count-starts[column]);
+  keys.length=count;
+}
+
 export function labelInstanceCapacity(current, needed, limit) {
   if (needed>limit)throw Error('Label batch exceeds texture capacity');
   if (!needed)return 0;
@@ -257,12 +331,12 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
   const sdfTasks = createSdfTasks({scheduler:workScheduler});
   let placed = [], previous = new Set(), lastCamera = null, cacheDirty = true, lastComplete = true, lastStrict = false, lastCandidateLimit=Infinity,disposed = false;
   let layoutCache=null,candidateRevision=0,lastMoving=false,motionLayoutRevision=0;
-  let collisionHints=new Map(),nextCollisionHints=new Map();
+  const layoutCadence=createGlobeLabelLayoutCadence();
   let pendingSdf = null, desiredKeys = new Set(), pendingMaskBytes = 0;
   const sdfRecovery = createGlobeLabelSdfRecovery();
   let activePages = new Set(),hitSnapshot=()=>null,layoutStats={},visibleKeys=new Set(),batchCreationPending=false;
   let layoutUploadRevision=0,flushedRevision=-1,flushedComplete=false;
-  const counters = {rasterizedRuns:0, textMeasurements:0, fullUploadBytes:0, partialUploadBytes:0, partialUploads:0, fullUploads:0, evictedPages:0, compactedPages:0, shrunkBatches:0, workerRasterRuns:0, documentRasterRuns:0, rasterFallbacks:0, reusedRects:0, reclaimedRuns:0, compactionDeferrals:0, motionLayouts:0};
+  const counters = {rasterizedRuns:0, textMeasurements:0, fullUploadBytes:0, partialUploadBytes:0, partialUploads:0, fullUploads:0, evictedPages:0, compactedPages:0, shrunkBatches:0, workerRasterRuns:0, documentRasterRuns:0, rasterFallbacks:0, reusedRects:0, reclaimedRuns:0, compactionDeferrals:0, motionLayouts:0,motionFullLayouts:0,motionReprojections:0,motionCandidateChecksSaved:0};
 
   function textureState(texture) {
     const state={texture,uploaded:false,pendingFull:true,rects:[]};
@@ -478,7 +552,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       finally {
         release();
         if (!disposed&&pendingSdf===job) {
-          pendingSdf = null; pendingMaskBytes = 0; lastCamera = null; if(lastMoving)layoutCache=null; cacheDirty = true; onReady();
+          pendingSdf = null; pendingMaskBytes = 0; lastCamera = null; if(lastMoving){layoutCache=null;layoutCadence.reset();} cacheDirty = true; onReady();
         }
       }
     });
@@ -514,23 +588,10 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     }finally{release();}
   }
   function updateBatch(page, batch, rows, first, count) {
-    let dirtyStart = -1;
     const keys=batch.keys??(batch.keys=[]);
-    for (let i = 0; i<count; i++) {
-      keys[i]=rows[first+i].key;
-      const {uv, left, top, right, bottom} = rows[first+i];
-      const offset = i*8, values = batch.values;
-      let changed = false;
-      for (let component = 0; component<8; component++) {
-        const value = Math.fround(component===0?left:component===1?top:component===2?right:component===3?bottom:uv[component-4]);
-        if (values[offset+component]!==value) {values[offset+component] = value; changed = true;}
-      }
-      if (changed&&dirtyStart<0)dirtyStart = i;
-      if (!changed&&dirtyStart>=0) {dirty(batch.upload, 0, dirtyStart, 2, i-dirtyStart); dirtyStart = -1;}
-    }
-    if (dirtyStart>=0)dirty(batch.upload, 0, dirtyStart, 2, count-dirtyStart);
+    writeGlobeLabelBatchRows(batch.values,keys,rows,first,count,(x,y,width,height)=>dirty(batch.upload,x,y,width,height));
     if (batch.count!==count)cacheDirty = true;
-    keys.length=count;batch.count=count;batch.mesh.geometry.instanceCount=count;
+    batch.count=count;batch.mesh.geometry.instanceCount=count;
     batch.mesh.visible=count>0&&page.upload.uploaded&&batch.upload.uploaded;
   }
   function setBatchVisible(batch,visible){
@@ -611,7 +672,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       const point = valid?(vector??globeVector(row.coordinate)):null;
       return {...row, vector:point, bounds:point?[...point, ...point]:null, atlasKey:JSON.stringify([Boolean(row.place), row.marker??'', row.lines])};
     });
-    if(!group.index.rebind(group.rows))group.index=createGlobeLabelSpatialIndex(group.rows);candidateRevision++; layoutCache = null; lastCamera = null; cacheDirty = true; return true;
+    if(!group.index.rebind(group.rows))group.index=createGlobeLabelSpatialIndex(group.rows);candidateRevision++; layoutCache = null; layoutCadence.reset(); lastCamera = null; cacheDirty = true; return true;
   }
   function setCandidateGroups(countries, places) {
     const changedCountries = setGroup(candidateGroups[0], countries), changedPlaces = setGroup(candidateGroups[1], places);
@@ -642,26 +703,27 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     return true;
   }
   function update(camera, width, height, cull = createGlobeRangeCuller(camera.frame, width, height), requireComplete = false, candidateLimit = Infinity,{moving=false}={}) {
-    if (camera===lastCamera&&lastStrict===requireComplete&&lastCandidateLimit===candidateLimit&&lastMoving===moving)return lastComplete;
+    if (camera===lastCamera&&lastStrict===requireComplete&&lastCandidateLimit===candidateLimit&&lastMoving===moving&&layoutCache?.width===width&&layoutCache.height===height)return lastComplete;
     lastCamera = camera; lastStrict = requireComplete;lastCandidateLimit=candidateLimit;lastMoving=moving;
-    if (!layoutCache||layoutCache.camera!==camera||layoutCache.width!==width||layoutCache.height!==height||layoutCache.revision!==candidateRevision||layoutCache.candidateLimit!==candidateLimit||layoutCache.moving!==moving) {
-      const visible=camera.view.zoom>=COUNTRY_LABEL_MIN_ZOOM?
-        candidateGroups.flatMap(group=>group.index.query(cull)).filter(row=>camera.view.zoom>=(row.minZoom??-Infinity)&&camera.view.zoom<=(row.maxZoom??Infinity)):[];
-      const stats={candidates:candidateGroups.reduce((sum,group)=>sum+group.rows.length,0),spatialCandidates:visible.length,projectedCandidates:0,collisionComparisons:0,duplicateCollisionSkips:0};
-      let hitGrid=null;
-      // During a gesture, cached glyphs compete only with cached glyphs.
-      // An unavailable SDF must not displace a label already on screen.
-      const candidates=moving?visible.filter(row=>cachedRun(row.atlasKey)):visible;
-      if(moving){counters.motionLayouts++;motionLayoutRevision++;}
-      stats.budgetCandidates=Math.min(candidates.length,candidateLimit);stats.budgetOmitted=visible.length-stats.budgetCandidates;
-      const layout=placeGlobeLabels(candidates.slice(0,candidateLimit),camera,{width,height},previous,(cells,columns,cellSize)=>{hitGrid={cells,columns,cellSize};},measureLabel,stats,Math.floor(byteBudget/4),{previous:collisionHints,next:nextCollisionHints});
-      [collisionHints,nextCollisionHints]=[nextCollisionHints,collisionHints];
-      layoutCache={camera,width,height,revision:candidateRevision,candidateLimit,moving,layout,hitGrid,stats};
+    if (!layoutCache||layoutCache.camera!==camera||layoutCache.width!==width||layoutCache.height!==height||layoutCache.revision!==candidateRevision||layoutCache.candidateLimit!==candidateLimit||layoutCache.moving!==moving||layoutCache.strict!==requireComplete) {
+      const result=layoutCadence.update({camera,width,height,revision:candidateRevision,candidateLimit,moving,requireComplete,previous,
+        totalCandidates:candidateGroups.reduce((sum,group)=>sum+group.rows.length,0),
+        readVisible:()=>camera.view.zoom>=COUNTRY_LABEL_MIN_ZOOM?
+          candidateGroups.flatMap(group=>group.index.query(cull)).filter(row=>camera.view.zoom>=(row.minZoom??-Infinity)&&camera.view.zoom<=(row.maxZoom??Infinity)):[],
+        ready:key=>!!cachedRun(key),measureLabel,pixelBudget:Math.floor(byteBudget/4)});
+      if(moving){
+        counters.motionLayouts++;motionLayoutRevision++;
+        if(result.stats.layoutMode==='reproject'){
+          counters.motionReprojections++;
+          counters.motionCandidateChecksSaved+=result.stats.candidateChecksSaved;
+        }else counters.motionFullLayouts++;
+      }
+      layoutCache={camera,width,height,revision:candidateRevision,candidateLimit,moving,strict:requireComplete,...result};
     }
     const {layout,stats}=layoutCache;layoutStats={...stats,moving,motionLayoutRevision};
     // One exact placement pass supplies SDF demand, ready runs and counts.
     const {placed:nextPlaced,readyRows,missing,desired,missingCount}=collectGlobeLabelRuns(layout,cachedRun);
-    lastComplete=prepareMissing(desired,missing,{moving});
+    lastComplete=prepareMissing(desired,missing,{moving:moving&&!requireComplete});
     layoutStats.pending = missingCount;
     // Initial/temporal frames retain the previous label buffers until the
     // entire exact placement has a ready SDF. Moving frames may display
@@ -695,14 +757,14 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     if (batchCreationPending)lastCamera=null;
     syncLabelMemory();return lastComplete;
   }
-  function cancelPending() {collisionHints.clear();nextCollisionHints.clear();desiredKeys.clear(); cancelSdf(); sdfRecovery.reset(); layoutCache = null; lastCamera = null; cacheDirty = true; syncLabelMemory();}
+  function cancelPending() {layoutCadence.reset();desiredKeys.clear(); cancelSdf(); sdfRecovery.reset(); layoutCache = null; lastCamera = null; cacheDirty = true; syncLabelMemory();}
   // The optional label owner can withdraw its own GPU draws and picking
   // without running another layout, allocating a batch, or clearing the map.
   // Screen-space boxes cannot be reused at another camera, but their
   // backing buffers, atlas runs and already executing SDF job can be.
   function pause(){
     for(const page of activePages)for(const batch of page.batches)setBatchVisible(batch,false);
-    visibleKeys.clear();hitSnapshot=()=>null;lastCamera=null;flushedRevision=-1;
+    visibleKeys.clear();hitSnapshot=()=>null;lastCamera=null;layoutCache=null;layoutCadence.reset();flushedRevision=-1;
   }
   function suppress() {
     if (!activePages.size&&!desiredKeys.size&&!pendingSdf&&!layoutCache&&!batchCreationPending)return;
@@ -715,7 +777,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     if (next.halo) {const color = String(next.halo).replace(/^rgba\(([^,]+,[^,]+,[^,]+),[^)]+\)$/,'rgb($1)');haloColor.set(color);}
   }
   function restoreTextures() {
-    flushedRevision=-1;
+    lastCamera=null;layoutCache=null;layoutCadence.reset();flushedRevision=-1;
     for (const page of pages) {restoreTexture(page.upload);for (const batch of page.batches){restoreTexture(batch.upload);setBatchVisible(batch,false);}}
   }
   function flushUploads() {
@@ -752,7 +814,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     protectedPages = next;
     if (pageLedger.flush())ledgerChanged = true;
     const bytes = raster.width*raster.height*4+(probes?.reduce((sum, row) => sum+row.mask.byteLength, 0)??0)+metricsCache.size*224+
-      candidateGroups.reduce((sum, group) => sum+group.rows.length*192+group.index.rows.length*160, 0)+placed.length*128;
+      candidateGroups.reduce((sum, group) => sum+group.rows.length*192+group.index.rows.length*160, 0)+placed.length*128+layoutCadence.retainedCount()*128;
     if (bytes!==metadataBytes) {metadataBytes = bytes; ledgerChanged = true; residency?.set(raster, {protected:true, extraBytes:bytes});}
   }
   function dispose() {
@@ -760,7 +822,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     for (const page of pages)disposePage(page);
     residency?.remove(raster); textureCopier.dispose(); pages.length = 0; cache.clear(); metricsCache.clear(); probes = null; maskOnlyKeys.clear();
     for (const group of candidateGroups) {group.source = null; group.rows = []; group.index = createGlobeLabelSpatialIndex([]);}
-    placed = []; previous.clear(); activePages.clear(); lastCamera = null; layoutCache = null; hitSnapshot = () => null;
+    placed = []; previous.clear(); activePages.clear(); lastCamera = null; layoutCache = null; layoutCadence.reset(); hitSnapshot = () => null;
     rasterOwner.reset();
   }
   function cacheStats() {

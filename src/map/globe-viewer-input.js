@@ -3,9 +3,10 @@ const centerOf = ([a, b]) => [(a[0]+b[0])/2,(a[1]+b[1])/2];
 const span = ([a, b]) => Math.max(1, Math.hypot(a[0]-b[0], a[1]-b[1]));
 const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
 const WHEEL_TAU=52, WHEEL_EPSILON=.002, WHEEL_SETTLE_MS=180;
-const INERTIA_TAU=90, INERTIA_MIN_SPEED=.02, INERTIA_MAX_STEP=32;
-export const GLOBE_INERTIA_MAX_MS=240;
-export const globeInertiaDistanceLimit=viewport=>Math.max(0,Math.min(96,Math.min(viewport?.width??0,viewport?.height??0)*.12));
+const INERTIA_TAU=45, INERTIA_MIN_SPEED=.025, INERTIA_MAX_STEP=12,INERTIA_MAX_SPEED=1.2;
+const INERTIA_RELEASE_MAX_AGE_MS=50;
+export const GLOBE_INERTIA_MAX_MS=100;
+export const globeInertiaDistanceLimit=viewport=>Math.max(0,Math.min(24,Math.min(viewport?.width??0,viewport?.height??0)*.04));
 
 // Integrate exponential decay over the portion that can actually be shown
 // this frame. A long stall still consumes wall-clock velocity, not distance.
@@ -24,6 +25,7 @@ export function createGlobeViewerInput({
 }) {
   const events = new Map(), pointers = new Map();
   let moving = false, moveTimer, velocity, pointerTravel = 0, lastPointerMove = 0, pending = null;
+  let dragOrigin=null,dragStarted=false;
   let wheel=null,wheelWake=false,wheelIdle=true,inertiaAt=null,inertiaDeadline=null,inertiaRemaining=0,inertiaTimer=null,inertiaRequested=false;
   const queued=[];
   let hoverEvent=null,hoverFrame=null,screenRect=null,rectViewport=null;
@@ -197,13 +199,16 @@ export function createGlobeViewerInput({
       // Only the start of a new gesture rebases to the visible globe.
       // Adding another finger must keep the existing gesture trajectory.
       cancelHover();flushDirectInput();interruptAnimation({rebase:!pointers.size});
-      if (!pointers.size)pointerTravel = 0;
-      lastPointerMove=now();pointers.set(event.pointerId, screenPoint(event,true)); canvas.setPointerCapture(event.pointerId);
+      const point=screenPoint(event,true);
+      if(!pointers.size){pointerTravel=0;dragOrigin=point;dragStarted=false;}
+      else dragStarted=true;
+      lastPointerMove=now();pointers.set(event.pointerId,point);canvas.setPointerCapture(event.pointerId);
     });
-    listen('pointermove', event => {
+    function movePointer(event){
       const previous=pointers.get(event.pointerId);
       if(!previous){if(!pointers.size&&!moving)queueHover(event);return;}
       const point=screenPoint(event);
+      if(point[0]===previous[0]&&point[1]===previous[1])return;
       if(pointers.size>2){pointers.set(event.pointerId,point);velocity=null;return;}
       const time=now(),elapsed=time-lastPointerMove,dt=clamp(elapsed,8,80);lastPointerMove=time;
       pointerTravel+=Math.hypot(point[0]-previous[0], point[1]-previous[1]);
@@ -215,21 +220,29 @@ export function createGlobeViewerInput({
         const vx=(point[0]-previous[0])/dt,vy=(point[1]-previous[1])/dt;
         const blend=1-Math.exp(-dt/32),prior=elapsed<=80?velocity:null;
         velocity=prior?[prior[0]+(vx-prior[0])*blend,prior[1]+(vy-prior[1])*blend]:[vx,vy];
-        const speed=Math.hypot(...velocity);if(speed>4.5)velocity=velocity.map(value=>value*4.5/speed);
-        queueGesture('pan',previous,point);
+        const speed=Math.hypot(...velocity);if(speed>INERTIA_MAX_SPEED)velocity=velocity.map(value=>value*INERTIA_MAX_SPEED/speed);
+        // Crossing the click threshold consumes the whole initial drag,
+        // not only the last event's displacement.
+        queueGesture('pan',dragStarted?previous:dragOrigin??previous,point);dragStarted=true;
       }else {
         const other = [...pointers].find(([id]) => id!==event.pointerId)[1], from = centerOf([previous, other]), to = centerOf([point, other]);
-        velocity = null; queueGesture('pinch',from,to,Math.log2(span([point,other])/span([previous,other])));
+        velocity = null;dragStarted=true;queueGesture('pinch',from,to,Math.log2(span([point,other])/span([previous,other])));
       }
-    });
+    }
+    listen('pointermove',movePointer);
     const end = event => {
       if (!pointers.has(event.pointerId))return;
+      // Pointer capture can end before the last move event is delivered.
+      // Preserve a genuine final displacement, never synthesize inertia
+      // from an unchanged release point.
+      if(event.type==='pointerup'&&Number.isFinite(event.clientX)&&Number.isFinite(event.clientY))movePointer(event);
       pointers.delete(event.pointerId);
       if(event.type!=='pointerup'){clearGestures();clearAnimation();if(!pointers.size)finishMovement({force:true});return;}
-      if(pointers.size){velocity=null;return;}
+      if(pointers.size){velocity=null;dragOrigin=pointers.values().next().value;dragStarted=true;return;}
+      dragOrigin=null;dragStarted=false;
       if(pointerTravel<3&&!moving)emit('click',{point:screenPoint(event,true),originalEvent:event});
       const releasedAt=now(),age=Math.max(0,releasedAt-lastPointerMove);
-      if(reducedMotion()||age>75||!velocity||Math.hypot(...velocity)<INERTIA_MIN_SPEED||globeInertiaDistanceLimit(getViewport())<=0)finishMovement();
+      if(reducedMotion()||age>INERTIA_RELEASE_MAX_AGE_MS||!velocity||Math.hypot(...velocity)<INERTIA_MIN_SPEED||globeInertiaDistanceLimit(getViewport())<=0)finishMovement();
       else {
         velocity=velocity.map(value=>value*Math.exp(-age/INERTIA_TAU));
         inertiaAt=releasedAt;inertiaDeadline=releasedAt+GLOBE_INERTIA_MAX_MS;
@@ -291,7 +304,7 @@ export function createGlobeViewerInput({
     if(moving&&!pointers.size)finishMovement({force:true});
   }
   function resetFrameWait({finish=true}={}){
-    clearGestures();cancelHover();screenRect=null;interruptAnimation();
+    clearGestures();cancelHover();screenRect=null;dragOrigin=null;dragStarted=false;interruptAnimation();
     if(finish&&moving&&!pointers.size)finishMovement({force:true});
   }
   function advanceInertia() {

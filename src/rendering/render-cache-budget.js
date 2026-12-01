@@ -256,7 +256,7 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
 // Incremental ledger: register immutable CPU backing buffers by identity,
 // update only changed resources, and search standby entries only under
 // pressure. A snapshot owner is refreshed explicitly, not every hover.
-export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
+export function createRenderResidencyBudget(byteBudget, {groups = {},now=()=>performance.now()} = {}) {
   const rows = new Map(), refs = new Map(), standby = new Map(), standbyGroups = new Map(), owners = new Set(), dirtyOwners = new Set(), totals = new Map();
   let cpu = 0, extra = 0, protectedCpu = 0, protectedExtra = 0, protectedEntries = 0, evicted = 0, updates = 0, ownerRefreshes = 0;
   const reservations = new Map(), listeners = new Set(); let workingBytes = 0, peakWorkingBytes = 0, peakTotalBytes = 0, overflowCount = 0;
@@ -291,7 +291,8 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
     // totals. Keep the existing entry in the standby/group indexes.
     if(old&&old.buffers===buffers&&old.extraBytes===(source.extraBytes??0)&&Boolean(old.protected)===Boolean(source.protected)&&
        Boolean(old.evict)===Boolean(source.evict)&&(old.groups??[]).length===(source.groups??[]).length&&(old.groups??[]).every((group,i)=>group===source.groups[i])){
-      old.lastUsed=source.lastUsed;old.evictionPriority=source.evictionPriority;old.evict=source.evict;return;
+      old.lastUsed=source.lastUsed;old.evictionPriority=source.evictionPriority;
+      old.retentionPriority=source.retentionPriority;old.retentionUntil=source.retentionUntil;old.evict=source.evict;return;
     }
     const row = {...source, buffers, extraBytes:source.extraBytes??0,
       localBytes:renderFootprintBytes({buffers, extraBytes:source.extraBytes})};
@@ -347,8 +348,13 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
     if (!over()||!candidates?.size)return;
     // Speculative content first; preserve costly, reusable GPU resources
     // and foreground CPU packets until their space is actually needed.
+    // A short LOD preference is never a protection or a new budget.
+    // Ignore it once expired or under actual protected-memory pressure.
+    const time=now();
+    const priority=row=>!pressureBlocked&&row.retentionUntil>time?
+      Math.max(row.evictionPriority??1,row.retentionPriority??1):row.evictionPriority??1;
     const ordered=[...candidates].sort((a,b)=>global?
-      (a[1].evictionPriority??1)-(b[1].evictionPriority??1)||(a[1].lastUsed??0)-(b[1].lastUsed??0):
+      priority(a[1])-priority(b[1])||(a[1].lastUsed??0)-(b[1].lastUsed??0):
       (a[1].lastUsed??0)-(b[1].lastUsed??0));
     const aliases=[];
     const evict=(key,row)=>{remove(key);evicted++;row.evict();};

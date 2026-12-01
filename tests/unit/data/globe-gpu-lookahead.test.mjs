@@ -230,3 +230,153 @@ test('motion GPU budgets are limited by foreground headroom, one slice per frame
   assert.equal(budget.admitCreate(1024*1024),true);assert.equal(budget.admitCreate(1),false);
   assert.equal(budget.canRunMotionSpeculative(2),false);
 });
+
+test('frame timing reduces optional preparation first and restores quotas gradually',()=>{
+  const budget=createGlobeGpuFrameBudget(),base=budget.stats().baseLimits;
+  budget.beginFrame(1,{moving:true});
+  assert.equal(budget.noteFrame({frameId:1,durationMs:34,cadenceMs:34,painted:true,moving:true}),true);
+  assert.deepEqual(budget.stats().limits,base,'current frame quota is immutable');
+  budget.beginFrame(2,{moving:true});
+  let stats=budget.stats();
+  assert.equal(stats.limits.createBytes,Math.floor(base.createBytes*.65));
+  assert.equal(stats.optionalLimits.createBytes,Math.floor(base.createBytes*.65**2));
+  assert.ok(stats.optionalLimits.uploadBytes<stats.limits.uploadBytes);
+  assert.equal(budget.canRunMotionSpeculative(2),false);
+  assert.equal(budget.admitCreate(stats.optionalLimits.createBytes+1),false);
+  assert.equal(budget.admitCreate(stats.limits.createBytes,1,{required:true}),true);
+  assert.equal(budget.noteFrame({frameId:2,durationMs:6,cadenceMs:17,painted:true,moving:true}),false);
+  assert.equal(budget.noteFrame({frameId:2,durationMs:100,painted:true,moving:true}),false,'duplicate sample ignored');
+  for(let i=3;i<=9;i++){
+    budget.beginFrame(i,{moving:true});
+    budget.noteFrame({frameId:i,durationMs:6,cadenceMs:17,painted:true,moving:true});
+  }
+  budget.beginFrame(10,{moving:true});
+  stats=budget.stats();
+  assert.ok(stats.limits.createBytes>Math.floor(base.createBytes*.65));
+  assert.ok(stats.limits.createBytes<base.createBytes);
+  assert.equal(stats.timing.downshifts,1);assert.equal(stats.timing.upshifts,1);
+});
+test('resource waits and hidden frames do not masquerade as GPU overload or fast frames',()=>{
+  const budget=createGlobeGpuFrameBudget(),base=budget.stats().baseLimits;
+  for(let i=1;i<=12;i++){
+    budget.beginFrame(i,{moving:true});
+    budget.noteFrame({frameId:i,durationMs:2,cadenceMs:1000,painted:false,moving:true});
+  }
+  budget.beginFrame(13,{moving:true});
+  assert.deepEqual(budget.stats().limits,base);
+  assert.equal(budget.stats().timing.ignored,12);
+  budget.admitUpload(1,1,{required:true});
+  budget.noteFrame({frameId:13,durationMs:35,cadenceMs:1000,painted:false,moving:true});
+  budget.beginFrame(14,{moving:true});
+  assert.equal(budget.stats().timing.lastCadenceMs,0);
+  assert.equal(budget.stats().timing.lastCostMs,35);
+  const next=budget.stats().timing.nextScale;
+  budget.noteFrame({frameId:14,durationMs:1000,painted:true,moving:true,suspended:true});
+  assert.equal(budget.stats().timing.nextScale,next);
+});
+test('a late moving frame defers extra work but cannot starve required indivisible progress',()=>{
+  let time=0;
+  const budget=createGlobeGpuFrameBudget({now:()=>time});
+  budget.beginFrame(1,{moving:true,startedAt:0});
+  time=14;
+  assert.equal(budget.admitCreate(100),false);
+  assert.equal(budget.admitCreate(40*1024*1024,1,{required:true}),true);
+  assert.equal(budget.admitCreate(1,1,{required:true}),false);
+  assert.equal(budget.admitUpload(40*1024*1024,1,{required:true}),true);
+  assert.equal(budget.admitUpload(1),false);
+  assert.equal(budget.stats().timing.timeDeferredCreate,2);
+  assert.equal(budget.stats().timing.timeDeferredUpload,1);
+  budget.noteFrame({frameId:1,durationMs:50,painted:false,moving:true});
+  budget.beginFrame(2,{moving:false,startedAt:0});
+  assert.equal(budget.admitUpload(12*1024*1024),true,'settled optional indivisible upload may run alone');
+  budget.resetTiming();budget.beginFrame(3,{moving:true,startedAt:time});
+  assert.deepEqual(budget.stats().limits,budget.stats().baseLimits);
+});
+test('continuous slow cadence triggers reduction while short CPU submit alone does not',()=>{
+  const budget=createGlobeGpuFrameBudget();
+  for(let i=1;i<=2;i++){
+    budget.beginFrame(i,{moving:true});
+    budget.noteFrame({frameId:i,durationMs:5,cadenceMs:23,painted:true,moving:true});
+  }
+  budget.beginFrame(3,{moving:true});
+  assert.equal(budget.stats().timing.nextScale,.8);
+  assert.equal(budget.stats().timing.downshifts,1);
+});
+
+test('adjacent LOD retention has no effect on canonical zoom thresholds',async()=>{
+  const {selectGlobeLod,nearGlobeLodBoundary}=await import('../../../src/rendering/globe-lod.js');
+  for(const [from,to] of [[0,1],[1,2]]){
+    let lo=-2,hi=22;
+    for(let i=0;i<48;i++){const mid=(lo+hi)/2;if(selectGlobeLod({zoom:mid})<to)lo=mid;else hi=mid;}
+    const boundary=hi;
+    assert.equal(selectGlobeLod({zoom:boundary-.1}),from);
+    assert.equal(selectGlobeLod({zoom:boundary+.1}),to);
+    assert.equal(nearGlobeLodBoundary({zoom:boundary-.1,lod:from,adjacentLod:to}),true);
+    assert.equal(nearGlobeLodBoundary({zoom:boundary+.1,lod:to,adjacentLod:from}),true);
+    assert.equal(nearGlobeLodBoundary({zoom:boundary+.1,lod:to,adjacentLod:from,enabled:false}),false);
+    assert.equal(nearGlobeLodBoundary({zoom:boundary-.8,lod:from,adjacentLod:to}),false);
+  }
+});
+test('temporary LOD standby priority expires and never prevents required reclaim',()=>{
+  let time=0;
+  const ledger=createRenderResidencyBudget(100,{now:()=>time}),victims=[];
+  const row=(key,extraBytes,lastUsed,retentionUntil=0)=>ledger.set(key,{extraBytes,lastUsed,evictionPriority:2,
+    retentionPriority:3,retentionUntil,evict:()=>victims.push(key)});
+  ledger.set('active',{extraBytes:40,protected:true});
+  row('adjacent',20,0,2000);row('ordinary',20,1);row('other',20,2);
+  const a=ledger.reserve(20,{kind:'required'});
+  assert.deepEqual(victims,['ordinary']);a();
+  time=2001;
+  const b=ledger.reserve(20,{kind:'required'});assert.deepEqual(victims,['ordinary']);b();
+  const c=ledger.reserve(40,{kind:'required'});assert.deepEqual(victims,['ordinary','adjacent']);c();
+  row('adjacent-again',20,3,4000);
+  const full=ledger.reserve(60,{kind:'required'});
+  assert.ok(victims.includes('adjacent-again'));assert.equal(ledger.pressure().protectedBytes,40);
+  full();ledger.dispose();
+});
+test('published adjacent GPU batches stay reclaimable and reverse without creation or upload',async()=>{
+  const THREE=await import('three');
+  const {createThreeGlobeGeometry}=await import('../../../src/rendering/three-globe-geometry.js');
+  const {selectGlobeLod}=await import('../../../src/rendering/globe-lod.js');
+  let time=0,lo=-2,hi=22;
+  for(let i=0;i<48;i++){const mid=(lo+hi)/2;if(selectGlobeLod({zoom:mid})===0)lo=mid;else hi=mid;}
+  const boundary=hi;
+  const residency=createRenderResidencyBudget(320*1024*1024,{now:()=>time}),scene=new THREE.Scene(),noop=()=>{};
+  const budget=createGlobeGpuFrameBudget(),uploads=[];
+  const geometry=createThreeGlobeGeometry(THREE,{scene,renderer:{info:{memory:{geometries:0,textures:0}}},
+    context:{getContextAttributes:()=>({antialias:false})},palette:{ocean:'#000000',defaultLand:'#ffffff',strokes:{country:{width:1},river:{width:1}}},
+    countryCount:1,maxPointTextureSize:2048,cacheBudget:{pendingBytes:32*1024*1024,totalRenderBytes:320*1024*1024},
+    cameraUniforms:{},viewport:{},margin:{value:.5},paint:{countryUniforms:{},borderUniforms:{},hydroUniforms:{},hydroStyles:[],
+      setHiddenBorders:noop,setWaterMeshes:noop},residency,gpuFrameBudget:budget,now:()=>time,
+    gpuPreparation:{revision:()=>0,prepare(mesh){uploads.push(mesh);return true;}},onOptionalError:assert.fail});
+  const make=(key,lod)=>[{...descriptor(key),lod,mesh:{packet:{positions:new Float32Array(9),residuals:new Float32Array(9),
+    indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(0,0,0),spatial:{count:1,rootBounds:[0,0,0,1,1,1]}}}}];
+  const a=make('a',0),b=make('b',1),physical={waters:[],lakes:[],riverChunks:[]};
+  const state=(lod,context='world')=>({enabled:true,lod,context,zoom:boundary+(lod===0?-.1:.1)});
+  function publish(id,rows,lod,context='world'){
+    budget.beginFrame(id);assert.equal(geometry.prepareGpuPair(null,rows,physical),true);
+    geometry.commitGpuActivations();geometry.commitGpuPublication(state(lod,context));geometry.trimResidency();
+  }
+  try{
+    publish(1,a,0);const protectedBefore=residency.pressure().protectedBytes;
+    publish(2,b,1);
+    assert.equal(geometry.cacheStats().lodRetention.entries,1);
+    assert.equal(geometry.cacheStats().lodRetention.lod,0);
+    assert.equal(residency.pressure().protectedBytes,protectedBefore,'old tier is not pinned');
+    assert.equal(geometry.cacheStats().activeSpatialResources,1);
+    time=100;publish(3,a,0);
+    assert.equal(budget.stats().creates,0);assert.equal(uploads.length,2);
+    assert.equal(geometry.cacheStats().lodRetention.hits,1);
+    assert.equal(geometry.cacheStats().lodRetention.lod,1);
+    time=2200;geometry.trimResidency();
+    assert.equal(geometry.cacheStats().lodRetention.entries,0);
+    publish(4,b,1);
+    assert.equal(geometry.cacheStats().lodRetention.hits,1,'expired preference is not a retention hit');
+    geometry.observeLodPublication({...state(1),zoom:boundary+.8});
+    assert.equal(geometry.cacheStats().lodRetention.entries,0);
+    publish(5,a,0,'different-history');
+    assert.equal(geometry.cacheStats().lodRetention.entries,0);
+    geometry.clearLodRetention();
+    assert.equal(geometry.cacheStats().lodRetention.entries,0);
+  }finally{geometry.dispose();residency.dispose();}
+});

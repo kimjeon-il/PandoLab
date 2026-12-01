@@ -100,7 +100,7 @@ test('pointer grabs interrupt unpresented zoom without snapping to its target',(
 });
 
 test('analytic inertia is refresh-rate independent and discards stall displacement',()=>{
-  const initial=[2,0];
+  const initial=[.8,0];
   function travel(dt){
     let v=initial,x=0;
     for(let elapsed=0;elapsed<480;elapsed+=dt){
@@ -112,7 +112,7 @@ test('analytic inertia is refresh-rate independent and discards stall displaceme
   near(fast.x,slow.x);near(fast.v[0],slow.v[0]);
   const stall=globeInertiaStep(initial,500);
   assert.ok(stall.delta[0]<3);assert.ok(stall.velocity[0]<.05);
-  assert.ok(Math.hypot(...globeInertiaStep([4.5,0],32).delta)<=96);
+  assert.ok(Math.hypot(...globeInertiaStep([1.2,0],32).delta)<=12+1e-9);
 });
 
 test('short geometry wait preserves inertia and long wait naturally ends it',()=>{
@@ -265,5 +265,37 @@ test('eager geometry preparation can distinguish queued input from an already re
     h.pointer('pointerdown',450,350);h.tick(16);h.pointer('pointermove',480,350);
     assert.equal(h.input.hasPendingCameraInput(),true);
     h.input.flushInput();assert.equal(h.input.hasPendingCameraInput(),false);
+  }finally{h.dispose();}
+});
+
+test('shorter release inertia caps both displacement and duration',()=>{
+  assert.equal(GLOBE_INERTIA_MAX_MS,100);
+  assert.equal(globeInertiaDistanceLimit(size),24);
+  assert.equal(globeInertiaDistanceLimit({width:300,height:200}),8);
+  const h=harness();
+  try{
+    h.pointer('pointerdown',500,400);h.tick(8);h.pointer('pointermove',800,400);
+    h.input.flushInput();h.present();h.pointer('pointerup',800,400);
+    const before=h.input.frameStats().inertiaDistance;
+    for(let i=0;i<8;i++)h.frame(16);
+    assert.equal(h.input.isMoving(),false);
+    assert.ok(h.input.frameStats().inertiaDistance-before<=24+1e-9);
+  }finally{h.dispose();}
+});
+test('pointer threshold and captured release preserve the full actual drag endpoint',()=>{
+  const h=harness({reduced:true});
+  try{
+    const initial=h.camera;
+    h.pointer('pointerdown',500,400);h.tick(8);h.pointer('pointermove',501,400);
+    h.tick(8);h.pointer('pointermove',502,400);
+    assert.equal(h.input.flushInput(),false);
+    h.tick(8);h.pointer('pointermove',504,400);
+    h.input.flushInput();
+    const expected=initial.drag([500,400],[504,400]);
+    near(h.camera.view.center[0],expected.view.center[0]);near(h.camera.view.center[1],expected.view.center[1]);
+    h.pointer('pointerup',507,400);
+    const final=expected.drag([504,400],[507,400]);
+    near(h.camera.view.center[0],final.view.center[0]);near(h.camera.view.center[1],final.view.center[1]);
+    assert.equal(h.input.isMoving(),false);
   }finally{h.dispose();}
 });

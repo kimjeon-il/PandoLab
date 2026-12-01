@@ -246,3 +246,156 @@ test('pointer gestures settle on elapsed time even after a long deferred render'
  send('pointerdown',450,325);send('pointerup',450,325);
  assert.deepEqual(events.filter(row=>typeof row==='string'),['start','end','start','end','click']);
 });
+
+test('moving label layout reprojects the prior winners without another spatial scan or text measurement',async()=>{
+  const {createGlobeLabelLayoutCadence,orderGlobeLabels,GLOBE_MOTION_LABEL_LAYOUT_MS}=await import('../../../src/rendering/three-globe-labels.js');
+  const rows=orderGlobeLabels([
+    {key:'country',atlasKey:'country',coordinate:[0,0],area:.01,shortSide:30,width:90,height:45,ref:{key:'country'}},
+    {key:'small',atlasKey:'small',coordinate:[0,0],area:.001,shortSide:5,width:90,height:45},
+    {key:'city',atlasKey:'city',place:true,priority:2,coordinate:[5,0],width:56,height:56,ref:{key:'city'}},
+    {key:'hidden',atlasKey:'hidden',place:true,priority:1,coordinate:[180,0],width:56,height:56},
+  ]);
+  let time=0,scans=0,measures=0;
+  const cadence=createGlobeLabelLayoutCadence({now:()=>time});
+  const cameraAt=lon=>createGlobeCamera({center:[lon,0],zoom:4},viewport);
+  const args={width:viewport.width,height:viewport.height,revision:1,candidateLimit:768,moving:true,
+    totalCandidates:rows.length,readVisible:()=>{scans++;return rows;},ready:()=>true,
+    measureLabel:row=>{measures++;return row;},previous:new Set()};
+  const a=cadence.update({...args,camera:cameraAt(0)});
+  assert.deepEqual(a.layout.map(row=>row.key),['country','city']);
+  const measured=measures;
+  time=16;
+  const b=cadence.update({...args,camera:cameraAt(.3),previous:new Set(['country','city'])});
+  assert.equal(b.stats.layoutMode,'reproject');
+  assert.equal(scans,1);assert.equal(measures,measured);
+  assert.equal(b.stats.projectedCandidates,2);assert.equal(b.stats.candidateChecksSaved,2);
+  assert.notEqual(b.layout[0].left,a.layout[0].left);
+  assert.equal(b.layout[0].left+b.layout[0].right,2*cameraAt(.3).projectVisibleCoordinate([0,0])[0]);
+  assert.notEqual(b.hitGrid.cells,a.hitGrid.cells,'published pick snapshots retain their own grid');
+  time=GLOBE_MOTION_LABEL_LAYOUT_MS;
+  assert.equal(cadence.update({...args,camera:cameraAt(.6)}).stats.layoutMode,'full');
+  assert.equal(scans,2);
+});
+test('moving label reuse checks current overlap, zoom visibility, atlas availability and screen clipping',async()=>{
+  const {createGlobeLabelLayoutCadence}=await import('../../../src/rendering/three-globe-labels.js');
+  const candidates=[
+    {key:'a',atlasKey:'a',place:true,coordinate:[0,0],width:56,height:56,maxZoom:4.1},
+    {key:'b',atlasKey:'b',place:true,coordinate:[1,0],width:56,height:56},
+    {key:'c',atlasKey:'c',place:true,coordinate:[2,0],width:56,height:56},
+    {key:'d',atlasKey:'d',place:true,coordinate:[3,0],width:56,height:56},
+  ];
+  let time=0,scans=0;
+  const cadence=createGlobeLabelLayoutCadence({now:()=>time});
+  const fake=(zoom,positions)=>({view:{zoom},frame:{eye:[2,0,0]},projectVisibleCoordinate:([lon])=>[positions[lon],64]});
+  const args={width:128,height:128,revision:1,moving:true,totalCandidates:4,readVisible:()=>{scans++;return candidates;},
+    ready:()=>true,measureLabel:row=>row,previous:new Set()};
+  const first=cadence.update({...args,camera:fake(4,[16,48,80,112])});
+  assert.equal(first.layout.length,4);
+  time=16;
+  const next=cadence.update({...args,camera:fake(4.15,[16,48,53,1]),ready:key=>key!=='c'});
+  assert.equal(next.stats.layoutMode,'reproject');
+  assert.deepEqual(next.layout.map(row=>row.key),['b']);
+  assert.equal(scans,1);
+  time=32;
+  const restored=cadence.update({...args,camera:fake(4,[16,48,80,112])});
+  assert.deepEqual(restored.layout.map(row=>row.key),['a','b','c','d'],'temporary suppression does not shrink the seed');
+  const collision=cadence.update({...args,camera:fake(4,[16,48,53,112])});
+  assert.deepEqual(collision.layout.map(row=>row.key),['a','b','d']);
+});
+test('label content, viewport, zoom band, quality and settled frames force an immediate full layout',async()=>{
+  const {createGlobeLabelLayoutCadence}=await import('../../../src/rendering/three-globe-labels.js');
+  const cadence=createGlobeLabelLayoutCadence({now:()=>1});
+  const pose=zoom=>createGlobeCamera({center:[0,0],zoom},viewport);
+  let scans=0;
+  const args={camera:pose(4),width:900,height:650,revision:1,candidateLimit:10,moving:true,
+    totalCandidates:0,readVisible:()=>{scans++;return [];},ready:()=>true,previous:new Set()};
+  assert.equal(cadence.update(args).stats.layoutMode,'full');
+  assert.equal(cadence.update(args).stats.layoutMode,'reproject');
+  for(const change of [{revision:2},{width:800},{candidateLimit:4},{camera:pose(4.3)},{moving:false},{requireComplete:true}]){
+    cadence.reset();cadence.update(args);
+    assert.equal(cadence.update({...args,...change}).stats.layoutMode,'full');
+  }
+  cadence.reset();
+  cadence.update({...args,camera:pose(2.99)});
+  assert.equal(cadence.update({...args,camera:pose(3.01)}).stats.layoutMode,'full');
+  assert.ok(scans>0);
+});
+test('label batch position changes upload only the position texel, preserving atlas coordinates',async()=>{
+  const {writeGlobeLabelBatchRows,mergeLabelTextureRects}=await import('../../../src/rendering/three-globe-labels.js');
+  const values=new Float32Array(16),keys=[],dirty=[];
+  const write=rows=>writeGlobeLabelBatchRows(values,keys,rows,0,rows.length,(x,y,width,height)=>dirty.push({x,y,width,height}));
+  const rows=[
+    {key:'a',left:10,top:20,right:30,bottom:40,uv:[.1,.2,.3,.4]},
+    {key:'b',left:50,top:60,right:70,bottom:80,uv:[.5,.6,.7,.8]},
+  ];
+  write(rows);dirty.length=0;
+  write(rows.map(row=>({...row,left:row.left+1,right:row.right+1})));
+  assert.deepEqual(dirty,[{x:0,y:0,width:1,height:2}]);
+  assert.deepEqual(keys,['a','b']);
+  dirty.length=0;
+  const moved=rows.map(row=>({...row,left:row.left+1,right:row.right+1}));
+  write(moved);assert.deepEqual(dirty,[]);
+  write([moved[0],{...moved[1],key:'c',uv:[.2,.3,.4,.5]}]);
+  assert.deepEqual(mergeLabelTextureRects(dirty),[{x:1,y:1,width:1,height:1}]);
+  assert.deepEqual(keys,['a','c']);
+});
+
+test('arcball bounds the formerly unstable five-pixel near-limb drag',()=>{
+  const size={width:1280,height:720},first=createGlobeCamera({center:[0,30],zoom:1},size);
+  const from=[508.16583688695687,414.6074983455293],to=[503.16583688695687,414.6074983455293];
+  const next=first.drag(from,to),a=globeVector(first.view.center),b=globeVector(next.view.center);
+  const angle=Math.acos(Math.max(-1,Math.min(1,a.reduce((sum,x,j)=>sum+x*b[j],0))))*180/Math.PI;
+  assert.ok(angle>0&&angle<=5.00001,`unexpected ${angle} degree rotation`);
+  assert.ok(next.view.center.every(Number.isFinite));
+});
+test('arcball keeps interior surface grabs through tilted views, poles and the date line',()=>{
+  const size={width:1280,height:720};
+  for(const zoom of [2,5,12,22])for(const center of [[179.9,0],[0,89.99],[-179.9,-89.99],[15,35]]){
+    const first=createGlobeCamera({center,zoom,bearing:18,pitch:15,roll:2},size);
+    const from=[640,360],to=[646,356],anchor=first.screenToGeo(from);
+    assert.ok(anchor);
+    const next=first.drag(from,to),projected=next.projectVisibleCoordinate(anchor);
+    assert.ok(projected,`anchor lost at ${center} / ${zoom}`);
+    assert.ok(Math.hypot(projected[0]-to[0],projected[1]-to[1])<.25);
+    assert.equal(next.view.pitch,first.view.pitch);assert.equal(next.view.roll,first.view.roll);
+    const back=next.drag(to,from);
+    for(const axis of ['right','up','forward'])close(back.frame[axis],first.frame[axis],1e-7);
+  }
+});
+test('small arcball movements at the limb and in background cannot spin the globe',()=>{
+  const size={width:1280,height:720};
+  for(const zoom of [-2,0,1,2,6,15])for(const latitude of [-90,-80,0,80,90]){
+    const first=createGlobeCamera({center:[179.99,latitude],zoom},size);
+    for(const from of [[640,360],[0,0],[1280,720],[640,80],[540,400],[-50,300],[1500,500]]){
+      const to=[from[0]+5,from[1]-3],next=first.drag(from,to);
+      assert.ok([...next.view.center,next.view.bearing,...next.frame.eye].every(Number.isFinite));
+      const a=globeVector(first.view.center),b=globeVector(next.view.center),dot=a.reduce((sum,x,j)=>sum+x*b[j],0);
+      assert.ok(Math.acos(Math.max(-1,Math.min(1,dot)))<=Math.hypot(5,3)*Math.PI/180+1e-9);
+    }
+  }
+});
+test('wheel zoom uses a bounded spherical anchor correction without changing zoom or pitch',()=>{
+  const size={width:1280,height:720};
+  for(const center of [[179.8,15],[0,89.9],[0,-89.9]]){
+    const first=createGlobeCamera({center,zoom:4,bearing:15,pitch:10,roll:2},size),point=[680,385];
+    const anchor=first.screenToGeo(point),next=first.zoomAt(point,.5);
+    assert.equal(next.view.zoom,4.5);assert.equal(next.view.pitch,10);
+    const projected=next.projectVisibleCoordinate(anchor);
+    assert.ok(projected&&Math.hypot(projected[0]-point[0],projected[1]-point[1])<.25);
+    const back=next.zoomAt(point,-.5);
+    for(const axis of ['right','up','forward'])close(back.frame[axis],first.frame[axis],1e-7);
+  }
+  const far=createGlobeCamera({center:[0,30],zoom:1},size),point=[640,500],next=far.zoomAt(point,-.2);
+  assert.equal(next.view.zoom,.8);assert.ok(next.view.center.every(Number.isFinite));
+});
+test('spherical orientation interpolation does not swing around the pole',async()=>{
+  const {interpolateGlobeOrientation}=await import('../../../src/rendering/globe-camera.js');
+  const a=createGlobeCamera({center:[0,89],zoom:4,bearing:0},viewport),
+    b=createGlobeCamera({center:[180,89],zoom:4,bearing:180},viewport);
+  const mid=createGlobeCamera(interpolateGlobeOrientation(a.view,b.view,.5),viewport);
+  assert.ok(mid.view.center[1]>89.99);
+  for(const axis of ['right','up','forward']){
+    assert.ok(a.frame[axis].reduce((sum,x,j)=>sum+x*mid.frame[axis][j],0)>.999);
+    assert.ok(b.frame[axis].reduce((sum,x,j)=>sum+x*mid.frame[axis][j],0)>.999);
+  }
+});

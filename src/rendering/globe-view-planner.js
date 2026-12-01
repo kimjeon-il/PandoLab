@@ -113,15 +113,22 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
   function navigationMargins(){
     return globeNavigationMargins(readView().viewport,cacheBudget);
   }
+  // Share the fixed overhead calculation with read-only resident proofs.
+  // Those proofs do not admit a replacement or build an optional margin.
+  function fixedViewBytes(selection,viewport,admissionState){
+    return admissionState.historyCatalogBytes+selection.bytes+admissionState.hydroMetadataBytes
+      +estimateGlobeFramebufferBytes(viewport?.width??0,viewport?.height??0,viewport?.dpr??1);
+  }
+  const limitsForSelection=selection=>globeMemoryLimits(cacheBudget,{
+    otherBytes:fixedViewBytes(selection,readView().viewport,readAdmissionState())});
   function admitView(prepared,identity,visibility,selection,{requiredOnly=false}={}){
     const {camera,viewport}=readView();
-    const {historyCatalogBytes,hydroMetadataBytes,publishedBase,publishedPhysical,publishedPlanRevision,recovering,preparing}=readAdmissionState();
+    const admissionState=readAdmissionState();
+    const {publishedBase,publishedPhysical,publishedPlanRevision,recovering,preparing}=admissionState;
     const lod=currentGeometryLod();
-    // Include fixed framebuffers and pinned metadata in the common budget.
     // Browser/driver memory remains estimated, never presented as an exact
     // hardware allocation count.
-    const fixedBytes=historyCatalogBytes+selection.bytes+hydroMetadataBytes
-      +estimateGlobeFramebufferBytes(viewport?.width??0,viewport?.height??0,viewport?.dpr??1);
+    const fixedBytes=fixedViewBytes(selection,viewport,admissionState);
     const availableMargins=requiredOnly||preparing||recovering?[]:navigationMargins().filter(padding=>catalogCovers(selection,catalogRequest(prepared,identity,visibility,padding)));
     const key=JSON.stringify([territorialContext(prepared,visibility,lod),identity,availableMargins,
       visibility?.lakesVisible??state.layerVisibility.lakes!==false,visibility?.riversVisible??state.layerVisibility.rivers!==false,
@@ -195,5 +202,5 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
   }
   const basePlanKey = rows => {let key = planKeys.get(rows); if (key===undefined) {key = globeChunkPlanKey(rows); planKeys.set(rows, key);}return key;};
   return {currentGeometryLod,basePlanKey,strokePadding,physicalPlan,territorialPlan,territorialContext,activeCost,navigationMargins,
-    admitView,catalogRequest,clear:clearViewPlans,clearCatalogSelectionPlans,clearAdmission:()=>{admissionCache=null;}};
+    admitView,catalogRequest,limitsForSelection,clear:clearViewPlans,clearCatalogSelectionPlans,clearAdmission:()=>{admissionCache=null;}};
 }

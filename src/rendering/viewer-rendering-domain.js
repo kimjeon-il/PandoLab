@@ -3,7 +3,7 @@ export function createViewerRenderingDomain(options) {
   const {mapRenderer:renderer, selectionDomain, prepareView, labelResources} = options;
   const measure=(name,work)=>renderer.measureSyncWork?renderer.measureSyncWork(name,work):work();
   let disposed = false, queued = false, frameId = 0, contentDirty = true, selectionDirty = true;
-  let pendingPlaceViewport = null, previousMovingFrameAt=null, blockedSince=null;
+  let pendingPlaceViewport = null, previousMovingFrameAt=null, blockedSince=null,previousContinuousPaintAt=null;
   const stats = {invalidations:0, visualFrameCommittedCount:0};
   function invalidate(reason = 'map-change', content = false) {
     if (disposed)return false;
@@ -39,11 +39,21 @@ export function createViewerRenderingDomain(options) {
     try {options.onFrameSample?.(duration,details);}
     catch (error) {renderer.reportAncillaryError(error,'렌더링 품질을 갱신하지 못했습니다.','PL-THREE-QUALITY');}
   }
+  function noteNavigationSample(sample,started,painted){
+    // Only successive paints already scheduled by the preceding rAF can
+    // supply cadence feedback. Idle gaps and resource-wait wakeups are
+    // still measured for navigation diagnostics, not as GPU frame time.
+    const continuous=painted&&sample.moving&&!sample.suspended;
+    const cadenceMs=continuous&&previousContinuousPaintAt!==null?
+      Math.max(0,started-previousContinuousPaintAt):0;
+    previousContinuousPaintAt=continuous&&queued?started:null;
+    renderer.noteNavigationFrameSample?.({...sample,painted,cadenceMs});
+  }
   function render() {
     queued = false;
     if (disposed)return;
     if (!renderer.loaded||renderer.getRuntimeState().webglContextLost) {
-      previousMovingFrameAt=blockedSince=null;sampleQuality(0,{suspended:true});return;
+      previousMovingFrameAt=blockedSince=previousContinuousPaintAt=null;sampleQuality(0,{suspended:true});return;
     }
     try {
       const started=globalThis.performance.now();
@@ -52,7 +62,7 @@ export function createViewerRenderingDomain(options) {
       const frame=measure('viewer.prepare-view',()=>prepareView({frameId:++frameId}));
       if (contentDirty) {contentDirty = false; preparePlacesForPublication();}
       if (selectionDirty) {selectionDirty = false; renderer.setSelection(selectionDomain.snapshot());}
-      const result=measure('viewer.render-frame',()=>renderer.renderFrame(frame));
+      const result=measure('viewer.render-frame',()=>renderer.renderFrame(frame,{startedAt:started}));
       const suspended=globalThis.document?.hidden===true;
       if (result.deferred||!renderer.canPresentVisualFrame(frame, result)||!measure('viewer.commit-frame',()=>renderer.commitVisualFrame(frame))) {
         const finished=globalThis.performance.now();
@@ -65,8 +75,8 @@ export function createViewerRenderingDomain(options) {
         else if(!activeMotion){blockedSince=null;previousMovingFrameAt=null;}
         sampleQuality(finished-started,{waiting:!result.previewRendered,suspended,moving:activeMotion,
           frameIntervalMs:interval,memoryPressure:renderer.getRuntimeState().memoryPressure===true});
-        renderer.noteNavigationFrameSample?.({frameId:frame.frameId,accepted:false,moving:activeMotion,
-          durationMs:globalThis.performance.now()-started,intervalMs:interval,suspended});
+        noteNavigationSample({frameId:frame.frameId,accepted:false,moving:activeMotion,
+          durationMs:globalThis.performance.now()-started,intervalMs:interval,suspended},started,!!result.previewRendered);
         return;
       }
       stats.visualFrameCommittedCount++;
@@ -81,9 +91,9 @@ export function createViewerRenderingDomain(options) {
       blockedSince=null;previousMovingFrameAt=moving&&!suspended?started:null;
       sampleQuality(duration,{frameIntervalMs:interval,suspended,
         memoryPressure:renderer.getRuntimeState().memoryPressure===true});
-      renderer.noteNavigationFrameSample?.({frameId:frame.frameId,accepted:true,moving,
-        durationMs:globalThis.performance.now()-started,intervalMs:interval,suspended});
-    }catch (error) {renderer.failMapPreparation(error);}
+      noteNavigationSample({frameId:frame.frameId,accepted:true,moving,
+        durationMs:globalThis.performance.now()-started,intervalMs:interval,suspended},started,true);
+    }catch (error) {previousContinuousPaintAt=null;renderer.failMapPreparation(error);}
   }
   const methods = {
     isPreparingTemporalFrame:() => renderer.getRuntimeState().temporalPresentationPending,
@@ -98,9 +108,9 @@ export function createViewerRenderingDomain(options) {
     },
     invalidateQuality:reason => invalidate(reason),
     invalidateOverlayStyle:reason => invalidate(reason, renderer.invalidatePresentationStyle?.()===true),
-    beginInteraction() {previousMovingFrameAt=blockedSince=null;labelResources.beginPlaceInteraction();},
-    endInteraction(reason) {previousMovingFrameAt=null;preparePlacesForPublication(); return invalidate(reason);},
-    resetProjectGeneration(generation, presentation) {previousMovingFrameAt=blockedSince=null;renderer.resetProjectRenderState({generation, ...presentation}); return invalidate('project-generation', true);},
+    beginInteraction() {previousMovingFrameAt=blockedSince=previousContinuousPaintAt=null;labelResources.beginPlaceInteraction();},
+    endInteraction(reason) {previousMovingFrameAt=previousContinuousPaintAt=null;preparePlacesForPublication(); return invalidate(reason);},
+    resetProjectGeneration(generation, presentation) {previousMovingFrameAt=blockedSince=previousContinuousPaintAt=null;renderer.resetProjectRenderState({generation, ...presentation}); return invalidate('project-generation', true);},
     getStats:() => ({...stats, lastFrameId:frameId}), getDistributionRenderRows:options.getDistributionRenderRows,
     dispose() {disposed = true; labelResources.disposePlaces();},
   };

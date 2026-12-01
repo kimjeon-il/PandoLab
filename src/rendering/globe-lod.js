@@ -35,6 +35,15 @@ export function selectGlobeLod({zoom,enabled=true}={}){
   return GLOBE_FINE_LOD;
 }
 
+// Retention is independent of the canonical LOD selector. Only an actual
+// adjacent tier within a small zoom window can receive a standby preference.
+export const GLOBE_LOD_RETENTION=Object.freeze({zoomMargin:.5,ttlMs:2000,maxBytes:32*1024*1024,maxFraction:.1,maxEntries:96});
+export function nearGlobeLodBoundary({zoom,lod,adjacentLod,enabled=true}){
+  if(!enabled||!Number.isFinite(zoom)||!GLOBE_LODS[lod]||!GLOBE_LODS[adjacentLod]||
+    Math.abs(lod-adjacentLod)!==1||selectGlobeLod({zoom})!==lod)return false;
+  return selectGlobeLod({zoom:zoom+Math.sign(adjacentLod-lod)*GLOBE_LOD_RETENTION.zoomMargin})===adjacentLod;
+}
+
 // Versioned asset families must contain all tiers. Legacy manifests contain
 // exact packets only; the reader never treats a missing coarse tier as empty.
 export function validateGlobeLodChunks(rows, version) {

@@ -66,7 +66,22 @@ function globeCullPlanes(frame,width,height,padding) {
 // Shared immutable camera planes; resource-local proofs never mutate the
 // surface's culler or make a camera-dependent buffer. Compare against the
 // current planes once they already exist, without reconstructing them.
-const cullStates=new WeakMap();
+const cullStates=new WeakMap(),frameCullStates=new WeakMap();
+// Share immutable plane construction and pairwise deltas across the
+// viewport planner, catalog proofs, labels and actual draw selections.
+// Frame identity is immutable. The weak key owns a bounded padding cache.
+function globeCullState(frame,width,height,padding){
+  let states=frameCullStates.get(frame);
+  if(!states){states=new Map();frameCullStates.set(frame,states);}
+  const key=width+'|'+height+'|'+padding;
+  let state=states.get(key);
+  if(!state){
+    state={frame,width,height,padding,...globeCullPlanes(frame,width,height,padding)};
+    if(states.size>=24)states.delete(states.keys().next().value);
+    states.set(key,state);
+  }
+  return state;
+}
 const l1=(a,b)=>Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])+Math.abs(a[2]-b[2]);
 function sameCullFrame(a,b){
   return !!b&&a.frame===b.frame&&a.width===b.width&&a.height===b.height&&a.padding===b.padding;
@@ -74,65 +89,77 @@ function sameCullFrame(a,b){
 function cullDelta(from,to){
   const cached=to.deltas?.get(from);if(cached)return cached;
   let normal=0,offset=0;
+  const normals=new Float64Array(from.planes.length),offsets=new Float64Array(from.planes.length);
   for(let i=0;i<from.planes.length;i++){
-    normal=Math.max(normal,l1(from.planes[i][0],to.planes[i][0]));
-    offset=Math.max(offset,Math.abs(from.planes[i][1]-to.planes[i][1]));
+    normals[i]=l1(from.planes[i][0],to.planes[i][0]);
+    offsets[i]=Math.abs(from.planes[i][1]-to.planes[i][1]);
+    normal=Math.max(normal,normals[i]);offset=Math.max(offset,offsets[i]);
   }
-  const result={normal,offset,eye:l1(from.eye,to.eye),epsilon:Math.abs(from.epsilon-to.epsilon)};
+  const result={normal,offset,normals,offsets,eye:l1(from.eye,to.eye),epsilon:Math.abs(from.epsilon-to.epsilon)};
   (to.deltas??=new WeakMap()).set(from,result);return result;
 }
 function trackGlobeCuller(state,rootBounds=null){
   const {frame,width,height,padding,eye,epsilon,planes}=state;
-  let clearance=Infinity,extent=0;
+  // A small clearance at one viewport edge must not be compared to
+  // unrelated motion of another plane. Keep separate rejecting witnesses
+  // and successful containment/admission margins for every plane.
+  const clearance=new Float64Array(planes.length+1).fill(Infinity);
+  const margins=new Float64Array(clearance.length);
+  let extent=0;
   const fixed=Boolean(rootBounds);
   if(fixed)for(const value of rootBounds)extent=Math.max(extent,Math.abs(value));
   function recordBounds(bounds,at){
     if(!fixed)for(let i=0;i<6;i++)extent=Math.max(extent,Math.abs(bounds[at+i]));
   }
+  function acceptMargins(){
+    for(let i=0;i<clearance.length;i++)clearance[i]=Math.min(clearance[i],margins[i]);
+  }
   function test(bounds,at=0){
     recordBounds(bounds,at);
     let margin=maxDot(bounds,eye,at)-minNormSquared(bounds,at)+epsilon;
-    if(margin<0){clearance=Math.min(clearance,-margin);return false;}
-    let accepted=margin;
-    for(const [normal,offset] of planes){
+    if(margin<0){clearance[0]=Math.min(clearance[0],-margin);return false;}
+    margins[0]=margin;
+    for(let i=0;i<planes.length;i++){
+      const [normal,offset]=planes[i];
       margin=maxDot(bounds,normal,at)-offset;
-      if(margin<0){clearance=Math.min(clearance,-margin);return false;}
-      accepted=Math.min(accepted,margin);
+      if(margin<0){clearance[i+1]=Math.min(clearance[i+1],-margin);return false;}
+      margins[i+1]=margin;
     }
-    clearance=Math.min(clearance,accepted);return true;
+    acceptMargins();return true;
   }
   test.contains=(bounds,at=0)=>{
     recordBounds(bounds,at);
-    // Full containment is a distinct decision: certify both accepting and
-    // rejecting witnesses so a previously skipped subtree stays valid.
+    // Failed containment did not skip descendants; only a successful
+    // containment needs a witness for each plane.
     let margin=minDot(bounds,eye,at)-maxNormSquared(bounds,at)+epsilon;
-    // A failed containment test is not a selection decision: its
-    // descendants were examined and their decisions certify the result.
     if(margin<0)return false;
-    let accepted=margin;
-    for(const [normal,offset] of planes){
+    margins[0]=margin;
+    for(let i=0;i<planes.length;i++){
+      const [normal,offset]=planes[i];
       margin=minDot(bounds,normal,at)-offset;
       if(margin<0)return false;
-      accepted=Math.min(accepted,margin);
+      margins[i+1]=margin;
     }
-    clearance=Math.min(clearance,accepted);return true;
+    acceptMargins();return true;
   };
   function stable(next){
     if(!next||next.padding!==padding)return false;
     if(sameCullFrame(state,next))return true;
     const change=cullDelta(state,next);
-    const delta=Math.max(extent*change.eye+change.epsilon,extent*change.normal+change.offset);
-    return Number.isFinite(delta)&&delta+1e-12<clearance;
+    const valid=(delta,margin)=>Number.isFinite(delta)&&delta+1e-12<margin;
+    if(!valid(extent*change.eye+change.epsilon,clearance[0]))return false;
+    for(let i=0;i<planes.length;i++)if(!valid(extent*change.normals[i]+change.offsets[i],clearance[i+1]))return false;
+    return true;
   }
   test.stableAgainst=next=>stable(cullStates.get(next));
   test.stableFor=(nextFrame,nextWidth,nextHeight)=>{
     if(nextFrame===frame&&nextWidth===width&&nextHeight===height)return true;
-    return stable({frame:nextFrame,width:nextWidth,height:nextHeight,padding,...globeCullPlanes(nextFrame,nextWidth,nextHeight,padding)});
+    return stable(globeCullState(nextFrame,nextWidth,nextHeight,padding));
   };
   cullStates.set(test,state);return test;
 }
 export function createGlobeRangeCuller(frame,width,height,padding=0,{track=false}={}){
-  const state={frame,width,height,padding,...globeCullPlanes(frame,width,height,padding)};
+  const state=globeCullState(frame,width,height,padding);
   if(track)return trackGlobeCuller(state);
   const {eye,epsilon,planes}=state;
   const test=(bounds,at=0)=>{
@@ -350,7 +377,7 @@ export function globeDrawRangeStarts(index){return index.drawRanges?.starts??(in
 // Reject entire invisible subtrees, then examine every intersecting leaf,
 // including holes inside previously admitted coarse ranges. Output is in
 // original source order, never a new primitive buffer.
-export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,mask=null){
+export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,mask=null,firstNode=0,endNode=null){
   if(!index?.count||!index.rootBounds)return 0;
   const tree=index.drawRanges;
   let selected=0;
@@ -363,7 +390,7 @@ export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,mask=null){
     return selected;
   }
   const {starts,nodes,bounds}=tree,callback=typeof mask==='function';
-  for(let id=0;id<nodes.length/3;){
+  for(let id=firstNode,stop=endNode??nodes.length/3;id<stop;){
     const at=id*3,first=nodes[at],end=nodes[at+1],escape=nodes[at+2];
     const allowed=mask&&!callback?mask[end]-mask[first]:end-first;
     if(!allowed||!cull(bounds,id*6)){id=escape;continue;}
@@ -461,32 +488,111 @@ export function createGlobeDrawOwnerFilter(parts,visibility){
   };
 }
 
-// Cache selection and merged runs per immutable source batch. The culler
-// proves the prior decisions are still valid; otherwise recompute.
+// Partition large immutable batches into at most eight source-contiguous
+// proof regions. A single large hierarchy uses its existing root children;
+// combined meshes group their existing parts without creating new geometry.
+const DRAW_PROOF_MIN_RANGES=32,DRAW_PROOF_MAX_REGIONS=8;
+function createDrawProofRegions(parts){
+  const count=parts.reduce((n,{index})=>n+globeDrawRangeCount(index),0);
+  if(count<DRAW_PROOF_MIN_RANGES)return [];
+  const regions=[];
+  const add=(segments,bounds)=>regions.push({segments,bounds,ranges:[],cull:null,tracker:null,filter:null,valid:false});
+  if(parts.length===1){
+    const tree=parts[0].index.drawRanges;
+    if(!tree||tree.nodes[2]<=1)return [];
+    // Root children are source ordered and cover all leaves. Do not split
+    // further or retain a separate proof for every primitive/leaf.
+    for(let id=1;id<tree.nodes[2];){
+      const end=tree.nodes[id*3+2];
+      add([{part:0,firstNode:id,endNode:end}],tree.bounds.subarray(id*6,id*6+6));
+      id=end;
+    }
+    if(regions.length>DRAW_PROOF_MAX_REGIONS)return [];
+  }else{
+    const step=Math.ceil(parts.length/DRAW_PROOF_MAX_REGIONS);
+    for(let first=0;first<parts.length;first+=step){
+      const end=Math.min(parts.length,first+step),segments=[];
+      for(let part=first;part<end;part++)segments.push({part});
+      add(segments,globeSpatialUnion(parts.slice(first,end).map(row=>row.index.rootBounds)));
+    }
+  }
+  return regions.length>1?regions:[];
+}
+
+// Cache the merged submission and independent unmerged regional proofs.
+// On a boundary crossing, revisit only failed regions, then merge the
+// complete source-ordered result using the existing hidden-owner policy.
 export function createGlobeDrawSelection(parts,{visibility=null,maxGap=0,bounds=globeSpatialUnion(parts.map(row=>row.index.rootBounds))}={}){
   const ranges=[],scratch=[],readFilter=createGlobeDrawOwnerFilter(parts,visibility);
-  let priorFilter=null,priorEnabled=null,priorCull=null,tracker=null,result=null;
+  const regions=createDrawProofRegions(parts);
+  // Conservative bounded extra CPU metadata (region proof/camera references
+  // and two JS number entries per original source range). No GPU copies.
+  const cacheBytes=regions.length?regions.length*1024+parts.reduce((n,{index})=>n+16*globeDrawRangeCount(index),0):0;
+  let priorFilter=null,priorEnabled=null,priorCull=null,tracker=null,result=null,gate=null;
+  function reuse(activeRegions=0){
+    result.reused=true;result.changed=false;
+    result.reusedRegions=activeRegions;result.recomputedRegions=0;return result;
+  }
+  function appendRanges(source){
+    for(let i=0;i<source.length;i+=2){
+      if(scratch.length&&scratch.at(-1)===source[i])scratch[scratch.length-1]=source[i+1];
+      else scratch.push(source[i],source[i+1]);
+    }
+  }
+  function rebuildRegion(region,cull,filter,track){
+    region.tracker=track?cull.track?.(region.bounds)??null:null;
+    const admit=region.tracker??cull;
+    region.ranges.length=0;
+    for(const {part,firstNode=0,endNode=null} of region.segments){
+      const {index,offset=0}=parts[part];
+      appendGlobeVisibleDrawRanges(index,admit,region.ranges,offset,filter?.masks[part]??null,firstNode,endNode);
+    }
+    region.cull=cull;region.filter=filter;region.valid=true;
+  }
   function select(cull,enabled=true,externalFilter=null){
     const filter=externalFilter??readFilter();
-    if(result&&enabled===priorEnabled&&filter===priorFilter&&
-      (!enabled||cull.sameFrameAs?.(priorCull)||tracker?.stableAgainst(cull))){
-      result.reused=true;result.changed=false;return result;
-    }
-    tracker=enabled&&(!cull.shouldTrack||cull.shouldTrack(priorCull))?cull.track?.(bounds)??null:null;
-    const admit=tracker??cull;
+    const sameInput=result&&enabled===priorEnabled&&filter===priorFilter;
+    if(sameInput&&(!enabled||cull.sameFrameAs?.(priorCull)||!regions.length&&tracker?.stableAgainst(cull)))
+      return reuse(result.activeRegions);
+    const track=enabled&&(!cull.shouldTrack||cull.shouldTrack(priorCull));
+    let reusedRegions=0,recomputedRegions=0,activeRegions=0;
     scratch.length=0;
-    if(enabled&&bounds&&(parts.length===1||admit(bounds))){
-      for(let i=0;i<parts.length;i++){
-        const {index,offset=0}=parts[i];
-        appendGlobeVisibleDrawRanges(index,admit,scratch,offset,filter?.masks[i]??null);
+    if(regions.length){
+      // Keep the original batch/root rejection as a cheap independent
+      // gate. If it fails, no child can be submitted.
+      const priorGate=gate?.accepted;
+      if(enabled&&bounds){
+        if(!gate||!(cull.sameFrameAs?.(gate.cull)||gate.tracker?.stableAgainst(cull))){
+          const proof=track?cull.track?.(bounds)??null:null;
+          gate={cull,tracker:proof,accepted:(proof??cull)(bounds)};
+        }
+        if(gate.accepted){
+          activeRegions=regions.length;
+          for(const region of regions){
+            if(region.valid&&region.filter===filter&&
+              (cull.sameFrameAs?.(region.cull)||region.tracker?.stableAgainst(cull)))reusedRegions++;
+            else{rebuildRegion(region,cull,filter,track);recomputedRegions++;}
+          }
+          if(sameInput&&priorGate===true&&!recomputedRegions){priorCull=cull;return reuse(activeRegions);}
+          for(const region of regions)appendRanges(region.ranges);
+        }else if(sameInput&&priorGate===false){priorCull=cull;return reuse();}
+      }
+    }else{
+      tracker=track?cull.track?.(bounds)??null:null;
+      const admit=tracker??cull;
+      if(enabled&&bounds&&(parts.length===1||admit(bounds))){
+        for(let i=0;i<parts.length;i++){
+          const {index,offset=0}=parts[i];
+          appendGlobeVisibleDrawRanges(index,admit,scratch,offset,filter?.masks[i]??null);
+        }
       }
     }
     const merged=mergeGlobeDrawGaps(scratch,maxGap,GLOBE_DRAW_GAP_POLICY.maxExtraRatio,filter?.canMerge);
     const changed=!result||ranges.length!==scratch.length||scratch.some((value,i)=>ranges[i]!==value);
     if(changed){ranges.length=0;for(const value of scratch)ranges.push(value);}
     priorFilter=filter;priorEnabled=enabled;priorCull=cull;
-    result={ranges,...merged,reused:false,changed};
+    result={ranges,...merged,reused:false,changed,reusedRegions,recomputedRegions,activeRegions};
     return result;
   }
-  return {select};
+  return {select,cacheBytes};
 }

@@ -5,6 +5,7 @@ import { useDirectGlobeStrokeAttributes, createDirectGlobeStrokePacket, groupGlo
 import { renderPacketBuffers, touchRenderCache } from './render-cache-budget.js';
 import { globeSpatialUnion, createGlobeDrawSelection, globeDrawRangeCount, GLOBE_DRAW_GAP_POLICY } from './globe-spatial-partition.js';
 import { advanceGlobeStage } from './globe-gpu-stage.js';
+import {GLOBE_LOD_RETENTION,nearGlobeLodBoundary} from './globe-lod.js';
 
 const surfaceVertex = `
   attribute vec3 positionLow;
@@ -56,7 +57,7 @@ const surfaceFragment = `
 
 
 /** Own immutable meshes, staged replacements and their residency. */
-export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,countryCount,maxPointTextureSize,cacheBudget,cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,gpuPreparation=null,onOptionalError,onOutlineReady=()=>{},onOutlineEvicted=()=>{}}){
+export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,countryCount,maxPointTextureSize,cacheBudget,cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,gpuPreparation=null,onOptionalError,onOutlineReady=()=>{},onOutlineEvicted=()=>{},now=()=>performance.now()}){
   const {countryUniforms,borderUniforms,hydroUniforms,hydroStyles}=paint;
   const residentMeshes=new Map();
   const meshLedger = createGlobeGpuResidency(residency);
@@ -72,7 +73,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   let activeView = null, activeTerritoryInput = null, activeBorders = [], activeBase = [], showBorders = true, loadingMode=false;
   // The logical visibility/ownership of a packet is independent of which
   // spatial ranges its current camera actually submits.
-  function spatialResource(objects, material, update, pointResources = [], retained = null, {disposeExtra=()=>{},strokeParts=null}={}) {
+  function spatialResource(objects, material, update, pointResources = [], retained = null, {disposeExtra=()=>{},strokeParts=null,selectionBytes=0}={}) {
     let enabled=false,disposed=false,warmRevision=-1,warmCursor=0;
     const materials = globeMeshMaterials(objects);
     if (material)materials.add(material);
@@ -80,11 +81,12 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     const allObjects=()=>strokeParts?strokeParts.flatMap(part=>part.rangeViews.views):objects;
     function readFootprint() {
       const footprint=gpuResourceFootprint(objects.map(mesh=>mesh.geometry),pointResources.map(row=>row.texture),[],immutableBuffers);
+      footprint.extraBytes+=selectionBytes;
       if(strokeParts)footprint.extraBytes+=strokeParts.reduce((n,part)=>n+part.rangeViews.views.length,0)*GLOBE_STROKE_VIEW_BYTES;
       return footprint;
     }
     const resource = {
-      material,update,lastUsed:performance.now(),
+      material,update,lastUsed:performance.now(),lastSubmitted:false,
       warmGpu(required=true){
         if(!gpuPreparation)return true;
         const revision=gpuPreparation.revision();
@@ -165,21 +167,25 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       stats.segments+=packet.count;stats.strokeBatches+=drawParts.length;
       const visible=currentZoom>=(options.minZoom??-2);
       const cull=getCuller(strokePadding(options,maxWidth));
+      resource.lastSubmitted=false;
       for(const part of drawParts){
         const {rangeViews,selection,direct,visible:previous,next}=part;
         stats.ranges+=rangeViews.count;
-        const {ranges,submitted,extra,savedDraws,reused,changed}=selection.select(cull,visible);
+        const {ranges,submitted,extra,savedDraws,reused,changed,reusedRegions,recomputedRegions}=selection.select(cull,visible);
         if(reused)stats.reusedDrawSelections++;else stats.drawSelections++;
+        stats.reusedCullRegions=(stats.reusedCullRegions??0)+reusedRegions;
+        stats.recomputedCullRegions=(stats.recomputedCullRegions??0)+recomputedRegions;
         if(changed||!part.applied){
           if(updateGlobeStrokeRangeViews(scene,rangeViews,ranges,previous,next))meshLedger.mark(resource);
           part.applied=true;
         }
+        resource.lastSubmitted||=submitted>0;
         stats.visibleRanges+=ranges.length/2;stats.strokeDrawCalls+=ranges.length/2;
         stats.submittedSegments+=submitted;stats.mergedGapSegments+=extra;stats.savedDrawCalls+=savedDraws;
         if(direct)stats.directStrokeSegments+=submitted;
       }
       return true;
-    },pointResources,packet,{strokeParts:drawParts,disposeExtra:()=>strokeResources[options.strokeKind]?.delete(resource)});
+    },pointResources,packet,{strokeParts:drawParts,selectionBytes:drawParts.reduce((n,part)=>n+part.selection.cacheBytes,0),disposeExtra:()=>strokeResources[options.strokeKind]?.delete(resource)});
     if(options.strokeKind)strokeResources[options.strokeKind].add(resource);
     return resource;
   }
@@ -217,10 +223,12 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     const selection=createGlobeDrawSelection(parts,{bounds,maxGap:GLOBE_DRAW_GAP_POLICY.mesh,visibility:style==='country'?paint.countryVisibility:null});
     const resource=spatialResource([mesh],material,(getCuller,currentZoom,stats)=>{
       stats.triangles+=count;stats.ranges+=blockCount;
-      const {ranges,submitted,extra,savedDraws,reused,changed}=selection.select(getCuller(0),count>0&&currentZoom>=minZoom);
+      const {ranges,submitted,extra,savedDraws,reused,changed,reusedRegions,recomputedRegions}=selection.select(getCuller(0),count>0&&currentZoom>=minZoom);
       if(reused)stats.reusedDrawSelections++;else stats.drawSelections++;
+      stats.reusedCullRegions=(stats.reusedCullRegions??0)+reusedRegions;
+      stats.recomputedCullRegions=(stats.recomputedCullRegions??0)+recomputedRegions;
       stats.mergedGapTriangles+=extra;stats.savedDrawCalls+=savedDraws;
-      mesh.visible=submitted>0;
+      mesh.visible=submitted>0;resource.lastSubmitted=mesh.visible;
       if(mesh.visible){
         if(mesh.parent!==scene)scene.add(mesh);
         // Existing groups need no writes while the selection is valid.
@@ -229,14 +237,14 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
           const groups=geometry.groups;groups.length=Math.min(groups.length,n);
           for(let i=0;i<n;i++){
             const start=ranges[i*2]*3,length=(ranges[i*2+1]-ranges[i*2])*3;
-            if(i<groups.length){groups[i].start=start;groups[i].count=length;}
+            if(i<groups.length){const group=groups[i];if(group.start!==start)group.start=start;if(group.count!==length)group.count=length;}
             else geometry.addGroup(start,length,0);
           }
         }
         stats.submittedTriangles+=submitted;stats.visibleRanges+=n;stats.meshDrawCalls+=n;
       }else if(mesh.parent===scene)scene.remove(mesh);
       return true;
-    },[],packet);
+    },[],packet,{selectionBytes:selection.cacheBytes});
     return resource;
   }
   const gpuGroupsByRows=new WeakMap();
@@ -318,6 +326,81 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   const stages={territory:newStage(),physical:newStage()};
   let publishedMeshes=new Set(),activeTerritoryMeshes=new Set(),activePhysicalMeshes=new Set();
   const isActiveMesh=resource=>activeTerritoryMeshes.has(resource)||activePhysicalMeshes.has(resource);
+  const lodPolicy=GLOBE_LOD_RETENTION;
+  const lodByteLimit=Math.min(lodPolicy.maxBytes,Math.floor((cacheBudget.totalRenderBytes??320*1024*1024)*lodPolicy.maxFraction),
+    Math.floor((cacheBudget.residentMeshBytes??128*1024*1024)/4));
+  const lodStandby=new Map();
+  let lodStandbyBytes=0,lodStandbyTier=null,lodStandbyContext=null,lodStandbyUntil=0,publishedLodState=null;
+  const lodStats={transitions:0,retained:0,hits:0,hitBytes:0,evictions:0,expired:0,cleared:0,pressureSkips:0,budgetSkips:0};
+  const staged=resource=>Object.values(stages).some(stage=>stage.resources.has(resource));
+  function dropLodStandby(resource,reason){
+    const bytes=lodStandby.get(resource);
+    if(bytes===undefined)return false;
+    lodStandby.delete(resource);lodStandbyBytes-=bytes;
+    if(reason!=='evict')meshLedger.configure(resource,{retentionPriority:undefined,retentionUntil:undefined});
+    if(reason==='reuse'&&now()<lodStandbyUntil){lodStats.hits++;lodStats.hitBytes+=bytes;}
+    else if(reason==='evict')lodStats.evictions++;
+    else if(reason==='expired')lodStats.expired++;
+    else lodStats.cleared++;
+    if(!lodStandby.size){lodStandbyTier=null;lodStandbyContext=null;lodStandbyUntil=0;}
+    return true;
+  }
+  function clearLodStandby(reason='clear'){
+    for(const resource of lodStandby.keys())dropLodStandby(resource,reason);
+  }
+  function clearLodRetention(){
+    clearLodStandby();publishedLodState=null;meshLedger.flush();
+  }
+  function checkLodStandby(state){
+    if(!lodStandby.size)return;
+    if(now()>=lodStandbyUntil){clearLodStandby('expired');return;}
+    if(residency.isUnderPressure()||!state?.enabled||state.context!==lodStandbyContext||
+        !nearGlobeLodBoundary({...state,adjacentLod:lodStandbyTier}))clearLodStandby();
+  }
+  function observeLodPublication(state){
+    checkLodStandby(state);publishedLodState=state??null;meshLedger.flush();
+  }
+  function retainPreviousLod(previous,prior,next){
+    if(!prior?.enabled||!next?.enabled||prior.context!==next.context||
+      !nearGlobeLodBoundary({...next,adjacentLod:prior.lod})||
+      !nearGlobeLodBoundary({...prior,adjacentLod:next.lod}))return;
+    lodStats.transitions++;
+    const pressure=residency.pressure();
+    // Entries are already counted by the ordinary ledger. Only prefer
+    // existing standby resources when active/working usage leaves room.
+    if(residency.isUnderPressure()||pressure.protectedBytes+pressure.workingBytes>=pressure.byteBudget*.8){
+      lodStats.pressureSkips++;return;
+    }
+    lodStandbyTier=prior.lod;lodStandbyContext=next.context;lodStandbyUntil=now()+lodPolicy.ttlMs;
+    // Prefer actually submitted groups, with a round-robin across geometry
+    // families so a large land layer cannot monopolize the preference.
+    const visible=new Map(),margin=new Map();
+    for(const resource of previous){
+      if(isActiveMesh(resource)||publishedMeshes.has(resource)||staged(resource))continue;
+      const groups=resource.lastSubmitted?visible:margin,key=resource.cacheRole??'other';
+      let queue=groups.get(key);if(!queue){queue=[];groups.set(key,queue);}queue.push(resource);
+    }
+    for(const groups of [visible,margin]){
+      const queues=[...groups.values()];let depth=0;
+      while(lodStandby.size<lodPolicy.maxEntries&&queues.some(queue=>depth<queue.length)){
+        for(const queue of queues){
+          const resource=queue[depth];if(!resource||lodStandby.size>=lodPolicy.maxEntries)continue;
+          const bytes=meshLedger.bytes(resource);
+          if(!Number.isFinite(bytes)||bytes<=0||lodStandbyBytes+bytes>lodByteLimit){lodStats.budgetSkips++;continue;}
+          lodStandby.set(resource,bytes);lodStandbyBytes+=bytes;lodStats.retained++;
+          meshLedger.configure(resource,{retentionPriority:3,retentionUntil:lodStandbyUntil});
+        }
+        depth++;
+      }
+    }
+    if(!lodStandby.size){lodStandbyTier=null;lodStandbyContext=null;lodStandbyUntil=0;}
+  }
+  function lodRetentionStats(){
+    const live=now()<lodStandbyUntil;
+    return {...lodStats,entries:live?lodStandby.size:0,bytes:live?lodStandbyBytes:0,
+      lod:live?lodStandbyTier:null,remainingMs:live?Math.max(0,lodStandbyUntil-now()):0,
+      byteLimit:lodByteLimit,countLimit:lodPolicy.maxEntries,ttlMs:lodPolicy.ttlMs,zoomMargin:lodPolicy.zoomMargin};
+  }
   function retireMesh(resource) {
     if (!isActiveMesh(resource)&&!publishedMeshes.has(resource)&&
         !Object.values(stages).some(stage=>stage.resources.has(resource)))meshLedger.protect(resource,false);
@@ -332,6 +415,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     speculativeEntries.delete(key);speculativeBytes-=entry.speculativeBytes;entry.speculativeBytes=0;return true;
   }
   function promoteMesh(key,entry){
+    dropLodStandby(entry.mesh,'reuse');
     if(!releaseSpeculative(key,entry))return;
     meshCacheStats.prefetchPromotions++;
     if(entry.prefetchReady)meshCacheStats.prefetchReadyHits++;
@@ -383,7 +467,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     }
     let mesh;
     try{
-      mesh=prepare();const entry={mesh};mesh.visible=false;residentMeshes.set(key,entry);stage.resources.add(mesh);stage.byKey.set(key,mesh);
+      mesh=prepare();const entry={mesh};mesh.cacheRole=role;mesh.visible=false;residentMeshes.set(key,entry);stage.resources.add(mesh);stage.byKey.set(key,mesh);
       meshLedger.configure(mesh,{group:'mesh',evictionPriority:speculative?0:2,evict:()=>evictMesh(key,entry)});
       if(speculative){
         const actual=meshLedger.bytes(mesh);
@@ -403,11 +487,20 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     pendingPhysicalActivation=pendingTerritoryActivation=null;
     resetStage(stages.territory);resetStage(stages.physical);meshLedger.flush();
   }
-  function commitGpuPublication() {
-    const previous=publishedMeshes;
+  function commitGpuPublication(lodState=null) {
+    const previous=publishedMeshes,prior=publishedLodState;
+    const transition=prior?.lod!==lodState?.lod||prior?.context!==lodState?.context;
+    if(transition)clearLodStandby();
+    else checkLodStandby(lodState);
     publishedMeshes=new Set([...activeBase,...activeBorders,...Object.values(physicalLayers??{}).flat()]);
     for (const resource of previous)retireMesh(resource);
     resetStage(stages.territory);resetStage(stages.physical);
+    // Release the old publication before checking headroom. The prior
+    // buffers remain reclaimable; no duplicate pair or second lease.
+    meshLedger.flush();
+    if(transition)retainPreviousLod(previous,prior,lodState);
+    publishedLodState=lodState;
+    meshLedger.flush();
   }
   function activatePhysicalContext(parts) {
     const stage=stages.physical;
@@ -618,6 +711,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   function evictMesh(key, entry) {
     if (residentMeshes.get(key)!==entry)return;
     residentMeshes.delete(key);
+    dropLodStandby(entry.mesh,'evict');
     if(releaseSpeculative(key,entry))meshCacheStats.prefetchEvictions++;
     else meshCacheStats.evictions++;
     entry.mesh.dispose();
@@ -627,6 +721,8 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     outlineCache.delete(slot); dirtyOutlineOwners.delete(entry); entry.dispose(); dirtyOutlineOwners.delete(entry);onOutlineEvicted(slot);
   }
   function trimResidency(){
+    if(lodStandby.size&&(now()>=lodStandbyUntil||residency.isUnderPressure()))
+      clearLodStandby(now()>=lodStandbyUntil?'expired':'clear');
     const meshChanged = meshLedger.flush(), outlineChanged = dirtyOutlineOwners.size>0;
     for (const [entry, slot] of dirtyOutlineOwners) {
       if (outlineCache.get(slot)===entry)entry.syncResidency({active:paintedOutlines.has(entry), evict:() => evictOutline(slot, entry)});
@@ -641,7 +737,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       outlineResidentBytes+=entry.bytes();
       for (const [key, value] of Object.entries(entry.stats()))outlineChunks[key]+=value;
     }
-    return {meshes:residentMeshes.size,activeSpatialResources:activeSpatialResources.size,standbySpatialResources:spatialResources.size-activeSpatialResources.size, meshResidentBytes:meshLedger.groupBytes('mesh'), meshLedger:meshLedger.stats(), meshCache:{...meshCacheStats}, gpuLookahead:{entries:speculativeEntries.size,bytes:speculativeBytes,byteLimit:speculativeLimit,countLimit:speculativeCountLimit}, gpuObjects:{geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures}, outlines:outlineCache.size, outlineResidentBytes, outlineChunks};
+    return {meshes:residentMeshes.size,activeSpatialResources:activeSpatialResources.size,standbySpatialResources:spatialResources.size-activeSpatialResources.size, meshResidentBytes:meshLedger.groupBytes('mesh'), meshLedger:meshLedger.stats(), meshCache:{...meshCacheStats},lodRetention:lodRetentionStats(), gpuLookahead:{entries:speculativeEntries.size,bytes:speculativeBytes,byteLimit:speculativeLimit,countLimit:speculativeCountLimit}, gpuObjects:{geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures}, outlines:outlineCache.size, outlineResidentBytes, outlineChunks};
   }
 
   let restorePending=false;
@@ -668,17 +764,18 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     }
   }
   function dispose(){
+    clearLodStandby();publishedLodState=null;
     for(const entry of outlineCache.values())entry.dispose();
     outlineCache.clear();paintedOutlines.clear();dirtyOutlineOwners.clear();residentMeshes.clear();speculativeEntries.clear();speculativeBytes=0;
     residency.remove(graticuleStagingKey);
     for(const resource of [...spatialResources])resource.dispose();
     publishedMeshes.clear();activeTerritoryMeshes.clear();activePhysicalMeshes.clear();
   }
-  return {prepareGpuPair,prepareGpuLookaheadItem,commitGpuActivations,cancelGpuActivations,commitGpuPublication,
+  return {prepareGpuPair,prepareGpuLookaheadItem,commitGpuActivations,cancelGpuActivations,commitGpuPublication,observeLodPublication,clearLodRetention,
     hasActivePair:(rows,parts,view=activeView)=>activeTerritoryInput===rows&&activePhysical===parts&&activeView===view,
     hasActivePhysical:parts=>activePhysical===parts,setPalette,setLayerVisibility,setLoadingMode,installGraticule,prepareGraticule,
     hasGraticule:()=>Boolean(graticule||graticulePacket),hasVisibleGraticule:()=>Boolean(graticule?.visible&&graticuleVisible),
     installOutlines,hasOutlines:key=>outlineCache.has(key),setOutlinePaint,update,updateOutlines,
     suppressOutlines:()=>{for(const outline of paintedOutlines)outline.suppress();},
-    trimResidency,hasPendingResidency:()=>meshLedger.hasDirty()||dirtyOutlineOwners.size>0,cacheStats,warmActive,restoreGpu:()=>{restorePending=true;cancelGpuActivations();for(const entry of speculativeEntries.values())entry.prefetchReady=false;for(const outline of outlineCache.values())outline.restoreGpu();},dispose};
+    trimResidency,hasPendingResidency:()=>meshLedger.hasDirty()||dirtyOutlineOwners.size>0,cacheStats,warmActive,restoreGpu:()=>{restorePending=true;clearLodRetention();cancelGpuActivations();for(const entry of speculativeEntries.values())entry.prefetchReady=false;for(const outline of outlineCache.values())outline.restoreGpu();},dispose};
 }
