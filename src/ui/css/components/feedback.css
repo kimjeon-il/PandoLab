@@ -1,8 +1,6 @@
 /* Canonical components / feedback. */
 
 .viewer-loading { padding: var(--ui-space-2) var(--ui-space-3); border-radius: var(--ui-radius-control); background: var(--panel); color: var(--text); }
-.viewer-map-error { display: flex; align-items: center; gap: var(--ui-space-3); padding: var(--ui-space-2) var(--ui-space-3); color: var(--text); }
-.viewer-map-error button { flex: 0 0 auto; }
 .timeline-year-hint { color: var(--text-soft); font-size: var(--ui-font-sm); }
 .timeline-error { color: var(--danger); font-size: var(--ui-font-sm); white-space: normal; }
 
@@ -15,87 +13,6 @@
   .app-root[data-layout="mobile"] {
     grid-template-rows: minmax(0, 1fr);
   }
-}
-
-.action-status strong {
-  min-width: 0;
-  text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-weight: var(--ui-weight-semibold);
-}
-
-.action-status.ui-toast .notification-close {
-  display: grid;
-  place-items: center;
-}
-
-.action-status.working {
-  border-color: var(--design-status-working-border);
-  background: var(--design-status-working-bg);
-  color: var(--design-status-working-text);
-}
-
-.action-status.working .status-dot {
-  background: var(--design-status-working-dot);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--design-status-working-dot) 15%, transparent);
-  animation: statusPulse 1s ease-in-out infinite;
-}
-
-.action-status.success {
-  border-color: var(--design-status-success-border);
-  background: var(--design-status-success-bg);
-  color: var(--design-status-success-text);
-}
-
-.action-status.success .status-dot {
-  background: var(--design-status-success-dot);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--design-status-success-dot) 14%, transparent);
-}
-
-.action-status.ui-toast.success .status-dot {
-  width: var(--ui-icon-size);
-  height: var(--ui-icon-size);
-  display: grid;
-  place-items: center;
-  border: 1.5px solid currentColor;
-  border-radius: 50%;
-  background: transparent;
-  box-shadow: none;
-}
-
-.action-status.ui-toast.success .status-dot::after {
-  content: '✓';
-  font-size: 0.625rem;
-  font-weight: var(--ui-weight-bold);
-  line-height: 1;
-}
-
-.action-status.info {
-  border-color: var(--status-border);
-  background: var(--status-bg);
-  color: var(--status-text);
-}
-
-.action-status.warning {
-  border-color: var(--design-status-working-border);
-  background: var(--design-status-working-bg);
-  color: var(--design-status-working-text);
-}
-
-.action-status.warning .status-dot {
-  background: var(--design-status-working-dot);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--design-status-working-dot) 15%, transparent);
-}
-
-.action-status.error .status-dot {
-  background: var(--design-status-error-dot);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--design-status-error-dot) 14%, transparent);
-}
-
-@keyframes statusPulse {
-50% { opacity: .45; transform: scale(.78); }
 }
 
 .fatal-runtime-message {
@@ -245,37 +162,6 @@ body.is-loading .app-root {
   margin-top: var(--ui-space-2);
 }
 
-.app-root[data-layout="mobile"] .action-status {
-  width: 100%;
-  min-width: 0;
-  max-width: none;
-  height: var(--ui-touch-height);
-  justify-content: flex-start;
-  box-shadow: var(--shadow);
-}
-
-.app-root[data-layout="mobile"] .action-status strong {
-  flex: 1;
-}
-
-.notification-close {
-  flex: 0 0 auto;
-  padding: 0;
-  border: 0;
-  border-radius: var(--ui-radius-control);
-  background: transparent;
-  color: currentColor;
-}
-
-.notification-close .ui-icon {
-  width: var(--ui-icon-size);
-  height: var(--ui-icon-size);
-}
-
-.notification-close:hover {
-  background: color-mix(in srgb, currentColor 10%, transparent);
-}
-
 .ui-skeleton-block {
   display: block;
   height: .8em;
@@ -293,46 +179,6 @@ body.is-loading .app-root {
   .ui-skeleton-block {
     animation: none;
   }
-}
-
-.action-status.ui-toast {
-  width: max-content;
-  min-width: 0;
-  max-width: calc(100vw - (var(--ui-space-2) * 2));
-  height: calc(var(--ui-control-height) + (var(--ui-space-1-5) * 2));
-  grid-template-columns: var(--ui-icon-size) minmax(0, 1fr) var(--ui-icon-control-size);
-  gap: var(--ui-space-2);
-  padding: 0 var(--ui-space-2) 0 var(--ui-space-3);
-  border-radius: var(--ui-radius-panel);
-  box-shadow: var(--control-shadow);
-}
-
-.action-status.ui-toast strong {
-  text-align: left;
-  font-size: var(--ui-font-sm);
-  font-weight: var(--ui-weight-semibold);
-}
-
-.action-status.ui-toast.working {
-  border-color: var(--design-feedback-working-border);
-  background: var(--design-feedback-working-bg);
-  color: var(--design-feedback-working-text);
-}
-
-.action-status.ui-toast.working .status-dot {
-  background: var(--design-feedback-working-dot);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--design-feedback-working-dot) 14%, transparent);
-}
-
-.action-status.ui-toast.warning {
-  border-color: var(--design-feedback-warning-border);
-  background: var(--design-feedback-warning-bg);
-  color: var(--design-feedback-warning-text);
-}
-
-.action-status.ui-toast.warning .status-dot {
-  background: var(--design-feedback-warning-dot);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--design-feedback-warning-dot) 14%, transparent);
 }
 
 .ui-alert.ui-alert--warning {
@@ -409,27 +255,89 @@ body.is-loading .app-root {
 50% { opacity: .45; transform: scale(.82); }
 }
 
-@media (max-width: 799px) {
-  .app-root[data-layout="mobile"] .action-status.ui-toast {
-    width: max-content;
-    min-width: 0;
-    max-width: calc(100vw - var(--ui-space-4));
-    height: var(--ui-touch-height);
-    margin-inline: auto;
-  }
+/* One compact notification surface. Plain toasts are text-only and expire.
+   Actionable snackbars keep retry/dismiss controls at accessible touch sizes. */
+.app-root .notification-host {
+  position: fixed;
+  z-index: 12600;
+  top: calc(max(var(--ui-shell-topbar-height), env(safe-area-inset-top)) + var(--ui-space-2));
+  left: max(var(--ui-space-2), env(safe-area-inset-left));
+  right: max(var(--ui-space-2), env(safe-area-inset-right));
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
 }
-
-@media (max-width: 799px) {
-  .action-status.ui-toast strong {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+.notification-host .action-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: var(--ui-space-1);
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 0;
+  max-width: min(100%, var(--action-status-max-width));
+  min-height: 0;
+  height: auto;
+  margin: 0;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .action-status.ui-toast.working .status-dot {
-    animation: none;
-  }
+.notification-host .action-status strong {
+  display: block;
+  min-width: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
+/* Tone is conveyed by wording and ARIA role, not separate surface colors. */
+.notification-host .action-status.ui-snackbar {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.notification-host .action-status.ui-toast:has(.notification-debug-details:not([hidden])) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.notification-host :is(.notification-action, .notification-close) {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: auto;
+  min-width: 44px;
+  height: auto;
+  min-height: 44px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--ui-radius-control);
+  background: transparent;
+  color: currentColor;
+  box-shadow: none;
+  font-size: inherit;
+  font-weight: var(--ui-weight-medium);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.notification-host .notification-close .ui-icon { width: 14px; height: 14px; }
+.notification-host :is(.notification-action, .notification-close):hover {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.notification-host .action-status.hidden,
+.notification-host :is(.notification-action, .notification-close)[hidden] { display: none; }
 
+/* Debug-only raw exception output; normal toast/snackbar layout is unchanged. */
+.notification-host .notification-debug-details {
+  grid-column: 1 / -1;
+  min-width: 0;
+  width: 100%;
+  max-height: min(40dvh, 18rem);
+  margin: 0;
+  padding: var(--ui-space-2);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.notification-host .notification-debug-details[hidden] { display: none; }

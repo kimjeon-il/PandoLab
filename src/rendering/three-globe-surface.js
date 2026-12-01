@@ -1,276 +1,152 @@
+import { createGlobeGpuPreparation } from './globe-gpu-resources.js';
+import { createGlobeGpuFrameBudget } from './globe-gpu-frame-budget.js';
 import { GLOBE_FIELD_OF_VIEW } from './globe-camera.js';
-import { createThreeGlobeStrokes, hydroStyleLookup } from './three-globe-strokes.js';
+import { createThreeGlobePaint } from './three-globe-paint.js';
+import { createThreeGlobeGeometry } from './three-globe-geometry.js';
+import { initialGlobeLandColor } from './three-globe-initial-preview.js';
 import { createThreeGlobeLabels } from './three-globe-labels.js';
 import { PLACE_LIMITS } from '../document/place-limits.js';
+import { renderCacheBudget } from './render-cache-budget.js';
+import { createGlobeRangeCuller } from './globe-spatial-partition.js';
+import { createGlobeDeferredSize } from './globe-frame-preservation.js';
+export { globeHydroTextureRects } from './three-globe-paint.js';
+export { indexGlobeOutlineRanges, selectGlobeOutlineGroups, globeOutlineRanges } from './globe-outline-cache.js';
 
-const surfaceVertex = `
-  attribute vec3 positionLow;
-  #ifdef COUNTRY_PALETTE
-    attribute float objectSlot;
-    uniform sampler2D objectColors;
-    uniform float objectCount;
-  #endif
-  #ifdef HYDRO_PALETTE
-    attribute float objectSlot;
-    ${hydroStyleLookup}
-  #endif
-  uniform vec3 eyeHigh, eyeLow, surfaceColor;
-  uniform float zoom, minZoom;
-  uniform mat3 viewRotation;
-  varying vec3 surfaceNormal, surfaceRay;
-  varying vec4 paint;
-  void main() {
-    if (zoom < minZoom) {
-      gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
-      return;
-    }
-    surfaceNormal = position;
-    surfaceRay = (position - eyeHigh) + (positionLow - eyeLow);
-    #ifdef COUNTRY_PALETTE
-      paint = texture2D(objectColors, vec2((objectSlot + 0.5) / objectCount, 0.5));
-    #elif defined(HYDRO_PALETTE)
-      paint = vec4(mix(surfaceColor, hydroTint, hydroStyle(objectSlot).z), 1.0);
-    #else
-      paint = vec4(surfaceColor,1.0);
-    #endif
-    gl_Position = projectionMatrix * vec4(viewRotation * surfaceRay, 1.0);
-  }
-`;
+const emptySpatialStats = () => ({triangles:0, submittedTriangles:0, segments:0,
+  submittedSegments:0, ranges:0, visibleRanges:0, strokeBatches:0, strokeDrawCalls:0,
+  directStrokeSegments:0, meshDrawCalls:0, mergedGapTriangles:0, mergedGapSegments:0, savedDrawCalls:0, drawSelections:0, reusedDrawSelections:0});
 
-const surfaceFragment = `
-  varying vec3 surfaceNormal, surfaceRay;
-  varying vec4 paint;
-  void main() {
-    if (paint.a == 0.0 || dot(surfaceNormal, surfaceRay) >= 0.0) discard;
-    gl_FragColor = paint;
-    #include <colorspace_fragment>
-  }
-`;
-
-export function createThreeGlobeSurface(THREE, { canvas, context, palette, packets, countryCount, hydroCount }) {
+/** Coordinate one scene, one camera and one real draw path. */
+export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,countryCount,hydroCount,
+  cacheBudget=renderCacheBudget(),residency,workScheduler=null,measure=(_name,work)=>work(),onBeforeResize=()=>{},onLabelReady=()=>{},onLabelError=()=>{},onOptionalError=()=>{},onOutlineReady=()=>{},onOutlineEvicted=()=>{}}){
   const renderer = new THREE.WebGLRenderer({ canvas, context });
+  const deferredSize=createGlobeDeferredSize((width,height,dpr)=>renderer.setDrawingBufferSize(width,height,dpr),onBeforeResize,residency);
+  const gpuFrameBudget=createGlobeGpuFrameBudget({totalRenderBytes:cacheBudget.totalRenderBytes});
+  const maxPointTextureSize = renderer.capabilities.maxTextureSize;
   renderer.setClearColor(palette.ocean);
   renderer.debug.onShaderError = (gl, program, vertexShader, fragmentShader) => {
     throw new Error([gl.getProgramInfoLog(program), gl.getShaderInfoLog(vertexShader), gl.getShaderInfoLog(fragmentShader)].filter(Boolean).join('\n'));
   };
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(GLOBE_FIELD_OF_VIEW, 1);
-  const channels = new Uint8Array(countryCount * 4);
-  const texture = new THREE.DataTexture(channels, countryCount, 1);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  const hydroWidth=Math.min(1024,Math.max(1,hydroCount)),hydroHeight=Math.ceil(Math.max(1,hydroCount)/hydroWidth);
-  const hydroBytes=new Uint8Array(hydroWidth*hydroHeight);
-  const hydroTexture=new THREE.DataTexture(hydroBytes,hydroWidth,hydroHeight,THREE.RedFormat);
-  hydroTexture.needsUpdate=true;
-  const hydroTint=new THREE.Color(),hydroStyles=Array.from({length:5},()=>new THREE.Vector3());
-  const hydroUniforms={hydroRoles:{value:hydroTexture},hydroSize:{value:new THREE.Vector2(hydroWidth,hydroHeight)},
-    hydroTint:{value:hydroTint},hydroStyles:{value:hydroStyles},hasHydroHighlight:{value:false}};
-  let previousHydro=new Map(),waterMeshes=new Map();
+  const gpuPreparation=createGlobeGpuPreparation(THREE,{renderer,camera,gpuFrameBudget});
   const eyeHigh = new THREE.Vector3(), eyeLow = new THREE.Vector3();
   const viewRotation = new THREE.Matrix3();
   const zoom = { value: 0 };
   const cameraUniforms = { eyeHigh: { value: eyeHigh }, eyeLow: { value: eyeLow }, viewRotation: { value: viewRotation }, zoom };
   const viewport = { value: new THREE.Vector2() }, margin = { value: 0.5 };
-  const labels=createThreeGlobeLabels(THREE,{scene,palette:palette.labels,capacity:Math.max(countryCount,PLACE_LIMITS.layoutCandidates),viewport});
-  const reusableColor = new THREE.Color(), highlightColor = new THREE.Color();
-  function setCountryPaint(paint) {
-    let changed = false;
-    paint.forEach(({color,visible,highlight}, index) => {
-      reusableColor.set(color||palette.defaultLand);
-      if(highlight?.alpha>0)reusableColor.lerp(highlightColor.set(highlight.color),highlight.alpha);
-      reusableColor.convertLinearToSRGB();
-      const offset = index * 4;
-      const next = [Math.round(reusableColor.r*255),Math.round(reusableColor.g*255),Math.round(reusableColor.b*255),visible?255:0];
-      if(next.every((value,channel)=>value===channels[offset+channel]))return;
-      channels.set(next,offset);
-      changed = true;
-    });
-    if(changed)texture.needsUpdate = true;
+  const labels=createThreeGlobeLabels(THREE,{scene,renderer,palette:palette.labels,capacity:PLACE_LIMITS.layoutCandidates,maxTextureSize:maxPointTextureSize,viewport,byteBudget:cacheBudget.labelAtlasBytes,residency,workScheduler,gpuFrameBudget,gpuPreparation,onReady:onLabelReady,onError:onLabelError});
+  const paint=createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,countryCount,hydroCount,
+    borderCount:Math.max(1,packets.borderGroupCount??0),maxPointTextureSize,readPalette:()=>palette});
+  const geometry=createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,countryCount,maxPointTextureSize,cacheBudget,
+    cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,gpuPreparation,onOptionalError,onOutlineReady,onOutlineEvicted});
+  let loadingStarted=null;
+  let spatialStats=emptySpatialStats(),visibleDrawCalls=0;
+  let cullingCamera=null,cullingWidth=0,cullingHeight=0;const cullers=new Map();
+  function cameraCuller(globeCamera,width,height){
+    if(globeCamera!==cullingCamera||width!==cullingWidth||height!==cullingHeight){cullingCamera=globeCamera;cullingWidth=width;cullingHeight=height;cullers.clear();}
+    return padding=>{let cull=cullers.get(padding);if(!cull){cull=createGlobeRangeCuller(globeCamera.frame,width,height,padding);cullers.set(padding,cull);}return cull;};
   }
-  const layers=new Map(),datedCountries=new Map(),residentMeshes=new Map();
-  let activePhysical=null,physicalLayers=null;
-  const visibleLayers={lakes:true,rivers:true};
-  let activeView=null,activeCountries=[],activeBorders=[],showBorders=true;
-  function addLayer(name,mesh){
-    if(!layers.has(name))layers.set(name,[]);
-    layers.get(name).push(mesh);scene.add(mesh);
+  let gpuCamera=null,gpuWidth=0,gpuHeight=0;
+  function updateGpuCamera(globeCamera,width,height) {
+    if(gpuCamera===globeCamera&&gpuWidth===width&&gpuHeight===height)return;
+    gpuCamera=globeCamera;gpuWidth=width;gpuHeight=height;
+    const {frame,view}=globeCamera;
+    zoom.value=view.zoom;eyeHigh.set(Math.fround(frame.eye[0]),Math.fround(frame.eye[1]),Math.fround(frame.eye[2]));
+    eyeLow.set(frame.eye[0]-eyeHigh.x,frame.eye[1]-eyeHigh.y,frame.eye[2]-eyeHigh.z);
+    viewRotation.set(...frame.right,...frame.up,...frame.forward.map(value=>-value));
+    camera.near=frame.distance*.01;camera.far=frame.distance+4;
+    camera.setViewOffset(width,height,width/2-frame.center[0],height/2-frame.center[1],width,height);
   }
-  function setLayerVisibility(name,visible){
-    for(const mesh of layers.get(name)??[])mesh.visible=visible;
-    if(Object.hasOwn(visibleLayers,name)){
-      visibleLayers[name]=visible;
-      for(const mesh of physicalLayers?.[name]??[])mesh.visible=visible;
-    }
-    if(name==='borders'){
-      showBorders=visible;
-      for(const mesh of activeBorders)mesh.visible=visible;
-    }
-  }
-  function register(name, packet, color, order, minZoom = -2, style = '') {
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(packet.positions, 3));
-    geometry.setAttribute('positionLow', new THREE.BufferAttribute(packet.residuals, 3));
-    geometry.setIndex(new THREE.BufferAttribute(packet.indices, 1));
-    if (packet.slots.length) geometry.setAttribute('objectSlot', new THREE.BufferAttribute(packet.slots, 1));
-    const material = new THREE.ShaderMaterial({
-      vertexShader: surfaceVertex, fragmentShader: surfaceFragment,
-      depthTest: false, depthWrite: false, side: THREE.DoubleSide,
-      defines: style==='country'?{COUNTRY_PALETTE:1}:style==='lake'?{HYDRO_PALETTE:1}:{},
-      uniforms: { ...cameraUniforms,
-        surfaceColor: { value: new THREE.Color(color) }, objectColors: { value: texture }, objectCount: { value: countryCount }, minZoom: { value: minZoom },...hydroUniforms },
-    });
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.frustumCulled = false;
-    mesh.renderOrder = order;
-    if(name)addLayer(name,mesh);else scene.add(mesh);
-    return mesh;
-  }
-  register('objects',packets.countries,palette.defaultLand,1,-2,'country');
-  const multisampling = Boolean(context.getContextAttributes().antialias);
-  const riverStyle = { ...palette.strokes.river, color: palette.ocean };
-  const riverMesh=(packet,minZoom)=>createThreeGlobeStrokes(THREE,{packet,order:3,minZoom,
-    style:riverStyle,cameraUniforms,viewport,margin,multisampling,hydroUniforms});
-  function attachRiverDetail(row,packet){
-    const mesh=riverMesh(packet,row.minZoom);
-    scene.add(mesh);
-    return {setVisible:visible=>{mesh.visible=visible;},dispose(){
-      scene.remove(mesh);mesh.geometry.dispose();mesh.material.dispose();
-    }};
-  }
-  const strokeOptions={style:palette.strokes.country,cameraUniforms,viewport,margin,multisampling};
-  addLayer('graticule',createThreeGlobeStrokes(THREE,{...strokeOptions,packet:packets.graticule,order:5.5,
-    multisampling:false,style:{color:'#aaaaaa',width:0.55,opacity:0.34}}));
-  function useMesh(role,identity,prepare){
-    const key=role+':'+identity;
-    if(!residentMeshes.has(key))residentMeshes.set(key,prepare());
-    return residentMeshes.get(key);
-  }
-  function activatePhysicalContext(parts){
-    if(activePhysical===parts)return;
-    if(physicalLayers)for(const mesh of Object.values(physicalLayers).flat())mesh.visible=false;
-    const {spec}=parts;
-    physicalLayers={
-      waters:parts.waters.map(({id,spec:row,mesh})=>useMesh('water',`${id}:${row.sha256}`,()=>register(null,mesh.packet,palette.ocean,2))),
-      lakes:parts.lakes.map(({spec:row,mesh,minZoom})=>useMesh('lake',`${row.sha256}:${minZoom}`,
-        ()=>register(null,mesh.packet,palette.ocean,2,minZoom,'lake'))),
-      rivers:[useMesh('river',`${spec.rivers.sha256}:${spec.riverMinZoom}`,()=>{
-        const mesh=riverMesh(parts.rivers,spec.riverMinZoom);
-        scene.add(mesh);return mesh;
-      })],
-    };
-    waterMeshes=new Map(parts.waters.map((row,index)=>[row.id,physicalLayers.waters[index]]));
-    activePhysical=parts;
-    for(const [role,meshes] of Object.entries(physicalLayers))for(const mesh of meshes)mesh.visible=visibleLayers[role]!==false;
-  }
-  function setHydroPaint(slots,waters,styles,color){
-    let dirty=false;
-    for(const slot of new Set([...previousHydro.keys(),...slots.keys()])){
-      const next=slots.get(slot)??0;
-      if(hydroBytes[slot]!==next){hydroBytes[slot]=next;dirty=true;}
-    }
-    if(dirty)hydroTexture.needsUpdate=true;
-    previousHydro=slots;
-    hydroUniforms.hasHydroHighlight.value=slots.size>0;
-    if(color)hydroTint.set(color);
-    for(const [code,style] of styles.entries())hydroStyles[code].set(style.width,style.alpha,style.fillAlpha??0);
-    for(const [id,mesh] of waterMeshes){
-      const fill=styles[waters.get(id)??0]?.fillAlpha??0;
-      mesh.material.uniforms.surfaceColor.value.set(palette.ocean).lerp(hydroTint,fill);
-    }
-  }
-  const borderBytes=new Uint8Array(Math.max(1,packets.borderGroupCount)).fill(255);
-  const borderTexture=new THREE.DataTexture(borderBytes,borderBytes.length,1,THREE.RedFormat);
-  borderTexture.needsUpdate=true;
-  if(packets.borders.count)addLayer('borders',createThreeGlobeStrokes(THREE,{...strokeOptions,packet:packets.borders,order:5,
-    visibilityUniforms:{groupVisibility:{value:borderTexture},groupCount:{value:borderBytes.length}},
-  }));
-
-  function createOutlines({packet,owners}){
-    const rolesByGroup=new Uint8Array(Math.max(1,owners.length));
-    const groupTexture=new THREE.DataTexture(rolesByGroup,rolesByGroup.length,1,THREE.RedFormat);
-    groupTexture.needsUpdate=true;
-    const outlineStyles=Array.from({length:5},()=>new THREE.Vector2());
-    const mesh=createThreeGlobeStrokes(THREE,{...strokeOptions,packet,order:6,outlineUniforms:{
-      outlineGroups:{value:groupTexture},outlineGroupCount:{value:rolesByGroup.length},outlineStyles:{value:outlineStyles},
-    }});
-    mesh.geometry.instanceCount=0;mesh.visible=false;scene.add(mesh);
-    function paint(roles,styles,color){
-      let changed=false,active=false;
-      for(const [code,style] of styles.entries())outlineStyles[code].set(style.width/2,style.alpha);
-      for(const [group,slots] of owners.entries()){
-        let code=0;
-        for(const slot of slots)if(roles[slot]>code&&outlineStyles[roles[slot]].x>0&&outlineStyles[roles[slot]].y>0)code=roles[slot];
-        active||=code!==0;
-        if(rolesByGroup[group]===code)continue;
-        rolesByGroup[group]=code;changed=true;
-      }
-      if(changed)groupTexture.needsUpdate=true;
-      mesh.geometry.instanceCount=active?packet.count:0;
-      mesh.visible=active;
-      if(active)mesh.material.uniforms.strokeColor.value.set(color);
-    }
-    return {mesh,texture:groupTexture,paint};
-  }
-  let outlines=null;
-  function installOutlines(slot,data){
-    if(slot===null)outlines=createOutlines(data);
-    else datedCountries.get(slot).outlines=createOutlines(data);
-  }
-  function setOutlinePaint(roles,styles,color){
-    outlines?.paint(roles,styles,color);
-    for(const row of activeCountries)row.outlines?.paint(roles,styles,color);
-  }
-  function activateDatedView(view,parts){
-    if(view===activeView)return;
-    for(const row of activeCountries){row.mesh.visible=false;if(row.outlines)row.outlines.mesh.visible=false;}
-    for(const mesh of activeBorders)mesh.visible=false;
-    activeView=view;
-    activeCountries=(parts?.countries??[]).map(({slot,key,mesh})=>{
-      if(!datedCountries.has(slot))datedCountries.set(slot,{
-        mesh:useMesh('dated-country',key,()=>register(null,mesh.packet,palette.defaultLand,1,-2,'country')),outlines:null,
-      });
-      return datedCountries.get(slot);
-    });
-    activeBorders=(parts?.borders??[]).map(({key,packet})=>useMesh('dated-border',key,()=>{
-        const mesh=createThreeGlobeStrokes(THREE,{...strokeOptions,packet,order:5});
-        scene.add(mesh);return mesh;
-    }));
-    for(const row of activeCountries)row.mesh.visible=true;
-    for(const mesh of activeBorders)mesh.visible=showBorders;
-    borderBytes.fill(255);
-    for(const slot of view?.hiddenBorders??[])borderBytes[slot]=0;
-    borderTexture.needsUpdate=true;
-  }
-
   function resize(width, height, dpr) {
     viewport.value.set(width, height);
     margin.value = 0.5 / dpr;
-    renderer.setPixelRatio(dpr);
-    renderer.setSize(width, height, false);
+    deferredSize.request(width,height,dpr);
   }
-  function draw(globeCamera, width, height) {
-    const {frame,view}=globeCamera;
-    zoom.value = view.zoom;
-    eyeHigh.fromArray(frame.eye.map(Math.fround));
-    eyeLow.set(frame.eye[0] - eyeHigh.x, frame.eye[1] - eyeHigh.y, frame.eye[2] - eyeHigh.z);
-    viewRotation.set(...frame.right, ...frame.up, ...frame.forward.map(value => -value));
-    camera.near = frame.distance * 0.01;
-    camera.far = frame.distance + 4;
-    camera.setViewOffset(width, height, width / 2 - frame.center[0], height / 2 - frame.center[1], width, height);
-    labels.update(globeCamera,width,height);
-    renderer.render(scene, camera);
+  function prepareLabels(globeCamera,width,height,requireComplete=false,candidateLimit=Infinity,options) {
+    return labels.update(globeCamera,width,height,cameraCuller(globeCamera,width,height)(0),requireComplete,candidateLimit,options);
   }
-  function dispose() {
-    labels.dispose();
-    for (const mesh of scene.children) {
-      mesh.geometry.dispose();
-      mesh.material.dispose();
+  function beginGpuFrame(frameId) {gpuFrameBudget.beginFrame(frameId);}
+  function setPalette(next){
+    if(!next)return;
+    if(palette.ocean!==next.ocean)renderer.setClearColor(next.ocean);
+    if(palette.labels.text!==next.labels.text||palette.labels.halo!==next.labels.halo)labels.setPalette(next.labels);
+    geometry.setPalette(next);
+    palette=next;
+  }
+  function restoreCountryPaint(){deferredSize.restore();gpuCamera=cullingCamera=null;cullers.clear();gpuPreparation.restore();geometry.restoreGpu();paint.restore();loadingStarted=null;labels.restoreTextures();}
+  const reducedMotion=()=>globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches===true;
+  function releaseInitialGlobe(){
+    geometry.setLoadingMode(false);paint.releaseLoadingPaint();loadingStarted=null;
+  }
+  function drawInitialGlobe(globeCamera,width,height,slots,{gridWanted=true,optionalFaults=new Map()}={}){
+    if(gridWanted&&!geometry.prepareGraticule())return null;
+    loadingStarted??=performance.now();
+    if(!paint.setLoadingPaint(slots,initialGlobeLandColor(performance.now()-loadingStarted,reducedMotion())))return null;
+    geometry.setLoadingMode(true);
+    const prepared=prepareDraw(globeCamera,width,height,false,optionalFaults,false,false,false,true);
+    return prepared&&submitPreparedDraw(prepared)?'globe':null;
+  }
+  // Resident and newly activated frames share one cull/submit path.
+  function prepareDraw(globeCamera,width,height,allowOptional=true,optionalFaults=new Map(),residentOnly=false,keepOutlines=false,keepLabels=false,loading=false){
+    if(!loading){geometry.setLoadingMode(false);paint.endLoadingPaint();}
+    updateGpuCamera(globeCamera,width,height);
+    if(!geometry.warmActive()||!paint.flush())return false;
+    const stats=emptySpatialStats(),getCuller=cameraCuller(globeCamera,width,height);
+    const withoutGrid=measure('three.geometry-cull',()=>geometry.update(getCuller,globeCamera.view.zoom,stats));
+    const requiredStats={...stats};
+    const allowed=kind=>allowOptional&&!optionalFaults.has('draw')&&!optionalFaults.has(kind);
+    const showOutlines=!optionalFaults.has('outlines')&&!optionalFaults.has('draw')&&(keepOutlines||allowed('outlines'));
+    measure('three.outline-cull',()=>geometry.updateOutlines(getCuller,stats,showOutlines,residentOnly&&!keepOutlines));
+    if(optionalFaults.has('outlines')||optionalFaults.has('draw')){
+      geometry.suppressOutlines();Object.assign(stats,requiredStats);
     }
-    texture.dispose();hydroTexture.dispose();
-    outlines?.texture.dispose();borderTexture.dispose();
-    for(const value of datedCountries.values())value.outlines?.texture.dispose();
-    renderer.dispose();
+    if((keepLabels||allowed('labels'))&&!optionalFaults.has('labels')&&!optionalFaults.has('draw')){
+      try{measure('three.label-upload',()=>labels.flushUploads());}catch(cause){labels.suppress();onOptionalError('labels',cause);}
+    }else if(residentOnly&&!optionalFaults.has('labels')&&!optionalFaults.has('draw'))labels.pause();
+    else labels.suppress();
+    return {stats,requiredStats,withoutGrid,allowOptional:allowOptional||keepOutlines||keepLabels,optionalFaults};
   }
-  return Object.freeze({resize,draw,setCountryPaint,installOutlines,setOutlinePaint,setHydroPaint,setLayerVisibility,attachRiverDetail,activateDatedView,activatePhysicalContext,labels,dispose,
-    drawCalls:()=>renderer.info.render.calls});
+  // The external benchmark must sample the actual submitted camera, not
+  // the host's desired view while a certified LOD handover is pending.
+  Object.defineProperty(canvas,'__pandoDrawCamera',{configurable:true,get:()=>gpuCamera?.view??null});
+  function submitPreparedDraw(prepared){
+    const {stats,requiredStats,withoutGrid,allowOptional,optionalFaults}=prepared;
+    deferredSize.commit();
+    const draw=()=>measure('three.webgl-submit',()=>renderer.render(scene,camera));
+    try{draw();}
+    catch(cause){
+      if((!allowOptional||optionalFaults.has('draw'))&&!geometry.hasVisibleGraticule())throw cause;
+      geometry.suppressOutlines();labels.suppress();Object.assign(stats,requiredStats);
+      try{draw();}
+      catch(gridError){
+        if(!geometry.hasVisibleGraticule())throw gridError;
+        geometry.setLayerVisibility('graticule',false);Object.assign(stats,withoutGrid);
+        onOptionalError('graticule',gridError);draw();
+      }
+      onOptionalError('draw',cause);
+    }
+    spatialStats=stats;visibleDrawCalls=renderer.info.render.calls;return true;
+  }
+  function drawResident(globeCamera,width,height,rows,parts,keepOutlines=false,keepLabels=false,optionalFaults=new Map()){
+    if(!geometry.hasActivePair(rows,parts)||!paint.ready())return false;
+    const prepared=prepareDraw(globeCamera,width,height,false,optionalFaults,true,keepOutlines,keepLabels);
+    return Boolean(prepared&&submitPreparedDraw(prepared));
+  }
+  function trimResidency({trimLabels=true}={}){
+    const changed=trimLabels&&labels.trim();
+    return geometry.trimResidency()||changed;
+  }
+  function dispose(){delete canvas.__pandoDrawCamera;releaseInitialGlobe();labels.dispose();geometry.dispose();paint.dispose();gpuPreparation.dispose();renderer.dispose();deferredSize.dispose();}
+  return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,
+    hasActivePair:geometry.hasActivePair,hasActivePhysical:geometry.hasActivePhysical,
+    drawInitialGlobe,releaseInitialGlobe,reducedMotion,beginGpuFrame,
+    prepareGpuPair:geometry.prepareGpuPair,prepareGpuLookaheadItem:geometry.prepareGpuLookaheadItem,
+    commitGpuActivations:geometry.commitGpuActivations,cancelGpuActivations:geometry.cancelGpuActivations,commitGpuPublication:geometry.commitGpuPublication,
+    gpuFrameStats:()=>({...gpuFrameBudget.stats(),preparation:gpuPreparation.stats(),size:deferredSize.stats()}),hasDeferredGpuWork:gpuFrameBudget.hasDeferred,gpuLookaheadStats:gpuFrameBudget.speculativeStats,
+    canRunMotionGpuLookahead:gpuFrameBudget.canRunMotionSpeculative,setPalette,setCountryPaint:paint.setCountryPaint,restoreCountryPaint,
+    setHydroPaint:paint.setHydroPaint,installGraticule:geometry.installGraticule,hasGraticule:geometry.hasGraticule,
+    installOutlines:geometry.installOutlines,hasOutlines:geometry.hasOutlines,setOutlinePaint:geometry.setOutlinePaint,setLayerVisibility:geometry.setLayerVisibility,
+    prepareLabels,trimResidency,hasPendingGeometryResidency:geometry.hasPendingResidency,hasDeferredCleanup:labels.trimNeeded,cacheStats:geometry.cacheStats,labels,dispose,drawCalls:()=>visibleDrawCalls,
+    hydroUploadStats:paint.hydroUploadStats,spatialStats:()=>({...spatialStats})});
 }

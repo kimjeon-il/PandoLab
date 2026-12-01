@@ -1,488 +1,763 @@
-import {createStoredAssetLoader} from '../data/stored-asset-loader.js';
-import {normalizeObjectRef} from '../document/object-ref-identity.js';
-import {coordinateBounds} from '../geometry/coordinate-bounds.js';
-import {geometryReferenceFor} from '../geometry/geometry-version-store.js';
-import {INTERACTION_ROLE_PRIORITY, layerStyle, territorialSymbolVisibility} from '../ui/layer-presentation.js';
-import {resolveMapStrokeStyle} from '../map/map-interaction-style.js';
-import {PLACE_DISPLAY_ZOOM_FLOOR} from '../map/map-display-zoom.js';
-import {territorialNativeLabelRows} from '../ui/territorial-native-label.js';
-import {createGlobeCamera} from './globe-camera.js';
-import {COUNTRY_LABEL_MIN_ZOOM} from './three-globe-labels.js';
-import {automaticLabelSettings, labelKey} from './label-layout.js';
-import {decodeGlobeMesh,decodeGlobeStrokes,globeMeshResourceKey,globeTerritoryKey} from './globe-mesh.js';
-import {decodeGlobePickGrid,pickGlobeSlots,pickGlobeStrokeSlots} from './globe-picking.js';
-import {createMapPresentationSession} from './map-presentation-session.js';
-import {createThreeGlobeSurface} from './three-globe-surface.js';
-import {createRenderingMetrics} from './rendering-metrics.js';
-import {createGlobeRiverDetail,selectGlobeRiverChunks} from './three-globe-rivers.js';
-import {renderCacheBudget} from './render-cache-budget.js';
-import {createGlobePhysicalAssets} from './three-globe-physical.js';
+import { createGlobeAssetReader } from './globe-asset-reader.js';
+import { createGlobeViewerInput } from '../map/globe-viewer-input.js';
+import { createGlobeSceneGeometry, globeFeatureRefs } from './globe-scene-geometry.js';
+import { coordinateBounds } from '../geometry/coordinate-bounds.js';
+import { layerStyle } from '../ui/layer-presentation.js';
+import { createGlobePresentationSync } from './globe-presentation-sync.js';
+import { createGlobeNeighborPrefetch } from './globe-neighbor-prefetch.js';
+import { createGlobeNavigationPrefetch } from './globe-navigation-prefetch.js';
+import { createGlobeGpuLookahead } from './globe-gpu-lookahead.js';
+import { createGlobeOutlinePresentation } from './globe-outline-presentation.js';
+import { createGlobeLabelFont } from './globe-label-font.js';
+import { createGlobePaintState } from './globe-paint-state.js';
+import { createGlobeLabelContent } from './globe-label-content.js';
+import { PLACE_DISPLAY_ZOOM_FLOOR } from '../map/map-display-zoom.js';
+import { createGlobeCamera } from './globe-camera.js';
+import { createGlobeViewPlanner, catalogCovers } from './globe-view-planner.js';
+import { createGlobeNavigationFrame, residentLodTransitionPose } from './globe-navigation-frame.js';
+import { createGlobeCatalogReader, createGlobeHistorySource } from './globe-catalog-reader.js';
+import { COUNTRY_LABEL_MIN_ZOOM } from './three-globe-labels.js';
+import { createGlobeTerritorialAssets, createGlobePlanFailures, globeChunkSetContains } from './globe-view-mesh-assets.js';
+import { globeHistoryMonthKey } from './globe-history-index.js';
+import { validateGlobePhysicalCatalog } from './globe-physical-catalog.js';
+import { validateGlobeSpatialCatalog } from './globe-spatial-catalog.js';
+import { createGlobePacketTasks, globePacketWorkerCount } from './globe-packet-tasks.js';
+import { createGlobeWorkScheduler } from './globe-work-scheduler.js';
+import { createGlobeObjectQuery,createGlobePickSnapshotBuilder,sameGlobePickScene,sameGlobeHoverScene } from './globe-object-query.js';
+import { createMapPresentationSession } from './map-presentation-session.js';
+import { createThreeGlobeSurface } from './three-globe-surface.js';
+import { createRenderingMetrics } from './rendering-metrics.js';
+import { createRenderPacketCache, renderCacheBudget, createRenderResidencyBudget, createRenderLoadGate } from './render-cache-budget.js';
+import { createGlobePhysicalAssets } from './three-globe-physical.js';
+import { GLOBE_FINE_LOD, globeLodEnabled, selectGlobeLod } from './globe-lod.js';
+import { createGlobePressureRecovery, globeMemoryLimits } from './globe-memory-plan.js';
+import { createGlobeFrameRenderer } from './globe-frame-renderer.js';
+import { createGlobeFramePreservation, createGlobeAsyncFrameReadback, globeRenderPixelRatio } from './globe-frame-preservation.js';
 
-const centerOf=([a,b])=>[(a[0]+b[0])/2,(a[1]+b[1])/2];
-const span=([a,b])=>Math.max(1,Math.hypot(a[0]-b[0],a[1]-b[1]));
-const copyCamera=(view,backup)=>({...backup,...view,center:view?.center??(view?.globeRotation&&view.globeRotation.slice(0,2).map(v=>-v))??backup.center});
+const copyCamera = (view, backup) => ({...backup, ...view, center:view?.center??(view?.globeRotation&&view.globeRotation.slice(0, 2).map(v => -v))??backup.center});
 
-export function createThreeViewerRenderer(deps,{meta,initialCamera,presentMapPreparation,onMapPreparationStatus,readSafeInsets,onWorldFitChange}){
- const {state}=deps.projectState;
- const spec=meta.globePreview,baseSlots=spec.countrySlots;
- const slots=[...baseSlots,...spec.historicalCountries];
- const slotByKey=new Map(slots.map(({id,geometry},slot)=>[globeTerritoryKey(id,geometry),slot]));
- const labelsBySlot=[...baseSlots.map(row=>spec.countryLabels[row.id]),...spec.historicalCountries.map(row=>row.label)];
- const refs=slots.map(({id})=>normalizeObjectRef({domain:'territorial',type:'entity',id}));
- const baseTerritories={view:null,slots:baseSlots.map((_,slot)=>slot)};
- const datedTerritories=new Map([baseTerritories,...spec.historicalViews.map(view=>({view,slots:view.slots}))].map(row=>{
-  const key=row.slots.join(',');return [key,{...row,key}];
- }));
- const historicalCountries=new Map(),historicalBorders=new Map();
- const requestedOutlines=new Set();
- const invalidate=reason=>deps.domains.renderingDomain.invalidateView(reason);
- const events=new Map(),pointers=new Map(),lifetime=new AbortController();
- const metrics=createRenderingMetrics();
- let host,canvas,surface,assets,camera,viewport,pending,disposed=false,lost=false,loaded=false,ready=false,error;
- let generation=0,contextRevision=0,revision=0,lastFrame=null,lastCamera=null,features=null,acceptedFeatures=null;
- let territories=baseTerritories,acceptedTerritories=baseTerritories,territoryParts=null,acceptedTerritoryParts=null,activeSlots=new Set(baseTerritories.slots);
- let selection=null,style=null,paintDirty=true,moving=false,moveTimer,velocity,pointerTravel=0,lastPointerMove=0;
- let outlineSlots=new Set();
- let labelContentDirty=true;
- let framePreserved=false,initialLoading=true,drawCount=0,unsupported=false;
- let riverDetail,riverCamera=null,riverVisible=null,riverContext=null;
- let physical=null,acceptedPhysical=null;
- let acceptedRiverChunks=[],hydroMetadata=null;
- const riverPickGrids=new WeakMap(),hydroSlots=new Map();
- let view={center:[15,12],zoom:2,bearing:0,pitch:0,roll:0};
- const readyState=()=>({mapReady:ready,status:error?'error':ready?'ready':'loading'});
- const presentation=createMapPresentationSession({getGeneration:()=>generation,getContextRevision:()=>contextRevision,
-  isDisposed:()=>disposed,getReadiness:readyState,invalidateFrame:invalidate,prepareContentKey:rows=>requireTerritorialGeometry(state.timelineCursor,featureRefs(rows)).key,
-  isProjectBlocked:()=>Boolean(error),isRecoveryFrameAdmissible:()=>!lost,
-  waitForCanonicalFrame:()=>presentation.waitForMapPresentation(generation),onTemporalRetired:()=>{framePreserved=false;}});
+export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMapPreparation, onMapPreparationStatus, readSafeInsets, onWorldFitChange}) {
+  const {state} = deps.projectState;
+  const spec=meta.globePreview,lodEnabled=globeLodEnabled(spec.lodVersion);
+  const cacheBudget=renderCacheBudget(),residency=createRenderResidencyBudget(cacheBudget.totalRenderBytes);
+  const history=createGlobeHistorySource({spec,residency,load:(...args)=>load(...args),
+    onChanged:()=>{clearViewPlans();residencyDirty=true;}});
+  const {baseSlots,baseTerritories,countryCount,slots,refs,labelsBySlot,
+    requireTerritorial:requireTerritorialGeometry}=history;
+  const loadGate = createRenderLoadGate({concurrency:cacheBudget.concurrentLoads,byteBudget:cacheBudget.pendingBytes,residency,overflowAllowance:cacheBudget.pendingBytes});
+  const workScheduler = createGlobeWorkScheduler({maxConcurrent:globePacketWorkerCount(), residency});
+  const hydroMetadataCache = createRenderPacketCache({byteBudget:16*1024*1024, entryLimit:1});
+  let refreshHydroLedger = () => {};
+  let acceptedPick = null, residencyDirty = true;
+  const requestScopes = new Map();
+  const viewFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-geometry-memory-recovered')});
+  let publishedMonth=null,monthDirection=0;
+  const invalidate = reason => deps.domains.renderingDomain.invalidateView(reason);
+  const lifetime = new AbortController();
+  const metrics = createRenderingMetrics(), packetTasks = createGlobePacketTasks({scheduler:workScheduler});
+  let host, canvas, surface, camera, viewport, pending,framePreserver, disposed = false, lost = false, loaded = false, ready = false, error;
+  let generation = 0, contextRevision = 0, revision = 0, lastFrame = null, lastCamera = null;
+  let acceptedTerritories = baseTerritories;
+  let pickingRevision = 0, pickingChanged = false;
+  let qualityKey = null;
+  let framePreserved = false, initialLoading = true, unsupported = false, firstCanonicalFrame=false;
+  const optionalFaults=new Map();
+  let failedViewport=null,lastFailureCode=null,pickingFailure=null,draftVisible=false,navigationFallback=false;
+  let acceptedPhysical = null;
+  let acceptedRiverChunks = [], hydroMetadata = null;
+  const hydroSlots = new Map();
+  const paint = createGlobePaintState({
+    state, refs, hydroSlots, readPalette:() => deps.preferences.mapPalette(),
+    territorialColor:row => deps.colorModel.territorialEntityColor(row),
+    objectRefVisible:ref => deps.objectRefVisible(ref), highlightCandidates:() => deps.highlightCandidates(),
+    onPickingChanged:() => {pickingChanged = true;},
+    onOutlineRolesChanged:() => outlines.invalidatePaint(),
+  });
+  const labelContent = createGlobeLabelContent({
+    state, refs, labelsBySlot, territorialName:(row, options) => deps.objectPresentation.territorialEntityName(row, options),
+    readPreferences:() => deps.preferences.userPreferences, objectRefVisible:ref => deps.objectRefVisible(ref),
+    isLayerItemVisible:(group, id) => deps.layerPresentation.isLayerItemVisible(group, id),
+    placeLabelCandidates:options => deps.countryLabelModel.placeLabelCandidates(options),
+  });
+  let view = {center:[15, 12], zoom:2, bearing:0, pitch:0, roll:0};
+  const navigation=createGlobeNavigationFrame();
+  const isNavigationMoving=()=>input.isMoving()||navigation.isPending(lastCamera);
+  let settleNavigation=false,transitionPreview=null,transitionPoseProbe=null,visitEpoch=0;
+  const readyState = () => ({mapReady:ready&&!draftVisible, status:error||failedViewport?'error':ready&&!draftVisible?'ready':'loading'});
+  const presentation = createMapPresentationSession({getGeneration:() => generation, getContextRevision:() => contextRevision,
+    isDisposed:() => disposed, getReadiness:readyState, invalidateFrame:invalidate, prepareContentKey:async(rows, isCurrent) => {
+      const month = state.timelineCursor, match = await requireTerritorialGeometry(month, globeFeatureRefs(rows), lifetime.signal);
+      return isCurrent()&&month===state.timelineCursor?match.key:null;
+    },
+    isProjectBlocked:() => Boolean(error), isRecoveryFrameAdmissible:() => !lost,
+    waitForCanonicalFrame:() => presentation.waitForMapPresentation(generation), onTemporalRetired:() => {framePreserved = false;}});
 
- function notify(status,label){
-  const value={status,label,mapReady:ready,retry:false};
-  presentMapPreparation(value,{retry:retryMapPreparation});onMapPreparationStatus?.(value,generation);
- }
- function failMapPreparation(cause){
-  if(disposed)return;
-  error=cause;ready=false;notify('error','지도 불러오기 실패');
-  presentation.rejectMapPresentationWaiters(cause);presentation.failTemporalPresentation(cause);
-  deps.feedback.reportOperationError(cause,'Three.js 지도를 표시하지 못했습니다.','PL-THREE-001');
- }
- function retryMapPreparation(){error=null;return invalidate('map-retry');}
- function subscribeInput(type,callback){
-  if(!events.has(type))events.set(type,new Set());
-  events.get(type).add(callback);return ()=>events.get(type)?.delete(callback);
- }
- function emit(type,event={}){for(const callback of events.get(type)??[])callback(event);}
- function finishMovement(){
-  clearTimeout(moveTimer);if(!moving)return;
-  moving=false;velocity=null;emit('moveend');onWorldFitChange();
-  deps.domains.renderingDomain.endInteraction('three-move-end');
- }
- function beginMovement(){
-  clearTimeout(moveTimer);if(moving)return;
-  moving=true;emit('movestart');deps.domains.renderingDomain.beginInteraction('three-move');
- }
- function screenPoint(event){const rect=canvas.getBoundingClientRect();return [event.clientX-rect.left,event.clientY-rect.top];}
- function setCamera(next){camera=next;view=next.view;invalidate('three-camera');}
- function installInput(){
-  const listen=(type,fn,options)=>canvas.addEventListener(type,fn,{signal:lifetime.signal,...options});
-  listen('pointerdown',event=>{
-   if(!camera||event.button!==0)return;
-   if(!pointers.size)pointerTravel=0;
-   velocity=null;pointers.set(event.pointerId,screenPoint(event));canvas.setPointerCapture(event.pointerId);
+  function startRequest(name) {
+    const previous = requestScopes.get(name), controller = new AbortController();
+    requestScopes.set(name, controller); if (previous)queueMicrotask(() => previous.abort()); return controller;
+  }
+  const requestCurrent = (name, controller) => requestScopes.get(name)===controller&&!controller.signal.aborted&&!disposed;
+  function finishRequest(name, controller) {if (requestScopes.get(name)===controller)requestScopes.delete(name);}
+  function cancelRequest(name) {
+    const controller = requestScopes.get(name); requestScopes.delete(name); controller?.abort();
+  }
+  const cancelNeighborPrefetch = () => neighbor.cancel();
+  function clearPreparation() {
+    navigationPrefetch.cancel();lookaheadPlanner.clear();cancelNeighborPrefetch();
+    for (const name of ['country-prefetch','physical-prefetch','territory-apply','view-geometry','neighbor-prefetch','pick-click','pick-hover'])cancelRequest(name);
+    geometry.clearPending();viewFailures.clear();
+    catalog.cancel();drawing.clearGpuPair();surface?.cancelGpuActivations();geometry.retainCpuResources();
+  }
+  const cancelOutlines = () => outlines.cancel();
+  function beginTemporalViewTransition(...args) {framePreserver?.cancelScheduled();if(navigation.target){applyFrameCamera(navigation.target);navigation.reset(camera);}input.resetFrameWait();clearPreparation(); return presentation.beginTemporalViewTransition(...args);}
+  function finishTemporalViewTransition(token) {
+    const current = presentation.ticket?.token===token;
+    const accepted = presentation.ticket?.presented;
+    const result = presentation.finishTemporalViewTransition(token);
+    if (current&&!accepted)clearPreparation();
+    if (current&&accepted)schedulePressureRecovery();
+    return result;
+  }
+  function notify(status, label) {
+    const value = {status, label, mapReady:ready&&!draftVisible, retry:status==='error'&&loaded&&!!geometry.features&&!presentation.temporalPending()};
+    presentMapPreparation(value, {retry:retryMapPreparation}); onMapPreparationStatus?.(value, generation);
+  }
+  const canRetainPublishedWorld=()=>ready&&!!geometry.publishedBase&&!!geometry.publishedPhysical&&!!lastFrame&&
+    lastFrame.projectGeneration===generation&&publishedMonth===state.timelineCursor&&
+    acceptedTerritories===geometry.territories&&geometry.publishedPhysical.spec.identity===geometry.physical?.spec.identity&&!framePreserved&&!presentation.temporalPending()&&!lost;
+  function reportOptionalError(cause,message,code) {
+    // Diagnostic/notification work must never own the map's readiness.
+    try {deps.feedback.reportOperationError(cause,message,code);}catch (reportError) {console.error(code,cause,reportError);}
+  }
+  function disableOptionalResource(kind,cause) {
+    if (optionalFaults.has(kind))return;
+    optionalFaults.set(kind,cause);
+    reportOptionalError(cause,'지도 부가 표시를 일시 중지했습니다.','PL-THREE-OPTIONAL-'+kind.toUpperCase());
+  }
+  function optionalWork(kind,work,fallback) {
+    if (optionalFaults.has(kind))return fallback;
+    try {return work();}catch (cause) {disableOptionalResource(kind,cause);return fallback;}
+  }
+  function afterPublication(kind,work) {
+    try {metrics.run('three.after-'+kind,work);}catch (cause) {disableOptionalResource(kind,cause);}
+  }
+  function failMapPreparation(cause) {
+    if (disposed)return;
+    if (error===cause||failedViewport?.cause===cause)return;
+    lastFailureCode=cause?.code??'PL-THREE-001';
+    if (ready&&canRetainPublishedWorld()) {
+      // A failed new viewport/refinement cannot invalidate an already
+      // certified document and freeze every subsequent camera request.
+      failedViewport={key:pressureViewKey(),cause};
+      if (camera!==lastCamera)navigationFallback=true;
+      notify('error','추가 지도 형상 불러오기 실패 ('+lastFailureCode+')');
+      reportOptionalError(cause,'기존 지도는 유지합니다. 추가 형상을 불러오지 못했습니다.',lastFailureCode);
+      if(navigationFallback)invalidate('three-viewport-draft');
+      return;
+    }
+    error = cause; ready = false;
+    notify('error','지도 불러오기 실패 ('+lastFailureCode+')');
+    presentation.rejectMapPresentationWaiters(cause); presentation.failTemporalPresentation(cause);
+    reportOptionalError(cause,'Three.js 지도를 표시하지 못했습니다.',lastFailureCode);
+    // Even a real admission error leaves a navigable, explicitly
+    // uncertified land surface; it is not reported as a completed map.
+    if(loaded&&!lost)invalidate('three-error-view');
+  }
+  function retryMapPreparation() {
+    error=null;failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;drawing.retry();
+    navigationFallback=draftVisible;
+    resetGeometryPressure();clearViewPlans();catalog.clearFailure();surface?.labels.cancelPending();
+    viewFailures.clear();labelFont.retry();
+    outlines.retry();labelContent.invalidate();
+    return invalidate('map-retry');
+  }
+  function applyFrameCamera(next) {
+    if(!next||next===camera)return;
+    camera=next;view=next.view;
+    if (failedViewport&&failedViewport.key!==pressureViewKey()) {
+      failedViewport=null;navigationFallback=true;viewFailures.clear();clearViewPlans();
+      notify('loading','지도 갱신 중');
+    }
+  }
+  function setCamera(next,{invalidateFrame=true,gesture=false}={}) {
+    if(next!==navigation.target)framePreserver?.cancelScheduled();
+    if(!input.isMoving())cancelNeighborPrefetch();
+    navigation.request(next,{gesture});
+    if(!gesture){
+      if(ready&&camera&&[...next.view.center,next.view.zoom,next.view.bearing,next.view.pitch,next.view.roll].some((value,i)=>
+        value!==[...camera.view.center,camera.view.zoom,camera.view.bearing,camera.view.pitch,camera.view.roll][i]))visitEpoch++;
+      navigationPrefetch.cancel();applyFrameCamera(next);
+    }
+    else optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(next,viewport,{gesture:true}));
+    if(invalidateFrame)invalidate('three-camera');
+  }
+  function prepareNavigationFrame(){
+    if(!camera||!viewport)return;
+    // Select the latest pose before immutable frame construction. All
+    // coverage and LOD checks remain in the normal renderer path; there
+    // is no speculative second culling/admission pass on the main thread.
+    applyFrameCamera(navigation.choose(lastCamera));
+  }
+  function renderNavigationFrame(frame){
+    const result=drawing.renderFrame(frame);
+    if(result.previewRendered&&!result.transitionPreview)transitionPreview=null;
+    if(result.transitionPreview){
+      transitionPreview=result.transitionPreview;
+      framePreserver?.hide();
+      // A pick index for the previous accepted pose cannot describe these
+      // pixels. Keep canonical readiness/picking certification separate.
+      cancelRequest('pick-click');cancelRequest('pick-hover');pickingRevision++;
+    }
+    if(result.navigationDeferred)navigation.defer(camera);
+    else if(result.deferred){
+      navigation.abandonWait();
+      if(settleNavigation&&!input.isMoving())finishNavigationInteraction();
+    }
+    return result;
+  }
+  function finishNavigationInteraction(){
+    settleNavigation=false;
+    onWorldFitChange();labelContent.invalidate({countries:false});
+    deps.domains.renderingDomain.endInteraction('three-move-end');
+    invalidate('three-motion-refine');schedulePressureRecovery();
+  }
+  const input = createGlobeViewerInput({
+    getCamera:() => navigation.target??camera,
+    getPresentedCamera:()=>canRetainPublishedWorld()&&lastFrame?.size.width===viewport?.width&&lastFrame?.size.height===viewport?.height&&lastFrame?.dpr===viewport?.dpr?(validTransitionPreview()?transitionPreview.camera:lastCamera):null,
+    getViewport:() => viewport, setCamera:(next,options)=>setCamera(next,{...options,gesture:true}), invalidate,
+    beforeMovement:()=>{visitEpoch++;gpuLookahead.pause();framePreserver?.cancelScheduled();cancelPressureRecoveryTimer();cancelNeighborPrefetch();},
+    onMovementStart:() => {settleNavigation=false;deps.domains.renderingDomain.beginInteraction('three-move');},
+    onMovementEnd:() => {
+      // The last input can be accepted after the wheel/pointer ends. Wait
+      // for that complete pose before requesting the settled place viewport.
+      if(navigation.isPending(lastCamera)){settleNavigation=true;invalidate('three-motion-refine');}
+      else finishNavigationInteraction();
+    },
+    signal:lifetime.signal,
   });
-  listen('pointermove',event=>{
-   const point=screenPoint(event),previous=pointers.get(event.pointerId);
-   if(!previous){emit('mousemove',{point,originalEvent:event});return;}
-   if(pointers.size>2)return;
-   const now=performance.now(),dt=Math.max(8,now-lastPointerMove);lastPointerMove=now;
-   pointerTravel+=Math.hypot(point[0]-previous[0],point[1]-previous[1]);
-   pointers.set(event.pointerId,point);
-   if(pointerTravel<3&&pointers.size===1)return;
-   beginMovement();
-   if(pointers.size===1){
-    velocity=[(point[0]-previous[0])/dt,(point[1]-previous[1])/dt];
-    setCamera(camera.drag(previous,point));
-   }else{
-    const other=[...pointers].find(([id])=>id!==event.pointerId)[1],from=centerOf([previous,other]),to=centerOf([point,other]);
-    velocity=null;setCamera(camera.drag(from,to).zoomAt(to,Math.log2(span([point,other])/span([previous,other]))));
-   }
-  });
-  const end=event=>{
-   if(!pointers.delete(event.pointerId)||pointers.size)return;
-   if(event.type==='pointerup'&&pointerTravel<3&&!moving)emit('click',{point:screenPoint(event),originalEvent:event});
-   if(event.type!=='pointerup'||matchMedia('(prefers-reduced-motion: reduce)').matches||performance.now()-lastPointerMove>75||!velocity)finishMovement();
-   else invalidate('three-inertia');
-  };
-  for(const type of ['pointerup','pointercancel','lostpointercapture'])listen(type,end);
-  listen('pointerleave',()=>emit('mouseout'));
-  listen('wheel',event=>{
-   if(!camera)return;event.preventDefault();beginMovement();velocity=null;
-   const units=event.deltaMode===1?16:event.deltaMode===2?viewport.height:1;
-   setCamera(camera.zoomAt(screenPoint(event),Math.max(-1,Math.min(1,-event.deltaY*units/400))));
-   moveTimer=setTimeout(finishMovement,140);
-  },{passive:false});
-  listen('webglcontextlost',event=>{event.preventDefault();lost=true;ready=false;notify('loading','그래픽 연결 복구 중');});
-  listen('webglcontextrestored',()=>{lost=false;contextRevision++;presentation.rebaseContext();invalidate('three-context-restored');});
- }
 
- function attach(element){
-  host=element;canvas=document.createElement('canvas');
-  canvas.style.cssText='display:block;width:100%;height:100%;touch-action:none';
-  host.appendChild(canvas);installInput();
- }
- const loader=createStoredAssetLoader({dataRevision:meta.dataRevision,cachePolicy:'immutable',resolveUrl:row=>new URL(row.url,document.baseURI).href});
- async function load(row,decode,{phase='startup',label='Three.js 지도 자산',signal=lifetime.signal}={}){
-  const result=await loader.loadAsset(row,phase,row.sha256,label,bytes=>metrics.run('three.decode-packet',()=>decode(bytes)),signal);
-  return result.value;
- }
- const loadMesh=async row=>({packet:await load(row,decodeGlobeMesh),gridSpec:row.pickGrid});
- const meshGrids=new WeakMap();
- async function pickMesh(mesh,ray,visible,options){
-  const grid=await historicalResource(meshGrids,mesh,()=>load(mesh.gridSpec,
-   bytes=>decodeGlobePickGrid(bytes,mesh.packet.indices.length/3),{phase:'background',label:'지도 선택 인덱스'}));
-  return pickGlobeSlots(mesh.packet,grid,ray,visible,options);
- }
- async function loadOutlines(row,owners){
-  return load(row,bytes=>{
-   const packet=decodeGlobeStrokes(bytes);
-   if(!owners.length||owners.some(group=>!group.length||group.some(slot=>!Number.isInteger(slot)||slot<0||slot>=slots.length))||
-     packet.ownerGroups.length!==packet.count||packet.ownerGroups.some(group=>group>=owners.length))throw Error('Invalid globe outline owners');
-   return {packet,owners};
-  },{phase:'background',label:'선택 윤곽선'});
- }
- async function loadAssets(){
-  const [countries,borders,graticule]=await Promise.all([
-   loadMesh(spec.countries),load(spec.borders,decodeGlobeStrokes),
-   load(spec.graticule,decodeGlobeStrokes),
-   physicalAssets.prepare(spec.physical.identity),
-  ]);
-  return {countries,borders,graticule};
- }
- const physicalAssets=createGlobePhysicalAssets([spec.physical,...spec.physicalContexts],{
-  loadMesh,loadStroke:row=>load(row,decodeGlobeStrokes),
- });
- function initialize(){
-  if(pending)return pending;
-  pending=(async()=>{
-   notify('loading','지도 불러오는 중');
-   const context=canvas.getContext('webgl2',{alpha:false,antialias:true});
-   if(!context){unsupported=true;throw Error('Three.js requires WebGL2');}
-   const threeUrl=new URL(spec.moduleUrl,document.baseURI);
-   const [THREE,packets,restored]=await Promise.all([import(threeUrl.href),metrics.track('three.prepare-assets',loadAssets),initialCamera,
-    document.fonts.load('800 56px "Pretendard Variable"','대한민국')]);
-   lifetime.signal.throwIfAborted();assets=packets;
-   surface=createThreeGlobeSurface(THREE,{canvas,context,palette:deps.preferences.mapPalette(),countryCount:slots.length,hydroCount:spec.hydroCount,packets:{
-    countries:assets.countries.packet,borders:assets.borders,borderGroupCount:spec.borderOwners.length,graticule:assets.graticule,
-   }});
-   // Each resident detail packet has a CPU copy and one GPU copy of its arrays.
-   riverDetail=createGlobeRiverDetail({byteBudget:renderCacheBudget().hydroBytes/2,
-    load:(row,signal)=>load(row.spec,decodeGlobeStrokes,{phase:'background',label:'Three.js 상세 하천',signal}),
-    attach:surface.attachRiverDetail,invalidate:()=>invalidate('three-river-detail'),
-    onError:cause=>deps.feedback.reportOperationError(cause,'상세 하천을 불러오지 못했습니다.','PL-THREE-RIVER-001'),
-   });
-   verifyLayout();if(restored)syncCameraFromState(restored);else fitWorld();
-   loaded=true;return true;
-  })();pending.catch(failMapPreparation);return pending;
- }
- function verifyLayout(){
-  if(!surface)return;
-  const width=host.clientWidth,height=host.clientHeight,dpr=window.devicePixelRatio||1,safe=readSafeInsets();
-  if(!width||!height)return;
-  const next={width,height,dpr,...safe};
-  if(viewport&&Object.keys(next).every(key=>viewport[key]===next[key]))return;
-  if(!viewport||viewport.width!==width||viewport.height!==height||viewport.dpr!==dpr)surface.resize(width,height,dpr);
-  viewport=next;camera=createGlobeCamera(view,viewport);
- }
- function syncCameraFromState(next=state.view){
-  if(!viewport)return;
-  setCamera(createGlobeCamera(copyCamera(next,view),viewport));
-  if(loaded&&!moving)deps.domains.renderingDomain.invalidateViewport('three-camera-jump');
- }
- function worldFit(){
-  const {width,height,left=0,right=0,top=0,bottom=0}=viewport,focal=height*1.5;
-  const radius=Math.min(width-left-right,height-top-bottom)*0.43;
-  const distance=Math.hypot(1,focal/Math.max(radius,1))-1;
-  return {center:[15,12],zoom:Math.log2(2*Math.PI*focal/(512*distance)),bearing:0,pitch:0,roll:0};
- }
- function fitWorld(){if(!viewport)return false;syncCameraFromState(worldFit());onWorldFitChange();return true;}
- function fitMapBounds(bounds){
-  if(!viewport)return false;
-  const [[west,south],[east,north]]=bounds, longitudeWidth=east>=west?east-west:east+360-west;
-  const extent=Math.max(longitudeWidth,north-south);
-  syncCameraFromState({center:[west+longitudeWidth/2,(south+north)/2],zoom:extent?Math.log2(Math.min(viewport.width,viewport.height)*0.65*360/(512*extent)):view.zoom});
-  return true;
- }
- function fitGeometry(feature){
-  const boxes=[];
-  const visit=row=>{if(row?.type==='FeatureCollection')row.features.forEach(visit);else if(row?.type==='Feature')visit(row.geometry);
-   else if(row?.type==='GeometryCollection')row.geometries.forEach(visit);else if(row?.coordinates)boxes.push(coordinateBounds(row.coordinates));};
-  visit(feature);
-  const valid=boxes.filter(box=>box.every(Number.isFinite));
-  return Boolean(valid.length)&&fitMapBounds([[Math.min(...valid.map(box=>box[0])),Math.min(...valid.map(box=>box[1]))],
-   [Math.max(...valid.map(box=>box[2])),Math.max(...valid.map(box=>box[3]))]]);
- }
- function requirePhysicalSource(month,identity){
-  if(!physicalAssets.has(identity))
-   throw Object.assign(Error(`${month}에 준비된 Three.js 물리 지도가 없습니다.`),{code:'PL-THREE-MONTH'});
-  return identity;
- }
- async function preparePhysicalContext(month,{isCurrent=()=>true}={}){
-  const assertCurrent=()=>{if(!isCurrent())throw Object.assign(new Error('Physical preparation superseded'),{name:'AbortError',cancelled:true});};
-  assertCurrent();
-  const identity=requirePhysicalSource(month,deps.physicalResources.physicalSourceIdentityAtMonth(month));
-  await Promise.all([initialize(),physicalAssets.prepare(identity)]);
-  assertCurrent();return true;
- }
- function requireTerritorialGeometry(month,references){
-  const active=[];
-  for(const [id,reference] of references){
-   const slot=slotByKey.get(globeTerritoryKey(id,reference));
-   if(slot===undefined||(reference.contentSha256!==undefined&&reference.contentSha256!==slots[slot].geometry.contentSha256))break;
-   active.push(slot);
+  function attach(element) {
+    host = element; canvas = document.createElement('canvas');
+    canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none';
+    host.appendChild(canvas);input.attach(canvas);
+    const captureRecoveryBitmap=createGlobeAsyncFrameReadback({readContext:()=>canvas.getContext('webgl2')});
+    framePreserver=createGlobeFramePreservation({canvas,host,residency,maxBytes:Math.floor(cacheBudget.totalRenderBytes*.08),
+      captureBitmap:(element,options)=>metrics.track('three.recovery-readback',()=>captureRecoveryBitmap(element,options)),
+      requestCaptureFrame:()=>invalidate('three-idle-recovery-frame'),
+      canCapture:()=>!disposed&&!lost&&ready&&!draftVisible&&!error&&!failedViewport&&!framePreserved&&
+        !presentation.temporalPending()&&!isNavigationMoving()&&globalThis.document?.hidden!==true});
+    const listen = (type, fn) => canvas.addEventListener(type, fn, {signal:lifetime.signal});
+    listen('webglcontextlost', event => {
+      event.preventDefault();framePreserver.cancelScheduled();cancelPressureRecoveryTimer();navigationPrefetch.cancel();navigation.reset(camera);transitionPreview=null;lost=true;contextRevision++;
+      framePreserver.show(generation);input.onFrameUnavailable();ready=false;
+      cancelRequest('pick-click');cancelRequest('pick-hover');notify('loading','그래픽 연결 복구 중');
+    });
+    listen('webglcontextrestored',()=>{
+      const epoch=contextRevision;
+      // Three's own restore listener is registered later on this canvas.
+      // Do not touch its GL resource owners until that listener has run.
+      queueMicrotask(()=>{
+        if(disposed||!lost||epoch!==contextRevision)return;
+        surface?.restoreCountryPaint();lost=false;contextRevision++;pickingChanged=true;
+        presentation.rebaseContext();verifyLayout();invalidate('three-context-restored');
+      });
+    });
   }
-  const match=active.length===references.size?datedTerritories.get(active.sort((a,b)=>a-b).join(',')):null;
-  if(!match)throw Object.assign(Error(`${month}에 준비된 Three.js 영토 형상이 없습니다.`),{code:'PL-THREE-IDENTITY'});
-  return match;
- }
- function featureRefs(rows){return new Map(rows.map(row=>[String(row.id),geometryReferenceFor(row.geometry)]));}
- function historicalResource(cache,key,read){
-  if(!cache.has(key)){
-   const promise=read();cache.set(key,promise);
-   promise.catch(()=>{if(cache.get(key)===promise)cache.delete(key);});
-  }
-  return cache.get(key);
- }
- async function loadHistoricalAssets(view){
-  if(!view)return null;
-  const [countries,borders]=await Promise.all([
-   Promise.all(view.slots.filter(slot=>slot>=baseSlots.length).map(async slot=>{
-    const row=spec.historicalCountries[slot-baseSlots.length].countries;
-    const key=globeMeshResourceKey(row);
-    return {slot,key,mesh:await historicalResource(historicalCountries,key,()=>loadMesh(row))};
-   })),
-   Promise.all(view.borders.map(async index=>{
-    const row=spec.historicalBorders[index];
-    return {key:row.sha256,packet:await historicalResource(historicalBorders,row.sha256,()=>load(row,decodeGlobeStrokes))};
-   })),
-  ]);
-  return {countries,borders};
- }
- async function prepareDatedTerritories(month,references,{isCurrent=()=>true}={}){
-  const prepared=requireTerritorialGeometry(month,references);
-  await loadHistoricalAssets(prepared.view);
-  if(!isCurrent())throw Object.assign(Error('Territorial preparation superseded'),{name:'AbortError',cancelled:true});
- }
- async function setTerritorialFeatures(rows){
-  const month=state.timelineCursor;
-  const identity=requirePhysicalSource(month,deps.physicalResources.physicalSourceIdentity);
-  const prepared=requireTerritorialGeometry(month,featureRefs(rows));
-  const [parts,nextPhysical]=await Promise.all([loadHistoricalAssets(prepared.view),physicalAssets.prepare(identity)]);
-  if(disposed||month!==state.timelineCursor)return false;
-  territories=prepared;territoryParts=parts;physical=nextPhysical;activeSlots=new Set(prepared.slots);
-  features=new Map(rows.map(row=>[String(row.id),row]));paintDirty=true;labelContentDirty=true;return true;
- }
- function updateLabelContent(){
-  const namesVisible=territorialSymbolVisibility(state).name;
-  const countries=territories.slots.flatMap(slot=>{
-   const ref=refs[slot],metadata=labelsBySlot[slot];
-   if(!metadata)return [];
-   const row=features.get(ref.id),primaryName=deps.objectPresentation.territorialEntityName(row,{fallback:''});
-   const settings=automaticLabelSettings('country',state.labelSettings[labelKey('territorial',ref.id)]||{});
-   const lines=territorialNativeLabelRows(row,state.timelineCursor,{
-    enabled:deps.preferences.userPreferences.labels.place.showNativeNames===true,primaryName,
-   }).map(label=>label.text);
-   return lines.length?[{ref,key:ref.key,area:metadata.area,shortSide:metadata.shortSide,
-    coordinate:settings.pinned&&settings.manualPosition?settings.manualPosition:metadata.coordinate,
-    minZoom:settings.minZoom,maxZoom:settings.maxZoom,lines,visible:namesVisible&&deps.objectRefVisible(ref)
-      &&deps.layerPresentation.isLayerItemVisible('objectLabels',ref.id),
-   }]:[];
+  const assetReader = createGlobeAssetReader({
+    dataRevision:meta.dataRevision, cacheBudget, residency, loadGate, packetTasks, metrics, lifetime,
+    resolveUrl:row => new URL(row.url, document.baseURI).href,
   });
-  const {rows:placeCandidates}=deps.countryLabelModel.placeLabelCandidates({zoom:view.zoom,geographicBounds:camera.geographicBounds()});
-  const places=placeCandidates.filter(row=>row.viewportVisible||row.selected).flatMap(row=>{
-   const ref=normalizeObjectRef({domain:'label',type:row.source.kind,id:row.source.id});
-   if(!ref||!deps.objectRefVisible(ref))return [];
-   return [{ref,key:ref.key,place:true,coordinate:row.coordinate,selected:row.selected,priority:row.priority,
-    marker:['capital','city','town'].includes(row.source.kind)?row.source.kind:'',
-    minZoom:row.minZoom,maxZoom:row.maxZoom,lines:row.rows.map(label=>label.text)}];
+  const {load, loadTerritorialStroke} = assetReader;
+  const loadMesh = async(row, signal, priority = 20) => ({packet:await load(row,'mesh', {signal, priority})});
+  validateGlobeSpatialCatalog(spec.territorialCatalog,spec.lodVersion,['country','border','outline']);
+  const territorialAssets = createGlobeTerritorialAssets(spec, {
+    baseSlots, cacheBudget, residency, loadMesh, loadStroke:loadTerritorialStroke, load, slotCount:() => slots.length,
   });
-  surface.labels.setCandidates([...countries,...places]);
-  labelContentDirty=false;
- }
- function requestOutlines(){
-  for(const slot of outlineSlots){
-   if(requestedOutlines.has(slot))continue;
-   requestedOutlines.add(slot);
-   const row=slot===null?spec:slots[slot];
-   loadOutlines(row.outlines,row.outlineOwners).then(data=>{
-    if(disposed)return;
-    surface.installOutlines(slot,data);
-    paintDirty=true;
-    invalidate('three-outlines-ready');
-   }).catch(cause=>{
-    requestedOutlines.delete(slot);
-    if(!disposed)deps.feedback.reportOperationError(cause,'선택 윤곽선을 불러오지 못했습니다.','PL-THREE-OUTLINE-001');
-   });
+  const bordersNeeded = () => state.layerVisibility.objects!==false&&layerStyle(state.layerPresentation,'objects').boundaryVisible!==false;
+  validateGlobePhysicalCatalog(spec.physical,spec.lodVersion);
+  const physicalAssets = createGlobePhysicalAssets({
+    loadMesh, loadStroke:(row, signal, priority = 20, descriptor = null) => descriptor?.sources
+      ?loadTerritorialStroke(row,signal,priority,descriptor,'하천')
+      :load(row,'stroke',{signal,priority}),
+    byteBudget:cacheBudget.physicalCpuBytes, strokeBatchBytes:Math.floor(cacheBudget.borderBatchBytes/2), residency,
+    speculativeByteBudget:Math.floor(cacheBudget.neighborBytes*.35),
+  });
+  let labelTier='medium',maxFramebufferWidth=Infinity,maxFramebufferHeight=Infinity;
+  const labelCandidateLimit=()=>Math.floor(768*(labelTier==='coarse'?.65:labelTier==='high'?1.2:1)*Math.max(.25,Math.min(1,cacheBudget.totalRenderBytes/(320*1024*1024))));
+  const pixelRatio=(width,height)=>globeRenderPixelRatio(width,height,window.devicePixelRatio,maxFramebufferWidth,maxFramebufferHeight);
+  let optionalPressureBlocked=false;
+  const pressureRecovery=createGlobePressureRecovery();
+  let pressureRecoveryTimer=null;
+  function cancelPressureRecoveryTimer() {
+    if (pressureRecoveryTimer!==null)clearTimeout(pressureRecoveryTimer);
+    pressureRecoveryTimer=null;
   }
- }
- function updatePaint(){
-  const colors=layerStyle(state.layerPresentation,'objects').colorVisible!==false;
-  const selected=selection?.selection;
-  const candidates=deps.highlightCandidates(),candidateKeys=new Set(candidates.map(ref=>ref.key));
-  const roles=new Uint8Array(refs.length),roleStyles=[{width:0,alpha:0}];
-  if(style)for(const [role,code] of Object.entries(INTERACTION_ROLE_PRIORITY))roleStyles[code]=resolveMapStrokeStyle(style,role);
-  const roleFor=ref=>selected?.primaryKey===ref.key?'primary':selected?.keys.includes(ref.key)?'secondary':
-    selection?.hover?.key===ref.key?'hover':candidateKeys.has(ref.key)?'candidate':null;
-  outlineSlots=new Set();
-  surface.setCountryPaint(refs.map((ref,slot)=>{
-   if(!activeSlots.has(slot))return {color:null,visible:false};
-   const role=roleFor(ref);
-   const visible=deps.objectRefVisible(ref);
-   const appearance=role&&style?roleStyles[INTERACTION_ROLE_PRIORITY[role]]:null;
-   if(appearance&&visible){
-    roles[slot]=INTERACTION_ROLE_PRIORITY[role];
-    if(appearance.width>0&&appearance.alpha>0)outlineSlots.add(slot<baseSlots.length?null:slot);
-   }
-   return {color:colors?deps.colorModel.territorialEntityColor(features.get(ref.id)):null,visible,
-    highlight:appearance?{color:appearance.color,alpha:appearance.fillAlpha}:null};
-  }));
-  surface.setOutlinePaint(roles,roleStyles,style?.selection.color);
-  if(ready)requestOutlines();
-  const hydroRoles=new Map(),waterRoles=new Map();
-  if(style)for(const ref of [...(selected?.items??[]),selection?.hover,...candidates]){
-   if(ref?.domain!=='hydro'||!deps.objectRefVisible(ref))continue;
-   const code=INTERACTION_ROLE_PRIORITY[roleFor(ref)],slot=hydroSlots.get(ref.id);
-   if(slot!==undefined)hydroRoles.set(slot,code);
-   waterRoles.set(ref.id,code);
+  function resetGeometryPressure() {cancelPressureRecoveryTimer();pressureRecovery.reset();}
+  const pressureViewKey=()=>JSON.stringify([generation,state.timelineCursor,geometry.territories.key,
+    geometry.physical?.spec.identity??null,view.center,view.zoom,view.bearing,view.pitch,view.roll,
+    viewport?.width,viewport?.height,viewport?.dpr,state.layerVisibility.objects,state.layerVisibility.lakes,state.layerVisibility.rivers,bordersNeeded()]);
+  const canRestoreGeometry=()=>ready&&!disposed&&!lost&&!error&&!isNavigationMoving()&&!framePreserved&&!presentation.temporalPending()&&
+    !requestScopes.has('territory-apply')&&!requestScopes.has('view-geometry')&&!catalog.pending;
+  function schedulePressureRecovery() {
+    if (!pressureRecovery.active()||pressureRecoveryTimer!==null||!canRestoreGeometry())return;
+    const delay=pressureRecovery.nextDelay(pressureViewKey(),residency.pressure());
+    if (delay===null)return;
+    const expectedGeneration=generation;
+    pressureRecoveryTimer=setTimeout(()=>{
+      pressureRecoveryTimer=null;
+      if (generation!==expectedGeneration||!canRestoreGeometry())return;
+      if (!pressureRecovery.restore(pressureViewKey(),residency.pressure())) {schedulePressureRecovery();return;}
+      cancelNeighborPrefetch();viewFailures.clear();
+      clearViewPlans();outlines.retry();labelContent.invalidate();
+      invalidate('three-refine-after-memory-recovery');
+    },delay);
   }
-  surface.setHydroPaint(hydroRoles,waterRoles,roleStyles,style?.selection.color);
-  for(const layer of ['lakes','rivers'])surface.setLayerVisibility(layer,state.layerVisibility[layer]!==false);
-  surface.setLayerVisibility('borders',state.layerVisibility.objects!==false&&layerStyle(state.layerPresentation,'objects').boundaryVisible!==false);
-  paintDirty=false;
- }
- function renderFrame(frame){
-  const base={frameId:frame.frameId,viewRevision:frame.viewRevision,projectionRevision:frame.projectionRevision};
-  if(!features||lost||error||!presentation.countrySourceAdmitted(territories.key))return {...base,deferred:true};
-  surface.activateDatedView(territories.view,territoryParts);
-  surface.activatePhysicalContext(physical);
-  surface.setLayerVisibility('graticule',state.backgroundSettings?.graticule!==false&&state.resourceCapabilities?.graticule!==false);
-  if(paintDirty)metrics.run('three.country-paint',updatePaint);
-  if(labelContentDirty)metrics.run('three.label-content',updateLabelContent);
-  const showRivers=state.layerVisibility.rivers!==false;
-  if((!moving&&riverCamera!==camera)||riverVisible!==showRivers||riverContext!==physical){
-   riverCamera=camera;riverVisible=showRivers;riverContext=physical;
-   riverDetail.update(showRivers?selectGlobeRiverChunks(physical.spec.riverDetail,camera.geographicBounds(),view.zoom):[]);
+  function recoverGeometryPressure(cause) {
+    if (!pressureRecovery.enter(cause))return false;
+    cancelPressureRecoveryTimer();optionalPressureBlocked=true;
+    navigationPrefetch.cancel();cancelNeighborPrefetch();cancelOutlines();
+    drawing.clearGpuPair();surface?.labels.cancelPending();surface?.cancelGpuActivations();labelContent.invalidate();
+    // Release unpublished refinement packets without replacing the current
+    // document's accepted geometry or reviving a previous historical scene.
+    if (ready&&!framePreserved&&!presentation.temporalPending()&&acceptedTerritories===geometry.territories&&
+        publishedMonth===state.timelineCursor&&acceptedPick?.generation===generation&&
+        geometry.publishedBase&&geometry.publishedPhysical&&geometry.physical?.spec.identity===geometry.publishedPhysical.spec.identity) {
+      cancelRequest('view-geometry');geometry.clearPendingView();catalog.cancel();
+      geometry.restorePublished();
+    }
+    viewFailures.clear();clearViewPlans();
+    catalog.cancelUnused();territorialAssets.cancelUnused();physicalAssets.cancelUnused();
+    territorialAssets.releaseWarm();physicalAssets.releaseWarm();
+    surface?.trimResidency({trimLabels:false});
+    const needed=Number(cause?.requestedBytes);
+    residency.reclaim(Number.isFinite(needed)&&needed>0?Math.min(needed,cacheBudget.pendingBytes):0);
+    invalidate('three-same-lod-memory-recovery');return true;
   }
-  metrics.run('three.submit-frame',()=>surface.draw(camera,viewport.width,viewport.height));
-  drawCount++;lastFrame=frame;lastCamera=camera;acceptedFeatures=features;
-  acceptedTerritories=territories;acceptedTerritoryParts=territoryParts;acceptedPhysical=physical;
-  acceptedRiverChunks=riverDetail.activeEntries();
-  presentation.markTemporalFrame(frame);emit('render');
-  if(moving&&!pointers.size&&velocity){
-   const now=performance.now(),dt=Math.min(32,now-lastPointerMove);lastPointerMove=now;
-   const point=camera.frame.center;velocity=velocity.map(value=>value*Math.exp(-dt/135));
-   if(Math.hypot(...velocity)<0.02)finishMovement();
-   else setCamera(camera.drag(point,[point[0]+velocity[0]*dt,point[1]+velocity[1]*dt]));
+  let pressureWakeQueued=false;
+  const offBudgetPressure=residency.onChange(()=>{
+    if (pressureRecovery.active())schedulePressureRecovery();
+    if (!optionalPressureBlocked||pressureWakeQueued||disposed||!ready)return;
+    if(residency.isUnderPressure())return;
+    pressureWakeQueued=true;
+    queueMicrotask(()=>{
+      pressureWakeQueued=false;
+      if(!disposed&&ready&&optionalPressureBlocked&&!residency.isUnderPressure()&&!pressureRecovery.active()){
+        optionalPressureBlocked=false;invalidate('three-active-budget-recovered');
+      }
+    });
+  });
+  const initialViewInteractive=()=>loaded&&!lost&&(initialLoading&&!firstCanonicalFrame||!!error||navigationFallback);
+  const plannerOptions={spec,state,territorialAssets,physicalAssets,cacheBudget,paint,bordersNeeded,
+    readView:()=>({camera,viewport,view}),readHistory:()=>history.directory,
+    readAdmissionState:()=>({historyCatalogBytes:history.bytes,hydroMetadataBytes:hydroMetadata?spec.hydroMetadata.decodedBytes*2+hydroSlots.size*64:0,
+      publishedBase:geometry.publishedBase,publishedPhysical:geometry.publishedPhysical,publishedPlanRevision:geometry.publishedPlanRevision,recovering:pressureRecovery.active(),preparing:!ready||framePreserved||presentation.temporalPending()})};
+  const planner=createGlobeViewPlanner(plannerOptions);
+  // A separate bounded memoization domain prevents speculative culling
+  // from displacing the current frame's coverage proofs.
+  let lookaheadView=null;
+  const lookaheadPlanner=createGlobeViewPlanner({...plannerOptions,readView:()=>lookaheadView});
+  function atLookahead(pose,size,work){
+    const predicted=pose?.view&&pose?.frame?pose:createGlobeCamera(pose,size);
+    lookaheadView={camera:predicted,viewport:size,view:predicted.view};
+    try{return work();}finally{lookaheadView=null;}
   }
-  return {...base,succeeded:true,presentationReady:true};
- }
- function commitVisualFrame(frame){
-  const first=!ready;ready=true;
-  if(!presentation.commitVisualFrame(frame)){ready=!first;return false;}
-  if(first){metrics.publish();notify('ready','지도 표시 준비 완료');requestOutlines();}
-  revision++;return true;
- }
- async function pickHydroFeatures(point,active,camera,lakeSlots,waterFeatures){
-  const slots=new Set(lakeSlots);
-  if(state.layerVisibility.rivers!==false&&camera.view.zoom>=active.spec.riverMinZoom){
-   const chunks=[{row:{spec:active.spec.rivers,minZoom:active.spec.riverMinZoom},packet:active.rivers},
-    ...acceptedRiverChunks.filter(({row})=>camera.view.zoom>=row.minZoom)];
-   await Promise.all(chunks.map(async({row,packet})=>{
-    if(!riverPickGrids.has(packet))riverPickGrids.set(packet,new Map());
-    const gridSpec=row.spec.pickGrid;
-    const grid=await historicalResource(riverPickGrids.get(packet),gridSpec.sha256,
-     ()=>load(gridSpec,bytes=>decodeGlobePickGrid(bytes,packet.count)));
-    for(const slot of pickGlobeStrokeSlots(packet,grid,camera,point))slots.add(slot);
-   }));
+  const {currentGeometryLod,clear:clearViewPlans}=planner;
+  const catalog=createGlobeCatalogReader({spec,cacheBudget,residency,load,territorialAssets,physicalAssets,planner,
+    readHistory:()=>history.directory,readScene:()=>({generation,ready,temporalPending:presentation.temporalPending(),territories:geometry.territories,identity:geometry.physical?.spec.identity,recovering:pressureRecovery.active()}),
+    onChanged:()=>{residencyDirty=true;planner.clearCatalogSelectionPlans();drawing?.clearAdmission();outlines.invalidatePlan();},
+    onRequiredReady:(selection,scene)=>{
+      // Do not start I/O for a stale processed pose while a newer raw
+      // pointer/wheel event is still queued for the next frame.
+      if(scene.generation!==generation||scene.territories!==geometry.territories||
+          failedViewport||navigation.target!==camera||input.hasPendingCameraInput())return;
+      optionalWork('eager-lod-preparation',()=>drawing.prepareRequiredLodGeometry(selection));
+    },
+    onRequiredError:cause=>{if(!recoverGeometryPressure(cause))failMapPreparation(cause);},
+    onOptionalError:cause=>reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH'),invalidate});
+  const requests={startRequest,requestCurrent,finishRequest,cancelRequest,has:name=>requestScopes.has(name),get:name=>requestScopes.get(name)};
+  const geometry=createGlobeSceneGeometry({state,history,physicalResources:deps.physicalResources,territorialAssets,physicalAssets,planner,catalog,requests,viewFailures,paint,labelContent,
+    initialize,readGeneration:()=>generation,isDisposed:()=>disposed,readVisitEpoch:()=>visitEpoch,
+    readFrame:()=>({ready,acceptedTerritories,framePreserved,temporalPending:presentation.temporalPending(),publishedMonth,lastAdmission:drawing?.lastAdmission??null}),
+    cancelNeighborPrefetch,recoverGeometryPressure,failMapPreparation,reportOptionalError,invalidate,
+    onPickingChanged:()=>{pickingChanged=true;},onOutlineChanged:()=>outlines.invalidatePlan(),onRetentionChanged:()=>{residencyDirty=true;gpuLookahead.wake();}});
+  const neighbor=createGlobeNeighborPrefetch({spec,history,catalog,planner,territorialAssets,physicalAssets,cacheBudget,residency,
+    requests,
+    readScene:()=>({disposed,lost,moving:isNavigationMoving(),framePreserved,temporalPending:presentation.temporalPending(),ready,
+      pendingView:geometry.pendingView,physical:geometry.physical,recovering:pressureRecovery.active(),lastAdmission:drawing?.lastAdmission??null,publishedPhysical:geometry.publishedPhysical,monthDirection,basePrepared:geometry.basePrepared,generation}),
+    readMonth:()=>state.timelineCursor});
+  function readLookaheadScene(){
+      const identity=geometry.physical?.spec.identity,territories=geometry.territories;
+      const eligible=!!identity&&!disposed&&!lost&&!error&&!failedViewport&&ready&&!framePreserved&&
+        !presentation.temporalPending()&&!pressureRecovery.active()&&publishedMonth===state.timelineCursor&&acceptedTerritories===territories;
+      return {eligible,identity,territories,key:JSON.stringify([generation,contextRevision,state.timelineCursor,territories.key,identity,
+        state.layerVisibility.objects,bordersNeeded(),state.layerVisibility.lakes,state.layerVisibility.rivers,viewport?.width,viewport?.height,viewport?.dpr])};
   }
-  if(!slots.size)return waterFeatures;
-  if(!hydroMetadata){
-   hydroMetadata=load(spec.hydroMetadata,bytes=>{
-    const rows=JSON.parse(new TextDecoder().decode(bytes));
-    if(!Array.isArray(rows)||rows.length!==spec.hydroCount)throw Error('Invalid Three.js hydro identities');
-    rows.forEach((row,slot)=>hydroSlots.set(row.id,slot));
-    return rows;
-   });
-   hydroMetadata.catch(()=>{hydroMetadata=null;});
+  const peekLookahead=(role,row)=>role==='territory'||role==='border'?territorialAssets.peek(row):physicalAssets.peek(row);
+  const gpuLookahead=createGlobeGpuLookahead({
+    readScene:()=>{
+      const scene=readLookaheadScene(),pressure=residency.isUnderPressure();
+      const lod=geometry.publishedPhysical?.plan.lod,moving=isNavigationMoving(),frameId=lastFrame?.frameId;
+      const free=!!surface&&!drawing?.gpuPairPreparing&&!requests.has('territory-apply')&&globalThis.document?.hidden!==true;
+      // A requested tier different from the published tier already needs
+      // foreground preparation. No optional upload may race that handover.
+      const motionFree=moving&&selectGlobeLod({zoom:navigation.target?.view.zoom??view.zoom,enabled:lodEnabled})===lod&&
+        !transitionPreview&&!geometry.requiredPending&&!catalog.requiredPending&&
+        surface?.canRunMotionGpuLookahead(frameId)===true;
+      return {...scene,eligible:scene.eligible&&!pressure,lod,moving,frameId,
+        canWork:free&&(moving?motionFree:!geometry.pendingView&&!catalog.pending)};
+    },
+    peek:peekLookahead,
+    prepare:(item,key,options)=>metrics.run(options?.moving?'three.gpu-lookahead-motion':'three.gpu-lookahead',
+      ()=>surface.prepareGpuLookaheadItem(item,row=>peekLookahead(item.role,row),key,options)),
+  });
+  const navigationPrefetch=createGlobeNavigationPrefetch({cacheBudget,residency,lodEnabled,
+    readScene:readLookaheadScene,onLodPlan:job=>gpuLookahead.submit(job),onCancel:()=>gpuLookahead.cancel(),
+    makeRequest:(pose,size,scene)=>atLookahead(pose,size,()=>lookaheadPlanner.catalogRequest(scene.territories,scene.identity,null,0)),
+    makePlan:(pose,size,scene,selection)=>atLookahead(pose,size,()=>{
+      const lod=lookaheadPlanner.currentGeometryLod();
+      const base=lookaheadPlanner.territorialPlan(scene.territories,0,null,lod,selection);
+      const physical=lookaheadPlanner.physicalPlan(scene.identity,0,null,lod,selection);
+      const publishedBase=geometry.publishedBase,publishedPhysical=geometry.publishedPhysical;
+      if(publishedBase?.context===lookaheadPlanner.territorialContext(scene.territories,null,lod)&&
+        globeChunkSetContains(publishedBase.plan,base)&&physicalAssets.covers(publishedPhysical?.plan,physical))return null;
+      return {base,physical,key:JSON.stringify([scene.key,lookaheadPlanner.basePlanKey(base),physical.key])};
+    }),
+    warmSelection:catalog.warmSelection,cachedSelection:catalog.warmCachedSelection,
+    useCachedOnly:(snapshot,prior,target,scene)=>{
+      // Do not let a covered repeat drag fetch a hypothetical viewport.
+      // Preserve directional warming for a genuinely new adjacent tier.
+      const zooming=snapshot.gesture&&prior&&Math.abs(snapshot.camera.view.zoom-prior.camera.view.zoom)>.025;
+      if(target.kind==='lod'&&zooming&&!geometry.hasPublishedLod(target.lod))return false;
+      return atLookahead(snapshot.camera,snapshot.viewport,()=>{
+        const request=lookaheadPlanner.catalogRequest(scene.territories,scene.identity,null,0),selection=catalog.peekSelection(request);
+        if(!selection)return false;
+        const lod=lookaheadPlanner.currentGeometryLod();
+        return geometry.isRevisitCoverage({
+          base:lookaheadPlanner.territorialPlan(scene.territories,0,null,lod,selection),
+          physical:lookaheadPlanner.physicalPlan(scene.identity,0,null,lod,selection),
+        });
+      });
+    },
+    warmTerritory:territorialAssets.warm,warmPhysical:physicalAssets.warm,
+    packetState:(role,row)=>role==='territory'||role==='border'?territorialAssets.packetState(row):physicalAssets.packetState(row)});
+  const reportError=(...args)=>deps.feedback.reportOperationError(...args);
+  const outlines=createGlobeOutlinePresentation({paint,territorialAssets,planner,readScene:()=>({ready,camera,viewport,surface,disposed}),residency,invalidate,reportError});
+  const styles=createGlobePresentationSync({state,readPreferences:()=>deps.preferences.userPreferences,readActiveSlots:()=>geometry.activeSlotByKey,paint,labelContent});
+  const labelFont=createGlobeLabelFont({state,readView:()=>view,isDisposed:()=>disposed,labelContent,invalidate,reportError});
+
+  function initialize() {
+    if (pending)return pending;
+    pending = (async() => {
+      notify('loading','지도 불러오는 중');
+      const context = canvas.getContext('webgl2', {alpha:false, antialias:true});
+      if (!context) {unsupported = true; throw Error('Three.js requires WebGL2');}
+       const dimensions=context.getParameter(context.MAX_VIEWPORT_DIMS),bufferLimit=context.getParameter(context.MAX_RENDERBUFFER_SIZE);
+       if(dimensions&&bufferLimit>0){maxFramebufferWidth=Math.min(dimensions[0],bufferLimit);maxFramebufferHeight=Math.min(dimensions[1],bufferLimit);}
+      const threeUrl = new URL(spec.moduleUrl, document.baseURI);
+      const [THREE, restored] = await Promise.all([import(threeUrl.href), initialCamera]);
+      lifetime.signal.throwIfAborted();
+      const palette = paint.initializePalette();
+      surface = createThreeGlobeSurface(THREE, {canvas, context, palette, countryCount, hydroCount:spec.hydroCount, cacheBudget, residency, workScheduler,measure:metrics.run,
+        onBeforeResize:()=>{if(firstCanonicalFrame)framePreserver.show(generation);},
+        onOptionalError:(kind,cause)=>disableOptionalResource(kind,cause),onOutlineReady:()=>invalidate('three-outline-gpu-memory-recovered'),onOutlineEvicted:key=>outlines.onEvicted(key),
+        onLabelReady:() => invalidate('three-label-sdf-ready'), onLabelError:(cause, {terminal = false} = {}) => deps.feedback.reportOperationError(cause, terminal?'지도 지명 SDF 계산에 실패하여 자동 재시도를 중단했습니다.':'지도 지명 SDF Worker를 사용할 수 없어 로컬 계산으로 전환했습니다.',terminal?'PL-THREE-SDF-002':'PL-THREE-SDF-001'), packets:{
+        borderGroupCount:spec.borderOwners.length,
+      }});
+      // Each resident detail packet has a CPU copy and one GPU copy of its arrays.
+      refreshHydroLedger = residency.register(() => hydroMetadata?[{protected:true, extraBytes:Math.max(0, Number(spec.hydroMetadata.decodedBytes)||0)*2+hydroSlots.size*64}]:[]);
+      verifyLayout(); if (restored)syncCameraFromState(restored); else fitWorld();
+      // Launch optional visible lines independently of the required land/water plan.
+      // Required land, border and water reservations are made first by the
+      // temporal/view plan. Graticule starts on the first eligible render.
+      loaded = true;
+      invalidate('three-initial-globe');
+      return true;
+    })(); pending.catch (failMapPreparation); return pending;
   }
-  const items=await hydroMetadata;
-  return [...waterFeatures,...[...slots].map(slot=>items[slot])];
- }
- async function queryObjectRefs(point,{includeHydro=true,includeLabels=true}={}){
-  if(!acceptedFeatures||framePreserved||!lastCamera)return [];
-  const label=includeLabels?surface.labels.hitTest(point):null;
-  if(label)return [label];
-  const sampledCamera=lastCamera,active=acceptedPhysical,territory=acceptedTerritories,generationAtPick=generation,ray=sampledCamera.worldRay(point);
-  if(!ray)return [];
-  const isCurrent=()=>!disposed&&!framePreserved&&lastCamera===sampledCamera&&acceptedPhysical===active&&
-   acceptedTerritories===territory&&generationAtPick===generation;
-  const [waterHits,lakeHits]=await Promise.all([
-   Promise.all(active.waters.map(({mesh})=>pickMesh(mesh,ray,undefined,{firstHit:true}))),
-   Promise.all(state.layerVisibility.lakes===false?[]:active.lakes.filter(({minZoom})=>sampledCamera.view.zoom>=minZoom).map(({mesh})=>pickMesh(mesh,ray))),
-  ]);
-  if(!isCurrent())return [];
-  const waters=active.waters.filter((_,index)=>waterHits[index].length>0),lakeSlots=lakeHits.flat();
-  let hydroRefs=[];
-  if(includeHydro){
-   const candidates=await pickHydroFeatures(point,active,sampledCamera,lakeSlots,waters.map(row=>row.feature));
-   if(!isCurrent())return [];
-   const visible=[...new Map(candidates.filter(feature=>deps.physicalServices.isHydroFeatureVisible(feature)).map(feature=>[feature.id,feature])).values()];
-   const missing=visible.filter(feature=>{
-    const existing=deps.hydroModel.hydroFeatureById(feature.id);
-    return !existing||existing.__awBounds!==feature.__awBounds;
-   });
-   if(missing.length)await deps.physicalResources.admitHydroFeatures(missing,{isCurrent});
-   if(!isCurrent())return [];
-   hydroRefs=visible.map(feature=>normalizeObjectRef({domain:'hydro',type:feature.properties.category,id:feature.id}));
+  function verifyLayout() {
+    if (!surface)return;
+    const width = host.clientWidth, height = host.clientHeight, dpr = pixelRatio(width,height), safe = readSafeInsets();
+    if (!width||!height)return;
+    const next = {width, height, dpr, ...safe};
+    if (viewport&&Object.keys(next).every(key => viewport[key]===next[key]))return;
+    framePreserver?.cancelScheduled();
+    if (!viewport||viewport.width!==width||viewport.height!==height||viewport.dpr!==dpr)surface.resize(width, height, dpr);
+    navigationPrefetch.cancel();lookaheadPlanner.clear();transitionPreview=null;viewport = next; camera = createGlobeCamera(navigation.target?.view??view, viewport);view=camera.view;navigation.reset(camera);input.resetFrameWait();
   }
-  if(waters.length||lakeSlots.length)return hydroRefs;
-  const visibleSlot=slot=>territory.slots.includes(slot)&&deps.objectRefVisible(refs[slot]);
-  const meshes=[...(acceptedTerritoryParts?.countries??[]).map(row=>row.mesh),assets.countries];
-  const hits=await Promise.all(meshes.map(row=>pickMesh(row,ray,visibleSlot)));
-  return isCurrent()?[...hydroRefs,...hits.flat().map(slot=>refs[slot])]:[];
- }
- function appearance(){paintDirty=true;invalidate('three-style');}
- const projection=Object.freeze({projectCoordinate:coord=>camera?.projectCoordinate(coord)??null,
-  projectVisibleCoordinate:(coord,options)=>camera?.projectVisibleCoordinate(coord,options)??null,
-  screenToGeo:point=>camera?.screenToGeo(point)??null,geographicBounds:()=>camera?.geographicBounds()??null});
- const getRuntimeState=()=>({renderer:unsupported?'failed':'three',mapReady:ready,webglContextLost:lost,projectRenderBlocked:Boolean(error),moving,
-  temporalPresentationPending:presentation.temporalPending(),temporalSourceAdmitted:presentation.ticket?.sourceAdmitted!==false});
- return Object.freeze({kind:'three',projection,get loaded(){return loaded;},inputElement:()=>canvas,subscribeInput,isMoving:()=>moving,attach,initialize,
-  cameraSnapshot:()=>camera?.view??null,getRenderPixelRatio:()=>window.devicePixelRatio||1,verifyLayout,syncCameraFromState,fitWorld,fitMapBounds,fitGeometry,
-  isAtWorldView:()=>Boolean(viewport&&Math.abs(view.zoom-worldFit().zoom)<0.01&&Math.abs(view.center[0]-15)<0.1&&Math.abs(view.center[1]-12)<0.1),
-  panBy(dx,dy){if(!camera)return false;beginMovement();const point=camera.frame.center;setCamera(camera.drag(point,[point[0]+dx,point[1]+dy]));finishMovement();return true;},
-  setTerritorialFeatures,preparePhysicalContext,prepareDatedTerritories,
-  setSelection(value){selection=value;paintDirty=true;},setInteractionStyle(value){style=value;appearance();},
-  invalidateCountryColors:appearance,invalidateCountryPalette:appearance,invalidatePhysicalStyle:appearance,invalidateHydroVisibility:appearance,
-  setRenderQuality:appearance,
-  labelZoomVisibility:()=>({country:Boolean(camera&&camera.view.zoom>=COUNTRY_LABEL_MIN_ZOOM),
-   places:Boolean(camera&&camera.view.zoom>=PLACE_DISPLAY_ZOOM_FLOOR)}),
-  invalidateLabelContent(){labelContentDirty=true;},getPickingRevision:()=>revision,queryObjectRefs,
-  setInitialMapLoading(value){initialLoading=value;},isStyleReady:()=>loaded,renderFrame,commitVisualFrame,
-  canPresentVisualFrame:presentation.canPresentVisualFrame,prepareTemporalCountrySource:presentation.prepareTemporalCountrySource,
-  beginTemporalViewTransition:presentation.beginTemporalViewTransition,admitTemporalViewTransition:presentation.admitTemporalViewTransition,
-  finishTemporalViewTransition:presentation.finishTemporalViewTransition,waitForMapPresentation:presentation.waitForMapPresentation,
-  waitForTemporalPresentation:presentation.waitForTemporalPresentation,getProjectGeneration:()=>generation,
-  preserveTemporalFrame(){framePreserved=true;},isFramePreserved:()=>framePreserved,
-  resetProjectRenderState(options){generation=options.generation;features=null;ready=false;error=null;presentation.resetForProject(options);},
-  measureWork:metrics.track,measureSyncWork:metrics.run,failMapPreparation,retryMapPreparation,getRuntimeState,
-  getStats:()=>({...getRuntimeState(),mapReadiness:readyState(),displayedRevision:ready?revision:0,sourceRevision:revision,
-   generation,certifiedRevision:ready&&!lost&&!presentation.temporalPending()?revision:null,
-   frameId:lastFrame?.frameId,drawCount,drawCalls:surface?.drawCalls()??0,performance:metrics.snapshot(),
-   countrySlotCount:acceptedTerritories.slots.length,activeHistoricalTerritories:acceptedTerritoryParts?.countries.length??0,
-   physicalWaterIds:acceptedPhysical?.waters.map(row=>row.id)??[],
-   countryLabelCount:surface?.labels.visibleCount(false)??0,
-   placeLabelCount:surface?.labels.visibleCount(true)??0,riverDetail:riverDetail?.stats()??null,
-   labelAtlasEntries:surface?.labels.atlasEntryCount()??0,errorMessage:error?.message??null,initialLoading}),
-  dispose(){disposed=true;clearTimeout(moveTimer);lifetime.abort();presentation.dispose();events.clear();riverDetail?.dispose();surface?.dispose();canvas?.remove();},
- });
+  function syncCameraFromState(next = state.view) {
+    if (!viewport)return;
+    input.resetFrameWait();setCamera(createGlobeCamera(copyCamera(next, navigation.target?.view??view), viewport));
+    if (loaded&&!input.isMoving())deps.domains.renderingDomain.invalidateViewport('three-camera-jump');
+  }
+  function worldFit() {
+    const {width, height, left = 0, right = 0, top = 0, bottom = 0} = viewport, focal = height*1.5;
+    const radius = Math.min(width-left-right, height-top-bottom)*0.43;
+    const distance = Math.hypot(1, focal/Math.max(radius,1))-1;
+    return {center:[15, 12], zoom:Math.log2(2*Math.PI*focal/(512*distance)),bearing:0,pitch:0,roll:0};
+  }
+  function fitWorld() {if (!viewport)return false; syncCameraFromState(worldFit()); onWorldFitChange(); return true;}
+  function fitMapBounds(bounds) {
+    if (!viewport)return false;
+    const [[west, south], [east, north]] = bounds, longitudeWidth = east>=west?east-west:east+360-west;
+    const extent = Math.max(longitudeWidth, north-south);
+    syncCameraFromState({center:[west+longitudeWidth/2,(south+north)/2],zoom:extent?Math.log2(Math.min(viewport.width,viewport.height)*0.65*360/(512*extent)):view.zoom});
+    return true;
+  }
+  function fitGeometry(feature) {
+    const boxes = [];
+    const visit = row => {if (row?.type==='FeatureCollection')row.features.forEach(visit); else if (row?.type==='Feature')visit(row.geometry);
+      else if (row?.type==='GeometryCollection')row.geometries.forEach(visit); else if (row?.coordinates)boxes.push(coordinateBounds(row.coordinates));};
+    visit(feature);
+    const valid = boxes.filter(box => box.every(Number.isFinite));
+    return Boolean(valid.length)&&fitMapBounds([[Math.min(...valid.map(box => box[0])), Math.min(...valid.map(box => box[1]))],
+      [Math.max(...valid.map(box => box[2])), Math.max(...valid.map(box => box[3]))]]);
+  }
+  // The frame renderer may hold the accepted bitmap or draw an uncertified initial preview.
+  function checkViewportFailure(){
+    if(failedViewport&&failedViewport.key===pressureViewKey())return navigationFallback?'draft':'hold';
+    if(failedViewport){failedViewport=null;navigationFallback=true;viewFailures.clear();clearViewPlans();}
+    return null;
+  }
+  function validTransitionPreview(){
+    return !!transitionPreview&&ready&&!draftVisible&&!lost&&!disposed&&transitionPreview.generation===generation&&transitionPreview.contextRevision===contextRevision&&transitionPreview.viewport===viewport;
+  }
+  function prepareResidentTransition(target){
+    if(!lodEnabled||!navigation.isPending(lastCamera)||!canRetainPublishedWorld()||pressureRecovery.active()||
+      globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches||
+      lastFrame?.size.width!==viewport.width||lastFrame?.size.height!==viewport.height||lastFrame?.dpr!==viewport.dpr)return null;
+    const publishedBase=geometry.publishedBase,publishedPhysical=geometry.publishedPhysical,lod=publishedPhysical.plan.lod;
+    const presented=validTransitionPreview()?transitionPreview.camera:lastCamera;
+    const anchor=input.transitionAnchor();
+    // Repeated GPU/data wakeups for an unchanged target must not repeat
+    // the boundary search and cursor-anchor solve.
+    if(transitionPoseProbe?.presented!==presented||transitionPoseProbe.target!==target||
+      transitionPoseProbe.viewport!==viewport||transitionPoseProbe.lod!==lod||transitionPoseProbe.anchor!==anchor){
+      transitionPoseProbe={presented,target,viewport,lod,anchor,bridge:residentLodTransitionPose({presented,target,lod,enabled:lodEnabled,anchor})};
+    }
+    const bridge=transitionPoseProbe.bridge;
+    if(!bridge)return null;
+    // The preview planner is independent from the real target admission.
+    // Cache-only lookups cannot fetch pages, change the current catalog,
+    // acquire a CPU lease, cancel a pending pair, or activate a GPU mesh.
+    return atLookahead(bridge,viewport,()=>{
+      const identity=publishedPhysical.spec.identity,territories=geometry.territories;
+      const needed=lookaheadPlanner.catalogRequest(territories,identity,null,0);
+      const selection=catalog.peekSelection(needed);
+      if(!selection||!catalogCovers(selection,needed))return null;
+      const context=lookaheadPlanner.territorialContext(territories,null,lod);
+      const base=lookaheadPlanner.territorialPlan(territories,0,null,lod,selection);
+      const water=lookaheadPlanner.physicalPlan(identity,0,null,lod,selection);
+      if(context!==publishedBase.context||!globeChunkSetContains(publishedBase.plan,base)||!physicalAssets.covers(publishedPhysical.plan,water))return null;
+      return {camera:bridge,admission:{lod,selection,limits:globeMemoryLimits(cacheBudget,{otherBytes:history.bytes+selection.bytes})}};
+    });
+  }
+  const drawing=createGlobeFrameRenderer({spec,state,geometry,planner,catalog,requests,paint,styles,outlines,labelFont,labelContent,presentation,input:{...input,isMoving:isNavigationMoving},metrics,residency,pressureRecovery,readLabelLimit:labelCandidateLimit,
+    optionalFaults,optionalWork,load,readContext:()=>({surface,camera,viewport,view,generation,contextRevision,lost,ready,error,disposed,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved}),
+    readOptionalBlocked:()=>optionalPressureBlocked,setOptionalBlocked:value=>{optionalPressureBlocked=value;},
+    checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,prepareResidentTransition,bordersNeeded,reportError,reportOptionalError ,
+    recoverGeometryPressure,failMapPreparation,reconcileResidency,invalidate,onDraftRendered:()=>{draftVisible=true;},onPickingChanged:()=>{pickingChanged=true;}});
+  function detailStats(){
+    const rows=acceptedRiverChunks,segments=rows.reduce((sum,row)=>sum+row.packet.count,0);
+    return {requestedChunks:rows.length,visibleChunks:rows.length,activeSegments:segments};
+  }
+  const buildPickSnapshot=createGlobePickSnapshotBuilder();
+  function publishPickSnapshot(draw){
+    const previous=acceptedPick,next=buildPickSnapshot(previous,draw,pickingChanged);
+    if(next===previous)return;
+    if(!sameGlobePickScene(previous,next))cancelRequest('pick-click');
+    if(!sameGlobeHoverScene(previous,next)){cancelRequest('pick-hover');pickingRevision++;}
+    acceptedPick=next;pickingChanged=false;
+  }
+  let cleanupTicket=null;
+  function cancelPublicationCleanup(){
+    if(!cleanupTicket)return;
+    const ticket=cleanupTicket;cleanupTicket=null;
+    if(ticket.idle)globalThis.cancelIdleCallback?.(ticket.handle);else clearTimeout(ticket.handle);
+  }
+  function schedulePublicationCleanup(){
+    if(cleanupTicket||disposed||!surface?.hasDeferredCleanup())return;
+    const ticket={generation,idle:typeof globalThis.requestIdleCallback==='function',handle:null};
+    cleanupTicket=ticket;
+    const run=()=>{
+      if(cleanupTicket!==ticket)return;
+      cleanupTicket=null;
+      if(disposed||lost||ticket.generation!==generation||isNavigationMoving())return;
+      afterPublication('idle-cache-retirement',()=>reconcileResidency({moving:false}));
+    };
+    ticket.handle=ticket.idle?globalThis.requestIdleCallback(run,{timeout:250}):setTimeout(run,0);
+  }
+  const publicationWork={residentLedgerSkips:0};
+  function reconcileResidency({moving=isNavigationMoving(),first=false,postPublish=false,residentOnly=false}={}){
+    if(postPublish){
+      // Skip only when all owner and GPU ledgers are already synchronized.
+      // Actual memory pressure always goes through the existing reclaim path.
+      if(residentOnly&&!residencyDirty&&!residency.isUnderPressure()&&
+        residency.hasDirtyOwners()===false&&surface.hasPendingGeometryResidency()===false){
+        const pressure=residency.pressure();
+        if(pressure.totalBytes<=pressure.byteBudget){publicationWork.residentLedgerSkips++;return;}
+      }
+      // Protection/ledger updates remain synchronous. Optional batch/page
+      // retirement may leave the rAF only while there is real headroom.
+      surface.trimResidency({trimLabels:false});
+      residency.syncOwners();residencyDirty=false;
+      const pressure=residency.pressure();
+      if(pressure.totalBytes>pressure.byteBudget||residency.isUnderPressure()){
+        cancelPublicationCleanup();surface.trimResidency({trimLabels:true});residency.reclaim();
+      }else if(!moving)schedulePublicationCleanup();
+      return;
+    }
+    const surfaceChanged=surface.trimResidency({trimLabels:!moving});
+    if(first||residencyDirty||surfaceChanged||residency.isUnderPressure()){
+      residencyDirty=false;residency.reclaim();
+    }
+  }
+  function commitVisualFrame(frame) {
+    const draw = drawing.frame;
+    if (!draw||draw.frame!==frame)return false;
+    const first = !ready;
+    let planChanged=false;
+    if (!presentation.commitVisualFrame(frame, () => {
+      ready = true;draftVisible=false;navigationFallback=false;lastFrame = frame; lastCamera = draw.camera;transitionPreview=null;transitionPoseProbe=null;
+      acceptedTerritories = draw.territories; acceptedPhysical = draw.physical; acceptedRiverChunks = draw.riverChunks;
+      // Pixel publication and picking are different responsibilities. If
+      // an index fails, withdraw picking; never certify stale hit coverage.
+      try {metrics.run('three.pick-publication',()=>publishPickSnapshot(draw));pickingFailure=null;}
+      catch (cause) {
+        acceptedPick=null;pickingChanged=true;cancelRequest('pick-click');cancelRequest('pick-hover');
+        if (!pickingFailure)reportOptionalError(cause,'지도를 표시했지만 객체 선택 색인을 준비하지 못했습니다.','PL-THREE-PICK-INDEX');
+        pickingFailure=cause;
+      }
+      drawing.discard();
+      planChanged=geometry.publish(draw,first);
+    })) {drawing.discard(); return false;}
+    if (!firstCanonicalFrame)firstCanonicalFrame=true;
+    const motion=navigation.accept(draw.camera);
+    if(motion.pending)invalidate('three-navigation-next-pose');
+    else if(settleNavigation&&!input.isMoving())afterPublication('navigation-settled',finishNavigationInteraction);
+    afterPublication('frame-preservation',()=>{
+      framePreserver.hide();
+      const moving=isNavigationMoving(),eligible=!framePreserved&&!presentation.temporalPending()&&!error&&!failedViewport;
+      const pose=moving||!eligible?null:JSON.stringify([draw.month,draw.camera.view,draw.viewport.width,draw.viewport.height,draw.viewport.dpr]);
+      framePreserver.observe(generation,frame.frameId,{moving,eligible,pose});
+    });
+    if(draw.residentOnly){
+      afterPublication('cache-retirement',()=>reconcileResidency({moving:true,postPublish:true,residentOnly:true}));
+      if(!isNavigationMoving())optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(draw.camera,viewport));
+      revision++;optionalWork('render-observer',()=>metrics.run('three.render-observer',()=>input.emit('render')));input.onFramePresented({caughtUp:!motion.pending});gpuLookahead.wake();return true;
+    }
+    // GPU disposal/cache cleanup follows publication. A cleanup exception
+    // cannot retroactively reject the successfully displayed frame.
+    if(planChanged)afterPublication('gpu-retirement',()=>surface.commitGpuPublication());
+    else if(!drawing.gpuPairPreparing)afterPublication('gpu-stage-release',surface.cancelGpuActivations);
+    afterPublication('draft-retirement',()=>surface.releaseInitialGlobe());
+    if(planChanged)afterPublication('packet-retention',geometry.retainCpuResources);
+    afterPublication('cache-retirement',()=>reconcileResidency({first,postPublish:true}));
+    if (first) {
+      optionalWork('metrics',()=>metrics.publish());
+      notify('ready','지도 표시 준비 완료');invalidate('three-adjacent-viewport-chunks');
+    } else if (lastFailureCode&&!error) {
+      lastFailureCode=null;failedViewport=null;notify('ready','지도 표시 준비 완료');
+    }
+    const month = state.timelineCursor, monthChanged = publishedMonth!==null&&month!==publishedMonth;
+    if (monthChanged)monthDirection = Math.sign(globeHistoryMonthKey(month)-globeHistoryMonthKey(publishedMonth));
+    publishedMonth = month;
+    if (monthChanged)invalidate('three-adjacent-viewport-chunks');
+    if (pressureRecovery.active())schedulePressureRecovery();
+    else {
+      if(!isNavigationMoving())optionalWork('navigation-prefetch',()=>navigationPrefetch.observe(draw.camera,viewport));
+      // An adjacent-date prediction is not a reason to download more
+      // geometry after a cached spatial revisit. Actual date changes and
+      // first visits retain their existing neighbor preparation path.
+      if(monthChanged||!geometry.isRevisitCoverage({base:draw.basePrepared.plan,physical:draw.physical.plan}))
+        optionalWork('prefetch',()=>neighbor.schedule(month));
+    }
+    revision++;optionalWork('render-observer',()=>metrics.run('three.render-observer',()=>input.emit('render')));input.onFramePresented({caughtUp:!motion.pending});gpuLookahead.wake();return true;
+  }
+  async function hydroFeaturesForSlots(slots, waterFeatures, signal) {
+    if (!slots.size)return waterFeatures;
+    const items = hydroMetadata??await hydroMetadataCache.read('hydro-metadata', async readSignal => {
+      const rows = await load(spec.hydroMetadata,'hydro', {phase:'background', priority:30, identityCount:spec.hydroCount, signal:readSignal});
+      readSignal.throwIfAborted();
+      hydroMetadata = rows; rows.forEach((row, slot) => hydroSlots.set(row.id, slot)); refreshHydroLedger(); paint.markHydroRoles(); residencyDirty = true; invalidate('three-hydro-identities');
+      return rows;
+    }, signal);
+    signal?.throwIfAborted();
+    return [...waterFeatures, ...[...slots].map(slot => items[slot]).filter(Boolean)];
+  }
+  function invalidateCountryColors() {paint.markCountryInputs(); styles.sync(true); invalidate('three-country-colors');}
+  function invalidatePalette() {paint.markPalette(); invalidate('three-palette');}
+  function invalidatePhysicalStyle() {paint.markPhysicalStyle(); invalidate('three-physical-style');}
+  function invalidateHydroVisibility() {paint.markHydroInputs(); styles.sync(true); paint.markLayers(); invalidate('three-hydro-visibility');}
+  function invalidatePresentationStyle() {const placesChanged = styles.sync(true); paint.markPalette(); invalidate('three-presentation-style'); return placesChanged;}
+  function setRenderQuality(value) {
+    const key=value?.tier??'medium';
+    if (key===qualityKey)return;
+    qualityKey=key;labelTier=key;
+    invalidate('three-label-quality');
+  }
+  const canPickFrame = () => !!acceptedPick&&!transitionPreview&&ready&&!draftVisible&&!disposed&&!lost&&!framePreserved&&acceptedPick.generation===generation&&acceptedPick.viewport===viewport;
+  const objectQuery = createGlobeObjectQuery({
+    getAcceptedPick:() => acceptedPick, canPickFrame, cancelNeighborPrefetch, startRequest, finishRequest, refs,
+    hydroFeaturesForSlots,
+    isHydroFeatureVisible:feature => deps.physicalServices.isHydroFeatureVisible(feature),
+    hydroFeatureById:id => deps.hydroModel.hydroFeatureById(id),
+    admitHydroFeatures:(rows, options) => deps.physicalResources.admitHydroFeatures(rows, options),
+  });
+  const displayCamera = () => validTransitionPreview()?transitionPreview.camera:!draftVisible&&acceptedPick?.generation===generation?acceptedPick.camera:camera;
+  const projection = Object.freeze({projectCoordinate:coord => displayCamera()?.projectCoordinate(coord)??null,
+    projectVisibleCoordinate:(coord, options) => displayCamera()?.projectVisibleCoordinate(coord, options)??null,
+    screenToGeo:point => canPickFrame()?acceptedPick.camera.screenToGeo(point):null, geographicBounds:() => camera?.geographicBounds()??null});
+  const getRuntimeState = () => ({renderer:unsupported?'failed':'three', mapReady:ready&&!draftVisible, webglContextLost:lost, projectRenderBlocked:Boolean(error), moving:isNavigationMoving(),
+    temporalPresentationPending:presentation.temporalPending(), temporalSourceAdmitted:presentation.ticket?.sourceAdmitted!==false,
+    initialViewInteractive:initialViewInteractive(),
+    memoryPressure:residency.isUnderPressure()});
+  return Object.freeze({kind:'three', projection, get loaded() {return loaded;}, inputElement:() => canvas, subscribeInput:input.subscribeInput, isMoving:isNavigationMoving, attach, initialize,
+    cameraSnapshot:() => camera?.view??null, getRenderPixelRatio:() => viewport?.dpr??pixelRatio(host?.clientWidth??1,host?.clientHeight??1), verifyLayout, syncCameraFromState, fitWorld, fitMapBounds, fitGeometry,
+    isAtWorldView:() => Boolean(viewport&&Math.abs(view.zoom-worldFit().zoom)<0.01&&Math.abs(view.center[0]-15)<0.1&&Math.abs(view.center[1]-12)<0.1),
+    panBy:input.panBy,
+    setTerritorialFeatures:geometry.setTerritorialFeatures, preparePhysicalContext:geometry.preparePhysicalContext,
+    prepareDatedTerritories:geometry.prepareDatedTerritories, releasePreparedStartupResources:geometry.releasePreparedStartupResources,
+    setSelection(value) {labelContent.setSelection(value); paint.setSelection(value);},
+    setInteractionStyle(value) {paint.setInteractionStyle(value); invalidate('three-interaction-style');},
+    invalidateCountryColors, invalidateCountryPalette:invalidatePalette, invalidatePhysicalStyle, invalidateHydroVisibility, invalidatePresentationStyle, setRenderQuality,
+    labelZoomVisibility:() => ({country:Boolean(camera&&camera.view.zoom>=COUNTRY_LABEL_MIN_ZOOM),
+      places:Boolean(camera&&camera.view.zoom>=PLACE_DISPLAY_ZOOM_FLOOR)}),
+    invalidateLabelContent:labelContent.invalidate, getPickingRevision:() => pickingRevision, canPickFrame, queryObjectRefs:objectQuery.queryObjectRefs,
+    setInitialMapLoading(value) {initialLoading = value;}, isStyleReady:() => loaded, flushInput:input.flushInput, prepareNavigationFrame, renderFrame:renderNavigationFrame, commitVisualFrame,
+    canPresentVisualFrame:presentation.canPresentVisualFrame, prepareTemporalCountrySource:presentation.prepareTemporalCountrySource,
+    beginTemporalViewTransition, admitTemporalViewTransition:presentation.admitTemporalViewTransition,
+    finishTemporalViewTransition, waitForMapPresentation:presentation.waitForMapPresentation,
+    waitForTemporalPresentation:presentation.waitForTemporalPresentation, getProjectGeneration:() => generation,
+    preserveTemporalFrame() {framePreserver?.cancelScheduled();navigationPrefetch.cancel();cancelNeighborPrefetch(); framePreserved = true;}, isFramePreserved:() => framePreserved,
+    resetProjectRenderState(options) {transitionPreview=null;cancelPublicationCleanup();framePreserver?.clear();input.resetFrameWait();navigation.reset(camera);drawing.clearGpuPair();generation = options.generation; geometry.clearFeatures(); ready = false; error = null;
+        failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;navigationFallback=false;
+        drawing.reset(); surface?.releaseInitialGlobe(); surface?.labels.cancelPending(); clearPreparation(); neighbor.reset(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); geometry.resetTemporal(); paint.resetProject(); labelContent.resetProject(); styles.reset(); outlines.reset();optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
+    noteNavigationFrameSample:sample=>optionalWork('gpu-lookahead-scheduling',()=>gpuLookahead.noteFrame(sample)),
+    measureWork:metrics.track, measureSyncWork:metrics.run, failMapPreparation,
+    reportAncillaryError:reportOptionalError,
+    retryMapPreparation, getRuntimeState,
+    getStats:() => ({...getRuntimeState(),gpuPairPreparing:drawing.gpuPairPreparing,...drawing.stats(),preservedScreen:framePreserver?.stats()??null,inputWork:input.frameStats(),navigationMotion:navigation.stats(lastCamera),mapReadiness:readyState(), displayedRevision:ready&&!draftVisible?revision:0, sourceRevision:revision,
+      generation, certifiedRevision:ready&&!transitionPreview&&!draftVisible&&!lost&&!presentation.temporalPending()?revision:null,
+      transitionPreview:validTransitionPreview()?{frameId:transitionPreview.frameId,lod:transitionPreview.lod,camera:transitionPreview.camera.view}:null,
+      frameId:lastFrame?.frameId,
+      presentedFrame:ready&&!draftVisible&&lastFrame&&lastCamera&&lastFrame.projectGeneration===generation?{frameId:lastFrame.frameId, viewRevision:lastFrame.viewRevision,
+        generation:lastFrame.projectGeneration, month:publishedMonth, camera:lastCamera.view, size:lastFrame.size, dpr:lastFrame.dpr,
+        territorialSlots:acceptedTerritories.slots, riverDetailChunks:acceptedRiverChunks.length,
+        riverDetailSegments:acceptedRiverChunks.reduce((count,row) => count+row.packet.count,0)}:null,
+      drawCalls:surface?.drawCalls()??0,spatialRendering:surface?.spatialStats()??null,gpuFrame:surface?.gpuFrameStats()??null,performance:metrics.snapshot(),pickPublication:buildPickSnapshot.stats(),publicationWork:{...publicationWork},
+      geometryLod:{requested:currentGeometryLod(),displayed:acceptedPhysical?.plan.lod??null,finest:GLOBE_FINE_LOD,enabled:lodEnabled},
+      geometryPressureRecovery:pressureRecovery.stats(),
+      draftVisible,errorCode:lastFailureCode,viewportError:failedViewport?.cause?.message??null,optionalErrors:[...optionalFaults].map(([kind,cause])=>({kind,code:cause?.code??null,message:cause?.message??String(cause)})),pickingError:pickingFailure?.message??null,
+      countrySlotCount:acceptedTerritories.slots.length, activeHistoricalTerritories:acceptedTerritories.slots.filter(slot => slot>=baseSlots.length).length,
+      physicalWaterIds:acceptedPhysical?.spec.waters.map(row => row.id)??[], visibleWaterChunks:acceptedPhysical?.waters.length??0,
+      baseChunks:geometry.publishedBase?.parts.filter(row => row.role==='country'&&row.historySlot===undefined).length??0, territorialChunks:geometry.publishedBase?.parts.length??0, neighborPrefetch:neighbor.stats(),navigationPrefetch:navigationPrefetch.stats(),gpuLookahead:{...gpuLookahead.stats(),budget:surface?.gpuLookaheadStats()??null},navigationRequests:geometry.navigationRequestStats(),
+      countryLabelCount:surface?.labels.visibleCount(false)??0,
+      placeLabelCount:surface?.labels.visibleCount(true)??0, riverDetail:detailStats(),
+      labelAtlasEntries:surface?.labels.atlasEntryCount()??0,
+      territorialChunkCache:territorialAssets.stats(), historyCatalog:history.stats(),spatialCatalog:catalog.stats(), historicalMetadata:history.index.stats(), temporalPresentation:geometry.temporalStats(), paintWork:{...paint.stats(), ...outlines.stats(), ...labelContent.stats()}, physicalCache:physicalAssets.stats(), residentCache:surface?.cacheStats()??null,
+      labelAtlas:surface?.labels.cacheStats()??null, hydroTextureUploads:surface?.hydroUploadStats()??null, packetWorker:packetTasks.stats(), workScheduler:workScheduler.stats(), residency:residency.stats(), persistence:assetReader.stats(), loadGate:loadGate.stats(), errorMessage:error?.message??null, initialLoading}),
+    dispose() {navigationPrefetch.dispose();gpuLookahead.dispose();lookaheadPlanner.clear();cancelPublicationCleanup();drawing.clearGpuPair();cancelNeighborPrefetch();cancelPressureRecoveryTimer(); disposed = true;offBudgetPressure(); viewFailures.clear(); input.dispose(); lifetime.abort(); for (const name of requestScopes.keys())cancelRequest(name); cancelOutlines(); presentation.dispose(); history.dispose();catalog.dispose(); territorialAssets.dispose(); physicalAssets.dispose(); hydroMetadataCache.dispose(); loadGate.dispose(); packetTasks.dispose(); surface?.dispose();framePreserver?.dispose(); workScheduler.dispose(); residency.dispose(); canvas?.remove();
+      acceptedPick = acceptedPhysical = hydroMetadata = null; drawing.reset(); geometry.dispose();
+      acceptedRiverChunks = []; hydroSlots.clear(); paint.dispose(); labelContent.dispose(); clearViewPlans(); surface=null;},
+  });
 }

@@ -21,7 +21,6 @@ test('white map palette is independent of application appearance',()=>{
  assert.equal(base.ocean,'#ffffff');
  assert.equal(base.border,'#515151');
  assert.equal(base.baseLandAlpha,1);
- assert.equal(base.loadingSurface.land,'#f1f1f1');
  assert.equal(defaultUserPreferences().appearance.theme,'system');
  assert.equal(normalizeUserPreferences({version:2,appearance:{theme:'dark'}}).appearance.theme,'dark');
 });

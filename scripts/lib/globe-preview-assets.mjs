@@ -1,20 +1,23 @@
+import {partitionGlobeSpatialCatalog,describeGlobeTerritorialChunks} from '../../src/rendering/globe-spatial-catalog.js';
 import { createHash } from 'node:crypto';
-import { runInNewContext } from 'node:vm';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { globeVector } from '../../src/rendering/globe-camera.js';
-import { decodeGlobeMesh, packGlobeMesh, decodeGlobeStrokes, GLOBE_MESH_HEADER_BYTES, GLOBE_MESH_MAGIC,
-  GLOBE_STROKE_HEADER_BYTES, GLOBE_STROKE_MAGIC, INDEXED_GLOBE_STROKE_HEADER_BYTES, INDEXED_GLOBE_STROKE_MAGIC,
-  globeTerritoryKey } from '../../src/rendering/globe-mesh.js';
+import { GLOBE_LODS, GLOBE_FINE_LOD, GLOBE_LOD_VERSION, validateGlobeLodChunks } from '../../src/rendering/globe-lod.js';
+import { createGlobeRiverJunctionGuard, simplifyGlobeRiverPacket } from './globe-lod-assets.mjs';
+import {encodeGlobeHistoricalViews} from '../../src/rendering/globe-history-index.js';
+import {partitionGlobeHistoryCatalog} from '../../src/rendering/globe-history-catalog.js';
+import {partitionGlobePhysicalCatalog} from '../../src/rendering/globe-physical-catalog.js';
+import {globeSpatialPrimitiveOrder,globePrimitiveBounds,globePrimitiveOwner} from '../../src/rendering/globe-spatial-partition.js';
+import { decodeGlobeMesh, decodeGlobeStrokes, packGlobeMesh, GLOBE_MESH_HEADER_BYTES, GLOBE_MESH_MAGIC,
+  createGlobeStrokePointTable, encodeIndexedGlobeStrokes, globeTerritoryKey } from '../../src/rendering/globe-mesh.js';
 import { decodePolygonMesh } from '../../src/rendering/polygon-mesh-codec.js';
 import { applyPreparedMeshDelta, preparedMeshDeltaLayout } from '../../src/data/prepared-mesh-delta.js';
-import { loadPhysicalLandGeometry, selectPhysicalLandAsset } from '../../src/data/physical-land-patch.js';
 import { decodeHydroIndex, decodeHydroMetadata, decodeHydroPack } from '../../src/data/hydro-pack.js';
 import { hydroDisplayStages } from '../../src/map/map-display-zoom.js';
 import { readBuiltinGeometryRows } from './builtin-geometry-packs.mjs';
 import { validateBuiltinReadIndex } from '../../src/data/builtin-country-files.js';
 import { resolveBuiltinWorldGeometry } from '../../src/data/builtin-world-loader.js';
 import { compareTemporalKeys, parseTemporal, temporalFollowingDay } from '../../src/document/temporal.js';
-import { buildGlobePickGrid, buildGlobeStrokePickGrid } from './globe-pick-grid.mjs';
 import { coordinateBounds } from '../../src/geometry/coordinate-bounds.js';
 import { multiCoordinates } from '../../src/geometry/polygon-geometry-utils.js';
 import { territorialLabelShortSide } from '../../src/rendering/label-layout.js';
@@ -25,47 +28,6 @@ import { createCountryBoundaryOutput } from '../../src/rendering/country-boundar
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const archivePath = url => url.startsWith('assets/data/') ? url : 'assets/data/' + url;
 const toBuffer = value => value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength);
-
-export function buildGlobeSkeleton(land, d3Source) {
-  const context = {};
-  runInNewContext(String(d3Source), context);
-  const geo = context.d3.geo;
-  const size = 768, radius = size / 2;
-  const projection = geo.orthographic().rotate([-15, -12]).clipAngle(90)
-    .translate([radius, radius]).scale(radius).precision(0.25);
-  const coordinates = land.coordinates.map(rings =>
-    geo.area({type: 'Polygon', coordinates: [rings[0]]}) > 2 * Math.PI
-      ? rings.map(ring => ring.slice().reverse()) : rings);
-  let ring = [];
-  const paths = [];
-  const drawing = {
-    moveTo(x, y) {
-      ring = [[Math.round(x), Math.round(y)]];
-    },
-    lineTo(x, y) {
-      const point = [Math.round(x), Math.round(y)], previous = ring.at(-1);
-      if (point[0] === previous[0] && point[1] === previous[1]) return;
-      // Preserve shared edges. Only collapse a point on the same straight segment.
-      const start = ring.at(-2);
-      if (start) {
-        const dx = previous[0] - start[0], dy = previous[1] - start[1];
-        const nextX = point[0] - previous[0], nextY = point[1] - previous[1];
-        if (dx * nextY === dy * nextX && dx * nextX + dy * nextY > 0) {
-          ring[ring.length - 1] = point;
-          return;
-        }
-      }
-      ring.push(point);
-    },
-    closePath() {
-      if (ring.length < 3) return;
-      const offsets = ring.slice(1).map(([x, y], index) => [x - ring[index][0], y - ring[index][1]].join(','));
-      paths.push(`M${ring[0]}l${offsets.join(' ')}Z`);
-    },
-  };
-  geo.path().projection(projection).context(drawing)({type: 'MultiPolygon', coordinates});
-  return {size,path:paths.join('')};
-}
 
 function writePosition(high, low, offset, longitude, latitude) {
   if (!Number.isFinite(longitude) || !Number.isFinite(latitude) || Math.abs(latitude) > 90) throw new Error('Invalid globe mesh coordinate');
@@ -119,6 +81,82 @@ export function combineGlobeCountryMeshes(rows,{slotOffset=0}={}) {
   return { countrySlots, buffer: encodeGlobeMesh({ coordinates: vertices, indices, slots }) };
 }
 
+const emptyChunkBounds=()=>[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
+// Spatially sort the primitives, retaining distinct owner runs in their
+// original painter order when their displayed colors can differ. A large
+// primitive may itself exceed the span; isolate it instead of weakening
+// the spatial rule for every following primitive.
+export function* globeSpatialChunkRanges(packet,{maxPrimitives=65_536,span=.45,cellDivisions=8,preserveOwnerOrder=true}={}){
+  const order=globeSpatialPrimitiveOrder(packet,{preserveOwnerOrder});
+  let first=0,bounds=emptyChunkBounds();
+  const primitive=emptyChunkBounds();
+  const descriptor=(end)=>{
+    const center=[0,1,2].map(axis=>(bounds[axis]+bounds[axis+3])/2);
+    const cell=center.map(value=>Math.max(0,Math.min(cellDivisions-1,Math.floor((value+1)*cellDivisions/2)))).join(':');
+    return {ids:order.subarray(first,end),bounds,first,end,cell};
+  };
+  for(let i=0;i<order.length;i++){
+    globePrimitiveBounds(packet,order[i],primitive);
+    let extent=0;
+    for(let axis=0;axis<3;axis++)extent=Math.max(extent,Math.max(bounds[axis+3],primitive[axis+3])-Math.min(bounds[axis],primitive[axis]));
+    if(i>first&&(i-first>=maxPrimitives||extent>span)){
+      yield descriptor(i);first=i;bounds=emptyChunkBounds();
+    }
+    for(let axis=0;axis<3;axis++){
+      bounds[axis]=Math.min(bounds[axis],primitive[axis]);bounds[axis+3]=Math.max(bounds[axis+3],primitive[axis+3]);
+    }
+  }
+  if(first<order.length)yield descriptor(order.length);
+}
+export function* globeMeshChunks(buffer,{maxTriangles=65_536,span=.45,cellDivisions=8}={}){
+  const mesh=decodeGlobeMesh(buffer),{positions,residuals,indices,slots}=mesh;
+  const oldHigh=new Uint32Array(positions.buffer,positions.byteOffset,positions.length),oldLow=new Uint32Array(residuals.buffer,residuals.byteOffset,residuals.length);
+  for(const {ids,bounds,first,end,cell} of globeSpatialChunkRanges(mesh,{maxPrimitives:maxTriangles,span,cellDivisions})){
+    const remap=new Map(),vertices=[],local=new Uint32Array(ids.length*3);
+    let at=0;
+    for(const triangle of ids)for(let i=triangle*3;i<triangle*3+3;i++){
+      const old=indices[i];let id=remap.get(old);
+      if(id===undefined){id=vertices.length;remap.set(old,id);vertices.push(old);}
+      local[at++]=id;
+    }
+    const count=vertices.length,slotCount=slots.length?count:0;
+    const result=new ArrayBuffer(GLOBE_MESH_HEADER_BYTES+count*24+local.byteLength+slotCount*2);
+    const header=new DataView(result);
+    [GLOBE_MESH_MAGIC,count,local.length,slotCount].forEach((value,i)=>header.setUint32(i*4,value,true));
+    const high=new Uint32Array(result,GLOBE_MESH_HEADER_BYTES,count*3),low=new Uint32Array(result,GLOBE_MESH_HEADER_BYTES+count*12,count*3);
+    const localSlots=new Uint16Array(result,GLOBE_MESH_HEADER_BYTES+count*24+local.byteLength,slotCount),owners=new Set();
+    for(let i=0;i<count;i++){
+      const vertex=vertices[i];
+      for(let axis=0;axis<3;axis++){high[i*3+axis]=oldHigh[vertex*3+axis];low[i*3+axis]=oldLow[vertex*3+axis];}
+      if(slotCount){localSlots[i]=slots[vertex];owners.add(slots[vertex]);}
+    }
+    new Uint32Array(result,GLOBE_MESH_HEADER_BYTES+count*24,local.length).set(local);
+    yield {buffer:result,bounds,first,end,cell,slots:[...owners].sort((a,b)=>a-b)};
+  }
+}
+export function* globeStrokeChunks(buffer,{maxSegments=65_536,span=.45,cellDivisions=8,preserveOwnerOrder=true}={}){
+  const packet=decodeGlobeStrokes(buffer);
+  const sourceWords=new Uint32Array(packet.points.buffer,packet.points.byteOffset,packet.points.length);
+  for(const {ids,bounds,first,end,cell} of globeSpatialChunkRanges(packet,{maxPrimitives:maxSegments,span,cellDivisions,preserveOwnerOrder})){
+    const table=createGlobeStrokePointTable(ids.length*2),remap=new Map(),owners=new Set();
+    const endpointIndices=new Uint32Array(ids.length*2),widths=new Float32Array(packet.widths.length?ids.length:0),ownerGroups=new Uint16Array(packet.ownerGroups.length?ids.length:0);
+    let maxWidth=1;
+    for(let i=0;i<ids.length;i++){
+      const segment=ids[i];
+      for(let side=0;side<2;side++){
+        const old=packet.endpointIndices[segment*2+side];
+        let local=remap.get(old);
+        if(local===undefined){local=table.intern(sourceWords,old*6);remap.set(old,local);}
+        endpointIndices[i*2+side]=local;
+      }
+      if(widths.length){widths[i]=packet.widths[segment];maxWidth=Math.max(maxWidth,widths[i]);}
+      if(ownerGroups.length){ownerGroups[i]=packet.ownerGroups[segment];owners.add(ownerGroups[i]);}
+    }
+    yield {buffer:encodeIndexedGlobeStrokes({count:ids.length,points:table.finish(),endpointIndices,widths,ownerGroups}),
+      bounds,first,end,cell,maxWidth,slots:[...owners].sort((a,b)=>a-b)};
+  }
+}
+
 export function globeHistoryMonths(current,...recordSets){
   const months=new Set(['-999999-01',current]);
   const add=([year,month])=>{
@@ -134,73 +172,18 @@ export function globeHistoryMonths(current,...recordSets){
 }
 
 export function encodeGlobeStrokes(coordinates, indices, widths = [], ownerGroups = new Uint16Array(0)) {
-  const count = indices ? indices.length / 2 : coordinates.length / 4;
-  if (!Number.isInteger(count) || (widths.length && widths.length !== count) ||
-    (ownerGroups.length && ownerGroups.length !== count)) throw new Error('Invalid globe stroke count');
-  const buffer = new ArrayBuffer(GLOBE_STROKE_HEADER_BYTES + count * 48 + widths.length * 4 + ownerGroups.byteLength);
-  const header = new DataView(buffer);
-  header.setUint32(0, GLOBE_STROKE_MAGIC, true);
-  header.setUint32(4, count, true);
-  header.setUint32(8, widths.length, true);
-  header.setUint32(12, ownerGroups.length, true);
-  const { start, startLow, end, endLow, widths: outputWidths, ownerGroups: outputOwners } = decodeGlobeStrokes(buffer);
-  outputWidths.set(widths);
-  outputOwners.set(ownerGroups);
-  for (let index = 0; index < count; index++) {
-    const a = (indices ? indices[index * 2] : index * 2) * 2;
-    const b = (indices ? indices[index * 2 + 1] : index * 2 + 1) * 2;
-    writePosition(start, startLow, index * 3, coordinates[a], coordinates[a + 1]);
-    writePosition(end, endLow, index * 3, coordinates[b], coordinates[b + 1]);
+  const count=indices?indices.length/2:coordinates.length/4;
+  if(!Number.isInteger(count)||(widths.length&&widths.length!==count)||(ownerGroups.length&&ownerGroups.length!==count))
+    throw Error('Invalid globe stroke count');
+  const table=createGlobeStrokePointTable(count*2),endpointIndices=new Uint32Array(count*2);
+  const scratch=new Float32Array(6),words=new Uint32Array(scratch.buffer),high=scratch.subarray(0,3),low=scratch.subarray(3);
+  for(let i=0;i<endpointIndices.length;i++){
+    const at=(indices?indices[i]:i)*2;
+    writePosition(high,low,0,coordinates[at],coordinates[at+1]);
+    endpointIndices[i]=table.intern(words);
   }
-  return buffer;
-}
-
-/** Index equal high/low endpoint bits without changing line order or attributes. */
-export function packGlobeStrokes(buffer) {
-  const { count, start } = decodeGlobeStrokes(buffer);
-  if (start.buffer !== buffer) throw new Error('Expected unpacked globe strokes');
-  const vectorWords = count * 3;
-  const endpoints = new Uint32Array(buffer, GLOBE_STROKE_HEADER_BYTES, count * 12);
-  const points = new Uint32Array(endpoints.length), indices = new Uint32Array(count * 2);
-  let capacity = 1;
-  while (capacity < count * 3) capacity *= 2;
-  // An open-addressed table avoids retaining a string per endpoint while building.
-  const table = new Uint32Array(capacity), mask = capacity - 1;
-  let pointCount = 0;
-  for (let segment = 0; segment < count; segment++) {
-    for (let side = 0; side < 2; side++) {
-      const high = segment * 3 + side * vectorWords * 2, low = high + vectorWords;
-      const x = endpoints[high], y = endpoints[high + 1], z = endpoints[high + 2];
-      const lx = endpoints[low], ly = endpoints[low + 1], lz = endpoints[low + 2];
-      let bucket = (Math.imul(x, 2654435761) ^ Math.imul(y, 2246822519) ^ Math.imul(z, 3266489917) ^
-        Math.imul(lx, 668265263) ^ Math.imul(ly, 374761393) ^ lz) & mask;
-      while (table[bucket]) {
-        const point = (table[bucket] - 1) * 6;
-        if (points[point] === x && points[point + 1] === y && points[point + 2] === z &&
-            points[point + 3] === lx && points[point + 4] === ly && points[point + 5] === lz) break;
-        bucket = (bucket + 1) & mask;
-      }
-      if (!table[bucket]) {
-        const point = pointCount * 6;
-        points[point] = x; points[point + 1] = y; points[point + 2] = z;
-        points[point + 3] = lx; points[point + 4] = ly; points[point + 5] = lz;
-        table[bucket] = ++pointCount;
-      }
-      indices[segment * 2 + side] = table[bucket] - 1;
-    }
-  }
-  const tail = new Uint8Array(buffer, GLOBE_STROKE_HEADER_BYTES + count * 48);
-  const pointOffset = INDEXED_GLOBE_STROKE_HEADER_BYTES, indexOffset = pointOffset + pointCount * 24;
-  const tailOffset = indexOffset + indices.byteLength;
-  const packed = new ArrayBuffer(tailOffset + tail.byteLength);
-  new Uint8Array(packed, 0, GLOBE_STROKE_HEADER_BYTES).set(new Uint8Array(buffer, 0, GLOBE_STROKE_HEADER_BYTES));
-  const header = new DataView(packed);
-  header.setUint32(0, INDEXED_GLOBE_STROKE_MAGIC, true);
-  header.setUint32(16, pointCount, true);
-  new Uint32Array(packed, pointOffset, pointCount * 6).set(points.subarray(0, pointCount * 6));
-  new Uint32Array(packed, indexOffset, indices.length).set(indices);
-  new Uint8Array(packed, tailOffset).set(tail);
-  return packed;
+  return encodeIndexedGlobeStrokes({count,points:table.finish(),endpointIndices,
+    widths:Float32Array.from(widths),ownerGroups});
 }
 
 function buildGraticule(){
@@ -212,12 +195,12 @@ function buildGraticule(){
   return encodeGlobeStrokes(coordinates);
 }
 
-export function buildGlobeOutlineStrokes(geometries,slotOffset=0) {
+export function buildGlobeOutlineStrokes(geometries,slotOffset=0,maxEdgeDegrees=undefined) {
   const edgeIndex = new Map(), coordinates = [], edgeOwners = [];
   const pointKey = ([lon,lat]) => `${lon === 180 ? -180 : lon},${lat}`;
   for (const [index,geometry] of geometries.entries()) {
     const slot=index+slotOffset;
-    const segments = densifyBoundarySegmentsForProjection(buildRenderableBoundarySegments(geometry));
+    const segments = densifyBoundarySegmentsForProjection(buildRenderableBoundarySegments(geometry),maxEdgeDegrees);
     for (const [start,end] of segments) {
       const a = pointKey(start), b = pointKey(end);
       if(a===b)continue;
@@ -255,19 +238,26 @@ function borderGroups(boundaries){
   return [...groups].map(([key,segments])=>borderGroup(key,segments));
 }
 
-function borderGroup(key,segments){
+function borderCoordinates(segments,maxEdgeDegrees){
   const rounded=point=>point.map(value=>Math.round(value*1e6)*1e-6);
   const compare=(a,b)=>a[0]-b[0]||a[1]-b[1]||(a.length===4&&(a[2]-b[2]||a[3]-b[3]))||0;
-  const coordinates=densifyBoundarySegmentsForProjection(segments).map(([start,end])=>{
+  return densifyBoundarySegmentsForProjection(segments,maxEdgeDegrees).map(([start,end])=>{
     const a=rounded(start),b=rounded(end);
     return compare(a,b)<=0?[...a,...b]:[...b,...a];
   }).sort(compare).flat();
-  return {key,coordinates,hash:sha256(JSON.stringify(coordinates))};
 }
 
-function packBorders(groups,withOwners=false){
+function borderGroup(key,segments){
+  const coordinatesByLod=GLOBE_LODS.map(lod=>borderCoordinates(segments,lod.maxEdgeDegrees));
+  // Equal fine tessellation alone does not prove equal coarse edges if the
+  // source segmentation of a historical partition has changed.
+  return {key,coordinatesByLod,hash:sha256(JSON.stringify(coordinatesByLod))};
+}
+
+function packBorders(groups,withOwners=false,lod=GLOBE_LODS[GLOBE_FINE_LOD]){
   const coordinates=[],owners=[];
-  for(const {key,coordinates:points} of groups){
+  for(const group of groups){
+    const {key}=group,points=group.coordinatesByLod[lod.id];
     const first=coordinates.length/4;
     for(const value of points)coordinates.push(value);
     const count=points.length/4;
@@ -367,7 +357,7 @@ function readGlobeHydro({ hydro, hydroPath, readPinnedData, waterVisibility, slo
   return {...buildGlobeRiverPackets(activeRivers(),stages,slotFor),lakesByZoom};
 }
 
-export async function buildGlobePreviewAssets({ territorial, physical, prepared, hydro, hydroPath, month, readPinnedData, readPinnedDataBatch, readGeometryAssets,boundarySeed,computeLabelAnchor,d3Source }) {
+export async function buildGlobePreviewAssets({ territorial, physical, prepared, hydro, hydroPath, month, readPinnedData, readPinnedDataBatch, readGeometryAssets,boundarySeed,computeLabelAnchor }) {
   const { resolvePhysicalWaterObjects, physicalWaterContextKey, physicalWaterReferenceView } = await import('../../src/data/physical-water-model.js');
   const { timelineObjectKey } = await import('../../src/document/timeline-records.js');
   const assets = new Map();
@@ -417,43 +407,72 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
     return decodePolygonMesh(packet, { algorithmVersion: prepared.algorithmVersion, includeStrokeEndpoints: false });
   }
   const emitPackedMesh = (buffer, dir) => emit(packGlobeMesh(buffer), dir, 7);
-  const withPickGrid = (buffer, dir = '', emitMesh = emit) => ({
-    ...emitMesh(buffer, dir),
-    pickGrid: emit(buildGlobePickGrid(decodeGlobeMesh(buffer)), dir + 'pick/'),
+  const emitMeshChunks=(buffer,dir,lod)=>{
+    const rows=[];
+    for(const {buffer:part,...row} of globeMeshChunks(buffer,{maxTriangles:lod.maxPrimitives,span:lod.span,cellDivisions:lod.cellDivisions}))
+      rows.push({...row,lod:lod.id,spec:emitPackedMesh(part,dir)});
+    return rows;
+  };
+  const emitStrokeChunks=(buffer,dir,lod,preserveOwnerOrder=true)=>{
+    const rows=[];
+    for(const {buffer:part,...row} of globeStrokeChunks(buffer,{maxSegments:lod.maxPrimitives,span:lod.span,cellDivisions:lod.cellDivisions,preserveOwnerOrder}))
+      rows.push({...row,lod:lod.id,spec:emit(part,dir)});
+    return rows;
+  };
+  const lodChunks=build=>validateGlobeLodChunks(GLOBE_LODS.flatMap(build),GLOBE_LOD_VERSION);
+  const emitBorderLods=(groups,dir,withOwners=false,exactBuffer=null)=>lodChunks(lod=>
+    emitStrokeChunks(lod.id===GLOBE_FINE_LOD&&exactBuffer?exactBuffer:packBorders(groups,withOwners,lod).buffer,dir,lod,false));
+  const emitRiverLods=(buffer,packet,guard,dir)=>lodChunks(lod=>{
+    const simplified=simplifyGlobeRiverPacket(packet,lod,guard);
+    return emitStrokeChunks(simplified===packet?buffer:encodeIndexedGlobeStrokes(simplified),dir,lod);
   });
-  const withStrokePickGrid=(buffer,dir='',stored=buffer)=>({...emit(stored,dir),
-    pickGrid:emit(buildGlobeStrokePickGrid(decodeGlobeStrokes(buffer)),'hydro-pick/')});
+
 
   await import('../../src/rendering/workers/polygon-mesh-core.js');
   const engine = globalThis.PandoLabPolygonMeshCore;
-  const physicalMesh=(geometry,id)=>{
-    const packet=preparedMesh(preparedMeshSpec(geometry));
+  const physicalMesh=(geometry,id,lod)=>{
+    const packet=lod.id===GLOBE_FINE_LOD?preparedMesh(preparedMeshSpec(geometry)):null;
     if(packet)return packet;
-    const mesh=engine.buildPolygonMeshFeatures([{id,geometry}],{validate:true});
+    const mesh=engine.buildPolygonMeshFeatures([{id,geometry}],{validate:true,maxEdgeDegrees:lod.maxEdgeDegrees});
     return {positions:Float64Array.from(mesh.positions,value=>value*1e-6),indices:mesh.triangleIndices};
   };
   const read=validateBuiltinReadIndex(territorial);
   const resolve=target=>resolveBuiltinWorldGeometry(territorial,read,target).sort((a,b)=>a.owner.localeCompare(b.owner));
   const baseRows=resolve(month);
   const features=readBuiltinGeometryRows(baseRows,readGeometryAssets);
-  const countryMeshRow=(feature,spec)=>{
+  const countryMeshRow=(feature,spec,lod=GLOBE_LODS[GLOBE_FINE_LOD])=>{
     const {id,version,contentSha256} = feature.asset;
     const geometry = {id,version,contentSha256};
-    const packet = preparedMesh(spec);
+    const packet = lod.id===GLOBE_FINE_LOD?preparedMesh(spec):null;
     if (packet) return {id:feature.id,geometry,vertices:packet.positions,indices:packet.indices};
-    const mesh = engine.buildPolygonMeshFeatures([feature],{validate:true});
+    const mesh = engine.buildPolygonMeshFeatures([feature],{validate:true,maxEdgeDegrees:lod.maxEdgeDegrees});
     return {id:feature.id,geometry,vertices:mesh.positions,indices:mesh.triangleIndices,units:1e-6};
   };
+  const emitCountryLods=(rows,specs,exactBuffer,dir,slotOffset=0)=>lodChunks(lod=>{
+    const buffer=lod.id===GLOBE_FINE_LOD?exactBuffer:
+      combineGlobeCountryMeshes(rows.map((feature,index)=>countryMeshRow(feature,specs[index],lod)),{slotOffset}).buffer;
+    return emitMeshChunks(buffer,dir,lod);
+  });
   const baseMeshSpecs = readCountryMeshInputs(features);
   const preparedCountries = combineGlobeCountryMeshes(features.map((feature,index)=>countryMeshRow(feature,baseMeshSpecs[index])));
   const {countrySlots} = preparedCountries;
-  const countries = withPickGrid(preparedCountries.buffer, '', emitPackedMesh);
+  const countryChunks=emitCountryLods(features,baseMeshSpecs,preparedCountries.buffer,'countries/');
+  const emitOutlineLods=(geometries,directory,slotOffset=0)=>lodChunks(lod=>{
+    const {buffer,owners}=buildGlobeOutlineStrokes(geometries,slotOffset,lod.maxEdgeDegrees);
+    const rows=[];
+    for(const {buffer:part,slots:groupIds,...row} of globeStrokeChunks(buffer,{maxSegments:8192,span:Math.min(.6,lod.span),cellDivisions:lod.cellDivisions,preserveOwnerOrder:false})){
+      const packet=decodeGlobeStrokes(part),remap=new Map(groupIds.map((group,i)=>[group,i]));
+      const localOwners=groupIds.map(group=>owners[group]);
+      const ownerGroups=Uint16Array.from(packet.ownerGroups,group=>remap.get(group));
+      const local=encodeIndexedGlobeStrokes({...packet,ownerGroups});
+      rows.push({...row,lod:lod.id,owners:localOwners,ownerSlots:[...new Set(localOwners.flat())].sort((a,b)=>a-b),spec:emit(local,directory)});
+    }
+    return rows;
+  });
   const countryLabels = countryLabelMetadata(decodeGlobeMesh(preparedCountries.buffer),countrySlots,boundarySeed.spec.labelAnchors,features);
-  const {buffer:outlineBuffer,owners:outlineOwners} = buildGlobeOutlineStrokes(features.map(feature=>feature.geometry));
-  const outlines = emit(outlineBuffer,'outlines/');
+  const outlineChunks=emitOutlineLods(features.map(feature=>feature.geometry),'outlines/');
   const readGeometry = async spec => JSON.parse(source(spec));
   const physicalContexts=new Map(),waterParts=new Map(),hydroParts=new Map();
-  let skeleton;
   const hydroSlots=new Map(),hydroObjects=[];
   function hydroSlot(feature){
     const id=String(feature.id),bounds=feature.__awBounds;
@@ -475,22 +494,20 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
       .sort((a,b)=>timelineObjectKey(a.objectRef).localeCompare(timelineObjectKey(b.objectRef)));
     const identity=physicalWaterContextKey(selected);
     if(physicalContexts.has(identity))return physicalContexts.get(identity);
-    if(target===month){
-      if(selected.some(row=>row.assets.land.sha256!==selected[0].assets.land.sha256))throw Error('Globe skeleton sources use different land surfaces');
-      const landSpec=selectPhysicalLandAsset(physical.asset,physical.modernCoast,selected[0]?.assets.land??physical.asset,target);
-      const geometry=await loadPhysicalLandGeometry(landSpec,{loadGeometry:readGeometry,loadPatch:readGeometry});
-      skeleton=buildGlobeSkeleton(geometry,d3Source);
-    }
     const waters=[];
     for(const row of selected){
       const asset=row.assets.asset,id=row.objectRef.id;
       if(!waterParts.has(asset.sha256)){
-        const geometry=await readGeometry(asset),{positions,indices}=physicalMesh(geometry,id);
-        waterParts.set(asset.sha256,{spec:withPickGrid(encodeGlobeMesh({coordinates:positions,indices})),bounds:coordinateBounds(geometry.coordinates)});
+        const geometry=await readGeometry(asset);
+        const chunks=lodChunks(lod=>{
+          const {positions,indices}=physicalMesh(geometry,id,lod);
+          return emitMeshChunks(encodeGlobeMesh({coordinates:positions,indices}),'waters/',lod);
+        });
+        waterParts.set(asset.sha256,{chunks,bounds:coordinateBounds(geometry.coordinates)});
       }
-      const {spec,bounds}=waterParts.get(asset.sha256);
+      const {chunks,bounds}=waterParts.get(asset.sha256);
       const {entityKind:category,layerId:layer_id,name,source,sourceId}=row.identity;
-      waters.push({id,spec,feature:{id,__awBounds:bounds,properties:{pandolab_id:id,category,layer_id,name,source,source_id:sourceId||id,physical_water:true}}});
+      waters.push({id,chunks,feature:{id,__awBounds:bounds,properties:{pandolab_id:id,category,layer_id,name,source,source_id:sourceId||id,physical_water:true}}});
     }
     const visibility=physicalWaterReferenceView(physical.waterObjects,selected,true);
     const mask=JSON.stringify(waterIds.map(id=>visibility.isActive(id)));
@@ -498,16 +515,20 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
       const {lakesByZoom,base,detail,riverMinZoom}=readGlobeHydro({hydro,hydroPath,readPinnedData,waterVisibility:visibility,slotFor:hydroSlot});
       const lakes=[];
       for(const [minZoom,features] of lakesByZoom){
-        const mesh=engine.buildPolygonMeshFeatures(features,{validate:true});
-        const objectSlots=features.map(hydroSlot),slots=Uint16Array.from(mesh.countryIndices,slot=>objectSlots[slot]);
-        const spec=withPickGrid(encodeGlobeMesh({coordinates:mesh.positions,indices:mesh.triangleIndices,slots,units:1e-6}));
-        lakes.push({spec,minZoom});
+        const objectSlots=features.map(hydroSlot);
+        const chunks=lodChunks(lod=>{
+          const mesh=engine.buildPolygonMeshFeatures(features,{validate:true,maxEdgeDegrees:lod.maxEdgeDegrees});
+          const slots=Uint16Array.from(mesh.countryIndices,slot=>objectSlots[slot]);
+          return emitMeshChunks(encodeGlobeMesh({coordinates:mesh.positions,indices:mesh.triangleIndices,slots,units:1e-6}),'lakes/',lod);
+        });
+        lakes.push({chunks,minZoom});
       }
-      const riverDetail=detail.map(({buffer,...row})=>{
-        const spec=withStrokePickGrid(buffer,'river-detail/');
-        return {...row,id:row.id+':'+spec.sha256,spec};
-      });
-      hydroParts.set(mask,{lakes,rivers:withStrokePickGrid(base,'',packGlobeStrokes(base)),riverDetail,riverMinZoom});
+      const basePacket=decodeGlobeStrokes(base), detailPackets=detail.map(row=>decodeGlobeStrokes(row.buffer));
+      const guard=createGlobeRiverJunctionGuard([basePacket,...detailPackets]);
+      const riverDetail=detail.flatMap(({buffer,bounds:geographicBounds,...row},packetIndex)=>
+        emitRiverLods(buffer,detailPackets[packetIndex],guard,'river-detail/').map((chunk,index)=>
+          ({...row,...chunk,geographicBounds,id:row.id+':'+chunk.lod+':'+index+':'+chunk.spec.sha256})));
+      hydroParts.set(mask,{lakes,riverChunks:emitRiverLods(base,basePacket,guard,'rivers/'),riverDetail,riverMinZoom});
     }
     const descriptor={identity,waters,...hydroParts.get(mask)};
     physicalContexts.set(identity,descriptor);
@@ -518,15 +539,18 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
   const {segments:sharedBoundaries}=JSON.parse(gunzipSync(boundarySeed.bytes,{maxOutputLength:boundarySeed.spec.decodedBytes}));
   const baseGroups=borderGroups(sharedBoundaries);
   const {buffer:borderBuffer,owners:borderOwners}=packBorders(baseGroups,true);
-  const borders=emit(packGlobeStrokes(borderBuffer));
+  const borderChunks=emitBorderLods(baseGroups,'borders/',true,borderBuffer);
   const physicalRecords=physical.waterObjects.timelineRecords;
   for(const target of globeHistoryMonths(month,physicalRecords))await preparePhysical(target);
   const keys=rows=>rows.map(({owner,asset})=>globeTerritoryKey(owner,asset));
   const align=feature=>({...feature,boundaryGeometryRevision:feature.asset.contentSha256});
   const baseKeys=keys(baseRows),slotByKey=new Map(baseKeys.map((key,slot)=>[key,slot]));
-  const baseSignature=baseKeys.join('\n'),worlds=new Map(),versions=new Map();
-  for(const target of globeHistoryMonths(month,read.records)){
+  const baseSignature=baseKeys.join('\n'),worlds=new Map(),versions=new Map(),timeline=[];
+  for(const target of globeHistoryMonths(month,read.records,physicalRecords)){
     const rows=target===month?baseRows:resolve(target),versionKeys=keys(rows),signature=versionKeys.join('\n');
+    const physicalIdentity=(await preparePhysical(target)).identity;
+    const prior=timeline.at(-1);
+    if(!prior||prior.signature!==signature||prior.physicalIdentity!==physicalIdentity)timeline.push({month:target,signature,physicalIdentity});
     if(worlds.has(signature))continue;
     worlds.set(signature,{month:target,keys:versionKeys});
     rows.forEach((row,index)=>{
@@ -542,15 +566,15 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
     const slot=countrySlots.length+index;
     slotByKey.set(globeTerritoryKey(feature.id,feature.asset),slot);
     const packet=combineGlobeCountryMeshes([countryMeshRow(feature,historicalMeshSpecs[index])],{slotOffset:slot});
-    const extraOutlines=buildGlobeOutlineStrokes([feature.geometry],slot);
     const anchors={[feature.id]:{coordinates:computeLabelAnchor(feature)}};
     return {...packet.countrySlots[0],label:countryLabelMetadata(decodeGlobeMesh(packet.buffer),packet.countrySlots,anchors,[feature])[feature.id]??null,
-      countries:withPickGrid(packet.buffer,historyDirectory,emitPackedMesh),outlines:emit(extraOutlines.buffer,historyDirectory+'outlines/'),outlineOwners:extraOutlines.owners};
+      countryChunks:emitCountryLods([feature],[historicalMeshSpecs[index]],packet.buffer,historyDirectory+'countries/',slot),
+      outlineChunks:emitOutlineLods([feature.geometry],historyDirectory+'outlines/',slot)};
   });
   // Advance the same incremental boundary preparation as the Viewer worker.
   // The partition output only re-encodes owner groups touched by changed shapes.
   const topology=createCountrySharedBoundaryState(),output=createCountryBoundaryOutput();
-  const partitionInputs=new Map(),partitionSlots=new Map(),historicalBorders=[],historicalViews=[];
+  const partitionInputs=new Map(),partitionSlots=new Map(),historicalBorders=[],historicalViews=[],viewBySignature=new Map([[baseSignature,-1]]);
   const baseHashes=new Map(baseGroups.map(group=>[group.key,group.hash]));
   for(const [signature,world] of worlds){
     const orderedSlots=world.keys.map(key=>slotByKey.get(key));
@@ -564,7 +588,7 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
       const group=borderGroup(id,segments.map(({start,end})=>[start,end]));
       const key=`${id}:${group.hash}`;
       if(!partitionSlots.has(key))partitionSlots.set(key,group.hash===baseHashes.get(id)?{base:true}:{historical:
-        historicalBorders.push(emit(packBorders([group]).buffer,historyDirectory))-1});
+        historicalBorders.push({chunks:emitBorderLods([group],historyDirectory+'borders/')})-1});
       partitionSlots.set(id,partitionSlots.get(key));
     }
     if(signature===baseSignature)continue;
@@ -573,11 +597,21 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
       const row=partitionSlots.get(id);
       if(row.base)activeBase.add(id);else activeHistory.push(row.historical);
     }
+    viewBySignature.set(signature,historicalViews.length);
     historicalViews.push({slots:orderedSlots.sort((a,b)=>a-b),
       hiddenBorders:baseGroups.flatMap(({key},slot)=>activeBase.has(key)?[]:[slot]),borders:activeHistory});
   }
   const hydroMetadata=emit(Buffer.from(JSON.stringify(hydroObjects)),'hydro-pick/');
-  return {assets,skeleton,preview:{countries,countrySlots,countryLabels,outlines,outlineOwners,borders,borderOwners,graticule:emit(buildGraticule()),hydroMetadata,hydroCount:hydroObjects.length,
-    physical:basePhysical,physicalContexts:[...physicalContexts.values()].filter(row=>row!==basePhysical),physicalMonth:month,
-    historicalCountries,historicalBorders,historicalViews}};
+  const otherPhysical=[...physicalContexts.values()].filter(row=>row!==basePhysical);
+  const physicalIndex=new Map([basePhysical,...otherPhysical].map((row,index)=>[row.identity,index]));
+  const physicalDirectory=context=>partitionGlobePhysicalCatalog(context,GLOBE_LOD_VERSION,
+    page=>emit(Buffer.from(JSON.stringify(page)),'catalog/physical/'));
+  const historyDirectoryIndex=partitionGlobeHistoryCatalog({lodVersion:GLOBE_LOD_VERSION,historicalCountries,historicalBorders,
+    physicalContexts:otherPhysical.map(physicalDirectory)},page=>emit(Buffer.from(JSON.stringify(page)),'catalog/pages/'));
+  const historyCatalog=emit(Buffer.from(JSON.stringify({...historyDirectoryIndex,
+    history:encodeGlobeHistoricalViews(historicalViews),historyTimeline:timeline.map(row=>[row.month,viewBySignature.get(row.signature),physicalIndex.get(row.physicalIdentity)])})),'catalog/');
+  const territorialCatalog=partitionGlobeSpatialCatalog(describeGlobeTerritorialChunks({countryChunks,borderChunks,outlineChunks},GLOBE_LOD_VERSION),
+    GLOBE_LOD_VERSION,page=>emit(Buffer.from(JSON.stringify(page)),'catalog/territorial/'));
+  return {assets,preview:{lodVersion:GLOBE_LOD_VERSION,territorialCatalog,countrySlots,countryLabels,borderOwners,graticule:emit(buildGraticule()),hydroMetadata,hydroCount:hydroObjects.length,
+    physical:physicalDirectory(basePhysical),physicalMonth:month,historySlotCount:historicalCountries.length,historyCatalog}};
 }

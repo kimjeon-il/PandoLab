@@ -78,12 +78,16 @@ export function createSpatialIndex() {
   // Spatial records contain IDs and bounds, not feature property snapshots.
   // Retargeting the source array prevents a pointless coordinate reindex while
   // queries keep using the current accepted C++ projection.
-  function retainTerritorialSpatialIndex(entities){
-    const previous=mapObjectSpatialIndexSources?.get('territorial');
-    if(!previous||!Array.isArray(entities)
+  function retainTerritorialSpatialIndex(entities) {
+    const previous = mapObjectSpatialIndexSources?.get('territorial');
+    if (!previous||!Array.isArray(entities)
       ||previous[1]!==mapObjectGeometryRevisions.territorial)return false;
-    mapObjectSpatialIndexSources.set('territorial',[entities,previous[1]]);
+    mapObjectSpatialIndexSources.set('territorial', [entities, previous[1]]);
     return true;
+  }
+
+  function noteTerritorialChange(entities, {propertyOnly = false} = {}) {
+    if (!propertyOnly || !retainTerritorialSpatialIndex(entities)) mapObjectGeometryRevisions.territorial += 1;
   }
 
   function visibleMapObjectCandidates(domains) {
@@ -186,14 +190,6 @@ export function createSpatialIndex() {
     return mapObjectDistributionRowCache.get(String(id)) || null;
   }
 
-  function rebuildSpatialIndex(features = dependencies.territorialModel.entityRepository.list({ kind: 'general', parentId: '' })) {
-    dependencies.projectState.state.spatialIndex = (features || []).map(feature => ({
-      id: String(feature?.id || ''),
-      feature,
-      bounds: geometryBounds(feature.geometry),
-    }));
-  }
-
   function initializeGeometryBoundsCache() {
     (geometryBoundsCache = new WeakMap());
   }
@@ -229,11 +225,9 @@ export function createSpatialIndex() {
     get geometryMayIntersectViewport() { return geometryMayIntersectViewport; },
     get indexedDistributionRow() { return indexedDistributionRow; },
     get indexedMapObjectCandidates() { return indexedMapObjectCandidates; },
-    get mapObjectGeometryRevisions() { return mapObjectGeometryRevisions; },
     get mapObjectSpatialIndex() { return mapObjectSpatialIndex; },
     get rebuildMapObjectSpatialIndex() { return rebuildMapObjectSpatialIndex; },
-    get retainTerritorialSpatialIndex() { return retainTerritorialSpatialIndex; },
-    get rebuildSpatialIndex() { return rebuildSpatialIndex; },
+    noteTerritorialChange,
     get scheduleMapObjectSpatialIndexRebuild() { return scheduleMapObjectSpatialIndexRebuild; },
     get viewportCullingMetrics() { return viewportCullingMetrics; },
     get visibleMapObjectCandidates() { return visibleMapObjectCandidates; },

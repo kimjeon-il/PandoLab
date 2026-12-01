@@ -1,9 +1,11 @@
-import { createHydroTileWindow, hydroTileSpecsForWindow } from "./hydro-tile-window.js";
-import { decodePlaceTile } from "./place-codec.js";
-import { comparePlaces, normalizePlace, normalizePlaceQuery, selectedPlaceNames, PLACE_LIMITS } from "../document/place-contract.js";
-import { resolvePlaceLabelRows, placeLabelRowsAtMonth } from "../ui/place-name-display.js";
-import { coordinateInGeographicBounds } from "../rendering/label-layout.js";
-import {isWithinDisplayZoom,placeDisplayMinZoom} from "../map/map-display-zoom.js";
+import { touchLruEntry, trimLruEntries } from '../runtime/lru-cache.js';
+import { trackPending } from '../runtime/async-request.js';
+import { createHydroTileWindow, hydroTileSpecsForWindow } from './hydro-tile-window.js';
+import { decodePlaceTile } from './place-codec.js';
+import { comparePlaces, normalizePlace, normalizePlaceQuery, selectedPlaceNames, PLACE_LIMITS } from '../document/place-contract.js';
+import { resolvePlaceLabelRows, placeLabelRowsAtMonth } from '../ui/place-name-display.js';
+import { coordinateInGeographicBounds } from '../rendering/label-layout.js';
+import { isWithinDisplayZoom, placeDisplayMinZoom } from '../map/map-display-zoom.js';
 const noCancellation = Object.freeze({ throwIfCancelled() {} });
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 
@@ -14,11 +16,11 @@ async function sha256Hex(bytes) {
 
 // Cull within the conservative tile window before spending the candidate budget.
 function viewportPredicate(view) {
-  const bounds=view.bounds;
-  if(!Array.isArray(bounds)||bounds.length!==4||!bounds.every(Number.isFinite)||bounds[1]>bounds[3])throw new TypeError('Place viewport requires actual camera geographic bounds');
+  const bounds = view.bounds;
+  if (!Array.isArray(bounds)||bounds.length!==4||!bounds.every(Number.isFinite)||bounds[1]>bounds[3])throw new TypeError('Place viewport requires actual camera geographic bounds');
   return record => {
-    if(!coordinateInGeographicBounds(record.coordinates,bounds))return false;
-    const rows=view.presentation ? placeLabelRowsAtMonth(record,view.presentation.month, { ko: true, en: true, native: true })
+    if (!coordinateInGeographicBounds(record.coordinates, bounds))return false;
+    const rows = view.presentation ? placeLabelRowsAtMonth(record, view.presentation.month, { ko: true, en: true, native: true })
       : resolvePlaceLabelRows(record, { ko: true, en: true, native: true }, view.mapDate || null);
     // Bound loading by the native camera; exact perspective, horizon and label
     // collisions are resolved once by the main layout with its actual projector.
@@ -31,8 +33,8 @@ export async function readPlaceResponse(response, limit) {
   if (!response.body?.getReader) { const bytes = new Uint8Array(await response.arrayBuffer()); if (bytes.length > limit) throw new RangeError('Place response byte budget exceeded'); return bytes; }
   const reader = response.body.getReader(), chunks = []; let length = 0;
   try {
-    for (;;) { const { value, done } = await reader.read(); if (done) break; length += value.length; if (length > limit) throw new RangeError('Place response byte budget exceeded'); chunks.push(value); }
-  } catch (error) { await reader.cancel().catch(() => {}); throw error; }
+    for (; ;) { const { value, done } = await reader.read(); if (done) break; length += value.length; if (length > limit) throw new RangeError('Place response byte budget exceeded'); chunks.push(value); }
+  } catch (error) { await reader.cancel().catch (() => {}); throw error; }
   finally { reader.releaseLock(); }
   const result = new Uint8Array(length); let offset = 0;
   for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.length; }
@@ -53,10 +55,41 @@ export function validatePlaceManifest(raw) {
     if (!shard || !Number.isInteger(row.offset) || row.offset < 0 || !Number.isInteger(row.length) || row.length < 32 || row.offset + row.length > shard.bytes) throw new RangeError('Invalid place tile range');
     if (!SHA256_PATTERN.test(String(row.sha256 || ''))) throw new TypeError('Invalid place tile hash');
   };
-  for (const [key,row] of Object.entries(raw.tiles)) {
+  const tileEntries=Object.entries(raw.tiles),tileRowsByStage=new Map();
+  for (const [key,value] of tileEntries) {
     const match = /^(\d+)\/(\d+)-(\d+)$/u.exec(key), stage = match && raw.stages.find(s => s.id === Number(match[1]));
     if (!stage || Number(match[2]) >= stage.columns || Number(match[3]) >= stage.rows) throw new TypeError('Invalid place tile key');
-    checkTile(row);
+    const rows=Array.isArray(value)?value:[value];
+    if(!rows.length||rows.length>4096)throw new RangeError('Invalid place spatial page group');
+    for(const row of rows) {
+      checkTile(row);
+      if(raw.spatialPartition&&(!Number.isInteger(row.recordCount)||row.recordCount<1||row.recordCount>PLACE_LIMITS.tileRecords||
+        !Number.isFinite(row.priority)||!Number.isFinite(row.population)||row.length>PLACE_LIMITS.shardBytes))
+        throw new TypeError('Invalid place spatial page metadata');
+    }
+    let pages=tileRowsByStage.get(stage.id);if(!pages){pages=[];tileRowsByStage.set(stage.id,pages);}pages.push({key,rows});
+  }
+  if(raw.spatialPartition!==undefined) {
+    const partition=raw.spatialPartition;
+    if(partition?.schema!=='pando-place-spatial-partition-v1'||partition.algorithm!=='equirectangular-grid-bounded-overflow-v1'||
+      partition.maxTileRecords!==PLACE_LIMITS.tileRecords||partition.maxTileBytes!==PLACE_LIMITS.shardBytes||
+      partition.maxQueryPages!==PLACE_LIMITS.queryTiles||!Number.isInteger(partition.sourceRecordCount)||partition.sourceRecordCount<0||
+      !Array.isArray(partition.stages)||partition.stages.length!==raw.stages.length||partition.shards!==Object.keys(raw.shards).length)
+      throw new TypeError('Invalid place spatial partition contract');
+    let totalCells=0,totalPages=0;
+    for(let index=0;index<raw.stages.length;index++) {
+      const stage=raw.stages[index],stats=partition.stages[index],entries=tileRowsByStage.get(stage.id)??[];
+      const pages=entries.flatMap(row=>row.rows);
+      const maxRecords=pages.reduce((max,row)=>Math.max(max,row.recordCount),0);
+      const maxBytes=pages.reduce((max,row)=>Math.max(max,row.length),0);
+      const stageRecords=pages.reduce((sum,row)=>sum+row.recordCount,0);
+      if(stageRecords!==partition.sourceRecordCount)throw new TypeError('Place spatial stage record count mismatch: '+stage.id);
+      if(stats?.id!==stage.id||stats.minZoom!==stage.minZoom||stats.columns!==stage.columns||stats.rows!==stage.rows||
+        stats.tileCount!==entries.length||stats.pageCount!==pages.length||stats.maxRecords!==maxRecords||stats.maxBytes!==maxBytes)
+        throw new TypeError('Place spatial stage statistics mismatch: '+stage.id);
+      totalCells+=entries.length;totalPages+=pages.length;
+    }
+    if(partition.totalCells!==totalCells||partition.totalPages!==totalPages)throw new TypeError('Place spatial partition totals mismatch');
   }
   for (const pages of Object.values(raw.search)) {
     if (!Array.isArray(pages)) throw new TypeError('Invalid place search pages');
@@ -86,12 +119,12 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
   const inflightShards = new Map();
   const budget = Math.max(0, Math.min(PLACE_LIMITS.cacheBytes, Number(cacheBytes) || 0));
   let used = 0; const metrics = { queryCount: 0, networkCount: 0, evictions: 0, lastTileCount: 0, lastCandidateCount: 0, peakWorkingRecords: 0 };
-  function get(key) { const entry=cache.get(key); if (!entry) return null; cache.delete(key); cache.set(key,entry); return entry.value; }
-  function put(key,value,bytes) {
+  function get(key) {return touchLruEntry(cache, key)?.value??null;}
+  function put(key, value, bytes) {
     if (bytes > budget) return value;
-    const existing=cache.get(key); if (existing) { used-=existing.bytes; cache.delete(key); }
-    while (used + bytes > budget && cache.size) { const oldest=cache.keys().next().value; used-=cache.get(oldest).bytes; cache.delete(oldest); metrics.evictions++; }
-    cache.set(key,{value,bytes}); used+=bytes; return value;
+    const existing = cache.get(key); if (existing) { used-=existing.bytes; cache.delete(key); }
+    used = trimLruEntries(cache, null, budget-bytes, entry => entry.bytes, () => {metrics.evictions++;}, {residentBytes:used});
+    cache.set(key, {value, bytes}); used+=bytes; return value;
   }
   function startWholeShard(row, context, readBytes) {
     const spec = manifest.shards[row.shard];
@@ -101,9 +134,8 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
       if (spec.sha256 && await sha256Hex(full) !== spec.sha256) throw new Error('Invalid place shard hash');
       context.throwIfCancelled();
       return { full: put('shard:' + row.shard, full, full.byteLength) };
-    })().finally(() => inflightShards.delete(row.shard));
-    inflightShards.set(row.shard, task);
-    return task;
+    })();
+    return trackPending(inflightShards, row.shard, task);
   }
   async function awaitWholeShard(row, context, pending) {
     try {
@@ -176,7 +208,9 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
       const bytes = rangeBytes ?? full.subarray(row.offset, row.offset + row.length);
       if (await sha256Hex(bytes) !== row.sha256) throw new Error('Invalid place tile hash');
       context.throwIfCancelled();
-      const records=decodePlaceTile(bytes).map(record => {
+      const decoded=decodePlaceTile(bytes);
+      if(row.recordCount!==undefined&&decoded.length!==row.recordCount)throw new RangeError('Place spatial page record count mismatch');
+      const records=decoded.map(record => {
         const rank=record.source==='geonames' && record.kind==='city'
           ? manifest.displayRanking?.entries?.[record.sourceId] : null;
         return rank ? normalizePlace({ ...record, population:rank.population,
@@ -185,8 +219,7 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
       const decodedBytes=records.reduce((total,record) => total+512+Object.values(record).reduce((sum,value)=>sum+(typeof value === 'string' ? value.length*2 : 0),0)+record.nameNativeExtras.reduce((sum,name)=>sum+name.length*2,0)+JSON.stringify(record.nameTimeline).length*2+JSON.stringify(record.capitalPeriods).length*2,0);
       context.throwIfCancelled(); return put(`tile:${key}`,records,decodedBytes);
     })();
-    inflight.set(key,task);
-    try { return await task; } finally { inflight.delete(key); }
+    return trackPending(inflight, key, task);
   }
   async function loadRows(rows, context, accepts, limit) {
     let records=[]; let truncated=false;
@@ -205,24 +238,36 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
     metrics.queryCount++; context.throwIfCancelled();
     const zoom=Number(view.threshold || 0);
     const stages=manifest.stages.filter(stage => isWithinDisplayZoom(zoom,stage.minZoom)).sort((a,b) => b.minZoom-a.minZoom);
-    let tileWindow=null, specs=[];
-    for (const stage of stages) { tileWindow=createHydroTileWindow({ ...view, manifest: { stages: [stage] } }); specs=hydroTileSpecsForWindow(tileWindow); if (specs.length <= PLACE_LIMITS.queryTiles) break; }
-    if (specs.length > PLACE_LIMITS.queryTiles) throw new RangeError('Place viewport tile budget exceeded');
-    const rows=specs.map(spec => manifest.tiles[`${spec.stage}/${spec.x}-${spec.y}`]).filter(Boolean);
+    let tileWindow=null,rows=[],spatialPagesOmitted=false;
+    const compareTilePages=(a,b)=>(Number(b.priority)||0)-(Number(a.priority)||0)||
+      (Number(b.population)||0)-(Number(a.population)||0)||String(a.shard).localeCompare(String(b.shard))||a.offset-b.offset;
+    for(const stage of stages) {
+      const candidateWindow=createHydroTileWindow({...view,manifest:{stages:[stage]}}),specs=hydroTileSpecsForWindow(candidateWindow);
+      const candidateRows=specs.flatMap(spec=>{
+        const value=manifest.tiles[`${spec.stage}/${spec.x}-${spec.y}`];
+        return value===undefined?[]:Array.isArray(value)?value:[value];
+      }).sort(compareTilePages);
+      tileWindow=candidateWindow;rows=candidateRows;
+      if(rows.length<=PLACE_LIMITS.queryTiles)break;
+    }
+    if(rows.length>PLACE_LIMITS.queryTiles){rows=rows.slice(0,PLACE_LIMITS.queryTiles);spatialPagesOmitted=true;}
     const inViewport=viewportPredicate(view);
-    const {records}=await loadRows(rows,context,record =>
+    const loaded=await loadRows(rows,context,record =>
       isWithinDisplayZoom(zoom,placeDisplayMinZoom(record.minZoom))&&inViewport(record),PLACE_LIMITS.candidates);
-    metrics.lastTileCount=rows.length; metrics.lastCandidateCount=records.length;
-    return { signature: `${manifest.revision}:${tileWindow?.signature || 'empty'}`, records, tileCount: rows.length, cacheBytes: used, peakWorkingRecords:metrics.peakWorkingRecords };
+    metrics.lastTileCount=rows.length; metrics.lastCandidateCount=loaded.records.length;
+    return {signature:`${manifest.revision}:${tileWindow?.signature||'empty'}`,records:loaded.records,
+      tileCount:rows.length,stageId:tileWindow?.windows?.[0]?.stage??null,
+      truncated:spatialPagesOmitted||loaded.truncated,spatialPagesOmitted,
+      cacheBytes:used,peakWorkingRecords:metrics.peakWorkingRecords};
   }
   async function search(value, context=noCancellation, presentation=null) {
     const query=normalizePlaceQuery(value); if ([...query].length < 2) return { records: [], truncated: false };
     const prefix=[...query].slice(0,2).join(''), pages=(manifest.search[prefix] || []).filter(row => row.last >= query && row.first <= `${query}\uffff`);
-    const selected=pages.slice(0,PLACE_LIMITS.queryTiles);
-    const names=record=>presentation ? placeLabelRowsAtMonth(record,presentation.month,presentation.languages).map(row=>row.text.replace(/^\(현\)/,'')) : selectedPlaceNames(record);
-    const {records,truncated}=await loadRows(selected,context,record=>names(record).some(name => normalizePlaceQuery(name).startsWith(query)),PLACE_LIMITS.searchResults);
-    const displayNames=Object.fromEntries(records.map(record=>[record.id,
-      placeLabelRowsAtMonth(record,presentation?.month,presentation?.languages)[0]?.text || record.name]));
+    const selected = pages.slice(0, PLACE_LIMITS.queryTiles);
+    const names = record => presentation ? placeLabelRowsAtMonth(record, presentation.month, presentation.languages).map(row => row.text.replace(/^\(현\)/,'')) : selectedPlaceNames(record);
+    const {records, truncated} = await loadRows(selected, context, record => names(record).some(name => normalizePlaceQuery(name).startsWith(query)), PLACE_LIMITS.searchResults);
+    const displayNames = Object.fromEntries(records.map(record => [record.id,
+      placeLabelRowsAtMonth(record, presentation?.month, presentation?.languages)[0]?.text || record.name]));
     return { records, displayNames, truncated: pages.length > selected.length || truncated };
   }
   return Object.freeze({ queryViewport, search, stats: () => ({ ...metrics, cacheBytes: used, cacheBudget: budget, cachedTiles: [...cache.keys()].filter(key => key.startsWith('tile:')).length, inflight: inflight.size }) });

@@ -1,5 +1,6 @@
-import { createDocumentSessionRuntime } from "../document/core-document-runtime.js";
-import { createProductModePolicy } from "../app/product-mode-policy.js";
+import { createDocumentSessionRuntime } from '../document/core-document-runtime.js';
+import { viewerPolicy } from '../app/viewer-policy.js';
+import { streamCoreMetadataResponse } from '../document/core-metadata-pages.js';
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const documentMethods = Object.freeze({
@@ -25,35 +26,34 @@ const documentMethods = Object.freeze({
 });
 
 /** The single persistent C++ Project owns document, queries and selection. */
-export function createCoreWorkerRuntime({ loadModule, validateFlagDataUrl, productMode = 'viewer' }) {
-  const policy = createProductModePolicy(productMode);
+export function createCoreWorkerRuntime({ loadModule, validateFlagDataUrl, referenceOnlyGeometry = false }) {
   let modulePromise = null;
   const loadOnce = () => {
-    if (!modulePromise) modulePromise = Promise.resolve().then(loadModule).catch(error => {
+    if (!modulePromise) modulePromise = Promise.resolve().then(loadModule).catch (error => {
       // A failed download is not a reusable module. Keep successful engines.
       modulePromise = null;
       throw error;
     });
     return modulePromise;
   };
-  const document = createDocumentSessionRuntime({ loadModule: loadOnce, validateFlagDataUrl });
-  let loaded=false;
+  const document = createDocumentSessionRuntime({ loadModule: loadOnce, validateFlagDataUrl, referenceOnlyGeometry });
+  let loaded = false;
   let queue = Promise.resolve();
   function dispatch(operation, payload, context) {
     const result = queue.then(async () => {
-      policy.assertOperation(operation);
+      viewerPolicy.assertOperation(operation);
       context.throwIfCancelled();
       const method = documentMethods[operation];
       if (!method) fail('PL-CORE-OPERATION', `Unknown core operation: ${operation}`);
-      const admission=['core.document-load','core.document-initialize'].includes(operation);
+      const admission = ['core.document-load','core.document-initialize'].includes(operation);
       if (!loaded && !admission) fail('PL-CORE-NOT-LOADED','The complete C++ document is not active.');
-      const outcome=await document[method](payload,context);
-      if (admission) loaded=true;
-      return outcome;
+      const outcome = await document[method](payload, context);
+      if (admission) loaded = true;
+      return streamCoreMetadataResponse(outcome, context);
     });
-    queue = result.catch(() => {});
+    queue = result.catch (() => {});
     return result;
   }
-  async function dispose() { await queue;loaded=false;await document.dispose(); }
-  return Object.freeze({ productMode: policy.productMode, dispatch, dispose, operations: Object.freeze(Object.keys(documentMethods)) });
+  async function dispose() { await queue; loaded = false; await document.dispose(); }
+  return Object.freeze({ dispatch, dispose, operations: Object.freeze(Object.keys(documentMethods)) });
 }

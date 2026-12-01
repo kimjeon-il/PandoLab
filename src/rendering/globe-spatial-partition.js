@@ -1,0 +1,492 @@
+import { compactGlobeStrokeRange } from './globe-mesh.js';
+// Shared display and picking hierarchy: preserve original primitive and owner order. Bounds are
+// in the same Cartesian coordinates as the high/low shader attributes, so
+// neither longitude wrapping nor pole-specific clipping is necessary.
+const emptyBounds = () => [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+const dot = (a, b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+function include(bounds, high, low, offset) {
+  for (let axis = 0; axis<3; axis++) {
+    const value = high[offset+axis]+low[offset+axis];
+    if (value<bounds[axis])bounds[axis] = value;
+    if (value>bounds[axis+3])bounds[axis+3] = value;
+  }
+}
+function extend(bounds, other) {
+  for (let axis = 0; axis<3; axis++) {
+    bounds[axis] = Math.min(bounds[axis], other[axis]);
+    bounds[axis+3] = Math.max(bounds[axis+3], other[axis+3]);
+  }
+}
+export function globeStrokeRange(packet, first, end) {
+  return {count:end-first, points:packet.points, endpointIndices:packet.endpointIndices.subarray(first*2, end*2),
+    widths:packet.widths.subarray(first, end), ownerGroups:packet.ownerGroups.subarray(first, end)};
+}
+
+function maxDot(bounds, vector, at = 0) {
+  let sum = 0;
+  for (let axis = 0; axis<3; axis++)sum+=vector[axis]*bounds[at+axis+(vector[axis]>=0?3:0)];
+  return sum;
+}
+function minDot(bounds,vector,at=0){
+  let sum=0;for(let axis=0;axis<3;axis++)sum+=vector[axis]*bounds[at+axis+(vector[axis]<0?3:0)];
+  return sum;
+}
+function maxNormSquared(bounds,at=0){
+  let sum=0;for(let axis=0;axis<3;axis++){const a=bounds[at+axis],b=bounds[at+axis+3];sum+=Math.max(a*a,b*b);}
+  return sum;
+}
+function minNormSquared(bounds, at = 0) {
+  let sum = 0;
+  for (let axis = 0; axis<3; axis++) {
+    const value = bounds[at+axis]>0?bounds[at+axis]:bounds[at+axis+3]<0?bounds[at+axis+3]:0;
+    sum+=value*value;
+  }
+  return sum;
+}
+
+/** Conservative frustum and horizon planes for the actual shader camera.
+  * Chord interiors and stroke-expanded endpoints are included. Never cull
+  * simply because all individual vertices lie outside the viewport.
+  */
+function globeCullPlanes(frame,width,height,padding) {
+  const {eye,right,up,forward,focal,center}=frame,planes=[];
+  const add=(axis,sign,slope)=>{
+    const vector=axis.map((value,i)=>sign*value+slope*forward[i]);
+    planes.push([vector,dot(vector,eye)]);
+  };
+  add(right,1,(center[0]+padding)/focal);
+  add(right,-1,(width-center[0]+padding)/focal);
+  add(up,1,(height-center[1]+padding)/focal);
+  add(up,-1,(center[1]+padding)/focal);
+  planes.push([forward,dot(forward,eye)]);
+  const epsilon=2e-6*(1+Math.hypot(...eye));
+  for(const plane of planes)plane[1]-=epsilon*Math.max(1,Math.hypot(...plane[0]));
+  return {eye,epsilon,planes};
+}
+// Shared immutable camera planes; resource-local proofs never mutate the
+// surface's culler or make a camera-dependent buffer. Compare against the
+// current planes once they already exist, without reconstructing them.
+const cullStates=new WeakMap();
+const l1=(a,b)=>Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])+Math.abs(a[2]-b[2]);
+function sameCullFrame(a,b){
+  return !!b&&a.frame===b.frame&&a.width===b.width&&a.height===b.height&&a.padding===b.padding;
+}
+function cullDelta(from,to){
+  const cached=to.deltas?.get(from);if(cached)return cached;
+  let normal=0,offset=0;
+  for(let i=0;i<from.planes.length;i++){
+    normal=Math.max(normal,l1(from.planes[i][0],to.planes[i][0]));
+    offset=Math.max(offset,Math.abs(from.planes[i][1]-to.planes[i][1]));
+  }
+  const result={normal,offset,eye:l1(from.eye,to.eye),epsilon:Math.abs(from.epsilon-to.epsilon)};
+  (to.deltas??=new WeakMap()).set(from,result);return result;
+}
+function trackGlobeCuller(state,rootBounds=null){
+  const {frame,width,height,padding,eye,epsilon,planes}=state;
+  let clearance=Infinity,extent=0;
+  const fixed=Boolean(rootBounds);
+  if(fixed)for(const value of rootBounds)extent=Math.max(extent,Math.abs(value));
+  function recordBounds(bounds,at){
+    if(!fixed)for(let i=0;i<6;i++)extent=Math.max(extent,Math.abs(bounds[at+i]));
+  }
+  function test(bounds,at=0){
+    recordBounds(bounds,at);
+    let margin=maxDot(bounds,eye,at)-minNormSquared(bounds,at)+epsilon;
+    if(margin<0){clearance=Math.min(clearance,-margin);return false;}
+    let accepted=margin;
+    for(const [normal,offset] of planes){
+      margin=maxDot(bounds,normal,at)-offset;
+      if(margin<0){clearance=Math.min(clearance,-margin);return false;}
+      accepted=Math.min(accepted,margin);
+    }
+    clearance=Math.min(clearance,accepted);return true;
+  }
+  test.contains=(bounds,at=0)=>{
+    recordBounds(bounds,at);
+    // Full containment is a distinct decision: certify both accepting and
+    // rejecting witnesses so a previously skipped subtree stays valid.
+    let margin=minDot(bounds,eye,at)-maxNormSquared(bounds,at)+epsilon;
+    // A failed containment test is not a selection decision: its
+    // descendants were examined and their decisions certify the result.
+    if(margin<0)return false;
+    let accepted=margin;
+    for(const [normal,offset] of planes){
+      margin=minDot(bounds,normal,at)-offset;
+      if(margin<0)return false;
+      accepted=Math.min(accepted,margin);
+    }
+    clearance=Math.min(clearance,accepted);return true;
+  };
+  function stable(next){
+    if(!next||next.padding!==padding)return false;
+    if(sameCullFrame(state,next))return true;
+    const change=cullDelta(state,next);
+    const delta=Math.max(extent*change.eye+change.epsilon,extent*change.normal+change.offset);
+    return Number.isFinite(delta)&&delta+1e-12<clearance;
+  }
+  test.stableAgainst=next=>stable(cullStates.get(next));
+  test.stableFor=(nextFrame,nextWidth,nextHeight)=>{
+    if(nextFrame===frame&&nextWidth===width&&nextHeight===height)return true;
+    return stable({frame:nextFrame,width:nextWidth,height:nextHeight,padding,...globeCullPlanes(nextFrame,nextWidth,nextHeight,padding)});
+  };
+  cullStates.set(test,state);return test;
+}
+export function createGlobeRangeCuller(frame,width,height,padding=0,{track=false}={}){
+  const state={frame,width,height,padding,...globeCullPlanes(frame,width,height,padding)};
+  if(track)return trackGlobeCuller(state);
+  const {eye,epsilon,planes}=state;
+  const test=(bounds,at=0)=>{
+    if(maxDot(bounds,eye,at)<minNormSquared(bounds,at)-epsilon)return false;
+    for(const [normal,offset] of planes)if(maxDot(bounds,normal,at)<offset)return false;
+    return true;
+  };
+  test.contains=(bounds,at=0)=>{
+    if(minDot(bounds,eye,at)<maxNormSquared(bounds,at)-epsilon)return false;
+    for(const [normal,offset] of planes)if(minDot(bounds,normal,at)<offset)return false;
+    return true;
+  };
+  test.track=rootBounds=>trackGlobeCuller(state,rootBounds);
+  test.sameFrameAs=prior=>sameCullFrame(state,cullStates.get(prior));
+  // Collect a new whole-batch proof only when the recent camera change is
+  // small enough to make reuse likely. This affects CPU work only, never
+  // the selected geometry, precision, padding or layer visibility.
+  test.shouldTrack=prior=>{
+    const from=cullStates.get(prior);if(!from)return true;
+    if(from.padding!==padding||from.width!==width||from.height!==height)return false;
+    const delta=cullDelta(from,state);
+    const distance=frame.distance??Math.max(1e-6,Math.hypot(...eye)-1);
+    return Math.max(delta.eye+delta.epsilon,delta.normal+delta.offset)*frame.focal/Math.max(1e-6,distance)<=1.5;
+  };
+  cullStates.set(test,state);return test;
+}
+
+// Sparse Morton octree. Leaf membership depends on exact Cartesian primitive
+// centres, not their source order. Each node stores the union of the original
+// vertex/endpoint bounds. The Morton permutation serves picking; the separate
+// source-order hierarchy serves immutable GPU draw ranges.
+const MORTON_DEPTH = 7, LEAF_SIZE = 128, STROKE_BATCH_SIZE = 250_000;
+export function globePrimitiveBounds(packet, i, out) {
+  for (let axis = 0; axis<3; axis++) {out[axis] = Infinity; out[axis+3] = -Infinity;}
+  if (packet.indices) {
+    for (let j = i*3; j<i*3+3; j++)include(out, packet.positions, packet.residuals, packet.indices[j]*3);
+  }else {
+    const points = packet.points;
+    for (let side = 0; side<2; side++) {
+      const offset = packet.endpointIndices[i*2+side]*6;
+      for (let axis = 0; axis<3; axis++) {
+        const value = points[offset+axis]+points[offset+axis+3];
+        if (value<out[axis])out[axis] = value; if (value>out[axis+3])out[axis+3] = value;
+      }
+    }
+  }
+}
+export function globePrimitiveOwner(packet, i) {
+  return packet.indices?(packet.slots[packet.indices[i*3]]??-1):(packet.ownerGroups[i]??-1);
+}
+function mortonCode(bounds) {
+  let x = 0, y = 0, z = 0;
+  const scale = 2**MORTON_DEPTH/4;
+  x = Math.max(0, Math.min(127, Math.floor((bounds[0]+bounds[3]+2)*scale)));
+  y = Math.max(0, Math.min(127, Math.floor((bounds[1]+bounds[4]+2)*scale)));
+  z = Math.max(0, Math.min(127, Math.floor((bounds[2]+bounds[5]+2)*scale)));
+  let code = 0;
+  for (let bit = MORTON_DEPTH-1; bit>=0; bit--)code = (code<<3)|(((x>>bit)&1)<<2)|(((y>>bit)&1)<<1)|((z>>bit)&1);
+  return code;
+}
+// Shared offline and Worker spatial sort. Every primitive retains its
+// source ID. Preserve painter order between distinct owner runs when
+// rendering colors may differ (territories, lakes, highlighted rivers).
+export const GLOBE_DRAW_RANGE_POLICY=Object.freeze({maxPrimitives:512,minPrimitives:32,maxSpan:.025});
+export const GLOBE_DRAW_GAP_POLICY=Object.freeze({mesh:1024,stroke:512,maxExtraRatio:1/4});
+
+// Variable-length, source-contiguous leaves from the same bounds pass as
+// Morton sorting. A small lower bound prevents fragmented/long primitives
+// from creating one GPU view per primitive. Never split or reorder geometry.
+function createDrawRangeBuilder({maxPrimitives=512,minPrimitives=32,maxSpan=.025}){
+  const starts=[0],leafBounds=[],ownerOffsets=[0],ownerIds=[],owners=new Set();
+  let first=0,bounds=emptyBounds();
+  function close(end){
+    leafBounds.push(bounds);starts.push(end);
+    for(const owner of owners)ownerIds.push(owner);
+    ownerOffsets.push(ownerIds.length);owners.clear();
+    first=end;bounds=emptyBounds();
+  }
+  function add(id,primitive,packet){
+    let span=0;
+    for(let axis=0;axis<3;axis++)span=Math.max(span,Math.max(bounds[axis+3],primitive[axis+3])-Math.min(bounds[axis],primitive[axis]));
+    if(id>first&&(id-first>=maxPrimitives||id-first>=minPrimitives&&span>maxSpan))close(id);
+    extend(bounds,primitive);
+    if(packet.indices){
+      // A mixed-owner triangle can interpolate visible alpha. Include all
+      // three vertex slots, not merely the first vertex's picking owner.
+      for(let at=id*3;at<id*3+3;at++)owners.add(packet.slots[packet.indices[at]]??-1);
+    }else owners.add(packet.ownerGroups[id]??-1);
+  }
+  function finish(count){
+    close(count);
+    const nodes=[],boxes=[];
+    function node(first,end){
+      const id=nodes.length/3,box=emptyBounds();nodes.push(first,end,0);boxes.push(0,0,0,0,0,0);
+      if(end-first===1)extend(box,leafBounds[first]);
+      else{
+        const step=Math.ceil((end-first)/8);
+        for(let at=first;at<end;at+=step)extend(box,node(at,Math.min(end,at+step)));
+      }
+      nodes[id*3+2]=nodes.length/3;
+      for(let axis=0;axis<6;axis++)boxes[id*6+axis]=box[axis];
+      return box;
+    }
+    node(0,leafBounds.length);
+    return {starts:Uint32Array.from(starts),nodes:Uint32Array.from(nodes),bounds:Float64Array.from(boxes),
+      ownerOffsets:Uint32Array.from(ownerOffsets),ownerIds:Int32Array.from(ownerIds)};
+  }
+  return {add,finish};
+}
+function sortGlobePrimitives(packet,count,drawPolicy=null) {
+  const codes=new Uint32Array(count),scratch=emptyBounds();
+  let order=new Uint32Array(count),temp=new Uint32Array(count);
+  const draw=drawPolicy?createDrawRangeBuilder(drawPolicy):null;
+  for(let i=0;i<count;i++){
+    globePrimitiveBounds(packet,i,scratch);codes[i]=mortonCode(scratch);order[i]=i;
+    draw?.add(i,scratch,packet);
+  }
+  // Stable linear-time radix sort of the spatial keys. Ties retain source order.
+  for (let shift = 0; shift<21; shift+=7) {
+    const offsets = new Uint32Array(128);
+    for (const id of order)offsets[(codes[id]>>shift)&127]++;
+    let sum = 0; for (let i = 0; i<128; i++) {const n = offsets[i]; offsets[i] = sum; sum+=n;}
+    for (const id of order)temp[offsets[(codes[id]>>shift)&127]++] = id;
+    [order, temp] = [temp, order];
+  }
+
+  return {codes,order,drawRanges:draw?.finish(count)??null};
+}
+export function globeSpatialPrimitiveOrder(packet, {preserveOwnerOrder = true} = {}) {
+  const count = packet.indices?packet.indices.length/3:packet.count;
+  if (!count)return new Uint32Array();
+  const {order} = sortGlobePrimitives(packet, count);
+  if (!preserveOwnerOrder)return order;
+  const rank = new Uint32Array(count), result = new Uint32Array(count);
+  for (let i = 0; i<count; i++) {rank[order[i]] = i; result[i] = i;}
+  for (let first = 0; first<count;) {
+    const owner = globePrimitiveOwner(packet, first); let end = first+1;
+    while (end<count&&globePrimitiveOwner(packet, end)===owner)end++;
+    if (end-first>1)result.subarray(first, end).sort((a, b) => rank[a]-rank[b]);
+    first = end;
+  }
+  return result;
+}
+export function buildGlobeSpatialIndex(packet,{leafSize=LEAF_SIZE,drawPolicy=null}={}) {
+  const count = packet.indices?packet.indices.length/3:packet.count;
+  if (!count)return {count:0, leafCount:0, order:new Uint32Array(), bounds:new Float64Array(), nodes:new Uint32Array(), owners:new Int32Array(), rootBounds:null};
+  const {codes,order,drawRanges}=sortGlobePrimitives(packet,count,drawPolicy),scratch=emptyBounds();
+  const rows = [], boxes = [], owners = []; let leafCount = 0;
+  function node(first, end, depth) {
+    const index = owners.length;
+    rows.push(first, end, 0); owners.push(-1); boxes.push(0, 0, 0, 0, 0, 0);
+    const bounds = emptyBounds(); let owner = -2;
+    const take = (childBounds, childOwner) => {extend(bounds, childBounds); owner = owner===-2?childOwner:owner===childOwner?owner:-1;};
+    if ((depth>=3&&end-first<=leafSize)||end-first===1) {
+      leafCount++;
+      for (let i = first; i<end; i++) {const id = order[i]; globePrimitiveBounds(packet, id, scratch); take(scratch, globePrimitiveOwner(packet, id));}
+    }else if (depth<MORTON_DEPTH) {
+      const shift = (MORTON_DEPTH-depth-1)*3;
+      for (let at = first; at<end;) {
+        const octant = (codes[order[at]]>>shift)&7;
+        let next = at+1; while (next<end&&((codes[order[next]]>>shift)&7)===octant)next++;
+        const child = node(at, next, depth+1); take(child.bounds, child.owner); at = next;
+      }
+    }else {
+      const middle = first+Math.floor((end-first)/2);
+      const a = node(first, middle, depth+1), b = node(middle, end, depth+1);
+      take(a.bounds, a.owner); take(b.bounds, b.owner);
+    }
+    rows[index*3+2] = owners.length; owners[index] = owner;
+    for (let axis = 0; axis<6; axis++)boxes[index*6+axis] = bounds[axis];
+    return {bounds, owner};
+  }
+  const root = node(0, count, 0);
+  return {count, leafCount, order, bounds:Float64Array.from(boxes), nodes:Uint32Array.from(rows), owners:Int32Array.from(owners),rootBounds:root.bounds,drawRanges};
+}
+
+export function walkGlobeSpatialLeaves(index, admit, visit, ownerVisible = null) {
+  const {nodes, bounds, owners} = index;
+  for (let i = 0; i<owners.length;) {
+    const at = i*3, escape = nodes[at+2], owner = owners[i];
+    if ((ownerVisible&&owner>=0&&!ownerVisible(owner))||!admit(bounds, i*6)) {i = escape; continue;}
+    if (escape===i+1&&visit(nodes[at], nodes[at+1], owner, i))return true;
+    i++;
+  }
+  return false;
+}
+export function globeSpatialUnion(boundsList) {
+  const bounds = emptyBounds(); let any = false;
+  for (const row of boundsList)if (row) {extend(bounds, row); any = true;}
+  return any?bounds:null;
+}
+
+/** Run in the packet Worker; GPU slices share the immutable point dictionary
+  * unless it exceeds the portable texture cap. No separate pick-grid packet.
+  */
+export function prepareGlobeSpatialPacket(packet, {outline = false} = {}) {
+  if (packet.indices) {
+    const spatial=buildGlobeSpatialIndex(packet,{drawPolicy:GLOBE_DRAW_RANGE_POLICY});
+    return {...packet, spatial, spatialBounds:spatial.rootBounds};
+  }
+  const parts = [], share = outline||packet.points.length/6<=1_000_000,batchSize=outline?8192:STROKE_BATCH_SIZE;
+  for (let first = 0; first<packet.count; first+=batchSize) {
+    const end = Math.min(packet.count, first+batchSize);
+    const part = share?globeStrokeRange(packet, first, end):compactGlobeStrokeRange(packet, first, end);
+    parts.push({first, end, packet:part, index:buildGlobeSpatialIndex(part,{drawPolicy:GLOBE_DRAW_RANGE_POLICY})});
+  }
+  return {...packet, spatialParts:parts, spatialBounds:globeSpatialUnion(parts.map(row => row.index.rootBounds))};
+}
+
+// Starts include a sentinel at count. Each drawable view is anchored to
+// one immutable leaf start; merged runs may extend across later leaves.
+export const globeDrawRangeCount=index=>index.drawRanges?index.drawRanges.starts.length-1:Number(index.count>0);
+export function globeDrawRangeStarts(index){return index.drawRanges?.starts??(index.count?Uint32Array.of(0,index.count):Uint32Array.of(0));}
+
+// Reject entire invisible subtrees, then examine every intersecting leaf,
+// including holes inside previously admitted coarse ranges. Output is in
+// original source order, never a new primitive buffer.
+export function appendGlobeVisibleDrawRanges(index,cull,out,offset=0,mask=null){
+  if(!index?.count||!index.rootBounds)return 0;
+  const tree=index.drawRanges;
+  let selected=0;
+  function append(first,end){
+    selected+=end-first;first+=offset;end+=offset;
+    if(out.length&&out.at(-1)===first)out[out.length-1]=end;else out.push(first,end);
+  }
+  if(!tree){
+    if(cull(index.rootBounds)&&(!mask||(typeof mask==='function'?mask(0):mask[1]>mask[0])))append(0,index.count);
+    return selected;
+  }
+  const {starts,nodes,bounds}=tree,callback=typeof mask==='function';
+  for(let id=0;id<nodes.length/3;){
+    const at=id*3,first=nodes[at],end=nodes[at+1],escape=nodes[at+2];
+    const allowed=mask&&!callback?mask[end]-mask[first]:end-first;
+    if(!allowed||!cull(bounds,id*6)){id=escape;continue;}
+    if(escape===id+1){if(!callback||mask(first))append(starts[first],starts[end]);}
+    else if(!callback&&allowed===end-first&&cull.contains?.(bounds,id*6)){append(starts[first],starts[end]);id=escape;continue;}
+    id++;
+  }
+  return selected;
+}
+
+// Merge short rejected gaps only when the estimated saved draw overhead
+// justifies their primitive cost. A per-batch extra-work budget prevents
+// a sparse view from turning into a large offscreen submission. Prefer the
+// cheapest gaps if there is not enough allowance to merge all candidates.
+export function mergeGlobeDrawGaps(ranges,maxGap,maxExtraRatio=GLOBE_DRAW_GAP_POLICY.maxExtraRatio,canMerge=null){
+  let selected=0,eligiblePrimitives=0;
+  for(let i=0;i<ranges.length;i+=2){
+    selected+=ranges[i+1]-ranges[i];
+    if(i){const gap=ranges[i]-ranges[i-1];if(gap<=maxGap&&(!canMerge||canMerge(ranges[i-1],ranges[i])))eligiblePrimitives+=gap;}
+  }
+  if(ranges.length<=2)return {submitted:selected,extra:0,savedDraws:0};
+  let allowance=Math.max(0,Math.floor(selected*maxExtraRatio)),merge=null;
+  if(eligiblePrimitives>allowance){
+    const candidates=[];
+    for(let i=2;i<ranges.length;i+=2){const gap=ranges[i]-ranges[i-1];if(gap<=maxGap&&(!canMerge||canMerge(ranges[i-1],ranges[i])))candidates.push({at:i,gap});}
+    merge=new Set();candidates.sort((a,b)=>a.gap-b.gap||a.at-b.at);
+    for(const row of candidates){if(row.gap>allowance)break;allowance-=row.gap;merge.add(row.at);}
+  }
+  let at=0,extra=0,savedDraws=0;
+  for(let i=0;i<ranges.length;i+=2){
+    const first=ranges[i],end=ranges[i+1],gap=at?first-ranges[at-1]:Infinity;
+    if(at&&gap<=maxGap&&(!canMerge||canMerge(ranges[at-1],first))&&(!merge||merge.has(i))){ranges[at-1]=end;extra+=gap;savedDraws++;}
+    else{ranges[at++]=first;ranges[at++]=end;}
+  }
+  ranges.length=at;return {submitted:selected+extra,extra,savedDraws};
+}
+
+// Prefix counts allow entire owner-hidden subtrees to be skipped, including
+// at the horizon, without scanning owners or primitives on camera movement.
+export function globeDrawMaskPrefix(flags){
+  const prefix=new Uint32Array(flags.length+1);
+  for(let i=0;i<flags.length;i++)prefix[i+1]=prefix[i]+Number(Boolean(flags[i]));
+  return prefix;
+}
+export function globeDrawOwnerMask(index,visible){
+  const tree=index.drawRanges;
+  if(!tree?.ownerOffsets||!tree.ownerIds)return null; // unknown is visible
+  const {starts,ownerOffsets,ownerIds}=tree,prefix=new Uint32Array(starts.length);
+  for(let i=0;i<starts.length-1;i++){
+    let allowed=0;
+    for(let at=ownerOffsets[i];at<ownerOffsets[i+1];at++){
+      const owner=ownerIds[at];
+      if(owner<0||visible(owner)){allowed=1;break;}
+    }
+    prefix[i+1]=prefix[i]+allowed;
+  }
+  return prefix.at(-1)===starts.length-1?null:prefix;
+}
+
+// The owner-filter identity changes only if this resource's actual block
+// membership changes, even if an unrelated owner's visibility was edited.
+export function createGlobeDrawOwnerFilter(parts,visibility){
+  let revision=-1,localRevision=-1,filter=null;
+  const relevant=visibility?.slotRevision?new Set():null;
+  if(relevant)for(const {index} of parts)for(const owner of index.drawRanges?.ownerIds??[])if(owner>=0)relevant.add(owner);
+  return ()=>{
+    if(!visibility)return null;
+    const nextRevision=visibility.revision();
+    if(nextRevision===revision)return filter;
+    revision=nextRevision;
+    if(relevant){
+      let local=0;for(const owner of relevant)local=Math.max(local,visibility.slotRevision(owner));
+      if(local===localRevision)return filter;
+      localRevision=local;
+    }
+    const masks=parts.map(({index})=>globeDrawOwnerMask(index,visibility.visible));
+    if(!masks.some(Boolean)){filter=null;return null;}
+    const blocked=[];
+    for(let p=0;p<parts.length;p++){
+      const mask=masks[p];if(!mask)continue;
+      const {index,offset=0}=parts[p],starts=globeDrawRangeStarts(index);
+      for(let i=0;i<starts.length-1;i++)if(mask[i+1]===mask[i]){
+        const first=starts[i]+offset,end=starts[i+1]+offset;
+        if(blocked.at(-1)===first)blocked[blocked.length-1]=end;else blocked.push(first,end);
+      }
+    }
+    if(filter&&blocked.length===filter.blocked.length&&blocked.every((value,i)=>value===filter.blocked[i]))return filter;
+    // Never bridge a completely hidden owner block, even when it is small.
+    function canMerge(first,end){
+      let lo=0,hi=blocked.length/2;
+      while(lo<hi){const mid=(lo+hi)>>1;if(blocked[mid*2+1]<=first)lo=mid+1;else hi=mid;}
+      return lo===blocked.length/2||blocked[lo*2]>=end;
+    }
+    filter={masks,blocked,canMerge};return filter;
+  };
+}
+
+// Cache selection and merged runs per immutable source batch. The culler
+// proves the prior decisions are still valid; otherwise recompute.
+export function createGlobeDrawSelection(parts,{visibility=null,maxGap=0,bounds=globeSpatialUnion(parts.map(row=>row.index.rootBounds))}={}){
+  const ranges=[],scratch=[],readFilter=createGlobeDrawOwnerFilter(parts,visibility);
+  let priorFilter=null,priorEnabled=null,priorCull=null,tracker=null,result=null;
+  function select(cull,enabled=true,externalFilter=null){
+    const filter=externalFilter??readFilter();
+    if(result&&enabled===priorEnabled&&filter===priorFilter&&
+      (!enabled||cull.sameFrameAs?.(priorCull)||tracker?.stableAgainst(cull))){
+      result.reused=true;result.changed=false;return result;
+    }
+    tracker=enabled&&(!cull.shouldTrack||cull.shouldTrack(priorCull))?cull.track?.(bounds)??null:null;
+    const admit=tracker??cull;
+    scratch.length=0;
+    if(enabled&&bounds&&(parts.length===1||admit(bounds))){
+      for(let i=0;i<parts.length;i++){
+        const {index,offset=0}=parts[i];
+        appendGlobeVisibleDrawRanges(index,admit,scratch,offset,filter?.masks[i]??null);
+      }
+    }
+    const merged=mergeGlobeDrawGaps(scratch,maxGap,GLOBE_DRAW_GAP_POLICY.maxExtraRatio,filter?.canMerge);
+    const changed=!result||ranges.length!==scratch.length||scratch.some((value,i)=>ranges[i]!==value);
+    if(changed){ranges.length=0;for(const value of scratch)ranges.push(value);}
+    priorFilter=filter;priorEnabled=enabled;priorCull=cull;
+    result={ranges,...merged,reused:false,changed};
+    return result;
+  }
+  return {select};
+}

@@ -39,6 +39,8 @@ function fallbackCopy(value, tone) {
 }
 
 function errorFallback(value) {
+  if (/추가 지도|지도 상세|지도 형상/u.test(value)) return '추가 지도 자료 불러오기 실패';
+  if (/지도.*(?:실패|못|열 수 없)/u.test(value)) return '지도 불러오기 실패';
   if (/잠금.*해제/u.test(value)) return '잠금 해제 후 다시 시도하세요';
   if (/자동저장.*(?:실패|못)/u.test(value)) return '자동저장 실패';
   if (/파일.*(?:불러오지 못|열 수 없|형식)/u.test(value)) return '파일을 불러오지 못했습니다';

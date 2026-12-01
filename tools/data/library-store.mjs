@@ -124,6 +124,36 @@ export async function storeGrwlMainstemEdition({root=defaultRoot,baselineRevisio
     }});
 }
 
+export async function storeReviewedHydroLakeEdition({root=defaultRoot,baselineRevision,manifest,binary}){
+  const {REVIEWED_HYDRO_LAKE_BASE_VERSION,REVIEWED_HYDRO_LAKE_VERSION}=await import('../gis/build-grwl-hydro.mjs');
+  const {manifestRoles,verifyPackedIndex}=await import('../checks/check-current-hydro-layout.mjs');
+  validateExpectedLibraryRevision(baselineRevision);
+  const receipt=manifest.sources?.reviewedLakeUpdates;
+  if(manifest.version!==REVIEWED_HYDRO_LAKE_VERSION||receipt?.packageVersion!==REVIEWED_HYDRO_LAKE_BASE_VERSION||
+    !Array.isArray(receipt.lakes)||!receipt.lakes.length||
+    binary.length!==manifest.container.bytes||contentHash(binary)!==manifest.container.sha256)
+    throw Error('Invalid reviewed Hydro lake edition');
+  for(const role of manifestRoles(manifest)){
+    if(contentHash(binary.subarray(role.offset,role.offset+role.bytes))!==role.sha256)
+      throw Error('Reviewed Hydro lake section differs');
+  }
+  verifyPackedIndex(manifest,binary);
+  const sourceRevision=git(root,['rev-parse','HEAD']);
+  return storeLocalViewerEdition({root,baselineRevision,sourceRevision,kind:'reviewed Hydro lake polygon',
+    prepare:read=>{
+      const base=JSON.parse(read('assets/data/hydro/v'+receipt.packageVersion+'/manifest.json'));
+      const {reviewedLakeUpdates,...inheritedSources}=manifest.sources;
+      if(base.container.sha256!==reviewedLakeUpdates.packageSha256||
+        !isDeepStrictEqual(base.sources,inheritedSources))
+        throw Error('Reviewed Hydro lake source baseline differs');
+      const path='assets/data/hydro/v'+manifest.version;
+      return new Map([
+        [path+'/manifest.json',Buffer.from(JSON.stringify(manifest,null,2)+'\n')],
+        [path+'/hydro.bin',binary],
+      ]);
+    }});
+}
+
 export async function storeBuiltinAffiliations({root=defaultRoot,updates}){
   const {buildBuiltinWorldAffiliationPublication}=await import('../build/build-builtin-world.mjs');
   return storeBuiltinWorldSelection({root,kind:'affiliation',
@@ -202,6 +232,53 @@ export async function storeArchivedTerritorialRestoration({root=defaultRoot,publ
     }});
   return {...stored,plan};
 }
+
+export async function storeReviewedNeAlignment({root=defaultRoot,baselineRevision,sourceBytes,receipts=[sourceBytes]}){
+  const {buildReviewedNeAlignment,assertReviewedBorderEdition}=await import('../build/reviewed-border-edition.mjs');
+  validateExpectedLibraryRevision(baselineRevision);
+  if(!baselineRevision||!Array.isArray(receipts)||!receipts.length||!receipts.every(Buffer.isBuffer))
+    throw Error('NE alignment requires an explicit baseline and reviewed evidence');
+  let plan;
+  const stored=storeLocalViewerEdition({root,baselineRevision,appRevision:libraryConfig(root).revision,
+    sourceRevision:git(root,['rev-parse','HEAD']),kind:'NE shared-boundary alignment',
+    prepare:(readBaseline,readBaselineFiles)=>{
+      const files=new Map(),plans=[];
+      const read=name=>files.get(name)??readBaseline(name);
+      const readFiles=names=>{
+        const result=readBaselineFiles(names.filter(name=>!files.has(name)));
+        for(const name of names)if(files.has(name))result.set(name,files.get(name));
+        return result;
+      };
+      for(const evidence of receipts){
+        const edition=buildReviewedNeAlignment({baseline:baselineRevision,readBaseline:read,readBaselineFiles:readFiles,
+          indexPath:'assets/data/builtin-world/generated/v1/index.json',sourceBytes:evidence});
+        assertReviewedBorderEdition(edition);
+        for(const [name,bytes] of edition.files)files.set(name,bytes);
+        plans.push(edition.plan);
+      }
+      plan=plans.length===1?plans[0]:{changed:[...new Set(plans.flatMap(item=>item.changed))],references:plans.map(item=>item.reference)};
+      return files;
+    }});
+  return {...stored,plan};
+}
+
+export async function storeReviewedSplineAlignment({root=defaultRoot,baselineRevision,receipts}){
+  const {buildReviewedSplineAlignment,assertReviewedBorderEdition}=await import('../build/reviewed-border-edition.mjs');
+  validateExpectedLibraryRevision(baselineRevision);
+  if(!baselineRevision||!Array.isArray(receipts)||!receipts.length||!receipts.every(Buffer.isBuffer))
+    throw Error('Spline alignment requires an explicit baseline and reviewed evidence');
+  let plan;
+  const stored=storeLocalViewerEdition({root,baselineRevision,sourceRevision:git(root,['rev-parse','HEAD']),
+    kind:'reviewed boundary spline',prepare:(readBaseline,readBaselineFiles)=>{
+      const edition=buildReviewedSplineAlignment({baseline:baselineRevision,readBaseline,readBaselineFiles,
+        indexPath:'assets/data/builtin-world/generated/v1/index.json',receipts});
+      assertReviewedBorderEdition(edition);
+      plan=edition.plan;
+      return edition.files;
+    }});
+  return {...stored,plan};
+}
+
 
 export async function storeLocalTerritorialRetirement({root=defaultRoot,retirement,engine,replacementSource}){
   const split=retirement?.kind==='split-us-minor-outlying-islands';
@@ -719,7 +796,8 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
     assertOriginalAuthoringSourceStorageChanges(raw,previous,{prefixes,readEvidence:readSourceEvidence});
     const metadataCorrection=retirementPlan?.mixed&&retirementPlan.metadataUpdates.get(raw.entityId);
     if(metadataCorrection){if(!isDeepStrictEqual(JSON.parse(newBytes(p)),metadataCorrection.afterDescriptor))throw Error('Territorial retirement: source differs from verified metadata-only correction');}
-    else assertHistoricalSourceStorageChanges(raw,previous,{prefixes,readEvidence:readSourceEvidence,getSourceSnapshot});
+    else assertHistoricalSourceStorageChanges(raw,previous,{prefixes,readEvidence:readSourceEvidence,getSourceSnapshot,
+      sourceDataRevision:pinnedRevision,readCandidateDescriptor:path=>JSON.parse(newBytes(path)),readPreviousDescriptor:path=>JSON.parse(oldBytes(path))});
   }
   const reviewScopes=['assets/data/territorial-entities','assets/data/builtin-world'];
   if(prefixes.some(p=>reviewScopes.some(s=>p===s||p.startsWith(s+'/')||s.startsWith(p+'/')))){

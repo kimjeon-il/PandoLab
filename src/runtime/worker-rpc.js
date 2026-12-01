@@ -1,3 +1,5 @@
+import { subscribeAbort } from './async-request.js';
+
 export const WORKER_RPC_PROTOCOL = 'pandolab-worker-rpc';
 export const WORKER_RPC_PROTOCOL_VERSION = 1;
 
@@ -41,7 +43,7 @@ function createWorkerRpcError({
   error.projectRevision = finiteRevision(projectRevision);
   error.retryable = retryable === true;
   if (outcomeUnknown) error.outcomeUnknown = true;
-  if(Array.isArray(missingGeometryRefs))error.missingGeometryRefs=missingGeometryRefs;
+  if (Array.isArray(missingGeometryRefs))error.missingGeometryRefs = missingGeometryRefs;
   if (error.category === WORKER_RPC_ERROR_CATEGORIES.CANCELLED || error.category === WORKER_RPC_ERROR_CATEGORIES.STALE_RESULT) {
     error.name = 'AbortError';
     error.cancelled = true;
@@ -114,7 +116,7 @@ export function createWorkerRpcClient({
   function cleanupPending(entry) {
     if (!entry) return;
     if (entry.timeoutHandle != null) clearSchedule(entry.timeoutHandle);
-    entry.signal?.removeEventListener?.('abort', entry.abortHandler);
+    entry.detachAbort?.();
     pending.delete(entry.requestId);
   }
 
@@ -163,6 +165,14 @@ export function createWorkerRpcClient({
         && decoded.payload.total === entry.progress.total && Number.isInteger(completed)
         && completed > entry.progressCompleted && completed <= entry.progress.total) {
         entry.progressCompleted = completed; entry.renewTimeout?.();
+      }
+      if (entry?.onRequestEvent && decoded.projectRevision===entry.projectRevision) {
+        try {
+          if (entry.onRequestEvent(decoded)===true) entry.renewTimeout?.();
+        } catch (error) {
+          handleCrash('PL-WORKER-RPC-MESSAGEERROR', error?.message || 'Worker request event failed.');
+          return;
+        }
       }
       onEvent(decoded);
       return;
@@ -306,7 +316,10 @@ export function createWorkerRpcClient({
     transfer = [],
     metadata = null,
     progress = null,
+    onRequestEvent = null,
   } = {}) {
+    if (onRequestEvent!==null && typeof onRequestEvent!=='function')
+      throw new TypeError('Worker request event callback must be a function.');
     if (progress && (!text(progress.operation) || !Number.isSafeInteger(progress.total) || progress.total <= 0))
       throw new TypeError('Worker progress requires an operation and a positive finite total.');
     const resolvedOperation = text(operation);
@@ -358,9 +371,10 @@ export function createWorkerRpcClient({
       timeoutHandle: null,
       progress: progress ? { operation: progress.operation, total: progress.total } : null,
       progressCompleted: 0,
+      onRequestEvent,
       timeoutVersion: 0,
       signal,
-      abortHandler: null,
+      detachAbort: null,
     };
     pending.set(resolvedRequestId, entry);
     metrics.submitted += 1;
@@ -388,8 +402,11 @@ export function createWorkerRpcClient({
       entry.renewTimeout();
     }
     if (signal) {
-      entry.abortHandler = () => cancel(entry.requestId, 'aborted');
-      signal.addEventListener('abort', entry.abortHandler, { once: true });
+      entry.detachAbort = subscribeAbort(signal, () => cancel(entry.requestId, 'aborted'));
+      if (signal.aborted) {
+        cancel(entry.requestId, 'aborted');
+        return promise;
+      }
     }
 
     try {

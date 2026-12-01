@@ -50,7 +50,7 @@
   border-color: transparent;
 }
 
-.app-root[data-layout="mobile"] .surface-header button {
+.app-root[data-layout="mobile"] .workspace-surface > .surface-header button {
   padding: 0;
 }
 
@@ -338,7 +338,27 @@ body.map-sheet-dragging {
   pointer-events: auto;
 }
 
-[data-layout="mobile"] .surface-header {
+[data-layout="mobile"] .workspace-surface > .surface-header {
   border-bottom: 0;
   padding-block: 0;
+}
+
+.ui-surface-title {
+  margin: 0;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--ui-font-title);
+  font-weight: var(--ui-weight-bold);
+  line-height: var(--design-line-title);
+  overflow-wrap: anywhere;
+}
+
+.ui-floating-surface > .surface-body.ui-scroll-surface {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
 }

@@ -11,32 +11,26 @@ export function createCameraNavigation() {
   }
 
   function panMapViewBy(dx, dy) {
-    return dependencies.rendering.mapRenderer.panBy(dx,dy);
-  }
-
-  function dragMapBy(dx, dy) {
-    if (dependencies.mapView.mapHost?.isReady?.() && typeof dependencies.mapView.mapHost.dragBy === 'function') {
-      return dependencies.mapView.mapHost.dragBy(dx, dy, { animate: false });
-    }
-    return panMapViewBy(dx, dy);
+    return dependencies.rendering.mapRenderer.panBy(dx, dy);
   }
 
   function fitMapToFeature(feature) {
-    const safe=dependencies.mapView.projectionLayoutMetrics().safe;
-    if(feature?.geometry||feature?.type==='FeatureCollection')dependencies.rendering.mapRenderer.fitGeometry(feature,safe);
-    else if(feature?.__awBounds?.length===4&&feature.__awBounds.every(Number.isFinite)){
-      const [west,south,east,north]=feature.__awBounds;
-      dependencies.rendering.mapRenderer.fitMapBounds([[west,south],[east,north]],safe);
+    const safe = dependencies.mapView.projectionLayoutMetrics().safe;
+    if (feature?.geometry||feature?.type==='FeatureCollection')dependencies.rendering.mapRenderer.fitGeometry(feature, safe);
+    else if (feature?.__awBounds?.length===4&&feature.__awBounds.every(Number.isFinite)) {
+      const [west, south, east, north] = feature.__awBounds;
+      dependencies.rendering.mapRenderer.fitMapBounds([[west, south], [east, north]], safe);
     }else return;
     dependencies.domains.renderingDomain.invalidateView('focus-object');
   }
 
   function focusCoordinate(coord, zoom = null) {
     if (!(0, dependencies.countries.validLabelAnchor)(coord)) return;
-    const state=dependencies.projectState.state,view=state.view;
-    state.view={...view,globeRotation:[-Number(coord[0]),-Number(coord[1]),0],zoom:zoom??view.zoom};
-    (0, dependencies.mapView.syncMapHostFromState)();
-    dependencies.domains.renderingDomain?.invalidateView?.('focus-coordinate');
+    const view = dependencies.projectState.state.view;
+    dependencies.rendering.mapRenderer.syncCameraFromState({
+      globeRotation: [-Number(coord[0]), -Number(coord[1]), 0], zoom: zoom ?? view.zoom,
+    });
+    dependencies.domains.renderingDomain.invalidateView('focus-coordinate');
   }
 
   function selectObjectSearchItem(group, id, { mode = 'replace', range = false, orderedRefs = [] } = {}) {
@@ -67,11 +61,11 @@ export function createCameraNavigation() {
   return Object.freeze({
     connect,
 
-    get panMapViewBy() { return panMapViewBy; },
-    get dragMapBy() { return dragMapBy; },
-    get focusCoordinate() { return focusCoordinate; },
-    get fitMapToFeature() { return fitMapToFeature; },
-    get resetView() { return resetView; },
-    get selectObjectSearchItem() { return selectObjectSearchItem; },
+    panMapViewBy,
+    dragMapBy:panMapViewBy,
+    focusCoordinate,
+    fitMapToFeature,
+    resetView,
+    selectObjectSearchItem,
   });
 }

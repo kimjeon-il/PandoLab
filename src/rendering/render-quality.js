@@ -31,7 +31,7 @@ export function createRenderQuality() {
   function syncResolvedInteractionStyle({ redraw = false } = {}) {
     dependencies.rendering.mapRenderer.setInteractionStyle?.(dependencies.preferences.resolvedInteractionStyle);
     if (redraw) {
-      dependencies.domains.renderingDomain?.invalidateSelectionStyle?.('selection-style');
+      dependencies.domains.renderingDomain?.invalidateSelection?.('selection-style');
     }
     return dependencies.preferences.resolvedInteractionStyle;
   }
@@ -39,7 +39,10 @@ export function createRenderQuality() {
   function applyMapAppearanceChange({ reason = 'user-preferences', rerender = true } = {}) {
     syncResolvedInteractionStyle({ redraw: rerender });
     dependencies.rendering.mapRenderer.invalidateCountryPalette({ base: true, emphasis: true }, reason);
-    if (rerender) dependencies.domains.renderingDomain.invalidateBaseScene(reason);
+    if (rerender) {
+      const domain = dependencies.domains.renderingDomain;
+      domain.invalidateOverlayStyle(reason);
+    }
   }
 
   function initializeRenderQualityController() {
@@ -47,7 +50,6 @@ export function createRenderQuality() {
       deviceMemory: navigator.deviceMemory,
       hardwareConcurrency: navigator.hardwareConcurrency,
       saveData: navigator.connection?.saveData === true,
-      devicePixelRatio: window.devicePixelRatio || 1,
     }));
 
     (currentRenderQuality = renderQualityController.profile());
@@ -59,10 +61,10 @@ export function createRenderQuality() {
     connect,
     initializeRenderQualityController,
     applyMapAppearanceChange,
-    get applyAdaptiveRenderQuality() { return applyAdaptiveRenderQuality; },
+    applyAdaptiveRenderQuality,
     get currentRenderQuality() { return currentRenderQuality; },
-    get queueAdaptiveRenderQualityRefresh() { return queueAdaptiveRenderQualityRefresh; },
+    queueAdaptiveRenderQualityRefresh,
     get renderQualityController() { return renderQualityController; },
-    get syncResolvedInteractionStyle() { return syncResolvedInteractionStyle; },
+    syncResolvedInteractionStyle,
   });
 }

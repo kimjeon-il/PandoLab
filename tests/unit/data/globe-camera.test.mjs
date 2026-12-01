@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createGlobeCamera } from '../../../src/rendering/globe-camera.js';
+import {createGlobeCamera, globeVector} from '../../../src/rendering/globe-camera.js';
+import {createGlobeViewerInput} from '../../../src/map/globe-viewer-input.js';
 
 const viewport = { width: 900, height: 650 };
 const view = { center: [179, 25], zoom: 2, bearing: 18, pitch: 15, roll: 2 };
@@ -65,4 +66,183 @@ test('the viewport bounds include visible locations across the date line and sta
     const unwrapped=lon+360*Math.round(((west+east)/2-lon)/360);
     assert.ok(unwrapped>=west&&unwrapped<=east&&lat>=south&&lat<=north);
   }
+});
+
+test('label collision grid keeps the retained gap rule across cell boundaries', async () => {
+  const {placeGlobeLabels}=await import('../../../src/rendering/three-globe-labels.js');
+  const camera={view:{zoom:4},frame:{eye:[2,2,0]},projectVisibleCoordinate:([x])=>[x,64]};
+  const base={place:true,width:56,height:56};
+  const candidates=[
+    {...base,key:'first',coordinate:[57,0]},
+    {...base,key:'overlap-gap',coordinate:[70,0]},
+    {...base,key:'clear',coordinate:[90,0]},
+  ];
+  const ordinary=placeGlobeLabels(candidates,camera,{width:128,height:128},new Set());
+  assert.deepEqual(ordinary.map(row=>row.key),['first','clear']);
+  const retained=placeGlobeLabels(candidates,camera,{width:128,height:128},new Set(['overlap-gap']));
+  assert.deepEqual(retained.map(row=>row.key),['first','overlap-gap','clear']);
+});
+
+test('atlas compaction repacks live runs without mixing place and country pages', async () => {
+  const {planGlobeAtlasPages}=await import('../../../src/rendering/three-globe-labels.js');
+  const run=(place,width,height)=>({page:{place},width,height});
+  const plan=planGlobeAtlasPages([run(false,40,32),run(false,24,32),run(true,64,32)],64);
+  assert.equal(plan.length,2);
+  assert.deepEqual(plan[0].placements.map(row=>[row.x,row.y]),[[0,0],[40,0]]);
+  assert.equal(plan[1].place,true);
+  assert.equal(planGlobeAtlasPages([run(false,65,20)],64),null);
+});
+
+test('range culling preserves visible date-line and polar bounds and stroke padding', async () => {
+  const {createGlobeRangeCuller}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const pointBounds=coordinate=>{const v=globeVector(coordinate);return [...v,...v];};
+  const viewport={width:800,height:600};
+  const dateLine=createGlobeCamera({center:[179.9,0],zoom:5},viewport);
+  const visible=createGlobeRangeCuller(dateLine.frame,800,600);
+  assert.equal(visible(pointBounds([-179.9,0])),true);
+  assert.equal(visible(pointBounds([0,0])),false);
+  const polar=createGlobeCamera({center:[0,89.9],zoom:5},viewport);
+  assert.equal(createGlobeRangeCuller(polar.frame,800,600)(pointBounds([180,89.9])),true);
+  const frame={eye:[2,0,0],right:[0,1,0],up:[0,0,1],forward:[-1,0,0],focal:100,center:[50,50]};
+  const edge=[1,.55,0,1,.55,0];
+  assert.equal(createGlobeRangeCuller(frame,100,100)(edge),false);
+  assert.equal(createGlobeRangeCuller(frame,100,100,6)(edge),true);
+  // A large triangle/chord can cross the viewport even when its vertices
+  // fall outside. The conservative bound must survive.
+  assert.equal(createGlobeRangeCuller(frame,100,100)([.8,-.8,-.1,1,.8,.1]),true);
+});
+
+
+test('label spatial selection preserves priority across the date line and defers off-screen measurements',async()=>{
+  const {createGlobeLabelSpatialIndex,orderGlobeLabels,placeGlobeLabels}=await import('../../../src/rendering/three-globe-labels.js');
+  const {createGlobeRangeCuller}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const camera=createGlobeCamera({center:[179.9,0],zoom:5},viewport);
+  const rows=orderGlobeLabels([
+    {key:'near-city',place:true,priority:10,coordinate:[-179.9,0]},
+    {key:'far-country',area:.01,shortSide:30,coordinate:[0,0]},
+    {key:'hidden',area:.1,shortSide:30,coordinate:[179.9,0],visible:false},
+    {key:'near-country',area:.01,shortSide:30,coordinate:[179.9,0]},
+  ]);
+  const index=createGlobeLabelSpatialIndex(rows),visible=index.query(createGlobeRangeCuller(camera.frame,viewport.width,viewport.height));
+  assert.deepEqual(visible.map(row=>row.key),['near-country','near-city']);
+  assert.ok(visible.every(row=>Array.isArray(row.vector)));
+  const measured=[];
+  placeGlobeLabels(visible,camera,viewport,new Set(),null,row=>{measured.push(row.key);return {width:56,height:56};});
+  assert.ok(measured.includes('near-country'));assert.ok(!measured.includes('far-country'));assert.ok(!measured.includes('hidden'));
+});
+
+test('label dirty rectangles merge adjacent updates and dynamic batches shrink without losing rows',async()=>{
+  const {mergeLabelTextureRects,labelInstanceCapacity}=await import('../../../src/rendering/three-globe-labels.js');
+  assert.deepEqual(mergeLabelTextureRects([
+    {x:0,y:4,width:2,height:1},{x:0,y:5,width:2,height:2},{x:20,y:30,width:10,height:10},
+  ]),[{x:0,y:4,width:2,height:3},{x:20,y:30,width:10,height:10}]);
+  assert.equal(labelInstanceCapacity(0,5,2048),16);
+  assert.equal(labelInstanceCapacity(1024,350,2048),1024);
+  assert.equal(labelInstanceCapacity(1024,200,2048),256);
+  assert.equal(labelInstanceCapacity(0,1500,1500),1500);
+});
+
+
+test('SDF transform consumes a single-channel mask and preserves signed distances',async()=>{
+ const {distanceMask}=await import('../../../src/rendering/globe-label-sdf.js');
+ const mask=Uint8Array.of(0,0,0,0,255,0,0,0,0);
+ const field=distanceMask(mask,3,3,7);
+ assert.equal(field.length,9);
+ assert.ok(field[4]>127);assert.ok(field[0]<127);
+ assert.equal(field[1],field[3]);assert.equal(field[5],field[7]);
+});
+
+test('SDF retains coverage on both sides of a fractional glyph edge',async()=>{
+ const {distanceMask}=await import('../../../src/rendering/globe-label-sdf.js');
+ const edge=Uint8Array.of(0,32,96,127,128,159,223,255);
+ const sdf=distanceMask(edge,edge.length,1,10);
+ assert.deepEqual([...sdf.slice(3,5)],[127,128]);
+ assert.ok(sdf.every((value,i)=>i===0||sdf[i-1]<value));
+ const binary=distanceMask(edge.map(value=>value<128?0:255),edge.length,1,10);
+ assert.notDeepEqual(sdf,binary);
+});
+
+test('single-channel hydro upload rectangles merge only compatible changed slots',async()=>{
+ const {globeHydroTextureRects}=await import('../../../src/rendering/three-globe-surface.js');
+ assert.deepEqual(globeHydroTextureRects(new Set([1,2,5,6,11]),4),[
+  {x:1,y:0,width:2,height:2},{x:3,y:2,width:1,height:1},
+ ]);
+});
+
+
+test('accepted map camera state is published before temporal presentation listeners',async()=>{
+ const {createMapPresentationSession}=await import('../../../src/rendering/map-presentation-session.js');
+ const order=[],session=createMapPresentationSession({
+  getGeneration:()=>1,getContextRevision:()=>0,isDisposed:()=>false,
+  getReadiness:()=>({mapReady:true}),invalidateFrame:()=>{},prepareContentKey:()=> 'world',
+  isProjectBlocked:()=>false,isRecoveryFrameAdmissible:()=>true,waitForCanonicalFrame:()=>Promise.resolve(true),
+ });
+ const token=session.beginTemporalViewTransition(()=>true,()=>order.push('presented'));
+ await session.prepareTemporalCountrySource([]);
+ session.admitTemporalViewTransition(token);
+ const frame={frameId:1,projectGeneration:1};
+ session.markTemporalFrame(frame);
+ assert.equal(session.commitVisualFrame(frame,()=>order.push('published-camera')),true);
+ assert.deepEqual(order,['published-camera','presented']);
+ session.dispose();
+});
+
+test('globe gesture owner publishes one movement lifecycle for an explicit pan', () => {
+  const events = [], controller = new AbortController();
+  let camera = {frame:{center:[10,20]},drag(from,to){events.push(['drag',from,to]);return this;}};
+  const input = createGlobeViewerInput({
+    getCamera:()=>camera,getViewport:()=>viewport,setCamera:value=>{camera=value;},
+    invalidate:()=>{},beforeMovement:()=>events.push('before'),
+    onMovementStart:()=>events.push('start'),onMovementEnd:()=>events.push('end'),
+    signal:controller.signal,
+  });
+  const offStart=input.subscribeInput('movestart',()=>events.push(['movestart',input.isMoving()]));
+  input.subscribeInput('moveend',()=>events.push(['moveend',input.isMoving()]));
+  assert.equal(input.panBy(3,-4),true);
+  assert.deepEqual(events,['before',['movestart',true],'start',['drag',[10,20],[13,16]],['moveend',false],'end']);
+  assert.equal(input.isMoving(),false);
+  offStart();
+  camera=null;
+  assert.equal(input.panBy(1,1),false);
+  controller.abort();
+  input.dispose();
+});
+
+test('pointer gestures settle on elapsed time even after a long deferred render',t=>{
+ const oldMatchMedia=Object.getOwnPropertyDescriptor(globalThis,'matchMedia');
+ Object.defineProperty(globalThis,'matchMedia',{configurable:true,writable:true,value:()=>({matches:false})});
+ t.after(()=>{if(oldMatchMedia)Object.defineProperty(globalThis,'matchMedia',oldMatchMedia);else delete globalThis.matchMedia;});
+ let now=1000;
+ t.mock.method(performance,'now',()=>now);
+ const events=[],handlers=new Map(),controller=new AbortController();
+ let current={frame:{center:[450,325]},drag(from,to){events.push(['drag',from,to]);return this;}};
+ const input=createGlobeViewerInput({
+  getCamera:()=>current,getViewport:()=>viewport,setCamera:value=>{current=value;},
+  invalidate:()=>{},beforeMovement:()=>{},onMovementStart:()=>{},onMovementEnd:()=>{},
+  signal:controller.signal,
+ });
+ t.after(()=>{controller.abort();input.dispose();});
+ input.subscribeInput('movestart',()=>events.push('start'));
+ input.subscribeInput('moveend',()=>events.push('end'));
+ input.subscribeInput('click',()=>events.push('click'));
+ input.attach({addEventListener(type,callback){handlers.set(type,callback);},
+  getBoundingClientRect:()=>({left:0,top:0}),setPointerCapture(){}});
+ const send=(type,x,y)=>handlers.get(type)({type,pointerId:1,button:0,clientX:x,clientY:y});
+ send('pointerdown',450,325);
+ now+=16;send('pointermove',466,325);
+ now+=16;send('pointermove',482,325);
+ now+=1;send('pointerup',482,325);
+ assert.equal(input.isMoving(),true);
+ now+=32;input.advanceInertia();
+ assert.equal(input.isMoving(),true);
+ now+=2000;input.advanceInertia();
+ assert.equal(input.isMoving(),false);
+ assert.deepEqual(events.filter(row=>typeof row==='string'),['start','end']);
+ send('pointerdown',450,325);
+ now+=16;send('pointermove',470,325);
+ send('pointercancel',470,325);
+ assert.equal(input.isMoving(),false);
+ assert.deepEqual(events.filter(row=>typeof row==='string'),['start','end','start','end']);
+ send('pointerdown',450,325);send('pointerup',450,325);
+ assert.deepEqual(events.filter(row=>typeof row==='string'),['start','end','start','end','click']);
 });

@@ -3,8 +3,8 @@ export function hydroDisplayName(value, fallback) {
     if (/^미명명 수계(?:\s+\d+)?$/.test(name)) return fallback;
     return name || fallback;
   }
-import { resolveTerritorialColor } from "./color-adapter.js";
-import {createTerritorialScopeResolver} from "../document/territorial-scope.js";
+import { resolveTerritorialColor } from './color-adapter.js';
+import { createTerritorialScopeResolver } from '../document/territorial-scope.js';
 /** ObjectPresentation: extracted application responsibility.
  * Dependencies are explicitly wired once by the composition modules.
  * Mutable bindings stay local; exported accessors retain live identity.
@@ -12,8 +12,6 @@ import {createTerritorialScopeResolver} from "../document/territorial-scope.js";
 export function createObjectPresentation() {
   let dependencies;
   let territorialScope;
-  let distributionVisibilityRevision;
-  let distributionRenderRowCache;
   let LAYER_GROUP_KEYS;
   let LAYER_SEARCH_GROUP_KEYS;
   let layerGroupNames;
@@ -89,27 +87,12 @@ export function createObjectPresentation() {
   }
 
   function initializeTerritorialScope() {
-    if(territorialScope)throw new Error('Territorial read model already initialized');
+    if (territorialScope)throw new Error('Territorial read model already initialized');
     (territorialScope = createTerritorialScopeResolver({
       entityRepository: dependencies.territorialModel.entityRepository,
       clipper: () => dependencies.platform.polygonClipping,
     }));
 
-    (distributionVisibilityRevision = 0);
-
-    (distributionRenderRowCache = {
-      layers: null,
-      entries: null,
-      countries: null,
-      countryGeometryRevision: -1,
-      territorialUnits: null,
-      renderMode: '',
-      selectedLayerId: '',
-      visibilityRevision: -1,
-      rows: [],
-      rebuildCount: 0,
-      buildMs: 0,
-    });
   }
 
   function initializeObjectPresentationModel() {
@@ -146,9 +129,6 @@ export function createObjectPresentation() {
     get LAYER_SEARCH_GROUP_KEYS() { return LAYER_SEARCH_GROUP_KEYS; },
     get defaultGenericFeatureColor() { return defaultGenericFeatureColor; },
     get distributionColor() { return distributionColor; },
-    get distributionRenderRowCache() { return distributionRenderRowCache; },
-    get distributionVisibilityRevision() { return distributionVisibilityRevision; },
-    set distributionVisibilityRevision(value) { distributionVisibilityRevision = value; },
     get expandedMapDisplayGroups() { return expandedMapDisplayGroups; },
     get genericFeatureColor() { return genericFeatureColor; },
     get genericFeatureName() { return genericFeatureName; },

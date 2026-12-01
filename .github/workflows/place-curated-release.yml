@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout exactly this places revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           persist-credentials: true
           fetch-depth: 0
@@ -29,7 +29,7 @@ jobs:
           set -euo pipefail
           test "$(git ls-remote origin refs/heads/work/active | cut -f1)" = "$GITHUB_SHA"
           node --input-type=module -e 'import assert from "node:assert/strict"; import {libraryConfig} from "./tools/data/library-context.mjs"; const pin=libraryConfig(); assert.equal(pin.repository,"kimjeon-il/PandoLab-Data"); assert.match(process.env.DATA_REVISION,/^(?!0{40}$)[a-f0-9]{40}$/); assert.equal(pin.revision,process.env.DATA_REVISION)'
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: kimjeon-il/PandoLab-Data
           ref: work/active
@@ -45,12 +45,12 @@ jobs:
           test "$(git -C .library-data/repository rev-parse HEAD)" = "$DATA_REVISION"
           node tools/data/library-data.mjs
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: 11.19.0
           run_install: false
       - name: Setup Node from repository pin
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -62,7 +62,7 @@ jobs:
           node tools/data/report-paths.mjs reports/map-analysis/corpus/gazetteer-v1/sources/cities500.source.json read
           node tools/data/report-paths.mjs reports/map-analysis/corpus/gazetteer-v1/runtime/manifest.json read
           node tools/data/report-paths.mjs reports/map-analysis/corpus/gazetteer-v1/runtime/records read
-      - name: Generate population tiers and neighbourhood weights only
+      - name: Generate population ranks and multi-stage spatial city tiles
         run: node tools/build/build-place-runtime.mjs
       - name: Verify deterministic generation and approved records
         run: |-
@@ -78,7 +78,11 @@ jobs:
             assert.equal(p.entries["1835848"].populationTier,1);
             assert.equal(p.entries["1835235"].populationTier,1);
             assert(p.entries["1835848"].priority>p.entries["1835235"].priority);
-            console.log(JSON.stringify({count:p.approvedCount,neighbours:p.neighbourhoodCandidateCount,
+            assert.equal(a.spatialPartition?.schema,"pando-place-spatial-partition-v1");
+            assert.equal(a.spatialPartition?.sourceRecordCount,p.approvedCount);
+            assert.deepEqual(a.stages.map(({id,minZoom,columns,rows})=>[id,minZoom,columns,rows]),[[0,0,8,8],[1,4.5,16,16],[2,7,32,32]]);
+            assert.equal(Object.keys(a.shards).length,a.spatialPartition.shards);
+            console.log(JSON.stringify({count:p.approvedCount,spatialPages:a.spatialPartition.totalPages,shards:a.spatialPartition.shards,neighbours:p.neighbourhoodCandidateCount,
               seoul:p.entries["1835848"],daejeon:p.entries["1835235"]}));
           '
       - name: Store and pin only completed city data; never merge main
@@ -92,11 +96,13 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           test "$(git ls-remote origin refs/heads/work/active | cut -f1)" = "$GITHUB_SHA"
           node --input-type=module <<'JS'
+          import fs from 'node:fs';
           import {storeLibraryData} from './tools/data/library-store.mjs';
+          const directory='assets/data/places';
+          const manifest=JSON.parse(fs.readFileSync(directory+'/manifest.json','utf8'));
+          const shards=Object.values(manifest.shards).map(row=>directory+'/'+row.url);
           storeLibraryData({push:true,expectedRevision:process.env.DATA_REVISION,expectedBranch:'work/active',expectedAppBranch:'work/active',prefixes:[
-            'assets/data/places/reviewed-records-v1.json',
-            'assets/data/places/places-v1.bin',
-            'assets/data/places/manifest.json',
+            directory+'/reviewed-records-v1.json',...shards,directory+'/manifest.json',
           ]});
           JS
           git add -- config/library-data.json

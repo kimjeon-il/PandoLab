@@ -40,19 +40,14 @@ export function renderQualityProfile(tier, {
   revision = 0,
   metrics = {},
   reason = '',
-  devicePixelRatio = 1,
 } = {}) {
   const normalized = normalizedTier(tier);
-  const nativeDpr=Number(devicePixelRatio);
-  const admittedDpr=Number.isFinite(nativeDpr)&&nativeDpr>0?nativeDpr:1;
-  // Only live Viewer consumers own quality fields. Old mesh LOD, GPU upload
-  // and cache budgets do not change the base globe.
+  // The tier informs label admission; geometry and framebuffer resolution
+  // are owned by their respective renderer policies.
   return Object.freeze({
     tier:normalized,
     phase:phase==='interaction'?'interaction':'settle',
     revision:Number(revision)||0,
-    labelCandidateLimit:{coarse:128,medium:256,high:512}[normalized],
-    dprCap:admittedDpr,
     metrics:Object.freeze({
       p95FrameMs:Number(metrics.p95FrameMs)||0,
       p99FrameMs:Number(metrics.p99FrameMs)||0,
@@ -66,7 +61,6 @@ export function createAdaptiveRenderQualityController({
   deviceMemory = null,
   hardwareConcurrency = null,
   saveData = false,
-  devicePixelRatio = 1,
   evaluationWindow = 20,
   degradeWindows = 2,
   upgradeWindows = 6,
@@ -85,7 +79,7 @@ export function createAdaptiveRenderQualityController({
   let longFrameCount = 0;
   const frameSamples = [];
   const maximumTierIndex = 2;
-  let memoryPressure=false, stableActiveMs=0, windowActiveMs=0;
+  let memoryPressure = false, stableActiveMs = 0, windowActiveMs = 0;
 
   function metrics() {
     return {
@@ -96,8 +90,7 @@ export function createAdaptiveRenderQualityController({
   }
 
   function profile() {
-    return renderQualityProfile(tier, { phase, revision, metrics: metrics(), reason: lastReason,
-      devicePixelRatio });
+    return renderQualityProfile(tier, { phase, revision, metrics: metrics(), reason: lastReason });
   }
 
   function changeTier(nextTier, reason) {
@@ -111,7 +104,7 @@ export function createAdaptiveRenderQualityController({
     lastReason = String(reason || 'runtime-frame-budget');
     overBudgetWindows = 0;
     underBudgetWindows = 0;
-    stableActiveMs=0; windowActiveMs=0;
+    stableActiveMs = 0; windowActiveMs = 0;
     return true;
   }
 
@@ -121,7 +114,7 @@ export function createAdaptiveRenderQualityController({
     phase = normalized;
     revision += 1;
     lastReason = String(reason || normalized);
-    if(phase==='settle')promoteIfStable();
+    if (phase==='settle')promoteIfStable();
     return true;
   }
 
@@ -139,29 +132,32 @@ export function createAdaptiveRenderQualityController({
       overBudgetWindows = 0;
       underBudgetWindows = 0;
     }
+    // A measured tier change affects label admission only; the former
+    // separate geometry-pressure signal no longer has a consumer.
     if (now() - lastChangeAt < changeCooldownMs) return false;
     stableActiveMs = comfortable ? stableActiveMs + windowActiveMs : 0;
     windowActiveMs = 0;
     const index = TIER_ORDER.indexOf(tier);
-    if(overBudgetWindows>=degradeWindows){
-      if(index>0)return changeTier(TIER_ORDER[index-1],'frame-p95-over-budget');
+    if (overBudgetWindows>=degradeWindows) {
+      if (index>0)return changeTier(TIER_ORDER[index-1],'frame-p95-over-budget');
     }
     return promoteIfStable();
   }
 
   function promoteIfStable() {
-    const index=TIER_ORDER.indexOf(tier);
+    const index = TIER_ORDER.indexOf(tier);
     if (phase === 'settle' && !memoryPressure && underBudgetWindows >= upgradeWindows
       && stableActiveMs >= 15000) {
-      if(index<maximumTierIndex)return changeTier(TIER_ORDER[index + 1],'frame-budget-stable');
+      if (index<maximumTierIndex)return changeTier(TIER_ORDER[index + 1],'frame-budget-stable');
     }
     return false;
   }
 
-  function recordFrame(durationMs, { frameIntervalMs=0,suspended=false,waiting=false,memoryPressure:pressure=false } = {}) {
-    if(suspended||waiting){stableActiveMs=0;windowActiveMs=0;underBudgetWindows=0;return false;}
-    memoryPressure=pressure;
-    const duration = Math.max(0, Number(durationMs) || 0,Number(frameIntervalMs)||0);
+  function recordFrame(durationMs, { frameIntervalMs = 0, suspended = false, waiting = false, moving = false, memoryPressure:pressure = false } = {}) {
+    if (suspended||(waiting&&!moving)) {stableActiveMs = 0; windowActiveMs = 0; underBudgetWindows = 0; return false;}
+    if (waiting) {stableActiveMs = 0; underBudgetWindows = 0;}
+    memoryPressure = pressure;
+    const duration = Math.max(0, Number(durationMs) || 0, Number(frameIntervalMs)||0);
     if (!duration) return false;
     windowActiveMs += duration;
     frameSamples.push(duration);

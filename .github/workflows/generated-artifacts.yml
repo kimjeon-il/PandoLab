@@ -4,6 +4,7 @@ on:
     branches:
       - work/active
     paths:
+      - .github/workflows/generated-artifacts.yml
       - src/**/native/**
       - src/rendering/workers/polygon-mesh-core.js
       - src/rendering/workers/polygon-raster-contract.js
@@ -64,14 +65,14 @@ jobs:
       emscripten_version: ${{ steps.scopes.outputs.emscripten_version }}
       emsdk_ref: ${{ steps.scopes.outputs.emsdk_ref }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
           fetch-depth: 0
       - name: Prepare pinned external library data
         uses: ./.github/actions/library-data
         if: github.ref != 'refs/heads/work/active' && inputs.scope != 'wasm'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
       - name: Read the declared place-report generation inputs
@@ -98,18 +99,18 @@ jobs:
       PANDO_ARTIFACT_WASM: ${{ needs.plan.outputs.wasm }}
       PANDO_ARTIFACT_BASE_SHA: ${{ github.event.before || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: true
           fetch-depth: 0
       - name: Prepare pinned external library data
         uses: ./.github/actions/library-data
         if: github.ref != 'refs/heads/work/active' && inputs.scope != 'wasm'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
       - name: Install pinned package manager only for selected data-family owners
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         if: needs.plan.outputs.wasm == 'true' || needs.plan.outputs.selected_families != '[]'
         with:
           version: ${{ needs.plan.outputs.pnpm_version }}
@@ -124,10 +125,12 @@ jobs:
         if: needs.plan.outputs.wasm == 'true'
         with:
           cmake-version: ${{ needs.plan.outputs.cmake_version }}
-      - name: Install compiler prerequisites only for WASM
+      - name: Use runner-provided Ninja for WASM
         if: needs.plan.outputs.wasm == 'true'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - uses: actions/checkout@v4
+        run: |
+          command -v ninja
+          ninja --version
+      - uses: actions/checkout@v5
         if: needs.plan.outputs.wasm == 'true'
         with:
           repository: emscripten-core/emsdk
@@ -178,7 +181,7 @@ jobs:
         run: node tools/build/package-shared-core-assets.mjs --build-dir assets/wasm --check
       - name: Retain verified source-matched WASM before guarded publication
         if: always() && needs.plan.outputs.wasm == 'true' && steps.verified_core.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: source-matched-core-${{ github.sha }}
           path: |
@@ -197,7 +200,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           node scripts/publish-generated-artifacts.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always() && steps.publish.outcome == 'success' && steps.publish.outputs.superseded != 'true'
         with:
           name: generated-artifacts-${{ steps.publish.outputs.result_sha }}

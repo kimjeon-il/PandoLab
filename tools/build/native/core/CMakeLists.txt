@@ -44,6 +44,9 @@ add_library(pandoeditor_core STATIC
     "${PANDOEDITOR_REPOSITORY_ROOT}/src/document/native/src/timeline-storage.cpp"
     "${PANDOEDITOR_REPOSITORY_ROOT}/src/data/native/src/losslessjson.cpp"
     "${PANDOEDITOR_REPOSITORY_ROOT}/src/data/native/src/projectcodec.cpp"
+    "${PANDOEDITOR_REPOSITORY_ROOT}/src/data/native/src/projectcodec-write.cpp"
+    "${PANDOEDITOR_REPOSITORY_ROOT}/src/data/native/src/projectcodec-digest.cpp"
+    "${PANDOEDITOR_REPOSITORY_ROOT}/src/data/native/src/projectcodec-provenance.cpp"
     "${PANDOEDITOR_REPOSITORY_ROOT}/src/data/native/src/webstorage.cpp"
     "${PANDOEDITOR_REPOSITORY_ROOT}/src/document/native/src/document-session.cpp"
     "${PANDOEDITOR_REPOSITORY_ROOT}/src/document/native/src/gisexchange.cpp"
@@ -74,7 +77,6 @@ add_library(pandoeditor_core STATIC
   "${PANDOEDITOR_REPOSITORY_ROOT}/src/document/native/src/webcommands.cpp"
     "${PANDOEDITOR_REPOSITORY_ROOT}/src/document/native/src/webterritorial-source-codec.cpp"
     "${PANDOEDITOR_REPOSITORY_ROOT}/src/document/native/src/webterritorial-source-admission.cpp"
-    "${PANDOEDITOR_REPOSITORY_ROOT}/src/document/native/src/jobs.cpp"
     "${PANDOEDITOR_REPOSITORY_ROOT}/src/document/native/src/snapshot.cpp"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/version.cpp"
 )

@@ -27,7 +27,9 @@
     "deps:prepare": "node tools/data/worktree-storage.mjs --prepare-dependencies",
     "lint": "node scripts/run-application-checks.mjs --group=lint",
     "test:node": "node scripts/run-application-checks.mjs --group=node",
-    "test:browser": "node scripts/run-application-checks.mjs --group=browser"
+    "test:browser": "node scripts/run-application-checks.mjs --group=browser",
+    "verify:hardware": "node scripts/verify-hardware-navigation.mjs",
+    "audit:references": "node tools/checks/audit-references.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.62.1",

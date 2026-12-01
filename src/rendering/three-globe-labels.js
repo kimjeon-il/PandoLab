@@ -1,184 +1,774 @@
-import {referenceZoomPixelsPerDegree} from '../map/map-display-zoom.js';
-import {globeVector} from './globe-camera.js';
-import {territorialLabelPixelSize} from './label-layout.js';
+import { createGlobeDataTexture, createGlobeMesh, gpuResourceFootprint, createGlobeGpuResidency, disposeGlobeGpuResources, createGlobeTextureCopier } from './globe-gpu-resources.js';
+import { touchLruEntry, trimLruCount } from '../runtime/lru-cache.js';
+import { referenceZoomPixelsPerDegree } from '../map/map-display-zoom.js';
+import { globeVector } from './globe-camera.js';
+import { territorialLabelPixelSize } from './label-layout.js';
+import { renderCacheBudget } from './render-cache-budget.js';
+import { createGlobePacketIndex } from './globe-picking.js';
+import { createGlobeRangeCuller } from './globe-spatial-partition.js';
+import { createGlobeDistanceWorkspace } from './globe-label-sdf.js';
+import { createGlobeLabelRaster, globeLabelFont, globeLabelLineMetrics, globeLabelRasterRow, GLOBE_LABEL_FONT_PATH, GLOBE_LABEL_FONT_SIZE, GLOBE_LABEL_OUTLINE_RANGE, GLOBE_LABEL_PADDING } from './globe-label-raster.js';
+import { createGlobeLabelSdfTasks } from './globe-label-sdf-tasks.js';
 
-export const COUNTRY_LABEL_MIN_ZOOM=3;
-const fontSize=56, outlineRange=7, padding=outlineRange+2, atlasSize=2048;
+export const COUNTRY_LABEL_MIN_ZOOM = 3;
+const fontSize = GLOBE_LABEL_FONT_SIZE, outlineRange = GLOBE_LABEL_OUTLINE_RANGE, padding = GLOBE_LABEL_PADDING, atlasSize = 2048;
 
-export function placeGlobeLabels(candidates,camera,viewport,previous) {
-  const placed=[];
-  const scale=referenceZoomPixelsPerDegree(camera.view.zoom)*180/Math.PI;
-  for(const label of candidates){
-    if(label.visible===false||camera.view.zoom<(label.minZoom??-Infinity)||camera.view.zoom>(label.maxZoom??Infinity))continue;
-    const point=camera.projectVisibleCoordinate(label.coordinate);
-    if(!point)continue;
-    const normal=globeVector(label.coordinate), eye=camera.frame.eye;
-    const facing=normal.reduce((sum,value,axis)=>sum+value*eye[axis],-1)
-      /Math.hypot(...eye.map((value,axis)=>value-normal[axis]));
-    const retained=previous.has(label.key);
-    if(facing<(retained ? .14 : .20))continue;
-    const diameter=label.place?0:Math.sqrt(label.area)*scale;
-    if(!label.place&&diameter<(retained?5:7))continue;
-    const pixelSize=label.place?Math.min(20,12+Math.max(0,camera.view.zoom-4)*1.25)
-      :territorialLabelPixelSize(label.shortSide,camera.view.zoom);
-    const size=pixelSize/fontSize;
-    const [x,y]=point, left=x-(label.anchorX??label.width/2)*size, top=y-(label.anchorY??label.height/2)*size;
-    const right=left+label.width*size,bottom=top+label.height*size;
-    if(left<0||top<0||right>viewport.width||bottom>viewport.height)continue;
-    const gap=retained?0:3;
-    if(placed.some(row=>row.left<right+gap&&row.right>left-gap&&row.top<bottom+gap&&row.bottom>top-gap))continue;
-    placed.push({...label,left,right,top,bottom});
+// One Worker failure switches to local calculation; two consecutive local
+// failures stop automatic attempts until an explicit retry or project reset.
+export function createGlobeLabelSdfRecovery() {
+  let fallback = false, localFailures = 0, error = null;
+  return Object.freeze({
+    get fallback() {return fallback;},
+    get localFailures() {return localFailures;},
+    get error() {return error;},
+    fail(cause) {
+      if (error)return 'terminal';
+      if (!fallback) {fallback = true; return 'fallback';}
+      if (++localFailures<2)return 'retry';
+      error = cause instanceof Error?cause:new Error('Label SDF calculation failed', {cause});
+      return 'terminal';
+    },
+    succeed() {localFailures = 0;},
+    reset() {fallback = false; localFailures = 0; error = null;},
+  });
+}
+
+export function placeGlobeLabels(candidates, camera, viewport, previous, onGrid = null, measureLabel = null, stats = null, pixelBudget = Infinity, collisionHints=null) {
+  const placed = [], cells = new Map(), checked = new Uint32Array(candidates.length),placedByKey=collisionHints?new Map():null;
+  collisionHints?.next.clear();
+  let stamp = 0,usedPixels=0;
+  // Preserve greedy priority and hysteresis. Each pair is compared at most
+  // once, even when both labels cross several screen cells.
+  const cellSize = 64, columns = Math.floor(viewport.width/cellSize)+1;
+  function cellRange(left, top, right, bottom, visit) {
+    const x0 = Math.max(0, Math.floor(left/cellSize)),y0=Math.max(0,Math.floor(top/cellSize));
+    const x1 = Math.min(columns-1, Math.floor(right/cellSize));
+    const y1 = Math.min(Math.floor(viewport.height/cellSize),Math.floor(bottom/cellSize));
+    for (let y = y0; y<=y1; y++)for (let x = x0; x<=x1; x++)if (visit(y*columns+x))return true;
+    return false;
   }
+  const scale = referenceZoomPixelsPerDegree(camera.view.zoom)*180/Math.PI;
+  const eye = camera.frame.eye;
+  for (const label of candidates) {
+    if (label.visible===false||camera.view.zoom<(label.minZoom??-Infinity)||camera.view.zoom>(label.maxZoom??Infinity))continue;
+    const normal = label.vector??globeVector(label.coordinate);
+    const point = camera.projectVisibleVector?camera.projectVisibleVector(normal):camera.projectVisibleCoordinate(label.coordinate);
+    if (stats)stats.projectedCandidates++;
+    if (!point)continue;
+    const facing = (-1+normal[0]*eye[0]+normal[1]*eye[1]+normal[2]*eye[2])
+      /Math.hypot(eye[0]-normal[0],eye[1]-normal[1],eye[2]-normal[2]);
+    const retained = previous.has(label.key);
+    if (facing<(retained ? .14 : .20))continue;
+    const diameter = label.place?0:Math.sqrt(label.area)*scale;
+    if (!label.place&&diameter<(retained?5:7))continue;
+    const pixelSize = label.place?Math.min(20, 12+Math.max(0, camera.view.zoom-4)*1.25)
+      :territorialLabelPixelSize(label.shortSide, camera.view.zoom);
+    const size = pixelSize/fontSize;
+    // Font measurement is cheap and cached independently of SDF pixels.
+    // Never rasterize a rejected, hidden or off-screen candidate.
+    const measured = measureLabel?measureLabel(label):label;
+    const [x, y] = point, left = x-(measured.anchorX??measured.width/2)*size,top=y-(measured.anchorY??measured.height/2)*size;
+    const right = left+measured.width*size, bottom = top+measured.height*size;
+    if (left<0||top<0||right>viewport.width||bottom>viewport.height)continue;
+    const gap=retained?0:3;
+    const overlaps=row=>row.left<right+gap&&row.right>left-gap&&row.top<bottom+gap&&row.bottom>top-gap;
+    const hinted=placedByKey?.get(collisionHints?.previous.get(label.key));
+    if(hinted&&overlaps(hinted)){
+      collisionHints.next.set(label.key,hinted.key);
+      if(stats)stats.collisionHintHits=(stats.collisionHintHits??0)+1;
+      continue;
+    }
+    let blocker=null;
+    stamp++;
+    if (cellRange(left-gap, top-gap, right+gap, bottom+gap, key => {
+      for (const row of cells.get(key)??[]) {
+        if (checked[row.collisionIndex]===stamp) {if (stats)stats.duplicateCollisionSkips++; continue;}
+        checked[row.collisionIndex] = stamp; if (stats)stats.collisionComparisons++;
+        if(overlaps(row)){blocker=row;return true;}
+      }
+      return false;
+    })){if(blocker)collisionHints?.next.set(label.key,blocker.key);continue;}
+    const pixels=measured.width*measured.height;
+    if (usedPixels+pixels>pixelBudget) {if (stats)stats.pixelBudgetOmitted=(stats.pixelBudgetOmitted??0)+1;continue;}
+    usedPixels+=pixels;
+    const row = {...label, ...measured, left, right, top, bottom, collisionIndex:placed.length};
+    placed.push(row);placedByKey?.set(row.key,row);
+    cellRange(left, top, right, bottom, key => {
+      let bucket = cells.get(key);
+      if (!bucket) {bucket = []; cells.set(key, bucket);}
+      bucket.push(row); return false;
+    });
+  }
+  if (stats)stats.layoutPixels=usedPixels;
+  onGrid?.(cells, columns, cellSize);
   return placed;
+}
+
+export function createGlobeLabelSpatialIndex(rows) {
+  function spatialRows(rows){return rows.filter(row=>row.visible!==false&&Array.isArray(row.coordinate)&&row.coordinate.length===2&&
+    row.coordinate.every(Number.isFinite)&&Math.abs(row.coordinate[1])<=90).map(row=>{
+      const vector = row.vector??globeVector(row.coordinate);
+      return row.vector===vector&&row.bounds?row:{...row, vector, bounds:[...vector, ...vector]};
+    });
+  }
+  let indexed=spatialRows(rows),aliases=null,priorCull=null,tracker=null,visible=null;
+  const index=createGlobePacketIndex(indexed,row=>row.bounds);
+  function query(cull){
+    if(visible&&(cull.sameFrameAs?.(priorCull)||tracker?.stableAgainst(cull)))return visible;
+    tracker=(!cull.shouldTrack||cull.shouldTrack(priorCull))?cull.track?.()??null:null;
+    priorCull=cull;
+    const found=index.query(tracker??cull);
+    visible=aliases?found.map(row=>aliases.get(row.key)):found;
+    return visible;
+  }
+  function rebind(rows){
+    const next=spatialRows(rows);
+    if(next.length!==indexed.length||next.some((row,i)=>row.key!==indexed[i].key||row.coordinate[0]!==indexed[i].coordinate[0]||row.coordinate[1]!==indexed[i].coordinate[1]))return false;
+    aliases=new Map(next.map(row=>[row.key,row]));indexed=next;
+    visible=visible?.map(row=>aliases.get(row.key))??null;
+    return true;
+  }
+  return {get rows(){return indexed;},query,rebind};
 }
 
 const vertexShader=`
   attribute float instanceRow;
   uniform sampler2D boxes;
   uniform vec2 viewport;
-  uniform float capacity;
+  uniform float capacity, atlasSize;
   varying vec2 texCoord;
+  varying float texelsPerCssPixel;
   void main(){
     float row = (instanceRow + 0.5) / capacity;
     vec4 box = texture2D(boxes, vec2(0.25, row));
     vec4 uvRect = texture2D(boxes, vec2(0.75, row));
     vec2 pixel = mix(box.xy, box.zw, position.xy);
     texCoord = mix(uvRect.xy, uvRect.zw, position.xy);
+    texelsPerCssPixel = (uvRect.z - uvRect.x) * atlasSize / (box.z - box.x);
     gl_Position = vec4(2.0 * pixel.x / viewport.x - 1.0, 1.0 - 2.0 * pixel.y / viewport.y, 0.0, 1.0);
   }
 `;
 const fragmentShader=`
   uniform sampler2D atlas;
   uniform vec3 textColor, haloColor;
+  uniform float atlasSize;
   varying vec2 texCoord;
+  varying float texelsPerCssPixel;
   void main(){
-    float distance = texture2D(atlas,texCoord).r - 0.5;
-    float width = max(fwidth(distance), 0.001);
-    float ink = smoothstep(-0.5*width, 0.5*width, distance);
-    float halo = smoothstep(-0.5*width, 0.5*width, distance + width);
-    if (halo <= 0.0) discard;
-    gl_FragColor = vec4(mix(haloColor,textColor,ink),halo);
+    float distanceCss = (texture2D(atlas,texCoord).r - 0.5) * ${(2*outlineRange).toFixed(1)} / texelsPerCssPixel;
+    // The quad supplies a stable footprint independent of the glyph gradient.
+    float pixelWidth = max(abs(dFdx(texCoord.x)), abs(dFdy(texCoord.y))) * atlasSize / texelsPerCssPixel;
+    float fillEdge = 0.5 * pixelWidth;
+    // Leave the outer texel transparent so linear filtering stays inside this atlas entry.
+    float haloEdge = min(fillEdge + 0.35, ${(padding - 0.5).toFixed(1)} / texelsPerCssPixel - 1.0);
+    float ink = smoothstep(-fillEdge, fillEdge, distanceCss);
+    float halo = smoothstep(-haloEdge, haloEdge, distanceCss + 1.0);
+    float coverage = max(ink, halo);
+    if (coverage <= 0.0) discard;
+    gl_FragColor = vec4(mix(haloColor,textColor,ink/coverage),coverage);
     #include <colorspace_fragment>
   }
 `;
 
-// Two raster passes approximate the signed Euclidean distance on the glyph mask.
-function distanceMask(alpha,width,height){
-  const distanceTo=(foreground)=>{
-    const values=new Float32Array(width*height);
-    for(let i=0;i<values.length;i++)values[i]=(alpha[i*4+3]>=128)===foreground?0:outlineRange+1;
-    const pass=(direction)=>{
-      for(let step=0;step<values.length;step++){
-        const i=direction===1?step:values.length-1-step;
-        const x=i%width, row=i-direction*width, side=i-direction;
-        let distance=values[i];
-        if(x-direction>=0&&x-direction<width)distance=Math.min(distance,values[side]+1);
-        if(row<0||row>=values.length){values[i]=distance;continue;}
-        distance=Math.min(distance,values[row]+1);
-        if(x>0)distance=Math.min(distance,values[row-1]+Math.SQRT2);
-        if(x<width-1)distance=Math.min(distance,values[row+1]+Math.SQRT2);
-        values[i]=distance;
-      }
-    };
-    pass(1);pass(-1);return values;
-  };
-  const inside=distanceTo(true),outside=distanceTo(false);
-  return Uint8Array.from(inside,(distance,i)=>{
-    const signed=outside[i]-distance;
-    return Math.round(127.5+127.5*Math.max(-1,Math.min(1,signed/outlineRange)));
-  });
-}
-
-export function orderGlobeLabels(rows){
-  return [...rows].sort((a,b)=>Number(Boolean(a.place))-Number(Boolean(b.place))||
+export function orderGlobeLabels(rows) {
+  return [...rows].sort((a, b) => Number(Boolean(a.place))-Number(Boolean(b.place))||
     (a.place?Number(Boolean(b.selected))-Number(Boolean(a.selected))||b.priority-a.priority:b.area-a.area)||a.key.localeCompare(b.key));
 }
 
-export function createThreeGlobeLabels(THREE,{scene,palette,capacity,viewport}){
-  const raster=new OffscreenCanvas(1,1);
-  const context=raster.getContext('2d',{willReadFrequently:true});
-  const pages=[],cache=new Map();
-  const textColor=new THREE.Color(palette.text),haloColor=new THREE.Color(0xffffff);
-  let candidates=[],placed=[],previous=new Set(),lastCamera=null;
-
-  function addPage(place){
-    const pixels=new Uint8Array(atlasSize*atlasSize), values=new Float32Array(capacity*8);
-    const atlas=new THREE.DataTexture(pixels,atlasSize,atlasSize,THREE.RedFormat);
-    atlas.magFilter=atlas.minFilter=THREE.LinearFilter;
-    const boxes=new THREE.DataTexture(values,2,capacity,THREE.RGBAFormat,THREE.FloatType);
-    boxes.needsUpdate=true;
-    const geometry=new THREE.InstancedBufferGeometry();
-    geometry.setAttribute('position',new THREE.BufferAttribute(Float32Array.of(0,0,0,1,0,0,0,1,0,1,1,0),3));
-    geometry.setAttribute('instanceRow',new THREE.InstancedBufferAttribute(Float32Array.from({length:capacity},(_,i)=>i),1));
-    geometry.setIndex([0,2,1,2,3,1]);
-    const material=new THREE.ShaderMaterial({vertexShader,fragmentShader,depthTest:false,depthWrite:false,transparent:true,
-      uniforms:{atlas:{value:atlas},boxes:{value:boxes},capacity:{value:capacity},viewport,
-        textColor:{value:textColor},haloColor:{value:haloColor}}});
-    const mesh=new THREE.Mesh(geometry,material);
-    mesh.frustumCulled=false;mesh.renderOrder=7;geometry.instanceCount=0;scene.add(mesh);
-    const page={pixels,values,atlas,boxes,mesh,place,x:0,y:0,rowHeight:0,count:0,keys:new Set()};
-    pages.push(page);return page;
+// Shelf-pack current cached runs without changing their SDF bitmap or metrics.
+export function planGlobeAtlasPages(runs, size = atlasSize) {
+ const pages = [];
+ for (const place of [false, true]) {
+  const ordered = runs.filter(run => run.page.place===place).sort((a, b) => b.height-a.height||b.width-a.width);
+  let page = null;
+  for (const run of ordered) {
+   if (run.width>size||run.height>size)return null;
+   if (page&&page.x+run.width>size) {page.y+=page.rowHeight; page.x = 0; page.rowHeight = 0;}
+   if (!page||page.y+run.height>size) {
+    page = {place, x:0, y:0, rowHeight:0, placements:[]}; pages.push(page);
+   }
+   page.placements.push({run, x:page.x, y:page.y});
+   page.x+=run.width; page.rowHeight = Math.max(page.rowHeight, run.height);
   }
+ }
+ return pages;
+}
 
-  function prepareText(lines,place,marker){
-    const key=JSON.stringify([place,marker,lines]);
-    if(cache.has(key))return cache.get(key);
-    const font=`${place?600:800} ${fontSize}px "Pretendard Variable", sans-serif`;
-    context.font=font;
-    const markerWidth=marker?36:0;
-    const width=Math.min(atlasSize,Math.ceil(Math.max(...lines.map(line=>context.measureText(line).width)))+padding*2+markerWidth);
-    const lineHeight=Math.ceil(fontSize*1.26),height=lineHeight*lines.length+padding*2;
-    let page=pages.findLast(row=>row.place===place)??addPage(place);
-    if(page.x+width>atlasSize){page.y+=page.rowHeight;page.x=0;page.rowHeight=0;}
-    if(page.y+height>atlasSize)page=addPage(place);
-    raster.width=width;raster.height=height;
-    context.font=font;context.textAlign=place?'left':'center';context.textBaseline='middle';context.fillStyle='#fff';
-    const textX=place?padding+markerWidth:width/2,anchorX=place?padding+markerWidth/3:width/2;
-    const anchorY=place?padding+lineHeight/2:height/2;
-    lines.forEach((line,index)=>context.fillText(line,textX,padding+lineHeight*(index+.5),width-padding*2-markerWidth));
-    if(marker){context.beginPath();context.arc(anchorX,anchorY,marker==='capital'?13:10,0,Math.PI*2);context.fill();}
-    const field=distanceMask(context.getImageData(0,0,width,height).data,width,height);
-    for(let y=0;y<height;y++)page.pixels.set(field.subarray(y*width,(y+1)*width),(page.y+y)*atlasSize+page.x);
-    const uv=[page.x/atlasSize,page.y/atlasSize,(page.x+width)/atlasSize,(page.y+height)/atlasSize];
-    const run={page,width,height,uv,anchorX,anchorY};
-    cache.set(key,run);page.keys.add(key);page.x+=width;page.rowHeight=Math.max(page.rowHeight,height);page.atlas.needsUpdate=true;
+// Rectangles refer to texels, not RGBA components. The renderer's
+// copyTextureToTexture CPU path supports both RedFormat and FloatType.
+export function mergeLabelTextureRects(rects) {
+  const ordered = rects.map(row => ({...row})).sort((a, b) => a.y-b.y||a.x-b.x);
+  const merged = [];
+  for (const rect of ordered) {
+    const previous = merged.at(-1);
+    if (previous) {
+      const left = Math.min(previous.x, rect.x), top = Math.min(previous.y, rect.y);
+      const right = Math.max(previous.x+previous.width, rect.x+rect.width), bottom = Math.max(previous.y+previous.height, rect.y+rect.height);
+      const near = rect.y<=previous.y+previous.height+1&&rect.x<=previous.x+previous.width+1&&rect.x+rect.width>=previous.x-1;
+      const area = (right-left)*(bottom-top);
+      if (near&&area<=1.25*(previous.width*previous.height+rect.width*rect.height)) {
+        Object.assign(previous, {x:left, y:top, width:right-left, height:bottom-top}); continue;
+      }
+    }
+    merged.push(rect);
+  }
+  return merged;
+}
+
+export function labelInstanceCapacity(current, needed, limit) {
+  if (needed>limit)throw Error('Label batch exceeds texture capacity');
+  if (!needed)return 0;
+  if(current>=needed&&needed>current/4)return current;
+  return Math.min(limit,Math.max(16,2**Math.ceil(Math.log2(needed))));
+}
+const labelFields = ['key','area','shortSide','place','selected','priority','marker','minZoom','maxZoom','visible'];
+const equalCoordinate = (a, b) => a?.[0]===b?.[0]&&a?.[1]===b?.[1];
+const sameLabel = (a, b) => a&&b&&labelFields.every(key => a[key]===b[key])&&a.ref?.key===b.ref?.key&&
+  equalCoordinate(a.coordinate, b.coordinate)&&a.lines.length===b.lines.length&&a.lines.every((line, i) => line===b.lines[i]);
+
+// Exact placement is already complete. Keep all consumers of that placement
+// in one pass rather than repeatedly filtering/looking up identical runs.
+export function collectGlobeLabelRuns(layout,lookup){
+  const placed=[],readyRows=[],missing=new Map(),desired=new Set();let missingCount=0;
+  for(const row of layout){
+    desired.add(row.atlasKey);
+    const run=lookup(row.atlasKey);
+    if(run){placed.push(row);readyRows.push({...row,...run});}
+    else{missing.set(row.atlasKey,row);missingCount++;}
+  }
+  return {placed,readyRows,missing,desired,missingCount};
+}
+
+export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,viewport,maxTextureSize=2048,byteBudget=renderCacheBudget().labelAtlasBytes,onReady=()=>{},onError=()=>{},createSdfTasks=createGlobeLabelSdfTasks,residency=null,workScheduler=null,gpuFrameBudget=null,gpuPreparation=null}) {
+  const rasterOwner = createGlobeLabelRaster(), {canvas:raster, context} = rasterOwner;
+  const fontUrl = new URL(GLOBE_LABEL_FONT_PATH, document.baseURI).href;
+  let probes = null, workerRaster = true;
+  const maskOnlyKeys = new Set();
+  const size = Math.min(atlasSize, maxTextureSize), maxRows = Math.max(1, Math.min(maxTextureSize, capacity));
+  const pages = [], cache = new Map(), metricsCache = new Map();
+  const pageLedger = createGlobeGpuResidency(residency), dirtyBatchPages = new Set(), retiredPages = new Set();
+  let protectedPages = new Set(), metadataBytes = -1, ledgerChanged = false;
+  const metricsLimit = 4096;
+  const textColor = new THREE.Color(palette.text), haloColor = new THREE.Color(0xffffff);
+  // This source is never uploaded itself. It borrows the existing CPU data
+  // for the rectangular copy and releases that reference immediately.
+  const textureCopier = createGlobeTextureCopier(THREE, renderer);
+  const candidateGroups = [{source:null, rows:[], index:createGlobeLabelSpatialIndex([])}, {source:null, rows:[], index:createGlobeLabelSpatialIndex([])}];
+  const sdfTasks = createSdfTasks({scheduler:workScheduler});
+  let placed = [], previous = new Set(), lastCamera = null, cacheDirty = true, lastComplete = true, lastStrict = false, lastCandidateLimit=Infinity,disposed = false;
+  let layoutCache=null,candidateRevision=0,lastMoving=false,motionLayoutRevision=0;
+  let collisionHints=new Map(),nextCollisionHints=new Map();
+  let pendingSdf = null, desiredKeys = new Set(), pendingMaskBytes = 0;
+  const sdfRecovery = createGlobeLabelSdfRecovery();
+  let activePages = new Set(),hitSnapshot=()=>null,layoutStats={},visibleKeys=new Set(),batchCreationPending=false;
+  let layoutUploadRevision=0,flushedRevision=-1,flushedComplete=false;
+  const counters = {rasterizedRuns:0, textMeasurements:0, fullUploadBytes:0, partialUploadBytes:0, partialUploads:0, fullUploads:0, evictedPages:0, compactedPages:0, shrunkBatches:0, workerRasterRuns:0, documentRasterRuns:0, rasterFallbacks:0, reusedRects:0, reclaimedRuns:0, compactionDeferrals:0, motionLayouts:0};
+
+  function textureState(texture) {
+    const state={texture,uploaded:false,pendingFull:true,rects:[]};
+    texture.onUpdate=()=>{state.uploaded=true;state.pendingFull=false;counters.fullUploads++;counters.fullUploadBytes+=texture.image.data.byteLength;};
+    return state;
+  }
+  function restoreTexture(state) {
+    state.uploaded=false;state.pendingFull=true;state.rects.length=0;state.texture.clearUpdateRanges();
+  }
+  function uploadFull(state) {
+    if (state.uploaded)return true;
+    if (!state.pendingFull)return false;
+    const bytes=state.texture.image?.data?.byteLength??0;
+    if (gpuFrameBudget&&!gpuFrameBudget.admitUpload(bytes,1))return false;
+    state.texture.needsUpdate=true;renderer.initTexture(state.texture);
+    return state.uploaded;
+  }
+  function dirty(state, x, y, width, height) {
+    if (state.uploaded&&width>0&&height>0)state.rects.push({x, y, width, height});
+  }
+  function flush(state) {
+    if (!state.rects.length)return true;
+    const texture=state.texture,{width,height,data}=texture.image,rects=mergeLabelTextureRects(state.rects);
+    if (!state.uploaded)return false;
+    const area=rects.reduce((sum,row)=>sum+row.width*row.height,0);
+    if (!renderer?.copyTextureToTexture||area>=width*height*.6||rects.length>32) {
+      state.rects.length=0;state.pendingFull=true;state.texture.needsUpdate=true;renderer.initTexture(state.texture);return state.uploaded;
+    }
+    const bytesPerTexel=data.byteLength/(width*height);
+    state.rects.length=0;
+    textureCopier.copy(texture,rects,pixels=>{counters.partialUploads++;counters.partialUploadBytes+=pixels*bytesPerTexel;});
+    return true;
+  }
+  function addPage(place) {
+    const pixels = new Uint8Array(size*size);
+    const atlas = createGlobeDataTexture(THREE, pixels, size, size, {format:THREE.RedFormat, filter:THREE.LinearFilter});
+    const page = {pixels, atlas, upload:textureState(atlas), batches:[], place, x:0, y:0, rowHeight:0, count:0, keys:new Set(), freeRects:[], lastUsed:performance.now(), retired:false};
+    pages.push(page); pageLedger.track(page, () => pageFootprint(page), {evict:() => evictPage(page)}); cacheDirty = true; return page;
+  }
+  function measureLabel(label) {
+    const key = label.atlasKey, run = cache.get(key);
+    if (run&&!run.page.retired)return run.metrics;
+    let measured = touchLruEntry(metricsCache, key);
+    if (measured)return measured;
+    const place = Boolean(label.place), marker = label.marker??'';
+    const font = globeLabelFont(place), lineMetrics = globeLabelLineMetrics(context, label.lines, font);
+    const markerWidth = marker?36:0;
+    const width = Math.min(size, Math.ceil(Math.max(...lineMetrics.map(row => row[0])))+padding*2+markerWidth);
+    const lineHeight = Math.ceil(fontSize*1.26), height = lineHeight*label.lines.length+padding*2;
+    if (height>size)throw Error('Label exceeds SDF atlas height');
+    measured = {width, height, font, lineHeight, markerWidth, lineMetrics, textX:place?padding+markerWidth:width/2,
+      anchorX:place?padding+markerWidth/3:width/2,anchorY:place?padding+lineHeight/2:height/2};
+    metricsCache.set(key, measured); counters.textMeasurements++;
+    trimLruCount(metricsCache, metricsLimit);
+    return measured;
+  }
+  function cachedRun(key) {
+    const run = cache.get(key); return run&&!run.page.retired?run:null;
+  }
+  function rasterMask(label) {
+    const row = globeLabelRasterRow(label);
+    counters.documentRasterRuns++; return {...row, mask:rasterOwner.mask(row)};
+  }
+  function fontProbes() {
+    if (probes)return probes;
+    probes = [false, true].map(place => {
+      const label = {atlasKey:'font-probe:'+place, place, marker:place?'capital':'', lines:['대한민국 Aa 123']};
+      return rasterMask({...label, ...measureLabel(label)});
+    });
+    rasterOwner.reset(); return probes;
+  }
+  function takeFreeRect(page, width, height) {
+    let best = -1, area = Infinity;
+    for (let i = 0; i<page.freeRects.length; i++) {
+      const row = page.freeRects[i], size = row.width*row.height;
+      if (row.width>=width&&row.height>=height&&size<area) {best = i; area = size;}
+    }
+    if (best<0)return null;
+    const [row] = page.freeRects.splice(best, 1);
+    if (row.width>width)page.freeRects.push({x:row.x+width, y:row.y, width:row.width-width, height});
+    if (row.height>height)page.freeRects.push({x:row.x, y:row.y+height, width:row.width, height:row.height-height});
+    if (page.freeRects.length>128)page.freeRects.sort((a, b) => b.width*b.height-a.width*a.height).length = 128;
+    counters.reusedRects++; return {page, x:row.x, y:row.y};
+  }
+  function takeShelf(page, width, height) {
+    let x = page.x, y = page.y, rowHeight = page.rowHeight;
+    if (x+width>size) {x = 0; y+=rowHeight; rowHeight = 0;}
+    if (y+height>size)return null;
+    page.x = x+width; page.y = y; page.rowHeight = Math.max(rowHeight, height);
+    return {page, x, y};
+  }
+  function allocateRun(place, width, height) {
+    const compatible = pages.filter(page => page.place===place&&!page.retired);
+    for (let i = compatible.length-1; i>=0; i--) {
+      const page = compatible[i], hole = takeFreeRect(page, width, height);
+      if (hole)return hole;
+      const shelf = takeShelf(page, width, height); if (shelf)return shelf;
+    }
+    // Never recycle a rectangle referenced by the approved or preparing
+    // label placement. Only inspect a bounded number of stale runs.
+    let examined = 0;
+    for (const page of compatible) {
+      if (activePages.has(page))continue;
+      for (const key of page.keys) {
+        if (++examined>256)break;
+        const run = cache.get(key);
+        if (!run||run.page!==page||desiredKeys.has(key)||run.width<width||run.height<height)continue;
+        cache.delete(key); page.keys.delete(key);
+        page.freeRects.push({x:Math.round(run.uv[0]*size), y:Math.round(run.uv[1]*size), width:run.width, height:run.height});
+        counters.reclaimedRuns++; return takeFreeRect(page, width, height);
+      }
+      if (examined>256)break;
+    }
+    return takeShelf(addPage(place), width, height);
+  }
+  function installText(label, field) {
+    const key = label.atlasKey, existing = cachedRun(key);
+    if (existing)return existing;
+    const {width, height, font, lineHeight, markerWidth, textX, anchorX, anchorY, lineMetrics} = label;
+    const metrics = {width, height, font, lineHeight, markerWidth, textX, anchorX, anchorY, lineMetrics};
+    if (!(field instanceof Uint8Array)||field.length!==width*height)throw Error('Invalid SDF worker result');
+    const {page, x, y} = allocateRun(Boolean(label.place), width, height);
+    for (let row = 0; row<height; row++)page.pixels.set(field.subarray(row*width, (row+1)*width), (y+row)*size+x);
+    const uv = [x/size,y/size,(x+width)/size,(y+height)/size];
+    const run = {page, width, height, uv, metrics, atlasKey:key};
+    cache.set(key, run); page.keys.add(key); dirty(page.upload, x, y, width, height);
+    counters.rasterizedRuns++; cacheDirty = true;
     return run;
   }
-
-  function setCandidates(rows){
-    candidates=orderGlobeLabels(rows).map(({lines,...label})=>({...label,...prepareText(lines,Boolean(label.place),label.marker??'')}));
-    const current=new Set(candidates.map(row=>row.page));
-    for(let i=pages.length-1;i>=0;i--){
-      if(!pages[i].place||current.has(pages[i]))continue;
-      disposePage(pages[i]);pages.splice(i,1);
+  function cancelSdf() {
+    if (!pendingSdf)return;
+    const old = pendingSdf; pendingSdf = null; pendingMaskBytes = 0;
+    old.controller.abort(); cacheDirty = true;
+  }
+  function prepareMissing(desired,missing,{moving=false}={}) {
+    desiredKeys = desired;
+    // A moving viewport can briefly leave and re-enter a glyph's range.
+    // Finish already admitted bounded SDF work instead of restarting it.
+    if (pendingSdf&&moving)for(const key of pendingSdf.labels.keys())desiredKeys.add(key);
+    if (pendingSdf&&![...pendingSdf.labels.keys()].some(key => desiredKeys.has(key)))cancelSdf();
+    if (!missing.size)return true;
+    if (pendingSdf||sdfRecovery.error||moving)return false;
+    const labels = new Map(); let bytes = 0;
+    for (const label of missing.values()) {
+      const estimate = label.width*label.height;
+      if (labels.size&&(labels.size>=24||bytes+estimate>512*1024))break;
+      labels.set(label.atlasKey, label); bytes+=estimate;
     }
-    lastCamera=null;
-  }
-  function update(camera,width,height){
-    if(camera===lastCamera)return;
-    lastCamera=camera;
-    placed=camera.view.zoom>=COUNTRY_LABEL_MIN_ZOOM?placeGlobeLabels(candidates,camera,{width,height},previous):[];
-    previous=new Set(placed.map(row=>row.key));
-    for(const page of pages)page.count=0;
-    for(const {page,uv,left,top,right,bottom} of placed){
-      const offset=page.count++*8;
-      page.values.set([left,top,right,bottom,...uv],offset);
+    const controller = new AbortController(), job = {controller, labels};
+    // Reserve before rasterization; include RGBA readback, alpha mask,
+    // two distance arrays, result and possible atlas page allocation.
+    const release=residency?residency.reserve(bytes*14+2*size*size,{kind:'label-sdf',trimFirst:false}):()=>{};
+    if(!release)return false;
+    pendingSdf=job;pendingMaskBytes=bytes;cacheDirty=true;
+    const yieldTask = () => new Promise(resolve => setTimeout(resolve, 0));
+    async function masksFor(list) {
+      const rows = [];
+      for (const label of list) {controller.signal.throwIfAborted(); rows.push(rasterMask(label)); await yieldTask();}
+      rasterOwner.reset(); return rows;
     }
-    for(const page of pages){
-      page.mesh.geometry.instanceCount=page.count;
-      if(page.count)page.boxes.needsUpdate=true;
+    const execute = async() => {
+      const priority = lastStrict?25:8;
+      if (sdfRecovery.fallback) {
+        const workspace = createGlobeDistanceWorkspace(), result = [];
+        // Bound local fallback to one label at a time and yield to input.
+        for (const label of labels.values()) {
+          controller.signal.throwIfAborted(); const row = rasterMask(label);
+          result.push({key:row.key, width:row.width, height:row.height, pixels:workspace.transform(row.mask, row.width, row.height, row.outlineRange)});
+          await yieldTask();
+        }
+        rasterOwner.reset(); return result;
+      }
+      const rows = [], local = [];
+      for (const label of labels.values()) {
+        if (workerRaster&&!maskOnlyKeys.has(label.atlasKey))rows.push(globeLabelRasterRow(label));
+        else local.push(label);
+      }
+      const results = [];
+      if (rows.length) {
+        const response = await sdfTasks.run(rows, controller.signal, {priority, fontUrl, probes:fontProbes()});
+        if (!Array.isArray(response)||response.length!==rows.length)throw Error('Incomplete worker raster response');
+        for (const row of response) {
+          if (row.needMask) {
+            if (row.workerRasterCompatible===false)workerRaster = false;
+            else {maskOnlyKeys.add(row.key); while (maskOnlyKeys.size>256)maskOnlyKeys.delete(maskOnlyKeys.values().next().value);}
+            const label = labels.get(row.key); if (!label)throw Error('Unknown label raster response');
+            local.push(label); counters.rasterFallbacks++;
+          }else {results.push(row); counters.workerRasterRuns++;}
+        }
+      }
+      if (local.length) {
+        const masks = await masksFor(local);
+        results.push(...await sdfTasks.run(masks, controller.signal, {priority}));
+      }
+      return results;
+    };
+    Promise.resolve().then(execute).then(result => {
+      if (disposed||pendingSdf!==job||controller.signal.aborted)return;
+      if (!Array.isArray(result)||result.length!==labels.size||new Set(result.map(row => row.key)).size!==labels.size)
+        throw Error('Incomplete label SDF response');
+      for (const row of result) {
+        const label = labels.get(row.key);
+        if (!label||label.width!==row.width||label.height!==row.height)throw Error('Unexpected SDF response');
+        if (desiredKeys.has(row.key))installText(label, row.pixels);
+      }
+      sdfRecovery.succeed();
+    }).catch (error => {
+      if (disposed||pendingSdf!==job||controller.signal.aborted)return;
+      const outcome = sdfRecovery.fail(error);
+      if (outcome==='fallback'||outcome==='terminal')onError(error, {terminal:outcome==='terminal'});
+    }).finally(() => {
+      try {rasterOwner.reset(); if (!disposed)syncLabelMemory();}
+      finally {
+        release();
+        if (!disposed&&pendingSdf===job) {
+          pendingSdf = null; pendingMaskBytes = 0; lastCamera = null; if(lastMoving)layoutCache=null; cacheDirty = true; onReady();
+        }
+      }
+    });
+    return false;
+  }
+  function disposeBatch(batch) {
+    disposeGlobeGpuResources(scene, [batch.mesh], {textures:[batch.boxes]});
+  }
+  function createBatch(page,needed,index){
+    const old=page.batches[index];
+    // Retain capacity until real pressure, and protect the current/next
+    // atlas pages before any allocation can reclaim a standby page.
+    const allocated=old?.capacity>=needed?old.capacity:labelInstanceCapacity(old?.capacity??0,needed,maxRows);
+    if(old&&allocated===old.capacity)return old;
+    const bytes=allocated*36+4096;
+    if(gpuFrameBudget&&!gpuFrameBudget.admitCreate(bytes,1))return null;
+    const release=residency?residency.reserve(bytes*2,{kind:'label-batch',optional:true}):()=>{};
+    if(!release)return null;
+    try{
+    const values = new Float32Array(allocated*8), boxes = createGlobeDataTexture(THREE, values, 2, allocated, {format:THREE.RGBAFormat, type:THREE.FloatType});
+    const geometry = new THREE.InstancedBufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0), 3));
+    geometry.setAttribute('instanceRow', new THREE.InstancedBufferAttribute(Float32Array.from({length:allocated}, (_, i) => i), 1));
+    geometry.setIndex([0, 2, 1, 2, 3, 1]);
+    const material = new THREE.ShaderMaterial({vertexShader, fragmentShader, depthTest:false, depthWrite:false, transparent:true,
+      uniforms:{atlas:{value:page.atlas}, atlasSize:{value:size}, boxes:{value:boxes}, capacity:{value:allocated}, viewport, textColor:{value:textColor}, haloColor:{value:haloColor}}});
+    const mesh = createGlobeMesh(THREE, geometry, material, 7);
+    geometry.instanceCount=0;mesh.visible=false;
+    const batch={values,boxes,upload:textureState(boxes),mesh,capacity:allocated,count:0};
+    page.batches[index]=batch;cacheDirty=true;dirtyBatchPages.add(page);pageLedger.mark(page);pageLedger.flush();
+    if(old)disposeBatch(old);
+    return batch;
+    }finally{release();}
+  }
+  function updateBatch(page, batch, rows, first, count) {
+    let dirtyStart = -1;
+    const keys=batch.keys??(batch.keys=[]);
+    for (let i = 0; i<count; i++) {
+      keys[i]=rows[first+i].key;
+      const {uv, left, top, right, bottom} = rows[first+i];
+      const offset = i*8, values = batch.values;
+      let changed = false;
+      for (let component = 0; component<8; component++) {
+        const value = Math.fround(component===0?left:component===1?top:component===2?right:component===3?bottom:uv[component-4]);
+        if (values[offset+component]!==value) {values[offset+component] = value; changed = true;}
+      }
+      if (changed&&dirtyStart<0)dirtyStart = i;
+      if (!changed&&dirtyStart>=0) {dirty(batch.upload, 0, dirtyStart, 2, i-dirtyStart); dirtyStart = -1;}
+    }
+    if (dirtyStart>=0)dirty(batch.upload, 0, dirtyStart, 2, count-dirtyStart);
+    if (batch.count!==count)cacheDirty = true;
+    keys.length=count;batch.count=count;batch.mesh.geometry.instanceCount=count;
+    batch.mesh.visible=count>0&&page.upload.uploaded&&batch.upload.uploaded;
+  }
+  function setBatchVisible(batch,visible){
+    batch.mesh.visible=visible;
+    if(visible){if(batch.mesh.parent!==scene)scene.add(batch.mesh);}
+    else if(batch.mesh.parent===scene)scene.remove(batch.mesh);
+  }
+  function hideBatches(page, first = 0) {
+    for (let i = first; i<page.batches.length; i++) {
+      const batch = page.batches[i];
+      if (batch.count) {batch.count = 0; batch.mesh.geometry.instanceCount = 0; setBatchVisible(batch,false); cacheDirty = true; dirtyBatchPages.add(page);}
     }
   }
-  function disposePage(page){
-    scene.remove(page.mesh);page.mesh.geometry.dispose();page.mesh.material.dispose();page.atlas.dispose();page.boxes.dispose();
-    for(const key of page.keys)cache.delete(key);
+  function pageFootprint(page) {
+    return gpuResourceFootprint(page.batches.map(batch => batch.mesh.geometry), [page.atlas, ...page.batches.map(batch => batch.boxes)]);
   }
-  function dispose(){
-    for(const page of pages)disposePage(page);
-    pages.length=0;cache.clear();
+  function disposePage(page) {
+    pageLedger.remove(page); dirtyBatchPages.delete(page); retiredPages.delete(page); protectedPages.delete(page);
+    for (const batch of page.batches)disposeBatch(batch);
+    page.batches.length = 0; page.atlas.dispose();
+    for (const key of page.keys)if (cache.get(key)?.page===page)cache.delete(key);
+    page.keys.clear(); page.upload.rects.length = 0;
   }
-  return Object.freeze({setCandidates,update,dispose,
-    visibleCount:place=>placed.filter(row=>Boolean(row.place)===place).length,atlasEntryCount:()=>cache.size,
-    hitTest:([x,y])=>placed.find(row=>x>=row.left&&x<=row.right&&y>=row.top&&y<=row.bottom)?.ref??null,
-  });
+  function evictPage(page) {
+    const i = pages.indexOf(page);
+    if (i<0)return;
+    disposePage(page); pages.splice(i, 1); counters.evictedPages++;
+  }
+  function compactActivePages(renderRows) {
+    const current = new Set(renderRows.map(row => row.page)), keys = new Set(renderRows.map(row => row.atlasKey));
+    if (current.size<2||current.size*size*size*2<=byteBudget)return renderRows;
+    // Compact one compatible pair per pass, not the complete active atlas.
+    // If the temporary overlap cannot be reserved, keep the existing pages.
+    const liveByPage = new Map();
+    for (const key of keys) {
+      const run = cachedRun(key); if (!run)continue;
+      let rows = liveByPage.get(run.page); if (!rows) {rows = []; liveByPage.set(run.page, rows);}rows.push(run);
+    }
+    for (const place of [false, true]) {
+      const candidates = [...current].filter(page => page.place===place).map(page => ({page, runs:liveByPage.get(page)??[]}));
+      candidates.sort((a, b) => a.runs.reduce((n, r) => n+r.width*r.height, 0)-b.runs.reduce((n, r) => n+r.width*r.height, 0));
+      if (candidates.length<2)continue;
+      const pair = candidates.slice(0, 2), plan = planGlobeAtlasPages(pair.flatMap(row => row.runs), size);
+      if (!plan||plan.length!==1)continue;
+      if (gpuFrameBudget&&!gpuFrameBudget.admitCreate(size*size,1))return renderRows;
+      const release = residency?residency.reserve(size*size*2, {kind:'atlas-compaction', optional:true, trimFirst:false}):() => {};
+      if (!release) {counters.compactionDeferrals++; return renderRows;}
+      try {
+        const layout = plan[0], page = addPage(layout.place);
+        for (const {run, x, y} of layout.placements) {
+          const sourceX = Math.round(run.uv[0]*size), sourceY = Math.round(run.uv[1]*size);
+          for (let row = 0; row<run.height; row++) {
+            const offset = (sourceY+row)*size+sourceX;
+            page.pixels.set(run.page.pixels.subarray(offset, offset+run.width), (y+row)*size+x);
+          }
+          const uv = [x/size,y/size,(x+run.width)/size,(y+run.height)/size];
+          cache.set(run.atlasKey, {...run, page, uv}); page.keys.add(run.atlasKey);
+        }
+        page.x = layout.x; page.y = layout.y; page.rowHeight = layout.rowHeight;
+        for (const row of pair) {row.page.retired = true; retiredPages.add(row.page);}
+        counters.compactedPages++; cacheDirty = true;
+        return renderRows.map(row => ({...row, ...cache.get(row.atlasKey)}));
+      }finally {release();}
+    }
+    return renderRows;
+  }
+  function setGroup(group, rows) {
+    if (rows===group.source)return false;
+    const ordered = orderGlobeLabels(rows);
+    group.source = rows;
+    if (ordered.length===group.rows.length&&ordered.every((row, index) => sameLabel(row, group.rows[index])))return false;
+    const prior = new Map(group.rows.map(row => [row.key, row]));
+    group.rows = ordered.map(row => {
+      const old = prior.get(row.key);
+      if (sameLabel(row, old))return old;
+      const vector = equalCoordinate(old?.coordinate, row.coordinate)?old?.vector:undefined;
+      const valid = Array.isArray(row.coordinate)&&row.coordinate.length===2&&row.coordinate.every(Number.isFinite)&&Math.abs(row.coordinate[1])<=90;
+      const point = valid?(vector??globeVector(row.coordinate)):null;
+      return {...row, vector:point, bounds:point?[...point, ...point]:null, atlasKey:JSON.stringify([Boolean(row.place), row.marker??'', row.lines])};
+    });
+    if(!group.index.rebind(group.rows))group.index=createGlobeLabelSpatialIndex(group.rows);candidateRevision++; layoutCache = null; lastCamera = null; cacheDirty = true; return true;
+  }
+  function setCandidateGroups(countries, places) {
+    const changedCountries = setGroup(candidateGroups[0], countries), changedPlaces = setGroup(candidateGroups[1], places);
+    return changedCountries||changedPlaces;
+  }
+  function setCandidates(rows) {return setCandidateGroups(rows.filter(row => !row.place), rows.filter(row => row.place));}
+  function trimNeeded(){return cacheDirty||ledgerChanged||pageLedger.stats().bytes>byteBudget||!!residency?.isUnderPressure();}
+  function trim() {
+    if(!trimNeeded())return false;
+    cacheDirty=false;ledgerChanged=false;
+    const pressure=pageLedger.stats().bytes>byteBudget||residency?.isUnderPressure();
+    if(pressure)for(const page of dirtyBatchPages){
+      const before = page.batches.length;
+      while (page.batches.length&&page.batches.at(-1).count===0)disposeBatch(page.batches.pop());
+      if (before!==page.batches.length)pageLedger.mark(page);
+    }
+    if(pressure)dirtyBatchPages.clear();
+    // The layout/SDF owner already reconciled protection and metadata.
+    // Trimming only changes GPU buffers on the affected pages.
+    pageLedger.flush();
+    if (pageLedger.stats().bytes>byteBudget||retiredPages.size) {
+      const inactive = pages.filter(page => !protectedPages.has(page)).sort((a, b) => Number(b.retired)-Number(a.retired)||a.lastUsed-b.lastUsed);
+      for (const page of inactive) {
+        if (!page.retired&&pageLedger.stats().bytes<=byteBudget)break;
+        evictPage(page);
+      }
+    }
+    return true;
+  }
+  function update(camera, width, height, cull = createGlobeRangeCuller(camera.frame, width, height), requireComplete = false, candidateLimit = Infinity,{moving=false}={}) {
+    if (camera===lastCamera&&lastStrict===requireComplete&&lastCandidateLimit===candidateLimit&&lastMoving===moving)return lastComplete;
+    lastCamera = camera; lastStrict = requireComplete;lastCandidateLimit=candidateLimit;lastMoving=moving;
+    if (!layoutCache||layoutCache.camera!==camera||layoutCache.width!==width||layoutCache.height!==height||layoutCache.revision!==candidateRevision||layoutCache.candidateLimit!==candidateLimit||layoutCache.moving!==moving) {
+      const visible=camera.view.zoom>=COUNTRY_LABEL_MIN_ZOOM?
+        candidateGroups.flatMap(group=>group.index.query(cull)).filter(row=>camera.view.zoom>=(row.minZoom??-Infinity)&&camera.view.zoom<=(row.maxZoom??Infinity)):[];
+      const stats={candidates:candidateGroups.reduce((sum,group)=>sum+group.rows.length,0),spatialCandidates:visible.length,projectedCandidates:0,collisionComparisons:0,duplicateCollisionSkips:0};
+      let hitGrid=null;
+      // During a gesture, cached glyphs compete only with cached glyphs.
+      // An unavailable SDF must not displace a label already on screen.
+      const candidates=moving?visible.filter(row=>cachedRun(row.atlasKey)):visible;
+      if(moving){counters.motionLayouts++;motionLayoutRevision++;}
+      stats.budgetCandidates=Math.min(candidates.length,candidateLimit);stats.budgetOmitted=visible.length-stats.budgetCandidates;
+      const layout=placeGlobeLabels(candidates.slice(0,candidateLimit),camera,{width,height},previous,(cells,columns,cellSize)=>{hitGrid={cells,columns,cellSize};},measureLabel,stats,Math.floor(byteBudget/4),{previous:collisionHints,next:nextCollisionHints});
+      [collisionHints,nextCollisionHints]=[nextCollisionHints,collisionHints];
+      layoutCache={camera,width,height,revision:candidateRevision,candidateLimit,moving,layout,hitGrid,stats};
+    }
+    const {layout,stats}=layoutCache;layoutStats={...stats,moving,motionLayoutRevision};
+    // One exact placement pass supplies SDF demand, ready runs and counts.
+    const {placed:nextPlaced,readyRows,missing,desired,missingCount}=collectGlobeLabelRuns(layout,cachedRun);
+    lastComplete=prepareMissing(desired,missing,{moving});
+    layoutStats.pending = missingCount;
+    // Initial/temporal frames retain the previous label buffers until the
+    // entire exact placement has a ready SDF. Moving frames may display
+    // only ready runs; missing rows are not exposed to picking.
+    if (requireComplete&&!lastComplete) {syncLabelMemory(); return false;}
+    placed = nextPlaced;
+    batchCreationPending=false;
+    // New active pages may still be standby from the previous viewport.
+    // Protect them before compaction or GPU-batch reservations.
+    if(readyRows.some(row=>!protectedPages.has(row.page)))syncLabelMemory();
+    const renderRows=moving?readyRows:compactActivePages(readyRows);
+    if(renderRows!==readyRows)syncLabelMemory();
+    const byPage = new Map();
+    for (const row of renderRows) {
+      let rows = byPage.get(row.page); if (!rows) {rows = []; byPage.set(row.page, rows);}rows.push(row);
+    }
+    for (const page of activePages)if (!byPage.has(page)) {page.count = 0; hideBatches(page); cacheDirty = true;}
+    for (const [page, rows] of byPage) {
+      if (!activePages.has(page))cacheDirty = true;
+      page.count = rows.length; page.lastUsed = performance.now();
+      let batchIndex = 0;
+      for (let first = 0; first<rows.length; first+=maxRows) {
+        const count = Math.min(maxRows, rows.length-first);
+        const batch=createBatch(page,count,batchIndex);
+        if (!batch) {batchCreationPending=true;break;}
+        page.batches[batchIndex++]=batch;updateBatch(page,batch,rows,first,count);
+      }
+      hideBatches(page,batchIndex);
+    }
+    activePages = new Set(byPage.keys());layoutUploadRevision++;layoutStats.placed = placed.length;
+    if (batchCreationPending)lastCamera=null;
+    syncLabelMemory();return lastComplete;
+  }
+  function cancelPending() {collisionHints.clear();nextCollisionHints.clear();desiredKeys.clear(); cancelSdf(); sdfRecovery.reset(); layoutCache = null; lastCamera = null; cacheDirty = true; syncLabelMemory();}
+  // The optional label owner can withdraw its own GPU draws and picking
+  // without running another layout, allocating a batch, or clearing the map.
+  // Screen-space boxes cannot be reused at another camera, but their
+  // backing buffers, atlas runs and already executing SDF job can be.
+  function pause(){
+    for(const page of activePages)for(const batch of page.batches)setBatchVisible(batch,false);
+    visibleKeys.clear();hitSnapshot=()=>null;lastCamera=null;flushedRevision=-1;
+  }
+  function suppress() {
+    if (!activePages.size&&!desiredKeys.size&&!pendingSdf&&!layoutCache&&!batchCreationPending)return;
+    for (const page of activePages) {page.count=0;hideBatches(page);}
+    activePages.clear();placed=[];visibleKeys.clear();previous.clear();hitSnapshot=()=>null;
+    batchCreationPending=false;cacheDirty=true;flushedRevision=-1;cancelPending();
+  }
+  function setPalette(next) {
+    if (next.text)textColor.set(next.text);
+    if (next.halo) {const color = String(next.halo).replace(/^rgba\(([^,]+,[^,]+,[^,]+),[^)]+\)$/,'rgb($1)');haloColor.set(color);}
+  }
+  function restoreTextures() {
+    flushedRevision=-1;
+    for (const page of pages) {restoreTexture(page.upload);for (const batch of page.batches){restoreTexture(batch.upload);setBatchVisible(batch,false);}}
+  }
+  function flushUploads() {
+    if(flushedComplete&&flushedRevision===layoutUploadRevision)return true;
+    let complete=!batchCreationPending;
+    const keys=new Set();
+    for (const page of activePages) {
+      if (!uploadFull(page.upload)||!flush(page.upload)) {complete=false;for (const batch of page.batches)setBatchVisible(batch,false);continue;}
+      for (const batch of page.batches) {
+        if (!batch.count)continue;
+        if (batch.upload.pendingFull&&!uploadFull(batch.upload)) {complete=false;setBatchVisible(batch,false);continue;}
+        if (batch.upload.rects.length&&!flush(batch.upload)) {complete=false;setBatchVisible(batch,false);continue;}
+        if(gpuPreparation&&!gpuPreparation.prepare(batch.mesh,[],false)){complete=false;setBatchVisible(batch,false);continue;}
+        setBatchVisible(batch,batch.count>0);
+        if (batch.mesh.visible)for (const key of batch.keys??[])keys.add(key);
+      }
+    }
+    const {hitGrid,width,height}=layoutCache??{};
+    visibleKeys=keys;previous=new Set(keys);layoutStats.placed=keys.size;
+    if (hitGrid) {
+      const {cells,columns,cellSize}=hitGrid;
+      // Snapshot closes over immutable layout cells and this frame's
+      // uploaded keys. No per-frame clone of the collision grid.
+      hitSnapshot=([x,y])=>x<0||y<0||x>width||y>height?null:(cells.get(Math.floor(y/cellSize)*columns+Math.floor(x/cellSize))??[]).find(row=>keys.has(row.key)&&x>=row.left&&x<=row.right&&y>=row.top&&y<=row.bottom)?.ref??null;
+    }else hitSnapshot=()=>null;
+    flushedRevision=layoutUploadRevision;flushedComplete=complete;
+    return complete;
+  }
+  function syncLabelMemory() {
+    const next = new Set(activePages);
+    for (const key of desiredKeys) {const page = cachedRun(key)?.page; if (page)next.add(page);}
+    for (const page of protectedPages)if (!next.has(page))pageLedger.protect(page, false);
+    for (const page of next)if (!protectedPages.has(page))pageLedger.protect(page, true);
+    protectedPages = next;
+    if (pageLedger.flush())ledgerChanged = true;
+    const bytes = raster.width*raster.height*4+(probes?.reduce((sum, row) => sum+row.mask.byteLength, 0)??0)+metricsCache.size*224+
+      candidateGroups.reduce((sum, group) => sum+group.rows.length*192+group.index.rows.length*160, 0)+placed.length*128;
+    if (bytes!==metadataBytes) {metadataBytes = bytes; ledgerChanged = true; residency?.set(raster, {protected:true, extraBytes:bytes});}
+  }
+  function dispose() {
+    disposed = true; cancelSdf(); sdfTasks.dispose(); desiredKeys.clear();
+    for (const page of pages)disposePage(page);
+    residency?.remove(raster); textureCopier.dispose(); pages.length = 0; cache.clear(); metricsCache.clear(); probes = null; maskOnlyKeys.clear();
+    for (const group of candidateGroups) {group.source = null; group.rows = []; group.index = createGlobeLabelSpatialIndex([]);}
+    placed = []; previous.clear(); activePages.clear(); lastCamera = null; layoutCache = null; hitSnapshot = () => null;
+    rasterOwner.reset();
+  }
+  function cacheStats() {
+    return {pages:pages.length, visiblePages:activePages.size, residentBytes:pageLedger.stats().bytes, pageLedger:pageLedger.stats(),
+      batchCapacity:pages.reduce((sum, page) => sum+page.batches.reduce((n, batch) => n+batch.capacity, 0), 0),
+      measuredTexts:metricsCache.size, ...counters, sdfWorker:{...sdfTasks.stats(), workerRaster, fallback:sdfRecovery.fallback, localFailures:sdfRecovery.localFailures, failed:!!sdfRecovery.error, pendingMaskBytes}, layout:{...layoutStats}};
+  }
+  return Object.freeze({setCandidates,setCandidateGroups,update,trim,trimNeeded,flushUploads,dispose,cancelPending,pause,suppress,restoreTextures,setPalette, sdfError:() => sdfRecovery.error, hitSnapshot:() => hitSnapshot, cacheStats,
+    visibleCount:place=>placed.filter(row=>Boolean(row.place)===place&&visibleKeys.has(row.key)).length,
+    drawCalls:() => [...activePages].reduce((count,page)=>count+page.batches.filter(batch=>batch.mesh.visible&&batch.count>0).length,0),atlasEntryCount:() => cache.size, hitTest:point => hitSnapshot(point)});
 }

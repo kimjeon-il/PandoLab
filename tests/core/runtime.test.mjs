@@ -1,4 +1,4 @@
-import {createProductModePolicy} from '../../src/app/product-mode-policy.js';
+import {viewerPolicy} from '../../src/app/viewer-policy.js';
 
 
 
@@ -15,7 +15,6 @@ import {createStoredAssetLoader} from '../../src/data/stored-asset-loader.js';
 import {loadVerifiedCore} from '../../src/runtime/core-wasm-loader.js';
 import {decodeCountryMesh, encodeCountryMesh} from '../../src/rendering/country-mesh-codec.js';
 import {createApplicationLifecycle} from '../../src/app/application-lifecycle.js';
-import {createPhysicalAssetReader} from '../../src/data/physical-asset-reader.js';
 
 import {createAdaptiveRenderQualityController, renderQualityProfile, resolveInitialRenderQuality} from '../../src/rendering/adaptive-render-quality.js';
 
@@ -26,12 +25,11 @@ import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 
-test('Viewer admits only read-only globe presentation',()=>{
-  const policy=createProductModePolicy('viewer');
-  assert.equal(policy.projection,'globe');
-  assert.equal(policy.readOnly,true);
-  assert.throws(()=>createProductModePolicy('viewer',{projection:'flat'}));
-  assert.throws(()=>createProductModePolicy('editor'));
+test('Viewer policy is a fixed read-only globe contract',()=>{
+  assert.equal(viewerPolicy.projection,'globe');
+  assert.throws(()=>viewerPolicy.assertProjection('flat'));
+  assert.throws(()=>viewerPolicy.assertOperation('core.document-edit'));
+  assert.doesNotThrow(()=>viewerPolicy.assertOperation('core.document-load'));
 });
 
 test('frame admission rejects mismatched and deferred render certificates',()=>{
@@ -55,31 +53,21 @@ test('frame admission rejects mismatched and deferred render certificates',()=>{
   session.dispose();
 });
 
-test('render quality preserves native DPR and responds only to sustained active-frame evidence',()=>{
+test('label quality responds only to sustained active-frame evidence',()=>{
   assert.equal(resolveInitialRenderQuality({}), 'medium');
   assert.equal(resolveInitialRenderQuality({deviceMemory:4}), 'coarse');
   assert.equal(resolveInitialRenderQuality({mobile:true}), 'medium');
   assert.equal(resolveInitialRenderQuality({mobile:true,deviceMemory:8,hardwareConcurrency:8}), 'high');
   assert.equal(resolveInitialRenderQuality({mobile:true,deviceMemory:4,hardwareConcurrency:8}), 'coarse');
-  const low=renderQualityProfile('coarse',{devicePixelRatio:2.625}),
-    normal=renderQualityProfile('medium',{devicePixelRatio:2.625}),
-    high=renderQualityProfile('high',{devicePixelRatio:2.625});
-  assert.deepEqual([low.dprCap,normal.dprCap,high.dprCap],[2.625,2.625,2.625]);
-  assert.equal(renderQualityProfile('medium',{phase:'interaction',devicePixelRatio:2.625}).dprCap,2.625);
-  assert.deepEqual([low.labelCandidateLimit,normal.labelCandidateLimit,high.labelCandidateLimit],[128,256,512]);
-  for(const obsolete of ['geometryErrorPx','activeEditLod','selectedLod','backgroundLod','gpuCacheBudgetBytes','cpuCacheBudgetBytes','uploadBudgetBytes','renderPacketCacheBudgetBytes'])
-    assert.equal(Object.hasOwn(normal,obsolete),false,'Retired GPU quality budget should not be exposed: '+obsolete);
+  const normal=renderQualityProfile('medium');
+  assert.deepEqual(Object.keys(normal).sort(),['metrics','phase','reason','revision','tier']);
   assert.deepEqual(normal.metrics,{p95FrameMs:0,p99FrameMs:0,longFrameCount:0});
   let clock=0;
-  const quality=createAdaptiveRenderQualityController({now:()=>clock,devicePixelRatio:2.625,mobile:true});
-  assert.equal(quality.profile().dprCap,2.625,'mobile startup has no artificial backing cap');
+  const quality=createAdaptiveRenderQualityController({now:()=>clock});
   quality.beginInteraction();
-  assert.equal(quality.profile().dprCap,2.625,'a gesture alone does not lower DPR');
   for(let i=0;i<40;i++){clock+=50;quality.recordFrame(3,{frameIntervalMs:50});}
   assert.equal(quality.profile().tier,'coarse','slow GPU cadence matters even when CPU submission is cheap');
-  assert.equal(quality.profile().dprCap,2.625,'slow frames must not reduce map resolution');
   for(let i=0;i<80;i++){clock+=50;quality.recordFrame(3,{frameIntervalMs:50});}
-  assert.equal(quality.profile().dprCap,2.625,'sustained slow frames retain native resolution');
   const activeFrameMetrics=quality.profile().metrics;
   for(let i=0;i<120;i++){clock+=16;quality.recordFrame(3,{frameIntervalMs:16,suspended:true});}
   assert.equal(quality.stats().sampleCount,60,'hidden or waiting frames do not influence quality');
@@ -95,13 +83,11 @@ test('render quality preserves native DPR and responds only to sustained active-
   assert.equal(quality.profile().tier,'coarse','idle time cannot qualify promotion');
   for(let i=0;i<1000;i++){clock+=16;quality.recordFrame(3,{frameIntervalMs:16});}
   assert.equal(quality.profile().tier,'medium');
-  assert.equal(quality.profile().dprCap,2.625,'tier changes keep native resolution');
   quality.beginInteraction();
   for(let i=0;i<1000;i++){clock+=16;quality.recordFrame(3,{frameIntervalMs:16});}
   assert.equal(quality.profile().tier,'medium','promotion waits for interaction to end');
   quality.endInteraction();
   assert.equal(quality.profile().tier,'high','settling uses existing stable evidence without idle benchmark frames');
-  assert.equal(quality.profile().dprCap,2.625,'settling keeps native resolution');
 });
 
 test('quality samples retain slow active display cadence and exclude suspended stability',()=>{
@@ -189,6 +175,25 @@ test('Core time selection resolves the active lifetime, geometry, name and paren
     assert.equal(b('1920-03').validTo,'1920-03');
     assert.equal(b('1920-04'),undefined);
   } finally {session.delete();}
+});
+
+test('Core timeline geometry catalog rejects incompatible and missing territory geometry', async()=>{
+  const engine=await core();
+  const project=readFixture();
+  const entities=project.territorialEntities.map(row=>({
+    objectRef:{domain:'territorial',id:row.id}, entityKind:row.properties.entityKind,
+  }));
+  const geometryTypes=new Map(project.geometries.map(({id,version,geojson})=>[JSON.stringify([id,version]),geojson.type]));
+  const context={entities,geometryType:ref=>geometryTypes.get(JSON.stringify([ref.id,ref.version])) ?? ''};
+  const world=engine.timelineResolveWorld(project.timelineRecords,context,'1914-07');
+  assert.equal(world.entities.find(row=>row.objectRef.id==='A').geometryRef.version,2);
+
+  const boundRef=project.timelineRecords.geometryBindings[0].geometryRef;
+  const boundKey=JSON.stringify([boundRef.id,boundRef.version]);
+  geometryTypes.set(boundKey,'LineString');
+  assert.throws(()=>engine.timelineNormalizeRecords(project.timelineRecords,context),{code:'TIMELINE_GEOMETRY_TYPE'});
+  geometryTypes.delete(boundKey);
+  assert.throws(()=>engine.timelineNormalizeRecords(project.timelineRecords,context),{code:'TIMELINE_GEOMETRY'});
 });
 
 test('Core replacement rollback restores the document and timeline cursor', async()=>{
@@ -351,23 +356,25 @@ test('required physical resource failure ends startup loading with an error and 
   const window=new EventTarget();window.CustomEvent=CustomEvent;
   window.addEventListener('pandolab:ready',()=>events.push('ready'));
   window.addEventListener('pandolab:error',event=>events.push(event.detail));
-  const reader=createPhysicalAssetReader({buildMeta:{dataRevision:'selected-pin',physicalLand:{
-    url:'assets/data/physical/land.json',encoding:'identity',sha256:hash('{}'),compressedBytes:2}},
-    resolveBaseUrl:()=>new URL('https://fixture.invalid/data/'),
-    createLoader:options=>createStoredAssetLoader({...options,cacheStorage:null,subtle:webcrypto.subtle,
-      fetchFn:()=>{requested.resolve();return network.promise;}})});
-  const lifecycle=createApplicationLifecycle({window,startup:()=>reader.loadPhysicalLand(),
+  const spec={url:'https://fixture.invalid/globe/water.bin',encoding:'identity',sha256:hash('{}'),compressedBytes:2};
+  const loader=createStoredAssetLoader({dataRevision:'selected-pin',cachePolicy:'immutable',resolveUrl:asset=>asset.url,
+    cacheStorage:null,subtle:webcrypto.subtle,fetchFn:()=>{requested.resolve();return network.promise;}});
+  let admitted=false;
+  const lifecycle=createApplicationLifecycle({window,startup:async()=>{
+    await loader.loadAsset(spec,'startup','water','Water surface',bytes=>bytes);
+    admitted=true;
+  },
     onReady:()=>{ready++;},onError:error=>errors.push(error),
     getDisposables:()=>[{dispose(){disposed++;}}]});
   try {
     const completion=lifecycle.start();
     await requested.promise;
-    assert.equal(ready,0);assert.equal(disposed,0);assert.equal(reader.physicalLand,null);
+    assert.equal(ready,0);assert.equal(disposed,0);assert.equal(admitted,false);
     network.resolve(new Response('missing',{status:404}));
     assert.equal(await completion,false,'required resource rejection settles the startup attempt');
     assert.equal(errors.length,1);assert.match(errors[0].message,/404/);
     assert.deepEqual(events,[errors[0].message],'error event replaces the ready event');
-    assert.equal(ready,0);assert.equal(disposed,1);assert.equal(reader.physicalLand,null);
+    assert.equal(ready,0);assert.equal(disposed,1);assert.equal(admitted,false);
     assert.equal(await lifecycle.start(),false,'a failed disposed startup cannot remain pending');
   } finally {lifecycle.dispose();}
 });
@@ -398,4 +405,156 @@ test('native boundary edge boxes are chunked without deleting or reordering GIS 
   assert.deepEqual(result,rows.map(({a,b})=>[[...a,...b]]));
   assert.throws(()=>boundaryEdgeBoxesInBatches(rows,{batchSize:1_000_001,calculate:()=>[]}),/Invalid native boundary edge batch size/);
   assert.throws(()=>boundaryEdgeBoxesInBatches(rows,{batchSize:2,calculate:()=>[]}),/Native boundary edge box count mismatch/);
+});
+
+test('Viewer view storage keeps the revision-scoped view and project-scoped camera separate',async()=>{
+ const {createViewerViewStorage}=await import('../../src/data/browser-project-storage.js');
+ const written=[];
+ let camera={projection:'globe',center:[20,100],zoom:3,bearing:0,pitch:0,roll:0};
+ const storage={writeView:v=>written.push(['view',v]),writeCamera:(id,v)=>written.push(['camera',id,v]),
+  readView:id=>({documentId:id}),readCamera:()=>camera};
+ const owner=createViewerViewStorage({storage,projectId:'world',dataRevision:'rev',now:()=> 'date'});
+ await owner.writeView({x:1},camera);
+ assert.deepEqual(written[0],['view',{documentId:'map-project:world:rev',viewingPresentation:{x:1},savedAt:'date'}]);
+ assert.deepEqual(written[1],['camera','world',camera]);
+ assert.deepEqual(await owner.readView(),{documentId:'map-project:world:rev'});
+ assert.deepEqual(await owner.readCamera(),{globeRotation:[-20,-90,0],zoom:3,bearing:0,pitch:0,roll:0});
+ camera={projection:'flat',center:[20,20],zoom:3};
+ assert.equal(await owner.readCamera(),null);
+});
+
+test('Viewer loading notice owns one accessible retry button',async()=>{
+ const {presentViewerLoadStatus}=await import('../../src/app/viewer-load-status.js');
+ const attributes={},children=[];let retries=0;
+ const element={ownerDocument:{createElement:()=>({addEventListener:(type,fn)=>{assert.equal(type,'click');children.push(fn);}})},
+  setAttribute:(key,value)=>{attributes[key]=value;},appendChild:button=>{assert.equal(button.type,'button');}};
+ presentViewerLoadStatus(element,'retry',{error:true,retry:()=>retries++});
+ assert.equal(attributes.role,'alert');assert.equal(children.length,1);
+ children[0]();assert.equal(retries,1);
+ presentViewerLoadStatus(element,'loading');
+ assert.equal(attributes.role,'status');
+});
+
+test('distribution hierarchy normalization shares the compiled Core reference graph',async()=>{
+ const {normalizeDistributionLayers}=await import('../../src/document/distribution-model.js');
+ const layer=(id,parentId='')=>({id,parentId,schemaVersion:3});
+ assert.deepEqual(normalizeDistributionLayers([layer('root'),layer('leaf','root')]).map(row=>row.id),['root','leaf']);
+ assert.throws(()=>normalizeDistributionLayers([layer('leaf','missing')]),/leaf의 상위 분포 레이어가 존재하지 않거나/);
+ assert.throws(()=>normalizeDistributionLayers([layer('self','self')]),/self의 상위 분포 레이어가 존재하지 않거나/);
+ assert.throws(()=>normalizeDistributionLayers([layer('a','b'),layer('b','a')]),/a의 상위 분포 레이어 관계가 순환/);
+ assert.throws(()=>normalizeDistributionLayers([layer('a','b'),layer('b','missing')]),/b의 상위 분포 레이어가 존재하지 않거나/);
+});
+
+test('Viewer resource capabilities are fixed and cannot be overridden by platform modes',async()=>{
+ const {VIEWER_RESOURCE_CAPABILITIES}=await import('../../src/runtime/resource-capabilities.js');
+ assert.equal(VIEWER_RESOURCE_CAPABILITIES.eagerBuiltinHydro,true);
+ assert.equal(VIEWER_RESOURCE_CAPABILITIES.eagerBuiltinPlaces,true);
+ assert.equal(VIEWER_RESOURCE_CAPABILITIES.builtinHydro,true);
+ assert.equal(VIEWER_RESOURCE_CAPABILITIES.builtinPlaces,true);
+ assert.equal(Object.isFrozen(VIEWER_RESOURCE_CAPABILITIES),true);
+});
+
+test('reference graph diagnostics share the compiled chain kernel for authoring and distribution validation',async()=>{
+ const {graphDiagnostics}=await import('../../src/document/reference-graph-diagnostics.js');
+ const rows=[{id:' a ',parent:'b'},{id:'b',parent:'a'},{id:'c',parent:'missing'}];
+ const result=graphDiagnostics(rows,row=>row.id,row=>row.parent);
+ assert.equal(result[0].cycle,true);assert.equal(result[1].cycle,true);
+ assert.equal(result[2].missing,true);
+});
+
+test('current document calculation and external Toolkit bindings retain the compiled public ABI',async()=>{
+  const {sharedCalculationCore:core}=await import('../../src/document/temporal.js');
+  for(const name of ["sphericalRingSignedArea","validateTerritorialRing","validateClippedTerritorialRing","referenceGraphDiagnostics","planGisCountryMerge","planGisCountryGeometry","gisCountryMergeCanCommit","resolveTerritorialRoot","sphericalRingSignedAreas","temporalParse","temporalMonthEnd","temporalCompare","temporalNormalizeInterval","temporalContains","temporalIntervalsOverlap","temporalShiftMonth","temporalCompareKeys","temporalFollowingDay","normalizePolygonGeometry","normalizePolygonRing","hasCanonicalPolygonWinding","hasCanonicalClippedPolygonWinding"])assert.equal(typeof core[name],'function',name);
+  assert.equal(typeof core.DocumentSession,'function');
+  for(const name of ['referenceImageCalculate','referenceImagePlacement','referenceGradientField','referenceSnapAnchor',
+    'referenceTraceTree','referenceTracePath','referenceSimplifyTrace','referenceRefineTrace','referenceBoundaryGraph','PreparedReferenceImageWarp'])
+    assert.equal(typeof core[name],'function',name);
+  for(const name of ['timelineInitialMonth','distributionReferenceDiagnostics'])assert.equal(core[name],undefined,name);
+  assert.equal(core.DocumentSession.prototype.admitExternalBaseline,undefined);
+  assert.equal(core.coreAbiVersion,1);
+  assert.equal(core.temporalCompareKeys([2020,1,1],[2020,1,2]),-1);
+  assert.equal(core.referenceGraphDiagnostics(['a','b'],['b','a'])[0].cycle,true);
+});
+
+test('the actual WASM runtime publishes immutable dated read models with epoch-pinned receipts',async()=>{
+ const {createDocumentSessionRuntime}=await import('../../src/document/core-document-runtime.js');
+ const {createCoreDocumentReadModel}=await import('../../src/document/core-document-read-model.js');
+ const fixture=readFixture(),model=createCoreDocumentReadModel(fixture);
+ const runtime=createDocumentSessionRuntime({loadModule:core,validateFlagDataUrl(){},currentMonth:()=> '2026-10'});
+ const context={throwIfCancelled(){}};
+ try{
+  const loaded=await runtime.load({storageJson:JSON.stringify(fixture)},context);
+  const publish=await model.prepareTransition(loaded,'core.document-load');
+  assert.equal(model.world(),null);
+  publish();
+  const move=async month=>{
+   const result=await runtime.setTimelineCursor({month,expectedEpoch:model.world().sourceEpoch},context);
+   model.acceptTransition(result,'core.document-timeline-cursor');
+   assert.equal(model.world().month,month);
+   assert.equal(model.world().sourceEpoch,result.state.epoch);
+   return result;
+  };
+  await move('1914-07');
+  const previous=model.world(),snapshot=model.snapshot(),geometry=model.geometry({id:'shape',version:2});
+  assert.equal(previous.byId.get('B').parentId,'A');
+  const result=await move('1916-01');
+  const accepted=model.world();
+  assert.equal(accepted.byId.get('B').parentId,'C');
+  assert.equal(previous.byId.get('B').parentId,'A');
+  assert.equal(previous.month,'1914-07');
+  assert.ok(Object.isFrozen(previous.entities));
+  assert.equal(model.geometry({id:'shape',version:2}),geometry);
+  assert.equal(model.snapshot().documentId,snapshot.documentId);
+  assert.throws(()=>model.projectWorld(loaded.world,result.state.epoch),{code:'PL-CORE-STALE'});
+  assert.equal(model.world(),accepted);
+ }finally{await runtime.dispose();}
+});
+
+test('retiring a stateless Worker lane cannot cancel the replacement owner',async()=>{
+ const {createStatelessWorkerLane}=await import('../../src/runtime/stateless-worker-lane.js');
+ const workers=[];
+ const lane=createStatelessWorkerLane(()=>{const worker=workerPort();workers.push(worker);return worker;},1000);
+ try{
+  const first=lane.acquire();
+  const retired=first.request('packet.old',null,{timeoutMs:0});
+  const rejected=assert.rejects(retired,{code:'PL-WORKER-RPC-CANCELLED'});
+  lane.retire(first,'superseded');await rejected;
+  assert.equal(workers[0].terminated,true);
+  const next=lane.acquire();
+  assert.notEqual(next,first);
+  const current=next.request('packet.current',null,{timeoutMs:0});
+  lane.retire(first,'late cleanup');
+  assert.equal(lane.acquire(),next);
+  assert.equal(workers[1].terminated,undefined);
+  workers[1].onmessage({data:reply(workers[1].messages[0],'accepted')});
+  assert.equal((await current).result,'accepted');
+  assert.equal(next.stats().pendingCount,0);
+ }finally{lane.dispose('test-complete');}
+ assert.equal(lane.active,false);assert.equal(workers[1].terminated,true);
+});
+
+test('retired pending requests and cancelled consumers cannot remove a newer shared request',async()=>{
+ const {trackPending,waitForConsumer}=await import('../../src/runtime/async-request.js');
+ const entries=new Map(),old=Promise.withResolvers(),next=Promise.withResolvers();
+ const first=trackPending(entries,'resource',old.promise);
+ const current=trackPending(entries,'resource',next.promise);
+ const cancelled=new AbortController();
+ const detached=waitForConsumer(current,cancelled.signal);
+ const rejected=assert.rejects(detached,{name:'AbortError'});
+ cancelled.abort();await rejected;
+ old.resolve('obsolete');assert.equal(await first,'obsolete');
+ assert.equal(entries.get('resource'),current);
+ next.resolve('accepted');assert.equal(await current,'accepted');
+ assert.equal(entries.has('resource'),false);
+});
+
+test('shared LRU trimming preserves leased resources and disposes only the actual victims',async()=>{
+ const {setLruEntry,touchLruEntry,trimLruEntries}=await import('../../src/runtime/lru-cache.js');
+ const entries=new Map(),disposed=[];
+ for(const key of ['published','recent','old'])setLruEntry(entries,key,{bytes:8});
+ touchLruEntry(entries,'recent');
+ const bytes=trimLruEntries(entries,new Set(['published']),16,entry=>entry.bytes,key=>disposed.push(key));
+ assert.equal(bytes,16);
+ assert.deepEqual([...entries.keys()],['published','recent']);
+ assert.deepEqual(disposed,['old']);
 });

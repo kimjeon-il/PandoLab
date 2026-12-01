@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
-import { applyHistoricalLsibDisplay, applyLsibDisplay, buildArchivedTerritorialRestoration, buildLsibDisplayEdition, coordinateDigest } from '../../tools/build/reviewed-border-edition.mjs';
+import { applyHistoricalLsibDisplay, applyLsibDisplay, buildArchivedTerritorialRestoration, buildLsibDisplayEdition, coordinateDigest, verifyNeAlignmentChanges } from '../../tools/build/reviewed-border-edition.mjs';
 import { encodeBuiltinCountries, finalizeBuiltinWorldFiles } from '../../tools/data/builtin-country-bytes.mjs';
 import { assertHistoricalCompiledChanges, historicalLsibDisplayEvidencePath, lsibDisplayEvidencePath, worldPolygonsDisplayEvidencePath } from '../../tools/gis/historical-display-review.mjs';
 
@@ -31,6 +31,214 @@ const feature = {
   geometry: polygon(2),
 };
 const cutoff = { displayValidFrom: '2026-11-26', previousDisplayThrough: '2026-11-25' };
+
+test('NE alignment closes a reviewed gap only with reciprocal edges and a complete partition', () => {
+  const rectangle = (west, east) => ({ type: 'Polygon', coordinates: [[
+    [west, 0], [east, 0], [east, 1], [west, 1], [west, 0],
+  ]] });
+  const before = new Map([['south', rectangle(0, 0.9)], ['north', rectangle(1.1, 2)]]);
+  const candidate = {
+    target: 'south', sections: [],
+    changes: [{ id: 'south', geometry: rectangle(0, 1) }, { id: 'north', geometry: rectangle(1, 2) }],
+    partition: {
+      outer: [[0, 0], [1, 0], [2, 0], [2, 1], [1, 1], [0, 1], [0, 0]],
+      connected: ['south', 'north'],
+      shared: [{ owners: ['south', 'north'], coordinates: [[1, 0], [1, 1]] }],
+    },
+  };
+  assert.doesNotThrow(() => verifyNeAlignmentChanges(candidate, before));
+  candidate.changes[1].geometry = rectangle(1.0001, 2);
+  assert.throws(() => verifyNeAlignmentChanges(candidate, before), /must be reciprocal/);
+});
+
+test('NE alignment carries the same moved vertices to the reciprocal border', () => {
+  const target = { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [2, 0], [2, 1], [0, 1], [0, 0]]] };
+  const peer = { type: 'Polygon', coordinates: [[[2, 0], [1, 0], [0, 0], [0, -1], [2, -1], [2, 0]]] };
+  const section = { owner: 'BGR', indices: [0, 2], status: 'corrected', beforeMetres: [[20, 30], [20, 30]], afterMetres: [[10, 20], [10, 20]] };
+  const before = new Map([['ROU', target], ['BGR', peer]]);
+  const candidate = { target: 'ROU', sections: [section, { owner: 'COAST', indices: [2, 5], status: 'held' }],
+    changes: [{ id: 'ROU', geometry: structuredClone(target) }, { id: 'BGR', geometry: structuredClone(peer) }] };
+  candidate.changes.forEach(row => { row.geometry.coordinates[0][1][1] = .01; });
+  assert.doesNotThrow(() => verifyNeAlignmentChanges(candidate, before));
+  section.afterMetres = [[20, 20], [20, 20]];
+  assert.doesNotThrow(() => verifyNeAlignmentChanges(candidate, before));
+  candidate.changes[1].geometry.coordinates[0][3][1] -= .01;
+  assert.throws(() => verifyNeAlignmentChanges(candidate, before), /shared boundary/);
+});
+
+test('NE alignment moves a shared boundary at the ring seam', () => {
+  const ring = coordinates => ({ type: 'Polygon', coordinates: [coordinates] });
+  const target = ring([[1, 0], [2, 0], [2, 1], [0, 1], [0, 0], [1, 0]]);
+  const peer = ring([[2, 0], [1, 0], [0, 0], [0, -1], [2, -1], [2, 0]]);
+  const before = new Map([['FRA', target], ['BEL', peer]]);
+  const distances = { beforeMetres: [[1600, 1700], [1400, 1800]], afterMetres: [[400, 500], [400, 500]] };
+  const candidate = {
+    target: 'FRA',
+    sections: [
+      { owner: 'BEL', indices: [0, 1], status: 'corrected', ...distances },
+      { owner: 'COAST', indices: [1, 4], status: 'held' },
+      { owner: 'BEL', indices: [4, 5], status: 'corrected', ...distances },
+    ],
+    changes: [
+      { id: 'FRA', geometry: ring([[1, .1], [2, 0], [2, 1], [0, 1], [0, 0], [1, .1]]) },
+      { id: 'BEL', geometry: ring([[2, 0], [1, .1], [0, 0], [0, -1], [2, -1], [2, 0]]) },
+    ],
+  };
+  assert.doesNotThrow(() => verifyNeAlignmentChanges(candidate, before));
+  candidate.changes[1].geometry = peer;
+  assert.throws(() => verifyNeAlignmentChanges(candidate, before), /shared boundary/);
+  candidate.changes[1].geometry = ring([[2, 0], [1, .1], [0, 0], [0, -1], [2, -1], [2, 0]]);
+  candidate.sections[2].status = 'held';
+  assert.throws(() => verifyNeAlignmentChanges(candidate, before), /verified endpoints/);
+});
+
+test('NE alignment updates all three copies of a surveyed junction and its third arm', () => {
+  const ring=coordinates=>({type:'Polygon',coordinates:[coordinates]});
+  const target=ring([[0,0],[1,0],[2,0],[2,1],[0,1],[0,0]]);
+  const west=ring([[1,0],[0,0],[0,-1],[1,-1],[1,-.5],[1,0]]);
+  const east=ring([[2,0],[1,0],[1,-.5],[1,-1],[2,-1],[2,0]]);
+  const before=new Map([['ROU',target],['HUN',west],['SRB',east]]);
+  const distances={beforeMetres:[[1600,1700],[1400,1800]],afterMetres:[[400,500],[400,500]]};
+  const junction={index:1,before:[1,0],after:[1.1,.05],peers:['HUN','SRB'],
+    source:{url:'https://example.org/survey',datum:'ETRS89'},
+    third:{sourceId:'fixture-line',before:[[1,0],[1,-.5],[1,-1]],after:[[1.1,.05],[1.05,-.5],[1,-1]],...distances}};
+  const candidate={target:'ROU',junctions:[junction],sections:[
+    {owner:'HUN',indices:[0,1],status:'corrected',...distances},
+    {owner:'SRB',indices:[1,2],status:'corrected',...distances},
+    {owner:'COAST',indices:[2,5],status:'held'},
+  ],changes:[...before].map(([id,geometry])=>({id,geometry:structuredClone(geometry)}))};
+  for (const {geometry} of candidate.changes) {
+    geometry.coordinates[0]=geometry.coordinates[0].map(([x,y]) => x===1&&y===0 ? junction.after : x===1&&y===-.5 ? [1.05,-.5] : [x,y]);
+  }
+  assert.doesNotThrow(()=>verifyNeAlignmentChanges(candidate,before));
+  junction.third.before[1]=[0,-.5];
+  assert.throws(()=>verifyNeAlignmentChanges(candidate,before),/third arm/);
+});
+
+test('NE alignment moves the closing vertex of an enclave and its reciprocal hole', () => {
+  const enclave = { type: 'Polygon', coordinates: [[[1, 1], [2, 1], [1, 2], [1, 1]]] };
+  const host = { type: 'Polygon', coordinates: [polygon(5).coordinates[0], [[1, 1], [1, 2], [2, 1], [1, 1]]] };
+  const before = new Map([['SMR', enclave], ['ITA', host]]);
+  const candidate = { target: 'SMR', sections: [
+    { owner: 'ITA', indices: [0, 3], status: 'corrected', beforeMetres: [[20, 30], [20, 30]], afterMetres: [[10, 20], [10, 20]] },
+  ], changes: [...before].map(([id, geometry]) => ({ id, geometry: structuredClone(geometry) })) };
+  const surveyed = [1.01, 1.02];
+  for (const [change, ring] of [[candidate.changes[0], 0], [candidate.changes[1], 1]]) {
+    change.geometry.coordinates[ring][0] = surveyed;
+    change.geometry.coordinates[ring][3] = surveyed;
+  }
+  assert.doesNotThrow(() => verifyNeAlignmentChanges(candidate, before));
+  candidate.changes[1].geometry.coordinates[1][3] = [1, 1];
+  assert.throws(() => verifyNeAlignmentChanges(candidate, before), /shared boundary/);
+});
+
+test('NE alignment keeps both countries joined at a reviewed coastal outlet', () => {
+  const target = { type: 'Polygon', coordinates: [[[0, 0], [2, 0], [2, 1], [0, 1], [0, 0]]] };
+  const peer = { type: 'Polygon', coordinates: [[[2, 0], [0, 0], [0, -1], [2, -1], [2, -.5], [2, 0]]] };
+  const before = new Map([['BGR', target], ['TUR', peer]]);
+  const metrics = { beforeMetres: [[1400, 1600], [1300, 1500]], afterMetres: [[300, 500], [400, 500]] };
+  const junction = {
+    kind: 'coast', index: 1, before: [2, 0], after: [2.075, .025], peers: ['TUR'],
+    source: { url: 'https://example.org/river-outlet', datum: 'WGS84' },
+    third: { sourceId: 'shoreline', before: [[2, 0], [2, -.5], [2, -1]], after: [[2.075, .025], [2.04, -.5], [2, -1]], ...metrics },
+  };
+  const candidate = {
+    target: 'BGR', junctions: [junction],
+    sections: [
+      { owner: 'TUR', indices: [0, 1], status: 'corrected', ...metrics },
+      { owner: 'COAST', indices: [1, 4], status: 'corrected', ...metrics },
+    ],
+    changes: [...before].map(([id, geometry]) => ({ id, geometry: structuredClone(geometry) })),
+  };
+  candidate.changes[0].geometry.coordinates[0][1] = junction.after;
+  candidate.changes[1].geometry.coordinates[0][0] = junction.after;
+  candidate.changes[1].geometry.coordinates[0][4] = junction.third.after[1];
+  candidate.changes[1].geometry.coordinates[0][5] = junction.after;
+  assert.doesNotThrow(() => verifyNeAlignmentChanges(candidate, before));
+  junction.third.before = [[2, 0], [0, 0], [2, -1]];
+  assert.throws(() => verifyNeAlignmentChanges(candidate, before), /third arm/);
+});
+
+test('NE alignment limits a multipart country edit to the reviewed exterior', () => {
+  const asia = [[[10, 0], [11, 0], [10, 1], [10, 0]]];
+  const thrace = [[[0, 0], [1, 0], [2, 0], [2, 1], [0, 1], [0, 0]]];
+  const islands = [[[5, 0], [6, 0], [5, 1], [5, 0]]];
+  const target = { type: 'MultiPolygon', coordinates: [asia, thrace, islands] };
+  const before = new Map([['TUR', target]]);
+  const geometry = structuredClone(target);
+  geometry.coordinates[1][0][1] = [1, .05];
+  const candidate = {
+    target: 'TUR', partIndex: 1, changes: [{ id: 'TUR', geometry }],
+    sections: [{ owner: 'COAST', indices: [0, 5], status: 'corrected',
+      beforeMetres: [[250, 480], [210, 410]], afterMetres: [[150, 280], [130, 270]] }],
+  };
+  assert.doesNotThrow(() => verifyNeAlignmentChanges(candidate, before));
+  geometry.coordinates[2][0][1] = [6, .1];
+  assert.throws(() => verifyNeAlignmentChanges(candidate, before), /unreviewed|unchanged/);
+  candidate.sections.push({ ...candidate.sections[0], partIndex: 2, indices: [0, 3] });
+  assert.doesNotThrow(() => verifyNeAlignmentChanges(candidate, before));
+  candidate.sections[1].indices = [0, 2];
+  assert.throws(() => verifyNeAlignmentChanges(candidate, before), /complete exterior/);
+  candidate.sections[1].indices = [0, 3];
+  geometry.coordinates[2][0][0] = geometry.coordinates[2][0][3] = [5, .05];
+  assert.doesNotThrow(() => verifyNeAlignmentChanges(candidate, before));
+  geometry.coordinates[2][0][3] = [5, .1];
+  assert.throws(() => verifyNeAlignmentChanges(candidate, before), /verified endpoints/);
+});
+
+test('NE alignment merges a reviewed coastal component into its corrected exterior', () => {
+  const sliver = [[[1, -.2], [1.2, -.2], [1.2, -.3], [1, -.2]]];
+  const mainland = [[[0, 0], [1, 0], [2, 0], [2, 1], [0, 1], [0, 0]]];
+  const island = [[[4, 0], [5, 0], [4, 1], [4, 0]]];
+  const geo = { type: 'MultiPolygon', coordinates: [sliver, mainland, island] };
+  const nextMainland = [[[0, 0], [1, -.3], [2, 0], [2, 1], [0, 1], [0, 0]]];
+  const geometry = { type: 'MultiPolygon', coordinates: [nextMainland, island] };
+  const before = new Map([['FRA', geo]]);
+  const candidate = {
+    target: 'FRA',
+    partIndex: 1,
+    changes: [{ id: 'FRA', geometry }],
+    sections: [{ owner: 'COAST', indices: [0, 5], status: 'corrected',
+      beforeMetres: [[500, 600], [400, 500]], afterMetres: [[200, 300], [200, 300]] }],
+    coastalMerges: [{ partIndex: 0, intoPartIndex: 1, source: { url: 'https://example.org/shore', datum: 'WGS84' } }],
+  };
+  assert.doesNotThrow(() => verifyNeAlignmentChanges(candidate, before));
+  assert.throws(() => verifyNeAlignmentChanges({ ...candidate, coastalMerges: [] }, before), /ring structure/);
+  assert.throws(() => verifyNeAlignmentChanges({
+    ...candidate,
+    coastalMerges: [{ ...candidate.coastalMerges[0], intoPartIndex: 2 }],
+  }, before), /coastal component merge/);
+  before.set('NEIGHBOR', { type: 'Polygon', coordinates: [[[1.2, -.2], [1, -.2], [.8, -.6], [1.2, -.2]]] });
+  assert.throws(() => verifyNeAlignmentChanges(candidate, before), /merge changes a shared boundary/);
+});
+
+test('NE alignment separates a reviewed coastal island without moving unrelated geometry', () => {
+  const oldMainland = [[[0, 0], [3, 0], [3, .6], [4, .6], [4, 0], [5, 0], [5, 1.4],
+    [4, 1.4], [4, .8], [3, .8], [3, 2], [0, 2], [0, 0]]];
+  const mainland = [[[0, 0], [3, 0], [3, .3], [3, .8], [3, 1.2], [3, 1.6], [3, 2], [0, 2], [0, 0]]];
+  const island = [[[4, 0], [5, 0], [5, 1.4], [4, 1.4], [4, 0]]];
+  const unchanged = [[[7, 0], [8, 0], [8, 1], [7, 0]]];
+  const before = new Map([['AZE', { type: 'MultiPolygon', coordinates: [oldMainland, unchanged] }]]);
+  const candidate = {
+    target: 'AZE',
+    sections: [],
+    changes: [{ id: 'AZE', geometry: { type: 'MultiPolygon', coordinates: [mainland, unchanged, island] } }],
+    coastalSplit: {
+      partIndex: 0, indices: [1, 10],
+      source: { url: 'https://example.org/shore', datum: 'WGS84' },
+      beforeMetres: [[600, 800], [450, 600]], afterMetres: [[300, 400], [200, 300]],
+    },
+  };
+  assert.doesNotThrow(() => verifyNeAlignmentChanges(candidate, before));
+  const displaced = structuredClone(candidate);
+  displaced.changes[0].geometry.coordinates[1][0][1] = [8.1, 0];
+  assert.throws(() => verifyNeAlignmentChanges(displaced, before), /unreviewed polygon/);
+  const overlapping = structuredClone(candidate);
+  overlapping.changes[0].geometry.coordinates[2] = [[[2.8, 0], [5, 0], [5, 1.4], [2.8, 1.4], [2.8, 0]]];
+  assert.throws(() => verifyNeAlignmentChanges(overlapping, before), /separated/);
+  before.set('NEIGHBOR', { type: 'Polygon', coordinates: [[[4, .6], [3, .6], [3.2, .5], [4, .5], [4, .6]]] });
+  assert.throws(() => verifyNeAlignmentChanges(candidate, before), /shared boundary/);
+});
 
 test('archived display restoration preserves the current roster and binding dates', () => {
   function country(id, size, date, historical = false) {
@@ -189,4 +397,113 @@ test('historical LSIB replacement preserves its exact date and current binding',
     /selected object, dates or shape/,
   );
   assert.throws(() => applyHistoricalLsibDisplay(country, { ...candidate, validTo: '1949-12-30' }, {}), /historical display binding/);
+});
+
+test('spline edition replays a variable-vertex shared reach atomically', async () => {
+  const { verifySplineAlignmentChanges } = await import('../../tools/build/reviewed-border-edition.mjs');
+  const a=[0,0], b=[1,0], c=[1,1], d=[0,1], e=[2,0], f=[2,1], p=[1.1,.5];
+  const polygon = coordinates => ({type:'Polygon',coordinates:[coordinates]});
+  const before=new Map([['ROU',polygon([a,b,c,d,a])],['BGR',polygon([b,e,f,c,b])]]);
+  const metricsBefore=Array.from({length:2},()=>({p95:600,maximum:900,above1km:0,longestAbove1km:0}));
+  const metricsAfter=Array.from({length:2},()=>({p95:100,maximum:200,above1km:0,longestAbove1km:0}));
+  const receipt={target:'ROU',edits:[{owners:['ROU','BGR'],before:[b,c],after:[b,p,c],
+    reference:{layer:'DoS_LSIB_11_4',featureIds:[12],interval:[10,25]},metricsBefore,metricsAfter}],
+    changes:[{id:'ROU',geometry:polygon([a,b,p,c,d,a])},{id:'BGR',geometry:polygon([b,e,f,c,p,b])}]};
+  assert.doesNotThrow(()=>verifySplineAlignmentChanges(receipt,before));
+  const official=structuredClone(receipt);
+  official.edits[0].reference={layer:'Published national boundary',kind:'border',featureIds:[12],interval:[10,25],
+    source:{url:'https://example.org/boundaries',edition:'2026',license:'CC BY 4.0',sha256:'a'.repeat(64)}};
+  assert.doesNotThrow(()=>verifySplineAlignmentChanges(official,before));
+  assert.throws(()=>verifySplineAlignmentChanges({...official,edits:[{...official.edits[0],
+    reference:{...official.edits[0].reference,kind:'coast'}}]},before),/Invalid verified spline reach/);
+  delete official.edits[0].reference.source.sha256;
+  assert.throws(()=>verifySplineAlignmentChanges(official,before),/Invalid verified spline reach/);
+  const incomplete=structuredClone(receipt);
+  incomplete.sections=[{ring:[0,0],peer:'BGR',from:b,to:c,status:'corrected'}];
+  assert.throws(()=>verifySplineAlignmentChanges(incomplete,before),/entire country boundary/);
+  assert.throws(()=>verifySplineAlignmentChanges({...receipt,changes:receipt.changes.slice(0,1)},before),/reciprocal/);
+  const claimedCoast=structuredClone(receipt);
+  claimedCoast.edits[0].owners=['ROU'];
+  claimedCoast.edits[0].reference.layer='DoS_WP_Shoreline';
+  claimedCoast.edits[0].reference.featureIds=[-216,160101];
+  claimedCoast.changes.pop();
+  assert.throws(()=>verifySplineAlignmentChanges(claimedCoast,before),/ownership/);
+});
+
+test('a fully verified unchanged spline country needs no replacement geometry', async () => {
+  const { verifySplineAlignmentChanges } = await import('../../tools/build/reviewed-border-edition.mjs');
+  const geometry=polygon(1), before=new Map([['ROU',geometry]]);
+  const base={target:'ROU',edits:[],changes:[],sections:[{
+    ring:[0,0],peer:'COAST',from:[0,0],to:[0,0],status:'retained',
+    reason:'The same coastal outline is supported.',checkedAgainst:'test reference',
+  }]};
+  assert.equal(verifySplineAlignmentChanges(base,before).size,0);
+  const repeated=structuredClone(geometry);
+  repeated.coordinates[0].push([0,0]);
+  const four=base.sections[0];
+  const partition=[{...four,from:[0,0],to:[0,1]},{...four,from:[0,1],to:[0,0]}];
+  assert.equal(verifySplineAlignmentChanges({...base,sections:partition},new Map([['ROU',repeated]])).size,0);
+  assert.throws(()=>verifySplineAlignmentChanges({...base,changes:[{id:'ROU',geometry:polygon(2)}]},before),/reciprocal/);
+});
+
+test('a closed coastal ring can change its start while an open reach keeps both endpoints', async () => {
+  const { verifySplineAlignmentChanges } = await import('../../tools/build/reviewed-border-edition.mjs');
+  const before = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]];
+  const after = [[0.001, 0], [1, 0], [1, 1], [0, 1], [0.001, 0]];
+  const shape = ring => ({type:'Polygon', coordinates:[ring]});
+  const initial = new Map([['ROU', shape(before)]]);
+  const metrics = Array.from({length:2}, () => ({p95:100,maximum:200,above1km:0,longestAbove1km:0}));
+  const edit = {owners:['ROU'],before,after,reference:{layer:'DoS_WP_Shoreline',featureIds:[12],interval:[0,50]},
+    metricsBefore:metrics,metricsAfter:metrics};
+  const receipt = {target:'ROU',edits:[edit],changes:[{id:'ROU',geometry:shape(after)}]};
+  assert.deepEqual(verifySplineAlignmentChanges(receipt,initial).get('ROU'),shape(after));
+  const open = {...edit,before:before.slice(0,2),after:after.slice(0,2)};
+  assert.throws(() => verifySplineAlignmentChanges({...receipt,edits:[open]},initial),/fixed endpoints/);
+});
+
+test('a reviewed mainland shoreline can absorb a formerly separate coastal component', async () => {
+  const { verifySplineAlignmentChanges } = await import('../../tools/build/reviewed-border-edition.mjs');
+  const a=[0,0], b=[1,0], c=[1,1], d=[0,1];
+  const mainland=[a,b,c,d,a];
+  const island=[[1.1,.3],[1.4,.3],[1.4,.7],[1.1,.7],[1.1,.3]];
+  const geometry=coordinates=>({type:'MultiPolygon',coordinates:coordinates.map(ring=>[ring])});
+  const initial=new Map([['FIN',geometry([mainland,island])]]);
+  const via=[[1.5,.1],[1.5,.9]];
+  const metrics=Array.from({length:2},()=>({p95:100,maximum:200,above1km:0,longestAbove1km:0}));
+  const edit={owners:['FIN'],before:[b,c],after:[b,...via,c],absorbedCoasts:[island],
+    reference:{layer:'Official marine shoreline',kind:'coast',featureIds:[12],interval:[0,50],
+      source:{url:'https://example.org/coast',edition:'2025',license:'CC BY 4.0',sha256:'a'.repeat(64)}},
+    metricsBefore:metrics,metricsAfter:metrics};
+  const revised=geometry([[a,b,...via,c,d,a]]);
+  const receipt={target:'FIN',edits:[edit],changes:[{id:'FIN',geometry:revised}]};
+  assert.deepEqual(verifySplineAlignmentChanges(receipt,initial).get('FIN'),revised);
+  const tooFar={...edit,after:[b,[1.15,.1],[1.15,.9],c]};
+  assert.throws(()=>verifySplineAlignmentChanges({...receipt,edits:[tooFar]},initial),/must cover the absorbed/);
+});
+
+test('a reviewed spline coast can separate two islands divided by an observed channel', async () => {
+  const { verifySplineAlignmentChanges } = await import('../../tools/build/reviewed-border-edition.mjs');
+  const outline = (west, east) => [[west,0],[east,0],[east,1],[west,1],[west,0]];
+  const geometry = coordinates => ({type:'MultiPolygon',coordinates:coordinates.map(ring=>[ring])});
+  const before = outline(0,2), after = outline(0,.9), detached = outline(1.1,2);
+  const initial = new Map([['SWE',geometry([before])],['FIN',geometry([outline(3,4)])]]);
+  const metrics = Array.from({length:2},()=>({p95:100,maximum:200,above1km:0,longestAbove1km:0}));
+  const reference = {layer:'Official marine shoreline',kind:'coast',featureIds:[12],interval:[0,50],
+    source:{url:'https://example.org/coast',edition:'2025',license:'CC BY 4.0',sha256:'a'.repeat(64)}};
+  const edit = {owners:['SWE'],before,after,reference,metricsBefore:metrics,metricsAfter:metrics,
+    detachedCoast:{ring:detached,reference:{...reference,featureIds:[13]},metricsAfter:metrics}};
+  const revised = geometry([after,detached]);
+  const receipt = {target:'SWE',edits:[edit],changes:[{id:'SWE',geometry:revised}]};
+  assert.deepEqual(verifySplineAlignmentChanges(receipt,initial).get('SWE'),revised);
+  for (const ring of [outline(.8,2),outline(2.3,2.6),outline(1.1,3.1)]) {
+    const invalid = {...edit,detachedCoast:{...edit.detachedCoast,ring}};
+    assert.throws(()=>verifySplineAlignmentChanges({...receipt,edits:[invalid]},initial),/separated coastal component/);
+  }
+
+  // A coastal split can detach an island from a continental polygon with a shared border.
+  const bordering = new Map([['SWE',geometry([before])],['FIN',geometry([outline(-1,0)])]]);
+  const openCoast = {...edit,before:before.slice(0,-1),after:after.slice(0,-1)};
+  const mainland = {...receipt,edits:[openCoast]};
+  assert.deepEqual(verifySplineAlignmentChanges(mainland,bordering).get('SWE'),revised);
+  assert.throws(()=>verifySplineAlignmentChanges(receipt,bordering),/ownership/);
 });

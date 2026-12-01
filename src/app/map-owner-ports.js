@@ -1,99 +1,88 @@
 // One dependency contract for the common owners; no project state is stored here.
-export const MAP_OWNER_PORTS=Object.freeze({
-  projectResourcePorts:Object.freeze(["domains","runtimeConfiguration","territorialObjectModel","layerStyleServices","countries","layerPresentation","objectDefinitions","platform","projectState","rendering","territorialModel"]),
-  workspaceSurfaces:Object.freeze(["mapHostView","platform","uiControlServices","projectState","surfaceFactories","domains"]),
-  projectSession:Object.freeze(["domains","applicationConstants","modelValidation","physicalConfig","runtimeConfiguration","mapFactories"]),
-  renderQuality:Object.freeze(["domains","mapFactories","preferences","projectState","rendering"]),
-  pointerTargets:Object.freeze(["domains","feedback","hydroPresentation","landRelations","layerPresentation","mapLayout","mapView","objectPicking","physicalResources","physicalServices","platform","projectState","rendering","surfaces"]),
-  cameraNavigation:Object.freeze(["countries","domains","feedback","mapView","objectLookup","physicalData","platform","projectState","rendering","surfaces"]),
-  countryIndex:Object.freeze(["countries","domains","geometryModel","objectDisplay","mapView","platform","projectState","spatialQuery"]),
-  spatialIndex:Object.freeze(["geometryBounds","domains","mapView","projectState","rendering","spatialFactories","surfaces","territorialModel"]),
-  mapProjection:Object.freeze(["mapLayout","platform","projectState","surfaces"]),
-  objectPresentation:Object.freeze(["colorModel","countries","geometryBounds","domains","objectDefinitions","objectPresentation","platform","projectState","spatialQuery","territorialModel","preferences","projectSession","hydroModel","labelPresentation","hydroPresentation","distributionPresentation","distributionServices","selectionServices","objectLookup","layerPresentation"]),
-  hydroSettings:Object.freeze(["physicalResources","colorModel","hydroPresentation","layerPresentation","mapLayout","objectPresentation","physicalConfig","platform","preferences","projectState","surfaces"]),
-  objectCatalog:Object.freeze(["projectSession","colorModel","countries","distributionPresentation","domains","hydroPresentation","labelPresentation","layerPresentation","objectDefinitions","objectPresentation","platform","projectState","rendering","territorialModel","preferences","hydroModel","distributionServices","selectionServices","objectLookup"]),
-  territorialLabels:Object.freeze(["territorialObjectModel","colorModel","countries","domains","feedback","labelPresentation","layerPresentation","mapLayout","mapHostView","objectDefinitions","objectPresentation","platform","preferences","projectState","renderScene","rendering","spatialQuery","surfaces","territorialModel","objectDisplay"]),
-  physicalResources:Object.freeze(["geometryBounds","domains","feedback","hydroPresentation","layerPresentation","operationFeedback","physicalConfig","physicalServices","platform","projectState","rendering"]),
-  mapHost:Object.freeze(["applicationConstants","domains","lifecycleUi","mapLayout","mapView","navigation","platform","runtimeConfiguration","preferences","projectState","projectionView","readiness","renderFactories","renderQuality","rendering","surfaces","workspaceUi"]),
-  objectPicking:Object.freeze(["countries","territorialObjectModel","domains","feedback","hydroPresentation","landRelations","layerPresentation","mapLayout","mapView","objectOperations","physicalServices","platform","projectState","renderScene","rendering","selectionServices","surfaces","territorialModel"]),
+// Each owner declares its capability groups once. '?' marks an optional port.
+const MAP_OWNER_PORT_CONTRACTS = Object.freeze({
+  projectSession: Object.freeze(['domains', 'applicationConstants', 'modelValidation', 'physicalConfig', 'runtimeConfiguration?', 'mapFactories', 'rendering', 'mapLayout', 'preferences', 'objectDisplay', 'physicalResources']),
+  renderQuality: Object.freeze(['domains', 'mapFactories', 'preferences', 'projectState', 'rendering']),
+  pointerTargets: Object.freeze(['domains', 'feedback', 'mapLayout', 'objectPicking', 'platform', 'projectState', 'rendering']),
+  cameraNavigation: Object.freeze(['countries', 'domains', 'feedback', 'mapView', 'objectLookup', 'physicalData', 'projectState', 'rendering']),
+  countryIndex: Object.freeze(['countries', 'domains', 'objectDisplay', 'mapView', 'platform', 'projectState']),
+  spatialIndex: Object.freeze(['geometryBounds', 'domains', 'mapView', 'projectState', 'rendering', 'spatialFactories', 'surfaces', 'territorialModel']),
+  mapProjection: Object.freeze(['mapLayout', 'platform', 'projectState', 'surfaces']),
+  objectPresentation: Object.freeze(['colorModel', 'objectDefinitions', 'preferences', 'territorialModel', 'platform']),
+  hydroSettings: Object.freeze(['physicalResources', 'hydroPresentation', 'layerPresentation', 'mapLayout', 'platform', 'preferences', 'projectState', 'surfaces']),
+  objectCatalog: Object.freeze(['projectSession', 'colorModel', 'countries', 'distributionPresentation', 'domains', 'hydroPresentation', 'labelPresentation', 'layerPresentation', 'objectPresentation', 'projectState', 'territorialModel']),
+  territorialLabels: Object.freeze(['domains', 'feedback', 'labelPresentation', 'mapHostView', 'platform', 'preferences', 'projectState', 'renderScene', 'rendering']),
+  physicalResources: Object.freeze(['domains', 'feedback', 'hydroPresentation', 'layerPresentation', 'operationFeedback', 'physicalConfig', 'physicalServices', 'projectState', 'rendering']),
+  mapHost: Object.freeze(['domains', 'mapLayout', 'mapView', 'platform', 'projectState', 'projectionView', 'renderFactories', 'rendering', 'workspaceUi']),
+  objectPicking: Object.freeze(['countries', 'domains', 'feedback', 'landRelations', 'layerPresentation', 'mapLayout', 'mapView', 'objectOperations', 'platform', 'projectState', 'renderScene', 'rendering', 'selectionServices', 'surfaces', 'territorialModel']),
 });
 
-export const MAP_OWNER_REQUIRED_PORTS=Object.freeze({
-  projectResourcePorts:Object.freeze(["domains","runtimeConfiguration","territorialObjectModel","layerStyleServices","layerPresentation","objectDefinitions","projectState","rendering","territorialModel"]),
-  workspaceSurfaces:Object.freeze(["mapHostView","platform","uiControlServices","projectState","surfaceFactories","domains"]),
-  projectSession:Object.freeze(["domains","applicationConstants","modelValidation","physicalConfig","mapFactories"]),
-  renderQuality:Object.freeze(["domains","mapFactories","preferences","projectState","rendering"]),
-  pointerTargets:Object.freeze(["domains","feedback","hydroPresentation","landRelations","layerPresentation","mapLayout","mapView","objectPicking","physicalResources","physicalServices","platform","projectState","rendering","surfaces"]),
-  cameraNavigation:Object.freeze(["countries","domains","mapView","objectLookup","physicalData","platform","projectState","rendering","surfaces"]),
-  countryIndex:Object.freeze(["countries","domains","objectDisplay","mapView","platform","projectState"]),
-  spatialIndex:Object.freeze(["geometryBounds","domains","mapView","projectState","rendering","spatialFactories","surfaces","territorialModel"]),
-  mapProjection:Object.freeze(["mapLayout","platform","projectState","surfaces"]),
-  objectPresentation:Object.freeze(["colorModel","domains","objectDefinitions","objectPresentation","preferences","projectState","territorialModel"]),
-  hydroSettings:Object.freeze(["physicalResources","hydroPresentation","layerPresentation","mapLayout","objectPresentation","physicalConfig","platform","preferences","projectState"]),
-  objectCatalog:Object.freeze(["projectSession","colorModel","distributionPresentation","domains","hydroPresentation","labelPresentation","layerPresentation","objectDefinitions","objectPresentation","projectState","territorialModel"]),
-  territorialLabels:Object.freeze(["territorialObjectModel","countries","domains","feedback","labelPresentation","layerPresentation","mapHostView","objectPresentation","platform","preferences","projectState","renderScene","spatialQuery","surfaces","territorialModel"]),
-  physicalResources:Object.freeze(["geometryBounds","domains","feedback","hydroPresentation","layerPresentation","operationFeedback","physicalConfig","physicalServices","platform","projectState","rendering"]),
-  mapHost:Object.freeze(["applicationConstants","domains","mapLayout","mapView","navigation","platform","runtimeConfiguration","preferences","projectState","projectionView","readiness","renderFactories","renderQuality","rendering","surfaces","workspaceUi"]),
-  objectPicking:Object.freeze(["countries","territorialObjectModel","domains","feedback","hydroPresentation","landRelations","layerPresentation","mapLayout","mapView","objectOperations","physicalServices","platform","projectState","renderScene","rendering","selectionServices","surfaces","territorialModel"]),
-});
-
-export function connectMapOwner(name,owner,ports){
-  const allowed=MAP_OWNER_PORTS[name];
-  if(!allowed||typeof owner?.connect!=='function')throw new TypeError('Unknown map owner: '+name);
-  for(const port of MAP_OWNER_REQUIRED_PORTS[name]){
-    const descriptor=Object.getOwnPropertyDescriptor(ports,port);
-    if(!descriptor||(!descriptor.get&&descriptor.value==null))throw new TypeError(name+' requires '+port);
+export function connectMapOwner(name, owner, commonPorts) {
+  const contract = MAP_OWNER_PORT_CONTRACTS[name];
+  if (!contract || typeof owner?.connect !== 'function')throw new TypeError('Unknown map owner: ' + name);
+  const ports = {};
+  for (const entry of contract) {
+    const optional = entry.endsWith('?');
+    const group = optional ? entry.slice(0, -1) : entry;
+    const value = Object.hasOwn(commonPorts, group) ? commonPorts[group] : null;
+    if (value == null) {
+      if (!optional)throw new TypeError(name + ' requires ' + entry);
+      continue;
+    }
+    ports[group] = value;
   }
-  if(name==='objectPicking'){
-    const scope=Object.getOwnPropertyDescriptor(ports.territorialObjectModel,'territorialScope');
-    if(!scope||(!scope.get&&typeof scope.value?.displayFeature!=='function'))throw new TypeError('objectPicking requires the canonical territorialScope');
-  }
-  const selected=Object.freeze(Object.defineProperties({},Object.fromEntries(allowed.map(key=>[key,{enumerable:true,get:()=>ports[key]}]))));
-  owner.connect(selected);
+  owner.connect(Object.freeze(ports));
   return owner;
 }
 
 // One explicit source mapping for shared map owners; getters stay live.
-const MAP_READ_PORT_SPECS=Object.freeze({
-  builtinCountries:Object.freeze([["syncBuiltinPalette","territorialSceneRuntime","syncBuiltinPalette"]]),
-  colorModel:Object.freeze([["genericFeatureColor","objectPresentation","genericFeatureColor"],["territorialEntityColor","objectPresentation","territorialEntityColor"]]),
-  countries:Object.freeze([["builtinTerritorialScene","territorialSceneRuntime","builtinTerritorialScene"],["territorialLabelFeatureById","territorialSceneRuntime","territorialLabelFeatureById"],["countryLandRevision","countryIndex","countryLandRevision"],["scheduleCountryLabelAnchors","countryIndex","scheduleCountryLabelAnchors"],["validLabelAnchor","countryIndex","validLabelAnchor"]]),
-  countryLabelModel:Object.freeze([["builtinPlaces","territorialLabels","builtinPlaces"],["builtinPlaceSelectionReferences","territorialLabels","builtinPlaceSelectionReferences"],["preparePlaces","territorialLabels","preparePlaces"],["disposePlaces","territorialLabels","disposePlaces"],["labelById","territorialLabels","labelById"],["labelLayoutMetrics","territorialLabels","labelLayoutMetrics"],["visibleLabelLayout","territorialLabels","visibleLabelLayout"]]),
-  distributionPresentation:Object.freeze([["distributionColor","objectPresentation","distributionColor"]]),
-  hydroPresentation:Object.freeze([["allBuiltInHydroFeatures","hydroSettings","allBuiltInHydroFeatures"],["hydroCategoryKey","objectPresentation","hydroCategoryKey"],["hydroCategoryLabel","objectPresentation","hydroCategoryLabel"],["hydroDisplayColor","hydroSettings","hydroDisplayColor"],["projectHydroById","hydroSettings","projectHydroById"],["hydroDisplayName","objectPresentation","hydroDisplayName"],["hydroFallbackName","objectPresentation","hydroFallbackName"],["hydroLayerVisible","hydroSettings","hydroLayerVisible"],["hydroLineParts","hydroSettings","hydroLineParts"]]),
-  labelPresentation:Object.freeze([["labelById","territorialLabels","labelById"],["builtinPlaces","territorialLabels","builtinPlaces"],["countryLabelAnchors","countryIndex","countryLabelAnchors"],["pendingCountryLabelAnchors","countryIndex","pendingCountryLabelAnchors"]]),
-  layerPresentation:Object.freeze([["isCountryVisibleById","objectCatalog","isCountryVisibleById"],["isLayerItemVisible","objectCatalog","isLayerItemVisible"],["LAYER_GROUP_KEYS","objectPresentation","LAYER_GROUP_KEYS"],["layerGroupNames","objectPresentation","layerGroupNames"],["invalidateObjectPresentation","objectCatalog","invalidateObjectPresentation"]]),
-  layerResources:Object.freeze([["loadHydroData","physicalResources","loadHydroData"],["preparePlaces","territorialLabels","preparePlaces"]]),
-  mapLayout:Object.freeze([["mapLayoutMetricsSnapshot","mapProjection","mapLayoutMetricsSnapshot"],["projectVisibleCoordinate","mapProjection","projectVisibleCoordinate"],["viewRevision","mapHost","viewRevision"]]),
-  mapView:Object.freeze([["activeProjection","mapProjection","activeProjection"],["isCoordVisible","mapProjection","isCoordVisible"],["mapHost","mapHost","mapHost"],["projectionLayoutMetrics","mapProjection","projectionLayoutMetrics"],["ringRepresentativePoint","mapProjection","ringRepresentativePoint"],["screenToGeo","mapProjection","screenToGeo"],["syncMapHostFromState","mapHost","syncMapHostFromState"],]),
-  objectDisplay:Object.freeze([["invalidateObjectPresentation","objectCatalog","invalidateObjectPresentation"]]),
-  territorialObjectModel:Object.freeze([["territorialScope","objectPresentation","territorialScope"],["territorialStyleColor","objectPresentation","territorialStyleColor"]]),
-  objectPresentation:Object.freeze([["genericFeatureName","objectPresentation","genericFeatureName"],["genericFeatureRoleLabel","objectPresentation","genericFeatureRoleLabel"],["territorialEntitySearchText","objectPresentation","territorialEntitySearchText"],["territorialEntityName","objectPresentation","territorialEntityName"]]),
-  physicalResources:Object.freeze([["isHydroObjectActive","physicalResources","isHydroObjectActive"],["admitHydroFeatures","physicalResources","admitHydroFeatures"],["builtinHydroSelectionReferences","physicalResources","builtinHydroSelectionReferences"]]),
-  physicalServices:Object.freeze([["isHydroFeatureVisible","hydroSettings","isHydroFeatureVisible"]]),
-  projectState:Object.freeze([["mapWorkScheduler","projectSession","mapWorkScheduler"],["state","projectSession","state"]]),
-  projectionView:Object.freeze([["currentMapSafeInsets","mapProjection","currentMapSafeInsets"],["mapLayoutMetricsRefreshCount","mapProjection","mapLayoutMetricsRefreshCount"],["refreshMapLayoutMetrics","mapProjection","refreshMapLayoutMetrics"]]),
-  renderQuality:Object.freeze([["applyAdaptiveRenderQuality","renderQuality","applyAdaptiveRenderQuality"],["queueAdaptiveRenderQualityRefresh","renderQuality","queueAdaptiveRenderQualityRefresh"],["renderQualityController","renderQuality","renderQualityController"]]),
-  renderScene:Object.freeze([["currentRenderQuality","renderQuality","currentRenderQuality"]]),
-  spatialQuery:Object.freeze([["geometryBounds","spatialIndex","geometryBounds"],["mapObjectGeometryRevisions","spatialIndex","mapObjectGeometryRevisions"],["rebuildSpatialIndex","spatialIndex","rebuildSpatialIndex"],["viewportCullingMetrics","spatialIndex","viewportCullingMetrics"],["visibleMapObjectCandidates","spatialIndex","visibleMapObjectCandidates"]]),
-  surfaces:Object.freeze([["isMobile","workspaceSurfaces","isMobile"],["layoutMode","workspaceSurfaces","layoutMode"],["uid","workspaceSurfaces","uid"]]),
+const MAP_READ_PORT_SPECS = Object.freeze({
+  builtinCountries:Object.freeze([["syncBuiltinPalette","territorialSceneRuntime"]]),
+  colorModel:Object.freeze([["genericFeatureColor","objectPresentation"], ["territorialEntityColor","objectPresentation"]]),
+  countries:Object.freeze([["builtinTerritorialScene","territorialSceneRuntime"], ["territorialLabelFeatureById","territorialSceneRuntime"], ["countryLandRevision","countryIndex"], ["scheduleCountryLabelAnchors","countryIndex"], ["validLabelAnchor","countryIndex"]]),
+  countryLabelModel:Object.freeze([["builtinPlaces","territorialLabels"], ["builtinPlaceSelectionReferences","territorialLabels"], ["preparePlaces","territorialLabels"], ["disposePlaces","territorialLabels"], ["labelById","territorialLabels"], ["placeLabelCandidates","territorialLabels"]]),
+  distributionPresentation:Object.freeze([["distributionColor","objectPresentation"]]),
+  hydroModel:Object.freeze([["hydroFeatureById","hydroSettings"]]),
+  hydroPresentation:Object.freeze([["allBuiltInHydroFeatures","physicalResources"], ["hydroCategoryKey","objectPresentation"], ["hydroCategoryLabel","objectPresentation"], ["hydroDisplayColor","hydroSettings"], ["projectHydroById","hydroSettings"], ["hydroDisplayName","objectPresentation"], ["hydroFallbackName","objectPresentation"], ["hydroLayerVisible","hydroSettings"], ["hydroLineParts","hydroSettings"]]),
+  labelPresentation:Object.freeze([["labelById","territorialLabels"], ["builtinPlaces","territorialLabels"], ["countryLabelAnchors","countryIndex"], ["pendingCountryLabelAnchors","countryIndex"]]),
+  layerPresentation:Object.freeze([["isCountryVisibleById","objectCatalog"], ["isLayerItemVisible","objectCatalog"], ["LAYER_GROUP_KEYS","objectPresentation"], ["layerGroupNames","objectPresentation"], ["invalidateObjectPresentation","objectCatalog"]]),
+  layerResources:Object.freeze([["loadHydroData","physicalResources"], ["preparePlaces","territorialLabels"]]),
+  mapHostView:Object.freeze([["projectionViewSnapshot","mapHost"]]),
+  mapLayout:Object.freeze([["mapLayoutMetricsSnapshot","mapProjection"], ["projectVisibleCoordinate","mapProjection"], ["viewRevision","mapHost"]]),
+  mapView:Object.freeze([["activeProjection","mapProjection"], ["isCoordVisible","mapProjection"], ["projectionLayoutMetrics","mapProjection"], ["ringRepresentativePoint","mapProjection"], ["screenToGeo","mapProjection"], ]),
+  navigation:Object.freeze([["focusCoordinate","cameraNavigation"], ["fitMapToFeature","cameraNavigation"]]),
+  objectPicking:Object.freeze([["selectableObjectsAt","objectPicking"], ["closeObjectChooser","objectPicking"], ["handleObjectSelectionAt","objectPicking"]]),
+  pointerInteraction:Object.freeze([["cancelCountryHoverPick","pointerTargets"], ["mapClickBlocked","pointerTargets"], ["queueCountryHoverPick","pointerTargets"]]),
+  objectDisplay:Object.freeze([["invalidateObjectPresentation","objectCatalog"], ["objectPresentationRevision","objectCatalog"]]),
+  territorialObjectModel:Object.freeze([["territorialScope","objectPresentation"], ["territorialStyleColor","objectPresentation"]]),
+  objectPresentation:Object.freeze([["genericFeatureName","objectPresentation"], ["genericFeatureRoleLabel","objectPresentation"], ["territorialEntitySearchText","objectPresentation"], ["territorialEntityName","objectPresentation"]]),
+  physicalData:Object.freeze([["loadHydroData","physicalResources"]]),
+  physicalResources:Object.freeze([["isHydroObjectActive","physicalResources"], ["admitHydroFeatures","physicalResources"], ["builtinHydroSelectionReferences","physicalResources"], ["builtInHydroFeatureById","physicalResources"], ["hydroManifest","physicalResources"], ["physicalLoadState","physicalResources"]]),
+  physicalServices:Object.freeze([["isHydroFeatureVisible","hydroSettings"]]),
+  projectState:Object.freeze([["mapWorkScheduler","projectSession"], ["state","projectSession"]]),
+  projectionView:Object.freeze([["currentMapSafeInsets","mapProjection"], ["mapLayoutMetricsRefreshCount","mapProjection"], ["refreshMapLayoutMetrics","mapProjection"]]),
+  renderQuality:Object.freeze([["applyAdaptiveRenderQuality","renderQuality"], ["queueAdaptiveRenderQualityRefresh","renderQuality"], ["renderQualityController","renderQuality"]]),
+  renderScene:Object.freeze([["currentRenderQuality","renderQuality"]]),
+  spatialQuery:Object.freeze([["geometryBounds","spatialIndex"], ["viewportCullingMetrics","spatialIndex"], ["visibleMapObjectCandidates","spatialIndex"]]),
+  surfaces:Object.freeze([["isMobile","workspaceSurfaces"], ["layoutMode","workspaceSurfaces"], ["uid","workspaceSurfaces"]]),
+  workspaceUi:Object.freeze([["refreshMapSheetMetrics","workspaceSurfaces"]]),
 });
 
-export function createMapReadPorts(owners){return createReadPorts(owners,MAP_READ_PORT_SPECS);}
-
-export function createReadPorts(providers, specs) {
-  return Object.freeze(Object.fromEntries(Object.entries(specs).map(([name, entries]) => {
-    const descriptors = Object.fromEntries(entries.map(([alias, provider, field]) => [alias, { enumerable: true, get: () => providers[provider][field] }]));
+export function createMapReadPorts(owners) {
+  return Object.freeze(Object.fromEntries(Object.entries(MAP_READ_PORT_SPECS).map(([name, entries]) => {
+    const descriptors = Object.fromEntries(entries.map(([alias, provider, field = alias]) => [
+      alias, {enumerable:true, get:() => owners[provider][field]},
+    ]));
     return [name, Object.freeze(Object.defineProperties({}, descriptors))];
   })));
 }
 
-export function mergeCapabilityPorts(...registries) {
+export function mergeMapPorts(common, additions) {
   const descriptorsByPort = new Map();
-  for (const registry of registries) {
-    for (const [portName, port] of Object.entries(registry)) {
+  for (const registry of [common, additions]) {
+    for (const portName of Object.keys(registry)) {
       const descriptors = descriptorsByPort.get(portName) || {};
-      Object.assign(descriptors, Object.getOwnPropertyDescriptors(port));
+      Object.assign(descriptors, Object.getOwnPropertyDescriptors(registry[portName]));
       descriptorsByPort.set(portName, descriptors);
     }
   }

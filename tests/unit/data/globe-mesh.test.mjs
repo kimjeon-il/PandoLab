@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeGlobeMesh, packGlobeMesh, decodeGlobeStrokes } from '../../../src/rendering/globe-mesh.js';
+import { decodeGlobeMesh, packGlobeMesh, decodeGlobeStrokes, globeStrokePoint, createGlobeStrokeBatchBuilder, compactGlobeStrokeRange } from '../../../src/rendering/globe-mesh.js';
 import { combineGlobeCountryMeshes, encodeGlobeMesh, encodeGlobeStrokes } from '../../../scripts/lib/globe-preview-assets.mjs';
 import { globeVector } from '../../../src/rendering/globe-camera.js';
 import * as globeAssets from '../../../scripts/lib/globe-preview-assets.mjs';
@@ -68,18 +68,24 @@ test('stroke endpoints reuse surface vertex precision and expose one instance pe
   const buffer = encodeGlobeStrokes(coordinates, Uint32Array.of(0, 1, 1, 2));
   const strokes = decodeGlobeStrokes(buffer);
   assert.equal(strokes.count, 2);
-  assert.deepEqual(strokes.start.subarray(0, 3), mesh.positions.subarray(0, 3));
-  assert.deepEqual(strokes.endLow.subarray(0, 3), mesh.residuals.subarray(3, 6));
-  assert.deepEqual(strokes.end.subarray(0, 3), strokes.start.subarray(3, 6));
+  assert.deepEqual(strokes.points.subarray(0,3),mesh.positions.subarray(0,3));
+  assert.deepEqual(strokes.points.subarray(9,12),mesh.residuals.subarray(3,6));
+  assert.deepEqual(strokes.endpointIndices,Uint32Array.of(0,1,1,2));
+  assert.equal(strokes.points.length/6,3);
+  assert.equal(strokes.points.buffer,buffer);
+  assert.equal(strokes.endpointIndices.buffer,buffer);
   assert.throws(() => decodeGlobeStrokes(buffer.slice(0, -1)), /Invalid globe stroke/);
 });
 
 test('indexed strokes restore endpoints, widths and owner order and reject invalid references', () => {
   const coordinates = [179.999997,89.999923,-179.999991,89.999923,179.999997,89.999957];
-  const raw = encodeGlobeStrokes(coordinates, Uint32Array.of(0,1,1,2,2,0), [1.25,2,1.5], Uint16Array.of(1,230,513));
-  const packed = globeAssets.packGlobeStrokes(raw);
+  const packed=encodeGlobeStrokes(coordinates,Uint32Array.of(0,1,1,2,2,0),[1.25,2,1.5],Uint16Array.of(1,230,513));
   assert.equal(new DataView(packed).getUint32(16,true),3);
-  assert.deepEqual(decodeGlobeStrokes(packed).start.buffer,raw);
+  const decoded=decodeGlobeStrokes(packed);
+  assert.equal(decoded.points.buffer,packed);
+  assert.deepEqual([...decoded.endpointIndices],[0,1,1,2,2,0]);
+  assert.deepEqual([...decoded.widths],[1.25,2,1.5]);
+  assert.deepEqual([...decoded.ownerGroups],[1,230,513]);
   assert.throws(()=>decodeGlobeStrokes(packed.slice(0,-1)),/Invalid globe stroke/);
   new DataView(packed).setUint32(20+3*24,3,true);
   assert.throws(()=>decodeGlobeStrokes(packed),/Invalid globe stroke/);
@@ -100,95 +106,296 @@ test('outlines store the shared border once with both country slots and retain h
   assert.equal(ownerSlots.filter(slots=>slots.length===1&&slots[0]===1).length,3);
 });
 
-test('river derivation keeps the basic stage global and admits detail across the date line once', async () => {
-  const {selectGlobeRiverChunks}=await import('../../../src/rendering/three-globe-rivers.js');
-  const river=(stage,coordinates)=>({geometry:{type:'LineString',coordinates},properties:{stage,stroke_width:1,stroke_widths:[[1,2]]}});
-  const output=globeAssets.buildGlobeRiverPackets([
-    river(0,[[5,1],[6,1]]),river(1,[[179.9,2],[-179.9,2]]),river(1,[[30,2],[31,2]]),river(2,[[179.91,3],[-179.91,3]]),
-  ],[{id:0,minZoom:2},{id:1,minZoom:3},{id:2,minZoom:4}]);
-  assert.equal(decodeGlobeStrokes(output.base).count,1);
-  const chunks=output.detail;
-  const bounds=[-180.125,1.5,-179.75,3.5];
-  assert.equal(selectGlobeRiverChunks(chunks,bounds,2.99).length,0);
-  const selected=selectGlobeRiverChunks(chunks,bounds,3);
-  assert.equal(selected.length,1);
-  const stroke=decodeGlobeStrokes(selected[0].buffer);
-  assert.equal(stroke.count,1);
-  assert.equal(stroke.widths[0],1.5);
-  assert.deepEqual([...stroke.start],globeVector([179.9,2]).map(Math.fround));
-  assert.equal(selectGlobeRiverChunks(chunks,bounds,4).length,2);
-});
-
-test('detail view replaces stale loads and reuses a recently uploaded river chunk', async () => {
-  const {createGlobeRiverDetail}=await import('../../../src/rendering/three-globe-rivers.js');
-  const pending=new Map(), uploads=[], evicted=[];
-  const chunk=id=>({id,spec:{decodedBytes:10}});
-  const detail=createGlobeRiverDetail({byteBudget:20,
-    load(row,signal){return new Promise(resolve=>pending.set(row.id,{signal,resolve}));},
-    attach(row){uploads.push(row.id);return {setVisible(){},dispose(){evicted.push(row.id);}};},
-    invalidate(){},onError:assert.fail,
-  });
-  detail.update([chunk('a'),chunk('stale')]);
-  pending.get('a').resolve({count:4});
-  await new Promise(setImmediate);
-  detail.update([chunk('b')]);
-  assert.equal(pending.get('stale').signal.aborted,true);
-  pending.get('stale').resolve({count:8});
-  pending.get('b').resolve({count:3});
-  await new Promise(setImmediate);
-  detail.update([chunk('a')]);
-  assert.deepEqual(uploads,['a','b']);
-  assert.equal(detail.stats().activeSegments,4);
-  detail.update([chunk('c')]);
-  pending.get('c').resolve({count:2});
-  await new Promise(setImmediate);
-  assert.deepEqual(evicted,['b']);
-  detail.dispose();
-  assert.deepEqual(evicted,['b','a','c']);
-});
-
-test('historical country layers reserve slots for changed shapes and retain unchanged base ranges', () => {
-  const vertices=Float64Array.of(1,1,2,1,1,2),indices=Uint32Array.of(0,1,2);
-  const shape=(id,version)=>({id,geometry:{id,version},vertices,indices});
-  const base=combineGlobeCountryMeshes([shape('same',1),shape('changed',2),shape('removed',1)]);
-  const changed=combineGlobeCountryMeshes([shape('changed',1)],{slotOffset:base.countrySlots.length});
-  const added=combineGlobeCountryMeshes([shape('added',1)],{slotOffset:base.countrySlots.length+1});
-  assert.deepEqual([...decodeGlobeMesh(changed.buffer).slots],[3,3,3]);
-  assert.deepEqual([...decodeGlobeMesh(added.buffer).slots],[4,4,4]);
-  assert.deepEqual([...decodeGlobeMesh(base.buffer).slots],[0,0,0,1,1,1,2,2,2]);
-});
-
-test('historical globe enumerates month-end changes including calendar era and unbounded intervals', () => {
-  const lifetimes=[{validFrom:null,validTo:'-0001-12-31'}, {validFrom:'1900-01-20',validTo:'1900-02-27'},
-    {validFrom:'2000',validTo:'+999999-12-31'}];
-  const geometryBindings=[{validFrom:'2020-02-29',validTo:'2020-03'}];
-  assert.deepEqual(globeAssets.globeHistoryMonths('2026-11',{lifetimes,geometryBindings}),
-    ['-999999-01','0001-01','1900-01','1900-02','2000-01','2020-02','2020-04','2026-11']);
-});
-
-test('dated physical contexts reuse unchanged river packets while changing water identity', async () => {
-  const {createGlobePhysicalAssets}=await import('../../../src/rendering/three-globe-physical.js');
-  const calls=[];
-  const load=async spec=>{calls.push(spec.url);return {bytes:spec.url};};
-  const asset=(url,sha256=url)=>({url,sha256});
-  const context=(identity,water,rivers=asset('rivers'))=>({identity,rivers,
-    waters:[{id:'waterbody:lake',spec:water}],lakes:[],riverDetail:[],riverMinZoom:2});
-  const modern=asset('modern-water'),datedWater=asset('dated-water');
-  const indexedWater={...modern,pickGrid:asset('water-pick')};
-  const assets=createGlobePhysicalAssets([
-    context('current',modern),
-    context('dated',datedWater,asset('river-alias','rivers')),
-    context('indexed',indexedWater),
-  ],{
-    loadMesh:load,loadStroke:load,
-  });
-  const [current,dated,indexed]=await Promise.all([
-    assets.prepare('current'),assets.prepare('dated'),assets.prepare('indexed'),
+test('outline selection submits only active owner ranges in original segment order', async () => {
+  const {indexGlobeOutlineRanges,selectGlobeOutlineGroups,globeOutlineRanges}=await import('../../../src/rendering/three-globe-surface.js');
+  const packet={count:6,ownerGroups:Uint16Array.of(0,0,1,2,1,0)};
+  const index=indexGlobeOutlineRanges(packet,[[5],[5,8],[8]]);
+  const styles=[{width:0,alpha:0},{width:1,alpha:1},{width:2,alpha:1}];
+  const groups=selectGlobeOutlineGroups(index,new Map([[5,1],[8,2]]),styles);
+  assert.deepEqual(globeOutlineRanges(index,groups),[
+    {first:0,end:2,code:1},{first:2,end:3,code:2},{first:3,end:4,code:2},
+    {first:4,end:5,code:2},{first:5,end:6,code:1},
   ]);
-  assert.equal(current.rivers,dated.rivers);
-  assert.notEqual(current.waters[0].mesh,dated.waters[0].mesh);
-  assert.notEqual(current.waters[0].mesh,indexed.waters[0].mesh);
-  assert.equal(dated.waters[0].id,'waterbody:lake');
-  assert.deepEqual(calls.sort(),['dated-water','modern-water','modern-water','rivers']);
-  assert.equal(await assets.prepare('dated'),dated);
+  assert.deepEqual(globeOutlineRanges(index,selectGlobeOutlineGroups(index,new Map([[8,2]]),styles)),[
+    {first:2,end:3,code:2},{first:3,end:4,code:2},{first:4,end:5,code:2},
+  ]);
+  assert.equal(selectGlobeOutlineGroups(index,new Map([[8,0]]),styles).size,0);
+});
+
+test('sparse spatial leaves retain exact candidates and owner filtering',async()=>{
+  const {buildGlobeSpatialIndex,walkGlobeSpatialLeaves,globePrimitiveOwner,prepareGlobeSpatialPacket}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const coordinates=[],owners=[],widths=[];
+  for(let i=0;i<1000;i++){
+    const lon=i%2?180:0;coordinates.push(lon,0,lon+.1,0);owners.push(i%3);widths.push(1);
+  }
+  const stroke=decodeGlobeStrokes(encodeGlobeStrokes(coordinates,null,widths,Uint16Array.from(owners)));
+  const index=buildGlobeSpatialIndex(stroke);
+  assert.deepEqual([...index.order].sort((a,b)=>a-b),Array.from({length:1000},(_,i)=>i));
+  const near=(bounds,at=0)=>bounds[at+3]>0;
+  // The live picking path walks spatial leaves; no dynamic GPU compaction.
+  const collect=(packet,index,cull,ownerVisible=null)=>{
+    const ids=[];
+    walkGlobeSpatialLeaves(index,cull,(first,end)=>{
+      for(let i=first;i<end;i++){
+        const id=index.order[i];if(!ownerVisible||ownerVisible(globePrimitiveOwner(packet,id)))ids.push(id);
+      }
+    },ownerVisible);
+    return ids.sort((a,b)=>a-b);
+  };
+  assert.deepEqual(collect(stroke,index,near),Array.from({length:500},(_,i)=>2*i));
+  assert.equal(collect(stroke,index,near,owner=>owner===0).length,167);
+  const prepared=prepareGlobeSpatialPacket(stroke);
+  assert.equal(prepared.spatialParts[0].packet.points,stroke.points);
+  const country=(id,lon)=>({id,geometry:{id,version:1},vertices:Float64Array.of(lon,0,lon+.1,0,lon,.1),indices:Uint32Array.of(0,1,2)});
+  const mesh=prepareGlobeSpatialPacket(decodeGlobeMesh(combineGlobeCountryMeshes([country('a',0),country('b',90),country('c',-90)]).buffer));
+  assert.deepEqual(collect(mesh,mesh.spatial,()=>true,slot=>slot!==1),[0,2]);
+});
+
+test('historical stroke batches deduplicate point words without changing primitive and owner order',()=>{
+  const a=decodeGlobeStrokes(encodeGlobeStrokes([0,0,1,0,1,0,2,0],null,[1,2],Uint16Array.of(7,8)));
+  const b=decodeGlobeStrokes(encodeGlobeStrokes([2,0,1,0,1,0,3,0],null,[3,4],Uint16Array.of(9,10)));
+  const builder=createGlobeStrokeBatchBuilder((a.points.length+b.points.length)/6);
+  builder.append(a);builder.append(b);
+  const batch=builder.finish();
+  assert.equal(batch.points.length/6,4);
+  assert.equal(batch.count,4);
+  assert.deepEqual([...batch.endpointIndices],[0,1,1,2,2,1,1,3]);
+  assert.deepEqual([...batch.widths],[1,2,3,4]);
+  assert.deepEqual([...batch.ownerGroups],[7,8,9,10]);
+  const source=[a,b].flatMap(packet=>Array.from({length:packet.count},(_,i)=>[globeStrokePoint(packet,i,0),globeStrokePoint(packet,i,1)]));
+  const endpoints=packet=>Array.from({length:packet.count},(_,i)=>[globeStrokePoint(packet,i,0),globeStrokePoint(packet,i,1)]);
+  assert.deepEqual(endpoints(batch),source);
+  const compact=compactGlobeStrokeRange(batch,2,4);
+  assert.deepEqual(endpoints(compact),source.slice(2));
+  assert.deepEqual([...compact.ownerGroups],[9,10]);
+  assert.equal(compact.points.length/6,3);
+});
+
+test('indexed point texture keeps six coordinate words per point and pads only the last row',async()=>{
+  const {createGlobeStrokePointTexture}=await import('../../../src/rendering/three-globe-strokes.js');
+  class DataTexture{constructor(data,width,height){this.image={data,width,height};}}
+  const points=Float32Array.of(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18);
+  const resource=createGlobeStrokePointTexture({DataTexture,RGBAFormat:1,FloatType:2,NearestFilter:3},points,16);
+  assert.deepEqual([...resource.texture.image.data.subarray(0,points.length)],[...points]);
+  assert.equal(resource.uniforms.pointTextureWidth.value,resource.texture.image.width);
+  assert.equal(resource.bytes,resource.texture.image.data.byteLength);
+});
+
+test('outline chunks index owner memberships and select variable source blocks',async()=>{
+  const {indexGlobeOutlineChunks,globeOutlineBlockMask}=await import('../../../src/rendering/globe-outline-cache.js');
+  const {globeStrokeRange}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const source=decodeGlobeStrokes(encodeGlobeStrokes([0,0,1,0,1,0,2,0,2,0,3,0,3,0,4,0],null,[],Uint16Array.of(0,1,0,2)));
+  const packet={...source,spatialParts:[{packet:globeStrokeRange(source,0,2)},{packet:globeStrokeRange(source,2,4)}]};
+  const index=indexGlobeOutlineChunks(packet,[[0,1],[1],[2]]);
+  assert.deepEqual(index.groupsBySlot.get(1),[0,1]);
+  assert.deepEqual(index.chunksByGroup[0].map(row=>[row.chunkId,row.count,row.ranges]),[[0,1,[[0,1]]],[1,1,[[0,1]]]]);
+  assert.equal(index.chunksByGroup[2][0].chunkId,1);
+  const roles=new Map([[0,{row:{ranges:[[0,1],[4,7]]}}],[2,{row:{ranges:[[8,9]]}}]]);
+  assert.deepEqual([...globeOutlineBlockMask(Uint32Array.of(0,2,4,6,8,10),roles)],[1,0,1,1,1]);
+  roles.delete(2);assert.deepEqual([...globeOutlineBlockMask(Uint32Array.of(0,2,4,6,8,10),roles)],[1,0,1,1,0]);
+  assert.deepEqual([...globeOutlineBlockMask(Uint32Array.of(0,3,4,7,9,10),roles)],[1,0,1,0,0]);
+});
+
+test('incremental stroke merge consumes packets in exact source order',async()=>{
+ const {createGlobeStrokeBatchBuilder}=await import('../../../src/rendering/globe-mesh.js');
+ const a=decodeGlobeStrokes(encodeGlobeStrokes([0,0,1,0],null,[1],Uint16Array.of(7)));
+ const b=decodeGlobeStrokes(encodeGlobeStrokes([1,0,2,0],null,[2],Uint16Array.of(8)));
+ const builder=createGlobeStrokeBatchBuilder(4);
+ builder.append(a);builder.append(b);
+ const batch=builder.finish();
+ assert.equal(batch.count,2);assert.equal(batch.points.length/6,3);
+ assert.deepEqual([...batch.endpointIndices],[0,1,1,2]);
+ assert.deepEqual([...batch.widths],[1,2]);assert.deepEqual([...batch.ownerGroups],[7,8]);
+});
+
+test('view mesh chunks preserve all primitive coordinate bits, owners and source order',async()=>{
+ const {globeMeshChunks}=await import('../../../scripts/lib/globe-preview-assets.mjs');
+ const {createGlobeChunkCatalog,globeChunkSetContains}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+ const rows=[0,180].map((lon,i)=>({id:String(i),geometry:{id:String(i),version:1},
+  vertices:Float64Array.of(lon,0,lon+.1,0,lon,.1),indices:Uint32Array.of(0,1,2)}));
+ const source=combineGlobeCountryMeshes(rows).buffer;
+ const chunks=[...globeMeshChunks(source,{minTriangles:1,maxTriangles:1})];
+ assert.equal(chunks.length,2);
+ const bits=mesh=>{
+  const high=new Uint32Array(mesh.positions.buffer,mesh.positions.byteOffset,mesh.positions.length);
+  const low=new Uint32Array(mesh.residuals.buffer,mesh.residuals.byteOffset,mesh.residuals.length);
+  return [...mesh.indices].map(id=>[...high.subarray(id*3,id*3+3),...low.subarray(id*3,id*3+3),mesh.slots[id]]);
+ };
+ assert.deepEqual(chunks.flatMap(row=>bits(decodeGlobeMesh(row.buffer))),bits(decodeGlobeMesh(source)));
+ assert.deepEqual(chunks.map(row=>row.slots),[[0],[1]]);
+ const descriptors=chunks.map((row,index)=>({...row,key:String(index)}));
+ const catalog=createGlobeChunkCatalog(descriptors);
+ assert.deepEqual(catalog.select(bounds=>bounds[3]>0,row=>row.slots.includes(0)).map(row=>row.key),['0']);
+ assert.deepEqual(catalog.select(bounds=>bounds[3]>0,row=>row.slots.includes(1)),[]);
+ assert.equal(globeChunkSetContains(descriptors,[descriptors[0]]),true);
+ assert.equal(globeChunkSetContains([descriptors[0]],descriptors),false);
+});
+
+test('spatial download chunks isolate alternating hemispheres without losing exact primitives',async()=>{
+ const {globeMeshChunks,globeStrokeChunks}=await import('../../../scripts/lib/globe-preview-assets.mjs');
+ const {globeSpatialPrimitiveOrder}=await import('../../../src/rendering/globe-spatial-partition.js');
+ const coordinates=[],indices=[];
+ for(let i=0;i<20;i++){
+  const lon=i%2?180:0;coordinates.push(lon,0,lon+.01,0,lon,.01);indices.push(i*3,i*3+1,i*3+2);
+ }
+ const source=encodeGlobeMesh({coordinates,indices:Uint32Array.from(indices)});
+ const chunks=[...globeMeshChunks(source,{span:.45})];
+ assert.equal(chunks.length,2);assert.equal(chunks.reduce((n,row)=>n+row.end-row.first,0),20);
+ assert.ok(chunks.every(row=>row.bounds[3]-row.bounds[0]<.45));
+ const slots=Uint16Array.from({length:coordinates.length/2},(_,i)=>i<30?0:1);
+ const owned=decodeGlobeMesh(encodeGlobeMesh({coordinates,indices:Uint32Array.from(indices),slots}));
+ const order=globeSpatialPrimitiveOrder(owned);
+ assert.ok(order.subarray(0,10).every(id=>id<10));assert.ok(order.subarray(10).every(id=>id>=10));
+ const lines=Array.from({length:20},(_,i)=>[i%2?180:0,0,i%2?180.01:.01,0]).flat();
+ const strokes=[...globeStrokeChunks(encodeGlobeStrokes(lines),{preserveOwnerOrder:false})];
+ assert.equal(strokes.length,2);assert.equal(strokes.reduce((n,row)=>n+decodeGlobeStrokes(row.buffer).count,0),20);
+});
+
+test('optional spatial preparation failure cannot blacklist required coverage',async()=>{
+ const {createGlobePlanFailures,createGlobeChunkCatalog}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+ const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
+ const residency=createRenderResidencyBudget(1024);
+ const failures=createGlobePlanFailures({residency,onRetry:()=>assert.fail('permanent failure should not retry')});
+ failures.fail('view',false,Error('invalid packet'));assert.equal(failures.allow('view',false),false);
+ assert.equal(failures.allow('view',true),true);
+ failures.clear();assert.equal(failures.allow('view',false),true);residency.dispose();
+ const index=createGlobeChunkCatalog([
+  {key:'far',bounds:[-1,0,0,-.9,.1,.1],spec:{sha256:'a'}},
+  {key:'near',bounds:[.9,0,0,1,.1,.1],spec:{sha256:'b'}},
+ ]);
+ assert.deepEqual(index.select(box=>box[3]>0).map(row=>row.key),['near']);
+ assert.throws(()=>createGlobeChunkCatalog([{spec:{sha256:'unbounded'}}]),/Cartesian globe chunk bounds/);
+});
+
+
+test('globe LOD depends only on zoom and preserves geometry family coverage', async () => {
+  const {GLOBE_LODS,GLOBE_FINE_LOD,selectGlobeLod,validateGlobeLodChunks}=await import('../../../src/rendering/globe-lod.js');
+  assert.deepEqual(GLOBE_LODS.map(row=>row.maxEdgeDegrees),[4,1.5,.499]);
+  assert.equal(selectGlobeLod({zoom:2,dpr:1}),0);
+  assert.equal(selectGlobeLod({zoom:4,dpr:1}),1);
+  assert.equal(selectGlobeLod({zoom:9,dpr:1}),GLOBE_FINE_LOD);
+  assert.equal(selectGlobeLod({zoom:3,dpr:2}),selectGlobeLod({zoom:3}));
+  assert.equal(selectGlobeLod({zoom:2,enabled:false}),GLOBE_FINE_LOD);
+  assert.equal(selectGlobeLod({zoom:3.5,dpr:1}),0);
+  assert.equal(selectGlobeLod({zoom:3.5,dpr:1,previous:1}),0);
+  assert.equal(selectGlobeLod({zoom:3,dpr:1,previous:1}),0);
+  assert.equal(selectGlobeLod({zoom:4,dpr:1,moving:true,previous:1}),1);
+  assert.equal(selectGlobeLod({zoom:4,dpr:1,moving:false,previous:1}),1);
+  assert.equal(selectGlobeLod({zoom:7,dpr:1,moving:true}),GLOBE_FINE_LOD);
+  assert.equal(selectGlobeLod({zoom:7,dpr:1}),GLOBE_FINE_LOD);
+  assert.equal(selectGlobeLod({zoom:9,dpr:1,moving:true}),GLOBE_FINE_LOD);
+  assert.equal(selectGlobeLod({zoom:4,dpr:1,moving:true,enabled:false}),GLOBE_FINE_LOD);
+  assert.deepEqual([2,4,6,8].map(zoom=>selectGlobeLod({zoom,dpr:1})),[0,1,1,2]);
+  for(let zoom=-2;zoom<=22;zoom+=.125)for(const dpr of [1,2,3])for(const pitch of [0,35,60])for(const previous of [0,1,2])assert.equal(selectGlobeLod({zoom,dpr,pitch,previous,moving:true,pressure:true}),selectGlobeLod({zoom}));
+  assert.throws(()=>validateGlobeLodChunks([{lod:0},{lod:2}],1),/Incomplete/);
+  assert.throws(()=>validateGlobeLodChunks([{lod:0,slots:[1]},{lod:1,slots:[1]},{lod:2,slots:[1,2]}],1),/owner coverage/);
+  assert.deepEqual(validateGlobeLodChunks([{slots:[1]}],undefined),[{slots:[1]}]);
+});
+
+test('display LOD retains exact river endpoint bits and protects junctions and owner changes', async () => {
+  const {GLOBE_LODS}=await import('../../../src/rendering/globe-lod.js');
+  const {createGlobeRiverJunctionGuard,simplifyGlobeRiverPacket}=await import('../../../scripts/lib/globe-lod-assets.mjs');
+  const line=decodeGlobeStrokes(encodeGlobeStrokes([0,0,.001,0,.001,0,.002,0,.002,0,.003,0,.003,0,.004,0],null,[1,1,1,1],Uint16Array.of(7,7,7,8)));
+  const branch=decodeGlobeStrokes(encodeGlobeStrokes([.002,0,.002,.001],null,[1],Uint16Array.of(9)));
+  const guard=createGlobeRiverJunctionGuard([line,branch],{filterBytes:8192});
+  const coarse=simplifyGlobeRiverPacket(line,GLOBE_LODS[0],guard);
+  assert.equal(coarse.count,3);
+  assert.deepEqual([...coarse.ownerGroups],[7,7,8]);
+  assert.deepEqual(globeStrokePoint(coarse,0,0),globeStrokePoint(line,0,0));
+  assert.deepEqual(globeStrokePoint(coarse,0,1),globeStrokePoint(line,1,1));
+  assert.deepEqual(globeStrokePoint(coarse,1,1),globeStrokePoint(line,2,1));
+  assert.deepEqual(globeStrokePoint(coarse,2,1),globeStrokePoint(line,3,1));
+  assert.equal(simplifyGlobeRiverPacket(line,GLOBE_LODS[2],guard),line);
+  const bend=decodeGlobeStrokes(encodeGlobeStrokes([0,0,.01,.03,.01,.03,.02,0],null,[1,1]));
+  assert.equal(simplifyGlobeRiverPacket(bend,GLOBE_LODS[0]).count,2);
+});
+
+test('globe spatial chunk levels keep exact primitive bits and choose only their own descriptor index', async () => {
+  const {GLOBE_LODS}=await import('../../../src/rendering/globe-lod.js');
+  const {createGlobeChunkCatalog}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+  const buffer=encodeGlobeMesh({coordinates:[0,0,.1,0,0,.1],indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(1,1,1)});
+  const rows=GLOBE_LODS.flatMap(lod=>[...globeAssets.globeMeshChunks(buffer,{span:lod.span,cellDivisions:lod.cellDivisions})]
+    .map((row,index)=>({...row,lod:lod.id,key:lod.id+':'+index})));
+  const catalog=createGlobeChunkCatalog(rows);
+  for (const lod of GLOBE_LODS) {
+    const selected=catalog.select(()=>true,()=>true,lod.id);
+    assert.equal(selected.length,1);
+    assert.equal(selected[0].lod,lod.id);
+    assert.deepEqual(decodeGlobeMesh(selected[0].buffer).indices,Uint32Array.of(0,1,2));
+  }
+});
+
+
+test('coarse native globe tessellation reduces interior triangles without editing the source polygon',async()=>{
+ const {GLOBE_LODS}=await import('../../../src/rendering/globe-lod.js');
+ await import('../../../src/rendering/workers/polygon-mesh-core.js');
+ const engine=globalThis.PandoLabPolygonMeshCore;
+ const polygon={type:'Feature',id:'large',geometry:{type:'MultiPolygon',coordinates:[
+  [[[0,0],[12,0],[12,12],[0,12],[0,0]],[[2,2],[2,4],[4,4],[4,2],[2,2]]],
+  [[[15,0],[15.1,0],[15.1,.1],[15,.1],[15,0]]],
+ ]}};
+ const before=JSON.stringify(polygon),meshes=GLOBE_LODS.map(lod=>engine.buildPolygonMeshFeatures([polygon],{validate:true,maxEdgeDegrees:lod.maxEdgeDegrees}));
+ assert.equal(JSON.stringify(polygon),before);
+ assert.ok(meshes[0].triangleIndices.length<meshes[1].triangleIndices.length);
+ assert.ok(meshes[1].triangleIndices.length<meshes[2].triangleIndices.length);
+ for (let i=0;i<meshes.length;i++) {
+  assert.equal(meshes[i].stats.polygonCount,2);
+  assert.ok(meshes[i].stats.maxEdgeDegrees<=GLOBE_LODS[i].maxEdgeDegrees+1e-9);
+  assert.ok(meshes[i].positions.some((value,index)=>index%2===0&&value>=15e6));
+ }
+});
+
+
+test('GPU mesh batches remain within a cell and preserve owner order and spatial sub-indexes',async()=>{
+ const {groupGlobeGpuMeshes,combineGlobeDrawMeshes}=await import('../../../src/rendering/globe-gpu-batches.js');
+ const {estimateGlobePlanCost}=await import('../../../src/rendering/globe-memory-plan.js');
+ const rows=Array.from({length:6},(_,i)=>{
+  const packet={positions:new Float32Array(9),residuals:new Float32Array(9),indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(i,i,i),spatial:{count:1}};
+  return {key:'mesh'+i,cell:Math.floor(i/3)+':0:0',role:'country',kind:'mesh',mesh:{packet},first:0,end:1,
+    spec:{sha256:'mesh'+i,decodedBytes:106}};
+ });
+ const groups=groupGlobeGpuMeshes(rows,()=> 'country');
+ assert.equal(groups.length,2);
+ assert.deepEqual(groups.flatMap(group=>group.rows.map(row=>row.key)),rows.map(row=>row.key));
+ const combined=combineGlobeDrawMeshes(groups[0].rows);
+ assert.equal(combined.drawParts.length,3);
+ assert.deepEqual([...combined.slots],[0,0,0,1,1,1,2,2,2]);
+ const cost=estimateGlobePlanCost(rows);
+ assert.equal(cost.chunks,2);assert.equal(cost.drawCalls,2);assert.equal(cost.triangles,6);
+});
+
+
+test('fixed GPU batches retain complete membership across neighboring viewport and catalog changes',async()=>{
+ const {createGlobeChunkCatalog}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+ const {groupGlobeGpuMeshes}=await import('../../../src/rendering/globe-gpu-batches.js');
+ const rows=Array.from({length:8},(_,i)=>({
+  role:'country',kind:'mesh',lod:2,key:'country-'+i,catalogPage:i===3?'other-page':'page',
+  catalogOrder:i,cell:'0:0:0',first:0,end:1,vertexCount:3,
+  bounds:[i,0,0,i+.4,1,1],spec:{sha256:'country-'+i,decodedBytes:106},
+  mesh:{packet:{indices:Uint32Array.of(0,1,2),positions:new Float32Array(9)}},
+ }));
+ const full=createGlobeChunkCatalog(rows,{fixedMeshes:true});
+ const subset=createGlobeChunkCatalog(rows.filter(row=>row.catalogPage==='page'),{fixedMeshes:true});
+ const select=(catalog,min,max)=>catalog.select(bounds=>bounds[0]<=max&&bounds[3]>=min,()=>true,2);
+ const group=plan=>groupGlobeGpuMeshes(plan,()=> 'country').map(row=>row.key);
+ const first=select(full,0,0.5),second=select(full,1,1.5);
+ assert.deepEqual(first.map(row=>row.key),['country-0','country-1','country-2']);
+ assert.deepEqual(group(first),group(second));
+ assert.deepEqual(group(first),group(select(subset,1,1.5)));
+ assert.deepEqual(group(select(full,4,4.5)),group(select(subset,5,5.5)));
+ assert.equal(group(select(subset,0,7)).length,2,'never join across an absent page');
+});
+
+test('tracked spatial queries are reusable only while every visited box decision stays stable',async()=>{
+  const {createGlobeRangeCuller}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const frame={eye:[0,0,3],right:[1,0,0],up:[0,1,0],forward:[0,0,-1],focal:600,center:[200,200]};
+  const boxes=[[-.01,-.01,.99,.01,.01,1],[-.01,-.01,-1,.01,.01,-.99],[-.7,-.1,.6,-.6,.1,.7]];
+  const tracked=createGlobeRangeCuller(frame,400,400,0,{track:true});
+  const before=boxes.map(box=>tracked(box));
+  const nearby={...frame,eye:[.000001,0,3]};
+  assert.equal(tracked.stableFor(nearby,400,400),true);
+  const actual=createGlobeRangeCuller(nearby,400,400);
+  assert.deepEqual(boxes.map(box=>actual(box)),before);
+  const opposite={...frame,eye:[0,0,-3],forward:[0,0,1]};
+  assert.equal(tracked.stableFor(opposite,400,400),false);
 });

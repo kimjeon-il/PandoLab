@@ -1,3 +1,4 @@
+import {validateGlobeSpatialCatalog,collectGlobeSpatialPages} from '../../src/rendering/globe-spatial-catalog.js';
 // P2 publication gate. Validate the exact staged Viewer identities before
 // uploading a Pages artifact. Deployment only reads the verified receipt.
 import assert from 'node:assert/strict';
@@ -13,6 +14,9 @@ import {MAP_PROJECT_ROLES,mapProjectResourcePath,mapProjectResourcePaths,
   validateMapProjectManifest} from '../../src/data/map-project-manifest.js';
 import {validateMapCatalogCoherence} from '../../scripts/lib/map-catalog-coherence.mjs';
 import {resolveBuiltinGeometryPacks} from '../../src/data/builtin-geometry-pack-receipt.js';
+import {globeLodEnabled,validateGlobeLodChunks} from '../../src/rendering/globe-lod.js';
+import {validateGlobeHistoryDirectory,validateGlobeHistoryPage} from '../../src/rendering/globe-history-catalog.js';
+import {validateGlobePhysicalCatalog,collectGlobePhysicalPages} from '../../src/rendering/globe-physical-catalog.js';
 
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const HASH=/^[a-f0-9]{64}$/;
@@ -41,6 +45,82 @@ function checkOwnership({root,evidence,expectedCommit}){
   }
   const source=sharedSourceManifest(root),toolchain=load(root,'config/toolchain-versions.json');
   return {head,pin,files,source,toolchain};
+}
+
+// Verify the published spatial-chunk contract, including the separately
+// compressed history catalog. Packet bytes remain bound to staging receipts.
+export function verifyGlobePreviewIdentity(globe,files,bytesFor){
+  const invalid=reason=>fail('ARTIFACT_DEPLOY_DATA_PIN',reason);
+  const seenPackets=new Set();
+  const packet=spec=>{
+    if(!spec||!HASH.test(spec.sha256||'')||spec.encoding!=='gzip'
+      ||typeof spec.url!=='string'||!spec.url.startsWith('assets/data/globe-preview/')
+      ||!spec.url.endsWith('/sha256-'+spec.sha256+'.bin.gz')
+      ||!Number.isSafeInteger(spec.compressedBytes)||spec.compressedBytes<=0
+      ||!Number.isSafeInteger(spec.decodedBytes)||spec.decodedBytes<=0
+      ||files.get(spec.url)?.sha256!==spec.sha256||files.get(spec.url)?.bytes!==spec.compressedBytes)
+      invalid('Three.js asset differs from its transfer receipt');
+    seenPackets.add(spec.url);
+  };
+  const rows=(value,label)=>{
+    if(!Array.isArray(value))invalid('Missing Three.js '+label+' catalog');
+    return value;
+  };
+  const chunks=(value,label)=>{
+    const family=rows(value,label);
+    try {validateGlobeLodChunks(family,globe.lodVersion);}
+    catch(error){invalid('Invalid Three.js '+label+' LOD: '+error.message);}
+    for(const row of family){
+      if(!Array.isArray(row?.bounds)||row.bounds.length!==6||!row.bounds.every(Number.isFinite)
+        ||row.bounds.slice(0,3).some((min,axis)=>min>row.bounds[axis+3]))
+        invalid('Invalid Three.js '+label+' spatial bounds');
+      packet(row.spec);
+    }
+  };
+  const physical=context=>{
+    validateGlobePhysicalCatalog(context,globe.lodVersion);
+    const ids=context.catalog.pages.map((_,i)=>i);
+    const descriptors=collectGlobePhysicalPages(context,ids,context.catalog.pages.map(page=>catalogJson(page.spec)),{complete:true});
+    for(const row of descriptors)packet(row.spec);
+  };
+  if(!globe||!Array.isArray(globe.countrySlots)||!Number.isSafeInteger(globe.historySlotCount)
+    ||globe.historySlotCount<0)invalid('Missing Three.js map asset manifest');
+  try {globeLodEnabled(globe.lodVersion);}
+  catch(error){invalid(error.message);}
+  packet(globe.graticule);
+  packet(globe.hydroMetadata);
+  function catalogJson(spec) {
+    packet(spec);
+    const compressed=bytesFor(spec.url);
+    if(compressed.length!==spec.compressedBytes||digest(compressed)!==spec.sha256)
+      invalid('Three.js history catalog differs from its transfer receipt');
+    const decoded=gunzipSync(compressed,{maxOutputLength:spec.decodedBytes});
+    if(decoded.length!==spec.decodedBytes)invalid('Three.js history catalog size mismatch');
+    return JSON.parse(decoded);
+  }
+  try {
+    const territorial=validateGlobeSpatialCatalog(globe.territorialCatalog,globe.lodVersion,['country','border','outline']);
+    const ids=territorial.pages.map((_,i)=>i);
+    for(const row of collectGlobeSpatialPages(territorial,ids,territorial.pages.map(page=>catalogJson(page.spec)),{complete:true}))packet(row.spec);
+    physical(globe.physical);
+    const history=validateGlobeHistoryDirectory(catalogJson(globe.historyCatalog),
+      {lodVersion:globe.lodVersion,slotCount:globe.historySlotCount});
+    if(history.physicalContexts.some(row=>row.identity===globe.physical.identity))invalid('Duplicate base physical context');
+    for(const [page,record] of history.pages.entries()) {
+      const value=validateGlobeHistoryPage(history,page,catalogJson(record.spec));
+      for(const {value:row} of value.entries) {
+        if(record.kind==='historicalCountries') {
+          chunks(row.countryChunks,'historical country');
+          chunks(row.outlineChunks,'historical outline');
+        }else chunks(row.chunks,'historical border');
+      }
+    }
+    for(const context of history.physicalContexts)physical(context);
+  }catch(error){
+    if(error?.code?.startsWith('ARTIFACT_DEPLOY_'))throw error;
+    invalid('Invalid Three.js history catalog: '+error.message);
+  }
+  return seenPackets.size;
 }
 
 export function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=null}={}){
@@ -112,18 +192,7 @@ export function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=nu
     if(!anchors||JSON.stringify(anchors)!==JSON.stringify(boundary.labelAnchors)||Object.values(anchors).some(row=>!row||!/^[a-f0-9]+:[a-f0-9]+$/.test(row.signature)||!Array.isArray(row.coordinates)||row.coordinates.length!==2||!row.coordinates.every(Number.isFinite)||Math.abs(row.coordinates[0])>180||Math.abs(row.coordinates[1])>90))
       fail('ARTIFACT_DEPLOY_DATA_PIN','Label anchors differ from the verified geometry derivative');
   }
-  const globe=meta.globePreview;
-  if(!globe?.countries||!globe.graticule||!globe.physical||!Array.isArray(globe.historicalCountries))
-    fail('ARTIFACT_DEPLOY_DATA_PIN','Missing Three.js map asset manifest');
-  const physicalPackets=[globe.physical,...globe.physicalContexts].flatMap(row=>
-    [row.rivers,...[...row.waters,...row.lakes,...row.riverDetail].map(part=>part.spec)]);
-  const globePackets=[globe.countries,globe.outlines,globe.borders,globe.graticule,globe.hydroMetadata,
-    ...physicalPackets,...globe.historicalBorders,...globe.historicalCountries.flatMap(row=>[row.countries,row.outlines])];
-  for(const spec of new Set(globePackets.flatMap(packet=>[packet,...packet.pickGrid?[packet.pickGrid]:[]]))) {
-    if(!HASH.test(spec.sha256||'')||!spec.url?.startsWith('assets/data/globe-preview/')||
-      files.get(spec.url)?.sha256!==spec.sha256||files.get(spec.url)?.bytes!==spec.compressedBytes)
-      fail('ARTIFACT_DEPLOY_DATA_PIN','Three.js asset differs from its transfer receipt');
-  }
+  verifyGlobePreviewIdentity(meta.globePreview,files,bytesFor);
   if(meta.projectCatalogs.rivers.version!==coherence.hydroVersion
     ||meta.projectCatalogs.lakes.version!==coherence.hydroVersion
     ||meta.projectCatalogs.preparedMeshes.current!==coherence.preparedMeshesCurrent)

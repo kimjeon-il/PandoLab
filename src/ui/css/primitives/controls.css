@@ -508,10 +508,9 @@ select.ui-input:not(.ui-native-select),
   background: var(--ui-card-bg);
 }
 
-.ui-tooltip {
-  position: fixed;
-  z-index: 20000;
-  max-width: var(--ui-tooltip-max-width);
+/* Shared tooltip, toast and snackbar appearance; layout stays independent. */
+.ui-tooltip,
+.notification-host .action-status {
   padding: var(--ui-space-1-5) var(--ui-space-2);
   border: 1px solid var(--overlay-border);
   border-radius: var(--ui-radius-control);
@@ -521,6 +520,12 @@ select.ui-input:not(.ui-native-select),
   line-height: var(--ui-line-normal);
   box-shadow: var(--control-shadow);
   pointer-events: none;
+}
+
+.ui-tooltip {
+  position: fixed;
+  z-index: 20000;
+  max-width: var(--ui-tooltip-max-width);
 }
 
 .disclosure-icon {

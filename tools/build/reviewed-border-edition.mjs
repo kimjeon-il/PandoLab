@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {coordinateBounds} from '../../src/geometry/coordinate-bounds.js';
+import {area as polygonArea} from '../../src/geometry/polygon-geometry-utils.js';
 import {temporalIntervalsOverlap,compareTemporal,parseTemporal,temporalFollowingDay} from '../../src/document/temporal.js';
 import {decodeTerritorialSource,encodeTerritorialSource} from '../data/territorial-source-codec.mjs';
 import {selectTerritorialChunkBytes} from '../data/territorial-chunk-compression.mjs';
@@ -549,7 +550,7 @@ export function buildLsibDisplayEdition({baseline,readBaseline,indexPath,sourceB
 
 const replacedDisplayClaims=['worldPolygonsDisplay','lsibDisplay','historicalLsibDisplay'];
 
-function loadRestoreCountries(index,indexPath,entries,readFiles){
+function loadReviewedCountries(index,indexPath,entries,readFiles){
  const directory=indexPath.slice(0,indexPath.lastIndexOf('/')+1);
  const refs=new Set(entries.flatMap(entry=>entry.geometryRefs.map(ref=>JSON.stringify([ref.id,ref.version]))));
  const files=new Set(entries.flatMap(entry=>(entry.parts??[entry]).map(spec=>spec.file)));
@@ -558,14 +559,541 @@ function loadRestoreCountries(index,indexPath,entries,readFiles){
  return entries.map(entry=>readBuiltinCountry(entry,index,file=>resources.get(directory+file)));
 }
 
+function measuredAlignmentImprovement({beforeMetres, afterMetres}) {
+ const metric=value=>Array.isArray(value)&&value.length===2&&value.every(row=>Array.isArray(row)&&row.length===2&&row.every(Number.isFinite));
+ return metric(beforeMetres)&&metric(afterMetres)
+  &&beforeMetres.every((row,i)=>row.every((value,j)=>value-afterMetres[i][j]>=-.05))
+  &&beforeMetres.some((row,i)=>row.some((value,j)=>value-afterMetres[i][j]>=5));
+}
+
+function verifyNeAlignmentPartition(candidate, before) {
+ const {outer,shared,connected}=candidate.partition;
+ const changes=new Map(candidate.changes.map(row=>[row.id,row.geometry]));
+ if(candidate.sections.length||!changes.has(candidate.target)||changes.size!==before.size
+   ||changes.size!==candidate.changes.length||!Array.isArray(shared)||!shared.length
+   ||!Array.isArray(connected)||connected.length!==2||connected[0]===connected[1])
+  fail('Invalid NE alignment display partition');
+ const exterior={type:'Polygon',coordinates:[outer]};
+ assertLsibPolygon(exterior);
+ const budget=geometry=>parts(geometry).flat().reduce((sum,ring)=>sum+ring.length-1,0);
+ const remaining=new Map();
+ const directed=(a,b)=>JSON.stringify([a,b]);
+ for(const [id,geometry] of changes){
+  assertLsibPolygon(geometry);
+  const previous=before.get(id);
+  if(!previous||previous.type!==geometry.type||parts(previous).length!==parts(geometry).length
+    ||budget(previous)!==budget(geometry)||equal(previous,geometry))
+   fail('NE alignment partition changed a display component or its vertex budget');
+  if(!globalThis.PandoLabPolygonGeometry.normalizePolygonGeometry(geometry))fail('Empty NE alignment partition member');
+  for(const ring of parts(geometry).flat())for(let i=1;i<ring.length;i++){
+   const key=directed(ring[i-1],ring[i]);
+   if(equal(ring[i-1],ring[i])||remaining.has(key))fail('Duplicate NE alignment partition edge');
+   remaining.set(key,id);
+  }
+ }
+ let matchedConnection=false;
+ for(const {owners,coordinates} of shared){
+  if(!Array.isArray(owners)||owners.length!==2||owners[0]===owners[1]
+    ||!owners.every(id=>changes.has(id))||!Array.isArray(coordinates)||coordinates.length<2||!coordinates.every(point))
+   fail('Invalid declared NE alignment partition boundary');
+  let direction;
+  for(let i=1;i<coordinates.length;i++){
+   const line=directed(coordinates[i-1],coordinates[i]);
+   const reverse=directed(coordinates[i],coordinates[i-1]);
+   const left=remaining.get(line),right=remaining.get(reverse);
+   const forward=left===owners[0]&&right===owners[1];
+   if((!forward&&!(left===owners[1]&&right===owners[0]))||(direction!==undefined&&direction!==forward))
+    fail('NE alignment partition boundary must be reciprocal and continuous');
+   direction=forward;
+   remaining.delete(line);
+   remaining.delete(reverse);
+  }
+  matchedConnection ||= connected.every(id=>owners.includes(id));
+ }
+ for(let i=1;i<outer.length;i++)if(!remaining.delete(directed(outer[i-1],outer[i])))
+  fail('NE alignment partition exterior differs from its reviewed outline');
+ if(remaining.size||!matchedConnection)fail('NE alignment partition has an undeclared edge or missing connection');
+ const members=[...changes.values()].map(parts);
+ for(let i=0;i<members.length;i++)for(let j=i+1;j<members.length;j++){
+  if(clip.intersection(members[i],members[j]).length)fail('NE alignment partition overlaps');
+ }
+ if(clip.xor(clip.union(...members),parts(exterior)).length)fail('NE alignment partition has a gap outside its boundaries');
+}
+
+function verifyNeAlignmentCoastalSplit(candidate,before){
+ const {target,changes,sections,coastalSplit}=candidate;
+ const {partIndex,indices,source}=coastalSplit??{};
+ const [start,finish]=Array.isArray(indices)?indices:[];
+ const original=before.get(target);
+ const [change]=changes;
+ const updated=change?.geometry;
+ if(changes.length!==1||change.id!==target||sections.length||candidate.partition!==undefined
+  ||candidate.coastalMerges!==undefined||candidate.junctions!==undefined
+  ||original?.type!=='MultiPolygon'||updated?.type!=='MultiPolygon'
+  ||!Number.isInteger(partIndex)||partIndex<0||!original.coordinates[partIndex]
+  ||!/^https:\/\//.test(source?.url??'')||!source?.datum||!measuredAlignmentImprovement(coastalSplit))
+  fail('Invalid reviewed coastal split');
+ assertLsibPolygon(updated);
+ const previous=original.coordinates;
+ const next=updated.coordinates;
+ const mainland=next[partIndex],island=next.at(-1);
+ const [old]=previous[partIndex];
+ if(next.length!==previous.length+1||island.length!==1
+  ||previous.some((polygon,index)=>index!==partIndex&&!equal(polygon,next[index]))
+  ||!equal(previous[partIndex].slice(1),mainland.slice(1)))
+  fail('A reviewed coastal split changes an unreviewed polygon');
+ const [ring]=mainland;
+ const [detached]=island;
+ if(!Number.isInteger(start)||!Number.isInteger(finish)||start<0||finish<=start||finish>=old.length
+  ||ring.length+detached.length-1!==old.length
+  ||!equal(old.slice(0,start+1),ring.slice(0,start+1))
+  ||!equal(old.slice(finish),ring.slice(-(old.length-finish))))
+  fail('A reviewed coastal split changes an unreviewed coast or its vertex budget');
+ if(!clip.intersection(previous[partIndex],island).length
+  ||clip.union(mainland,island).length!==2
+  ||next.slice(0,-1).some(polygon=>clip.intersection(polygon,island).length)
+  ||next.slice(0,-1).some((polygon,index)=>index!==partIndex&&clip.intersection(mainland,polygon).length))
+  fail('A reviewed coastal split must preserve separated land components');
+ const coastEdges=new Set();
+ for(let i=start+1;i<=finish;i++){
+  coastEdges.add(JSON.stringify([old[i-1],old[i]]));
+  coastEdges.add(JSON.stringify([old[i],old[i-1]]));
+ }
+ const added=clip.difference([mainland,island],[previous[partIndex]]);
+ for(const [id,geometry] of before){
+  if(id===target)continue;
+  for(const polygon of parts(geometry))for(const boundary of polygon)
+   for(let i=1;i<boundary.length;i++)
+    if(coastEdges.has(JSON.stringify(boundary.slice(i-1,i+1))))fail('A reviewed coastal split changes a shared boundary');
+  if(added.length&&clip.intersection(added,parts(geometry)).length)
+   fail('A reviewed coastal split overlaps another territory');
+ }
+}
+
+export function verifyNeAlignmentChanges(candidate, before) {
+ if(candidate.coastalSplit!==undefined)return verifyNeAlignmentCoastalSplit(candidate,before);
+ if(candidate.partition!==undefined)return verifyNeAlignmentPartition(candidate,before);
+ const changed=new Map(candidate.changes.map(row=>[row.id,row.geometry]));
+ const target=before.get(candidate.target),updated=changed.get(candidate.target);
+ const partIndex=candidate.partIndex??0;
+ if(!target||!updated||!['Polygon','MultiPolygon'].includes(target.type)||updated.type!==target.type
+   ||!Number.isInteger(partIndex)||partIndex<0||(target.type==='MultiPolygon'&&candidate.partIndex===undefined)
+   ||changed.size!==candidate.changes.length||[...changed.keys()].some(id=>!before.has(id)))
+  fail('NE alignment requires an unchanged target ring structure');
+ const originalParts=parts(target),retainedParts=parts(updated);
+ if(partIndex>=originalParts.length)
+  fail('NE alignment requires an unchanged target ring structure');
+ const sectionsByPart=new Map();
+ for(const section of candidate.sections){
+  const index=section.partIndex??partIndex;
+  if(!Number.isInteger(index)||!originalParts[index])fail('Invalid NE alignment polygon index');
+  if(!sectionsByPart.has(index))sectionsByPart.set(index,[]);
+  sectionsByPart.get(index).push(section);
+ }
+ const coastalMerges=candidate.coastalMerges??[];
+ if(!Array.isArray(coastalMerges)||(coastalMerges.length&&target.type!=='MultiPolygon'))
+  fail('Invalid reviewed coastal component merges');
+ const absorbed=new Set();
+ for(const merge of coastalMerges){
+  const {partIndex:component,intoPartIndex:recipient,source}=merge??{};
+  if(!Number.isInteger(component)||originalParts[component]?.length!==1||absorbed.has(component)
+    ||sectionsByPart.has(component)||!Number.isInteger(recipient)
+    ||!sectionsByPart.get(recipient)?.some(section=>section.status==='corrected'&&section.owner==='COAST')
+    ||!/^https:\/\//.test(source?.url??'')||!source?.datum)
+   fail('Invalid reviewed coastal component merge');
+  absorbed.add(component);
+ }
+ if(originalParts.length!==retainedParts.length+absorbed.size)
+  fail('NE alignment requires an unchanged target ring structure');
+ let retainedIndex=0;
+ const updatedParts=originalParts.map((_,i)=>absorbed.has(i)?null:retainedParts[retainedIndex++]);
+ if(candidate.junctions!==undefined&&!Array.isArray(candidate.junctions))fail('Invalid surveyed junction list');
+ const junctions=candidate.junctions??[];
+ if(junctions.some(junction=>!sectionsByPart.has(junction.partIndex??partIndex)))
+  fail('Surveyed junction has no reviewed polygon');
+ if(originalParts.some((part,i)=>!absorbed.has(i)&&(sectionsByPart.has(i)
+  ?!equal(part.slice(1),updatedParts[i].slice(1)):!equal(part,updatedParts[i]))))
+  fail('NE alignment changes an unreviewed target ring or polygon');
+ const edges=new Map();
+ for(const [id,geometry] of before)if(id!==candidate.target)for(const part of parts(geometry))for(const chain of part)
+  for(let i=1;i<chain.length;i++)edges.set(JSON.stringify([chain[i],chain[i-1]]),id);
+ for(const index of absorbed){
+  const ring=originalParts[index][0];
+  for(let i=1;i<ring.length;i++){
+   const a=ring[i-1],b=ring[i];
+   if(edges.has(JSON.stringify([a,b]))||edges.has(JSON.stringify([b,a])))
+    fail('A reviewed coastal component merge changes a shared boundary');
+  }
+ }
+ const moves=new Map(),replayed=new Map([...before].map(([id,geometry])=>[id,structuredClone(geometry)]));
+ const recordMove=(position,updated,owners)=>{
+  const key=JSON.stringify(position);
+  if(moves.has(key)||!point(updated))fail('NE alignment has a conflicting or invalid coordinate');
+  moves.set(key,{position:updated,owners});
+ };
+ const targetEdges=new Set();
+ for(const part of originalParts)for(const chain of part)for(let i=1;i<chain.length;i++)
+  targetEdges.add(JSON.stringify([chain[i-1],chain[i]]));
+ for(const [selected,sections] of sectionsByPart){
+  const ring=originalParts[selected][0],next=updatedParts[selected][0];
+  if(!ring||!next||next.length!==ring.length)fail('NE alignment requires an unchanged target ring structure');
+  const endpoints=new Map();
+  const first=sections[0],last=sections.at(-1),lastIndex=ring.length-1;
+  if(first.status==='corrected'&&last.status==='corrected'&&first.owner===last.owner
+    &&first.indices[0]===0&&last.indices[1]===lastIndex
+    &&equal(ring[0],ring[lastIndex])&&equal(next[0],next[lastIndex])&&!equal(ring[0],next[0])){
+   endpoints.set(0,next[0]);endpoints.set(lastIndex,next[0]);
+   recordMove(ring[0],next[0],first.owner==='COAST'?[candidate.target]:[candidate.target,first.owner]);
+  }
+  for(const junction of junctions.filter(row=>(row.partIndex??partIndex)===selected)){
+   const {index,before:prior,after:updated,peers,third,source}=junction;
+   const coastal=junction.kind==='coast';
+   const last=ring.length-1;
+   if(!Number.isInteger(index)||index<0||index>=last||endpoints.has(index)
+     ||(junction.kind!==undefined&&!coastal)
+     ||!equal(ring[index],prior)||equal(prior,updated)||!point(updated)
+     ||!equal(updated,next[index])||!/^https:\/\//.test(source?.url??'')||!source?.datum)
+    fail('Invalid surveyed junction');
+   const preceding=index===0?last-1:index-1;
+   const arms=[edges.get(JSON.stringify([ring[preceding],prior])),edges.get(JSON.stringify([prior,ring[index+1]]))];
+   const neighbours=arms.filter(owner=>owner!==undefined);
+   if(!Array.isArray(peers)||peers.length!==(coastal?1:2)||new Set(arms).size!==2
+     ||neighbours.length!==peers.length||!neighbours.every(owner=>before.has(owner)&&peers.includes(owner)))
+    fail('Surveyed junction does not connect the declared neighbours');
+   const a=third?.before,b=third?.after;
+   if(!Array.isArray(a)||!Array.isArray(b)||a.length<2||a.length!==b.length||!a.every(point)||!b.every(point)
+     ||!equal(a[0],prior)||!equal(b[0],updated)||!equal(a.at(-1),b.at(-1))
+     ||!third.sourceId||!measuredAlignmentImprovement(third))
+    fail('Invalid surveyed junction third arm');
+   for(let i=1;i<a.length;i++){
+    const forward=JSON.stringify([a[i-1],a[i]]),backward=JSON.stringify([a[i],a[i-1]]);
+    const left=edges.get(forward),right=edges.get(backward);
+    const valid=coastal
+      ?!targetEdges.has(forward)&&!targetEdges.has(backward)
+        &&((left===peers[0]&&right===undefined)||(right===peers[0]&&left===undefined))
+      :left!==right&&peers.includes(left)&&peers.includes(right);
+    if(!valid)fail('Invalid surveyed junction third arm ownership');
+    if(i<a.length-1&&!equal(a[i],b[i]))recordMove(a[i],b[i],peers);
+   }
+   endpoints.set(index,updated);
+   if(index===0)endpoints.set(last,updated);
+   recordMove(prior,updated,[candidate.target,...peers]);
+  }
+  let cursor=0;
+  for(const section of sections){
+   const {owner,indices:[start,finish],status}=section;
+   if(start!==cursor||!Number.isInteger(finish)||finish<=start||finish>=ring.length
+    ||!equal(endpoints.get(start)??ring[start],next[start])||!equal(endpoints.get(finish)??ring[finish],next[finish]))
+    fail('NE alignment sections must cover the ring at verified endpoints');
+   for(let edge=start;edge<finish;edge++)if((edges.get(JSON.stringify(ring.slice(edge,edge+2)))??'COAST')!==owner)
+    fail('NE alignment changes the existing shared boundary ownership');
+   const actual=next.slice(start,finish+1),original=ring.slice(start,finish+1);
+   if(status==='held'&&!equal(actual,original))fail('NE alignment changes a held section');
+   if(status==='corrected'){
+    if(equal(actual,original)||!measuredAlignmentImprovement(section))
+     fail('NE alignment has no measured positional improvement');
+    for(let i=start+1;i<finish;i++)if(!equal(ring[i],next[i])){
+     recordMove(ring[i],next[i],[candidate.target,owner]);
+    }
+   }else if(status!=='held')fail('Unknown NE alignment section result');
+   cursor=finish;
+  }
+  if(cursor!==ring.length-1)fail('NE alignment must review the complete exterior');
+ }
+ if(!moves.size)fail('NE alignment must include a coordinate correction');
+ for(const [id,geometry] of replayed)for(const part of parts(geometry))for(const chain of part)
+  for(let i=0;i<chain.length;i++){
+   const edit=moves.get(JSON.stringify(chain[i]));
+   if(edit&&edit.owners.includes(id))chain[i]=edit.position;
+  }
+ if(absorbed.size){
+  const geometry=replayed.get(candidate.target);
+  geometry.coordinates=geometry.coordinates.filter((_,i)=>!absorbed.has(i));
+ }
+ for(const [id,geometry] of replayed)if(!equal(geometry,changed.get(id)??before.get(id)))
+  fail('NE alignment differs from the reciprocal shared boundary for '+id);
+}
+
+export function buildReviewedNeAlignment({baseline,readBaseline,readBaselineFiles,indexPath,sourceBytes}){
+ const input=JSON.parse(sourceBytes);
+ if(input.schemaVersion!==1||input.baseline!==baseline||input.method!=='ne-connected-arc-displacement'
+  ||input.projection!=='EPSG:3035'||!Array.isArray(input.scope)||new Set(input.scope).size!==input.scope.length
+  ||!Array.isArray(input.changes)||!Array.isArray(input.sections))
+  fail('Invalid NE display alignment evidence');
+ const index=JSON.parse(readBaseline(indexPath)),next=structuredClone(index);
+ const lsib=JSON.parse(readBaseline('tools/historical-library/sources/lsib-11.4/provenance.json'));
+ const world=JSON.parse(gunzipSync(readBaseline(worldPolygonsDisplayEvidencePath())));
+ if(input.source?.boundarySha256!==lsib.masterSha256||input.source?.worldPolygonsSha256!==world.sourcePackageSha256
+  ||input.source?.shorelineLayer!=='DoS_WP_Shoreline')
+  fail('NE alignment GIS source identity differs');
+ const entries=input.scope.map(id=>index.entities.find(row=>row.entityId===id));
+ if(entries.some(row=>!row))fail('NE alignment references an absent Viewer object');
+ const countries=loadReviewedCountries(index,indexPath,entries,readBaselineFiles);
+ const source=new Map(countries.map(country=>{
+  const rows=country.sourceBindings.filter(row=>row.validTo===null),[binding]=rows;
+  if(rows.length!==1)fail('NE alignment requires one open display binding');
+  const geometry=country.geometries.find(row=>equal({id:row.id,version:row.version},binding.geometryRef))?.geojson;
+  if(!geometry)fail('NE alignment is missing its current shape');
+  return [country.entityId,{country,binding,geometry}];
+ }));
+ verifyNeAlignmentChanges(input,new Map([...source].map(([id,row])=>[id,row.geometry])));
+ const sha256=digest(sourceBytes),reference='assets/data/builtin-world/source/ne-alignment/'+sha256+'.json';
+ const changed=input.changes.map(feature=>{
+  const {country,binding}=source.get(feature.id);
+  if(!equal(binding.geometryRef,feature.before))fail('NE alignment shape preimage changed');
+  assertLsibPolygon(feature.geometry);
+  return applyReviewedDisplayGeometry(country,[{binding,geometry:feature.geometry}],{reference,sha256},undefined,'neAlignment');
+ });
+ const encoded=encodeBuiltinCountries(next,changed,new Map());
+ finalizeBuiltinWorldFiles(next,encoded,{previousIndex:index});
+ for(const field of ['lifetimes','parentRelations','propertyBindings'])
+  if(!equal(index.readIndex.records[field],next.readIndex.records[field]))fail('NE alignment changed '+field);
+ const undated=row=>({...row,geometryRef:null});
+ if(!equal(index.readIndex.records.geometryBindings.map(undated),next.readIndex.records.geometryBindings.map(undated)))
+  fail('NE alignment changed geometry binding dates');
+ const directory=indexPath.slice(0,indexPath.lastIndexOf('/')+1);
+ const files=new Map([...encoded].map(([path,bytes])=>[directory+path,bytes]));
+ files.set(reference,sourceBytes);
+ return issue({baseline,files,reports:{},plan:{changed:changed.map(row=>row.entityId),reference}});
+}
+
+function replaceReviewedSplineReach(geometry,before,after,captureExterior){
+ const found=[];
+ for(const polygon of parts(geometry))for(const ring of polygon){
+  const count=ring.length-1;
+  if(before.length>count+1)continue;
+  const body=ring.slice(0,-1),copy=body.concat(body);
+  for(let start=0;start<count;start++)
+   if(equal(copy[start],before[0])&&equal(copy.slice(start,start+before.length),before)){
+    const end=start+before.length-1;
+    const replacement=end<=count
+     ?ring.slice(0,start).concat(after,ring.slice(end+1))
+     :after.slice(0,-1).concat(copy.slice(end,start+count),[after[0]]);
+    found.push({polygon,ring,replacement});
+   }
+ }
+ if(found.length!==1)fail('Spline reach must occur exactly once in its owner ring');
+ const {polygon,ring,replacement}=found[0];
+ if(replacement.length<4)fail('Spline reach collapses its owner ring');
+ const originalExterior=captureExterior&&ring===polygon[0]?ring.slice():null;
+ ring.splice(0,ring.length,...replacement);
+ return {polygon,originalExterior};
+}
+
+function splineEdgeKey(a,b){
+ const left=JSON.stringify(a),right=JSON.stringify(b);
+ return left<right?left+'|'+right:right+'|'+left;
+}
+
+function validSplineMetrics(rows){
+ return Array.isArray(rows)&&rows.length===2&&rows.every(row=>row
+  &&[row.p95,row.maximum,row.above1km,row.longestAbove1km].every(v=>Number.isFinite(v)&&v>=0)
+  &&row.maximum>=row.p95&&row.longestAbove1km<=row.above1km);
+}
+
+function acceptedSplineMetrics(rows){
+ return validSplineMetrics(rows)&&rows.every(row=>row.p95<=1000&&row.maximum<=2000&&row.longestAbove1km<=1000);
+}
+
+function validSplineReference(reference,ownerCount){
+ const coast=ownerCount===1;
+ if(!reference?.layer||!Array.isArray(reference.featureIds)||!reference.featureIds.length
+  ||!reference.featureIds.every(Number.isSafeInteger)
+  ||!Array.isArray(reference.interval)||reference.interval.length!==2
+  ||!reference.interval.every(n=>Number.isFinite(n)&&n>=0)
+  ||reference.interval[0]===reference.interval[1])return false;
+ if(!reference.source)return reference.layer===(coast?'DoS_WP_Shoreline':'DoS_LSIB_11_4');
+ const {url,edition,license,sha256}=reference.source;
+ return reference.kind===(coast?'coast':'border')&&URL.canParse(url)&&new URL(url).protocol==='https:'
+  &&typeof edition==='string'&&edition.trim().length>0&&typeof license==='string'&&license.trim().length>0
+  &&shaPattern.test(sha256);
+}
+
+function assertDecidedSplineBoundary(geometry,sections){
+ const rings=parts(geometry).map(polygon=>polygon.map(ring=>{
+  const body=ring.slice(0,-1);
+  const coordinates=body.filter((coordinate,index)=>!equal(coordinate,body[(index+1)%body.length]));
+  if(coordinates.length<3)fail('Spline review has a degenerate boundary ring');
+  return {coordinates,covered:new Uint8Array(coordinates.length)};
+ }));
+ for(const row of sections){
+  const ring=Array.isArray(row.ring)&&rings[row.ring[0]]?.[row.ring[1]];
+  if(!ring)fail('Spline review must account for the entire country boundary');
+  const {coordinates,covered}=ring;
+  const start=coordinates.findIndex(point=>equal(point,row.from));
+  if(start<0)fail('Spline review must account for the entire country boundary');
+  const count=coordinates.length;
+  let end=start;
+  do{
+   const edge=end%count;
+   if(covered[edge])fail('Spline review must account for the entire country boundary exactly once');
+   covered[edge]=1;
+   end++;
+  }while(end-start<count&&!equal(coordinates[end%count],row.to));
+  if(!equal(coordinates[end%count],row.to))
+   fail('Spline review must account for the entire country boundary');
+ }
+ if(rings.some(polygon=>polygon.some(({covered})=>covered.includes(0))))
+  fail('Spline review must account for the entire country boundary');
+}
+
+export function verifySplineAlignmentChanges(receipt,initial){
+ const {target,edits,changes}=receipt;
+ if(!initial.has(target)||!Array.isArray(edits)||!Array.isArray(changes)
+  ||(!edits.length&&!receipt.sections?.length)||new Set(changes.map(row=>row.id)).size!==changes.length)
+  fail('Invalid spline reach receipt');
+ if(receipt.sections)assertDecidedSplineBoundary(initial.get(target),receipt.sections);
+ const indexed=new Map();
+ for(const [id,geometry] of initial)for(const polygon of parts(geometry))for(const ring of polygon){
+  for(let i=1;i<ring.length;i++){
+   const key=splineEdgeKey(ring[i-1],ring[i]);
+   if(!indexed.has(key))indexed.set(key,new Set());
+   indexed.get(key).add(id);
+  }
+ }
+ const replay=new Map(),used=new Set();
+ function claimEdges(coordinates,owners){
+  const expected=[...owners].sort();
+  for(let i=1;i<coordinates.length;i++){
+   const key=splineEdgeKey(coordinates[i-1],coordinates[i]);
+   if(used.has(key)||!equal([...indexed.get(key)??[]].sort(),expected))
+    fail('Spline reach changes boundary ownership or repeats a previously edited edge');
+   used.add(key);
+  }
+ }
+ for(const {owners,before,after,reference,metricsBefore,metricsAfter,absorbedCoasts=[],detachedCoast} of edits){
+  if(!Array.isArray(owners)||!owners.length||owners.length>2||owners[0]!==target
+   ||new Set(owners).size!==owners.length||owners.some(id=>!initial.has(id))
+   ||!Array.isArray(before)||!Array.isArray(after)||before.length<2||after.length<2
+   ||!before.every(point)||!after.every(point)||equal(before,after)
+   ||!validSplineReference(reference,owners.length)
+   ||!validSplineMetrics(metricsBefore)||!acceptedSplineMetrics(metricsAfter))
+   fail('Invalid verified spline reach');
+  const closedCoast=owners.length===1&&before.length>=4&&after.length>=4
+   &&equal(before[0],before.at(-1))&&equal(after[0],after.at(-1));
+  if(!closedCoast&&(!equal(before[0],after[0])||!equal(before.at(-1),after.at(-1))))
+   fail('A spline reach must keep its fixed endpoints');
+  if(!Array.isArray(absorbedCoasts)||absorbedCoasts.length&&(owners.length!==1||!reference.source))
+   fail('Coastal components require an independently sourced shoreline splice');
+  if(detachedCoast!==undefined&&(owners.length!==1||absorbedCoasts.length||!reference.source||
+   !detachedCoast?.reference?.source||!validSplineReference(detachedCoast.reference,1)||
+   !acceptedSplineMetrics(detachedCoast.metricsAfter)))
+   fail('Invalid separated coastal component');
+  claimEdges(before,owners);
+  owners.forEach((id,index)=>{
+   if(!replay.has(id))replay.set(id,structuredClone(initial.get(id)));
+   const [oldArc,newArc]=index?[before.toReversed(),after.toReversed()]:[before,after];
+   const geometry=replay.get(id);
+   const {polygon:enclosingCoast,originalExterior}=replaceReviewedSplineReach(geometry,oldArc,newArc,Boolean(detachedCoast));
+   if(detachedCoast){
+    const {ring}=detachedCoast;
+    if(geometry.type!=='MultiPolygon'||enclosingCoast.length!==1||!originalExterior||!Array.isArray(ring)||ring.length<4||
+     !ring.every(point)||!equal(ring[0],ring.at(-1)))fail('Invalid separated coastal component');
+    const component=[ring], oldFace=[originalExterior];
+    const split=clip.union(enclosingCoast,component);
+    const retainedArea=polygonArea(clip.intersection(oldFace,split));
+    const componentArea=polygonArea([component]);
+    if(split.length!==2||retainedArea<polygonArea([oldFace])*.67||!componentArea||
+     polygonArea(clip.intersection(oldFace,component))<componentArea*.5||
+     geometry.coordinates.some(polygon=>clip.intersection(component,polygon).length)||
+     [...initial].some(([key,neighbor])=>key!==id&&clip.intersection(component,parts(replay.get(key)??neighbor)).length))
+     fail('Invalid separated coastal component');
+    geometry.coordinates.push(component);
+   }
+   for(const ring of absorbedCoasts){
+    if(geometry.type!=='MultiPolygon'||!Array.isArray(ring)||ring.length<4||
+     !ring.every(point)||!equal(ring[0],ring.at(-1)))fail('Invalid absorbed coastal ring');
+    claimEdges(ring,owners);
+    const component=geometry.coordinates.find(polygon=>polygon.length===1&&equal(polygon[0],ring));
+    const componentArea=component?polygonArea([component]):0;
+    if(!componentArea||component===enclosingCoast||
+     polygonArea(clip.intersection([enclosingCoast],[component]))<componentArea*.67)
+     fail('The revised shoreline must cover the absorbed coastal component');
+    geometry.coordinates.splice(geometry.coordinates.indexOf(component),1);
+   }
+  });
+ }
+ if(replay.size!==changes.length||changes.some(change=>!equal(change.geometry,replay.get(change.id))))
+  fail('Spline edition must include the exact reciprocal changes');
+ for(const geometry of replay.values())assertLsibPolygon(geometry);
+ return replay;
+}
+
+export function buildReviewedSplineAlignment({baseline,readBaseline,readBaselineFiles,indexPath,receipts}){
+ if(!receipts.length)fail('Spline edition requires reviewed country receipts');
+ const documents=receipts.map(bytes=>JSON.parse(bytes));
+ const index=JSON.parse(readBaseline(indexPath)),next=structuredClone(index);
+ const lsib=JSON.parse(readBaseline('tools/historical-library/sources/lsib-11.4/provenance.json'));
+ const coast=JSON.parse(gunzipSync(readBaseline(worldPolygonsDisplayEvidencePath())));
+ const entities=new Map(index.entities.map(row=>[row.entityId,row]));
+ const targets=new Set(),scope=new Set();
+ for(const document of documents){
+  if(document.schemaVersion!==1||document.baseline!==baseline||document.method!=='boundary-approximation-spline'
+   ||document.projection!=='EPSG:3035'||targets.has(document.target)
+   ||document.source?.boundarySha256!==lsib.masterSha256||document.source?.worldPolygonsSha256!==coast.sourcePackageSha256
+   ||document.source?.shorelineLayer!=='DoS_WP_Shoreline'||!entities.has(document.target)
+   ||!Array.isArray(document.sections)||!document.sections.length
+   ||document.sections.some(row=>!['corrected','retained','shared-reused','outside-scope'].includes(row.status)
+     ||(row.status==='retained'&&(!row.reason||!row.checkedAgainst)))
+   ||!Array.isArray(document.edits)||document.sections.filter(row=>row.status==='corrected').length!==
+    document.edits.reduce((count,edit)=>count+1+(edit.absorbedCoasts?.length??0),0)
+   ||!Array.isArray(document.scope)||!document.scope.includes(document.target)
+   ||!document.scope.every(id=>entities.has(id)))
+   fail('Spline receipt differs from its pinned source, target or edition');
+  targets.add(document.target);
+  for(const id of document.scope)scope.add(id);
+ }
+ const countries=loadReviewedCountries(index,indexPath,[...scope].map(id=>entities.get(id)),readBaselineFiles);
+ const byId=new Map(countries.map(country=>{
+  const rows=country.sourceBindings.filter(row=>row.validTo===null);
+  if(rows.length!==1)fail('Spline alignment requires one open display binding');
+  const binding=rows[0];
+  const geometry=country.geometries.find(row=>equal({id:row.id,version:row.version},binding.geometryRef))?.geojson;
+  if(!geometry)fail('Spline alignment is missing its preimage');
+  return [country.entityId,{country,binding,geometry}];
+ }));
+ const geometries=new Map([...byId].map(([id,row])=>[id,row.geometry]));
+ const proofFiles=new Map(),changedIds=new Map();
+ for(const [i,document] of documents.entries()){
+  const bytes=receipts[i],sha256=digest(bytes),reference='assets/data/builtin-world/source/spline-alignment/'+sha256+'.json';
+  for(const change of document.changes)
+   if(!equal(change.before,byId.get(change.id)?.binding.geometryRef))
+    fail('Spline alignment changed geometry preimage');
+  const localScope=new Map(document.scope.map(id=>[id,geometries.get(id)]));
+  for(const [id,geometry] of verifySplineAlignmentChanges(document,localScope)){
+   geometries.set(id,geometry);
+   changedIds.set(id,{reference,sha256});
+  }
+  proofFiles.set(reference,bytes);
+ }
+ if(!changedIds.size)
+  return issue({baseline,files:proofFiles,reports:{},plan:{changed:[],targets:[...targets],references:[...proofFiles.keys()]}});
+ const changed=[...changedIds].map(([id,source])=>{
+  const {country,binding}=byId.get(id);
+  return applyReviewedDisplayGeometry(country,[{binding,geometry:geometries.get(id)}],source,undefined,'splineAlignment');
+ });
+ const encoded=encodeBuiltinCountries(next,changed,new Map());
+ finalizeBuiltinWorldFiles(next,encoded,{previousIndex:index});
+ for(const field of ['lifetimes','parentRelations','propertyBindings'])
+  if(!equal(index.readIndex.records[field],next.readIndex.records[field]))fail('Spline alignment changed '+field);
+ const undated=row=>({...row,geometryRef:null});
+ if(!equal(index.readIndex.records.geometryBindings.map(undated),next.readIndex.records.geometryBindings.map(undated)))
+  fail('Spline alignment changed geometry binding dates');
+ const directory=indexPath.slice(0,indexPath.lastIndexOf('/')+1);
+ const files=new Map([...encoded].map(([path,bytes])=>[directory+path,bytes]));
+ for(const [path,bytes] of proofFiles)files.set(path,bytes);
+ return issue({baseline,files,reports:{},plan:{changed:[...changedIds.keys()],targets:[...targets],references:[...proofFiles.keys()]}});
+}
+
+
 export function buildArchivedTerritorialRestoration({baseline,donorRevision,indexPath,readBaseline,readDonor,readBaselineFiles,readDonorFiles}){
  if(![baseline,donorRevision].every(revision=>/^[a-f0-9]{40}$/.test(revision))||baseline===donorRevision)
   fail('two distinct archive revisions are required');
  const index=JSON.parse(readBaseline(indexPath)),donorIndex=JSON.parse(readDonor(indexPath)),nextIndex=structuredClone(index);
  const donorsById=new Map(donorIndex.entities.map(row=>[row.entityId,row]));
  const selected=index.entities.filter(row=>donorsById.has(row.entityId));
- const donors=loadRestoreCountries(donorIndex,indexPath,selected.map(row=>donorsById.get(row.entityId)),readDonorFiles);
- const current=loadRestoreCountries(index,indexPath,selected,readBaselineFiles);
+ const donors=loadReviewedCountries(donorIndex,indexPath,selected.map(row=>donorsById.get(row.entityId)),readDonorFiles);
+ const current=loadReviewedCountries(index,indexPath,selected,readBaselineFiles);
  const changed=[],restored=[];
  for(const [i,country] of current.entries()){
   const donor=donors[i];
@@ -782,7 +1310,7 @@ export function buildWorldPolygonsDisplayEdition({baseline,readBaseline,indexPat
    return 'verified original source feature required';
   if(!bindings.every(binding=>{
    if(historical&&!equal(binding.geometryRef,donor.before.geometryRef))return false;
-   return Boolean(findWorldPolygonsTimelineBinding(country,binding));
+   return Boolean(findReviewedTimelineBinding(country,binding));
   }))return 'Viewer geometry or interval differs from the reviewed scope';
   if(!replacements.has(country.entityId))replacements.set(country.entityId,[]);
   const selected=replacements.get(country.entityId);
@@ -805,7 +1333,7 @@ export function buildWorldPolygonsDisplayEdition({baseline,readBaseline,indexPat
      fail('partition requires distinct existing Viewer objects '+sourceId);
     const country=readCountry(target.projectEntityId);
     const bindings=country.sourceBindings.filter(b=>b.validTo===null);
-    if(bindings.length!==1||!findWorldPolygonsTimelineBinding(country,bindings[0]))
+    if(bindings.length!==1||!findReviewedTimelineBinding(country,bindings[0]))
      fail('partition requires a unique current display binding '+sourceId);
     replacements.set(country.entityId,[{binding:bindings[0],geometry,featureId:row.featureId}]);
     current.set(sourceId,{before:bindings[0]});
