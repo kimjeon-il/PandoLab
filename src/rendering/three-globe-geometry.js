@@ -12,6 +12,8 @@ const surfaceVertex = `
     attribute float objectSlot;
     uniform sampler2D objectColors;
     uniform vec2 objectSize;
+    uniform bool loadingCountry;
+    uniform vec3 loadingLandColor;
   #endif
   #ifdef HYDRO_PALETTE
     attribute float objectSlot;
@@ -32,6 +34,7 @@ const surfaceVertex = `
     #ifdef COUNTRY_PALETTE
       vec2 pixel=vec2(mod(objectSlot,objectSize.x),floor(objectSlot/objectSize.x));
       paint=texture2D(objectColors,(pixel+0.5)/objectSize);
+      if(loadingCountry)paint.rgb=loadingLandColor;
     #elif defined(HYDRO_PALETTE)
       paint = vec4(mix(surfaceColor, hydroTint, hydroStyle(objectSlot).z), 1.0);
     #else
@@ -62,7 +65,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   const strokeResources = {country:new Set(), river:new Set()};
   let activePhysical = null, physicalLayers = null;
   const visibleLayers = {lakes:true, rivers:true};
-  let activeView = null, activeTerritoryInput = null, activeBorders = [], activeBase = [], showBorders = true;
+  let activeView = null, activeTerritoryInput = null, activeBorders = [], activeBase = [], showBorders = true, loadingMode=false;
   // The logical visibility/ownership of a packet is independent of which
   // spatial ranges its current camera actually submits.
   function spatialResource(objects, material, update, pointResources = [], retained = null, {disposeExtra=()=>{},strokeParts=null}={}) {
@@ -184,8 +187,13 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     }
     if (name==='borders') {
       showBorders = visible;
-      for (const mesh of activeBorders)mesh.visible = visible;
+      for (const mesh of activeBorders)mesh.visible = visible&&!loadingMode;
     }
+  }
+  function setLoadingMode(value){
+    if(loadingMode===value)return;
+    loadingMode=value;
+    for(const mesh of activeBorders)mesh.visible=showBorders&&!loadingMode;
   }
   function register(packet,color,order,minZoom=-2,style='') {
     const geometry=new THREE.BufferGeometry();
@@ -440,7 +448,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
         activeView=view;paint.setHiddenBorders(view?.hiddenBorders);
       }
       for (const resource of activeBase)resource.visible=true;
-      for (const resource of activeBorders)resource.visible=showBorders;
+      for (const resource of activeBorders)resource.visible=showBorders&&!loadingMode;
       pendingTerritoryActivation=null;
     }
     if (pendingPhysicalActivation) {
@@ -557,7 +565,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   }
   return {prepareGpuPair,commitGpuActivations,cancelGpuActivations,commitGpuPublication,
     hasActivePair:(rows,parts,view=activeView)=>activeTerritoryInput===rows&&activePhysical===parts&&activeView===view,
-    hasActivePhysical:parts=>activePhysical===parts,setPalette,setLayerVisibility,installGraticule,
+    hasActivePhysical:parts=>activePhysical===parts,setPalette,setLayerVisibility,setLoadingMode,installGraticule,prepareGraticule,
     hasGraticule:()=>Boolean(graticule||graticulePacket),hasVisibleGraticule:()=>Boolean(graticule?.visible&&graticuleVisible),
     installOutlines,hasOutlines:key=>outlineCache.has(key),setOutlinePaint,update,updateOutlines,
     suppressOutlines:()=>{for(const outline of paintedOutlines)outline.suppress();},

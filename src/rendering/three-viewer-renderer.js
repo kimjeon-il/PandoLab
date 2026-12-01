@@ -328,7 +328,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       const [THREE, restored] = await Promise.all([import(threeUrl.href), initialCamera]);
       lifetime.signal.throwIfAborted();
       const palette = paint.initializePalette();
-      surface = createThreeGlobeSurface(THREE, {canvas, context, palette, countryCount, hydroCount:spec.hydroCount, initialLandMask:spec.initialLandMask, cacheBudget, residency, workScheduler,measure:metrics.run,
+      surface = createThreeGlobeSurface(THREE, {canvas, context, palette, countryCount, hydroCount:spec.hydroCount, cacheBudget, residency, workScheduler,measure:metrics.run,
         onBeforeResize:()=>{if(firstCanonicalFrame)framePreserver.show(generation);},
         onOptionalError:(kind,cause)=>disableOptionalResource(kind,cause),onOutlineReady:()=>invalidate('three-outline-gpu-memory-recovered'),onOutlineEvicted:key=>outlines.onEvicted(key),
         onLabelReady:() => invalidate('three-label-sdf-ready'), onLabelError:(cause, {terminal = false} = {}) => deps.feedback.reportOperationError(cause, terminal?'지도 지명 SDF 계산에 실패하여 자동 재시도를 중단했습니다.':'지도 지명 SDF Worker를 사용할 수 없어 로컬 계산으로 전환했습니다.',terminal?'PL-THREE-SDF-002':'PL-THREE-SDF-001'), packets:{
@@ -549,7 +549,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     preserveTemporalFrame() {cancelNeighborPrefetch(); framePreserved = true;}, isFramePreserved:() => framePreserved,
     resetProjectRenderState(options) {cancelPublicationCleanup();framePreserver?.clear();input.resetFrameWait();drawing.clearGpuPair();generation = options.generation; geometry.clearFeatures(); ready = false; error = null;
         failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;navigationFallback=false;
-        drawing.reset(); surface?.labels.cancelPending(); clearPreparation(); neighbor.reset(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); geometry.resetTemporal(); paint.resetProject(); labelContent.resetProject(); styles.reset(); outlines.reset();optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
+        drawing.reset(); surface?.releaseInitialGlobe(); surface?.labels.cancelPending(); clearPreparation(); neighbor.reset(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); geometry.resetTemporal(); paint.resetProject(); labelContent.resetProject(); styles.reset(); outlines.reset();optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
     measureWork:metrics.track, measureSyncWork:metrics.run, failMapPreparation,
     reportAncillaryError:reportOptionalError,
     retryMapPreparation, getRuntimeState,

@@ -16,25 +16,25 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
   const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0};
   let drawnFrame=null,lastAdmission=null,gpuPairPreparing=false,drawCount=0;
   let initialGlobeFrame=null,initialGlobeDrawCount=0,initialGlobeFailureContext=-1;
-  function prepareInitialPreview({contextRevision,disposed,lost,surface,camera,viewport}){
-    if(initialGlobeFailureContext===contextRevision||disposed||lost||!surface||!camera||!viewport)return false;
-    try{return surface.prepareInitialGlobe(camera,viewport.width,viewport.height);}
-    catch(cause){initialGlobeFailureContext=contextRevision;reportOptionalError(cause,'초기 지도 미리보기 준비 실패','PL-THREE-DRAFT');return false;}
-  }
-  function ensureLineLayer(surface,name, wanted, has, install, row, label) {
+  const noSlots=Object.freeze([]);
+  function ensureLineLayer(surface,name, wanted, has, install, row, label,priority=2) {
     surface.setLayerVisibility(name, wanted);
     if (!wanted) {cancelRequest(name); lineFailures.clear(); return true;}
     if (has())return true;
     if (requests.has(name)||!lineFailures.allow(name,false))return false;
     const controller = startRequest(name);
-    load(row,'stroke', {phase:'background', priority:2, label, signal:controller.signal}).then(packet => {
+    load(row,'stroke', {phase:'background', priority, label, signal:controller.signal}).then(packet => {
       if (!requestCurrent(name, controller))return;
       install(packet);lineFailures.clear();invalidate('three-'+name+'-ready');
     }).catch (error => {
       if (!requestCurrent(name, controller))return;
       const result=lineFailures.fail(name,false,error);
       if (result==='permanent')reportError(error, label+'을 불러오지 못했습니다.','PL-THREE-LINE-LAYER-001');
-    }).finally(() => finishRequest(name, controller));
+    }).finally(() => {
+      const current=requestCurrent(name,controller);
+      finishRequest(name,controller);
+      if(current)invalidate('three-'+name+'-settled');
+    });
     return false;
   }
   function renderFrame(frame) {
@@ -57,6 +57,41 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     let optionalPressureBlocked=readOptionalBlocked();
     const base = {frameId:frame.frameId, viewRevision:frame.viewRevision, projectionRevision:frame.projectionRevision};
     if(surface&&!lost)surface.beginGpuFrame(frame.frameId);
+    const gridWanted=graticuleNeeded()&&!optionalFaults.has('graticule');
+    if(surface&&!lost&&!error&&frame.projectGeneration===generation){
+      optionalWork('graticule',()=>ensureLineLayer(surface,'graticule',gridWanted,surface.hasGraticule,surface.installGraticule,spec.graticule,'경위선',ready?2:20),false);
+      if(!gridWanted)surface.setLayerVisibility('graticule',false);
+    }
+    function drawDraft(pair,alreadyActive=false){
+      if(!pair||ready||error||lost||!initialViewInteractive()||!surface||!camera||!viewport||
+        frame.projectGeneration!==generation||initialGlobeFailureContext===contextRevision)return false;
+      try{
+        paint.refreshPalette(surface);
+        if(!alreadyActive){
+          if(!surface.prepareGpuPair(pair.territories.view,pair.base.parts,pair.physical)){
+            invalidate('three-startup-gpu-pair-pending');return false;
+          }
+          surface.commitGpuActivations();
+        }
+        for(const layer of ['lakes','rivers'])surface.setLayerVisibility(layer,state.layerVisibility[layer]!==false);
+        const phase=surface.drawInitialGlobe(camera,viewport.width,viewport.height,
+          state.layerVisibility.objects===false?noSlots:pair.territories.slots,{gridWanted,optionalFaults});
+        if(!phase){
+          if(Object.values(surface.gpuFrameStats().deferred).some(Boolean))invalidate('three-startup-gpu-work-pending');
+          return false;
+        }
+        onDraftRendered();
+        const spatial=surface.spatialStats();
+        initialGlobeFrame={frameId:frame.frameId,generation,contextRevision,camera:camera.view,
+          size:{width:viewport.width,height:viewport.height},dpr:viewport.dpr,phase,drawCount:++initialGlobeDrawCount,
+          lod:pair.physical.plan.lod,graticuleDrawCalls:spatial.graticuleDrawCalls??0,submittedTriangles:spatial.submittedTriangles};
+        if(!surface.reducedMotion())invalidate('three-startup-land-pulse');
+        return true;
+      }catch(cause){
+        initialGlobeFailureContext=contextRevision;surface.releaseInitialGlobe();
+        reportOptionalError(cause,'초기 지도 미리보기 준비 실패','PL-THREE-DRAFT');return false;
+      }
+    }
     const residentDraw=()=>{
       if(!canRetainPublishedWorld()||!surface||!camera||!viewport||frame.projectGeneration!==generation||
         paint.needsUpdate()||!surface.hasActivePair(geometry.publishedBase.parts,geometry.publishedPhysical,geometry.territories.view))return false;
@@ -69,20 +104,9 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     };
     // Do not paint a newly exposed area with an incomplete old world. Hold
     // the last complete canvas until coverage and resources are verified.
-    const defer = () => {
-      let previewRendered=false,previewRetained=false;
-      if (!ready&&initialViewInteractive()&&surface&&camera&&viewport&&frame.projectGeneration===generation) {
-        paint.refreshPalette(surface);
-        const phase=prepareInitialPreview(context)?surface.drawInitialGlobe(camera,viewport.width,viewport.height):null;
-        if(!phase&&initialGlobeFailureContext!==contextRevision)invalidate('three-initial-globe-pending');
-        if(phase==='retained')previewRetained=true;
-        else if (phase) {
-          onDraftRendered();previewRendered=true;
-          initialGlobeFrame={frameId:frame.frameId,camera:camera.view,
-            size:{width:viewport.width,height:viewport.height},dpr:viewport.dpr,phase,drawCount:++initialGlobeDrawCount};
-        }
-      }
-      if(previewRendered||previewRetained)input.onFramePresented();
+    const defer = (pair=null,alreadyActive=false) => {
+      const previewRendered=drawDraft(pair,alreadyActive);
+      if(previewRendered)input.onFramePresented();
       else if(error||lost||viewportFailure)input.onFrameUnavailable();
       else if((ready||initialViewInteractive())&&camera)input.onFrameDeferred();
       return {...base,deferred:true,previewRendered};
@@ -93,12 +117,9 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       input.onFrameUnavailable();
       return {...base,deferred:true};
     }
-    if (!geometry.features||lost||error||frame.projectGeneration!==generation||requests.has('territory-apply')||!presentation.countrySourceAdmitted(geometry.territories.key))return defer();
+    if (!geometry.features||lost||error||frame.projectGeneration!==generation||requests.has('territory-apply')||!presentation.countrySourceAdmitted(geometry.territories.key))return defer(!ready&&!error&&!lost&&camera&&viewport?geometry.initialPreviewPair():null);
     styles.sync();paint.refreshPalette(surface);
     if (!geometry.physical)return defer();
-    const gridWanted=graticuleNeeded()&&!optionalFaults.has('graticule');
-    optionalWork('graticule',()=>ensureLineLayer(surface,'graticule',gridWanted,surface.hasGraticule,surface.installGraticule,spec.graticule,'경위선'),false);
-    if(!gridWanted)surface.setLayerVisibility('graticule',false);
     const moving=ready&&input.isMoving()&&!framePreserved&&!presentation.temporalPending();
     optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();setOptionalBlocked(optionalPressureBlocked);
     const completeFrame=(basePrepared,physical,residentOnly=false)=>{
@@ -166,7 +187,20 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     if(physicalChanged)paint.markHydroStyle();
     gpuPairPreparing=false;
     presentation.markTemporalFrame(frame);
-    if(!presentation.canPresentVisualFrame(frame))return defer();
+    const pair={base:renderBase,physical:renderPhysical,territories:geometry.territories};
+    if(!presentation.canPresentVisualFrame(frame))return defer(pair,true);
+    // A fully prepared pair can be shown in loading colors for a frame.
+    // Do not delay an accepted canonical map by an artificial timer.
+    if(!ready&&initialViewInteractive()&&initialGlobeFailureContext!==contextRevision&&
+      (initialGlobeFrame?.generation!==generation||initialGlobeFrame?.contextRevision!==contextRevision)){
+      // Under memory pressure the grid remains optional and cannot block publication.
+      if(gridWanted&&!surface.hasGraticule()&&requests.has('graticule')&&
+        !pressureRecovery.active()&&!residency.isUnderPressure())return defer();
+      if(drawDraft(pair,true)){
+        invalidate('three-startup-canonical-presentation');input.onFramePresented();
+        return {...base,deferred:true,previewRendered:true};
+      }
+    }
     const prepared=prepareSurface();
     if(!prepared){reconcileResidency({moving});invalidate('three-gpu-frame-work-pending');return defer();}
     const submitted=metrics.run('three.submit-frame',()=>surface.submitPreparedDraw(prepared,camera,viewport.width,viewport.height));
@@ -227,7 +261,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       memoryOverBudget:plan.memoryOverBudget,guardPadding:plan.guardPadding,margin:plan.margin.cost};
   }
   function retry(){initialGlobeFailureContext=-1;lineFailures.clear();}
-  function reset(){lineFailures.clear();drawnFrame=lastAdmission=null;gpuPairPreparing=false;}
+  function reset(){lineFailures.clear();drawnFrame=lastAdmission=null;gpuPairPreparing=false;initialGlobeFrame=null;initialGlobeFailureContext=-1;}
   return Object.freeze({renderFrame,retry,reset,discard:()=>{drawnFrame=null;},
     clearAdmission:()=>{lastAdmission=null;},clearGpuPair:()=>{gpuPairPreparing=false;},
     get frame(){return drawnFrame;},get lastAdmission(){return lastAdmission;},get gpuPairPreparing(){return gpuPairPreparing;},

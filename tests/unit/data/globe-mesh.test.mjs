@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { decodeInitialGlobeLandMask } from '../../../src/rendering/three-globe-surface.js';
 import { decodeGlobeMesh, packGlobeMesh, decodeGlobeStrokes, globeStrokePoint, createGlobeStrokeBatchBuilder, compactGlobeStrokeRange } from '../../../src/rendering/globe-mesh.js';
 import { combineGlobeCountryMeshes, encodeGlobeMesh, encodeGlobeStrokes } from '../../../scripts/lib/globe-preview-assets.mjs';
 import { globeVector } from '../../../src/rendering/globe-camera.js';
@@ -387,22 +385,6 @@ test('fixed GPU batches retain complete membership across neighboring viewport a
  assert.deepEqual(group(select(full,4,4.5)),group(select(subset,5,5.5)));
  assert.equal(group(select(subset,0,7)).length,2,'never join across an absent page');
 });
-
-test('initial live globe land mask preserves land, ocean, holes and the antimeridian',()=>{
-  const d3Source=readFileSync(new URL('../../../assets/js-vendor/d3.min.js',import.meta.url));
-  const land={type:'MultiPolygon',coordinates:[
-    [[[0,0],[0,35],[35,35],[35,0],[0,0]],[[10,10],[25,10],[25,25],[10,25],[10,10]]],
-    [[[170,-10],[170,10],[-170,10],[-170,-10],[170,-10]]]
-  ]};
-  const spec=globeAssets.buildInitialGlobeLandMask(land,d3Source,{width:256,height:128});
-  assert.equal(Buffer.from(spec.bits,'base64').length,4096);
-  const {width,height,pixels}=decodeInitialGlobeLandMask(spec);
-  const at=(lon,lat)=>pixels[Math.floor((90-lat)*height/180)*width+Math.floor((lon+180)*width/360)];
-  for(const [lon,lat,expected] of [[5,5,255],[17,17,0],[50,10,0],[179,0,255],[-179,0,255],[0,-25,0]])
-    assert.equal(at(lon,lat),expected);
-  assert.throws(()=>decodeInitialGlobeLandMask({...spec,bits:'AA=='}),/Incomplete/);
-});
-
 
 test('tracked spatial queries are reusable only while every visited box decision stays stable',async()=>{
   const {createGlobeRangeCuller}=await import('../../../src/rendering/globe-spatial-partition.js');

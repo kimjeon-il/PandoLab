@@ -136,7 +136,7 @@ async function open(page,query=''){
 
 const camera=page=>page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.getViewState());
 
-test('Viewer startup globe accepts camera gestures and retains the same canvas and camera at first map publication', async ({page})=>{
+test('Viewer startup uses canonical geometry on the same canvas and retains camera navigation', async ({page})=>{
  // Count actual submissions, including any hidden framebuffer draw.
  await page.addInitScript(()=>{
   const prototype=WebGL2RenderingContext.prototype,targets=new WeakMap();
@@ -154,61 +154,40 @@ test('Viewer startup globe accepts camera gestures and retains the same canvas a
    };
   }
  });
- let release;
+ let release,seenRequest;
  const pending=new Promise(resolve=>{release=resolve;});
+ const requested=new Promise(resolve=>{seenRequest=resolve;});
  await page.emulateMedia({reducedMotion:'reduce'});
  await page.route('**/assets/data/globe-preview/**',async route=>{
-  await pending;
+  seenRequest();await pending;
   await route.continue();
  });
  const canvas=page.locator('#map canvas');
  const initialFrame=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__?.rendererStats().initialGlobeFrame??null);
- let node,expected;
+ let node;
  try{
   await page.goto('./?debug=1',{waitUntil:'domcontentloaded'});
   await expect(canvas).toBeVisible();
+  await requested;
   await expect(page.locator('#mapSkeleton')).toHaveCount(0);
-  await expect.poll(async()=>Boolean(await initialFrame()),{timeout:30000}).toBe(true);
   node=await canvas.elementHandle();
-  const before=await initialFrame();
-  expect(before.phase).toBe('globe');
+  // No substitute geographic image may appear before the real packets arrive.
+  expect(await initialFrame()).toBeNull();
   expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.initialMapPresented())).toBe(false);
   expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().certifiedRevision)).toBeNull();
-  const initialShot=await canvas.screenshot({scale:'css'});
-  const initialPixels=createHash('sha256').update(initialShot).digest('hex');
-  const colors=await page.evaluate(async encoded=>{
-    const image=await createImageBitmap(new Blob([Uint8Array.from(atob(encoded),char=>char.charCodeAt(0))]));
-    const context=new OffscreenCanvas(image.width,image.height).getContext('2d');
-    context.drawImage(image,0,0);image.close();
-    const host=window.__PANDOLAB_MAP_HOST__,size=host.getViewState().size;
-    const sample=coordinate=>{
-      const point=host.project(coordinate);
-      if(!point)return null;
-      return [...context.getImageData(Math.floor(point[0]*context.canvas.width/size.width),
-        Math.floor(point[1]*context.canvas.height/size.height),1,1).data].slice(0,3);
-    };
-    return {land:sample([22,17]),ocean:sample([-22,13])};
-  },initialShot.toString('base64'));
-  expect(colors.land).not.toBeNull();expect(colors.ocean).not.toBeNull();
-  expect(colors.land[0]).toBeLessThan(colors.ocean[0]);
-  const rect=await canvas.boundingBox();
-  await page.mouse.move(rect.x+rect.width*.5,rect.y+rect.height*.45);
-  await page.mouse.down();
-  await page.mouse.move(rect.x+rect.width*.5+70,rect.y+rect.height*.45+20,{steps:5});
-  await page.mouse.up();
-  await expect.poll(async()=>(await initialFrame()).camera.center).not.toEqual(before.camera.center);
-  await page.mouse.wheel(0,-300);
-  await expect.poll(async()=>(await initialFrame()).camera.zoom).toBeGreaterThan(before.camera.zoom);
-  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().moving)).toBe(false);
-  expected=await initialFrame();
-  expect(expected.drawCount).toBeGreaterThan(before.drawCount);
-  expect(createHash('sha256').update(await canvas.screenshot()).digest('hex')).not.toBe(initialPixels);
-  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.initialMapPresented())).toBe(false);
  }finally{release();}
- await ready(page,'interactive startup globe publication',{camera:expected.camera,settled:true});
+ await ready(page,'canonical startup globe publication',{settled:true});
  await expect(canvas).toBeVisible();
  expect(await node.evaluate(element=>element===document.querySelector('#map canvas'))).toBe(true);
  await expect(page.locator('#viewer')).toHaveAttribute('data-initial-loading','false');
+ const draft=await initialFrame();
+ expect(draft?.phase).toBe('globe');
+ const actual=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame);
+ expect(draft.camera).toEqual(actual.camera);
+ expect(draft.size).toEqual(actual.size);
+ expect(draft.submittedTriangles).toBeGreaterThan(0);
+ expect(draft.graticuleDrawCalls).toBeGreaterThan(0);
+ expect(draft.lod).toBe(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryLod.displayed));
  // The physical context must survive repeated frames after GPU activation.
  // In particular, a frame that reuses an already active context must not
  // reference the next-context local variables before their declaration.
