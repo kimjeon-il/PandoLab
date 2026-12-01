@@ -142,10 +142,7 @@
 }
 
 .surface-details .object-details-group-heading {
-  margin: 0;
   padding-block: var(--ui-space-2);
-  font-size: var(--ui-font-body);
-  font-weight: var(--design-weight-bold);
 }
 
 .surface-details .object-details-group-list {

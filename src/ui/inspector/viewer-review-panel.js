@@ -183,14 +183,21 @@ export function createViewerReviewPanel({document, window, map, documentSession,
   const listen = (node, type, fn) => {node?.addEventListener(type, fn); subscriptions.push(() => node?.removeEventListener(type, fn));};
   const feedback = (id, message, tone) => {
     const node = get(id);
+    const transient=tone==='success';
     if (node) {
       text(node, message);
       node.dataset.tone = tone || '';
-      node.classList.toggle('ui-visually-hidden', !!tone);
-      node.removeAttribute('aria-live');
-      node.removeAttribute('role');
+      node.classList.toggle('ui-visually-hidden', transient);
+      node.classList.toggle('ui-field-error', tone==='error');
+      if(transient){
+        node.removeAttribute('aria-live');
+        node.removeAttribute('role');
+      }else{
+        node.setAttribute('role','status');
+        node.setAttribute('aria-live','polite');
+      }
     }
-    if (tone) notify(message, tone);
+    if (transient||!node&&tone) notify(message, tone);
   };
   const err = message => feedback('reviewLoadStatus', message, 'error');
   let current = null, chosenEntity = null, chosenChange = null, activeFetch = null, requestSerial = 0;
@@ -261,11 +268,18 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     activeTab = key;
     for (const [name, entry] of tabs) {
       entry.pane.hidden = name!==key;
+      entry.button.classList.toggle('active',name===key);
       entry.button.setAttribute('aria-selected', String(name===key));
       entry.button.tabIndex = name===key?0:-1;
     }
+    get('reviewRefreshBtn').disabled=key==='changes'&&!current;
+    get('reviewScrollBody')?.scrollTo?.({top:0});
     if (key!=='changes')refreshInspection();
     if (focus)tabs.get(key).button.focus();
+  }
+  function refresh() {
+    if (activeTab!=='changes')refreshInspection();
+    else if(current){updateMapRevision();updateFocus();}
   }
   function saveDiagnostics() {
     const payload = inspection();
@@ -292,7 +306,9 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     if (disposed)return;
     loadSerial++; abortFetch(); panel.hidden = true;
     button.setAttribute('aria-expanded','false'); mobileButton?.setAttribute('aria-expanded','false');
-    trigger?.focus?.();
+    const focusTarget=trigger?.getClientRects?.().length===0
+      ?(get('mobileMenuBtn')?.getClientRects?.().length?get('mobileMenuBtn'):button):trigger;
+    focusTarget?.focus?.();
   }
   function abortFetch() {activeFetch?.abort(); activeFetch = null; requestSerial++; get('reviewFetchGeometry').disabled = false;}
   function selectedChange() {
@@ -330,15 +346,19 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     if (!changes.some(x => reviewChangeKey(x)===chosenChange))
       chosenChange = changes[0]?reviewChangeKey(changes[0]):null;
     for (const change of changes) {
-      const item = element(document,'button','ui-button');
-      item.type = 'button'; item.setAttribute('aria-pressed', String(reviewChangeKey(change)===chosenChange));
+      const selected=reviewChangeKey(change)===chosenChange;
+      const item = element(document,'button','ui-button ui-selectable-row'+(selected?' is-selected is-primary-selected':''));
+      item.type = 'button'; item.setAttribute('aria-pressed', String(selected));
       const title = element(document,'strong','', (reviewChangeTypeLabels[change.kind]||change.kind)+' · '+change.field);
-      const dates = element(document,'span','', (change.validFrom??'시작 미정')+' ~ '+(change.validTo??'종료 없음'));
+      const dates = element(document,'span','ui-status', (change.validFrom??'시작 미정')+' ~ '+(change.validTo??'종료 없음'));
       const values = element(document,'div','viewer-review-diff-values');
       values.appendChild(element(document,'span','','이전: '+reviewValueText(change.kind, change.before)));
       values.appendChild(element(document,'span','','변경: '+reviewValueText(change.kind, change.after)));
       item.append(title, dates, values);
-      item.addEventListener('click', () => {abortFetch(); chosenChange = reviewChangeKey(change); renderDetail();});
+      item.addEventListener('click', () => {
+        abortFetch(); chosenChange = reviewChangeKey(change); renderDetail();
+        container.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+      });
       container.appendChild(item);
     }
     const selected = selectedChange();
@@ -348,10 +368,11 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     get('reviewIssueKind').value = selected?.kind==='geometry'?'geometry':selected?.kind==='name'||selected?.kind==='flag'||selected?.kind==='parent'?'attribute':selected?.kind==='lifetime'?'date':'other';
     renderReportLinks();
   }
-  function selectEntity(id) {
+  function selectEntity(id,{focus=false}={}) {
     if (!current||!changesByEntity.has(id))return;
     abortFetch(); rawObjectBytes = new Map(); chosenEntity = id; chosenChange = null;
     renderBrowse(); renderDetail();
+    if(focus)get('reviewObjectList').querySelector('[aria-current="true"]')?.focus({preventScroll:true});
   }
   function renderBrowse() {
     if (!current)return;
@@ -361,13 +382,14 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     for (const row of current.entities) {
       if (!row.sourceEntityId.toLocaleLowerCase().includes(search)||(kind&&!row.kinds.includes(kind)))continue;
       visible++;
-      const button = element(document,'button','ui-button', row.sourceEntityId+' · '+row.count+'건');
-      button.type = 'button'; button.setAttribute('aria-current', String(row.sourceEntityId===chosenEntity));
-      button.setAttribute('role','listitem');
-      button.addEventListener('click', () => selectEntity(row.sourceEntityId));
-      list.appendChild(button);
+      const selected=row.sourceEntityId===chosenEntity;
+      const item=element(document,'div');item.setAttribute('role','listitem');
+      const button = element(document,'button','ui-button ui-selectable-row'+(selected?' is-selected is-primary-selected':''), row.sourceEntityId+' · '+row.count+'건');
+      button.type = 'button'; button.setAttribute('aria-current', String(selected));
+      button.addEventListener('click', () => selectEntity(row.sourceEntityId,{focus:true}));
+      item.appendChild(button);list.appendChild(item);
     }
-    if (!visible)list.appendChild(element(document,'p','viewer-review-hint','검색 조건에 해당하는 변경이 없습니다.'));
+    if (!visible)list.appendChild(element(document,'p','ui-status','검색 조건에 해당하는 변경이 없습니다.'));
   }
   function updateMapRevision() {
     if (!current)return;
@@ -396,6 +418,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     for (const issue of current.diff.issues.slice(0, 15))
       list.appendChild(element(document,'li','', issue.sourceEntityId+' · '+issue.code+' : '+issue.detail));
     get('reviewBrowse').hidden = false;
+    get('reviewRefreshBtn').disabled=false;
     feedback('reviewLoadStatus', current.proposal?.proposal.proposalId
       ?'검수 자료 읽기 완료 · '+current.proposal.proposal.proposalId
       :'검수 자료 읽기 완료 · 제안서 없음');
@@ -526,7 +549,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
       (index+(event.key==='ArrowRight'?1:-1)+tabKeys.length)%tabKeys.length;
     selectTab(tabKeys[next], {focus:true});
   });
-  listen(get('reviewRefreshBtn'),'click', refreshInspection);
+  listen(get('reviewRefreshBtn'),'click', refresh);
   listen(get('reviewExportDiagnostics'),'click', saveDiagnostics);
   listen(get('reviewCloseBtn'),'click', close);
   listen(get('reviewLoadBtn'),'click', () => get('reviewEvidenceInput').click());
@@ -541,7 +564,12 @@ export function createViewerReviewPanel({document, window, map, documentSession,
   listen(get('reviewSourceInput'),'change', e => {if (e.target.files?.length)loadSourceFiles(e.target.files);});
   listen(get('reviewExportRequest'),'click', downloadCorrection);
   listen(window,'pandolab:project-changed', () => {if (current) {updateMapRevision(); updateFocus();}});
-  listen(document,'keydown', e => {if (e.key==='Escape'&&!panel.hidden) {e.preventDefault(); close();}});
+  listen(document,'keydown', e => {
+    if (e.defaultPrevented||e.key!=='Escape'||panel.hidden)return;
+    // A common select or settings dialog owns Escape while it is open.
+    if(document.querySelector('dialog[open], .ui-dialog:not(.hidden):not([hidden]), .ui-select-popover:not([hidden])'))return;
+    e.preventDefault();close();
+  });
   return Object.freeze({
     open, close, syncMapSelection,
     get snapshot() {return current;},

@@ -107,6 +107,13 @@
   gap: var(--ui-field-gap);
 }
 
+.ui-section-heading {
+  margin: 0;
+  font-size: var(--ui-font-body);
+  font-weight: var(--ui-weight-bold);
+  line-height: var(--ui-line-normal);
+}
+
 :where(.ui-content-field) {
   min-width: 0;
   display: grid;
