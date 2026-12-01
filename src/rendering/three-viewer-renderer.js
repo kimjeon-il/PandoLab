@@ -14,7 +14,7 @@ import { createGlobeLabelContent } from './globe-label-content.js';
 import { PLACE_DISPLAY_ZOOM_FLOOR } from '../map/map-display-zoom.js';
 import { createGlobeCamera } from './globe-camera.js';
 import { createGlobeViewPlanner, catalogCovers } from './globe-view-planner.js';
-import { createGlobeNavigationFrame, residentNavigationPose } from './globe-navigation-frame.js';
+import { createGlobeNavigationFrame, residentNavigationPose, residentLodTransitionPose } from './globe-navigation-frame.js';
 import { createGlobeCatalogReader, createGlobeHistorySource } from './globe-catalog-reader.js';
 import { COUNTRY_LABEL_MIN_ZOOM } from './three-globe-labels.js';
 import { createGlobeTerritorialAssets, createGlobePlanFailures, globeChunkSetContains } from './globe-view-mesh-assets.js';
@@ -82,7 +82,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   let view = {center:[15, 12], zoom:2, bearing:0, pitch:0, roll:0};
   const navigation=createGlobeNavigationFrame();
   const isNavigationMoving=()=>input.isMoving()||navigation.isPending(lastCamera);
-  let settleNavigation=false,transitionPreview=null,visitEpoch=0;
+  let settleNavigation=false,transitionPreview=null,transitionPoseProbe=null,visitEpoch=0;
   const readyState = () => ({mapReady:ready&&!draftVisible, status:error||failedViewport?'error':ready&&!draftVisible?'ready':'loading'});
   const presentation = createMapPresentationSession({getGeneration:() => generation, getContextRevision:() => contextRevision,
     isDisposed:() => disposed, getReadiness:readyState, invalidateFrame:invalidate, prepareContentKey:async(rows, isCurrent) => {
@@ -248,7 +248,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         !presentation.temporalPending()&&!isNavigationMoving()&&globalThis.document?.hidden!==true});
     const listen = (type, fn) => canvas.addEventListener(type, fn, {signal:lifetime.signal});
     listen('webglcontextlost', event => {
-      event.preventDefault();framePreserver.cancelScheduled();cancelPressureRecoveryTimer();navigationPrefetch.cancel();navigation.reset(camera);transitionPreview=null;lost=true;contextRevision++;
+      event.preventDefault();framePreserver.cancelScheduled();cancelPressureRecoveryTimer();navigationPrefetch.cancel();navigation.reset(camera);transitionPreview=null;transitionPoseProbe=null;lost=true;contextRevision++;
       framePreserver.show(generation);input.onFrameUnavailable();ready=false;
       cancelRequest('pick-click');cancelRequest('pick-hover');notify('loading','그래픽 연결 복구 중');
     });
@@ -482,7 +482,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (viewport&&Object.keys(next).every(key => viewport[key]===next[key]))return;
     framePreserver?.cancelScheduled();
     if (!viewport||viewport.width!==width||viewport.height!==height||viewport.dpr!==dpr)surface.resize(width, height, dpr);
-    navigationPrefetch.cancel();lookaheadPlanner.clear();transitionPreview=null;viewport = next; camera = createGlobeCamera(navigation.target?.view??view, viewport);view=camera.view;navigation.reset(camera);input.resetFrameWait();
+    navigationPrefetch.cancel();lookaheadPlanner.clear();transitionPreview=null;transitionPoseProbe=null;viewport = next; camera = createGlobeCamera(navigation.target?.view??view, viewport);view=camera.view;navigation.reset(camera);input.resetFrameWait();
   }
   function syncCameraFromState(next = state.view) {
     if (!viewport)return;
@@ -548,16 +548,28 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const presentedNavigationCamera=()=>validTransitionPreview()?transitionPreview.camera:lastCamera;
   function prepareResidentTransition(target){
     if(!canPreviewNavigation())return null;
-    const base=geometry.publishedBase,physical=geometry.publishedPhysical;
-    return residentNavigationPose({presented:presentedNavigationCamera(),target,lod:physical.plan.lod,enabled:lodEnabled,
-      anchor:input.transitionAnchor(),makeCamera:makePreviewCamera,covers:pose=>previewCoverage(pose,base,physical)});
+    const base=geometry.publishedBase,physical=geometry.publishedPhysical,lod=physical.plan.lod;
+    const presented=presentedNavigationCamera(),anchor=input.transitionAnchor();
+    // An unchanged blocked target can receive many GPU/data wakeups.
+    // Keep the prior boundary solve even when no intermediate pose is
+    // covered yet; repeat only cache-only coverage proofs as data arrives.
+    let boundaryGoal;
+    if(selectGlobeLod({zoom:target.view.zoom,enabled:lodEnabled})!==lod){
+      if(transitionPoseProbe?.presented!==presented||transitionPoseProbe.target!==target||
+        transitionPoseProbe.viewport!==viewport||transitionPoseProbe.lod!==lod||transitionPoseProbe.anchor!==anchor){
+        transitionPoseProbe={presented,target,viewport,lod,anchor,goal:residentLodTransitionPose({presented,target,lod,enabled:lodEnabled,anchor})};
+      }
+      boundaryGoal=transitionPoseProbe.goal;
+    }
+    return residentNavigationPose({presented,target,lod,enabled:lodEnabled,anchor,boundaryGoal,
+      makeCamera:makePreviewCamera,covers:pose=>previewCoverage(pose,base,physical)});
   }
   function prepareNavigationRecovery(base,physical){
     if(!navigation.recoveryNeeded||!canPreviewNavigation())return null;
     // Pair identity is stable while it is active. If preparation replaces
     // that pair mid-animation, prefer the exact target instead of restarting.
     return navigation.recoveryPose({presented:presentedNavigationCamera(),makeCamera:makePreviewCamera,
-      covers:pose=>previewCoverage(pose,base,physical),pair:physical});
+      covers:pose=>previewCoverage(pose,base,physical),pair:physical,base});
   }
   const drawing=createGlobeFrameRenderer({spec,state,geometry,planner,catalog,requests,paint,styles,outlines,labelFont,labelContent,presentation,input:{...input,isMoving:isNavigationMoving},metrics,residency,pressureRecovery,readLabelLimit:labelCandidateLimit,
     optionalFaults,optionalWork,load,readContext:()=>({surface,camera,viewport,view,generation,contextRevision,lost,ready,error,disposed,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved}),
@@ -625,7 +637,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const first = !ready;
     let planChanged=false;
     if (!presentation.commitVisualFrame(frame, () => {
-      ready = true;draftVisible=false;navigationFallback=false;lastFrame = frame; lastCamera = draw.camera;transitionPreview=null;
+      ready = true;draftVisible=false;navigationFallback=false;lastFrame = frame; lastCamera = draw.camera;transitionPreview=null;transitionPoseProbe=null;
       acceptedTerritories = draw.territories; acceptedPhysical = draw.physical; acceptedRiverChunks = draw.riverChunks;
       // Pixel publication and picking are different responsibilities. If
       // an index fails, withdraw picking; never certify stale hit coverage.
@@ -737,7 +749,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     finishTemporalViewTransition, waitForMapPresentation:presentation.waitForMapPresentation,
     waitForTemporalPresentation:presentation.waitForTemporalPresentation, getProjectGeneration:() => generation,
     preserveTemporalFrame() {framePreserver?.cancelScheduled();navigationPrefetch.cancel();cancelNeighborPrefetch(); framePreserved = true;}, isFramePreserved:() => framePreserved,
-    resetProjectRenderState(options) {transitionPreview=null;cancelPublicationCleanup();framePreserver?.clear();input.resetFrameWait();navigation.reset(camera);drawing.clearGpuPair();generation = options.generation; geometry.clearFeatures(); ready = false; error = null;
+    resetProjectRenderState(options) {transitionPreview=null;transitionPoseProbe=null;cancelPublicationCleanup();framePreserver?.clear();input.resetFrameWait();navigation.reset(camera);drawing.clearGpuPair();generation = options.generation; geometry.clearFeatures(); ready = false; error = null;
         failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;navigationFallback=false;
         drawing.reset(); surface?.releaseInitialGlobe(); surface?.labels.cancelPending(); clearPreparation(); neighbor.reset(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); geometry.resetTemporal(); paint.resetProject(); labelContent.resetProject(); styles.reset(); outlines.reset();optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
     noteNavigationFrameSample:sample=>optionalWork('gpu-lookahead-scheduling',()=>gpuLookahead.noteFrame(sample)),

@@ -56,11 +56,11 @@ export function interpolateGlobeNavigationPose(from,to,t,makeCamera){
 
 // Try at most four forward poses against the already complete active
 // pair. A failed proof must not load a page, change a lease or spin a frame.
-export function residentNavigationPose({presented,target,lod,enabled=true,anchor=null,makeCamera,covers}){
+export function residentNavigationPose({presented,target,lod,enabled=true,anchor=null,makeCamera,covers,boundaryGoal=undefined}){
   if(!presented||!target||samePose(presented,target)||
       selectGlobeLod({zoom:presented.view.zoom,enabled})!==lod)return null;
   const goal=selectGlobeLod({zoom:target.view.zoom,enabled})===lod?target:
-    residentLodTransitionPose({presented,target,lod,enabled,anchor});
+    boundaryGoal===undefined?residentLodTransitionPose({presented,target,lod,enabled,anchor}):boundaryGoal;
   if(!goal)return null;
   for(const fraction of [1,.75,.5,.25]){
     const camera=interpolateGlobeNavigationPose(presented,goal,fraction,makeCamera);
@@ -105,11 +105,11 @@ export function createGlobeNavigationFrame(){
   // Called only after the exact target pair is GPU-ready. The target stays
   // unchanged for planning throughout the animation. A gap in coverage
   // skips directly to the ready endpoint instead of requesting a waypoint.
-  function recoveryPose({presented,makeCamera,covers,now=performance.now(),enabled=true,pair=null}){
+  function recoveryPose({presented,makeCamera,covers,now=performance.now(),enabled=true,pair=null,base=null}){
     if(!interactive||!recovering||!target||!presented||samePose(presented,target)||!enabled)return null;
     if(recovery?.done)return null;
     const skip=()=>{recovery={done:true};recoverySkips++;return null;};
-    if(recovery&&recovery.pair!==pair)return skip();
+    if(recovery&&(recovery.pair!==pair||recovery.base!==base))return skip();
     const prove=camera=>{const admission=covers(camera);return admission?{camera,admission}:null;};
     if(!recovery){
       // The new tier/window may not cover the old pose. Begin at the first
@@ -118,7 +118,7 @@ export function createGlobeNavigationFrame(){
         const camera=interpolateGlobeNavigationPose(presented,target,fraction,makeCamera);
         const result=prove(camera);
         if(result){
-          recovery={from:presented,fraction,at:now,pair,done:false};
+          recovery={from:presented,fraction,at:now,pair,base,done:false};
           recoveryStarts++;recoverySteps++;return result;
         }
       }

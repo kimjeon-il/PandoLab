@@ -231,3 +231,15 @@ test('recovery does not render an intermediate pose when the ready pair cannot c
   assert.equal(probes,4);
   assert.deepEqual(nav.accept(target),{pending:false,settled:true});
 });
+
+test('a changed territorial or physical pair ends recovery rather than restarting it',()=>{
+  for(const changed of ['base','pair']){
+    const nav=createGlobeNavigationFrame(),first=camera(0,7),target=camera(8,7);
+    nav.request(target,{gesture:true});nav.defer(target);
+    const args={presented:first,makeCamera,pair:{},base:{},covers:()=>({})};
+    assert.ok(nav.recoveryPose({...args,now:0}));
+    assert.equal(nav.recoveryPose({...args,[changed]:{},now:25}),null);
+    assert.equal(nav.recoveryPose({...args,now:40}),null);
+    assert.equal(nav.choose(first),target);
+  }
+});
