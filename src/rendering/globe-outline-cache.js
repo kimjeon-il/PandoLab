@@ -161,8 +161,10 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
         chunk.mask={masks:[globeDrawMaskPrefix(globeOutlineBlockMask(globeDrawRangeStarts(index),chunk.roles))]};
         markChunk(chunk);
       }
-      const {ranges,submitted,reused,changed}=chunk.selection.select(cull,true,chunk.mask);
+      const {ranges,submitted,reused,changed,reusedRegions,recomputedRegions}=chunk.selection.select(cull,true,chunk.mask);
       if(reused)stats.reusedDrawSelections++;else stats.drawSelections++;
+      stats.reusedCullRegions=(stats.reusedCullRegions??0)+reusedRegions;
+      stats.recomputedCullRegions=(stats.recomputedCullRegions??0)+recomputedRegions;
       if(!submitted){hideMesh(chunk);continue;}
       const gpu=chunk.gpu??(residentOnly?null:ensureGpu(chunk));
       if(!gpu)continue;
@@ -178,7 +180,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     const gpu=chunk.gpu;
     const row=gpuResourceFootprint(gpu?[gpu.rangeViews.views[0].geometry]:[],
       gpu?.texture?[gpu.texture.texture]:[],[chunk.mask]);
-    row.extraBytes+=chunk.roles.size*48+96+(gpu?.rangeViews.views.length??0)*GLOBE_STROKE_VIEW_BYTES;
+    row.extraBytes+=chunk.roles.size*48+96+chunk.selection.cacheBytes+(gpu?.rangeViews.views.length??0)*GLOBE_STROKE_VIEW_BYTES;
     return row;
   }
   function footprint() {

@@ -14,7 +14,7 @@ export { indexGlobeOutlineRanges, selectGlobeOutlineGroups, globeOutlineRanges }
 
 const emptySpatialStats = () => ({triangles:0, submittedTriangles:0, segments:0,
   submittedSegments:0, ranges:0, visibleRanges:0, strokeBatches:0, strokeDrawCalls:0,
-  directStrokeSegments:0, meshDrawCalls:0, mergedGapTriangles:0, mergedGapSegments:0, savedDrawCalls:0, drawSelections:0, reusedDrawSelections:0});
+  directStrokeSegments:0, meshDrawCalls:0, mergedGapTriangles:0, mergedGapSegments:0, savedDrawCalls:0, drawSelections:0, reusedDrawSelections:0, reusedCullRegions:0, recomputedCullRegions:0});
 
 /** Coordinate one scene, one camera and one real draw path. */
 export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,countryCount,hydroCount,
@@ -43,9 +43,14 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   let loadingStarted=null;
   let spatialStats=emptySpatialStats(),visibleDrawCalls=0;
   let cullingCamera=null,cullingWidth=0,cullingHeight=0;const cullers=new Map();
+  const getCurrentCuller=padding=>{
+    let cull=cullers.get(padding);
+    if(!cull){cull=createGlobeRangeCuller(cullingCamera.frame,cullingWidth,cullingHeight,padding);cullers.set(padding,cull);}
+    return cull;
+  };
   function cameraCuller(globeCamera,width,height){
     if(globeCamera!==cullingCamera||width!==cullingWidth||height!==cullingHeight){cullingCamera=globeCamera;cullingWidth=width;cullingHeight=height;cullers.clear();}
-    return padding=>{let cull=cullers.get(padding);if(!cull){cull=createGlobeRangeCuller(globeCamera.frame,width,height,padding);cullers.set(padding,cull);}return cull;};
+    return getCurrentCuller;
   }
   let gpuCamera=null,gpuWidth=0,gpuHeight=0;
   function updateGpuCamera(globeCamera,width,height) {

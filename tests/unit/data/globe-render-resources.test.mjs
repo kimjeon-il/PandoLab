@@ -1854,3 +1854,76 @@ test('catalog revisit uses cached guard coverage without new reads, but always r
     assert.deepEqual(owner.active.territorial,[2]);assert.equal(reads.length,count+1);
   }finally{owner.dispose();ledger.dispose();}
 });
+
+test('plane-specific clearance ignores motion of unrelated frustum edges',async()=>{
+  const {createGlobeRangeCuller}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const frame={eye:[3,0,0],right:[0,1,0],up:[0,0,1],forward:[-1,0,0],center:[200,300],focal:900,distance:2};
+  const near=[.9,.4665,0,.900001,.466501,.000001];
+  const outside=[.9,.467,0,.900001,.467001,.000001];
+  const proof=createGlobeRangeCuller(frame,400,600,0,{track:true});
+  assert.equal(proof(near),true);assert.equal(proof.contains(near),true);
+  assert.equal(proof(outside),false);
+  const vertical={...frame,center:[200,310]},next=createGlobeRangeCuller(vertical,400,600);
+  assert.equal(proof.stableAgainst(next),true);
+  assert.equal(proof.stableFor(vertical,400,600),true);
+  assert.equal(next(near),true);assert.equal(next.contains(near),true);assert.equal(next(outside),false);
+  const horizontal={...frame,center:[201,300]};
+  assert.equal(proof.stableFor(horizontal,400,600),false);
+});
+test('large draw batches recheck only invalidated regions without changing exact submitted ranges',async()=>{
+  const {buildGlobeSpatialIndex,createGlobeDrawSelection,createGlobeRangeCuller,appendGlobeVisibleDrawRanges,mergeGlobeDrawGaps}
+    =await import('../../../src/rendering/globe-spatial-partition.js');
+  const positions=new Float32Array(64*9);
+  for(let i=0;i<64;i++){
+    const [x,y]=i<8?[.9,.4665]:i>=56?[-1,0]:[1,0];
+    positions.set([x,y,0,x,y+1e-6,0,x,y,1e-6],i*9);
+  }
+  const packet={positions,residuals:new Float32Array(positions.length),indices:Uint32Array.from({length:192},(_,i)=>i),
+    slots:Uint16Array.from({length:192},(_,i)=>Math.floor(i/3))};
+  const index=buildGlobeSpatialIndex(packet,{drawPolicy:{maxPrimitives:1,minPrimitives:1,maxSpan:.025}});
+  const frame={eye:[3,0,0],right:[0,1,0],up:[0,0,1],forward:[-1,0,0],center:[200,300],focal:900,distance:2};
+  const select=createGlobeDrawSelection([{index}],{maxGap:2});
+  assert.ok(select.cacheBytes>0);
+  const verify=(f,padding=0)=>{
+    const cull=createGlobeRangeCuller(f,400,600,padding),expected=[];
+    appendGlobeVisibleDrawRanges(index,cull,expected);
+    const merged=mergeGlobeDrawGaps(expected,2);
+    const actual=select.select(cull);
+    assert.deepEqual(actual.ranges,expected);assert.equal(actual.submitted,merged.submitted);
+    assert.equal(actual.extra,merged.extra);assert.equal(actual.savedDraws,merged.savedDraws);
+    return {...actual,ranges:[...actual.ranges]};
+  };
+  const a=verify(frame);assert.equal(a.recomputedRegions,8);assert.deepEqual(a.ranges,[0,56]);
+  const moved={...frame,center:[200.5,300]},b=verify(moved);
+  assert.deepEqual(b.ranges,[8,56]);assert.equal(b.recomputedRegions,1);assert.equal(b.reusedRegions,7);
+  const stable=verify({...moved,center:[200.51,300]});assert.equal(stable.reused,true);
+  assert.equal(stable.recomputedRegions,0);assert.equal(stable.changed,false);
+  verify(moved,2);verify({...frame,eye:[-3,0,0],forward:[1,0,0]},2);
+  assert.equal(select.select(createGlobeRangeCuller(frame,400,600),false).submitted,0);
+  verify(frame);
+});
+test('combined draw regions preserve global hidden-owner gaps and match full exact planning',async()=>{
+  const {buildGlobeSpatialIndex,createGlobeDrawSelection,createGlobeDrawOwnerFilter,createGlobeRangeCuller,
+    appendGlobeVisibleDrawRanges,mergeGlobeDrawGaps}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const parts=Array.from({length:16},(_,part)=>{
+    const positions=new Float32Array(4*9);
+    for(let i=0;i<4;i++){const [x,y]=part===0?[.9,.4665]:[1,0];positions.set([x,y,0,x,y+1e-6,0,x,y,1e-6],i*9);}
+    const packet={positions,residuals:new Float32Array(positions.length),indices:Uint32Array.from({length:12},(_,i)=>i),
+      slots:Uint16Array.from({length:12},(_,i)=>part*4+Math.floor(i/3))};
+    return {index:buildGlobeSpatialIndex(packet,{drawPolicy:{maxPrimitives:1,minPrimitives:1,maxSpan:.025}}),offset:part*4};
+  });
+  let revision=0;const hidden=new Set([7,8]),visibility={revision:()=>revision,visible:slot=>!hidden.has(slot)};
+  const readFilter=createGlobeDrawOwnerFilter(parts,visibility),select=createGlobeDrawSelection(parts,{visibility,maxGap:4});
+  const frame={eye:[3,0,0],right:[0,1,0],up:[0,0,1],forward:[-1,0,0],center:[200,300],focal:900,distance:2};
+  for(const [i,center] of [[0,[200,300]],[1,[200.5,300]],[2,[200.6,300]],[3,[200,300]]]){
+    if(i===2){hidden.delete(7);hidden.add(9);revision++;}
+    const cull=createGlobeRangeCuller({...frame,center},400,600),filter=readFilter(),expected=[];
+    for(let j=0;j<parts.length;j++)appendGlobeVisibleDrawRanges(parts[j].index,cull,expected,parts[j].offset,filter?.masks[j]??null);
+    const merged=mergeGlobeDrawGaps(expected,4,1/4,filter?.canMerge);
+    const result=select.select(cull);
+    assert.deepEqual(result.ranges,expected);assert.equal(result.submitted,merged.submitted);
+    for(const slot of hidden)for(let j=0;j<result.ranges.length;j+=2)
+      assert.ok(slot<result.ranges[j]||slot>=result.ranges[j+1]);
+    if(i===1){assert.equal(result.recomputedRegions,1);assert.equal(result.reusedRegions,7);}
+  }
+});
