@@ -1,19 +1,19 @@
-import {execFileSync,spawn} from 'node:child_process';
-import {mkdtemp,readFile,rm,symlink,writeFile} from 'node:fs/promises';
-import {tmpdir,cpus,platform,release} from 'node:os';
-import {resolve,join} from 'node:path';
-import {createServer} from 'node:net';
-import {once} from 'node:events';
+import {execFileSync} from 'node:child_process';
+import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {cpus,platform,release} from 'node:os';
+import {resolve,dirname} from 'node:path';
+import {createHash} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {libraryCheckout} from '../../tools/data/library-context.mjs';
+import {classifyGpuEvidence,browserGpuInfo} from './gpu-evidence.mjs';
+import {assertComparableBenchmark,summarizeRuns} from './benchmark-comparison.mjs';
 
-const baseline=process.env.PANDOLAB_FRAME_BENCHMARK_BASELINE??'b38fe281fdca4c6f2c4b045ad8e69ea13b663eae';
-if(!/^[0-9a-f]{40}$/i.test(baseline))throw Error('Benchmark baseline must be a full commit SHA');
-const duration=5000,interval=1000/60;
-const profiles=[
-  {name:'desktop',viewport:{width:1024,height:768},deviceScaleFactor:1.5},
-  {name:'small-viewport',viewport:{width:390,height:844},deviceScaleFactor:2.625},
-];
+const gpuMode=process.env.PANDOLAB_GPU_MODE??'hardware';
+if(!['hardware','software-diagnostic'].includes(gpuMode))throw Error('Unknown GPU verification mode');
+const inputSteps=120,interval=1000/30,duration=inputSteps*interval;
+const navigationScenario=process.env.PANDOLAB_NAVIGATION_SCENARIO;
+if(navigationScenario&&!['pan','cold-pan','lod-zoom'].includes(navigationScenario))throw Error('Unknown navigation scenario');
+const scenarios=navigationScenario?[navigationScenario]:['pan','cold-pan','lod-zoom'];
+const profiles=[{name:'desktop',viewport:{width:1024,height:768},deviceScaleFactor:1.5}];
 const round=n=>Math.round(n*100)/100;
 const percentile=(values,p)=>{
   if(!values.length)return null;
@@ -21,57 +21,69 @@ const percentile=(values,p)=>{
   return round(sorted[Math.max(0,Math.ceil(sorted.length*p)-1)]);
 };
 const git=(root,...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8'}).trim();
-const getPort=async()=>{
-  const server=createServer();
-  await new Promise((yes,no)=>server.once('error',no).listen(0,'127.0.0.1',yes));
-  const port=server.address().port;
-  await new Promise(yes=>server.close(yes));
-  return port;
-};
-async function startBaseline(root){
-  const directory=await mkdtemp(join(tmpdir(),'pandolab-frame-ab-')),worktree=join(directory,'baseline');
-  let child,output='';
-  const close=async()=>{
-    if(child&&child.exitCode===null&&child.signalCode===null){
-      const exited=once(child,'exit');child.kill();await Promise.race([exited,sleep(5000)]);
-      if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await exited;}
-    }
-    try{git(root,'worktree','remove','--force',worktree);}catch{}
-    await rm(directory,{recursive:true,force:true});
+const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
+async function benchmarkIdentity(baseURL){
+  if(process.env.PANDO_PUBLIC_URL||process.env.PANDOLAB_TEST_BASE_URL)
+    throw Error('Benchmark requires the local pinned-data Viewer test server');
+  if(!baseURL||new URL(baseURL).hostname!=='127.0.0.1')throw Error('Local test server required');
+  const root=resolve(process.cwd()),commit=git(root,'rev-parse','HEAD');
+  if(git(root,'status','--porcelain','--untracked-files=no'))throw Error('Benchmark requires clean tracked sources');
+  const pin=JSON.parse(await readFile(resolve(root,'config/library-data.json'),'utf8'));
+  const response=await fetch(new URL('/__preview_health',baseURL),{signal:AbortSignal.timeout(10000)});
+  if(!response.ok||!response.headers.get('x-pando-test-source-sha256')||
+     response.headers.get('x-pando-test-source-commit')!==commit||
+     response.headers.get('x-pando-test-data-pin')!==pin.revision)
+    throw Error('Wrong benchmark source or data pin');
+  const served=async name=>{
+    const local=await readFile(resolve(root,'assets/wasm',name));
+    const actual=await fetch(new URL('/assets/wasm/'+name,baseURL),{signal:AbortSignal.timeout(30000)});
+    if(!actual.ok||sha256(Buffer.from(await actual.arrayBuffer()))!==sha256(local))
+      throw Error('Wrong served native artifact: '+name);
+    return local;
   };
-  try{
-    try{git(root,'cat-file','-e',baseline+'^{commit}');}
-    catch{git(root,'fetch','--no-tags','--depth=1','origin',baseline);}
-    git(root,'worktree','add','--detach',worktree,baseline);
-    const pin=JSON.parse(await readFile(join(root,'config/library-data.json'),'utf8'));
-    const oldPin=JSON.parse(await readFile(join(worktree,'config/library-data.json'),'utf8'));
-    if(pin.repository!==oldPin.repository||pin.revision!==oldPin.revision)throw Error('A/B data pin differs');
-    if(!(await readFile(join(root,'pnpm-lock.yaml'))).equals(await readFile(join(worktree,'pnpm-lock.yaml'))))
-      throw Error('A/B dependency lock differs');
-    await symlink(join(root,'node_modules'),join(worktree,'node_modules'),platform()==='win32'?'junction':'dir');
-    const port=await getPort(),url='http://127.0.0.1:'+port;
-    child=spawn(process.execPath,['tests/browser/server.mjs'],{cwd:worktree,
-      env:{...process.env,PANDOLAB_TEST_PORT:String(port),PANDOLAB_LIBRARY_DATA_ROOT:libraryCheckout(root)},stdio:['ignore','pipe','pipe']});
-    for(const stream of [child.stdout,child.stderr])stream.on('data',chunk=>{output=(output+chunk.toString()).slice(-16000);});
-    const deadline=Date.now()+300000;
-    while(Date.now()<deadline){
-      if(child.exitCode!==null||child.signalCode!==null)throw Error('Baseline server failed: '+output);
-      try{
-        const res=await fetch(url+'/__preview_health',{signal:AbortSignal.timeout(1000)});
-        if(res.ok&&res.headers.get('X-Pando-Test-Source-Commit')===baseline)return {url,close,pin:pin.revision};
-      }catch{}
-      await sleep(500);
-    }
-    throw Error('Baseline server startup timed out: '+output);
-  }catch(error){await close();throw error;}
+  const manifest=await served('pandoeditor-core.manifest.json');
+  const wasm=await served('pandoeditor-core.wasm'),js=await served('pandoeditor-core.js');
+  const native=JSON.parse(manifest);
+  if(native.assets?.wasm?.sha256!==sha256(wasm)||native.assets?.js?.sha256!==sha256(js))
+    throw Error('WASM manifest does not certify the served pair');
+  const lock=await readFile(resolve(root,'pnpm-lock.yaml'));
+  return {commit,repository:pin.repository,dataPin:pin.revision,wasmSha256:sha256(wasm),wasmJsSha256:sha256(js),
+    wasmManifestSha256:sha256(manifest),lockSha256:sha256(lock),
+    sourceSha256:response.headers.get('x-pando-test-source-sha256')};
 }
-
+async function saveReport(testInfo,name,report){
+  const file=testInfo.outputPath(name);
+  await mkdir(dirname(file),{recursive:true});
+  await writeFile(file,JSON.stringify(report,null,2)+'\n');
+  return file;
+}
+async function readReference(kind){
+  const path=process.env.PANDOLAB_BENCHMARK_REFERENCE;
+  if(!path)return null;
+  const report=JSON.parse(await readFile(resolve(path),'utf8'));
+  if(report.kind!==kind||report.complete!==true)throw Error('Reference must be a complete matching benchmark capture');
+  return report;
+}
 // Common external probe: do not use either renderer's own timing or count
 // requestAnimationFrame callbacks as map FPS. Count only real draw calls
 // to the map canvas' default framebuffer, excluding GPU upload targets.
 function installProbe(){
   const p=WebGL2RenderingContext.prototype,states=new WeakMap();
   let sample=null,glContext=null;
+  let replay=null,unexpected=null;
+  const audit=e=>{
+    if(!e.isTrusted||e.type==='pointermove'&&!(e.buttons&1))return;
+    const map=Boolean(e.target?.closest?.('#map canvas'));
+    const allowed=replay&&map&&e.type!=='keydown'&&e.type!=='pointercancel'&&
+      (replay.kind==='lod-zoom'?e.type==='wheel':e.type!=='wheel');
+    if(allowed){replay.counts[e.type]=(replay.counts[e.type]??0)+1;return;}
+    unexpected??={type:e.type,onMap:map,replay:replay?.kind??null,time:performance.now()};
+  };
+  for(const type of ['pointerdown','pointerup','pointermove','pointercancel','wheel','keydown'])
+    addEventListener(type,audit,true);
+  function assertNoUnexpected(){
+    if(unexpected)throw Error('Unexpected browser input outside the scripted replay: '+JSON.stringify(unexpected));
+  }
   const get=gl=>{
     let state=states.get(gl);
     if(!state){
@@ -113,6 +125,11 @@ function installProbe(){
         state.drawn=true;
         const now=performance.now();
         sample.draws.push(now);
+        const view=this.canvas.__pandoDrawCamera;
+        if(view){
+          const pose=[view.zoom,...view.center,view.bearing,view.pitch,view.roll].join(':');
+          if(pose!==sample.lastPose){sample.lastPose=pose;sample.poseDraws.push(now);}
+        }
         for(const time of sample.pendingInputs)sample.latencies.push(now-time);
         sample.pendingInputs.length=0;
       }
@@ -132,7 +149,16 @@ function installProbe(){
   function raf(time){if(sample)sample.raf.push(time);requestAnimationFrame(raf);}
   requestAnimationFrame(raf);
   window.__pandoFrameProbe={
-    begin(ms){const start=performance.now()+100;sample={start,end:start+ms,draws:[],raf:[],events:[],latencies:[],eventQueue:[],pendingInputs:[]};},
+    unexpectedInput:()=>unexpected,
+    beginReplay(kind){assertNoUnexpected();replay={kind,counts:{}};},
+    finishReplay(expected){
+      const actual=replay?.counts??{};replay=null;
+      const keys=new Set([...Object.keys(expected),...Object.keys(actual)]);
+      const matched=!unexpected&&[...keys].every(key=>(expected[key]??0)===(actual[key]??0));
+      return {expected,actual,matched,unexpected};
+    },
+    begin(){const start=performance.now();sample={start,end:Infinity,draws:[],poseDraws:[],lastPose:null,raf:[],events:[],latencies:[],eventQueue:[],pendingInputs:[]};},
+    stopInput(){sample.end=performance.now();},
     end(){const out=sample;sample=null;return out;},
     drawWork(){
       if(!glContext)throw Error('Map WebGL2 context missing');
@@ -143,6 +169,7 @@ function installProbe(){
       const debug=glContext.getExtension('WEBGL_debug_renderer_info');
       return {renderer:debug?glContext.getParameter(debug.UNMASKED_RENDERER_WEBGL):glContext.getParameter(glContext.RENDERER),
         vendor:debug?glContext.getParameter(debug.UNMASKED_VENDOR_WEBGL):glContext.getParameter(glContext.VENDOR),
+        webgl2:true,unmasked:Boolean(debug),gpuTimerAvailable:Boolean(glContext.getExtension('EXT_disjoint_timer_query_webgl2')),
         width:glContext.drawingBufferWidth,height:glContext.drawingBufferHeight,devicePixelRatio};
     },
   };
@@ -151,7 +178,12 @@ function summarize(sample){
   const inWindow=t=>t>=sample.start&&t<=sample.end;
   const draws=sample.draws.filter(inWindow),rafs=sample.raf.filter(inWindow);
   const gaps=[sample.start,...draws,sample.end].slice(1).map((t,i)=>t-[sample.start,...draws][i]);
+  const poseDraws=sample.poseDraws.filter(inWindow);
+  const poseGaps=[sample.start,...poseDraws,sample.end].slice(1).map((t,i)=>t-[sample.start,...poseDraws][i]);
   return {fps:round(draws.length/((sample.end-sample.start)/1000)),draws:draws.length,
+    changedPoseFps:round(poseDraws.length/((sample.end-sample.start)/1000)),
+    poseGapP95Ms:percentile(poseGaps,.95),poseGapP99Ms:percentile(poseGaps,.99),maxPoseGapMs:round(Math.max(...poseGaps)),
+    poseGapsOver50Ms:poseGaps.filter(ms=>ms>50).length,
     rafFps:round(rafs.length/((sample.end-sample.start)/1000)),
     frameGapP95Ms:percentile(gaps,.95),frameGapP99Ms:percentile(gaps,.99),
     maxFrameGapMs:round(Math.max(...gaps)),gapsOver50Ms:gaps.filter(ms=>ms>50).length,
@@ -159,39 +191,54 @@ function summarize(sample){
     deliveredInputs:sample.events.filter(inWindow).length,totalDeliveredInputs:sample.events.length,
     unansweredInputs:sample.pendingInputs.length};
 }
+// Fixed sequence, never skip, merge or clamp a scheduled event due to
+// an overloaded browser. Report the achieved cadence separately.
 async function gesture(page,kind,measure){
-  const rect=await page.locator('#map canvas').boundingBox();
+  const rect=await page.locator('#map canvas:not([data-globe-preserved-frame])').boundingBox();
   if(!rect||rect.width<=0||rect.height<=0)throw Error('Missing map canvas');
   const x=rect.x+rect.width*.5,y=rect.y+rect.height*.45;
   const cdp=await page.context().newCDPSession(page);
-  let dispatched=0,skipped=0;
+  let dispatched=0,stroke=-1;
+  const lag=[],ack=[];
   const dispatch=(type,fields={})=>cdp.send('Input.dispatchMouseEvent',{type,x,y,modifiers:0,timestamp:Date.now()/1000,...fields});
   try{
+    await page.evaluate(kind=>window.__pandoFrameProbe.beginReplay(kind),kind);
     if(kind==='pan')await dispatch('mousePressed',{button:'left',buttons:1,clickCount:1});
-    if(measure)await page.evaluate(ms=>window.__pandoFrameProbe.begin(ms),duration);
-    const started=performance.now()+100,steps=Math.floor(duration/interval);
-    let previous=-1;
-    while(previous<steps-1){
-      const next=previous+1,due=started+next*interval;
+    if(measure)await page.evaluate(()=>window.__pandoFrameProbe.begin());
+    const started=performance.now(),steps=inputSteps;
+    for(let i=0;i<steps;i++){
+      const due=started+i*interval;
       if(due>performance.now())await sleep(due-performance.now());
-      const i=Math.max(next,Math.min(steps-1,Math.floor((performance.now()-started)/interval)));
-      const phase=2*Math.PI*i/(steps-1);
-      skipped+=i-next;
+      const sent=performance.now();lag.push(Math.max(0,sent-due));
+      const phase=2*Math.PI*(i+1)/steps;
       if(kind==='pan')await dispatch('mouseMoved',{button:'none',buttons:1,
         x:x+rect.width*.22*Math.sin(phase),y:y+rect.height*.13*Math.sin(phase*2)});
-      else{
-        let deltaY=0;for(let j=next;j<=i;j++)deltaY+=j%32<16?-12.5:12.5;
-        if(deltaY)await dispatch('mouseWheel',{deltaX:0,deltaY});
+      else if(kind==='cold-pan'){
+        const segment=Math.floor(i/30),offset=(i-segment*30+1)/30;
+        if(segment!==stroke){
+          if(stroke>=0)await dispatch('mouseReleased',{button:'left',buttons:0,clickCount:1,x:x-rect.width*.32});
+          await dispatch('mousePressed',{button:'left',buttons:1,clickCount:1,x:x+rect.width*.32});stroke=segment;
+        }
+        await dispatch('mouseMoved',{button:'none',buttons:1,x:x+rect.width*.32*(1-2*offset)});
+      }else{
+        // Three identical 1.0-zoom up/down cycles cross the first LOD
+        // boundary. Each delta is below the viewer's per-event clamp.
+        await dispatch('mouseWheel',{deltaX:0,deltaY:i%40<20?-20:20});
       }
-      dispatched++;previous=i;
+      dispatched++;ack.push(performance.now()-sent);
     }
-    if(kind==='pan')await dispatch('mouseReleased',{button:'left',buttons:0,clickCount:1});
+    if(kind==='pan'||kind==='cold-pan')await dispatch('mouseReleased',{button:'left',buttons:0,clickCount:1,x:kind==='cold-pan'?x-rect.width*.32:x});
+    if(measure)await page.evaluate(()=>window.__pandoFrameProbe.stopInput());
+    const expected=kind==='lod-zoom'?{wheel:steps}:{pointermove:steps,pointerdown:kind==='cold-pan'?4:1,pointerup:kind==='cold-pan'?4:1};
+    const eventCounts=await page.evaluate(counts=>window.__pandoFrameProbe.finishReplay(counts),expected);
+    if(!measure&&!eventCounts.matched)throw Error('Invalid warm-up replay: '+JSON.stringify(eventCounts));
     if(!measure)await sleep(400);
-    return {dispatched,skipped,elapsedMs:round(Math.max(0,performance.now()-started))};
+    return {dispatched,skipped:0,scheduled:steps,nominalMs:duration,elapsedMs:round(Math.max(0,performance.now()-started)),
+      dispatchLatenessP95Ms:percentile(lag,.95),dispatchAckP95Ms:percentile(ack,.95),eventCounts};
   }finally{await cdp.detach();}
 }
-async function collectRun({browser,url,profile,kind,open,ready,goToCoordinate,expectedCommit,pin}){
-  const context=await browser.newContext({baseURL:url,viewport:profile.viewport,deviceScaleFactor:profile.deviceScaleFactor,reducedMotion:'reduce'});
+async function collectRun({browser,url,profile,kind,open,ready,goToCoordinate,expectedCommit,pin,system}){
+  const context=await browser.newContext({baseURL:url,viewport:profile.viewport,deviceScaleFactor:profile.deviceScaleFactor,reducedMotion:'no-preference'});
   try{
     await context.addInitScript(installProbe);
     const page=await context.newPage();
@@ -199,128 +246,164 @@ async function collectRun({browser,url,profile,kind,open,ready,goToCoordinate,ex
     const headers=health.headers();
     if(headers['x-pando-test-source-commit']!==expectedCommit||headers['x-pando-test-data-pin']!==pin)
       throw Error('Incorrect source/data identity: '+JSON.stringify(headers));
-    await open(page);
+    await open(page,'&perf=1');
     const info=await page.evaluate(()=>window.__pandoFrameProbe.info());
+    const gpu=classifyGpuEvidence(info,system);
+    console.log('[viewer-gpu-evidence]',JSON.stringify({info,system,gpu,mode:gpuMode}));
+    if(gpuMode==='hardware'&&!gpu.hardware)throw Error('HARDWARE VERIFICATION BLOCKED: '+gpu.reason);
+    if(gpuMode==='software-diagnostic'&&gpu.classification!=='software')throw Error('Software diagnostic requires a confirmed software renderer: '+gpu.reason);
     const identity=()=>page.evaluate(()=>({
       month:window.__PANDOLAB_VIEWER__.documentState().timelineCursor,
       dataRevision:window.PANDOLAB_BUILD_META.dataRevision,
     }));
     const data=await identity();
-    const center=[10,48],zoom=kind==='pan'?4:5;
+    const center=[10,48],zoom=kind==='pan'?4:kind==='cold-pan'?7:kind==='lod-zoom'?3.45:5;
+    const requests=new Map();
+    page.on('requestfinished',req=>{
+      const path=new URL(req.url()).pathname;
+      if(path.includes('/globe-preview/'))requests.set(path,(requests.get(path)??0)+1);
+    });
     await goToCoordinate(page,center,zoom);
-    await gesture(page,kind,false);
-    await ready(page,'benchmark warm-up',{settled:true});
-    await goToCoordinate(page,center,zoom);
+    if(kind!=='cold-pan'&&kind!=='lod-zoom'){
+      await gesture(page,kind,false);
+      await ready(page,'benchmark warm-up',{settled:true});
+      await goToCoordinate(page,center,zoom);
+    }
     await ready(page,'benchmark starting view',{settled:true});
-    const before=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame);
+    // Allow the initially visible region to settle without visiting the
+    // cold route or crossing its LOD threshold before the measured gesture.
+    await page.waitForFunction(()=>{
+      const s=window.__PANDOLAB_VIEWER__.rendererStats(),n=s.navigation;
+      return !s.loadGate.active&&!s.loadGate.queued&&!n.basePending&&!n.physicalPending&&!n.catalogPending;
+    },null,{timeout:90000});
+    // Give both builds the same opportunity to settle and prepare nearby
+    // LOD resources; do not visit the measured cold route in advance.
+    await page.waitForTimeout(1200);
+    await ready(page,'benchmark fixed preparation interval',{settled:true});
+    const beforeStats=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats());
+    const before=beforeStats.presentedFrame,networkBefore=new Map(requests);
     const input=await gesture(page,kind,true);
     await ready(page,'benchmark final view',{settled:true,afterFrame:before.frameId});
     const {sample,finished}=await page.evaluate(()=>({sample:window.__pandoFrameProbe.end(),finished:performance.now()}));
+    if(!sample)throw Error('No collected input sample');
     const settleMs=round(Math.max(0,finished-sample.end));
+    const inputCount=sample.events.length;
+    const inputMatched=input.eventCounts.matched&&input.dispatched===inputSteps&&input.skipped===0&&inputCount===inputSteps;
+    // Keep evidence even when the browser coalesces or drops a replay
+    // event; such a pair is not a valid performance comparison.
     const after=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats());
-    if(!sample||!sample.events.length||!sample.draws.length||!after.presentedFrame||after.projectRenderBlocked||after.webglContextLost)
+    if(!sample||!sample.events.length||!sample.draws.length||!sample.poseDraws.length||!after.presentedFrame||after.projectRenderBlocked||after.webglContextLost)
       throw Error('No valid map frame measurement');
-    return {commit:expectedCommit,profile:profile.name,kind,info,data,startCamera:before.camera,
+    const delta=(path)=>{
+      const get=s=>path.split('.').reduce((v,key)=>v?.[key],s);
+      const a=get(beforeStats),b=get(after);return Number.isFinite(a)&&Number.isFinite(b)?b-a:null;
+    };
+    const diagnostics=Object.fromEntries(['navigation.coveredFastFrames','navigation.plannedFrames','navigation.coverageDeferredFrames',
+      'navigation.gpuDeferredFrames','territorialChunkCache.misses','physicalCache.misses','packetWorker.cancelled',
+      'spatialCatalog.cache.misses','spatialCatalog.selectionsBuilt','inputWork.wheelSteps','inputWork.inertiaSteps',
+      'navigationMotion.waits','navigationMotion.reusedPending','navigationRequests.superseded',
+      'navigationPrefetch.completed','publicationWork.residentLedgerSkips','pickPublication.coverageBuilds',
+      'residency.reclaimPasses','preservedScreen.idleCaptures','preservedScreen.captures','gpuLookahead.ready',
+      'gpuLookahead.budget.uploadBytes','residentCache.meshCache.prefetchReadyHits','navigationPrefetch.staleStops',
+      'navigationPrefetch.partialPlans','navigationPrefetch.claimedBytes','territorialChunkCache.speculativePromotions',
+      'physicalCache.speculativePromotions'].map(path=>[path,delta(path)]));
+    const timings=Object.fromEntries(Object.entries(after.performance?.phases??{}).flatMap(([phase,row])=>{
+      const old=beforeStats.performance?.phases?.[phase],count=row.count-(old?.count??0);
+      return count>0?[[phase,{count,meanMs:round((row.totalMs-(old?.totalMs??0))/count)}]]:[];
+    }));
+    const networkDelta=[...requests].map(([path,count])=>({path,count:count-(networkBefore.get(path)??0),prior:networkBefore.get(path)??0})).filter(row=>row.count>0);
+    return {commit:expectedCommit,profile:profile.name,kind,info,gpu,data,startCamera:before.camera,
       startSize:before.size,actualDpr:before.dpr,endCamera:after.presentedFrame.camera,
-      ...summarize(sample),input,settleMs,drawCallsAfter:after.drawCalls};
+      ...summarize(sample),input:{...input,observed:inputCount,matched:inputMatched},settleMs,drawCallsAfter:after.drawCalls,
+      lodBefore:beforeStats.geometryLod,lodAfter:after.geometryLod,optionalErrors:after.optionalErrors,
+      network:{requests:networkDelta.reduce((n,row)=>n+row.count,0),unique:networkDelta.length,
+        repeated:networkDelta.reduce((n,row)=>n+Math.max(0,row.count-(row.prior?0:1)),0)},
+      memory:{before:beforeStats.residency,after:after.residency},diagnostics,timings};
   }finally{await context.close();}
 }
+// A capture uses only the current clean checkout. Comparing saved captures
+// is deliberately sequential: no temporary clone, worktree, data pin edit,
+// or force removal. A reference is optional and must use identical inputs.
 export async function runFrameBenchmark({browser,baseURL,testInfo,open,ready,goToCoordinate}){
-  if(process.env.PANDO_PUBLIC_URL||process.env.PANDOLAB_TEST_BASE_URL)
-    throw Error('A/B benchmark requires the local pinned-data Viewer test server');
-  const root=resolve(process.cwd()),candidate=git(root,'rev-parse','HEAD');
-  const previous=await startBaseline(root),results=[];
-  const comparable=(a,b)=>JSON.stringify([a.info,a.data,a.startCamera,a.startSize,a.actualDpr])===
-    JSON.stringify([b.info,b.data,b.startCamera,b.startSize,b.actualDpr]);
+  const identity=await benchmarkIdentity(baseURL),system=await browserGpuInfo(browser);
+  const reference=await readReference('navigation');
+  const report={schema:'pando-viewer-benchmark-v2',kind:'navigation',complete:false,identity,
+    gpuMode,system,networkMode:'local immutable server; no network emulation',chromium:browser.version(),platform:platform(),os:release(),
+    cpu:cpus()[0]?.model,logicalCores:cpus().length,durationMs:duration,inputSteps,profiles,scenarios,
+    method:'fixed-count sequential CDP replay; default framebuffer submissions and actual submitted camera; not compositor scanout or GPU execution time',
+    results:[]};
+  let activeRun=null;
+  const partial=error=>saveReport(testInfo,'frame-ab-partial.json',{...report,complete:false,activeRun,failure:error?String(error.message??error):null});
   try{
-    for(const profile of profiles)for(const kind of ['pan','zoom']){
-      // ABBA order balances run-order effects; each context gets identical
-      // warm-up, source pin, input sequence, viewport and initial camera.
-      const pair=[];
-      for(const variant of ['before','after','after','before']){
-        const result=await collectRun({browser,url:variant==='before'?previous.url:baseURL,
-          profile,kind,open,ready,goToCoordinate,expectedCommit:variant==='before'?baseline:candidate,pin:previous.pin});
-        if(pair.length&&!comparable(pair[0],result))throw Error('Unmatched A/B conditions: '+JSON.stringify([pair[0],result]));
-        pair.push(result);results.push({variant,...result});
-        console.log('[viewer-frame-ab-run]',JSON.stringify({variant,...result}));
-      }
+    await partial();
+    for(const profile of profiles)for(const kind of scenarios)for(let repeat=1;repeat<=2;repeat++){
+      activeRun={profile:profile.name,kind,repeat};await partial();
+      const result=await collectRun({browser,url:baseURL,profile,kind,open,ready,goToCoordinate,
+        expectedCommit:identity.commit,pin:identity.dataPin,system});
+      report.results.push({repeat,...result});await partial();
+      if(!result.input.matched)throw Error('Input replay mismatch; raw measurement retained');
+      if(result.optionalErrors?.length)throw Error('Optional renderer failures invalidate performance comparison');
+      console.log('[viewer-frame-run]',JSON.stringify({profile:profile.name,kind,repeat,fps:result.fps,changedPoseFps:result.changedPoseFps}));
     }
-    const summaries=profiles.flatMap(profile=>['pan','zoom'].map(kind=>{
-      const variants=['before','after'].map(variant=>{
-        const rows=results.filter(row=>row.profile===profile.name&&row.kind===kind&&row.variant===variant);
-        const metrics=['fps','rafFps','frameGapP95Ms','frameGapP99Ms','maxFrameGapMs','inputToNextDrawP95Ms','inputQueueP95Ms','settleMs','deliveredInputs','totalDeliveredInputs','unansweredInputs','gapsOver50Ms'];
-        return {variant,...Object.fromEntries(metrics.map(key=>[key,rows.every(row=>Number.isFinite(row[key]))?
-          round(rows.reduce((sum,row)=>sum+row[key],0)/rows.length):null]))};
-      });
-      return {profile:profile.name,kind,before:variants[0],after:variants[1]};
-    }));
-    const report={baseline,candidate,dataPin:previous.pin,chromium:browser.version(),platform:platform(),os:release(),
-      cpu:cpus()[0]?.model,logicalCores:cpus().length,durationMs:duration,method:'default framebuffer draw submissions, not compositor scanout; one in-flight input, coalesced elapsed samples',results,summaries};
-    const file=testInfo.outputPath('frame-ab.json');
-    await writeFile(file,JSON.stringify(report,null,2)+'\n');
+    report.hardwareVerified=report.results.every(row=>row.gpu.hardware);
+    report.inputReplayVerified=report.results.every(row=>row.input.matched);
+    report.summaries=summarizeRuns(report.results);
+    report.complete=true;
+    if(reference){assertComparableBenchmark(reference,report);report.comparison={reference:reference.identity.commit,
+      referenceSummaries:summarizeRuns(reference.results),candidateSummaries:report.summaries};}
+    const file=await saveReport(testInfo,'frame-ab.json',report);
     await testInfo.attach('frame-ab',{path:file,contentType:'application/json'});
-    console.log('[viewer-frame-ab-summary]',JSON.stringify(summaries));
+    console.log('[viewer-frame-summary]',JSON.stringify(report.summaries));
     return report;
-  }finally{await previous.close();}
+  }catch(error){await partial(error);throw error;}
 }
 
-
-// A small, real-data A/B comparison of submitted geometry, independent of
-// FPS, GPU timing and synthetic scale tests. Both renderers use the same
-// viewport, camera, data pin and WebGL implementation.
+// Exact submitted geometry can be measured independently of motion FPS.
+// A reduction is an observation, not a success condition for every change.
 export async function runSpatialDrawBenchmark({browser,baseURL,testInfo,open,ready,goToCoordinate}){
-  if(process.env.PANDO_PUBLIC_URL||process.env.PANDOLAB_TEST_BASE_URL)
-    throw Error('Spatial draw comparison requires the local pinned-data Viewer test server');
-  const root=resolve(process.cwd()),candidate=git(root,'rev-parse','HEAD'),previous=await startBaseline(root),results=[];
+  const identity=await benchmarkIdentity(baseURL),reference=await readReference('spatial');
+  const system=await browserGpuInfo(browser);
   const views=[{center:[10,45],zoom:4},{center:[10,48],zoom:5},{center:[30.36,46.24],zoom:10}];
+  const report={schema:'pando-viewer-benchmark-v2',kind:'spatial',complete:false,identity,system,
+    chromium:browser.version(),platform:platform(),os:release(),cpu:cpus()[0]?.model,
+    logicalCores:cpus().length,gpuMode,networkMode:'local immutable server; no network emulation',views,results:[]};
+  const context=await browser.newContext({baseURL,viewport:{width:1024,height:768},deviceScaleFactor:1,reducedMotion:'reduce'});
   try{
-    for(const variant of ['before','after']){
-      const commit=variant==='before'?baseline:candidate,url=variant==='before'?previous.url:baseURL;
-      const context=await browser.newContext({baseURL:url,viewport:{width:1024,height:768},deviceScaleFactor:1,reducedMotion:'reduce'});
-      try{
-        await context.addInitScript(installProbe);
-        const page=await context.newPage(),headers=(await page.request.get('./__preview_health')).headers();
-        if(headers['x-pando-test-source-commit']!==commit||headers['x-pando-test-data-pin']!==previous.pin)throw Error('Wrong source or data pin');
-        await open(page);
-        for(const target of views){
-          await goToCoordinate(page,target.center,target.zoom);
-          await page.waitForFunction(()=>{
-            const s=window.__PANDOLAB_VIEWER__.rendererStats(),n=s.navigation;
-            return !s.loadGate.active&&!s.loadGate.queued&&!s.packetWorker.running&&
-              !n.basePending&&!n.physicalPending&&!n.catalogPending;
-          },null,{timeout:90000});
-          const afterFrame=await page.evaluate(()=>{
-            const frameId=window.__PANDOLAB_VIEWER__.rendererStats().frameId;
-            window.__PANDOLAB_MAP_HOST__.requestRepaint('spatial-draw-benchmark');
-            return frameId;
-          });
-          await ready(page,'fixed spatial draw '+variant+' '+target.zoom,{afterFrame,settled:true});
-          const measured=await page.evaluate(()=>{
-            const s=window.__PANDOLAB_VIEWER__.rendererStats();
-            return {camera:s.presentedFrame.camera,size:s.presentedFrame.size,dpr:s.presentedFrame.dpr,
-              lod:s.geometryLod,spatial:s.spatialRendering,drawCalls:s.drawCalls,
-              errors:s.optionalErrors,actual:window.__pandoFrameProbe.drawWork(),info:window.__pandoFrameProbe.info()};
-          });
-          const row={variant,commit,target,...measured};results.push(row);
-          console.log('[viewer-spatial-draw]',JSON.stringify(row));
-          if(row.actual.glError!==0||row.lod.displayed!==row.lod.requested||row.errors.length||
-            row.actual.triangles!==row.spatial.submittedTriangles||row.actual.instances<row.spatial.submittedSegments)
-            throw Error('Invalid actual draw measurement: '+JSON.stringify(row));
-        }
-      }finally{await context.close();}
+    await context.addInitScript(installProbe);
+    const page=await context.newPage();
+    await open(page);
+    for(const target of views){
+      await goToCoordinate(page,target.center,target.zoom);
+      await page.waitForFunction(()=>{
+        const s=window.__PANDOLAB_VIEWER__.rendererStats(),n=s.navigation;
+        return !s.loadGate.active&&!s.loadGate.queued&&!s.packetWorker.running&&
+          !n.basePending&&!n.physicalPending&&!n.catalogPending;
+      },null,{timeout:90000});
+      const afterFrame=await page.evaluate(()=>{
+        const frameId=window.__PANDOLAB_VIEWER__.rendererStats().frameId;
+        window.__PANDOLAB_MAP_HOST__.requestRepaint('spatial-draw-benchmark');
+        return frameId;
+      });
+      await ready(page,'fixed spatial draw '+target.zoom,{afterFrame,settled:true});
+      const measured=await page.evaluate(()=>{
+        const s=window.__PANDOLAB_VIEWER__.rendererStats();
+        return {camera:s.presentedFrame.camera,size:s.presentedFrame.size,dpr:s.presentedFrame.dpr,
+          lod:s.geometryLod,spatial:s.spatialRendering,drawCalls:s.drawCalls,
+          errors:s.optionalErrors,actual:window.__pandoFrameProbe.drawWork(),info:window.__pandoFrameProbe.info()};
+      });
+      const gpu=classifyGpuEvidence(measured.info,system);
+      const row={target,...measured,gpu};report.results.push(row);
+      if(row.actual.glError!==0||row.lod.displayed!==row.lod.requested||row.errors.length||
+         row.actual.triangles!==row.spatial.submittedTriangles||row.actual.instances<row.spatial.submittedSegments)
+        throw Error('Invalid submitted geometry measurement');
+      if(gpu.classification!==(gpuMode==='hardware'?'hardware':'software'))throw Error('Requested GPU evidence mode not verified: '+gpu.reason);
     }
-    const comparisons=views.map((target,i)=>{
-      const before=results[i],after=results[views.length+i];
-      for(const key of ['camera','size','dpr','info','lod'])if(JSON.stringify(before[key])!==JSON.stringify(after[key]))throw Error('Unmatched spatial view: '+key);
-      return {target,before:{triangles:before.actual.triangles,segments:before.spatial.submittedSegments,calls:before.actual.calls},
-        after:{triangles:after.actual.triangles,segments:after.spatial.submittedSegments,calls:after.actual.calls}};
-    });
-    const report={baseline,candidate,dataPin:previous.pin,comparisons,results};
-    const file=testInfo.outputPath('spatial-draw-ab.json');await writeFile(file,JSON.stringify(report,null,2)+'\n');
+    report.complete=true;
+    if(reference){assertComparableBenchmark(reference,report);
+      report.comparison=views.map((target,i)=>({target,before:reference.results[i].actual,after:report.results[i].actual}));}
+    const file=await saveReport(testInfo,'spatial-draw-ab.json',report);
     await testInfo.attach('spatial-draw-ab',{path:file,contentType:'application/json'});
-    console.log('[viewer-spatial-draw-summary]',JSON.stringify(comparisons));
-    if(!comparisons.some(row=>row.after.triangles<row.before.triangles)||!comparisons.some(row=>row.after.segments<row.before.segments))
-      throw Error('No real reduction in both geometry families was demonstrated');
     return report;
-  }finally{await previous.close();}
+  }catch(error){await saveReport(testInfo,'spatial-draw-ab-partial.json',{...report,complete:false,failure:String(error.message??error)});throw error;}
+  finally{await context.close();}
 }

@@ -23,6 +23,8 @@
         "tests/unit/data/globe-navigation-hot-path.test.mjs",
         "tests/unit/data/globe-frame-preservation.test.mjs",
         "tests/unit/data/globe-gpu-lookahead.test.mjs",
+        "tests/browser/gpu-evidence.test.mjs",
+        "tests/browser/benchmark-comparison.test.mjs",
         "tests/unit/data/globe-mesh.test.mjs",
         "tests/unit/data/globe-initial-pulse.test.mjs",
         "tests/unit/data/globe-render-resources.test.mjs",

@@ -1284,8 +1284,7 @@ test('unsupported WebGL ends initial loading with a visible map error',async({pa
 
 
 test('Viewer A/B frame benchmark',async({browser,baseURL},testInfo)=>{
-  // Deliberately opt-in; this focused measurement launches the historical
-  // Viewer next to the current pinned-data browser server on the same host.
+  test.skip(process.env.PANDOLAB_BENCHMARK_CAPTURE!=='1','Explicit navigation benchmark capture required');
   test.setTimeout(40*60*1000);
   const {runFrameBenchmark}=await import('./frame-benchmark.mjs');
   await runFrameBenchmark({browser,baseURL,testInfo,open,ready,goToCoordinate});
@@ -1322,6 +1321,7 @@ test('Three globe preserves cached geographic labels during small covered drags'
 
 
 test('Viewer A/B visible geometry submission benchmark',async({browser,baseURL},testInfo)=>{
+  test.skip(process.env.PANDOLAB_BENCHMARK_CAPTURE!=='1','Explicit spatial benchmark capture required');
   test.setTimeout(20*60*1000);
   const {runSpatialDrawBenchmark}=await import('./frame-benchmark.mjs');
   await runSpatialDrawBenchmark({browser,baseURL,testInfo,open,ready,goToCoordinate});
@@ -1357,4 +1357,12 @@ test('Three globe recovery readback is idle-only and restores the accepted image
   await page.evaluate(()=>window.__recoveryContext.restoreContext());
   await ready(page,'recovery frame restored',{settled:true});
   await expect(page.locator('#map canvas[data-globe-preserved-frame]')).toHaveCount(0);
+});
+
+// Explicit long-duration diagnostic uses the existing accepted-frame helpers.
+test('Viewer long-duration stability: 100 date transitions and 30 minute navigation',async({page},testInfo)=>{
+  test.skip(process.env.PANDOLAB_STABILITY_CAPTURE!=='1','Explicit long-duration capture required');
+  test.setTimeout(85*60*1000);
+  const {runViewerStability}=await import('./viewer-stability.mjs');
+  await runViewerStability({page,testInfo,open,ready,month,goToCoordinate});
 });

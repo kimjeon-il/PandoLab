@@ -6,6 +6,7 @@ export default defineConfig({
   testDir:'./tests/browser',testMatch:'viewer.spec.mjs',fullyParallel:false,workers:1,
   timeout:120_000,expect:{timeout:15_000},reporter:[['list'],['./tests/browser/nonempty-reporter.mjs']],
   use:{baseURL,browserName:'chromium',channel:process.env.PANDOLAB_BROWSER_CHANNEL||undefined,
+    headless:process.env.PANDOLAB_HARDWARE_HEADED!=='1',
     launchOptions:{executablePath:process.env.PANDOLAB_BROWSER_EXECUTABLE||undefined,
       args:process.platform==='win32'?['--use-angle=d3d11']:[]},
     trace:'retain-on-failure',screenshot:'only-on-failure'},

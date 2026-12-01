@@ -10,6 +10,7 @@ on:
           - gis
           - browser
           - lint
+          - native-audit
         default: node
       files:
         description: Exact repository-relative files (comma or newline separated)
@@ -23,12 +24,17 @@ on:
         description: Explicitly authorize all files in the selected group
         type: boolean
         default: false
+      audit_symbols:
+        description: Explicit C++ identifiers (comma or whitespace separated), only for native-audit
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
   check:
+    if: inputs.group != 'native-audit'
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: ${{ inputs.group == 'browser' && contains(inputs.test_name_pattern, 'Viewer long-duration stability') && 100 || 55 }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -46,6 +52,9 @@ jobs:
           CHECK_FILES: ${{ inputs.files }}
           CHECK_PATTERN: ${{ inputs.test_name_pattern }}
           CHECK_WHOLE_GROUP: ${{ inputs.whole_group }}
+          PANDOLAB_STABILITY_CAPTURE: ${{ inputs.group == 'browser' && contains(inputs.test_name_pattern, 'Viewer long-duration stability') && '1' || '0' }}
+          PANDOLAB_BENCHMARK_CAPTURE: ${{ inputs.group == 'browser' && (contains(inputs.test_name_pattern, 'Viewer A/B frame benchmark') || contains(inputs.test_name_pattern, 'Viewer A/B visible geometry submission benchmark')) && '1' || '0' }}
+          PANDOLAB_GPU_MODE: software-diagnostic
         run: |
           set -euo pipefail
           args=("--group=$CHECK_GROUP")
@@ -61,11 +70,86 @@ jobs:
             pnpm exec playwright install chromium
           fi
           node scripts/run-application-checks.mjs "${args[@]}"
-      - name: Upload browser failure evidence
-        if: inputs.group == 'browser' && failure() && !cancelled()
+      - name: Upload browser failure or explicitly requested diagnostic evidence
+        if: inputs.group == 'browser' && !cancelled() && (failure() || contains(inputs.test_name_pattern, 'Viewer long-duration stability') || contains(inputs.test_name_pattern, 'Viewer A/B frame benchmark') || contains(inputs.test_name_pattern, 'Viewer A/B visible geometry submission benchmark'))
         uses: actions/upload-artifact@v6
         with:
-          name: browser-failures
+          name: viewer-check-evidence
           path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  native-reference-audit:
+    if: inputs.group == 'native-audit'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Validate explicit audit scope
+        shell: bash
+        env:
+          AUDIT_SYMBOLS: ${{ inputs.audit_symbols }}
+          CHECK_FILES: ${{ inputs.files }}
+          CHECK_PATTERN: ${{ inputs.test_name_pattern }}
+          CHECK_WHOLE_GROUP: ${{ inputs.whole_group }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re
+          symbols = os.environ["AUDIT_SYMBOLS"].replace(",", " ").split()
+          if not symbols or len(symbols) > 100 or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", s) for s in symbols):
+              raise SystemExit("Explicit C++ identifier audit scope required (1–100 names)")
+          if os.environ["CHECK_FILES"] or os.environ["CHECK_PATTERN"] or os.environ["CHECK_WHOLE_GROUP"] == "true":
+              raise SystemExit("Use audit_symbols only for native audit")
+          PY
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+      - uses: pnpm/action-setup@v5
+        with:
+          run_install: false
+      - name: Read configured CMake version
+        id: toolchain
+        shell: bash
+        run: echo "cmake=$(node -p "require('./config/toolchain-versions.json').cmake")" >> "$GITHUB_OUTPUT"
+      - uses: jwlawson/actions-setup-cmake@v2
+        with:
+          cmake-version: ${{ steps.toolchain.outputs.cmake }}
+      - name: Read-only JS and verified WASM reference inventory
+        shell: bash
+        env:
+          AUDIT_SYMBOLS: ${{ inputs.audit_symbols }}
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile --ignore-scripts
+          read -ra symbols <<< "$(printf '%s' "$AUDIT_SYMBOLS" | tr ',\n\r\t' ' ')"
+          args=()
+          for symbol in "${symbols[@]}"; do args+=("--symbol=$symbol"); done
+          node tools/checks/audit-references.mjs --wasm "${args[@]}"
+      - name: Build only the core archive for the explicit native audit
+        run: |
+          command -v clang++
+          command -v ninja
+          command -v nm
+          cmake --preset pando-core -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build --preset pando-core
+      - name: Inventory selected AST and archive symbols
+        shell: bash
+        env:
+          AUDIT_SYMBOLS: ${{ inputs.audit_symbols }}
+        run: |
+          set -euo pipefail
+          read -ra symbols <<< "$(printf '%s' "$AUDIT_SYMBOLS" | tr ',\n\r\t' ' ')"
+          args=()
+          for symbol in "${symbols[@]}"; do args+=("--symbol=$symbol"); done
+          python3 tools/checks/audit-native-symbols.py "${args[@]}"
+      - name: Upload selected reference audit evidence
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v6
+        with:
+          name: reference-audit
+          path: test-results/reference-audit/
           if-no-files-found: ignore
           retention-days: 7
