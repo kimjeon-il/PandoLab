@@ -35,14 +35,6 @@ function globeOrientation(view){
   return {radial,horizontal:add(scale(east,Math.cos(bearing)),scale(north,-Math.sin(bearing))),
     vertical:add(scale(east,Math.sin(bearing)),scale(north,Math.cos(bearing)))};
 }
-function orientationView(view,radial,horizontal){
-  const center=mapCoordinate(radial);
-  // Longitude at the exact pole is a coordinate convention, not motion.
-  // Preserve the old longitude there; the tangent basis carries orientation.
-  if(Math.hypot(radial[0],radial[1])<1e-14)center[0]=view.center[0];
-  const {east,north}=globeTangentBasis(center);
-  return {...view,center,bearing:wrap(Math.atan2(-dot(horizontal,north),dot(horizontal,east))/radians)};
-}
 function createFrame(view, viewport) {
   const pitch = view.pitch * radians, roll = view.roll * radians;
   const {radial,horizontal,vertical}=globeOrientation(view);
@@ -73,7 +65,7 @@ function projectVector(vector, frame) {
 // of an exact ray hit diverges at the horizon; never feed it to a
 // longitude/latitude Newton solve.
 export const GLOBE_ARCBALL_POLICY=Object.freeze({limbStart:.9,maxDegreesPerPixel:1,relativeGain:2.5,
-  maxZoomDegreesPerLevel:35,anchorTolerancePx:.25});
+  maxZoomDegreesPerLevel:35});
 function rayDirection(frame,point){
   const x=(point[0]-frame.center[0])/frame.focal,y=(frame.center[1]-point[1])/frame.focal;
   return normalized(add(frame.forward,add(scale(frame.right,x),scale(frame.up,y))));
@@ -104,58 +96,67 @@ function arcballPoint(frame,point){
   const angle=base+remaining*extension/(remaining+extension);
   return {vector:normalized(add(scale(radial,Math.cos(angle)),scale(tangent,Math.sin(angle)/sine))),exact:false};
 }
-function shortestRotation(from,to,maxAngle=Math.PI){
-  let axis=cross(from,to);
-  const sine=length(axis),cosine=clamp(dot(from,to),-1,1);
-  const full=Math.atan2(sine,cosine),angle=Math.min(full,Math.max(0,maxAngle));
-  if(angle<1e-15)return null;
-  if(sine<1e-14){
-    if(cosine>0)return null;
-    axis=normalized(cross(from,Math.abs(from[2])<.8?[0,0,1]:[0,1,0]));
-  }else axis=scale(axis,1/sine);
-  const sin=Math.sin(angle),cos=Math.cos(angle);
-  return {limited:angle+1e-12<full,apply:v=>add(add(scale(v,cos),scale(cross(axis,v),sin)),scale(axis,dot(axis,v)*(1-cos)))};
-}
-function rotateOrientation(view,rotation){
-  if(!rotation)return view;
-  const {radial,horizontal}=globeOrientation(view);
-  return orientationView(view,normalized(rotation.apply(radial)),normalized(rotation.apply(horizontal)));
-}
-function orientationQuaternion(view){
-  const {radial:a,horizontal:b,vertical:c}=globeOrientation(view);
-  // Rotation matrix columns are the transported, right-handed basis.
-  const trace=a[0]+b[1]+c[2];let q;
-  if(trace>0){
-    const s=2*Math.sqrt(trace+1);q=[(b[2]-c[1])/s,(c[0]-a[2])/s,(a[1]-b[0])/s,s/4];
-  }else if(a[0]>=b[1]&&a[0]>=c[2]){
-    const s=2*Math.sqrt(1+a[0]-b[1]-c[2]);q=[s/4,(b[0]+a[1])/s,(c[0]+a[2])/s,(b[2]-c[1])/s];
-  }else if(b[1]>=c[2]){
-    const s=2*Math.sqrt(1+b[1]-a[0]-c[2]);q=[(b[0]+a[1])/s,s/4,(c[1]+b[2])/s,(c[0]-a[2])/s];
-  }else{
-    const s=2*Math.sqrt(1+c[2]-a[0]-b[1]);q=[(c[0]+a[2])/s,(c[1]+b[2])/s,s/4,(a[1]-b[0])/s];
+// Constrained arcball: the camera is rotated about the geographic polar
+// axis and the local east axis, never about its viewing direction. With
+// bearing/pitch/roll fixed, a destination surface vector expressed in the
+// old radial/east/north basis must have the same components in the new one.
+// Solve the resulting two trigonometric equations analytically, including
+// the second latitude branch. No longitude Jacobian or Newton iteration.
+function constrainedCenter(view,anchor,target,maxCenterDegrees,maxAxisDegrees){
+  const {radial,east,north}=globeTangentBasis(view.center);
+  const r=dot(target,radial),e=dot(target,east),n=dot(target,north);
+  const [longitude,latitude]=view.center;
+  const horizontal=Math.hypot(anchor[0],anchor[1]);
+  const phase=Math.atan2(n,r);
+  // sqrt(horizontal^2-e^2) is more stable than subtracting two values
+  // near one when the grabbed point is close to a geographic pole.
+  const meridian=Math.sqrt(Math.max(0,(horizontal-Math.abs(e))*(horizontal+Math.abs(e))));
+  const azimuth=horizontal>1e-14?Math.atan2(anchor[1],anchor[0])/radians:null;
+  let best=view,bestError=length(subtract(anchor,target)),bestTravel=0;
+  function consider(lon,lat){
+    let dl=wrap(lon-longitude),dp=clamp(lat,-90,90)-latitude;
+    // Bound meridian rotation independently: a small center displacement
+    // at the pole must not permit an arbitrarily large longitude spin.
+    const axisTravel=Math.hypot(dl,dp);
+    const f=axisTravel>maxAxisDegrees?maxAxisDegrees/axisTravel:1;
+    dl*=f;dp*=f;
+    const closestLatitude=Math.max(0,Math.min(Math.abs(latitude),Math.abs(latitude+dp))-
+      (latitude*(latitude+dp)<=0?90:0));
+    const centerTravel=Math.hypot(dp,dl*Math.cos(closestLatitude*radians));
+    const g=centerTravel>maxCenterDegrees?maxCenterDegrees/centerTravel:1;
+    dl*=g;dp*=g;
+    const center=[wrap(longitude+dl),clamp(latitude+dp,-90,90)];
+    const basis=globeTangentBasis(center);
+    const mapped=add(add(scale(basis.radial,r),scale(basis.east,e)),scale(basis.north,n));
+    const error=length(subtract(mapped,anchor)),travel=Math.hypot(dl,dp);
+    if(error<bestError-1e-15||Math.abs(error-bestError)<=1e-15&&travel<bestTravel){
+      best={...view,center};bestError=error;bestTravel=travel;
+    }
   }
-  return normalized(q);
+  function atLatitude(lat){
+    lat=clamp(lat,-90,90);
+    const p=lat*radians,x=r*Math.cos(p)-n*Math.sin(p);
+    // At the exact pole the anchor's longitude has no meaning.
+    const lon=azimuth===null||Math.hypot(x,e)<1e-14?longitude:azimuth-Math.atan2(e,x)/radians;
+    consider(lon,lat);
+    // When a pole crossing is not feasible under the fixed-axis contract,
+    // prefer a bounded approximation, including the old meridian.
+    consider(longitude,lat);
+  }
+  atLatitude(wrap((Math.atan2(anchor[2],meridian)-phase)/radians));
+  atLatitude(wrap((Math.atan2(anchor[2],-meridian)-phase)/radians));
+  atLatitude(latitude);
+  return best;
 }
-function quaternionVector(q,v){
-  const axis=q.slice(0,3),twice=scale(cross(axis,v),2);
-  return add(v,add(scale(twice,q[3]),cross(axis,twice)));
-}
-// Presentation catch-up must interpolate the same spherical orientation,
-// not Euler longitude/bearing independently when crossing a pole.
+
+// A constrained navigation preview cannot pass over a pole and introduce
+// a new bearing. Explicit non-navigation orientations still interpolate
+// their own requested wrapped bearing.
 export function interpolateGlobeOrientation(from,to,t){
   if(t<=0)return from;if(t>=1)return to;
-  if(from.center[0]===to.center[0]&&from.center[1]===to.center[1]&&from.bearing===to.bearing)return from;
-  if(from.center[1]===0&&to.center[1]===0&&from.bearing===to.bearing){
-    const delta=wrap(to.center[0]-from.center[0]);
-    return {...from,center:[wrap(from.center[0]+delta*t),0]};
-  }
-  const a=orientationQuaternion(from),raw=orientationQuaternion(to);
-  let cosine=a.reduce((sum,value,j)=>sum+value*raw[j],0);
-  const b=cosine<0?scale(raw,-1):raw;cosine=clamp(Math.abs(cosine),0,1);
-  const theta=Math.acos(cosine),sin=Math.sin(theta);
-  const q=normalized(a.map((value,j)=>sin<1e-8?value*(1-t)+b[j]*t:
-    (value*Math.sin((1-t)*theta)+b[j]*Math.sin(t*theta))/sin));
-  return orientationView(from,quaternionVector(q,[1,0,0]),quaternionVector(q,[0,1,0]));
+  return {...from,center:[wrap(from.center[0]+wrap(to.center[0]-from.center[0])*t),
+    from.center[1]+(to.center[1]-from.center[1])*t],
+    bearing:from.bearing===to.bearing?from.bearing:wrap(from.bearing+wrap(to.bearing-from.bearing)*t)};
 }
 
 export function createGlobeCamera(view, viewport) {
@@ -219,17 +220,9 @@ export function createGlobeCamera(view, viewport) {
     const start=arcballPoint(frame,from),end=arcballPoint(frame,to);
     const rate=Math.min(GLOBE_ARCBALL_POLICY.maxDegreesPerPixel,
       GLOBE_ARCBALL_POLICY.relativeGain/referenceZoomPixelsPerDegree(snapshot.zoom));
-    // Rotate the camera's entire local basis around the globe origin. The
-    // destination ray under the old camera becomes the grabbed surface
-    // point under the new camera, independent of geographic coordinates.
-    const rotation=shortestRotation(end.vector,start.vector,pixels*rate*radians);
-    if(!rotation)return self;
-    const next=createGlobeCamera(rotateOrientation(snapshot,rotation),viewport);
-    if(start.exact&&end.exact&&!rotation.limited&&inside(to)){
-      const projected=next.projectVisibleVector(start.vector);
-      if(!projected||Math.hypot(projected[0]-to[0],projected[1]-to[1])>GLOBE_ARCBALL_POLICY.anchorTolerancePx)return self;
-    }
-    return next;
+    const pose=constrainedCenter(snapshot,start.vector,end.vector,pixels*rate,
+      Math.min(180,pixels*GLOBE_ARCBALL_POLICY.maxDegreesPerPixel));
+    return pose===snapshot?self:createGlobeCamera(pose,viewport);
   }
 
   function zoomAt(point,delta){
@@ -244,15 +237,9 @@ export function createGlobeCamera(view, viewport) {
     const anchor=normalized(add(ray.origin,scale(ray.direction,ray.start)));
     const targetRay=plain.worldRay(point),target=targetRay?
       normalized(add(targetRay.origin,scale(targetRay.direction,targetRay.start))):arcballPoint(plain.frame,point).vector;
-    const rotation=shortestRotation(target,anchor,Math.min(Math.PI/2,
-      Math.abs(zoom-snapshot.zoom)*GLOBE_ARCBALL_POLICY.maxZoomDegreesPerLevel*radians));
-    if(!rotation)return plain;
-    const corrected=createGlobeCamera(rotateOrientation(next,rotation),viewport);
-    if(targetRay&&!rotation.limited){
-      const projected=corrected.projectVisibleVector(anchor,{allowOutsideViewport:true});
-      if(!projected||Math.hypot(projected[0]-point[0],projected[1]-point[1])>GLOBE_ARCBALL_POLICY.anchorTolerancePx)return plain;
-    }
-    return corrected;
+    const limit=Math.min(90,Math.abs(zoom-snapshot.zoom)*GLOBE_ARCBALL_POLICY.maxZoomDegreesPerLevel);
+    const pose=constrainedCenter(next,anchor,target,limit,limit);
+    return pose===next?plain:createGlobeCamera(pose,viewport);
   }
 
   const self=Object.freeze({ view: snapshot, frame: Object.freeze(frame),

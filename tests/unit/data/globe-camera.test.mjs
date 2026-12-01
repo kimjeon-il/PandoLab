@@ -348,9 +348,9 @@ test('arcball bounds the formerly unstable five-pixel near-limb drag',()=>{
   assert.ok(angle>0&&angle<=5.00001,`unexpected ${angle} degree rotation`);
   assert.ok(next.view.center.every(Number.isFinite));
 });
-test('arcball keeps interior surface grabs through tilted views, poles and the date line',()=>{
+test('constrained arcball keeps feasible interior surface grabs and the saved bearing',()=>{
   const size={width:1280,height:720};
-  for(const zoom of [2,5,12,22])for(const center of [[179.9,0],[0,89.99],[-179.9,-89.99],[15,35]]){
+  for(const zoom of [2,5,12,22])for(const center of [[179.9,0],[15,35],[20,75],[-20,-75]]){
     const first=createGlobeCamera({center,zoom,bearing:18,pitch:15,roll:2},size);
     const from=[640,360],to=[646,356],anchor=first.screenToGeo(from);
     assert.ok(anchor);
@@ -358,6 +358,7 @@ test('arcball keeps interior surface grabs through tilted views, poles and the d
     assert.ok(projected,`anchor lost at ${center} / ${zoom}`);
     assert.ok(Math.hypot(projected[0]-to[0],projected[1]-to[1])<.25);
     assert.equal(next.view.pitch,first.view.pitch);assert.equal(next.view.roll,first.view.roll);
+    assert.equal(next.view.bearing,first.view.bearing);
     const back=next.drag(to,from);
     for(const axis of ['right','up','forward'])close(back.frame[axis],first.frame[axis],1e-7);
   }
@@ -376,10 +377,10 @@ test('small arcball movements at the limb and in background cannot spin the glob
 });
 test('wheel zoom uses a bounded spherical anchor correction without changing zoom or pitch',()=>{
   const size={width:1280,height:720};
-  for(const center of [[179.8,15],[0,89.9],[0,-89.9]]){
+  for(const center of [[179.8,15],[0,70],[0,-70]]){
     const first=createGlobeCamera({center,zoom:4,bearing:15,pitch:10,roll:2},size),point=[680,385];
     const anchor=first.screenToGeo(point),next=first.zoomAt(point,.5);
-    assert.equal(next.view.zoom,4.5);assert.equal(next.view.pitch,10);
+    assert.equal(next.view.zoom,4.5);assert.equal(next.view.pitch,10);assert.equal(next.view.bearing,15);
     const projected=next.projectVisibleCoordinate(anchor);
     assert.ok(projected&&Math.hypot(projected[0]-point[0],projected[1]-point[1])<.25);
     const back=next.zoomAt(point,-.5);
@@ -388,14 +389,27 @@ test('wheel zoom uses a bounded spherical anchor correction without changing zoo
   const far=createGlobeCamera({center:[0,30],zoom:1},size),point=[640,500],next=far.zoomAt(point,-.2);
   assert.equal(next.view.zoom,.8);assert.ok(next.view.center.every(Number.isFinite));
 });
-test('spherical orientation interpolation does not swing around the pole',async()=>{
+test('constrained drag and zoom retain the polar axis even when the exact grab is impossible',()=>{
+  for(const latitude of [-90,-89.99,89.99,90]){
+    let camera=createGlobeCamera({center:[179.99,latitude],zoom:4},viewport);
+    for(let j=0;j<10;j++){
+      const before=camera;
+      camera=camera.drag([450,325],[455,325+Math.sign(latitude)*3]);
+      assert.equal(camera.view.bearing,0);assert.equal(camera.view.roll,0);
+      assert.ok(Math.abs(camera.view.center[1])<=90);
+      assert.ok(Math.abs(((camera.view.center[0]-before.view.center[0]+540)%360)-180)<=Math.hypot(5,3)+1e-9);
+      camera=camera.zoomAt([480,325],j%2?.1:-.1);
+      assert.equal(camera.view.bearing,0);
+    }
+  }
+});
+test('constrained orientation interpolation preserves bearing and avoids pole crossing',async()=>{
   const {interpolateGlobeOrientation}=await import('../../../src/rendering/globe-camera.js');
-  const a=createGlobeCamera({center:[0,89],zoom:4,bearing:0},viewport),
-    b=createGlobeCamera({center:[180,89],zoom:4,bearing:180},viewport);
-  const mid=createGlobeCamera(interpolateGlobeOrientation(a.view,b.view,.5),viewport);
-  assert.ok(mid.view.center[1]>89.99);
-  for(const axis of ['right','up','forward']){
-    assert.ok(a.frame[axis].reduce((sum,x,j)=>sum+x*mid.frame[axis][j],0)>.999);
-    assert.ok(b.frame[axis].reduce((sum,x,j)=>sum+x*mid.frame[axis][j],0)>.999);
+  const a=createGlobeCamera({center:[179,89],zoom:4,bearing:0},viewport),
+    b=createGlobeCamera({center:[-179,88],zoom:4,bearing:0},viewport);
+  for(let i=1;i<10;i++){
+    const pose=interpolateGlobeOrientation(a.view,b.view,i/10);
+    assert.equal(pose.bearing,0);assert.ok(pose.center[1]>=88&&pose.center[1]<=89);
+    assert.ok(Math.abs(pose.center[0])>=179);
   }
 });
