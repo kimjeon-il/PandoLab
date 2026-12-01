@@ -469,7 +469,7 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
     }
     return rows;
   });
-  const countryLabels = countryLabelMetadata(decodeGlobeMesh(preparedCountries.buffer),countrySlots,boundarySeed.spec.labelAnchors,features);
+  const countryLabels = countryLabelMetadata(decodeGlobeMesh(preparedCountries.buffer),countrySlots,boundarySeed.labelAnchors,features);
   const outlineChunks=emitOutlineLods(features.map(feature=>feature.geometry),'outlines/');
   const readGeometry = async spec => JSON.parse(source(spec));
   const physicalContexts=new Map(),waterParts=new Map(),hydroParts=new Map();
@@ -571,7 +571,7 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
       countryChunks:emitCountryLods([feature],[historicalMeshSpecs[index]],packet.buffer,historyDirectory+'countries/',slot),
       outlineChunks:emitOutlineLods([feature.geometry],historyDirectory+'outlines/',slot)};
   });
-  // Advance the same incremental boundary preparation as the Viewer worker.
+  // Reuse contact topology across the dated catalog views.
   // The partition output only re-encodes owner groups touched by changed shapes.
   const topology=createCountrySharedBoundaryState(),output=createCountryBoundaryOutput();
   const partitionInputs=new Map(),partitionSlots=new Map(),historicalBorders=[],historicalViews=[],viewBySignature=new Map([[baseSignature,-1]]);

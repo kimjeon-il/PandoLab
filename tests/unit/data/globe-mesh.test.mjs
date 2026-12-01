@@ -392,6 +392,15 @@ test('tracked spatial queries are reusable only while every visited box decision
   const boxes=[[-.01,-.01,.99,.01,.01,1],[-.01,-.01,-1,.01,.01,-.99],[-.7,-.1,.6,-.6,.1,.7]];
   const tracked=createGlobeRangeCuller(frame,400,400,0,{track:true});
   const before=boxes.map(box=>tracked(box));
+  // A complete globe fits inside the viewport. Enlarging the screen alone
+  // cannot warm geometry just past its current geographic horizon.
+  const limb=[.97,0,.22,.98,.01,.23];
+  assert.equal(createGlobeRangeCuller(frame,800,800,96)(limb),false);
+  for(const track of [true,false]){
+    const reserve=createGlobeRangeCuller(frame,800,800,96,{track,horizonPadding:96});
+    assert.equal(reserve(limb),true);
+    assert.equal(reserve(boxes[1]),false);
+  }
   const nearby={...frame,eye:[.000001,0,3]};
   assert.equal(tracked.stableFor(nearby,400,400),true);
   const actual=createGlobeRangeCuller(nearby,400,400);

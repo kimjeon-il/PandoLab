@@ -225,6 +225,19 @@ test('LOD bridge submits the resident pose but never certifies it or cancels the
   result=run(9);assert.equal(result.deferred,true);
   assert.equal(ensureCalls,beforeTemporal+1);assert.equal(frame.frame,null);
   temporal=false;
+
+  // A useful completed margin stages on the next covered draw. Until
+  // that upload finishes the old GPU pair still owns the displayed pose.
+  frame.reset();catalogReady=true;gpuReady=false;compatibleStage=true;
+  nextPhysical.plan.lod=lod;admission.lod=lod;events.length=0;
+  result=run(10);
+  assert.equal(result.succeeded,true);assert.equal(frame.gpuPairPreparing,true);
+  assert.equal(frame.frame.residentOnly,true);assert.equal(activePhysical,publishedPhysical);
+  assert.deepEqual(events.map(event=>event[0]),['stage','preview']);
+  gpuReady=true;events.length=0;result=run(11);
+  assert.equal(result.succeeded,true);assert.equal(frame.gpuPairPreparing,false);
+  assert.equal(activePhysical,nextPhysical);assert.equal(frame.frame.residentOnly,false);
+  assert.deepEqual(events.map(event=>event[0]),['stage','activate','prepare','submit']);
 });
 
 const makeCamera=view=>createGlobeCamera(view,viewport);
@@ -238,6 +251,9 @@ test('same-tier spatial bridge advances within resident coverage without changin
   assert.deepEqual(probes,[8,6,4]);
   assert.equal(bridge.camera.view.center[0],4);assert.equal(bridge.admission,admission);
   assert.equal(nav.choose(first),target);
+  const narrow=residentNavigationPose({presented:first,target,lod,makeCamera,covers:pose=>
+    pose.view.center[0]<=.8?admission:null});
+  assert.ok(narrow&&narrow.camera.view.center[0]>0&&narrow.camera.view.center[0]<=.8);
   assert.equal(residentNavigationPose({presented:first,target,lod,makeCamera,covers:()=>null}),null);
 });
 test('recovery starts only after a wait, stays on the shortest path and never admits a waypoint',()=>{

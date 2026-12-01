@@ -48,7 +48,7 @@ function minNormSquared(bounds, at = 0) {
   * Chord interiors and stroke-expanded endpoints are included. Never cull
   * simply because all individual vertices lie outside the viewport.
   */
-function globeCullPlanes(frame,width,height,padding) {
+function globeCullPlanes(frame,width,height,padding,horizonPadding) {
   const {eye,right,up,forward,focal,center}=frame,planes=[];
   const add=(axis,sign,slope)=>{
     const vector=axis.map((value,i)=>sign*value+slope*forward[i]);
@@ -59,9 +59,14 @@ function globeCullPlanes(frame,width,height,padding) {
   add(up,1,(height-center[1]+padding)/focal);
   add(up,-1,(center[1]+padding)/focal);
   planes.push([forward,dot(forward,eye)]);
-  const epsilon=2e-6*(1+Math.hypot(...eye));
+  const radius=Math.hypot(...eye),epsilon=2e-6*(1+radius);
   for(const plane of planes)plane[1]-=epsilon*Math.max(1,Math.hypot(...plane[0]));
-  return {eye,epsilon,planes};
+  // For navigation reserves only, bound the change in eye · point as the
+  // globe rotates. A rotation through angle a displaces the eye by the chord
+  // 2|eye|sin(a/2); surface points have unit radius. Draw/pick queries and
+  // required data always use the exact horizon.
+  const angle=horizonPadding?Math.min(Math.PI/2,horizonPadding*(frame.distance??radius-1)/focal):0;
+  return {eye,epsilon:epsilon+2*radius*Math.sin(angle/2),planes};
 }
 // Shared immutable camera planes; resource-local proofs never mutate the
 // surface's culler or make a camera-dependent buffer. Compare against the
@@ -70,13 +75,13 @@ const cullStates=new WeakMap(),frameCullStates=new WeakMap();
 // Share immutable plane construction and pairwise deltas across the
 // viewport planner, catalog proofs, labels and actual draw selections.
 // Frame identity is immutable. The weak key owns a bounded padding cache.
-function globeCullState(frame,width,height,padding){
+function globeCullState(frame,width,height,padding,horizonPadding){
   let states=frameCullStates.get(frame);
   if(!states){states=new Map();frameCullStates.set(frame,states);}
-  const key=width+'|'+height+'|'+padding;
+  const key=width+'|'+height+'|'+padding+'|'+horizonPadding;
   let state=states.get(key);
   if(!state){
-    state={frame,width,height,padding,...globeCullPlanes(frame,width,height,padding)};
+    state={frame,width,height,padding,horizonPadding,...globeCullPlanes(frame,width,height,padding,horizonPadding)};
     if(states.size>=24)states.delete(states.keys().next().value);
     states.set(key,state);
   }
@@ -84,7 +89,7 @@ function globeCullState(frame,width,height,padding){
 }
 const l1=(a,b)=>Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])+Math.abs(a[2]-b[2]);
 function sameCullFrame(a,b){
-  return !!b&&a.frame===b.frame&&a.width===b.width&&a.height===b.height&&a.padding===b.padding;
+  return !!b&&a.frame===b.frame&&a.width===b.width&&a.height===b.height&&a.padding===b.padding&&a.horizonPadding===b.horizonPadding;
 }
 function cullDelta(from,to){
   const cached=to.deltas?.get(from);if(cached)return cached;
@@ -99,7 +104,7 @@ function cullDelta(from,to){
   (to.deltas??=new WeakMap()).set(from,result);return result;
 }
 function trackGlobeCuller(state,rootBounds=null){
-  const {frame,width,height,padding,eye,epsilon,planes}=state;
+  const {frame,width,height,padding,horizonPadding,eye,epsilon,planes}=state;
   // A small clearance at one viewport edge must not be compared to
   // unrelated motion of another plane. Keep separate rejecting witnesses
   // and successful containment/admission margins for every plane.
@@ -143,7 +148,7 @@ function trackGlobeCuller(state,rootBounds=null){
     acceptMargins();return true;
   };
   function stable(next){
-    if(!next||next.padding!==padding)return false;
+    if(!next||next.padding!==padding||next.horizonPadding!==horizonPadding)return false;
     if(sameCullFrame(state,next))return true;
     const change=cullDelta(state,next);
     const valid=(delta,margin)=>Number.isFinite(delta)&&delta+1e-12<margin;
@@ -154,12 +159,12 @@ function trackGlobeCuller(state,rootBounds=null){
   test.stableAgainst=next=>stable(cullStates.get(next));
   test.stableFor=(nextFrame,nextWidth,nextHeight)=>{
     if(nextFrame===frame&&nextWidth===width&&nextHeight===height)return true;
-    return stable(globeCullState(nextFrame,nextWidth,nextHeight,padding));
+    return stable(globeCullState(nextFrame,nextWidth,nextHeight,padding,horizonPadding));
   };
   cullStates.set(test,state);return test;
 }
-export function createGlobeRangeCuller(frame,width,height,padding=0,{track=false}={}){
-  const state=globeCullState(frame,width,height,padding);
+export function createGlobeRangeCuller(frame,width,height,padding=0,{track=false,horizonPadding=0}={}){
+  const state=globeCullState(frame,width,height,padding,horizonPadding);
   if(track)return trackGlobeCuller(state);
   const {eye,epsilon,planes}=state;
   const test=(bounds,at=0)=>{

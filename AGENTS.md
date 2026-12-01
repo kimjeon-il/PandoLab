@@ -294,7 +294,7 @@ support forward.
 ## Rendering
 
 - All map resources follow the common dependency policy in
-  `src/runtime/resource-dependency-policy.js` (re-exported by `src/rendering/resource-update-policy.js`). A date, viewport, project
+  `src/runtime/resource-dependency-policy.js`. A date, viewport, project
   generation or unrelated revision change alone must not discard resources.
   Reuse unchanged inputs and prepared results; refresh only dependencies that
   actually changed, separating input loading, CPU preparation, GPU upload and
@@ -403,7 +403,7 @@ Examples:
 - Add a check only when it prevents a named major failure in Viewer use, data preparation/publication or original-file preservation. Prefer current observable behavior over internal names, source structure or minor styling.
 - Keep one representative scenario at the appropriate layer; do not repeat the same defect in unit, native, WASM and browser suites. Test counts are not fixed acceptance gates.
 - Remove tests, exclusive fixtures/helpers and registration with a removed feature. Do not retain obsolete checks as manual, skipped or quarantined cases. Preserve shared inputs with actual product or external consumers.
-- The application check catalog owns only the maintained Node/browser scenarios and fatal-error lint. Real generation/publication keeps its source, hash, lock, atomicity and remote-byte guards.
+- The application check catalog registers Node, scoped GIS, browser, and lint checks. The manual native reference audit runs in its own CI job. Real generation/publication keeps its source, hash, lock, atomicity and remote-byte guards.
 
 ### Keep tests aligned with the current implementation
 

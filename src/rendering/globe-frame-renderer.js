@@ -238,6 +238,13 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     const publishedReady=moving&&!optionalPressureBlocked&&canRetainPublishedWorld()&&!paint.needsUpdate()&&
       geometry.publishedPhysical?.plan.lod===lod&&
       surface.hasActivePair(geometry.publishedBase.parts,geometry.publishedPhysical,geometry.territories.view);
+    // A completed ring can reach the GPU while the current view is still
+    // covered. Otherwise every moving frame takes the resident shortcut
+    // until the first uncovered pixel, then starts the uploads too late.
+    const preparedExtension=publishedReady&&
+      (geometry.basePrepared!==geometry.publishedBase||geometry.physical!==geometry.publishedPhysical)&&
+      geometry.coversPreparedPair?.({context:geometry.publishedBase.context,
+        base:geometry.publishedBase.plan,physical:geometry.publishedPhysical.plan});
     // The published GPU pair is independent of the newest CPU candidate
     // and of the active catalog pointer. First try the proven guard.
     // If its coverage has changed, consult only already indexed selections
@@ -262,7 +269,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       }
       navigationStats[counter]++;return result;
     }
-    if(publishedReady&&lastAdmission?.selection===catalog.active&&lastAdmission.guardPadding>0){
+    if(publishedReady&&!preparedExtension&&lastAdmission?.selection===catalog.active&&lastAdmission.guardPadding>0){
       const guard=lastAdmission.guardPadding;
       if(catalogCovers(catalog.active,catalogRequest(geometry.territories,identity,null,guard))){
         const coverage=geometry.publishedCoverage(lastAdmission,guard);
@@ -278,7 +285,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
         if(!selection)return null;
         return geometry.publishedCoverage({selection,limits:planner.limitsForSelection(selection)});
       });
-      if(residentCoverage&&competingPreparation){
+      if(residentCoverage&&competingPreparation&&!preparedExtension){
         const result=finishResidentCoverage(residentCoverage,'independentResidentFrames');if(result)return result;
       }
     }
@@ -293,7 +300,11 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       physical:planner.physicalPlan(identity,0,null,lod,selection),
     }));
     const selection=metrics.run('three.catalog-plan',()=>ensureViewportCatalog(geometry.territories,identity,{requiredOnly,cacheOnlyMargin}));
-    if (!selection){geometry.noteViewportUnplanned();navigationStats.coverageDeferredFrames++;return defer(true);}
+    if (!selection){
+      geometry.noteViewportUnplanned();
+      if(residentCoverage){const result=publishResident(residentCoverage);if(result)return result;}
+      navigationStats.coverageDeferredFrames++;return defer(true);
+    }
     if(requiredOnly)navigationStats[lodChange?'exactLodAdmissions':'exactSpatialAdmissions']++;
     const targetAdmission=metrics.run('three.coverage-plan',()=>admitView(geometry.territories,geometry.physical.spec.identity,null,selection,{requiredOnly}));
     lastAdmission=targetAdmission;
@@ -336,9 +347,8 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     // Do not delay an accepted canonical map by an artificial timer.
     if(!ready&&initialViewInteractive()&&initialGlobeFailureContext!==contextRevision&&
       (initialGlobeFrame?.generation!==generation||initialGlobeFrame?.contextRevision!==contextRevision)){
-      // Under memory pressure the grid remains optional and cannot block publication.
-      if(gridWanted&&!surface.hasGraticule()&&requests.has('graticule')&&
-        !pressureRecovery.active()&&!residency.isUnderPressure())return defer();
+      // A ready grid belongs in the loading preview. A pending grid must
+      // not hold a complete canonical map after the required pair arrives.
       if(drawDraft(pair,true)){
         invalidate('three-startup-canonical-presentation');input.onFramePresented();
         return {...base,deferred:true,previewRendered:true};

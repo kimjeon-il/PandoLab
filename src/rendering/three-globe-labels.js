@@ -9,6 +9,7 @@ import { createGlobeRangeCuller } from './globe-spatial-partition.js';
 import { createGlobeDistanceWorkspace } from './globe-label-sdf.js';
 import { createGlobeLabelRaster, globeLabelFont, globeLabelLineMetrics, globeLabelRasterRow, GLOBE_LABEL_FONT_PATH, GLOBE_LABEL_FONT_SIZE, GLOBE_LABEL_OUTLINE_RANGE, GLOBE_LABEL_PADDING } from './globe-label-raster.js';
 import { createGlobeLabelSdfTasks } from './globe-label-sdf-tasks.js';
+import { createGlobePlanFailures } from './globe-view-mesh-assets.js';
 
 export const COUNTRY_LABEL_MIN_ZOOM = 3;
 const fontSize = GLOBE_LABEL_FONT_SIZE, outlineRange = GLOBE_LABEL_OUTLINE_RANGE, padding = GLOBE_LABEL_PADDING, atlasSize = 2048;
@@ -316,7 +317,7 @@ export function collectGlobeLabelRuns(layout,lookup){
 export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,viewport,maxTextureSize=2048,byteBudget=renderCacheBudget().labelAtlasBytes,onReady=()=>{},onError=()=>{},createSdfTasks=createGlobeLabelSdfTasks,residency=null,workScheduler=null,gpuFrameBudget=null,gpuPreparation=null}) {
   const rasterOwner = createGlobeLabelRaster(), {canvas:raster, context} = rasterOwner;
   const fontUrl = new URL(GLOBE_LABEL_FONT_PATH, document.baseURI).href;
-  let probes = null, workerRaster = true;
+  let probes = null, workerRaster = true, workerRasterRetryAt = 0;
   const maskOnlyKeys = new Set();
   const size = Math.min(atlasSize, maxTextureSize), maxRows = Math.max(1, Math.min(maxTextureSize, capacity));
   const pages = [], cache = new Map(), metricsCache = new Map();
@@ -334,6 +335,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
   const layoutCadence=createGlobeLabelLayoutCadence();
   let pendingSdf = null, desiredKeys = new Set(), pendingMaskBytes = 0;
   const sdfRecovery = createGlobeLabelSdfRecovery();
+  const sdfMemory=residency&&createGlobePlanFailures({residency,onRetry:()=>{lastCamera=null;onReady();}});
   let activePages = new Set(),hitSnapshot=()=>null,layoutStats={},visibleKeys=new Set(),batchCreationPending=false;
   let layoutUploadRevision=0,flushedRevision=-1,flushedComplete=false;
   const counters = {rasterizedRuns:0, textMeasurements:0, fullUploadBytes:0, partialUploadBytes:0, partialUploads:0, fullUploads:0, evictedPages:0, compactedPages:0, shrunkBatches:0, workerRasterRuns:0, documentRasterRuns:0, rasterFallbacks:0, reusedRects:0, reclaimedRuns:0, compactionDeferrals:0, motionLayouts:0,motionFullLayouts:0,motionReprojections:0,motionCandidateChecksSaved:0};
@@ -477,7 +479,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     // Finish already admitted bounded SDF work instead of restarting it.
     if (pendingSdf&&moving)for(const key of pendingSdf.labels.keys())desiredKeys.add(key);
     if (pendingSdf&&![...pendingSdf.labels.keys()].some(key => desiredKeys.has(key)))cancelSdf();
-    if (!missing.size)return true;
+    if (!missing.size){sdfMemory?.clear();return true;}
     if (pendingSdf||sdfRecovery.error||moving)return false;
     const labels = new Map(); let bytes = 0;
     for (const label of missing.values()) {
@@ -488,8 +490,15 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     const controller = new AbortController(), job = {controller, labels};
     // Reserve before rasterization; include RGBA readback, alpha mask,
     // two distance arrays, result and possible atlas page allocation.
-    const release=residency?residency.reserve(bytes*14+2*size*size,{kind:'label-sdf',trimFirst:false}):()=>{};
-    if(!release)return false;
+    const requestedBytes=bytes*14+2*size*size;
+    if(sdfMemory&&!sdfMemory.allow(requestedBytes,lastStrict))return false;
+    const pressure=residency?.pressure();
+    const trimFirst=Boolean(!lastStrict&&pressure&&pressure.totalBytes+requestedBytes>pressure.byteBudget);
+    // Reclaim standby only after protecting the current placement's atlas pages.
+    if(trimFirst)syncLabelMemory();
+    const release=residency?residency.reserve(requestedBytes,{kind:'label-sdf',optional:!lastStrict,trimFirst}):()=>{};
+    if(!release){sdfMemory.fail(requestedBytes,false,{memoryPressure:true,requestedBytes});return false;}
+    sdfMemory?.clear();
     pendingSdf=job;pendingMaskBytes=bytes;cacheDirty=true;
     const yieldTask = () => new Promise(resolve => setTimeout(resolve, 0));
     async function masksFor(list) {
@@ -510,8 +519,9 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
         rasterOwner.reset(); return result;
       }
       const rows = [], local = [];
+      const tryWorkerRaster=workerRaster&&performance.now()>=workerRasterRetryAt;
       for (const label of labels.values()) {
-        if (workerRaster&&!maskOnlyKeys.has(label.atlasKey))rows.push(globeLabelRasterRow(label));
+        if (tryWorkerRaster&&!maskOnlyKeys.has(label.atlasKey))rows.push(globeLabelRasterRow(label));
         else local.push(label);
       }
       const results = [];
@@ -521,7 +531,8 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
         for (const row of response) {
           if (row.needMask) {
             if (row.workerRasterCompatible===false)workerRaster = false;
-            else {maskOnlyKeys.add(row.key); while (maskOnlyKeys.size>256)maskOnlyKeys.delete(maskOnlyKeys.values().next().value);}
+            else if(row.workerRasterCompatible===true){maskOnlyKeys.add(row.key); while (maskOnlyKeys.size>256)maskOnlyKeys.delete(maskOnlyKeys.values().next().value);}
+            else workerRasterRetryAt=performance.now()+row.retryAfterMs;
             const label = labels.get(row.key); if (!label)throw Error('Unknown label raster response');
             local.push(label); counters.rasterFallbacks++;
           }else {results.push(row); counters.workerRasterRuns++;}
@@ -757,7 +768,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     if (batchCreationPending)lastCamera=null;
     syncLabelMemory();return lastComplete;
   }
-  function cancelPending() {layoutCadence.reset();desiredKeys.clear(); cancelSdf(); sdfRecovery.reset(); layoutCache = null; lastCamera = null; cacheDirty = true; syncLabelMemory();}
+  function cancelPending() {layoutCadence.reset();desiredKeys.clear(); cancelSdf(); sdfRecovery.reset(); sdfMemory?.clear(); layoutCache = null; lastCamera = null; cacheDirty = true; syncLabelMemory();}
   // The optional label owner can withdraw its own GPU draws and picking
   // without running another layout, allocating a batch, or clearing the map.
   // Screen-space boxes cannot be reused at another camera, but their
@@ -818,7 +829,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     if (bytes!==metadataBytes) {metadataBytes = bytes; ledgerChanged = true; residency?.set(raster, {protected:true, extraBytes:bytes});}
   }
   function dispose() {
-    disposed = true; cancelSdf(); sdfTasks.dispose(); desiredKeys.clear();
+    disposed = true; cancelSdf(); sdfMemory?.clear(); sdfTasks.dispose(); desiredKeys.clear();
     for (const page of pages)disposePage(page);
     residency?.remove(raster); textureCopier.dispose(); pages.length = 0; cache.clear(); metricsCache.clear(); probes = null; maskOnlyKeys.clear();
     for (const group of candidateGroups) {group.source = null; group.rows = []; group.index = createGlobeLabelSpatialIndex([]);}

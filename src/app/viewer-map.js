@@ -56,11 +56,12 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
   // Historical country data replaces it only after Core accepts that source.
 
   let updateGeneration = 0;
+  let countryGeometryRevision = 0;
   const hitTester = createRingHitTester(globalThis.PandoLabPolygonGeometry.ensureClosedRing);
   let presentedEntities = null;
   let presentedHydroEdits = null;
 
-  const {territorialSceneRuntime, projectSession, renderQuality, pointerTargets, cameraNavigation:navigation, countryIndex, spatialIndex, mapProjection, objectPresentation, hydroSettings:physicalSettings, objectCatalog, territorialLabels:labelOwner, physicalResources, mapHost, objectPicking} = owners;
+  const {projectSession, renderQuality, pointerTargets, cameraNavigation:navigation, spatialIndex, mapProjection, objectPresentation, hydroSettings:physicalSettings, objectCatalog, territorialLabels:labelOwner, physicalResources, mapHost, objectPicking} = owners;
   const $ = id => document.getElementById(id);
   const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
   const palette = () => resolveMapPalette({state});
@@ -71,7 +72,7 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
   const selectionPerformanceMetrics = {};
   // Session-owned values are read lazily so the existing initialization order is preserved.
   const ports = mergeMapPorts(createMapReadPorts(owners), {
-    platform: {d3, $, clamp, deepClone: structuredClone, runtimeAssetUrl,
+    platform: {d3, $, clamp, runtimeAssetUrl,
       get polygonClipping() {return globalThis.polygonClipping;}},
     preferences: {mapPalette: palette, get userPreferences() {return getPreferences();},
       get resolvedInteractionStyle() {return getInteractionStyle();}},
@@ -131,7 +132,7 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
       // proven identical spatial bounds; never retain them on a geometry,
       // membership or hierarchy change, or when no index was initialized.
       spatialIndex.noteTerritorialChange(entities, {propertyOnly});
-      if (rootGeometryChanged) countryIndex.noteRootGeometryChange();
+      if (rootGeometryChanged) countryGeometryRevision++;
     }});
   projectSession.installDocumentProjection({documentModel:documentSession.documentModel, commandOwner:documentSession.commandOwner, entityStore});
   const repository = createTerritorialEntityRepository({entityStore});
@@ -185,8 +186,6 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
   }, {presentMapPreparation: createViewerMapPreparationPresenter(onStatus), onMapPreparationStatus,
     meta, initialCamera, onWorldFitChange,
     readSafeInsets: reason => (reason ? mapProjection.refreshMapLayoutMetrics(reason) : mapProjection.projectionLayoutMetrics()).safe});
-  territorialSceneRuntime.connect({territorialScope: objectPresentation.territorialScope,
-    entityRepository: repository, state, mapRenderer: renderer});
   let initialized;
   physicalResources.initializeHydroService();
 
@@ -199,12 +198,6 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
   connectOwner('spatialIndex');
   spatialIndex.initializeGeometryBoundsCache();
   spatialIndex.initializeMapObjectSpatialIndex();
-  spatialIndex.initializeViewportCullingMetrics();
-
-  connectOwner('countryIndex');
-  countryIndex.initializeCountryLandRevision();
-  countryIndex.initializeCountryLabelAnchorWorker();
-  countryIndex.initializeLabelFallbackQueue();
 
   connectOwner('territorialLabels');
   labelOwner.initializePlaceRuntime();
@@ -233,7 +226,7 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
       getState:() => state, territorialEntityRepository:repository,
       geometryBounds:spatialIndex.geometryBounds, DISTRIBUTION_MODES, DISTRIBUTION_RENDER_MODES,
       isLayerItemVisible:objectCatalog.isLayerItemVisible,
-      getCountryGeometryRevision:() => countryIndex.countryLandRevision,
+      getCountryGeometryRevision:() => countryGeometryRevision,
     }),
     // Do not resize/clear visible GPU pixels during frame preparation.
     prepareView:mapHost.prepareVisualFrame,
@@ -353,6 +346,6 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
     },
 
     navigation, mapProjection, projectSession, renderingDomain,
-    dispose() {releaseGeometryLoader(); projectSourceRuntime.dispose(); entityStore.dispose(); inputPresentation.dispose(); pointerTargets.dispose(); countryIndex.resetCountryLabelAnchorRuntime(); mapHost.stopMapResizeObserver(); renderingDomain.dispose(); renderer.dispose();},
+    dispose() {releaseGeometryLoader(); projectSourceRuntime.dispose(); entityStore.dispose(); inputPresentation.dispose(); pointerTargets.dispose(); mapHost.stopMapResizeObserver(); renderingDomain.dispose(); renderer.dispose();},
   });
 }

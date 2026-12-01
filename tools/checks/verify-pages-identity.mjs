@@ -49,7 +49,7 @@ function checkOwnership({root,evidence,expectedCommit}){
 
 // Verify the published spatial-chunk contract, including the separately
 // compressed history catalog. Packet bytes remain bound to staging receipts.
-export function verifyGlobePreviewIdentity(globe,files,bytesFor){
+export function verifyGlobePreviewIdentity(globe,files,bytesFor,boundary=null){
   const invalid=reason=>fail('ARTIFACT_DEPLOY_DATA_PIN',reason);
   const seenPackets=new Set();
   const packet=spec=>{
@@ -85,6 +85,33 @@ export function verifyGlobePreviewIdentity(globe,files,bytesFor){
   };
   if(!globe||!Array.isArray(globe.countrySlots)||!Number.isSafeInteger(globe.historySlotCount)
     ||globe.historySlotCount<0)invalid('Missing Three.js map asset manifest');
+  const validCoordinate=point=>Array.isArray(point)&&point.length===2&&point.every(Number.isFinite)
+    &&Math.abs(point[0])<=180&&Math.abs(point[1])<=90;
+  const validLabel=label=>validCoordinate(label?.coordinate)
+    &&Number.isFinite(label.area)&&label.area>=0&&Number.isFinite(label.shortSide)&&label.shortSide>=0;
+  function checkLabel({count},label){
+    if(!Number.isSafeInteger(count)||count<0||(count===0?label!=null:!validLabel(label)))
+      invalid('Three.js country labels differ from rendered slots or have invalid dimensions');
+  }
+  for(const slot of globe.countrySlots)checkLabel(slot,globe.countryLabels?.[slot.id]);
+  if(boundary){
+    const compressed=bytesFor(boundary.url);
+    if(boundary.encoding!=='gzip'||!Number.isSafeInteger(boundary.decodedBytes)||boundary.decodedBytes<=0
+      ||compressed.length!==boundary.compressedBytes||digest(compressed)!==boundary.sha256)
+      invalid('Boundary display derivative differs from its transfer receipt');
+    const bytes=gunzipSync(compressed,{maxOutputLength:boundary.decodedBytes});
+    if(bytes.length!==boundary.decodedBytes)invalid('Boundary display derivative size mismatch');
+    const {labelAnchors,signatures}=JSON.parse(bytes);
+    if(!labelAnchors||!signatures||!globe.countryLabels||Object.entries(labelAnchors).some(([id,row])=>
+      !row||row.signature!==signatures[id]||!/^[a-f0-9]+:[a-f0-9]+$/.test(row.signature)
+      ||!validCoordinate(row.coordinates)))
+      invalid('Invalid label anchor in the verified geometry derivative');
+    const labeledSlots=globe.countrySlots.filter(({count})=>count>0);
+    if(labeledSlots.length!==Object.keys(globe.countryLabels).length||labeledSlots.some(({id})=>{
+      const coordinate=globe.countryLabels[id]?.coordinate;
+      return !Object.hasOwn(labelAnchors,id)||coordinate.some((value,i)=>value!==labelAnchors[id].coordinates[i]);
+    }))invalid('Three.js country labels differ from the verified geometry derivative');
+  }
   try {globeLodEnabled(globe.lodVersion);}
   catch(error){invalid(error.message);}
   packet(globe.graticule);
@@ -105,6 +132,7 @@ export function verifyGlobePreviewIdentity(globe,files,bytesFor){
     physical(globe.physical);
     const history=validateGlobeHistoryDirectory(catalogJson(globe.historyCatalog),
       {lodVersion:globe.lodVersion,slotCount:globe.historySlotCount});
+    for(const slot of history.historicalCountries)checkLabel(slot,slot.label);
     if(history.physicalContexts.some(row=>row.identity===globe.physical.identity))invalid('Duplicate base physical context');
     for(const [page,record] of history.pages.entries()) {
       const value=validateGlobeHistoryPage(history,page,catalogJson(record.spec));
@@ -184,15 +212,9 @@ export function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=nu
   if(boundary&&(!HASH.test(boundary.algorithmSha256||'')||boundary.territorialCatalogSha256!==files.get(territorialPath).sha256
     ||boundary.worldCatalogSha256!==files.get(mapProjectResourcePath(project,'world')).sha256
     ||boundary.url!==`assets/data/display-boundaries/sha256-${boundary.sha256}.json.gz`
-    ||files.get(boundary.url)?.sha256!==boundary.sha256||files.get(boundary.url)?.bytes!==boundary.compressedBytes
-    ||digest(bytesFor(boundary.url))!==boundary.sha256))
+    ||files.get(boundary.url)?.sha256!==boundary.sha256||files.get(boundary.url)?.bytes!==boundary.compressedBytes))
     fail('ARTIFACT_DEPLOY_DATA_PIN','Boundary display derivative differs from its selected source catalogs or byte receipt');
-  if(boundary){
-    const anchors=JSON.parse(gunzipSync(bytesFor(boundary.url))).labelAnchors;
-    if(!anchors||JSON.stringify(anchors)!==JSON.stringify(boundary.labelAnchors)||Object.values(anchors).some(row=>!row||!/^[a-f0-9]+:[a-f0-9]+$/.test(row.signature)||!Array.isArray(row.coordinates)||row.coordinates.length!==2||!row.coordinates.every(Number.isFinite)||Math.abs(row.coordinates[0])>180||Math.abs(row.coordinates[1])>90))
-      fail('ARTIFACT_DEPLOY_DATA_PIN','Label anchors differ from the verified geometry derivative');
-  }
-  verifyGlobePreviewIdentity(meta.globePreview,files,bytesFor);
+  verifyGlobePreviewIdentity(meta.globePreview,files,bytesFor,boundary);
   if(meta.projectCatalogs.rivers.version!==coherence.hydroVersion
     ||meta.projectCatalogs.lakes.version!==coherence.hydroVersion
     ||meta.projectCatalogs.preparedMeshes.current!==coherence.preparedMeshesCurrent)

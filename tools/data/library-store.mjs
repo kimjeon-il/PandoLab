@@ -267,8 +267,11 @@ export async function storeReviewedSplineAlignment({root=defaultRoot,baselineRev
   validateExpectedLibraryRevision(baselineRevision);
   if(!baselineRevision||!Array.isArray(receipts)||!receipts.length||!receipts.every(Buffer.isBuffer))
     throw Error('Spline alignment requires an explicit baseline and reviewed evidence');
+  const appRevision=libraryConfig(root).revision;
+  if(baselineRevision!==appRevision)
+    git(librarySharedCheckout(root),['merge-base','--is-ancestor',appRevision,baselineRevision]);
   let plan;
-  const stored=storeLocalViewerEdition({root,baselineRevision,sourceRevision:git(root,['rev-parse','HEAD']),
+  const stored=storeLocalViewerEdition({root,baselineRevision,appRevision,sourceRevision:git(root,['rev-parse','HEAD']),
     kind:'reviewed boundary spline',prepare:(readBaseline,readBaselineFiles)=>{
       const edition=buildReviewedSplineAlignment({baseline:baselineRevision,readBaseline,readBaselineFiles,
         indexPath:'assets/data/builtin-world/generated/v1/index.json',receipts});

@@ -353,7 +353,7 @@ export async function composeViewer({ meta }) {
   const display = createMapSettings({capabilities:owners.capabilities, viewPresentation:map});
   display.connect({
     layerResources:{loadHydroData:owners.physicalResources.loadHydroData, preparePlaces:owners.territorialLabels.preparePlaces},
-    platform:{$:id => get(id==='app'?'viewer':id), deepClone:structuredClone, clamp:(value, min, max) => Math.max(min, Math.min(max, value))},
+    platform:{$:id => get(id==='app'?'viewer':id), clamp:(value, min, max) => Math.max(min, Math.min(max, value))},
     navigation:map.navigation, domains:{renderingDomain:map.renderingDomain, objectSearchController:searchController}, rendering:{mapRenderer:map.renderer}, objectDisplay:map.objectCatalog, feedback:{reportOperationError:report},
     projectState:{get state() {return map.displayState();}},
     mapDisplayModel:{expandedMapDisplayGroups:map.objectPresentation.expandedMapDisplayGroups}, territorialModel:{entityRepository:map.entityRepository},

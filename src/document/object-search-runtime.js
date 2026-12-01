@@ -106,7 +106,7 @@ export function createObjectSearchRuntime({assetUrl, meta, createWorker = null} 
     client = null;
   }
 
-  return Object.freeze({prepare, search, invalidate, dispose,
+  return Object.freeze({prepare, search, invalidate, dispose, hasIndex:key => indexKey===key && indexOrder!==null,
     stats:() => Object.freeze({closed, indexed:indexKey !== null, indexing:indexingKey !== null,
       worker:client?.stats() || null})});
 }

@@ -6,7 +6,7 @@ const ownersOf = segment => [...new Set(segment.ownerIds.map(String))].sort();
 const partitionKey = segment => JSON.stringify(ownersOf(segment));
 const equalEdge = (a, b) => a===b||!!a&&!!b&&partitionKey(a)===partitionKey(b)&&(
   samePoint(a.start, b.start)&&samePoint(a.end, b.end)||samePoint(a.start, b.end)&&samePoint(a.end, b.start));
-export function createCountryBoundaryOutput(edgeKey) {
+export function createCountryBoundaryOutput() {
   const edges = new Map(), groups = new Map();
   function patch(changes, revision) {
     const dirty = new Set();
@@ -31,12 +31,6 @@ export function createCountryBoundaryOutput(edgeKey) {
     }
     return dirty.size;
   }
-  function replace(segments, revision) {
-    const next = new Map(segments.map(segment => [edgeKey(segment), segment]));
-    const changes = new Map(next);
-    for (const key of edges.keys())if (!next.has(key))changes.set(key, null);
-    return patch(changes, revision);
-  }
   function select(visibleOwners, knownPartitions) {
     const visible = new Set(visibleOwners), known = new Map(knownPartitions), manifest = [], changed = [];
     for (const group of groups.values()) {
@@ -48,5 +42,5 @@ export function createCountryBoundaryOutput(edgeKey) {
     manifest.sort((a, b) => a.id.localeCompare(b.id));
     return {manifest, changed};
   }
-  return {replace, patch, select};
+  return {patch, select};
 }

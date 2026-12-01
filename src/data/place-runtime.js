@@ -13,7 +13,7 @@ export function createPlaceRuntime({ manifestUrl = new URL('../../data/places/ma
   if (typeof admitReferences!=='function')throw new TypeError('Place publication requires its accepted identity admission boundary.');
   let snapshot = EMPTY, revision = 0, projectEpoch = 0, moving = false, closed = false, desired = null, desiredKey = null, requestedDependencies = null, snapshotDependencies = null, referenceSequence = 0;
   let admittedReferenceKey = null, snapshotMonth = null;
-  let viewportTask = null, viewportContext = null;
+  let viewportTask = null, viewportContext = null, displaySearchGeneration = 0;
   let lifetimeIndex = urbanLifetimes?indexPlaceUrbanLifetimes(urbanLifetimes):null;
   let lifetimeTask = null;
   const lifetimeUrl = urbanLifetimesUrl;
@@ -180,6 +180,7 @@ export function createPlaceRuntime({ manifestUrl = new URL('../../data/places/ma
     }
   }
   function cancelViewport() { desired = null; desiredKey = null; viewportTask = null; viewportContext = null; requestedDependencies = null; revision++; scheduler.cancelKey('viewport'); }
+  function cancelSearch() { displaySearchGeneration++; return scheduler.cancelKey('search'); }
   function settle(view = desired) {
     const wasMoving = moving;
     moving = false;
@@ -203,7 +204,7 @@ export function createPlaceRuntime({ manifestUrl = new URL('../../data/places/ma
     prepare,
     cancelViewport,
     resetProject,
-    beginInteraction() { moving = true; scheduler.cancelKey('search'); },
+    beginInteraction() { moving = true; cancelSearch(); },
     settle,
     snapshot: () => snapshot,
     selectionReferences: () => references(),
@@ -219,36 +220,37 @@ export function createPlaceRuntime({ manifestUrl = new URL('../../data/places/ma
       const reference = scope === 'reference';
       if (closed || (moving && !reference)) throw createWorkerCancellationError('지도 이동 중에는 도시 조회를 보류합니다.', 'interaction');
       signal?.throwIfAborted();
+      const generation = reference ? null : ++displaySearchGeneration;
+      function checkCurrent() {
+        signal?.throwIfAborted();
+        if (closed || requestEpoch!==projectEpoch)throw createWorkerCancellationError('Project source changed','project-replaced');
+        if (!reference && (moving || generation!==displaySearchGeneration))
+          throw createWorkerCancellationError('도시 검색 요청이 취소되었습니다.', 'superseded');
+      }
       await ensureUrbanLifetimes();
-      if (requestEpoch!==projectEpoch)throw createWorkerCancellationError('Project source changed','project-replaced');
-      signal?.throwIfAborted();
+      checkCurrent();
       const job = scheduler.enqueue({ jobKey: reference ? `reference:${++referenceSequence}` : 'search', signal,
         payload: { query, scope, mapDate, presentation:reference ? null : getPresentation() }, metadata: { controller: new AbortController() } });
       const result = await job.promise;
-      if (requestEpoch!==projectEpoch)throw createWorkerCancellationError('Project source changed','project-replaced');
+      checkCurrent();
       if (result.records.length > PLACE_LIMITS.searchResults) throw new RangeError('Place search result budget exceeded');
       const records = result.records.map(normalizePlace);
-      const displayed = reference?records:records.filter(record => sourceActive(record));
-      if (reference) {
-        signal?.throwIfAborted();
-        if (closed) throw createWorkerCancellationError();
-        return { ...result, records };
-      }
+      if (reference) return { ...result, records };
+      const displayed = records.filter(record => sourceActive(record));
       return publishAccepted(async() => {
-        if (closed || moving || requestEpoch!==projectEpoch)
-          throw createWorkerCancellationError('Project source changed or interaction resumed','project-replaced');
+        checkCurrent();
         const candidate = new Map(retained);
         displayed.forEach(record => rememberInto(candidate, record));
-        await admitReferences(() => references(snapshot.records, candidate));
-        if (closed || moving || requestEpoch!==projectEpoch) {
+        await admitReferences(() => { checkCurrent(); return references(snapshot.records, candidate); });
+        try { checkCurrent(); } catch (error) {
           if (!closed)await admitReferences(() => references());
-          throw createWorkerCancellationError('지도 이동 중에는 도시 조회를 보류합니다.','interaction');
+          throw error;
         }
         retained.clear(); for (const [id, record]of candidate)retained.set(id, record);
         return { ...result, records:displayed };
       });
     },
-    cancelSearch: () => scheduler.cancelKey('search'),
+    cancelSearch,
     isSearchOpen: () => !closed && !moving,
     stats: () => ({ ...scheduler.stats(), snapshotRecords: snapshot.records.length, retainedRecords: retained.size, moving }),
     dispose() { if (closed) return; closed = true; revision++; scheduler.close(); client.stop(); retained.clear(); snapshot = EMPTY; admittedReferenceKey = null; },

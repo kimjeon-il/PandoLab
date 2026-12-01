@@ -23,22 +23,11 @@ export function createGlobeAssetReader({dataRevision, cacheBudget, residency, lo
   }
   async function loadTerritorialStroke(row, signal, priority, descriptor, label = '역사 국경선') {
     if (!descriptor.sources)return load(row,'stroke', {signal, priority});
-    return loadGate.run({bytes:estimateGlobeWorkingBytes(descriptor.spec,'stroke'), priority, signal, kind:'load-stroke-batch'}, async({handoff}) => {
-      // Fetch small partitions together, then hand their aggregate bytes to
-      // the separately admitted Worker stage.
-      const settled = await Promise.allSettled(descriptor.sources.map(async item => {
-        signal.throwIfAborted();
-        const result = await loader.loadStoredAsset(item.spec,'startup', item.spec.sha256,label, bytes => bytes, signal);
-        signal.throwIfAborted();
-        return {bytes:result.value, spec:item.spec};
-      }));
-      signal.throwIfAborted();
-      const failed = settled.find(row => row.status==='rejected');
-      if (failed)throw failed.reason;
-      const inputs = settled.map(row => row.value);
-      handoff();
-      return metrics.track('three.combine-strokes',()=>packetTasks.combineStoredStrokes(inputs,{signal,priority}));
-    });
+    const options={bytes:estimateGlobeWorkingBytes(descriptor.spec,'stroke'),priority,signal,kind:'load-stroke-batch'};
+    return loadGate.runBatch(options,descriptor.sources,async({spec},readSignal)=>{
+      const result=await loader.loadStoredAsset(spec,'startup',spec.sha256,label,bytes=>bytes,readSignal);
+      return {bytes:result.value,spec};
+    },inputs=>metrics.track('three.combine-strokes',()=>packetTasks.combineStoredStrokes(inputs,{signal,priority})));
   }
   return Object.freeze({load, loadTerritorialStroke, stats:() => ({
     bytes:persistenceBytes, peakBytes:persistencePeakBytes, skipped:persistenceSkipped,

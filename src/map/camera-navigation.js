@@ -25,7 +25,7 @@ export function createCameraNavigation() {
   }
 
   function focusCoordinate(coord, zoom = null) {
-    if (!(0, dependencies.countries.validLabelAnchor)(coord)) return;
+    if (!Array.isArray(coord)||coord.length<2||!Number.isFinite(Number(coord[0]))||!Number.isFinite(Number(coord[1]))) return;
     const view = dependencies.projectState.state.view;
     dependencies.rendering.mapRenderer.syncCameraFromState({
       globeRotation: [-Number(coord[0]), -Number(coord[1]), 0], zoom: zoom ?? view.zoom,

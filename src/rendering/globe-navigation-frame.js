@@ -54,7 +54,7 @@ export function interpolateGlobeNavigationPose(from,to,t,makeCamera){
     zoom:mix(a.zoom,b.zoom,t),pitch:mix(a.pitch,b.pitch,t),roll:angle(a.roll,b.roll)});
 }
 
-// Try at most four forward poses against the already complete active
+// Try a bounded set of forward poses against the already complete active
 // pair. A failed proof must not load a page, change a lease or spin a frame.
 export function residentNavigationPose({presented,target,lod,enabled=true,anchor=null,makeCamera,covers,boundaryGoal=undefined}){
   if(!presented||!target||samePose(presented,target)||
@@ -62,7 +62,7 @@ export function residentNavigationPose({presented,target,lod,enabled=true,anchor
   const goal=selectGlobeLod({zoom:target.view.zoom,enabled})===lod?target:
     boundaryGoal===undefined?residentLodTransitionPose({presented,target,lod,enabled,anchor}):boundaryGoal;
   if(!goal)return null;
-  for(const fraction of [1,.75,.5,.25]){
+  for(const fraction of [1,.75,.5,.25,.125,.0625,.03125]){
     const camera=interpolateGlobeNavigationPose(presented,goal,fraction,makeCamera);
     if(samePose(camera,presented)||selectGlobeLod({zoom:camera.view.zoom,enabled})!==lod)continue;
     const admission=covers(camera);

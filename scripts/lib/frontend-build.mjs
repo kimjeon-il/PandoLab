@@ -3,7 +3,8 @@ import {readFileSync,existsSync} from 'node:fs';
 import {resolve,relative,isAbsolute} from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {buildCountryBoundarySeed,createCountryLabelAnchorComputer} from './country-boundary-seed.mjs';
+import {buildCountryBoundarySeed} from './country-boundary-seed.mjs';
+import {createCountryLabelAnchorComputer} from './country-label-anchor.mjs';
 import {buildFrontendIndex,emitFrontendModule} from './frontend-layout.mjs';
 import {renderProductHtml} from './product-html.mjs';
 import {buildUiBundles} from '../build-ui-bundle.mjs';
@@ -131,11 +132,11 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  let countryBoundarySeed,globePreview,globeAssetPaths=[];
  if(startupGeometryPacks&&resourceProfile!=='test-fixture'){
   const {readBuiltinGeometryPackInputs}=await import('./builtin-geometry-packs.mjs');
-  const recipe=['scripts/lib/country-boundary-seed.mjs','src/geometry/boundary-topology.js','src/geometry/country-contact-core.js','src/geometry/country-contact-row-pruning.js','src/geometry/geographic-boundary.js','src/geometry/boundary-spatial-index.js','src/rendering/workers/label-anchor-worker.js','assets/js-vendor/d3.min.js'];
+  const recipe=['scripts/lib/country-boundary-seed.mjs','src/geometry/boundary-topology.js','src/geometry/country-contact-core.js','src/geometry/country-contact-row-pruning.js','src/geometry/geographic-boundary.js','src/geometry/boundary-spatial-index.js','scripts/lib/country-label-anchor.mjs','assets/js-vendor/d3.min.js'];
   const {sharedCalculationCore}=await import('../../src/document/temporal.js');
   const algorithmSha256=hash(JSON.stringify([recipe.map(path=>[path,hash(readSourceBytes(path))]),hash(read('assets/wasm/pandoeditor-core.manifest.json')),sharedCalculationCore.polygonMeshAlgorithmRevision]));
   const d3Source=readSourceBytes('assets/js-vendor/d3.min.js');
-  const computeLabelAnchor=createCountryLabelAnchorComputer({d3Source,workerSource:readSourceBytes('src/rendering/workers/label-anchor-worker.js')});
+  const computeLabelAnchor=createCountryLabelAnchorComputer(d3Source);
   const prepared=buildCountryBoundarySeed({index:metadata[resource('territorial')],month:startupGeometryPacks.month,catalogSha256:projectCatalogs.territorial.sha256,algorithmSha256,
    computeLabelAnchor,
    readGeometryAssets:files=>readBuiltinGeometryPackInputs(resource('territorial'),files,readPinnedData,readPinnedDataBatch)});

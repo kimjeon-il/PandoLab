@@ -83,7 +83,7 @@ test('ordinary motion and stable publications never read pixels until one explic
     owner.hide();assert.equal(owner.stats().visible,false);
   }finally{owner.dispose();}
 });
-test('new input cancels idle intent, armed redraw and in-flight copy without replacing the last valid image',async()=>{
+test('new input cancels idle intent, armed redraw and in-flight copy after a changed publication',async()=>{
   const f=preservationFixture(),{owner,time,counts}=f;
   try{
     owner.observe(1,1,{pose:'old'});time.advance(500);owner.observe(1,2,{pose:'old'});f.finish();await settle();
@@ -93,8 +93,20 @@ test('new input cancels idle intent, armed redraw and in-flight copy without rep
     owner.cancelScheduled();owner.observe(1,5,{moving:true});assert.equal(counts.reads,1);
     owner.observe(1,6,{pose:'new'});time.advance(500);owner.observe(1,7,{pose:'new'});
     const task=f.pending();owner.cancelScheduled();assert.equal(task.signal.aborted,true);
-    f.finish();await settle();assert.equal(owner.stats().frameId,2);assert.equal(counts.releases,2);
-    owner.show(1);assert.equal(owner.stats().visible,true);owner.clear();owner.show(2);
+    f.finish();await settle();assert.equal(owner.stats().frameId,null);assert.equal(counts.releases,2);
+    owner.show(1);assert.equal(owner.stats().visible,false);owner.clear();owner.show(2);
     assert.equal(owner.stats().visible,false);assert.equal(f.ledger.size,0);
+  }finally{owner.dispose();}
+});
+
+test('a layer change retires its old recovery image until the changed scene is captured',async()=>{
+  const f=preservationFixture(),{owner,time}=f;
+  try{
+    owner.observe(1,1,{pose:'camera-1/grid-on'});time.advance(500);
+    owner.observe(1,2,{pose:'camera-1/grid-on'});f.finish();await settle();
+    owner.observe(1,3,{pose:'camera-1/grid-off'});owner.show(1);
+    assert.equal(owner.stats().visible,false);
+    time.advance(500);owner.observe(1,4,{pose:'camera-1/grid-off'});f.finish();await settle();
+    assert.equal(owner.stats().frameId,4);assert.equal(owner.stats().visible,true);
   }finally{owner.dispose();}
 });

@@ -43,16 +43,6 @@ function bucketKey(x, y) {
   return `${x}:${y}`;
 }
 
-function angularDistanceDegrees(left, right) {
-  const radians = Math.PI / 180;
-  const leftLat = Number(left[1]) * radians;
-  const rightLat = Number(right[1]) * radians;
-  const longitudeDelta = (Number(left[0]) - Number(right[0])) * radians;
-  const cosine = Math.sin(leftLat) * Math.sin(rightLat)
-    + Math.cos(leftLat) * Math.cos(rightLat) * Math.cos(longitudeDelta);
-  return Math.acos(Math.max(-1, Math.min(1, cosine))) / radians;
-}
-
 export function createMapObjectSpatialIndex({
   cellSize = DEFAULT_CELL_SIZE,
   maxCellsPerEntry = DEFAULT_MAX_CELLS,
@@ -177,35 +167,6 @@ export function createMapObjectSpatialIndex({
     return result;
   }
 
-  function querySphericalCap({ center = [0, 0], radius = 90, domains = null } = {}) {
-    const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const allowed = domains ? new Set([...domains].map(String)) : null;
-    const keys = new Set(globalEntries);
-    const resolvedRadius = Math.max(0, Math.min(180, Number(radius) || 90));
-    for (const [targetBuckets, targetCellSize] of [[fineBuckets, resolvedCellSize], [coarseBuckets, resolvedCoarseCellSize]]) {
-      const cellRadius = Math.SQRT2 * targetCellSize / 2;
-      for (const [key, values] of targetBuckets) {
-        const [x, y] = key.split(':').map(Number);
-        const cellCenter = [
-          Math.max(-180, Math.min(180, x * targetCellSize - 180 + targetCellSize / 2)),
-          Math.max(-90, Math.min(90, y * targetCellSize - 90 + targetCellSize / 2)),
-        ];
-        if (angularDistanceDegrees(center, cellCenter) > resolvedRadius + cellRadius) continue;
-        for (const entryKey of values) keys.add(entryKey);
-      }
-    }
-    lastRawCandidateCount = keys.size;
-    const result = [];
-    for (const key of keys) {
-      const record = entries.get(key);
-      if (!record || (allowed && !allowed.has(record.domain))) continue;
-      result.push(record);
-    }
-    lastCandidateCount = result.length;
-    lastQueryMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started;
-    return result;
-  }
-
   function stats() {
     let fineEntryCount = 0;
     let coarseEntryCount = 0;
@@ -230,5 +191,5 @@ export function createMapObjectSpatialIndex({
     };
   }
 
-  return Object.freeze({ upsert, remove, clearDomain, query, querySphericalCap, stats });
+  return Object.freeze({ upsert, remove, clearDomain, query, stats });
 }

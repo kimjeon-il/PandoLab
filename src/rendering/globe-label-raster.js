@@ -9,6 +9,9 @@ export function globeLabelFont(place) {
 }
 export function globeLabelLineMetrics(context, lines, font) {
   context.font = font;
+  // Bounding boxes depend on both origins. A preceding draw may have
+  // centered a country name or used the middle baseline for a city.
+  context.textAlign='left';context.textBaseline='alphabetic';
   return lines.map(line => {
     const m = context.measureText(line);
     return [m.width, m.actualBoundingBoxLeft, m.actualBoundingBoxRight, m.actualBoundingBoxAscent, m.actualBoundingBoxDescent]

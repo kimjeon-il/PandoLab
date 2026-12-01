@@ -186,7 +186,8 @@ export function createObjectSearchController({
   }
 
   function prepareSearchCatalog(request) {
-    if (cachedCatalog?.key === request.catalogKey) return Promise.resolve(cachedCatalog);
+    if (cachedCatalog?.key === request.catalogKey && searchRuntime.hasIndex(request.catalogKey))
+      return Promise.resolve(cachedCatalog);
     if (cachedCatalogPromise?.key === request.catalogKey) return cachedCatalogPromise.promise;
 
     const source = createObjectSearchCatalog({
@@ -263,7 +264,10 @@ export function createObjectSearchController({
         rows[i] = catalog.items[index];
       }
       return rows;
-    })();
+    })().catch(error => {
+      request.objectRowsPromise = null;
+      throw error;
+    });
     return request.objectRowsPromise;
   }
 

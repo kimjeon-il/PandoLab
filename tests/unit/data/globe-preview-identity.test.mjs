@@ -18,7 +18,8 @@ function fixture(){
  };
  const chunk=id=>({spec:emit(id),bounds:[-1,-1,-1,1,1,1]});
  const physical=identity=>({identity,riverMinZoom:2,waters:[{id:'water',chunks:[chunk(identity+'-water')]}],lakes:[{minZoom:2,chunks:[chunk(identity+'-lake')]}],riverChunks:[chunk(identity+'-river')],riverDetail:[{...chunk(identity+'-detail'),id:'detail',minZoom:5}]});
- const history={historicalCountries:[{countryChunks:[chunk('dated-country')],outlineChunks:[chunk('dated-outline')]}],
+ const history={historicalCountries:[{count:3,label:{coordinate:[12,55],area:.02,shortSide:4},
+  countryChunks:[chunk('dated-country')],outlineChunks:[chunk('dated-outline')]}],
   historicalBorders:[{chunks:[chunk('dated-border')]}],physicalContexts:[physical('dated')],
   history:{version:1,stride:32,rows:[]},historyTimeline:[]};
  const basePhysical=physical('current');
@@ -136,6 +137,40 @@ test('physical catalog pages select by spatial coverage, zoom, layer and LOD',()
  assert.throws(()=>collectGlobePhysicalPages(root,ids,ids.map(id=>values[id]),{complete:true}),/Incomplete/);
  const f=fixture(),page=f.globe.physical.catalog.pages[0];f.files.delete(page.spec.url);
  assert.throws(f.verify,{code:'ARTIFACT_DEPLOY_DATA_PIN'});
+});
+
+test('published country label coordinates match the offline boundary seed without duplicating its anchor table in the receipt',()=>{
+ const {globe,files,bytes,history,publishHistory}=fixture();
+ globe.countrySlots=[{id:'CAN',count:3},{id:'empty',count:0}];
+ globe.countryLabels={CAN:{coordinate:[-100,55],area:.06,shortSide:12}};
+ const anchor={signature:'abc:123',coordinates:[-100,55]};
+ const seed={signatures:{CAN:anchor.signature,empty:anchor.signature},labelAnchors:{CAN:anchor,empty:anchor}};
+ const verify=()=>{
+   const decoded=Buffer.from(JSON.stringify(seed)),compressed=gzipSync(decoded);
+   const sha256=createHash('sha256').update(compressed).digest('hex');
+   const receipt={url:'seed',encoding:'gzip',sha256,compressedBytes:compressed.length,decodedBytes:decoded.length};
+   return verifyGlobePreviewIdentity(globe,files,path=>path===receipt.url?compressed:bytes.get(path),receipt);
+ };
+ assert.ok(verify()>0);
+ delete globe.countryLabels.CAN.shortSide;
+ assert.throws(verify,/country label/);
+ globe.countryLabels.CAN.shortSide=12;
+ history.historicalCountries[0].label.area=-1;
+ publishHistory();
+ assert.throws(verify,/country label/);
+ history.historicalCountries[0].label.area=.02;
+ publishHistory();
+ globe.countryLabels.CAN.coordinate=[-100,54];
+ assert.throws(verify,/country labels differ/);
+ delete globe.countryLabels.CAN;
+ assert.throws(verify,/country labels differ/);
+ delete seed.labelAnchors.CAN;
+ assert.throws(verify,/country labels differ/);
+ globe.countryLabels.CAN={coordinate:[-100,55],area:.06,shortSide:12};
+ assert.throws(verify,/country labels differ/);
+ seed.labelAnchors.CAN=anchor;
+ seed.signatures.CAN='bad:111';
+ assert.throws(verify,/Invalid label anchor/);
 });
 
 test('base territorial descriptor pages preserve keys and outline ordering across viewport selection',()=>{

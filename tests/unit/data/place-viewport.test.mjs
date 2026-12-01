@@ -147,3 +147,31 @@ test('slow place Worker startup leaves a fresh query budget for the latest viewp
   runtime.dispose();
  }
 });
+
+test('cancelling place search during Core admission restores the last accepted city catalog', async () => {
+ const {createPlaceRuntime}=await import('../../../src/data/place-runtime.js');
+ for(const cancellation of ['signal','cancelSearch']) {
+  const started=Promise.withResolvers(), finish=Promise.withResolvers();
+  let catalog=[],hold=false;
+  const runtime=createPlaceRuntime({rpc:{request:async (_operation,{query})=>({result:{records:[{
+   source:'fixture',sourceId:query,name:query,kind:'city',coordinates:[0,0],
+  }]}}),stop(){}},admitReferences:async produce=>{
+   catalog=produce();
+   if(hold){hold=false;started.resolve();await finish.promise;}
+  }});
+  try {
+   await runtime.search('accepted');
+   hold=true;
+   const controller=new AbortController();
+   const pending=runtime.search('obsolete',{signal:controller.signal});
+   await started.promise;
+   assert.equal(catalog.length,2);
+   if(cancellation==='signal')controller.abort();else runtime.cancelSearch();
+   finish.resolve();
+   await assert.rejects(pending,{name:'AbortError'});
+   assert.deepEqual(catalog.map(row=>row.id),['builtin:place:fixture:accepted']);
+   assert.deepEqual(runtime.selectionReferences(),catalog);
+   assert.equal(runtime.resolve('builtin:place:fixture:obsolete'),null);
+  } finally {finish.resolve();runtime.dispose();}
+ }
+});

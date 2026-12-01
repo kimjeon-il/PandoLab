@@ -1,5 +1,6 @@
 import { waitForConsumer } from '../runtime/async-request.js';
 import { createWorkerAdmissionQueue } from '../runtime/worker-admission-queue.js';
+import { canStartGlobeWork } from './globe-work-scheduler.js';
 export { touchLruEntry as touchRenderCache, trimLruEntries as trimRenderCache } from '../runtime/lru-cache.js';
 // These are standby-cache ceilings, not limits on the visible world.
 // Unknown device hints keep the original defaults. Do not infer available
@@ -436,6 +437,10 @@ export function createRenderLoadGate({concurrency, byteBudget, residency = null,
   const pending = createWorkerAdmissionQueue(schedule), queue = pending.rows;
   const off = residency?.onChange(schedule);
   function notifyIdle() {if (!active&&!queue.length&&!bytes)for (const listener of [...idleListeners])listener();}
+  // Source files in an admitted batch are already covered by its reservation.
+  // Let them drain that reservation if a higher priority packet cannot fit.
+  const admittedReadIndex = () => queue.findIndex(row =>
+    row.bytes===0 && canStartGlobeWork(row.priority,active,speculative));
   function pump() {
     if (closed||pumping)return;
     pumping = true;
@@ -443,26 +448,34 @@ export function createRenderLoadGate({concurrency, byteBudget, residency = null,
       pending.sort();
       while (queue.length&&active<concurrency) {
         const head = queue[0];
-        if (head.priority<0&&(foreground||speculative))break;
+        if (!canStartGlobeWork(head.priority,active,speculative))break;
         let at = 0;
-        if (bytes>0&&bytes+head.bytes>byteBudget) {
-          if (head.bypassed>=2||head.priority<0)break;
-          at = queue.findIndex((row, i) => i>0&&row.priority===head.priority&&bytes+row.bytes<=byteBudget);
-          if (at<0)break; head.bypassed++; bypasses++;
+        if (head.bytes && bytes>0 && bytes+head.bytes>byteBudget) {
+          at = head.bypassed<2 && head.priority>=0
+            ? queue.findIndex((row,i)=>i>0 && row.priority===head.priority && bytes+row.bytes<=byteBudget)
+            : -1;
+          if (at<0)at=admittedReadIndex();
+          if (at<0)break;
+          if(queue[at].bytes){head.bypassed++;bypasses++;}
         }
-        const row = queue[at];
+        let row = queue[at];
         if (row.signal?.aborted) {pending.take(at); row.reject(row.signal.reason); continue;}
         const pressure=residency?.pressure();
         const allowOverflow=row.priority>=10&&active===0&&bytes===0&&(!pressure||
           pressure.protectedBytes+pressure.workingBytes+row.bytes<=pressure.byteBudget+overflowAllowance);
-        const release = residency?residency.reserve(row.bytes, {kind:row.kind, optional:!allowOverflow,trimFirst:row.priority>=0}):() => {};
-        if (!release) {
+        let release;
+        if (row.bytes && residency && !(release=residency.reserve(row.bytes, {kind:row.kind, optional:!allowOverflow,trimFirst:row.priority>=0}))) {
           // Visible-margin work can wait for admitted loads to release their
           // reservations; speculative work still yields to the foreground.
-          if (row.priority>=0&&(active>0||bytes>0))break;
-          pending.take(at); pressureSkips++;
-          row.reject(Object.assign(new RangeError('Render preparation memory pressure'), {
-            code:'PL-THREE-MEMORY-PRESSURE',memoryPressure:true,requestedBytes:row.bytes})); continue;
+          if (row.priority>=0&&(active>0||bytes>0)){
+            at=admittedReadIndex();
+            if(at<0)break;
+            row=queue[at];
+          }else{
+            pending.take(at); pressureSkips++;
+            row.reject(Object.assign(new RangeError('Render preparation memory pressure'), {
+              code:'PL-THREE-MEMORY-PRESSURE',memoryPressure:true,requestedBytes:row.bytes})); continue;
+          }
         }
         pending.take(at);
         const isSpeculative = row.priority<0;
@@ -483,7 +496,7 @@ export function createRenderLoadGate({concurrency, byteBudget, residency = null,
         const releaseAdmission = () => {
           if (reservationReleased)return;
           reservationReleased = true; releaseSlot();
-          bytes-=row.bytes; release();
+          bytes-=row.bytes; release?.();
           if (residency)schedule(); else pump();
           notifyIdle();
         };
@@ -498,10 +511,39 @@ export function createRenderLoadGate({concurrency, byteBudget, residency = null,
     if (closed||signal?.aborted)return Promise.reject(signal?.reason??new DOMException('Render load gate closed','AbortError'));
     return pending.enqueue({bytes:Math.max(1, Number(estimate)||1), priority, signal, kind, bypassed:0}, task, residency?schedule:pump);
   }
+  function runBatch(options,sources,read,combine) {
+    return run(options,async({handoff})=>{
+      const stopped=new AbortController();
+      const signal=options.signal?AbortSignal.any([options.signal,stopped.signal]):stopped.signal;
+      const results=new Array(sources.length);
+      let next=0;
+      async function lane(){
+        while(next<sources.length && !signal.aborted){
+          const index=next++;
+          try{
+            if(closed)throw new DOMException('Render load gate closed','AbortError');
+            results[index]=await pending.enqueue({bytes:0,signal,priority:options.priority},async()=>{
+              try{return await read(sources[index],signal);}
+              catch(error){stopped.abort(error);throw error;}
+            },residency?schedule:pump);
+          }catch(error){stopped.abort(error);return;}
+        }
+      }
+      // Queue each individual transport at the current consumer priority.
+      // The batch holds only its byte reservation through the Worker handoff.
+      handoff();
+      // Keep the next wave eligible before active slots are released. A
+      // promoted batch must compete at its new priority even on one slot.
+      const lanes=Math.min(sources.length,2*concurrency);
+      await Promise.all(Array.from({length:lanes},lane));
+      signal.throwIfAborted();
+      return combine(results);
+    });
+  }
   function onIdle(callback) {idleListeners.add(callback); if (!active&&!queue.length&&!bytes)schedule(); return () => idleListeners.delete(callback);}
   function dispose() {
     closed = true; off?.(); idleListeners.clear();
     pending.rejectAll(new DOMException('Render load gate closed','AbortError'));
   }
-  return Object.freeze({run, onIdle, dispose, stats:() => ({active, foreground, speculative, queued:queue.length, reservedBytes:bytes, peakBytes, peakActive, bypasses, pressureSkips, handoffs, byteBudget, concurrency})});
+  return Object.freeze({run, runBatch, onIdle, dispose, stats:() => ({active, foreground, speculative, queued:queue.length, reservedBytes:bytes, peakBytes, peakActive, bypasses, pressureSkips, handoffs, byteBudget, concurrency})});
 }

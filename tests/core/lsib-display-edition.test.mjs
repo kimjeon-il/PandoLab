@@ -421,6 +421,11 @@ test('spline edition replays a variable-vertex shared reach atomically', async (
   const incomplete=structuredClone(receipt);
   incomplete.sections=[{ring:[0,0],peer:'BGR',from:b,to:c,status:'corrected'}];
   assert.throws(()=>verifySplineAlignmentChanges(incomplete,before),/entire country boundary/);
+  const held={...receipt,sections:[
+    {ring:[0,0],from:b,to:c,status:'held',reason:'Source ownership unresolved'},
+    {ring:[0,0],from:c,to:b,status:'corrected'}
+  ]};
+  assert.throws(()=>verifySplineAlignmentChanges(held,before),/held/);
   assert.throws(()=>verifySplineAlignmentChanges({...receipt,changes:receipt.changes.slice(0,1)},before),/reciprocal/);
   const claimedCoast=structuredClone(receipt);
   claimedCoast.edits[0].owners=['ROU'];

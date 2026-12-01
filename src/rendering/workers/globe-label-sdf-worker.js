@@ -3,31 +3,35 @@ import { createGlobeDistanceWorkspace } from '../globe-label-sdf.js';
 import { createGlobeLabelRaster, globeLabelLineMetrics, globeLabelMetricsMatch } from '../globe-label-raster.js';
 
 const rpc = self.PandoLabWorkerRpc;
-let fontUrl = null, fontCompatible = false, face = null;
+let fontUrl = null, fontCompatible = null, face = null, retryAt = 0;
+const retryDelayMs = 1000;
 async function prepareFont(url, probes, raster) {
-  if (fontUrl===url)return fontCompatible;
-  fontUrl = url; fontCompatible = false;
-  if (!self.fonts||typeof FontFace!=='function'||!url||!probes?.length)return false;
-  try {
+  if (!self.fonts||typeof FontFace!=='function')return false;
+  if (fontUrl!==url) {
     if (face)self.fonts.delete(face);
-    // The URL is resolved against the document, not the immutable Worker
-    // directory. Load exactly the existing bundled variable font.
-  face=await new FontFace('Pretendard Variable',`url("${url}")`,{weight:'100 900'}).load();
-    self.fonts.add(face);
-    for (const row of probes) {
+    fontUrl=url; face=null; fontCompatible=null; retryAt=0;
+  }
+  if (fontCompatible!==null||performance.now()<retryAt)return fontCompatible;
+  if (!url||!probes?.length)return null;
+  try {
+    if (!face) {
+      const loaded=await new FontFace('Pretendard Variable',`url("${url}")`,{weight:'100 900'}).load();
+      self.fonts.add(loaded);face=loaded;
+    }
+    fontCompatible=probes.every(row=>{
       if (!globeLabelMetricsMatch(row.lineMetrics, globeLabelLineMetrics(raster.context, row.lines, row.font)))return false;
       const mask = raster.mask(row);
-      if (mask.length!==row.mask.length||mask.some((value, i) => value!==row.mask[i]))return false;
-    }
-    fontCompatible = true; return true;
-  }catch{return false;}
+      return mask.length===row.mask.length&&mask.every((value,i)=>value===row.mask[i]);
+    });
+    return fontCompatible;
+  }catch{retryAt=performance.now()+retryDelayMs;return null;}
 }
 rpc.install({handlers:{
   'globe.label-sdf':async({rows, fontUrl:requestedFont, probes}, context) => {
     const results = [], transfer = [], workspace = createGlobeDistanceWorkspace();
     let raster = null;
     if (rows.some(row => !row.mask)&&typeof OffscreenCanvas==='function')try {raster = createGlobeLabelRaster();}catch{}
-    const compatible = raster?await prepareFont(requestedFont, probes, raster):false;
+    const compatible = raster?await prepareFont(requestedFont, probes, raster):typeof OffscreenCanvas==='function'?null:false;
     try {
       for (const row of rows) {
         context.throwIfCancelled();
@@ -36,7 +40,8 @@ rpc.install({handlers:{
         let mask = row.mask;
         if (!mask) {
           if (!compatible||!globeLabelMetricsMatch(row.lineMetrics, globeLabelLineMetrics(raster.context, row.lines, row.font))) {
-            results.push({key, width, height, needMask:true, workerRasterCompatible:compatible}); continue;
+            results.push({key, width, height, needMask:true, workerRasterCompatible:compatible,
+              ...(compatible===null?{retryAfterMs:retryDelayMs}:{})}); continue;
           }
           mask = raster.mask(row);
         }

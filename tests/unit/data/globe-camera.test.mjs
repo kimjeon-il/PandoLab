@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createGlobeCamera, globeVector} from '../../../src/rendering/globe-camera.js';
 import {createGlobeViewerInput} from '../../../src/map/globe-viewer-input.js';
+import {globeFeatureBounds} from '../../../src/geometry/coordinate-bounds.js';
 
 const viewport = { width: 900, height: 650 };
 const view = { center: [179, 25], zoom: 2, bearing: 18, pitch: 15, roll: 2 };
@@ -10,6 +11,16 @@ const close = (actual, expected, tolerance = 1e-6) => {
   actual.forEach((value, index) => assert.ok(Math.abs(value - expected[index]) < tolerance,
     `${value} differs from ${expected[index]}`));
 };
+
+test('feature focus keeps dateline paths together and preserves a full longitude ring', () => {
+  const crossing = {type:'LineString',coordinates:[[179,2],[-179,3]]};
+  const points = {type:'MultiPoint',coordinates:[[178,-1],[-178,5]]};
+  const group = {type:'GeometryCollection',geometries:[crossing,points]};
+  assert.deepEqual(globeFeatureBounds({type:'FeatureCollection',features:[{type:'Feature',geometry:group}]}),[[178,-1],[-178,5]]);
+  assert.deepEqual(globeFeatureBounds({type:'LineString',coordinates:[[10,0],[150,1],[-70,2]]}),[[10,0],[-70,2]]);
+  assert.deepEqual(globeFeatureBounds({type:'Polygon',coordinates:[[[-180,75],[-60,75],[60,75],[180,75],[-180,75]]]}),[[-180,75],[180,75]]);
+  assert.equal(globeFeatureBounds({type:'GeometryCollection',geometries:[]}),null);
+});
 
 test('a saved camera round-trips CSS coordinates across the date line and rejects the far side', () => {
   const camera = createGlobeCamera(view, viewport);
@@ -150,6 +161,42 @@ test('SDF transform consumes a single-channel mask and preserves signed distance
  assert.equal(field.length,9);
  assert.ok(field[4]>127);assert.ok(field[0]<127);
  assert.equal(field[1],field[3]);assert.equal(field[5],field[7]);
+});
+
+test('label worker retries the same font after a transient failure and caches a verified mismatch',async t=>{
+  let attempts=0,clock=0,reply;
+  const scope={fonts:new Set(),AbortController,postMessage:msg=>reply(msg)};
+  const context={textAlign:'left',textBaseline:'alphabetic',measureText(){return {
+    width:1,actualBoundingBoxLeft:this.textAlign==='center'?0.5:0,actualBoundingBoxAscent:this.textBaseline==='middle'?0.5:1,
+  };},clearRect(){},fillText(){},getImageData:()=>({data:new Uint8Array(4)})};
+  class Font {async load(){if(++attempts===1)throw Error('offline');return this;}}
+  class Canvas {getContext(){return context;}}
+  for(const [key,value] of Object.entries({self:scope,FontFace:Font,OffscreenCanvas:Canvas})){
+    const before=Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{value,configurable:true});
+    t.after(()=>{if(before)Object.defineProperty(globalThis,key,before);else delete globalThis[key];});
+  }
+  t.mock.method(performance,'now',()=>clock);
+  await import('../../../src/rendering/workers/globe-label-sdf-worker.js');
+  const row={key:'one',font:'test',width:1,height:1,lines:['A'],lineMetrics:[[1,0,null,1,null]],outlineRange:1};
+  async function request(fontUrl,pixel=0,rows=[row]){
+    const response=new Promise(resolve=>{reply=resolve;});
+    scope.onmessage({data:{rpc:'pandolab-worker-rpc',protocolVersion:1,type:'request',requestId:1,
+      operation:'globe.label-sdf',payload:{fontUrl,rows,probes:[{...row,mask:Uint8Array.of(pixel)}]}}});
+    const msg=await response;assert.equal(msg.ok,true,msg.error?.message);return msg.result[0];
+  }
+  const url='https://fixture.test/font';
+  assert.equal((await request(url)).workerRasterCompatible,null);
+  assert.equal((await request(url)).workerRasterCompatible,null);
+  assert.ok((await request(url,0,[{...row,mask:Uint8Array.of(0)}])).pixels);
+  assert.equal(attempts,1);
+  clock+=60_000;
+  assert.ok((await request(url)).pixels);assert.equal(attempts,2);
+  assert.equal((await request(url,0,[{...row,lineMetrics:[[2,null,null,null,null]]}])).workerRasterCompatible,true);
+  assert.equal((await request(url+'2',127)).workerRasterCompatible,false);
+  clock+=60_000;
+  assert.equal((await request(url+'2',127)).workerRasterCompatible,false);
+  assert.equal(attempts,3);
 });
 
 test('SDF retains coverage on both sides of a fractional glyph edge',async()=>{
