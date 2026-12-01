@@ -50,6 +50,7 @@ export function reconcileGlobeFillPickIndex(previous,requiredRows,preparedRows) 
     lazyGlobePickIndex(()=>createGlobePacketIndex(rows,row=>row.mesh.packet.spatialBounds))};
 }
 export function sameGlobeHoverScene(a, b) {
+  if(a&&a===b)return true;
   return !!a&&!!b&&a.generation===b.generation&&a.contextRevision===b.contextRevision&&a.month===b.month
     &&a.camera===b.camera&&a.viewport===b.viewport&&a.visibleSlots===b.visibleSlots
     &&a.lakesVisible===b.lakesVisible&&a.countryIndex===b.countryIndex&&a.waterIndex===b.waterIndex&&a.lakeIndex===b.lakeIndex;
@@ -135,8 +136,24 @@ export function createGlobeObjectQuery({
 
 /** Stable broad-phase indexes for accepted visual frames. */
 export function createGlobePickSnapshotBuilder(){
-  const pickCountryRows=new WeakMap();
+  const pickCountryRows=new WeakMap(),snapshots=new WeakMap();
+  const counters={snapshots:0,coverageBuilds:0,coverageReuses:0};
   function countryRows(plan){let rows=pickCountryRows.get(plan);if(!rows){rows=plan.filter(row=>row.role==='country');pickCountryRows.set(plan,rows);}return rows;}
+  // A moving camera needs the exact accepted pose, not eagerly assembled
+  // hit indexes. Unchanged families share handles with no snapshot chain.
+  function coverage(prior,plan,preparedRows,required,sameCamera){
+    if(prior?.plan===plan&&prior.preparedRows===preparedRows){counters.coverageReuses++;return prior;}
+    let resolved=null;
+    // At a fixed pose preserve exact hover identity through margin updates.
+    if(sameCamera&&prior){
+      resolved=reconcileGlobeFillPickIndex(prior.resolve(),required(),preparedRows);
+      counters.coverageBuilds++;
+    }
+    return {plan,preparedRows,resolve(){
+      if(!resolved){resolved=reconcileGlobeFillPickIndex(null,required(),preparedRows);counters.coverageBuilds++;}
+      return resolved;
+    }};
+  }
   function build(previous,draw,pickingChanged){
     const riverChunks=draw.riverChunks;
     const sameRivers=previous&&(riverChunks===previous.riverChunks||riverChunks.length===previous.riverChunks.length&&riverChunks.every((row,i)=>row.packet===previous.riverChunks[i].packet));
@@ -145,17 +162,21 @@ export function createGlobePickSnapshotBuilder(){
     const sameScene = sameGlobePickScene(previous,draw);
     if (!pickingChanged&&sameScene&&sameCountries&&samePhysical&&sameRivers&&previous.labelHit===draw.labelHit)return previous;
     const active = draw.physical;
-    const countryCoverage=sameCountries?previous.countryCoverage:
-      reconcileGlobeFillPickIndex(previous?.countryCoverage,countryRows(draw.pickTerritoryPlan),draw.basePrepared.parts);
-    const waterCoverage=samePhysical?previous.waterCoverage:reconcileGlobeFillPickIndex(previous?.waterCoverage,draw.pickPhysicalPlan.waters,active.waters);
-    const lakeCoverage=samePhysical?previous.lakeCoverage:reconcileGlobeFillPickIndex(previous?.lakeCoverage,draw.pickPhysicalPlan.lakes,active.lakes);
-    const next = {...draw, countryCoverage, waterCoverage, lakeCoverage,
-      countryIndex:countryCoverage.index, waterIndex:waterCoverage.index, lakeIndex:lakeCoverage.index,
+    const prior=snapshots.get(previous),sameCamera=previous?.camera===draw.camera;
+    const territoryPlan=draw.pickTerritoryPlan,waterPlan=draw.pickPhysicalPlan.waters,lakePlan=draw.pickPhysicalPlan.lakes;
+    const country=coverage(prior?.country,territoryPlan,draw.basePrepared.parts,()=>countryRows(territoryPlan),sameCamera);
+    const water=coverage(prior?.water,waterPlan,active.waters,()=>waterPlan,sameCamera);
+    const lake=coverage(prior?.lake,lakePlan,active.lakes,()=>lakePlan,sameCamera);
+    const next = {...draw,
+      get countryCoverage(){return country.resolve();},get waterCoverage(){return water.resolve();},get lakeCoverage(){return lake.resolve();},
+      get countryIndex(){return country.resolve().index;},get waterIndex(){return water.resolve().index;},get lakeIndex(){return lake.resolve().index;},
       riverIndex:previous&&draw.physical===previous.physical&&sameRivers?previous.riverIndex:lazyGlobePickIndex(()=>createGlobePacketIndex([
         ...active.riverChunks.map(row => ({packet:row.packet, minZoom:row.minZoom})),
       ].flatMap(row => row.packet.spatialParts.map(part => ({...part, minZoom:row.minZoom}))), row => row.index.rootBounds)),
     };
+    snapshots.set(next,{country,water,lake});counters.snapshots++;
     return next;
   }
+  build.stats=()=>({...counters});
   return build;
 }

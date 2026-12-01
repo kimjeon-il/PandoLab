@@ -120,12 +120,16 @@ export function selectGlobeHistoryPages(directory,prepared,{baseCount,cull=()=>t
   return [...pages].sort((a,b)=>a-b);
 }
 
-export function collectGlobeHistoryPages(directory,ids,values) {
+export function collectGlobeHistoryPages(directory,ids,values,{pageMemo=null}={}) {
   const result={lodVersion:directory.lodVersion,historicalCountries:[],historicalBorders:[]};
   if (ids.length!==values.length)throw Error('Incomplete historical page read');
   for (const [i,page] of ids.entries()) {
-    const value=validateGlobeHistoryPage(directory,page,values[i]);
-    for (const entry of value.entries)result[value.kind][entry.index]={...entry.value,catalogPage:directory.pages[page].spec.sha256};
+    const prepare=()=>{
+      const value=validateGlobeHistoryPage(directory,page,values[i]);
+      return value.entries.map(entry=>({kind:value.kind,index:entry.index,row:{...entry.value,catalogPage:directory.pages[page].spec.sha256}}));
+    };
+    const normalized=pageMemo?pageMemo(directory,page,values[i],prepare):prepare();
+    for(const entry of normalized)result[entry.kind][entry.index]=entry.row;
   }
   return result;
 }

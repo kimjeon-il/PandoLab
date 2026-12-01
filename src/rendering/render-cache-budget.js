@@ -57,34 +57,51 @@ export const GLOBE_NAVIGATION_CACHE_REUSE=Object.freeze({orphanGraceMs:300,maxOr
 // Consumers cancel immediately; opt-in navigation caches delay abandoning
 // a bounded number of foreground reads so the next viewport can rejoin them.
 export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, residency=null, estimateExtraBytes=()=>0,
-  orphanGraceMs=0,maxOrphans=0,sharedStandby=false,setTimer=setTimeout,clearTimer=clearTimeout}){
+  orphanGraceMs=0,maxOrphans=0,sharedStandby=false,speculativeByteBudget=Infinity,speculativeEntryLimit=Infinity,setTimer=setTimeout,clearTimer=clearTimeout}){
 
   const entries = new Map(), standby = new Map();
   let retained = new Set(), disposed = false, cancelled = 0, residentBytes = 0, pendingCount = 0, warmBytes = 0;
-  const warm = new Map(),orphans=new Map();
-  const counters = {hits:0, misses:0, joinedPending:0, evicted:0, failed:0,orphanRejoins:0,orphanCompletions:0};
+  const warm = new Map(),orphans=new Map(),speculativeStandby=new Map();
+  let speculativeBytes=0,speculativeEntries=0;
+  const counters = {hits:0, misses:0, joinedPending:0, evicted:0, failed:0,orphanRejoins:0,orphanCompletions:0,speculativePromotions:0,speculativeEvictions:0,speculativeDeclines:0,publishedEntries:0};
+  function accountSpeculative(entry,wanted){
+    if(Boolean(entry.speculativeAccounted)===wanted)return;
+    entry.speculativeAccounted=wanted;
+    speculativeBytes+=(wanted?1:-1)*entry.bytes;speculativeEntries+=wanted?1:-1;
+  }
+  function canSpeculate(bytes=0,count=1){
+    const fits=speculativeBytes+Math.max(0,Number(bytes)||0)<=speculativeByteBudget&&
+      speculativeEntries+count<=speculativeEntryLimit;
+    if(!fits)counters.speculativeDeclines++;
+    return fits;
+  }
   function clearOrphan(key,entry){
     if(orphans.get(key)!==entry)return false;
     orphans.delete(key);clearTimer(entry.orphanTimer);entry.orphanTimer=null;return true;
   }
   function protectedEntry(key, entry) {return entry.pending||entry.users>0||retained.has(key);}
   function sync(key, entry) {
-    standby.delete(key);
+    standby.delete(key);speculativeStandby.delete(key);
     if (entries.get(key)!==entry)return;
     const protectedNow=protectedEntry(key,entry),isWarm=warm.has(key);
+    const speculative=!entry.pending&&entry.speculativeOnly===true;
+    accountSpeculative(entry,speculative);
+    if(speculative&&!protectedNow)speculativeStandby.set(key,entry);
     if(!protectedNow&&!isWarm)standby.set(key,entry);
     if(!entry.pending&&residency){
       // Protected entries cannot be evicted. Their recency can be published
       // once, when they become standby, rather than on every shared read.
-      if(protectedNow&&entry.ledgerProtected===true&&entry.ledgerBuffers===entry.buffers)return;
-      entry.ledgerProtected=protectedNow;entry.ledgerBuffers=entry.buffers;
+      if(protectedNow&&entry.ledgerProtected===true&&entry.ledgerBuffers===entry.buffers&&entry.ledgerSpeculative===speculative)return;
+      entry.ledgerProtected=protectedNow;entry.ledgerBuffers=entry.buffers;entry.ledgerSpeculative=speculative;
       entry.evict??=()=>remove(key,entry);
       residency.set(entry,{buffers:entry.buffers,extraBytes:entry.extraBytes,lastUsed:entry.lastUsed,evictionPriority:entry.speculativeOnly?0:1,protected:protectedNow,evict:entry.evict});
     }
   }
   function remove(key, entry, {abort = false, notify = true} = {}) {
     if (entries.get(key)!==entry)return false;
-    clearOrphan(key,entry);entries.delete(key); standby.delete(key); residency?.remove(entry);
+    clearOrphan(key,entry);entries.delete(key); standby.delete(key);speculativeStandby.delete(key);
+    if(entry.speculativeAccounted){accountSpeculative(entry,false);if(notify)counters.speculativeEvictions++;}
+    residency?.remove(entry);
     if (warm.delete(key))warmBytes-=entry.bytes;
     if (entry.pending) {pendingCount--; if (abort)entry.controller.abort();}
     else {residentBytes-=entry.bytes; if (notify)counters.evicted++;}
@@ -92,8 +109,13 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
     return true;
   }
   function trim() {
-    // Navigation packets share the global standby allowance. Per-layer
-    // quotas must not evict useful revisits while there is spare memory.
+    // Only never-used optional results have a local ceiling. Foreground
+    // revisits still share the global allowance, regardless of layer.
+    while(speculativeBytes>speculativeByteBudget||speculativeEntries>speculativeEntryLimit){
+      const victim=speculativeStandby.entries().next().value;
+      if(!victim)break;
+      remove(victim[0],victim[1]);
+    }
     if(sharedStandby&&residency)return;
     // No scan or byte summation unless the standby budget is exceeded.
     while (residentBytes>byteBudget||entries.size>entryLimit) {
@@ -138,14 +160,15 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
   function promote(key,priority){
     const entry=entries.get(key);
     if(!entry?.pending||priority<=entry.priority)return false;
-    entry.priority=priority;if(priority>=0)entry.speculativeOnly=false;for(const notify of entry.priorityListeners)notify();return true;
+    entry.priority=priority;if(priority>=0&&entry.speculativeOnly){entry.speculativeOnly=false;counters.speculativePromotions++;}
+    for(const notify of entry.priorityListeners)notify();return true;
   }
   function read(key, load, signal = null, {priority = 0} = {}) {
     if (disposed||signal?.aborted)return Promise.reject(signal?.reason??new DOMException('Render packet cache disposed','AbortError'));
     const existing = entries.get(key);
     if (existing) {
       if (existing.pending)counters.joinedPending++; else counters.hits++;
-      if(priority>=0)existing.speculativeOnly=false;
+      if(priority>=0&&existing.speculativeOnly){existing.speculativeOnly=false;counters.speculativePromotions++;}
       if (priority>=0&&warm.delete(key))warmBytes-=existing.bytes;
       promote(key,priority);
       return consume(key, existing, signal);
@@ -160,7 +183,7 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
       entry.controller.signal.throwIfAborted();
       if (entries.get(key)===entry) {
         if(clearOrphan(key,entry))counters.orphanCompletions++;
-        entry.pending = false; pendingCount--; entry.buffers = renderPacketBuffers(value?.packet??value);
+        entry.pending = false; pendingCount--; entry.value=value; entry.buffers = renderPacketBuffers(value?.packet??value);
         entry.extraBytes=Math.max(0,Number(estimateExtraBytes(value,key))||0);
         entry.bytes = renderBufferBytes(entry.buffers,entry.extraBytes);
         residentBytes+=entry.bytes; sync(key, entry); trim();
@@ -171,6 +194,30 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
       remove(key, entry, {abort:true, notify:false}); entry.controller.abort(); throw error;
     });
     return consume(key, entry, signal);
+  }
+  // Called only after a complete synchronous pair has been proved ready
+  // and leased. Borrowed speculative packets become ordinary foreground
+  // hits without a new promise, decoder task or network request.
+  function claimReady(key){
+    const entry=entries.get(key);
+    if(!entry||entry.pending)return false;
+    counters.hits++;
+    if(entry.speculativeOnly){entry.speculativeOnly=false;counters.speculativePromotions++;}
+    if(warm.delete(key))warmBytes-=entry.bytes;
+    entry.lastUsed=performance.now();sync(key,entry);return true;
+  }
+  // Remember only the first successful publication of a resident packet.
+  // The mark belongs to that entry, not a second unbounded history cache;
+  // eviction removes it, and a missing packet can never prove warm coverage.
+  function markPublished(key,epoch){
+    const entry=entries.get(key);
+    if(!entry||entry.pending||!Number.isSafeInteger(epoch)||epoch<0)return false;
+    if(entry.publishedEpoch===undefined){entry.publishedEpoch=epoch;counters.publishedEntries++;return true;}
+    return false;
+  }
+  function wasPublishedBefore(key,epoch){
+    const entry=entries.get(key);
+    return !!entry&&!entry.pending&&entry.publishedEpoch!==undefined&&entry.publishedEpoch<epoch;
   }
   function retain(keys) {
     const next=keys instanceof Set?keys:new Set(keys),changed=new Set();
@@ -196,9 +243,14 @@ export function createRenderPacketCache({byteBudget, entryLimit=256, onEvict, re
     return [...entries].filter(([, entry]) => !entry.pending).map(([key, entry]) => ({key:entry, buffers:entry.buffers, extraBytes:entry.extraBytes, lastUsed:entry.lastUsed,
       protected:protectedEntry(key, entry), evict:() => remove(key, entry)}));
   }
-  function stats() {return {entries:entries.size, residentBytes, pending:pendingCount, cancelled,gracePending:orphans.size, warmBytes, warmEntries:warm.size, byteBudget, entryLimit, ...counters};}
+  function stats() {return {entries:entries.size, residentBytes, pending:pendingCount, cancelled,gracePending:orphans.size, warmBytes, warmEntries:warm.size, speculativeBytes,speculativeEntries,
+    speculativeByteBudget:Number.isFinite(speculativeByteBudget)?speculativeByteBudget:null,
+    speculativeEntryLimit:Number.isFinite(speculativeEntryLimit)?speculativeEntryLimit:null,byteBudget, entryLimit, ...counters};}
   function dispose() {disposed = true; for (const [key, entry] of entries)remove(key, entry, {abort:true, notify:false}); retained.clear(); standby.clear();}
-  return Object.freeze({read,promote, retain, holdWarm, releaseWarm,cancelUnused, memoryEntries, has:key => entries.has(key), stats, dispose});
+  return Object.freeze({read,promote,claimReady,markPublished,wasPublishedBefore, retain, holdWarm, releaseWarm,cancelUnused, memoryEntries, has:key => entries.has(key),
+    // Synchronous optional GPU warming never starts I/O or changes recency.
+    peek(key){const entry=entries.get(key);return entry&&!entry.pending?entry.value:undefined;},
+    packetState:key=>{const entry=entries.get(key);return !entry?'missing':entry.pending?'pending':'ready';},canSpeculate,stats, dispose});
 }
 
 // Incremental ledger: register immutable CPU backing buffers by identity,
@@ -364,7 +416,7 @@ export function createRenderResidencyBudget(byteBudget, {groups = {}} = {}) {
       peakWorkingBytes, peakTotalBytes, overflowCount, workingByKind:byKind, evicted,avoidedAliasEvictions, byteBudget, entries:rows.size, standby:standby.size, updates, ownerRefreshes,reclaimPasses};
   }
   function dispose() {owners.clear(); dirtyOwners.clear(); rows.clear(); refs.clear(); standby.clear(); standbyGroups.clear(); totals.clear(); reservations.clear(); listeners.clear(); cpu = extra = workingBytes = protectedCpu = protectedExtra = protectedEntries = 0;pressureBlocked=false;reclaimDirty=true;}
-  return Object.freeze({register,set,remove,trim,reclaim,reserve,withTemporary,onChange,stats,dispose,syncOwners:refreshOwners,isUnderPressure:()=>pressureBlocked,
+  return Object.freeze({register,set,remove,trim,reclaim,reserve,withTemporary,onChange,stats,dispose,syncOwners:refreshOwners,hasDirtyOwners:()=>dirtyOwners.size>0,isUnderPressure:()=>pressureBlocked,
     pressure:() => ({totalBytes:cpu+extra+workingBytes, protectedBytes:protectedCpu+protectedExtra, workingBytes, byteBudget})});
 }
 

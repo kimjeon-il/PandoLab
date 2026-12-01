@@ -33,6 +33,7 @@ const territoryColors = map => JSON.stringify(sortedEntries(map).filter(([key, r
 const labelSettings = (map, country) => JSON.stringify(sortedEntries(map).filter(([key]) => key.startsWith('territorial:')===country));
 export function createGlobePresentationInputReader() {
   const fingerprints = new Map();
+  let previous=null,keys=null;
   function signature(kind, source, project, force) {
     const old = fingerprints.get(kind);
     if (!force&&old?.source===source&&old)return old.value;
@@ -41,7 +42,7 @@ export function createGlobePresentationInputReader() {
   return function read(state, preferences, {force = false} = {}) {
     const visibility = state.layerVisibility??{}, items = state.itemVisibility??{}, styles = state.layerPresentation??{};
     const snap = (kind, source, project = hidden) => signature(kind, source, project, force);
-    return {
+    const next = {
       objects:visibility.objects!==false, objectItems:snap('objects', items.objects), objectStyles:snap('country-colors', styles.objectStyles, territoryColors),
       colors:layerStyle(styles,'objects').colorVisible!==false,
       borders:visibility.objects!==false&&layerStyle(styles,'objects').boundaryVisible!==false,
@@ -53,6 +54,9 @@ export function createGlobePresentationInputReader() {
       placeLabelSettings:snap('place-label-settings', state.labelSettings, map => labelSettings(map, false)),
       nativeNames:preferences?.labels?.place?.showNativeNames===true,
     };
+    keys??=Object.keys(next);
+    if(!force&&previous&&keys.every(key=>Object.is(next[key],previous[key])))return previous;
+    return previous=next;
   };
 }
 export function globeChangedHiddenIds(before, after) {

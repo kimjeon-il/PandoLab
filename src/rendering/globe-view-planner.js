@@ -15,6 +15,19 @@ export function catalogCovers(have,needed){
   return ['historical','territorial','physical'].every((kind,i)=>needed[kind].every(id=>sets[i].has(id)));
 }
 
+// Only optional coverage changes with capacity. Required viewport
+// geometry and zoom-selected LOD remain independent of memory pressure.
+export function globeNavigationMargins(viewport,cacheBudget){
+  const factor=Math.max(.375,Math.min(1,cacheBudget.totalRenderBytes/(320*1024*1024)));
+  const shortSide=Math.min(viewport.width,viewport.height);
+  const outer=Math.max(64,Math.min(512,Math.round(shortSide*.55*Math.sqrt(factor)/32)*32));
+  return [...new Set([outer,Math.ceil(outer/2),Math.ceil(outer/4)])];
+}
+export function globeNavigationMarginAllowance(cacheBudget){
+  const neighbor=cacheBudget.neighborBytes??cacheBudget.totalRenderBytes*.0375;
+  return Math.min(24*1024*1024,neighbor*2,cacheBudget.totalRenderBytes*.075);
+}
+
 /** Pure viewport selection and bounded memoization of immutable plans.
  * Loading, publication and error recovery are owned by the renderer. */
 export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAssets,cacheBudget,paint,
@@ -51,7 +64,11 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     if(cache.size>=24)cache.delete(cache.keys().next().value);
     cache.set(key,value);return value;
   }
-  function clearViewPlans() {territoryPlans.clear(); physicalPlans.clear(); catalogRequests.clear();admissionCache=null;stableTerritoryPlans.clear();stablePhysicalPlans.clear();stableCatalogRequests.clear();}
+  function clearCatalogSelectionPlans(){
+    territoryPlans.clear();physicalPlans.clear();admissionCache=null;
+    stableTerritoryPlans.clear();stablePhysicalPlans.clear();
+  }
+  function clearViewPlans() {clearCatalogSelectionPlans();catalogRequests.clear();stableCatalogRequests.clear();}
   const strokePadding = () => {
     const palette=paint.currentPalette(),{viewport}=readView();
     let width = Math.max(1, Number(palette.strokes.country.width)||1, (Number(palette.strokes.river.width)||1)*3);
@@ -94,11 +111,9 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
   // Retain a regional window rather than a tightly fitted viewport. The
   // inner two-thirds is the threshold for requesting a replacement window.
   function navigationMargins(){
-    const {viewport}=readView();
-    const outer=Math.round(Math.max(384,Math.min(1024,Math.min(viewport.width,viewport.height))));
-    return [outer,Math.ceil(outer/2),Math.ceil(outer/4)];
+    return globeNavigationMargins(readView().viewport,cacheBudget);
   }
-  function admitView(prepared,identity,visibility,selection){
+  function admitView(prepared,identity,visibility,selection,{requiredOnly=false}={}){
     const {camera,viewport}=readView();
     const {historyCatalogBytes,hydroMetadataBytes,publishedBase,publishedPhysical,publishedPlanRevision,recovering,preparing}=readAdmissionState();
     const lod=currentGeometryLod();
@@ -107,7 +122,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     // hardware allocation count.
     const fixedBytes=historyCatalogBytes+selection.bytes+hydroMetadataBytes
       +estimateGlobeFramebufferBytes(viewport?.width??0,viewport?.height??0,viewport?.dpr??1);
-    const availableMargins=preparing||recovering?[]:navigationMargins().filter(padding=>catalogCovers(selection,catalogRequest(prepared,identity,visibility,padding)));
+    const availableMargins=requiredOnly||preparing||recovering?[]:navigationMargins().filter(padding=>catalogCovers(selection,catalogRequest(prepared,identity,visibility,padding)));
     const key=JSON.stringify([territorialContext(prepared,visibility,lod),identity,availableMargins,
       visibility?.lakesVisible??state.layerVisibility.lakes!==false,visibility?.riversVisible??state.layerVisibility.rivers!==false,
       strokePadding(),fixedBytes,publishedPlanRevision,selection.key,recovering,preparing]);
@@ -139,7 +154,12 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     if(!required.memoryOverBudget&&!recovering){
       for(const padding of availableMargins){
         const padded=build(padding);
-        if(!padded.memoryOverBudget){
+        // Count only additional coverage beyond the required transition.
+        // Already resident margin coverage remains eligible at zero
+        // incremental cost. A large optional plan never consumes the
+        // remaining allowance needed for a later required LOD transition.
+        const added=Math.max(0,padded.transitionBytes-required.transitionBytes);
+        if(!padded.memoryOverBudget&&added<=globeNavigationMarginAllowance(cacheBudget)){
           margin=padded;
           guardPadding=Math.ceil(padding*2/3);guard=build(guardPadding);
           break;
@@ -175,5 +195,5 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
   }
   const basePlanKey = rows => {let key = planKeys.get(rows); if (key===undefined) {key = globeChunkPlanKey(rows); planKeys.set(rows, key);}return key;};
   return {currentGeometryLod,basePlanKey,strokePadding,physicalPlan,territorialPlan,territorialContext,activeCost,navigationMargins,
-    admitView,catalogRequest,clear:clearViewPlans,clearAdmission:()=>{admissionCache=null;}};
+    admitView,catalogRequest,clear:clearViewPlans,clearCatalogSelectionPlans,clearAdmission:()=>{admissionCache=null;}};
 }

@@ -107,6 +107,9 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     else labels.suppress();
     return {stats,requiredStats,withoutGrid,allowOptional:allowOptional||keepOutlines||keepLabels,optionalFaults};
   }
+  // The external benchmark must sample the actual submitted camera, not
+  // the host's desired view while a certified LOD handover is pending.
+  Object.defineProperty(canvas,'__pandoDrawCamera',{configurable:true,get:()=>gpuCamera?.view??null});
   function submitPreparedDraw(prepared){
     const {stats,requiredStats,withoutGrid,allowOptional,optionalFaults}=prepared;
     deferredSize.commit();
@@ -134,15 +137,16 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     const changed=trimLabels&&labels.trim();
     return geometry.trimResidency()||changed;
   }
-  function dispose(){releaseInitialGlobe();labels.dispose();geometry.dispose();paint.dispose();gpuPreparation.dispose();renderer.dispose();deferredSize.dispose();}
+  function dispose(){delete canvas.__pandoDrawCamera;releaseInitialGlobe();labels.dispose();geometry.dispose();paint.dispose();gpuPreparation.dispose();renderer.dispose();deferredSize.dispose();}
   return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,
     hasActivePair:geometry.hasActivePair,hasActivePhysical:geometry.hasActivePhysical,
     drawInitialGlobe,releaseInitialGlobe,reducedMotion,beginGpuFrame,
-    prepareGpuPair:geometry.prepareGpuPair,
+    prepareGpuPair:geometry.prepareGpuPair,prepareGpuLookaheadItem:geometry.prepareGpuLookaheadItem,
     commitGpuActivations:geometry.commitGpuActivations,cancelGpuActivations:geometry.cancelGpuActivations,commitGpuPublication:geometry.commitGpuPublication,
-    gpuFrameStats:()=>({...gpuFrameBudget.stats(),preparation:gpuPreparation.stats(),size:deferredSize.stats()}),setPalette,setCountryPaint:paint.setCountryPaint,restoreCountryPaint,
+    gpuFrameStats:()=>({...gpuFrameBudget.stats(),preparation:gpuPreparation.stats(),size:deferredSize.stats()}),hasDeferredGpuWork:gpuFrameBudget.hasDeferred,gpuLookaheadStats:gpuFrameBudget.speculativeStats,
+    canRunMotionGpuLookahead:gpuFrameBudget.canRunMotionSpeculative,setPalette,setCountryPaint:paint.setCountryPaint,restoreCountryPaint,
     setHydroPaint:paint.setHydroPaint,installGraticule:geometry.installGraticule,hasGraticule:geometry.hasGraticule,
     installOutlines:geometry.installOutlines,hasOutlines:geometry.hasOutlines,setOutlinePaint:geometry.setOutlinePaint,setLayerVisibility:geometry.setLayerVisibility,
-    prepareLabels,trimResidency,hasDeferredCleanup:labels.trimNeeded,cacheStats:geometry.cacheStats,labels,dispose,drawCalls:()=>visibleDrawCalls,
+    prepareLabels,trimResidency,hasPendingGeometryResidency:geometry.hasPendingResidency,hasDeferredCleanup:labels.trimNeeded,cacheStats:geometry.cacheStats,labels,dispose,drawCalls:()=>visibleDrawCalls,
     hydroUploadStats:paint.hydroUploadStats,spatialStats:()=>({...spatialStats})});
 }

@@ -32,12 +32,14 @@ export function createMapInputPresentation({renderer, initialized, ports}) {
     });
     listen('mousemove', event => {if (ports.surfaces.isMobile()||ports.projectState.state.projectReplacing)return;
       lastPointer = event.point;
-      if (renderer.isFramePreserved()||ports.projectState.state.mapMoving)return;
+      if (renderer.isFramePreserved()||ports.projectState.state.mapMoving||renderer.isMoving?.()){
+        hoverAfterMove=true;return;
+      }
       hoverAfterMove = false;
       pick(lastPointer);
     });
     listen('render', () => {
-      if ((!hoverAfterMove&&lastPickRevision===renderer.getPickingRevision())||renderer.isFramePreserved()||ports.projectState.state.mapMoving||ports.projectState.state.projectReplacing)return;
+      if ((!hoverAfterMove&&lastPickRevision===renderer.getPickingRevision())||renderer.isFramePreserved()||ports.projectState.state.mapMoving||renderer.isMoving?.()||ports.projectState.state.projectReplacing)return;
       hoverAfterMove = false;
       if (lastPointer)pick(lastPointer);
     });

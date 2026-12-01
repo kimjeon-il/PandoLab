@@ -3,10 +3,13 @@ import { createGlobePresentationInputReader, globeChangedHiddenIds } from './glo
 
 export function createGlobePresentationSync({state,readPreferences,readActiveSlots,paint,labelContent}){
   const readPresentationInputs=createGlobePresentationInputReader();
-  let presentationInputs=null;
+  let presentationInputs=null,hydroKey='';
   function sync(force = false) {
     const next = readPresentationInputs(state, readPreferences(), {force}), old = presentationInputs;
+    if(next===old)return false;
     presentationInputs = next;
+    if(!old||old.hydroItems!==next.hydroItems||old.hydroLayers!==next.hydroLayers||old.builtinHydro!==next.builtinHydro)
+      hydroKey=JSON.stringify([next.hydroItems,next.hydroLayers,next.builtinHydro]);
     if (!old||old.objects!==next.objects||old.colors!==next.colors||old.objectStyles!==next.objectStyles) {
       paint.markCountryInputs(); labelContent.invalidate({places:false});
     }else if (old.objectItems!==next.objectItems) {
@@ -26,5 +29,5 @@ export function createGlobePresentationSync({state,readPreferences,readActiveSlo
     if (placesChanged)labelContent.invalidate({countries:false});
     return placesChanged;
   }
-  return {sync,reset:()=>{presentationInputs=null;},hydroVisibilityKey:()=>JSON.stringify([presentationInputs.hydroItems,presentationInputs.hydroLayers,presentationInputs.builtinHydro])};
+  return {sync,reset:()=>{presentationInputs=null;hydroKey='';},hydroVisibilityKey:()=>hydroKey};
 }

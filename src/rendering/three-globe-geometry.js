@@ -60,7 +60,11 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   const {countryUniforms,borderUniforms,hydroUniforms,hydroStyles}=paint;
   const residentMeshes=new Map();
   const meshLedger = createGlobeGpuResidency(residency);
-  const meshCacheStats = {hits:0, misses:0, evictions:0};
+  const meshCacheStats = {hits:0, misses:0, evictions:0,prefetchCreates:0,prefetchReady:0,prefetchPromotions:0,prefetchReadyHits:0,prefetchDeclined:0,prefetchEvictions:0};
+  const speculativeEntries=new Map();
+  let speculativeBytes=0;
+  const speculativeLimit=Math.min(12*1024*1024,Math.floor((cacheBudget.totalRenderBytes??320*1024*1024)*.04));
+  const speculativeCountLimit=24;
   const spatialResources = new Set(), activeSpatialResources = new Set(), dirtyOutlineOwners = new Map();
   const strokeResources = {country:new Set(), river:new Set()};
   let activePhysical = null, physicalLayers = null;
@@ -323,21 +327,55 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     const old=stage.resources;stage.resources=new Set();stage.byKey.clear();stage.progress.clear();stage.input=input;
     for (const resource of old)retireMesh(resource);
   }
+  function releaseSpeculative(key,entry){
+    if(!speculativeEntries.has(key))return false;
+    speculativeEntries.delete(key);speculativeBytes-=entry.speculativeBytes;entry.speculativeBytes=0;return true;
+  }
+  function promoteMesh(key,entry){
+    if(!releaseSpeculative(key,entry))return;
+    meshCacheStats.prefetchPromotions++;
+    if(entry.prefetchReady)meshCacheStats.prefetchReadyHits++;
+    meshLedger.configure(entry.mesh,{evictionPriority:2});
+  }
+  function admitSpeculativeMesh(bytes,planKey){
+    if(!Number.isFinite(bytes)||bytes<=0||bytes>speculativeLimit)return false;
+    meshLedger.flush();residency.syncOwners?.();
+    const hasHeadroom=()=>{
+      const p=residency.pressure();
+      return !residency.isUnderPressure()&&p.totalBytes+bytes<=p.byteBudget*.85&&
+        p.protectedBytes+p.workingBytes+bytes<=p.byteBudget*.8;
+    };
+    if(!hasHeadroom())return false;
+    while(speculativeEntries.size>=speculativeCountLimit||speculativeBytes+bytes>speculativeLimit){
+      // Only old never-used predictions are candidates. Never evict
+      // a previously visited or active resource to fund lookahead.
+      const victim=[...speculativeEntries].find(([,entry])=>entry.planKey!==planKey&&
+        !isActiveMesh(entry.mesh)&&!publishedMeshes.has(entry.mesh)&&!Object.values(stages).some(stage=>stage.resources.has(entry.mesh)));
+      if(!victim)return false;
+      evictMesh(victim[0],victim[1]);
+    }
+    return hasHeadroom();
+  }
   function useMesh(role,identity,prepare,estimatedBytes,stage) {
     const key=role+':'+identity;
     if(stage.byKey.has(key))return stage.byKey.get(key);
     const existing=residentMeshes.get(key);
     if (existing) {
-      meshCacheStats.hits++;stage.resources.add(existing.mesh);stage.byKey.set(key,existing.mesh);meshLedger.protect(existing.mesh,true);
+      if(!stage.speculative){meshCacheStats.hits++;promoteMesh(key,existing);}
+      stage.resources.add(existing.mesh);stage.byKey.set(key,existing.mesh);meshLedger.protect(existing.mesh,true);
       return existing.mesh;
     }
-    if (!gpuFrameBudget.admitCreate(estimatedBytes,1,{required:true}))return null;
+    const speculative=stage.speculative===true,bytes=Math.ceil(estimatedBytes*2);
+    if(speculative&&(!gpuFrameBudget.admitCreate(estimatedBytes,1,{required:false})||!admitSpeculativeMesh(bytes,stage.planKey))){
+      meshCacheStats.prefetchDeclined++;return null;
+    }
+    if(!speculative&&!gpuFrameBudget.admitCreate(estimatedBytes,1,{required:true}))return null;
     // Publish prior protections before reclaiming. Account for CPU-side
     // assembly plus GPU buffers while old and new scenes coexist.
     meshLedger.flush();
-    const bytes=Math.ceil(estimatedBytes*2);
-    let release=residency.reserve(bytes,{kind:'gpu-mesh-create',optional:true});
+    let release=residency.reserve(bytes,{kind:speculative?'gpu-lookahead-create':'gpu-mesh-create',optional:true,trimFirst:!speculative});
     if(!release){
+      if(speculative){meshCacheStats.prefetchDeclined++;return null;}
       const pressure=residency.pressure();
       if(pressure.protectedBytes+pressure.workingBytes+bytes>pressure.byteBudget+cacheBudget.pendingBytes)
         throw Object.assign(new RangeError('Globe GPU staging exceeds memory headroom'),{code:'PL-THREE-MEMORY-PRESSURE',memoryPressure:true,requestedBytes:bytes});
@@ -346,8 +384,17 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     let mesh;
     try{
       mesh=prepare();const entry={mesh};mesh.visible=false;residentMeshes.set(key,entry);stage.resources.add(mesh);stage.byKey.set(key,mesh);
-      meshLedger.configure(mesh,{group:'mesh',evict:()=>evictMesh(key,entry)});
-      meshLedger.flush();meshCacheStats.misses++;
+      meshLedger.configure(mesh,{group:'mesh',evictionPriority:speculative?0:2,evict:()=>evictMesh(key,entry)});
+      if(speculative){
+        const actual=meshLedger.bytes(mesh);
+        const pressure=residency.pressure();
+        if(speculativeBytes+actual>speculativeLimit||pressure.totalBytes-bytes+actual>pressure.byteBudget*.85){
+          stage.resources.delete(mesh);stage.byKey.delete(key);evictMesh(key,entry);meshCacheStats.prefetchDeclined++;return null;
+        }
+        entry.speculativeBytes=actual;entry.planKey=stage.planKey;
+        speculativeEntries.set(key,entry);speculativeBytes+=actual;meshCacheStats.prefetchCreates++;
+      }else meshCacheStats.misses++;
+      meshLedger.flush();
     }finally{release();}
     return mesh;
   }
@@ -409,7 +456,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   function protectCachedStage(stage,role,items,keyOf){
     for(const item of items){
       const entry=residentMeshes.get(role+':'+keyOf(item));
-      if(entry){stage.resources.add(entry.mesh);meshLedger.protect(entry.mesh,true);}
+      if(entry){promoteMesh(role+':'+keyOf(item),entry);stage.resources.add(entry.mesh);meshLedger.protect(entry.mesh,true);}
     }
   }
   // Retarget both halves before allocating either. Protect common resources
@@ -434,6 +481,67 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     const landReady=activateTerritorialChunks(view,rows);
     const waterReady=activatePhysicalContext(parts);
     return landReady&&waterReady;
+  }
+  // No activation, draw order, visibility or foreground stage is changed.
+  // All packet references are borrowed synchronously from the CPU cache.
+  function prepareGpuLookaheadItem(item,peek,planKey,options={}){
+    if(!gpuFrameBudget.runSpeculative||restorePending||residency.isUnderPressure())return 'skip';
+    if(options.moving&&!gpuFrameBudget.canRunMotionSpeculative?.(options.frameId))return 'idle-only';
+    const rows=item.rows.map(peek);
+    if(rows.some(row=>!row))return 'missing';
+    let identity,estimate,create;
+    const role=item.role;
+    if(role==='border'||role==='river'){
+      if(rows.length!==1)return 'skip';
+      const row=rows[0],packet=row.packet;
+      identity=globeGpuContentKey(rows);
+      estimate=strokeCreationBytes(packet);
+      create=()=>role==='border'?spatialStrokes(packet,{...strokeOptions,order:5,baseBorder:row.baseBorder===true}):riverMesh(packet,row.minZoom);
+    }else{
+      const compatibility=role==='territory'?()=> 'country':role==='water'?row=>row.id:row=>String(row.minZoom);
+      const groups=groupGlobeGpuMeshes(rows,compatibility);
+      // Only warm complete foreground-equivalent batches.
+      if(groups.length!==1)return 'skip';
+      const group=groups[0],row=rows[0];
+      identity=group.gpuKey;estimate=group.vertices*26+group.triangles*12+4096;
+      create=()=>{
+        const packet=rows.length===1?row.mesh.packet:combineGlobeDrawMeshes(rows);
+        if(role==='territory')return register(packet,palette.defaultLand,1,-2,'country');
+        if(role==='water')return register(packet,palette.ocean,2);
+        return register(packet,palette.ocean,2,row.minZoom,'lake');
+      };
+    }
+    const key=role+':'+identity,existing=residentMeshes.get(key);
+    // Foreground cache hits are already valuable; do not change their LRU
+    // order or touch active draw state merely to speculate.
+    if(existing&&!speculativeEntries.has(key))return 'cached';
+    if(existing?.prefetchReady)return 'cached';
+    // A large indivisible batch still belongs to the idle path. Never
+    // allocate a CPU mesh that cannot fit the small motion slice.
+    if(options.moving&&!existing&&estimate>gpuFrameBudget.motionLimits().createBytes)return 'idle-only';
+    const stage={...newStage(),speculative:true,planKey};
+    try{
+      return gpuFrameBudget.runSpeculative(()=>{
+        const mesh=useMesh(role,identity,create,estimate,stage);
+        if(!mesh)return 'skip';
+        meshLedger.flush();
+        if(!mesh.warmGpu(false))return 'retry';
+        const entry=residentMeshes.get(key);
+        if(entry&&!entry.prefetchReady){entry.prefetchReady=true;meshCacheStats.prefetchReady++;}
+        return 'ready';
+      },options);
+    }catch(error){
+      const entry=residentMeshes.get(key);
+      if(entry&&speculativeEntries.has(key)){
+        stage.resources.delete(entry.mesh);stage.byKey.delete(key);evictMesh(key,entry);
+      }
+      throw error;
+    }finally{
+      // Release immediately to ordinary standby. The foreground acquires
+      // the exact same cache key with its own protection before allocating.
+      for(const resource of stage.resources)retireMesh(resource);
+      meshLedger.flush();
+    }
   }
   function commitGpuActivations() {
     if (pendingTerritoryActivation) {
@@ -509,7 +617,10 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   // previously published scene while a replacement is still being drawn.
   function evictMesh(key, entry) {
     if (residentMeshes.get(key)!==entry)return;
-    residentMeshes.delete(key); meshCacheStats.evictions++; entry.mesh.dispose();
+    residentMeshes.delete(key);
+    if(releaseSpeculative(key,entry))meshCacheStats.prefetchEvictions++;
+    else meshCacheStats.evictions++;
+    entry.mesh.dispose();
   }
   function evictOutline(slot, entry) {
     if (outlineCache.get(slot)!==entry)return;
@@ -530,7 +641,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       outlineResidentBytes+=entry.bytes();
       for (const [key, value] of Object.entries(entry.stats()))outlineChunks[key]+=value;
     }
-    return {meshes:residentMeshes.size,activeSpatialResources:activeSpatialResources.size,standbySpatialResources:spatialResources.size-activeSpatialResources.size, meshResidentBytes:meshLedger.groupBytes('mesh'), meshLedger:meshLedger.stats(), meshCache:{...meshCacheStats}, gpuObjects:{geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures}, outlines:outlineCache.size, outlineResidentBytes, outlineChunks};
+    return {meshes:residentMeshes.size,activeSpatialResources:activeSpatialResources.size,standbySpatialResources:spatialResources.size-activeSpatialResources.size, meshResidentBytes:meshLedger.groupBytes('mesh'), meshLedger:meshLedger.stats(), meshCache:{...meshCacheStats}, gpuLookahead:{entries:speculativeEntries.size,bytes:speculativeBytes,byteLimit:speculativeLimit,countLimit:speculativeCountLimit}, gpuObjects:{geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures}, outlines:outlineCache.size, outlineResidentBytes, outlineChunks};
   }
 
   let restorePending=false;
@@ -558,16 +669,16 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   }
   function dispose(){
     for(const entry of outlineCache.values())entry.dispose();
-    outlineCache.clear();paintedOutlines.clear();dirtyOutlineOwners.clear();residentMeshes.clear();
+    outlineCache.clear();paintedOutlines.clear();dirtyOutlineOwners.clear();residentMeshes.clear();speculativeEntries.clear();speculativeBytes=0;
     residency.remove(graticuleStagingKey);
     for(const resource of [...spatialResources])resource.dispose();
     publishedMeshes.clear();activeTerritoryMeshes.clear();activePhysicalMeshes.clear();
   }
-  return {prepareGpuPair,commitGpuActivations,cancelGpuActivations,commitGpuPublication,
+  return {prepareGpuPair,prepareGpuLookaheadItem,commitGpuActivations,cancelGpuActivations,commitGpuPublication,
     hasActivePair:(rows,parts,view=activeView)=>activeTerritoryInput===rows&&activePhysical===parts&&activeView===view,
     hasActivePhysical:parts=>activePhysical===parts,setPalette,setLayerVisibility,setLoadingMode,installGraticule,prepareGraticule,
     hasGraticule:()=>Boolean(graticule||graticulePacket),hasVisibleGraticule:()=>Boolean(graticule?.visible&&graticuleVisible),
     installOutlines,hasOutlines:key=>outlineCache.has(key),setOutlinePaint,update,updateOutlines,
     suppressOutlines:()=>{for(const outline of paintedOutlines)outline.suppress();},
-    trimResidency,cacheStats,warmActive,restoreGpu:()=>{restorePending=true;cancelGpuActivations();for(const outline of outlineCache.values())outline.restoreGpu();},dispose};
+    trimResidency,hasPendingResidency:()=>meshLedger.hasDirty()||dirtyOutlineOwners.size>0,cacheStats,warmActive,restoreGpu:()=>{restorePending=true;cancelGpuActivations();for(const entry of speculativeEntries.values())entry.prefetchReady=false;for(const outline of outlineCache.values())outline.restoreGpu();},dispose};
 }

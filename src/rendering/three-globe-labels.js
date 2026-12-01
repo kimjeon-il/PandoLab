@@ -226,6 +226,19 @@ const equalCoordinate = (a, b) => a?.[0]===b?.[0]&&a?.[1]===b?.[1];
 const sameLabel = (a, b) => a&&b&&labelFields.every(key => a[key]===b[key])&&a.ref?.key===b.ref?.key&&
   equalCoordinate(a.coordinate, b.coordinate)&&a.lines.length===b.lines.length&&a.lines.every((line, i) => line===b.lines[i]);
 
+// Exact placement is already complete. Keep all consumers of that placement
+// in one pass rather than repeatedly filtering/looking up identical runs.
+export function collectGlobeLabelRuns(layout,lookup){
+  const placed=[],readyRows=[],missing=new Map(),desired=new Set();let missingCount=0;
+  for(const row of layout){
+    desired.add(row.atlasKey);
+    const run=lookup(row.atlasKey);
+    if(run){placed.push(row);readyRows.push({...row,...run});}
+    else{missing.set(row.atlasKey,row);missingCount++;}
+  }
+  return {placed,readyRows,missing,desired,missingCount};
+}
+
 export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,viewport,maxTextureSize=2048,byteBudget=renderCacheBudget().labelAtlasBytes,onReady=()=>{},onError=()=>{},createSdfTasks=createGlobeLabelSdfTasks,residency=null,workScheduler=null,gpuFrameBudget=null,gpuPreparation=null}) {
   const rasterOwner = createGlobeLabelRaster(), {canvas:raster, context} = rasterOwner;
   const fontUrl = new URL(GLOBE_LABEL_FONT_PATH, document.baseURI).href;
@@ -384,15 +397,12 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     const old = pendingSdf; pendingSdf = null; pendingMaskBytes = 0;
     old.controller.abort(); cacheDirty = true;
   }
-  function prepareMissing(layout,{moving=false}={}) {
-    const wanted=layout;
-    desiredKeys = new Set(wanted.map(row => row.atlasKey));
+  function prepareMissing(desired,missing,{moving=false}={}) {
+    desiredKeys = desired;
     // A moving viewport can briefly leave and re-enter a glyph's range.
     // Finish already admitted bounded SDF work instead of restarting it.
     if (pendingSdf&&moving)for(const key of pendingSdf.labels.keys())desiredKeys.add(key);
     if (pendingSdf&&![...pendingSdf.labels.keys()].some(key => desiredKeys.has(key)))cancelSdf();
-    const missing = new Map();
-    for (const row of wanted)if (!cachedRun(row.atlasKey))missing.set(row.atlasKey, row);
     if (!missing.size)return true;
     if (pendingSdf||sdfRecovery.error||moving)return false;
     const labels = new Map(); let bytes = 0;
@@ -505,7 +515,9 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
   }
   function updateBatch(page, batch, rows, first, count) {
     let dirtyStart = -1;
+    const keys=batch.keys??(batch.keys=[]);
     for (let i = 0; i<count; i++) {
+      keys[i]=rows[first+i].key;
       const {uv, left, top, right, bottom} = rows[first+i];
       const offset = i*8, values = batch.values;
       let changed = false;
@@ -518,7 +530,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     }
     if (dirtyStart>=0)dirty(batch.upload, 0, dirtyStart, 2, count-dirtyStart);
     if (batch.count!==count)cacheDirty = true;
-    batch.count=count;batch.keys=rows.slice(first,first+count).map(row=>row.key);batch.mesh.geometry.instanceCount=count;
+    keys.length=count;batch.count=count;batch.mesh.geometry.instanceCount=count;
     batch.mesh.visible=count>0&&page.upload.uploaded&&batch.upload.uploaded;
   }
   function setBatchVisible(batch,visible){
@@ -647,15 +659,16 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       layoutCache={camera,width,height,revision:candidateRevision,candidateLimit,moving,layout,hitGrid,stats};
     }
     const {layout,stats}=layoutCache;layoutStats={...stats,moving,motionLayoutRevision};
-    lastComplete=prepareMissing(layout,{moving});
-    layoutStats.pending = layout.filter(row => !cachedRun(row.atlasKey)).length;
+    // One exact placement pass supplies SDF demand, ready runs and counts.
+    const {placed:nextPlaced,readyRows,missing,desired,missingCount}=collectGlobeLabelRuns(layout,cachedRun);
+    lastComplete=prepareMissing(desired,missing,{moving});
+    layoutStats.pending = missingCount;
     // Initial/temporal frames retain the previous label buffers until the
     // entire exact placement has a ready SDF. Moving frames may display
     // only ready runs; missing rows are not exposed to picking.
     if (requireComplete&&!lastComplete) {syncLabelMemory(); return false;}
-    placed = layout.filter(row => cachedRun(row.atlasKey));
+    placed = nextPlaced;
     batchCreationPending=false;
-    const readyRows=placed.map(row=>({...row,...cachedRun(row.atlasKey)}));
     // New active pages may still be standby from the previous viewport.
     // Protect them before compaction or GPU-batch reservations.
     if(readyRows.some(row=>!protectedPages.has(row.page)))syncLabelMemory();

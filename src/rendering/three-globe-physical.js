@@ -1,13 +1,14 @@
 import { createRenderPacketCache, renderCacheBudget, touchRenderCache, GLOBE_NAVIGATION_CACHE_REUSE } from './render-cache-budget.js';
-import { createGlobeChunkCatalog, globeChunkSetContains, globeChunkContentIdentity } from './globe-view-mesh-assets.js';
+import { createGlobeChunkCatalog, globeChunkSetContains, globeChunkContentIdentity, prepareGlobeChunkRows } from './globe-view-mesh-assets.js';
 import { GLOBE_FINE_LOD, globeChunkLod } from './globe-lod.js';
 import { batchGlobeStrokeDescriptors } from './globe-stroke-batches.js';
 
 // The same immutable Cartesian descriptor index is used for water, lakes
 // and all river tiers.
 export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=renderCacheBudget().physicalCpuBytes,
-  strokeBatchBytes=renderCacheBudget().borderBatchBytes,residency=null}) {
+  strokeBatchBytes=renderCacheBudget().borderBatchBytes,residency=null,speculativeByteBudget=Infinity}) {
   const contexts=new Map(),pending=new Map();
+  let synchronousPacketHits=0;
   function batchRiverChunks(rows) {
     // Lossless batching only. Source LOD is the sole simplification step.
     return batchGlobeStrokeDescriptors(rows,{
@@ -23,7 +24,7 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     return {spec,meshes:createGlobeChunkCatalog(meshes,{fixedMeshes:true}),strokes:createGlobeChunkCatalog([...batchRiverChunks(rivers),...rows.filter(row=>row.role==='detail')])};
   }
   const keyOf = row => row.kind+':'+row.spec.sha256;
-  const files = createRenderPacketCache({byteBudget,residency,...GLOBE_NAVIGATION_CACHE_REUSE,onEvict:key => {
+  const files = createRenderPacketCache({byteBudget,residency,...GLOBE_NAVIGATION_CACHE_REUSE,speculativeByteBudget,speculativeEntryLimit:128,onEvict:key => {
     for (const [identity, entry] of contexts)if (entry.plan.keys.includes(key))contexts.delete(identity);
   }});
   function read(row, signal, priority) {
@@ -53,11 +54,11 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
     const pendingEntry = pending.get(target.key)??{plan:target, users:0};
     pendingEntry.users++; pending.set(target.key, pendingEntry); refresh();
     try {
-      const [waters, lakes, riverChunks] = await Promise.all([
-        Promise.all(target.waters.map(async row => ({...row, mesh:await read(row, signal, priority)}))),
-        Promise.all(target.lakes.map(async row => ({...row, mesh:await read(row, signal, priority)}))),
-        Promise.all(target.riverChunks.map(async row=>({...row,packet:await read(row,signal,priority)}))),
-      ]);
+      const parts=await prepareGlobeChunkRows(target.rows,{signal,priority,read,
+        peek:row=>files.peek(keyOf(row)),claimReady:row=>files.claimReady(keyOf(row)),
+        onReadyHit:()=>{synchronousPacketHits++;}});
+      const n=target.waters.length,m=n+target.lakes.length;
+      const waters=parts.slice(0,n),lakes=parts.slice(n,m),riverChunks=parts.slice(m);
       signal?.throwIfAborted(); if (disposed)throw new DOMException('Physical cache disposed','AbortError');
       const concurrent = touchRenderCache(contexts, target.key); if (concurrent)return concurrent;
       const preparedPlan=Object.freeze({...target,waters,lakes,riverChunks,rows:[...waters,...lakes,...riverChunks]});
@@ -73,9 +74,34 @@ export function createGlobePhysicalAssets({loadMesh,loadStroke,byteBudget=render
   function covers(have, needed) {return coversWaters(have, needed)&&(!needed.rivers||have.rivers)&&
     globeChunkSetContains(have.lakes, needed.lakes)&&globeChunkSetContains(have.riverChunks, needed.riverChunks);}
   async function warm(target, {signal, priority = -20, claim, holdBytes = 0}) {
-    for (const row of target.rows) {signal?.throwIfAborted(); if (files.has(keyOf(row))) {if (holdBytes)files.holdWarm(keyOf(row), holdBytes); continue;}if (!claim(row.spec, row.kind))continue; await read(row, signal, priority); if (holdBytes)files.holdWarm(keyOf(row), holdBytes);}
+    for (const row of target.rows) {
+      signal?.throwIfAborted();
+      if(files.has(keyOf(row))){if(holdBytes)files.holdWarm(keyOf(row),holdBytes);continue;}
+      if(priority<0&&!files.canSpeculate(row.spec.decodedBytes))return false;
+      if(!claim(row.spec,row.kind))continue;
+      await read(row,signal,priority);
+      if(holdBytes)files.holdWarm(keyOf(row),holdBytes);
+    }
+    return true;
   }
   function retain(plans) {retained = plans.filter(Boolean); refresh();}
   function dispose() {disposed = true; contexts.clear(); pending.clear(); retained = []; files.dispose();}
-  return Object.freeze({createDescriptor,plan, prepare, covers, warm, releaseWarm:() => files.releaseWarm(),cancelUnused:files.cancelUnused,promote:(plan,priority)=>{for(const row of plan.rows)files.promote(keyOf(row),priority);},retain, memoryEntries:files.memoryEntries, stats:() => ({...files.stats(), contexts:contexts.size}), dispose});
+  const peek=row=>{const value=files.peek(keyOf(row));return value===undefined?null:{...row,[row.kind==='stroke'?'packet':'mesh']:value};};
+  function prepareCached(target){
+    if(disposed)return null;
+    const existing=contexts.get(target.key);if(existing)return existing;
+    const parts=[];
+    for(const row of target.rows){const part=peek(row);if(!part)return null;parts.push(part);}
+    const n=target.waters.length,m=n+target.lakes.length;
+    const waters=parts.slice(0,n),lakes=parts.slice(n,m),riverChunks=parts.slice(m);
+    const plan=Object.freeze({...target,waters,lakes,riverChunks,rows:parts});
+    return Object.freeze({spec:target.spec,plan,waters,lakes,riverChunks});
+  }
+  function claimCached(value){
+    for(const row of value.plan.rows)files.claimReady(keyOf(row));
+    contexts.delete(value.plan.key);contexts.set(value.plan.key,value);refresh();
+  }
+  const markPublished=(plan,epoch)=>{for(const key of plan.keys)files.markPublished(key,epoch);};
+  const wasPublishedBefore=(plan,epoch)=>plan.keys.every(key=>files.wasPublishedBefore(key,epoch));
+  return Object.freeze({createDescriptor,plan, prepare,prepareCached,claimCached,markPublished,wasPublishedBefore,covers, warm, peek, packetState:row=>files.packetState(keyOf(row)), releaseWarm:() => files.releaseWarm(),cancelUnused:files.cancelUnused,promote:(plan,priority)=>{for(const row of plan.rows)files.promote(keyOf(row),priority);},retain, memoryEntries:files.memoryEntries, stats:() => ({...files.stats(), contexts:contexts.size,synchronousPacketHits}), dispose});
 }

@@ -215,11 +215,11 @@ test('deferred motion contributes to quality sampling without committing the fra
 });
 
 
-test('ordinary map input coalesces wheel and pointer bursts into one camera calculation per frame',async()=>{
+test('reduced-motion map input coalesces wheel and pointer bursts into one camera calculation per frame',async()=>{
   const {createGlobeViewerInput}=await import('../../../src/map/globe-viewer-input.js');
   const handlers=new Map();let calculations=0,invalidations=0;
   let camera={view:{zoom:5},frame:{center:[0,0]},drag(){calculations++;return this;},zoomAt(point,delta){calculations++;this.view.zoom=Math.max(-2,Math.min(22,this.view.zoom+delta));return this;}};
-  const input=createGlobeViewerInput({getCamera:()=>camera,getViewport:()=>({height:500}),setCamera:next=>{camera=next;},invalidate:()=>{invalidations++;},beforeMovement(){},onMovementStart(){},onMovementEnd(){}});
+  const input=createGlobeViewerInput({getCamera:()=>camera,getViewport:()=>({height:500}),setCamera:next=>{camera=next;},invalidate:()=>{invalidations++;},beforeMovement(){},onMovementStart(){},onMovementEnd(){},reducedMotion:()=>true});
   input.attach({getBoundingClientRect:()=>({left:0,top:0}),addEventListener:(type,fn)=>handlers.set(type,fn),setPointerCapture(){}});
   try{
     for(let i=0;i<100;i++)handlers.get('wheel')({clientX:100,clientY:100,deltaY:-40,deltaMode:0,preventDefault(){}});
@@ -234,4 +234,47 @@ test('ordinary map input coalesces wheel and pointer bursts into one camera calc
     handlers.get('wheel')({clientX:100,clientY:100,deltaY:400,deltaMode:0,preventDefault(){}});
     assert.equal(input.flushInput(),true);assert.equal(camera.view.zoom,21);
   }finally{input.dispose();}
+});
+
+test('the navigation pose is selected after input and before the immutable visual frame',()=>{
+  const previous=globalThis.requestAnimationFrame,queued=[],events=[];
+  globalThis.requestAnimationFrame=callback=>{queued.push(callback);return queued.length;};
+  let requested=0,pose=0,deferred=true;
+  const renderer={loaded:true,getRuntimeState:()=>({mapReady:true,moving:true,webglContextLost:false}),
+    flushInput(){requested=4;events.push('input');},
+    prepareNavigationFrame(){pose=2;events.push('pose');},
+    setSelection(){},renderFrame(frame){events.push(['draw',frame.pose]);return {deferred};},
+    canPresentVisualFrame:()=>true,commitVisualFrame(frame){events.push(['commit',frame.pose]);return true;},
+    failMapPreparation:error=>assert.fail(error),reportAncillaryError:error=>assert.fail(error)};
+  const domain=createViewerRenderingDomain({mapRenderer:renderer,selectionDomain:{snapshot:()=>({})},
+    prepareView:({frameId})=>{events.push('snapshot');return {frameId,pose};},
+    labelResources:{preparePlaces:()=>new Promise(()=>{}),beginPlaceInteraction(){},disposePlaces(){}}});
+  try{
+    domain.invalidateView('input');queued.shift()();
+    assert.equal(requested,4);assert.deepEqual(events,['input','pose','snapshot',['draw',2]]);
+    deferred=false;domain.invalidateView('ready');queued.shift()();
+    assert.deepEqual(events.slice(4),['input','pose','snapshot',['draw',2],['commit',2]]);
+  }finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
+});
+
+
+test('only an accepted full foreground frame grants a navigation GPU scheduling sample',()=>{
+  const previous=globalThis.requestAnimationFrame,queued=[],samples=[];
+  globalThis.requestAnimationFrame=callback=>{queued.push(callback);return queued.length;};
+  let deferred=true,previewRendered=false,commits=0;
+  const domain=createViewerRenderingDomain({
+    mapRenderer:{loaded:true,getRuntimeState:()=>({mapReady:true,moving:true,webglContextLost:false}),
+      setSelection(){},renderFrame:()=>({deferred,previewRendered}),canPresentVisualFrame:()=>true,commitVisualFrame:()=>{commits++;return true;},
+      noteNavigationFrameSample:sample=>samples.push(sample),failMapPreparation:assert.fail,reportAncillaryError:assert.fail},
+    selectionDomain:{snapshot:()=>({})},prepareView:({frameId})=>({frameId}),
+    labelResources:{preparePlaces:()=>new Promise(()=>{}),beginPlaceInteraction(){},disposePlaces(){}}
+  });
+  try{
+    domain.invalidateView('deferred');queued.shift()();
+    previewRendered=true;domain.invalidateView('bridge');queued.shift()();
+    deferred=false;domain.invalidateView('accepted');queued.shift()();
+    assert.deepEqual(samples.map(s=>[s.frameId,s.accepted,s.moving]),[[1,false,true],[2,false,true],[3,true,true]]);
+    assert.equal(commits,1);assert.equal(queued.length,0);
+    assert.ok(samples.every(s=>s.durationMs>=0&&s.intervalMs>=0));
+  }finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
 });

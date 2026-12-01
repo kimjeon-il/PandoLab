@@ -9,7 +9,7 @@ export function globeFeatureRefs(rows){return new Map(rows.map(row=>[String(row.
 // Own the CPU geometry pair from prefetch through accepted publication.
 export function createGlobeSceneGeometry({state,history,physicalResources,territorialAssets,physicalAssets,planner,catalog,requests,viewFailures,paint,labelContent,
   initialize,readGeneration,isDisposed,readFrame,cancelNeighborPrefetch,recoverGeometryPressure,failMapPreparation,reportOptionalError,invalidate,
-  onPickingChanged,onOutlineChanged,onRetentionChanged}){
+  onPickingChanged,onOutlineChanged,onRetentionChanged,readVisitEpoch=()=>0}){
   const {baseTerritories,refs,requireTerritorial:requireTerritorialGeometry,requirePhysical:requirePhysicalSource}=history;
   const {startRequest,requestCurrent,finishRequest,cancelRequest}=requests;
   const {currentGeometryLod,basePlanKey,physicalPlan,territorialPlan,territorialContext,activeCost,admitView}=planner;
@@ -19,6 +19,9 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   const temporalReuse={countryPreparationsSkipped:0,physicalPreparationsSkipped:0,unchangedGeometryTransitions:0,preparedPairReuses:0};
   let preparedDate=null,prefetchTerritoryPlan=null,prefetchPhysical=null,publishedPhysical=null,publishedBase=null,basePrepared=null,pendingView=null,physical=null;
   let publishedPlanRevision=0,features=null,territories=baseTerritories,activeSlots=new Set(baseTerritories.slots);
+  let pendingViewOptional=false,viewportDemand='unknown',publishedLodContext=null,publishedLods=0;
+  const lodVisitContext=()=>JSON.stringify([state.timelineCursor,territories.key,physical?.spec.identity]);
+  const navigationRequests={starts:0,requiredStarts:0,marginStarts:0,retained:0,superseded:0,completed:0,cachedOnly:0,synchronousLodPairs:0,synchronousRevisitPairs:0,cachedMarginPairs:0,revisitMarginSkips:0};
   let activeSlotByKey=new Map(baseTerritories.slots.map(slot=>[refs[slot].key,slot]));
   const baseWithinAdmission=(candidate,admission)=>candidate?.context===admission.context&&globeChunkSetContains(candidate.plan,admission.base);
   const physicalWithinAdmission=(candidate,admission)=>candidate&&physicalAssets.covers(candidate.plan,admission.physical);
@@ -49,7 +52,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   }
   function preparePair(admission,reused,{signal,priority=20}){
     return Promise.all([
-      reused.base??territorialAssets.prepare(admission.base,{signal,priority,reuseParts:[publishedBase?.parts,basePrepared?.parts,preparedDate?.base.parts]}).then(parts=>({plan:admission.base,parts,context:admission.context})),
+      reused.base??territorialAssets.prepare(admission.base,{signal,priority}).then(parts=>({plan:admission.base,parts,context:admission.context})),
       reused.physical??physicalAssets.prepare(admission.physical,{signal,priority}),
     ]);
   }
@@ -216,11 +219,50 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   function coversViewport(target,required){
     return target.context===required.context&&globeChunkSetContains(target.base,required.base)&&physicalAssets.covers(target.physical,required.physical);
   }
+  const sameViewportContext=(a,b)=>a.context===b.context&&a.physical.spec.identity===b.physical.spec.identity&&a.physical.lod===b.physical.lod;
   function discardObsoleteViewportPreparation(coverage){
-    if(!pendingView||coversViewport(pendingView,coverage))return false;
-    cancelRequest('view-geometry');pendingView=null;retainCpuResources();return true;
+    viewportDemand='covered';
+    if(!pendingView)return false;
+    if(coversViewport(pendingView,coverage)||pendingViewOptional&&sameViewportContext(pendingView,coverage)){
+      navigationRequests.retained++;return false;
+    }
+    // A truly obsolete required pose must not block or replace the current
+    // resident view. Its shared packets remain in the existing cache.
+    cancelRequest('view-geometry');pendingView=null;pendingViewOptional=false;
+    navigationRequests.superseded++;retainCpuResources();return true;
   }
-  function ensureViewportGeometry(admission,retained){
+  function noteViewportUnplanned(){viewportDemand='unknown';}
+  function isRevisitCoverage(admission){
+    const {ready,framePreserved,temporalPending,publishedMonth,acceptedTerritories}=readFrame();
+    const epoch=readVisitEpoch();
+    return !!admission&&epoch>0&&ready&&!framePreserved&&!temporalPending&&
+      publishedMonth===state.timelineCursor&&acceptedTerritories===territories&&
+      admission.physical?.spec.identity===physical?.spec.identity&&
+      territorialAssets.wasPublishedBefore?.(admission.base,epoch)===true&&
+      physicalAssets.wasPublishedBefore?.(admission.physical,epoch)===true;
+  }
+  // Borrow only a complete cached pair. Lease both halves before releasing
+  // a pending request; never use partial results or retain a second CPU copy.
+  function adoptCachedPair(target){
+    if(!territorialAssets.prepareCached||!physicalAssets.prepareCached)return false;
+    const reused=reusePair(target);
+    const parts=reused.base?.parts??territorialAssets.prepareCached(target.base);
+    const water=parts&&(reused.physical??physicalAssets.prepareCached(target.physical));
+    if(!parts||!water)return false;
+    const nextBase=reused.base??{plan:target.base,parts,context:target.context};
+    const changed=basePrepared!==nextBase||physical!==water;
+    basePrepared=nextBase;physical=water;
+    if(changed)onPickingChanged();
+    viewFailures.clear();
+    const obsolete=!!pendingView;
+    pendingView=null;pendingViewOptional=false;retainCpuResources();
+    if(!reused.base)territorialAssets.claimCached?.(target.base);
+    if(!reused.physical)physicalAssets.claimCached?.(water);
+    if(obsolete){cancelRequest('view-geometry');navigationRequests.superseded++;}
+    return true;
+  }
+  function ensureViewportGeometry(admission,retained,{cacheOnlyMargins=false}={}){
+    viewportDemand='needed';
     const covered=baseWithinAdmission(basePrepared,admission)&&physicalWithinAdmission(physical,admission);
     const {ready,framePreserved,temporalPending}=readFrame();
     if(covered&&(!ready||framePreserved||temporalPending))return true;
@@ -230,40 +272,85 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
     const hasCoverage=covered||Boolean(retained);
     const target=hasCoverage?admission.margin:admission;
     const key=planKey(target);
+    const lodTransition=ready&&!framePreserved&&!temporalPending&&publishedPhysical&&publishedPhysical.plan.lod!==admission.lod;
+    // The same cache-only adoption works for same-tier revisits as well
+    // as LOD handovers. Never wait for a speculative margin to publish the
+    // exact required viewport, even when only that exact plan is cached.
+    if(ready&&!framePreserved&&!temporalPending&&!hasCoverage&&
+        (!pendingView||planKey(pendingView)!==key)&&adoptCachedPair(admission)){
+      if(lodTransition)navigationRequests.synchronousLodPairs++;
+      else navigationRequests.synchronousRevisitPairs++;
+      return true;
+    }
+    if(cacheOnlyMargins&&hasCoverage){
+      // A covered revisit may extend its guard using existing packets,
+      // but may not request fresh data just to extend an optional margin.
+      for(const cachedTarget of [...new Set([admission.margin,admission.guard])]){
+        if(cachedTarget!==admission&&cachedTarget?.base&&
+            !cachedTarget.memoryOverBudget&&adoptCachedPair(cachedTarget)){
+          navigationRequests.cachedMarginPairs++;
+          return true;
+        }
+      }
+      discardObsoleteViewportPreparation(admission);
+      navigationRequests.revisitMarginSkips++;
+      return covered;
+    }
+    // Keep one bounded compatible optional plan until it finishes, while
+    // the current view is covered. Required coverage can still supersede
+    // it immediately with an exact consumer of the same packet reads.
+    if(hasCoverage&&pendingView&&pendingViewOptional&&sameViewportContext(pendingView,target)){
+      navigationRequests.retained++;return covered;
+    }
     if(pendingView&&coversViewport(pendingView,admission)){
       if(!hasCoverage&&planKey(pendingView)===key){
         territorialAssets.promote(admission.base,25);physicalAssets.promote(admission.physical,25);
-        return covered;
+        navigationRequests.retained++;return covered;
       }
-      if(hasCoverage&&coversViewport(pendingView,guard))return covered;
+      if(hasCoverage&&coversViewport(pendingView,guard)){navigationRequests.retained++;return covered;}
     }
     // Start a required-only consumer immediately on coverage loss. Shared
     // packet loads are joined before the previous request is aborted.
 
     if(!viewFailures.allow(key,!covered&&!retained))return covered;
+    if(pendingView)navigationRequests.superseded++;
     const controller=startRequest('view-geometry'),epoch=readGeneration(),source=territories;
-    pendingView=target;retainCpuResources();
+    pendingView=target;pendingViewOptional=hasCoverage;retainCpuResources();
+    navigationRequests.starts++;
+    if(hasCoverage)navigationRequests.marginStarts++;else navigationRequests.requiredStarts++;
     const priority=hasCoverage?5:20;
     preparePair(target,reusePair(target),{signal:controller.signal,priority}).then(([nextBase,nextWater])=>{
       if(!requestCurrent('view-geometry',controller)||readGeneration()!==epoch||territories!==source)return;
       // Never replace a complete prepared pair with an obsolete viewport
       // result. The next frame will plan against the current catalog.
       const latest=readFrame().lastAdmission;
-      if(latest&&(!baseWithinAdmission(nextBase,latest)||!physicalWithinAdmission(nextWater,latest)))return;
+      navigationRequests.completed++;
+      // The fast resident path certifies coverage without updating
+      // lastAdmission. A completed old margin must never replace it.
+      if(viewportDemand!=='needed'||!latest||!baseWithinAdmission(nextBase,latest)||!physicalWithinAdmission(nextWater,latest)){
+        navigationRequests.cachedOnly++;return;
+      }
       basePrepared=nextBase;physical=nextWater;onPickingChanged();viewFailures.clear();
       invalidate('three-geometry-ready');
     }).catch(cause=>{
       if(!requestCurrent('view-geometry',controller))return;
       controller.abort();
-      const required=readFrame().lastAdmission??admission;
+      const required=readFrame().lastAdmission;
+      if(!required||viewportDemand!=='needed')return;
       const fatal=planKey(target)===planKey(required)&&!publishedCoverage(required)&&
         !(baseWithinAdmission(basePrepared,required)&&physicalWithinAdmission(physical,required));
+      if(!fatal&&key!==planKey(required.margin??required))return;
       const result=viewFailures.fail(key,fatal,cause);
       if(fatal){if(!recoverGeometryPressure(cause))failMapPreparation(cause);}
       else if(result==='permanent')reportOptionalError(cause,'주변 지도 형상을 불러오지 못했습니다.','PL-THREE-GEOMETRY');
       invalidate('three-geometry-recheck');
     }).finally(()=>{
-      if(requests.get('view-geometry')===controller){pendingView=null;retainCpuResources();}
+      if(requests.get('view-geometry')===controller){
+        pendingView=null;pendingViewOptional=false;retainCpuResources();
+        // Reconsider the latest demand once, even when only the shared
+        // decoded cache was warmed. Never spin a blocked animation frame.
+        if(viewportDemand!=='covered')invalidate('three-geometry-settled');
+      }
       finishRequest('view-geometry',controller);
     });
     return covered;
@@ -271,17 +358,23 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   function publish(draw,first){
     if(publishedPhysical===draw.physical&&publishedBase===draw.basePrepared&&!first)return false;
     publishedPhysical=draw.physical;publishedBase=draw.basePrepared;publishedPlanRevision++;
+    const epoch=readVisitEpoch(),context=lodVisitContext();
+    if(publishedLodContext!==context){publishedLodContext=context;publishedLods=0;}
+    if(Number.isInteger(publishedPhysical.plan.lod))publishedLods|=1<<publishedPhysical.plan.lod;
+    territorialAssets.markPublished?.(publishedBase.plan,epoch);
+    physicalAssets.markPublished?.(publishedPhysical.plan,epoch);
     prefetchTerritoryPlan=null;
     if(prefetchPhysical?.key===publishedPhysical?.plan.key)prefetchPhysical=null;
     return true;
   }
-  function clearPending(){preparedDate=null;prefetchTerritoryPlan=prefetchPhysical=pendingView=null;}
+  function clearPending(){preparedDate=null;prefetchTerritoryPlan=prefetchPhysical=pendingView=null;pendingViewOptional=false;viewportDemand='unknown';}
   function restorePublished(){basePrepared=publishedBase;physical=publishedPhysical;paint.markHydroStyle();retainCpuResources();}
-  function dispose(){preparedDate=null;features=basePrepared=publishedBase=pendingView=physical=publishedPhysical=null;temporalInputs.reset();}
+  function dispose(){clearPending();features=basePrepared=publishedBase=physical=publishedPhysical=null;temporalInputs.reset();}
   return Object.freeze({get territories(){return territories;},get activeSlots(){return activeSlots;},get activeSlotByKey(){return activeSlotByKey;},
-    get features(){return features;},get basePrepared(){return basePrepared;},get physical(){return physical;},get pendingView(){return pendingView;},
+    get features(){return features;},get basePrepared(){return basePrepared;},get physical(){return physical;},get pendingView(){return pendingView;},get requiredPending(){return !!pendingView&&!pendingViewOptional;},
     get publishedBase(){return publishedBase;},get publishedPhysical(){return publishedPhysical;},get publishedPlanRevision(){return publishedPlanRevision;},
-    preparePhysicalContext,prepareDatedTerritories,initialPreviewPair,setTerritorialFeatures,releasePreparedStartupResources,ensureViewportGeometry,publishedCoverage,discardObsoleteViewportPreparation,
-    retainCpuResources,publish,clearPending,clearPendingView:()=>{pendingView=null;},restorePublished,clearFeatures:()=>{features=null;},
-    resetTemporal:()=>temporalInputs.reset(),temporalStats:()=>({...temporalStats,...temporalReuse}),dispose});
+    preparePhysicalContext,prepareDatedTerritories,initialPreviewPair,setTerritorialFeatures,releasePreparedStartupResources,ensureViewportGeometry,publishedCoverage,isRevisitCoverage,
+    hasPublishedLod:lod=>publishedLodContext===lodVisitContext()&&Boolean(publishedLods&(1<<lod)),discardObsoleteViewportPreparation,noteViewportUnplanned,
+    retainCpuResources,publish,clearPending,clearPendingView:()=>{pendingView=null;pendingViewOptional=false;viewportDemand='unknown';},restorePublished,clearFeatures:()=>{features=null;},
+    resetTemporal:()=>temporalInputs.reset(),temporalStats:()=>({...temporalStats,...temporalReuse}),navigationRequestStats:()=>({...navigationRequests,pendingOptional:!!pendingView&&pendingViewOptional}),dispose});
 }
