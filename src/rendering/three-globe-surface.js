@@ -148,6 +148,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     drawInitialGlobe,releaseInitialGlobe,reducedMotion,beginGpuFrame,noteGpuFrame:gpuFrameBudget.noteFrame,
     prepareGpuPair:geometry.prepareGpuPair,prepareGpuLookaheadItem:geometry.prepareGpuLookaheadItem,
     commitGpuActivations:geometry.commitGpuActivations,cancelGpuActivations:geometry.cancelGpuActivations,commitGpuPublication:geometry.commitGpuPublication,
+    observeLodPublication:geometry.observeLodPublication,clearLodRetention:geometry.clearLodRetention,
     gpuFrameStats:()=>({...gpuFrameBudget.stats(),preparation:gpuPreparation.stats(),size:deferredSize.stats()}),hasDeferredGpuWork:gpuFrameBudget.hasDeferred,gpuLookaheadStats:gpuFrameBudget.speculativeStats,
     canRunMotionGpuLookahead:gpuFrameBudget.canRunMotionSpeculative,setPalette,setCountryPaint:paint.setCountryPaint,restoreCountryPaint,
     setHydroPaint:paint.setHydroPaint,installGraticule:geometry.installGraticule,hasGraticule:geometry.hasGraticule,

@@ -302,3 +302,81 @@ test('continuous slow cadence triggers reduction while short CPU submit alone do
   assert.equal(budget.stats().timing.nextScale,.8);
   assert.equal(budget.stats().timing.downshifts,1);
 });
+
+test('adjacent LOD retention has no effect on canonical zoom thresholds',async()=>{
+  const {selectGlobeLod,nearGlobeLodBoundary}=await import('../../../src/rendering/globe-lod.js');
+  for(const [from,to] of [[0,1],[1,2]]){
+    let lo=-2,hi=22;
+    for(let i=0;i<48;i++){const mid=(lo+hi)/2;if(selectGlobeLod({zoom:mid})<to)lo=mid;else hi=mid;}
+    const boundary=hi;
+    assert.equal(selectGlobeLod({zoom:boundary-.1}),from);
+    assert.equal(selectGlobeLod({zoom:boundary+.1}),to);
+    assert.equal(nearGlobeLodBoundary({zoom:boundary-.1,lod:from,adjacentLod:to}),true);
+    assert.equal(nearGlobeLodBoundary({zoom:boundary+.1,lod:to,adjacentLod:from}),true);
+    assert.equal(nearGlobeLodBoundary({zoom:boundary+.1,lod:to,adjacentLod:from,enabled:false}),false);
+    assert.equal(nearGlobeLodBoundary({zoom:boundary-.8,lod:from,adjacentLod:to}),false);
+  }
+});
+test('temporary LOD standby priority expires and never prevents required reclaim',()=>{
+  let time=0;
+  const ledger=createRenderResidencyBudget(100,{now:()=>time}),victims=[];
+  const row=(key,extraBytes,lastUsed,retentionUntil=0)=>ledger.set(key,{extraBytes,lastUsed,evictionPriority:2,
+    retentionPriority:3,retentionUntil,evict:()=>victims.push(key)});
+  ledger.set('active',{extraBytes:40,protected:true});
+  row('adjacent',20,0,2000);row('ordinary',20,1);row('other',20,2);
+  const a=ledger.reserve(20,{kind:'required'});
+  assert.deepEqual(victims,['ordinary']);a();
+  time=2001;
+  const b=ledger.reserve(20,{kind:'required'});assert.deepEqual(victims,['ordinary']);b();
+  const c=ledger.reserve(40,{kind:'required'});assert.deepEqual(victims,['ordinary','adjacent']);c();
+  row('adjacent-again',20,3,4000);
+  const full=ledger.reserve(60,{kind:'required'});
+  assert.ok(victims.includes('adjacent-again'));assert.equal(ledger.pressure().protectedBytes,40);
+  full();ledger.dispose();
+});
+test('published adjacent GPU batches stay reclaimable and reverse without creation or upload',async()=>{
+  const THREE=await import('three');
+  const {createThreeGlobeGeometry}=await import('../../../src/rendering/three-globe-geometry.js');
+  const {selectGlobeLod}=await import('../../../src/rendering/globe-lod.js');
+  let time=0,lo=-2,hi=22;
+  for(let i=0;i<48;i++){const mid=(lo+hi)/2;if(selectGlobeLod({zoom:mid})===0)lo=mid;else hi=mid;}
+  const boundary=hi;
+  const residency=createRenderResidencyBudget(320*1024*1024,{now:()=>time}),scene=new THREE.Scene(),noop=()=>{};
+  const budget=createGlobeGpuFrameBudget(),uploads=[];
+  const geometry=createThreeGlobeGeometry(THREE,{scene,renderer:{info:{memory:{geometries:0,textures:0}}},
+    context:{getContextAttributes:()=>({antialias:false})},palette:{ocean:'#000000',defaultLand:'#ffffff',strokes:{country:{width:1},river:{width:1}}},
+    countryCount:1,maxPointTextureSize:2048,cacheBudget:{pendingBytes:32*1024*1024,totalRenderBytes:320*1024*1024},
+    cameraUniforms:{},viewport:{},margin:{value:.5},paint:{countryUniforms:{},borderUniforms:{},hydroUniforms:{},hydroStyles:[],
+      setHiddenBorders:noop,setWaterMeshes:noop},residency,gpuFrameBudget:budget,now:()=>time,
+    gpuPreparation:{revision:()=>0,prepare(mesh){uploads.push(mesh);return true;}},onOptionalError:assert.fail});
+  const make=(key,lod)=>[{...descriptor(key),lod,mesh:{packet:{positions:new Float32Array(9),residuals:new Float32Array(9),
+    indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(0,0,0),spatial:{count:1,rootBounds:[0,0,0,1,1,1]}}}}];
+  const a=make('a',0),b=make('b',1),physical={waters:[],lakes:[],riverChunks:[]};
+  const state=(lod,context='world')=>({enabled:true,lod,context,zoom:boundary+(lod===0?-.1:.1)});
+  function publish(id,rows,lod,context='world'){
+    budget.beginFrame(id);assert.equal(geometry.prepareGpuPair(null,rows,physical),true);
+    geometry.commitGpuActivations();geometry.commitGpuPublication(state(lod,context));geometry.trimResidency();
+  }
+  try{
+    publish(1,a,0);const protectedBefore=residency.pressure().protectedBytes;
+    publish(2,b,1);
+    assert.equal(geometry.cacheStats().lodRetention.entries,1);
+    assert.equal(geometry.cacheStats().lodRetention.lod,0);
+    assert.equal(residency.pressure().protectedBytes,protectedBefore,'old tier is not pinned');
+    assert.equal(geometry.cacheStats().activeSpatialResources,1);
+    time=100;publish(3,a,0);
+    assert.equal(budget.stats().creates,0);assert.equal(uploads.length,2);
+    assert.equal(geometry.cacheStats().lodRetention.hits,1);
+    assert.equal(geometry.cacheStats().lodRetention.lod,1);
+    time=2200;geometry.trimResidency();
+    assert.equal(geometry.cacheStats().lodRetention.entries,0);
+    publish(4,b,1);
+    assert.equal(geometry.cacheStats().lodRetention.hits,1,'expired preference is not a retention hit');
+    geometry.observeLodPublication({...state(1),zoom:boundary+.8});
+    assert.equal(geometry.cacheStats().lodRetention.entries,0);
+    publish(5,a,0,'different-history');
+    assert.equal(geometry.cacheStats().lodRetention.entries,0);
+    geometry.clearLodRetention();
+    assert.equal(geometry.cacheStats().lodRetention.entries,0);
+  }finally{geometry.dispose();residency.dispose();}
+});
