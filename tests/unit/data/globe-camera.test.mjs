@@ -246,3 +246,96 @@ test('pointer gestures settle on elapsed time even after a long deferred render'
  send('pointerdown',450,325);send('pointerup',450,325);
  assert.deepEqual(events.filter(row=>typeof row==='string'),['start','end','start','end','click']);
 });
+
+test('moving label layout reprojects the prior winners without another spatial scan or text measurement',async()=>{
+  const {createGlobeLabelLayoutCadence,orderGlobeLabels,GLOBE_MOTION_LABEL_LAYOUT_MS}=await import('../../../src/rendering/three-globe-labels.js');
+  const rows=orderGlobeLabels([
+    {key:'country',atlasKey:'country',coordinate:[0,0],area:.01,shortSide:30,width:90,height:45,ref:{key:'country'}},
+    {key:'small',atlasKey:'small',coordinate:[0,0],area:.001,shortSide:5,width:90,height:45},
+    {key:'city',atlasKey:'city',place:true,priority:2,coordinate:[5,0],width:56,height:56,ref:{key:'city'}},
+    {key:'hidden',atlasKey:'hidden',place:true,priority:1,coordinate:[180,0],width:56,height:56},
+  ]);
+  let time=0,scans=0,measures=0;
+  const cadence=createGlobeLabelLayoutCadence({now:()=>time});
+  const cameraAt=lon=>createGlobeCamera({center:[lon,0],zoom:4},viewport);
+  const args={width:viewport.width,height:viewport.height,revision:1,candidateLimit:768,moving:true,
+    totalCandidates:rows.length,readVisible:()=>{scans++;return rows;},ready:()=>true,
+    measureLabel:row=>{measures++;return row;},previous:new Set()};
+  const a=cadence.update({...args,camera:cameraAt(0)});
+  assert.deepEqual(a.layout.map(row=>row.key),['country','city']);
+  const measured=measures;
+  time=16;
+  const b=cadence.update({...args,camera:cameraAt(.3),previous:new Set(['country','city'])});
+  assert.equal(b.stats.layoutMode,'reproject');
+  assert.equal(scans,1);assert.equal(measures,measured);
+  assert.equal(b.stats.projectedCandidates,2);assert.equal(b.stats.candidateChecksSaved,2);
+  assert.notEqual(b.layout[0].left,a.layout[0].left);
+  assert.equal(b.layout[0].left+b.layout[0].right,2*cameraAt(.3).projectVisibleCoordinate([0,0])[0]);
+  assert.notEqual(b.hitGrid.cells,a.hitGrid.cells,'published pick snapshots retain their own grid');
+  time=GLOBE_MOTION_LABEL_LAYOUT_MS;
+  assert.equal(cadence.update({...args,camera:cameraAt(.6)}).stats.layoutMode,'full');
+  assert.equal(scans,2);
+});
+test('moving label reuse checks current overlap, zoom visibility, atlas availability and screen clipping',async()=>{
+  const {createGlobeLabelLayoutCadence}=await import('../../../src/rendering/three-globe-labels.js');
+  const candidates=[
+    {key:'a',atlasKey:'a',place:true,coordinate:[0,0],width:56,height:56,maxZoom:4.1},
+    {key:'b',atlasKey:'b',place:true,coordinate:[1,0],width:56,height:56},
+    {key:'c',atlasKey:'c',place:true,coordinate:[2,0],width:56,height:56},
+    {key:'d',atlasKey:'d',place:true,coordinate:[3,0],width:56,height:56},
+  ];
+  let time=0,scans=0;
+  const cadence=createGlobeLabelLayoutCadence({now:()=>time});
+  const fake=(zoom,positions)=>({view:{zoom},frame:{eye:[2,0,0]},projectVisibleCoordinate:([lon])=>[positions[lon],64]});
+  const args={width:128,height:128,revision:1,moving:true,totalCandidates:4,readVisible:()=>{scans++;return candidates;},
+    ready:()=>true,measureLabel:row=>row,previous:new Set()};
+  const first=cadence.update({...args,camera:fake(4,[16,48,80,112])});
+  assert.equal(first.layout.length,4);
+  time=16;
+  const next=cadence.update({...args,camera:fake(4.15,[16,48,53,1]),ready:key=>key!=='c'});
+  assert.equal(next.stats.layoutMode,'reproject');
+  assert.deepEqual(next.layout.map(row=>row.key),['b']);
+  assert.equal(scans,1);
+  time=32;
+  const restored=cadence.update({...args,camera:fake(4,[16,48,80,112])});
+  assert.deepEqual(restored.layout.map(row=>row.key),['a','b','c','d'],'temporary suppression does not shrink the seed');
+  const collision=cadence.update({...args,camera:fake(4,[16,48,53,112])});
+  assert.deepEqual(collision.layout.map(row=>row.key),['a','b','d']);
+});
+test('label content, viewport, zoom band, quality and settled frames force an immediate full layout',async()=>{
+  const {createGlobeLabelLayoutCadence}=await import('../../../src/rendering/three-globe-labels.js');
+  const cadence=createGlobeLabelLayoutCadence({now:()=>1});
+  const pose=zoom=>createGlobeCamera({center:[0,0],zoom},viewport);
+  let scans=0;
+  const args={camera:pose(4),width:900,height:650,revision:1,candidateLimit:10,moving:true,
+    totalCandidates:0,readVisible:()=>{scans++;return [];},ready:()=>true,previous:new Set()};
+  assert.equal(cadence.update(args).stats.layoutMode,'full');
+  assert.equal(cadence.update(args).stats.layoutMode,'reproject');
+  for(const change of [{revision:2},{width:800},{candidateLimit:4},{camera:pose(4.3)},{moving:false},{requireComplete:true}]){
+    cadence.reset();cadence.update(args);
+    assert.equal(cadence.update({...args,...change}).stats.layoutMode,'full');
+  }
+  cadence.reset();
+  cadence.update({...args,camera:pose(2.99)});
+  assert.equal(cadence.update({...args,camera:pose(3.01)}).stats.layoutMode,'full');
+  assert.ok(scans>0);
+});
+test('label batch position changes upload only the position texel, preserving atlas coordinates',async()=>{
+  const {writeGlobeLabelBatchRows,mergeLabelTextureRects}=await import('../../../src/rendering/three-globe-labels.js');
+  const values=new Float32Array(16),keys=[],dirty=[];
+  const write=rows=>writeGlobeLabelBatchRows(values,keys,rows,0,rows.length,(x,y,width,height)=>dirty.push({x,y,width,height}));
+  const rows=[
+    {key:'a',left:10,top:20,right:30,bottom:40,uv:[.1,.2,.3,.4]},
+    {key:'b',left:50,top:60,right:70,bottom:80,uv:[.5,.6,.7,.8]},
+  ];
+  write(rows);dirty.length=0;
+  write(rows.map(row=>({...row,left:row.left+1,right:row.right+1})));
+  assert.deepEqual(dirty,[{x:0,y:0,width:1,height:2}]);
+  assert.deepEqual(keys,['a','b']);
+  dirty.length=0;
+  const moved=rows.map(row=>({...row,left:row.left+1,right:row.right+1}));
+  write(moved);assert.deepEqual(dirty,[]);
+  write([moved[0],{...moved[1],key:'c',uv:[.2,.3,.4,.5]}]);
+  assert.deepEqual(mergeLabelTextureRects(dirty),[{x:1,y:1,width:1,height:1}]);
+  assert.deepEqual(keys,['a','c']);
+});
