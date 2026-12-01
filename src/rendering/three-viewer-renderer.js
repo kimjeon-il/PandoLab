@@ -14,7 +14,7 @@ import { createGlobeLabelContent } from './globe-label-content.js';
 import { PLACE_DISPLAY_ZOOM_FLOOR } from '../map/map-display-zoom.js';
 import { createGlobeCamera } from './globe-camera.js';
 import { createGlobeViewPlanner, catalogCovers } from './globe-view-planner.js';
-import { createGlobeNavigationFrame, residentLodTransitionPose } from './globe-navigation-frame.js';
+import { createGlobeNavigationFrame, residentNavigationPose } from './globe-navigation-frame.js';
 import { createGlobeCatalogReader, createGlobeHistorySource } from './globe-catalog-reader.js';
 import { COUNTRY_LABEL_MIN_ZOOM } from './three-globe-labels.js';
 import { createGlobeTerritorialAssets, createGlobePlanFailures, globeChunkSetContains } from './globe-view-mesh-assets.js';
@@ -82,7 +82,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   let view = {center:[15, 12], zoom:2, bearing:0, pitch:0, roll:0};
   const navigation=createGlobeNavigationFrame();
   const isNavigationMoving=()=>input.isMoving()||navigation.isPending(lastCamera);
-  let settleNavigation=false,transitionPreview=null,transitionPoseProbe=null,visitEpoch=0;
+  let settleNavigation=false,transitionPreview=null,visitEpoch=0;
   const readyState = () => ({mapReady:ready&&!draftVisible, status:error||failedViewport?'error':ready&&!draftVisible?'ready':'loading'});
   const presentation = createMapPresentationSession({getGeneration:() => generation, getContextRevision:() => contextRevision,
     isDisposed:() => disposed, getReadiness:readyState, invalidateFrame:invalidate, prepareContentKey:async(rows, isCurrent) => {
@@ -208,7 +208,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       // pixels. Keep canonical readiness/picking certification separate.
       cancelRequest('pick-click');cancelRequest('pick-hover');pickingRevision++;
     }
-    if(result.navigationDeferred)navigation.defer(camera);
+    if(result.navigationDeferred){if(!result.recoveryPreview)navigation.defer(camera);}
     else if(result.deferred){
       navigation.abandonWait();
       if(settleNavigation&&!input.isMoving())finishNavigationInteraction();
@@ -521,40 +521,48 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   function validTransitionPreview(){
     return !!transitionPreview&&ready&&!draftVisible&&!lost&&!disposed&&transitionPreview.generation===generation&&transitionPreview.contextRevision===contextRevision&&transitionPreview.viewport===viewport;
   }
-  function prepareResidentTransition(target){
-    if(!lodEnabled||!navigation.isPending(lastCamera)||!canRetainPublishedWorld()||pressureRecovery.active()||
-      globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches||
-      lastFrame?.size.width!==viewport.width||lastFrame?.size.height!==viewport.height||lastFrame?.dpr!==viewport.dpr)return null;
-    const publishedBase=geometry.publishedBase,publishedPhysical=geometry.publishedPhysical,lod=publishedPhysical.plan.lod;
-    const presented=validTransitionPreview()?transitionPreview.camera:lastCamera;
-    const anchor=input.transitionAnchor();
-    // Repeated GPU/data wakeups for an unchanged target must not repeat
-    // the boundary search and cursor-anchor solve.
-    if(transitionPoseProbe?.presented!==presented||transitionPoseProbe.target!==target||
-      transitionPoseProbe.viewport!==viewport||transitionPoseProbe.lod!==lod||transitionPoseProbe.anchor!==anchor){
-      transitionPoseProbe={presented,target,viewport,lod,anchor,bridge:residentLodTransitionPose({presented,target,lod,enabled:lodEnabled,anchor})};
-    }
-    const bridge=transitionPoseProbe.bridge;
-    if(!bridge)return null;
-    // The preview planner is independent from the real target admission.
-    // Cache-only lookups cannot fetch pages, change the current catalog,
-    // acquire a CPU lease, cancel a pending pair, or activate a GPU mesh.
-    return atLookahead(bridge,viewport,()=>{
-      const identity=publishedPhysical.spec.identity,territories=geometry.territories;
+  function canPreviewNavigation(){
+    return navigation.isPending(lastCamera)&&canRetainPublishedWorld()&&!pressureRecovery.active()&&
+      !residency.isUnderPressure()&&!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches&&
+      lastFrame?.size.width===viewport.width&&lastFrame?.size.height===viewport.height&&lastFrame?.dpr===viewport.dpr;
+  }
+  // The preview planner is independent from the real target admission.
+  // Cache-only proofs cannot fetch pages, activate a catalog, acquire a CPU
+  // lease, cancel a pending pair, or change the exact requested camera.
+  function previewCoverage(pose,preparedBase,preparedPhysical){
+    const lod=preparedPhysical.plan.lod;
+    if(selectGlobeLod({zoom:pose.view.zoom,enabled:lodEnabled})!==lod)return null;
+    return atLookahead(pose,viewport,()=>{
+      const identity=preparedPhysical.spec.identity,territories=geometry.territories;
       const needed=lookaheadPlanner.catalogRequest(territories,identity,null,0);
       const selection=catalog.peekSelection(needed);
       if(!selection||!catalogCovers(selection,needed))return null;
       const context=lookaheadPlanner.territorialContext(territories,null,lod);
       const base=lookaheadPlanner.territorialPlan(territories,0,null,lod,selection);
       const water=lookaheadPlanner.physicalPlan(identity,0,null,lod,selection);
-      if(context!==publishedBase.context||!globeChunkSetContains(publishedBase.plan,base)||!physicalAssets.covers(publishedPhysical.plan,water))return null;
-      return {camera:bridge,admission:{lod,selection,limits:globeMemoryLimits(cacheBudget,{otherBytes:history.bytes+selection.bytes})}};
+      if(context!==preparedBase.context||!globeChunkSetContains(preparedBase.plan,base)||!physicalAssets.covers(preparedPhysical.plan,water))return null;
+      return {lod,selection,limits:globeMemoryLimits(cacheBudget,{otherBytes:history.bytes+selection.bytes})};
     });
+  }
+  const makePreviewCamera=pose=>createGlobeCamera(pose,viewport);
+  const presentedNavigationCamera=()=>validTransitionPreview()?transitionPreview.camera:lastCamera;
+  function prepareResidentTransition(target){
+    if(!canPreviewNavigation())return null;
+    const base=geometry.publishedBase,physical=geometry.publishedPhysical;
+    return residentNavigationPose({presented:presentedNavigationCamera(),target,lod:physical.plan.lod,enabled:lodEnabled,
+      anchor:input.transitionAnchor(),makeCamera:makePreviewCamera,covers:pose=>previewCoverage(pose,base,physical)});
+  }
+  function prepareNavigationRecovery(base,physical){
+    if(!navigation.recoveryNeeded||!canPreviewNavigation())return null;
+    // Pair identity is stable while it is active. If preparation replaces
+    // that pair mid-animation, prefer the exact target instead of restarting.
+    return navigation.recoveryPose({presented:presentedNavigationCamera(),makeCamera:makePreviewCamera,
+      covers:pose=>previewCoverage(pose,base,physical),pair:physical});
   }
   const drawing=createGlobeFrameRenderer({spec,state,geometry,planner,catalog,requests,paint,styles,outlines,labelFont,labelContent,presentation,input:{...input,isMoving:isNavigationMoving},metrics,residency,pressureRecovery,readLabelLimit:labelCandidateLimit,
     optionalFaults,optionalWork,load,readContext:()=>({surface,camera,viewport,view,generation,contextRevision,lost,ready,error,disposed,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved}),
     readOptionalBlocked:()=>optionalPressureBlocked,setOptionalBlocked:value=>{optionalPressureBlocked=value;},
-    checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,prepareResidentTransition,bordersNeeded,reportError,reportOptionalError ,
+    checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,prepareResidentTransition,prepareNavigationRecovery,bordersNeeded,reportError,reportOptionalError ,
     recoverGeometryPressure,failMapPreparation,reconcileResidency,invalidate,onDraftRendered:()=>{draftVisible=true;},onPickingChanged:()=>{pickingChanged=true;}});
   function detailStats(){
     const rows=acceptedRiverChunks,segments=rows.reduce((sum,row)=>sum+row.packet.count,0);
@@ -617,7 +625,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     const first = !ready;
     let planChanged=false;
     if (!presentation.commitVisualFrame(frame, () => {
-      ready = true;draftVisible=false;navigationFallback=false;lastFrame = frame; lastCamera = draw.camera;transitionPreview=null;transitionPoseProbe=null;
+      ready = true;draftVisible=false;navigationFallback=false;lastFrame = frame; lastCamera = draw.camera;transitionPreview=null;
       acceptedTerritories = draw.territories; acceptedPhysical = draw.physical; acceptedRiverChunks = draw.riverChunks;
       // Pixel publication and picking are different responsibilities. If
       // an index fails, withdraw picking; never certify stale hit coverage.

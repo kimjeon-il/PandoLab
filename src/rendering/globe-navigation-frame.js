@@ -38,10 +38,46 @@ export function residentLodTransitionPose({presented,target,lod,enabled=true,anc
   return next;
 }
 
+const shortestAngle=(from,to)=>((to-from+540)%360)-180;
+const mix=(a,b,t)=>a+(b-a)*t;
+
+// These poses are presentation-only. They must never become input targets
+// or drive catalog/geometry admission. Interpolate wrapped angles along the
+// shortest path, including a crossing of the international date line.
+export function interpolateGlobeNavigationPose(from,to,t,makeCamera){
+  if(t<=0)return from;
+  if(t>=1)return to;
+  const a=from.view,b=to.view;
+  const angle=(x,y)=>x+shortestAngle(x,y)*t;
+  return makeCamera({...b,center:[angle(a.center[0],b.center[0]),mix(a.center[1],b.center[1],t)],
+    zoom:mix(a.zoom,b.zoom,t),bearing:angle(a.bearing,b.bearing),
+    pitch:mix(a.pitch,b.pitch,t),roll:angle(a.roll,b.roll)});
+}
+
+// Try at most four forward poses against the already complete active
+// pair. A failed proof must not load a page, change a lease or spin a frame.
+export function residentNavigationPose({presented,target,lod,enabled=true,anchor=null,makeCamera,covers}){
+  if(!presented||!target||samePose(presented,target)||
+      selectGlobeLod({zoom:presented.view.zoom,enabled})!==lod)return null;
+  const goal=selectGlobeLod({zoom:target.view.zoom,enabled})===lod?target:
+    residentLodTransitionPose({presented,target,lod,enabled,anchor});
+  if(!goal)return null;
+  for(const fraction of [1,.75,.5,.25]){
+    const camera=interpolateGlobeNavigationPose(presented,goal,fraction,makeCamera);
+    if(samePose(camera,presented)||selectGlobeLod({zoom:camera.view.zoom,enabled})!==lod)continue;
+    const admission=covers(camera);
+    if(admission)return {camera,admission};
+  }
+  return null;
+}
+
+export const GLOBE_NAVIGATION_RECOVERY_MS=100;
+
 export function createGlobeNavigationFrame(){
-  let target=null,blocked=null,interactive=false,recovering=false;
+  let target=null,blocked=null,interactive=false,recovering=false,recovery=null;
   let waits=0,skippedWaypoints=0,reusedPending=0,requests=0,duplicateRequests=0;
-  function reset(next=null){target=next;blocked=null;interactive=false;recovering=false;}
+  let recoveryStarts=0,recoverySteps=0,recoverySkips=0,recoveryInterruptions=0;
+  function reset(next=null){target=next;blocked=null;interactive=false;recovering=false;recovery=null;}
   function request(next,{gesture=false}={}){
     if(!gesture){reset(next);return;}
     if(samePose(target,next)){
@@ -49,6 +85,9 @@ export function createGlobeNavigationFrame(){
       return;
     }
     requests++;
+    // New real input always takes precedence over a presentation animation.
+    // A later genuine resource wait may start a new recovery.
+    if(recovery){recoveryInterruptions++;recovery=null;recovering=false;}
     if(blocked&&!samePose(blocked,next)){blocked=null;skippedWaypoints++;}
     target=next;interactive=true;
   }
@@ -62,18 +101,49 @@ export function createGlobeNavigationFrame(){
   function defer(pose){
     if(interactive&&pose&&samePose(target,pose)){blocked=target;recovering=true;waits++;}
   }
-  function abandonWait(){blocked=null;recovering=false;interactive=false;}
+  function abandonWait(){blocked=null;recovering=false;interactive=false;recovery=null;}
+  // Called only after the exact target pair is GPU-ready. The target stays
+  // unchanged for planning throughout the animation. A gap in coverage
+  // skips directly to the ready endpoint instead of requesting a waypoint.
+  function recoveryPose({presented,makeCamera,covers,now=performance.now(),enabled=true,pair=null}){
+    if(!interactive||!recovering||!target||!presented||samePose(presented,target)||!enabled)return null;
+    if(recovery?.done)return null;
+    const skip=()=>{recovery={done:true};recoverySkips++;return null;};
+    if(recovery&&recovery.pair!==pair)return skip();
+    const prove=camera=>{const admission=covers(camera);return admission?{camera,admission}:null;};
+    if(!recovery){
+      // The new tier/window may not cover the old pose. Begin at the first
+      // available interior sample, never at a different LOD or missing tile.
+      for(const fraction of [.125,.25,.5,.75]){
+        const camera=interpolateGlobeNavigationPose(presented,target,fraction,makeCamera);
+        const result=prove(camera);
+        if(result){
+          recovery={from:presented,fraction,at:now,pair,done:false};
+          recoveryStarts++;recoverySteps++;return result;
+        }
+      }
+      return skip();
+    }
+    const progress=Math.max(0,Math.min(1,(now-recovery.at)/GLOBE_NAVIGATION_RECOVERY_MS));
+    if(progress>=1){recovery.done=true;return null;}
+    const eased=progress*progress*(3-2*progress);
+    const fraction=recovery.fraction+(1-recovery.fraction)*eased;
+    const result=prove(interpolateGlobeNavigationPose(recovery.from,target,fraction,makeCamera));
+    if(!result)return skip();
+    recoverySteps++;return result;
+  }
   function accept(pose){
     const recoveringBefore=recovering;
     const pending=interactive&&!!target&&!samePose(pose,target);
-    if(!pending){blocked=null;interactive=false;recovering=false;}
+    if(!pending){blocked=null;interactive=false;recovering=false;recovery=null;}
     else recovering=true;
     return {pending,settled:recoveringBefore&&!pending};
   }
-  return Object.freeze({request,choose,defer,abandonWait,accept,reset,
-    get target(){return target;},
+  return Object.freeze({request,choose,defer,abandonWait,accept,reset,recoveryPose,
+    get target(){return target;},get recoveryNeeded(){return interactive&&recovering&&!recovery?.done;},
     isPending:last=>interactive&&!!target&&!samePose(last,target),
     stats:last=>({waits,requests,duplicateRequests,steps:0,reversals:0,reusedPending,skippedWaypoints,
+      recoveryStarts,recoverySteps,recoverySkips,recoveryInterruptions,
       pending:interactive&&!!target&&!samePose(last,target),
       blocked:blocked?.view??null,requested:target?.view??null,presented:last?.view??null})});
 }

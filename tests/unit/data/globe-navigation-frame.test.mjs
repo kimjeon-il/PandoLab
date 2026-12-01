@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createGlobeNavigationFrame,residentLodTransitionPose} from '../../../src/rendering/globe-navigation-frame.js';
+import {createGlobeNavigationFrame,residentLodTransitionPose,residentNavigationPose,GLOBE_NAVIGATION_RECOVERY_MS} from '../../../src/rendering/globe-navigation-frame.js';
 import {createGlobeCamera} from '../../../src/rendering/globe-camera.js';
 import {selectGlobeLod} from '../../../src/rendering/globe-lod.js';
 import {createGlobeFrameRenderer} from '../../../src/rendering/globe-frame-renderer.js';
@@ -114,7 +114,7 @@ test('LOD bridge submits the resident pose but never certifies it or cancels the
   const noop=()=>{},events=[],publishedBase={parts:[],plan:[]},publishedPhysical={plan:{lod,rows:[]},spec:{identity:'water'},riverChunks:[]};
   const nextBase={parts:[{}],plan:[]},nextPhysical={plan:{lod:targetLod,rows:[]},spec:{identity:'water'},riverChunks:[]};
   const territories={key:'base',view:null},selection={key:'next',context:{identity:'water'},historical:[],territorial:[],physical:[]},admission={lod:targetLod,selection,limits:{bytes:1000},cost:{bytes:0},margin:{cost:{bytes:0}},guardPadding:0};
-  let catalogReady=false,cpuReady=false,gpuReady=false,activePhysical=publishedPhysical,allowBridge=true,pressure=false;
+  let catalogReady=false,cpuReady=false,gpuReady=false,activePhysical=publishedPhysical,allowBridge=true,pressure=false,recovery=null;
   const cpuPreparations=[],admissionOptions=[];
   const surface={beginGpuFrame:noop,setLayerVisibility:noop,hasGraticule:()=>false,installGraticule:noop,
     hasActivePair:(_rows,parts)=>parts===activePhysical,hasActivePhysical:parts=>parts===activePhysical,hasDeferredGpuWork:()=>false,
@@ -139,7 +139,8 @@ test('LOD bridge submits the resident pose but never certifies it or cancels the
     checkViewportFailure:()=>null,initialViewInteractive:()=>false,canRetainPublishedWorld:()=>true,
     reportError:assert.fail,reportOptionalError:assert.fail,recoverGeometryPressure:()=>false,failMapPreparation:assert.fail,
     reconcileResidency:noop,invalidate:noop,onDraftRendered:noop,onPickingChanged:noop,
-    prepareResidentTransition:()=>allowBridge?{camera:bridge,admission:{lod,limits:{bytes:1000}}}:null});
+    prepareResidentTransition:()=>allowBridge?{camera:bridge,admission:{lod,limits:{bytes:1000}}}:null,
+    prepareNavigationRecovery:()=>recovery});
   const run=id=>frame.renderFrame({frameId:id,projectGeneration:1});
   let result=run(1);
   assert.equal(result.deferred,true);assert.equal(result.transitionPreview.camera,bridge);assert.equal(frame.frame,null);
@@ -160,9 +161,73 @@ test('LOD bridge submits the resident pose but never certifies it or cancels the
   pressure=true;events.length=0;result=run(4);assert.equal(result.transitionPreview,null);
   assert.deepEqual(events.map(x=>x[0]),['stage','deferred']);
   pressure=false;gpuReady=true;events.length=0;
-  result=run(5);assert.equal(result.succeeded,true);assert.equal(frame.frame.camera,target);
+  const recoveryCamera=camera(10,4.3);
+  recovery={camera:recoveryCamera,admission};
+  result=run(5);assert.equal(result.deferred,true);assert.equal(result.recoveryPreview,true);
+  assert.equal(result.transitionPreview.camera,recoveryCamera);assert.equal(frame.frame,null);
   assert.deepEqual(events.map(x=>x[0]),['stage','activate','prepare','submit']);
+  assert.equal(events.find(x=>x[0]==='prepare')[1],recoveryCamera);
+  assert.equal(frame.lastAdmission,admission);
+  recovery=null;events.length=0;
+  result=run(6);assert.equal(result.succeeded,true);assert.equal(frame.frame.camera,target);
+  assert.deepEqual(events.map(x=>x[0]),['stage','activate','prepare','submit']);
+  assert.equal(frame.stats().navigation.recoveryPreviewFrames,1);
   assert.equal(frame.gpuPairPreparing,false);assert.equal(frame.stats().navigation.lodTransitionPreviewFrames,2);
   assert.equal(frame.stats().navigation.eagerLodPreparations,1);
   assert.ok(admissionOptions.every(options=>options.requiredOnly===true));
+});
+
+const makeCamera=view=>createGlobeCamera(view,viewport);
+test('same-tier spatial bridge advances within resident coverage without changing the target',()=>{
+  const first=camera(0,7),target=camera(8,7),lod=selectGlobeLod({zoom:7}),nav=createGlobeNavigationFrame();
+  nav.request(target,{gesture:true});nav.defer(target);
+  const probes=[],admission={lod};
+  const bridge=residentNavigationPose({presented:first,target,lod,makeCamera,covers:pose=>{
+    probes.push(pose.view.center[0]);return pose.view.center[0]<=4?admission:null;
+  }});
+  assert.deepEqual(probes,[8,6,4]);
+  assert.equal(bridge.camera.view.center[0],4);assert.equal(bridge.admission,admission);
+  assert.equal(nav.choose(first),target);
+  assert.equal(residentNavigationPose({presented:first,target,lod,makeCamera,covers:()=>null}),null);
+});
+test('recovery starts only after a wait, stays on the shortest path and never admits a waypoint',()=>{
+  const nav=createGlobeNavigationFrame(),first=camera(179,7),target=camera(-177,7),pair={};
+  const args={presented:first,makeCamera,covers:()=>({lod:2}),pair};
+  nav.request(target,{gesture:true});
+  assert.equal(nav.recoveryPose({...args,now:0}),null);
+  nav.defer(target);
+  const a=nav.recoveryPose({...args,now:10});
+  assert.ok(a);assert.equal(a.camera.view.center[0],179.5);
+  const b=nav.recoveryPose({...args,now:60,presented:a.camera});
+  assert.ok(b);assert.ok(b.camera.view.center[0]<-178);
+  assert.equal(nav.choose(first),target);
+  assert.equal(nav.recoveryPose({...args,now:10+GLOBE_NAVIGATION_RECOVERY_MS}),null);
+  assert.deepEqual(nav.accept(target),{pending:false,settled:true});
+  assert.equal(nav.stats(target).recoveryStarts,1);
+});
+test('recovery skips uncovered samples, aborts on a later coverage gap and is interruptible',()=>{
+  const nav=createGlobeNavigationFrame(),first=camera(0,7),target=camera(8,7),latest=camera(9,7),pair={};
+  nav.request(target,{gesture:true});nav.defer(target);
+  const args={presented:first,makeCamera,pair};
+  const preview=nav.recoveryPose({...args,now:0,covers:pose=>pose.view.center[0]>=4?{}:null});
+  assert.equal(preview.camera.view.center[0],4);
+  assert.equal(nav.recoveryPose({...args,now:25,covers:()=>null}),null);
+  assert.equal(nav.recoveryPose({...args,now:30,covers:()=>({})}),null,'do not restart a failed preview');
+  nav.request(latest,{gesture:true});
+  assert.equal(nav.choose(first),latest);
+  assert.equal(nav.recoveryPose({...args,now:35,covers:()=>({})}),null);
+  nav.defer(latest);
+  assert.ok(nav.recoveryPose({...args,now:40,covers:()=>({})}));
+  nav.request(target,{gesture:true});
+  assert.equal(nav.recoveryPose({...args,now:45,covers:()=>({})}),null,'new input supersedes recovery');
+});
+test('recovery does not render an intermediate pose when the ready pair cannot cover one',()=>{
+  const nav=createGlobeNavigationFrame(),first=camera(0,3),target=camera(0,9);
+  nav.request(target,{gesture:true});nav.defer(target);
+  let probes=0;
+  assert.equal(nav.recoveryPose({presented:first,makeCamera,now:0,covers:()=>{probes++;return null;}}),null);
+  assert.equal(probes,4);
+  assert.equal(nav.recoveryPose({presented:first,makeCamera,now:1,covers:()=>{probes++;return {};}}),null);
+  assert.equal(probes,4);
+  assert.deepEqual(nav.accept(target),{pending:false,settled:true});
 });
