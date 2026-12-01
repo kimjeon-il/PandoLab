@@ -206,7 +206,7 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, relat
       let entry = previous.get(group.label);
       if (!entry) {
         const section = node('section','object-details-group');
-        const heading = node('h3','object-details-group-heading', group.label);
+        const heading = node('h3','ui-section-heading object-details-group-heading', group.label);
         const list = node('div','object-details-group-list');
         section.append(heading, list);
         entry = {section,list,buttons:new Map(),items:[],range:null};

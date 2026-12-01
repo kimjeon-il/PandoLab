@@ -1157,6 +1157,12 @@ test('built-in map opens in the read-only inspector and exports diagnostics with
   for (const [layout, width, height] of [['wide', 1440, 800], ['compact', 834, 620]]) {
     await page.setViewportSize({width, height});
     await expect(page.locator('#viewer')).toHaveAttribute('data-layout', layout);
+    const aligned=await page.locator('.topbar').evaluate(bar=>{
+      const rect=bar.getBoundingClientRect(),settings=bar.querySelector('#preferencesBtn').getBoundingClientRect();
+      const review=bar.querySelector('#reviewPanelBtn').getBoundingClientRect();
+      return settings.left>review.right&&Math.abs(rect.right-settings.right-parseFloat(getComputedStyle(bar).paddingInlineEnd))<2;
+    });
+    expect(aligned,`${layout} settings must be aligned to the right edge`).toBe(true);
     const panelRect = await inspector.boundingBox(), barRect = await dateBar.boundingBox();
     expect(panelRect.y + panelRect.height, `${layout} inspector must leave room for the timeline`)
       .toBeLessThan(barRect.y);
@@ -1171,7 +1177,37 @@ test('built-in map opens in the read-only inspector and exports diagnostics with
   await expect(dateBar).toHaveCSS('backdrop-filter','none');
   await expect(page.locator('#reviewTabPerformance')).toHaveCSS('min-height','40px');
   await expect(page.locator('#objectSearchBtn')).toHaveCSS('width','36px');
+  const tabChrome=await page.evaluate(()=>{
+    const style=id=>{
+      const node=document.getElementById(id),tab=getComputedStyle(node),marker=getComputedStyle(node,'::after');
+      return [tab.fontSize,tab.minHeight,tab.borderWidth,marker.width,marker.height,marker.backgroundColor,marker.bottom];
+    };
+    return {detail:style('objectDetailTabInfo'),inspector:style('reviewTabMap')};
+  });
+  expect(tabChrome.inspector).toEqual(tabChrome.detail);
   await page.locator('#reviewTabPerformance').click();
+  await expect(page.locator('#reviewTabPerformance')).toHaveAttribute('aria-selected','true');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('#reviewTabErrors')).toBeFocused();
+  await expect(page.locator('#reviewTabErrors')).toHaveAttribute('aria-selected','true');
+  await expect(page.locator('#reviewPerformancePane')).toBeHidden();
+  await expect(page.locator('#reviewErrorsPane')).toBeVisible();
+  await page.setViewportSize({width:390,height:520});
+  await expect(page.locator('#viewer')).toHaveAttribute('data-layout','mobile');
+  await expect(inspector).toBeVisible();
+  await expect(page.locator('#reviewCloseBtn')).toBeVisible();
+  await expect(page.locator('#reviewRefreshBtn')).toBeVisible();
+  await page.locator('#reviewTabMap').click();
+  const mobileChrome=await inspector.evaluate(panel=>{
+    const body=panel.querySelector('#reviewScrollBody'),tabs=panel.querySelector('[role="tablist"]');
+    const before=tabs.getBoundingClientRect().top;
+    body.scrollTop=body.scrollHeight;
+    return {scrolled:body.scrollTop>0,tabsFixed:tabs.getBoundingClientRect().top===before,
+      noHorizontalOverflow:body.scrollWidth<=body.clientWidth+1};
+  });
+  expect(mobileChrome).toEqual({scrolled:true,tabsFixed:true,noHorizontalOverflow:true});
+  await page.setViewportSize({width:1280,height:800});
+  await expect(page.locator('#viewer')).toHaveAttribute('data-layout','compact');
   await page.locator('#reviewTabErrors').click();
   await ready(page);
   const pending=page.waitForEvent('download');
@@ -1202,6 +1238,12 @@ test('built-in map opens in the read-only inspector and exports diagnostics with
   expect(await viewerFaceRgba(page.locator('.preferences-card'))).toEqual([23,27,32,255]);
   await page.locator('#preferencesCloseBtn').click();await ready(page);
   expect(await viewerFaceRgba(dateBar)).toEqual([23,27,32,255]);
+  await page.locator('#reviewPanelBtn').click();
+  await expect(inspector).toBeVisible();
+  expect(await viewerFaceRgba(inspector)).toEqual([23,27,32,255]);
+  await page.locator('#reviewCloseBtn').click();
+  await expect(inspector).toBeHidden();
+  await expect(page.locator('#reviewPanelBtn')).toBeFocused();
   await expect(page.locator('#map canvas')).toHaveCount(1);
   await page.keyboard.press('Delete');await page.keyboard.press('Control+z');
   expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.documentSnapshot())).toEqual(before.project);

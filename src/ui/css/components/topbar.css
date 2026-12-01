@@ -49,6 +49,10 @@
   gap: var(--ui-space-1);
 }
 
+.app-root .topbar-actions--end {
+  margin-inline-start: auto;
+}
+
 .app-root .topbar .topbar-command {
   --topbar-command-background: transparent;
   min-width: 0;
