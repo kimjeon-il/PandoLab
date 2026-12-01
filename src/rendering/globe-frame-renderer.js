@@ -7,15 +7,15 @@ import { emptyGlobeCost,sumGlobeCosts,estimateGlobePlanCost } from './globe-memo
 export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,requests,paint,styles,outlines,labelFont,labelContent,presentation,input,metrics,residency,pressureRecovery,
   optionalFaults,optionalWork,load,readContext,readLabelLimit=()=>768,readOptionalBlocked,setOptionalBlocked,checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,
   bordersNeeded,reportError,reportOptionalError,recoverGeometryPressure,failMapPreparation,reconcileResidency,invalidate,onDraftRendered,onPickingChanged,
-  prepareResidentTransition=()=>null,prepareNavigationRecovery=()=>null}){
+  prepareResidentTransition=()=>null,prepareNavigationRecovery=()=>null,proveRecoveryTarget=()=>null,onRecoveryDrawFailed=()=>{}}){
   const {currentGeometryLod,activeCost,admitView,catalogRequest}=planner;
   const {ensure:ensureViewportCatalog}=catalog;
   const {startRequest,requestCurrent,finishRequest,cancelRequest}=requests;
   const graticuleNeeded=()=>state.backgroundSettings?.graticule!==false&&state.resourceCapabilities?.graticule!==false;
   const gridBudgetRows=[{role:'graticule',kind:'stroke',spec:spec.graticule}];
   const lineFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-line-memory-recovered')});
-  const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0,lodTransitionPreviewFrames:0,lodTransitionHeldFrames:0,spatialTransitionPreviewFrames:0,spatialTransitionHeldFrames:0,recoveryPreviewFrames:0,eagerLodPreparations:0,exactLodAdmissions:0,eagerSpatialPreparations:0,exactSpatialAdmissions:0,independentResidentFrames:0,retainedGpuStages:0};
-  let drawnFrame=null,lastAdmission=null,gpuStagePair=null,drawCount=0;
+  const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0,lodTransitionPreviewFrames:0,lodTransitionHeldFrames:0,spatialTransitionPreviewFrames:0,spatialTransitionHeldFrames:0,recoveryPreviewFrames:0,recoveryResidentFrames:0,recoveryResidentFinishes:0,recoveryDrawFailures:0,eagerLodPreparations:0,exactLodAdmissions:0,eagerSpatialPreparations:0,exactSpatialAdmissions:0,independentResidentFrames:0,retainedGpuStages:0};
+  let drawnFrame=null,lastAdmission=null,gpuStagePair=null,recoveryPair=null,drawCount=0;
   let initialGlobeFrame=null,initialGlobeDrawCount=0,initialGlobeFailureContext=-1;
   const noSlots=Object.freeze([]);
   function ensureLineLayer(surface,name, wanted, has, install, row, label,priority=2) {
@@ -66,6 +66,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
   function renderFrame(frame) {
     try {return renderFrameOnce(frame);}
     catch (cause) {
+      recoveryPair=null;
       if (!readContext().error&&!recoverGeometryPressure(cause)) {
         failMapPreparation(cause);
       } else if (readContext().error) {
@@ -121,13 +122,13 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
         reportOptionalError(cause,'초기 지도 미리보기 준비 실패','PL-THREE-DRAFT');return false;
       }
     }
-    const residentDraw=({drawCamera=camera,admission=lastAdmission,bridge=false}={})=>{
+    const residentDraw=({drawCamera=camera,admission=lastAdmission,bridge=false,basePrepared=geometry.publishedBase,physical=geometry.publishedPhysical}={})=>{
       if(!canRetainPublishedWorld()||!surface||!drawCamera||!viewport||frame.projectGeneration!==generation||
-        paint.needsUpdate()||!surface.hasActivePair(geometry.publishedBase.parts,geometry.publishedPhysical,geometry.territories.view))return false;
+        paint.needsUpdate()||!surface.hasActivePair(basePrepared.parts,physical,geometry.territories.view))return false;
       const keepLabels=prepareFrameLabels(readLabelLimit(),true,!optionalPressureBlocked,drawCamera);
-      const keepOutlines=prepareFrameOutlines(admission,activeCost(geometry.publishedBase.plan,geometry.publishedPhysical.plan),!optionalPressureBlocked,
+      const keepOutlines=prepareFrameOutlines(admission,activeCost(basePrepared.plan,physical.plan),!optionalPressureBlocked,
         bridge?{camera:drawCamera,residentOnly:true}:undefined);
-      const drawn=metrics.run(bridge?'three.lod-transition-preview':'three.resident-submit',()=>surface.drawResident(drawCamera,viewport.width,viewport.height,geometry.publishedBase.parts,geometry.publishedPhysical,
+      const drawn=metrics.run(bridge?'three.lod-transition-preview':'three.resident-submit',()=>surface.drawResident(drawCamera,viewport.width,viewport.height,basePrepared.parts,physical,
         keepOutlines,keepLabels,optionalFaults));
       if(!drawn&&gpuWorkDeferred())invalidate('three-gpu-frame-work-pending');
       return drawn;
@@ -137,6 +138,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     // whether the target crosses a LOD threshold or a spatial boundary.
     // The latest requested pose remains the only preparation target.
     const defer = (navigationWait=false,pair=null,alreadyActive=false) => {
+      recoveryPair=null;
       let previewRendered=drawDraft(pair,alreadyActive),transitionPreview=null;
       if(navigationWait&&ready&&!framePreserved&&!presentation.temporalPending()&&!error&&!lost&&geometry.publishedPhysical){
         const lod=geometry.publishedPhysical.plan.lod,lodChange=currentGeometryLod()!==lod;
@@ -174,6 +176,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     const moving=ready&&input.isMoving()&&!framePreserved&&!presentation.temporalPending();
     optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();setOptionalBlocked(optionalPressureBlocked);
     const completeFrame=(basePrepared,physical,residentOnly=false)=>{
+      recoveryPair=null;
       if(gpuWorkDeferred())invalidate('three-gpu-frame-work-pending');
       drawCount++;
       drawnFrame={frame,camera,viewport,territories:geometry.territories,basePrepared,physical,
@@ -191,11 +194,41 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       if(!moving||optionalPressureBlocked||!canRetainPublishedWorld()||
           !surface.hasActivePair(basePrepared.parts,physical,geometry.territories.view))return null;
       const recovery=metrics.run('three.navigation-recovery-coverage',()=>prepareNavigationRecovery(basePrepared,physical));
-      if(!recovery||!draw(recovery))return null;
+      if(!recovery)return null;
+      if(!draw(recovery)){
+        recoveryPair=null;navigationStats.recoveryDrawFailures++;onRecoveryDrawFailed();return null;
+      }
+      // Only a successfully submitted preview can retain a recovery pair.
+      // CPU owners already retain the prepared/published pair; no extra
+      // resource leases, catalog references, or buffer copies are created.
+      recoveryPair={camera,viewport,base:basePrepared,physical,generation,contextRevision};
       navigationStats.recoveryPreviewFrames++;drawCount++;
       invalidate('three-navigation-recovery');
       return {...base,deferred:true,previewRendered:true,navigationDeferred:true,recoveryPreview:true,
         transitionPreview:previewResult(recovery.camera,physical.plan.lod)};
+    }
+    // Subsequent recovery frames share the already active pair. Reprove
+    // the exact endpoint using only existing catalog/mesh coverage; skip
+    // admission, optional margins, and GPU activation until it changes.
+    if(recoveryPair){
+      const saved=recoveryPair;
+      const isPublished=saved.base===geometry.publishedBase&&saved.physical===geometry.publishedPhysical;
+      const isPrepared=saved.base===geometry.basePrepared&&saved.physical===geometry.physical;
+      if(moving&&!optionalPressureBlocked&&canRetainPublishedWorld()&&!paint.needsUpdate()&&
+        saved.camera===camera&&saved.viewport===viewport&&saved.generation===generation&&saved.contextRevision===contextRevision&&
+        (isPublished||isPrepared)&&surface.hasActivePair(saved.base.parts,saved.physical,geometry.territories.view)){
+        const proof=metrics.run('three.navigation-recovery-target-proof',()=>proveRecoveryTarget(camera,saved.base,saved.physical));
+        if(proof){
+          const result=drawRecovery(saved.base,saved.physical,recovery=>residentDraw({
+            drawCamera:recovery.camera,admission:recovery.admission,bridge:true,basePrepared:saved.base,physical:saved.physical}));
+          if(result){navigationStats.recoveryResidentFrames++;return result;}
+          if(residentDraw({admission:proof,bridge:true,basePrepared:saved.base,physical:saved.physical})){
+            navigationStats.recoveryResidentFinishes++;
+            return completeFrame(saved.base,saved.physical,isPublished);
+          }
+        }
+      }
+      recoveryPair=null;
     }
     const publishResident=(residentAdmission=lastAdmission)=>drawRecovery(geometry.publishedBase,geometry.publishedPhysical,
       recovery=>residentDraw({drawCamera:recovery.camera,admission:recovery.admission,bridge:true}))||
@@ -375,9 +408,9 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       memoryOverBudget:plan.memoryOverBudget,guardPadding:plan.guardPadding,margin:plan.margin.cost};
   }
   function retry(){initialGlobeFailureContext=-1;lineFailures.clear();}
-  function reset(){lineFailures.clear();drawnFrame=lastAdmission=null;gpuStagePair=null;initialGlobeFrame=null;initialGlobeFailureContext=-1;}
+  function reset(){lineFailures.clear();drawnFrame=lastAdmission=null;gpuStagePair=recoveryPair=null;initialGlobeFrame=null;initialGlobeFailureContext=-1;}
   return Object.freeze({renderFrame,prepareRequiredViewportGeometry,retry,reset,discard:()=>{drawnFrame=null;},
-    clearAdmission:()=>{lastAdmission=null;},clearGpuPair:()=>{gpuStagePair=null;},
+    clearAdmission:()=>{lastAdmission=null;recoveryPair=null;},clearGpuPair:()=>{gpuStagePair=recoveryPair=null;},
     get frame(){return drawnFrame;},get lastAdmission(){return lastAdmission;},get gpuPairPreparing(){return Boolean(gpuStagePair);},
     stats:()=>({drawCount,initialGlobeFrame,renderMemoryPlan:memoryPlanStats(),navigation:{...navigationStats,
       basePending:geometry.pendingView?.base.length??0,physicalPending:geometry.pendingView?.physical.rows.length??0,catalogPending:catalog.pending?.pages.length??0}})});

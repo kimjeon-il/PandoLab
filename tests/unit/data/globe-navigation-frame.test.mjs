@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createGlobeNavigationFrame,residentLodTransitionPose,residentNavigationPose,GLOBE_NAVIGATION_RECOVERY_MS} from '../../../src/rendering/globe-navigation-frame.js';
+import {createGlobeNavigationFrame,residentLodTransitionPose,residentNavigationPose,GLOBE_NAVIGATION_RECOVERY_MS,globeRecoveryTierEntry,globeRecoveryInterpolator} from '../../../src/rendering/globe-navigation-frame.js';
 import {createGlobeCamera} from '../../../src/rendering/globe-camera.js';
 import {selectGlobeLod} from '../../../src/rendering/globe-lod.js';
 import {createGlobeFrameRenderer} from '../../../src/rendering/globe-frame-renderer.js';
@@ -142,7 +142,7 @@ test('LOD bridge submits the resident pose but never certifies it or cancels the
     reportError:assert.fail,reportOptionalError:assert.fail,recoverGeometryPressure:()=>false,failMapPreparation:assert.fail,
     reconcileResidency:noop,invalidate:noop,onDraftRendered:noop,onPickingChanged:noop,
     prepareResidentTransition:()=>allowBridge?{camera:bridge,admission:{lod,limits:{bytes:1000}}}:null,
-    prepareNavigationRecovery:()=>recovery});
+    prepareNavigationRecovery:()=>recovery,proveRecoveryTarget:()=>admission});
   const run=id=>frame.renderFrame({frameId:id,projectGeneration:1});
   let result=run(1);
   assert.equal(result.deferred,true);assert.equal(result.transitionPreview.camera,bridge);assert.equal(frame.frame,null);
@@ -170,10 +170,24 @@ test('LOD bridge submits the resident pose but never certifies it or cancels the
   assert.deepEqual(events.map(x=>x[0]),['stage','activate','prepare','submit']);
   assert.equal(events.find(x=>x[0]==='prepare')[1],recoveryCamera);
   assert.equal(frame.lastAdmission,admission);
+  // The ready pair remains active for the remaining presentation frames.
+  // No catalog call, CPU preparation, or GPU activation is needed.
+  const beforeRecoveryEnsures=ensureCalls,beforeRecoveryPlans=admissionOptions.length;
+  const nextRecoveryCamera=camera(10,4.4);
+  recovery={camera:nextRecoveryCamera,admission};events.length=0;
+  result=run(51);assert.equal(result.recoveryPreview,true);
+  assert.equal(result.transitionPreview.camera,nextRecoveryCamera);
+  assert.deepEqual(events.map(x=>x[0]),['preview']);
+  assert.equal(frame.frame,null);
   recovery=null;events.length=0;
   result=run(6);assert.equal(result.succeeded,true);assert.equal(frame.frame.camera,target);
-  assert.deepEqual(events.map(x=>x[0]),['stage','activate','prepare','submit']);
-  assert.equal(frame.stats().navigation.recoveryPreviewFrames,1);
+  assert.deepEqual(events.map(x=>x[0]),['preview']);
+  assert.equal(frame.frame.residentOnly,false,'the new pair still requires canonical publication');
+  assert.equal(ensureCalls,beforeRecoveryEnsures);
+  assert.equal(admissionOptions.length,beforeRecoveryPlans);
+  assert.equal(frame.stats().navigation.recoveryPreviewFrames,2);
+  assert.equal(frame.stats().navigation.recoveryResidentFrames,1);
+  assert.equal(frame.stats().navigation.recoveryResidentFinishes,1);
   assert.equal(frame.gpuPairPreparing,false);assert.equal(frame.stats().navigation.lodTransitionPreviewFrames,2);
   assert.equal(frame.stats().navigation.eagerLodPreparations,1);
   assert.ok(admissionOptions.every(options=>options.requiredOnly===true));
@@ -233,9 +247,9 @@ test('recovery starts only after a wait, stays on the shortest path and never ad
   assert.equal(nav.recoveryPose({...args,now:0}),null);
   nav.defer(target);
   const a=nav.recoveryPose({...args,now:10});
-  assert.ok(a);assert.equal(a.camera.view.center[0],179.5);
+  assert.ok(a);assert.ok(a.camera.view.center[0]>179&&a.camera.view.center[0]<179.5);
   const b=nav.recoveryPose({...args,now:60,presented:a.camera});
-  assert.ok(b);assert.ok(b.camera.view.center[0]<-178);
+  assert.ok(b);assert.ok(b.camera.view.center[0]<-178.5);
   assert.equal(nav.choose(first),target);
   assert.equal(nav.recoveryPose({...args,now:10+GLOBE_NAVIGATION_RECOVERY_MS}),null);
   assert.deepEqual(nav.accept(target),{pending:false,settled:true});
@@ -246,7 +260,7 @@ test('recovery skips uncovered samples, aborts on a later coverage gap and is in
   nav.request(target,{gesture:true});nav.defer(target);
   const args={presented:first,makeCamera,pair};
   const preview=nav.recoveryPose({...args,now:0,covers:pose=>pose.view.center[0]>=4?{}:null});
-  assert.equal(preview.camera.view.center[0],4);
+  assert.ok(preview.camera.view.center[0]>=4&&preview.camera.view.center[0]<4.5);
   assert.equal(nav.recoveryPose({...args,now:25,covers:()=>null}),null);
   assert.equal(nav.recoveryPose({...args,now:30,covers:()=>({})}),null,'do not restart a failed preview');
   nav.request(latest,{gesture:true});
@@ -278,4 +292,41 @@ test('a changed territorial or physical pair ends recovery rather than restartin
     assert.equal(nav.recoveryPose({...args,now:40}),null);
     assert.equal(nav.choose(first),target);
   }
+});
+
+test('recovery enters the prepared LOD at its exact boundary in both directions',()=>{
+  for(const [fromZoom,toZoom] of [[3.45,4.45],[4.45,3.45],[5,9],[9,5]]){
+    const first=camera(0,fromZoom),target=camera(0,toZoom),lod=selectGlobeLod({zoom:toZoom});
+    if(selectGlobeLod({zoom:fromZoom})===lod)continue;
+    const entry=globeRecoveryTierEntry(first,target,lod);
+    assert.ok(entry>0&&entry<1);
+    const nav=createGlobeNavigationFrame(),probes=[];
+    nav.request(target,{gesture:true});nav.defer(target);
+    const preview=nav.recoveryPose({presented:first,makeCamera,lod,now:1000,covers:pose=>{
+      probes.push(pose);return {lod};
+    }});
+    assert.ok(preview);assert.equal(selectGlobeLod({zoom:preview.camera.view.zoom}),lod);
+    assert.ok(Math.abs(preview.camera.view.zoom-(fromZoom+(toZoom-fromZoom)*Math.max(entry,2/27)))<1e-5);
+    assert.equal(probes.length,1);
+    assert.equal(nav.choose(first),target);
+  }
+});
+test('recovery keeps a common wheel anchor when its projection is stable',()=>{
+  const first=camera(10,5),anchor=[560,380],target=first.zoomAt(anchor,.7);
+  const coordinate=target.screenToGeo(anchor),interpolate=globeRecoveryInterpolator(first,target,makeCamera,anchor);
+  assert.ok(coordinate);
+  const pose=interpolate(.5),point=pose.projectVisibleCoordinate(coordinate);
+  assert.ok(point&&Math.hypot(point[0]-anchor[0],point[1]-anchor[1])<=1);
+  assert.equal(interpolate(0),first);assert.equal(interpolate(1),target);
+});
+test('a failed recovery draw does not retry an unpresented interpolation',()=>{
+  const nav=createGlobeNavigationFrame(),first=camera(0,7),target=camera(8,7);
+  nav.request(target,{gesture:true});nav.defer(target);
+  const args={presented:first,makeCamera,covers:()=>({})};
+  assert.ok(nav.recoveryPose({...args,now:10}));
+  nav.recoveryDrawFailed();
+  assert.equal(nav.recoveryPose({...args,now:30}),null);
+  assert.equal(nav.stats(first).recoveryDrawFailures,1);
+  assert.equal(nav.choose(first),target);
+  assert.equal(nav.accept(target).pending,false);
 });

@@ -569,12 +569,13 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // Pair identity is stable while it is active. If preparation replaces
     // that pair mid-animation, prefer the exact target instead of restarting.
     return navigation.recoveryPose({presented:presentedNavigationCamera(),makeCamera:makePreviewCamera,
-      covers:pose=>previewCoverage(pose,base,physical),pair:physical,base});
+      covers:pose=>previewCoverage(pose,base,physical),pair:physical,base,lodEnabled,anchor:input.transitionAnchor()});
   }
   const drawing=createGlobeFrameRenderer({spec,state,geometry,planner,catalog,requests,paint,styles,outlines,labelFont,labelContent,presentation,input:{...input,isMoving:isNavigationMoving},metrics,residency,pressureRecovery,readLabelLimit:labelCandidateLimit,
     optionalFaults,optionalWork,load,readContext:()=>({surface,camera,viewport,view,generation,contextRevision,lost,ready,error,disposed,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved}),
     readOptionalBlocked:()=>optionalPressureBlocked,setOptionalBlocked:value=>{optionalPressureBlocked=value;},
-    checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,prepareResidentTransition,prepareNavigationRecovery,bordersNeeded,reportError,reportOptionalError ,
+    checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,prepareResidentTransition,prepareNavigationRecovery,
+    proveRecoveryTarget:(pose,base,physical)=>previewCoverage(pose,base,physical),onRecoveryDrawFailed:navigation.recoveryDrawFailed,bordersNeeded,reportError,reportOptionalError ,
     recoverGeometryPressure,failMapPreparation,reconcileResidency,invalidate,onDraftRendered:()=>{draftVisible=true;},onPickingChanged:()=>{pickingChanged=true;}});
   function detailStats(){
     const rows=acceptedRiverChunks,segments=rows.reduce((sum,row)=>sum+row.packet.count,0);
