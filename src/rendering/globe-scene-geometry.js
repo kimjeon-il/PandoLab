@@ -25,6 +25,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   let activeSlotByKey=new Map(baseTerritories.slots.map(slot=>[refs[slot].key,slot]));
   const baseWithinAdmission=(candidate,admission)=>candidate?.context===admission.context&&globeChunkSetContains(candidate.plan,admission.base);
   const physicalWithinAdmission=(candidate,admission)=>candidate&&physicalAssets.covers(candidate.plan,admission.physical);
+  const coversPreparedPair=(admission,base=basePrepared,water=physical)=>Boolean(baseWithinAdmission(base,admission)&&physicalWithinAdmission(water,admission));
   // A pending view/LOD plan may reuse only a complete, coherent pair from
   // the last published frame. Re-evaluate coverage at its actual LOD and
   // current viewport; never mix land/water tiers or historical contexts.
@@ -373,7 +374,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   return Object.freeze({get territories(){return territories;},get activeSlots(){return activeSlots;},get activeSlotByKey(){return activeSlotByKey;},
     get features(){return features;},get basePrepared(){return basePrepared;},get physical(){return physical;},get pendingView(){return pendingView;},get requiredPending(){return !!pendingView&&!pendingViewOptional;},
     get publishedBase(){return publishedBase;},get publishedPhysical(){return publishedPhysical;},get publishedPlanRevision(){return publishedPlanRevision;},
-    preparePhysicalContext,prepareDatedTerritories,initialPreviewPair,setTerritorialFeatures,releasePreparedStartupResources,ensureViewportGeometry,publishedCoverage,isRevisitCoverage,
+    preparePhysicalContext,prepareDatedTerritories,initialPreviewPair,setTerritorialFeatures,releasePreparedStartupResources,ensureViewportGeometry,publishedCoverage,isRevisitCoverage,coversPreparedPair,
     hasPublishedLod:lod=>publishedLodContext===lodVisitContext()&&Boolean(publishedLods&(1<<lod)),discardObsoleteViewportPreparation,noteViewportUnplanned,
     retainCpuResources,publish,clearPending,clearPendingView:()=>{pendingView=null;pendingViewOptional=false;viewportDemand='unknown';},restorePublished,clearFeatures:()=>{features=null;},
     resetTemporal:()=>temporalInputs.reset(),temporalStats:()=>({...temporalStats,...temporalReuse}),navigationRequestStats:()=>({...navigationRequests,pendingOptional:!!pendingView&&pendingViewOptional}),dispose});

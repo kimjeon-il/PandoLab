@@ -14,8 +14,8 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
   const graticuleNeeded=()=>state.backgroundSettings?.graticule!==false&&state.resourceCapabilities?.graticule!==false;
   const gridBudgetRows=[{role:'graticule',kind:'stroke',spec:spec.graticule}];
   const lineFailures=createGlobePlanFailures({residency,onRetry:()=>invalidate('three-line-memory-recovered')});
-  const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0,lodTransitionPreviewFrames:0,lodTransitionHeldFrames:0,spatialTransitionPreviewFrames:0,spatialTransitionHeldFrames:0,recoveryPreviewFrames:0,eagerLodPreparations:0,exactLodAdmissions:0};
-  let drawnFrame=null,lastAdmission=null,gpuPairPreparing=false,drawCount=0;
+  const navigationStats={coveredFastFrames:0,plannedFrames:0,coverageDeferredFrames:0,stagedReuseFrames:0,gpuDeferredFrames:0,lodTransitionPreviewFrames:0,lodTransitionHeldFrames:0,spatialTransitionPreviewFrames:0,spatialTransitionHeldFrames:0,recoveryPreviewFrames:0,eagerLodPreparations:0,exactLodAdmissions:0,eagerSpatialPreparations:0,exactSpatialAdmissions:0,independentResidentFrames:0,retainedGpuStages:0};
+  let drawnFrame=null,lastAdmission=null,gpuStagePair=null,drawCount=0;
   let initialGlobeFrame=null,initialGlobeDrawCount=0,initialGlobeFailureContext=-1;
   const noSlots=Object.freeze([]);
   function ensureLineLayer(surface,name, wanted, has, install, row, label,priority=2) {
@@ -42,21 +42,26 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
   // geometry work without waiting for another requestAnimationFrame.
   // The caller verifies that no unprocessed camera input superseded it.
   // All ordinary geometry admission and error recovery remain in place.
-  function prepareRequiredLodGeometry(selection){
+  function prepareRequiredViewportGeometry(selection){
     const {ready,lost,error,disposed,framePreserved,camera,viewport}=readContext();
     if(!ready||lost||error||disposed||framePreserved||!camera||!viewport||
         !input.isMoving()||!geometry.features||!geometry.physical||!geometry.publishedPhysical||
         !canRetainPublishedWorld()||presentation.temporalPending()||requests.has('territory-apply')||
         pressureRecovery.active()||residency.isUnderPressure()||
-        geometry.publishedPhysical.plan.lod===currentGeometryLod()||catalog.active!==selection||
+        catalog.active!==selection||
         !presentation.countrySourceAdmitted(geometry.territories.key))return false;
     const identity=geometry.physical.spec.identity;
     if(!catalogCovers(selection,catalogRequest(geometry.territories,identity,null,0)))return false;
-    const admission=metrics.run('three.eager-lod-coverage-plan',()=>admitView(geometry.territories,identity,null,selection,{requiredOnly:true}));
+    // The same eager path applies at a spatial boundary within a tier.
+    // A completely covered resident view does not need mandatory geometry.
+    if(geometry.publishedCoverage({selection}))return false;
+    const lodChange=geometry.publishedPhysical.plan.lod!==currentGeometryLod();
+    const admission=metrics.run(lodChange?'three.eager-lod-coverage-plan':'three.eager-spatial-coverage-plan',
+      ()=>admitView(geometry.territories,identity,null,selection,{requiredOnly:true}));
     if(admission.memoryOverBudget)return false;
     lastAdmission=admission;
     geometry.ensureViewportGeometry(admission,null);
-    navigationStats.eagerLodPreparations++;return true;
+    navigationStats[lodChange?'eagerLodPreparations':'eagerSpatialPreparations']++;return true;
   }
   function renderFrame(frame) {
     try {return renderFrameOnce(frame);}
@@ -192,37 +197,70 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       return {...base,deferred:true,previewRendered:true,navigationDeferred:true,recoveryPreview:true,
         transitionPreview:previewResult(recovery.camera,physical.plan.lod)};
     }
-    const publishResident=()=>drawRecovery(geometry.publishedBase,geometry.publishedPhysical,
+    const publishResident=(residentAdmission=lastAdmission)=>drawRecovery(geometry.publishedBase,geometry.publishedPhysical,
       recovery=>residentDraw({drawCamera:recovery.camera,admission:recovery.admission,bridge:true}))||
-      (residentDraw()?completeFrame(geometry.publishedBase,geometry.publishedPhysical,true):null);
-    // Steady navigation over a fully resident guard region does not need
-    // a replacement admission, transition-cost calculation, or new GPU
-    // batch plan. Prove coverage against the complete indexed catalog.
-    if(moving&&!optionalPressureBlocked&&canRetainPublishedWorld()&&!paint.needsUpdate()&&
-      geometry.basePrepared===geometry.publishedBase&&geometry.physical===geometry.publishedPhysical&&
-      lastAdmission?.selection===catalog.active&&lastAdmission?.guardPadding>0&&currentGeometryLod()===geometry.publishedPhysical.plan.lod){
-      const guard=lastAdmission.guardPadding??0;
-      if(catalogCovers(catalog.active,catalogRequest(geometry.territories,geometry.physical.spec.identity,null,guard))){
+      (residentDraw({admission:residentAdmission})?completeFrame(geometry.publishedBase,geometry.publishedPhysical,true):null);
+    const lod=currentGeometryLod(),identity=geometry.physical.spec.identity;
+    const publishedReady=moving&&!optionalPressureBlocked&&canRetainPublishedWorld()&&!paint.needsUpdate()&&
+      geometry.publishedPhysical?.plan.lod===lod&&
+      surface.hasActivePair(geometry.publishedBase.parts,geometry.publishedPhysical,geometry.territories.view);
+    // The published GPU pair is independent of the newest CPU candidate
+    // and of the active catalog pointer. First try the proven guard.
+    // If its coverage has changed, consult only already indexed selections
+    // and prove the exact viewport against the published pair.
+    let residentCoverage=null;
+    const competingPreparation=Boolean(catalog.pending||geometry.pendingView||gpuStagePair||
+      geometry.basePrepared!==geometry.publishedBase||geometry.physical!==geometry.publishedPhysical||
+      lastAdmission?.selection!==catalog.active);
+    function finishResidentCoverage(coverage,counter){
+      const result=publishResident(coverage);
+      if(!result)return null;
+      geometry.discardObsoleteViewportPreparation(coverage);
+      // Do not reset compatible, partially uploaded batches just to draw
+      // an already complete frame. A later cold target can resume them;
+      // incompatible stages are retired through the existing owner.
+      if(gpuStagePair){
+        if(geometry.coversPreparedPair?.(coverage,gpuStagePair.base,gpuStagePair.physical)){
+          navigationStats.retainedGpuStages++;
+        }else{
+          surface.cancelGpuActivations();gpuStagePair=null;
+        }
+      }
+      navigationStats[counter]++;return result;
+    }
+    if(publishedReady&&lastAdmission?.selection===catalog.active&&lastAdmission.guardPadding>0){
+      const guard=lastAdmission.guardPadding;
+      if(catalogCovers(catalog.active,catalogRequest(geometry.territories,identity,null,guard))){
         const coverage=geometry.publishedCoverage(lastAdmission,guard);
         if(coverage){
-          geometry.discardObsoleteViewportPreparation(coverage);
-          if(gpuPairPreparing){surface.cancelGpuActivations();gpuPairPreparing=false;}
-          const result=publishResident();if(result){navigationStats.coveredFastFrames++;return result;}
+          const result=finishResidentCoverage(coverage,'coveredFastFrames');if(result)return result;
         }
       }
     }
+    if(publishedReady&&planner.limitsForSelection){
+      residentCoverage=metrics.run('three.resident-exact-coverage',()=>{
+        const needed=catalogRequest(geometry.territories,identity,null,0);
+        const selection=catalog.peekSelection?.(needed)??(catalogCovers(catalog.active,needed)?catalog.active:null);
+        if(!selection)return null;
+        return geometry.publishedCoverage({selection,limits:planner.limitsForSelection(selection)});
+      });
+      if(residentCoverage&&competingPreparation){
+        const result=finishResidentCoverage(residentCoverage,'independentResidentFrames');if(result)return result;
+      }
+    }
     navigationStats.plannedFrames++;
-    // The first publication in a new tier needs the exact viewport only.
-    // Do not calculate or admit guard geometry until that tier is visible.
-    const lod=currentGeometryLod(),identity=geometry.physical.spec.identity;
-    const requiredOnly=Boolean(moving&&geometry.publishedPhysical&&geometry.publishedPhysical.plan.lod!==lod);
+    // Mandatory coverage loss, at either a spatial boundary or a new
+    // tier, admits the exact viewport before optional margins.
+    const lodChange=Boolean(geometry.publishedPhysical&&geometry.publishedPhysical.plan.lod!==lod);
+    const requiredOnly=Boolean(moving&&geometry.publishedPhysical&&(lodChange||geometry.requiredPending||
+      catalog.requiredPending||publishedReady&&!residentCoverage));
     const cacheOnlyMargin=selection=>Boolean(geometry.isRevisitCoverage?.({
       base:planner.territorialPlan(geometry.territories,0,null,lod,selection),
       physical:planner.physicalPlan(identity,0,null,lod,selection),
     }));
     const selection=metrics.run('three.catalog-plan',()=>ensureViewportCatalog(geometry.territories,identity,{requiredOnly,cacheOnlyMargin}));
     if (!selection){geometry.noteViewportUnplanned();navigationStats.coverageDeferredFrames++;return defer(true);}
-    if(requiredOnly)navigationStats.exactLodAdmissions++;
+    if(requiredOnly)navigationStats[lodChange?'exactLodAdmissions':'exactSpatialAdmissions']++;
     const targetAdmission=metrics.run('three.coverage-plan',()=>admitView(geometry.territories,geometry.physical.spec.identity,null,selection,{requiredOnly}));
     lastAdmission=targetAdmission;
     const retained=geometry.publishedCoverage(targetAdmission);
@@ -235,8 +273,8 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     // Covered motion uses the published resources and current visibility,
     // without allocating a replacement world or preparing optional layers.
     if(moving&&renderBase===geometry.publishedBase&&renderPhysical===geometry.publishedPhysical){
-      if(gpuPairPreparing){surface.cancelGpuActivations();gpuPairPreparing=false;}
-      const result=publishResident();if(result)return result;
+      if(gpuStagePair){surface.cancelGpuActivations();gpuStagePair=null;}
+      const result=publishResident(admission);if(result)return result;
     }
     // Retain an older complete view while moving, but allow a replacement
     // when the gesture leaves its coverage. Otherwise a long drag would
@@ -244,18 +282,19 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     // The usual settled frame has a single preparation/submission path.
     // Only missing resources consume the existing bounded upload allowance.
     const physicalChanged=!surface.hasActivePhysical(renderPhysical);
-    gpuPairPreparing=true;
+    if(gpuStagePair?.base!==renderBase||gpuStagePair.physical!==renderPhysical)
+      gpuStagePair={base:renderBase,physical:renderPhysical};
     if(!metrics.run('three.gpu-prepare',()=>surface.prepareGpuPair(geometry.territories.view,renderBase.parts,renderPhysical))){
       reconcileResidency({moving});
       invalidate('three-gpu-pair-pending');
       // Stage new CPU-side GPU objects while still displaying the complete
       // resident region. No missing tile or alternate LOD may be published.
-      if(retained){const result=publishResident();if(result){navigationStats.stagedReuseFrames++;return result;}}
+      if(retained){const result=publishResident(retained);if(result){navigationStats.stagedReuseFrames++;return result;}}
       navigationStats.gpuDeferredFrames++;return defer(true);
     }
     surface.commitGpuActivations();
     if(physicalChanged)paint.markHydroStyle();
-    gpuPairPreparing=false;
+    gpuStagePair=null;
     presentation.markTemporalFrame(frame);
     const pair={base:renderBase,physical:renderPhysical,territories:geometry.territories};
     if(!presentation.canPresentVisualFrame(frame))return defer(false,pair,true);
@@ -336,10 +375,10 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       memoryOverBudget:plan.memoryOverBudget,guardPadding:plan.guardPadding,margin:plan.margin.cost};
   }
   function retry(){initialGlobeFailureContext=-1;lineFailures.clear();}
-  function reset(){lineFailures.clear();drawnFrame=lastAdmission=null;gpuPairPreparing=false;initialGlobeFrame=null;initialGlobeFailureContext=-1;}
-  return Object.freeze({renderFrame,prepareRequiredLodGeometry,retry,reset,discard:()=>{drawnFrame=null;},
-    clearAdmission:()=>{lastAdmission=null;},clearGpuPair:()=>{gpuPairPreparing=false;},
-    get frame(){return drawnFrame;},get lastAdmission(){return lastAdmission;},get gpuPairPreparing(){return gpuPairPreparing;},
+  function reset(){lineFailures.clear();drawnFrame=lastAdmission=null;gpuStagePair=null;initialGlobeFrame=null;initialGlobeFailureContext=-1;}
+  return Object.freeze({renderFrame,prepareRequiredViewportGeometry,retry,reset,discard:()=>{drawnFrame=null;},
+    clearAdmission:()=>{lastAdmission=null;},clearGpuPair:()=>{gpuStagePair=null;},
+    get frame(){return drawnFrame;},get lastAdmission(){return lastAdmission;},get gpuPairPreparing(){return Boolean(gpuStagePair);},
     stats:()=>({drawCount,initialGlobeFrame,renderMemoryPlan:memoryPlanStats(),navigation:{...navigationStats,
       basePending:geometry.pendingView?.base.length??0,physicalPending:geometry.pendingView?.physical.rows.length??0,catalogPending:catalog.pending?.pages.length??0}})});
 }

@@ -30,7 +30,7 @@ import { createRenderingMetrics } from './rendering-metrics.js';
 import { createRenderPacketCache, renderCacheBudget, createRenderResidencyBudget, createRenderLoadGate } from './render-cache-budget.js';
 import { createGlobePhysicalAssets } from './three-globe-physical.js';
 import { GLOBE_FINE_LOD, globeLodEnabled, selectGlobeLod } from './globe-lod.js';
-import { createGlobePressureRecovery, globeMemoryLimits } from './globe-memory-plan.js';
+import { createGlobePressureRecovery } from './globe-memory-plan.js';
 import { createGlobeFrameRenderer } from './globe-frame-renderer.js';
 import { createGlobeFramePreservation, createGlobeAsyncFrameReadback, globeRenderPixelRatio } from './globe-frame-preservation.js';
 
@@ -370,7 +370,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       // pointer/wheel event is still queued for the next frame.
       if(scene.generation!==generation||scene.territories!==geometry.territories||
           failedViewport||navigation.target!==camera||input.hasPendingCameraInput())return;
-      optionalWork('eager-lod-preparation',()=>drawing.prepareRequiredLodGeometry(selection));
+      optionalWork('eager-viewport-preparation',()=>drawing.prepareRequiredViewportGeometry(selection));
     },
     onRequiredError:cause=>{if(!recoverGeometryPressure(cause))failMapPreparation(cause);},
     onOptionalError:cause=>reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH'),invalidate});
@@ -541,7 +541,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       const base=lookaheadPlanner.territorialPlan(territories,0,null,lod,selection);
       const water=lookaheadPlanner.physicalPlan(identity,0,null,lod,selection);
       if(context!==preparedBase.context||!globeChunkSetContains(preparedBase.plan,base)||!physicalAssets.covers(preparedPhysical.plan,water))return null;
-      return {lod,selection,limits:globeMemoryLimits(cacheBudget,{otherBytes:history.bytes+selection.bytes})};
+      return {lod,selection,limits:lookaheadPlanner.limitsForSelection(selection)};
     });
   }
   const makePreviewCamera=pose=>createGlobeCamera(pose,viewport);

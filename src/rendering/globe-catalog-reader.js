@@ -321,7 +321,7 @@ export function createGlobeCatalogReader({spec,cacheBudget,residency,load,territ
       const scene=readScene();
       if(scene.identity!==job.request.context.identity||scene.generation!==job.generation||scene.territories?.key!==job.territoryKey)return;
       const {needed:current,padded:latest}=navigationCatalogRequests(scene.territories,scene.identity,null,undefined,scene,true);
-      if(!catalogCovers(active,current)&&request.key===current.key){onRequiredError(cause);return;}
+      if(!peekSelection(current)&&request.key===current.key){onRequiredError(cause);return;}
       if(request.key!==latest.key)return; // obsolete optional failure is not a current viewport error
       const result=marginFailures.fail(request.key,false,cause);
       if(result==='permanent')onOptionalError(cause);
