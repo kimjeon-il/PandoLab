@@ -198,8 +198,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     // is no speculative second culling/admission pass on the main thread.
     applyFrameCamera(navigation.choose(lastCamera));
   }
-  function renderNavigationFrame(frame){
-    const result=drawing.renderFrame(frame);
+  function renderNavigationFrame(frame,timing){
+    const result=drawing.renderFrame(frame,timing);
     if(result.previewRendered&&!result.transitionPreview)transitionPreview=null;
     if(result.transitionPreview){
       transitionPreview=result.transitionPreview;
@@ -753,7 +753,10 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     resetProjectRenderState(options) {transitionPreview=null;transitionPoseProbe=null;cancelPublicationCleanup();framePreserver?.clear();input.resetFrameWait();navigation.reset(camera);drawing.clearGpuPair();generation = options.generation; geometry.clearFeatures(); ready = false; error = null;
         failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;navigationFallback=false;
         drawing.reset(); surface?.releaseInitialGlobe(); surface?.labels.cancelPending(); clearPreparation(); neighbor.reset(); publishedMonth = null; monthDirection = 0; cancelOutlines(); territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); geometry.resetTemporal(); paint.resetProject(); labelContent.resetProject(); styles.reset(); outlines.reset();optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
-    noteNavigationFrameSample:sample=>optionalWork('gpu-lookahead-scheduling',()=>gpuLookahead.noteFrame(sample)),
+    noteNavigationFrameSample:sample=>{
+       optionalWork('gpu-frame-timing',()=>surface?.noteGpuFrame(sample));
+       optionalWork('gpu-lookahead-scheduling',()=>gpuLookahead.noteFrame(sample));
+     },
     measureWork:metrics.track, measureSyncWork:metrics.run, failMapPreparation,
     reportAncillaryError:reportOptionalError,
     retryMapPreparation, getRuntimeState,

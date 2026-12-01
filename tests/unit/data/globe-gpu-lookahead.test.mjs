@@ -230,3 +230,75 @@ test('motion GPU budgets are limited by foreground headroom, one slice per frame
   assert.equal(budget.admitCreate(1024*1024),true);assert.equal(budget.admitCreate(1),false);
   assert.equal(budget.canRunMotionSpeculative(2),false);
 });
+
+test('frame timing reduces optional preparation first and restores quotas gradually',()=>{
+  const budget=createGlobeGpuFrameBudget(),base=budget.stats().baseLimits;
+  budget.beginFrame(1,{moving:true});
+  assert.equal(budget.noteFrame({frameId:1,durationMs:34,cadenceMs:34,painted:true,moving:true}),true);
+  assert.deepEqual(budget.stats().limits,base,'current frame quota is immutable');
+  budget.beginFrame(2,{moving:true});
+  let stats=budget.stats();
+  assert.equal(stats.limits.createBytes,Math.floor(base.createBytes*.65));
+  assert.equal(stats.optionalLimits.createBytes,Math.floor(base.createBytes*.65**2));
+  assert.ok(stats.optionalLimits.uploadBytes<stats.limits.uploadBytes);
+  assert.equal(budget.canRunMotionSpeculative(2),false);
+  assert.equal(budget.admitCreate(stats.optionalLimits.createBytes+1),false);
+  assert.equal(budget.admitCreate(stats.limits.createBytes,1,{required:true}),true);
+  assert.equal(budget.noteFrame({frameId:2,durationMs:6,cadenceMs:17,painted:true,moving:true}),false);
+  assert.equal(budget.noteFrame({frameId:2,durationMs:100,painted:true,moving:true}),false,'duplicate sample ignored');
+  for(let i=3;i<=9;i++){
+    budget.beginFrame(i,{moving:true});
+    budget.noteFrame({frameId:i,durationMs:6,cadenceMs:17,painted:true,moving:true});
+  }
+  budget.beginFrame(10,{moving:true});
+  stats=budget.stats();
+  assert.ok(stats.limits.createBytes>Math.floor(base.createBytes*.65));
+  assert.ok(stats.limits.createBytes<base.createBytes);
+  assert.equal(stats.timing.downshifts,1);assert.equal(stats.timing.upshifts,1);
+});
+test('resource waits and hidden frames do not masquerade as GPU overload or fast frames',()=>{
+  const budget=createGlobeGpuFrameBudget(),base=budget.stats().baseLimits;
+  for(let i=1;i<=12;i++){
+    budget.beginFrame(i,{moving:true});
+    budget.noteFrame({frameId:i,durationMs:2,cadenceMs:1000,painted:false,moving:true});
+  }
+  budget.beginFrame(13,{moving:true});
+  assert.deepEqual(budget.stats().limits,base);
+  assert.equal(budget.stats().timing.ignored,12);
+  budget.admitUpload(1,1,{required:true});
+  budget.noteFrame({frameId:13,durationMs:35,cadenceMs:1000,painted:false,moving:true});
+  budget.beginFrame(14,{moving:true});
+  assert.equal(budget.stats().timing.lastCadenceMs,0);
+  assert.equal(budget.stats().timing.lastCostMs,35);
+  const next=budget.stats().timing.nextScale;
+  budget.noteFrame({frameId:14,durationMs:1000,painted:true,moving:true,suspended:true});
+  assert.equal(budget.stats().timing.nextScale,next);
+});
+test('a late moving frame defers extra work but cannot starve required indivisible progress',()=>{
+  let time=0;
+  const budget=createGlobeGpuFrameBudget({now:()=>time});
+  budget.beginFrame(1,{moving:true,startedAt:0});
+  time=14;
+  assert.equal(budget.admitCreate(100),false);
+  assert.equal(budget.admitCreate(40*1024*1024,1,{required:true}),true);
+  assert.equal(budget.admitCreate(1,1,{required:true}),false);
+  assert.equal(budget.admitUpload(40*1024*1024,1,{required:true}),true);
+  assert.equal(budget.admitUpload(1),false);
+  assert.equal(budget.stats().timing.timeDeferredCreate,2);
+  assert.equal(budget.stats().timing.timeDeferredUpload,1);
+  budget.noteFrame({frameId:1,durationMs:50,painted:false,moving:true});
+  budget.beginFrame(2,{moving:false,startedAt:0});
+  assert.equal(budget.admitUpload(12*1024*1024),true,'settled optional indivisible upload may run alone');
+  budget.resetTiming();budget.beginFrame(3,{moving:true,startedAt:time});
+  assert.deepEqual(budget.stats().limits,budget.stats().baseLimits);
+});
+test('continuous slow cadence triggers reduction while short CPU submit alone does not',()=>{
+  const budget=createGlobeGpuFrameBudget();
+  for(let i=1;i<=2;i++){
+    budget.beginFrame(i,{moving:true});
+    budget.noteFrame({frameId:i,durationMs:5,cadenceMs:23,painted:true,moving:true});
+  }
+  budget.beginFrame(3,{moving:true});
+  assert.equal(budget.stats().timing.nextScale,.8);
+  assert.equal(budget.stats().timing.downshifts,1);
+});

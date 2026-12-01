@@ -66,7 +66,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   function prepareLabels(globeCamera,width,height,requireComplete=false,candidateLimit=Infinity,options) {
     return labels.update(globeCamera,width,height,cameraCuller(globeCamera,width,height)(0),requireComplete,candidateLimit,options);
   }
-  function beginGpuFrame(frameId) {gpuFrameBudget.beginFrame(frameId);}
+  function beginGpuFrame(frameId,timing) {gpuFrameBudget.beginFrame(frameId,timing);}
   function setPalette(next){
     if(!next)return;
     if(palette.ocean!==next.ocean)renderer.setClearColor(next.ocean);
@@ -74,7 +74,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     geometry.setPalette(next);
     palette=next;
   }
-  function restoreCountryPaint(){deferredSize.restore();gpuCamera=cullingCamera=null;cullers.clear();gpuPreparation.restore();geometry.restoreGpu();paint.restore();loadingStarted=null;labels.restoreTextures();}
+  function restoreCountryPaint(){gpuFrameBudget.resetTiming();deferredSize.restore();gpuCamera=cullingCamera=null;cullers.clear();gpuPreparation.restore();geometry.restoreGpu();paint.restore();loadingStarted=null;labels.restoreTextures();}
   const reducedMotion=()=>globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches===true;
   function releaseInitialGlobe(){
     geometry.setLoadingMode(false);paint.releaseLoadingPaint();loadingStarted=null;
@@ -140,7 +140,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   function dispose(){delete canvas.__pandoDrawCamera;releaseInitialGlobe();labels.dispose();geometry.dispose();paint.dispose();gpuPreparation.dispose();renderer.dispose();deferredSize.dispose();}
   return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,
     hasActivePair:geometry.hasActivePair,hasActivePhysical:geometry.hasActivePhysical,
-    drawInitialGlobe,releaseInitialGlobe,reducedMotion,beginGpuFrame,
+    drawInitialGlobe,releaseInitialGlobe,reducedMotion,beginGpuFrame,noteGpuFrame:gpuFrameBudget.noteFrame,
     prepareGpuPair:geometry.prepareGpuPair,prepareGpuLookaheadItem:geometry.prepareGpuLookaheadItem,
     commitGpuActivations:geometry.commitGpuActivations,cancelGpuActivations:geometry.cancelGpuActivations,commitGpuPublication:geometry.commitGpuPublication,
     gpuFrameStats:()=>({...gpuFrameBudget.stats(),preparation:gpuPreparation.stats(),size:deferredSize.stats()}),hasDeferredGpuWork:gpuFrameBudget.hasDeferred,gpuLookaheadStats:gpuFrameBudget.speculativeStats,

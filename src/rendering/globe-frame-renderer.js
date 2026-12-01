@@ -63,8 +63,8 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     geometry.ensureViewportGeometry(admission,null);
     navigationStats[lodChange?'eagerLodPreparations':'eagerSpatialPreparations']++;return true;
   }
-  function renderFrame(frame) {
-    try {return renderFrameOnce(frame);}
+  function renderFrame(frame,timing={}) {
+    try {return renderFrameOnce(frame,timing);}
     catch (cause) {
       recoveryPair=null;
       if (!readContext().error&&!recoverGeometryPressure(cause)) {
@@ -78,12 +78,13 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       return {frameId:frame.frameId,viewRevision:frame.viewRevision,projectionRevision:frame.projectionRevision,deferred:true};
     }
   }
-  function renderFrameOnce(frame) {
+  function renderFrameOnce(frame,timing) {
     const context=readContext();
     const {surface,camera,viewport,view,generation,contextRevision,lost,ready,error,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved}=context;
     let optionalPressureBlocked=readOptionalBlocked();
     const base = {frameId:frame.frameId, viewRevision:frame.viewRevision, projectionRevision:frame.projectionRevision};
-    if(surface&&!lost)surface.beginGpuFrame(frame.frameId);
+    if(surface&&!lost)surface.beginGpuFrame(frame.frameId,{startedAt:timing.startedAt,
+      moving:ready&&input.isMoving()&&!framePreserved&&!presentation.temporalPending()});
     const gpuWorkDeferred=()=>surface.hasDeferredGpuWork?surface.hasDeferredGpuWork():Object.values(surface.gpuFrameStats().deferred).some(Boolean);
     const gridWanted=graticuleNeeded()&&!optionalFaults.has('graticule');
     // Startup requests the shared graticule before the canonical pair arrives.
