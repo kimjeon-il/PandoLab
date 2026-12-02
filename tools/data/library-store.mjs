@@ -160,9 +160,9 @@ export async function storeBuiltinAffiliations({root=defaultRoot,updates}){
     build:inputs=>buildBuiltinWorldAffiliationPublication({...inputs,updates})});
 }
 
-export async function storeBuiltinLifetimes({root=defaultRoot,updates}){
+export async function storeBuiltinLifetimes({root=defaultRoot,updates,baselineRevision}){
   const {buildBuiltinWorldLifetimePublication}=await import('../build/build-builtin-world.mjs');
-  return storeBuiltinWorldSelection({root,kind:'source lifetime',
+  return storeBuiltinWorldSelection({root,kind:'source lifetime',baselineRevision,
     build:inputs=>buildBuiltinWorldLifetimePublication({...inputs,updates})});
 }
 
@@ -361,13 +361,14 @@ export async function storeLocalTerritorialRetirement({root=defaultRoot,retireme
   return {...stored,retired:[...plan.sourceIds],...(split?{registered:publication.replacements.map(f=>f.id)}:{}),world:world.summary};
 }
 
-async function storeBuiltinWorldSelection({root,kind,build}){
+async function storeBuiltinWorldSelection({root,kind,build,baselineRevision=libraryConfig(root).revision}){
   const {readProjectGenerationContext}=await import('../build/project-generation-context.mjs');
-  const baselineRevision=libraryConfig(root).revision,sourceRevision=git(root,['rev-parse','HEAD']);
+  validateExpectedLibraryRevision(baselineRevision);
+  const appRevision=libraryConfig(root).revision,sourceRevision=git(root,['rev-parse','HEAD']);
   const generation=readProjectGenerationContext({root,projectId:'default-world'});
-  return storeLocalViewerEdition({root,baselineRevision,sourceRevision,kind,
+  return storeLocalViewerEdition({root,baselineRevision,appRevision,sourceRevision,kind,
     prepare:read=>{
-      if(libraryConfig(root).revision!==baselineRevision)throw Error('Builtin baseline changed before storage');
+      if(libraryConfig(root).revision!==appRevision)throw Error('Builtin baseline changed before storage');
       return build({generation,read});
     }});
 }
