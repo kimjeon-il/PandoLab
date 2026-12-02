@@ -560,8 +560,8 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
  });
 }
 
-function recordReportOwner(root, source, paths) {
-  const shared = librarySharedCheckout(root), registry = reportRegistry(root), owner = libraryOwnerId(root);
+export function recordReportOwner(root, source, paths, owner = libraryOwnerId(root)) {
+  const shared = librarySharedCheckout(root), registry = reportRegistry(root);
   const previous = registry.owners[owner]?.revision || source;
   let revision = source;
   if (previous !== source) {

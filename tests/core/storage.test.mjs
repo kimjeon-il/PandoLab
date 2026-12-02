@@ -286,6 +286,27 @@ test('publication refuses diverged remote history rather than overwriting it',t=
  assert.throws(()=>publishLibraryReports({root:f.root,prefixes:scope}),/diverged|preserv/i);assert.equal(git(f.remote,'rev-parse','main'),remoteHead);assert.equal(git(f.remote,'show','main:remote.txt'),'new remote original');assert.equal(read(f.data,'local.txt'),'unfinished local original');
 });
 
+test('scoped report publication keeps local and remote history independent',t=>{
+ const f=publication(t),path='reports/development/task/report.md';
+ const remote=archive(f.data,{'assets/data/selected/input.bin':'remote runtime'},'remote runtime');
+ git(f.data,'push','-q','origin','main');
+ put(f.data,'private.txt','local commit');git(f.data,'add','private.txt');git(f.data,'commit','-qm','local commit');
+ put(f.data,'private.txt','in-progress bytes');
+ const local=git(f.data,'rev-parse','HEAD'),pin=read(f.root,'config/library-data.json');
+ assert.throws(()=>publishLibraryReports({root:f.root,prefixes:scope,expectedRemote:f.revision}),/current remote main/);
+ const result=publishLibraryReports({root:f.root,prefixes:scope,expectedRemote:remote.revision});
+ assert.equal(result.files,1);
+ assert.equal(git(f.remote,'rev-parse','main^'),remote.revision);
+ assert.equal(git(f.remote,'show','main:'+path),'# original evidence');
+ assert.equal(git(f.remote,'show','main:assets/data/selected/input.bin'),'remote runtime');
+ assert.equal(git(f.remote,'ls-tree','main','--','private.txt'),'');
+ assert.equal(git(f.data,'rev-parse','HEAD'),local);
+ assert.equal(read(f.data,'private.txt'),'in-progress bytes');
+ assert.equal(read(f.root,'config/library-data.json'),pin);
+ assert.equal(git(f.data,'show','refs/pando/reports/main:'+path),'# original evidence');
+ assert.equal(checkLibraryReports({root:f.root,prefixes:scope}).revision,result.revision);
+});
+
 test('report owners retain independent editions after another owner advances',t=>{
  const path='reports/development/task/report.md',f=fixture(t,{[path]:'# old edition\n'});const old=hydrateReports({root:f.root,path:path.slice(8),access:'read'});assert.equal(readFileSync(old,'utf8'),'# old edition\n');const other=f.root;git(f.root,'checkout','-qb','work/objects');const next=archive(f.data,{[path]:'# next edition\n'},'next report');put(other,'config/library-data.json',JSON.stringify({...f.config,revision:next.revision}));const newer=hydrateReports({root:other,path:path.slice(8),access:'read'});
  assert.equal(readFileSync(newer,'utf8'),'# next edition\n');git(f.root,'checkout','-q','main');assert.equal(readFileSync(hydrateReports({root:f.root,path:path.slice(8),access:'read'}),'utf8'),'# old edition\n');assert.equal(reportRegistry(f.root).owners.main.revision,f.revision);assert.equal(reportRegistry(other).owners.objects.revision,next.revision);assert.equal(git(f.data,'rev-parse','refs/pando/reports/main'),f.revision);
