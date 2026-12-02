@@ -237,13 +237,13 @@ export function createGlobeTerritorialAssets(spec, {
     }
     return index.select(cull,all,lod);
   }
-  async function loadOutlines(row, signal) {
+  async function loadOutlines(row, signal, {hover=false}={}) {
     const owners = row.owners;
     if (!owners?.length||owners.some(group => !group.length
       ||group.some(slot => !Number.isInteger(slot)||slot<0||slot>=slotCount())))
       throw Error('Invalid globe outline owners');
     const packet = await load(row.spec, 'stroke', {
-      phase:'background', priority:6, label:'선택 윤곽선', signal,
+      phase:'background', priority:hover?16:6, label:'선택 윤곽선', signal,
       ownerCount:owners.length, outlineOwners:owners,
     });
     return {packet, owners, preparedIndex:packet.outlineIndex};

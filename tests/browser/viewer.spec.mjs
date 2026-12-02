@@ -804,6 +804,45 @@ test('Three globe uses territorial coastlines for coastal fill',async({page})=>{
  }
 });
 
+test('Hover publishes a complete country outline after a delayed packet',async({page})=>{
+ await open(page);
+ await page.mouse.move(1,1);
+ const coordinate=[13.4,52.52];
+ await goToCoordinate(page,coordinate,5);
+ await ready(page,'German hover outline',{coordinate,settled:true});
+ await expect.poll(()=>page.evaluate(()=>{
+  const {requested,displayed}=window.__PANDOLAB_VIEWER__.rendererStats().geometryLod;
+  return requested===displayed;
+ }),{timeout:60_000}).toBe(true);
+ const {point,rect}=await page.evaluate(readPresentedFrame,{coordinate,settled:true});
+ let release,held=false;
+ const hold=new Promise(resolve=>{release=resolve;});
+ const outline=/\/globe-preview\/outlines\//;
+ await page.route(outline,async route=>{
+  if(!held){held=true;await hold;}
+  await route.continue();
+ });
+ const outlines=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().residentCache.outlineChunks.visibleChunks);
+ const packets=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().residentCache.outlines);
+ try {
+  const before=await packets();
+  await page.mouse.move(rect.x+point[0],rect.y+point[1]);
+  await expect(page.locator('[data-kind="country"]')).toContainText('독일');
+  await expect.poll(()=>held).toBe(true);
+  await expect.poll(packets,{timeout:30_000}).toBeGreaterThan(before);
+  const whileWaiting=await page.evaluate(async()=>{
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   return window.__PANDOLAB_VIEWER__.rendererStats().residentCache.outlineChunks.visibleChunks;
+  });
+  expect(whileWaiting).toBe(0);
+  release();
+  await expect.poll(outlines,{timeout:30_000}).toBeGreaterThan(1);
+ } finally {
+  release();
+  await page.unrouteAll({behavior:'wait'});
+ }
+});
+
 test('Three globe preserves polar, date-line and microstate surfaces',async({page})=>{
  const {go,paint}=await openGeographicSampleMap(page);
  async function highlight(coordinate,id,name){

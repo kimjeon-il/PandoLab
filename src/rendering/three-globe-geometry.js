@@ -1,6 +1,7 @@
 import { createGlobeMesh, globeMeshMaterials, gpuResourceFootprint, createGlobeGpuResidency, disposeGlobeGpuResources } from './globe-gpu-resources.js';
 import { createGlobeStrokeBatch, createGlobeStrokePointTexture, createGlobeStrokeRangeViews, updateGlobeStrokeRangeViews, GLOBE_STROKE_VIEW_BYTES, hydroStyleLookup } from './three-globe-strokes.js';
 import { createGlobeOutlineCache } from './globe-outline-cache.js';
+import { INTERACTION_ROLE_PRIORITY } from '../ui/layer-presentation.js';
 import { useDirectGlobeStrokeAttributes, createDirectGlobeStrokePacket, groupGlobeGpuMeshes, combineGlobeDrawMeshes, globeGpuContentKey, uniqueGlobeGpuKey } from './globe-gpu-batches.js';
 import { renderPacketBuffers, renderBufferBytes, touchRenderCache } from './render-cache-budget.js';
 import { globeSpatialUnion, createGlobeDrawSelection, globeDrawRangeCount, GLOBE_DRAW_GAP_POLICY } from './globe-spatial-partition.js';
@@ -671,7 +672,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     meshLedger.flush();
   }
   const outlineCache = new Map(),outlineKeys=new WeakMap();
-  let paintedOutlines = new Set();
+  let paintedOutlines = new Set(), hoverPacketsReady = true;
   function installOutlines(key, data, {slot = null, order = 0, count = 1} = {}) {
     if (outlineCache.has(key))return;
     const outline=createGlobeOutlineCache(THREE,{scene,...data,strokeOptions,maxTextureSize:maxPointTextureSize,
@@ -679,10 +680,13 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       residency,gpuFrameBudget,gpuPreparation,onReady:onOutlineReady,onResidencyChange:()=>{dirtyOutlineOwners.set(outline,key);}});
     outlineCache.set(key, outline);outlineKeys.set(outline,key);dirtyOutlineOwners.set(outline,key);
   }
-  function setOutlinePaint(requested, styles, color) {
+  function setOutlinePaint(requested, styles, color, hoverAdmitted) {
     const targets = new Map();
+    hoverPacketsReady = hoverAdmitted;
     for (const [key, roles] of requested) {
-      const target = touchRenderCache(outlineCache, key); if (target)targets.set(target, roles);
+      const target = touchRenderCache(outlineCache, key);
+      if(target)targets.set(target,roles);
+      else if([...roles.values()].includes(INTERACTION_ROLE_PRIORITY.hover))hoverPacketsReady=false;
     }
     for(const target of paintedOutlines)if(!targets.has(target)){
       target.hide();dirtyOutlineOwners.set(target,outlineKeys.get(target));
@@ -756,10 +760,21 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     return withoutGrid;
   }
   function updateOutlines(getCuller,stats,allow,residentOnly){
+    let hoverReady=hoverPacketsReady;
+    const prepared=[];
     for(const outline of paintedOutlines){
       if(!allow){outline.suppress();continue;}
       const before={...stats};
-      try{outline.update(getCuller,strokePadding,stats,residentOnly);}
+      try{
+        if(!outline.prepare(getCuller,strokePadding,stats,residentOnly))hoverReady=false;
+        prepared.push(outline);
+      }catch(cause){
+        hoverReady=false;outline.suppress();Object.assign(stats,before);onOptionalError('outlines',cause);
+      }
+    }
+    for(const outline of prepared){
+      const before={...stats};
+      try{outline.draw(hoverReady,stats);}
       catch(cause){outline.suppress();Object.assign(stats,before);onOptionalError('outlines',cause);}
     }
   }

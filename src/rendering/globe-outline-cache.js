@@ -5,9 +5,12 @@ import { useDirectGlobeStrokeAttributes, createDirectGlobeStrokePacket } from '.
 import { compactGlobeStrokeRange } from './globe-mesh.js';
 import { createGlobeDrawSelection, globeDrawMaskPrefix, globeDrawRangeStarts, globeDrawRangeCount } from './globe-spatial-partition.js';
 import { createGlobePlanFailures } from './globe-view-mesh-assets.js';
+import { INTERACTION_ROLE_PRIORITY } from '../ui/layer-presentation.js';
 
 import { indexGlobeOutlineChunks, selectGlobeOutlineGroups } from './globe-outline-index.js';
 export { indexGlobeOutlineRanges, selectGlobeOutlineGroups, globeOutlineRanges, indexGlobeOutlineChunks } from './globe-outline-index.js';
+
+const hoverRole = INTERACTION_ROLE_PRIORITY.hover;
 
 // Geometry and owner IDs never change. Update only the compact owner palette.
 export function updateGlobeOutlineRoleBytes(bytes,previous,next){
@@ -49,7 +52,8 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
   const options = {...strokeOptions, order:6, outlineUniforms:{outlineStyles:{value:outlineStyles},
     outlineRoles:{value:roleTexture},outlineRoleSize:{value:new THREE.Vector2(width,height)}}};
   const chunks = new Map(), activeChunks = new Set(), dirtyChunks = new Set(), baseKey = {};
-  let baseDirty = true, ledgerActive = null;
+  let baseDirty = true, ledgerActive = null, hoverAlpha = 0;
+  const prepared = [];
   function markChunk(chunk) {dirtyChunks.add(chunk); onResidencyChange();}
   let previousGroups = new Map(), previousRoles = null, previousStyles = null, previousColor = null, lastUsed = performance.now();
   let evictedChunks = 0, createdChunks = 0, updatedChunks = 0;
@@ -72,7 +76,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
   }
   function clearInactive(chunk) {
     hideMesh(chunk);activeChunks.delete(chunk);
-    chunk.mask=null;chunk.failure?.clear();chunk.failure=null;
+    chunk.mask=null;chunk.stagingHover=false;chunk.failure?.clear();chunk.failure=null;
     if(!chunk.gpu)chunks.delete(chunk.id);
     markChunk(chunk);
   }
@@ -84,6 +88,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     for (let code = 0; code<outlineStyles.length; code++) {
       const style = styles[code]; outlineStyles[code].set((style?.width??0)/2,style?.alpha??0);
     }
+    hoverAlpha = styles[hoverRole]?.alpha??0;
     if (color!==undefined&&color!==null)strokeColor.set(color);
     const groups = selectGlobeOutlineGroups(index, roles, styles), changed = new Set([...previousGroups.keys(), ...groups.keys()]);
     if(updateGlobeOutlineRoleBytes(roleBytes,previousGroups,groups))roleTexture.needsUpdate=true;
@@ -101,6 +106,9 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     }
     for (const [chunk, membershipChanged] of touched) {
       if(membershipChanged)chunk.mask=null;
+      const codes=[...chunk.roles.values()].map(role=>role.code);
+      chunk.hasHover=codes.includes(hoverRole);
+      chunk.onlyHover=chunk.hasHover&&codes.every(code=>code===hoverRole);
       if (chunk.roles.size) {activeChunks.add(chunk); markChunk(chunk);}else clearInactive(chunk);
     }
     previousGroups = groups;
@@ -152,7 +160,9 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
       return chunk.gpu;
     }finally{release();}
   }
-  function update(getCuller,strokePadding,stats,residentOnly=false){
+  function prepare(getCuller,strokePadding,stats,residentOnly){
+    prepared.length=0;
+    let ready=true;
     const cull=getCuller(strokePadding(options,1));
     for(const chunk of activeChunks){
       const {packet:part,index}=partitions[chunk.id];
@@ -165,16 +175,31 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
       if(reused)stats.reusedDrawSelections++;else stats.drawSelections++;
       stats.reusedCullRegions=(stats.reusedCullRegions??0)+reusedRegions;
       stats.recomputedCullRegions=(stats.recomputedCullRegions??0)+recomputedRegions;
+      const stagingHover=chunk.hasHover&&submitted>0;
+      if(stagingHover!==chunk.stagingHover){chunk.stagingHover=stagingHover;markChunk(chunk);}
       if(!submitted){hideMesh(chunk);continue;}
       const gpu=chunk.gpu??(residentOnly?null:ensureGpu(chunk));
-      if(!gpu)continue;
-      if(gpuPreparation&&!gpuPreparation.prepare(gpu.rangeViews.views[0],gpu.texture?[gpu.texture.texture]:[],false))continue;
+      if(!gpu||gpuPreparation&&!gpuPreparation.prepare(gpu.rangeViews.views[0],gpu.texture?[gpu.texture.texture]:[],false)){
+        if(chunk.hasHover)ready=false;
+        continue;
+      }
+      prepared.push({chunk,gpu,ranges,submitted,changed});
+    }
+    return ready;
+  }
+  function draw(hoverReady,stats){
+    // A mixed chunk can still draw selection ranges while its hover groups
+    // are suppressed. Hover-only chunks stay out of the scene during staging.
+    outlineStyles[hoverRole].y=hoverReady?hoverAlpha:0;
+    for(const {chunk,gpu,ranges,submitted,changed} of prepared){
+      if(!hoverReady&&chunk.onlyHover){hideMesh(chunk);continue;}
       const {rangeViews,visible,direct,next}=gpu,wasVisible=visible.length>0;
       const created=changed||!wasVisible?updateGlobeStrokeRangeViews(scene,rangeViews,ranges,visible,next):0;
       stats.visibleRanges+=ranges.length/2;stats.strokeDrawCalls+=ranges.length/2;
       stats.submittedSegments+=submitted;if(direct)stats.directStrokeSegments+=submitted;
       if(!wasVisible||created){chunk.lastUsed=lastUsed=performance.now();markChunk(chunk);syncChunk(chunk,true);}
     }
+    prepared.length=0;
   }
   function chunkFootprint(chunk){
     const gpu=chunk.gpu;
@@ -207,7 +232,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     dirtyChunks.delete(chunk);
     if(chunks.get(chunk.id)!==chunk){residency?.remove(chunk);return;}
     const row=chunkFootprint(chunk);
-    residency?.set(chunk,{...row,lastUsed:chunk.lastUsed,protected:protect||!chunk.gpu||chunk.gpu.visible.length>0,
+    residency?.set(chunk,{...row,lastUsed:chunk.lastUsed,protected:protect||chunk.stagingHover||!chunk.gpu||chunk.gpu.visible.length>0,
       groups:['outline','outlineChunk'],evict:()=>evictChunk(chunk)});
   }
   function restoreGpu(){
@@ -228,6 +253,12 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
     for (const chunk of chunks.values()) {if(chunk.gpu){resident++;if(chunk.gpu.visible.length)visible++;}}
     return {residentChunks:resident,visibleChunks:visible,activeChunks:activeChunks.size,evictedChunks,createdChunks,updatedChunks};
   }
-  function suppress() {for (const chunk of activeChunks)hideMesh(chunk);}
-  return {paint, hide, suppress, update, restoreGpu, dispose, bytes, syncResidency, stats, get lastUsed() {return lastUsed;}};
+  function suppress() {
+    prepared.length=0;
+    for(const chunk of activeChunks){
+      hideMesh(chunk);
+      if(chunk.stagingHover){chunk.stagingHover=false;markChunk(chunk);}
+    }
+  }
+  return {paint, hide, suppress, prepare, draw, restoreGpu, dispose, bytes, syncResidency, stats, get lastUsed() {return lastUsed;}};
 }
