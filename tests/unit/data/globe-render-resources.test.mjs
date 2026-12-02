@@ -1554,7 +1554,11 @@ test('outline GPU allocation waits for memory without overflowing the residency 
   const owner=createGlobeOutlineCache(THREE,{scene,packet,owners:[[0]],strokeOptions:{style:{width:1,color:'#ffffff'},
     cameraUniforms:{},viewport:{},margin:{value:.5},multisampling:false},maxTextureSize:2048,orderForChunk:()=>6,residency,gpuFrameBudget:{admitCreate:()=>allowCreate},onReady:()=>{wakes++;}});
   const stats=()=>({segments:0,ranges:0,visibleRanges:0,strokeDrawCalls:0,submittedSegments:0,directStrokeSegments:0});
-  const update=()=>owner.update(()=>()=>true,()=>0,stats());
+  const update=()=>{
+    const frameStats=stats();
+    owner.prepare(()=>()=>true,()=>0,frameStats,false);
+    owner.draw(true,frameStats);
+  };
   try{
     owner.paint(new Map([[0,1]]),[{}, {width:1,alpha:1}],'#ffffff');
     owner.syncResidency({active:true,evict(){}});
@@ -1572,6 +1576,45 @@ test('outline GPU allocation waits for memory without overflowing the residency 
     assert.equal(owner.stats().createdChunks,1,'reactivation reuses immutable GPU views');
     assert.equal(scene.children.length,1);
   }finally{owner.dispose();residency.dispose();}
+});
+
+test('hover outline stages every visible GPU chunk before drawing and keeps selection visible',async()=>{
+  const THREE=await import('three');
+  const {createGlobeOutlineCache}=await import('../../../src/rendering/globe-outline-cache.js');
+  const {INTERACTION_ROLE_PRIORITY:{hover,primary}}=await import('../../../src/ui/layer-presentation.js');
+  const scene=new THREE.Scene(),styles=[];
+  styles[hover]={width:1,alpha:1};styles[primary]={width:2,alpha:1};
+  const points=Float32Array.of(1,0,0,0,0,0,0,1,0,0,0,0);
+  const packet={spatialParts:[1,0,0].map(group=>({
+    packet:{count:1,points,endpointIndices:Uint32Array.of(0,1),widths:new Float32Array(),ownerGroups:Uint16Array.of(group)},
+    index:{count:1,rootBounds:[0,0,0,1,1,0]},
+  }))};
+  const uploaded=new Set();let uploadsLeft=1;
+  const owner=createGlobeOutlineCache(THREE,{scene,packet,owners:[[0],[1]],strokeOptions:{style:{width:1,color:'#ffffff'},
+    cameraUniforms:{},viewport:{},margin:{value:.5},multisampling:false},maxTextureSize:2048,orderForChunk:()=>6,
+    gpuPreparation:{prepare(mesh){
+      if(uploaded.has(mesh))return true;
+      if(uploadsLeft===0)return false;
+      uploadsLeft--;uploaded.add(mesh);return true;
+    }}});
+  const frame=(packetsReady=true)=>{
+    const stats={segments:0,ranges:0,visibleRanges:0,strokeDrawCalls:0,submittedSegments:0,directStrokeSegments:0};
+    const ready=owner.prepare(()=>()=>true,()=>0,stats,false);
+    owner.draw(ready&&packetsReady,stats);
+    return owner.stats().visibleChunks;
+  };
+  try{
+    owner.paint(new Map([[1,primary]]),styles,'#ffffff');
+    assert.equal(frame(),1);
+    owner.paint(new Map([[1,primary],[0,hover]]),styles,'#ffffff');
+    uploadsLeft=1;
+    assert.equal(frame(),1,'a single ready hover chunk must remain hidden');
+    assert.equal(uploaded.size,2);
+    uploadsLeft=1;
+    assert.equal(frame(false),1,'a missing packet must still suppress the ready hover chunks');
+    assert.equal(uploaded.size,3);
+    assert.equal(frame(),3,'both hover chunks appear in the same frame');
+  }finally{owner.dispose();}
 });
 
 
