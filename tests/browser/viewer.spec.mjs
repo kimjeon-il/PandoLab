@@ -940,6 +940,8 @@ test('Viewer paints the correct search layout before startup completes',async({b
    await page.waitForFunction(()=>performance.getEntriesByName('first-contentful-paint').length>0);
    await expect(page.locator('#viewer')).toHaveAttribute('data-layout',layout);
    await expect(page.locator('body')).toHaveAttribute('data-layout',layout);
+   await expect(page.getByRole('banner').getByRole('button',{name:'설정'})).toBeVisible();
+   await expect(page.locator('#reviewPanelBtn')).toBeHidden();
    const docked=layout==='mobile'||layout==='phone-landscape';
    await expect(page.locator(docked?'#objectSearchInput':'#objectSearchBtn')).toBeVisible();
    await expect(page.locator(docked?'#objectSearchBtn':'#objectSearchInput')).toBeHidden();
@@ -947,7 +949,7 @@ test('Viewer paints the correct search layout before startup completes',async({b
  }
 });
 
-test('Viewer dialogs share readable action colors across layouts and themes',async({browser,baseURL,page})=>{
+test('Viewer navigation uses readable controls across layouts and themes',async({browser,baseURL,page})=>{
  const install=async target=>{
   await target.addInitScript(()=>{
    const get=window.getComputedStyle.bind(window);
@@ -966,11 +968,16 @@ test('Viewer dialogs share readable action colors across layouts and themes',asy
    return {ink:style.color,fill:style.backgroundColor,edge:style.borderTopColor,paper:tokens.backgroundColor,
     states:['--accent','--ui-button-selected','--ui-control-bg-pressed','--text','--focus-ring'].map(key=>style.getPropertyValue(key))};
   });
-  const clickMenu=async id=>{
-   if(mobile)await target.locator('#mobileMenuBtn').click();
-   await target.locator(id).click();
-  };
-  await clickMenu(mobile?'#mobilePreferencesBtn':'#preferencesBtn');
+  const bar=target.getByRole('banner');
+  const preferences=bar.getByRole('button',{name:'설정',exact:true});
+  await expect(bar).toBeVisible();
+  await expect(bar.getByText('판도연구소',{exact:true})).toHaveCount(0);
+  await expect(bar.getByRole('button').first()).toHaveAccessibleName('지도 선택, 세계지도');
+  const bounds=await bar.boundingBox(),map=await target.locator('#map').boundingBox();
+  expect(map.y).toBeCloseTo(bounds.y+bounds.height,0);
+  expect(bounds.width).toBe(target.viewportSize().width);
+  if(mobile)await preferences.tap();
+  else await preferences.click();
   await expect(target.locator('#preferencesCloseBtn')).toBeVisible();
   await target.mouse.move(0,0);
   const settings=await read('#preferencesCloseBtn');
@@ -981,11 +988,16 @@ test('Viewer dialogs share readable action colors across layouts and themes',asy
    await target.mouse.down();expect((await read('#preferencesCloseBtn')).ink).toBe(settings.ink);
    await target.mouse.up();
   }else await target.locator('#preferencesCloseBtn').click();
-  await clickMenu(mobile?'#mobileMenuFileBtn':'#fileBtn');
-  await expect(target.locator('#projectPickerCloseBtn')).toBeVisible();
-  await target.mouse.move(0,0);
-  expect(await read('#projectPickerCloseBtn')).toEqual(settings);
-  await target.locator('#projectPickerCloseBtn').click();
+  await expect(preferences).toBeFocused();
+  const trigger=bar.getByRole('button',{name:'지도 선택, 세계지도'});
+  await trigger.click();
+  const choice=target.getByRole('dialog',{name:'지도 선택'}).getByRole('button',{name:'세계지도'});
+  await expect(choice).toHaveAttribute('aria-current','true');
+  const check=choice.locator('svg');
+  expect(await check.evaluate(icon=>getComputedStyle(icon).color)).toBe(
+   await choice.evaluate(button=>getComputedStyle(button).color));
+  await target.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
   return settings;
  };
  await page.setViewportSize({width:1440,height:900});
@@ -1042,7 +1054,7 @@ test('timeline displays one line and changes month through the dropdown', async 
 });
 
 for (const touch of [false, true]) {
-  test(`파일에서 프로젝트 선택창을 바로 연다 (${touch ? '모바일' : '데스크톱'})`, async ({browser, baseURL}) => {
+  test(`상단 지도 이름으로 목록을 열고 현재 월로 돌아간다 (${touch ? '모바일' : '데스크톱'})`, async ({browser, baseURL}) => {
     const context = await browser.newContext({baseURL, hasTouch: touch, isMobile: touch,
       viewport: touch ? {width: 390, height: 844} : {width: 1280, height: 800}});
     try {
@@ -1051,42 +1063,61 @@ for (const touch of [false, true]) {
       const currentMonth = await page.evaluate(() => window.__PANDOLAB_VIEWER__.builtinMonth().month);
       const previousYearEnd = String(Number(currentMonth.slice(0, 4)) - 1) + '-12';
       await month(page, previousYearEnd);
-      const menu = page.locator('#mobileMenuBtn');
-      const file = touch ? page.getByRole('menuitem', {name: '파일'}) : page.getByRole('button', {name: '파일', exact: true});
-      const picker = page.getByRole('dialog', {name: '프로젝트 선택'});
+      await search(page,touch);
+      const detail = page.locator('#objectDetailSurface');
+      await expect(detail.getByRole('heading',{name:'대한민국'})).toBeVisible();
+      const camera = () => page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.getViewState().camera);
+      const beforeCamera = await camera();
+      const picker = page.getByRole('dialog', {name: '지도 선택'});
       const response = await page.request.get('./assets/data/projects/default-world/manifest.json');
       expect(response.ok()).toBe(true);
       const published = await response.json();
       expect(published.name).toBe('세계지도');
+      const trigger = page.getByRole('button',{name:'지도 선택, '+published.name,exact:true});
       const project = picker.getByRole('button', {name: published.name, exact: true});
       const activate = control => touch ? control.tap({timeout: 5000}) : control.click({timeout: 5000});
       const showPicker = async () => {
-        if (touch) await activate(menu);
-        await activate(file);
+        const anchor = await trigger.boundingBox();
+        await activate(trigger);
         await expect(picker).toBeVisible();
         await expect(project).toBeFocused();
+        await expect(picker.getByRole('button')).toHaveCount(1);
+        await expect(project).toHaveAttribute('aria-current','true');
+        const list = await picker.boundingBox();
+        expect(list.y).toBeGreaterThanOrEqual(anchor.y+anchor.height-1);
+        expect(list.x+list.width).toBeLessThanOrEqual(page.viewportSize().width);
       };
-      const returnFocus = touch ? menu : file;
-      await showPicker();
-      await activate(picker.getByRole('button', {name: '닫기'}));
-      await expect(picker).toBeHidden();
-      await expect(returnFocus).toBeFocused();
       await showPicker();
       await page.keyboard.press('Escape');
       await expect(picker).toBeHidden();
-      await expect(returnFocus).toBeFocused();
+      await expect(trigger).toBeFocused();
       await showPicker();
       await page.mouse.click(5, 5);
       await expect(picker).toBeHidden();
-      await expect(returnFocus).toBeFocused();
+      await expect(trigger).toBeFocused();
+      await expect(detail.getByRole('heading',{name:'대한민국'})).toBeVisible();
+      expect(await camera()).toEqual(beforeCamera);
       expect(await page.evaluate(() => window.__PANDOLAB_VIEWER__.builtinMonth())).toEqual({
         month: previousYearEnd, automatic: false,
       });
       await showPicker();
-      await activate(project);
+      if(touch) await activate(project);
+      else await page.keyboard.press('Enter');
       await expect(picker).toBeHidden();
       await expect.poll(() => page.evaluate(() => window.__PANDOLAB_VIEWER__.builtinMonth()), {timeout: 60_000})
         .toEqual({month: currentMonth, automatic: true});
+
+      if(touch)await page.setViewportSize({width:320,height:568});
+      const longName='한반도와 주변 지역의 시대별 행정구역과 교통망 '.repeat(4).trim();
+      await page.locator('.map-picker-name').evaluateAll((nodes,name)=>{for(const node of nodes)node.textContent=name;},longName);
+      const longTrigger=page.getByRole('button',{name:'지도 선택, '+longName,exact:true});
+      expect(await longTrigger.locator('.map-picker-name').evaluate(node=>node.scrollWidth>node.clientWidth)).toBe(true);
+      const nameBox=await longTrigger.boundingBox(),settingsBox=await page.locator('#preferencesBtn').boundingBox();
+      expect(nameBox.x+nameBox.width).toBeLessThanOrEqual(settingsBox.x);
+      expect(settingsBox.x+settingsBox.width).toBeLessThanOrEqual(page.viewportSize().width);
+      await activate(longTrigger);
+      const fullName=picker.getByText(longName,{exact:true});
+      expect(await fullName.evaluate(node=>node.scrollWidth<=node.clientWidth && node.clientHeight>parseFloat(getComputedStyle(node).lineHeight))).toBe(true);
     } finally {
       await context.close();
     }
@@ -1255,6 +1286,14 @@ test('built-in map opens in the read-only inspector and exports diagnostics with
   await expect(page.locator('#reviewCloseBtn')).toBeVisible();
   await expect(page.locator('#reviewRefreshBtn')).toBeVisible();
   await page.locator('#reviewTabMap').click();
+  const mobileReview=page.getByRole('banner').getByRole('button',{name:'점검',exact:true});
+  await page.locator('#reviewCloseBtn').click();
+  await expect(mobileReview).toBeFocused();
+  await mobileReview.click();
+  await expect(inspector).toBeVisible();
+  const bar=await page.getByRole('banner').boundingBox();
+  expect((await inspector.boundingBox()).y).toBeGreaterThanOrEqual(bar.y+bar.height);
+  await page.locator('#reviewTabMap').click();
   const mobileChrome=await inspector.evaluate(panel=>{
     const body=panel.querySelector('#reviewScrollBody'),tabs=panel.querySelector('[role="tablist"]');
     const before=tabs.getBoundingClientRect().top;
@@ -1332,7 +1371,9 @@ test('unsupported WebGL ends initial loading with a visible map error',async({pa
  for(const [kind,style] of Object.entries(appearance))expect(style,kind).toEqual(appearance.tooltip);
  await page.setViewportSize({width:390,height:844});
  await page.locator('#viewer').evaluate(root=>{root.dataset.layout='mobile';});
- await expect(page.locator('#viewer .topbar')).toBeHidden();
+ await expect(page.getByRole('banner')).toBeVisible();
+ const notice=await page.locator('#actionStatus').boundingBox(),bar=await page.getByRole('banner').boundingBox();
+ expect(notice.y).toBeGreaterThanOrEqual(bar.y+bar.height);
  await expect(page.locator('#actionStatus')).toBeVisible();
  await expect(page.locator('#notificationActionBtn')).toBeEnabled();
  await expect(page.locator('#viewerStatus')).toHaveAttribute('data-ready','false');

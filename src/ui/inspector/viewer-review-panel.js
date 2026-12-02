@@ -177,7 +177,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
   if (!document||!window||!map||typeof documentSession?.documentModel?.snapshot!=='function'||typeof isBuiltinMap!=='function')
     throw new TypeError('Review presentation requires the current read-only map and document session.');
   const get = id => document.getElementById(id);
-  const panel = get('reviewPanel'), button = get('reviewPanelBtn'), mobileButton = get('mobileReviewBtn');
+  const panel = get('reviewPanel'), button = get('reviewPanelBtn');
   if (!panel||!button)throw new TypeError('Review panel markup is missing.');
   const subscriptions = [];
   const listen = (node, type, fn) => {node?.addEventListener(type, fn); subscriptions.push(() => node?.removeEventListener(type, fn));};
@@ -295,7 +295,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
   function open(sourceButton = button, {tab = 'changes'} = {}) {
     if (disposed)return;
     trigger = sourceButton; panel.hidden = false;
-    button.setAttribute('aria-expanded','true'); mobileButton?.setAttribute('aria-expanded','true');
+    button.setAttribute('aria-expanded','true');
     if (current) {updateMapRevision(); updateFocus();}
     selectTab(tab);
     if (tab==='changes') {
@@ -305,10 +305,8 @@ export function createViewerReviewPanel({document, window, map, documentSession,
   function close() {
     if (disposed)return;
     loadSerial++; abortFetch(); panel.hidden = true;
-    button.setAttribute('aria-expanded','false'); mobileButton?.setAttribute('aria-expanded','false');
-    const focusTarget=trigger?.getClientRects?.().length===0
-      ?(get('mobileMenuBtn')?.getClientRects?.().length?get('mobileMenuBtn'):button):trigger;
-    focusTarget?.focus?.();
+    button.setAttribute('aria-expanded','false');
+    trigger?.focus({preventScroll:true});
   }
   function abortFetch() {activeFetch?.abort(); activeFetch = null; requestSerial++; get('reviewFetchGeometry').disabled = false;}
   function selectedChange() {

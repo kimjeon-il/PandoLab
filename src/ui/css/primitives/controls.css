@@ -70,13 +70,6 @@ button:disabled {
   filter: saturate(.5);
 }
 
-.divider {
-  width: var(--ui-border-width);
-  height: var(--divider-height);
-  background: var(--border);
-  margin: 0 var(--ui-space-1);
-}
-
 .btn.wide {
   width: 100%;
 }

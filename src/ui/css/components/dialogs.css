@@ -119,34 +119,36 @@ body[data-layout="mobile"] .ui-dialog-header .icon-btn {
   display: none;
 }
 
-.ui-dialog-backdrop,
-.project-picker-dialog::backdrop {
+.ui-dialog-backdrop {
   position: absolute;
   inset: 0;
   background: var(--confirm-dim);
   backdrop-filter: none;
 }
 
-.project-picker-dialog::backdrop {
+.map-picker::backdrop { background: transparent; }
+
+.map-picker {
   position: fixed;
+  --map-picker-width: min(var(--ui-menu-width), calc(100% - 2 * var(--ui-menu-screen-edge)));
+  --map-picker-top: calc(var(--map-picker-anchor-bottom) + var(--ui-menu-trigger-gap));
+  inset: var(--map-picker-top) auto auto clamp(var(--ui-menu-screen-edge), var(--map-picker-left), calc(100% - var(--map-picker-width) - var(--ui-menu-screen-edge)));
+  margin: 0;
+  padding: 0;
+  width: var(--map-picker-width);
+  max-height: calc(100dvh - var(--map-picker-top) - var(--ui-menu-screen-edge));
+  overflow-y: auto;
 }
 
-.project-picker-dialog {
-  position: fixed;
-  inset: 0;
-  margin: auto;
-  width: var(--ui-menu-width);
-  max-height: calc(100dvh - var(--ui-dialog-edge) * 2);
-}
-
-.project-picker-dialog .ui-menu-list {
-  margin-top: var(--ui-space-4);
-}
-
-.project-picker-dialog .ui-menu-item {
+.map-picker .ui-menu-list .ui-menu-item {
+  grid-template-columns: minmax(0, 1fr) auto;
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+.map-picker .ui-menu-item > .map-picker-name { grid-column: 1; }
+.map-picker .ui-menu-list .ui-menu-item[aria-current="true"] { color: var(--accent); }
+.map-picker .ui-menu-list .ui-menu-item[aria-current="true"] .ui-icon { grid-column: 2; color: inherit; }
 
 .ui-dialog-card h2 {
   color: var(--modal-title);

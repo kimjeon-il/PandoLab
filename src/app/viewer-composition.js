@@ -207,7 +207,7 @@ export async function composeViewer({ meta }) {
     document, window, readOnly:viewerPolicy.readOnly,
     inspectRequested:inspectParams.get('inspect')==='1',
     debugEnabled:inspectParams.get('debug')==='1',
-    closeMobileSheets:() => surfaces.closeMobileSheets(),
+    closeMobileSheets:() => { if (surfaces.isMobile()) surfaces.closeMobileSheets(); },
     createPanel:async() => {
       const {createViewerReviewPanel} = await import("../ui/inspector/viewer-review-panel.js");
       return createViewerReviewPanel({document, window, map, documentSession:activeSession,
@@ -366,12 +366,12 @@ export async function composeViewer({ meta }) {
   const navigationBindings = createNavigationBindings();
   navigationBindings.connect({platform:{$:get}, workspaceUi:surfaces, surfaces,
     navigation:map.navigation, projectState:{state:map.viewState}, objectPicking:map.objectPicking,
-    projectPicker:{name:projectRuntime.project.name, openProject:() => projectClock.followNow().catch (report)},
+    projectPicker:{name:projectRuntime.project.name, followCurrentMonth:() => projectClock.followNow().catch (report)},
     readinessUi:notifications});
   navigationBindings.bindNavigationUI();
   disposables.push(navigationBindings);
   preferencesDialog = createPreferencesDialog({document, window,
-    returnFocus:() => get(surfaces.isMobile()?'mobileMenuBtn':'preferencesBtn'),
+    returnFocus:() => get('preferencesBtn'),
     getPreferences:() => preferencePresentation.current, getMapState:() => map.displayState(), mapSettings:display,
     applyPreferences:(value, options) => preferencePresentation.apply(value, options),
     onError:report});

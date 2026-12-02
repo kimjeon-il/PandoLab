@@ -1,28 +1,9 @@
 /* Canonical components / topbar. */
 
-.topbar {
-  height: var(--ui-topbar-height);
-  display: grid;
-  grid-template-columns: minmax(180px, 1fr) auto minmax(180px, 1fr);
-  align-items: center;
-  gap: var(--ui-space-3);
-  padding: 0 var(--ui-space-3);
-  background: var(--surface-topbar);
-  border-bottom: 1px solid var(--border);
-  z-index: 20;
-}
-
-
-.app-root[data-layout="mobile"] .topbar {
-  grid-template-columns: minmax(0, 1fr) auto;
-}
-
-
-
 .app-root .topbar {
   min-width: 0;
   min-height: var(--design-topbar-height);
-  height: var(--design-topbar-height);
+  height: var(--ui-shell-topbar-height);
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -49,8 +30,26 @@
   gap: var(--ui-space-1);
 }
 
+.app-root .topbar-actions:first-child { flex: 0 1 auto; }
+
 .app-root .topbar-actions--end {
   margin-inline-start: auto;
+}
+
+.ui-button.map-picker-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  min-width: 0;
+  max-width: var(--ui-menu-width);
+}
+
+.map-picker-trigger .ui-icon { flex: none; }
+.map-picker-trigger .map-picker-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .app-root .topbar .topbar-command {
@@ -83,42 +82,19 @@
 }
 
 
-@media (max-width: 799px) {
-  .app-root[data-layout="mobile"] .topbar {
-    display: none;
-  }
-
-  .app-root[data-layout="mobile"] .topbar {
-    min-height: calc(var(--ui-touch-height) + (var(--ui-space-1-5) * 2));
-    height: calc(var(--ui-touch-height) + (var(--ui-space-1-5) * 2));
-    gap: var(--ui-space-2);
-    padding-inline: max(var(--ui-space-1), env(safe-area-inset-left)) max(var(--ui-space-1), env(safe-area-inset-right));
-  }
+.app-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) {
+  --ui-shell-topbar-height: calc(var(--design-topbar-height) + env(safe-area-inset-top));
 }
 
-@media (max-width: 799px) {
-  .app-root[data-layout="mobile"] .topbar-history {
-    gap: var(--ui-space-1);
-  }
+.app-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) .topbar {
+  padding-block-start: env(safe-area-inset-top);
+  padding-inline: max(var(--ui-space-2), env(safe-area-inset-left)) max(var(--ui-space-2), env(safe-area-inset-right));
 }
 
-@media (max-width: 799px) {
-  .app-root[data-layout="mobile"] .topbar-actions {
-    gap: var(--ui-space-1);
-  }
-}
-
-@media (max-width: 799px) {
-  .app-root[data-layout="mobile"] .topbar .topbar-command {
-    width: auto;
-    min-width: var(--ui-touch-height);
-    min-height: var(--ui-touch-height);
-    height: var(--ui-touch-height);
-    position: relative;
-    isolation: isolate;
-    padding-inline: var(--ui-space-3);
-    background: transparent;
-  }
+.app-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) .topbar-command {
+  min-width: var(--ui-touch-height);
+  min-height: var(--ui-touch-height);
+  padding-inline: var(--ui-space-2);
 }
 
 [data-layout="wide"] .workspace {
