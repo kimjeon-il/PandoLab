@@ -6,13 +6,7 @@
 
 .app-root {
   display: grid;
-  grid-template-rows: var(--ui-topbar-height) minmax(0, 1fr);
-}
-
-@media (max-width: 799px) {
-  .app-root[data-layout="mobile"] {
-    grid-template-rows: minmax(0, 1fr);
-  }
+  grid-template-rows: var(--ui-shell-topbar-height) minmax(0, 1fr);
 }
 
 .fatal-runtime-message {

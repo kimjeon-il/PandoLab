@@ -60,7 +60,7 @@
 }
 .viewer-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) .reset-view-command {
   position: fixed;
-  top: calc(var(--workspace-visible-top, 0px) + max(var(--ui-space-2), env(safe-area-inset-top)));
+  top: calc(var(--workspace-visible-top, 0px) + var(--ui-shell-topbar-height) + var(--ui-space-2));
   right: var(--viewer-dock-right);
   pointer-events: auto;
 }
@@ -85,7 +85,7 @@
   margin-inline: auto;
   min-height: 0;
   max-height: calc(var(--workspace-visible-height, 100dvh) - var(--viewer-context-bottom)
-    + var(--workspace-bottom-offset, 0px) - env(safe-area-inset-top) - var(--ui-space-2));
+    + var(--workspace-bottom-offset, 0px) - var(--ui-shell-topbar-height) - var(--ui-space-2));
 }
 .viewer-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) .surface-search:not(.map-search-bar) {
   display: none;
@@ -224,7 +224,7 @@
   position: fixed;
   z-index: 180;
   inset:
-    calc(var(--workspace-visible-top, 0px) + max(var(--ui-space-2), env(safe-area-inset-top)))
+    calc(var(--workspace-visible-top, 0px) + var(--ui-shell-topbar-height) + var(--ui-space-2))
     var(--viewer-dock-right)
     calc(var(--workspace-bottom-offset, 0px) + max(var(--ui-space-2), env(safe-area-inset-bottom)))
     var(--viewer-dock-left);

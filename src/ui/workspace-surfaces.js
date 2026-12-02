@@ -138,7 +138,7 @@ export function createWorkspaceSurfaces() {
       ? lastOverlayTrigger
       : null;
     const trigger = rememberedTrigger || [(0, dependencies.platform.$)(ids[surface]),
-      isMobile() ? (0, dependencies.platform.$)('mobileMenuBtn') : lastOverlayTrigger,
+      lastOverlayTrigger,
       (0, dependencies.platform.$)('map')].find(candidate => candidate?.getClientRects().length > 0);
     trigger?.focus({ preventScroll: true });
   }

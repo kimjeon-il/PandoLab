@@ -1,5 +1,4 @@
 import { isMobileWorkspaceLayout } from './workspace-layout.js';
-import { createSemanticIcon } from './icon-utils.js';
 
 /** NavigationBindings: extracted application responsibility.
  * Dependencies are explicitly wired once by the composition modules.
@@ -27,87 +26,45 @@ export function createNavigationBindings() {
     if (bound || disposed) return;
     bound = true;
     const get = dependencies.platform.$;
-    const picker = get('projectPicker');
-    const project = document.createElement('button');
-    project.type = 'button';
-    project.className = 'ui-button ui-menu-item';
-    project.autofocus = true;
-    const projectName = document.createElement('span');
-    projectName.textContent = dependencies.projectPicker.name;
-    project.append(createSemanticIcon(document, 'map'), projectName);
-    get('projectPickerList').append(project);
-
-    const showProjectPicker = () => {
-      if (!picker.open) picker.showModal();
+    const picker = get('mapPicker');
+    const trigger = get('mapPickerBtn');
+    const positionPicker = () => {
+      const {left, bottom} = trigger.getBoundingClientRect();
+      picker.style.setProperty('--map-picker-left', left + 'px');
+      picker.style.setProperty('--map-picker-anchor-bottom', bottom + 'px');
     };
-    listen(project, 'click', () => {
-      if (!picker.open) return;
-      picker.close();
-      dependencies.projectPicker.openProject();
+    for (const label of document.querySelectorAll('.map-picker-name')) label.textContent = dependencies.projectPicker.name;
+    trigger.disabled = false;
+    listen(trigger, 'click', () => {
+      positionPicker();
+      picker.showModal();
+      trigger.setAttribute('aria-expanded', 'true');
     });
-    listen(get('projectPickerCloseBtn'), 'click', () => picker.close());
+    listen(window, 'resize', () => {
+      if (picker.open) positionPicker();
+    });
+    listen(get('currentMapChoice'), 'click', () => {
+      picker.close();
+      dependencies.projectPicker.followCurrentMonth();
+    });
     listen(picker, 'close', () => {
-      if (!picker.open) get(dependencies.surfaces.isMobile() ? 'mobileMenuBtn' : 'fileBtn').focus({preventScroll: true});
+      if (picker.open) return;
+      trigger.setAttribute('aria-expanded', 'false');
+      trigger.focus({preventScroll: true});
     });
     listen(picker, 'click', event => {
       if (event.target !== picker) return;
       const {left, right, top, bottom} = picker.getBoundingClientRect();
       if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) picker.close();
     });
-    let mobileMenuOpen = false;
-    const mobileMenu = () => (0, dependencies.platform.$)('mobileGlobalMenu');
-    const closeMobileMenu = ({ restoreFocus = false } = {}) => {
-      const menu = mobileMenu();
-      if (!menu || !mobileMenuOpen) return;
-      mobileMenuOpen = false; menu.hidden = true;
-      (0, dependencies.platform.$)('mobileMenuBtn')?.setAttribute('aria-expanded', 'false');
-      if (restoreFocus) (0, dependencies.platform.$)('mobileMenuBtn')?.focus({ preventScroll: true });
-    };
-    const openMobileMenu = () => {
-      const menu = mobileMenu();
-      if (!menu) return;
-      (0, dependencies.workspaceUi.closeSurface)('create');
-      mobileMenuOpen = true; menu.hidden = false;
-      (0, dependencies.platform.$)('mobileMenuBtn')?.setAttribute('aria-expanded', 'true');
-      requestAnimationFrame(() => { if (!disposed && mobileMenuOpen) menu.querySelector('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true }); });
-    };
     let searchToolbarPointer = false;
     listen(document, 'keydown', event => {
       if (event.key!=='Escape'||event.defaultPrevented||picker.open||document.querySelector('.ui-modal:not(.hidden),[aria-modal="true"]:not(.hidden):not([hidden])'))return;
-      if (mobileMenuOpen) {closeMobileMenu({restoreFocus:true}); event.preventDefault(); event.stopImmediatePropagation(); return;}
       for (const surface of ['search','details'])if (dependencies.workspaceUi.surfaceController.isOpen(surface)) {dependencies.workspaceUi.closeSurface(surface, {restoreFocus:true}); event.preventDefault(); event.stopImmediatePropagation(); return;}
     });
     listen(document, 'pointerdown', event => {
       searchToolbarPointer = !!event.target.closest('#resetViewBtn');
     }, true);
-    listen(document, 'click', e => {
-      if (!e.target.closest('#mobileGlobalMenu, #mobileMenuBtn')) closeMobileMenu();
-    });
-
-    listen(get('fileBtn'), 'click', showProjectPicker);
-    listen((0, dependencies.platform.$)('mobileMenuBtn'), 'click', event => {
-      event.stopPropagation();
-      if (!mobileMenuOpen) openMobileMenu(); else closeMobileMenu({ restoreFocus: true });
-    });
-    listen((0, dependencies.platform.$)('mobileMenuFileBtn'), 'click', event => {
-      event.stopPropagation();
-      closeMobileMenu();
-      showProjectPicker();
-    });
-    listen((0, dependencies.platform.$)('mobilePreferencesBtn'), 'click', () => {
-      closeMobileMenu();
-      (0, dependencies.platform.$)('preferencesBtn')?.click();
-    });
-    listen((0, dependencies.platform.$)('mobileHelpBtn'), 'click', () => {
-      closeMobileMenu();
-      (0, dependencies.platform.$)('helpBtn')?.click();
-    });
-    listen((0, dependencies.platform.$)('mobileGlobalMenu'), 'keydown', event => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeMobileMenu({ restoreFocus: true });
-    });
     listen((0, dependencies.platform.$)('objectSearchBtn'), 'click', event => toggleWorkspaceSurface('search', event.currentTarget));
     listen((0, dependencies.platform.$)('resetViewBtn'), 'click', () => {
       if (!isMobileWorkspaceLayout(dependencies.surfaces.layoutMode)) (0, dependencies.workspaceUi.closeSurface)('search');

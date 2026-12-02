@@ -50,7 +50,7 @@
     <!-- viewer:initial-layout -->
     <header class="topbar">
       <div class="topbar-actions" role="navigation" aria-label="지도 메뉴">
-        <button id="fileBtn" class="ui-button topbar-command topbar-text-command" type="button" aria-haspopup="dialog" aria-controls="projectPicker">파일</button>
+        <!-- include:map-picker-trigger -->
         <button id="reviewPanelBtn" class="ui-button topbar-command topbar-text-command" type="button" aria-controls="reviewPanel" aria-expanded="false" hidden>점검</button>
       </div>
       <div class="topbar-actions topbar-actions--end">
@@ -60,9 +60,6 @@
     <!-- include:notification -->
     <div id="viewerWorkspace" class="workspace">
       <main class="map-wrap" aria-label="지도 작업 공간">
-        <div class="ui-toolbar ui-floating-surface ui-floating-toolbar mobile-menu-toolbar">
-          <button id="mobileMenuBtn" class="ui-button icon-btn mobile-menu-trigger" type="button" aria-label="메뉴 열기" data-tooltip="메뉴 열기" aria-haspopup="menu" aria-controls="mobileGlobalMenu" aria-expanded="false"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-        </div>
         <!-- include:object-chooser -->
         <div id="map" class="map-stage" aria-label="지도" tabindex="0"></div>
         <div class="viewer-map-tools">
@@ -213,16 +210,14 @@
         </div>
       </aside>
     </div>
-    <nav id="mobileGlobalMenu" class="ui-menu ui-popover ui-floating-surface ui-menu-list mobile-global-menu" role="menu" aria-label="모바일 메뉴" hidden>
-        <button id="mobileMenuFileBtn" class="ui-button ui-menu-item" type="button" role="menuitem" aria-haspopup="dialog" aria-controls="projectPicker"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-folder-open"/></svg><span>파일</span></button>
-        <button id="mobileReviewBtn" class="ui-button ui-menu-item" type="button" role="menuitem" aria-controls="reviewPanel" aria-expanded="false" hidden><span>통합 점검</span></button>
-        <button id="mobilePreferencesBtn" class="ui-button ui-menu-item" type="button" role="menuitem"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-gear"/></svg><span>설정</span></button>
-      </nav>
   </div>
-  <dialog id="projectPicker" class="ui-dialog-card project-picker-dialog" aria-labelledby="projectPickerTitle">
-    <header class="ui-dialog-header"><h2 id="projectPickerTitle">프로젝트 선택</h2></header>
-    <div id="projectPickerList" class="ui-menu-list"></div>
-    <div class="ui-dialog-actions"><button id="projectPickerCloseBtn" class="ui-button btn" type="button">닫기</button></div>
+  <dialog id="mapPicker" class="ui-floating-surface map-picker" aria-label="지도 선택">
+    <div class="ui-menu-list">
+      <button id="currentMapChoice" type="button" class="ui-button ui-menu-item" aria-current="true" autofocus>
+        <bdi class="map-picker-name"></bdi>
+        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-check"/></svg>
+      </button>
+    </div>
   </dialog>
   <!-- include:preferences -->
   <!-- include:tooltip -->

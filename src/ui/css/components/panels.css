@@ -30,8 +30,7 @@
   display: none;
 }
 
-.map-command-toolbar,
-.mobile-menu-toolbar {
+.map-command-toolbar {
   gap: var(--ui-space-1);
   padding: var(--ui-space-1);
   border: 1px solid var(--toolbar-border);

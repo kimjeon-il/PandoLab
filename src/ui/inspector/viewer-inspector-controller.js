@@ -13,7 +13,6 @@ export function createViewerInspectorController({
   if (!document||!window||readOnly!==true||typeof createPanel!=='function')
     throw new TypeError('Viewer inspector requires a read-only document and a lazy review-panel factory.');
   const primary = document.getElementById('reviewPanelBtn');
-  const mobile = document.getElementById('mobileReviewBtn');
   const surface = document.getElementById('reviewPanel');
   if (!primary||!surface)throw new TypeError('Viewer inspector controls are missing.');
 
@@ -26,7 +25,6 @@ export function createViewerInspectorController({
   const reveal = () => {
     if (disposed)return;
     primary.hidden = false;
-    if (mobile)mobile.hidden = false;
   };
   if (inspectRequested||debugEnabled)reveal();
 
@@ -54,7 +52,7 @@ export function createViewerInspectorController({
     }
     if (disposed||revision!==requestRevision||!wantsOpen||!active)return false;
     active.open(button, {tab});
-    if (button===mobile)closeMobileSheets();
+    closeMobileSheets();
     return true;
   }
   function close() {
@@ -79,8 +77,8 @@ export function createViewerInspectorController({
     toggleFromShortcut();
   };
   listen(document,'keydown', shortcut);
-  for (const button of [primary, mobile])if (button)listen(button,'click', () => {
-    void handled(open(button),'검수 화면을 열지 못했습니다.','PL-E4-REVIEW-START');
+  listen(primary,'click', () => {
+    void handled(open(primary),'검수 화면을 열지 못했습니다.','PL-E4-REVIEW-START');
   });
   return Object.freeze({
     open, close, reveal,

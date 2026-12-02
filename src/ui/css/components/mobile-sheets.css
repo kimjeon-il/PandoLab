@@ -72,10 +72,6 @@
 }
 
 @media (max-width: 799px) {
-  [data-layout="mobile"] { --ui-shell-topbar-height: 0px; }
-}
-
-@media (max-width: 799px) {
   [data-layout="mobile"] .mobile-workspace-controls {
     display: grid;
     position: fixed;
@@ -95,85 +91,6 @@
     grid-row: 1;
     min-width: 0;
   }
-
-  [data-layout="mobile"] .mobile-workspace-controls .mobile-menu-toolbar {
-    position: static;
-    display: flex;
-    grid-column: 4;
-    grid-row: 1;
-    align-items: stretch;
-    justify-content: stretch;
-    width: auto;
-    min-width: 0;
-    height: auto;
-    min-height: 0;
-    padding: 0;
-  }
-
-  [data-layout="mobile"] .mobile-workspace-controls .mobile-menu-trigger {
-    width: 100%;
-    min-width: 0;
-    min-height: var(--ui-touch-height);
-    height: auto;
-    flex: 1 1 auto;
-    padding: var(--ui-space-1) var(--ui-space-0-5);
-  }
-}
-
-.app-root:not([data-layout="mobile"]) .mobile-menu-toolbar,
-.app-root:not([data-layout="mobile"]) .mobile-global-menu {
-  display: none;
-}
-
-
-@media (max-width: 799px) {
-  .viewer-root[data-layout="mobile"] .mobile-menu-toolbar {
-    display: flex;
-    position: absolute;
-    z-index: 180;
-    top: max(var(--ui-space-2), env(safe-area-inset-top));
-    right: auto;
-    bottom: auto;
-    left: max(var(--ui-space-2), env(safe-area-inset-left));
-    width: var(--ui-mobile-floating-surface-size);
-    min-width: var(--ui-mobile-floating-surface-size);
-    height: var(--ui-mobile-floating-surface-size);
-    min-height: var(--ui-mobile-floating-surface-size);
-    padding: var(--ui-mobile-floating-padding, var(--ui-space-1-5));
-    gap: 0;
-    transform: none;
-  }
-
-  .viewer-root[data-layout="mobile"] .mobile-menu-trigger {
-    width: var(--ui-icon-control-mobile-size);
-    min-width: var(--ui-icon-control-mobile-size);
-    height: var(--ui-icon-control-mobile-size);
-    min-height: var(--ui-icon-control-mobile-size);
-    padding: 0;
-  }
-
-  [data-layout="mobile"] .mobile-global-menu {
-    display: grid;
-    position: absolute;
-    z-index: 210;
-    padding: var(--ui-menu-padding);
-  }
-
-  .viewer-root[data-layout="mobile"] .mobile-global-menu {
-    top: calc(
-      max(var(--ui-space-2), env(safe-area-inset-top))
-      + var(--ui-mobile-floating-surface-size)
-      + var(--ui-space-2)
-    );
-    left: max(var(--ui-space-2), env(safe-area-inset-left));
-    width: min(
-      var(--ui-menu-width),
-      calc(100vw - var(--ui-space-4) - env(safe-area-inset-left) - env(safe-area-inset-right))
-    );
-  }
-
-  [data-layout="mobile"] .mobile-global-menu[hidden] { display: none; }
-  [data-layout="mobile"] .mobile-global-menu .ui-menu-item { min-height: var(--ui-touch-height); }
   [data-layout="mobile"] .mobile-command-item[aria-expanded="true"] { color: inherit; background: transparent; }
   [data-layout="mobile"] .mobile-command-item::after { display: none; }
 }
@@ -382,7 +299,7 @@
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) var(--ui-space-0);
 }
 
-.app-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) .mobile-workspace-controls :is(.mobile-menu-toolbar, .mobile-bottom-bar) {
+.app-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) .mobile-workspace-controls .mobile-bottom-bar {
   border: 0;
   border-radius: 0;
   box-shadow: none;
@@ -404,11 +321,7 @@
   overflow-wrap: anywhere;
 }
 
-body .app-root[data-layout="phone-landscape"] .mobile-menu-toolbar { padding: 0; }
-
-.app-root[data-layout="phone-landscape"] .mobile-workspace-controls .mobile-menu-trigger { min-height: var(--ui-touch-height); }
-
-.app-root[data-layout="phone-landscape"] .mobile-workspace-controls :is(.ui-nav-item, .mobile-menu-trigger) {
+.app-root[data-layout="phone-landscape"] .mobile-workspace-controls .ui-nav-item {
   position: relative;
   border: var(--ui-border-width) solid transparent;
   border-radius: var(--ui-radius-control);
@@ -417,13 +330,13 @@ body .app-root[data-layout="phone-landscape"] .mobile-menu-toolbar { padding: 0;
   box-shadow: none;
 }
 
-.app-root[data-layout="phone-landscape"] .mobile-workspace-controls :is(.ui-nav-item, .mobile-menu-trigger)[aria-expanded="true"],
-.app-root[data-layout="phone-landscape"] .mobile-workspace-controls :is(.ui-nav-item, .mobile-menu-trigger)[aria-expanded="true"]:hover:not(:disabled) {
+.app-root[data-layout="phone-landscape"] .mobile-workspace-controls .ui-nav-item[aria-expanded="true"],
+.app-root[data-layout="phone-landscape"] .mobile-workspace-controls .ui-nav-item[aria-expanded="true"]:hover:not(:disabled) {
   background: transparent;
   color: var(--accent);
 }
 
-.app-root[data-layout="phone-landscape"] .mobile-workspace-controls :is(.ui-nav-item, .mobile-menu-trigger)[aria-expanded="true"]::after {
+.app-root[data-layout="phone-landscape"] .mobile-workspace-controls .ui-nav-item[aria-expanded="true"]::after {
   content: '';
   position: absolute;
   inset-inline: 50%;
@@ -436,7 +349,7 @@ body .app-root[data-layout="phone-landscape"] .mobile-menu-toolbar { padding: 0;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .app-root[data-layout="phone-landscape"] .mobile-workspace-controls :is(.ui-nav-item, .mobile-menu-trigger):hover:not(:disabled, [aria-expanded="true"]) {
+  .app-root[data-layout="phone-landscape"] .mobile-workspace-controls .ui-nav-item:hover:not(:disabled, [aria-expanded="true"]) {
     background: var(--surface-hover);
     color: var(--text-strong);
   }
