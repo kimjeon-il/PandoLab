@@ -79,7 +79,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const root = process.argv.find(arg => arg.startsWith('--root='))?.slice(7) || defaultRoot;
     const operation = process.argv.includes('--publish-reports') ? publishLibraryReports : checkLibraryReports;
     const removePaths = process.argv.filter(arg => arg.startsWith('--remove-path=')).map(arg => arg.slice(14));
-    console.log(JSON.stringify(operation({ root, prefixes, removePaths })));
+    const option = name => process.argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
+    console.log(JSON.stringify(operation({ root, prefixes, removePaths, expectedRemote: option('expected-remote'), owner: option('report-owner') })));
   } else {
   const separator = process.argv.indexOf('--');
   const selected = separator < 0 ? [] : process.argv.slice(separator + 1).filter(path => !path.startsWith('-'));

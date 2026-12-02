@@ -1,13 +1,14 @@
 import {execFileSync} from "node:child_process";
+import {randomUUID} from "node:crypto";
 import {existsSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,renameSync,rmdirSync,statfsSync,unlinkSync} from "node:fs";
 import {dirname,relative,resolve,sep} from "node:path";
 import {gunzipSync} from "node:zlib";
 import {organizedReportPath,rewriteReportArtifact} from "./library-report-layout.mjs";
 import {atomicStorageJSON,linkContent,makePrivate,removeContentLink,replaceLibraryFile,shareContentFile} from "./library-content.mjs";
-import {defaultRoot,gitOptions,git,libraryCheckout,libraryReportEditRoot,librarySharedCheckout,reportDigest,libraryOwnerId,plainReportFiles,safeChild,withLibraryLock,organizationTree} from "./library-context.mjs";
+import {defaultRoot,gitOptions,git,libraryCheckout,libraryReportEditRoot,libraryReportRoot,librarySharedCheckout,reportDigest,libraryOwnerId,plainReportFiles,safeChild,withLibraryLock,organizationTree} from "./library-context.mjs";
 import {reportRegistry,writeReportRegistry,checkedReportPath,assertReportProducersIdle,assertReportSubject} from "./library-reports.mjs";
-import {libraryWriteLeases} from "./library-runtime.mjs";
-import {storeOwnedLibraryData} from "./library-store.mjs";
+import {libraryWriteLeases,scopesOverlap} from "./library-runtime.mjs";
+import {libraryWriteGitEnvironment,recordReportOwner,storeOwnedLibraryData} from "./library-store.mjs";
 
 const organizationTextFile = path => /\.md$/i.test(path) || /^reports\/reference-analysis\/(?:corpus|models)\/.*(?:manifest|catalog|config|registry|inventory|corpus[^/]*)\.json$/i.test(path);
 
@@ -261,7 +262,7 @@ export function organizeLibraryReports({ root = defaultRoot, apply = false, stop
   return apply ? withLibraryLock(root, operation, { organizing: true }) : operation();
 }
 
-function reportWorkingFiles(root, prefixes, removePaths = []) {
+function reportWorkingFiles(root, prefixes, removePaths = [], editRoot = libraryReportEditRoot(root)) {
   if (!Array.isArray(prefixes) || !prefixes.length || prefixes.some(path => typeof path !== 'string'
     || !/^reports\/[\w.-]+(?:\/[\w.-]+)*$/.test(path) || path.split('/').some(part => part.startsWith('.')))) {
     throw Error('Report completion requires explicit reports/<scope> prefixes.');
@@ -273,21 +274,21 @@ function reportWorkingFiles(root, prefixes, removePaths = []) {
   }
   for (const path of removePaths) {
     assertReportSubject(root, path);
-    if (existsSync(checkedReportPath(libraryReportEditRoot(root), path.slice(8)))) {
+    if (existsSync(checkedReportPath(editRoot, path.slice(8)))) {
       throw Error(`Remove the working original before publishing its deletion: ${path}`);
     }
   }
   const files = new Map();
   for (const prefix of prefixes) {
     assertReportSubject(root, prefix);
-    const scope = checkedReportPath(libraryReportEditRoot(root), prefix.slice(8));
+    const scope = checkedReportPath(editRoot, prefix.slice(8));
     const scoped = plainReportFiles(scope);
     if (!scoped.length && !removePaths.some(path => path === prefix || path.startsWith(prefix + '/'))) throw Error(`Empty or missing report scope: ${prefix}`);
     for (const file of scoped) {
       const before = lstatSync(file.path), bytes = readFileSync(file.path), after = lstatSync(file.path);
       if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) throw Error(`Report writer is still changing ${file.path}`);
       const logical = prefix + (file.logical ? '/' + file.logical : '');
-      files.set(logical, { logical, bytes: bytes.length, sha256: reportDigest(bytes) });
+      files.set(logical, { logical, path: file.path, bytes: bytes.length, sha256: reportDigest(bytes) });
     }
   }
   return [...files.values()];
@@ -328,8 +329,9 @@ function prepareReportPublication(root, prefixes) {
   return { checkout: shared };
 }
 
-function checkOwnedReports(root, prefixes, removePaths = []) {
-  const files = reportWorkingFiles(root, prefixes, removePaths), shared = librarySharedCheckout(root), revision = fetchReportMain(shared);
+function checkOwnedReports(root, prefixes, removePaths, editRoot, expectedRevision) {
+  const files = reportWorkingFiles(root, prefixes, removePaths, editRoot), shared = librarySharedCheckout(root), revision = fetchReportMain(shared);
+  if (expectedRevision && revision !== expectedRevision) throw Error('Remote main changed during report publication; verify against the current revision.');
   const index = JSON.parse(git(shared, ['show', `${revision}:archive/index.json`], { allowFetch: true }));
   for (const path of removePaths) {
     if (index.files[path]) {
@@ -354,17 +356,78 @@ function checkOwnedReports(root, prefixes, removePaths = []) {
   return { revision, files: files.length, removed: new Set(removePaths).size, prefixes };
 }
 
-export function publishLibraryReports({ root = defaultRoot, prefixes, removePaths = [] } = {}) {
+function publishScopedReports(root, prefixes, expectedRemote, owner, editRoot, reports) {
+  const shared = librarySharedCheckout(root);
+  const remote = () => git(shared, ['ls-remote', '--exit-code', 'origin', 'refs/heads/main']).split(/\s+/)[0];
+  if (!/^[a-f0-9]{40}$/.test(expectedRemote) || fetchReportMain(shared) !== expectedRemote) {
+    throw Error('Scoped report publication requires the current remote main revision.');
+  }
+  if (libraryWriteLeases(shared).some(lease => lease.alive && lease.prefixes.some(a => prefixes.some(b => scopesOverlap(a, b))))) {
+    throw Error('Report publication overlaps an active writer.');
+  }
+  const archive = JSON.parse(git(shared, ['show', `${expectedRemote}:archive/index.json`], { allowFetch: true }));
+  // Report originals are identity-stored. Reject any unselected archive entry
+  // using a selected direct path before updating either the tree or metadata.
+  const selected = new Set(reports.map(report => report.logical));
+  for (const [logical, entry] of Object.entries(archive.files)) {
+    if (!selected.has(logical) && selected.has(entry.stored)) throw Error(`Report storage path is shared: ${entry.stored}`);
+  }
+  const scratch = resolve(shared, '.pando-store', `report-publication-${randomUUID()}.index`);
+  mkdirSync(dirname(scratch), { recursive: true });
+  const env = libraryWriteGitEnvironment(process.env.PANDOLAB_LIBRARY_WRITE_TOKEN,
+    { ...process.env, GIT_INDEX_FILE: scratch, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' });
+  const run = (args, input) => execFileSync('git', [...gitOptions, ...args], {
+    cwd: shared, env, input, encoding: 'utf8', stdio: 'pipe', maxBuffer: 32 * 1024 * 1024,
+  }).trim();
+  const blob = bytes => run(['hash-object', '-w', '--stdin'], bytes);
+  try {
+    run(['read-tree', expectedRemote]);
+    const updates = reports.map(({ logical, path, bytes, sha256 }) => {
+      const original = readFileSync(path);
+      if (original.length !== bytes || reportDigest(original) !== sha256) throw Error(`Report changed during publication: ${logical}`);
+      archive.files[logical] = { stored: logical, encoding: 'identity', sha256, bytes };
+      return `100644 ${blob(original)}\t${logical}\0`;
+    });
+    updates.push(`100644 ${blob(Buffer.from(JSON.stringify(archive) + '\n'))}\tarchive/index.json\0`);
+    run(['update-index', '-z', '--index-info'], updates.join(''));
+    const tree = run(['write-tree', '--missing-ok']);
+    const revision = tree === run(['rev-parse', `${expectedRemote}^{tree}`]) ? expectedRemote : run([
+      '-c', 'user.name=Pando library publisher', '-c', 'user.email=library-publisher@users.noreply.github.com',
+      'commit-tree', tree, '-p', expectedRemote, '-m', 'Publish selected verified report originals',
+    ]);
+    if (remote() !== expectedRemote) throw Error('Remote main advanced before report publication.');
+    run(['push', 'origin', `${revision}:refs/heads/main`]);
+    const result = checkOwnedReports(root, prefixes, [], editRoot, revision);
+    recordReportOwner(root, revision, [...selected], owner);
+    return result;
+  } finally {
+    for (const path of [scratch + '.lock', scratch]) if (existsSync(path)) unlinkSync(path);
+  }
+}
+
+function reportPublicationEditRoot(root, owner) {
+  if (owner === libraryOwnerId(root)) return libraryReportEditRoot(root);
+  if (!Object.hasOwn(reportRegistry(root).owners, owner)) throw Error('Unknown report publication owner.');
+  return checkedReportPath(libraryReportRoot(root), `.edits/${owner}`);
+}
+
+export function publishLibraryReports({ root = defaultRoot, prefixes, removePaths = [], expectedRemote, owner = libraryOwnerId(root) } = {}) {
   return withLibraryLock(root, () => {
-    reportWorkingFiles(root, prefixes, removePaths);
+    const editRoot = reportPublicationEditRoot(root, owner);
+    const reports = reportWorkingFiles(root, prefixes, removePaths, editRoot);
+    if (expectedRemote !== undefined) {
+      if (removePaths.length) throw Error('Scoped report publication accepts only completed report originals.');
+      return publishScopedReports(root, prefixes, expectedRemote, owner, editRoot, reports);
+    }
+    if (owner !== libraryOwnerId(root)) throw Error('Independent report owner publication requires an expected remote revision.');
     const data = prepareReportPublication(root, prefixes);
     storeOwnedLibraryData({ root, prefixes, removePaths, push: true, reportData: data });
-    return checkOwnedReports(root, prefixes, removePaths);
+    return checkOwnedReports(root, prefixes, removePaths, editRoot);
   },{compact:false});
 }
 
-export function checkLibraryReports({ root = defaultRoot, prefixes, removePaths = [] } = {}) {
-  return withLibraryLock(root, () => checkOwnedReports(root, prefixes, removePaths),{compact:false});
+export function checkLibraryReports({ root = defaultRoot, prefixes, removePaths = [], owner = libraryOwnerId(root) } = {}) {
+  return withLibraryLock(root, () => checkOwnedReports(root, prefixes, removePaths, reportPublicationEditRoot(root, owner)),{compact:false});
 }
 
 // Create a descendant archive edition without checking out data or touching any
