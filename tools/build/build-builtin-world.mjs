@@ -10,7 +10,7 @@ import {libraryConfig,libraryCheckout,decodeArchiveEntry,readLibraryDataFile} fr
 import {readTerritorialSources,readTerritorialSource,entityFileName,territorialSourceRoot,territorialDataRoot} from "../data/territorial-entity-sources.mjs";
 import {normalizeTerritorialLibraryEntity,normalizeTerritorialLibraryIndex} from "../gis/territorial-library.js";
 import {decodeTerritorialSource,encodeTerritorialSource} from '../data/territorial-source-codec.mjs';
-import {territorialSourceLayout} from '../../src/data/territorial-source-format.js';
+import {territorialSourceLayout,validateTerritorialSourceGeometry} from '../../src/data/territorial-source-format.js';
 import {territorialIndexEntry} from '../gis/territorial-index-entry.js';
 import {INDEPENDENT_WORLD_RETIREMENT_IDS,MINOR_OUTLYING_ISLAND_FEATURE_IDS} from '../../src/data/world-bundle-manifest.js';
 import {buildCurrentWorld,indexedTerritorialWorldView} from "../data/territorial-current-world.mjs";
@@ -217,10 +217,13 @@ export function buildBuiltinWorldProvisionalCoveragePublication({generation,read
      const version=item.geometryVersions.find(row=>row.versionId===donor.sourceVersionId);
      if(!version||item.geometryVersions.some(row=>temporalIntervalsOverlap(row,dated)))
       throw Error('Invalid provisional source geometry preimage: '+id);
-     item.geometryVersions.push({...(version.geometryResource?{geometryResource:version.geometryResource}:{}),
+     const resource=version.geometryResource;
+     const addition={...(resource?{geometryResource:{...resource,logicalRef:{id:id+':'+versionId,version:1}}}:{}),
       ...(version.geometry?{geometry:version.geometry}:{}),sourceId:version.sourceId,
       ...(version.sourceRights?{sourceRights:version.sourceRights}:{}),...dated,versionId,certainty:'provisional',
-      provisionalReuseOf:donor.sourceVersionId,notes:'Existing historical geometry reused pending period-specific reconstruction.'});
+      provisionalReuseOf:donor.sourceVersionId,notes:'Existing historical geometry reused pending period-specific reconstruction.'};
+     if(resource)validateTerritorialSourceGeometry(addition,id);
+     item.geometryVersions.push(addition);
     }
     country.sourceBindings.push({...donor,...dated,sourceVersionId:versionId});
     records.geometryBindings.push({...original,...dated,id:original.id+':provisional:'+validFrom});
