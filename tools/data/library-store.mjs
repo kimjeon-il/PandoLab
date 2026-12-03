@@ -172,6 +172,12 @@ export async function storeBuiltinParentWindows({root=defaultRoot,windows}){
     build:inputs=>extendBuiltinParentWindows({...inputs,windows})});
 }
 
+export async function storeBuiltinProvisionalCoverage({root=defaultRoot,updates,baselineRevision}){
+  const {buildBuiltinWorldProvisionalCoveragePublication}=await import('../build/build-builtin-world.mjs');
+  return storeBuiltinWorldSelection({root,kind:'provisional historical display dates',baselineRevision,
+    build:inputs=>buildBuiltinWorldProvisionalCoveragePublication({...inputs,updates})});
+}
+
 export async function storeWorldPolygonsDisplay({root=defaultRoot,sourceBytes,repairDetachedHoles=false,composition=false,reviewed=false,partition=false,pendingRevision}){
   const {buildWorldPolygonsDisplayEdition,assertReviewedBorderEdition}=await import('../build/reviewed-border-edition.mjs');
   validateExpectedLibraryRevision(pendingRevision);

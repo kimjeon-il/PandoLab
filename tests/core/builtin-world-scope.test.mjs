@@ -8,8 +8,25 @@ import {assertHistoricalCompiledChanges,assertHistoricalSourceStorageChanges,wor
 import * as reviewedEdition from '../../tools/build/reviewed-border-edition.mjs';
 
 import {selectPhysicalLandAsset} from '../../src/data/physical-land-patch.js';
-import {buildBuiltinWorldLifetimePublication} from '../../tools/build/build-builtin-world.mjs';
+import {buildBuiltinWorldLifetimePublication,provisionalDisplayGaps} from '../../tools/build/build-builtin-world.mjs';
 import {encodeBuiltinCountries,finalizeBuiltinWorldFiles} from '../../tools/data/builtin-country-bytes.mjs';
+
+test('provisional display gaps retain the adjoining admitted geometry and exact covered dates',()=>{
+  const early={id:'early',validFrom:'1922-12-30',validTo:'1925-05-12'};
+  const late={id:'late',validFrom:'1991-01-01',validTo:'1991-12-24'};
+  const scope={validFrom:'1922-12-30',validTo:'1991-12-24'};
+  assert.deepEqual(provisionalDisplayGaps([late,early],scope),[
+    {validFrom:'1925-05-13',validTo:'1990-12-31',donor:late},
+  ]);
+  assert.deepEqual(provisionalDisplayGaps([early],{...scope,validTo:'1936-12-04'}),[
+    {validFrom:'1925-05-13',validTo:'1936-12-04',donor:early},
+  ]);
+  assert.deepEqual(provisionalDisplayGaps([late],{validFrom:'1936-12-05',validTo:late.validTo}),[
+    {validFrom:'1936-12-05',validTo:'1990-12-31',donor:late},
+  ]);
+  assert.deepEqual(provisionalDisplayGaps([late],late),[]);
+  assert.throws(()=>provisionalDisplayGaps([early,{...late,validFrom:early.validTo}],scope),/overlap/i);
+});
 
 test('a historical lifetime correction updates both catalogs and preserves admitted geometry periods',()=>{
   const id='state:history',objectRef={domain:'territorial',id},geometryRef={id:'fixed-geometry',version:1};
