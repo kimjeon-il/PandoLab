@@ -160,6 +160,12 @@ export async function storeBuiltinAffiliations({root=defaultRoot,updates}){
     build:inputs=>buildBuiltinWorldAffiliationPublication({...inputs,updates})});
 }
 
+export async function storeBuiltinShortNames({root=defaultRoot,updates}){
+  const {buildBuiltinWorldShortNamePublication}=await import('../build/build-builtin-world.mjs');
+  return storeBuiltinWorldSelection({root,kind:'historical short name',
+    build:inputs=>buildBuiltinWorldShortNamePublication({...inputs,updates})});
+}
+
 export async function storeBuiltinLifetimes({root=defaultRoot,updates,baselineRevision}){
   const {buildBuiltinWorldLifetimePublication}=await import('../build/build-builtin-world.mjs');
   return storeBuiltinWorldSelection({root,kind:'source lifetime',baselineRevision,
@@ -176,6 +182,92 @@ export async function storeBuiltinProvisionalCoverage({root=defaultRoot,updates,
   const {buildBuiltinWorldProvisionalCoveragePublication}=await import('../build/build-builtin-world.mjs');
   return storeBuiltinWorldSelection({root,kind:'provisional historical display dates',baselineRevision,
     build:inputs=>buildBuiltinWorldProvisionalCoveragePublication({...inputs,updates})});
+}
+
+export async function storeBuiltinHistoricalComponentReuse({root=defaultRoot,donorRevision,updates}){
+ const {buildHistoricalComponentReuse,assertReviewedBorderEdition}=await import('../build/reviewed-border-edition.mjs');
+ validateExpectedLibraryRevision(donorRevision);
+ if(!donorRevision)throw Error('Pinned component donor revision is required');
+ const baseline=libraryConfig(root).revision,shared=librarySharedCheckout(root);
+ git(shared,['merge-base','--is-ancestor',donorRevision,'HEAD']);
+ const donor=JSON.parse(git(shared,['show',donorRevision+':archive/index.json']));
+ const readDonor=p=>{
+  if(!donor.files[p])throw Error('Missing donor archive input: '+p);
+  return decodeArchiveEntry(shared,donor.files[p],donorRevision);
+ };
+ let plan;
+ const stored=storeLocalViewerEdition({root,baselineRevision:baseline,sourceRevision:git(root,['rev-parse','HEAD']),
+  kind:'historical polygon component reuse',prepare:readBaseline=>{
+   const edition=buildHistoricalComponentReuse({baseline,donorRevision,readBaseline,readDonor,updates,
+    indexPath:'assets/data/builtin-world/generated/v1/index.json'});
+   assertReviewedBorderEdition(edition);plan=edition.plan;
+   return edition.files;
+  }});
+ return {...stored,plan};
+}
+
+export async function storeBuiltinHistoricalModernReuse({root=defaultRoot,candidate}){
+ const {buildHistoricalModernReuseAlignment,assertReviewedBorderEdition}=await import('../build/reviewed-border-edition.mjs');
+ const {baseline,donorRevision}=candidate;
+ validateExpectedLibraryRevision(baseline);
+ validateExpectedLibraryRevision(donorRevision);
+ const shared=librarySharedCheckout(root);
+ if(!donorRevision||baseline!==libraryConfig(root).revision)throw Error('Historical reuse requires the current Viewer pin and a pinned donor');
+ git(shared,['merge-base','--is-ancestor',donorRevision,'HEAD']);
+ const donor=JSON.parse(git(shared,['show',donorRevision+':archive/index.json']));
+ const readDonor=path=>{
+  if(!donor.files[path])throw Error('Missing historical reuse donor input: '+path);
+  return decodeArchiveEntry(shared,donor.files[path],donorRevision);
+ };
+ const readDonorFiles=paths=>decodeArchiveEntries(shared,new Map(paths.map(path=>{
+  if(!donor.files[path])throw Error('Missing historical reuse donor input: '+path);
+  return [path,donor.files[path]];
+ })),donorRevision);
+ let plan;
+ const stored=storeLocalViewerEdition({root,baselineRevision:baseline,sourceRevision:git(root,['rev-parse','HEAD']),
+  kind:'reviewed historical modern reuse',prepare:(readBaseline,readBaselineFiles)=>{
+   const edition=buildHistoricalModernReuseAlignment({baseline,donorRevision,readBaseline,readBaselineFiles,readDonor,readDonorFiles,candidate,
+    indexPath:'assets/data/builtin-world/generated/v1/index.json'});
+   assertReviewedBorderEdition(edition);
+   plan=edition.plan;
+   return edition.files;
+  }});
+ return {...stored,plan};
+}
+
+export async function storeBuiltinHistoricalViewerIntegration({root=defaultRoot,publicationBaseline,commonRevision}){
+ const {buildHistoricalViewerIntegration,assertReviewedBorderEdition}=await import('../build/reviewed-border-edition.mjs');
+ const historyRevision=libraryConfig(root).revision,shared=librarySharedCheckout(root);
+ for(const revision of [publicationBaseline,commonRevision,historyRevision])validateExpectedLibraryRevision(revision);
+ if(!publicationBaseline||!commonRevision)throw Error('Historical publication requires explicit public and common data pins');
+ for(const revision of [publicationBaseline,historyRevision])git(shared,['merge-base','--is-ancestor',commonRevision,revision]);
+ const sourceRevision=git(root,['rev-parse','HEAD']);
+ const archive=revision=>JSON.parse(git(shared,['show',revision+':archive/index.json'])).files;
+ const common=archive(commonRevision),history=archive(historyRevision),published=archive(publicationBaseline);
+ const same=(a,b)=>a?.sha256===b?.sha256&&a?.bytes===b?.bytes;
+ const indexPath='assets/data/builtin-world/generated/v1/index.json';
+ const prefix=indexPath.slice(0,indexPath.lastIndexOf('/')+1);
+ const scopedInputs=[];
+ for(const path of new Set([...Object.keys(common),...Object.keys(history)])){
+  if(!path.startsWith('assets/data/')||path.startsWith(prefix)||same(common[path],history[path]))continue;
+  const isHistoricalSource=/^assets\/data\/territorial-entities\/(?:source\/countries\/state-soviet-union[-\w]*\.json|generated\/v2\/(?:state-soviet-union[-\w]*\.json\.gz|index\.json))$/.test(path);
+  if(!isHistoricalSource&&!/^assets\/data\/builtin-world\/source\/lsib-11\.4-historical-display\/[a-f0-9]{64}\.json\.gz$/.test(path))
+   throw Error('Unexpected input in the historical Viewer release: '+path);
+  if(!history[path]||!same(published[path],common[path]))throw Error('Historical Viewer source input conflicts with publication: '+path);
+  scopedInputs.push(path);
+ }
+ const readHistory=path=>decodeArchiveEntry(shared,history[path],historyRevision);
+ const readHistoryFiles=paths=>decodeArchiveEntries(shared,new Map(paths.map(path=>[path,history[path]])),historyRevision);
+ let plan;
+ const stored=storeLocalViewerEdition({root,appRevision:historyRevision,baselineRevision:publicationBaseline,sourceRevision,
+  kind:'historical Viewer publication',prepare:(readBaseline,readBaselineFiles)=>{
+   const result=buildHistoricalViewerIntegration({baseline:publicationBaseline,commonRevision,historyRevision,indexPath,
+    readBaseline,readBaselineFiles,readCommon:path=>decodeArchiveEntry(shared,common[path],commonRevision),readHistory,readHistoryFiles});
+   assertReviewedBorderEdition(result);
+   plan=result.plan;
+   return new Map([...result.files,...readHistoryFiles(scopedInputs)]);
+  }});
+ return {...stored,plan};
 }
 
 export async function storeWorldPolygonsDisplay({root=defaultRoot,sourceBytes,repairDetachedHoles=false,composition=false,reviewed=false,partition=false,pendingRevision}){

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
-import { applyHistoricalLsibDisplay, applyLsibDisplay, buildArchivedTerritorialRestoration, buildLsibDisplayEdition, coordinateDigest, verifyNeAlignmentChanges } from '../../tools/build/reviewed-border-edition.mjs';
+import { applyHistoricalLsibDisplay, applyLsibDisplay, buildArchivedTerritorialRestoration, buildHistoricalModernReuseAlignment, buildHistoricalViewerIntegration, buildLsibDisplayEdition, coordinateDigest, verifyNeAlignmentChanges } from '../../tools/build/reviewed-border-edition.mjs';
 import { encodeBuiltinCountries, finalizeBuiltinWorldFiles } from '../../tools/data/builtin-country-bytes.mjs';
 import { assertHistoricalCompiledChanges, historicalLsibDisplayEvidencePath, lsibDisplayEvidencePath, worldPolygonsDisplayEvidencePath } from '../../tools/gis/historical-display-review.mjs';
 
@@ -283,6 +283,64 @@ test('archived display restoration preserves the current roster and binding date
   assert.deepEqual(dates(next), dates(current.index));
   assert.deepEqual(next.readIndex.records.geometryBindings.filter(row => row.objectRef.id === 'ROU')
     .map(row => row.geometryRef.id), ['ROU:1', 'ROU:1']);
+});
+
+test('historical modern reuse changes only dated geometry and checks the donor pin', () => {
+  const country = structuredClone(originalCountry);
+  country.schemaVersion = 2;
+  country.identity.id = country.entityId;
+  Object.assign(country.timelineRecords, { schemaVersion: 3, lifetimes: [], parentRelations: [], propertyBindings: [] });
+  const current = country.sourceBindings[0];
+  current.validFrom = '2026-11-26';
+  const historical = { ...current, validFrom: '1950-01-01', validTo: '2026-11-25' };
+  const periods = [{ ...historical, validTo: '1999-12-31' }, { ...historical, validFrom: '2000-01-01' }];
+  country.sourceBindings.unshift(...periods);
+  country.timelineRecords.geometryBindings = [{ ...historical, id: 'historical' }, { ...current, id: 'current' }];
+  const donor = structuredClone(country);
+  const corrected = { id: 'corrected', version: 1, geojson: polygon(1.001) };
+  const nextRef = { id: corrected.id, version: corrected.version };
+  donor.geometries.push(corrected);
+  donor.sourceBindings[2].geometryRef = nextRef;
+  donor.timelineRecords.geometryBindings[1].geometryRef = nextRef;
+  const coordinateCorrection = [{ validFrom: current.validFrom, validTo: null, source: { reference: 'reviewed-current' } }];
+  donor.identity.properties.metadata.historicalTimeline.geometryVersions[0].historicalProvenance.coordinateCorrection = coordinateCorrection;
+  const indexPath = 'builtin/index.json';
+  const edition = input => {
+    const index = { schema: 'pandolab-builtin-world', schemaVersion: 2, entities: [{ entityId: input.entityId }] };
+    const files = finalizeBuiltinWorldFiles(index, encodeBuiltinCountries(index, [input], new Map()));
+    const read = path => files.get(path.slice('builtin/'.length));
+    return { index, read, readFiles: paths => new Map(paths.map(path => [path, read(path)])) };
+  };
+  const before = edition(country), after = edition(donor);
+  const baseline = 'a'.repeat(40), donorRevision = 'b'.repeat(40);
+  const candidate = { baseline, donorRevision, rows: periods.map(period => ({ entityId: country.entityId,
+    sourceVersionId: period.sourceVersionId, validFrom: period.validFrom, validTo: period.validTo,
+    before: historical.geometryRef, geometry: corrected.geojson, method: 'exact outline', reviewedChanges: 1,
+    donors: [[country.entityId, geometryRef.id, corrected.id]],
+  })) };
+  const options = { baseline, donorRevision, indexPath, readBaseline: before.read,
+    readBaselineFiles: before.readFiles, readDonor: after.read, readDonorFiles: after.readFiles, candidate };
+  const result = buildHistoricalModernReuseAlignment(options);
+  const bindings = raw => raw.readIndex.records.geometryBindings;
+  const next = bindings(JSON.parse(result.files.get(indexPath)));
+  assert.deepEqual(next[1], bindings(before.index)[1]);
+  assert.deepEqual(next[0], { ...bindings(before.index)[0], geometryRef: next[0].geometryRef });
+  assert.notDeepEqual(next[0].geometryRef, historical.geometryRef);
+  const wrongDonor = structuredClone(candidate);
+  wrongDonor.rows[0].donors[0][2] = 'stale';
+  assert.throws(() => buildHistoricalModernReuseAlignment({ ...options, candidate: wrongDonor }), /donor binding/);
+
+  const historicalRead = path => result.files.get(path) ?? before.read(path);
+  const publication = buildHistoricalViewerIntegration({
+    baseline: donorRevision, commonRevision: baseline, historyRevision: 'c'.repeat(40), indexPath,
+    readBaseline: after.read, readBaselineFiles: after.readFiles, readCommon: before.read,
+    readHistory: historicalRead, readHistoryFiles: paths => new Map(paths.map(path => [path, historicalRead(path)])),
+  });
+  const published = JSON.parse(publication.files.get(indexPath));
+  assert.deepEqual(bindings(published), [next[0], bindings(after.index)[1]]);
+  const provenance = published.readIndex.identities[0].properties.metadata.historicalTimeline.geometryVersions[0].historicalProvenance;
+  assert.deepEqual(provenance.coordinateCorrection, coordinateCorrection);
+  assert.equal(provenance.historicalLsibDisplay.length, 2);
 });
 
 test('LSIB switches the current display on the selected date and requires exact evidence', () => {

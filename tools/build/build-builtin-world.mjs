@@ -124,6 +124,32 @@ export function buildBuiltinWorldAffiliationPublication({generation,read,updates
  }});
 }
 
+/** Set the Korean display name of a previously undated historical name, retaining its full form. */
+export function buildBuiltinWorldShortNamePublication({generation,read,updates}) {
+ return buildBuiltinWorldSourcePublication({generation,read,updates,timelineTables:['propertyBindings'],edit({id,value,raw,chunk,entry,country,isChild}){
+  if(!isChild||typeof value!=='string'||!value||value.trim()!==value)
+   throw Error('Expected one historical child short name: '+id);
+  const items=[raw,chunk,entry], previous=raw.names?.ko;
+  const priorBindings=country.timelineRecords.propertyBindings.filter(row=>row.property==='name');
+  if(!previous||previous===value||items.some(item=>Object.hasOwn(item,'nameVersions')||!isDeepStrictEqual(item.names,raw.names))
+   ||priorBindings.length!==1||priorBindings[0].value.names.ko.common!==previous||priorBindings[0].value.names.ko.formal)
+   throw Error('Expected one paired historical name without a formal override: '+id);
+  const names=structuredClone(priorBindings[0].value.names);
+  names.ko={...names.ko,common:value,formal:previous};
+  for(const item of items){
+   item.names={...item.names,ko:value};
+   item.nameVersions=[{validFrom:null,validTo:null,names:structuredClone(names)}];
+  }
+  const next=replaceBuiltinWorldCountryNames(country,raw);
+  const bindings=next.timelineRecords.propertyBindings.filter(row=>row.property==='name');
+  if(!isDeepStrictEqual(bindings,[{...priorBindings[0],value:{...priorBindings[0].value,name:value,names}}]))
+   throw Error('Short name compilation changed additional name data: '+id);
+  country.identity=next.identity;
+  country.timelineRecords=next.timelineRecords;
+  return true;
+ }});
+}
+
 /** Correct historical existence dates independently of admitted map coverage. */
 export function buildBuiltinWorldLifetimePublication({generation,read,updates}) {
  return buildBuiltinWorldSourcePublication({generation,read,updates,timelineTables:['lifetimes','propertyBindings'],edit({id,value,raw,chunk,entry,country}){

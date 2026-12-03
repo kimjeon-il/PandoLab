@@ -759,10 +759,13 @@ function assertHistoricalLsibCompiledDisplay({next,previous,binding,geometry,geo
  if(evidence.sha256!==sha256)throw Error('Historical LSIB display evidence hash differs');
  const row=evidence.rows.get(historicalLsibBindingKey({...binding,entityId:next.entityId}));
  const isPeriod=other=>other.sourceVersionId===binding.sourceVersionId&&other.validFrom===binding.validFrom&&other.validTo===binding.validTo;
- const prior=previous?.sourceBindings.find(isPeriod);
+ const prior=previous?.sourceBindings.find(isPeriod)??(row?.kind==='verified-component-reuse'?
+  previous?.sourceBindings.find(other=>other.sourceVersionId===binding.sourceVersionId&&
+   other.validFrom<=binding.validFrom&&other.validTo===binding.validTo&&isDeepStrictEqual(other.geometryRef,row.before)):undefined);
  const old=prior&&oldGeometries.get(prior.geometryRef.id+':'+prior.geometryRef.version);
- const scheduled=next.timelineRecords.geometryBindings.filter(other=>other.validFrom===binding.validFrom&&other.validTo===binding.validTo
-  &&isDeepStrictEqual(other.objectRef,binding.objectRef));
+ const scheduled=next.timelineRecords.geometryBindings.filter(other=>isDeepStrictEqual(other.objectRef,binding.objectRef)
+  &&(other.validFrom===binding.validFrom&&other.validTo===binding.validTo
+   ||row?.method&&other.validFrom<=binding.validFrom&&other.validTo&&other.validTo>=binding.validTo));
  if(!old||!row||binding.validTo==null||row.sourceEntityId!==next.identity.properties.metadata.historicalTimeline.entityId
   ||!isDeepStrictEqual(prior.geometryRef,row.before)||!isDeepStrictEqual(geometry.geojson,row.geometry)
   ||claim.previousGeometrySha256!==digest(old.geojson)||claim.geometrySha256!==geometryDigest
