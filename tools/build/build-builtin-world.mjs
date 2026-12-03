@@ -10,7 +10,7 @@ import {libraryConfig,libraryCheckout,decodeArchiveEntry,readLibraryDataFile} fr
 import {readTerritorialSources,readTerritorialSource,entityFileName,territorialSourceRoot,territorialDataRoot} from "../data/territorial-entity-sources.mjs";
 import {normalizeTerritorialLibraryEntity,normalizeTerritorialLibraryIndex} from "../gis/territorial-library.js";
 import {decodeTerritorialSource,encodeTerritorialSource} from '../data/territorial-source-codec.mjs';
-import {territorialSourceLayout} from '../../src/data/territorial-source-format.js';
+import {territorialSourceLayout,validateTerritorialSourceGeometry} from '../../src/data/territorial-source-format.js';
 import {territorialIndexEntry} from '../gis/territorial-index-entry.js';
 import {INDEPENDENT_WORLD_RETIREMENT_IDS,MINOR_OUTLYING_ISLAND_FEATURE_IDS} from '../../src/data/world-bundle-manifest.js';
 import {buildCurrentWorld,indexedTerritorialWorldView} from "../data/territorial-current-world.mjs";
@@ -24,7 +24,7 @@ import {assertTerritorialRetirement,assertBuiltinRetirement,assertNoRetiredRefer
 import {assertIndexedTerritorialChunk} from '../data/territorial-metadata-projection.mjs';
 import {selectTerritorialChunkBytes} from '../data/territorial-chunk-compression.mjs';
 import {normalizeTimelineRecords} from '../../src/document/timeline-records.js';
-import {parseTemporal,temporalIntervalsOverlap} from '../../src/document/temporal.js';
+import {compareTemporal,normalizeTemporalInterval,parseTemporal,temporalIntervalsOverlap} from '../../src/document/temporal.js';
 export {finalizeBuiltinWorldFiles};
 
 const output=fileURLToPath(new URL("../../assets/data/builtin-world/generated/v1/",import.meta.url));
@@ -124,25 +124,165 @@ export function buildBuiltinWorldAffiliationPublication({generation,read,updates
  }});
 }
 
-/** Record a historical lifetime extension while retaining the admitted display records. */
-export function buildBuiltinWorldLifetimePublication({generation,read,updates}) {
- return buildBuiltinWorldSourcePublication({generation,read,updates,edit({id,value,raw,chunk,entry,country}){
-  const date=parseTemporal(value,{nullable:false});
-  const timeline=country.identity.properties.metadata.historicalTimeline;
-  const previous=raw.lifetime;
-  if(date.precision!=='date'||date.canonical!==value||!/^[0-9]{4}-/.test(value)||
-    timeline?.entityId!==id||!previous?.validTo||value<previous.validTo||entry.validTo!==previous.validTo||
-    ![chunk,entry,timeline].every(item=>isDeepStrictEqual(item.lifetime,previous))||
-    raw.geometryVersions.some(version=>!version.validTo||version.validTo>previous.validTo))
-   throw Error('Expected a source lifetime extension beyond fixed historical geometry: '+id);
-  if(value===previous.validTo)return false;
-  for(const item of [raw,chunk,entry,timeline])item.lifetime={...previous,validTo:value};
-  entry.validTo=value;
+/** Set the Korean display name of a previously undated historical name, retaining its full form. */
+export function buildBuiltinWorldShortNamePublication({generation,read,updates}) {
+ return buildBuiltinWorldSourcePublication({generation,read,updates,timelineTables:['propertyBindings'],edit({id,value,raw,chunk,entry,country,isChild}){
+  if(!isChild||typeof value!=='string'||!value||value.trim()!==value)
+   throw Error('Expected one historical child short name: '+id);
+  const items=[raw,chunk,entry], previous=raw.names?.ko;
+  const priorBindings=country.timelineRecords.propertyBindings.filter(row=>row.property==='name');
+  if(!previous||previous===value||items.some(item=>Object.hasOwn(item,'nameVersions')||!isDeepStrictEqual(item.names,raw.names))
+   ||priorBindings.length!==1||priorBindings[0].value.names.ko.common!==previous||priorBindings[0].value.names.ko.formal)
+   throw Error('Expected one paired historical name without a formal override: '+id);
+  const names=structuredClone(priorBindings[0].value.names);
+  names.ko={...names.ko,common:value,formal:previous};
+  for(const item of items){
+   item.names={...item.names,ko:value};
+   item.nameVersions=[{validFrom:null,validTo:null,names:structuredClone(names)}];
+  }
+  const next=replaceBuiltinWorldCountryNames(country,raw);
+  const bindings=next.timelineRecords.propertyBindings.filter(row=>row.property==='name');
+  if(!isDeepStrictEqual(bindings,[{...priorBindings[0],value:{...priorBindings[0].value,name:value,names}}]))
+   throw Error('Short name compilation changed additional name data: '+id);
+  country.identity=next.identity;
+  country.timelineRecords=next.timelineRecords;
   return true;
  }});
 }
 
-function buildBuiltinWorldSourcePublication({generation,read,updates,edit}) {
+/** Correct historical existence dates independently of admitted map coverage. */
+export function buildBuiltinWorldLifetimePublication({generation,read,updates}) {
+ return buildBuiltinWorldSourcePublication({generation,read,updates,timelineTables:['lifetimes','propertyBindings'],edit({id,value,raw,chunk,entry,country}){
+  const timeline=country.identity.properties.metadata.historicalTimeline;
+  const previous=raw.lifetime, records=country.timelineRecords;
+  const fields=['validFrom','validTo'];
+  const patch=typeof value==='string'?{validTo:value}:value;
+  if(!patch||Object.keys(patch).some(field=>!fields.includes(field))||
+    timeline?.entityId!==id||Array.isArray(previous)||!previous?.validTo||
+    records.lifetimes.length!==1||!fields.every(field=>entry[field]===previous[field]&&records.lifetimes[0][field]===previous[field])||
+    ![chunk,entry,timeline].every(item=>isDeepStrictEqual(item.lifetime,previous)))
+   throw Error('Expected one paired historical lifetime: '+id);
+  const next={...previous,...patch};
+  for(const field of fields)if(next[field]!==previous[field]){
+   const day=parseTemporal(next[field],{nullable:false});
+   if(day.precision!=='date'||day.canonical!==next[field])throw Error('Expected an exact lifetime date: '+id);
+  }
+  if(isDeepStrictEqual(next,previous))return false;
+  normalizeTemporalInterval(next.validFrom,next.validTo);
+  const lower=row=>next.validFrom&&(!row.validFrom||compareTemporal(row.validFrom,next.validFrom)<0);
+  const upper=row=>next.validTo&&(!row.validTo||compareTemporal(row.validTo,next.validTo,{leftBoundary:'end',rightBoundary:'end'})>0);
+  const clamp=row=>({...row,...(lower(row)?{validFrom:next.validFrom}:{}),...(upper(row)?{validTo:next.validTo}:{})});
+  if([...records.geometryBindings,...records.parentRelations].some(row=>lower(row)||upper(row)))
+   throw Error('Lifetime change would remove admitted map coverage: '+id);
+  for(const item of [raw,chunk,entry,timeline]){
+   item.lifetime={...next};
+   item.geometryVersions=item.geometryVersions.map(row=>{
+    if(!temporalIntervalsOverlap(row,next))throw Error('Lifetime change would remove a source geometry version: '+id);
+    return clamp(row);
+   });
+  }
+  Object.assign(entry,next);
+  Object.assign(records.lifetimes[0],next);
+  records.propertyBindings=records.propertyBindings.filter(row=>temporalIntervalsOverlap(row,next)).map(row=>{
+   const adjusted=clamp(row);
+   if(row.property==='name'&&!raw.nameVersions?.length&&row.validFrom===previous.validFrom)
+    adjusted.validFrom=next.validFrom;
+   return adjusted;
+  });
+  return true;
+ }});
+}
+
+const shiftDisplayDay=(date,delta)=>new Date(Date.parse(date+'T00:00:00Z')+delta*86_400_000).toISOString().slice(0,10);
+
+/** Use an adjoining historical version for each missing display interval. */
+export function provisionalDisplayGaps(bindings,scope) {
+ if(!bindings.length)throw Error('Provisional display requires existing geometry');
+ for(const {validFrom,validTo} of [scope,...bindings]){
+  normalizeTemporalInterval(validFrom,validTo);
+  for(const day of [validFrom,validTo])if(!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(day??''))
+   throw Error('Provisional display requires bounded exact days');
+ }
+ const ordered=[...bindings].sort((a,b)=>a.validFrom.localeCompare(b.validFrom,'en'));
+ const gaps=[];
+ let cursor=scope.validFrom;
+ for(const donor of ordered){
+  if(donor.validFrom<cursor)throw Error('Display periods overlap or begin outside the selected scope');
+  if(donor.validTo>scope.validTo)throw Error('Display period ends outside the selected scope');
+  if(cursor<donor.validFrom)gaps.push({validFrom:cursor,validTo:shiftDisplayDay(donor.validFrom,-1),donor});
+  cursor=shiftDisplayDay(donor.validTo,1);
+ }
+ if(cursor<=scope.validTo)gaps.push({validFrom:cursor,validTo:scope.validTo,donor:ordered.at(-1)});
+ return gaps;
+}
+
+/** Fill bounded display gaps without changing coordinates or admitted intervals. */
+export function buildBuiltinWorldProvisionalCoveragePublication({generation,read,updates}) {
+ const indexPath=generation.catalogs.territorial,builtinRoot=path.posix.dirname(indexPath);
+ const coveragePath=builtinRoot+'/coverage-report.json',coverage=JSON.parse(read(coveragePath));
+ const changed=new Map();
+ const files=buildBuiltinWorldSourcePublication({generation,read,updates,timelineTables:['geometryBindings','parentRelations'],
+  edit({id,value,raw,chunk,entry,country,catalogEntry,previousIndex}){
+   if(typeof value!=='string'||country.entityId!==id||!raw.parentEntityId||Array.isArray(raw.lifetime))
+    throw Error('Expected a historical member and its first display day: '+id);
+   const scope={validFrom:value,validTo:raw.lifetime.validTo};
+   const contains=(period,range)=>(!period.validFrom||period.validFrom<=range.validFrom)&&(!period.validTo||period.validTo>=range.validTo);
+   const parent=previousIndex.entities.find(row=>row.entityId===raw.parentEntityId);
+   if(!contains(raw.lifetime,scope)||!parent?.coverage.some(row=>contains(row,scope)))
+    throw Error('Provisional display extends outside the member or parent coverage: '+id);
+   const records=country.timelineRecords;
+   const gaps=provisionalDisplayGaps(country.sourceBindings,scope);
+   if(!gaps.length)return false;
+   const timeline=country.identity.properties.metadata.historicalTimeline;
+   for(const {validFrom,validTo,donor} of gaps){
+    const original=records.geometryBindings.find(row=>contains(row,donor)&&isDeepStrictEqual(row.geometryRef,donor.geometryRef));
+    const relation=records.parentRelations.find(row=>row.parentId===parent.entityId&&contains(row,donor));
+    if(!original||!relation||timeline?.entityId!==id)throw Error('Missing paired admitted historical binding: '+id);
+    const dated={validFrom,validTo},versionId=donor.sourceVersionId+':provisional:'+validFrom;
+    for(const item of [raw,chunk,entry,timeline]){
+     const version=item.geometryVersions.find(row=>row.versionId===donor.sourceVersionId);
+     if(!version||item.geometryVersions.some(row=>temporalIntervalsOverlap(row,dated)))
+      throw Error('Invalid provisional source geometry preimage: '+id);
+     const resource=version.geometryResource;
+     const addition={...(resource?{geometryResource:{...resource,logicalRef:{id:id+':'+versionId,version:1}}}:{}),
+      ...(version.geometry?{geometry:version.geometry}:{}),sourceId:version.sourceId,
+      ...(version.sourceRights?{sourceRights:version.sourceRights}:{}),...dated,versionId,certainty:'provisional',
+      provisionalReuseOf:donor.sourceVersionId,notes:'Existing historical geometry reused pending period-specific reconstruction.'};
+     if(resource)validateTerritorialSourceGeometry(addition,id);
+     item.geometryVersions.push(addition);
+    }
+    country.sourceBindings.push({...donor,...dated,sourceVersionId:versionId});
+    records.geometryBindings.push({...original,...dated,id:original.id+':provisional:'+validFrom});
+    records.parentRelations.push({...relation,...dated,id:relation.id+':provisional:'+validFrom});
+   }
+   for(const rows of [country.sourceBindings,records.geometryBindings,records.parentRelations])
+    rows.sort((a,b)=>a.validFrom.localeCompare(b.validFrom,'en'));
+   entry.geometryVersionCount=entry.geometryVersions.length;
+   catalogEntry.coverage=[scope];
+   const row=coverage.entities.find(row=>row.entityId===id);
+   if(!row)throw Error('Missing historical coverage row: '+id);
+   Object.assign(row,{lifetime:raw.lifetime,availability:[scope]});
+   changed.set(id,gaps.map(({validFrom,validTo,donor})=>({validFrom,validTo,sourceVersionId:donor.sourceVersionId})));
+   return true;
+  }});
+ if(!changed.size)return files;
+ const index=JSON.parse(files.get(indexPath));
+ const ids=new Set([...changed.keys(),...index.readIndex.records.parentRelations
+  .filter(row=>changed.has(row.objectRef.id)).map(row=>row.parentId)]);
+ const records=Object.fromEntries(Object.entries(index.readIndex.records).map(([key,value])=>
+  [key,Array.isArray(value)?value.filter(row=>ids.has(row.objectRef.id)):value]));
+ const types=new Map(index.geometryAssets.map(({id,version,type})=>[JSON.stringify([id,version]),type]));
+ normalizeTimelineRecords(records,{
+  entities:index.readIndex.identities.filter(row=>ids.has(row.id))
+   .map(row=>({objectRef:{domain:'territorial',id:row.id},entityKind:row.properties.entityKind})),
+  geometryType:ref=>types.get(JSON.stringify([ref.id,ref.version]))??'',
+ });
+ coverage.provisionalDisplay=[...(coverage.provisionalDisplay??[]),...[...changed].map(([entityId,intervals])=>({entityId,intervals}))];
+ files.set(coveragePath,Buffer.from(JSON.stringify(coverage)+'\n'));
+ return files;
+}
+
+function buildBuiltinWorldSourcePublication({generation,read,updates,edit,timelineTables=[]}) {
  if(!(updates instanceof Map)||!updates.size)throw Error('Explicit territorial source scope required');
  const rawRoot=generation.source('territorialSourceRoot');
  const sourceIndexPath=generation.source('territorialSourceIndex');
@@ -171,7 +311,8 @@ function buildBuiltinWorldSourcePublication({generation,read,updates,edit}) {
   if(raw.entityId!==id||chunk.entityId!==id||country.entityId!==projectId)
    throw Error('Territorial source file identity mismatch: '+id);
   const format=value=>Buffer.from(JSON.stringify(value,null,2)+'\n');
-  if(!edit({id,value,raw,chunk,entry,country,isChild:children.has(projectId)}))continue;
+  if(!edit({id,value,raw,chunk,entry,country,isChild:children.has(projectId),
+   catalogEntry:index.entities.find(row=>row.entityId===projectId),previousIndex:before}))continue;
   const decoded=format(chunk);
   const {stored}=selectTerritorialChunkBytes(decoded,sourceBytes);
   Object.assign(entry,{sha256:sha(stored),compressedBytes:stored.length,decodedBytes:decoded.length});
@@ -184,8 +325,10 @@ function buildBuiltinWorldSourcePublication({generation,read,updates,edit}) {
  index.inputHashes.entities=sha(JSON.stringify(revisions));
  encodeBuiltinCountries(index,countries,builtinFiles);
  finalizeBuiltinWorldFiles(index,builtinFiles,{previousIndex:before});
+ const changedIds=new Set(countries.map(country=>country.entityId));
+ const sharedRows=(records,table)=>timelineTables.includes(table)?records[table].filter(row=>!changedIds.has(row.objectRef.id)):records[table];
  if(!isDeepStrictEqual(index.geometryAssets,before.geometryAssets)||
-   !isDeepStrictEqual(index.readIndex.records,before.readIndex.records))
+   Object.keys(before.readIndex.records).some(table=>!isDeepStrictEqual(sharedRows(index.readIndex.records,table),sharedRows(before.readIndex.records,table))))
    throw Error('Territorial source publication changed geometry or timeline records');
  files.set(sourceIndexPath,Buffer.from(JSON.stringify(source,null,2)+'\n'));
  for(const [path,bytes] of builtinFiles)files.set(builtinRoot+'/'+path,bytes);

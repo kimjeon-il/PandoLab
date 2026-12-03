@@ -8,6 +8,65 @@ import {assertHistoricalCompiledChanges,assertHistoricalSourceStorageChanges,wor
 import * as reviewedEdition from '../../tools/build/reviewed-border-edition.mjs';
 
 import {selectPhysicalLandAsset} from '../../src/data/physical-land-patch.js';
+import {buildBuiltinWorldLifetimePublication,provisionalDisplayGaps} from '../../tools/build/build-builtin-world.mjs';
+import {encodeBuiltinCountries,finalizeBuiltinWorldFiles} from '../../tools/data/builtin-country-bytes.mjs';
+
+test('provisional display gaps retain the adjoining admitted geometry and exact covered dates',()=>{
+  const early={id:'early',validFrom:'1922-12-30',validTo:'1925-05-12'};
+  const late={id:'late',validFrom:'1991-01-01',validTo:'1991-12-24'};
+  const scope={validFrom:'1922-12-30',validTo:'1991-12-24'};
+  assert.deepEqual(provisionalDisplayGaps([late,early],scope),[
+    {validFrom:'1925-05-13',validTo:'1990-12-31',donor:late},
+  ]);
+  assert.deepEqual(provisionalDisplayGaps([early],{...scope,validTo:'1936-12-04'}),[
+    {validFrom:'1925-05-13',validTo:'1936-12-04',donor:early},
+  ]);
+  assert.deepEqual(provisionalDisplayGaps([late],{validFrom:'1936-12-05',validTo:late.validTo}),[
+    {validFrom:'1936-12-05',validTo:'1990-12-31',donor:late},
+  ]);
+  assert.deepEqual(provisionalDisplayGaps([late],late),[]);
+  assert.throws(()=>provisionalDisplayGaps([early,{...late,validFrom:early.validTo}],scope),/overlap/i);
+});
+
+test('a historical lifetime correction updates both catalogs and preserves admitted geometry periods',()=>{
+  const id='state:history',objectRef={domain:'territorial',id},geometryRef={id:'fixed-geometry',version:1};
+  const lifetime={validFrom:'1922-12-30',validTo:'1991'};
+  const geometryVersions=[{versionId:'source',...lifetime}];
+  const raw={entityId:id,lifetime,geometryVersions};
+  const geometryBindings=[{id:'bound',objectRef,geometryRef,validFrom:lifetime.validFrom,validTo:'1991-12-24'}];
+  const parentRelations=[{id:'root',objectRef,parentId:null,coverageMode:'explicit',validFrom:lifetime.validFrom,validTo:'1991-12-24'}];
+  const country={schemaVersion:2,entityId:id,sourceBindings:geometryBindings,
+    geometries:[{...geometryRef,geojson:{type:'Polygon',coordinates:[[[0,0],[1,0],[0,1],[0,0]]]}}],
+    identity:{id,geometry:null,properties:{entityKind:'state',metadata:{historicalTimeline:{entityId:id,lifetime,geometryVersions}}}},
+    timelineRecords:{schemaVersion:3,lifetimes:[{id:'live',objectRef,...lifetime}],geometryBindings,parentRelations,
+      propertyBindings:[{id:'name',objectRef,property:'name',value:{name:'Historical state'},validFrom:lifetime.validFrom,validTo:'1991-12-31'}]}};
+  const format=value=>Buffer.from(JSON.stringify(value,null,2)+'\n');
+  const sourceBytes=gzipSync(format(raw)),sha256=createHash('sha256').update(sourceBytes).digest('hex');
+  const source={entities:[{...raw,...lifetime,file:'state-history.json.gz',compressedBytes:sourceBytes.length,sha256}]};
+  const index={schema:'pandolab-builtin-world',schemaVersion:2,entities:[{entityId:id,geometryRefs:[geometryRef]}],
+    geometryAssets:[],
+    sourceIdentities:[{projectEntityId:id,sourceEntityIds:[id]}],inputHashes:{sourceRevisions:{[id]:sha256}}};
+  const stored=finalizeBuiltinWorldFiles(index,encodeBuiltinCountries(index,[country],new Map()));
+  const sourceIndex='territorial/generated/index.json',worldIndex='world/index.json';
+  const paths={territorialSourceRoot:'territorial/source',territorialSourceIndex:sourceIndex};
+  const generation={source:name=>paths[name],catalogs:{territorial:worldIndex}};
+  const input=new Map([[sourceIndex,format(source)],['territorial/source/countries/state-history.json',format(raw)],
+    ['territorial/generated/state-history.json.gz',sourceBytes],...[...stored].map(([file,bytes])=>['world/'+file,bytes])]);
+  const read=file=>{assert.ok(input.has(file),'Unexpected read '+file);return input.get(file);};
+  const value={validFrom:'1922-12-13',validTo:'1991-12-25'};
+  const files=buildBuiltinWorldLifetimePublication({generation,read,updates:new Map([[id,value]])});
+  const corrected=JSON.parse(files.get(worldIndex)),records=corrected.readIndex.records;
+  assert.deepEqual(records.lifetimes,[{id:'live',objectRef,...value}]);
+  assert.equal(records.propertyBindings[0].validFrom,value.validFrom);
+  assert.equal(records.propertyBindings[0].validTo,value.validTo);
+  assert.deepEqual(records.geometryBindings,geometryBindings);
+  assert.deepEqual(records.parentRelations,parentRelations);
+  assert.deepEqual(corrected.geometryAssets,index.geometryAssets);
+  const correctedSource=JSON.parse(files.get(sourceIndex)).entities[0];
+  assert.deepEqual(correctedSource.lifetime,value);
+  assert.deepEqual(correctedSource.geometryVersions,[{versionId:'source',...lifetime,validTo:value.validTo}]);
+  assert.throws(()=>buildBuiltinWorldLifetimePublication({generation,read,updates:new Map([[id,{...value,validTo:'1991-12-23'}]])}),/admitted/);
+});
 
 test('World Polygons limits only floating-point spill at a geographic boundary',()=>{
   const source={type:'Polygon',coordinates:[[[180.0000000000001,-89],[178,-89],[178,-90],[180.0000000000001,-89]]]};

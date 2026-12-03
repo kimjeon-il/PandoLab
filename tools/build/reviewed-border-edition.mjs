@@ -14,7 +14,7 @@ import {assertOriginalAuthoringSourceStorageChanges} from '../data/territorial-o
 import {historicalWorldClipper as clip} from '../gis/historical-world-territories.mjs';
 import {territorialIndexEntry} from '../gis/territorial-index-entry.js';
 import {territorialLifetimeIntervals} from '../gis/territorial-library.js';
-import {gunzipSync} from 'node:zlib';
+import {gunzipSync,gzipSync} from 'node:zlib';
 
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 export const coordinateDigest=points=>digest(JSON.stringify(points));
@@ -1256,6 +1256,235 @@ export function buildHistoricalLsibDisplayEdition({baseline,readBaseline,indexPa
  const files=new Map([...encoded].map(([file,bytes])=>[directory+file,bytes]));
  files.set(reference,sourceBytes);
  return issue({baseline,files,reports:{},plan:{changed:changed.map(country=>country.entityId),bindings:data.rows.length,reference}});
+}
+
+// Reuse only complete, verified components of a separately pinned display donor.
+export function buildHistoricalComponentReuse({baseline,donorRevision,readBaseline,readDonor,indexPath,updates}){
+ const index=JSON.parse(readBaseline(indexPath)),next=structuredClone(index);
+ const donorIndex=JSON.parse(readDonor(indexPath));
+ const directory=indexPath.slice(0,indexPath.lastIndexOf('/')+1);
+ const read=(i,id,loader)=>{
+  const entry=i.entities.find(e=>e.entityId===id);
+  if(!entry)fail('Missing component reuse object '+id);
+  return readBuiltinCountry(entry,i,file=>loader(directory+file));
+ };
+ if(baseline===donorRevision||!updates.length)fail('Explicit component reuse editions are required');
+ const countries=new Map(),donors=new Map(),rows=[],seen=new Set();
+ for(const {entityId,validFrom,validTo,before,changes} of updates){
+  const key=[entityId,validFrom,validTo].join('|');if(seen.has(key))fail('Repeated component reuse window');
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(validFrom)||!/^\d{4}-\d{2}-\d{2}$/.test(validTo)||validTo<validFrom||!changes.length)
+   fail('Invalid component reuse window');
+  seen.add(key);
+  if(!countries.has(entityId))countries.set(entityId,read(index,entityId,readBaseline));
+  const country=countries.get(entityId);
+  const matching=country.sourceBindings.filter(b=>b.validFrom<=validFrom&&b.validTo===validTo&&equal(b.geometryRef,before));
+  if(matching.length!==1)fail('Missing exact component reuse preimage: '+key);
+  const [binding]=matching;
+  const original=country.geometries.find(g=>equal({id:g.id,version:g.version},before))?.geojson;
+  if(original?.type!=='MultiPolygon')fail('Component reuse requires existing multipart geometry');
+  const geometry=structuredClone(original),changed=new Set();
+  for(const c of changes){
+   if(!Number.isInteger(c.part)||c.part<0||changed.has(c.part)||!geometry.coordinates[c.part]||
+      coordinateDigest(geometry.coordinates[c.part])!==c.beforeHash)fail('Component reuse source changed');
+   if(!donors.has(c.donor))donors.set(c.donor,read(donorIndex,c.donor,readDonor));
+   const donor=donors.get(c.donor);
+   const live=donor.sourceBindings.filter(b=>b.validTo===null);
+   if(live.length!==1||!equal(live[0].geometryRef,c.donorRef))fail('Component donor must match the pinned open binding');
+   const base=donor.geometries.find(g=>equal({id:g.id,version:g.version},c.donorRef))?.geojson;
+   const component=parts(base)[c.donorPart];
+   if(!component||coordinateDigest(component)!==c.donorHash||c.beforeHash===c.donorHash)fail('Component donor geometry mismatch');
+   geometry.coordinates[c.part]=component;changed.add(c.part);
+  }
+  rows.push({kind:'verified-component-reuse',entityId,sourceEntityId:country.identity.properties.metadata.historicalTimeline.entityId,
+   sourceVersionId:binding.sourceVersionId,validFrom,validTo,before,geometry,changes});
+ }
+ return compileHistoricalReuseRows({baseline,donorRevision,index,next,directory,countries,rows});
+}
+
+export function buildHistoricalModernReuseAlignment({baseline,donorRevision,indexPath,readBaseline,readBaselineFiles,readDonor,readDonorFiles,candidate}){
+ if(baseline===donorRevision||candidate.baseline!==baseline||candidate.donorRevision!==donorRevision||!candidate.rows?.length)
+  fail('Historical reuse must match both pinned editions');
+ const index=JSON.parse(readBaseline(indexPath)),next=structuredClone(index),donorIndex=JSON.parse(readDonor(indexPath));
+ const directory=indexPath.slice(0,indexPath.lastIndexOf('/')+1);
+ const entries=new Map(index.entities.map(entry=>[entry.entityId,entry]));
+ const selected=[...new Set(candidate.rows.map(row=>row.entityId))].map(id=>entries.get(id));
+ if(selected.some(entry=>!entry))fail('Historical reuse object missing from the pinned baseline');
+ const countries=new Map(loadReviewedCountries(index,indexPath,selected,readBaselineFiles).map(row=>[row.entityId,row]));
+ const live=new Map(donorIndex.readIndex.records.geometryBindings.filter(row=>row.validTo===null)
+  .map(row=>[row.objectRef.id,row.geometryRef.id]));
+ const assets=new Set([...index.geometryAssets,...donorIndex.geometryAssets].map(asset=>asset.id));
+ const donorAssets=new Map(donorIndex.geometryAssets.map(asset=>[asset.id,asset]));
+ const exactDonors=new Set(candidate.rows.filter(row=>row.method==='exact outline').map(row=>row.donors?.[0]?.[2]));
+ const exactAssets=[...exactDonors].map(id=>donorAssets.get(id));
+ if(exactAssets.some(asset=>!asset))fail('Historical reuse donor binding is missing');
+ const donorFiles=readDonorFiles(exactAssets.map(asset=>directory+asset.file));
+ const donorGeometry=new Map(exactAssets.map(asset=>{
+  const bytes=donorFiles.get(directory+asset.file);
+  if(!Buffer.isBuffer(bytes)||digest(bytes)!==asset.sha256)fail('Historical reuse donor geometry bytes differ');
+  return [asset.id,JSON.parse(gunzipSync(bytes))];
+ }));
+ const rows=candidate.rows.map(row=>{
+  const country=countries.get(row.entityId);
+  if(!row.validTo||!(row.reviewedChanges>0)||!['exact outline','selected components and arcs'].includes(row.method)||!row.donors?.length)
+   fail('Historical reuse requires a reviewed dated geometry');
+  if(row.donors.some(([id,before,after])=>!assets.has(before)||live.get(id)!==after))
+   fail('Historical reuse donor binding differs from the pinned edition');
+  if(row.method==='exact outline'){
+   const [[,before,after]]=row.donors;
+   if(row.donors.length!==1||before!==row.before.id)fail('Historical reuse requires the exact outline preimage');
+   if(!equal(parts(row.geometry),parts(donorGeometry.get(after))))fail('Historical reuse result differs from the pinned donor outline');
+  }
+  return {...row,sourceEntityId:country.identity.properties.metadata.historicalTimeline.entityId};
+ });
+ return compileHistoricalReuseRows({baseline,donorRevision,index,next,directory,countries,rows});
+}
+
+export function buildHistoricalViewerIntegration({baseline,commonRevision,historyRevision,indexPath,readBaseline,readBaselineFiles,readCommon,readHistory,readHistoryFiles}){
+ if(![baseline,commonRevision,historyRevision].every(revision=>/^[a-f0-9]{40}$/.test(revision))
+  ||new Set([baseline,commonRevision,historyRevision]).size!==3)fail('Historical integration requires three distinct pinned editions');
+ const published=JSON.parse(readBaseline(indexPath)),common=JSON.parse(readCommon(indexPath)),history=JSON.parse(readHistory(indexPath));
+ const directory=indexPath.slice(0,indexPath.lastIndexOf('/')+1);
+ const entities=index=>index.entities.map(entity=>entity.entityId);
+ for(const edition of [published,history]){
+  if(!equal(entities(edition),entities(common))||!equal(edition.sourceIdentities,common.sourceIdentities))
+   fail('Historical integration changed the Viewer roster or source identities');
+ }
+ const bindings=(index,open)=>index.readIndex.records.geometryBindings.filter(row=>(row.validTo===null)===open);
+ const withoutGeometry=({geometryRef,...row})=>row;
+ const bindingContents=(index,rows)=>{
+  const assets=new Map(index.geometryAssets.map(asset=>[JSON.stringify([asset.id,asset.version]),asset.contentSha256]));
+  return rows.map(row=>[row,assets.get(JSON.stringify([row.geometryRef.id,row.geometryRef.version]))]);
+ };
+ const publicOpen=bindings(published,true),historyOpen=bindings(history,true),commonOpen=bindings(common,true);
+ const publicDates=publicOpen.map(withoutGeometry);
+ if(!equal(publicDates,commonOpen.map(withoutGeometry))
+  ||!equal(bindingContents(published,bindings(published,false)),bindingContents(common,bindings(common,false)))
+  ||!equal(bindingContents(history,historyOpen),bindingContents(common,commonOpen))
+  ||!equal(published.inputHashes,common.inputHashes))
+  fail('Historical and current display editions have incompatible changes');
+ for(const table of ['lifetimes','parentRelations','propertyBindings']){
+  if(!equal(published.readIndex.records[table],common.readIndex.records[table]))
+   fail('Published edition changed historical '+table);
+ }
+ const changed=history.entities.flatMap((entry,i)=>entry.sha256!==common.entities[i].sha256?[i]:[]);
+ if(!changed.length)fail('No unpublished historical Viewer objects');
+ const locals=loadReviewedCountries(history,indexPath,changed.map(i=>history.entities[i]),readHistoryFiles);
+ const currents=loadReviewedCountries(published,indexPath,changed.map(i=>published.entities[i]),readBaselineFiles);
+ const versions=identity=>identity.properties.metadata.historicalTimeline.geometryVersions;
+ const currentClaims=['coordinateCorrection','coordinateReview'];
+ for(const [i,local] of locals.entries()){
+  const remote=currents[i],ancestor=common.readIndex.identities[changed[i]];
+  const previousOpen=local.sourceBindings.filter(row=>row.validTo===null),currentOpen=remote.sourceBindings.filter(row=>row.validTo===null);
+  if(!equal(previousOpen.map(withoutGeometry),currentOpen.map(withoutGeometry)))fail('Current source binding differs for '+local.entityId);
+  local.sourceBindings=local.sourceBindings.map(row=>row.validTo===null?currentOpen[0]:row);
+  const [publishedDisplay]=remote.timelineRecords.geometryBindings.filter(row=>row.validTo===null);
+  local.timelineRecords.geometryBindings=local.timelineRecords.geometryBindings.map(row=>row.validTo===null?publishedDisplay:row);
+  if(currentOpen.length){
+   const {id,version}=currentOpen[0].geometryRef;
+   const geometry=remote.geometries.find(row=>row.id===id&&row.version===version);
+   if(!geometry)fail('Current geometry asset missing for '+local.entityId);
+   const existing=local.geometries.find(row=>row.id===id&&row.version===version);
+   if(existing&&!equal(existing,geometry))fail('Current geometry identity collision for '+local.entityId);
+   if(!existing)local.geometries.push(geometry);
+  }
+  for(const remoteVersion of versions(remote.identity)){
+   const old=versions(ancestor).find(row=>row.versionId===remoteVersion.versionId);
+   if(equal(old,remoteVersion))continue;
+   const {historicalProvenance:remoteProof,...remoteSource}=remoteVersion;
+   const {historicalProvenance:oldProof,...oldSource}=old??{};
+   const localVersion=versions(local.identity).find(row=>row.versionId===remoteVersion.versionId);
+   if(!equal(oldSource,remoteSource)||!localVersion)fail('Published source version conflicts for '+local.entityId);
+   for(const key of new Set([...Object.keys(oldProof??{}),...Object.keys(remoteProof??{})])){
+    if(equal(oldProof?.[key],remoteProof?.[key]))continue;
+    if(!currentClaims.includes(key)||!equal(localVersion.historicalProvenance?.[key],oldProof?.[key]))
+     fail('Published coordinate provenance conflicts for '+local.entityId);
+    const provenance=localVersion.historicalProvenance??={};
+    if(Object.hasOwn(remoteProof??{},key))provenance[key]=remoteProof[key];
+    else delete provenance[key];
+   }
+  }
+  const referenced=[...local.sourceBindings,...local.timelineRecords.geometryBindings];
+  local.geometries=local.geometries.filter(g=>referenced.some(({geometryRef})=>g.id===geometryRef.id&&g.version===geometryRef.version));
+ }
+ const next=structuredClone(published);
+ next.inputHashes=history.inputHashes;
+ const encoded=encodeBuiltinCountries(next,locals,new Map());
+ finalizeBuiltinWorldFiles(next,encoded,{previousIndex:published});
+ if(!equal(bindingContents(next,bindings(next,true)),bindingContents(published,publicOpen))
+  ||!equal(bindingContents(next,bindings(next,false)),bindingContents(history,bindings(history,false))))
+  fail('Historical integration changed an expected date or geometry');
+ for(const table of ['lifetimes','parentRelations','propertyBindings']){
+  if(!equal(next.readIndex.records[table],history.readIndex.records[table]))
+   fail('Historical integration changed '+table);
+ }
+ const files=new Map([...encoded].map(([file,bytes])=>[directory+file,bytes]));
+ return issue({baseline,files,reports:{},plan:{changed:locals.map(row=>row.entityId),modernBindings:publicOpen.length}});
+}
+
+function compileHistoricalReuseRows({baseline,donorRevision,index,next,directory,countries,rows}){
+ const bytes=gzipSync(jsonBytes({schemaVersion:1,method:'lsib-historical-common-display',baseline,donorRevision,rows}));
+ const sha256=digest(bytes),reference=historicalLsibDisplayEvidencePath(sha256),source={reference,sha256};
+ const revisions=new Map();
+ const coalesced=new Map();
+ for(const [id,original] of countries){
+  const selected=rows.filter(row=>row.entityId===id&&row.kind!=='verified-component-reuse');
+  if(!selected.length)continue;
+  const country=structuredClone(original),groups=new Map();
+  country.timelineRecords.geometryBindings=country.timelineRecords.geometryBindings.flatMap(binding=>{
+   if(!binding.validTo)return [binding];
+   const periods=country.sourceBindings.filter(period=>period.validTo&&period.validFrom>=binding.validFrom
+    &&period.validTo<=binding.validTo&&equal(period.geometryRef,binding.geometryRef));
+   const chosen=periods.filter(period=>selected.some(row=>row.sourceVersionId===period.sourceVersionId
+    &&row.validFrom===period.validFrom&&row.validTo===period.validTo&&equal(row.before,period.geometryRef)));
+   if(periods.length<2||!chosen.length)return [binding];
+   if(chosen.length!==periods.length)fail('Historical reuse must cover every source period in a shared display binding');
+   const slices=periods.map(period=>({...binding,id:binding.id+':source:'+period.validFrom,
+    validFrom:period.validFrom,validTo:period.validTo}));
+   groups.set(slices[0].id,{binding,slices});
+   return slices;
+  });
+  if(groups.size){coalesced.set(id,groups);revisions.set(id,country);}
+ }
+ for(const row of rows){
+  const original=countries.get(row.entityId),country=revisions.get(row.entityId)??structuredClone(original);
+  const b=row.kind==='verified-component-reuse'&&country.sourceBindings.find(b=>
+   b.validFrom<=row.validFrom&&b.validTo===row.validTo&&equal(b.geometryRef,row.before));
+  if(b&&b.validFrom!==row.validFrom){
+   const previous=new Date(Date.parse(row.validFrom+'T00:00:00Z')-86400000).toISOString().slice(0,10);
+   const dates={validFrom:row.validFrom,validTo:b.validTo};
+   country.sourceBindings=replaceReviewedDisplayBinding(country.sourceBindings,b,b.geometryRef,dates,previous);
+   country.timelineRecords.geometryBindings=replaceReviewedDisplayBinding(country.timelineRecords.geometryBindings,b,b.geometryRef,dates,previous);
+  }
+  revisions.set(row.entityId,applyHistoricalLsibDisplay(country,row,source));
+ }
+ for(const [id,result] of revisions){
+  const groups=coalesced.get(id);
+  if(groups){
+   const bindings=new Map(result.timelineRecords.geometryBindings.map(binding=>[binding.id,binding]));
+   const sliceIds=new Set([...groups.values()].flatMap(group=>group.slices.map(slice=>slice.id)));
+   result.timelineRecords.geometryBindings=result.timelineRecords.geometryBindings.flatMap(row=>{
+    const group=groups.get(row.id);
+    if(!group)return sliceIds.has(row.id)?[]:[row];
+    if(!group.slices.every(slice=>equal(bindings.get(slice.id)?.geometryRef,row.geometryRef)))
+     fail('Historical reuse split the geometry of a shared display binding');
+    return [{...group.binding,geometryRef:row.geometryRef}];
+   });
+  }
+  const count=assertHistoricalCompiledChanges(result,countries.get(id),{readDisplayEvidence:p=>p===reference?bytes:null});
+  if(count!==rows.filter(r=>r.entityId===id).length)fail('Component reuse was not verified for every historical window');
+ }
+ const encoded=encodeBuiltinCountries(next,[...revisions.values()],new Map());
+ finalizeBuiltinWorldFiles(next,encoded,{previousIndex:index});
+ for(const field of ['lifetimes','parentRelations','propertyBindings'])
+  if(!equal(index.readIndex.records[field],next.readIndex.records[field]))fail('Component reuse changed '+field);
+ if(rows.every(row=>row.kind!=='verified-component-reuse')){
+  const bindingIdentity=row=>({...row,geometryRef:row.validTo===null?row.geometryRef:null});
+  if(!equal(index.readIndex.records.geometryBindings.map(bindingIdentity),next.readIndex.records.geometryBindings.map(bindingIdentity)))
+   fail('Historical reuse changed binding dates, identities or modern shapes');
+ }
+ const files=new Map([...encoded].map(([p,b])=>[directory+p,b]));
+ files.set(reference,bytes);
+ return issue({baseline,files,reports:{},plan:{changed:[...revisions.keys()],bindings:rows.length,reference}});
 }
 
 export function buildWorldPolygonsDisplayEdition({baseline,readBaseline,indexPath,sourcePath,sourceBytes}){
