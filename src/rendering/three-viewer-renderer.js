@@ -44,8 +44,12 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     onChanged:()=>{clearViewPlans();residencyDirty=true;}});
   const {baseSlots,baseTerritories,countryCount,slots,refs,labelsBySlot,
     requireTerritorial:requireTerritorialGeometry}=history;
-  const loadGate = createRenderLoadGate({concurrency:cacheBudget.concurrentLoads,byteBudget:cacheBudget.pendingBytes,residency,overflowAllowance:cacheBudget.pendingBytes});
-  const workScheduler = createGlobeWorkScheduler({maxConcurrent:globePacketWorkerCount(), residency});
+  const packetWorkerCount = globePacketWorkerCount();
+  // Overlap more cold packet requests on devices that can run three packet
+  // workers. The same pending-byte and residency limits still apply.
+  const startupConcurrency = packetWorkerCount===3 ? 8 : cacheBudget.concurrentLoads;
+  const loadGate = createRenderLoadGate({concurrency:startupConcurrency,byteBudget:cacheBudget.pendingBytes,residency,overflowAllowance:cacheBudget.pendingBytes});
+  const workScheduler = createGlobeWorkScheduler({maxConcurrent:packetWorkerCount, residency});
   const hydroMetadataCache = createRenderPacketCache({byteBudget:16*1024*1024, entryLimit:1});
   let refreshHydroLedger = () => {};
   let acceptedPick = null, residencyDirty = true;
@@ -712,6 +716,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     })) {drawing.discard(); return false;}
     const firstCanonical = !firstCanonicalFrame;
     firstCanonicalFrame = true;
+    if(firstCanonical)loadGate.setConcurrency(cacheBudget.concurrentLoads);
     firstMapAt??=performance.now();worldDisplayed=draw.worldBase===true;
     drawing.releaseTemporalWorld();
     const motion=navigation.accept(draw.camera);

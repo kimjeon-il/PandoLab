@@ -540,10 +540,17 @@ export function createRenderLoadGate({concurrency, byteBudget, residency = null,
       return combine(results);
     });
   }
+  function setConcurrency(limit) {
+    if (!Number.isInteger(limit)||limit<1)throw new RangeError('Invalid render load concurrency');
+    if (limit===concurrency)return;
+    // Existing transfers hold their slots and reservations until completion.
+    concurrency=limit;
+    schedule();
+  }
   function onIdle(callback) {idleListeners.add(callback); if (!active&&!queue.length&&!bytes)schedule(); return () => idleListeners.delete(callback);}
   function dispose() {
     closed = true; off?.(); idleListeners.clear();
     pending.rejectAll(new DOMException('Render load gate closed','AbortError'));
   }
-  return Object.freeze({run, runBatch, onIdle, dispose, stats:() => ({active, foreground, speculative, queued:queue.length, reservedBytes:bytes, peakBytes, peakActive, bypasses, pressureSkips, handoffs, byteBudget, concurrency})});
+  return Object.freeze({run, runBatch, setConcurrency, onIdle, dispose, stats:() => ({active, foreground, speculative, queued:queue.length, reservedBytes:bytes, peakBytes, peakActive, bypasses, pressureSkips, handoffs, byteBudget, concurrency})});
 }
