@@ -147,6 +147,15 @@ test('load gate bounds queued work and cancels a superseded waiter',async()=>{
   assert.equal(gate.stats().peakBytes,8);gate.dispose();
 });
 
+test('load gate permits eight startup transfers only with a sufficient memory hint',async()=>{
+  const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
+  for(const [ram,startup,steady] of [[0,4,4],[2,2,2],[4,4,4],[8,8,4],[32,8,4]]){
+    const budget=renderCacheBudget(ram);
+    assert.equal(budget.startupConcurrentLoads,startup);
+    assert.equal(budget.concurrentLoads,steady);
+  }
+});
+
 test('load gate drains active startup requests before admitting work at the steady limit',async()=>{
   const {createRenderLoadGate}=await import('../../../src/rendering/render-cache-budget.js');
   const gate=createRenderLoadGate({concurrency:3,byteBudget:16});

@@ -12,6 +12,7 @@ export function renderCacheBudget(deviceMemory = globalThis.navigator?.deviceMem
   const isLowMemory = hasMemoryHint && ram <= 2;
   const isMediumMemory = hasMemoryHint && ram <= 4;
   const factor = isLowMemory ? 0.375 : isMediumMemory ? 0.625 : 1;
+  const concurrentLoads = isLowMemory ? 2 : 4;
   return Object.freeze({
     hydroBytes:Math.round(64*MiB*factor),
     historicalCpuBytes:Math.round(96*MiB*factor),
@@ -24,7 +25,8 @@ export function renderCacheBudget(deviceMemory = globalThis.navigator?.deviceMem
     persistenceBytes:Math.round(16*MiB*factor),
     neighborBytes:Math.round(12*MiB*factor),
     borderBatchBytes:Math.round(8*MiB*factor),
-    concurrentLoads:hasMemoryHint&&ram<=2?2:4,
+    concurrentLoads,
+    startupConcurrentLoads:hasMemoryHint&&ram>=8?8:concurrentLoads,
   });
 }
 
