@@ -97,7 +97,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
   }
   function renderFrameOnce(frame,timing) {
     const context=readContext();
-    const {surface,camera,viewport,view,generation,contextRevision,lost,ready,error,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved}=context;
+    const {surface,camera,viewport,view,generation,contextRevision,lost,ready,error,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved,initialCanvas}=context;
     let optionalPressureBlocked=readOptionalBlocked();
     const base = {frameId:frame.frameId, viewRevision:frame.viewRevision, projectionRevision:frame.projectionRevision};
     if(surface&&!lost)surface.beginGpuFrame(frame.frameId,{startedAt:timing.startedAt,
@@ -116,7 +116,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       try{
         paint.refreshPalette(surface);
         if(!alreadyActive){
-          if(!surface.prepareGpuPair(pair.territories.view,pair.base.parts,pair.physical)){
+          if(!surface.prepareGpuPair(pair.territories.view,pair.base.parts,pair.physical,{direct:initialCanvas})){
             invalidate('three-startup-gpu-pair-pending');return false;
           }
           surface.commitGpuActivations();
@@ -419,7 +419,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     const physicalChanged=!surface.hasActivePhysical(renderPhysical);
     if(gpuStagePair?.base!==renderBase||gpuStagePair.physical!==renderPhysical)
       gpuStagePair={base:renderBase,physical:renderPhysical};
-    if(!metrics.run('three.gpu-prepare',()=>surface.prepareGpuPair(geometry.territories.view,renderBase.parts,renderPhysical))){
+    if(!metrics.run('three.gpu-prepare',()=>surface.prepareGpuPair(geometry.territories.view,renderBase.parts,renderPhysical,{direct:initialCanvas}))){
       reconcileResidency({moving});
       invalidate('three-gpu-pair-pending');
       // Stage new CPU-side GPU objects while still displaying the complete
