@@ -135,8 +135,8 @@ async function open(page,query=''){
 const camera=page=>page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.getViewState());
 
 test('Viewer startup uses canonical geometry on the same canvas and retains camera navigation', async ({page})=>{
- // A 1x1 upload draw initializes at most one triangle. A hidden map render
- // must not replace the startup draw to the real canvas.
+ // The first frame initializes its resources in the visible draw. Later
+ // upload draws may warm a single triangle without rendering a hidden map.
  await page.addInitScript(()=>{
   const prototype=window.WebGL2RenderingContext.prototype,targets=new WeakMap(),viewports=new WeakMap();
   window.__pandoUnexpectedOffscreenDraws=[];
@@ -154,7 +154,8 @@ test('Viewer startup uses canonical geometry on the same canvas and retains came
      const [w,h]=viewports.get(this)??[];
      const count=method==='drawRangeElements'?args[3]:method.startsWith('drawArrays')?args[2]:args[1];
      const instances=method.endsWith('Instanced')?args.at(-1):1;
-     if(w!==1||h!==1||count>3||instances>1)window.__pandoUnexpectedOffscreenDraws.push({method,w,h,count,instances});
+     if(this.canvas.style.opacity==='0'||w!==1||h!==1||count>3||instances>1)
+      window.__pandoUnexpectedOffscreenDraws.push({method,w,h,count,instances});
     }
     return draw.apply(this,args);
    };
@@ -176,6 +177,7 @@ test('Viewer startup uses canonical geometry on the same canvas and retains came
   await route.continue();
  });
  const canvas=page.locator('#map canvas');
+ const loading=page.getByRole('status').filter({hasText:'지도 불러오는 중…'});
  const initialFrame=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__?.rendererStats().initialGlobeFrame??null);
  let node;
  try{
@@ -192,6 +194,9 @@ test('Viewer startup uses canonical geometry on the same canvas and retains came
   expect(await initialFrame()).toBeNull();
   expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.initialMapPresented())).toBe(false);
   expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().certifiedRevision)).toBeNull();
+  // Hold mandatory data beyond the ordinary toast's maximum lifetime.
+  await page.waitForTimeout(5200);
+  await expect(loading).toBeVisible({timeout:1000});
  }finally{release();}
  try{
   await ready(page,'canonical startup globe with graticule response held',{settled:true});
@@ -200,6 +205,7 @@ test('Viewer startup uses canonical geometry on the same canvas and retains came
  }finally{gridRelease.resolve();}
  await expect(canvas).toBeVisible();
  await expect(canvas).toHaveCSS('opacity','1');
+ await expect(loading).toBeHidden();
  expect(await node.evaluate(element=>element===document.querySelector('#map canvas'))).toBe(true);
  await expect(page.locator('#viewer')).toHaveAttribute('data-initial-loading','false');
  const draft=await initialFrame();

@@ -9,7 +9,7 @@ export function globeFeatureRefs(rows){return new Map(rows.map(row=>[String(row.
 // Own the CPU geometry pair from prefetch through accepted publication.
 export function createGlobeSceneGeometry({state,history,physicalResources,territorialAssets,physicalAssets,planner,catalog,requests,viewFailures,paint,labelContent,
   initialize,readGeneration,isDisposed,readFrame,cancelNeighborPrefetch,recoverGeometryPressure,failMapPreparation,reportOptionalError,invalidate,
-  onPickingChanged,onOutlineChanged,onRetentionChanged,readVisitEpoch=()=>0,warmInitialNavigation}){
+  onPickingChanged,onOutlineChanged,onRetentionChanged,readVisitEpoch=()=>0}){
   const {baseTerritories,refs,requireTerritorial:requireTerritorialGeometry,requirePhysical:requirePhysicalSource}=history;
   const {startRequest,requestCurrent,finishRequest,cancelRequest}=requests;
   const {currentGeometryLod,basePlanKey,physicalPlan,territorialPlan,territorialContext,activeCost,admitView}=planner;
@@ -158,9 +158,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
       ]);
       if (!requestCurrent('country-prefetch', controller)||!isCurrent())throw new DOMException('Territorial preparation superseded','AbortError');
       const visibility=includeAllObjects?{objectsVisible:true,bordersVisible:true,lakesVisible:true,riversVisible:true}:null;
-      const catalogTask=prepareCatalogSelection(prepared,identity,controller.signal,20,null,visibility);
-      if(!readFrame().ready)warmInitialNavigation?.(prepared,identity,visibility,catalogTask);
-      const selection=await catalogTask;
+      const selection=await prepareCatalogSelection(prepared,identity,controller.signal,20,null,visibility);
       if (!requestCurrent('country-prefetch',controller)||!isCurrent())throw new DOMException('Territorial preparation superseded','AbortError');
       const admission=admitView(prepared,identity,visibility,selection);
       plan=admission.base;physicalTarget=admission.physical;
@@ -212,9 +210,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
         requireTerritorialGeometry(month, globeFeatureRefs(rows), controller.signal),
       ]);
       if (!requestCurrent('territory-apply', controller)||requestGeneration!==readGeneration()||month!==state.timelineCursor)return false;
-      const catalogTask=prepareCatalogSelection(prepared,identity,controller.signal);
-      if(!readFrame().ready&&!preparedDate)warmInitialNavigation?.(prepared,identity,null,catalogTask);
-      const selection=await catalogTask;
+      const selection=await prepareCatalogSelection(prepared,identity,controller.signal);
       if (!requestCurrent('territory-apply',controller)||requestGeneration!==readGeneration()||month!==state.timelineCursor)return false;
       const admission=admitView(prepared,identity,null,selection),target=admission.physical,baseTarget=admission.base,context=admission.context;
       const oldView=requests.get('view-geometry');
