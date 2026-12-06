@@ -44,12 +44,10 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     onChanged:()=>{clearViewPlans();residencyDirty=true;}});
   const {baseSlots,baseTerritories,countryCount,slots,refs,labelsBySlot,
     requireTerritorial:requireTerritorialGeometry}=history;
-  const packetWorkerCount = globePacketWorkerCount();
-  // Overlap more cold packet requests on devices that can run three packet
-  // workers. The same pending-byte and residency limits still apply.
-  const startupConcurrency = packetWorkerCount===3 ? 8 : cacheBudget.concurrentLoads;
-  const loadGate = createRenderLoadGate({concurrency:startupConcurrency,byteBudget:cacheBudget.pendingBytes,residency,overflowAllowance:cacheBudget.pendingBytes});
-  const workScheduler = createGlobeWorkScheduler({maxConcurrent:packetWorkerCount, residency});
+  // Cold fetches can overlap within the same pending-byte budget. Packet
+  // decoding retains its separate CPU admission limit.
+  const loadGate = createRenderLoadGate({concurrency:cacheBudget.startupConcurrentLoads,byteBudget:cacheBudget.pendingBytes,residency,overflowAllowance:cacheBudget.pendingBytes});
+  const workScheduler = createGlobeWorkScheduler({maxConcurrent:globePacketWorkerCount(), residency});
   const hydroMetadataCache = createRenderPacketCache({byteBudget:16*1024*1024, entryLimit:1});
   let refreshHydroLedger = () => {};
   let acceptedPick = null, residencyDirty = true;
