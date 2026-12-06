@@ -147,6 +147,31 @@ test('load gate bounds queued work and cancels a superseded waiter',async()=>{
   assert.equal(gate.stats().peakBytes,8);gate.dispose();
 });
 
+test('load gate drains active startup requests before admitting work at the steady limit',async()=>{
+  const {createRenderLoadGate}=await import('../../../src/rendering/render-cache-budget.js');
+  const gate=createRenderLoadGate({concurrency:3,byteBudget:16});
+  const releases=Array.from({length:4},()=>Promise.withResolvers());
+  const jobs=releases.map(({promise})=>gate.run({bytes:4},()=>promise));
+  try{
+    assert.equal(gate.stats().active,3);
+    gate.setConcurrency(1);
+    assert.equal(gate.stats().reservedBytes,12);
+    for(const count of [0,1]){
+      releases[count].resolve();await jobs[count];
+      assert.equal(gate.stats().active,2-count);
+      assert.equal(gate.stats().queued,1);
+    }
+    releases[2].resolve();await jobs[2];
+    assert.equal(gate.stats().active,1);
+    assert.equal(gate.stats().queued,0);
+    assert.equal(gate.stats().reservedBytes,4);
+  }finally{
+    for(const {resolve} of releases)resolve();
+    await Promise.all(jobs);
+    gate.dispose();
+  }
+});
+
 test('small immutable stroke packets expand original endpoints without rewriting source data',async()=>{
  const {createDirectGlobeStrokePacket}=await import('../../../src/rendering/globe-gpu-batches.js');
  const packet={count:2,points:Float32Array.of(1,2,3,4,5,6,7,8,9,10,11,12),
