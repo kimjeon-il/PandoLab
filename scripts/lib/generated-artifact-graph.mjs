@@ -161,7 +161,7 @@ export function artifactGraph(root,{archive=null,readGeneratedJson=p=>archive&&p
       // Read the project-selected catalog. A stale versioned path must never
       // be treated as a missing generated artifact or silently regenerated.
       const project=json(root,'projects/default-world/manifest.json');
-      const manifest=mapProjectResourcePath(project,'rivers');
+      const manifest=mapProjectResourcePath(project,'lakes');
       f.outputs.push(dirname(manifest).replaceAll('\\','/')+'/');
       f.provenance=provenance(readGeneratedJson(manifest).sources);
     }

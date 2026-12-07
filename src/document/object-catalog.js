@@ -65,20 +65,18 @@ export function createObjectCatalog({ isObjectVisible } = {}) {
           name: meta.sourceLabel,
           searchText: `${meta.label} ${meta.sourceLabel}`,
           title: `${meta.sourceLabel} 상태 보기`,
-          color: (0, dependencies.hydroPresentation.hydroDisplayColor)(meta.category),
+          color: (0, dependencies.hydroPresentation.hydroDisplayColor)(),
           folderName: meta.label,
-          hydroCategory: (0, dependencies.hydroPresentation.hydroCategoryKey)(meta.category),
           layerGroup: 'hydro',
           isBuiltin: true,
           selected: false,
         }));
-      const userItems = projectResourceOverlay('hydro', dependencies.projectState.state.hydroEdits).project.map(feature => ({
+      const userItems = projectResourceOverlay('hydro', dependencies.projectState.state.hydroEdits).project.filter(feature=>feature.properties?.category==='lake').map(feature => ({
         id: String(feature.id),
-        name: (0, dependencies.hydroPresentation.hydroDisplayName)(feature.properties?.name, (0, dependencies.hydroPresentation.hydroFallbackName)(feature.properties?.category)),
-        color: feature.properties?.editorColor || dependencies.hydroPresentation.HYDRO_CATEGORY_STYLES[feature.properties?.category || 'river'].color,
-        meta: `${(0, dependencies.hydroPresentation.hydroCategoryLabel)(feature.properties?.category)} · 사용자`,
-        folderName: (0, dependencies.hydroPresentation.hydroCategoryLabel)(feature.properties?.category),
-        hydroCategory: (0, dependencies.hydroPresentation.hydroCategoryKey)(feature.properties?.category),
+        name: (0, dependencies.hydroPresentation.hydroDisplayName)(feature.properties?.name, '이름 없는 호수'),
+        color: feature.properties?.editorColor || dependencies.hydroPresentation.HYDRO_CATEGORY_STYLES.lake.color,
+        meta: '호수 · 사용자',
+        folderName: '호수',
         layerGroup: 'hydro',
         isBuiltin: false,
         selected: dependencies.projectState.state.selected?.domain === 'hydro' && dependencies.projectState.state.selected.id === String(feature.id),
@@ -110,7 +108,7 @@ export function createObjectCatalog({ isObjectVisible } = {}) {
 
   function presentationCatalog() {
     const hydroLayers = Object.fromEntries(Object.entries(dependencies.hydroPresentation.HYDRO_LAYER_META)
-      .map(([id, meta]) => [id, (0, dependencies.hydroPresentation.hydroCategoryKey)(meta.category)]));
+      .map(([id, meta]) => [id, meta.category]));
     const builtinSubunitSources = Object.fromEntries(
       dependencies.territorialModel.entityRepository.list().flatMap(feature => {
         const sourceId = builtinSubunitSourceId(feature);

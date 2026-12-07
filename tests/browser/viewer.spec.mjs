@@ -96,6 +96,10 @@ async function readGeographicSamples(page,coordinates,radius=0){
     ||before.frame.viewRevision!==after.frame.viewRevision||before.frame.month!==after.frame.month
     ||JSON.stringify(before.points)!==JSON.stringify(after.points)
     ||before.rect.width!==after.rect.width||before.rect.height!==after.rect.height)return null;
+  return readCanvasSamples(page,png,before.points,before.rect,radius);
+}
+
+function readCanvasSamples(page,png,points,{width,height},radius=0){
   return page.evaluate(async({encoded,points,width,height,radius})=>{
     const image=await createImageBitmap(new Blob([Uint8Array.from(atob(encoded),char=>char.charCodeAt(0))]));
     const size=2*radius+1,ctx=new OffscreenCanvas(size,size).getContext('2d',{willReadFrequently:true});
@@ -109,7 +113,7 @@ async function readGeographicSamples(page,coordinates,radius=0){
         return result;
       });
     }finally{image.close();}
-  },{encoded:png.toString('base64'),points:before.points,width:before.rect.width,height:before.rect.height,radius});
+  },{encoded:png.toString('base64'),points,width,height,radius});
 }
 async function readGeographicPixel(page,coordinate){
   return (await readGeographicSamples(page,[coordinate]))?.[0]?.[0]??null;
@@ -135,11 +139,12 @@ async function open(page,query=''){
 const camera=page=>page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.getViewState());
 
 test('Viewer startup uses canonical geometry on the same canvas and retains camera navigation', async ({page})=>{
- // The first frame initializes its resources in the visible draw. Later
- // upload draws may warm a single triangle without rendering a hidden map.
+ // The first frame uses the existing budgeted 1x1 upload path, with no
+ // offscreen rendering of a complete map.
  await page.addInitScript(()=>{
   const prototype=window.WebGL2RenderingContext.prototype,targets=new WeakMap(),viewports=new WeakMap();
   window.__pandoUnexpectedOffscreenDraws=[];
+  window.__pandoStartupUpload=false;
   const viewport=prototype.viewport;
   prototype.viewport=function(x,y,w,h){viewports.set(this,[w,h]);return viewport.call(this,x,y,w,h);};
   const bind=prototype.bindFramebuffer;
@@ -154,8 +159,9 @@ test('Viewer startup uses canonical geometry on the same canvas and retains came
      const [w,h]=viewports.get(this)??[];
      const count=method==='drawRangeElements'?args[3]:method.startsWith('drawArrays')?args[2]:args[1];
      const instances=method.endsWith('Instanced')?args.at(-1):1;
-     if(this.canvas.style.opacity==='0'||w!==1||h!==1||count>3||instances>1)
+     if(w!==1||h!==1||count>3||instances>1)
       window.__pandoUnexpectedOffscreenDraws.push({method,w,h,count,instances});
+     else if(this.canvas.style.opacity==='0')window.__pandoStartupUpload=true;
     }
     return draw.apply(this,args);
    };
@@ -166,10 +172,12 @@ test('Viewer startup uses canonical geometry on the same canvas and retains came
  const requested=new Promise(resolve=>{seenRequest=resolve;});
  const gridRelease=Promise.withResolvers();
  let gridHeld=false;
+ const catalogPacks=new Set();
  await page.emulateMedia({reducedMotion:'reduce'});
  await page.route('**/assets/data/globe-preview/**',async route=>{
   seenRequest();await pending;
   const path=new URL(route.request().url()).pathname;
+  if(path.includes('/globe-preview/catalog/packs/'))catalogPacks.add(path);
   if(/\/globe-preview\/sha256-[\da-f]+\.bin\.gz$/.test(path)){
    const grid=await page.evaluate(()=>window.PANDOLAB_BUILD_META.globePreview.graticule.url);
    if(path.endsWith('/'+grid)){gridHeld=true;await gridRelease.promise;}
@@ -179,9 +187,12 @@ test('Viewer startup uses canonical geometry on the same canvas and retains came
  const canvas=page.locator('#map canvas');
  const loading=page.getByRole('status').filter({hasText:'지도 불러오는 중…'});
  const initialFrame=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__?.rendererStats().initialGlobeFrame??null);
- let node;
+ let node,loadingCamera;
  try{
   await page.goto('./?debug=1',{waitUntil:'domcontentloaded'});
+  const preloads=await page.locator('link[rel="modulepreload"]').evaluateAll(links=>links.map(link=>link.getAttribute('href')));
+  expect(preloads.some(path=>/\/viewer-composition\.js\?v=/.test(path))).toBe(true);
+  expect(preloads).toContain('assets/vendor/three/three.module.js');
   await expect(canvas).toBeVisible();
   await requested;
   await expect(page.locator('#mapSkeleton')).toHaveCount(0);
@@ -197,15 +208,25 @@ test('Viewer startup uses canonical geometry on the same canvas and retains came
   // Hold mandatory data beyond the ordinary toast's maximum lifetime.
   await page.waitForTimeout(5200);
   await expect(loading).toBeVisible({timeout:1000});
+  const position=await canvas.boundingBox(),x=position.x+position.width*.5,y=position.y+position.height*.45;
+  const original=(await camera(page)).camera;
+  await page.mouse.move(x,y);
+  await page.mouse.down();
+  await page.mouse.move(x+32,y,{steps:4});
+  await page.mouse.up();
+  await expect.poll(async()=>(await camera(page)).camera.center).not.toEqual(original.center);
+  loadingCamera=(await camera(page)).camera;
  }finally{release();}
  try{
-  await ready(page,'canonical startup globe with graticule response held',{settled:true});
+  await ready(page,'canonical startup globe with graticule response held',{camera:loadingCamera,settled:true});
   await expect.poll(()=>gridHeld).toBe(true);
   expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().spatialRendering.graticuleDrawCalls??0)).toBe(0);
  }finally{gridRelease.resolve();}
  await expect(canvas).toBeVisible();
  await expect(canvas).toHaveCSS('opacity','1');
  await expect(loading).toBeHidden();
+ expect(catalogPacks.size).toBeGreaterThan(0);
+ expect(await page.evaluate(()=>window.__pandoStartupUpload)).toBe(true);
  expect(await node.evaluate(element=>element===document.querySelector('#map canvas'))).toBe(true);
  await expect(page.locator('#viewer')).toHaveAttribute('data-initial-loading','false');
  const draft=await initialFrame();
@@ -546,7 +567,7 @@ test('Three globe warm navigation reuses immutable tiles and prepared GPU buffer
  const requested=new Map();
  page.on('request',request=>{
   const path=new URL(request.url()).pathname;
-  if(/\/globe-preview\/(countries|borders|water|waters|lakes|rivers|river-detail)\//.test(path))requested.set(path,(requested.get(path)??0)+1);
+  if(/\/globe-preview\/(countries|borders|waters|lakes)\//.test(path))requested.set(path,(requested.get(path)??0)+1);
  });
  await open(page);
  // Below the label threshold, no label layout work can obscure a geometry
@@ -651,7 +672,6 @@ test('Three globe does not fetch or expose river layers', async ({page})=>{
  await expect(settings.getByRole('checkbox',{name:/강|하천/})).toHaveCount(0);
  const frame=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame);
  expect(frame).not.toBeNull();
- expect.soft(frame.riverDetailSegments??0,'하천 미표시 상태에서 제출한 상세 선분').toBe(0);
  expect(riverRequests.size,'요청한 하천 패킷 예시 '+[...riverRequests].slice(0,2).join(', ')).toBe(0);
 });
 
@@ -995,6 +1015,9 @@ test('Dniester Liman and two Finnish lakes render as Hydro over territory',async
  await page.locator('#preferencesCloseBtn').click();
  await verifyLake(21.288,60.864,[241,241,241]);
  await verifyLake(22.87,63.73,[241,241,241]);
+ await clickGeographicPoint(page,[22.87,63.73]);
+ await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(({domain,type})=>[domain,type])))
+  .toEqual([['hydro','lake']]);
  const inspector=await page.context().newPage();
  try{
   await inspector.goto('./?inspect=1&debug=1');
@@ -1618,15 +1641,24 @@ test('Viewer A/B visible geometry submission benchmark',async({browser,baseURL},
 });
 
 test('Three globe recovery readback is idle-only and restores the accepted image after context loss',async({page})=>{
-  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.emulateMedia({colorScheme:'light',reducedMotion:'reduce'});
   await page.addInitScript(()=>{
     window.__recoveryReadbacks=0;
     const p=window.WebGL2RenderingContext.prototype,read=p.readPixels,copy=p.getBufferSubData;
     p.readPixels=function(...args){if(this.canvas?.closest?.('#map')&&typeof args.at(-1)==='number')window.__recoveryReadbacks++;return read.apply(this,args);};
     window.__recoveryCopies=0;
     p.getBufferSubData=function(...args){if(args[0]===this.PIXEL_PACK_BUFFER&&this.canvas?.closest?.('#map'))window.__recoveryCopies++;return copy.apply(this,args);};
+    const clear=p.clear;
+    p.clear=function(mask){
+      if(window.__firstRestoredClear===null&&(mask&this.COLOR_BUFFER_BIT)&&this.canvas?.closest('#map')&&
+         this.getParameter(this.DRAW_FRAMEBUFFER_BINDING)===null){
+        window.__firstRestoredClear=Array.from(this.getParameter(this.COLOR_CLEAR_VALUE));
+      }
+      return clear.call(this,mask);
+    };
   });
   await open(page);await goToCoordinate(page,[10,45],4);
+  await expect(page.locator('html')).toHaveAttribute('data-theme','light');
   const counts=()=>page.evaluate(()=>({reads:window.__recoveryReadbacks,copies:window.__recoveryCopies,stats:window.__PANDOLAB_VIEWER__.rendererStats().preservedScreen}));
   await expect.poll(async()=>(await counts()).stats.frameId??0,{timeout:30000}).toBeGreaterThan(0);
   const before=await counts(),box=await page.locator('#map canvas').boundingBox(),x=box.x+box.width*.5,y=box.y+box.height*.5;
@@ -1644,14 +1676,40 @@ test('Three globe recovery readback is idle-only and restores the accepted image
   await page.locator('#preferencesBtn').click();
   await page.locator('#preferencesGraticuleInput').uncheck();
   await page.locator('#preferencesCloseBtn').click();
+  const ocean=[-35,28];
+  await goToCoordinate(page,ocean,3);
   await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().spatialRendering.graticuleDrawCalls)).toBe(0);
   await expect.poll(async()=>(await counts()).stats.frameId??0,{timeout:30000}).toBeGreaterThan(after.stats.frameId);
   const canvas=page.locator('#map canvas:not([data-globe-preserved-frame])');
-  await canvas.evaluate(el=>{window.__recoveryContext=el.getContext('webgl2').getExtension('WEBGL_lose_context');window.__recoveryContext.loseContext();});
-  await expect(page.locator('#map canvas[data-globe-preserved-frame]')).toBeVisible();
-  await page.evaluate(()=>window.__recoveryContext.restoreContext());
-  await ready(page,'recovery frame restored',{settled:true});
-  await expect(page.locator('#map canvas[data-globe-preserved-frame]')).toHaveCount(0);
+  const preserved=page.locator('#map canvas[data-globe-preserved-frame]');
+  const expected={coordinate:ocean,settled:true};
+  await ready(page,'accepted recovery reference frame',expected);
+  const {frame,point,rect}=await page.evaluate(readPresentedFrame,expected);
+  const checkColors=async(layer,stage)=>{
+    const screenshot=await layer.screenshot({scale:'device'});
+    const [background,sea]=await readCanvasSamples(page,screenshot,[[8,8],point],rect);
+    expect(background,`${stage}: background`).toEqual([[255,255,255]]);
+    expect(sea,`${stage}: Atlantic Ocean`).toEqual([[255,255,255]]);
+  };
+  await checkColors(canvas,'before context loss');
+  for(const cycle of [1,2]){
+    await expect.poll(async()=>(await counts()).stats.frameId??0,{timeout:30000}).toBeGreaterThan(0);
+    const {frameId}=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame);
+    await canvas.evaluate(el=>{
+      window.__recoveryContext=el.getContext('webgl2').getExtension('WEBGL_lose_context');
+      window.__recoveryContext.loseContext();
+    });
+    await expect(preserved).toBeVisible();
+    await checkColors(preserved,`preserved frame ${cycle}`);
+    await page.evaluate(()=>{
+      window.__firstRestoredClear=null;
+      window.__recoveryContext.restoreContext();
+    });
+    await ready(page,`recovery frame ${cycle} restored`,{afterFrame:frameId,camera:frame.camera,month:frame.month,settled:true});
+    expect(await page.evaluate(()=>window.__firstRestoredClear),`first recovered clear ${cycle}`).toEqual([1,1,1,1]);
+    await expect(preserved).toHaveCount(0);
+    await checkColors(canvas,`recovered frame ${cycle}`);
+  }
 });
 
 // Explicit long-duration diagnostic uses the existing accepted-frame helpers.

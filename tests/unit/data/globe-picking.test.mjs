@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildGlobeSpatialIndex} from '../../../src/rendering/globe-spatial-partition.js';
+import {buildGlobeSpatialIndex,prepareGlobeSpatialPacket} from '../../../src/rendering/globe-spatial-partition.js';
 import { combineGlobeCountryMeshes } from '../../../scripts/lib/globe-preview-assets.mjs';
 import { createGlobeCamera } from '../../../src/rendering/globe-camera.js';
 import { decodeGlobeMesh } from '../../../src/rendering/globe-mesh.js';
@@ -61,17 +61,6 @@ test('the overlapping-object chooser publishes temporary candidates and clears t
   assert.equal(invalidations,2);
 });
 
-test('indexed line picking finds the nearby visible river and ignores the far hemisphere', async () => {
-  const {pickGlobeStrokeSlotsCooperative}=await import('../../../src/rendering/globe-picking.js');
-  const {encodeGlobeStrokes}=await import('../../../scripts/lib/globe-preview-assets.mjs');
-  const {decodeGlobeStrokes}=await import('../../../src/rendering/globe-mesh.js');
-  const packet=decodeGlobeStrokes(encodeGlobeStrokes([179.8,0,-179.8,0,-.2,0,.2,0],null,[1,1],Uint16Array.of(3,7)));
-  const grid=buildGlobeSpatialIndex(packet);
-  const camera=createGlobeCamera({center:[180,0],zoom:5},{width:800,height:600});
-  assert.deepEqual(await pickGlobeStrokeSlotsCooperative(packet,grid,camera,[400,303]),[3]);
-  assert.deepEqual(await pickGlobeStrokeSlotsCooperative(packet,grid,camera,[400,325]),[]);
-});
-
 test('packet hierarchy excludes disjoint packet bounds and preserves exact ray hits', async () => {
   const row=(id,lon)=>({id,geometry:{id,version:1},
     vertices:Float64Array.of(lon-1,-1,lon+1,-1,lon,1),indices:Uint32Array.of(0,1,2)});
@@ -97,23 +86,28 @@ test('cooperative picking yields to input and cancels a superseded query',async(
  await assert.rejects(pickGlobeSlotsCooperative(mesh,index,ray,undefined,{budget}),{name:'AbortError'});
 });
 
-test('accepted-frame river picking admits Core identities and discards superseded asynchronous hits',async()=>{
- const {createGlobeObjectQuery}=await import('../../../src/rendering/globe-object-query.js');
- const {encodeGlobeStrokes}=await import('../../../scripts/lib/globe-preview-assets.mjs');
- const {decodeGlobeStrokes}=await import('../../../src/rendering/globe-mesh.js');
- const packet=decodeGlobeStrokes(encodeGlobeStrokes([-0.1,0,0.1,0],null,[1],Uint16Array.of(3)));
- const index=buildGlobeSpatialIndex(packet),camera=createGlobeCamera({center:[0,0],zoom:12},{width:800,height:600});
+test('accepted-frame picking admits lake identities and discards superseded asynchronous hits',async()=>{
+ const {createGlobeObjectQuery,createGlobePickSnapshotBuilder}=await import('../../../src/rendering/globe-object-query.js');
+ const camera=createGlobeCamera({center:[0,0],zoom:12},{width:800,height:600});
  const empty=createGlobePacketIndex([],()=>null);
- let sample={camera,waterIndex:empty,lakeIndex:empty,countryIndex:empty,
-  riverIndex:createGlobePacketIndex([{packet,index,minZoom:5}],row=>row.index.rootBounds),
-  labelHit:()=>null,lakesVisible:true,riversVisible:true,physical:{spec:{identity:'physical-fixture',riverMinZoom:3},riverChunks:[{packet,minZoom:5}]},visibleSlots:new Set(),
+ const polygon={id:'lake',geometry:{id:'lake',version:1},
+  vertices:Float64Array.of(-0.1,-0.1,0.1,-0.1,0,0.1),indices:Uint32Array.of(0,1,2)};
+ const mesh=prepareGlobeSpatialPacket(decodeGlobeMesh(combineGlobeCountryMeshes([polygon]).buffer));
+ const fill={key:'fill',role:'country',mesh:{packet:mesh},minZoom:0};
+ const lakes=[fill],waters=[];
+ const physical={spec:{identity:'physical-fixture'},lakes,waters};
+ const country=normalizeObjectRef({domain:'territorial',type:'entity',id:'country'});
+ const build=createGlobePickSnapshotBuilder();
+ const draw={camera,pickTerritoryPlan:[fill],basePrepared:{parts:[fill]},pickPhysicalPlan:{lakes,waters},physical,
+  labelHit:()=>null,lakesVisible:true,visibleSlots:new Set([0]),
   generation:1,contextRevision:0,month:'2026-11',territories:{key:'base'},viewport:{width:800,height:600},hydroVisibilityKey:'all'};
- const feature={id:'river:fixture',properties:{category:'river'},__awBounds:[-.1,0,.1,0]};
+ let sample=build(null,draw,false);
+ const feature={id:'lake:fixture',properties:{category:'lake'},__awBounds:[-.1,-.1,.1,.1]};
  let hold=null,started=null,completed=0,published=[];
  const query=createGlobeObjectQuery({
   getAcceptedPick:()=>sample,canPickFrame:()=>true,cancelNeighborPrefetch(){},
-  startRequest:()=>new AbortController(),finishRequest(){completed++;},refs:[],
-  async hydroFeaturesForSlots(slots,water){assert.deepEqual([...slots],[3]);assert.deepEqual(water,[]);return [feature];},
+  startRequest:()=>new AbortController(),finishRequest(){completed++;},refs:[country],
+  async hydroFeaturesForSlots(slots,water){assert.deepEqual([...slots],[0]);assert.deepEqual(water,[]);return [feature];},
   isHydroFeatureVisible:()=>true,hydroFeatureById:()=>null,
   async admitHydroFeatures(rows,{isCurrent}){
    assert.deepEqual(rows,[feature]);
@@ -125,10 +119,15 @@ test('accepted-frame river picking admits Core identities and discards supersede
  const refs=await query.queryObjectRefs(point,{includeLabels:false});
  assert.deepEqual(refs.map(row=>[row.domain,row.id]),[['hydro',feature.id]]);
  assert.deepEqual(published,[feature.id]);
+ const lakeSample=sample;
+ sample={...sample,lakeIndex:empty,lakesVisible:false};
+ assert.deepEqual(await query.queryObjectRefs(point,{includeLabels:false}),[country]);
+ assert.deepEqual(await query.queryObjectRefs(point,{includeHydro:false,includeLabels:false}),[country]);
+ sample=lakeSample;
  hold=Promise.withResolvers();started=Promise.withResolvers();
  const refreshing=query.queryObjectRefs(point,{includeLabels:false});
  await started.promise;
- sample={...sample,labelHit:()=>null,physical:{...sample.physical},riverChunks:[]};
+ sample=build(sample,{...draw,labelHit:()=>null},false);
  hold.resolve();
  assert.deepEqual((await refreshing).map(row=>row.id),[feature.id]);
  assert.deepEqual(published,[feature.id,feature.id]);
@@ -143,11 +142,11 @@ test('accepted-frame river picking admits Core identities and discards supersede
   await started.promise;sample={...sample,...change};hold.resolve();await rejected;
   sample=accepted;
  }
- assert.deepEqual(published,[feature.id,feature.id]);assert.equal(completed,6);
+ assert.deepEqual(published,[feature.id,feature.id]);assert.equal(completed,8);
 });
 
 
-test('hover fill coverage ignores optional margins and label or river refreshes', async () => {
+test('hover fill coverage ignores optional margins and label refreshes', async () => {
   const {reconcileGlobeFillPickIndex, sameGlobeHoverScene, createGlobeObjectQuery} = await import('../../../src/rendering/globe-object-query.js');
   const {createGlobePacketIndex} = await import('../../../src/rendering/globe-picking.js');
   const row = key => ({key, mesh:{packet:{spatialBounds:[-1,-1,-1,1,1,1]}}});
@@ -162,13 +161,13 @@ test('hover fill coverage ignores optional margins and label or river refreshes'
   const delayedIndex = {async queryCooperative(){started.resolve(); await gate.promise; return [];}};
   let sample = {generation:1,contextRevision:0,month:'2026-11',camera,viewport:{width:800,height:600},
     visibleSlots:new Set(),lakesVisible:true,countryIndex:empty,waterIndex:delayedIndex,lakeIndex:empty,
-    riverIndex:empty,labelHit:()=>null};
+    labelHit:()=>null};
   const query = createGlobeObjectQuery({getAcceptedPick:()=>sample,canPickFrame:()=>true,cancelNeighborPrefetch(){},
     startRequest:()=>new AbortController(),finishRequest(){},refs:[]});
   const original = sample, point = [400,300];
   const pending = query.queryObjectRefs(point,{includeHydro:false,includeLabels:false});
   await started.promise;
-  sample = {...sample,riverIndex:changed.index,labelHit:()=>({id:'label'}),riversVisible:false,hydroVisibilityKey:'updated'};
+  sample = {...sample,labelHit:()=>({id:'label'}),hydroVisibilityKey:'updated'};
   assert.equal(sameGlobeHoverScene(original,sample),true);
   gate.resolve(); assert.deepEqual(await pending,[]);
   gate = Promise.withResolvers(); started = Promise.withResolvers();

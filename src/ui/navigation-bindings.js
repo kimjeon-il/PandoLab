@@ -117,7 +117,6 @@ export function createNavigationBindings() {
       window, document, getElement: dependencies.platform.$, state: dependencies.projectState.state, objectSearchGroupKeys: dependencies.mapDisplayModel.LAYER_SEARCH_GROUP_KEYS,
       layerGroupNames: dependencies.layerPresentation.layerGroupNames, createIcon: (name, className) => (0, dependencies.applicationFactories.createSemanticIcon)(document, name, className),
       createEmptyState: dependencies.uiControlServices.createEmptyState, listObjectSearchItems: dependencies.objectCatalogView.listObjectSearchItems, layerItemObjectRef: dependencies.objectLookup.layerItemObjectRef, normalizeObjectRef: dependencies.selectionServices.normalizeObjectRef, selectionDomain: dependencies.domains.selectionDomain,
-      hydroCategoryKey: dependencies.hydroPresentation.hydroCategoryKey,
       isSearchOpen: () => dependencies.workspaceUi.surfaceController.isOpen('search') && dependencies.labelPresentation.builtinPlaces.isSearchOpen(),
       isSearchSurfaceOpen: () => dependencies.workspaceUi.surfaceController.isOpen('search'),
       builtinSearch: query => dependencies.labelPresentation.builtinPlaces.search(query),

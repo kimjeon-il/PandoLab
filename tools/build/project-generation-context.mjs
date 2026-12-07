@@ -37,7 +37,7 @@ export function readProjectGenerationContext({root=process.cwd(),projectId='defa
  return Object.freeze({
   projectId,project,generation,
   catalogs:Object.freeze(Object.fromEntries(
-   ['world','territorial','preparedMeshes','physicalLand','rivers','places'].map(role=>
+   ['world','territorial','preparedMeshes','physicalLand','lakes','places'].map(role=>
     [role,mapProjectResourcePath(project,role)]))),
   source:path=>generation.inputs[path],
  });

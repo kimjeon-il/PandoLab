@@ -29,7 +29,7 @@ function primitiveCount(row,kind) {
 const rowCosts=new WeakMap(), planCosts=new WeakMap(),transitionKeys=new WeakMap();
 export function estimateGlobeChunkCost(row) {
   const prior=rowCosts.get(row); if (prior)return prior;
-  const kind=row.kind==='stroke'||['border','river','detail','outline','graticule'].includes(row.role)?'stroke':'mesh';
+  const kind=row.kind==='stroke'||['border','outline','graticule'].includes(row.role)?'stroke':'mesh';
   const count=primitiveCount(row,kind);
   const decoded=Math.max(0,Number(row.spec?.decodedBytes)||0);
   // CPU packet + spatial tree + immutable GPU storage.
@@ -141,8 +141,6 @@ export function createGlobePressureRecovery({now=()=>globalThis.performance?.now
     stats:()=>({active,attempts,reason,retryAt})});
 }
 
-// Only selection outlines are optional. Every eligible river, including
-// detail, is already part of required geometry in the physical plan.
 export function admitGlobeOutlines(rows,{required,limits,resident=()=>false,groups=rows.map(row=>[row])}){
   const kept=new Set(rows.filter(resident));
   // Existing outline packets already occupy memory. Estimates may prevent

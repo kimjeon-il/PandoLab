@@ -4,9 +4,9 @@ import { referenceZoomPixelsPerDegree } from '../map/map-display-zoom.js';
 // retains the existing native edge threshold and canonical vertex words.
 export const GLOBE_LOD_VERSION = 1;
 export const GLOBE_LODS = Object.freeze([
-  Object.freeze({id:0, maxEdgeDegrees:4, span:.8, cellDivisions:4, maxPrimitives:32_768, riverError:.0002}),
-  Object.freeze({id:1, maxEdgeDegrees:1.5, span:.45, cellDivisions:8, maxPrimitives:32_768, riverError:.00005}),
-  Object.freeze({id:2, maxEdgeDegrees:.499, span:.24, cellDivisions:16, maxPrimitives:32_768, riverError:0}),
+  Object.freeze({id:0, maxEdgeDegrees:4, span:.8, cellDivisions:4, maxPrimitives:32_768}),
+  Object.freeze({id:1, maxEdgeDegrees:1.5, span:.45, cellDivisions:8, maxPrimitives:32_768}),
+  Object.freeze({id:2, maxEdgeDegrees:.499, span:.24, cellDivisions:16, maxPrimitives:32_768}),
 ]);
 export const GLOBE_FINE_LOD = GLOBE_LODS.at(-1).id;
 
@@ -29,7 +29,7 @@ export function selectGlobeLod({zoom,enabled=true}={}){
   const radians=Math.PI/180,scale=referenceZoomPixelsPerDegree(zoom)/radians;
   for(const lod of GLOBE_LODS){
     if(lod.id===GLOBE_FINE_LOD)return lod.id;
-    const error=Math.max(1-Math.cos(lod.maxEdgeDegrees*radians/2),lod.riverError);
+    const error=1-Math.cos(lod.maxEdgeDegrees*radians/2);
     if(scale*error<=.6)return lod.id;
   }
   return GLOBE_FINE_LOD;

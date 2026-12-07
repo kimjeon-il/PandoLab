@@ -1,7 +1,7 @@
 // Map content belongs to the selected project; Viewer owns only resource roles
 // and safe loading rules. A catalog, not this manifest, owns member IDs and dates.
 export const MAP_PROJECT_ROLES = Object.freeze([
-  'world','territorial','rivers','lakes','places','placeLifetimes',
+  'world','territorial','lakes','places','placeLifetimes',
   'physicalLand','preparedMeshes',
 ]);
 export const regionalLandLayout = 'regional-land-v1';
@@ -40,10 +40,6 @@ export function validateMapProjectManifest(input) {
       throw new TypeError('Unsafe map project resource path: '+role);
     resources[role] = Object.freeze({catalog:path});
   }
-  // One immutable Hydro shard catalog owns both river and lake identities.
-  // Do not advertise separate catalogs until the rendering and cache owners support them.
-  if (resources.rivers.catalog!==resources.lakes.catalog)
-    throw new TypeError('River and lake roles must share one Hydro catalog');
   return Object.freeze({format:input.format, schemaVersion:input.schemaVersion,
     projectId:input.projectId, name:input.name.trim(), documentFormat:input.documentFormat,
     resources:Object.freeze(resources)});

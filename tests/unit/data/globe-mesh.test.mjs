@@ -77,14 +77,13 @@ test('stroke endpoints reuse surface vertex precision and expose one instance pe
   assert.throws(() => decodeGlobeStrokes(buffer.slice(0, -1)), /Invalid globe stroke/);
 });
 
-test('indexed strokes restore endpoints, widths and owner order and reject invalid references', () => {
+test('indexed strokes restore endpoints and owner order and reject invalid references', () => {
   const coordinates = [179.999997,89.999923,-179.999991,89.999923,179.999997,89.999957];
-  const packed=encodeGlobeStrokes(coordinates,Uint32Array.of(0,1,1,2,2,0),[1.25,2,1.5],Uint16Array.of(1,230,513));
+  const packed=encodeGlobeStrokes(coordinates,Uint32Array.of(0,1,1,2,2,0),Uint16Array.of(1,230,513));
   assert.equal(new DataView(packed).getUint32(16,true),3);
   const decoded=decodeGlobeStrokes(packed);
   assert.equal(decoded.points.buffer,packed);
   assert.deepEqual([...decoded.endpointIndices],[0,1,1,2,2,0]);
-  assert.deepEqual([...decoded.widths],[1.25,2,1.5]);
   assert.deepEqual([...decoded.ownerGroups],[1,230,513]);
   assert.throws(()=>decodeGlobeStrokes(packed.slice(0,-1)),/Invalid globe stroke/);
   new DataView(packed).setUint32(20+3*24,3,true);
@@ -124,11 +123,11 @@ test('outline selection submits only active owner ranges in original segment ord
 
 test('sparse spatial leaves retain exact candidates and owner filtering',async()=>{
   const {buildGlobeSpatialIndex,walkGlobeSpatialLeaves,globePrimitiveOwner,prepareGlobeSpatialPacket}=await import('../../../src/rendering/globe-spatial-partition.js');
-  const coordinates=[],owners=[],widths=[];
+  const coordinates=[],owners=[];
   for(let i=0;i<1000;i++){
-    const lon=i%2?180:0;coordinates.push(lon,0,lon+.1,0);owners.push(i%3);widths.push(1);
+    const lon=i%2?180:0;coordinates.push(lon,0,lon+.1,0);owners.push(i%3);
   }
-  const stroke=decodeGlobeStrokes(encodeGlobeStrokes(coordinates,null,widths,Uint16Array.from(owners)));
+  const stroke=decodeGlobeStrokes(encodeGlobeStrokes(coordinates,null,Uint16Array.from(owners)));
   const index=buildGlobeSpatialIndex(stroke);
   assert.deepEqual([...index.order].sort((a,b)=>a-b),Array.from({length:1000},(_,i)=>i));
   const near=(bounds,at=0)=>bounds[at+3]>0;
@@ -152,15 +151,14 @@ test('sparse spatial leaves retain exact candidates and owner filtering',async()
 });
 
 test('historical stroke batches deduplicate point words without changing primitive and owner order',()=>{
-  const a=decodeGlobeStrokes(encodeGlobeStrokes([0,0,1,0,1,0,2,0],null,[1,2],Uint16Array.of(7,8)));
-  const b=decodeGlobeStrokes(encodeGlobeStrokes([2,0,1,0,1,0,3,0],null,[3,4],Uint16Array.of(9,10)));
+  const a=decodeGlobeStrokes(encodeGlobeStrokes([0,0,1,0,1,0,2,0],null,Uint16Array.of(7,8)));
+  const b=decodeGlobeStrokes(encodeGlobeStrokes([2,0,1,0,1,0,3,0],null,Uint16Array.of(9,10)));
   const builder=createGlobeStrokeBatchBuilder((a.points.length+b.points.length)/6);
   builder.append(a);builder.append(b);
   const batch=builder.finish();
   assert.equal(batch.points.length/6,4);
   assert.equal(batch.count,4);
   assert.deepEqual([...batch.endpointIndices],[0,1,1,2,2,1,1,3]);
-  assert.deepEqual([...batch.widths],[1,2,3,4]);
   assert.deepEqual([...batch.ownerGroups],[7,8,9,10]);
   const source=[a,b].flatMap(packet=>Array.from({length:packet.count},(_,i)=>[globeStrokePoint(packet,i,0),globeStrokePoint(packet,i,1)]));
   const endpoints=packet=>Array.from({length:packet.count},(_,i)=>[globeStrokePoint(packet,i,0),globeStrokePoint(packet,i,1)]);
@@ -184,7 +182,7 @@ test('indexed point texture keeps six coordinate words per point and pads only t
 test('outline chunks index owner memberships and select variable source blocks',async()=>{
   const {indexGlobeOutlineChunks,globeOutlineBlockMask}=await import('../../../src/rendering/globe-outline-cache.js');
   const {globeStrokeRange}=await import('../../../src/rendering/globe-spatial-partition.js');
-  const source=decodeGlobeStrokes(encodeGlobeStrokes([0,0,1,0,1,0,2,0,2,0,3,0,3,0,4,0],null,[],Uint16Array.of(0,1,0,2)));
+  const source=decodeGlobeStrokes(encodeGlobeStrokes([0,0,1,0,1,0,2,0,2,0,3,0,3,0,4,0],null,Uint16Array.of(0,1,0,2)));
   const packet={...source,spatialParts:[{packet:globeStrokeRange(source,0,2)},{packet:globeStrokeRange(source,2,4)}]};
   const index=indexGlobeOutlineChunks(packet,[[0,1],[1],[2]]);
   assert.deepEqual(index.groupsBySlot.get(1),[0,1]);
@@ -198,14 +196,14 @@ test('outline chunks index owner memberships and select variable source blocks',
 
 test('incremental stroke merge consumes packets in exact source order',async()=>{
  const {createGlobeStrokeBatchBuilder}=await import('../../../src/rendering/globe-mesh.js');
- const a=decodeGlobeStrokes(encodeGlobeStrokes([0,0,1,0],null,[1],Uint16Array.of(7)));
- const b=decodeGlobeStrokes(encodeGlobeStrokes([1,0,2,0],null,[2],Uint16Array.of(8)));
+ const a=decodeGlobeStrokes(encodeGlobeStrokes([0,0,1,0],null,Uint16Array.of(7)));
+ const b=decodeGlobeStrokes(encodeGlobeStrokes([1,0,2,0],null,Uint16Array.of(8)));
  const builder=createGlobeStrokeBatchBuilder(4);
  builder.append(a);builder.append(b);
  const batch=builder.finish();
  assert.equal(batch.count,2);assert.equal(batch.points.length/6,3);
  assert.deepEqual([...batch.endpointIndices],[0,1,1,2]);
- assert.deepEqual([...batch.widths],[1,2]);assert.deepEqual([...batch.ownerGroups],[7,8]);
+ assert.deepEqual([...batch.ownerGroups],[7,8]);
 });
 
 test('view mesh chunks preserve all primitive coordinate bits, owners and source order',async()=>{
@@ -290,24 +288,6 @@ test('globe LOD depends only on zoom and preserves geometry family coverage', as
   assert.throws(()=>validateGlobeLodChunks([{lod:0},{lod:2}],1),/Incomplete/);
   assert.throws(()=>validateGlobeLodChunks([{lod:0,slots:[1]},{lod:1,slots:[1]},{lod:2,slots:[1,2]}],1),/owner coverage/);
   assert.deepEqual(validateGlobeLodChunks([{slots:[1]}],undefined),[{slots:[1]}]);
-});
-
-test('display LOD retains exact river endpoint bits and protects junctions and owner changes', async () => {
-  const {GLOBE_LODS}=await import('../../../src/rendering/globe-lod.js');
-  const {createGlobeRiverJunctionGuard,simplifyGlobeRiverPacket}=await import('../../../scripts/lib/globe-lod-assets.mjs');
-  const line=decodeGlobeStrokes(encodeGlobeStrokes([0,0,.001,0,.001,0,.002,0,.002,0,.003,0,.003,0,.004,0],null,[1,1,1,1],Uint16Array.of(7,7,7,8)));
-  const branch=decodeGlobeStrokes(encodeGlobeStrokes([.002,0,.002,.001],null,[1],Uint16Array.of(9)));
-  const guard=createGlobeRiverJunctionGuard([line,branch],{filterBytes:8192});
-  const coarse=simplifyGlobeRiverPacket(line,GLOBE_LODS[0],guard);
-  assert.equal(coarse.count,3);
-  assert.deepEqual([...coarse.ownerGroups],[7,7,8]);
-  assert.deepEqual(globeStrokePoint(coarse,0,0),globeStrokePoint(line,0,0));
-  assert.deepEqual(globeStrokePoint(coarse,0,1),globeStrokePoint(line,1,1));
-  assert.deepEqual(globeStrokePoint(coarse,1,1),globeStrokePoint(line,2,1));
-  assert.deepEqual(globeStrokePoint(coarse,2,1),globeStrokePoint(line,3,1));
-  assert.equal(simplifyGlobeRiverPacket(line,GLOBE_LODS[2],guard),line);
-  const bend=decodeGlobeStrokes(encodeGlobeStrokes([0,0,.01,.03,.01,.03,.02,0],null,[1,1]));
-  assert.equal(simplifyGlobeRiverPacket(bend,GLOBE_LODS[0]).count,2);
 });
 
 test('globe spatial chunk levels keep exact primitive bits and choose only their own descriptor index', async () => {

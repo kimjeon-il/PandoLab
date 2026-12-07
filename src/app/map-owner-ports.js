@@ -40,7 +40,7 @@ const MAP_READ_PORT_SPECS = Object.freeze({
   countryLabelModel:Object.freeze([["builtinPlaces","territorialLabels"], ["builtinPlaceSelectionReferences","territorialLabels"], ["preparePlaces","territorialLabels"], ["disposePlaces","territorialLabels"], ["labelById","territorialLabels"], ["placeLabelCandidates","territorialLabels"]]),
   distributionPresentation:Object.freeze([["distributionColor","objectPresentation"]]),
   hydroModel:Object.freeze([["hydroFeatureById","hydroSettings"]]),
-  hydroPresentation:Object.freeze([["allBuiltInHydroFeatures","physicalResources"], ["hydroCategoryKey","objectPresentation"], ["hydroCategoryLabel","objectPresentation"], ["hydroDisplayColor","hydroSettings"], ["projectHydroById","hydroSettings"], ["hydroDisplayName","objectPresentation"], ["hydroFallbackName","objectPresentation"], ["hydroLayerVisible","hydroSettings"], ["hydroLineParts","hydroSettings"]]),
+  hydroPresentation:Object.freeze([["allBuiltInHydroFeatures","physicalResources"], ["hydroDisplayColor","hydroSettings"], ["projectHydroById","hydroSettings"], ["hydroDisplayName","objectPresentation"], ["hydroLayerVisible","hydroSettings"]]),
   labelPresentation:Object.freeze([["labelById","territorialLabels"], ["builtinPlaces","territorialLabels"]]),
   layerPresentation:Object.freeze([["isCountryVisibleById","objectCatalog"], ["isLayerItemVisible","objectCatalog"], ["LAYER_GROUP_KEYS","objectPresentation"], ["layerGroupNames","objectPresentation"], ["invalidateObjectPresentation","objectCatalog"]]),
   layerResources:Object.freeze([["loadHydroData","physicalResources"], ["preparePlaces","territorialLabels"]]),

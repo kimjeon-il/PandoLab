@@ -127,7 +127,7 @@ function readWidthProfile(bytes, geometry) {
   });
 }
 
-export function decodeHydroPack(bytes, packId, { featureMetadata, stages, onEncodedFeature }) {
+export function decodeHydroPack(bytes, packId, { featureMetadata, stages, includeFeature, onEncodedFeature }) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (view.getUint32(0, true) !== 0x46485741 || view.getUint16(4, true) !== 4) throw new Error('수계 feature pack 버전이 올바르지 않습니다.');
   const count = view.getUint32(8, true);
@@ -148,11 +148,17 @@ export function decodeHydroPack(bytes, packId, { featureMetadata, stages, onEnco
     const geometryLength = view.getUint32(offset + 36, true);
     const widthLength = view.getUint32(offset + 40, true);
     offset += 44;
+    const metadata = featureMetadata.get(fid);
+    if (!metadata || Number(metadata.logicalFid) !== logicalFid) throw new Error(`수계 feature ${fid} 메타데이터가 없습니다.`);
+    if (includeFeature && !includeFeature(metadata)) {
+      offset += geometryLength + widthLength;
+      if (offset > bytes.length) throw new Error(`수계 pack ${packId} 범위를 벗어났습니다.`);
+      if (onEncodedFeature) onEncodedFeature(fid, logicalFid, bytes.subarray(start, offset));
+      continue;
+    }
     const geometry = readGeometry(bytes.subarray(offset, offset + geometryLength), geometryKind); offset += geometryLength;
     const widthProfile = kind === 1 ? readWidthProfile(bytes.subarray(offset, offset + widthLength), geometry) : []; offset += widthLength;
     if (onEncodedFeature) onEncodedFeature(fid, logicalFid, bytes.subarray(start, offset));
-    const metadata = featureMetadata.get(fid);
-    if (!metadata || Number(metadata.logicalFid) !== logicalFid) throw new Error(`수계 feature ${fid} 메타데이터가 없습니다.`);
     const feature = {
       type: 'Feature', id: metadata.awId,
       properties: {

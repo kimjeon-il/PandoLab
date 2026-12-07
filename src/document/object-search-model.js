@@ -1,4 +1,4 @@
-const TYPE_LABELS = Object.freeze({objects:'객체', distributions:'분포', labels:'도시', genericFeatures:'기타 객체'});
+const TYPE_LABELS = Object.freeze({objects:'객체', hydro:'호수', distributions:'분포', labels:'도시', genericFeatures:'기타 객체'});
 const searchNameCollator = new Intl.Collator('ko', {numeric:true, sensitivity:'base'});
 
 const compareKeys = (left, right) => left < right ? -1 : left > right ? 1 : 0;
@@ -11,9 +11,7 @@ export function createObjectSearchCatalog({items, groups, itemRef}) {
     const ref = itemRef(layerGroup, source.id);
     const key = ref?.key || layerGroup + ':' + source.id;
     if (rows.has(key)) continue;
-    const typeLabel = layerGroup === 'hydro'
-      ? source.hydroCategory === 'lake' ? '호수' : '강'
-      : layerGroup === 'genericFeatures'
+    const typeLabel = layerGroup === 'genericFeatures'
         ? source.meta?.split(' · ')[0] || TYPE_LABELS[layerGroup]
         : TYPE_LABELS[layerGroup] || layerGroup;
     rows.set(key, {...source, kind:'object', key, ref, layerGroup, typeLabel});

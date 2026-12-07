@@ -205,14 +205,6 @@ export function createGlobeCamera(view, viewport) {
     return projectVisibleVector(globeVector(coordinate), options);
   }
 
-  function projectStroke(start, end) {
-    const a = dot(start, subtract(start, frame.eye)), b = dot(end, subtract(end, frame.eye));
-    if (a>=0&&b>=0)return null;
-    const left = projectVector(a>=0?add(start, scale(subtract(end, start), a/(a-b))):start,frame);
-    const right = projectVector(b>=0?add(end, scale(subtract(start, end), b/(b-a))):end,frame);
-    return left&&right?[left, right]:null;
-  }
-
   function drag(from,to){
     if(![...from,...to].every(Number.isFinite))return self;
     const pixels=Math.hypot(to[0]-from[0],to[1]-from[1]);
@@ -245,6 +237,6 @@ export function createGlobeCamera(view, viewport) {
   const self=Object.freeze({ view: snapshot, frame: Object.freeze(frame),
     projectCoordinate: coordinate => projectVector(globeVector(coordinate), frame), projectVisibleCoordinate, projectVisibleVector,
     screenToGeo: point => { const ray = worldRay(point); return ray?mapCoordinate(add(ray.origin, scale(ray.direction, ray.start))):null; },
-    worldRay, geographicBounds, projectStroke, drag, zoomAt });
+    worldRay, geographicBounds, drag, zoomAt });
   return self;
 }

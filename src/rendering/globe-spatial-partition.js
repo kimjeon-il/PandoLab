@@ -19,7 +19,7 @@ function extend(bounds, other) {
 }
 export function globeStrokeRange(packet, first, end) {
   return {count:end-first, points:packet.points, endpointIndices:packet.endpointIndices.subarray(first*2, end*2),
-    widths:packet.widths.subarray(first, end), ownerGroups:packet.ownerGroups.subarray(first, end)};
+    ownerGroups:packet.ownerGroups.subarray(first, end)};
 }
 
 function maxDot(bounds, vector, at = 0) {
@@ -227,7 +227,7 @@ function mortonCode(bounds) {
 }
 // Shared offline and Worker spatial sort. Every primitive retains its
 // source ID. Preserve painter order between distinct owner runs when
-// rendering colors may differ (territories, lakes, highlighted rivers).
+// rendering colors may differ (territories and lakes).
 export const GLOBE_DRAW_RANGE_POLICY=Object.freeze({maxPrimitives:512,minPrimitives:32,maxSpan:.025});
 export const GLOBE_DRAW_GAP_POLICY=Object.freeze({mesh:1024,stroke:512,maxExtraRatio:1/4});
 

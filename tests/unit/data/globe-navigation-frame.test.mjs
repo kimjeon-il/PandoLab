@@ -111,8 +111,8 @@ test('resident bridge works in both LOD directions but never substitutes a tier 
 test('LOD bridge submits the resident pose but never certifies it or cancels the target GPU stage',()=>{
   const first=camera(10,3.45),target=camera(10,4.45),lod=selectGlobeLod({zoom:first.view.zoom}),targetLod=selectGlobeLod({zoom:target.view.zoom});
   const bridge=residentLodTransitionPose({presented:first,target,lod});
-  const noop=()=>{},events=[],publishedBase={parts:[],plan:[]},publishedPhysical={plan:{lod,rows:[]},spec:{identity:'water'},riverChunks:[]};
-  const nextBase={parts:[{}],plan:[]},nextPhysical={plan:{lod:targetLod,rows:[]},spec:{identity:'water'},riverChunks:[]};
+  const noop=()=>{},events=[],publishedBase={parts:[],plan:[]},publishedPhysical={plan:{lod,rows:[]},spec:{identity:'water'}};
+  const nextBase={parts:[{}],plan:[]},nextPhysical={plan:{lod:targetLod,rows:[]},spec:{identity:'water'}};
   const territories={key:'base',view:null},selection={key:'next',context:{identity:'water'},historical:[],territorial:[],physical:[]},admission={lod:targetLod,selection,limits:{bytes:1000},cost:{bytes:0},margin:{cost:{bytes:0}},guardPadding:0};
   let catalogReady=false,cpuReady=false,gpuReady=false,activePhysical=publishedPhysical,allowBridge=true,pressure=false,recovery=null;
   let requestedLod=targetLod,residentProof=null,compatibleStage=false,standby=null,temporal=false,ensureCalls=0,discardCalls=0;
@@ -241,7 +241,7 @@ test('LOD bridge submits the resident pose but never certifies it or cancels the
 
   // Exact detail can take arbitrarily long. A complete, dated world publishes
   // the latest requested camera and owns its pick geometry in the meantime.
-  const worldBase={plan:[],parts:[]},worldWater={plan:{lod:0,rows:[]},riverChunks:[],spec:publishedPhysical.spec};
+  const worldBase={plan:[],parts:[]},worldWater={plan:{lod:0,rows:[]},spec:publishedPhysical.spec};
   const world={base:worldBase,physical:worldWater,territories,admission};
   geometry.prepareWorld=()=>world;
   surface.prepareWorldGpu=()=>true;

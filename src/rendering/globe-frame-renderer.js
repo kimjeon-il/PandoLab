@@ -97,7 +97,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
   }
   function renderFrameOnce(frame,timing) {
     const context=readContext();
-    const {surface,camera,viewport,view,generation,contextRevision,lost,ready,error,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved,initialCanvas}=context;
+    const {surface,camera,viewport,view,generation,contextRevision,lost,ready,error,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved}=context;
     let optionalPressureBlocked=readOptionalBlocked();
     const base = {frameId:frame.frameId, viewRevision:frame.viewRevision, projectionRevision:frame.projectionRevision};
     if(surface&&!lost)surface.beginGpuFrame(frame.frameId,{startedAt:timing.startedAt,
@@ -116,12 +116,12 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       try{
         paint.refreshPalette(surface);
         if(!alreadyActive){
-          if(!surface.prepareGpuPair(pair.territories.view,pair.base.parts,pair.physical,{direct:initialCanvas})){
+          if(!surface.prepareGpuPair(pair.territories.view,pair.base.parts,pair.physical)){
             invalidate('three-startup-gpu-pair-pending');return false;
           }
           surface.commitGpuActivations();
         }
-        for(const layer of ['lakes','rivers'])surface.setLayerVisibility(layer,state.layerVisibility[layer]!==false);
+        surface.setLayerVisibility('lakes',state.layerVisibility.lakes!==false);
         const phase=surface.drawInitialGlobe(camera,viewport.width,viewport.height,
           state.layerVisibility.objects===false?noSlots:pair.territories.slots,{optionalFaults});
         if(!phase){
@@ -244,8 +244,8 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
         const pick=heldWorld.pick;
         const datedPick=pick&&{frame,camera,viewport,generation,contextRevision,month:heldWorld.month,territories:held.territories,
           basePrepared:held.base,physical:held.physical,pickTerritoryPlan:held.base.plan,pickPhysicalPlan:held.physical.plan,
-          visibleSlots:pick.visibleSlots,lakesVisible:pick.lakesVisible,riversVisible:pick.riversVisible,
-          hydroVisibilityKey:pick.hydroVisibilityKey,riverChunks:noSlots,labelHit:surface.labels.hitSnapshot()};
+          visibleSlots:pick.visibleSlots,lakesVisible:pick.lakesVisible,
+          hydroVisibilityKey:pick.hydroVisibilityKey,labelHit:surface.labels.hitSnapshot()};
         return {...base,deferred:true,previewRendered:true,datedPreview:true,datedPick,
           transitionPreview:{...previewResult(camera,0),month:heldWorld.month}};
       }
@@ -271,10 +271,10 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       if(gpuWorkDeferred())invalidate('three-gpu-frame-work-pending');
       drawCount++;
       drawnFrame={frame,camera,viewport,territories:geometry.territories,basePrepared,physical,
-        visibleSlots:paint.visibleSlots(),riverChunks:detailRows(physical,view.zoom),
+        visibleSlots:paint.visibleSlots(),
         pickTerritoryPlan:basePrepared.plan,pickPhysicalPlan:physical.plan,
         labelHit:surface.labels.hitSnapshot(),lakesVisible:state.layerVisibility.lakes!==false,
-        riversVisible:state.layerVisibility.rivers!==false,generation,contextRevision,month:state.timelineCursor,
+        generation,contextRevision,month:state.timelineCursor,
         hydroVisibilityKey:styles.hydroVisibilityKey(),residentOnly,worldBase};
       return {...base,succeeded:true,presentationReady:true};
     };
@@ -419,7 +419,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     const physicalChanged=!surface.hasActivePhysical(renderPhysical);
     if(gpuStagePair?.base!==renderBase||gpuStagePair.physical!==renderPhysical)
       gpuStagePair={base:renderBase,physical:renderPhysical};
-    if(!metrics.run('three.gpu-prepare',()=>surface.prepareGpuPair(geometry.territories.view,renderBase.parts,renderPhysical,{direct:initialCanvas}))){
+    if(!metrics.run('three.gpu-prepare',()=>surface.prepareGpuPair(geometry.territories.view,renderBase.parts,renderPhysical))){
       reconcileResidency({moving});
       invalidate('three-gpu-pair-pending');
       // Stage new CPU-side GPU objects while still displaying the complete
@@ -483,20 +483,6 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     return metrics.run('three.prepare-surface',()=>surface.prepareDraw(drawCamera,viewport.width,viewport.height,
       allowOptional,optionalFaults,moving||preview,keepOutlines,keepLabels));
     }
-  }
-  const detailRowsByPhysical=new WeakMap(),noDetails=Object.freeze([]);
-  function detailRows(value,zoom){
-    if(!value||state.layerVisibility.rivers===false)return noDetails;
-    let index=detailRowsByPhysical.get(value);
-    if(!index){
-      const rows=value.riverChunks.filter(row=>row.role==='detail');
-      index={rows,thresholds:[...new Set(rows.map(row=>row.minZoom))].sort((a,b)=>a-b),band:-1,selected:noDetails};
-      detailRowsByPhysical.set(value,index);
-    }
-    let lo=0,hi=index.thresholds.length;
-    while(lo<hi){const mid=(lo+hi)>>1;if(index.thresholds[mid]<=zoom)lo=mid+1;else hi=mid;}
-    if(lo!==index.band){index.band=lo;index.selected=lo===index.thresholds.length?index.rows:index.rows.filter(row=>zoom>=row.minZoom);}
-    return index.selected;
   }
   // Only estimates from the latest viewport plan belong here. Live residency,
   // actual draw counts and GPU work have their own renderer statistics.

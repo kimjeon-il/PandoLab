@@ -41,9 +41,9 @@ export function createCameraNavigation() {
           const cacheState = dependencies.projectState.state.physicalLoadState.hydroCache;
           if (cacheState === 'error') {
             dependencies.rendering.mapRenderer.retryHydroCache?.();
-            (0, dependencies.feedback.setActionStatus)('전 세계 강·호수 자료의 오프라인 저장을 다시 시도합니다.', 'working', 0);
+            (0, dependencies.feedback.setActionStatus)('전 세계 호수 자료의 오프라인 저장을 다시 시도합니다.', 'working', 0);
           } else {
-            const suffix = cacheState === 'ready' ? '오프라인에서도 바로 사용할 수 있습니다.' : `전 세계 강·호수 자료를 백그라운드에서 준비하고 있습니다. ${Math.round(dependencies.projectState.state.physicalLoadState.hydroCachePercent || 0)}%`;
+            const suffix = cacheState === 'ready' ? '오프라인에서도 바로 사용할 수 있습니다.' : `전 세계 호수 자료를 백그라운드에서 준비하고 있습니다. ${Math.round(dependencies.projectState.state.physicalLoadState.hydroCachePercent || 0)}%`;
             (0, dependencies.feedback.setActionStatus)(suffix, 'success', 3200);
           }
         }

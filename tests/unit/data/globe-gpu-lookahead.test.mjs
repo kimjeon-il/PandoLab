@@ -5,7 +5,7 @@ import {createGlobeGpuFrameBudget} from '../../../src/rendering/globe-gpu-frame-
 import {createRenderPacketCache,createRenderResidencyBudget} from '../../../src/rendering/render-cache-budget.js';
 
 const descriptor=(key,role='country',extra={})=>({key,role,spec:{sha256:key},...extra});
-const plan=(base=[],physical={})=>({key:'plan',base,physical:{waters:[],lakes:[],riverChunks:[],...physical}});
+const plan=(base=[],physical={})=>({key:'plan',base,physical:{waters:[],lakes:[],...physical}});
 function timerFixture(){
   let time=0,id=0;const pending=new Map();
   return {now:()=>time,setTimer(fn,ms){const key=++id;pending.set(key,{fn,at:time+ms});return key;},
@@ -87,15 +87,15 @@ test('speculative mesh preparation shares the exact foreground GPU cache entry w
   const residency=createRenderResidencyBudget(320*1024*1024),scene=new THREE.Scene(),noop=()=>{};
   const budget=createGlobeGpuFrameBudget(),uploads=[];
   const geometry=createThreeGlobeGeometry(THREE,{scene,renderer:{info:{memory:{geometries:0,textures:0}}},
-    context:{getContextAttributes:()=>({antialias:false})},palette:{ocean:'#000000',defaultLand:'#ffffff',strokes:{country:{width:1},river:{width:1}}},
+    context:{getContextAttributes:()=>({antialias:false})},palette:{ocean:'#000000',defaultLand:'#ffffff',strokes:{country:{width:1}}},
     countryCount:1,maxPointTextureSize:2048,cacheBudget:{pendingBytes:32*1024*1024,totalRenderBytes:320*1024*1024},
-    cameraUniforms:{},viewport:{},margin:{value:.5},paint:{countryUniforms:{},borderUniforms:{},hydroUniforms:{},hydroStyles:[],
+    cameraUniforms:{},viewport:{},margin:{value:.5},paint:{countryUniforms:{},borderUniforms:{},hydroUniforms:{},
       setHiddenBorders:noop,setWaterMeshes:noop},residency,gpuFrameBudget:budget,
     gpuPreparation:{revision:()=>0,prepare(mesh,_textures,required){uploads.push({mesh,required});return true;}},
     onOptionalError:error=>{throw error;}});
   const make=key=>({...descriptor(key),mesh:{packet:{positions:new Float32Array(9),residuals:new Float32Array(9),
     indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(0,0,0),spatial:{count:1,rootBounds:[0,0,0,1,1,1]}}}});
-  const a=make('a'),b=make('b'),physical={waters:[],lakes:[],riverChunks:[]};
+  const a=make('a'),b=make('b'),physical={waters:[],lakes:[]};
   try{
     budget.beginFrame(1);assert.equal(geometry.prepareGpuPair(null,[a],physical),true);
     geometry.commitGpuActivations();geometry.commitGpuPublication();geometry.trimResidency();
@@ -344,14 +344,14 @@ test('published adjacent GPU batches stay reclaimable and reverse without creati
   const residency=createRenderResidencyBudget(320*1024*1024,{now:()=>time}),scene=new THREE.Scene(),noop=()=>{};
   const budget=createGlobeGpuFrameBudget(),uploads=[];
   const geometry=createThreeGlobeGeometry(THREE,{scene,renderer:{info:{memory:{geometries:0,textures:0}}},
-    context:{getContextAttributes:()=>({antialias:false})},palette:{ocean:'#000000',defaultLand:'#ffffff',strokes:{country:{width:1},river:{width:1}}},
+    context:{getContextAttributes:()=>({antialias:false})},palette:{ocean:'#000000',defaultLand:'#ffffff',strokes:{country:{width:1}}},
     countryCount:1,maxPointTextureSize:2048,cacheBudget:{pendingBytes:32*1024*1024,totalRenderBytes:320*1024*1024},
-    cameraUniforms:{},viewport:{},margin:{value:.5},paint:{countryUniforms:{},borderUniforms:{},hydroUniforms:{},hydroStyles:[],
+    cameraUniforms:{},viewport:{},margin:{value:.5},paint:{countryUniforms:{},borderUniforms:{},hydroUniforms:{},
       setHiddenBorders:noop,setWaterMeshes:noop},residency,gpuFrameBudget:budget,now:()=>time,
     gpuPreparation:{revision:()=>0,prepare(mesh){uploads.push(mesh);return true;}},onOptionalError:assert.fail});
   const make=(key,lod)=>[{...descriptor(key),lod,mesh:{packet:{positions:new Float32Array(9),residuals:new Float32Array(9),
     indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(0,0,0),spatial:{count:1,rootBounds:[0,0,0,1,1,1]}}}}];
-  const a=make('a',0),b=make('b',1),physical={waters:[],lakes:[],riverChunks:[]};
+  const a=make('a',0),b=make('b',1),physical={waters:[],lakes:[]};
   const state=(lod,context='world')=>({enabled:true,lod,context,zoom:boundary+(lod===0?-.1:.1)});
   function publish(id,rows,lod,context='world'){
     budget.beginFrame(id);assert.equal(geometry.prepareGpuPair(null,rows,physical),true);

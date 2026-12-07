@@ -17,6 +17,14 @@ import {MAP_PROJECT_ROLES,validateMapProjectManifest,mapProjectResourcePath,mapP
   from '../../src/data/map-project-manifest.js';
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+export function viewerModulePreloads(imports, globePreview) {
+ const composition=imports['./assets/js/modules/viewer-composition.js'];
+ if(!composition)throw Error('Missing Viewer composition preload');
+ const moduleUrl=globePreview?.moduleUrl;
+ const urls=moduleUrl?[composition,moduleUrl,moduleUrl.replace(/[^/]+$/,'three.core.js')]:[composition];
+ return urls.map(url=>`<link rel="modulepreload" href="${url}">`).join('\n');
+}
+
 export function selectFrontendProduct(snapshot,product,{readRuntimeAsset}={}){
  if(product!=='viewer')throw Error('Unknown distributable frontend product');
  const assets=new Map();
@@ -126,7 +134,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  const projectCatalogs=Object.fromEntries(MAP_PROJECT_ROLES.map(role=>{
    const path=resource(role),receipt=catalogInputs[path];
    return [role,{catalog:path,sha256:receipt.sha256,bytes:receipt.bytes,
-     ...(role==='rivers'||role==='lakes'?{version:hydroVersion}:{}),
+     ...(role==='lakes'?{version:hydroVersion}:{}),
      ...(role==='preparedMeshes'?{current:preparedMeshesCurrent}:{})}];
  }));
  let countryBoundarySeed,globePreview,globeAssetPaths=[];
@@ -143,7 +151,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   countryBoundarySeed={...prepared.spec,worldCatalogSha256:projectCatalogs.world.sha256};generated(prepared.spec.url,prepared.bytes,'viewer');
   const {buildGlobePreviewAssets}=await import('./globe-preview-assets.mjs');
   const globe=await buildGlobePreviewAssets({territorial:territorial.value,physical:physicalCatalog,
-   prepared:metadata[resource('preparedMeshes')],hydro:metadata[resource('rivers')],hydroPath:resource('rivers'),
+   prepared:metadata[resource('preparedMeshes')],hydro:metadata[resource('lakes')],hydroPath:resource('lakes'),
    month:startupGeometryPacks.month,readPinnedData,readPinnedDataBatch,boundarySeed:prepared,computeLabelAnchor,
    readGeometryAssets:files=>readBuiltinGeometryPackInputs(territorialPath,files,readPinnedData,readPinnedDataBatch)});
   globePreview={...globe.preview,moduleUrl:'assets/vendor/three/three.module.js'};
@@ -162,7 +170,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
      if(!entry)throw Error('Missing pinned archive entry: '+path);
      return [path,{stored:entry.stored,encoding:entry.encoding,bytes:entry.bytes,sha256:entry.sha256}];
    }));
-   const hydro=metadata[resource('rivers')],hydroBase=resource('rivers').replace(/[^/]+$/,'');
+   const hydro=metadata[resource('lakes')],hydroBase=resource('lakes').replace(/[^/]+$/,'');
    if(hydro.container){
      const entry=files[hydroBase+hydro.container.url];
      if(!entry||entry.encoding!=='identity')throw Error('External hydro container must have identity storage');
@@ -195,7 +203,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  const render=(template,imports)=>{
   let html=template.replaceAll('{{assetRevision}}',assetRevision).replace(/(\bdata-app-version=")[^"]+(")/,'$1'+appVersion+'$2');
   html=html.replace(/(\b(?:href|src)="[^"]*assets\/[^"?]+)(?:\?v=[^"]*)?(")/g,(_,start,end)=>/\.woff2$/.test(start)?start+end:start+'?v='+assetRevision+end);
-  const importMap='<script id="pandolab-module-import-map" type="importmap">\n'+JSON.stringify({imports},null,2)+'\n</script>';
+  const importMap='<script id="pandolab-module-import-map" type="importmap">\n'+JSON.stringify({imports},null,2)+'\n</script>\n'+viewerModulePreloads(imports,globePreview);
   return /<script\b[^>]*id="pandolab-module-import-map"[^>]*>[\s\S]*?<\/script>/.test(html)?html.replace(/<script\b[^>]*id="pandolab-module-import-map"[^>]*>[\s\S]*?<\/script>/,()=>importMap):html.replace(/(?=<script\b)/,importMap+'\n');
  };
  generated('index.html',render(templates.web,moduleImports),'viewer');generated('.nojekyll','', 'viewer');

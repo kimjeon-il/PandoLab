@@ -320,5 +320,5 @@ async function decodeStoredAsset(storedBuffer, spec, phase, key, label, validate
  if (persist)await cacheStoredBuffer(await openDataCache(), storedKey(spec, resolveAssetUrl(spec)), storedBuffer);
  return {...result, value};
 }
-return Object.freeze({loadAsset, loadStoredAsset, loadCachedAsset, loadCachedStoredAsset, hasStoredAsset, decodeStoredAsset, cleanupOldCoreCaches});
+return Object.freeze({loadAsset, loadStoredAsset, loadCachedAsset, loadCachedStoredAsset, hasStoredAsset, decodeStoredAsset, validateStoredAsset, cleanupOldCoreCaches});
 }

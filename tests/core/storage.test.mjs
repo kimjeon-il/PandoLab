@@ -355,7 +355,7 @@ test('Viewer closure rejects missing payloads and private report dependencies',(
  const retired=retiredRoles.map(role=>'assets/data/world/objects/'+role+'.bin');
  const retiredBoundary='assets/data/world/objects/old-boundary.bin',payload='assets/data/places/current.bin';
  const privateReport='reports/development/private.md';
- const roles=['world','territorial','rivers','lakes','places','placeLifetimes','physicalLand','preparedMeshes'];
+ const roles=['world','territorial','lakes','places','placeLifetimes','physicalLand','preparedMeshes'];
  const resources=Object.fromEntries(roles.map(role=>[role,{catalog:role==='places'?places:manifest}]));
  const projectManifest={format:'pandolab-map-project-manifest',schemaVersion:1,projectId:'fixture',name:'Fixture map',documentFormat:'pandolab-project-state',resources};
  const readManifest=path=>path===places?{shards:{current:{url:'current.bin'}}}:

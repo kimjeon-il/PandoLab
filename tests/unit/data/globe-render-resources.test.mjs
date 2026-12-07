@@ -1,5 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {Blob} from 'node:buffer';
+
+test('startup catalog packs share verified bytes and fall back to individual pages',async()=>{
+  const {createHash}=await import('node:crypto');
+  const {createGlobeAssetReader}=await import('../../../src/rendering/globe-asset-reader.js');
+  const {createRenderLoadGate}=await import('../../../src/rendering/render-cache-budget.js');
+  const specFor=(url,bytes)=>({url,encoding:'identity',sha256:createHash('sha256').update(bytes).digest('hex'),
+    compressedBytes:bytes.length,decodedBytes:bytes.length});
+  const data=[Buffer.from('first'),Buffer.from('second')],stored=Buffer.concat(data);
+  const rows=data.map((bytes,i)=>specFor(`page-${i}`,bytes)),spec=specFor('pack',stored);
+  const catalogPacks=new Map(rows.map((row,i)=>[row.sha256,{spec,start:i?data[0].length:0,end:i?stored.length:data[0].length}]));
+  for(const corrupt of [false,true]){
+    const files=new Map(rows.map((row,i)=>[row.url,data[i]]));
+    files.set(spec.url,corrupt?Buffer.alloc(stored.length):stored);
+    const urls=new Map([...files].map(([key,bytes])=>[key,URL.createObjectURL(new Blob([bytes]))]));
+    const reads=[],lifetime=new AbortController(),loadGate=createRenderLoadGate({concurrency:1,byteBudget:1024*1024});
+    try{
+      const {load}=createGlobeAssetReader({dataRevision:'pack-test',catalogPacks,cacheBudget:{persistenceBytes:0},lifetime,loadGate,
+        resolveUrl:row=>{reads.push(row.url);return urls.get(row.url);},metrics:{track:(_key,work)=>work()},
+        packetTasks:{decode:(_kind,bytes)=>new TextDecoder().decode(bytes)}});
+      assert.deepEqual(await Promise.all(rows.map(row=>load(row,'spatial-catalog-page',{priority:()=>20}))),['first','second']);
+      assert.deepEqual(reads,corrupt?['pack','page-0','page-1']:['pack']);
+    }finally{
+      lifetime.abort();loadGate.dispose();for(const url of urls.values())URL.revokeObjectURL(url);
+    }
+  }
+});
 
 test('render packet cache retains published inputs, shares pending reads and reloads evicted data', async () => {
   const {createRenderPacketCache}=await import('../../../src/rendering/render-cache-budget.js');
@@ -678,7 +705,7 @@ test('Worker spatial preparation attaches primitive indexes before mesh and stro
  assert.equal(mesh.spatial.count,1);assert.equal(mesh.spatial.nodes.length,3);
  assert.deepEqual([...mesh.spatialBounds],[0,0,0,1,1,0]);
  const stroke=prepareGlobeSpatialPacket({count:1,points:Float32Array.of(0,0,0,0,0,0,1,0,0,0,0,0),
-  endpointIndices:Uint32Array.of(0,1),widths:Float32Array.of(1),ownerGroups:new Uint16Array(0)});
+  endpointIndices:Uint32Array.of(0,1),ownerGroups:new Uint16Array(0)});
  assert.equal(stroke.spatialParts.length,1);assert.equal(stroke.spatialParts[0].index.count,1);
  assert.ok(stroke.spatialParts[0].index.nodes instanceof Uint32Array);
 });
@@ -762,8 +789,8 @@ test('historical border batches retain identity when a neighboring catalog page 
 test('active geometry counts whole packet ranges and merged sources before I/O',async()=>{
  const {estimateGlobePlanCost,estimateGlobeTransitionBytes,estimateGlobeChunkCost}=await import('../../../src/rendering/globe-memory-plan.js');
  const row=(key,role,count)=>({key,role,first:100,end:100+count,spec:{decodedBytes:count*40}});
- const land=row('land','country',12),water=row('water','water',10),riverA=row('a','river',20),riverB=row('b','river',21);
- const batch={role:'river',key:'batch',sources:[riverA,riverB],spec:{decodedBytes:41*40}};
+ const land=row('land','country',12),water=row('water','water',10),borderA=row('a','border',20),borderB=row('b','border',21);
+ const batch={role:'border',key:'batch',sources:[borderA,borderB],spec:{decodedBytes:41*40}};
  const cost=estimateGlobePlanCost([land,water,batch]);
  assert.equal(cost.triangles,22);assert.equal(cost.segments,41);assert.equal(cost.chunks,3);
  assert.equal(estimateGlobeTransitionBytes([land],[land,water]),estimateGlobeChunkCost(land).bytes+estimateGlobeChunkCost(water).bytes);
@@ -772,8 +799,8 @@ test('active geometry counts whole packet ranges and merged sources before I/O',
 
 test('required hydro is charged before optional selection outline admission',async()=>{
  const {admitGlobeOutlines,estimateGlobePlanCost,estimateGlobeChunkCost}=await import('../../../src/rendering/globe-memory-plan.js');
- const river={role:'detail',first:0,end:20,spec:{decodedBytes:800}};
- const required=estimateGlobePlanCost([river]),outline={role:'outline',first:0,end:10,spec:{decodedBytes:400}};
+ const lake={role:'lake',first:0,end:20,spec:{decodedBytes:800}};
+ const required=estimateGlobePlanCost([lake]),outline={role:'outline',first:0,end:10,spec:{decodedBytes:400}};
  const bytes=estimateGlobeChunkCost(outline).bytes;
  assert.deepEqual(admitGlobeOutlines([outline],{required,limits:{bytes:required.bytes+bytes-1}}),[]);
  assert.deepEqual(admitGlobeOutlines([outline],{required,limits:{bytes:required.bytes+bytes}}),[outline]);
@@ -877,17 +904,17 @@ test('viewport admission changes only its guard margin when memory is constraine
  const MiB=1024*1024,viewport={width:800,height:600,dpr:1},view={zoom:5};
  const camera={frame:{eye:[2,0,0],right:[0,1,0],up:[0,0,1],forward:[-1,0,0],focal:500,center:[400,300]}};
  const catalog={pages:[],counts:{}},spec={lodVersion:1,countrySlots:[{}],territorialCatalog:catalog,
-  physical:{identity:'world',catalog,riverMinZoom:2}};
+  physical:{identity:'world',catalog}};
  const selection={key:'pages',context:spec.physical,bytes:0,historical:[],territorial:[],physical:[],
-  territorialSource:{},physicalSource:{spec:spec.physical,meshes:{rows:[]},strokes:{rows:[]}}};
- const visited=[],row=(role,lod)=>({key:role+lod,role,kind:role==='river'?'stroke':'mesh',lod,
+  territorialSource:{},physicalSource:{spec:spec.physical,meshes:{rows:[]}}};
+ const visited=[],row=(role,lod)=>({key:role+lod,role,kind:'mesh',lod,
   first:0,end:12,slots:[0],spec:{sha256:role+lod,decodedBytes:512}});
  let historyCatalogBytes=0;
  const planner=createGlobeViewPlanner({spec,state:{layerVisibility:{}},
   territorialAssets:{plan:(cull,accept,lod)=>{visited.push(lod);return [row('country',lod)].filter(accept);}},
-  physicalAssets:{plan:(source,{lod})=>{visited.push(lod);return {lod,key:'physical'+lod,rows:[row('water',lod),row('river',lod)]};}},
+  physicalAssets:{plan:(source,{lod})=>{visited.push(lod);return {lod,key:'physical'+lod,rows:[row('water',lod),row('lake',lod)]};}},
   cacheBudget:{totalRenderBytes:32*MiB,pendingBytes:2*MiB},
-  paint:{currentPalette:()=>({strokes:{country:{width:1},river:{width:1}}}),roleStyles:()=>[]},
+  paint:{currentPalette:()=>({strokes:{country:{width:1}}}),roleStyles:()=>[]},
   readView:()=>({camera,viewport,view}),readHistory:()=>null,bordersNeeded:()=>true,
   readAdmissionState:()=>({historyCatalogBytes,hydroMetadataBytes:0,publishedPlanRevision:0,
    publishedBase:null,publishedPhysical:null,recovering:false,preparing:false})});
@@ -896,7 +923,7 @@ test('viewport admission changes only its guard margin when memory is constraine
   const plan=planner.admitView(prepared,'world',null,selection);
   assert.equal(plan.lod,expected);assert.equal(plan.memoryOverBudget,underPressure);
   assert.deepEqual(plan.base.map(row=>row.role),['country']);
-  assert.deepEqual(plan.physical.rows.map(row=>row.role),['water','river']);
+  assert.deepEqual(plan.physical.rows.map(row=>row.role),['water','lake']);
   assert.ok(visited.length&&visited.every(lod=>lod===expected));
   return plan;
  };
@@ -906,7 +933,7 @@ test('viewport admission changes only its guard margin when memory is constraine
  assert.equal(exact.lod,lod);assert.equal(exact.guardPadding,0);
  assert.equal(exact.base,exact.margin.base);assert.equal(exact.physical,exact.guard.physical);
  assert.deepEqual(exact.base.map(row=>row.role),['country']);
- assert.deepEqual(exact.physical.rows.map(row=>row.role),['water','river']);
+ assert.deepEqual(exact.physical.rows.map(row=>row.role),['water','lake']);
  assert.ok(planner.admitView(prepared,'world',null,selection).guardPadding>0);
  historyCatalogBytes=32*MiB;visited.length=0;planner.clear();
  const limited=verify(lod,true);assert.equal(limited.guardPadding,0);assert.equal(limited.margin.base,limited.base);
@@ -974,13 +1001,13 @@ test('immutable GPU identity survives ordinal changes but rejects changed histor
   assert.equal(globeGpuContentKey([a]),globeGpuContentKey([b]));
   assert.equal(globeGpuContentKey([a]),globeGpuContentKey([{...b,lod:0}]));
   assert.equal(groupGlobeGpuMeshes([a],()=> 'country')[0].gpuKey,groupGlobeGpuMeshes([b],()=> 'country')[0].gpuKey);
-  const detail=row('detail:2:river-id','old-hash','detail',5),changed=row(detail.key,'new-hash','detail',5);
+  const detail=row('lake:2:id','old-hash','lake',5),changed=row(detail.key,'new-hash','lake',5);
   assert.equal(globeChunkSetContains([detail],[changed]),false);
   assert.notEqual(globeGpuContentKey([detail]),globeGpuContentKey([changed]));
   assert.notEqual(globeGpuContentKey([detail]),globeGpuContentKey([{...detail,minZoom:6}]));
-  const batch=rows=>batchGlobeStrokeDescriptors(rows,{prefix:'river',byteBudget:4096})[0];
-  const old=batch([row('r0','p','river'),row('r1','q','river')]);
-  const next=batch([row('r6','p','river'),row('r7','q','river')]);
+  const batch=rows=>batchGlobeStrokeDescriptors(rows,{prefix:'border',byteBudget:4096})[0];
+  const old=batch([row('r0','p','border'),row('r1','q','border')]);
+  const next=batch([row('r6','p','border'),row('r7','q','border')]);
   assert.notEqual(old.key,next.key);assert.equal(old.spec.sha256,next.spec.sha256);
 });
 
@@ -1152,7 +1179,7 @@ test('startup catalog preparation waits only for required pages and reuses its a
   const emit=value=>{const sha256='page-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:128};};
   const bounds=[0,0,0,1,1,1],row=(id)=>({key:id,role:'country',kind:'mesh',bounds,spec:{sha256:id,decodedBytes:32}});
   const territorialCatalog=partitionGlobeSpatialCatalog({country:[row('near'),row('margin')],border:[],outline:[]},undefined,emit,{maxRows:1});
-  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[],riverChunks:[],riverDetail:[],riverMinZoom:0},undefined,emit);
+  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[]},undefined,emit);
   const request=margin=>{
     const territorial=margin?[0,1]:[0],historical=[],physicalIds=[];
     return {key:JSON.stringify(['water',historical,territorial,physicalIds]),context:physical,historical,territorial,physical:physicalIds,
@@ -1183,7 +1210,7 @@ test('catalog margin memory failure retries after real headroom returns without 
  const emit=value=>{const sha256='page-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:8};};
  const row=key=>({key,role:'country',kind:'mesh',bounds:[0,0,0,1,1,1],spec:{sha256:key,decodedBytes:8}});
  const territorialCatalog=partitionGlobeSpatialCatalog({country:[row('near'),row('margin')],border:[],outline:[]},undefined,emit,{maxRows:1});
- const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[],riverChunks:[],riverDetail:[],riverMinZoom:0},undefined,emit);
+ const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[]},undefined,emit);
  const request=margin=>{
    const territorial=margin?[0,1]:[0],historical=[],physicalIds=[];
    return {key:JSON.stringify(['water',historical,territorial,physicalIds]),context:physical,historical,territorial,physical:physicalIds,
@@ -1376,7 +1403,7 @@ test('leaving catalog margin coverage joins required pages without waiting for u
   const emit=value=>{const sha256='page-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:128};};
   const bounds=[0,0,0,1,1,1],row=id=>({key:id,role:'country',kind:'mesh',bounds,spec:{sha256:id,decodedBytes:32}});
   const territorialCatalog=partitionGlobeSpatialCatalog({country:[row('a'),row('b'),row('c')],border:[],outline:[]},undefined,emit,{maxRows:1});
-  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[],riverChunks:[],riverDetail:[],riverMinZoom:0},undefined,emit);
+  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[]},undefined,emit);
   const prepared={key:'base'},ledger=createRenderResidencyBudget(1_000_000);
   const b=Promise.withResolvers(),c=Promise.withResolvers(),reads=[],errors=[];
   let visible=[0],ready=false;
@@ -1523,15 +1550,15 @@ test('reactivated GPU mesh is protected before optional resource reservation',as
   const residency=createRenderResidencyBudget(100000),scene=new THREE.Scene(),noop=()=>{};
   let allowance=Infinity;
   const geometry=createThreeGlobeGeometry(THREE,{scene,renderer:{info:{memory:{geometries:0,textures:0}}},
-    context:{getContextAttributes:()=>({antialias:false})},palette:{ocean:'#000000',defaultLand:'#ffffff',strokes:{country:{width:1},river:{width:1}}},
+    context:{getContextAttributes:()=>({antialias:false})},palette:{ocean:'#000000',defaultLand:'#ffffff',strokes:{country:{width:1}}},
     countryCount:1,maxPointTextureSize:2048,cacheBudget:{pendingBytes:100000},cameraUniforms:{},viewport:{},margin:{value:.5},
-    paint:{countryUniforms:{},borderUniforms:{},hydroUniforms:{},hydroStyles:[],setHiddenBorders:noop,setWaterMeshes:noop},
+    paint:{countryUniforms:{},borderUniforms:{},hydroUniforms:{},setHiddenBorders:noop,setWaterMeshes:noop},
     residency,gpuFrameBudget:{admitCreate:()=>allowance-->0},onOptionalError:error=>{throw error;}});
   const make=key=>[{key,role:'country',spec:{sha256:key},mesh:{packet:{positions:new Float32Array(9),
     residuals:new Float32Array(9),indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(0,0,0),
     spatial:{count:1,rootBounds:[0,0,0,1,1,1]}}}}];
   const a=make('a'),b=make('b');
-  const emptyPhysical={waters:[],lakes:[],riverChunks:[]};
+  const emptyPhysical={waters:[],lakes:[]};
   const activate=rows=>{
     assert.equal(geometry.prepareGpuPair(null,rows,emptyPhysical),true);geometry.commitGpuActivations();
     geometry.update(()=>()=>true,5,{triangles:0,segments:0,ranges:0,visibleRanges:0,meshDrawCalls:0,strokeDrawCalls:0,
@@ -1549,13 +1576,13 @@ test('reactivated GPU mesh is protected before optional resource reservation',as
     geometry.commitGpuPublication();geometry.trimResidency();
     const publishedBytes=residency.pressure().protectedBytes;
     const waterRow=key=>({...make(key)[0],role:'water',id:key});
-    const x=waterRow('x'),y=waterRow('y'),physical={waters:[x,y],lakes:[],riverChunks:[]};
+    const x=waterRow('x'),y=waterRow('y'),physical={waters:[x,y],lakes:[]};
     allowance=2;
     assert.equal(geometry.prepareGpuPair(null,make('c'),physical),false);
     geometry.trimResidency();const stagedBytes=residency.pressure().protectedBytes;
     assert.ok(stagedBytes>publishedBytes);
     allowance=0;
-    const retained={waters:[x],lakes:[],riverChunks:[]};
+    const retained={waters:[x],lakes:[]};
     assert.equal(geometry.prepareGpuPair(null,make('d'),retained),false);
     geometry.trimResidency();const sharedBytes=residency.pressure().protectedBytes;
     assert.ok(sharedBytes>publishedBytes&&sharedBytes<stagedBytes,'keep only the common staged water');
@@ -1597,7 +1624,7 @@ test('outline GPU allocation waits for memory without overflowing the residency 
   const residency=createRenderResidencyBudget(50000),scene=new THREE.Scene();
   residency.set('pin',{protected:true,extraBytes:48000});
   const part={count:1,points:Float32Array.of(1,0,0,0,0,0,0,1,0,0,0,0),
-    endpointIndices:Uint32Array.of(0,1),widths:new Float32Array(),ownerGroups:Uint16Array.of(0)};
+    endpointIndices:Uint32Array.of(0,1),ownerGroups:Uint16Array.of(0)};
   const packet={...part,spatialParts:[{packet:part,index:{count:1,rootBounds:[0,0,0,1,1,0]}}]};
   let wakes=0,allowCreate=false,standbyEvicted=false;
   residency.set('standby',{extraBytes:1000,protected:false,evict:()=>{standbyEvicted=true;}});
@@ -1636,7 +1663,7 @@ test('outline stages every visible GPU chunk before drawing and keeps other sele
   styles[hover]={width:1,alpha:1};styles[secondary]={width:1,alpha:1};styles[primary]={width:2,alpha:1};
   const points=Float32Array.of(1,0,0,0,0,0,0,1,0,0,0,0);
   const packet={spatialParts:[1,2,0,0].map(group=>({
-    packet:{count:1,points,endpointIndices:Uint32Array.of(0,1),widths:new Float32Array(),ownerGroups:Uint16Array.of(group)},
+    packet:{count:1,points,endpointIndices:Uint32Array.of(0,1),ownerGroups:Uint16Array.of(group)},
     index:{count:1,rootBounds:[0,0,0,1,1,0]},
   }))};
   for(const role of [hover,primary,secondary]){
@@ -1719,7 +1746,7 @@ test('draw owner masks preserve mixed triangles and forbid bridging fully hidden
   hidden.delete(2);revision++;assert.equal(read(),null);
   assert.deepEqual(owner.select(()=>true).ranges,[0,4]);
   const stroke={count:4,points:Float32Array.of(1,0,0,0,0,0,1,.001,0,0,0,0),
-    endpointIndices:Uint32Array.of(0,1,0,1,0,1,0,1),widths:new Float32Array(),ownerGroups:Uint16Array.of(2,2,1,2)};
+    endpointIndices:Uint32Array.of(0,1,0,1,0,1,0,1),ownerGroups:Uint16Array.of(2,2,1,2)};
   hidden.add(2);revision++;
   const lineIndex=buildGlobeSpatialIndex(stroke,{drawPolicy:{maxPrimitives:1,minPrimitives:1,maxSpan:.025}});
   const lines=createGlobeDrawSelection([{index:lineIndex}],{visibility,maxGap:512});
@@ -1759,7 +1786,7 @@ test('stroke batch shares compatible material and static quad within one resourc
   const {createGlobeStrokeBatch,createGlobeStrokeRangeViews,updateGlobeStrokeRangeViews}=await import('../../../src/rendering/three-globe-strokes.js');
   const {gpuResourceFootprint,disposeGlobeGpuResources}=await import('../../../src/rendering/globe-gpu-resources.js');
   const batch=createGlobeStrokeBatch(THREE,{style:{color:'#123456',width:2},order:3});
-  const packet={count:4,endpointIndices:Uint32Array.of(0,1,1,2,2,3,3,4),widths:new Float32Array(),ownerGroups:Uint16Array.of(1,2,3,4)};
+  const packet={count:4,endpointIndices:Uint32Array.of(0,1,1,2,2,3,3,4),ownerGroups:Uint16Array.of(1,2,3,4)};
   const points={pointCoordinates:{value:null}},borders={borderVisibility:{value:null}},otherPoints={pointCoordinates:{value:null}};
   const a=batch(packet,points,borders),b=batch({...packet,endpointIndices:packet.endpointIndices.slice()},points,borders),
     c=batch(packet,otherPoints,borders),d=batch(packet,points,undefined);
@@ -1854,7 +1881,7 @@ test('navigation lookahead reuses complete catalogs synchronously and never disp
   const emit=value=>{const sha256='lookahead-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:128};};
   const bounds=[0,0,0,1,1,1],row=id=>({key:id,role:'country',kind:'mesh',bounds,spec:{sha256:id,decodedBytes:32}});
   const territorialCatalog=partitionGlobeSpatialCatalog({country:Array.from({length:8},(_,i)=>row(String(i))),border:[],outline:[]},undefined,emit,{maxRows:1});
-  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[],riverChunks:[],riverDetail:[],riverMinZoom:0},undefined,emit);
+  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[]},undefined,emit);
   const prepared={key:'base'},ledger=createRenderResidencyBudget(1_000_000);
   const request=ids=>({key:JSON.stringify(['water',[],ids,[]]),context:physical,historical:[],territorial:ids,physical:[],
     pages:ids.map(id=>({kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec}))});
@@ -1886,7 +1913,7 @@ test('concurrent catalog consumers share descriptor assembly and cancellation is
   const emit=value=>{const sha256='shared-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:128};};
   const bounds=[0,0,0,1,1,1],row=id=>({key:id,role:'country',kind:'mesh',bounds,spec:{sha256:id,decodedBytes:32}});
   const territorialCatalog=partitionGlobeSpatialCatalog({country:[row('a'),row('b')],border:[],outline:[]},undefined,emit,{maxRows:1});
-  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[],riverChunks:[],riverDetail:[],riverMinZoom:0},undefined,emit);
+  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[]},undefined,emit);
   const gates=[Promise.withResolvers(),Promise.withResolvers()],ledger=createRenderResidencyBudget(1_000_000),prepared={key:'base'};
   const request=id=>({key:JSON.stringify(['water',[],[id],[]]),context:physical,historical:[],territorial:[id],physical:[],
     pages:[{kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec}]});
@@ -1918,7 +1945,7 @@ test('complete cached LOD pairs advance synchronously; incomplete pairs do not r
   const {createGlobePhysicalAssets}=await import('../../../src/rendering/three-globe-physical.js');
   const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
   const ledger=createRenderResidencyBudget(32*1024*1024),state={timelineCursor:'2026-11'},baseTerritories={key:'base',slots:[],view:null},requestsMap=new Map();
-  const bounds=[-.8,-.1,-.1,-.6,.1,.1],physicalSpec={identity:'water',waters:[],riverMinZoom:2};
+  const bounds=[-.8,-.1,-.1,-.6,.1,.1],physicalSpec={identity:'water',waters:[]};
   const countries=[0,1,2].map(lod=>({key:'country-'+lod,role:'country',kind:'mesh',lod,bounds,spec:{sha256:'country-'+lod,decodedBytes:100}}));
   const lakes=[0,1,2].map(lod=>({key:'lake-'+lod,role:'lake',kind:'mesh',lod,minZoom:0,bounds,spec:{sha256:'lake-'+lod,decodedBytes:100}}));
   const loads=[],loadMesh=async spec=>{loads.push(spec.sha256);return {packet:new Uint8Array(16)};};
@@ -1974,7 +2001,7 @@ test('required catalog selection starts geometry immediately and reuses decoded 
   const emit=value=>{const sha256='lod-page-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:256};};
   const bounds=[0,0,0,1,1,1],row=(key,role)=>({key,role,kind:'mesh',bounds,...(role==='water'?{id:'sea'}:{}),spec:{sha256:key,decodedBytes:32}});
   const territorialCatalog=partitionGlobeSpatialCatalog({country:[row('a','country'),row('b','country'),row('c','country')],border:[],outline:[]},undefined,emit,{maxRows:1});
-  const physical={identity:'world',waters:[{id:'sea'}],riverMinZoom:0,catalog:partitionGlobeSpatialCatalog({water:[row('x','water'),row('y','water')],lake:[],river:[],detail:[]},undefined,emit,{maxRows:1})};
+  const physical={identity:'world',waters:[{id:'sea'}],catalog:partitionGlobeSpatialCatalog({water:[row('x','water'),row('y','water')],lake:[]},undefined,emit,{maxRows:1})};
   const request=(territorial,physicalIds)=>({key:JSON.stringify(['world',[],territorial,physicalIds]),context:physical,historical:[],territorial,physical:physicalIds,
     pages:[...territorial.map(id=>({kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec})),...physicalIds.map(id=>({kind:'spatial-catalog-page',id,spec:physical.catalog.pages[id].spec}))]});
   let wanted=request([0],[0]);const prepared={key:'base'},ledger=createRenderResidencyBudget(2_000_000),callbacks=[],errors=[];
@@ -2030,8 +2057,8 @@ test('catalog memoization does not bypass validation of a different directory or
   const emit=value=>{const sha256='validated-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:256};};
   const bounds=[0,0,0,1,1,1],row=(key,role)=>({key,role,kind:'mesh',bounds,...(role==='water'?{id:'sea'}:{}),spec:{sha256:key,decodedBytes:32}});
   const territorialCatalog=partitionGlobeSpatialCatalog({country:[row('same','country'),row('same','country')],border:[],outline:[]},undefined,emit,{maxRows:1});
-  const catalog=partitionGlobeSpatialCatalog({water:[row('water','water')],lake:[],river:[],detail:[]},undefined,emit,{maxRows:1});
-  const physical={identity:'world',waters:[{id:'sea'}],riverMinZoom:0,catalog};
+  const catalog=partitionGlobeSpatialCatalog({water:[row('water','water')],lake:[]},undefined,emit,{maxRows:1});
+  const physical={identity:'world',waters:[{id:'sea'}],catalog};
   const invalid={...physical,identity:'other',catalog:{...catalog,pages:[{...catalog.pages[0],bounds:[0,0,0,2,1,1]}]}};
   const request=(ids,context)=>({key:JSON.stringify([context.identity,[],ids,[0]]),context,historical:[],territorial:ids,physical:[0],
     pages:[...ids.map(id=>({kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec})),{kind:'spatial-catalog-page',id:0,spec:context.catalog.pages[0].spec}]});
@@ -2090,7 +2117,7 @@ test('visited exact geometry restores synchronously within the same LOD and neve
   const {createGlobePhysicalAssets}=await import('../../../src/rendering/three-globe-physical.js');
   const {createRenderResidencyBudget}=await import('../../../src/rendering/render-cache-budget.js');
   const ledger=createRenderResidencyBudget(32*1024*1024),state={timelineCursor:'2026-11'},baseTerritories={key:'base',slots:[],view:null},requestsMap=new Map();
-  const bounds=[-.8,-.1,-.1,-.6,.1,.1],physicalSpec={identity:'water',waters:[],riverMinZoom:2};
+  const bounds=[-.8,-.1,-.1,-.6,.1,.1],physicalSpec={identity:'water',waters:[]};
   const countries=['a','b','c','d'].map(key=>({key,role:'country',kind:'mesh',lod:1,bounds,spec:{sha256:key,decodedBytes:100}}));
   const lakes=[{key:'lake',role:'lake',kind:'mesh',lod:1,minZoom:0,bounds,spec:{sha256:'lake',decodedBytes:100}}];
   const loads=[],loadMesh=async spec=>{loads.push(spec.sha256);return {packet:new Uint8Array(16)};};
@@ -2159,7 +2186,7 @@ test('catalog revisit uses cached guard coverage without new reads, but always r
   const emit=value=>{const sha256='revisit-page-'+(++serial);payloads.set(sha256,value);return {sha256,decodedBytes:256};};
   const row=key=>({key,role:'country',kind:'mesh',bounds:[0,0,0,1,1,1],spec:{sha256:key,decodedBytes:32}});
   const territorialCatalog=partitionGlobeSpatialCatalog({country:['a','b','c'].map(row),border:[],outline:[]},undefined,emit,{maxRows:1});
-  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[],riverChunks:[],riverDetail:[],riverMinZoom:0},undefined,emit);
+  const physical=partitionGlobePhysicalCatalog({identity:'water',waters:[],lakes:[]},undefined,emit);
   const request=ids=>({key:JSON.stringify(['water',[],ids,[]]),context:physical,historical:[],territorial:ids,physical:[],
     pages:ids.map(id=>({kind:'spatial-catalog-page',id,spec:territorialCatalog.pages[id].spec}))});
   let exact=[0],padded=[0,1];const prepared={key:'base'},ledger=createRenderResidencyBudget(1_000_000);
