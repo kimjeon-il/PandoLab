@@ -6,6 +6,7 @@ import test from 'node:test';
 import {verifyGlobePreviewIdentity} from '../../../tools/checks/verify-pages-identity.mjs';
 import {partitionGlobeHistoryCatalog,selectGlobeHistoryPages,collectGlobeHistoryPages,validateGlobeHistoryDirectory} from '../../../src/rendering/globe-history-catalog.js';
 import {partitionGlobePhysicalCatalog,collectGlobePhysicalPages,validateGlobePhysicalCatalog} from '../../../src/rendering/globe-physical-catalog.js';
+import {buildGlobeCatalogPacks} from '../../../scripts/lib/globe-catalog-packs.mjs';
 
 function fixture(){
  const files=new Map(),bytes=new Map();
@@ -17,7 +18,7 @@ function fixture(){
   files.set(url,{sha256,bytes:compressed.length});bytes.set(url,compressed);return spec;
  };
  const chunk=id=>({spec:emit(id),bounds:[-1,-1,-1,1,1,1]});
- const physical=identity=>({identity,riverMinZoom:2,waters:[{id:'water',chunks:[chunk(identity+'-water')]}],lakes:[{minZoom:2,chunks:[chunk(identity+'-lake')]}],riverChunks:[chunk(identity+'-river')],riverDetail:[{...chunk(identity+'-detail'),id:'detail',minZoom:5}]});
+ const physical=identity=>({identity,waters:[{id:'water',chunks:[chunk(identity+'-water')]}],lakes:[{minZoom:2,chunks:[chunk(identity+'-lake')]}]});
  const history={historicalCountries:[{count:3,label:{coordinate:[12,55],area:.02,shortSide:4},
   countryChunks:[chunk('dated-country')],outlineChunks:[chunk('dated-outline')]}],
   historicalBorders:[{chunks:[chunk('dated-border')]}],physicalContexts:[physical('dated')],
@@ -42,7 +43,32 @@ function fixture(){
 test('Pages identity traverses current and historical spatial assets',()=>{
  const f=fixture();
  assert.equal(f.verify(),f.files.size);
- f.files.delete(f.history.physicalContexts[0].riverDetail[0].spec.url);
+ f.files.delete(f.history.physicalContexts[0].lakes[0].chunks[0].spec.url);
+ assert.throws(f.verify,{code:'ARTIFACT_DEPLOY_DATA_PIN'});
+});
+
+test('Pages identity verifies coarse catalog pack slices without replacing descriptor pages',()=>{
+ const f=fixture();
+ f.history.lodVersion=f.globe.lodVersion=1;
+ const variants=chunks=>chunks.flatMap(row=>[0,1,2].map(lod=>({...row,lod})));
+ for(const [key,chunks] of Object.entries(f.baseTerritory))f.baseTerritory[key]=variants(chunks);
+ const base=f.baseTerritory.countryChunks[0];
+ base.bounds=[.8,.8,.8,1,1,1];
+ f.baseTerritory.countryChunks.push({...base,bounds:[-1,-1,-1,-.8,-.8,-.8]});
+ for(const context of [f.basePhysical,...f.history.physicalContexts]){
+  for(const row of [...context.waters,...context.lakes])row.chunks=variants(row.chunks);
+ }
+ for(const row of f.history.historicalCountries){row.countryChunks=variants(row.countryChunks);row.outlineChunks=variants(row.outlineChunks);}
+ for(const row of f.history.historicalBorders)row.chunks=variants(row.chunks);
+ f.publishHistory();
+ const packs=buildGlobeCatalogPacks(f.globe.territorialCatalog,f.globe.physical.catalog,f.bytes);
+ assert.equal(packs.length,1);
+ const [pack]=packs;
+ const packed=f.bytes.get(pack.url);
+ f.globe.startupCatalogPacks=packs;
+ f.files.set(pack.url,{sha256:pack.sha256,bytes:packed.length});
+ assert.equal(f.verify(),f.files.size);
+ pack.members.reverse();
  assert.throws(f.verify,{code:'ARTIFACT_DEPLOY_DATA_PIN'});
 });
 
@@ -71,7 +97,6 @@ test('Pages identity rejects incomplete LOD families and inconsistent history ve
  const variants=rows=>rows.flatMap(row=>[0,1,2].map(lod=>({...row,lod})));
  const physical=context=>{
   for(const row of [...context.waters,...context.lakes])row.chunks=variants(row.chunks);
-  context.riverChunks=variants(context.riverChunks);context.riverDetail=variants(context.riverDetail).map(row=>({...row,id:row.id+':'+row.lod}));
  };
  f.baseTerritory.countryChunks=variants(f.baseTerritory.countryChunks);
  f.baseTerritory.borderChunks=variants(f.baseTerritory.borderChunks);
@@ -122,18 +147,17 @@ test('historical directory selects only active spatial pages and preserves origi
 test('physical catalog pages select by spatial coverage, zoom, layer and LOD',()=>{
  const near=[.8,0,0,1,.1,.1],far=[-1,0,0,-.8,.1,.1];
  const family=(bounds,id)=>[0,1,2].map(lod=>({lod,bounds,spec:{sha256:id+lod}}));
- const raw={identity:'world',riverMinZoom:3,waters:[{id:'sea',chunks:[...family(near,'w'),...family(far,'f')]}],
-  lakes:[{minZoom:4,chunks:family(near,'l')}],riverChunks:family(near,'r'),
-  riverDetail:family(near,'d').map(row=>({...row,id:'detail-'+row.lod,minZoom:5}))};
+ const raw={identity:'world',waters:[{id:'sea',chunks:[...family(near,'w'),...family(far,'f')]}],
+  lakes:[{minZoom:4,chunks:family(near,'l')}]};
  const values=[],emit=value=>{values.push(value);return {sha256:String(values.length),decodedBytes:JSON.stringify(value).length};};
  const root=partitionGlobePhysicalCatalog(raw,1,emit,{maxRows:1});
  validateGlobePhysicalCatalog(root,1);
- const ids=selectGlobeSpatialPages(root.catalog,{cull:box=>box[3]>0,zoom:3,lod:1,roles:['water','lake','river']});
- assert.deepEqual(collectGlobePhysicalPages(root,ids,ids.map(id=>values[id])).map(row=>row.spec.sha256),['w1','r1']);
- const detail=selectGlobeSpatialPages(root.catalog,{zoom:5,lod:2,roles:['detail']});
- assert.deepEqual(collectGlobePhysicalPages(root,detail,detail.map(id=>values[id])).map(row=>row.spec.sha256),['d2']);
+ const ids=selectGlobeSpatialPages(root.catalog,{cull:box=>box[3]>0,zoom:3,lod:1,roles:['water','lake']});
+ assert.deepEqual(collectGlobePhysicalPages(root,ids,ids.map(id=>values[id])).map(row=>row.spec.sha256),['w1']);
+ const lakes=selectGlobeSpatialPages(root.catalog,{zoom:5,lod:2,roles:['lake']});
+ assert.deepEqual(collectGlobePhysicalPages(root,lakes,lakes.map(id=>values[id])).map(row=>row.spec.sha256),['l2']);
  const all=root.catalog.pages.map((_,i)=>i);
- assert.equal(collectGlobePhysicalPages(root,all,all.map(id=>values[id]),{complete:true}).length,15);
+ assert.equal(collectGlobePhysicalPages(root,all,all.map(id=>values[id]),{complete:true}).length,9);
  assert.throws(()=>collectGlobePhysicalPages(root,ids,ids.map(id=>values[id]),{complete:true}),/Incomplete/);
  const f=fixture(),page=f.globe.physical.catalog.pages[0];f.files.delete(page.spec.url);
  assert.throws(f.verify,{code:'ARTIFACT_DEPLOY_DATA_PIN'});

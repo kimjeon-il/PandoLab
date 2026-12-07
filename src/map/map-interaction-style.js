@@ -22,7 +22,6 @@ const BASE_STROKES = Object.freeze({
   region: Object.freeze({ width: 1.5, dash: Object.freeze([7, 3]) }),
   generic: Object.freeze({ width: 1 }),
   distribution: Object.freeze({ width: 1 }),
-  river: Object.freeze({ width: 1 }),
   'hydro-boundary': Object.freeze({ width: 1 }),
 });
 
@@ -33,8 +32,8 @@ export function resolveMapStrokeStyle(style, role = 'candidate') {
     const theme = style.theme || {};
     const layer = style.layerStyle || {};
     const country = role === 'country' || role === 'country-internal';
-    const lake = role === 'hydro-boundary', river = role === 'river';
-    const width = lake ? theme.lakeBoundaryWidth : river ? theme.riverWidth : country ? theme.borderWidth : layer.boundaryWidth;
+    const lake = role === 'hydro-boundary';
+    const width = lake ? theme.lakeBoundaryWidth : country ? theme.borderWidth : layer.boundaryWidth;
     const alpha = country ? theme.borderAlpha : 1;
     return Object.freeze({ ...STROKE_SHAPE, ...BASE_STROKES[role], color: style.color || theme.border,
       width: BASE_STROKES[role].width * Math.max(0.5, Number(width) || 1),

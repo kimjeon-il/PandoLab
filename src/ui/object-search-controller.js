@@ -116,10 +116,8 @@ export function createObjectSearchController({
   const selection = () => model.selectionSnapshot?.().selection || { primaryKey: null, items: [] };
 
   function searchResultIcon(item) {
-    const semanticName = item.layerGroup === 'hydro'
-      ? item.typeLabel === '호수' ? 'lake' : 'river'
-      : ({
-        objects: 'territory', distributions: 'distribution',
+    const semanticName = ({
+        hydro: 'lake', objects: 'territory', distributions: 'distribution',
         labels: 'place', genericFeatures: 'territory',
       })[item.layerGroup] || 'map';
     return createIcon?.(semanticName, 'ui-icon object-search-result-icon') || null;

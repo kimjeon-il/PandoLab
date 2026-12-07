@@ -1,8 +1,7 @@
 import { forwardAbort } from '../runtime/async-request.js';
 import { normalizeObjectRef } from '../document/object-ref-identity.js';
 import {
-  globeRayIntersectsBounds, globeStrokePickPredicate, createGlobePickBudget, createGlobePacketIndex,
-  pickGlobeSlotsCooperative, pickGlobeStrokeSlotsCooperative,
+  globeRayIntersectsBounds, createGlobePickBudget, createGlobePacketIndex, pickGlobeSlotsCooperative,
 } from './globe-picking.js';
 
 // A click belongs to the scene that was actually displayed at pointer-up.
@@ -12,12 +11,12 @@ export function sameGlobePickScene(a,b){
   return !!a&&!!b&&a.generation===b.generation&&a.contextRevision===b.contextRevision&&a.month===b.month
     &&a.camera===b.camera&&a.viewport===b.viewport&&a.territories===b.territories
     &&a.physical?.spec.identity===b.physical?.spec.identity&&a.visibleSlots===b.visibleSlots
-    &&a.lakesVisible===b.lakesVisible&&a.riversVisible===b.riversVisible&&a.hydroVisibilityKey===b.hydroVisibilityKey;
+    &&a.lakesVisible===b.lakesVisible&&a.hydroVisibilityKey===b.hydroVisibilityKey;
 }
 
 // Only visible required fill chunks participate in hover. A padded margin
-// download cannot change hits on the current viewport, and labels/river
-// strokes are deliberately excluded by the hover query contract.
+// download cannot change hits on the current viewport, and labels
+// are excluded by the hover query contract.
 // Defer the broad-phase tree until the first actual hit query. A frame
 // publication can compare these stable handles without building either tree.
 export function lazyGlobePickIndex(build) {
@@ -98,18 +97,8 @@ export function createGlobeObjectQuery({
         if (hits.length&&!includeHydro) {assertCurrent(); return [];}
         for (const slot of hits)lakeSlots.add(slot);
       }
-      let hydroRefs = [];
-      if (includeHydro) {
-        const slots = new Set(lakeSlots);
-        if (sample.riversVisible&&sample.physical.riverChunks.length) {
-          const predicate = globeStrokePickPredicate(sampledCamera, point, 5);
-          for (const row of await sample.riverIndex.queryCooperative(predicate, budget)) {
-            if (sampledCamera.view.zoom<row.minZoom)continue;
-            for (const slot of await pickGlobeStrokeSlotsCooperative(row.packet, row.index, sampledCamera, point, 5, {predicate, budget}))
-              slots.add(slot);
-          }
-        }
-        const candidates = await hydroFeaturesForSlots(slots, waterFeatures, signal);
+      if (waterFeatures.length||lakeSlots.size) {
+        const candidates = await hydroFeaturesForSlots(lakeSlots, waterFeatures, signal);
         assertCurrent();
         const visible = [...new Map(candidates.filter(isHydroFeatureVisible).map(feature => [feature.id, feature])).values()];
         const missing = visible.filter(feature => {
@@ -118,14 +107,13 @@ export function createGlobeObjectQuery({
         });
         if (missing.length)await admitHydroFeatures(missing, {isCurrent});
         assertCurrent();
-        hydroRefs = visible.map(feature => normalizeObjectRef({domain:'hydro', type:feature.properties.category, id:feature.id}));
+        return visible.map(feature => normalizeObjectRef({domain:'hydro', type:feature.properties.category, id:feature.id}));
       }
-      if (waterFeatures.length||lakeSlots.size)return hydroRefs;
       const hits = [];
       for (const {mesh:{packet}} of await sample.countryIndex.queryCooperative(intersect, budget))
         hits.push(...await pickGlobeSlotsCooperative(packet, packet.spatial, ray, slot => sample.visibleSlots.has(slot), {budget}));
       assertCurrent();
-      return [...hydroRefs, ...hits.map(slot => refs[slot])];
+      return hits.map(slot => refs[slot]);
     } finally {
       detachAbort();
       finishRequest(requestName, controller);
@@ -155,12 +143,10 @@ export function createGlobePickSnapshotBuilder(){
     }};
   }
   function build(previous,draw,pickingChanged){
-    const riverChunks=draw.riverChunks;
-    const sameRivers=previous&&(riverChunks===previous.riverChunks||riverChunks.length===previous.riverChunks.length&&riverChunks.every((row,i)=>row.packet===previous.riverChunks[i].packet));
     const sameCountries = previous&&draw.basePrepared===previous.basePrepared&&draw.pickTerritoryPlan===previous.pickTerritoryPlan;
     const samePhysical = previous&&draw.physical===previous.physical&&draw.pickPhysicalPlan===previous.pickPhysicalPlan;
     const sameScene = sameGlobePickScene(previous,draw);
-    if (!pickingChanged&&sameScene&&sameCountries&&samePhysical&&sameRivers&&previous.labelHit===draw.labelHit)return previous;
+    if (!pickingChanged&&sameScene&&sameCountries&&samePhysical&&previous.labelHit===draw.labelHit)return previous;
     const active = draw.physical;
     const prior=snapshots.get(previous),sameCamera=previous?.camera===draw.camera;
     const territoryPlan=draw.pickTerritoryPlan,waterPlan=draw.pickPhysicalPlan.waters,lakePlan=draw.pickPhysicalPlan.lakes;
@@ -170,9 +156,6 @@ export function createGlobePickSnapshotBuilder(){
     const next = {...draw,
       get countryCoverage(){return country.resolve();},get waterCoverage(){return water.resolve();},get lakeCoverage(){return lake.resolve();},
       get countryIndex(){return country.resolve().index;},get waterIndex(){return water.resolve().index;},get lakeIndex(){return lake.resolve().index;},
-      riverIndex:previous&&draw.physical===previous.physical&&sameRivers?previous.riverIndex:lazyGlobePickIndex(()=>createGlobePacketIndex([
-        ...active.riverChunks.map(row => ({packet:row.packet, minZoom:row.minZoom})),
-      ].flatMap(row => row.packet.spatialParts.map(part => ({...part, minZoom:row.minZoom}))), row => row.index.rootBounds)),
     };
     snapshots.set(next,{country,water,lake});counters.snapshots++;
     return next;

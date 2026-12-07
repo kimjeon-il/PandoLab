@@ -74,18 +74,6 @@ export function createObjectPresentation() {
     return (0, dependencies.colorModel.readDomainColor)(dependencies.colorModel.COLOR_DOMAINS.DISTRIBUTION, { layer }, { fallback: dependencies.colorModel.DEFAULT_GENERIC_FEATURE_COLOR }).value;
   }
 
-  function hydroCategoryKey(value) {
-    return value === 'lake' ? 'lake' : 'river';
-  }
-
-  function hydroCategoryLabel(value) {
-    return hydroCategoryKey(value) === 'lake' ? '호수' : '강';
-  }
-
-  function hydroFallbackName(value) {
-    return `이름 없는 ${hydroCategoryLabel(value)}`;
-  }
-
   function initializeTerritorialScope() {
     if (territorialScope)throw new Error('Territorial read model already initialized');
     (territorialScope = createTerritorialScopeResolver({
@@ -111,7 +99,7 @@ export function createObjectPresentation() {
         .filter(type => type.layerGroup)
         .map(type => [type.layerGroup, type.label])),
       distributions: '분포',
-      hydro: '강·호수',
+      hydro: '호수',
       objectLabels: '객체 이름',
     }));
 
@@ -133,9 +121,6 @@ export function createObjectPresentation() {
     get genericFeatureColor() { return genericFeatureColor; },
     get genericFeatureName() { return genericFeatureName; },
     get genericFeatureRoleLabel() { return genericFeatureRoleLabel; },
-    get hydroCategoryKey() { return hydroCategoryKey; },
-    get hydroCategoryLabel() { return hydroCategoryLabel; },
-    get hydroFallbackName() { return hydroFallbackName; },
     get layerGroupNames() { return layerGroupNames; },
     get layerNameCollator() { return layerNameCollator; },
 

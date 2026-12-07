@@ -1,31 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeGlobeMesh, decodeGlobeStrokes } from '../../../src/rendering/globe-mesh.js';
+import { decodeGlobeMesh } from '../../../src/rendering/globe-mesh.js';
 import { combineGlobeCountryMeshes } from '../../../scripts/lib/globe-preview-assets.mjs';
 import { globeVector } from '../../../src/rendering/globe-camera.js';
 import * as globeAssets from '../../../scripts/lib/globe-preview-assets.mjs';
-
-test('river derivation keeps the basic stage global and admits detail across the date line once', async () => {
-  const {createGlobeChunkCatalog}=await import('../../../src/rendering/globe-view-mesh-assets.js');
-  const river=(stage,coordinates)=>({geometry:{type:'LineString',coordinates},properties:{stage,stroke_width:1,stroke_widths:[[1,2]]}});
-  const output=globeAssets.buildGlobeRiverPackets([
-    river(0,[[5,1],[6,1]]),river(1,[[179.9,2],[-179.9,2]]),river(1,[[30,2],[31,2]]),river(2,[[179.91,3],[-179.91,3]]),
-  ],[{id:0,minZoom:2},{id:1,minZoom:3},{id:2,minZoom:4}]);
-  assert.equal(decodeGlobeStrokes(output.base).count,1);
-  const chunks=output.detail.flatMap(({buffer,...row})=>[...globeAssets.globeStrokeChunks(buffer)].map((chunk,index)=>({...row,...chunk,spec:{sha256:row.id+':'+index}})));
-  const catalog=createGlobeChunkCatalog(chunks);
-  const direction=globeVector([180,2]),axis=direction.map(Math.abs).indexOf(Math.max(...direction.map(Math.abs)));
-  const cull=box=>direction[axis]>0?box[axis+3]>0:box[axis]<0;
-  const select=zoom=>catalog.select(cull,row=>zoom>=row.minZoom);
-  assert.equal(select(2.99).length,0);
-  const selected=select(3);
-  assert.equal(selected.length,1);
-  const stroke=decodeGlobeStrokes(selected[0].buffer);
-  assert.equal(stroke.count,1);
-  assert.equal(stroke.widths[0],1.5);
-  assert.deepEqual([...stroke.points.subarray(0,3)],globeVector([179.9,2]).map(Math.fround));
-  assert.equal(select(4).length,2);
-});
 
 test('historical country layers reserve slots for changed shapes and retain unchanged base ranges', () => {
   const vertices=Float64Array.of(1,1,2,1,1,2),indices=Uint32Array.of(0,1,2);
@@ -46,74 +24,74 @@ test('historical globe enumerates month-end changes including calendar era and u
     ['-999999-01','0001-01','1900-01','1900-02','2000-01','2020-02','2020-04','2026-11']);
 });
 
-test('dated physical contexts reuse unchanged river packets while changing water identity', async () => {
+test('dated physical contexts reuse unchanged lake meshes while changing water identity', async () => {
   const calls=[];
   const load=async spec=>{calls.push(spec.url);return {bytes:spec.url};};
   const asset=(url,sha256=url)=>({url,sha256});
   const chunk=spec=>({spec,bounds:[-1,-1,-1,1,1,1]});
-  const context=(identity,water,rivers=asset('rivers'))=>({identity,riverChunks:[chunk(rivers)],
-    waters:[{id:'waterbody:lake',chunks:[chunk(water)]}],lakes:[],riverDetail:[],riverMinZoom:2});
+  const context=(identity,water,lake=asset('lake'))=>({identity,
+    waters:[{id:'waterbody:lake',chunks:[chunk(water)]}],lakes:[{minZoom:2,chunks:[chunk(lake)]}]});
   const modern=asset('modern-water'),datedWater=asset('dated-water');
   const indexedWater=asset('modern-water-alias',modern.sha256);
   const assets=await createPhysicalFixture([
     context('current',modern),
-    context('dated',datedWater,asset('river-alias','rivers')),
+    context('dated',datedWater,asset('lake-alias','lake')),
     context('indexed',indexedWater),
   ],{
-    loadMesh:load,loadStroke:load,
+    loadMesh:load,
   });
   const [current,dated,indexed]=await Promise.all([
     assets.prepare(assets.plan('current')),assets.prepare(assets.plan('dated')),assets.prepare(assets.plan('indexed')),
   ]);
-  assert.equal(current.riverChunks[0].packet,dated.riverChunks[0].packet);
+  assert.equal(current.lakes[0].mesh,dated.lakes[0].mesh);
   assert.notEqual(current.waters[0].mesh,dated.waters[0].mesh);
   assert.equal(current.waters[0].mesh,indexed.waters[0].mesh);
   assert.equal(dated.waters[0].id,'waterbody:lake');
-  assert.deepEqual(calls.sort(),['dated-water','modern-water','rivers']);
+  assert.deepEqual(calls.sort(),['dated-water','lake','modern-water']);
   assert.equal(await assets.prepare(assets.plan('dated')),dated);
-  const full = assets.plan('current',{lakesVisible:true,riversVisible:true});
-  const hidden = assets.plan('current',{lakesVisible:false,riversVisible:false});
+  const full = assets.plan('current',{lakesVisible:true});
+  const hidden = assets.plan('current',{lakesVisible:false});
   assert.equal(assets.covers(full,hidden),true);
   assert.equal(assets.covers(hidden,full),false);
 });
 
-test('dated physical cache drops inactive contexts without releasing a shared active river', async () => {
+test('dated physical cache drops inactive contexts without releasing a shared active lake', async () => {
   const reads=[];
   const load=async spec=>{reads.push(spec.sha256);return {positions:new Float32Array(2)};};
   const chunk=sha256=>({spec:{sha256},bounds:[-1,-1,-1,1,1,1]});
-  const context=identity=>({identity,riverChunks:[chunk('river')],waters:[{id:'water',chunks:[chunk(identity)]}],lakes:[],riverDetail:[],riverMinZoom:2});
-  const assets=await createPhysicalFixture([context('old'),context('current')],{loadMesh:load,loadStroke:load,byteBudget:16});
+  const context=identity=>({identity,waters:[{id:'water',chunks:[chunk(identity)]}],lakes:[{minZoom:2,chunks:[chunk('lake')]}]});
+  const assets=await createPhysicalFixture([context('old'),context('current')],{loadMesh:load,byteBudget:16});
   assets.retain([assets.plan('old')]);
   const old=await assets.prepare(assets.plan('old'));
   assets.retain([assets.plan('current')]);
   const current=await assets.prepare(assets.plan('current'));
-  assert.equal(old.riverChunks[0].packet,current.riverChunks[0].packet);
+  assert.equal(old.lakes[0].mesh,current.lakes[0].mesh);
   assert.equal(assets.stats().contexts,1);
   assets.retain([assets.plan('old')]);
   const restored=await assets.prepare(assets.plan('old'));
-  assert.equal(restored.riverChunks[0].packet,current.riverChunks[0].packet);
+  assert.equal(restored.lakes[0].mesh,current.lakes[0].mesh);
   assert.notEqual(restored.waters[0].mesh,old.waters[0].mesh);
-  assert.deepEqual(reads,['old','river','current','old']);
+  assert.deepEqual(reads,['old','lake','current','old']);
   assets.dispose();
 });
 
-test('physical plans defer hidden and higher-zoom lake and river packets',async()=>{
+test('physical plans defer hidden and higher-zoom lake packets',async()=>{
   const reads=[],load=async spec=>{reads.push(spec.sha256);return {positions:new Float32Array(2)};};
   const chunk=sha256=>({spec:{sha256},bounds:[-1,-1,-1,1,1,1]});
-  const assets=await createPhysicalFixture([{identity:'world',riverChunks:[chunk('river')],riverMinZoom:3,
+  const assets=await createPhysicalFixture([{identity:'world',
     waters:[{id:'sea',chunks:[chunk('sea')]}],
-    lakes:[{minZoom:2,chunks:[chunk('large')]},{minZoom:5,chunks:[chunk('small')]}],riverDetail:[],
-  }],{loadMesh:load,loadStroke:load});
+    lakes:[{minZoom:2,chunks:[chunk('large')]},{minZoom:5,chunks:[chunk('small')]}],
+  }],{loadMesh:load});
   const low=assets.plan('world',{zoom:1});
   assets.retain([low]);
   const first=await assets.prepare(low);
-  assert.deepEqual(reads,['sea']);assert.equal(first.riverChunks.length,0);assert.equal(first.lakes.length,0);
+  assert.deepEqual(reads,['sea']);assert.equal(first.lakes.length,0);
   const high=assets.plan('world',{zoom:4});
   assets.retain([low,high]);
   const next=await assets.prepare(high);
   assert.equal(next.waters[0].mesh,first.waters[0].mesh);
-  assert.deepEqual(reads,['sea','large','river']);assert.equal(next.lakes.length,1);
-  const hidden=assets.plan('world',{zoom:8,lakesVisible:false,riversVisible:false});
+  assert.deepEqual(reads,['sea','large']);assert.equal(next.lakes.length,1);
+  const hidden=assets.plan('world',{zoom:8,lakesVisible:false});
   assert.equal(hidden.key,low.key);assets.dispose();
 });
 
@@ -178,7 +156,7 @@ test('physical view plans only read visible exact water chunks',async()=>{
  const reads=[],load=async row=>{reads.push(row.sha256);return {positions:new Float32Array(1)};};
  const assets=await createPhysicalFixture([{identity:'world',waters:[{id:'sea',chunks:[
   {spec:{sha256:'near'},bounds:[.8,0,0,1,.1,.1]},{spec:{sha256:'far'},bounds:[-1,0,0,-.8,.1,.1]},
- ]}],riverChunks:[{spec:{sha256:'river'},bounds:[-1,-1,-1,1,1,1]}],riverMinZoom:8,lakes:[],riverDetail:[]}],{loadMesh:load,loadStroke:load});
+ ]}],lakes:[]}],{loadMesh:load});
  const near=assets.plan('world',{zoom:2,cull:box=>box[3]>0});
  assets.retain([near]);const prepared=await assets.prepare(near);
  assert.deepEqual(reads,['near']);assert.equal(prepared.waters[0].id,'sea');
@@ -187,18 +165,14 @@ test('physical view plans only read visible exact water chunks',async()=>{
  assets.dispose();
 });
 
-test('physical catalog selects lake and base/detail river chunks through Cartesian coverage',async()=>{
+test('physical catalog selects lake chunks through Cartesian coverage',async()=>{
  const near=[.8,0,0,1,.1,.1],far=[-1,0,0,-.8,.1,.1],chunk=(id,bounds)=>({spec:{sha256:id},bounds});
  const reads=[],load=async spec=>{reads.push(spec.sha256);return {points:new Float32Array(6)};};
- const assets=await createPhysicalFixture([{identity:'world',waters:[],lakes:[{minZoom:3,chunks:[chunk('lake-near',near),chunk('lake-far',far)]}],
-  riverMinZoom:3,riverChunks:[chunk('river-near',near),chunk('river-far',far)],riverDetail:[
-   {...chunk('detail-near',near),id:'d1',minZoom:5},{...chunk('detail-far',far),id:'d2',minZoom:5},
-  ]}],{loadMesh:load,loadStroke:load});
- const cull=box=>box[3]>0,plan=assets.plan('world',{zoom:5,cull,strokeCull:cull});
+ const assets=await createPhysicalFixture([{identity:'world',waters:[],lakes:[{minZoom:3,chunks:[chunk('lake-near',near),chunk('lake-far',far)]} ]}],{loadMesh:load});
+ const cull=box=>box[3]>0,plan=assets.plan('world',{zoom:5,cull});
  assets.retain([plan]);const prepared=await assets.prepare(plan);
- assert.equal(prepared.lakes.length,1);assert.equal(prepared.riverChunks.length,2);
- assert.deepEqual(reads.sort(),['detail-near','lake-near','river-near']);
- assert.deepEqual(prepared.riverChunks.filter(row=>row.role==='detail').map(row=>row.id),['d1']);
+ assert.equal(prepared.lakes.length,1);
+ assert.deepEqual(reads.sort(),['lake-near']);
  assets.dispose();
 });
 
@@ -233,43 +207,15 @@ test('unchanged dated shapes reuse the published padded coverage but reject chan
   assert.equal(reuseGlobeTerritorialCoverage('history:1|1|1',required,published),null);
   assert.equal(reuseGlobeTerritorialCoverage('base|1|0',required,published),null);
   assert.equal(reuseGlobeTerritorialCoverage(published.context,[row('new-border')],published),null);
-  const target = {spec:{identity:'water-a'},rivers:true,waters:[row('water-a')],lakes:[row('lake-a')],riverChunks:[row('river-a')]};
+  const target = {spec:{identity:'water-a'},waters:[row('water-a')],lakes:[row('lake-a')]};
   const physical = {plan:{...target,waters:[...target.waters,row('margin-water')]}};
-  const covers = (have,need) => have.spec.identity===need.spec.identity&&have.rivers===need.rivers&&
-    ['waters','lakes','riverChunks'].every(key=>globeChunkSetContains(have[key],need[key]));
+  const covers = (have,need) => have.spec.identity===need.spec.identity&&
+    ['waters','lakes'].every(key=>globeChunkSetContains(have[key],need[key]));
   assert.equal(reuseGlobePhysicalCoverage(target,covers,physical),physical);
   assert.equal(reuseGlobePhysicalCoverage({...target,spec:{identity:'water-b'}},covers,physical),null);
   assert.equal(reuseGlobePhysicalCoverage({...target,lakes:[row('new-lake')]},covers,physical),null);
-  assert.equal(reuseGlobePhysicalCoverage({...target,rivers:false},covers,physical),null);
 });
 
-
-test('physical river packets are combined by spatial cell before GPU preparation',async()=>{
- const reads=[],chunk=(id,cell,bounds)=>({cell,bounds,spec:{sha256:id,compressedBytes:10,decodedBytes:24}});
- const assets=await createPhysicalFixture([{identity:'world',waters:[],lakes:[],riverMinZoom:2,riverDetail:[],
-  riverChunks:[
-   chunk('river-a','cell-a',[-1,-1,-1,0,0,0]),
-   chunk('river-b','cell-a',[-.5,-1,-1,.2,0,0]),
-   chunk('river-c','cell-b',[0,-1,-1,1,0,0]),
-  ],
- }],{
-  loadMesh:async spec=>({mesh:spec.sha256}),
-  loadStroke:async(spec,signal,priority,descriptor)=>{
-   reads.push(descriptor);
-   return {sourceKeys:descriptor.sources?.map(row=>row.spec.sha256)??[spec.sha256]};
-  },
- });
- const plan=assets.plan('world',{zoom:3});
- assert.equal(plan.riverChunks.length,2);
- const grouped=plan.riverChunks.find(row=>row.sources);
- assert.deepEqual(grouped.sources.map(row=>row.spec.sha256),['river-a','river-b']);
- assert.deepEqual(grouped.bounds,[-1,-1,-1,.2,0,0]);
- assert.equal(grouped.spec.decodedBytes,48);
- const prepared=await assets.prepare(plan);
- assert.deepEqual(prepared.riverChunks.map(row=>row.packet.sourceKeys),[['river-a','river-b'],['river-c']]);
- assert.equal(reads.length,2);
- assets.dispose();
-});
 
 test('base border chunks combine by cell while retaining owner slots and base-border identity',async()=>{
  const {createGlobeTerritorialAssets}=await import('../../../src/rendering/globe-view-mesh-assets.js');
@@ -306,10 +252,8 @@ test('physical LOD plans retain zoom thresholds and never admit other geometry t
   const variants=(id,extra={})=>[0,1,2].map(lod=>({lod,bounds:[-1,-1,-1,1,1,1],cell:'0:0:0',
     spec:{sha256:id+'-'+lod,decodedBytes:24},...extra}));
   const assets=await createPhysicalFixture([{identity:'world',waters:[{id:'sea',chunks:variants('sea')}],
-    lakes:[{minZoom:4,chunks:variants('lake')}],riverMinZoom:2,riverChunks:variants('river'),
-    riverDetail:variants('detail',{id:'detail',minZoom:5})}],{
+    lakes:[{minZoom:4,chunks:variants('lake')}]}],{
     lodVersion:1,loadMesh:async spec=>{reads.push(spec.sha256);return {};},
-    loadStroke:async spec=>{reads.push(spec.sha256);return {};},
   });
   const coarse=assets.plan('world',{zoom:3,lod:0}),fine=assets.plan('world',{zoom:6,lod:2});
   assert.ok(coarse.rows.every(row=>row.lod===0));
@@ -318,8 +262,8 @@ test('physical LOD plans retain zoom thresholds and never admit other geometry t
   assert.equal(assets.covers(coarse,fine),false);
   assert.equal(assets.covers(fine,coarse),false);
   await assets.prepare(coarse);
-  assert.deepEqual(reads.sort(),['river-0','sea-0']);
-  assert.deepEqual(assets.plan('world',{zoom:6,lod:1}).riverChunks.filter(row=>row.role==='detail').map(row=>row.spec.sha256),['detail-1']);
+  assert.deepEqual(reads.sort(),['sea-0']);
+  assert.deepEqual(assets.plan('world',{zoom:6,lod:1}).lakes.map(row=>row.spec.sha256),['lake-1']);
   assets.dispose();
 });
 
@@ -349,7 +293,7 @@ async function createPhysicalFixture(specs,options) {
  const assets=createGlobePhysicalAssets(options),contexts=new Map();
  for(const spec of specs) {
   const roles=describeGlobePhysicalChunks(spec,options.lodVersion);
-  contexts.set(spec.identity,assets.createDescriptor(spec,[...roles.water,...roles.lake,...roles.river,...roles.detail]));
+  contexts.set(spec.identity,assets.createDescriptor(spec,[...roles.water,...roles.lake]));
  }
  return {...assets,plan:(identity,options)=>assets.plan(contexts.get(identity),options)};
 }
@@ -358,12 +302,12 @@ async function createPhysicalFixture(specs,options) {
 test('lossless stroke batches preserve cell and painter order and do not read remote cells',async()=>{
  const {batchGlobeStrokeDescriptors}=await import('../../../src/rendering/globe-stroke-batches.js');
  const {createGlobeChunkCatalog}=await import('../../../src/rendering/globe-view-mesh-assets.js');
- const row=(key,cell,bounds)=>({role:'river',kind:'stroke',lod:0,minZoom:2,cell,key,bounds,slots:[0],
+ const row=(key,cell,bounds)=>({role:'border',kind:'stroke',lod:0,minZoom:2,cell,key,bounds,slots:[0],
    spec:{sha256:key,decodedBytes:100,compressedBytes:20}});
  const rows=[row('a','0:0:0',[-1,-.1,0,-.8,.1,.1]),row('b','0:0:0',[-.9,-.1,0,-.7,.1,.1]),
    row('c','3:0:0',[.7,-.1,0,1,.1,.1]),row('d','3:0:0',[.8,-.1,0,1,.1,.1]),
    row('unknown',undefined,[-.2,-.1,0,.2,.1,.1])];
- const batches=batchGlobeStrokeDescriptors(rows,{prefix:'river',byteBudget:1000,maxSources:32});
+ const batches=batchGlobeStrokeDescriptors(rows,{prefix:'border',byteBudget:1000,maxSources:32});
  assert.deepEqual(batches.map(row=>(row.sources??[row]).map(source=>source.key)),[['a','b'],['c','d'],['unknown']]);
  const catalog=createGlobeChunkCatalog(batches);
  assert.deepEqual(catalog.select(bounds=>bounds[3]>.5,()=>true,0).flatMap(row=>row.sources??[row]).map(row=>row.key),['c','d']);
@@ -390,24 +334,6 @@ test('historical border batches retain each historical owner and do not merge di
  assets.dispose();
 });
 
-test('physical river and terrain use one LOD and keep source identities',async()=>{
- const {createGlobePhysicalAssets}=await import('../../../src/rendering/three-globe-physical.js');
- const rows=[0,1,2].flatMap(lod=>Array.from({length:70},(_,i)=>({role:'river',kind:'stroke',lod,minZoom:2,
-  key:'river-'+lod+'-'+i,cell:'0:0:0',bounds:[-.8,-.1,-.1,-.6,.1,.1],first:0,end:320,
-  spec:{sha256:'river-'+lod+'-'+i,decodedBytes:320*24,compressedBytes:128}})));
- const assets=createGlobePhysicalAssets({loadMesh:async()=>({}),loadStroke:async()=>({count:1})});
- const source=assets.createDescriptor({identity:'world',waters:[],riverMinZoom:2},rows);
- const plan=assets.plan(source,{zoom:4,lod:1});
- assert.equal(plan.lod,1);
- assert.equal(plan.riverChunks.length,2);
- assert.deepEqual(plan.riverChunks.map(row=>row.sources.length),[64,6]);
- assert.ok(plan.riverChunks.every(row=>row.lod===1));
- const prepared=await assets.prepare(plan);
- assert.equal(assets.covers(prepared.plan,plan),true);
- assert.equal(assets.covers(prepared.plan,assets.plan(source,{zoom:6,lod:2})),false);
- assets.dispose();
-});
-
 test('base borders retain all owner groups without runtime coordinate aggregation',async()=>{
  const {createGlobeTerritorialAssets}=await import('../../../src/rendering/globe-view-mesh-assets.js');
  const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
@@ -418,22 +344,5 @@ test('base borders retain all owner groups without runtime coordinate aggregatio
  const plan=assets.plan(()=>true,()=>true,0,assets.createSelection(rows));
  assert.deepEqual(plan.flatMap(row=>row.sources??[row]).map(row=>row.key),rows.map(row=>row.key));
  assert.ok(plan.every(row=>!row.sources||row.sources.length<=64));
- assets.dispose();
-});
-
-
-test('physical plans require every eligible detail river at the selected zoom LOD',async()=>{
- const {createGlobePhysicalAssets}=await import('../../../src/rendering/three-globe-physical.js');
- const assets=createGlobePhysicalAssets({loadMesh:async()=>({}),loadStroke:async()=>({count:1})});
- const bounds=[-.5,-.5,-.5,.5,.5,.5],spec={identity:'world',waters:[],riverMinZoom:2};
- const rows=[0,1,2].flatMap(lod=>['river','detail'].map(role=>({kind:'stroke',role,lod,minZoom:role==='detail'?3:2,key:role+lod,id:role+lod,bounds,spec:{sha256:role+lod,decodedBytes:64}})));
- const source=assets.createDescriptor(spec,rows);
- for(const lod of [0,1,2]){
-  const low=assets.plan(source,{zoom:2,lod}),high=assets.plan(source,{zoom:4,lod});
-  assert.deepEqual(low.riverChunks.map(row=>row.key),['river'+lod]);
-  assert.deepEqual(high.riverChunks.map(row=>row.key),['river'+lod,'detail'+lod]);
-  assert.equal(assets.covers(low,high),false);
-  assert.equal(assets.plan(source,{zoom:4,lod,riversVisible:false}).riverChunks.length,0);
- }
  assets.dispose();
 });

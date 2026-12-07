@@ -1,9 +1,4 @@
 import { projectResourceOverlay } from '../document/project-resource-overlay.js';
-export function hydroLineParts(geometry) {
-    if (geometry?.type === 'LineString') return [geometry.coordinates || []];
-    if (geometry?.type === 'MultiLineString') return geometry.coordinates || [];
-    return [];
-  }
 /** HydroSettings: extracted application responsibility.
  * Dependencies are explicitly wired once by the composition modules.
  * Mutable bindings stay local; exported accessors retain live identity.
@@ -42,9 +37,9 @@ export function createHydroSettings() {
     input.style.setProperty('--ui-range-progress', `${progress}%`);
   }
 
-  function hydroDisplayColor(category, gpu = false) {
+  function hydroDisplayColor() {
     const palette = dependencies.preferences.mapPalette();
-    return gpu ? palette.oceanGpu : palette.ocean;
+    return palette.ocean;
   }
 
   function projectHydroById(id) {
@@ -57,7 +52,7 @@ export function createHydroSettings() {
   }
 
   function hydroLayerVisible(layerId) {
-    const category = (0, dependencies.hydroPresentation.hydroCategoryKey)(dependencies.hydroPresentation.HYDRO_LAYER_META[layerId]?.category);
+    const category = dependencies.hydroPresentation.HYDRO_LAYER_META[layerId]?.category;
     return category === 'lake' && dependencies.projectState.state.layerVisibility.lakes !== false
       && dependencies.projectState.state.physicalSettings.hydroLayers?.[layerId] !== false;
   }
@@ -66,7 +61,7 @@ export function createHydroSettings() {
     const id = String(feature?.properties?.pandolab_id || feature?.id || '');
     if (!dependencies.physicalResources.isHydroObjectActive(feature))return false;
     if (isHydroEditFeature(feature)) {
-      const category = (0, dependencies.hydroPresentation.hydroCategoryKey)(feature.properties?.category);
+      const category = feature.properties?.category;
       return category === 'lake' && dependencies.projectState.state.layerVisibility.lakes !== false && (0, dependencies.layerPresentation.isLayerItemVisible)('hydro', id);
     }
     if (projectHydroResources().isSourceReplaced(id))
@@ -88,7 +83,6 @@ export function createHydroSettings() {
 
   return Object.freeze({
     connect,
-    hydroLineParts,
 
     get currentMapDevicePixelRatio() { return currentMapDevicePixelRatio; },
     get hydroDisplayColor() { return hydroDisplayColor; },

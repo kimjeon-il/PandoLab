@@ -88,9 +88,8 @@ export function createPhysicalResources({ buildMeta, capabilities = {builtinHydr
     features ??= allBuiltInHydroFeatures();
     return [...new Map(features.map(feature => {
       const id = String(feature.properties?.pandolab_id || feature.id);
-      const category = dependencies.hydroPresentation.HYDRO_LAYER_META[feature.properties?.layer_id]?.category || feature.properties?.category;
       const sourceIds = String(feature.properties?.source_id || '').split(',').filter(Boolean);
-      return [id, {domain:'hydroBuiltin', id, logicalId:id, type:(0, dependencies.hydroPresentation.hydroCategoryKey)(category), sourceIds}];
+      return [id, {domain:'hydroBuiltin', id, logicalId:id, type:'lake', sourceIds}];
     })).values()];
   }
 
@@ -101,7 +100,8 @@ export function createPhysicalResources({ buildMeta, capabilities = {builtinHydr
     const cache = hydroFeatureCache, epoch = projectSourceEpoch;
     const current = () => isCurrent() && activeSource === 'builtin' && projectSourceEpoch === epoch;
     if (!current())return false;
-    const additions = new Map(features.map(feature => [String(feature.properties?.pandolab_id||feature.id), feature]));
+    const lakes = features.filter(feature=>feature.properties?.category==='lake');
+    const additions = new Map(lakes.map(feature => [String(feature.properties?.pandolab_id||feature.id), feature]));
     await dependencies.domains.projectDomain.admitSelectionCatalog('hydroBuiltin', () => {
       if (!current())return builtinHydroSelectionReferences();
       const combined = [...cache].map(([id, feature]) => additions.get(id)||feature);
@@ -109,7 +109,7 @@ export function createPhysicalResources({ buildMeta, capabilities = {builtinHydr
       return builtinHydroSelectionReferences(combined);
     });
     if (!current())return false;
-    for (const feature of features) {
+    for (const feature of lakes) {
       const id = String(feature.properties?.pandolab_id || feature.id), existing = cache.get(id);
       // Descriptor/FID indexes point at this aggregate. Hydrate that same
       // resource allocation rather than replacing it with a second full row.
@@ -166,7 +166,7 @@ export function createPhysicalResources({ buildMeta, capabilities = {builtinHydr
         (0, dependencies.layerPresentation.invalidateObjectPresentation)();
         dependencies.domains.objectSearchController?.render();
         console.warn('Hydro load failed', error);
-        (0, dependencies.feedback.reportOperationError)(error, '강·호수 목록을 불러오지 못했습니다. 국가 지도는 계속 사용할 수 있습니다. 페이지를 새로고침하거나 잠시 후 다시 시도하세요.', 'PL-WATER-001', 0);
+        (0, dependencies.feedback.reportOperationError)(error, '호수 목록을 불러오지 못했습니다. 국가 지도는 계속 사용할 수 있습니다. 페이지를 새로고침하거나 잠시 후 다시 시도하세요.', 'PL-WATER-001', 0);
       },
     }));
   }

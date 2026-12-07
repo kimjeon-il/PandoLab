@@ -14,6 +14,7 @@ import {MAP_PROJECT_ROLES,mapProjectResourcePath,mapProjectResourcePaths,
   validateMapProjectManifest} from '../../src/data/map-project-manifest.js';
 import {validateMapCatalogCoherence} from '../../scripts/lib/map-catalog-coherence.mjs';
 import {resolveBuiltinGeometryPacks} from '../../src/data/builtin-geometry-pack-receipt.js';
+import {resolveGlobeCatalogPacks} from '../../src/rendering/globe-catalog-packs.js';
 import {globeLodEnabled,validateGlobeLodChunks} from '../../src/rendering/globe-lod.js';
 import {validateGlobeHistoryDirectory,validateGlobeHistoryPage} from '../../src/rendering/globe-history-catalog.js';
 import {validateGlobePhysicalCatalog,collectGlobePhysicalPages} from '../../src/rendering/globe-physical-catalog.js';
@@ -130,6 +131,14 @@ export function verifyGlobePreviewIdentity(globe,files,bytesFor,boundary=null){
     const ids=territorial.pages.map((_,i)=>i);
     for(const row of collectGlobeSpatialPages(territorial,ids,territorial.pages.map(page=>catalogJson(page.spec)),{complete:true}))packet(row.spec);
     physical(globe.physical);
+    for(const {spec,slices} of resolveGlobeCatalogPacks(globe.startupCatalogPacks??[],territorial,globe.physical.catalog)){
+      const bytes=bytesFor(spec.url);
+      if(files.get(spec.url)?.sha256!==spec.sha256||files.get(spec.url)?.bytes!==spec.compressedBytes||
+        bytes.length!==spec.compressedBytes||digest(bytes)!==spec.sha256||
+        slices.some(({sha256,start,end})=>digest(bytes.subarray(start,end))!==sha256))
+        invalid('Globe catalog pack differs from its verified members');
+      seenPackets.add(spec.url);
+    }
     const history=validateGlobeHistoryDirectory(catalogJson(globe.historyCatalog),
       {lodVersion:globe.lodVersion,slotCount:globe.historySlotCount});
     for(const slot of history.historicalCountries)checkLabel(slot,slot.label);
@@ -215,8 +224,7 @@ export function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=nu
     ||files.get(boundary.url)?.sha256!==boundary.sha256||files.get(boundary.url)?.bytes!==boundary.compressedBytes))
     fail('ARTIFACT_DEPLOY_DATA_PIN','Boundary display derivative differs from its selected source catalogs or byte receipt');
   verifyGlobePreviewIdentity(meta.globePreview,files,bytesFor,boundary);
-  if(meta.projectCatalogs.rivers.version!==coherence.hydroVersion
-    ||meta.projectCatalogs.lakes.version!==coherence.hydroVersion
+  if(meta.projectCatalogs.lakes.version!==coherence.hydroVersion
     ||meta.projectCatalogs.preparedMeshes.current!==coherence.preparedMeshesCurrent)
     fail('ARTIFACT_DEPLOY_DATA_PIN','Project catalog role versions disagree');
   const dataRevision='data-'+digest(JSON.stringify([project.projectId,project.resources,catalogIdentities])).slice(0,32);

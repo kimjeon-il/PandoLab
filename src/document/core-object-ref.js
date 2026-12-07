@@ -9,7 +9,7 @@ export function webObjectRefToCore(value) {
   const ref = normalizeObjectRef(value);
   if (!ref || (ref.domain === 'generic' && ref.type !== 'feature')
     || (ref.domain === 'distribution' && ref.type !== 'distribution')
-    || (ref.domain === 'hydro' && !['river', 'lake'].includes(ref.type))) invalid();
+    || (ref.domain === 'hydro' && ref.type !== 'lake')) invalid();
   return Object.freeze({ domain: nativeDomain[ref.domain], id: ref.id });
 }
 

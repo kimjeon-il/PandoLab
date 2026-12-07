@@ -80,9 +80,9 @@ test('unchanged and recently warmed plans do not start additional packet reads',
 });
 
 const MiB=1024*1024;
-const packet=(key,role='country',extra={})=>({key,role,kind:['border','river'].includes(role)?'stroke':'mesh',
+const packet=(key,role='country',extra={})=>({key,role,kind:role==='border'?'stroke':'mesh',
   spec:{sha256:key,decodedBytes:8,estimatedBytes:100},...extra});
-const planFor=(base=[],physical={})=>({key:'plan',base,physical:{waters:[],lakes:[],riverChunks:[],...physical}});
+const planFor=(base=[],physical={})=>({key:'plan',base,physical:{waters:[],lakes:[],...physical}});
 
 test('optional guard scales with screen size and capacity without changing required LOD',()=>{
   const high={totalRenderBytes:320*MiB,neighborBytes:12*MiB},low={totalRenderBytes:120*MiB,neighborBytes:4.5*MiB};
