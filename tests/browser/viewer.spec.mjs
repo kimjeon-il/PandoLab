@@ -810,12 +810,13 @@ test('Three globe uses territorial coastlines for coastal fill',async({page})=>{
  }
 });
 
-test('Hover publishes a complete country outline after a delayed packet',async({page})=>{
+for(const interaction of ['Hover','Selection'])test(`${interaction} publishes a complete country outline after a delayed packet`,async({page})=>{
+ await page.addInitScript(()=>localStorage.setItem('pandolab-user-preferences',JSON.stringify({version:2,selection:{color:'#ff00fd',fillStrength:0}})));
  await open(page);
  await page.mouse.move(1,1);
  const coordinate=[13.4,52.52];
  await goToCoordinate(page,coordinate,5);
- await ready(page,'German hover outline',{coordinate,settled:true});
+ await ready(page,'German outline',{coordinate,settled:true});
  await expect.poll(()=>page.evaluate(()=>{
   const {requested,displayed}=window.__PANDOLAB_VIEWER__.rendererStats().geometryLod;
   return requested===displayed;
@@ -830,10 +831,30 @@ test('Hover publishes a complete country outline after a delayed packet',async({
  });
  const outlines=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().residentCache.outlineChunks.visibleChunks);
  const packets=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().residentCache.outlines);
+ const outlinePixels=async()=>{
+  const png=await page.locator('#map canvas:not([data-globe-preserved-frame])').screenshot({scale:'css'});
+  return page.evaluate(async encoded=>{
+   const image=await createImageBitmap(new Blob([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))]));
+   const ctx=new OffscreenCanvas(image.width,image.height).getContext('2d');
+   ctx.drawImage(image,0,0);image.close();
+   const rgba=ctx.getImageData(0,0,ctx.canvas.width,ctx.canvas.height).data;
+   let pixels=0;
+   for(let i=0;i<rgba.length;i+=4)if(rgba[i]>200&&rgba[i+1]<140&&rgba[i+2]>190)pixels++;
+   return pixels;
+  },png.toString('base64'));
+ };
  try {
   const before=await packets();
-  await page.mouse.move(rect.x+point[0],rect.y+point[1]);
-  await expect(page.locator('[data-kind="country"]')).toContainText('독일');
+  expect(await outlinePixels()).toBe(0);
+  if(interaction==='Hover'){
+   await page.mouse.move(rect.x+point[0],rect.y+point[1]);
+   await expect(page.locator('[data-kind="country"]')).toContainText('독일');
+  }else{
+   // Keep the Berlin city label out of the territorial pick.
+   await clickGeographicPoint(page,[10.53,51.72]);
+   await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref=>ref.id))).toContain('DEU');
+   await page.mouse.move(1,1);
+  }
   await expect.poll(()=>held).toBe(true);
   await expect.poll(packets,{timeout:30_000}).toBeGreaterThan(before);
   const whileWaiting=await page.evaluate(async()=>{
@@ -841,8 +862,20 @@ test('Hover publishes a complete country outline after a delayed packet',async({
    return window.__PANDOLAB_VIEWER__.rendererStats().residentCache.outlineChunks.visibleChunks;
   });
   expect(whileWaiting).toBe(0);
+  expect(await outlinePixels()).toBe(0);
+  await page.evaluate(()=>{
+   window.firstVisibleOutlineChunks=0;
+   const sample=()=>{
+    const count=window.__PANDOLAB_VIEWER__.rendererStats().residentCache.outlineChunks.visibleChunks;
+    if(count)window.firstVisibleOutlineChunks=count;
+    else requestAnimationFrame(sample);
+   };
+   requestAnimationFrame(sample);
+  });
   release();
   await expect.poll(outlines,{timeout:30_000}).toBeGreaterThan(1);
+  await expect.poll(outlinePixels).toBeGreaterThan(20);
+  expect(await page.evaluate(()=>window.firstVisibleOutlineChunks)).toBe(await outlines());
  } finally {
   release();
   await page.unrouteAll({behavior:'wait'});

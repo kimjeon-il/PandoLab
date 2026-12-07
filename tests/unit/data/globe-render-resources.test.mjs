@@ -777,6 +777,11 @@ test('required hydro is charged before optional selection outline admission',asy
  const bytes=estimateGlobeChunkCost(outline).bytes;
  assert.deepEqual(admitGlobeOutlines([outline],{required,limits:{bytes:required.bytes+bytes-1}}),[]);
  assert.deepEqual(admitGlobeOutlines([outline],{required,limits:{bytes:required.bytes+bytes}}),[outline]);
+ const shared={...outline,key:'shared'},other={...outline,key:'other'};
+ assert.deepEqual(admitGlobeOutlines([outline,shared,other],{required,limits:{bytes:required.bytes+bytes},
+   groups:[[outline,shared],[other]]}),[other]);
+ assert.deepEqual(admitGlobeOutlines([outline,shared,other],{required,limits:{bytes:required.bytes+bytes*3},
+   groups:[[outline,shared],[other,shared]]}),[outline,shared,other]);
 });
 
 test('protected residency counts shared backing buffers only once and moves them out of active accounting',async()=>{
@@ -1041,16 +1046,21 @@ test('GPU staging resumes the first unavailable item without repeating ready bat
   allowance=1;assert.deepEqual(advanceGlobeStage(progress,'mesh',[5],prepare).rows,['gpu-5']);
 });
 
-test('outline window keeps the same selected GPU owners while moving and switches only to the requested LOD',async()=>{
+test('outline window retains active owners and cancels obsolete LOD and selection requests',async()=>{
   const {createGlobeOutlinePresentation}=await import('../../../src/rendering/globe-outline-presentation.js');
   const frame=x=>({eye:[0,0,3],right:[1,0,0],up:[0,1,0],forward:[0,0,-1],focal:500,center:[400+x,300]});
   const roles=new Map([[0,4]]),style=[{}, {}, {}, {}, {width:2,alpha:1}],source={},loaded=new Set(),downloads=[],paints=[];
+  const late=Promise.withResolvers();let lateSignal;
   const row=lod=>({key:'outline-'+lod,role:'outline',kind:'stroke',bounds:[0,0,.95,.05,.05,1],spec:{decodedBytes:64}});
   const surface={hasOutlines:id=>loaded.has(id),installOutlines:id=>loaded.add(id),
     setOutlinePaint:map=>paints.push([...map.keys()])};
   const scene={ready:true,camera:{frame:frame(0)},viewport:{width:800,height:600},surface,disposed:false};
   const owner=createGlobeOutlinePresentation({paint:{countryRoles:()=>roles,roleStyles:()=>style,outlineColor:()=> '#ff00ff'},
-    territorialAssets:{outlineDescriptors:(_slot,lod)=>[row(lod)],loadOutlines:async descriptor=>{downloads.push(descriptor.key);return {};}},
+    territorialAssets:{outlineDescriptors:(_slot,lod)=>[row(lod)],loadOutlines:async(descriptor,signal)=>{
+      downloads.push(descriptor.key);
+      if(descriptor.key==='outline-0'){lateSignal=signal;return late.promise;}
+      return {};
+    }},
     planner:{strokePadding:()=>5},readScene:()=>scene,invalidate(){},reportError(error){throw error;}});
   const admission=lod=>({lod,limits:{bytes:1000000},selection:{territorialSource:source}});
   owner.request(admission(2),{bytes:0},true);
@@ -1063,6 +1073,12 @@ test('outline window keeps the same selected GPU owners while moving and switche
   for(let j=0;j<6;j++)await Promise.resolve();
   owner.request(admission(1),{bytes:0},true);
   assert.deepEqual(downloads,['outline-2','outline-1']);assert.deepEqual(paints.at(-1),['outline-1']);
+  owner.request(admission(0),{bytes:0},true);
+  roles.clear();owner.invalidatePaint();owner.request(admission(0),{bytes:0},true);
+  assert.equal(lateSignal.aborted,true);
+  late.resolve({});for(let j=0;j<6;j++)await Promise.resolve();
+  assert.equal(loaded.has('outline-0'),false);
+  assert.deepEqual(paints.at(-1),[]);
   owner.cancel();
 });
 
@@ -1589,9 +1605,9 @@ test('outline GPU allocation waits for memory without overflowing the residency 
     cameraUniforms:{},viewport:{},margin:{value:.5},multisampling:false},maxTextureSize:2048,orderForChunk:()=>6,residency,gpuFrameBudget:{admitCreate:()=>allowCreate},onReady:()=>{wakes++;}});
   const stats=()=>({segments:0,ranges:0,visibleRanges:0,strokeDrawCalls:0,submittedSegments:0,directStrokeSegments:0});
   const update=()=>{
-    const frameStats=stats();
-    owner.prepare(()=>()=>true,()=>0,frameStats,false);
-    owner.draw(true,frameStats);
+    const frameStats=stats(),blocked=new Set();
+    owner.prepare(()=>()=>true,()=>0,frameStats,false,blocked);
+    owner.draw(blocked,frameStats);
   };
   try{
     owner.paint(new Map([[0,1]]),[{}, {width:1,alpha:1}],'#ffffff');
@@ -1612,43 +1628,50 @@ test('outline GPU allocation waits for memory without overflowing the residency 
   }finally{owner.dispose();residency.dispose();}
 });
 
-test('hover outline stages every visible GPU chunk before drawing and keeps selection visible',async()=>{
+test('outline stages every visible GPU chunk before drawing and keeps other selections visible',async()=>{
   const THREE=await import('three');
   const {createGlobeOutlineCache}=await import('../../../src/rendering/globe-outline-cache.js');
-  const {INTERACTION_ROLE_PRIORITY:{hover,primary}}=await import('../../../src/ui/layer-presentation.js');
+  const {INTERACTION_ROLE_PRIORITY:{hover,secondary,primary}}=await import('../../../src/ui/layer-presentation.js');
   const scene=new THREE.Scene(),styles=[];
-  styles[hover]={width:1,alpha:1};styles[primary]={width:2,alpha:1};
+  styles[hover]={width:1,alpha:1};styles[secondary]={width:1,alpha:1};styles[primary]={width:2,alpha:1};
   const points=Float32Array.of(1,0,0,0,0,0,0,1,0,0,0,0);
-  const packet={spatialParts:[1,0,0].map(group=>({
+  const packet={spatialParts:[1,2,0,0].map(group=>({
     packet:{count:1,points,endpointIndices:Uint32Array.of(0,1),widths:new Float32Array(),ownerGroups:Uint16Array.of(group)},
     index:{count:1,rootBounds:[0,0,0,1,1,0]},
   }))};
-  const uploaded=new Set();let uploadsLeft=1;
-  const owner=createGlobeOutlineCache(THREE,{scene,packet,owners:[[0],[1]],strokeOptions:{style:{width:1,color:'#ffffff'},
-    cameraUniforms:{},viewport:{},margin:{value:.5},multisampling:false},maxTextureSize:2048,orderForChunk:()=>6,
-    gpuPreparation:{prepare(mesh){
-      if(uploaded.has(mesh))return true;
-      if(uploadsLeft===0)return false;
-      uploadsLeft--;uploaded.add(mesh);return true;
-    }}});
-  const frame=(packetsReady=true)=>{
-    const stats={segments:0,ranges:0,visibleRanges:0,strokeDrawCalls:0,submittedSegments:0,directStrokeSegments:0};
-    const ready=owner.prepare(()=>()=>true,()=>0,stats,false);
-    owner.draw(ready&&packetsReady,stats);
-    return owner.stats().visibleChunks;
-  };
-  try{
-    owner.paint(new Map([[1,primary]]),styles,'#ffffff');
-    assert.equal(frame(),1);
-    owner.paint(new Map([[1,primary],[0,hover]]),styles,'#ffffff');
-    uploadsLeft=1;
-    assert.equal(frame(),1,'a single ready hover chunk must remain hidden');
-    assert.equal(uploaded.size,2);
-    uploadsLeft=1;
-    assert.equal(frame(false),1,'a missing packet must still suppress the ready hover chunks');
-    assert.equal(uploaded.size,3);
-    assert.equal(frame(),3,'both hover chunks appear in the same frame');
-  }finally{owner.dispose();}
+  for(const role of [hover,primary,secondary]){
+    const uploaded=new Set();let uploadsLeft=2;
+    const owner=createGlobeOutlineCache(THREE,{scene,packet,owners:[[0],[1],[0,1]],strokeOptions:{style:{width:1,color:'#ffffff'},
+      cameraUniforms:{},viewport:{},margin:{value:.5},multisampling:false},maxTextureSize:2048,orderForChunk:()=>6,
+      gpuPreparation:{prepare(mesh){
+        if(uploaded.has(mesh))return true;
+        if(uploadsLeft===0)return false;
+        uploadsLeft--;uploaded.add(mesh);return true;
+      }}});
+    const frame=(blocked=new Set())=>{
+      const stats={segments:0,ranges:0,visibleRanges:0,strokeDrawCalls:0,submittedSegments:0,directStrokeSegments:0};
+      owner.prepare(()=>()=>true,()=>0,stats,false,blocked);
+      owner.draw(blocked,stats);
+      return owner.stats().visibleChunks;
+    };
+    const sharedRole=()=>scene.children[0].material.uniforms.outlineRoles.value.image.data[2];
+    try{
+      owner.paint(new Map([[1,secondary]]),styles,'#ffffff');
+      assert.equal(frame(),2);
+      owner.paint(new Map([[1,secondary],[0,role]]),styles,'#ffffff');
+      uploadsLeft=1;
+      assert.equal(frame(),2,`a single ready chunk of role ${role} must remain hidden`);
+      assert.equal(sharedRole(),secondary);
+      assert.equal(uploaded.size,3);
+      uploadsLeft=1;
+      assert.equal(frame(new Set([0])),2,'a missing packet must still suppress the ready chunks');
+      assert.equal(uploaded.size,4);
+      assert.equal(frame(),4,'both chunks appear in the same frame');
+      assert.equal(sharedRole(),Math.max(role,secondary));
+      owner.paint(new Map([[1,secondary]]),styles,'#ffffff');
+      assert.equal(frame(),2,'clearing one selection removes only its outline');
+    }finally{owner.dispose();}
+  }
 });
 
 

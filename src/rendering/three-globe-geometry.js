@@ -674,7 +674,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     meshLedger.flush();
   }
   const outlineCache = new Map(),outlineKeys=new WeakMap();
-  let paintedOutlines = new Set(), hoverPacketsReady = true;
+  let paintedOutlines = new Map(), pendingOutlineSlots = new Set();
   function installOutlines(key, data, {slot = null, order = 0, count = 1} = {}) {
     if (outlineCache.has(key))return;
     const outline=createGlobeOutlineCache(THREE,{scene,...data,strokeOptions,maxTextureSize:maxPointTextureSize,
@@ -682,18 +682,18 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       residency,gpuFrameBudget,gpuPreparation,onReady:onOutlineReady,onResidencyChange:()=>{dirtyOutlineOwners.set(outline,key);}});
     outlineCache.set(key, outline);outlineKeys.set(outline,key);dirtyOutlineOwners.set(outline,key);
   }
-  function setOutlinePaint(requested, styles, color, hoverAdmitted) {
+  function setOutlinePaint(requested, styles, color, unadmittedSlots) {
     const targets = new Map();
-    hoverPacketsReady = hoverAdmitted;
+    pendingOutlineSlots = new Set(unadmittedSlots);
     for (const [key, roles] of requested) {
       const target = touchRenderCache(outlineCache, key);
       if(target)targets.set(target,roles);
-      else if([...roles.values()].includes(INTERACTION_ROLE_PRIORITY.hover))hoverPacketsReady=false;
+      else for(const [slot,code] of roles)if(code>=INTERACTION_ROLE_PRIORITY.hover)pendingOutlineSlots.add(slot);
     }
-    for(const target of paintedOutlines)if(!targets.has(target)){
+    for(const target of paintedOutlines.keys())if(!targets.has(target)){
       target.hide();dirtyOutlineOwners.set(target,outlineKeys.get(target));
     }
-    paintedOutlines = new Set([...targets].filter(([target, local]) => target.paint(local, styles, color)).map(([target]) => target));
+    paintedOutlines = new Map([...targets].filter(([target, local]) => target.paint(local, styles, color)));
     // The following outline allocations may reclaim standby memory.
     trimResidency();
   }
@@ -762,23 +762,26 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     return withoutGrid;
   }
   function updateOutlines(getCuller,stats,allow,residentOnly){
-    let hoverReady=hoverPacketsReady;
+    const blockedSlots=new Set(pendingOutlineSlots);
     const prepared=[];
-    for(const outline of paintedOutlines){
+    let progressed=false;
+    for(const [outline,roles] of paintedOutlines){
       if(!allow){outline.suppress();continue;}
       const before={...stats};
       try{
-        if(!outline.prepare(getCuller,strokePadding,stats,residentOnly))hoverReady=false;
+        if(outline.prepare(getCuller,strokePadding,stats,residentOnly,blockedSlots))progressed=true;
         prepared.push(outline);
       }catch(cause){
-        hoverReady=false;outline.suppress();Object.assign(stats,before);onOptionalError('outlines',cause);
+        for(const slot of roles.keys())blockedSlots.add(slot);
+        outline.suppress();Object.assign(stats,before);onOptionalError('outlines',cause);
       }
     }
     for(const outline of prepared){
       const before={...stats};
-      try{outline.draw(hoverReady,stats);}
+      try{outline.draw(blockedSlots,stats);}
       catch(cause){outline.suppress();Object.assign(stats,before);onOptionalError('outlines',cause);}
     }
+    if(progressed&&!residentOnly&&gpuFrameBudget.hasDeferred())onOutlineReady();
   }
   function dispose(){
     clearWorldGpu();cancelGpuActivations();clearLodStandby();publishedLodState=null;
@@ -824,6 +827,6 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     hasActivePhysical:parts=>activePhysical===parts,setPalette,setLayerVisibility,setLoadingMode,installGraticule,prepareGraticule,
     hasGraticule:()=>Boolean(graticule||graticulePacket),hasVisibleGraticule:()=>Boolean(graticule?.visible&&graticuleVisible),
     installOutlines,hasOutlines:key=>outlineCache.has(key),setOutlinePaint,update,updateOutlines,
-    suppressOutlines:()=>{for(const outline of paintedOutlines)outline.suppress();},
+    suppressOutlines:()=>{for(const outline of paintedOutlines.keys())outline.suppress();},
     trimResidency,hasPendingResidency:()=>meshLedger.hasDirty()||dirtyOutlineOwners.size>0,cacheStats,warmActive,restoreGpu:()=>{restorePending=true;clearWorldGpu();clearLodRetention();cancelGpuActivations();for(const entry of speculativeEntries.values())entry.prefetchReady=false;for(const outline of outlineCache.values())outline.restoreGpu();},dispose};
 }
