@@ -44,7 +44,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     onChanged:()=>{clearViewPlans();residencyDirty=true;}});
   const {baseSlots,baseTerritories,countryCount,slots,refs,labelsBySlot,
     requireTerritorial:requireTerritorialGeometry}=history;
-  const loadGate = createRenderLoadGate({concurrency:cacheBudget.concurrentLoads,byteBudget:cacheBudget.pendingBytes,residency,overflowAllowance:cacheBudget.pendingBytes});
+  // Cold fetches can overlap within the same pending-byte budget. Packet
+  // decoding retains its separate CPU admission limit.
+  const loadGate = createRenderLoadGate({concurrency:cacheBudget.startupConcurrentLoads,byteBudget:cacheBudget.pendingBytes,residency,overflowAllowance:cacheBudget.pendingBytes});
   const workScheduler = createGlobeWorkScheduler({maxConcurrent:globePacketWorkerCount(), residency});
   const hydroMetadataCache = createRenderPacketCache({byteBudget:16*1024*1024, entryLimit:1});
   let refreshHydroLedger = () => {};
@@ -372,10 +374,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     lookaheadView={camera:predicted,viewport:size,view:predicted.view};
     try{return work();}finally{lookaheadView=null;}
   }
-  // Overlap the first turn's horizon reserve with mandatory startup I/O.
-  // Only immutable offscreen packets are warmed. Ordinary admission owns
-  // the first visible date, GPU publication and all picking.
-  async function warmInitialNavigation(territories,identity,visibility,requiredCatalog){
+  // Warm the first turn's horizon reserve after the mandatory frame is drawn.
+  async function warmInitialNavigation(territories,identity,requiredCatalog){
     if(!camera||!viewport||disposed||lost||residency.isUnderPressure())return;
     const pose=camera,size=viewport,controller=startRequest('initial-navigation'),signal=controller.signal;
     let remaining=Math.min(globeNavigationMarginAllowance(cacheBudget),cacheBudget.neighborBytes);
@@ -392,8 +392,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       if(!selection||signal.aborted||!remaining)return;
       const {land,water}=atLookahead(pose,size,()=>{
         const lod=lookaheadPlanner.currentGeometryLod();
-        const territoryAt=p=>lookaheadPlanner.territorialPlan(territories,p,visibility,lod,selection);
-        const physicalAt=p=>lookaheadPlanner.physicalPlan(identity,p,visibility,lod,selection).rows;
+        const territoryAt=p=>lookaheadPlanner.territorialPlan(territories,p,null,lod,selection);
+        const physicalAt=p=>lookaheadPlanner.physicalPlan(identity,p,null,lod,selection).rows;
         const extra=(rows,exact,owner)=>rows.filter(row=>!globeChunkSetContains(exact,[row])&&owner.packetState(row)==='missing');
         return {land:extra(territoryAt(padding),territoryAt(0),territorialAssets),
           water:extra(physicalAt(padding),physicalAt(0),physicalAssets)};
@@ -405,7 +405,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       ]);
     }
     async function warmRing(padding){
-      const request=atLookahead(pose,size,()=>lookaheadPlanner.catalogRequest(territories,identity,visibility,padding));
+      const request=atLookahead(pose,size,()=>lookaheadPlanner.catalogRequest(territories,identity,null,padding));
       const selection=await catalog.warmSelection(request,signal,priority,claim);
       if(selection&&!signal.aborted&&ready)invalidate('three-navigation-catalog-ready');
       await warmPackets(selection,padding);
@@ -414,7 +414,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       const margins=planner.navigationMargins(),near=margins.at(-1),far=margins[1]??near;
       // Required pages already describe nearby offscreen packets. Start
       // those reads without waiting for the last optional catalog page.
-      await Promise.all([requiredCatalog.then(selection=>warmPackets(selection,near)),warmRing(near)]);
+      await Promise.all([warmPackets(requiredCatalog,near),warmRing(near)]);
       if(far!==near&&!signal.aborted&&remaining>0)await warmRing(far);
     }catch(cause){
       if(!signal.aborted&&!cause?.memoryPressure)reportOptionalError(cause,'첫 회전 주변 자료 준비 실패','PL-THREE-NAVIGATION-PREFETCH');
@@ -435,7 +435,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     onOptionalError:cause=>reportOptionalError(cause,'추가 지도 범위를 불러오지 못했습니다.','PL-THREE-CATALOG-PREFETCH'),invalidate});
   const requests={startRequest,requestCurrent,finishRequest,cancelRequest,has:name=>requestScopes.has(name),get:name=>requestScopes.get(name)};
   const geometry=createGlobeSceneGeometry({state,history,physicalResources:deps.physicalResources,territorialAssets,physicalAssets,planner,catalog,requests,viewFailures,paint,labelContent,
-    initialize,readGeneration:()=>generation,isDisposed:()=>disposed,readVisitEpoch:()=>visitEpoch,warmInitialNavigation,
+    initialize,readGeneration:()=>generation,isDisposed:()=>disposed,readVisitEpoch:()=>visitEpoch,
     readFrame:()=>({ready,acceptedTerritories,framePreserved,temporalPending:presentation.temporalPending(),publishedMonth,lastAdmission:drawing?.lastAdmission??null}),
     cancelNeighborPrefetch,recoverGeometryPressure,failMapPreparation,reportOptionalError,invalidate,
     onPickingChanged:()=>{pickingChanged=true;},onOutlineChanged:()=>outlines.invalidatePlan(),onRetentionChanged:()=>{residencyDirty=true;gpuLookahead.wake();}});
@@ -632,7 +632,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       covers:pose=>previewCoverage(pose,base,physical),pair:physical,base,lodEnabled,anchor:input.transitionAnchor()});
   }
   const drawing=createGlobeFrameRenderer({spec,state,geometry,planner,catalog,requests,paint,styles,outlines,labelFont,labelContent,presentation,input:{...input,isMoving:isNavigationMoving},metrics,residency,pressureRecovery,readLabelLimit:labelCandidateLimit,
-    optionalFaults,optionalWork,load,readContext:()=>({surface,camera,viewport,view,generation,contextRevision,lost,ready,error,disposed,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved}),
+    optionalFaults,optionalWork,load,readContext:()=>({surface,camera,viewport,view,generation,contextRevision,lost,ready,error,disposed,draftVisible,lastCamera,acceptedTerritories,acceptedPhysical,framePreserved,
+      initialCanvas:initialLoading&&!firstCanonicalFrame}),
     readOptionalBlocked:()=>optionalPressureBlocked,setOptionalBlocked:value=>{optionalPressureBlocked=value;},
     checkViewportFailure,initialViewInteractive,canRetainPublishedWorld,prepareResidentTransition,prepareNavigationRecovery,
     proveRecoveryTarget:(pose,base,physical)=>previewCoverage(pose,base,physical),onRecoveryDrawFailed:navigation.recoveryDrawFailed,bordersNeeded,reportError,reportOptionalError ,
@@ -711,7 +712,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       drawing.discard();
       if(!draw.worldBase||!draw.residentOnly)planChanged=geometry.publish(draw,first);
     })) {drawing.discard(); return false;}
-    if (!firstCanonicalFrame)firstCanonicalFrame=true;
+    const firstCanonical = !firstCanonicalFrame;
+    firstCanonicalFrame = true;
+    if(firstCanonical)loadGate.setConcurrency(cacheBudget.concurrentLoads);
     firstMapAt??=performance.now();worldDisplayed=draw.worldBase===true;
     drawing.releaseTemporalWorld();
     const motion=navigation.accept(draw.camera);
@@ -745,6 +748,8 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     if (first) {
       optionalWork('metrics',()=>metrics.publish());
       notify('ready','지도 표시 준비 완료');invalidate('three-adjacent-viewport-chunks');
+      if(firstCanonical&&catalog.active.key)warmInitialNavigation(draw.territories,draw.physical.spec.identity,catalog.active)
+        .catch(cause=>reportOptionalError(cause,'첫 회전 주변 자료 준비 실패','PL-THREE-NAVIGATION-PREFETCH'));
     } else if (lastFailureCode&&!error) {
       lastFailureCode=null;failedViewport=null;notify('ready','지도 표시 준비 완료');
     }

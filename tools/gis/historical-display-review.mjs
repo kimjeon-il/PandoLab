@@ -1011,6 +1011,17 @@ export function assertHistoricalCompiledChanges(next,previous,{readDisplayEviden
    assertHistoricalLsibCompiledDisplay({next,previous,binding,geometry,geometryDigest,claim:historicalLsib,readDisplayEvidence,oldGeometries});
    checked++;continue;
   }
+  const qu=version?.historicalProvenance?.quaraiTopologyRepair;
+  if(qu&&qu.geometryRef?.id===binding.geometryRef.id){
+   const prior=binding.validFrom==='1822-09-07'&&binding.validTo===null&&next.entityId==='BRA'&&binding.sourceVersionId==='state:BRA:natural-earth-5.1.1'&&previousBindings.find(b=>b.validFrom===binding.validFrom&&b.validTo===binding.validTo&&b.sourceVersionId===binding.sourceVersionId&&b.geometryRef.id==='historical-world:8e9e897a2a0ab32da553f8840fb6ba4195ba586dd90192d5ced2de2aadcb5c7d'&&isDeepStrictEqual(b.geometryRef,qu.previousGeometryRef));
+   const old=prior&&oldGeometries.get(prior.geometryRef.id+':'+prior.geometryRef.version)?.geojson;
+   if(!old||old.type!=='MultiPolygon'||old.coordinates.length!==44||!isDeepStrictEqual(binding.geometryRef,qu.geometryRef))throw Error('Quarai topology repair: mismatched preimage');
+   const expected=structuredClone(old),a=expected.coordinates[0][0],p=expected.coordinates[43],r=p[0];
+   if(p.length!==1||r.length!==5||!isDeepStrictEqual(a[0],[-57.602793,-30.190517])||!isDeepStrictEqual(a.slice(0,2),[r[3],r[2]])||!isDeepStrictEqual(r[0],r[4]))throw Error('Quarai topology repair: invalid shared edge');
+   expected.coordinates[0][0]=[a[0],r[0],r[1],...a.slice(1)];expected.coordinates.splice(43,1);
+   if(!isDeepStrictEqual(expected,geometry.geojson))throw Error('Quarai topology repair: external coordinates changed');
+   checked++;continue;
+  }
   const lsib=version.historicalProvenance?.lsibDisplay?.find(r=>r.validFrom===binding.validFrom&&r.validTo===binding.validTo);
   if(lsib){
    assertLsibCompiledDisplay({next,previous,binding,geometry,geometryDigest,claim:lsib,readDisplayEvidence,oldGeometries});

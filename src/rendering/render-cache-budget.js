@@ -12,6 +12,7 @@ export function renderCacheBudget(deviceMemory = globalThis.navigator?.deviceMem
   const isLowMemory = hasMemoryHint && ram <= 2;
   const isMediumMemory = hasMemoryHint && ram <= 4;
   const factor = isLowMemory ? 0.375 : isMediumMemory ? 0.625 : 1;
+  const concurrentLoads = isLowMemory ? 2 : 4;
   return Object.freeze({
     hydroBytes:Math.round(64*MiB*factor),
     historicalCpuBytes:Math.round(96*MiB*factor),
@@ -24,7 +25,8 @@ export function renderCacheBudget(deviceMemory = globalThis.navigator?.deviceMem
     persistenceBytes:Math.round(16*MiB*factor),
     neighborBytes:Math.round(12*MiB*factor),
     borderBatchBytes:Math.round(8*MiB*factor),
-    concurrentLoads:hasMemoryHint&&ram<=2?2:4,
+    concurrentLoads,
+    startupConcurrentLoads:hasMemoryHint&&ram>=8?8:concurrentLoads,
   });
 }
 
@@ -540,10 +542,17 @@ export function createRenderLoadGate({concurrency, byteBudget, residency = null,
       return combine(results);
     });
   }
+  function setConcurrency(limit) {
+    if (!Number.isInteger(limit)||limit<1)throw new RangeError('Invalid render load concurrency');
+    if (limit===concurrency)return;
+    // Existing transfers hold their slots and reservations until completion.
+    concurrency=limit;
+    schedule();
+  }
   function onIdle(callback) {idleListeners.add(callback); if (!active&&!queue.length&&!bytes)schedule(); return () => idleListeners.delete(callback);}
   function dispose() {
     closed = true; off?.(); idleListeners.clear();
     pending.rejectAll(new DOMException('Render load gate closed','AbortError'));
   }
-  return Object.freeze({run, runBatch, onIdle, dispose, stats:() => ({active, foreground, speculative, queued:queue.length, reservedBytes:bytes, peakBytes, peakActive, bypasses, pressureSkips, handoffs, byteBudget, concurrency})});
+  return Object.freeze({run, runBatch, setConcurrency, onIdle, dispose, stats:() => ({active, foreground, speculative, queued:queue.length, reservedBytes:bytes, peakBytes, peakActive, bypasses, pressureSkips, handoffs, byteBudget, concurrency})});
 }

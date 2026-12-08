@@ -423,16 +423,28 @@ test('Viewer view storage keeps the revision-scoped view and project-scoped came
  assert.equal(await owner.readCamera(),null);
 });
 
-test('Viewer loading notice owns one accessible retry button',async()=>{
+test('Viewer loading notice is replaced by one accessible retry action on error',async()=>{
  const {presentViewerLoadStatus}=await import('../../src/app/viewer-load-status.js');
- const attributes={},children=[];let retries=0;
- const element={ownerDocument:{createElement:()=>({addEventListener:(type,fn)=>{assert.equal(type,'click');children.push(fn);}})},
-  setAttribute:(key,value)=>{attributes[key]=value;},appendChild:button=>{assert.equal(button.type,'button');}};
+ const attributes={},classes=new Set(),label={};
+ const classList={add:(...values)=>values.forEach(value=>classes.add(value)),remove:(...values)=>values.forEach(value=>classes.delete(value))};
+ let click,retries=0;
+ const action={addEventListener:(type,handler)=>{assert.equal(type,'click');assert.equal(click,undefined);click=handler;}};
+ const notice={classList,dataset:{},querySelector:()=>label,
+   setAttribute:(key,value)=>{attributes[key]=value;},removeAttribute:key=>{delete attributes[key];}};
+ const nodes={actionStatus:notice,notificationActionBtn:action};
+ const element={hidden:true,ownerDocument:{body:{classList},getElementById:id=>nodes[id]}};
+ presentViewerLoadStatus(element,'loading',{loading:true});
+ assert.equal(element.hidden,false);
+ assert.equal(element.textContent,'loading');
  presentViewerLoadStatus(element,'retry',{error:true,retry:()=>retries++});
- assert.equal(attributes.role,'alert');assert.equal(children.length,1);
- children[0]();assert.equal(retries,1);
- presentViewerLoadStatus(element,'loading');
- assert.equal(attributes.role,'status');
+ assert.equal(element.hidden,true);
+ assert.equal(attributes.role,'alert');
+ assert.equal(action.hidden,false);
+ assert.equal(action.textContent,'다시 시도');
+ click();await Promise.resolve();assert.equal(retries,1);
+ presentViewerLoadStatus(element,'ready');
+ assert.equal(action.hidden,true);
+ assert.equal(element.hidden,true);
 });
 
 test('distribution hierarchy normalization shares the compiled Core reference graph',async()=>{
