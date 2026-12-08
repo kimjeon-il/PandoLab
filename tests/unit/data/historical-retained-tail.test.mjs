@@ -22,5 +22,3 @@ assert.throws(()=>run({mutate:x=>x.sourceBindings[1].geometryRef=after}),/Histor
 assert.throws(()=>run({mutate:x=>x.sourceBindings[1].validFrom='2011-07-10'}),/Historical LSIB/);
 assert.throws(()=>run({mutate:x=>x.sourceBindings[1].objectRef.id='OTHER'}),/Historical LSIB/);
 assert.throws(()=>run({receipt:null}),/Historical LSIB/);
-
-
