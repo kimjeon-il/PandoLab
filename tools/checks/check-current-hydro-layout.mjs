@@ -89,7 +89,7 @@ export function verifyPackedIndex(manifest,packed){
 export async function auditLayout(root,{allowRetired=false}={}) {
   root=resolve(root);
   const project=validateMapProjectManifest(JSON.parse(readFileSync(inside(root,mapProjectManifestSourcePath('default-world')),'utf8')));
-  const webPath=mapProjectResourcePath(project,'rivers');
+  const webPath=mapProjectResourcePath(project,'lakes');
   const manifestPath=inside(root,webPath),dir=dirname(manifestPath);
   const manifestBuffer=readFileSync(manifestPath),manifest=JSON.parse(manifestBuffer);
   const roles=manifestRoles(manifest),packed=readFileSync(inside(dir,manifest.container.url));

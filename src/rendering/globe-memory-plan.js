@@ -29,7 +29,7 @@ function primitiveCount(row,kind) {
 const rowCosts=new WeakMap(), planCosts=new WeakMap(),transitionKeys=new WeakMap();
 export function estimateGlobeChunkCost(row) {
   const prior=rowCosts.get(row); if (prior)return prior;
-  const kind=row.kind==='stroke'||['border','river','detail','outline','graticule'].includes(row.role)?'stroke':'mesh';
+  const kind=row.kind==='stroke'||['border','outline','graticule'].includes(row.role)?'stroke':'mesh';
   const count=primitiveCount(row,kind);
   const decoded=Math.max(0,Number(row.spec?.decodedBytes)||0);
   // CPU packet + spatial tree + immutable GPU storage.
@@ -141,19 +141,23 @@ export function createGlobePressureRecovery({now=()=>globalThis.performance?.now
     stats:()=>({active,attempts,reason,retryAt})});
 }
 
-// Only selection outlines are optional. Every eligible river, including
-// detail, is already part of required geometry in the physical plan.
-export function admitGlobeOutlines(rows,{required,limits,resident=()=>false}){
+export function admitGlobeOutlines(rows,{required,limits,resident=()=>false,groups=rows.map(row=>[row])}){
   const kept=new Set(rows.filter(resident));
   // Existing outline packets already occupy memory. Estimates may prevent
   // new preparation, never withdraw resident outlines merely to fit a plan.
   let used=[...kept].reduce((sum,row)=>sum+estimateGlobeChunkCost(row).bytes,0);
   const available=Math.max(0,limits.bytes-required.bytes);
-  for(const row of rows){
-    if(kept.has(row))continue;
-    const {bytes}=estimateGlobeChunkCost(row);
-    if(!Number.isFinite(bytes)||bytes<0||used+bytes>available)continue;
-    kept.add(row);used+=bytes;
+  // An outline owner can share packets with another owner. Charge only
+  // missing packets and reserve them together before starting the group.
+  for(const group of groups){
+    const missing=[...new Set(group)].filter(row=>!kept.has(row));
+    if(!missing.length)continue;
+    const costs=missing.map(row=>estimateGlobeChunkCost(row).bytes);
+    if(costs.some(bytes=>!Number.isFinite(bytes)||bytes<0))continue;
+    const bytes=costs.reduce((sum,cost)=>sum+cost,0);
+    if(used+bytes>available)continue;
+    for(const row of missing)kept.add(row);
+    used+=bytes;
   }
   return rows.filter(row=>kept.has(row));
 }

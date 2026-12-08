@@ -1,4 +1,3 @@
-import { globeStrokePoint } from './globe-mesh.js';
 import { globePrimitiveOwner } from './globe-spatial-partition.js';
 
 /** A sparse hierarchy is shared with GPU selection; no fixed 32^3 table or
@@ -36,36 +35,6 @@ function intersects(mesh, first, ray) {
   return t>=start-1e-12&&t<end;
 }
 
-
-const pointSegmentDistance = ([x, y], [[ax, ay], [bx, by]]) => {
-  const dx = bx-ax, dy = by-ay, fraction = Math.min(1, Math.max(0, ((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy||1)));
-  return Math.hypot(x-ax-dx*fraction, y-ay-dy*fraction);
-};
-
-// A tolerance rectangle is four perspective half-spaces. Bounding a stroke
-// by its chord includes the endpoints clipped by the renderer at the horizon.
-export function globeStrokePickPredicate(camera, point, tolerance = 5) {
-  const {frame:{eye, right, up, forward, focal, center}} = camera;
-  const [x, y] = point, planes = [];
-  const plane = (axis, sign, slope) => {
-    const n = axis.map((v, i) => sign*v+slope*forward[i]);
-    planes.push([n, n[0]*eye[0]+n[1]*eye[1]+n[2]*eye[2]]);
-  };
-  plane(right, 1, (center[0]-x+tolerance)/focal);
-  plane(right, -1, (x+tolerance-center[0])/focal);
-  plane(up, 1, (y+tolerance-center[1])/focal);
-  plane(up, -1, (center[1]-y+tolerance)/focal);
-  planes.push([forward, forward[0]*eye[0]+forward[1]*eye[1]+forward[2]*eye[2]]);
-  const epsilon = 1e-10*(1+Math.hypot(...eye));
-  return (bounds, at = 0) => {
-    for (const [normal, offset] of planes) {
-      let maximum = 0;
-      for (let axis = 0; axis<3; axis++)maximum+=normal[axis]*bounds[at+axis+(normal[axis]>=0?3:0)];
-      if (maximum<offset-epsilon)return false;
-    }
-    return true;
-  };
-}
 
 /** A single budget spans all packets for one accepted-frame pick. Yield to
   * the browser task queue, not a microtask, so new pointer events and
@@ -112,21 +81,6 @@ export async function pickGlobeSlotsCooperative(mesh, index, ray, visible = () =
   }
   budget.check(); return [...hits].sort((a, b) => b-a);
 }
-export async function pickGlobeStrokeSlotsCooperative(packet, index, camera, point, tolerance = 5,
-  {predicate = globeStrokePickPredicate(camera, point, tolerance), budget = createGlobePickBudget()} = {}) {
-  budget.check(); const hits = new Map();
-  for (const segment of globePickCandidates(index, predicate)) {
-    const pause = budget.step(); if (pause)await pause;
-    if (segment<0)continue;
-    const slot = packet.ownerGroups[segment];
-    const line = camera.projectStroke(globeStrokePoint(packet, segment, 0), globeStrokePoint(packet, segment, 1));
-    if (!line)continue;
-    const distance = pointSegmentDistance(point, line);
-    if (distance<=tolerance&&distance<(hits.get(slot)??Infinity))hits.set(slot, distance);
-  }
-  budget.check(); return [...hits].sort((a, b) => a[1]-b[1]).map(([slot]) => slot);
-}
-
 /** Broad phase across active packets. Median splitting on actual bound
   * centres keeps disjoint water/territory packets out of the query entirely. */
 export function createGlobePacketIndex(rows, boundsOf) {

@@ -19,8 +19,8 @@ export function createGlobePresentationSync({state,readPreferences,readActiveSlo
       }
       paint.markCountryRoles(); labelContent.invalidate({countries:false, places:false});
     }
-    if (!old||old.lakes!==next.lakes||old.rivers!==next.rivers||old.hydroItems!==next.hydroItems||old.hydroLayers!==next.hydroLayers||old.builtinHydro!==next.builtinHydro)paint.markHydroInputs();
-    if (!old||old.borders!==next.borders||old.lakes!==next.lakes||old.rivers!==next.rivers||old.objects!==next.objects) {
+    if (!old||old.lakes!==next.lakes||old.hydroItems!==next.hydroItems||old.hydroLayers!==next.hydroLayers||old.builtinHydro!==next.builtinHydro)paint.markHydroInputs();
+    if (!old||old.borders!==next.borders||old.lakes!==next.lakes||old.objects!==next.objects) {
       paint.markLayers(); paint.markPalette();
     }
     if (!old||old.names!==next.names||old.nameItems!==next.nameItems||old.countryLabelSettings!==next.countryLabelSettings||old.nativeNames!==next.nativeNames)

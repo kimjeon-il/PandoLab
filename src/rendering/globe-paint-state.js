@@ -32,9 +32,11 @@ export function createGlobePaintState({
   }
   function setInteractionStyle(value) {
     const next = globeInteractionStyles(value);
-    if (globeRoleStyleKey(roleStyles,'fill')!==globeRoleStyleKey(next,'fill'))countryEmphasisDirty = paintDirty = true;
+    if (globeRoleStyleKey(roleStyles,'fill')!==globeRoleStyleKey(next,'fill')) {
+      countryEmphasisDirty = true;
+      markHydroStyle();
+    }
     if (globeRoleStyleKey(roleStyles,'outline')!==globeRoleStyleKey(next,'outline'))onOutlineRolesChanged();
-    if (globeRoleStyleKey(roleStyles,'hydro')!==globeRoleStyleKey(next,'hydro'))markHydroStyle();
     if (Boolean(style)!==Boolean(value)) {markCountryRoles(); markHydroRoles();}
     style = value; roleStyles = next;
   }
@@ -96,7 +98,7 @@ export function createGlobePaintState({
     }
     if (hydroStyleDirty) {surface.setHydroPaint(hydroRoles, waterRoles, roleStyles, style?.selection.color); hydroStyleDirty = false;}
     if (layerPaintDirty) {
-      for (const layer of ['lakes','rivers'])surface.setLayerVisibility(layer, state.layerVisibility[layer]!==false);
+      surface.setLayerVisibility('lakes',state.layerVisibility.lakes!==false);
       surface.setLayerVisibility('borders', bordersNeeded()); layerPaintDirty = false;
     }
     paintDirty = fullPaintDirty = countryEmphasisDirty = false;

@@ -81,7 +81,11 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     geometry.setPalette(next);
     palette=next;
   }
-  function restoreCountryPaint(){gpuFrameBudget.resetTiming();deferredSize.restore();gpuCamera=cullingCamera=null;cullers.clear();gpuPreparation.restore();geometry.restoreGpu();paint.restore();loadingStarted=null;labels.restoreTextures();}
+  function restoreCountryPaint(){
+    renderer.setClearColor(palette.ocean);
+    gpuFrameBudget.resetTiming();deferredSize.restore();gpuCamera=cullingCamera=null;cullers.clear();
+    gpuPreparation.restore();geometry.restoreGpu();paint.restore();loadingStarted=null;labels.restoreTextures();
+  }
   const reducedMotion=()=>globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches===true;
   function releaseInitialGlobe(){
     geometry.setLoadingMode(false);paint.releaseLoadingPaint();loadingStarted=null;

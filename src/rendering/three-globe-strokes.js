@@ -1,20 +1,6 @@
 import { createGlobeDataTexture, createGlobeMesh } from './globe-gpu-resources.js';
 import { globeDrawRangeStarts } from './globe-spatial-partition.js';
 
-export const hydroStyleLookup=`
-  uniform sampler2D hydroRoles;
-  uniform vec2 hydroSize;
-  uniform vec3 hydroStyles[5];
-  uniform vec3 hydroTint;
-  uniform bool hasHydroHighlight;
-  vec3 hydroStyle(float slot){
-    if (!hasHydroHighlight) return vec3(0.0);
-    vec2 pixel = vec2(mod(slot, hydroSize.x), floor(slot / hydroSize.x));
-    float code = texture2D(hydroRoles, (pixel + 0.5) / hydroSize).r;
-    return hydroStyles[int(code * 255.0 + 0.5)];
-  }
-`;
-
 const vertexShader = `
   #ifdef DIRECT_ENDPOINTS
     attribute vec3 start,startLow,end,endLow;
@@ -38,10 +24,7 @@ const vertexShader = `
   uniform vec3 eyeHigh, eyeLow;
   uniform mat3 viewRotation;
   uniform vec2 viewport;
-  uniform float radius, margin, zoom, minZoom;
-  #ifdef WIDTH_PROFILE
-    attribute float sourceWidth;
-  #endif
+  uniform float radius, margin;
   #ifdef BORDER_OWNERS
     attribute float ownerGroup;
     uniform sampler2D borderVisibility;
@@ -55,12 +38,6 @@ const vertexShader = `
     uniform vec2 outlineRoleSize;
     varying float strokeAlpha;
   #endif
-  #ifdef RIVER_PALETTE
-    attribute float ownerGroup;
-    uniform vec3 strokeColor;
-    varying vec3 riverPaint;
-    ${hydroStyleLookup}
-  #endif
   varying vec2 strokePoint;
   varying float strokeLength;
   varying float strokeRadius;
@@ -69,15 +46,11 @@ const vertexShader = `
     strokeLength = 0.0;
     strokeRadius = radius;
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
-    if (zoom < minZoom) return;
     #ifdef BORDER_OWNERS
       if(ownerGroup >= 0.0 && ownerGroup < borderCount) {
         vec2 pixel = vec2(mod(ownerGroup,borderSize.x),floor(ownerGroup/borderSize.x));
         if(texture2D(borderVisibility,(pixel+0.5)/borderSize).r < 0.5) return;
       }
-    #endif
-    #ifdef WIDTH_PROFILE
-      strokeRadius *= mix(sourceWidth, max(1.5, sourceWidth), clamp(4.0 - zoom, 0.0, 1.0));
     #endif
     #ifdef OUTLINE_OWNERS
       vec2 ownerPixel = vec2(mod(ownerGroup,outlineRoleSize.x),floor(ownerGroup/outlineRoleSize.x));
@@ -87,11 +60,6 @@ const vertexShader = `
       strokeRadius = style.x;
       strokeAlpha = style.y;
       if (strokeRadius <= 0.0 || strokeAlpha <= 0.0) return;
-    #endif
-    #ifdef RIVER_PALETTE
-      vec3 hydro = hydroStyle(ownerGroup);
-      strokeRadius = max(strokeRadius, hydro.x * 0.5 * step(0.001, hydro.y));
-      riverPaint = mix(strokeColor, hydroTint, hydro.y);
     #endif
     #ifndef DIRECT_ENDPOINTS
       vec3 start,startLow,end,endLow;
@@ -129,9 +97,6 @@ const fragmentShader = `
   #ifdef OUTLINE_OWNERS
     varying float strokeAlpha;
   #endif
-  #ifdef RIVER_PALETTE
-    varying vec3 riverPaint;
-  #endif
   void main() {
     float past = max(0.0, max(-strokePoint.x, strokePoint.x - strokeLength));
     float distance = length(vec2(past, strokePoint.y));
@@ -140,11 +105,7 @@ const fragmentShader = `
       coverage *= strokeAlpha;
     #endif
     if (coverage <= 0.0) discard;
-    #ifdef RIVER_PALETTE
-      gl_FragColor = vec4(riverPaint, coverage);
-    #else
-      gl_FragColor = vec4(strokeColor, coverage * strokeOpacity);
-    #endif
+    gl_FragColor = vec4(strokeColor, coverage * strokeOpacity);
     #include <colorspace_fragment>
   }
 `;
@@ -161,7 +122,7 @@ export function createGlobeStrokePointTexture(THREE, points, maxTextureSize) {
   return {texture, bytes:data.byteLength, uniforms:{pointCoordinates:{value:texture}, pointTextureWidth:{value:width}, pointTextureMask:{value:width-1}, pointTextureShift:{value:shift}}};
 }
 
-export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, viewport, margin, multisampling, order, minZoom = -2, outlineUniforms, hydroUniforms, borderUniforms, pointUniforms, sharedMaterial, sharedQuad }) {
+export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, viewport, margin, multisampling, order, outlineUniforms, borderUniforms, pointUniforms, sharedMaterial, sharedQuad }) {
   const geometry = new THREE.InstancedBufferGeometry();
   geometry.setAttribute('position',sharedQuad?.position??new THREE.BufferAttribute(Float32Array.of(0,-1,0,1,-1,0,0,1,0,1,1,0),3));
   geometry.setIndex(sharedQuad?.index??[0,1,2,2,1,3]);
@@ -173,16 +134,15 @@ export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, 
     endpoints.gpuType = THREE.IntType;
     geometry.setAttribute('endpointIndices', endpoints);
   }
-  if (packet.widths.length) geometry.setAttribute('sourceWidth', new THREE.InstancedBufferAttribute(packet.widths, 1));
-  if (outlineUniforms||hydroUniforms||borderUniforms) geometry.setAttribute('ownerGroup', new THREE.InstancedBufferAttribute(packet.ownerGroups, 1));
+  if (outlineUniforms||borderUniforms) geometry.setAttribute('ownerGroup', new THREE.InstancedBufferAttribute(packet.ownerGroups, 1));
   geometry.instanceCount = packet.count;
   const material = sharedMaterial??new THREE.ShaderMaterial({ vertexShader, fragmentShader,
     depthTest: false, depthWrite: false, alphaToCoverage: multisampling, transparent: !multisampling,
-    defines: { ...(direct?{DIRECT_ENDPOINTS:1}:{}), ...(packet.widths.length?{WIDTH_PROFILE:1}:{}), ...(outlineUniforms?{OUTLINE_OWNERS:1}:{}),
-      ...(hydroUniforms?{RIVER_PALETTE:1}:{}), ...(borderUniforms?{BORDER_OWNERS:1}:{}) },
-    uniforms: { ...cameraUniforms, viewport, margin, minZoom: { value: minZoom },
+    defines: { ...(direct?{DIRECT_ENDPOINTS:1}:{}), ...(outlineUniforms?{OUTLINE_OWNERS:1}:{}),
+      ...(borderUniforms?{BORDER_OWNERS:1}:{}) },
+    uniforms: { ...cameraUniforms, viewport, margin,
       radius: { value: style.width / 2 }, strokeColor: { value: new THREE.Color(style.color) },
-      strokeOpacity:{value:style.opacity??1}, ...pointUniforms, ...outlineUniforms, ...hydroUniforms, ...borderUniforms } });
+      strokeOpacity:{value:style.opacity??1}, ...pointUniforms, ...outlineUniforms, ...borderUniforms } });
   return createGlobeMesh(THREE, geometry, material, order);
 }
 
@@ -193,11 +153,11 @@ export function createGlobeStrokeBatch(THREE,options){
   let sharedQuad=null;
   const materials=[];
   return (packet,pointUniforms,borderUniforms)=>{
-    const direct=Boolean(packet.start),widths=Boolean(packet.widths.length);
-    let compatible=materials.find(row=>row.direct===direct&&row.widths===widths&&row.pointUniforms===pointUniforms&&row.borderUniforms===borderUniforms);
+    const direct=Boolean(packet.start);
+    let compatible=materials.find(row=>row.direct===direct&&row.pointUniforms===pointUniforms&&row.borderUniforms===borderUniforms);
     const mesh=createThreeGlobeStrokes(THREE,{...options,packet,pointUniforms,borderUniforms,sharedQuad,sharedMaterial:compatible?.material});
     sharedQuad??={position:mesh.geometry.getAttribute('position'),index:mesh.geometry.index};
-    if(!compatible)materials.push({direct,widths,pointUniforms,borderUniforms,material:mesh.material});
+    if(!compatible)materials.push({direct,pointUniforms,borderUniforms,material:mesh.material});
     return mesh;
   };
 }

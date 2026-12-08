@@ -45,7 +45,7 @@ function errorFallback(value) {
   if (/자동저장.*(?:실패|못)/u.test(value)) return '자동저장 실패';
   if (/파일.*(?:불러오지 못|열 수 없|형식)/u.test(value)) return '파일을 불러오지 못했습니다';
   if (/GIS|GeoJSON|GeoPackage/u.test(value)) return 'GIS 작업 오류';
-  if (/강·호수|수계/u.test(value)) return '강·호수 작업 오류';
+  if (/호수|수계/u.test(value)) return '호수 작업 오류';
   if (/영토 조각/u.test(value)) return '영토 조각 오류';
   if (/선택 영역|선택 범위/u.test(value)) return '선택 영역 오류';
   if (/국경/u.test(value)) return '국경 편집 오류';

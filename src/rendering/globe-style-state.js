@@ -9,7 +9,7 @@ export function globeInteractionStyles(style) {
 }
 export function globeRoleStyleKey(rows, kind) {
   return JSON.stringify(rows.map(row => kind==='fill'?[row?.color, row?.fillAlpha??0]:
-    kind==='outline'?[row?.color, row?.width??0, row?.alpha??0]:[row?.color, row?.width??0, row?.alpha??0, row?.fillAlpha??0]));
+    [row?.color, row?.width??0, row?.alpha??0]));
 }
 export function globeInteractionRoles(selection, candidates = []) {
   const domains = {territorial:new Map(), hydro:new Map()};
@@ -46,7 +46,7 @@ export function createGlobePresentationInputReader() {
       objects:visibility.objects!==false, objectItems:snap('objects', items.objects), objectStyles:snap('country-colors', styles.objectStyles, territoryColors),
       colors:layerStyle(styles,'objects').colorVisible!==false,
       borders:visibility.objects!==false&&layerStyle(styles,'objects').boundaryVisible!==false,
-      lakes:visibility.lakes!==false, rivers:visibility.rivers!==false, hydroItems:snap('hydro', items.hydro),
+      lakes:visibility.lakes!==false, hydroItems:snap('hydro', items.hydro),
       hydroLayers:snap('hydro-layers', state.physicalSettings?.hydroLayers), builtinHydro:state.resourceCapabilities?.builtinHydro!==false,
       names:territorialNamesVisible(state), nameItems:snap('object-labels', items.objectLabels),
       places:visibility.labels!==false, placeItems:snap('places', items.labels), builtinPlaces:state.resourceCapabilities?.builtinPlaces!==false,

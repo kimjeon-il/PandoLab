@@ -5,7 +5,6 @@ const ICON_REGISTRY = Object.freeze({
   territory: 'icon-territory',
   distribution: 'icon-language',
   place: 'icon-place',
-  river: 'icon-river',
   lake: 'icon-lake',
   map: 'icon-map',
   focus: 'icon-focus-target',

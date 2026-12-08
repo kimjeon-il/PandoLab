@@ -101,23 +101,23 @@ export function decodeGlobeMesh(buffer) {
 }
 
 /** Retain the exact high/low coordinate bits and two point IDs per stroke.
- * The published indexed packet is also the CPU picking representation.
+ * The third header word is reserved and stays zero for border/outline assets.
  */
 export function decodeGlobeStrokes(buffer) {
   const fail = () => {throw Error('Invalid globe stroke packet');};
   if (!(buffer instanceof ArrayBuffer)||buffer.byteLength<INDEXED_GLOBE_STROKE_HEADER_BYTES)fail();
   const header = new DataView(buffer);
   if (header.getUint32(0, true)!==INDEXED_GLOBE_STROKE_MAGIC)fail();
-  const count = header.getUint32(4, true), widthCount = header.getUint32(8, true),
+  const count = header.getUint32(4, true), reserved = header.getUint32(8, true),
     ownerCount = header.getUint32(12, true), pointCount = header.getUint32(16, true);
   const pointOffset = INDEXED_GLOBE_STROKE_HEADER_BYTES, indexOffset = pointOffset+pointCount*24,
-    widthOffset = indexOffset+count*8, ownerOffset = widthOffset+widthCount*4;
-  if ((widthCount!==0&&widthCount!==count)||(ownerCount!==0&&ownerCount!==count)||
+    ownerOffset = indexOffset+count*8;
+  if (reserved!==0||(ownerCount!==0&&ownerCount!==count)||
     pointCount>count*2||(count>0&&pointCount===0)||ownerOffset+ownerCount*2!==buffer.byteLength)fail();
   const points = new Float32Array(buffer, pointOffset, pointCount*6),
     endpointIndices = new Uint32Array(buffer, indexOffset, count*2);
   if (endpointIndices.some(index => index>=pointCount))fail();
-  return Object.freeze({count, points, endpointIndices, widths:new Float32Array(buffer, widthOffset, widthCount),
+  return Object.freeze({count, points, endpointIndices,
     ownerGroups:new Uint16Array(buffer, ownerOffset, ownerCount)});
 }
 
@@ -165,14 +165,13 @@ export function createGlobeStrokePointTable(maxPoints) {
  return Object.freeze({intern, finish:() => new Float32Array(points.slice(0, count*6).buffer)});
 }
 
-export function encodeIndexedGlobeStrokes({count, points, endpointIndices, widths, ownerGroups}) {
+export function encodeIndexedGlobeStrokes({count, points, endpointIndices, ownerGroups}) {
  const pointOffset = INDEXED_GLOBE_STROKE_HEADER_BYTES, indexOffset = pointOffset+points.byteLength,
-  widthOffset = indexOffset+endpointIndices.byteLength, ownerOffset = widthOffset+widths.byteLength;
+  ownerOffset = indexOffset+endpointIndices.byteLength;
  const buffer = new ArrayBuffer(ownerOffset+ownerGroups.byteLength), header = new DataView(buffer);
- [INDEXED_GLOBE_STROKE_MAGIC, count, widths.length, ownerGroups.length, points.length/6].forEach((value,index)=>header.setUint32(index*4,value,true));
+ [INDEXED_GLOBE_STROKE_MAGIC, count, 0, ownerGroups.length, points.length/6].forEach((value,index)=>header.setUint32(index*4,value,true));
  new Uint32Array(buffer, pointOffset, points.length).set(new Uint32Array(points.buffer, points.byteOffset, points.length));
  new Uint32Array(buffer, indexOffset, endpointIndices.length).set(endpointIndices);
- new Float32Array(buffer, widthOffset, widths.length).set(widths);
  new Uint16Array(buffer, ownerOffset, ownerGroups.length).set(ownerGroups);
  return buffer;
 }
@@ -181,26 +180,24 @@ export function encodeIndexedGlobeStrokes({count, points, endpointIndices, width
  * input live; no retained raw group packet cache or cloned spatial trees. */
 export function createGlobeStrokeBatchBuilder(maxPoints) {
  const table = createGlobeStrokePointTable(maxPoints);
- let count = 0, capacity = 0, hasWidths = null, hasOwners = null, finished = false;
- let endpointIndices = new Uint32Array(), widths = new Float32Array(), ownerGroups = new Uint16Array();
+ let count = 0, capacity = 0, hasOwners = null, finished = false;
+ let endpointIndices = new Uint32Array(), ownerGroups = new Uint16Array();
  function append(packet) {
   if (finished)throw Error('Globe stroke builder already finished');
   if (!packet.count)return;
-  const useWidths = Boolean(packet.widths.length), useOwners = Boolean(packet.ownerGroups.length);
-  if (hasWidths!==null&&(useWidths!==hasWidths||useOwners!==hasOwners))throw Error('Incompatible globe stroke packet attributes');
-  hasWidths = useWidths; hasOwners = useOwners;
+  const useOwners = Boolean(packet.ownerGroups.length);
+  if (hasOwners!==null&&useOwners!==hasOwners)throw Error('Incompatible globe stroke packet attributes');
+  hasOwners = useOwners;
   const needed = count+packet.count;
   if (needed>capacity) {
    capacity = Math.max(needed, Math.ceil(capacity*1.5), 32);
    const next = new Uint32Array(capacity*2); next.set(endpointIndices); endpointIndices = next;
-   if (hasWidths) {const next = new Float32Array(capacity); next.set(widths); widths = next;}
    if (hasOwners) {const next = new Uint16Array(capacity); next.set(ownerGroups); ownerGroups = next;}
   }
   const words = new Uint32Array(packet.points.buffer, packet.points.byteOffset, packet.points.length);
   const remap = new Uint32Array(packet.points.length/6);
   for (let i = 0; i<remap.length; i++)remap[i] = table.intern(words, i*6);
   for (let i = 0; i<packet.endpointIndices.length; i++)endpointIndices[count*2+i] = remap[packet.endpointIndices[i]];
-  if (hasWidths)widths.set(packet.widths, count);
   if (hasOwners)ownerGroups.set(packet.ownerGroups, count);
   count = needed;
  }
@@ -208,8 +205,8 @@ export function createGlobeStrokeBatchBuilder(maxPoints) {
   if (finished)throw Error('Globe stroke builder already finished');
   finished = true;
   const result = Object.freeze({count, points:table.finish(), endpointIndices:endpointIndices.slice(0, count*2),
-   widths:widths.slice(0, hasWidths?count:0), ownerGroups:ownerGroups.slice(0, hasOwners?count:0)});
-  endpointIndices = widths = ownerGroups = null; return result;
+   ownerGroups:ownerGroups.slice(0, hasOwners?count:0)});
+  endpointIndices = ownerGroups = null; return result;
  }
  return {append, finish};
 }
@@ -224,7 +221,7 @@ export function compactGlobeStrokeRange(packet, first, end) {
   if (index===undefined) {index = table.intern(words, old*6); remap.set(old, index);}
   endpointIndices[i] = index;
  }
- return {count, points:table.finish(), endpointIndices, widths:packet.widths.subarray(first, end),
+ return {count, points:table.finish(), endpointIndices,
   ownerGroups:packet.ownerGroups.subarray(first, end)};
 }
 

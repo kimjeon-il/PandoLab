@@ -66,7 +66,7 @@ export function collectRuntimeDataAssets({availablePaths, readManifest, entryPat
       if (preparedMeshesCurrent)
         for (const item of Object.values(manifest.meshes))
           if (isPublishedPreparedMeshSpec(item))dataAsset(item.url, base, item);
-    }else if (role==='rivers'||role==='lakes') {
+    }else if (role==='lakes') {
       dataAsset(manifest.container.url, base, manifest.container);
       for (const item of [manifest.index, manifest.metadata?.core, manifest.metadata?.detail, ...manifest.shards])if (item?.url)dataAsset(item.url, base, item);
       for (const receipt of hydroSourceReceiptFiles(manifest))dataAsset(receipt, base);

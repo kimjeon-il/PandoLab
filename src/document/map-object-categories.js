@@ -49,16 +49,6 @@ export const MAP_OBJECT_TYPES = Object.freeze({
     layerGroup: 'labels',
     presentationGroup: 'labels',
   }),
-  river: freezeType({
-    key: 'river',
-    domain: MAP_OBJECT_DOMAINS.HYDRO,
-    type: 'river',
-    category: 'features',
-    label: '강',
-    icon: 'icon-river',
-    layerGroup: 'rivers',
-    presentationGroup: 'rivers',
-  }),
   lake: freezeType({
     key: 'lake',
     domain: MAP_OBJECT_DOMAINS.HYDRO,
@@ -95,7 +85,7 @@ export const MAP_OBJECT_CATEGORIES = Object.freeze({
   features: freezeCategory({
     key: 'features',
     label: '지형지물',
-    layerGroups: ['rivers', 'lakes', 'genericFeatures'],
+    layerGroups: ['lakes', 'genericFeatures'],
     viewGroups: ['labels', 'objectLabels'],
   }),
 });

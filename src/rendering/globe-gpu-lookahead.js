@@ -7,7 +7,6 @@ export function groupGlobeLookaheadBatches(plan){
     ['water',plan.physical.waters??[],row=>row.id,false],
     ['border',plan.base.filter(row=>row.role==='border'),()=>null,true],
     ['lake',plan.physical.lakes??[],row=>String(row.minZoom),false],
-    ['river',plan.physical.riverChunks??[],()=>null,true],
   ];
   return families.map(([role,rows,style,stroke])=>{
     const groups=[];

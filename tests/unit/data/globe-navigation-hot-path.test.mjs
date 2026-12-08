@@ -11,10 +11,10 @@ import {createMapInputPresentation} from '../../../src/map/map-input-presentatio
 
 const row=key=>({key,role:'country',mesh:{packet:{spatialBounds:[-1,-1,-1,1,1,1]}}});
 function fixture(){
-  const a=row('a'),empty=[],countries=[a],physical={spec:{identity:'water'},waters:empty,lakes:empty,riverChunks:empty};
+  const a=row('a'),empty=[],countries=[a],physical={spec:{identity:'water'},waters:empty,lakes:empty};
   return {a,draw:{camera:{view:{zoom:5}},viewport:{width:800,height:600},generation:1,contextRevision:0,month:'2026-11',
-    territories:{key:'base'},visibleSlots:new Set([0]),lakesVisible:true,riversVisible:false,hydroVisibilityKey:'all',
-    basePrepared:{parts:countries},pickTerritoryPlan:countries,physical,pickPhysicalPlan:physical,riverChunks:empty,labelHit:()=>null}};
+    territories:{key:'base'},visibleSlots:new Set([0]),lakesVisible:true,hydroVisibilityKey:'all',
+    basePrepared:{parts:countries},pickTerritoryPlan:countries,physical,pickPhysicalPlan:physical,labelHit:()=>null}};
 }
 test('motion publication defers fill coverage, shares handles, and resolves the current packet on first pick',()=>{
   const build=createGlobePickSnapshotBuilder(),{draw,a}=fixture();

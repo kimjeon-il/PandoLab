@@ -10,7 +10,7 @@ export function validateMapCatalogCoherence(project,metadata,sha256ForPath){
  if(typeof sha256ForPath!=='function')invalid('source hash reader required');
  const path=role=>mapProjectResourcePath(project,role),get=role=>metadata[path(role)];
  const world=get('world'),country=get('territorial'),mesh=get('preparedMeshes');
- const land=get('physicalLand'),hydro=get('rivers');
+ const land=get('physicalLand'),hydro=get('lakes');
  const places=get('places'),lifetimes=get('placeLifetimes');
  if(world?.schema!=='pandolab-world-bundle'||world.schemaVersion!==1||!record(world.assets))
    invalid('unsupported world catalog');

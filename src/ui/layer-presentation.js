@@ -8,8 +8,6 @@ const VISUAL_ROLES = Object.freeze([
   { role: 'territorial-fill', scope: 'base', gpuRank: 2 },
   { role: 'lake', scope: 'base', hydro: true },
   { role: 'lake-boundary', scope: 'base', hydro: true },
-  { role: 'river', scope: 'base', hydro: true },
-  { role: 'border-river', scope: 'base', hydro: true },
   { role: 'country-boundary', scope: 'base' },
   { role: 'physical-water', scope: 'base' },
   // Mixed overlays retain group/object order and protect base water/borders.
@@ -59,7 +57,7 @@ export function territorialNamesVisible(state) {
 }
 
 export const OVERLAY_GROUPS = Object.freeze(['distributions', 'objects', 'genericFeatures']);
-const PRESENTATION_GROUPS = Object.freeze(['labels', 'objectLabels', ...OVERLAY_GROUPS, 'rivers', 'lakes']);
+const PRESENTATION_GROUPS = Object.freeze(['labels', 'objectLabels', ...OVERLAY_GROUPS, 'lakes']);
 
 const DEFAULT_STYLE = Object.freeze({
   colorVisible: true,

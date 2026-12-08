@@ -44,7 +44,6 @@ export function createProjectSession({resolveVisibilityGroup, onViewingChange = 
     (DEFAULT_LAYER_VISIBILITY = Object.freeze({
       objects: true,
       distributions: true,
-      rivers: true,
       lakes: true,
       genericFeatures: true,
       labels: true,
@@ -71,7 +70,6 @@ export function createProjectSession({resolveVisibilityGroup, onViewingChange = 
       layerVisibility: normalizeLayerVisibility(),
       physicalSettings: {
         hydroLayers: {
-          rivers_hydro: true,
           lakes_natural_earth: true,
         },
         dataset: dependencies.physicalConfig.PHYSICAL_DATASET,

@@ -157,7 +157,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
         initialize(),
       ]);
       if (!requestCurrent('country-prefetch', controller)||!isCurrent())throw new DOMException('Territorial preparation superseded','AbortError');
-      const visibility=includeAllObjects?{objectsVisible:true,bordersVisible:true,lakesVisible:true,riversVisible:true}:null;
+      const visibility=includeAllObjects?{objectsVisible:true,bordersVisible:true,lakesVisible:true}:null;
       const selection=await prepareCatalogSelection(prepared,identity,controller.signal,20,null,visibility);
       if (!requestCurrent('country-prefetch',controller)||!isCurrent())throw new DOMException('Territorial preparation superseded','AbortError');
       const admission=admitView(prepared,identity,visibility,selection);

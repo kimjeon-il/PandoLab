@@ -48,9 +48,9 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
   const hydroUploadStats = {fullUploads:0, partialUploads:0, fullBytes:0, partialBytes:0};
   hydroTexture.onUpdate = () => {hydroUploaded=true;hydroPendingFull=false;hydroDirtySlots.clear();hydroUploadStats.fullUploads++;hydroUploadStats.fullBytes+=hydroBytes.byteLength;};
   let hydroPendingFull=true;
-  const hydroTint = new THREE.Color(), hydroStyles = Array.from({length:5}, () => new THREE.Vector3());
+  const hydroTint = new THREE.Color(), hydroFills = new Float32Array(5);
   const hydroUniforms = {hydroRoles:{value:hydroTexture}, hydroSize:{value:new THREE.Vector2(hydroWidth, hydroHeight)},
-    hydroTint:{value:hydroTint}, hydroStyles:{value:hydroStyles}, hasHydroHighlight:{value:false}};
+    hydroTint:{value:hydroTint}, hydroFills:{value:hydroFills}, hasHydroHighlight:{value:false}};
   let previousHydro = new Map(), waterMeshes = new Map(), previousWaters = new Map(), waterPaintDirty = true, previousWaterTint = null, previousWaterStyles = [];
   const reusableColor = new THREE.Color(), highlightColor = new THREE.Color();
   function restore() {
@@ -88,8 +88,9 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
     previousHydro = slots;
     hydroUniforms.hasHydroHighlight.value = slots.size>0;
     if (color)hydroTint.set(color);
-    for (const [code, style] of styles.entries())hydroStyles[code].set(style.width, style.alpha, style.fillAlpha??0);
     const fills = styles.map(row => row?.fillAlpha??0), tint = hydroTint.getHex();
+    hydroFills.fill(0);
+    hydroFills.set(fills);
     const allWater = waterPaintDirty||tint!==previousWaterTint||fills.length!==previousWaterStyles.length||fills.some((value, i) => value!==previousWaterStyles[i]);
     const changed = allWater?waterMeshes.keys():new Set([...previousWaters.keys(), ...waters.keys()].filter(id => previousWaters.get(id)!==waters.get(id)));
     for (const id of changed) {
@@ -179,7 +180,7 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
     releaseLoadingPaint();residency.remove(channels);waterMeshes.clear();
     texture.dispose();hydroTexture.dispose();borderTexture.dispose();hydroCopier.dispose();
   }
-  return {countryUniforms,borderUniforms,hydroUniforms,hydroStyles,
+  return {countryUniforms,borderUniforms,hydroUniforms,
     countryVisibility:{revision:()=>countryVisibilityRevision,slotRevision:slot=>countrySlotRevisions[slot]??0,visible:slot=>slot<0||slot>=countryCount||(loadingCountry.value?loadingBytes:channels)[slot*4+3]!==0},
     borderVisibility:{revision:()=>borderVisibilityRevision,slotRevision:slot=>borderSlotRevisions[slot]??0,visible:slot=>slot<0||slot>=borderCount||borderBytes[slot]!==0},
     setCountryPaint,setHydroPaint,setHiddenBorders,restore,flush,dispose,setLoadingPaint,endLoadingPaint,releaseLoadingPaint,

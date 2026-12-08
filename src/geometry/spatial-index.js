@@ -102,8 +102,8 @@ export function createSpatialIndex() {
         bounds: row.bounds,
       };
     })) || changed;
-    changed = replaceSpatialDomain('hydro', [dependencies.projectState.state.hydroEdits, dependencies.projectState.state.hydroEdits?.length || 0, mapObjectGeometryRevisions.hydro], () => (dependencies.projectState.state.hydroEdits || []).flatMap(feature => feature?.geometry ? [{
-        key: `hydro:${feature.id}`, domain: 'hydro', type: feature.properties?.category || 'river', id: feature.id,
+    changed = replaceSpatialDomain('hydro', [dependencies.projectState.state.hydroEdits, dependencies.projectState.state.hydroEdits?.length || 0, mapObjectGeometryRevisions.hydro], () => (dependencies.projectState.state.hydroEdits || []).flatMap(feature => feature?.geometry && feature.properties?.category === 'lake' ? [{
+        key: `hydro:${feature.id}`, domain: 'hydro', type: 'lake', id: feature.id,
         bounds: geometryBounds(feature.geometry),
       }] : [])) || changed;
     return changed;

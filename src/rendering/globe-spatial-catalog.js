@@ -2,7 +2,7 @@ import { GLOBE_FINE_LOD, globeChunkLod, globeLodEnabled, validateGlobeLodChunks 
 import { createGlobePacketIndex } from './globe-picking.js';
 
 export const GLOBE_SPATIAL_CATALOG_VERSION=1;
-const ROLE_KINDS={country:'mesh',border:'stroke',outline:'stroke',water:'mesh',lake:'mesh',river:'stroke',detail:'stroke'};
+const ROLE_KINDS={country:'mesh',border:'stroke',outline:'stroke',water:'mesh',lake:'mesh'};
 const validBounds=box=>Array.isArray(box)&&box.length===6&&box.every(Number.isFinite)&&
   box.slice(0,3).every((min,axis)=>min<=box[axis+3]);
 function boundsFor(rows) {
@@ -17,7 +17,7 @@ function boundsFor(rows) {
   return bounds;
 }
 const cell=box=>box.slice(0,3).map((min,axis)=>Math.floor((min+box[axis+3]+2)*2)).join(':');
-const hasZoom=role=>role==='lake'||role==='river'||role==='detail';
+const hasZoom=role=>role==='lake';
 const zoomFor=row=>hasZoom(row.role)?row.minZoom:null;
 
 // Normalize once at asset generation. Role-local ordinals and keys remain
