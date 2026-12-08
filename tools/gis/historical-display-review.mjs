@@ -751,6 +751,25 @@ export function readHistoricalLsibDisplayEvidence(bytes){
 }
 const lsibDisplayEvidence=new WeakMap();
 
+// A current shared-border correction may change one contiguous arc, not the rest of either polygon.
+function matchesSharedBoundarySplice(oldShape,newShape,removed,shared){
+ if(oldShape.type!==newShape.type||!['Polygon','MultiPolygon'].includes(oldShape.type)
+  ||!Array.isArray(removed)||!Array.isArray(shared)||removed.length<2||shared.length<2
+  ||!isDeepStrictEqual(removed[0],shared[0])||!isDeepStrictEqual(removed.at(-1),shared.at(-1)))return false;
+ const expected=structuredClone(oldShape);
+ const rings=expected.type==='Polygon'?expected.coordinates:expected.coordinates.flat(1);
+ let changed=0;
+ for(const ring of rings){
+  const base=ring.slice(0,-1),start=base.findIndex(p=>isDeepStrictEqual(p,removed[0]));
+  if(start<0||removed.length>base.length)continue;
+  const twice=[...base,...base];
+  if(!isDeepStrictEqual(twice.slice(start,start+removed.length),removed))continue;
+  if(++changed!==1)return false;
+  ring.splice(0,ring.length,...shared,...twice.slice(start+removed.length,start+base.length+1));
+ }
+ return changed===1&&isDeepStrictEqual(expected,newShape);
+}
+
 function assertHistoricalLsibCompiledDisplay({next,previous,binding,geometry,geometryDigest,claim,readDisplayEvidence,oldGeometries}){
  const {sha256,reference}=claim.source??{};
  if(!requiredHash(sha256)||reference!==historicalLsibDisplayEvidencePath(sha256))
@@ -788,7 +807,12 @@ function assertHistoricalLsibCompiledDisplay({next,previous,binding,geometry,geo
  const scheduled=next.timelineRecords.geometryBindings.filter(other=>isDeepStrictEqual(other.objectRef,binding.objectRef)
   &&(other.validFrom===binding.validFrom&&other.validTo===binding.validTo
    ||row?.method&&other.validFrom<=binding.validFrom&&other.validTo&&other.validTo>=binding.validTo));
- if(!old||!row||binding.validTo==null||row.sourceEntityId!==next.identity.properties.metadata.historicalTimeline.entityId
+ const currentBoundary=row?.kind==='verified-shared-boundary-correction';
+ if(currentBoundary&&(!old||!prior||prior.validTo!==null||binding.validTo!==null
+  ||!isDeepStrictEqual(prior.objectRef,binding.objectRef)||!isDeepStrictEqual(binding.geometryRef,row.after)
+  ||!matchesSharedBoundarySplice(old.geojson,geometry.geojson,row.removedArc,row.sharedArc)))
+  throw Error('Historical LSIB current shared-boundary splice does not match the selected shape');
+ if(!old||!row||(binding.validTo==null&&!currentBoundary)||row.sourceEntityId!==next.identity.properties.metadata.historicalTimeline.entityId
   ||!isDeepStrictEqual(prior.geometryRef,row.before)||!isDeepStrictEqual(geometry.geojson,row.geometry)
   ||claim.previousGeometrySha256!==digest(old.geojson)||claim.geometrySha256!==geometryDigest
   ||scheduled.length!==1||!isDeepStrictEqual(scheduled[0].geometryRef,binding.geometryRef))
