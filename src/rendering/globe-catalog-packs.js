@@ -8,7 +8,7 @@ export const globeCatalogPackPath = sha256 => `assets/data/globe-preview/catalog
 export function globeCatalogPackGroups(territorial, physical) {
   const groups = new Map();
   for (const page of [...territorial.pages, ...physical.pages]) {
-    if (page.lod !== 0 || !['country', 'border', 'outline', 'water', 'lake'].includes(page.role)) continue;
+    if (page.lod !== 0 || !['country', 'border', 'outline', 'land', 'water', 'lake'].includes(page.role)) continue;
     const key = JSON.stringify([page.role, page.minZoom]);
     if (!groups.has(key)) groups.set(key, new Map());
     groups.get(key).set(page.spec.sha256, page);

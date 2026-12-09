@@ -1,6 +1,16 @@
 import { temporalContains } from '../document/temporal.js';
 import { regionalLandLayout } from './map-project-manifest.js';
 
+export function neutralLandAsset(base, periods, date) {
+  const matches=date?(periods??[]).filter(row=>temporalContains(row,date)):[];
+  if(matches.length>1)throw Error('Overlapping neutral land coast periods');
+  return matches[0]?.asset??base;
+}
+
+export function physicalSceneContextKey(waterKey, land) {
+  return land?JSON.stringify([waterKey,land.sha256]):waterKey;
+}
+
 export const physicalLandPatchSchema = 'pando-physical-land-replacements-v1';
 const hash = /^[a-f0-9]{64}$/;
 const fail = message => {throw Error('Physical land replacement: '+message);};

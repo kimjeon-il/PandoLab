@@ -189,7 +189,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     const objectsVisible=visibility?.objectsVisible??state.layerVisibility.objects!==false;
     const bordersVisible=objectsVisible&&(visibility?.bordersVisible??bordersNeeded());
     const territoryRoles=objectsVisible?['country','outline']:[];if (bordersVisible)territoryRoles.push('border');
-    const roles=['water'];
+    const roles=['land','water'];
     if(visibility?.lakesVisible??state.layerVisibility.lakes!==false)roles.push('lake');
     const key=JSON.stringify([prepared.key,identity,!!historyDirectory,padding,margin,lod,territoryRoles,roles,zoomBand(context.catalog,context.catalog.pages)]);
     return stableViewQuery(catalogRequests,key,margin,cullAt=>{
@@ -201,7 +201,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     const historyDirectory=readHistory();
     const context=identity===spec.physical.identity?spec.physical:historyDirectory?.physicalContexts.find(row=>row.identity===identity);
     if(!context)throw Error('Missing navigation world physical context');
-    return collectPages(prepared,context,historyDirectory,everywhere,0,Infinity,['country','border','outline'],['water','lake']);
+    return collectPages(prepared,context,historyDirectory,everywhere,0,Infinity,['country','border','outline'],['land','water','lake']);
   }
   function worldPlan(prepared,selection){
     const base=territoryRows(prepared,selection,0,everywhere,everywhere,true);

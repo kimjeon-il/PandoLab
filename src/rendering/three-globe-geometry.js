@@ -1,3 +1,4 @@
+import { neutralGlobeLandColor } from './three-globe-initial-preview.js';
 import { createGlobeMesh, globeMeshMaterials, gpuResourceFootprint, createGlobeGpuResidency, disposeGlobeGpuResources } from './globe-gpu-resources.js';
 import { createGlobeStrokeBatch, createGlobeStrokePointTexture, createGlobeStrokeRangeViews, updateGlobeStrokeRangeViews, GLOBE_STROKE_VIEW_BYTES } from './three-globe-strokes.js';
 import { createGlobeOutlineCache } from './globe-outline-cache.js';
@@ -516,11 +517,14 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     if (activePhysical===parts&&stage===stages.physical) {
       return true;
     }
+    const land=registerGpuGroups(parts.lands??[],'land',()=> 'neutral-land',packet=>register(packet,neutralGlobeLandColor,0),stage);
+    if (!land.complete)return false;
     const water=registerGpuGroups(parts.waters,'water',row=>row.id,packet=>register(packet,palette.ocean,2),stage);
     if (!water.complete)return false;
     const lakes=registerGpuGroups(parts.lakes,'lake',row=>String(row.minZoom),(packet,row)=>register(packet,palette.ocean,2,row.minZoom,'lake'),stage);
     if (!lakes.complete)return false;
     const nextLayers={
+      lands:land.rows.map(({resource})=>resource),
       waters:water.rows.map(({resource})=>resource),
       lakes:lakes.rows.map(({resource})=>resource),
     };
@@ -567,6 +571,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
       protectCachedStage(territory,'border',gpuStrokeItems(borders),strokeKey);
     }
     if(physicalChanged&&parts!==activePhysical){
+      protectCachedStage(physical,'land',gpuGroups(parts.lands??[],()=> 'neutral-land'),groupKey);
       protectCachedStage(physical,'water',gpuGroups(parts.waters,row=>row.id),groupKey);
       protectCachedStage(physical,'lake',gpuGroups(parts.lakes,row=>String(row.minZoom)),groupKey);
     }
@@ -654,6 +659,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     }
     if (pendingPhysicalActivation&&activePhysical!==pendingPhysicalActivation.parts) {
       const {parts,physicalLayers:nextLayers,waterMeshes:nextWaterMeshes}=pendingPhysicalActivation;
+      nextLayers.lands.forEach((resource,i)=>resource.setOrder(.1+.3*i/Math.max(1,nextLayers.lands.length)));
       nextLayers.waters.forEach((resource,i)=>resource.setOrder(1.6+.3*i/Math.max(1,nextLayers.waters.length)));
       nextLayers.lakes.forEach((resource,i)=>resource.setOrder(2+.9*i/Math.max(1,nextLayers.lakes.length)));
       const previous=new Set(Object.values(physicalLayers??{}).flat());
@@ -802,7 +808,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     const batch=worldStages.get(pair);
     if(!batch)return null;
     if(batch.memory)return batch.memory;
-    const packets=[...pair.base.parts,...pair.physical.waters,...pair.physical.lakes];
+    const packets=[...pair.base.parts,...(pair.physical.lands??[]),...pair.physical.waters,...pair.physical.lakes];
     const buffers=renderPacketBuffers(packets.map(row=>row.mesh??row.packet));
     let gpuBufferBytes=0,layoutBytes=0;
     for(const stage of Object.values(batch))for(const mesh of stage.resources){

@@ -943,8 +943,9 @@ test('Three globe preserves polar, date-line and microstate surfaces',async({pag
   await page.keyboard.press('Escape');
  }
  const ant=[20,-85],north=[0,89.9];
- await go(ant,5);await paint(ant,'#f1f1f1');
- await go(ant,2.75);await highlight(ant,'ATA','남극');
+ await go(ant,5);await paint(ant,'#e9e9e9');
+ await go(ant,2.75);await clickGeographicPoint(page,ant);
+ expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items)).toEqual([]);
  await go(north,5);await paint(north,'#ffffff');
  await go([180,-16.86],12);
  await paint([179.99,-16.86],COUNTRY_DEFAULT_COLORS.FJI);
@@ -1557,12 +1558,12 @@ test('The coarse globe picks at the displayed camera until exact geometry catche
     // The viewport owner can abort a superseded page during the hold.
     if(!route.request().failure())await route.fallback();
   });
-  const ant=[20,-85];
+  const fiji=[179.99,-16.86];
   try{
-    await goToCoordinate(page,ant,7);
+    await goToCoordinate(page,fiji,7);
     await page.waitForFunction(()=>window.__PANDOLAB_VIEWER__.rendererStats().navigationWorld.displayed);
-    await clickGeographicPoint(page,ant);
-    await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref=>ref.id))).toContain('ATA');
+    await clickGeographicPoint(page,fiji);
+    await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref=>ref.id))).toContain('FJI');
     expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryLod.displayed)).toBe(0);
   }finally{release();}
   await page.waitForFunction(()=>{
@@ -1571,7 +1572,7 @@ test('The coarse globe picks at the displayed camera until exact geometry catche
   });
   const result=await page.evaluate(()=>({selection:window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref=>ref.id),
     center:window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame.camera.center}));
-  expect(result.selection).toContain('ATA');expect(result.center).toEqual(ant);
+  expect(result.selection).toContain('FJI');expect(result.center).toEqual(fiji);
 });
 
 test('Compare startup motion and revisited geometry with the deployed snapshot',async({browser,baseURL})=>{

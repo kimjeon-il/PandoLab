@@ -5,3 +5,5 @@ export function initialGlobeLandColor(elapsedMs,reducedMotion=false){
   const gray=Math.round(224+17*light).toString(16).padStart(2,'0');
   return '#'+gray.repeat(3);
 }
+
+export const neutralGlobeLandColor=initialGlobeLandColor(0,true);

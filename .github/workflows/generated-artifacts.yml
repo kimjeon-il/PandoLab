@@ -75,6 +75,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
       - name: Read the declared place-report generation inputs
         run: node tools/data/report-paths.mjs reports/places read
         if: github.ref != 'refs/heads/work/active' && inputs.scope != 'wasm'
@@ -109,6 +110,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          package-manager-cache: false
       - name: Install pinned package manager only for selected data-family owners
         uses: pnpm/action-setup@v5
         if: needs.plan.outputs.wasm == 'true' || needs.plan.outputs.selected_families != '[]'
