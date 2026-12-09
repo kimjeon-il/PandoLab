@@ -55,6 +55,7 @@ export async function composeViewer({ meta }) {
   const runtimeContext = createRuntimeContext({meta:runtimeMeta, assetBaseUrl});
   let map, previousView, projectClock, syncStatus, preferencesDialog, presentedMonth = null;
   const inspectParams = new URLSearchParams(window.location.search);
+  const debugEnabled = inspectParams.get('debug')==='1';
   let inspectorController = null, objectDetailsPanel = null;
   const initialPresentation = createViewerInitialPresentation({onPresented:() => {
     get('viewer').dataset.initialLoading = 'false';
@@ -94,7 +95,7 @@ export async function composeViewer({ meta }) {
   const projectDomain = createProjectDomain({commandOwner:documentSession.commandOwner, documentModel:documentSession.documentModel,
     admitImportedProject:project => bindProjectDocumentIdentity(project, runtimeContext.meta),
     readBuiltinSelectionCatalogs:() => map?[{domain:'placeBuiltin', refs:map.placeSelectionReferences()}, {domain:'hydroBuiltin', refs:map.hydroSelectionReferences()}]:[], publishCommand:() => map.refreshSelection(),
-    onProjectReset:async event => {postPresentation.invalidate(); searchController.cancelSearch(); previousView = map.capturePresentation(); await selectionDomain.resetProject(event.generation); selectionUiController.resetProject(); map.renderingDomain.resetProjectGeneration(event.generation, {presentation:event.presentation, isCurrent:event.isCurrent, onPresented:event.onPresented});},
+    onProjectReset:async event => {postPresentation.invalidate(); searchController.cancelSearch(); previousView = map.capturePresentation(); inspectorController?.resetHistoryProject(); await selectionDomain.resetProject(event.generation); selectionUiController.resetProject(); map.renderingDomain.resetProjectGeneration(event.generation, {presentation:event.presentation, isCurrent:event.isCurrent, onPresented:event.onPresented});},
     replaceSnapshot:async(_project, {reason}) => {await map.setSession(activeSession, {source:reason==='builtin'?'builtin':'project', prepareView:async() => {
       const project = activeSession.documentModel.snapshot(), bounds = project.projectSetup.initialMapBounds; let restoredCamera = false;
       const startupWorld = reason==='builtin'&&!initialPresentation.hasPresented();
@@ -146,7 +147,15 @@ export async function composeViewer({ meta }) {
       selectionStatus.textContent = map.objectQuery.objectDisplayInfo(ref).name;
       if (refreshOnly===false)objectDetailsPanel?.reveal(ref);
     }},
-    uiActions:{closeChooser:() => map.closeObjectChooser(), clearPresenter:() => {selectionStatus.textContent = '';}, syncLayerRows:() => searchController.syncSelection()}});
+    uiActions:{closeChooser:() => map.closeObjectChooser(), clearPresenter:() => {selectionStatus.textContent = '';}, syncLayerRows:() => searchController.syncSelection(),
+      ...(debugEnabled?{onMapSelectionIntent:snapshot=>{
+        const ref=snapshot.selection.items[0];
+        if(ref?.domain==='territorial'&&ref.type==='entity'&&projectDomain.activeProject()?.source==='builtin')
+          void inspectorController?.openHistory(snapshot,()=>{
+            const current=selectionDomain.snapshot();
+            return current.projectGeneration===snapshot.projectGeneration&&current.selection.primaryKey===ref.key;
+          });
+      }}:{})}});
   disposables.push(selectionUiController);
   const activeSession = Object.freeze({...documentSession, projectDomain, selectionDomain, selectionUiController});
   surfaces.connect({platform:{$:id => get(id==='app'?'viewer':id)}, projectState:{get state() {return map.viewState;}},
@@ -206,12 +215,20 @@ export async function composeViewer({ meta }) {
   inspectorController = createViewerInspectorController({
     document, window, readOnly:viewerPolicy.readOnly,
     inspectRequested:inspectParams.get('inspect')==='1',
-    debugEnabled:inspectParams.get('debug')==='1',
+    debugEnabled,
     closeMobileSheets:() => { if (surfaces.isMobile()) surfaces.closeMobileSheets(); },
     createPanel:async() => {
       const {createViewerReviewPanel} = await import("../ui/inspector/viewer-review-panel.js");
+      const createHistory=debugEnabled
+        ?(await import("../ui/inspector/viewer-history-shapes.js")).createViewerHistoryShapes:null;
       return createViewerReviewPanel({document, window, map, documentSession:activeSession,
         isBuiltinMap:() => projectDomain.activeProject()?.source==='builtin', meta:runtimeContext.meta,
+        createHistory,
+        goToHistoryMonth:async(ref,month,isCurrent)=>{
+          if (projectDomain.isOpening())throw Error('지도를 여는 중입니다.');
+          const accepted=await projectClock.selectMonth(month);
+          if (accepted&&isCurrent())await map.objectQuery.focusObjectRef(ref,{announce:false});
+        },
         readMonth:() => activeSession.commandOwner.state().timelineCursor,
         notify:notifications.setActionStatus,
         readDiagnostics:() => diagnostics.snapshot(),
@@ -380,7 +397,7 @@ export async function composeViewer({ meta }) {
   const onProjectPreferences = () => preferencesDialog.sync();
   window.addEventListener('pandolab:project-changed', onProjectPreferences);
   disposables.push({ dispose: () => window.removeEventListener('pandolab:project-changed', onProjectPreferences) });
-  if (inspectParams.get('debug')==='1')globalThis.__PANDOLAB_VIEWER__ = Object.freeze({initialMapPresented:initialPresentation.hasPresented, documentState:() => activeSession?.commandOwner.state(),
+  if (debugEnabled)globalThis.__PANDOLAB_VIEWER__ = Object.freeze({initialMapPresented:initialPresentation.hasPresented, documentState:() => activeSession?.commandOwner.state(),
     documentSnapshot:() => activeSession?.documentModel.snapshot(), resolvedWorld:() => activeSession?.documentModel.world(), selectionSnapshot:() => activeSession?.selectionDomain.snapshot().selection,
     diagnostics:diagnostics.snapshot, rendererStats:() => map.renderer.getStats(),
     visibleTerritorialCount:() => map.objectQuery.visibleTerritorialCount(),

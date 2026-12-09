@@ -91,6 +91,7 @@
         </header>
         <nav id="reviewInspectorTabs" class="ui-tabs surface-tabs" role="tablist" aria-label="통합 점검 항목">
           <button id="reviewTabChanges" class="ui-button ui-tab active" type="button" role="tab" aria-controls="reviewChangePane" aria-selected="true" tabindex="0">변경 검수</button>
+          <button id="reviewTabHistory" class="ui-button ui-tab" type="button" role="tab" aria-controls="reviewHistoryPane" aria-selected="false" tabindex="-1" hidden>역사 형상</button>
           <button id="reviewTabMap" class="ui-button ui-tab" type="button" role="tab" aria-controls="reviewMapPane" aria-selected="false" tabindex="-1">지도·데이터</button>
           <button id="reviewTabPerformance" class="ui-button ui-tab" type="button" role="tab" aria-controls="reviewPerformancePane" aria-selected="false" tabindex="-1">성능</button>
           <button id="reviewTabErrors" class="ui-button ui-tab" type="button" role="tab" aria-controls="reviewErrorsPane" aria-selected="false" tabindex="-1">오류</button>
@@ -182,6 +183,21 @@
                 <p class="ui-status ui-helper-text">로컬 요청서만 저장합니다. GitHub 이슈 등록, 검수 승인, 실제 GIS 반영은 수행하지 않습니다.</p>
               </section>
             </section>
+          </section>
+          <section id="reviewHistoryPane" class="ui-panel viewer-review-pane" role="tabpanel" aria-labelledby="reviewTabHistory" hidden>
+            <div class="ui-content-section viewer-history-controls">
+              <p id="reviewHistoryStatus" class="ui-status" role="status"></p>
+              <button id="reviewHistoryScope" class="ui-button btn ghost" type="button">현재 지도 범위로 비교</button>
+              <div id="reviewHistoryDetail" class="ui-content-section" hidden>
+                <div class="ui-content-field ui-field field-group">
+                  <label for="reviewHistoryDate">비교 날짜</label>
+                  <input id="reviewHistoryDate" class="ui-input" type="text" placeholder="YYYY-MM-DD" autocomplete="off">
+                </div>
+                <button id="reviewHistoryMapBtn" class="ui-button btn ghost" type="button">본 지도에서 보기</button>
+                <p id="reviewHistoryMapNote" class="ui-status" aria-live="polite"></p>
+              </div>
+            </div>
+            <div id="reviewHistoryCards" class="viewer-history-cards"></div>
           </section>
           <section id="reviewMapPane" class="ui-panel viewer-review-pane" role="tabpanel" aria-labelledby="reviewTabMap" hidden>
             <section class="ui-content-section">

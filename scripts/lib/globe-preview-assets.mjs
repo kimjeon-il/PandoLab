@@ -19,6 +19,7 @@ import { validateBuiltinReadIndex } from '../../src/data/builtin-country-files.j
 import { resolveBuiltinWorldGeometry } from '../../src/data/builtin-world-loader.js';
 import { compareTemporalKeys, parseTemporal, temporalFollowingDay } from '../../src/document/temporal.js';
 import { coordinateBounds } from '../../src/geometry/coordinate-bounds.js';
+import { buildHistoryPreviewBounds } from './history-preview-bounds.mjs';
 import { multiCoordinates } from '../../src/geometry/polygon-geometry-utils.js';
 import { territorialLabelShortSide } from '../../src/rendering/label-layout.js';
 import { buildRenderableBoundarySegments, densifyBoundarySegmentsForProjection } from '../../src/geometry/geographic-boundary.js';
@@ -503,6 +504,8 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
   }
   const historyDirectory='historical/';
   const versionFeatures=readBuiltinGeometryRows([...versions.values()],readGeometryAssets,features);
+  const historyBounds=emit(Buffer.from(JSON.stringify(buildHistoryPreviewBounds(
+    territorial,[...features,...versionFeatures],readGeometryAssets))),'inspection/');
   const featureBySlot=[...features,...versionFeatures].map(align);
   const historicalMeshSpecs = readCountryMeshInputs(versionFeatures);
   const historicalCountries=versionFeatures.map((feature,index)=>{
@@ -557,6 +560,6 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
     GLOBE_LOD_VERSION,page=>emit(Buffer.from(JSON.stringify(page)),'catalog/territorial/'));
   const basePhysicalDirectory=physicalDirectory(basePhysical);
   const startupCatalogPacks=buildGlobeCatalogPacks(territorialCatalog,basePhysicalDirectory.catalog,assets);
-  return {assets,preview:{lodVersion:GLOBE_LOD_VERSION,territorialCatalog,startupCatalogPacks,countrySlots,countryLabels,borderOwners,graticule:emit(buildGraticule()),hydroMetadata,hydroCount:hydroObjects.length,
+  return {assets,historyBounds,preview:{lodVersion:GLOBE_LOD_VERSION,territorialCatalog,startupCatalogPacks,countrySlots,countryLabels,borderOwners,graticule:emit(buildGraticule()),hydroMetadata,hydroCount:hydroObjects.length,
     physical:basePhysicalDirectory,physicalMonth:month,historySlotCount:historicalCountries.length,historyCatalog}};
 }

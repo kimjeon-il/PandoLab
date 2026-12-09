@@ -173,7 +173,7 @@ function renderGeometryPair(document, geometries) {
 
 /** Overlay-only UI owner; does not own the map, Core document, or Git write access. */
 export function createViewerReviewPanel({document, window, map, documentSession, isBuiltinMap, meta = {}, onError = () => {}, notify = () => {},
-  readDiagnostics = () => [], readPerformance = () => null, readMonth = () =>''} = {}) {
+  readDiagnostics = () => [], readPerformance = () => null, readMonth = () =>'', createHistory = null, goToHistoryMonth} = {}) {
   if (!document||!window||!map||typeof documentSession?.documentModel?.snapshot!=='function'||typeof isBuiltinMap!=='function')
     throw new TypeError('Review presentation requires the current read-only map and document session.');
   const get = id => document.getElementById(id);
@@ -204,11 +204,18 @@ export function createViewerReviewPanel({document, window, map, documentSession,
   let trigger = null, disposed = false, rawObjectBytes = new Map(), loadSerial = 0;
   // Verified change rows are indexed once; presenters only consume the index.
   let changesByEntity = new Map();
-  const tabKeys = ['changes','map','performance','errors'];
-  const tabs = new Map(tabKeys.map((key, i) => [key, {
-    button:get(['reviewTabChanges','reviewTabMap','reviewTabPerformance','reviewTabErrors'][i]),
-    pane:get(['reviewChangePane','reviewMapPane','reviewPerformancePane','reviewErrorsPane'][i])
-  }]));
+  const tabs = new Map([
+    ['changes','reviewTabChanges','reviewChangePane'],
+    ...(createHistory?[['history','reviewTabHistory','reviewHistoryPane']]:[]),
+    ['map','reviewTabMap','reviewMapPane'],
+    ['performance','reviewTabPerformance','reviewPerformancePane'],
+    ['errors','reviewTabErrors','reviewErrorsPane'],
+  ].map(([key,tab,pane])=>[key,{button:get(tab),pane:get(pane)}]));
+  const tabKeys = [...tabs.keys()];
+  const history = createHistory?.({document,window,scroller:get('reviewScrollBody'),
+    source:map.historyGeometry,meta,isBuiltinMap,readMonth,
+    readMapBounds:()=>map.renderer.projection.geographicBounds(),goToMonth:goToHistoryMonth,onError});
+  if(history)tabs.get('history').button.hidden=false;
   let activeTab = 'changes';
   const metricText = value => value===null||value===undefined||value===''?'미수집':
     typeof value==='boolean'?(value?'예':'아니요'):String(value);
@@ -229,7 +236,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     });
   }
   function refreshInspection() {
-    if (disposed||panel.hidden||activeTab==='changes')return;
+    if (disposed||panel.hidden||activeTab==='changes'||activeTab==='history')return;
     const result = inspection();
     if (activeTab==='map') {
       metrics('reviewMapMetrics', [
@@ -274,11 +281,14 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     }
     get('reviewRefreshBtn').disabled=key==='changes'&&!current;
     get('reviewScrollBody')?.scrollTo?.({top:0});
+    history?.setVisible(key==='history');
+    if(key==='history')syncHistorySelection(documentSession.selectionDomain.snapshot());
     if (key!=='changes')refreshInspection();
     if (focus)tabs.get(key).button.focus();
   }
   function refresh() {
-    if (activeTab!=='changes')refreshInspection();
+    if (activeTab==='history')void history.refresh();
+    else if (activeTab!=='changes')refreshInspection();
     else if(current){updateMapRevision();updateFocus();}
   }
   function saveDiagnostics() {
@@ -304,7 +314,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
   }
   function close() {
     if (disposed)return;
-    loadSerial++; abortFetch(); panel.hidden = true;
+    loadSerial++; abortFetch(); panel.hidden = true; history?.setVisible(false);
     button.setAttribute('aria-expanded','false');
     trigger?.focus({preventScroll:true});
   }
@@ -528,7 +538,15 @@ export function createViewerReviewPanel({document, window, map, documentSession,
       }finally {window.URL.revokeObjectURL(url);}
     }catch (error) {feedback('reviewCorrectionStatus', error.message,'error');}
   }
+  function syncHistorySelection(snapshot) {
+    if(!history||disposed)return;
+    const ref=snapshot?.selection?.items?.find(x=>x.key===snapshot.selection.primaryKey);
+    if(ref?.domain==='territorial'&&ref.type==='entity')
+      history.setSelection(ref,map.objectQuery.objectDisplayInfo(ref).name);
+    else history.setSelection(null,'');
+  }
   function syncMapSelection(snapshot) {
+    syncHistorySelection(snapshot);
     if (disposed||panel.hidden||!current)return;
     const ref = snapshot?.selection?.items?.find(x => x.key===snapshot.selection.primaryKey);
     if (ref?.domain!=='territorial')return;
@@ -570,8 +588,10 @@ export function createViewerReviewPanel({document, window, map, documentSession,
   });
   return Object.freeze({
     open, close, syncMapSelection,
+    get activeTab() {return activeTab;},
+    resetHistoryProject() {history?.resetProject();},
     get snapshot() {return current;},
-    dispose() {if (disposed)return; close(); disposed = true; abortFetch(); rawObjectBytes.clear(); changesByEntity.clear();
+    dispose() {if (disposed)return; close(); disposed = true; history?.dispose(); abortFetch(); rawObjectBytes.clear(); changesByEntity.clear();
       for (const unsubscribe of subscriptions.splice(0))unsubscribe();},
   });
 }

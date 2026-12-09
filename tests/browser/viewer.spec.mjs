@@ -138,6 +138,30 @@ async function open(page,query=''){
 
 const camera=page=>page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.getViewState());
 
+test('debug history shows dated shapes and opens the matching month on the globe',async({page})=>{
+  const requests=[];
+  page.on('request',request=>{if(request.url().includes('/inspection/'))requests.push(request.url());});
+  await page.goto('./');
+  await expect(page.locator('#reviewTabHistory')).toBeHidden();
+  await expect(page.locator('#viewerStatus')).toHaveAttribute('data-ready','true');
+  expect(requests).toEqual([]);
+  await open(page);
+  expect(requests).toEqual([]);
+  const month=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.documentState().timelineCursor);
+  await goToCoordinate(page,[19.06,47.50],4.5);
+  await clickGeographicPoint(page,[19.06,47.50]);
+  await expect(page.getByRole('tab',{name:'역사 형상'})).toHaveAttribute('aria-selected','true');
+  const event=page.getByRole('button',{name:'1918-10-29 ~ 1918-10-30'});
+  await event.scrollIntoViewIfNeeded();
+  await expect(event.locator('..').locator('canvas')).toHaveAttribute('aria-label',/1918-10-29 ·/);
+  await event.click();
+  await expect(page.getByLabel('비교 날짜')).toHaveValue('1918-10-29');
+  await expect(page.locator('#reviewHistoryMapNote')).toContainText('월말은 이 카드와 형상이 다릅니다.');
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.documentState().timelineCursor)).toBe(month);
+  await page.getByRole('button',{name:'본 지도에서 보기'}).click();
+  await ready(page,'history preview month',{month:'1918-10'});
+});
+
 test('Viewer startup uses canonical geometry on the same canvas and retains camera navigation', async ({page})=>{
  // The first frame uses the existing budgeted 1x1 upload path, with no
  // offscreen rendering of a complete map.

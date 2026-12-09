@@ -121,6 +121,8 @@ export function createSelectionUiController({
     const clickedPrimary = selected && primary(current)?.key === ref.key;
     presentSelectionState(current, { refreshOnly: clickedPrimary ? refreshOnly : true });
     uiActions.closeChooser?.();
+    if (clickedPrimary&&current.items.length===1&&!refreshOnly&&scope==='map')
+      uiActions.onMapSelectionIntent?.(selectionDomain.snapshot());
     return selected;
   };
 

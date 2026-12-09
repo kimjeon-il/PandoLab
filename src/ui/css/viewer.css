@@ -153,6 +153,35 @@
   overflow-wrap: anywhere;
 }
 
+.viewer-history-controls,
+.viewer-history-cards,
+.viewer-history-card {
+  display: grid;
+  gap: var(--ui-space-2);
+}
+
+.viewer-history-card {
+  padding-block: var(--ui-space-2);
+  border-block-start: var(--ui-border-width) solid var(--border);
+}
+
+.viewer-history-period {
+  justify-self: start;
+}
+
+.viewer-history-period[aria-pressed="true"] {
+  text-decoration: underline;
+  text-underline-offset: .22em;
+}
+
+.viewer-history-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  background: var(--map-background, #f0f5f8);
+}
+
 .viewer-review-pane .ui-status:empty { display: none; }
 
 .viewer-review-kv {

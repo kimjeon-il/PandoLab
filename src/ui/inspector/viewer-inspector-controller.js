@@ -40,7 +40,7 @@ export function createViewerInspectorController({
     }).catch (error => {loading = null; throw error;});
     return loading;
   }
-  async function open(button = primary, {tab = 'changes'} = {}) {
+  async function open(button = primary, {tab = 'changes', snapshot = null, isCurrent = () => true} = {}) {
     if (disposed)return false;
     const revision = ++requestRevision;
     wantsOpen = true;
@@ -51,6 +51,8 @@ export function createViewerInspectorController({
       throw error;
     }
     if (disposed||revision!==requestRevision||!wantsOpen||!active)return false;
+    if (!isCurrent()){wantsOpen=false;return false;}
+    if (snapshot)active.syncMapSelection(snapshot);
     active.open(button, {tab});
     closeMobileSheets();
     return true;
@@ -82,10 +84,21 @@ export function createViewerInspectorController({
   });
   return Object.freeze({
     open, close, reveal,
+    openHistory(snapshot,isCurrent) {
+      if (!debugEnabled||disposed) return Promise.resolve(false);
+      if (panel?.activeTab==='history'&&!surface.hidden) {
+        panel.syncMapSelection(snapshot);
+        return Promise.resolve(true);
+      }
+      return handled(open(primary,{tab:'history',snapshot,isCurrent}),'역사 형상을 열지 못했습니다.','PL-VIEWER-HISTORY-START');
+    },
     openAfterStartup:() => inspectRequested
       ?handled(open(primary, {tab:'map'}),'점검기를 열지 못했습니다.','PL-VIEWER-INSPECTOR-START')
       :Promise.resolve(false),
     syncMapSelection:snapshot => {if (!disposed)panel?.syncMapSelection(snapshot);},
+    resetHistoryProject() {
+      if (!disposed)panel?.resetHistoryProject?.();
+    },
     get isLoaded() {return panel!==null;},
     dispose() {
       if (disposed)return;

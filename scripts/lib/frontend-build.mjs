@@ -137,7 +137,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
      ...(role==='lakes'?{version:hydroVersion}:{}),
      ...(role==='preparedMeshes'?{current:preparedMeshesCurrent}:{})}];
  }));
- let countryBoundarySeed,globePreview,globeAssetPaths=[];
+ let countryBoundarySeed,globePreview,historyBounds,globeAssetPaths=[];
  if(startupGeometryPacks&&resourceProfile!=='test-fixture'){
   const {readBuiltinGeometryPackInputs}=await import('./builtin-geometry-packs.mjs');
   const recipe=['scripts/lib/country-boundary-seed.mjs','src/geometry/boundary-topology.js','src/geometry/country-contact-core.js','src/geometry/country-contact-row-pruning.js','src/geometry/geographic-boundary.js','src/geometry/boundary-spatial-index.js','scripts/lib/country-label-anchor.mjs','assets/js-vendor/d3.min.js'];
@@ -155,6 +155,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    month:startupGeometryPacks.month,readPinnedData,readPinnedDataBatch,boundarySeed:prepared,computeLabelAnchor,
    readGeometryAssets:files=>readBuiltinGeometryPackInputs(territorialPath,files,readPinnedData,readPinnedDataBatch)});
   globePreview={...globe.preview,moduleUrl:'assets/vendor/three/three.module.js'};
+  historyBounds=globe.historyBounds;
   for(const [path,bytes] of globe.assets)generated(path,bytes,'viewer');
   globeAssetPaths=[...globe.assets.keys()];
   for(const path of ['build/three.module.js','build/three.core.js','LICENSE'])
@@ -197,7 +198,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    ...(externalData?{externalRuntimeData:externalData}:{}),
    mapProject,mapProjectManifest,projectCatalogs,
    workerAssets,startupGeometryPacks,...countryBoundarySeed?{countryBoundarySeed}:{},
-   ...(globePreview?{globePreview}:{})};
+   ...(globePreview?{globePreview,historyBounds}:{})};
  generated('assets/js/build-meta.js','// Generated product identity.\nglobalThis.PANDOLAB_BUILD_META = Object.freeze('+JSON.stringify(buildMeta,null,2)+');\n');
  const templates=renderProductHtml(sourceText),moduleImports=Object.fromEntries([...assets.keys()].filter(p=>p.startsWith('assets/js/')&&p.endsWith('.js')).map(p=>['./'+p,'./'+p+'?v='+encodeURIComponent(assetRevision)]));
  const render=(template,imports)=>{

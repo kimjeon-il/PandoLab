@@ -96,11 +96,15 @@ export function createProjectSourceRuntime({buildMeta, projectDomain, baseDatase
     if (!builtinWorldLoader)throw new Error('The builtin geometry catalog has not been admitted.');
     return builtinWorldLoader.loadGeometryResources(requirements, options);
   }
-  async function readWorldGeometryReferences(month, {isCurrent = () => true} = {}) {
+  async function readBuiltinGeometryIndex({isCurrent = () => true} = {}) {
     const identity = refreshSourceIdentity();
     if (!builtinWorldLoader)throw new Error('The builtin geometry catalog has not been admitted.');
     const index = await builtinWorldLoader.loadIndex();
     if (!isCurrent()||identity!==refreshSourceIdentity())throw staleBuiltin();
+    return index;
+  }
+  async function readWorldGeometryReferences(month, {isCurrent = () => true} = {}) {
+    const index = await readBuiltinGeometryIndex({isCurrent});
     return new Map(resolveBuiltinWorldGeometry(index, index.readIndex, month).map(({owner, asset}) => [owner, asset]));
   }
 
@@ -171,7 +175,7 @@ export function createProjectSourceRuntime({buildMeta, projectDomain, baseDatase
   }
 
   return Object.freeze({
-    prepareProjectSource, loadGeometryResources, readWorldGeometryReferences, admitPreparedProjectSource,
+    prepareProjectSource, loadGeometryResources, readBuiltinGeometryIndex, readWorldGeometryReferences, admitPreparedProjectSource,
     prepareProjectCandidate, prepareProjectBaseline, dispose,
     get projectBaseline() {return projectBaseline;},
   });

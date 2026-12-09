@@ -29,6 +29,7 @@
         "tests/unit/data/globe-initial-pulse.test.mjs",
         "tests/unit/data/globe-render-resources.test.mjs",
         "tests/unit/data/globe-temporal-assets.test.mjs",
+        "tests/unit/data/history-shape-inspection.test.mjs",
         "tests/unit/data/globe-preview-identity.test.mjs",
         "tests/unit/data/globe-picking.test.mjs",
         "tests/unit/app/map-color-visibility.test.mjs",
