@@ -228,6 +228,8 @@ export function addBuiltinWorldFormalName(country,formalName) {
 }
 
 /** Build an ordinary editable project; library inputs and raw intervals stay immutable. */
+// Natural land is drawn by the physical scene, not admitted as a political object.
+const DISPLAY_ONLY_LAND=new Set(["ATA","BRT","KAS"]);
 export function compileBuiltinWorldCatalog({ entities, view, currentWorld = null, policy, clipper = historicalWorldClipper, availableSourceIds = null,displayPolicy=loadBuiltinDisplayPolicy(),formalNames=new Map() }) {
   entities=entities.filter(entity=>['general','regional'].includes(entity.entityKind));
   if(view?.schemaVersion!==1 || !Array.isArray(view.selections) || Object.hasOwn(view,'referenceDate'))throw new Error('Invalid world view');
@@ -414,11 +416,12 @@ export function compileBuiltinWorldCatalog({ entities, view, currentWorld = null
     countries.push({schemaVersion:2,entityId:id,identity:definition.identity,timelineRecords,geometries,
       sourceBindings:sourceBindings.get(id)||[]});
   }
+  const displayedCountries=countries.filter(country=>!DISPLAY_ONLY_LAND.has(country.entityId));
   const index={schema:'pandolab-builtin-world',schemaVersion:2,template,
-    entities:countries.map(country=>({entityId:country.entityId,
-      coverage:availability.get(country.entityId)?.map(({validFrom,validTo})=>({validFrom,validTo}))||[]})),sourceIdentities};
-  return {index,countries,coverageReport:{schemaVersion:2,adjustments:coalesceCoverageAdjustments(adjustments),
-    entities:countries.map(country=>({entityId:country.entityId,
+    entities:displayedCountries.map(country=>({entityId:country.entityId,
+      coverage:availability.get(country.entityId)?.map(({validFrom,validTo})=>({validFrom,validTo}))||[]})),sourceIdentities:sourceIdentities.filter(row=>!DISPLAY_ONLY_LAND.has(row.projectEntityId))};
+  return {index,countries:displayedCountries,coverageReport:{schemaVersion:2,adjustments:coalesceCoverageAdjustments(adjustments),
+    entities:displayedCountries.map(country=>({entityId:country.entityId,
       lifetime:structuredClone(country.identity.properties.metadata.historicalTimeline.lifetime),
       availability:index.entities.find(row=>row.entityId===country.entityId).coverage}))}};
 }

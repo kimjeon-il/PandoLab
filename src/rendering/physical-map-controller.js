@@ -1,3 +1,4 @@
+import { neutralLandAsset, physicalSceneContextKey } from '../data/physical-land-patch.js';
 import { timelineObjectKey } from '../document/timeline-records.js';
 import { mapProjectResourcePath } from '../data/map-project-manifest.js';
 import { resolvePhysicalWaterObjects, physicalWaterContextKey, physicalWaterReferenceView } from '../data/physical-water-model.js';
@@ -27,11 +28,12 @@ export function createPhysicalResources({ buildMeta, capabilities = {builtinHydr
     const catalog = buildMeta.physicalWaterObjects;
     const rows = resolvePhysicalWaterObjects(catalog, date)
       .sort((a, b) => timelineObjectKey(a.objectRef).localeCompare(timelineObjectKey(b.objectRef)));
-    return {catalog, date, rows, key:physicalWaterContextKey(rows)};
+    const land=neutralLandAsset(buildMeta.modernCoast?.asset??buildMeta.physicalLand,buildMeta.neutralLandPeriods,date);
+    return {catalog,date,rows,key:physicalSceneContextKey(physicalWaterContextKey(rows),land)};
   }
   function selectedPhysicalWater() {
     if (activeSource!=='builtin')
-      return {catalog:null, date:null, rows:[], key:physicalWaterContextKey([])};
+      return {catalog:null, date:null, rows:[], key:physicalSceneContextKey(physicalWaterContextKey([]),buildMeta.modernCoast?.asset??buildMeta.physicalLand)};
     const catalog = buildMeta.physicalWaterObjects, date = dependencies.projectState.state.timelineCursor;
     if (!physicalSelection||physicalSelection.catalog!==catalog||physicalSelection.date!==date) {
       physicalSelection = physicalSelectionFor(date);

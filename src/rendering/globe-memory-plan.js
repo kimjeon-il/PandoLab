@@ -41,6 +41,7 @@ export function estimateGlobeChunkCost(row) {
 }
 function meshCompatibility(row) {
   if(row.role==='country')return 'country';
+  if(row.role==='land')return 'neutral-land';
   if(row.role==='water')return 'water:'+String(row.id);
   if(row.role==='lake')return 'lake:'+String(row.minZoom);
   return null;

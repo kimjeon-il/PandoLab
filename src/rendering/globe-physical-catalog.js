@@ -1,14 +1,14 @@
 import { globeChunkLod, validateGlobeLodChunks } from './globe-lod.js';
 import { partitionGlobeSpatialCatalog,validateGlobeSpatialCatalog,collectGlobeSpatialPages } from './globe-spatial-catalog.js';
 
-const ROLES=['water','lake'];
+const ROLES=['land','water','lake'];
 export function describeGlobePhysicalChunks(spec,lodVersion) {
   const mesh=(families,role)=>families.flatMap((family,i)=>validateGlobeLodChunks(family.chunks,lodVersion).map((row,j)=>({
     ...row,role,kind:'mesh',id:family.id,minZoom:family.minZoom,
     key:role+':'+globeChunkLod(row)+':'+(family.id??i)+':'+j+':'+row.spec.sha256,
   })));
   return {
-    water:mesh(spec.waters,'water'),lake:mesh(spec.lakes,'lake'),
+    land:mesh(spec.land??[],'land'),water:mesh(spec.waters,'water'),lake:mesh(spec.lakes,'lake'),
   };
 }
 

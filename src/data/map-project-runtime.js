@@ -79,7 +79,11 @@ export function createMapProjectRuntime({meta, assetBaseUrl, fetchFn = globalThi
       ||!HEX.test(modern.asset?.sha256||'')||modern.asset.sha256===catalog.asset.sha256
       ||modern.asset.storageLayout!==regionalLandLayout||modern.asset.base?.sha256!==catalog.asset.sha256))
       throw new TypeError('Invalid modern coastline asset');
-    return Object.freeze({physicalLand:catalog.asset, ...(modern?{modernCoast:modern}:{}),
+    const landPeriods=catalog.neutralLandPeriods??[];
+    if(!Array.isArray(landPeriods)||landPeriods.some(row=>!HEX.test(row?.asset?.sha256??'')||
+      (!row.validFrom&&!row.validTo)||[row.validFrom,row.validTo].some(date=>date&&parseTemporal(date)?.precision!=='date')))
+      throw new TypeError('Invalid neutral land coastline periods');
+    return Object.freeze({physicalLand:catalog.asset,neutralLandPeriods:landPeriods, ...(modern?{modernCoast:modern}:{}),
       physicalWaterObjects:catalog.waterObjects||WATER_EMPTY});
   }
   return Object.freeze({get project() {return activeProject;}, verifyManifest,

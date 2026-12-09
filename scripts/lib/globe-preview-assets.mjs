@@ -1,3 +1,4 @@
+import {loadPhysicalLandGeometry,neutralLandAsset,physicalSceneContextKey} from '../../src/data/physical-land-patch.js';
 import {partitionGlobeSpatialCatalog,describeGlobeTerritorialChunks} from '../../src/rendering/globe-spatial-catalog.js';
 import {buildGlobeCatalogPacks} from './globe-catalog-packs.mjs';
 import { createHash } from 'node:crypto';
@@ -420,7 +421,7 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
   const countryLabels = countryLabelMetadata(decodeGlobeMesh(preparedCountries.buffer),countrySlots,boundarySeed.labelAnchors,features);
   const outlineChunks=emitOutlineLods(features.map(feature=>feature.geometry),'outlines/');
   const readGeometry = async spec => JSON.parse(source(spec));
-  const physicalContexts=new Map(),waterParts=new Map(),hydroParts=new Map();
+  const physicalContexts=new Map(),landParts=new Map(),waterParts=new Map(),hydroParts=new Map();
   const hydroSlots=new Map(),hydroObjects=[];
   function hydroSlot(feature){
     const id=String(feature.id),bounds=feature.__awBounds;
@@ -440,8 +441,21 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
   async function preparePhysical(target){
     const selected=resolvePhysicalWaterObjects(physical.waterObjects,target)
       .sort((a,b)=>timelineObjectKey(a.objectRef).localeCompare(timelineObjectKey(b.objectRef)));
-    const identity=physicalWaterContextKey(selected);
+    const landSpec=neutralLandAsset(physical.modernCoast?.asset??physical.asset,physical.neutralLandPeriods,target);
+    const identity=physicalSceneContextKey(physicalWaterContextKey(selected),landSpec);
     if(physicalContexts.has(identity))return physicalContexts.get(identity);
+    const land=[];
+    if(landSpec){
+      if(!landParts.has(landSpec.sha256)){
+        const shape=await loadPhysicalLandGeometry(landSpec,{loadGeometry:readGeometry,loadPatch:readGeometry});
+        const chunks=lodChunks(lod=>{
+          const {positions,indices}=physicalMesh(shape,'neutral-land',lod);
+          return emitMeshChunks(encodeGlobeMesh({coordinates:positions,indices}),'land/',lod);
+        });
+        landParts.set(landSpec.sha256,{id:'neutral-land',chunks});
+      }
+      land.push(landParts.get(landSpec.sha256));
+    }
     const waters=[];
     for(const row of selected){
       const asset=row.assets.asset,id=row.objectRef.id;
@@ -473,23 +487,25 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
       }
       hydroParts.set(mask,lakes);
     }
-    const descriptor={identity,waters,lakes:hydroParts.get(mask)};
+    const descriptor={identity,land,waters,lakes:hydroParts.get(mask)};
     physicalContexts.set(identity,descriptor);
     return descriptor;
   }
   const basePhysical=await preparePhysical(month);
+  await preparePhysical(null);
   if(boundarySeed.spec.month!==month)throw Error('Three.js boundaries were prepared for another month');
   const {segments:sharedBoundaries}=JSON.parse(gunzipSync(boundarySeed.bytes,{maxOutputLength:boundarySeed.spec.decodedBytes}));
   const baseGroups=borderGroups(sharedBoundaries);
   const {buffer:borderBuffer,owners:borderOwners}=packBorders(baseGroups,true);
   const borderChunks=emitBorderLods(baseGroups,'borders/',true,borderBuffer);
   const physicalRecords=physical.waterObjects.timelineRecords;
-  for(const target of globeHistoryMonths(month,physicalRecords))await preparePhysical(target);
+  const coastRecords={lifetimes:[],geometryBindings:physical.neutralLandPeriods??[]};
+  for(const target of globeHistoryMonths(month,physicalRecords,coastRecords))await preparePhysical(target);
   const keys=rows=>rows.map(({owner,asset})=>globeTerritoryKey(owner,asset));
   const align=feature=>({...feature,boundaryGeometryRevision:feature.asset.contentSha256});
   const baseKeys=keys(baseRows),slotByKey=new Map(baseKeys.map((key,slot)=>[key,slot]));
   const baseSignature=baseKeys.join('\n'),worlds=new Map(),versions=new Map(),timeline=[];
-  for(const target of globeHistoryMonths(month,read.records,physicalRecords)){
+  for(const target of globeHistoryMonths(month,read.records,physicalRecords,coastRecords)){
     const rows=target===month?baseRows:resolve(target),versionKeys=keys(rows),signature=versionKeys.join('\n');
     const physicalIdentity=(await preparePhysical(target)).identity;
     const prior=timeline.at(-1);

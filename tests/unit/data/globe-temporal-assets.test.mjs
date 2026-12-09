@@ -346,3 +346,27 @@ test('base borders retain all owner groups without runtime coordinate aggregatio
  assert.ok(plan.every(row=>!row.sources||row.sources.length<=64));
  assets.dispose();
 });
+
+test('neutral land is visibly prepared in the same physical frame without lake visibility',async()=>{
+ const {createGlobePhysicalAssets}=await import('../../../src/rendering/three-globe-physical.js');
+ const assets=createGlobePhysicalAssets({loadMesh:async()=>({}),byteBudget:1e6});
+ const spec={identity:'modern',waters:[]};
+ const row={role:'land',kind:'mesh',lod:0,key:'gray',bounds:[-1,-1,-1,1,1,1],id:'land',spec:{sha256:'gray',decodedBytes:24,compressedBytes:16}};
+ const plan=assets.plan(assets.createDescriptor(spec,[row]),{lod:0,lakesVisible:false});
+ assert.deepEqual(plan.rows.map(x=>x.key),['gray']);
+ const prepared=await assets.prepare(plan);
+ assert.equal(prepared.lands.length,1);
+ assert.equal(prepared.waters.length,0);
+ assert.equal(assets.covers(prepared.plan,plan),true);
+ assets.dispose();
+});
+
+test('neutral land defaults to modern coastline and supports a bounded replacement',async()=>{
+ const {neutralLandAsset,physicalSceneContextKey}=await import('../../../src/data/physical-land-patch.js');
+ const modern={sha256:'modern'},old={sha256:'old'},period={validFrom:'1900-01-01',validTo:'1910-12-31',asset:old};
+ assert.equal(neutralLandAsset(modern,[],'1801-01'),modern);
+ assert.equal(neutralLandAsset(modern,[period],'1910-12'),old);
+ assert.equal(neutralLandAsset(modern,[period],'1911-01'),modern);
+ assert.notEqual(physicalSceneContextKey('[]',old),physicalSceneContextKey('[]',modern));
+ assert.throws(()=>neutralLandAsset(modern,[period,period],'1905-01'),/Overlapping/);
+});

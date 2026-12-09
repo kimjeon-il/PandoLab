@@ -21,10 +21,11 @@ export function createGlobePhysicalAssets({loadMesh,byteBudget=renderCacheBudget
   }
   function plan(source,{zoom=Infinity,lod=GLOBE_FINE_LOD,lakesVisible=true,cull=()=>true}={}) {
     if (!source)throw Error('Three.js physical context is missing');
-    const {spec}=source,identity=spec.identity,meshes=source.meshes.select(cull,row=>row.role==='water'||lakesVisible&&zoom>=row.minZoom,lod);
+    const {spec}=source,identity=spec.identity,meshes=source.meshes.select(cull,row=>row.role!=='lake'||lakesVisible&&zoom>=row.minZoom,lod);
+    const lands=meshes.filter(row=>row.role==='land');
     const waters = meshes.filter(row => row.role==='water'), lakes = meshes.filter(row => row.role==='lake');
-    const rows = [...waters, ...lakes], key = JSON.stringify([identity,lod,rows.map(globeChunkContentIdentity)]);
-    return {key,spec,lod,waters,lakes,rows,keys:rows.map(keyOf)};
+    const rows = [...lands, ...waters, ...lakes], key = JSON.stringify([identity,lod,rows.map(globeChunkContentIdentity)]);
+    return {key,spec,lod,lands,waters,lakes,rows,keys:rows.map(keyOf)};
   }
   function refresh() {
     if (disposed)return;
@@ -43,12 +44,12 @@ export function createGlobePhysicalAssets({loadMesh,byteBudget=renderCacheBudget
       const parts=await prepareGlobeChunkRows(target.rows,{signal,priority,read,
         peek:row=>files.peek(keyOf(row)),claimReady:row=>files.claimReady(keyOf(row)),
         onReadyHit:()=>{synchronousPacketHits++;}});
-      const n=target.waters.length;
-      const waters=parts.slice(0,n),lakes=parts.slice(n);
+      const a=target.lands.length,n=a+target.waters.length;
+      const lands=parts.slice(0,a),waters=parts.slice(a,n),lakes=parts.slice(n);
       signal?.throwIfAborted(); if (disposed)throw new DOMException('Physical cache disposed','AbortError');
       const concurrent = touchRenderCache(contexts, target.key); if (concurrent)return concurrent;
-      const preparedPlan=Object.freeze({...target,waters,lakes,rows:parts});
-      const result = Object.freeze({spec:target.spec, plan:preparedPlan, waters, lakes});
+      const preparedPlan=Object.freeze({...target,lands,waters,lakes,rows:parts});
+      const result = Object.freeze({spec:target.spec, plan:preparedPlan, lands, waters, lakes});
       contexts.set(target.key, result); return result;
     }finally {
       if (--pendingEntry.users===0&&pending.get(target.key)===pendingEntry)pending.delete(target.key);
@@ -56,7 +57,7 @@ export function createGlobePhysicalAssets({loadMesh,byteBudget=renderCacheBudget
     }
   }
   function coversWaters(have, needed) {return !!have&&have.spec.identity===needed.spec.identity&&have.lod===needed.lod&&
-    globeChunkSetContains(have.waters, needed.waters);}
+    globeChunkSetContains(have.lands??[], needed.lands??[])&&globeChunkSetContains(have.waters, needed.waters);}
   function covers(have, needed) {return coversWaters(have, needed)&&
     globeChunkSetContains(have.lakes, needed.lakes);}
   async function warm(target, {signal, priority = -20, claim, holdBytes = 0}) {
@@ -78,10 +79,10 @@ export function createGlobePhysicalAssets({loadMesh,byteBudget=renderCacheBudget
     const existing=contexts.get(target.key);if(existing)return existing;
     const parts=[];
     for(const row of target.rows){const part=peek(row);if(!part)return null;parts.push(part);}
-    const n=target.waters.length;
-    const waters=parts.slice(0,n),lakes=parts.slice(n);
-    const plan=Object.freeze({...target,waters,lakes,rows:parts});
-    return Object.freeze({spec:target.spec,plan,waters,lakes});
+    const a=target.lands.length,n=a+target.waters.length;
+    const lands=parts.slice(0,a),waters=parts.slice(a,n),lakes=parts.slice(n);
+    const plan=Object.freeze({...target,lands,waters,lakes,rows:parts});
+    return Object.freeze({spec:target.spec,plan,lands,waters,lakes});
   }
   function claimCached(value){
     for(const row of value.plan.rows)files.claimReady(keyOf(row));
