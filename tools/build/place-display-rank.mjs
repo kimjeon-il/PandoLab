@@ -85,10 +85,25 @@ export function generateApprovedPlaceDisplayRanks(approvedRecords, sourceRows, s
   const neighbours = displayNeighbourhoodCandidates(sourceRows);
   const entries = {};
   for (const item of approvedRecords) {
-    const id = 'geonames:' + item.sourceId;
-    const source = sources.get(id);
-    if (!source) throw new Error('No source population for approved city ' + item.sourceId);
-    entries[item.sourceId] = scorePlacePopulationAndSpacing(source, neighbours);
+    const id = item.source + ':' + item.sourceId;
+    const population = item.reviewedPopulation;
+    if (population && (!Number.isSafeInteger(population.count) || population.count < 0
+      || !/^https:\/\//u.test(population.source ?? '') || item.populationUnavailable))
+      throw new Error('Invalid reviewed city population: ' + id);
+    const source = population ? { id, coordinates: item.coordinates, population: population.count } : sources.get(id);
+    if (!source && !item.populationUnavailable) throw new Error('No source population for approved city ' + item.sourceId);
+    const rank = item.populationUnavailable ? {
+        ...scorePlacePopulationAndSpacing({ id, coordinates: item.coordinates, population: 0 }, []),
+        populationUnavailable: true,
+      } : scorePlacePopulationAndSpacing(source, neighbours);
+    if (item.gradePeriods?.length) rank.periods = item.gradePeriods.map(period => {
+      if (!Number.isSafeInteger(period.population) || period.population < 0
+        || !Number.isInteger(period.tier) || period.tier < 1 || period.tier > 5
+        || !/^https:\/\//u.test(period.source ?? '')) throw new Error('Invalid reviewed grade period: ' + item.sourceId);
+      return { ...period, minZoom: PLACE_RANK_MODEL.tierMinZoom[period.tier - 1],
+        priority: Math.min(99, Math.max(1, Math.round(Math.log10(1 + period.population) * 12))) };
+    });
+    entries[item.sourceId] = rank;
   }
   return {
     schema: PLACE_RANK_MODEL.schema,

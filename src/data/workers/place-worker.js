@@ -20,7 +20,7 @@ function loadMetadata() {
   return metadataTask;
 }
 let store = null, manifestUrl = null, loading = null;
-async function getStore(url, context) {
+async function getStore(url, context, lifetimeIndex) {
   if (store && manifestUrl === url) return store;
   if (!loading || manifestUrl !== url) {
     manifestUrl = url;
@@ -40,20 +40,20 @@ async function getStore(url, context) {
         if (!response.ok)throw new Error('Place shard HTTP '+response.status);
         return readPlaceResponse(response, spec.bytes);
       } : null;
-      return createPlaceWorkerStore({ manifest: JSON.parse(new TextDecoder().decode(bytes)), baseUrl: url, fetchBytes });
+      return createPlaceWorkerStore({ manifest: JSON.parse(new TextDecoder().decode(bytes)), baseUrl: url, fetchBytes, lifetimeIndex });
     })();
   }
   const pending = loading;
   try { store = await pending; return store; } catch (error) {
     if (loading === pending) loading = null;
     context.throwIfCancelled();
-    if (error.name === 'AbortError') return getStore(url, context);
+    if (error.name === 'AbortError') return getStore(url, context, lifetimeIndex);
     throw error;
   }
 }
 self.PandoLabWorkerRpc.install({ handlers: {
   'place.prepare': async (payload, context) => {
-    await getStore(payload.manifestUrl, context);
+    await getStore(payload.manifestUrl, context, payload.lifetimeIndex);
     return null;
   },
   'place.viewport': async (payload, context) => (await getStore(payload.manifestUrl, context)).queryViewport(payload.view, context),

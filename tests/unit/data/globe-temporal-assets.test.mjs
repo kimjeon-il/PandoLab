@@ -132,11 +132,17 @@ test('accepted temporal receipts resolve changed objects and dated labels withou
  const index=createGlobeTemporalPresentation();index.advance(first,'1901-01');
  const second=[row('parent',{style:{color:'#654321'}}),child,other];
  rememberWorldViewChange(first,second,[0]);
- const changed=index.advance(second,'1901-01');
+ assert.equal(index.matchesSource(first),true);
+ const changed=index.advance(second,'1901-01',true);
+ assert.equal(index.matchesSource(first),false);
+ assert.equal(index.get('parent'),second[0]);
  assert.equal(changed.examined,1);
- assert.deepEqual([...changed.dirtyIds].sort(),['child','parent']);
+ assert.deepEqual([...changed.colorDirty].sort(),['child','parent']);
+ assert.equal(changed.dated.size,0);
  const dated=index.advance(second,'1901-02');
- assert.equal(dated.examined,0);assert.deepEqual([...dated.dirtyIds],['child']);
+ assert.equal(dated.examined,0);
+ assert.equal(dated.colorDirty.size,0);
+ assert.deepEqual([...dated.dated],['child']);
 });
 
 test('history prefetch neighbors use ordered transition dates rather than unique view ordering',async()=>{

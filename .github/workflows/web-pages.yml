@@ -13,19 +13,13 @@ on:
       - config/toolchain-versions.json
       - scripts/build-ui-bundle.mjs
       - scripts/generate-build-metadata.mjs
-      - scripts/lib/frontend-*.mjs
-      - scripts/lib/globe-*.mjs
-      - scripts/lib/product-*.mjs
-      - scripts/lib/worker-assets.mjs
-      - scripts/lib/map-catalog-coherence.mjs
-      - scripts/lib/physical-land-display-assets.mjs
-      - scripts/lib/gzip-asset-verification.mjs
+      - scripts/lib/**
       - tools/build/stage-monorepo-pages.mjs
+      - tools/build/load-node-core.mjs
       - tools/build/package-shared-core-assets.mjs
       - tools/data/**
       - tools/checks/verify-pages-deployment.mjs
       - tools/checks/verify-pages-identity.mjs
-      - .github/actions/library-data/**
       - .github/workflows/web-pages.yml
       - package.json
       - pnpm-lock.yaml
@@ -52,8 +46,6 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Prepare pinned external library data
-        uses: ./.github/actions/library-data
       - uses: actions/setup-node@v5
         with:
           node-version: "24"
@@ -66,10 +58,10 @@ jobs:
           args=()
           if [[ "$SKIP_DEPLOY_CHECKS" == "1" ]]; then args+=(--skip-checks); fi
           node tools/build/stage-monorepo-pages.mjs --root . --stage "$RUNNER_TEMP/pages-site" --manifest "$RUNNER_TEMP/pages-evidence.json" "${args[@]}"
-      - name: Record the final viewer and pinned data artifact
-        run: node tools/build/stage-monorepo-pages.mjs --finalize --stage "$RUNNER_TEMP/pages-site" --manifest "$RUNNER_TEMP/pages-evidence.json"
       - name: Gate code, WASM, and pinned project data before Pages upload
         run: node tools/checks/verify-pages-identity.mjs --root . --stage "$RUNNER_TEMP/pages-site" --manifest "$RUNNER_TEMP/pages-evidence.json" --expect-commit "$GITHUB_SHA"
+      - name: Verify all staged files against the committed Viewer receipt
+        run: node tools/build/stage-monorepo-pages.mjs --finalize --stage "$RUNNER_TEMP/pages-site" --manifest "$RUNNER_TEMP/pages-evidence.json"
       # Focused Viewer browser regressions run through application-architecture.yml;
       # deployment validates committed artifacts and the actual public bytes.
       - uses: actions/upload-pages-artifact@v5

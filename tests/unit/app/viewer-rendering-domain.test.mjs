@@ -53,6 +53,24 @@ test('a failed optional place refresh is reported without failing an already-rea
   } finally {domain.dispose();globalThis.requestAnimationFrame=previous;}
 });
 
+test('ten covered movement endings keep unchanged place candidates and paint once per move',async()=>{
+  const previous=globalThis.requestAnimationFrame,queued=[];
+  globalThis.requestAnimationFrame=callback=>{queued.push(callback);return queued.length;};
+  const {domain,events,place}=harness();
+  try {
+    place.resolve(false);
+    for(let i=0;i<10;i++){
+      domain.endInteraction('covered-motion');
+      assert.equal(queued.length,1);
+      queued.shift()();
+      await Promise.resolve();
+      assert.equal(queued.length,0);
+    }
+    assert.equal(events.filter(([event])=>event==='commit').length,10);
+    assert.equal(events.filter(([event])=>event==='labels-invalidated').length,0);
+  }finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
+});
+
 test('quality sampling excludes non-interactive waits and independent idle paints',async()=>{
   const previous=globalThis.requestAnimationFrame,queued=[],samples=[];
   globalThis.requestAnimationFrame=callback=>{queued.push(callback);return queued.length;};

@@ -4,6 +4,16 @@ import { PLACE_DISPLAY_ZOOM_FLOOR } from '../map/map-display-zoom.js';
 import { COUNTRY_LABEL_MIN_ZOOM } from './three-globe-labels.js';
 import { territorialNativeLabelRows } from '../ui/territorial-native-label.js';
 import { automaticLabelSettings, labelKey } from './label-layout.js';
+import { temporalMonthEnd } from '../document/temporal.js';
+import { isBuiltinPlaceId } from '../document/place-contract.js';
+
+function placeMarker(place, monthEnd) {
+  if (!['capital','city','town'].includes(place.kind))return '';
+  if (!isBuiltinPlaceId(place.id))return place.kind;
+  if (monthEnd && place.capitalPeriods?.some(period =>
+    period.fromDate<=monthEnd && (!period.untilDateExclusive || monthEnd<period.untilDateExclusive)))return 'capital';
+  return place.kind==='capital'?'city':place.kind;
+}
 
 // Candidate lists are a presentation cache, not a second source of map labels.
 export function createGlobeLabelContent({
@@ -14,6 +24,7 @@ export function createGlobeLabelContent({
   let countryLabelList=[],placeLabelList=[],selection=null,placeCandidateUpdates=0,placeCandidateHits=0;
   let placeSourcesDirty=true,priorPlaceRows=null;
   let lastPlaceCamera=null,lastPlaceZoom=null,lastPlaceUpdate=-Infinity,lastNamesVisible=null,lastPlacesVisible=null;
+  let lastPlaceLimit=null;
   function invalidate({countries = true, places = true} = {}) {
     labelContentDirty = true;
     if (countries)allCountryLabelsDirty = true;
@@ -26,17 +37,17 @@ export function createGlobeLabelContent({
     if (prior.length!==next.length||prior.some((key, i) => key!==next[i]))invalidate({countries:false});
     selection = value;
   }
-  function refreshView({camera,view,moving=false,now=performance.now()}){
+  function refreshView({camera,view,moving=false,now=performance.now(),limit}){
     const names=territorialNamesVisible(state)&&view.zoom>=COUNTRY_LABEL_MIN_ZOOM;
     const places=state.layerVisibility.labels!==false&&view.zoom>=PLACE_DISPLAY_ZOOM_FLOOR;
     if(names!==lastNamesVisible||places!==lastPlacesVisible){
       lastNamesVisible=names;lastPlacesVisible=places;invalidate({countries:names,places:true});
     }
-    if(places&&camera!==lastPlaceCamera&&(!moving||now-lastPlaceUpdate>=100||lastPlaceZoom===null||Math.abs(view.zoom-lastPlaceZoom)>=.5)){
+    if(places&&(lastPlaceLimit!==limit||camera!==lastPlaceCamera&&(!moving||now-lastPlaceUpdate>=100||lastPlaceZoom===null||Math.abs(view.zoom-lastPlaceZoom)>=.5))){
       labelContentDirty=placeLabelContentDirty=true;
     }
   }
-  function update({surface, camera, view, features, activeSlots, fontReady, needed}) {
+  function update({surface, camera, view, features, activeSlots, fontReady, needed, limit}) {
     if (!needed||!fontReady) {surface.labels.setCandidateGroups([], []); labelContentDirty = false; return;}
     const namesVisible = territorialNamesVisible(state)&&view.zoom>=COUNTRY_LABEL_MIN_ZOOM;
     if (namesVisible) {
@@ -61,18 +72,19 @@ export function createGlobeLabelContent({
     }
     if (placeLabelContentDirty) {
       const placeCandidates = view.zoom>=PLACE_DISPLAY_ZOOM_FLOOR&&state.layerVisibility.labels!==false?
-        placeLabelCandidates({zoom:view.zoom,geographicBounds:camera.geographicBounds(),reuseViewport:!placeSourcesDirty}).rows:[];
+        placeLabelCandidates({zoom:view.zoom,geographicBounds:camera.geographicBounds(),reuseViewport:!placeSourcesDirty,limit}).rows:[];
       if(placeSourcesDirty||placeCandidates!==priorPlaceRows){
-      placeLabelList = placeCandidates.filter(row => row.viewportVisible||row.selected).flatMap(row => {
-      const ref = normalizeObjectRef({domain:'label', type:row.source.kind, id:row.source.id});
-      if (!ref||!objectRefVisible(ref))return [];
-      return [{ref, key:ref.key, place:true, coordinate:row.coordinate, selected:row.selected, priority:row.priority,
-        marker:['capital','city','town'].includes(row.source.kind)?row.source.kind:'',
-        minZoom:row.minZoom, maxZoom:row.maxZoom, lines:row.rows.map(label => label.text)}];
-      });
-      priorPlaceRows=placeCandidates;placeCandidateUpdates++;
+        const monthEnd = /^\d{4}-\d{2}$/u.test(state.timelineCursor) ? temporalMonthEnd(state.timelineCursor).canonical : null;
+        placeLabelList = placeCandidates.flatMap(row => {
+          const ref = normalizeObjectRef({domain:'label', type:row.source.kind, id:row.source.id});
+          if (!ref||!objectRefVisible(ref))return [];
+          return [{ref, key:ref.key, place:true, coordinate:row.coordinate, selected:row.selected, priority:row.priority,
+            marker:placeMarker(row.source, monthEnd),
+            minZoom:row.minZoom, maxZoom:row.maxZoom, lines:row.rows.map(label => label.text)}];
+        });
+        priorPlaceRows=placeCandidates;placeCandidateUpdates++;
       }else placeCandidateHits++;
-      placeSourcesDirty=false;placeLabelContentDirty=false;lastPlaceCamera=camera;lastPlaceZoom=view.zoom;lastPlaceUpdate=performance.now();
+      placeSourcesDirty=false;placeLabelContentDirty=false;lastPlaceCamera=camera;lastPlaceZoom=view.zoom;lastPlaceLimit=limit;lastPlaceUpdate=performance.now();
     }
     surface.labels.setCandidateGroups(namesVisible?countryLabelList:[], view.zoom>=PLACE_DISPLAY_ZOOM_FLOOR&&state.layerVisibility.labels!==false?placeLabelList:[]); labelContentDirty = false;
   }

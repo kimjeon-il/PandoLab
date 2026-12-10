@@ -12,20 +12,17 @@ function sameValue(left, right, budget) {
   if (keys.length!==other.length||keys.some(key => !Object.hasOwn(right, key)))return false;
   return keys.every(key => sameValue(left[key], right[key], budget));
 }
-function sameGeometry(left, right, budget) {
+function sameGeometry(left, right) {
   // Only the canonical geometry registry proves deep immutability when both
   // features retain the exact same object. A shallow Object.freeze is unsafe.
   if (left===right)return left==null||!!geometryReferenceFor(left);
   if (!left||!right||typeof left!=='object'||typeof right!=='object')return false;
   const a = geometryReferenceFor(left), b = geometryReferenceFor(right);
-  // Identical coordinates with a changed canonical version are not a
-  // presentation-only transition. Likewise never cross the provenance gate.
-  if (!!a!==!!b||(a&&(a.id!==b.id||a.version!==b.version)))return false;
-  return sameValue(left, right, budget);
+  return !!a&&!!b&&a.id===b.id&&a.version===b.version;
 }
 const presentationField = (owner, key) => owner===''&&key==='name'
   ||owner==='style'&&key==='color'
-  ||owner==='metadata'&&key==='flagDataUrl';
+  ||owner==='metadata'&&['nameDetails','nameSource','flagDataUrl'].includes(key);
 function sameOtherProperties(left, right, owner = '', budget) {
   if (Object.is(left, right))return true;
   if (--budget.remaining<0)return false;
@@ -34,6 +31,10 @@ function sameOtherProperties(left, right, owner = '', budget) {
   const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
   for (const key of keys) {
     if (presentationField(owner, key))continue;
+    if (owner===''&&(key==='metadata'||key==='style')) {
+      if (!sameOtherProperties(left[key]??{}, right[key]??{}, key, budget))return false;
+      continue;
+    }
     if (!Object.hasOwn(left, key)||!Object.hasOwn(right, key)
       ||!sameOtherProperties(left[key], right[key], owner?owner+'.'+key:key, budget))return false;
   }
@@ -48,25 +49,23 @@ function sameOtherProperties(left, right, owner = '', budget) {
 export function classifyTerritorialPropertyOnly(previous, next, knownIndices = null) {
   if (!Array.isArray(previous)||!Array.isArray(next)||previous.length!==next.length)return null;
   const paintChangedIds = [], labelChangedIds = [];
-  // Avoid doubling the full-country coordinate scan on a large historical
-  // replacement. The existing exact GPU digest remains the fallback.
+  // Bound comparisons of unrelated metadata. Geometry uses its registered identity.
   const budget = {remaining:50000};
-  let changedRows = 0;
   const indices = knownIndices??previous.keys();
   for (const index of indices) {
     const before = previous[index], after = next[index];
     if (!before||!after||before.id!==after.id||before.id==null)return null;
     if (before===after)continue;
-    if (++changedRows>12)return null;
     const beforeKeys = Object.keys(before).filter(key => key!=='geometry'&&key!=='properties');
     const afterKeys = Object.keys(after).filter(key => key!=='geometry'&&key!=='properties');
     if (beforeKeys.length!==afterKeys.length
       ||beforeKeys.some(key => !Object.hasOwn(after, key)||!sameValue(before[key], after[key], budget))
-      ||!sameGeometry(before.geometry, after.geometry, budget)
+      ||!sameGeometry(before.geometry, after.geometry)
       ||!sameOtherProperties(before.properties, after.properties,'', budget))return null;
     const left = before.properties||{}, right = after.properties||{};
     if (!Object.is(left.style?.color, right.style?.color))paintChangedIds.push(String(after.id));
     if (!Object.is(left.name, right.name)
+      ||!sameValue(left.metadata?.nameDetails, right.metadata?.nameDetails, budget)
       ||!Object.is(left.metadata?.flagDataUrl, right.metadata?.flagDataUrl))
       labelChangedIds.push(String(after.id));
   }
@@ -99,6 +98,13 @@ export function createTerritorialEntityStore({ documentModel, commandOwner, onEn
   for (const method of ['subscribeTransitions'])
     if (typeof commandOwner?.[method]!=='function') throw new TypeError(`The same C++ document owner is required: ${method}.`);
   let previous = documentModel.territorialViews();
+  let classification = null;
+  function presentationChange(before, after) {
+    if (classification?.before===before && classification.after===after)return classification.result;
+    const result = classifyTerritorialPropertyOnly(before, after, worldViewChange(before, after));
+    classification = {before, after, result};
+    return result;
+  }
   const dependencies = rows => ({ source: 'territorial-root-geometry',
     content: resourceKey(rows.filter(feature => feature.properties.entityKind === 'general' && !feature.properties.parentId)
       .map(feature => [feature.id, featureGeometryKey(feature)])), preparation: 'roots-v1', context: null, presentation: 'roots' });
@@ -114,7 +120,7 @@ export function createTerritorialEntityStore({ documentModel, commandOwner, onEn
     }
     previous = next;
     if (changedIds.size) {
-      const presentationOnly = classifyTerritorialPropertyOnly(prior, next, indices);
+      const presentationOnly = presentationChange(prior, next);
       const rootGeometry = row => row.properties.entityKind==='general'&&!row.properties.parentId?featureGeometryKey(row):null;
       const rootGeometryChanged = presentationOnly===null
         ?indices?indices.some(i => rootGeometry(prior[i])!==rootGeometry(next[i])):resourceUpdate(dependencies(prior), dependencies(next)).prepare:false;
@@ -125,5 +131,5 @@ export function createTerritorialEntityStore({ documentModel, commandOwner, onEn
     }
   });
   return Object.freeze({ snapshot: documentModel.territorialViews, identities: () => documentModel.list('territorial'),
-    dispose: unsubscribe });
+    presentationChange, dispose: unsubscribe });
 }

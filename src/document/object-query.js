@@ -1,7 +1,7 @@
 import { isBuiltinPlaceId } from './place-contract.js';
 import { temporalContains, temporalMonthEnd } from './temporal.js';
 import { effectiveTerritorialFlagUrl } from '../ui/country-flags.js';
-import { placeLabelRowsAtMonth } from '../ui/place-name-display.js';
+import { placeLabelRowsAtMonth } from '../data/place-name-policy.js';
 export function createObjectQuery(dependencies) {
   // Cursor-only changes invalidate this small clock cache; object membership
   // remains owned by the authoritative document and presentation domains.

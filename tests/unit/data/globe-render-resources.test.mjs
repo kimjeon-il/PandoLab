@@ -516,9 +516,9 @@ test('optional label SDF waits for available memory and retries the same camera 
   const residency=createRenderResidencyBudget(10*1024**2),viewport={width:600,height:400};
   residency.set('visible',{protected:true,extraBytes:4*1024**2});
   const labels=createThreeGlobeLabels(THREE,{residency,scene:new THREE.Scene(),palette:{text:'black'},capacity:100,
-    viewport:{value:new THREE.Vector2(600,400)},onReady:()=>wakes++,createSdfTasks:()=>({dispose(){}})});
+    viewport:{value:new THREE.Vector2(600,400)},onReady:()=>wakes++,createSdfTasks:()=>({fontRasterState:()=>null,dispose(){}})});
   try{
-    labels.setCandidates([{key:'country',ref:{key:'country'},area:1,shortSide:10,coordinate:[0,0],lines:['Country']}]);
+    labels.setCandidateGroups([{key:'country',ref:{key:'country'},area:1,shortSide:10,coordinate:[0,0],lines:['Country']}], []);
     const camera=createGlobeCamera({center:[0,0],zoom:5},viewport);
     const update=()=>labels.update(camera,viewport.width,viewport.height);
     assert.equal(update(),false);

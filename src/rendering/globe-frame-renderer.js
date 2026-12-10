@@ -457,9 +457,9 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       if(!allowed||optionalFaults.has('labels')||optionalFaults.has('draw'))return false;
       return optionalWork('labels',()=>{
         const drawView=drawCamera.view,needed=labelFont.needed(drawView),fontAvailable=labelFont.ensure(needed);
-        labelContent.refreshView({camera:drawCamera,view:drawView,moving:motion});
+        labelContent.refreshView({camera:drawCamera,view:drawView,moving:motion,limit});
         if(labelContent.needsUpdate())metrics.run('three.label-content',()=>labelContent.update({
-          surface,camera:drawCamera,view:drawView,features:geometry.features,activeSlots:geometry.activeSlots,fontReady:fontAvailable&&labelFont.ready(),needed}));
+          surface,camera:drawCamera,view:drawView,features:geometry.features,activeSlots:geometry.activeSlots,fontReady:fontAvailable&&labelFont.ready(),needed,limit}));
         metrics.run('three.label-layout',()=>surface.prepareLabels(drawCamera,viewport.width,viewport.height,false,limit,{moving:motion}));
         return true;
       },false);

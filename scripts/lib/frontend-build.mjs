@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import {readFileSync,existsSync} from 'node:fs';
-import {resolve,relative,isAbsolute} from 'node:path';
+import {resolve,relative,isAbsolute,posix} from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {buildCountryBoundarySeed} from './country-boundary-seed.mjs';
 import {createCountryLabelAnchorComputer} from './country-label-anchor.mjs';
-import {buildFrontendIndex,emitFrontendModule} from './frontend-layout.mjs';
+import {buildFrontendIndex,emitFrontendModule,frontendModuleReferences} from './frontend-layout.mjs';
 import {renderProductHtml} from './product-html.mjs';
 import {buildUiBundles} from '../build-ui-bundle.mjs';
 import {buildWorkerAsset} from './worker-assets.mjs';
@@ -45,25 +45,37 @@ export function hasFrontendInput(snapshot,path){
  if(isAbsolute(path))path=relative(snapshot.root,path).replaceAll('\\','/');
  return snapshot.assets.has(path)||existsSync(resolve(snapshot.root,path));
 }
-const pinnedContexts=new Map();
 function pinnedContext(root){
- const configuration=libraryConfig(root),checkout=libraryCheckout(root),key=checkout+'|'+configuration.revision;
- if(!pinnedContexts.has(key)){
+ const configuration=libraryConfig(root),checkout=libraryCheckout(root);
   const index=JSON.parse(execFileSync('git',['-c','maintenance.auto=false','-c','gc.auto=0','show',configuration.revision+':archive/index.json'],{cwd:checkout,maxBuffer:16*1024*1024}));
   const bytes=new Map();
   const entry=path=>{assert.ok(index.files[path],'Missing pinned input: '+path);return index.files[path];};
-  pinnedContexts.set(key,{revision:configuration.revision,index,dataPaths:Object.keys(index.files).filter(p=>p.startsWith('assets/data/')),
+  return {revision:configuration.revision,index,dataPaths:Object.keys(index.files).filter(p=>p.startsWith('assets/data/')),
    read:path=>{if(!bytes.has(path))bytes.set(path,decodeArchiveEntry(checkout,entry(path),configuration.revision,{fetch:process.env.CI==='true'}));return bytes.get(path);},
    readBatch:paths=>{
     const missing=new Map(paths.filter(path=>!bytes.has(path)).map(path=>[path,entry(path)]));
     for(const [path,buffer] of decodeArchiveEntries(checkout,missing,configuration.revision,{fetch:process.env.CI==='true'}))bytes.set(path,buffer);
     return new Map(paths.map(path=>[path,bytes.get(path)]));
-   }});
- }
- return pinnedContexts.get(key);
+   }};
 }
+
+function mapRecipeIdentity(readSourceBytes) {
+ const modules = new Map();
+ function visit(path) {
+  if (modules.has(path))return;
+  const bytes = readSourceBytes(path);
+  modules.set(path,hash(bytes));
+  for (const {kind,specifier} of frontendModuleReferences(bytes.toString('utf8'))) {
+   if (kind==='import'&&specifier.startsWith('.'))visit(posix.join(posix.dirname(path),specifier));
+  }
+ }
+ for (const name of ['builtin-geometry-packs','country-boundary-seed','country-label-anchor','globe-preview-assets'])
+  visit('scripts/lib/'+name+'.mjs');
+ return hash(JSON.stringify([...modules].sort(([a],[b])=>a.localeCompare(b))));
+}
+
 /** Build the one Viewer runtime shared by browser and Windows review, without output mutations. */
-export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,readPinnedDataBatch,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',externalRuntimeData=false,workerSourceTransform=(_path,source)=>source}={}){
+export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,readPinnedDataBatch,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache}={}){
  if(resourceProfile!==undefined&&!['map-data','test-fixture'].includes(resourceProfile))throw Error('Invalid frontend resource profile');
  root=resolve(root);const pinned=readPinnedData?null:pinnedContext(root);
  readPinnedData??=pinned.read;dataPaths??=pinned.dataPaths;
@@ -120,16 +132,6 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  const {hydroVersion,preparedMeshesCurrent}=validateMapCatalogCoherence(
    mapProject,metadata,path=>catalogInputs[path].sha256);
  const territorialPath=resource('territorial'),territorial=catalogInputs[territorialPath];
- let startupGeometryPacks=null;
- if(resourceProfile!=='test-fixture'){
-   const {buildBuiltinGeometryPacks,readBuiltinGeometryPackInputs}=await import('./builtin-geometry-packs.mjs');
-   const timestamp=Number(execFileSync('git',['show','-s','--format=%ct',sourceCommit],{cwd:root,encoding:'utf8'}).trim());
-   const month=new Date(timestamp*1000).toISOString().slice(0,7);
-   const {receipt,assets:packAssets}=buildBuiltinGeometryPacks({index:territorial.value,month,catalogSha256:territorial.sha256,
-     readGeometryAssets:files=>readBuiltinGeometryPackInputs(territorialPath,files,readPinnedData,readPinnedDataBatch)});
-   startupGeometryPacks=receipt;
-   for(const [path,bytes] of packAssets)generated(path,bytes,'viewer');
- }
  const physicalCatalog=metadata[resource('physicalLand')];
  const projectCatalogs=Object.fromEntries(MAP_PROJECT_ROLES.map(role=>{
    const path=resource(role),receipt=catalogInputs[path];
@@ -137,23 +139,42 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
      ...(role==='lakes'?{version:hydroVersion}:{}),
      ...(role==='preparedMeshes'?{current:preparedMeshesCurrent}:{})}];
  }));
- let countryBoundarySeed,globePreview,historyBounds,globeAssetPaths=[];
- if(startupGeometryPacks&&resourceProfile!=='test-fixture'){
-  const {readBuiltinGeometryPackInputs}=await import('./builtin-geometry-packs.mjs');
-  const recipe=['scripts/lib/country-boundary-seed.mjs','src/geometry/boundary-topology.js','src/geometry/country-contact-core.js','src/geometry/country-contact-row-pruning.js','src/geometry/geographic-boundary.js','src/geometry/boundary-spatial-index.js','scripts/lib/country-label-anchor.mjs','assets/js-vendor/d3.min.js'];
-  const {sharedCalculationCore}=await import('../../src/document/temporal.js');
-  const algorithmSha256=hash(JSON.stringify([recipe.map(path=>[path,hash(readSourceBytes(path))]),hash(read('assets/wasm/pandoeditor-core.manifest.json')),sharedCalculationCore.polygonMeshAlgorithmRevision]));
-  const d3Source=readSourceBytes('assets/js-vendor/d3.min.js');
-  const computeLabelAnchor=createCountryLabelAnchorComputer(d3Source);
-  const prepared=buildCountryBoundarySeed({index:metadata[resource('territorial')],month:startupGeometryPacks.month,catalogSha256:projectCatalogs.territorial.sha256,algorithmSha256,
-   computeLabelAnchor,
-   readGeometryAssets:files=>readBuiltinGeometryPackInputs(resource('territorial'),files,readPinnedData,readPinnedDataBatch)});
-  countryBoundarySeed={...prepared.spec,worldCatalogSha256:projectCatalogs.world.sha256};generated(prepared.spec.url,prepared.bytes,'viewer');
-  const {buildGlobePreviewAssets}=await import('./globe-preview-assets.mjs');
-  const globe=await buildGlobePreviewAssets({territorial:territorial.value,physical:physicalCatalog,
-   prepared:metadata[resource('preparedMeshes')],hydro:metadata[resource('lakes')],hydroPath:resource('lakes'),
-   month:startupGeometryPacks.month,readPinnedData,readPinnedDataBatch,boundarySeed:prepared,computeLabelAnchor,
-   readGeometryAssets:files=>readBuiltinGeometryPackInputs(territorialPath,files,readPinnedData,readPinnedDataBatch)});
+ let startupGeometryPacks=null,countryBoundarySeed,globePreview,historyBounds,globeAssetPaths=[],mapEntry;
+ if(resourceProfile!=='test-fixture'){
+  const timestamp=Number(execFileSync('git',['show','-s','--format=%ct',sourceCommit],{cwd:root,encoding:'utf8'}).trim());
+  const month=new Date(timestamp*1000).toISOString().slice(0,7);
+  const cache=developmentMapCache&&pinned?developmentMapCache:null;
+  const recipeIdentity=cache?mapRecipeIdentity(readSourceBytes):null;
+  const wasm=hash(read('assets/wasm/pandoeditor-core.manifest.json'));
+  const loadedRecipe=cache?JSON.stringify([recipeIdentity,wasm]):null;
+  if (cache?.loadedRecipe && cache.loadedRecipe!==loadedRecipe)
+   throw Error('Map generator or its WASM changed. Restart the Viewer development server to load the new modules.');
+  if (cache)cache.loadedRecipe=loadedRecipe;
+  const cacheKey=cache?JSON.stringify([pinned.revision,projectId,hash(projectSource),month,loadedRecipe,
+   hash(readSourceBytes('assets/js-vendor/d3.min.js'))]):null;
+  if (cache?.entry?.key===cacheKey)mapEntry=cache.entry;
+  else {
+   const {buildBuiltinGeometryPacks,readBuiltinGeometryPackInputs}=await import('./builtin-geometry-packs.mjs');
+   const readGeometryAssets=files=>readBuiltinGeometryPackInputs(territorialPath,files,readPinnedData,readPinnedDataBatch);
+   const packs=buildBuiltinGeometryPacks({index:territorial.value,month,catalogSha256:territorial.sha256,readGeometryAssets});
+   const recipe=['scripts/lib/country-boundary-seed.mjs','src/geometry/boundary-topology.js','src/geometry/country-contact-core.js','src/geometry/country-contact-row-pruning.js','src/geometry/geographic-boundary.js','src/geometry/boundary-spatial-index.js','scripts/lib/country-label-anchor.mjs','assets/js-vendor/d3.min.js'];
+   const {sharedCalculationCore}=await import('../../src/document/temporal.js');
+   const algorithmSha256=hash(JSON.stringify([recipe.map(path=>[path,hash(readSourceBytes(path))]),wasm,sharedCalculationCore.polygonMeshAlgorithmRevision]));
+   const d3Source=readSourceBytes('assets/js-vendor/d3.min.js');
+   const computeLabelAnchor=createCountryLabelAnchorComputer(d3Source);
+   const prepared=buildCountryBoundarySeed({index:territorial.value,month,catalogSha256:projectCatalogs.territorial.sha256,algorithmSha256,
+    computeLabelAnchor,readGeometryAssets});
+   const {buildGlobePreviewAssets}=await import('./globe-preview-assets.mjs');
+   const globe=await buildGlobePreviewAssets({territorial:territorial.value,physical:physicalCatalog,
+    prepared:metadata[resource('preparedMeshes')],hydro:metadata[resource('lakes')],hydroPath:resource('lakes'),
+    month,readPinnedData,readPinnedDataBatch,boundarySeed:prepared,computeLabelAnchor,readGeometryAssets});
+   mapEntry={key:cacheKey,packs,prepared,globe};
+  }
+  const {packs,prepared,globe}=mapEntry;
+  startupGeometryPacks=packs.receipt;
+  for(const [path,bytes] of packs.assets)generated(path,bytes,'viewer');
+  countryBoundarySeed={...prepared.spec,worldCatalogSha256:projectCatalogs.world.sha256};
+  generated(prepared.spec.url,prepared.bytes,'viewer');
   globePreview={...globe.preview,moduleUrl:'assets/vendor/three/three.module.js'};
   historyBounds=globe.historyBounds;
   for(const [path,bytes] of globe.assets)generated(path,bytes,'viewer');
@@ -216,5 +237,6 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  const html={viewer:render(templates.web,viewerImports)};
  generated('index.html',html.viewer,'viewer');
  const sourceSha256=hash(JSON.stringify({sourceCommit,appVersion,dataRevision,sources:sourceInputs.sort((a,b)=>a.sourcePath.localeCompare(b.sourcePath)),outputs:[...assets].map(([path,entry])=>[path,hash(entry.bytes)])}));
+ if(developmentMapCache&&mapEntry?.key)developmentMapCache.entry=mapEntry;
  return{root,sourceCommit,sourceSha256,dataRevision,dataCommit:pinned?.revision||null,assets,index,viewerPaths,html,buildMeta,sourceInputs,readPinnedRuntimeAsset:readPinnedData};
 }

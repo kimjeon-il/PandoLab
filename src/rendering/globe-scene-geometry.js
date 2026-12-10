@@ -4,12 +4,12 @@ import { createGlobeTemporalPresentation } from './globe-temporal-presentation.j
 import { globeChunkSetContains, reuseGlobeTerritorialCoverage, reuseGlobePhysicalCoverage } from './globe-view-mesh-assets.js';
 import { catalogCovers } from './globe-view-planner.js';
 
-export function globeFeatureRefs(rows){return new Map(rows.map(row=>[String(row.id),featureGeometryReference(row)]));}
+function globeFeatureRefs(rows){return new Map(rows.map(row=>[String(row.id),featureGeometryReference(row)]));}
 
 // Own the CPU geometry pair from prefetch through accepted publication.
 export function createGlobeSceneGeometry({state,history,physicalResources,territorialAssets,physicalAssets,planner,catalog,requests,viewFailures,paint,labelContent,
   initialize,readGeneration,isDisposed,readFrame,cancelNeighborPrefetch,recoverGeometryPressure,failMapPreparation,reportOptionalError,invalidate,
-  onPickingChanged,onOutlineChanged,onRetentionChanged,readVisitEpoch=()=>0}){
+  onPickingChanged,onOutlineChanged,onRetentionChanged,acceptTemporalCountrySource,readVisitEpoch=()=>0}){
   const {baseTerritories,refs,requireTerritorial:requireTerritorialGeometry,requirePhysical:requirePhysicalSource}=history;
   const {startRequest,requestCurrent,finishRequest,cancelRequest}=requests;
   const {currentGeometryLod,basePlanKey,physicalPlan,territorialPlan,territorialContext,activeCost,admitView}=planner;
@@ -199,7 +199,8 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
       return setTerritorialFeaturesOnce(rows,options);
     }
   }
-  async function setTerritorialFeaturesOnce(rows, {sourceRows = rows} = {}) {
+  async function setTerritorialFeaturesOnce(rows, {sourceRows = rows, previousSourceRows, ticket,
+    propertiesOnly = null, hydroChanged = false} = {}) {
     cancelNeighborPrefetch();
     const request = ++territorialRequest, requestGeneration = readGeneration();
     const month = state.timelineCursor;
@@ -227,11 +228,14 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
       if(oldView&&oldView===requests.get('view-geometry')){cancelRequest('view-geometry');pendingView=null;retainCpuResources();}
       const [nextBase,nextPhysical]=await pair;
       if (!requestCurrent('territory-apply', controller)||request!==territorialRequest||requestGeneration!==readGeneration()||month!==state.timelineCursor)return false;
+      if (ticket!==undefined&&!acceptTemporalCountrySource(ticket,prepared.key))return false;
       activateCatalogSelection(selection);
       if (unchangedGeometry)temporalReuse.unchangedGeometryTransitions++;
       // Even the reuse path must apply the accepted Core property changes,
       // including dated names, territorial visibility and paint.
-      const delta = temporalInputs.advance(sourceRows, month);
+      // A superseded application can reach this owner before the Viewer records it.
+      const propertyChange = temporalInputs.matchesSource(previousSourceRows)?propertiesOnly:null;
+      const delta = temporalInputs.advance(sourceRows, month, propertyChange!==null);
       const previousSlots = activeSlots, geometryChanged = prepared.key!==territories.key||!features;
       if (geometryChanged) {
         paint.markCountryRoles(); onOutlineChanged();
@@ -247,13 +251,16 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
         const row = temporalInputs.get(id);
         if (row?.properties?.entityKind==='general')features.set(id, row); else features.delete(id);
       }
+      const labelChanges = new Set(propertyChange?.labelChangedIds);
       for (const id of delta.dirtyIds) {
         const key = normalizeObjectRef({domain:'territorial', type:'entity', id}).key, slot = activeSlotByKey.get(key);
-        if (slot!==undefined) {paint.markCountrySlot(slot); labelContent.markCountrySlot(slot);}
+        if (slot===undefined)continue;
+        const broad = !propertyChange||geometryChanged||delta.dated.has(id);
+        if (broad||delta.colorDirty.has(id))paint.markCountrySlot(slot);
+        if (broad||labelChanges.has(id))labelContent.markCountrySlot(slot);
       }
       if (delta.first) {paint.markCountryBase(); labelContent.invalidate({places:false});}
-      if (delta.dirtyIds.size||paint.pendingCountrySlots())paint.markCountryRoles();
-      paint.markHydroRoles();
+      if (hydroChanged)paint.markHydroRoles();
       temporalStats = {unchangedGeometry, reusedTerritories:!!reusedBase, reusedPhysical:!!reusedPhysical,
         examinedRows:delta.examined, receipt:delta.receipt, changedRows:delta.changedIds.size, dirtyPaintSlots:paint.pendingCountrySlots(), dirtyCountryLabels:labelContent.pendingCountrySlots()};
       labelContent.invalidate({countries:false}); return true;

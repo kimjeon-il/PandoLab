@@ -1,13 +1,16 @@
 import { touchLruEntry, trimLruEntries } from '../runtime/lru-cache.js';
 import { trackPending } from '../runtime/async-request.js';
-import { createHydroTileWindow, hydroTileSpecsForWindow } from './hydro-tile-window.js';
+import { createPlaceTileWindow, placeTileSpecsForWindow } from './place-tile-window.js';
 import { decodePlaceTile } from './place-codec.js';
 import { comparePlaces, normalizePlace, normalizePlaceQuery, selectedPlaceNames, PLACE_LIMITS } from '../document/place-contract.js';
-import { resolvePlaceLabelRows, placeLabelRowsAtMonth } from '../ui/place-name-display.js';
+import { resolvePlaceLabelRows, placeLabelRowsAtMonth } from './place-name-policy.js';
 import { coordinateInGeographicBounds } from '../rendering/label-layout.js';
 import { isWithinDisplayZoom, placeDisplayMinZoom } from '../map/map-display-zoom.js';
+import { temporalMonthEnd } from '../document/temporal.js';
+import { placeUrbanLabelActiveAtDate } from './place-lifetime-policy.js';
 const noCancellation = Object.freeze({ throwIfCancelled() {} });
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
+const MONTH_PATTERN = /^(?!0000)\d{4}-(?:0[1-9]|1[0-2])$/u;
 
 async function sha256Hex(bytes) {
   const hash = await crypto.subtle.digest('SHA-256', bytes);
@@ -103,18 +106,32 @@ export function validatePlaceManifest(raw) {
       !ranking.entries || typeof ranking.entries !== 'object' || Array.isArray(ranking.entries) ||
       Object.keys(ranking.entries).length !== ranking.approvedCount) throw new TypeError('Invalid place display rankings');
     for (const [id, row] of Object.entries(ranking.entries)) {
-      if (!/^[1-9][0-9]*$/.test(id) || !Number.isSafeInteger(row.population) || row.population < 0 ||
+      if (!/^Q?[1-9][0-9]*$/.test(id) || !Number.isSafeInteger(row.population) || row.population < 0 ||
         !Number.isInteger(row.tier) || row.tier < 1 || row.tier > 5 ||
         !Number.isInteger(row.priority) || row.priority < 1 || row.priority > 99 ||
         ![1, 1.4, 2, 3, 5].includes(row.minZoom) || !Number.isFinite(row.score))
         throw new TypeError('Invalid place display ranking entry: ' + id);
+      if (row.periods !== undefined) {
+        if (!Array.isArray(row.periods) || !row.periods.length || row.periods.length > 32)
+          throw new TypeError('Invalid place display ranking periods: ' + id);
+        let lastEnd = '';
+        for (const period of row.periods) {
+          if (!MONTH_PATTERN.test(period.fromMonth) || !MONTH_PATTERN.test(period.untilMonthExclusive)
+            || period.fromMonth < lastEnd || period.untilMonthExclusive <= period.fromMonth
+            || !Number.isInteger(period.tier) || [1, 1.4, 2, 3, 5][period.tier - 1] !== period.minZoom
+            || !Number.isSafeInteger(period.population) || period.population < 0
+            || !Number.isInteger(period.priority) || period.priority < 1 || period.priority > 99)
+            throw new TypeError('Invalid place display ranking period: ' + id);
+          lastEnd = period.untilMonthExclusive;
+        }
+      }
     }
   }
   return raw;
 }
 
 /** Worker-only owner of loaded tile data. No project objects or DOM here. */
-export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localhost/', fetchBytes = null, cacheBytes = PLACE_LIMITS.cacheBytes } = {}) {
+export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localhost/', fetchBytes = null, cacheBytes = PLACE_LIMITS.cacheBytes, lifetimeIndex = null } = {}) {
   const manifest = validatePlaceManifest(raw), cache = new Map(), inflight = new Map();
   const inflightShards = new Map();
   const budget = Math.max(0, Math.min(PLACE_LIMITS.cacheBytes, Number(cacheBytes) || 0));
@@ -211,7 +228,7 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
       const decoded=decodePlaceTile(bytes);
       if(row.recordCount!==undefined&&decoded.length!==row.recordCount)throw new RangeError('Place spatial page record count mismatch');
       const records=decoded.map(record => {
-        const rank=record.source==='geonames' && record.kind==='city'
+        const rank=(record.source==='geonames' || record.source==='wikidata') && record.kind==='city'
           ? manifest.displayRanking?.entries?.[record.sourceId] : null;
         return rank ? normalizePlace({ ...record, population:rank.population,
           priority:rank.priority, minZoom:rank.minZoom }) : record;
@@ -221,14 +238,23 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
     })();
     return trackPending(inflight, key, task);
   }
-  async function loadRows(rows, context, accepts, limit) {
+  async function loadRows(rows, context, accepts, limit, month) {
+    const date = lifetimeIndex && MONTH_PATTERN.test(month) ? temporalMonthEnd(month).canonical : null;
     let records=[]; let truncated=false;
     for (let i=0; i<rows.length; i+=4) {
       context.throwIfCancelled();
       const batch=await Promise.all(rows.slice(i,i+4).map(row => loadTile(row,context)));
       metrics.peakWorkingRecords=Math.max(metrics.peakWorkingRecords,records.length+batch.reduce((sum,tile)=>sum+tile.length,0));
       const unique=new Map(records.map(record=>[record.id,record]));
-      for (const tile of batch) for (const record of tile) if (accepts(record)) unique.set(record.id,record);
+      for (const tile of batch) for (const record of tile) {
+        if (date && !placeUrbanLabelActiveAtDate(record, date, lifetimeIndex)) continue;
+        const ranking = month && (record.source === 'geonames' || record.source === 'wikidata')
+          ? manifest.displayRanking?.entries?.[record.sourceId] : null;
+        const period = ranking?.periods?.find(row => row.fromMonth <= month && month < row.untilMonthExclusive);
+        const effective = period ? normalizePlace({ ...record, population: period.population,
+          priority: period.priority, minZoom: period.minZoom }) : record;
+        if (accepts(effective)) unique.set(effective.id, effective);
+      }
       truncated ||= unique.size > limit;
       records=[...unique.values()].sort(comparePlaces).slice(0,limit);
     }
@@ -242,7 +268,7 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
     const compareTilePages=(a,b)=>(Number(b.priority)||0)-(Number(a.priority)||0)||
       (Number(b.population)||0)-(Number(a.population)||0)||String(a.shard).localeCompare(String(b.shard))||a.offset-b.offset;
     for(const stage of stages) {
-      const candidateWindow=createHydroTileWindow({...view,manifest:{stages:[stage]}}),specs=hydroTileSpecsForWindow(candidateWindow);
+      const candidateWindow=createPlaceTileWindow({...view,manifest:{stages:[stage]}}),specs=placeTileSpecsForWindow(candidateWindow);
       const candidateRows=specs.flatMap(spec=>{
         const value=manifest.tiles[`${spec.stage}/${spec.x}-${spec.y}`];
         return value===undefined?[]:Array.isArray(value)?value:[value];
@@ -253,7 +279,8 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
     if(rows.length>PLACE_LIMITS.queryTiles){rows=rows.slice(0,PLACE_LIMITS.queryTiles);spatialPagesOmitted=true;}
     const inViewport=viewportPredicate(view);
     const loaded=await loadRows(rows,context,record =>
-      isWithinDisplayZoom(zoom,placeDisplayMinZoom(record.minZoom))&&inViewport(record),PLACE_LIMITS.candidates);
+      isWithinDisplayZoom(zoom,placeDisplayMinZoom(record.minZoom))&&inViewport(record),PLACE_LIMITS.candidates,
+      view.presentation?.month);
     metrics.lastTileCount=rows.length; metrics.lastCandidateCount=loaded.records.length;
     return {signature:`${manifest.revision}:${tileWindow?.signature||'empty'}`,records:loaded.records,
       tileCount:rows.length,stageId:tileWindow?.windows?.[0]?.stage??null,
@@ -265,7 +292,7 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
     const prefix=[...query].slice(0,2).join(''), pages=(manifest.search[prefix] || []).filter(row => row.last >= query && row.first <= `${query}\uffff`);
     const selected = pages.slice(0, PLACE_LIMITS.queryTiles);
     const names = record => presentation ? placeLabelRowsAtMonth(record, presentation.month, presentation.languages).map(row => row.text.replace(/^\(현\)/,'')) : selectedPlaceNames(record);
-    const {records, truncated} = await loadRows(selected, context, record => names(record).some(name => normalizePlaceQuery(name).startsWith(query)), PLACE_LIMITS.searchResults);
+    const {records, truncated} = await loadRows(selected, context, record => names(record).some(name => normalizePlaceQuery(name).startsWith(query)), PLACE_LIMITS.searchResults, presentation?.month);
     const displayNames = Object.fromEntries(records.map(record => [record.id,
       placeLabelRowsAtMonth(record, presentation?.month, presentation?.languages)[0]?.text || record.name]));
     return { records, displayNames, truncated: pages.length > selected.length || truncated };

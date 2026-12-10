@@ -40,6 +40,15 @@ function isExactPlaceDate(value) {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+export function placeNamePeriodBoundary(period, end = false) {
+  const date = end ? period.untilDateExclusive : period.fromDate;
+  const month = end ? period.untilMonthExclusive : period.fromMonth;
+  const year = end ? period.untilYear : period.fromYear;
+  if (date !== undefined) return date;
+  if (month !== undefined) return month + '-01';
+  return year === undefined ? null : String(year).padStart(4, '0') + '-01-01';
+}
+
 function normalizeCapitalPeriods(value) {
   if (value === undefined || (Array.isArray(value) && value.length === 0)) return EMPTY_CAPITAL_PERIODS;
   if (!Array.isArray(value) || value.length > 32) throw new TypeError('Invalid place capital periods');
@@ -76,17 +85,25 @@ function normalizeNameTimeline(value) {
   let previous = '';
   return Object.freeze(value.map(entry => {
     if (!entry || typeof entry !== 'object') throw new TypeError('Invalid place name transition');
-    const hasDate = Object.hasOwn(entry, 'fromDate');
-    const hasYear = Object.hasOwn(entry, 'fromYear');
-    if (hasDate === hasYear) throw new TypeError('Place name transition needs one date precision');
-    const fromDate = entry.fromDate;
-    const fromYear = entry.fromYear;
-    if (hasDate) {
-      if (!isExactPlaceDate(fromDate)) throw new TypeError('Invalid exact place name date');
-    } else if (!Number.isInteger(fromYear) || fromYear < 1 || fromYear > 9999) {
-      throw new TypeError('Invalid year-only place name transition');
+    const boundaries = {};
+    for (const [end, fields] of [
+      [false, ['fromDate', 'fromMonth', 'fromYear']],
+      [true, ['untilDateExclusive', 'untilMonthExclusive', 'untilYear']],
+    ]) {
+      const selected = fields.filter(field => Object.hasOwn(entry, field));
+      if (selected.length > 1 || (!end && !selected.length)) throw new TypeError('Invalid place name period precision');
+      if (!selected.length) continue;
+      const [field] = selected;
+      const value = entry[field];
+      if ((field === fields[0] && !isExactPlaceDate(value))
+        || (field === fields[1] && (typeof value !== 'string' || !/^\d{4}-(?:0[1-9]|1[0-2])$/u.test(value) || value.startsWith('0000')))
+        || (field === fields[2] && (!Number.isInteger(value) || value < 1 || value > 9999)))
+        throw new TypeError('Invalid place name period boundary');
+      boundaries[field] = value;
     }
-    const boundary = hasDate ? fromDate : String(fromYear).padStart(4, '0') + '-01-01';
+    const boundary = placeNamePeriodBoundary(boundaries);
+    const until = placeNamePeriodBoundary(boundaries, true);
+    if (until && until <= boundary) throw new TypeError('Invalid place name period range');
     if (boundary <= previous) throw new TypeError('Unordered place name timeline');
     previous = boundary;
     const names = {};
@@ -96,7 +113,7 @@ function normalizeNameTimeline(value) {
       names.nativeExtras = normalizeNativeExtras(entry.nativeExtras, names.native, 'historical nativeExtras');
     }
     if (!Object.keys(names).length) throw new TypeError('Empty place name transition');
-    return Object.freeze({ ...(hasDate ? { fromDate } : { fromYear }), ...names });
+    return Object.freeze({ ...boundaries, ...names });
   }));
 }
 

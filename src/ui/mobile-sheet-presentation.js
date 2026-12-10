@@ -43,6 +43,13 @@ export function createMobileSheetPresentation({document, window, getElement, get
 
   function resetMobileSheetSession(panel, { applyHeight = true } = {}) {
     if (!panel) return;
+    if (activeSheetDrag?.panel===panel) {
+      const {source,pointerId} = activeSheetDrag;
+      activeSheetDrag = null;
+      document.body.classList.remove('map-sheet-dragging');
+      if (source.hasPointerCapture?.(pointerId))source.releasePointerCapture(pointerId);
+    }
+    clearMobileSheetDragPresentation(panel);
     sheetSnapIndex.set(panel.id, MOBILE_SHEET_DEFAULT_SNAP);
     if (applyHeight) setMobileSheetHeight(panel, MOBILE_SHEET_DEFAULT_SNAP);
   }
@@ -90,7 +97,7 @@ export function createMobileSheetPresentation({document, window, getElement, get
     panel.style.removeProperty('--sheet-drag-height');
     panel.style.removeProperty('--sheet-drag-offset');
     if (dismiss) {
-      onClose({ restoreFocus });
+      onClose({ restoreFocus, panel });
       resumeLayout();
       return true;
     }
@@ -208,7 +215,7 @@ export function createMobileSheetPresentation({document, window, getElement, get
       else if (event.key === 'Home') target = 0;
       else if (event.key === 'End') target = SHEET_SNAP_RATIOS.length - 1;
       else if (event.key === 'Escape') {
-        onClose({ restoreFocus: true });
+        onClose({ restoreFocus: true, panel });
         event.preventDefault();
         return;
       } else return;
@@ -264,7 +271,7 @@ export function createMobileSheetPresentation({document, window, getElement, get
       if (getLayout() !== 'wide') onLayoutChange();
     });
   }
-  return Object.freeze({mobileSheetPanel, setMobileSheetHeight, resetMobileSheetSession, clearMobileSheetDragPresentation, bindMobileSheetSurface,
+  return Object.freeze({mobileSheetPanel, setMobileSheetHeight, resetMobileSheetSession, bindMobileSheetSurface,
     get activeDrag() {return activeSheetDrag;}, get settling() {return mobileSheetSettlement.size>0;}, snapIndex:sheetSnapIndex,
     dispose() {for (const panel of mobileSheetSettlement.keys())clearMobileSheetDragPresentation(panel);},
   });

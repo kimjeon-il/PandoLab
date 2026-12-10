@@ -96,12 +96,14 @@ test('search rebuilds a lost Worker index for the same project and retries a fai
     const worker = new SearchWorkerMock(); workers.push(worker); return worker;
   }});
   let query = 'missing 1';
-  const results = {classList:{toggle() {}}, replaceChildren() {}, append() {presented.push(query);},
+  const results = {children:[], classList:{toggle() {}}, replaceChildren(...children) {this.children=children;},
+    append(row) {this.children.push(row); if (!row.failed)presented.push(query);},
     setAttribute() {}, querySelectorAll:() => []};
   const controller = createObjectSearchController({window:{}, document:{}, elements:{searchResults:results},
     groups:{search:['objects']}, model:{snapshot:() => ({search:query, projectScope:'stable', searchActive:false}),
       catalogRevision:() => 1, items:() => [], itemRef:() => null}, commands:{clearSearchHover() {}},
-    createEmptyState:() => ({}), searchRuntime:runtime, onSearchError:error => errors.push(error.code)});
+    createEmptyState:title => ({failed:title==='검색을 완료하지 못했습니다.'}),
+    searchRuntime:runtime, onSearchError:error => errors.push(error.code)});
   const render = async () => {controller.render(); await new Promise(resolve => setImmediate(resolve));};
   try {
     await render();
@@ -113,8 +115,40 @@ test('search rebuilds a lost Worker index for the same project and retries a fai
     workers[1].postMessage = () => queueMicrotask(() => workers[1].onerror({message:'Worker stopped during query'}));
     query = 'missing 3'; await render();
     assert.deepEqual(errors, ['PL-WORKER-RPC-CRASH']);
+    assert.deepEqual(results.children,[{failed:true}]);
     await render();
     assert.deepEqual(presented, ['missing 1','missing 2','missing 3']);
     assert.equal(workers.length, 3);
   } finally {runtime.dispose();}
+});
+
+test('city search survives a concurrent object catalog revision', async () => {
+  const runtime = createObjectSearchRuntime({createWorker:() => new SearchWorkerMock()});
+  let revision = 1, reads = 0;
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const makeNode = () => ({
+    children:[], dataset:{}, classList:{toggle() {}}, setAttribute() {},
+    append(...children) {this.children.push(...children);},
+    replaceChildren(...children) {this.children=children;},
+    querySelectorAll:()=>[],
+  });
+  const results = makeNode();
+  const {promise,resolve} = Promise.withResolvers();
+  const controller = createObjectSearchController({window:{clearTimeout}, document:{createElement:makeNode},
+    elements:{searchResults:results}, groups:{search:['objects']},
+    model:{snapshot:() => ({search:'서울', projectScope:'stable', searchActive:true, builtinContext:'1922-12'}),
+      catalogRevision:() => revision, items:() => [], itemRef:() => null},
+    commands:{clearSearchHover() {}}, createEmptyState:() => makeNode(), searchRuntime:runtime,
+    builtinSearch:() => {reads++;return promise;}});
+  try {
+    controller.render();
+    await flush();
+    revision++;
+    controller.render();
+    await flush();
+    resolve({records:[{id:'builtin:place:fixture:seoul',kind:'city',name:'서울'}]});
+    await flush();
+    assert.equal(reads,1);
+    assert.equal(results.children[0].children[0].children[0].textContent,'서울');
+  } finally {controller.dispose();runtime.dispose();}
 });

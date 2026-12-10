@@ -10,7 +10,7 @@ export function createSelectionUiController({
   uiActions = {},
   metrics = {},
 } = {}) {
-  for (const method of ['snapshot', 'replace', 'toggle', 'selectRange', 'setMany', 'clear', 'has']) {
+  for (const method of ['snapshot', 'replace', 'toggle', 'selectRange', 'clear', 'has']) {
     if (typeof selectionDomain?.[method] !== 'function') throw new TypeError('The accepted selection domain is required: ' + method);
   }
   let disposed = false;
@@ -57,11 +57,6 @@ export function createSelectionUiController({
     return ref;
   };
 
-  const presentPrimary = (options = {}) => {
-    if (disposed) return false;
-    return !!presentSelectionState(selection(), { refreshOnly: false, ...options });
-  };
-
   const syncNow = (snapshot, { force = false } = {}) => {
     if (disposed) return false;
     const currentSnapshot = snapshot || selectionDomain.snapshot();
@@ -76,8 +71,6 @@ export function createSelectionUiController({
       if (elements.selectionStatus) elements.selectionStatus.textContent = '';
     }
     presentSelectionState(current);
-    uiActions.syncBatchActions?.(current);
-    uiActions.syncMapSurfaces?.(current);
     uiActions.syncLayerRows?.(current);
     metrics.selectionUiSyncCount = Number(metrics.selectionUiSyncCount || 0) + 1;
     metrics.summaryMs = (globalThis.performance?.now?.() || Date.now()) - startedAt;
@@ -126,28 +119,6 @@ export function createSelectionUiController({
     return selected;
   };
 
-  const replaceMany = async (refs, {
-    primary: preferred = null,
-    scope = 'map',
-    reason = 'selection-replace-many',
-    present = true,
-  } = {}) => {
-    if (disposed) return [];
-    const origin = generation();
-    const normalized = [...new Map((refs || []).map(resolveRef).filter(ref => ref && refExists(ref)).map(ref => [ref.key, ref])).values()];
-    const preferredRef = resolveRef(preferred);
-    const nextPrimary = normalized.find(ref => ref.key === preferredRef?.key) || normalized.at(-1) || null;
-    await selectionDomain.setMany(normalized, { primary: nextPrimary, scope, reason });
-    if (disposed || origin !== generation()) return [];
-    if (present) presentSelectionState(selection());
-    return selection().items;
-  };
-
-  const restore = snapshot => replaceMany(snapshot?.items || [], {
-    primary: snapshot?.items?.find?.(item => item.key === snapshot.primaryKey) || null,
-    reason: 'restore-selection',
-  });
-
   const clear = async (options = {}) => {
     if (disposed) return false;
     const origin = generation();
@@ -172,6 +143,6 @@ export function createSelectionUiController({
     pendingSnapshot = null;
   };
 
-  const api = Object.freeze({ applyIntent, replaceMany, restore, sync, syncNow, presentPrimary, clear, resetProject, dispose });
+  const api = Object.freeze({ applyIntent, sync, syncNow, clear, resetProject, dispose });
   return api;
 }

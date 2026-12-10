@@ -2,6 +2,69 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {decodePlaceTile} from '../../../src/data/place-codec.js';
 import {buildPlaceSpatialPartition} from '../../../tools/build/place-spatial-partition.mjs';
+import {buildReleaseLifetimes, projectReviewedPlace, validateRuntimeApproval} from '../../../tools/build/build-place-runtime.mjs';
+import {indexPlaceUrbanLifetimes, placeUrbanLabelActiveAtMonth} from '../../../src/data/place-lifetime-policy.js';
+import {generateApprovedPlaceDisplayRanks} from '../../../tools/build/place-display-rank.mjs';
+
+test('a present-day district can appear only during its former independent city lifetime', () => {
+ const sourceUrl = 'https://example.org/municipal-archive';
+ const record = {geonameId:41, featureClass:'P', featureCode:'PPLX',
+  researchDifficulty:'B', reviewStatus:'verified-historical-city',
+  displayTimeline:[{fromYear:1880, nameNative:'Burg', sourceUrl}],
+  temporalEligibility:{activeIntervals:[{fromYear:1880}], sourceUrl}};
+ assert.throws(() => validateRuntimeApproval(record, 34), /closed historical city/);
+ record.temporalEligibility.activeIntervals[0].untilDateExclusive = '1938-04-01';
+ assert.doesNotThrow(() => validateRuntimeApproval(record, 34));
+});
+
+test('reviewed modern coverage admits a city only from the observed month', () => {
+ const reviewFile='reports/places/tier1-major-cities-batch26-europe.json';
+ const source='https://ungegn.un.org/dashboard/cities/details?id=90';
+ const row={geonameId:901,featureClass:'P',featureCode:'PPL',latitude:51,longitude:5,
+  defaultDisplayNameKo:'도시',defaultDisplayNameNative:'Ville',
+  reviewStatus:'modern-city-source-reviewed',
+  modernCoverage:{identitySource:source,nameSource:source,observedMonth:'2025-06'},
+  temporalEligibility:{activeIntervals:[{fromMonth:'2025-06'}]}};
+ assert.doesNotThrow(()=>validateRuntimeApproval(row,26));
+ assert.throws(()=>validateRuntimeApproval({...row,temporalEligibility:{activeIntervals:[{fromYear:1801}]}},26),/coverage/i);
+ const record=projectReviewedPlace(row,reviewFile,'source-reviewed');
+ const baseline={schema:'pando-place-urban-lifetimes-v1',schemaVersion:1,sourceReviewRevision:'b'.repeat(40),entries:[]};
+ const catalog={records:[record],reviewBatches:[{file:reviewFile,sourceBlobSha:'a'.repeat(40)}]};
+ const lifetime=buildReleaseLifetimes(catalog,baseline);
+ const index=indexPlaceUrbanLifetimes(lifetime);
+ assert.equal(placeUrbanLabelActiveAtMonth(record,'2025-05',index),false);
+ assert.equal(placeUrbanLabelActiveAtMonth(record,'2025-06',index),true);
+ assert.deepEqual(buildReleaseLifetimes(catalog,lifetime),lifetime);
+});
+
+test('verified cities without a population source use display grade five', () => {
+ const projected={source:'geonames',sourceId:'42',coordinates:[5,51],populationUnavailable:true};
+ const ranked=generateApprovedPlaceDisplayRanks([projected],[],'a'.repeat(64));
+ assert.equal(ranked.entries['42'].tier,5);
+ assert.equal(ranked.entries['42'].minZoom,5);
+ assert.equal(ranked.entries['42'].populationTier,null);
+ assert.throws(()=>generateApprovedPlaceDisplayRanks([{...projected,populationUnavailable:false}],[],'a'.repeat(64)),/source population/);
+});
+test('an independently documented city without a GeoNames crosswalk keeps its Wikidata identity', () => {
+ const reviewFile='reports/places/tier1-major-cities-batch30-europe.json';
+ const url='https://example.org/census/town';
+ const row={source:'wikidata',sourceId:'Q42',latitude:40,longitude:12,
+  settlementEvidence:{identitySource:url,coordinateSource:url},
+  defaultDisplayNameKo:'도시',defaultDisplayNameNative:'Città',
+  reviewStatus:'modern-city-source-reviewed',modernCoverage:{identitySource:url,nameSource:url,observedMonth:'2025-06'},
+  temporalEligibility:{activeIntervals:[{fromMonth:'2025-06'}]},reviewedPopulation:{count:51000,source:url}};
+ assert.doesNotThrow(()=>validateRuntimeApproval(row,30));
+ assert.throws(()=>validateRuntimeApproval({...row,settlementEvidence:null},30));
+ assert.throws(()=>validateRuntimeApproval({...row,sourceId:'42'},30));
+ const record=projectReviewedPlace(row,reviewFile,'verified');
+ assert.equal(record.source,'wikidata');
+ assert.equal(record.sourceId,'Q42');
+ const index=indexPlaceUrbanLifetimes(buildReleaseLifetimes({records:[record],reviewBatches:[{file:reviewFile,sourceBlobSha:'a'.repeat(40)}]},
+  {schema:'pando-place-urban-lifetimes-v1',schemaVersion:1,sourceReviewRevision:'b'.repeat(40),entries:[]}));
+ assert.equal(placeUrbanLabelActiveAtMonth(record,'2025-05',index),false);
+ const ranked=generateApprovedPlaceDisplayRanks([record],[{id:'geonames:42',coordinates:[5,51],featureCode:'PPL',population:1000000}],'b'.repeat(64));
+ assert.equal(ranked.entries.Q42.population,51000);
+});
 import {createPlaceWorkerStore} from '../../../src/data/place-worker-store.js';
 
 function fixture(count,{sameCoordinate=false}={}) {

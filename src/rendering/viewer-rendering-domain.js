@@ -19,15 +19,15 @@ export function createViewerRenderingDomain(options) {
     let task;
     try {task=Promise.resolve(labelResources.preparePlaces());}
     catch (error) {renderer.reportAncillaryError(error,'지명 데이터를 불러오지 못했습니다.','PL-THREE-PLACE-001');return;}
+    if (pendingPlaceViewport===task)return;
     pendingPlaceViewport = task;
-    task.then(() => {
+    task.then(changed => {
       if (pendingPlaceViewport!==task||disposed)return;
       pendingPlaceViewport = null;
       try {
-        if (renderer.labelZoomVisibility().places) {
-          renderer.invalidateLabelContent({countries:false});
-          invalidate('settled-place-viewport');
-        }else if (renderer.isFramePreserved())invalidate('settled-place-viewport');
+        // Publication of new place rows already invalidates labels through
+        // the place owner's onSnapshot callback.
+        if (changed&&renderer.isFramePreserved())invalidate('settled-place-viewport');
       }catch(error){renderer.reportAncillaryError(error,'지명 데이터를 표시하지 못했습니다.','PL-THREE-PLACE-001');}
     },error => {
       if (pendingPlaceViewport!==task||disposed)return;

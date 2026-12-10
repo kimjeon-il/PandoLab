@@ -35,7 +35,15 @@ export function createGlobeLabelRaster() {
     context.clearRect(0, 0, width, height);
     context.font = font; context.textAlign = row.place?'left':'center'; context.textBaseline = 'middle'; context.fillStyle = '#fff';
     row.lines.forEach((line, i) => context.fillText(line, textX, GLOBE_LABEL_PADDING+lineHeight*(i+.5), width-GLOBE_LABEL_PADDING*2-markerWidth));
-    if (row.marker) {context.beginPath(); context.arc(anchorX, anchorY, row.marker==='capital'?13:10, 0, Math.PI*2); context.fill();}
+    if (row.marker) {
+      context.beginPath();
+      context.arc(anchorX, anchorY, row.marker==='capital'?13:10, 0, Math.PI*2);
+      if (row.marker==='capital') {
+        context.moveTo(anchorX+7, anchorY);
+        context.arc(anchorX, anchorY, 7, 0, Math.PI*2, true);
+        context.fill('evenodd');
+      } else context.fill();
+    }
     const rgba = context.getImageData(0, 0, width, height).data, result = new Uint8Array(width*height);
     for (let i = 0; i<result.length; i++)result[i] = rgba[i*4+3];
     return result;

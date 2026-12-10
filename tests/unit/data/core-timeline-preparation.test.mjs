@@ -292,3 +292,22 @@ test('reference-only Viewer timeline does not fetch coordinate payloads; exact g
   assert.equal(loads,1);assert.equal(calls.at(-1)[0],'core.document-geometry-admit');assert.equal(calls.at(-1)[1].expectedEpoch,2);
  }finally{client.dispose();}
 });
+test('more than twelve name changes share the property-only classification',async()=>{
+ const {createTerritorialEntityStore}=await import('../../../src/document/territorial-entity-store.js');
+ const previous=Array.from({length:20},(_,i)=>({id:String(i),geometry:null,properties:{name:'old',entityKind:'general'}}));
+ let rows=previous, moved, change;
+ const store=createTerritorialEntityStore({documentModel:{territorialViews:()=>rows,list:()=>[]},
+  commandOwner:{subscribeTransitions:callback=>{moved=callback;return ()=>{};}},
+  onEntitiesReplaced:(_rows,details)=>{change=details;}});
+ rows=previous.map(row=>({...row,properties:{...row.properties,name:'new',
+  metadata:{nameDetails:{ko:{formal:'new'}},nameSource:{nameExplicit:true}}}}));
+ moved();
+ assert.equal(change.propertyOnly,true);
+ assert.deepEqual(store.presentationChange(previous,rows).labelChangedIds,rows.map(row=>row.id));
+ const before=rows;
+ rows=[{...before[0],properties:{...before[0].properties,parentId:'parent'}},...before.slice(1)];
+ moved();
+ assert.equal(change.propertyOnly,false);
+ assert.equal(store.presentationChange(before,rows),null);
+ store.dispose();
+});

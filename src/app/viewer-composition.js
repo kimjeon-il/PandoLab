@@ -75,7 +75,7 @@ export async function composeViewer({ meta }) {
   });
   const persistViewing = () => {
     if (!map||map.viewState.projectReplacing)return;
-    viewStorage.writeView(map.capturePresentation(), map.renderer.cameraSnapshot())
+    viewStorage.writeView(map.capturePresentation())
       .catch (error => report(error,'보기 설정을 저장하지 못했습니다.','PL-WORKSPACE-WRITE-001'));
     syncStatus();
   };
@@ -199,12 +199,16 @@ export async function composeViewer({ meta }) {
   disposables.push(objectDetailsPanel);
   const resetView = get('resetViewBtn');
   const syncResetView = () => resetView.classList.toggle('is-world-view', map.renderer.isAtWorldView());
-  map = createViewerMap({owners, runtimeContext, projectDomain, documentSession:activeSession, diagnostics, getInteractionStyle:() => preferencePresentation.interactionStyle, onStatus:notifications.setActionStatus, getPreferences:() => preferencePresentation.current, onPlacesSettled:action => {if (action==='cancel')searchController.cancelSearch(); else searchController.render();}, onError:report,
+  map = createViewerMap({owners, runtimeContext, projectDomain, documentSession:activeSession, diagnostics, getInteractionStyle:() => preferencePresentation.interactionStyle, onStatus:notifications.setActionStatus, getPreferences:() => preferencePresentation.current, refreshSearch:() => searchController.render(), onError:report,
     initialCamera:readSavedCamera(), onWorldFitChange:syncResetView,
     onMapPreparationStatus:initialPresentation.observe});
   map.renderer.setInitialMapLoading(true);
   map.ready.then(() => {
-    const unsubscribe = map.renderer.subscribeInput('moveend', () => {persistViewing(); syncResetView();});
+    const unsubscribe = map.renderer.subscribeInput('moveend', () => {
+      if (map.viewState.projectReplacing)return;
+      viewStorage.writeCamera(map.renderer.cameraSnapshot())
+        .catch(error => report(error,'지도 위치를 저장하지 못했습니다.','PL-WORKSPACE-WRITE-001'));
+    });
     syncResetView();
     disposables.push({dispose:unsubscribe});
   }).catch (error => report(error,'지도 보기 설정을 연결하지 못했습니다.','PL-WORKSPACE-WRITE-001'));

@@ -209,6 +209,31 @@ test('SDF retains coverage on both sides of a fractional glyph edge',async()=>{
  assert.notDeepEqual(sdf,binary);
 });
 
+test('label Worker probes are omitted only after that worker verifies the font', async () => {
+ const {createGlobeLabelSdfTasks}=await import('../../../src/rendering/globe-label-sdf-tasks.js');
+ const sent=[],fail=Error('Worker stopped');
+ let workerCount=0;
+ const tasks=createGlobeLabelSdfTasks({createWorker:()=>{
+  const identity=++workerCount;
+  return {terminate(){},postMessage(message){
+   sent.push([identity,message.payload.fontUrl,!!message.payload.probes]);
+   if(sent.length===4)throw fail;
+   const result=[{workerRasterCompatible:sent.length===1?null:true}];
+   queueMicrotask(()=>this.onmessage({data:{...message,type:'result',ok:true,result}}));
+  }};
+ }});
+ const options={fontUrl:'fixture-font',probes:[{mask:Uint8Array.of(0)}]};
+ try{
+  for(let i=0;i<3;i++)await tasks.run([{}],null,options);
+  await assert.rejects(tasks.run([{}],null,options));
+  await tasks.run([{}],null,options);
+  assert.deepEqual(sent,[
+   [1,'fixture-font',true],[1,'fixture-font',true],[1,'fixture-font',false],
+   [1,'fixture-font',false],[2,'fixture-font',true],
+  ]);
+ }finally{tasks.dispose();}
+});
+
 test('single-channel hydro upload rectangles merge only compatible changed slots',async()=>{
  const {globeHydroTextureRects}=await import('../../../src/rendering/three-globe-surface.js');
  assert.deepEqual(globeHydroTextureRects(new Set([1,2,5,6,11]),4),[
@@ -221,17 +246,67 @@ test('accepted map camera state is published before temporal presentation listen
  const {createMapPresentationSession}=await import('../../../src/rendering/map-presentation-session.js');
  const order=[],session=createMapPresentationSession({
   getGeneration:()=>1,getContextRevision:()=>0,isDisposed:()=>false,
-  getReadiness:()=>({mapReady:true}),invalidateFrame:()=>{},prepareContentKey:()=> 'world',
+  getReadiness:()=>({mapReady:true}),invalidateFrame:()=>{},
   isProjectBlocked:()=>false,isRecoveryFrameAdmissible:()=>true,waitForCanonicalFrame:()=>Promise.resolve(true),
  });
  const token=session.beginTemporalViewTransition(()=>true,()=>order.push('presented'));
- await session.prepareTemporalCountrySource([]);
+ assert.equal(session.acceptTemporalCountrySource(token,'world'),true);
  session.admitTemporalViewTransition(token);
  const frame={frameId:1,projectGeneration:1};
  session.markTemporalFrame(frame);
  assert.equal(session.commitVisualFrame(frame,()=>order.push('published-camera')),true);
  assert.deepEqual(order,['published-camera','presented']);
  session.dispose();
+});
+
+test('a superseded timeline frame cannot admit content or leave an old waiter active',async()=>{
+ const {createMapPresentationSession}=await import('../../../src/rendering/map-presentation-session.js');
+ const session=createMapPresentationSession({
+  getGeneration:()=>1,getContextRevision:()=>0,isDisposed:()=>false,
+  getReadiness:()=>({mapReady:true}),invalidateFrame(){},isProjectBlocked:()=>false,
+  isRecoveryFrameAdmissible:()=>true,
+ });
+ try {
+  const old=session.beginTemporalViewTransition();
+  const waiting=session.waitForTemporalPresentation(old);
+  const next=session.beginTemporalViewTransition();
+  assert.equal(await waiting,false);
+  assert.equal(session.acceptTemporalCountrySource(old,'old'),false);
+  assert.equal(session.acceptTemporalCountrySource(next,'new'),true);
+  assert.equal(session.admitTemporalViewTransition(next),true);
+  assert.equal(session.countrySourceAdmitted('old'),false);
+  assert.equal(session.countrySourceAdmitted('new'),true);
+ }finally{session.dispose();}
+});
+
+test('map label content uses the actual candidate limit and the certified capital month', async () => {
+ const {createGlobeLabelContent}=await import('../../../src/rendering/globe-label-content.js');
+ const {selectPlaceLabelCandidates}=await import('../../../src/rendering/label-layout.js');
+ const state={layerVisibility:{labels:true},labelSettings:{},timelineCursor:'1922-01'};
+ const source={id:'builtin:place:fixture:capital',kind:'city',capitalPeriods:[
+  {countryId:'fixture',fromDate:'1922-02-28',untilDateExclusive:'1922-04-30'},
+ ]};
+ const candidates=[{source,coordinate:[0,0],viewportVisible:true,rows:[{text:'수도'}]}];
+ const months=[],limits=[];
+ const labels=createGlobeLabelContent({state,refs:[],labelsBySlot:[],objectRefVisible:()=>true,
+  placeLabelCandidates({limit}){limits.push(limit); return {rows:candidates};}});
+ const surface={labels:{setCandidateGroups(_countries,places){months.push(places[0].marker);}}};
+ const camera={geographicBounds:()=>[-20,-20,20,20]},view={zoom:4};
+ for (const [month,limit] of [['1922-01',120],['1922-02',120],['1922-04',90]]) {
+  state.timelineCursor=month;
+  labels.invalidate({countries:false});
+  labels.refreshView({camera,view,limit});
+  labels.update({surface,camera,view,fontReady:true,needed:true,activeSlots:new Set(),limit});
+ }
+ assert.deepEqual(months,['city','capital','city']);
+ assert.deepEqual(limits,[120,120,90]);
+ const sample=[
+  {key:'standby',priority:100,viewportVisible:true},
+  {key:'preferred',priority:40,cameraVisible:true},
+  {key:'crowded',priority:30,cameraVisible:true},
+  {key:'outside',priority:200},
+ ];
+ assert.deepEqual(selectPlaceLabelCandidates(sample,1).map(row=>row.key),['preferred','standby']);
 });
 
 test('globe gesture owner publishes one movement lifecycle for an explicit pan', () => {

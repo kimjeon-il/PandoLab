@@ -10,7 +10,7 @@ const MAP_OWNER_PORT_CONTRACTS = Object.freeze({
   objectPresentation: Object.freeze(['colorModel', 'objectDefinitions', 'preferences', 'territorialModel', 'platform']),
   hydroSettings: Object.freeze(['physicalResources', 'hydroPresentation', 'layerPresentation', 'mapLayout', 'platform', 'preferences', 'projectState', 'surfaces']),
   objectCatalog: Object.freeze(['projectSession', 'colorModel', 'territorialObjectModel', 'distributionPresentation', 'domains', 'hydroPresentation', 'layerPresentation', 'objectPresentation', 'projectState', 'territorialModel']),
-  territorialLabels: Object.freeze(['domains', 'feedback', 'labelPresentation', 'mapHostView', 'platform', 'preferences', 'projectState', 'renderScene', 'rendering']),
+  territorialLabels: Object.freeze(['domains', 'feedback', 'labelPresentation', 'mapHostView', 'platform', 'preferences', 'projectState', 'rendering']),
   physicalResources: Object.freeze(['domains', 'feedback', 'hydroPresentation', 'layerPresentation', 'operationFeedback', 'physicalConfig', 'physicalServices', 'projectState', 'rendering']),
   mapHost: Object.freeze(['domains', 'mapLayout', 'mapView', 'platform', 'projectState', 'projectionView', 'renderFactories', 'rendering', 'workspaceUi']),
   objectPicking: Object.freeze(['territorialObjectModel', 'domains', 'feedback', 'landRelations', 'layerPresentation', 'mapLayout', 'mapView', 'objectOperations', 'platform', 'projectState', 'renderScene', 'rendering', 'selectionServices', 'surfaces', 'territorialModel']),
@@ -59,7 +59,6 @@ const MAP_READ_PORT_SPECS = Object.freeze({
   projectState:Object.freeze([["mapWorkScheduler","projectSession"], ["state","projectSession"]]),
   projectionView:Object.freeze([["currentMapSafeInsets","mapProjection"], ["mapLayoutMetricsRefreshCount","mapProjection"], ["refreshMapLayoutMetrics","mapProjection"]]),
   renderQuality:Object.freeze([["applyAdaptiveRenderQuality","renderQuality"], ["queueAdaptiveRenderQualityRefresh","renderQuality"], ["renderQualityController","renderQuality"]]),
-  renderScene:Object.freeze([["currentRenderQuality","renderQuality"]]),
   surfaces:Object.freeze([["isMobile","workspaceSurfaces"], ["layoutMode","workspaceSurfaces"], ["uid","workspaceSurfaces"]]),
   workspaceUi:Object.freeze([["refreshMapSheetMetrics","workspaceSurfaces"]]),
 });

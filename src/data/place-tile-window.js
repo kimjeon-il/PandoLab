@@ -10,14 +10,14 @@ function normalizeLongitude(value) {
   return Object.is(normalized, -0) ? 0 : normalized;
 }
 
-export function hydroViewportSizeClass(width, height, bucketSize = DEFAULT_VIEWPORT_BUCKET) {
+function viewportSizeClassFor(width, height, bucketSize = DEFAULT_VIEWPORT_BUCKET) {
   const bucket = Math.max(1, Math.floor(finiteNumber(bucketSize, DEFAULT_VIEWPORT_BUCKET)));
   const widthClass = Math.max(1, Math.ceil(Math.max(1, finiteNumber(width, 1)) / bucket));
   const heightClass = Math.max(1, Math.ceil(Math.max(1, finiteNumber(height, 1)) / bucket));
   return `${widthClass}x${heightClass}`;
 }
 
-function activeHydroStages(manifest, threshold) {
+function activeStages(manifest, threshold) {
   const limit = finiteNumber(threshold);
   return (manifest?.stages || [])
     .filter(stage => finiteNumber(stage?.minZoom, Infinity) <= limit + 1e-9)
@@ -93,7 +93,7 @@ function stageWindow(stage, bounds) {
   });
 }
 
-export function createHydroTileWindow({
+export function createPlaceTileWindow({
   manifest,
   projection = 'globe',
   threshold = 0,
@@ -102,13 +102,13 @@ export function createHydroTileWindow({
   bounds,
   viewportBucketSize = DEFAULT_VIEWPORT_BUCKET,
 } = {}) {
-  if (projection!=='globe')throw new TypeError('Hydro tile selection requires a globe projection.');
+  if (projection!=='globe')throw new TypeError('Place tile selection requires a globe projection.');
   if (!Array.isArray(bounds)||bounds.length!==4||!bounds.every(Number.isFinite)||bounds[1]>bounds[3])throw new TypeError('Viewport geographic bounds must be finite and ordered');
   const normalizedWidth = Math.max(1, finiteNumber(width, 1));
   const normalizedHeight = Math.max(1, finiteNumber(height, 1));
-  const stages = activeHydroStages(manifest, threshold);
+  const stages = activeStages(manifest, threshold);
   const windows = stages.map(stage => stageWindow(stage, bounds));
-  const viewportSizeClass = hydroViewportSizeClass(normalizedWidth, normalizedHeight, viewportBucketSize);
+  const viewportSizeClass = viewportSizeClassFor(normalizedWidth, normalizedHeight, viewportBucketSize);
   const thresholdBand = stages.map(stage => `${stage.id}@${stage.minZoom}`).join(',') || 'none';
   const windowKey = windows.map(window => (
     `${window.stage}:${window.columns}x${window.rows}:x${window.xIndices.join(',')}:y${window.yStart}-${window.yEnd}`
@@ -122,7 +122,7 @@ export function createHydroTileWindow({
   });
 }
 
-export function hydroTileSpecsForWindow(tileWindow) {
+export function placeTileSpecsForWindow(tileWindow) {
   const specs = [];
   for (const window of tileWindow?.windows || []) {
     if (window.yEnd < window.yStart) continue;

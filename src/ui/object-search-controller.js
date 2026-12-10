@@ -1,6 +1,6 @@
 import { normalizeObjectRef } from '../document/object-ref-identity.js';
 import { normalizePlaceQuery, PLACE_LIMITS } from '../document/place-contract.js';
-import { createObjectSearchCatalog, createObjectSearchModel, visibleObjectSearchRows } from '../document/object-search-model.js';
+import { createObjectSearchCatalog } from '../document/object-search-model.js';
 import { resourceKey, resourceUpdate } from '../runtime/resource-dependency-policy.js';
 import { objectListWindow,objectListSpacer,observeObjectList,virtualListMetrics } from './virtual-object-list.js';
 
@@ -21,14 +21,16 @@ export function createObjectSearchController({
   builtinSearch = null,
   cancelBuiltinSearch = () => {},
   builtinRecordVisible = () => true,
-  searchRuntime = null,
+  searchRuntime,
   onSearchError = () => {},
 } = {}) {
+  if (!searchRuntime || typeof model.catalogRevision !== 'function')
+    throw new TypeError('Object search requires its Worker and catalog revision.');
   let searchTimer = 0;
   let renderedDependencies = null;
   let renderedSearchRefs = [],resultRows=[],renderedWindow=null,resultNodes=new Map(),stopVirtual=()=>{};
   let windowMetrics=null,renderedQuery='',renderedTruncated=false;
-  let cachedCatalog = null, cachedCatalogPromise = null, fallbackCatalog = null, fallbackRevision;
+  let cachedCatalog = null, cachedCatalogPromise = null, renderedRequest = null;
   let hydrated = false;
   let disposed = false;
   let bound = false;
@@ -47,6 +49,7 @@ export function createObjectSearchController({
   let projectScope = String(model.snapshot()?.projectScope??'');
   const readProjectScope = () => String(model.snapshot()?.projectScope??'');
   const currentRow = target => !disposed && !projectSuspended
+    && isCurrentSearchRequest(renderedRequest) && !elements.searchResults.inert
     && target?.dataset?.searchRowRevision === String(rowRevision)
     && target?.dataset?.searchProjectScope === readProjectScope();
   function cancelObjectSearchRequest() {
@@ -55,22 +58,19 @@ export function createObjectSearchController({
     request?.controller.abort();
   }
 
-  function currentCatalogKey(scope = projectScope) {
-    return resourceKey(['object-search-index', scope, model.catalogRevision?.() ?? 'uncached']);
-  }
-
   function getSearchRequest(query) {
-    const key = currentCatalogKey();
+    const revision = model.catalogRevision();
     if (activeSearchRequest && activeSearchRequest.generation === searchGeneration
       && activeSearchRequest.scope === projectScope && activeSearchRequest.query === query
-      && activeSearchRequest.catalogKey === key && !activeSearchRequest.controller.signal.aborted)
+      && activeSearchRequest.revision === revision && !activeSearchRequest.controller.signal.aborted)
       return activeSearchRequest;
     cancelObjectSearchRequest();
     activeSearchRequest = {
       generation:searchGeneration,
       scope:projectScope,
       query,
-      catalogKey:key,
+      revision,
+      catalogKey:resourceKey(['object-search-index', projectScope, revision]),
       controller:new AbortController(),
       objectRowsPromise:null,
       reportedError:false,
@@ -81,7 +81,7 @@ export function createObjectSearchController({
   function isCurrentSearchRequest(request) {
     return !!request && !disposed && !projectSuspended && activeSearchRequest === request
       && request.generation === searchGeneration && request.scope === readProjectScope()
-      && request.catalogKey === currentCatalogKey(request.scope)
+      && request.revision === model.catalogRevision()
       && request.query === String(model.snapshot().search || '').trim()
       && !request.controller.signal.aborted;
   }
@@ -96,8 +96,7 @@ export function createObjectSearchController({
     catalogGeneration++;
     cachedCatalog = null;
     cachedCatalogPromise = null;
-    fallbackCatalog = null;
-    fallbackRevision = undefined;
+    renderedRequest = null;
     renderedDependencies = null;
     renderedSearchRefs = [];
     resultRows = [];
@@ -216,7 +215,7 @@ export function createObjectSearchController({
         throw new RangeError('Object search Worker omitted catalog rows.');
       const catalog = {key:request.catalogKey, items:Object.freeze(orderedItems)};
       if (generation === catalogGeneration && request.scope === projectScope
-        && request.catalogKey === currentCatalogKey(request.scope)) cachedCatalog = catalog;
+        && request.revision === model.catalogRevision()) cachedCatalog = catalog;
       return catalog;
     }).finally(() => {
       if (cachedCatalogPromise?.promise === promise) cachedCatalogPromise = null;
@@ -228,20 +227,6 @@ export function createObjectSearchController({
   function rowsFor(query, request) {
     if (!request.objectRowsPromise) request.objectRowsPromise = (async() => {
       if (!query) return [];
-      const revision = model.catalogRevision?.();
-      if (!searchRuntime || revision === undefined) {
-        if (!fallbackCatalog || revision === undefined || revision !== fallbackRevision) {
-          fallbackCatalog = createObjectSearchModel({
-            items:model.items,
-            groups:groups.search,
-            itemRef:model.itemRef,
-            compare:model.compare,
-          });
-          fallbackRevision = revision;
-        }
-        return visibleObjectSearchRows(fallbackCatalog, query);
-      }
-
       const catalog = await prepareSearchCatalog(request);
       request.controller.signal.throwIfAborted();
       if (!isCurrentSearchRequest(request)) return null;
@@ -309,10 +294,10 @@ export function createObjectSearchController({
       row?.querySelector(focusAction?'[data-object-search-focus]':'[data-object-search-select]')?.focus({preventScroll:true});
     }else if (retained&&document.activeElement!==focused)focused.focus?.({preventScroll:true});
   }
-  function commitRows(query, rows) {
+  function commitRows(query, rows, truncated) {
     const next = { source: resourceKey(['object-search', projectScope]), content: resourceKey(rows.map(item =>
       [item.key, item.id, item.layerGroup, item.name || '', item.typeLabel || '', item.flagUrl || ''])),
-      preparation: 'search-rows-v1', context: null, presentation: resourceKey([query, builtinTruncated]) };
+      preparation: 'search-rows-v1', context: null, presentation: resourceKey([query, truncated]) };
     const results = elements.searchResults;
     if (!resourceUpdate(renderedDependencies, next).present) {
       if (results) {
@@ -328,7 +313,7 @@ export function createObjectSearchController({
     const resetScroll=query!==renderedQuery;
     commands.clearSearchHover();
     results.replaceChildren();resultNodes.clear();renderedWindow=null;
-    resultRows=rows;renderedQuery=query;renderedTruncated=builtinTruncated;
+    resultRows=rows;renderedQuery=query;renderedTruncated=truncated;
     if (resetScroll)results.scrollTop=0;
     renderedSearchRefs = rows.map(item => item.ref).filter(Boolean);
     if (query&&rows.length)renderWindow({force:true});
@@ -339,65 +324,76 @@ export function createObjectSearchController({
     return true;
   }
 
-  async function combinedRows(query, request) {
-    const objects = await rowsFor(query, request);
-    if (!Array.isArray(objects) || !isCurrentSearchRequest(request)) return null;
-    const rows = [...objects, ...builtinRows.filter(row => builtinRecordVisible(row))];
-    return [...new Map(rows.map(row => [row.key, row])).values()];
-  }
-
   async function commitSearchRequest(request) {
-    const rows = await combinedRows(request.query, request);
-    if (!rows || !isCurrentSearchRequest(request)) return false;
-    return commitRows(request.query, rows);
+    const objects = await rowsFor(request.query, request);
+    if (!Array.isArray(objects) || !isCurrentSearchRequest(request)) return false;
+    const cityKey = builtinSearchDependencies(normalizePlaceQuery(request.query));
+    const cityCurrent = builtinQuery && !resourceUpdate(builtinQuery, cityKey).prepare;
+    const rows = cityCurrent?[...objects,...builtinRows.filter(builtinRecordVisible)]:objects;
+    renderedRequest = request;
+    return commitRows(request.query, [...new Map(rows.map(row => [row.key, row])).values()], !!cityCurrent&&builtinTruncated);
   }
 
   function reportSearchError(error, request) {
     if (!isCurrentSearchRequest(request)) return;
     const results = elements.searchResults;
+    if (results && (renderedRequest || !request.reportedError)) {
+      renderedRequest = renderedDependencies = renderedWindow = null;
+      rowRevision++;
+      resultNodes.clear();
+      resultRows = renderedSearchRefs = [];
+      commands.clearSearchHover();
+      results.replaceChildren(createEmptyState('검색을 완료하지 못했습니다.', '검색어를 다시 입력해 주세요.'));
+    }
     if (results) {
       results.inert = false;
       results.setAttribute('aria-busy', 'false');
     }
-    if (error.cancelled || error.name === 'AbortError' || request.reportedError) return;
+    if (!request.reportedError && !error.cancelled && error.name !== 'AbortError')onSearchError(error);
     request.reportedError = true;
-    onSearchError(error);
   }
 
-  function requestBuiltinRows(query, request) {
-    const normalized = normalizePlaceQuery(query);
-    const next = {
+  function builtinSearchDependencies(normalized) {
+    return {
       source:resourceKey(['builtin-search', projectScope]),
       content:resourceKey([normalized, model.snapshot().builtinContext ?? null]),
       preparation:'search-v1',
       context:null,
       presentation:'results',
     };
-    if (model.snapshot().searchActive === false || !resourceUpdate(builtinQuery, next).prepare) return;
+  }
+
+  function requestBuiltinRows(query) {
+    const normalized = normalizePlaceQuery(query);
+    const next = builtinSearchDependencies(normalized);
+    if (model.snapshot().searchActive === false || !resourceUpdate(builtinQuery, next).prepare) return false;
     builtinQuery = next;
     const generation = ++builtinGeneration, requestScope = projectScope;
     cancelBuiltinSearch();
     builtinRows = [];
     builtinTruncated = false;
-    if (!builtinSearch || [...normalized].length < 2) return;
+    if (!builtinSearch || [...normalized].length < 2) return true;
+    const current = () => !disposed && !projectSuspended && generation === builtinGeneration
+      && requestScope === readProjectScope()
+      && normalizePlaceQuery(model.snapshot().search) === normalized
+      && !resourceUpdate(next, builtinSearchDependencies(normalized)).prepare;
     Promise.resolve().then(() => builtinSearch(normalized)).then(result => {
-      if (disposed || generation !== builtinGeneration || requestScope !== readProjectScope()
-        || !isCurrentSearchRequest(request) || model.snapshot().searchActive === false
-        || normalizePlaceQuery(model.snapshot().search) !== normalized) return;
+      if (!current())return;
       builtinTruncated = result.truncated === true;
       builtinRows = result.records.slice(0, PLACE_LIMITS.searchResults).map(record => {
         const ref = normalizeObjectRef({domain:'label', type:record.kind, id:record.id});
         return {...record, key:ref.key, ref, layerGroup:'labels', kind:'object', meta:'내장 도시'};
       });
-      return commitSearchRequest(request);
+      const request = activeSearchRequest;
+      if (isCurrentSearchRequest(request))
+        return commitSearchRequest(request).catch(error => reportSearchError(error, request));
     }).catch(error => {
-      if (disposed || generation !== builtinGeneration || requestScope !== readProjectScope()
-        || !isCurrentSearchRequest(request)) return;
+      if (!current())return;
       builtinQuery = null;
-      if (error.cancelled || error.name === 'AbortError' || request.reportedError) return;
-      request.reportedError = true;
+      if (error.cancelled || error.name === 'AbortError' || activeSearchRequest?.reportedError) return;
       onSearchError(error);
     });
+    return true;
   }
 
   function render() {
@@ -409,9 +405,14 @@ export function createObjectSearchController({
     if (!results) return false;
     results.classList.toggle('hidden', !query);
     const request = getSearchRequest(query);
+    const cityChanged = requestBuiltinRows(query);
+    if (renderedRequest===request && !cityChanged)return false;
+    if (renderedRequest && renderedRequest!==request) {
+      renderedRequest = null;
+      commands.clearSearchHover();
+    }
     results.inert = true;
     results.setAttribute('aria-busy', 'true');
-    requestBuiltinRows(query, request);
     void commitSearchRequest(request).catch(error => reportSearchError(error, request));
     return true;
   }
@@ -485,7 +486,7 @@ export function createObjectSearchController({
     stopVirtual=observeObjectList(window,elements.searchResults,()=>renderWindow());
     listen(elements.searchResults,'keydown',event=>{
       if (!renderedWindow||resultRows.length<=48||!['Tab','ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
-      const row=event.target.closest('[data-object-key]');if(!row)return;
+      const row=event.target.closest('[data-object-key]');if(!currentRow(row))return;
       const i=Number(row.getAttribute('aria-posinset'))-1;
       const action=Boolean(event.target.closest('[data-object-search-focus]'));
       let next=null,nextAction=action;
@@ -514,6 +515,7 @@ export function createObjectSearchController({
       builtinQuery = null;
       cancelBuiltinSearch();
       commands.setSearchValue(event.currentTarget.value || '');
+      commands.clearSearchHover();
       if (elements.searchResults) {
         elements.searchResults.inert = true;
         elements.searchResults.setAttribute('aria-busy', 'true');
@@ -585,8 +587,6 @@ export function createObjectSearchController({
     renderedSearchRefs = [];
     cachedCatalog = null;
     cachedCatalogPromise = null;
-    fallbackCatalog = null;
-    fallbackRevision = undefined;
     catalogGeneration++;
     builtinQuery = null;
     builtinRows = [];
@@ -619,7 +619,7 @@ export function createObjectSearchController({
     renderedSearchRefs = [];
     cachedCatalog = null;
     cachedCatalogPromise = null;
-    fallbackCatalog = null;
+    renderedRequest = null;
     window.clearTimeout(searchTimer);
   }
 
@@ -627,8 +627,6 @@ export function createObjectSearchController({
     cancelSearch, beginProjectTransition, endProjectTransition, dispose });
 }
 
-const searchNameCollator = new Intl.Collator('ko', {numeric:true, sensitivity:'base'});
-const compareSearchItems = (left, right) => searchNameCollator.compare(left.name, right.name)||searchNameCollator.compare(left.id, right.id);
 export function syncSearchClearButton(input, button) {
   button?.classList.toggle('hidden', !String(input?.value||'').length);
 }
@@ -675,10 +673,9 @@ export function createAppObjectSearchController(runtime = {}) {
         search: searchValue, searchActive: runtime.isSearchOpen(),
         searchSurfaceOpen: runtime.isSearchSurfaceOpen() }),
       items: listObjectSearchItems,
-      catalogRevision: () => resourceKey([runtime.getProjectScope?.()??null, state.objectPresentationRevision]),
+      catalogRevision: () => state.objectPresentationRevision,
       itemRef: layerItemObjectRef,
       selectionSnapshot: () => selectionDomain.snapshot(),
-      compare: compareSearchItems,
     },
     commands: {
       clearSearchHover: () => selectionDomain.setHover(null, { source: 'list' }).catch (handleHoverError),

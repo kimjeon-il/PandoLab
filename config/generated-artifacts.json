@@ -282,11 +282,15 @@
           "pattern": "(?:^|/)(?:tier1-major-cities-batch\\d{2}[-a-z0-9]*|runtime-release-approvals-v1)\\.json$"
         },
         "reports/map-analysis/corpus/gazetteer-v1/sources/cities500.source.json",
-        "reports/map-analysis/corpus/gazetteer-v1/runtime/manifest.json"
+        "reports/map-analysis/corpus/gazetteer-v1/sources/cities500.zip"
       ],
       "outputs": [
         "assets/data/places/reviewed-records-v1.json",
-        "assets/data/places/places-v1.bin",
+        "assets/data/places/urban-lifetimes-v1.json",
+        {
+          "prefix": "assets/data/places/",
+          "pattern": "/places-v1(?:-\\d{3})?\\.bin$"
+        },
         "assets/data/places/manifest.json"
       ],
       "generate": [

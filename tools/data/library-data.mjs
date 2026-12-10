@@ -15,7 +15,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const root=process.argv.find(arg=>arg.startsWith('--root='))?.slice(7)||defaultRoot;
     const prefixes=process.argv.filter(arg=>arg.startsWith('--include-prefix=')).map(arg=>arg.slice(17));
     const expectedRemote=process.argv.find(arg=>arg.startsWith('--expected-remote='))?.slice(18);
-    console.log(JSON.stringify(publishLibraryRuntime({root,prefixes,expectedRemote})));
+    const branch=process.argv.find(arg=>arg.startsWith('--branch='))?.slice(9);
+    const sourceRevision=process.argv.find(arg=>arg.startsWith('--source-revision='))?.slice(18);
+    console.log(JSON.stringify(publishLibraryRuntime({
+      root,prefixes,expectedRemote,branch,sourceRevision,connectViewer:branch==='work/active',
+    })));
   } else if (['--store-local-lsib-display', '--store-local-lsib-history'].includes(process.argv[2])) {
     const root=process.argv.find(arg=>arg.startsWith('--root='))?.slice(7)||defaultRoot;
     const historical=process.argv[2]==='--store-local-lsib-history';

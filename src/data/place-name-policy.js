@@ -1,5 +1,22 @@
 import { parseTemporal, sharedCalculationCore, temporalMonthEnd } from '../document/temporal.js';
-import { DEFAULT_PLACE_LANGUAGES } from '../document/place-contract.js';
+import { DEFAULT_PLACE_LANGUAGES, placeNamePeriodBoundary } from '../document/place-contract.js';
+
+// Adapt the reviewed period to the Core interface, which consumes active name evidence.
+function placeWithActiveNames(place, date) {
+  if (!date || !place.nameTimeline?.some(row => row.fromMonth || placeNamePeriodBoundary(row, true))) return place;
+  const active = { fromDate: date };
+  for (const period of place.nameTimeline) {
+    if (placeNamePeriodBoundary(period) > date) break;
+    const end = placeNamePeriodBoundary(period, true);
+    for (const key of ['ko', 'en', 'native']) {
+      if (!Object.hasOwn(period, key)) continue;
+      if (!end || date < end) active[key] = period[key];
+      else delete active[key];
+      if (key === 'native') active.nativeExtras = active.native ? period.nativeExtras ?? [] : [];
+    }
+  }
+  return { ...place, nameTimeline: [active] };
+}
 
 /** Shared period projection. No evidence exists here for builtin places in BCE. */
 export function placeLabelRowsAtMonth(place, month, languages = DEFAULT_PLACE_LANGUAGES) {
@@ -23,7 +40,7 @@ export function resolvePlaceLabelRows(place, languages = DEFAULT_PLACE_LANGUAGES
     if (name && !seen.has(key)) { seen.add(key); rows.push(Object.freeze({ language,
       text: (modernName ? '(현)' : '') + name, modernName })); }
   };
-  for (const row of sharedCalculationCore.placeNameRows(place, languages || {}, mapDate || '', historicalCutoff)) {
+  for (const row of sharedCalculationCore.placeNameRows(placeWithActiveNames(place, mapDate), languages || {}, mapDate || '', historicalCutoff)) {
     add(row.language, row.text, row.modernName);
   }
   return rows;
@@ -41,12 +58,14 @@ function mapNamingInterval(place, month, showNativeNames) {
  if (!/^\d{4}-\d{2}$/.test(value))return 'reference:'+Number(showNativeNames);
  if (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(value)||value.startsWith('0000'))return null;
  const cutoff = String(new Date().getUTCFullYear()).padStart(4,'0')+'-01';
- let reached = 0;
+ let reached = 0, expired = 0;
  for (const row of place.nameTimeline) {
-  const boundary = row.fromDate?row.fromDate.slice(0, 7):String(row.fromYear).padStart(4,'0')+'-01';
+  const boundary = placeNamePeriodBoundary(row).slice(0, 7);
   if (value<boundary)break; reached++;
+  const end = placeNamePeriodBoundary(row, true);
+  if (end && value >= end.slice(0, 7)) expired++;
  }
- return cutoff+':'+Number(value<cutoff)+':'+reached+':'+Number(showNativeNames);
+ return cutoff+':'+Number(value<cutoff)+':'+reached+':'+expired+':'+Number(showNativeNames);
 }
 
 /** Rows of a single map symbol, starting with the mandatory Korean name. */

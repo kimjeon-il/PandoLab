@@ -66,6 +66,121 @@ test('scoped runtime publication preserves remote reports and private history wi
  assert.throws(()=>publishLibraryRuntime({root:f.root,prefixes:['assets/data/selected'],expectedRemote:published.revision}),/Unselected runtime differs/);
 });
 
+test('scoped work branch publication advances only the remote work branch',t=>{
+ const selected='assets/data/selected/input.bin', kept='assets/data/elsewhere/input.bin';
+ const f=fixture(t,{[selected]:'old shape',[kept]:'original other data'});
+ const remote=join(f.base,'remote.git');
+ git(f.base,'init','--bare','-q',remote);
+ git(f.data,'remote','add','origin',remote);
+ git(f.data,'push','-q','origin','main');
+ git(f.data,'switch','-qc','work/active');
+ const localWork=archive(f.data,{[selected]:'private old work',[kept]:'original other data'}).revision;
+ git(f.data,'switch','-qc','remote-fixture',f.revision);
+ const baseline=archive(f.data,{[selected]:'remote shape',[kept]:'newer unrelated remote data'}).revision;
+ git(f.data,'push','-q','origin',baseline+':refs/heads/work/active');
+ const candidate=archive(f.data,{[selected]:'replacement shape',[kept]:'newer unrelated remote data'}).revision;
+ git(f.data,'switch','-q','main');
+ put(f.data,kept,'unsaved authoring data');
+ git(f.root,'switch','-qc','work/active');
+ put(f.root,'config/library-data.json',JSON.stringify({...f.config,revision:baseline}));
+ git(f.root,'add','config/library-data.json');
+ git(f.root,'commit','-qm','pin remote baseline');
+
+ const options={root:f.root,branch:'work/active',prefixes:[selected],expectedRemote:baseline,sourceRevision:candidate};
+ assert.throws(()=>publishLibraryRuntime({...options,verifyRemote:()=>{throw Error('read-back unavailable');}}),/read-back unavailable/);
+ assert.equal(JSON.parse(read(f.root,'config/library-data.json')).revision,baseline);
+ const expectedRemote=git(f.data,'ls-remote','origin','refs/heads/work/active').split(/\s/)[0];
+ const verified=[];
+ const published=publishLibraryRuntime({...options,expectedRemote,verifyRemote:({revision,resources})=>{
+  for(const spec of resources){
+   const bytes=execFileSync('git',['--git-dir='+remote,'show',revision+':'+spec.path]);
+   assert.equal(bytes.length,spec.bytes);
+   assert.equal(execFileSync('git',['hash-object','--stdin'],{cwd:f.data,input:bytes,encoding:'utf8'}).trim(),spec.oid);
+   verified.push(spec.path);
+  }
+ }});
+ assert.equal(git(f.data,'rev-parse',published.revision+'^'),baseline);
+ assert.equal(git(f.data,'show',published.revision+':'+selected),'replacement shape');
+ assert.equal(git(f.data,'show',published.revision+':'+kept),'newer unrelated remote data');
+ assert.equal(git(f.data,'ls-remote','origin','refs/heads/main').split(/\s/)[0],f.revision);
+ assert.equal(git(f.data,'rev-parse','refs/heads/main'),f.revision);
+ assert.equal(git(f.data,'rev-parse','refs/heads/work/active'),localWork);
+ assert.equal(read(f.data,kept),'unsaved authoring data');
+ assert.equal(JSON.parse(read(f.root,'config/library-data.json')).revision,published.revision);
+ assert.deepEqual(verified.sort(),['archive/index.json',selected]);
+ assert.throws(()=>publishLibraryRuntime(options),/advanced/);
+
+ // Simulate a newer legitimate write to the same path whose unchanged assets
+ // still match the older candidate. Updating only the expected ref must not
+ // authorize replay over that newer value.
+ put(f.data,kept,'original other data');
+ git(f.data,'switch','-qc','other-remote-fixture',published.revision);
+ const newer=archive(f.data,{[selected]:'newer remote shape',[kept]:'newer unrelated remote data'}).revision;
+ git(f.data,'push','-q','origin',newer+':refs/heads/work/active');
+ git(f.data,'switch','-q','main');
+ assert.throws(()=>publishLibraryRuntime({...options,expectedRemote:newer,verifyRemote:()=>{}}),/candidate.*parent/i);
+ assert.equal(git(f.data,'ls-remote','origin','refs/heads/work/active').split(/\s/)[0],newer);
+ assert.equal(JSON.parse(read(f.root,'config/library-data.json')).revision,published.revision);
+});
+
+test('work edition publication resumes and connects only the Viewer data pin',t=>{
+ const path='assets/data/selected/input.bin';
+ const f=fixture(t,{[path]:'old map'});
+ const dataRemote=join(f.base,'data.git'),viewerRemote=join(f.base,'viewer.git');
+ for(const [root,remote] of [[f.data,dataRemote],[f.root,viewerRemote]]){
+  git(f.base,'init','--bare','-q',remote);
+  git(root,'remote','add','origin',remote);
+  git(root,'push','-q','origin','main','main:refs/heads/work/active');
+ }
+ git(f.data,'switch','-qc','stored-edition');
+ const candidate=archive(f.data,{[path]:'reviewed border'}).revision;
+ git(f.data,'switch','-q','main');
+ git(f.root,'switch','-qc','work/active');
+ const viewerBefore=git(f.root,'rev-parse','HEAD');
+ put(f.root,'unfinished.txt','keep the staged work');
+ git(f.root,'add','unfinished.txt');
+ const run={root:f.root,branch:'work/active',prefixes:[path],sourceRevision:candidate,connectViewer:true};
+ const remoteHead=root=>git(root,'ls-remote','origin','refs/heads/work/active').split(/\s/)[0];
+
+ assert.throws(()=>publishLibraryRuntime({...run,verifyRemote:()=>{throw Error('readback interrupted');}}),/readback interrupted/);
+ const dataPublished=remoteHead(f.data);
+ assert.notEqual(dataPublished,f.revision);
+ assert.equal(remoteHead(f.root),viewerBefore);
+ assert.equal(JSON.parse(read(f.root,'config/library-data.json')).revision,f.revision);
+
+ const pinBefore=read(f.root,'config/library-data.json');
+ assert.throws(()=>publishLibraryRuntime({...run,verifyRemote:()=>{
+  put(f.root,'config/library-data.json',JSON.stringify({...f.config,revision:candidate}));
+ }}),/Viewer connection is incomplete/);
+ assert.equal(remoteHead(f.data),dataPublished);
+ assert.equal(remoteHead(f.root),viewerBefore);
+ assert.equal(JSON.parse(read(f.root,'config/library-data.json')).revision,candidate);
+ put(f.root,'config/library-data.json',pinBefore);
+
+ const verified=[];
+ const options={...run,verifyRemote:({revision,resources})=>{
+  assert.equal(revision,dataPublished);
+  for(const {path,oid,bytes} of resources){
+   const stored=execFileSync('git',['--git-dir='+dataRemote,'show',revision+':'+path]);
+   assert.equal(stored.length,bytes);
+   assert.equal(execFileSync('git',['hash-object','--stdin'],{input:stored,encoding:'utf8'}).trim(),oid);
+  }
+  verified.push(revision);
+ }};
+ const result=publishLibraryRuntime(options);
+ assert.equal(result.revision,dataPublished);
+ assert.equal(result.viewerRevision,remoteHead(f.root));
+ assert.equal(result.viewerRevision,git(f.root,'rev-parse','HEAD'));
+ assert.equal(git(f.root,'show','--format=','--name-only',result.viewerRevision),'config/library-data.json');
+ assert.equal(JSON.parse(read(f.root,'config/library-data.json')).revision,dataPublished);
+ assert.equal(git(f.root,'diff','--cached','--name-only'),'unfinished.txt');
+ assert.equal(read(f.root,'unfinished.txt'),'keep the staged work');
+ assert.equal(publishLibraryRuntime(options).viewerRevision,result.viewerRevision);
+ assert.deepEqual(verified,[dataPublished,dataPublished]);
+ assert.equal(remoteHead(f.data),dataPublished);
+ assert.equal(git(f.root,'ls-remote','origin','refs/heads/main').split(/\s/)[0],viewerBefore);
+});
+
 test('branch preparation changes only verified mounts and preserves the previous private edition',t=>{
  const f=fixture(t),path='assets/data/selected/input.bin';
  git(f.root,'switch','-qc','work/maplibre');

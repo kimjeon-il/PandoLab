@@ -175,7 +175,8 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, relat
     const old=Array.from(entry.list.children);
     // On scroll within the same window retain both spacers and live buttons.
     const same=entry.range?.start===range.start&&entry.range?.end===range.end&&entry.range?.before===range.before&&entry.range?.after===range.after;
-    const sameButtons=entry.buttons.size===buttons.size&&[...buttons].every(([id,tile],i)=>entry.buttons.get(id)===tile&&[...entry.buttons.keys()][i]===id);
+    const oldKeys=[...entry.buttons.keys()];
+    const sameButtons=oldKeys.length===buttons.size&&[...buttons].every(([id,tile],i)=>oldKeys[i]===id&&entry.buttons.get(id)===tile);
     if(!same||!sameButtons||old.length!==rows.length)entry.list.replaceChildren(...rows);
     entry.range=range;entry.buttons=buttons;
     if(preview&&!groupHost.contains(preview.tile.button))clearHover();

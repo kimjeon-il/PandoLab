@@ -3,6 +3,22 @@ import assert from 'node:assert/strict';
 import {installTimelineControls} from '../../../src/ui/timeline-controls.js';
 import {createProjectMonthClock} from '../../../src/document/project-month-clock.js';
 
+test('failed manual date keeps follow mode and the presented month is reused', async () => {
+ const changes=[], follow=[];
+ const clock=createProjectMonthClock({now:()=>new Date(2026,11,10),
+  applyMonth:async month=>{changes.push(month);if(month==='1922-12')throw Error('unavailable');return true;},
+  onFollowChange:value=>follow.push(value)});
+ try {
+  await clock.initialize();
+  await assert.rejects(clock.selectMonth('1922-12'),/unavailable/);
+  assert.equal(clock.isAutomatic(),true);
+  assert.equal(await clock.selectMonth('2026-12'),true);
+  assert.equal(clock.isAutomatic(),true);
+  assert.deepEqual(changes,['2026-12','1922-12']);
+  assert.deepEqual(follow,[]);
+ } finally {clock.dispose();}
+});
+
 const stepIds=['timelinePreviousDecade','timelinePreviousYear','timelineNextYear','timelineNextDecade'];
 function node(){
  const listeners=new Map(),attrs=new Map();

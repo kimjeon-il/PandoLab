@@ -36,7 +36,7 @@ test('frame admission rejects mismatched and deferred render certificates',()=>{
   const session=createMapPresentationSession({
     getGeneration:()=>3,getContextRevision:()=>8,isDisposed:()=>false,
     getReadiness:()=>({mapReady:true}),invalidateFrame:()=>{},
-    prepareContentKey:async()=>null,isProjectBlocked:()=>false,
+    isProjectBlocked:()=>false,
     isRecoveryFrameAdmissible:()=>true,waitForCanonicalFrame:async()=>true,
   });
   const frame={frameId:21,viewRevision:12,projectionRevision:4,projectGeneration:3};
@@ -414,7 +414,8 @@ test('Viewer view storage keeps the revision-scoped view and project-scoped came
  const storage={writeView:v=>written.push(['view',v]),writeCamera:(id,v)=>written.push(['camera',id,v]),
   readView:id=>({documentId:id}),readCamera:()=>camera};
  const owner=createViewerViewStorage({storage,projectId:'world',dataRevision:'rev',now:()=> 'date'});
- await owner.writeView({x:1},camera);
+ await owner.writeView({x:1});
+ await owner.writeCamera(camera);
  assert.deepEqual(written[0],['view',{documentId:'map-project:world:rev',viewingPresentation:{x:1},savedAt:'date'}]);
  assert.deepEqual(written[1],['camera','world',camera]);
  assert.deepEqual(await owner.readView(),{documentId:'map-project:world:rev'});
@@ -445,6 +446,41 @@ test('Viewer loading notice is replaced by one accessible retry action on error'
  presentViewerLoadStatus(element,'ready');
  assert.equal(action.hidden,true);
  assert.equal(element.hidden,true);
+});
+
+test('a mobile sheet reopened during dismissal keeps its new session', async t => {
+ const {createMobileSheetPresentation}=await import('../../src/ui/mobile-sheet-presentation.js');
+ t.mock.timers.enable({apis:['setTimeout']});
+ const priorStyle=globalThis.getComputedStyle, priorFrame=globalThis.requestAnimationFrame;
+ globalThis.getComputedStyle=()=>({height:'300px',maxHeight:'700px'});
+ globalThis.requestAnimationFrame=callback=>{callback();return 1;};
+ t.after(()=>{globalThis.getComputedStyle=priorStyle;globalThis.requestAnimationFrame=priorFrame;});
+ const handlers=new Map(),closed=[];
+ const handle={dataset:{sheetHandle:'details'},setAttribute(){},
+  addEventListener(name,handler){handlers.set(name,handler);}};
+ const panel={id:'details',dataset:{},classList:{add(){},remove(){}},
+  style:{setProperty(){},removeProperty(){}},
+  querySelector:selector=>selector==='[data-sheet-handle]'?handle:null,addEventListener(){}};
+ const sheet=createMobileSheetPresentation({document:{body:panel,
+  getElementById:()=>({getBoundingClientRect:()=>({height:48})})},
+  window:{innerHeight:800},getElement:()=>panel,getLayout:()=>'mobile',
+  panelIds:{details:'details'},onClose:options=>closed.push(options.panel),
+  onSync(){},onResumeLayout(){},onLayoutChange(){}});
+ sheet.bindMobileSheetSurface(panel);
+ function dismiss() {
+  for(const [name,clientY] of [['pointerdown',40],['pointermove',220],['pointerup',220]])
+   handlers.get(name)({clientY,pointerId:1,button:0,preventDefault(){}});
+ }
+ try{
+  dismiss();
+  assert.equal(sheet.settling,true);
+  sheet.resetMobileSheetSession(panel);
+  t.mock.timers.tick(280);
+  assert.deepEqual(closed,[]);
+  dismiss();
+  t.mock.timers.tick(280);
+  assert.deepEqual(closed,[panel]);
+ }finally{sheet.dispose();}
 });
 
 test('distribution hierarchy normalization shares the compiled Core reference graph',async()=>{

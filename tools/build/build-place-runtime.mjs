@@ -3,15 +3,20 @@
  * The review JSONs remain the only source of historical name decisions.
  * Outputs: a portable catalog, bounded PLAC v4 spatial shards, and a hashed viewport/search manifest.
  */
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import {withLibraryOutputs} from "../data/library-runtime.mjs";
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
-import { normalizePlace, PLACE_LIMITS } from "../../src/document/place-contract.js";
+import { normalizePlace, PLACE_LIMITS, placeNamePeriodBoundary } from "../../src/document/place-contract.js";
 import { buildPlaceSpatialPartition } from './place-spatial-partition.mjs';
 import { reportPath } from "../data/report-paths.mjs";
+import { libraryReportEditRoot, readLibraryDataFile } from '../data/library-context.mjs';
+import { reportContext } from '../data/library-reports.mjs';
+import { fileHash, parseRow } from '../lib/geonames-policy.mjs';
+import { zipTextLines } from '../lib/geonames-zip.mjs';
 import { generateApprovedPlaceDisplayRanks } from "./place-display-rank.mjs";
+import { validatePlaceUrbanLifetimes } from '../../src/data/place-lifetime-policy.js';
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const OUTPUT_DIR = join(ROOT, 'assets/data/places');
@@ -20,6 +25,12 @@ const REVIEW_FILE = /^tier1-major-cities-batch\d{2}[-a-z0-9]*\.json$/u;
 const hash = (name, bytes) => createHash(name).update(bytes).digest('hex');
 const sortedJson = value => JSON.stringify(value, null, 2) + '\n';
 const title = record => record.defaultDisplayNameKo || '(unnamed)';
+const isWikidataId = id => typeof id === 'string' && /^Q[1-9]\d*$/u.test(id);
+const isGeonamesId = id => Number.isSafeInteger(id) && id > 0;
+const reviewId = record => record?.source === 'wikidata' ? record.sourceId : record?.geonameId;
+const compareReviewIds = (a, b) => typeof a === typeof b
+  ? (typeof a === 'number' ? a - b : a.length - b.length || a.localeCompare(b, 'en'))
+  : (typeof a === 'number' ? -1 : 1);
 
 /** Git stores these text files with LF even when a Windows checkout has CRLF. */
 export function canonicalPlaceTextBytes(bytes) {
@@ -27,14 +38,15 @@ export function canonicalPlaceTextBytes(bytes) {
 }
 
 export function projectReviewedPlace(record, reviewFile, batchStatus) {
-  const id = record?.geonameId;
-  if (!Number.isInteger(id) || id < 1 || typeof record.defaultDisplayNameKo !== 'string'
+  const id = reviewId(record);
+  if (!(record?.source === 'wikidata' ? isWikidataId(id) : isGeonamesId(id)) || typeof record.defaultDisplayNameKo !== 'string'
     || !record.defaultDisplayNameKo.trim() || !Number.isFinite(record.longitude)
     || !Number.isFinite(record.latitude) || Math.abs(record.latitude) > 90 || Math.abs(record.longitude) > 180)
     throw new Error('Invalid reviewed place identity: ' + reviewFile + ' ' + id);
   const timeline = (record.displayTimeline || []).map(entry => {
-    const when = entry.fromDate ? { fromDate: entry.fromDate } : { fromYear: entry.fromYear };
-    const converted = { ...when };
+    const converted = {};
+    for (const field of ['fromDate', 'fromMonth', 'fromYear', 'untilDateExclusive', 'untilMonthExclusive', 'untilYear'])
+      if (entry[field] !== undefined) converted[field] = entry[field];
     if (entry.nameKo) converted.ko = entry.nameKo;
     if (entry.nameEn) converted.en = entry.nameEn;
     if (entry.nameNative || entry.nativeNames?.length) {
@@ -54,9 +66,9 @@ export function projectReviewedPlace(record, reviewFile, batchStatus) {
     const first = timeline[0], start = eligibility.cityEstablishedFromDate
       || (eligibility.cityEstablishedFromYear != null
         ? String(eligibility.cityEstablishedFromYear).padStart(4, '0') + '-01-01' : null);
-    const firstDate = first.fromDate
-      || String(first.fromYear).padStart(4, '0') + '-01-01';
+    const firstDate = placeNamePeriodBoundary(first);
     if (start && firstDate < start) {
+      delete first.fromMonth;
       if (eligibility.cityEstablishedFromDate) {
         delete first.fromYear;
         first.fromDate = eligibility.cityEstablishedFromDate;
@@ -71,7 +83,7 @@ export function projectReviewedPlace(record, reviewFile, batchStatus) {
   const kind = record.urbanIdentityReview?.autoTierApproved === false
     || record.candidatePolicyException?.autoPromoted === false ? 'town' : 'city';
   const raw = {
-    source: 'geonames', sourceId: String(id),
+    source: isWikidataId(id) ? 'wikidata' : 'geonames', sourceId: String(id),
     name: record.defaultDisplayNameKo, nameEn: record.defaultDisplayNameEn || '',
     nameNative: record.defaultDisplayNameNative || '',
     nameNativeExtras: (record.defaultNativeNames || []).slice(1).map(name => name.text),
@@ -82,6 +94,10 @@ export function projectReviewedPlace(record, reviewFile, batchStatus) {
     minZoom: kind === 'town' ? 2.5 : 1.25,
     reviewFile, historicalDisplayCoverage: record.historicalDisplayCoverage || 'unknown',
     reviewStatus: record.reviewStatus || batchStatus || 'unknown',
+    ...(record.modernCoverage ? { modernCoverage: record.modernCoverage } : {}),
+    ...(record.populationUnavailable ? { populationUnavailable: record.populationUnavailable } : {}),
+    ...(record.reviewedPopulation ? { reviewedPopulation: record.reviewedPopulation } : {}),
+    ...(record.gradePeriods ? { gradePeriods: record.gradePeriods } : {}),
     ...(record.temporalEligibility ? { temporalEligibility: record.temporalEligibility } : {}),
     ...(record.urbanIdentityReview ? { urbanIdentityReview: record.urbanIdentityReview } : {}),
   };
@@ -92,40 +108,63 @@ export function projectReviewedPlace(record, reviewFile, batchStatus) {
 
 /** Only explicitly approved city identities may enter either viewport tiles or search. */
 export function validateRuntimeApproval(record, batchNumber) {
-  if (record.featureClass !== 'P' || !Number.isInteger(record.geonameId) || record.geonameId <= 0)
+  const wikidata = record.source === 'wikidata';
+  if (!wikidata && (record.featureClass !== 'P' || !isGeonamesId(record.geonameId)))
     throw new Error('Approved record must be a stable P-class GeoNames settlement');
   if (record.urbanIdentityReview?.autoTierApproved === false
     || record.candidatePolicyException?.autoPromoted === false)
     throw new Error('Unresolved city identity/candidate review cannot enter runtime: ' + record.geonameId);
-  if (record.temporalEligibility?.activeIntervals?.length)
-    throw new Error('Multi-episode urban eligibility not supported by the place tile: ' + record.geonameId);
-  if (batchNumber <= 15) {
-    // First 15 batches were individually researched before A/B/C triage was introduced.
-    // Historical Pest has a verified 1873 end date but the place tile does
-    // not serialize activeIntervals; it must stay out until interval gating is wired.
-    if (record.geonameId === 3046446)
-      throw new Error('Former Pest city requires urban active-interval rendering');
+  const independentSource = source => typeof source === 'string' && /^https:\/\//u.test(source)
+    && !/^https:\/\/(?:www\.)?geonames\.org\//u.test(source);
+  if (wikidata && (!isWikidataId(record.sourceId) || record.geonameId !== undefined
+    || ![record.settlementEvidence?.identitySource, record.settlementEvidence?.coordinateSource].every(
+      url => independentSource(url) && !/^https:\/\/(?:www\.)?wikidata\.org\//u.test(url))))
+    throw new Error('Wikidata settlement requires an independent identity and coordinate source');
+  if (record.modernCoverage) {
+    const { identitySource, nameSource, observedMonth } = record.modernCoverage;
+    const active = record.temporalEligibility?.activeIntervals;
+    if (record.reviewStatus !== 'modern-city-source-reviewed'
+      || !independentSource(identitySource) || !independentSource(nameSource)
+      || (!wikidata && !/^(?:PPLC|PPLG|PPLA[234]?|PPL)$/u.test(record.featureCode))
+      || !/^\d{4}-(?:0[1-9]|1[0-2])$/u.test(observedMonth) || observedMonth.startsWith('0000')
+      || !record.defaultDisplayNameNative?.trim()
+      || active?.length !== 1 || active[0]?.fromMonth !== observedMonth || Object.keys(active[0]).length !== 1
+      || record.displayTimeline?.length)
+      throw new Error('Invalid reviewed modern coverage: ' + record.geonameId);
     return;
   }
-  const periodWithIndependentEvidence = (record.displayTimeline || []).some(period =>
-    typeof period.sourceUrl === 'string'
-    && period.sourceUrl.startsWith('https://')
-    && !/^https:\/\/(?:www\.)?geonames\.org\//u.test(period.sourceUrl));
+  if (record.temporalEligibility?.activeIntervals?.length && !independentSource(record.temporalEligibility.sourceUrl))
+    throw new Error('Urban eligibility periods require independent evidence: ' + record.geonameId);
+  const intervals = record.temporalEligibility?.activeIntervals;
+  if (record.featureCode === 'PPLX' && (!intervals?.length || !intervals.every(
+    interval => interval.untilDateExclusive || interval.untilMonthExclusive || interval.untilYear)))
+    throw new Error('A modern subdivision requires closed historical city eligibility: ' + record.geonameId);
+  // First 15 batches were individually researched before A/B/C triage was introduced.
+  if (batchNumber <= 15) return;
+  const periodWithIndependentEvidence = (record.displayTimeline || []).some(period => independentSource(period.sourceUrl));
   if (!['B', 'C'].includes(record.researchDifficulty)
     || /provisional|unverified/iu.test(record.reviewStatus || '')
     || !periodWithIndependentEvidence)
     throw new Error('Unverified historical city staging cannot enter runtime: ' + record.geonameId);
 }
 
-export function deriveReleaseCatalog(directory = reportPath('reports/places', { access: 'read' }), approvalsPath = join(directory, 'runtime-release-approvals-v1.json')) {
-  const files = readdirSync(directory).filter(name => REVIEW_FILE.test(name)).sort();
+export function deriveReleaseCatalog(directory, approvalsPath) {
+  const prefix = 'reports/places/';
+  const approvalName = 'runtime-release-approvals-v1.json';
+  const readPath = name => directory ? join(directory, name) : reportPath(prefix + name, { access: 'read' });
+  const editDirectory = join(libraryReportEditRoot(ROOT), 'places');
+  const files = (directory ? readdirSync(directory) : [...new Set([
+    ...Object.keys(reportContext(ROOT).files).filter(path => path.startsWith(prefix)).map(path => path.slice(prefix.length)),
+    ...(existsSync(editDirectory) ? readdirSync(editDirectory) : []),
+  ])]).filter(name => REVIEW_FILE.test(name)).sort();
   if (!files.length) throw new Error('No reviewed place batches');
-  const approvalBytes = canonicalPlaceTextBytes(readFileSync(approvalsPath));
+  const approvalBytes = canonicalPlaceTextBytes(readFileSync(approvalsPath ?? readPath(approvalName)));
   const approvals = JSON.parse(approvalBytes.toString('utf8'));
   const approvedIds = approvals?.approvedSourceIds;
   if (approvals?.schema !== 'pando-place-runtime-approval-v1'
     || !Array.isArray(approvedIds) || !approvedIds.length
-    || approvedIds.some((id, i) => !Number.isInteger(id) || id <= 0 || (i && id <= approvedIds[i - 1])))
+    || approvedIds.some((id, i) => !(isGeonamesId(id) || isWikidataId(id))
+      || (i && compareReviewIds(approvedIds[i - 1], id) >= 0)))
     throw new Error('Invalid or unsorted explicit runtime approvals');
   const approved = new Set(approvedIds), published = new Set();
   if (approvals.hardExclusionIds?.some(id => approved.has(id)))
@@ -139,7 +178,7 @@ export function deriveReleaseCatalog(directory = reportPath('reports/places', { 
   const seen = new Set();
   for (const name of files) {
     const reviewFile = 'reports/places/' + name;
-    const content = canonicalPlaceTextBytes(readFileSync(join(directory, name)));
+    const content = canonicalPlaceTextBytes(readFileSync(readPath(name)));
     const data = JSON.parse(content.toString('utf8'));
     if (data.schema !== 'pando-places-tier1-review-v6' || !Array.isArray(data.records))
       throw new Error('Unexpected review format: ' + reviewFile);
@@ -152,18 +191,20 @@ export function deriveReleaseCatalog(directory = reportPath('reports/places', { 
       cityCount: data.records.length, publishedCount: 0, sourceBlobSha };
     result.reviewBatches.push(reviewSummary);
     for (const row of data.records) {
-      if (seen.has(row.geonameId)) throw new Error('Duplicate GeoNames ID ' + row.geonameId);
-      seen.add(row.geonameId);
-      if (!approved.has(row.geonameId)) continue;
+      const id = reviewId(row);
+      if (seen.has(id)) throw new Error('Duplicate reviewed place ID ' + id);
+      seen.add(id);
+      if (!approved.has(id)) continue;
       validateRuntimeApproval(row, batchNumber);
-      published.add(row.geonameId);
+      published.add(id);
       reviewSummary.publishedCount++;
       result.records.push(projectReviewedPlace(row, reviewFile, data.status));
     }
   }
   const missing = approvedIds.filter(id => !published.has(id));
-  if (missing.length) throw new Error('Approved GeoNames IDs missing from source batches: ' + missing.join(','));
-  result.records.sort((a, b) => Number(a.sourceId) - Number(b.sourceId));
+  if (missing.length) throw new Error('Approved place IDs missing from source batches: ' + missing.join(','));
+  result.records.sort((a, b) => compareReviewIds(a.source === 'geonames' ? Number(a.sourceId) : a.sourceId,
+    b.source === 'geonames' ? Number(b.sourceId) : b.sourceId));
   const timelineEntries = result.records.reduce((sum, place) => sum + place.nameTimeline.length, 0);
   result.stats = { cityCount: result.records.length, timelineEntries,
     stagedCount: seen.size, withheldCount: seen.size - result.records.length,
@@ -172,13 +213,58 @@ export function deriveReleaseCatalog(directory = reportPath('reports/places', { 
   return result;
 }
 
-export function generatePlaceRelease() {
+export function buildReleaseLifetimes(catalog, baseline) {
+  const entries = new Map(validatePlaceUrbanLifetimes(baseline).entries.map(row => [row.source + ':' + row.sourceId, row]));
+  const sourceHashes = new Map(catalog.reviewBatches.map(row => [row.file, row.sourceBlobSha]));
+  for (const row of catalog.records) {
+    const intervals = row.temporalEligibility?.activeIntervals;
+    if (!intervals?.length) continue;
+    const sourceReviewBlobSha = sourceHashes.get(row.reviewFile);
+    if (!/^[a-f0-9]{40}$/u.test(sourceReviewBlobSha)) throw new Error('Missing reviewed lifetime source: ' + row.sourceId);
+    entries.set(row.source + ':' + row.sourceId, {
+      source: row.source, sourceId: row.sourceId, sourceReviewFile: row.reviewFile, sourceReviewBlobSha,
+      status: 'verified', scope: 'urban-city-label-not-settlement-existence', intervals,
+      sourceUrl: row.modernCoverage?.identitySource ?? row.temporalEligibility.sourceUrl,
+    });
+  }
+  return validatePlaceUrbanLifetimes({ ...baseline, entries: [...entries.values()] });
+}
+
+async function loadArchivedDisplayPopulationSources() {
+  const prefix = 'reports/map-analysis/corpus/gazetteer-v1/sources/';
+  const metadataPath = reportPath(prefix + 'cities500.source.json', { access: 'read' });
+  const zipPath = reportPath(prefix + 'cities500.zip', { access: 'read' });
+  const { member, sha256 } = JSON.parse(readFileSync(metadataPath, 'utf8'));
+  if (await fileHash(zipPath) !== sha256) throw new Error('GeoNames population snapshot checksum mismatch');
+  const records = [];
+  let lineNumber = 0;
+  for await (const line of zipTextLines(zipPath, member)) {
+    const [row] = parseRow(line, 'cities500:' + ++lineNumber);
+    if (row.featureClass !== 'P') continue;
+    records.push({
+      id: 'geonames:' + row.geonameId,
+      coordinates: [row.longitude, row.latitude],
+      featureCode: row.featureCode,
+      population: row.population,
+    });
+  }
+  return { records, sourceSha256: sha256 };
+}
+
+export async function generatePlaceRelease() {
   const catalog = deriveReleaseCatalog();
-  const populationSources = loadArchivedDisplayPopulationSources();
+  const populationSources = await loadArchivedDisplayPopulationSources();
   const displayRanking = generateApprovedPlaceDisplayRanks(catalog.records,
     populationSources.records, populationSources.sourceSha256);
   const catalogText = sortedJson(catalog);
-  const records = catalog.records.map(normalizePlace);
+  const records = catalog.records.map(row => {
+    const { population, priority, minZoom } = displayRanking.entries[row.sourceId];
+    return normalizePlace({ ...row, population, priority, minZoom });
+  });
+  const lifetimePath = 'assets/data/places/urban-lifetimes-v1.json';
+  const lifetimeBase = JSON.parse(readLibraryDataFile(lifetimePath));
+  const lifetimeText = sortedJson(buildReleaseLifetimes(catalog, lifetimeBase));
+  if (Buffer.byteLength(lifetimeText) > PLACE_LIMITS.lifetimeBytes) throw new RangeError('Place lifetimes exceed the Viewer byte limit');
   const spatial = buildPlaceSpatialPartition(records);
   const spatialRevision = hash('sha256', sortedJson({partition:spatial.spatialPartition,shards:spatial.shards})).slice(0,12);
   const manifest = { version: 1,
@@ -192,15 +278,16 @@ export function generatePlaceRelease() {
     shards: spatial.shards,
     search: spatial.search,
   };
-  return {catalogText, shardFiles:spatial.shardFiles, manifestText:sortedJson(manifest), manifest,
+  return {catalogText, lifetimeText, shardFiles:spatial.shardFiles, manifestText:sortedJson(manifest), manifest,
     recordCount:records.length, tileCount:spatial.spatialPartition.totalPages,
     bytes:spatial.shardFiles.reduce((sum,row)=>sum+row.bytes.length,0)};
 }
 
-export function publishPlaceRelease({ check = false } = {}) {
-  const generated = generatePlaceRelease();
+export async function publishPlaceRelease({ check = false } = {}) {
+  const generated = await generatePlaceRelease();
   const outputs = [
     ['reviewed-records-v1.json', Buffer.from(generated.catalogText)],
+    ['urban-lifetimes-v1.json', Buffer.from(generated.lifetimeText)],
     ...generated.shardFiles.map(row => [row.name,row.bytes]),
     ['manifest.json', Buffer.from(generated.manifestText)],
   ];
@@ -221,5 +308,5 @@ export function publishPlaceRelease({ check = false } = {}) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  console.log(JSON.stringify(publishPlaceRelease({ check: process.argv.includes('--check') })));
+  console.log(JSON.stringify(await publishPlaceRelease({ check: process.argv.includes('--check') })));
 }

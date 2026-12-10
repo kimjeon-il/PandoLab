@@ -5,7 +5,6 @@
 export function createRenderQuality() {
   let dependencies;
   let renderQualityController;
-  let currentRenderQuality;
   let renderQualityApplyQueued;
   function connect(ports) {
     if (dependencies) throw new Error('render-quality already connected');
@@ -13,10 +12,10 @@ export function createRenderQuality() {
   }
 
   function applyAdaptiveRenderQuality({ refreshScene = false, reason = 'adaptive-render-quality' } = {}) {
-    currentRenderQuality = renderQualityController.profile();
-    dependencies.rendering.mapRenderer.setRenderQuality(currentRenderQuality);
+    const quality = renderQualityController.profile();
+    dependencies.rendering.mapRenderer.setRenderQuality(quality);
     if (refreshScene) dependencies.domains.renderingDomain?.invalidateQuality?.(reason);
-    return currentRenderQuality;
+    return quality;
   }
 
   function queueAdaptiveRenderQualityRefresh(reason = 'adaptive-render-quality') {
@@ -52,8 +51,6 @@ export function createRenderQuality() {
       saveData: navigator.connection?.saveData === true,
     }));
 
-    (currentRenderQuality = renderQualityController.profile());
-
     (renderQualityApplyQueued = false);
   }
 
@@ -62,7 +59,6 @@ export function createRenderQuality() {
     initializeRenderQualityController,
     applyMapAppearanceChange,
     applyAdaptiveRenderQuality,
-    get currentRenderQuality() { return currentRenderQuality; },
     queueAdaptiveRenderQualityRefresh,
     get renderQualityController() { return renderQualityController; },
     syncResolvedInteractionStyle,

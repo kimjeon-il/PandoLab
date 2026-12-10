@@ -1,6 +1,6 @@
 import { createGlobeAssetReader } from './globe-asset-reader.js';
 import { createGlobeViewerInput } from '../map/globe-viewer-input.js';
-import { createGlobeSceneGeometry, globeFeatureRefs } from './globe-scene-geometry.js';
+import { createGlobeSceneGeometry } from './globe-scene-geometry.js';
 import { globeFeatureBounds } from '../geometry/coordinate-bounds.js';
 import { layerStyle } from '../ui/layer-presentation.js';
 import { createGlobePresentationSync } from './globe-presentation-sync.js';
@@ -43,8 +43,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   const cacheBudget=renderCacheBudget(),residency=createRenderResidencyBudget(cacheBudget.totalRenderBytes);
   const history=createGlobeHistorySource({spec,residency,load:(...args)=>load(...args),
     onChanged:()=>{clearViewPlans();residencyDirty=true;}});
-  const {baseSlots,baseTerritories,countryCount,slots,refs,labelsBySlot,
-    requireTerritorial:requireTerritorialGeometry}=history;
+  const {baseSlots,baseTerritories,countryCount,slots,refs,labelsBySlot}=history;
   // Cold fetches can overlap within the same pending-byte budget. Packet
   // decoding retains its separate CPU admission limit.
   const loadGate = createRenderLoadGate({concurrency:cacheBudget.startupConcurrentLoads,byteBudget:cacheBudget.pendingBytes,residency,overflowAllowance:cacheBudget.pendingBytes});
@@ -88,10 +87,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   let settleNavigation=false,transitionPreview=null,transitionPoseProbe=null,visitEpoch=0;
   const readyState = () => ({mapReady:ready&&!draftVisible, status:error||failedViewport?'error':ready&&!draftVisible?'ready':'loading'});
   const presentation = createMapPresentationSession({getGeneration:() => generation, getContextRevision:() => contextRevision,
-    isDisposed:() => disposed, getReadiness:readyState, invalidateFrame:invalidate, prepareContentKey:async(rows, isCurrent) => {
-      const month = state.timelineCursor, match = await requireTerritorialGeometry(month, globeFeatureRefs(rows), lifetime.signal);
-      return isCurrent()&&month===state.timelineCursor?match.key:null;
-    },
+    isDisposed:() => disposed, getReadiness:readyState, invalidateFrame:invalidate,
     isProjectBlocked:() => Boolean(error), isRecoveryFrameAdmissible:() => !lost,
     waitForCanonicalFrame:() => presentation.waitForMapPresentation(generation), onTemporalRetired:() => {framePreserved = false;}});
 
@@ -230,9 +226,9 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
   }
   function finishNavigationInteraction(){
     settleNavigation=false;
-    onWorldFitChange();labelContent.invalidate({countries:false});
+    onWorldFitChange();
     deps.domains.renderingDomain.endInteraction('three-move-end');
-    invalidate('three-motion-refine');schedulePressureRecovery();
+    schedulePressureRecovery();
   }
   const input = createGlobeViewerInput({
     getCamera:() => navigation.target??camera,
@@ -438,6 +434,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     initialize,readGeneration:()=>generation,isDisposed:()=>disposed,readVisitEpoch:()=>visitEpoch,
     readFrame:()=>({ready,acceptedTerritories,framePreserved,temporalPending:presentation.temporalPending(),publishedMonth,lastAdmission:drawing?.lastAdmission??null}),
     cancelNeighborPrefetch,recoverGeometryPressure,failMapPreparation,reportOptionalError,invalidate,
+    acceptTemporalCountrySource:presentation.acceptTemporalCountrySource,
     onPickingChanged:()=>{pickingChanged=true;},onOutlineChanged:()=>outlines.invalidatePlan(),onRetentionChanged:()=>{residencyDirty=true;gpuLookahead.wake();}});
   const neighbor=createGlobeNeighborPrefetch({spec,history,catalog,planner,territorialAssets,physicalAssets,cacheBudget,residency,
     requests,
@@ -813,7 +810,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
       places:Boolean(camera&&camera.view.zoom>=PLACE_DISPLAY_ZOOM_FLOOR)}),
     invalidateLabelContent:labelContent.invalidate, getPickingRevision:() => pickingRevision, canPickFrame, queryObjectRefs:objectQuery.queryObjectRefs,
     setInitialMapLoading(value) {initialLoading = value;}, isStyleReady:() => loaded, flushInput:input.flushInput, prepareNavigationFrame, renderFrame:renderNavigationFrame, commitVisualFrame,
-    canPresentVisualFrame:presentation.canPresentVisualFrame, prepareTemporalCountrySource:presentation.prepareTemporalCountrySource,
+    canPresentVisualFrame:presentation.canPresentVisualFrame,
     beginTemporalViewTransition, admitTemporalViewTransition:presentation.admitTemporalViewTransition,
     finishTemporalViewTransition, waitForMapPresentation:presentation.waitForMapPresentation,
     waitForTemporalPresentation:presentation.waitForTemporalPresentation, getProjectGeneration:() => generation,

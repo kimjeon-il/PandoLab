@@ -67,10 +67,11 @@ export async function stageWebPages(rootInput, stageInput, manifestInput, { skip
     return committed;
   };
   // The generator and native-free staging recipe must also belong to HEAD.
-  for(const file of all)if(/^(?:scripts\/|tools\/stage-monorepo-pages\.mjs$|tools\/library-(?:data|archive)\.mjs$|config\/library-data\.json$)/.test(file.path))readSourceBytes(file.path);
+  for(const file of all)if(/^(?:scripts\/|tools\/build\/(?:stage-monorepo-pages|load-node-core)\.mjs$|tools\/data\/library-[^/]+\.mjs$|config\/library-data\.json$)/.test(file.path))readSourceBytes(file.path);
   const sourceCommit=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
-  const snapshot=await buildFrontendSnapshot({root,sourceCommit,readSourceBytes,projectId});
   const library=prepareLibraryData({root,projectId});
+  const snapshot=await buildFrontendSnapshot({root,sourceCommit,readSourceBytes,projectId});
+  if(snapshot.dataCommit!==library.revision)throw Error('Prepared library differs from the frontend data pin');
   return stageViewerPayload(snapshot, library, stage, manifest, {
     sourceCommit, sourceEntries: all, skipChecks,
     readLibraryAsset: path => readFileSync(resolve(library.materialized,path)),
@@ -99,10 +100,12 @@ export function stageViewerPayload(snapshot, library, stageInput, manifestInput,
       +MESH_ALGORITHM_REVISION+', received '+prepared.algorithmVersion);
   const payload=new Map(),files=[];
   for(const path of snapshot.viewerPaths){
-    const generated=snapshot.assets.get(path);let bytes,sourcePath=null;
-    if(generated){bytes=generated.bytes;sourcePath=generated.sourcePath;}
-    else{const spec=library.files[path];if(!path.startsWith('assets/data/')||!spec)throw Error('Missing protected Web URL: '+path);bytes=readLibraryAsset(path);if(bytes.length!==spec.bytes||hash('sha256',bytes)!==spec.sha256)throw Error('Pinned library transfer mismatch: '+path);}
-    payload.set(path,bytes);files.push({path,sourcePath,bytes:bytes.length,sha256:hash('sha256',bytes),generated:!sourcePath});
+    const generated=snapshot.assets.get(path),spec=generated?null:library.files[path];
+    if(!generated&&(!path.startsWith('assets/data/')||!spec))throw Error('Missing protected Web URL: '+path);
+    const bytes=generated?generated.bytes:readLibraryAsset(path),sourcePath=generated?.sourcePath??null;
+    const sha256=hash('sha256',bytes);
+    if(spec&&(bytes.length!==spec.bytes||sha256!==spec.sha256))throw Error('Pinned library transfer mismatch: '+path);
+    payload.set(path,bytes);files.push({path,sourcePath,bytes:bytes.length,sha256,generated:!sourcePath});
   }
   for(const path of [...REQUIRED,snapshot.buildMeta.mapProjectManifest.url,...mapProjectResourcePaths(snapshot.buildMeta.mapProject)])
     if(!payload.has(path))throw Error('Missing protected Web URL: '+path);
@@ -124,39 +127,49 @@ export function stageViewerPayload(snapshot, library, stageInput, manifestInput,
       '; largest='+JSON.stringify(largest));
   }
   mkdirSync(stage,{recursive:true});
-  for(const file of files){const output=resolve(stage,file.path);if(!within(stage,output))throw Error('Invalid Pages output');mkdirSync(dirname(output),{recursive:true});writeFileSync(output,payload.get(file.path));if(hash('sha256',readFileSync(output))!==file.sha256)throw Error('Staged copy mismatch');}
+  for(const file of files){
+    const output=resolve(stage,file.path);
+    if(!within(stage,output))throw Error('Invalid Pages output');
+    mkdirSync(dirname(output),{recursive:true});
+    writeFileSync(output,payload.get(file.path),{flag:'wx'});
+  }
   const evidence={schema:'pando-web-pages-staging',productMode:'viewer',projectId:snapshot.buildMeta.mapProject.projectId,sourceCommit,frontendInputSha256:snapshot.sourceSha256,metadataCheck:skipChecks?'skipped':'passed',fileCount:files.length,dataRepository:library.repository,dataCommit:library.revision,bytes:total,limitBytes:LIMIT_BYTES,excludedNativeFiles:sourceEntries.filter(f=>f.path.startsWith('native/')).length,excludedSharedFiles:sourceEntries.filter(f=>f.path.startsWith('shared/')).length,excludedAppFiles:sourceEntries.filter(f=>f.path.startsWith('apps/')).length,files};
   mkdirSync(dirname(manifest), { recursive: true });
   writeFileSync(manifest, JSON.stringify(evidence, null, 2) + '\n');
   return evidence;
 }
 
-// Publication may replace the baseline pointer and add immutable releases.
-// Record the actual final artifact rather than the pre-overlay file list.
+// Verify the artifact against the original staging receipt before upload.
 export function finalizeWebPages(stageInput, manifestInput) {
   const stage = resolve(stageInput), manifest = resolve(manifestInput);
   if (within(stage, manifest) || stage === manifest) throw Error('Pages evidence must be outside stage');
   const evidence = JSON.parse(readFileSync(manifest, 'utf8'));
   if (evidence.schema !== 'pando-web-pages-staging') throw Error('Invalid Pages staging evidence');
-  const previous = new Map(evidence.files.map(file => [file.path, file]));
-  const files = [];
+  if (!lstatSync(stage).isDirectory())throw Error('Invalid Pages stage directory');
+  const remaining = new Map(evidence.files.map(file => [file.path, file]));
+  if (remaining.size!==evidence.files.length || remaining.size!==evidence.fileCount)
+    throw Error('Invalid Pages staging file count');
+  let total = 0;
   function visit(directory, prefix = '') {
     for (const name of readdirSync(directory).sort()) {
       const path = prefix + name, absolute = resolve(directory, name), stat = lstatSync(absolute);
       if (stat.isDirectory()) visit(absolute, path + '/');
       else {
         if (!stat.isFile()) throw Error(`Invalid Pages artifact file: ${path}`);
-        const bytes = readFileSync(absolute), sha256 = hash('sha256', bytes), old = previous.get(path);
-        files.push(old?.sha256 === sha256 ? old : { path, blob: null, bytes: bytes.length, sha256 });
+        const expected = remaining.get(path);
+        if (!expected)throw Error(`Unexpected Pages artifact file: ${path}`);
+        const bytes = readFileSync(absolute);
+        if (bytes.length!==expected.bytes || hash('sha256',bytes)!==expected.sha256)
+          throw Error(`Changed Pages artifact file: ${path}`);
+        total += bytes.length;
+        remaining.delete(path);
       }
     }
   }
   visit(stage);
-  const bytes = files.reduce((total, file) => total + file.bytes, 0);
-  if (bytes > LIMIT_BYTES) throw Error(`Pages site exceeds ${LIMIT_BYTES} bytes: ${bytes}`);
-  const final = { ...evidence, files, bytes, fileCount: files.length };
-  writeFileSync(manifest, JSON.stringify(final, null, 2) + '\n');
-  return final;
+  if (remaining.size)throw Error(`Missing Pages artifact file: ${remaining.keys().next().value}`);
+  if(total!==evidence.bytes||total>LIMIT_BYTES)throw Error('Invalid Pages staging byte count');
+  return evidence;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

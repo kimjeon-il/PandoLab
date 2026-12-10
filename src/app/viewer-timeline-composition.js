@@ -13,8 +13,8 @@ export function createViewerTimelineComposition({
       return map.objectCatalog.pruneLayerItemVisibility();
   }]:[];
   const applyDocumentMonth = async(month, {
-    isCurrent = () => true, waitForFrame = false, admitPresentation = null, geometryPreparation,
-  } = {}) => {
+    isCurrent, ticket, geometryPreparation,
+  }) => {
     projectDomain.requireTimelineMonth(month);
     const before = map.features(), generation = projectDomain.getGeneration();
     const previousMonth = activeSession.commandOwner.state().timelineCursor;
@@ -22,16 +22,15 @@ export function createViewerTimelineComposition({
       () => activeSession.commandOwner.setTimelineCursor(month, {isCurrent, geometryPreparation}));
     if (!isCurrent()||projectDomain.getGeneration()!==generation)return false;
     const after = map.features();
-    const membershipMayHaveChanged = before!==after;
-    if (!isCurrent()||projectDomain.getGeneration()!==generation)return false;
     // Place data and its SDF atlas are refreshed in the background by the
     // rendering domain; they must not delay the certified dated map frame.
-    await map.update({previousMonth});
+    const update = await map.update({previousMonth, ticket});
     if (!isCurrent()||projectDomain.getGeneration()!==generation)return false;
-    if (admitPresentation?.()===false)return false;
-    if (waitForFrame)await map.renderer.waitForMapPresentation(generation);
+    if (!update)throw new Error('The dated map scene could not be applied.');
+    if (!map.renderer.admitTemporalViewTransition(ticket))return false;
+    if (!await map.renderer.waitForTemporalPresentation(ticket))return false;
     if (!isCurrent()||projectDomain.getGeneration()!==generation)return false;
-    return {membershipMayHaveChanged, before, after};
+    return {membershipMayHaveChanged:update.membershipMayHaveChanged, before, after};
   };
 
   const changeProjectCursor = async(month, {isCurrent, commit}) => {
@@ -44,7 +43,7 @@ export function createViewerTimelineComposition({
     const temporalTicket = map.renderer.beginTemporalViewTransition(current, () => {committed = commit();});
     status.dataset.loadingKind = 'temporal';
     status.dataset.ready = 'false';
-    presentViewerLoadStatus(status,'다음 시점 준비 중…');
+    presentViewerLoadStatus(status,'다음 시점 준비 중…', {loading:true});
     try {
       let preparing = true, geometryPreparation;
       const preparationCurrent = () => preparing&&current();
@@ -56,8 +55,7 @@ export function createViewerTimelineComposition({
       if (!current())return false;
       map.renderer.preserveTemporalFrame();
       const applied = await applyDocumentMonth(month, {
-        isCurrent:current, waitForFrame:true, geometryPreparation,
-        admitPresentation:() => map.renderer.admitTemporalViewTransition(temporalTicket),
+        isCurrent:current, ticket:temporalTicket, geometryPreparation,
       });
       if (!applied)return false;
       if (!current()||!committed)return false;
@@ -79,8 +77,7 @@ export function createViewerTimelineComposition({
             });
             if (!current())return false;
             const restored = await applyDocumentMonth(previous, {
-              isCurrent:current, waitForFrame:true,
-              admitPresentation:() => map.renderer.admitTemporalViewTransition(restoreTicket),
+              isCurrent:current, ticket:restoreTicket,
             });
             if (!restored)throw new Error('Previous dated map was not restored.');
             postPresentation.schedule(current, {
@@ -92,7 +89,10 @@ export function createViewerTimelineComposition({
         status.dataset.ready = String(previouslyReady&&!error.restoreError);
       }
       throw error;
-    } finally {map.renderer.finishTemporalViewTransition(temporalTicket);}
+    } finally {
+      map.renderer.finishTemporalViewTransition(temporalTicket);
+      if (current())status.hidden = true;
+    }
   };
 
   let clock;

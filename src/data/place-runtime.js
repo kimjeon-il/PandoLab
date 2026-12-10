@@ -5,6 +5,7 @@ import { resourceKey, resourceUpdate, retainViewportItems } from '../runtime/res
 import { placeLabelRowsAtMonth } from './place-name-policy.js';
 import { indexPlaceUrbanLifetimes, placeUrbanLabelActiveAtMonth } from './place-lifetime-policy.js';
 import { createExternalRuntimeDataFetch } from './external-runtime-data.js';
+import { readPlaceResponse } from './place-worker-store.js';
 const EMPTY = Object.freeze({ revision: 0, signature: 'empty', records: Object.freeze([]) });
 
 /** Canonical owner of the builtin label snapshot and Worker lifecycle. */
@@ -26,11 +27,8 @@ export function createPlaceRuntime({ manifestUrl = new URL('../../data/places/ma
       const value = loadUrbanLifetimes?await loadUrbanLifetimes():await(async() => {
         const response = await createExternalRuntimeDataFetch({meta:globalThis.PANDOLAB_BUILD_META})(lifetimeUrl);
         if (!response.ok)throw new Error('Place-lifetime library HTTP '+response.status);
-        const length = Number(response.headers.get('Content-Length')||0);
-        if (length>256*1024)throw new RangeError('Place-lifetime policy exceeds byte budget');
-        const body = await response.text();
-        if (body.length>256*1024)throw new RangeError('Place-lifetime policy exceeds byte budget');
-        return JSON.parse(body);
+        const bytes = await readPlaceResponse(response, PLACE_LIMITS.lifetimeBytes);
+        return JSON.parse(new TextDecoder().decode(bytes));
       })();
       lifetimeIndex = indexPlaceUrbanLifetimes(value);
       return lifetimeIndex;
@@ -57,7 +55,7 @@ export function createPlaceRuntime({ manifestUrl = new URL('../../data/places/ma
     if (rpc)return null;
     if (!workerReady) {
       const startingClient = client;
-      workerReady = startingClient.request('place.prepare', {manifestUrl}, {timeoutMs:60_000}).catch (error => {
+      workerReady = startingClient.request('place.prepare', {manifestUrl, lifetimeIndex}, {timeoutMs:60_000}).catch (error => {
         if (!closed&&client===startingClient) {
           workerReady = null;
           // A module-load failure can be cached by this Worker for its lifetime.
@@ -204,7 +202,7 @@ export function createPlaceRuntime({ manifestUrl = new URL('../../data/places/ma
     prepare,
     cancelViewport,
     resetProject,
-    beginInteraction() { moving = true; cancelSearch(); },
+    beginInteraction() { moving = true; },
     settle,
     snapshot: () => snapshot,
     selectionReferences: () => references(),
@@ -224,7 +222,7 @@ export function createPlaceRuntime({ manifestUrl = new URL('../../data/places/ma
       function checkCurrent() {
         signal?.throwIfAborted();
         if (closed || requestEpoch!==projectEpoch)throw createWorkerCancellationError('Project source changed','project-replaced');
-        if (!reference && (moving || generation!==displaySearchGeneration))
+        if (!reference && generation!==displaySearchGeneration)
           throw createWorkerCancellationError('도시 검색 요청이 취소되었습니다.', 'superseded');
       }
       await ensureUrbanLifetimes();

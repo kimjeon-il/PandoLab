@@ -18,7 +18,6 @@ export function createObjectSearchCatalog({items, groups, itemRef}) {
   }
   return Object.freeze({items:Object.freeze([...rows.values()])});
 }
-
 /** Build the searchable order and normalized terms from compact columnar input. */
 export function createObjectSearchIndex(catalog) {
   const {keys, ids, names, typeLabels, searchTexts} = catalog || {};
@@ -50,25 +49,4 @@ export function searchObjectSearchIndex(index, search = '') {
   for (let i = 0; i < index.terms.length; i++)
     if (index.terms[i].includes(query)) matches.push(i);
   return Uint32Array.from(matches);
-}
-
-/** Synchronous reference path retained for isolated callers without a Worker. */
-export function createObjectSearchModel({items, groups, itemRef, compare}) {
-  const catalog = createObjectSearchCatalog({items, groups, itemRef});
-  const order = (a, b) => (compare
-    ? compare({name:a.name, id:''}, {name:b.name, id:''})
-    : searchNameCollator.compare(a.name, b.name)) || compareKeys(a.key, b.key);
-  const orderedItems = Object.freeze([...catalog.items].sort(order));
-  const terms = Object.freeze(orderedItems.map(item =>
-    [item.name, item.typeLabel, item.searchText || '', item.id].join(' ').toLocaleLowerCase('ko')));
-  return Object.freeze({items:orderedItems, terms});
-}
-
-export function visibleObjectSearchRows(model, search = '') {
-  const query = search.trim().toLocaleLowerCase('ko');
-  if (!query) return [];
-  if (Array.isArray(model.terms) && model.terms.length === model.items.length)
-    return model.items.filter((item, index) => model.terms[index].includes(query));
-  return model.items.filter(item =>
-    [item.name, item.typeLabel, item.searchText || '', item.id].join(' ').toLocaleLowerCase('ko').includes(query));
 }

@@ -13,9 +13,11 @@ import {mapProjectManifestSourcePath} from '../src/data/map-project-manifest.js'
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 export const developmentOrigin='http://127.0.0.1:4173';
-export async function developmentAssets({repository,product,prepared,snapshot,projectId='default-world'}){
+export async function developmentAssets({repository,product,prepared,snapshot,projectId='default-world',developmentMapCache}){
  if(product!=='viewer')throw Error('Only Viewer development assets are supported');
- snapshot??=await buildFrontendSnapshot({root:repository,projectId});const assets=new Map();
+ snapshot??=await buildFrontendSnapshot({root:repository,projectId,developmentMapCache});
+ if(snapshot.dataCommit&&snapshot.dataCommit!==prepared.revision)throw Error('Viewer data pin changed during refresh');
+ const assets=new Map();
  for(const path of snapshot.viewerPaths){
   if(snapshot.assets.has(path)){assets.set(path,{bytes:snapshot.assets.get(path).bytes});continue;}
   if(!path.startsWith('assets/data/')||!prepared?.files[path])throw Error('Unowned viewer data resource: '+path);
@@ -29,14 +31,15 @@ export async function startDevelopmentServer({repository=root,product='viewer',p
  repository=resolve(repository);if(product!=='viewer')throw Error('Only the Viewer development server is supported');
  if(profile!=='map-data')throw Error('A development frontend cannot use verification fixtures');
  let preparedPin=null,prepared,current,revision=0,error=null,pending=null,dirty=false,timer;
- const watchers=[],lease=libraryRuntimeLeasePath(repository,product);
+ const watchers=[],lease=libraryRuntimeLeasePath(repository,product),developmentMapCache={};
+ const build=()=>buildAssets({repository,product,prepared,profile,projectId,developmentMapCache});
  const prepare=async()=>{const projectPath=resolve(repository,mapProjectManifestSourcePath(projectId));const next=readFileSync(resolve(repository,'config/library-data.json'),'utf8')+'\n'+(existsSync(projectPath)?readFileSync(projectPath,'utf8'):'');if(next!==preparedPin){prepared=await prepareLibraryWhenAvailable(()=>prepareLibrary({root:repository,projectId}));preparedPin=next;}};
- await prepare();current=await buildAssets({repository,product,prepared,profile,projectId});
+ await prepare();current=await build();
  const reloadSource=Buffer.from(`let revision;async function check(){try{const state=await fetch('/__shell/health',{cache:'no-store'}).then(r=>r.json());if(revision!==undefined&&revision!==state.revision){location.reload();return;}revision=state.revision;}catch{}setTimeout(check,1000);}check();`);
  const decorate=()=>{const html=current.assets.get('index.html').bytes;current.assets.set('index.html',{bytes:Buffer.concat([html,Buffer.from('<script type="module" src="/__frontend/reload.js"></script>')])});current.assets.set('__frontend/reload.js',{bytes:reloadSource});};
  decorate();
  const updateLease=async()=>{await mkdir(dirname(lease),{recursive:true});await writeFile(lease,JSON.stringify({pid:process.pid,root:repository,product,materialized:[libraryMaterializedRoot(repository)]}));};
- async function refresh(){dirty=true;if(pending)return pending;pending=(async()=>{do{dirty=false;try{await prepare();const next=await buildAssets({repository,product,prepared,profile,projectId});current=next;decorate();if(observe)await updateLease();error=null;revision++;}catch(failure){error=failure.message;console.error('Development assets rejected:',error);}}while(dirty);})().finally(()=>{pending=null;});return pending;}
+ async function refresh(){dirty=true;if(pending)return pending;pending=(async()=>{do{dirty=false;try{await prepare();const next=await build();current=next;decorate();if(observe)await updateLease();error=null;revision++;}catch(failure){error=failure.message;console.error('Development assets rejected:',error);}}while(dirty);})().finally(()=>{pending=null;});return pending;}
  const server=createBranchPreviewServer(repository,{reports:false,assets:()=>current.assets,handleRequest(request,response,pathname){
   if(pathname==='/__shell/health'){response.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({root:repository,product,profile,revision,error,executionMode:'development'}));return true;}
   return false;

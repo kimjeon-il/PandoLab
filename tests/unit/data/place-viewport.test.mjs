@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {encodePlaceTile} from '../../../src/data/place-codec.js';
 import {createPlaceWorkerStore} from '../../../src/data/place-worker-store.js';
-import {createHydroTileWindow,hydroTileSpecsForWindow} from '../../../src/data/hydro-tile-window.js';
-import {resolvePlaceLabelRows} from '../../../src/data/place-name-policy.js';
+import {createPlaceTileWindow,placeTileSpecsForWindow} from '../../../src/data/place-tile-window.js';
+import {mapPlaceLabelRowsAtMonth,resolvePlaceLabelRows} from '../../../src/data/place-name-policy.js';
+import {normalizePlace} from '../../../src/document/place-contract.js';
 
 test('city names mark modern fallback only before the current year',()=>{
  const place={name:'런던',nameNative:'London',nameTimeline:[]};
@@ -22,6 +23,55 @@ test('city names mark modern fallback only before the current year',()=>{
  assert.deepEqual(resolve(historical,'0200-12-31').map(row=>[row.text,row.modernName]),[
   ['론디니움',false],['Londinium',false],
  ]);
+});
+
+test('a bounded historical name applies only between its reviewed months',()=>{
+ const source={source:'fixture',sourceId:'city',name:'새 이름',nameNative:'Current',coordinates:[1,1],
+  nameTimeline:[{fromYear:1900,ko:'이전 이름',native:'Earlier'},
+   {fromMonth:'1940-06',untilMonthExclusive:'1942-10',ko:'당시 이름',native:'Historical'}]};
+ const place=normalizePlace(source);
+ const names=date=>resolvePlaceLabelRows(place,{ko:true,native:true},date,'2026-12-10').map(row=>row.text);
+ assert.deepEqual(names('1940-05-31'),['이전 이름','Earlier']);
+ assert.deepEqual(names('1940-06-30'),['당시 이름','Historical']);
+ assert.deepEqual(names('1942-09-30'),['당시 이름','Historical']);
+ assert.deepEqual(names('1942-10-31'),['(현)새 이름','(현)Current']);
+ assert.equal(mapPlaceLabelRowsAtMonth(place,'1942-09')[0].text,'당시 이름');
+ assert.equal(mapPlaceLabelRowsAtMonth(place,'1942-10')[0].text,'(현)새 이름');
+ assert.throws(()=>normalizePlace({...source,nameTimeline:[{fromMonth:'1940-06',untilMonthExclusive:'1940-06',ko:'오류'}]}),/period/i);
+});
+
+test('historical display grade controls viewport visibility for its reviewed period',async()=>{
+ const record={source:'geonames',sourceId:'9',name:'City',kind:'city',coordinates:[1,1],priority:60,minZoom:2};
+ const bytes=new Uint8Array(encodePlaceTile([record]));
+ const row={shard:'cities',offset:0,length:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+ const store=createPlaceWorkerStore({manifest:{version:1,revision:'fixture',search:{},
+  stages:[{id:0,minZoom:0,columns:1,rows:1}],tiles:{'0/0-0':row},
+  shards:{cities:{url:'cities.bin',bytes:bytes.length}},
+  displayRanking:{schema:'pando-place-population-spatial-display-v1',approvedCount:1,neighbourhoodCandidateCount:0,sourceSha256:'a'.repeat(64),
+   entries:{9:{population:202000,tier:3,priority:60,minZoom:2,score:5.3,periods:[
+    {fromMonth:'1955-10',untilMonthExclusive:'1957-02',tier:5,population:47500,minZoom:5,priority:56}
+   ]}}}}, fetchBytes:async()=>bytes});
+ const query=(month,threshold)=>store.queryViewport({projection:'globe',threshold,bounds:[-5,-5,5,5],presentation:{month}});
+ assert.equal((await query('1955-10',4.9)).records.length,0);
+ assert.equal((await query('1955-10',5)).records[0].population,47500);
+ assert.equal((await query('2026-12',4.9)).records[0].population,202000);
+ assert.equal(store.stats().networkCount,1);
+});
+
+test('inactive cities do not enter the Worker search or viewport candidate budget',async()=>{
+ const records=[{source:'geonames',sourceId:'1',name:'City modern',kind:'city',coordinates:[1,1],priority:90,minZoom:2},
+  {source:'geonames',sourceId:'2',name:'City historic',kind:'city',coordinates:[2,2],priority:60,minZoom:2}];
+ const bytes=new Uint8Array(encodePlaceTile(records));
+ const row={shard:'cities',offset:0,length:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+ const lifetimeIndex=new Map([['geonames:1',{status:'verified',intervals:[{fromMonth:'2025-06'}]}]]);
+ const store=createPlaceWorkerStore({manifest:{version:1,revision:'fixture',search:{ci:[{...row,first:'ci',last:'ci\uffff'}]},
+  stages:[{id:0,minZoom:0,columns:1,rows:1}],tiles:{'0/0-0':row},shards:{cities:{url:'cities.bin',bytes:bytes.length}}},
+  fetchBytes:async()=>bytes,lifetimeIndex});
+ const presentation={month:'1955-10',languages:{ko:true}};
+ const view=await store.queryViewport({projection:'globe',threshold:5,bounds:[-5,-5,5,5],presentation});
+ assert.deepEqual(view.records.map(r=>r.sourceId),['2']);
+ const search=await store.search('City',undefined,presentation);
+ assert.deepEqual(search.records.map(r=>r.sourceId),['2']);
 });
 
 test('city tiles carry capital periods through viewport reads without changing rank or zoom',async()=>{
@@ -60,11 +110,11 @@ test('native camera bounds admit the centered city and reuse only overlapping pl
  const view={projection:'globe',threshold:4,width:1280,height:752,bounds:[2,2,7,8]};
  for(let i=0;i<2;i++)assert.deepEqual((await store.queryViewport(view)).records.map(record=>record.sourceId),['center']);
  assert.equal(requests,1);
- const wrapped=hydroTileSpecsForWindow(createHydroTileWindow({manifest:{stages:[stage]},projection:'globe',threshold:4,bounds:[175,-19,185,-11]}));
+ const wrapped=placeTileSpecsForWindow(createPlaceTileWindow({manifest:{stages:[stage]},projection:'globe',threshold:4,bounds:[175,-19,185,-11]}));
  assert.deepEqual(wrapped,[{stage:0,x:0,y:10},{stage:0,x:35,y:10}]);
- const world=hydroTileSpecsForWindow(createHydroTileWindow({manifest:{stages:[stage]},projection:'globe',threshold:4,bounds:[-200,-19,200,-11]}));
+ const world=placeTileSpecsForWindow(createPlaceTileWindow({manifest:{stages:[stage]},projection:'globe',threshold:4,bounds:[-200,-19,200,-11]}));
  assert.equal(world.length,36);
- const crossed=hydroTileSpecsForWindow(createHydroTileWindow({manifest:{stages:[stage]},projection:'globe',threshold:4,bounds:[175,-19,-175,-11]}));
+ const crossed=placeTileSpecsForWindow(createPlaceTileWindow({manifest:{stages:[stage]},projection:'globe',threshold:4,bounds:[175,-19,-175,-11]}));
  assert.deepEqual(crossed,wrapped);
 });
 

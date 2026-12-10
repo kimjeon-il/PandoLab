@@ -144,15 +144,17 @@ export function createWorkspaceSurfaces() {
   }
 
 
-  function closeActiveMobileSheet({ restoreFocus = false, syncHistory = true } = {}) {
+  function closeActiveMobileSheet({ restoreFocus = false, syncHistory = true, panel:expected = null } = {}) {
     if (!isMobile() || !surfaceController.activeMobileSheet) return;
     const kind = surfaceController.activeMobileSheet;
     const surface = kind;
     const panel = mobileSheets.mobileSheetPanel(kind);
+    if (expected && panel!==expected)return;
     surfaceController.close(surface);
     mobileSheets.resetMobileSheetSession(panel);
     syncOverlayState();
     if (syncHistory) releaseMobileSheetHistory();
+    if (pendingLayoutChange)applyLayoutMode();
     if (restoreFocus) focusSurfaceTrigger(surface);
     if (restoreFocus) lastOverlayTrigger = null;
   }
@@ -173,16 +175,19 @@ export function createWorkspaceSurfaces() {
     if (!registeredSurfaces.includes(surface))return false;
     if (dependencies.projectState.state.projectReplacing) return false;
     if (surfaceController.isOpen(surface))return true;
+    const previous = surfaceController.activeMobileSheet;
     const activeTrigger = trigger instanceof HTMLElement ? trigger : document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (!surfaceController.open(surface)) return false;
     if (activeTrigger) lastOverlayTrigger = activeTrigger;
     if (isMobile()) {
+      if (previous)mobileSheets.resetMobileSheetSession(mobileSheets.mobileSheetPanel(previous));
       const kind = surface;
       const panel = mobileSheets.mobileSheetPanel(kind);
       mobileSheets.resetMobileSheetSession(panel);
       trackMobileSheetHistory(kind);
     }
     syncOverlayState();
+    if (pendingLayoutChange)applyLayoutMode();
     if (surface === 'search') {
       cancelAnimationFrame(searchFocusFrame);
       searchFocusFrame = requestAnimationFrame(() => {
@@ -204,6 +209,7 @@ export function createWorkspaceSurfaces() {
     if (mobilePanel) mobileSheets.resetMobileSheetSession(mobilePanel);
     syncOverlayState();
     if (mobileKind && syncHistory) releaseMobileSheetHistory();
+    if (pendingLayoutChange)applyLayoutMode();
     if (restoreFocus) focusSurfaceTrigger(surface);
     if (restoreFocus) lastOverlayTrigger = null;
   }

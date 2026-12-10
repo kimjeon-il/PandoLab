@@ -2,8 +2,7 @@ import { connectMapOwner, createMapReadPorts, mergeMapPorts } from './map-owner-
 import { createMapInputPresentation } from '../map/map-input-presentation.js';
 import { workerAssetUrl } from '../runtime/worker-asset-url.js';
 import { createAtomicMapStateController } from './map-state-transition.js';
-import { classifyTerritorialPropertyOnly, createTerritorialEntityStore } from '../document/territorial-entity-store.js';
-import { worldViewChange } from '../document/world-view-change.js';
+import { createTerritorialEntityStore } from '../document/territorial-entity-store.js';
 import { temporalContains, temporalMonthEnd } from '../document/temporal.js';
 import { createDistributionRenderRows } from '../ui/map-content-presentation.js';
 import { createThreeViewerRenderer } from '../rendering/three-viewer-renderer.js';
@@ -46,7 +45,7 @@ function createViewerMapPreparationPresenter(onStatus) {
   };
 }
 /** Map presentation adapter for the Web Viewer. */
-export function createViewerMap({ runtimeContext, owners, projectDomain, documentSession, getPreferences, onError, onPlacesSettled, onStatus, diagnostics, getInteractionStyle, onMapPreparationStatus = null, initialCamera, onWorldFitChange }) {
+export function createViewerMap({ runtimeContext, owners, projectDomain, documentSession, getPreferences, onError, refreshSearch, onStatus, diagnostics, getInteractionStyle, onMapPreparationStatus = null, initialCamera, onWorldFitChange }) {
   const meta = runtimeContext.meta;
   const d3 = globalThis.d3;
   if (!d3) throw new Error('지도 투영 라이브러리를 불러오지 못했습니다.');
@@ -80,10 +79,7 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
     domains: {projectDomain, get selectionDomain() {return documentSession.selectionDomain;},
       get selectionUiController() {return documentSession.selectionUiController;},
       get renderingDomain() {return renderingDomain;},
-      objectSearchController: {
-        cancelSearch: () => onPlacesSettled('cancel'),
-        render: () => onPlacesSettled('render'),
-      }},
+      objectSearchController: {render:refreshSearch}},
     rendering: {get mapRenderer() {return renderer;}, selectionPerformanceMetrics,
       invalidateChooserHighlight: () => renderingDomain.invalidateSelection('chooser-candidates')},
     feedback: {reportOperationError: onError, setActionStatus: onStatus},
@@ -216,10 +212,7 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
     },
     labelResources:{
       preparePlaces:labelOwner.preparePlaces,
-      beginPlaceInteraction:() => {
-        labelOwner.builtinPlaces.beginInteraction();
-        onPlacesSettled('cancel');
-      },
+      beginPlaceInteraction:() => labelOwner.builtinPlaces.beginInteraction(),
       disposePlaces:labelOwner.disposePlaces,
     },
     getDistributionRenderRows:createDistributionRenderRows({
@@ -234,18 +227,20 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
   renderQuality.applyAdaptiveRenderQuality();
   renderQuality.syncResolvedInteractionStyle();
   function buildScene() {objectCatalog.invalidateObjectPresentation(); renderingDomain.invalidateProject('document-presentation');}
-  async function update({previousMonth} = {}) {
+  async function update({previousMonth, ticket} = {}) {
     const generation = ++updateGeneration;
     const entities = entityStore.snapshot();
     const previous = presentedEntities;
+    const hydroEdits = state.hydroEdits;
+    const hydroChanged = presentedHydroEdits!==hydroEdits;
+    const propertiesOnly = previous===entities?null:previous&&entityStore.presentationChange(previous, entities);
     const territorialFeatures = entities.filter(feature => feature.properties.entityKind==='general');
-    await initialized; if (generation!==updateGeneration)return;
+    await initialized; if (generation!==updateGeneration)return false;
     // A dated source is admitted before publishing its frame.
-    if (!await renderer.prepareTemporalCountrySource(territorialFeatures)||generation!==updateGeneration)return;
-    if (!await renderer.setTerritorialFeatures(territorialFeatures, {sourceRows:entities})||generation!==updateGeneration)return;
+    if (!await renderer.setTerritorialFeatures(territorialFeatures, {sourceRows:entities,
+      previousSourceRows:previous, ticket, propertiesOnly, hydroChanged})||generation!==updateGeneration)return false;
     presentedEntities = entities;
-    const hydroChanged = presentedHydroEdits!==state.hydroEdits;
-    presentedHydroEdits = state.hydroEdits;
+    presentedHydroEdits = hydroEdits;
     // Distribution lifetimes can change on their own, even with identical national geometry.
     let distributionChanged = false;
     if (previousMonth&&previousMonth!==state.timelineCursor&&state.layerVisibility.distributions!==false) {
@@ -253,7 +248,6 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
       distributionChanged = [state.distributionLayers, state.distributionEntries].some(rows => rows.some(row =>
         (row.validFrom||row.validTo)&&temporalContains(row, before)!==temporalContains(row, after)));
     }
-    const propertiesOnly = previous&&classifyTerritorialPropertyOnly(previous, entities, worldViewChange(previous, entities));
     const regionalPaint = propertiesOnly?.paintChangedIds.some(id => repository.get(id)?.properties.entityKind==='regional');
     if (!previousMonth||distributionChanged||regionalPaint||previous!==entities&&!propertiesOnly)buildScene();
     else {
@@ -263,6 +257,7 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
       if (zoom.country||zoom.places)renderingDomain.invalidateLabels('document-month-labels');
       else renderingDomain.invalidateView('temporal-source-admitted');
     }
+    return {membershipMayHaveChanged:previous!==entities&&!propertiesOnly};
   }
   connectOwner('objectPicking');
   objectPicking.bindChooser();
@@ -343,7 +338,7 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
       if (options?.reason==='formal-country-name-display')renderingDomain.invalidateLabels(options.reason);
       else renderQuality.applyMapAppearanceChange(options);
       objectCatalog.invalidateObjectPresentation();
-      onPlacesSettled('render');
+      refreshSearch();
     },
 
     navigation, mapProjection, projectSession, renderingDomain,

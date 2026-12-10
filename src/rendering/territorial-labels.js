@@ -72,14 +72,13 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
     return builtin;
   }
 
-  function placeLabelCandidates({zoom,geographicBounds,reuseViewport=false}) {
+  function placeLabelCandidates({zoom,geographicBounds,reuseViewport=false,limit}) {
     const state=dependencies.projectState.state;
     const selectedIds=new Set(dependencies.domains.selectionDomain.snapshot().selection.items.filter(ref=>ref.domain==='label').map(ref=>String(ref.id)));
     const snapshot=activeSource==='builtin'?builtinPlaces.snapshot():null;
     const bounds=placeWindow?.bounds??geographicBounds;
     const showNativeNames=dependencies.preferences.userPreferences.labels.place.showNativeNames===true;
     const enabled=Boolean(state.layerVisibility.labels&&dependencies.rendering.mapRenderer.labelZoomVisibility().places);
-    const limit=dependencies.renderScene.currentRenderQuality.labelCandidateLimit;
     const key={source:activeSource,snapshot,labels:state.labels,settings:state.labelSettings,month:state.timelineCursor,showNativeNames,enabled,limit};
     // Source/style/selection invalidations always rebuild. Camera-only
     // requests may reuse the exact ranked candidates within their accepted
@@ -120,7 +119,7 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
         key: (0, dependencies.labelPresentation.labelKey)('label', label.id), source: label, rows, coordinate,
         priority, minZoom, maxZoom: settings.maxZoom,
         pinned: settings.pinned, collisionGroup: settings.collisionGroup,
-        selected, viewportVisible,
+        selected, viewportVisible, cameraVisible:coordinateInGeographicBounds(coordinate,geographicBounds),
       });
     }
     const result={rows:selectPlaceLabelCandidates(candidates,limit),count:candidates.length};

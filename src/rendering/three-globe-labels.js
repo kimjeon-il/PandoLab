@@ -317,7 +317,7 @@ export function collectGlobeLabelRuns(layout,lookup){
 export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,viewport,maxTextureSize=2048,byteBudget=renderCacheBudget().labelAtlasBytes,onReady=()=>{},onError=()=>{},createSdfTasks=createGlobeLabelSdfTasks,residency=null,workScheduler=null,gpuFrameBudget=null,gpuPreparation=null}) {
   const rasterOwner = createGlobeLabelRaster(), {canvas:raster, context} = rasterOwner;
   const fontUrl = new URL(GLOBE_LABEL_FONT_PATH, document.baseURI).href;
-  let probes = null, workerRaster = true, workerRasterRetryAt = 0;
+  let probes = null, workerRasterRetryAt = 0;
   const maskOnlyKeys = new Set();
   const size = Math.min(atlasSize, maxTextureSize), maxRows = Math.max(1, Math.min(maxTextureSize, capacity));
   const pages = [], cache = new Map(), metricsCache = new Map();
@@ -519,7 +519,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
         rasterOwner.reset(); return result;
       }
       const rows = [], local = [];
-      const tryWorkerRaster=workerRaster&&performance.now()>=workerRasterRetryAt;
+      const tryWorkerRaster=sdfTasks.fontRasterState(fontUrl)!==false&&performance.now()>=workerRasterRetryAt;
       for (const label of labels.values()) {
         if (tryWorkerRaster&&!maskOnlyKeys.has(label.atlasKey))rows.push(globeLabelRasterRow(label));
         else local.push(label);
@@ -530,9 +530,8 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
         if (!Array.isArray(response)||response.length!==rows.length)throw Error('Incomplete worker raster response');
         for (const row of response) {
           if (row.needMask) {
-            if (row.workerRasterCompatible===false)workerRaster = false;
-            else if(row.workerRasterCompatible===true){maskOnlyKeys.add(row.key); while (maskOnlyKeys.size>256)maskOnlyKeys.delete(maskOnlyKeys.values().next().value);}
-            else workerRasterRetryAt=performance.now()+row.retryAfterMs;
+            if(row.workerRasterCompatible===true){maskOnlyKeys.add(row.key); while (maskOnlyKeys.size>256)maskOnlyKeys.delete(maskOnlyKeys.values().next().value);}
+            else if(row.workerRasterCompatible===null)workerRasterRetryAt=performance.now()+row.retryAfterMs;
             const label = labels.get(row.key); if (!label)throw Error('Unknown label raster response');
             local.push(label); counters.rasterFallbacks++;
           }else {results.push(row); counters.workerRasterRuns++;}
@@ -689,7 +688,6 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     const changedCountries = setGroup(candidateGroups[0], countries), changedPlaces = setGroup(candidateGroups[1], places);
     return changedCountries||changedPlaces;
   }
-  function setCandidates(rows) {return setCandidateGroups(rows.filter(row => !row.place), rows.filter(row => row.place));}
   function trimNeeded(){return cacheDirty||ledgerChanged||pageLedger.stats().bytes>byteBudget||!!residency?.isUnderPressure();}
   function trim() {
     if(!trimNeeded())return false;
@@ -839,9 +837,9 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
   function cacheStats() {
     return {pages:pages.length, visiblePages:activePages.size, residentBytes:pageLedger.stats().bytes, pageLedger:pageLedger.stats(),
       batchCapacity:pages.reduce((sum, page) => sum+page.batches.reduce((n, batch) => n+batch.capacity, 0), 0),
-      measuredTexts:metricsCache.size, ...counters, sdfWorker:{...sdfTasks.stats(), workerRaster, fallback:sdfRecovery.fallback, localFailures:sdfRecovery.localFailures, failed:!!sdfRecovery.error, pendingMaskBytes}, layout:{...layoutStats}};
+      measuredTexts:metricsCache.size, ...counters, sdfWorker:{...sdfTasks.stats(), workerRaster:sdfTasks.fontRasterState(fontUrl)!==false, fallback:sdfRecovery.fallback, localFailures:sdfRecovery.localFailures, failed:!!sdfRecovery.error, pendingMaskBytes}, layout:{...layoutStats}};
   }
-  return Object.freeze({setCandidates,setCandidateGroups,update,trim,trimNeeded,flushUploads,dispose,cancelPending,pause,suppress,restoreTextures,setPalette, sdfError:() => sdfRecovery.error, hitSnapshot:() => hitSnapshot, cacheStats,
+  return Object.freeze({setCandidateGroups,update,trim,trimNeeded,flushUploads,dispose,cancelPending,pause,suppress,restoreTextures,setPalette, sdfError:() => sdfRecovery.error, hitSnapshot:() => hitSnapshot, cacheStats,
     visibleCount:place=>placed.filter(row=>Boolean(row.place)===place&&visibleKeys.has(row.key)).length,
     drawCalls:() => [...activePages].reduce((count,page)=>count+page.batches.filter(batch=>batch.mesh.visible&&batch.count>0).length,0),atlasEntryCount:() => cache.size, hitTest:point => hitSnapshot(point)});
 }

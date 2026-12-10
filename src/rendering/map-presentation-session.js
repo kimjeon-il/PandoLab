@@ -2,7 +2,7 @@
 // GPU resources, pixel buffers and canonical document state remain with their existing owners.
 export function createMapPresentationSession({
   getGeneration, getContextRevision, isDisposed, getReadiness,
-  invalidateFrame, prepareContentKey, sameContentKey = (a, b) => a===b, isImmutableContentKey = () => false, isProjectBlocked,
+  invalidateFrame, isProjectBlocked,
   isRecoveryFrameAdmissible, onTemporalFailure = () => {},
   onTemporalRetired = () => {}, onTemporalAdmitted = () => {}, waitForCanonicalFrame,
   now = () => performance.now(),
@@ -11,30 +11,16 @@ export function createMapPresentationSession({
   let committedGeneration = -1;
   let temporalTicket = null;
   let viewSequence = 0;
-  let checkedTicket = null, checkedContent = null, checkedExpected = null, checkedMatch = false;
   const abortError = reason => Object.assign(new Error(reason), { name: 'AbortError', cancelled: true });
   const temporalPending = () => !!temporalTicket && !temporalTicket.presented;
 
-  // Preparing a dated LOD precedes presentation. Waiting for the displayed
-  // frame here would deadlock a capped source that needs that LOD to paint.
-  function matchesCountryContent(ticket, content) {
-    const expected = ticket.countryContent;
-    if (expected===content)return true;
-    // The controller supplies immutable content identities. Never rescan the
-    // same frozen pair on every deferred frame approval.
-    const cacheable = isImmutableContentKey(expected)&&isImmutableContentKey(content);
-    if (cacheable&&checkedTicket===ticket&&checkedExpected===expected&&checkedContent===content)return checkedMatch;
-    const match = sameContentKey(expected, content);
-    if (cacheable) {checkedTicket = ticket; checkedExpected = expected; checkedContent = content; checkedMatch = match;}
-    return match;
-  }
   function countrySourceAdmitted(content) {
     if (!temporalPending()) return true;
     return !temporalTicket.error && temporalTicket.sourceAdmitted !== false
       && temporalTicket.isCurrent() && temporalTicket.generation === getGeneration()
       && temporalTicket.context === getContextRevision()
       && (temporalTicket.kind !== 'view' || temporalTicket.countryContent !== null
-        && matchesCountryContent(temporalTicket, content));
+        && temporalTicket.countryContent === content);
   }
 
   function rejectMapPresentationWaiters(error) {
@@ -69,7 +55,6 @@ export function createMapPresentationSession({
   }
   function beginTemporalViewTransition(isCurrent = () => true, onPresented = () => {}) {
     if (temporalTicket)retireTicketWaiters(temporalTicket);
-    checkedTicket = checkedContent = checkedExpected = null;
     const token = ++viewSequence;
     temporalTicket = {
       kind: 'view', countryContent: null, token, generation: getGeneration(),
@@ -130,13 +115,10 @@ export function createMapPresentationSession({
       tasks:Object.fromEntries(Object.entries(ticket.preparations).map(([name, row]) => [name, {...row}])),
       joinElapsedMs:ticket.preparationFinishedAt===null?null:Math.max(0, ticket.preparationFinishedAt-ticket.preparationStartedAt)};
   }
-  async function prepareTemporalCountrySource(features) {
+  function acceptTemporalCountrySource(token, content) {
     const ticket = temporalTicket;
-    if (!temporalPending() || ticket.kind !== 'view' || ticket.countryContent !== null) return true;
-    const isCurrent = () => ticket === temporalTicket && ticket.isCurrent();
-    // Content identity (not the project generation alone) admits a dated mesh.
-    const content = await prepareContentKey(features, isCurrent);
-    if (content === null || !isCurrent()) return false;
+    if (!temporalPending() || ticket.kind!=='view' || ticket.token!==token || !ticket.isCurrent()
+      || ticket.generation!==getGeneration() || content==null)return false;
     ticket.countryContent = content;
     return true;
   }
@@ -210,7 +192,6 @@ export function createMapPresentationSession({
     return true;
   }
   function resetForProject({ presentation = 'default', isCurrent = () => true, onPresented = () => {} } = {}) {
-    checkedTicket = checkedContent = checkedExpected = null;
     rejectMapPresentationWaiters(abortError('Project replaced before its map was presented.'));
     committedGeneration = -1;
     temporalTicket = presentation === 'temporal'
@@ -220,7 +201,6 @@ export function createMapPresentationSession({
   }
   function dispose() {
     temporalTicket = null;
-    checkedTicket = checkedContent = checkedExpected = null;
     rejectMapPresentationWaiters(abortError('Renderer disposed before map publication.'));
     committedGeneration = -1;
   }
@@ -228,7 +208,7 @@ export function createMapPresentationSession({
     get ticket() { return temporalTicket; },
     get pendingMapWaiterCount() { return mapWaiters.size; },
     temporalPending, countrySourceAdmitted, beginTemporalViewTransition, admitTemporalViewTransition, temporalPreparationStats,
-    prepareTemporalCountrySource, finishTemporalViewTransition,
+    acceptTemporalCountrySource, finishTemporalViewTransition,
     canPresentVisualFrame, failTemporalPresentation, waitForTemporalPresentation,
     waitForMapPresentation, rejectMapPresentationWaiters, settleMapPresentationWaiters,
     rebaseContext, markTemporalFrame, commitVisualFrame, resetForProject, dispose,

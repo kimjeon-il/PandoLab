@@ -6,6 +6,7 @@ export const PLACE_LIMITS = Object.freeze({
   tileRecords: 512,
   queryTiles: 96,
   shardBytes: 512 * 1024,
+  lifetimeBytes: 2 * 1024 * 1024,
   cacheBytes: 24 * 1024 * 1024,
   searchResults: 50,
   retainedRecords: 256,

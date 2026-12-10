@@ -2,11 +2,43 @@ import {partitionGlobeSpatialCatalog,describeGlobeTerritorialChunks,selectGlobeS
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
+import {mkdtempSync,mkdirSync,readFileSync,rmdirSync,unlinkSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import test from 'node:test';
+import {finalizeWebPages} from '../../../tools/build/stage-monorepo-pages.mjs';
 import {verifyGlobePreviewIdentity} from '../../../tools/checks/verify-pages-identity.mjs';
 import {partitionGlobeHistoryCatalog,selectGlobeHistoryPages,collectGlobeHistoryPages,validateGlobeHistoryDirectory} from '../../../src/rendering/globe-history-catalog.js';
 import {partitionGlobePhysicalCatalog,collectGlobePhysicalPages,validateGlobePhysicalCatalog} from '../../../src/rendering/globe-physical-catalog.js';
 import {buildGlobeCatalogPacks} from '../../../scripts/lib/globe-catalog-packs.mjs';
+
+test('Pages finalization keeps the original file receipt and rejects mixed output', () => {
+ const root=mkdtempSync(join(tmpdir(),'pando-pages-files-')),stage=join(root,'site');
+ mkdirSync(stage);
+ const manifest=join(root,'receipt.json'),html=join(stage,'index.html'),css=join(stage,'ui.css'),extra=join(stage,'extra.css');
+ const files=[['index.html','map'],['ui.css','style']].map(([path,value])=>{
+  writeFileSync(join(stage,path),value);
+  return {path,bytes:value.length,sha256:createHash('sha256').update(value).digest('hex')};
+ });
+ const original=JSON.stringify({schema:'pando-web-pages-staging',files,fileCount:2,bytes:8});
+ writeFileSync(manifest,original);
+ try {
+  assert.equal(finalizeWebPages(stage,manifest).fileCount,2);
+  assert.equal(readFileSync(manifest,'utf8'),original);
+  writeFileSync(html,'old');
+  assert.throws(()=>finalizeWebPages(stage,manifest),/changed.*index\.html/i);
+  writeFileSync(html,'map');
+  unlinkSync(css);
+  assert.throws(()=>finalizeWebPages(stage,manifest),/missing.*ui\.css/i);
+  writeFileSync(css,'style');
+  writeFileSync(extra,'new');
+  assert.throws(()=>finalizeWebPages(stage,manifest),/unexpected.*extra\.css/i);
+ } finally {
+  for(const path of [html,css,extra,manifest])try {unlinkSync(path);}catch(error){if(error.code!=='ENOENT')throw error;}
+  rmdirSync(stage);
+  rmdirSync(root);
+ }
+});
 
 function fixture(){
  const files=new Map(),bytes=new Map();

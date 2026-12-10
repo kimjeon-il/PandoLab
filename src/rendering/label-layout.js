@@ -76,9 +76,10 @@ export function coordinateInGeographicBounds(coordinate, bounds) {
 
 export function selectPlaceLabelCandidates(candidates, limit) {
   const ranked = [...candidates].sort((a, b) => Number(!!b.selected)-Number(!!a.selected)||b.priority-a.priority||a.key.localeCompare(b.key));
-  const active = candidate => candidate.selected||candidate.viewportVisible;
-  return [...ranked.filter(active).slice(0, limit),
-    ...ranked.filter(candidate => !active(candidate)).slice(0, Math.min(limit, PLACE_LIMITS.retainedRecords))];
+  const inView = candidate => candidate.selected||candidate.cameraVisible;
+  return [...ranked.filter(inView).slice(0, limit),
+    ...ranked.filter(candidate => !inView(candidate)&&candidate.viewportVisible)
+      .slice(0, Math.min(limit, PLACE_LIMITS.retainedRecords))];
 }
 
 const AUTOMATIC_LABEL_POLICIES = Object.freeze({

@@ -68,8 +68,9 @@ export function createGlobeTemporalPresentation() {
       for (const child of children.get(id)??[])stack.push(child);
     }
   }
-  function advance(next, nextMonth) {
+  function advance(next, nextMonth, propertiesOnly = false) {
     const changed = new Set(), colorRoots = new Set(), dirty = new Set(), first = source===null;
+    const colorDirty = new Set(), dated = new Set();
     let examined = 0;
     const receipt = source===null?null:worldViewChange(source, next);
     const beforeRows = new Map(), afterRows = new Map();
@@ -88,26 +89,32 @@ export function createGlobeTemporalPresentation() {
       changed.add(id); dirty.add(id);
       if (!sameColorInputs(beforeRows.get(id), afterRows.get(id)))colorRoots.add(id);
     }
-    descendants(colorRoots, dirty);
-    for (const row of beforeRows.values())unlink(row);
-    for (const row of afterRows.values())link(row);
-    descendants(colorRoots, dirty);
-    if (changed.size)eventsDirty = true;
+    descendants(colorRoots, colorDirty);
+    if (propertiesOnly) {
+      for (const [id, row] of afterRows)rowsById.set(id, row);
+    } else {
+      for (const row of beforeRows.values())unlink(row);
+      for (const row of afterRows.values())link(row);
+      descendants(colorRoots, colorDirty);
+      if (changed.size)eventsDirty = true;
+    }
     const nextKey = monthKey(nextMonth);
     if (month!==null&&month!==nextMonth) {
       if (eventsDirty) {
         events = [...boundaries].flatMap(([id, keys]) => [...keys].map(key => [key, id])).sort((a, b) => a[0]-b[0]); eventsDirty = false;
       }
       const oldKey = monthKey(month), lo = Math.min(oldKey, nextKey), hi = Math.max(oldKey, nextKey);
-      for (let i = lowerBound(events, lo+1); i<events.length&&events[i][0]<=hi; i++)dirty.add(events[i][1]);
-      for (const id of uncertain)dirty.add(id);
-      if (!/^\d{4}-\d{2}$/.test(String(month))||!/^\d{4}-\d{2}$/.test(String(nextMonth)))for(const id of nativeDated)dirty.add(id);
+      for (let i = lowerBound(events, lo+1); i<events.length&&events[i][0]<=hi; i++)dated.add(events[i][1]);
+      for (const id of uncertain)dated.add(id);
+      if (!/^\d{4}-\d{2}$/.test(String(month))||!/^\d{4}-\d{2}$/.test(String(nextMonth)))for(const id of nativeDated)dated.add(id);
     }
+    for (const id of colorDirty)dirty.add(id);
+    for (const id of dated)dirty.add(id);
     source = next; month = nextMonth;
-    return {dirtyIds:dirty, changedIds:changed, first, examined, receipt:receipt!==null};
+    return {dirtyIds:dirty,colorDirty,dated,changedIds:changed,first,examined,receipt:receipt!==null};
   }
   function reset() {source = null; month = null; events = []; eventsDirty = true; rowsById.clear(); children.clear(); boundaries.clear(); uncertain.clear(); nativeDated.clear();}
-  return {advance, reset, get:id => rowsById.get(String(id))};
+  return {advance, reset, matchesSource:rows => rows===source, get:id => rowsById.get(String(id))};
 }
 
 

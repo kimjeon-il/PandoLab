@@ -63,10 +63,11 @@ export function createBrowserProjectStorage({
 /** Current Viewer view records and validated globe-camera restoration. */
 export function createViewerViewStorage({storage, projectId, dataRevision, now = () => new Date().toISOString()}) {
   const documentId = `map-project:${projectId}:${dataRevision}`;
-  function writeView(viewingPresentation, camera) {
+  function writeView(viewingPresentation) {
     const record = {documentId, viewingPresentation, savedAt:now()};
-    return Promise.all([storage.writeView(record), ...(camera?.projection?[storage.writeCamera(projectId, camera)]:[])]);
+    return storage.writeView(record);
   }
+  const writeCamera = camera => camera?.projection?storage.writeCamera(projectId, camera):Promise.resolve();
   async function readCamera() {
     const camera = await storage.readCamera(projectId);
     if (camera?.projection!=='globe'||!Array.isArray(camera.center)||camera.center.length!==2||
@@ -74,5 +75,5 @@ export function createViewerViewStorage({storage, projectId, dataRevision, now =
     return {globeRotation:[-camera.center[0], -Math.max(-90, Math.min(90, camera.center[1])), 0],
       zoom:camera.zoom, bearing:camera.bearing, pitch:camera.pitch, roll:camera.roll};
   }
-  return Object.freeze({writeView, readCamera, readView:() => storage.readView(documentId)});
+  return Object.freeze({writeView, writeCamera, readCamera, readView:() => storage.readView(documentId)});
 }

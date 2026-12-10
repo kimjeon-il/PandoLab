@@ -22,10 +22,8 @@ jobs:
           node-version: "24"
       - uses: pnpm/action-setup@v5
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Recreate immutable Worker execution closure using current source
-        run: |-
-          node scripts/generate-build-metadata.mjs
-          node scripts/generate-build-metadata.mjs --check
+      - name: Check the immutable Worker execution closure using current source
+        run: node scripts/generate-build-metadata.mjs --check
       - name: Check Hydro provenance and published package identity
         run: node tools/checks/check-current-hydro-layout.mjs --root . --allow-retired false --out "$RUNNER_TEMP/hydro-release-proof.json"
       - uses: actions/upload-artifact@v6

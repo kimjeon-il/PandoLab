@@ -47,7 +47,8 @@ rpc.install({handlers:{
         }
         if (!(mask instanceof Uint8Array)||mask.length!==width*height)throw Error('Invalid label mask');
         const pixels = workspace.transform(mask, width, height, outlineRange);
-        results.push({key, width, height, pixels}); transfer.push(pixels.buffer);
+        results.push({key, width, height, pixels, ...(row.mask?{}:{workerRasterCompatible:compatible})});
+        transfer.push(pixels.buffer);
       }
       context.throwIfCancelled(); return rpc.transferResult(results, transfer);
     }finally {raster?.reset();}

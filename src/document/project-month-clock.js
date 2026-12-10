@@ -24,12 +24,21 @@ export function createProjectMonthClock({
   const isMonth = value => parseTemporal(value, {nullable:false}).precision==='month';
   async function change(month, mode) {
     if (!isMonth(month))throw new TypeError('A query month is required');
+    if (disposed)return false;
+    if (mode!=='startup'&&pendingMonth===null&&month===committed) {
+      if (mode==='follow')setFollow(true, mode);
+      return true;
+    }
     const ticket = ++request, isCurrent = () => !disposed&&ticket===request;
     setPendingMonth(month);
     let presented = false;
     const commit = () => {
       if (!isCurrent()||presented)return false;
-      presented = true; committed = month; onCommitted(month, {mode}); return true;
+      presented = true;
+      committed = month;
+      if (mode!=='startup')setFollow(mode==='follow', mode);
+      onCommitted(month, {mode});
+      return true;
     };
     let applied;
     try {
@@ -57,7 +66,7 @@ export function createProjectMonthClock({
     if (!automatic||disposed||!canFollow())return Promise.resolve(false);
     const month = deviceCurrentMonth(now());
     return month===pendingMonth?pendingResult||Promise.resolve(false)
-      :month===committed?Promise.resolve(false):change(month,'follow');
+      :pendingMonth!==null||month===committed?Promise.resolve(false):change(month,'follow');
   }
   function schedule() {
     if (!window||disposed)return;
@@ -75,8 +84,8 @@ export function createProjectMonthClock({
     month:() => committed,
     isAutomatic:() => automatic, isPending:() => pendingMonth!==null,
     initialize:() => change(deviceCurrentMonth(now()),'startup'),
-    followNow:() => {setFollow(true,'follow'); return change(deviceCurrentMonth(now()),'follow');},
-    selectMonth:month => {setFollow(false,'manual'); return change(month,'manual');},
+    followNow:() => change(deviceCurrentMonth(now()),'follow'),
+    selectMonth:month => change(month,'manual'),
     refresh,
     cancelPending:clearPending,
     dispose:() => {
