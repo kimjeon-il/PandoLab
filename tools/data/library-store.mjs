@@ -676,8 +676,11 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
   const workPublication=branch==='work/active';
   if(workPublication&&(git(root,['branch','--show-current'])!==branch||!sourceRevision))
    throw Error('Work branch publication requires the Viewer work branch and an explicit stored edition');
+  // Main publication uses a scratch index and a receipt with the original tree.
+  // Protect staged work and pending edits to the selected archive inputs.
   if(git(shared,['branch','--show-current'])!=='main'
-   ||(!workPublication&&git(shared,['status','--porcelain','--untracked-files=no'])))
+   ||(!workPublication&&(git(shared,['diff','--cached','--name-only','--'])
+    ||git(shared,['status','--porcelain','--untracked-files=no','--','archive/index.json',...prefixes]))))
    throw Error('Preserve library source work before runtime publication');
   if(libraryWriteLeases(shared).some(lease=>lease.alive&&lease.prefixes.some(a=>prefixes.some(b=>scopesOverlap(a,b)))))throw Error('Runtime publication overlaps an active writer');
   const included=path=>prefixes.some(prefix=>path===prefix||path.startsWith(prefix+'/'));

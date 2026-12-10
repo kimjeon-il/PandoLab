@@ -230,10 +230,11 @@ export function buildReleaseLifetimes(catalog, baseline) {
   return validatePlaceUrbanLifetimes({ ...baseline, entries: [...entries.values()] });
 }
 
-async function loadArchivedDisplayPopulationSources() {
+async function loadArchivedDisplayPopulationSources(directory) {
   const prefix = 'reports/map-analysis/corpus/gazetteer-v1/sources/';
-  const metadataPath = reportPath(prefix + 'cities500.source.json', { access: 'read' });
-  const zipPath = reportPath(prefix + 'cities500.zip', { access: 'read' });
+  const sourcePath = name => directory ? join(directory, name) : reportPath(prefix + name, { access: 'read' });
+  const metadataPath = sourcePath('cities500.source.json');
+  const zipPath = sourcePath('cities500.zip');
   const { member, sha256 } = JSON.parse(readFileSync(metadataPath, 'utf8'));
   if (await fileHash(zipPath) !== sha256) throw new Error('GeoNames population snapshot checksum mismatch');
   const records = [];
@@ -251,9 +252,9 @@ async function loadArchivedDisplayPopulationSources() {
   return { records, sourceSha256: sha256 };
 }
 
-export async function generatePlaceRelease() {
-  const catalog = deriveReleaseCatalog();
-  const populationSources = await loadArchivedDisplayPopulationSources();
+export async function generatePlaceRelease({ reviewDirectory, populationDirectory, lifetimeBase } = {}) {
+  const catalog = deriveReleaseCatalog(reviewDirectory);
+  const populationSources = await loadArchivedDisplayPopulationSources(populationDirectory);
   const displayRanking = generateApprovedPlaceDisplayRanks(catalog.records,
     populationSources.records, populationSources.sourceSha256);
   const catalogText = sortedJson(catalog);
@@ -262,8 +263,8 @@ export async function generatePlaceRelease() {
     return normalizePlace({ ...row, population, priority, minZoom });
   });
   const lifetimePath = 'assets/data/places/urban-lifetimes-v1.json';
-  const lifetimeBase = JSON.parse(readLibraryDataFile(lifetimePath));
-  const lifetimeText = sortedJson(buildReleaseLifetimes(catalog, lifetimeBase));
+  const baseline = lifetimeBase ?? JSON.parse(readLibraryDataFile(lifetimePath));
+  const lifetimeText = sortedJson(buildReleaseLifetimes(catalog, baseline));
   if (Buffer.byteLength(lifetimeText) > PLACE_LIMITS.lifetimeBytes) throw new RangeError('Place lifetimes exceed the Viewer byte limit');
   const spatial = buildPlaceSpatialPartition(records);
   const spatialRevision = hash('sha256', sortedJson({partition:spatial.spatialPartition,shards:spatial.shards})).slice(0,12);
