@@ -41,6 +41,7 @@ function readPresentedFrame({month=null,camera=null,afterFrame=null,coordinate=n
       &&p[0]>=0&&p[0]<rect.width&&p[1]>=0&&p[1]<rect.height));
   }
   return {blockers:Object.keys(checks).filter(key=>!checks[key]),frame:frame??null,point,points,rect,
+    unexpectedInput:window.__pandoFrameProbe?.unexpectedInput?.()??null,requestedCamera:camera,currentCamera:current?.camera??null,
     rendererStatus:stats?.mapReadiness?.status??null,errorMessage:stats?.errorMessage??null,
     webglContextLost:stats?.webglContextLost??null,sourceRevision:stats?.sourceRevision??null,
     displayedRevision:stats?.displayedRevision??null,viewerStatus:status?.textContent??null,loadingKind:status?.dataset.loadingKind??null,geometryLod:stats?.geometryLod??null,navigation:stats?.navigation??null,
@@ -52,6 +53,7 @@ async function ready(page,stage='map presentation',expected={}){
   const started=performance.now();let lastBlockers='',lastLogAt=-Infinity;
   await expect.poll(async()=>{
     const sample=await page.evaluate(readPresentedFrame,expected);
+    if(sample.unexpectedInput)throw Error('Unexpected input during Viewer readiness: '+JSON.stringify(sample.unexpectedInput));
     const now=performance.now(),elapsedMs=Math.round(now-started);
     if(!sample.blockers.length){
       console.log('[viewer-ready]',JSON.stringify({stage,elapsedMs,result:'ready',frameId:sample.frame.frameId}));
