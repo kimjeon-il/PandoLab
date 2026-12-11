@@ -9,6 +9,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const bytes = value => Buffer.from(JSON.stringify(value)+'\n');
 const key = ref => JSON.stringify([ref.id,ref.version]);
 const polygon = asset => asset.type==='Polygon'||asset.type==='MultiPolygon';
+const pointLimit = 2**26; // Two point IDs fit exactly in a JavaScript integer.
 
 /** Reuse exact ordered edges in either direction. Slices allow an existing arc
  * to survive edits that change a point in its middle or a ring's starting point. */
@@ -26,47 +27,51 @@ export function factorBuiltinBoundaryArcs({index,previousIndex=index,entityIds,f
   for (const asset of current)if (refs.has(key(asset)))for (const spec of asset.arcPacks??[])priorPacks.set(spec.file,spec);
   const input = file=>files.get(file)??read(file);
   const readGeometry = createBuiltinGeometryReader(input);
-  const edgeIndex = new Map(), newArcs = [], factored = new Map();
+  const pointIds = new Map(), pointTokens = [], edgeIndex = new Map(), arcs = [], newArcs = [], factored = new Map();
   let newEdges = 0, reusedEdges = 0;
-  const edge = (a,b)=>a+' '+b;
+  const edge = (a,b)=>Math.min(a,b)*pointLimit+Math.max(a,b);
+  function pointId(point) {
+    const token = JSON.stringify(point);
+    if (!pointIds.has(token)) {
+      if (pointTokens.length===pointLimit)throw Error('Too many distinct builtin boundary points');
+      pointIds.set(token,pointTokens.length);
+      pointTokens.push(token);
+    }
+    return pointIds.get(token);
+  }
   function indexArc(arc) {
+    const offset = arcs.length*BOUNDARY_ARC_POINTS;
+    arcs.push(arc);
     for (let i=1;i<arc.tokens.length;i++) {
-      for (const [from,to] of [[i-1,i],[i,i-1]]) {
-        const id = edge(arc.tokens[from],arc.tokens[to]);
-        const hits = edgeIndex.get(id)??[];
-        hits.push({arc,from,step:to-from});
-        edgeIndex.set(id,hits);
-      }
+      const id = edge(arc.tokens[i-1],arc.tokens[i]);
+      if (!edgeIndex.has(id))edgeIndex.set(id,offset+i-1);
     }
   }
   for (const spec of priorPacks.values()) {
     const points = decodeBoundaryArcPack(readBuiltinGeometryTransport(input,spec));
-    points.forEach((coordinates,ordinal)=>indexArc({tokens:coordinates.map(point=>JSON.stringify(point)),spec,ordinal}));
+    points.forEach((coordinates,ordinal)=>indexArc({tokens:Uint32Array.from(coordinates,pointId),spec,ordinal}));
   }
   function factorRing(ring) {
-    const tokens = ring.map(point=>JSON.stringify(point)), spans = [];
+    const tokens = Uint32Array.from(ring,pointId), spans = [];
     let at = 0;
     while (at+1<tokens.length) {
-      const hits = edgeIndex.get(edge(tokens[at],tokens[at+1]))??[];
-      let best, length = 0;
-      for (const hit of hits) {
-        let n = 2, position = hit.from+n*hit.step;
-        while (at+n<tokens.length&&hit.arc.tokens[position]===tokens[at+n]) {
-          n++; position+=hit.step;
-        }
-        if (n>length) {best=hit;length=n;}
-      }
-      if (best) {
-        spans.push([best.arc,best.from,best.from+(length-1)*best.step]);
+      const hit = edgeIndex.get(edge(tokens[at],tokens[at+1]));
+      if (hit!==undefined) {
+        const arc = arcs[Math.floor(hit/BOUNDARY_ARC_POINTS)], position = hit%BOUNDARY_ARC_POINTS;
+        const step = arc.tokens[position]===tokens[at]?1:-1;
+        const from = step===1?position:position+1;
+        let length = 2;
+        while (at+length<tokens.length&&arc.tokens[from+length*step]===tokens[at+length])length++;
+        spans.push([arc,from,from+(length-1)*step]);
         at+=length-1; reusedEdges+=length-1;
         continue;
       }
       let end = at+1;
-      const unindexed = new Set([edge(tokens[at],tokens[end]),edge(tokens[end],tokens[at])]);
+      const unindexed = new Set([edge(tokens[at],tokens[end])]);
       while (end+1<tokens.length&&end-at<BOUNDARY_ARC_POINTS-1) {
         const next = edge(tokens[end],tokens[end+1]);
         if (edgeIndex.has(next)||unindexed.has(next))break;
-        unindexed.add(next); unindexed.add(edge(tokens[end+1],tokens[end]));
+        unindexed.add(next);
         end++;
       }
       const arc = {tokens:tokens.slice(at,end+1)};
@@ -80,35 +85,46 @@ export function factorBuiltinBoundaryArcs({index,previousIndex=index,entityIds,f
     if (factored.has(asset.file))continue;
     const decoded = readGeometry(asset), geometry = JSON.parse(decoded);
     const trailingNewline = decoded.at(-1)===10;
-    const canonical = bytes({type:geometry.type,coordinates:geometry.coordinates});
+    const coordinatesFirst = Object.keys(geometry)[0]==='coordinates';
+    const {type,coordinates} = geometry;
+    const canonical = bytes(coordinatesFirst?{coordinates,type}:{type,coordinates});
     if (!decoded.equals(trailingNewline?canonical:canonical.subarray(0,-1)))
       throw Error('Builtin boundary storage requires canonical geometry bytes: '+asset.file);
     const polygons = geometry.type==='Polygon'?[geometry.coordinates]:geometry.coordinates;
-    factored.set(asset.file,{polygons:polygons.map(rings=>rings.map(factorRing)),trailingNewline});
+    factored.set(asset.file,{polygons:polygons.map(rings=>rings.map(factorRing)),trailingNewline,coordinatesFirst});
   }
+  edgeIndex.clear();
+  pointIds.clear();
+  // Pack geographically close arcs together even when the input interleaves
+  // countries and centuries. Existing packets retain their immutable URLs.
+  const spatialArcs = newArcs.map(arc=>{
+    const [lon,lat] = JSON.parse(pointTokens[arc.tokens[Math.floor(arc.tokens.length/2)]]);
+    return {arc,cell:Math.floor((lat+90)/15)*25+Math.floor((lon+180)/15)};
+  }).sort((a,b)=>a.cell-b.cell);
   let batch = [], size = 3;
   function writePack() {
     if (!batch.length)return;
-    const decoded = Buffer.from('['+batch.map(arc=>'['+arc.tokens.join(',')+']').join(',')+']\n');
+    const decoded = Buffer.from('['+batch.map(row=>row.json).join(',')+']\n');
     const stored = packLibraryGzip(decoded), sha256 = hash(stored), file = boundaryArcPackPath(sha256);
     const spec = {file,sha256,encoding:'gzip',compressedBytes:stored.length,decodedBytes:decoded.length};
     files.set(file,stored);
-    batch.forEach((arc,ordinal)=>Object.assign(arc,{spec,ordinal}));
+    batch.forEach(({arc},ordinal)=>Object.assign(arc,{spec,ordinal}));
     batch = []; size = 3;
   }
-  for (const arc of newArcs) {
-    const length = Buffer.byteLength(arc.tokens.join(','))+3;
+  for (const {arc} of spatialArcs) {
+    const json = '['+Array.from(arc.tokens,id=>pointTokens[id]).join(',')+']';
+    const length = Buffer.byteLength(json)+1;
     if (size+length>BOUNDARY_ARC_PACK_BYTES)writePack();
-    batch.push(arc); size+=length;
+    batch.push({arc,json}); size+=length;
   }
   writePack();
-  for (const [file,{polygons,trailingNewline}] of factored) {
+  for (const [file,{polygons,trailingNewline,coordinatesFirst}] of factored) {
     const packs = new Map();
     const rings = polygons.map(polygonRings=>polygonRings.map(spans=>spans.map(([arc,from,to])=>{
       if (!packs.has(arc.spec.sha256))packs.set(arc.spec.sha256,{spec:arc.spec,slot:packs.size});
       return [packs.get(arc.spec.sha256).slot,arc.ordinal,from,to];
     })));
-    const recipe = bytes({schemaVersion:1,trailingNewline,packs:[...packs.keys()],polygons:rings});
+    const recipe = bytes({schemaVersion:1,trailingNewline,...(coordinatesFirst?{coordinatesFirst}:{}),packs:[...packs.keys()],polygons:rings});
     const stored = packLibraryGzip(recipe), sha256 = hash(stored), location = boundaryRecipePath(sha256);
     files.set(location,stored);
     factored.set(file,{file:location,sha256,compressedBytes:stored.length,recipeBytes:recipe.length,

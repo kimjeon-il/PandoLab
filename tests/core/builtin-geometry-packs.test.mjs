@@ -71,7 +71,7 @@ test('builtin boundary arcs share reversed edges and only store newly changed ed
     return source;
   };
   const before=replace(world.index,0,geometry(),world.files,true);
-  const peer=replace(world.index,1,{type:'Polygon',coordinates:[[[1,1],[1,0],[2,0],[2,1],[1,1]]]},world.files,false);
+  const peer=replace(world.index,1,{coordinates:[[[1,1],[1,0],[2,0],[2,1],[1,1]]],type:'Polygon'},world.files,false);
   const {index,files,verification}=buildBuiltinBoundaryStorage({
     previousIndex:world.index,entityIds:selected,read:file=>world.files.get(file),
   });

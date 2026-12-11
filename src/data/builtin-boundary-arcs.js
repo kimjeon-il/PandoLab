@@ -19,6 +19,7 @@ export function decodeBoundaryArcPack(bytes) {
 export function restoreBoundaryGeometry(bytes, asset, packs) {
   const recipe = JSON.parse(text.decode(bytes));
   if (recipe?.schemaVersion!==1||typeof recipe.trailingNewline!=='boolean'
+      ||(Object.hasOwn(recipe,'coordinatesFirst')&&typeof recipe.coordinatesFirst!=='boolean')
       ||!Array.isArray(recipe.packs)||recipe.packs.length!==asset.arcPacks.length
       ||recipe.packs.some((hash,i)=>hash!==asset.arcPacks[i].sha256)
       ||packs.length!==recipe.packs.length||!Array.isArray(recipe.polygons)||!recipe.polygons.length)
@@ -47,7 +48,8 @@ export function restoreBoundaryGeometry(bytes, asset, packs) {
     });
   });
   if (asset.type==='Polygon'&&polygons.length!==1)throw Error('Invalid builtin boundary polygon count');
-  const geometry = {type:asset.type, coordinates:asset.type==='Polygon'?polygons[0]:polygons};
+  const coordinates = asset.type==='Polygon'?polygons[0]:polygons;
+  const geometry = recipe.coordinatesFirst?{coordinates,type:asset.type}:{type:asset.type,coordinates};
   const restored = byBytes.encode(JSON.stringify(geometry)+(recipe.trailingNewline?'\n':''));
   if (restored.length!==asset.decodedBytes)throw Error('Invalid builtin boundary geometry size');
   return restored;
