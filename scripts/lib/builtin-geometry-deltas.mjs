@@ -62,7 +62,7 @@ export function buildBuiltinGeometryDeltas({index,month,catalogSha256,readGeomet
  }
  const candidates=new Map();
  function consider(base,target){
-  if(!base||!target||base.sha256===target.sha256||base.type!==target.type
+  if(!base||!target||base.arcPacks||target.arcPacks||base.sha256===target.sha256||base.type!==target.type
    ||target.compressedBytes<8192||Math.max(base.decodedBytes,target.decodedBytes)>4*MiB
    ||base.decodedBytes<target.decodedBytes/2||base.decodedBytes>target.decodedBytes*2)return;
   const key=base.sha256+target.sha256;

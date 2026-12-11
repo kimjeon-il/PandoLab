@@ -1,9 +1,9 @@
 import {createHash} from 'node:crypto';
-import {gunzipSync} from 'node:zlib';
 import {dirname,posix} from 'node:path';
 import {resolveBuiltinWorldGeometry} from '../../src/data/builtin-world-loader.js';
-import {validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
+import {builtinGeometryFiles,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {BUILTIN_GEOMETRY_PACK_COUNT,BUILTIN_GEOMETRY_PACK_MEMBER_LIMIT,builtinGeometryPackPath} from '../../src/data/builtin-geometry-pack-receipt.js';
+import {createBuiltinGeometryReader} from '../../tools/data/builtin-geometry-bytes.mjs';
 
 const digest=bytes=>createHash('sha256').update(bytes).digest();
 
@@ -13,19 +13,13 @@ export function readResolvedBuiltinGeometry({index,month,readGeometryAssets,reus
 }
 
 export function readBuiltinGeometryRows(rows,readGeometryAssets,reuse=[]){
- const decodedByHash=new Map(reuse.map(({asset,geometry})=>[asset.sha256,geometry]));
- const inputs=readGeometryAssets([...new Set(rows.filter(({asset})=>!decodedByHash.has(asset.sha256)).map(({asset})=>asset.file))]);
+ const decodedByHash=new Map(reuse.map(({asset,geometry})=>[asset.contentSha256,geometry]));
+ const inputs=readGeometryAssets([...new Set(rows.filter(({asset})=>!decodedByHash.has(asset.contentSha256))
+   .flatMap(({asset})=>builtinGeometryFiles(asset).map(spec=>spec.file)))]);
+ const read=createBuiltinGeometryReader(file=>inputs.get(file));
  return rows.map(({owner,asset})=>{
-  if(!decodedByHash.has(asset.sha256)){
-   const bytes=inputs.get(asset.file);
-   if(!Buffer.isBuffer(bytes)||bytes.length!==asset.compressedBytes||digest(bytes).toString('hex')!==asset.sha256)
-    throw Error('Pinned geometry bytes differ from catalog: '+asset.file);
-   const decoded=gunzipSync(bytes,{maxOutputLength:asset.decodedBytes});
-   if(decoded.length!==asset.decodedBytes||digest(decoded).toString('hex')!==asset.contentSha256)
-    throw Error('Pinned geometry content differs from catalog: '+asset.file);
-   decodedByHash.set(asset.sha256,JSON.parse(decoded));
-  }
-  return {id:owner,geometry:decodedByHash.get(asset.sha256),asset};
+  if(!decodedByHash.has(asset.contentSha256))decodedByHash.set(asset.contentSha256,JSON.parse(read(asset)));
+  return {id:owner,geometry:decodedByHash.get(asset.contentSha256),asset};
  });
 }
 
@@ -34,7 +28,7 @@ export function buildBuiltinGeometryPacks({index,month,catalogSha256,readGeometr
  const rows=resolveBuiltinWorldGeometry(index,read,month).sort((a,b)=>a.owner<b.owner?-1:a.owner>b.owner?1:0);
  const buckets=Array.from({length:BUILTIN_GEOMETRY_PACK_COUNT},()=>[]),seen=new Set();
  for(const {owner,asset} of rows){
-  if(asset.compressedBytes>BUILTIN_GEOMETRY_PACK_MEMBER_LIMIT||seen.has(asset.file))continue;
+  if(asset.arcPacks||asset.compressedBytes>BUILTIN_GEOMETRY_PACK_MEMBER_LIMIT||seen.has(asset.file))continue;
   seen.add(asset.file);
   buckets[digest(owner).readUInt32BE()%buckets.length].push(asset);
  }

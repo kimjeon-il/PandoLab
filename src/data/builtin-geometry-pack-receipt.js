@@ -13,7 +13,7 @@ export function resolveBuiltinGeometryPacks(receipt, catalogSha256, geometryAsse
     let offset = 0;
     const members = pack.members.map(hash => {
       const asset = catalog.get(hash);
-      if (!asset||seen.has(hash)||asset.compressedBytes>BUILTIN_GEOMETRY_PACK_MEMBER_LIMIT)throw Error('Invalid builtin geometry pack member');
+      if (!asset||asset.arcPacks||seen.has(hash)||asset.compressedBytes>BUILTIN_GEOMETRY_PACK_MEMBER_LIMIT)throw Error('Invalid builtin geometry pack member');
       seen.add(hash);
       const start = offset; offset+=asset.compressedBytes;
       return {asset, start, end:offset};

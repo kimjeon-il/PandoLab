@@ -8,7 +8,9 @@ import {defaultRoot,libraryConfig,libraryCheckout,decodeArchiveEntry} from "./li
 import {storeLibraryData} from "./library-store.mjs";
 import {encodeBuiltinCountries,finalizeBuiltinWorldFiles,readBuiltinCountryStoredBytes,readBuiltinCountry} from "./builtin-country-bytes.mjs";
 import {writeBuiltinWorldPublication} from "../build/build-builtin-world.mjs";
-import {builtinCountryAssets,BUILTIN_COUNTRY_MAX_STORED_BYTES} from "../../src/data/builtin-country-files.js";
+import {builtinCountryAssets,builtinGeometryFiles,BUILTIN_COUNTRY_MAX_STORED_BYTES} from "../../src/data/builtin-country-files.js";
+import {factorBuiltinBoundaryArcs} from './builtin-boundary-arc-storage.mjs';
+import {createBuiltinGeometryReader} from './builtin-geometry-bytes.mjs';
 export const BUILTIN_COUNTRY_ROOT='assets/data/builtin-world/generated/v1/';
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const same=(a,b)=>a&&b&&['encoding','sha256','compressedBytes','decodedBytes'].every(key=>a[key]===b[key]);
@@ -47,14 +49,25 @@ export function factorBuiltinCountryGeometryStorage({previousIndex,read}){
 export function planBuiltinCountryStorage(previousIndex,index,{coverageChanged=false}={}){
  if(previousIndex?.schema!=='pandolab-builtin-world'||previousIndex.schemaVersion!==2||!Array.isArray(previousIndex.entities))throw Error('Pinned builtin country index is required');
  const current=builtinCountryAssets(index),previous=new Map([...previousIndex.entities.flatMap(row=>(row.parts||[row]).map(spec=>[spec.file,spec])),
-  ...(previousIndex.geometryAssets||[]).map(spec=>[spec.file,spec])]);
+  ...(previousIndex.geometryAssets||[]).flatMap(builtinGeometryFiles).map(spec=>[spec.file,spec])]);
  const changed=current.filter(spec=>!same(previous.get(spec.file),spec));
  const priorCountries=new Map(previousIndex.entities.map(row=>[row.entityId,row]));
- const changedCountries=index.entities.filter(row=>JSON.stringify(row)!==JSON.stringify(priorCountries.get(row.entityId))).map(row=>row.entityId);
+ const affectedFiles=new Set(changed.map(spec=>spec.file));
+ const affectedRefs=new Set(index.geometryAssets.filter(asset=>builtinGeometryFiles(asset).some(spec=>affectedFiles.has(spec.file)))
+  .map(asset=>JSON.stringify([asset.id,asset.version])));
+ const changedCountries=index.entities.filter(row=>JSON.stringify(row)!==JSON.stringify(priorCountries.get(row.entityId))
+  ||row.geometryRefs.some(ref=>affectedRefs.has(JSON.stringify([ref.id,ref.version])))).map(row=>row.entityId);
  const changedIndex=JSON.stringify(previousIndex)!==JSON.stringify(index);
  const prefixes=changedIndex||changed.length||coverageChanged?[BUILTIN_COUNTRY_ROOT+'index.json',...changed.map(spec=>BUILTIN_COUNTRY_ROOT+spec.file)]:[];
  if(coverageChanged)prefixes.push(BUILTIN_COUNTRY_ROOT+'coverage-report.json');
  return {prefixes,changedCountries,changedFiles:changed.map(spec=>spec.file),reusedFiles:current.length-changed.length,storedBytes:changed.reduce((n,spec)=>n+spec.compressedBytes,0)};
+}
+
+export function buildBuiltinBoundaryStorage({previousIndex,entityIds,read}) {
+ const index=structuredClone(previousIndex),files=new Map();
+ const verification=factorBuiltinBoundaryArcs({index,previousIndex,entityIds,files,read});
+ finalizeBuiltinWorldFiles(index,files,{previousIndex});
+ return {index,files,verification};
 }
 export function prepareBuiltinCountryFiles({root=defaultRoot,apply=false}={}){
  const directory=resolve(root,BUILTIN_COUNTRY_ROOT),previous=JSON.parse(readFileSync(resolve(directory,'index.json'))),index=structuredClone(previous),files=new Map();
@@ -89,15 +102,11 @@ function pinnedInputs(root){
  * unchanged; type is read from each verified immutable content exactly once. */
 export function indexBuiltinGeometryTypes({previousIndex,read}){
  if(previousIndex?.storageLayout!=='descriptor-geometries-v1')throw Error('Factored geometry catalog required');
- const index=structuredClone(previousIndex),seen=new Map();
+ const index=structuredClone(previousIndex),seen=new Map(),readGeometry=createBuiltinGeometryReader(read);
  for(const asset of index.geometryAssets){
   let type=seen.get(asset.file);
   if(!type){
-   const stored=read(asset.file);
-   if(stored.length!==asset.compressedBytes||hash(stored)!==asset.sha256)throw Error('Invalid geometry transport: '+asset.file);
-   const bytes=gunzipSync(stored,{maxOutputLength:asset.decodedBytes+1});
-   if(bytes.length!==asset.decodedBytes||hash(bytes)!==asset.contentSha256)throw Error('Invalid geometry content: '+asset.file);
-   type=JSON.parse(bytes).type;
+   type=JSON.parse(readGeometry(asset)).type;
    if(!['Polygon','MultiPolygon','LineString','MultiLineString'].includes(type))throw Error('Invalid builtin geometry type');
    seen.set(asset.file,type);
   }
@@ -154,11 +163,26 @@ export function storeBuiltinCountryDelta({root=defaultRoot,push=false,expectedRe
  return {...plan,revision,verifiedStoredFiles:expected.size};
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
- const args=process.argv.slice(2),allowed=new Set(['--prepare','--apply','--verify','--store','--push','--factor-geometries','--index-geometries']);
- if(args.some(arg=>!allowed.has(arg))||['--prepare','--verify','--store','--factor-geometries','--index-geometries'].filter(arg=>args.includes(arg)).length!==1
-  ||args.includes('--apply')&&!args.includes('--prepare')&&!args.includes('--factor-geometries')&&!args.includes('--index-geometries')
-  ||args.includes('--push')&&!args.includes('--store')&&!args.includes('--factor-geometries')&&!args.includes('--index-geometries'))throw Error('Usage: --prepare [--apply] | --verify | --store [--push] | --factor-geometries [--apply [--push]] | --index-geometries [--apply [--push]]');
+ const inputs=process.argv.slice(2),selection=inputs.find(arg=>arg.startsWith('--entities='));
+ const args=inputs.filter(arg=>arg!==selection),factorArcs=args.includes('--factor-boundary-arcs');
+ const allowed=new Set(['--prepare','--apply','--verify','--store','--push','--factor-geometries','--index-geometries','--factor-boundary-arcs']);
+ if(args.some(arg=>!allowed.has(arg))||['--prepare','--verify','--store','--factor-geometries','--index-geometries','--factor-boundary-arcs'].filter(arg=>args.includes(arg)).length!==1
+  ||Boolean(selection)!==factorArcs
+  ||args.includes('--apply')&&!args.includes('--prepare')&&!args.includes('--factor-geometries')&&!args.includes('--index-geometries')&&!factorArcs
+  ||args.includes('--push')&&!args.includes('--store')&&!args.includes('--factor-geometries')&&!args.includes('--index-geometries'))throw Error('Usage: --prepare [--apply] | --verify | --store [--push] | --factor-geometries [--apply [--push]] | --index-geometries [--apply [--push]] | --factor-boundary-arcs --entities=ID[,ID] [--apply]');
  if(args.includes('--store')&&execFileSync('git',['branch','--show-current'],{cwd:defaultRoot,encoding:'utf8'}).trim()!=='work/active')throw Error('Country data storage is restricted to work/active');
- const result=args.includes('--index-geometries')?indexBuiltinCountryGeometries({apply:args.includes('--apply'),push:args.includes('--push')}):args.includes('--factor-geometries')?factorBuiltinCountryFiles({apply:args.includes('--apply'),push:args.includes('--push')}):args.includes('--prepare')?prepareBuiltinCountryFiles({apply:args.includes('--apply')}):args.includes('--verify')?verifyBuiltinCountryFiles():storeBuiltinCountryDelta({push:args.includes('--push')});
+ let result;
+ if(factorArcs){
+  const pinned=pinnedInputs(defaultRoot),entityIds=selection.slice('--entities='.length).split(',');
+  const {index,files,verification}=buildBuiltinBoundaryStorage({previousIndex:pinned.index,entityIds,read:file=>pinned.read(BUILTIN_COUNTRY_ROOT+file)});
+  const plan=planBuiltinCountryStorage(pinned.index,index),applied=args.includes('--apply');
+  if(applied&&plan.prefixes.length){
+   const directory=resolve(defaultRoot,BUILTIN_COUNTRY_ROOT);
+   if(!readFileSync(resolve(directory,'index.json')).equals(pinned.read(BUILTIN_COUNTRY_ROOT+'index.json')))
+    throw Error('Mounted builtin index differs from the pinned input');
+   writeBuiltinWorldPublication(files,directory);
+  }
+  result={...verification,...plan,applied};
+ }else result=args.includes('--index-geometries')?indexBuiltinCountryGeometries({apply:args.includes('--apply'),push:args.includes('--push')}):args.includes('--factor-geometries')?factorBuiltinCountryFiles({apply:args.includes('--apply'),push:args.includes('--push')}):args.includes('--prepare')?prepareBuiltinCountryFiles({apply:args.includes('--apply')}):args.includes('--verify')?verifyBuiltinCountryFiles():storeBuiltinCountryDelta({push:args.includes('--push')});
  console.log(JSON.stringify(result));
 }

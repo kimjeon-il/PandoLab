@@ -7,6 +7,7 @@ import {decodeTerritorialSource,encodeTerritorialSource} from '../data/territori
 import {selectTerritorialChunkBytes} from '../data/territorial-chunk-compression.mjs';
 import {assertIndexedTerritorialChunk} from '../data/territorial-metadata-projection.mjs';
 import {encodeBuiltinCountries,finalizeBuiltinWorldFiles,readBuiltinCountry} from '../data/builtin-country-bytes.mjs';
+import {builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
 import {approvedLsibSource} from '../data/lsib-display-sources.mjs';
 import {assertHistoricalCompiledChanges,assertHistoricalDisplayChanges,assertHistoricalSourceStorageChanges,historicalLsibDisplayEvidencePath,lsibDisplayEvidencePath,readHistoricalLsibDisplayEvidence,readWorldPolygonsPartition,worldPolygonsCompositionGeometry,worldPolygonsDisplayEvidencePath,worldPolygonsReviewedGeometry,worldPolygonsViewerGeometry} from '../gis/historical-display-review.mjs';
 import {assertHistoricalStorageChanges} from '../gis/historical-display-storage.mjs';
@@ -21,6 +22,11 @@ export const coordinateDigest=points=>digest(JSON.stringify(points));
 const geometryDigest=geometry=>coordinateDigest([geometry.type,geometry.coordinates]);
 const jsonBytes=value=>Buffer.from(JSON.stringify(value,null,2)+'\n');
 const geometryBytes=value=>Buffer.from(JSON.stringify(value)+'\n');
+const builtinDirectory=indexPath=>indexPath.slice(0,indexPath.lastIndexOf('/')+1);
+const readGeometryAt=(read,indexPath)=>{
+ const directory=builtinDirectory(indexPath);
+ return file=>read(directory+file);
+};
 const fail=message=>{throw Error('Reviewed shared border: '+message);};
 const parts=g=>g.type==='Polygon'?[g.coordinates]:g.coordinates;
 const shaPattern=/^[a-f0-9]{64}$/;
@@ -353,7 +359,7 @@ export function buildReviewedBorderEdition({baseline,entityIds,receipt,readBasel
  for(const [id,entry] of nativeRows)catalogue.inputHashes.sourceRevisions[id]=entry.sha256;
  catalogue.inputHashes.entities=coordinateDigest(catalogue.inputHashes.sourceRevisions);
  const encoded=encodeBuiltinCountries(catalogue,outCountries,new Map());
- finalizeBuiltinWorldFiles(catalogue,encoded,{previousIndex:index});
+ finalizeBuiltinWorldFiles(catalogue,encoded,{previousIndex:index,readPreviousGeometry:file=>readBaseline(countryBase+file)});
  const outside=rows=>rows.filter(row=>!ownerIds.includes(row.entityId));
  if(!equal(outside(catalogue.entities),outside(index.entities)))fail('an unselected Viewer descriptor changed');
  const oldIndex=index.readIndex,newIndex=catalogue.readIndex;
@@ -540,7 +546,7 @@ export function buildLsibDisplayEdition({baseline,readBaseline,indexPath,sourceB
  });
  if(!changed.length)fail('LSIB display evidence contains no changed geometry');
  const encoded=encodeBuiltinCountries(nextIndex,changed,new Map());
- finalizeBuiltinWorldFiles(nextIndex,encoded,{previousIndex:index});
+ finalizeBuiltinWorldFiles(nextIndex,encoded,{previousIndex:index,readPreviousGeometry:readGeometryAt(readBaseline,indexPath)});
  for(const field of ['lifetimes','parentRelations','propertyBindings'])
   if(!equal(index.readIndex.records[field],nextIndex.readIndex.records[field]))fail('LSIB display changed '+field);
  const files=new Map([...encoded].map(([file,bytes])=>[directory+file,bytes]));
@@ -554,7 +560,8 @@ function loadReviewedCountries(index,indexPath,entries,readFiles){
  const directory=indexPath.slice(0,indexPath.lastIndexOf('/')+1);
  const refs=new Set(entries.flatMap(entry=>entry.geometryRefs.map(ref=>JSON.stringify([ref.id,ref.version]))));
  const files=new Set(entries.flatMap(entry=>(entry.parts??[entry]).map(spec=>spec.file)));
- for(const asset of index.geometryAssets)if(refs.has(JSON.stringify([asset.id,asset.version])))files.add(asset.file);
+ for(const asset of index.geometryAssets)if(refs.has(JSON.stringify([asset.id,asset.version])))
+  for(const spec of builtinGeometryFiles(asset))files.add(spec.file);
  const resources=readFiles([...files].map(file=>directory+file));
  return entries.map(entry=>readBuiltinCountry(entry,index,file=>resources.get(directory+file)));
 }
@@ -845,7 +852,7 @@ export function buildReviewedNeAlignment({baseline,readBaseline,readBaselineFile
   return applyReviewedDisplayGeometry(country,[{binding,geometry:feature.geometry}],{reference,sha256},undefined,'neAlignment');
  });
  const encoded=encodeBuiltinCountries(next,changed,new Map());
- finalizeBuiltinWorldFiles(next,encoded,{previousIndex:index});
+ finalizeBuiltinWorldFiles(next,encoded,{previousIndex:index,readPreviousGeometry:readGeometryAt(readBaseline,indexPath)});
  for(const field of ['lifetimes','parentRelations','propertyBindings'])
   if(!equal(index.readIndex.records[field],next.readIndex.records[field]))fail('NE alignment changed '+field);
  const undated=row=>({...row,geometryRef:null});
@@ -1077,7 +1084,7 @@ export function buildReviewedSplineAlignment({baseline,readBaseline,readBaseline
   return applyReviewedDisplayGeometry(country,[{binding,geometry:geometries.get(id)}],source,undefined,'splineAlignment');
  });
  const encoded=encodeBuiltinCountries(next,changed,new Map());
- finalizeBuiltinWorldFiles(next,encoded,{previousIndex:index});
+ finalizeBuiltinWorldFiles(next,encoded,{previousIndex:index,readPreviousGeometry:readGeometryAt(readBaseline,indexPath)});
  for(const field of ['lifetimes','parentRelations','propertyBindings'])
   if(!equal(index.readIndex.records[field],next.readIndex.records[field]))fail('Spline alignment changed '+field);
  const undated=row=>({...row,geometryRef:null});
@@ -1143,7 +1150,7 @@ export function buildArchivedTerritorialRestoration({baseline,donorRevision,inde
  }
  if(!changed.length)fail('archived restoration contains no changed geometry');
  const encoded=encodeBuiltinCountries(nextIndex,changed,new Map());
- finalizeBuiltinWorldFiles(nextIndex,encoded,{previousIndex:index});
+ finalizeBuiltinWorldFiles(nextIndex,encoded,{previousIndex:index,readPreviousGeometry:readGeometryAt(readBaseline,indexPath)});
  const {geometryBindings:beforeGeometry,...beforeTables}=index.readIndex.records;
  const {geometryBindings:afterGeometry,...afterTables}=nextIndex.readIndex.records;
  const omitGeometry=rows=>rows.map(({geometryRef,...row})=>row);
@@ -1250,7 +1257,7 @@ export function buildHistoricalLsibDisplayEdition({baseline,readBaseline,indexPa
   if(checked!==counts.get(country.entityId))fail('historical LSIB display did not replace every selected binding '+country.entityId);
  }
  const encoded=encodeBuiltinCountries(nextIndex,changed,new Map());
- finalizeBuiltinWorldFiles(nextIndex,encoded,{previousIndex:index});
+ finalizeBuiltinWorldFiles(nextIndex,encoded,{previousIndex:index,readPreviousGeometry:readGeometryAt(readBaseline,indexPath)});
  for(const field of ['lifetimes','parentRelations','propertyBindings'])
   if(!equal(index.readIndex.records[field],nextIndex.readIndex.records[field]))fail('historical LSIB display changed '+field);
  const files=new Map([...encoded].map(([file,bytes])=>[directory+file,bytes]));
@@ -1298,7 +1305,7 @@ export function buildHistoricalComponentReuse({baseline,donorRevision,readBaseli
   rows.push({kind:'verified-component-reuse',entityId,sourceEntityId:country.identity.properties.metadata.historicalTimeline.entityId,
    sourceVersionId:binding.sourceVersionId,validFrom,validTo,before,geometry,changes});
  }
- return compileHistoricalReuseRows({baseline,donorRevision,index,next,directory,countries,rows});
+ return compileHistoricalReuseRows({baseline,donorRevision,index,next,directory,countries,rows,readPreviousGeometry:readGeometryAt(readBaseline,indexPath)});
 }
 
 export function buildHistoricalModernReuseAlignment({baseline,donorRevision,indexPath,readBaseline,readBaselineFiles,readDonor,readDonorFiles,candidate}){
@@ -1336,7 +1343,7 @@ export function buildHistoricalModernReuseAlignment({baseline,donorRevision,inde
   }
   return {...row,sourceEntityId:country.identity.properties.metadata.historicalTimeline.entityId};
  });
- return compileHistoricalReuseRows({baseline,donorRevision,index,next,directory,countries,rows});
+ return compileHistoricalReuseRows({baseline,donorRevision,index,next,directory,countries,rows,readPreviousGeometry:readGeometryAt(readBaseline,indexPath)});
 }
 
 export function buildHistoricalViewerIntegration({baseline,commonRevision,historyRevision,indexPath,readBaseline,readBaselineFiles,readCommon,readHistory,readHistoryFiles}){
@@ -1409,7 +1416,7 @@ export function buildHistoricalViewerIntegration({baseline,commonRevision,histor
  const next=structuredClone(published);
  next.inputHashes=history.inputHashes;
  const encoded=encodeBuiltinCountries(next,locals,new Map());
- finalizeBuiltinWorldFiles(next,encoded,{previousIndex:published});
+ finalizeBuiltinWorldFiles(next,encoded,{previousIndex:published,readPreviousGeometry:readGeometryAt(readBaseline,indexPath)});
  if(!equal(bindingContents(next,bindings(next,true)),bindingContents(published,publicOpen))
   ||!equal(bindingContents(next,bindings(next,false)),bindingContents(history,bindings(history,false))))
   fail('Historical integration changed an expected date or geometry');
@@ -1421,7 +1428,7 @@ export function buildHistoricalViewerIntegration({baseline,commonRevision,histor
  return issue({baseline,files,reports:{},plan:{changed:locals.map(row=>row.entityId),modernBindings:publicOpen.length}});
 }
 
-function compileHistoricalReuseRows({baseline,donorRevision,index,next,directory,countries,rows}){
+function compileHistoricalReuseRows({baseline,donorRevision,index,next,directory,countries,rows,readPreviousGeometry}){
  const bytes=gzipSync(jsonBytes({schemaVersion:1,method:'lsib-historical-common-display',baseline,donorRevision,rows}));
  const sha256=digest(bytes),reference=historicalLsibDisplayEvidencePath(sha256),source={reference,sha256};
  const revisions=new Map();
@@ -1474,7 +1481,7 @@ function compileHistoricalReuseRows({baseline,donorRevision,index,next,directory
   if(count!==rows.filter(r=>r.entityId===id).length)fail('Component reuse was not verified for every historical window');
  }
  const encoded=encodeBuiltinCountries(next,[...revisions.values()],new Map());
- finalizeBuiltinWorldFiles(next,encoded,{previousIndex:index});
+ finalizeBuiltinWorldFiles(next,encoded,{previousIndex:index,readPreviousGeometry});
  for(const field of ['lifetimes','parentRelations','propertyBindings'])
   if(!equal(index.readIndex.records[field],next.readIndex.records[field]))fail('Component reuse changed '+field);
  if(rows.every(row=>row.kind!=='verified-component-reuse')){
@@ -1590,7 +1597,7 @@ export function buildWorldPolygonsDisplayEdition({baseline,readBaseline,indexPat
  if((reviewed||mapped)&&(skipped.length||current.size!==publication.current.length))
   fail('incomplete reviewed replacements '+JSON.stringify(skipped));
  const encoded=encodeBuiltinCountries(nextIndex,changed,new Map());
- finalizeBuiltinWorldFiles(nextIndex,encoded,{previousIndex:index});
+ finalizeBuiltinWorldFiles(nextIndex,encoded,{previousIndex:index,readPreviousGeometry:readGeometryAt(readBaseline,indexPath)});
  const files=new Map([...encoded].map(([file,bytes])=>[root+file,bytes]));
  files.set(sourcePath,sourceBytes);
  const changedIds=new Set(changed.map(row=>row.entityId));
