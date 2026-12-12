@@ -151,41 +151,6 @@ html :where(button, a[href], summary, input, textarea, select):focus-visible {
   outline-offset: var(--design-focus-offset);
 }
 
-.workspace-surface {
-  --surface-elevated: var(--design-color-panel);
-  --ui-surface-border-top: 0;
-  --ui-surface-border-right: 0;
-  --ui-surface-border-bottom: 0;
-  --ui-surface-border-left: 0;
-  --ui-surface-radius-top-left: 0;
-  --ui-surface-radius-top-right: 0;
-  --ui-surface-radius-bottom-right: 0;
-  --ui-surface-radius-bottom-left: 0;
-  --ui-surface-shadow: none;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  transition: transform var(--ui-surface-motion-duration) ease,
-    opacity var(--ui-surface-motion-duration) ease,
-    visibility var(--ui-surface-motion-duration);
-}
-
-/* Menu chrome stays with the shared ui-menu-surface component. */
-.workspace-surface:where(:not(.ui-menu-surface)) {
-  border-top: var(--ui-surface-border-top);
-  border-right: var(--ui-surface-border-right);
-  border-bottom: var(--ui-surface-border-bottom);
-  border-left: var(--ui-surface-border-left);
-  border-radius: var(--ui-surface-radius-top-left)
-    var(--ui-surface-radius-top-right)
-    var(--ui-surface-radius-bottom-right)
-    var(--ui-surface-radius-bottom-left);
-  background: var(--surface-elevated);
-  box-shadow: var(--ui-surface-shadow);
-}
-
 .surface-body {
   flex: 1 1 auto;
   min-width: 0;
@@ -414,13 +379,6 @@ html :where(button, a[href], summary, input, textarea, select):focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
   :where(.ui-button) {
-    scroll-behavior: auto;
-    transition-duration: .01ms;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .workspace-surface {
     scroll-behavior: auto;
     transition-duration: .01ms;
   }

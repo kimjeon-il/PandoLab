@@ -26,10 +26,45 @@ function fakeElement(id='') {
 }
 const ref=(id)=>({domain:'territorial',type:'entity',key:'territorial:entity:'+id,id});
 
+test('capital details follow the selected month and ignore late responses from another territory',async()=>{
+  const nodes=new Map(),get=id=>{
+    if(!nodes.has(id))nodes.set(id,fakeElement(id));
+    return nodes.get(id);
+  };
+  let month='1940-08',finish;
+  const pending=new Promise(resolve=>{finish=resolve;});
+  const periods=[
+    {role:'capital',name:'난징',functions:[],fromDate:'1927-04-18'},
+    {role:'secondary',name:'충칭',functions:[],fromDate:'1940-09-06',untilDateExclusive:'1946-05-05'},
+  ];
+  const panel=createObjectDetailsPanel({
+    document:{getElementById:get,createElement:fakeElement},
+    surfaces:{openSurface(){return true;},closeSurface(){return true;}},
+    displayInfo:row=>({name:row.id}),relations:()=>({capitalMonth:month}),
+    loadCapitals:async id=>id==='previous'?pending:{status:'documented',periods},
+  });
+  const select=id=>panel.syncSelection({projectGeneration:1,selection:{items:[ref(id)]}});
+  select('previous');
+  select('current');
+  await new Promise(resolve=>setImmediate(resolve));
+  const rows=()=>get('objectDetailCapitals').children.map(row=>row.children.map(item=>item.textContent));
+  assert.deepEqual(rows(),[['수도','난징']]);
+  month='1940-09';
+  select('current');
+  finish({status:'none',periods:[]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(rows(),[['수도','난징'],['부수도','충칭']]);
+  assert.equal(get('objectDetailCapitalHistory').children[2].children[0].textContent,'1940-09-06 ~ 1946-05-04');
+  month='1946-05';
+  select('current');
+  assert.deepEqual(rows(),[['수도','난징']]);
+  panel.dispose();
+});
+
 test('child-authored types group under their parent, child buttons navigate, and roots have an empty subtitle',()=>{
-  const ids=['objectDetailObjectName','objectDetailAffiliation','objectDetailFlag','objectDetailGroups','objectDetailInfoEmpty',
+  const ids=['objectDetailCloseBtn','objectDetailObjectName','objectDetailAffiliation','objectDetailFlag','objectDetailGroups','objectDetailInfoEmpty',
     'objectDetailTabs','objectDetailTabInfo','objectDetailInfoPane',
-    'objectDetailTabHistory','objectDetailHistoryPane'];
+    'objectDetailTabHistory','objectDetailHistoryPane','objectDetailCapitals','objectDetailCapitalHistory'];
   const nodes=new Map(ids.map(id=>[id,fakeElement(id)])),operations=[],selected=[],hovered=[];
   const document={getElementById:id=>nodes.get(id),createElement:tag=>fakeElement(tag),createElementNS:(_ns,tag)=>fakeElement(tag)};
   const surfaces={openSurface:name=>{operations.push('open:'+name);return true;},
@@ -56,6 +91,7 @@ test('child-authored types group under their parent, child buttons navigate, and
   const other=groups[1].children[1].firstElementChild;
   assert.equal(russia.getAttribute('aria-label'),'러시아');
   assert.equal(ukraine.dataset.tooltip,'우크라이나');
+  assert.equal(ukraine.children.length,1);
   assert.equal(russia.firstElementChild.getAttribute('src'),'flags/shared.svg');
   assert.equal(ukraine.firstElementChild.getAttribute('src'),'flags/shared.svg');
   assert.equal(other.firstElementChild.children[0].getAttribute('href'),'#icon-flag-outline');
@@ -103,6 +139,8 @@ test('child-authored types group under their parent, child buttons navigate, and
   nodes.get('objectDetailTabs').fire('keydown',{key:'Home'});
   assert.equal(nodes.get('objectDetailInfoPane').hidden,false);
   assert.equal(nodes.get('objectDetailTabInfo').focused,true);
+  nodes.get('objectDetailCloseBtn').fire('click');
+  assert.equal(operations.at(-1),'close:details');
   assert.equal(ui.reveal(first),true);
   assert.equal(operations.at(-1),'open:details');
   assert.equal(ui.syncSelection({projectGeneration:1,selection:{items:[]}}),false);
@@ -117,8 +155,8 @@ test('groups are deterministic and omit invalid source rows',()=>{
   ]),[{label:'총독부',items:[{id:'A',name:'A',flagUrl:''},{id:'B',name:'Z',flagUrl:''}]}]);
 });
 test('details and search share one mutually exclusive responsive surface owner',()=>{
-  const nodes=new Map(['objectSearchSurface','objectDetailSurface','objectSearchBtn','mobileSearchBtn']
-    .map(id=>[id,fakeElement(id)]));
+  const nodes=new Map(['objectSearchSurface','objectDetailSurface','timelineControls']
+    .map(id=>[id,{...fakeElement(id),inert:false}]));
   const workspace=fakeElement('workspace'),document={querySelector:key=>key==='.workspace'?workspace:null,
     body:{classList:fakeElement().classList}};
   let layout='mobile';
@@ -129,9 +167,12 @@ test('details and search share one mutually exclusive responsive surface owner',
   assert.equal(surfaces.open('details'),true);
   surfaces.render();
   assert.equal(nodes.get('objectDetailSurface').inert,false);
-  assert.equal(nodes.get('objectSearchSurface').inert,true);
+  assert.equal(nodes.get('timelineControls').inert,true);
+  assert.equal(nodes.get('objectSearchSurface').inert,false);
+  assert.equal(nodes.get('objectSearchSurface').classList.contains('surface-open'),false);
   assert.equal(surfaces.activeMobileSheet,'details');
   surfaces.close('details');surfaces.render();
+  assert.equal(nodes.get('timelineControls').inert,false);
   assert.equal(nodes.get('objectSearchSurface').inert,false);
   surfaces.open('search');surfaces.render();
   assert.equal(nodes.get('objectDetailSurface').inert,true);
@@ -145,7 +186,7 @@ test('details and search share one mutually exclusive responsive surface owner',
 test('a mobile sheet close consumes one history entry and defers a reopen until traversal', t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const nodes=new Map(['app','map','timelineControls','objectDetailSurface','objectSearchSurface',
-    'objectSearchBtn','objectSearchInput','handle','toolbar','slot'].map(id=>[id,Object.assign(fakeElement(id),{
+    'objectSearchInput','handle'].map(id=>[id,Object.assign(fakeElement(id),{
     style:{setProperty(){},removeProperty(){}},getClientRects:()=>[],getBoundingClientRect:()=>({height:48})})]));
   const getElement=id=>nodes.get(id), panel=getElement('objectDetailSurface'),handle=getElement('handle');
   panel.querySelector=selector=>selector==='[data-sheet-handle]'?handle:null;
@@ -162,8 +203,8 @@ test('a mobile sheet close consumes one history entry and defers a reopen until 
   });
   const document={body:fakeElement(),activeElement:null,documentElement:{clientWidth:500,clientHeight:800},
     defaultView:browser,getElementById:getElement,
-    querySelector:selector=>getElement({'.map-command-toolbar':'toolbar','.map-command-search':'slot'}[selector])};
-  const globals={window:browser,document,HTMLElement:class {},getComputedStyle:()=>({height:'300px',maxHeight:'700px'}),
+    querySelector:()=>null};
+  const globals={window:browser,document,HTMLElement:class {},getComputedStyle:()=>({height:'300px',minHeight:'68px',maxHeight:'700px'}),
     requestAnimationFrame:()=>1,cancelAnimationFrame(){}};
   const prior=Object.fromEntries(Object.keys(globals).map(key=>[key,globalThis[key]]));
   Object.assign(globalThis,globals);
@@ -208,9 +249,9 @@ test('a mobile sheet close consumes one history entry and defers a reopen until 
 });
 
 test('repeated selection refresh reuses groups and buttons, preserving focus and live name changes',()=>{
-  const ids=['objectDetailObjectName','objectDetailAffiliation','objectDetailFlag','objectDetailGroups','objectDetailInfoEmpty',
+  const ids=['objectDetailCloseBtn','objectDetailObjectName','objectDetailAffiliation','objectDetailFlag','objectDetailGroups','objectDetailInfoEmpty',
     'objectDetailTabs','objectDetailTabInfo','objectDetailInfoPane',
-    'objectDetailTabHistory','objectDetailHistoryPane'];
+    'objectDetailTabHistory','objectDetailHistoryPane','objectDetailCapitals','objectDetailCapitalHistory'];
   const nodes=new Map(ids.map(id=>[id,fakeElement(id)]));
   const selected=[],document={activeElement:null,getElementById:id=>nodes.get(id),createElement:tag=>fakeElement(tag),
     createElementNS:(_ns,tag)=>fakeElement(tag)};
@@ -244,6 +285,7 @@ test('repeated selection refresh reuses groups and buttons, preserving focus and
     assert.equal(list.children[0],first);
     assert.equal(list.children[1],second);
     assert.equal(second.getAttribute('aria-label'),'나 개명');
+    assert.equal(second.dataset.tooltip,'나 개명');
     assert.equal(document.activeElement,second);
     second.fire('click');assert.deepEqual(selected,['B']);
 

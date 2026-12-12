@@ -6,7 +6,7 @@
 
 .app-root {
   display: grid;
-  grid-template-rows: var(--ui-shell-topbar-height) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .fatal-runtime-message {
@@ -254,7 +254,7 @@ body.is-loading .app-root {
 .app-root .notification-host {
   position: fixed;
   z-index: 12600;
-  top: calc(max(var(--ui-shell-topbar-height), env(safe-area-inset-top)) + var(--ui-space-2));
+  top: var(--viewer-panel-top);
   left: max(var(--ui-space-2), env(safe-area-inset-left));
   right: max(var(--ui-space-2), env(safe-area-inset-right));
   display: flex;

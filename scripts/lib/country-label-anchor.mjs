@@ -245,6 +245,56 @@ function component(rings,reference,polygonArea){
   }
   return area>0?{area,mx,my,left,right,rings:local}:null;
 }
+// Compact kilometre-space scanlines of just the connected label group.
+// Scan before partitioning so holes and nearby islands survive tile cuts.
+function territoryProfile(group,area){
+  const lon=group.reduce((s,p)=>s+p.mx,0)/area,lat=group.reduce((s,p)=>s+p.my,0)/area;
+  const km=radius*rad,scale=km*Math.max(.08,Math.cos(lat*rad));
+  let top=-Infinity,btm=Infinity,left=Infinity,right=-Infinity;
+  for(const part of group){
+    left=Math.min(left,part.left);right=Math.max(right,part.right);
+    for(const [,y] of part.rings[0]){top=Math.max(top,y);btm=Math.min(btm,y);}
+  }
+  const w=(right-left)*scale,h=(top-btm)*km,dy=(top-btm)/180;
+  if(!(w>0&&h>0))throw Error('Invalid label footprint');
+  const scan=Array.from({length:180},()=>[]);
+  let minX=Infinity;
+  for(const {rings} of group){
+    const rows=new Map();
+    for(const ring of rings)for(let i=0,j=ring.length-1;i<ring.length;j=i++){
+      let [x0,y0]=ring[j],[x1,y1]=ring[i];
+      if(y0===y1)continue;
+      if(y0>y1){[x0,x1]=[x1,x0];[y0,y1]=[y1,y0];}
+      for(let r=Math.max(0,Math.ceil((y0-btm)/dy-.5));r<scan.length;r++){
+        const y=btm+(r+.5)*dy;
+        if(y>=y1)break;
+        if(!rows.has(r))rows.set(r,[]);
+        rows.get(r).push((x0-lon+(x1-x0)*(y-y0)/(y1-y0))*scale);
+      }
+    }
+    for(const [r,xs] of rows){
+      xs.sort((a,b)=>a-b);
+      for(let i=1;i<xs.length;i+=2){
+        minX=Math.min(minX,xs[i-1]);scan[r].push([xs[i-1],xs[i]]);
+      }
+    }
+  }
+  // Store spans as pairs of little-endian grid indices, not polygon coordinates.
+  const step=Math.max(h/180,w/340),width=Math.ceil(w/step)+7,height=Math.ceil(h/step)+7;
+  const L=(Number.isFinite(minX)?minX:(left-lon)*scale)-3*step,B=(btm-lat)*km-3*step;
+  const bytes=[];
+  for(let r=3;r<height-3;r++){
+    const row=scan[Math.floor((r-2.5)*step/(h/180))]??[];
+    for(const [a,b] of row){
+      const x=Math.ceil((a-L)/step-.5),end=Math.ceil((b-L)/step-.5);
+      if(end<=x)continue;
+      bytes.push(x&255,x>>8,end&255,end>>8);
+    }
+    bytes.push(0,0);
+  }
+  return {lon,lat,w,h,step,L,B,width,height,frac:1-group[0].area/area,spans:Buffer.from(bytes).toString('base64')};
+}
+
 function labelGroup(geometry,polygonArea){
   const polygons=polygonComponents(geometry);
   const parts=polygons.map(rings=>component(rings,null,polygonArea)).filter(Boolean).sort((a,b)=>b.area-a.area);
@@ -258,6 +308,7 @@ function labelGroup(geometry,polygonArea){
   }
   const group=mainGroup(parts);
   const groupAreaKm2=group.reduce((sum,p)=>sum+p.area,0);
+  const fitProfile=territoryProfile(group,groupAreaKm2);
   function edge(field,sign){
     const rows=group.slice().sort((a,b)=>sign*(a[field]-b[field]));
     let sum=0;
@@ -278,7 +329,7 @@ function labelGroup(geometry,polygonArea){
     }
     const groupWidthKm=edge('east',-1)-edge('west',1);
     if(!(groupWidthKm>0))throw Error('Invalid country label width');
-    return {coordinate,groupAreaKm2,groupWidthKm};
+    return {coordinate,groupAreaKm2,groupWidthKm,fitProfile};
   }
   const inland=()=>measure(interiorAnchor(primary.rings));
   if(group.length===1||primary.right-primary.left>180)return inland();

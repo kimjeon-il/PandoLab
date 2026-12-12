@@ -297,5 +297,10 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
       placeLabelRowsAtMonth(record, presentation?.month, presentation?.languages)[0]?.text || record.name]));
     return { records, displayNames, truncated: pages.length > selected.length || truncated };
   }
-  return Object.freeze({ queryViewport, search, stats: () => ({ ...metrics, cacheBytes: used, cacheBudget: budget, cachedTiles: [...cache.keys()].filter(key => key.startsWith('tile:')).length, inflight: inflight.size }) });
+  function capitals(countryId) {
+    if (!manifest.capitalIndex || !Object.hasOwn(manifest.capitalIndex, countryId))
+      throw new Error('Missing capital index entry for ' + countryId);
+    return manifest.capitalIndex[countryId];
+  }
+  return Object.freeze({ queryViewport, search, capitals, stats: () => ({ ...metrics, cacheBytes: used, cacheBudget: budget, cachedTiles: [...cache.keys()].filter(key => key.startsWith('tile:')).length, inflight: inflight.size }) });
 }

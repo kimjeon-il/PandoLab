@@ -159,9 +159,6 @@
   --ui-surface-motion-duration: 170ms;
   --ui-surface-offscreen-gap: var(--design-space-5);
   --ui-surface-mobile-hidden-offset: 2px;
-  --ui-surface-tab-indicator-width: 30px;
-  --ui-surface-tab-indicator-height: 3px;
-  --ui-surface-tab-indicator-bottom: var(--design-space-0-5);
   --ui-content-action-min-height: var(--design-touch-height);
   --ui-layer-action-size: var(--design-layer-action-size);
   --ui-content-command-row-min-height: var(--design-command-row-min-height);

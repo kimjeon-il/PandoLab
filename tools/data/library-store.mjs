@@ -681,13 +681,15 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
   if(workPublication&&(git(root,['branch','--show-current'])!==branch||!sourceRevision))
    throw Error('Work branch publication requires the Viewer work branch and an explicit stored edition');
   // Main publication uses a scratch index and a receipt with the original tree.
-  // Protect staged work and pending edits to the selected archive inputs.
+  // Filter tracked edits here. Thousands of individual asset paths can exceed
+  // the Windows process command line limit before Git checks the first one.
+  const included=path=>prefixes.some(prefix=>path===prefix||path.startsWith(prefix+'/'));
   if(git(shared,['branch','--show-current'])!=='main'
    ||(!workPublication&&(git(shared,['diff','--cached','--name-only','--'])
-    ||git(shared,['status','--porcelain','--untracked-files=no','--','archive/index.json',...prefixes]))))
+    ||git(shared,['diff','--name-only','--no-renames','-z','--','archive/index.json','assets/data'])
+      .split('\0').some(path=>path==='archive/index.json'||included(path)))))
    throw Error('Preserve library source work before runtime publication');
   if(libraryWriteLeases(shared).some(lease=>lease.alive&&lease.prefixes.some(a=>prefixes.some(b=>scopesOverlap(a,b)))))throw Error('Runtime publication overlaps an active writer');
-  const included=path=>prefixes.some(prefix=>path===prefix||path.startsWith(prefix+'/'));
   const ref=libraryPublicationRef(branch);
   const remote=()=>publicationHead(shared,ref);
   const dataStart=remote();

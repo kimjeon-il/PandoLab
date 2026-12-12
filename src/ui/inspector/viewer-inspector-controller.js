@@ -8,7 +8,7 @@
  */
 export function createViewerInspectorController({
   document, window, readOnly, createPanel, closeMobileSheets = () => {},
-  inspectRequested = false, debugEnabled = false, onError = () => {},
+  inspectRequested = false, onError = () => {},
 } = {}) {
   if (!document||!window||readOnly!==true||typeof createPanel!=='function')
     throw new TypeError('Viewer inspector requires a read-only document and a lazy review-panel factory.');
@@ -22,11 +22,7 @@ export function createViewerInspectorController({
     node?.addEventListener(event, handler, options);
     subscriptions.push(() => node?.removeEventListener(event, handler, options));
   };
-  const reveal = () => {
-    if (disposed)return;
-    primary.hidden = false;
-  };
-  if (inspectRequested||debugEnabled)reveal();
+  primary.hidden = false;
 
   function ensurePanel() {
     if (panel)return Promise.resolve(panel);
@@ -69,7 +65,6 @@ export function createViewerInspectorController({
     return task.catch (error => {reportFailure(error, message, code); return false;});
   }
   function toggleFromShortcut() {
-    reveal();
     if ((panel&&!surface.hidden)||(!panel&&wantsOpen)) {close(); return;}
     void handled(open(primary, {tab:'map'}),'점검기를 열지 못했습니다.','PL-VIEWER-INSPECTOR-START');
   }
@@ -83,9 +78,8 @@ export function createViewerInspectorController({
     void handled(open(primary),'검수 화면을 열지 못했습니다.','PL-E4-REVIEW-START');
   });
   return Object.freeze({
-    open, close, reveal,
     openHistory(snapshot,isCurrent) {
-      if (!debugEnabled||disposed) return Promise.resolve(false);
+      if (disposed) return Promise.resolve(false);
       if (panel?.activeTab==='history'&&!surface.hidden) {
         panel.syncMapSelection(snapshot);
         return Promise.resolve(true);
@@ -99,11 +93,11 @@ export function createViewerInspectorController({
     resetHistoryProject() {
       if (!disposed)panel?.resetHistoryProject?.();
     },
-    get isLoaded() {return panel!==null;},
     dispose() {
       if (disposed)return;
       disposed = true;
       wantsOpen = false;
+      primary.hidden = true;
       requestRevision++;
       for (const unsubscribe of subscriptions.splice(0))unsubscribe();
       // If a dynamic import is still resolving, ensurePanel's disposed branch

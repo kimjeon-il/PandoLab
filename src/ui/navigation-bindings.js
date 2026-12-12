@@ -18,10 +18,6 @@ export function createNavigationBindings() {
     dependencies = ports;
   }
 
-  function toggleWorkspaceSurface(surface, trigger) {
-    (0, dependencies.workspaceUi.toggleSurface)(surface, trigger);
-  }
-
   function bindNavigationUI() {
     if (bound || disposed) return;
     bound = true;
@@ -65,7 +61,6 @@ export function createNavigationBindings() {
     listen(document, 'pointerdown', event => {
       searchToolbarPointer = !!event.target.closest('#resetViewBtn');
     }, true);
-    listen((0, dependencies.platform.$)('objectSearchBtn'), 'click', event => toggleWorkspaceSurface('search', event.currentTarget));
     listen((0, dependencies.platform.$)('resetViewBtn'), 'click', () => {
       if (!isMobileWorkspaceLayout(dependencies.surfaces.layoutMode)) (0, dependencies.workspaceUi.closeSurface)('search');
       (0, dependencies.navigation.resetView)();
@@ -79,7 +74,7 @@ export function createNavigationBindings() {
     listen(searchPanel, 'focusout', event => {
       if (isMobileWorkspaceLayout(dependencies.surfaces.layoutMode) || searchToolbarPointer) return;
       const next = event.relatedTarget;
-      if (!next || next.closest('#objectSearchSurface, #objectSearchBtn, .ui-modal, [role="dialog"], .ui-overlay-scrollbar[aria-controls="objectSearchResults"]')) return;
+      if (!next || next.closest('#objectSearchSurface, .ui-modal, [role="dialog"], .ui-overlay-scrollbar[aria-controls="objectSearchResults"]')) return;
       queueMicrotask(() => {
         if (!disposed && !isMobileWorkspaceLayout(dependencies.surfaces.layoutMode) && !searchPanel.contains(document.activeElement)) {
           (0, dependencies.workspaceUi.closeSurface)('search');
@@ -98,13 +93,11 @@ export function createNavigationBindings() {
     });
     listen((0, dependencies.platform.$)('objectDeleteBtn'), 'click', () => dependencies.objectOperations.deleteSelectedFromObjectMenu());
     Object.values(dependencies.workspaceUi.MOBILE_SHEET_IDS).forEach(id => (0, dependencies.workspaceUi.bindMobileSheetSurface)((0, dependencies.platform.$)(id)));
-    listen((0, dependencies.platform.$)('mobileSearchBtn'), 'click', event => toggleWorkspaceSurface('search', event.currentTarget));
-    listen((0, dependencies.platform.$)('objectSearchCloseBtn'), 'click', () => (0, dependencies.workspaceUi.closeSurface)('search', { restoreFocus: true }));
     listen(document, 'pointerdown', event => {
       const scrollbarOwner = event.target.closest('.ui-overlay-scrollbar')?.getAttribute('aria-controls');
       if (dependencies.workspaceUi.surfaceController.isOpen('search')
         && scrollbarOwner !== 'objectSearchResults'
-        && !event.target.closest('#objectSearchSurface, #objectSearchBtn, #mobileSearchBtn, .map-command-toolbar, .mobile-bottom-bar, .ui-modal, [role="dialog"]')) {
+        && !event.target.closest('#objectSearchSurface, .ui-modal, [role="dialog"]')) {
         (0, dependencies.workspaceUi.closeSurface)('search');
       }
     }, true);

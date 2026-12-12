@@ -41,7 +41,7 @@ export function validatePlaceUrbanLifetimes(value) {
       ||seen.has(entry.sourceId)||!['reviewed','verified','provisional'].includes(entry.status)
       ||entry.scope!=='urban-city-label-not-settlement-existence'
       ||typeof entry.sourceReviewFile!=='string'
-      ||!/^reports\/places\/tier1-major-cities-batch[-\w]*\.json$/.test(entry.sourceReviewFile)
+      ||!/^reports\/places\/(?:tier1-major-cities-batch[-\w]*|territorial-capitals-v1)\.json$/.test(entry.sourceReviewFile)
       ||!Array.isArray(entry.intervals)||entry.intervals.length>32)
       throw new TypeError('Invalid or duplicate external place-lifetime entry');
     seen.add(entry.sourceId);

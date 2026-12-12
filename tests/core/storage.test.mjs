@@ -62,7 +62,10 @@ test('scoped runtime publication preserves remote reports and private history wi
  const stored=archive(f.data,{...values,'assets/data/selected/input.bin':'new dataset'},'stored dataset');
  put(f.data,'tools/private.mjs','unsaved unrelated source');
  put(f.root,'config/library-data.json',JSON.stringify({...f.config,revision:stored.revision}));
- const failedOptions={root:f.root,prefixes:['assets/data/selected'],expectedRemote:f.revision,verifyRemote:()=>{throw Error('read-back unavailable');}};
+ // Individually selected assets can exceed the Windows command-line limit.
+ const prefixes=Array.from({length:1500},(_,i)=>'assets/data/unchanged/geometry-'+i+'.json.gz');
+ prefixes.push('assets/data/selected');
+ const failedOptions={root:f.root,prefixes,expectedRemote:f.revision,verifyRemote:()=>{throw Error('read-back unavailable');}};
  put(f.data,'assets/data/selected/input.bin','unsaved selected data');
  assert.throws(()=>publishLibraryRuntime(failedOptions),/Preserve library source work/);
  put(f.data,'assets/data/selected/input.bin','new dataset');

@@ -1,4 +1,5 @@
 import { createSemanticIcon } from './icon-utils.js';
+import { capitalPresentation } from './capital-presentation.js';
 import {objectListWindow,objectListSpacer,observeObjectList,virtualListMetrics} from './virtual-object-list.js';
 
 /** Read-only territorial details. Canonical selection/dated ancestry are supplied by the Viewer. */
@@ -17,7 +18,7 @@ export function groupObjectDetailChildren(children = []) {
     .map(([label, items]) => ({label, items:items.sort((a, b) => a.name.localeCompare(b.name,'ko'))}));
 }
 
-export function createObjectDetailsPanel({document, surfaces, displayInfo, relations = () => ({}), selectObject = () => {}, hoverObject = () => {}, onError = () => {}} = {}) {
+export function createObjectDetailsPanel({document, surfaces, displayInfo, loadCapitals, relations = () => ({}), selectObject = () => {}, hoverObject = () => {}, onError = () => {}} = {}) {
   if (!document||typeof surfaces?.openSurface!=='function'||typeof surfaces?.closeSurface!=='function'
     ||typeof displayInfo!=='function'||typeof relations!=='function'||typeof selectObject!=='function'
     ||typeof hoverObject!=='function')
@@ -28,6 +29,7 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, relat
     return node;
   };
   const title = get('objectDetailObjectName'), affiliation = get('objectDetailAffiliation'),
+    capitals = get('objectDetailCapitals'), capitalHistory = get('objectDetailCapitalHistory'),
     flag = get('objectDetailFlag'),
     groupHost = get('objectDetailGroups'), infoEmpty = get('objectDetailInfoEmpty'), tablist = get('objectDetailTabs');
   const tabs = [
@@ -35,6 +37,7 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, relat
     {name:'history', button:get('objectDetailTabHistory'), pane:get('objectDetailHistoryPane')},
   ];
   let currentKey = null, projectGeneration = null, disposed = false;
+  let capitalSelection = null;
   let renderedGroups = new Map();
   const window=document.defaultView,scrollHost=groupHost.closest?.('.object-details-body');
   let stopVirtual=()=>{};
@@ -56,6 +59,7 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, relat
       if (selected&&focus)tab.button.focus({preventScroll:true});
     }
   }
+  listen(get('objectDetailCloseBtn'),'click', () => surfaces.closeSurface('details',{restoreFocus:true}));
   for (const tab of tabs)listen(tab.button,'click', () => selectTab(tab.name));
   listen(tablist,'keydown', event => {
     if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
@@ -71,6 +75,46 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, relat
     if (text!==undefined)element.textContent = text;
     return element;
   };
+  function renderCapitals(selection) {
+    const {current, history, empty} = capitalPresentation(selection.data, selection.month);
+    function rows(items) {
+      if (!items.length) return [node('span', 'ui-status', empty)];
+      return items.map(({label, value}) => {
+        const row = node('div', 'object-details-capital-row');
+        row.append(node('small', '', label), node('span', '', value));
+        return row;
+      });
+    }
+    capitals.replaceChildren(...rows(current));
+    capitalHistory.replaceChildren(node('h3', 'ui-section-heading', '수도 연혁'), ...rows(history));
+  }
+  async function syncCapitals(id, month, reset) {
+    capitals.hidden = !month;
+    if (!month) {
+      capitalSelection = null;
+      capitals.replaceChildren();
+      capitalHistory.textContent = '자료 없음';
+      return;
+    }
+    if (!reset && capitalSelection) {
+      if (capitalSelection.month === month) return;
+      capitalSelection.month = month;
+      if (capitalSelection.data) renderCapitals(capitalSelection);
+      return;
+    }
+    const selection = {month, data:null};
+    capitalSelection = selection;
+    capitals.textContent = capitalHistory.textContent = '수도 정보 불러오는 중…';
+    try {
+      selection.data = await loadCapitals(id);
+      if (!disposed && selection === capitalSelection) renderCapitals(selection);
+    } catch (error) {
+      if (disposed || selection !== capitalSelection) return;
+      capitalSelection = null;
+      capitals.textContent = capitalHistory.textContent = '수도 정보를 불러오지 못했습니다.';
+      onError(error, 'capitals');
+    }
+  }
   function sendHover(tile, entered) {
     const isCurrent = () => !entered||preview?.tile===tile;
     const fail = error => {
@@ -197,7 +241,8 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, relat
     if (affiliation.textContent!==subtitle)affiliation.textContent = subtitle;
     affiliation.hidden = !parentName;
     const groups = groupObjectDetailChildren(view.children);
-    infoEmpty.hidden = groups.length>0;
+    infoEmpty.hidden = groups.length>0 || Boolean(view.capitalMonth);
+    syncCapitals(ref.id, view.capitalMonth, reset).catch(error => onError(error, 'capitals'));
 
     // Preserve the group and button nodes for an unchanged object.
     // A new selection/project generation starts a fresh UI tree.
@@ -238,7 +283,7 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, relat
     const selected = items.length===1&&items[0].domain==='territorial'?items[0]:null;
     if (!selected) {
       clearHover();
-      currentKey = null; projectGeneration = null; renderedGroups.clear();
+      currentKey = null; projectGeneration = null; capitalSelection = null; renderedGroups.clear();
       if (affiliation.textContent!=='')affiliation.textContent = '';
       affiliation.hidden = true;
       if (groupHost.children.length)groupHost.replaceChildren();

@@ -212,6 +212,14 @@ export function createPlaceRuntime({ manifestUrl = new URL('../../data/places/ma
       return sourceActive(record)?record:null;
     },
     retain: remember,
+    async capitals(countryId) {
+      const epoch = projectEpoch;
+      await ensureUrbanLifetimes();
+      await prepareWorker();
+      if (closed || epoch !== projectEpoch) throw createWorkerCancellationError('Project source changed','project-replaced');
+      const {result} = await client.request('place.capitals', {manifestUrl, countryId});
+      return result;
+    },
     async search(query, { scope = 'display', mapDate = null, signal = null } = {}) {
       const requestEpoch = projectEpoch;
       if (!['display', 'reference'].includes(scope)) throw new TypeError('Unknown place search scope.');

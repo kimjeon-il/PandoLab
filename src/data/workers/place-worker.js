@@ -57,5 +57,6 @@ self.PandoLabWorkerRpc.install({ handlers: {
     return null;
   },
   'place.viewport': async (payload, context) => (await getStore(payload.manifestUrl, context)).queryViewport(payload.view, context),
+  'place.capitals': async (payload, context) => (await getStore(payload.manifestUrl, context)).capitals(payload.countryId),
   'place.search': async (payload, context) => (await getStore(payload.manifestUrl, context)).search(payload.query, context, payload.presentation),
 } });
