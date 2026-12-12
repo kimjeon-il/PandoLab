@@ -12,6 +12,7 @@ import {contentFiles,contentHash,removeContentLink,replaceLibraryFile,shareConte
 import {assertHistoricalStorageChanges} from "../gis/historical-display-storage.mjs";
 import {assertHistoricalSourceStorageChanges,worldPolygonsDisplayEvidencePath} from "../gis/historical-display-review.mjs";
 import {readBuiltinCountry,readBuiltinCountryStoredBytes} from "./builtin-country-bytes.mjs";
+import {builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
 import {decodeTerritorialSource} from './territorial-source-codec.mjs';
 import {assertOriginalAuthoringSourceStorageChanges,assertTerritorialSourceResourceBytes} from './territorial-original-authoring.mjs';
 import {defaultRoot,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,decodeArchiveEntries,withLibraryLock,organizationTree} from "./library-context.mjs";
@@ -680,13 +681,15 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
   if(workPublication&&(git(root,['branch','--show-current'])!==branch||!sourceRevision))
    throw Error('Work branch publication requires the Viewer work branch and an explicit stored edition');
   // Main publication uses a scratch index and a receipt with the original tree.
-  // Protect staged work and pending edits to the selected archive inputs.
+  // Filter tracked edits here. Thousands of individual asset paths can exceed
+  // the Windows process command line limit before Git checks the first one.
+  const included=path=>prefixes.some(prefix=>path===prefix||path.startsWith(prefix+'/'));
   if(git(shared,['branch','--show-current'])!=='main'
    ||(!workPublication&&(git(shared,['diff','--cached','--name-only','--'])
-    ||git(shared,['status','--porcelain','--untracked-files=no','--','archive/index.json',...prefixes]))))
+    ||git(shared,['diff','--name-only','--no-renames','-z','--','archive/index.json','assets/data'])
+      .split('\0').some(path=>path==='archive/index.json'||included(path)))))
    throw Error('Preserve library source work before runtime publication');
   if(libraryWriteLeases(shared).some(lease=>lease.alive&&lease.prefixes.some(a=>prefixes.some(b=>scopesOverlap(a,b)))))throw Error('Runtime publication overlaps an active writer');
-  const included=path=>prefixes.some(prefix=>path===prefix||path.startsWith(prefix+'/'));
   const ref=libraryPublicationRef(branch);
   const remote=()=>publicationHead(shared,ref);
   const dataStart=remote();
@@ -1053,7 +1056,13 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
     const previousCountry=readPreviousCountry?entry=>readPreviousCountry(entry,previousBuiltinIndex,file=>oldBytes(countryBase+file))
       :entry=>country(entry,previousBuiltinIndex,oldBytes);
     const verifiedMetadata=retirementPlan?.mixed?retirementPlan.metadataUpdates:new Map(),verifiedRuntime=retirementPlan?.mixed?retirementPlan.verifiedRuntimeCountries:new Map();
-    assertHistoricalStorageChanges({prefixes,sourceIndex:{...sourceIndex,entities:sourceIndex.entities.filter(e=>!verifiedMetadata.has(e.entityId))},previousSourceIndex,builtinIndex:{...builtinIndex,entities:builtinIndex.entities.filter(e=>!verifiedRuntime.has(e.entityId))},previousBuiltinIndex,readSource:e=>source(e,newBytes),readPreviousSource:e=>source(e,oldBytes),readCountry:e=>country(e,builtinIndex,newBytes),readPreviousCountry:previousCountry,sourceFileChanged:e=>{if(!generatedSelected)return false;const p='assets/data/territorial-entities/source/countries/'+e.entityId.replace(':','-')+'.json';return prefixes.some(prefix=>p===prefix||p.startsWith(prefix+'/'))&&contentHash(newBytes(p))!==archived.files[p]?.sha256;},readRawSource:e=>sourceEntity('assets/data/territorial-entities/source/countries/'+e.entityId.replace(':','-')+'.json',newBytes),countryFileChanged:e=>[...(e.parts||[e]),...(builtinIndex.geometryAssets||[]).filter(asset=>(e.geometryRefs||[]).some(ref=>ref.id===asset.id&&ref.version===asset.version))].some(spec=>{const p=countryBase+spec.file;return prefixes.some(prefix=>p===prefix||p.startsWith(prefix+'/'))&&contentHash(newBytes(p))!==archived.files[p]?.sha256;})});
+    const changedRuntimeFile=spec=>{
+     const path=countryBase+spec.file;
+     return prefixes.some(prefix=>path===prefix||path.startsWith(prefix+'/'))&&contentHash(newBytes(path))!==archived.files[path]?.sha256;
+    };
+    const countryFileChanged=entry=>[...(entry.parts||[entry]),...(builtinIndex.geometryAssets||[])
+     .filter(asset=>(entry.geometryRefs||[]).some(ref=>ref.id===asset.id&&ref.version===asset.version)).flatMap(builtinGeometryFiles)].some(changedRuntimeFile);
+    assertHistoricalStorageChanges({prefixes,sourceIndex:{...sourceIndex,entities:sourceIndex.entities.filter(e=>!verifiedMetadata.has(e.entityId))},previousSourceIndex,builtinIndex:{...builtinIndex,entities:builtinIndex.entities.filter(e=>!verifiedRuntime.has(e.entityId))},previousBuiltinIndex,readSource:e=>source(e,newBytes),readPreviousSource:e=>source(e,oldBytes),readCountry:e=>country(e,builtinIndex,newBytes),readPreviousCountry:previousCountry,sourceFileChanged:e=>{if(!generatedSelected)return false;const p='assets/data/territorial-entities/source/countries/'+e.entityId.replace(':','-')+'.json';return prefixes.some(prefix=>p===prefix||p.startsWith(prefix+'/'))&&contentHash(newBytes(p))!==archived.files[p]?.sha256;},readRawSource:e=>sourceEntity('assets/data/territorial-entities/source/countries/'+e.entityId.replace(':','-')+'.json',newBytes),countryFileChanged});
   }
   const indexPath = resolve(data.checkout, 'archive/index.json');
   // A runtime pin owns all unselected data inputs, independently of the

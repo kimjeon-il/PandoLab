@@ -145,9 +145,16 @@ const camera=page=>page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.getViewState()
 test('debug history shows dated shapes and opens the matching month on the globe',async({page})=>{
   const requests=[];
   page.on('request',request=>{if(request.url().includes('/inspection/'))requests.push(request.url());});
-  await page.goto('./');
-  await expect(page.locator('#reviewTabHistory')).toBeHidden();
+  const inspectorModules=[];
+  page.on('request',request=>{
+    if (/\/viewer-(inspector-controller|review-panel|history-shapes)\.js\b/.test(request.url()))inspectorModules.push(request.url());
+  });
+  await page.goto('./?inspect=1');
   await expect(page.locator('#viewerStatus')).toHaveAttribute('data-ready','true');
+  await page.keyboard.press('Control+Shift+Period');
+  await expect(page.locator('#reviewPanelBtn')).toBeHidden();
+  await expect(page.locator('#reviewPanel')).toBeHidden();
+  expect(inspectorModules).toEqual([]);
   expect(requests).toEqual([]);
   await open(page);
   expect(requests).toEqual([]);
@@ -1096,9 +1103,13 @@ test('Viewer paints the correct search layout before startup completes',async({b
    await expect(page.locator('body')).toHaveAttribute('data-layout',layout);
    await expect(page.getByRole('banner').getByRole('button',{name:'설정'})).toBeVisible();
    await expect(page.locator('#reviewPanelBtn')).toBeHidden();
-   const docked=layout==='mobile'||layout==='phone-landscape';
-   await expect(page.locator(docked?'#objectSearchInput':'#objectSearchBtn')).toBeVisible();
-   await expect(page.locator(docked?'#objectSearchBtn':'#objectSearchInput')).toBeHidden();
+   const input=page.getByRole('searchbox',{name:'검색'});
+   await expect(input).toBeVisible();
+   await expect(input).toBeDisabled();
+   await expect(input).toHaveAttribute('placeholder','검색어를 입력하세요');
+   const header=await page.getByRole('banner').boundingBox(),box=await input.boundingBox();
+   expect(box.x).toBeGreaterThan(header.x);
+   expect(box.x+box.width).toBeLessThan(header.x+header.width);
   }finally{release?.();await context.close();}
  }
 });
@@ -1128,14 +1139,20 @@ test('Viewer navigation uses readable controls across layouts and themes',async(
   await expect(bar.getByText('판도연구소',{exact:true})).toHaveCount(0);
   await expect(bar.getByRole('button').first()).toHaveAccessibleName('지도 선택, 세계지도');
   const bounds=await bar.boundingBox(),map=await target.locator('#map').boundingBox();
-  expect(map.y).toBeCloseTo(bounds.y+bounds.height,0);
-  expect(bounds.width).toBe(target.viewportSize().width);
+  expect(map.y).toBe(0);
+  expect(map.height).toBe(target.viewportSize().height);
+  expect(bounds.x + bounds.width/2).toBeCloseTo(map.width/2,0);
+  expect(bounds.x).toBeGreaterThan(0);
   if(mobile)await preferences.tap();
   else await preferences.click();
   await expect(target.locator('#preferencesCloseBtn')).toBeVisible();
   await target.mouse.move(0,0);
   const settings=await read('#preferencesCloseBtn');
-  expect(settings.ink).toBe('rgb(255, 255, 255)');
+  await expect(target.getByRole('button',{name:'설정 닫기'})).toBeVisible();
+  await expect(target.locator('#preferencesTitle')).toHaveCSS('color',settings.ink);
+  expect(settings.ink).not.toBe(settings.paper);
+  await expect(target.getByRole('button',{name:'시스템',exact:true})).toHaveAttribute('aria-pressed','true');
+  expect(await target.locator('.preferences-fields').evaluate(body=>body.scrollWidth<=body.clientWidth+1)).toBe(true);
   if(!mobile){
    const button=target.locator('#preferencesCloseBtn');await button.hover();
    expect((await read('#preferencesCloseBtn')).ink).toBe(settings.ink);
@@ -1280,12 +1297,35 @@ for (const touch of [false, true]) {
 
 async function search(page,touch=false){
   if(touch)await page.locator('#objectSearchInput').tap();
-  else await page.locator('#objectSearchBtn').click();
-  await page.getByRole('searchbox',{name:'객체 검색'}).fill('대한민국');
+  else await page.locator('#objectSearchInput').click();
+  const field=page.getByRole('searchbox',{name:'검색'});
+  await field.fill('대한민국');
+  await expect(page.locator('#objectSearchResults button').filter({hasText:'대한민국'}).first()).toBeVisible();
+  const list=await page.locator('#objectSearchResults').boundingBox(),input=await field.boundingBox();
+  expect(list.y).toBeGreaterThanOrEqual(input.y+input.height);
+  expect(list.x+list.width).toBeLessThanOrEqual(page.viewportSize().width);
   await page.locator('#objectSearchResults button').filter({hasText:'대한민국'}).first()[touch?'tap':'click']();
   await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(x=>x.id))).toContain('KOR');
   await ready(page);
 }
+
+test('capital details show the Brazilian transfer and dated history',async({page})=>{
+  await open(page);
+  await month(page,'1960-03');
+  await page.locator('#objectSearchInput').click();
+  await page.getByRole('searchbox',{name:'검색'}).fill('브라질');
+  await page.locator('#objectSearchResults button').filter({hasText:/^브라질(?:\s|$)/}).first().click();
+  const capitals=page.locator('#objectDetailCapitals');
+  await expect(capitals).toContainText('리우데자네이루');
+  await page.locator('#objectDetailTabHistory').click();
+  const history=page.locator('#objectDetailCapitalHistory');
+  await expect(history).toContainText('1960-04-20');
+  await expect(history).toContainText('1960-04-21');
+  await page.locator('#objectDetailTabInfo').click();
+  await month(page,'1960-04');
+  await expect(capitals).toContainText('브라질리아');
+  await expect(capitals).not.toContainText('리우데자네이루');
+});
 
 test('France details flag grid previews and navigates to its child territories',async({browser,baseURL})=>{
   test.setTimeout(180_000);
@@ -1295,14 +1335,40 @@ test('France details flag grid previews and navigates to its child territories',
     try{
       const page=await context.newPage();
       await open(page);
-      if(mobile)await page.locator('#objectSearchInput').tap();
-      else await page.locator('#objectSearchBtn').click();
-      await page.getByRole('searchbox',{name:'객체 검색'}).fill('프랑스');
-      await page.locator('#objectSearchResults button').filter({hasText:/^프랑스(?:\s|$)/}).first()[mobile?'tap':'click']();
       const details=page.locator('#objectDetailSurface');
-      await expect(details.locator('#objectDetailObjectName')).toHaveText('프랑스');
-      if(mobile)await page.getByRole('slider',{name:'정보창 높이 조절'}).tap();
-      await expect(details.getByRole('button',{name:'객체 정보 닫기'})).toHaveCount(0);
+      const selectFrance=async()=>{
+        const activate=mobile?'tap':'click';
+        await page.locator('#objectSearchInput')[activate]();
+        await page.getByRole('searchbox',{name:'검색'}).fill('프랑스');
+        await page.locator('#objectSearchResults button').filter({hasText:/^프랑스(?:\s|$)/}).first()[activate]();
+        await expect(details.locator('#objectDetailObjectName')).toHaveText('프랑스');
+      };
+      await selectFrance();
+      if(mobile){
+        const date=page.locator('#timelineDateButton');
+        const handle=page.getByRole('slider',{name:'정보창 높이 조절'});
+        const sheet=await details.boundingBox(),bar=await page.locator('#timelineControls').boundingBox();
+        expect(sheet.y).toBeLessThanOrEqual(bar.y);
+        expect(sheet.y+sheet.height).toBeGreaterThanOrEqual(bar.y+bar.height);
+        const cdp=await context.newCDPSession(page);
+        const swipe=(type,offset)=>cdp.send('Input.dispatchTouchEvent',{
+          type,touchPoints:type==='touchEnd'?[]:[{x:sheet.x+sheet.width/2,y:sheet.y+offset}],
+        });
+        await swipe('touchStart',14);
+        await swipe('touchMove',34);
+        await swipe('touchMove',60);
+        await swipe('touchEnd');
+        await cdp.detach();
+        await expect(details).toBeHidden();
+        await date.tap();
+        await expect(page.locator('#timelinePopover')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await selectFrance();
+        await handle.tap();
+      }
+      const close=details.getByRole('button',{name:'객체 정보 닫기'});
+      if(mobile)await expect(close).toBeHidden();
+      else await expect(close).toBeVisible();
       await expect(details.getByText(/^\d+개$/)).toHaveCount(0);
       const heading=page.getByRole('heading',{name:'해외집합체',exact:true});
       const group=details.locator('section.object-details-group').filter({has:heading});
@@ -1315,6 +1381,8 @@ test('France details flag grid previews and navigates to its child territories',
       expect(new Set(boxes.slice(0,4).map(box=>box.y)).size).toBe(1);
       expect(boxes[4].y).toBeGreaterThan(boxes[0].y);
       expect(boxes[4].x).toBe(boxes[0].x);
+      await expect(tiles.first()).toHaveText('');
+      await expect(tiles.first().locator('img')).toBeVisible();
       for(const box of boxes){
         expect(box.width).toBeGreaterThanOrEqual(44);
         expect(box.height).toBe(boxes[0].height);
@@ -1345,9 +1413,10 @@ test('France details flag grid previews and navigates to its child territories',
       })).toBe(true);
       if(mobile){
         await page.evaluate(()=>window.history.back());
+        await expect(details).not.toHaveClass(/surface-open/);
         await expect(page.locator('#objectSearchInput')).toBeVisible();
       }else{
-        await page.keyboard.press('Escape');
+        await close.click();
         await expect(details).not.toHaveClass(/surface-open/);
         await expect(page.locator('#map')).toBeFocused();
       }
@@ -1415,18 +1484,14 @@ test('built-in map opens in the read-only inspector and exports diagnostics with
   }
   await page.setViewportSize({width: 1280, height: 800});
   expect(await viewerChrome(inspector)).toEqual(await viewerChrome(dateBar));
-  expect(await viewerFaceRgba(inspector)).toEqual([255,255,255,255]);
-  await expect(dateBar).toHaveCSS('backdrop-filter','none');
+  const lightFace=await viewerFaceRgba(inspector);
+  expect(lightFace.slice(0,3)).toEqual([251,253,255]);
+  expect(lightFace[3]).toBeGreaterThan(220);
+  const solid=await page.evaluate(()=>matchMedia('(prefers-reduced-transparency: reduce), (forced-colors: active)').matches);
+  await expect(dateBar).toHaveCSS('backdrop-filter',solid?'none':/blur/);
   await expect(page.locator('#reviewTabPerformance')).toHaveCSS('min-height','40px');
-  await expect(page.locator('#objectSearchBtn')).toHaveCSS('width','36px');
-  const tabChrome=await page.evaluate(()=>{
-    const style=id=>{
-      const node=document.getElementById(id),tab=getComputedStyle(node),marker=getComputedStyle(node,'::after');
-      return [tab.fontSize,tab.minHeight,tab.borderWidth,marker.width,marker.height,marker.backgroundColor,marker.bottom];
-    };
-    return {detail:style('objectDetailTabInfo'),inspector:style('reviewTabMap')};
-  });
-  expect(tabChrome.inspector).toEqual(tabChrome.detail);
+  await expect(page.getByRole('searchbox',{name:'검색'})).toBeVisible();
+  await expect(page.locator('#reviewTabMap')).toHaveAttribute('aria-selected','true');
   await page.locator('#reviewTabPerformance').click();
   await expect(page.locator('#reviewTabPerformance')).toHaveAttribute('aria-selected','true');
   await page.keyboard.press('ArrowRight');
@@ -1434,9 +1499,13 @@ test('built-in map opens in the read-only inspector and exports diagnostics with
   await expect(page.locator('#reviewTabErrors')).toHaveAttribute('aria-selected','true');
   await expect(page.locator('#reviewPerformancePane')).toBeHidden();
   await expect(page.locator('#reviewErrorsPane')).toBeVisible();
-  await page.setViewportSize({width:390,height:520});
+  await page.setViewportSize({width:320,height:520});
   await expect(page.locator('#viewer')).toHaveAttribute('data-layout','mobile');
   await expect(inspector).toBeVisible();
+  const tabs=inspector.getByRole('tab');
+  await expect(tabs).toHaveCount(5);
+  expect(await tabs.evaluateAll(buttons=>buttons.every(b=>b.scrollWidth<=b.clientWidth+1 &&
+    b.getBoundingClientRect().top===buttons[0].getBoundingClientRect().top))).toBe(true);
   await expect(page.locator('#reviewCloseBtn')).toBeVisible();
   await expect(page.locator('#reviewRefreshBtn')).toBeVisible();
   await page.locator('#reviewTabMap').click();
@@ -1470,30 +1539,33 @@ test('built-in map opens in the read-only inspector and exports diagnostics with
   expect(diagnostics.data.projectId).toBe(before.project.documentId);
   expect(diagnostics.data.readOnly).toBe(true);
   await page.keyboard.press('Escape');
-  const searchButton=page.locator('#objectSearchBtn');
-  const normalFace=(await viewerChrome(searchButton)).face;
-  await searchButton.hover();
-  await expect.poll(async()=>(await viewerChrome(searchButton)).face).not.toBe(normalFace);
-  await page.keyboard.press('Tab');
-  await searchButton.focus();
-  await expect(searchButton).toHaveCSS('outline-style','solid');
-  await searchButton.click();
-  await expect(page.getByRole('searchbox',{name:'객체 검색'})).toBeFocused();
+  const field=page.getByRole('searchbox',{name:'검색'});
+  await field.focus();
+  await expect(field).toBeFocused();
+  await expect(page.locator('#objectSearchSurface')).toHaveClass(/surface-open/);
   await page.keyboard.press('Escape');
   await page.setViewportSize({width:1440,height:900});
   await expect(page.locator('#viewer')).toHaveAttribute('data-layout','wide');
   await page.locator('#preferencesBtn').click();
   await expect(page.locator('#preferencesObjectColorsInput')).toBeChecked();
   await page.locator('[data-preference-theme="dark"]').click();
-  expect(await viewerFaceRgba(page.locator('.preferences-card'))).toEqual([23,27,32,255]);
+  await expect(page.locator('[data-preference-theme="dark"]')).toHaveAttribute('aria-pressed','true');
+  expect(await viewerFaceRgba(page.locator('.preferences-card'))).toEqual([23,32,44,255]);
   await page.locator('#preferencesCloseBtn').click();await ready(page);
-  expect(await viewerFaceRgba(dateBar)).toEqual([23,27,32,255]);
+  const darkFace=await viewerFaceRgba(dateBar);
+  expect(darkFace.slice(0,3)).toEqual([23,32,44]);
+  expect(darkFace[3]).toBeGreaterThan(220);
   await page.locator('#reviewPanelBtn').click();
   await expect(inspector).toBeVisible();
-  expect(await viewerFaceRgba(inspector)).toEqual([23,27,32,255]);
+  expect(await viewerFaceRgba(inspector)).toEqual(darkFace);
   await page.locator('#reviewCloseBtn').click();
   await expect(inspector).toBeHidden();
   await expect(page.locator('#reviewPanelBtn')).toBeFocused();
+  await page.keyboard.press('Control+Shift+Period');
+  await expect(inspector).toBeVisible();
+  await expect(page.locator('#reviewTabMap')).toHaveAttribute('aria-selected','true');
+  await page.keyboard.press('Control+Shift+Period');
+  await expect(inspector).toBeHidden();
   await expect(page.locator('#map canvas')).toHaveCount(1);
   await page.keyboard.press('Delete');await page.keyboard.press('Control+z');
   expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.documentSnapshot())).toEqual(before.project);

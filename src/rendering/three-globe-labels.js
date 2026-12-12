@@ -6,6 +6,7 @@ import { territorialLabelMetrics, fitTerritorialLabel, COUNTRY_LABEL_MIN_ZOOM, C
 import { renderCacheBudget } from './render-cache-budget.js';
 import { createGlobePacketIndex } from './globe-picking.js';
 import { createGlobeRangeCuller } from './globe-spatial-partition.js';
+import { fitGlobeLabelInk } from './globe-label-fit.js';
 import { createGlobeDistanceWorkspace } from './globe-label-sdf.js';
 import { createGlobeLabelRaster, globeLabelFont, globeLabelLineMetrics, globeLabelRasterRow, GLOBE_LABEL_FONT_PATH, GLOBE_LABEL_FONT_SIZE, GLOBE_LABEL_OUTLINE_RANGE, GLOBE_LABEL_PADDING } from './globe-label-raster.js';
 import { createGlobeLabelSdfTasks } from './globe-label-sdf-tasks.js';
@@ -35,16 +36,24 @@ export function createGlobeLabelSdfRecovery() {
 
 // Query the same bilinear distance field used by the shader. The broad
 // phase is the existing screen grid. No viewport-sized masks are allocated.
-function inkDistance(row,x,y){
-  const run=row.inkRun;
+function inkDistance(row,x,y,run=row.inkRun){
   if(!run)return Infinity; // preflight for runs still waiting for an atlas slot
-  const u=(x-row.left)/row.unit-.5,v=(y-row.top)/row.unit-.5;
+  const rasterScale=run.rasterScale??1;
+  const dx=(x-row.left)/row.unit,dy=(y-row.top)/row.unit;
+  const u=dx*rasterScale-.5,v=dy*rasterScale-.5;
   if(u<0||v<0||u>=run.width-1||v>=run.height-1)return -Infinity;
   const ix=Math.floor(u),iy=Math.floor(v),s=u-ix,t=v-iy;
   const {pixels,stride}=run.page,offset=run.start+iy*stride+ix;
   const top=pixels[offset]*(1-s)+pixels[offset+1]*s;
   const bottom=pixels[offset+stride]*(1-s)+pixels[offset+stride+1]*s;
-  return (((top*(1-t)+bottom*t)/255-.5)*(2*outlineRange)+row.haloTexels)*row.unit;
+  let distance=((top*(1-t)+bottom*t)/255-.5)*(2*outlineRange);
+  if(row.marker){
+    const r=Math.hypot(dx-row.anchorX,dy-row.anchorY);
+    const point = row.marker==='capital'?Math.min(13-r,r-7)
+      :row.marker==='secondary'?Math.min(11-r,r-7):10-r;
+    distance=Math.max(distance,point);
+  }
+  return (distance+row.haloTexels)*row.unit;
 }
 
 function inkOverlaps(a,b,gap,width,height,worldRay){
@@ -88,7 +97,7 @@ function labelSizes(row,measured,zoom) {
   }
   const scale=row.typeScale??territorialLabelMetrics(row);
   scale.fitted??=fitTerritorialLabel(scale,countryInkEm(measured));
-  const {firstZoom,firstPixels,widthZoom,haloRatio}=scale.fitted;
+  const {firstZoom,firstPixels,widthZoom,haloRatio}=measured.inkRun?.fit??scale.fitted;
   if(zoom<widthZoom)return null;
   return {pixelSize:firstPixels*2**Math.max(0,zoom-firstZoom),haloTexels:haloRatio*fontSize};
 }
@@ -111,7 +120,8 @@ export function placeGlobeLabels(candidates, camera, viewport, previous, onGrid 
   const eye = camera.frame.eye;
   for (const label of candidates) {
     if (label.visible===false||camera.view.zoom<(label.minZoom??-Infinity)||camera.view.zoom>(label.maxZoom??Infinity))continue;
-    const normal = label.vector??globeVector(label.coordinate);
+    const prepared=label.fitProfile?(measureLabel?measureLabel(label):label):null;
+    const normal = prepared?.inkRun?.fit?.vector??label.vector??globeVector(label.coordinate);
     const clip= !label.place||camera.view.zoom>=PLACE_SCALE_ZOOM;
     const options=clip?{allowOutsideViewport:true}:undefined;
     const point = camera.projectVisibleVector?camera.projectVisibleVector(normal,options):camera.projectVisibleCoordinate(label.coordinate,options);
@@ -125,7 +135,7 @@ export function placeGlobeLabels(candidates, camera, viewport, previous, onGrid 
     if (!label.place&&diameter<(retained?5:COUNTRY_ENTRY_DIAMETER))continue;
     // Font measurement is cheap and cached independently of SDF pixels.
     // Never rasterize a rejected, hidden or off-screen candidate.
-    const measured = measureLabel?measureLabel(label):label;
+    const measured = prepared??(measureLabel?measureLabel(label):label);
     const sizes=labelSizes(label,measured,camera.view.zoom);
     if(!sizes)continue;
     const {pixelSize,haloTexels}=sizes;
@@ -257,7 +267,10 @@ export function createGlobeLabelSpatialIndex(rows) {
 }
 
 const vertexShader=`
-  attribute float instanceRow, outlineTexels;
+  attribute float instanceRow;
+  attribute vec4 labelStyle;
+  varying vec3 marker;
+  varying float rasterScale;
   varying float haloWidth;
   varying vec2 screenPosition;
   uniform sampler2D boxes;
@@ -271,14 +284,19 @@ const vertexShader=`
     vec4 uvRect = texture2D(boxes, vec2(0.75, row));
     vec2 pixel = mix(box.xy, box.zw, position.xy);
     texCoord = mix(uvRect.xy, uvRect.zw, position.xy);
-    haloWidth = outlineTexels;
+    haloWidth = labelStyle.x;
+    rasterScale = labelStyle.w;
+    vec2 logical = position.xy * (uvRect.zw - uvRect.xy) * atlasSize / rasterScale;
+    marker = vec3(logical - vec2(${(padding+12).toFixed(1)},labelStyle.z),labelStyle.y);
     screenPosition = pixel;
-    texelsPerCssPixel = (uvRect.z - uvRect.x) * atlasSize / (box.z - box.x);
+    texelsPerCssPixel = (uvRect.z - uvRect.x) * atlasSize / (rasterScale * (box.z - box.x));
     gl_Position = vec4(2.0 * pixel.x / viewport.x - 1.0, 1.0 - 2.0 * pixel.y / viewport.y, 0.0, 1.0);
   }
 `;
 const fragmentShader=`
   uniform sampler2D atlas;
+  varying vec3 marker;
+  varying float rasterScale;
   uniform vec3 textColor, haloColor;
   uniform vec3 screenCamera, cameraEye;
   uniform vec2 opacityPair;
@@ -289,8 +307,14 @@ const fragmentShader=`
   varying float texelsPerCssPixel;
   void main(){
     float distanceCss = (texture2D(atlas,texCoord).r - 0.5) * ${(2*outlineRange).toFixed(1)} / texelsPerCssPixel;
+    // Analytic disk or annulus in the same logical coordinates as the text.
+    if (marker.z > 0.0) {
+      float r = length(marker.xy);
+      float point = marker.z > 10.0 ? min(marker.z - r, r - 7.0) : 10.0 - r;
+      distanceCss = max(distanceCss, point / texelsPerCssPixel);
+    }
     // The quad supplies a stable footprint independent of the glyph gradient.
-    float pixelWidth = max(abs(dFdx(texCoord.x)), abs(dFdy(texCoord.y))) * atlasSize / texelsPerCssPixel;
+    float pixelWidth = max(abs(dFdx(texCoord.x)), abs(dFdy(texCoord.y))) * atlasSize / (rasterScale * texelsPerCssPixel);
     float fillEdge = 0.5 * pixelWidth;
     // Leave the outer texel transparent so linear filtering stays inside this atlas entry.
     float radius = haloWidth / texelsPerCssPixel;
@@ -382,9 +406,9 @@ export function labelInstanceCapacity(current, needed, limit) {
   if(current>=needed&&needed>current/4)return current;
   return Math.min(limit,Math.max(16,2**Math.ceil(Math.log2(needed))));
 }
-const labelFields = ['key','area','groupAreaKm2','groupWidthKm','place','selected','priority','marker','minZoom','maxZoom','visible'];
+const labelFields = ['key','fitKey','area','groupAreaKm2','groupWidthKm','place','selected','priority','marker','minZoom','maxZoom','visible'];
 const equalCoordinate = (a, b) => a?.[0]===b?.[0]&&a?.[1]===b?.[1];
-const sameLabel = (a, b) => a&&b&&labelFields.every(key => a[key]===b[key])&&a.ref?.key===b.ref?.key&&
+const sameLabel = (a, b) => a&&b&&Boolean(a.fitProfile)===Boolean(b.fitProfile)&&labelFields.every(key => a[key]===b[key])&&a.ref?.key===b.ref?.key&&
   equalCoordinate(a.coordinate, b.coordinate)&&a.lines.length===b.lines.length&&a.lines.every((line, i) => line===b.lines[i]);
 
 // Exact placement is already complete. Keep all consumers of that placement
@@ -423,7 +447,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
   let pendingSdf = null, desiredKeys = new Set(), pendingMaskBytes = 0;
   const sdfRecovery = createGlobeLabelSdfRecovery();
   const sdfMemory=residency&&createGlobePlanFailures({residency,onRetry:()=>{lastCamera=null;onReady();}});
-  let activePages = new Set(),hitSnapshot=()=>null,layoutStats={},visibleKeys=new Set();
+  let activePages = new Set(),hitSnapshot=()=>null,layoutStats={},visibleKeys=new Map();
   let layoutUploadRevision=0,flushedRevision=-1,flushedComplete=false;
   const counters = {rasterizedRuns:0, textMeasurements:0, fullUploadBytes:0, partialUploadBytes:0, partialUploads:0, fullUploads:0, evictedPages:0, compactedPages:0, shrunkBatches:0, workerRasterRuns:0, documentRasterRuns:0, rasterFallbacks:0, reusedRects:0, reclaimedRuns:0, compactionDeferrals:0, motionLayouts:0,motionFullLayouts:0,motionReprojections:0,motionCandidateChecksSaved:0};
 
@@ -542,7 +566,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     }
     return takeShelf(addPage(place), width, height);
   }
-  function installText(label, field) {
+  function installText(label, field, fit) {
     const key = label.atlasKey, existing = cachedRun(key);
     if (existing)return existing;
     const {width, height, font, lineHeight, markerWidth, textX, anchorX, anchorY, lineMetrics} = label;
@@ -551,7 +575,8 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     const {page, x, y} = allocateRun(Boolean(label.place), width, height);
     for (let row = 0; row<height; row++)page.pixels.set(field.subarray(row*width, (row+1)*width), (y+row)*size+x);
     const uv = [x/size,y/size,(x+width)/size,(y+height)/size];
-    const run = {page, start:y*size+x, width, height, uv, metrics, atlasKey:key};
+    if(fit)fit.vector=globeVector(fit.coordinate);
+    const run = {page, start:y*size+x, width, height, uv, metrics, atlasKey:key, rasterScale:label.rasterScale??1,fit};
     cache.set(key, run); page.keys.add(key); dirty(page.upload, x, y, width, height);
     counters.rasterizedRuns++; cacheDirty = true;
     return run;
@@ -601,7 +626,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
         // Bound local fallback to one label at a time and yield to input.
         for (const label of labels.values()) {
           controller.signal.throwIfAborted(); const row = rasterMask(label);
-          result.push({key:row.key, width:row.width, height:row.height, pixels:workspace.transform(row.mask, row.width, row.height, row.outlineRange)});
+          result.push({key:row.key, width:row.width, height:row.height, fit:fitGlobeLabelInk(row,row.mask), pixels:workspace.transform(row.mask, row.width, row.height, row.outlineRange)});
           await yieldTask();
         }
         rasterOwner.reset(); return result;
@@ -638,7 +663,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       for (const row of result) {
         const label = labels.get(row.key);
         if (!label||label.width!==row.width||label.height!==row.height)throw Error('Unexpected SDF response');
-        if (desiredKeys.has(row.key))installText(label, row.pixels);
+        if (desiredKeys.has(row.key))installText(label, row.pixels, row.fit);
       }
       sdfRecovery.succeed();
     }).catch (error => {
@@ -693,7 +718,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     pageLedger.mark(page);
   }
   function createBatch(page,allocated){
-    const bytes=allocated*40+4096;
+    const bytes=allocated*52+4096;
     if(gpuFrameBudget&&!gpuFrameBudget.admitCreate(bytes,1))return null;
     const release=residency?residency.reserve(bytes*2,{kind:'label-batch',optional:true}):()=>{};
     if(!release)return null;
@@ -702,8 +727,8 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0), 3));
     geometry.setAttribute('instanceRow', new THREE.InstancedBufferAttribute(Float32Array.from({length:allocated}, (_, i) => i), 1));
-    const outlines=new THREE.InstancedBufferAttribute(new Float32Array(allocated),1);
-    geometry.setAttribute('outlineTexels',outlines);
+    const outlines=new THREE.InstancedBufferAttribute(new Float32Array(allocated*4),4);
+    geometry.setAttribute('labelStyle',outlines);
     geometry.setIndex([0, 2, 1, 2, 3, 1]);
     const material = new THREE.ShaderMaterial({vertexShader, fragmentShader, depthTest:false, depthWrite:false, transparent:true,
       uniforms:{screenCamera:{value:screenCamera},cameraEye:{value:cameraEye},
@@ -717,8 +742,12 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     const keys=batch.keys??(batch.keys=[]);
     let changed=false;
     for(let i=0;i<count;i++){
-      const radius=Math.fround(rows[first+i].haloTexels);
-      if(batch.outlines.array[i]!==radius){batch.outlines.array[i]=radius;changed=true;}
+      const row=rows[first+i],a=batch.outlines.array,k=i*4;
+      const halo=Math.fround(row.haloTexels),radius=row.marker==='capital'?13:row.marker==='secondary'?11:row.marker?10:0;
+      const y=radius?row.anchorY:0,tier=row.rasterScale??1;
+      if(a[k]!==halo||a[k+1]!==radius||a[k+2]!==y||a[k+3]!==tier){
+        a[k]=halo;a[k+1]=radius;a[k+2]=y;a[k+3]=tier;changed=true;
+      }
     }
     if(changed)batch.outlines.needsUpdate=true;
     writeGlobeLabelBatchRows(batch.values,keys,rows,first,count,(x,y,width,height)=>dirty(batch.upload,x,y,width,height));
@@ -761,6 +790,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     if (current.size<2||current.size*size*size*2<=byteBudget)return renderRows;
     // Compact one compatible pair per pass, not the complete active atlas.
     // If the temporary overlap cannot be reserved, keep the existing pages.
+    for(const key of desiredKeys)keys.add(key);
     const liveByPage = new Map();
     for (const key of keys) {
       const run = cachedRun(key); if (!run)continue;
@@ -806,7 +836,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       const vector = equalCoordinate(old?.coordinate, row.coordinate)?old?.vector:undefined;
       const valid = Array.isArray(row.coordinate)&&row.coordinate.length===2&&row.coordinate.every(Number.isFinite)&&Math.abs(row.coordinate[1])<=90;
       const point = valid?(vector??globeVector(row.coordinate)):null;
-      return {...row, typeScale:row.place?null:territorialLabelMetrics(row), vector:point, bounds:point?[...point, ...point]:null, atlasKey:JSON.stringify([Boolean(row.place), row.marker??'', row.lines])};
+      return {...row, typeScale:row.place?null:territorialLabelMetrics(row), vector:point, bounds:point?[...point, ...point]:null, atlasKey:JSON.stringify([Boolean(row.place), row.marker??'', row.lines,row.fitProfile?row.fitKey:null])};
     });
     // Bounds grow with print size. Only the candidate frustum expands, never the horizon.
     group.radius=0;
@@ -846,8 +876,45 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     }
     return true;
   }
+  // Admission and collision boxes stay in 56px reference units. Never evict
+  // the base run to make room for optional detail, or block a camera frame.
+  function refineText(rows,desired,missing,dpr){
+    let remaining=Math.floor(byteBudget/4);
+    const admitted=new Set();
+    for(let i=0;i<rows.length;i++){
+      const row=rows[i],base=row.atlasKey;
+      const limit=Math.min(16,Math.floor(size/Math.max(row.width,row.height)));
+      let tier=1;
+      while(tier<limit&&tier<row.unit*dpr)tier=Math.min(tier*2,limit);
+      if(tier===1)continue;
+      const key=base+'@'+tier;
+      const width=row.width*tier,height=row.height*tier,bytes=width*height;
+      if(!admitted.has(key)){
+        if(bytes>remaining)continue;
+        remaining-=bytes;admitted.add(key);
+      }
+      desired.add(key);
+      let run=cachedRun(key);
+      if(!run){
+        missing.set(key,{...row,width,height,rasterScale:tier,atlasKey:key});
+        // On zoom-out, retain an available finer tier until its replacement
+        // is ready instead of jumping straight back to the reference mask.
+        for(let n=2;n<tier;n*=2)run=cachedRun(base+'@'+n)??run;
+        for(let n=Math.min(limit,tier*2);n>tier;n=Math.min(limit,n*2)){
+          const finer=cachedRun(base+'@'+n);
+          if(finer){run=finer;break;}
+          if(n===limit)break;
+        }
+      }
+      if(run){
+        desired.add(run.atlasKey);
+        rows[i]={...row,...run,inkRun:run};
+      }
+    }
+  }
   function update(camera, width, height, cull = createGlobeRangeCuller(camera.frame, width, height), requireComplete = false, candidateLimit = Infinity,{moving=false}={}) {
-    if (camera===lastCamera&&lastStrict===requireComplete&&lastCandidateLimit===candidateLimit&&lastMoving===moving&&layoutCache?.width===width&&layoutCache.height===height)return lastComplete;
+    const dpr=renderer?.getPixelRatio?.()??1;
+    if (layoutCache?.dpr===dpr&&camera===lastCamera&&lastStrict===requireComplete&&lastCandidateLimit===candidateLimit&&lastMoving===moving&&layoutCache?.width===width&&layoutCache.height===height)return lastComplete;
     lastCamera = camera; lastStrict = requireComplete;lastCandidateLimit=candidateLimit;lastMoving=moving;
     if (!layoutCache||layoutCache.camera!==camera||layoutCache.width!==width||layoutCache.height!==height||layoutCache.revision!==candidateRevision||layoutCache.candidateLimit!==candidateLimit||layoutCache.moving!==moving||layoutCache.strict!==requireComplete) {
       const result=layoutCadence.update({camera,width,height,revision:candidateRevision,candidateLimit,moving,requireComplete,previous,
@@ -871,10 +938,14 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     }
     const {layout,demand,stats}=layoutCache;layoutStats={...stats,moving,motionLayoutRevision};
     const {readyRows,missing,desired,missingCount}=collectGlobeLabelRuns(demand,cachedRun);
-    lastComplete=prepareMissing(desired,missing,{moving:moving&&!requireComplete});
+    layoutCache.dpr=dpr;
+    const renderRows=demand===layout?readyRows:collectGlobeLabelRuns(layout,cachedRun).readyRows;
+    for(const row of renderRows)desired.add(row.atlasKey);
+    refineText(renderRows,desired,missing,dpr);
+    lastComplete=prepareMissing(desired,missing,{moving:moving&&!requireComplete})||missingCount===0;
     layoutStats.pending = missingCount;
     if (requireComplete&&!lastComplete) {syncLabelMemory(); return false;}
-    layoutCache.renderRows=demand===layout?readyRows:collectGlobeLabelRuns(layout,cachedRun).readyRows;
+    layoutCache.renderRows=renderRows;
     if(!moving&&lastComplete){
       if(layoutCache.renderRows.some(row=>!protectedPages.has(row.page)))syncLabelMemory();
       layoutCache.renderRows=compactActivePages(layoutCache.renderRows);
@@ -997,14 +1068,14 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     }
     const pagesChanged=publishBatches(byPage),countChanged=placed.length!==renderRows.length;
     placed=renderRows;
-    const keys=new Set(renderRows.map(row=>row.key));
-    visibleKeys=keys;previous=new Set(keys);layoutStats.placed=keys.size;
+    const keys=new Map(renderRows.map(row=>[row.key,row]));
+    visibleKeys=keys;previous=new Set(keys.keys());layoutStats.placed=keys.size;
     if (hitGrid) {
       const {cells,columns,cellSize}=hitGrid;
       // Snapshot closes over immutable layout cells and this frame's
       // uploaded keys. No per-frame clone of the collision grid.
       hitSnapshot=([x,y])=>x<0||y<0||x>width||y>height?null:(cells.get(Math.floor(y/cellSize)*columns+Math.floor(x/cellSize))??[]).find(row=>keys.has(row.key)&&x>=row.left&&x<=row.right&&y>=row.top&&y<=row.bottom&&
-        (row.place||inkDistance(row,x,y)>=0)&&(!camera.worldRay||camera.worldRay([x,y])))?.ref??null;
+        (row.place||inkDistance(row,x,y,keys.get(row.key))>=0)&&(!camera.worldRay||camera.worldRay([x,y])))?.ref??null;
     }else hitSnapshot=()=>null;
     flushedRevision=layoutUploadRevision;flushedComplete=complete;
     if(pagesChanged||countChanged)syncLabelMemory();
@@ -1034,7 +1105,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     rasterOwner.reset();
   }
   function cacheStats() {
-    return {pages:pages.length, visiblePages:activePages.size, residentBytes:pageLedger.stats().bytes, pageLedger:pageLedger.stats(),
+    return {detailScale:placed.reduce((n,row)=>Math.max(n,row.rasterScale??1),1),pages:pages.length, visiblePages:activePages.size, residentBytes:pageLedger.stats().bytes, pageLedger:pageLedger.stats(),
       batchCapacity:pages.reduce((sum, page) => sum+page.batches.reduce((n, batch) => n+batch.capacity, 0), 0),
       measuredTexts:metricsCache.size, ...counters, sdfWorker:{...sdfTasks.stats(), workerRaster:sdfTasks.fontRasterState(fontUrl)!==false, fallback:sdfRecovery.fallback, localFailures:sdfRecovery.localFailures, failed:!!sdfRecovery.error, pendingMaskBytes}, layout:{...layoutStats}};
   }

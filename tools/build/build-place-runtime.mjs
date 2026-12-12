@@ -8,7 +8,7 @@ import {withLibraryOutputs} from "../data/library-runtime.mjs";
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
-import { normalizePlace, PLACE_LIMITS, placeNamePeriodBoundary } from "../../src/document/place-contract.js";
+import { normalizeCapitalPeriods, normalizePlace, PLACE_LIMITS, placeNamePeriodBoundary } from "../../src/document/place-contract.js";
 import { buildPlaceSpatialPartition } from './place-spatial-partition.mjs';
 import { reportPath } from "../data/report-paths.mjs";
 import { libraryReportEditRoot, readLibraryDataFile } from '../data/library-context.mjs';
@@ -22,6 +22,7 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const OUTPUT_PREFIX = 'assets/data/places/';
 const CATALOG_FILE = 'reviewed-records-v1.json', LIFETIMES_FILE = 'urban-lifetimes-v1.json', MANIFEST_FILE = 'manifest.json';
 const APPROVAL_NAME = 'runtime-release-approvals-v1.json';
+export const CAPITAL_REVIEW = 'reports/places/territorial-capitals-v1.json';
 const REVIEW_FILE = /^tier1-major-cities-batch\d{2}[-a-z0-9]*\.json$/u;
 
 const hash = (name, bytes) => createHash(name).update(bytes).digest('hex');
@@ -122,7 +123,7 @@ export function projectReviewedPlace(record, reviewFile, batchStatus) {
     name: record.defaultDisplayNameKo, nameEn: record.defaultDisplayNameEn || '',
     nameNative: record.defaultDisplayNameNative || '',
     nameNativeExtras: (record.defaultNativeNames || []).slice(1).map(name => name.text),
-    nameTimeline: timeline, capitalPeriods: record.capitalPeriods ?? [],
+    nameTimeline: timeline, capitalPeriods: [],
     coordinates: [record.longitude, record.latitude],
     countryCode: record.sourceCountryCode || '', featureCode: record.featureCode || '',
     population: 0, kind, priority: kind === 'town' ? 40 : 70,
@@ -142,6 +143,9 @@ export function projectReviewedPlace(record, reviewFile, batchStatus) {
 }
 
 /** Only explicitly approved city identities may enter either viewport tiles or search. */
+const independentSource = source => typeof source === 'string' && /^https:\/\//u.test(source)
+  && !/^https:\/\/(?:www\.)?geonames\.org\//u.test(source);
+
 export function validateRuntimeApproval(record, batchNumber) {
   const wikidata = record.source === 'wikidata';
   if (!wikidata && (record.featureClass !== 'P' || !isGeonamesId(record.geonameId)))
@@ -149,8 +153,6 @@ export function validateRuntimeApproval(record, batchNumber) {
   if (record.urbanIdentityReview?.autoTierApproved === false
     || record.candidatePolicyException?.autoPromoted === false)
     throw new Error('Unresolved city identity/candidate review cannot enter runtime: ' + record.geonameId);
-  const independentSource = source => typeof source === 'string' && /^https:\/\//u.test(source)
-    && !/^https:\/\/(?:www\.)?geonames\.org\//u.test(source);
   if (wikidata && (!isWikidataId(record.sourceId) || record.geonameId !== undefined
     || ![record.settlementEvidence?.identitySource, record.settlementEvidence?.coordinateSource].every(
       url => independentSource(url) && !/^https:\/\/(?:www\.)?wikidata\.org\//u.test(url))))
@@ -277,19 +279,84 @@ async function loadArchivedDisplayPopulationSources(directory) {
   return { records, sourceSha256: sha256 };
 }
 
-export async function generatePlaceRelease({ reviewDirectory, populationDirectory, lifetimeBase } = {}) {
-  const catalog = deriveReleaseCatalog(reviewDirectory);
-  const populationSources = await loadArchivedDisplayPopulationSources(populationDirectory);
-  const displayRanking = generateApprovedPlaceDisplayRanks(catalog.records,
-    populationSources.records, populationSources.sourceSha256);
+/** Project the reviewed relationships into both lookup directions in one pass.
+ * A designated district or atoll need not be an approved urban settlement. */
+export function applyCapitalReview(catalog, review) {
+  if (review.schema !== 'pando-territorial-capitals-v1' || !Array.isArray(review.entities))
+    throw new Error('Invalid territorial capital review');
+  const cities = new Map();
+  for (const record of catalog.records) {
+    record.capitalPeriods = [];
+    cities.set('builtin:place:' + record.source + ':' + record.sourceId, record);
+  }
+  const index = Object.create(null);
+  for (const {countryId, status, periods} of review.entities) {
+    if (!countryId || Object.hasOwn(index, countryId) || !['documented','none','unknown'].includes(status)
+        || !Array.isArray(periods) || (status === 'documented') !== (periods.length > 0))
+      throw new Error('Invalid capital assignment for ' + countryId);
+    const rows = [];
+    for (const entry of periods) {
+      const [period] = normalizeCapitalPeriods([{...entry, countryId}]);
+      const city = cities.get(entry.placeId);
+      if (entry.placeId ? !city || entry.seatName : !entry.seatName?.trim())
+        throw new Error('Invalid capital place for ' + countryId + ': ' + entry.placeId);
+      if (rows.some(row => (city ? row.placeId === entry.placeId : !row.placeId && row.name === entry.seatName)
+        && placeNamePeriodBoundary(row) < (placeNamePeriodBoundary(period, true) ?? '9999-12-31')
+        && placeNamePeriodBoundary(period) < (placeNamePeriodBoundary(row, true) ?? '9999-12-31')))
+        throw new Error('Overlapping capital periods for the same place in ' + countryId);
+      if (city) city.capitalPeriods.push(period);
+      rows.push({...period, placeId:entry.placeId, name:city?.name ?? entry.seatName,
+        nameTimeline:city?.nameTimeline.filter(row => row.ko).map(({en, native, nativeExtras, ...row}) => row) ?? []});
+    }
+    rows.sort((a,b) => placeNamePeriodBoundary(a).localeCompare(placeNamePeriodBoundary(b)));
+    index[countryId] = {status, periods:rows};
+  }
+  catalog.capitalReview = {file:CAPITAL_REVIEW, sha256:hash('sha256', sortedJson(review))};
+  return index;
+}
+
+// Only separately reviewed urban evidence may extend an approved city's
+// visibility. A capital designation alone never changes its rank or lifetime.
+function applyUrbanEvidence(catalog, baseline, review) {
+  const updates = new Map();
+  const content = Buffer.from(sortedJson(review));
+  const sourceReviewBlobSha = hash('sha1', Buffer.concat([Buffer.from('blob ' + content.length + '\0'),content]));
+  const records = new Map(catalog.records.map(row=>['builtin:place:'+row.source+':'+row.sourceId,row]));
+  for (const evidence of review.urbanReviews ?? []) {
+    const city = records.get(evidence.placeId);
+    if (!city?.capitalPeriods.length || !independentSource(evidence.sourceUrl)
+        || !Number.isInteger(evidence.fromYear) || evidence.fromYear < 1
+        || evidence.fromYear > 9999 || updates.has(evidence.placeId))
+      throw new Error('Invalid supplementary city evidence: ' + evidence.placeId);
+    updates.set(evidence.placeId, evidence);
+  }
+  const entries = baseline.entries.map(entry => {
+    const id = 'builtin:place:'+entry.source+':'+entry.sourceId;
+    const evidence = updates.get(id);
+    if (!evidence) return entry;
+    updates.delete(id);
+    if (entry.intervals.length !== 1 || placeNamePeriodBoundary(entry.intervals[0], true))
+      throw new Error('A general urban start cannot replace a restricted interval: ' + id);
+    if (placeNamePeriodBoundary(entry.intervals[0]) < placeNamePeriodBoundary(evidence)) return entry;
+    const intervals = [{fromYear:evidence.fromYear}];
+    records.get(id).temporalEligibility = {activeIntervals:intervals,sourceUrl:evidence.sourceUrl};
+    return {...entry, status:'verified', intervals, sourceUrl:evidence.sourceUrl,
+      sourceReviewFile:CAPITAL_REVIEW, sourceReviewBlobSha};
+  });
+  if (updates.size) throw new Error('Missing reviewed urban baseline: ' + [...updates].join(', '));
+  return {...baseline, entries};
+}
+
+// Repacking the shards is necessary because their byte offsets change.
+export function buildPlaceEdition({catalog, displayRanking, lifetimeBase, capitalReview}) {
+  const capitalIndex = applyCapitalReview(catalog, capitalReview);
+  const lifetimes = applyUrbanEvidence(catalog, lifetimeBase, capitalReview);
   const catalogText = sortedJson(catalog);
   const records = catalog.records.map(row => {
     const { population, priority, minZoom } = displayRanking.entries[row.sourceId];
     return normalizePlace({ ...row, population, priority, minZoom });
   });
-  const lifetimePath = OUTPUT_PREFIX + LIFETIMES_FILE;
-  const baseline = lifetimeBase ?? JSON.parse(readLibraryDataFile(lifetimePath));
-  const lifetimeText = sortedJson(buildReleaseLifetimes(catalog, baseline));
+  const lifetimeText = sortedJson(lifetimes);
   if (Buffer.byteLength(lifetimeText) > PLACE_LIMITS.lifetimeBytes) throw new RangeError('Place lifetimes exceed the Viewer byte limit');
   const spatial = buildPlaceSpatialPartition(records);
   const spatialRevision = hash('sha256', sortedJson({partition:spatial.spatialPartition,shards:spatial.shards})).slice(0,12);
@@ -297,7 +364,7 @@ export async function generatePlaceRelease({ reviewDirectory, populationDirector
     revision: 'approved-places-' + hash('sha256', catalogText).slice(0, 16)
       + '-spatial-' + hash('sha256', sortedJson(displayRanking)).slice(0, 12)
       + '-' + spatialRevision,
-    displayRanking,
+    displayRanking, capitalIndex,
     stages: spatial.stages,
     spatialPartition: spatial.spatialPartition,
     tiles: spatial.tiles,
@@ -307,6 +374,18 @@ export async function generatePlaceRelease({ reviewDirectory, populationDirector
   return {catalogText, lifetimeText, shardFiles:spatial.shardFiles, manifestText:sortedJson(manifest), manifest,
     recordCount:records.length, tileCount:spatial.spatialPartition.totalPages,
     bytes:spatial.shardFiles.reduce((sum,row)=>sum+row.bytes.length,0)};
+}
+
+export async function generatePlaceRelease({ reviewDirectory, populationDirectory, lifetimeBase } = {}) {
+  const catalog = deriveReleaseCatalog(reviewDirectory);
+  const populationSources = await loadArchivedDisplayPopulationSources(populationDirectory);
+  const displayRanking = generateApprovedPlaceDisplayRanks(catalog.records,
+    populationSources.records, populationSources.sourceSha256);
+  const baseline = lifetimeBase ?? JSON.parse(readLibraryDataFile(OUTPUT_PREFIX + LIFETIMES_FILE));
+  const reviewPath = reviewDirectory ? join(reviewDirectory, 'territorial-capitals-v1.json')
+    : reportPath(CAPITAL_REVIEW, {access:'read'});
+  return buildPlaceEdition({catalog, displayRanking, lifetimeBase:buildReleaseLifetimes(catalog, baseline),
+    capitalReview:JSON.parse(readFileSync(reviewPath, 'utf8'))});
 }
 
 export async function publishPlaceRelease({ check = false } = {}) {

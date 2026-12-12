@@ -4,14 +4,18 @@ import { PLACE_DISPLAY_ZOOM_FLOOR } from '../map/map-display-zoom.js';
 import { territorialNativeLabelRows } from '../ui/territorial-native-label.js';
 import { COUNTRY_LABEL_MIN_ZOOM, automaticLabelSettings, labelKey } from './label-layout.js';
 import { temporalMonthEnd } from '../document/temporal.js';
-import { isBuiltinPlaceId } from '../document/place-contract.js';
+import { capitalActiveAtDate, isBuiltinPlaceId } from '../document/place-contract.js';
 
 function placeMarker(place, monthEnd) {
   if (!['capital','city','town'].includes(place.kind))return '';
   if (!isBuiltinPlaceId(place.id))return place.kind;
-  if (monthEnd && place.capitalPeriods?.some(period =>
-    period.fromDate<=monthEnd && (!period.untilDateExclusive || monthEnd<period.untilDateExclusive)))return 'capital';
-  return place.kind==='capital'?'city':place.kind;
+  let marker = place.kind==='capital'?'city':place.kind;
+  if (monthEnd) for (const period of place.capitalPeriods) {
+    if (!capitalActiveAtDate(period, monthEnd)) continue;
+    if (period.role !== 'secondary') return 'capital';
+    marker = 'secondary';
+  }
+  return marker;
 }
 
 // Candidate lists are a presentation cache, not a second source of map labels.
@@ -62,6 +66,7 @@ export function createGlobeLabelContent({
         }).map(label => label.text);
         if (lines.length)countryLabels.set(slot, {ref, key:ref.key, area:metadata.area,
           groupAreaKm2:metadata.groupAreaKm2, groupWidthKm:metadata.groupWidthKm,
+          fitKey:metadata.fitKey, fitProfile:settings.pinned&&settings.manualPosition?null:metadata.fitProfile,
           coordinate:settings.pinned&&settings.manualPosition?settings.manualPosition:metadata.coordinate,
           minZoom:settings.minZoom, maxZoom:settings.maxZoom, lines, visible:objectRefVisible(ref)
               &&isLayerItemVisible('objectLabels', ref.id)});

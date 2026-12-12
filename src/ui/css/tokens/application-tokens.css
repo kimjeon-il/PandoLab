@@ -255,7 +255,6 @@ body:has(> .viewer-root) {
   --ui-search-row-selected-hover: var(--ui-button-selected-hover);
   --ui-menu-item-min-height: var(--ui-control-height);
   --ui-menu-focus-color: var(--focus-ring);
-  --ui-surface-tab-active-color: var(--accent);
   --ui-map-button-hover: var(--surface-hover);
 }
 

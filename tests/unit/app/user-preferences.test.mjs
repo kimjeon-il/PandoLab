@@ -23,7 +23,7 @@ test('map water follows object colors independently of application appearance',(
  const blank=resolveMapPalette({state:{layerPresentation:{styles:{objects:{colorVisible:false}}}}});
  assert.equal(blank.ocean,'#ffffff');
  assert.deepEqual(blank.strokes,base.strokes);
- assert.equal(base.border,'#515151');
+ for(const stroke of Object.values(base.strokes))assert.equal(stroke.color,'#000000');
  assert.equal(base.baseLandAlpha,1);
  assert.equal(defaultUserPreferences().appearance.theme,'system');
  assert.equal(normalizeUserPreferences({version:2,appearance:{theme:'dark'}}).appearance.theme,'dark');

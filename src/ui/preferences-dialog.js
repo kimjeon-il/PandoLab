@@ -63,7 +63,6 @@ export function createPreferencesDialog({ document, window = globalThis.window,
   function sync() {
     if (disposed) return;
     const preferences = getPreferences(), view = state();
-    get('preferencesThemeInput').value = preferences.appearance.theme;
     for (const button of modal.querySelectorAll('[data-preference-theme]'))
       button.setAttribute('aria-pressed', String(button.dataset.preferenceTheme === preferences.appearance.theme));
     get('preferencesObjectColorsInput').checked = view.layerPresentation?.styles?.objects?.colorVisible !== false;
@@ -77,6 +76,7 @@ export function createPreferencesDialog({ document, window = globalThis.window,
     const hasGeneric = (view.genericFeatures || []).length > 0;
     const layerIds = new Set((view.distributionLayers || []).map(layer => layer.id));
     const hasDistribution = (view.distributionEntries || []).some(entry => layerIds.has(entry.layerId));
+    get('preferencesLayers').hidden = !hasGeneric && !hasDistribution;
     get('preferencesGenericSlot').hidden = !hasGeneric;
     get('preferencesDistributionSlot').hidden = !hasDistribution;
     if (hasDistribution) renderDistribution(view);
@@ -108,6 +108,7 @@ export function createPreferencesDialog({ document, window = globalThis.window,
     setDialogReturnFocus(modal, () => returnFocus?.() || trigger);
     sync();
     modal.classList.remove('hidden');
+    modal.querySelector('.preferences-fields').scrollTop = 0;
     get('preferencesObjectColorsInput').focus({preventScroll:true});
   });
   listen(get('preferencesCloseBtn'),'click', close);

@@ -5,7 +5,8 @@ export const LABEL_PRIORITIES = Object.freeze({ country: 100, capital: 90, major
 
 export const COUNTRY_LABEL_MIN_ZOOM = 3;
 export const COUNTRY_ENTRY_DIAMETER = 7;
-const countryMinPixels=9.45, countryHalo=.53, countryWidthFraction=.7;
+export const COUNTRY_MIN_PIXELS=9.45, COUNTRY_HALO=.53;
+const countryWidthFraction=.5;
 export const PLACE_SCALE_ZOOM = 8;
 const zoomZeroScale=referenceZoomPixelsPerDegree(0)*180/Math.PI;
 
@@ -14,18 +15,18 @@ const zoomZeroScale=referenceZoomPixelsPerDegree(0)*180/Math.PI;
 export function territorialLabelMetrics({area,groupAreaKm2,groupWidthKm,minZoom=COUNTRY_LABEL_MIN_ZOOM}) {
   const weight=Math.max(0,Math.min(1,(Math.sqrt(groupAreaKm2)-150)/350));
   const extra=Math.max(0,Math.min(6,2*Math.log2(groupAreaKm2/250000)));
-  const firstPixels=countryMinPixels+5.85*(weight+extra/14.5);
+  const firstPixels=COUNTRY_MIN_PIXELS+5.85*(weight+extra/14.5);
   const firstZoom=Math.max(COUNTRY_LABEL_MIN_ZOOM,minZoom,Math.log2(COUNTRY_ENTRY_DIAMETER/(Math.sqrt(area)*zoomZeroScale)));
   // Conservative size for spatial culling before any text has been measured.
   return {firstPixels,firstZoom,widthAtZero:countryWidthFraction*groupWidthKm/6371*zoomZeroScale};
 }
 
 export function fitTerritorialLabel({firstPixels,firstZoom,widthAtZero}, inkEm) {
-  const widthZoom=Math.log2((inkEm*countryMinPixels+2*countryHalo)/widthAtZero);
+  const widthZoom=Math.log2((inkEm*COUNTRY_MIN_PIXELS+2*COUNTRY_HALO)/widthAtZero);
   const zoom=Math.max(firstZoom,widthZoom);
-  const available=(widthAtZero*2**zoom-2*countryHalo)/inkEm;
-  const pixels=Math.max(countryMinPixels,Math.min(firstPixels,available));
-  return {firstZoom:zoom,firstPixels:pixels,widthZoom,haloRatio:countryHalo/pixels};
+  const available=(widthAtZero*2**zoom-2*COUNTRY_HALO)/inkEm;
+  const pixels=Math.max(COUNTRY_MIN_PIXELS,Math.min(firstPixels,available));
+  return {firstZoom:zoom,firstPixels:pixels,widthZoom,haloRatio:COUNTRY_HALO/pixels};
 }
 
 export function placeLabelPixelSize(zoom) {

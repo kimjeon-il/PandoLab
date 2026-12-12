@@ -50,10 +50,6 @@
   border-color: transparent;
 }
 
-.app-root[data-layout="mobile"] .workspace-surface > .surface-header button {
-  padding: 0;
-}
-
 .workspace {
   --projection-safe-left: 0px;
   --projection-safe-right: 0px;
@@ -191,10 +187,20 @@ body.map-sheet-dragging {
   --map-safe-right: 0px;
 }
 
-.surface-search .surface-body-delegated {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+.viewer-glass {
+  color: var(--viewer-ink);
+  background: var(--viewer-face);
+  border: var(--ui-border-width) solid var(--viewer-edge);
+  border-radius: var(--viewer-panel-radius);
+  box-shadow: var(--viewer-shadow);
+  backdrop-filter: blur(18px) saturate(125%);
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .viewer-glass {
+    background: var(--viewer-solid);
+    backdrop-filter: none;
+  }
 }
 
 
@@ -264,10 +270,6 @@ body.map-sheet-dragging {
   box-shadow: none;
 }
 
-.ui-surface--seamless > :is(.surface-header, .surface-tabs) {
-  border-bottom: 0;
-}
-
 .surface-header-actions {
   min-width: 0;
   display: flex;
@@ -275,34 +277,34 @@ body.map-sheet-dragging {
   gap: var(--design-button-gap);
 }
 
-.surface-tabs .ui-tab::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  bottom: var(--ui-surface-tab-indicator-bottom);
-  width: var(--ui-surface-tab-indicator-width);
-  height: var(--ui-surface-tab-indicator-height);
+/* Settings and the read-only inspector share header actions and keyboard focus. */
+.viewer-window-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-3);
+  padding: var(--ui-space-6) var(--viewer-panel-inset) var(--ui-space-5);
+}
+.viewer-window-header .ui-surface-title {
+  color: var(--viewer-ink);
+  font-size: var(--ui-font-title);
+  letter-spacing: -.025em;
+}
+.viewer-window-header .ui-icon-button {
+  background: var(--viewer-group);
   border-radius: var(--ui-radius-pill);
-  background: var(--accent);
-  opacity: 0;
-  transform: translateX(-50%) scaleX(.45);
-  transition: opacity .14s ease, transform .14s ease;
+  color: var(--viewer-ink);
 }
-
-.surface-tabs .ui-tab:hover {
-  background: transparent;
-  color: var(--text-strong);
+.viewer-window-header .ui-icon-button .ui-icon {
+  width: var(--viewer-tool-icon);
+  height: var(--viewer-tool-icon);
 }
-
-.surface-tabs .ui-tab:is(.active, [aria-selected="true"]) {
-  background: transparent;
-  color: var(--ui-surface-tab-active-color, var(--text-strong));
-  font-weight: var(--ui-weight-bold);
+@media (max-height: 28rem) {
+  .viewer-window-header { padding-block: var(--ui-space-2); }
 }
-
-.surface-tabs .ui-tab:is(.active, [aria-selected="true"])::after {
-  opacity: 1;
-  transform: translateX(-50%) scaleX(1);
+@media (hover: hover) {
+  .viewer-window-header .ui-icon-button:hover:not(:disabled) { background: var(--viewer-subtle); }
 }
 
 .surface-body-delegated {
@@ -336,11 +338,6 @@ body.map-sheet-dragging {
 
 .overlay-root > :where(:not(.ui-tooltip)) {
   pointer-events: auto;
-}
-
-[data-layout="mobile"] .workspace-surface > .surface-header {
-  border-bottom: 0;
-  padding-block: 0;
 }
 
 .ui-surface-title {

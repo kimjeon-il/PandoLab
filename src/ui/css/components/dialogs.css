@@ -11,6 +11,17 @@
 }
 
 .preferences-card {
+  --modal-card-bg: var(--viewer-solid);
+  --modal-card-border: var(--viewer-edge);
+  --modal-card-shadow: var(--viewer-shadow);
+  --modal-text: var(--viewer-ink);
+  --ui-radius-panel: var(--viewer-panel-radius);
+  --ui-radius-sheet: var(--viewer-panel-radius);
+  --ui-dialog-padding: 0;
+  --ui-dialog-padding-compact: 0;
+  --accent: var(--viewer-date);
+  --border-strong: var(--viewer-switch-off);
+  container: settings / inline-size;
   width: var(--preferences-card-width);
   max-height: calc(100dvh - var(--ui-dialog-edge) * 2);
   display: grid;
@@ -22,13 +33,12 @@
   min-height: 0;
   display: grid;
   align-content: start;
-  gap: var(--ui-space-4);
-  margin-top: var(--ui-space-4);
+  gap: var(--ui-space-6);
+  grid-template-columns: minmax(0, 1fr);
+  padding: var(--ui-space-1) var(--viewer-panel-inset) var(--ui-space-6);
   overflow-y: auto;
-}
-
-.preferences-actions-spacer {
-  flex: 1;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--ui-space-5);
 }
 
 :root[data-theme="light"] .field-group label {
@@ -129,12 +139,13 @@ body[data-layout="mobile"] .ui-dialog-header .icon-btn {
 .map-picker::backdrop { background: transparent; }
 
 .map-picker {
+  --ui-radius-panel: var(--viewer-popover-radius);
   position: fixed;
   --map-picker-width: min(var(--ui-menu-width), calc(100% - 2 * var(--ui-menu-screen-edge)));
-  --map-picker-top: calc(var(--map-picker-anchor-bottom) + var(--ui-menu-trigger-gap));
+  --map-picker-top: calc(var(--map-picker-anchor-bottom) + var(--ui-space-6));
   inset: var(--map-picker-top) auto auto clamp(var(--ui-menu-screen-edge), var(--map-picker-left), calc(100% - var(--map-picker-width) - var(--ui-menu-screen-edge)));
   margin: 0;
-  padding: 0;
+  padding: var(--ui-space-2);
   width: var(--map-picker-width);
   max-height: calc(100dvh - var(--map-picker-top) - var(--ui-menu-screen-edge));
   overflow-y: auto;
@@ -217,20 +228,94 @@ body[data-layout="mobile"] .ui-dialog-header .icon-btn {
   color: var(--modal-text);
 }
 
-/* Native <dialog> keeps its top-layer behavior; its form owns shared dialog chrome. */
-
-
-/* Map bounds picking is an interaction overlay, not another dialog skin. */
-
-/* Flat settings: no independent map/screen categories or nested View submenus. */
-.preferences-setting { min-height: var(--ui-control-height); }
-.preferences-setting.ui-choice-row { justify-content: space-between; }
-.preferences-setting-choices { display: grid; gap: var(--ui-space-2); }
-.preferences-option-group { display: flex; flex-wrap: wrap; gap: var(--ui-space-3); }
-.preferences-option-group .ui-choice-row { min-width: 70px; }
-.preferences-conditional-slot[hidden] { display: none !important; }
-.preferences-conditional { display: grid; gap: var(--ui-space-2); padding: var(--ui-space-2) 0; }
-.preferences-conditional > strong { font-weight: var(--ui-weight-semibold); }
-.preferences-conditional .layer-setting-hint { color: var(--muted); font-size: var(--ui-font-caption); line-height: var(--ui-line-normal); }
-.preferences-conditional .ui-choice-row { min-height: var(--ui-control-height); }
-.preferences-conditional #distributionLegend { max-height: 140px; overflow-y: auto; }
+.preferences-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ui-space-3);
+}
+.preferences-group > h3 {
+  padding-inline: var(--ui-space-1);
+  color: var(--viewer-secondary);
+}
+.preferences-options {
+  background: var(--viewer-group);
+  padding: var(--ui-space-1);
+  border-radius: var(--viewer-popover-radius);
+}
+.preferences-options .ui-choice-row {
+  min-height: max(var(--ui-control-height), var(--viewer-command));
+  font-size: var(--ui-font-body);
+  cursor: pointer;
+  color: var(--viewer-ink);
+  border-radius: var(--ui-radius-control);
+}
+.preferences-options .ui-toggle {
+  display: flex;
+  gap: var(--ui-space-4);
+  padding: var(--ui-space-1) var(--ui-space-5);
+}
+.preferences-options .ui-icon {
+  flex: none;
+  color: var(--viewer-symbol);
+  width: var(--viewer-search-icon);
+  height: var(--viewer-search-icon);
+}
+.preferences-options .ui-toggle > span { flex: 1; }
+.preferences-options .ui-toggle input { margin: 0; cursor: pointer; }
+.preferences-conditional {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ui-space-3);
+}
+.preferences-conditional > :not(.ui-toggle) {
+  margin-inline: var(--ui-space-5);
+  overflow-wrap: anywhere;
+}
+.distribution-legend { display: grid; gap: var(--ui-space-3); }
+.distribution-legend-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--ui-space-1) var(--ui-space-3);
+  align-items: baseline;
+}
+.distribution-legend-bar {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  height: var(--ui-space-3);
+  border-radius: var(--ui-radius-pill);
+}
+.preferences-conditional .layer-setting-hint {
+  color: var(--viewer-secondary);
+  font-size: var(--ui-font-caption);
+}
+.preferences-option-group { display: flex; flex-wrap: wrap; column-gap: var(--ui-space-3); }
+.preferences-themes > .ui-button,
+.preferences-footer > .ui-button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: var(--ui-space-2);
+}
+.preferences-footer {
+  border-top: var(--ui-border-width) solid var(--viewer-subtle);
+  padding: var(--ui-space-3) var(--viewer-panel-inset);
+}
+.preferences-footer .ui-button {
+  width: 100%;
+  color: var(--viewer-ink);
+  border-radius: var(--ui-radius-pill);
+}
+@media (hover: hover) {
+  .preferences-options .ui-toggle:hover,
+  .preferences-footer .ui-button:hover { background: var(--viewer-group); }
+}
+@media (max-width: 799px), (pointer: coarse) {
+  .preferences-card {
+    --viewer-panel-inset: var(--ui-space-6);
+    --ui-control-height: var(--ui-touch-height);
+    --ui-icon-control-size: var(--ui-icon-control-mobile-size);
+  }
+}
+@container settings (width < 19rem) {
+  .preferences-themes > .ui-button { flex-direction: column; gap: var(--ui-space-1); }
+}

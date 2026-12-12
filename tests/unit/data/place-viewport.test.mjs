@@ -75,7 +75,8 @@ test('inactive cities do not enter the Worker search or viewport candidate budge
 });
 
 test('city tiles carry capital periods through viewport reads without changing rank or zoom',async()=>{
- const capitalPeriods=[{countryId:'historical-country:fixture',fromDate:'1922-02-28',untilDateExclusive:'1922-04-01',source:'Fixture record'}];
+ const capitalPeriods=[{countryId:'state:fixture',role:'joint',functions:['legislative'],fromDate:'1922-02-28',untilDateExclusive:'1922-04-01',source:'Fixture record'},
+   {countryId:'state:fixture',role:'secondary',functions:[],fromMonth:'1922-04',untilYear:1924,source:'Second designation'}];
  const cities=[
   {source:'fixture',sourceId:'ordinary',name:'Ordinary',kind:'city',coordinates:[0,0],priority:70,minZoom:1.25},
   {source:'fixture',sourceId:'capital',name:'Capital',kind:'city',coordinates:[1,1],priority:70,minZoom:1.25,capitalPeriods},
@@ -95,6 +96,7 @@ test('city tiles carry capital periods through viewport reads without changing r
   assert.equal(visible.length,threshold<3.5?0:2);
  }
  assert.throws(()=>encodePlaceTile([{...cities[1],capitalPeriods:[{...capitalPeriods[0],fromDate:'1922-02-29'}]}]),/capital/i);
+ assert.throws(()=>encodePlaceTile([{...cities[1],capitalPeriods:[{...capitalPeriods[0],role:'unofficial'}]}]),/capital/i);
 });
 
 test('native camera bounds admit the centered city and reuse only overlapping place tiles',async()=>{

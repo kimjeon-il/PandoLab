@@ -1,7 +1,5 @@
 import { createMobileSheetPresentation } from './mobile-sheet-presentation.js';
 import { createWorkspaceLayoutDetector, isMobileWorkspaceLayout, readWorkspaceViewport, WORKSPACE_COARSE_POINTER } from './workspace-layout.js';
-import { createMenuPositionScheduler } from './menu-presentation.js';
-import { createSearchToolbarPresentation } from './search-toolbar-presentation.js';
 
 /** WorkspaceSurfaces: extracted application responsibility.
  * Dependencies are explicitly wired once by the composition modules.
@@ -22,19 +20,12 @@ export function createWorkspaceSurfaces() {
   let MOBILE_SHEET_IDS;
   let mobileSheetHistoryBackPending = false;
   let mobileViewportHeight;
-  let menuPositionScheduler;
-  let searchToolbarPresentation;
   let searchFocusFrame = 0;
   let searchComposing = false;
   function connect(ports) {
     if (dependencies) throw new Error('workspace-surfaces already connected');
     dependencies = ports;
   }
-
-
-
-
-
 
   function mobileSheetHistoryKind() {
     return window.history.state?.[MOBILE_SHEET_HISTORY_KEY] || null;
@@ -53,8 +44,6 @@ export function createWorkspaceSurfaces() {
     mobileSheetHistoryBackPending = true;
     window.history.back();
   }
-
-
 
   function syncVisibleViewport() {
     const app = (0, dependencies.platform.$)('app');
@@ -105,9 +94,7 @@ export function createWorkspaceSurfaces() {
     // A transient hidden sheet can blur an existing input in WebView2.
     if (app) app.dataset.layout = layoutMode;
     document.body.dataset.layout = layoutMode;
-    searchToolbarPresentation.sync();
     refreshMapSheetMetrics();
-    menuPositionScheduler.schedule();
     if (!initial && previous !== layoutMode) (0, dependencies.mapHostView.queueMapResize)('layout-mode-change');
     return previous !== layoutMode;
   }
@@ -122,27 +109,14 @@ export function createWorkspaceSurfaces() {
     } else {
       dependencies.domains.objectSearchController?.render(true);
     }
-    searchToolbarPresentation.sync();
     refreshMapSheetMetrics();
-    menuPositionScheduler.schedule();
     if (layoutMode !== 'wide') (0, dependencies.mapHostView.queueMapResize)('panel-layout');
     return view;
   }
 
-  function focusSurfaceTrigger(surface) {
-    const ids = { search: isMobile() ? 'map' : 'objectSearchBtn', details: 'map' };
-    const panelId = { search: 'objectSearchSurface', details:'objectDetailSurface' }[surface];
-    const rememberedTrigger = !isMobile()&&lastOverlayTrigger?.isConnected
-      && lastOverlayTrigger.getClientRects().length > 0
-      && lastOverlayTrigger.getAttribute('aria-controls') === panelId
-      ? lastOverlayTrigger
-      : null;
-    const trigger = rememberedTrigger || [(0, dependencies.platform.$)(ids[surface]),
-      lastOverlayTrigger,
-      (0, dependencies.platform.$)('map')].find(candidate => candidate?.getClientRects().length > 0);
-    trigger?.focus({ preventScroll: true });
+  function focusSurfaceTrigger() {
+    (0, dependencies.platform.$)('map').focus({preventScroll:true});
   }
-
 
   function closeActiveMobileSheet({ restoreFocus = false, syncHistory = true, panel:expected = null } = {}) {
     if (!isMobile() || !surfaceController.activeMobileSheet) return;
@@ -155,7 +129,7 @@ export function createWorkspaceSurfaces() {
     syncOverlayState();
     if (syncHistory) releaseMobileSheetHistory();
     if (pendingLayoutChange)applyLayoutMode();
-    if (restoreFocus) focusSurfaceTrigger(surface);
+    if (restoreFocus) focusSurfaceTrigger();
     if (restoreFocus) lastOverlayTrigger = null;
   }
 
@@ -210,7 +184,7 @@ export function createWorkspaceSurfaces() {
     syncOverlayState();
     if (mobileKind && syncHistory) releaseMobileSheetHistory();
     if (pendingLayoutChange)applyLayoutMode();
-    if (restoreFocus) focusSurfaceTrigger(surface);
+    if (restoreFocus) focusSurfaceTrigger();
     if (restoreFocus) lastOverlayTrigger = null;
   }
 
@@ -239,22 +213,6 @@ export function createWorkspaceSurfaces() {
 
     (surfaceController = (0, dependencies.surfaceFactories.createSurfaceController)({ getElement: dependencies.platform.$, getLayout: () => layoutMode, document }));
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     (MOBILE_SHEET_IDS = Object.freeze({details:'objectDetailSurface'}));
     mobileSheets = createMobileSheetPresentation({document, window, getElement:dependencies.platform.$, getLayout:() => layoutMode, panelIds:MOBILE_SHEET_IDS,
       onSync:syncOverlayState, onClose:closeActiveMobileSheet,
@@ -262,40 +220,20 @@ export function createWorkspaceSurfaces() {
       onLayoutChange:() => dependencies.mapHostView.queueMapResize('panel-layout'),
     });
 
-
-
-
-
-
-
-
-
     (mobileViewportHeight = () => window.visualViewport?.height || window.innerHeight);
 
-
-
-    menuPositionScheduler = createMenuPositionScheduler(() => searchToolbarPresentation.position());
-    searchToolbarPresentation = createSearchToolbarPresentation({
-      document,
-      panel: (0, dependencies.platform.$)('objectSearchSurface'),
-      toolbar: document.querySelector('.map-command-toolbar'),
-      slot: document.querySelector('.map-command-search'),
-      isOpen: () => surfaceController.isOpen('search'),
-      isMobile,
-      schedulePosition: () => menuPositionScheduler.schedule(),
-    });
     listen(dependencies.platform.$('objectSearchInput'),'compositionstart', () => { searchComposing = true; });
     listen(dependencies.platform.$('objectSearchInput'),'compositionend', () => {
       searchComposing = false;
       if (pendingLayoutChange) applyLayoutMode();
     });
     const searchInput = dependencies.platform.$('objectSearchInput');
-    const openDockedSearch = () => {
-      if (isMobile()&&!surfaceController.isOpen('details'))openSurface('search', {trigger:searchInput});
+    const openSearch = () => {
+      openSurface('search', {trigger:searchInput});
     };
-    listen(searchInput,'focus', openDockedSearch);
-    listen(searchInput,'click', openDockedSearch);
-    listen(window,'resize', () => {if (!applyLayoutMode())refreshMapSheetMetrics(); menuPositionScheduler.schedule();});
+    listen(searchInput,'focus', openSearch);
+    listen(searchInput,'click', openSearch);
+    listen(window,'resize', () => {if (!applyLayoutMode())refreshMapSheetMetrics();});
     listen(window,'orientationchange', () => {refreshMapSheetMetrics(); dependencies.mapHostView.queueMapResize('orientation-change');});
     listen(window,'popstate', event => {
       if (mobileSheetHistoryBackPending) {
@@ -314,15 +252,14 @@ export function createWorkspaceSurfaces() {
     });
     if (window.visualViewport)listen(window.visualViewport,'resize', () => {
       refreshMapSheetMetrics();
-      menuPositionScheduler.schedule();
     });
-    if (window.visualViewport)listen(window.visualViewport,'scroll', () => { refreshMapSheetMetrics(); menuPositionScheduler.schedule(); });
+    if (window.visualViewport)listen(window.visualViewport,'scroll', () => { refreshMapSheetMetrics(); });
   }
 
   return Object.freeze({
     connect,
     initializeWorkspaceSurfaces,
-    dispose() {listeners.forEach(remove => remove()); if (mobileSheets)mobileSheets.dispose(); if (menuPositionScheduler)menuPositionScheduler.cancel(); if (searchToolbarPresentation)searchToolbarPresentation.dispose(); cancelAnimationFrame(searchFocusFrame);},
+    dispose() {listeners.forEach(remove => remove()); if (mobileSheets)mobileSheets.dispose(); cancelAnimationFrame(searchFocusFrame);},
     get MOBILE_SHEET_IDS() { return MOBILE_SHEET_IDS; },
     get applyLayoutMode() { return applyLayoutMode; },
     get bindMobileSheetSurface() { return mobileSheets.bindMobileSheetSurface; },

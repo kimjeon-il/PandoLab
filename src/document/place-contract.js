@@ -49,15 +49,29 @@ export function placeNamePeriodBoundary(period, end = false) {
   return year === undefined ? null : String(year).padStart(4, '0') + '-01-01';
 }
 
-function normalizeCapitalPeriods(value) {
+export const CAPITAL_ROLES = Object.freeze(['capital', 'joint', 'secondary', 'temporary']);
+export const CAPITAL_FUNCTIONS = Object.freeze(['administrative', 'legislative', 'judicial', 'royal', 'constitutional']);
+
+// For an imprecise handover the incoming city is certain only at the
+// end of that month/year. Do not show it on an invented January 1.
+export function capitalActiveAtDate(period, date) {
+  const start = period.fromYear != null ? String(period.fromYear).padStart(4, '0') + '-12-31'
+    : placeNamePeriodBoundary(period);
+  const end = placeNamePeriodBoundary(period, true);
+  return date >= start && (!end || date < end);
+}
+
+export function normalizeCapitalPeriods(value) {
   if (value === undefined || (Array.isArray(value) && value.length === 0)) return EMPTY_CAPITAL_PERIODS;
-  if (!Array.isArray(value) || value.length > 32) throw new TypeError('Invalid place capital periods');
+  if (!Array.isArray(value)) throw new TypeError('Invalid place capital periods');
   return Object.freeze(value.map(period => {
-    const {countryId, fromDate, untilDateExclusive = null, source} = period ?? {};
-    if (typeof countryId !== 'string' || typeof source !== 'string' || !isExactPlaceDate(fromDate) || fromDate.startsWith('0000') ||
-        (untilDateExclusive !== null && (!isExactPlaceDate(untilDateExclusive) || untilDateExclusive <= fromDate)))
+    const {countryId, role, functions = [], source} = period ?? {};
+    if (typeof countryId !== 'string' || typeof source !== 'string' || !CAPITAL_ROLES.includes(role)
+        || !Array.isArray(functions) || functions.some(key => !CAPITAL_FUNCTIONS.includes(key))
+        || new Set(functions).size !== functions.length)
       throw new TypeError('Invalid place capital period');
-    return Object.freeze({countryId:text(countryId, 'capital country ID', 128, true), fromDate, untilDateExclusive,
+    return Object.freeze({countryId:text(countryId, 'capital country ID', 128, true), role,
+      functions:Object.freeze([...functions]), ...periodBoundaries(period, 'capital'),
       source:text(source, 'capital source', 512, true)});
   }));
 }
@@ -79,31 +93,37 @@ function normalizeNativeExtras(value, primary, field) {
   }));
 }
 
-function normalizeNameTimeline(value) {
-  if (value == null) return EMPTY_TIMELINE;
-  if (!Array.isArray(value) || value.length > PLACE_NAME_TRANSITION_LIMIT) throw new TypeError('Invalid place name timeline');
-  let previous = '';
-  return Object.freeze(value.map(entry => {
-    if (!entry || typeof entry !== 'object') throw new TypeError('Invalid place name transition');
+function periodBoundaries(entry, kind) {
     const boundaries = {};
     for (const [end, fields] of [
       [false, ['fromDate', 'fromMonth', 'fromYear']],
       [true, ['untilDateExclusive', 'untilMonthExclusive', 'untilYear']],
     ]) {
       const selected = fields.filter(field => Object.hasOwn(entry, field));
-      if (selected.length > 1 || (!end && !selected.length)) throw new TypeError('Invalid place name period precision');
+      if (selected.length > 1 || (!end && !selected.length)) throw new TypeError('Invalid place ' + kind + ' period precision');
       if (!selected.length) continue;
       const [field] = selected;
       const value = entry[field];
-      if ((field === fields[0] && !isExactPlaceDate(value))
+      if ((field === fields[0] && (!isExactPlaceDate(value) || value.startsWith('0000')))
         || (field === fields[1] && (typeof value !== 'string' || !/^\d{4}-(?:0[1-9]|1[0-2])$/u.test(value) || value.startsWith('0000')))
         || (field === fields[2] && (!Number.isInteger(value) || value < 1 || value > 9999)))
-        throw new TypeError('Invalid place name period boundary');
+        throw new TypeError('Invalid place ' + kind + ' period boundary');
       boundaries[field] = value;
     }
     const boundary = placeNamePeriodBoundary(boundaries);
     const until = placeNamePeriodBoundary(boundaries, true);
-    if (until && until <= boundary) throw new TypeError('Invalid place name period range');
+    if (until && until <= boundary) throw new TypeError('Invalid place ' + kind + ' period range');
+    return boundaries;
+}
+
+function normalizeNameTimeline(value) {
+  if (value == null) return EMPTY_TIMELINE;
+  if (!Array.isArray(value) || value.length > PLACE_NAME_TRANSITION_LIMIT) throw new TypeError('Invalid place name timeline');
+  let previous = '';
+  return Object.freeze(value.map(entry => {
+    if (!entry || typeof entry !== 'object') throw new TypeError('Invalid place name transition');
+    const boundaries = periodBoundaries(entry, 'name');
+    const boundary = placeNamePeriodBoundary(boundaries);
     if (boundary <= previous) throw new TypeError('Unordered place name timeline');
     previous = boundary;
     const names = {};

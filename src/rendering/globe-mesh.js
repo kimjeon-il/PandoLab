@@ -1,5 +1,8 @@
 export const GLOBE_MESH_MAGIC = 0x314d4750; // PGM1
 export const GLOBE_MESH_HEADER_BYTES = 16;
+// One byte per triangle only for water meshes. The three low bits mark
+// original polygon edges, never spatial chunk cuts or triangulation seams.
+export const GLOBE_MESH_SHORES = 0x80000000;
 const PACKED_GLOBE_MESH_MAGIC = 0x324d4750; // PGM2
 export const INDEXED_GLOBE_STROKE_MAGIC = 0x33534750; // PGS3
 export const INDEXED_GLOBE_STROKE_HEADER_BYTES = 20;
@@ -10,19 +13,25 @@ function meshLayout(buffer) {
   if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < GLOBE_MESH_HEADER_BYTES) invalidGlobeMesh();
   const header = new DataView(buffer);
   const magic = header.getUint32(0, true);
-  const count = header.getUint32(4, true), indexCount = header.getUint32(8, true), slotCount = header.getUint32(12, true);
+  const count = header.getUint32(4, true), indexCount = header.getUint32(8, true), slotFlags = header.getUint32(12, true);
+  const slotCount=slotFlags&~GLOBE_MESH_SHORES,shoreCount=slotFlags&GLOBE_MESH_SHORES?indexCount/3:0;
   const vectorWords = count * 3;
   const high = GLOBE_MESH_HEADER_BYTES, low = high + vectorWords * 4;
   const index = low + vectorWords * 4, slot = index + indexCount * 4;
   if (!count || !indexCount || indexCount % 3 || (slotCount !== 0 && slotCount !== count) ||
-      slot + slotCount * 2 !== buffer.byteLength) invalidGlobeMesh();
-  return { magic, count, vectorWords, indexCount, slotCount, high, low, index, slot };
+      slot + slotCount * 2 + shoreCount !== buffer.byteLength) invalidGlobeMesh();
+  return { magic, count, vectorWords, indexCount, slotCount, high, low, index, slot, shoreCount };
 }
 
 function meshBufferWithMagic(source, magic) {
   const result = new ArrayBuffer(source.byteLength);
   new Uint8Array(result, 0, GLOBE_MESH_HEADER_BYTES).set(new Uint8Array(source, 0, GLOBE_MESH_HEADER_BYTES));
-  new DataView(result).setUint32(0, magic, true);
+  const header=new DataView(result);
+  header.setUint32(0, magic, true);
+  if(header.getUint32(12,true)&GLOBE_MESH_SHORES){
+    const start=source.byteLength-header.getUint32(8,true)/3;
+    new Uint8Array(result,start).set(new Uint8Array(source,start));
+  }
   return result;
 }
 
@@ -97,7 +106,14 @@ export function decodeGlobeMesh(buffer) {
   const indices = new Uint32Array(buffer, index, indexCount);
   const slots = new Uint16Array(buffer, slot, slotCount);
   if (magic === GLOBE_MESH_MAGIC) for (const vertex of indices) if (vertex >= count) invalidGlobeMesh();
-  return Object.freeze({ positions, residuals, indices, slots });
+  if(!layout.shoreCount)return Object.freeze({ positions, residuals, indices, slots });
+  const shores=new Uint8Array(buffer,slot+slotCount*2,layout.shoreCount);
+  let shoreCount=0;
+  for(const bits of shores){
+    if(bits>7)invalidGlobeMesh();
+    shoreCount+=(bits&1)+((bits>>1)&1)+(bits>>2);
+  }
+  return Object.freeze({positions,residuals,indices,slots,shores,shoreCount});
 }
 
 /** Exact endpoint words and optional cumulative distance at each end of a dash segment. */

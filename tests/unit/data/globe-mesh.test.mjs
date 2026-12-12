@@ -43,6 +43,17 @@ test('prepared surface retains triangle slots and reconstructs the input vertice
   assert.throws(() => encodeGlobeMesh({ coordinates, indices: Uint32Array.of(0, 1, 3), slots }), /Invalid globe mesh/);
 });
 
+test('a lake split through a diagonal outlines only its original four shores',()=>{
+  const mesh=encodeGlobeMesh({coordinates:Float64Array.of(0,0,1,0,1,1,0,1),
+    indices:Uint32Array.of(0,1,2,0,2,3),slots:Uint16Array.of(5,5,5,5)});
+  const boundaryIndices=Uint32Array.of(0,1,1,2,2,3,3,0);
+  const chunks=[...globeAssets.globeMeshChunks(mesh,{maxTriangles:1,boundaryIndices})];
+  assert.equal(chunks.length,2);
+  const shores=chunks.map(({buffer})=>decodeGlobeMesh(packGlobeMesh(buffer)));
+  assert.deepEqual(shores.map(row=>row.shoreCount),[2,2]);
+  assert.deepEqual(shores.map(row=>row.shores[0]).sort(),[3,6]);
+});
+
 test('packed land and territory restore the original buffer and reject invalid indices', () => {
   const coordinates=Float64Array.from({length:520},(_,i)=>i%2?89.999957:(i%4?179.999997:-179.999991)+i*1e-9);
   const indices=Uint32Array.of(0,259,2,259,256,0);

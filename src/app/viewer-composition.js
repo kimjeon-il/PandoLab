@@ -29,7 +29,6 @@ import { createViewerMap } from './viewer-map.js';
 import { createViewerInitialPresentation } from './viewer-initial-presentation.js';
 import { createViewerPostPresentation } from './viewer-post-presentation.js';
 import { createViewerTimelineComposition } from './viewer-timeline-composition.js';
-import { createViewerInspectorController } from '../ui/inspector/viewer-inspector-controller.js';
 import { createMapSettings } from '../ui/app-map-settings.js';
 import { layerStyle } from '../ui/layer-presentation.js';
 import { DISTRIBUTION_RENDER_MODES } from '../document/distribution-model.js';
@@ -56,6 +55,7 @@ export async function composeViewer({ meta }) {
   let map, previousView, projectClock, syncStatus, preferencesDialog, presentedMonth = null;
   const inspectParams = new URLSearchParams(window.location.search);
   const debugEnabled = inspectParams.get('debug')==='1';
+  const inspector = debugEnabled ? await import('../ui/inspector/viewer-inspector-controller.js') : null;
   let inspectorController = null, objectDetailsPanel = null;
   const initialPresentation = createViewerInitialPresentation({onPresented:() => {
     get('viewer').dataset.initialLoading = 'false';
@@ -166,6 +166,7 @@ export async function composeViewer({ meta }) {
   objectDetailsPanel = createObjectDetailsPanel({
     document, surfaces,
     displayInfo:ref => map.objectQuery.objectDisplayInfo(ref),
+    loadCapitals:id => map.capitals(id),
     relations:ref => {
       const repository = map.entityRepository;
       const month = activeSession.commandOwner.state().timelineCursor;
@@ -175,6 +176,7 @@ export async function composeViewer({ meta }) {
       const affiliationType = affiliationTypeAt(metadata, month);
       const lessee = affiliationType==='조차지'&&metadata?.builtinSubunit?.lesseeCountryId;
       return {
+        capitalMonth:projectDomain.activeProject()?.source==='builtin'?month:null,
         parentName:parent?objectInfo(parent.id).name:'',
         affiliationType,
         affiliationSubjectName:lessee?objectInfo(lessee).name:'',
@@ -192,7 +194,9 @@ export async function composeViewer({ meta }) {
       const ref = normalizeObjectRef({domain:'territorial', type:'entity', id});
       return selectionDomain.setHover(entered?ref:null, {source:'details', expectedKey:entered?'':ref.key, isCurrent});
     },
-    onError:(error, operation) => operation==='hover'
+    onError:(error, operation) => operation==='capitals'
+      ?report(error,'수도 이력을 불러오지 못했습니다.','PL-PLACE-CAPITALS')
+      :operation==='hover'
       ?report(error,'소속 객체를 강조하지 못했습니다.','PL-OBJECT-DETAIL-HOVER')
       :report(error,'소속 객체를 선택하지 못했습니다.','PL-OBJECT-DETAIL-SELECTION'),
   });
@@ -210,37 +214,37 @@ export async function composeViewer({ meta }) {
   map.ready.then(syncResetView)
     .catch (error => report(error,'지도 보기 설정을 연결하지 못했습니다.','PL-WORKSPACE-WRITE-001'));
   disposables.push(map);
-  // One read-only inspector lifecycle for desktop, mobile, URL and keyboard.
-  // The evidence UI remains an on-demand dynamic module, never a Viewer boot
-  // dependency or a second document/selection owner.
-  inspectorController = createViewerInspectorController({
-    document, window, readOnly:viewerPolicy.readOnly,
-    inspectRequested:inspectParams.get('inspect')==='1',
-    debugEnabled,
-    closeMobileSheets:() => { if (surfaces.isMobile()) surfaces.closeMobileSheets(); },
-    createPanel:async() => {
-      const {createViewerReviewPanel} = await import("../ui/inspector/viewer-review-panel.js");
-      const createHistory=debugEnabled
-        ?(await import("../ui/inspector/viewer-history-shapes.js")).createViewerHistoryShapes:null;
-      return createViewerReviewPanel({document, window, map, documentSession:activeSession,
-        isBuiltinMap:() => projectDomain.activeProject()?.source==='builtin', meta:runtimeContext.meta,
-        createHistory,
-        goToHistoryMonth:async(ref,month,isCurrent)=>{
-          if (projectDomain.isOpening())throw Error('지도를 여는 중입니다.');
-          const accepted=await projectClock.selectMonth(month);
-          if (accepted&&isCurrent())await map.objectQuery.focusObjectRef(ref,{announce:false});
-        },
-        readMonth:() => activeSession.commandOwner.state().timelineCursor,
-        notify:notifications.setActionStatus,
-        readDiagnostics:() => diagnostics.snapshot(),
-        readPerformance:() => typeof window.__PANDOLAB_PERFORMANCE_REPORT__==='function'
-          ?window.__PANDOLAB_PERFORMANCE_REPORT__():null,
-        onError:error => diagnostics.push({category:'e4-review-data',
-          errorCode:error?.code||'PL-E4-REVIEW', technicalMessage:error?.message||String(error)})});
-    },
-    onError:report,
-  });
-  disposables.push(inspectorController);
+  // Only a debug session binds inspector entry points. Load the review tools on first use.
+  if (inspector) {
+    inspectorController = inspector.createViewerInspectorController({
+      document, window, readOnly:viewerPolicy.readOnly,
+      inspectRequested:inspectParams.get('inspect')==='1',
+      closeMobileSheets:() => { if (surfaces.isMobile()) surfaces.closeMobileSheets(); },
+      createPanel:async() => {
+        const [{createViewerReviewPanel}, {createViewerHistoryShapes}] = await Promise.all([
+          import('../ui/inspector/viewer-review-panel.js'),
+          import('../ui/inspector/viewer-history-shapes.js'),
+        ]);
+        return createViewerReviewPanel({document, window, map, documentSession:activeSession,
+          isBuiltinMap:() => projectDomain.activeProject()?.source==='builtin', meta:runtimeContext.meta,
+          createHistory:createViewerHistoryShapes,
+          goToHistoryMonth:async(ref,month,isCurrent)=>{
+            if (projectDomain.isOpening())throw Error('지도를 여는 중입니다.');
+            const accepted=await projectClock.selectMonth(month);
+            if (accepted&&isCurrent())await map.objectQuery.focusObjectRef(ref,{announce:false});
+          },
+          readMonth:() => activeSession.commandOwner.state().timelineCursor,
+          notify:notifications.setActionStatus,
+          readDiagnostics:() => diagnostics.snapshot(),
+          readPerformance:() => typeof window.__PANDOLAB_PERFORMANCE_REPORT__==='function'
+            ?window.__PANDOLAB_PERFORMANCE_REPORT__():null,
+          onError:error => diagnostics.push({category:'e4-review-data',
+            errorCode:error?.code||'PL-E4-REVIEW', technicalMessage:error?.message||String(error)})});
+      },
+      onError:report,
+    });
+    disposables.push(inspectorController);
+  }
   // The catalog is indexed lazily on a dedicated Worker when search is first used.
   const objectSearchRuntime = createObjectSearchRuntime({
     assetUrl:path => runtimeContext.assetUrl(path),

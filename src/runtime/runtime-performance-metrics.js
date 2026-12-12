@@ -363,10 +363,10 @@ function installMobileSheetProbe(documentRef, globalObject, metrics) {
 
   const sheetTarget = target => {
     const handle = target?.closest?.('[data-sheet-handle]');
-    if (handle) return documentRef.getElementById(handle.dataset.sheetHandle) || handle.closest('.workspace-surface');
-    const header = target?.closest?.('.workspace-surface.ui-sheet > .surface-header');
+    if (handle) return documentRef.getElementById(handle.dataset.sheetHandle);
+    const header = target?.closest?.('.surface-details > .surface-header');
     if (!header || target.closest?.('button, input, textarea, select')) return null;
-    return header.closest('.workspace-surface');
+    return header.parentElement;
   };
 
   const finish = event => {

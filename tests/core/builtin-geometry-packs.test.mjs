@@ -11,6 +11,10 @@ import {buildBuiltinGeometryPacks,readResolvedBuiltinGeometry} from '../../scrip
 import {historicalWorldCases} from '../fixtures/historical-world-cases.mjs';
 import {compileBuiltinWorldCatalog,readBuiltinWorldFormalNames} from '../../tools/build/builtin-world-compiler.mjs';
 import {buildBuiltinWorldNamePublication} from '../../tools/build/build-builtin-world.mjs';
+import {buildBuiltinBoundaryStorage} from '../../tools/data/builtin-country-storage.mjs';
+import {factorBuiltinBoundaryArcs} from '../../tools/data/builtin-boundary-arc-storage.mjs';
+import {createBuiltinGeometryReader} from '../../tools/data/builtin-geometry-bytes.mjs';
+import {restoreBoundaryGeometry} from '../../src/data/builtin-boundary-arcs.js';
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const base='https://example.test/Pando/';
@@ -49,6 +53,61 @@ test('builtin startup geometry packs are deterministic and isolate a single chan
   assert.ok(first.receipt.packs.length>1);
   assert.equal(first.receipt.packs.filter(pack=>!next.assets.has(pack.url)).length,1);
   assert.equal(first.receipt.packs.flatMap(pack=>pack.members).length,world.index.geometryAssets.length);
+});
+
+test('builtin boundary arcs share reversed edges and only store newly changed edges',async()=>{
+  const world=fixture(),selected=['CAN','FRA'];
+  const geometry=(edge=1)=>({type:'MultiPolygon',coordinates:[
+    [[[0,0],[1,0],[1,1],[0,edge],[0,0]],[[.2,.2],[.2,.4],[.4,.2],[.2,.2]]],
+    [[[4,0],[5,0],[4,1],[4,0]]],
+  ]});
+  const replace=(index,at,shape,files,newline)=>{
+    const source=Buffer.from(JSON.stringify(shape)+(newline?'\n':''));
+    const stored=gzipSync(source),sha256=hash(stored),file=`geometries/sha256-${sha256}.json.gz`;
+    const {id,version}=index.geometryAssets[at];
+    index.geometryAssets[at]={id,version,type:shape.type,file,encoding:'gzip',sha256,
+      contentSha256:hash(source),compressedBytes:stored.length,decodedBytes:source.length};
+    files.set(file,stored);
+    return source;
+  };
+  const before=replace(world.index,0,geometry(),world.files,true);
+  const peer=replace(world.index,1,{coordinates:[[[1,1],[1,0],[2,0],[2,1],[1,1]]],type:'Polygon'},world.files,false);
+  const {index,files,verification}=buildBuiltinBoundaryStorage({
+    previousIndex:world.index,entityIds:selected,read:file=>world.files.get(file),
+  });
+  assert.equal(verification.reusedEdges,1);
+  assert.deepEqual(index.readIndex,world.index.readIndex);
+  assert.deepEqual(index.geometryAssets.slice(2),world.index.geometryAssets.slice(2));
+  const [first,second]=index.geometryAssets;
+  const recipe=asset=>JSON.parse(gunzipSync(files.get(asset.file)));
+  const left=recipe(first),right=recipe(second);
+  const sharedRight=right.polygons[0][0][0];
+  assert.equal(left.packs[0],right.packs[sharedRight[0]]);
+  assert.deepEqual(sharedRight,[0,0,2,1]);
+  const invalid=structuredClone(right);
+  invalid.polygons[0][0][0]=[0,0,1,2];
+  const pack=JSON.parse(gunzipSync(files.get(second.arcPacks[0].file)));
+  assert.throws(()=>restoreBoundaryGeometry(Buffer.from(JSON.stringify(invalid)),second,[pack]),/Discontinuous/);
+
+  const manifest=files.get('index.json'),requests=[];
+  const loader=createBuiltinWorldLoader({manifestUrl:base+indexPath,
+    manifestSpec:{sha256:hash(manifest),encoding:'identity',compressedBytes:manifest.length,decodedBytes:manifest.length},
+    dataRevision:'test-arcs',referenceOnlyGeometry:true,assetRoot:base,cacheStorage:null,fetchFn:async url=>{
+      const path=new URL(url).pathname.replace('/Pando/','');
+      requests.push(path);
+      return new Response(path===indexPath?manifest:files.get(path.slice('assets/data/builtin-world/'.length)));
+    }});
+  const loaded=await loader.loadGeometryResources([first,second]);
+  assert.deepEqual(loaded.map(row=>Buffer.from(row.source)),[before,peer]);
+  assert.equal(requests.filter(path=>path.includes('/boundary-arcs/')).length,1);
+
+  const next=structuredClone(index),delta=new Map(),updated=replace(next,0,geometry(2),delta,true);
+  const change=factorBuiltinBoundaryArcs({index:next,previousIndex:index,entityIds:selected,files:delta,read:file=>files.get(file)});
+  assert.deepEqual(change,{converted:1,newEdges:2,reusedEdges:8});
+  assert.deepEqual(next.geometryAssets[1],second);
+  assert.equal([...delta.keys()].filter(file=>file.startsWith('boundary-arcs/')).length,1);
+  const read=createBuiltinGeometryReader(file=>delta.get(file)??files.get(file));
+  assert.deepEqual(read(next.geometryAssets[0]),updated);
 });
 
 const formalNameEvidence = (entityId,ko,validFrom,options={})=>{
@@ -154,7 +213,7 @@ test('current boundary seeds retain the exact selected shapes and reject corrupt
  assert.equal(Object.keys(pastSeed.signatures).length,7);
  assert.deepEqual(Object.keys(past.labelAnchors),Object.keys(pastSeed.signatures));
  assert.equal(Object.hasOwn(past.labelAnchors,'CAN'),false);
- assert.throws(()=>buildSeed({...options,algorithmSha256:'changed',readGeometryAssets:paths=>new Map(paths.map(path=>[path,Buffer.from('corrupt')]))}),/bytes differ/);
+ assert.throws(()=>buildSeed({...options,algorithmSha256:'changed',readGeometryAssets:paths=>new Map(paths.map(path=>[path,Buffer.from('corrupt')]))}),/Invalid builtin geometry stored bytes/);
 });
 
 test('builtin startup geometry verifies packs and recovers only unavailable or ineligible members',async()=>{

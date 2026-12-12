@@ -2,6 +2,8 @@ import '../../runtime/workers/worker-rpc-host.js';
 import { createGlobeDistanceWorkspace } from '../globe-label-sdf.js';
 import { GLOBE_LABEL_FONT_FAMILY, GLOBE_LABEL_WEIGHT_RANGE, createGlobeLabelRaster, globeLabelLineMetrics, globeLabelMetricsMatch } from '../globe-label-raster.js';
 
+import { fitGlobeLabelInk } from '../globe-label-fit.js';
+
 const rpc = self.PandoLabWorkerRpc;
 let fontUrl = null, fontCompatible = null, face = null, retryAt = 0;
 const retryDelayMs = 1000;
@@ -47,7 +49,7 @@ rpc.install({handlers:{
         }
         if (!(mask instanceof Uint8Array)||mask.length!==width*height)throw Error('Invalid label mask');
         const pixels = workspace.transform(mask, width, height, outlineRange);
-        results.push({key, width, height, pixels, ...(row.mask?{}:{workerRasterCompatible:compatible})});
+        results.push({key, width, height, pixels, fit:fitGlobeLabelInk(row,mask), ...(row.mask?{}:{workerRasterCompatible:compatible})});
         transfer.push(pixels.buffer);
       }
       context.throwIfCancelled(); return rpc.transferResult(results, transfer);

@@ -8,7 +8,7 @@ export function resolveMapPalette({state} = {}) {
   const base = {
     defaultLand:'#f1f1f1', baseLandAlpha:1,
     background:'#ffffff', ocean:country.colorVisible?'#c8dde6':'#ffffff',
-    border:'#515151', borderGpu:[81/255,81/255,81/255],
+    border:'#000000', borderGpu:[0,0,0],
     borderAlpha:country.boundaryVisible?1:0, borderWidth:country.boundaryWidth,
     lakeBoundaryVisible:lakes.boundaryVisible, lakeBoundaryWidth:lakes.boundaryWidth,
     labels:Object.freeze({text:'#1c2631', halo:'#ffffff', point:'#373b42', selection:'#315e9d'}),

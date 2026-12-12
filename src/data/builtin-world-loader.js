@@ -4,9 +4,10 @@ import { createBuiltinProjectSetup } from '../document/project-setup.js';
 import { normalizeTemporalInterval } from '../document/temporal.js';
 import { builtinGeometryKey as geometryKey, queryMonthEnd, resolveBuiltinWorldGeometry,
   selectBuiltinCountries, assembleBuiltinWorld } from './builtin-world-catalog.js';
-import { builtinCountryAssets, validateBuiltinReadIndex } from './builtin-country-files.js';
+import { builtinCountryAssets, builtinGeometryFiles, validateBuiltinReadIndex } from './builtin-country-files.js';
 import { PROJECT_SCHEMA_VERSION } from '../runtime/version-contract.js';
 import { resolveBuiltinGeometryPacks } from './builtin-geometry-pack-receipt.js';
+import { decodeBoundaryArcPack, restoreBoundaryGeometry } from './builtin-boundary-arcs.js';
 
 export { selectBuiltinCountries, assembleBuiltinWorld, resolveBuiltinWorldGeometry };
 
@@ -22,6 +23,8 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
   const assets = createStoredAssetLoader({...assetOptions, cachePolicy:'immutable'});
   let indexPromise, readMetadata, geometryAssetsByRef;
   const geometries = new Map(), pending = new Map(), geometryStates = new Map();
+  const arcPacks = new Map(), pendingArcPacks = new Map();
+  let retainedArcBytes = 0;
   let activeReads = 0, retainedSourceBytes = 0;
   const sourceBudget = 16*1024*1024;
   function rememberSource(key,value) {
@@ -70,11 +73,39 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
     const existing = pending.get(key);
     if (existing)return (await existing)??loadGeometry(asset);
     geometryStates.set(key,'loading');
-    const reading = limitedRead(() => assets.loadAsset({...asset, url:asset.file},
-      'builtin-world', asset.id,'국가 형상', buffer => decodeGeometryContent(buffer, asset)))
-      .then(({value}) => {rememberSource(key,value); return value;})
+    const reading = readGeometry(asset)
+      .then(value => {rememberSource(key,value); return value;})
       .catch (error => {geometryStates.set(key,'error'); throw error;});
     return trackPending(pending, key, reading);
+  }
+  async function readGeometry(asset) {
+    const [transport,...dependencies] = builtinGeometryFiles(asset);
+    const packs = await Promise.all(dependencies.map(loadArcPack));
+    const {value} = await limitedRead(() => assets.loadAsset({...transport, url:transport.file},
+      'builtin-world', asset.id,'국가 형상', bytes => decodeGeometryContent(
+        dependencies.length?restoreBoundaryGeometry(bytes,asset,packs):bytes,asset)));
+    return value;
+  }
+  function loadArcPack(spec) {
+    const key = spec.file, cached = arcPacks.get(key);
+    if (cached) {
+      arcPacks.delete(key); arcPacks.set(key,cached);
+      return cached.arcs;
+    }
+    const existing = pendingArcPacks.get(key);
+    if (existing)return existing;
+    const reading = limitedRead(() => assets.loadAsset({...spec,url:spec.file},
+      'builtin-world',spec.sha256,'공유 국경 좌표',decodeBoundaryArcPack)).then(({value})=>{
+        arcPacks.set(key,{arcs:value,bytes:spec.decodedBytes});
+        retainedArcBytes+=spec.decodedBytes;
+        while (retainedArcBytes>2*1024*1024) {
+          const oldest = arcPacks.keys().next().value;
+          retainedArcBytes-=arcPacks.get(oldest).bytes;
+          arcPacks.delete(oldest);
+        }
+        return value;
+      });
+    return trackPending(pendingArcPacks,key,reading);
   }
   async function decodeGeometryContent(buffer, asset) {
     const digest = await globalThis.crypto.subtle.digest('SHA-256', buffer);

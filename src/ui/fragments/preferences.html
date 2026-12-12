@@ -1,50 +1,60 @@
 <div id="preferencesModal" class="ui-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="preferencesTitle">
   <div class="ui-dialog-backdrop"></div>
   <section class="ui-dialog-card preferences-card">
-    <header class="ui-dialog-header"><h2 id="preferencesTitle">설정</h2></header>
+    <header class="viewer-window-header">
+      <h2 class="ui-surface-title" id="preferencesTitle">설정</h2>
+      <button id="preferencesCloseBtn" class="ui-button ui-icon-button" type="button" aria-label="설정 닫기" data-tooltip="닫기"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-close"/></svg></button>
+    </header>
     <div class="preferences-fields">
-      <label class="ui-choice-row ui-toggle preferences-setting"><span>객체 색상 표시</span><input id="preferencesObjectColorsInput" type="checkbox" checked /></label>
-      <label class="ui-choice-row ui-toggle preferences-setting"><span>정식 국명으로 표시</span><input id="preferencesFormalCountryNamesInput" type="checkbox" /></label>
-      <label class="ui-choice-row ui-toggle preferences-setting"><span>원어명 병기</span><input id="preferencesNativeNamesInput" type="checkbox" /></label>
-      <label class="ui-choice-row ui-toggle preferences-setting"><span>호수</span><input id="preferencesLakesInput" type="checkbox" checked /></label>
-      <div id="preferencesGenericSlot" class="preferences-conditional-slot" hidden>
-        <div class="preferences-conditional" role="group" aria-label="기타 객체">
-          <strong>기타 객체</strong>
-          <label class="ui-choice-row ui-toggle"><span>표시</span><input id="genericFeaturesVisible" type="checkbox" checked /></label>
+      <section class="preferences-group" aria-labelledby="preferencesMapTitle">
+        <h3 id="preferencesMapTitle" class="ui-section-heading">지도 표시</h3>
+        <div class="preferences-options">
+          <label class="ui-choice-row ui-toggle"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-palette"/></svg><span>객체 색상 표시</span><input id="preferencesObjectColorsInput" type="checkbox" checked /></label>
+          <label class="ui-choice-row ui-toggle"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-lake"/></svg><span>호수</span><input id="preferencesLakesInput" type="checkbox" checked /></label>
+          <label class="ui-choice-row ui-toggle"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-globe"/></svg><span>경위도선</span><input id="preferencesGraticuleInput" type="checkbox" checked /></label>
+          <label class="ui-choice-row ui-toggle"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-curve"/></svg><span>경계선 부드럽게</span><input id="preferencesSmoothLinesInput" type="checkbox" checked /></label>
         </div>
-      </div>
-      <div id="preferencesDistributionSlot" class="preferences-conditional-slot" hidden>
-        <div class="preferences-conditional" role="group" aria-label="분포">
-          <strong>분포</strong>
-          <label class="ui-choice-row ui-toggle"><span>표시</span><input id="distributionsVisible" type="checkbox" checked /></label>
-          <label class="ui-field field-group" for="preferencesDistributionBlendInput"><span>겹침 방식</span>
-            <select id="preferencesDistributionBlendInput"><option value="normal">일반</option><option value="multiply">곱하기</option></select>
-          </label>
-          <div class="preferences-option-group" role="radiogroup" aria-label="분포 표시 기준">
-            <label class="ui-choice-row"><input id="distributionOverlapRadio" type="radio" name="distributionLayerMode" value="overlap" checked /><span>여러 분포 겹쳐 보기</span></label>
-            <label class="ui-choice-row"><input id="distributionSingleRadio" type="radio" name="distributionLayerMode" value="single" /><span>분포 하나만 보기</span></label>
+      </section>
+      <section class="preferences-group" aria-labelledby="preferencesNamesTitle">
+        <h3 id="preferencesNamesTitle" class="ui-section-heading">이름 표시</h3>
+        <div class="preferences-options">
+          <label class="ui-choice-row ui-toggle"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-flag-outline"/></svg><span>정식 국명으로 표시</span><input id="preferencesFormalCountryNamesInput" type="checkbox" /></label>
+          <label class="ui-choice-row ui-toggle"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-language"/></svg><span>원어명 병기</span><input id="preferencesNativeNamesInput" type="checkbox" /></label>
+        </div>
+      </section>
+      <section id="preferencesLayers" class="preferences-group" aria-labelledby="preferencesLayersTitle" hidden>
+        <h3 id="preferencesLayersTitle" class="ui-section-heading">추가 레이어</h3>
+        <div class="preferences-options">
+          <label id="preferencesGenericSlot" class="ui-choice-row ui-toggle" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-territory"/></svg><span>기타 객체</span><input id="genericFeaturesVisible" type="checkbox" checked /></label>
+          <div id="preferencesDistributionSlot" class="preferences-conditional" hidden>
+            <label class="ui-choice-row ui-toggle"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-map"/></svg><span>분포</span><input id="distributionsVisible" type="checkbox" checked /></label>
+            <label class="ui-field field-group" for="preferencesDistributionBlendInput"><span>겹침 방식</span>
+              <select id="preferencesDistributionBlendInput"><option value="normal">일반</option><option value="multiply">곱하기</option></select>
+            </label>
+            <div class="preferences-option-group" role="radiogroup" aria-label="분포 표시 기준">
+              <label class="ui-choice-row"><input id="distributionOverlapRadio" type="radio" name="distributionLayerMode" value="overlap" checked /><span>여러 분포 겹쳐 보기</span></label>
+              <label class="ui-choice-row"><input id="distributionSingleRadio" type="radio" name="distributionLayerMode" value="single" /><span>분포 하나만 보기</span></label>
+            </div>
+            <label class="ui-field field-group" for="distributionActiveLayerInput" id="preferencesDistributionLayerRow"><span>표시 대상</span>
+              <select id="distributionActiveLayerInput"></select>
+            </label>
+            <div id="distributionLegend" class="distribution-legend" aria-label="분포 범례"></div>
+            <small id="distributionLayerModeHint" class="layer-setting-hint"></small>
+            <label class="ui-choice-row ui-toggle"><span>분포 경계</span><input id="distributionBoundaryVisibleInput" type="checkbox" checked /></label>
           </div>
-          <label class="ui-field field-group" for="distributionActiveLayerInput" id="preferencesDistributionLayerRow"><span>표시 대상</span>
-            <select id="distributionActiveLayerInput"></select>
-          </label>
-          <div id="distributionLegend" class="distribution-legend" aria-label="분포 범례"></div>
-          <small id="distributionLayerModeHint" class="layer-setting-hint"></small>
-          <label class="ui-choice-row ui-toggle"><span>분포 경계</span><input id="distributionBoundaryVisibleInput" type="checkbox" checked /></label>
         </div>
-      </div>
-      <label class="ui-choice-row ui-toggle preferences-setting"><span>경위도선</span><input id="preferencesGraticuleInput" type="checkbox" checked /></label>
-      <label class="ui-choice-row ui-toggle preferences-setting"><span>경계선 부드럽게</span><input id="preferencesSmoothLinesInput" type="checkbox" checked /></label>
-      <div class="preferences-setting preferences-theme" role="group" aria-labelledby="preferencesThemeTitle">
-        <strong id="preferencesThemeTitle">화면 테마</strong>
-        <input id="preferencesThemeInput" type="hidden" value="system" />
-        <div class="preferences-theme-swatches">
-          <button type="button" class="ui-button preferences-theme-chip" data-preference-theme="light" aria-label="라이트" data-tooltip="라이트" aria-pressed="false"></button>
-          <button type="button" class="ui-button preferences-theme-chip" data-preference-theme="dark" aria-label="다크" data-tooltip="다크" aria-pressed="false"></button>
-          <button type="button" class="ui-button preferences-theme-chip" data-preference-theme="system" aria-label="시스템" data-tooltip="시스템" aria-pressed="true"></button>
+      </section>
+      <section class="preferences-group" aria-labelledby="preferencesThemeTitle">
+        <h3 id="preferencesThemeTitle" class="ui-section-heading">화면 테마</h3>
+        <div class="ui-tabs viewer-segments preferences-themes" role="group" aria-labelledby="preferencesThemeTitle">
+          <button type="button" class="ui-button" data-preference-theme="light" aria-pressed="false"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-sun"/></svg>라이트</button>
+          <button type="button" class="ui-button" data-preference-theme="dark" aria-pressed="false"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-moon"/></svg>다크</button>
+          <button type="button" class="ui-button" data-preference-theme="system" aria-pressed="true"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-monitor"/></svg>시스템</button>
         </div>
-      </div>
+      </section>
     </div>
-    <div class="ui-dialog-actions"><button id="preferencesResetBtn" class="ui-button btn ghost" type="button">기본값 복원</button>
-      <span class="preferences-actions-spacer"></span><button id="preferencesCloseBtn" class="ui-button btn" type="button">닫기</button></div>
+    <footer class="preferences-footer">
+      <button id="preferencesResetBtn" class="ui-button" type="button"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-reset"/></svg>기본값 복원</button>
+    </footer>
   </section>
 </div>

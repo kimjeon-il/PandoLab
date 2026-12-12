@@ -125,7 +125,7 @@ test('a long country name waits for readable width and scales with the same shor
  const name={key:'name',coordinate:[0,0],area:.006,groupAreaKm2:250000,groupWidthKm:160,
    width:254,height:160,lineMetrics:[[68,0,56],[236,-4,228]]};
  const at=(zoom,label=name)=>placeGlobeLabels([label],createGlobeCamera({center:[0,0],zoom},viewport),viewport,new Set(['name']))[0];
- const width=.7*160*512/(2*Math.PI*6371);
+ const width=.5*160*512/(2*Math.PI*6371);
  const start=Math.log2((4*9.45+2*.53)/width);
  assert.equal(at(start-.0001),undefined);
  for(const step of [.0001,.5,1,4]){
@@ -133,8 +133,10 @@ test('a long country name waits for readable width and scales with the same shor
    assert.ok(Math.abs(row.unit*56-9.45*2**step)<1e-8);
    assert.ok(Math.abs((224+2*row.haloTexels)*row.unit-width*2**(start+step))<1e-8);
  }
- const short=at(3,{...name,lineMetrics:[name.lineMetrics[0]]});
- assert.ok(Math.abs(short.unit*56-(width*8-2*.53))<1e-8);
+ const shortStart=Math.log2((9.45+2*.53)/width);
+ const short=at(shortStart,{...name,lineMetrics:[name.lineMetrics[0]]});
+ assert.ok(Math.abs(short.unit*56-9.45)<1e-8);
+ assert.ok(Math.abs((56+2*short.haloTexels)*short.unit-width*2**shortStart)<1e-8);
 });
 
 test('a city can occupy the counter of a large name but cannot cover its strokes',async()=>{
@@ -235,6 +237,10 @@ test('SDF transform consumes a single-channel mask and preserves signed distance
  assert.equal(field.length,9);
  assert.ok(field[4]>127);assert.ok(field[0]<127);
  assert.equal(field[1],field[3]);assert.equal(field[5],field[7]);
+ // At high zoom an eight-direction approximation makes round halos faceted.
+ const dot=new Uint8Array(11*11);dot[60]=255;
+ const ring=distanceMask(dot,11,11,7);
+ assert.equal(ring[60+5],ring[60+3+4*11]);
 });
 
 test('label worker retries the same font after a transient failure and caches a verified mismatch',async t=>{
@@ -382,7 +388,8 @@ test('map label content uses the actual candidate limit and the certified capita
  const {rankPlaceLabelCandidates,selectPlaceLabelCandidates}=await import('../../../src/rendering/label-layout.js');
  const state={layerVisibility:{labels:true},labelSettings:{},timelineCursor:'1922-01'};
  const source={id:'builtin:place:fixture:capital',kind:'city',capitalPeriods:[
-  {countryId:'fixture',fromDate:'1922-02-28',untilDateExclusive:'1922-04-30'},
+  {countryId:'fixture',role:'temporary',fromDate:'1922-02-28',untilDateExclusive:'1922-04-30'},
+  {countryId:'fixture',role:'secondary',fromMonth:'1922-04',untilYear:1923},
  ]};
  const candidates=[{source,coordinate:[0,0],viewportVisible:true,rows:[{text:'수도'}]}];
  const months=[],limits=[];
@@ -396,7 +403,7 @@ test('map label content uses the actual candidate limit and the certified capita
   labels.refreshView({camera,view,limit});
   labels.update({surface,camera,view,fontReady:true,needed:true,activeSlots:new Set(),limit});
  }
- assert.deepEqual(months,['city','capital','city']);
+ assert.deepEqual(months,['city','capital','secondary']);
  assert.deepEqual(limits,[120,120,90]);
  const sample=[
   {key:'standby',priority:100,coordinate:[15,0]},

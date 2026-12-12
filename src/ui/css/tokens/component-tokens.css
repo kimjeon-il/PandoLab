@@ -11,10 +11,7 @@
   --object-search-color: #77818c;
   --toolbar-divider-height: 26px;
   --field-group-color: #aeb7c1;
-  --preferences-card-width: min(520px, calc(100vw - var(--ui-dialog-edge) * 2));
-  --ui-preferences-swatch-gap: 4px;
-  --ui-preferences-chip-size: 24px;
-  --ui-preferences-chip-size-mobile: 28px;
+  --preferences-card-width: min(28rem, calc(100vw - var(--ui-dialog-edge) * 2));
   --ui-mobile-floating-surface-size: calc(
     var(--ui-icon-control-mobile-size) +
     (var(--ui-space-1-5) * 2) +
@@ -56,5 +53,67 @@
   --object-chooser-max-height: min(360px, calc(100% - var(--ui-space-6)));
   --object-chooser-list-max-height: 300px;
   --object-actions-menu-width: min(168px, calc(100vw - var(--ui-popover-screen-edge) - var(--ui-popover-screen-edge)));
-  --mobile-bottom-bar-height: 22px;
+}
+
+/* Floating Viewer surfaces share one palette and measured edge offsets. */
+:root {
+  --viewer-solid: #17202c;
+  --viewer-face: rgb(23 32 44 / 94%);
+  --viewer-edge: rgb(255 255 255 / 19%);
+  --viewer-ink: #f0f6fa;
+  --viewer-secondary: #b6cad9;
+  --viewer-date: #d3eafa;
+  --viewer-date-ink: #17293b;
+  --viewer-symbol: #8dd4ec;
+  --viewer-shadow: 0 2px 6px rgb(16 34 55 / 8%), 0 12px 32px rgb(22 45 74 / 15%);
+  --viewer-subtle: color-mix(in srgb, var(--viewer-secondary) 16%, transparent);
+  --viewer-rule: color-mix(in srgb, var(--viewer-secondary) 32%, transparent);
+  --viewer-panel-radius: 1.75rem;
+  --viewer-popover-radius: 1.125rem;
+  --viewer-panel-inset: 1.375rem;
+  --viewer-panel-width: 17.5rem;
+  --viewer-review-width: 25rem;
+  --viewer-switch-off: color-mix(in srgb, var(--viewer-secondary) 68%, var(--viewer-solid));
+  --viewer-group: color-mix(in srgb, var(--viewer-secondary) 8%, transparent);
+  --viewer-action-hover: color-mix(in srgb, var(--viewer-date) 88%, var(--viewer-date-ink));
+  --viewer-action-pressed: color-mix(in srgb, var(--viewer-date) 80%, var(--viewer-date-ink));
+  --viewer-edge-gap: 1.625rem;
+  --viewer-search-width: 29.25rem;
+  --viewer-search-height: 3.75rem;
+  --viewer-time-height: 3.875rem;
+  --viewer-fit-size: 3.25rem;
+  --viewer-search-icon: 1.125rem;
+  --viewer-tool-icon: 1.375rem;
+  --viewer-command: 2.5rem;
+  --viewer-detail-height: 4.25rem;
+  --viewer-detail-title: 1.5rem;
+  --viewer-detail-flag-height: 6rem;
+  --viewer-detail-body-reserve: 15rem;
+  --viewer-compact-flag: 2.625rem;
+  --viewer-compact-title: var(--viewer-detail-title);
+  --viewer-sheet-handle: 2.5rem;
+  --viewer-label: .9375rem;
+  --viewer-date-size: 1.125rem;
+  --viewer-time-width: 20.5rem;
+}
+:root[data-theme="light"] {
+  --viewer-solid: #fbfdff;
+  --viewer-face: rgb(251 253 255 / 91%);
+  --viewer-edge: rgb(255 255 255 / 95%);
+  --viewer-ink: #162332;
+  --viewer-secondary: #526879;
+  --viewer-date: #193348;
+  --viewer-date-ink: #fff;
+  --viewer-symbol: #136480;
+}
+.viewer-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) {
+  --viewer-edge-gap: var(--ui-space-6);
+  --viewer-search-height: var(--ui-viewer-map-bar-height);
+  --viewer-time-height: var(--ui-viewer-map-bar-height);
+  --viewer-fit-size: 2.875rem;
+  --viewer-date-size: 1.0625rem;
+  --viewer-panel-inset: var(--ui-space-6);
+  --viewer-panel-radius: 1.5rem;
+  --viewer-compact-title: 1.25rem;
+  --viewer-compact-flag: 2.125rem;
 }

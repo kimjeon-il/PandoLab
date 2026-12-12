@@ -1,104 +1,59 @@
-/* Canonical components / topbar. */
-
-.app-root .topbar {
-  min-width: 0;
-  min-height: var(--design-topbar-height);
-  height: var(--ui-shell-topbar-height);
+/* The map picker and search share the same floating header on every layout. */
+.topbar {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
-  gap: var(--ui-space-2);
-  padding: 0 max(var(--ui-space-3), env(safe-area-inset-right)) 0 max(var(--ui-space-3), env(safe-area-inset-left));
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-topbar);
-  z-index: 20;
+  min-height: var(--viewer-search-height);
+  gap: var(--ui-space-3);
+  padding-inline: var(--ui-space-5);
+  border-radius: var(--ui-radius-pill);
 }
-
-.app-root .topbar-history {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  flex: 0 0 auto;
-  gap: var(--ui-space-1);
-}
-
-.app-root .topbar-actions {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  flex: 0 0 auto;
-  gap: var(--ui-space-1);
-}
-
-.app-root .topbar-actions:first-child { flex: 0 1 auto; }
-
-.app-root .topbar-actions--end {
-  margin-inline-start: auto;
-}
-
-.ui-button.map-picker-trigger {
+.topbar .topbar-command {
+  flex: none;
   display: inline-flex;
   align-items: center;
-  gap: var(--ui-space-2);
-  min-width: 0;
-  max-width: var(--ui-menu-width);
+  justify-content: center;
+  min-width: var(--viewer-command);
+  min-height: var(--viewer-command);
+  border-radius: var(--ui-radius-pill);
 }
-
-.map-picker-trigger .ui-icon { flex: none; }
+.topbar .topbar-command .ui-icon {
+  width: var(--viewer-tool-icon);
+  height: var(--viewer-tool-icon);
+}
+.topbar .map-picker-trigger {
+  flex: 0 1 auto;
+  gap: var(--ui-space-3);
+  min-width: 0;
+  max-width: 46%;
+  padding-inline: var(--ui-space-3);
+  font-size: var(--ui-font-title);
+  font-weight: var(--ui-weight-semibold);
+  letter-spacing: -.025em;
+}
 .map-picker-trigger .map-picker-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.app-root .topbar .topbar-command {
-  --topbar-command-background: transparent;
-  min-width: 0;
-  min-height: var(--ui-control-height);
-  height: auto;
-  padding: 0 var(--ui-space-3);
-  border: 0;
-  border-radius: var(--ui-radius-control);
-  background: var(--topbar-command-background);
-  color: var(--text-soft);
-  font-size: var(--ui-font-body);
-  font-weight: var(--ui-weight-medium);
-  white-space: nowrap;
+.topbar .map-picker-trigger .ui-icon:first-child { color: var(--viewer-symbol); }
+.topbar .map-picker-trigger .ui-icon:last-child {
+  width: var(--ui-icon-size);
+  height: var(--ui-icon-size);
 }
-
-.app-root .topbar .topbar-command:hover:not(:disabled) {
-  --topbar-command-background: var(--ui-button-subtle-hover);
-  color: var(--text-strong);
+.topbar-command[aria-expanded="true"] { background: var(--viewer-subtle); }
+@media (hover: hover) {
+  .topbar .topbar-command:hover:not(:disabled) { background: var(--viewer-subtle); }
 }
-
-.app-root .topbar .topbar-command:is([aria-expanded="true"], .sheet-open):not(:disabled) {
-  --topbar-command-background: var(--ui-button-selected);
-  color: var(--accent);
+.viewer-root:is([data-layout="mobile"],[data-layout="phone-landscape"]) .topbar {
+  gap: var(--ui-space-1);
+  padding-inline: var(--ui-space-3);
 }
-
-.app-root .topbar .topbar-command:active:not(:disabled) {
-  --topbar-command-background: var(--ui-control-bg-pressed);
-}
-
-
-.app-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) {
-  --ui-shell-topbar-height: calc(var(--design-topbar-height) + env(safe-area-inset-top));
-}
-
-.app-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) .topbar {
-  padding-block-start: env(safe-area-inset-top);
-  padding-inline: max(var(--ui-space-2), env(safe-area-inset-left)) max(var(--ui-space-2), env(safe-area-inset-right));
-}
-
-.app-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) .topbar-command {
-  min-width: var(--ui-touch-height);
+.viewer-root:is([data-layout="mobile"],[data-layout="phone-landscape"]) .map-picker-trigger {
+  font-size: var(--viewer-label);
+  gap: var(--ui-space-1);
   min-height: var(--ui-touch-height);
-  padding-inline: var(--ui-space-2);
 }
-
-[data-layout="wide"] .workspace {
-  --projection-safe-left: 0px;
-  --map-safe-left: 0px;
-  --map-safe-right: 0px;
+@media (max-width: 372px) {
+  .topbar .map-picker-trigger .ui-icon:first-child { display: none; }
 }

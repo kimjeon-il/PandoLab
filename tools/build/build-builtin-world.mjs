@@ -45,7 +45,7 @@ export function recordBuiltinWorldInputs(index,sourceRevisions,view,policy){
 function loadFormalNamesForProject(generation){
  return readBuiltinWorldFormalNames(JSON.parse(readLibraryDataFile(generation.source('formalCountryNames'))));
 }
-export function buildBuiltinWorldPublication({input=null,previousIndex=null,policyFile=new URL("../../assets/data/historical-world/policy.json",import.meta.url)}={}){
+export function buildBuiltinWorldPublication({input=null,previousIndex=null,readPreviousGeometry=null,policyFile=new URL("../../assets/data/historical-world/policy.json",import.meta.url)}={}){
  const policy=input?.policy||JSON.parse(fs.readFileSync(policyFile));
  // Explicit entities/readSource are caller-verified inputs (for example, an
  // already verified scoped authoring batch). Default readers verify stored chunks.
@@ -65,7 +65,7 @@ export function buildBuiltinWorldPublication({input=null,previousIndex=null,poli
  const files=encodeBuiltinCountries(index,countries,new Map());
  recordBuiltinWorldInputs(index,input?.sourceIndex?Object.fromEntries(input.sourceIndex.entities.filter(row=>!['river','lake'].includes(row.entityType)).map(row=>[row.entityId,row.sha256])):
   Object.fromEntries(entities.map(row=>[row.entityId,sha(JSON.stringify(row))])),view,policy);
- finalizeBuiltinWorldFiles(index,files,{previousIndex});
+ finalizeBuiltinWorldFiles(index,files,{previousIndex,readPreviousGeometry});
  files.set('coverage-report.json',Buffer.from(JSON.stringify(coverageReport)+'\n'));
  return files;
 }
@@ -632,7 +632,7 @@ async function main(){
    files=buildBuiltinWorldNamePublication({entityIds:ids,sourceIndex,previousIndex:index,readSource:selectedRead,formalNames,readCountry:file=>fs.readFileSync(path.join(output,file)),
     readPreviousSource:id=>normalizeTerritorialLibraryEntity(decodeTerritorialSource(JSON.parse(decodeArchiveEntry(checkout,archive.files[`${generation.source('territorialSourceRoot')}/countries/${entityFileName(id)}`],config.revision)),file=>decodeArchiveEntry(checkout,archive.files[generation.source('territorialSourceRoot')+'/'+file],config.revision)))});
    console.log(`Name-only generation: ${ids.length} selected source; geometry and coverage reused without recomputation.`);
- }else files=buildBuiltinWorldPublication({previousIndex:index,input:{sourceIndex,entities:readTerritorialSources(sourceRoot,{sourceIndex,chunkRoot:path.dirname(sourceIndexAbsolute)}),
+ }else files=buildBuiltinWorldPublication({previousIndex:index,readPreviousGeometry:file=>fs.readFileSync(path.join(output,file)),input:{sourceIndex,entities:readTerritorialSources(sourceRoot,{sourceIndex,chunkRoot:path.dirname(sourceIndexAbsolute)}),
    policy:selectedPolicy,displayPolicy:selectedDisplayPolicy,formalNames}});
  writeBuiltinWorldPublication(files,output,{check,retirementInputs});
  console.log(`Builtin world: ${JSON.parse(files.get('index.json')).entities.length} country references; ${[...files.keys()].filter(file=>file.startsWith('countries/')||file.startsWith('country-parts/')).length} bounded files emitted; ${[...files.values()].reduce((n,b)=>n+b.length,0)} output bytes; no aggregate transport`);

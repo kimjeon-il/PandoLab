@@ -41,6 +41,10 @@ Read [development policy](docs/policies/development.md#브랜치와-작업공간
 - Do not back up disposable caches before deleting them. Do not create full
   repository, data or build copies per task. Reuse permanent worktrees, fixed
   build directories, dependencies and valid incremental caches.
+- Apply the [generated-output lifecycle](docs/policies/development.md#도구와-생성물)
+  to local one-off scripts under .library-data as well as shared generators.
+  Use the paired library's GIS storage helpers for temporary extractions and
+  review outputs. Keep current inputs, ongoing reviews and unique evidence.
 - Keep library archive contents in the shared Git object store. Check out
   metadata only for archive blobs. Full report originals live once in the shared library root reports/; hydrate only requested alternate editions.
   Do not expand all archive blobs or reports in every worktree. An unhydrated

@@ -1,7 +1,9 @@
 import {createHash} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
-import {BUILTIN_COUNTRY_MAX_STORED_BYTES,builtinCountryFileSpecs,builtinCountryAssets,builtinGeometryAssets,materializeBuiltinCountry,compileBuiltinReadIndex} from "../../src/data/builtin-country-files.js";
+import {BUILTIN_COUNTRY_MAX_STORED_BYTES,builtinCountryFileSpecs,builtinCountryAssets,builtinGeometryAssets,builtinGeometryFiles,materializeBuiltinCountry,compileBuiltinReadIndex} from "../../src/data/builtin-country-files.js";
 import {packLibraryGzip} from './library-archive.mjs';
+import {createBuiltinGeometryReader} from './builtin-geometry-bytes.mjs';
+import {factorBuiltinBoundaryArcs} from './builtin-boundary-arc-storage.mjs';
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const fields=['entityId','file','encoding','sha256','compressedBytes','decodedBytes'];
 const same=(a,b)=>a&&b&&['encoding','sha256','compressedBytes','decodedBytes'].every(key=>a[key]===b[key]);
@@ -53,13 +55,10 @@ export function readBuiltinCountry(entry,index,read){
  const descriptor=JSON.parse(decoded);
  if(JSON.stringify(descriptor.geometryRefs)!==JSON.stringify(entry.geometryRefs))throw Error('Builtin descriptor geometry manifest mismatch');
  const all=new Map(builtinGeometryAssets(index).map(asset=>[refKey(asset),asset])),geometries=new Map();
+ const readGeometry=createBuiltinGeometryReader(read);
  for(const ref of descriptor.geometryRefs){
   const asset=all.get(refKey(ref));if(!asset)throw Error('Missing builtin geometry descriptor');
-  const stored=read(asset.file);
-  if(!Buffer.isBuffer(stored)||stored.length!==asset.compressedBytes||hash(stored)!==asset.sha256)throw Error('Invalid builtin geometry stored bytes');
-  const bytes=gunzipSync(stored,{maxOutputLength:asset.decodedBytes+1});
-  if(bytes.length!==asset.decodedBytes||hash(bytes)!==asset.contentSha256)throw Error('Invalid builtin geometry content bytes');
-  geometries.set(refKey(ref),JSON.parse(bytes));
+  geometries.set(refKey(ref),JSON.parse(readGeometry(asset)));
  }
  return materializeBuiltinCountry(descriptor,geometries);
 }
@@ -76,14 +75,20 @@ export function readBuiltinCountryStoredBytes(entry,read){
 }
 /** Full output or a delta over the pinned publication. Only supplied countries
  * are split. Unchanged countries and parts stay references and are never read. */
-export function finalizeBuiltinWorldFiles(index,files,{previousIndex=null}={}){
+export function finalizeBuiltinWorldFiles(index,files,{previousIndex=null,readPreviousGeometry=null}={}){
  if(index?.schema!=='pandolab-builtin-world'||index.schemaVersion!==2||!Array.isArray(index.entities)||!(files instanceof Map))throw Error('Invalid builtin publication');
  if(previousIndex&&(previousIndex.schema!==index.schema||previousIndex.schemaVersion!==2||!Array.isArray(previousIndex.entities)))throw Error('Invalid previous builtin publication');
+ if(previousIndex&&readPreviousGeometry){
+  const factored=new Set(previousIndex.geometryAssets.filter(asset=>asset.arcPacks).map(refKey));
+  const current=new Set(index.entities.map(entry=>entry.entityId));
+  const owners=previousIndex.entities.filter(entry=>current.has(entry.entityId)&&entry.geometryRefs.some(ref=>factored.has(refKey(ref))));
+  if(owners.length)factorBuiltinBoundaryArcs({index,previousIndex,files,read:readPreviousGeometry,entityIds:owners.map(entry=>entry.entityId)});
+ }
  const previous=new Map((previousIndex?.entities||[]).map(row=>[row.entityId,row]));
  if(previousIndex&&previous.size!==previousIndex.entities.length)throw Error('Duplicate previous builtin country');
  const priorFiles=new Map();
  for(const row of previous.values())for(const spec of row.parts||[row])priorFiles.set(spec.file,spec);
- for(const spec of previousIndex?.geometryAssets||[])priorFiles.set(spec.file,spec);
+ for(const spec of (previousIndex?.geometryAssets||[]).flatMap(builtinGeometryFiles))priorFiles.set(spec.file,spec);
  const descriptors=[];
  for(const entry of index.entities)if(files.has(entry.file)){
   const stored=files.get(entry.file);

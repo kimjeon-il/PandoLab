@@ -18,32 +18,18 @@ export function createSurfaceController({getElement, getLayout, document}) {
   }
   const isOpen = surface => activeSurface===surface;
   function render() {
-    const layout = getLayout(), mobile = isMobileWorkspaceLayout(layout);
+    const layout = getLayout();
+    const mobile = isMobileWorkspaceLayout(layout);
     for (const [surface, id] of Object.entries(panels)) {
       const panel = getElement(id), opened = isOpen(surface);
       if (!panel)throw new TypeError('Missing workspace surface: '+id);
-      const dockedSearch = mobile&&surface==='search'&&!isOpen('details');
-      panel.classList.toggle('mobile-open', opened&&layout!=='wide');
       panel.classList.toggle('surface-open', opened);
-      panel.classList.toggle('map-search-bar', dockedSearch);
-      if (dockedSearch) {
-        panel.setAttribute('role','search');
-        panel.removeAttribute('aria-modal');
-        panel.removeAttribute('aria-hidden');
-      }else if (mobile) {
-        panel.setAttribute('role','dialog');
-        panel.setAttribute('aria-modal','false');
+      if (surface==='details') {
+        panel.inert = !opened;
         panel.setAttribute('aria-hidden', String(!opened));
-      }else {
-        for (const attribute of ['aria-hidden','role','aria-modal'])panel.removeAttribute(attribute);
       }
-      panel.inert = !opened&&!dockedSearch;
     }
-    for (const id of ['objectSearchBtn','mobileSearchBtn']) {
-      const trigger = getElement(id);
-      trigger?.classList.toggle('sheet-open', isOpen('search'));
-      trigger?.setAttribute('aria-expanded', String(isOpen('search')));
-    }
+    getElement('timelineControls').inert = layout==='mobile' && isOpen('details');
     document.body.classList.toggle('map-sheet-open', mobile&&!!activeMobileSheet);
     return {searchOpen:isOpen('search'), detailsOpen:isOpen('details'), activeMobileSheet};
   }

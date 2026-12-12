@@ -173,7 +173,7 @@ function renderGeometryPair(document, geometries) {
 
 /** Overlay-only UI owner; does not own the map, Core document, or Git write access. */
 export function createViewerReviewPanel({document, window, map, documentSession, isBuiltinMap, meta = {}, onError = () => {}, notify = () => {},
-  readDiagnostics = () => [], readPerformance = () => null, readMonth = () =>'', createHistory = null, goToHistoryMonth} = {}) {
+  readDiagnostics = () => [], readPerformance = () => null, readMonth = () =>'', createHistory, goToHistoryMonth} = {}) {
   if (!document||!window||!map||typeof documentSession?.documentModel?.snapshot!=='function'||typeof isBuiltinMap!=='function')
     throw new TypeError('Review presentation requires the current read-only map and document session.');
   const get = id => document.getElementById(id);
@@ -206,23 +206,22 @@ export function createViewerReviewPanel({document, window, map, documentSession,
   let changesByEntity = new Map();
   const tabs = new Map([
     ['changes','reviewTabChanges','reviewChangePane'],
-    ...(createHistory?[['history','reviewTabHistory','reviewHistoryPane']]:[]),
+    ['history','reviewTabHistory','reviewHistoryPane'],
     ['map','reviewTabMap','reviewMapPane'],
     ['performance','reviewTabPerformance','reviewPerformancePane'],
     ['errors','reviewTabErrors','reviewErrorsPane'],
   ].map(([key,tab,pane])=>[key,{button:get(tab),pane:get(pane)}]));
   const tabKeys = [...tabs.keys()];
-  const history = createHistory?.({document,window,scroller:get('reviewScrollBody'),
+  const history = createHistory({document,window,scroller:get('reviewScrollBody'),
     source:map.historyGeometry,meta,isBuiltinMap,readMonth,
     readMapBounds:()=>map.renderer.projection.geographicBounds(),goToMonth:goToHistoryMonth,onError});
-  if(history)tabs.get('history').button.hidden=false;
   let activeTab = 'changes';
   const metricText = value => value===null||value===undefined||value===''?'미수집':
     typeof value==='boolean'?(value?'예':'아니요'):String(value);
   function metrics(id, rows) {
     const list = get(id); list.replaceChildren();
-    for (const [label, value] of rows) {
-      list.append(element(document,'dt','', label), element(document,'dd','', metricText(value)));
+    for (const [label, value, full = false] of rows) {
+      list.append(element(document,'dt',full?'viewer-review-full':'',label), element(document,'dd','',metricText(value)));
     }
   }
   function inspection() {
@@ -248,26 +247,33 @@ export function createViewerReviewPanel({document, window, map, documentSession,
         ['렌더링 차단', result.map.projectRenderBlocked]
       ]);
       metrics('reviewDataMetrics', [
-        ['지도 시점', result.data.month], ['자료 리비전', result.data.sourceRevision],
-        ['현재 표시 국가·영토 수', result.data.documentEntities], ['프로젝트 ID', result.data.projectId],
-        ['읽기 전용', result.data.readOnly], ['변경 검수 증거', result.data.reviewEvidence],
-        ['GIS 위상 검증', result.data.topologyValidation]
+        ['지도 시점', result.data.month], ['표시 국가·영토 수', result.data.documentEntities],
+        ['읽기 전용', result.data.readOnly], ['검수 자료', current?'불러옴':'미제공'],
+        ['GIS 위상 검증', result.data.topologyValidation, true],
+        ['자료 리비전', result.data.sourceRevision, true], ['프로젝트 ID', result.data.projectId, true]
       ]);
     }else if (activeTab==='performance') {
+      const milliseconds = value => value==null ? null : `${value} ms`;
       metrics('reviewPerformanceMetrics', [
-        ['성능 계측', result.performance.available?'활성':'미활성 · ?perf=1 필요'],
-        ['DOM 상호작용 가능(ms)', result.performance.domInteractiveMs],
-        ['첫 콘텐츠 표시(ms)', result.performance.contentfulPaintMs],
+        ['성능 계측', result.performance.available?'활성':'비활성'],
+        ['DOM 상호작용 가능', milliseconds(result.performance.domInteractiveMs)],
+        ['첫 콘텐츠 표시', milliseconds(result.performance.contentfulPaintMs)],
+        ['레이아웃 이동 점수', result.performance.layoutShiftScore]
+      ]);
+      metrics('reviewRuntimeMetrics', [
         ['긴 작업 수', result.performance.longTaskCount],
-        ['긴 작업 합계(ms)', result.performance.longTaskTotalMs],
-        ['레이아웃 이동 점수', result.performance.layoutShiftScore],
+        ['긴 작업 합계', milliseconds(result.performance.longTaskTotalMs)],
         ['메모리 샘플 수', result.performance.memorySamples]
       ]);
     }else if (activeTab==='errors') {
       const list = get('reviewErrorList'); list.replaceChildren();
-      if (!result.errors.length)list.append(element(document,'li','','현재 기록된 진단 이벤트가 없습니다.'));
-      for (const row of result.errors)
-        list.append(element(document,'li','', row.category+' · '+row.errorCode+' · '+row.message));
+      if (!result.errors.length)list.append(element(document,'li','ui-status','기록된 오류가 없습니다.'));
+      for (const row of result.errors) {
+        const item = element(document,'li','viewer-review-error');
+        item.append(element(document,'strong','',row.errorCode), element(document,'span','ui-status',row.category),
+          element(document,'p','',row.message));
+        list.append(item);
+      }
     }
   }
   function selectTab(key, {focus = false} = {}) {
@@ -281,7 +287,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     }
     get('reviewRefreshBtn').disabled=key==='changes'&&!current;
     get('reviewScrollBody')?.scrollTo?.({top:0});
-    history?.setVisible(key==='history');
+    history.setVisible(key==='history');
     if(key==='history')syncHistorySelection(documentSession.selectionDomain.snapshot());
     if (key!=='changes')refreshInspection();
     if (focus)tabs.get(key).button.focus();
@@ -314,7 +320,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
   }
   function close() {
     if (disposed)return;
-    loadSerial++; abortFetch(); panel.hidden = true; history?.setVisible(false);
+    loadSerial++; abortFetch(); panel.hidden = true; history.setVisible(false);
     button.setAttribute('aria-expanded','false');
     trigger?.focus({preventScroll:true});
   }
@@ -331,8 +337,8 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     const ref = sourceMatch(), valid = ref&&map.objectQuery.objectRefExists(ref);
     get('reviewFocusBtn').disabled = !valid;
     feedback('reviewFocusStatus', valid
-      ?'현재 지도에서 같은 원본 ID의 객체를 찾았습니다. 이 지도는 선택된 데이터 리비전만 표시합니다.'
-      :'현재 지도 시점·프로젝트에 일치하는 객체가 없습니다. 다른 역사 리비전의 지도를 임의로 표시하지 않습니다.');
+      ?'현재 지도에 같은 원본 ID의 객체가 있습니다.'
+      :'현재 지도와 시점에 일치하는 객체가 없습니다.');
   }
   function renderReportLinks() {
     const list = get('reviewSourceLinks'); list.replaceChildren();
@@ -360,8 +366,11 @@ export function createViewerReviewPanel({document, window, map, documentSession,
       const title = element(document,'strong','', (reviewChangeTypeLabels[change.kind]||change.kind)+' · '+change.field);
       const dates = element(document,'span','ui-status', (change.validFrom??'시작 미정')+' ~ '+(change.validTo??'종료 없음'));
       const values = element(document,'div','viewer-review-diff-values');
-      values.appendChild(element(document,'span','','이전: '+reviewValueText(change.kind, change.before)));
-      values.appendChild(element(document,'span','','변경: '+reviewValueText(change.kind, change.after)));
+      for (const [label,value] of [['변경 전',change.before],['변경 후',change.after]]) {
+        const column = element(document,'span');
+        column.append(element(document,'small','ui-status',label),element(document,'span','',reviewValueText(change.kind,value)));
+        values.append(column);
+      }
       item.append(title, dates, values);
       item.addEventListener('click', () => {
         abortFetch(); chosenChange = reviewChangeKey(change); renderDetail();
@@ -372,7 +381,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     const selected = selectedChange();
     get('reviewCompareSection').hidden = selected?.kind!=='geometry';
     get('reviewGeometryPreviews').hidden = true;
-    feedback('reviewCompareStatus','원본 형상을 아직 비교하지 않았습니다.');
+    feedback('reviewCompareStatus','');
     get('reviewIssueKind').value = selected?.kind==='geometry'?'geometry':selected?.kind==='name'||selected?.kind==='flag'||selected?.kind==='parent'?'attribute':selected?.kind==='lifetime'?'date':'other';
     renderReportLinks();
   }
@@ -409,8 +418,9 @@ export function createViewerReviewPanel({document, window, map, documentSession,
   function renderSummary(checksumVerified) {
     const summary = get('reviewSummary'); summary.hidden = false;
     const data = current.diff.dataset, state = current.state;
-    const recorded = state.status;
-    text(get('reviewState'), recorded+(current.proposal?' (Sidecar 기록·원격 승인 미확인)':' (제안서 미첨부)'));
+    const recorded = {pending:'검수 대기',validated:'검증 통과',blocked:'검증 미통과',
+      'needs-revision':'수정 요청',approved:'승인',rejected:'반려',applied:'반영'}[state.status];
+    text(get('reviewState'), recorded);
     text(get('reviewCounts'), current.entities.length+'개 / '+current.diff.changes.length+'건');
     text(get('reviewBaseRevision'), data.baseRevision);
     text(get('reviewCandidateRevision'), data.candidateRevision);
@@ -418,18 +428,24 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     const scope = current.diff.scope;
     text(get('reviewTrustNotice'), (checksumVerified?'선택한 산출물 파일 SHA-256 일치. ':'산출물 목록 SHA 검증 없음. ')
       +(scope&&!scope.complete?'일부 배치 '+scope.batchIndex+'/'+scope.batchCount+'. ':'')
-      +'시간·형상 출처의 역사적 정확성과 실제 검수 승인은 별도 확인 대상입니다.');
+      +(current.proposal?'선택한 제안서 기록이며 원격 승인 여부는 확인하지 않았습니다. ':'제안서 미첨부. ')
+      +'시점과 형상의 역사적 정확성은 별도 확인이 필요합니다.');
     const list = get('reviewChecks'); list.replaceChildren();
     const rows = current.verification?.checks??[];
-    for (const row of rows)list.appendChild(element(document,'li','', row.name+' : '+row.outcome));
-    if (!rows.length)list.appendChild(element(document,'li','','검증 영수증 없음 (검증 완료로 표시하지 않음)'));
+    const labels = {'source-integrity':'원본 무결성',temporal:'기간',schema:'자료 구조',
+      'geometry-topology':'형상 위상','parent-graph':'상위 객체 관계'};
+    const outcomes = {passed:'통과',failed:'실패','not-run':'미실행'};
+    for (const row of rows) {
+      const item = element(document,'li','viewer-review-result',labels[row.name]);
+      item.append(element(document,'strong',row.outcome==='failed'?'ui-field-error':'',outcomes[row.outcome]));
+      list.append(item);
+    }
+    if (!rows.length)list.appendChild(element(document,'li','ui-status','검증 결과가 첨부되지 않았습니다.'));
     for (const issue of current.diff.issues.slice(0, 15))
-      list.appendChild(element(document,'li','', issue.sourceEntityId+' · '+issue.code+' : '+issue.detail));
+      list.appendChild(element(document,'li','', issue.sourceEntityId+' · '+issue.code+' · '+issue.detail));
     get('reviewBrowse').hidden = false;
     get('reviewRefreshBtn').disabled=false;
-    feedback('reviewLoadStatus', current.proposal?.proposal.proposalId
-      ?'검수 자료 읽기 완료 · '+current.proposal.proposal.proposalId
-      :'검수 자료 읽기 완료 · 제안서 없음');
+    feedback('reviewLoadStatus', current.proposal?.proposal.proposalId || '');
     notify('검수 자료 읽기 완료', 'success');
   }
   async function loadEvidence(inputFiles) {
@@ -483,7 +499,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
       if (!isCurrent())return;
       renderGeometryPair(document, pair);
       get('reviewGeometryPreviews').hidden = false;
-      feedback('reviewCompareStatus','두 형상 원본 SHA-256 검증 완료. 같은 투영으로 비교 표시 중 (국경 위상·역사 정확성 미검증).');
+      feedback('reviewCompareStatus','두 원본의 SHA-256이 일치합니다. 국경 위상과 역사적 정확성은 검증하지 않았습니다.');
        notify('원본 형상 비교 완료','success');
     }catch (error) {
       if (isCurrent()) {
@@ -539,7 +555,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     }catch (error) {feedback('reviewCorrectionStatus', error.message,'error');}
   }
   function syncHistorySelection(snapshot) {
-    if(!history||disposed)return;
+    if(disposed)return;
     const ref=snapshot?.selection?.items?.find(x=>x.key===snapshot.selection.primaryKey);
     if(ref?.domain==='territorial'&&ref.type==='entity')
       history.setSelection(ref,map.objectQuery.objectDisplayInfo(ref).name);
@@ -589,9 +605,9 @@ export function createViewerReviewPanel({document, window, map, documentSession,
   return Object.freeze({
     open, close, syncMapSelection,
     get activeTab() {return activeTab;},
-    resetHistoryProject() {history?.resetProject();},
+    resetHistoryProject() {history.resetProject();},
     get snapshot() {return current;},
-    dispose() {if (disposed)return; close(); disposed = true; history?.dispose(); abortFetch(); rawObjectBytes.clear(); changesByEntity.clear();
+    dispose() {if (disposed)return; close(); disposed = true; history.dispose(); abortFetch(); rawObjectBytes.clear(); changesByEntity.clear();
       for (const unsubscribe of subscriptions.splice(0))unsubscribe();},
   });
 }

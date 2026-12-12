@@ -13,13 +13,15 @@ export function createMobileSheetPresentation({document, window, getElement, get
   const mobileViewportHeight = () => window.visualViewport?.height||window.innerHeight;
   function mobileSheetSnapHeight(index, panel) {
     const safeIndex = clamp(Number(index) || 0, 0, SHEET_SNAP_RATIOS.length - 1);
-    const availableHeight = Number.parseFloat(getComputedStyle(panel).maxHeight) || mobileViewportHeight();
-    if (safeIndex === 0) return document.getElementById('timelineControls').getBoundingClientRect().height;
-    return Math.max(mobileSheetSnapHeight(0, panel), Math.min(availableHeight, mobileViewportHeight() * SHEET_SNAP_RATIOS[safeIndex]));
+    const style = getComputedStyle(panel);
+    const availableHeight = Number.parseFloat(style.maxHeight) || mobileViewportHeight();
+    const collapsed = Number.parseFloat(style.minHeight);
+    if (safeIndex === 0) return collapsed;
+    return Math.max(collapsed, Math.min(availableHeight, mobileViewportHeight() * SHEET_SNAP_RATIOS[safeIndex]));
   }
 
   function mobileSheetPanel(kind) {
-    return getElement(MOBILE_SHEET_IDS[kind]);
+    return Object.hasOwn(MOBILE_SHEET_IDS, kind) ? getElement(MOBILE_SHEET_IDS[kind]) : null;
   }
 
   function setMobileSheetHeight(panel, index, temporaryHeight = null) {
@@ -79,8 +81,7 @@ export function createMobileSheetPresentation({document, window, getElement, get
 
   function applyMobileSheetDragPreview(panel, height) {
     const maxHeight = mobileSheetSnapHeight(SHEET_SNAP_RATIOS.length - 1, panel);
-    const minHeight = mobileSheetSnapHeight(0, panel);
-    const visibleHeight = clamp(Number(height) || 0, minHeight, maxHeight);
+    const visibleHeight = clamp(Number(height) || 0, 0, maxHeight);
     panel.style.setProperty('--sheet-drag-height', `${Math.round(maxHeight)}px`);
     panel.style.setProperty('--sheet-drag-offset', `${Math.round(maxHeight - visibleHeight)}px`);
     return { visibleHeight, maxHeight };
@@ -169,7 +170,7 @@ export function createMobileSheetPresentation({document, window, getElement, get
     const drag = activeSheetDrag;
     if (!drag || drag.panel !== panel || drag.source !== source || drag.pointerId !== pointerId) return null;
     const deltaY = clientY - drag.startY;
-    const currentHeight = Number(drag.previewHeight || drag.startHeight);
+    const currentHeight = drag.previewHeight;
     const elapsed = Math.max(1, performance.now() - drag.startTime);
     const velocity = deltaY / elapsed;
     activeSheetDrag = null;
@@ -179,7 +180,8 @@ export function createMobileSheetPresentation({document, window, getElement, get
     }
     document.body.classList.remove('map-sheet-dragging');
     const dismissDistance = Math.min(180, drag.startHeight * 0.3);
-    if (!cancelled && deltaY > 64 && (deltaY >= dismissDistance || velocity > 0.65)) {
+    const minSwipe = drag.startIndex === 0 ? 24 : 64;
+    if (!cancelled && deltaY > minSwipe && (deltaY >= dismissDistance || velocity > 0.65)) {
       settleMobileSheetDrag(panel, { dismiss: true, restoreFocus: true });
     } else {
       let targetIndex = cancelled ? drag.startIndex : nearestSheetSnapIndex(currentHeight, panel);
@@ -194,10 +196,11 @@ export function createMobileSheetPresentation({document, window, getElement, get
   function bindSheetDragHandle(handle) {
     const panel = getElement(handle?.dataset?.sheetHandle);
     if (!handle || !panel) return;
+    let suppressDragClick = false;
     handle.addEventListener('click', event => {
       if (!isMobile()) return;
-      if (handle.dataset.dragged === 'true') {
-        handle.dataset.dragged = 'false';
+      if (event.detail && suppressDragClick) {
+        suppressDragClick = false;
         event.preventDefault();
         return;
       }
@@ -235,7 +238,7 @@ export function createMobileSheetPresentation({document, window, getElement, get
     const finish = (event, cancelled = false) => {
       const drag = finishMobileSheetDrag(panel, handle, event.pointerId, event.clientY, { cancelled });
       if (!drag) return;
-      handle.dataset.dragged = String(drag.moved);
+      suppressDragClick = drag.moved;
       try { handle.releasePointerCapture?.(event.pointerId); } catch (_) {}
     };
     handle.addEventListener('pointerup', event => finish(event));
@@ -249,6 +252,10 @@ export function createMobileSheetPresentation({document, window, getElement, get
     if (handle) bindSheetDragHandle(handle);
 
     if (header) {
+      // A native fling after a drag can consume the first tap on the revealed timeline.
+      header.addEventListener('touchmove', event => {
+        if (activeSheetDrag?.panel === panel && activeSheetDrag.moved && event.cancelable) event.preventDefault();
+      }, { passive: false });
       header.addEventListener('pointerdown', event => {
         if (!isMobile() || event.button > 0 || event.target.closest('[data-sheet-handle], button, input, textarea, select')) return;
         if (!beginMobileSheetDrag(panel, header, event.pointerId, event.clientY)) return;
