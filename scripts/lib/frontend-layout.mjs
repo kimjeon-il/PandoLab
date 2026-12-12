@@ -117,6 +117,23 @@ export function frontendModuleReferences(source){
   for(const key of code.visitorKeys[node.type]||[])for(const child of Array.isArray(node[key])?node[key]:[node[key]])visit(child);
  };visit(code.ast);return references;
 }
+
+export function readLocalModuleClosure(entries,readSourceBytes){
+ const modules=new Map();
+ function visit(path){
+  if(modules.has(path))return;
+  const bytes=readSourceBytes(path);
+  modules.set(path,bytes);
+  if(!/\.[cm]?js$/.test(path))return;
+  for(const {kind,specifier} of frontendModuleReferences(bytes.toString('utf8'))){
+   if(kind==='import'&&specifier.startsWith('.'))
+    visit(posix.join(posix.dirname(path),specifier.split(/[?#]/,1)[0]));
+  }
+ }
+ for(const path of entries)visit(path);
+ return modules;
+}
+
 export function emitFrontendModule(source,sourcePath,index){
  sourcePath=slash(sourcePath);const sourceEntry=[...index.values()].find(e=>e.sourcePath===sourcePath);
  if(!sourceEntry)throw Error('Unmapped frontend module source: '+sourcePath);

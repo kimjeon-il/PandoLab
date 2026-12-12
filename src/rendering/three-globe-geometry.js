@@ -165,7 +165,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
         drawPacket=createDirectGlobeStrokePacket(source);
       }else{
         points=textures.get(source.points);
-        if(!points){points=createGlobeStrokePointTexture(THREE,source.points,maxPointTextureSize);textures.set(source.points,points);pointResources.push(points);}
+        if(!points){points=createGlobeStrokePointTexture(THREE,source,maxPointTextureSize);textures.set(source.points,points);pointResources.push(points);}
       }
       const mesh=createBatchMesh(drawPacket,points?.uniforms,options.baseBorder&&source.ownerGroups.length?borderUniforms:undefined);
       const rangeViews=createGlobeStrokeRangeViews(THREE,mesh,index);
@@ -290,7 +290,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   }
   const multisampling = Boolean(context.getContextAttributes().antialias);
   function strokeCreationBytes(packet) {
-    return packet.points.byteLength+packet.count*16+Math.min(packet.count,2048)*48+4096+
+    return packet.points.byteLength+(packet.dashDistances?.byteLength??0)+packet.count*16+Math.min(packet.count,2048)*48+4096+
       packet.spatialParts.length*GLOBE_STROKE_VIEW_BYTES;
   }
   const countryStrokeStyle = {...palette.strokes.country};

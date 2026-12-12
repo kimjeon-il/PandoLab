@@ -16,6 +16,7 @@ on:
       - scripts/lib/**
       - tools/build/stage-monorepo-pages.mjs
       - tools/build/load-node-core.mjs
+      - tools/build/native-tool.mjs
       - tools/build/package-shared-core-assets.mjs
       - tools/data/**
       - tools/checks/verify-pages-deployment.mjs

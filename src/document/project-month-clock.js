@@ -6,11 +6,11 @@ import { deviceCurrentMonth } from './calendar-month.js';
 // never resolves countries, owns a second timeline or identifies map content.
 export function createProjectMonthClock({
   applyMonth, now = () => new Date(), window = null, document = null,
-  canFollow = () => true, initialAutomatic = true, onFollowChange = () => {},
+  canFollow = () => true, canReuseMonth = () => true, initialAutomatic = true, onFollowChange = () => {},
   onCommitted = () => {}, onError = () => {}, onPendingChange = () => {}, coalesceRequests = true,
 } = {}) {
   if (typeof applyMonth!=='function')throw new TypeError('A common project timeline operation is required');
-  if (typeof canFollow!=='function'||typeof onFollowChange!=='function'
+  if (typeof canFollow!=='function'||typeof canReuseMonth!=='function'||typeof onFollowChange!=='function'
     ||typeof initialAutomatic!=='boolean'||typeof coalesceRequests!=='boolean')
     throw new TypeError('Invalid project timeline follow policy');
   let automatic = initialAutomatic, committed = null, pendingMonth = null, pendingResult = null;
@@ -22,10 +22,11 @@ export function createProjectMonthClock({
   };
   const clearPending = () => {request++; pendingResult = null; setPendingMonth(null);};
   const isMonth = value => parseTemporal(value, {nullable:false}).precision==='month';
+  const reusable = (month, mode) => month===committed&&canReuseMonth(month, mode);
   async function change(month, mode) {
     if (!isMonth(month))throw new TypeError('A query month is required');
     if (disposed)return false;
-    if (mode!=='startup'&&pendingMonth===null&&month===committed) {
+    if (mode!=='startup'&&pendingMonth===null&&reusable(month, mode)) {
       if (mode==='follow')setFollow(true, mode);
       return true;
     }
@@ -35,8 +36,9 @@ export function createProjectMonthClock({
     const commit = () => {
       if (!isCurrent()||presented)return false;
       presented = true;
+      const changed = month!==committed;
       committed = month;
-      if (mode!=='startup')setFollow(mode==='follow', mode);
+      if (mode==='follow'||mode==='manual'&&changed)setFollow(mode==='follow', mode);
       onCommitted(month, {mode});
       return true;
     };
@@ -66,7 +68,7 @@ export function createProjectMonthClock({
     if (!automatic||disposed||!canFollow())return Promise.resolve(false);
     const month = deviceCurrentMonth(now());
     return month===pendingMonth?pendingResult||Promise.resolve(false)
-      :pendingMonth!==null||month===committed?Promise.resolve(false):change(month,'follow');
+      :pendingMonth!==null||reusable(month,'follow')?Promise.resolve(false):change(month,'follow');
   }
   function schedule() {
     if (!window||disposed)return;

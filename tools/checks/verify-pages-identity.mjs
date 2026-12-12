@@ -89,7 +89,8 @@ export function verifyGlobePreviewIdentity(globe,files,bytesFor,boundary=null){
   const validCoordinate=point=>Array.isArray(point)&&point.length===2&&point.every(Number.isFinite)
     &&Math.abs(point[0])<=180&&Math.abs(point[1])<=90;
   const validLabel=label=>validCoordinate(label?.coordinate)
-    &&Number.isFinite(label.area)&&label.area>=0&&Number.isFinite(label.shortSide)&&label.shortSide>=0;
+    &&Number.isFinite(label.area)&&label.area>=0&&Number.isFinite(label.groupAreaKm2)&&label.groupAreaKm2>0
+    &&Number.isFinite(label.groupWidthKm)&&label.groupWidthKm>0;
   function checkLabel({count},label){
     if(!Number.isSafeInteger(count)||count<0||(count===0?label!=null:!validLabel(label)))
       invalid('Three.js country labels differ from rendered slots or have invalid dimensions');

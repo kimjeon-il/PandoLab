@@ -1,9 +1,10 @@
+import { GLOBE_LABEL_FONT_FAMILY, GLOBE_LABEL_FONT_PATH, GLOBE_LABEL_WEIGHT_RANGE } from './globe-label-raster.js';
 import { territorialNamesVisible } from '../ui/layer-presentation.js';
-import { COUNTRY_LABEL_MIN_ZOOM } from './three-globe-labels.js';
+import { COUNTRY_LABEL_MIN_ZOOM } from './label-layout.js';
 import { PLACE_DISPLAY_ZOOM_FLOOR } from '../map/map-display-zoom.js';
 
 export function createGlobeLabelFont({state,readView,isDisposed,labelContent,invalidate,reportError}){
-  let fontReady=false,fontPending=null,fontFailed=false,lastLabelsNeeded=false;
+  let face, fontReady=false,fontPending=null,fontFailed=false,lastLabelsNeeded=false;
   function needed(view=readView()) {
     return view.zoom>=COUNTRY_LABEL_MIN_ZOOM&&territorialNamesVisible(state)||view.zoom>=PLACE_DISPLAY_ZOOM_FLOOR&&state.layerVisibility.labels!==false;
   }
@@ -11,8 +12,11 @@ export function createGlobeLabelFont({state,readView,isDisposed,labelContent,inv
     if (wanted!==lastLabelsNeeded) {lastLabelsNeeded = wanted; labelContent.invalidate({countries:wanted});}
     if (!wanted||fontReady)return true;
     if (fontPending||fontFailed)return false;
-    fontPending = Promise.all([document.fonts.load('800 56px "Pretendard Variable"','대한민국'), document.fonts.load('600 56px "Pretendard Variable"','대한민국')]).then(() => {
+    const url=new URL(GLOBE_LABEL_FONT_PATH,document.baseURI);
+    face=new FontFace(GLOBE_LABEL_FONT_FAMILY,'url("'+url.href+'")',{weight:GLOBE_LABEL_WEIGHT_RANGE});
+    fontPending = face.load().then(() => {
       if (isDisposed())return;
+      document.fonts.add(face);
       fontReady = true; labelContent.invalidate({countries:false}); invalidate('three-label-font-ready');
     }).catch (error => {
       if (isDisposed())return;
@@ -21,5 +25,5 @@ export function createGlobeLabelFont({state,readView,isDisposed,labelContent,inv
     }).finally(() => {fontPending = null;});
     return false;
   }
-  return {needed,ensure,ready:()=>fontReady,retry:()=>{fontFailed=false;}};
+  return {needed,ensure,dispose(){if(fontReady)document.fonts.delete(face);},ready:()=>fontReady,retry:()=>{fontFailed=false;}};
 }

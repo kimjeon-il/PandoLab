@@ -1,4 +1,28 @@
 import test from 'node:test';
+
+test('camera persistence receives only the latest settled, accepted pose',async()=>{
+  const {createGlobeNavigationFrame}=await import('../../../src/rendering/globe-navigation-frame.js');
+  const origin={view:{center:[15,12],zoom:2,bearing:0,pitch:0,roll:0}};
+  const moved={view:{...origin.view,center:[5,12]}};
+  const focused={view:{...moved.view,center:[127,36],zoom:5}};
+  const writes=[];
+  const navigation=createGlobeNavigationFrame({onSettledCamera:view=>writes.push(view)});
+  navigation.reset(origin);
+  navigation.publishSettledCamera(origin);
+  navigation.request(moved,{gesture:true});
+  navigation.publishSettledCamera(origin);
+  navigation.accept(moved);
+  navigation.publishSettledCamera(moved,{moving:true});
+  assert.deepEqual(writes,[]);
+  navigation.publishSettledCamera(moved);
+  navigation.publishSettledCamera({view:{...moved.view,center:[5,12]}});
+  navigation.request(focused);
+  navigation.publishSettledCamera(moved);
+  assert.deepEqual(writes,[moved.view]);
+  navigation.accept(focused);
+  navigation.publishSettledCamera(focused);
+  assert.deepEqual(writes,[moved.view,focused.view]);
+});
 import assert from 'node:assert/strict';
 import {createGlobeCamera, globeVector} from '../../../src/rendering/globe-camera.js';
 import {createGlobeViewerInput} from '../../../src/map/globe-viewer-input.js';
@@ -53,17 +77,18 @@ test('country labels stay in front of the globe and give larger countries priori
   const {orderGlobeLabels,placeGlobeLabels}=await import('../../../src/rendering/three-globe-labels.js');
   const camera=createGlobeCamera({center:[0,0],zoom:4},viewport);
   const candidates=[
-    {key:'small',coordinate:[0,0],area:.0002,shortSide:2,width:90,height:45},
-    {key:'large',coordinate:[0,0],area:.013,shortSide:30,width:90,height:45},
-    {key:'behind',coordinate:[180,0],area:.027,shortSide:30,width:90,height:45},
-    {key:'clear',coordinate:[8,0],area:.0002,shortSide:2,width:90,height:45},
+    {key:'small',coordinate:[0,0],area:.0002,groupAreaKm2:.0002*6371**2,groupWidthKm:200,width:90,height:45,lineMetrics:[[72,0,72]]},
+    {key:'large',coordinate:[0,0],area:.013,groupAreaKm2:.013*6371**2,groupWidthKm:1000,width:90,height:45,lineMetrics:[[72,0,72]]},
+    {key:'behind',coordinate:[180,0],area:.027,groupAreaKm2:.027*6371**2,groupWidthKm:1000,width:90,height:45,lineMetrics:[[72,0,72]]},
+    {key:'clear',coordinate:[8,0],area:.0002,groupAreaKm2:.0002*6371**2,groupWidthKm:200,width:90,height:45,lineMetrics:[[72,0,72]]},
     {key:'competing city',place:true,coordinate:[0,0],priority:1000,width:110,height:45},
     {key:'city',place:true,coordinate:[-8,0],priority:500,width:110,height:45},
   ];
   const placed=placeGlobeLabels(orderGlobeLabels(candidates),camera,viewport,new Set());
   assert.deepEqual(placed.map(row=>row.key),['large','clear','city']);
   assert.ok(placed[0].bottom-placed[0].top>placed[1].bottom-placed[1].top);
-  assert.equal(placed[0].bottom-placed[0].top,22.5,'large territory labels at zoom 4 use the 28px type size');
+  const firstPixels=15.3+5.85*2*Math.log2(.013*6371**2/250000)/14.5;
+  assert.ok(Math.abs(placed[0].bottom-placed[0].top-45*firstPixels*2/56)<1e-9);
   assert.ok(Math.abs(placed[2].bottom-placed[2].top-45*12/56)<1e-9);
   assert.equal((placed[0].left+placed[0].right)/2,viewport.width/2);
 });
@@ -77,6 +102,55 @@ test('the viewport bounds include visible locations across the date line and sta
     const unwrapped=lon+360*Math.round(((west+east)/2-lon)/360);
     assert.ok(unwrapped>=west&&unwrapped<=east&&lat>=south&&lat<=north);
   }
+});
+
+test('printed country type grows from fractional admission and remains visible past the viewport edge',async()=>{
+ const {placeGlobeLabels}=await import('../../../src/rendering/three-globe-labels.js');
+ const {territorialLabelMetrics,placeLabelPixelSize}=await import('../../../src/rendering/label-layout.js');
+ const country={key:'islands',coordinate:[0,0],area:1e-5,groupAreaKm2:405,groupWidthKm:300,width:280,height:56,lineMetrics:[[262,0,262]]};
+ const {firstZoom}=territorialLabelMetrics(country);
+ const camera=zoom=>({view:{zoom},frame:{eye:[2,0,0]},projectVisibleVector(_p,{allowOutsideViewport}){return allowOutsideViewport?[-6,64]:null;}});
+ const at=zoom=>placeGlobeLabels([country],camera(zoom),{width:128,height:128},new Set())[0];
+ assert.ok(firstZoom>3&&!Number.isInteger(firstZoom));
+ assert.equal(at(firstZoom-.0001),undefined);
+ const first=at(firstZoom+.0001),later=at(firstZoom+1.0001);
+ assert.ok(first.left<0&&first.right>0);
+ assert.ok(Math.abs(later.unit/first.unit-2)<1e-9);
+ assert.equal(later.haloTexels,first.haloTexels);
+ assert.equal(placeLabelPixelSize(9),2*placeLabelPixelSize(8));
+});
+
+test('a long country name waits for readable width and scales with the same shores on fractional zooms',async()=>{
+ const {placeGlobeLabels}=await import('../../../src/rendering/three-globe-labels.js');
+ const name={key:'name',coordinate:[0,0],area:.006,groupAreaKm2:250000,groupWidthKm:160,
+   width:254,height:160,lineMetrics:[[68,0,56],[236,-4,228]]};
+ const at=(zoom,label=name)=>placeGlobeLabels([label],createGlobeCamera({center:[0,0],zoom},viewport),viewport,new Set(['name']))[0];
+ const width=.7*160*512/(2*Math.PI*6371);
+ const start=Math.log2((4*9.45+2*.53)/width);
+ assert.equal(at(start-.0001),undefined);
+ for(const step of [.0001,.5,1,4]){
+   const row=at(start+step);
+   assert.ok(Math.abs(row.unit*56-9.45*2**step)<1e-8);
+   assert.ok(Math.abs((224+2*row.haloTexels)*row.unit-width*2**(start+step))<1e-8);
+ }
+ const short=at(3,{...name,lineMetrics:[name.lineMetrics[0]]});
+ assert.ok(Math.abs(short.unit*56-(width*8-2*.53))<1e-8);
+});
+
+test('a city can occupy the counter of a large name but cannot cover its strokes',async()=>{
+  const {placeGlobeLabels}=await import('../../../src/rendering/three-globe-labels.js');
+  const camera={view:{zoom:7},frame:{eye:[2,0,0]},projectVisibleCoordinate:([x])=>[64+x,64]};
+  function glyph(solid){
+    const pixels=new Uint8Array(56*56);
+    for(let y=0;y<56;y++)for(let x=0;x<56;x++)if(solid||Math.abs(x-28)>10)pixels[56*y+x]=255;
+    return {width:56,height:56,start:0,page:{stride:56,pixels}};
+  }
+  const common={width:56,height:56,coordinate:[0,0]};
+  const name={...common,key:'name',area:.001,groupAreaKm2:10000,groupWidthKm:200,lineMetrics:[[38,0,38]],inkRun:glyph(false)};
+  const city={...common,key:'center',place:true,inkRun:glyph(true)};
+  const overStroke={...city,key:'overStroke',coordinate:[48,0]};
+  const placed=placeGlobeLabels([name,city,overStroke],camera,{width:128,height:128},new Set());
+  assert.deepEqual(placed.map(row=>row.key),['name','center']);
 });
 
 test('label collision grid keeps the retained gap rule across cell boundaries', async () => {
@@ -130,15 +204,15 @@ test('label spatial selection preserves priority across the date line and defers
   const camera=createGlobeCamera({center:[179.9,0],zoom:5},viewport);
   const rows=orderGlobeLabels([
     {key:'near-city',place:true,priority:10,coordinate:[-179.9,0]},
-    {key:'far-country',area:.01,shortSide:30,coordinate:[0,0]},
-    {key:'hidden',area:.1,shortSide:30,coordinate:[179.9,0],visible:false},
-    {key:'near-country',area:.01,shortSide:30,coordinate:[179.9,0]},
+    {key:'far-country',area:.01,groupAreaKm2:.01*6371**2,groupWidthKm:1000,coordinate:[0,0]},
+    {key:'hidden',area:.1,groupAreaKm2:.1*6371**2,groupWidthKm:1000,coordinate:[179.9,0],visible:false},
+    {key:'near-country',area:.01,groupAreaKm2:.01*6371**2,groupWidthKm:1000,coordinate:[179.9,0]},
   ]);
   const index=createGlobeLabelSpatialIndex(rows),visible=index.query(createGlobeRangeCuller(camera.frame,viewport.width,viewport.height));
   assert.deepEqual(visible.map(row=>row.key),['near-country','near-city']);
   assert.ok(visible.every(row=>Array.isArray(row.vector)));
   const measured=[];
-  placeGlobeLabels(visible,camera,viewport,new Set(),null,row=>{measured.push(row.key);return {width:56,height:56};});
+  placeGlobeLabels(visible,camera,viewport,new Set(),null,row=>{measured.push(row.key);return {width:56,height:56,lineMetrics:[[38,0,38]]};});
   assert.ok(measured.includes('near-country'));assert.ok(!measured.includes('far-country'));assert.ok(!measured.includes('hidden'));
 });
 
@@ -279,9 +353,33 @@ test('a superseded timeline frame cannot admit content or leave an old waiter ac
  }finally{session.dispose();}
 });
 
+test('a failed date restore keeps publication closed until a fresh request',async()=>{
+ const {createMapPresentationSession}=await import('../../../src/rendering/map-presentation-session.js');
+ const session=createMapPresentationSession({
+  getGeneration:()=>1,getContextRevision:()=>0,isDisposed:()=>false,
+  getReadiness:()=>({mapReady:true}),invalidateFrame(){},isProjectBlocked:()=>false,
+  isRecoveryFrameAdmissible:()=>true,
+ });
+ try {
+  const failed=session.beginTemporalViewTransition();
+  const waiting=session.waitForTemporalPresentation(failed);
+  assert.equal(session.holdFailedTemporalViewTransition(failed,Error('restore unavailable')),true);
+  await assert.rejects(waiting,/restore unavailable/);
+  assert.equal(session.canPresentVisualFrame({frameId:1,projectGeneration:1}),false);
+  assert.equal(session.countrySourceAdmitted('unrestored'),false);
+  const retry=session.beginTemporalViewTransition();
+  assert.equal(session.holdFailedTemporalViewTransition(failed,Error('stale')),false);
+  assert.equal(session.acceptTemporalCountrySource(retry,'restored'),true);
+  assert.equal(session.admitTemporalViewTransition(retry),true);
+  const frame={frameId:2,projectGeneration:1};
+  session.markTemporalFrame(frame);
+  assert.equal(session.commitVisualFrame(frame),true);
+ }finally{session.dispose();}
+});
+
 test('map label content uses the actual candidate limit and the certified capital month', async () => {
  const {createGlobeLabelContent}=await import('../../../src/rendering/globe-label-content.js');
- const {selectPlaceLabelCandidates}=await import('../../../src/rendering/label-layout.js');
+ const {rankPlaceLabelCandidates,selectPlaceLabelCandidates}=await import('../../../src/rendering/label-layout.js');
  const state={layerVisibility:{labels:true},labelSettings:{},timelineCursor:'1922-01'};
  const source={id:'builtin:place:fixture:capital',kind:'city',capitalPeriods:[
   {countryId:'fixture',fromDate:'1922-02-28',untilDateExclusive:'1922-04-30'},
@@ -301,12 +399,12 @@ test('map label content uses the actual candidate limit and the certified capita
  assert.deepEqual(months,['city','capital','city']);
  assert.deepEqual(limits,[120,120,90]);
  const sample=[
-  {key:'standby',priority:100,viewportVisible:true},
-  {key:'preferred',priority:40,cameraVisible:true},
-  {key:'crowded',priority:30,cameraVisible:true},
-  {key:'outside',priority:200},
+  {key:'standby',priority:100,coordinate:[15,0]},
+  {key:'preferred',priority:40,coordinate:[0,0]},
+  {key:'crowded',priority:30,coordinate:[1,0]},
+  {key:'outside',priority:200,coordinate:[40,0]},
  ];
- assert.deepEqual(selectPlaceLabelCandidates(sample,1).map(row=>row.key),['preferred','standby']);
+ assert.deepEqual(selectPlaceLabelCandidates(rankPlaceLabelCandidates(sample),1,[-10,-10,10,10],[-20,-20,20,20]).map(row=>row.key),['preferred','standby']);
 });
 
 test('globe gesture owner publishes one movement lifecycle for an explicit pan', () => {
@@ -372,8 +470,8 @@ test('pointer gestures settle on elapsed time even after a long deferred render'
 test('moving label layout reprojects the prior winners without another spatial scan or text measurement',async()=>{
   const {createGlobeLabelLayoutCadence,orderGlobeLabels,GLOBE_MOTION_LABEL_LAYOUT_MS}=await import('../../../src/rendering/three-globe-labels.js');
   const rows=orderGlobeLabels([
-    {key:'country',atlasKey:'country',coordinate:[0,0],area:.01,shortSide:30,width:90,height:45,ref:{key:'country'}},
-    {key:'small',atlasKey:'small',coordinate:[0,0],area:.001,shortSide:5,width:90,height:45},
+    {key:'country',atlasKey:'country',coordinate:[0,0],area:.01,groupAreaKm2:.01*6371**2,groupWidthKm:1000,width:90,height:45,lineMetrics:[[72,0,72]],ref:{key:'country'}},
+    {key:'small',atlasKey:'small',coordinate:[0,0],area:.001,groupAreaKm2:.001*6371**2,groupWidthKm:200,width:90,height:45,lineMetrics:[[72,0,72]]},
     {key:'city',atlasKey:'city',place:true,priority:2,coordinate:[5,0],width:56,height:56,ref:{key:'city'}},
     {key:'hidden',atlasKey:'hidden',place:true,priority:1,coordinate:[180,0],width:56,height:56},
   ]);

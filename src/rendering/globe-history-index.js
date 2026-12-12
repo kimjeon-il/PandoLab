@@ -112,7 +112,14 @@ export function createGlobeHistoryIndex(history, baseCount, {decodedLimit = DECO
     while (decoded.size>Math.max(1, decodedLimit))decoded.delete(decoded.keys().next().value);
     return cached;
   }
-  function find(slots) {
+  function find(slots,month) {
+    // The same country meshes may have a different neutral coast or
+    // parentage. Match the dated border mask before accepting the slots.
+    if(moments.length && month) {
+      const {view}=moments[intervalAt(month)];
+      const match=view===-1?base:get(view);
+      return equal(slots,match.slots)?match:null;
+    }
     const key = globeHistorySlotKey(slots);
     if (key===baseKey&&equal(slots, base.slots))return base;
     for (const index of byKey.get(key)??[]) {

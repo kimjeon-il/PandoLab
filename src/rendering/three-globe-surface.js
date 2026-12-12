@@ -1,4 +1,4 @@
-import { createGlobeGpuPreparation } from './globe-gpu-resources.js';
+import { createGlobeGpuPreparation, createGlobeMesh } from './globe-gpu-resources.js';
 import { createGlobeGpuFrameBudget } from './globe-gpu-frame-budget.js';
 import { GLOBE_FIELD_OF_VIEW } from './globe-camera.js';
 import { createThreeGlobePaint } from './three-globe-paint.js';
@@ -16,6 +16,41 @@ const emptySpatialStats = () => ({triangles:0, submittedTriangles:0, segments:0,
   submittedSegments:0, ranges:0, visibleRanges:0, strokeBatches:0, strokeDrawCalls:0,
   directStrokeSegments:0, meshDrawCalls:0, mergedGapTriangles:0, mergedGapSegments:0, savedDrawCalls:0, drawSelections:0, reusedDrawSelections:0, reusedCullRegions:0, recomputedCullRegions:0});
 
+// Invert the active off-axis projection on a single triangle. The same
+// ray/unit-sphere intersection as globe-camera keeps the limb aligned even
+// when an inspector displaces the centre or the camera is tilted.
+function createOcean(THREE,cameraUniforms,palette) {
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array([-1,-1,0, 3,-1,0, -1,3,0]),3));
+  const material=new THREE.ShaderMaterial({
+    depthWrite:false,depthTest:false,
+    uniforms:{...cameraUniforms,ocean:{value:new THREE.Color(palette.ocean)},outside:{value:new THREE.Color(palette.background)}},
+    vertexShader:`
+      uniform mat3 viewRotation;
+      uniform vec3 eyeHigh, eyeLow;
+      varying vec3 eye, ray;
+      void main() {
+        eye = viewRotation * (eyeHigh + eyeLow);
+        ray = vec3((position.xy + projectionMatrix[2].xy) / vec2(projectionMatrix[0].x,projectionMatrix[1].y),-1.0);
+        gl_Position = vec4(position.xy,0.0,1.0);
+      }`,
+    fragmentShader:`
+      uniform vec3 ocean, outside;
+      varying vec3 eye, ray;
+      void main() {
+        vec3 normal = cross(eye,normalize(ray));
+        float inside = 1.0 - dot(normal,normal);
+        float edge = max(fwidth(inside)*0.5,1e-7);
+        float coverage = dot(eye,ray) < 0.0 ? smoothstep(-edge,edge,inside) : 0.0;
+        gl_FragColor = vec4(mix(outside,ocean,coverage),1.0);
+        #include <colorspace_fragment>
+      }`,
+  });
+  const mesh=createGlobeMesh(THREE,geometry,material,-1);
+  mesh.visible=palette.ocean!==palette.background;
+  return mesh;
+}
+
 /** Coordinate one scene, one camera and one real draw path. */
 export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,countryCount,hydroCount,
   cacheBudget=renderCacheBudget(),residency,workScheduler=null,measure=(_name,work)=>work(),onBeforeResize=()=>{},onLabelReady=()=>{},onLabelError=()=>{},onOptionalError=()=>{},onOutlineReady=()=>{},onOutlineEvicted=()=>{}}){
@@ -23,7 +58,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   const deferredSize=createGlobeDeferredSize((width,height,dpr)=>renderer.setDrawingBufferSize(width,height,dpr),onBeforeResize,residency);
   const gpuFrameBudget=createGlobeGpuFrameBudget({totalRenderBytes:cacheBudget.totalRenderBytes});
   const maxPointTextureSize = renderer.capabilities.maxTextureSize;
-  renderer.setClearColor(palette.ocean);
+  renderer.setClearColor(palette.background);
   renderer.debug.onShaderError = (gl, program, vertexShader, fragmentShader) => {
     throw new Error([gl.getProgramInfoLog(program), gl.getShaderInfoLog(vertexShader), gl.getShaderInfoLog(fragmentShader)].filter(Boolean).join('\n'));
   };
@@ -34,6 +69,8 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   const viewRotation = new THREE.Matrix3();
   const zoom = { value: 0 };
   const cameraUniforms = { eyeHigh: { value: eyeHigh }, eyeLow: { value: eyeLow }, viewRotation: { value: viewRotation }, zoom };
+  const ocean=createOcean(THREE,cameraUniforms,palette);
+  scene.add(ocean);
   const viewport = { value: new THREE.Vector2() }, margin = { value: 0.5 };
   const labels=createThreeGlobeLabels(THREE,{scene,renderer,palette:palette.labels,capacity:PLACE_LIMITS.layoutCandidates,maxTextureSize:maxPointTextureSize,viewport,byteBudget:cacheBudget.labelAtlasBytes,residency,workScheduler,gpuFrameBudget,gpuPreparation,onReady:onLabelReady,onError:onLabelError});
   const paint=createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,countryCount,hydroCount,
@@ -76,13 +113,18 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   function setPalette(next){
     if(!next)return;
     appearanceRevision++;
-    if(palette.ocean!==next.ocean)renderer.setClearColor(next.ocean);
+    if(palette.background!==next.background) {
+      renderer.setClearColor(next.background);
+      ocean.material.uniforms.outside.value.set(next.background);
+    }
+    ocean.material.uniforms.ocean.value.set(next.ocean);
+    ocean.visible=next.ocean!==next.background;
     if(palette.labels.text!==next.labels.text||palette.labels.halo!==next.labels.halo)labels.setPalette(next.labels);
     geometry.setPalette(next);
     palette=next;
   }
   function restoreCountryPaint(){
-    renderer.setClearColor(palette.ocean);
+    renderer.setClearColor(palette.background);
     gpuFrameBudget.resetTiming();deferredSize.restore();gpuCamera=cullingCamera=null;cullers.clear();
     gpuPreparation.restore();geometry.restoreGpu();paint.restore();loadingStarted=null;labels.restoreTextures();
   }
@@ -156,7 +198,11 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     const changed=trimLabels&&labels.trim();
     return geometry.trimResidency()||changed;
   }
-  function dispose(){delete canvas.__pandoDrawCamera;releaseInitialGlobe();labels.dispose();geometry.dispose();paint.dispose();gpuPreparation.dispose();renderer.dispose();deferredSize.dispose();}
+  function dispose(){
+    delete canvas.__pandoDrawCamera;releaseInitialGlobe();labels.dispose();geometry.dispose();
+    scene.remove(ocean);ocean.geometry.dispose();ocean.material.dispose();
+    paint.dispose();gpuPreparation.dispose();renderer.dispose();deferredSize.dispose();
+  }
   return Object.freeze({resize,prepareDraw,submitPreparedDraw,drawResident,
     hasActivePair:geometry.hasActivePair,hasActivePhysical:geometry.hasActivePhysical,
     drawInitialGlobe,releaseInitialGlobe,reducedMotion,beginGpuFrame,noteGpuFrame:gpuFrameBudget.noteFrame,

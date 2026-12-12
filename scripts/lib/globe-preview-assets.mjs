@@ -1,6 +1,7 @@
 import {loadPhysicalLandGeometry,neutralLandAsset,physicalSceneContextKey} from '../../src/data/physical-land-patch.js';
 import {partitionGlobeSpatialCatalog,describeGlobeTerritorialChunks} from '../../src/rendering/globe-spatial-catalog.js';
 import {buildGlobeCatalogPacks} from './globe-catalog-packs.mjs';
+import {createGlobeCoasts} from './globe-coast.mjs';
 import { createHash } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { globeVector } from '../../src/rendering/globe-camera.js';
@@ -21,11 +22,12 @@ import { resolveBuiltinWorldGeometry } from '../../src/data/builtin-world-loader
 import { compareTemporalKeys, parseTemporal, temporalFollowingDay } from '../../src/document/temporal.js';
 import { coordinateBounds } from '../../src/geometry/coordinate-bounds.js';
 import { buildHistoryPreviewBounds } from './history-preview-bounds.mjs';
-import { multiCoordinates } from '../../src/geometry/polygon-geometry-utils.js';
-import { territorialLabelShortSide } from '../../src/rendering/label-layout.js';
+import {buildCountryBoundarySeed} from './country-boundary-seed.mjs';
+import {resolveCountryLabelPositions} from './country-label-anchor.mjs';
 import { buildRenderableBoundarySegments, densifyBoundarySegmentsForProjection } from '../../src/geometry/geographic-boundary.js';
 import { createCountrySharedBoundaryState } from '../../src/rendering/country-shared-boundary-state.js';
 import { createCountryBoundaryOutput } from '../../src/rendering/country-boundary-output.js';
+import { filterOpposingBoundaryInteriors } from '../../src/geometry/territorial-internal-boundaries.js';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const archivePath = url => url.startsWith('assets/data/') ? url : 'assets/data/' + url;
@@ -142,6 +144,7 @@ export function* globeStrokeChunks(buffer,{maxSegments=65_536,span=.45,cellDivis
   for(const {ids,bounds,first,end,cell} of globeSpatialChunkRanges(packet,{maxPrimitives:maxSegments,span,cellDivisions,preserveOwnerOrder})){
     const table=createGlobeStrokePointTable(ids.length*2),remap=new Map(),owners=new Set();
     const endpointIndices=new Uint32Array(ids.length*2),ownerGroups=new Uint16Array(packet.ownerGroups.length?ids.length:0);
+    const dashDistances=packet.dashDistances?new Float32Array(ids.length*2):undefined;
     for(let i=0;i<ids.length;i++){
       const segment=ids[i];
       for(let side=0;side<2;side++){
@@ -151,8 +154,12 @@ export function* globeStrokeChunks(buffer,{maxSegments=65_536,span=.45,cellDivis
         endpointIndices[i*2+side]=local;
       }
       if(ownerGroups.length){ownerGroups[i]=packet.ownerGroups[segment];owners.add(ownerGroups[i]);}
+      if(dashDistances){
+        dashDistances[i*2]=packet.dashDistances[segment*2];
+        dashDistances[i*2+1]=packet.dashDistances[segment*2+1];
+      }
     }
-    yield {buffer:encodeIndexedGlobeStrokes({count:ids.length,points:table.finish(),endpointIndices,ownerGroups}),
+    yield {buffer:encodeIndexedGlobeStrokes({count:ids.length,points:table.finish(),endpointIndices,ownerGroups,dashDistances}),
       bounds,first,end,cell,slots:[...owners].sort((a,b)=>a-b)};
   }
 }
@@ -164,14 +171,14 @@ export function globeHistoryMonths(current,...recordSets){
     const prefix=year<0?'-':year>9999?'+':'';
     months.add(`${prefix}${String(Math.abs(year)).padStart(4,'0')}-${String(month).padStart(2,'0')}`);
   };
-  for(const records of recordSets)for(const {validFrom,validTo} of [...records.lifetimes,...records.geometryBindings]){
+  for(const records of recordSets)for(const {validFrom,validTo} of [...records.lifetimes,...records.geometryBindings,...(records.parentRelations??[])]){
     if(validFrom)add(parseTemporal(validFrom).startKey);
     if(validTo)add(temporalFollowingDay(parseTemporal(validTo).endKey));
   }
   return [...months].map(value=>parseTemporal(value)).sort((a,b)=>compareTemporalKeys(a.startKey,b.startKey)).map(row=>row.canonical);
 }
 
-export function encodeGlobeStrokes(coordinates, indices, ownerGroups = new Uint16Array(0)) {
+export function encodeGlobeStrokes(coordinates, indices, ownerGroups = new Uint16Array(0), dashDistances) {
   const count=indices?indices.length/2:coordinates.length/4;
   if(!Number.isInteger(count)||(ownerGroups.length&&ownerGroups.length!==count))
     throw Error('Invalid globe stroke count');
@@ -183,7 +190,7 @@ export function encodeGlobeStrokes(coordinates, indices, ownerGroups = new Uint1
     endpointIndices[i]=table.intern(words);
   }
   return encodeIndexedGlobeStrokes({count,points:table.finish(),endpointIndices,
-    ownerGroups});
+    ownerGroups,dashDistances});
 }
 
 function buildGraticule(){
@@ -228,7 +235,7 @@ export function buildGlobeOutlineStrokes(geometries,slotOffset=0,maxEdgeDegrees=
   return { buffer:encodeGlobeStrokes(coordinates,null,ownerGroups), owners };
 }
 
-function borderGroups(boundaries){
+export function globeBorderGroups(boundaries){
   const groups=new Map();
   for(const {start,end,ownerIds} of boundaries){
     const key=JSON.stringify(ownerIds);
@@ -254,27 +261,69 @@ function borderGroup(key,segments){
   return {key,coordinatesByLod,hash:sha256(JSON.stringify(coordinatesByLod))};
 }
 
-function packBorders(groups,withOwners=false,lod=GLOBE_LODS[GLOBE_FINE_LOD]){
-  const coordinates=[],owners=[];
-  for(const group of groups){
-    const {key}=group,points=group.coordinatesByLod[lod.id];
-    const first=coordinates.length/4;
-    for(const value of points)coordinates.push(value);
-    const count=points.length/4;
-    owners.push({ids:JSON.parse(key),first,count});
-  }
-  const slots=new Uint16Array(withOwners?coordinates.length/4:0);
-  if(withOwners)owners.forEach(({first,count},slot)=>slots.fill(slot,first,first+count));
-  return {buffer:encodeGlobeStrokes(coordinates,null,slots),owners};
+function internalBorder(ids,roots) {
+  const root=roots.get(ids[0]);
+  return ids.length>1&&Boolean(root)&&ids.every(id=>roots.get(id)===root);
 }
 
-function countryLabelMetadata(mesh, slots, anchors, features) {
+// Fill cumulative arc distances before the spatial partition reorders edges.
+// Each independent chain restarts at a junction; intermediate vertices do not.
+function borderDashDistances(coordinates) {
+  const nodes=new Map(), edges=[], distances=new Float32Array(coordinates.length/2);
+  function endpoint(lon,lat) {
+    const key=(lon===180?-180:lon)+':'+lat;
+    let node=nodes.get(key);
+    if(!node){node={vector:globeVector([lon,lat]),edges:[]};nodes.set(key,node);}
+    return node;
+  }
+  for(let i=0;i<coordinates.length;i+=4) {
+    const a=endpoint(coordinates[i],coordinates[i+1]),b=endpoint(coordinates[i+2],coordinates[i+3]);
+    const chord=Math.hypot(a.vector[0]-b.vector[0],a.vector[1]-b.vector[1],a.vector[2]-b.vector[2]);
+    const edge={a,b,length:2*Math.asin(Math.min(1,chord/2)),index:edges.length,visited:false};
+    edges.push(edge);a.edges.push(edge);b.edges.push(edge);
+  }
+  function trace(node,edge) {
+    let distance=0;
+    while(!edge.visited) {
+      edge.visited=true;
+      const forward=node===edge.a, first=edge.index*2+(forward?0:1);
+      distances[first]=distance;
+      distance+=edge.length;
+      distances[edge.index*2+(forward?1:0)]=distance;
+      node=forward?edge.b:edge.a;
+      if(node.edges.length!==2)break;
+      edge=node.edges[0]===edge?node.edges[1]:node.edges[0];
+    }
+  }
+  for(const node of nodes.values())if(node.edges.length!==2)for(const edge of node.edges)trace(node,edge);
+  for(const edge of edges)trace(edge.a,edge);
+  return distances;
+}
+
+export function packGlobeBorders(groups, roots, withOwners=false, lod=GLOBE_LODS[GLOBE_FINE_LOD]){
+  const solid={coordinates:[],slots:[]},dashed={coordinates:[],slots:[],distances:[]};
+  const owners=[];
+  let first=0;
+  for(const {key,coordinatesByLod} of groups){
+    const ids=key.startsWith('coast:')?[]:JSON.parse(key), points=coordinatesByLod[lod.id], count=points.length/4;
+    const isDashed=internalBorder(ids,roots), target=isDashed?dashed:solid;
+    if(isDashed)for(const distance of borderDashDistances(points))dashed.distances.push(distance);
+    for(const value of points)target.coordinates.push(value);
+    if(withOwners)for(let i=0;i<count;i++)target.slots.push(owners.length);
+    owners.push({ids,first,count});
+    first+=count;
+  }
+  const encode=({coordinates,slots,distances})=>coordinates.length?
+    encodeGlobeStrokes(coordinates,null,Uint16Array.from(slots),distances&&Float32Array.from(distances)):null;
+  return {solid:encode(solid),dashed:encode(dashed),owners};
+}
+
+function countryLabelMetadata(mesh, slots, labels) {
   const {positions,residuals,indices}=mesh;
-  const geometries=new Map(features.map(feature=>[feature.id,feature.geometry]));
   const point=index=>[0,1,2].map(axis=>positions[index*3+axis]+residuals[index*3+axis]);
   const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
-  return Object.fromEntries(slots.flatMap(({id,first,count})=>{
-    const coordinate=anchors[id]?.coordinates;
+  return Object.fromEntries(slots.flatMap(({id,first,count},i)=>{
+    const {coordinate,groupAreaKm2,groupWidthKm}=labels[i]??{};
     if(!coordinate||!count)return [];
     let area=0;
     for(let i=first;i<first+count;i+=3){
@@ -282,8 +331,7 @@ function countryLabelMetadata(mesh, slots, anchors, features) {
       const cross=[b[1]*c[2]-b[2]*c[1],b[2]*c[0]-b[0]*c[2],b[0]*c[1]-b[1]*c[0]];
       area+=2*Math.atan2(Math.abs(dot(a,cross)),1+dot(a,b)+dot(b,c)+dot(c,a));
     }
-    const components=multiCoordinates(geometries.get(id)).map(([exterior])=>coordinateBounds(exterior));
-    return [[id,{coordinate,area,shortSide:territorialLabelShortSide(components,coordinate)}]];
+    return [[id,{coordinate,area,groupAreaKm2,groupWidthKm}]];
   }));
 }
 
@@ -313,7 +361,7 @@ function readGlobeLakes({ hydro, hydroPath, readPinnedData, waterVisibility }) {
   return lakesByZoom;
 }
 
-export async function buildGlobePreviewAssets({ territorial, physical, prepared, hydro, hydroPath, month, readPinnedData, readPinnedDataBatch, readGeometryAssets,boundarySeed,computeLabelAnchor }) {
+export async function buildGlobePreviewAssets({ territorial, physical, prepared, hydro, hydroPath, month, readPinnedData, readPinnedDataBatch, readGeometryAssets,boundaryIdentity,computeLabelAnchor }) {
   const { resolvePhysicalWaterObjects, physicalWaterContextKey, physicalWaterReferenceView } = await import('../../src/data/physical-water-model.js');
   const { timelineObjectKey } = await import('../../src/document/timeline-records.js');
   const assets = new Map();
@@ -376,8 +424,11 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
     return rows;
   };
   const lodChunks=build=>validateGlobeLodChunks(GLOBE_LODS.flatMap(build),GLOBE_LOD_VERSION);
-  const emitBorderLods=(groups,dir,withOwners=false,exactBuffer=null)=>lodChunks(lod=>
-    emitStrokeChunks(lod.id===GLOBE_FINE_LOD&&exactBuffer?exactBuffer:packBorders(groups,withOwners,lod).buffer,dir,lod,false));
+  const emitBorderLods=(groups,roots,dir,withOwners=false,exact=null)=>lodChunks(lod=>{
+    const {solid,dashed}=lod.id===GLOBE_FINE_LOD&&exact?exact:packGlobeBorders(groups,roots,withOwners,lod);
+    return [...(solid?emitStrokeChunks(solid,dir,lod,false):[]),
+      ...(dashed?emitStrokeChunks(dashed,dir,lod,false).map(row=>({...row,dashed:true})):[])];
+  });
   await import('../../src/rendering/workers/polygon-mesh-core.js');
   const engine = globalThis.PandoLabPolygonMeshCore;
   const physicalMesh=(geometry,id,lod)=>{
@@ -419,10 +470,10 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
     }
     return rows;
   });
-  const countryLabels = countryLabelMetadata(decodeGlobeMesh(preparedCountries.buffer),countrySlots,boundarySeed.labelAnchors,features);
   const outlineChunks=emitOutlineLods(features.map(feature=>feature.geometry),'outlines/');
   const readGeometry = async spec => JSON.parse(source(spec));
   const physicalContexts=new Map(),landParts=new Map(),waterParts=new Map(),hydroParts=new Map();
+  const coastLand=new Map(),selectCoasts=createGlobeCoasts();
   const hydroSlots=new Map(),hydroObjects=[];
   function hydroSlot(feature){
     const id=String(feature.id),bounds=feature.__awBounds;
@@ -449,6 +500,7 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
     if(landSpec){
       if(!landParts.has(landSpec.sha256)){
         const shape=await loadPhysicalLandGeometry(landSpec,{loadGeometry:readGeometry,loadPatch:readGeometry});
+        coastLand.set(landSpec.sha256,{sha256:landSpec.sha256,geometry:shape});
         const chunks=lodChunks(lod=>{
           const {positions,indices}=physicalMesh(shape,'neutral-land',lod);
           return emitMeshChunks(encodeGlobeMesh({coordinates:positions,indices}),'land/',lod);
@@ -488,31 +540,29 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
       }
       hydroParts.set(mask,lakes);
     }
-    const descriptor={identity,land,waters,lakes:hydroParts.get(mask)};
+    const descriptor={identity,land,landKey:landSpec?.sha256,waters,lakes:hydroParts.get(mask)};
     physicalContexts.set(identity,descriptor);
     return descriptor;
   }
   const basePhysical=await preparePhysical(month);
   await preparePhysical(null);
-  if(boundarySeed.spec.month!==month)throw Error('Three.js boundaries were prepared for another month');
-  const {segments:sharedBoundaries}=JSON.parse(gunzipSync(boundarySeed.bytes,{maxOutputLength:boundarySeed.spec.decodedBytes}));
-  const baseGroups=borderGroups(sharedBoundaries);
-  const {buffer:borderBuffer,owners:borderOwners}=packBorders(baseGroups,true);
-  const borderChunks=emitBorderLods(baseGroups,'borders/',true,borderBuffer);
+  const rootsOf=rows=>new Map(rows.map(({owner,rootId})=>[owner,rootId]));
   const physicalRecords=physical.waterObjects.timelineRecords;
   const coastRecords={lifetimes:[],geometryBindings:physical.neutralLandPeriods??[]};
   for(const target of globeHistoryMonths(month,physicalRecords,coastRecords))await preparePhysical(target);
   const keys=rows=>rows.map(({owner,asset})=>globeTerritoryKey(owner,asset));
+  const signatureOf=(keys,roots,landKey)=>JSON.stringify([keys,[...roots.values()],landKey]);
   const align=feature=>({...feature,boundaryGeometryRevision:feature.asset.contentSha256});
+  const baseRoots=rootsOf(baseRows);
   const baseKeys=keys(baseRows),slotByKey=new Map(baseKeys.map((key,slot)=>[key,slot]));
-  const baseSignature=baseKeys.join('\n'),worlds=new Map(),versions=new Map(),timeline=[];
+  const baseSignature=signatureOf(baseKeys,baseRoots,basePhysical.landKey),worlds=new Map(),versions=new Map(),timeline=[];
   for(const target of globeHistoryMonths(month,read.records,physicalRecords,coastRecords)){
-    const rows=target===month?baseRows:resolve(target),versionKeys=keys(rows),signature=versionKeys.join('\n');
-    const physicalIdentity=(await preparePhysical(target)).identity;
+    const {identity:physicalIdentity,landKey}=await preparePhysical(target);
+    const rows=target===month?baseRows:resolve(target),versionKeys=keys(rows),roots=rootsOf(rows),signature=signatureOf(versionKeys,roots,landKey);
     const prior=timeline.at(-1);
     if(!prior||prior.signature!==signature||prior.physicalIdentity!==physicalIdentity)timeline.push({month:target,signature,physicalIdentity});
     if(worlds.has(signature))continue;
-    worlds.set(signature,{month:target,keys:versionKeys});
+    worlds.set(signature,{month:target,keys:versionKeys,roots,landKey});
     rows.forEach((row,index)=>{
       const key=versionKeys[index];
       if(!slotByKey.has(key))versions.set(key,row);
@@ -523,13 +573,31 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
   const historyBounds=emit(Buffer.from(JSON.stringify(buildHistoryPreviewBounds(
     territorial,[...features,...versionFeatures],readGeometryAssets))),'inspection/');
   const featureBySlot=[...features,...versionFeatures].map(align);
+  versionFeatures.forEach((feature,index)=>slotByKey.set(globeTerritoryKey(feature.id,feature.asset),countrySlots.length+index));
+  const labels=resolveCountryLabelPositions(featureBySlot,Array.from(worlds.values(),world=>world.keys.map(key=>slotByKey.get(key))),computeLabelAnchor);
+  const boundarySeed=buildCountryBoundarySeed({features,labels,month,...boundaryIdentity});
+  const countryLabels=countryLabelMetadata(decodeGlobeMesh(preparedCountries.buffer),countrySlots,labels);
+  if(boundarySeed.spec.month!==month)throw Error('Three.js boundaries were prepared for another month');
+  const {segments:sharedBoundaries}=JSON.parse(gunzipSync(boundarySeed.bytes,{maxOutputLength:boundarySeed.spec.decodedBytes}));
+  const baseGroups=globeBorderGroups(sharedBoundaries);
+  const coastSlots=new Map();
+  // A coast has a mask slot but no political owners. Identical sections
+  // keep that slot across changes of sovereignty and water-only periods.
+  selectCoasts(coastLand.get(basePhysical.landKey),features,(cell,segments)=>{
+    const group=borderGroup('coast:'+cell,segments);
+    baseGroups.push(group);
+    const ref={base:group.key};
+    coastSlots.set(group.hash,ref);
+    return ref;
+  });
+  const baseBorders=packGlobeBorders(baseGroups,baseRoots,true);
+  const borderOwners=baseBorders.owners;
+  const borderChunks=emitBorderLods(baseGroups,baseRoots,'borders/',true,baseBorders);
   const historicalMeshSpecs = readCountryMeshInputs(versionFeatures);
   const historicalCountries=versionFeatures.map((feature,index)=>{
     const slot=countrySlots.length+index;
-    slotByKey.set(globeTerritoryKey(feature.id,feature.asset),slot);
     const packet=combineGlobeCountryMeshes([countryMeshRow(feature,historicalMeshSpecs[index])],{slotOffset:slot});
-    const anchors={[feature.id]:{coordinates:computeLabelAnchor(feature)}};
-    return {...packet.countrySlots[0],label:countryLabelMetadata(decodeGlobeMesh(packet.buffer),packet.countrySlots,anchors,[feature])[feature.id]??null,
+    return {...packet.countrySlots[0],label:countryLabelMetadata(decodeGlobeMesh(packet.buffer),packet.countrySlots,[labels[slot]])[feature.id]??null,
       countryChunks:emitCountryLods([feature],[historicalMeshSpecs[index]],packet.buffer,historyDirectory+'countries/',slot),
       outlineChunks:emitOutlineLods([feature.geometry],historyDirectory+'outlines/',slot)};
   });
@@ -538,23 +606,42 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
   const topology=createCountrySharedBoundaryState(),output=createCountryBoundaryOutput();
   const partitionInputs=new Map(),partitionSlots=new Map(),historicalBorders=[],historicalViews=[],viewBySignature=new Map([[baseSignature,-1]]);
   const baseHashes=new Map(baseGroups.map(group=>[group.key,group.hash]));
+  let priorRoots=new Map();
   for(const [signature,world] of worlds){
     const orderedSlots=world.keys.map(key=>slotByKey.get(key));
     const partitions=orderedSlots.map(slot=>featureBySlot[slot]);
     topology.replace(partitions);
-    output.patch(topology.changedEdges(),world.month);
-    const {manifest,changed}=output.select(partitions.map(feature=>feature.id),[...partitionInputs]);
+    const changes=topology.changedEdges();
+    const landContacts=new Set(filterOpposingBoundaryInteriors(changes.flatMap(([,edge])=>edge?[edge]:[])));
+    output.patch(changes.map(([key,edge])=>[key,landContacts.has(edge)?edge:null]),world.month);
+    // A transfer of allegiance can change the stroke even when both shapes are identical.
+    const known=[...partitionInputs].filter(([id])=>{
+      const ids=JSON.parse(id);
+      return internalBorder(ids,priorRoots)===internalBorder(ids,world.roots);
+    });
+    const {manifest,changed}=output.select(partitions.map(feature=>feature.id),known);
+    priorRoots=world.roots;
     partitionInputs.clear();
     for(const {id,revision} of manifest)partitionInputs.set(id,revision);
-    for(const {id,segments} of changed){
+    for(const {id,ownerIds,segments} of changed){
       const group=borderGroup(id,segments.map(({start,end})=>[start,end]));
-      const key=`${id}:${group.hash}`;
-      if(!partitionSlots.has(key))partitionSlots.set(key,group.hash===baseHashes.get(id)?{base:true}:{historical:
-        historicalBorders.push({chunks:emitBorderLods([group],historyDirectory+'borders/')})-1});
+      const dashed=internalBorder(ownerIds,world.roots),key=`${id}:${group.hash}:${Number(dashed)}`;
+      const matchesBase=group.hash===baseHashes.get(id)&&dashed===internalBorder(ownerIds,baseRoots);
+      if(!partitionSlots.has(key))partitionSlots.set(key,matchesBase?{base:true}:{historical:
+        historicalBorders.push({chunks:emitBorderLods([group],world.roots,historyDirectory+'borders/')})-1});
       partitionSlots.set(id,partitionSlots.get(key));
     }
     if(signature===baseSignature)continue;
     const activeBase=new Set(),activeHistory=[];
+    const coasts=selectCoasts(coastLand.get(world.landKey),partitions,(cell,segments)=>{
+      const group=borderGroup('coast:'+cell,segments);
+      if(!coastSlots.has(group.hash))coastSlots.set(group.hash,{historical:
+        historicalBorders.push({chunks:emitBorderLods([group],world.roots,historyDirectory+'borders/')})-1});
+      return coastSlots.get(group.hash);
+    });
+    for(const row of coasts.values()){
+      if(row.base)activeBase.add(row.base);else activeHistory.push(row.historical);
+    }
     for(const {id} of manifest){
       const row=partitionSlots.get(id);
       if(row.base)activeBase.add(id);else activeHistory.push(row.historical);
@@ -576,6 +663,7 @@ export async function buildGlobePreviewAssets({ territorial, physical, prepared,
     GLOBE_LOD_VERSION,page=>emit(Buffer.from(JSON.stringify(page)),'catalog/territorial/'));
   const basePhysicalDirectory=physicalDirectory(basePhysical);
   const startupCatalogPacks=buildGlobeCatalogPacks(territorialCatalog,basePhysicalDirectory.catalog,assets);
-  return {assets,historyBounds,preview:{lodVersion:GLOBE_LOD_VERSION,territorialCatalog,startupCatalogPacks,countrySlots,countryLabels,borderOwners,graticule:emit(buildGraticule()),hydroMetadata,hydroCount:hydroObjects.length,
+  return {assets,historyBounds,boundarySeed,preview:{lodVersion:GLOBE_LOD_VERSION,territorialCatalog,startupCatalogPacks,countrySlots,countryLabels,borderOwners,graticule:emit(buildGraticule()),hydroMetadata,hydroCount:hydroObjects.length,
+    hasAlternateBaseBorders:historicalViews.some(({slots})=>slots.length===countrySlots.length&&slots.every((slot,i)=>slot===i)),
     physical:basePhysicalDirectory,physicalMonth:month,historySlotCount:historicalCountries.length,historyCatalog}};
 }

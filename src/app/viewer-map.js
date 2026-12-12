@@ -45,7 +45,7 @@ function createViewerMapPreparationPresenter(onStatus) {
   };
 }
 /** Map presentation adapter for the Web Viewer. */
-export function createViewerMap({ runtimeContext, owners, projectDomain, documentSession, getPreferences, onError, refreshSearch, onStatus, diagnostics, getInteractionStyle, onMapPreparationStatus = null, initialCamera, onWorldFitChange }) {
+export function createViewerMap({ runtimeContext, owners, projectDomain, documentSession, getPreferences, onError, refreshSearch, onStatus, diagnostics, getInteractionStyle, onMapPreparationStatus = null, initialCamera, onWorldFitChange, onSettledCamera }) {
   const meta = runtimeContext.meta;
   const d3 = globalThis.d3;
   if (!d3) throw new Error('지도 투영 라이브러리를 불러오지 못했습니다.');
@@ -180,7 +180,7 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
     hydroModel: ports.hydroModel, physicalResources,
     physicalServices: ports.physicalServices, domains: ports.domains, feedback: ports.feedback,
   }, {presentMapPreparation: createViewerMapPreparationPresenter(onStatus), onMapPreparationStatus,
-    meta, initialCamera, onWorldFitChange,
+    meta, initialCamera, onWorldFitChange, onSettledCamera,
     readSafeInsets: reason => (reason ? mapProjection.refreshMapLayoutMetrics(reason) : mapProjection.projectionLayoutMetrics()).safe});
   let initialized;
   physicalResources.initializeHydroService();

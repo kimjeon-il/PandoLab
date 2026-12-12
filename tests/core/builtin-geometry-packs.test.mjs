@@ -3,11 +3,11 @@ import {createHash} from 'node:crypto';
 import test from 'node:test';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {buildCountryBoundarySeed} from '../../scripts/lib/country-boundary-seed.mjs';
-import {createCountryLabelAnchorComputer} from '../../scripts/lib/country-label-anchor.mjs';
+import {createCountryLabelAnchorComputer,resolveCountryLabelPositions} from '../../scripts/lib/country-label-anchor.mjs';
 import {readFileSync} from 'node:fs';
 import {createBuiltinWorldLoader} from '../../src/data/builtin-world-loader.js';
 import {PROJECT_SCHEMA_VERSION} from '../../src/runtime/version-contract.js';
-import {buildBuiltinGeometryPacks} from '../../scripts/lib/builtin-geometry-packs.mjs';
+import {buildBuiltinGeometryPacks,readResolvedBuiltinGeometry} from '../../scripts/lib/builtin-geometry-packs.mjs';
 import {historicalWorldCases} from '../fixtures/historical-world-cases.mjs';
 import {compileBuiltinWorldCatalog,readBuiltinWorldFormalNames} from '../../tools/build/builtin-world-compiler.mjs';
 import {buildBuiltinWorldNamePublication} from '../../tools/build/build-builtin-world.mjs';
@@ -118,21 +118,43 @@ test('a composite country accepts names only from its recorded representative',(
  assert.deepEqual(deferredIndex.inputHashes.sourceRevisions,formalIndex.inputHashes.sourceRevisions);
 });
 
+test('island labels exclude remote territory, cross the date line and avoid occupied water',()=>{
+ const compute=createCountryLabelAnchorComputer(readFileSync(new URL('../../assets/js-vendor/d3.min.js',import.meta.url)));
+ const box=x=>[[[x-.25,0],[x-.25,1],[x+.25,1],[x+.25,0],[x-.25,0]]];
+ const isles=(...xs)=>({geometry:{type:'MultiPolygon',coordinates:xs.map(box)}});
+ const group=isles(-1,1,20),foreign=isles(0),pacific=isles(-179,179);
+ const [open,,seam]=resolveCountryLabelPositions([group,foreign,pacific],[[0,2],[1]],compute);
+ assert.equal(open.groupAreaKm2,compute(isles(-1,1)).groupAreaKm2);
+ assert.equal(open.groupWidthKm,compute(isles(-1,1)).groupWidthKm);
+ assert.ok(open.groupWidthKm>4*compute(isles(-1)).groupWidthKm);
+ assert.ok(Math.abs(open.groupWidthKm-seam.groupWidthKm)<1e-8);
+ assert.deepEqual(open.coordinate,[0,.5]);
+ assert.equal(Math.abs(seam.coordinate[0]),180);
+ const [blocked]=resolveCountryLabelPositions([group,foreign],[[0],[0,1]],compute);
+ assert.equal(Math.abs(blocked.coordinate[0]),1);
+ assert.ok(blocked.groupWidthKm>270);
+ assert.deepEqual(compute(group).coordinate,[0,.5]);
+});
+
 test('current boundary seeds retain the exact selected shapes and reject corrupt inputs',()=>{
  const world=fixture(),computeLabelAnchor=createCountryLabelAnchorComputer(readFileSync(new URL('../../assets/js-vendor/d3.min.js',import.meta.url)));
  const options={index:world.index,month:'2026-11',catalogSha256:world.manifestSpec.sha256,algorithmSha256:'algorithm',computeLabelAnchor,readGeometryAssets:paths=>new Map(paths.map(path=>[path,world.files.get(path)]))};
- const first=buildCountryBoundarySeed(options),decoded=JSON.parse(gunzipSync(first.bytes));
+ const buildSeed=opts=>{
+   const features=readResolvedBuiltinGeometry(opts);
+   return buildCountryBoundarySeed({...opts,features,labels:features.map(computeLabelAnchor)});
+ };
+ const first=buildSeed(options),decoded=JSON.parse(gunzipSync(first.bytes));
  assert.equal(Object.keys(decoded.signatures).length,8);assert.equal(first.spec.sha256,hash(first.bytes));
- assert.deepEqual(first,buildCountryBoundarySeed(options));
+ assert.deepEqual(first,buildSeed(options));
  assert.equal(Object.keys(first.labelAnchors).length,8,'current shapes have precomputed anchors from the maintained label algorithm');
  const point=first.labelAnchors.CAN.coordinates;assert.ok(point.every(value=>value>0)&&point[0]+point[1]<1,'the derived anchor stays within the fixture triangle');
  assert.deepEqual(first.labelAnchors,decoded.labelAnchors);
  assert.equal(Object.hasOwn(first.spec,'labelAnchors'),false,'the startup receipt does not inline the coordinate table');
- const past=buildCountryBoundarySeed({...options,month:'2025-11'}),pastSeed=JSON.parse(gunzipSync(past.bytes));
+ const past=buildSeed({...options,month:'2025-11'}),pastSeed=JSON.parse(gunzipSync(past.bytes));
  assert.equal(Object.keys(pastSeed.signatures).length,7);
  assert.deepEqual(Object.keys(past.labelAnchors),Object.keys(pastSeed.signatures));
  assert.equal(Object.hasOwn(past.labelAnchors,'CAN'),false);
- assert.throws(()=>buildCountryBoundarySeed({...options,algorithmSha256:'changed',readGeometryAssets:paths=>new Map(paths.map(path=>[path,Buffer.from('corrupt')]))}),/bytes differ/);
+ assert.throws(()=>buildSeed({...options,algorithmSha256:'changed',readGeometryAssets:paths=>new Map(paths.map(path=>[path,Buffer.from('corrupt')]))}),/bytes differ/);
 });
 
 test('builtin startup geometry verifies packs and recovers only unavailable or ineligible members',async()=>{

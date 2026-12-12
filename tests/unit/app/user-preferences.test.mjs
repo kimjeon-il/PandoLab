@@ -15,10 +15,14 @@ test('a territorial label pairs Korean with the active native name at its normal
  assert.deepEqual(read('2026-01',false),['일본']);
 });
 
-test('white map palette is independent of application appearance',()=>{
- const base=resolveMapPalette({state:{layerPresentation:{styles:{objects:{boundaryVisible:true}}}}});
+test('map water follows object colors independently of application appearance',()=>{
+ const base=resolveMapPalette();
  assert.equal(base.defaultLand,'#f1f1f1');
- assert.equal(base.ocean,'#ffffff');
+ assert.equal(base.background,'#ffffff');
+ assert.equal(base.ocean,'#c8dde6');
+ const blank=resolveMapPalette({state:{layerPresentation:{styles:{objects:{colorVisible:false}}}}});
+ assert.equal(blank.ocean,'#ffffff');
+ assert.deepEqual(blank.strokes,base.strokes);
  assert.equal(base.border,'#515151');
  assert.equal(base.baseLandAlpha,1);
  assert.equal(defaultUserPreferences().appearance.theme,'system');

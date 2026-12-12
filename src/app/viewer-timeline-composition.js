@@ -12,6 +12,8 @@ export function createViewerTimelineComposition({
     if (territorialMembershipDelta(applied.before, applied.after).changed)
       return map.objectCatalog.pruneLayerItemVisibility();
   }]:[];
+  const isPresentedMonth = month => activeSession.commandOwner.state().timelineCursor===month
+    && map.renderer.hasPresentedMonth(month);
   const applyDocumentMonth = async(month, {
     isCurrent, ticket, geometryPreparation,
   }) => {
@@ -38,13 +40,14 @@ export function createViewerTimelineComposition({
     const scope = projectDomain.activeProjectScope(), accepted = getPresentedMonth();
     const previous = accepted?.scope===scope?accepted.month:activeSession.commandOwner.state().timelineCursor;
     const current = () => isCurrent()&&scope===projectDomain.activeProjectScope()&&!projectDomain.isOpening();
-    const previouslyReady = accepted?.scope===scope||status.dataset.ready==='true';
+    const {projectRenderBlocked,temporalPresentationFailed} = map.renderer.getRuntimeState();
     let committed = false;
     const temporalTicket = map.renderer.beginTemporalViewTransition(current, () => {committed = commit();});
     status.dataset.loadingKind = 'temporal';
     status.dataset.ready = 'false';
     presentViewerLoadStatus(status,'다음 시점 준비 중…', {loading:true});
     try {
+      if (projectRenderBlocked||temporalPresentationFailed)map.renderer.retryMapPreparation();
       let preparing = true, geometryPreparation;
       const preparationCurrent = () => preparing&&current();
       try {
@@ -57,8 +60,8 @@ export function createViewerTimelineComposition({
       const applied = await applyDocumentMonth(month, {
         isCurrent:current, ticket:temporalTicket, geometryPreparation,
       });
-      if (!applied)return false;
-      if (!current()||!committed)return false;
+      if (!current())return false;
+      if (!applied||!committed)throw new Error('The requested map frame was not published.');
       status.dataset.ready = 'true';
       presentViewerLoadStatus(status,'지도 준비 완료.');
       postPresentation.schedule(current, {
@@ -67,8 +70,10 @@ export function createViewerTimelineComposition({
       return true;
     } catch (error) {
       if (current()) {
-        if (previous&&(activeSession.commandOwner.state().timelineCursor!==previous||map.renderer.isFramePreserved())) {
+        map.renderer.finishTemporalViewTransition(temporalTicket);
+        if (previous&&!isPresentedMonth(previous)) {
           const restoreTicket = map.renderer.beginTemporalViewTransition(current);
+          let heldFailure = false;
           try {
             map.renderer.preserveTemporalFrame();
             map.renderer.retryMapPreparation();
@@ -83,10 +88,21 @@ export function createViewerTimelineComposition({
             postPresentation.schedule(current, {
               beforeRefresh:deferredMembershipPrune(restored),
             });
-          } catch (restoreError) {error.restoreError = restoreError;}
-          finally {map.renderer.finishTemporalViewTransition(restoreTicket);}
+          } catch (restoreError) {
+            error.restoreError = restoreError;
+            heldFailure = map.renderer.holdFailedTemporalViewTransition(restoreTicket, restoreError);
+          } finally {
+            if (!heldFailure)map.renderer.finishTemporalViewTransition(restoreTicket);
+          }
         }
-        status.dataset.ready = String(previouslyReady&&!error.restoreError);
+        if (current()) {
+          const restored = Boolean(previous&&isPresentedMonth(previous));
+          status.dataset.ready = String(restored);
+          if (!restored&&previous)presentViewerLoadStatus(status,'이전 시점의 지도를 복구하지 못했습니다.', {
+            error:true, cause:error,
+            retry:() => current()&&!clock.isPending()?clock.selectMonth(previous):false,
+          });
+        }
       }
       throw error;
     } finally {
@@ -116,6 +132,12 @@ export function createViewerTimelineComposition({
     initialAutomatic:preferencePresentation.current.timeline.defaultWorldFollowCurrentMonth,
     canFollow:() => !projectDomain.isOpening()
       &&(!projectDomain.activeProject()||projectDomain.activeProject().source==='builtin'),
+    canReuseMonth:(month, mode) => {
+      const accepted = getPresentedMonth();
+      return !projectDomain.isOpening()&&!!accepted&&accepted.scope===projectDomain.activeProjectScope()
+        && accepted.month===month&&isPresentedMonth(month)
+        && (mode!=='follow'||projectDomain.activeProject()?.source==='builtin');
+    },
     onFollowChange:(automatic, {mode}) => {
       if (mode==='follow'||projectDomain.activeProject()?.source==='builtin') {
         const current = preferencePresentation.current;

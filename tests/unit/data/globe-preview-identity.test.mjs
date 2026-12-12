@@ -1,16 +1,116 @@
 import {partitionGlobeSpatialCatalog,describeGlobeTerritorialChunks,selectGlobeSpatialPages,collectGlobeSpatialPages} from '../../../src/rendering/globe-spatial-catalog.js';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
 import {gzipSync} from 'node:zlib';
-import {mkdtempSync,mkdirSync,readFileSync,rmdirSync,unlinkSync,writeFileSync} from 'node:fs';
+import {lstatSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,realpathSync,rmdirSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import test from 'node:test';
-import {finalizeWebPages} from '../../../tools/build/stage-monorepo-pages.mjs';
+import {finalizeWebPages,readCommittedPagesSources,stageViewerPayload} from '../../../tools/build/stage-monorepo-pages.mjs';
+import {buildFrontendSnapshot} from '../../../scripts/lib/frontend-build.mjs';
+import {contentAddress,WORLD_BUNDLE_ROLES} from '../../../src/data/world-bundle-manifest.js';
 import {verifyGlobePreviewIdentity} from '../../../tools/checks/verify-pages-identity.mjs';
 import {partitionGlobeHistoryCatalog,selectGlobeHistoryPages,collectGlobeHistoryPages,validateGlobeHistoryDirectory} from '../../../src/rendering/globe-history-catalog.js';
 import {partitionGlobePhysicalCatalog,collectGlobePhysicalPages,validateGlobePhysicalCatalog} from '../../../src/rendering/globe-physical-catalog.js';
 import {buildGlobeCatalogPacks} from '../../../scripts/lib/globe-catalog-packs.mjs';
+
+const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+const sourceRoot=new URL('../../../',import.meta.url);
+
+test('frontend refresh rejects tampered Core files while the manifest is unchanged',async()=>{
+ const project=JSON.parse(readFileSync(new URL('projects/default-world/manifest.json',sourceRoot)));
+ const sha='a'.repeat(64),hydro=project.resources.lakes.catalog.replace(/[^/]+$/,'hydro.bin');
+ const land=project.resources.physicalLand.catalog.replace(/[^/]+$/,'land.json');
+ const catalogs={
+  world:{schema:'pandolab-world-bundle',schemaVersion:1,assets:{}},
+  territorial:{schema:'pandolab-builtin-world',schemaVersion:2,storageLayout:'descriptor-geometries-v1',entities:[],geometryAssets:[]},
+  lakes:{schema:'pandolab-water-shards-v5',version:'fixture',container:{url:hydro},shards:[]},
+  places:{shards:{}},placeLifetimes:{schema:'pando-place-urban-lifetimes-v1',schemaVersion:1,entries:[]},
+  physicalLand:{schema:'pando-physical-land-v3',sourceSha256:sha,asset:{sha256:sha,url:land}},
+  preparedMeshes:{schema:'pandolab-prepared-polygon-meshes',schemaVersion:2,meshes:{},inputHashes:{}},
+ };
+ const data=new Map(Object.entries(catalogs).map(([role,value])=>[project.resources[role].catalog,Buffer.from(JSON.stringify(value))]));
+ const build=pathToCorrupt=>buildFrontendSnapshot({resourceProfile:'test-fixture',dataPaths:[...data.keys(),hydro,land],
+  readPinnedData:path=>data.get(path),readSourceBytes:path=>{
+   const bytes=readFileSync(new URL(path,sourceRoot));
+   if(path===pathToCorrupt)bytes[bytes.length-1]^=1;
+   return bytes;
+  }});
+ const initial=await build();
+ for(const name of ['pandoeditor-core.js','pandoeditor-core.wasm']){
+  const path='assets/wasm/'+name;
+  assert.ok(initial.assets.has(path));
+  await assert.rejects(build(path),{code:'PL-CORE-WASM-INTEGRITY'});
+ }
+});
+
+test('Pages staging uses the archive receipt and rejects a same-sized working payload',()=>{
+ const root=mkdtempSync(join(tmpdir(),'pando-pages-pin-')),stage=join(root,'site'),manifest=join(root,'receipt.json');
+ const project=JSON.parse(readFileSync(new URL('projects/default-world/manifest.json',sourceRoot)));
+ const sha='a'.repeat(64),places=project.resources.places.catalog;
+ const world={schema:'pandolab-world-bundle',schemaVersion:1,source:{url:'source.json',sha256:sha,countryCount:1},
+  defaultClassification:{countries:{}},derivation:{coordinateCount:4,meshAlgorithmRevision:6},
+  assets:Object.fromEntries(Object.entries(WORLD_BUNDLE_ROLES).map(([role,[,,encoding]])=>[role,{
+   sha256:sha,url:contentAddress(role,sha),encoding,compressedBytes:32,decodedBytes:32,header:Array(8).fill(0),
+  }]))};
+ const mapProjectManifest={url:'assets/data/projects/default-world/manifest.json'};
+ const paths=['index.html','.nojekyll',mapProjectManifest.url,...Object.values(project.resources).map(row=>row.catalog)];
+ const assets=new Map(paths.filter(path=>path!==places).map(path=>[path,{bytes:Buffer.from(path)}]));
+ const snapshot={assets,viewerPaths:new Set(paths),sourceSha256:sha,buildMeta:{mapProject:project,mapProjectManifest,
+  projectCatalogs:{preparedMeshes:{current:false}}},readPinnedRuntimeAsset:path=>path===project.resources.world.catalog?JSON.stringify(world):'{}'};
+ const base=Buffer.from('pinned'),local=Buffer.from('edited');
+ const library={repository:'fixture/Data',revision:'a'.repeat(40),
+  index:{files:{[places]:{bytes:base.length,sha256:digest(base)}}},files:{[places]:{bytes:local.length,sha256:digest(local)}}};
+ try {
+  assert.throws(()=>stageViewerPayload(snapshot,library,stage,manifest,{sourceCommit:'b'.repeat(40),readLibraryAsset:()=>local}),/Pinned library transfer mismatch/);
+  const result=stageViewerPayload(snapshot,library,stage,manifest,{sourceCommit:'b'.repeat(40),readLibraryAsset:()=>base});
+  assert.equal(result.files.find(row=>row.path===places).sha256,digest(base));
+ }finally{
+  for(const path of paths)try{unlinkSync(join(stage,path));}catch(error){if(error.code!=='ENOENT')throw error;}
+  const directories=[...new Set(paths.flatMap(path=>{
+   const parts=path.split('/');return parts.slice(0,-1).map((_,i)=>parts.slice(0,i+1).join('/'));
+  }))].sort((a,b)=>b.length-a.length);
+  for(const folder of [...directories,''])try{rmdirSync(join(stage,folder));}catch(error){if(error.code!=='ENOENT')throw error;}
+  try{unlinkSync(manifest);}catch(error){if(error.code!=='ENOENT')throw error;}
+  rmdirSync(root);
+ }
+});
+
+test('Pages source closure refuses a dirty transitive generator outside scripts',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'pando-pages-source-'));
+ const git=(...args)=>execFileSync('git',args,{cwd:root,stdio:'pipe'});
+ const stage='scripts/lib/stage-fixture.mjs',tool='tools/build/fixture.mjs',leaf='tools/data/geometry-fixture.mjs';
+ const paths={
+  'scripts/lib/frontend-layout.mjs':'export {};\n',
+  [stage]:"export const generate=()=>import('../../"+tool+"');\n",
+  [tool]:"export {source} from '../data/geometry-fixture.mjs';\n",
+  [leaf]:"export const source='committed';\n",
+ };
+ try {
+  // Keep Git metadata under the already verified temporary checkout root.
+  git('init','--quiet','--separate-git-dir',join(root,'repository.git'));
+  for(const [path,value] of Object.entries(paths)){
+   mkdirSync(dirname(join(root,path)),{recursive:true});
+   writeFileSync(join(root,path),value);
+  }
+  git('add','--',...Object.keys(paths));
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgSign=false','commit','--quiet','-m','Pages source fixture');
+  await assert.doesNotReject(readCommittedPagesSources(root,[stage]));
+  writeFileSync(join(root,leaf),paths[leaf].replace('committed','untracked'));
+  await assert.rejects(readCommittedPagesSources(root,[stage]),/Committed frontend source changed.*geometry-fixture\.mjs/);
+ }finally{
+  const checked=realpathSync(root);
+  assert.equal(dirname(checked),realpathSync(tmpdir()));
+  function remove(path){
+   if(lstatSync(path).isDirectory()){
+    for(const name of readdirSync(path))remove(join(path,name));
+    rmdirSync(path);
+   }else unlinkSync(path);
+  }
+  remove(checked);
+ }
+});
 
 test('Pages finalization keeps the original file receipt and rejects mixed output', () => {
  const root=mkdtempSync(join(tmpdir(),'pando-pages-files-')),stage=join(root,'site');
@@ -51,7 +151,7 @@ function fixture(){
  };
  const chunk=id=>({spec:emit(id),bounds:[-1,-1,-1,1,1,1]});
  const physical=identity=>({identity,waters:[{id:'water',chunks:[chunk(identity+'-water')]}],lakes:[{minZoom:2,chunks:[chunk(identity+'-lake')]}]});
- const history={historicalCountries:[{count:3,label:{coordinate:[12,55],area:.02,shortSide:4},
+ const history={historicalCountries:[{count:3,label:{coordinate:[12,55],area:.02,groupAreaKm2:4,groupWidthKm:3},
   countryChunks:[chunk('dated-country')],outlineChunks:[chunk('dated-outline')]}],
   historicalBorders:[{chunks:[chunk('dated-border')]}],physicalContexts:[physical('dated')],
   history:{version:1,stride:32,rows:[]},historyTimeline:[]};
@@ -198,7 +298,7 @@ test('physical catalog pages select by spatial coverage, zoom, layer and LOD',()
 test('published country label coordinates match the offline boundary seed without duplicating its anchor table in the receipt',()=>{
  const {globe,files,bytes,history,publishHistory}=fixture();
  globe.countrySlots=[{id:'CAN',count:3},{id:'empty',count:0}];
- globe.countryLabels={CAN:{coordinate:[-100,55],area:.06,shortSide:12}};
+ globe.countryLabels={CAN:{coordinate:[-100,55],area:.06,groupAreaKm2:12,groupWidthKm:5}};
  const anchor={signature:'abc:123',coordinates:[-100,55]};
  const seed={signatures:{CAN:anchor.signature,empty:anchor.signature},labelAnchors:{CAN:anchor,empty:anchor}};
  const verify=()=>{
@@ -208,9 +308,12 @@ test('published country label coordinates match the offline boundary seed withou
    return verifyGlobePreviewIdentity(globe,files,path=>path===receipt.url?compressed:bytes.get(path),receipt);
  };
  assert.ok(verify()>0);
- delete globe.countryLabels.CAN.shortSide;
+ delete globe.countryLabels.CAN.groupAreaKm2;
  assert.throws(verify,/country label/);
- globe.countryLabels.CAN.shortSide=12;
+ globe.countryLabels.CAN.groupAreaKm2=12;
+ delete globe.countryLabels.CAN.groupWidthKm;
+ assert.throws(verify,/country label/);
+ globe.countryLabels.CAN.groupWidthKm=5;
  history.historicalCountries[0].label.area=-1;
  publishHistory();
  assert.throws(verify,/country label/);
@@ -222,7 +325,7 @@ test('published country label coordinates match the offline boundary seed withou
  assert.throws(verify,/country labels differ/);
  delete seed.labelAnchors.CAN;
  assert.throws(verify,/country labels differ/);
- globe.countryLabels.CAN={coordinate:[-100,55],area:.06,shortSide:12};
+ globe.countryLabels.CAN={coordinate:[-100,55],area:.06,groupAreaKm2:12,groupWidthKm:5};
  assert.throws(verify,/country labels differ/);
  seed.labelAnchors.CAN=anchor;
  seed.signatures.CAN='bad:111';

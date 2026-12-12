@@ -58,20 +58,24 @@ test('recovery readback rejects offscreen targets and expired GPU waits',async()
 function preservationFixture(){
   const time=clock(),ledger=new Map(),counts={requests:0,reads:0,closed:0,releases:0};
   let eligible=true,pending=[];
+  const pressure={protectedBytes:900,workingBytes:0,byteBudget:1024};
   const canvas={width:2,height:2,ownerDocument:{createElement:()=>({width:1,height:1,dataset:{},style:{},isConnected:false,
     setAttribute(){},remove(){this.isConnected=false;},getContext:()=>({transferFromImageBitmap(){}})})}};
   const owner=createGlobeFramePreservation({canvas,host:{appendChild(el){el.isConnected=true;}},maxBytes:1024,...time,
     requestCaptureFrame:()=>{counts.requests++;},canCapture:()=>eligible,
-    residency:{set:(k,row)=>ledger.set(k,row),remove:k=>ledger.delete(k),reserve:()=>()=>{counts.releases++;},isUnderPressure:()=>false},
+    residency:{set:(k,row)=>ledger.set(k,row),remove:k=>ledger.delete(k),reserve:()=>()=>{counts.releases++;},pressure:()=>pressure},
     captureBitmap:(_canvas,{signal})=>{counts.reads++;return new Promise(resolve=>pending.push({signal,resolve}));}});
-  return {owner,time,counts,ledger,eligible:v=>{eligible=v;},pending:()=>pending.at(-1),
+  return {owner,time,counts,ledger,pressure,eligible:v=>{eligible=v;},pending:()=>pending.at(-1),
     finish:()=>pending.shift().resolve({width:2,height:2,close(){counts.closed++;}})};
 }
 test('ordinary motion and stable publications never read pixels until one explicitly armed idle frame',async()=>{
   const f=preservationFixture(),{owner,time,counts}=f;
   try{
     for(let i=0;i<100;i++){owner.observe(1,i,{moving:true});time.advance(16);}
+    f.pressure.workingBytes=100;
+    owner.observe(1,100,{pose:'busy'});time.advance(500);
     assert.equal(counts.requests,0);assert.equal(counts.reads,0);
+    f.pressure.workingBytes=0;
     for(let i=0;i<10;i++){owner.observe(1,100+i,{pose:'a'});time.advance(40);}
     assert.equal(counts.requests,0);assert.equal(counts.reads,0);
     time.advance(100);assert.equal(counts.requests,1);assert.equal(counts.reads,0);

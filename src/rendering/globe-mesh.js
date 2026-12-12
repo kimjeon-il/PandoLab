@@ -100,25 +100,25 @@ export function decodeGlobeMesh(buffer) {
   return Object.freeze({ positions, residuals, indices, slots });
 }
 
-/** Retain the exact high/low coordinate bits and two point IDs per stroke.
- * The third header word is reserved and stays zero for border/outline assets.
- */
+/** Exact endpoint words and optional cumulative distance at each end of a dash segment. */
 export function decodeGlobeStrokes(buffer) {
   const fail = () => {throw Error('Invalid globe stroke packet');};
   if (!(buffer instanceof ArrayBuffer)||buffer.byteLength<INDEXED_GLOBE_STROKE_HEADER_BYTES)fail();
   const header = new DataView(buffer);
   if (header.getUint32(0, true)!==INDEXED_GLOBE_STROKE_MAGIC)fail();
-  const count = header.getUint32(4, true), reserved = header.getUint32(8, true),
+  const count = header.getUint32(4, true), dashCount = header.getUint32(8, true),
     ownerCount = header.getUint32(12, true), pointCount = header.getUint32(16, true);
   const pointOffset = INDEXED_GLOBE_STROKE_HEADER_BYTES, indexOffset = pointOffset+pointCount*24,
-    ownerOffset = indexOffset+count*8;
-  if (reserved!==0||(ownerCount!==0&&ownerCount!==count)||
-    pointCount>count*2||(count>0&&pointCount===0)||ownerOffset+ownerCount*2!==buffer.byteLength)fail();
+    ownerOffset = indexOffset+count*8, ownerEnd = ownerOffset+ownerCount*2,
+    dashOffset = dashCount ? Math.ceil(ownerEnd/4)*4 : ownerEnd;
+  if ((dashCount!==0&&dashCount!==count*2)||(ownerCount!==0&&ownerCount!==count)||
+    pointCount>count*2||(count>0&&pointCount===0)||dashOffset+dashCount*4!==buffer.byteLength)fail();
   const points = new Float32Array(buffer, pointOffset, pointCount*6),
     endpointIndices = new Uint32Array(buffer, indexOffset, count*2);
   if (endpointIndices.some(index => index>=pointCount))fail();
   return Object.freeze({count, points, endpointIndices,
-    ownerGroups:new Uint16Array(buffer, ownerOffset, ownerCount)});
+    ownerGroups:new Uint16Array(buffer, ownerOffset, ownerCount),
+    ...(dashCount?{dashDistances:new Float32Array(buffer,dashOffset,dashCount)}:{})});
 }
 
 export function globeStrokePoint(packet, segment, side) {
@@ -165,14 +165,17 @@ export function createGlobeStrokePointTable(maxPoints) {
  return Object.freeze({intern, finish:() => new Float32Array(points.slice(0, count*6).buffer)});
 }
 
-export function encodeIndexedGlobeStrokes({count, points, endpointIndices, ownerGroups}) {
+export function encodeIndexedGlobeStrokes({count, points, endpointIndices, ownerGroups, dashDistances}) {
  const pointOffset = INDEXED_GLOBE_STROKE_HEADER_BYTES, indexOffset = pointOffset+points.byteLength,
-  ownerOffset = indexOffset+endpointIndices.byteLength;
- const buffer = new ArrayBuffer(ownerOffset+ownerGroups.byteLength), header = new DataView(buffer);
- [INDEXED_GLOBE_STROKE_MAGIC, count, 0, ownerGroups.length, points.length/6].forEach((value,index)=>header.setUint32(index*4,value,true));
+  ownerOffset = indexOffset+endpointIndices.byteLength, ownerEnd=ownerOffset+ownerGroups.byteLength,
+  dashCount=dashDistances?.length??0, dashOffset=dashCount?Math.ceil(ownerEnd/4)*4:ownerEnd;
+ if(dashCount&&dashCount!==count*2)throw Error('Invalid globe stroke dash distances');
+ const buffer = new ArrayBuffer(dashOffset+dashCount*4), header = new DataView(buffer);
+ [INDEXED_GLOBE_STROKE_MAGIC, count, dashCount, ownerGroups.length, points.length/6].forEach((value,index)=>header.setUint32(index*4,value,true));
  new Uint32Array(buffer, pointOffset, points.length).set(new Uint32Array(points.buffer, points.byteOffset, points.length));
  new Uint32Array(buffer, indexOffset, endpointIndices.length).set(endpointIndices);
  new Uint16Array(buffer, ownerOffset, ownerGroups.length).set(ownerGroups);
+ if(dashCount)new Float32Array(buffer,dashOffset,dashCount).set(dashDistances);
  return buffer;
 }
 
@@ -180,33 +183,36 @@ export function encodeIndexedGlobeStrokes({count, points, endpointIndices, owner
  * input live; no retained raw group packet cache or cloned spatial trees. */
 export function createGlobeStrokeBatchBuilder(maxPoints) {
  const table = createGlobeStrokePointTable(maxPoints);
- let count = 0, capacity = 0, hasOwners = null, finished = false;
- let endpointIndices = new Uint32Array(), ownerGroups = new Uint16Array();
+ let count = 0, capacity = 0, hasOwners = null, hasDashes = null, finished = false;
+ let endpointIndices = new Uint32Array(), ownerGroups = new Uint16Array(), dashDistances = new Float32Array();
  function append(packet) {
   if (finished)throw Error('Globe stroke builder already finished');
   if (!packet.count)return;
-  const useOwners = Boolean(packet.ownerGroups.length);
-  if (hasOwners!==null&&useOwners!==hasOwners)throw Error('Incompatible globe stroke packet attributes');
-  hasOwners = useOwners;
+  const useOwners = Boolean(packet.ownerGroups.length), useDashes=Boolean(packet.dashDistances);
+  if (hasOwners!==null&&(useOwners!==hasOwners||useDashes!==hasDashes))throw Error('Incompatible globe stroke packet attributes');
+  hasOwners = useOwners; hasDashes=useDashes;
   const needed = count+packet.count;
   if (needed>capacity) {
    capacity = Math.max(needed, Math.ceil(capacity*1.5), 32);
    const next = new Uint32Array(capacity*2); next.set(endpointIndices); endpointIndices = next;
    if (hasOwners) {const next = new Uint16Array(capacity); next.set(ownerGroups); ownerGroups = next;}
+   if (hasDashes) {const next = new Float32Array(capacity*2); next.set(dashDistances); dashDistances = next;}
   }
   const words = new Uint32Array(packet.points.buffer, packet.points.byteOffset, packet.points.length);
   const remap = new Uint32Array(packet.points.length/6);
   for (let i = 0; i<remap.length; i++)remap[i] = table.intern(words, i*6);
   for (let i = 0; i<packet.endpointIndices.length; i++)endpointIndices[count*2+i] = remap[packet.endpointIndices[i]];
   if (hasOwners)ownerGroups.set(packet.ownerGroups, count);
+  if (hasDashes)dashDistances.set(packet.dashDistances,count*2);
   count = needed;
  }
  function finish() {
   if (finished)throw Error('Globe stroke builder already finished');
   finished = true;
   const result = Object.freeze({count, points:table.finish(), endpointIndices:endpointIndices.slice(0, count*2),
-   ownerGroups:ownerGroups.slice(0, hasOwners?count:0)});
-  endpointIndices = ownerGroups = null; return result;
+   ownerGroups:ownerGroups.slice(0, hasOwners?count:0),
+   ...(hasDashes?{dashDistances:dashDistances.slice(0,count*2)}:{})});
+  endpointIndices = ownerGroups = dashDistances = null; return result;
  }
  return {append, finish};
 }
@@ -222,7 +228,8 @@ export function compactGlobeStrokeRange(packet, first, end) {
   endpointIndices[i] = index;
  }
  return {count, points:table.finish(), endpointIndices,
-  ownerGroups:packet.ownerGroups.subarray(first, end)};
+  ownerGroups:packet.ownerGroups.subarray(first, end),
+  ...(packet.dashDistances?{dashDistances:packet.dashDistances.subarray(first*2,end*2)}:{})};
 }
 
 export const globeTerritoryKey = (id, geometry) => JSON.stringify([id, geometry?.id, geometry?.version]);

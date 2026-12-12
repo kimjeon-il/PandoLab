@@ -264,6 +264,14 @@ test('LOD bridge submits the resident pose but never certifies it or cancels the
   assert.equal(frame.frame.worldBase,false);
   assert.equal(frame.frame.camera,context.camera);
   assert.equal(frame.frame.pickPhysicalPlan,nextPhysical.plan);
+
+  // Visiting a distant camera may leave resident memory above the
+  // prefetch recovery threshold. The visible label pass must still run.
+  let labelPose;
+  surface.prepareLabels=pose=>{labelPose=pose;};
+  pressure=true;
+  assert.equal(run(202).succeeded,true);
+  assert.equal(labelPose,context.camera);
 });
 
 const makeCamera=view=>createGlobeCamera(view,viewport);

@@ -3,47 +3,34 @@ import { referenceZoomPixelsPerDegree } from '../map/map-display-zoom.js';
 
 export const LABEL_PRIORITIES = Object.freeze({ country: 100, capital: 90, majorCity: 70, administrative: 60, place: 40 });
 
-const territorialSizeStops = [{zoom:4, size:28}, {zoom:6, size:38}, {zoom:9, size:50}];
-const fraction = (value, start, end) => Math.max(0, Math.min(1, (value-start)/(end-start)));
+export const COUNTRY_LABEL_MIN_ZOOM = 3;
+export const COUNTRY_ENTRY_DIAMETER = 7;
+const countryMinPixels=9.45, countryHalo=.53, countryWidthFraction=.7;
+export const PLACE_SCALE_ZOOM = 8;
+const zoomZeroScale=referenceZoomPixelsPerDegree(0)*180/Math.PI;
 
-function territorialSizeAtZoom(shortSide, zoom) {
-  const index = zoom <= 6 ? 0 : 1;
-  const lower = territorialSizeStops[index], upper = territorialSizeStops[index + 1];
-  const cap = lower.size + (upper.size - lower.size) * fraction(zoom, lower.zoom, upper.zoom);
-  const pixels = shortSide * referenceZoomPixelsPerDegree(zoom);
-  const smallTerritory = Math.round(60 * fraction(pixels, 22, 147));
-  const largeTerritory = Math.round((cap - 19) * 10 * fraction(pixels, 147, 440));
-  return 13 + (smallTerritory + largeTerritory) / 10;
+// Use the geometric admission threshold, never the frame in which a label
+// happened to win a collision or its glyphs first reached the GPU.
+export function territorialLabelMetrics({area,groupAreaKm2,groupWidthKm,minZoom=COUNTRY_LABEL_MIN_ZOOM}) {
+  const weight=Math.max(0,Math.min(1,(Math.sqrt(groupAreaKm2)-150)/350));
+  const extra=Math.max(0,Math.min(6,2*Math.log2(groupAreaKm2/250000)));
+  const firstPixels=countryMinPixels+5.85*(weight+extra/14.5);
+  const firstZoom=Math.max(COUNTRY_LABEL_MIN_ZOOM,minZoom,Math.log2(COUNTRY_ENTRY_DIAMETER/(Math.sqrt(area)*zoomZeroScale)));
+  // Conservative size for spatial culling before any text has been measured.
+  return {firstPixels,firstZoom,widthAtZero:countryWidthFraction*groupWidthKm/6371*zoomZeroScale};
 }
 
-export function territorialLabelPixelSize(shortSide, zoom) {
-  const lowerZoom = Math.floor(zoom), t = zoom - lowerZoom;
-  const base = territorialSizeAtZoom(shortSide, lowerZoom);
-  return t === 0 ? base : base + (territorialSizeAtZoom(shortSide, lowerZoom + 1) - base) * t;
+export function fitTerritorialLabel({firstPixels,firstZoom,widthAtZero}, inkEm) {
+  const widthZoom=Math.log2((inkEm*countryMinPixels+2*countryHalo)/widthAtZero);
+  const zoom=Math.max(firstZoom,widthZoom);
+  const available=(widthAtZero*2**zoom-2*countryHalo)/inkEm;
+  const pixels=Math.max(countryMinPixels,Math.min(firstPixels,available));
+  return {firstZoom:zoom,firstPixels:pixels,widthZoom,haloRatio:countryHalo/pixels};
 }
 
-export function territorialLabelShortSide(componentBounds, [longitude, latitude]) {
-  let nearest, distance = Infinity, area = 0;
-  for (const bounds of componentBounds) {
-    const [west, south, east, north] = bounds;
-    const midpoint = (west + east) / 2;
-    const localLongitude = longitude + 360 * Math.round((midpoint - longitude) / 360);
-    const dx = Math.max(west - localLongitude, localLongitude - east, 0);
-    const dy = Math.max(south - latitude, latitude - north, 0);
-    const nextDistance = Math.hypot(dx, dy);
-    const nextArea = (east - west) * (north - south);
-    if (nextDistance < distance || (nextDistance === distance && nextArea > area)) {
-      nearest = bounds;
-      distance = nextDistance;
-      area = nextArea;
-    }
-  }
-
-  if (!nearest) return 0;
-  const [west, south, east, north] = nearest;
-  // Measure at the anchor's latitude, independently of the viewport and camera.
-  const latitudeScale = Math.cos(Math.min(Math.abs(latitude), 85) * Math.PI / 180);
-  return Math.min(east - west, (north - south) / latitudeScale);
+export function placeLabelPixelSize(zoom) {
+  const base=12+Math.max(0,Math.min(zoom,PLACE_SCALE_ZOOM)-4)*1.25;
+  return base*2**Math.max(0,zoom-PLACE_SCALE_ZOOM);
 }
 
 export function bufferedPlaceBounds(bounds, currentBounds) {
@@ -74,12 +61,21 @@ export function coordinateInGeographicBounds(coordinate, bounds) {
   return ((lon-west)%360+360)%360<=span;
 }
 
-export function selectPlaceLabelCandidates(candidates, limit) {
-  const ranked = [...candidates].sort((a, b) => Number(!!b.selected)-Number(!!a.selected)||b.priority-a.priority||a.key.localeCompare(b.key));
-  const inView = candidate => candidate.selected||candidate.cameraVisible;
-  return [...ranked.filter(inView).slice(0, limit),
-    ...ranked.filter(candidate => !inView(candidate)&&candidate.viewportVisible)
-      .slice(0, Math.min(limit, PLACE_LIMITS.retainedRecords))];
+export function rankPlaceLabelCandidates(candidates) {
+  return candidates.sort((a, b) => Number(!!b.selected)-Number(!!a.selected)||b.priority-a.priority||a.key.localeCompare(b.key));
+}
+
+export function selectPlaceLabelCandidates(ranked, limit, cameraBounds, bufferedBounds) {
+  const visible = [], nearby = [], nearbyLimit = Math.min(limit, PLACE_LIMITS.retainedRecords);
+  for (const candidate of ranked) {
+    if (visible.length >= limit && nearby.length >= nearbyLimit) break;
+    if (candidate.selected || coordinateInGeographicBounds(candidate.coordinate, cameraBounds)) {
+      if (visible.length < limit) visible.push(candidate);
+    } else if (nearby.length < nearbyLimit && coordinateInGeographicBounds(candidate.coordinate, bufferedBounds)) {
+      nearby.push(candidate);
+    }
+  }
+  return [...visible, ...nearby];
 }
 
 const AUTOMATIC_LABEL_POLICIES = Object.freeze({

@@ -19,7 +19,8 @@ function extend(bounds, other) {
 }
 export function globeStrokeRange(packet, first, end) {
   return {count:end-first, points:packet.points, endpointIndices:packet.endpointIndices.subarray(first*2, end*2),
-    ownerGroups:packet.ownerGroups.subarray(first, end)};
+    ownerGroups:packet.ownerGroups.subarray(first, end),
+    ...(packet.dashDistances?{dashDistances:packet.dashDistances.subarray(first*2,end*2)}:{})};
 }
 
 function maxDot(bounds, vector, at = 0) {

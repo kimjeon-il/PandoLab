@@ -41,6 +41,20 @@ function publication(t){const f=fixture(t),remote=join(f.base,'remote.git');git(
 function request(root,path='test-results/output.txt'){return {roots:[root],requests:[{root,path,action:'delete',reason:'Fixture output can be regenerated'}]};}
 const scope=['reports/development/task'];
 
+test('verified runtime release refuses a missing city lifetime before pushing or changing the pin', t=>{
+ const manifest='assets/data/places/manifest.json', lifetime='assets/data/places/urban-lifetimes-v1.json';
+ const f=fixture(t,{[manifest]:'generated city manifest'}), remote=join(f.base,'remote.git');
+ git(f.base,'init','--bare','-q',remote);
+ git(f.root,'switch','-qc','work/active');git(f.data,'switch','-qc','work/active');
+ git(f.data,'remote','add','origin',remote);git(f.data,'push','-q','origin','work/active');
+ prepareLibraryData({root:f.root,fetch:false,purpose:'gis',prefixes:[manifest]});
+ assert.throws(()=>storeLibraryData({root:f.root,push:true,verifyRemoteBytes:true,prefixes:[manifest,lifetime],
+  expectedRevision:f.revision,expectedBranch:'work/active',expectedAppBranch:'work/active'}),/Missing release output.*urban-lifetimes/);
+ assert.equal(git(f.data,'rev-parse','HEAD'),f.revision);
+ assert.equal(git(f.data,'ls-remote','origin','refs/heads/work/active').split(/\s/)[0],f.revision);
+ assert.equal(JSON.parse(read(f.root,'config/library-data.json')).revision,f.revision);
+});
+
 test('scoped runtime publication preserves remote reports and private history without publishing unrelated source',t=>{
  const values={'assets/data/selected/input.bin':'old dataset','reports/borders/kept.md':'remote report'},f=fixture(t,values),remote=join(f.base,'remote.git');
  git(f.base,'init','--bare','-q',remote);git(f.data,'remote','add','origin',remote);git(f.data,'push','-qu','origin','main');

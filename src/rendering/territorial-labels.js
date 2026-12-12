@@ -1,4 +1,4 @@
-import { bufferedPlaceBounds, coordinateInGeographicBounds, selectPlaceLabelCandidates } from './label-layout.js';
+import { bufferedPlaceBounds, rankPlaceLabelCandidates, selectPlaceLabelCandidates } from './label-layout.js';
 import { isWithinDisplayZoom, placeDisplayMinZoom } from '../map/map-display-zoom.js';
 
 import { createPlaceRuntime } from '../data/place-runtime.js';
@@ -9,6 +9,7 @@ import { mapPlaceLabelRowsAtMonth } from '../data/place-name-policy.js';
 import { temporalMonthEnd } from '../document/temporal.js';
 
 const PLACE_SEARCH_LANGUAGES = Object.freeze({ ko: true, en: true, native: true });
+const sameBounds = (a,b) => a===b||Boolean(a&&b&&a.length===b.length&&a.every((value,i)=>value===b[i]));
 
 /** TerritorialLabels: extracted application responsibility.
  * Dependencies are explicitly wired once by the composition modules.
@@ -79,15 +80,14 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
     const bounds=placeWindow?.bounds??geographicBounds;
     const showNativeNames=dependencies.preferences.userPreferences.labels.place.showNativeNames===true;
     const enabled=Boolean(state.layerVisibility.labels&&dependencies.rendering.mapRenderer.labelZoomVisibility().places);
-    const key={source:activeSource,snapshot,labels:state.labels,settings:state.labelSettings,month:state.timelineCursor,showNativeNames,enabled,limit};
-    // Source/style/selection invalidations always rebuild. Camera-only
-    // requests may reuse the exact ranked candidates within their accepted
-    // buffered bounds and unchanged min/max-zoom eligibility interval.
+    const key={source:activeSource,snapshot,labels:state.labels,settings:state.labelSettings,month:state.timelineCursor,showNativeNames,enabled};
+    // The camera can change which retained places fit without changing their identities or names.
     const prior=candidateCache;
     if(reuseViewport&&prior&&Object.keys(key).every(name=>key[name]===prior.key[name])&&
-      (bounds===prior.bounds||bounds?.length===prior.bounds?.length&&bounds?.every((v,i)=>v===prior.bounds[i]))&&
-      selectedIds.size===prior.selected.size&&[...selectedIds].every(id=>prior.selected.has(id))&&zoom>=prior.lower&&zoom<prior.upper)
-      return prior.result;
+      selectedIds.size===prior.selected.size&&[...selectedIds].every(id=>prior.selected.has(id))&&zoom>=prior.lower&&zoom<prior.upper) {
+      if (limit===prior.limit&&sameBounds(bounds,prior.bounds)&&sameBounds(geographicBounds,prior.geographicBounds)) return prior.result;
+      return presentPlaceCandidates(prior,limit,geographicBounds,bounds);
+    }
     const candidates=[];let lower=-Infinity,upper=Infinity;
     const loadedReferences = snapshot?[...new Map([...snapshot.records,
       ...[...selectedIds].map(id => builtinPlaces.resolve(id)).filter(Boolean)]
@@ -108,7 +108,6 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
       }
       if (!isWithinDisplayZoom(zoom, minZoom, settings.maxZoom)) continue;
       const coordinate = settings.pinned && settings.manualPosition ? settings.manualPosition : label.coordinates;
-      const viewportVisible = coordinateInGeographicBounds(coordinate,bounds);
       if (!Array.isArray(coordinate)||!Number.isFinite(coordinate[0])||!Number.isFinite(coordinate[1])||Math.abs(coordinate[1])>90)continue;
       const priority = builtinDisplay ? Number(builtinDisplay.priority) : (settings.priority ?? (label.kind === 'capital' ? dependencies.labelPresentation.LABEL_PRIORITIES.capital : label.kind === 'city' ? dependencies.labelPresentation.LABEL_PRIORITIES.majorCity : label.kind === 'region' ? dependencies.labelPresentation.LABEL_PRIORITIES.administrative : dependencies.labelPresentation.LABEL_PRIORITIES.place));
       const rows = builtinDisplay
@@ -119,11 +118,19 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
         key: (0, dependencies.labelPresentation.labelKey)('label', label.id), source: label, rows, coordinate,
         priority, minZoom, maxZoom: settings.maxZoom,
         pinned: settings.pinned, collisionGroup: settings.collisionGroup,
-        selected, viewportVisible, cameraVisible:coordinateInGeographicBounds(coordinate,geographicBounds),
+        selected,
       });
     }
-    const result={rows:selectPlaceLabelCandidates(candidates,limit),count:candidates.length};
-    candidateCache={key,bounds,selected:selectedIds,lower,upper,result};return result;
+    candidateCache={key,selected:selectedIds,lower,upper,ranked:rankPlaceLabelCandidates(candidates)};
+    return presentPlaceCandidates(candidateCache,limit,geographicBounds,bounds);
+  }
+
+  function presentPlaceCandidates(cache,limit,geographicBounds,bounds) {
+    const rows=selectPlaceLabelCandidates(cache.ranked,limit,geographicBounds,bounds);
+    const previous=cache.result?.rows;
+    if (!previous||previous.length!==rows.length||rows.some((row,i)=>row!==previous[i])) cache.result={rows,count:cache.ranked.length};
+    Object.assign(cache,{limit,geographicBounds,bounds});
+    return cache.result;
   }
 
   function initializePlaceRuntime() {

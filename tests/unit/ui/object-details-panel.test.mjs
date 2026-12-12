@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createObjectDetailsPanel,groupObjectDetailChildren} from '../../../src/ui/object-details-panel.js';
 import {createSurfaceController} from '../../../src/ui/surface-controller.js';
+import {createWorkspaceSurfaces} from '../../../src/ui/workspace-surfaces.js';
 
 function fakeElement(id='') {
   const listeners=new Map(),attrs=new Map(),classes=new Set();
   return {id,inert:true,hidden:false,tabIndex:-1,textContent:'',className:'',children:[],dataset:{},
     classList:{toggle(name,enabled){if(enabled)classes.add(name);else classes.delete(name);},
+      add(...names){names.forEach(name=>classes.add(name));},
+      remove(...names){names.forEach(name=>classes.delete(name));},
       contains:name=>classes.has(name)},
     append(...values){this.children.push(...values);},
     appendChild(value){this.append(value);},
@@ -137,6 +140,71 @@ test('details and search share one mutually exclusive responsive surface owner',
   layout='wide';surfaces.syncLayout('mobile');surfaces.render();
   assert.equal(surfaces.activeMobileSheet,null);
   assert.equal(nodes.get('objectSearchSurface').getAttribute('role'),null);
+});
+
+test('a mobile sheet close consumes one history entry and defers a reopen until traversal', t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const nodes=new Map(['app','map','timelineControls','objectDetailSurface','objectSearchSurface',
+    'objectSearchBtn','objectSearchInput','handle','toolbar','slot'].map(id=>[id,Object.assign(fakeElement(id),{
+    style:{setProperty(){},removeProperty(){}},getClientRects:()=>[],getBoundingClientRect:()=>({height:48})})]));
+  const getElement=id=>nodes.get(id), panel=getElement('objectDetailSurface'),handle=getElement('handle');
+  panel.querySelector=selector=>selector==='[data-sheet-handle]'?handle:null;
+  handle.dataset.sheetHandle=panel.id;
+  const traversals=[],entries=[{page:'before-viewer'},{page:'viewer'}];
+  let index=1, pending=0;
+  const browser=Object.assign(fakeElement(),{innerHeight:800,innerWidth:500,location:{href:'https://viewer.test/'},
+    matchMedia:()=>({matches:false,addEventListener(){},removeEventListener(){}}),
+    ResizeObserver:class {observe(){} disconnect(){}},
+    history:{get state(){return entries[index];},
+      back(){pending++;},
+      pushState(state){entries.splice(++index,entries.length,state);},
+      replaceState(state){entries[index]=state;}},
+  });
+  const document={body:fakeElement(),activeElement:null,documentElement:{clientWidth:500,clientHeight:800},
+    defaultView:browser,getElementById:getElement,
+    querySelector:selector=>getElement({'.map-command-toolbar':'toolbar','.map-command-search':'slot'}[selector])};
+  const globals={window:browser,document,HTMLElement:class {},getComputedStyle:()=>({height:'300px',maxHeight:'700px'}),
+    requestAnimationFrame:()=>1,cancelAnimationFrame(){}};
+  const prior=Object.fromEntries(Object.keys(globals).map(key=>[key,globalThis[key]]));
+  Object.assign(globalThis,globals);
+  const surfaces=createWorkspaceSurfaces();
+  t.after(()=>{surfaces.dispose();Object.assign(globalThis,prior);});
+  surfaces.connect({platform:{$:getElement},surfaceFactories:{createSurfaceController},projectState:{state:{}},
+    domains:{},mapHostView:{queueMapResize(){}},uiControlServices:{}});
+  surfaces.initializeWorkspaceSurfaces();
+  surfaces.bindMobileSheetSurface(panel);
+  const traverse=()=>{
+    while(pending){
+      pending--;
+      const state=entries[--index];traversals.push(state.page);browser.fire('popstate',{state});
+    }
+  };
+  const resize=width=>{document.documentElement.clientWidth=width;browser.fire('resize');};
+  surfaces.openSurface('details');
+  handle.fire('pointerdown',{clientY:40,pointerId:1,button:0});
+  handle.fire('pointermove',{clientY:220,pointerId:1});
+  resize(1400);
+  assert.equal(surfaces.layoutMode,'mobile');
+  handle.fire('pointerup',{clientY:220,pointerId:1});
+  t.mock.timers.tick(280);
+  assert.equal(surfaces.layoutMode,'wide');
+  traverse();
+  assert.deepEqual(traversals,['viewer']);
+  assert.equal(browser.history.state.__pandolabMobileSheet,undefined);
+
+  resize(500);
+  surfaces.openSurface('details');
+  surfaces.closeSurface('details');
+  surfaces.openSurface('search');
+  assert.equal(browser.history.state.__pandolabMobileSheet,'details','Reopen waits for the in-flight popstate');
+  traverse();
+  assert.equal(surfaces.surfaceController.activeMobileSheet,'search');
+  assert.equal(browser.history.state.__pandolabMobileSheet,'search');
+  assert.equal(entries.length,3,'The reopened sheet replaces the forward entry');
+  browser.history.back();
+  traverse();
+  assert.deepEqual(traversals,['viewer','viewer','viewer']);
+  assert.equal(surfaces.surfaceController.activeMobileSheet,null);
 });
 
 test('repeated selection refresh reuses groups and buttons, preserving focus and live name changes',()=>{

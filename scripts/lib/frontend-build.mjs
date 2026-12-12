@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import {readFileSync,existsSync} from 'node:fs';
-import {resolve,relative,isAbsolute,posix} from 'node:path';
+import {resolve,relative,isAbsolute} from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {buildCountryBoundarySeed} from './country-boundary-seed.mjs';
 import {createCountryLabelAnchorComputer} from './country-label-anchor.mjs';
-import {buildFrontendIndex,emitFrontendModule,frontendModuleReferences} from './frontend-layout.mjs';
+import {buildFrontendIndex,emitFrontendModule,readLocalModuleClosure} from './frontend-layout.mjs';
 import {renderProductHtml} from './product-html.mjs';
 import {buildUiBundles} from '../build-ui-bundle.mjs';
 import {buildWorkerAsset} from './worker-assets.mjs';
@@ -45,39 +44,44 @@ export function hasFrontendInput(snapshot,path){
  if(isAbsolute(path))path=relative(snapshot.root,path).replaceAll('\\','/');
  return snapshot.assets.has(path)||existsSync(resolve(snapshot.root,path));
 }
-function pinnedContext(root){
- const configuration=libraryConfig(root),checkout=libraryCheckout(root);
-  const index=JSON.parse(execFileSync('git',['-c','maintenance.auto=false','-c','gc.auto=0','show',configuration.revision+':archive/index.json'],{cwd:checkout,maxBuffer:16*1024*1024}));
+function pinnedContext(root,archive){
+ const configuration=archive?.config??libraryConfig(root),checkout=archive?.checkout??libraryCheckout(root);
+  const index=archive?.index??JSON.parse(execFileSync('git',['-c','maintenance.auto=false','-c','gc.auto=0','show',configuration.revision+':archive/index.json'],{cwd:checkout,maxBuffer:16*1024*1024}));
+  const fetch=Boolean(archive)||process.env.CI==='true';
   const bytes=new Map();
   const entry=path=>{assert.ok(index.files[path],'Missing pinned input: '+path);return index.files[path];};
   return {revision:configuration.revision,index,dataPaths:Object.keys(index.files).filter(p=>p.startsWith('assets/data/')),
-   read:path=>{if(!bytes.has(path))bytes.set(path,decodeArchiveEntry(checkout,entry(path),configuration.revision,{fetch:process.env.CI==='true'}));return bytes.get(path);},
+   read:path=>{if(!bytes.has(path))bytes.set(path,decodeArchiveEntry(checkout,entry(path),configuration.revision,{fetch}));return bytes.get(path);},
    readBatch:paths=>{
     const missing=new Map(paths.filter(path=>!bytes.has(path)).map(path=>[path,entry(path)]));
-    for(const [path,buffer] of decodeArchiveEntries(checkout,missing,configuration.revision,{fetch:process.env.CI==='true'}))bytes.set(path,buffer);
+    for(const [path,buffer] of decodeArchiveEntries(checkout,missing,configuration.revision,{fetch}))bytes.set(path,buffer);
     return new Map(paths.map(path=>[path,bytes.get(path)]));
    }};
 }
 
 function mapRecipeIdentity(readSourceBytes) {
- const modules = new Map();
- function visit(path) {
-  if (modules.has(path))return;
-  const bytes = readSourceBytes(path);
-  modules.set(path,hash(bytes));
-  for (const {kind,specifier} of frontendModuleReferences(bytes.toString('utf8'))) {
-   if (kind==='import'&&specifier.startsWith('.'))visit(posix.join(posix.dirname(path),specifier));
-  }
+ const entries=['builtin-geometry-packs','country-boundary-seed','country-label-anchor','globe-preview-assets']
+  .map(name=>'scripts/lib/'+name+'.mjs');
+ const modules=readLocalModuleClosure(entries,readSourceBytes);
+ return hash(JSON.stringify([...modules].sort(([a],[b])=>a.localeCompare(b)).map(([path,bytes])=>[path,hash(bytes)])));
+}
+
+function verifiedCoreManifestHash(assets){
+ const root='assets/wasm/',manifestBytes=assets.get(root+'pandoeditor-core.manifest.json')?.bytes;
+ if(!manifestBytes)throw Error('Missing frontend Core manifest');
+ const manifest=JSON.parse(manifestBytes);
+ for(const kind of ['js','wasm']){
+  const file='pandoeditor-core.'+kind,entry=manifest.assets?.[kind],bytes=assets.get(root+file)?.bytes;
+  if(entry?.file!==file||!bytes||hash(bytes)!==entry.sha256)
+   throw Object.assign(Error('Frontend Core bytes differ from the manifest: '+file),{code:'PL-CORE-WASM-INTEGRITY'});
  }
- for (const name of ['builtin-geometry-packs','country-boundary-seed','country-label-anchor','globe-preview-assets'])
-  visit('scripts/lib/'+name+'.mjs');
- return hash(JSON.stringify([...modules].sort(([a],[b])=>a.localeCompare(b))));
+ return hash(manifestBytes);
 }
 
 /** Build the one Viewer runtime shared by browser and Windows review, without output mutations. */
-export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,readPinnedDataBatch,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache}={}){
+export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,readPinnedDataBatch,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive}={}){
  if(resourceProfile!==undefined&&!['map-data','test-fixture'].includes(resourceProfile))throw Error('Invalid frontend resource profile');
- root=resolve(root);const pinned=readPinnedData?null:pinnedContext(root);
+ root=resolve(root);const pinned=readPinnedData?null:pinnedContext(root,pinnedArchive);
  readPinnedData??=pinned.read;dataPaths??=pinned.dataPaths;
  readPinnedDataBatch??=pinned?.readBatch;
  sourceCommit??=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
@@ -98,6 +102,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   if(entry.publicPath.startsWith('assets/js/workers/')&&entry.publicPath.endsWith('.js'))bytes=Buffer.from(workerSourceTransform(entry.publicPath,bytes.toString('utf8')));
   assets.set(entry.publicPath,{...entry,bytes});
  }
+ const wasm=verifiedCoreManifestHash(assets);
  const generated=(path,bytes,product='shared')=>assets.set(path,{publicPath:path,sourcePath:null,product,bytes:Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes)});
  const read=path=>{
   if(assets.has(path))return assets.get(path).bytes.toString('utf8');
@@ -145,7 +150,6 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   const month=new Date(timestamp*1000).toISOString().slice(0,7);
   const cache=developmentMapCache&&pinned?developmentMapCache:null;
   const recipeIdentity=cache?mapRecipeIdentity(readSourceBytes):null;
-  const wasm=hash(read('assets/wasm/pandoeditor-core.manifest.json'));
   const loadedRecipe=cache?JSON.stringify([recipeIdentity,wasm]):null;
   if (cache?.loadedRecipe && cache.loadedRecipe!==loadedRecipe)
    throw Error('Map generator or its WASM changed. Restart the Viewer development server to load the new modules.');
@@ -162,13 +166,12 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    const algorithmSha256=hash(JSON.stringify([recipe.map(path=>[path,hash(readSourceBytes(path))]),wasm,sharedCalculationCore.polygonMeshAlgorithmRevision]));
    const d3Source=readSourceBytes('assets/js-vendor/d3.min.js');
    const computeLabelAnchor=createCountryLabelAnchorComputer(d3Source);
-   const prepared=buildCountryBoundarySeed({index:territorial.value,month,catalogSha256:projectCatalogs.territorial.sha256,algorithmSha256,
-    computeLabelAnchor,readGeometryAssets});
+   const boundaryIdentity={catalogSha256:projectCatalogs.territorial.sha256,algorithmSha256};
    const {buildGlobePreviewAssets}=await import('./globe-preview-assets.mjs');
    const globe=await buildGlobePreviewAssets({territorial:territorial.value,physical:physicalCatalog,
     prepared:metadata[resource('preparedMeshes')],hydro:metadata[resource('lakes')],hydroPath:resource('lakes'),
-    month,readPinnedData,readPinnedDataBatch,boundarySeed:prepared,computeLabelAnchor,readGeometryAssets});
-   mapEntry={key:cacheKey,packs,prepared,globe};
+    month,readPinnedData,readPinnedDataBatch,boundaryIdentity,computeLabelAnchor,readGeometryAssets});
+   mapEntry={key:cacheKey,packs,prepared:globe.boundarySeed,globe};
   }
   const {packs,prepared,globe}=mapEntry;
   startupGeometryPacks=packs.receipt;

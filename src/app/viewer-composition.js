@@ -201,17 +201,14 @@ export async function composeViewer({ meta }) {
   const syncResetView = () => resetView.classList.toggle('is-world-view', map.renderer.isAtWorldView());
   map = createViewerMap({owners, runtimeContext, projectDomain, documentSession:activeSession, diagnostics, getInteractionStyle:() => preferencePresentation.interactionStyle, onStatus:notifications.setActionStatus, getPreferences:() => preferencePresentation.current, refreshSearch:() => searchController.render(), onError:report,
     initialCamera:readSavedCamera(), onWorldFitChange:syncResetView,
+    onSettledCamera:camera => {
+      viewStorage.writeCamera(camera)
+        .catch(error => report(error,'지도 위치를 저장하지 못했습니다.','PL-WORKSPACE-WRITE-001'));
+    },
     onMapPreparationStatus:initialPresentation.observe});
   map.renderer.setInitialMapLoading(true);
-  map.ready.then(() => {
-    const unsubscribe = map.renderer.subscribeInput('moveend', () => {
-      if (map.viewState.projectReplacing)return;
-      viewStorage.writeCamera(map.renderer.cameraSnapshot())
-        .catch(error => report(error,'지도 위치를 저장하지 못했습니다.','PL-WORKSPACE-WRITE-001'));
-    });
-    syncResetView();
-    disposables.push({dispose:unsubscribe});
-  }).catch (error => report(error,'지도 보기 설정을 연결하지 못했습니다.','PL-WORKSPACE-WRITE-001'));
+  map.ready.then(syncResetView)
+    .catch (error => report(error,'지도 보기 설정을 연결하지 못했습니다.','PL-WORKSPACE-WRITE-001'));
   disposables.push(map);
   // One read-only inspector lifecycle for desktop, mobile, URL and keyboard.
   // The evidence UI remains an on-demand dynamic module, never a Viewer boot

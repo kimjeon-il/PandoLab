@@ -445,7 +445,8 @@ export function createGlobeHistorySource({spec,load,residency,onChanged}){
         if (slot===undefined||!reference||(reference.contentSha256!==undefined&&reference.contentSha256!==slots[slot].geometry.contentSha256))return null;
         active.push(slot);
       }
-      return historyIndex.find(active.sort((a, b) => a-b));
+      if(!historyLoaded&&spec.hasAlternateBaseBorders&&month!==spec.physicalMonth)return null;
+      return historyIndex.find(active.sort((a, b) => a-b),month);
     };
     let match = find();
     if (!match&&!historyLoaded) {await ensureHistoryCatalog(signal); match = find();}

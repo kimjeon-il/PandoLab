@@ -39,6 +39,17 @@ export function hasOpposingBoundaryInteriors(segment, ownerIds = segment.ownerId
   return sharedCalculationCore.boundaryOpposingInteriors(...boundaryInteriorComparison(segment, ownerIds));
 }
 
+export function filterOpposingBoundaryInteriors(segments) {
+  const result=[];
+  const batchSize=16_384;
+  for(let first=0;first<segments.length;first+=batchSize) {
+    const batch=segments.slice(first,first+batchSize);
+    const opposing=sharedCalculationCore.boundaryOpposingInteriorsBatch(batch.map(segment=>boundaryInteriorComparison(segment)));
+    for(let i=0;i<batch.length;i++)if(opposing[i])result.push(batch[i]);
+  }
+  return result;
+}
+
 export function buildTerritorialInternalBoundarySegments(countries = [], units = [], {
   precision = 7, epsilon = 1e-7, sourceSegments = boundarySourceSegments,
 } = {}) {

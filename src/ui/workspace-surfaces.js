@@ -20,7 +20,7 @@ export function createWorkspaceSurfaces() {
   let pendingLayoutChange = false;
   let surfaceController;
   let MOBILE_SHEET_IDS;
-  let ignoreNextMobileSheetPopstate;
+  let mobileSheetHistoryBackPending = false;
   let mobileViewportHeight;
   let menuPositionScheduler;
   let searchToolbarPresentation;
@@ -41,7 +41,7 @@ export function createWorkspaceSurfaces() {
   }
 
   function trackMobileSheetHistory(kind) {
-    if (!isMobile() || !kind) return;
+    if (mobileSheetHistoryBackPending || !isMobile() || !kind) return;
     const currentState = window.history.state && typeof window.history.state === 'object' ? window.history.state : {};
     const nextState = { ...currentState, [MOBILE_SHEET_HISTORY_KEY]: kind };
     if (mobileSheetHistoryKind()) window.history.replaceState(nextState, '', window.location.href);
@@ -49,8 +49,8 @@ export function createWorkspaceSurfaces() {
   }
 
   function releaseMobileSheetHistory() {
-    if (!mobileSheetHistoryKind()) return;
-    ignoreNextMobileSheetPopstate = true;
+    if (mobileSheetHistoryBackPending || !mobileSheetHistoryKind()) return;
+    mobileSheetHistoryBackPending = true;
     window.history.back();
   }
 
@@ -270,8 +270,6 @@ export function createWorkspaceSurfaces() {
 
 
 
-    (ignoreNextMobileSheetPopstate = false);
-
     (mobileViewportHeight = () => window.visualViewport?.height || window.innerHeight);
 
 
@@ -300,7 +298,12 @@ export function createWorkspaceSurfaces() {
     listen(window,'resize', () => {if (!applyLayoutMode())refreshMapSheetMetrics(); menuPositionScheduler.schedule();});
     listen(window,'orientationchange', () => {refreshMapSheetMetrics(); dependencies.mapHostView.queueMapResize('orientation-change');});
     listen(window,'popstate', event => {
-      if (ignoreNextMobileSheetPopstate) {ignoreNextMobileSheetPopstate = false; return;}
+      if (mobileSheetHistoryBackPending) {
+        mobileSheetHistoryBackPending = false;
+        // The old entry has just been popped. Record any sheet opened while it was in flight.
+        trackMobileSheetHistory(surfaceController.activeMobileSheet);
+        return;
+      }
       if (isMobile()&&surfaceController.activeMobileSheet) {
         const select = document.querySelector('.ui-select-popover:not([hidden])');
         if (select)dependencies.uiControlServices.selectController.closeAll({restoreFocus:true});

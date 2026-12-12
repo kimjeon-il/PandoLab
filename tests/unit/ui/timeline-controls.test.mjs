@@ -19,16 +19,100 @@ test('failed manual date keeps follow mode and the presented month is reused', a
  } finally {clock.dispose();}
 });
 
+test('the displayed month is prepared again after a failed frame and rollback', async () => {
+ const changes=[];
+ let core=null, rendered=null;
+ const clock=createProjectMonthClock({now:()=>new Date(2026,11,10),
+  canReuseMonth:month=>core===month&&rendered===month,
+  applyMonth:async month=>{
+   changes.push(month);core=month;
+   if(month==='1922-12')throw Error('frame and rollback failed');
+   rendered=month;return true;
+  }});
+ try {
+  await clock.initialize();
+  await assert.rejects(clock.selectMonth('1922-12'),/frame and rollback failed/);
+  assert.equal(await clock.selectMonth('2026-12'),true);
+  assert.equal(core,'2026-12');assert.equal(rendered,'2026-12');
+  assert.equal(clock.isAutomatic(),true);
+  rendered=null;
+  assert.equal(await clock.refresh(),true);
+  assert.equal(rendered,'2026-12');
+  assert.deepEqual(changes,['2026-12','1922-12','2026-12','2026-12']);
+  assert.equal(await clock.refresh(),false);
+ } finally {clock.dispose();}
+});
+
 const stepIds=['timelinePreviousDecade','timelinePreviousYear','timelineNextYear','timelineNextDecade'];
 function node(){
  const listeners=new Map(),attrs=new Map();
- return {value:'',hidden:false,disabled:false,textContent:'',
+ return {value:'',hidden:false,disabled:false,textContent:'',dataset:{},classList:{add(){},remove(){}},
   addEventListener(name,fn){if(!listeners.has(name))listeners.set(name,new Set());listeners.get(name).add(fn);},
   removeEventListener(name,fn){listeners.get(name)?.delete(fn);},
   setAttribute:(name,value)=>attrs.set(name,String(value)),getAttribute:name=>attrs.get(name),
+  removeAttribute:name=>attrs.delete(name),querySelector:()=>null,
   focus(){},select(){},contains(){return true;},
   fire(name,event={}){for(const fn of [...(listeners.get(name)||[])])fn({preventDefault(){},stopPropagation(){},...event});}};
 }
+
+test('Viewer retry restores the last displayed date after the preferred rollback failed',async()=>{
+ const {createViewerTimelineComposition}=await import('../../../src/app/viewer-timeline-composition.js');
+ const {deviceCurrentMonth}=await import('../../../src/document/calendar-month.js');
+ const currentMonth=deviceCurrentMonth(new Date());
+ const nodes=new Map();
+ const document={...node(),body:node(),getElementById:id=>{
+  if(!nodes.has(id))nodes.set(id,node());
+  return nodes.get(id);
+ }};
+ const window={...node(),setTimeout:()=>0,clearTimeout(){},
+  CustomEvent:class {constructor(type){this.type=type;}},dispatchEvent(event){this.fire(event.type);}};
+ const status={...node(),ownerDocument:document};
+ let accepted=null,core=null,painted=null,activeTicket=null,blockRestore=true,retries=0;
+ const cursorWrites=[];
+ const renderer={
+  getRuntimeState:()=>({projectRenderBlocked:false,temporalPresentationFailed:activeTicket?.failed===true}),
+  hasPresentedMonth:month=>painted===month&&!activeTicket,
+  measureWork:(_name,work)=>work(),
+  beginTemporalViewTransition(_isCurrent,onPresented){
+   activeTicket={onPresented};return activeTicket;
+  },
+  finishTemporalViewTransition(ticket){if(activeTicket===ticket)activeTicket=null;},
+  holdFailedTemporalViewTransition(ticket){if(activeTicket!==ticket)return false;ticket.failed=true;return true;},
+  preserveTemporalFrame(){},retryMapPreparation(){retries++;},
+  admitTemporalViewTransition:ticket=>activeTicket===ticket,
+  async waitForTemporalPresentation(ticket){
+   if(core==='1922-12')throw Error('could not draw');
+   painted=core;activeTicket=null;ticket.onPresented?.();return true;
+  }
+ };
+ const features=[];
+ const timeline=createViewerTimelineComposition({document,window,status,
+  map:{renderer,features:()=>features,update:async()=>({membershipMayHaveChanged:false}),
+   prepareTimelineView:async()=>null,preparePhysicalContext:async()=>{if(blockRestore)throw Error('previous geometry unavailable');}},
+  activeSession:{commandOwner:{state:()=>({timelineCursor:core}),setTimelineCursor:async month=>{cursorWrites.push(month);core=month;}}},
+  projectDomain:{isOpening:()=>false,activeProject:()=>({source:'builtin'}),activeProjectScope:()=>1,
+   timelineNavigation:()=>({}),requireTimelineMonth(){},getGeneration:()=>1},
+  preferencePresentation:{current:{timeline:{defaultWorldFollowCurrentMonth:true}}},postPresentation:{schedule(){}},
+  getPresentedMonth:()=>accepted,setPresentedMonth:state=>{accepted=state;},
+  openBuiltinProject:async month=>{core=painted=month;status.dataset.ready='true';return true;},
+ });
+ try {
+  assert.equal(await timeline.clock.initialize(),true);
+  await assert.rejects(timeline.clock.selectMonth('1922-12'), error =>
+   error.message==='could not draw'&&error.restoreError?.message==='previous geometry unavailable');
+  assert.equal(core,'1922-12');assert.equal(painted,currentMonth);assert.equal(accepted.month,currentMonth);
+  assert.equal(status.dataset.ready,'false');assert.ok(activeTicket);
+  const retry=document.getElementById('notificationActionBtn');
+  assert.equal(retry.textContent,'다시 시도');assert.equal(retry.hidden,false);
+  blockRestore=false;
+  retry.fire('click');
+  for(let i=0;i<40;i++)await Promise.resolve();
+  assert.deepEqual(cursorWrites,['1922-12',currentMonth]);
+  assert.equal(retries,2);
+  assert.equal(painted,currentMonth);assert.equal(status.dataset.ready,'true');
+  assert.equal(retry.hidden,true);assert.equal(timeline.clock.isAutomatic(),true);
+ } finally {timeline.disposeControls();timeline.clock.dispose();}
+});
 function fixture(){
  const ids=['timelineControls','timelinePopover','timelineDateForm','timelineYearInput','timelineMonthInput',
   'timelineGoBtn','timelineDateButton','timelineDateButtonText','timelineDateError','timelineViewUnit','timelineMonthFields',...stepIds];
