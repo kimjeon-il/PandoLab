@@ -20,8 +20,9 @@ test('historical globe enumerates month-end changes including calendar era and u
   const lifetimes=[{validFrom:null,validTo:'-0001-12-31'}, {validFrom:'1900-01-20',validTo:'1900-02-27'},
     {validFrom:'2000',validTo:'+999999-12-31'}];
   const geometryBindings=[{validFrom:'2020-02-29',validTo:'2020-03'}];
-  assert.deepEqual(globeAssets.globeHistoryMonths('2026-11',{lifetimes,geometryBindings}),
-    ['-999999-01','0001-01','1900-01','1900-02','2000-01','2020-02','2020-04','2026-11']);
+  const parentRelations=[{validFrom:'1950-03',validTo:'1950-04'}];
+  assert.deepEqual(globeAssets.globeHistoryMonths('2026-11',{lifetimes,geometryBindings,parentRelations}),
+    ['-999999-01','0001-01','1900-01','1900-02','1950-03','1950-05','2000-01','2020-02','2020-04','2026-11']);
 });
 
 test('dated physical contexts reuse unchanged lake meshes while changing water identity', async () => {
@@ -145,6 +146,15 @@ test('accepted temporal receipts resolve changed objects and dated labels withou
  assert.deepEqual([...dated.dated],['child']);
 });
 
+test('dated coast masks can change with the same territorial slots',async()=>{
+ const {encodeGlobeHistoricalViews,createGlobeHistoryIndex}=await import('../../../src/rendering/globe-history-index.js');
+ const history=encodeGlobeHistoricalViews([{slots:[0],hiddenBorders:[2],borders:[1]}]);
+ const index=createGlobeHistoryIndex(history,1,{timeline:[['1900-01',0,'old'],['2000-01',-1,'current']]});
+ assert.deepEqual(index.find([0],'1922-12').view.hiddenBorders,[2]);
+ assert.equal(index.find([0],'2026-12').view,null);
+ assert.equal(index.find([1],'1922-12'),null);
+});
+
 test('history prefetch neighbors use ordered transition dates rather than unique view ordering',async()=>{
  const {encodeGlobeHistoricalViews,createGlobeHistoryIndex,globeHistoryMonthKey}=await import('../../../src/rendering/globe-history-index.js');
  const history=encodeGlobeHistoricalViews([{slots:[1],hiddenBorders:[],borders:[]},{slots:[2],hiddenBorders:[],borders:[]}]);
@@ -223,27 +233,27 @@ test('unchanged dated shapes reuse the published padded coverage but reject chan
 });
 
 
-test('base border chunks combine by cell while retaining owner slots and base-border identity',async()=>{
+test('base border chunks combine by cell and style while retaining owner slots and identity',async()=>{
  const {createGlobeTerritorialAssets}=await import('../../../src/rendering/globe-view-mesh-assets.js');
  const border=(id,cell,slots,bounds)=>({cell,slots,bounds,spec:{sha256:id,compressedBytes:10,decodedBytes:24}});
+ const borderChunks=[
+  border('border-a','cell-a',[0],[-1,-1,-1,0,0,0]),
+  border('border-b','cell-a',[1],[-.5,-1,-1,.2,0,0]),
+  {...border('border-dash','cell-a',[2],[-.5,-1,-1,.2,0,0]),dashed:true},
+  border('border-c','cell-b',[3],[0,-1,-1,1,0,0]),
+ ];
  const assets=createGlobeTerritorialAssets({
   countryChunks:[],outlineChunks:[],borderGroupCount:4,
-  borderChunks:[
-   border('border-a','cell-a',[0],[-1,-1,-1,0,0,0]),
-   border('border-b','cell-a',[1],[-.5,-1,-1,.2,0,0]),
-   border('border-c','cell-b',[3],[0,-1,-1,1,0,0]),
-  ],
+  borderChunks,
  },{
   baseSlots:[],cacheBudget:{historicalCpuBytes:1024*1024,borderBatchBytes:1024*1024},
   loadMesh:async()=>({}),loadStroke:async()=>({}),load:async()=>({}),slotCount:()=>4,
  });
  const {describeGlobeTerritorialChunks}=await import('../../../src/rendering/globe-spatial-catalog.js');
- const selection=assets.createSelection(Object.values(describeGlobeTerritorialChunks({countryChunks:[],outlineChunks:[],borderChunks:[
-  border('border-a','cell-a',[0],[-1,-1,-1,0,0,0]),border('border-b','cell-a',[1],[-.5,-1,-1,.2,0,0]),
-  border('border-c','cell-b',[3],[0,-1,-1,1,0,0]),
- ]},undefined)).flat());
+ const selection=assets.createSelection(Object.values(describeGlobeTerritorialChunks({countryChunks:[],outlineChunks:[],borderChunks},undefined)).flat());
  const rows=assets.plan(()=>true,()=>true,undefined,selection);
- assert.equal(rows.length,2);
+ assert.equal(rows.length,3);
+ assert.deepEqual(rows.find(row=>row.dashed).slots,[2]);
  const grouped=rows.find(row=>row.sources);
  assert.equal(grouped.baseBorder,true);
  assert.deepEqual(grouped.slots,[0,1]);

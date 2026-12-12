@@ -188,7 +188,7 @@ export function createGlobeTerritorialAssets(spec, {
     return [...other,...batchGlobeStrokeDescriptors(borders,{
       prefix:baseBorder?'base-border-batch':'border-batch',
       byteBudget:baseBorder?Math.floor(cacheBudget.borderBatchBytes/2):cacheBudget.borderBatchBytes,
-      maxSources:64,groupKey:row=>String(globeChunkLod(row))+':'+String(row.catalogPage??'')+':'+String(row.historyBorder??''),
+      maxSources:64,groupKey:row=>String(globeChunkLod(row))+':'+String(row.catalogPage??'')+':'+String(row.historyBorder??'')+':'+Number(Boolean(row.dashed)),
     })];
   }
   const version=spec.lodVersion;

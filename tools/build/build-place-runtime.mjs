@@ -1,7 +1,7 @@
 /**
  * Reproducible publisher for all reviewed place batches.
  * The review JSONs remain the only source of historical name decisions.
- * Outputs: a portable catalog, bounded PLAC v4 spatial shards, and a hashed viewport/search manifest.
+ * Outputs: a portable catalog, urban lifetimes, bounded PLAC v4 spatial shards, and a hashed viewport/search manifest.
  */
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import {withLibraryOutputs} from "../data/library-runtime.mjs";
@@ -19,7 +19,9 @@ import { generateApprovedPlaceDisplayRanks } from "./place-display-rank.mjs";
 import { validatePlaceUrbanLifetimes } from '../../src/data/place-lifetime-policy.js';
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
-const OUTPUT_DIR = join(ROOT, 'assets/data/places');
+const OUTPUT_PREFIX = 'assets/data/places/';
+const CATALOG_FILE = 'reviewed-records-v1.json', LIFETIMES_FILE = 'urban-lifetimes-v1.json', MANIFEST_FILE = 'manifest.json';
+const APPROVAL_NAME = 'runtime-release-approvals-v1.json';
 const REVIEW_FILE = /^tier1-major-cities-batch\d{2}[-a-z0-9]*\.json$/u;
 
 const hash = (name, bytes) => createHash(name).update(bytes).digest('hex');
@@ -35,6 +37,39 @@ const compareReviewIds = (a, b) => typeof a === typeof b
 /** Git stores these text files with LF even when a Windows checkout has CRLF. */
 export function canonicalPlaceTextBytes(bytes) {
   return Buffer.from(bytes.toString('utf8').replace(/\r\n/gu, '\n'), 'utf8');
+}
+
+function approvedSourceIds(approvalBytes) {
+  const approvals = JSON.parse(approvalBytes.toString('utf8'));
+  const ids = approvals?.approvedSourceIds;
+  if (approvals?.schema !== 'pando-place-runtime-approval-v1'
+    || !Array.isArray(ids) || !ids.length
+    || ids.some((id, i) => !(isGeonamesId(id) || isWikidataId(id))
+      || (i && compareReviewIds(ids[i - 1], id) >= 0)))
+    throw new Error('Invalid or unsorted explicit runtime approvals');
+  const approved = new Set(ids);
+  if (approvals.hardExclusionIds?.some(id => approved.has(id)))
+    throw new Error('Approved ID conflicts with explicit hard exclusion');
+  return approved;
+}
+
+export function verifyPlaceReleaseApproval(catalog, manifest, source) {
+  const approvalBytes = canonicalPlaceTextBytes(source);
+  const approved = new Set([...approvedSourceIds(approvalBytes)].map(String));
+  const ranking = manifest.displayRanking;
+  const sameIds = ids => ids.length === approved.size && new Set(ids).size === approved.size && ids.every(id => approved.has(id));
+  if (catalog.approval?.sha256 !== hash('sha256', approvalBytes) || catalog.approval.approvedIds !== approved.size
+    || !sameIds(catalog.records.map(record => String(record.sourceId))) || ranking?.approvedCount !== approved.size
+    || !sameIds(Object.keys(ranking.entries ?? {})) || manifest.spatialPartition?.sourceRecordCount !== approved.size)
+    throw new Error('City release records and spatial ranking differ from the exact runtime approvals');
+}
+
+export function placeReleasePaths(manifest) {
+  const shards = Object.values(manifest.shards ?? {}).map(shard => shard.url);
+  if (!shards.length || shards.length !== manifest.spatialPartition?.shards || new Set(shards).size !== shards.length
+    || shards.some(name => !/^places-v1(?:-\d{3})?\.bin$/u.test(name)))
+    throw new Error('Invalid place release shard inventory');
+  return [CATALOG_FILE, LIFETIMES_FILE, ...shards, MANIFEST_FILE].map(name => OUTPUT_PREFIX + name);
 }
 
 export function projectReviewedPlace(record, reviewFile, batchStatus) {
@@ -150,7 +185,6 @@ export function validateRuntimeApproval(record, batchNumber) {
 
 export function deriveReleaseCatalog(directory, approvalsPath) {
   const prefix = 'reports/places/';
-  const approvalName = 'runtime-release-approvals-v1.json';
   const readPath = name => directory ? join(directory, name) : reportPath(prefix + name, { access: 'read' });
   const editDirectory = join(libraryReportEditRoot(ROOT), 'places');
   const files = (directory ? readdirSync(directory) : [...new Set([
@@ -158,22 +192,13 @@ export function deriveReleaseCatalog(directory, approvalsPath) {
     ...(existsSync(editDirectory) ? readdirSync(editDirectory) : []),
   ])]).filter(name => REVIEW_FILE.test(name)).sort();
   if (!files.length) throw new Error('No reviewed place batches');
-  const approvalBytes = canonicalPlaceTextBytes(readFileSync(approvalsPath ?? readPath(approvalName)));
-  const approvals = JSON.parse(approvalBytes.toString('utf8'));
-  const approvedIds = approvals?.approvedSourceIds;
-  if (approvals?.schema !== 'pando-place-runtime-approval-v1'
-    || !Array.isArray(approvedIds) || !approvedIds.length
-    || approvedIds.some((id, i) => !(isGeonamesId(id) || isWikidataId(id))
-      || (i && compareReviewIds(approvedIds[i - 1], id) >= 0)))
-    throw new Error('Invalid or unsorted explicit runtime approvals');
-  const approved = new Set(approvedIds), published = new Set();
-  if (approvals.hardExclusionIds?.some(id => approved.has(id)))
-    throw new Error('Approved ID conflicts with explicit hard exclusion');
+  const approvalBytes = canonicalPlaceTextBytes(readFileSync(approvalsPath ?? readPath(APPROVAL_NAME)));
+  const approved = approvedSourceIds(approvalBytes), published = new Set();
   const result = { schema: 'pando-builtin-place-release-v1',
     dataContract: 'PLAC-v4',
     generatedFrom: 'reports/places/tier1-major-cities-batch*.json',
-    approval: { file: 'reports/places/runtime-release-approvals-v1.json',
-      sha256: hash('sha256', approvalBytes), approvedIds: approvedIds.length },
+    approval: { file: prefix + APPROVAL_NAME,
+      sha256: hash('sha256', approvalBytes), approvedIds: approved.size },
     status: 'curated-verified-city-runtime-input', reviewBatches: [], records: [] };
   const seen = new Set();
   for (const name of files) {
@@ -201,7 +226,7 @@ export function deriveReleaseCatalog(directory, approvalsPath) {
       result.records.push(projectReviewedPlace(row, reviewFile, data.status));
     }
   }
-  const missing = approvedIds.filter(id => !published.has(id));
+  const missing = [...approved].filter(id => !published.has(id));
   if (missing.length) throw new Error('Approved place IDs missing from source batches: ' + missing.join(','));
   result.records.sort((a, b) => compareReviewIds(a.source === 'geonames' ? Number(a.sourceId) : a.sourceId,
     b.source === 'geonames' ? Number(b.sourceId) : b.sourceId));
@@ -230,10 +255,11 @@ export function buildReleaseLifetimes(catalog, baseline) {
   return validatePlaceUrbanLifetimes({ ...baseline, entries: [...entries.values()] });
 }
 
-async function loadArchivedDisplayPopulationSources() {
+async function loadArchivedDisplayPopulationSources(directory) {
   const prefix = 'reports/map-analysis/corpus/gazetteer-v1/sources/';
-  const metadataPath = reportPath(prefix + 'cities500.source.json', { access: 'read' });
-  const zipPath = reportPath(prefix + 'cities500.zip', { access: 'read' });
+  const sourcePath = name => directory ? join(directory, name) : reportPath(prefix + name, { access: 'read' });
+  const metadataPath = sourcePath('cities500.source.json');
+  const zipPath = sourcePath('cities500.zip');
   const { member, sha256 } = JSON.parse(readFileSync(metadataPath, 'utf8'));
   if (await fileHash(zipPath) !== sha256) throw new Error('GeoNames population snapshot checksum mismatch');
   const records = [];
@@ -251,9 +277,9 @@ async function loadArchivedDisplayPopulationSources() {
   return { records, sourceSha256: sha256 };
 }
 
-export async function generatePlaceRelease() {
-  const catalog = deriveReleaseCatalog();
-  const populationSources = await loadArchivedDisplayPopulationSources();
+export async function generatePlaceRelease({ reviewDirectory, populationDirectory, lifetimeBase } = {}) {
+  const catalog = deriveReleaseCatalog(reviewDirectory);
+  const populationSources = await loadArchivedDisplayPopulationSources(populationDirectory);
   const displayRanking = generateApprovedPlaceDisplayRanks(catalog.records,
     populationSources.records, populationSources.sourceSha256);
   const catalogText = sortedJson(catalog);
@@ -261,9 +287,9 @@ export async function generatePlaceRelease() {
     const { population, priority, minZoom } = displayRanking.entries[row.sourceId];
     return normalizePlace({ ...row, population, priority, minZoom });
   });
-  const lifetimePath = 'assets/data/places/urban-lifetimes-v1.json';
-  const lifetimeBase = JSON.parse(readLibraryDataFile(lifetimePath));
-  const lifetimeText = sortedJson(buildReleaseLifetimes(catalog, lifetimeBase));
+  const lifetimePath = OUTPUT_PREFIX + LIFETIMES_FILE;
+  const baseline = lifetimeBase ?? JSON.parse(readLibraryDataFile(lifetimePath));
+  const lifetimeText = sortedJson(buildReleaseLifetimes(catalog, baseline));
   if (Buffer.byteLength(lifetimeText) > PLACE_LIMITS.lifetimeBytes) throw new RangeError('Place lifetimes exceed the Viewer byte limit');
   const spatial = buildPlaceSpatialPartition(records);
   const spatialRevision = hash('sha256', sortedJson({partition:spatial.spatialPartition,shards:spatial.shards})).slice(0,12);
@@ -285,14 +311,19 @@ export async function generatePlaceRelease() {
 
 export async function publishPlaceRelease({ check = false } = {}) {
   const generated = await generatePlaceRelease();
-  const outputs = [
-    ['reviewed-records-v1.json', Buffer.from(generated.catalogText)],
-    ['urban-lifetimes-v1.json', Buffer.from(generated.lifetimeText)],
+  const catalog = JSON.parse(generated.catalogText);
+  verifyPlaceReleaseApproval(catalog, generated.manifest, readFileSync(reportPath(catalog.approval.file, { access: 'read' })));
+  const outputs = new Map([
+    [CATALOG_FILE, Buffer.from(generated.catalogText)],
+    [LIFETIMES_FILE, Buffer.from(generated.lifetimeText)],
     ...generated.shardFiles.map(row => [row.name,row.bytes]),
-    ['manifest.json', Buffer.from(generated.manifestText)],
-  ];
-  const publish = () => { for (const [name, bytes] of outputs) {
-    const filename = join(OUTPUT_DIR, name);
+    [MANIFEST_FILE, Buffer.from(generated.manifestText)],
+  ]);
+  const paths = placeReleasePaths(generated.manifest);
+  const publish = () => { for (const path of paths) {
+    const name = path.slice(OUTPUT_PREFIX.length), bytes = outputs.get(name);
+    if (!bytes) throw new Error('Missing generated release asset ' + path);
+    const filename = join(ROOT, path);
     if (check) {
       let existing;
       try { existing = readFileSync(filename); }
@@ -302,7 +333,7 @@ export async function publishPlaceRelease({ check = false } = {}) {
     } else writeFileSync(filename, bytes);
   } };
   if (check) publish();
-  else withLibraryOutputs({ root: ROOT, paths: outputs.map(([name]) => join(OUTPUT_DIR, name)) }, publish);
+  else withLibraryOutputs({ root: ROOT, paths: paths.map(path => join(ROOT, path)) }, publish);
   return { records: generated.recordCount, tiles:generated.tileCount, shards:generated.shardFiles.length,
     bytes:generated.bytes, searchPrefixes: Object.keys(generated.manifest.search).length, check };
 }

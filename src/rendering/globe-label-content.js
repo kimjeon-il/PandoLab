@@ -1,9 +1,8 @@
 import { normalizeObjectRef } from '../document/object-ref-identity.js';
 import { territorialNamesVisible } from '../ui/layer-presentation.js';
 import { PLACE_DISPLAY_ZOOM_FLOOR } from '../map/map-display-zoom.js';
-import { COUNTRY_LABEL_MIN_ZOOM } from './three-globe-labels.js';
 import { territorialNativeLabelRows } from '../ui/territorial-native-label.js';
-import { automaticLabelSettings, labelKey } from './label-layout.js';
+import { COUNTRY_LABEL_MIN_ZOOM, automaticLabelSettings, labelKey } from './label-layout.js';
 import { temporalMonthEnd } from '../document/temporal.js';
 import { isBuiltinPlaceId } from '../document/place-contract.js';
 
@@ -61,7 +60,8 @@ export function createGlobeLabelContent({
         const lines = territorialNativeLabelRows(row, state.timelineCursor, {
           enabled:readPreferences().labels.place.showNativeNames===true, primaryName,
         }).map(label => label.text);
-        if (lines.length)countryLabels.set(slot, {ref, key:ref.key, area:metadata.area, shortSide:metadata.shortSide,
+        if (lines.length)countryLabels.set(slot, {ref, key:ref.key, area:metadata.area,
+          groupAreaKm2:metadata.groupAreaKm2, groupWidthKm:metadata.groupWidthKm,
           coordinate:settings.pinned&&settings.manualPosition?settings.manualPosition:metadata.coordinate,
           minZoom:settings.minZoom, maxZoom:settings.maxZoom, lines, visible:objectRefVisible(ref)
               &&isLayerItemVisible('objectLabels', ref.id)});

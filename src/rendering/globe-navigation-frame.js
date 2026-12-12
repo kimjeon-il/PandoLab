@@ -117,8 +117,9 @@ export function globeRecoveryInterpolator(from,to,makeCamera,anchor=null){
   };
 }
 
-export function createGlobeNavigationFrame(){
+export function createGlobeNavigationFrame({onSettledCamera=()=>{}}={}){
   let target=null,blocked=null,interactive=false,recovering=false,recovery=null;
+  let lastSettledCamera=null;
   let waits=0,skippedWaypoints=0,reusedPending=0,requests=0,duplicateRequests=0;
   let recoveryStarts=0,recoverySteps=0,recoverySkips=0,recoveryInterruptions=0,recoveryCoverageProbes=0,recoveryDrawFailures=0;
   function reset(next=null){target=next;blocked=null;interactive=false;recovering=false;recovery=null;}
@@ -212,7 +213,14 @@ export function createGlobeNavigationFrame(){
     else recovering=true;
     return {pending,settled:recoveringBefore&&!pending};
   }
-  return Object.freeze({request,choose,defer,abandonWait,accept,reset,recoveryPose,recoveryDrawFailed,
+  function publishSettledCamera(presented,{moving=false,baselineOnly=false}={}){
+    if(moving||!presented||!samePose(target,presented)||samePose(lastSettledCamera,presented))return;
+    const baseline=lastSettledCamera===null;
+    lastSettledCamera=presented;
+    if(!baseline&&!baselineOnly)onSettledCamera(presented.view);
+  }
+  return Object.freeze({request,choose,defer,abandonWait,accept,reset,recoveryPose,recoveryDrawFailed,publishSettledCamera,
+    resetCameraPublication:()=>{lastSettledCamera=null;},
     get target(){return target;},get recoveryNeeded(){return interactive&&recovering&&!recovery?.done;},
     isPending:last=>interactive&&!!target&&!samePose(last,target),
     stats:last=>({waits,requests,duplicateRequests,steps:0,reversals:0,reusedPending,skippedWaypoints,

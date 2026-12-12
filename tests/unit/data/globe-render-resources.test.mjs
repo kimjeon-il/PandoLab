@@ -518,7 +518,7 @@ test('optional label SDF waits for available memory and retries the same camera 
   const labels=createThreeGlobeLabels(THREE,{residency,scene:new THREE.Scene(),palette:{text:'black'},capacity:100,
     viewport:{value:new THREE.Vector2(600,400)},onReady:()=>wakes++,createSdfTasks:()=>({fontRasterState:()=>null,dispose(){}})});
   try{
-    labels.setCandidateGroups([{key:'country',ref:{key:'country'},area:1,shortSide:10,coordinate:[0,0],lines:['Country']}], []);
+    labels.setCandidateGroups([{key:'country',ref:{key:'country'},area:1,groupAreaKm2:10,groupWidthKm:300,coordinate:[0,0],lines:['Country']}], []);
     const camera=createGlobeCamera({center:[0,0],zoom:5},viewport);
     const update=()=>labels.update(camera,viewport.width,viewport.height);
     assert.equal(update(),false);
@@ -532,6 +532,70 @@ test('optional label SDF waits for available memory and retries the same camera 
   }finally{labels.dispose();}
 });
 
+
+test('settling keeps the drawn label through a delayed replacement glyph and GPU upload',async t=>{
+  const THREE=await import('three');
+  const {createThreeGlobeLabels}=await import('../../../src/rendering/three-globe-labels.js');
+  const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+  const globals=['OffscreenCanvas','document'].map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]);
+  t.after(()=>{for(const [key,descriptor] of globals){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else delete globalThis[key];}});
+  globalThis.document={baseURI:'https://example.test/'};
+  globalThis.OffscreenCanvas=class {
+    getContext(){return {measureText:()=>({width:50}),clearRect(){},fillText(){},beginPath(){},arc(){},moveTo(){},fill(){},
+      getImageData:(_x,_y,w,h)=>({data:new Uint8Array(w*h*4)})};}
+  };
+  for(const place of [false,true]){
+    let finishGlyphs,allowGpu=true,waitForGlyph;
+    const scene=new THREE.Scene(),viewport={width:600,height:400};
+    const labels=createThreeGlobeLabels(THREE,{scene,renderer:{initTexture:texture=>texture.onUpdate(),copyTextureToTexture(){}},
+      palette:{text:'black'},capacity:32,viewport:{value:new THREE.Vector2(600,400)},
+      gpuFrameBudget:{admitCreate:()=>true,admitUpload:()=>true},
+      gpuPreparation:{prepare:()=>allowGpu},
+      onReady:()=>waitForGlyph?.(),
+      createSdfTasks:()=>({fontRasterState:()=>true,dispose(){},run:rows=>new Promise(resolve=>{
+        finishGlyphs=()=>resolve(rows.map(({key,width,height})=>{
+          const pixels=new Uint8Array(width*height);
+          for(let y=0;y<height;y++)pixels.fill(255,y*width+width/2-5,y*width+width/2+5);
+          return {key,width,height,pixels};
+        }));
+      })})});
+    try{
+      const row=(key,coordinate,area,isPlace=false)=>({key,ref:{key},area,groupAreaKm2:10,groupWidthKm:300,coordinate,place:isPlace,priority:1,lines:[key]});
+      const lower=row('old',[0,0],.1,place),higher=row('new',[0,0],1);
+      const set=rows=>labels.setCandidateGroups(rows.filter(row=>!row.place),rows.filter(row=>row.place));
+      const draw=(camera,moving)=>{labels.update(camera,600,400,undefined,false,1,{moving});labels.flushUploads();};
+      const camera=createGlobeCamera({center:[0,0],zoom:5},viewport);
+      const finish=async()=>{
+        await Promise.resolve();
+        const done=new Promise(resolve=>{waitForGlyph=resolve;});
+        finishGlyphs();
+        await done;
+      };
+      set([lower]);draw(camera,false);await finish();draw(camera,false);
+      assert.equal(labels.hitTest([300,200])?.key,'old');
+      set([higher,lower]);draw(camera,true);
+      assert.equal(labels.hitTest([300,200])?.key,'old');
+      draw(camera,false);
+      assert.equal(labels.hitTest([300,200])?.key,'old','unrasterized priority candidate cannot claim the drawn label');
+      await finish();
+      allowGpu=false;
+      draw(camera,false);
+      // A city and a territorial label occupy different GPU pages.
+      const moved=place?createGlobeCamera({center:[2,0],zoom:5},viewport):camera;
+      if(place){
+        assert.equal(labels.hitTest([300,200])?.key,'old','a deferred new batch cannot claim the drawn label');
+        draw(moved,true);
+        assert.equal(labels.hitTest(moved.projectVisibleCoordinate([0,0]))?.key,'old');
+        assert.equal(labels.hitTest([300,200]),null,'the previous screen position is no longer pickable');
+      }
+      allowGpu=true;draw(moved,false);
+      assert.equal(labels.hitTest(moved.projectVisibleCoordinate([0,0]))?.key,'new');
+      const [x,y]=moved.projectVisibleCoordinate([0,0]);
+      assert.equal(labels.hitTest([x+13,y]),null,'blank space inside a printed name does not cover the map');
+      assert.equal(scene.children.length,1);
+    }finally{labels.dispose();}
+  }
+});
 
 test('optional globe plans retry on recovered headroom without spinning or blocking required coverage', async () => {
   const {createGlobePlanFailures} = await import('../../../src/rendering/globe-view-mesh-assets.js');
@@ -1157,7 +1221,7 @@ test('accepted frame snapshot is optional, generation scoped and released after 
   const canvas={width:800,height:600,ownerDocument:{createElement:element}};
   let capture=0,closed=0,releases=0,time=1000,resolve;
   const pres=createGlobeFramePreservation({canvas,host,maxBytes:10_000_000,now:()=>time,
-    residency:{set:(key,row)=>ledger.set(key,row),remove:key=>ledger.delete(key),reserve:()=>()=>{releases++;},isUnderPressure:()=>false},
+    residency:{set:(key,row)=>ledger.set(key,row),remove:key=>ledger.delete(key),reserve:()=>()=>{releases++;},pressure:()=>({protectedBytes:0,workingBytes:0,byteBudget:10_000_000})},
     captureBitmap:()=>{capture++;return new Promise(done=>{resolve=done;});}});
   assert.equal(pres.capture(1,10,{force:true}),true);
   pres.show(1);assert.equal(pres.stats().visible,false);
@@ -1255,7 +1319,7 @@ test('frame snapshot readback skips motion and unchanged settled views',async()=
   const element=()=>({width:1,height:1,dataset:{},style:{},isConnected:false,setAttribute(){},remove(){this.isConnected=false;},getContext(){return {transferFromImageBitmap(){}};}});
   const canvas={width:800,height:600,ownerDocument:{createElement:element}};
   const pres=createGlobeFramePreservation({canvas,host:{appendChild(el){el.isConnected=true;}},maxBytes:10_000_000,now:()=>time,
-    residency:{set(){},remove(){},reserve:()=>()=>{},isUnderPressure:()=>false},
+    residency:{set(){},remove(){},reserve:()=>()=>{},pressure:()=>({protectedBytes:0,workingBytes:0,byteBudget:10_000_000})},
     captureBitmap:async()=>{captures++;return {width:800,height:600,close(){}};}});
   assert.equal(pres.capture(1,1,{force:true,pose:'a'}),true);
   for(let i=0;i<6;i++)await Promise.resolve();

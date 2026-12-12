@@ -5,7 +5,11 @@ export function createCountryLabelAnchorComputer(d3Source) {
   const context = {};
   runInNewContext(String(d3Source), context);
   const polygonArea = context.d3.geo.area;
-  return feature => computeFeatureLabelAnchor(feature, polygonArea);
+  const cache=new WeakMap();
+  return ({geometry})=>{
+    if(!cache.has(geometry))cache.set(geometry,labelGroup(geometry,polygonArea));
+    return cache.get(geometry);
+  };
 }
 
 const normalizeLongitude = value => {
@@ -19,21 +23,6 @@ function polygonComponents(geometry) {
   if (geometry?.type === 'Polygon') return [geometry.coordinates || []];
   if (geometry?.type === 'MultiPolygon') return geometry.coordinates || [];
   return [];
-}
-
-function largestPolygon(geometry, polygonArea) {
-  let best = null;
-  let bestArea = -Infinity;
-  for (const coordinates of polygonComponents(geometry)) {
-    let area;
-    try { area = polygonArea({ type: 'Polygon', coordinates }); }
-    catch (_) { area = 0; }
-    if (area > bestArea) {
-      bestArea = area;
-      best = coordinates;
-    }
-  }
-  return best;
 }
 
 function cleanRing(rawRing) {
@@ -185,17 +174,187 @@ function polylabel(polygon) {
   return [best.x, best.y];
 }
 
-function computeFeatureLabelAnchor(feature, polygonArea) {
-  const polygon = largestPolygon(feature?.geometry, polygonArea);
-  if (!polygon?.[0]?.length) return null;
-  const outer = unwrapRing(polygon[0]);
-  if (outer.length < 3) return null;
-  const reference = outer.reduce((sum, point) => sum + point[0], 0) / outer.length;
-  const rings = [outer, ...polygon.slice(1).map(ring => unwrapRing(ring, reference)).filter(ring => ring.length >= 3)];
+// All geometry work is offline. Group by the distance between coastlines,
+// never by the position of the label, the camera or the polygon's bounds.
+const radius=6371, rad=Math.PI/180;
+const reach=2*radius*Math.sin(200/(2*radius));
+function globePoint(lon,lat){
+  const r=radius*Math.cos(lat*rad);
+  return [r*Math.cos(lon*rad),r*Math.sin(lon*rad),radius*Math.sin(lat*rad)];
+}
+function coastPoints(outer){
+  const points=[];
+  for(let i=0,j=outer.length-1;i<outer.length;j=i++){
+    const [x,y]=outer[i],[a,b]=outer[j],dx=normalizeLongitude(x-a);
+    const steps=Math.max(1,Math.ceil(Math.hypot(dx,y-b)*radius*rad/10));
+    for(let k=0;k<steps;k++)points.push(globePoint(a+dx*k/steps,b+(y-b)*k/steps));
+  }
+  return points;
+}
+const offsets=[];
+for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)for(let k=-1;k<=1;k++)offsets.push(i*65536+j*256+k);
+const cellKey=([x,y,z])=>Math.floor(x/reach)*65536+Math.floor(y/reach)*256+Math.floor(z/reach);
+function mainGroup(parts){
+  if(parts.length<2)return parts;
+  const grid=new Map(),members=new Set();
+  function add(part){
+    members.add(part);
+    if(part.area<100&&part!==parts[0])return;
+    for(const p of part.points){
+      const key=cellKey(p);
+      let bucket=grid.get(key);
+      if(!bucket)grid.set(key,bucket=[]);
+      bucket.push(p);
+    }
+  }
+  function close(p){
+    const key=cellKey(p);
+    for(const offset of offsets){
+      const bucket=grid.get(key+offset);
+      if(bucket)for(const q of bucket)if((p[0]-q[0])**2+(p[1]-q[1])**2+(p[2]-q[2])**2<=reach**2)return true;
+    }
+    return false;
+  }
+  for(const part of parts)part.points=coastPoints(part.rings[0]);
+  add(parts[0]);
+  let before;
+  do{
+    before=members.size;
+    for(const part of parts)if(!members.has(part)&&part.points.some(close))add(part);
+  }while(before!==members.size);
+  return [...members];
+}
+function component(rings,reference,polygonArea){
+  const outer=unwrapRing(rings[0],reference);
+  if(outer.length<3)return null;
+  const pivot=outer.reduce((s,p)=>s+p[0],0)/outer.length;
+  const local=[outer,...rings.slice(1).map(r=>unwrapRing(r,pivot)).filter(r=>r.length>=3)];
+  let left=Infinity,right=-Infinity,area=0,mx=0,my=0;
+  for(const ring of local){
+    const raw=polygonArea({type:'Polygon',coordinates:[[...ring,ring[0]]]});
+    const weight=Math.min(raw,4*Math.PI-raw)*radius**2*(ring===outer?1:-1);
+    let sum=0,sx=0,sy=0;
+    for(let i=0,j=ring.length-1;i<ring.length;j=i++){
+      const [x,y]=ring[i],[a,b]=ring[j],cross=(x-pivot)*b-(a-pivot)*y;
+      if(ring===outer){left=Math.min(left,x);right=Math.max(right,x);}
+      sum+=cross;sx+=(x+a-2*pivot)*cross;sy+=(y+b)*cross;
+    }
+    area+=weight;
+    mx+=weight*(sum?pivot+sx/(3*sum):pivot);
+    my+=weight*(sum?sy/(3*sum):ring[0][1]);
+  }
+  return area>0?{area,mx,my,left,right,rings:local}:null;
+}
+function labelGroup(geometry,polygonArea){
+  const polygons=polygonComponents(geometry);
+  const parts=polygons.map(rings=>component(rings,null,polygonArea)).filter(Boolean).sort((a,b)=>b.area-a.area);
+  if(!parts.length)return null;
+  const primary=parts[0],reference=(primary.left+primary.right)/2;
+  for(const part of parts){
+    const shift=360*Math.round((reference-(part.left+part.right)/2)/360);
+    if(!shift)continue;
+    part.mx+=shift*part.area;part.left+=shift;part.right+=shift;
+    for(const ring of part.rings)for(const p of ring)p[0]+=shift;
+  }
+  const group=mainGroup(parts);
+  const groupAreaKm2=group.reduce((sum,p)=>sum+p.area,0);
+  function edge(field,sign){
+    const rows=group.slice().sort((a,b)=>sign*(a[field]-b[field]));
+    let sum=0;
+    for(const row of rows)if((sum+=row.area)>=groupAreaKm2*.001)return row[field];
+  }
+  // Project each included shore onto the east axis at the label. The
+  // sin of the longitude difference is continuous across the date line.
+  function measure(coordinate){
+    const origin=coordinate[0];
+    for(const part of group){
+      let west=Infinity,east=-Infinity;
+      for(const [lon,lat] of part.rings[0]){
+        const offset=radius*Math.cos(lat*rad)*Math.sin((lon-origin)*rad);
+        west=Math.min(west,offset);
+        east=Math.max(east,offset);
+      }
+      part.west=west;part.east=east;
+    }
+    const groupWidthKm=edge('east',-1)-edge('west',1);
+    if(!(groupWidthKm>0))throw Error('Invalid country label width');
+    return {coordinate,groupAreaKm2,groupWidthKm};
+  }
+  const inland=()=>measure(interiorAnchor(primary.rings));
+  if(group.length===1||primary.right-primary.left>180)return inland();
+  const spanMiddle=(edge('left',1)+edge('right',-1))/2;
+  const x=(group.reduce((s,o)=>s+o.mx,0)/groupAreaKm2+spanMiddle)/2;
+  const y=group.reduce((s,o)=>s+o.my,0)/groupAreaKm2;
+  const coordinate=[normalizeLongitude(x),y];
+  if(!Number.isFinite(x+y)||Math.abs(y)>90)return inland();
+  let water=false;
+  if(!group.some(p=>pointToPolygonDist(x,y,p.rings)>=0)){
+    if(group.some(p=>pointToPolygonDist(x,y,[p.rings[0]])>=0))return inland();
+    // A sea anchor must be between the coasts of at least two islands.
+    // An angular gap >= pi puts it outside the local coastal hull.
+    const [a,b,c]=globePoint(x,y),angles=[];
+    let shores=0;
+    for(const part of group){
+      const start=angles.length;
+      for(let i=0;i<part.points.length;i++){
+        const [u,v,w]=part.points[i];
+        if((a-u)**2+(b-v)**2+(c-w)**2>reach**2)continue;
+        const east=-u*Math.sin(x*rad)+v*Math.cos(x*rad);
+        const north=w*Math.cos(y*rad)-(u*Math.cos(x*rad)+v*Math.sin(x*rad))*Math.sin(y*rad);
+        angles.push(Math.atan2(north,east));
+      }
+      if(angles.length>start)shores++;
+    }
+    angles.sort((a,b)=>a-b);
+    water=shores>=2&&angles.every((angle,i)=>angle-(i?angles[i-1]:angles.at(-1)-2*Math.PI)<Math.PI);
+    if(!water)return inland();
+  }
+  return water?{...measure(coordinate),water,interior:inland()}:measure(coordinate);
+}
+
+function interiorAnchor(rings) {
+  const outer=rings[0];
+  const reference=outer.reduce((s,p)=>s+p[0],0)/outer.length;
   const meanLat = outer.reduce((sum, point) => sum + point[1], 0) / outer.length;
   const xScale = Math.max(0.08, Math.cos(meanLat * Math.PI / 180));
   const projected = rings.map(ring => ring.map(point => [(point[0] - reference) * xScale, point[1]]));
   const best = polylabel(projected);
   if (!best) return null;
   return [normalizeLongitude(best[0] / xScale + reference), Math.max(-90, Math.min(90, best[1]))];
+}
+
+// One slot can be used in several dated views. Keep a sea anchor only
+// if none of the other territories visible alongside it occupies that point.
+export function resolveCountryLabelPositions(features,worldSlots,compute){
+  const labels=features.map(compute);
+  const boxes=new WeakMap();
+  function contains(geometry,[x,y]){
+    let rows=boxes.get(geometry);
+    if(!rows){
+      rows=polygonComponents(geometry).map(rings=>{
+        let l=Infinity,r=-Infinity,b=Infinity,t=-Infinity;
+        for(const [u,v] of rings[0]){l=Math.min(l,u);r=Math.max(r,u);b=Math.min(b,v);t=Math.max(t,v);}
+        return {l,r,b,t,rings};
+      });
+      boxes.set(geometry,rows);
+    }
+    return rows.some(({l,r,b,t,rings})=>y>=b&&y<=t&&(r-l>180||x>=l&&x<=r)&&
+      pointToPolygonDist(x,y,rings.map(ring=>unwrapRing(ring,x)))>=0);
+  }
+  const checked=new Map();
+  for(const slots of worldSlots)for(const slot of slots){
+    const label=labels[slot];
+    if(!label?.water)continue;
+    let seen=checked.get(slot);
+    if(!seen)checked.set(slot,seen=new Set());
+    for(const other of slots){
+      if(other===slot||seen.has(other))continue;
+      seen.add(other);
+      if(contains(features[other].geometry,label.coordinate)){
+        labels[slot]=label.interior;
+        break;
+      }
+    }
+  }
+  return labels;
 }

@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {buildFrontendSnapshot} from "../../scripts/lib/frontend-build.mjs";
 import {mapProjectResourcePath,mapProjectResourcePaths} from '../../src/data/map-project-manifest.js';
 import {validateWorldBundle} from '../../src/data/world-bundle-manifest.js';
 import {MESH_ALGORITHM_REVISION} from '../../src/rendering/country-mesh-codec.js';
-import {prepareLibraryData} from "../data/library-runtime.mjs";
+import {decodeArchiveEntries,prefetchArchiveEntries} from '../data/library-context.mjs';
+import {prepareLibraryMetadata} from '../data/library-runtime.mjs';
 
 const LIMIT_BYTES = 1_000_000_000;
 const REQUIRED = ['index.html', '.nojekyll'];
+const TOOL_ENTRIES = ['tools/build/stage-monorepo-pages.mjs', 'scripts/lib/frontend-build.mjs',
+  'tools/checks/verify-pages-identity.mjs','tools/checks/verify-pages-deployment.mjs'];
 const hash = (algorithm, bytes) => createHash(algorithm).update(bytes).digest('hex');
 const blobHash = bytes => hash('sha1', Buffer.concat([Buffer.from(`blob ${bytes.length}\0`), bytes]));
 const within = (root, target) => {
@@ -19,8 +21,8 @@ const within = (root, target) => {
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 };
 
-function gitFiles(root) {
-  const output = execFileSync('git', ['ls-tree', '-r', '-l', '-z', 'HEAD'], {
+function gitFiles(root, commit) {
+  const output = execFileSync('git', ['ls-tree', '-r', '-l', '-z', commit], {
     cwd: root, maxBuffer: 16 * 1024 * 1024
   });
   return output.toString('utf8').split('\0').filter(Boolean).map(row => {
@@ -28,6 +30,10 @@ function gitFiles(root) {
     if (!match) throw Error(`Unsupported Git tree entry: ${row.slice(0, 100)}`);
     return { mode: match[1], blob: match[2], bytes: Number(match[3]), path: match[4] };
   });
+}
+
+function gitHead(root) {
+  return execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
 }
 
 function committedBlob(root, file) {
@@ -52,29 +58,78 @@ function isEquivalentCrLfCheckout(working, committed) {
   }
 }
 
-export async function stageWebPages(rootInput, stageInput, manifestInput, { skipChecks = false, projectId = 'default-world' } = {}) {
-  const root = resolve(rootInput), stage = resolve(stageInput), manifest = resolve(manifestInput);
-  if (within(root, stage) || stage === root) throw Error('Pages stage must be outside the source repository');
-  if (within(root, manifest) || manifest === root || within(stage, manifest)) throw Error('Pages evidence must be outside source and stage');
-  if (existsSync(stage) || existsSync(manifest)) throw Error('Pages stage or evidence already exists');
-  const all=gitFiles(root),byPath=new Map(all.map(file=>[file.path,file]));
+export async function readCommittedPagesSources(root, entries = TOOL_ENTRIES) {
+  root=realpathSync(root);
+  const sourceCommit=gitHead(root),sourceEntries=gitFiles(root,sourceCommit);
+  const byPath=new Map(sourceEntries.map(file=>[file.path,file]));
   const readSourceBytes=path=>{
     const file=byPath.get(path);if(!file)throw Error('Uncommitted frontend source: '+path);
-    const target=resolve(root,path);if(!within(root,target)||!lstatSync(target).isFile())throw Error('Invalid source file: '+path);
+    const target=resolve(root,path);
+    if(!within(root,target)||!lstatSync(target).isFile()||relative(target,realpathSync(target))!=='')throw Error('Invalid source file: '+path);
     const working=readFileSync(target);if(blobHash(working)===file.blob)return working;
     const committed=committedBlob(root,file);
     if(!working.equals(committed)&&!isEquivalentCrLfCheckout(working,committed))throw Error('Committed frontend source changed or mismatch: '+path);
     return committed;
   };
-  // The generator and native-free staging recipe must also belong to HEAD.
-  for(const file of all)if(/^(?:scripts\/|tools\/build\/(?:stage-monorepo-pages|load-node-core)\.mjs$|tools\/data\/library-[^/]+\.mjs$|config\/library-data\.json$)/.test(file.path))readSourceBytes(file.path);
-  const sourceCommit=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
-  const library=prepareLibraryData({root,projectId});
-  const snapshot=await buildFrontendSnapshot({root,sourceCommit,readSourceBytes,projectId});
+  readSourceBytes('scripts/lib/frontend-layout.mjs');
+  const {readLocalModuleClosure}=await import('../../scripts/lib/frontend-layout.mjs');
+  readLocalModuleClosure(entries,readSourceBytes);
+  return {sourceCommit,sourceEntries,readSourceBytes};
+}
+
+function readArchiveTransfers({checkout,revision},entries,additionalBytes) {
+  prefetchArchiveEntries({checkout,revision,entries:[...entries.values()],additionalBytes});
+  const queue=entries.entries();
+  let next=queue.next(),decoded=new Map();
+  return path=>{
+    if(!decoded.size){
+      const batch=new Map();
+      let bytes=0;
+      while(!next.done){
+        const [name,entry]=next.value;
+        if(batch.size&&(batch.size>=64||bytes+entry.bytes>64*1024**2))break;
+        batch.set(name,entry);bytes+=entry.bytes;next=queue.next();
+      }
+      decoded=decodeArchiveEntries(checkout,batch,revision);
+    }
+    const bytes=decoded.get(path);
+    if(!bytes)throw Error('Missing pinned library transfer: '+path);
+    decoded.delete(path);
+    return bytes;
+  };
+}
+
+export async function stageWebPages(rootInput, stageInput, manifestInput, { skipChecks = false, projectId = 'default-world' } = {}) {
+  const root = realpathSync(rootInput), stage = resolve(stageInput), manifest = resolve(manifestInput);
+  if (relative(root,realpathSync(fileURLToPath(new URL('../../',import.meta.url))))!=='')
+    throw Error('Pages staging must run from the checkout it verifies');
+  if (process.env.PANDOEDITOR_WASM_MODULE)throw Error('Pages staging requires the committed WASM artifacts');
+  if (within(root, stage) || stage === root) throw Error('Pages stage must be outside the source repository');
+  if (within(root, manifest) || manifest === root || within(stage, manifest)) throw Error('Pages evidence must be outside source and stage');
+  if (existsSync(stage) || existsSync(manifest)) throw Error('Pages stage or evidence already exists');
+  const {sourceCommit,sourceEntries,readSourceBytes}=await readCommittedPagesSources(root);
+  const pin=JSON.parse(readSourceBytes('config/library-data.json'));
+  for(const path of ['config/toolchain-versions.json','pnpm-lock.yaml','pnpm-workspace.yaml','package.json','.pnpmfile.mjs',
+    'assets/wasm/pandoeditor-core.manifest.json','assets/wasm/pandoeditor-core.js','assets/wasm/pandoeditor-core.wasm'])readSourceBytes(path);
+  const {sharedSourceManifest}=await import('./package-shared-core-assets.mjs');
+  for(const {path} of sharedSourceManifest(root).inputs)readSourceBytes(path);
+  // Prepare only the archive metadata. Stage payloads never go through the
+  // working mount, which may intentionally include uncommitted data edits.
+  const library=prepareLibraryMetadata({root});
+  if(library.repository!==pin.repository||library.revision!==pin.revision)throw Error('Prepared library differs from the committed data pin');
+  const {buildFrontendSnapshot}=await import('../../scripts/lib/frontend-build.mjs');
+  const snapshot=await buildFrontendSnapshot({root,sourceCommit,readSourceBytes,projectId,pinnedArchive:library});
   if(snapshot.dataCommit!==library.revision)throw Error('Prepared library differs from the frontend data pin');
+  if(sourceCommit!==gitHead(root))throw Error('Source commit changed during Pages staging');
+  const transferEntries=new Map([...snapshot.viewerPaths].filter(path=>!snapshot.assets.has(path)).map(path=>{
+    const entry=library.index.files[path];
+    if(!path.startsWith('assets/data/')||!entry)throw Error('Missing protected Web URL: '+path);
+    return [path,entry];
+  }));
+  const stagedBytes=[...snapshot.viewerPaths].reduce((total,path)=>total+(snapshot.assets.get(path)?.bytes.length??transferEntries.get(path).bytes),0);
   return stageViewerPayload(snapshot, library, stage, manifest, {
-    sourceCommit, sourceEntries: all, skipChecks,
-    readLibraryAsset: path => readFileSync(resolve(library.materialized,path)),
+    sourceCommit, sourceEntries, skipChecks,
+    readLibraryAsset: readArchiveTransfers(library,transferEntries,stagedBytes),
   });
 }
 
@@ -100,7 +155,7 @@ export function stageViewerPayload(snapshot, library, stageInput, manifestInput,
       +MESH_ALGORITHM_REVISION+', received '+prepared.algorithmVersion);
   const payload=new Map(),files=[];
   for(const path of snapshot.viewerPaths){
-    const generated=snapshot.assets.get(path),spec=generated?null:library.files[path];
+    const generated=snapshot.assets.get(path),spec=generated?null:library.index.files[path];
     if(!generated&&(!path.startsWith('assets/data/')||!spec))throw Error('Missing protected Web URL: '+path);
     const bytes=generated?generated.bytes:readLibraryAsset(path),sourcePath=generated?.sourcePath??null;
     const sha256=hash('sha256',bytes);

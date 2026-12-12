@@ -160,7 +160,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     const residentDraw=({drawCamera=camera,admission=lastAdmission,bridge=false,basePrepared=geometry.publishedBase,physical=geometry.publishedPhysical,admitDate=false}={})=>{
       if((!admitDate&&!canRetainPublishedWorld())||!surface||!drawCamera||!viewport||frame.projectGeneration!==generation||
         paint.needsUpdate()||!surface.hasActivePair(basePrepared.parts,physical,geometry.territories.view))return false;
-      const keepLabels=prepareFrameLabels(readLabelLimit(),true,!optionalPressureBlocked,drawCamera);
+      const keepLabels=prepareFrameLabels(true,drawCamera);
       const keepOutlines=prepareFrameOutlines(admission,activeCost(basePrepared.plan,physical.plan),!optionalPressureBlocked,
         bridge?{camera:drawCamera,residentOnly:true}:undefined);
       const drawn=metrics.run(bridge?'three.lod-transition-preview':'three.resident-submit',()=>surface.drawResident(drawCamera,viewport.width,viewport.height,basePrepared.parts,physical,
@@ -453,9 +453,12 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     if(!submitted)return defer();
     return completeFrame(renderBase,renderPhysical);
 
-    function prepareFrameLabels(limit,motion,allowed,drawCamera=camera){
-      if(!allowed||optionalFaults.has('labels')||optionalFaults.has('draw'))return false;
+    function prepareFrameLabels(motion,drawCamera){
+      // Soft cache pressure must not hide resident text. New SDF runs and
+      // instance batches use their own optional reservations and retry path.
+      if(!ready||draftVisible||pressureRecovery.active()||optionalFaults.has('labels')||optionalFaults.has('draw'))return false;
       return optionalWork('labels',()=>{
+        const limit=readLabelLimit();
         const drawView=drawCamera.view,needed=labelFont.needed(drawView),fontAvailable=labelFont.ensure(needed);
         labelContent.refreshView({camera:drawCamera,view:drawView,moving:motion,limit});
         if(labelContent.needsUpdate())metrics.run('three.label-content',()=>labelContent.update({
@@ -476,9 +479,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
     optionalPressureBlocked=pressureRecovery.active()||residency.isUnderPressure();setOptionalBlocked(optionalPressureBlocked);
     const allowAncillary=ready&&!draftVisible&&!pressureRecovery.active()&&!optionalPressureBlocked&&!optionalFaults.has('draw');
     const allowOptional=!preview&&!moving&&allowAncillary;
-    const labelLimit=allowAncillary&&!optionalFaults.has('labels')?readLabelLimit():0;
-    const keepLabels=prepareFrameLabels(labelLimit,moving,allowAncillary,drawCamera);
-    if(!keepLabels&&optionalPressureBlocked)labelContent.invalidate({countries:false});
+    const keepLabels=prepareFrameLabels(moving,drawCamera);
     const keepOutlines=prepareFrameOutlines(drawAdmission,requiredCost,allowAncillary,preview?{camera:drawCamera,residentOnly:true}:undefined);
     return metrics.run('three.prepare-surface',()=>surface.prepareDraw(drawCamera,viewport.width,viewport.height,
       allowOptional,optionalFaults,moving||preview,keepOutlines,keepLabels));

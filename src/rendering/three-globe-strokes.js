@@ -25,6 +25,11 @@ const vertexShader = `
   uniform mat3 viewRotation;
   uniform vec2 viewport;
   uniform float radius, margin;
+  #ifdef DASHED_BORDER
+    attribute vec2 dashDistances;
+    uniform float zoom;
+    varying float dashPixel;
+  #endif
   #ifdef BORDER_OWNERS
     attribute float ownerGroup;
     uniform sampler2D borderVisibility;
@@ -45,6 +50,9 @@ const vertexShader = `
     strokePoint = vec2(0.0);
     strokeLength = 0.0;
     strokeRadius = radius;
+    #ifdef DASHED_BORDER
+      dashPixel = 0.0;
+    #endif
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
     #ifdef BORDER_OWNERS
       if(ownerGroup >= 0.0 && ownerGroup < borderCount) {
@@ -70,8 +78,10 @@ const vertexShader = `
     vec3 b = (end - eyeHigh) + (endLow - eyeLow);
     float facingA = dot(start, a), facingB = dot(end, b);
     if (facingA >= 0.0 && facingB >= 0.0) return;
-    if (facingA >= 0.0) a = mix(a, b, facingA / (facingA - facingB));
-    if (facingB >= 0.0) b = mix(b, a, facingB / (facingB - facingA));
+    float clipA = facingA >= 0.0 ? facingA / (facingA - facingB) : 0.0;
+    float clipB = facingB >= 0.0 ? facingB / (facingB - facingA) : 0.0;
+    a = mix(a, b, clipA);
+    b = mix(b, a, clipB);
     vec4 p = projectionMatrix * vec4(viewRotation * a, 1.0);
     vec4 q = projectionMatrix * vec4(viewRotation * b, 1.0);
     if (p.w <= 0.0 || q.w <= 0.0) return;
@@ -82,6 +92,12 @@ const vertexShader = `
     vec2 axis = delta / strokeLength;
     float extent = strokeRadius + margin;
     strokePoint = vec2(mix(-extent, strokeLength + extent, position.x), position.y * extent);
+    #ifdef DASHED_BORDER
+      float distanceA = mix(dashDistances.x, dashDistances.y, clipA);
+      float distanceB = mix(dashDistances.y, dashDistances.x, clipB);
+      // Match the globe camera's center scale in CSS pixels per radian.
+      dashPixel = mix(distanceA, distanceB, strokePoint.x / strokeLength) * exp2(zoom) * (256.0 / 3.14159265359);
+    #endif
     vec2 pixel = origin + axis * strokePoint.x + vec2(-axis.y, axis.x) * strokePoint.y;
     gl_Position = vec4(pixel * 2.0 / viewport, 0.0, 1.0);
   }
@@ -94,6 +110,9 @@ const fragmentShader = `
   varying vec2 strokePoint;
   varying float strokeLength;
   varying float strokeRadius;
+  #ifdef DASHED_BORDER
+    varying float dashPixel;
+  #endif
   #ifdef OUTLINE_OWNERS
     varying float strokeAlpha;
   #endif
@@ -101,6 +120,11 @@ const fragmentShader = `
     float past = max(0.0, max(-strokePoint.x, strokePoint.x - strokeLength));
     float distance = length(vec2(past, strokePoint.y));
     float coverage = 1.0 - smoothstep(max(0.0, strokeRadius - margin), strokeRadius + margin, distance);
+    #ifdef DASHED_BORDER
+      float phase = abs(mod(dashPixel + 4.5, 9.0) - 4.5);
+      float edge = clamp(fwidth(dashPixel) * 0.5, 0.1, 1.5);
+      coverage *= 1.0 - smoothstep(2.5 - edge, 2.5 + edge, phase);
+    #endif
     #ifdef OUTLINE_OWNERS
       coverage *= strokeAlpha;
     #endif
@@ -111,13 +135,19 @@ const fragmentShader = `
 `;
 
 /** Keep the exact six-word CPU layout; only texture-row padding is added. */
-export function createGlobeStrokePointTexture(THREE, points, maxTextureSize) {
+export function createGlobeStrokePointTexture(THREE, {points,endpointIndices}, maxTextureSize) {
   const texels = Math.max(1, Math.ceil(points.length/4));
   const shift = Math.min(Math.floor(Math.log2(maxTextureSize)), Math.ceil(Math.log2(Math.max(1, Math.sqrt(texels)))));
   const width = 2**shift, height = Math.ceil(texels/width);
   if (height>maxTextureSize)throw Error('Globe stroke point texture capacity exceeded');
-  const data = points.length===width*height*4?points:new Float32Array(width*height*4);
-  if (data!==points)data.set(points);
+  const words=width*height*4, padding=(words-points.length)*points.BYTES_PER_ELEMENT;
+  // In decoded packets the index table follows the coordinates. The shader
+  // reads exactly six words per point, so the unused tail of the last row
+  // can borrow those immutable bytes without copying the entire coast.
+  const adjacent=points.buffer===endpointIndices.buffer&&points.byteOffset+points.byteLength===endpointIndices.byteOffset;
+  let data=points;
+  if(padding&&adjacent&&padding<=endpointIndices.byteLength)data=new Float32Array(points.buffer,points.byteOffset,words);
+  else if(padding){data=new Float32Array(words);data.set(points);}
   const texture = createGlobeDataTexture(THREE, data, width, height, {format:THREE.RGBAFormat, type:THREE.FloatType, upload:true});
   return {texture, bytes:data.byteLength, uniforms:{pointCoordinates:{value:texture}, pointTextureWidth:{value:width}, pointTextureMask:{value:width-1}, pointTextureShift:{value:shift}}};
 }
@@ -135,11 +165,12 @@ export function createThreeGlobeStrokes(THREE, { packet, style, cameraUniforms, 
     geometry.setAttribute('endpointIndices', endpoints);
   }
   if (outlineUniforms||borderUniforms) geometry.setAttribute('ownerGroup', new THREE.InstancedBufferAttribute(packet.ownerGroups, 1));
+  if (packet.dashDistances)geometry.setAttribute('dashDistances', new THREE.InstancedBufferAttribute(packet.dashDistances, 2));
   geometry.instanceCount = packet.count;
   const material = sharedMaterial??new THREE.ShaderMaterial({ vertexShader, fragmentShader,
     depthTest: false, depthWrite: false, alphaToCoverage: multisampling, transparent: !multisampling,
     defines: { ...(direct?{DIRECT_ENDPOINTS:1}:{}), ...(outlineUniforms?{OUTLINE_OWNERS:1}:{}),
-      ...(borderUniforms?{BORDER_OWNERS:1}:{}) },
+      ...(borderUniforms?{BORDER_OWNERS:1}:{}), ...(packet.dashDistances?{DASHED_BORDER:1}:{}) },
     uniforms: { ...cameraUniforms, viewport, margin,
       radius: { value: style.width / 2 }, strokeColor: { value: new THREE.Color(style.color) },
       strokeOpacity:{value:style.opacity??1}, ...pointUniforms, ...outlineUniforms, ...borderUniforms } });
@@ -153,11 +184,11 @@ export function createGlobeStrokeBatch(THREE,options){
   let sharedQuad=null;
   const materials=[];
   return (packet,pointUniforms,borderUniforms)=>{
-    const direct=Boolean(packet.start);
-    let compatible=materials.find(row=>row.direct===direct&&row.pointUniforms===pointUniforms&&row.borderUniforms===borderUniforms);
+    const direct=Boolean(packet.start),dashed=Boolean(packet.dashDistances);
+    const compatible=materials.find(row=>row.direct===direct&&row.dashed===dashed&&row.pointUniforms===pointUniforms&&row.borderUniforms===borderUniforms);
     const mesh=createThreeGlobeStrokes(THREE,{...options,packet,pointUniforms,borderUniforms,sharedQuad,sharedMaterial:compatible?.material});
     sharedQuad??={position:mesh.geometry.getAttribute('position'),index:mesh.geometry.index};
-    if(!compatible)materials.push({direct,pointUniforms,borderUniforms,material:mesh.material});
+    if(!compatible)materials.push({direct,dashed,pointUniforms,borderUniforms,material:mesh.material});
     return mesh;
   };
 }

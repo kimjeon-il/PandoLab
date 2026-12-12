@@ -1,6 +1,6 @@
 import '../../runtime/workers/worker-rpc-host.js';
 import { createGlobeDistanceWorkspace } from '../globe-label-sdf.js';
-import { createGlobeLabelRaster, globeLabelLineMetrics, globeLabelMetricsMatch } from '../globe-label-raster.js';
+import { GLOBE_LABEL_FONT_FAMILY, GLOBE_LABEL_WEIGHT_RANGE, createGlobeLabelRaster, globeLabelLineMetrics, globeLabelMetricsMatch } from '../globe-label-raster.js';
 
 const rpc = self.PandoLabWorkerRpc;
 let fontUrl = null, fontCompatible = null, face = null, retryAt = 0;
@@ -15,11 +15,11 @@ async function prepareFont(url, probes, raster) {
   if (!url||!probes?.length)return null;
   try {
     if (!face) {
-      const loaded=await new FontFace('Pretendard Variable',`url("${url}")`,{weight:'100 900'}).load();
+      const loaded=await new FontFace(GLOBE_LABEL_FONT_FAMILY,`url("${url}")`,{weight:GLOBE_LABEL_WEIGHT_RANGE}).load();
       self.fonts.add(loaded);face=loaded;
     }
     fontCompatible=probes.every(row=>{
-      if (!globeLabelMetricsMatch(row.lineMetrics, globeLabelLineMetrics(raster.context, row.lines, row.font)))return false;
+      if (!globeLabelMetricsMatch(row.lineMetrics, globeLabelLineMetrics(raster.context, row.lines, row.font, row.place)))return false;
       const mask = raster.mask(row);
       return mask.length===row.mask.length&&mask.every((value,i)=>value===row.mask[i]);
     });
@@ -39,7 +39,7 @@ rpc.install({handlers:{
         if (!Number.isInteger(width)||!Number.isInteger(height)||width<=0||height<=0||width*height>2048**2)throw Error('Invalid label mask dimensions');
         let mask = row.mask;
         if (!mask) {
-          if (!compatible||!globeLabelMetricsMatch(row.lineMetrics, globeLabelLineMetrics(raster.context, row.lines, row.font))) {
+          if (!compatible||!globeLabelMetricsMatch(row.lineMetrics, globeLabelLineMetrics(raster.context, row.lines, row.font, row.place))) {
             results.push({key, width, height, needMask:true, workerRasterCompatible:compatible,
               ...(compatible===null?{retryAfterMs:retryDelayMs}:{})}); continue;
           }

@@ -56,35 +56,10 @@ jobs:
           cache: pnpm
       - name: Install pinned dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Hydrate only reviewed places and archived spatial population records
-        run: |-
-          node tools/data/report-paths.mjs reports/places read
-          node tools/data/report-paths.mjs reports/map-analysis/corpus/gazetteer-v1/sources/cities500.source.json read
-          node tools/data/report-paths.mjs reports/map-analysis/corpus/gazetteer-v1/runtime/manifest.json read
-          node tools/data/report-paths.mjs reports/map-analysis/corpus/gazetteer-v1/runtime/records read
       - name: Generate population ranks and multi-stage spatial city tiles
         run: node tools/build/build-place-runtime.mjs
       - name: Verify deterministic generation and approved records
-        run: |-
-          node tools/build/build-place-runtime.mjs --check
-          node --input-type=module -e '
-            import fs from "node:fs";
-            import assert from "node:assert/strict";
-            const a=JSON.parse(fs.readFileSync("assets/data/places/manifest.json","utf8"));
-            const p=a.displayRanking;
-            assert.equal(p?.approvedCount,173);
-            assert.equal(Object.keys(p.entries).length,173);
-            assert.deepEqual(p.model.populationTierThresholds,[1000000,500000,200000,100000,50000]);
-            assert.equal(p.entries["1835848"].populationTier,1);
-            assert.equal(p.entries["1835235"].populationTier,1);
-            assert(p.entries["1835848"].priority>p.entries["1835235"].priority);
-            assert.equal(a.spatialPartition?.schema,"pando-place-spatial-partition-v1");
-            assert.equal(a.spatialPartition?.sourceRecordCount,p.approvedCount);
-            assert.deepEqual(a.stages.map(({id,minZoom,columns,rows})=>[id,minZoom,columns,rows]),[[0,0,8,8],[1,4.5,16,16],[2,7,32,32]]);
-            assert.equal(Object.keys(a.shards).length,a.spatialPartition.shards);
-            console.log(JSON.stringify({count:p.approvedCount,spatialPages:a.spatialPartition.totalPages,shards:a.spatialPartition.shards,neighbours:p.neighbourhoodCandidateCount,
-              seoul:p.entries["1835848"],daejeon:p.entries["1835235"]}));
-          '
+        run: node tools/build/build-place-runtime.mjs --check
       - name: Store and pin only completed city data; never merge main
         env:
           DATA_REVISION: ${{ inputs.data_revision }}
@@ -97,13 +72,11 @@ jobs:
           test "$(git ls-remote origin refs/heads/work/active | cut -f1)" = "$GITHUB_SHA"
           node --input-type=module <<'JS'
           import fs from 'node:fs';
+          import {placeReleasePaths} from './tools/build/build-place-runtime.mjs';
           import {storeLibraryData} from './tools/data/library-store.mjs';
-          const directory='assets/data/places';
-          const manifest=JSON.parse(fs.readFileSync(directory+'/manifest.json','utf8'));
-          const shards=Object.values(manifest.shards).map(row=>directory+'/'+row.url);
-          storeLibraryData({push:true,expectedRevision:process.env.DATA_REVISION,expectedBranch:'work/active',expectedAppBranch:'work/active',prefixes:[
-            directory+'/reviewed-records-v1.json',...shards,directory+'/manifest.json',
-          ]});
+          const manifest=JSON.parse(fs.readFileSync('assets/data/places/manifest.json','utf8'));
+          storeLibraryData({push:true,expectedRevision:process.env.DATA_REVISION,expectedBranch:'work/active',
+            expectedAppBranch:'work/active',prefixes:placeReleasePaths(manifest),verifyRemoteBytes:true});
           JS
           git add -- config/library-data.json
           if git diff --cached --quiet; then

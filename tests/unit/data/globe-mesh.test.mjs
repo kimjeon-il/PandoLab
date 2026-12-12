@@ -90,6 +90,53 @@ test('indexed strokes restore endpoints and owner order and reject invalid refer
   assert.throws(()=>decodeGlobeStrokes(packed),/Invalid globe stroke/);
 });
 
+test('same-root shared land borders retain dash phase across chunks independently of coasts', async () => {
+  const {buildCountrySharedBoundarySegments}=await import('../../../src/geometry/boundary-topology.js');
+  const {filterOpposingBoundaryInteriors}=await import('../../../src/geometry/territorial-internal-boundaries.js');
+  const rectangle=(id,x)=>({id,geometry:{type:'Polygon',coordinates:[
+    [[x,0],[x+1,0],[x+1,.1],[x+1,.2],[x,.2],[x,.1],[x,0]],
+  ]}});
+  const shapes=[rectangle('parent',-1),rectangle('child-a',0),rectangle('child-b',1),rectangle('foreign',2),
+    rectangle('island',4),rectangle('overlapping-island',4)];
+  const groups=globeAssets.globeBorderGroups(filterOpposingBoundaryInteriors(buildCountrySharedBoundarySegments(shapes)));
+  const roots=new Map([['parent','parent'],['child-a','parent'],['child-b','parent'],['foreign','other-parent'],
+    ['island','parent'],['overlapping-island','parent']]);
+  const {solid,dashed,owners}=globeAssets.packGlobeBorders(groups,roots,true);
+  const allDashes=[...globeAssets.globeStrokeChunks(dashed,{maxSegments:1})].map(row=>decodeGlobeStrokes(row.buffer));
+  assert.equal(decodeGlobeStrokes(solid).count,2);
+  assert.equal(allDashes.length,4);
+  assert.deepEqual(owners.map(row=>row.ids).sort(),[['child-a','child-b'],['child-a','parent'],['child-b','foreign']]);
+  const parts=allDashes.filter(row=>owners[row.ownerGroups[0]].ids.includes('child-b'));
+  assert.equal(parts.length,2);
+  const phases=parts.map(row=>Array.from(row.dashDistances)).sort((a,b)=>a[0]-b[0]);
+  assert.ok(phases[0][1]>0);
+  assert.equal(phases[0][1],phases[1][0]);
+  const builder=createGlobeStrokeBatchBuilder(4);
+  parts.forEach(row=>builder.append(row));
+  assert.deepEqual(Array.from(compactGlobeStrokeRange(builder.finish(),1,2).dashDistances),Array.from(parts[1].dashDistances));
+  roots.set('child-b','independent');
+  const changed=globeAssets.packGlobeBorders(groups,roots);
+  assert.equal(decodeGlobeStrokes(changed.dashed).count,2);
+  assert.equal(decodeGlobeStrokes(changed.solid).count,4);
+});
+
+test('globe coasts expose only the outer shore across partial contacts, overlapping islands and cuts', async () => {
+  const {createGlobeCoasts}=await import('../../../scripts/lib/globe-coast.mjs');
+  const box=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h],[x,y]];
+  const shape=(id,...coordinates)=>({asset:{contentSha256:id},geometry:{type:'Polygon',coordinates}});
+  const land={sha256:'base',geometry:shape('neutral',box(-1,-1,2,2),box(-.2,-.2,.4,.4)).geometry};
+  const rows=[shape('child',box(1,0,1,1)),shape('copy',box(1,0,1,1)),shape('island',box(3,0,1,1))];
+  const select=createGlobeCoasts();
+  const coast=select(land,rows,(_,segments)=>segments);
+  const edges=[...coast.values()].flat();
+  const perimeter=edges.reduce((n,[[x,y],[a,b]])=>n+Math.hypot(a-x,b-y),0);
+  assert.ok(Math.abs(perimeter-14)<1e-8);
+  assert.ok(!edges.some(([a,b])=>a[0]===1&&b[0]===1&&Math.max(a[1],b[1])>0));
+  assert.deepEqual(select(land,rows.slice(1),()=>assert.fail('same coast recomputed')),coast);
+  const seam=select(null,[shape('seam',box(179,-1,1,1))],(_,segments)=>segments);
+  assert.ok(![...seam.values()].flat().some(([a,b])=>a[0]===180&&b[0]===180));
+});
+
 test('outlines store the shared border once with both country slots and retain hole and island edges', () => {
   const square = (x,y,size) => [[x,y],[x+size,y],[x+size,y+size],[x,y+size],[x,y]];
   const { buffer, owners } = globeAssets.buildGlobeOutlineStrokes([
@@ -173,10 +220,18 @@ test('indexed point texture keeps six coordinate words per point and pads only t
   const {createGlobeStrokePointTexture}=await import('../../../src/rendering/three-globe-strokes.js');
   class DataTexture{constructor(data,width,height){this.image={data,width,height};}}
   const points=Float32Array.of(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18);
-  const resource=createGlobeStrokePointTexture({DataTexture,RGBAFormat:1,FloatType:2,NearestFilter:3},points,16);
+  const three={DataTexture,RGBAFormat:1,FloatType:2,NearestFilter:3};
+  const resource=createGlobeStrokePointTexture(three,{points,endpointIndices:Uint32Array.of(0,1,1,2)},16);
   assert.deepEqual([...resource.texture.image.data.subarray(0,points.length)],[...points]);
   assert.equal(resource.uniforms.pointTextureWidth.value,resource.texture.image.width);
   assert.equal(resource.bytes,resource.texture.image.data.byteLength);
+  const packet=decodeGlobeStrokes(encodeGlobeStrokes([0,0,1,0,1,0,2,0,2,0,3,0,3,0,4,0],null,new Uint16Array(4)));
+  const indices=packet.endpointIndices.slice();
+  const shared=createGlobeStrokePointTexture(three,packet,16).texture.image.data;
+  assert.ok(shared.length>packet.points.length);
+  assert.equal(shared.buffer,packet.points.buffer);
+  assert.deepEqual(shared.subarray(0,packet.points.length),packet.points);
+  assert.deepEqual(packet.endpointIndices,indices);
 });
 
 test('outline chunks index owner memberships and select variable source blocks',async()=>{

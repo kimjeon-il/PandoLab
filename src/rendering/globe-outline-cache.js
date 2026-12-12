@@ -153,7 +153,7 @@ export function createGlobeOutlineCache(THREE,{scene,packet,owners,preparedIndex
         drawPacket=createDirectGlobeStrokePacket(part);
       }else{
         drawPacket=compactGlobeStrokeRange(part,0,part.count);
-        texture=createGlobeStrokePointTexture(THREE,drawPacket.points,maxTextureSize);
+        texture=createGlobeStrokePointTexture(THREE,drawPacket,maxTextureSize);
       }
       const mesh=createThreeGlobeStrokes(THREE,{...options,order:orderForChunk(chunk.id,partitions.length),
         packet:drawPacket,pointUniforms:texture?.uniforms});

@@ -100,6 +100,16 @@ export function createGlobeFramePreservation({canvas,host,residency,maxBytes,cap
     armed=null;attempted=null;
     if(pending&&!pending.controller.signal.aborted){pending.controller.abort();counters.cancelled++;}
   }
+  function captureReservation(){
+    const bytes=canvas.width*canvas.height*4;
+    if(!bytes||bytes>maxBytes)return 0;
+    // The prefetch threshold can stay latched long after downloads end.
+    // Budget the PBO, pixel array, bitmap and row scratch by actual size.
+    // Never trim standby data for an attempt that cannot fit.
+    const required=bytes*3+canvas.width*4;
+    const {protectedBytes,workingBytes,byteBudget}=residency.pressure();
+    return protectedBytes+workingBytes+required<=byteBudget?required:0;
+  }
   function capture(generation,frameId,{moving=false,force=false,pose=null}={}){
     if(closed||!captureBitmap)return false;
     const time=now(),settled=lastMoving&&!moving;
@@ -110,9 +120,8 @@ export function createGlobeFramePreservation({canvas,host,residency,maxBytes,cap
     if(!force&&!settled&&time-lastAttempt<350)return false;
     lastAttempt=time;
     const width=canvas.width,height=canvas.height,bytes=width*height*4;
-    if(!bytes||bytes>maxBytes||residency.isUnderPressure()){counters.skipped++;return false;}
-    // Account for the PBO, CPU pixel array, and bitmap/canvas overlap.
-    const release=residency.reserve(bytes*3+width*4,{kind:'frame-snapshot',optional:true,trimFirst:false});
+    const required=captureReservation();
+    const release=required&&residency.reserve(required,{kind:'frame-snapshot',optional:true});
     if(!release){counters.skipped++;return false;}
     const job={epoch,generation,controller:new AbortController()};pending=job;
     let task;
@@ -155,7 +164,7 @@ export function createGlobeFramePreservation({canvas,host,residency,maxBytes,cap
     ticket.timer=setTimer(()=>{
       if(idle!==ticket)return;
       idle=null;
-      if(closed||!canCapture()||residency.isUnderPressure()||pending){attempted=ticket;return;}
+      if(closed||!canCapture()||pending||!captureReservation()){attempted=ticket;return;}
       armed=ticket;counters.idleRequests++;
       requestCaptureFrame();
     },idleMs);

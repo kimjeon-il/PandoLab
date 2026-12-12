@@ -5,6 +5,53 @@ import {buildPlaceSpatialPartition} from '../../../tools/build/place-spatial-par
 import {buildReleaseLifetimes, projectReviewedPlace, validateRuntimeApproval} from '../../../tools/build/build-place-runtime.mjs';
 import {indexPlaceUrbanLifetimes, placeUrbanLabelActiveAtMonth} from '../../../src/data/place-lifetime-policy.js';
 import {generateApprovedPlaceDisplayRanks} from '../../../tools/build/place-display-rank.mjs';
+import {createTerritorialLabels} from '../../../src/rendering/territorial-labels.js';
+import {automaticLabelSettings, labelKey} from '../../../src/rendering/label-layout.js';
+
+test('a pan inside the loaded city window admits a newly visible city without rebuilding candidates', async t => {
+ let currentBounds=[-10,-4,10,4], settingsReads=0, viewportRequests=0;
+ let finishRequest;
+ t.mock.method(globalThis,'fetch',() => {viewportRequests++; return new Promise(resolve=>{finishRequest=resolve;});});
+ const candidates=Array.from({length:256},(_,i)=>({id:`priority-${i}`,kind:'city',name:'City '+i,coordinates:[-12,0]}));
+ const target={id:'newly-visible',kind:'town',name:'Newly visible',coordinates:[12,0]};
+ const labels=createTerritorialLabels(), state={size:{width:600,height:400},projection:'globe',timelineCursor:null,
+  labels:[...candidates,target],labelSettings:{},layerVisibility:{labels:true},mapMoving:true};
+ labels.connect({projectState:{state},mapHostView:{projectionViewSnapshot:()=>({geographicBounds:currentBounds,zoom:5})},
+  domains:{selectionDomain:{snapshot:()=>({selection:{items:[]}})},projectDomain:{admitSelectionCatalog(){}},renderingDomain:{invalidateLabels(){}}},
+  preferences:{userPreferences:{labels:{place:{showNativeNames:false}}}},
+  rendering:{mapRenderer:{labelZoomVisibility:()=>({places:true})}},platform:{runtimeAssetUrl:path=>new URL(path,'https://fixture.invalid/assets/')},
+  feedback:{reportOperationError(){}},labelPresentation:{labelKey,automaticLabelSettings(...args){settingsReads++;return automaticLabelSettings(...args);}},
+ });
+ labels.initializePlaceRuntime();labels.setProjectSource('builtin');
+ const pending=labels.preparePlaces();
+ try {
+  const first=labels.placeLabelCandidates({zoom:5,geographicBounds:currentBounds,limit:256});
+  assert.equal(first.rows.length,256);
+  assert.ok(!first.rows.some(row=>row.source===target));
+  currentBounds=[-7,-4,13,4];
+  assert.equal(labels.preparePlaces(),pending);
+  const visible=labels.placeLabelCandidates({zoom:5,geographicBounds:currentBounds,limit:256,reuseViewport:true});
+  assert.equal(visible.rows[0].source,target);
+  assert.equal(settingsReads,257);
+  assert.equal(viewportRequests,1);
+  assert.equal(labels.placeLabelCandidates({zoom:5,geographicBounds:[...currentBounds],limit:256,reuseViewport:true}),visible);
+ } finally {labels.disposePlaces();finishRequest(new Response('',{status:410}));await pending;}
+});
+
+test('the verified city release publishes all generated files and matches the exact approved identities', async () => {
+ const {placeReleasePaths, verifyPlaceReleaseApproval}=await import('../../../tools/build/build-place-runtime.mjs');
+ const approvals=Buffer.from('{"schema":"pando-place-runtime-approval-v1","approvedSourceIds":[41,"Q42"]}\n');
+ const {createHash}=await import('node:crypto');
+ const catalog={approval:{sha256:createHash('sha256').update(approvals).digest('hex'),approvedIds:2},records:[{sourceId:'41'},{sourceId:'Q42'}]};
+ const manifest={shards:{a:{url:'places-v1.bin'},b:{url:'places-v1-001.bin'}},
+  displayRanking:{approvedCount:2,entries:{41:{},Q42:{}}},spatialPartition:{sourceRecordCount:2,shards:2}};
+ assert.deepEqual(placeReleasePaths(manifest),[
+  'assets/data/places/reviewed-records-v1.json','assets/data/places/urban-lifetimes-v1.json',
+  'assets/data/places/places-v1.bin','assets/data/places/places-v1-001.bin','assets/data/places/manifest.json',
+ ]);
+ assert.doesNotThrow(()=>verifyPlaceReleaseApproval(catalog,manifest,approvals));
+ assert.throws(()=>verifyPlaceReleaseApproval(catalog,{...manifest,displayRanking:{approvedCount:2,entries:{41:{},Q50:{}}}},approvals),/approval/i);
+});
 
 test('a present-day district can appear only during its former independent city lifetime', () => {
  const sourceUrl = 'https://example.org/municipal-archive';

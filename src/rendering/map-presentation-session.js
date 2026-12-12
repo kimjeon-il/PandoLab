@@ -160,6 +160,12 @@ export function createMapPresentationSession({
     rejectMapPresentationWaiters(error);
     onTemporalFailure(error);
   }
+  function holdFailedTemporalViewTransition(token, error) {
+    if (temporalTicket?.token!==token||!temporalPending()||!temporalTicket.isCurrent())return false;
+    // Keep the failed ticket's admission closed until the next request.
+    failTemporalPresentation(error);
+    return true;
+  }
   function waitForTemporalPresentation(token) {
     if (token!==undefined&&temporalTicket?.token!==token)return Promise.resolve(false);
     if (!temporalPending()) return Promise.resolve(true);
@@ -208,7 +214,7 @@ export function createMapPresentationSession({
     get ticket() { return temporalTicket; },
     get pendingMapWaiterCount() { return mapWaiters.size; },
     temporalPending, countrySourceAdmitted, beginTemporalViewTransition, admitTemporalViewTransition, temporalPreparationStats,
-    acceptTemporalCountrySource, finishTemporalViewTransition,
+    acceptTemporalCountrySource, finishTemporalViewTransition, holdFailedTemporalViewTransition,
     canPresentVisualFrame, failTemporalPresentation, waitForTemporalPresentation,
     waitForMapPresentation, rejectMapPresentationWaiters, settleMapPresentationWaiters,
     rebaseContext, markTemporalFrame, commitVisualFrame, resetForProject, dispose,

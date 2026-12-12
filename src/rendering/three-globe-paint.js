@@ -58,12 +58,16 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
     hydroUploaded=false;hydroPendingFull=true;hydroDirtySlots.clear();borderPaintDirty=true;borderUploaded=false;
     if(loadingTexture)loadingDirty=true;
   }
+  const neutral=new THREE.Color();
   function setCountryPaint(paint, {full = false} = {}) {
     // Keep unconsumed full and partial writes across deferred frames.
     // Only the actual texture upload callback may acknowledge them.
     countryPendingFull||=full||!countryTextureUploaded;
     for (const [index, {color, visible, highlight}] of paint) {
       reusableColor.set(color||readPalette().defaultLand);
+      // Tint the stored display channel in sRGB, without another transparent surface.
+      if(color)reusableColor.convertLinearToSRGB()
+        .lerp(neutral.set(readPalette().defaultLand).convertLinearToSRGB(),.25).convertSRGBToLinear();
       if (highlight?.alpha>0)reusableColor.lerp(highlightColor.set(highlight.color), highlight.alpha);
       reusableColor.convertLinearToSRGB();
       const offset = index*4, next = [Math.round(reusableColor.r*255), Math.round(reusableColor.g*255), Math.round(reusableColor.b*255), visible?255:0];

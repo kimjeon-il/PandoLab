@@ -578,15 +578,18 @@ export function assertExpectedLibraryRevision({ expectedRevision, expectedBranch
   if (remote !== expectedRevision) throw Error(`Library remote ${expectedBranch || 'work/active'} differs from the expected revision; regenerate against the latest data before storing.`);
 }
 
-export function storeLibraryData({ root = defaultRoot, push = false, prefixes = null, removePaths = [], expectedRevision, expectedBranch, expectedAppBranch, readPreviousCountry,readPreviousSource,retirement=null,worldRetirementFiles=null,materialized } = {}) {
+export function storeLibraryData({ root = defaultRoot, push = false, prefixes = null, removePaths = [], expectedRevision, expectedBranch, expectedAppBranch, readPreviousCountry,readPreviousSource,retirement=null,worldRetirementFiles=null,materialized,verifyRemoteBytes=false } = {}) {
   if(['existing-colombian-territories','split-us-minor-outlying-islands',...Object.keys(INDEPENDENT_WORLD_RETIREMENT_IDS)].includes(retirement?.kind))
     throw Error('Use --store-local-retirement for the paired archive transition');
   validateExpectedLibraryRevision(expectedRevision);
   if(retirement?.kind==='mixed-current-identity-retirement'){assertVerifiedScopedWorldRetirement(worldRetirementFiles);}else if(worldRetirementFiles)throw Error('Scoped world retirement token requires mixed retirement');
   validateExpectedBranch(expectedBranch);
   if (!prefixes?.length) throw Error("Storage requires explicit library prefixes.");
+  if (verifyRemoteBytes && (!push||expectedBranch!=='work/active'||expectedAppBranch!=='work/active'||!expectedRevision
+    ||removePaths.length||prefixes.some(path=>!path.startsWith('assets/data/'))))
+    throw Error('Remote byte verification requires an exact runtime work/active publication scope');
   for (const path of prefixes) if (path === 'reports' || path.startsWith('reports/')) assertReportSubject(root, path);
-  return withLibraryLock(root, () => storeOwnedLibraryData({ root, push, prefixes, removePaths, expectedRevision, expectedBranch, expectedAppBranch, readPreviousCountry,readPreviousSource,retirement,worldRetirementFiles,materialized }));
+  return withLibraryLock(root, () => storeOwnedLibraryData({ root, push, prefixes, removePaths, expectedRevision, expectedBranch, expectedAppBranch, readPreviousCountry,readPreviousSource,retirement,worldRetirementFiles,materialized,verifyRemoteBytes }));
 }
 
 /** Publish selected stored runtime bytes without exporting unrelated local history. */
@@ -677,8 +680,11 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
   const workPublication=branch==='work/active';
   if(workPublication&&(git(root,['branch','--show-current'])!==branch||!sourceRevision))
    throw Error('Work branch publication requires the Viewer work branch and an explicit stored edition');
+  // Main publication uses a scratch index and a receipt with the original tree.
+  // Protect staged work and pending edits to the selected archive inputs.
   if(git(shared,['branch','--show-current'])!=='main'
-   ||(!workPublication&&git(shared,['status','--porcelain','--untracked-files=no'])))
+   ||(!workPublication&&(git(shared,['diff','--cached','--name-only','--'])
+    ||git(shared,['status','--porcelain','--untracked-files=no','--','archive/index.json',...prefixes]))))
    throw Error('Preserve library source work before runtime publication');
   if(libraryWriteLeases(shared).some(lease=>lease.alive&&lease.prefixes.some(a=>prefixes.some(b=>scopesOverlap(a,b)))))throw Error('Runtime publication overlaps an active writer');
   const included=path=>prefixes.some(prefix=>path===prefix||path.startsWith(prefix+'/'));
@@ -899,7 +905,7 @@ export function runtimeStoreIndex(pinned, current) {
   } };
 }
 
-export function storeOwnedLibraryData({ root, push, prefixes, removePaths, reportData, expectedRevision, expectedBranch, expectedAppBranch, readPreviousCountry,readPreviousSource,retirement,worldRetirementFiles,materialized: explicitView }) {
+export function storeOwnedLibraryData({ root, push, prefixes, removePaths, reportData, expectedRevision, expectedBranch, expectedAppBranch, readPreviousCountry,readPreviousSource,retirement,worldRetirementFiles,materialized: explicitView,verifyRemoteBytes=false }) {
   if (expectedAppBranch !== undefined &&
       (expectedAppBranch !== 'work/active' || expectedBranch !== 'work/active' || expectedRevision === undefined)) {
     throw Error('Invalid application/library publication pair.');
@@ -1104,6 +1110,10 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
       || [...trackedReports].some(file => file.startsWith(path + '/'))) throw Error(`Explicit report deletion must name a plain file: ${path}`);
   }
   const seen = new Set();
+  if (verifyRemoteBytes) for (const path of prefixes) {
+    const output = safeChild(data.materialized, path);
+    if (!existsSync(output)||!lstatSync(output).isFile()) throw Error('Missing release output for byte verification: '+path);
+  }
   const visit = (directory, prefix) => {
     if (!traversable(prefix) || !existsSync(directory)) return;
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -1156,9 +1166,20 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
     const token = process.env.PANDOLAB_LIBRARY_WRITE_TOKEN;
     const env = libraryWriteGitEnvironment(token);
     execFileSync('git', [...gitOptions, 'push', 'origin', `HEAD:${libraryPublicationRef(dataBranch)}`], { cwd: data.checkout, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    const branch = dataBranch;
-    const remote = execFileSync('git', [...gitOptions, 'ls-remote', '--exit-code', 'origin', `refs/heads/${branch}`], { cwd: data.checkout, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim().split(/\s+/)[0];
-    if (remote !== revision) throw Error('Library remote revision changed after push; preserve the stored commit and retry before advancing the pin.');
+    const assertRemoteRevision = () => {
+      const remote = execFileSync('git', [...gitOptions, 'ls-remote', '--exit-code', 'origin', libraryPublicationRef(dataBranch)], { cwd: data.checkout, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim().split(/\s+/)[0];
+      if (remote !== revision) throw Error('Library remote revision changed after push; preserve the stored commit and retry before advancing the pin.');
+    };
+    assertRemoteRevision();
+    if (verifyRemoteBytes) {
+      const storedPaths = new Set(['archive/index.json',...prefixes.flatMap(path=>archiveStoredResources(index.files[path]).map(part=>part.stored))]);
+      const resources = [...storedPaths].map(path => {
+        const oid=git(data.checkout,['rev-parse',revision+':'+path]);
+        return {path,oid,bytes:Number(git(data.checkout,['cat-file','-s',oid]))};
+      });
+      verifyRemoteRuntimeResources({repository:libraryConfig(root).repository,revision,resources});
+      assertRemoteRevision();
+    }
   }
   if (!prefixes.every(path => path === 'reports' || path.startsWith('reports/'))) {
     const config = libraryConfig(root); config.revision = revision;

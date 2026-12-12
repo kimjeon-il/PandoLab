@@ -3,6 +3,8 @@ import {test,expect} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
+import {builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
+import {decodeBoundaryArcPack,restoreBoundaryGeometry} from '../../src/data/builtin-boundary-arcs.js';
 import {decodeGlobeHistoryList,globeHistoryMonthKey} from '../../src/rendering/globe-history-index.js';
 
 import {HYDRO_DATA_VERSION} from '../../src/data/physical-layer-service.js';
@@ -225,7 +227,7 @@ test('Viewer startup uses canonical geometry on the same canvas and retains came
   node=await canvas.elementHandle();
   // No substitute geographic image may appear before the real packets arrive.
   // The single input canvas remains mounted, but its unpainted WebGL
-  // buffer must not cover the existing ocean-colored map stage.
+  // buffer must not cover the white map stage.
   await expect(canvas).toHaveCSS('opacity','0');
   await expect(page.locator('#map')).toHaveCSS('background-color','rgb(255, 255, 255)');
   expect(await initialFrame()).toBeNull();
@@ -845,14 +847,38 @@ test('Three globe uses territorial coastlines for coastal fill',async({page})=>{
   expect(slot,'current territory '+code).toBeDefined();
   const asset=index.geometryAssets.find(row=>row.id===slot.geometry.id&&row.version===slot.geometry.version);
   expect(asset.contentSha256).toBe(slot.geometry.contentSha256);
-  const source=await page.request.get(new URL(asset.file,url).href);
-  expect(source.ok()).toBe(true);
-  const bytes=await source.body();
-  expect(createHash('sha256').update(bytes).digest('hex')).toBe(asset.sha256);
-  const geometry=JSON.parse(gunzipSync(bytes,{maxOutputLength:asset.decodedBytes}).toString('utf8'));
+  const [body,...packs]=await Promise.all(builtinGeometryFiles(asset).map(async spec=>{
+   const source=await page.request.get(new URL(spec.file,url).href);
+   expect(source.ok()).toBe(true);
+   const bytes=await source.body();
+   expect(createHash('sha256').update(bytes).digest('hex')).toBe(spec.sha256);
+   return gunzipSync(bytes,{maxOutputLength:spec.decodedBytes});
+  }));
+  const decoded=packs.length?restoreBoundaryGeometry(body,asset,packs.map(decodeBoundaryArcPack)):body;
+  expect(createHash('sha256').update(decoded).digest('hex')).toBe(asset.contentSha256);
+  const geometry=JSON.parse(new TextDecoder().decode(decoded));
   const {center,land,ocean}=coastSamples(geometry,near);
   await go(center,10);
-  await paint(land,color);await paint(ocean,'#ffffff');
+  await paint(land,color);await paint(ocean,'#c8dde6');
+  if(code==='CHL'){
+   // The blank map makes the dark contour unambiguous on both sides.
+   const fills=[];
+   page.on('request',request=>{
+    if(/\/globe-preview\/(countries|borders|land)\//.test(request.url()))fills.push(request.url());
+   });
+   for(const enabled of [false,true]){
+    await page.locator('#preferencesBtn').click();
+    await page.locator('#preferencesObjectColorsInput').setChecked(enabled);
+    await page.locator('#preferencesCloseBtn').click();
+    await paint(ocean,enabled?'#c8dde6':'#ffffff');
+    await paint(land,enabled?color:'#f1f1f1');
+    if(!enabled)await expect.poll(async()=>{
+     const patch=(await readGeographicSamples(page,[center],3))?.[0];
+     return patch?.some(pixel=>Math.max(...pixel)<190)??false;
+    },{message:'Visible shore on the blank map'}).toBe(true);
+   }
+   expect(fills).toEqual([]);
+  }
  }
 });
 
@@ -948,7 +974,7 @@ test('Three globe preserves polar, date-line and microstate surfaces',async({pag
  await go(ant,5);await paint(ant,'#e9e9e9');
  await go(ant,2.75);await clickGeographicPoint(page,ant);
  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items)).toEqual([]);
- await go(north,5);await paint(north,'#ffffff');
+ await go(north,5);await paint(north,'#c8dde6');
  await go([180,-16.86],12);
  await paint([179.99,-16.86],COUNTRY_DEFAULT_COLORS.FJI);
  await paint([-179.99,-16.86],COUNTRY_DEFAULT_COLORS.FJI);
@@ -956,7 +982,7 @@ test('Three globe preserves polar, date-line and microstate surfaces',async({pag
  await highlight([-179.99,-16.86],'FJI','피지');
  await go([126.5,33.54],10);
  await paint([126.47,33.42],COUNTRY_DEFAULT_COLORS.KOR);
- await paint([126.47,33.66],'#ffffff');
+ await paint([126.47,33.66],'#c8dde6');
  // Sample inside the polygon beside the country label at this zoom.
  const vatican=[12.45375,41.90308];
  await go([12.4534,41.9033],17);
@@ -984,7 +1010,7 @@ test('Three globe switches historical territories and water in the same dated fr
  expect(dated).toMatchObject({month:'1923-11',water:expect.arrayContaining(['waterbody:aral','waterbody:caspian'])});
  expect(dated.territories).toBeLessThan(before.territories);
  expect((await camera(page)).camera).toEqual(initialCamera);
- await expect.poll(colorAtAral,{timeout:15000}).toEqual([255,255,255]);
+ await expect.poll(colorAtAral,{timeout:15000}).toEqual([200,221,230]);
 
  await month(page,before.month);
  expect(await state()).toEqual(before);
@@ -1016,7 +1042,7 @@ test('Dniester Liman and two Finnish lakes render as Hydro over territory',async
   await page.locator('#preferencesLakesInput').setChecked(enabled);
   await page.locator('#preferencesCloseBtn').click();
  };
- const verifyLake=async(lon,lat,territory)=>{
+ const verifyLake=async(lon,lat,territory,water)=>{
   const coordinate=[lon,lat];
   await goToCoordinate(page,coordinate,10);
   const sample=async(enabled,expected)=>{
@@ -1032,16 +1058,16 @@ test('Dniester Liman and two Finnish lakes render as Hydro over territory',async
       },{timeout:45000,message:(enabled?'Visible Hydro lake':'Territorial fill')+' at '+coordinate.join(',')}).toEqual(expected);
     }finally{console.log('[viewer-lake-pixel]',JSON.stringify({coordinate,enabled,expected,actual:pixel}));}
   };
-  await sample(false,territory);await sample(true,[255,255,255]);
+  await sample(false,territory);await sample(true,water);
  };
  const ukraine=COUNTRY_DEFAULT_COLORS.UKR.slice(1).match(/../g).map(value=>parseInt(value,16));
- await verifyLake(30.36,46.24,ukraine);
- // Finland's default color is also white. Disable country colors so the lake and land differ.
+ await verifyLake(30.36,46.24,ukraine,[200,221,230]);
+ // The same lake palette follows the switch to the blank map.
  await page.locator('#preferencesBtn').click();
  await page.locator('#preferencesObjectColorsInput').setChecked(false);
  await page.locator('#preferencesCloseBtn').click();
- await verifyLake(21.288,60.864,[241,241,241]);
- await verifyLake(22.87,63.73,[241,241,241]);
+ await verifyLake(21.288,60.864,[241,241,241],[255,255,255]);
+ await verifyLake(22.87,63.73,[241,241,241],[255,255,255]);
  await clickGeographicPoint(page,[22.87,63.73]);
  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(({domain,type})=>[domain,type])))
   .toEqual([['hydro','lake']]);
@@ -1716,7 +1742,7 @@ test('Three globe recovery readback is idle-only and restores the accepted image
     const screenshot=await layer.screenshot({scale:'device'});
     const [background,sea]=await readCanvasSamples(page,screenshot,[[8,8],point],rect);
     expect(background,`${stage}: background`).toEqual([[255,255,255]]);
-    expect(sea,`${stage}: Atlantic Ocean`).toEqual([[255,255,255]]);
+    expect(sea,`${stage}: Atlantic Ocean`).toEqual([[200,221,230]]);
   };
   await checkColors(canvas,'before context loss');
   for(const cycle of [1,2]){
