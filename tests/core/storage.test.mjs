@@ -6,6 +6,7 @@ import {syncBuiltinESMExports} from 'node:module';
 import {chmodSync,existsSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,rmdirSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {pathToFileURL} from 'node:url';
 import {gzipSync} from 'node:zlib';
 import {contentHash,publishContent,linkContent,removeContentLink,removeUnlinkedContentBlob} from '../../tools/data/library-content.mjs';
 import {prepareLibraryData,prepareLibraryMetadata,withLibraryWrite,removeRuntimeView} from '../../tools/data/library-runtime.mjs';
@@ -17,6 +18,7 @@ import {publishLibraryReports,checkLibraryReports,createReportRetirementCommit} 
 import {previewGeneratedCleanup,applyGeneratedCleanup} from '../../tools/data/worktree-generated.mjs';
 import {installFrontendSnapshot} from '../../tools/data/worktree-storage.mjs';
 import {collectRuntimeDataAssets} from '../../src/data/runtime-manifest-assets.js';
+import {compactDuplicatePacks,evictRemoteLooseBlobs,pruneUnreferencedLooseObjects,pruneVerifiedPackedLooseObjects} from '../../tools/data/library-git.mjs';
 
 const put=(root,path,bytes)=>{mkdirSync(dirname(join(root,path)),{recursive:true});writeFileSync(join(root,path),bytes);};
 const git=(root,...args)=>execFileSync('git',['-c','maintenance.auto=false','-c','gc.auto=0','-c','core.autocrlf=false',...args],{cwd:root,encoding:'utf8',stdio:'pipe'}).trim();
@@ -28,6 +30,69 @@ function sandbox(t){
  t.after(()=>clean(base));return base;
 }
 function init(root){mkdirSync(root,{recursive:true});git(root,'init','-q','-b','main');git(root,'config','user.name','Storage fixture');git(root,'config','user.email','fixture@example.invalid');}
+test('packed loose-object maintenance keeps unpacked originals and refs',t=>{
+ const root=sandbox(t);init(root);
+ const hash=bytes=>execFileSync('git',['hash-object','-w','--stdin'],{cwd:root,input:bytes,encoding:'utf8'}).trim();
+ const packed=hash('already packed'),unique=hash('unique original');
+ execFileSync('git',['pack-objects',join(root,'.git','objects','pack','pack')],{cwd:root,input:packed+'\n'});
+ const loose=oid=>join(root,'.git','objects',oid.slice(0,2),oid.slice(2));
+ assert.ok(existsSync(loose(packed)));
+ const before=git(root,'for-each-ref');
+ const result=pruneVerifiedPackedLooseObjects(root);
+ assert.equal(result.removedFiles,1);
+ assert.equal(existsSync(loose(packed)),false);
+ assert.ok(existsSync(loose(unique)));
+ assert.equal(git(root,'cat-file','blob',packed),'already packed');
+ assert.equal(git(root,'cat-file','blob',unique),'unique original');
+ assert.equal(git(root,'for-each-ref'),before);
+});
+test('remote eviction keeps current and local-only blobs and can restore a past blob',t=>{
+ const base=sandbox(t),root=join(base,'checkout'),remote=join(base,'remote.git');init(root);
+ mkdirSync(remote);git(remote,'init','--bare','-q','-b','main');git(remote,'config','uploadpack.allowFilter','true');
+ git(remote,'config','uploadpack.allowAnySHA1InWant','true');
+ put(root,'source.txt','past original');git(root,'add','source.txt');git(root,'commit','-qm','past');
+ const past=git(root,'rev-parse','HEAD:source.txt');
+ put(root,'source.txt','current original');git(root,'add','source.txt');git(root,'commit','-qm','current');
+ const current=git(root,'rev-parse','HEAD:source.txt');
+ const local=execFileSync('git',['hash-object','-w','--stdin'],{cwd:root,input:'local original',encoding:'utf8'}).trim();
+ git(root,'remote','add','origin',pathToFileURL(remote).href);git(root,'push','-u','origin','main');
+ const packBase=join(root,'.git','objects','pack','pack');
+ const packHash=execFileSync('git',['pack-objects',packBase],{cwd:root,input:past+'\n',encoding:'utf8'}).trim();
+ const mixedHash=execFileSync('git',['pack-objects',packBase],{cwd:root,input:[past,local].join('\n')+'\n',encoding:'utf8'}).trim();
+ const loose=oid=>join(root,'.git','objects',oid.slice(0,2),oid.slice(2));
+ const looseBytes=Number(/^size: (\d+)$/m.exec(git(root,'count-objects','-v'))[1])*1024;
+ assert.equal(evictRemoteLooseBlobs(root,{minBytes:looseBytes+1}).status,'below-budget');
+ assert.equal(evictRemoteLooseBlobs(root,{packs:true,minBytes:looseBytes+1}).packCount,1);
+ const preview=evictRemoteLooseBlobs(root,{packs:true,mixedPacks:true});assert.equal(preview.candidateFiles,1);assert.equal(preview.packCount,1);assert.equal(preview.mixedPackCount,1);assert.ok(existsSync(loose(past)));
+ const result=evictRemoteLooseBlobs(root,{apply:true,packs:true,mixedPacks:true});assert.equal(result.packCount,1);assert.equal(result.mixedRetired,1);assert.ok(result.removedFiles>=3);
+ assert.equal(existsSync(packBase+'-'+packHash+'.pack'),false);
+ assert.equal(existsSync(packBase+'-'+mixedHash+'.pack'),false);
+ assert.equal(existsSync(loose(past)),false);assert.ok(existsSync(loose(current)));assert.ok(existsSync(loose(local)));
+ assert.equal(git(root,'cat-file','blob',past),'past original');
+});
+test('unreferenced loose retirement preserves refs and scratch publication indexes',t=>{
+ const root=sandbox(t);init(root);put(root,'source.txt','current');git(root,'add','source.txt');git(root,'commit','-qm','current');
+ const hash=bytes=>execFileSync('git',['hash-object','-w','--stdin'],{cwd:root,input:bytes,encoding:'utf8'}).trim();
+ const orphan=hash('abandoned output'),pending=hash('pending publication');
+ mkdirSync(join(root,'.pando-store'));const index=join(root,'.pando-store','pending.index');
+ execFileSync('git',['update-index','--add','--cacheinfo','100644',pending,'pending.txt'],{cwd:root,env:{...process.env,GIT_INDEX_FILE:index}});
+ const preview=pruneUnreferencedLooseObjects(root);assert.equal(preview.candidateFiles,1);
+ const applied=pruneUnreferencedLooseObjects(root,{apply:true});assert.equal(applied.removedFiles,1);
+ const loose=oid=>join(root,'.git','objects',oid.slice(0,2),oid.slice(2));assert.equal(existsSync(loose(orphan)),false);assert.ok(existsSync(loose(pending)));assert.equal(git(root,'show','HEAD:source.txt'),'current');
+});
+test('duplicate pack compaction preserves packed and unreferenced object identities',t=>{
+ const root=sandbox(t);init(root);
+ put(root,'source.txt','original');git(root,'add','source.txt');git(root,'commit','-qm','source');
+ const hash=bytes=>execFileSync('git',['hash-object','-w','--stdin'],{cwd:root,input:bytes,encoding:'utf8'}).trim();
+ const common=hash('shared original'),a=hash('first unique'),b=hash('second unique'),loose=hash('unreferenced original');
+ for(const ids of [[common,a],[common,b]])execFileSync('git',['pack-objects',join(root,'.git','objects','pack','pack')],{cwd:root,input:ids.join('\n')+'\n'});
+ const before=git(root,'rev-parse','HEAD'),result=compactDuplicatePacks(root);
+ assert.equal(result.compacted,true);
+ assert.equal(git(root,'rev-parse','HEAD'),before);
+ for(const [oid,bytes] of [[common,'shared original'],[a,'first unique'],[b,'second unique'],[loose,'unreferenced original']])
+   assert.equal(git(root,'cat-file','blob',oid),bytes);
+ assert.equal(existsSync(join(root,'.git','pando-git-compaction.pending.json')),false);
+});
 function archive(data,values,message='archive'){
  const files={};for(const [path,value]of Object.entries(values)){const bytes=Buffer.from(value);put(data,path,bytes);files[path]={stored:path,encoding:'identity',bytes:bytes.length,sha256:contentHash(bytes)};}
  put(data,'archive/index.json',JSON.stringify({branch:'main',files}));git(data,'add','--sparse','.');git(data,'commit','-qm',message);return {files,revision:git(data,'rev-parse','HEAD')};
