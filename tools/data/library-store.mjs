@@ -598,15 +598,6 @@ export async function storeJointDisplayEdition({root=defaultRoot,edition}){
 const builtinDirectory='assets/data/builtin-world/generated/v1/';
 const builtinIndexPath=builtinDirectory+'index.json';
 
-export async function storeReviewedWorkChanges(payload,{root=defaultRoot}={}){
-  const {encodeReview}=await import('./reviewed-boundaries.mjs');
-  validateExpectedLibraryRevision(payload.base);
-  if(!payload.base)throw Error('Missing review base');
-  return storeLocalViewerEdition({root,baselineRevision:payload.base,appRevision:libraryConfig(root).revision,
-    sourceRevision:git(root,['rev-parse','HEAD']),kind:'reviewed boundaries',advanceWorkBranch:true,reviewWork:true,reviewRecord:payload.reviewRecord,
-    prepare:read=>encodeReview(payload,read)});
-}
-
 export function storeBuiltinReadIndexRepair({root=defaultRoot,baselineRevision,entityIds,recoveryRevision}){
   validateExpectedLibraryRevision(baselineRevision);
   validateExpectedLibraryRevision(recoveryRevision);
@@ -675,7 +666,7 @@ function checkBuiltinPublication({baseline,candidate,included,read}){
   }
 }
 
-function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevision,sourceRevision,kind,prepare,reviewWork=false,reviewRecord='',advanceWorkBranch=false,prepareRemoteWorkBranch=false,retainPin=false,removalReceipts=new Map()}){
+function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevision,sourceRevision,kind,prepare,advanceWorkBranch=false,prepareRemoteWorkBranch=false,retainPin=false,removalReceipts=new Map()}){
   return withLibraryLock(root,()=>{
     if(git(root,['rev-parse','HEAD'])!==sourceRevision||git(root,['symbolic-ref','--short','HEAD'])!=='work/active'
       ||libraryConfig(root).revision!==appRevision)
@@ -684,24 +675,10 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
     // A remote-based preparation uses pinned archive bytes and a scratch index.
     // Only modes that advance a local ref require clean authoring files.
     if(git(shared,['symbolic-ref','--short','HEAD'])!=='main'
-      ||(!prepareRemoteWorkBranch&&git(shared,['status','--porcelain','--untracked-files=no',...(retainPin||reviewWork)?['--','archive','assets/data']:[]])))
+      ||(!prepareRemoteWorkBranch&&git(shared,['status','--porcelain','--untracked-files=no',...retainPin?['--','archive','assets/data']:[]])))
       throw Error('Preserve the library checkout edits before storing the Viewer edition');
     const workRef='refs/heads/work/active';
-    const pendingRef='refs/pando/review/pending';
-    let local, previousPending='';
-    if(reviewWork){
-      local=git(shared,['rev-parse',workRef]);
-      previousPending=git(shared,['for-each-ref','--format=%(objectname)',pendingRef]);
-      if(!advanceWorkBranch)throw Error('Review work branch is required');
-      const remote=git(shared,['rev-parse','refs/remotes/origin/work/active']);
-      if(previousPending){
-        if(previousPending!==local||local!==baselineRevision)throw Error('다른 로컬 변경과 대조가 필요합니다.');
-        git(shared,['merge-base','--is-ancestor',remote,local]);
-      }else{
-        if(remote!==baselineRevision)throw Error('원격 변경을 확인한 뒤 다시 저장하세요.');
-        git(shared,['merge-base','--is-ancestor',local,remote]);
-      }
-    }else if(prepareRemoteWorkBranch){
+    if(prepareRemoteWorkBranch){
       const remote=git(shared,['ls-remote','--exit-code','origin',workRef]).split(/\s+/)[0];
       if(advanceWorkBranch||remote!==baselineRevision)
         throw Error('The remote work branch must match the prepared edition baseline');
@@ -736,7 +713,7 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       .flatMap(([,spec])=>archiveStoredResources(spec).map(r=>r.stored)));
     const scratch=resolve(shared,'.pando-store','viewer-edition-'+randomUUID()+'.index');
     mkdirSync(dirname(scratch),{recursive:true});
-    const date=reviewWork?new Date().toISOString():git(root,['show','-s','--format=%aI',sourceRevision]);
+    const date=git(root,['show','-s','--format=%aI',sourceRevision]);
     const env={...process.env,GIT_INDEX_FILE:scratch,GIT_NO_LAZY_FETCH:'1',GIT_OPTIONAL_LOCKS:'0',
       GIT_AUTHOR_DATE:date,GIT_COMMITTER_DATE:date};
     const run=(args,input)=>execFileSync('git',[...gitOptions,...args],{cwd:shared,env,input,encoding:'utf8',maxBuffer:32*1024*1024}).trim();
@@ -758,7 +735,7 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       const removals=removedDirect.map(path=>`0 ${'0'.repeat(40)}\t${path}\0`);
       run(['update-index','-z','--index-info'],removals.concat([...objects].map(([p,oid])=>`100644 ${oid}\t${p}\0`)).join(''));
       const tree=run(advanceWorkBranch?['write-tree']:['write-tree','--missing-ok']);
-      const revision=run([...ident,'commit-tree',tree,'-p',baselineRevision,'-m','Store '+kind+' Viewer edition'+(reviewWork&&reviewRecord?'\n\nReview record: '+reviewRecord:'')]);
+      const revision=run([...ident,'commit-tree',tree,'-p',baselineRevision,'-m','Store '+kind+' Viewer edition']);
       const readback=decodeArchiveEntries(shared,new Map([...files.keys()].map(p=>[p,archived.files[p]])),revision);
       for(const [p,bytes] of files)if(!readback.get(p).equals(bytes))throw Error('Edition readback differs: '+p);
       for(const [p,entry] of Object.entries(baseline.files))if(!selected.has(p)&&!isDeepStrictEqual(entry,archived.files[p]))
@@ -769,11 +746,6 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       }
       if(prepareRemoteWorkBranch)
         return {revision,retained:null,files:[...files.keys()].sort(),removed:[...removalReceipts.keys()].sort()};
-      if(reviewWork){
-        run(['update-ref','--stdin'],['start','update '+workRef+' '+revision+' '+local,
-          (previousPending?'update '+pendingRef+' '+revision+' '+previousPending:'create '+pendingRef+' '+revision),'prepare','commit',''].join('\n'));
-        return {revision};
-      }
       if(advanceWorkBranch){
         git(shared,['update-ref',workRef,revision,baselineRevision]);
         return {revision,retained:revision,files:[...files.keys()].sort(),removed:[...removalReceipts.keys()].sort()};

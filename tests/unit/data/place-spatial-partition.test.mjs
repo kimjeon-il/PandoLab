@@ -17,7 +17,6 @@ test('a pan inside the loaded city window admits a newly visible city without re
  const labels=createTerritorialLabels(), state={size:{width:600,height:400},projection:'globe',timelineCursor:null,
   labels:[...candidates,target],labelSettings:{},layerVisibility:{labels:true},mapMoving:true};
  labels.connect({projectState:{state},mapHostView:{projectionViewSnapshot:()=>({geographicBounds:currentBounds,zoom:5})},
-  territorialModel:{entityRepository:{list:()=>[]}},
   domains:{selectionDomain:{snapshot:()=>({selection:{items:[]}})},projectDomain:{admitSelectionCatalog(){}},renderingDomain:{invalidateLabels(){}}},
   preferences:{userPreferences:{labels:{place:{showNativeNames:false}}}},
   rendering:{mapRenderer:{labelZoomVisibility:()=>({places:true})}},platform:{runtimeAssetUrl:path=>new URL(path,'https://fixture.invalid/assets/')},

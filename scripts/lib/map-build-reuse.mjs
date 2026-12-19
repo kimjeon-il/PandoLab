@@ -1,6 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { closeSync, existsSync, renameSync, unlinkSync, mkdirSync, openSync, readFileSync, readSync, statSync, statfsSync, writeFileSync, writeSync, lstatSync, readdirSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { closeSync, existsSync, renameSync, unlinkSync, mkdirSync, openSync, readFileSync, readSync, statSync, statfsSync, writeFileSync, writeSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { deserialize, serialize } from 'node:v8';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
@@ -8,67 +8,12 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const schema = 'pando-map-build-reuse-v1';
 const hash = /^[0-9a-f]{64}$/;
 const maxRecordBytes = 2_000_000_000;
-const localLimits = { bytes: 512 * 1024 ** 2, files: 8192 };
-
-// Local records are reproducible. Bound the cache across revisions and worker
-// restarts, retaining the most recently generated records.
-export function trimDevelopmentMapRecords(output, {bytes = localLimits.bytes, files = localLimits.files} = {}) {
-  const root = resolve(output);
-  if (!Number.isSafeInteger(bytes) || bytes < 0 || !Number.isSafeInteger(files) || files < 0)
-    throw Error('Invalid local map cache budget');
-  if (!existsSync(root)) return {removedBytes: 0, removedFiles: 0};
-  for (let path = root;; path = dirname(path)) {
-    const info = lstatSync(path);
-    if (!info.isDirectory() || info.isSymbolicLink()) throw Error('Linked map cache directory');
-    if (path === dirname(path)) break;
-  }
-  const records = [];
-  for (const bucket of readdirSync(root,{withFileTypes:true})) {
-    if (!/^[a-f0-9]{2}$/.test(bucket.name) || !bucket.isDirectory() || bucket.isSymbolicLink()) continue;
-    const directory = join(root,bucket.name);
-    for (const entry of readdirSync(directory,{withFileTypes:true})) {
-      if (!entry.isFile() || entry.isSymbolicLink() || !/^[a-f0-9]{64}\.bin$/.test(entry.name) ||
-          !entry.name.startsWith(bucket.name)) continue;
-      const path = join(directory,entry.name), info = lstatSync(path,{bigint:true,throwIfNoEntry:false});
-      if (info?.isFile() && !info.isSymbolicLink() && info.nlink === 1n) records.push({path,info});
-    }
-  }
-  records.sort((a,b)=>a.info.mtimeNs<b.info.mtimeNs?-1:a.info.mtimeNs>b.info.mtimeNs?1:a.path.localeCompare(b.path));
-  let total = records.reduce((sum,record)=>sum+Number(record.info.size),0), count = records.length;
-  let removedBytes = 0, removedFiles = 0;
-  for (const record of records) {
-    if (total <= bytes && count <= files) break;
-    const current = lstatSync(record.path,{bigint:true,throwIfNoEntry:false});
-    if (!current) { total-=Number(record.info.size); count--; continue; }
-    const bucket = lstatSync(dirname(record.path),{throwIfNoEntry:false});
-    if (!bucket?.isDirectory() || bucket.isSymbolicLink() || !current.isFile() || current.isSymbolicLink() ||
-        current.nlink !== 1n || current.dev !== record.info.dev || current.ino !== record.info.ino ||
-        current.size !== record.info.size || current.mtimeNs !== record.info.mtimeNs ||
-        current.ctimeNs !== record.info.ctimeNs) continue;
-    try { unlinkSync(record.path); }
-    catch(error) { if (['ENOENT','EBUSY','EPERM','EACCES'].includes(error.code)) continue; throw error; }
-    const size = Number(current.size);
-    total -= size; count--; removedBytes += size; removedFiles++;
-  }
-  return {removedBytes,removedFiles,bytes:total,files:count};
-}
 
 // This private transport is independent of the Viewer and its public packet
 // format. A packed index avoids creating a file for each small mesh or contact.
-export function createMapBuildReuse({ previous, output, local = false, log = console.log, localBudget = localLimits }) {
+export function createMapBuildReuse({ previous, output, local = false, log = console.log }) {
   if (previous && resolve(previous) === resolve(output)) throw Error('Map build cache output must be separate from its input');
   mkdirSync(output, { recursive: true });
-  let localSinceTrim=0, localWrites=0, localBytes=0, localCount=0;
-  function trimLocal(reserveBytes=0,reserveFiles=0) {
-    if (!local) return;
-    const result=trimDevelopmentMapRecords(output,{
-      bytes:Math.max(0,localBudget.bytes-reserveBytes),
-      files:Math.max(0,localBudget.files-reserveFiles)
-    });
-    localBytes=result.bytes??0;localCount=result.files??0;
-    localSinceTrim = 0; localWrites = 0;
-  }
-  if (local) trimLocal();
   const records = new Map(), written = new Map(), usedPrevious = new Set(), counts = new Map();
   let previousFd, previousBytes = 0, outputFd, outputBytes = 0, carryForwardMs = 0, closed = false;
   if (previous) {
@@ -143,12 +88,9 @@ export function createMapBuildReuse({ previous, output, local = false, log = con
     const checkInterval = 256 * 1024 ** 2;
     if ((local && !offset) || Math.floor((offset + bytes.length) / checkInterval) !== Math.floor(offset / checkInterval)) {
       const disk = statfsSync(output);
-      if (disk.bavail * disk.bsize < bytes.length + 5 * 1024 ** 3) {
-        if(local)return false;
+      if (disk.bavail * disk.bsize < bytes.length + 5 * 1024 ** 3)
         throw Error('Map build cache needs its next record and 5 GiB of free space');
-      }
     }
-    return true;
   }
 
   function writeRange(bytes) {
@@ -166,14 +108,7 @@ export function createMapBuildReuse({ previous, output, local = false, log = con
 
   function append(key, bytes, entry) {
     if(local){
-      const size=bytes.length+32;
-      if (size > localBudget.bytes || !localBudget.files) return;
-      if (localBytes+size>localBudget.bytes||localCount+1>localBudget.files)
-        trimLocal(Math.max(size,Math.min(64*1024**2,Math.floor(localBudget.bytes/8))),
-          Math.max(1,Math.min(512,Math.floor(localBudget.files/8))));
-      else if(localSinceTrim+size>=64*1024**2||localWrites>=512)trimLocal(size,1);
-      if(localBytes+size>localBudget.bytes||localCount+1>localBudget.files)return;
-      if(!checkSpace(bytes))return;
+      checkSpace(bytes);
       const file=fileFor(key), temp=file+'.'+randomUUID()+'.tmp';
       mkdirSync(join(output,key.slice(0,2)),{recursive:true});
       try {
@@ -181,7 +116,6 @@ export function createMapBuildReuse({ previous, output, local = false, log = con
         renameSync(temp,file);
       } finally {if(existsSync(temp))unlinkSync(temp);}
       outputBytes+=bytes.length;
-      localSinceTrim+=size; localBytes+=size; localWrites++; localCount++;
       return;
     }
     written.set(key, { ...entry, offset: writeRange(bytes) });
@@ -297,7 +231,7 @@ export function createMapBuildReuse({ previous, output, local = false, log = con
     scope,
     stats: () => ({ previousBytes, outputBytes, carryForwardMs, records: written.size, operations: Object.fromEntries(counts) }),
     finish() {
-      if(local){trimLocal();return;}
+      if(local)return;
       if (closed) throw Error('Map build cache is closed');
       // A pure cache hit keeps the previous artifact. Copy the records needed
       // by the next build only if this build has new results to publish.
@@ -311,8 +245,7 @@ export function createMapBuildReuse({ previous, output, local = false, log = con
     close() {
       if (closed) return;
       closed = true;
-      if(local)trimLocal();
-      else closeSync(outputFd);
+      if(!local)closeSync(outputFd);
       if (previousFd !== undefined) closeSync(previousFd);
     },
   };

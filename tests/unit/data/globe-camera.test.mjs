@@ -447,20 +447,14 @@ test('map label content uses the actual candidate limit and the certified capita
  const labelPresentation=await import('../../../src/rendering/label-layout.js');
  const {rankPlaceLabelCandidates,selectPlaceLabelCandidates}=labelPresentation;
  const {normalizePlace}=await import('../../../src/document/place-contract.js');
- const {createTerritorialEntityRepository}=await import('../../../src/document/territorial-entity-repository.js');
  const source=normalizePlace({source:'fixture',sourceId:'seat',kind:'city',name:'수도',coordinates:[0,0],minZoom:1,priority:20,capitalPeriods:[
   {countryId:'fixture',role:'joint',fromMonth:'1922-03',untilMonthExclusive:'1922-04'},
   {countryId:'fixture',role:'temporary',fromDate:'1922-02-28',untilDateExclusive:'1922-04-30'},
-  {countryId:'fixture-history',role:'secondary',fromMonth:'1922-02',untilYear:1923},
-  {countryId:'parent',role:'joint',fromMonth:'1922-03',untilMonthExclusive:'1922-04'},
+  {countryId:'fixture',role:'secondary',fromMonth:'1922-02',untilYear:1923},
  ].map(period=>({...period,source:'Fixture record'}))});
  const state={labels:[source],layerVisibility:{labels:true},labelSettings:{},timelineCursor:'1922-01'};
- const entity=(id,parentId='',sourceEntityIds=[])=>({id,properties:{entityKind:'general',parentId,metadata:{historicalTimeline:{sourceEntityIds}}}});
- const independent=[entity('fixture','',['fixture-history']),entity('parent')];
- let entities=independent;
- const entityRepository=createTerritorialEntityRepository({getEntities:()=>entities});
  const territory=createTerritorialLabels();
- territory.connect({projectState:{state},labelPresentation,territorialModel:{entityRepository},
+ territory.connect({projectState:{state},labelPresentation,
   domains:{selectionDomain:{snapshot:()=>({selection:{items:[]}})}},
   preferences:{userPreferences:{labels:{place:{showNativeNames:false}}}},
   rendering:{mapRenderer:{labelZoomVisibility:()=>({places:true})}},
@@ -478,16 +472,6 @@ test('map label content uses the actual candidate limit and the certified capita
   labels.refreshView({camera,view,limit});
   labels.update({surface,camera,view,fontReady:true,activeSlots:new Set(),limit});
  }
- const marker=()=>territory.placeLabelCandidates({zoom:4,geographicBounds:camera.geographicBounds(),limit:90,reuseViewport:true}).rows[0].marker;
- entities=[entity('fixture','parent',['fixture-history']),entity('parent')];
- assert.equal(marker(),'city');
- state.timelineCursor='1922-03';
- assert.equal(marker(),'capital'); // also the parent state's joint capital
- state.timelineCursor='1922-04';
- entities=[entity('parent')];
- assert.equal(marker(),'city');
- entities=independent;
- assert.equal(marker(),'secondary');
  territory.disposePlaces();
  assert.deepEqual(months,['city','temporary','capital','secondary']);
  assert.deepEqual(limits,[120,120,120,90]);
@@ -500,8 +484,8 @@ test('map label content uses the actual candidate limit and the certified capita
  assert.deepEqual(selectPlaceLabelCandidates(rankPlaceLabelCandidates(sample),1,[-10,-10,10,10],[-20,-20,20,20]).map(row=>row.key),['preferred','standby']);
 });
 
-test('capital priority survives candidate limits and collisions while the symbol scales with its label',async()=>{
- const {rankPlaceLabelCandidates,placeLabelPixelSize}=await import('../../../src/rendering/label-layout.js');
+test('capital priority survives candidate limits and collisions while the symbol stays anchored and capped',async()=>{
+ const {rankPlaceLabelCandidates}=await import('../../../src/rendering/label-layout.js');
  const {orderGlobeLabels,placeGlobeLabels}=await import('../../../src/rendering/three-globe-labels.js');
  const rows=['city','secondary','temporary','capital','city'].map((marker,i)=>({
   place:true,marker,key:String(i),priority:90-i,selected:i===4,coordinate:[0,0],
@@ -511,24 +495,16 @@ test('capital priority survives candidate limits and collisions while the symbol
  assert.deepEqual(rankPlaceLabelCandidates([...rows]).map(r=>r.key),expected);
  const ordered=orderGlobeLabels(rows);
  assert.deepEqual(ordered.map(r=>r.key),expected);
- for(const zoom of [3.5,4,8,8.5,9,10,22]){
+ for(const zoom of [4,8,9]){
   const camera=createGlobeCamera({...view,center:[0,0],zoom},viewport);
-  const scale=placeLabelPixelSize(zoom)/17;
-  for(const [index,diameter] of [6,14,12,11,6].entries()){
+  for(const [index,diameter] of (zoom===4?[4,10,9,8,4]:[6,14,12,11,6]).entries()){
    const placed=placeGlobeLabels(ordered.slice(index),camera,viewport,new Set());
    assert.deepEqual(placed.map(r=>r.key),[expected[index]]);
    const [row]=placed;
-   close([row.markerX,row.markerY,2*row.radii[0],row.markerHalo],[450,325,diameter*scale,scale]);
-   close([row.textLeft+row.unit*(row.anchorX-row.haloTexels)-row.markerX-row.radii[0]-row.markerHalo],[3*scale]);
-   const extent=row.radii[0]+row.markerHalo;
-   assert.ok(row.left<=row.markerX-extent&&row.right>=row.markerX+extent);
-   assert.ok(row.top<=row.markerY-extent&&row.bottom>=row.markerY+extent);
+   close([row.markerX,row.markerY,2*row.radii[0]],[450,325,diameter]);
+   close([row.textLeft+row.unit*(row.anchorX-row.haloTexels)-row.markerX-diameter/2-1],[3]);
   }
  }
- // The symbol can remain visible while the entire text leaves the screen.
- const edgeCamera={view:{zoom:10},frame:{eye:[2,0,0]},projectVisibleVector:()=>[viewport.width+10,325]};
- const [edge]=placeGlobeLabels([ordered[1]],edgeCamera,viewport,new Set());
- assert.ok(edge.left<viewport.width&&edge.textStart>viewport.width);
 });
 
 test('globe gesture owner publishes one movement lifecycle for an explicit pan', () => {

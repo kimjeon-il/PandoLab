@@ -65,12 +65,12 @@ export function coordinateInGeographicBounds(coordinate, bounds) {
 
 const markerRank = {capital:3, temporary:2, secondary:1};
 
-export function placeMarkerAtDate(place, date, capitalOwners) {
+export function placeMarkerAtDate(place, date) {
   if (!['capital','city','town'].includes(place.kind))return '';
   if (!isBuiltinPlaceId(place.id))return place.kind;
   let marker = place.kind==='capital'?'city':place.kind;
   if (date) for (const period of place.capitalPeriods) {
-    if (!capitalOwners.has(period.countryId) || !capitalActiveAtDate(period, date)) continue;
+    if (!capitalActiveAtDate(period, date)) continue;
     if (period.role==='capital'||period.role==='joint')return 'capital';
     if (comparePlaceMarkers(period.role,marker)<0) marker=period.role;
   }

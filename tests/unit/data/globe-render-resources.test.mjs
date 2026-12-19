@@ -479,11 +479,6 @@ test('territorial selection and hover inherit dated fills but only direct target
  context.features.set('early',next[0]);
  if(delta.hierarchyChanged)owner.markCountryRoles();
  check(1,false,[1,2]);
- owner.setSelection({hover:refs[3],selection:{primaryKey:refs[1].key,items:[refs[1]]}});
- owner.updatePaint(surface,context);
- assert.deepEqual([...highlighted.keys()],[1],'hover outline looks like a continuation of the selected border');
- assert.ok(fills.get(3)?.alpha>0,'hover fill remains available on the neighboring country');
- check(3,true,[0,3]);
 });
 
 test('globe paint owner keeps accepted visibility snapshots and isolates hydro-only updates',async()=>{

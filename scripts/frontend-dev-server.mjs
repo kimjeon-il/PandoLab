@@ -10,7 +10,7 @@ import {finishArtifactMaintenance,runningStorageConsumers,storageSettings} from 
 import {createBranchPreviewServer,previewFileIdentity} from './branch-preview-server.mjs';
 import {buildFrontendSnapshot} from './lib/frontend-build.mjs';
 import {frontendRoots,frontendTemplates,frontendFragmentRoot} from './lib/frontend-layout.mjs';
-import {prepareLibraryData,retireLibraryRuntimeCaches} from "../tools/data/library-runtime.mjs";
+import {prepareLibraryData} from "../tools/data/library-runtime.mjs";
 import {libraryMaterializedRoot,libraryRuntimeLeasePath} from "../tools/data/library-context.mjs";
 import {prepareLibraryWhenAvailable} from './lib/library-preparation-wait.mjs';
 import {mapProjectManifestSourcePath} from '../src/data/map-project-manifest.js';
@@ -130,19 +130,7 @@ export async function startDevelopmentServer({repository=root,product='viewer',p
   const paths=new Map(frontendRoots.map(e=>[e.sourcePath,!e.shallow]));for(const path of Object.values(frontendTemplates))paths.set(path.slice(0,path.lastIndexOf('/')),true);paths.set(frontendFragmentRoot,true);paths.set('config',false);paths.set('projects',true);
   for(const [path,recursive]of paths)if(existsSync(resolve(repository,path)))watchers.push(watch(resolve(repository,path),{recursive},changed));
  }
- return{server,refresh,get evidence(){return current.evidence;},async close(){
-   closed=true;await historyWorker?.terminate();clearTimeout(timer);
-   for(const watcher of watchers)watcher.close();
-   if(pending)await pending;
-   await new Promise(yes=>server.close(yes));
-   developmentMapCache.reuse.close();
-   if(observe){
-     await unlink(lease);
-     try { retireLibraryRuntimeCaches({root:repository,prunePacked:true}); }
-     catch(error){ console.error('Runtime cache retirement deferred:',error.message); }
-   }
-   if(process.platform==='win32'&&storageSettings(repository))finishArtifactMaintenance({root:repository,processes:runningStorageConsumers().filter(p=>p.ProcessId!==process.pid)});
- }};
+ return{server,refresh,get evidence(){return current.evidence;},async close(){closed=true;await historyWorker?.terminate();clearTimeout(timer);for(const watcher of watchers)watcher.close();if(pending)await pending;await new Promise(yes=>server.close(yes));if(observe)await unlink(lease);if(process.platform==='win32'&&storageSettings(repository))finishArtifactMaintenance({root:repository,processes:runningStorageConsumers().filter(p=>p.ProcessId!==process.pid)});}};
 }
 
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){

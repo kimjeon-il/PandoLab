@@ -108,14 +108,7 @@ export function createGlobePaintState({
       }
       for(const slot of new Set([...fillRoles.keys(),...fills.keys()]))if(fillRoles.get(slot)!==fills.get(slot))changed.add(slot);
       fillRoles=fills;
-      // A neighboring hover stroke can look like an extension of the
-      // persistent selection along the coast. Keep hover fill and picking,
-      // but reserve the emphasized outlines for the selection and candidates.
-      const hasSelection=[...nextRoles.values()].some(code=>code>=INTERACTION_ROLE_PRIORITY.secondary);
-      const outlineRoles=hasSelection
-        ? new Map([...nextRoles].filter(([,code])=>code!==INTERACTION_ROLE_PRIORITY.hover))
-        : nextRoles;
-      surface.setBorderRoles(outlineRoles,roleStyles);
+      surface.setBorderRoles(nextRoles,roleStyles);
       countryRolesDirty = false; paintStats.countryRoleUpdates++;
     }
     if (countryEmphasisDirty)for (const slot of fillRoles.keys())changed.add(slot);

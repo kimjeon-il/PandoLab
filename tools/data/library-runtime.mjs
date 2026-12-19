@@ -8,13 +8,11 @@ import {runtimeArchiveIndex,isRetiredLibraryDocumentation} from "./library-runti
 import {mapProjectManifestSourcePath,validateMapProjectManifest} from '../../src/data/map-project-manifest.js';
 import {defaultRoot,LIBRARY_WORK_OWNERS,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryRuntimeLeasePaths,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,prefetchArchiveEntries,withLibraryLock,withCheckoutLock,setMetadataCheckout,libraryCodeDirectories} from "./library-context.mjs";
 import {excludeReportStorage,reportContext} from "./library-reports.mjs";
-import {compactDuplicatePacks,evictRemoteLooseBlobs,gitPackRetirementGuard,pruneVerifiedPackedLooseObjects} from "./library-git.mjs";
-import {archiveStoredResources} from './library-archive.mjs';
 
 const retirementHash=record=>{const owned={...record};delete owned.retirement;return contentHash(Buffer.from(JSON.stringify(owned)));};
 const retiringView=record=>record.retirement?.schema==='pando-runtime-retirement-v1'&&record.retirement.ownerSha256===retirementHash(record);
 
-function pristineCache(directory, files, allowMissing=false, verifyBytes=true) {
+function pristineCache(directory, files, allowMissing=false) {
   let pristine = true;
   const seen = new Set();
   const visit = (path, prefix = '') => {
@@ -25,7 +23,7 @@ function pristineCache(directory, files, allowMissing=false, verifyBytes=true) {
       else if (entry.isFile() && !['.complete', '.cache-owner.json'].includes(logical)) {
         seen.add(logical);
         const entry = files[logical];
-        if (!entry || entry.storage === 'private' || (verifyBytes && (typeof entry === 'string' ? entry : entry.sha256) !== createHash('sha256').update(readFileSync(file)).digest('hex'))) pristine = false;
+        if (entry?.storage === 'private' || (typeof entry === 'string' ? entry : entry?.sha256) !== createHash('sha256').update(readFileSync(file)).digest('hex')) pristine = false;
       }
     }
   };
@@ -35,14 +33,11 @@ function pristineCache(directory, files, allowMissing=false, verifyBytes=true) {
 
 let lastRetirementSignature;
 
-function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRecovery=false}={}) {
+function retireOwnedCaches(root, current) {
   // Old caches without this ownership record are handled by the separately
   // reviewed cleanup. Never infer ownership from an ignored directory alone.
   const shared=librarySharedCheckout(root),ownerId=libraryOwnerId(root),currentRevision=libraryConfig(root).revision;
-  const cacheRoot=resolve(shared,'.pando-cache/materialized');
-  const owners=includeInactiveOwners?new Set([ownerId,'main',...LIBRARY_WORK_OWNERS]):new Set([ownerId]);
-  const bases=[...owners].map(owner=>({owner,base:containedPath(cacheRoot,owner)})).filter(({base})=>existsSync(base));
-  const active=new Set([current]),pinned=new Set([currentRevision]);
+  const base=resolve(shared,'.pando-cache/materialized',ownerId),active=new Set([current]),pinned=new Set([currentRevision]);
   const inside=(parent,child)=>{const rel=relative(parent,child);return !rel||(rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel));};
   const overlaps=(a,b)=>inside(a,b)||inside(b,a);
   let roots;
@@ -70,65 +65,38 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
     }
     for(const lease of libraryRuntimeLeasePaths(worktree))if (existsSync(lease)) {
       const record = JSON.parse(readFileSync(lease, 'utf8'));
-      let alive=true;
-      try { process.kill(record.pid, 0); }
-      catch (error) {
-        if(error.code==='ESRCH')alive=false;
-        else if(error.code!=='EPERM')return {status:'skipped',reason:'unreadable-runtime-lease',lease};
-      }
-      // Access denied does not prove a process is dead. Protect the exact paths
-      // declared in its lease, as the final removal guard does.
-      if(alive){
-        if(!Array.isArray(record.materialized)||record.materialized.some(path=>typeof path!=='string'||!isAbsolute(path)))
-          return {status:'skipped',reason:'invalid-runtime-lease',lease};
-        for(const path of record.materialized)active.add(resolve(path));
-      }
+      try { process.kill(record.pid, 0); for (const path of record.materialized) active.add(path); }
+      catch (error) { if (error.code !== 'ESRCH') return; }
     }
     for (const mount of libraryConfig(worktree).mounts) {
       const output = resolve(worktree, mount);
       if (existsSync(output) && lstatSync(output).isSymbolicLink()) {
-        const target=realpathSync(output);
-        if(inside(cacheRoot,target))active.add(target);
+        const target = realpathSync(output), rel = relative(base, target);
+        if (!rel.startsWith('..') && !isAbsolute(rel)) active.add(resolve(base, rel.split(sep)[0]));
       }
     }
   }
   const archiveRevision=git(shared,['rev-parse','HEAD']),writers=libraryWriteLeases(shared).filter(lease=>lease.alive);
+  const directories = readdirSync(base, { withFileTypes: true });
   const candidates=[];
-  for(const {base,owner} of bases)for(const item of readdirSync(base,{withFileTypes:true})){
+  for(const item of directories){
     if(!item.isDirectory()||item.isSymbolicLink()||!/^[a-f0-9]{40}$/.test(item.name))continue;
-    const directory=containedPath(base,item.name);candidates.push({directory,revision:item.name,owner,base});
+    const directory=containedPath(base,item.name);candidates.push({directory,revision:item.name});
     const scopes=resolve(directory,'scopes');if(!existsSync(scopes))continue;
     containedPath(base,scopes);
-    for(const scope of readdirSync(scopes,{withFileTypes:true}))if(scope.isDirectory()&&!scope.isSymbolicLink()&&/^[a-f0-9]{64}$/.test(scope.name))candidates.push({directory:containedPath(base,resolve(scopes,scope.name)),revision:item.name,scopeId:scope.name,owner,base});
+    for(const scope of readdirSync(scopes,{withFileTypes:true}))if(scope.isDirectory()&&!scope.isSymbolicLink()&&/^[a-f0-9]{64}$/.test(scope.name))candidates.push({directory:containedPath(base,resolve(scopes,scope.name)),revision:item.name,scopeId:scope.name});
   }
   const ownership=candidates.map(({directory})=>{const owner=resolve(directory,'.cache-owner.json');if(!existsSync(owner))return [directory,null];const s=lstatSync(owner,{bigint:true});return [directory,[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':')];});
-  const signature = JSON.stringify({ bases,refs,archiveRevision,currentRevision,pinned:[...pinned].sort(),writers:writers.map(lease=>[lease.file,lease.view]),active: [...active].sort(),ownership });
+  const signature = JSON.stringify({ base,refs,archiveRevision,currentRevision,pinned:[...pinned].sort(),writers:writers.map(lease=>[lease.file,lease.view]),active: [...active].sort(),ownership });
   if (signature === lastRetirementSignature) return;
   const skipped=[],indexes=new Map(),verifiedOriginals=new Set();let retiredViews=0,removedBlobs=0;
-  const remoteTrees=new Map();
-  const advertised=remoteRecovery?git(shared,['ls-remote','--heads','origin']).split('\n').filter(Boolean).map(line=>line.split(/\s+/)[0]):[];
-  const remoteTree=revision=>{
-    if(!remoteTrees.has(revision)){
-      let tree=null;
-      for(const tip of advertised){
-        try{git(shared,['merge-base','--is-ancestor',revision,tip]);tree=new Set(git(shared,['ls-tree','-r','--name-only',revision]).split('\n'));break;}catch{/* No recoverable advertised revision. */}
-      }
-      remoteTrees.set(revision,tree);
-    }
-    return remoteTrees.get(revision);
-  };
-  const archiveIndex=revision=>{if(!indexes.has(revision)){let index=null;try{index=JSON.parse(git(shared,['show',revision+':archive/index.json'],{allowFetch:!!remoteTree(revision)})).files;}catch{/* Preserve bytes when the historical index is unavailable. */}indexes.set(revision,index);}return indexes.get(revision);};
-  const proveOriginal=(entry,revision)=>{
-    const tree=remoteTree(revision);
-    if(tree&&archiveStoredResources(entry).every(resource=>tree.has(resource.stored)))return;
-    decodeArchiveEntry(shared,entry,revision,{fetch:false});
-  };
+  const archiveIndex=revision=>{if(!indexes.has(revision)){let index=null;try{index=JSON.parse(git(shared,['show',revision+':archive/index.json'])).files;}catch{/* Retain bytes when their historical index is unavailable locally. */}indexes.set(revision,index);}return indexes.get(revision);};
   for (const item of candidates.sort((a,b)=>b.directory.length-a.directory.length)) {
-    const {directory,base}=item,owner=resolve(directory,'.cache-owner.json');
+    const {directory}=item,owner=resolve(directory,'.cache-owner.json');
     if(pinned.has(item.revision)||[...active].some(path=>overlaps(path,directory))||!existsSync(owner))continue;
     if(lstatSync(owner).isSymbolicLink()){skipped.push({directory,reason:'linked-owner-record'});continue;}
     const record = JSON.parse(readFileSync(owner, 'utf8'));
-    if(record.revision!==item.revision||(item.scopeId&&record.preparation?.scopeId!==item.scopeId)||record.schema!=='pando-shared-runtime-v1'||record.owner!==item.owner)continue;
+    if(record.revision!==item.revision||(item.scopeId&&record.preparation?.scopeId!==item.scopeId)||record.schema!=='pando-shared-runtime-v1'||record.owner!==ownerId)continue;
     if(writers.some(lease=>lease.view&&overlaps(resolve(lease.view),directory)))continue;
     // Publication can leave an old private flag behind. Only exact originals
     // recoverable from local Git make those files eligible; unfinished work stays.
@@ -142,12 +110,12 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
       if(privateFiles.some(([logical])=>!archivedFiles[logical]))continue;
       let unavailable=false;
       for(const [logical,original] of Object.entries(archivedFiles)){
-        try{proveOriginal(original.entry,original.revision);verifiedOriginals.add(original.entry.sha256);}
+        try{decodeArchiveEntry(shared,original.entry,original.revision,{fetch:false});verifiedOriginals.add(original.entry.sha256);}
         catch(error){skipped.push({directory,path:logical,reason:'historical-original-not-locally-recoverable',detail:error.message});unavailable=true;break;}
       }
       if(unavailable)continue;
     }
-    if(!pristineCache(directory,Object.fromEntries(Object.entries(record.files).map(([logical,entry])=>[logical,archivedFiles[logical]?{...entry,storage:'shared'}:entry])),retiringView(record),false)){skipped.push({directory,reason:'historical-view-changed-or-unhydrated'});continue;}
+    if(!pristineCache(directory,Object.fromEntries(Object.entries(record.files).map(([logical,entry])=>[logical,archivedFiles[logical]?{...entry,storage:'shared'}:entry])),retiringView(record))){skipped.push({directory,reason:'historical-view-changed-or-unhydrated'});continue;}
     const assertIdle=()=>{
       if(libraryOwnerId(root)!==ownerId||libraryConfig(root).revision!==currentRevision)throw Error('Library owner or pin changed during retirement');
       if(libraryWriteLeases(shared).some(lease=>lease.alive&&lease.view&&overlaps(resolve(lease.view),directory)))throw busy('runtime-writer-started');
@@ -167,7 +135,7 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
       const blob=contentPath(shared,hash);if(!existsSync(blob)||lstatSync(blob).nlink!==1)continue;
       if(!verifiedOriginals.has(hash))for(const revision of new Set([record.revision,currentRevision,archiveRevision])){
         const original=archiveIndex(revision)?.[logical];if(original?.sha256!==hash)continue;
-        try{proveOriginal(original,revision);verifiedOriginals.add(hash);break;}catch{/* Retain the only recoverable original. */}
+        try{decodeArchiveEntry(shared,original,revision,{fetch:false});verifiedOriginals.add(hash);break;}catch{/* The pool retains the only locally recoverable original. */}
       }
       if(!verifiedOriginals.has(hash)){skipped.push({directory,path:logical,sha256:hash,reason:'orphan-original-not-locally-recoverable'});continue;}
       assertIdle();removeUnlinkedContentBlob(shared,hash);removedBlobs++;
@@ -175,7 +143,7 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
     };
     try{
     assertBranches();
-    removeRuntimeView(shared,directory,record,{archivedFiles,assertIdle,beforeFinalRemoval,verifyArchivedOriginal:proveOriginal});retiredViews++;
+    removeRuntimeView(shared,directory,record,{archivedFiles,assertIdle,beforeFinalRemoval});retiredViews++;
     for(let parent=dirname(directory);parent!==base&&inside(base,parent)&&existsSync(parent)&&!lstatSync(parent).isSymbolicLink()&&!readdirSync(parent).length;parent=dirname(parent)){
       assertIdle();containedPath(base,parent);try{rmdirSync(parent);}catch(error){if(error.code==='ENOTEMPTY')break;if(error.code!=='ENOENT')throw error;}
     }
@@ -188,34 +156,6 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
 // Product entry points select the default map explicitly; source tools use GIS scopes.
 export function prepareLibraryData({ root = defaultRoot, fetch = true, purpose = 'viewer', prefixes = [], projectId = 'default-world', maintenance = true } = {}) {
   return withLibraryLock(root, () => prepareOwnedLibraryData({ root, fetch, purpose, prefixes, projectId, maintenance }));
-}
-
-// Retire existing views without preparing another edition or changing mounts.
-export function retireLibraryRuntimeCaches({root=defaultRoot,prunePacked=false}={}) {
-  return withLibraryLock(root, () => {
-    const caches=retireOwnedCaches(resolve(root),libraryMaterializedRoot(root),{includeInactiveOwners:true,remoteRecovery:true});
-    if(!prunePacked)return caches;
-    const shared=librarySharedCheckout(root);
-    const loose=pruneVerifiedPackedLooseObjects(shared,{minBytes:256*1024**2});
-    const assertIdle=gitPackRetirementGuard();
-    try{
-      assertIdle();
-      const remote=evictRemoteLooseBlobs(shared,{apply:true,packs:true,minBytes:4*1024**3,protectedRevisions:currentLibraryStoragePins(root),assertIdle});
-      const packs=compactDuplicatePacks(shared,{assertIdle,minOverlapBytes:512*1024**2});
-      const app=evictRemoteLooseBlobs(resolve(root),{apply:true,packs:true,minBytes:1024**3,assertIdle});
-      return {caches,loose,remote,packs,app};
-    }catch(error){
-      return {caches,loose,packs:{status:'deferred',reason:error.message}};
-    }
-  });
-}
-
-export function currentLibraryStoragePins(root=defaultRoot){
-  const revisions=new Set([libraryConfig(root).revision]);
-  for(const ref of git(root,['for-each-ref','--format=%(refname)','refs/heads','refs/remotes/origin']).split('\n').filter(Boolean)){
-    revisions.add(JSON.parse(git(root,['show',ref+':config/library-data.json'])).revision);
-  }
-  return [...revisions];
 }
 
 export function prepareLibraryMetadata({ root = defaultRoot, fetch = true } = {}) {
@@ -536,7 +476,7 @@ export function synchronizeRuntimeManifest(shared,view) {
   atomicStorageJSON(manifest,{...record,files});return files;
 }
 
-export function removeRuntimeView(shared, directory, record, {archivedFiles={},assertIdle=()=>{},preservePrivate=false,beforeFinalRemoval=()=>{},verifyArchivedOriginal=(entry,revision)=>decodeArchiveEntry(shared,entry,revision,{fetch:false})}={}) {
+export function removeRuntimeView(shared, directory, record, {archivedFiles={},assertIdle=()=>{},preservePrivate=false,beforeFinalRemoval=()=>{}}={}) {
   directory = containedPath(resolve(shared, '.pando-cache/materialized'), directory);
   if (record.schema !== 'pando-shared-runtime-v1') throw Error('Unknown runtime owner');
   const owner=containedPath(directory,'.cache-owner.json'),ownerSha256=retirementHash(record);
@@ -547,7 +487,7 @@ export function removeRuntimeView(shared, directory, record, {archivedFiles={},a
     const original=archivedFiles[logical];
     if(!original){if(preservePrivate)continue;throw Error('Private runtime work must be preserved');}
     if(original.entry.sha256!==entry.sha256||original.entry.bytes!==entry.bytes)throw Error('Archived runtime original mismatch');
-    verifyArchivedOriginal(original.entry,original.revision);
+    if(contentHash(decodeArchiveEntry(shared,original.entry,original.revision,{fetch:false}))!==entry.sha256)throw Error('Archived runtime original mismatch');
   }
   assertIdle();
   const files = contentFiles(directory);
@@ -561,7 +501,7 @@ export function removeRuntimeView(shared, directory, record, {archivedFiles={},a
     const expected = record.files[file.logical];
     if(retained.has(file.logical))continue;
     const before=lstatSync(file.path,{bigint:true});
-    if (!expected || file.bytes !== expected.bytes || contentHash(readFileSync(file.path)) !== expected.sha256 || stamp(before)!==stamp(lstatSync(file.path,{bigint:true}))) throw Object.assign(Error('Runtime view changed before retirement'),{code:'PANDO_RUNTIME_RETIREMENT_UNPROVEN',reason:'historical-view-changed-or-unhydrated'});
+    if (!expected || file.bytes !== expected.bytes || contentHash(readFileSync(file.path)) !== expected.sha256 || stamp(before)!==stamp(lstatSync(file.path,{bigint:true}))) throw Error('Runtime view changed before retirement');
     if(expected.storage==='shared'||before.nlink>1n){
       const blob=contentPath(shared,expected.sha256),pool=existsSync(blob)?lstatSync(blob,{bigint:true}):null;
       const same=pool&&pool.dev===before.dev&&pool.ino===before.ino;
@@ -589,7 +529,7 @@ export function removeRuntimeView(shared, directory, record, {archivedFiles={},a
       const expected=record.files[file.logical],before=identities.get(file.path).split(':');
       if(`${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}`!==before.slice(0,4).join(':')||contentHash(readFileSync(file.path))!==expected.sha256)throw Error('Runtime view changed during retirement');
     }
-    removeContentLink(shared, file.path,{verifiedHash:record.files[file.logical].sha256,verifiedIdentity:stamp(s)});
+    removeContentLink(shared, file.path);
   }
   assertIdle();beforeFinalRemoval();assertIdle();
   if(retirementHash(JSON.parse(readFileSync(owner,'utf8')))!==ownerSha256)throw Error('Runtime owner changed during retirement');

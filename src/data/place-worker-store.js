@@ -240,7 +240,6 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
   }
   async function loadRows(rows, context, accepts, limit, month, viewport=null) {
     const date = MONTH_PATTERN.test(month) ? temporalMonthEnd(month).canonical : viewport?.mapDate;
-    const capitalOwners = new Set(viewport?.presentation?.capitalOwnerIds ?? []);
     // A crowded viewport can discard a capital before layout. Resolve only
     // records with designations here and keep search ordering independent.
     const markers = new Map();
@@ -266,7 +265,7 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
       truncated ||= unique.size > limit;
       if (viewport&&date&&truncated) {
         for (const record of unique.values()) {
-          if (record.capitalPeriods.length&&!markers.has(record.id)) markers.set(record.id,placeMarkerAtDate(record,date,capitalOwners));
+          if (record.capitalPeriods.length&&!markers.has(record.id)) markers.set(record.id,placeMarkerAtDate(record,date));
         }
       }
       records=[...unique.values()].sort(markers.size ? compareVisible : comparePlaces).slice(0,limit);

@@ -4,10 +4,9 @@ import {readFileSync} from 'node:fs';
 import {gzipSync} from 'node:zlib';
 import {isAbsolute,relative,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
-import {defaultRoot,git,libraryConfig,libraryReportRoot,libraryReportEditRoot,librarySharedCheckout,withLibraryLock} from "./library-context.mjs";
-import {compactDuplicatePacks,evictRemoteLooseBlobs,pruneUnreferencedLooseObjects,pruneVerifiedPackedLooseObjects,gitPackRetirementGuard} from "./library-git.mjs";
+import {defaultRoot,git,libraryConfig,libraryReportRoot,libraryReportEditRoot} from "./library-context.mjs";
 import {centralizeLibraryReports} from "./library-reports.mjs";
-import {prepareLibraryData,prepareLibraryMetadata,mountLibraryInputs,beginLibraryWrite,endLibraryWrite,withLibraryWrite,retireLibraryRuntimeCaches,currentLibraryStoragePins} from "./library-runtime.mjs";
+import {prepareLibraryData,prepareLibraryMetadata,mountLibraryInputs,beginLibraryWrite,endLibraryWrite,withLibraryWrite} from "./library-runtime.mjs";
 import {organizeLibraryReports,publishLibraryReports,checkLibraryReports} from "./library-report-publication.mjs";
 import {storeLibraryData,storeLocalTerritorialRetirement,storeLsibDisplay,publishLibraryRuntime} from "./library-store.mjs";
 
@@ -47,33 +46,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const replacementPath=process.argv.find(arg=>arg.startsWith('--replacement-source='))?.slice('--replacement-source='.length);
     const replacementSource=replacementPath&&readFileSync(resolve(replacementPath));
     console.log(JSON.stringify(await storeLocalTerritorialRetirement({root,retirement,engine,replacementSource})));
-  } else if (process.argv[2] === '--retire-runtime-caches') {
-    const root=process.argv.find(arg=>arg.startsWith('--root='))?.slice(7)||defaultRoot;
-    console.log(JSON.stringify(retireLibraryRuntimeCaches({root})??{status:'unchanged'}));
-  } else if (process.argv[2] === '--prune-packed-loose') {
-    const root=process.argv.find(arg=>arg.startsWith('--root='))?.slice(7)||defaultRoot;
-    console.log(JSON.stringify(withLibraryLock(root,()=>pruneVerifiedPackedLooseObjects(librarySharedCheckout(root)))));
-  } else if (process.argv[2] === '--evict-remote-loose') {
-    const root=process.argv.find(arg=>arg.startsWith('--root='))?.slice(7)||defaultRoot;
-    const app=process.argv.includes('--app');
-    const assertIdle=gitPackRetirementGuard();
-    const result=withLibraryLock(root,()=>evictRemoteLooseBlobs(app?root:librarySharedCheckout(root),{
-      apply:process.argv.includes('--apply'),packs:process.argv.includes('--packs')||process.argv.includes('--mixed-packs'),mixedPacks:process.argv.includes('--mixed-packs'),protectedRevisions:app?[]:currentLibraryStoragePins(root),assertIdle,
-    }));
-    console.log(JSON.stringify(result));
-  } else if (process.argv[2] === '--retire-unreferenced-loose') {
-    const root=process.argv.find(arg=>arg.startsWith('--root='))?.slice(7)||defaultRoot;
-    const app=process.argv.includes('--app');
-    const result=withLibraryLock(root,()=>pruneUnreferencedLooseObjects(app?root:librarySharedCheckout(root),{
-      apply:process.argv.includes('--apply'),protectedRevisions:app?[]:currentLibraryStoragePins(root),assertIdle:gitPackRetirementGuard(),
-    }));
-    console.log(JSON.stringify(result));
-  } else if (process.argv[2] === '--compact-git-duplicates') {
-    const root=process.argv.find(arg=>arg.startsWith('--root='))?.slice(7)||defaultRoot;
-    const assertIdle=gitPackRetirementGuard();
-    assertIdle();
-    const result=withLibraryLock(root,()=>compactDuplicatePacks(librarySharedCheckout(root),{assertIdle,recoverAdditions:true}));
-    console.log(JSON.stringify({...result,deleted:result.deleted?.length}));
   } else if (process.argv[2] === '--prepare-metadata') {
     const root = process.argv.find(arg => arg.startsWith('--root='))?.slice(7) || defaultRoot;
     const { repository, revision } = prepareLibraryMetadata({ root });
