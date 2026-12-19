@@ -69,6 +69,9 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
       return { status:'skipped', reason:'unrecognized-peer-owner', worktree };
     }
     for(const lease of libraryRuntimeLeasePaths(worktree))if (existsSync(lease)) {
+      containedPath(worktree,lease);
+      const identity=lstatSync(lease,{bigint:true});
+      if(!identity.isFile()||identity.isSymbolicLink())return {status:'skipped',reason:'linked-runtime-lease',lease};
       const record = JSON.parse(readFileSync(lease, 'utf8'));
       let alive=true;
       try { process.kill(record.pid, 0); }
@@ -82,6 +85,9 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
         if(!Array.isArray(record.materialized)||record.materialized.some(path=>typeof path!=='string'||!isAbsolute(path)))
           return {status:'skipped',reason:'invalid-runtime-lease',lease};
         for(const path of record.materialized)active.add(resolve(path));
+      }else{
+        const current=lstatSync(lease,{bigint:true,throwIfNoEntry:false});
+        if(current&&current.dev===identity.dev&&current.ino===identity.ino&&current.size===identity.size&&current.mtimeNs===identity.mtimeNs&&current.ctimeNs===identity.ctimeNs)unlinkSync(lease);
       }
     }
     for (const mount of libraryConfig(worktree).mounts) {
