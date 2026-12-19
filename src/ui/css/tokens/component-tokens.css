@@ -1,0 +1,93 @@
+/* Canonical tokens / component-tokens. */
+
+:root {
+  --action-status-max-width: 460px;
+  --status-dot-size: 7px;
+
+  --preferences-card-width: min(28rem, calc(100vw - var(--ui-dialog-edge) * 2));
+
+  --ui-viewer-map-bar-height: 3.5rem;
+  --fatal-noscript-border: 1px solid #8a4f4f;
+  --fatal-noscript-background: #3b2525;
+  --fatal-noscript-color: #ffd1d1;
+
+  --fatal-noscript-border-color: #c97979;
+  --fatal-noscript-background-media-prefers-color-scheme-light: #fff0f0;
+  --fatal-noscript-color-media-prefers-color-scheme-light: #8b2929;
+
+  --ui-tooltip-max-width: min(280px, calc(100vw - var(--ui-space-4) * 2));
+  --disclosure-icon-size: 18px;
+
+  --ui-choice-size: 18px;
+
+  --controls-width-alternate: 10px;
+  --ui-native-select-margin: -1px;
+  --controls-height-alternate: 28px;
+  --controls-margin-top: -7px;
+
+  --object-chooser-width: min(300px, calc(100% - var(--ui-space-6)));
+  --object-chooser-max-height: min(360px, calc(100% - var(--ui-space-6)));
+  --object-chooser-list-max-height: 300px;
+}
+
+/* Floating Viewer surfaces share one palette and measured edge offsets. */
+:root {
+  --viewer-solid: #17202c;
+  --viewer-face: rgb(23 32 44 / 94%);
+  --viewer-edge: rgb(255 255 255 / 19%);
+  --viewer-ink: #f0f6fa;
+  --viewer-secondary: #b6cad9;
+  --viewer-action: #d3eafa;
+  --viewer-action-ink: #17293b;
+  --viewer-symbol: #8dd4ec;
+  --viewer-shadow: 0 2px 6px rgb(16 34 55 / 8%), 0 12px 32px rgb(22 45 74 / 15%);
+  --viewer-subtle: color-mix(in srgb, var(--viewer-secondary) 16%, transparent);
+  --viewer-rule: color-mix(in srgb, var(--viewer-secondary) 32%, transparent);
+  --viewer-panel-radius: 1.75rem;
+  --viewer-popover-radius: 1.125rem;
+  --viewer-panel-inset: 1.375rem;
+  --viewer-panel-width: 17.5rem;
+  --viewer-review-width: 25rem;
+  --viewer-switch-off: color-mix(in srgb, var(--viewer-secondary) 68%, var(--viewer-solid));
+  --viewer-group: color-mix(in srgb, var(--viewer-secondary) 8%, transparent);
+  --viewer-action-hover: color-mix(in srgb, var(--viewer-action) 88%, var(--viewer-action-ink));
+  --viewer-action-pressed: color-mix(in srgb, var(--viewer-action) 80%, var(--viewer-action-ink));
+  --viewer-edge-gap: 1.625rem;
+  --viewer-search-width: 29.25rem;
+  --viewer-search-height: 3.75rem;
+  --viewer-time-height: 3.875rem;
+  --viewer-fit-size: 3.25rem;
+  --ui-icon-emphasis-size: 1.125rem;
+  --ui-icon-tool-size: 1.375rem;
+  --viewer-command: 2.5rem;
+  --ui-row-height: max(var(--ui-control-height), var(--viewer-command));
+  --viewer-detail-height: 4.25rem;
+  --viewer-detail-title: 1.5rem;
+  --viewer-detail-flag-height: 6rem;
+  --viewer-detail-body-reserve: 15rem;
+  --viewer-compact-flag: 2.625rem;
+  --viewer-compact-title: var(--viewer-detail-title);
+  --viewer-sheet-handle: 2.5rem;
+  --viewer-label: .9375rem;
+  --viewer-date-size: 1.125rem;
+  --viewer-time-width: 20.5rem;
+}
+:root[data-theme="light"] {
+  --viewer-solid: #fbfdff;
+  --viewer-face: rgb(251 253 255 / 91%);
+  --viewer-edge: rgb(255 255 255 / 95%);
+  --viewer-ink: #162332;
+  --viewer-secondary: #526879;
+  --viewer-action: #193348;
+  --viewer-action-ink: #fff;
+  --viewer-symbol: #136480;
+}
+.viewer-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) {
+  --viewer-edge-gap: var(--ui-space-6);
+  --viewer-search-height: var(--ui-viewer-map-bar-height);
+  --viewer-time-height: var(--ui-viewer-map-bar-height);
+  --viewer-fit-size: 2.875rem;
+  --viewer-date-size: 1.0625rem;
+  --viewer-compact-title: 1.25rem;
+  --viewer-compact-flag: 2.125rem;
+}

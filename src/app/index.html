@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="세계지도와 프로젝트를 탐색하는 판도연구소">
+  <title>판도연구소</title>
+  <link rel="icon" href="data:,">
+  <link rel="preload" href="assets/fonts/pretendard-v1.3.9/PretendardVariable.woff2?v={{assetRevision}}" as="font" type="font/woff2" crossorigin>
+
+  <script>(function(){try{var p=JSON.parse(localStorage.getItem('pandolab-user-preferences')||'null')||{};var a=Number(p.version)===2&&p.appearance||{};var t=a.theme;var dark=typeof window.matchMedia==='function'&&window.matchMedia('(prefers-color-scheme: dark)').matches;document.documentElement.dataset.theme=t==='light'||t==='dark'?t:(dark?'dark':'light');}catch(_){document.documentElement.dataset.theme='light';}}());</script>
+  <link rel="stylesheet" href="assets/css/app.css?v={{assetRevision}}">
+  <link rel="stylesheet" href="assets/css/ui-viewer.bundle.css?v={{assetRevision}}" data-pandolab-ui="ui-bundle">
+  <link rel="stylesheet" href="assets/css/viewer.css?v={{assetRevision}}">
+  <script defer src="assets/js/build-meta.js?v={{assetRevision}}"></script>
+  <script defer src="assets/js/vendor/d3.min.js?v={{assetRevision}}"></script>
+  <script type="module" src="assets/js/viewer.js?v={{assetRevision}}"></script>
+</head>
+<body>
+  <svg class="icon-sprite" aria-hidden="true" focusable="false">
+<!-- include:map-icons -->
+  </svg>
+  <div id="viewer" class="app-root viewer-root" data-layout="wide" data-initial-loading="true">
+    <!-- viewer:initial-layout -->
+    <header class="topbar viewer-glass" aria-label="지도 메뉴">
+      <!-- include:map-picker-trigger -->
+      <!-- include:object-search -->
+      <button id="reviewPanelBtn" class="ui-button topbar-command" type="button" aria-label="점검" data-tooltip="점검" aria-controls="reviewPanel" aria-expanded="false" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-review"/></svg></button>
+      <button id="preferencesBtn" class="ui-button topbar-command" type="button" aria-label="설정" data-tooltip="설정" aria-haspopup="dialog" aria-controls="preferencesModal"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-gear"/></svg></button>
+    </header>
+    <!-- include:notification -->
+    <div id="viewerWorkspace" class="workspace">
+      <main class="map-wrap" aria-label="지도 작업 공간">
+        <!-- include:object-chooser -->
+        <div id="map" class="map-stage" aria-label="지도" tabindex="0"></div>
+        <!-- include:map-fit-control -->
+        <!-- include:timeline -->
+        <span id="viewerSelectionStatus" class="ui-visually-hidden" role="status" aria-live="polite"></span>
+      </main>
+
+      <!-- include:object-details -->
+
+      <aside id="reviewPanel" class="viewer-review-panel viewer-glass" aria-labelledby="reviewPanelTitle" hidden>
+        <header class="viewer-window-header">
+          <h2 id="reviewPanelTitle" class="ui-surface-title">통합 점검기</h2>
+          <div class="surface-header-actions">
+            <button id="reviewRefreshBtn" class="ui-button ui-icon-button ui-panel-action" type="button" aria-label="갱신" data-tooltip="갱신" disabled><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-refresh"/></svg></button>
+            <button id="reviewCloseBtn" class="ui-button ui-icon-button ui-panel-action" type="button" aria-label="점검기 닫기" data-tooltip="점검기 닫기"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-close"/></svg></button>
+          </div>
+        </header>
+        <nav id="reviewInspectorTabs" class="ui-segmented viewer-review-tabs" role="tablist" aria-label="통합 점검 항목">
+          <button id="reviewTabChanges" class="ui-button" type="button" role="tab" aria-controls="reviewChangePane" aria-selected="true" tabindex="0" aria-label="변경 검수">변경<span> 검수</span></button>
+          <button id="reviewTabHistory" class="ui-button" type="button" role="tab" aria-controls="reviewHistoryPane" aria-selected="false" tabindex="-1" aria-label="역사 형상">역사<span> 형상</span></button>
+          <button id="reviewTabMap" class="ui-button" type="button" role="tab" aria-controls="reviewMapPane" aria-selected="false" tabindex="-1" aria-label="지도·데이터">지도<span>·데이터</span></button>
+          <button id="reviewTabPerformance" class="ui-button" type="button" role="tab" aria-controls="reviewPerformancePane" aria-selected="false" tabindex="-1">성능</button>
+          <button id="reviewTabErrors" class="ui-button" type="button" role="tab" aria-controls="reviewErrorsPane" aria-selected="false" tabindex="-1">오류</button>
+        </nav>
+        <div id="reviewScrollBody" class="surface-body ui-scroll-surface viewer-review-body">
+          <section id="reviewChangePane" class="ui-panel viewer-review-pane" role="tabpanel" aria-labelledby="reviewTabChanges">
+            <section class="ui-content-section viewer-review-import">
+              <p class="ui-status ui-helper-text">필수 · E3 변경 목록<br>선택 · 검증 결과, 제안서, 산출물 목록</p>
+              <button id="reviewLoadBtn" class="ui-button btn" type="button"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-upload"/></svg>검수 JSON 선택</button>
+              <input id="reviewEvidenceInput" type="file" accept=".json,application/json" multiple hidden>
+              <p id="reviewLoadStatus" class="ui-status" role="status" aria-live="polite"></p>
+            </section>
+            <section id="reviewSummary" class="ui-content-section viewer-review-summary" hidden aria-label="검수 개요">
+              <h3 class="ui-section-heading">비교 개요</h3>
+              <dl class="ui-property-list viewer-review-kv">
+                <dt>검수 상태</dt><dd id="reviewState"></dd>
+                <dt>국가·영토 / 변경 건수</dt><dd id="reviewCounts"></dd>
+                <dt class="viewer-review-full">변경 전 리비전</dt><dd id="reviewBaseRevision"></dd>
+                <dt class="viewer-review-full">변경 후 리비전</dt><dd id="reviewCandidateRevision"></dd>
+                <dt class="viewer-review-full">지도 기준</dt><dd id="reviewMapRevision"></dd>
+              </dl>
+              <p id="reviewTrustNotice" class="ui-status ui-helper-text"></p>
+              <h3 class="ui-section-heading">검증 결과</h3>
+              <ul id="reviewChecks" class="viewer-review-checks"></ul>
+            </section>
+            <section id="reviewBrowse" class="ui-content-section" hidden>
+              <h3 class="ui-section-heading">국가·영토별 변경</h3>
+              <div class="ui-section">
+                <div class="ui-content-field ui-field field-group">
+                  <label for="reviewSearch">객체 찾기</label>
+                  <input id="reviewSearch" class="ui-input" type="search" placeholder="state:CHN" autocomplete="off">
+                </div>
+                <div class="ui-content-field ui-field field-group">
+                  <label for="reviewKindFilter">변경 종류</label>
+                  <select id="reviewKindFilter">
+                    <option value="">전체</option>
+                    <option value="geometry">국경·영토 형상</option>
+                    <option value="name">국명</option>
+                    <option value="flag">국기</option>
+                    <option value="parent">상위 객체</option>
+                    <option value="lifetime">존속기간</option>
+                  </select>
+                </div>
+              </div>
+              <div id="reviewObjectList" class="ui-scroll-surface viewer-review-object-list" role="list"></div>
+            </section>
+            <section id="reviewDetail" class="ui-content-section" hidden aria-labelledby="reviewDetailTitle">
+              <h3 class="ui-section-heading" id="reviewDetailTitle">선택한 객체</h3>
+              <p id="reviewSelectedObject" class="viewer-review-object-id"></p>
+              <button id="reviewFocusBtn" class="ui-button btn ghost" type="button">현재 지도에서 찾기</button>
+              <p id="reviewFocusStatus" class="ui-status ui-helper-text" role="status"></p>
+              <h4 class="ui-section-heading">수정 전후 기록</h4>
+              <div id="reviewChangeList" class="viewer-review-change-list"></div>
+              <section id="reviewCompareSection" class="ui-content-section" hidden>
+                <h4 class="ui-section-heading">원본 형상 나란히 보기</h4>
+                <p class="ui-status ui-helper-text">원본 SHA-256 확인 · 동일 투영 비교</p>
+                <div class="ui-action-list">
+                  <button id="reviewFetchGeometry" class="ui-button btn ghost" type="button">변경 전후 형상 불러오기</button>
+                  <button id="reviewSourceBtn" class="ui-button btn ghost" type="button">원본 JSON 직접 선택</button>
+                </div>
+                <input id="reviewSourceInput" type="file" accept=".json,application/json" multiple hidden>
+                <p id="reviewCompareStatus" class="ui-status" role="status" aria-live="polite"></p>
+                <div id="reviewGeometryPreviews" class="viewer-review-geometry-pair" hidden>
+                  <div><h5 class="ui-section-heading">변경 전</h5><svg class="ui-card" id="reviewBeforeMap" role="img" aria-label="변경 전 지도 형상" viewBox="0 0 320 190"></svg></div>
+                  <div><h5 class="ui-section-heading">변경 후</h5><svg class="ui-card" id="reviewAfterMap" role="img" aria-label="변경 후 지도 형상" viewBox="0 0 320 190"></svg></div>
+                </div>
+              </section>
+              <h4 class="ui-section-heading">근거 보고서</h4>
+              <ul id="reviewSourceLinks" class="viewer-review-sources"></ul>
+              <section class="ui-content-section">
+                <h4 class="ui-section-heading">오류 지정 및 수정 요청서</h4>
+                <div class="ui-content-field ui-field field-group">
+                  <label for="reviewIssueKind">문제 유형</label>
+                  <select id="reviewIssueKind">
+                    <option value="geometry">지도 형상</option>
+                    <option value="date">날짜·적용 시점</option>
+                    <option value="attribute">국명·국기·관계</option>
+                    <option value="source">근거·출처</option>
+                    <option value="other">기타</option>
+                  </select>
+                </div>
+                <div class="ui-content-field ui-field field-group">
+                  <label for="reviewIssueReason">발견한 오류 (8자 이상)</label>
+                  <textarea id="reviewIssueReason" class="ui-input" rows="3" maxlength="3000" placeholder="어느 부분이 잘못되었고 어떤 조사가 필요한지 작성"></textarea>
+                </div>
+                <button id="reviewExportRequest" class="ui-button btn" type="button"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-download"/></svg>수정 요청서 JSON 저장</button>
+                <p id="reviewCorrectionStatus" class="ui-status ui-helper-text" role="status"></p>
+                <p class="ui-status ui-helper-text">로컬 저장 전용 · 승인 및 지도 반영 별도</p>
+              </section>
+            </section>
+          </section>
+          <section id="reviewHistoryPane" class="ui-panel viewer-review-pane" role="tabpanel" aria-labelledby="reviewTabHistory" hidden>
+            <div class="ui-content-section viewer-history-controls">
+              <p id="reviewHistoryStatus" class="ui-status" role="status"></p>
+              <button id="reviewHistoryScope" class="ui-button btn ghost" type="button">현재 지도 범위로 비교</button>
+              <div id="reviewHistoryDetail" class="ui-content-section" hidden>
+                <div class="ui-content-field ui-field field-group">
+                  <label for="reviewHistoryDate">비교 날짜</label>
+                  <input id="reviewHistoryDate" class="ui-input" type="text" placeholder="YYYY-MM-DD" autocomplete="off">
+                </div>
+                <button id="reviewHistoryMapBtn" class="ui-button btn ghost" type="button">본 지도에서 보기</button>
+                <p id="reviewHistoryMapNote" class="ui-status" aria-live="polite"></p>
+              </div>
+            </div>
+            <div id="reviewHistoryCards" class="viewer-history-cards"></div>
+          </section>
+          <section id="reviewMapPane" class="ui-panel viewer-review-pane" role="tabpanel" aria-labelledby="reviewTabMap" hidden>
+            <section class="ui-content-section">
+              <h3 class="ui-section-heading">현재 지도 상태</h3>
+              <dl id="reviewMapMetrics" class="ui-property-list viewer-review-kv"></dl>
+            </section>
+            <section class="ui-content-section">
+              <h3 class="ui-section-heading">데이터 및 검사 범위</h3>
+              <dl id="reviewDataMetrics" class="ui-property-list viewer-review-kv"></dl>
+              <p class="ui-status ui-helper-text">GIS 위상·역사 정확성 별도 검증</p>
+            </section>
+          </section>
+          <section id="reviewPerformancePane" class="ui-panel viewer-review-pane" role="tabpanel" aria-labelledby="reviewTabPerformance" hidden>
+            <section class="ui-content-section">
+              <h3 class="ui-section-heading">페이지 로딩</h3>
+              <dl id="reviewPerformanceMetrics" class="ui-property-list viewer-review-kv"></dl>
+            </section>
+            <section class="ui-content-section">
+              <h3 class="ui-section-heading">작업과 메모리</h3>
+              <dl id="reviewRuntimeMetrics" class="ui-property-list viewer-review-kv"></dl>
+            </section>
+          </section>
+          <section id="reviewErrorsPane" class="ui-panel viewer-review-pane" role="tabpanel" aria-labelledby="reviewTabErrors" hidden>
+            <section class="ui-content-section">
+              <h3 class="ui-section-heading">최근 진단 기록</h3>
+              <ul id="reviewErrorList" class="viewer-review-checks" aria-live="polite"></ul>
+              <button id="reviewExportDiagnostics" class="ui-button btn" type="button"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-download"/></svg>진단 JSON 저장</button>
+              <p id="reviewExportStatus" class="ui-status" role="status" aria-live="polite">진단 기록은 외부로 전송되지 않습니다.</p>
+            </section>
+          </section>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <dialog id="mapPicker" class="viewer-glass viewer-popover map-picker" aria-label="지도 선택">
+    <div class="ui-menu-list">
+      <button id="currentMapChoice" type="button" class="ui-button ui-menu-item" aria-current="true" autofocus>
+        <bdi class="map-picker-name"></bdi>
+        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-check"/></svg>
+      </button>
+    </div>
+  </dialog>
+  <!-- include:preferences -->
+  <!-- include:tooltip -->
+</body>
+</html>

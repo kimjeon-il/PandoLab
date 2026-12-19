@@ -1,0 +1,49 @@
+import { loadUserPreferences, saveUserPreferences, effectiveTheme } from './user-preferences.js';
+import { resolveMapAccent } from './app-accent.js';
+import { resolveMapInteractionStyle } from '../map/map-interaction-style.js';
+import { freezeStructuredValue } from '../runtime/structured-value.js';
+
+/** Owns Viewer preference state and its DOM projection. */
+export function createPreferencePresentation({document, window, onChange = () => {}}) {
+  let current = freezeStructuredValue(loadUserPreferences()), accent, interactionStyle;
+  const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
+  let systemTheme = systemThemeQuery.matches?'dark':'light';
+  function render() {
+    const root = document.documentElement, theme = effectiveTheme(current, systemTheme==='dark');
+    root.dataset.systemTheme = systemTheme; root.dataset.theme = theme;
+    root.dataset.smoothLines = String(current.appearance.smoothLines);
+    accent = resolveMapAccent(document, theme);
+    const computed = window.getComputedStyle(root);
+    interactionStyle = resolveMapInteractionStyle({theme, selectionColor:current.selection.color||accent, outlineVisible:current.selection.outlineVisible,
+      fillStrength:current.selection.fillStrength, antiAlias:current.appearance.smoothLines,
+      tokens:{accent:computed.getPropertyValue('--accent').trim(), textStrong:computed.getPropertyValue('--text-strong').trim()}});
+    window.__PANDOLAB_THEME__ = theme; window.__PANDOLAB_INTERACTION_STYLE__ = interactionStyle;
+  }
+  function apply(next, {persist = true, rerender = true, reason = 'user-preferences'} = {}) {
+    const previousCountryNames = current.appearance.showFormalCountryNames;
+    current = freezeStructuredValue(persist ? saveUserPreferences(next) : next === current ? current : structuredClone(next));
+    render();
+    onChange({reason, rerender, interactionStyle, countryNamesChanged:previousCountryNames!==current.appearance.showFormalCountryNames});
+    return current;
+  }
+  function applySystemTheme(matchesDark) {systemTheme = matchesDark?'dark':'light'; apply(current, {persist:false, reason:'system-theme'});}
+  const onSystemTheme = event => applySystemTheme(event.matches);
+  const refreshSystemAccent = () => {
+    if (document.visibilityState==='hidden')return;
+    const previous = accent;
+    render();
+    if (accent!==previous)onChange({reason:'system-accent', rerender:true, interactionStyle});
+  };
+  render(); systemThemeQuery.addEventListener('change', onSystemTheme);
+  window.addEventListener('focus', refreshSystemAccent);
+  window.addEventListener('pageshow', refreshSystemAccent);
+  document.addEventListener('visibilitychange', refreshSystemAccent);
+  return Object.freeze({apply, applySystemTheme, render, dispose:() => {
+    systemThemeQuery.removeEventListener('change', onSystemTheme);
+    window.removeEventListener('focus', refreshSystemAccent);
+    window.removeEventListener('pageshow', refreshSystemAccent);
+    document.removeEventListener('visibilitychange', refreshSystemAccent);
+  },
+    get current() {return current;}, get accent() {return accent;}, get interactionStyle() {return interactionStyle;},
+    get systemTheme() {return systemTheme;}, systemThemeQuery});
+}

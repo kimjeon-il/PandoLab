@@ -1,0 +1,425 @@
+{
+  "schema": "pandolab-core-wasm",
+  "abiVersion": 1,
+  "sourceSha256": "90529c48bc61498b558945b445f61308744feba1aa1167914030fb6f8be6baca",
+  "compiler": {
+    "name": "emscripten",
+    "version": "6.0.3"
+  },
+  "inputs": [
+    {
+      "path": "config/core-source-roots.json",
+      "sha256": "fd0310aaaa9c1c4901ff400e4bb5ded4b68f732fc371d6defe3f45eb6ba4dd8c"
+    },
+    {
+      "path": "src/data/native/include/pandolab/geopackagegeometry.h",
+      "sha256": "b88f2172d712372e29ba6d83177a1c5892b8ae36e3cf3371ac98e1f658145d96"
+    },
+    {
+      "path": "src/data/native/include/pandolab/giszip.h",
+      "sha256": "3b988077469335e2de94c2302c3dd592a0e2a19a902bf1d0725969c1694fe10c"
+    },
+    {
+      "path": "src/data/native/include/pandolab/hydroformat.h",
+      "sha256": "63ec3ea59a0f83aca0fedbf3d8f6dfa885c4319039d6e8517191ae5c21ee89f5"
+    },
+    {
+      "path": "src/data/native/include/pandolab/losslessjson.h",
+      "sha256": "d97ba6d7e19dcdcf8c18354e7d6fd63421dbf2a8fff806ca750b02e584670aab"
+    },
+    {
+      "path": "src/data/native/include/pandolab/projectcodec.h",
+      "sha256": "1280bdded7df3afa7bc3003dd4868e488c7fc1fb2f1346c02993a916b80bb9df"
+    },
+    {
+      "path": "src/data/native/include/pandolab/referenceimage.h",
+      "sha256": "183a446f5ae6c186c3370ddf75f029330345e97670494161d1a9d18451605934"
+    },
+    {
+      "path": "src/data/native/include/pandolab/webstorage.h",
+      "sha256": "aac67753e12fa650ec9441d6c0f00a5b7785e6aa88e1c5b045635376e0081db6"
+    },
+    {
+      "path": "src/data/native/src/geopackagegeometry.cpp",
+      "sha256": "c76f586f94de46244ba0e36218bbc695b12b16155eb45daae196bc1fa1a731e0"
+    },
+    {
+      "path": "src/data/native/src/giszip.cpp",
+      "sha256": "61b14bf21649e7f1065674b4d15ec8596cd98b72bd039a97f21f9d0da38625b3"
+    },
+    {
+      "path": "src/data/native/src/hydroformat.cpp",
+      "sha256": "c3cf93ae33ec955de0e91c3ec4418363f75e3b3a8d5047ec147e640564d426a3"
+    },
+    {
+      "path": "src/data/native/src/losslessjson.cpp",
+      "sha256": "62af873069de4eb5c71cd73abe11599039a62f83c700c66084d1161c51a7ae70"
+    },
+    {
+      "path": "src/data/native/src/projectcodec-detail.h",
+      "sha256": "851a81ce5e42894ded6afcd90439d1cdbe8c34b865c3c266d0e4acbc515d90a2"
+    },
+    {
+      "path": "src/data/native/src/projectcodec-digest.cpp",
+      "sha256": "1157336e34a631c9022566aeb8e594ad87ff845ed1787903c4aabd26c50602d9"
+    },
+    {
+      "path": "src/data/native/src/projectcodec-write.cpp",
+      "sha256": "8229b2048bd55b5e239c110beb8ecfff407babf7715196ee50a514ad932c053e"
+    },
+    {
+      "path": "src/data/native/src/projectcodec.cpp",
+      "sha256": "c34d95222b52ecbd0c91cb26f8ec5ad52c7605a1fc2b7a57d3fe31fbcff49574"
+    },
+    {
+      "path": "src/data/native/src/referenceimage.cpp",
+      "sha256": "6cd6d9b6aa525406d47581e0c6032e6c5b6b32182c8836e624e350846b1445a3"
+    },
+    {
+      "path": "src/data/native/src/webstorage.cpp",
+      "sha256": "30105738d5c46ad73790eaf8052a43e5007549b4018e090d6c5bc1774ba71a23"
+    },
+    {
+      "path": "src/document/native/bindings/calculation-bindings.cpp",
+      "sha256": "07a29c202ee4b599504dc3501161b62f9266e053a0f9696b3071614f5fcfcf1b"
+    },
+    {
+      "path": "src/document/native/bindings/place-bindings.cpp",
+      "sha256": "c0a6d3986f963a0ef52e9b9acd2edd9b5eaa8b0d7dc3db4051a88d28cf022eb3"
+    },
+    {
+      "path": "src/document/native/bindings/session-binding-boundary.h",
+      "sha256": "32ca6e358e7cf2df72c065801366eb9d2292785bff91358724e68570b9fc5e98"
+    },
+    {
+      "path": "src/document/native/bindings/session-bindings.cpp",
+      "sha256": "70c8389c509d3119fe67dea19b179f2a128a4a496326bc2432d324389f2a783f"
+    },
+    {
+      "path": "src/document/native/bindings/timeline-bindings.cpp",
+      "sha256": "fca688f58ae828ff5349a625249868b9fdf28c722995592f2b3688ab24c4bf07"
+    },
+    {
+      "path": "src/document/native/include/pandolab/document-session.h",
+      "sha256": "7fa7c8fe823612c13205e7410fbaefe7697abdf07d8d10c9cd25ae2effca5dd4"
+    },
+    {
+      "path": "src/document/native/include/pandolab/document.h",
+      "sha256": "8f019f6523603036618cd6fd5bb69fd0579e4e8a4eafc7a1a5d992f2a5468510"
+    },
+    {
+      "path": "src/document/native/include/pandolab/hydroviewport.h",
+      "sha256": "7c0a4e1d14faab9d83f47ede8509aefea6bbc4ed704b090aaaeacffaf9e089a2"
+    },
+    {
+      "path": "src/document/native/include/pandolab/placenames.h",
+      "sha256": "3dbb26b0544c2c84b890c0732c8eec0df6b20e16e4b60019859be318c5028f7b"
+    },
+    {
+      "path": "src/document/native/include/pandolab/presentation.h",
+      "sha256": "01988a7d0d477514a34a0b3e8678b3f6f9df9fbbb8c480b51b1513b22215f6bc"
+    },
+    {
+      "path": "src/document/native/include/pandolab/project.h",
+      "sha256": "fcf38ef7cf70333ee5d0867b6e033679a1026d2decf32c2ab67b997956df981a"
+    },
+    {
+      "path": "src/document/native/include/pandolab/selection.h",
+      "sha256": "20f716eb8efd2bbb648aa4113466768abc65be493f37b261b957f863ad2e116c"
+    },
+    {
+      "path": "src/document/native/include/pandolab/selectionref.h",
+      "sha256": "29615eeacb0ae1eaf1a9c7ea926481776ba9bc6faf98cb8131091c0baf921413"
+    },
+    {
+      "path": "src/document/native/include/pandolab/temporal.h",
+      "sha256": "99c498270586bb67b8cc8746d9229ba4efe7530ceebb4aa7d099df3b6af3084a"
+    },
+    {
+      "path": "src/document/native/include/pandolab/timeline-records.h",
+      "sha256": "86310c488feb625f79ed87e5b0f480075bccb7162596840e96209ffb3c738039"
+    },
+    {
+      "path": "src/document/native/include/pandolab/timeline-resolver.h",
+      "sha256": "2031fce1e73d1e8460574974863d950f8bcc45d16796d1c604afe32e6d75e3cf"
+    },
+    {
+      "path": "src/document/native/include/pandolab/timeline-storage.h",
+      "sha256": "090cce3d8cee0275d63ea26747ff7c59e79e64665c342dd6a2678f8cf04bfabf"
+    },
+    {
+      "path": "src/document/native/include/pandolab/webtext.h",
+      "sha256": "2071d345c583d15b59bf41997aad4801d01d3a65785d82e5e464a62077de2ad1"
+    },
+    {
+      "path": "src/document/native/src/content.cpp",
+      "sha256": "08a0475d9c2155584052476937ba8a370433bbcee9fcfc219dbd4f04f6c7a091"
+    },
+    {
+      "path": "src/document/native/src/document-session.cpp",
+      "sha256": "fa5ab98db4b995f274ee4ecdf17a83a3a7e927dc566c34c4663f3eed15ee06d6"
+    },
+    {
+      "path": "src/document/native/src/document.cpp",
+      "sha256": "5baf97712c7d7d8703ad94b1cf0101bd0e1c96a2ae7b7e7afd792405d75df4b7"
+    },
+    {
+      "path": "src/document/native/src/documentstate.h",
+      "sha256": "d088d395e68660d9d0dd9fd4f81b458e368d4298a2e95b5f4b6c2a0cb3db4b62"
+    },
+    {
+      "path": "src/document/native/src/hydroviewport.cpp",
+      "sha256": "669c494af7789cfeb4c619cf2acb096dc240d36d53a72c52e9d047df13634f87"
+    },
+    {
+      "path": "src/document/native/src/placenames.cpp",
+      "sha256": "5cfa04ad1581235a5c0eb3e8ab510626a97c6ccf96b031ecf72707b7f5d98d45"
+    },
+    {
+      "path": "src/document/native/src/presentation.cpp",
+      "sha256": "ab07275207075d723d4df98d89921f7407c726e42cf029b544e6dda001a3e16b"
+    },
+    {
+      "path": "src/document/native/src/project.cpp",
+      "sha256": "54e2c34f156fad6d027efd01c20bb88b5e0d9a64b7df99167bedb9e8e3935a03"
+    },
+    {
+      "path": "src/document/native/src/snapshot.cpp",
+      "sha256": "6acb3deab834362725441c2f0a710b1eea24a53e09d2e71a84a0e5eab80b231c"
+    },
+    {
+      "path": "src/document/native/src/temporal.cpp",
+      "sha256": "db89b74627ca1cfd2c7f3ba66fe1504773c5b67c7fbb9fef85702ee3199343bf"
+    },
+    {
+      "path": "src/document/native/src/timeline-records.cpp",
+      "sha256": "3642e34999c481d92e68193759443c3ad9a67b24319ffcc3d935c9b609868afc"
+    },
+    {
+      "path": "src/document/native/src/timeline-resolver.cpp",
+      "sha256": "0284521bfe03d0326dc1d1e713f84587f1d10c75ff39f2a7ecf60bafbe3ab3e4"
+    },
+    {
+      "path": "src/document/native/src/timeline-storage.cpp",
+      "sha256": "ee30f89ede6c56f3474b5333365a92055827101aa7f2dedb99bbc4fd963e0d1b"
+    },
+    {
+      "path": "src/document/native/src/webtext.cpp",
+      "sha256": "8c64c9b44e49fbab8e405eb559bd507cf926612dcc55bedfbc009cfa175032cc"
+    },
+    {
+      "path": "src/geometry/native/bindings/boundary-bindings.cpp",
+      "sha256": "cfb4eef8c3d9609ee1a965442c2dccbf58613f20cd195ec3a7c2cb82b8b2b39c"
+    },
+    {
+      "path": "src/geometry/native/bindings/polygon-bindings.cpp",
+      "sha256": "2483a89e86a38a65894159ee47249267fdfe8189683440510957d8b309ee6070"
+    },
+    {
+      "path": "src/geometry/native/bindings/reference-bindings.cpp",
+      "sha256": "22bc9d846d96513427711d5297550f1e54c35c5c974120b55738624c499cf405"
+    },
+    {
+      "path": "src/geometry/native/bindings/river-bindings.cpp",
+      "sha256": "5c1a4ab4641a795b0e2ced8ef463f2febb6bd8f72d59b21939fd460144d117a1"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/boundarychain.h",
+      "sha256": "c660f66984b6eaa4fd94b94c1e1b0de00630502b30351fd939dfb6d30ee2b28a"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/boundarycontact.h",
+      "sha256": "900e659a009e51a3f98749aa94148d30a0985b82073375339d6d38f00ae108dc"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/boundaryoverlap.h",
+      "sha256": "3ae88cfe3291360cb2c3b44f95faad596703d9596db1e2c783ce22c70893ad7d"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/boundarypacket.h",
+      "sha256": "cb45281e5c250a3b23e1508112187fec19b91f4d3d29408e90ac5400154df5fe"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/boundaryrefinement.h",
+      "sha256": "f5dab29a1d5465c66ebf0feb2720450918bf1e1964ff57f3a5ad1592b3ed07a9"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/boundarysplit.h",
+      "sha256": "f4d40ba33cfdbcdd21ae45882d052ed95aecc763b6a5932cca562a11e75545fd"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/countrycontact.h",
+      "sha256": "eb3f989a73f70793e566a52bcfd6c5a9cbf205a594f7ad1b4c7f43a9e1c08a3c"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/exactplanar.h",
+      "sha256": "79af62f18584571abc586f6b627e2e927c7355710ebcfed52226faf5086bcab5"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/geometry-types.h",
+      "sha256": "21ce278b4d2d03bac68ef351d68acd4bb505c26f38cf5eb956370933eef44b0b"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/geometryoperations.h",
+      "sha256": "de80859c11342d418d736d0d45b049ebe282faa7f3057200eb756ecc88c907e0"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/geometrypredicates.h",
+      "sha256": "0b7055c46c4967c76898996d072f0527f349a36c6809bcd5bb82b6ca89b10a44"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/geometryprovenance.h",
+      "sha256": "a3b409d6ad8803369777ff47af02804388973c8aa69d7ae517404e33399b3928"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/planargraph.h",
+      "sha256": "a512914ab609cf6bcf75b2f33dd71038d07381620647a0c4585b916b7219ebba"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/polygonclipping.h",
+      "sha256": "95eb0939974314fba572e086e1b5ca33643856e6f40517ca506fdc9234cbb0a5"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/polygonwrapping.h",
+      "sha256": "90fb690f8e2a9fd7cdb2c35ff283a92e00e3774b585be3b1e18f69b5d468daa9"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/referenceboundaries.h",
+      "sha256": "43c8aaefda46eddc4afdf53288df1e0d99069446631b49dd256b7607289edc05"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/referencetracing.h",
+      "sha256": "6d4ef824f0deb39b45a8634480fe68a492fa3d06374ce774c22dcf8acda4bded"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/riverpartition.h",
+      "sha256": "69fac62e3136df68022a53101e8219d118eb23e9b9eab09b5a5546d1c56000e1"
+    },
+    {
+      "path": "src/geometry/native/include/pandolab/sphericalpolygon.h",
+      "sha256": "47ee16913f5c9320f2d239c151dbccd08c46cd36d717cdda2d29576ad63c641d"
+    },
+    {
+      "path": "src/geometry/native/src/boundarychain.cpp",
+      "sha256": "60785527fba5ad71c525d09e987f509039a075de9d3b38b730e2d063bb0c91ca"
+    },
+    {
+      "path": "src/geometry/native/src/boundarycontact.cpp",
+      "sha256": "01a76e24d03ba1d97847f30d79c4ac34cc3e0794eb50eebfd99dc5c5961680c9"
+    },
+    {
+      "path": "src/geometry/native/src/boundaryoverlap.cpp",
+      "sha256": "91d7f55a904974cbfb79a695bb1f372ce7aa342c89c52c21cf8c009d4d3223dd"
+    },
+    {
+      "path": "src/geometry/native/src/boundarypacket.cpp",
+      "sha256": "f4ee49468ad900d09c81b6a29dedbc7ed3c1df452d081f76668c33231c93968c"
+    },
+    {
+      "path": "src/geometry/native/src/boundaryrefinement.cpp",
+      "sha256": "7d9cc27fae3dce6fe318e7257f7cd93c0ad709fad1d51b83cbbe73f8569b77e6"
+    },
+    {
+      "path": "src/geometry/native/src/boundarysplit.cpp",
+      "sha256": "d7fb948eb560a7b604263cf106b54faf089ee7863bff858d37c52f81b213d6f7"
+    },
+    {
+      "path": "src/geometry/native/src/countrycontact.cpp",
+      "sha256": "32c259f8a2076c1a6d425c3543a41bebc8cff0dfe2fc885c8fa0ade0e7827c97"
+    },
+    {
+      "path": "src/geometry/native/src/geometry-equality.cpp",
+      "sha256": "03c768e304a437872b072acd97c813496a245d141a67faf1ef3c86963a388ceb"
+    },
+    {
+      "path": "src/geometry/native/src/geometrypredicates.cpp",
+      "sha256": "a6ba643503b55a6f03d87f6ee2a54d14e6285138f2f833680540e8c46914b377"
+    },
+    {
+      "path": "src/geometry/native/src/geometryprovenance.cpp",
+      "sha256": "e7b1b9a71f9fd98124d15d7290240047519cbd071a054e9d893a382c1ad6fa90"
+    },
+    {
+      "path": "src/geometry/native/src/planargraph.cpp",
+      "sha256": "dca928a4a37eb64bfaef877e3ff451136c43d432758eaedabbbac22b508cb33b"
+    },
+    {
+      "path": "src/geometry/native/src/polygonclipping.cpp",
+      "sha256": "7f53af3c94be54c58aebdde398a02bb9fdf1d52721f7bc92570541c3a3db9f23"
+    },
+    {
+      "path": "src/geometry/native/src/polygonwrapping.cpp",
+      "sha256": "9222a1e708cfbfb3c6c59ef21d676c935faccd5b056dcfe79a1804cc6e3ada8f"
+    },
+    {
+      "path": "src/geometry/native/src/referenceboundaries.cpp",
+      "sha256": "32977dd5f6837e6b632657dc1d786298c9f83d321cd7d10c03ca943aaf4c4b58"
+    },
+    {
+      "path": "src/geometry/native/src/referencetracing.cpp",
+      "sha256": "9c5cf208286fa77044df2dc10de2688a144231cda83e43f6c3b1471fced98af4"
+    },
+    {
+      "path": "src/geometry/native/src/riverpartition.cpp",
+      "sha256": "7c90be42df4002d772c0f17dd302618e211a0d170f2d38b67a686d5841f58546"
+    },
+    {
+      "path": "src/geometry/native/src/sphericalpolygon.cpp",
+      "sha256": "eb7cab9a82647fe413441af469b29f61677df556e2e33d839512be3b26408884"
+    },
+    {
+      "path": "src/geometry/native/vendor/earcut/earcut.hpp",
+      "sha256": "3b838bc3f643d34ced850b6d53b19e2d9abdf6c2c067425b02868d131379b3cc"
+    },
+    {
+      "path": "src/map/native/include/pandolab/mapprojection.h",
+      "sha256": "f318ddc8160947a1bb9da7ba55672260dc1536d87156036a76c1ced4024bb8bd"
+    },
+    {
+      "path": "src/map/native/src/mapprojection.cpp",
+      "sha256": "a6c0ccb266d53afd4a2862909400cd43ee8961bd8041dd70240454deacab7aea"
+    },
+    {
+      "path": "src/rendering/native/bindings/mesh-bindings.cpp",
+      "sha256": "1e8fc04e6f6cc7c966467f5d99b5b950492ebfd654a64f7a65cc689d2ff6c92d"
+    },
+    {
+      "path": "src/rendering/native/include/pandolab/polygonmesh.h",
+      "sha256": "ebad1d662064d82a5efa09b3f9f21ebb1e16dc0b0701ea7759e5f516f5e46648"
+    },
+    {
+      "path": "src/rendering/native/src/polygonmesh.cpp",
+      "sha256": "530aab3198743024cc1304575845bcc08ba01137cd8541218b4799c3bc3154f4"
+    },
+    {
+      "path": "src/runtime/native/include/pandolab/version.h",
+      "sha256": "d91c4daa93bfb09487c4fd50fc86ae914e98e9c46c588a5cbdc414d810401b2c"
+    },
+    {
+      "path": "src/runtime/native/src/version.cpp.in",
+      "sha256": "c26eda28b41bfe926e4c03b103d38c9c8d9944d6f1c9dd1505d5811b85b97dc5"
+    },
+    {
+      "path": "tools/build/native/CMakeLists.txt",
+      "sha256": "2fcfe5769eee53574c70bbf593b2d22066927c8bdd00ed8c43a1872267c3a02e"
+    },
+    {
+      "path": "tools/build/native/core/CMakeLists.txt",
+      "sha256": "e7148e6cb48a90e65a896a06333bed34a884028c8a4ed51ab257e8a6361a1c80"
+    },
+    {
+      "path": "tools/build/native/wasm/CMakeLists.txt",
+      "sha256": "e99692d7c3494e4990e67ac068aeb2f51c0c33e0bfc92c669033c7f3606ab910"
+    }
+  ],
+  "assets": {
+    "js": {
+      "file": "pandolab-core.js",
+      "sha256": "32a9dc338885da43abf04296a762773cc355562ad57c58dd465eb3b1d0066003"
+    },
+    "wasm": {
+      "file": "pandolab-core.wasm",
+      "sha256": "bc507312035666ad8c1556cf28bda0b3fd1d53fd3c3afe1ed46987aef1516d34"
+    }
+  }
+}

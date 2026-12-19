@@ -1,0 +1,109 @@
+// Pure schema and URL contract for immutable built-in world geometry assets.
+export const WORLD_BUNDLE_SCHEMA = 'pandolab-world-bundle';
+const WORLD_BUNDLE_FORMAT = 1;
+const HEX_256 = /^[0-9a-f]{64}$/;
+export const WORLD_BUNDLE_ROLES = Object.freeze({
+  canonicalCountryPacket: ['countries-canonical', '.pcg.gz', 'gzip'],
+  canonicalMesh: ['world-mesh', '.bin.gz', 'gzip'],
+  labelAnchors: ['country-label-anchors', '.json', 'identity'],
+});
+const ROLES = WORLD_BUNDLE_ROLES;
+
+export function contentAddress(role, digest) {
+  const parts = ROLES[role];
+  if (!parts || !HEX_256.test(String(digest))) throw new Error(`Invalid world asset identity: ${role}`);
+  return `world/objects/${parts[0]}-sha256-${digest}${parts[1]}`;
+}
+
+function validRelativePath(path) {
+  return typeof path === 'string' && path.length > 0 && !path.startsWith('/')
+    && !path.includes('\\') && !path.includes('?') && !path.includes('#')
+    && !path.includes('%') && !path.includes('\0')
+    && path.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
+export function canonicalSharedBoundaryPath(sharedBoundaries) {
+  const name = sharedBoundaries?.canonical;
+  if (name === undefined) return null;
+  if (!validRelativePath(name) || !/^countries-canonical-shared-v[0-9]+\.[0-9]+\.[0-9]+\.json\.gz$/.test(name)) {
+    throw new Error('세계지도 canonical 공유 국경선 경로가 올바르지 않습니다.');
+  }
+  return name;
+}
+
+// A display-only scoped correction retains its baseline derivation explicitly.
+// Evidence is verified by the archive producer; runtime receives hashes, never private report URLs.
+export const MINOR_OUTLYING_ISLAND_FEATURE_IDS=Object.freeze(['XBK','XHO','XJA','XJV','XKR','XMW','XNV','XPL','XWK']);
+export const INDEPENDENT_WORLD_RETIREMENT_IDS=Object.freeze({
+ 'cyprus-buffer-zone-retirement':'CNM',
+ 'southern-patagonia-icefield-retirement':'SPI',
+});
+
+export function validateScopedRetirementDerivation(derivation) {
+  // Current canonical-only manifests carry counts but no preview/retirement marker.
+  if(derivation?.preview===undefined&&derivation?.scopedRetirement===undefined
+    &&Number.isInteger(derivation?.coordinateCount)&&derivation.coordinateCount>0
+    &&Number.isInteger(derivation?.meshAlgorithmRevision)&&derivation.meshAlgorithmRevision>0)return false;
+  if(derivation?.preview==='canonical-topology-simplified') {
+    if(derivation.scopedRetirement!==undefined)throw new Error('Unexpected scoped retirement proof');
+    return false;
+  }
+  const proof=derivation?.scopedRetirement;
+  const exact=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  const split=exact(proof?.retiredIds,['UMI'])&&exact(proof?.recipientIds,MINOR_OUTLYING_ISLAND_FEATURE_IDS);
+  const direct=exact(proof?.retiredIds,['CLP',...MINOR_OUTLYING_ISLAND_FEATURE_IDS])&&exact(proof?.recipientIds,['FRA','USA']);
+  const independent=Object.values(INDEPENDENT_WORLD_RETIREMENT_IDS).some(id=>exact(proof?.retiredIds,[id]))&&exact(proof?.recipientIds,[]);
+  if(derivation?.preview!=='scoped-retirement-patch'||proof?.schemaVersion!==1
+    ||!exact(Object.keys(proof||{}).sort(),['baselinePreview','baselineWorldSha256','detachedCaches','layerPreimages','patchReceiptSha256','recipientIds','retiredIds','schemaVersion'])
+    ||proof.baselinePreview!==((split||independent||direct)?'scoped-retirement-patch':'canonical-topology-simplified')
+    ||!HEX_256.test(proof.baselineWorldSha256)||!HEX_256.test(proof.patchReceiptSha256)
+    ||!(split||independent||direct||exact(proof.retiredIds,['KAB','BJN','SER','PGA'])&&exact(proof.recipientIds,['KAZ','COL','VNM','PHL','CHN','TWN'])
+      ||exact(proof.retiredIds,['BJN','SER','PGA'])&&exact(proof.recipientIds,['COL']))
+    ||!exact(proof.detachedCaches,['preparedCountryScene','sharedBoundaries'])
+    ||!exact(Object.keys(proof.layerPreimages||{}).sort(),['currentworld','pcg','preview'])
+    ||!Object.values(proof.layerPreimages).every(v=>HEX_256.test(v)))
+    throw new Error('Invalid scoped world retirement derivation');
+  return true;
+}
+export function validateWorldBundle(bundle) {
+  const scopedRetirement=validateScopedRetirementDerivation(bundle?.derivation);
+  if (bundle?.schema !== WORLD_BUNDLE_SCHEMA || bundle.schemaVersion !== WORLD_BUNDLE_FORMAT) {
+    throw new Error('지원하지 않는 세계지도 데이터 매니페스트입니다.');
+  }
+  if (!HEX_256.test(bundle.source?.sha256) || !Number.isSafeInteger(bundle.source?.countryCount)
+    || bundle.source.countryCount <= 0
+    || !validRelativePath(bundle.source?.url) || !bundle.defaultClassification?.countries
+    || !Number.isInteger(bundle.derivation?.coordinateCount)
+    || !Number.isInteger(bundle.derivation?.meshAlgorithmRevision)) {
+    throw new Error('세계지도 정본·생성 정보가 올바르지 않습니다.');
+  }
+  if(scopedRetirement&&(bundle.assets?.preparedCountryScene||Object.keys(bundle.compatibility?.sharedBoundaries||{}).length))throw new Error('Scoped retirement caches must be detached');
+  const assets = {};
+  for (const [role, [name, ext, encoding]] of Object.entries(ROLES)) {
+    const asset = bundle.assets?.[role];
+    if (!asset || !HEX_256.test(asset.sha256)
+      || asset.url !== `world/objects/${name}-sha256-${asset.sha256}${ext}`
+      || asset.encoding !== encoding
+      || !Number.isSafeInteger(asset.compressedBytes) || asset.compressedBytes <= 0
+      || !Number.isSafeInteger(asset.decodedBytes) || asset.decodedBytes <= 0) {
+      throw new Error(`세계지도 ${role}의 내용 주소·크기·압축 정보가 올바르지 않습니다.`);
+    }
+    if (role === 'canonicalMesh' || role === 'canonicalCountryPacket') {
+      if (!Array.isArray(asset.header) || asset.header.length < 8
+        || asset.header.some(n => !Number.isSafeInteger(n) || n < 0)
+        || asset.decodedBytes < asset.header.length * 4) {
+        throw new Error(`세계지도 ${role} 바이너리 헤더가 올바르지 않습니다.`);
+      }
+    }
+    assets[role] = Object.freeze({ ...asset });
+  }
+  canonicalSharedBoundaryPath(bundle.compatibility?.sharedBoundaries);
+  return Object.freeze({
+    schema: WORLD_BUNDLE_SCHEMA,
+    schemaVersion: WORLD_BUNDLE_FORMAT,
+    sourceSha256: bundle.source.sha256,
+    countryCount: bundle.source.countryCount,
+    defaultClassification: bundle.defaultClassification,
+    assets: Object.freeze(assets),
+  });
+}

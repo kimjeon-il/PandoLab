@@ -1,0 +1,1862 @@
+import {test,expect} from '@playwright/test';
+
+import {readFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {gunzipSync} from 'node:zlib';
+import {builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
+import {decodeBoundaryArcPack,restoreBoundaryGeometry} from '../../src/data/builtin-boundary-arcs.js';
+import {decodeGlobeHistoryList,globeHistoryMonthKey} from '../../src/rendering/globe-history-index.js';
+
+import {HYDRO_DATA_VERSION} from '../../src/data/physical-layer-service.js';
+// Expected approved colors for these geographic regression samples.
+const expectedCountryColors = {FRA:'#4993ff',CHL:'#ca828b',FJI:'#5aaad2',KOR:'#003478',VAT:'#c1ab08',KAZ:'#6eaab2',UKR:'#005ab9'};
+
+// The globe displays 75% of the country color over neutral land in sRGB.
+const globeCountryRgb=code=>expectedCountryColors[code].slice(1).match(/../g)
+  .map(value=>Math.round(parseInt(value,16)*.75+0xf1*.25));
+const globeCountryHex=code=>'#'+globeCountryRgb(code).map(v=>v.toString(16).padStart(2,'0')).join('');
+
+// Only accepted frames can certify a camera jump, timeline change or screen sample.
+// The host's current camera may already have changed while the canvas still shows the old frame.
+function readPresentedFrame({month=null,camera=null,afterFrame=null,coordinate=null,coordinates=null,settled=false}={}){
+  const viewer=window.__PANDOLAB_VIEWER__,stats=viewer?.rendererStats(),host=window.__PANDOLAB_MAP_HOST__;
+  const status=document.querySelector('#viewerStatus'),frame=stats?.presentedFrame;
+  const current=host?.getViewState({withGeographicBounds:false}),cursor=viewer?.documentState()?.timelineCursor;
+  const sameCamera=(a,b)=>Boolean(a&&b&&['projection','zoom','bearing','pitch','roll'].every(key=>a[key]===b[key])
+    &&a.center?.length===2&&b.center?.length===2&&a.center.every((value,index)=>value===b.center[index]));
+  const checks={
+    initialMapPresented:Boolean(viewer?.initialMapPresented()),
+    rendererMapReady:Boolean(stats?.mapReadiness?.mapReady),
+    projectNotBlocked:!stats?.projectRenderBlocked&&!stats?.webglContextLost,
+    viewerStatusReady:status?.dataset.ready==='true',
+    acceptedFrame:Boolean(frame&&frame.frameId>0&&frame.generation===stats.generation&&stats.displayedRevision>0
+      &&stats.certifiedRevision===stats.displayedRevision&&!stats.temporalPresentationPending),
+    currentMonth:Boolean(frame&&cursor&&frame.month===cursor),
+    currentCamera:sameCamera(frame?.camera,current?.camera),
+    currentLayout:Boolean(frame&&current&&frame.size.width===current.size.width&&frame.size.height===current.size.height&&frame.dpr===current.dpr),
+    requestedMonth:month===null||frame?.month===month,
+    requestedCamera:camera===null||sameCamera(frame?.camera,camera),
+    newerFrame:afterFrame===null||frame?.frameId>afterFrame,
+    movementSettled:!settled||stats?.moving===false,
+  };
+  let point=null,points=null,rect=null;
+  const targets=coordinates??(coordinate!==null?[coordinate]:null);
+  if(targets!==null){
+    const bounds=document.querySelector('#map canvas')?.getBoundingClientRect();
+    if(bounds)rect={x:bounds.x,y:bounds.y,width:bounds.width,height:bounds.height};
+    if(Object.values(checks).every(Boolean)){points=targets.map(target=>host.project(target));point=points[0]??null;}
+    checks.projectedCoordinate=Boolean(rect&&points?.length===targets.length&&points.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)
+      &&p[0]>=0&&p[0]<rect.width&&p[1]>=0&&p[1]<rect.height));
+  }
+  return {blockers:Object.keys(checks).filter(key=>!checks[key]),frame:frame??null,point,points,rect,
+    unexpectedInput:window.__pandoFrameProbe?.unexpectedInput?.()??null,requestedCamera:camera,currentCamera:current?.camera??null,
+    rendererStatus:stats?.mapReadiness?.status??null,errorMessage:stats?.errorMessage??null,
+    webglContextLost:stats?.webglContextLost??null,sourceRevision:stats?.sourceRevision??null,
+    displayedRevision:stats?.displayedRevision??null,viewerStatus:status?.textContent??null,loadingKind:status?.dataset.loadingKind??null,geometryLod:stats?.geometryLod??null,navigation:stats?.navigation??null,
+    pending:{loads:stats?.loadGate?.queued??0,worker:stats?.workScheduler?.queued??0,reservedBytes:stats?.loadGate?.reservedBytes??0,gpu:stats?.gpuFrame?.deferred??null},
+    pressure:stats?.geometryPressureRecovery??null,viewportError:stats?.viewportError??null};
+}
+
+async function ready(page,stage='map presentation',expected={}){
+  const started=performance.now();let lastBlockers='',lastLogAt=-Infinity;
+  await expect.poll(async()=>{
+    const sample=await page.evaluate(readPresentedFrame,expected);
+    if(sample.unexpectedInput)throw Error('Unexpected input during Viewer readiness: '+JSON.stringify(sample.unexpectedInput));
+    const now=performance.now(),elapsedMs=Math.round(now-started);
+    if(!sample.blockers.length){
+      console.log('[viewer-ready]',JSON.stringify({stage,elapsedMs,result:'ready',frameId:sample.frame.frameId}));
+      return true;
+    }
+    const key=JSON.stringify([sample.blockers,sample.rendererStatus,sample.errorMessage]);
+    if(key!==lastBlockers||now-lastLogAt>=10_000){
+      console.log('[viewer-ready]',JSON.stringify({stage,elapsedMs,...sample}));
+      lastBlockers=key;lastLogAt=now;
+    }
+    return false;
+  },{timeout:90_000,message:'Viewer not ready: '+stage}).toBe(true);
+}
+
+async function goToCoordinate(page,center,zoom){
+  const target=await page.evaluate(({center,zoom})=>{
+    const host=window.__PANDOLAB_MAP_HOST__,before=window.__PANDOLAB_VIEWER__.rendererStats().frameId;
+    host.setViewState({projection:'globe',view:{center,zoom}});
+    return {camera:host.getViewState({withGeographicBounds:false}).camera,afterFrame:before??null};
+  },{center,zoom});
+  await ready(page,'camera '+center.join(',')+' at zoom '+zoom,target);
+}
+
+async function clickGeographicPoint(page,coordinate,expected={}){
+  let sample;
+  await expect.poll(async()=>{
+    sample=await page.evaluate(readPresentedFrame,{...expected,coordinate,settled:true});
+    return sample.blockers;
+  },{message:'Geographic click target not presented: '+coordinate.join(',')}).toEqual([]);
+  await page.mouse.click(sample.rect.x+sample.point[0],sample.rect.y+sample.point[1]);
+}
+
+// Sample the projected coordinate of an accepted frame, not the physical
+// canvas midpoint (the camera's safe insets shift that midpoint). A patch
+// detects territorial fill independently of thin labels/strokes.
+async function readGeographicSamples(page,coordinates,radius=0){
+  const before=await page.evaluate(readPresentedFrame,{coordinates});
+  if(before.blockers.length)return null;
+  const png=await page.locator('#map canvas:not([data-globe-preserved-frame])').screenshot({scale:'device'});
+  const after=await page.evaluate(readPresentedFrame,{coordinates});
+  if(after.blockers.length||before.frame.generation!==after.frame.generation
+    ||before.frame.viewRevision!==after.frame.viewRevision||before.frame.month!==after.frame.month
+    ||JSON.stringify(before.points)!==JSON.stringify(after.points)
+    ||before.rect.width!==after.rect.width||before.rect.height!==after.rect.height)return null;
+  return readCanvasSamples(page,png,before.points,before.rect,radius);
+}
+
+function readCanvasSamples(page,png,points,{width,height},radius=0){
+  return page.evaluate(async({encoded,points,width,height,radius})=>{
+    const image=await createImageBitmap(new Blob([Uint8Array.from(atob(encoded),char=>char.charCodeAt(0))]));
+    const size=2*radius+1,ctx=new OffscreenCanvas(size,size).getContext('2d',{willReadFrequently:true});
+    try{
+      return points.map(point=>{
+        const x=Math.floor(point[0]*image.width/width),y=Math.floor(point[1]*image.height/height);
+        if(x-radius<0||y-radius<0||x+radius>=image.width||y+radius>=image.height)return null;
+        ctx.drawImage(image,x-radius,y-radius,size,size,0,0,size,size);
+        const pixels=ctx.getImageData(0,0,size,size).data,result=[];
+        for(let i=0;i<pixels.length;i+=4)result.push([pixels[i],pixels[i+1],pixels[i+2]]);
+        return result;
+      });
+    }finally{image.close();}
+  },{encoded:png.toString('base64'),points,width,height,radius});
+}
+async function readGeographicPixel(page,coordinate){
+  return (await readGeographicSamples(page,[coordinate]))?.[0]?.[0]??null;
+}
+const rgbError=(pixel,expected)=>Math.max(...pixel.map((value,i)=>Math.abs(value-expected[i])));
+function matchingPatchFraction(patch,expected,tolerance=2){
+  return patch?patch.filter(pixel=>rgbError(pixel,expected)<=tolerance).length/patch.length:0;
+}
+
+async function open(page,query=''){
+  const health=await page.request.get('./__shell/health');
+  if(health.ok()&&health.headers()['content-type']?.includes('application/json')){
+    const status=await health.json();
+    if(status.executionMode==='development')expect(status.error,'development source must build before workflow verification').toBeNull();
+  }
+  page.on('pageerror',error=>console.error('Viewer page error:',error));
+  page.on('console',message=>{if(message.type()==='error')console.error('Viewer error:',message.text());});
+  await page.goto('./?debug=1'+query,{waitUntil:'domcontentloaded'});
+  await ready(page,'initial map');
+  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.visibleTerritorialCount())).toBeGreaterThan(0);
+}
+
+const camera=page=>page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.getViewState());
+
+test('debug history shows dated shapes and opens the matching month on the globe',async({page})=>{
+  const requests=[];
+  page.on('request',request=>{if(request.url().includes('/inspection/'))requests.push(request.url());});
+  const inspectorModules=[];
+  page.on('request',request=>{
+    if (/\/viewer-(inspector-controller|review-panel|history-shapes)\.js\b/.test(request.url()))inspectorModules.push(request.url());
+  });
+  await page.goto('./?inspect=1');
+  await expect(page.locator('#viewerStatus')).toHaveAttribute('data-ready','true');
+  await page.keyboard.press('Control+Shift+Period');
+  await expect(page.locator('#reviewPanelBtn')).toBeHidden();
+  await expect(page.locator('#reviewPanel')).toBeHidden();
+  expect(inspectorModules).toEqual([]);
+  expect(requests).toEqual([]);
+  await open(page);
+  expect(requests).toEqual([]);
+  const month=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.documentState().timelineCursor);
+  await goToCoordinate(page,[19.06,47.50],4.5);
+  await clickGeographicPoint(page,[19.06,47.50]);
+  await expect(page.getByRole('tab',{name:'역사 형상'})).toHaveAttribute('aria-selected','true');
+  const event=page.getByRole('button',{name:'1918-10-29 ~ 1918-10-30'});
+  await event.scrollIntoViewIfNeeded();
+  await expect(event.locator('..').locator('canvas')).toHaveAttribute('aria-label',/1918-10-29 ·/);
+  await event.click();
+  await expect(page.getByLabel('비교 날짜')).toHaveValue('1918-10-29');
+  await expect(page.locator('#reviewHistoryMapNote')).toContainText('월말은 이 카드와 형상이 다릅니다.');
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.documentState().timelineCursor)).toBe(month);
+  await page.getByRole('button',{name:'본 지도에서 보기'}).click();
+  await ready(page,'history preview month',{month:'1918-10'});
+});
+
+test('Viewer startup uses canonical geometry on the same canvas and retains camera navigation', async ({page})=>{
+ // The first frame uses the existing budgeted 1x1 upload path, with no
+ // offscreen rendering of a complete map.
+ await page.addInitScript(()=>{
+  const prototype=window.WebGL2RenderingContext.prototype,targets=new WeakMap(),viewports=new WeakMap();
+  window.__pandoUnexpectedOffscreenDraws=[];
+  window.__pandoStartupUpload=false;
+  const viewport=prototype.viewport;
+  prototype.viewport=function(x,y,w,h){viewports.set(this,[w,h]);return viewport.call(this,x,y,w,h);};
+  const bind=prototype.bindFramebuffer;
+  prototype.bindFramebuffer=function(target,buffer){
+   if(target===this.FRAMEBUFFER||target===this.DRAW_FRAMEBUFFER)targets.set(this,buffer);
+   return bind.call(this,target,buffer);
+  };
+  for(const method of ['drawArrays','drawElements','drawArraysInstanced','drawElementsInstanced','drawRangeElements']){
+   const draw=prototype[method];if(typeof draw!=='function')continue;
+   prototype[method]=function(...args){
+    if(this.canvas?.closest?.('#map')&&targets.get(this)){
+     const [w,h]=viewports.get(this)??[];
+     const count=method==='drawRangeElements'?args[3]:method.startsWith('drawArrays')?args[2]:args[1];
+     const instances=method.endsWith('Instanced')?args.at(-1):1;
+     if(w!==1||h!==1||count>3||instances>1)
+      window.__pandoUnexpectedOffscreenDraws.push({method,w,h,count,instances});
+     else if(this.canvas.style.opacity==='0')window.__pandoStartupUpload=true;
+    }
+    return draw.apply(this,args);
+   };
+  }
+ });
+ let release,seenRequest;
+ const pending=new Promise(resolve=>{release=resolve;});
+ const requested=new Promise(resolve=>{seenRequest=resolve;});
+ const countryRelease=Promise.withResolvers();
+ let heldCountry=false;
+ const gridRelease=Promise.withResolvers();
+ let gridHeld=false;
+ const catalogPacks=new Set();
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await page.route('**/assets/data/globe-preview/**',async route=>{
+  seenRequest();await pending;
+  const path=new URL(route.request().url()).pathname;
+  if(path.includes('/globe-preview/catalog/packs/'))catalogPacks.add(path);
+  if(!heldCountry&&path.includes('/globe-preview/countries/')){
+   heldCountry=true;await countryRelease.promise;
+  }
+  if(/\/globe-preview\/sha256-[\da-f]+\.bin\.gz$/.test(path)){
+   const grid=await page.evaluate(()=>window.PANDOLAB_BUILD_META.globePreview.graticule.url);
+   if(path.endsWith('/'+grid)){gridHeld=true;await gridRelease.promise;}
+  }
+  await route.continue();
+ });
+ const canvas=page.locator('#map canvas');
+ const loading=page.getByRole('status').filter({hasText:'지도 불러오는 중…'});
+ const initialFrame=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__?.rendererStats().initialGlobeFrame??null);
+ let node,loadingCamera;
+ try{
+  await page.goto('./?debug=1',{waitUntil:'domcontentloaded'});
+  const preloads=await page.locator('link[rel="modulepreload"]').evaluateAll(links=>links.map(link=>link.getAttribute('href')));
+  expect(preloads.some(path=>/\/viewer-composition\.js\?v=/.test(path))).toBe(true);
+  expect(preloads).toContain('assets/vendor/three/three.module.js');
+  await expect(canvas).toBeVisible();
+  await requested;
+  await expect(page.locator('#mapSkeleton')).toHaveCount(0);
+  node=await canvas.elementHandle();
+  // No substitute geographic image may appear before the real packets arrive.
+  // The single input canvas remains mounted, but its unpainted WebGL
+  // buffer must not cover the white map stage.
+  await expect(canvas).toHaveCSS('opacity','0');
+  await expect(page.locator('#map')).toHaveCSS('background-color','rgb(255, 255, 255)');
+  expect(await initialFrame()).toBeNull();
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.initialMapPresented())).toBe(false);
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().certifiedRevision)).toBeNull();
+  // Hold mandatory data beyond the ordinary toast's maximum lifetime.
+  await page.waitForTimeout(5200);
+  await expect(loading).toBeVisible({timeout:1000});
+  const position=await canvas.boundingBox(),x=position.x+position.width*.5,y=position.y+position.height*.45;
+  const original=(await camera(page)).camera;
+  await page.mouse.move(x,y);
+  await page.mouse.down();
+  await page.mouse.move(x+32,y,{steps:4});
+  await page.mouse.up();
+  // Until the first real land draw, the canvas cannot move invisibly.
+  expect((await camera(page)).camera.center).toEqual(original.center);
+  release();
+  await expect.poll(()=>heldCountry,{timeout:30000}).toBe(true);
+  await expect.poll(async()=>(await initialFrame())?.submittedTriangles,{timeout:30000}).toBeGreaterThan(0);
+  await expect(loading).toBeVisible();
+  await page.mouse.move(x,y);await page.mouse.down();
+  await page.mouse.move(x+32,y,{steps:4});await page.mouse.up();
+  await expect.poll(async()=>(await initialFrame())?.camera.center).not.toEqual(original.center);
+  loadingCamera=(await camera(page)).camera;
+  await expect.poll(async()=>(await initialFrame())?.camera).toEqual(loadingCamera);
+ }finally{release();countryRelease.resolve();}
+ try{
+  await ready(page,'canonical startup globe with graticule response held',{camera:loadingCamera,settled:true});
+  await expect.poll(()=>gridHeld).toBe(true);
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().spatialRendering.graticuleDrawCalls??0)).toBe(0);
+ }finally{gridRelease.resolve();}
+ await expect(canvas).toBeVisible();
+ await expect(canvas).toHaveCSS('opacity','1');
+ await expect(loading).toBeHidden();
+ expect(catalogPacks.size).toBeGreaterThan(0);
+ expect(await page.evaluate(()=>window.__pandoStartupUpload)).toBe(true);
+ expect(await node.evaluate(element=>element===document.querySelector('#map canvas'))).toBe(true);
+ await expect(page.locator('#viewer')).toHaveAttribute('data-initial-loading','false');
+ const draft=await initialFrame();
+ expect(draft?.phase).toBe('globe');
+ const {presentedFrame:actual,navigationWorld}=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats());
+ expect(navigationWorld.gpuReady).toBe(true);
+ expect(navigationWorld.readyAt).toBeLessThanOrEqual(navigationWorld.firstMapAt);
+ expect(draft.camera).toEqual(actual.camera);
+ expect(draft.size).toEqual(actual.size);
+ expect(draft.submittedTriangles).toBeGreaterThan(0);
+ expect(draft.graticuleDrawCalls).toBe(0);
+ // The user's grid preference is unchanged; the real layer appears
+ // after publication without being a dependency of the first globe.
+ await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().spatialRendering?.graticuleDrawCalls??0)).toBeGreaterThan(0);
+ expect(draft.lod).toBe(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryLod.displayed));
+ // The physical context must survive repeated frames after GPU activation.
+ // In particular, a frame that reuses an already active context must not
+ // reference the next-context local variables before their declaration.
+ for(let i=0;i<3;i++){
+  const previous=await page.evaluate(()=>{
+   const frame=window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame;
+   window.__PANDOLAB_MAP_HOST__.requestRepaint('physical-context-reuse');
+   return frame.frameId;
+  });
+  await ready(page,'active physical context reuse '+i,{afterFrame:previous,settled:true});
+ }
+ const beforeNavigation=(await camera(page)).camera;
+ const rect=await canvas.boundingBox();
+ await page.mouse.move(rect.x+rect.width*.5,rect.y+rect.height*.45);
+ await page.mouse.down();await page.mouse.move(rect.x+rect.width*.5+40,rect.y+rect.height*.45,{steps:4});await page.mouse.up();
+ await expect.poll(async()=>(await camera(page)).camera.center).not.toEqual(beforeNavigation.center);
+ await ready(page,'post-startup camera navigation',{settled:true});
+ await expect(page.locator('#actionStatus.ui-snackbar')).toBeHidden();
+ expect(await page.evaluate(()=>window.__pandoUnexpectedOffscreenDraws)).toEqual([]);
+});
+
+test('Three globe keeps its map ready and reuses loaded spatial chunks while navigating', async ({ browser, baseURL }) => {
+ const context = await browser.newContext({ baseURL, viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1.5 });
+ try {
+  const page = await context.newPage();
+  page.on('pageerror', error => console.error('Three globe page error:', error));
+  page.on('console', message => { if (message.type() === 'error') console.error('Three globe error:', message.text()); });
+  await page.addInitScript(() => {
+   localStorage.setItem('pandolab-user-preferences',JSON.stringify({version:2,selection:{color:'#ff00fd',fillStrength:0}}));
+   const prototype = window.WebGL2RenderingContext.prototype;
+   window.globeBufferWrites = 0;
+   for (const method of ['bufferData', 'bufferSubData']) {
+    const original = prototype[method];
+    prototype[method] = function (...args) {
+     window.globeBufferWrites++;
+     return original.apply(this, args);
+    };
+   }
+  });
+  await page.route('**/three-camera-fixture', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+  await page.goto('./three-camera-fixture');
+  const saved = { projection: 'globe', center: [3.12, 45.78], zoom: 2.75, bearing: 18, pitch: 0, roll: 0 };
+  await page.evaluate(async view => {
+   const { createBrowserProjectStorage } = await import(new URL('./assets/js/modules/browser-project-storage.js', location.href).href);
+   const storage = createBrowserProjectStorage({ productMode: 'viewer', indexedDB,
+    databaseName: 'pandolab-viewer', storeName: 'views', viewKey: 'active-view' });
+   await storage.writeCamera('default-world', view);
+  }, saved);
+  const assetRequests = [];
+  page.on('request', request => assetRequests.push(new URL(request.url()).pathname));
+  const isBase = path => /\/globe-preview\/(countries|paths)\//.test(path);
+  const baseRequests = () => assetRequests.filter(isBase);
+  const completedBaseRequests = [];
+  page.on('requestfinished', request => {
+   const path = new URL(request.url()).pathname;
+   if (isBase(path)) completedBaseRequests.push(path);
+  });
+  const expectNoDuplicateBaseRequests = () => expect(completedBaseRequests).toHaveLength(new Set(completedBaseRequests).size);
+  await page.goto('./?debug=1');
+  await expect(page.locator('#viewerStatus')).toHaveAttribute('data-ready', 'true', { timeout: 90_000 });
+  await expect(page.locator('#map canvas')).toHaveCount(1);
+  const canvas = page.locator('#map canvas');
+  const box = await canvas.boundingBox();
+  expect(await canvas.evaluate(element => element.width)).toBe(Math.floor(box.width * 1.5));
+  expect((await camera(page)).camera).toEqual(saved);
+  const scene = await page.evaluate(() => ({
+   prepared: window.__PANDOLAB_VIEWER__.rendererStats().countrySlotCount,
+   month: window.__PANDOLAB_VIEWER__.builtinMonth().month,
+   expectedMonth: window.PANDOLAB_BUILD_META.globePreview.physicalMonth,
+   owner: window.__PANDOLAB_VIEWER__.visibleTerritorialCount(),
+   drawCalls: window.__PANDOLAB_VIEWER__.rendererStats().drawCalls,
+   firstPublishedAt: window.__PANDOLAB_VIEWER__.rendererStats().performance.firstPublishedAt,
+   labels: window.__PANDOLAB_VIEWER__.rendererStats().countryLabelCount,
+   atlasEntries: window.__PANDOLAB_VIEWER__.rendererStats().labelAtlasEntries,
+  }));
+  expect(scene.prepared).toBeGreaterThan(0);
+  expect(scene.month).toBe(scene.expectedMonth);
+  expect(scene.owner).toBeGreaterThan(0);
+  expect(scene.drawCalls).toBeGreaterThan(0);
+  expect(scene.firstPublishedAt).toBeGreaterThan(0);
+  expect(scene.labels).toBe(0);
+  expect(scene.atlasEntries).toBe(0);
+  const before = await canvas.screenshot();
+  const middlePixel = await page.evaluate(async encoded => {
+   const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(encoded), char => char.charCodeAt(0))]));
+   const pixel = new OffscreenCanvas(1, 1).getContext('2d');
+   pixel.drawImage(bitmap, Math.floor(bitmap.width / 2), Math.floor(bitmap.height / 2), 1, 1, 0, 0, 1, 1);
+   bitmap.close();
+   return Array.from(pixel.getImageData(0, 0, 1, 1).data).slice(0, 3);
+  }, before.toString('base64'));
+  const expected = globeCountryRgb('FRA');
+  expect(Math.max(...middlePixel.map((value, i) => Math.abs(value - expected[i])))).toBeLessThanOrEqual(1);
+  const samplePerformance = async(stage) => {
+   const metrics = await page.evaluate(() => {
+    const stats = window.__PANDOLAB_VIEWER__.rendererStats(), canvas = document.querySelector('#map canvas');
+    const gl = canvas.getContext('webgl2'), debug = gl.getExtension('WEBGL_debug_renderer_info');
+    return {source:window.PANDOLAB_BUILD_META.sourceCommit??null, data:window.PANDOLAB_BUILD_META.dataRevision,
+     dpr:window.devicePixelRatio, width:canvas.width,height:canvas.height,renderer:debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER),
+     drawCount:stats.drawCount,drawCalls:stats.drawCalls,gpuObjects:stats.residentCache?.gpuObjects??null,firstPublishedAt:stats.performance.firstPublishedAt,
+     phases:stats.performance.phases,spatial:stats.spatialRendering,residency:stats.residency,
+     loadPipeline:stats.loadGate?{networkActive:stats.loadGate.active,networkQueued:stats.loadGate.queued,
+      networkPeakActive:stats.loadGate.peakActive,networkHandoffs:stats.loadGate.handoffs,
+      reservedBytes:stats.loadGate.reservedBytes,peakReservedBytes:stats.loadGate.peakBytes}:null,
+     packetWorker:stats.packetWorker?{decodeBatches:stats.packetWorker.decodeBatches,decodeBatchPackets:stats.packetWorker.decodeBatchPackets,
+      spatialIndexedPackets:stats.packetWorker.spatialIndexedPackets,decodeBatcher:stats.packetWorker.decodeBatcher}:null,
+     meshLedger:stats.residentCache?.meshLedger??null,labelLedger:stats.labelAtlas?.pageLedger??null,
+     bufferWrites:window.globeBufferWrites};
+   });
+   console.log('[viewer-performance]',JSON.stringify({stage,...metrics}));
+   return metrics;
+  };
+  await samplePerformance('startup');
+  const writes = await page.evaluate(() => window.globeBufferWrites);
+  const startupRequests = baseRequests();
+  expect(assetRequests.filter(path=>path.includes('/pick/'))).toEqual([]);
+  const landSources = await page.evaluate(async () => {
+   const meta = window.PANDOLAB_BUILD_META;
+   const catalog = await fetch(meta.projectCatalogs.physicalLand.catalog).then(response => response.json());
+   return [catalog.asset, catalog.modernCoast?.asset]
+    .filter(Boolean).map(asset => new URL(asset.url, location.href).pathname);
+  });
+  expect(assetRequests.filter(path => landSources.includes(path))).toEqual([]);
+  expect(startupRequests.some(path=>path.includes('/countries/'))).toBe(true);
+  expect(startupRequests.length).toBeLessThan(await page.evaluate(()=>{
+   const spec = window.PANDOLAB_BUILD_META.globePreview;
+   return spec.territorialCatalog.counts.country + spec.territorialCatalog.counts.border;
+  }));
+  expectNoDuplicateBaseRequests();
+  expect(writes).toBeGreaterThan(0);
+  const pathCount=()=>assetRequests.filter(path=>path.includes('/paths/')).length;
+  const beforeSelection=pathCount();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect.poll(() => page.evaluate(() => window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref => ref.id))).toEqual(['FRA']);
+  expect(assetRequests.some(path=>path.includes('/pick/'))).toBe(false);
+  expect(await page.evaluate(() => window.globeBufferWrites)).toBe(writes);
+  const outlinePixels = async screenshot => page.evaluate(async encoded => {
+   const image = await createImageBitmap(new Blob([Uint8Array.from(atob(encoded), char=>char.charCodeAt(0))]));
+   const context = new OffscreenCanvas(image.width,image.height).getContext('2d');
+   context.drawImage(image,0,0);
+   const rgba = context.getImageData(0,0,image.width,image.height).data;
+   image.close();
+   let count=0;
+   for(let pixel=0;pixel<rgba.length;pixel+=4)if(rgba[pixel]>250&&rgba[pixel+1]<5&&rgba[pixel+2]>247)count++;
+   return count;
+  },screenshot.toString('base64'));
+  expect(await outlinePixels(before)).toBe(0);
+  await expect.poll(async()=>outlinePixels(await canvas.screenshot())).toBeGreaterThan(20);
+  const selectionWrites=await page.evaluate(() => window.globeBufferWrites);
+  expect(selectionWrites).toBe(writes);
+  expect(pathCount()).toBe(beforeSelection);
+  // Record actual animation callback spacing during the same drag/zoom path.
+  await page.evaluate(() => {
+   const rows = []; let last = null;
+   window.globeFrameProbe = {rows,active:true};
+   const tick = time => {if (!window.globeFrameProbe.active)return;if(last!==null)rows.push(time-last);last=time;requestAnimationFrame(tick);};
+   requestAnimationFrame(tick);
+  });
+  const movementStarted=performance.now();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 110, box.y + box.height / 2 + 30, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await camera(page)).camera.center).not.toEqual(saved.center);
+  const zoomBeforeWheel = (await camera(page)).zoom;
+  await page.mouse.wheel(0, -80);
+  await expect.poll(async () => (await camera(page)).zoom).toBeGreaterThan(zoomBeforeWheel);
+  await ready(page, 'map after drag and zoom');
+  const movementMs=performance.now()-movementStarted;
+  const intervals=await page.evaluate(()=>{window.globeFrameProbe.active=false;return window.globeFrameProbe.rows;});
+  const ordered=intervals.slice().sort((a,b)=>a-b);
+  const quantile=q=>ordered.length?ordered[Math.min(ordered.length-1,Math.floor((ordered.length-1)*q))]:null;
+  console.log('[viewer-performance-movement]',JSON.stringify({movementMs,frames:intervals.length,p50Ms:quantile(.5),p95Ms:quantile(.95),maxMs:ordered.at(-1)??null}));
+  await samplePerformance('after drag and zoom');
+  expectNoDuplicateBaseRequests();
+  expect(await page.evaluate(() => window.__PANDOLAB_VIEWER__.rendererStats().renderer)).toBe('three');
+  await expect.poll(() => page.evaluate(async () => {
+   const count = window.__PANDOLAB_VIEWER__.rendererStats().drawCount;
+   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+   return window.__PANDOLAB_VIEWER__.rendererStats().drawCount - count;
+  })).toBe(0);
+  const dateCamera = (await camera(page)).camera;
+  // This month shares the startup edition's territorial packets.
+  const dateStarted=performance.now();
+  await month(page, '2026-12');
+  console.log('[viewer-performance-date]',JSON.stringify({elapsedMs:performance.now()-dateStarted,month:'2026-12'}));
+  await samplePerformance('after month transition');
+  expect((await camera(page)).camera).toEqual(dateCamera);
+  expectNoDuplicateBaseRequests();
+  const viewBeforeContextLoss = (await camera(page)).camera;
+  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().preservedScreen?.frameId??0)).toBeGreaterThan(0);
+  await canvas.evaluate(element => {
+   window.threeContextControl = element.getContext('webgl2').getExtension('WEBGL_lose_context');
+   window.threeContextControl.loseContext();
+  });
+  await expect.poll(() => page.evaluate(() => window.__PANDOLAB_VIEWER__.rendererStats().webglContextLost)).toBe(true);
+  await expect(page.locator('#map canvas[data-globe-preserved-frame]')).toBeVisible();
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().mapReadiness.mapReady)).toBe(false);
+  await page.evaluate(() => window.threeContextControl.restoreContext());
+  await expect.poll(() => page.evaluate(() => window.__PANDOLAB_VIEWER__.rendererStats().mapReadiness.mapReady)).toBe(true);
+  expect((await camera(page)).camera).toEqual(viewBeforeContextLoss);
+  await expect(page.locator('#map canvas[data-globe-preserved-frame]')).toHaveCount(0);
+  await expect(canvas).toHaveCount(1);
+  expectNoDuplicateBaseRequests();
+ } finally {
+  await context.close();
+ }
+});
+
+test('Three globe preserves mobile DPR during pinch, drag and resize', async ({ browser, baseURL }) => {
+ const context = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, deviceScaleFactor: 2.625,
+  hasTouch: true, isMobile: true });
+ try {
+  const page = await context.newPage();
+  await page.goto('./?debug=1');
+  await expect(page.locator('#viewerStatus')).toHaveAttribute('data-ready', 'true', { timeout: 90_000 });
+  const canvas = page.locator('#map canvas'), box = await canvas.boundingBox();
+  expect(await canvas.evaluate(element => element.width)).toBe(Math.floor(box.width * 2.625));
+  const points = span => [
+   { id: 0, x: box.x + box.width / 2 - span, y: box.y + box.height / 2 },
+   { id: 1, x: box.x + box.width / 2 + span, y: box.y + box.height / 2 },
+  ];
+  const zoom = async () => (await camera(page)).zoom;
+  const before = await zoom(), cdp = await context.newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points(30) });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: points(68) });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect.poll(zoom).toBeGreaterThan(before);
+  const centerBefore=(await camera(page)).camera.center;
+  const finger=(dx,dy)=>[{id:0,x:box.x+box.width/2+dx,y:box.y+box.height/2+dy}];
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:finger(0,0)});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:finger(45,16)});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await expect.poll(async()=>(await camera(page)).camera.center).not.toEqual(centerBefore);
+  await page.setViewportSize({width:844,height:390});
+  await expect.poll(()=>canvas.evaluate(element=>element.width===Math.floor(element.clientWidth*window.devicePixelRatio)&&
+   element.height===Math.floor(element.clientHeight*window.devicePixelRatio))).toBe(true);
+ } finally {
+  await context.close();
+ }
+});
+
+test('Viewer graticule can be hidden and restored on the globe',async({page})=>{
+ await open(page);
+ const canvas=page.locator('#map canvas');
+ const toggle=async visible=>{
+  await page.locator('#preferencesBtn').click();
+  await page.locator('#preferencesGraticuleInput').setChecked(visible);
+  await page.locator('#preferencesCloseBtn').click();
+ };
+ const initial=await canvas.screenshot();
+ await toggle(false);
+ await expect.poll(async()=>(await canvas.screenshot()).equals(initial)).toBe(false);
+ await toggle(true);
+ await expect.poll(async()=>(await canvas.screenshot()).equals(initial)).toBe(true);
+});
+
+test('Three globe keeps tiles and the graticule visible on every covered navigation frame',async({page})=>{
+  // Keep actual map labels and grid enabled. Do not confuse selection
+  // paint with missing territorial fill.
+  await page.addInitScript(()=>localStorage.setItem('pandolab-user-preferences',JSON.stringify({version:2,selection:{fillStrength:0}})));
+  await open(page);
+  await goToCoordinate(page,[10,45],4);
+  const grid=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().spatialRendering?.graticuleDrawCalls??0);
+  await expect.poll(grid).toBeGreaterThan(0);
+  const expected=globeCountryRgb('FRA');
+  // Three geographically independent inland samples. A majority of each
+  // patch must be filled, rather than expecting a single pixel to be free
+  // of the now-continuously displayed label and graticule strokes.
+  const samples=[[3.12,45.78],[1.2,46.72],[2.48,46.52]];
+  const checkFill=async(stage)=>{
+    let last=null;
+    try{
+      await expect.poll(async()=>{
+        const pixels=await readGeographicSamples(page,samples,7);
+        if(!pixels)return 0;
+        last=pixels.map(patch=>matchingPatchFraction(patch,expected));
+        return Math.min(...last);
+      },{timeout:45000,message:'France inland fill '+stage}).toBeGreaterThanOrEqual(.5);
+    }finally{console.log('[viewer-france-patches]',JSON.stringify({stage,samples,matchingFractions:last}));}
+    const spatial=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().spatialRendering);
+    expect(spatial.meshDrawCalls).toBeGreaterThan(0);
+    expect(spatial.submittedTriangles).toBeGreaterThan(0);
+    expect(spatial.strokeDrawCalls).toBeGreaterThan(0);
+  };
+  await checkFill('before drag');
+  const canvas=page.locator('#map canvas'),box=await canvas.boundingBox();
+  const x=box.x+box.width*.5,y=box.y+box.height*.5;
+  await page.mouse.move(x,y);await page.mouse.down();
+  try{
+    for(let step=1;step<=5;step++){
+      const after=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().frameId);
+      await page.mouse.move(x+step*12,y+step*3);
+      await ready(page,'covered graticule drag '+step,{afterFrame:after});
+      expect(await grid()).toBeGreaterThan(0);
+      await checkFill('drag '+step);
+    }
+  }finally{await page.mouse.up();}
+  await ready(page,'settled graticule',{settled:true});
+  expect(await grid()).toBeGreaterThan(0);
+});
+
+test('Three globe warm navigation reuses immutable tiles and prepared GPU buffers',async({page})=>{
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await page.addInitScript(()=>{
+  const p=window.WebGL2RenderingContext.prototype;
+  window.__warmGeometryWrites=0;window.__warmWriteKinds={};
+  // Count real vertex/index uploads regardless of the declared usage hint.
+  for(const name of ['bufferData','bufferSubData']){
+   const original=p[name];
+   p[name]=function(...args){
+    if(this.canvas?.closest?.('#map')&&(args[0]===this.ARRAY_BUFFER||args[0]===this.ELEMENT_ARRAY_BUFFER)){
+     window.__warmGeometryWrites++;
+     const key=name+':'+args[0]+':'+(args[name==='bufferData'?1:2]?.byteLength??0);
+     window.__warmWriteKinds[key]=(window.__warmWriteKinds[key]??0)+1;
+    }
+    return original.apply(this,args);
+   };
+  }
+ });
+ const requested=new Map();
+ page.on('request',request=>{
+  const path=new URL(request.url()).pathname;
+  if(/\/globe-preview\/(countries|paths|waters|lakes)\//.test(path))requested.set(path,(requested.get(path)??0)+1);
+ });
+ await open(page);
+ // Below the label threshold, no label layout work can obscure a geometry
+ // buffer upload. Warm both directions and the guard region before sampling.
+ await goToCoordinate(page,[3.12,45.78],2.75);
+ const box=await page.locator('#map canvas').boundingBox(),x=box.x+box.width*.5,y=box.y+box.height*.5;
+ const drag=async()=>{
+  await page.mouse.move(x,y);await page.mouse.down();
+  try{
+   for(const dx of [8,16,24,16,8,0]){
+    const before=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().frameId);
+    await page.mouse.move(x+dx,y);
+    await ready(page,'warm resident drag',{afterFrame:before});
+    const s=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats());
+    expect(s.spatialRendering.graticuleDrawCalls).toBeGreaterThan(0);
+    expect(s.geometryLod.displayed).toBe(s.geometryLod.requested);
+    expect(s.optionalErrors).toEqual([]);
+   }
+  }finally{await page.mouse.up();}
+  await ready(page,'warm resident settle',{settled:true});
+ };
+ await drag();await drag();
+ await expect.poll(()=>page.evaluate(()=>{
+  const s=window.__PANDOLAB_VIEWER__.rendererStats();
+  return s.loadGate.active+s.loadGate.queued+s.packetWorker.running+s.loadGate.reservedBytes;
+ }),{timeout:60000}).toBe(0);
+ // Allow the already scheduled settled refinement/prefetch to finish.
+ await page.waitForTimeout(500);
+ await expect.poll(()=>page.evaluate(()=>{
+  const s=window.__PANDOLAB_VIEWER__.rendererStats();
+  return s.loadGate.active+s.loadGate.queued+s.packetWorker.running+s.loadGate.reservedBytes;
+ }),{timeout:60000}).toBe(0);
+ const snapshot=()=>page.evaluate(()=>{
+  const s=window.__PANDOLAB_VIEWER__.rendererStats();
+  return {geometryWrites:window.__warmGeometryWrites,writeKinds:{...window.__warmWriteKinds},workerCancelled:s.packetWorker.cancelled,
+   cacheMisses:s.territorialChunkCache.misses+s.physicalCache.misses,
+   deferred:s.navigation.coverageDeferredFrames,fast:s.navigation.coveredFastFrames,
+   reclaimPasses:s.residency.reclaimPasses,draws:s.drawCount};
+ });
+ const before=await snapshot(),networkBefore=[...requested.values()].reduce((a,b)=>a+b,0);
+ await drag();
+ const after=await snapshot(),networkAfter=[...requested.values()].reduce((a,b)=>a+b,0);
+ console.log('[viewer-warm-navigation]',JSON.stringify({before,after,networkBefore,networkAfter}));
+ expect(after.geometryWrites).toBe(before.geometryWrites);
+ expect(after.workerCancelled).toBe(before.workerCancelled);
+ expect(after.cacheMisses).toBe(before.cacheMisses);
+ expect(after.deferred).toBe(before.deferred);
+ expect(after.fast).toBeGreaterThan(before.fast);
+ expect(networkAfter).toBe(networkBefore);
+});
+
+test('Three globe presents the same LOD after resize and on returning to a zoom',async({page})=>{
+ await open(page);
+ const byZoom=new Map();
+ for(const zoom of [2.75,4,6,8,4,2.75]){
+  await goToCoordinate(page,[2.3488,48.8534],zoom);
+  const stats=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats());
+  expect(stats.geometryLod.displayed).toBe(stats.geometryLod.requested);
+  expect(stats.optionalErrors).toEqual([]);
+  const lod=stats.geometryLod.displayed;
+  expect(Number.isInteger(lod)).toBe(true);
+  if(byZoom.has(zoom))expect(lod).toBe(byZoom.get(zoom));
+  byZoom.set(zoom,lod);
+  const width=page.viewportSize().width===840?1024:840;
+  await page.setViewportSize({width,height:680});
+  await ready(page,'same zoom resized',{settled:true});
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryLod.displayed)).toBe(lod);
+ }
+ expect(new Set(byZoom.values()).size).toBeGreaterThan(1);
+});
+
+test('Three globe places and selects a built-in city at its geographic position', async ({page})=>{
+ await page.goto('./?debug=1');
+ await ready(page,'Three globe city startup');
+ const paris=[2.3488,48.8534];
+ await goToCoordinate(page,paris,8);
+ await month(page,'2020-06');
+ await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().placeLabelCount),{timeout:60_000}).toBeGreaterThan(0);
+ await clickGeographicPoint(page,paris);
+ await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(({domain,id})=>({domain,id}))))
+  .toEqual([{domain:'label',id:'builtin:place:geonames:2988507'}]);
+});
+
+test('Three globe does not fetch or expose river layers', async ({page})=>{
+ const riverRequests=new Set();
+ page.on('request',request=>{
+  const path=new URL(request.url()).pathname;
+  if (/\/globe-preview\/(?:rivers|river-detail)\//.test(path))riverRequests.add(path);
+ });
+ await page.goto('./?debug=1');
+ await ready(page,'Three globe lakes-only startup');
+ // The startup catalog covers the whole globe, including areas outside this camera.
+ const pages=await page.evaluate(()=>window.PANDOLAB_BUILD_META.globePreview.physical.catalog.pages.map(row=>row.role));
+ expect(pages).toContain('lake');
+ expect(pages).not.toContain('river');
+ expect(pages).not.toContain('detail');
+ await goToCoordinate(page,[2.3488,48.8534],12);
+ await ready(page,'Three globe lakes-only zoom',{settled:true});
+ await page.locator('#preferencesBtn').click();
+ const settings=page.getByRole('dialog',{name:'설정'});
+ await expect(settings.getByRole('checkbox',{name:'호수',exact:true})).toBeVisible();
+ await expect(settings.getByRole('checkbox',{name:/강|하천/})).toHaveCount(0);
+ const frame=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame);
+ expect(frame).not.toBeNull();
+ expect(riverRequests.size,'요청한 하천 패킷 예시 '+[...riverRequests].slice(0,2).join(', ')).toBe(0);
+});
+
+// Read the immutable published catalog independently of the running renderer.
+// A changed source pin may legitimately add/remove objects or geometry versions.
+async function readPinnedGlobeHistory(page){
+  const spec=await page.evaluate(()=>window.PANDOLAB_BUILD_META.globePreview);
+  const response=await page.request.get(new URL(spec.historyCatalog.url,page.url()).href);
+  expect(response.ok()).toBe(true);
+  const bytes=await response.body(),asset=spec.historyCatalog;
+  expect(bytes.length).toBe(asset.compressedBytes);
+  expect(createHash('sha256').update(bytes).digest('hex')).toBe(asset.sha256);
+  const decoded=gunzipSync(bytes,{maxOutputLength:asset.decodedBytes});
+  expect(decoded.length).toBe(asset.decodedBytes);
+  const catalog=JSON.parse(decoded.toString('utf8')),base=spec.countrySlots.map((_,index)=>index);
+  const moments=catalog.historyTimeline,history=catalog.history;
+  return month=>{
+    const key=globeHistoryMonthKey(month);
+    const moment=moments.findLast(([date])=>globeHistoryMonthKey(date)<=key);
+    expect(moment,'pinned history contains '+month).toBeDefined();
+    const index=moment[1];
+    if(index===-1)return base;
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(index).toBeLessThan(history.rows.length);
+    let slots=[];
+    for(let i=index-index%history.stride;i<=index;i++)slots=decodeGlobeHistoryList(slots,history.rows[i][1]);
+    expect(new Set(slots).size).toBe(slots.length);
+    return slots;
+  };
+}
+
+test('Three globe switches to changed historical meshes and reuses them on return', async ({page})=>{
+ const historyRequests=[];
+ page.on('requestfinished',request=>{
+  const path=new URL(request.url()).pathname;
+  if(/\/globe-preview\/(?:historical\/countries|paths)\//.test(path))historyRequests.push(path);
+ });
+ await page.goto('./?debug=1');
+ await ready(page,'Three globe historical startup');
+ await goToCoordinate(page,[46.7,39.8],2.75);
+ const expectedSlots=await readPinnedGlobeHistory(page);
+ const canvas=page.locator('#map canvas'),modernMap=await canvas.screenshot();
+ const active=()=>page.evaluate(()=>{
+  const viewer=window.__PANDOLAB_VIEWER__,stats=viewer.rendererStats();
+  return {month:stats.presentedFrame.month,slots:stats.presentedFrame.territorialSlots,
+   count:stats.countrySlotCount,changed:stats.activeHistoricalTerritories};
+ });
+ const base=await active(),initialCamera=(await camera(page)).camera;
+ const assertMonth=async(value)=>{
+  const expected=expectedSlots(value);
+  const baseCount=await page.evaluate(()=>window.PANDOLAB_BUILD_META.globePreview.countrySlots.length);
+  await expect.poll(active).toEqual({month:value,slots:expected,count:expected.length,
+   changed:expected.filter(slot=>slot>=baseCount).length});
+  expect((await camera(page)).camera).toEqual(initialCamera);
+ };
+ await assertMonth(base.month);
+ await month(page,'2020-12');
+ await assertMonth('2020-12');
+ const first=await active();
+ expect(first.slots).not.toEqual(base.slots);
+ expect(first.changed).toBeGreaterThan(0);
+ await expect.poll(()=>historyRequests.length).toBeGreaterThan(0);
+ await expect.poll(async()=>(await canvas.screenshot()).equals(modernMap)).toBe(false);
+ const visited=new Set(historyRequests);
+ const downloads=()=>historyRequests.filter(path=>visited.has(path)).length;
+ const initialDownloads=downloads();
+ await month(page,base.month);
+ await assertMonth(base.month);
+ await expect.poll(async()=>(await canvas.screenshot()).equals(modernMap)).toBe(true);
+ await month(page,'2020-12');
+ await assertMonth('2020-12');
+ expect(await active()).toEqual(first);
+ // Adjacent-date prefetch may download different packets; a revisit must
+ // reuse the successfully downloaded historical packets already visited.
+ expect(downloads()).toBe(initialDownloads);
+ for(const value of ['1991-12','1910-07','-0001-12','0001-01']){
+  await month(page,value);
+  await assertMonth(value);
+ }
+});
+
+async function openGeographicSampleMap(page){
+ await page.addInitScript(()=>localStorage.setItem('pandolab-user-preferences',JSON.stringify({version:2,backgrounds:{viewer:{graticule:false}}})));
+ await page.goto('./?debug=1');
+ await ready(page,'geographic samples startup');
+ const go=(center,zoom)=>goToCoordinate(page,center,zoom);
+ const rgb=hex=>hex.slice(1).match(/../g).map(value=>parseInt(value,16));
+ const paint=async(coordinate,hex)=>expect.poll(async()=>{
+  const actual=await readGeographicPixel(page,coordinate);
+  return actual?Math.max(...rgb(hex).map((value,index)=>Math.abs(actual[index]-value))):Infinity;
+ },{message:'Geographic pixel: '+coordinate.join(',')+' expected '+hex}).toBeLessThanOrEqual(1);
+ return {go,paint};
+}
+
+// Source coordinates, not a previously rendered image, define the coast.
+// Choose points clear of the stroke and antialiasing on opposite sides of
+// the current pinned boundary in the original test region.
+function coastSamples(geometry,near){
+ const polygons=geometry.type==='Polygon'?[geometry.coordinates]:geometry.coordinates;
+ const segments=polygons.flatMap(p=>p.flatMap(r=>r.slice(1).map((b,i)=>[r[i],b])));
+ const containsRing=([x,y],ring)=>{
+  let inside=false;
+  for(let i=1;i<ring.length;i++){
+   const [ax,ay]=ring[i-1],[bx,by]=ring[i];
+   if((ay>y)!==(by>y)&&x<ax+(bx-ax)*(y-ay)/(by-ay))inside=!inside;
+  }
+  return inside;
+ };
+ const inside=point=>polygons.some(p=>containsRing(point,p[0])&&!p.slice(1).some(r=>containsRing(point,r)));
+ const closest=([x,y],[[ax,ay],[bx,by]])=>{
+  const dx=bx-ax,dy=by-ay,t=Math.max(0,Math.min(1,((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy||1)));
+  return [ax+t*dx,ay+t*dy];
+ };
+ const distance=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+ const nearby=segments.map(segment=>({segment,center:closest(near,segment)}))
+  .map(row=>({...row,distance:distance(row.center,near)}))
+  .filter(row=>row.distance<0.25).sort((a,b)=>a.distance-b.distance);
+ for(const {segment:[a,b],center} of nearby.slice(0,64)){
+  const dx=b[0]-a[0],dy=b[1]-a[1],length=Math.hypot(dx,dy);
+  if(!length)continue;
+  for(const offset of [0.008,0.015]){
+   const pair=[1,-1].map(sign=>[center[0]-sign*dy*offset/length,center[1]+sign*dx*offset/length]);
+   if(inside(pair[0])===inside(pair[1]))continue;
+   if(pair.some(point=>segments.some(segment=>distance(point,closest(point,segment))<0.003)))continue;
+   return {center,land:inside(pair[0])?pair[0]:pair[1],ocean:inside(pair[0])?pair[1]:pair[0]};
+  }
+ }
+ throw Error('No clear source coastline samples near '+near.join(','));
+}
+
+test('Three globe uses territorial coastlines for coastal fill',async({page})=>{
+ const {go,paint}=await openGeographicSampleMap(page);
+ const meta=await page.evaluate(()=>window.PANDOLAB_BUILD_META);
+ const url=new URL(meta.projectCatalogs.territorial.catalog,page.url());
+ const response=await page.request.get(url.href);
+ expect(response.ok()).toBe(true);
+ const index=await response.json();
+ for(const [code,near,color] of [
+  ['NCL',[166.216213,-22.126016],globeCountryHex('FRA')],
+  ['CHL',[-74.209291,-42.942997],globeCountryHex('CHL')],
+ ]){
+  const identity=index.sourceIdentities.find(row=>row.sourceEntityIds.includes('state:'+code));
+  expect(identity,'source identity '+code).toBeDefined();
+  const slot=meta.globePreview.countrySlots.find(row=>row.id===identity.projectEntityId);
+  expect(slot,'current territory '+code).toBeDefined();
+  const asset=index.geometryAssets.find(row=>row.id===slot.geometry.id&&row.version===slot.geometry.version);
+  expect(asset.contentSha256).toBe(slot.geometry.contentSha256);
+  const [body,...packs]=await Promise.all(builtinGeometryFiles(asset).map(async spec=>{
+   const source=await page.request.get(new URL(spec.file,url).href);
+   expect(source.ok()).toBe(true);
+   const bytes=await source.body();
+   expect(createHash('sha256').update(bytes).digest('hex')).toBe(spec.sha256);
+   return gunzipSync(bytes,{maxOutputLength:spec.decodedBytes});
+  }));
+  const decoded=packs.length?restoreBoundaryGeometry(body,asset,packs.map(decodeBoundaryArcPack)):body;
+  expect(createHash('sha256').update(decoded).digest('hex')).toBe(asset.contentSha256);
+  const geometry=JSON.parse(new TextDecoder().decode(decoded));
+  const {center,land,ocean}=coastSamples(geometry,near);
+  await go(center,10);
+  await paint(land,color);await paint(ocean,'#c8dde6');
+  if(code==='CHL'){
+   // Finish the camera jump's outstanding detail requests before measuring
+   // whether the palette change itself downloads any geometry.
+   await ready(page,'Chilean coast before palette change',{settled:true});
+   await expect.poll(()=>page.evaluate(()=>{
+    const {geometryLod,loadGate,packetWorker}=window.__PANDOLAB_VIEWER__.rendererStats();
+    return geometryLod.requested===geometryLod.displayed&&
+      loadGate.active+loadGate.queued+loadGate.reservedBytes+packetWorker.running===0;
+   }),{timeout:60000}).toBe(true);
+   // The blank map makes the dark contour unambiguous on both sides.
+   const fills=[];
+   page.on('request',request=>{
+    if(/\/globe-preview\/(countries|paths|land)\//.test(request.url()))fills.push(request.url());
+   });
+   for(const enabled of [false,true]){
+    await page.locator('#preferencesBtn').click();
+    await page.locator('#preferencesObjectColorsInput').setChecked(enabled);
+    await page.locator('#preferencesCloseBtn').click();
+    await paint(ocean,enabled?'#c8dde6':'#ffffff');
+    await paint(land,enabled?color:'#f1f1f1');
+    if(!enabled)await expect.poll(async()=>{
+     const patch=(await readGeographicSamples(page,[center],3))?.[0];
+     return patch?.some(pixel=>Math.max(...pixel)<190)??false;
+    },{message:'Visible shore on the blank map'}).toBe(true);
+   }
+   expect(fills).toEqual([]);
+  }
+ }
+});
+
+for(const interaction of ['Hover','Selection'])test(`${interaction} uses resident country strokes without fetching outline geometry`,async({page})=>{
+ await page.addInitScript(()=>localStorage.setItem('pandolab-user-preferences',JSON.stringify({version:2,selection:{color:'#ff00fd',fillStrength:0}})));
+ await open(page);
+ await page.mouse.move(1,1);
+ const coordinate=[13.4,52.52];
+ await goToCoordinate(page,coordinate,5);
+ await ready(page,'German outline',{coordinate,settled:true});
+ await expect.poll(()=>page.evaluate(()=>{
+  const {requested,displayed}=window.__PANDOLAB_VIEWER__.rendererStats().geometryLod;
+  return requested===displayed;
+ }),{timeout:60_000}).toBe(true);
+ const {point,rect}=await page.evaluate(readPresentedFrame,{coordinate,settled:true});
+ const requests=[];
+ page.on('request',request=>{if(request.url().includes('/globe-preview/paths/'))requests.push(request.url());});
+ const outlinePixels=async()=>{
+  const png=await page.locator('#map canvas:not([data-globe-preserved-frame])').screenshot({scale:'css'});
+  return page.evaluate(async encoded=>{
+   const image=await createImageBitmap(new Blob([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))]));
+   const ctx=new OffscreenCanvas(image.width,image.height).getContext('2d');
+   ctx.drawImage(image,0,0);image.close();
+   const rgba=ctx.getImageData(0,0,ctx.canvas.width,ctx.canvas.height).data;
+   let pixels=0;
+   for(let i=0;i<rgba.length;i+=4)if(rgba[i]>200&&rgba[i+1]<140&&rgba[i+2]>190)pixels++;
+   return pixels;
+  },png.toString('base64'));
+ };
+  expect(await outlinePixels()).toBe(0);
+  if(interaction==='Hover'){
+   await page.mouse.move(rect.x+point[0],rect.y+point[1]);
+   await expect(page.locator('[data-kind="country"]')).toContainText('독일');
+  }else{
+   // Keep the Berlin city label out of the territorial pick.
+   await clickGeographicPoint(page,[10.53,51.72]);
+   await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref=>ref.id))).toContain('DEU');
+   await page.mouse.move(1,1);
+  }
+  await expect.poll(outlinePixels).toBeGreaterThan(20);
+  expect(requests).toEqual([]);
+});
+
+test('Three globe preserves polar, date-line and microstate surfaces',async({page})=>{
+ const {go,paint}=await openGeographicSampleMap(page);
+ async function highlight(coordinate,id,name){
+  await ready(page,'hover target '+id,{coordinate,settled:true});
+  const {point,rect}=await page.evaluate(readPresentedFrame,{coordinate});
+  await page.mouse.move(1,1);
+  await page.mouse.move(rect.x+point[0],rect.y+point[1]);
+  await expect(page.locator('[data-kind="country"]')).toContainText(name);
+  await clickGeographicPoint(page,coordinate);
+  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref=>ref.id))).toContain(id);
+  await page.mouse.move(1,1);
+  await page.keyboard.press('Escape');
+ }
+ const ant=[20,-85],north=[0,89.9];
+ await go(ant,5);await paint(ant,'#e9e9e9');
+ await go(ant,2.75);await clickGeographicPoint(page,ant);
+ expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items)).toEqual([]);
+ await go(north,5);await paint(north,'#c8dde6');
+ await go([180,-16.86],12);
+ await paint([179.99,-16.86],globeCountryHex('FJI'));
+ await paint([-179.99,-16.86],globeCountryHex('FJI'));
+ await paint([180,-16.86],globeCountryHex('FJI'));
+ await highlight([-179.99,-16.86],'FJI','피지');
+ await go([126.5,33.54],10);
+ await paint([126.47,33.42],globeCountryHex('KOR'));
+ await paint([126.47,33.66],'#c8dde6');
+ // Sample inside the polygon beside the country label at this zoom.
+ const vatican=[12.45375,41.90308];
+ await go([12.4534,41.9033],17);
+ await paint(vatican,globeCountryHex('VAT'));
+ await clickGeographicPoint(page,vatican);
+ await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(row=>row.id))).toContain('VAT');
+});
+
+test('territorial color follows Soviet parent and restores independent Ukraine',async({page})=>{
+ const {go,paint}=await openGeographicSampleMap(page);
+ const initial=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.builtinMonth().month);
+ const point=[32,48];
+ await go(point,3);
+ await paint(point,globeCountryHex('UKR'));
+ await month(page,'1991-07');
+ // Approved USSR color #a3101f blended at 75% over #f1f1f1.
+ await paint(point,'#b74854');
+ await month(page,initial);
+ await paint(point,globeCountryHex('UKR'));
+});
+
+test('Three globe switches historical territories and water in the same dated frame',async({page})=>{
+ await page.goto('./?debug=1');
+ await ready(page,'dated physical startup');
+ const state=()=>page.evaluate(()=>{
+  const viewer=window.__PANDOLAB_VIEWER__,stats=viewer.rendererStats();
+  return {month:viewer.builtinMonth().month,water:stats.physicalWaterIds,territories:stats.countrySlotCount};
+ });
+ await goToCoordinate(page,[58,43],2.75);
+ const initialCamera=(await camera(page)).camera,before=await state();
+ // The same point in the eastern Aral basin is dry today and submerged in 1923.
+ const aralPoint=[60.6,45.4];
+ const colorAtAral=()=>readGeographicPixel(page,aralPoint);
+ const land=globeCountryRgb('KAZ');
+ await expect.poll(colorAtAral,{timeout:15000}).toEqual(land);
+ await month(page,'1923-11');
+ const dated=await state();
+ expect(dated).toMatchObject({month:'1923-11',water:expect.arrayContaining(['waterbody:aral','waterbody:caspian'])});
+ expect(dated.territories).toBeLessThan(before.territories);
+ expect((await camera(page)).camera).toEqual(initialCamera);
+ await expect.poll(colorAtAral,{timeout:15000}).toEqual([200,221,230]);
+
+ await month(page,before.month);
+ expect(await state()).toEqual(before);
+ await expect.poll(colorAtAral,{timeout:15000}).toEqual(land);
+});
+
+test('Three globe selects dated water with Core identities',async({page})=>{
+ await page.setViewportSize({width:1280,height:800});
+ await page.addInitScript(()=>localStorage.setItem('pandolab-user-preferences',JSON.stringify({version:2,selection:{color:'#ff00fd',fillStrength:1}})));
+ await page.goto('./?debug=1');
+ await ready(page,'Three globe hydro selection startup');
+ const canvas=page.locator('#map canvas');
+ const caspian=[51,42];
+ await goToCoordinate(page,caspian,2.75);
+ await month(page,'1923-11');
+ const unselectedLake=await canvas.screenshot();
+ await clickGeographicPoint(page,caspian);
+ await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref=>ref.id))).toEqual(['waterbody:caspian']);
+ await expect.poll(async()=>(await canvas.screenshot()).equals(unselectedLake)).toBe(false);
+});
+test('Dniester Liman and two Finnish lakes render as Hydro over territory',async({page})=>{
+ await page.addInitScript(()=>localStorage.setItem('pandolab-user-preferences',JSON.stringify({version:2,backgrounds:{viewer:{graticule:false}},selection:{fillStrength:0}})));
+ await page.goto('./?debug=1');
+ await ready(page,'Reviewed lakes startup');
+ await expect.poll(()=>page.evaluate(()=>window.PANDOLAB_BUILD_META.projectCatalogs.lakes.version))
+  .toBe(HYDRO_DATA_VERSION);
+ const toggleLakes=async enabled=>{
+  await page.locator('#preferencesBtn').click();
+  await page.locator('#preferencesLakesInput').setChecked(enabled);
+  await page.locator('#preferencesCloseBtn').click();
+ };
+ const verifyLake=async(lon,lat,territory,water)=>{
+  const coordinate=[lon,lat];
+  await goToCoordinate(page,coordinate,10);
+  const sample=async(enabled,expected)=>{
+    const previous=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().frameId);
+    await toggleLakes(enabled);
+    await ready(page,'lake visibility '+enabled+' '+coordinate.join(','),{afterFrame:previous,settled:true});
+    let pixel=null;
+    try{
+      // Verify the actual reviewed coordinate at the accepted camera.
+      // The canvas centre is displaced by the safe-inset projection.
+      await expect.poll(async()=>{
+        pixel=await readGeographicPixel(page,coordinate);return pixel;
+      },{timeout:45000,message:(enabled?'Visible Hydro lake':'Territorial fill')+' at '+coordinate.join(',')}).toEqual(expected);
+    }finally{console.log('[viewer-lake-pixel]',JSON.stringify({coordinate,enabled,expected,actual:pixel}));}
+  };
+  await sample(false,territory);await sample(true,water);
+ };
+ const ukraine=globeCountryRgb('UKR');
+ await verifyLake(30.36,46.24,ukraine,[200,221,230]);
+ // The same lake palette follows the switch to the blank map.
+ await page.locator('#preferencesBtn').click();
+ await page.locator('#preferencesObjectColorsInput').setChecked(false);
+ await page.locator('#preferencesCloseBtn').click();
+ await verifyLake(21.288,60.864,[241,241,241],[255,255,255]);
+ await verifyLake(22.87,63.73,[241,241,241],[255,255,255]);
+ await clickGeographicPoint(page,[22.87,63.73]);
+ await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(({domain,type})=>[domain,type])))
+  .toEqual([['hydro','lake']]);
+ const inspector=await page.context().newPage();
+ try{
+  await inspector.goto('./?inspect=1&debug=1');
+  await ready(inspector,'Dniester Liman inspector');
+  await expect.poll(()=>inspector.evaluate(()=>({readOnly:window.__PANDOLAB_VIEWER__.readOnly,
+   hydroVersion:window.PANDOLAB_BUILD_META.projectCatalogs.lakes.version})))
+   .toEqual({readOnly:true,hydroVersion:HYDRO_DATA_VERSION});
+ }finally{await inspector.close();}
+});
+
+test('Viewer paints the correct search layout before startup completes',async({browser,baseURL})=>{
+ for(const [width,height,layout,touch] of [[320,568,'mobile',true],[390,844,'mobile',true],[844,390,'phone-landscape',true],
+  [1024,768,'compact',true],[1440,900,'wide',false]]){
+  const context=await browser.newContext({baseURL,viewport:{width,height},isMobile:touch,hasTouch:touch});
+  let release;
+  try{
+   const page=await context.newPage();
+   const pending=new Promise(resolve=>{release=resolve;});
+   await page.route(/\/assets\/js\/viewer\.js(?:\?|$)/,async route=>{await pending;await route.abort();});
+   await page.goto('./',{waitUntil:'commit'});
+   await page.waitForFunction(()=>performance.getEntriesByName('first-contentful-paint').length>0);
+   await expect(page.locator('#viewer')).toHaveAttribute('data-layout',layout);
+   await expect(page.locator('body')).toHaveAttribute('data-layout',layout);
+   await expect(page.getByRole('banner').getByRole('button',{name:'설정'})).toBeVisible();
+   await expect(page.locator('#reviewPanelBtn')).toBeHidden();
+   const input=page.getByRole('searchbox',{name:'검색'});
+   await expect(input).toBeVisible();
+   await expect(input).toBeDisabled();
+   await expect(input).toHaveAttribute('placeholder','검색어를 입력하세요');
+   const header=await page.getByRole('banner').boundingBox(),box=await input.boundingBox();
+   expect(box.x).toBeGreaterThan(header.x);
+   expect(box.x+box.width).toBeLessThan(header.x+header.width);
+   const picker=page.locator('#mapPickerBtn'),name=picker.locator('.map-picker-name');
+   const phone=layout==='mobile'||layout==='phone-landscape';
+   await expect(name).toBeVisible({visible:!phone});
+   await name.evaluate(node=>{node.textContent='세계지도';});
+   await expect(picker).toHaveAccessibleName('지도 선택, 세계지도');
+   await expect(name).toBeVisible({visible:!phone});
+   if(phone)expect(await input.boundingBox()).toEqual(box);
+   const globe=await picker.locator('svg').first().boundingBox();
+   const gear=await page.locator('#preferencesBtn svg').boundingBox();
+   expect(globe.x-header.x).toBeCloseTo(header.x+header.width-gear.x-gear.width,0);
+  }finally{release?.();await context.close();}
+ }
+});
+
+test('Viewer navigation uses readable controls across layouts and themes',async({browser,baseURL,page})=>{
+ const install=async target=>{
+  await target.addInitScript(()=>{
+   const get=window.getComputedStyle.bind(window);
+   window.getComputedStyle=(element,...args)=>element.style?.color.toLowerCase()==='accentcolor'
+    ?{color:'rgb(0, 117, 255)'}:get(element,...args);
+  });
+  await open(target);
+  await target.addStyleTag({content:'.ui-button { transition: none !important; }'});
+ };
+ const palette=async(target,{theme,layout,mobile=false})=>{
+  await target.emulateMedia({colorScheme:theme});
+  await expect(target.locator('html')).toHaveAttribute('data-theme',theme);
+  await expect(target.locator('#viewer')).toHaveAttribute('data-layout',layout);
+  const read=selector=>target.locator(selector).evaluate(button=>{
+   const style=getComputedStyle(button),tokens=getComputedStyle(button.closest('.ui-dialog-card'));
+   return {ink:style.color,fill:style.backgroundColor,edge:style.borderTopColor,paper:tokens.backgroundColor,
+    states:['--accent','--ui-button-selected','--ui-control-bg-pressed','--text','--focus-ring'].map(key=>style.getPropertyValue(key))};
+  });
+  const bar=target.getByRole('banner');
+  const preferences=bar.getByRole('button',{name:'설정',exact:true});
+  await expect(bar).toBeVisible();
+  await expect(bar.getByText('판도연구소',{exact:true})).toHaveCount(0);
+  await expect(bar.getByRole('button').first()).toHaveAccessibleName('지도 선택, 세계지도');
+  const bounds=await bar.boundingBox(),map=await target.locator('#map').boundingBox();
+  expect(map.y).toBe(0);
+  expect(map.height).toBe(target.viewportSize().height);
+  expect(bounds.x + bounds.width/2).toBeCloseTo(map.width/2,0);
+  expect(bounds.x).toBeGreaterThan(0);
+  if(mobile)await preferences.tap();
+  else await preferences.click();
+  await expect(target.locator('#preferencesCloseBtn')).toBeVisible();
+  await target.mouse.move(0,0);
+  const settings=await read('#preferencesCloseBtn');
+  await expect(target.getByRole('button',{name:'설정 닫기'})).toBeVisible();
+  await expect(target.locator('#preferencesTitle')).toHaveCSS('color',settings.ink);
+  expect(settings.ink).not.toBe(settings.paper);
+  await expect(target.getByRole('button',{name:'시스템',exact:true})).toHaveAttribute('aria-pressed','true');
+  expect(await target.locator('.preferences-fields').evaluate(body=>body.scrollWidth<=body.clientWidth+1)).toBe(true);
+  if(!mobile){
+   const button=target.locator('#preferencesCloseBtn');await button.hover();
+   expect((await read('#preferencesCloseBtn')).ink).toBe(settings.ink);
+   await target.mouse.down();expect((await read('#preferencesCloseBtn')).ink).toBe(settings.ink);
+   await target.mouse.up();
+  }else await target.locator('#preferencesCloseBtn').click();
+  await expect(preferences).toBeFocused();
+  const trigger=bar.getByRole('button',{name:'지도 선택, 세계지도'});
+  await trigger.click();
+  const choice=target.getByRole('dialog',{name:'지도 선택'}).getByRole('button',{name:'세계지도'});
+  await expect(choice).toHaveAttribute('aria-current','true');
+  const check=choice.locator('svg');
+  expect(await check.evaluate(icon=>getComputedStyle(icon).color)).toBe(
+   await choice.evaluate(button=>getComputedStyle(button).color));
+  await target.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  return settings;
+ };
+ await page.setViewportSize({width:1440,height:900});
+ await install(page);
+ const wide={light:await palette(page,{theme:'light',layout:'wide'}),dark:await palette(page,{theme:'dark',layout:'wide'})};
+ expect(wide.light.fill).not.toBe(wide.dark.fill);
+ const context=await browser.newContext({baseURL,viewport:{width:1024,height:768},hasTouch:true,isMobile:true});
+ try{
+  const touch=await context.newPage();await install(touch);
+  for(const [width,height,layout] of [[1024,768,'compact'],[390,844,'mobile'],[844,390,'phone-landscape']]){
+   await touch.setViewportSize({width,height});
+   for(const theme of ['light','dark'])
+    expect(await palette(touch,{theme,layout,mobile:layout!=='compact'})).toEqual(wide[theme]);
+  }
+ }finally{await context.close();}
+});
+
+async function month(page,value){
+  const separator=value.lastIndexOf('-'),year=value.slice(0,separator),month=value.slice(separator+1);
+  await page.locator('#timelineDateButton').click();
+  await page.locator('#timelineViewUnit').selectOption('month');
+  await page.locator('#timelineYearInput').fill(year);
+  await page.locator('#timelineMonthInput').selectOption(String(Number(month)));
+  const before=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame);
+  const started=performance.now();
+  await page.locator('#timelineGoBtn').click();
+  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.documentState().timelineCursor),{timeout:60_000}).toBe(value);
+  console.log('[viewer-ready]',JSON.stringify({stage:`month ${value}`,milestone:'cursor accepted',elapsedMs:Math.round(performance.now()-started)}));
+  await ready(page,`month ${value}`,{month:value,afterFrame:before&&before.month!==value?before.frameId:null});
+}
+
+test('timeline displays one line and changes month through the dropdown', async ({page}) => {
+  await open(page);
+  const current = await page.evaluate(() => window.__PANDOLAB_VIEWER__.builtinMonth().month);
+  const [year, currentMonth] = current.split('-').map(Number);
+  const button = page.locator('#timelineDateButton'), label = page.locator('#timelineDateButtonText');
+  await expect(label).toHaveText(`${year}년 ${currentMonth}월`);
+  await expect(button).toHaveAccessibleName(`${year}년 ${currentMonth}월, 현재 월 기준, 시점 직접 입력`);
+  await page.locator('#timelinePreviousYear').click();
+  await expect(label).toHaveText(`${year - 1}년 말`);
+  await expect(button).toHaveAccessibleName(`${year - 1}년 말, 연말 기준, 시점 직접 입력`);
+  await page.locator('#timelineDateButton').click();
+  await page.locator('#timelineViewUnit').selectOption('month');
+  await expect(page.locator('#timelineMonthFields button')).toHaveCount(0);
+  await page.getByRole('combobox', {name: '월', exact: true}).selectOption('7');
+  await expect(label).toHaveText(`${year - 1}년 말`);
+  await page.locator('#timelineGoBtn').click();
+  await expect(label).toHaveText(`${year - 1}년 7월`);
+  await expect(button).toHaveAccessibleName(`${year - 1}년 7월, 월말 기준, 시점 직접 입력`);
+  await page.setViewportSize({width: 320, height: 690});
+  await expect(page.locator('#viewer')).toHaveAttribute('data-layout', 'mobile');
+  await expect(label).toHaveCSS('white-space', 'nowrap');
+  expect(await label.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+});
+
+for (const touch of [false, true]) {
+  test(`상단 지도 이름으로 목록을 열고 현재 월로 돌아간다 (${touch ? '모바일' : '데스크톱'})`, async ({browser, baseURL}) => {
+    const context = await browser.newContext({baseURL, hasTouch: touch, isMobile: touch,
+      viewport: touch ? {width: 390, height: 844} : {width: 1280, height: 800}});
+    try {
+      const page = await context.newPage();
+      await open(page);
+      const currentMonth = await page.evaluate(() => window.__PANDOLAB_VIEWER__.builtinMonth().month);
+      const previousYearEnd = String(Number(currentMonth.slice(0, 4)) - 1) + '-12';
+      await month(page, previousYearEnd);
+      await search(page,touch);
+      const detail = page.locator('#objectDetailSurface');
+      await expect(detail.getByRole('heading',{name:'대한민국'})).toBeVisible();
+      const camera = () => page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.getViewState().camera);
+      const beforeCamera = await camera();
+      const picker = page.getByRole('dialog', {name: '지도 선택'});
+      const response = await page.request.get('./assets/data/projects/default-world/manifest.json');
+      expect(response.ok()).toBe(true);
+      const published = await response.json();
+      expect(published.name).toBe('세계지도');
+      const trigger = page.getByRole('button',{name:'지도 선택, '+published.name,exact:true});
+      const project = picker.getByRole('button', {name: published.name, exact: true});
+      const activate = control => touch ? control.tap({timeout: 5000}) : control.click({timeout: 5000});
+      const showPicker = async () => {
+        const anchor = await trigger.boundingBox();
+        await activate(trigger);
+        await expect(picker).toBeVisible();
+        await expect(project).toBeFocused();
+        await expect(picker.getByRole('button')).toHaveCount(1);
+        await expect(project).toHaveAttribute('aria-current','true');
+        const list = await picker.boundingBox();
+        expect(list.y).toBeGreaterThanOrEqual(anchor.y+anchor.height-1);
+        expect(list.x+list.width).toBeLessThanOrEqual(page.viewportSize().width);
+      };
+      await showPicker();
+      await page.keyboard.press('Escape');
+      await expect(picker).toBeHidden();
+      await expect(trigger).toBeFocused();
+      await showPicker();
+      await page.mouse.click(5, 5);
+      await expect(picker).toBeHidden();
+      await expect(trigger).toBeFocused();
+      await expect(detail.getByRole('heading',{name:'대한민국'})).toBeVisible();
+      expect(await camera()).toEqual(beforeCamera);
+      expect(await page.evaluate(() => window.__PANDOLAB_VIEWER__.builtinMonth())).toEqual({
+        month: previousYearEnd, automatic: false,
+      });
+      await showPicker();
+      if(touch) await activate(project);
+      else await page.keyboard.press('Enter');
+      await expect(picker).toBeHidden();
+      await expect.poll(() => page.evaluate(() => window.__PANDOLAB_VIEWER__.builtinMonth()), {timeout: 60_000})
+        .toEqual({month: currentMonth, automatic: true});
+
+      if(touch)await page.setViewportSize({width:320,height:568});
+      const longName='한반도와 주변 지역의 시대별 행정구역과 교통망 '.repeat(4).trim();
+      await page.locator('.map-picker-name').evaluateAll((nodes,name)=>{for(const node of nodes)node.textContent=name;},longName);
+      const longTrigger=page.getByRole('button',{name:'지도 선택, '+longName,exact:true});
+      expect(await longTrigger.locator('.map-picker-name').evaluate(node=>node.scrollWidth>node.clientWidth)).toBe(true);
+      const nameBox=await longTrigger.boundingBox(),settingsBox=await page.locator('#preferencesBtn').boundingBox();
+      expect(nameBox.x+nameBox.width).toBeLessThanOrEqual(settingsBox.x);
+      expect(settingsBox.x+settingsBox.width).toBeLessThanOrEqual(page.viewportSize().width);
+      await activate(longTrigger);
+      const fullName=picker.getByText(longName,{exact:true});
+      expect(await fullName.evaluate(node=>node.scrollWidth<=node.clientWidth && node.clientHeight>parseFloat(getComputedStyle(node).lineHeight))).toBe(true);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+async function search(page,touch=false){
+  if(touch)await page.locator('#objectSearchInput').tap();
+  else await page.locator('#objectSearchInput').click();
+  const field=page.getByRole('searchbox',{name:'검색'});
+  await field.fill('대한민국');
+  await expect(page.locator('#objectSearchResults button').filter({hasText:'대한민국'}).first()).toBeVisible();
+  const list=await page.locator('#objectSearchResults').boundingBox(),input=await field.boundingBox();
+  expect(list.y).toBeGreaterThanOrEqual(input.y+input.height);
+  expect(list.x+list.width).toBeLessThanOrEqual(page.viewportSize().width);
+  await page.locator('#objectSearchResults button').filter({hasText:'대한민국'}).first()[touch?'tap':'click']();
+  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(x=>x.id))).toContain('KOR');
+  await ready(page);
+}
+
+test('capital details show the Brazilian transfer and dated history',async({page})=>{
+  await open(page);
+  await month(page,'1960-03');
+  await page.locator('#objectSearchInput').click();
+  await page.getByRole('searchbox',{name:'검색'}).fill('브라질');
+  await page.locator('#objectSearchResults button').filter({hasText:/^브라질(?:\s|$)/}).first().click();
+  const capitals=page.locator('#objectDetailCapitals');
+  await expect(capitals).toContainText('리우데자네이루');
+  await page.locator('#objectDetailTabHistory').click();
+  const history=page.locator('#objectDetailCapitalHistory');
+  await expect(history).toContainText('1960-04-20');
+  await expect(history).toContainText('1960-04-21');
+  await page.locator('#objectDetailTabInfo').click();
+  await month(page,'1960-04');
+  await expect(capitals).toContainText('브라질리아');
+  await expect(capitals).not.toContainText('리우데자네이루');
+});
+
+test('France details flag grid previews and navigates to its child territories',async({browser,baseURL})=>{
+  test.setTimeout(180_000);
+  for(const mobile of [false,true]){
+    const context=await browser.newContext({baseURL,viewport:mobile?{width:320,height:800}:{width:1200,height:900},
+      isMobile:mobile,hasTouch:mobile});
+    try{
+      const page=await context.newPage();
+      await open(page);
+      const details=page.locator('#objectDetailSurface');
+      const selectFrance=async()=>{
+        const activate=mobile?'tap':'click';
+        await page.locator('#objectSearchInput')[activate]();
+        await page.getByRole('searchbox',{name:'검색'}).fill('프랑스');
+        await page.locator('#objectSearchResults button').filter({hasText:/^프랑스(?:\s|$)/}).first()[activate]();
+        await expect(details.locator('#objectDetailObjectName')).toHaveText('프랑스');
+      };
+      await selectFrance();
+      if(mobile){
+        const date=page.locator('#timelineDateButton');
+        const handle=page.getByRole('slider',{name:'정보창 높이 조절'});
+        const sheet=await details.boundingBox(),bar=await page.locator('#timelineControls').boundingBox();
+        expect(sheet.y).toBeLessThanOrEqual(bar.y);
+        expect(sheet.y+sheet.height).toBeGreaterThanOrEqual(bar.y+bar.height);
+        const cdp=await context.newCDPSession(page);
+        const swipe=(type,offset)=>cdp.send('Input.dispatchTouchEvent',{
+          type,touchPoints:type==='touchEnd'?[]:[{x:sheet.x+sheet.width/2,y:sheet.y+offset}],
+        });
+        await swipe('touchStart',14);
+        await swipe('touchMove',34);
+        await swipe('touchMove',60);
+        await swipe('touchEnd');
+        await cdp.detach();
+        await expect(details).toBeHidden();
+        await date.tap();
+        await expect(page.locator('#timelinePopover')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await selectFrance();
+        await handle.tap();
+      }
+      const close=details.getByRole('button',{name:'객체 정보 닫기'});
+      if(mobile)await expect(close).toBeHidden();
+      else await expect(close).toBeVisible();
+      await expect(details.getByText(/^\d+개$/)).toHaveCount(0);
+      const heading=page.getByRole('heading',{name:'해외집합체',exact:true});
+      const group=details.locator('section.object-details-group').filter({has:heading});
+      const tiles=group.locator('.object-details-child');
+      await expect(tiles).toHaveCount(5);
+      const boxes=await tiles.evaluateAll(nodes=>nodes.map(node=>{
+        const {x,y,width,height}=node.getBoundingClientRect();
+        return {x,y,width,height};
+      }));
+      expect(new Set(boxes.slice(0,4).map(box=>box.y)).size).toBe(1);
+      expect(boxes[4].y).toBeGreaterThan(boxes[0].y);
+      expect(boxes[4].x).toBe(boxes[0].x);
+      await expect(tiles.first()).toHaveText('');
+      await expect(tiles.first().locator('img')).toBeVisible();
+      for(const box of boxes){
+        expect(box.width).toBeGreaterThanOrEqual(44);
+        expect(box.height).toBe(boxes[0].height);
+        expect(box.x+box.width).toBeLessThanOrEqual(mobile?320:1200);
+      }
+      const tile=tiles.first(),name=await tile.getAttribute('aria-label');
+      expect(name).toBe('생마르탱');
+      if(mobile)await tile.tap();
+      else {
+        await tile.hover();
+        await expect(page.locator('#uiTooltip')).toHaveText(name);
+        const name2=await tiles.nth(1).getAttribute('aria-label');
+        await tiles.nth(1).hover();
+        await expect(page.locator('#uiTooltip')).toHaveText(name2);
+        await heading.hover();
+        await expect(page.locator('#uiTooltip')).toBeHidden();
+        await tiles.nth(1).focus();
+        await page.keyboard.press('Shift+Tab');
+        await expect(tile).toBeFocused();
+        await expect(tile).toHaveCSS('outline-style','solid');
+        await expect(page.locator('#uiTooltip')).toHaveText(name);
+        await page.keyboard.press('Enter');
+      }
+      await expect(details.locator('#objectDetailObjectName')).toHaveText(name);
+      await expect.poll(()=>page.evaluate(()=>{
+        const {center:[lng,lat],zoom}=window.__PANDOLAB_MAP_HOST__.getViewState().camera;
+        return Math.abs(lng+63.06)<3&&Math.abs(lat-18.08)<3&&zoom>5;
+      })).toBe(true);
+      if(mobile){
+        await page.evaluate(()=>window.history.back());
+        await expect(details).not.toHaveClass(/surface-open/);
+        await expect(page.locator('#objectSearchInput')).toBeVisible();
+      }else{
+        await close.click();
+        await expect(details).not.toHaveClass(/surface-open/);
+        await expect(page.locator('#map')).toBeFocused();
+      }
+    }finally{await context.close();}
+  }
+});
+
+test('desktop Viewer presents the real map, changes year, searches and moves the camera',async({page})=>{
+  await page.setViewportSize({width:1280,height:800});
+  await open(page);
+  await month(page,'2024-12');
+  await search(page);
+  await ready(page,'before camera drag',{settled:true});
+  const before=await camera(page);
+  const beforeFrame=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame.frameId);
+  await page.mouse.move(600,420);await page.mouse.down();
+  await page.mouse.move(740,450,{steps:8});await page.mouse.up();
+  await expect.poll(async()=>(await camera(page)).camera.center).not.toEqual(before.camera.center);
+  await ready(page,'settled drag frame',{settled:true,afterFrame:beforeFrame});
+  const moved=await camera(page);
+  await expect.poll(()=>page.evaluate(view=>new Promise((resolve,reject)=>{const request=indexedDB.open('pandolab-viewer');request.onerror=()=>reject(request.error);request.onsuccess=()=>{const db=request.result,transaction=db.transaction('views','readonly');transaction.oncomplete=()=>db.close();const records=transaction.objectStore('views').getAll();records.onsuccess=()=>resolve(records.result.some(record=>Math.abs((record.center?.[0]??1000)+view.globeRotation[0])<0.001&&record.zoom===view.zoom));records.onerror=()=>reject(records.error);};}),moved)).toBe(true);
+  await page.reload({waitUntil:'domcontentloaded'});await ready(page,'camera restore');
+  const restored=await camera(page);
+  expect(restored.globeRotation[0]).toBeCloseTo(moved.globeRotation[0],3);
+  expect(restored.globeRotation[1]).toBeCloseTo(moved.globeRotation[1],3);
+  expect(restored.zoom).toBeCloseTo(moved.zoom,3);
+});
+
+const viewerChrome=element=>element.evaluate(node=>{
+  const style=getComputedStyle(node);
+  return {face:style.backgroundColor,edge:style.borderTopColor,shadow:style.boxShadow};
+});
+const viewerFaceRgba=element=>element.evaluate(node=>{
+  const canvas=document.createElement('canvas').getContext('2d');
+  canvas.fillStyle=getComputedStyle(node).backgroundColor;
+  canvas.fillRect(0,0,1,1);
+  return [...canvas.getImageData(0,0,1,1).data];
+});
+
+test('built-in map opens in the read-only inspector and exports diagnostics without changing its project',async({page})=>{
+  await page.setViewportSize({width:1280,height:800});
+  await page.emulateMedia({colorScheme:'light'});
+  await open(page,'&inspect=1');
+  await expect(page.locator('#openProjectBtn, #projectFileInput')).toHaveCount(0);
+  const before=await page.evaluate(()=>({project:window.__PANDOLAB_VIEWER__.documentSnapshot(),state:window.__PANDOLAB_VIEWER__.documentState()}));
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.readOnly)).toBe(true);
+  const inspector=page.locator('#reviewPanel'),dateBar=page.locator('.timeline-controls');
+  await expect(inspector).toBeVisible();
+  for (const [layout, width, height] of [['wide', 1440, 800], ['compact', 834, 620]]) {
+    await page.setViewportSize({width, height});
+    await expect(page.locator('#viewer')).toHaveAttribute('data-layout', layout);
+    const aligned=await page.locator('.topbar').evaluate(bar=>{
+      const rect=bar.getBoundingClientRect(),settings=bar.querySelector('#preferencesBtn').getBoundingClientRect();
+      const review=bar.querySelector('#reviewPanelBtn').getBoundingClientRect();
+      return settings.left>review.right&&Math.abs(rect.right-settings.right-parseFloat(getComputedStyle(bar).paddingInlineEnd))<2;
+    });
+    expect(aligned,`${layout} settings must be aligned to the right edge`).toBe(true);
+    const panelRect = await inspector.boundingBox(), barRect = await dateBar.boundingBox();
+    expect(panelRect.y + panelRect.height, `${layout} inspector must leave room for the timeline`)
+      .toBeLessThan(barRect.y);
+    await page.locator('#timelineDateButton').click({timeout: 3000});
+    await page.locator('#timelineYearInput').click({timeout: 3000});
+    await page.locator('#timelineDateButton').click({timeout: 3000});
+    await expect(inspector).toBeVisible();
+  }
+  await page.setViewportSize({width: 1280, height: 800});
+  expect(await viewerChrome(inspector)).toEqual(await viewerChrome(dateBar));
+  const lightFace=await viewerFaceRgba(inspector);
+  expect(lightFace.slice(0,3)).toEqual([251,253,255]);
+  expect(lightFace[3]).toBeGreaterThan(220);
+  const solid=await page.evaluate(()=>matchMedia('(prefers-reduced-transparency: reduce), (forced-colors: active)').matches);
+  await expect(dateBar).toHaveCSS('backdrop-filter',solid?'none':/blur/);
+  await expect(page.locator('#reviewTabPerformance')).toHaveCSS('min-height','40px');
+  await expect(page.getByRole('searchbox',{name:'검색'})).toBeVisible();
+  await expect(page.locator('#reviewTabMap')).toHaveAttribute('aria-selected','true');
+  await page.locator('#reviewTabPerformance').click();
+  await expect(page.locator('#reviewTabPerformance')).toHaveAttribute('aria-selected','true');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('#reviewTabErrors')).toBeFocused();
+  await expect(page.locator('#reviewTabErrors')).toHaveAttribute('aria-selected','true');
+  await expect(page.locator('#reviewPerformancePane')).toBeHidden();
+  await expect(page.locator('#reviewErrorsPane')).toBeVisible();
+  await page.setViewportSize({width:320,height:520});
+  await expect(page.locator('#viewer')).toHaveAttribute('data-layout','mobile');
+  await expect(inspector).toBeVisible();
+  const tabs=inspector.getByRole('tab');
+  await expect(tabs).toHaveCount(5);
+  expect(await tabs.evaluateAll(buttons=>buttons.every(b=>b.scrollWidth<=b.clientWidth+1 &&
+    b.getBoundingClientRect().top===buttons[0].getBoundingClientRect().top))).toBe(true);
+  await expect(page.locator('#reviewCloseBtn')).toBeVisible();
+  await expect(page.locator('#reviewRefreshBtn')).toBeVisible();
+  await page.locator('#reviewTabMap').click();
+  const mobileReview=page.getByRole('banner').getByRole('button',{name:'점검',exact:true});
+  await page.locator('#reviewCloseBtn').click();
+  await expect(mobileReview).toBeFocused();
+  await mobileReview.click();
+  await expect(inspector).toBeVisible();
+  const bar=await page.getByRole('banner').boundingBox();
+  expect((await inspector.boundingBox()).y).toBeGreaterThanOrEqual(bar.y+bar.height);
+  await page.locator('#reviewTabMap').click();
+  const mobileChrome=await inspector.evaluate(panel=>{
+    const body=panel.querySelector('#reviewScrollBody'),tabs=panel.querySelector('[role="tablist"]');
+    const before=tabs.getBoundingClientRect().top;
+    body.scrollTop=body.scrollHeight;
+    return {scrolled:body.scrollTop>0,tabsFixed:tabs.getBoundingClientRect().top===before,
+      noHorizontalOverflow:body.scrollWidth<=body.clientWidth+1};
+  });
+  expect(mobileChrome).toEqual({scrolled:true,tabsFixed:true,noHorizontalOverflow:true});
+  await page.setViewportSize({width:1280,height:800});
+  await expect(page.locator('#viewer')).toHaveAttribute('data-layout','compact');
+  await page.locator('#reviewTabErrors').click();
+  await ready(page);
+  const pending=page.waitForEvent('download');
+  await page.locator('#reviewExportDiagnostics').click();
+  const download=await pending;
+  expect(download.suggestedFilename()).toMatch(/^pando-viewer-inspection-.*\.json$/);
+  const diagnostics=JSON.parse(await readFile(await download.path(),'utf8'));
+  expect(diagnostics.schema).toBe('pando-viewer-inspection-v2');
+  expect(diagnostics.map.renderer).toBe('three');expect(diagnostics.map.frameAcknowledged).toBe(true);
+  expect(diagnostics.data.projectId).toBe(before.project.documentId);
+  expect(diagnostics.data.readOnly).toBe(true);
+  await page.keyboard.press('Escape');
+  const field=page.getByRole('searchbox',{name:'검색'});
+  await field.focus();
+  await expect(field).toBeFocused();
+  await expect(page.locator('#objectSearchSurface')).toHaveClass(/surface-open/);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({width:1440,height:900});
+  await expect(page.locator('#viewer')).toHaveAttribute('data-layout','wide');
+  await page.locator('#preferencesBtn').click();
+  await expect(page.locator('#preferencesObjectColorsInput')).toBeChecked();
+  await page.locator('[data-preference-theme="dark"]').click();
+  await expect(page.locator('[data-preference-theme="dark"]')).toHaveAttribute('aria-pressed','true');
+  expect(await viewerFaceRgba(page.locator('.preferences-card'))).toEqual([23,32,44,255]);
+  await page.locator('#preferencesCloseBtn').click();await ready(page);
+  const darkFace=await viewerFaceRgba(dateBar);
+  expect(darkFace.slice(0,3)).toEqual([23,32,44]);
+  expect(darkFace[3]).toBeGreaterThan(220);
+  await page.locator('#reviewPanelBtn').click();
+  await expect(inspector).toBeVisible();
+  expect(await viewerFaceRgba(inspector)).toEqual(darkFace);
+  await page.locator('#reviewCloseBtn').click();
+  await expect(inspector).toBeHidden();
+  await expect(page.locator('#reviewPanelBtn')).toBeFocused();
+  await page.keyboard.press('Control+Shift+Period');
+  await expect(inspector).toBeVisible();
+  await expect(page.locator('#reviewTabMap')).toHaveAttribute('aria-selected','true');
+  await page.keyboard.press('Control+Shift+Period');
+  await expect(inspector).toBeHidden();
+  await expect(page.locator('#map canvas')).toHaveCount(1);
+  await page.keyboard.press('Delete');await page.keyboard.press('Control+z');
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.documentSnapshot())).toEqual(before.project);
+  const after=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.documentState());
+  expect(after.revision).toEqual(before.state.revision);
+});
+
+test('unsupported WebGL ends initial loading with a visible map error',async({page})=>{
+ await page.addInitScript(()=>{const getContext=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(kind,...args){return /webgl/.test(kind)?null:getContext.call(this,kind,...args);};});
+ await page.goto('./?debug=1',{waitUntil:'domcontentloaded'});
+ await expect(page.locator('#actionStatus')).toHaveClass(/ui-snackbar/,{timeout:60000});
+ await expect(page.locator('#actionStatus')).toBeVisible();
+ await expect(page.locator('#notificationActionBtn')).toHaveText('새로고침');
+ // Loading, temporary messages and actionable errors share one Viewer surface.
+ const appearance=await page.evaluate(()=>{
+  const notice=document.getElementById('actionStatus'),loading=document.getElementById('viewerStatus');
+  const fields=['backgroundColor','color','borderTopColor','borderTopWidth','borderTopLeftRadius',
+    'borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius','boxShadow','fontSize','lineHeight'];
+  const read=element=>Object.fromEntries(fields.map(key=>[key,getComputedStyle(element)[key]]));
+  const original=notice.className,variants={loading:read(loading),snackbar:read(notice)};
+  try {
+   for(const tone of ['working','success','error','warning','info']){
+    notice.classList.remove('ui-snackbar','working','success','error','warning','info');
+    notice.classList.add('ui-toast',tone);
+    variants[tone]=read(notice);
+   }
+  }finally{notice.className=original;}
+  return variants;
+ });
+ for(const [kind,style] of Object.entries(appearance))expect(style,kind).toEqual(appearance.loading);
+ await page.setViewportSize({width:390,height:844});
+ await page.locator('#viewer').evaluate(root=>{root.dataset.layout='mobile';});
+ await expect(page.getByRole('banner')).toBeVisible();
+ const notice=await page.locator('#actionStatus').boundingBox(),bar=await page.getByRole('banner').boundingBox();
+ const timeline=await page.locator('#timelineControls').boundingBox();
+ expect(notice.y).toBeGreaterThanOrEqual(Math.max(bar.y+bar.height, page.viewportSize().height/2));
+ expect(notice.y+notice.height).toBeLessThanOrEqual(timeline.y);
+ await expect(page.locator('#actionStatus')).toBeVisible();
+ await expect(page.locator('#notificationActionBtn')).toBeEnabled();
+ await expect(page.locator('#viewerStatus')).toHaveAttribute('data-ready','false');
+ await expect(page.locator('#viewer')).toHaveAttribute('data-initial-loading','false');
+});
+
+
+test('Viewer A/B frame benchmark',async({browser,baseURL},testInfo)=>{
+  test.skip(process.env.PANDOLAB_BENCHMARK_CAPTURE!=='1','Explicit navigation benchmark capture required');
+  test.setTimeout(40*60*1000);
+  const {runFrameBenchmark}=await import('./frame-benchmark.mjs');
+  await runFrameBenchmark({browser,baseURL,testInfo,open,ready,goToCoordinate});
+});
+
+
+test('The displayed month keeps moving while the next dated globe is preparing',async({page})=>{
+  await open(page);
+  await page.waitForFunction(()=>window.__PANDOLAB_VIEWER__.rendererStats().navigationWorld.gpuReady);
+  const initial=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame);
+  let release;
+  const held=new Promise(resolve=>{release=resolve;});
+  await page.route('**/globe-preview/**',async route=>{
+    await held;
+    if(!route.request().failure())await route.fallback();
+  });
+  const date=month(page,'1923-11');
+  try{
+    await page.waitForFunction(()=>window.__PANDOLAB_VIEWER__.rendererStats().temporalPresentationPending);
+    const canvas=page.locator('#map canvas').first(),rect=await canvas.boundingBox();
+    const x=rect.x+rect.width*.5,y=rect.y+rect.height*.45;
+    await page.mouse.move(x,y);await page.mouse.down();
+    await page.mouse.move(x+rect.width*.13,y,{steps:10});
+    const moved=await page.waitForFunction(month=>{
+      const s=window.__PANDOLAB_VIEWER__.rendererStats(),p=s.transitionPreview;
+      if(p?.month!==month||s.presentedFrame.month!==month)return null;
+      const pixels=document.querySelector('#map canvas').__pandoDrawCamera;
+      return pixels?.center.every((value,i)=>value===p.camera.center[i])?p.camera:null;
+    },initial.month);
+    expect((await moved.jsonValue()).center).not.toEqual(initial.camera.center);
+    await page.mouse.up();
+  }finally{release();await date;}
+  const final=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats());
+  expect(final.presentedFrame.month).toBe('1923-11');
+  expect(final.navigationWorld.gpuReady).toBe(true);
+  expect(final.transitionPreview).toBeNull();
+});
+
+test('The coarse globe picks at the displayed camera until exact geometry catches up',async({page})=>{
+  await open(page);
+  await page.waitForFunction(()=>window.__PANDOLAB_VIEWER__.rendererStats().navigationWorld.gpuReady);
+  let release;
+  const held=new Promise(resolve=>{release=resolve;});
+  const pattern='**/globe-preview/catalog/**';
+  await page.route(pattern,async route=>{
+    await held;
+    // The viewport owner can abort a superseded page during the hold.
+    if(!route.request().failure())await route.fallback();
+  });
+  const fiji=[179.99,-16.86];
+  try{
+    await goToCoordinate(page,fiji,7);
+    await page.waitForFunction(()=>window.__PANDOLAB_VIEWER__.rendererStats().navigationWorld.displayed);
+    await clickGeographicPoint(page,fiji);
+    await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref=>ref.id))).toContain('FJI');
+    expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryLod.displayed)).toBe(0);
+  }finally{release();}
+  await page.waitForFunction(()=>{
+    const s=window.__PANDOLAB_VIEWER__.rendererStats();
+    return !s.navigationWorld.displayed&&s.geometryLod.displayed===s.geometryLod.requested;
+  });
+  const result=await page.evaluate(()=>({selection:window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(ref=>ref.id),
+    center:window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame.camera.center}));
+  expect(result.selection).toContain('FJI');expect(result.center).toEqual(fiji);
+});
+
+test('Compare startup motion and revisited geometry with the deployed snapshot',async({browser,baseURL})=>{
+  const reference=process.env.PANDOLAB_NAVIGATION_REFERENCE_URL;
+  test.skip(process.env.PANDOLAB_BENCHMARK_CAPTURE!=='1'||!reference,'Local paired navigation capture required');
+  test.setTimeout(12*60*1000);
+  expect(new URL(reference).hostname).toBe('127.0.0.1');
+  const {measureNavigationRevisit}=await import('./frame-benchmark.mjs');
+  const urls={reference,candidate:baseURL};let pin=null;
+  for(let repeat=1;repeat<=3;repeat++){
+    for(const build of repeat%2?['reference','candidate']:['candidate','reference']){
+      const row=await measureNavigationRevisit({browser,baseURL:urls[build],ready,goToCoordinate});
+      pin??=row.dataPin;expect(row.dataPin).toBe(pin);
+      console.log('[navigation-revisit]',JSON.stringify({build,repeat,...row}));
+    }
+  }
+});
+
+test('Cold navigation presents the requested globe camera while detail is loading',async({browser,baseURL})=>{
+  test.skip(process.env.PANDOLAB_BENCHMARK_CAPTURE!=='1','Explicit hardware navigation measurement required');
+  test.setTimeout(12*60*1000);
+  const {measureWorldNavigation}=await import('./frame-benchmark.mjs');
+  const results=[];
+  for(const delayMs of [0,250])for(const kind of ['cold-pan','lod-zoom']){
+    for(let repeat=1;repeat<=3;repeat++){
+      const row=await measureWorldNavigation({browser,baseURL,open,ready,goToCoordinate,kind,delayMs});
+      console.log('[world-navigation]',JSON.stringify({...row,repeat}));results.push(row);
+    }
+  }
+  for(const row of results){
+    // At normal speed exact detail can arrive before it is first needed.
+    // Under injected I/O latency exercise the resident scene in every replay.
+    expect(row.catalogReads+row.packetReads,row.kind).toBeGreaterThan(0);
+    if(row.delayMs)expect(row.worldFrames,row.kind).toBeGreaterThan(0);
+    expect(row.maxPoseGapMs,row.kind+' delay '+row.delayMs).toBeLessThanOrEqual(100);
+  }
+});
+
+for(const delayMs of [0,250])test('Reference globe navigation with '+delayMs+' ms request delay',async({browser,baseURL,request})=>{
+  const reference=process.env.PANDOLAB_NAVIGATION_REFERENCE_URL;
+  test.skip(process.env.PANDOLAB_BENCHMARK_CAPTURE!=='1'||!reference,'Local paired navigation capture required');
+  test.setTimeout(8*60*1000);
+  expect(new URL(reference).hostname).toBe('127.0.0.1');
+  const metadata=await request.get(new URL('./assets/js/build-meta.js',baseURL).href);
+  expect(metadata.ok()).toBe(true);
+  const pin=(await metadata.text()).match(/"dataRevision"\s*:\s*"([^"]+)"/)?.[1];
+  expect(pin).toBeTruthy();
+  const {measureWorldNavigation}=await import('./frame-benchmark.mjs');
+  for(const kind of ['cold-pan','lod-zoom'])for(let repeat=1;repeat<=3;repeat++){
+    const row=await measureWorldNavigation({browser,baseURL:reference,open,ready,goToCoordinate,kind,delayMs,requireWorld:false});
+    expect(row.dataPin).toBe(pin);
+    console.log('[navigation-reference]',JSON.stringify({...row,repeat}));
+  }
+});
+
+test('Three globe preserves cached geographic labels during small covered drags',async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await open(page);
+  await goToCoordinate(page,[10,45],4);
+  await month(page,'2020-06');
+  const sample=()=>page.evaluate(()=>{
+    const stats=window.__PANDOLAB_VIEWER__.rendererStats();
+    return {countries:stats.countryLabelCount,moving:stats.moving,
+      lod:stats.geometryLod.displayed,requested:stats.geometryLod.requested,
+      motionLayouts:stats.labelAtlas?.motionLayouts??0,errors:stats.optionalErrors};
+  });
+  await expect.poll(async()=>(await sample()).countries,{timeout:60_000}).toBeGreaterThan(0);
+  const before=await sample(),box=await page.locator('#map canvas').boundingBox();
+  const x=box.x+box.width*.5,y=box.y+box.height*.5;
+  await page.mouse.move(x,y);await page.mouse.down();
+  try{
+    for(const dx of [8,16,24,16,8]){
+      const afterFrame=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().frameId);
+      await page.mouse.move(x+dx,y);
+      await ready(page,'cached geographic label drag',{afterFrame});
+      const current=await sample();
+      expect(current.moving).toBe(true);expect(current.countries).toBeGreaterThan(0);
+      expect(current.lod).toBe(current.requested);expect(current.errors).toEqual([]);
+    }
+  }finally{await page.mouse.up();}
+  await ready(page,'settled labels',{settled:true});
+  expect((await sample()).motionLayouts).toBeGreaterThan(before.motionLayouts);
+});
+
+
+test('Viewer A/B visible geometry submission benchmark',async({browser,baseURL},testInfo)=>{
+  test.skip(process.env.PANDOLAB_BENCHMARK_CAPTURE!=='1','Explicit spatial benchmark capture required');
+  test.setTimeout(20*60*1000);
+  const {runSpatialDrawBenchmark}=await import('./frame-benchmark.mjs');
+  await runSpatialDrawBenchmark({browser,baseURL,testInfo,open,ready,goToCoordinate});
+});
+
+test('Three globe recovery readback is idle-only and restores the accepted image after context loss',async({page})=>{
+  await page.emulateMedia({colorScheme:'light',reducedMotion:'reduce'});
+  await page.addInitScript(()=>{
+    window.__recoveryReadbacks=0;
+    const p=window.WebGL2RenderingContext.prototype,read=p.readPixels,copy=p.getBufferSubData;
+    p.readPixels=function(...args){if(this.canvas?.closest?.('#map')&&typeof args.at(-1)==='number')window.__recoveryReadbacks++;return read.apply(this,args);};
+    window.__recoveryCopies=0;
+    p.getBufferSubData=function(...args){if(args[0]===this.PIXEL_PACK_BUFFER&&this.canvas?.closest?.('#map'))window.__recoveryCopies++;return copy.apply(this,args);};
+    const clear=p.clear;
+    p.clear=function(mask){
+      if(window.__firstRestoredClear===null&&(mask&this.COLOR_BUFFER_BIT)&&this.canvas?.closest('#map')&&
+         this.getParameter(this.DRAW_FRAMEBUFFER_BINDING)===null){
+        window.__firstRestoredClear=Array.from(this.getParameter(this.COLOR_CLEAR_VALUE));
+      }
+      return clear.call(this,mask);
+    };
+  });
+  await open(page);await goToCoordinate(page,[10,45],4);
+  await expect(page.locator('html')).toHaveAttribute('data-theme','light');
+  const counts=()=>page.evaluate(()=>({reads:window.__recoveryReadbacks,copies:window.__recoveryCopies,stats:window.__PANDOLAB_VIEWER__.rendererStats().preservedScreen}));
+  await expect.poll(async()=>(await counts()).stats.frameId??0,{timeout:30000}).toBeGreaterThan(0);
+  const before=await counts(),box=await page.locator('#map canvas').boundingBox(),x=box.x+box.width*.5,y=box.y+box.height*.5;
+  await page.mouse.move(x,y);await page.mouse.down();
+  try{
+    for(const dx of [8,16,24,16,8]){
+      const frame=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().frameId);
+      await page.mouse.move(x+dx,y);await ready(page,'idle-only recovery drag',{afterFrame:frame});
+      const sample=await counts();expect(sample.reads).toBe(before.reads);expect(sample.copies).toBe(before.copies);
+    }
+  }finally{await page.mouse.up();}
+  await ready(page,'recovery capture settled',{settled:true});
+  await expect.poll(async()=>(await counts()).stats.frameId??0,{timeout:30000}).toBeGreaterThan(before.stats.frameId);
+  const after=await counts();expect(after.reads).toBeGreaterThan(before.reads);
+  await page.locator('#preferencesBtn').click();
+  await page.locator('#preferencesGraticuleInput').uncheck();
+  await page.locator('#preferencesCloseBtn').click();
+  const ocean=[-35,28];
+  await goToCoordinate(page,ocean,3);
+  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().spatialRendering.graticuleDrawCalls)).toBe(0);
+  await expect.poll(async()=>(await counts()).stats.frameId??0,{timeout:30000}).toBeGreaterThan(after.stats.frameId);
+  const canvas=page.locator('#map canvas:not([data-globe-preserved-frame])');
+  const preserved=page.locator('#map canvas[data-globe-preserved-frame]');
+  const expected={coordinate:ocean,settled:true};
+  await ready(page,'accepted recovery reference frame',expected);
+  const {frame,point,rect}=await page.evaluate(readPresentedFrame,expected);
+  const checkColors=async(layer,stage)=>{
+    const screenshot=await layer.screenshot({scale:'device'});
+    const [background,sea]=await readCanvasSamples(page,screenshot,[[8,8],point],rect);
+    expect(background,`${stage}: background`).toEqual([[255,255,255]]);
+    expect(sea,`${stage}: Atlantic Ocean`).toEqual([[200,221,230]]);
+  };
+  await checkColors(canvas,'before context loss');
+  for(const cycle of [1,2]){
+    await expect.poll(async()=>(await counts()).stats.frameId??0,{timeout:30000}).toBeGreaterThan(0);
+    const {frameId}=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().presentedFrame);
+    await canvas.evaluate(el=>{
+      window.__recoveryContext=el.getContext('webgl2').getExtension('WEBGL_lose_context');
+      window.__recoveryContext.loseContext();
+    });
+    await expect(preserved).toBeVisible();
+    await checkColors(preserved,`preserved frame ${cycle}`);
+    await page.evaluate(()=>{
+      window.__firstRestoredClear=null;
+      window.__recoveryContext.restoreContext();
+    });
+    await ready(page,`recovery frame ${cycle} restored`,{afterFrame:frameId,camera:frame.camera,month:frame.month,settled:true});
+    expect(await page.evaluate(()=>window.__firstRestoredClear),`first recovered clear ${cycle}`).toEqual([1,1,1,1]);
+    await expect(preserved).toHaveCount(0);
+    await checkColors(canvas,`recovered frame ${cycle}`);
+  }
+});
+
+// Explicit long-duration diagnostic uses the existing accepted-frame helpers.
+test('Viewer long-duration stability: 100 date transitions and 30 minute navigation',async({page},testInfo)=>{
+  test.skip(process.env.PANDOLAB_STABILITY_CAPTURE!=='1','Explicit long-duration capture required');
+  test.setTimeout(85*60*1000);
+  const {runViewerStability}=await import('./viewer-stability.mjs');
+  await runViewerStability({page,testInfo,open,ready,month,goToCoordinate});
+});

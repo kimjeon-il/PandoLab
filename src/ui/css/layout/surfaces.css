@@ -1,0 +1,40 @@
+/* Map controls stay fixed as the detail panel opens and closes. */
+.app-root[data-layout="phone-landscape"] .workspace {
+  --projection-safe-left: env(safe-area-inset-left);
+  --projection-safe-right: env(safe-area-inset-right);
+  --projection-safe-top: 0px;
+}
+
+.viewer-root .surface-details {
+  position: absolute;
+  z-index: 36;
+  width: var(--viewer-panel-width);
+  left: var(--viewer-dock-left);
+  top: var(--viewer-panel-top);
+  bottom: var(--viewer-context-bottom);
+  margin-block: auto;
+  height: fit-content;
+  max-height: var(--viewer-available-height);
+}
+.viewer-root:is([data-layout="mobile"],[data-layout="phone-landscape"]) .surface-details {
+  position: fixed;
+  z-index: 100;
+}
+.viewer-root[data-layout="mobile"] .surface-details {
+  inset: auto 0 var(--workspace-bottom-offset, 0px);
+  width: 100%;
+  max-height: calc(var(--workspace-visible-height, 100dvh) - var(--viewer-top) - var(--viewer-search-height) - var(--ui-space-6));
+}
+.viewer-root:is([data-layout="mobile"],[data-layout="phone-landscape"]) .reset-view-command {
+  bottom: var(--viewer-context-bottom);
+}
+.viewer-root[data-layout="mobile"] .reset-view-command {
+  bottom: calc(var(--viewer-context-bottom) + var(--ui-space-4));
+}
+.viewer-root:is([data-layout="mobile"],[data-layout="phone-landscape"]):has(.timeline-popover:not([hidden])) :is(.surface-details, .reset-view-command) {
+  visibility: hidden;
+}
+.viewer-root[data-layout="phone-landscape"] .surface-details {
+  inset: auto var(--viewer-dock-right) var(--viewer-dock-bottom) auto;
+  width: min(44%, 20rem);
+}

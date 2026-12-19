@@ -1,0 +1,20 @@
+{
+  "format": "pandolab-map-project-manifest",
+  "schemaVersion": 1,
+  "projectId": "german-administration",
+  "name": "독일 행정구역",
+  "documentFormat": "pandolab-project-state",
+  "initialView": {"month": "1914-06", "center": [13.6, 51.7], "zoom": 4.5},
+  "resources": {
+    "world": {"catalog": "assets/data/world/current.json"},
+    "territorial": {
+      "catalog": "assets/data/projects/german-administration/territorial/index.json",
+      "selection": {"include": ["DEU", "state:east-prussia", "state:west-prussia"]}
+    },
+    "lakes": {"catalog": "assets/data/hydro/v0.14.7/manifest.json"},
+    "places": {"catalog": "assets/data/places/manifest.json"},
+    "placeLifetimes": {"catalog": "assets/data/places/urban-lifetimes-v1.json"},
+    "physicalLand": {"catalog": "assets/data/physical-land/v1/manifest.json"},
+    "preparedMeshes": {"catalog": "assets/data/prepared-polygons/generated/v2/manifest.json"}
+  }
+}

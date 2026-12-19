@@ -1,0 +1,82 @@
+/* Canonical components / map-viewport. */
+
+.map-wrap {
+  min-height: 0;
+  background: var(--map-wrap-bg);
+}
+
+.map-stage {
+  overflow: hidden;
+  touch-action: none;
+  overscroll-behavior: none;
+  cursor: grab;
+  background: var(--map-stage);
+  isolation: isolate;
+}
+
+.map-wrap, .map-stage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  height: 100%;
+}
+
+.map-overlay-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  min-width: 0;
+  min-height: 0;
+  pointer-events: none;
+}
+
+.timeline-controls {
+  display: grid;
+  grid-template-columns: repeat(2, var(--viewer-command)) minmax(0, 1fr) repeat(2, var(--viewer-command));
+  align-items: center;
+  min-height: var(--viewer-time-height);
+  padding-inline: var(--ui-space-5);
+  border-radius: var(--ui-radius-pill);
+}
+.timeline-step.ui-button {
+  width: var(--viewer-command);
+  height: var(--viewer-command);
+  min-width: var(--viewer-command);
+  min-height: var(--viewer-command);
+  border-radius: var(--ui-radius-pill);
+}
+.timeline-controls .timeline-step .ui-icon {
+  --ui-icon-size: var(--ui-icon-emphasis-size);
+  stroke-width: 2;
+}
+.reset-view-command {
+  display: grid;
+  place-items: center;
+  width: var(--viewer-fit-size);
+  height: var(--viewer-fit-size);
+  min-height: 0;
+  border-radius: var(--ui-radius-pill);
+}
+.reset-view-command .ui-icon {
+  --ui-icon-size: var(--ui-icon-tool-size);
+}
+@media (hover: hover) {
+  .reset-view-command:hover:not(:disabled) { background: var(--panel); }
+}
+@media (max-width: 360px), (max-height: 480px) and (max-width: 690px) {
+  .timeline-controls { padding-inline: var(--ui-space-1); }
+  .timeline-controls .timeline-date-button { font-size: var(--ui-font-body); }
+}
+.timeline-popover {
+  padding: var(--viewer-panel-inset);
+}
+.timeline-popover h2 { margin: 0 0 var(--ui-space-5); font-size: var(--ui-font-title); line-height: var(--design-line-title); font-weight: var(--ui-weight-bold); }
+.timeline-popover form { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--ui-space-3) var(--ui-space-5); align-items: center; }
+.timeline-popover label { color: var(--viewer-secondary); font-weight: var(--ui-weight-medium); }
+.timeline-popover option { background: var(--viewer-solid); color: var(--viewer-ink); }
+.timeline-popover .timeline-submit { margin-top: var(--ui-space-2); }
+.timeline-month-fields:not([hidden]) { display: contents; }
+.timeline-year-hint,
+.timeline-submit { grid-column: 1 / -1; }

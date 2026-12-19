@@ -1,0 +1,335 @@
+/* Viewer placement. Keep the globe pointer target continuous between controls. */
+.app-root.viewer-root {
+  --ui-shell-statusbar-height: 0px;
+
+  --viewer-dock-left: max(var(--viewer-edge-gap), env(safe-area-inset-left));
+  --viewer-dock-right: max(var(--viewer-edge-gap), env(safe-area-inset-right));
+  --viewer-top: max(var(--viewer-edge-gap), env(safe-area-inset-top));
+  --viewer-bottom: max(var(--viewer-edge-gap), env(safe-area-inset-bottom));
+  --viewer-panel-top: calc(var(--workspace-visible-top, 0px) + var(--viewer-top) + var(--viewer-search-height) + var(--ui-space-3));
+  --viewer-dock-bottom: calc(var(--workspace-bottom-offset, 0px) + var(--viewer-bottom));
+  --viewer-context-bottom: calc(var(--viewer-dock-bottom) + var(--viewer-time-height) + var(--ui-space-5));
+  --viewer-available-height: calc(var(--workspace-visible-height, 100dvh) - var(--viewer-top) - var(--viewer-search-height) - var(--viewer-bottom) - var(--viewer-time-height) - var(--ui-space-6) * 2);
+}
+.viewer-root .topbar, .viewer-root .timeline-controls {
+  position: absolute;
+  inset-inline: var(--viewer-dock-left) var(--viewer-dock-right);
+  margin-inline: auto;
+  max-width: calc(100% - var(--viewer-dock-left) - var(--viewer-dock-right));
+}
+.viewer-root .topbar {
+  z-index: 110;
+  top: calc(var(--workspace-visible-top, 0px) + var(--viewer-top));
+  width: var(--viewer-search-width);
+}
+.viewer-root .timeline-controls {
+  z-index: 40;
+  bottom: var(--viewer-dock-bottom);
+  width: var(--viewer-time-width);
+}
+.viewer-root .timeline-controls:has(.timeline-popover:not([hidden])) { z-index: 120; }
+.viewer-root .timeline-popover {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(100% + var(--ui-space-3));
+  width: min(20rem, calc(100dvw - var(--ui-space-8)));
+  max-height: calc(var(--workspace-visible-height, 100dvh) - var(--viewer-time-height) - var(--viewer-bottom) - var(--ui-space-6));
+  overflow-y: auto;
+}
+.viewer-root .reset-view-command {
+  position: absolute;
+  right: var(--viewer-dock-right);
+  bottom: var(--viewer-dock-bottom);
+  z-index: 30;
+}
+.viewer-root .notification-host {
+  position: fixed;
+  z-index: 12600;
+  top: var(--viewer-panel-top);
+  inset-inline: var(--viewer-dock-left) var(--viewer-dock-right);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: var(--ui-space-2);
+  pointer-events: none;
+}
+.viewer-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) .notification-host {
+  /* When the keyboard leaves less than one row, keep actions on screen. */
+  bottom: calc(var(--viewer-context-bottom) + var(--notice-popover, 0px));
+  align-content: safe end;
+}
+.viewer-root[data-layout="mobile"] .notification-host {
+  inset-inline: calc(var(--viewer-dock-left) + var(--viewer-fit-size) + var(--ui-space-2))
+    calc(var(--viewer-dock-right) + var(--viewer-fit-size) + var(--ui-space-2));
+}
+.viewer-root[data-layout="mobile"]:has(.surface-details.surface-open, .timeline-popover:not([hidden])) .notification-host {
+  inset-inline: var(--viewer-dock-left) var(--viewer-dock-right);
+}
+.viewer-root[data-layout="mobile"]:has(.surface-details.surface-open):not(:has(.timeline-popover:not([hidden]))) .notification-host {
+  bottom: calc(var(--workspace-bottom-offset, 0px) + var(--notice-sheet, 0px) + var(--ui-space-3));
+}
+.viewer-root[data-layout="phone-landscape"] .notification-host {
+  right: auto;
+  width: min(46%, var(--viewer-time-width));
+  padding-inline: calc(var(--viewer-fit-size) + var(--ui-space-2));
+}
+.viewer-root[data-layout="phone-landscape"]:has(.timeline-popover:not([hidden])) .notification-host {
+  padding-inline: 0;
+}
+/* Retry and dismiss need a whole row on narrow screens. */
+.viewer-root:is([data-layout="mobile"], [data-layout="phone-landscape"]):not(:has(.timeline-popover:not([hidden]), .surface-details.surface-open))
+  .notification-host:has(.ui-snackbar:not(.hidden)) {
+  inset-inline: var(--viewer-dock-left) var(--viewer-dock-right);
+  padding-inline: 0;
+  bottom: calc(var(--viewer-context-bottom) + var(--viewer-fit-size) + var(--ui-space-6));
+}
+.viewer-root[data-layout="phone-landscape"] .timeline-controls {
+  right: auto;
+  width: min(46%, var(--viewer-time-width));
+}
+.viewer-root[data-layout="phone-landscape"] .timeline-popover {
+  left: 0;
+  transform: none;
+}
+.viewer-root[data-layout="phone-landscape"] .reset-view-command {
+  left: var(--viewer-dock-left);
+  right: auto;
+}
+
+/* Inspector placement shares the workspace edge and drawer width.
+   It remains a read-only floating surface, not a draggable object sheet. */
+.viewer-root .viewer-review-panel {
+  position: absolute;
+  z-index: 60;
+  top: var(--viewer-panel-top);
+  bottom: var(--viewer-context-bottom);
+  right: var(--viewer-dock-right);
+  width: min(var(--viewer-review-width), calc(100% - var(--viewer-dock-right) - var(--viewer-dock-left)));
+  container: inspector / inline-size;
+  min-width: 0;
+}
+
+.viewer-root:is([data-layout="compact"], [data-layout="wide"]) .viewer-review-panel {
+  height: fit-content;
+  max-height: var(--viewer-available-height);
+}
+.viewer-review-tabs {
+  margin-inline: var(--viewer-panel-inset);
+  grid-template-columns: 1.2fr 1.2fr 1.35fr .8fr .8fr;
+  gap: 0;
+  min-width: 0;
+  grid-auto-flow: row;
+}
+.viewer-review-tabs > .ui-button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-inline: 0;
+}
+@container inspector (width < 23rem) {
+  .viewer-review-tabs { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .viewer-review-tabs .ui-button > span { display: none; }
+}
+.viewer-review-body {
+  min-width: 0;
+  min-height: 0;
+  margin-top: var(--ui-space-3);
+}
+.viewer-review-pane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--viewer-panel-inset);
+  min-width: 0;
+  padding: var(--ui-space-1) var(--viewer-panel-inset) var(--viewer-panel-inset);
+  color: var(--viewer-ink);
+  font-size: var(--ui-font-body);
+  line-height: var(--ui-line-normal);
+  overflow-wrap: anywhere;
+}
+.viewer-review-pane .ui-content-section { grid-template-columns: minmax(0, 1fr); }
+.viewer-review-pane .ui-section-heading { color: var(--viewer-ink); }
+.viewer-review-pane .ui-status:not(.ui-field-error) { color: var(--viewer-secondary); }
+.viewer-review-pane .btn {
+  padding-inline: var(--ui-space-6);
+  white-space: normal;
+}
+.viewer-review-pane .btn.ghost {
+  color: var(--viewer-ink);
+  background: var(--viewer-group);
+}
+.viewer-review-import {
+  text-align: center;
+  padding: var(--viewer-panel-inset);
+  word-break: keep-all;
+  text-wrap: pretty;
+}
+.viewer-review-import:has(+ .viewer-review-summary:not([hidden])) .ui-helper-text { display: none; }
+.viewer-review-result {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--ui-space-3);
+}
+.viewer-review-result strong:not(.ui-field-error) { color: var(--viewer-symbol); }
+
+.viewer-review-pane :where(p, dl, ul) {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.viewer-history-controls,
+.viewer-history-cards,
+.viewer-history-card {
+  display: grid;
+  gap: var(--ui-space-2);
+}
+
+.viewer-history-card {
+  grid-template-columns: minmax(0,1fr);
+  padding: var(--ui-space-5);
+}
+
+.viewer-history-period {
+  justify-self: start;
+  padding-inline: var(--ui-space-5);
+  border-radius: var(--ui-radius-pill);
+  color: var(--viewer-ink);
+  background: var(--viewer-subtle);
+}
+
+.viewer-history-period[aria-pressed="true"] {
+  background: var(--viewer-action);
+  color: var(--viewer-action-ink);
+}
+
+.viewer-history-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--ui-space-4);
+  background: var(--map-background, var(--viewer-solid));
+}
+
+.viewer-review-pane .ui-status:empty { display: none; }
+
+.viewer-review-kv {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(50%);
+  gap: var(--ui-space-4) var(--ui-space-3);
+  padding: var(--ui-space-6);
+}
+.viewer-review-kv dt {
+  color: var(--viewer-secondary);
+  word-break: keep-all;
+}
+.viewer-review-kv dd {
+  min-width: 0;
+  margin: 0;
+  text-align: right;
+  justify-self: end;
+  overflow-wrap: anywhere;
+  font-weight: var(--ui-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+.viewer-review-kv .viewer-review-full,
+.viewer-review-kv .viewer-review-full + dd {
+  grid-column: 1 / -1;
+  word-break: break-all;
+  text-align: start;
+  justify-self: stretch;
+}
+.viewer-review-kv .viewer-review-full + dd {
+  margin-top: calc(-1 * var(--ui-space-2));
+}
+.viewer-review-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--ui-space-1) var(--ui-space-3);
+  padding: var(--ui-space-5);
+  border-radius: var(--viewer-popover-radius);
+  background: var(--viewer-group);
+}
+.viewer-review-error p { flex-basis: 100%; }
+.viewer-review-error strong { color: var(--danger-text); }
+.viewer-review-checks > .ui-status { padding-block: var(--ui-space-5); }
+
+.viewer-review-checks, .viewer-review-sources {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: var(--ui-space-2);
+}
+.viewer-review-sources a { color: var(--accent); text-decoration: underline; }
+.viewer-review-object-list {
+  display: grid;
+  gap: var(--ui-space-1);
+  max-height: 12rem;
+  overflow-y: auto;
+  min-width: 0;
+}
+.viewer-review-object-list .ui-selectable-row,
+.viewer-review-change-list .ui-selectable-row {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  align-content: center;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ui-space-1);
+  padding: var(--ui-space-1) var(--ui-menu-item-padding-x);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.viewer-review-object-id { font-weight: var(--ui-weight-semibold); }
+.viewer-review-change-list { display: grid; gap: var(--ui-space-2); }
+.viewer-review-diff-values, .viewer-review-geometry-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ui-space-2);
+}
+@container inspector (width < 22rem) {
+  .viewer-review-geometry-pair, .viewer-review-diff-values { grid-template-columns: minmax(0, 1fr); }
+  .viewer-review-kv { padding: var(--ui-space-5); }
+}
+.viewer-review-diff-values > span {
+  display: grid;
+  gap: var(--ui-space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.viewer-review-geometry-pair > div { min-width: 0; display: grid; gap: var(--ui-space-1); }
+.viewer-review-geometry-pair svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: var(--ui-radius-control);
+}
+.viewer-review-geometry-pair path {
+  fill: var(--accent);
+  stroke: var(--text);
+  stroke-width: .8;
+  vector-effect: non-scaling-stroke;
+  fill-rule: evenodd;
+}
+
+.viewer-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) .viewer-review-panel {
+  position: fixed;
+  z-index: 180;
+  inset:
+    var(--viewer-panel-top)
+    var(--viewer-dock-right)
+    calc(var(--workspace-bottom-offset, 0px) + max(var(--ui-space-2), env(safe-area-inset-bottom)))
+    var(--viewer-dock-left);
+  width: auto;
+}
+.viewer-root[data-layout="phone-landscape"] .viewer-review-panel {
+  left: auto;
+  width: min(var(--viewer-review-width), calc(100% - var(--viewer-dock-left) - var(--viewer-dock-right)));
+}
+@media (max-height: 28rem) {
+  .viewer-review-body { margin-top: var(--ui-space-3); }
+}

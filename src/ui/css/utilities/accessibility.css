@@ -1,0 +1,106 @@
+/* Canonical utilities / accessibility. */
+
+.ui-visually-hidden { position: absolute; width: var(--ui-border-width); height: var(--ui-border-width); padding: 0; margin: calc(var(--ui-border-width) * -1); overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+.status-dot {
+  width: var(--status-dot-size);
+  height: var(--status-dot-size);
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: var(--design-status-neutral-dot);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--design-status-neutral-dot) 12%, transparent);
+}
+
+.icon-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ui-callout, .ui-alert {
+  padding: var(--ui-space-3);
+  border: 1px solid var(--ui-card-border);
+  border-radius: var(--ui-radius-control);
+  font-size: var(--ui-font-caption);
+  line-height: var(--ui-line-normal);
+}
+
+.ui-callout {
+  background: var(--surface-subtle);
+  color: var(--text-soft);
+}
+
+.ui-alert {
+  border-color: var(--danger-border);
+  background: var(--danger-surface);
+  color: var(--danger-text);
+}
+
+:is(.ui-callout, .ui-alert, .ui-empty-state, .action-status strong) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (any-pointer: coarse) {
+  .app-root :where(.ui-icon, button img, [role="button"] img) {
+    -webkit-user-drag: none;
+  }
+}
+
+:where(button, a[href], summary, input, textarea, select, [role="option"], [role="menuitem"], [role="tab"], [role="radio"], .sheet-drag-handle):focus-visible,
+.ui-choice-row:has(> input:focus-visible), .ui-menu-item:has(> input:focus-visible) {
+  outline: var(--design-focus-offset) solid var(--focus-ring);
+  outline-offset: var(--design-focus-offset);
+}
+:is(.ui-choice-row, .ui-menu-list .ui-menu-item, .ui-select-option):focus-visible,
+.ui-choice-row:has(> input:focus-visible), .ui-menu-item:has(> input:focus-visible) {
+  outline-offset: calc(-1 * var(--design-focus-offset));
+}
+
+.layer-list, .surface-body {
+  scroll-padding: var(--ui-space-2);
+}
+
+@media (max-width: 799px) {
+  .ui-dialog-card {
+    max-width: calc(100vw - var(--ui-space-2));
+  }
+
+}
+
+@media (forced-colors: active) {
+  :where(.ui-button) {
+    border-color: ButtonText;
+  }
+
+  :where(.ui-button):is([aria-pressed="true"], [aria-expanded="true"], [aria-selected="true"]) {
+    border-color: Highlight;
+    color: Highlight;
+  }
+
+  :where(.ui-button):focus-visible,
+  :is([role="option"], [role="menuitem"], [role="tab"], [role="radio"], .sheet-drag-handle):focus-visible {
+    outline-color: Highlight;
+  }
+
+  .ui-alert, .ui-callout, .workflow-impact {
+    border-color: CanvasText;
+  }
+
+  .ui-alert--error, .action-status.error {
+    border-color: Mark;
+  }
+
+  .status-dot {
+    forced-color-adjust: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-button, .action-status, .ui-select-control, .ui-select-toggle .ui-icon, .disclosure-icon, .ui-toggle input, .ui-toggle input::before, .ui-selectable-row, .ui-choice-row, .ui-menu-item, .ui-select-option {
+    scroll-behavior: auto;
+    transition-duration: .01ms;
+  }
+}

@@ -1,0 +1,33 @@
+<aside id="objectDetailSurface" class="surface-details viewer-glass" aria-label="객체 정보" inert>
+  <header class="surface-header">
+    <button class="ui-button sheet-drag-handle" type="button" role="slider" data-sheet-handle="objectDetailSurface"
+      aria-label="정보창 높이 조절" data-tooltip="정보창 높이 조절" aria-orientation="vertical"
+      aria-valuemin="0" aria-valuemax="2" aria-valuenow="0" aria-valuetext="접힌 상태"></button>
+  </header>
+  <div class="object-details-context">
+    <img id="objectDetailFlag" class="object-details-flag" alt="" hidden />
+    <div class="object-details-heading">
+      <h2 id="objectDetailObjectName">선택한 객체</h2>
+      <div id="objectDetailAffiliation" class="ui-status object-details-affiliation" hidden></div>
+    </div>
+    <button id="objectDetailCloseBtn" type="button" class="ui-button ui-icon-button ui-panel-action object-details-close" aria-label="객체 정보 닫기" data-tooltip="객체 정보 닫기"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-close"/></svg></button>
+  </div>
+  <nav id="objectDetailTabs" class="ui-segmented object-details-tabs" role="tablist" aria-label="선택 객체 정보 탭">
+    <button id="objectDetailTabInfo" class="ui-button" type="button" role="tab"
+      aria-controls="objectDetailInfoPane" aria-selected="true" tabindex="0">정보</button>
+    <button id="objectDetailTabHistory" class="ui-button" type="button" role="tab"
+      aria-controls="objectDetailHistoryPane" aria-selected="false" tabindex="-1">연혁</button>
+  </nav>
+  <div class="surface-body ui-scroll-surface object-details-body">
+    <section id="objectDetailInfoPane" class="ui-panel" role="tabpanel" aria-labelledby="objectDetailTabInfo">
+      <div id="objectDetailCapitals" class="object-details-capitals" aria-live="polite" hidden></div>
+      <div id="objectDetailInfoEmpty" class="ui-empty-state ui-empty-state--compact">
+        <p>자료 없음</p>
+      </div>
+      <div id="objectDetailGroups" class="ui-content-section object-details-groups" aria-label="유형별 소속 객체"></div>
+    </section>
+    <section id="objectDetailHistoryPane" class="ui-panel" role="tabpanel" aria-labelledby="objectDetailTabHistory" hidden>
+      <div id="objectDetailCapitalHistory" class="object-details-capitals" aria-live="polite">자료 없음</div>
+    </section>
+  </div>
+</aside>

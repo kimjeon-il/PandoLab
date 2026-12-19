@@ -1,0 +1,588 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { gunzipSync } from 'node:zlib';
+import { decodeGlobeMesh, globeTerritoryKey } from '../../../src/rendering/globe-mesh.js';
+import { combineGlobeCountryMeshes } from '../../../scripts/lib/globe-preview-assets.mjs';
+import { globeVector } from '../../../src/rendering/globe-camera.js';
+import * as globeAssets from '../../../scripts/lib/globe-preview-assets.mjs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { createMapBuildReuse } from '../../../scripts/lib/map-build-reuse.mjs';
+
+function fixtureHash(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function fixturePolygon(left, bottom, width = 1) {
+  return { type: 'Polygon', coordinates: [[
+    [left,bottom], [left+width,bottom], [left+width,bottom+1], [left,bottom+1], [left,bottom],
+  ]] };
+}
+
+function reuseFixture({ lakeWidth = 1, countryWidth = 1 } = {}) {
+  const files = new Map();
+  const records = { schemaVersion: 3, lifetimes: [], geometryBindings: [], parentRelations: [], propertyBindings: [] };
+  const geometryAssets = [], entities = [], identities = [];
+  for (const [id, geometry] of [
+    ['country-a', fixturePolygon(0,0,1)], ['country-b',fixturePolygon(1,0,countryWidth)],
+    ['country-c', fixturePolygon(10,10)], ['country-d',fixturePolygon(11,10)],
+  ]) {
+    const objectRef = { domain:'territorial', id }, dates = { validFrom: '1900-01-01', validTo: null };
+    const raw = Buffer.from(JSON.stringify(geometry)), stored = gzipSync(raw), sha256 = fixtureHash(stored);
+    const ref = { id, version:1 }, file = id+'.gz';
+    files.set(file,stored);
+    geometryAssets.push({ ...ref,type:'Polygon',sha256,file,encoding:'gzip',compressedBytes:stored.length,
+      decodedBytes:raw.length,contentSha256:fixtureHash(raw) });
+    entities.push({entityId:id,sha256,geometryRefs:[ref]});
+    identities.push({id,properties:{entityKind:'general'}});
+    records.lifetimes.push({ id:id+'-lifetime', objectRef,...dates });
+    records.geometryBindings.push({ id:id+'-shape', objectRef,geometryRef:ref,...dates });
+    records.parentRelations.push({ id:id+'-parent', objectRef,parentId:'',coverageMode:'explicit',...dates });
+  }
+  const territorial = { entities,geometryAssets,readIndex:{schemaVersion:1,sourceHashes:entities.map(row=>row.sha256),
+    identities,records} };
+
+  // Two tiny lakes in the same source pack. Editing the first lake changes
+  // the packed file identity without changing the second lake's mesh input.
+  const packHeader = Buffer.alloc(12);
+  packHeader.writeUInt32LE(0x46485741);
+  packHeader.writeUInt16LE(4,4);
+  packHeader.writeUInt32LE(2,8);
+  const parts=[packHeader], features=[];
+  for (const [index,geometry] of [fixturePolygon(3,2,lakeWidth),fixturePolygon(6,4)].entries()) {
+    const fid=index+1, ring=geometry.coordinates[0], data=[1,1,ring.length];
+    let lng=0,lat=0;
+    function varint(signed){
+      let word=((signed<<1)^(signed>>31))>>>0;
+      while(word>=128){data.push((word&127)|128);word>>>=7;}
+      data.push(word);
+    }
+    for(const [lon,y] of ring){
+      const x=Math.round(lon*1e6), nextY=Math.round(y*1e6);
+      varint(x-lng);varint(nextY-lat);
+      lng=x;lat=nextY;
+    }
+    const header=Buffer.alloc(44);
+    header.writeUInt32LE(fid);
+    header.writeUInt32LE(fid,4);
+    header.writeUInt8(2,8);
+    header.writeUInt8(3,10);
+    header.writeUInt16LE(1,14);
+    const [first,second,third]=ring;
+    [first[0],first[1],second[0],third[1]].forEach((v,i)=>header.writeInt32LE(Math.round(v*1e6),20+4*i));
+    header.writeUInt32LE(data.length,36);
+    parts.push(header,Buffer.from(data));
+    features.push({fid,logicalFid:fid,awId:'lake-'+fid,category:'lake',layerId:'lakes_base'});
+  }
+  const shard=gzipSync(Buffer.concat(parts)), index=Buffer.alloc(35);
+  index.writeUInt32LE(0x34495741);
+  index.writeUInt16LE(4,4);
+  index.writeUInt32LE(1,16);
+  index.writeUInt32LE(1,20);
+  index.writeUInt32LE(shard.length,30);
+  const compressedIndex=gzipSync(index), metadata=gzipSync(JSON.stringify({version:5,features}));
+  const bytes=Buffer.concat([compressedIndex,metadata,shard]);
+  const container={url:'lakes.bin',bytes:bytes.length,sha256:fixtureHash(bytes)};
+  const section=(compressed,offset)=>({offset,bytes:compressed.length,sha256:fixtureHash(compressed)});
+  const land=Buffer.from(JSON.stringify(fixturePolygon(20,25))),landStored=gzipSync(land);
+  files.set('land.gz',landStored);
+  return {
+    territorial,
+    physical:{
+      asset:{url:'land.gz',encoding:'gzip',compressedBytes:landStored.length,decodedBytes:land.length,sha256:fixtureHash(landStored)},
+      waterObjects:{identities:[],geometries:[],timelineRecords:{...records,lifetimes:[],geometryBindings:[],parentRelations:[]}},
+    },
+    prepared:{},month:'2026-12',hydroPath:'lakes.json',
+    hydro:{container,index:section(compressedIndex,0),metadata:{core:section(metadata,compressedIndex.length)},
+      shards:[{id:0,...section(shard,compressedIndex.length+metadata.length)}],stages:[{minZoom:6}]},
+    readPinnedData:path=>path==='lakes.bin'?bytes:files.get(path.replace(/^assets\/data\//,'')),
+    readGeometryAssets:paths=>new Map(paths.map(path=>[path,files.get(path)])),
+    boundaryIdentity:{catalogSha256:'b'.repeat(64),algorithmSha256:'c'.repeat(64)},
+    computeLabelAnchor:()=>null,baseInputs:[countryWidth],hydroInputs:[container.sha256],
+  };
+}
+
+test('development history keeps the startup slots and materializes only the requested period', async()=>{
+  const fixture=reuseFixture();
+  const records=fixture.territorial.readIndex.records;
+  for(const group of [records.geometryBindings,records.lifetimes,records.parentRelations])group[1].validTo='1950-12-31';
+  const current=await globeAssets.buildGlobePreviewAssets({...fixture,development:{project:'example'}});
+  const {preview}=current;
+  assert.equal(preview.countrySlots.length,3);
+  assert.equal(preview.historySlotCount,1);
+  assert.equal([...current.assets.keys()].some(path=>path.includes('/historical/')),false);
+  const startup={keys:preview.developmentHistory.keys,physical:preview.physical.identity,
+    base:preview.countrySlots.map(row=>globeTerritoryKey(row.id,row.geometry))};
+  const result=await globeAssets.buildGlobePreviewAssets({...fixture,development:{startup,target:'1945-05'}});
+  const value=JSON.parse(gunzipSync(result.assets.get(result.catalog.url)));
+  assert.deepEqual(value.historicalCountries.map(row=>[row.id,row.slot]),[['country-b',3]]);
+  assert.deepEqual(value.historyTimeline,[['1945-05',0,0]]);
+  assert.ok(value.owners.some(([, ...ids])=>ids.includes(3)));
+});
+
+test('map build reuse recompiles only an edited lake or country and preserves cold output', async()=>{
+  const temp=mkdtempSync(join(tmpdir(),'pando-map-reuse-'));
+  const names=[];
+  async function build(name,previous,options) {
+    const output=join(temp,name);
+    names.push(name);
+    const store=createMapBuildReuse({previous:previous&&join(temp,previous),output,log:()=>{}});
+    try {
+      const result=await globeAssets.buildGlobePreviewAssets({...reuseFixture(options),reuse:store.scope('fixture')});
+      store.finish();
+      return { result,...store.stats() };
+    } finally {store.close();}
+  }
+  const outputHashes=result=>[...result.assets].map(([path,bytes])=>[path,fixtureHash(bytes)]).sort();
+  try {
+    const first=await build('first',null);
+    assert.equal(first.operations['physical-mesh'].generated,3);
+    const lake=await build('lake','first',{lakeWidth:.8});
+    assert.equal(lake.operations['globe-base'].reused,1);
+    assert.equal(lake.operations['country-mesh'],undefined);
+    assert.equal(lake.operations['physical-mesh'],undefined);
+    assert.equal(lake.operations['border-contact'],undefined);
+    assert.equal(lake.operations['lake-mesh'].generated,3);
+    assert.equal(lake.operations['lake-mesh'].reused,3);
+    assert.notDeepEqual(outputHashes(lake.result),outputHashes(first.result));
+    const coldLake=await globeAssets.buildGlobePreviewAssets(reuseFixture({lakeWidth:.8}));
+    assert.deepEqual(outputHashes(lake.result),outputHashes(coldLake));
+    assert.deepEqual(lake.result.preview,coldLake.preview);
+    const country=await build('country','lake',{lakeWidth:.8,countryWidth:1.1});
+    assert.equal(country.operations['country-mesh'].generated,3);
+    assert.equal(country.operations['country-mesh'].reused,9);
+    assert.equal(country.operations['border-contact'].generated,1);
+    assert.ok(country.operations['border-contact'].reused>0);
+    assert.equal(country.operations['globe-lakes'].reused,1);
+    const coldCountry=await globeAssets.buildGlobePreviewAssets(reuseFixture({lakeWidth:.8,countryWidth:1.1}));
+    assert.deepEqual(outputHashes(country.result),outputHashes(coldCountry));
+    assert.deepEqual(country.result.preview,coldCountry.preview);
+    const warm=await build('warm','country',{lakeWidth:.8,countryWidth:1.1});
+    assert.equal(warm.outputBytes,0);
+    assert.deepEqual(outputHashes(warm.result),outputHashes(coldCountry));
+
+    const oldIndex=JSON.parse(readFileSync(join(temp,'country','index.json')));
+    const oldBytes=readFileSync(join(temp,'country','records.bin'));
+    // Same-sized corruption of one stored record, leaving other records usable.
+    const lakeKey=fixtureHash(JSON.stringify(['fixture','globe-lakes',[reuseFixture({lakeWidth:.8}).hydroInputs,['[]']]]));
+    oldBytes[oldIndex.records.find(([key])=>key===lakeKey)[1].offset]^=1;
+    writeFileSync(join(temp,'country','records.bin'),oldBytes);
+    const repaired=await build('repaired','country',{lakeWidth:.8,countryWidth:1.1});
+    assert.equal(repaired.operations['globe-base'].reused,1);
+    assert.equal(repaired.operations['globe-lakes'].generated,1);
+    assert.deepEqual(outputHashes(repaired.result),outputHashes(coldCountry));
+  } finally {
+    for (const name of names) {
+      const path=join(temp,name);
+      for (const file of ['index.json','records.bin']) {
+        try {unlinkSync(join(path,file));} catch (error) {if(error.code!=='ENOENT')throw error;}
+      }
+      rmdirSync(path);
+    }
+    rmdirSync(temp);
+  }
+});
+
+test('historical country layers reserve slots for changed shapes and retain unchanged base ranges', () => {
+  const vertices=Float64Array.of(1,1,2,1,1,2),indices=Uint32Array.of(0,1,2);
+  const shape=(id,version)=>({id,geometry:{id,version},vertices,indices});
+  const base=combineGlobeCountryMeshes([shape('same',1),shape('changed',2),shape('removed',1)]);
+  const changed=combineGlobeCountryMeshes([shape('changed',1)],{slotOffset:base.countrySlots.length});
+  const added=combineGlobeCountryMeshes([shape('added',1)],{slotOffset:base.countrySlots.length+1});
+  assert.deepEqual([...decodeGlobeMesh(changed.buffer).slots],[3,3,3]);
+  assert.deepEqual([...decodeGlobeMesh(added.buffer).slots],[4,4,4]);
+  assert.deepEqual([...decodeGlobeMesh(base.buffer).slots],[0,0,0,1,1,1,2,2,2]);
+});
+
+test('historical globe enumerates month-end changes including calendar era and unbounded intervals', () => {
+  const lifetimes=[{validFrom:null,validTo:'-0001-12-31'}, {validFrom:'1900-01-20',validTo:'1900-02-27'},
+    {validFrom:'2000',validTo:'+999999-12-31'}];
+  const geometryBindings=[{validFrom:'2020-02-29',validTo:'2020-03'}];
+  const parentRelations=[{validFrom:'1950-03',validTo:'1950-04'}];
+  assert.deepEqual(globeAssets.globeHistoryMonths('2026-11',{lifetimes,geometryBindings,parentRelations}),
+    ['-999999-01','0001-01','1900-01','1900-02','1950-03','1950-05','2000-01','2020-02','2020-04','2026-11']);
+});
+
+test('dated physical contexts reuse unchanged lake meshes while changing water identity', async () => {
+  const calls=[];
+  const load=async spec=>{calls.push(spec.url);return {bytes:spec.url};};
+  const asset=(url,sha256=url)=>({url,sha256});
+  const chunk=spec=>({spec,bounds:[-1,-1,-1,1,1,1]});
+  const context=(identity,water,lake=asset('lake'))=>({identity,
+    waters:[{id:'waterbody:lake',chunks:[chunk(water)]}],lakes:[{minZoom:2,chunks:[chunk(lake)]}]});
+  const modern=asset('modern-water'),datedWater=asset('dated-water');
+  const indexedWater=asset('modern-water-alias',modern.sha256);
+  const assets=await createPhysicalFixture([
+    context('current',modern),
+    context('dated',datedWater,asset('lake-alias','lake')),
+    context('indexed',indexedWater),
+  ],{
+    loadMesh:load,
+  });
+  const [current,dated,indexed]=await Promise.all([
+    assets.prepare(assets.plan('current')),assets.prepare(assets.plan('dated')),assets.prepare(assets.plan('indexed')),
+  ]);
+  assert.equal(current.lakes[0].mesh,dated.lakes[0].mesh);
+  assert.notEqual(current.waters[0].mesh,dated.waters[0].mesh);
+  assert.equal(current.waters[0].mesh,indexed.waters[0].mesh);
+  assert.equal(dated.waters[0].id,'waterbody:lake');
+  assert.deepEqual(calls.sort(),['dated-water','lake','modern-water']);
+  assert.equal(await assets.prepare(assets.plan('dated')),dated);
+  const full = assets.plan('current',{lakesVisible:true});
+  const hidden = assets.plan('current',{lakesVisible:false});
+  assert.equal(assets.covers(full,hidden),true);
+  assert.equal(assets.covers(hidden,full),false);
+});
+
+test('dated physical cache drops inactive contexts without releasing a shared active lake', async () => {
+  const reads=[];
+  const load=async spec=>{reads.push(spec.sha256);return {positions:new Float32Array(2)};};
+  const chunk=sha256=>({spec:{sha256},bounds:[-1,-1,-1,1,1,1]});
+  const context=identity=>({identity,waters:[{id:'water',chunks:[chunk(identity)]}],lakes:[{minZoom:2,chunks:[chunk('lake')]}]});
+  const assets=await createPhysicalFixture([context('old'),context('current')],{loadMesh:load,byteBudget:16});
+  assets.retain([assets.plan('old')]);
+  const old=await assets.prepare(assets.plan('old'));
+  assets.retain([assets.plan('current')]);
+  const current=await assets.prepare(assets.plan('current'));
+  assert.equal(old.lakes[0].mesh,current.lakes[0].mesh);
+  assert.equal(assets.stats().contexts,1);
+  assets.retain([assets.plan('old')]);
+  const restored=await assets.prepare(assets.plan('old'));
+  assert.equal(restored.lakes[0].mesh,current.lakes[0].mesh);
+  assert.notEqual(restored.waters[0].mesh,old.waters[0].mesh);
+  assert.deepEqual(reads,['old','lake','current','old']);
+  assets.dispose();
+});
+
+test('physical plans defer hidden and higher-zoom lake packets',async()=>{
+  const reads=[],load=async spec=>{reads.push(spec.sha256);return {positions:new Float32Array(2)};};
+  const chunk=sha256=>({spec:{sha256},bounds:[-1,-1,-1,1,1,1]});
+  const assets=await createPhysicalFixture([{identity:'world',
+    waters:[{id:'sea',chunks:[chunk('sea')]}],
+    lakes:[{minZoom:2,chunks:[chunk('large')]},{minZoom:5,chunks:[chunk('small')]}],
+  }],{loadMesh:load});
+  const low=assets.plan('world',{zoom:1});
+  assets.retain([low]);
+  const first=await assets.prepare(low);
+  assert.deepEqual(reads,['sea']);assert.equal(first.lakes.length,0);
+  const high=assets.plan('world',{zoom:4});
+  assets.retain([low,high]);
+  const next=await assets.prepare(high);
+  assert.equal(next.waters[0].mesh,first.waters[0].mesh);
+  assert.deepEqual(reads,['sea','large']);assert.equal(next.lakes.length,1);
+  const hidden=assets.plan('world',{zoom:8,lakesVisible:false});
+  assert.equal(hidden.key,low.key);assets.dispose();
+});
+
+test('historical view metadata restores exact ordered lists from bounded checkpoints',async()=>{
+  const {encodeGlobeHistoricalViews,createGlobeHistoryIndex,encodeGlobeHistoryList,decodeGlobeHistoryList}=await import('../../../src/rendering/globe-history-index.js');
+  const baseCount=80;
+  const views=Array.from({length:70},(_,index)=>({
+    slots:[...Array.from({length:79},(_,i)=>i),80+index],
+    borderChanges:[index,index+1],borders:[100+index,5,8],
+  }));
+  const history=encodeGlobeHistoricalViews(views);
+  assert.equal(history.stride,32);
+  assert.equal(history.rows[0][1][0],0);
+  assert.equal(history.rows[1][1][0],1);
+  assert.equal(history.rows[32][1][0],0);
+  assert.ok(JSON.stringify(history).length<JSON.stringify(views).length);
+  const index=createGlobeHistoryIndex(history,baseCount);
+  assert.equal(index.find(Array.from({length:80},(_,i)=>i)).view,null);
+  for(const i of [69,32,1,60,33,0,48,22,51,41,5]){
+    const found=index.find(views[i].slots);
+    assert.deepEqual(found.slots,views[i].slots);
+    assert.deepEqual(found.view.borderChanges,views[i].borderChanges);
+    assert.deepEqual(found.view.borders,views[i].borders);
+    assert.equal(found.key,'history:'+i);
+  }
+  assert.equal(index.find([999]),null);
+  assert.ok(index.stats().decodedViews<=8);
+  assert.deepEqual(decodeGlobeHistoryList([1,2,3],encodeGlobeHistoryList([1,2,3],[3,1,2])),[3,1,2]);
+});
+
+test('accepted temporal receipts resolve changed objects and dated labels without comparing unchanged rows',async()=>{
+ const {createGlobeTemporalPresentation}=await import('../../../src/rendering/globe-temporal-presentation.js');
+ const {rememberWorldViewChange}=await import('../../../src/document/world-view-change.js');
+ const row=(id,properties)=>({id,properties:{entityKind:'general',...properties}});
+ const parent=row('parent',{style:{color:'#123456'}});
+ const child=row('child',{parentId:'parent',metadata:{nativeNames:[{text:'new',validFrom:'1901-02'}]}});
+ const other=row('other',{}),first=[parent,child,other];
+ const index=createGlobeTemporalPresentation();index.advance(first,'1901-01');
+ const second=[row('parent',{style:{color:'#654321'}}),child,other];
+ rememberWorldViewChange(first,second,[0]);
+ assert.equal(index.matchesSource(first),true);
+ const changed=index.advance(second,'1901-01',{paintChangedIds:['parent']});
+ assert.equal(index.matchesSource(first),false);
+ assert.equal(index.get('parent'),second[0]);
+ assert.equal(changed.examined,1);
+ assert.deepEqual([...changed.colorDirty].sort(),['child','parent']);
+ assert.equal(changed.dated.size,0);
+ const dated=index.advance(second,'1901-02');
+ assert.equal(dated.examined,0);
+ assert.equal(dated.colorDirty.size,0);
+ assert.deepEqual([...dated.dated],['child']);
+});
+
+test('dated coast masks can change with the same territorial slots',async()=>{
+ const {encodeGlobeHistoricalViews,createGlobeHistoryIndex}=await import('../../../src/rendering/globe-history-index.js');
+ const history=encodeGlobeHistoricalViews([{slots:[0],borderChanges:[2],borders:[1]}]);
+ const index=createGlobeHistoryIndex(history,1,{timeline:[['1900-01',0,'old'],['2000-01',-1,'current']]});
+ assert.deepEqual(index.find([0],'1922-12').view.borderChanges,[2]);
+ assert.equal(index.find([0],'2026-12').view,null);
+ assert.equal(index.find([1],'1922-12'),null);
+});
+
+test('history prefetch neighbors use ordered transition dates rather than unique view ordering',async()=>{
+ const {encodeGlobeHistoricalViews,createGlobeHistoryIndex,globeHistoryMonthKey}=await import('../../../src/rendering/globe-history-index.js');
+ const history=encodeGlobeHistoricalViews([{slots:[1],borderChanges:[],borders:[]},{slots:[2],borderChanges:[],borders:[]}]);
+ const index=createGlobeHistoryIndex(history,1,{physicalIdentities:['modern','old'],timeline:[
+  ['-0001-12',0,1],['0001-01',1,1],['1801-01',0,0],['2026-11',-1,0],
+ ]});
+ assert.equal(globeHistoryMonthKey('0001-01')-globeHistoryMonthKey('-0001-12'),1);
+ assert.equal(index.territoriesAt('1900-01'),index.find([1],'1900-01'));
+ assert.equal(index.territoriesAt('2026-11'),index.base);
+ const neighbors=index.neighbors('1900-01',-1);
+ assert.deepEqual(neighbors.map(row=>[row.month,row.territories.key,row.physicalIdentity]),[
+  ['0001-01','history:1','old'],['2026-11','base','modern'],
+ ]);
+});
+
+test('physical view plans only read visible exact water chunks',async()=>{
+ const reads=[],load=async row=>{reads.push(row.sha256);return {positions:new Float32Array(1)};};
+ const assets=await createPhysicalFixture([{identity:'world',waters:[{id:'sea',chunks:[
+  {spec:{sha256:'near'},bounds:[.8,0,0,1,.1,.1]},{spec:{sha256:'far'},bounds:[-1,0,0,-.8,.1,.1]},
+ ]}],lakes:[]}],{loadMesh:load});
+ const near=assets.plan('world',{zoom:2,cull:box=>box[3]>0});
+ assets.retain([near]);const prepared=await assets.prepare(near);
+ assert.deepEqual(reads,['near']);assert.equal(prepared.waters[0].id,'sea');
+ const far=assets.plan('world',{zoom:2,cull:box=>box[0]<0});
+ assert.equal(assets.covers(near,far),false);
+ assets.dispose();
+});
+
+test('physical catalog selects lake chunks through Cartesian coverage',async()=>{
+ const near=[.8,0,0,1,.1,.1],far=[-1,0,0,-.8,.1,.1],chunk=(id,bounds)=>({spec:{sha256:id},bounds});
+ const reads=[],load=async spec=>{reads.push(spec.sha256);return {points:new Float32Array(6)};};
+ const assets=await createPhysicalFixture([{identity:'world',waters:[],lakes:[{minZoom:3,chunks:[chunk('lake-near',near),chunk('lake-far',far)]} ]}],{loadMesh:load});
+ const cull=box=>box[3]>0,plan=assets.plan('world',{zoom:5,cull});
+ assets.retain([plan]);const prepared=await assets.prepare(plan);
+ assert.equal(prepared.lakes.length,1);
+ assert.deepEqual(reads.sort(),['lake-near']);
+ assets.dispose();
+});
+
+
+test('failed neighbor prefetch releases the same interval without overwriting a newer claim', async () => {
+  const {createGlobeNeighborPrefetchKey} = await import('../../../src/rendering/globe-history-index.js');
+  const key = createGlobeNeighborPrefetchKey(), first = key.claim('catalog');
+  key.clear(first);
+  assert.equal(key.has('catalog'),false);
+  const second = key.claim('catalog');
+  key.clear(first);
+  key.complete(first,'wrong');
+  assert.equal(key.has('catalog'),true);
+  assert.equal(key.has('wrong'),false);
+  key.complete(second,'interval-42');
+  assert.equal(key.has('interval-42'),true);
+  const next = key.claim('interval-43');
+  key.clear(next);
+  assert.equal(key.has('interval-43'),false);
+  key.claim('interval-43');
+  assert.equal(key.has('interval-43'),true);
+});
+
+
+test('unchanged dated shapes reuse the published padded coverage but reject changed identity and missing chunks', async () => {
+  const {reuseGlobeTerritorialCoverage,reuseGlobePhysicalCoverage,globeChunkSetContains} = await import('../../../src/rendering/globe-view-mesh-assets.js');
+  const row = key => ({key});
+  const required = [row('country-a'),row('border-a')];
+  const published = {context:'base|1|1',plan:[...required,row('margin')],parts:[{}]};
+  const prepared = {context:published.context,plan:required,parts:[{}]};
+  assert.equal(reuseGlobeTerritorialCoverage(published.context,required,published,prepared),published);
+  assert.equal(reuseGlobeTerritorialCoverage('history:1|1|1',required,published),null);
+  assert.equal(reuseGlobeTerritorialCoverage('base|1|0',required,published),null);
+  assert.equal(reuseGlobeTerritorialCoverage(published.context,[row('new-border')],published),null);
+  const target = {spec:{identity:'water-a'},waters:[row('water-a')],lakes:[row('lake-a')]};
+  const physical = {plan:{...target,waters:[...target.waters,row('margin-water')]}};
+  const covers = (have,need) => have.spec.identity===need.spec.identity&&
+    ['waters','lakes'].every(key=>globeChunkSetContains(have[key],need[key]));
+  assert.equal(reuseGlobePhysicalCoverage(target,covers,physical),physical);
+  assert.equal(reuseGlobePhysicalCoverage({...target,spec:{identity:'water-b'}},covers,physical),null);
+  assert.equal(reuseGlobePhysicalCoverage({...target,lakes:[row('new-lake')]},covers,physical),null);
+});
+
+
+test('base border chunks combine by cell and style while retaining owner slots and identity',async()=>{
+ const {createGlobeTerritorialAssets}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+ const border=(id,cell,slots,bounds)=>({cell,slots,bounds,spec:{sha256:id,compressedBytes:10,decodedBytes:24}});
+ const borders=[
+  border('border-a','cell-a',[0],[-1,-1,-1,0,0,0]),
+  border('border-b','cell-a',[1],[-.5,-1,-1,.2,0,0]),
+  {...border('border-dash','cell-a',[2],[-.5,-1,-1,.2,0,0]),dashed:true},
+  border('border-c','cell-b',[3],[0,-1,-1,1,0,0]),
+ ];
+ const borderChunks=[0,1,2].flatMap(lod=>borders.map(row=>({...row,lod})));
+ const assets=createGlobeTerritorialAssets({
+  lodVersion:1,countryChunks:[],
+  borderChunks,
+ },{
+  baseSlots:[],cacheBudget:{historicalCpuBytes:1024*1024,borderBatchBytes:1024*1024},
+  loadMesh:async()=>({}),loadStroke:async()=>({}),load:async()=>({}),slotCount:()=>4,
+ });
+ const {describeGlobeTerritorialChunks}=await import('../../../src/rendering/globe-spatial-catalog.js');
+ const selection=assets.createSelection(Object.values(describeGlobeTerritorialChunks({countryChunks:[],borderChunks},1)).flat());
+ const rows=assets.plan(()=>true,()=>true,undefined,selection);
+ assert.equal(rows.length,3);
+ assert.deepEqual(rows.find(row=>row.dashed).slots,[2]);
+ const grouped=rows.find(row=>row.sources);
+ assert.equal(grouped.baseBorder,true);
+ assert.deepEqual(grouped.slots,[0,1]);
+ assert.equal(grouped.sources.length,2);
+ assert.deepEqual(grouped.bounds,[-1,-1,-1,.2,0,0]);
+ assets.dispose();
+});
+
+
+test('physical LOD plans retain zoom thresholds and never admit other geometry tiers', async () => {
+  const reads=[];
+  const variants=(id,extra={})=>[0,1,2].map(lod=>({lod,bounds:[-1,-1,-1,1,1,1],cell:'0:0:0',
+    spec:{sha256:id+'-'+lod,decodedBytes:24},...extra}));
+  const assets=await createPhysicalFixture([{identity:'world',waters:[{id:'sea',chunks:variants('sea')}],
+    lakes:[{minZoom:4,chunks:variants('lake')}]}],{
+    lodVersion:1,loadMesh:async spec=>{reads.push(spec.sha256);return {};},
+  });
+  const coarse=assets.plan('world',{zoom:3,lod:0}),fine=assets.plan('world',{zoom:6,lod:2});
+  assert.ok(coarse.rows.every(row=>row.lod===0));
+  assert.equal(coarse.lakes.length,0);
+  assert.equal(fine.lakes.length,1);
+  assert.equal(assets.covers(coarse,fine),false);
+  assert.equal(assets.covers(fine,coarse),false);
+  await assets.prepare(coarse);
+  assert.deepEqual(reads.sort(),['sea-0']);
+  assert.deepEqual(assets.plan('world',{zoom:6,lod:1}).lakes.map(row=>row.spec.sha256),['lake-1']);
+  assets.dispose();
+});
+
+test('historical border selections do not mix LODs or lose owner membership',async()=>{
+  const {createGlobeTerritorialAssets}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+  const variants=(id,slots=[])=>[0,1,2].map(lod=>({lod,slots,bounds:[-1,-1,-1,1,1,1],cell:'0:0:0',spec:{sha256:id+'-'+lod,decodedBytes:24}}));
+  const assets=createGlobeTerritorialAssets({lodVersion:1,countryChunks:variants('base',[0]),borderChunks:variants('border',[0])},{
+    baseSlots:[{}],cacheBudget:{historicalCpuBytes:1024,borderBatchBytes:1024},loadMesh:async()=>({}),loadStroke:async()=>({}),load:async()=>({}),slotCount:()=>2,
+  });
+  const {describeGlobeTerritorialChunks}=await import('../../../src/rendering/globe-spatial-catalog.js');
+  const base=Object.values(describeGlobeTerritorialChunks({countryChunks:variants('base',[0]),borderChunks:variants('border',[0])},1)).flat();
+  const history=assets.createSelection(base,{lodVersion:1,historicalCountries:[{countryChunks:variants('historical',[1])}],
+    historicalBorders:[{chunks:variants('historical-border')}]});
+  const view={borders:[0]};
+  for (const lod of [0,1,2]) {
+    assert.ok(assets.plan(()=>true,()=>true,lod,history).every(row=>row.lod===lod));
+    assert.deepEqual(assets.planHistoryBorders(view,()=>true,lod,history).map(row=>row.spec.sha256),['historical-border-'+lod]);
+  }
+  assert.throws(()=>assets.createSelection(base,{historicalCountries:[],historicalBorders:[]}),/LOD version mismatch/);
+  assets.dispose();
+});
+
+async function createPhysicalFixture(specs,options) {
+ const {createGlobePhysicalAssets}=await import('../../../src/rendering/three-globe-physical.js');
+ const {describeGlobePhysicalChunks}=await import('../../../src/rendering/globe-physical-catalog.js');
+ const assets=createGlobePhysicalAssets(options),contexts=new Map();
+ for(const spec of specs) {
+  const family=chunks=>chunks.every(row=>row.lod!==undefined)?chunks:chunks.flatMap(row=>[0,1,2].map(lod=>({...row,lod})));
+  const withLod={...spec,waters:spec.waters.map(row=>({...row,chunks:family(row.chunks)})),lakes:spec.lakes.map(row=>({...row,chunks:family(row.chunks)}))};
+  const roles=describeGlobePhysicalChunks(withLod,1);
+  contexts.set(spec.identity,assets.createDescriptor(spec,[...roles.water,...roles.lake]));
+ }
+ return {...assets,plan:(identity,options)=>assets.plan(contexts.get(identity),options)};
+}
+
+
+test('lossless stroke batches preserve cell and painter order and do not read remote cells',async()=>{
+ const {batchGlobeStrokeDescriptors}=await import('../../../src/rendering/globe-stroke-batches.js');
+ const {createGlobeChunkCatalog}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+ const row=(key,cell,bounds)=>({role:'border',kind:'stroke',lod:0,minZoom:2,cell,key,bounds,slots:[0],
+   spec:{sha256:key,decodedBytes:100,compressedBytes:20}});
+ const rows=[row('a','0:0:0',[-1,-.1,0,-.8,.1,.1]),row('b','0:0:0',[-.9,-.1,0,-.7,.1,.1]),
+   row('c','3:0:0',[.7,-.1,0,1,.1,.1]),row('d','3:0:0',[.8,-.1,0,1,.1,.1]),
+   row('unknown',undefined,[-.2,-.1,0,.2,.1,.1])];
+ const batches=batchGlobeStrokeDescriptors(rows,{prefix:'border',byteBudget:1000,maxSources:32});
+ assert.deepEqual(batches.map(row=>(row.sources??[row]).map(source=>source.key)),[['a','b'],['c','d'],['unknown']]);
+ const catalog=createGlobeChunkCatalog(batches);
+ assert.deepEqual(catalog.select(bounds=>bounds[3]>.5,()=>true,0).flatMap(row=>row.sources??[row]).map(row=>row.key),['c','d']);
+ const ungrouped=batchGlobeStrokeDescriptors(rows,{byteBudget:150});
+ assert.deepEqual(ungrouped.map(row=>row.key),rows.map(row=>row.key));
+});
+
+test('historical border batches retain each historical owner and do not merge distant cells',async()=>{
+ const {createGlobeTerritorialAssets}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+ const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
+ const assets=createGlobeTerritorialAssets({lodVersion:1},{baseSlots:[],cacheBudget:renderCacheBudget(8),
+  loadMesh:async()=>({}),loadStroke:async()=>({})});
+ const historicalBorders=[0,1].map(owner=>({chunks:[0,1,2].flatMap(lod=>[0,1,2].map(part=>({
+  role:'border',kind:'stroke',lod,cell:part===2?'3:0:0':'0:0:0',bounds:part===2?[.7,0,0,1,.2,.2]:[-1,0,0,-.7,.2,.2],first:part*10,end:(part+1)*10,
+  spec:{sha256:'border-'+owner+'-'+lod+'-'+part,decodedBytes:240,compressedBytes:80},
+ })))}));
+ const selection=assets.createSelection([],{lodVersion:1,historicalCountries:[],historicalBorders});
+ const view={borders:[0,1]},plan=assets.planHistoryBorders(view,()=>true,0,selection);
+ assert.equal(plan.length,4);
+ assert.ok(plan.every(row=>!row.sources||row.sources.every(source=>source.historyBorder===row.historyBorder&&source.cell===row.cell)));
+ assert.deepEqual(plan.flatMap(row=>row.sources??[row]).map(row=>row.historyBorder),[0,0,0,1,1,1]);
+ const local=assets.planHistoryBorders(view,bounds=>bounds[3]>.5,0,selection);
+ assert.deepEqual(local.map(row=>row.historyBorder),[0,1]);
+ assets.dispose();
+});
+
+test('base borders retain all owner groups without runtime coordinate aggregation',async()=>{
+ const {createGlobeTerritorialAssets}=await import('../../../src/rendering/globe-view-mesh-assets.js');
+ const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
+ const rows=Array.from({length:70},(_,i)=>({role:'border',kind:'stroke',baseBorder:true,lod:0,
+  key:'border-'+i,cell:'0:0:0',slots:[i%4],bounds:[-.8,-.1,-.1,-.6,.1,.1],first:0,end:320,
+  spec:{sha256:'border-'+i,decodedBytes:320*24,compressedBytes:128}}));
+ const assets=createGlobeTerritorialAssets({lodVersion:1},{baseSlots:[],cacheBudget:renderCacheBudget(8),loadMesh:async()=>({}),loadStroke:async()=>({})});
+ const plan=assets.plan(()=>true,()=>true,0,assets.createSelection(rows));
+ assert.deepEqual(plan.flatMap(row=>row.sources??[row]).map(row=>row.key),rows.map(row=>row.key));
+ assert.ok(plan.every(row=>!row.sources||row.sources.length<=64));
+ assets.dispose();
+});
+
+test('neutral land is visibly prepared in the same physical frame without lake visibility',async()=>{
+ const {createGlobePhysicalAssets}=await import('../../../src/rendering/three-globe-physical.js');
+ const assets=createGlobePhysicalAssets({loadMesh:async()=>({}),byteBudget:1e6});
+ const spec={identity:'modern',waters:[]};
+ const row={role:'land',kind:'mesh',lod:0,key:'gray',bounds:[-1,-1,-1,1,1,1],id:'land',spec:{sha256:'gray',decodedBytes:24,compressedBytes:16}};
+ const plan=assets.plan(assets.createDescriptor(spec,[row]),{lod:0,lakesVisible:false});
+ assert.deepEqual(plan.rows.map(x=>x.key),['gray']);
+ const prepared=await assets.prepare(plan);
+ assert.equal(prepared.lands.length,1);
+ assert.equal(prepared.waters.length,0);
+ assert.equal(assets.covers(prepared.plan,plan),true);
+ assets.dispose();
+});
+
+test('neutral land defaults to modern coastline and supports a bounded replacement',async()=>{
+ const {neutralLandAsset,physicalSceneContextKey}=await import('../../../src/data/physical-land-patch.js');
+ const modern={sha256:'modern'},old={sha256:'old'},period={validFrom:'1900-01-01',validTo:'1910-12-31',asset:old};
+ assert.equal(neutralLandAsset(modern,[],'1801-01'),modern);
+ assert.equal(neutralLandAsset(modern,[period],'1910-12'),old);
+ assert.equal(neutralLandAsset(modern,[period],'1911-01'),modern);
+ assert.notEqual(physicalSceneContextKey('[]',old),physicalSceneContextKey('[]',modern));
+ assert.throws(()=>neutralLandAsset(modern,[period,period],'1905-01'),/Overlapping/);
+});
+
+test('historical contact windows preserve the shared edge after an island changes at the dateline',async()=>{
+  const {createPreparedBoundaryStore}=await import('../../../src/geometry/boundary-source-store.js');
+  const {computeCountrySharedContacts}=await import('../../../src/geometry/country-contact-core.js');
+  const store=createPreparedBoundaryStore({immutableInputs:true});
+  const island=x=>[[[x,0],[x+1,0],[x+1,1],[x,1],[x,0]]];
+  const islands=Array.from({length:32},(_,i)=>island(i*3));
+  const group=x=>({id:'group',geometry:{type:'MultiPolygon',coordinates:[...islands,island(x)]}});
+  const neighbor={id:'east',geometry:{type:'Polygon',coordinates:[[[179,0],[-179,0],[-179,1],[179,1],[179,0]]]}};
+  store.replace([group(177),neighbor]);
+  const contacts=()=>computeCountrySharedContacts([[store.get('group'),store.get('east')]],null,{verifyParity:true})[0];
+  assert.equal(contacts().length,0);
+  store.patch([group(178)]);
+  assert.equal(contacts().length,1);
+});

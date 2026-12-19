@@ -1,0 +1,10 @@
+#include <pandolab/version.h>
+
+namespace pandolab {
+
+std::string_view version() noexcept
+{
+    return "@PROJECT_VERSION@";
+}
+
+} // namespace pandolab

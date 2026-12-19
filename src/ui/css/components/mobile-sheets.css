@@ -1,0 +1,103 @@
+/* Canonical components / mobile-sheets. */
+
+.surface-header .sheet-drag-handle {
+  display: none;
+}
+
+.viewer-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) .surface-details {
+  --viewer-sheet-bottom-extra: 0px;
+  min-height: calc(var(--viewer-detail-height) + var(--viewer-sheet-bottom-extra));
+  height: var(--sheet-height, var(--viewer-detail-height));
+  padding-block: var(--ui-space-5) calc(var(--ui-space-3) + var(--viewer-sheet-bottom-extra));
+  transition: transform var(--ui-surface-motion-duration) ease;
+}
+.viewer-root[data-layout="mobile"] .surface-details {
+  --viewer-detail-height: calc(var(--viewer-edge-gap) + var(--viewer-time-height) + var(--ui-space-5));
+  --viewer-sheet-bottom-extra: calc(var(--viewer-bottom) - var(--viewer-edge-gap));
+  border: 0;
+  border-radius: var(--viewer-panel-radius) var(--viewer-panel-radius) 0 0;
+  background: var(--viewer-solid);
+  backdrop-filter: none;
+}
+.viewer-root .surface-details.is-sheet-dragging, .viewer-root .surface-details:not(.is-sheet-settling) { transition: none; }
+.viewer-root .surface-details:is(.is-sheet-dragging, .is-sheet-settling) {
+  height: var(--sheet-drag-height, var(--sheet-height));
+  transform: translate3d(0, var(--sheet-drag-offset, 0px), 0);
+  will-change: transform;
+}
+.viewer-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) .surface-details {
+  > .surface-header {
+    display: block;
+    position: absolute;
+    inset: 0 0 auto;
+    min-height: 0;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    touch-action: none;
+    cursor: ns-resize;
+  }
+  .sheet-drag-handle {
+    display: block;
+    width: 100%;
+    border: 0;
+    box-shadow: none;
+    -webkit-tap-highlight-color: transparent;
+    min-height: calc(var(--viewer-detail-height) - var(--ui-border-width) * 2);
+    padding: 0;
+    touch-action: none;
+    background: transparent;
+    cursor: ns-resize;
+  }
+  .sheet-drag-handle:focus-visible {
+    outline-offset: calc(-1 * var(--design-focus-offset));
+  }
+  .sheet-drag-handle::before {
+    position: absolute;
+    left: 50%;
+    top: var(--ui-space-5);
+    transform: translateX(-50%);
+    content: '';
+    width: var(--viewer-sheet-handle);
+    height: var(--ui-space-1);
+    border-radius: var(--ui-radius-pill);
+    background: var(--viewer-rule);
+  }
+  .object-details-close { display: none; }
+  .object-details-context {
+    min-height: calc(var(--viewer-detail-height) - var(--ui-space-5) - var(--ui-space-3) - var(--ui-border-width) * 2);
+    pointer-events: none;
+  }
+  @media (min-height: 32rem) {
+    &:not([data-sheet-snap="0"]) .object-details-context {
+      padding-top: calc(var(--ui-space-5) + var(--ui-space-1));
+      .object-details-heading h2 { justify-self: center; }
+    }
+    &[data-sheet-snap="1"] {
+      --viewer-detail-flag-height: clamp(var(--viewer-command), calc(var(--sheet-height) - var(--viewer-detail-body-reserve)), 6rem);
+    }
+  }
+  .object-details-tabs { margin-block-start: var(--ui-space-3); }
+  .object-details-heading h2 {
+    width: fit-content;
+    max-width: 100%;
+  }
+  &.is-sheet-settling :is(.object-details-affiliation, .object-details-tabs) {
+    transition: opacity var(--ui-surface-motion-duration) ease;
+    @starting-style { opacity: 0; }
+  }
+  &[data-sheet-snap="0"] :is(.object-details-affiliation, .object-details-tabs) { opacity: 0; }
+}
+.surface-details[data-sheet-snap="0"] {
+  .object-details-heading h2 {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .object-details-affiliation { display: none; }
+  &:not(.is-sheet-dragging, .is-sheet-settling) :is(.object-details-tabs, .surface-body) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .viewer-root .surface-details.surface-open { transition: none; }
+  .viewer-root .surface-details.is-sheet-settling :is(.object-details-affiliation, .object-details-tabs) { transition: none; }
+}

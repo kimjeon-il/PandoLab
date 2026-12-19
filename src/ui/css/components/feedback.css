@@ -1,0 +1,214 @@
+/* Canonical components / feedback. */
+
+.timeline-year-hint { color: var(--text-soft); font-size: var(--ui-font-caption); }
+
+.app-root {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.fatal-runtime-message {
+  position: fixed;
+  z-index: 99999;
+  top: calc(var(--ui-topbar-height) + var(--ui-space-2));
+  right: var(--ui-popover-screen-edge);
+  left: var(--ui-popover-screen-edge);
+  padding: var(--ui-panel-padding);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--ui-radius-panel);
+  background: var(--danger-surface);
+  color: var(--danger-text);
+  font-size: var(--ui-font-caption);
+  font-weight: var(--ui-weight-medium);
+  line-height: var(--ui-line-normal);
+  white-space: pre-wrap;
+}
+
+.fatal-noscript {
+  position: fixed;
+  inset: var(--ui-space-3);
+  z-index: 9999;
+  padding: var(--ui-panel-padding);
+  border: var(--fatal-noscript-border);
+  border-radius: var(--ui-radius-panel);
+  background: var(--fatal-noscript-background);
+  color: var(--fatal-noscript-color);
+  font-size: var(--ui-font-body);
+  line-height: var(--ui-line-normal);
+}
+
+body.is-loading .app-root {
+  pointer-events: none;
+  user-select: none;
+}
+
+.app-root[data-readiness="preview"] [aria-disabled="true"],
+.app-root[data-readiness="restoring"] [aria-disabled="true"] {
+  cursor: progress;
+  opacity: 0.52;
+}
+
+.app-root[data-readiness="error"] [aria-disabled="true"] {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+:root[data-theme="light"] .fatal-noscript {
+  border-color: var(--fatal-noscript-border-color);
+  background: var(--fatal-noscript-background-media-prefers-color-scheme-light);
+  color: var(--fatal-noscript-color-media-prefers-color-scheme-light);
+}
+
+.app-root {
+  min-width: 0;
+  touch-action: pan-x pan-y;
+}
+
+.ui-alert.ui-alert--warning {
+  border-color: var(--design-feedback-warning-border);
+  background: var(--design-feedback-warning-bg);
+  color: var(--design-feedback-warning-text);
+}
+
+.ui-alert.ui-alert--info {
+  border-color: var(--status-border);
+  background: var(--status-bg);
+  color: var(--status-text);
+}
+
+.ui-alert.ui-alert--error {
+  border-color: var(--danger-border);
+  background: var(--danger-surface);
+  color: var(--danger-text);
+}
+
+.ui-alert:not(.ui-alert--warning):not(.ui-alert--info) {
+  border-color: var(--danger-border);
+  background: var(--danger-surface);
+  color: var(--danger-text);
+}
+
+.ui-field.is-invalid :is(input, select, textarea, .ui-select-control) {
+  border-color: var(--danger-border);
+}
+
+.ui-field-error {
+  color: var(--danger-text);
+  font-size: var(--ui-font-caption);
+  line-height: var(--ui-line-normal);
+}
+
+.ui-empty-state {
+  display: grid;
+  padding: var(--ui-space-6) var(--ui-space-5);
+  text-align: center;
+  gap: var(--ui-space-1);
+  align-content: center;
+  justify-items: center;
+  color: var(--text-soft);
+}
+
+.ui-empty-state--compact { padding: var(--ui-space-5) var(--ui-space-3); }
+
+.ui-empty-state > strong {
+  color: var(--text-strong);
+  font-size: var(--ui-font-body);
+  font-weight: var(--ui-weight-semibold);
+}
+
+.ui-empty-state > p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--ui-font-caption);
+  line-height: var(--ui-line-normal);
+}
+
+/* One compact notification surface. Plain toasts are text-only and expire.
+   Actionable snackbars keep retry/dismiss controls at accessible touch sizes. */
+.notification-host :is(.viewer-map-loading, .action-status) {
+  padding: var(--ui-space-3) var(--ui-space-5);
+  font-size: var(--ui-font-caption);
+  font-weight: var(--ui-weight-medium);
+  line-height: var(--ui-line-normal);
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: min(100%, var(--action-status-max-width));
+  text-align: center;
+}
+.notification-host .action-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: var(--ui-space-1);
+  box-sizing: border-box;
+  width: max-content;
+}
+.notification-host .action-status strong {
+  display: block;
+  min-width: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* Tone is conveyed by wording and ARIA role, not separate surface colors. */
+.notification-host .action-status.ui-snackbar {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  padding: var(--ui-space-1) var(--ui-space-2) var(--ui-space-1) var(--ui-space-5);
+}
+.notification-host .action-status.ui-toast:has(.notification-debug-details:not([hidden])) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.notification-host :is(.notification-action, .notification-close) {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: auto;
+  min-width: var(--viewer-command);
+  height: auto;
+  min-height: var(--ui-control-height);
+  padding: 0 var(--ui-space-2);
+  border: 0;
+  border-radius: var(--ui-radius-pill);
+  box-shadow: none;
+  font-size: inherit;
+  font-weight: var(--ui-weight-medium);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.notification-host .notification-action {
+  border-radius: var(--ui-radius-pill);
+  font-weight: var(--ui-weight-semibold);
+  padding-inline: var(--ui-space-4);
+}
+.notification-host .notification-close.ui-panel-action {
+  width: var(--ui-icon-control-size);
+  min-width: var(--ui-icon-control-size);
+  height: var(--ui-icon-control-size);
+  min-height: var(--ui-icon-control-size);
+  padding: 0;
+}
+.notification-host .action-status.hidden,
+.notification-host :is(.notification-action, .notification-close)[hidden] { display: none; }
+
+/* Debug-only raw exception output; normal toast/snackbar layout is unchanged. */
+.notification-host .notification-debug-details {
+  grid-column: 1 / -1;
+  min-width: 0;
+  width: 100%;
+  max-height: min(40dvh, 18rem);
+  margin: 0;
+  padding: var(--ui-space-2);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--ui-font-caption);
+  line-height: var(--ui-line-normal);
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.viewer-root:is([data-layout="mobile"], [data-layout="phone-landscape"]) .notification-debug-details { max-height: 25dvh; }
+.notification-host .notification-debug-details[hidden] { display: none; }

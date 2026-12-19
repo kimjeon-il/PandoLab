@@ -1,0 +1,66 @@
+/** RenderQuality: extracted application responsibility.
+ * Dependencies are explicitly wired once by the composition modules.
+ * Mutable bindings stay local; exported accessors retain live identity.
+ */
+export function createRenderQuality() {
+  let dependencies;
+  let renderQualityController;
+  let renderQualityApplyQueued;
+  function connect(ports) {
+    if (dependencies) throw new Error('render-quality already connected');
+    dependencies = ports;
+  }
+
+  function applyAdaptiveRenderQuality({ refreshScene = false, reason = 'adaptive-render-quality' } = {}) {
+    const quality = renderQualityController.profile();
+    dependencies.rendering.mapRenderer.setRenderQuality(quality);
+    if (refreshScene) dependencies.domains.renderingDomain?.invalidateQuality?.(reason);
+    return quality;
+  }
+
+  function queueAdaptiveRenderQualityRefresh(reason = 'adaptive-render-quality') {
+    if (renderQualityApplyQueued) return;
+    renderQualityApplyQueued = true;
+    dependencies.projectState.mapWorkScheduler.scheduleIdle('adaptive-render-quality', () => {
+      renderQualityApplyQueued = false;
+      applyAdaptiveRenderQuality({ refreshScene: true, reason });
+    }, 80);
+  }
+
+  function syncResolvedInteractionStyle({ redraw = false } = {}) {
+    dependencies.rendering.mapRenderer.setInteractionStyle?.(dependencies.preferences.resolvedInteractionStyle);
+    if (redraw) {
+      dependencies.domains.renderingDomain?.invalidateSelection?.('selection-style');
+    }
+    return dependencies.preferences.resolvedInteractionStyle;
+  }
+
+  function applyMapAppearanceChange({ reason = 'user-preferences', rerender = true } = {}) {
+    syncResolvedInteractionStyle({ redraw: rerender });
+    dependencies.rendering.mapRenderer.invalidateCountryPalette({ base: true, emphasis: true }, reason);
+    if (rerender) {
+      const domain = dependencies.domains.renderingDomain;
+      domain.invalidateOverlayStyle(reason);
+    }
+  }
+
+  function initializeRenderQualityController() {
+    (renderQualityController = (0, dependencies.mapFactories.createAdaptiveRenderQualityController)({
+      deviceMemory: navigator.deviceMemory,
+      hardwareConcurrency: navigator.hardwareConcurrency,
+      saveData: navigator.connection?.saveData === true,
+    }));
+
+    (renderQualityApplyQueued = false);
+  }
+
+  return Object.freeze({
+    connect,
+    initializeRenderQualityController,
+    applyMapAppearanceChange,
+    applyAdaptiveRenderQuality,
+    queueAdaptiveRenderQualityRefresh,
+    get renderQualityController() { return renderQualityController; },
+    syncResolvedInteractionStyle,
+  });
+}

@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "groups": [
+    {
+      "target": "HRV",
+      "predecessors": [
+        "state:independent-state-of-croatia"
+      ]
+    },
+    {
+      "target": "RUS",
+      "predecessors": [
+        "state:russian-empire"
+      ]
+    },
+    {
+      "target": "SRB",
+      "predecessors": [
+        "state:principality-of-serbia",
+        "state:kingdom-of-serbia"
+      ]
+    },
+    {
+      "target": "MNE",
+      "predecessors": [
+        "state:historical-montenegro"
+      ]
+    },
+    {
+      "target": "AUT",
+      "predecessors": [
+        "state:austrian-empire"
+      ]
+    },
+    {
+      "target": "state:khanate-of-khiva",
+      "predecessors": [
+        "state:khorezm-soviet-republic"
+      ]
+    },
+    {
+      "target": "state:emirate-of-bukhara",
+      "predecessors": [
+        "state:bukhara-soviet-republic"
+      ]
+    }
+  ],
+  "keepPredecessorColorFor": [
+    "state:russian-empire"
+  ]
+}

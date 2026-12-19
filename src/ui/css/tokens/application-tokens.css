@@ -1,0 +1,220 @@
+/* Canonical tokens / application-tokens. */
+
+:root {
+  --bg: var(--design-color-bg);
+  --panel: var(--design-color-panel);
+
+  --border: var(--design-color-border);
+  --border-strong: var(--design-color-border-strong);
+  --text: var(--design-color-text);
+  --muted: var(--design-color-muted);
+  --text-soft: var(--design-color-text-soft);
+  --text-strong: var(--design-color-text);
+  --accent: var(--design-color-accent);
+
+  --accent-surface: var(--design-color-accent-surface);
+  --accent-surface-hover: var(--design-color-accent-surface-hover);
+  --ui-accent-pressed: var(--design-color-accent-surface-pressed);
+  --accent-border: var(--design-color-accent-border);
+  --accent-text: var(--design-color-accent-text);
+
+  --focus-ring: var(--design-color-focus-ring);
+  --danger: var(--design-color-danger);
+  --danger-surface: var(--design-color-danger-surface);
+  --danger-border: var(--design-color-danger-border);
+  --danger-text: var(--design-color-danger-text);
+
+  --surface-input: var(--design-color-surface-input);
+  --surface-subtle: var(--design-color-surface-subtle);
+  --surface-card: var(--design-color-surface-card);
+  --surface-elevated: var(--design-color-surface-elevated);
+  --surface-hover: var(--design-color-surface-hover);
+  --surface-hover-border: var(--design-color-surface-hover-border);
+  --status-border: var(--design-color-status-border);
+  --status-bg: var(--design-color-status-bg);
+  --status-text: var(--design-color-status-text);
+
+  --overlay-border: var(--design-color-overlay-border);
+
+  --map-stage: #ffffff;
+  --map-wrap-bg: #ffffff;
+
+  --component-card-border: #303944;
+  --component-field-border: #3a4551;
+
+  --modal-card-bg: #1c2229;
+  --modal-card-border: #46515f;
+  --modal-card-shadow: 0 24px 70px rgba(0,0,0,.55);
+  --confirm-dim: rgba(5,8,12,.68);
+  --modal-title: #f0f3f6;
+  --modal-text: #aeb8c2;
+
+  --ui-space-0-5: var(--design-space-0-5);
+  --ui-space-1: var(--design-space-1);
+  --ui-space-1-5: var(--design-space-1-5);
+  --ui-space-2: var(--design-space-2);
+  --ui-space-3: var(--design-space-3);
+  --ui-space-4: var(--design-space-4);
+  --ui-space-5: var(--design-space-5);
+  --ui-space-6: var(--design-space-6);
+  --ui-space-8: var(--design-space-8);
+  --ui-space-10: var(--design-space-10);
+  --ui-radius-control: var(--design-radius-md);
+  --ui-radius-panel: var(--design-radius-lg);
+  --ui-font-family: var(--design-font-family);
+
+  --ui-font-caption: var(--design-font-sm);
+
+  --ui-font-body: var(--design-font-md);
+
+  --ui-font-title: var(--design-font-xl);
+
+  --ui-line-normal: var(--design-line-normal);
+  --ui-weight-regular: var(--design-weight-regular);
+  --ui-weight-medium: var(--design-weight-medium);
+  --ui-weight-semibold: var(--design-weight-semibold);
+  --ui-weight-bold: var(--design-weight-bold);
+
+  --ui-control-height: var(--design-control-md);
+  --ui-touch-height: var(--design-touch-height);
+  --ui-icon-control-mobile-size: var(--design-icon-control-mobile-size);
+  --ui-icon-control-size: var(--ui-control-height);
+  --ui-control-padding-x: var(--ui-space-3);
+  --ui-row-radius: var(--ui-space-5);
+  --ui-disabled-opacity: .48;
+  --ui-control-padding-y: var(--ui-space-2);
+  --ui-control-gap: var(--design-button-gap);
+  --ui-field-label-gap: var(--ui-space-1-5);
+  --ui-field-gap: var(--ui-space-3);
+
+  --ui-textarea-min-height: 88px;
+  --ui-select-indicator-size: 18px;
+  --ui-select-indicator-inset: var(--ui-space-3);
+  --ui-select-indicator-space: var(--ui-space-10);
+  --ui-select-popover-gap: var(--ui-space-1-5);
+  --ui-panel-padding-dense: var(--ui-space-3);
+  --ui-panel-padding: var(--ui-space-4);
+
+  --ui-card-padding: var(--ui-space-3);
+
+  --ui-menu-padding: var(--ui-space-2);
+  --ui-menu-gap: var(--ui-space-1);
+  --ui-menu-item-padding-x: var(--ui-space-3);
+  --ui-scrollbar-size: 10px;
+  --ui-scrollbar-thumb-inset: 3px;
+
+  --ui-popover-screen-edge: var(--ui-space-2);
+  --ui-dialog-edge: var(--ui-space-4);
+  --ui-dialog-padding: var(--ui-surface-content-rail-x);
+
+  --ui-dialog-section-gap: var(--ui-space-4);
+
+  --ui-dialog-actions-top: var(--ui-space-6);
+
+  --ui-icon-size: var(--design-icon-size);
+
+  --ui-statusbar-height: var(--ui-shell-statusbar-height);
+
+  --ui-surface-header-height-compact: var(--design-surface-header-height-desktop);
+
+  --ui-surface-content-padding-x: 1rem;
+
+  --ui-surface-content-rail-x: var(--ui-surface-content-padding-x);
+
+  --ui-button-subtle-hover: var(--design-color-button-subtle-hover);
+  --ui-button-subtle-pressed: var(--design-color-button-subtle-pressed);
+  --ui-button-selected: var(--design-color-button-selected);
+
+  --ui-control-border-hover: var(--surface-hover-border);
+  --ui-control-text: var(--text-soft);
+  --ui-card-bg: var(--surface-card);
+  --ui-card-border: var(--component-card-border);
+  --ui-topbar-height: var(--ui-shell-topbar-height);
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --map-stage: #ffffff;
+  --map-wrap-bg: #ffffff;
+
+  --component-card-border: #c9d0d7;
+  --component-field-border: #b8c1ca;
+
+  --modal-card-bg: #ffffff;
+  --modal-card-border: #aeb8c2;
+  --modal-card-shadow: 0 24px 70px rgba(37,45,53,.18);
+  --confirm-dim: rgba(50,58,66,.28);
+  --modal-title: #11161c;
+  --modal-text: #66717d;
+
+  color-scheme: light;
+}
+
+@media (max-width: 799px), (pointer: coarse) {
+  :root:has(> body > .viewer-root) {
+    --ui-control-height: var(--design-touch-height);
+    --ui-icon-control-size: var(--ui-icon-control-mobile-size);
+
+    --design-tab-height: var(--ui-touch-height);
+  }
+}
+
+@media (pointer: coarse) {
+  :root:has(> body > .viewer-root) {
+    --design-topbar-height: calc(var(--ui-touch-height) + 2 * var(--ui-space-1) + var(--ui-border-width));
+  }
+}
+
+/* The body also contains the Viewer dialogs that live outside the workspace. */
+body:has(> .viewer-root) {
+  /* One Viewer palette for controls, dialogs, menus and drawers.
+     Root map interaction tokens remain available to the renderer. */
+  --panel: var(--viewer-solid);
+  --text: var(--viewer-ink);
+  --text-strong: var(--viewer-ink);
+  --text-soft: var(--viewer-secondary);
+  --muted: var(--viewer-secondary);
+  --border: var(--viewer-rule);
+  --border-strong: var(--viewer-switch-off);
+  --accent: var(--viewer-symbol);
+  --accent-border: var(--viewer-action);
+  --accent-surface: var(--viewer-action);
+  --accent-surface-hover: var(--viewer-action-hover);
+  --accent-text: var(--viewer-action-ink);
+  --ui-accent-pressed: var(--viewer-action-pressed);
+  --surface-elevated: var(--viewer-solid);
+  --surface-subtle: var(--viewer-group);
+  --surface-hover: var(--viewer-group);
+  --surface-hover-border: var(--viewer-rule);
+  --ui-control-border-hover: var(--viewer-rule);
+  --ui-control-text: var(--viewer-secondary);
+  --ui-card-bg: var(--viewer-group);
+  --ui-card-border: var(--viewer-rule);
+  --ui-button-selected: var(--viewer-subtle);
+  --modal-text: var(--viewer-ink);
+  --modal-title: var(--viewer-ink);
+
+  --surface-input: var(--surface-elevated);
+
+  --modal-card-bg: var(--surface-elevated);
+  --overlay-border: var(--viewer-edge);
+  --modal-card-border: var(--viewer-edge);
+
+  --modal-card-shadow: var(--viewer-shadow);
+  --ui-radius-panel: var(--viewer-panel-radius);
+
+  --ui-button-subtle-hover: var(--viewer-group);
+  --ui-button-subtle-pressed: color-mix(in srgb, var(--viewer-secondary) 24%, transparent);
+  --ui-selected-row-marker: inset var(--ui-space-1) 0 var(--viewer-symbol);
+}
+
+body:is([data-layout="mobile"], [data-layout="phone-landscape"]):has(> .viewer-root) {
+  --viewer-panel-inset: var(--ui-space-6);
+  --viewer-panel-radius: 1.5rem;
+}
+
+@media (hover: none) {
+  body:has(> .viewer-root) {
+    --accent-surface-hover: var(--accent-surface);
+  }
+}

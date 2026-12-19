@@ -1,0 +1,55 @@
+/* The map picker and search share the same floating header on every layout. */
+.topbar {
+  display: flex;
+  align-items: center;
+  min-height: var(--viewer-search-height);
+  gap: var(--ui-space-3);
+  padding-inline: var(--ui-space-5);
+  border-radius: var(--ui-radius-pill);
+}
+.topbar .topbar-command {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--viewer-command);
+  min-height: var(--viewer-command);
+  border-radius: var(--ui-radius-pill);
+}
+.topbar-command .ui-icon:first-child {
+  --ui-icon-size: var(--ui-icon-tool-size);
+}
+.topbar .map-picker-trigger {
+  flex: 0 1 auto;
+  gap: var(--ui-space-3);
+  min-width: 0;
+  max-width: 46%;
+  padding-inline: calc((var(--viewer-command) - var(--ui-icon-tool-size)) / 2) var(--ui-space-3);
+  font-size: var(--ui-font-title);
+  font-weight: var(--ui-weight-semibold);
+  letter-spacing: -.025em;
+}
+.map-picker-trigger .map-picker-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topbar .map-picker-trigger .ui-icon:first-child { color: var(--viewer-symbol); }
+.topbar-command[aria-expanded="true"] { background: var(--viewer-subtle); }
+@media (hover: hover) {
+  .topbar .topbar-command:hover:not(:disabled, [aria-expanded="true"]) { background: var(--ui-button-subtle-hover); }
+}
+.viewer-root:is([data-layout="mobile"],[data-layout="phone-landscape"]) .topbar {
+  gap: var(--ui-space-1);
+  padding-inline: max(0px, calc((var(--viewer-search-height) - var(--viewer-command)) / 2 - var(--ui-border-width)));
+}
+.viewer-root:is([data-layout="mobile"],[data-layout="phone-landscape"]) .map-picker-trigger {
+  font-size: var(--viewer-label);
+  gap: var(--ui-space-1);
+}
+.viewer-root:is([data-layout="mobile"],[data-layout="phone-landscape"]) .map-picker-trigger .map-picker-name {
+  /* Keep the accessible button name without reserving a flex gap on first paint. */
+  position: absolute;
+  width: 0;
+}
