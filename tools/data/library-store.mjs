@@ -1065,7 +1065,9 @@ export function recordReportOwner(root, source, paths, owner = libraryOwnerId(ro
       const removed = organizationTree(shared, previous).filter(item => included(item.path)).map(item => `0 ${'0'.repeat(40)}\t${item.path}\0`);
       const added = organizationTree(shared, source).filter(item => included(item.path)).map(item => `${item.mode} ${item.oid}\t${item.path}\0`);
       execFileSync('git', [...gitOptions, 'update-index', '-z', '--index-info'], { cwd: shared, env, input: [...removed, ...added, `100644 ${oid}\tarchive/index.json\0`].join(''), stdio: 'pipe' });
-      const tree = indexGit(['write-tree']);
+      // Untouched entries come from the existing owner tree and may be promised
+      // remote blobs. The selected report originals were stored in source.
+      const tree = indexGit(['write-tree', '--missing-ok']);
       revision = tree === git(shared, ['rev-parse', `${previous}^{tree}`]) ? previous : git(shared, ['-c', 'user.name=Pando library publisher', '-c', 'user.email=library-publisher@users.noreply.github.com', 'commit-tree', tree, '-p', previous, '-m', 'Record selected report editions']);
     } finally { if (existsSync(scratch)) unlinkSync(scratch); }
   }
