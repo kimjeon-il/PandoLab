@@ -137,11 +137,11 @@ test('a capital survives the viewport cap only during its designated months',asy
  const store=createPlaceWorkerStore({manifest:{version:1,revision:'fixture',search:{},
   stages:[{id:0,minZoom:0,columns,rows:1}],tiles,shards:{cities:{url:'cities.bin',bytes:offset}}},
   fetchBytes:async()=>Buffer.concat(parts)});
- for(const month of ['1951-01','1951-02']){
-  const view=await store.queryViewport({projection:'globe',threshold:4,bounds:[-180,-80,180,80],presentation:{month}});
+ for(const [month,capitalOwnerIds,expected] of [['1951-01',['fixture'],true],['1951-01',[],false],['1951-02',['fixture'],false]]){
+  const view=await store.queryViewport({projection:'globe',threshold:4,bounds:[-180,-80,180,80],presentation:{month,capitalOwnerIds}});
   assert.equal(view.truncated,true);
   assert.equal(view.records.length,PLACE_LIMITS.candidates);
-  assert.equal(view.records.some(r=>r.sourceId===String(count-1)),month==='1951-01');
+  assert.equal(view.records.some(r=>r.sourceId===String(count-1)),expected);
  }
 });
 

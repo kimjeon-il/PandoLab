@@ -36,27 +36,26 @@ export function createGlobeLabelSdfRecovery() {
 
 // Each interval is a band of ink. The contrast disk behind both bands
 // includes the centre, even for the hollow secondary-capital ring.
-const markerHalo=1, markerGap=3;
-function markerRadii(marker, zoom) {
-  const t=Math.max(0,Math.min(1,(zoom-4)/(PLACE_SCALE_ZOOM-4)));
+const markerHalo=1, markerGap=3, markerReferencePixels=placeLabelPixelSize(PLACE_SCALE_ZOOM);
+function markerRadii(marker, scale) {
   if(marker==='capital'){
-    const r=5+2*t;
+    const r=7*scale;
     return [r,.7*r,.4*r,-r];
   }
   if(marker==='temporary'){
-    const r=4.5+1.5*t;
-    return [r,r-1-.25*t,.24*r,-r];
+    const r=6*scale;
+    return [r,r-1.25*scale,.24*r,-r];
   }
   if(marker==='secondary'){
-    const r=4+1.5*t;
+    const r=5.5*scale;
     return [r,.75*r,.5*r,.25*r];
   }
-  const r=2+t;
+  const r=3*scale;
   return [r,-r,0,0];
 }
 
 function markerDistance(row,x,y){
-  return row.radii ? row.radii[0]+markerHalo-Math.hypot(x-row.markerX,y-row.markerY) : -Infinity;
+  return row.radii ? row.radii[0]+row.markerHalo-Math.hypot(x-row.markerX,y-row.markerY) : -Infinity;
 }
 
 function markerTouchesText(icon,other,gap){
@@ -86,7 +85,7 @@ function inkOverlaps(a,b,gap,width,height,worldRay){
   if(a.place&&b.place){
     if(a.textStart<b.right+gap&&b.textStart<a.right+gap)return true;
     if(markerTouchesText(a,b,gap)||markerTouchesText(b,a,gap))return true;
-    return a.radii&&b.radii&&markerDistance(a,b.markerX,b.markerY)>-gap-b.radii[0]-markerHalo;
+    return a.radii&&b.radii&&markerDistance(a,b.markerX,b.markerY)>-gap-b.radii[0]-b.markerHalo;
   }
   // A missing glyph cannot be rejected by a rectangle during preflight.
   // Exact admission is done only for pairs with both distance fields available.
@@ -149,6 +148,8 @@ export function placeGlobeLabels(candidates, camera, viewport, previous, onGrid 
     return false;
   }
   const scale = referenceZoomPixelsPerDegree(camera.view.zoom)*180/Math.PI;
+  const markerScale = placeLabelPixelSize(camera.view.zoom)/markerReferencePixels;
+  const markerHaloCss = markerHalo*markerScale, markerGapCss = markerGap*markerScale;
   const symbols=Object.create(null);
   const eye = camera.frame.eye;
   for (const label of candidates) {
@@ -174,16 +175,16 @@ export function placeGlobeLabels(candidates, camera, viewport, previous, onGrid 
     const {pixelSize,haloTexels}=sizes;
     const size = pixelSize/fontSize;
     const [x, y] = point, top=y-(measured.anchorY??measured.height/2)*size;
-    const radii=label.marker?(symbols[label.marker]??=markerRadii(label.marker,camera.view.zoom)):null;
-    const extent=radii?radii[0]+markerHalo:0;
-    // Keep the icon at the projected point. Only the glyphs scale past zoom 8.
-    const textStart=radii?x+extent+markerGap:x-(measured.anchorX??measured.width/2)*size;
+    const radii=label.marker?(symbols[label.marker]??=markerRadii(label.marker,markerScale)):null;
+    const extent=radii?radii[0]+markerHaloCss:0;
+    // The projected anchor stays fixed while the marker and text scale together.
+    const textStart=radii?x+extent+markerGapCss:x-(measured.anchorX??measured.width/2)*size;
     const textLeft=radii?textStart+(haloTexels-(measured.anchorX??padding))*size:textStart;
     const left=radii?Math.min(textLeft,x-extent-1):textLeft;
     const right = textLeft+measured.width*size, bottom = top+measured.height*size;
     if(clip ? right<=0||bottom<=0||left>=viewport.width||top>=viewport.height :
       left<0||top<0||right>viewport.width||bottom>viewport.height)continue;
-    const row={...label,...measured,left,right,top,bottom,textLeft,textStart,radii,markerX:x,markerY:y,
+    const row={...label,...measured,left,right,top,bottom,textLeft,textStart,radii,markerX:x,markerY:y,markerHalo:markerHaloCss,
       unit:size,haloTexels,collisionIndex:placed.length};
     const gap=retained?0:3;
     const overlaps=other=>Boolean(other.place)===Boolean(row.place)&&other.left<right+gap&&other.right>left-gap&&other.top<bottom+gap&&other.bottom>top-gap&&
@@ -387,7 +388,8 @@ const fragmentShader=`
       float outer = min(bands.x-r, r-bands.y);
       float inner = min(bands.z-r, r-bands.w);
       ink = max(ink,smoothstep(-fillEdge,fillEdge,max(outer,inner)));
-      halo = max(halo,smoothstep(-fillEdge,fillEdge,bands.x+${markerHalo.toFixed(1)}-r));
+      float symbolHalo = ${(markerHalo*fontSize/markerReferencePixels).toFixed(8)} / texelsPerCssPixel;
+      halo = max(halo,smoothstep(-fillEdge,fillEdge,bands.x+symbolHalo-r));
     }
     float coverage = ink * opacityPair.x + (1.0-ink)*halo*opacityPair.y;
     ink *= opacityPair.x;

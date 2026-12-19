@@ -19,6 +19,7 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
   placeCatalog = null, placeLifetimesCatalog = null } = {}) {
   let dependencies;
   let builtinPlaces, activeSource = 'unbound', placeWindow = null, candidateCache=null;
+  let capitalRoots = null, capitalOwnerIds = [], capitalOwners = new Set();
 
   function setProjectSource(source) {
     if (!['builtin','project','new'].includes(source))throw new TypeError('Unknown map source');
@@ -38,12 +39,33 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
       ? temporalMonthEnd(month).canonical : null;
   }
 
+  function activeCapitalOwners() {
+    const roots = dependencies.territorialModel.entityRepository.list({parentId:''});
+    if (roots !== capitalRoots) {
+      capitalRoots = roots;
+      // A continued historical identity may own capital records under its
+      // original source entity ID. Only current top-level objects qualify.
+      const ids = new Set(roots.flatMap(entity => [entity.id,
+        ...(entity.properties.metadata?.historicalTimeline?.sourceEntityIds ?? [])]));
+      if (ids.size !== capitalOwners.size || [...ids].some(id => !capitalOwners.has(id))) {
+        capitalOwners = ids;
+        capitalOwnerIds = [...ids].sort();
+      }
+    }
+    return capitalOwners;
+  }
+
+  function placePresentation() {
+    activeCapitalOwners();
+    return {month:dependencies.projectState.state.timelineCursor, languages:PLACE_SEARCH_LANGUAGES, capitalOwnerIds};
+  }
+
   function placeView() {
     const state = dependencies.projectState.state;
     const view = dependencies.mapHostView.projectionViewSnapshot();
     if (!view.geographicBounds)return null;
     const reuse = placeWindow?.projection===state.projection&&placeWindow.width===state.size.width&&placeWindow.height===state.size.height;
-    placeWindow = { projection: state.projection, threshold: view.zoom, mapDate: placeMapDate(), presentation: {month:state.timelineCursor, languages:PLACE_SEARCH_LANGUAGES}, width: state.size.width, height: state.size.height,
+    placeWindow = { projection: state.projection, threshold: view.zoom, mapDate: placeMapDate(), presentation: placePresentation(), width: state.size.width, height: state.size.height,
       bounds:bufferedPlaceBounds(view.geographicBounds, reuse?placeWindow.bounds:null) };
     return placeWindow;
   }
@@ -80,7 +102,8 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
     const bounds=placeWindow?.bounds??geographicBounds;
     const showNativeNames=dependencies.preferences.userPreferences.labels.place.showNativeNames===true;
     const enabled=Boolean(state.layerVisibility.labels&&dependencies.rendering.mapRenderer.labelZoomVisibility().places);
-    const key={source:activeSource,snapshot,labels:state.labels,settings:state.labelSettings,month:state.timelineCursor,showNativeNames,enabled};
+    const owners=activeCapitalOwners();
+    const key={source:activeSource,snapshot,labels:state.labels,settings:state.labelSettings,month:state.timelineCursor,showNativeNames,enabled,owners};
     // The camera can change which retained places fit without changing their identities or names.
     const prior=candidateCache;
     if(reuseViewport&&prior&&Object.keys(key).every(name=>key[name]===prior.key[name])&&
@@ -125,7 +148,7 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
         // Only the accepted, dated library overlay has certified this record.
         // Authored labels must still pass the document's lifetime checks.
         activeBuiltin: !resources.findById(label.id),
-        priority, marker:placeMarkerAtDate(label,monthEnd), minZoom, maxZoom: settings.maxZoom,
+        priority, marker:placeMarkerAtDate(label,monthEnd,owners), minZoom, maxZoom: settings.maxZoom,
         pinned: settings.pinned, collisionGroup: settings.collisionGroup,
         selected,
       });
@@ -157,7 +180,7 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
     const placeManifestRef = '../'+(placeCatalog||'assets/data/places/manifest.json').slice('assets/'.length);
     const placeLifetimeRef = '../'+(placeLifetimesCatalog||'assets/data/places/urban-lifetimes-v1.json').slice('assets/'.length);
     builtinPlaces = createPlaceRuntime({
-      getPresentation:() => ({month:dependencies.projectState.state.timelineCursor, languages:PLACE_SEARCH_LANGUAGES}),
+      getPresentation:placePresentation,
       admitReferences:refs => dependencies.domains.projectDomain.admitSelectionCatalog('placeBuiltin', refs),
       manifestUrl: dependencies.platform.runtimeAssetUrl(placeManifestRef).href,
       urbanLifetimesUrl: dependencies.platform.runtimeAssetUrl(placeLifetimeRef).href,

@@ -1,4 +1,5 @@
 import {developmentMapDisk} from '../../../scripts/lib/development-map-cache.mjs';
+import {createMapBuildReuse,trimDevelopmentMapRecords} from '../../../scripts/lib/map-build-reuse.mjs';
 import {publishedPagesFiles} from '../../../scripts/lib/pages-file-receipts.mjs';
 import {partitionGlobeSpatialCatalog,describeGlobeTerritorialChunks,selectGlobeSpatialPages,collectGlobeSpatialPages} from '../../../src/rendering/globe-spatial-catalog.js';
 import assert from 'node:assert/strict';
@@ -20,6 +21,31 @@ import {buildGlobeCatalogPacks,withGlobeMeshPacks} from '../../../scripts/lib/gl
 
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const sourceRoot=new URL('../../../',import.meta.url);
+
+test('development map records retire old cache entries across restarts', t=>{
+ const output=mkdtempSync(join(tmpdir(),'pando-map-records-'));
+ t.after(()=>{
+  for(const name of readdirSync(output)){
+   const path=join(output,name);
+   if(lstatSync(path).isDirectory()){for(const file of readdirSync(path))unlinkSync(join(path,file));rmdirSync(path);}
+   else unlinkSync(path);
+  }
+  rmdirSync(output);
+ });
+ const cache=createMapBuildReuse({output,local:true,localBudget:{bytes:1024,files:2},log:()=>{}});
+ const scope=cache.scope('map');
+ for(let i=0;i<5;i++)scope.put('mesh',[i],{i});
+ writeFileSync(join(output,'original.txt'),'keep');
+ cache.close();
+ const current=trimDevelopmentMapRecords(output,{bytes:1024,files:2});
+ assert.equal(current.files,2);
+ assert.ok(current.bytes<=1024);
+ assert.equal(readFileSync(join(output,'original.txt'),'utf8'),'keep');
+ const reopened=createMapBuildReuse({output,local:true,localBudget:{bytes:1024,files:2},log:()=>{}});
+ const retained=Array.from({length:5},(_,i)=>reopened.scope('map').get('mesh',[i])).filter(Boolean);
+ assert.equal(retained.length,2);
+ reopened.close();
+});
 
 test('development snapshot survives restart and rejects stale or damaged map bytes',()=>{
  const root=mkdtempSync(join(tmpdir(),'pando-map-'));

@@ -105,10 +105,19 @@ function assertReadonlyUnlink(target, device, probeDirectory) {
   }
   if (!capability.supported) throw Error(`Readonly unlink without shared permission changes is unavailable: ${target}`, { cause: capability.error });
 }
-export function removeContentLink(shared, target) {
+export function removeContentLink(shared, target, {verifiedHash=null,verifiedIdentity=null}={}) {
   target = contentTarget(shared, target); recoverContentPermissions(shared);
   const s = lstatSync(target); if (!s.isFile()) throw Error('Expected a plain content link');
   if ((s.mode & 0o200) && s.nlink === 1) { unlinkSync(target); return; }
+  if(verifiedHash&&verifiedIdentity){
+    const view=lstatSync(target,{bigint:true}),blob=contentPath(shared,verifiedHash);
+    const pool=lstatSync(blob,{bigint:true,throwIfNoEntry:false});
+    if(target!==blob&&pool?.isFile()&&!pool.isSymbolicLink()&&pool.dev===view.dev&&pool.ino===view.ino&&
+       `${view.dev}:${view.ino}:${view.size}:${view.mtimeNs}:${view.ctimeNs}`===verifiedIdentity){
+      if(!(s.mode&0o200))assertReadonlyUnlink(target,s.dev,dirname(blob));
+      unlinkSync(target);return;
+    }
+  }
   const sha256 = contentHash(readFileSync(target)), blob = contentPath(shared, sha256);
   if (target === blob || !existsSync(blob)) throw Error(`Unowned readonly content must be preserved: ${target}`);
   exactContent(blob, sha256, s.size);

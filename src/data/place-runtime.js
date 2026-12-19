@@ -172,7 +172,7 @@ export function createPlaceRuntime({ manifestUrl = new URL('../../data/places/ma
         const same=snapshotDependencies&&records.length===snapshot.records.length&&
           records.every((record,i)=>record===snapshot.records[i]);
         const next = {source:manifestUrl, content:same?snapshotDependencies.content:String(current), preparation:'place-normalization-v1', context:null,
-          presentation:resourceKey(month)};
+          presentation:resourceKey([month,view.presentation?.capitalOwnerIds??[]])};
         const change = resourceUpdate(snapshotDependencies, next);
         const activeKey = JSON.stringify(references(records, retained, view.presentation));
         const referenceChanged = activeKey!==admittedReferenceKey;

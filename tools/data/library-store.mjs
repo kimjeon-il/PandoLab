@@ -19,6 +19,7 @@ import {defaultRoot,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterial
 import {reportRegistry,writeReportRegistry,checkedReportPath,assertReportSubject} from "./library-reports.mjs";
 import {compactOwnedCheckout,libraryWriteLeases,scopesOverlap,prepareOwnedLibraryData,ownedMaterializedView} from "./library-runtime.mjs";
 import {libraryStoragePath, preserveClassifiedStorage} from './library-storage-paths.mjs';
+import {assertModernFreeze} from './modern-boundary-freeze.mjs';
 
 function validateExpectedLibraryRevision(expectedRevision) {
   if (expectedRevision !== undefined && (typeof expectedRevision !== 'string' || !/^[a-f0-9]{40}$/.test(expectedRevision))) {
@@ -722,6 +723,9 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
     };
     const files=prepare(path=>decodeArchiveEntry(shared,entryFor(path),baselineRevision),
       paths=>decodeArchiveEntries(shared,new Map(paths.map(path=>[path,entryFor(path)])),baselineRevision));
+    if(files.has(builtinIndexPath))assertModernFreeze(shared,
+      ()=>JSON.parse(decodeArchiveEntry(shared,entryFor(builtinIndexPath),baselineRevision)),
+      ()=>JSON.parse(files.get(builtinIndexPath)));
     const archived=structuredClone(baseline),directories=directRuntimeDirectories(archived);
     for(const [path,receipt] of removalReceipts){
       if(files.has(path)||receipt.path!==path||baseline.files[path]?.sha256!==receipt.sha256)
@@ -938,6 +942,9 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
    git(shared,['merge-base','--is-ancestor',config.revision,baselineRevision]);
   const baseline=JSON.parse(git(shared,['show',baselineRevision+':archive/index.json'],{allowFetch:true}));
   const candidate=JSON.parse(git(shared,['show',source+':archive/index.json']));
+  if(workPublication&&included(builtinIndexPath))assertModernFreeze(shared,
+    ()=>JSON.parse(decodeArchiveEntry(shared,baseline.files[builtinIndexPath],baselineRevision)),
+    ()=>JSON.parse(decodeArchiveEntry(shared,candidate.files[builtinIndexPath],source)));
   checkBuiltinPublication({baseline,candidate,included,read:path=>{
     const selected=included(path),entry=(selected?candidate:baseline).files[path];
     if(!entry)throw Error('Publication is missing '+path);
@@ -1296,6 +1303,7 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
     const builtinSelected=prefixes.some(p=>p==='assets/data/builtin-world'||p.startsWith('assets/data/builtin-world/')||'assets/data/builtin-world'.startsWith(p+'/'));
     const builtinIndex=builtinSelected?JSON.parse(newBytes(countryBase+'index.json')):{entities:[]},previousBuiltinIndex=builtinSelected?JSON.parse(oldBytes(countryBase+'index.json')):{entities:[]};
     if(builtinSelected)validateBuiltinReadIndex(builtinIndex);
+    if(builtinSelected)assertModernFreeze(librarySharedCheckout(root),()=>previousBuiltinIndex,()=>builtinIndex);
     if(retirement){
      if(retirementPlan.mixed){const paths=Object.keys(archived.files).filter(p=>p.startsWith(territorial+'/source/countries/')).sort();if(!isDeepStrictEqual(paths,[...retirementPlan.sourceCensusPaths].sort()))throw Error('Territorial retirement: authoritative source census incomplete');for(const row of retirementPlan.metadataUpdates.values()){const raw=territorial+'/source/countries/'+row.entityId.replace(':','-')+'.json',chunk=sourceBase+row.nextEntry.file;if(!isDeepStrictEqual(JSON.parse(newBytes(raw)),row.afterDescriptor)||contentHash(newBytes(chunk))!==row.afterChunkReceipt.sha256)throw Error('Territorial retirement: actual survivor metadata output differs');}}
 
