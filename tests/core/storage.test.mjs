@@ -60,6 +60,9 @@ test('remote eviction keeps current and local-only blobs and can restore a past 
  const packHash=execFileSync('git',['pack-objects',packBase],{cwd:root,input:past+'\n',encoding:'utf8'}).trim();
  const mixedHash=execFileSync('git',['pack-objects',packBase],{cwd:root,input:[past,local].join('\n')+'\n',encoding:'utf8'}).trim();
  const loose=oid=>join(root,'.git','objects',oid.slice(0,2),oid.slice(2));
+ const looseBytes=Number(/^size: (\d+)$/m.exec(git(root,'count-objects','-v'))[1])*1024;
+ assert.equal(evictRemoteLooseBlobs(root,{minBytes:looseBytes+1}).status,'below-budget');
+ assert.equal(evictRemoteLooseBlobs(root,{packs:true,minBytes:looseBytes+1}).packCount,1);
  const preview=evictRemoteLooseBlobs(root,{packs:true,mixedPacks:true});assert.equal(preview.candidateFiles,1);assert.equal(preview.packCount,1);assert.equal(preview.mixedPackCount,1);assert.ok(existsSync(loose(past)));
  const result=evictRemoteLooseBlobs(root,{apply:true,packs:true,mixedPacks:true});assert.equal(result.packCount,1);assert.equal(result.mixedRetired,1);assert.ok(result.removedFiles>=3);
  assert.equal(existsSync(packBase+'-'+packHash+'.pack'),false);

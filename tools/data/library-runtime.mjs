@@ -799,7 +799,16 @@ export function prepareOwnedLibraryData({ root, fetch, purpose = 'viewer', prefi
   // pass on every launch. Regular library preparation still owns both tasks.
   const cacheRetirement = maintenance ? retireOwnedCaches(root, materialized) : null;
   const compaction = maintenance ? compactOwnedCheckout(checkout, true) : null;
+  let objectRetirement=null;
+  if(maintenance&&fetch){
+    try{
+      objectRetirement=evictRemoteLooseBlobs(librarySharedCheckout(root),{
+        apply:true,packs:true,mixedPacks:true,minBytes:4*1024**3,
+        protectedRevisions:currentLibraryStoragePins(root),assertIdle:gitPackRetirementGuard(),
+      });
+    }catch(error){objectRetirement={status:'deferred',reason:error.message};}
+  }
   const prepared = JSON.parse(readFileSync(resolve(materialized, '.cache-owner.json'), 'utf8'));
   return { repository: config.repository, revision: config.revision, checkout, materialized,
-    files: prepared.files, archiveFiles: index.files, preparation: prepared.preparation, compaction, cacheRetirement };
+    files: prepared.files, archiveFiles: index.files, preparation: prepared.preparation, compaction, cacheRetirement, objectRetirement };
 }

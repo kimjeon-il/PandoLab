@@ -280,7 +280,8 @@ export function evictRemoteLooseBlobs(checkout,{apply=false,minBytes=0,protected
   }
   const count=git(checkout,['count-objects','-v']);
   const looseBytes=Number(/^size: (\d+)$/m.exec(count)?.[1]??0)*1024;
-  if(looseBytes<minBytes)return {status:'below-budget',looseBytes,removedBytes:0,removedFiles:0};
+  const packedBytes=Number(/^size-pack: (\d+)$/m.exec(count)?.[1]??0)*1024;
+  if(looseBytes+(packs?packedBytes:0)<minBytes)return {status:'below-budget',looseBytes,packedBytes,removedBytes:0,removedFiles:0};
   if(existsSync(resolve(common,'pando-git-compaction.pending.json')))throw Error('Git compaction must finish before remote eviction');
   const snapshot=()=>git(checkout,['for-each-ref','--format=%(refname) %(objectname)']);
   const state=snapshot(),head=git(checkout,['rev-parse','HEAD']);
