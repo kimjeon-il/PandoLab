@@ -344,12 +344,15 @@ test('preparation preserves unfinished working bytes when the pin advances',t=>{
 test('cache retirement crosses revisions only after pins and writer leases release published originals',t=>{
  const f=fixture(t),path='assets/data/selected/input.bin',oldHash=f.files[path].sha256;
  const old=prepareLibraryData({root:f.root,fetch:false,purpose:'gis',prefixes:[path]});
+ const staleLease=join(f.root,'.library-data/runtime-leases/verification-2147483647.json');
+ put(f.root,'.library-data/runtime-leases/verification-2147483647.json',JSON.stringify({pid:2147483647,root:f.root,product:'verification',materialized:[]}));
  withLibraryWrite({root:f.root,prefixes:[path]},()=>put(f.root,path,'published output'));
  const oldAppHead=git(f.root,'rev-parse','HEAD');git(f.root,'branch','work/places');
  const published=archive(f.data,{[path]:'published output'},'published data edition');
  put(f.root,'config/library-data.json',JSON.stringify({...f.config,revision:published.revision}));git(f.root,'add','config/library-data.json');git(f.root,'commit','-qm','pin published data');
  archive(f.data,{[path]:'independent tool checkout bytes'},'independent source HEAD');
  prepareLibraryData({root:f.root,fetch:false,purpose:'gis',prefixes:[path]});
+ assert.equal(existsSync(staleLease),false,'terminated runtime lease is reclaimed');
  assert.ok(existsSync(old.materialized),'another branch pin preserves its edition');
  const lease=join(f.data,'.pando-store/leases/fixture.json');put(f.data,'.pando-store/leases/fixture.json',JSON.stringify({pid:process.pid,view:old.materialized,prefixes:[path]}));
  git(f.root,'branch','-d','work/places');
