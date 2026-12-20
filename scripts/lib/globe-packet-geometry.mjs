@@ -1,25 +1,28 @@
 import {globeSpatialPrimitiveOrder,globePrimitiveBounds} from '../../src/rendering/globe-spatial-partition.js';
 import {encodeGlobeMesh,writeGlobePosition,decodeGlobeMesh,decodeGlobeStrokes,GLOBE_MESH_HEADER_BYTES,GLOBE_MESH_MAGIC,GLOBE_MESH_SHORES,createGlobeStrokePointTable,encodeIndexedGlobeStrokes} from '../../src/rendering/globe-mesh.js';
 export function combineGlobeCountryMeshes(rows,{slotOffset=0}={}) {
-  const vertices = new Float64Array(rows.reduce((count, row) => count + row.vertices.length, 0));
-  const indices = new Uint32Array(rows.reduce((count, row) => count + row.indices.length, 0));
+  const groups=rows.map(row=>row.parts??[row]);
+  const length=field=>groups.reduce((n,parts)=>parts.reduce((sum,p)=>sum+p[field].length,n),0);
+  const vertices = new Float64Array(length('vertices'));
+  const indices = new Uint32Array(length('indices'));
   const slots = new Uint16Array(vertices.length / 2);
   let vertexOffset = 0, first = 0;
-  const countrySlots = rows.map(({ id, geometry, vertices: points, indices: triangles, units = 1 }, index) => {
+  const countrySlots = rows.map(({ id, geometry }, index) => {
     const slot=index+slotOffset;
-    const count = triangles.length;
-    if (slot > 65535 || points.length % 2 || count % 3) throw Error('Invalid resolved territorial mesh layout');
-    for (let i = 0; i < points.length; i++) vertices[vertexOffset * 2 + i] = points[i] * units;
-    for (let i = 0; i < count; i++) {
-      if (triangles[i] >= points.length / 2) throw Error('Invalid resolved territorial mesh index');
-      indices[first + i] = vertexOffset + triangles[i];
+    const start=first;
+    for(const {vertices:points,indices:triangles,units=1} of groups[index]){
+      if (slot > 65535 || points.length % 2 || triangles.length % 3) throw Error('Invalid resolved territorial mesh layout');
+      if(units===1)vertices.set(points,vertexOffset*2);
+      else for (let i = 0; i < points.length; i++) vertices[vertexOffset * 2 + i] = points[i] * units;
+      for (const triangle of triangles) {
+        if (triangle >= points.length / 2) throw Error('Invalid resolved territorial mesh index');
+        indices[first++] = vertexOffset + triangle;
+      }
+      const nextVertex = vertexOffset + points.length / 2;
+      slots.fill(slot, vertexOffset, nextVertex);
+      vertexOffset = nextVertex;
     }
-    const nextVertex = vertexOffset + points.length / 2;
-    slots.fill(slot, vertexOffset, nextVertex);
-    const result = { id, geometry, first, count };
-    first += count;
-    vertexOffset = nextVertex;
-    return result;
+    return {id,geometry,first:start,count:first-start};
   });
   return { countrySlots, buffer: encodeGlobeMesh({ coordinates: vertices, indices, slots }) };
 }

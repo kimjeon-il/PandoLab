@@ -211,18 +211,9 @@ export function createFaceTiers(data,bindings,reuse){
       }
       return cache.get(source);
     });
-    return GLOBE_LODS.map(({id:level})=>{
-      const vertices=new Float64Array(parts.reduce((n,p)=>n+p[level].vertices.length,0));
-      const indices=new Uint32Array(parts.reduce((n,p)=>n+p[level].indices.length,0));
-      let offset=0,index=0;
-      for(const part of parts){
-        const mesh=part[level];
-        vertices.set(mesh.vertices,offset);
-        for(const i of mesh.indices)indices[index++]=i+offset/2;
-        offset+=mesh.vertices.length;
-      }
-      return {id,geometry:asset,vertices,indices};
-    });
+    return GLOBE_LODS.map(({id:level})=>parts.length===1
+      ?{id,geometry:asset,vertices:parts[0][level].vertices,indices:parts[0][level].indices}
+      :{id,geometry:asset,parts:parts.map(part=>part[level])});
   }
   return Object.assign(tiers,{resolve,boundary,arcs});
 }

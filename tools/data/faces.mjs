@@ -33,21 +33,25 @@ if(['inventory','status'].includes(action)){
 if(!['verify','conflicts','migrate','resume'].includes(action)||!ids.length)throw Error('Expected verify|conflicts|migrate|resume OWNER ...');
 const scope=process.env.FACES_SCOPE??'all';
 if(!['all','modern','history'].includes(scope))throw Error('Expected FACES_SCOPE=all|modern|history');
-const selected=legacy.filter(r=>ids.includes(r.objectRef.id)&&(scope==='all'||(scope==='history')===!!r.validTo));
-if(ids.some(id=>!selected.some(r=>r.objectRef.id===id)))throw Error('Unknown or converted owner');
+const groups=[[]],seen=new Set();
+for(const id of ids){
+  if(id==='--next'){groups.push([]);continue;}
+  if(seen.has(id))throw Error('Repeated owner '+id);
+  seen.add(id);groups.at(-1).push(id);
+}
 const archive=show('archive/index.json').files;
 const assets=new Map(index.geometryAssets.map(a=>[JSON.stringify([a.id,a.version]),a]));
 const asset=r=>assets.get(JSON.stringify([r.geometryRef.id,r.geometryRef.version]));
-const entries=new Map(selected.flatMap(r=>builtinGeometryFiles(asset(r)).map(({file})=>[file,archive[dir+file]])));
-const input=selected.map(r=>({owner:r.objectRef.id,from:startDay(r.validFrom),to:r.validTo??lastDay,
+const describe=r=>({owner:r.objectRef.id,from:startDay(r.validFrom),to:r.validTo??lastDay,
   parents:index.readIndex.records.parentRelations.filter(p=>p.objectRef.id===r.objectRef.id&&p.parentId)
-    .map(p=>[startDay(p.validFrom),p.validTo??lastDay,p.parentId]),bytes:asset(r).decodedBytes,digest:asset(r).contentSha256}));
+    .map(p=>[startDay(p.validFrom),p.validTo??lastDay,p.parentId]),bytes:asset(r).decodedBytes,digest:asset(r).contentSha256});
 const python=process.env.PYTHON||'python';
 const kernel=fileURLToPath(new URL('./world-faces.py',import.meta.url));
-const key=createHash('sha256').update(readFileSync(kernel)).update(JSON.stringify(input)).digest('hex');
-const folder='.library-data/face-cache',checkpoint=folder+'/'+key+'.json';
-async function compile(){
+async function compile(selected,input){
+  const key=createHash('sha256').update(readFileSync(kernel)).update(JSON.stringify(input)).digest('hex');
+  const folder='.library-data/face-cache',checkpoint=folder+'/'+key+'.json';
   if(existsSync(checkpoint))return JSON.parse(readFileSync(checkpoint));
+  const entries=new Map(selected.flatMap(r=>builtinGeometryFiles(asset(r)).map(({file})=>[file,archive[dir+file]])));
   const bytes=decodeArchiveEntries(shared,entries,base,{fetch:true});
   const decode=createBuiltinGeometryReader(file=>bytes.get(file));
   const child=spawn(python,[kernel],{stdio:['pipe','pipe','inherit'],windowsHide:true});
@@ -66,7 +70,23 @@ async function compile(){
   renameSync(checkpoint+'.'+process.pid,checkpoint);
   return result;
 }
-const output=await compile();
+const output={arc:[],owner:[],conflicts:[]},input=[];
+let high=1000000000;
+for(const group of groups){
+  const selected=legacy.filter(r=>group.includes(r.objectRef.id)&&(scope==='all'||(scope==='history')===!!r.validTo));
+  if(!group.length||group.some(id=>!selected.some(r=>r.objectRef.id===id)))throw Error('Unknown or converted owner');
+  const records=selected.map(describe),part=await compile(selected,records);
+  const shift=high-1000000000;
+  for(const row of part.owner){
+    row[0]+=shift;high=Math.max(high,row[0]);output.owner.push(row);
+  }
+  for(const row of part.arc){
+    for(let i=0;i<3;i++)if(row[i])row[i]+=shift;
+    high=Math.max(high,row[0]);output.arc.push(row);
+  }
+  for(const row of part.conflicts)output.conflicts.push({owners:group,interval:row});
+  input.push(...records);
+}
 if(output.conflicts.length){
   console.log(JSON.stringify({base,conflicts:output.conflicts}));
   process.exitCode=2;
