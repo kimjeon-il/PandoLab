@@ -599,6 +599,26 @@ export async function storeJointDisplayEdition({root=defaultRoot,edition}){
 const builtinDirectory='assets/data/builtin-world/generated/v1/';
 const builtinIndexPath=builtinDirectory+'index.json';
 
+// Reviewed historical imports may introduce an entirely new territorial identity
+// or fill a previously unrepresented finite period. Keep their runtime edition
+// tied to the remote work branch and use the same atomic archive preparation.
+export async function prepareReviewedHistoricalSnapshotEdition({root=defaultRoot,baselineRevision,build}){
+  validateExpectedLibraryRevision(baselineRevision);
+  if(!baselineRevision||typeof build!=='function')throw Error('A pinned historical snapshot builder is required');
+  const sourceRevision=git(root,['rev-parse','HEAD']);
+  return storeLocalViewerEdition({root,baselineRevision,appRevision:libraryConfig(root).revision,sourceRevision,
+    kind:'reviewed historical snapshots',prepareRemoteWorkBranch:true,
+    prepare:read=>{
+      const files=build(file=>read(builtinDirectory+file));
+      if(!(files instanceof Map)||!files.has('index.json'))throw Error('Missing reviewed historical catalog');
+      return new Map([...files].map(([file,bytes])=>{
+        if(!/^[a-zA-Z0-9._/-]+$/.test(file)||file.split('/').some(part=>!part||part==='.'||part==='..'))
+          throw Error('Invalid historical catalog resource path: '+file);
+        return [builtinDirectory+file,bytes];
+      }));
+    }});
+}
+
 export async function storeReviewedWorkChanges(payload,{root=defaultRoot}={}){
   const {encodeReview}=await import('./reviewed-boundaries.mjs');
   validateExpectedLibraryRevision(payload.base);
