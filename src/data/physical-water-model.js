@@ -1,4 +1,4 @@
-import { parseTemporal, sharedCalculationCore, temporalContains, temporalMonthEnd } from '../document/temporal.js';
+import { compareTemporal, parseTemporal, sharedCalculationCore, temporalContains, temporalMonthEnd } from '../document/temporal.js';
 import { timelineObjectKey } from '../document/timeline-records.js';
 
 // Pure immutable physical water catalog and derived-mask identity policy.
@@ -11,14 +11,21 @@ export function hiddenBuiltinLakeIds(catalog, date) {
     const starts = catalog.builtinLakeStarts;
     if (!Array.isArray(starts)) throw new TypeError('Invalid built-in lake starts');
     const ids = new Set();
-    entries = starts.map(({id, validFrom, source}) => {
+    entries = starts.map(({id, validFrom, validTo, source, endSource}) => {
       if (typeof id !== 'string' || !id || typeof source !== 'string' || !source.startsWith('https://'))
         throw new TypeError('Invalid built-in lake start evidence');
       if (ids.has(id)) throw new TypeError('Duplicate built-in lake start: '+id);
       ids.add(id);
       const start = parseTemporal(validFrom, {nullable:false});
       if (start.precision !== 'date') throw new TypeError('Built-in lake visibility requires a display boundary date');
-      return {id, start};
+      const end = validTo == null ? null : parseTemporal(validTo, {nullable:false});
+      if (end && end.precision !== 'date')
+        throw new TypeError('Built-in lake visibility requires a display boundary date');
+      if (end && (typeof endSource !== 'string' || !endSource.startsWith('https://')))
+        throw new TypeError('Invalid built-in lake end evidence');
+      if (end && compareTemporal(start, end) > 0)
+        throw new TypeError('Invalid built-in lake visibility range');
+      return {id, start, end};
     });
     builtinLakeStarts.set(catalog, entries);
   }

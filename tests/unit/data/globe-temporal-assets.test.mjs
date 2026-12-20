@@ -696,11 +696,12 @@ test('dated physical water loads verified geometry and keeps its source metadata
 });
 
 test('dated built-in lake visibility reaches packed globe meshes without changing territorial views',async()=>{
-  const build=async month=>{
+  const build=async (month,bounded=false)=>{
     const fixture=reuseFixture();
     fixture.month=month;
     fixture.physical.waterObjects.builtinLakeStarts=[
-      {id:'lake-1',validFrom:'1955-12-31',source:'https://example.org/reservoir'},
+      {id:'lake-1',validFrom:'1955-12-31',source:'https://example.org/reservoir',
+        ...(bounded?{validTo:'2023-06-17',endSource:'https://example.org/satellite'}:{})},
     ];
     return globeAssets.buildGlobePreviewAssets(fixture);
   };
@@ -718,4 +719,11 @@ test('dated built-in lake visibility reaches packed globe meshes without changin
   assert.deepEqual(early.preview.countrySlots,modern.preview.countrySlots);
   const history=JSON.parse(gunzipSync(modern.assets.get(modern.preview.historyCatalog.url)));
   assert.ok(history.historyTimeline.some(([date])=>date==='1955-12'));
+  const beforeEnd=await build('2023-05',true), afterEnd=await build('2026-12',true);
+  assert.equal(lakeSlots(beforeEnd).length,2);
+  assert.equal(lakeSlots(afterEnd).length,1);
+  assert.equal(afterEnd.preview.physical.identity,early.preview.physical.identity);
+  assert.deepEqual(afterEnd.preview.countrySlots,modern.preview.countrySlots);
+  const endedHistory=JSON.parse(gunzipSync(afterEnd.assets.get(afterEnd.preview.historyCatalog.url)));
+  assert.ok(endedHistory.historyTimeline.some(([date])=>date==='2023-06'));
 });
