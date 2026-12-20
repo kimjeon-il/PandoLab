@@ -1,7 +1,7 @@
 {
   "schema": "pandolab-core-wasm",
   "abiVersion": 1,
-  "sourceSha256": "90529c48bc61498b558945b445f61308744feba1aa1167914030fb6f8be6baca",
+  "sourceSha256": "596a815d0df9d8a6acebca8006f86bcbc71e856555ad6414b6a47fb40436a59c",
   "compiler": {
     "name": "emscripten",
     "version": "6.0.3"
@@ -29,7 +29,7 @@
     },
     {
       "path": "src/data/native/include/pandolab/projectcodec.h",
-      "sha256": "1280bdded7df3afa7bc3003dd4868e488c7fc1fb2f1346c02993a916b80bb9df"
+      "sha256": "61dac7ccb0b3de9344448ac23b20e4209a372f140dcb8a99e70591cc2700057c"
     },
     {
       "path": "src/data/native/include/pandolab/referenceimage.h",
@@ -37,7 +37,7 @@
     },
     {
       "path": "src/data/native/include/pandolab/webstorage.h",
-      "sha256": "aac67753e12fa650ec9441d6c0f00a5b7785e6aa88e1c5b045635376e0081db6"
+      "sha256": "ad403f03ca353716403cc3deba494fec8f4e5ccbc491fda38074d111a194b32d"
     },
     {
       "path": "src/data/native/src/geopackagegeometry.cpp",
@@ -65,11 +65,11 @@
     },
     {
       "path": "src/data/native/src/projectcodec-write.cpp",
-      "sha256": "8229b2048bd55b5e239c110beb8ecfff407babf7715196ee50a514ad932c053e"
+      "sha256": "15832bfd05ec0a6a51f779bb921c87e6fb58b3ca21a65479cdc57a23788ee2c3"
     },
     {
       "path": "src/data/native/src/projectcodec.cpp",
-      "sha256": "c34d95222b52ecbd0c91cb26f8ec5ad52c7605a1fc2b7a57d3fe31fbcff49574"
+      "sha256": "4ebff63cb761468739ff9bf73a18ce2eb556934005c9c6a4f301f595a6e6b25a"
     },
     {
       "path": "src/data/native/src/referenceimage.cpp",
@@ -77,7 +77,7 @@
     },
     {
       "path": "src/data/native/src/webstorage.cpp",
-      "sha256": "30105738d5c46ad73790eaf8052a43e5007549b4018e090d6c5bc1774ba71a23"
+      "sha256": "04dd3bf5d8529effd0053796a1dc27e8c5192e3450a2d55c339e351fa5162819"
     },
     {
       "path": "src/document/native/bindings/calculation-bindings.cpp",
@@ -105,7 +105,7 @@
     },
     {
       "path": "src/document/native/include/pandolab/document.h",
-      "sha256": "8f019f6523603036618cd6fd5bb69fd0579e4e8a4eafc7a1a5d992f2a5468510"
+      "sha256": "94a81e50ec31aaeeb31cc9d634fa995dc213a67f0345cc1532e7cbb3c23ca038"
     },
     {
       "path": "src/document/native/include/pandolab/hydroviewport.h",
@@ -141,7 +141,7 @@
     },
     {
       "path": "src/document/native/include/pandolab/timeline-resolver.h",
-      "sha256": "2031fce1e73d1e8460574974863d950f8bcc45d16796d1c604afe32e6d75e3cf"
+      "sha256": "afdc3483ecafcf2c5871429c825439b1e1fdc6b2dd868bf68b16114db3426b00"
     },
     {
       "path": "src/document/native/include/pandolab/timeline-storage.h",
@@ -157,15 +157,15 @@
     },
     {
       "path": "src/document/native/src/document-session.cpp",
-      "sha256": "fa5ab98db4b995f274ee4ecdf17a83a3a7e927dc566c34c4663f3eed15ee06d6"
+      "sha256": "e025d3ea692a520c99bb787ede8bcd4ef9a6a7b6471cd22bf0dda83e3ed0faeb"
     },
     {
       "path": "src/document/native/src/document.cpp",
-      "sha256": "5baf97712c7d7d8703ad94b1cf0101bd0e1c96a2ae7b7e7afd792405d75df4b7"
+      "sha256": "365572ec14a36a8d7250e600f8bf324c78640afd9c29dc8ca48c4a36dc1eb19b"
     },
     {
       "path": "src/document/native/src/documentstate.h",
-      "sha256": "d088d395e68660d9d0dd9fd4f81b458e368d4298a2e95b5f4b6c2a0cb3db4b62"
+      "sha256": "88080150f18cd9418a6124ac2752859b90570ed3c110dea1f61d2263746fea74"
     },
     {
       "path": "src/document/native/src/hydroviewport.cpp",
@@ -181,7 +181,7 @@
     },
     {
       "path": "src/document/native/src/project.cpp",
-      "sha256": "54e2c34f156fad6d027efd01c20bb88b5e0d9a64b7df99167bedb9e8e3935a03"
+      "sha256": "4bcae39d364c545f5d4d56bd2c9a531f7c6c0953599a3159a71a9cc0b27b90be"
     },
     {
       "path": "src/document/native/src/snapshot.cpp",
@@ -197,7 +197,7 @@
     },
     {
       "path": "src/document/native/src/timeline-resolver.cpp",
-      "sha256": "0284521bfe03d0326dc1d1e713f84587f1d10c75ff39f2a7ecf60bafbe3ab3e4"
+      "sha256": "16b6d2330cc8152d9c1b6f12e8a7506a7d7b3fe463ef44c24ba8f470e21b7eb9"
     },
     {
       "path": "src/document/native/src/timeline-storage.cpp",
@@ -419,7 +419,7 @@
     },
     "wasm": {
       "file": "pandolab-core.wasm",
-      "sha256": "bc507312035666ad8c1556cf28bda0b3fd1d53fd3c3afe1ed46987aef1516d34"
+      "sha256": "95fefcd9fe8133574de436533cf5c0a9c6990b216d6c7f1db01419d741721c50"
     }
   }
 }
