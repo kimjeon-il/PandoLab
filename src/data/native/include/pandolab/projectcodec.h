@@ -21,7 +21,7 @@ ProjectDocument decodeWeb(const std::string&, const PlatformPorts&);
 ProjectDocument decodeWebValue(const codecjson::Value&, const PlatformPorts&);
 ProjectDocument decodeBuiltinSourceValue(const codecjson::Value&, const PlatformPorts&, TimelineRecords*);
 Geometry decodeGeometryResource(const GeometryResource&, const std::string&);
-std::string webSnapshot(const ProjectSnapshot&, bool includeGeometryResources = false);
+std::string webSnapshot(const ProjectSnapshot&, bool includeGeometryResources = false, bool includeTimeline = true);
 std::string geometrySha256(const Geometry&);
 std::string sha256Bytes(const std::string&);
 bool isWebContentId(const std::string&);

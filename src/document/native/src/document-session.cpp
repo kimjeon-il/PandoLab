@@ -250,7 +250,7 @@ DocumentSessionState DocumentSession::documentLoad(const std::string& input, con
     loaded_ = true; sourceEpoch_ = ++epoch_; stateRevision_ = 0;
     return projectState();
 }
-std::string DocumentSession::documentSnapshot() const {requireLoaded(); return projectcodec::webSnapshot(project_.snapshot(), referenceOnlyGeometry_);}
+std::string DocumentSession::documentSnapshot() const {requireLoaded(); return projectcodec::webSnapshot(project_.snapshot(), referenceOnlyGeometry_, !(builtin_ && referenceOnlyGeometry_));}
 std::uint32_t DocumentSession::captureReplacement(std::uint32_t expectedEpoch) {
     requireEpoch(expectedEpoch); if (replacementSequence_==std::numeric_limits<std::uint32_t>::max())throw std::overflow_error("CORE_REPLACEMENT_OVERFLOW");
     Replacement next{project_.captureReplacement(), selection_, externalSelectionRefs_, builtin_, stateRevision_};

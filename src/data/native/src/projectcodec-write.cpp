@@ -178,7 +178,7 @@ V webPresentationFields(const ProjectDocument& d) {
 }
 codecjson::Value webGeometryValue(const Geometry& geometry) {return geometryValue(geometry);}
 namespace {
-V webSnapshotValue(const ProjectDocument& d) {
+V webSnapshotValue(const ProjectDocument& d, bool includeTimeline) {
     auto root=currentWebHeader();for(const auto& [key,value]:jsonObject(d.exchangeMetadata).object)root.object[key]=value;
     validateHeader(root,d);root.object["format"]=V::str("pandolab-project-state");root.object["schemaVersion"]=V::num(ProjectVersion);root.object["documentId"]=V::str(d.documentId);
     V units=V::arr(),archive=V::arr(),labels=V::arr(),hydro=V::arr(),layers=V::arr(),entries=V::arr();
@@ -193,7 +193,8 @@ V webSnapshotValue(const ProjectDocument& d) {
     for(const auto& value:d.hydro)hydro.array.push_back(webHydro(d,value));
     for(const auto& value:d.distributionLayers)layers.array.push_back(webDistributionLayer(value));
     for(const auto& value:d.distributionEntries)entries.array.push_back(webDistributionEntry(d,value));
-    root.object["territorialEntities"]=std::move(units);root.object["timelineRecords"]=timelineRecordsValue(d.timelineRecords);
+    root.object["territorialEntities"]=std::move(units);
+    if(includeTimeline)root.object["timelineRecords"]=timelineRecordsValue(d.timelineRecords);
     root.object["geometries"]=std::move(archive);root.object["labels"]=std::move(labels);root.object["hydroFeatures"]=std::move(hydro);
     root.object["distributionLayers"]=std::move(layers);root.object["distributionEntries"]=std::move(entries);
     auto presentation=webPresentationFields(d);
@@ -201,9 +202,9 @@ V webSnapshotValue(const ProjectDocument& d) {
     return root;
 }
 }
-std::string webSnapshot(const ProjectSnapshot& snapshot, bool includeGeometryResources) {
+std::string webSnapshot(const ProjectSnapshot& snapshot, bool includeGeometryResources, bool includeTimeline) {
     const auto& document = snapshot.document(); // ProjectSnapshot only exposes admitted immutable state.
-    auto root = webSnapshotValue(document);
+    auto root = webSnapshotValue(document, includeTimeline);
     if (includeGeometryResources&&!document.geometries.resources().empty()) {
         V rows = V::arr();
         for (const auto& [ref, resource]:document.geometries.resources()) {
