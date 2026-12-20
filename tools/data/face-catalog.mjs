@@ -4,7 +4,7 @@ import {encodeArcBlock} from '../../src/data/polygon-coordinate-block.js';
 import {boundaryArcPackPath,boundaryRecipePath,BOUNDARY_ARC_PACK_BYTES,BOUNDARY_ARC_POINTS} from '../../src/data/builtin-boundary-arcs.js';
 import {builtinCountryAssets,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
-import {facePeriods,facePrefix,splitFaceBinding} from '../../scripts/lib/globe-face-periods.mjs';
+import {facePeriods,facePrefix,worldPrefix,startDay,lastDay,splitFaceBinding} from '../../scripts/lib/globe-face-periods.mjs';
 import {readBuiltinCountryStoredBytes,encodeBuiltinCountries,finalizeBuiltinWorldFiles} from './builtin-country-bytes.mjs';
 import {createBuiltinGeometryReader} from './builtin-geometry-bytes.mjs';
 import {packLibraryGzip} from './library-archive.mjs';
@@ -60,6 +60,7 @@ function packOutlines(arcs,outputs,files){
 }
 
 export function buildFaceCatalog(data,read){
+  const prefix=data.parent==='world'?worldPrefix:facePrefix;
   const previous=JSON.parse(read('index.json')),index=structuredClone(previous);
   const original=modernShapes(previous),periods=facePeriods(data);
   const prior=new Map(previous.geometryAssets.map(a=>[key(a),a]));
@@ -79,13 +80,13 @@ export function buildFaceCatalog(data,read){
       if(!refs.has(key(ref)))throw Error('Missing catalog period '+entry.entityId+' '+from);
       if(!prior.has(key(ref))&&!outputs.has(key(ref)))
         outputs.set(key(ref),{ref,outline:outline({faces,day:from})});
-      if(!updated.some(b=>b.geometryRef.id===ref.id&&b.validFrom<=from&&b.validTo>=from)||
-         !updated.some(b=>b.geometryRef.id===ref.id&&b.validFrom<=to&&b.validTo>=to))
+      if(!updated.some(b=>b.geometryRef.id===ref.id&&startDay(b.validFrom)<=from&&(b.validTo??lastDay)>=from)||
+         !updated.some(b=>b.geometryRef.id===ref.id&&startDay(b.validFrom)<=to&&(b.validTo??lastDay)>=to))
         throw Error('Incomplete face coverage '+entry.entityId+' '+from);
     }
     for(const row of [...updated,...sources]){
       const ref=row.geometryRef;
-      if(ref.id.startsWith(facePrefix)&&!timeline.some(p=>p.ref.id===ref.id&&p.from<=row.validFrom&&p.to>=row.validTo))
+      if(ref.id.startsWith(prefix)&&!timeline.some(p=>p.ref.id===ref.id&&p.from<=startDay(row.validFrom)&&p.to>=(row.validTo??lastDay)))
         throw Error('Stale territorial face interval '+entry.entityId);
     }
     if(JSON.stringify(updated)===JSON.stringify(bindings)&&JSON.stringify(sources)===JSON.stringify(descriptor.sourceBindings)

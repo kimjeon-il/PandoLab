@@ -1,4 +1,4 @@
-import {createFaceTiers,readGlobeFaces} from './globe-territorial-faces.mjs';
+import {needsWorldFaces,createFaceTiers,readGlobeFaces} from './globe-territorial-faces.mjs';
 import {countryLabelMetadata,historicalCountryDescriptor} from './globe-country-assets.mjs';
 import {prepareAlignedGlobeLand} from './globe-land-alignment.mjs';
 import {createHash} from 'node:crypto';
@@ -54,7 +54,7 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     const requiresFaces=read.records.geometryBindings.some(row=>row.geometryRef.id.startsWith('territorial-face:'));
     if(requiresFaces&&!faceEdition)throw Error('Territorial catalog requires its pinned face edition');
     const faceTiers=faceEdition&&(requiresFaces||read.records.geometryBindings.some(row=>row.objectRef.id==='state:soviet-union'))
-      ?createFaceTiers(readGlobeFaces(readPinnedData),read.records.geometryBindings,reuse):null;
+      ?createFaceTiers(readGlobeFaces(readPinnedData,undefined,needsWorldFaces(read.records.geometryBindings)),read.records.geometryBindings,reuse):null;
     function readRows(rows,previous=[]){
       const ordinary=rows.filter(row=>!faceTiers?.resolve(row.owner,row.asset));
       const legacy=ordinary.length?readBuiltinGeometryRows(ordinary,readGeometryAssets,previous.filter(f=>!f.outline),geometryCache):[];

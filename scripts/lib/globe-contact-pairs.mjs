@@ -24,7 +24,7 @@ export function cachedContacts(reuse) {
   return pairs => {
     const missing = [], result = [];
     for (const [index, pair] of pairs.entries()) {
-      if(pair.every(row=>row.feature?.outline)){
+      if(pair.every(row=>row.feature?.outline&&!row.feature.outline.world)){
         result[index]=sharedArcs(...pair);
         continue;
       }

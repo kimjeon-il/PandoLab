@@ -1,0 +1,87 @@
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {libraryConfig,librarySharedCheckout,decodeArchiveEntries} from './library-context.mjs';
+import {createBuiltinGeometryReader} from './builtin-geometry-bytes.mjs';
+import {builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
+import {readGlobeFaces,worldFaceRoot} from '../../scripts/lib/globe-territorial-faces.mjs';
+import {facePeriods,lastDay,startDay} from '../../scripts/lib/globe-face-periods.mjs';
+import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
+
+const [action,...ids]=process.argv.slice(2);
+const shared=librarySharedCheckout(),base=libraryConfig().revision;
+const dir='assets/data/builtin-world/generated/v1/';
+const show=file=>JSON.parse(execFileSync('git',['show',base+':'+file],{cwd:shared,maxBuffer:128<<20}));
+const index=show(dir+'index.json');
+const rows=index.readIndex.records.geometryBindings;
+const legacy=rows.filter(r=>!r.geometryRef.id.startsWith('territorial-face:'));
+const inventory={base,remaining:legacy.length,owners:new Set(legacy.map(r=>r.objectRef.id)).size,converted:rows.length-legacy.length};
+if(['inventory','status'].includes(action)){
+  console.log(inventory);
+  process.exit(0);
+}
+if(!['verify','conflicts','migrate'].includes(action)||!ids.length)throw Error('Expected verify|conflicts|migrate OWNER ...');
+const selected=legacy.filter(r=>ids.includes(r.objectRef.id)&&(!process.env.FACES_HISTORY_ONLY||r.validTo));
+if(ids.some(id=>!selected.some(r=>r.objectRef.id===id)))throw Error('Unknown or converted owner');
+const archive=show('archive/index.json').files;
+const assets=new Map(index.geometryAssets.map(a=>[JSON.stringify([a.id,a.version]),a]));
+const asset=r=>assets.get(JSON.stringify([r.geometryRef.id,r.geometryRef.version]));
+const entries=new Map(selected.flatMap(r=>builtinGeometryFiles(asset(r)).map(({file})=>[file,archive[dir+file]])));
+const bytes=decodeArchiveEntries(shared,entries,base,{fetch:true});
+const decode=createBuiltinGeometryReader(file=>bytes.get(file));
+const input=selected.map(r=>({owner:r.objectRef.id,from:startDay(r.validFrom),to:r.validTo??lastDay,geometry:JSON.parse(decode(asset(r)))}));
+const python=process.env.PYTHON||'python';
+const output=JSON.parse(execFileSync(python,[fileURLToPath(new URL('./world-faces.py',import.meta.url)),
+  resolve(shared,'tools/gis/borders/common')],{input:JSON.stringify(input),maxBuffer:512<<20}));
+if(output.conflicts.length){
+  console.log(JSON.stringify({base,conflicts:output.conflicts}));
+  process.exitCode=2;
+}else if(action==='conflicts')console.log({base,conflicts:[]});
+else{
+  const hash=b=>createHash('sha256').update(b).digest('hex');
+  const files=decodeArchiveEntries(shared,new Map(Object.entries(archive).filter(([path])=>path.startsWith(worldFaceRoot))),base);
+  const previous=files.size?JSON.parse(files.get(worldFaceRoot+'manifest.json')):null;
+  const chunks=previous?.chunks??{owner:[],arc:[]};
+  if(previous){
+    const prior=readGlobeFaces(path=>files.get(path),worldFaceRoot);
+    let offset=0;
+    for(const id of prior.arcs.keys())offset=Math.max(offset,id-1000000000);
+    for(const id of prior.owners.keys())offset=Math.max(offset,id-1000000000);
+    for(const row of output.owner)row[0]+=offset;
+    for(const row of output.arc)for(let i=0;i<3;i++)if(row[i])row[i]+=offset;
+  }
+  for(const kind of ['owner','arc']){
+    const first=chunks[kind].length;
+    for(let i=0;i<output[kind].length;i+=4096){
+      const part=output[kind].slice(i,i+4096);
+      const file=kind+'/'+String(first+i/4096).padStart(5,'0')+'.json';
+      const buffer=Buffer.from(JSON.stringify(part));
+      chunks[kind].push({file,count:part.length,sha256:hash(buffer)});
+      files.set(worldFaceRoot+file,buffer);
+    }
+  }
+  const manifest={schemaVersion:1,parent:'world',generation:0,approvals:[],variants:null,chunks,fingerprint:hash(JSON.stringify(chunks))};
+  if(previous){
+    manifest.fingerprint=previous.fingerprint;
+    manifest.approvals=[...previous.approvals,hash(JSON.stringify(chunks))];
+    manifest.generation=manifest.approvals.length;
+    manifest.variants=previous.variants;
+  }
+  files.set(worldFaceRoot+'manifest.json',Buffer.from(JSON.stringify(manifest)));
+  const data=readGlobeFaces(path=>files.get(path),worldFaceRoot);
+  const periods=facePeriods(data),{outline}=createFaceOutlines(data);
+  for(const {owner,from,to} of input){
+    const p=periods.get(owner)?.find(p=>p.from<=from&&p.to>=to);
+    if(!p)throw Error('Missing coverage '+owner+' '+from);
+    outline({faces:p.faces,day:from});
+  }
+  for(const id of new Set(output.owner.map(row=>row[0])))data.feature(id,data.owners.get(id)[0].from).geometry;
+  console.log({base,ids,bindings:input.length,faces:data.owners.size,arcs:data.arcs.size});
+  if(action==='migrate'){
+
+    const {prepareFaceEdition}=await import('./library-store.mjs');
+    const result=await prepareFaceEdition({base,files});
+    console.log({candidate:result.revision});
+  }
+}

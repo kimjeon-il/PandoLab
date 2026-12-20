@@ -2,6 +2,9 @@ import {createHash} from 'node:crypto';
 import {parseTemporal,temporalFollowingDay,temporalMonthEnd,shiftTemporalMonth} from '../../src/document/temporal.js';
 
 export const facePrefix='territorial-face:soviet-union:';
+export const worldPrefix='territorial-face:world:';
+export const lastDay='9999-12-31';
+export const startDay=value=>value?text(parseTemporal(value).startKey):'';
 const text=key=>key.map((v,i)=>String(v).padStart(i?2:4,'0')).join('-');
 const after=day=>text(temporalFollowingDay(parseTemporal(day).startKey));
 function before(day){
@@ -15,7 +18,8 @@ function before(day){
 export function faceReference(data,faces,day){
   const digest=createHash('sha256');
   for(const face of faces)digest.update(face+':'+data.feature(face,day).asset.contentSha256+';');
-  return {id:facePrefix+digest.digest('hex'),version:1};
+  const prefix=data.worldFaces?.has(faces[0])?worldPrefix:facePrefix;
+  return {id:prefix+digest.digest('hex'),version:1};
 }
 
 export function facePeriods(data){
@@ -26,7 +30,7 @@ export function facePeriods(data){
   }
   for(const [face,rows] of data.owners)for(const {from,to,ids} of rows){
     event(from).start.push([face,ids]);
-    event(after(to)).end.push([face,ids]);
+    if(to&&to!==lastDay)event(after(to)).end.push([face,ids]);
   }
   for(const [id,versions] of data.alternates){
     const {left,right}=data.arcs.get(id);
@@ -49,7 +53,7 @@ export function facePeriods(data){
       if(!set.size)continue;
       if(!owners.has(owner))owners.set(owner,[]);
       const rows=owners.get(owner),prior=rows.at(-1);
-      const until=before(days[i+1]);
+      const until=days[i+1]?before(days[i+1]):lastDay;
       if(!dirty.has(owner)&&![...changed].some(face=>set.has(face))){
         prior.to=until;continue;
       }
@@ -70,10 +74,10 @@ export function splitFaceBinding(row,periods){
     result.push(part);
   };
   for(const {from,to,ref} of periods){
-    if(cursor&&to<cursor)continue;
+    if(cursor&&to<startDay(cursor))continue;
     if(row.validTo&&from>row.validTo)break;
-    if(!cursor||cursor<from){append(before(from),row.geometryRef);cursor=from;}
-    if(row.validTo&&row.validTo<=to){append(row.validTo,ref);return result;}
+    if(!cursor||startDay(cursor)<from){append(before(from),row.geometryRef);cursor=from;}
+    if((row.validTo??lastDay)<=to){append(row.validTo,ref);return result;}
     append(to,ref);
     cursor=after(to);
   }

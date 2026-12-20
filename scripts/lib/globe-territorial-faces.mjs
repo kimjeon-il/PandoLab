@@ -1,5 +1,5 @@
 import {createFaceOutlines} from './globe-face-outlines.mjs';
-import {facePeriods,facePrefix} from './globe-face-periods.mjs';
+import {facePeriods,startDay,worldPrefix} from './globe-face-periods.mjs';
 import {createHash} from 'node:crypto';
 import {refineFaceMesh,triangulateFace} from './globe-face-triangulation.mjs';
 import {inflateSync} from 'node:zlib';
@@ -54,7 +54,10 @@ function collapsedFaces(packet,faces){
   return faces.filter((_,slot)=>!distinct[slot]);
 }
 
-export function readGlobeFaces(read,root=sovietFaceRoot){
+export const worldFaceRoot=sovietFaceRoot.replace('soviet-union/','world/');
+export const needsWorldFaces=rows=>rows.some(r=>r.geometryRef.id.startsWith(worldPrefix));
+export function readGlobeFaces(read,root=sovietFaceRoot,world=false){
+  const worldFaces=new Set();
   const manifest=JSON.parse(read(root+'manifest.json'));
   if(manifest.schemaVersion!==1)throw Error('Unsupported territorial face edition');
   function file(name,hash){
@@ -62,7 +65,7 @@ export function readGlobeFaces(read,root=sovietFaceRoot){
     if(sha(bytes)!==hash)throw Error('Face content mismatch: '+name);
     return JSON.parse(bytes);
   }
-  function* rows(type){
+  function* localRows(type){
     for(const [i,spec] of manifest.chunks[type].entries()){
       if(spec.file!==type+'/'+String(i).padStart(5,'0')+'.json')throw Error('Unexpected face chunk');
       const records=file(spec.file,spec.sha256);
@@ -70,6 +73,19 @@ export function readGlobeFaces(read,root=sovietFaceRoot){
       yield*records;
     }
   }
+  function* rows(type){
+    yield*localRows(type);
+    if(!world)return;
+    if(type==='owner'){
+      for(const [id,history] of extension.owners){
+        if(owners.has(id))throw Error('Face ID collision');
+        worldFaces.add(id);
+        for(const {from,to,ids} of history)yield [id,from,to,JSON.stringify(ids)];
+      }
+    }
+    if(type==='arc')for(const [id,{left,right,data}] of extension.arcs)yield [id,left,right,data];
+  }
+  const extension=world?readGlobeFaces(read,worldFaceRoot):null;
   const owners=new Map(),arcs=new Map(),sides=new Map(),alternates=new Map();
   const periods=manifest.chunks.period?[...rows('period')]:[];
   for(const [face,from,to,ids] of rows('owner')){
@@ -91,6 +107,7 @@ export function readGlobeFaces(read,root=sovietFaceRoot){
     if(!alternates.has(id))alternates.set(id,[]);
     alternates.get(id).push({from,to,data});
   }
+  if(extension)for(const [id,versions] of extension.alternates)alternates.set(id,versions);
   const decoded=new Map(),features=new Map();
   for(const [face,history] of owners){
     if(!sides.has(face))throw Error('Missing territorial face '+face);
@@ -153,7 +170,7 @@ export function readGlobeFaces(read,root=sovietFaceRoot){
     previous={rows,output};
     return output;
   }
-  return {parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
+  return {worldFaces:root===worldFaceRoot?new Set(owners.keys()):worldFaces,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
     resolveFaceOwners,resolveEntityFaces};
 }
 
@@ -164,9 +181,9 @@ export function createFaceTiers(data,bindings,reuse){
   for(const {objectRef,validFrom,validTo,geometryRef} of bindings){
     if(objectRef.domain!=='territorial')continue;
     const key=globeTerritoryKey(objectRef.id,geometryRef);
-    const from=validFrom??'',to=validTo??'9999-12-31';
+    const from=startDay(validFrom),to=validTo??'9999-12-31';
     const active=periods.get(objectRef.id)?.filter(p=>p.from<=to&&p.to>=from)??[];
-    if(!active.length&&!geometryRef.id.startsWith(facePrefix)&&objectRef.id!==data.parent)continue;
+    if(!active.length&&!geometryRef.id.startsWith('territorial-face:')&&objectRef.id!==data.parent)continue;
     if(active.length!==1||active[0].ref.id!==geometryRef.id||geometryRef.version!==1||
        from<active[0].from||to>active[0].to)throw Error('Stale face catalog binding '+key+' '+from);
     lookup.set(key,{faces:active[0].faces,day:from});

@@ -602,10 +602,11 @@ const builtinDirectory='assets/data/builtin-world/generated/v1/';
 // Store the reviewed graph independently of country mesh preparation.
 export async function prepareFaceEdition({base,files,root=defaultRoot}){
   validateExpectedLibraryRevision(base);
-  const prefix=builtinDirectory+'faces/soviet-union/';
+  const world=files.has(builtinDirectory+'faces/world/manifest.json');
+  const prefix=builtinDirectory+'faces/'+(world?'world':'soviet-union')+'/';
   const index=prefix+'manifest.json';
   const manifest=JSON.parse(files.get(index));
-  if(!base||manifest.schemaVersion!==1||manifest.parent!=='state:soviet-union'||
+  if(!base||manifest.schemaVersion!==1||manifest.parent!==(world?'world':'state:soviet-union')||
       !Number.isSafeInteger(manifest.generation)||manifest.generation!==manifest.approvals.length||
       ![manifest.fingerprint,...manifest.approvals].every(x=>/^[a-f0-9]{64}$/.test(x)))
     throw Error('Invalid face manifest');
@@ -615,7 +616,7 @@ export async function prepareFaceEdition({base,files,root=defaultRoot}){
     if(!files.has(path)||contentHash(files.get(path))!==manifest.variants)throw Error('Invalid dated boundaries');
     expected.add(path);
   }
-  for(const type of ['arc','owner','period']){
+  for(const type of (world?['arc','owner']:['arc','owner','period'])){
     const chunks=manifest.chunks[type];
     if(!Array.isArray(chunks)||!chunks.length)throw Error('Missing face chunks');
     for(const [i,chunk] of chunks.entries()){
@@ -652,7 +653,8 @@ export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(
   return withReviewPreparationLock(root,()=>storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
     sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
     removalReceipts,prepare:read=>{
-      const data=readGlobeFaces(path=>changed.get(path)??read(path));
+      const world=changed.has(builtinDirectory+'faces/world/manifest.json');
+      const data=world?readGlobeFaces(path=>changed.get(path)??read(path),builtinDirectory+'faces/world/'):readGlobeFaces(read);
       const result=buildFaceCatalog(data,file=>read(builtinDirectory+file));
       for(const [file,bytes] of result.files)changed.set(builtinDirectory+file,bytes);
       for(const spec of result.removed){
@@ -672,7 +674,7 @@ export function facePublicationPaths(base,source,root=defaultRoot){
   const a=table(base),b=table(source);
   const paths=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]?.sha256!==b[p]?.sha256);
   if(!paths.length||paths.some(p=>!p.startsWith(builtinDirectory)||
-    !/^(index\.json|(?:faces\/soviet-union|countries|country-parts|geometries|geometry-recipes|boundary-arcs)\/.+)$/.test(p.slice(builtinDirectory.length))))
+    !/^(index\.json|(?:faces\/(?:soviet-union|world)|countries|country-parts|geometries|geometry-recipes|boundary-arcs)\/.+)$/.test(p.slice(builtinDirectory.length))))
     throw Error('Unexpected face publication scope');
   return paths;
 }

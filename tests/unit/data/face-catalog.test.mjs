@@ -3,6 +3,17 @@ import assert from 'node:assert/strict';
 import {facePeriods,splitFaceBinding} from '../../../scripts/lib/globe-face-periods.mjs';
 import {assertFaceBindingsPreserved} from '../../../tools/data/builtin-country-bytes.mjs';
 
+test('world ownership preserves month precision and open-ended modern intervals',()=>{
+  const data={worldFaces:new Set([9]),owners:new Map([[9,[{from:'1820-09-01',to:'9999-12-31',ids:['MNE']}]]]),
+    alternates:new Map(),feature:()=>({asset:{contentSha256:'abc'}})};
+  const periods=facePeriods(data).get('MNE');
+  const rows=splitFaceBinding({validFrom:'1820-09',validTo:null},periods);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].validFrom,'1820-09');
+  assert.equal(rows[0].validTo,null);
+  assert.match(rows[0].geometryRef.id,/^territorial-face:world:/);
+});
+
 test('country catalog regeneration cannot revive retired Soviet polygons',()=>{
   const make=id=>({readIndex:{records:{geometryBindings:[{objectRef:{id:'P'},validFrom:'1945-01-01',
     validTo:'1945-05-01',geometryRef:{id,version:1}}]}}});
