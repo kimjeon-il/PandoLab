@@ -3,6 +3,7 @@ import {once} from 'node:events';
 import {existsSync,readFileSync,mkdirSync,writeFileSync,renameSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
+import {inflateSync} from 'node:zlib';
 import {libraryConfig,librarySharedCheckout,decodeArchiveEntries} from './library-context.mjs';
 import {createBuiltinGeometryReader} from './builtin-geometry-bytes.mjs';
 import {builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
@@ -29,7 +30,38 @@ if(action==='publish'){
   console.log({data:result.revision,app:result.viewerRevision,added:result.paths.length,removed:result.removed.length});
   process.exit(0);
 }
-if(['inventory','status'].includes(action)){
+if(action==='inventory'){
+  const active=new Set(rows.map(r=>JSON.stringify([r.geometryRef.id,r.geometryRef.version])));
+  const remaining=index.entities.filter(e=>!ids.length||ids.includes(e.entityId)).flatMap(e=>{
+    const sourceOnly=e.geometryRefs.filter(r=>!r.id.startsWith('territorial-face:')&&!active.has(JSON.stringify([r.id,r.version])));
+    const periods=legacy.filter(r=>r.objectRef.id===e.entityId).map(r=>[r.validFrom,r.validTo,r.id]);
+    return periods.length||sourceOnly.length?[{id:e.entityId,periods,sourceOnly}]:[];
+  });
+  console.log(JSON.stringify({...inventory,entities:remaining}));
+  process.exit(0);
+}
+if(action==='review'){
+  const [digest,...owners]=ids;
+  if(!/^[a-f0-9]{64}$/.test(digest)||!owners.length)throw Error('Expected review REPORT_HASH OWNER ...');
+  const folder='.library-data/face-cache/';
+  const report=JSON.parse(readFileSync(folder+digest+'.conflicts.json'));
+  const {details,...header}=report;
+  if(createHash('sha256').update(JSON.stringify(header)).digest('hex')!==digest||
+     !/^[a-f0-9]{64}$/.test(report.subdivision))throw Error('Invalid conflict checkpoint');
+  const selected=details.filter(([,from,to,parties])=>owners.every(id=>parties.includes(id))&&
+    parties.every(id=>legacy.some(r=>r.objectRef.id===id&&startDay(r.validFrom)<=to&&from<=(r.validTo??lastDay))));
+  const faces=new Set(selected.map(r=>r[0]));
+  const arcs=[];
+  if(faces.size){
+    const source=JSON.parse(readFileSync(folder+report.subdivision+'.json'));
+    if(JSON.stringify(source.conflicts)!==JSON.stringify(details))throw Error('Mismatched conflict geometry');
+    for(const [id,left,right,path] of source.arc)if(faces.has(left)||faces.has(right))
+      arcs.push([id,left,right,JSON.parse(inflateSync(Buffer.from(path,'base64')))]);
+  }
+  console.log(JSON.stringify({base,evidenceBase:report.base,owners,selected,arcs}));
+  process.exit(0);
+}
+if(action==='status'){
   console.log(inventory);
   process.exit(0);
 }
