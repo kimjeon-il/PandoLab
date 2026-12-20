@@ -172,7 +172,8 @@ export function readGlobeFaces(read,root=sovietFaceRoot,world=false){
     return output;
   }
   const arcRevision=sha(JSON.stringify([manifest.chunks.arc,extension?.arcRevision]));
-  return {arcRevision,combined:world,worldFaces:root===worldFaceRoot?new Set(owners.keys()):worldFaces,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
+  const shared=extension?.shared??(manifest.shared?file('shared.json',manifest.shared):null);
+  return {arcRevision,shared,combined:world,worldFaces:root===worldFaceRoot?new Set(owners.keys()):worldFaces,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
     resolveFaceOwners,resolveEntityFaces};
 }
 
@@ -193,7 +194,7 @@ export function createFaceTiers(data,bindings,reuse){
   let links;
   if(data.combined){
     const key=[data.arcRevision];
-    let table=reuse?.get('shared-arc-runs',key);
+    let table=data.shared?.revision===data.arcRevision?data.shared:reuse?.get('shared-arc-runs',key);
     if(!table){
       table=sharedArcRuns(data);
       reuse?.put('shared-arc-runs',key,table);

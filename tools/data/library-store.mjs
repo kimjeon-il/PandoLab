@@ -611,6 +611,11 @@ export async function prepareFaceEdition({base,files,root=defaultRoot}){
       ![manifest.fingerprint,...manifest.approvals].every(x=>/^[a-f0-9]{64}$/.test(x)))
     throw Error('Invalid face manifest');
   const expected=new Set([index]);
+  if(world&&manifest.shared){
+    const path=prefix+'shared.json';
+    if(!files.has(path)||contentHash(files.get(path))!==manifest.shared)throw Error('Invalid shared boundary table');
+    expected.add(path);
+  }
   if(manifest.variants!==null){
     const path=prefix+'variants.json';
     if(!files.has(path)||contentHash(files.get(path))!==manifest.variants)throw Error('Invalid dated boundaries');
@@ -642,11 +647,11 @@ export async function prepareFaceEdition({base,files,root=defaultRoot}){
        (previous.generation===manifest.generation&&(changed.size||removalReceipts.size)))
       throw Error('Conflicting territorial face history');
   }
-  return prepareFaceCatalog({root,base,changed,removalReceipts});
+  return prepareFaceCatalog({root,base,changed,removalReceipts,edition:files});
 }
 const builtinIndexPath=builtinDirectory+'index.json';
 
-export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map()}){
+export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map()}){
   validateExpectedLibraryRevision(base);
   const {readGlobeFaces}=await import('../../scripts/lib/globe-territorial-faces.mjs');
   const {buildFaceCatalog}=await import('./face-catalog.mjs');
@@ -654,7 +659,8 @@ export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(
     sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
     removalReceipts,prepare:(read,readMany)=>{
       const world=changed.has(builtinDirectory+'faces/world/manifest.json');
-      const data=world?readGlobeFaces(path=>changed.get(path)??read(path),builtinDirectory+'faces/world/'):readGlobeFaces(read);
+      const input=path=>changed.get(path)??edition.get(path)??read(path);
+      const data=world?readGlobeFaces(input,builtinDirectory+'faces/world/'):readGlobeFaces(input);
       const bytes=read(builtinIndexPath),index=JSON.parse(bytes);
       const owners=new Set();
       for(const history of data.owners.values())for(const row of history)for(const id of row.ids)owners.add(id);

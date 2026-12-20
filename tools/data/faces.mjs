@@ -6,7 +6,8 @@ import {fileURLToPath} from 'node:url';
 import {libraryConfig,librarySharedCheckout,decodeArchiveEntries} from './library-context.mjs';
 import {createBuiltinGeometryReader} from './builtin-geometry-bytes.mjs';
 import {builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
-import {readGlobeFaces,worldFaceRoot} from '../../scripts/lib/globe-territorial-faces.mjs';
+import {readGlobeFaces,worldFaceRoot,sovietFaceRoot} from '../../scripts/lib/globe-territorial-faces.mjs';
+import {sharedArcRuns} from '../../scripts/lib/globe-shared-arcs.mjs';
 import {facePeriods,lastDay,startDay,uncontestedFaceIntervals} from '../../scripts/lib/globe-face-periods.mjs';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
 
@@ -32,7 +33,8 @@ if(['inventory','status'].includes(action)){
   console.log(inventory);
   process.exit(0);
 }
-if(!['verify','conflicts','migrate','resume'].includes(action)||!ids.length)throw Error('Expected verify|conflicts|migrate|resume OWNER ...');
+const linking=action==='link';
+if(linking?ids.length:!['verify','conflicts','migrate','resume'].includes(action)||!ids.length)throw Error('Expected link or verify|conflicts|migrate|resume OWNER ...');
 const scope=process.env.FACES_SCOPE??'all';
 if(!['all','modern','history'].includes(scope))throw Error('Expected FACES_SCOPE=all|modern|history');
 const groups=[[]],seen=new Set();
@@ -76,7 +78,7 @@ async function compile(selected,input){
 const output={arc:[],owner:[],conflicts:[]},input=[];
 const held=new Set();
 let high=1000000000;
-for(const group of groups){
+for(const group of linking?[]:groups){
   const selected=legacy.filter(r=>group.includes(r.objectRef.id)&&(scope==='all'||(scope==='history')===!!r.validTo));
   if(!group.length||group.some(id=>!selected.some(r=>r.objectRef.id===id)))throw Error('Unknown or converted owner');
   let records=selected.map(describe),part=await compile(selected,records);
@@ -123,12 +125,13 @@ if(output.conflicts.length){
   process.exitCode=2;
 }else if(action==='conflicts')console.log({base,conflicts:[]});
 else{
-  if(!input.length)throw Error('All selected periods require review');
+  if(!linking&&!input.length)throw Error('All selected periods require review');
   const hash=b=>createHash('sha256').update(b).digest('hex');
   const files=decodeArchiveEntries(shared,new Map(Object.entries(archive).filter(([path])=>path.startsWith(worldFaceRoot))),base);
   const previous=files.size?JSON.parse(files.get(worldFaceRoot+'manifest.json')):null;
+  files.delete(worldFaceRoot+'shared.json');
   const chunks=previous?.chunks??{owner:[],arc:[]};
-  if(previous){
+  if(previous&&!linking){
     const prior=readGlobeFaces(path=>files.get(path),worldFaceRoot);
     let offset=0;
     for(const id of prior.arcs.keys())offset=Math.max(offset,id-1000000000);
@@ -163,7 +166,18 @@ else{
   }
   for(const id of new Set(output.owner.map(row=>row[0])))data.feature(id,data.owners.get(id)[0].from).geometry;
   console.log({base,owners:new Set(input.map(r=>r.owner)).size,bindings:input.length,held:held.size,faces:data.owners.size,arcs:data.arcs.size});
-  if(action==='migrate'||action==='resume'){
+  if(linking||action==='migrate'||action==='resume'){
+    const soviet=decodeArchiveEntries(shared,new Map(Object.entries(archive).filter(([path])=>path.startsWith(sovietFaceRoot))),base);
+    const combined=readGlobeFaces(path=>files.get(path)??soviet.get(path),undefined,true);
+    const sharedBytes=Buffer.from(JSON.stringify({revision:combined.arcRevision,...sharedArcRuns(combined)}));
+    manifest.shared=hash(sharedBytes);
+    if(linking&&previous?.shared===manifest.shared){
+      console.log({base,unchanged:true});
+      process.exit(0);
+    }
+    manifest.approvals[manifest.generation-1]=hash(JSON.stringify([chunks,manifest.shared]));
+    files.set(worldFaceRoot+'shared.json',sharedBytes);
+    files.set(worldFaceRoot+'manifest.json',Buffer.from(JSON.stringify(manifest)));
 
     const {prepareFaceEdition}=await import('./library-store.mjs');
     const result=await prepareFaceEdition({base,files});
