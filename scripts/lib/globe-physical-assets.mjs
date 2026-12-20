@@ -27,9 +27,9 @@ export async function prepareGlobePhysical({physical,source,physicalChunks,landS
           waterParts.set(asset.sha256,{chunks,bounds:coordinateBounds(geometry.coordinates)});
         }
         const {chunks,bounds}=waterParts.get(asset.sha256);
-        const {entityKind:category,layerId:layer_id,name,source,sourceId}=row.identity;
+        const {entityKind:category,layerId:layer_id,name,source:waterSource,sourceId}=row.identity;
         const provenance=row.assets.coastlineProvenance;
-        waters.push({id,chunks,feature:{id,__awBounds:bounds,properties:{pandolab_id:id,category,layer_id,name,source:provenance?.source||source,source_id:provenance?.sourceId||sourceId||id,physical_water:true}}});
+        waters.push({id,chunks,feature:{id,__awBounds:bounds,properties:{pandolab_id:id,category,layer_id,name,source:provenance?.source||waterSource,source_id:provenance?.sourceId||sourceId||id,physical_water:true}}});
       }
       const visibility=physicalWaterReferenceView(physical.waterObjects,selected,true,hidden);
       const hiddenLakeIds = waterIds.filter(id => !visibility.isActive(id));
