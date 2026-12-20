@@ -82,7 +82,7 @@ export async function composeViewer({ meta }) {
     syncStatus();
   };
   const owners = createMapOwners({buildMeta:runtimeContext.meta, onViewingChange:persistViewing,
-    onHydroManifest:manifest => presentReviewedHydroCredit(get('viewerHydroCredit'),manifest),
+    onHydroManifest:manifest => presentReviewedHydroCredit(get('viewerHydroCredit'),manifest,get('viewerHydroEsaCredit'),get('viewerHydroEsaLicense')),
     resolveVisibilityGroup:ref => map.objectQuery.layerGroupForObjectRef(ref), isObjectVisible:(group, id) => map.objectQuery.objectRefVisible(map.objectQuery.layerItemObjectRef(group, id)), closeActiveOverlay:() => surfaces.closeMobileSheets()});
   const surfaces = owners.workspaceSurfaces;
   const selectController = createSelectController({document, window}); selectController.enhanceAll();

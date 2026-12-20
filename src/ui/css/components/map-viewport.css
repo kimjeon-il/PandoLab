@@ -23,8 +23,10 @@
   height: 100%;
 }
 
-.viewer-hydro-credit:not([hidden]) {
-  display: block;
+.viewer-hydro-credit { display: none; }
+.viewer-hydro-credit:has(> a:not([hidden]), > .viewer-hydro-esa > a:not([hidden])) {
+  display: grid;
+  gap: 3px;
   position: absolute;
   inset-inline-start: 8px;
   inset-block-end: calc(var(--viewer-time-height, 40px) + 22px + env(safe-area-inset-bottom, 0px));
@@ -40,6 +42,8 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.viewer-hydro-credit a { color: inherit; }
+.viewer-hydro-esa:not(:has(> a:not([hidden]))) { display: none; }
 .map-overlay-layer {
   position: absolute;
   inset: 0;

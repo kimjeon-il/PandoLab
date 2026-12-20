@@ -52,3 +52,36 @@ test('reviewed IGN hydro credit displays and clears the official license link',a
   assert.equal(link.href,undefined);
  }
 });
+
+
+test('reviewed ESA and IGN hydro credits coexist and clear independently',async()=>{
+ const {presentReviewedHydroCredit}=await import('../../../src/ui/hydro-credit.js');
+ const license='https://www.ign.es/resources/licencia/Condiciones_licenciaUso_IGN.pdf';
+ const url='https://api-features.idee.es/collections/standingwater/items/ES030HYSWTS0000000924086?f=json';
+ const doi='https://doi.org/10.5281/zenodo.7254221';
+ const tile='https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N39E018_Map.tif';
+ const link=()=>({hidden:true,textContent:'',removeAttribute(attribute){delete this[attribute];}});
+ const ignLink=link(),esaLink=link(),esaLicense=link();
+ const ign={reviewedIgnStandingWater:{lakes:[{source:{url,license}}]}};
+ const esa={reviewedEsaWorldCoverLakeIslands:{doi,tile,license:'https://creativecommons.org/licenses/by/4.0/',cut:{islands:[{name:'Mali'}]}}};
+ const both={sources:{...ign,...esa}};
+ presentReviewedHydroCredit(ignLink,both,esaLink,esaLicense);
+ assert.equal(ignLink.hidden,false);
+ assert.equal(ignLink.href,license);
+ assert.equal(esaLink.hidden,false);
+ assert.equal(esaLink.href,doi);
+ assert.match(esaLink.textContent,/Prespa island outlines adapted from.*ESA WorldCover project 2021.*Copernicus Sentinel data/);
+ assert.equal(esaLicense.textContent,'CC BY 4.0');
+ assert.equal(esaLicense.href,'https://creativecommons.org/licenses/by/4.0/');
+ const forged={...esa.reviewedEsaWorldCoverLakeIslands,tile:'https://example.test/mock.tif'};
+ presentReviewedHydroCredit(ignLink,{sources:{...ign,reviewedEsaWorldCoverLakeIslands:forged}},esaLink,esaLicense);
+ assert.equal(esaLicense.href,undefined);
+ assert.equal(ignLink.hidden,false);
+ assert.deepEqual([esaLink.hidden,esaLink.textContent,esaLink.href],[true,'',undefined]);
+ presentReviewedHydroCredit(ignLink,{sources:esa},esaLink,esaLicense);
+ assert.deepEqual([ignLink.hidden,ignLink.textContent,ignLink.href],[true,'',undefined]);
+ assert.equal(esaLink.href,doi);
+ presentReviewedHydroCredit(ignLink,null,esaLink,esaLicense);
+ assert.deepEqual([esaLink.hidden,esaLink.textContent,esaLink.href],[true,'',undefined]);
+ assert.deepEqual([esaLicense.hidden,esaLicense.textContent,esaLicense.href],[true,'',undefined]);
+});
