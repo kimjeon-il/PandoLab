@@ -309,22 +309,97 @@ function borderDashDistances(coordinates) {
   return distances;
 }
 
-// One bit per view during generation only. The Viewer receives compact
-// group memberships and sparse changes to the normal stroke style.
-export function bindGlobeBorders(features,baseCount,baseGroups,roots,history,views,administrations=new Set()){
-  const edges=new Map(),membership=new Map();
-  function add(segments,token){
-    const transitions=new Map();
-    for(const [a,b] of segments){
+// Spatial keys are derived from the same unordered endpoints as globeEdgeKey.
+// A new contact and a removed contact therefore invalidate the same cell on
+// both sides, even when a border changes ownership or crosses the dateline.
+function borderCells(segments) {
+  const cells=new Map();
+  for(const [[x,y],[u,v]] of segments){
+    const lon=Math.min(x===180?-180:x,u===180?-180:u);
+    const cell=Math.floor((lon+180)/15)+24*Math.floor((Math.min(y,v)+90)/15);
+    if(!cells.has(cell))cells.set(cell,[]);
+    cells.get(cell).push(x,y,u,v);
+  }
+  return [...cells].map(([cell,array])=>{
+    const points=Float64Array.from(array);
+    return {cell,points,hash:sha256(new Uint8Array(points.buffer))};
+  });
+}
+
+function joinBorderCell(parts) {
+  const edges=new Map();
+  for(const [local,{points}] of parts.entries()){
+    for(let i=0;i<points.length;i+=4){
+      const a=[points[i],points[i+1]],b=[points[i+2],points[i+3]];
       const key=globeEdgeKey(a,b);
-      let entry=edges.get(key);
-      if(!entry){entry={a,b,group:null};edges.set(key,entry);}
-      const prior=entry.group;
-      if(prior?.token===token)continue;
-      if(!transitions.has(prior))transitions.set(prior,{token,prior});
-      entry.group=transitions.get(prior);
+      let edge=edges.get(key);
+      if(!edge){edge={a,b,owners:[]};edges.set(key,edge);}
+      if(edge.owners.at(-1)!==local)edge.owners.push(local);
     }
   }
+  const groups=new Map();
+  for(const {a,b,owners} of edges.values()){
+    const id=owners.join(',');
+    if(!groups.has(id))groups.set(id,{owners,values:[]});
+    groups.get(id).values.push(...a,...b);
+  }
+  return [...groups.values()].map(({owners,values})=>{
+    const points=Float64Array.from(values);
+    return {owners,points,hash:sha256(new Uint8Array(points.buffer))};
+  });
+}
+
+function borderMembership(features,normal,reuse) {
+  const cells=new Map(),partsBySource=new Map();
+  function add(key,read,token){
+    let slices=key&&partsBySource.get(key);
+    if(!slices){
+      slices=key&&reuse?.get('border-slices',key);
+      if(!slices){
+        const start=performance.now();
+        slices=borderCells(read());
+        if(key&&reuse)reuse.put('border-slices',key,slices,performance.now()-start);
+      }
+      if(key)partsBySource.set(key,slices);
+    }
+    for(const {cell,hash,points} of slices){
+      if(!cells.has(cell))cells.set(cell,[]);
+      cells.get(cell).push({token,hash,points});
+    }
+  }
+  normal.forEach(({group},i)=>add(group.hash&&'line:'+group.hash,()=>group.segments,~i));
+  features.forEach(({geometry,asset},i)=>add(asset?.contentSha256&&'shape:'+asset.contentSha256,
+    ()=>buildRenderableBoundarySegments(geometry),i));
+  const membership=new Map();
+  for(const cell of [...cells.keys()].sort((a,b)=>a-b)){
+    const parts=cells.get(cell);
+    const key=parts.map(part=>part.hash);
+    let rows=reuse?.get('border-membership',key);
+    if(!rows){
+      const start=performance.now();
+      rows=joinBorderCell(parts);
+      if(reuse)reuse.put('border-membership',key,rows,performance.now()-start);
+    }
+    for(const {owners,points,hash} of rows){
+      const tokens=owners.map(local=>parts[local].token).reverse();
+      const id=tokens.join(',');
+      if(!membership.has(id))membership.set(id,{tokens,pieces:[]});
+      membership.get(id).pieces.push({cell,points,hash});
+    }
+  }
+  return membership.values();
+}
+
+function unpackSegments(pieces){
+  const segments=[];
+  for(const {points} of pieces)for(let i=0;i<points.length;i+=4)
+    segments.push([[points[i],points[i+1]],[points[i+2],points[i+3]]]);
+  return segments;
+}
+
+// Only the compact activation masks and the local-to-global slot directory
+// depend on the order of views. Cached edges contain no global slot numbers.
+export function bindGlobeBorders(features,baseCount,baseGroups,roots,history,views,administrations=new Set(),reuse=null){
   const normal=[...baseGroups.map(group=>({group,dashed:!group.key.startsWith('coast:')&&internalBorder(JSON.parse(group.key),roots)})),...history];
   const masks=normal.map((_,i)=>i<baseGroups.length?1n:0n);
   const lifetimes=features.map((_,i)=>i<baseCount?1n:0n);
@@ -335,16 +410,11 @@ export function bindGlobeBorders(features,baseCount,baseGroups,roots,history,vie
     for(const j of view.slots)lifetimes[j]|=bit;
     view.borders=[];view.borderChanges=[];delete view.hiddenBorders;
   });
-  normal.forEach(({group},i)=>add(group.segments,~i));
-  features.forEach(({geometry},slot)=>add(buildRenderableBoundarySegments(geometry),slot));
-  const borderOwners=[],base=[],buckets=new Map();
-  for(const {a,b,group} of edges.values()){
-    let row=membership.get(group);
-    if(!row){
+  const borderOwners=[],base=[],buckets=new Map(),chains=new Map();
+  for(const {tokens,pieces} of borderMembership(features,normal,reuse)){
       let solid=0n,dashed=0n,active=0n,dashChain;
       const slots=[];
-      for(let item=group;item;item=item.prior){
-        const id=item.token;
+      for(const id of tokens){
         if(id>=0){slots.push(id);active|=lifetimes[id];}
         else if(normal[~id].dashed){dashed|=masks[~id];dashChain=~id;}
         else solid|=masks[~id];
@@ -358,8 +428,11 @@ export function bindGlobeBorders(features,baseCount,baseGroups,roots,history,vie
       const style=bit=>solid&bit?1:dashed&bit?2:0;
       const initial=style(1n);
       borderOwners.push([initial,...slots]);
-      row={index,dashChain,segments:[]};
-      membership.set(group,row);
+      const row={index,dashChain,pieces,get segments(){return unpackSegments(pieces);}};
+      if(dashChain!==undefined){
+        if(!chains.has(dashChain))chains.set(dashChain,[]);
+        chains.get(dashChain).push(row);
+      }
       if(active&1n)base.push(row);
       else{
         if(!buckets.has(active))buckets.set(active,[]);
@@ -369,10 +442,7 @@ export function bindGlobeBorders(features,baseCount,baseGroups,roots,history,vie
         const mode=style(1n<<BigInt(i+1));
         if(mode!==initial)view.borderChanges.push(index*3+mode);
       });
-    }
-    row.segments.push([a,b]);
   }
-  edges.clear();
   const historical=[...buckets.values()];
   let index=0;
   for(const mask of buckets.keys()){
@@ -380,29 +450,31 @@ export function bindGlobeBorders(features,baseCount,baseGroups,roots,history,vie
     index++;
   }
   // Compute cumulative phase before cutting chains into spatial packets.
-  const chains=new Map();
-  for(const row of membership.values())if(row.dashChain!==undefined){
-    if(!chains.has(row.dashChain))chains.set(row.dashChain,[]);
-    chains.get(row.dashChain).push(row);
-  }
-  for(const rows of chains.values())for(const lod of GLOBE_LODS){
-    const coords=rows.map(row=>borderCoordinates(row.segments,lod.maxEdgeDegrees));
-    const distances=borderDashDistances(coords.flat());
-    let start=0;
-    rows.forEach((row,i)=>{
-      const points=coords[i],end=start+points.length/2;
-      (row.dashes??=[]).push({points,distances:distances.subarray(start,end)});
-      start=end;
-    });
+  for(const rows of chains.values()){
+    const key=[rows.map(row=>row.pieces.map(piece=>piece.hash)),GLOBE_LODS];
+    const hit=reuse?.get('border-phase',key);
+    if(hit){rows.forEach((row,i)=>{row.dashes=hit[i];});continue;}
+    for(const lod of GLOBE_LODS){
+      const coords=rows.map(row=>borderCoordinates(row.segments,lod.maxEdgeDegrees));
+      const distances=borderDashDistances(coords.flat());
+      let start=0;
+      rows.forEach((row,i)=>{
+        const points=coords[i],end=start+points.length/2;
+        (row.dashes??=[]).push({points,distances:distances.subarray(start,end)});
+        start=end;
+      });
+    }
+    if(reuse)reuse.put('border-phase',key,rows.map(row=>row.dashes));
   }
   return {borderOwners,base,historical};
 }
 
 export function packGlobeBorders(groups,lod=GLOBE_LODS[GLOBE_FINE_LOD]){
   const solid={coordinates:[],slots:[]},dashed={coordinates:[],slots:[],distances:[]};
-  for(const {index,segments,dashes} of groups){
+  for(const row of groups){
+    const {index,dashes}=row;
     const dash=dashes?.[lod.id],target=dash?dashed:solid;
-    const points=dash?.points??borderCoordinates(segments,lod.maxEdgeDegrees);
+    const points=dash?.points??borderCoordinates(row.segments,lod.maxEdgeDegrees);
     if(dash)for(const distance of dash.distances)target.distances.push(distance);
     for(const value of points)target.coordinates.push(value);
     for(let i=0;i<points.length;i+=4)target.slots.push(index);
@@ -602,18 +674,59 @@ export async function buildGlobePreviewAssets({
     if(!strokeGeometry.has(digest))strokeGeometry.set(digest,emit(geometry,'paths/',6));
     return {...strokeGeometry.get(digest),strokeId:sha256(new Uint8Array(part)),...globeStrokeBinding(packet)};
   }
+  // A cache entry owns the final bytes as well as their catalog records.
+  // Include owner bindings and dash distances in the digest, not just the path.
+  function rememberChunks(kind,key,chunks,descriptor) {
+    const files=new Map(chunks.map(({spec:{url}})=>[url,outputAssets.get(url)]));
+    reuse.put(kind,key,{chunks,descriptor,assets:files});
+  }
   const emitStrokeChunks=(buffer,lod,preserveOwnerOrder=true)=>{
+    const key=reuse&&preserveOwnerOrder&&[sha256(new Uint8Array(buffer)),lod.id,preserveOwnerOrder];
+    const hit=key&&reuse.get('stroke-chunks',key);
+    if(hit){attachAssets(hit);return hit.chunks;}
     const rows=[];
     for(const {buffer:part,...row} of globeStrokeChunks(buffer,{maxSegments:lod.maxPrimitives,span:lod.span,cellDivisions:lod.cellDivisions,preserveOwnerOrder}))
       rows.push({...row,lod:lod.id,spec:emitStroke(part)});
+    if(key)rememberChunks('stroke-chunks',key,rows);
     return rows;
   };
   const lodChunks=build=>validateGlobeLodChunks(GLOBE_LODS.flatMap(build),GLOBE_LOD_VERSION);
-  const emitBorderLods=groups=>lodChunks(lod=>{
+  const packBorderLods=groups=>lodChunks(lod=>{
     const {solid,dashed}=packGlobeBorders(groups,lod);
     return [...(solid?emitStrokeChunks(solid,lod,false):[]),
       ...(dashed?emitStrokeChunks(dashed,lod,false).map(row=>({...row,dashed:true})):[])];
   });
+  function emitBorderLods(groups){
+    if(!groups.length)return [];
+    // Bind global indices only in the directory. Geometry bytes and cached
+    // phase data are independent of insertion of an earlier historical slot.
+    const batches=new Map();
+    for(const row of groups){
+      const origin=row.pieces[0].cell;
+      const cell=Math.floor(origin/96)*6+Math.floor(origin%24/4);
+      if(!batches.has(cell))batches.set(cell,[]);
+      batches.get(cell).push(row);
+    }
+    const chunks=[];
+    for(const batch of batches.values()){
+      const key=[GLOBE_LODS,batch.map(row=>[row.pieces.map(piece=>piece.hash),
+        row.dashes?.map(dash=>sha256(new Uint8Array(dash.distances.buffer,dash.distances.byteOffset,dash.distances.byteLength)))])];
+      const hit=reuse?.get('border-packets',key);
+      let local;
+      if(hit){attachAssets(hit);local=hit.chunks;}
+      else{
+        local=packBorderLods(batch.map((row,index)=>({index,dashes:row.dashes,get segments(){return row.segments;}})));
+        if(reuse)rememberChunks('border-packets',key,local);
+      }
+      const bind=slot=>batch[slot].index;
+      for(const {spec,slots,...row} of local){
+        const ownerRuns=spec.ownerRuns.map((value,i)=>i%2?bind(value):value);
+        const strokeId=sha256(JSON.stringify([spec.strokeId,ownerRuns]));
+        chunks.push({...row,slots:slots.map(bind),spec:{...spec,ownerRuns,strokeId}});
+      }
+    }
+    return validateGlobeLodChunks(chunks,GLOBE_LOD_VERSION);
+  }
   // A single dated view can share all bound packets, even after a name
   // change or when another month selects exactly the same topology.
   const administrations=new Set(territorial.readIndex.identities.filter(row=>
@@ -625,7 +738,7 @@ export async function buildGlobePreviewAssets({
     ]:null;
     const cached=key&&reuse.get('bound-strokes',key);
     if(cached){attachAssets(cached);return cached;}
-    const {base,borderOwners}=bindGlobeBorders(rows,rows.length,groups,roots,[],[],administrations);
+    const {base,borderOwners}=bindGlobeBorders(rows,rows.length,groups,roots,[],[],administrations,reuse);
     const parent=outputAssets;
     outputAssets=new Map();
     try{
@@ -878,11 +991,24 @@ export async function buildGlobePreviewAssets({
     const topology=createCountrySharedBoundaryState({computeContacts}),output=createCountryBoundaryOutput();
     const partitionInputs=new Map(),partitionSlots=new Map(),normalHistory=[],historicalViews=[],viewBySignature=new Map([[baseSignature,-1]]);
     const baseHashes=new Map(baseGroups.map(group=>[group.key,group.hash]));
-    let priorRoots=new Map(),priorRegional=new Map();
-    for(const [signature,world] of worlds){
-      if(development&&signature===baseSignature)continue;
-      const orderedSlots=world.keys.map(key=>slotByKey.get(key));
-      const partitions=orderedSlots.map(slot=>featureBySlot[slot]);
+    let priorRegional=new Map();
+    // Cache absolute contact lists, not deltas against the preceding month.
+    // Skipped views never advance the incremental topology or its revision map.
+    const contactGroups=new Map(),priorGroups=new Map();
+    function contactsForView(partitions,world){
+      const inputs=reuse&&[regional,partitions.map(f=>[f.id,f.asset.contentSha256,regional?world.roots.get(f.id):null])];
+      const cached=reuse?.get('border-view',inputs);
+      if(cached){
+        const groups=[];
+        for(const [id,hash] of cached){
+          const group=contactGroups.get(hash)??reuse.get('border-lines',hash);
+          if(!group)break;
+          contactGroups.set(hash,group);
+          groups.push({id,group});
+        }
+        if(groups.length===cached.length)return groups;
+      }
+      const start=performance.now();
       if(regional){
         const edges=regionalBoundaryEdges(partitions,world.roots);
         const removed=[...priorRegional.keys()].filter(key=>!edges.has(key)).map(key=>[key,null]);
@@ -894,25 +1020,34 @@ export async function buildGlobePreviewAssets({
         const landContacts=new Set(filterOpposingBoundaryInteriors(changes.flatMap(([,edge])=>edge?[edge]:[])));
         output.patch(changes.map(([key,edge])=>[key,landContacts.has(edge)?edge:null]),world.month);
       }
-      // A transfer of allegiance can change the stroke even when both shapes are identical.
-      const known=[...partitionInputs].filter(([id])=>{
-        const ids=JSON.parse(id);
-        return internalBorder(ids,priorRoots)===internalBorder(ids,world.roots);
-      });
-      const {manifest,changed}=output.select(partitions.map(feature=>feature.id),known);
-      priorRoots=world.roots;
+      // Allegiance only affects styling below. It cannot move a shared line.
+      const {manifest,changed}=output.select(partitions.map(feature=>feature.id),partitionInputs);
       partitionInputs.clear();
       for(const {id,revision} of manifest)partitionInputs.set(id,revision);
-      for(const {id,ownerIds,segments} of changed){
+      for(const {id,segments} of changed){
         const group=borderGroup(id,segments.map(({start,end})=>[start,end]));
-        const dashed=internalBorder(ownerIds,world.roots),key=`${group.hash}:${Number(dashed)}`;
+        if(reuse&&!contactGroups.has(group.hash))reuse.put('border-lines',group.hash,group);
+        contactGroups.set(group.hash,group);
+        priorGroups.set(id,group);
+      }
+      const groups=manifest.map(({id})=>({id,group:priorGroups.get(id)}));
+      if(reuse)reuse.put('border-view',inputs,groups.map(({id,group})=>[id,group.hash]),performance.now()-start);
+      return groups;
+    }
+    for(const [signature,world] of worlds){
+      if(signature===baseSignature)continue;
+      const orderedSlots=world.keys.map(key=>slotByKey.get(key));
+      const partitions=orderedSlots.map(slot=>featureBySlot[slot]);
+      const manifest=contactsForView(partitions,world);
+      for(const {id,group} of manifest){
+        const ownerIds=JSON.parse(id);
+        const dashed=internalBorder(ownerIds,world.roots),key=group.hash+':'+Number(dashed);
         const matchesBase=group.hash===baseHashes.get(id)&&dashed===internalBorder(ownerIds,baseRoots);
         if(matchesBase){partitionSlots.set(id,{base:true});continue;}
         if(!partitionSlots.has(key))partitionSlots.set(key,{historical:
           normalHistory.push({group,dashed})-1});
         partitionSlots.set(id,partitionSlots.get(key));
       }
-      if(signature===baseSignature)continue;
       const activeBase=new Set(),activeHistory=[];
       const coasts=selectCoasts(coastLand.get(world.landKey),partitions,(_cell,_segments,group)=>{
         if(!coastSlots.has(group.hash))coastSlots.set(group.hash,{historical:
@@ -933,7 +1068,7 @@ export async function buildGlobePreviewAssets({
     progress("border partitions and compression");
     const single=development?singleViewBorders(featureBySlot,baseGroups,baseRoots):null;
     const {base,historical,borderOwners}=single?{historical:[],borderOwners:single.owners}:
-      bindGlobeBorders(featureBySlot,countrySlots.length,baseGroups,baseRoots,normalHistory,historicalViews,administrations);
+      bindGlobeBorders(featureBySlot,countrySlots.length,baseGroups,baseRoots,normalHistory,historicalViews,administrations,reuse);
     const borderChunks=single?single.chunks:emitBorderLods(base);
     const historicalBorders=historical.map(groups=>({chunks:emitBorderLods(groups)}));
     const territorialCatalog=partitionGlobeSpatialCatalog(describeGlobeTerritorialChunks({countryChunks,borderChunks},GLOBE_LOD_VERSION),

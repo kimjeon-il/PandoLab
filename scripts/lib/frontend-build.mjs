@@ -1,3 +1,4 @@
+import {buildCoreReadPackets} from './core-read-packets.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
@@ -52,7 +53,7 @@ function pinnedContext(root,archive){
 }
 
 function mapRecipeIdentity(readSourceBytes) {
- const entries=['builtin-geometry-packs','country-boundary-seed','country-label-anchor','globe-preview-assets']
+ const entries=['core-read-packets','builtin-geometry-packs','country-boundary-seed','country-label-anchor','globe-preview-assets']
   .map(name=>'scripts/lib/'+name+'.mjs');
  entries.push('scripts/lib/globe-country-worker.mjs');
  const modules=readLocalModuleClosure(entries,readSourceBytes);
@@ -269,7 +270,11 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   for(const [path,bytes] of packs.assets)generated(path,bytes,'viewer');
   countryBoundarySeed={...prepared.spec,territorialCatalogSha256:territorial.sha256,worldCatalogSha256:projectCatalogs.world.sha256};
   generated(prepared.spec.url,prepared.bytes,'viewer');
-  globePreview={...globe.preview,moduleUrl:'assets/vendor/three/three.module.js'};
+  const coreRead=buildCoreReadPackets(viewIndex,territorial.sha256,(path,bytes)=>{
+    generated(path,bytes,'viewer');
+    globeAssetPaths.add(path);
+  },mapReuse);
+  globePreview={...globe.preview,coreRead,moduleUrl:'assets/vendor/three/three.module.js'};
   historyBounds=globe.historyBounds;
   for(const [path,bytes] of globe.assets)generated(path,bytes,'viewer');
   for(const path of [...globe.assets.keys(),...packs.assets.keys(),prepared.spec.url])globeAssetPaths.add(path);

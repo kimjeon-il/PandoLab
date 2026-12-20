@@ -241,6 +241,12 @@ function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=null}={})
       ||members.some(({asset,start,end})=>digest(bytes.subarray(start,end))!==asset.sha256))
       fail('ARTIFACT_DEPLOY_DATA_PIN','Startup geometry pack differs from its pinned members');
   }
+  const coreRead=meta.globePreview?.coreRead;
+  if(coreRead&&(coreRead.catalogSha256!==files.get(territorialPath).sha256
+    ||coreRead.parts?.length!==3||coreRead.parts.some(spec=>
+      spec.url!=='assets/data/core-read/'+spec.sha256+'.bin.gz'||spec.encoding!=='gzip'
+      ||files.get(spec.url)?.sha256!==spec.sha256||files.get(spec.url)?.bytes!==spec.compressedBytes)))
+    fail('ARTIFACT_DEPLOY_DATA_PIN','Core read packets differ from the selected catalog or byte receipts');
   const boundary=meta.countryBoundarySeed;
   if(boundary&&(!HASH.test(boundary.algorithmSha256||'')||boundary.territorialCatalogSha256!==files.get(territorialPath).sha256
     ||boundary.worldCatalogSha256!==files.get(mapProjectResourcePath(project,'world')).sha256

@@ -119,6 +119,22 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
     if (!isCurrent())throw Object.assign(Error('Builtin geometry request superseded'), {name:'AbortError', cancelled:true});
     return rows;
   }
+  async function loadCoreBytes(receipt,session) {
+    if(receipt.catalogSha256!==manifestSpec.sha256||receipt.parts.length!==3)
+      throw Error('Core packets do not match the selected territorial catalog');
+    const parts=await Promise.all(receipt.parts.map(async spec=>{
+      const {value}=await assets.loadAsset({...spec,url:new URL(spec.url,assetRoot).href},
+        'builtin-world',spec.sha256,'지도 문서',buffer=>new Uint8Array(buffer));
+      return value;
+    }));
+    parts.push(new TextEncoder().encode(','+JSON.stringify(session).slice(1)));
+    const length=parts.reduce((total,part)=>total+part.length,0);
+    if(length>64*1024*1024)throw Error('Core document exceeds admission budget');
+    const bytes=new Uint8Array(length);
+    let offset=0;
+    for(const part of parts){bytes.set(part,offset);offset+=part.length;}
+    return bytes;
+  }
   async function loadProject(month, {isCurrent = () => true} = {}) {
     const assertCurrent = () => {if (!isCurrent())throw Object.assign(new Error('Builtin query superseded'), {name:'AbortError', cancelled:true});};
     assertCurrent();
@@ -127,5 +143,5 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
     const project = {...readMetadata, projectSetup:createBuiltinProjectSetup(month), geometries:[]};
     return {project, fingerprint:`${manifestSpec.sha256}:complete-timeline`};
   }
-  return Object.freeze({loadIndex, loadProject, loadGeometryResources});
+  return Object.freeze({loadIndex, loadProject, loadCoreBytes, loadGeometryResources});
 }

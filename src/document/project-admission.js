@@ -27,7 +27,7 @@ export function createProjectAdmission({
   // command queue but do not mutate the active document or generation.
   // No baseline admission occurs until the existing replacement transaction
   // has captured a reversible Core capsule.
-  const prepareTemporalBuiltin = (facts, setup, {dataRevision, manifestSha256, transferSource = false,
+  const prepareTemporalBuiltin = (facts, setup, {dataRevision, manifestSha256, transferSource = false, documentId = globalThis.crypto.randomUUID(),
     expectedGeneration = readGeneration(), isCurrent = () => true} = {}) => {
     return enqueueCommand(async() => {
       assertActive();
@@ -43,9 +43,6 @@ export function createProjectAdmission({
       try {
         source = await documentClient.temporalSourcePrepare(facts, {dataRevision, manifestSha256, isCurrent:current, transferSource});
         if (!current())throw stale();
-        // Only independent-document opening allocates another document identity.
-        // Existing projects navigate dates by documentClient.setTimelineCursor.
-        const documentId = globalThis.crypto.randomUUID();
         const candidate = await documentClient.temporalCandidatePrepare({
           sourceId:source.sourceId, targetMonth:facts.sourceMonth,
           sourceFingerprint:source.fingerprint, setup, documentId,

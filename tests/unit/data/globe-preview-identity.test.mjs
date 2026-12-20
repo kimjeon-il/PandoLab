@@ -280,6 +280,12 @@ function fixture(){
   const directory=partitionGlobeHistoryCatalog({...history,physicalContexts:history.physicalContexts.map(physicalDirectory)},value=>emit(value,'catalog/pages/'));
   const root={...withGlobeMeshPacks(directory,bytes,[{slots:[globe.countrySlots.length],borders:[0]}],globe.countrySlots.length),
    history:history.history,historyTimeline:history.historyTimeline};
+  for(const catalog of [globe.territorialCatalog,globe.physical.catalog,root,...root.physicalContexts.map(row=>row.catalog)]){
+   for(const spec of catalog.meshPacks??[]){
+    const data=bytes.get(spec.url);
+    files.set(spec.url,{sha256:digest(data),bytes:data.length});
+   }
+  }
   globe.historyCatalog=emit(root,'catalog/');return root;
  }
  {
@@ -312,7 +318,6 @@ test('Pages identity verifies coarse catalog pack slices without replacing descr
  const root=f.publishHistory();
  const [historyPack]=root.meshPacks,[lakePack]=f.globe.physical.catalog.meshPacks;
  assert.ok(historyPack.members.includes(base.spec.sha256)&&lakePack.members.includes(base.spec.sha256));
- for(const [path,data] of f.bytes)if(path.includes('/countries/packs/'))f.files.set(path,{sha256:digest(data),bytes:data.length});
  const meshBytes=f.bytes.get(historyPack.url);
  const packs=buildGlobeCatalogPacks(f.globe.territorialCatalog,f.globe.physical.catalog,f.bytes);
  assert.equal(packs.length,2);

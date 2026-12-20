@@ -258,6 +258,31 @@ test('dated borders reuse one coast and switch internal dashes without duplicati
   assert.equal(base.reduce((n,row)=>n+row.segments.length,0),7);
 });
 
+test('border cells keep unchanged topology across slot moves and invalidate both sides of a changed contact',()=>{
+  const records=new Map(),writes=[];
+  const reuse={
+    get:(kind,key)=>records.get(JSON.stringify([kind,key])),
+    put(kind,key,value){writes.push(kind);records.set(JSON.stringify([kind,key]),structuredClone(value));return value;},
+  };
+  const face=(id,x)=>({id,asset:{contentSha256:String(x)},geometry:{type:'Polygon',
+    coordinates:[[[x,1],[x+1,1],[x+1,2],[x,2],[x,1]]]}});
+  const a=face('A',1),b=face('B',2),remote=face('C',100);
+  function bind(features,cache=reuse){
+    const {base,borderOwners}=globeAssets.bindGlobeBorders(features,features.length,[],new Map(),[],[],new Set(),cache);
+    return base.map(row=>[borderOwners[row.index],row.segments]);
+  }
+  const initial=bind([a,b,remote]);
+  assert.ok(initial.some(([owners])=>owners.length===3));
+  writes.length=0;
+  assert.deepEqual(bind([remote,a,b]),bind([remote,a,b],null));
+  assert.deepEqual(writes,[]);
+  const changed=bind([remote,a,face('B',4)]);
+  assert.deepEqual(changed,bind([remote,a,face('B',4)],null));
+  assert.ok(!changed.some(([owners])=>owners.length===3));
+  assert.equal(writes.filter(kind=>kind==='border-membership').length,1);
+  assert.deepEqual(bind([a,b,remote]),initial);
+});
+
 test('outlines store the shared border once with both country slots and retain hole and island edges', () => {
   const square = (x,y,size) => [[x,y],[x+size,y],[x+size,y+size],[x,y+size],[x,y]];
   const shapes=[
