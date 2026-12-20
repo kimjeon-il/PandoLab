@@ -109,9 +109,9 @@ export function sameCountryGeometry(country,left,right){
  return sameBuiltinGeometryCoordinates(a.geojson,b.geojson);
 }
 
-export function encodeAdjacentBuiltinGeometryPeriods(previous,read,matches){
+export function encodeAdjacentBuiltinGeometryPeriods(previous,read,matches,readBatch){
  const index=structuredClone(previous),files=new Map(),assets=new Map(previous.geometryAssets.map(a=>[refKey(a),a]));
- const geometryReader=createBuiltinGeometryReader(read),keys=new Map(),grouped=new Map();
+ const keys=new Map(),grouped=new Map();
  const byId=new Map(previous.readIndex.records.geometryBindings.map(b=>[b.id,b]));
  for(const pair of matches){
   const left=byId.get(pair.left),right=byId.get(pair.right);
@@ -122,6 +122,16 @@ export function encodeAdjacentBuiltinGeometryPeriods(previous,read,matches){
   if(!grouped.has(pair.owner))grouped.set(pair.owner,[]);
   grouped.get(pair.owner).push(pair);
  }
+ if(readBatch){
+  const owners=new Set(grouped.keys());
+  const resources=new Set(previous.entities.filter(e=>owners.has(e.entityId)).flatMap(builtinCountryFileSpecs).map(s=>s.file));
+  for(const pair of matches)if(pair.leftHash!==pair.rightHash)
+   for(const ref of [pair.leftRef,pair.rightRef])
+    for(const spec of builtinGeometryFiles(assets.get(refKey(ref))))resources.add(spec.file);
+  const bytes=readBatch([...resources]);
+  read=file=>bytes.get(file);
+ }
+ const geometryReader=createBuiltinGeometryReader(read);
  const sameGeometry=(left,right)=>{
   const a=assets.get(refKey(left)),b=assets.get(refKey(right));
   if(!a||!b)throw Error('Missing approved geometry asset');
@@ -141,6 +151,10 @@ export function encodeAdjacentBuiltinGeometryPeriods(previous,read,matches){
   descriptors.push(after);
  }
  encodeBuiltinCountries(index,descriptors,files);
+ for(const asset of index.geometryAssets)if(JSON.stringify(asset)!==JSON.stringify(assets.get(refKey(asset))))
+  throw Error('Coalescing altered a geometry asset: '+asset.id);
+ // Preserve the exact prior inventory, including any separately retained source assets.
+ index.geometryAssets=structuredClone(previous.geometryAssets);
  // The source geometry references and resources are deliberately retained.
  finalizeBuiltinWorldFiles(index,files,{previousIndex:previous});
  for(const descriptor of descriptors){
