@@ -30,7 +30,7 @@ export function createGlobeAssetReader({dataRevision, catalogPacks = new Map(), 
   let index=cacheBudget.totalRenderBytes>=200*1024*1024&&globalThis.caches&&globalThis.crypto?.subtle&&globalThis.location?.origin?.startsWith('http')
     ?store.openDataCache().then(async cache=>cache&&({cache,keys:preparedIndex(await cache.keys())}))
       .catch(()=>{prepared.errors++;return null;}):null;
-  // One writer drains compact packets while later downloads run.
+  // One bounded writer overlaps completed groups with later downloads.
   // Keep only bounded copies of transferred mesh bytes, never pin GPU inputs.
   function drain(){
     if(writing)return writing;
@@ -38,6 +38,9 @@ export function createGlobeAssetReader({dataRevision, catalogPacks = new Map(), 
       while(pending.length){
         const batch=pending.splice(0);
         try{
+          if(largeCache&&!interactive&&globalThis.requestIdleCallback){
+            await new Promise(resolve=>requestIdleCallback(resolve,{timeout:50}));
+          }
           await writePreparedGroups(store,batch[0].cache,batch,reserveDeferredWrite,lifetime.signal,prepared);
         }catch{prepared.errors++;}
         finally{for(const row of batch)row.release?.();}
@@ -75,9 +78,12 @@ export function createGlobeAssetReader({dataRevision, catalogPacks = new Map(), 
       return null;
     }
   }
+  // Include medium startup packets on desktop. A few extra grouped reads
+  // avoid a second wave of Worker decodes after the larger packets arrive.
+  const minPreparedBytes=largeCache?16*1024:128*1024;
   async function restore(kind,sources,slot,options,decode){
     if(!index||workerPriority(options.priority)<10||
-      sources.reduce((sum,s)=>sum+s.decodedBytes,0)<128*1024)return decode();
+      sources.reduce((sum,s)=>sum+s.decodedBytes,0)<minPreparedBytes)return decode();
     const snapshot=await index;
     const {signal}=options;
     signal?.throwIfAborted();
@@ -141,8 +147,9 @@ export function createGlobeAssetReader({dataRevision, catalogPacks = new Map(), 
       if(!interactive&&!lifetime.signal.aborted&&!signal?.aborted&&pending.length<1024&&(!compact||staged)){
         pending.push({cache,key,...staged,ref:new WeakRef(packet)});
         staged=null;
-        // Expanded desktop arrays are too costly to write alongside first draw.
-        if(!largeCache&&!writing&&!timer&&(pending.length>=12||stagingBytes>=3*1024*1024))timer=setTimeout(()=>{timer=null;drain();},30);
+        // Don't wait for the first frame to start persisting desktop arrays.
+        // publish() drains the tail and does not block frame approval.
+        if(!writing&&!timer&&(pending.length>=12||stagingBytes>=3*1024*1024))timer=setTimeout(()=>{timer=null;drain();},30);
       }else prepared.skipped++;
       return packet;
     }finally{staged?.release();}
