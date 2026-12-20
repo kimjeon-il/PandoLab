@@ -282,7 +282,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
     const {globeTerritoryKey}=await import('../../src/rendering/globe-mesh.js');
     const {preview}=globe;
     const intervals=globeHistoryMonths(month,viewIndex.readIndex.records,physicalCatalog.waterObjects.timelineRecords,
-      {lifetimes:[],geometryBindings:physicalCatalog.neutralLandPeriods??[]});
+      {lifetimes:physicalCatalog.waterObjects.builtinLakeStarts??[],geometryBindings:physicalCatalog.neutralLandPeriods??[]});
     const identity=hash(cacheKey);
     preview.developmentHistory={...preview.developmentHistory,identity,intervals};
     cache.startups.set(projectId,{identity,intervals,keys:preview.developmentHistory.keys,physical:preview.physical.identity,
