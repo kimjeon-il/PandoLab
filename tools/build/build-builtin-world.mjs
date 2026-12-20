@@ -15,6 +15,7 @@ import {territorialIndexEntry} from '../gis/territorial-index-entry.js';
 import {INDEPENDENT_WORLD_RETIREMENT_IDS,MINOR_OUTLYING_ISLAND_FEATURE_IDS} from '../../src/data/world-bundle-manifest.js';
 import {buildCurrentWorld,indexedTerritorialWorldView} from "../data/territorial-current-world.mjs";
 import {addBuiltinWorldFormalName,applyBuiltinAffiliation,compileBuiltinWorldCatalog,compileBuiltinWorldColorBindings,readBuiltinWorldFormalNames,replaceBuiltinWorldCountryNames} from "./builtin-world-compiler.mjs";
+import {sameBuiltinGeometryCoordinates} from '../data/builtin-geometry-bytes.mjs';
 import {builtinSubunitId} from "../../src/document/territorial-display-identity.js";
 import {loadBuiltinDisplayPolicy,validateBuiltinDisplayPolicy} from "../gis/builtin-display-policy.mjs";
 import {encodeBuiltinCountries,finalizeBuiltinWorldFiles,readBuiltinCountryStoredBytes,readBuiltinCountry} from "../data/builtin-country-bytes.mjs";
@@ -225,15 +226,35 @@ export function buildHistoricalIslandDependencyPublication({baseline,read,depend
   normalizeTemporalInterval(validFrom,validTo);
   const nextDay=shiftDisplayDay(validTo,1);
   const donorRows=bindings.geometryBindings.filter(b=>b.objectRef.id===donor);
-  if(donorRows.length!==1||donorRows[0].validFrom!==nextDay||donorRows[0].validTo!==null||
-     bindings.lifetimes.some(b=>b.objectRef.id===donor&&temporalIntervalsOverlap(b,period)))
+  const transferred=row.componentIndices!==undefined;
+  const successor=donorRows.find(b=>b.validFrom===nextDay);
+  if(!successor||(!transferred&&(donorRows.length!==1||successor.validTo!==null||
+     bindings.lifetimes.some(b=>b.objectRef.id===donor&&temporalIntervalsOverlap(b,period)))))
    throw Error('Island dependency differs from the reviewed successor start '+id);
   if(!bindings.lifetimes.some(b=>b.objectRef.id===parent&&
       (!b.validFrom||b.validFrom<=validFrom)&&(!b.validTo||b.validTo>=validTo)))
    throw Error('Historical administering state is absent in dependency period '+id);
-  const geometryRef=structuredClone(donorRows[0].geometryRef),asset=index.geometryAssets.find(g=>
+  let geometryRef=structuredClone(successor.geometryRef),asset=index.geometryAssets.find(g=>
    g.id===geometryRef.id&&g.version===geometryRef.version);
   if(!asset||!['Polygon','MultiPolygon'].includes(asset.type))throw Error('Missing admitted island '+donor);
+  let geometry;
+  if(transferred){
+   const country=readBuiltinCountry(entries.get(donor),previous,file=>read(root+file));
+   const shape=ref=>country.geometries.find(g=>isDeepStrictEqual({id:g.id,version:g.version},ref))?.geojson;
+   const admitted=shape(geometryRef),prior=donorRows.find(b=>b.validTo===validTo),before=prior&&shape(prior.geometryRef);
+   const modern=shape(donorRows.at(-1).geometryRef),indices=row.componentIndices;
+   if([admitted,before,modern].some(g=>g?.type!=='MultiPolygon')||!Array.isArray(indices)||!indices.length||
+      indices.some((n,i)=>!Number.isInteger(n)||n<0||n>=admitted.coordinates.length||(i>0&&n<=indices[i-1])))
+    throw Error('Invalid island transfer components '+id);
+   const matches=(part,other)=>other.coordinates.some(coordinates=>sameBuiltinGeometryCoordinates({type:'Polygon',coordinates:part},{type:'Polygon',coordinates}));
+   const gained=admitted.coordinates.flatMap((part,i)=>matches(part,before)?[]:[i]);
+   if(!isDeepStrictEqual(indices,gained)||indices.some(i=>!matches(admitted.coordinates[i],modern)))
+    throw Error('Island components differ from the dated transfer or modern donor '+id);
+   geometry={type:'MultiPolygon',coordinates:indices.map(i=>admitted.coordinates[i])};
+   geometryRef={id:'historical-world:'+sha(JSON.stringify(geometry)),version:1};
+   asset={contentSha256:sha(JSON.stringify(geometry)+'\n'),type:geometry.type};
+   types.set(JSON.stringify([geometryRef.id,geometryRef.version]),geometry.type);
+  }
   const evidence=Buffer.from(JSON.stringify({schemaVersion:1,baseline,...row,geometryRef,
    contentSha256:asset.contentSha256})+'\n');
   const evidenceHash=sha(evidence),reference='assets/data/builtin-world/source/historical-island-dependencies/'+evidenceHash+'.json';
@@ -253,8 +274,8 @@ export function buildHistoricalIslandDependencyPublication({baseline,read,depend
   const parentFlag=bindings.propertyBindings.find(b=>b.objectRef.id===parent&&b.property==='flag'&&
    (!b.validFrom||b.validFrom<=validFrom)&&(!b.validTo||b.validTo>=validTo));
   const propertyBindings=[record('names',{property:'name',value:{name,nameExplicit:true,names}})];
-  if(parentFlag)propertyBindings.push(record('flags',{property:'flag',value:structuredClone(parentFlag.value)}));
-  const country={schemaVersion:3,entityId:id,identity,geometryRefs:[geometryRef],
+  if(parentFlag&&!transferred)propertyBindings.push(record('flags',{property:'flag',value:structuredClone(parentFlag.value)}));
+  const country={...(geometry?{schemaVersion:2,geometries:[{...geometryRef,geojson:geometry}]}:{schemaVersion:3,geometryRefs:[geometryRef]}),entityId:id,identity,
    sourceBindings:[sourceBinding],timelineRecords:{schemaVersion:3,lifetimes:[record('lifetimes')],
     geometryBindings:[record('geometryBindings',{geometryRef})],
     parentRelations:[record('parentRelations',{parentId:parent,coverageMode:'explicit'})],propertyBindings}};
@@ -266,7 +287,7 @@ export function buildHistoricalIslandDependencyPublication({baseline,read,depend
  }
  if(!countries.length)throw Error('Historical island dependency scope is empty');
  const generated=finalizeBuiltinWorldFiles(index,encodeBuiltinCountries(index,countries,new Map()),{previousIndex:previous});
- if(!isDeepStrictEqual(index.geometryAssets,previous.geometryAssets))throw Error('Island dependency changed admitted coordinates');
+ if(!isDeepStrictEqual(index.geometryAssets.filter(asset=>previous.geometryAssets.some(old=>old.id===asset.id&&old.version===asset.version)),previous.geometryAssets))throw Error('Island dependency changed admitted coordinates');
  const affected=new Set([...seen,...dependencies.map(row=>row.parent)]);
  const scoped=Object.fromEntries(Object.entries(index.readIndex.records).map(([key,value])=>
   [key,Array.isArray(value)?value.filter(b=>affected.has(b.objectRef.id)):value]));

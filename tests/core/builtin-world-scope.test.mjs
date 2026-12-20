@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {gzipSync} from 'node:zlib';
+import {gzipSync,gunzipSync} from 'node:zlib';
 import {applyReviewedSharedArcs,coordinateDigest,replaceReviewedDisplayBinding,reviewedBorderTouchesNeighbor,reviewedDisplayPeriod,validateReviewedPair} from '../../tools/build/reviewed-border-edition.mjs';
 import {temporalContains} from '../../src/document/temporal.js';
 import {assertHistoricalCompiledChanges,assertHistoricalSourceStorageChanges,worldPolygonsCompositionGeometry,worldPolygonsDisplayEvidencePath,worldPolygonsPartitionGeometry,worldPolygonsReviewedGeometry,worldPolygonsViewerGeometry} from '../../tools/gis/historical-display-review.mjs';
@@ -105,6 +105,27 @@ test('historical island dependency reuses the admitted outline and establishes d
  assert.equal(selected.validTo,'1948-02-03');
  assert.throws(()=>buildHistoricalIslandDependencyPublication({baseline:'a'.repeat(40),read,
   dependencies:[{...dependency,validTo:'1948-02-04'}]}),/successor start/);
+ const prior={type:'MultiPolygon',coordinates:[shape.coordinates]};
+ const added=[[[3,0],[4,0],[3,1],[3,0]]];
+ const successor={type:'MultiPolygon',coordinates:[shape.coordinates,added]};
+ const donor=make('J','1800-01-01',{id:'prior',version:1});
+ const original=donor.timelineRecords.geometryBindings[0];
+ original.validTo='1948-02-03';
+ donor.sourceBindings[0].validTo=original.validTo;
+ const later={...original,id:'J:next',validFrom:'1948-02-04',validTo:null,geometryRef:{id:'next',version:1}};
+ donor.timelineRecords.geometryBindings.push(later);
+ donor.sourceBindings.push({...later,sourceVersionId:'J:next'});
+ donor.geometries=[{...original.geometryRef,geojson:prior},{...later.geometryRef,geojson:successor}];
+ const transferIndex={schema:'pandolab-builtin-world',schemaVersion:2,entities:[{entityId:'P'},{entityId:'J'}],
+  sourceIdentities:['P','J'].map(id=>({projectEntityId:id,sourceEntityIds:[id],sourceFeatureIds:[]}))};
+ const transferBytes=finalizeBuiltinWorldFiles(transferIndex,encodeBuiltinCountries(transferIndex,[countries[0],donor],new Map()));
+ transferBytes.set('coverage-report.json',Buffer.from('{"entities":[]}'));
+ const transfer={...dependency,donor:'J',componentIndices:[1]},readTransfer=path=>transferBytes.get(path.slice(root.length));
+ const transferred=buildHistoricalIslandDependencyPublication({baseline:'b'.repeat(40),read:readTransfer,dependencies:[transfer]});
+ const transferredIndex=JSON.parse(transferred.get(root+'index.json'));
+ const newAsset=transferredIndex.geometryAssets.find(a=>!transferIndex.geometryAssets.some(old=>old.id===a.id&&old.version===a.version));
+ assert.deepEqual(JSON.parse(gunzipSync(transferred.get(root+newAsset.file))),{type:'MultiPolygon',coordinates:[added]});
+ assert.throws(()=>buildHistoricalIslandDependencyPublication({baseline:'b'.repeat(40),read:readTransfer,dependencies:[{...transfer,componentIndices:[0]}]}),/dated transfer/);
 });
 
 test('scoped temporal index repair reads only changed verified country descriptors',()=>{
