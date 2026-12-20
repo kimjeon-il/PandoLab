@@ -119,14 +119,15 @@ export function frontendModuleReferences(source){
  };visit(code.ast);return references;
 }
 
-export function readLocalModuleClosure(entries,readSourceBytes){
+export function readLocalModuleClosure(entries,readSourceBytes,parsed=new Map()){
  const modules=new Map();
  function visit(path){
   if(modules.has(path))return;
   const bytes=readSourceBytes(path);
   modules.set(path,bytes);
   if(!/\.[cm]?js$/.test(path))return;
-  for(const {kind,specifier} of frontendModuleReferences(bytes.toString('utf8'))){
+  if(!parsed.has(path))parsed.set(path,frontendModuleReferences(bytes.toString('utf8')));
+    for(const {kind,specifier} of parsed.get(path)){
    if(kind==='import'&&specifier.startsWith('.'))
     visit(posix.join(posix.dirname(path),specifier.split(/[?#]/,1)[0]));
   }

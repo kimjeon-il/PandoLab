@@ -105,7 +105,7 @@ export function createMapBuildReuse({ previous, output, local = false, retainBas
   function count(kind, lane, elapsed) {
     if (!counts.has(kind)) counts.set(kind, { generated: 0, reused: 0, rejected: 0, durationMs: 0 });
     const row = counts.get(kind);
-    row[lane]++;
+    row[lane]=(row[lane]??0)+1;
     row.durationMs += elapsed;
   }
 
@@ -228,17 +228,35 @@ export function createMapBuildReuse({ previous, output, local = false, retainBas
 
   // Each scoped owner declares its inputs. Checkpoints also retain the
   // smaller records used to build them for the next partial rebuild.
-  function scope(recipe) {
+  function scope(recipe,previousRecipe) {
     const frames = [];
-    const keyFor = (kind, inputs) => digest(JSON.stringify([recipe, kind, inputs]));
-    function lookup(key, kind, accept) {
+    const keyFor = (kind, inputs) => {
+      const identity=typeof recipe==='function'?recipe(kind):recipe;
+      if(typeof identity!=='string'||!identity)throw Error('Missing map build recipe: '+kind);
+      return digest(JSON.stringify([identity,kind,inputs]));
+    };
+    function oldKey(kind,inputs) {
+      const identity=!local&&previousRecipe?.(kind);
+      return identity?digest(JSON.stringify([identity,kind,inputs])):null;
+    }
+    function lookup(key, kind, accept, legacyKey) {
       try {
-        const cached = read(key);
+        let cached=read(key),migrated=false;
+        if(!cached&&legacyKey){
+          cached=read(legacyKey);
+          // Only leaf records are eligible. Their exact payload and checksum
+          // can be retained without references to the previous namespace.
+          if(cached?.entry.children.length===0)migrated=true;
+          else cached=null;
+        }
         if (!cached) return null;
         const { bytes, entry } = cached;
         const value = deserialize(inflateRawSync(bytes, { maxOutputLength: entry.decodedBytes }));
         if (accept && !accept(value)) return null;
-        if (!local && !written.has(key)) usedPrevious.add(key);
+        if(migrated){
+          append(key,bytes,entry);
+          count(kind,'migrated',0);
+        }else if(!local&&!written.has(key))usedPrevious.add(key);
         return { value };
       } catch (error) {
         count(kind, 'rejected', 0);
@@ -254,7 +272,7 @@ export function createMapBuildReuse({ previous, output, local = false, retainBas
     }
     function get(kind, inputs, accept) {
       const key = keyFor(kind, inputs), start = performance.now();
-      const hit = lookup(key, kind, accept);
+      const hit = lookup(key,kind,accept,oldKey(kind,inputs));
       if (hit) {
         frames.at(-1)?.add(key);
         count(kind, 'reused', performance.now() - start);
@@ -288,7 +306,7 @@ export function createMapBuildReuse({ previous, output, local = false, retainBas
     }
     function has(kind, inputs) {
       const key = keyFor(kind, inputs);
-      return local ? existsSync(fileFor(key)) : written.has(key) || records.has(key);
+      return local ? existsSync(fileFor(key)) : written.has(key) || records.has(key) || records.has(oldKey(kind,inputs));
     }
     return { get, put, checkpoint, keyFor, has };
   }

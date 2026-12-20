@@ -1,3 +1,5 @@
+import {previousMapRecipe} from './map-cache-transition.mjs';
+import {createMapRecordRecipe} from './map-build-recipes.mjs';
 import {buildCoreReadPackets} from './core-read-packets.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -64,8 +66,8 @@ function mapRecipeIdentity(readSourceBytes) {
 // project membership and the UTC startup month in addition to the mesh recipe.
 export function pagesMapKey(root=process.cwd(),sourceCommit='HEAD',projectId='default-world',read=path=>readFileSync(resolve(root,path))){
  const project=JSON.parse(read(mapProjectManifestSourcePath(projectId)));
- const paths=['config/library-data.json','assets/wasm/pandolab-core.manifest.json','assets/js-vendor/d3.min.js',
-   'scripts/lib/frontend-build.mjs','scripts/lib/map-catalog-coherence.mjs','src/data/map-project-manifest.js',
+ const paths=['config/library-data.json','assets/wasm/pandolab-core.manifest.json','tools/wasm/pandolab-core.manifest.json','assets/js-vendor/d3.min.js',
+   'scripts/lib/frontend-build.mjs','scripts/lib/map-build-recipes.mjs','scripts/lib/map-catalog-coherence.mjs','src/data/map-project-manifest.js',
    'src/data/builtin-country-files.js','pnpm-lock.yaml',...[projectId,...project.relatedProjects??[]].map(id=>mapProjectManifestSourcePath(id))];
  const timestamp=Number(execFileSync('git',['show','-s','--format=%ct',sourceCommit],{cwd:root,encoding:'utf8'}).trim());
  return hash(JSON.stringify([mapRecipeIdentity(read),paths.map(path=>hash(read(path))),process.versions.zlib,
@@ -120,10 +122,10 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  const manifest=JSON.parse(assets.get('assets/wasm/pandolab-core.manifest.json').bytes);
  const calculation=developmentMapCache?.onDemand?hash(JSON.stringify([manifest.compiler,manifest.abiVersion,
    manifest.inputs.filter(({path})=>!/^src\/document\/native\/(bindings\/(session|place)-bindings|src\/(document-session|presentation|placenames|snapshot))\.cpp$/.test(path))])):wasm;
- const recipeDigest=(mapBuildReuse||developmentMapCache)&&pinned?mapRecipeIdentity(readSourceBytes):null;
- const mapReuse=mapBuildReuse&&pinned ? mapBuildReuse.scope(hash(JSON.stringify([
-   recipeDigest, calculation, hash(readSourceBytes('assets/js-vendor/d3.min.js')), process.versions.zlib,
- ]))) : null;
+ const recipeDigest=(mapBuildReuse||developmentMapCache)&&pinned?hash(JSON.stringify([mapRecipeIdentity(readSourceBytes),hash(readSourceBytes('scripts/lib/map-build-recipes.mjs'))])):null;
+ const toolManifest=mapBuildReuse&&pinned?hash(readSourceBytes('tools/wasm/pandolab-core.manifest.json')):null;
+ const mapReuse=mapBuildReuse&&pinned ? mapBuildReuse.scope(createMapRecordRecipe(readSourceBytes,{calculation:hash(JSON.stringify([calculation,toolManifest]))}),
+   developmentMapCache?null:previousMapRecipe(readSourceBytes,wasm,toolManifest)) : null;
  const generated=(path,bytes,product='shared')=>assets.set(path,{publicPath:path,sourcePath:null,product,bytes:Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes)});
  const read=path=>{
   if(assets.has(path))return assets.get(path).bytes.toString('utf8');
@@ -236,7 +238,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    const hydroPath=resource('lakes'),hydro=metadata[hydroPath];
    const hydroContainer=hydroPath.slice(0,hydroPath.lastIndexOf('/')+1)+hydro.container.url;
    const baseInputs=mapReuse&&[
-    projectId,territorialPath,territoryKey,projectCatalogs.physicalLand.sha256,projectCatalogs.preparedMeshes.sha256,
+    projectId,territorialPath,territoryKey,hash(JSON.stringify([physicalCatalog.asset,physicalCatalog.modernCoast,physicalCatalog.neutralLandPeriods])),projectCatalogs.preparedMeshes.sha256,
     month,Boolean(selection?.include),worldBuildKey??null,
    ];
    if(request&&project===mapProject&&!selection?.include&&disk){
@@ -259,7 +261,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
      return pinIdentity(path);
     }},
     reuse:mapReuse,baseInputs,hydroInputs:mapReuse&&[hydroPath,catalogInputs[hydroPath].sha256,pinIdentity(hydroContainer)],
-    baseDependencies:()=>[...dependencies],acceptBase:accept,pinnedDependency:path=>{
+    baseDependencies:()=>[...dependencies],clearDependencies:()=>dependencies.clear(),acceptBase:accept,pinnedDependency:path=>{
      recordInputs([path]);
      return pinIdentity(path);
     }});
@@ -278,7 +280,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   }
   const {packs,prepared,globe}=mapEntry;
   if(cache?.onDemand){
-    const {globeHistoryMonths}=await import('./globe-preview-assets.mjs');
+    const {globeHistoryMonths}=await import('./globe-history-months.mjs');
     const {globeTerritoryKey}=await import('../../src/rendering/globe-mesh.js');
     const {preview}=globe;
     const intervals=globeHistoryMonths(month,viewIndex.readIndex.records,physicalCatalog.waterObjects.timelineRecords,

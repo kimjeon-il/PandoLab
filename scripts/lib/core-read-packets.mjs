@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {gzipSync} from 'node:zlib';
+import {gzipMapRecord} from './map-record-gzip.mjs';
 import {validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 
 // PLT1. Concatenation order is part of the verified release. No cursor,
@@ -9,12 +9,7 @@ export function buildCoreReadPackets(index,catalogSha256,emit,reuse) {
   const parts=[];
   function flush(chunks) {
     const raw=Buffer.concat(chunks);
-    const key=reuse&&createHash('sha256').update(raw).digest('hex');
-    let bytes=reuse?.get('core-read-gzip',key);
-    if(!bytes){
-      bytes=gzipSync(raw,{level:1});
-      reuse?.put('core-read-gzip',key,bytes);
-    }
+    const bytes=gzipMapRecord(raw,1,reuse,'core-read-gzip');
     const sha256=createHash('sha256').update(bytes).digest('hex');
     const url='assets/data/core-read/'+sha256+'.bin.gz';
     emit(url,bytes);
