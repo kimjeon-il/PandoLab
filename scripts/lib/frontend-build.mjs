@@ -1,4 +1,3 @@
-import {previousMapRecipe} from './map-cache-transition.mjs';
 import {createMapRecordRecipe} from './map-build-recipes.mjs';
 import {buildCoreReadPackets} from './core-read-packets.mjs';
 import assert from 'node:assert/strict';
@@ -124,8 +123,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    manifest.inputs.filter(({path})=>!/^src\/document\/native\/(bindings\/(session|place)-bindings|src\/(document-session|presentation|placenames|snapshot))\.cpp$/.test(path))])):wasm;
  const recipeDigest=(mapBuildReuse||developmentMapCache)&&pinned?hash(JSON.stringify([mapRecipeIdentity(readSourceBytes),hash(readSourceBytes('scripts/lib/map-build-recipes.mjs'))])):null;
  const toolManifest=mapBuildReuse&&pinned?hash(readSourceBytes('tools/wasm/pandolab-core.manifest.json')):null;
- const mapReuse=mapBuildReuse&&pinned ? mapBuildReuse.scope(createMapRecordRecipe(readSourceBytes,{calculation:hash(JSON.stringify([calculation,toolManifest]))}),
-   developmentMapCache?null:previousMapRecipe(readSourceBytes,wasm,toolManifest)) : null;
+ const mapReuse=mapBuildReuse&&pinned ? mapBuildReuse.scope(createMapRecordRecipe(readSourceBytes,{calculation:hash(JSON.stringify([calculation,toolManifest]))})) : null;
  const generated=(path,bytes,product='shared')=>assets.set(path,{publicPath:path,sourcePath:null,product,bytes:Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes)});
  const read=path=>{
   if(assets.has(path))return assets.get(path).bytes.toString('utf8');

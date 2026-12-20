@@ -145,13 +145,13 @@ test('map build reuse recompiles only an edited lake or country and preserves co
   const temp=mkdtempSync(join(tmpdir(),'pando-map-reuse-'));
   const names=[];
   const recipe=createMapRecordRecipe(path=>readFileSync(new URL('../../../'+path,import.meta.url)),{calculation:'fixture'});
-  async function build(name,previous,options,cacheRecipe=recipe,oldRecipe) {
+  async function build(name,previous,options) {
     const output=join(temp,name);
     names.push(name);
     const store=createMapBuildReuse({previous:previous&&join(temp,previous),output,log:()=>{}});
     try {
       const fixture=options?.territorial?options:reuseFixture(options);
-      const reuse=store.scope(cacheRecipe,oldRecipe);
+      const reuse=store.scope(recipe);
       const geometryCache={store:reuse,identity:file=>fixtureHash(fixture.readPinnedData(file))};
       const result=await globeAssets.buildGlobePreviewAssets({...fixture,reuse,geometryCache});
       store.finish();
@@ -160,22 +160,6 @@ test('map build reuse recompiles only an edited lake or country and preserves co
   }
   const outputHashes=result=>[...result.assets].map(([path,bytes])=>[path,fixtureHash(bytes)]).sort();
   try {
-    const legacyFixture=reuseFixture();
-    for(const group of [legacyFixture.territorial.readIndex.records.geometryBindings,legacyFixture.territorial.readIndex.records.lifetimes,legacyFixture.territorial.readIndex.records.parentRelations])group[3].validTo='1950-12-31';
-    await build('legacy',null,legacyFixture,'legacy-recipe');
-    const migratedKinds=new Set(['country-mesh','historical-country','physical-chunks','physical-mesh','lake-chunks','lake-mesh']);
-    const transition=await build('transition','legacy',legacyFixture,recipe,kind=>migratedKinds.has(kind)?'legacy-recipe':null);
-    assert.equal(transition.operations['country-mesh'].generated,0);
-    assert.equal(transition.operations['country-mesh'].migrated,12);
-    assert.equal(transition.operations['physical-mesh'].migrated,3);
-    assert.equal(transition.operations['lake-mesh'].migrated,6);
-    const transitioned=await build('transitioned','transition',legacyFixture);
-    assert.equal(transitioned.outputBytes,0);
-    assert.deepEqual(outputHashes(transitioned.result),outputHashes(transition.result));
-    legacyFixture.physical.waterObjects.builtinLakeStarts=[{id:'lake-1',validFrom:'1955-12-31',source:'https://example.org/reservoir'}];
-    const migratedLifetime=await build('transition-lifetime','transition',legacyFixture);
-    assert.equal(migratedLifetime.operations['globe-base'].reused,1);
-    assert.equal(migratedLifetime.operations['lake-mesh']?.generated??0,0);
     const first=await build('first',null);
     assert.equal(first.operations['physical-mesh'].generated,3);
     const lifetime=reuseFixture();
@@ -188,6 +172,12 @@ test('map build reuse recompiles only an edited lake or country and preserves co
     const coldLifetime=await globeAssets.buildGlobePreviewAssets(lifetime);
     assert.deepEqual(outputHashes(datedLake.result),outputHashes(coldLifetime));
     assert.deepEqual(datedLake.result.preview,coldLifetime.preview);
+    const secondLifetime=reuseFixture();
+    secondLifetime.physical.waterObjects.builtinLakeStarts=[{id:'lake-2',validFrom:'1955-12-31',source:'https://example.org/reservoir'}];
+    const changedMask=await build('second-lifetime','lifetime',secondLifetime);
+    assert.equal(changedMask.operations['globe-base'].reused,1);
+    assert.equal(changedMask.operations['lake-mesh']?.generated??0,0);
+    assert.deepEqual(outputHashes(changedMask.result),outputHashes(await globeAssets.buildGlobePreviewAssets(secondLifetime)));
     const namesOnly=reuseFixture();
     namesOnly.territorial.readIndex.identities[0].properties.name='Renamed country';
     const renamed=await build('names','first',namesOnly);
