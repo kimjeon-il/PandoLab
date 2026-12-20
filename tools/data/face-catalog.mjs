@@ -72,7 +72,9 @@ export function buildFaceCatalog(data,read){
     const bindings=descriptor.timelineRecords.geometryBindings;
     const split=rows=>rows.flatMap(row=>splitFaceBinding(row,timeline));
     const updated=split(bindings),sources=split(descriptor.sourceBindings);
-    const refs=new Map(updated.map(b=>[key(b.geometryRef),b.geometryRef]));
+    // Source attribution may retain a shorter historical interval than
+    // the display timeline (e.g. the 1995 Caspian review). Keep both.
+    const refs=new Map([...updated,...sources].map(b=>[key(b.geometryRef),b.geometryRef]));
     for(const {ref,from,to,faces} of timeline){
       if(!refs.has(key(ref)))throw Error('Missing catalog period '+entry.entityId+' '+from);
       if(!prior.has(key(ref))&&!outputs.has(key(ref)))
@@ -86,7 +88,8 @@ export function buildFaceCatalog(data,read){
       if(ref.id.startsWith(facePrefix)&&!timeline.some(p=>p.ref.id===ref.id&&p.from<=row.validFrom&&p.to>=row.validTo))
         throw Error('Stale territorial face interval '+entry.entityId);
     }
-    if(JSON.stringify(updated)===JSON.stringify(bindings)&&JSON.stringify(sources)===JSON.stringify(descriptor.sourceBindings))continue;
+    if(JSON.stringify(updated)===JSON.stringify(bindings)&&JSON.stringify(sources)===JSON.stringify(descriptor.sourceBindings)
+      &&JSON.stringify([...refs.values()])===JSON.stringify(descriptor.geometryRefs))continue;
     descriptor.timelineRecords.geometryBindings=updated;
     descriptor.sourceBindings=sources;
     const history=descriptor.identity.properties.metadata?.historicalTimeline;
@@ -100,6 +103,10 @@ export function buildFaceCatalog(data,read){
   encodeBuiltinCountries(index,changed,files);
   finalizeBuiltinWorldFiles(index,files,{previousIndex:previous});
   validateBuiltinReadIndex(index);
+  const live=new Set(index.geometryAssets.map(key));
+  for(const descriptor of changed)for(const row of descriptor.sourceBindings){
+    if(!live.has(key(row.geometryRef)))throw Error('Missing territorial source attribution '+descriptor.entityId);
+  }
   const modern=modernShapes(index);
   if(modern.size!==original.size||[...original].some(([id,d])=>modern.get(id)!==d))
     throw Error('Modern territory changed during face conversion');
