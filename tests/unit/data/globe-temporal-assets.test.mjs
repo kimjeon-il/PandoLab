@@ -2,7 +2,7 @@ import {createMapRecordRecipe} from '../../../scripts/lib/map-build-recipes.mjs'
 import {globeHistoryMonths} from '../../../scripts/lib/globe-history-months.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gunzipSync } from 'node:zlib';
+import { deflateSync, gunzipSync } from 'node:zlib';
 import { decodeGlobeMesh, globeTerritoryKey } from '../../../src/rendering/globe-mesh.js';
 import { combineGlobeCountryMeshes } from '../../../scripts/lib/globe-packet-geometry.mjs';
 import { globeVector } from '../../../src/rendering/globe-camera.js';
@@ -17,6 +17,74 @@ import { createMapBuildReuse } from '../../../scripts/lib/map-build-reuse.mjs';
 function fixtureHash(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
+
+test('dated face transfer reuses GPU geometry and changes the owner picked at the same point',async()=>{
+  const {readGlobeFaces,createFaceTiers}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {resolveGlobeFacePaint}=await import('../../../src/rendering/globe-face-ownership.js');
+  const {buildGlobeSpatialIndex}=await import('../../../src/rendering/globe-spatial-partition.js');
+  const {pickGlobeSlotsCooperative}=await import('../../../src/rendering/globe-picking.js');
+  const blobs=new Map();
+  const chunks={};
+  const add=(kind,rows)=>{
+    const file=kind+'/00000.json',bytes=Buffer.from(JSON.stringify(rows));
+    blobs.set(file,bytes);
+    chunks[kind]=[{file,sha256:fixtureHash(bytes),count:rows.length}];
+  };
+  add('owner',[[1,'1945-01-01','1946-04-06','["P"]'],[1,'1946-04-07','1990-12-31','["P","A"]'],
+    [2,'1945-01-01','1990-12-31','["P"]']]);
+  const path=[[20,54],[21,54],[21,55],[20,55],[20,54]];
+  const tiny=[[1,1],['100000000000000000001/100000000000000000000',1],[1,2],[1,1]];
+  add('arc',[path,tiny].map((ring,i)=>[i+1,i+1,0,deflateSync(JSON.stringify(ring)).toString('base64')]));
+  blobs.set('manifest.json',JSON.stringify({schemaVersion:1,parent:'P',chunks,variants:null}));
+  const data=readGlobeFaces(file=>blobs.get(file),'');
+  const asset={id:'republic',version:1};
+  const tiers=createFaceTiers(data,[{objectRef:{domain:'territorial',id:'A'},geometryRef:asset,
+    validFrom:'1946-04-07',validTo:'1990-12-31'}]);
+  assert.equal(tiers({id:'P',asset}),null);
+  assert.equal(tiers({id:'A',asset:{...asset,version:2}}),null);
+  const republic=tiers({id:'A',asset});
+  assert.equal(republic.length,3);
+  assert.deepEqual(republic[0].vertices,data.feature(1,'1946-04-07').geometry.vertices);
+  const {packets,histories,collapsedByLod}=await data.prepare([2,1],'1946-04-06');
+  assert.deepEqual(collapsedByLod,[[2],[2],[2]]);
+  assert.equal((await data.prepare([1,2],'1946-04-07')).packets,packets);
+  const palette=new Map([['P',{visible:true,color:'#ff0000'}],['A',{visible:true,color:'#0000ff'}]]);
+  const first=resolveGlobeFacePaint(histories,'1946-04-06',palette);
+  const next=resolveGlobeFacePaint(histories,'1946-04-07',palette,first);
+  assert.deepEqual(next.changes,[[0,palette.get('A')]]);
+  assert.deepEqual(resolveGlobeFacePaint(histories,'1946-04-08',palette,next).changes,[]);
+  const point=globeVector([20.51,54.71]);
+  const ray={origin:point.map(x=>2*x),direction:point.map(x=>-x),start:0,end:2};
+  for(const packet of packets){
+    const mesh=decodeGlobeMesh(packet);
+    const slots=await pickGlobeSlotsCooperative(mesh,buildGlobeSpatialIndex(mesh),ray);
+    assert.deepEqual(slots.map(slot=>first.owners[slot]),['P']);
+    assert.deepEqual(slots.map(slot=>next.owners[slot]),['A']);
+  }
+});
+
+test('territorial face keeps rational junctions, holes and touching islands before display rounding',async()=>{
+  const {triangulateFace,refineFaceMesh}=await import('../../../scripts/lib/globe-face-triangulation.mjs');
+  const path=points=>points.map(xy=>({raw:xy,xy}));
+  const shell=path([[0,0],[4,0],[4,4],[0,4],[0,0]]);
+  const hole=path([[1,1],[1,3],[3,3],[3,1],[1,1]]);
+  const island=path([[4,4],[5,4],[4,5],[4,4]]);
+  const face=triangulateFace([hole,island,shell],1);
+  for(const {vertices:v,indices:t} of [face,refineFaceMesh(face,.499)]){
+    let area=0;
+    for(let i=0;i<t.length;i+=3){
+      const a=2*t[i],b=2*t[i+1],c=2*t[i+2];
+      const cross=(v[b]-v[a])*(v[c+1]-v[a+1])-(v[c]-v[a])*(v[b+1]-v[a+1]);
+      assert.ok(cross>0);
+      area+=cross/2;
+    }
+    assert.equal(area,12.5);
+  }
+  const thin=path([[1,1],[1,1],[1,2],[1,1]]);
+  thin[1].raw=['100000000000000000001/100000000000000000000',1];
+  assert.equal(triangulateFace([thin],2).indices.length,3);
+  assert.throws(()=>triangulateFace([shell.slice(1)],3),/Open boundary/);
+});
 
 function fixturePolygon(left, bottom, width = 1) {
   return { type: 'Polygon', coordinates: [[

@@ -235,7 +235,8 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    const {buildGlobePreviewAssets}=await import('./globe-preview-assets.mjs');
    const hydroPath=resource('lakes'),hydro=metadata[hydroPath];
    const hydroContainer=hydroPath.slice(0,hydroPath.lastIndexOf('/')+1)+hydro.container.url;
-   const baseInputs=mapReuse&&[
+   const faceEdition=Array.from(dataPaths??[]).includes('assets/data/builtin-world/generated/v1/faces/soviet-union/manifest.json');
+   const baseInputs=mapReuse&&[faceEdition,
     projectId,territorialPath,territoryKey,hash(JSON.stringify([physicalCatalog.asset,physicalCatalog.modernCoast,physicalCatalog.neutralLandPeriods])),projectCatalogs.preparedMeshes.sha256,
     month,Boolean(selection?.include),worldBuildKey??null,
    ];
@@ -250,7 +251,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
        }
      }
    }
-   const globe=await buildGlobePreviewAssets({progress,development:cache?.onDemand?{project:projectId,...request&&{startup:request.startups[projectId],target:request.month}}:null,territorial:viewIndex,physical:physicalCatalog,regional:Boolean(selection?.include),worldGlobe,
+   const globe=await buildGlobePreviewAssets({faceEdition,progress,development:cache?.onDemand?{project:projectId,...request&&{startup:request.startups[projectId],target:request.month}}:null,territorial:viewIndex,physical:physicalCatalog,regional:Boolean(selection?.include),worldGlobe,
     prepared:metadata[resource('preparedMeshes')],hydro,hydroPath,
     month,readPinnedData:scopedRead,readPinnedDataBatch:scopedBatch,boundaryIdentity,computeLabelAnchor,readGeometryAssets,
     geometryCache:mapReuse&&!cache&&{store:mapReuse,identity:file=>{

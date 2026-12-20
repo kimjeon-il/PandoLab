@@ -1,3 +1,4 @@
+import {createFaceTiers,readGlobeFaces} from './globe-territorial-faces.mjs';
 import {countryLabelMetadata,historicalCountryDescriptor} from './globe-country-assets.mjs';
 import {prepareAlignedGlobeLand} from './globe-land-alignment.mjs';
 import {createHash} from 'node:crypto';
@@ -28,7 +29,7 @@ function buildGraticule(){
   return encodeGlobeStrokes(coordinates);
 }
 
-export async function prepareGlobeTerritory({territorial,physical,month,development,startup,dated,regional,sharedLand,readGeometryAssets,geometryCache,reuse,progress,source,physicalChunks,pinnedDependency,preparedMeshSpec,meshInputIdentity,readCountryMeshInputs,meshTiers,retainCountryMeshes,emit,emitMeshChunks,rememberChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies}) {
+export async function prepareGlobeTerritory({faceEdition,readPinnedData,territorial,physical,month,development,startup,dated,regional,sharedLand,readGeometryAssets,geometryCache,reuse,progress,source,physicalChunks,pinnedDependency,preparedMeshSpec,meshInputIdentity,readCountryMeshInputs,meshTiers,retainCountryMeshes,emit,emitMeshChunks,rememberChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies}) {
   // A single dated view can share all bound packets, even after a name
   // change or when another month selects exactly the same topology.
   const administrations=new Set(territorial.readIndex.identities.filter(row=>
@@ -154,14 +155,23 @@ export async function prepareGlobeTerritory({territorial,physical,month,developm
       coastSlots.set(group.hash,ref);
       return ref;
     });
+    const faceTiers=faceEdition&&(!development||dated)&&read.records.geometryBindings.some(
+      row=>row.objectRef.id==='state:soviet-union')
+      ?createFaceTiers(readGlobeFaces(readPinnedData),read.records.geometryBindings):null;
     if(dated){
       const reserved=new Map([...startup.base,...historyKeys].map((key,i)=>[key,i]));
       const active=baseKeys.map(key=>reserved.get(key));
       if(active.some(slot=>slot===undefined))throw Error('Unreserved development territory');
       const changed=features.flatMap((feature,i)=>active[i]>=startup.base.length?[i]:[]);
-      const historicalCountries=[],rows=changed.map(i=>features[i]);
+      const historicalCountries=[],pending=[];
+      for(const j of changed){
+        const tiers=faceTiers?.(features[j]),slot=active[j];
+        if(tiers)historicalCountries.push({...historicalCountryDescriptor(tiers,slot,labels[j],features[j].id,lodChunks,emitMeshChunks),slot});
+        else pending.push(j);
+      }
+      const rows=pending.map(i=>features[i]);
       await meshTiers(rows,readCountryMeshInputs(rows),(tiers,i)=>{
-        const j=changed[i],slot=active[j];
+        const j=pending[i],slot=active[j];
         historicalCountries.push({...historicalCountryDescriptor(tiers,slot,labels[j],features[j].id,lodChunks,emitMeshChunks),slot});
       });
       const bound=await singleViewBorders(featureBySlot,baseGroups,baseRoots);
@@ -175,6 +185,11 @@ export async function prepareGlobeTerritory({territorial,physical,month,developm
     const missing=[],indices=[],sliceKeys=[];
     versionFeatures.forEach(({id,asset,geometry},index)=>{
       const slot=countrySlots.length+index;
+      const tiers=faceTiers?.(versionFeatures[index]);
+      if(tiers){
+        historicalCountries[index]=historicalCountryDescriptor(tiers,slot,labels[slot],id,lodChunks,emitMeshChunks);
+        return;
+      }
       const spec=preparedMeshSpec(geometry);
       const key=reuse&&[id,asset.id,asset.version,asset.contentSha256,labels[slot],meshInputIdentity(spec)];
       const hit=reuse?.get('historical-country',key);
