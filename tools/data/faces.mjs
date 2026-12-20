@@ -29,7 +29,9 @@ if(['inventory','status'].includes(action)){
   process.exit(0);
 }
 if(!['verify','conflicts','migrate'].includes(action)||!ids.length)throw Error('Expected verify|conflicts|migrate OWNER ...');
-const selected=legacy.filter(r=>ids.includes(r.objectRef.id)&&(!process.env.FACES_HISTORY_ONLY||r.validTo));
+const scope=process.env.FACES_SCOPE??'all';
+if(!['all','modern','history'].includes(scope))throw Error('Expected FACES_SCOPE=all|modern|history');
+const selected=legacy.filter(r=>ids.includes(r.objectRef.id)&&(scope==='all'||(scope==='history')===!!r.validTo));
 if(ids.some(id=>!selected.some(r=>r.objectRef.id===id)))throw Error('Unknown or converted owner');
 const archive=show('archive/index.json').files;
 const assets=new Map(index.geometryAssets.map(a=>[JSON.stringify([a.id,a.version]),a]));
