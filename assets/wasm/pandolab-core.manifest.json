@@ -1,7 +1,7 @@
 {
   "schema": "pandolab-core-wasm",
   "abiVersion": 1,
-  "sourceSha256": "596a815d0df9d8a6acebca8006f86bcbc71e856555ad6414b6a47fb40436a59c",
+  "sourceSha256": "234c7e49bb91afb01df52995725b152ad8ec6d55dcbfbe38c35c7ff93826a139",
   "compiler": {
     "name": "emscripten",
     "version": "6.0.3"
@@ -29,7 +29,7 @@
     },
     {
       "path": "src/data/native/include/pandolab/projectcodec.h",
-      "sha256": "61dac7ccb0b3de9344448ac23b20e4209a372f140dcb8a99e70591cc2700057c"
+      "sha256": "b9f2f015efc8a919ebe0cce0a6823572a001552e0804bbda27abcf00a1135538"
     },
     {
       "path": "src/data/native/include/pandolab/referenceimage.h",
@@ -65,7 +65,7 @@
     },
     {
       "path": "src/data/native/src/projectcodec-write.cpp",
-      "sha256": "15832bfd05ec0a6a51f779bb921c87e6fb58b3ca21a65479cdc57a23788ee2c3"
+      "sha256": "d1a2f84dbab954761805dc841c61eb504e3b9e42b8cd8aab697abf05ec6f844c"
     },
     {
       "path": "src/data/native/src/projectcodec.cpp",
@@ -157,7 +157,7 @@
     },
     {
       "path": "src/document/native/src/document-session.cpp",
-      "sha256": "e025d3ea692a520c99bb787ede8bcd4ef9a6a7b6471cd22bf0dda83e3ed0faeb"
+      "sha256": "bb916050bd38a331c90ee522dd6f8956214164b66719ef0965abfb46af517f24"
     },
     {
       "path": "src/document/native/src/document.cpp",
@@ -419,7 +419,7 @@
     },
     "wasm": {
       "file": "pandolab-core.wasm",
-      "sha256": "95fefcd9fe8133574de436533cf5c0a9c6990b216d6c7f1db01419d741721c50"
+      "sha256": "597ddf9be14f2298f376295e5f407d6161fd0377deddd2a998ab46d8d4bd2cf6"
     }
   }
 }
