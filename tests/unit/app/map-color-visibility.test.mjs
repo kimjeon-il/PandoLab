@@ -74,6 +74,12 @@ test('color visibility changes presentation only, preserving territorial colors,
  state.timelineCursor='1917-04';paint.markCountrySlot(0);
  assert.deepEqual(resolved(),{color:projectColor,visible:true,highlight:null});
  assert.ok(dated.has(0)&&!paint.occupationSlots().has(0));
+ entity.properties.metadata.occupationHistory[0].validTo=null;
+ paint.markCountrySlot(0);
+ assert.equal(resolved().stripeColor,'#525252');
+ assert.equal(resolved().color,'#7488a1');
+ state.timelineCursor='1917-02';paint.markCountrySlot(0);
+ assert.deepEqual(resolved(),{color:projectColor,visible:true,highlight:null});
  paint.dispose();
 });
 

@@ -10,7 +10,7 @@ export function controlAt(metadata, month) {
 export function occupationAt(metadata,month) {
   if (!metadata?.occupationHistory?.length||!month)return null;
   const date=/^\d{4}-\d{2}$/.test(month)?temporalMonthEnd(month).canonical:month;
-  return metadata.occupationHistory.find(row=>row.validFrom<=date&&date<=row.validTo)??null;
+  return metadata.occupationHistory.find(row=>row.validFrom<=date&&(row.validTo===null||date<=row.validTo))??null;
 }
 
 // A child's free-text relationship label is source metadata, not a second parent graph.
@@ -62,10 +62,11 @@ export function normalizeAffiliationMetadata(raw = {}) {
     if (!Array.isArray(rows))throw new TypeError('Invalid occupation history');
     for (const [index,row] of rows.entries()) {
       if (!['wartime','postwar','transition'].includes(row.phase)||!row.sourceId||!row.kind||
-          !row.validFrom||!row.validTo||row.validFrom>row.validTo||
+          !row.validFrom||!(row.validTo===null||(typeof row.validTo==='string'&&row.validFrom<=row.validTo))||
           (row.phase!=='transition'&&(!row.occupierId||!row.occupier?.name))||
           (row.phase==='wartime'&&(!row.territorialOwnerId||!row.owner?.name||!row.referenceDate))||
-          rows.slice(0,index).some(other=>other.validFrom<=row.validTo&&other.validTo>=row.validFrom))
+          rows.slice(0,index).some(other=>(row.validTo===null||other.validFrom<=row.validTo)&&
+            (other.validTo===null||other.validTo>=row.validFrom)))
         throw new Error('Invalid occupation interval or administration');
     }
   }
