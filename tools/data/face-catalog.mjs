@@ -10,6 +10,7 @@ import {createBuiltinGeometryReader,sameBuiltinGeometryCoordinates} from './buil
 import {factorBuiltinBoundaryArcs} from './builtin-boundary-arc-storage.mjs';
 import {packLibraryGzip} from './library-archive.mjs';
 import {modernShapes} from './modern-boundary-freeze.mjs';
+import {exactBoundaryPartition} from './face-parity.mjs';
 
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const key=r=>JSON.stringify([r.id,r.version]);
@@ -86,10 +87,11 @@ export function buildFaceCatalog(data,read){
         const shape=outline({faces,day:from});
         if(to===lastDay){
           // Keep the export's original winding, start point and byte digest.
-          // Never reuse it if subdivision added, removed or moved a vertex.
+          // New topology junctions must partition the exact original edges.
           const current=bindings.find(row=>!row.validTo);
           const asset=current&&prior.get(key(current.geometryRef));
-          if(!asset||!sameBuiltinGeometryCoordinates(JSON.parse(decode(asset)),shape.geometry))
+          const source=asset&&JSON.parse(decode(asset));
+          if(!source||(!sameBuiltinGeometryCoordinates(source,shape.geometry)&&!exactBoundaryPartition(source,data,faces,from)))
             throw Error('Modern boundary requires review '+entry.entityId);
           const recipe={...asset,...ref};
           index.geometryAssets.push(recipe);

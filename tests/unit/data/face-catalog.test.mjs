@@ -2,6 +2,19 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {facePeriods,splitFaceBinding} from '../../../scripts/lib/globe-face-periods.mjs';
 import {assertFaceBindingsPreserved} from '../../../tools/data/builtin-country-bytes.mjs';
+import {exactBoundaryPartition} from '../../../tools/data/face-parity.mjs';
+
+test('only exact subdivisions preserve a frozen modern boundary',()=>{
+  const ring=[[0,0],[1,1],[1,2],[0,0]];
+  const check=path=>exactBoundaryPartition({type:'Polygon',coordinates:[ring]},{
+    sides:new Map([[1,[1]]]),arcs:new Map([[1,{left:1,right:0}]]),
+    arcPath:()=>path.map(raw=>({raw})),
+  },[1],'2026-01-01');
+  assert.equal(check([ring[0],['1/3','1/3'],...ring.slice(1)].reverse()),true);
+  assert.equal(check([ring[0],['1/3','3333333333333333/10000000000000000'],...ring.slice(1)]),false);
+  assert.equal(check([ring[0],[2,2],...ring.slice(1)]),false);
+  assert.equal(check(ring.slice(1)),false);
+});
 
 test('world ownership preserves month precision and open-ended modern intervals',()=>{
   const data={worldFaces:new Set([9]),owners:new Map([[9,[{from:'1820-09-01',to:'9999-12-31',ids:['MNE']}]]]),

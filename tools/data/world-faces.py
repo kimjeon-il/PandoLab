@@ -45,10 +45,15 @@ def split_segments(masks):
     # project to the same double; retain rational positions until display.
     lines = list(masks)
     tree = sh.STRtree(sh.linestrings(lines))
-    left, right = tree.query(tree.geometries)
+    def candidates():
+        for start in range(0, len(lines), 8192):
+            left, right = tree.query(tree.geometries[start:start+8192])
+            left += start
+            use = left < right
+            yield from zip(left[use].tolist(), right[use].tolist())
     cuts = defaultdict(set)
-    exact = lru_cache(None)(rational)
-    for i, j in zip(left[left<right].tolist(), right[left<right].tolist()):
+    exact = lru_cache(65536)(rational)
+    for i, j in candidates():
         a,b = lines[i]
         c,d = lines[j]
         if a == d or b == c:
@@ -246,11 +251,11 @@ def intervals(history, parents):
         yield day, end, chain if valid else None, active
 
 
-def compile_faces(rows):
+def compile_faces(rows, geometries):
     parents = defaultdict(set)
     for row in rows:
         parents[row['owner']].update(map(tuple, row['parents']))
-    edges, masks = subdivision([r['geometry'] for r in rows])
+    edges, masks = subdivision(geometries)
     offset = 1000000000
     ids = {f: offset+f if mask else 0 for f, mask in masks.items()}
     owners, conflicts = [], []
@@ -271,4 +276,9 @@ def compile_faces(rows):
     return dict(owner=owners, arc=arcs, conflicts=conflicts)
 
 
-json.dump(compile_faces(json.load(sys.stdin)), sys.stdout, separators=(',', ':'))
+if __name__ == '__main__':
+    rows = json.loads(sys.stdin.buffer.readline())
+    def geometries():
+        for row in rows:
+            yield json.loads(sys.stdin.buffer.read(row['bytes']))
+    json.dump(compile_faces(rows, geometries()), sys.stdout, separators=(',', ':'))

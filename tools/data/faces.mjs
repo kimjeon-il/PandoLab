@@ -1,4 +1,6 @@
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {existsSync,readFileSync,mkdirSync,writeFileSync,renameSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {libraryConfig,librarySharedCheckout,decodeArchiveEntries} from './library-context.mjs';
@@ -28,7 +30,7 @@ if(['inventory','status'].includes(action)){
   console.log(inventory);
   process.exit(0);
 }
-if(!['verify','conflicts','migrate'].includes(action)||!ids.length)throw Error('Expected verify|conflicts|migrate OWNER ...');
+if(!['verify','conflicts','migrate','resume'].includes(action)||!ids.length)throw Error('Expected verify|conflicts|migrate|resume OWNER ...');
 const scope=process.env.FACES_SCOPE??'all';
 if(!['all','modern','history'].includes(scope))throw Error('Expected FACES_SCOPE=all|modern|history');
 const selected=legacy.filter(r=>ids.includes(r.objectRef.id)&&(scope==='all'||(scope==='history')===!!r.validTo));
@@ -37,13 +39,34 @@ const archive=show('archive/index.json').files;
 const assets=new Map(index.geometryAssets.map(a=>[JSON.stringify([a.id,a.version]),a]));
 const asset=r=>assets.get(JSON.stringify([r.geometryRef.id,r.geometryRef.version]));
 const entries=new Map(selected.flatMap(r=>builtinGeometryFiles(asset(r)).map(({file})=>[file,archive[dir+file]])));
-const bytes=decodeArchiveEntries(shared,entries,base,{fetch:true});
-const decode=createBuiltinGeometryReader(file=>bytes.get(file));
 const input=selected.map(r=>({owner:r.objectRef.id,from:startDay(r.validFrom),to:r.validTo??lastDay,
   parents:index.readIndex.records.parentRelations.filter(p=>p.objectRef.id===r.objectRef.id&&p.parentId)
-    .map(p=>[startDay(p.validFrom),p.validTo??lastDay,p.parentId]),geometry:JSON.parse(decode(asset(r)))}));
+    .map(p=>[startDay(p.validFrom),p.validTo??lastDay,p.parentId]),bytes:asset(r).decodedBytes,digest:asset(r).contentSha256}));
 const python=process.env.PYTHON||'python';
-const output=JSON.parse(execFileSync(python,[fileURLToPath(new URL('./world-faces.py',import.meta.url))],{input:JSON.stringify(input),maxBuffer:512<<20}));
+const kernel=fileURLToPath(new URL('./world-faces.py',import.meta.url));
+const key=createHash('sha256').update(readFileSync(kernel)).update(JSON.stringify(input)).digest('hex');
+const folder='.library-data/face-cache',checkpoint=folder+'/'+key+'.json';
+async function compile(){
+  if(existsSync(checkpoint))return JSON.parse(readFileSync(checkpoint));
+  const bytes=decodeArchiveEntries(shared,entries,base,{fetch:true});
+  const decode=createBuiltinGeometryReader(file=>bytes.get(file));
+  const child=spawn(python,[kernel],{stdio:['pipe','pipe','inherit'],windowsHide:true});
+  const done=once(child,'close'),parts=[];
+  child.stdout.on('data',part=>parts.push(part));
+  child.stdin.on('error',()=>child.kill());
+  try{
+    child.stdin.write(JSON.stringify(input)+'\n');
+    for(const row of selected)if(!child.stdin.write(decode(asset(row))))await once(child.stdin,'drain');
+    child.stdin.end();
+    if((await done)[0]!==0)throw Error('Face subdivision failed');
+  }finally{if(child.exitCode===null)child.kill();}
+  const raw=Buffer.concat(parts),result=JSON.parse(raw);
+  mkdirSync(folder,{recursive:true});
+  writeFileSync(checkpoint+'.'+process.pid,raw);
+  renameSync(checkpoint+'.'+process.pid,checkpoint);
+  return result;
+}
+const output=await compile();
 if(output.conflicts.length){
   console.log(JSON.stringify({base,conflicts:output.conflicts}));
   process.exitCode=2;
@@ -88,7 +111,7 @@ else{
   }
   for(const id of new Set(output.owner.map(row=>row[0])))data.feature(id,data.owners.get(id)[0].from).geometry;
   console.log({base,ids,bindings:input.length,faces:data.owners.size,arcs:data.arcs.size});
-  if(action==='migrate'){
+  if(action==='migrate'||action==='resume'){
 
     const {prepareFaceEdition}=await import('./library-store.mjs');
     const result=await prepareFaceEdition({base,files});
