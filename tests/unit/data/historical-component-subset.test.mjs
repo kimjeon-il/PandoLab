@@ -2,8 +2,29 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {test} from 'node:test';
 import {gzipSync} from 'node:zlib';
-import {applyHistoricalLsibDisplay} from '../../../tools/build/reviewed-border-edition.mjs';
+import {applyHistoricalLsibDisplay,extendReviewedDisplayStart} from '../../../tools/build/reviewed-border-edition.mjs';
 import {assertHistoricalDisplayChanges,assertHistoricalCompiledChanges,historicalComponentSubset,historicalLsibDisplayEvidencePath} from '../../../tools/gis/historical-display-review.mjs';
+
+test('a reviewed earlier opening moves the first compiled period and its selection coverage together',()=>{
+ const entityId='state:example',validFrom='1840-01-01',priorStart='1850-01-01';
+ const period={validFrom:priorStart,validTo:'1860-12-31'};
+ const binding={...period,objectRef:{id:entityId},sourceVersionId:'v',geometryRef:{id:'g',version:1}};
+ const entry={entityId,sha256:'a'.repeat(64),coverage:[{...period}]};
+ const review={entityId,validFrom,priorStart,descriptorSha256:entry.sha256,sources:['https://one.example','https://two.example']};
+ const historicalTimeline={entityId,lifetime:{...period},geometryBindings:[{...binding}],geometryVersions:[{versionId:'v',...period}]};
+ const country={entityId,identity:{properties:{metadata:{referenceDate:priorStart,historicalTimeline}}},
+  sourceBindings:[{...binding}],timelineRecords:{lifetimes:[{...period}],propertyBindings:[{property:'name',...period}],
+   parentRelations:[{parentId:'',...period}],geometryBindings:[{...binding}]}};
+ for(const update of [{validFrom:priorStart},{descriptorSha256:'b'.repeat(64)},{sources:review.sources.slice(0,1)}])
+  assert.throws(()=>extendReviewedDisplayStart(country,entry,{...review,...update}),/invalid historical display opening/);
+ extendReviewedDisplayStart(country,entry,review);
+ for(const rows of [entry.coverage,country.sourceBindings,historicalTimeline.geometryBindings,historicalTimeline.geometryVersions,
+   [historicalTimeline.lifetime],...Object.values(country.timelineRecords)]){
+  assert.equal(rows[0].validFrom,validFrom);
+  assert.equal(rows[0].validTo,period.validTo);
+ }
+ assert.equal(country.identity.properties.metadata.referenceDate,validFrom);
+});
 
 test('a dated subset must reconstruct its reviewed donor including omitted islands and holes',()=>{
  const hash=b=>createHash('sha256').update(b).digest('hex');

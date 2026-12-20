@@ -1,3 +1,5 @@
+import {applyPhysicalLandPatch} from '../../src/data/physical-land-patch.js';
+import {decodePolygonBlock,encodePolygonBlock} from '../../src/data/polygon-coordinate-block.js';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {coordinateBounds} from '../../src/geometry/coordinate-bounds.js';
@@ -1666,6 +1668,65 @@ export function buildReviewedBorderBatch({entityIds,receipts,readBaseline,...opt
 
 // A dated display can coalesce adjacent periods. Every original source interval
 // must still be covered and every encoded coordinate must survive arc factoring.
+// Dated inland water and its dry-land masks must travel with the reviewed
+// country edition. Other lakes can reference the same replacement patch.
+function addReviewedWater(files,review,readBaseline,checked){
+ const path='assets/data/physical-land/v1/manifest.json',data=readBaseline(path);
+ if(digest(data)!==review.manifestSha256||!review.bindings.length)fail('stale or empty water review');
+ const manifest=JSON.parse(data),catalog=manifest.waterObjects;
+ const key=r=>JSON.stringify([r.id,r.version]);
+ const geometries=new Map(catalog.geometries.map(g=>[key(g.geometryRef),g]));
+ const updates=new Map(),land=new Map();
+ let base;
+ for(const change of review.bindings){
+  const binding=catalog.timelineRecords.geometryBindings.find(b=>b.id===change.id);
+  if(!binding||binding.objectRef.id!==review.objectId||binding.validFrom!==change.from||binding.validTo!==change.to)
+   fail('water period '+change.id);
+  const prior=key(binding.geometryRef),row=geometries.get(prior);
+  if(!row||updates.has(prior)||row.asset.sha256!==change.previous||
+     catalog.timelineRecords.geometryBindings.some(b=>b!==binding&&key(b.geometryRef)===prior))
+   fail('water preimage or shared version '+change.id);
+  const packed=checked(change.geometry),raw=gunzipSync(packed),geometry=decodePolygonBlock(raw);
+  if(!equal(geometry,decodePolygonBlock(encodePolygonBlock(geometry))))fail('water coordinate round trip');
+  const sha256=digest(packed),url=path.slice(0,path.lastIndexOf('/')+1)+'water-sha256-'+sha256+'.bin.gz';
+  const ref={id:binding.geometryRef.id,version:binding.geometryRef.version+1};
+  if(geometries.has(key(ref))||!change.provenance?.method)fail('water version or provenance');
+  updates.set(prior,ref);
+  row.asset={url,encoding:'gzip',sha256,compressedBytes:packed.length,decodedBytes:raw.length};
+  files.set(url,packed);
+  row.coastlineProvenance={...row.coastlineProvenance,displayGeneralization:change.provenance};
+  if(!change.land)continue;
+  const spec=row.land,old=spec.replacement?.sha256;
+  if(!old||old!==change.land.previous||spec.base.sha256!==manifest.asset.sha256)fail('land patch preimage');
+  const bytes=checked(change.land.patch),decoded=gunzipSync(bytes),patch=JSON.parse(decoded);
+  if(!base){
+   const source=readBaseline(manifest.asset.url);
+   if(digest(source)!==manifest.asset.sha256)fail('land baseline');
+   base=decodePolygonBlock(gunzipSync(source));
+  }
+  if(patch.validFrom!==change.from||patch.validTo!==change.to||
+     digest(JSON.stringify(base))!==patch.baseContentSha256)fail('land patch dates or base');
+  const result=Buffer.from(JSON.stringify(applyPhysicalLandPatch(base,patch)));
+  if(digest(result)!==patch.resultContentSha256)fail('land patch reconstruction');
+  const content=gzipSync(result,{level:1}),hash=digest(content);
+  const replacement={...spec.replacement,sha256:digest(bytes),compressedBytes:bytes.length,decodedBytes:decoded.length};
+  replacement.url=spec.replacement.url.replace(old,replacement.sha256);
+  if(replacement.url===spec.replacement.url||land.has(old))fail('duplicate or immutable land patch');
+  files.set(replacement.url,bytes);
+  land.set(old,{...spec,replacement,contentSha256:patch.resultContentSha256,
+   url:spec.url.replace(spec.sha256,hash),sha256:hash,compressedBytes:content.length,decodedBytes:result.length});
+ }
+ const replace=spec=>land.get(spec.replacement?.sha256)??spec;
+ for(const row of catalog.geometries){
+  row.geometryRef=updates.get(key(row.geometryRef))??row.geometryRef;
+  row.land=replace(row.land);
+ }
+ for(const binding of catalog.timelineRecords.geometryBindings)
+  binding.geometryRef=updates.get(key(binding.geometryRef))??binding.geometryRef;
+ for(const period of manifest.neutralLandPeriods)period.asset=replace(period.asset);
+ files.set(path,Buffer.from(JSON.stringify(manifest)+'\n'));
+}
+
 // Advance the shared opening of a compiled historical owner. An earlier
 // independent interval has its own parent record before later dependencies.
 export function extendReviewedDisplayStart(country,entry,review){
@@ -1781,7 +1842,9 @@ export function buildJointDisplayEdition({baseline,countries,readBaseline,receip
   if(!equal(restored.timelineRecords,country.timelineRecords)||!equal(restored.sourceBindings,country.sourceBindings)||
      !equal(restored.geometries,country.geometries))fail('joint arc round trip '+entry.entityId);
  }
- return issue({baseline,files:new Map([...files].map(([path,b])=>[directory+path,b])),reports:{},
+ const output=new Map([...files].map(([path,b])=>[directory+path,b]));
+ if(proof.water)addReviewedWater(output,JSON.parse(checked(proof.water)),readBaseline,checked);
+ return issue({baseline,files:output,reports:{},
   plan:{kind:'joint-display',changes,owners:selected.size,records:proof.records.length}});
 }
 

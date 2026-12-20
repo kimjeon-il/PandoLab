@@ -15,10 +15,10 @@ import {territorialIndexEntry} from '../gis/territorial-index-entry.js';
 import {INDEPENDENT_WORLD_RETIREMENT_IDS,MINOR_OUTLYING_ISLAND_FEATURE_IDS} from '../../src/data/world-bundle-manifest.js';
 import {buildCurrentWorld,indexedTerritorialWorldView} from "../data/territorial-current-world.mjs";
 import {addBuiltinWorldFormalName,applyBuiltinAffiliation,compileBuiltinWorldCatalog,compileBuiltinWorldColorBindings,readBuiltinWorldFormalNames,replaceBuiltinWorldCountryNames} from "./builtin-world-compiler.mjs";
-import {sameBuiltinGeometryCoordinates} from '../data/builtin-geometry-bytes.mjs';
 import {builtinSubunitId} from "../../src/document/territorial-display-identity.js";
 import {loadBuiltinDisplayPolicy,validateBuiltinDisplayPolicy} from "../gis/builtin-display-policy.mjs";
 import {encodeBuiltinCountries,finalizeBuiltinWorldFiles,readBuiltinCountryStoredBytes,readBuiltinCountry} from "../data/builtin-country-bytes.mjs";
+import {sameBuiltinGeometryCoordinates} from '../data/builtin-geometry-bytes.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {readProjectGenerationContext} from './project-generation-context.mjs';
 import {assertTerritorialRetirement,assertBuiltinRetirement,assertNoRetiredReferences,readRetirementReceipt,planTerritorialRetirement,mixedRetirementPublicationPlan,existingColombiaRetirementPublicationPlan,verifiedMixedCurrentWorld} from '../gis/territorial-retirement.mjs';
@@ -918,7 +918,9 @@ export function buildMinorOutlyingIslandPublication({plan,previousSourceIndex,po
  const subunits=codes.map(sourceCountryId=>({sourceCountryId,parentId:'USA'}));
  const displayPolicy=validateBuiltinDisplayPolicy({...plan.displayPolicy,subunits:[...plan.displayPolicy.subunits,...subunits]});
  const compiled=compileBuiltinWorldCatalog({entities:[usa,...entities],view:localView,
-  policy:{...policy,replacements:[],parentRelations:[]},displayPolicy:{...displayPolicy,subunits,territoryMerges:[]}});
+  policy:{...policy,replacements:[],parentRelations:[]},displayPolicy:{...displayPolicy,subunits,territoryMerges:[],
+    controlColors:(displayPolicy.controlColors??[]).map(rule=>({...rule,
+      periods:rule.periods.filter(period=>localSourceIds.has(period.entityId))})).filter(rule=>rule.periods.length)}});
  const expectedIds=codes.map(builtinSubunitId),countries=compiled.countries.filter(c=>expectedIds.includes(c.entityId));
  const replacements=buildCurrentWorld({entities,view:{...view,selections}}).features;
  for(const feature of replacements){
