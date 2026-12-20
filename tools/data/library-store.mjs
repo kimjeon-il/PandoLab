@@ -652,10 +652,20 @@ export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(
   const {buildFaceCatalog}=await import('./face-catalog.mjs');
   return withReviewPreparationLock(root,()=>storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
     sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
-    removalReceipts,prepare:read=>{
+    removalReceipts,prepare:(read,readMany)=>{
       const world=changed.has(builtinDirectory+'faces/world/manifest.json');
       const data=world?readGlobeFaces(path=>changed.get(path)??read(path),builtinDirectory+'faces/world/'):readGlobeFaces(read);
-      const result=buildFaceCatalog(data,file=>read(builtinDirectory+file));
+      const bytes=read(builtinIndexPath),index=JSON.parse(bytes);
+      const owners=new Set();
+      for(const history of data.owners.values())for(const row of history)for(const id of row.ids)owners.add(id);
+      const entries=index.entities.filter(e=>owners.has(e.entityId));
+      const current=new Set(index.readIndex.records.geometryBindings.filter(r=>!r.validTo&&owners.has(r.objectRef.id)
+        &&!r.geometryRef.id.startsWith('territorial-face:')).map(r=>r.geometryRef.id));
+      const specs=[...entries.flatMap(builtinCountryFileSpecs),
+        ...world?index.geometryAssets.filter(a=>current.has(a.id)).flatMap(builtinGeometryFiles):[]];
+      const batch=readMany([...new Set(specs.map(s=>builtinDirectory+s.file))]);
+      batch.set(builtinIndexPath,bytes);
+      const result=buildFaceCatalog(data,file=>batch.get(builtinDirectory+file)??read(builtinDirectory+file));
       for(const [file,bytes] of result.files)changed.set(builtinDirectory+file,bytes);
       for(const spec of result.removed){
         const path=builtinDirectory+spec.file;

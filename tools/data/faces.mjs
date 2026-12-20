@@ -1,6 +1,5 @@
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {libraryConfig,librarySharedCheckout,decodeArchiveEntries} from './library-context.mjs';
 import {createBuiltinGeometryReader} from './builtin-geometry-bytes.mjs';
@@ -17,6 +16,14 @@ const index=show(dir+'index.json');
 const rows=index.readIndex.records.geometryBindings;
 const legacy=rows.filter(r=>!r.geometryRef.id.startsWith('territorial-face:'));
 const inventory={base,remaining:legacy.length,owners:new Set(legacy.map(r=>r.objectRef.id)).size,converted:rows.length-legacy.length};
+if(action==='publish'){
+  if(ids.length!==1||!/^([a-f0-9]{40})$/.test(ids[0]))throw Error('Expected one candidate revision');
+  const {facePublicationPaths,publishLibraryRuntime}=await import('./library-store.mjs');
+  const sourceRevision=ids[0],prefixes=facePublicationPaths(base,sourceRevision);
+  const result=publishLibraryRuntime({prefixes,sourceRevision,expectedRemote:base,branch:'work/active',connectViewer:true});
+  console.log({data:result.revision,app:result.viewerRevision,added:result.paths.length,removed:result.removed.length});
+  process.exit(0);
+}
 if(['inventory','status'].includes(action)){
   console.log(inventory);
   process.exit(0);
@@ -30,10 +37,11 @@ const asset=r=>assets.get(JSON.stringify([r.geometryRef.id,r.geometryRef.version
 const entries=new Map(selected.flatMap(r=>builtinGeometryFiles(asset(r)).map(({file})=>[file,archive[dir+file]])));
 const bytes=decodeArchiveEntries(shared,entries,base,{fetch:true});
 const decode=createBuiltinGeometryReader(file=>bytes.get(file));
-const input=selected.map(r=>({owner:r.objectRef.id,from:startDay(r.validFrom),to:r.validTo??lastDay,geometry:JSON.parse(decode(asset(r)))}));
+const input=selected.map(r=>({owner:r.objectRef.id,from:startDay(r.validFrom),to:r.validTo??lastDay,
+  parents:index.readIndex.records.parentRelations.filter(p=>p.objectRef.id===r.objectRef.id&&p.parentId)
+    .map(p=>[startDay(p.validFrom),p.validTo??lastDay,p.parentId]),geometry:JSON.parse(decode(asset(r)))}));
 const python=process.env.PYTHON||'python';
-const output=JSON.parse(execFileSync(python,[fileURLToPath(new URL('./world-faces.py',import.meta.url)),
-  resolve(shared,'tools/gis/borders/common')],{input:JSON.stringify(input),maxBuffer:512<<20}));
+const output=JSON.parse(execFileSync(python,[fileURLToPath(new URL('./world-faces.py',import.meta.url))],{input:JSON.stringify(input),maxBuffer:512<<20}));
 if(output.conflicts.length){
   console.log(JSON.stringify({base,conflicts:output.conflicts}));
   process.exitCode=2;
