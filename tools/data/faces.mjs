@@ -7,11 +7,12 @@ import {libraryConfig,librarySharedCheckout,decodeArchiveEntries} from './librar
 import {createBuiltinGeometryReader} from './builtin-geometry-bytes.mjs';
 import {builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
 import {readGlobeFaces,worldFaceRoot} from '../../scripts/lib/globe-territorial-faces.mjs';
-import {facePeriods,lastDay,startDay} from '../../scripts/lib/globe-face-periods.mjs';
+import {facePeriods,lastDay,startDay,uncontestedFaceIntervals} from '../../scripts/lib/globe-face-periods.mjs';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
 
 const [action,...args]=process.argv.slice(2);
-const hold=args.includes('--hold-conflicts'),ids=args.filter(id=>id!=='--hold-conflicts');
+const dates=args.includes('--hold-dates');
+const hold=dates||args.includes('--hold-conflicts'),ids=args.filter(id=>!['--hold-conflicts','--hold-dates'].includes(id));
 const shared=librarySharedCheckout(),base=libraryConfig().revision;
 const dir='assets/data/builtin-world/generated/v1/';
 const show=file=>JSON.parse(execFileSync('git',['show',base+':'+file],{cwd:shared,maxBuffer:128<<20}));
@@ -48,8 +49,9 @@ const describe=r=>({owner:r.objectRef.id,from:startDay(r.validFrom),to:r.validTo
     .map(p=>[startDay(p.validFrom),p.validTo??lastDay,p.parentId]),bytes:asset(r).decodedBytes,digest:asset(r).contentSha256});
 const python=process.env.PYTHON||'python';
 const kernel=fileURLToPath(new URL('./world-faces.py',import.meta.url));
+const cacheKey=input=>createHash('sha256').update(readFileSync(kernel)).update(JSON.stringify(input)).digest('hex');
 async function compile(selected,input){
-  const key=createHash('sha256').update(readFileSync(kernel)).update(JSON.stringify(input)).digest('hex');
+  const key=cacheKey(input);
   const folder='.library-data/face-cache',checkpoint=folder+'/'+key+'.json';
   if(existsSync(checkpoint))return JSON.parse(readFileSync(checkpoint));
   const entries=new Map(selected.flatMap(r=>builtinGeometryFiles(asset(r)).map(({file})=>[file,archive[dir+file]])));
@@ -88,7 +90,7 @@ for(const group of groups){
         if(owners.includes(r.owner)&&r.from<=to&&from<=r.to)blocked.add(i);
       });
     }
-    const report={base,scope,group,conflicts:[...summary.values()],records:[...blocked].map(i=>selected[i].id)};
+    const report={base,scope,group,subdivision:cacheKey(records),conflicts:[...summary.values()],records:[...blocked].map(i=>selected[i].id)};
     const file='.library-data/face-cache/'+createHash('sha256').update(JSON.stringify(report)).digest('hex')+'.conflicts.json';
     writeFileSync(file,JSON.stringify({...report,details:part.conflicts}));
     if(!hold||action==='conflicts'){
@@ -96,9 +98,13 @@ for(const group of groups){
     }
     for(const id of report.records)held.add(id);
     console.log({file,held:blocked.size});
-    const clean=selected.filter((_,i)=>!blocked.has(i));
+    const clean=[],retained=[];
+    for(const [i,record] of records.entries()){
+      const parts=!blocked.has(i)?[record]:dates?uncontestedFaceIntervals(record,report.conflicts):[];
+      for(const part of parts){clean.push(selected[i]);retained.push(part);}
+    }
     if(!clean.length)continue;
-    records=clean.map(describe);
+    records=retained;
     part=await compile(clean,records);
     if(part.conflicts.length)throw Error('Unresolved conflicts in retained periods');
   }

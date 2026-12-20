@@ -13,6 +13,23 @@ function before(day){
   return temporalMonthEnd(shiftTemporalMonth(day.slice(0,7),-1)).canonical;
 }
 
+// An overlap suspends only the disputed days. Preserve the original
+// binding in each gap so a reviewer can still inspect both preimages.
+export function uncontestedFaceIntervals(record,conflicts){
+  const cuts=conflicts.filter(c=>c.owners.includes(record.owner)&&
+    c.from<=record.to&&record.from<=c.to).sort((a,b)=>a.from.localeCompare(b.from));
+  let from=record.from;
+  const result=[];
+  for(const cut of cuts){
+    if(cut.to<from)continue;
+    if(from<cut.from)result.push({...record,from,to:before(cut.from)});
+    if(record.to<=cut.to)return result;
+    from=after(cut.to);
+  }
+  result.push({...record,from});
+  return result;
+}
+
 // A face binding is identified only by its members and the active arc
 // versions. Calendar boundaries and the former polygon IDs are not inputs.
 export function faceReference(data,faces,day){

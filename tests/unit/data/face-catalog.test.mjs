@@ -1,8 +1,18 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {facePeriods,splitFaceBinding} from '../../../scripts/lib/globe-face-periods.mjs';
+import {facePeriods,splitFaceBinding,uncontestedFaceIntervals} from '../../../scripts/lib/globe-face-periods.mjs';
 import {assertFaceBindingsPreserved} from '../../../tools/data/builtin-country-bytes.mjs';
 import {exactBoundaryPartition} from '../../../tools/data/face-parity.mjs';
+
+test('conflict holds merge overlapping dates and retain both uncontested intervals',()=>{
+  const row={owner:'A',from:'1944-01-01',to:'1944-03-31'};
+  const parts=uncontestedFaceIntervals(row,[
+    {owners:['B','A'],from:'1944-02-26',to:'1944-02-29'},
+    {owners:['A','C'],from:'1944-02-01',to:'1944-02-27'},
+    {owners:['B','C'],from:'1944-03-01',to:'1944-03-31'},
+  ]);
+  assert.deepEqual(parts,[{...row,to:'1944-01-31'},{...row,from:'1944-03-01'}]);
+});
 
 test('only exact subdivisions preserve a frozen modern boundary',()=>{
   const ring=[[0,0],[1,1],[1,2],[0,0]];
