@@ -235,7 +235,7 @@ test('administrative territories stay out of the world timeline and retain their
 });
 
 test('administrative contours keep the national perimeter solid and the interior dashed',async()=>{
-  const {regionalBoundaryEdges,globeBorderGroups,bindGlobeBorders,packGlobeBorders}=await import('../../scripts/lib/globe-preview-assets.mjs');
+  const {regionalBoundaryEdges,globeBorderGroups,bindGlobeBorders,packGlobeBorders}=await import('../../scripts/lib/globe-border-geometry.mjs');
   const shape=(id,ring)=>({id,geometry:{type:'Polygon',coordinates:[ring]}});
   const nation=shape('nation',[[0,0],[1,0],[2,0],[2,2],[0,2],[0,0]]);
   const child=shape('child',[[1,0],[0,0],[.5,1],[1,0]]);

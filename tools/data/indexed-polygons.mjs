@@ -6,7 +6,7 @@ import {BLOCK_POINTS,encodePointBlock,decodePointBlock,restorePointPrecision} fr
 import {encodeIndexedChunk,packIndexedChunk,readRingRecipe,restoreIndexedRings} from '../../src/rendering/indexed-polygon.js';
 import {writeMeshIndices} from '../../src/rendering/mesh-index-planes.js';
 import {encodeGlobeMesh,decodeGlobeMesh} from '../../src/rendering/globe-mesh.js';
-import {globeMeshChunks} from '../../scripts/lib/globe-preview-assets.mjs';
+import {globeMeshChunks} from '../../scripts/lib/globe-packet-geometry.mjs';
 import {GLOBE_LODS} from '../../src/rendering/globe-lod.js';
 import {builtinGeometryKey,resolveBuiltinWorldGeometry} from '../../src/data/builtin-world-catalog.js';
 import {historyGeometryBounds} from '../../src/geometry/history-preview-geometry.js';

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildGlobeSpatialIndex,prepareGlobeSpatialPacket} from '../../../src/rendering/globe-spatial-partition.js';
-import { combineGlobeCountryMeshes } from '../../../scripts/lib/globe-preview-assets.mjs';
+import { combineGlobeCountryMeshes } from '../../../scripts/lib/globe-packet-geometry.mjs';
 import { createGlobeCamera } from '../../../src/rendering/globe-camera.js';
 import { decodeGlobeMesh } from '../../../src/rendering/globe-mesh.js';
 import {globeRayIntersectsBounds,createGlobePacketIndex,pickGlobeSlotsCooperative} from '../../../src/rendering/globe-picking.js';

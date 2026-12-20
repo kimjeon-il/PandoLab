@@ -1,9 +1,10 @@
+import {bindGlobeBorders,globeBorderGroups,globeStrokeBinding,packGlobeBorders} from '../../../scripts/lib/globe-border-geometry.mjs';
+import {globeMeshChunks,globeStrokeChunks} from '../../../scripts/lib/globe-packet-geometry.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { encodeGlobeMesh, decodeGlobeMesh, packGlobeMesh, packStrokeGeometry, decodeStoredStrokes, decodeGlobeStrokes, globeStrokePoint, createGlobeStrokeBatchBuilder, compactGlobeStrokeRange } from '../../../src/rendering/globe-mesh.js';
-import { combineGlobeCountryMeshes, encodeGlobeStrokes } from '../../../scripts/lib/globe-preview-assets.mjs';
+import { combineGlobeCountryMeshes, encodeGlobeStrokes } from '../../../scripts/lib/globe-packet-geometry.mjs';
 import { globeVector } from '../../../src/rendering/globe-camera.js';
-import * as globeAssets from '../../../scripts/lib/globe-preview-assets.mjs';
 
 test('country mesh slots retain the resolved geometry version and scoped index ranges', () => {
   const vertices = Float64Array.of(1, 1, 2, 1, 1, 2);
@@ -47,7 +48,7 @@ test('a lake split through a diagonal outlines only its original four shores',()
   const mesh=encodeGlobeMesh({coordinates:Float64Array.of(0,0,1,0,1,1,0,1),
     indices:Uint32Array.of(0,1,2,0,2,3),slots:Uint16Array.of(5,5,5,5)});
   const boundaryIndices=Uint32Array.of(0,1,1,2,2,3,3,0);
-  const chunks=[...globeAssets.globeMeshChunks(mesh,{maxTriangles:1,boundaryIndices})];
+  const chunks=[...globeMeshChunks(mesh,{maxTriangles:1,boundaryIndices})];
   assert.equal(chunks.length,2);
   const shores=chunks.map(({buffer})=>decodeGlobeMesh(packGlobeMesh(buffer)));
   assert.deepEqual(shores.map(row=>row.shoreCount),[2,2]);
@@ -139,7 +140,7 @@ test('shared stroke geometry restores independent owner runs and dash phase bit 
   const path=packStrokeGeometry(packet);
   for(const bound of [packet,{...packet,ownerGroups:Uint16Array.of(4,5,6),dashDistances:undefined}]){
     assert.deepEqual(path,packStrokeGeometry(bound));
-    const decoded=decodeStoredStrokes(path,{strokeId:'bound',...globeAssets.globeStrokeBinding(bound)});
+    const decoded=decodeStoredStrokes(path,{strokeId:'bound',...globeStrokeBinding(bound)});
     for(const field of ['points','endpointIndices','ownerGroups','dashDistances'])assert.deepEqual(decoded[field],bound[field]);
   }
   assert.throws(()=>decodeStoredStrokes(path,{strokeId:'bad',ownerRuns:[2,0]}),/coverage/);
@@ -153,14 +154,14 @@ test('same-root shared land borders retain dash phase across chunks independentl
   ]}});
   const shapes=[rectangle('parent',-1),rectangle('child-a',0),rectangle('child-b',1),rectangle('foreign',2),
     rectangle('island',4),rectangle('overlapping-island',4)];
-  const groups=globeAssets.globeBorderGroups(filterOpposingBoundaryInteriors(buildCountrySharedBoundarySegments(shapes)));
+  const groups=globeBorderGroups(filterOpposingBoundaryInteriors(buildCountrySharedBoundarySegments(shapes)));
   const roots=new Map([['parent','parent'],['child-a','parent'],['child-b','parent'],['foreign','other-parent'],
     ['island','parent'],['overlapping-island','parent']]);
-  const bind=()=>globeAssets.bindGlobeBorders(shapes,shapes.length,groups,roots,[],[]);
+  const bind=()=>bindGlobeBorders(shapes,shapes.length,groups,roots,[],[]);
   const {base,borderOwners}=bind();
   const visible=base.filter(row=>borderOwners[row.index][0]);
-  const {solid,dashed}=globeAssets.packGlobeBorders(visible);
-  const allDashes=[...globeAssets.globeStrokeChunks(dashed,{maxSegments:1})].map(row=>decodeGlobeStrokes(row.buffer));
+  const {solid,dashed}=packGlobeBorders(visible);
+  const allDashes=[...globeStrokeChunks(dashed,{maxSegments:1})].map(row=>decodeGlobeStrokes(row.buffer));
   assert.equal(decodeGlobeStrokes(solid).count,2);
   assert.equal(allDashes.length,4);
   assert.deepEqual(visible.map(row=>borderOwners[row.index].slice(1).map(slot=>shapes[slot].id).sort()).sort(),[['child-a','child-b'],['child-a','parent'],['child-b','foreign']]);
@@ -174,7 +175,7 @@ test('same-root shared land borders retain dash phase across chunks independentl
   assert.deepEqual(Array.from(compactGlobeStrokeRange(builder.finish(),1,2).dashDistances),Array.from(parts[1].dashDistances));
   roots.set('child-b','independent');
   const moved=bind();
-  const changed=globeAssets.packGlobeBorders(moved.base.filter(row=>moved.borderOwners[row.index][0]));
+  const changed=packGlobeBorders(moved.base.filter(row=>moved.borderOwners[row.index][0]));
   assert.equal(decodeGlobeStrokes(changed.dashed).count,2);
   assert.equal(decodeGlobeStrokes(changed.solid).count,4);
 });
@@ -242,13 +243,13 @@ test('globe coasts expose only the outer shore across partial contacts, overlapp
 test('dated borders reuse one coast and switch internal dashes without duplicating parent edges',()=>{
   const face=(x,end)=>({geometry:{type:'Polygon',coordinates:[[[x,0],[end,0],[end,.1],[x,.1],[x,0]]]}});
   const features=[face(0,.1),face(.1,.2),face(0,.1)];
-  const [coast,contact]=globeAssets.globeBorderGroups([
+  const [coast,contact]=globeBorderGroups([
     {start:[0,0],end:[.1,0],ownerIds:['a']},
     {start:[.1,0],end:[.1,.1],ownerIds:['a','b']},
   ]);
   coast.key='coast:test';
   const view={slots:[1,2],hiddenBorders:[1],borders:[0]};
-  const {base,historical,borderOwners}=globeAssets.bindGlobeBorders(features,2,[coast,contact],
+  const {base,historical,borderOwners}=bindGlobeBorders(features,2,[coast,contact],
     new Map([['a','a'],['b','b']]),[{group:contact,dashed:true}],[view]);
   assert.equal(historical.length,0);
   const shared=base.find(row=>row.dashes);
@@ -268,7 +269,7 @@ test('border cells keep unchanged topology across slot moves and invalidate both
     coordinates:[[[x,1],[x+1,1],[x+1,2],[x,2],[x,1]]]}});
   const a=face('A',1),b=face('B',2),remote=face('C',100);
   function bind(features,cache=reuse){
-    const {base,borderOwners}=globeAssets.bindGlobeBorders(features,features.length,[],new Map(),[],[],new Set(),cache);
+    const {base,borderOwners}=bindGlobeBorders(features,features.length,[],new Map(),[],[],new Set(),cache);
     return base.map(row=>[borderOwners[row.index],row.segments]);
   }
   const initial=bind([a,b,remote]);
@@ -289,8 +290,8 @@ test('outlines store the shared border once with both country slots and retain h
     {type:'MultiPolygon',coordinates:[[square(0,0,.2),square(.05,.05,.05)],[square(1,1,.1)]]},
     {type:'Polygon',coordinates:[square(.2,0,.2)]},
   ].map(geometry=>({geometry}));
-  const {base,borderOwners}=globeAssets.bindGlobeBorders(shapes,2,[],new Map(),[],[]);
-  const outline=decodeGlobeStrokes(globeAssets.packGlobeBorders(base).solid);
+  const {base,borderOwners}=bindGlobeBorders(shapes,2,[],new Map(),[],[]);
+  const outline=decodeGlobeStrokes(packGlobeBorders(base).solid);
   assert.equal(outline.count,15);
   const ownerSlots = [...outline.ownerGroups].map(group=>borderOwners[group].slice(1).sort());
   assert.equal(ownerSlots.filter(slots=>slots.length===2).length,1);
@@ -378,7 +379,7 @@ test('incremental stroke merge consumes packets in exact source order',async()=>
 });
 
 test('view mesh chunks preserve all primitive coordinate bits, owners and source order',async()=>{
- const {globeMeshChunks}=await import('../../../scripts/lib/globe-preview-assets.mjs');
+ const {globeMeshChunks}=await import('../../../scripts/lib/globe-packet-geometry.mjs');
  const {createGlobeChunkCatalog,globeChunkSetContains}=await import('../../../src/rendering/globe-view-mesh-assets.js');
  const rows=[0,180].map((lon,i)=>({id:String(i),geometry:{id:String(i),version:1},
   vertices:Float64Array.of(lon,0,lon+.1,0,lon,.1),indices:Uint32Array.of(0,1,2)}));
@@ -401,7 +402,7 @@ test('view mesh chunks preserve all primitive coordinate bits, owners and source
 });
 
 test('spatial download chunks isolate alternating hemispheres without losing exact primitives',async()=>{
- const {globeMeshChunks,globeStrokeChunks}=await import('../../../scripts/lib/globe-preview-assets.mjs');
+ const {globeMeshChunks,globeStrokeChunks}=await import('../../../scripts/lib/globe-packet-geometry.mjs');
  const {globeSpatialPrimitiveOrder}=await import('../../../src/rendering/globe-spatial-partition.js');
  const coordinates=[],indices=[];
  for(let i=0;i<20;i++){
@@ -463,7 +464,7 @@ test('globe spatial chunk levels keep exact primitive bits and choose only their
   const {GLOBE_LODS}=await import('../../../src/rendering/globe-lod.js');
   const {createGlobeChunkCatalog}=await import('../../../src/rendering/globe-view-mesh-assets.js');
   const buffer=encodeGlobeMesh({coordinates:[0,0,.1,0,0,.1],indices:Uint32Array.of(0,1,2),slots:Uint16Array.of(1,1,1)});
-  const rows=GLOBE_LODS.flatMap(lod=>[...globeAssets.globeMeshChunks(buffer,{span:lod.span,cellDivisions:lod.cellDivisions})]
+  const rows=GLOBE_LODS.flatMap(lod=>[...globeMeshChunks(buffer,{span:lod.span,cellDivisions:lod.cellDivisions})]
     .map((row,index)=>({...row,lod:lod.id,key:lod.id+':'+index})));
   const catalog=createGlobeChunkCatalog(rows);
   for (const lod of GLOBE_LODS) {

@@ -1,8 +1,10 @@
+import {createMapRecordRecipe} from '../../../scripts/lib/map-build-recipes.mjs';
+import {globeHistoryMonths} from '../../../scripts/lib/globe-history-months.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gunzipSync } from 'node:zlib';
 import { decodeGlobeMesh, globeTerritoryKey } from '../../../src/rendering/globe-mesh.js';
-import { combineGlobeCountryMeshes } from '../../../scripts/lib/globe-preview-assets.mjs';
+import { combineGlobeCountryMeshes } from '../../../scripts/lib/globe-packet-geometry.mjs';
 import { globeVector } from '../../../src/rendering/globe-camera.js';
 import * as globeAssets from '../../../scripts/lib/globe-preview-assets.mjs';
 import { createHash } from 'node:crypto';
@@ -123,16 +125,33 @@ test('development history keeps the startup slots and materializes only the requ
   assert.ok(value.owners.some(([, ...ids])=>ids.includes(3)));
 });
 
+test('map recipe invalidation follows the computation owner',()=>{
+  const read=path=>readFileSync(new URL('../../../'+path,import.meta.url));
+  const baseline=createMapRecordRecipe(read,{calculation:'fixture'});
+  const changed=path=>createMapRecordRecipe(file=>file===path?Buffer.concat([read(file),Buffer.from('\n// changed recipe\n')]):read(file),{calculation:'fixture'});
+  for(const [path,expected,stable] of [
+    ['src/data/physical-water-model.js',['globe-physical'],['globe-base','country-mesh','physical-mesh','lake-mesh','border-contact','label-anchor']],
+    ['scripts/lib/country-label-anchor.mjs',['label-anchor','globe-base'],['country-mesh','border-contact','physical-mesh','lake-mesh','country-cell']],
+    ['src/rendering/workers/polygon-mesh-core.js',['country-mesh','physical-mesh','lake-mesh','historical-country','globe-base'],['border-contact','border-view','label-anchor','country-cell','core-read-gzip']],
+    ['scripts/lib/map-record-gzip.mjs',['core-read-gzip','stroke-gzip','country-cell'],['country-mesh','border-contact','label-anchor']],
+  ]){
+    const candidate=changed(path);
+    for(const kind of expected)assert.notEqual(candidate(kind),baseline(kind),path+' '+kind);
+    for(const kind of stable)assert.equal(candidate(kind),baseline(kind),path+' '+kind);
+  }
+});
+
 test('map build reuse recompiles only an edited lake or country and preserves cold output', async()=>{
   const temp=mkdtempSync(join(tmpdir(),'pando-map-reuse-'));
   const names=[];
-  async function build(name,previous,options) {
+  const recipe=createMapRecordRecipe(path=>readFileSync(new URL('../../../'+path,import.meta.url)),{calculation:'fixture'});
+  async function build(name,previous,options,cacheRecipe=recipe,oldRecipe) {
     const output=join(temp,name);
     names.push(name);
     const store=createMapBuildReuse({previous:previous&&join(temp,previous),output,log:()=>{}});
     try {
       const fixture=options?.territorial?options:reuseFixture(options);
-      const reuse=store.scope('fixture');
+      const reuse=store.scope(cacheRecipe,oldRecipe);
       const geometryCache={store:reuse,identity:file=>fixtureHash(fixture.readPinnedData(file))};
       const result=await globeAssets.buildGlobePreviewAssets({...fixture,reuse,geometryCache});
       store.finish();
@@ -141,8 +160,32 @@ test('map build reuse recompiles only an edited lake or country and preserves co
   }
   const outputHashes=result=>[...result.assets].map(([path,bytes])=>[path,fixtureHash(bytes)]).sort();
   try {
+    await build('legacy',null,undefined,'legacy-recipe');
+    const transition=await build('transition','legacy',undefined,recipe,kind=>kind==='country-mesh'?'legacy-recipe':null);
+    assert.equal(transition.operations['country-mesh'].generated,0);
+    assert.equal(transition.operations['country-mesh'].migrated,12);
+    const transitioned=await build('transitioned','transition');
+    assert.equal(transitioned.outputBytes,0);
+    assert.deepEqual(outputHashes(transitioned.result),outputHashes(transition.result));
     const first=await build('first',null);
     assert.equal(first.operations['physical-mesh'].generated,3);
+    const lifetime=reuseFixture();
+    lifetime.physical.waterObjects.builtinLakeStarts=[{id:'lake-1',validFrom:'1955-12-31',source:'https://example.org/reservoir'}];
+    const datedLake=await build('lifetime','first',lifetime);
+    assert.equal(datedLake.operations['globe-base'].reused,1);
+    assert.equal(datedLake.operations['globe-physical'].generated,1);
+    for(const kind of ['country-mesh','border-contact','physical-mesh','land-alignment','lake-mesh'])
+      assert.equal(datedLake.operations[kind]?.generated??0,0,kind);
+    const coldLifetime=await globeAssets.buildGlobePreviewAssets(lifetime);
+    assert.deepEqual(outputHashes(datedLake.result),outputHashes(coldLifetime));
+    assert.deepEqual(datedLake.result.preview,coldLifetime.preview);
+    const namesOnly=reuseFixture();
+    namesOnly.territorial.readIndex.identities[0].properties.name='Renamed country';
+    const renamed=await build('names','first',namesOnly);
+    assert.equal(renamed.operations['globe-base'].reused,1);
+    assert.equal(renamed.operations['globe-physical'].reused,1);
+    assert.equal(renamed.operations['globe-lakes'].reused,1);
+    assert.deepEqual(outputHashes(renamed.result),outputHashes(first.result));
     const lake=await build('lake','first',{lakeWidth:.8});
     assert.equal(lake.operations['globe-base'].reused,1);
     assert.equal(lake.operations['country-mesh'],undefined);
@@ -187,7 +230,7 @@ test('map build reuse recompiles only an edited lake or country and preserves co
     const oldIndex=JSON.parse(readFileSync(join(temp,'country','index.json')));
     const oldBytes=readFileSync(join(temp,'country','records.bin'));
     // Same-sized corruption of one stored record, leaving other records usable.
-    const lakeKey=fixtureHash(JSON.stringify(['fixture','globe-lakes',[reuseFixture({lakeWidth:.8}).hydroInputs,['[]']]]));
+    const lakeKey=fixtureHash(JSON.stringify([recipe('globe-lakes'),'globe-lakes',[reuseFixture({lakeWidth:.8}).hydroInputs,['[]']]]));
     oldBytes[oldIndex.records.find(([key])=>key===lakeKey)[1].offset]^=1;
     writeFileSync(join(temp,'country','records.bin'),oldBytes);
     const repaired=await build('repaired','country',{lakeWidth:.8,countryWidth:1.1});
@@ -222,7 +265,7 @@ test('historical globe enumerates month-end changes including calendar era and u
     {validFrom:'2000',validTo:'+999999-12-31'}];
   const geometryBindings=[{validFrom:'2020-02-29',validTo:'2020-03'}];
   const parentRelations=[{validFrom:'1950-03',validTo:'1950-04'}];
-  assert.deepEqual(globeAssets.globeHistoryMonths('2026-11',{lifetimes,geometryBindings,parentRelations}),
+  assert.deepEqual(globeHistoryMonths('2026-11',{lifetimes,geometryBindings,parentRelations}),
     ['-999999-01','0001-01','1900-01','1900-02','1950-03','1950-05','2000-01','2020-02','2020-04','2026-11']);
 });
 
@@ -625,7 +668,7 @@ test('dated built-in lake visibility gates only the verified reservoir and share
   assert.equal(physicalWaterReferenceView(catalog,[],true,['lakes_base:local']).isActive(narva),true);
   assert.notEqual(physicalWaterContextKey([],old),physicalWaterContextKey([],december));
   assert.equal(physicalWaterContextKey([],modern),physicalWaterContextKey([]));
-  assert.ok(globeAssets.globeHistoryMonths('2026-12',{lifetimes:catalog.builtinLakeStarts,geometryBindings:[]}).includes('1955-12'));
+  assert.ok(globeHistoryMonths('2026-12',{lifetimes:catalog.builtinLakeStarts,geometryBindings:[]}).includes('1955-12'));
   assert.throws(()=>hiddenBuiltinLakeIds({...catalog,builtinLakeStarts:[...catalog.builtinLakeStarts,...catalog.builtinLakeStarts]},'1955-12'),/duplicate/i);
 });
 
