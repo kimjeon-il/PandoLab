@@ -672,6 +672,20 @@ test('dated built-in lake visibility gates only the verified reservoir and share
   assert.throws(()=>hiddenBuiltinLakeIds({...catalog,builtinLakeStarts:[...catalog.builtinLakeStarts,...catalog.builtinLakeStarts]},'1955-12'),/duplicate/i);
 });
 
+test('dated physical water loads verified geometry and keeps its source metadata',async()=>{
+  const fixture=reuseFixture(),objectRef={domain:'hydroBuiltin',id:'waterbody:fixture'},geometryRef={id:'waterbody:fixture:historic',version:1};
+  const catalog=fixture.physical.waterObjects;
+  catalog.identities.push({objectRef,entityKind:'lake',name:'Fixture lake',layerId:'lakes_base',source:'fixture source',sourceId:'fixture id'});
+  catalog.geometries.push({geometryRef,asset:fixture.physical.asset,land:fixture.physical.asset,replaces:[]});
+  catalog.timelineRecords.lifetimes.push({id:'water-life',objectRef,validFrom:'1950-01-01',validTo:null});
+  catalog.timelineRecords.geometryBindings.push({id:'water-geometry',objectRef,geometryRef,validFrom:'1950-01-01',validTo:null});
+  const result=await globeAssets.buildGlobePreviewAssets(fixture);
+  assert.equal(result.preview.physical.waters[0].feature.properties.source,'fixture source');
+  assert.ok(result.preview.physical.catalog.pages.some(row=>row.role==='water'));
+  const history=JSON.parse(gunzipSync(result.assets.get(result.preview.historyCatalog.url)));
+  assert.ok(history.historyTimeline.some(([date])=>date==='1950-01'));
+});
+
 test('dated built-in lake visibility reaches packed globe meshes without changing territorial views',async()=>{
   const build=async month=>{
     const fixture=reuseFixture();
