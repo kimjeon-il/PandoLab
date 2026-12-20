@@ -635,6 +635,19 @@ export async function prepareReviewedRelease(base,records,{root=defaultRoot}={})
 
 }
 
+export async function prepareAdjacentGeometryPeriodEdition(base,matches,{root=defaultRoot}={}){
+  validateExpectedLibraryRevision(base);
+  const {encodeAdjacentBuiltinGeometryPeriods}=await import('./builtin-country-bytes.mjs');
+  return storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
+    sourceRevision:git(root,['rev-parse','HEAD']),kind:'identical adjacent display periods',candidate:true,
+    prepare:(read,readBatch)=>{
+      const previous=JSON.parse(read(builtinIndexPath));
+      const files=encodeAdjacentBuiltinGeometryPeriods(previous,file=>read(builtinDirectory+file),matches,
+        paths=>new Map([...readBatch(paths.map(path=>builtinDirectory+path))].map(([path,bytes])=>[path.slice(builtinDirectory.length),bytes])));
+      return new Map([...files].map(([file,bytes])=>[builtinDirectory+file,bytes]));
+    }});
+}
+
 export function storeBuiltinReadIndexRepair({root=defaultRoot,baselineRevision,entityIds,recoveryRevision}){
   validateExpectedLibraryRevision(baselineRevision);
   validateExpectedLibraryRevision(recoveryRevision);
@@ -763,7 +776,7 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       return entry;
     };
     const files=prepare(path=>decodeArchiveEntry(shared,entryFor(path),baselineRevision,{fetch:!!candidate}),
-      paths=>decodeArchiveEntries(shared,new Map(paths.map(path=>[path,entryFor(path)])),baselineRevision));
+      paths=>decodeArchiveEntries(shared,new Map(paths.map(path=>[path,entryFor(path)])),baselineRevision,{fetch:!!candidate}));
     if(files.has(builtinIndexPath))assertModernFreeze(shared,
       ()=>JSON.parse(decodeArchiveEntry(shared,entryFor(builtinIndexPath),baselineRevision)),
       ()=>JSON.parse(files.get(builtinIndexPath)));

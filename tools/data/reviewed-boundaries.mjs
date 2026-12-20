@@ -2,7 +2,7 @@ import {execFileSync} from 'node:child_process';
 import {dirname} from 'node:path';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {readBuiltinCountry,encodeBuiltinCountries,finalizeBuiltinWorldFiles} from './builtin-country-bytes.mjs';
+import {readBuiltinCountry,encodeBuiltinCountries,finalizeBuiltinWorldFiles,sameCountryGeometry} from './builtin-country-bytes.mjs';
 import {assertHistoricalCompiledChanges,assertHistoricalDisplayReview} from '../gis/historical-display-review.mjs';
 
 const prefix='assets/data/builtin-world/generated/v1/';
@@ -69,11 +69,13 @@ export function encodeReview({base,changes,shapes,reason,evidence,arc},read){
     const updates=changes.filter(c=>c.id===id&&!unchanged.has(c));
     if(!updates.length)continue;
     for(const change of updates){
-      const binding=bindings.find(b=>period(b,change)),old=key(binding.geometryRef),geojson=resolved.get(change.hash);
+      const binding=bindings.find(b=>period(b,change)),geojson=resolved.get(change.hash);
       const digest=hash(geojson),ref={id:'historical-world:'+digest,version:1};
-      const sources=country.sourceBindings.filter(s=>key(s.geometryRef)===old&&
+      const sources=country.sourceBindings.filter(s=>
         (s.validFrom||'')>=(change.start||'')&&(s.validTo||'9999-12-31')<=(change.end||'9999-12-31'));
       if(!sources.length)throw Error('Missing matching source: '+id);
+      if(sources.some(source=>!sameCountryGeometry(country,binding.geometryRef,source.geometryRef)))
+        throw conflict('Source interval no longer matches the display geometry · '+id);
       for(const source of sources){
         const v=timeline.geometryVersions.find(t=>t.versionId===source.sourceVersionId);
         if(!v)throw Error('Missing source version: '+id);
@@ -97,7 +99,7 @@ export function encodeReview({base,changes,shapes,reason,evidence,arc},read){
           receipt.compiledDerivatives=[...compiledDerivatives,original];
         }
         provenance.displayDetailReview=receipt;
-        provenance.reviewBase={revision:base,contentSha256:change.hash};
+        provenance.reviewBase={revision:base,contentSha256:hashes.get(key(source.geometryRef))??change.hash};
         source.geometryRef=ref;
       }
       binding.geometryRef=ref;

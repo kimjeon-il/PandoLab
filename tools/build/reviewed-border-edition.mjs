@@ -6,7 +6,7 @@ import {temporalIntervalsOverlap,compareTemporal,parseTemporal,temporalFollowing
 import {decodeTerritorialSource,encodeTerritorialSource} from '../data/territorial-source-codec.mjs';
 import {selectTerritorialChunkBytes} from '../data/territorial-chunk-compression.mjs';
 import {assertIndexedTerritorialChunk} from '../data/territorial-metadata-projection.mjs';
-import {encodeBuiltinCountries,finalizeBuiltinWorldFiles,readBuiltinCountry} from '../data/builtin-country-bytes.mjs';
+import {encodeBuiltinCountries,finalizeBuiltinWorldFiles,readBuiltinCountry,sameCountryGeometry} from '../data/builtin-country-bytes.mjs';
 import {builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
 import {approvedLsibSource} from '../data/lsib-display-sources.mjs';
 import {assertHistoricalCompiledChanges,assertHistoricalDisplayChanges,assertHistoricalSourceStorageChanges,historicalComponentSubset,historicalLsibDisplayEvidencePath,lsibDisplayEvidencePath,readHistoricalLsibDisplayEvidence,readWorldPolygonsPartition,worldPolygonsCompositionGeometry,worldPolygonsDisplayEvidencePath,worldPolygonsReviewedGeometry,worldPolygonsViewerGeometry} from '../gis/historical-display-review.mjs';
@@ -405,25 +405,36 @@ export function replaceReviewedDisplayBinding(rows,before,geometryRef,binding,pr
   if(!equal(row.geometryRef,before.geometryRef)||row.validFrom!==before.validFrom||row.validTo!==before.validTo)return [row];
   replaced++;
   const revised={...row,...binding,geometryRef};
-  if(row.validFrom===binding.validFrom)return [revised];
-  if(row.id)revised.id=row.id+':reviewed:'+binding.validFrom;
-  return [{...row,validTo:previousDisplayThrough},revised];
+  const parts=[];
+  if(row.validFrom!==binding.validFrom){
+   if(!previousDisplayThrough)fail('missing retained display period end');
+   if(row.id)revised.id=row.id+':reviewed:'+binding.validFrom;
+   parts.push({...row,validTo:previousDisplayThrough});
+  }
+  parts.push(revised);
+  if(binding.validTo!==row.validTo){
+   if(!binding.validTo||(row.validTo&&compareTemporal(binding.validTo,row.validTo)>=0))fail('replacement extends outside display interval');
+   const following=temporalFollowingDay(parseTemporal(binding.validTo).endKey);
+   const start=String(following[0]).padStart(4,'0')+'-'+String(following[1]).padStart(2,'0')+'-'+String(following[2]).padStart(2,'0');
+   parts.push({...row,...(row.id?{id:row.id+':retained:'+start}:{}),validFrom:start});
+  }
+  return parts;
  });
  if(replaced!==1)fail('a unique current display binding is required');
  return next;
 }
 
 function findReviewedTimelineBinding(country,binding){
- const rows=country.timelineRecords.geometryBindings.filter(row=>equal(row.geometryRef,binding.geometryRef)
-  &&row.validTo===binding.validTo);
- const exact=rows.find(row=>row.validFrom===binding.validFrom);
- if(exact)return {row:exact};
- if(rows.length!==1||binding.validTo!==null||!binding.validFrom
-  ||(rows[0].validFrom&&compareTemporal(rows[0].validFrom,binding.validFrom)>=0))return null;
- const start=parseTemporal(binding.validFrom).startKey;
- const previous=country.sourceBindings.find(row=>row.validTo&&equal(row.geometryRef,binding.geometryRef)
-  &&equal(temporalFollowingDay(parseTemporal(row.validTo).endKey),start));
- return previous?{row:rows[0],previousDisplayThrough:previous.validTo}:null;
+ const rows=country.timelineRecords.geometryBindings.filter(row=>
+  (!row.validFrom||(binding.validFrom&&compareTemporal(row.validFrom,binding.validFrom)<=0))&&
+  (!row.validTo||(binding.validTo&&compareTemporal(row.validTo,binding.validTo)>=0))&&
+  sameCountryGeometry(country,row.geometryRef,binding.geometryRef));
+ if(rows.length!==1)return null;
+ const [row]=rows;
+ if(row.validFrom===binding.validFrom)return {row};
+ if(!binding.validFrom||parseTemporal(binding.validFrom).precision!=='date')return null;
+ const prior=new Date(Date.parse(binding.validFrom+'T00:00:00Z')-86400000).toISOString().slice(0,10);
+ return {row,previousDisplayThrough:prior};
 }
 
 export function applyWorldPolygonsDisplay(country,replacements,source,cutover){
@@ -1458,13 +1469,13 @@ function compileHistoricalReuseRows({baseline,donorRevision,index,next,directory
   country.timelineRecords.geometryBindings=country.timelineRecords.geometryBindings.flatMap(binding=>{
    if(!binding.validTo)return [binding];
    const periods=country.sourceBindings.filter(period=>period.validTo&&period.validFrom>=binding.validFrom
-    &&period.validTo<=binding.validTo&&equal(period.geometryRef,binding.geometryRef));
+    &&period.validTo<=binding.validTo&&sameCountryGeometry(country,period.geometryRef,binding.geometryRef));
    const chosen=periods.filter(period=>selected.some(row=>row.sourceVersionId===period.sourceVersionId
     &&row.validFrom===period.validFrom&&row.validTo===period.validTo&&equal(row.before,period.geometryRef)));
    if(periods.length<2||!chosen.length)return [binding];
    if(chosen.length!==periods.length)fail('Historical reuse must cover every source period in a shared display binding');
    const slices=periods.map(period=>({...binding,id:binding.id+':source:'+period.validFrom,
-    validFrom:period.validFrom,validTo:period.validTo}));
+    validFrom:period.validFrom,validTo:period.validTo,geometryRef:structuredClone(period.geometryRef)}));
    groups.set(slices[0].id,{binding,slices});
    return slices;
   });
