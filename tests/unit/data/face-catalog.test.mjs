@@ -3,6 +3,28 @@ import assert from 'node:assert/strict';
 import {facePeriods,splitFaceBinding,uncontestedFaceIntervals} from '../../../scripts/lib/globe-face-periods.mjs';
 import {assertFaceBindingsPreserved} from '../../../tools/data/builtin-country-bytes.mjs';
 import {exactBoundaryPartition} from '../../../tools/data/face-parity.mjs';
+import {sharedArcRuns} from '../../../scripts/lib/globe-shared-arcs.mjs';
+import {createFaceOutlines} from '../../../scripts/lib/globe-face-outlines.mjs';
+
+test('independent editions share a reversed partial frontier without changing either outline',()=>{
+  const paths=new Map([
+    [1,[[0,0],[1,0],[2,0],[3,0],[3,1],[0,1],[0,0]]],
+    [2,[[2,0],[1,0],[1,-1],[2,-1],[2,0]]],
+  ].map(([id,points])=>[id,points.map(raw=>({raw,xy:raw}))]));
+  const data={arcs:new Map([[1,{left:11,right:0}],[2,{left:22,right:0}]]),
+    sides:new Map([[11,[1]],[22,[2]]]),arcPath:id=>paths.get(id),arcBytes:id=>String(id)};
+  const table=sharedArcRuns(data);
+  assert.equal(table.reused,1);
+  const shared=createFaceOutlines(data,new Map(table.links));
+  const original=createFaceOutlines(data);
+  const [a,b]=[11,22].map(face=>{
+    const request={faces:[face],day:'2000-01-01'};
+    const outline=shared.outline(request);
+    assert.deepEqual(outline.geometry,original.outline(request).geometry);
+    return outline;
+  });
+  assert.equal([...a.offsets.keys()].filter(id=>b.offsets.has(-id)).length,1);
+});
 
 test('conflict holds merge overlapping dates and retain both uncontested intervals',()=>{
   const row={owner:'A',from:'1944-01-01',to:'1944-03-31'};

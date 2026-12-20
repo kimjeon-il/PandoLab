@@ -21,7 +21,8 @@ function inside(ring,[x,y]){
   return hit;
 }
 
-export function createFaceOutlines(data){
+export function createFaceOutlines(data,links){
+  const slices=new Map();
   const arcs=[],paths=[],positions=new Map(),cache=new Map(),endpoints=new Map(),components=new Map();
   function component(ring){
     const key=ring.join(',');
@@ -36,8 +37,7 @@ export function createFaceOutlines(data){
     }
     return components.get(key);
   }
-  function index(id,day){
-    const path=data.arcPath(id,day);
+  function index(path){
     if(!positions.has(path)){
       const n=arcs.push(path.map(p=>p.xy));
       paths.push(path);
@@ -52,7 +52,20 @@ export function createFaceOutlines(data){
       const {left,right}=data.arcs.get(id);
       if(included.has(left)&&included.has(right))continue;
       const sign=left===face?1:-1;
-      edges.push(sign*index(id,day));
+      const runs=links?.get(id);
+      if(!runs||data.arcBytes(id,day)!==data.arcBytes(id)){
+        edges.push(sign*index(data.arcPath(id,day)));
+      }else{
+        for(let i=0;i<runs.length;i++){
+          const [source,a,b]=runs[sign>0?i:runs.length-1-i];
+          const lo=Math.min(a,b),hi=Math.max(a,b),key=source+':'+lo+':'+hi;
+          if(!slices.has(key)){
+            const path=data.arcPath(source);
+            slices.set(key,index(lo===0&&hi===path.length-1?path:path.slice(lo,hi+1)));
+          }
+          edges.push(sign*(a<b?1:-1)*slices.get(key));
+        }
+      }
       hash.update(String(sign)+':'+data.arcBytes(id,day)+';');
     }
     const revision=hash.digest('hex');

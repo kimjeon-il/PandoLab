@@ -1,4 +1,5 @@
 import {createFaceOutlines} from './globe-face-outlines.mjs';
+import {sharedArcRuns} from './globe-shared-arcs.mjs';
 import {facePeriods,startDay,worldPrefix} from './globe-face-periods.mjs';
 import {createHash} from 'node:crypto';
 import {refineFaceMesh,triangulateFace} from './globe-face-triangulation.mjs';
@@ -170,7 +171,8 @@ export function readGlobeFaces(read,root=sovietFaceRoot,world=false){
     previous={rows,output};
     return output;
   }
-  return {worldFaces:root===worldFaceRoot?new Set(owners.keys()):worldFaces,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
+  const arcRevision=sha(JSON.stringify([manifest.chunks.arc,extension?.arcRevision]));
+  return {arcRevision,combined:world,worldFaces:root===worldFaceRoot?new Set(owners.keys()):worldFaces,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
     resolveFaceOwners,resolveEntityFaces};
 }
 
@@ -188,7 +190,17 @@ export function createFaceTiers(data,bindings,reuse){
        from<active[0].from||to>active[0].to)throw Error('Stale face catalog binding '+key+' '+from);
     lookup.set(key,{faces:active[0].faces,day:from});
   }
-  const {arcs,outline}=createFaceOutlines(data);
+  let links;
+  if(data.combined){
+    const key=[data.arcRevision];
+    let table=reuse?.get('shared-arc-runs',key);
+    if(!table){
+      table=sharedArcRuns(data);
+      reuse?.put('shared-arc-runs',key,table);
+    }
+    links=new Map(table.links);
+  }
+  const {arcs,outline}=createFaceOutlines(data,links);
   const resolve=(id,asset)=>lookup.get(globeTerritoryKey(id,asset));
   function boundary(id,asset){
     const selected=resolve(id,asset);
