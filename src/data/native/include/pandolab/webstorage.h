@@ -11,7 +11,7 @@ struct WebStorageAssetSource {
 };
 struct VerifiedWorldSource {
     std::string fingerprint, sourceMonth;
-    std::shared_ptr<const ProjectDocument> document;
+    std::shared_ptr<const Project> project;
 };
 VerifiedWorldSource admitWebStorageAssetBaseline(const ProjectSnapshot&, const WebStorageAssetSource&, const PlatformPorts&, bool requireGeometry);
 ProjectDocument decodeWebStorage(const std::string&, const PlatformPorts&);

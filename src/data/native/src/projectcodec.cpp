@@ -198,8 +198,9 @@ TimelineRecords timelineRecords(const V& value,ProjectDocument& d) {
     }
     return result;
 }
-void restoreArchive(const V& root,ProjectDocument& d,bool builtinSource) {
-    TimelineStorageSnapshot candidate;candidate.records=timelineRecords(field(root,"timelineRecords"),d);
+void restoreArchive(const V& root,ProjectDocument& d,bool builtinSource,TimelineRecords* packed) {
+    TimelineStorageSnapshot candidate;
+    candidate.records=packed?std::move(*packed):timelineRecords(field(root,"timelineRecords"),d);
     const bool resources=root.object.count("geometryResources");
     require(!resources||builtinSource,"INVALID_GEOMETRY_RESOURCE: catalogs belong to builtin sources only");
     if(resources)for(const auto& row:array(field(root,"geometryResources"))) {
@@ -214,6 +215,12 @@ void restoreArchive(const V& root,ProjectDocument& d,bool builtinSource) {
         if(resources){require(row.object.size()==3&&candidate.resources.count(ref),"INVALID_GEOMETRY_RESOURCE: payload owner");shape=decodeGeometryResource(candidate.resources.at(ref),str(field(row,"source")));}
         else {unknown(d,row,"/geometries",{"id","version","geojson"});shape=geometry(field(row,"geojson"),d,"/geometries/geojson");}
         candidate.geometries.push_back({ref,std::make_shared<const Geometry>(std::move(shape))});
+    }
+    // Builtin references are normalized once when the source Project is admitted.
+    if (builtinSource && candidate.geometries.empty()) {
+        for (const auto& [ref, resource]:candidate.resources)d.geometries.declareResource(ref,resource);
+        d.timelineRecords=std::move(candidate.records);
+        return;
     }
     auto restored=restoreTimelineStorage(candidate,timelineEntityCatalog(d));d.timelineRecords=std::move(restored.records);d.geometries=std::move(restored.geometries);
 }
@@ -524,7 +531,7 @@ SourceProvenance readWebSourceProvenance(const V& input,const std::string& defau
     ProjectDocument parsing;return webSource(normalizeWebSourceProvenance(input,defaultKind),parsing);
 }
 namespace codec_detail {
-ProjectDocument readWebDocumentValue(const V& root,const PlatformPorts& ports,bool wireIds,bool builtinSource=false) {
+ProjectDocument readWebDocumentValue(const V& root,const PlatformPorts& ports,bool wireIds,bool builtinSource=false, TimelineRecords* packed=nullptr) {
     require(bool(ports.validateFlagDataUrl),"CODEC_PLATFORM_REQUIRED: flag validator");
     ProjectDocument d;
     require(integer(field(root,"schemaVersion"))==ProjectVersion,"UNSUPPORTED_VERSION: expected web v16");
@@ -541,7 +548,7 @@ ProjectDocument readWebDocumentValue(const V& root,const PlatformPorts& ports,bo
         auto value=readWebContentRow(d,{"hydro",str(field(row,"id"))},row,[&](const std::string&,const std::string&,const V& shape){require(shape.kind==V::Null,"INVALID_HYDRO_IDENTITY: geometry belongs to timeline");return GeometryRef{};});
         d.hydro.push_back(std::get<HydroFeature>(std::move(value)));
     }
-    restoreArchive(root,d,builtinSource);
+    restoreArchive(root,d,builtinSource,packed);
     for(const auto& property:d.timelineRecords.propertyBindings)if(property.property=="flag") {
         const auto value=codecjson::parse(property.value);
         if(value.object.at("policy").string=="embedded")ports.validateFlagDataUrl(value.object.at("embeddedDataUrl").string);
@@ -564,7 +571,8 @@ ProjectDocument readWebDocumentValue(const V& root,const PlatformPorts& ports,bo
     // A newly created ledger must be saveable before this candidate can activate.
     validateProvenanceDigests(d,wireIds);
     GeometryProvenanceCodecAccess::sealVerifiedOpaqueBaseline(d);
-    validateDocument(d);return d;
+    if (!builtinSource)validateDocument(d);
+    return d;
 }
 }
 codecjson::Value normalizeWebTerritorialStoredIdentity(const V& input) {
@@ -586,7 +594,7 @@ codecjson::Value normalizeWebTerritorialStoredIdentity(const V& input) {
     return object({{"type",V::str("Feature")},{"id",field(input,"id")},{"geometry",V{}},{"properties",std::move(props)}});
 }
 ProjectDocument decodeWebValue(const V& root,const PlatformPorts& ports){return readWebDocumentValue(root,ports,true);}
-ProjectDocument decodeBuiltinSourceValue(const V& root,const PlatformPorts& ports){return readWebDocumentValue(root,ports,true,true);}
+ProjectDocument decodeBuiltinSourceValue(const V& root,const PlatformPorts& ports,TimelineRecords* packed){return readWebDocumentValue(root,ports,true,true,packed);}
 Geometry decodeGeometryResource(const GeometryResource& resource,const std::string& source) {
     require(source.size()==resource.decodedBytes&&sha256Bytes(source)==resource.contentSha256,"INVALID_GEOMETRY_RESOURCE: content integrity");
     ProjectDocument owner;auto shape=geometry(codecjson::parse(source),owner,"/geometryResource");

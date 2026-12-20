@@ -54,6 +54,47 @@ std::string decodeAssetBytes(const WebStorageAssetSource& source) {
     inflateEnd(&stream); require(valid,"PL-SCHEMA-BASE","Gzip source is corrupt or its decoded size is incorrect.");
     output.resize(std::size_t(source.decodedBytes)); return output;
 }
+// PLT1 stores length-delimited timeline fields. Strings remain UTF-8 and
+// opaque property/rendering values still pass through the canonical codec.
+struct TimelineReader {
+    const std::string& bytes;
+    std::size_t offset=4;
+    std::uint32_t number() {
+        require(bytes.size()-offset>=4,"PL-SCHEMA-BASE","Truncated timeline word.");
+        std::uint32_t result=0;
+        for(unsigned i=0;i<32;i+=8)result|=std::uint32_t(static_cast<unsigned char>(bytes[offset++]))<<i;
+        return result;
+    }
+    std::string text() {
+        const auto size=number();
+        require(size<=bytes.size()-offset,"PL-SCHEMA-BASE","Truncated timeline field.");
+        const auto start=offset;offset+=size;
+        return bytes.substr(start,size);
+    }
+    std::optional<std::string> date() {
+        auto value=text();
+        if(value.empty())return {};
+        return value;
+    }
+    template<class Rows,class Read> void rows(Rows& out,Read read) {
+        const auto count=number();
+        require(count<=(bytes.size()-offset)/20,"PL-SCHEMA-BASE","Invalid timeline count.");
+        for(std::uint32_t i=0;i<count;++i){
+            typename Rows::value_type row;
+            row.id=text();row.objectRef={text(),text()};row.validity={date(),date()};
+            read(row);out.push_back(std::move(row));
+        }
+    }
+    TimelineRecords read() {
+        TimelineRecords result;
+        result.schemaVersion=number();
+        rows(result.lifetimes,[](auto&){});
+        rows(result.geometryBindings,[&](auto& row){row.geometryRef={text(),number()};row.rendering=text();});
+        rows(result.parentRelations,[&](auto& row){row.parentId=text();row.coverageMode=text();});
+        rows(result.propertyBindings,[&](auto& row){row.property=text();row.value=text();});
+        return result;
+    }
+};
 V normalizedFullRoot(V root) {
     const auto& input = field(root,"territorialEntities"); require(input.kind==V::Array,"PL-SCHEMA-FIELD","Territorial identities must be an array.");
     root.object["territorialEntities"] = identities(input); return root;
@@ -66,8 +107,17 @@ VerifiedWorldSource admitWebStorageAssetBaseline(const ProjectSnapshot& current,
     require(bool(ports.validateFlagDataUrl),"CODEC_PLATFORM_REQUIRED","A flag validator is required.");
     require(!input.baseDataset.empty(),"PL-SCHEMA-BASE","Stored source dataset is invalid.");
     const auto month = parseTemporal(input.sourceMonth); require(month.precision=="month"&&month.canonical==input.sourceMonth,"PL-SCHEMA-BASE","Stored source month is invalid.");
-    auto decoded = decodeAssetBytes(input); auto root = normalizedFullRoot(codecjson::parse(decoded, ports.parsedTextPolicy)); decoded.clear();
-    auto document = decodeBuiltinSourceValue(root, ports);
+    auto decoded = decodeAssetBytes(input);
+    std::optional<TimelineRecords> packed;
+    V root;
+    if (decoded.compare(0,4,"PLT1")==0) {
+        TimelineReader reader{decoded};
+        packed=reader.read();
+        root=normalizedFullRoot(codecjson::parse(decoded.substr(reader.offset),ports.parsedTextPolicy));
+        require(!root.object.count("timelineRecords"),"PL-SCHEMA-BASE","Duplicate timeline input.");
+    } else root=normalizedFullRoot(codecjson::parse(decoded,ports.parsedTextPolicy));
+    decoded.clear();
+    auto document = decodeBuiltinSourceValue(root, ports, packed?&*packed:nullptr);
     root = V{};
     GeometryStore archive;
     for (const auto& [ref, resource]:document.geometries.resources())archive.declareResource(ref, resource);
@@ -77,11 +127,10 @@ VerifiedWorldSource admitWebStorageAssetBaseline(const ProjectSnapshot& current,
         else archive.retainFrom(document.geometries, ref, ref);
     }
     document.geometries = std::move(archive);
-    auto source = std::make_shared<const ProjectDocument>(std::move(document));
-    if (requireGeometry) {
-        const auto world = resolveWorld(source->timelineRecords, {timelineEntityCatalog(*source), [&](const ObjectRef&, const GeometryRef& ref) {return source->geometries.type(ref);}}, input.sourceMonth);
-        source->geometries.requireReady(world.requiredGeometries());
-    }
+    auto source = std::make_shared<Project>(!requireGeometry);
+    source->replace(std::move(document));
+    if (requireGeometry)
+        source->document().geometries.requireReady(source->resolveWorldShared(input.sourceMonth)->requiredGeometries());
     return {input.fingerprint, input.sourceMonth, std::move(source)};
 }
 }

@@ -134,9 +134,7 @@ std::shared_ptr<const ResolvedWorld> Project::resolveTimelineMetadata(const std:
     if (requested.precision!="month"||requested.canonical!=month)
         throw TimelineError("PL-TEMPORAL-001","World queries require a canonical month.");
     if (!reuse) {
-        preparedTimeline_ = std::make_shared<const PreparedTimelineWorld>(d.timelineRecords,
-            TimelineValidationContext{timelineEntityCatalog(d),
-                [&](const ObjectRef&, const GeometryRef& ref) {return d.geometries.type(ref);}});
+        preparedTimeline_.reset(new PreparedTimelineWorld(d.timelineRecords,timelineEntityCatalog(d)));
         preparedTimelineSource_ = state_;
         resolvedTimeline_ = {};
     }

@@ -19,7 +19,7 @@ void requireNavigationMonth(const codecjson::Value&, const std::string&);
 std::string restoredTimelineMonth(const ProjectDocument&);
 ProjectDocument decodeWeb(const std::string&, const PlatformPorts&);
 ProjectDocument decodeWebValue(const codecjson::Value&, const PlatformPorts&);
-ProjectDocument decodeBuiltinSourceValue(const codecjson::Value&, const PlatformPorts&);
+ProjectDocument decodeBuiltinSourceValue(const codecjson::Value&, const PlatformPorts&, TimelineRecords*);
 Geometry decodeGeometryResource(const GeometryResource&, const std::string&);
 std::string webSnapshot(const ProjectSnapshot&, bool includeGeometryResources = false);
 std::string geometrySha256(const Geometry&);

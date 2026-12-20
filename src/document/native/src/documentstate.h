@@ -14,7 +14,7 @@ struct DocumentState {
 
     DocumentState() = default; // unloaded Project only
     explicit DocumentState(ProjectDocument candidate, bool referenceOnlyGeometry = false)
-        : document(std::move(candidate)), index(validateDocument(document)), staticTimeline(isStaticTimeline(document))
+        : document(std::move(candidate)), index(normalizeAndIndexDocument(document)), staticTimeline(isStaticTimeline(document))
     { requireStaticGeometry(referenceOnlyGeometry); }
     struct VerifiedResources {};
     // Only Project's verified geometry-resource admission/eviction may use

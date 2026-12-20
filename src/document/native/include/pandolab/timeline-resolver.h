@@ -97,6 +97,9 @@ public:
     ResolvedWorld resolve(const std::string& month, const ResolvedWorld* previous = nullptr) const;
     std::size_t intervalId(const TemporalKey&) const;
 private:
+    friend class Project;
+    // Only a validated immutable Project may reuse normalized records.
+    PreparedTimelineWorld(TimelineRecords, std::vector<TimelineEntityIdentity>);
     struct Data;
     std::shared_ptr<const Data> data_;
 };

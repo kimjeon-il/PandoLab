@@ -111,7 +111,7 @@ TemporalCandidateReceipt DocumentSession::temporalCandidatePrepare(
     std::optional<codecjson::Value> setup, const std::string& documentId) {
     requireEpoch(expectedEpoch);
     const auto found = temporalSources_.find(sourceId);
-    if (found==temporalSources_.end()||!found->second.source.document)
+    if (found==temporalSources_.end()||!found->second.source.project)
         throw TimelineError("CORE_TEMPORAL_CANDIDATE_SOURCE","The verified immutable temporal source is absent.");
     const auto& source = found->second.source;
     if (sourceFingerprint!=source.fingerprint)
@@ -159,12 +159,16 @@ TemporalCandidateReceipt DocumentSession::temporalCandidatePrepare(
     staged->project = Project(referenceOnlyGeometry_);
     // Prepare the *final* document and all expensive Core projections before
     // the replacement capsule is acquired.
-    auto document = *source.document;
-    if (setup) {
+    const auto& baseline = source.project->document();
+    if (!setup || (documentId==baseline.documentId &&
+        codecjson::parse(baseline.exchangeMetadata).object.at("projectSetup").encode()==setupKey)) {
+        staged->project.state_ = source.project->state_;
+    } else {
+        auto document = baseline;
         GeometryProvenanceCodecAccess::setProjectSetupMetadata(document, verifiedSetup);
         document.documentId = documentId;
+        staged->project.replace(std::move(document));
     }
-    staged->project.replace(std::move(document));
     staged->world = staged->project.resolveWorldShared(targetMonth);
     staged->project.setTimelineCursor(targetMonth, staged->world);
     if (transition) {
@@ -215,7 +219,7 @@ DocumentSessionState DocumentSession::temporalCandidateAdopt(
         ||sourceFingerprint!=receipt.sourceFingerprint||worldSha256!=receipt.worldSha256)
         throw TimelineError("CORE_TEMPORAL_CANDIDATE_PIN","The requested temporal candidate receipt differs from its prepared Core source.");
     const auto found = temporalSources_.find(sourceId);
-    if (found==temporalSources_.end()||!found->second.source.document
+    if (found==temporalSources_.end()||!found->second.source.project
         ||found->second.source.fingerprint!=receipt.sourceFingerprint
         ||found->second.source.sourceMonth!=receipt.targetMonth)
         throw TimelineError("CORE_TEMPORAL_CANDIDATE_SOURCE","The source was released or replaced before adoption.");

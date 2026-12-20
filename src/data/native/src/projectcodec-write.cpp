@@ -202,7 +202,7 @@ V webSnapshotValue(const ProjectDocument& d) {
 }
 }
 std::string webSnapshot(const ProjectSnapshot& snapshot, bool includeGeometryResources) {
-    const auto& document = snapshot.document(); validateDocument(document);
+    const auto& document = snapshot.document(); // ProjectSnapshot only exposes admitted immutable state.
     auto root = webSnapshotValue(document);
     if (includeGeometryResources&&!document.geometries.resources().empty()) {
         V rows = V::arr();
