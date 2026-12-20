@@ -40,7 +40,10 @@ test('dated face transfer reuses GPU geometry and changes the owner picked at th
   assert.deepEqual(data.resolveEntityFaces('P','1946-04-06','direct'),[1,2]);
   assert.deepEqual(data.resolveEntityFaces('P','1946-04-07','direct'),[2]);
   assert.deepEqual(data.resolveEntityFaces('P','1946-04-07'),[1,2]);
-  const asset={id:'republic',version:1};
+  const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
+  const asset=facePeriods(data).get('A')[0].ref;
+  assert.throws(()=>createFaceTiers(data,[{objectRef:{domain:'territorial',id:'A'},
+    geometryRef:{id:'legacy',version:1},validFrom:'1946-04-07',validTo:'1990-12-31'}]),/Stale face/);
   const tiers=createFaceTiers(data,[{objectRef:{domain:'territorial',id:'A'},geometryRef:asset,
     validFrom:'1946-04-07',validTo:'1990-12-31'}]);
   assert.equal(tiers({id:'P',asset}),null);
@@ -189,7 +192,8 @@ function reuseFixture({ lakeWidth = 1, countryWidth = 1 } = {}) {
 }
 
 test('face edition builds borders, labels and inspection without reading converted polygons',async()=>{
-  const {sovietFaceRoot}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {sovietFaceRoot,readGlobeFaces}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
   const {outlineCoordinates}=await import('../../../src/geometry/face-outline.js');
   const {createHistoryShapeInspection}=await import('../../../src/document/history-shape-inspection.js');
   const fixture=reuseFixture(),parent='state:soviet-union';
@@ -207,6 +211,16 @@ test('face edition builds borders, labels and inspection without reading convert
     [3,0,[[1,0],[2,0],[2,1],[1,1]]],
   ].map(([l,r,path],i)=>[i+1,l,r,deflateSync(JSON.stringify(path)).toString('base64')]));
   blobs.set(sovietFaceRoot+'manifest.json',JSON.stringify({schemaVersion:1,parent,chunks}));
+  for(const [id,[period]] of facePeriods(readGlobeFaces(path=>blobs.get(path)))){
+    const {entities,geometryAssets,readIndex}=fixture.territorial;
+    const binding=readIndex.records.geometryBindings.find(b=>b.objectRef.id===id);
+    Object.assign(geometryAssets.find(a=>a.id===id),period.ref);
+    entities.find(e=>e.entityId===id).geometryRefs=[period.ref];
+    binding.geometryRef=period.ref;
+    binding.validTo=period.to;
+    for(const group of [readIndex.records.lifetimes,readIndex.records.parentRelations])
+      group.find(row=>row.objectRef.id===id).validTo=period.to;
+  }
   const labels=new Map();
   const options={...fixture,faceEdition:true,
     readPinnedData:path=>blobs.get(path)??fixture.readPinnedData(path),

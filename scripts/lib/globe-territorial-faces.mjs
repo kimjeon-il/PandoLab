@@ -160,55 +160,16 @@ export function readGlobeFaces(read,root=sovietFaceRoot){
 // Historical catalog slots still carry the public geometry reference used
 // by selection and labels. Resolve its fill from the dated face memberships.
 export function createFaceTiers(data,bindings,reuse){
-  const byOwner=new Map(),lookup=new Map(),cache=new WeakMap();
-  const migrated=bindings.some(b=>b.geometryRef?.id.startsWith(facePrefix));
-  const periods=migrated?facePeriods(data):null;
-  for(const [face,history] of data.owners)for(const row of history)for(const owner of row.ids){
-    if(!byOwner.has(owner))byOwner.set(owner,[]);
-    byOwner.get(owner).push({face,from:row.from,to:row.to});
-  }
+  const periods=facePeriods(data),lookup=new Map(),cache=new WeakMap();
   for(const {objectRef,validFrom,validTo,geometryRef} of bindings){
     if(objectRef.domain!=='territorial')continue;
     const key=globeTerritoryKey(objectRef.id,geometryRef);
     const from=validFrom??'',to=validTo??'9999-12-31';
-    if(migrated){
-      const active=periods.get(objectRef.id)?.filter(p=>p.from<=to&&p.to>=from)??[];
-      if(!active.length&&!geometryRef.id.startsWith(facePrefix))continue;
-      if(active.length!==1||active[0].ref.id!==geometryRef.id||geometryRef.version!==1||
-         from<active[0].from||to>active[0].to)throw Error('Stale face catalog binding '+key+' '+from);
-      lookup.set(key,{faces:active[0].faces,day:from});
-      continue;
-    }
-    const rows=byOwner.get(objectRef.id)?.filter(r=>r.from<=to&&r.to>=from);
-    if(!rows?.length){
-      if(objectRef.id===data.parent)throw Error('Missing territorial membership '+key);
-      continue;
-    }
-    const first=rows.reduce((d,r)=>r.from<d?r.from:d,to);
-    const start=first<from?from:first;
-    const faces=[...new Set(rows.map(r=>r.face))];
-    // A single Viewer geometry slot cannot encode two different footprints.
-    // Verify membership at every transition, including the end of a grant.
-    const days=new Set([start]);
-    for(const row of rows){
-      if(row.from>start)days.add(row.from);
-      if(row.to<to)days.add(row.to);
-    }
-    for(const day of days){
-      const active=new Set(rows.filter(r=>r.from<=day&&day<=r.to).map(r=>r.face));
-      if(active.size!==faces.length)throw Error('Ambiguous territorial face membership '+key+' '+day);
-    }
-    for(const variants of data.alternates.values())for(const variant of variants){
-      if(variant.from>to||variant.to<start)continue;
-      const day=variant.from<start?start:variant.from;
-      if(faces.some(face=>data.feature(face,day)!==data.feature(face,start)||
-        data.feature(face,variant.to<to?to:day)!==data.feature(face,start)))
-        throw Error('Ambiguous territorial boundary variant '+key);
-    }
-    const prior=lookup.get(key);
-    if(prior&&(prior.faces.length!==faces.length||faces.some((face,i)=>prior.faces[i]!==face)))
-      throw Error('Conflicting territorial face membership '+key);
-    lookup.set(key,{faces,day:start});
+    const active=periods.get(objectRef.id)?.filter(p=>p.from<=to&&p.to>=from)??[];
+    if(!active.length&&!geometryRef.id.startsWith(facePrefix)&&objectRef.id!==data.parent)continue;
+    if(active.length!==1||active[0].ref.id!==geometryRef.id||geometryRef.version!==1||
+       from<active[0].from||to>active[0].to)throw Error('Stale face catalog binding '+key+' '+from);
+    lookup.set(key,{faces:active[0].faces,day:from});
   }
   const {arcs,outline}=createFaceOutlines(data);
   const resolve=(id,asset)=>lookup.get(globeTerritoryKey(id,asset));
