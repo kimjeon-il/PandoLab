@@ -304,11 +304,28 @@ export function createMapBuildReuse({ previous, output, local = false, retainBas
       count(kind, 'generated', performance.now() - start);
       return value;
     }
+    // A prepared packet already has its final bytes, but its reusable mesh
+    // records remain dependencies of the surrounding snapshot.
+    function retain(kind,inputs) {
+      if(local)return;
+      const key=keyFor(kind,inputs);
+      if(!written.has(key)){
+        if(records.has(key))usedPrevious.add(key);
+        else{
+          const legacy=oldKey(kind,inputs),cached=legacy&&read(legacy);
+          if(!cached||cached.entry.children.length)return;
+          append(key,cached.bytes,cached.entry);
+          count(kind,'migrated',0);
+        }
+      }
+      frames.at(-1)?.add(key);
+      count(kind,'retained',0);
+    }
     function has(kind, inputs) {
       const key = keyFor(kind, inputs);
       return local ? existsSync(fileFor(key)) : written.has(key) || records.has(key) || records.has(oldKey(kind,inputs));
     }
-    return { get, put, checkpoint, keyFor, has };
+    return { get, put, checkpoint, keyFor, has, retain };
   }
 
   return {

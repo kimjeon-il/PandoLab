@@ -160,13 +160,22 @@ test('map build reuse recompiles only an edited lake or country and preserves co
   }
   const outputHashes=result=>[...result.assets].map(([path,bytes])=>[path,fixtureHash(bytes)]).sort();
   try {
-    await build('legacy',null,undefined,'legacy-recipe');
-    const transition=await build('transition','legacy',undefined,recipe,kind=>kind==='country-mesh'?'legacy-recipe':null);
+    const legacyFixture=reuseFixture();
+    for(const group of [legacyFixture.territorial.readIndex.records.geometryBindings,legacyFixture.territorial.readIndex.records.lifetimes,legacyFixture.territorial.readIndex.records.parentRelations])group[3].validTo='1950-12-31';
+    await build('legacy',null,legacyFixture,'legacy-recipe');
+    const migratedKinds=new Set(['country-mesh','historical-country','physical-chunks','physical-mesh','lake-chunks','lake-mesh']);
+    const transition=await build('transition','legacy',legacyFixture,recipe,kind=>migratedKinds.has(kind)?'legacy-recipe':null);
     assert.equal(transition.operations['country-mesh'].generated,0);
     assert.equal(transition.operations['country-mesh'].migrated,12);
-    const transitioned=await build('transitioned','transition');
+    assert.equal(transition.operations['physical-mesh'].migrated,3);
+    assert.equal(transition.operations['lake-mesh'].migrated,6);
+    const transitioned=await build('transitioned','transition',legacyFixture);
     assert.equal(transitioned.outputBytes,0);
     assert.deepEqual(outputHashes(transitioned.result),outputHashes(transition.result));
+    legacyFixture.physical.waterObjects.builtinLakeStarts=[{id:'lake-1',validFrom:'1955-12-31',source:'https://example.org/reservoir'}];
+    const migratedLifetime=await build('transition-lifetime','transition',legacyFixture);
+    assert.equal(migratedLifetime.operations['globe-base'].reused,1);
+    assert.equal(migratedLifetime.operations['lake-mesh']?.generated??0,0);
     const first=await build('first',null);
     assert.equal(first.operations['physical-mesh'].generated,3);
     const lifetime=reuseFixture();
