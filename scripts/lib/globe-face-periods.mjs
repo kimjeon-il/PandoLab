@@ -1,0 +1,82 @@
+import {createHash} from 'node:crypto';
+import {parseTemporal,temporalFollowingDay,temporalMonthEnd,shiftTemporalMonth} from '../../src/document/temporal.js';
+
+export const facePrefix='territorial-face:soviet-union:';
+const text=key=>key.map((v,i)=>String(v).padStart(i?2:4,'0')).join('-');
+const after=day=>text(temporalFollowingDay(parseTemporal(day).startKey));
+function before(day){
+  const [year,month,d]=parseTemporal(day).startKey;
+  if(d>1)return text([year,month,d-1]);
+  return temporalMonthEnd(shiftTemporalMonth(day.slice(0,7),-1)).canonical;
+}
+
+// A face binding is identified only by its members and the active arc
+// versions. Calendar boundaries and the former polygon IDs are not inputs.
+export function faceReference(data,faces,day){
+  const digest=createHash('sha256');
+  for(const face of faces)digest.update(face+':'+data.feature(face,day).asset.contentSha256+';');
+  return {id:facePrefix+digest.digest('hex'),version:1};
+}
+
+export function facePeriods(data){
+  const owners=new Map(),events=new Map();
+  function event(day){
+    if(!events.has(day))events.set(day,{start:[],end:[],changed:new Set()});
+    return events.get(day);
+  }
+  for(const [face,rows] of data.owners)for(const {from,to,ids} of rows){
+    event(from).start.push([face,ids]);
+    event(after(to)).end.push([face,ids]);
+  }
+  for(const [id,versions] of data.alternates){
+    const {left,right}=data.arcs.get(id);
+    for(const {from,to} of versions)for(const day of [from,after(to)]){
+      event(day).changed.add(left).add(right);
+    }
+  }
+  const active=new Map(),days=[...events.keys()].sort();
+  for(const [i,day] of days.entries()){
+    const {start,end,changed}=events.get(day);
+    const dirty=new Set();
+    for(const [face,ids] of end)for(const id of ids){
+      active.get(id).delete(face);dirty.add(id);
+    }
+    for(const [face,ids] of start)for(const id of ids){
+      if(!active.has(id))active.set(id,new Set());
+      active.get(id).add(face);dirty.add(id);
+    }
+    for(const [owner,set] of active){
+      if(!set.size)continue;
+      if(!owners.has(owner))owners.set(owner,[]);
+      const rows=owners.get(owner),prior=rows.at(-1);
+      const until=before(days[i+1]);
+      if(!dirty.has(owner)&&![...changed].some(face=>set.has(face))){
+        prior.to=until;continue;
+      }
+      const faces=[...set].sort((a,b)=>a-b),ref=faceReference(data,faces,day);
+      if(prior?.ref.id===ref.id&&after(prior.to)===day)prior.to=until;
+      else rows.push({from:day,to:until,faces,ref});
+    }
+  }
+  return owners;
+}
+
+export function splitFaceBinding(row,periods){
+  const result=[];
+  let cursor=row.validFrom;
+  const append=(to,ref)=>{
+    const part={...row,validFrom:cursor,validTo:to,geometryRef:ref};
+    if(row.id&&result.length)part.id=row.id+'@'+cursor;
+    result.push(part);
+  };
+  for(const {from,to,ref} of periods){
+    if(cursor&&to<cursor)continue;
+    if(row.validTo&&from>row.validTo)break;
+    if(!cursor||cursor<from){append(before(from),row.geometryRef);cursor=from;}
+    if(row.validTo&&row.validTo<=to){append(row.validTo,ref);return result;}
+    append(to,ref);
+    cursor=after(to);
+  }
+  append(row.validTo,row.geometryRef);
+  return result;
+}

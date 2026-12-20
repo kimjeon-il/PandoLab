@@ -1,4 +1,5 @@
 import {createFaceOutlines} from './globe-face-outlines.mjs';
+import {facePeriods,facePrefix} from './globe-face-periods.mjs';
 import {createHash} from 'node:crypto';
 import {refineFaceMesh,triangulateFace} from './globe-face-triangulation.mjs';
 import {inflateSync} from 'node:zlib';
@@ -160,6 +161,8 @@ export function readGlobeFaces(read,root=sovietFaceRoot){
 // by selection and labels. Resolve its fill from the dated face memberships.
 export function createFaceTiers(data,bindings,reuse){
   const byOwner=new Map(),lookup=new Map(),cache=new WeakMap();
+  const migrated=bindings.some(b=>b.geometryRef?.id.startsWith(facePrefix));
+  const periods=migrated?facePeriods(data):null;
   for(const [face,history] of data.owners)for(const row of history)for(const owner of row.ids){
     if(!byOwner.has(owner))byOwner.set(owner,[]);
     byOwner.get(owner).push({face,from:row.from,to:row.to});
@@ -168,6 +171,14 @@ export function createFaceTiers(data,bindings,reuse){
     if(objectRef.domain!=='territorial')continue;
     const key=globeTerritoryKey(objectRef.id,geometryRef);
     const from=validFrom??'',to=validTo??'9999-12-31';
+    if(migrated){
+      const active=periods.get(objectRef.id)?.filter(p=>p.from<=to&&p.to>=from)??[];
+      if(!active.length&&!geometryRef.id.startsWith(facePrefix))continue;
+      if(active.length!==1||active[0].ref.id!==geometryRef.id||geometryRef.version!==1||
+         from<active[0].from||to>active[0].to)throw Error('Stale face catalog binding '+key+' '+from);
+      lookup.set(key,{faces:active[0].faces,day:from});
+      continue;
+    }
     const rows=byOwner.get(objectRef.id)?.filter(r=>r.from<=to&&r.to>=from);
     if(!rows?.length){
       if(objectRef.id===data.parent)throw Error('Missing territorial membership '+key);

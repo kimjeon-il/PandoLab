@@ -51,7 +51,9 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     const read=validateBuiltinReadIndex(territorial);
     const resolve=target=>resolveBuiltinWorldGeometry(territorial,read,target).sort((a,b)=>a.owner.localeCompare(b.owner));
     const baseRows=resolve(development?.target??month);
-    const faceTiers=faceEdition&&read.records.geometryBindings.some(row=>row.objectRef.id==='state:soviet-union')
+    const requiresFaces=read.records.geometryBindings.some(row=>row.geometryRef.id.startsWith('territorial-face:'));
+    if(requiresFaces&&!faceEdition)throw Error('Territorial catalog requires its pinned face edition');
+    const faceTiers=faceEdition&&(requiresFaces||read.records.geometryBindings.some(row=>row.objectRef.id==='state:soviet-union'))
       ?createFaceTiers(readGlobeFaces(readPinnedData),read.records.geometryBindings,reuse):null;
     function readRows(rows,previous=[]){
       const ordinary=rows.filter(row=>!faceTiers?.resolve(row.owner,row.asset));

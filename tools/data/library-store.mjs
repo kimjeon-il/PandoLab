@@ -32,6 +32,7 @@ function validateExpectedBranch(expectedBranch) {
 }
 
 function archiveFile(path,bytes,direct,put){
+  direct ||= path.startsWith('assets/data/builtin-world/generated/v1/faces/');
   direct ||= /^assets\/data\/hydro\/v\d+\.\d+\.\d+\/(?:manifest\.json|hydro\.bin)$/.test(path);
   const sha256=contentHash(bytes);
   const sourceGeometry=path.startsWith('assets/data/territorial-entities/source/geometries/');
@@ -597,7 +598,84 @@ export async function storeJointDisplayEdition({root=defaultRoot,edition}){
 }
 
 const builtinDirectory='assets/data/builtin-world/generated/v1/';
+
+// Store the reviewed graph independently of country mesh preparation.
+export async function prepareFaceEdition({base,files,root=defaultRoot}){
+  validateExpectedLibraryRevision(base);
+  const prefix=builtinDirectory+'faces/soviet-union/';
+  const index=prefix+'manifest.json';
+  const manifest=JSON.parse(files.get(index));
+  if(!base||manifest.schemaVersion!==1||manifest.parent!=='state:soviet-union'||
+      !Number.isSafeInteger(manifest.generation)||manifest.generation!==manifest.approvals.length||
+      ![manifest.fingerprint,...manifest.approvals].every(x=>/^[a-f0-9]{64}$/.test(x)))
+    throw Error('Invalid face manifest');
+  const expected=new Set([index]);
+  if(manifest.variants!==null){
+    const path=prefix+'variants.json';
+    if(!files.has(path)||contentHash(files.get(path))!==manifest.variants)throw Error('Invalid dated boundaries');
+    expected.add(path);
+  }
+  for(const type of ['arc','owner','period']){
+    const chunks=manifest.chunks[type];
+    if(!Array.isArray(chunks)||!chunks.length)throw Error('Missing face chunks');
+    for(const [i,chunk] of chunks.entries()){
+      const path=prefix+chunk.file;
+      if(chunk.file!==type+'/'+String(i).padStart(5,'0')+'.json'||!files.has(path)||
+         contentHash(files.get(path))!==chunk.sha256||JSON.parse(files.get(path)).length!==chunk.count)
+        throw Error('Invalid face chunk: '+path);
+      expected.add(path);
+    }
+  }
+  if(files.size!==expected.size)throw Error('Unlisted face files');
+  const shared=librarySharedCheckout(root);
+  const prior=JSON.parse(git(shared,['show',base+':archive/index.json'])).files;
+  const removalReceipts=new Map();
+  for(const [path,entry] of Object.entries(prior)){
+    if(path.startsWith(prefix)&&!files.has(path))removalReceipts.set(path,{path,sha256:entry.sha256});
+  }
+  const changed=new Map([...files].filter(([path,bytes])=>prior[path]?.sha256!==contentHash(bytes)));
+  if(prior[index]){
+    const previous=JSON.parse(decodeArchiveEntry(shared,prior[index],base,{fetch:true}));
+    if(previous.fingerprint!==manifest.fingerprint||previous.generation>manifest.generation||
+       previous.approvals.some((hash,i)=>manifest.approvals[i]!==hash)||
+       (previous.generation===manifest.generation&&(changed.size||removalReceipts.size)))
+      throw Error('Conflicting territorial face history');
+  }
+  return prepareFaceCatalog({root,base,changed,removalReceipts});
+}
 const builtinIndexPath=builtinDirectory+'index.json';
+
+export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map()}){
+  validateExpectedLibraryRevision(base);
+  const {readGlobeFaces}=await import('../../scripts/lib/globe-territorial-faces.mjs');
+  const {buildFaceCatalog}=await import('./face-catalog.mjs');
+  return withReviewPreparationLock(root,()=>storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
+    sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
+    removalReceipts,prepare:read=>{
+      const data=readGlobeFaces(path=>changed.get(path)??read(path));
+      const result=buildFaceCatalog(data,file=>read(builtinDirectory+file));
+      for(const [file,bytes] of result.files)changed.set(builtinDirectory+file,bytes);
+      for(const spec of result.removed){
+        const path=builtinDirectory+spec.file;
+        removalReceipts.set(path,{path,sha256:spec.sha256});
+      }
+      return changed;
+    }}));
+}
+
+export function facePublicationPaths(base,source,root=defaultRoot){
+  const shared=librarySharedCheckout(root);
+  validateExpectedLibraryRevision(base);
+  validateExpectedLibraryRevision(source);
+  if(git(shared,['rev-parse',source+'^'])!==base)throw Error('Face publication baseline changed');
+  const table=rev=>JSON.parse(git(shared,['show',rev+':archive/index.json'])).files;
+  const a=table(base),b=table(source);
+  const paths=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]?.sha256!==b[p]?.sha256);
+  if(!paths.length||paths.some(p=>!p.startsWith(builtinDirectory)||
+    !/^(index\.json|(?:faces\/soviet-union|countries|country-parts|geometries|geometry-recipes|boundary-arcs)\/.+)$/.test(p.slice(builtinDirectory.length))))
+    throw Error('Unexpected face publication scope');
+  return paths;
+}
 
 // Reviewed historical imports may introduce an entirely new territorial identity
 // or fill a previously unrepresented finite period. Keep their runtime edition

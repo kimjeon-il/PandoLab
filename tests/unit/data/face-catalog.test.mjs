@@ -1,0 +1,29 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {facePeriods,splitFaceBinding} from '../../../scripts/lib/globe-face-periods.mjs';
+
+test('shared boundary variants split both owners at exact days and restore the original references',()=>{
+  const data={
+    owners:new Map([[1,[{from:'1944-02-01',to:'1944-04-30',ids:['P','A']}]],
+      [2,[{from:'1944-02-01',to:'1944-04-30',ids:['P','B']}]]]),
+    arcs:new Map([[1,{left:1,right:2}]]),
+    alternates:new Map([[1,[{from:'1944-03-01',to:'1944-03-01'}]]]),
+    feature:(face,day)=>({asset:{contentSha256:face+(day==='1944-03-01'?'changed':'base')}}),
+  };
+  const byOwner=facePeriods(data);
+  for(const owner of ['P','A','B']){
+    const rows=byOwner.get(owner);
+    assert.equal(rows.length,3);
+    assert.deepEqual(rows[0].ref,rows[2].ref);
+    assert.notDeepEqual(rows[0].ref,rows[1].ref);
+    const old={id:'shared-modern',version:1};
+    const split=splitFaceBinding({id:'t',validFrom:'1944-01-01',validTo:null,geometryRef:old},rows);
+    assert.deepEqual(split.map(r=>[r.validFrom,r.validTo]),[
+      ['1944-01-01','1944-01-31'],['1944-02-01','1944-02-29'],['1944-03-01','1944-03-01'],
+      ['1944-03-02','1944-04-30'],['1944-05-01',null]]);
+    assert.deepEqual(split[0].geometryRef,old);
+    assert.deepEqual(split.at(-1).geometryRef,old);
+    assert.equal(new Set(split.map(r=>r.id)).size,5);
+    assert.deepEqual(split.flatMap(r=>splitFaceBinding(r,rows)),split);
+  }
+});
