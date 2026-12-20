@@ -34,6 +34,9 @@ jobs:
       - uses: pnpm/action-setup@v5
         with:
           version: 11.19.0
+      - name: Keep reviewed map activation in the external workbench
+        if: inputs.activate == true
+        run: node -e "if(require('./config/map-channel.json').enabled)throw Error('Use the map review publish action')"
       - name: Check storage before pinned dependencies and focused browser setup
         run: test "$(df -Pk . | awk 'NR==2 {print $4}')" -ge 10485760
       - run: pnpm install --frozen-lockfile --ignore-scripts

@@ -1,6 +1,7 @@
+import {buildCoreReadPackets} from './core-read-packets.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
+import {resolve,posix} from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {createCountryLabelAnchorComputer} from './country-label-anchor.mjs';
@@ -52,11 +53,23 @@ function pinnedContext(root,archive){
 }
 
 function mapRecipeIdentity(readSourceBytes) {
- const entries=['builtin-geometry-packs','country-boundary-seed','country-label-anchor','globe-preview-assets']
+ const entries=['core-read-packets','builtin-geometry-packs','country-boundary-seed','country-label-anchor','globe-preview-assets']
   .map(name=>'scripts/lib/'+name+'.mjs');
  entries.push('scripts/lib/globe-country-worker.mjs');
  const modules=readLocalModuleClosure(entries,readSourceBytes);
  return hash(JSON.stringify([...modules].sort(([a],[b])=>a.localeCompare(b)).map(([path,bytes])=>[path,hash(bytes)])));
+}
+
+// UI bundles are independent of the completed map. Include assembly code,
+// project membership and the UTC startup month in addition to the mesh recipe.
+export function pagesMapKey(root=process.cwd(),sourceCommit='HEAD',projectId='default-world',read=path=>readFileSync(resolve(root,path))){
+ const project=JSON.parse(read(mapProjectManifestSourcePath(projectId)));
+ const paths=['config/library-data.json','assets/wasm/pandolab-core.manifest.json','assets/js-vendor/d3.min.js',
+   'scripts/lib/frontend-build.mjs','scripts/lib/map-catalog-coherence.mjs','src/data/map-project-manifest.js',
+   'src/data/builtin-country-files.js','pnpm-lock.yaml',...[projectId,...project.relatedProjects??[]].map(id=>mapProjectManifestSourcePath(id))];
+ const timestamp=Number(execFileSync('git',['show','-s','--format=%ct',sourceCommit],{cwd:root,encoding:'utf8'}).trim());
+ return hash(JSON.stringify([mapRecipeIdentity(read),paths.map(path=>hash(read(path))),process.versions.zlib,
+   process.versions.v8,new Date(timestamp*1000).toISOString().slice(0,7)]));
 }
 
 function verifiedCoreManifestHash(assets){
@@ -72,7 +85,7 @@ function verifiedCoreManifestHash(assets){
 }
 
 /** Build the one Viewer runtime shared by browser and Windows review, without output mutations. */
-export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,readPinnedDataBatch,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,buildProgress}={}){
+export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,readPinnedDataBatch,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,buildProgress}={}){
  if(resourceProfile!==undefined&&!['map-data','test-fixture'].includes(resourceProfile))throw Error('Invalid frontend resource profile');
  root=resolve(root);const pinned=readPinnedData?null:pinnedContext(root,pinnedArchive);
  // Explicit archived verification can use an older immutable data revision.
@@ -95,6 +108,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  const index=buildFrontendIndex(root,{sourcePaths}),assets=new Map(),sourceInputs=[];
  const sourceText=path=>{const bytes=readSourceBytes(path);sourceInputs.push({sourcePath:path,sha256:hash(bytes)});return bytes.toString('utf8');};
  for(const entry of index.values()){
+  if(mapOnly&&!entry.publicPath.startsWith('assets/wasm/'))continue;
   const original=readSourceBytes(entry.sourcePath);sourceInputs.push({sourcePath:entry.sourcePath,sha256:hash(original)});
   let bytes=entry.publicPath.endsWith('.js')&&!/\/vendor\/|\/wasm\//.test(entry.publicPath)?Buffer.from(emitFrontendModule(original.toString('utf8'),entry.sourcePath,index)):original;
   if(entry.publicPath.startsWith('assets/js/workers/')&&entry.publicPath.endsWith('.js'))bytes=Buffer.from(workerSourceTransform(entry.publicPath,bytes.toString('utf8')));
@@ -116,10 +130,12 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   if(path.startsWith('assets/data/'))return readPinnedData(path).toString('utf8');
   throw Error('Missing product input: '+path);
  };
- const bundles=buildUiBundles(root,{readSource:read});
- generated('assets/css/ui-viewer.bundle.css',bundles.viewer,'viewer');
+ if(!mapOnly){
+  const bundles=buildUiBundles(root,{readSource:read});
+  generated('assets/css/ui-viewer.bundle.css',bundles.viewer,'viewer');
+ }
  const workerAssets={};
- if(!developmentMapCache?.historyRequest)for(const entry of [...assets.keys()].filter(p=>/^assets\/js\/workers\/.*-worker\.js$/.test(p)).sort()){
+ if(!mapOnly&&!developmentMapCache?.historyRequest)for(const entry of [...assets.keys()].filter(p=>/^assets\/js\/workers\/.*-worker\.js$/.test(p)).sort()){
   const built=await buildWorkerAsset({root,entry,readSource:read});
   const files=[...built.files].sort(([a],[b])=>a<b?-1:a>b?1:0);
   workerAssets[entry]={url:built.url,files:files.map(([path])=>path),sha256:Object.fromEntries(files.map(([p,bytes])=>[p,hash(bytes)]))};
@@ -199,7 +215,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    const accept=value=>Array.isArray(value.dependencies)&&value.dependencies.every(([path,identity])=>identity&&identity===pinIdentity(path));
    const {lifetimes,geometryBindings,parentRelations}=viewIndex.readIndex.records;
    const territoryKey=mapReuse&&hash(JSON.stringify([
-    viewIndex.readIndex.identities.map(row=>[row.id,row.properties.entityKind]),
+    viewIndex.readIndex.identities.map(row=>[row.id,row.properties.entityKind,Boolean(row.properties.metadata?.occupationHistory?.some(entry=>entry.phase==='wartime'))]),
     lifetimes,geometryBindings,parentRelations,viewIndex.geometryAssets,
    ]));
    const buildPacks=()=>({
@@ -237,12 +253,20 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    const globe=await buildGlobePreviewAssets({progress,development:cache?.onDemand?{project:projectId,...request&&{startup:request.startups[projectId],target:request.month}}:null,territorial:viewIndex,physical:physicalCatalog,regional:Boolean(selection?.include),worldGlobe,
     prepared:metadata[resource('preparedMeshes')],hydro,hydroPath,
     month,readPinnedData:scopedRead,readPinnedDataBatch:scopedBatch,boundaryIdentity,computeLabelAnchor,readGeometryAssets,
+    geometryCache:mapReuse&&!cache&&{store:mapReuse,identity:file=>{
+     const path=posix.join(posix.dirname(territorialPath),file);
+     recordInputs([path]);
+     return pinIdentity(path);
+    }},
     reuse:mapReuse,baseInputs,hydroInputs:mapReuse&&[hydroPath,catalogInputs[hydroPath].sha256,pinIdentity(hydroContainer)],
     baseDependencies:()=>[...dependencies],acceptBase:accept,pinnedDependency:path=>{
      recordInputs([path]);
      return pinIdentity(path);
     }});
-   if(project===mapProject&&!selection?.include&&mapReuse)worldBuildKey=mapReuse.keyFor('globe-base',baseInputs);
+   if(project===mapProject&&!selection?.include&&mapReuse)worldBuildKey=hash(JSON.stringify([
+     [...globe.landSurface.landParts],
+     [...globe.landSurface.coastLand].map(([key,row])=>[key,row.sha256,row.included&&[...row.included].sort()]),
+   ]));
    if(request){
      if(projectId===request.project)return globe;
      worldGlobe=globe;
@@ -269,13 +293,15 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   for(const [path,bytes] of packs.assets)generated(path,bytes,'viewer');
   countryBoundarySeed={...prepared.spec,territorialCatalogSha256:territorial.sha256,worldCatalogSha256:projectCatalogs.world.sha256};
   generated(prepared.spec.url,prepared.bytes,'viewer');
-  globePreview={...globe.preview,moduleUrl:'assets/vendor/three/three.module.js'};
+  const coreRead=buildCoreReadPackets(viewIndex,territorial.sha256,(path,bytes)=>{
+    generated(path,bytes,'viewer');
+    globeAssetPaths.add(path);
+  },mapReuse);
+  globePreview={...globe.preview,coreRead,moduleUrl:'assets/vendor/three/three.module.js'};
   historyBounds=globe.historyBounds;
   for(const [path,bytes] of globe.assets)generated(path,bytes,'viewer');
   for(const path of [...globe.assets.keys(),...packs.assets.keys(),prepared.spec.url])globeAssetPaths.add(path);
   if(mapEntry.key)mapEntries.set(projectId,mapEntry);
-  for(const path of ['build/three.module.js','build/three.core.js','LICENSE'])
-   generated('assets/vendor/three/'+path.replace(/^build\//,''),readFileSync(resolve(root,'node_modules/three',path)),'viewer');
  }
  const dataRevision='data-'+hash(JSON.stringify([projectId,project.resources,
    metadataPaths.map(path=>[path,catalogInputs[path].sha256])])).slice(0,32);
@@ -286,7 +312,21 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  return {mapProject:project,mapProjectManifest,projectCatalogs,dataRevision,startupGeometryPacks,
    ...countryBoundarySeed?{countryBoundarySeed}:{},...globePreview?{globePreview,historyBounds}:{}};
  }
- const primary=await prepareView(mapProject,projectSource);
+ if(!mapOnly&&resourceProfile!=='test-fixture'&&!developmentMapCache?.historyRequest){
+   for(const path of ['build/three.module.js','build/three.core.js','LICENSE'])
+     generated('assets/vendor/three/'+path.replace(/^build\//,''),readFileSync(resolve(root,'node_modules/three',path)),'viewer');
+ }
+ const ready=pagesMapReuse?.get('pages',projectId);
+ if(ready){
+   progress('reuse completed map');
+   for(const [path,bytes] of ready.files){
+     if(!(path.startsWith('assets/data/')||path.startsWith('assets/world-geometry/'))||path.includes('..'))throw Error('Unexpected map output '+path);
+     generated(path,bytes,'viewer');
+     globeAssetPaths.add(path);
+   }
+   relatedTerritorialCatalogs.push(...ready.relatedTerritorialCatalogs);
+ }
+ const primary=ready?.primary??await prepareView(mapProject,projectSource);
  if(developmentMapCache?.historyRequest){
    const {project}=developmentMapCache.historyRequest;
    if(project===projectId)return primary;
@@ -297,7 +337,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    return dated;
  }
  const {dataRevision,globePreview}=primary;
- const projectChoices=[{projectId,name:mapProject.name}];
+ const projectChoices=ready?.projectChoices??[{projectId,name:mapProject.name}];
  for(const id of mapProject.relatedProjects??[]){
    const source=sourceText(mapProjectManifestSourcePath(id)),project=validateMapProjectManifest(JSON.parse(source));
    if(project.projectId!==id||MAP_PROJECT_ROLES.some(role=>role!=='territorial'&&mapProjectResourcePath(project,role)!==resource(role)))
@@ -306,6 +346,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
      projectChoices.push({projectId:id,name:project.name});
      continue;
    }
+   if(ready)continue;
    const view=await prepareView(project,source);
    relatedTerritorialCatalogs.push(view.projectCatalogs.territorial.catalog);
    const bytes=Buffer.from(JSON.stringify(view)),sha256=hash(bytes);
@@ -315,11 +356,17 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    projectChoices.push({projectId:id,name:project.name,spec:{url,sha256,encoding:'identity',
      compressedBytes:bytes.length,decodedBytes:bytes.length}});
  }
+ if(pagesMapReuse&&!ready)pagesMapReuse.put('pages',projectId,{primary,projectChoices,relatedTerritorialCatalogs,
+   files:new Map([...globeAssetPaths].map(path=>[path,assets.get(path).bytes]))});
  let externalData;
- if(externalRuntimeData){
+ if(externalRuntimeData||mapOnly){
    if(!pinned)throw Error('External runtime data requires the pinned archive index');
    const selected=collectRuntimeDataAssets({availablePaths:dataPaths,entryPaths:viewerDataEntryPaths,projectManifest:mapProject,
      relatedTerritorialCatalogs,preparedMeshesCurrent:primary.projectCatalogs.preparedMeshes.current,readManifest:path=>JSON.parse(readPinnedData(path))});
+   if(mapOnly){
+     for(const path of globeAssetPaths)selected.add(path);
+     return {assets,viewerPaths:selected,buildMeta:{...primary,projectChoices,dataCommit:pinned.revision}};
+   }
    const files=Object.fromEntries([...selected].sort().map(path=>{
      const entry=pinned.index.files[path];
      if(!entry)throw Error('Missing pinned archive entry: '+path);
@@ -341,7 +388,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  // The generated metadata carries one project manifest and one compact
  // integrity receipt per role. No duplicate world/water catalog is
  // expanded into process-global build metadata.
- const buildMeta={appVersion,buildId,assetRevision,dataRevision,sourceCommit,dataCommit:pinned?.revision||null,...resourceProfile?{resourceProfile}:{},
+ const buildMeta={...(mapChannel?{mapChannel:true}:{}),appVersion,buildId,assetRevision,dataRevision,sourceCommit,dataCommit:pinned?.revision||null,...resourceProfile?{resourceProfile}:{},
    ...(externalData?{externalRuntimeData:externalData}:{}),
    ...primary,projectChoices,workerAssets};
  generated('assets/js/build-meta.js','// Generated product identity.\nglobalThis.PANDOLAB_BUILD_META = Object.freeze('+JSON.stringify(buildMeta,null,2)+');\n');

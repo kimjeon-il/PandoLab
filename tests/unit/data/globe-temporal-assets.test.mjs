@@ -131,7 +131,10 @@ test('map build reuse recompiles only an edited lake or country and preserves co
     names.push(name);
     const store=createMapBuildReuse({previous:previous&&join(temp,previous),output,log:()=>{}});
     try {
-      const result=await globeAssets.buildGlobePreviewAssets({...reuseFixture(options),reuse:store.scope('fixture')});
+      const fixture=options?.territorial?options:reuseFixture(options);
+      const reuse=store.scope('fixture');
+      const geometryCache={store:reuse,identity:file=>fixtureHash(fixture.readPinnedData(file))};
+      const result=await globeAssets.buildGlobePreviewAssets({...fixture,reuse,geometryCache});
       store.finish();
       return { result,...store.stats() };
     } finally {store.close();}
@@ -152,6 +155,8 @@ test('map build reuse recompiles only an edited lake or country and preserves co
     assert.deepEqual(outputHashes(lake.result),outputHashes(coldLake));
     assert.deepEqual(lake.result.preview,coldLake.preview);
     const country=await build('country','lake',{lakeWidth:.8,countryWidth:1.1});
+    assert.equal(country.operations['resolved-polygon'].generated,1);
+    assert.equal(country.operations['resolved-polygon'].reused,3);
     assert.equal(country.operations['country-mesh'].generated,3);
     assert.equal(country.operations['country-mesh'].reused,9);
     assert.equal(country.operations['border-contact'].generated,1);
@@ -163,6 +168,21 @@ test('map build reuse recompiles only an edited lake or country and preserves co
     const warm=await build('warm','country',{lakeWidth:.8,countryWidth:1.1});
     assert.equal(warm.outputBytes,0);
     assert.deepEqual(outputHashes(warm.result),outputHashes(coldCountry));
+
+    // An older territory goes out of scope before the modern view. A
+    // different country's edit must not repack that dated mesh.
+    function historical(countryWidth){
+      const fixture=reuseFixture({countryWidth});
+      const records=fixture.territorial.readIndex.records;
+      for(const group of [records.geometryBindings,records.lifetimes,records.parentRelations])group[3].validTo='1950-12-31';
+      return fixture;
+    }
+    await build('historical',null,historical(1));
+    const dated=await build('updated','historical',historical(1.1));
+    assert.equal(dated.operations['historical-country'].reused,1);
+    const cold=await globeAssets.buildGlobePreviewAssets(historical(1.1));
+    assert.deepEqual(outputHashes(dated.result),outputHashes(cold));
+    assert.deepEqual(dated.result.preview,cold.preview);
 
     const oldIndex=JSON.parse(readFileSync(join(temp,'country','index.json')));
     const oldBytes=readFileSync(join(temp,'country','records.bin'));

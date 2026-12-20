@@ -106,7 +106,7 @@ async function readImmutableCache(cache,spec,url,phase,key,label,signal) {
     const read=await consumeStoredResponse(match.response,spec,phase,key,label,'cache',undefined,signal);
     await validateStoredAsset(read.storedBuffer,spec,label);
     signal.throwIfAborted();
-    touchStoredContent(cache,match.key);
+    touchStoredContent(cache,match.key,match.response.headers);
     return read;
   } catch (error) {
     if (signal.aborted || error?.name==='AbortError') throw error;
@@ -223,7 +223,7 @@ async function loadRepresentation(spec, phase, key, label, validate, signal, rep
         const value = await validate(result.buffer, label);
         signal?.throwIfAborted();
         report(phase, key, `${label}: 저장된 데이터를 확인했습니다.`, Number(spec.compressedBytes || result.storedBytes), Number(spec.compressedBytes || result.storedBytes), true, { source: 'cache' });
-        if(cachePolicy==='immutable')touchStoredContent(cache,match.key);
+        if(cachePolicy==='immutable')touchStoredContent(cache,match.key,match.response.headers);
         return { ...result, value, cacheHit: true };
       } catch (error) {
         if (signal?.aborted || error?.name === 'AbortError') throw error;

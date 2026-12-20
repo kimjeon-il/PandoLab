@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout } from 'node:timers/promises';
-import { createExternalRuntimeDataFetch } from '../../src/data/external-runtime-data.js';
+import { createExternalRuntimeDataFetch, openPublishedMap } from '../../src/data/external-runtime-data.js';
 import { pagesFileNeedsByteCheck } from '../../scripts/lib/pages-file-receipts.mjs';
 
 // Transfer checks only: semantic data checks belong to the selected data task.
@@ -67,7 +67,14 @@ export async function verifyPagesDeployment({ baseUrl, evidence, fetchFn = globa
     if (failed) throw failed.reason;
   }
   let checkedExternalCatalogs = 0;
-  if (evidence.externalRuntimeData) {
+  const liveMap=await openPublishedMap(buildMeta,{fetchFn,signal:AbortSignal.timeout(30000)});
+  if (liveMap.publication) {
+    const path=liveMap.mapProjectManifest.url;
+    const response=await createExternalRuntimeDataFetch({meta:liveMap,fetchFn})(new URL(path,baseUrl),{signal:AbortSignal.timeout(30000)});
+    if(!response.ok||createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex')!==liveMap.mapProjectManifest.sha256)
+      throw Error('Published map project identity mismatch');
+    checkedExternalCatalogs++;
+  } else if (evidence.externalRuntimeData) {
     const runtimeFetch=createExternalRuntimeDataFetch({meta:buildMeta,fetchFn});
     for (const path of new Set(Object.values(buildMeta.projectCatalogs).map(item=>item.catalog))) {
       const response=await runtimeFetch(new URL(path,baseUrl),{signal:AbortSignal.timeout(30000)});
@@ -75,7 +82,8 @@ export async function verifyPagesDeployment({ baseUrl, evidence, fetchFn = globa
       checkedExternalCatalogs++;
     }
   }
-  return { sourceCommit: evidence.sourceCommit, dataCommit: evidence.dataCommit, checkedFiles: selected.length + 1, checkedExternalCatalogs };
+  return { sourceCommit: evidence.sourceCommit, dataCommit: evidence.dataCommit, checkedFiles: selected.length + 1, checkedExternalCatalogs,
+    ...(liveMap.publication?{publishedMap:liveMap.dataCommit,manifestSha256:liveMap.publication.sha256}:{}) };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

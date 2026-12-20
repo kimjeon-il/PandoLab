@@ -42,7 +42,8 @@ export function createObjectPresentation() {
   function territorialEntityColor(feature) {
     const entityRepository=dependencies.territorialModel.entityRepository;
     return resolveTerritorialColor(entityRepository.get(feature?.id)||feature,{
-      entityRepository, fallback:dependencies.preferences.mapPalette().defaultLand,
+      entityRepository, month:dependencies.projectState.state.timelineCursor,
+      fallback:dependencies.preferences.mapPalette().defaultLand,
     });
   }
 

@@ -320,9 +320,12 @@ export function createPlaceWorkerStore({ manifest: raw, baseUrl = 'http://localh
     return { records, displayNames, truncated: pages.length > selected.length || truncated };
   }
   function capitals(countryId) {
-    if (!manifest.capitalIndex || !Object.hasOwn(manifest.capitalIndex, countryId))
-      throw new Error('Missing capital index entry for ' + countryId);
-    return manifest.capitalIndex[countryId];
+    if (typeof countryId !== 'string' || !countryId.trim()) throw new TypeError('Invalid capital lookup ID');
+    const index = manifest.capitalIndex;
+    if (!index || typeof index !== 'object' || Array.isArray(index)) throw new Error('Invalid capital index');
+    // Territorial histories and capital reviews are published independently.
+    if (!Object.hasOwn(index, countryId)) return {status:'unlisted', periods:[]};
+    return index[countryId];
   }
   return Object.freeze({ queryViewport, search, capitals, stats: () => ({ ...metrics, cacheBytes: used, cacheBudget: budget, cachedTiles: [...cache.keys()].filter(key => key.startsWith('tile:')).length, inflight: inflight.size }) });
 }

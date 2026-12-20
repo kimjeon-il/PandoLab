@@ -135,10 +135,12 @@ struct PreparedTimelineWorld::Data {
         return std::upper_bound(events.begin(),events.end(),date,[](const auto& key,const Event& event){return key<event.date;});
     }
 };
-PreparedTimelineWorld::PreparedTimelineWorld(const TimelineRecords& records,const TimelineValidationContext& context) {
+PreparedTimelineWorld::PreparedTimelineWorld(const TimelineRecords& records,const TimelineValidationContext& context)
+    : PreparedTimelineWorld(normalizeTimelineRecords(records,context),context.entities) {}
+PreparedTimelineWorld::PreparedTimelineWorld(TimelineRecords records,std::vector<TimelineEntityIdentity> entities) {
     auto next=std::make_shared<Data>();
-    next->records=normalizeTimelineRecords(records,context);
-    next->entities=context.entities;
+    next->records=std::move(records);
+    next->entities=std::move(entities);
     for(std::size_t i=0;i<next->entities.size();++i)next->catalogOrder.emplace(next->entities[i].objectRef,i);
     next->lifetimes=indexRows(next->records.lifetimes);
     next->geometries=indexRows(next->records.geometryBindings);

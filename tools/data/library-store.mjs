@@ -603,9 +603,36 @@ export async function storeReviewedWorkChanges(payload,{root=defaultRoot}={}){
   const {encodeReview}=await import('./reviewed-boundaries.mjs');
   validateExpectedLibraryRevision(payload.base);
   if(!payload.base)throw Error('Missing review base');
-  return storeLocalViewerEdition({root,baselineRevision:payload.base,appRevision:libraryConfig(root).revision,
+  const shared=librarySharedCheckout(root);
+  if(!/^[a-f0-9]{64}$/.test(payload.reviewRecord))throw Error('Missing review record');
+  const local=git(shared,['rev-parse','refs/heads/work/active']);
+  const remote=git(shared,['rev-parse','refs/remotes/origin/work/active']);
+  const base=git(shared,['merge-base',local,remote]);
+  // Only journal-owned chains can be reconciled automatically.
+  if(base!==local&&base!==remote&&git(shared,['for-each-ref','--format=%(objectname)','refs/pando/review/pending'])!==local)
+    throw Error('작업판이 분기되어 원격과 대조가 필요합니다.');
+  const latest=base===local?remote:local;
+  git(shared,['merge-base','--is-ancestor',payload.base,latest]);
+  return storeLocalViewerEdition({root,baselineRevision:latest,appRevision:libraryConfig(root).revision,
     sourceRevision:git(root,['rev-parse','HEAD']),kind:'reviewed boundaries',advanceWorkBranch:true,reviewWork:true,reviewRecord:payload.reviewRecord,
     prepare:read=>encodeReview(payload,read)});
+}
+
+// Build from the published data tree, never the head of an unrelated edit.
+export async function prepareReviewedRelease(base,records,{root=defaultRoot}={}){
+  validateExpectedLibraryRevision(base);
+  const {encodeReview}=await import('./reviewed-boundaries.mjs');
+  return storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
+    sourceRevision:git(root,['rev-parse','HEAD']),kind:'map release candidate',candidate:true,
+    prepare:read=>{
+      const changed=new Map();
+      for(const record of records){
+        const delta=encodeReview(record,path=>changed.get(path)??read(path));
+        for(const [path,bytes] of delta)changed.set(path,bytes);
+      }
+      return changed;
+    }});
+
 }
 
 export function storeBuiltinReadIndexRepair({root=defaultRoot,baselineRevision,entityIds,recoveryRevision}){
@@ -676,16 +703,31 @@ function checkBuiltinPublication({baseline,candidate,included,read}){
   }
 }
 
-function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevision,sourceRevision,kind,prepare,reviewWork=false,reviewRecord='',advanceWorkBranch=false,prepareRemoteWorkBranch=false,retainPin=false,removalReceipts=new Map()}){
-  return withLibraryLock(root,()=>{
-    if(git(root,['rev-parse','HEAD'])!==sourceRevision||git(root,['symbolic-ref','--short','HEAD'])!=='work/active'
+// Keep a verified candidate while another writer uses the checkout. Only
+// retry lock acquisition. A changed ref must go back through preparation.
+async function commitReviewedEdition(root, revision, commit){
+  const deadline=Date.now()+120000;
+  for(let delay=250;;delay=Math.min(delay*2,3000)){
+    try{
+      withLibraryLock(root,commit);
+      return {revision};
+    }catch(error){
+      if(Date.now()>=deadline||error.cause?.code!=='EEXIST'||!/^Library (preparation|storage) is already running/.test(error.message))throw error;
+      await new Promise(resolve=>setTimeout(resolve,delay));
+    }
+  }
+}
+
+function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevision,sourceRevision,kind,prepare,candidate=false,reviewWork=false,reviewRecord='',advanceWorkBranch=false,prepareRemoteWorkBranch=false,retainPin=false,removalReceipts=new Map()}){
+  const prepareEdition=()=>{
+    if(git(root,['rev-parse','HEAD'])!==sourceRevision||(!candidate&&!reviewWork&&git(root,['symbolic-ref','--short','HEAD'])!=='work/active')
       ||libraryConfig(root).revision!==appRevision)
       throw Error('Application revision changed before storing the Viewer edition');
     const shared=librarySharedCheckout(root),head=git(shared,['rev-parse','HEAD']);
     // A remote-based preparation uses pinned archive bytes and a scratch index.
     // Only modes that advance a local ref require clean authoring files.
     if(git(shared,['symbolic-ref','--short','HEAD'])!=='main'
-      ||(!prepareRemoteWorkBranch&&git(shared,['status','--porcelain','--untracked-files=no',...(retainPin||reviewWork)?['--','archive','assets/data']:[]])))
+      ||(!prepareRemoteWorkBranch&&git(shared,['status','--porcelain','--untracked-files=no',...(retainPin||reviewWork||candidate)?['--','archive','assets/data']:[]])))
       throw Error('Preserve the library checkout edits before storing the Viewer edition');
     const workRef='refs/heads/work/active';
     const pendingRef='refs/pando/review/pending';
@@ -696,10 +738,9 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       if(!advanceWorkBranch)throw Error('Review work branch is required');
       const remote=git(shared,['rev-parse','refs/remotes/origin/work/active']);
       if(previousPending){
-        if(previousPending!==local||local!==baselineRevision)throw Error('다른 로컬 변경과 대조가 필요합니다.');
-        git(shared,['merge-base','--is-ancestor',remote,local]);
+        if(previousPending!==local||local!==baselineRevision)throw Error('PANDO_RETRY_HEAD');
       }else{
-        if(remote!==baselineRevision)throw Error('원격 변경을 확인한 뒤 다시 저장하세요.');
+        if(remote!==baselineRevision)throw Error('PANDO_RETRY_HEAD');
         git(shared,['merge-base','--is-ancestor',local,remote]);
       }
     }else if(prepareRemoteWorkBranch){
@@ -707,7 +748,7 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       if(advanceWorkBranch||remote!==baselineRevision)
         throw Error('The remote work branch must match the prepared edition baseline');
       git(shared,['merge-base','--is-ancestor',appRevision,baselineRevision]);
-    }else if(retainPin){
+    }else if(retainPin||candidate){
       git(shared,['cat-file','-e',baselineRevision+'^{commit}']);
     }else if(advanceWorkBranch){
       if(git(shared,['rev-parse',workRef])!==baselineRevision)
@@ -721,7 +762,7 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       if(!entry)throw Error('Missing source in Viewer baseline: '+path);
       return entry;
     };
-    const files=prepare(path=>decodeArchiveEntry(shared,entryFor(path),baselineRevision),
+    const files=prepare(path=>decodeArchiveEntry(shared,entryFor(path),baselineRevision,{fetch:!!candidate}),
       paths=>decodeArchiveEntries(shared,new Map(paths.map(path=>[path,entryFor(path)])),baselineRevision));
     if(files.has(builtinIndexPath))assertModernFreeze(shared,
       ()=>JSON.parse(decodeArchiveEntry(shared,entryFor(builtinIndexPath),baselineRevision)),
@@ -761,12 +802,16 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       const removedDirect=[...removalReceipts.keys()].filter(path=>baseline.files[path].stored===path&&!protectedPaths.has(path));
       const removals=removedDirect.map(path=>`0 ${'0'.repeat(40)}\t${path}\0`);
       run(['update-index','-z','--index-info'],removals.concat([...objects].map(([p,oid])=>`100644 ${oid}\t${p}\0`)).join(''));
-      const tree=run(advanceWorkBranch?['write-tree']:['write-tree','--missing-ok']);
+      // Review starts from the remote tree in a partial clone. Unchanged
+      // archive blobs may be remote-only. All replacement bytes are written
+      // above and read back below before either review ref can advance.
+      const tree=run(advanceWorkBranch&&!reviewWork?['write-tree']:['write-tree','--missing-ok']);
       const revision=run([...ident,'commit-tree',tree,'-p',baselineRevision,'-m','Store '+kind+' Viewer edition'+(reviewWork&&reviewRecord?'\n\nReview record: '+reviewRecord:'')]);
       const readback=decodeArchiveEntries(shared,new Map([...files.keys()].map(p=>[p,archived.files[p]])),revision);
       for(const [p,bytes] of files)if(!readback.get(p).equals(bytes))throw Error('Edition readback differs: '+p);
       for(const [p,entry] of Object.entries(baseline.files))if(!selected.has(p)&&!isDeepStrictEqual(entry,archived.files[p]))
         throw Error('Viewer edition changed an unselected file: '+p);
+      if(candidate)return {revision,files:[...selected]};
       if(retainPin){
         run(['update-ref','refs/pando/editions/pin/'+revision,revision,'0'.repeat(40)]);
         return {revision,retained:revision,files:[...selected].sort()};
@@ -774,9 +819,15 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       if(prepareRemoteWorkBranch)
         return {revision,retained:null,files:[...files.keys()].sort(),removed:[...removalReceipts.keys()].sort()};
       if(reviewWork){
-        run(['update-ref','--stdin'],['start','update '+workRef+' '+revision+' '+local,
+        return commitReviewedEdition(root,revision,()=>{
+          if(git(root,['rev-parse','HEAD'])!==sourceRevision||libraryConfig(root).revision!==appRevision)
+            throw Error('PANDO_RETRY_HEAD');
+          if(!previousPending&&git(shared,['rev-parse','refs/remotes/origin/work/active'])!==baselineRevision)
+            throw Error('PANDO_RETRY_HEAD');
+          if(libraryWriteLeases(shared).some(l=>l.alive&&l.prefixes.some(p=>[...selected].some(q=>scopesOverlap(p,q)))))throw Error('A library writer overlaps the Viewer edition');
+          run(['update-ref','--stdin'],['start','create refs/pando/review/records/'+reviewRecord+' '+revision,'update '+workRef+' '+revision+' '+local,
           (previousPending?'update '+pendingRef+' '+revision+' '+previousPending:'create '+pendingRef+' '+revision),'prepare','commit',''].join('\n'));
-        return {revision};
+        });
       }
       if(advanceWorkBranch){
         git(shared,['update-ref',workRef,revision,baselineRevision]);
@@ -791,7 +842,8 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
     }finally{
       for(const p of [scratch+'.lock',scratch])if(existsSync(p))unlinkSync(p);
     }
-  });
+  };
+  return reviewWork||candidate?prepareEdition():withLibraryLock(root,prepareEdition);
 }
 
 export function libraryPublicationRef(branch) {

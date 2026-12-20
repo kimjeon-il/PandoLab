@@ -78,7 +78,7 @@ export async function readPreparedGroup(store,cache,group){
   const buffer=await response.arrayBuffer();
   if(buffer.byteLength!==group.bytes||await digest(buffer)!==response.headers.get('x-packet-hash'))
     throw Error('Cached packet checksum mismatch');
-  store.touch(cache,group.url);
+  store.touch(cache,group.url,response.headers);
   return buffer;
 }
 export function restoreMember(key,buffer,{start,end}){

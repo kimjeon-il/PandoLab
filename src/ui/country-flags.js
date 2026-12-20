@@ -2,6 +2,17 @@ const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value || {},
 const text = value => String(value ?? '').trim();
 
 const COUNTRY_FLAG_NATIVE_REVISION = 'c09927e63705529bbf59ca6684cd9b23225dddad';
+// These vendor assets are plain French tricolors, not local flag designs.
+const FRENCH_TRICOLOR_CODES = new Set(['fr', 'bl', 'mf', 'nc', 'pm']);
+const FRENCH_TRICOLOR_URL = 'data:image/svg+xml,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 200">'
+  + '<rect x="0" y="0" width="100" height="200" fill="#000091"/>'
+  + '<rect x="100" y="0" width="100" height="200" fill="#fff"/>'
+  + '<rect x="200" y="0" width="100" height="200" fill="#e1000f"/></svg>',
+);
+const FRENCH_TRICOLOR_VENDOR_URLS = new Set([...FRENCH_TRICOLOR_CODES].map(
+  code => `assets/vendor/country-flags/${COUNTRY_FLAG_NATIVE_REVISION}/svg/${code}.svg`,
+));
 
 const CURRENT_COUNTRY_FLAG_CODES = Object.freeze({
   IDN: 'id', MYS: 'my', CHL: 'cl', BOL: 'bo', PER: 'pe', ARG: 'ar', CYP: 'cy', IND: 'in',
@@ -51,6 +62,7 @@ export function currentCountryFlagUrl(countryId, { assetRevision = '' } = {}) {
     return url.href;
   }
   if (!code) return null;
+  if (FRENCH_TRICOLOR_CODES.has(code)) return FRENCH_TRICOLOR_URL;
   const assetPath = CURRENT_COUNTRY_FLAG_LEGACY_4X3_CODES.has(code)
     ? `../../vendor/flag-icons/7.5.0/flags/4x3/${code}.svg`
     : `../../vendor/country-flags/${COUNTRY_FLAG_NATIVE_REVISION}/svg/${code}.svg`;
@@ -63,6 +75,10 @@ function normalizedFlagUrl(value) {
   return typeof value === 'string' && value.trim() ? value : null;
 }
 
+function displayFlagUrl(value) {
+  return FRENCH_TRICOLOR_VENDOR_URLS.has(value) ? FRENCH_TRICOLOR_URL : normalizedFlagUrl(value);
+}
+
 /** Current Web edit policy: require a value, without decoding stored media. */
 export function validateWebFlagDataUrl(value) {
   if (normalizedFlagUrl(value) === null)
@@ -72,11 +88,11 @@ export function validateWebFlagDataUrl(value) {
 export function effectiveTerritorialFlagUrl(feature, { assetRevision = '' } = {}) {
   const metadata = feature?.properties?.metadata || {};
   if ((feature?.properties?.entityKind === 'general' && !feature?.properties?.parentId)) {
-    if (hasOwn(metadata, 'flagDataUrl')) return normalizedFlagUrl(metadata.flagDataUrl);
+    if (hasOwn(metadata, 'flagDataUrl')) return displayFlagUrl(metadata.flagDataUrl);
     return currentCountryFlagUrl(feature.id, { assetRevision });
   }
-  if (hasOwn(metadata, 'flagDataUrl')) return normalizedFlagUrl(metadata.flagDataUrl);
-  if (metadata.defaultFlagDataUrl) return normalizedFlagUrl(metadata.defaultFlagDataUrl);
+  if (hasOwn(metadata, 'flagDataUrl')) return displayFlagUrl(metadata.flagDataUrl);
+  if (metadata.defaultFlagDataUrl) return displayFlagUrl(metadata.defaultFlagDataUrl);
   const converted = metadata.convertedFromCountry;
   if (converted) {
     if (hasOwn(converted.override, 'flagDataUrl')) return normalizedFlagUrl(converted.override.flagDataUrl);

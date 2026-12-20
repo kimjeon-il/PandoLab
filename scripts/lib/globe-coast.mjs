@@ -264,6 +264,9 @@ export function createGlobeCoasts(shared, reuse) {
   const parts=new Map(),rings=new Map(),results=new Map();
   function index(key,geometry,neutral=false) {
     if(parts.has(key))return parts.get(key);
+    const inputs=[key,neutral];
+    const cached=reuse?.get('coast-parts',inputs);
+    if(cached){parts.set(key,cached);return cached;}
     const cells=new Map();
     const polygons=multiCoordinates(geometry);
     for(const [ring] of neutral?dissolve(polygons):polygons){
@@ -283,12 +286,31 @@ export function createGlobeCoasts(shared, reuse) {
         cells.get(id).set(piece,part);
       }
     }
+    reuse?.put('coast-parts',inputs,cells);
     parts.set(key,cells);
     return cells;
   }
   // Memoize only the build-time result identity. The caller emits the
   // regular solid stroke packets and owns all retained display buffers.
   return function select(land,features,emit) {
+    // Reuse the ordered cell membership of unchanged historical views.
+    // Owner numbers are assigned by this build, never persisted across views.
+    const extra=features.filter(feature=>!land?.included?.has(feature.asset.contentSha256));
+    const viewKey=shared&&reuse&&digest([land?.sha256,!land?.included,extra.map(f=>f.asset.contentSha256)]);
+    const prior=viewKey&&reuse.get('coast-view',viewKey);
+    if(prior){
+      const ready=new Map();
+      for(const [id,input] of prior){
+        if(!results.has(input)){
+          const group=shared.groups.get(input)??reuse.get('coast-group',input);
+          if(group===undefined)break;
+          if(group)shared.groups.set(input,group);
+          results.set(input,group?emit(id,group.segments,group):null);
+        }
+        ready.set(id,results.get(input));
+      }
+      if(ready.size===prior.length)return new Map([...ready].filter(([,row])=>row));
+    }
     const cells=new Map();
     const include=source=>{
       for(const [id,pieces] of source){
@@ -298,11 +320,12 @@ export function createGlobeCoasts(shared, reuse) {
       }
     };
     if(land)include(index('land:'+land.sha256,land.geometry,!land.included));
-    for(const feature of features)if(!land?.included?.has(feature.asset.contentSha256))
+    for(const feature of extra)
       include(index(feature.asset.contentSha256,feature.geometry));
-    const active=new Map();
+    const active=new Map(),membership=[];
     for(const [id,pieces] of cells){
       const input=digest([id,...[...pieces.keys()].sort()]);
+      if(viewKey)membership.push([id,input]);
       if(!results.has(input)){
         let group=shared?.groups.get(input);
         if(group===undefined&&reuse)group=reuse.get('coast-group',input);
@@ -322,6 +345,7 @@ export function createGlobeCoasts(shared, reuse) {
       const result=results.get(input);
       if(result)active.set(id,result);
     }
+    if(viewKey)reuse.put('coast-view',viewKey,membership);
     return active;
   };
 }

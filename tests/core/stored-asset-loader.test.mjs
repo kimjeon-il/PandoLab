@@ -135,3 +135,74 @@ test('revision download consumers cancel independently and the last consumer can
  response.resolve(new Response('globe'));
  assert.equal((await load(loader)).value,'globe');assert.equal(downloads,2);
 });
+
+test('an open Viewer, lake manifest and late place Worker follow one immutable map across restore',async t=>{
+ const {openPublishedMap,createExternalRuntimeDataFetch}=await import('../../src/data/external-runtime-data.js');
+ const {workerAssetUrl,workerBuildMeta}=await import('../../src/runtime/worker-asset-url.js');
+ const {planAssets}=await import('../../tools/data/map-publication.mjs');
+ const name='assets/data/projects/default-world/manifest.json',path='assets/world-geometry/test.bin',lake='assets/data/hydro/test/manifest.json';
+ const worker='assets/js/workers/place-worker.js',source={mapChannel:true,assetRevision:'v1',
+   workerAssets:{[worker]:{url:'assets/worker-runtime/'+'a'.repeat(32)+'/'+worker}},
+   globePreview:{moduleUrl:'assets/vendor/three/three.module.js'}};
+ const snapshot={viewerPaths:new Set([name,path,lake,'assets/js/viewer.js']),
+   assets:new Map([[name,{bytes:Buffer.from('map')}],[path,{bytes:Buffer.from('globe')}],[lake,{bytes:Buffer.from('lakes')}]]),
+   buildMeta:{dataCommit:'c'.repeat(40),dataRevision:'d1',mapProjectManifest:{url:name,sha256:createHash('sha256').update('map').digest('hex')}}};
+ const {manifest}=planAssets(snapshot,{});
+ assert.equal(planAssets(snapshot,{},manifest.files).added.size,0);
+ const moved='assets/data/new-location.bin',next='assets/data/modified.bin';
+ const delta=planAssets({viewerPaths:new Set([moved,next]),assets:new Map([[moved,snapshot.assets.get(lake)],
+   [next,{bytes:Buffer.from('updated')}]]),buildMeta:snapshot.buildMeta},{},manifest.files);
+ assert.deepEqual([...delta.added.values()].map(row=>row.path),[next]);
+ assert.deepEqual(delta.manifest.files[moved],manifest.files[lake]);
+ assert.deepEqual(Object.keys(manifest.files),[name,path,lake]);
+ const data=JSON.stringify(manifest);
+ const active={format:1,generation:2,release:'d'.repeat(40),sha256:createHash('sha256').update(data).digest('hex')};
+ let current=active;
+ const fetchFn=async url=>{
+   if(url.includes('/current.json'))return Response.json(current);
+   assert.ok(url.includes('/'+active.release+'/'));
+   return new Response(url.endsWith('map.json')?data:'globe')
+ };
+ const session=await openPublishedMap(source,{fetchFn});
+ current={...active,sha256:'0'.repeat(64)};
+ const url=workerAssetUrl('https://viewer.test/'+worker,session);
+ const pointer={format:1,release:url.searchParams.get('mapRelease'),sha256:url.searchParams.get('mapHash')};
+ const workerMeta=workerBuildMeta(url,await openPublishedMap(source,{fetchFn,pointer}));
+ const load=createExternalRuntimeDataFetch({meta:workerMeta,fetchFn});
+ assert.equal(await (await load('https://viewer.test/'+path)).text(),'globe');
+ const {createHydroService}=await import('../../src/data/physical-layer-service.js');
+ const {fetchWithRetry}=await import('../../src/runtime/reliability-core.js');
+ const before=Object.getOwnPropertyDescriptor(globalThis,'PANDOLAB_BUILD_META');
+ t.after(()=>{if(before)Object.defineProperty(globalThis,'PANDOLAB_BUILD_META',before);else delete globalThis.PANDOLAB_BUILD_META;});
+ globalThis.PANDOLAB_BUILD_META=session;
+ const request=t.mock.method(globalThis,'fetch',async()=>Response.json({version:'test',schema:'pandolab-water-shards-v5'}));
+ const service=createHydroService({fetchWithRetry,dataVersion:'test',manifestUrl:()=>new URL('https://viewer.test/'+lake),
+   getLoadState:()=>'idle',onLoading(){},onRetry(){},onFailure:assert.fail,acceptManifest:async()=>true});
+ assert.equal(await service.load(),true);
+ assert.ok(request.mock.calls[0].arguments[0].endsWith('/'+active.release+'/objects/'+manifest.files[lake].sha256));
+ await assert.rejects(openPublishedMap(source,{fetchFn}),/목록/);
+ const events=new EventTarget();
+ const storage=new Map();
+ for(const [key,value] of Object.entries({
+   localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)},
+   addEventListener:events.addEventListener.bind(events)
+ })){
+   const saved=Object.getOwnPropertyDescriptor(globalThis,key);
+   Object.defineProperty(globalThis,key,{value,configurable:true});
+   t.after(()=>{if(saved)Object.defineProperty(globalThis,key,saved);else delete globalThis[key];});
+ }
+ t.mock.method(console,'warn',()=>{});
+ const build={...source,...snapshot.buildMeta};
+ const open=()=>openPublishedMap(build,{allowFallback:true,fetchFn:async url=>
+   url.includes('api.github.com')?new Response(null,{status:403}):fetchFn(url)});
+ assert.equal((await open()).mapChannel,false);
+ current=active;
+ assert.equal((await open()).publication.release,active.release);
+ assert.equal(storage.size,0);
+ events.dispatchEvent(new Event('pandolab:project-changed'));
+ assert.equal(storage.size,1);
+ current={...active,generation:3,sha256:'0'.repeat(64)};
+ assert.equal((await open()).publication.sha256,active.sha256);
+ current={...active,generation:1,release:'1'.repeat(40)};
+ assert.equal((await open()).publication.release,active.release);
+});

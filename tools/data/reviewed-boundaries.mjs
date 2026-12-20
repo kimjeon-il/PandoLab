@@ -1,3 +1,5 @@
+import {execFileSync} from 'node:child_process';
+import {dirname} from 'node:path';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {readBuiltinCountry,encodeBuiltinCountries,finalizeBuiltinWorldFiles} from './builtin-country-bytes.mjs';
@@ -8,7 +10,29 @@ const key=g=>JSON.stringify([g.id,g.version]);
 const hash=g=>createHash('sha256').update(JSON.stringify([g.type,g.coordinates])).digest('hex');
 const period=(a,b)=>(a.validFrom||'')===b.start&&(a.validTo||'')===b.end;
 
-export function encodeReview({base,changes,shapes,reason,evidence},read){
+function conflict(message,cause){
+  return Object.assign(Error(message,{cause}),{code:'REVIEW_CONFLICT'});
+}
+
+function applyArc(arc,current,approved,id){
+  const {PANDO_REVIEW_PYTHON:python,PANDO_REVIEW_MODULE:module}=process.env;
+  if(!arc)throw conflict('수정 구간을 다시 확인하세요 · '+id);
+  if(!python||!module)throw Error('검수 도구 경로가 필요합니다.');
+  const program=`import json,sys,review,editing,shapely as sh
+arc,current,approved=json.load(sys.stdin)
+g=editing.replay_arc(review,arc,sh.geometry.shape(current),sh.geometry.shape(approved))
+print(json.dumps(sh.geometry.mapping(g),allow_nan=False))`;
+  try{
+    return JSON.parse(execFileSync(python,['-B','-c',program],{cwd:dirname(module),windowsHide:true,
+      input:JSON.stringify([arc,current,approved]),maxBuffer:64*1024*1024,stdio:['pipe','pipe','pipe']}));
+  }catch(error){
+    const detail=error.stderr?.toString().trim().split('\n').at(-1);
+    if(!detail?.startsWith('ValueError:'))throw error;
+    throw conflict('공유 구간 재적용 실패 · '+id+' · '+detail,error);
+  }
+}
+
+export function encodeReview({base,changes,shapes,reason,evidence,arc},read){
   if(!changes?.length||!reason?.trim())throw Error('Missing scope or reason');
   const cache=new Map();
   const previous=file=>{
@@ -17,16 +41,35 @@ export function encodeReview({base,changes,shapes,reason,evidence},read){
   };
   const index=JSON.parse(previous('index.json')),next=structuredClone(index);
   const hashes=new Map(index.geometryAssets.map(g=>[key(g),g.contentSha256]));
-  const countries=[];
-  for(const id of new Set(changes.map(c=>c.id))){
-    const before=readBuiltinCountry(index.entities.find(e=>e.entityId===id),index,previous);
+  const countries=[], originals=new Map(),resolved=new Map(),unchanged=new Set();
+  for(const change of changes){
+    const {id}=change;
+    if(!originals.has(id)){
+      const entity=index.entities.find(e=>e.entityId===id);
+      if(!entity)throw conflict('대상 객체가 더 이상 없습니다 · '+id);
+      originals.set(id,readBuiltinCountry(entity,index,previous));
+    }
+    const country=originals.get(id);
+    const found=country.timelineRecords.geometryBindings.filter(b=>period(b,change));
+    if(found.length!==1)throw conflict('형상 기간 변경 · '+id);
+    const ref=key(found[0].geometryRef);
+    const actual=country.geometries.find(g=>key(g)===ref).geojson;
+    const desired=shapes[change.hash];
+    const geo=hashes.get(ref)===change.hash||hash(desired)===hash(actual)?desired:applyArc(arc,actual,desired,id);
+    if(resolved.has(change.hash)&&hash(resolved.get(change.hash))!==hash(geo))
+      throw conflict('공유 기간별 판본이 다릅니다 · '+id);
+    resolved.set(change.hash,geo);
+    if(hash(actual)===hash(geo))unchanged.add(change);
+  }
+  if(unchanged.size===changes.length)return new Map();
+  for(const [id,before] of originals){
     const country=structuredClone(before),meta=country.identity.properties.metadata;
     const timeline=meta.historicalTimeline;
     const bindings=country.timelineRecords.geometryBindings;
-    for(const change of changes.filter(c=>c.id===id)){
-      const found=bindings.filter(b=>period(b,change)&&hashes.get(key(b.geometryRef))===change.hash);
-      if(found.length!==1)throw Error('Changed binding: '+id);
-      const binding=found[0],old=key(binding.geometryRef),geojson=shapes[change.hash];
+    const updates=changes.filter(c=>c.id===id&&!unchanged.has(c));
+    if(!updates.length)continue;
+    for(const change of updates){
+      const binding=bindings.find(b=>period(b,change)),old=key(binding.geometryRef),geojson=resolved.get(change.hash);
       const digest=hash(geojson),ref={id:'historical-world:'+digest,version:1};
       const sources=country.sourceBindings.filter(s=>key(s.geometryRef)===old&&
         (s.validFrom||'')>=(change.start||'')&&(s.validTo||'9999-12-31')<=(change.end||'9999-12-31'));
@@ -41,10 +84,10 @@ export function encodeReview({base,changes,shapes,reason,evidence},read){
         if(receipt.parameters?.operation==='shared-boundary-edit'&&!receipt.geometrySha256){
           receipt.geometrySha256=digest;
           receipt.counterpartVersions=receipt.counterpartVersions.map(({geometryKey,...peer})=>({
-            ...peer,geometrySha256:hash(shapes[geometryKey])
+            ...peer,geometrySha256:hash(resolved.get(geometryKey))
           }));
         }
-        if(receipt.geometrySha256!==digest)throw Error('검수 형상과 근거가 다릅니다 · '+id);
+        if(receipt.geometrySha256!==digest)throw conflict('검수 형상과 근거가 다릅니다 · '+id);
         assertHistoricalDisplayReview(id,{...v,validFrom:source.validFrom,validTo:source.validTo,
           geometry:geojson,historicalProvenance:{displayDetailReview:receipt}});
         const provenance=v.historicalProvenance??={};

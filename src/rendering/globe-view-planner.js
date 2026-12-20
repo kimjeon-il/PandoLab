@@ -233,7 +233,11 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     const physical=selectGlobeSpatialPages(context.catalog,{cull,roles,zoom,lod});
     const pages=[...historical.map(id=>({kind:'catalog-page',id,spec:bindGlobeTransport(historyDirectory,historyDirectory.pages[id]).spec})),
       ...territorial.map(id=>({kind:'spatial-catalog-page',id,spec:spec.territorialCatalog.pages[id].spec})),
-      ...physical.map(id=>({kind:'spatial-catalog-page',id,spec:context.catalog.pages[id].spec}))];
+      ...physical.map(id=>{
+        const page=context.catalog.pages[id];
+        return {kind:'spatial-catalog-page',id,spec:historyDirectory&&context!==spec.physical
+          ?bindGlobeTransport(historyDirectory,page).spec:page.spec};
+      })];
     const key=JSON.stringify([prepared.directory?prepared.key:null,context.identity,historical,territorial,physical]);
     return internPlan(stableCatalogRequests,key,{key,historical,territorial,physical,context,pages,datedDirectory:prepared.directory});
   }

@@ -1,5 +1,5 @@
 import '../../runtime/workers/worker-rpc-host.js';
-import { createExternalRuntimeDataFetch } from '../external-runtime-data.js';
+import { createExternalRuntimeDataFetch, openPublishedMap } from '../external-runtime-data.js';
 import { workerBuildMeta } from '../../runtime/worker-asset-url.js';
 import { PLACE_LIMITS } from '../../document/place-limits.js';
 const storeModuleUrl = new URL("../place-worker-store.js", import.meta.url);
@@ -14,9 +14,12 @@ function loadMetadata() {
   if (!metadataTask) metadataTask = (async() => {
     if (!globalThis.PANDOLAB_BUILD_META)
       await import(`../../../assets/js/build-meta.js?v=${encodeURIComponent(revision)}`);
-    const meta = workerBuildMeta(self.location.href, globalThis.PANDOLAB_BUILD_META);
+    const params=new URL(self.location.href).searchParams;
+    const meta = workerBuildMeta(self.location.href, params.has('mapRelease')?await openPublishedMap(globalThis.PANDOLAB_BUILD_META,{
+      pointer:{format:1,release:params.get('mapRelease'),sha256:params.get('mapHash')}
+    }):globalThis.PANDOLAB_BUILD_META);
     return {runtimeFetch:createExternalRuntimeDataFetch({meta}),
-      externalRuntimeData:!!meta.externalRuntimeData};
+      externalRuntimeData:!!(meta.externalRuntimeData||meta.publication)};
   })().catch (error => {metadataTask = null; throw error;});
   return metadataTask;
 }

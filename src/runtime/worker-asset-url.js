@@ -15,6 +15,10 @@ export function workerAssetUrl(value, meta = globalThis.PANDOLAB_BUILD_META) {
   for (const [key, parameter] of original.searchParams) if (key !== 'v') url.searchParams.set(key, parameter);
   if (!meta.dataRevision) throw new Error('Missing Worker data revision');
   const placeWorker = path === 'assets/js/workers/place-worker.js';
+  if(placeWorker&&meta.publication){
+    url.searchParams.set('mapRelease',meta.publication.release);
+    url.searchParams.set('mapHash',meta.publication.sha256);
+  }
   url.searchParams.set('dataRevision', placeWorker && meta.placeWorkerRevision
     ? meta.placeWorkerRevision : meta.dataRevision);
   return url;

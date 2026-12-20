@@ -12,13 +12,30 @@ export function readResolvedBuiltinGeometry({index,month,readGeometryAssets,reus
  return readBuiltinGeometryRows(rows,readGeometryAssets,reuse);
 }
 
-export function readBuiltinGeometryRows(rows,readGeometryAssets,reuse=[]){
+export function readBuiltinGeometryRows(rows,readGeometryAssets,reuse=[],cache){
  const decodedByHash=new Map(reuse.map(({asset,geometry})=>[asset.contentSha256,geometry]));
+ // Only restore arc packs on a miss. Pin every contributing file even
+ // when an unchanged polygon comes from the previous publication.
+ const keys=new Map();
+ if(cache)for(const {asset} of rows){
+  const hash=asset.contentSha256;
+  if(decodedByHash.has(hash)||keys.has(hash))continue;
+  const inputs=builtinGeometryFiles(asset).map(({file})=>cache.identity(file));
+  if(!inputs.every(Boolean))continue;
+  const key=[asset,inputs];
+  keys.set(hash,key);
+  const hit=cache.store.get('resolved-polygon',key);
+  if(hit)decodedByHash.set(hash,hit);
+ }
  const inputs=readGeometryAssets([...new Set(rows.filter(({asset})=>!decodedByHash.has(asset.contentSha256))
    .flatMap(({asset})=>builtinGeometryFiles(asset).map(spec=>spec.file)))]);
  const read=createBuiltinGeometryReader(file=>inputs.get(file));
  return rows.map(({owner,asset})=>{
-  if(!decodedByHash.has(asset.contentSha256))decodedByHash.set(asset.contentSha256,JSON.parse(read(asset)));
+  if(!decodedByHash.has(asset.contentSha256)){
+   const geometry=JSON.parse(read(asset)),key=keys.get(asset.contentSha256);
+   if(key)cache.store.put('resolved-polygon',key,geometry);
+   decodedByHash.set(asset.contentSha256,geometry);
+  }
   return {id:owner,geometry:decodedByHash.get(asset.contentSha256),asset};
  });
 }

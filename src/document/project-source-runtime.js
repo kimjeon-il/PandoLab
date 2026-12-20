@@ -72,19 +72,21 @@ export function createProjectSourceRuntime({buildMeta, projectDomain, baseDatase
         manifestSpec:spec, dataRevision:meta.dataRevision, assetRoot,
       });
     }
-    const {project} = await builtinWorldLoader.loadProject(month, {isCurrent});
-    if (buildMeta?.mapProject)project.mapProjectIdentity = mapProjectDocumentIdentity(buildMeta);
+    const session={documentId:globalThis.crypto.randomUUID(),projectSetup:createBuiltinProjectSetup(month)};
+    if(buildMeta?.mapProject)session.mapProjectIdentity=mapProjectDocumentIdentity(buildMeta);
     const active = () => !disposed&&isCurrent()&&domain.getGeneration()===expectedGeneration
       &&currentSourceIdentity()===identity;
     if (!active())throw staleBuiltin();
-    const bytes = new TextEncoder().encode(JSON.stringify(project));
+    const receipt=buildMeta?.globePreview?.coreRead;
+    const bytes=receipt?await builtinWorldLoader.loadCoreBytes(receipt,session):
+      new TextEncoder().encode(JSON.stringify({...((await builtinWorldLoader.loadProject(month,{isCurrent})).project),...session}));
     if (!active())throw staleBuiltin();
     const fingerprint = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
       .map(value => value.toString(16).padStart(2,'0')).join('');
     if (!active())throw staleBuiltin();
-    return {kind:'stored-asset', encoding:'identity', sourceBytes:bytes,
+    return {documentId:session.documentId,source:{kind:'stored-asset', encoding:'identity', sourceBytes:bytes,
       compressedBytes:bytes.byteLength, decodedBytes:bytes.byteLength,
-      sourceMonth:month, baseDataset, fingerprint};
+      sourceMonth:month, baseDataset, fingerprint}};
   }
   async function loadGeometryResources(requirements, options) {
     refreshSourceIdentity();
@@ -109,11 +111,11 @@ export function createProjectSourceRuntime({buildMeta, projectDomain, baseDatase
     // Catalog/geometry selection needs the requested month, not the Core source bytes.
     const candidate = await prepareProjectCandidateWithGeometry({
       prepareCandidate:async()=>{
-        const facts = await prepareProjectSource(month, {isCurrent});
+        const {source:facts,documentId} = await prepareProjectSource(month, {isCurrent});
         if (!isCurrent())throw staleBuiltin();
         return domain.prepareTemporalBuiltin(facts, createBuiltinProjectSetup(month), {
           dataRevision:buildMeta.dataRevision, manifestSha256:territorialSpec().sha256,
-          expectedGeneration, isCurrent, transferSource:true});
+          expectedGeneration, isCurrent, documentId, transferSource:true});
       },
       prepareGeometry:prepareGeometry?() => prepareGeometry({isCurrent, month}):null,
       discardCandidate:value => domain.discardTemporalBuiltin(value),

@@ -194,6 +194,7 @@ struct DocumentIndex {
     std::map<ObjectRef,std::vector<std::size_t>> parentRelationsByUnit;
     std::map<GeometryRef,std::vector<ObjectRef>> geometryUsers;
 };
+DocumentIndex normalizeAndIndexDocument(ProjectDocument&);
 DocumentIndex validateDocument(const ProjectDocument& document);
 void indexContent(const ProjectDocument&, DocumentIndex&);
 std::vector<TimelineEntityIdentity> timelineEntityCatalog(const ProjectDocument&);

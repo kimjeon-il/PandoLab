@@ -214,7 +214,7 @@ export function createProjectSession({resolveVisibilityGroup, onViewingChange = 
         hydro:{...viewingPresentation.itemVisibility.hydro, ...maskedHydroSources}}) : viewingPresentation.itemVisibility;
     };
     const properties = Object.fromEntries(['documentId','projectSetup','sourceInfo','labels','labelSettings','hydroFeatures','distributionLayers',
-      'distributionEntries','distributionSettings','physicalSettings','layerVisibility','itemVisibility','layerPresentation','timelineRecords']
+      'distributionEntries','distributionSettings','physicalSettings','layerVisibility','itemVisibility','layerPresentation']
       .map(name => [name, { enumerable: true, get: () => name==='hydroFeatures'?documentModel.list('hydro'):name==='itemVisibility'?effectiveItemVisibility():viewingFields.has(name)?viewingPresentation[name]:documentModel.snapshot()[name] }]));
     Object.assign(properties, { territorialEntities: { enumerable: true, get: entityStore.snapshot }, geometries: { enumerable: true, get: () => geometries },
       stateRevision: { enumerable: true, get: () => coreState().stateRevision }, timelineCursor: { enumerable: true, get: () => coreState().timelineCursor } });

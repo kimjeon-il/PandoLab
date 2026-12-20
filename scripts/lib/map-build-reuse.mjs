@@ -55,7 +55,7 @@ export function trimDevelopmentMapRecords(output, {bytes = localLimits.bytes, fi
 
 // This private transport is independent of the Viewer and its public packet
 // format. A packed index avoids creating a file for each small mesh or contact.
-export function createMapBuildReuse({ previous, output, local = false, log = console.log, localBudget = localLimits }) {
+export function createMapBuildReuse({ previous, output, local = false, retainBase = !local, log = console.log, localBudget = localLimits }) {
   if (previous && resolve(previous) === resolve(output)) throw Error('Map build cache output must be separate from its input');
   mkdirSync(output, { recursive: true });
   let localSinceTrim=0, localWrites=0, localBytes=0, localCount=0;
@@ -171,7 +171,7 @@ export function createMapBuildReuse({ previous, output, local = false, log = con
       if (localBytes+size>localBudget.bytes||localCount+1>localBudget.files)
         trimLocal(Math.max(size,Math.min(64*1024**2,Math.floor(localBudget.bytes/8))),
           Math.max(1,Math.min(512,Math.floor(localBudget.files/8))));
-      else if(localSinceTrim+size>=64*1024**2||localWrites>=512)trimLocal(size,1);
+      else if(localSinceTrim+size>=Math.max(64*1024**2,localBudget.bytes/8)||localWrites>=Math.max(512,localBudget.files/16))trimLocal(size,1);
       if(localBytes+size>localBudget.bytes||localCount+1>localBudget.files)return;
       if(!checkSpace(bytes))return;
       const file=fileFor(key), temp=file+'.'+randomUUID()+'.tmp';
@@ -270,7 +270,7 @@ export function createMapBuildReuse({ previous, output, local = false, log = con
     }
     async function checkpoint(kind, inputs, build, accept) {
       // The assembled snapshot already owns these bytes on development hosts.
-      if(local && kind==='globe-base')return build();
+      if(!retainBase && kind==='globe-base')return build();
       const hit = get(kind, inputs, accept);
       if (hit !== undefined) return hit;
       const start = performance.now(), key = keyFor(kind, inputs), children = new Set();

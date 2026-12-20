@@ -108,6 +108,24 @@ test('cooperative picking yields to input and cancels a superseded query',async(
  await assert.rejects(pickGlobeSlotsCooperative(mesh,index,ray,undefined,{budget}),{name:'AbortError'});
 });
 
+test('active physical water is pickable independently of the optional lake catalog',async()=>{
+ const {createHydroSettings}=await import('../../../src/ui/physical-settings.js');
+ const {HYDRO_LAYER_META}=await import('../../../src/data/physical-source-configuration.js');
+ const settings=createHydroSettings(),id='waterbody:caspian';
+ const state={layerVisibility:{lakes:true},physicalSettings:{hydroLayers:{}},itemVisibility:{hydro:{}},hydroFeatures:[]};
+ let active=true;
+ settings.connect({projectState:{state},hydroPresentation:{HYDRO_LAYER_META},
+  physicalResources:{isHydroObjectActive:()=>active}});
+ const water={id,properties:{category:'lake',physical_water:true,pandolab_id:id}};
+ assert.equal(settings.isHydroFeatureVisible(water),true);
+ assert.equal(settings.isHydroFeatureVisible({id,properties:{category:'lake'}}),false);
+ active=false;
+ assert.equal(settings.isHydroFeatureVisible(water),false);
+ active=true;
+ state.itemVisibility.hydro[id]=false;
+ assert.equal(settings.isHydroFeatureVisible(water),false);
+});
+
 test('accepted-frame picking admits lake identities and discards superseded asynchronous hits',async()=>{
  const {createGlobeObjectQuery,createGlobePickSnapshotBuilder}=await import('../../../src/rendering/globe-object-query.js');
  const camera=createGlobeCamera({center:[0,0],zoom:12},{width:800,height:600});

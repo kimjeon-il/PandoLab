@@ -244,6 +244,10 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   }
   // Only an admitted pair covering the current camera and historical date
   // can be used for the startup presentation. It never certifies readiness.
+  function initialWorld(){
+    return preparedDate&&preparedDate.generation===readGeneration()&&preparedDate.month===state.timelineCursor
+      ?preparedDate.world??null:null;
+  }
   function initialPreviewPair(){
     if(initialBackground?.generation===readGeneration()&&initialBackground.month===state.timelineCursor)return initialBackground;
     const row=preparedDate;
@@ -562,7 +566,7 @@ export function createGlobeSceneGeometry({state,history,physicalResources,territ
   return Object.freeze({get territories(){return territories;},get activeSlots(){return activeSlots;},get activeSlotByKey(){return activeSlotByKey;},
     descendantsOf:temporalInputs.descendantsOf,get features(){return features;},get basePrepared(){return basePrepared;},get physical(){return physical;},get pendingView(){return pendingView;},get requiredPending(){return !!pendingView&&!pendingViewOptional;},
     get publishedBase(){return publishedBase;},get publishedPhysical(){return publishedPhysical;},get publishedPlanRevision(){return publishedPlanRevision;},
-    preparePhysicalContext,prepareDatedTerritories,initialPreviewPair,setTerritorialFeatures,releasePreparedStartupResources,ensureViewportGeometry,publishedCoverage,isRevisitCoverage,coversPreparedPair,
+    preparePhysicalContext,prepareDatedTerritories,initialWorld,initialPreviewPair,setTerritorialFeatures,releasePreparedStartupResources,ensureViewportGeometry,publishedCoverage,isRevisitCoverage,coversPreparedPair,
     hasPublishedLod:lod=>sameVisit()&&Boolean(publishedLods&(1<<lod)),discardObsoleteViewportPreparation,noteViewportUnplanned,
     retainCpuResources,prepareWorld,clearWorld,holdWorld,failWorld,worldError:()=>world?.error,worldStatus:()=>world?.error?'failed':world?.pair?'decoded':world?'loading':'idle',publish,clearPending,clearPendingView,restorePublished,clearFeatures:()=>{features=null;},
     resetTemporal:()=>temporalInputs.reset(),temporalStats:()=>({...temporalStats,...temporalReuse}),navigationRequestStats:()=>({...navigationRequests,pendingOptional:!!pendingView&&pendingViewOptional}),dispose});

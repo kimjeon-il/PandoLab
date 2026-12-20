@@ -83,7 +83,7 @@ export function createStoredAssetCache({dataRevision, cacheStorage = globalThis.
       await cache.put(url, new Response(storedBuffer, {headers: metadata}));
       if (immutable) {
         touchStoredContent(cache, url, metadata);
-        await maintainStoredContent(cache);
+        maintainStoredContent(cache);
       }
       return true;
     };
@@ -97,8 +97,8 @@ export function createStoredAssetCache({dataRevision, cacheStorage = globalThis.
     }
   }
 
-  function touch(cache, key) {
-    if (cachePolicy === 'immutable') touchStoredContent(cache, key);
+  function touch(cache, key, headers) {
+    if (cachePolicy === 'immutable') touchStoredContent(cache, key, headers);
   }
 
   return Object.freeze({storedKey, findStored, openDataCache, cacheStoredBuffer, touch});

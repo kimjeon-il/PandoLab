@@ -182,7 +182,7 @@ bool isRootGeneral(const ProjectDocument& d, const TerritorialUnit& u) {
     return u.kind==UnitKind::General&&staticParentRelation(d, u.id).parentId.empty();
 }
 namespace {
-DocumentIndex validateDocumentImpl(const ProjectDocument& d, void(*readContent)(const ProjectDocument&, DocumentIndex&)) {
+DocumentIndex validateDocumentImpl(const ProjectDocument& d, TimelineRecords* normalized) {
     validatePresentation(d);
     require(!d.documentId.empty(),"INVALID_DOCUMENT: documentId");
     DocumentIndex idx;
@@ -202,9 +202,9 @@ DocumentIndex validateDocumentImpl(const ProjectDocument& d, void(*readContent)(
         require(idx.objects.emplace(ref, i).second,"DUPLICATE_ID: territorial unit");
         require(d.presentation.objectStyles.count(ref),"DANGLING_REF: presentation missing");
     }
-    readContent(d, idx);
+    indexContent(d, idx);
     for (const auto& [ref, s]:d.presentation.objectStyles) require(idx.objects.count(ref)&&s.color<=0xffffff,"INVALID_STYLE");
-    const auto records = normalizeTimelineRecords(d.timelineRecords, {timelineEntityCatalog(d), [&](const ObjectRef&, const GeometryRef& ref) {
+    auto records = normalizeTimelineRecords(d.timelineRecords, {timelineEntityCatalog(d), [&](const ObjectRef&, const GeometryRef& ref) {
         return d.geometries.type(ref);
     }});
     for (const auto& binding:records.geometryBindings)idx.geometryUsers[binding.geometryRef].push_back(binding.objectRef);
@@ -224,8 +224,10 @@ DocumentIndex validateDocumentImpl(const ProjectDocument& d, void(*readContent)(
         }
     }
     validateGeometryProvenance(d);
+    if(normalized)*normalized=std::move(records);
     return idx;
 }
 }
-DocumentIndex validateDocument(const ProjectDocument& d) {return validateDocumentImpl(d, indexContent);}
+DocumentIndex validateDocument(const ProjectDocument& d) {return validateDocumentImpl(d, nullptr);}
+DocumentIndex normalizeAndIndexDocument(ProjectDocument& d) {return validateDocumentImpl(d, &d.timelineRecords);}
 } // namespace pandolab

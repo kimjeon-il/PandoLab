@@ -7,7 +7,7 @@ const MAP_OWNER_PORT_CONTRACTS = Object.freeze({
   cameraNavigation: Object.freeze(['domains', 'feedback', 'mapView', 'objectLookup', 'physicalData', 'projectState', 'rendering']),
   spatialIndex: Object.freeze(['geometryBounds', 'domains', 'mapView', 'projectState', 'rendering', 'spatialFactories', 'surfaces', 'territorialModel']),
   mapProjection: Object.freeze(['mapLayout', 'platform', 'projectState', 'surfaces']),
-  objectPresentation: Object.freeze([ 'objectDefinitions', 'preferences', 'territorialModel', 'platform']),
+  objectPresentation: Object.freeze(['objectDefinitions', 'preferences', 'territorialModel', 'platform', 'projectState']),
   hydroSettings: Object.freeze(['physicalResources', 'hydroPresentation', 'layerPresentation', 'mapLayout', 'platform', 'preferences', 'projectState', 'surfaces']),
   objectCatalog: Object.freeze(['projectSession', 'colorModel', 'territorialObjectModel', 'distributionPresentation', 'domains', 'hydroPresentation', 'layerPresentation', 'objectPresentation', 'projectState', 'territorialModel']),
   territorialLabels: Object.freeze(['domains', 'feedback', 'labelPresentation', 'mapHostView', 'platform', 'preferences', 'projectState', 'rendering', 'territorialModel']),
