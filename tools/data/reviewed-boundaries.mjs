@@ -3,6 +3,7 @@ import {dirname} from 'node:path';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {readBuiltinCountry,encodeBuiltinCountries,finalizeBuiltinWorldFiles,sameCountryGeometry} from './builtin-country-bytes.mjs';
+import {builtinCountryFileSpecs,builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
 import {assertHistoricalCompiledChanges,assertHistoricalDisplayReview} from '../gis/historical-display-review.mjs';
 
 const prefix='assets/data/builtin-world/generated/v1/';
@@ -32,7 +33,7 @@ print(json.dumps(sh.geometry.mapping(g),allow_nan=False))`;
   }
 }
 
-export function encodeReview({base,changes,shapes,reason,evidence,arc},read){
+export function encodeReview({base,changes,shapes,reason,evidence,arc},read,readBatch){
   if(!changes?.length||!reason?.trim())throw Error('Missing scope or reason');
   const cache=new Map();
   const previous=file=>{
@@ -40,14 +41,38 @@ export function encodeReview({base,changes,shapes,reason,evidence,arc},read){
     return cache.get(file);
   };
   const index=JSON.parse(previous('index.json')),next=structuredClone(index);
+  if(readBatch){
+    const owners=new Set(changes.map(change=>change.id));
+    const entries=index.entities.filter(entry=>owners.has(entry.entityId));
+    const references=new Set(entries.flatMap(entry=>entry.geometryRefs.map(key)));
+    const specs=new Map([...entries.flatMap(builtinCountryFileSpecs),
+      ...index.geometryAssets.filter(asset=>references.has(key(asset))).flatMap(builtinGeometryFiles)]
+      .map(spec=>[spec.file,spec.compressedBytes]));
+    let paths=[],bytes=0;
+    const flush=()=>{
+      if(!paths.length)return;
+      const result=readBatch(paths.map(file=>prefix+file));
+      for(const file of paths){
+        const data=result.get(prefix+file);
+        if(!Buffer.isBuffer(data))throw Error('Missing reviewed owner asset: '+file);
+        cache.set(file,data);
+      }
+      paths=[];bytes=0;
+    };
+    for(const [file,size] of specs){
+      if(bytes+size>64*1024*1024)flush();
+      paths.push(file);bytes+=size;
+    }
+    flush();
+  }
   const hashes=new Map(index.geometryAssets.map(g=>[key(g),g.contentSha256]));
-  const countries=[], originals=new Map(),resolved=new Map(),unchanged=new Set();
+  const countries=[], originals=new Map(),resolved=new Map(),unchanged=new Set(),sharedGeometries=new Map();
   for(const change of changes){
     const {id}=change;
     if(!originals.has(id)){
       const entity=index.entities.find(e=>e.entityId===id);
       if(!entity)throw conflict('대상 객체가 더 이상 없습니다 · '+id);
-      originals.set(id,readBuiltinCountry(entity,index,previous));
+      originals.set(id,readBuiltinCountry(entity,index,previous,{sharedGeometries}));
     }
     const country=originals.get(id);
     const found=country.timelineRecords.geometryBindings.filter(b=>period(b,change));
@@ -63,7 +88,10 @@ export function encodeReview({base,changes,shapes,reason,evidence,arc},read){
   }
   if(unchanged.size===changes.length)return new Map();
   for(const [id,before] of originals){
-    const country=structuredClone(before),meta=country.identity.properties.metadata;
+    // Existing geometry arrays are immutable. Copy descriptor state and the
+    // list of references, not every coordinate in every historical version.
+    const {geometries,...descriptor}=before;
+    const country={...structuredClone(descriptor),geometries:[...geometries]},meta=country.identity.properties.metadata;
     const timeline=meta.historicalTimeline;
     const bindings=country.timelineRecords.geometryBindings;
     const updates=changes.filter(c=>c.id===id&&!unchanged.has(c));
@@ -114,7 +142,7 @@ export function encodeReview({base,changes,shapes,reason,evidence,arc},read){
   const files=encodeBuiltinCountries(next,countries,new Map());
   finalizeBuiltinWorldFiles(next,files,{previousIndex:index,readPreviousGeometry:previous});
   for(const country of countries){
-    const restored=readBuiltinCountry(next.entities.find(e=>e.entityId===country.entityId),next,f=>files.get(f)??previous(f));
+    const restored=readBuiltinCountry(next.entities.find(e=>e.entityId===country.entityId),next,f=>files.get(f)??previous(f),{sharedGeometries});
     if(!isDeepStrictEqual(country,restored))throw Error('Review readback failed: '+country.entityId);
   }
   return new Map([...files].map(([file,bytes])=>[prefix+file,bytes]));

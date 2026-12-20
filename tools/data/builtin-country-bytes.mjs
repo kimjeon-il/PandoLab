@@ -53,7 +53,7 @@ export function encodeBuiltinCountries(index,countries,files){
  return files;
 }
 
-export function readBuiltinCountry(entry,index,read){
+export function readBuiltinCountry(entry,index,read,{sharedGeometries}={}){
  const decoded=gunzipSync(readBuiltinCountryStoredBytes(entry,read),{maxOutputLength:entry.decodedBytes+1});
  if(decoded.length!==entry.decodedBytes)throw Error('Invalid builtin descriptor decoded bytes');
  const descriptor=JSON.parse(decoded);
@@ -62,7 +62,13 @@ export function readBuiltinCountry(entry,index,read){
  const readGeometry=createBuiltinGeometryReader(read);
  for(const ref of descriptor.geometryRefs){
   const asset=all.get(refKey(ref));if(!asset)throw Error('Missing builtin geometry descriptor');
-  geometries.set(refKey(ref),JSON.parse(readGeometry(asset)));
+  const cacheKey=JSON.stringify([asset.file,asset.contentSha256]);
+  let geometry=sharedGeometries?.get(cacheKey);
+  if(!geometry){
+   geometry=JSON.parse(readGeometry(asset));
+   sharedGeometries?.set(cacheKey,geometry);
+  }
+  geometries.set(refKey(ref),geometry);
  }
  return materializeBuiltinCountry(descriptor,geometries);
 }

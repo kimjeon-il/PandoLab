@@ -15,7 +15,7 @@ import {readBuiltinCountry,readBuiltinCountryStoredBytes,refreshBuiltinReadIndex
 import {builtinCountryAssets,builtinCountryFileSpecs,builtinGeometryFiles,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {decodeTerritorialSource} from './territorial-source-codec.mjs';
 import {assertOriginalAuthoringSourceStorageChanges,assertTerritorialSourceResourceBytes} from './territorial-original-authoring.mjs';
-import {defaultRoot,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,decodeArchiveEntries,withLibraryLock,organizationTree} from "./library-context.mjs";
+import {defaultRoot,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,decodeArchiveEntries,withLibraryLock,withReviewPreparationLock,organizationTree} from "./library-context.mjs";
 import {reportRegistry,writeReportRegistry,checkedReportPath,assertReportSubject} from "./library-reports.mjs";
 import {compactOwnedCheckout,libraryWriteLeases,scopesOverlap,prepareOwnedLibraryData,ownedMaterializedView} from "./library-runtime.mjs";
 import {libraryStoragePath, preserveClassifiedStorage} from './library-storage-paths.mjs';
@@ -624,18 +624,21 @@ export async function storeReviewedWorkChanges(payload,{root=defaultRoot}={}){
   validateExpectedLibraryRevision(payload.base);
   if(!payload.base)throw Error('Missing review base');
   const shared=librarySharedCheckout(root);
-  if(!/^[a-f0-9]{64}$/.test(payload.reviewRecord))throw Error('Missing review record');
-  const local=git(shared,['rev-parse','refs/heads/work/active']);
-  const remote=git(shared,['rev-parse','refs/remotes/origin/work/active']);
-  const base=git(shared,['merge-base',local,remote]);
-  // Only journal-owned chains can be reconciled automatically.
-  if(base!==local&&base!==remote&&git(shared,['for-each-ref','--format=%(objectname)','refs/pando/review/pending'])!==local)
-    throw Error('작업판이 분기되어 원격과 대조가 필요합니다.');
-  const latest=base===local?remote:local;
-  git(shared,['merge-base','--is-ancestor',payload.base,latest]);
-  return storeLocalViewerEdition({root,baselineRevision:latest,appRevision:libraryConfig(root).revision,
-    sourceRevision:git(root,['rev-parse','HEAD']),kind:'reviewed boundaries',advanceWorkBranch:true,reviewWork:true,reviewRecord:payload.reviewRecord,
-    prepare:read=>encodeReview(payload,read)});
+  const reviewRecords=payload.reviewRecords??[payload.reviewRecord];
+  if(!Array.isArray(reviewRecords)||!reviewRecords.length||new Set(reviewRecords).size!==reviewRecords.length||reviewRecords.some(id=>!/^[a-f0-9]{64}$/.test(id)))throw Error('Missing review record');
+  return withReviewPreparationLock(root,()=>{
+    const local=git(shared,['rev-parse','refs/heads/work/active']);
+    const remote=git(shared,['rev-parse','refs/remotes/origin/work/active']);
+    const base=git(shared,['merge-base',local,remote]);
+    // Only journal-owned chains can be reconciled automatically.
+    if(base!==local&&base!==remote&&git(shared,['for-each-ref','--format=%(objectname)','refs/pando/review/pending'])!==local)
+      throw Error('작업판이 분기되어 원격과 대조가 필요합니다.');
+    const latest=base===local?remote:local;
+    git(shared,['merge-base','--is-ancestor',payload.base,latest]);
+    return storeLocalViewerEdition({root,baselineRevision:latest,appRevision:libraryConfig(root).revision,
+      sourceRevision:git(root,['rev-parse','HEAD']),kind:'reviewed boundaries',advanceWorkBranch:true,reviewWork:true,reviewRecords,
+      prepare:(read,readBatch)=>encodeReview(payload,read,readBatch)});
+  },{batch:reviewRecords.length>1});
 }
 
 // Build from the published data tree, never the head of an unrelated edit.
@@ -751,7 +754,7 @@ async function commitReviewedEdition(root, revision, commit){
   }
 }
 
-function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevision,sourceRevision,kind,prepare,candidate=false,reviewWork=false,reviewRecord='',advanceWorkBranch=false,prepareRemoteWorkBranch=false,retainPin=false,removalReceipts=new Map()}){
+function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevision,sourceRevision,kind,prepare,candidate=false,reviewWork=false,reviewRecords=[],advanceWorkBranch=false,prepareRemoteWorkBranch=false,retainPin=false,removalReceipts=new Map()}){
   const prepareEdition=()=>{
     if(git(root,['rev-parse','HEAD'])!==sourceRevision||(!candidate&&!reviewWork&&git(root,['symbolic-ref','--short','HEAD'])!=='work/active')
       ||libraryConfig(root).revision!==appRevision)
@@ -839,7 +842,7 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       // archive blobs may be remote-only. All replacement bytes are written
       // above and read back below before either review ref can advance.
       const tree=run(advanceWorkBranch&&!reviewWork?['write-tree']:['write-tree','--missing-ok']);
-      const revision=run([...ident,'commit-tree',tree,'-p',baselineRevision,'-m','Store '+kind+' Viewer edition'+(reviewWork&&reviewRecord?'\n\nReview record: '+reviewRecord:'')]);
+      const revision=run([...ident,'commit-tree',tree,'-p',baselineRevision,'-m','Store '+kind+' Viewer edition'+(reviewWork&&reviewRecords.length?'\n\n'+reviewRecords.map(id=>'Review record: '+id).join('\n'):'')]);
       const readback=decodeArchiveEntries(shared,new Map([...files.keys()].map(p=>[p,archived.files[p]])),revision);
       for(const [p,bytes] of files)if(!readback.get(p).equals(bytes))throw Error('Edition readback differs: '+p);
       for(const [p,entry] of Object.entries(baseline.files))if(!selected.has(p)&&!isDeepStrictEqual(entry,archived.files[p]))
@@ -858,7 +861,7 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
           if(!previousPending&&git(shared,['rev-parse','refs/remotes/origin/work/active'])!==baselineRevision)
             throw Error('PANDO_RETRY_HEAD');
           if(libraryWriteLeases(shared).some(l=>l.alive&&l.prefixes.some(p=>[...selected].some(q=>scopesOverlap(p,q)))))throw Error('A library writer overlaps the Viewer edition');
-          run(['update-ref','--stdin'],['start','create refs/pando/review/records/'+reviewRecord+' '+revision,'update '+workRef+' '+revision+' '+local,
+          run(['update-ref','--stdin'],['start',...reviewRecords.map(id=>'create refs/pando/review/records/'+id+' '+revision),'update '+workRef+' '+revision+' '+local,
           (previousPending?'update '+pendingRef+' '+revision+' '+previousPending:'create '+pendingRef+' '+revision),'prepare','commit',''].join('\n'));
         });
       }
