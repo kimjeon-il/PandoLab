@@ -45,6 +45,12 @@
 - 같은 scoped write lease에서 이전/활성 index·world view·display policy·builtin index/coverage/current-world 및 대상 source/chunk/lineage의 정확한 `{path,sha256}` 원본 receipt를 보존·검증한다. 선언한 파일과 정확한 view 선택만 제거하며 남은 descriptor·국가 bytes·비대상 revision을 유지한다. 폐기 producer의 정확한 file Map과 recovery receipts를 검증한 후 index를 마지막에 게시한다. 실패 시 이전 bytes를 복원하고 복원 실패는 불완전 복구로 보고한다. 이를 파일 여러 개의 원자적 filesystem 쓰기라고 주장하지 않는다.
 - 최종 scoped storage도 동일 manifest·정확한 prefix·명시적 `--remove-path`와 원래 archive receipts를 검증한다. 앞선 소스 revision 변경을 unchanged compiled payload로 숨기지 않는다. 원시 참고 자료·원본 증거·기존 content-addressed payload는 폐기 대상이 아니다.
 
+## 외부 지도 검수기의 저장과 공개
+
+- 보존할 수정과 근거는 외부 자료 저장소의 로컬 기록에 먼저 확정한다. 공유선과 상대편을 함께 묶고 독립 수정은 따로 처리한다. 자료 작업판 동기화는 앱의 핀과 공개 지도를 변경하지 않는다.
+- 독립 채널은 `config/map-channel.json`에서 명시적으로 활성화한다. 게시와 복구는 현재 공개판에서 확인한 묶음만 적용한다. 원자료·초안·근거를 제외한 Viewer 파일과 목록을 불변 주소에서 대조한 다음 `map-public/current.json`을 갱신한다. 강제 갱신은 하지 않는다.
+- 전체 복구는 보존한 공개판을 다시 지정한다. 개별 복구는 해당 수정만 빼고 나머지를 재적용한다. 두 경우 모두 작업판과 미게시 수정은 유지한다. 기존 세션과 Worker는 시작 때 읽은 목록을 계속 사용한다.
+
 ## 읽기 전용 검수와 자료 revision
 
 - 검수 sidecar는 프로젝트/Core/원자료를 바꾸지 않는다. 서로 다른 확정 library Git SHA의 `baseRevision`·`candidateRevision`에 고정하며 candidate는 base의 자손이어야 한다. 코드 revision, 자료 revision, 역사 시점, 독립 보고서 revision은 각각 구별한다. 같은 역사 시점에서 두 자료 revision을 비교하는 행위를 역사 날짜 이동과 혼동하지 않는다.

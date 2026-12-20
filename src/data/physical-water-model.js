@@ -1,7 +1,33 @@
-import { sharedCalculationCore } from '../document/temporal.js';
+import { parseTemporal, sharedCalculationCore, temporalContains, temporalMonthEnd } from '../document/temporal.js';
 import { timelineObjectKey } from '../document/timeline-records.js';
 
 // Pure immutable physical water catalog and derived-mask identity policy.
+const builtinLakeStarts = new WeakMap();
+
+export function hiddenBuiltinLakeIds(catalog, date) {
+  if (!catalog?.builtinLakeStarts) return [];
+  let entries = builtinLakeStarts.get(catalog);
+  if (!entries) {
+    const starts = catalog.builtinLakeStarts;
+    if (!Array.isArray(starts)) throw new TypeError('Invalid built-in lake starts');
+    const ids = new Set();
+    entries = starts.map(({id, validFrom, source}) => {
+      if (typeof id !== 'string' || !id || typeof source !== 'string' || !source.startsWith('https://'))
+        throw new TypeError('Invalid built-in lake start evidence');
+      if (ids.has(id)) throw new TypeError('Duplicate built-in lake start: '+id);
+      ids.add(id);
+      const start = parseTemporal(validFrom, {nullable:false});
+      if (start.precision !== 'date') throw new TypeError('Built-in lake visibility requires a display boundary date');
+      return {id, start};
+    });
+    builtinLakeStarts.set(catalog, entries);
+  }
+  if (!date) return [];
+  const cursor = parseTemporal(date, {nullable:false});
+  const at = cursor.precision === 'month' ? temporalMonthEnd(cursor) : cursor;
+  return entries.filter(row => !temporalContains(row, at)).map(({id}) => id).sort();
+}
+
 export function resolvePhysicalWaterObjects(catalog, date) {
   if (!catalog || !Array.isArray(catalog.identities) || !Array.isArray(catalog.geometries))throw new Error('Missing common physical-water catalog.');
   if (!date)return [];
@@ -18,10 +44,11 @@ export function resolvePhysicalWaterObjects(catalog, date) {
 /** Native-selected source water is the only dated water catalog. The separate
  * hydro tile library has no lifetime records, so unknown tile IDs remain
  * untimed; never manufacture perpetual C++ records for them. */
-export function physicalWaterReferenceView(catalog, selected, ready = false) {
+export function physicalWaterReferenceView(catalog, selected, ready = false, hidden = []) {
   const known = new Set(catalog.identities.map(row => timelineObjectKey(row.objectRef)));
   const active = new Set(selected.map(row => timelineObjectKey(row.objectRef)));
   const replaced = new Set();
+  const hiddenIds = new Set(hidden);
   if (ready)for (const row of selected)for (const ref of row.assets.replaces||[]) {
     if (ref?.domain!=='hydroBuiltin'||!ref.id)
       throw new TypeError('Invalid physical water source replacement reference');
@@ -30,7 +57,7 @@ export function physicalWaterReferenceView(catalog, selected, ready = false) {
   return Object.freeze({
     isActive:id => {
       const key = timelineObjectKey({domain:'hydroBuiltin', id:String(id)});
-      return (!known.has(key)||active.has(key))&&!replaced.has(key);
+      return !hiddenIds.has(String(id))&&(!known.has(key)||active.has(key))&&!replaced.has(key);
     }
   });
 }
@@ -42,13 +69,14 @@ export function composePhysicalWaterGeometry(waters) {
 // Water, its source land derivative and its authoritative catalog identity
 // each affect a physical scene. Reuse a prepared context only when all match;
 // unrelated territorial/label changes never appear in this key.
-export function physicalWaterContextKey(rows) {
+export function physicalWaterContextKey(rows, hidden = []) {
   if (!Array.isArray(rows))throw new TypeError('Selected physical water rows are required.');
-  return JSON.stringify(rows.map(row => {
+  const versions = rows.map(row => {
     const land = row?.assets?.land?.sha256, water = row?.assets?.asset?.sha256;
     if (typeof land!=='string'||!land||typeof water!=='string'||!water
       ||!row.objectRef||!row.geometryRef||!row.identity)
       throw new TypeError('Physical water context requires complete source identities and fingerprints.');
     return [row.objectRef, row.geometryRef, land, water, row.identity];
-  }));
+  });
+  return JSON.stringify(hidden.length ? [versions, hidden] : versions);
 }

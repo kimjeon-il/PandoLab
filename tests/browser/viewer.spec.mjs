@@ -1332,8 +1332,9 @@ test('capital details show the Brazilian transfer and dated history',async({page
   await expect(capitals).toContainText('리우데자네이루');
   await page.locator('#objectDetailTabHistory').click();
   const history=page.locator('#objectDetailCapitalHistory');
-  await expect(history).toContainText('1960-04-20');
   await expect(history).toContainText('1960-04-21');
+  await expect(history).toContainText(/리우데자네이루에서 (?:\(현\))?브라질리아로 천도함/);
+  await expect(history).not.toContainText('1960-04-20');
   await page.locator('#objectDetailTabInfo').click();
   await month(page,'1960-04');
   await expect(capitals).toContainText('브라질리아');

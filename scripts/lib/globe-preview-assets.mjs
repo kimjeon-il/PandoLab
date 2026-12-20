@@ -570,7 +570,7 @@ export async function buildGlobePreviewAssets({
   boundaryIdentity, computeLabelAnchor, regional = false, worldGlobe, progress = () => {},
   development, reuse, geometryCache, baseInputs, hydroInputs, acceptBase, baseDependencies = () => [], pinnedDependency,
 }) {
-  const { resolvePhysicalWaterObjects, physicalWaterContextKey, physicalWaterReferenceView } = await import('../../src/data/physical-water-model.js');
+  const { resolvePhysicalWaterObjects, hiddenBuiltinLakeIds, physicalWaterContextKey, physicalWaterReferenceView } = await import('../../src/data/physical-water-model.js');
   const { timelineObjectKey } = await import('../../src/document/timeline-records.js');
   const assets = new Map();
   const startup=development?.startup;
@@ -861,13 +861,15 @@ export async function buildGlobePreviewAssets({
     landSurface.prepare=prepareCoast;
     const {landParts,coastLand}=landSurface,selectCoasts=createGlobeCoasts(landSurface,reuse);
     const replacementIds=physical.waterObjects.geometries.flatMap(row=>(row.replaces??[]).map(ref=>ref.id));
-    const waterIds=[...new Set([...physical.waterObjects.identities.map(row=>row.objectRef.id),...replacementIds])];
+    const lakeStarts=physical.waterObjects.builtinLakeStarts??[];
+    const waterIds=[...new Set([...physical.waterObjects.identities.map(row=>row.objectRef.id),...replacementIds,...lakeStarts.map(row=>row.id)])];
     async function preparePhysical(target){
       const selected=resolvePhysicalWaterObjects(physical.waterObjects,target)
         .sort((a,b)=>timelineObjectKey(a.objectRef).localeCompare(timelineObjectKey(b.objectRef)));
       const coastEdition=neutralLandAsset(physical.modernCoast?.asset,physical.neutralLandPeriods,target);
       const landSpec=coastEdition??physical.asset;
-      const identity=physicalSceneContextKey(physicalWaterContextKey(selected),landSpec);
+      const hidden=hiddenBuiltinLakeIds(physical.waterObjects,target);
+      const identity=physicalSceneContextKey(physicalWaterContextKey(selected,hidden),landSpec);
       if(physicalContexts.has(identity))return physicalContexts.get(identity);
       const land=[];
       if(landSpec){
@@ -903,7 +905,7 @@ export async function buildGlobePreviewAssets({
         const provenance=row.assets.coastlineProvenance;
         waters.push({id,chunks,feature:{id,__awBounds:bounds,properties:{pandolab_id:id,category,layer_id,name,source:provenance?.source||source,source_id:provenance?.sourceId||sourceId||id,physical_water:true}}});
       }
-      const visibility=physicalWaterReferenceView(physical.waterObjects,selected,true);
+      const visibility=physicalWaterReferenceView(physical.waterObjects,selected,true,hidden);
       const hiddenLakeIds = waterIds.filter(id => !visibility.isActive(id));
       const descriptor = { identity, land, landKey: landSpec?.sha256, waters, hiddenLakeIds };
       physicalContexts.set(identity,descriptor);
@@ -913,7 +915,7 @@ export async function buildGlobePreviewAssets({
     if(!development)await preparePhysical(null);
     const rootsOf=rows=>new Map(rows.map(({owner,rootId})=>[owner,rootId]));
     const physicalRecords=physical.waterObjects.timelineRecords;
-    const coastRecords={lifetimes:[],geometryBindings:physical.neutralLandPeriods??[]};
+    const coastRecords={lifetimes:lakeStarts,geometryBindings:physical.neutralLandPeriods??[]};
     if(!development)for(const target of globeHistoryMonths(month,physicalRecords,coastRecords))await preparePhysical(target);
     const keys=rows=>rows.map(({owner,asset})=>globeTerritoryKey(owner,asset));
     const signatureOf=(keys,roots,landKey)=>JSON.stringify([keys,[...roots.values()],landKey]);

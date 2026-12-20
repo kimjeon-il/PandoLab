@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createObjectDetailsPanel,groupObjectDetailChildren} from '../../../src/ui/object-details-panel.js';
+import {capitalPresentation} from '../../../src/ui/capital-presentation.js';
 import {createSurfaceController} from '../../../src/ui/surface-controller.js';
 import {createWorkspaceSurfaces} from '../../../src/ui/workspace-surfaces.js';
 
@@ -54,7 +55,7 @@ test('capital details follow the selected month and ignore late responses from a
   finish({status:'none',periods:[]});
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(rows(),[['수도','난징'],['부수도','충칭']]);
-  assert.equal(get('objectDetailCapitalHistory').children[2].children[0].textContent,'1940-09-06 ~ 1946-05-04');
+  assert.equal(get('objectDetailCapitalHistory').children[1].textContent,'기록된 천도 없음');
   month='1946-05';
   select('current');
   assert.deepEqual(rows(),[['수도','난징']]);
@@ -309,4 +310,22 @@ test('virtual windows bound mounted rows and preserve the final partial grid row
   assert.ok(middle.end-middle.start<=64);assert.equal(middle.start%4,0);
   const end=objectListWindow(100001,{scroll:1000000,height:320,stride:40,columns:4});
   assert.equal(end.end,100001);assert.equal(end.after,0);
+});
+
+test('capital history shows only continuous and unambiguous transfers between different cities',()=>{
+  const capital=(name,dates,extra={})=>({role:'capital',name,functions:[],...dates,...extra});
+  const show=periods=>capitalPresentation({status:'documented',periods},'2002-12').history;
+  const first=capital('나플리오',{fromYear:1829,untilDateExclusive:'1834-12-13'});
+  const second=capital('아테네',{fromDate:'1834-12-13'});
+  assert.deepEqual(show([second,first]),[{label:'1834-12-13',value:'나플리오에서 아테네로 천도함'}]);
+  const former=capital('본',{fromYear:1949,untilYear:1999});
+  const latter=capital('베를린',{fromYear:1999});
+  assert.deepEqual(show([former,latter]),[{label:'1999',value:'본에서 베를린으로 천도함'}]);
+  assert.deepEqual(show([first,capital('아테네',{fromDate:'1834-12-14'})]),[]);
+  assert.deepEqual(show([first,second,capital('다른 도시',{fromYear:1831},{role:'joint'})]),[]);
+  assert.deepEqual(show([first,capital('나플리오',{fromDate:'1834-12-13'})]),[]);
+  assert.deepEqual(show([first,{...second,role:'temporary'}]),[]);
+  const monthly=[capital('본',{fromYear:1949,untilMonthExclusive:'1999-09'}),
+    capital('서울',{fromMonth:'1999-09'})];
+  assert.deepEqual(show(monthly),[{label:'1999-09',value:'본에서 서울로 천도함'}]);
 });

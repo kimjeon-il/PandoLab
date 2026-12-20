@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
-import { applyHistoricalLsibDisplay, applyLsibDisplay, buildArchivedTerritorialRestoration, buildHistoricalModernReuseAlignment, buildHistoricalViewerIntegration, buildLsibDisplayEdition, coordinateDigest, verifyNeAlignmentChanges } from '../../tools/build/reviewed-border-edition.mjs';
+import { encodePolygonBlock } from '../../src/data/polygon-coordinate-block.js';
+import { buildJointDisplayEdition, applyHistoricalLsibDisplay, applyLsibDisplay, buildArchivedTerritorialRestoration, buildHistoricalModernReuseAlignment, buildHistoricalViewerIntegration, buildLsibDisplayEdition, coordinateDigest, verifyNeAlignmentChanges } from '../../tools/build/reviewed-border-edition.mjs';
 import { encodeBuiltinCountries, finalizeBuiltinWorldFiles } from '../../tools/data/builtin-country-bytes.mjs';
 import { assertHistoricalCompiledChanges, historicalLsibDisplayEvidencePath, lsibDisplayEvidencePath, worldPolygonsDisplayEvidencePath } from '../../tools/gis/historical-display-review.mjs';
 
@@ -569,4 +570,65 @@ test('a reviewed spline coast can separate two islands divided by an observed ch
   const mainland = {...receipt,edits:[openCoast]};
   assert.deepEqual(verifySplineAlignmentChanges(mainland,bordering).get('SWE'),revised);
   assert.throws(()=>verifySplineAlignmentChanges(receipt,bordering),/ownership/);
+});
+
+test('joint review moves dated water, its shared dry mask and the territorial edition together', () => {
+  const sha = b => createHash('sha256').update(b).digest('hex');
+  const evidence = new Map(), put = (reference, data) => {
+    const bytes = Buffer.isBuffer(data) ? data : Buffer.from(JSON.stringify(data));
+    evidence.set(reference, bytes);
+    return {reference, sha256:sha(bytes)};
+  };
+  const input = structuredClone(originalCountry);
+  input.schemaVersion = 2;
+  input.identity.id = input.entityId;
+  input.timelineRecords = {...input.timelineRecords, schemaVersion:3, lifetimes:[], propertyBindings:[], parentRelations:[]};
+  const index = {schema:'pandolab-builtin-world',schemaVersion:2,entities:[{entityId:input.entityId}]};
+  const initial = finalizeBuiltinWorldFiles(index, encodeBuiltinCountries(index,[input],new Map()));
+  const next = structuredClone(input), shape = polygon(2);
+  const ref = {id:'revised',version:1};
+  next.geometries = [{...ref,geojson:shape}];
+  next.timelineRecords.geometryBindings[0].geometryRef = next.sourceBindings[0].geometryRef = ref;
+  const proof = put('review',{case:'joint'}), owner = input.entityId;
+  const geometrySha256 = coordinateDigest([shape.type,shape.coordinates]);
+  const version = next.identity.properties.metadata.historicalTimeline.geometryVersions[0];
+  version.historicalProvenance = {displayDetailReview:{
+    schemaVersion:1,entityId:owner,versionId:version.versionId,validFrom:original.validFrom,validTo:null,
+    geometrySha256,status:'passed',master:proof,source:proof,visual:proof,reason:'shoreline',parameters:{},
+    method:'reviewed-display-generalization',fixedAnchors:[],counterpartVersions:[],noSharedBoundaryReason:'fixture',
+    comparison:{reference:proof,arcSha256:geometrySha256,extent:[0,0,2,2],scaleDenominator:10000000,
+      projection:{definition:'EPSG:8857',units:'metre',evidence:proof}},
+    topology:{status:'passed',evidence:proof,checks:['validity','shared-boundary','union','gaps-overlaps','connectivity','holes-islands','dates']},
+  }};
+  const base = {type:'MultiPolygon',coordinates:[polygon(3).coordinates]};
+  const originalBytes = gzipSync(encodePolygonBlock(base)), baseSpec = {url:'base',sha256:sha(originalBytes)};
+  const old = 'a'.repeat(64), land = {base:baseSpec,sha256:old,url:'land-'+old,replacement:{sha256:old,url:'patch-'+old}};
+  const binding = {id:'period',objectRef:{id:'lake'},geometryRef:{id:'water',version:1},validFrom:original.validFrom,validTo:null};
+  const manifest = {asset:baseSpec,waterObjects:{timelineRecords:{geometryBindings:[binding]},
+    geometries:[{geometryRef:binding.geometryRef,asset:{sha256:old},land},{geometryRef:{id:'other',version:1},land}]},
+    neutralLandPeriods:[{asset:land}]};
+  const path = 'assets/data/physical-land/v1/manifest.json', source = Buffer.from(JSON.stringify(manifest));
+  const patch = put('patch',gzipSync(JSON.stringify({schema:'pando-physical-land-replacements-v1',
+    validFrom:original.validFrom,validTo:null,basePolygonCount:1,resultPolygonCount:1,
+    baseContentSha256:coordinateDigest(base),resultContentSha256:coordinateDigest(base),replacements:[],ringReplacements:[]})));
+  const change = {id:binding.id,from:binding.validFrom,to:null,previous:old,geometry:put('lake',gzipSync(encodePolygonBlock(shape))),
+    provenance:{method:'shoreline'},land:{previous:old,patch}};
+  const run = () => buildJointDisplayEdition({baseline:'sample',countries:[next],readEvidence:k=>evidence.get(k),
+    readBaseline:k=>k===path?source:k==='base'?originalBytes:initial.get(k.slice('assets/data/builtin-world/generated/v1/'.length)),
+    receipt:put('edition',{baseline:'sample',indexSha256:sha(initial.get('index.json')),master:proof,visual:proof,
+      records:[{id:'display',owner,ordinal:0,from:original.validFrom,to:null,geometrySha256,wkbSha256:proof.sha256}],
+      topology:put('topology',{sha256:proof.sha256,overlap:[],records:[['display',owner,0,0,proof.sha256,true]]}),
+      scale:put('scale',{scaleDenominator:10000000,records:[['display']]}),
+      regions:put('regions',{regionalUnionChecks:[{valid:true,holes:[]}]}),
+      water:put('water',{objectId:'lake',manifestSha256:sha(source),bindings:[change]})})});
+  const {files} = run(), published = JSON.parse(files.get(path)), [lake,other] = published.waterObjects.geometries;
+  assert.ok(files.has('assets/data/builtin-world/generated/v1/index.json'));
+  assert.equal(lake.geometryRef.version,2);
+  assert.deepEqual(published.waterObjects.timelineRecords.geometryBindings[0].geometryRef,lake.geometryRef);
+  assert.equal(sha(files.get(lake.asset.url)),change.geometry.sha256);
+  assert.equal(sha(files.get(lake.land.replacement.url)),patch.sha256);
+  assert.deepEqual(lake.land,other.land);
+  assert.deepEqual(lake.land,published.neutralLandPeriods[0].asset);
+  change.land.previous = 'b'.repeat(64);
+  assert.throws(run,/land patch preimage/);
 });

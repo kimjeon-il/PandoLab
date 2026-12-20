@@ -606,3 +606,50 @@ test('historical contact windows preserve the shared edge after an island change
   store.patch([group(178)]);
   assert.equal(contacts().length,1);
 });
+
+test('dated built-in lake visibility gates only the verified reservoir and shares the history cache key',async()=>{
+  const {hiddenBuiltinLakeIds,physicalWaterReferenceView,physicalWaterContextKey}=await import('../../../src/data/physical-water-model.js');
+  const narva='lakes_base:1159116153',natural='lakes_base:peipus';
+  const catalog={identities:[],geometries:[],builtinLakeStarts:[
+    {id:narva,validFrom:'1955-12-31',source:'https://narvamuuseum.ee/est/virtuaalmuuseum/narva-veehoidla/'},
+  ]};
+  const old=hiddenBuiltinLakeIds(catalog,'1919-12'),november=hiddenBuiltinLakeIds(catalog,'1955-11');
+  const december=hiddenBuiltinLakeIds(catalog,'1955-12'),modern=hiddenBuiltinLakeIds(catalog,'2026-12');
+  assert.deepEqual(old,[narva]);
+  assert.deepEqual(november,[narva]);
+  assert.deepEqual(december,[]);
+  assert.deepEqual(modern,[]);
+  assert.equal(physicalWaterReferenceView(catalog,[],true,old).isActive(narva),false);
+  assert.equal(physicalWaterReferenceView(catalog,[],true,old).isActive(natural),true);
+  assert.equal(physicalWaterReferenceView(catalog,[],true,december).isActive(narva),true);
+  assert.equal(physicalWaterReferenceView(catalog,[],true,['lakes_base:local']).isActive(narva),true);
+  assert.notEqual(physicalWaterContextKey([],old),physicalWaterContextKey([],december));
+  assert.equal(physicalWaterContextKey([],modern),physicalWaterContextKey([]));
+  assert.ok(globeAssets.globeHistoryMonths('2026-12',{lifetimes:catalog.builtinLakeStarts,geometryBindings:[]}).includes('1955-12'));
+  assert.throws(()=>hiddenBuiltinLakeIds({...catalog,builtinLakeStarts:[...catalog.builtinLakeStarts,...catalog.builtinLakeStarts]},'1955-12'),/duplicate/i);
+});
+
+test('dated built-in lake visibility reaches packed globe meshes without changing territorial views',async()=>{
+  const build=async month=>{
+    const fixture=reuseFixture();
+    fixture.month=month;
+    fixture.physical.waterObjects.builtinLakeStarts=[
+      {id:'lake-1',validFrom:'1955-12-31',source:'https://example.org/reservoir'},
+    ];
+    return globeAssets.buildGlobePreviewAssets(fixture);
+  };
+  const early=await build('1919-12'),modern=await build('2026-12');
+  const {collectGlobeSpatialPages}=await import('../../../src/rendering/globe-spatial-catalog.js');
+  function lakeSlots(result) {
+    const {catalog}=result.preview.physical;
+    const ids=catalog.pages.map((page,i)=>page.role==='lake'?i:null).filter(i=>i!==null);
+    const read=i=>JSON.parse(gunzipSync(result.assets.get(catalog.pages[i].spec.url)));
+    return [...new Set(collectGlobeSpatialPages(catalog,ids,ids.map(read)).flatMap(row=>row.slots))];
+  }
+  assert.equal(lakeSlots(early).length,1);
+  assert.equal(lakeSlots(modern).length,2);
+  assert.ok(modern.preview.physical.identity!==early.preview.physical.identity);
+  assert.deepEqual(early.preview.countrySlots,modern.preview.countrySlots);
+  const history=JSON.parse(gunzipSync(modern.assets.get(modern.preview.historyCatalog.url)));
+  assert.ok(history.historyTimeline.some(([date])=>date==='1955-12'));
+});

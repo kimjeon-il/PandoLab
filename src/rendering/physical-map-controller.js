@@ -1,7 +1,7 @@
 import { neutralLandAsset, physicalSceneContextKey } from '../data/physical-land-patch.js';
 import { timelineObjectKey } from '../document/timeline-records.js';
 import { mapProjectResourcePath } from '../data/map-project-manifest.js';
-import { resolvePhysicalWaterObjects, physicalWaterContextKey, physicalWaterReferenceView } from '../data/physical-water-model.js';
+import { resolvePhysicalWaterObjects, hiddenBuiltinLakeIds, physicalWaterContextKey, physicalWaterReferenceView } from '../data/physical-water-model.js';
 
 // Runtime coordinator: the data layer owns source reads and the C++ owner
 // owns admitted identities; this rendering layer owns visual preparation.
@@ -29,7 +29,8 @@ export function createPhysicalResources({ buildMeta, capabilities = {builtinHydr
     const rows = resolvePhysicalWaterObjects(catalog, date)
       .sort((a, b) => timelineObjectKey(a.objectRef).localeCompare(timelineObjectKey(b.objectRef)));
     const land=neutralLandAsset(buildMeta.modernCoast?.asset??buildMeta.physicalLand,buildMeta.neutralLandPeriods,date);
-    return {catalog,date,rows,key:physicalSceneContextKey(physicalWaterContextKey(rows),land)};
+    const hidden = hiddenBuiltinLakeIds(catalog,date);
+    return {catalog,date,rows,hidden,key:physicalSceneContextKey(physicalWaterContextKey(rows,hidden),land)};
   }
   function selectedPhysicalWater() {
     if (activeSource!=='builtin')
@@ -47,7 +48,7 @@ export function createPhysicalResources({ buildMeta, capabilities = {builtinHydr
     if (!builtinTimelineView||builtinTimelineView.catalog!==selection.catalog
       ||builtinTimelineView.key!==selection.key) {
       builtinTimelineView = {catalog:selection.catalog, key:selection.key,
-        reference:physicalWaterReferenceView(selection.catalog, selection.rows, true)};
+        reference:physicalWaterReferenceView(selection.catalog, selection.rows, true, selection.hidden)};
     }
     return builtinTimelineView.reference;
   }

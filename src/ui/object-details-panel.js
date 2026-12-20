@@ -77,8 +77,8 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
   };
   function renderCapitals(selection) {
     const {current, history, empty} = capitalPresentation(selection.data, selection.month);
-    function rows(items) {
-      if (!items.length) return [node('span', 'ui-status', empty)];
+    function rows(items, emptyLabel = empty) {
+      if (!items.length) return [node('span', 'ui-status', emptyLabel)];
       return items.map(({label, value}) => {
         const row = node('div', 'object-details-capital-row');
         row.append(node('small', '', label), node('span', '', value));
@@ -86,7 +86,9 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
       });
     }
     capitals.replaceChildren(...rows(current));
-    capitalHistory.replaceChildren(node('h3', 'ui-section-heading', '수도 연혁'), ...rows(history));
+    const historyEmpty = selection.data.status === 'documented' && selection.data.periods.length
+      ? '기록된 천도 없음' : empty;
+    capitalHistory.replaceChildren(node('h3', 'ui-section-heading', '수도 연혁'), ...rows(history, historyEmpty));
   }
   async function syncCapitals(id, month, reset) {
     capitals.hidden = !month;

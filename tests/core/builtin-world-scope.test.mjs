@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {gzipSync} from 'node:zlib';
+import {gzipSync,gunzipSync} from 'node:zlib';
 import {applyReviewedSharedArcs,coordinateDigest,replaceReviewedDisplayBinding,reviewedBorderTouchesNeighbor,reviewedDisplayPeriod,validateReviewedPair} from '../../tools/build/reviewed-border-edition.mjs';
 import {temporalContains} from '../../src/document/temporal.js';
 import {assertHistoricalCompiledChanges,assertHistoricalSourceStorageChanges,worldPolygonsCompositionGeometry,worldPolygonsDisplayEvidencePath,worldPolygonsPartitionGeometry,worldPolygonsReviewedGeometry,worldPolygonsViewerGeometry} from '../../tools/gis/historical-display-review.mjs';
@@ -32,6 +32,28 @@ test('identical adjacent display periods retain source periods and the latest ex
  assert.throws(()=>coalesceBuiltinGeometryPeriods(gap,[{left:'first',right:'second'}],()=>true),/no longer identical and adjacent/);
  const replaced=replaceReviewedDisplayBinding(merged.timelineRecords.geometryBindings,merged.timelineRecords.geometryBindings[0],{id:'updated',version:1},{validFrom:'1990-06-01',validTo:'1990-06-30'},'1990-05-31');
  assert.deepEqual(replaced.map(r=>[r.validFrom,r.validTo,r.geometryRef.id]),[['1990-01-01','1990-05-31','b'],['1990-06-01','1990-06-30','updated'],['1990-07-01',null,'b']]);
+});
+
+test('a reviewed opening preserves the later dependent island and admits its earlier independent period',()=>{
+ const id='state:example-island',priorStart='1834-08-31',validFrom='1830-02-03',validTo='1913-03-14';
+ const objectRef={domain:'territorial',id},geometryRef={id:'island-outline',version:1};
+ const source={objectRef,validFrom:priorStart,validTo,geometryRef,sourceVersionId:'island-version'};
+ const parent={id:'parent',objectRef,validFrom:priorStart,validTo:'1912-11-23',parentId:'state:example-empire',coverageMode:'explicit'};
+ const last={...parent,id:'last',validFrom:'1912-11-24',validTo,parentId:''};
+ const country={entityId:id,sourceBindings:[source],identity:{properties:{metadata:{referenceDate:priorStart,
+  historicalTimeline:{entityId:id,lifetime:{validFrom:priorStart,validTo},geometryBindings:[structuredClone(source)],
+   geometryVersions:[{versionId:'island-version',validFrom:priorStart,validTo}]}}}},
+  timelineRecords:{lifetimes:[{objectRef,validFrom:priorStart,validTo}],propertyBindings:[],
+   geometryBindings:[{id:'geometry',objectRef,validFrom:priorStart,validTo,geometryRef}],parentRelations:[parent,last]}};
+ const entry={entityId:id,sha256:'a'.repeat(64),coverage:[{validFrom:priorStart,validTo}]};
+ reviewedEdition.extendReviewedDisplayStart(country,entry,{entityId:id,priorStart,validFrom,openingParentId:'',
+  descriptorSha256:entry.sha256,sources:['https://example.org/treaty','https://example.org/map']});
+ assert.deepEqual(country.timelineRecords.parentRelations,[{...parent,id:'parent:opening:'+validFrom,
+  validFrom,validTo:'1834-08-30',parentId:''},parent,last]);
+ assert.equal(country.timelineRecords.geometryBindings[0].validFrom,validFrom);
+ assert.equal(country.sourceBindings[0].validFrom,validFrom);
+ assert.equal(country.identity.properties.metadata.historicalTimeline.lifetime.validFrom,validFrom);
+ assert.equal(entry.coverage[0].validFrom,validFrom);
 });
 
 test('scoped country encoding retains an existing newline-free island geometry',()=>{
@@ -83,6 +105,27 @@ test('historical island dependency reuses the admitted outline and establishes d
  assert.equal(selected.validTo,'1948-02-03');
  assert.throws(()=>buildHistoricalIslandDependencyPublication({baseline:'a'.repeat(40),read,
   dependencies:[{...dependency,validTo:'1948-02-04'}]}),/successor start/);
+ const prior={type:'MultiPolygon',coordinates:[shape.coordinates]};
+ const added=[[[3,0],[4,0],[3,1],[3,0]]];
+ const successor={type:'MultiPolygon',coordinates:[shape.coordinates,added]};
+ const donor=make('J','1800-01-01',{id:'prior',version:1});
+ const original=donor.timelineRecords.geometryBindings[0];
+ original.validTo='1948-02-03';
+ donor.sourceBindings[0].validTo=original.validTo;
+ const later={...original,id:'J:next',validFrom:'1948-02-04',validTo:null,geometryRef:{id:'next',version:1}};
+ donor.timelineRecords.geometryBindings.push(later);
+ donor.sourceBindings.push({...later,sourceVersionId:'J:next'});
+ donor.geometries=[{...original.geometryRef,geojson:prior},{...later.geometryRef,geojson:successor}];
+ const transferIndex={schema:'pandolab-builtin-world',schemaVersion:2,entities:[{entityId:'P'},{entityId:'J'}],
+  sourceIdentities:['P','J'].map(id=>({projectEntityId:id,sourceEntityIds:[id],sourceFeatureIds:[]}))};
+ const transferBytes=finalizeBuiltinWorldFiles(transferIndex,encodeBuiltinCountries(transferIndex,[countries[0],donor],new Map()));
+ transferBytes.set('coverage-report.json',Buffer.from('{"entities":[]}'));
+ const transfer={...dependency,donor:'J',componentIndices:[1]},readTransfer=path=>transferBytes.get(path.slice(root.length));
+ const transferred=buildHistoricalIslandDependencyPublication({baseline:'b'.repeat(40),read:readTransfer,dependencies:[transfer]});
+ const transferredIndex=JSON.parse(transferred.get(root+'index.json'));
+ const newAsset=transferredIndex.geometryAssets.find(a=>!transferIndex.geometryAssets.some(old=>old.id===a.id&&old.version===a.version));
+ assert.deepEqual(JSON.parse(gunzipSync(transferred.get(root+newAsset.file))),{type:'MultiPolygon',coordinates:[added]});
+ assert.throws(()=>buildHistoricalIslandDependencyPublication({baseline:'b'.repeat(40),read:readTransfer,dependencies:[{...transfer,componentIndices:[0]}]}),/dated transfer/);
 });
 
 test('scoped temporal index repair reads only changed verified country descriptors',()=>{
