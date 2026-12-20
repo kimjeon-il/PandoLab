@@ -11,9 +11,9 @@ const oldTools='2549f40d4223eeb7ee729ae144be53d323920ef98994f1edbed27323e27ce47b
 const oldD3='4cdf92091ed0cfdd8b862af1c6d4744bd0458e746b92c1bbd5403a1143ecd538';
 const reviewed={
   'resolved-polygon':'c56f3ab57779ebe1e8210c9596ef729e5dc62d394bcccc2cb16bb95b31b04576',
-  'country-mesh':'5a5645a5d1814e969c540bc9e9469c40677c322eda269dba197625b97565d89f',
-  'physical-mesh':'5a5645a5d1814e969c540bc9e9469c40677c322eda269dba197625b97565d89f',
-  'lake-mesh':'5a5645a5d1814e969c540bc9e9469c40677c322eda269dba197625b97565d89f',
+  'country-mesh':'768f09105ce83b7e2986a58283aa948411231b47b4520c499438a025a6158359',
+  'physical-mesh':'768f09105ce83b7e2986a58283aa948411231b47b4520c499438a025a6158359',
+  'lake-mesh':'768f09105ce83b7e2986a58283aa948411231b47b4520c499438a025a6158359',
   'border-contact':'62b310ffcc3acc1acb940aca46d0ccc64535d51acb3a384c50c4724b4bdb34b7',
   'border-view':'22bdb662b9f4028a0fb85484f1cf88e512adea286bd665a5514ffe2c4efbed35',
   'border-lines':'22bdb662b9f4028a0fb85484f1cf88e512adea286bd665a5514ffe2c4efbed35',
@@ -29,9 +29,9 @@ const reviewed={
   'stroke-chunks':'48db8275332e2bb26d83829e4f146c4a73f7b4c7a688bf11d4d2209f4a306d8e',
   'border-packets':'cb0cf60a35a86e97ad6068999a7f46c6128819d9c1b9638c8d18d2d5ab932147',
   'bound-strokes':'cb0cf60a35a86e97ad6068999a7f46c6128819d9c1b9638c8d18d2d5ab932147',
-  'physical-chunks':'81f41dac70e9aa5ebae3179449cffa9dcd0ad098e62927a1a11b6053a5320308',
-  'lake-chunks':'541248394d1b62d3a27de4152c8031976f9dddd69a53b080a71ef2e1467bf30a',
-  'historical-country':'f728ebbf901dded2cf7ba09c7ada6e271f61d586d169527cfbfdbc525229cc5a',
+  'physical-chunks':'f466e2e9a6f9286e2f760f1946eb1c8b51613a7f222e2a80397db91fda27913b',
+  'lake-chunks':'1101140f1c385070c9767d2355a436a1e14f95e76b6e66c1fbbb63aa87b35b7d',
+  'historical-country':'9cbb8adf2597fc0337496a6eeb2e4077f38807b5b4d0ef57253b3f6b8548e0ab',
 };
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 export function previousMapRecipe(read,wasm,tools){

@@ -1,3 +1,4 @@
+import {GLOBE_LODS} from '../../src/rendering/globe-lod.js';
 import {createHash} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
 import {decodeHydroIndex,decodeHydroMetadata,decodeHydroPack} from '../../src/data/hydro-pack.js';
@@ -63,7 +64,7 @@ export function prepareGlobeLakes({hydro,hydroPath,readPinnedData,development,ph
       return slot;
     }
 
-    const byMask = new Map(), geometryKeys = new WeakMap(), workingMeshes = new WeakMap();
+    const byMask = new Map(), geometryKeys = new WeakMap(), workingMeshes = new WeakMap(), retainedMeshes = new WeakSet();
     const lakes = readGlobeLakes({ hydro, hydroPath, readPinnedData });
     if(development)for(const lake of lakes)hydroSlot(lake);
     for (const { hiddenLakeIds } of physicalContexts.values()) {
@@ -86,6 +87,11 @@ export function prepareGlobeLakes({hydro,hydroPath,readPinnedData,development,ph
         });
         const cached=reuse?.get('lake-chunks',inputs);
         if(cached){
+          for(const feature of features){
+            if(retainedMeshes.has(feature))continue;
+            retainedMeshes.add(feature);
+            for(const lod of GLOBE_LODS)reuse.retain('lake-mesh',[geometryKeys.get(feature),lod.maxEdgeDegrees]);
+          }
           attachAssets(cached);
           levels.push({chunks:cached.chunks,minZoom});
           continue;

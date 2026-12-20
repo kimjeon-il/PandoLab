@@ -28,7 +28,7 @@ function buildGraticule(){
   return encodeGlobeStrokes(coordinates);
 }
 
-export async function prepareGlobeTerritory({territorial,physical,month,development,startup,dated,regional,sharedLand,readGeometryAssets,geometryCache,reuse,progress,source,physicalChunks,pinnedDependency,preparedMeshSpec,meshInputIdentity,readCountryMeshInputs,meshTiers,emit,emitMeshChunks,rememberChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies}) {
+export async function prepareGlobeTerritory({territorial,physical,month,development,startup,dated,regional,sharedLand,readGeometryAssets,geometryCache,reuse,progress,source,physicalChunks,pinnedDependency,preparedMeshSpec,meshInputIdentity,readCountryMeshInputs,meshTiers,retainCountryMeshes,emit,emitMeshChunks,rememberChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies}) {
   // A single dated view can share all bound packets, even after a name
   // change or when another month selects exactly the same topology.
   const administrations=new Set(territorial.readIndex.identities.filter(row=>
@@ -175,9 +175,11 @@ export async function prepareGlobeTerritory({territorial,physical,month,developm
     const missing=[],indices=[],sliceKeys=[];
     versionFeatures.forEach(({id,asset,geometry},index)=>{
       const slot=countrySlots.length+index;
-      const key=reuse&&[id,asset.id,asset.version,asset.contentSha256,labels[slot],meshInputIdentity(preparedMeshSpec(geometry))];
+      const spec=preparedMeshSpec(geometry);
+      const key=reuse&&[id,asset.id,asset.version,asset.contentSha256,labels[slot],meshInputIdentity(spec)];
       const hit=reuse?.get('historical-country',key);
       if(hit){
+        retainCountryMeshes(asset,spec);
         attachAssets(hit);
         // Stored history packets use owner zero. Only directory membership
         // changes if an earlier period was inserted or dropped.

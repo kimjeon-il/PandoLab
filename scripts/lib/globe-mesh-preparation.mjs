@@ -26,6 +26,9 @@ export function createGlobeMeshPreparation({prepared,source,pinnedDependency,rea
   function countryMeshInputs(asset, lod, spec) {
     return [asset.contentSha256, lod.maxEdgeDegrees, meshInputIdentity(spec)];
   }
+  function retainCountryMeshes(asset,fineSpec){
+    if(reuse)for(const lod of GLOBE_LODS)reuse.retain('country-mesh',countryMeshInputs(asset,lod,lod.id===GLOBE_FINE_LOD?fineSpec:null));
+  }
   function readCountryMeshInputs(features) {
     const specs = features.map(feature => preparedMeshSpec(feature.geometry));
     if (readPinnedDataBatch) {
@@ -52,9 +55,15 @@ export function createGlobeMeshPreparation({prepared,source,pinnedDependency,rea
     }
     return decodePolygonMesh(packet, { algorithmVersion: prepared.algorithmVersion, includeStrokeEndpoints: false });
   }
+  function physicalMeshInputs(geometryKey,id,lod,fineSpec){
+    return [geometryKey,id==='neutral-land',lod.maxEdgeDegrees,meshInputIdentity(lod.id===GLOBE_FINE_LOD?fineSpec:null)];
+  }
+  function retainPhysicalMeshes(geometryKey,id,fineSpec){
+    if(reuse)for(const lod of GLOBE_LODS)reuse.retain('physical-mesh',physicalMeshInputs(geometryKey,id,lod,fineSpec));
+  }
   const physicalMesh=(geometry,id,lod,fineSpec,geometryKey)=>{
     const spec=lod.id===GLOBE_FINE_LOD?fineSpec:null;
-    const inputs=[geometryKey,id==='neutral-land',lod.maxEdgeDegrees,meshInputIdentity(spec)];
+    const inputs=physicalMeshInputs(geometryKey,id,lod,fineSpec);
     const prior=reuse?.get('physical-mesh',inputs);
     if(prior)return prior;
     const started=performance.now();
@@ -111,5 +120,5 @@ export function createGlobeMeshPreparation({prepared,source,pinnedDependency,rea
     reuse?.put('lake-mesh',key,mesh,performance.now()-started);
     return mesh;
   }
-  return {preparedMeshSpec,meshInputIdentity,readCountryMeshInputs,physicalMesh,meshTiers,lakeMesh};
+  return {preparedMeshSpec,meshInputIdentity,readCountryMeshInputs,physicalMesh,meshTiers,lakeMesh,retainCountryMeshes,retainPhysicalMeshes};
 }

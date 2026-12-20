@@ -97,6 +97,15 @@ jobs:
               fi
             fi
           done <<< "$runs"
+          # Complete the one-time migration with the original verified cache.
+          # A successful first release contains the new parent records but
+          # the original artifact still owns the as-yet unvisited mesh leaves.
+          if [[ '${{ steps.ready-map.outputs.cache-hit }}' != 'true' ]]; then
+            transition_artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50602250021/artifacts?name=pages-map-build-264bd41081f8f15e25ad9834973c5b0cae0b5846" --jq '.artifacts[] | select(.expired == false) | .id') || transition_artifact=
+            if [[ "$transition_artifact" =~ ^[0-9]+$ ]]; then
+              printf 'map_run=50602250021\nmap_artifact=%s\n' "$transition_artifact" >> "$GITHUB_OUTPUT"
+            fi
+          fi
       - uses: actions/download-artifact@v7
         id: previous-receipt
         if: steps.previous.outputs.artifact != ''
