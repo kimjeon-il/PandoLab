@@ -101,7 +101,7 @@ export function buildFaceCatalog(data,read){
   if(!changed.length)return {files,removed:[],count:0};
   index.geometryAssets.push(...packOutlines(arcs,[...outputs.values()],files));
   encodeBuiltinCountries(index,changed,files);
-  finalizeBuiltinWorldFiles(index,files,{previousIndex:previous});
+  finalizeBuiltinWorldFiles(index,files,{previousIndex:previous,faceEdition:true});
   validateBuiltinReadIndex(index);
   const live=new Set(index.geometryAssets.map(key));
   for(const descriptor of changed)for(const row of descriptor.sourceBindings){

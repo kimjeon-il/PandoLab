@@ -244,7 +244,17 @@ export function refreshBuiltinReadIndex(index,previousIndex,readStored,{repairId
 }
 /** Full output or a delta over the pinned publication. Only supplied countries
  * are split. Unchanged countries and parts stay references and are never read. */
-export function finalizeBuiltinWorldFiles(index,files,{previousIndex=null,readPreviousGeometry=null}={}){
+// Once an interval belongs to the face edition, a legacy country rebuild
+// may still update names and metadata, but cannot replace its boundaries.
+export function assertFaceBindingsPreserved(previous,index){
+ const select=source=>source?.readIndex?.records?.geometryBindings
+  ?.filter(row=>row.geometryRef.id.startsWith('territorial-face:'))
+  .map(row=>JSON.stringify([row.objectRef.id,row.validFrom,row.validTo,row.geometryRef.id,row.geometryRef.version])).sort()??[];
+ const expected=select(previous);
+ if(expected.length&&JSON.stringify(expected)!==JSON.stringify(select(index)))
+  throw Error('Retired territorial geometry cannot replace face ownership. Publish the face edition instead.');
+}
+export function finalizeBuiltinWorldFiles(index,files,{previousIndex=null,readPreviousGeometry=null,faceEdition=false}={}){
  if(index?.schema!=='pandolab-builtin-world'||index.schemaVersion!==2||!Array.isArray(index.entities)||!(files instanceof Map))throw Error('Invalid builtin publication');
  if(previousIndex&&(previousIndex.schema!==index.schema||previousIndex.schemaVersion!==2||!Array.isArray(previousIndex.entities)))throw Error('Invalid previous builtin publication');
  if(previousIndex&&readPreviousGeometry){
@@ -265,6 +275,7 @@ export function finalizeBuiltinWorldFiles(index,files,{previousIndex=null,readPr
  const readStored=entry=>files.get(entry.file);
  if(previousIndex){
   index.readIndex=refreshBuiltinReadIndex(index,previousIndex,readStored);
+  if(!faceEdition)assertFaceBindingsPreserved(previousIndex,index);
  }else{
   const descriptors=index.entities.map(entry=>decodeReadIndexDescriptor(entry,readStored(entry)));
   index.readIndex=compileBuiltinReadIndex(index,descriptors);

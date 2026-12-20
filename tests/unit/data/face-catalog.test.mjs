@@ -1,6 +1,16 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {facePeriods,splitFaceBinding} from '../../../scripts/lib/globe-face-periods.mjs';
+import {assertFaceBindingsPreserved} from '../../../tools/data/builtin-country-bytes.mjs';
+
+test('country catalog regeneration cannot revive retired Soviet polygons',()=>{
+  const make=id=>({readIndex:{records:{geometryBindings:[{objectRef:{id:'P'},validFrom:'1945-01-01',
+    validTo:'1945-05-01',geometryRef:{id,version:1}}]}}});
+  const source=make('territorial-face:soviet-union:abc');
+  assert.doesNotThrow(()=>assertFaceBindingsPreserved(source,structuredClone(source)));
+  assert.throws(()=>assertFaceBindingsPreserved(source,make('historical-world:old')),/Retired/);
+  assert.throws(()=>assertFaceBindingsPreserved(source,{}),/Retired/);
+});
 
 test('shared boundary variants split both owners at exact days and restore the original references',()=>{
   const data={
