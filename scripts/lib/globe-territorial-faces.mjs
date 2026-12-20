@@ -173,7 +173,7 @@ export function readGlobeFaces(read,root=sovietFaceRoot,world=false){
   }
   const arcRevision=sha(JSON.stringify([manifest.chunks.arc,extension?.arcRevision]));
   const shared=extension?.shared??(manifest.shared?file('shared.json',manifest.shared):null);
-  return {arcRevision,shared,combined:world,worldFaces:root===worldFaceRoot?new Set(owners.keys()):worldFaces,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
+  return {arcRevision,shared,caspian:manifest.caspian,combined:world,worldFaces:root===worldFaceRoot?new Set(owners.keys()):worldFaces,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
     resolveFaceOwners,resolveEntityFaces};
 }
 

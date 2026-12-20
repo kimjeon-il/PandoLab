@@ -11,6 +11,7 @@ import {factorBuiltinBoundaryArcs} from './builtin-boundary-arc-storage.mjs';
 import {packLibraryGzip} from './library-archive.mjs';
 import {modernShapes} from './modern-boundary-freeze.mjs';
 import {exactBoundaryPartition} from './face-parity.mjs';
+import {caspianCorrection,correctCaspian} from './lsib-caspian.mjs';
 
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const key=r=>JSON.stringify([r.id,r.version]);
@@ -90,13 +91,23 @@ export function buildFaceCatalog(data,read){
           // New topology junctions must partition the exact original edges.
           const current=bindings.find(row=>!row.validTo);
           const asset=current&&prior.get(key(current.geometryRef));
-          const source=asset&&JSON.parse(decode(asset));
+          let source=asset&&JSON.parse(decode(asset));
+          const correction=['KAZ','TKM'].includes(entry.entityId)&&asset?.id.startsWith('historical-world:')&&
+            JSON.stringify(data.caspian)===JSON.stringify(caspianCorrection);
+          if(correction)source=correctCaspian(source,entry.entityId,asset.contentSha256,true);
           if(!source||(!sameBuiltinGeometryCoordinates(source,shape.geometry)&&!exactBoundaryPartition(source,data,faces,from)))
             throw Error('Modern boundary requires review '+entry.entityId);
-          const recipe={...asset,...ref};
+          let recipe={...asset,...ref};
+          if(correction){
+            const raw=Buffer.from(JSON.stringify(source)+'\n'),stored=packLibraryGzip(raw),sha256=hash(stored);
+            const file='geometries/sha256-'+sha256+'.json.gz';
+            files.set(file,stored);
+            recipe={...ref,type:source.type,file,encoding:'gzip',sha256,compressedBytes:stored.length,decodedBytes:raw.length,contentSha256:hash(raw)};
+            original.set(entry.entityId,recipe.contentSha256);
+          }
           index.geometryAssets.push(recipe);
           prior.set(key(ref),recipe);
-          if(!asset.arcPacks)modernOwners.push(entry.entityId);
+          if(!recipe.arcPacks)modernOwners.push(entry.entityId);
         }else outputs.set(key(ref),{ref,outline:shape});
       }
       if(!updated.some(b=>b.geometryRef.id===ref.id&&startDay(b.validFrom)<=from&&(b.validTo??lastDay)>=from)||

@@ -11,6 +11,7 @@ import {readGlobeFaces,worldFaceRoot,sovietFaceRoot} from '../../scripts/lib/glo
 import {sharedArcRuns} from '../../scripts/lib/globe-shared-arcs.mjs';
 import {facePeriods,lastDay,startDay,uncontestedFaceIntervals} from '../../scripts/lib/globe-face-periods.mjs';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
+import {lsibFile,verifyCaspianSource,correctCaspian,caspianCorrection} from './lsib-caspian.mjs';
 
 const [action,...args]=process.argv.slice(2);
 const dates=args.includes('--hold-dates');
@@ -65,8 +66,9 @@ if(action==='status'){
   console.log(inventory);
   process.exit(0);
 }
-const linking=action==='link';
-if(linking?ids.length:!['verify','conflicts','migrate','resume'].includes(action)||!ids.length)throw Error('Expected link or verify|conflicts|migrate|resume OWNER ...');
+const linking=action==='link',resolving=['resolve','apply'].includes(action);
+if(linking?ids.length:!resolving&&(!['verify','conflicts','migrate','resume'].includes(action)||!ids.length))throw Error('Expected link or verify|conflicts|migrate|resume OWNER ...');
+if(resolving&&!ids.length)ids.push(...new Set(legacy.map(r=>r.objectRef.id)));
 const scope=process.env.FACES_SCOPE??'all';
 if(!['all','modern','history'].includes(scope))throw Error('Expected FACES_SCOPE=all|modern|history');
 const groups=[[]],seen=new Set();
@@ -78,9 +80,22 @@ for(const id of ids){
 const archive=show('archive/index.json').files;
 const assets=new Map(index.geometryAssets.map(a=>[JSON.stringify([a.id,a.version]),a]));
 const asset=r=>assets.get(JSON.stringify([r.geometryRef.id,r.geometryRef.version]));
+const corrections=new Map();
+if(resolving&&ids.some(id=>['KAZ','TKM'].includes(id))){
+  const targets=legacy.filter(r=>['KAZ','TKM'].includes(r.objectRef.id));
+  if(scope!=='all'||targets.length!==4||!['KAZ','TKM'].every(id=>ids.includes(id)))throw Error('Expected both LSIB neighbours and both dates');
+  verifyCaspianSource(decodeArchiveEntries(shared,new Map([[lsibFile,archive[lsibFile]]]),base,{fetch:true}).get(lsibFile));
+  const sources=decodeArchiveEntries(shared,new Map(targets.flatMap(r=>builtinGeometryFiles(asset(r)).map(({file})=>[file,archive[dir+file]]))),base,{fetch:true});
+  const decode=createBuiltinGeometryReader(file=>sources.get(file));
+  for(const r of targets){
+    const shape=correctCaspian(JSON.parse(decode(asset(r))),r.objectRef.id,asset(r).contentSha256,!r.validTo);
+    corrections.set(r,Buffer.from(JSON.stringify(shape)));
+  }
+}
 const describe=r=>({owner:r.objectRef.id,from:startDay(r.validFrom),to:r.validTo??lastDay,
   parents:index.readIndex.records.parentRelations.filter(p=>p.objectRef.id===r.objectRef.id&&p.parentId)
-    .map(p=>[startDay(p.validFrom),p.validTo??lastDay,p.parentId]),bytes:asset(r).decodedBytes,digest:asset(r).contentSha256});
+    .map(p=>[startDay(p.validFrom),p.validTo??lastDay,p.parentId]),bytes:corrections.get(r)?.length??asset(r).decodedBytes,
+    digest:corrections.has(r)?createHash('sha256').update(corrections.get(r)).digest('hex'):asset(r).contentSha256});
 const python=process.env.PYTHON||'python';
 const kernel=fileURLToPath(new URL('./world-faces.py',import.meta.url));
 const cacheKey=input=>createHash('sha256').update(readFileSync(kernel)).update(JSON.stringify(input)).digest('hex');
@@ -97,7 +112,7 @@ async function compile(selected,input){
   child.stdin.on('error',()=>child.kill());
   try{
     child.stdin.write(JSON.stringify(input)+'\n');
-    for(const row of selected)if(!child.stdin.write(decode(asset(row))))await once(child.stdin,'drain');
+    for(const row of selected)if(!child.stdin.write(corrections.get(row)??decode(asset(row))))await once(child.stdin,'drain');
     child.stdin.end();
     if((await done)[0]!==0)throw Error('Face subdivision failed');
   }finally{if(child.exitCode===null)child.kill();}
@@ -161,7 +176,6 @@ else{
   const hash=b=>createHash('sha256').update(b).digest('hex');
   const files=decodeArchiveEntries(shared,new Map(Object.entries(archive).filter(([path])=>path.startsWith(worldFaceRoot))),base);
   const previous=files.size?JSON.parse(files.get(worldFaceRoot+'manifest.json')):null;
-  files.delete(worldFaceRoot+'shared.json');
   const chunks=previous?.chunks??{owner:[],arc:[]};
   if(previous&&!linking){
     const prior=readGlobeFaces(path=>files.get(path),worldFaceRoot);
@@ -171,6 +185,7 @@ else{
     for(const row of output.owner)row[0]+=offset;
     for(const row of output.arc)for(let i=0;i<3;i++)if(row[i])row[i]+=offset;
   }
+  files.delete(worldFaceRoot+'shared.json');
   for(const kind of ['owner','arc']){
     const first=chunks[kind].length;
     for(let i=0;i<output[kind].length;i+=4096){
@@ -182,6 +197,7 @@ else{
     }
   }
   const manifest={schemaVersion:1,parent:'world',generation:0,approvals:[],variants:null,chunks,fingerprint:hash(JSON.stringify(chunks))};
+  if(corrections.size||previous?.caspian)manifest.caspian=corrections.size?caspianCorrection:previous.caspian;
   if(previous){
     manifest.fingerprint=previous.fingerprint;
     manifest.approvals=[...previous.approvals,hash(JSON.stringify(chunks))];
@@ -198,7 +214,7 @@ else{
   }
   for(const id of new Set(output.owner.map(row=>row[0])))data.feature(id,data.owners.get(id)[0].from).geometry;
   console.log({base,owners:new Set(input.map(r=>r.owner)).size,bindings:input.length,held:held.size,faces:data.owners.size,arcs:data.arcs.size});
-  if(linking||action==='migrate'||action==='resume'){
+  if(linking||action==='apply'||action==='migrate'||action==='resume'){
     const soviet=decodeArchiveEntries(shared,new Map(Object.entries(archive).filter(([path])=>path.startsWith(sovietFaceRoot))),base);
     const combined=readGlobeFaces(path=>files.get(path)??soviet.get(path),undefined,true);
     const sharedBytes=Buffer.from(JSON.stringify({revision:combined.arcRevision,...sharedArcRuns(combined)}));
