@@ -1,4 +1,4 @@
-import {junctionKey} from './globe-face-triangulation.mjs';
+import {junctionKey,ringOrientation} from './globe-face-triangulation.mjs';
 import {createHash} from 'node:crypto';
 import {outlineCoordinates} from '../../src/geometry/face-outline.js';
 import {globeFeatureBounds} from '../../src/geometry/coordinate-bounds.js';
@@ -22,11 +22,15 @@ function inside(ring,[x,y]){
 }
 
 export function createFaceOutlines(data){
-  const arcs=[],positions=new Map(),cache=new Map(),endpoints=new Map(),components=new Map();
+  const arcs=[],paths=[],positions=new Map(),cache=new Map(),endpoints=new Map(),components=new Map();
   function component(ring){
     const key=ring.join(',');
     if(!components.has(key)){
-      const points=outlineCoordinates([[ring]],arcs)[0][0],size=area(points);
+      const points=outlineCoordinates([[ring]],arcs)[0][0];
+      const signed=area(points),magnitude=Math.abs(signed);
+      // A thin island can reverse winding after projection to double precision.
+      const size=magnitude>1e-8?signed:Math.max(magnitude,Number.MIN_VALUE)*
+        ringOrientation(outlineCoordinates([[ring]],paths)[0][0]);
       const box=size>0?globeFeatureBounds({type:'LineString',coordinates:points}).flat():null;
       components.set(key,{points,size,box});
     }
@@ -36,6 +40,7 @@ export function createFaceOutlines(data){
     const path=data.arcPath(id,day);
     if(!positions.has(path)){
       const n=arcs.push(path.map(p=>p.xy));
+      paths.push(path);
       positions.set(path,n);
       endpoints.set(n,[junctionKey(path[0]),junctionKey(path.at(-1))]);
     }
@@ -87,7 +92,7 @@ export function createFaceOutlines(data){
     for(const {points,ring} of holes){
       const shell=shells.find(s=>inside(s.points,points[0]))??
         shells.find(s=>points.some(p=>inside(s.points,p)));
-      if(!shell)throw Error('Uncontained territorial hole on '+day);
+      if(!shell)throw Error('Uncontained territorial hole on '+day+' ('+points.length+' vertices, starting '+JSON.stringify(points.slice(0,3))+')');
       shell.refs.push(ring);
       shell.rings.push(points);
     }

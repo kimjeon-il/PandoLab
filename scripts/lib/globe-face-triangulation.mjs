@@ -42,6 +42,13 @@ function compare(a,b){
   }
   return 0;
 }
+export function ringOrientation(points){
+  const n=points.length-1;
+  if(n<3)return 0;
+  let first=0;
+  for(let i=1;i<n;i++)if(compare(points[i],points[first])<0)first=i;
+  return turn(points[(first+n-1)%n],points[first],points[(first+1)%n]);
+}
 function turn(a,b,c){
   const dx=b.xy[0]-a.xy[0],dy=b.xy[1]-a.xy[1];
   const ex=c.xy[0]-a.xy[0],ey=c.xy[1]-a.xy[1];

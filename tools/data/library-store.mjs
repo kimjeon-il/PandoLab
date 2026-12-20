@@ -918,13 +918,38 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       if(objects.has(path)&&objects.get(path)!==oid)throw Error('Conflicting Viewer edition object: '+path);
       objects.set(path,oid);
     };
-    const put=(path,bytes)=>mapObject(path,run(['hash-object','-w','--stdin'],bytes));
+    // Batch only the candidate's own temporary blobs. The scratch index and
+    // exact archive readback below still fence publication from other work.
+    const pending=[];
+    const put=(path,bytes)=>{
+      if(!candidate||kind!=='territorial faces')return mapObject(path,run(['hash-object','-w','--stdin'],bytes));
+      pending.push({path,bytes});
+    };
+    function flushBlobs(){
+      for(let i=0;i<pending.length;i+=256){
+        const batch=pending.slice(i,i+256),paths=[];
+        try{
+          for(const {bytes} of batch){
+            const temp=scratch+'.blob-'+paths.length;
+            writeFileSync(temp,bytes,{flag:'wx'});
+            paths.push(temp);
+          }
+          const names=paths.map(p=>p.replaceAll('\\','/'));
+          const ids=run(['hash-object','-w','--no-filters','--stdin-paths'],names.join('\n')+'\n').split(/\r?\n/);
+          if(ids.length!==batch.length||ids.some(id=>!/^[a-f0-9]{40}$/.test(id)))throw Error('Incomplete face blob batch');
+          batch.forEach(({path},n)=>mapObject(path,ids[n]));
+        }finally{
+          for(const temp of paths)unlinkSync(temp);
+        }
+      }
+    }
     const ident=['-c','user.name=Pando library publisher','-c','user.email=library-publisher@users.noreply.github.com'];
     try{
       run(['read-tree',baselineRevision]);
       for(const [logical,bytes] of files)archived.files[logical]=archiveFile(logical,bytes,directories.has(dirname(logical)),put);
       archived.sourceRevision=sourceRevision;
       put('archive/index.json',Buffer.from(JSON.stringify(archived)+'\n'));
+      flushBlobs();
       const removedDirect=[...removalReceipts.keys()].filter(path=>baseline.files[path].stored===path&&!protectedPaths.has(path));
       const removals=removedDirect.map(path=>`0 ${'0'.repeat(40)}\t${path}\0`);
       run(['update-index','-z','--index-info'],removals.concat([...objects].map(([p,oid])=>`100644 ${oid}\t${p}\0`)).join(''));

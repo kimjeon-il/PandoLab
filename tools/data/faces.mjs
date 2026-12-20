@@ -10,7 +10,8 @@ import {readGlobeFaces,worldFaceRoot} from '../../scripts/lib/globe-territorial-
 import {facePeriods,lastDay,startDay} from '../../scripts/lib/globe-face-periods.mjs';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
 
-const [action,...ids]=process.argv.slice(2);
+const [action,...args]=process.argv.slice(2);
+const hold=args.includes('--hold-conflicts'),ids=args.filter(id=>id!=='--hold-conflicts');
 const shared=librarySharedCheckout(),base=libraryConfig().revision;
 const dir='assets/data/builtin-world/generated/v1/';
 const show=file=>JSON.parse(execFileSync('git',['show',base+':'+file],{cwd:shared,maxBuffer:128<<20}));
@@ -71,11 +72,36 @@ async function compile(selected,input){
   return result;
 }
 const output={arc:[],owner:[],conflicts:[]},input=[];
+const held=new Set();
 let high=1000000000;
 for(const group of groups){
   const selected=legacy.filter(r=>group.includes(r.objectRef.id)&&(scope==='all'||(scope==='history')===!!r.validTo));
   if(!group.length||group.some(id=>!selected.some(r=>r.objectRef.id===id)))throw Error('Unknown or converted owner');
-  const records=selected.map(describe),part=await compile(selected,records);
+  let records=selected.map(describe),part=await compile(selected,records);
+  if(part.conflicts.length){
+    const summary=new Map(),blocked=new Set();
+    for(const [,from,to,owners] of part.conflicts){
+      const name=JSON.stringify([from,to,owners]);
+      if(!summary.has(name))summary.set(name,{from,to,owners,faces:0});
+      summary.get(name).faces++;
+      records.forEach((r,i)=>{
+        if(owners.includes(r.owner)&&r.from<=to&&from<=r.to)blocked.add(i);
+      });
+    }
+    const report={base,scope,group,conflicts:[...summary.values()],records:[...blocked].map(i=>selected[i].id)};
+    const file='.library-data/face-cache/'+createHash('sha256').update(JSON.stringify(report)).digest('hex')+'.conflicts.json';
+    writeFileSync(file,JSON.stringify({...report,details:part.conflicts}));
+    if(!hold||action==='conflicts'){
+      output.conflicts.push({file,...report});continue;
+    }
+    for(const id of report.records)held.add(id);
+    console.log({file,held:blocked.size});
+    const clean=selected.filter((_,i)=>!blocked.has(i));
+    if(!clean.length)continue;
+    records=clean.map(describe);
+    part=await compile(clean,records);
+    if(part.conflicts.length)throw Error('Unresolved conflicts in retained periods');
+  }
   const shift=high-1000000000;
   for(const row of part.owner){
     row[0]+=shift;high=Math.max(high,row[0]);output.owner.push(row);
@@ -84,7 +110,6 @@ for(const group of groups){
     for(let i=0;i<3;i++)if(row[i])row[i]+=shift;
     high=Math.max(high,row[0]);output.arc.push(row);
   }
-  for(const row of part.conflicts)output.conflicts.push({owners:group,interval:row});
   input.push(...records);
 }
 if(output.conflicts.length){
@@ -92,6 +117,7 @@ if(output.conflicts.length){
   process.exitCode=2;
 }else if(action==='conflicts')console.log({base,conflicts:[]});
 else{
+  if(!input.length)throw Error('All selected periods require review');
   const hash=b=>createHash('sha256').update(b).digest('hex');
   const files=decodeArchiveEntries(shared,new Map(Object.entries(archive).filter(([path])=>path.startsWith(worldFaceRoot))),base);
   const previous=files.size?JSON.parse(files.get(worldFaceRoot+'manifest.json')):null;
@@ -130,7 +156,7 @@ else{
     outline({faces:p.faces,day:from});
   }
   for(const id of new Set(output.owner.map(row=>row[0])))data.feature(id,data.owners.get(id)[0].from).geometry;
-  console.log({base,ids,bindings:input.length,faces:data.owners.size,arcs:data.arcs.size});
+  console.log({base,owners:new Set(input.map(r=>r.owner)).size,bindings:input.length,held:held.size,faces:data.owners.size,arcs:data.arcs.size});
   if(action==='migrate'||action==='resume'){
 
     const {prepareFaceEdition}=await import('./library-store.mjs');
