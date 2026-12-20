@@ -10,7 +10,7 @@ export function createHistoricalContacts({reuse,computeContacts,regional}) {
     // Skipped views never advance the incremental topology or its revision map.
     const contactGroups=new Map(),priorGroups=new Map();
     function contactsForView(partitions,world){
-      const inputs=reuse&&[regional,partitions.map(f=>[f.id,f.asset.contentSha256,regional?world.roots.get(f.id):null])];
+      const inputs=reuse&&[regional,partitions.map(f=>[f.id,f.boundaryGeometryRevision??f.asset.contentSha256,regional?world.roots.get(f.id):null])];
       const cached=reuse?.get('border-view',inputs);
       if(cached){
         const groups=[];

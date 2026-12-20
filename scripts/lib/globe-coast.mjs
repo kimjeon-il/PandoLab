@@ -295,8 +295,8 @@ export function createGlobeCoasts(shared, reuse) {
   return function select(land,features,emit) {
     // Reuse the ordered cell membership of unchanged historical views.
     // Owner numbers are assigned by this build, never persisted across views.
-    const extra=features.filter(feature=>!land?.included?.has(feature.asset.contentSha256));
-    const viewKey=shared&&reuse&&digest([land?.sha256,!land?.included,extra.map(f=>f.asset.contentSha256)]);
+    const extra=features.filter(feature=>!land?.included?.has(feature.outline?.revision??feature.asset.contentSha256));
+    const viewKey=shared&&reuse&&digest([land?.sha256,!land?.included,extra.map(f=>f.outline?.revision??f.asset.contentSha256)]);
     const prior=viewKey&&reuse.get('coast-view',viewKey);
     if(prior){
       const ready=new Map();
@@ -321,7 +321,7 @@ export function createGlobeCoasts(shared, reuse) {
     };
     if(land)include(index('land:'+land.sha256,land.geometry,!land.included));
     for(const feature of extra)
-      include(index(feature.asset.contentSha256,feature.geometry));
+      include(index(feature.outline?.revision??feature.asset.contentSha256,feature.geometry));
     const active=new Map(),membership=[];
     for(const [id,pieces] of cells){
       const input=digest([id,...[...pieces.keys()].sort()]);

@@ -169,7 +169,7 @@ function borderMembership(features,normal,reuse) {
     }
   }
   normal.forEach(({group},i)=>add(group.hash&&'line:'+group.hash,()=>group.segments,~i));
-  features.forEach(({geometry,asset},i)=>add(asset?.contentSha256&&'shape:'+asset.contentSha256,
+  features.forEach(({geometry,asset,outline},i)=>add(asset?.contentSha256&&'shape:'+(outline?.revision??asset.contentSha256),
     ()=>buildRenderableBoundarySegments(geometry),i));
   const membership=new Map();
   for(const cell of [...cells.keys()].sort((a,b)=>a-b)){

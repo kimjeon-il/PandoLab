@@ -37,12 +37,25 @@ test('dated face transfer reuses GPU geometry and changes the owner picked at th
   add('arc',[path,tiny].map((ring,i)=>[i+1,i+1,0,deflateSync(JSON.stringify(ring)).toString('base64')]));
   blobs.set('manifest.json',JSON.stringify({schemaVersion:1,parent:'P',chunks,variants:null}));
   const data=readGlobeFaces(file=>blobs.get(file),'');
+  assert.deepEqual(data.resolveEntityFaces('P','1946-04-06','direct'),[1,2]);
+  assert.deepEqual(data.resolveEntityFaces('P','1946-04-07','direct'),[2]);
+  assert.deepEqual(data.resolveEntityFaces('P','1946-04-07'),[1,2]);
   const asset={id:'republic',version:1};
   const tiers=createFaceTiers(data,[{objectRef:{domain:'territorial',id:'A'},geometryRef:asset,
     validFrom:'1946-04-07',validTo:'1990-12-31'}]);
   assert.equal(tiers({id:'P',asset}),null);
   assert.equal(tiers({id:'A',asset:{...asset,version:2}}),null);
   const republic=tiers({id:'A',asset});
+  const saved=new Map();
+  const reuse={get:(kind,key)=>saved.get(JSON.stringify([kind,key])),
+    put:(kind,key,value)=>saved.set(JSON.stringify([kind,key]),value)};
+  const grant={objectRef:{domain:'territorial',id:'A'},geometryRef:asset,validFrom:'1946-04-07',validTo:'1990-12-31'};
+  createFaceTiers(data,[grant],reuse)({id:'A',asset});
+  const fresh=readGlobeFaces(file=>blobs.get(file),'');
+  const source=fresh.feature(1,'1946-04-08');
+  Object.defineProperty(source,'geometry',{get(){throw Error('unexpected retriangulation');}});
+  const reused=createFaceTiers(fresh,[{...grant,validFrom:'1946-04-08'}],reuse);
+  assert.deepEqual(reused({id:'A',asset}),republic);
   assert.equal(republic.length,3);
   assert.deepEqual(republic[0].vertices,data.feature(1,'1946-04-07').geometry.vertices);
   const {packets,histories,collapsedByLod}=await data.prepare([2,1],'1946-04-06');
@@ -174,6 +187,48 @@ function reuseFixture({ lakeWidth = 1, countryWidth = 1 } = {}) {
     computeLabelAnchor:()=>null,baseInputs:[countryWidth],hydroInputs:[container.sha256],
   };
 }
+
+test('face edition builds borders, labels and inspection without reading converted polygons',async()=>{
+  const {sovietFaceRoot}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {outlineCoordinates}=await import('../../../src/geometry/face-outline.js');
+  const {createHistoryShapeInspection}=await import('../../../src/document/history-shape-inspection.js');
+  const fixture=reuseFixture(),parent='state:soviet-union';
+  fixture.territorial=JSON.parse(JSON.stringify(fixture.territorial).replaceAll('country-a',parent));
+  const blobs=new Map(),chunks={};
+  function add(type,rows){
+    const file=type+'/00000.json',bytes=Buffer.from(JSON.stringify(rows));
+    chunks[type]=[{file,count:rows.length,sha256:fixtureHash(bytes)}];
+    blobs.set(sovietFaceRoot+file,bytes);
+  }
+  add('owner',[1,2,3].map(i=>[i,'1900-01-01','2050-12-31',JSON.stringify([i===3?'country-b':parent])]));
+  add('arc',[
+    [1,0,[[.5,1],[0,1],[0,0],[.5,0]]],[1,2,[[.5,0],[.5,1]]],
+    [2,0,[[.5,0],[1,0]]],[2,3,[[1,0],[1,1]]],[2,0,[[1,1],[.5,1]]],
+    [3,0,[[1,0],[2,0],[2,1],[1,1]]],
+  ].map(([l,r,path],i)=>[i+1,l,r,deflateSync(JSON.stringify(path)).toString('base64')]));
+  blobs.set(sovietFaceRoot+'manifest.json',JSON.stringify({schemaVersion:1,parent,chunks}));
+  const labels=new Map();
+  const options={...fixture,faceEdition:true,
+    readPinnedData:path=>blobs.get(path)??fixture.readPinnedData(path),
+    readGeometryAssets:paths=>{
+      assert.ok(paths.every(path=>!path.includes(parent)&&path!=='country-b.gz'));
+      return fixture.readGeometryAssets(paths);
+    },
+    computeLabelAnchor:feature=>{labels.set(feature.id,feature.geometry);return null;},
+  };
+  for(const development of [undefined,{project:'example'}]){
+    const result=await globeAssets.buildGlobePreviewAssets({...options,development});
+    const catalog=JSON.parse(gunzipSync(result.assets.get(result.historyBounds.url)));
+    const inspection=createHistoryShapeInspection(fixture.territorial,catalog.bindings);
+    const key=inspection.periods(parent)[0].asset.outline;
+    assert.equal(catalog.schemaVersion,2);
+    assert.equal(catalog.outlines[key].length,1);
+    assert.deepEqual(outlineCoordinates(catalog.outlines[key],catalog.arcs),labels.get(parent).coordinates);
+    assert.deepEqual(catalog.bounds[key],[[0,0,1,1]]);
+    const {segments}=JSON.parse(gunzipSync(result.boundarySeed.bytes));
+    assert.ok(segments.some(segment=>JSON.stringify(segment).includes(parent)));
+  }
+});
 
 test('development history keeps the startup slots and materializes only the requested period', async()=>{
   const fixture=reuseFixture();

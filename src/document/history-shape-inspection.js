@@ -6,7 +6,7 @@ const compare = compareTemporalKeys;
 const dateText = ([year,month,day]) => (year<0?'-':year>9999?'+':'')
   +String(Math.abs(year)).padStart(4,'0')+'-'+String(month).padStart(2,'0')+'-'+String(day).padStart(2,'0');
 
-export function createHistoryShapeInspection(index) {
+export function createHistoryShapeInspection(index,bindings={}) {
   const {records,identities}=index.readIndex;
   const subjects = new Map(identities.map(identity => [identity.id,{
     id:identity.id,name:identity.properties.name, lifetimes:[],shapes:[],parents:[],names:[],
@@ -20,7 +20,11 @@ export function createHistoryShapeInspection(index) {
     }
   };
   append(records.lifetimes,'lifetimes');
-  append(records.geometryBindings,'shapes',row => ({asset:assets.get(builtinGeometryKey(row.geometryRef))}));
+  append(records.geometryBindings,'shapes',row => {
+    const asset=assets.get(builtinGeometryKey(row.geometryRef));
+    const outline=asset&&bindings[JSON.stringify([row.objectRef.id,asset.id,asset.version])];
+    return {asset:outline?{...asset,outline}:asset};
+  });
   append(records.parentRelations,'parents');
   append(records.propertyBindings.filter(row => row.property==='name'),'names');
 
@@ -41,7 +45,7 @@ export function createHistoryShapeInspection(index) {
     const merged = [];
     for (const row of rows) {
       const last = merged.at(-1);
-      if (last?.asset?.contentSha256===row.asset?.contentSha256&&last.end&&row.start
+      if ((last?.asset?.outline??last?.asset?.contentSha256)===(row.asset?.outline??row.asset?.contentSha256)&&last?.end&&row.start
         &&compare(temporalFollowingDay(last.end.endKey),row.start.startKey)===0) {
         last.end=row.end;
         last.validTo=row.validTo;

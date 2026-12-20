@@ -15,6 +15,14 @@ function ratio(value){
   const mantissa=word&((1n<<52n)-1n);
   return [(value<0?-1n:1n)*(exp?mantissa+(1n<<52n):mantissa),1n<<BigInt(1075-Math.max(1,exp))];
 }
+export function junctionKey(point){
+  return point.raw.map(value=>{
+    const [n,d]=ratio(value);
+    let a=n<0n?-n:n,b=d;
+    while(b)[a,b]=[b,a%b];
+    return String(n/a)+'/'+String(d/a);
+  }).join(',');
+}
 function exact(p){
   if(!p.exact){
     const [x,u]=ratio(p.raw[0]),[y,v]=ratio(p.raw[1]);

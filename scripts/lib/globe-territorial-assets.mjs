@@ -36,7 +36,7 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     row.properties.metadata?.occupationHistory?.some(entry=>entry.phase==='wartime')).map(row=>row.id));
   async function singleViewBorders(rows,groups,roots){
     const key=development&&reuse?[
-      rows.map(f=>[f.id,f.asset.contentSha256,roots.get(f.id),administrations.has(f.id)]),
+      rows.map(f=>[f.id,f.boundaryGeometryRevision??f.asset.contentSha256,roots.get(f.id),administrations.has(f.id)]),
       groups.map(g=>[g.key,g.hash]),GLOBE_LODS,
     ]:null;
     const cached=key&&reuse.get('bound-strokes',key);
@@ -51,15 +51,29 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     const read=validateBuiltinReadIndex(territorial);
     const resolve=target=>resolveBuiltinWorldGeometry(territorial,read,target).sort((a,b)=>a.owner.localeCompare(b.owner));
     const baseRows=resolve(development?.target??month);
-    const features=readBuiltinGeometryRows(baseRows,readGeometryAssets,[],geometryCache);
+    const faceTiers=faceEdition&&read.records.geometryBindings.some(row=>row.objectRef.id==='state:soviet-union')
+      ?createFaceTiers(readGlobeFaces(readPinnedData),read.records.geometryBindings,reuse):null;
+    function readRows(rows,previous=[]){
+      const ordinary=rows.filter(row=>!faceTiers?.resolve(row.owner,row.asset));
+      const legacy=ordinary.length?readBuiltinGeometryRows(ordinary,readGeometryAssets,previous.filter(f=>!f.outline),geometryCache):[];
+      let i=0;
+      return rows.map(({owner:id,asset})=>{
+        const outline=faceTiers?.boundary(id,asset);
+        return outline?{id,asset,outline,geometry:outline.geometry,boundaryGeometryRevision:outline.revision}:legacy[i++];
+      });
+    }
+    const features=readRows(baseRows);
     const computeContacts = cachedContacts(reuse);
     // Keep source order deterministic regardless of tier completion order.
     let countryChunks,countrySlots,preparedCountries;
     if(!dated){
-    const baseMeshSpecs = readCountryMeshInputs(features);
+    const baseRowsToBuild=features.filter(f=>!f.outline);
+    const baseMeshSpecs = readCountryMeshInputs(baseRowsToBuild);
     const tiers=GLOBE_LODS.map(()=>[]);
     progress('country tessellation '+features.length);
-    await meshTiers(features,baseMeshSpecs,rows=>rows.forEach((row,i)=>tiers[i].push(row)));
+    const built=new Map();
+    await meshTiers(baseRowsToBuild,baseMeshSpecs,(rows,i)=>built.set(baseRowsToBuild[i],rows));
+    for(const f of features)(built.get(f)??faceTiers(f)).forEach((row,i)=>tiers[i].push(row));
     progress('country partitions and compression');
     countryChunks=lodChunks(lod=>{
       const packet=combineGlobeCountryMeshes(tiers[lod.id]);
@@ -84,12 +98,12 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
           // Only the undated fallback needs its exterior reconciled with the
           // approved modern territory snapshot, once for all historical views.
           const alignTerritorialExterior=!coastEdition||coastEdition.alignTerritorialExterior===true;
-          const modern=dated&&alignTerritorialExterior&&!regional?readBuiltinGeometryRows(resolve(month),readGeometryAssets):features;
+          const modern=dated&&alignTerritorialExterior&&!regional?readRows(resolve(month)):features;
           const aligned=!regional&&alignTerritorialExterior&&modern.length>0;
           const shape=await prepareAlignedGlobeLand({landSpec,modern,aligned,readGeometry,reuse,pinnedDependency});
           progress("land tessellation");
           coastLand.set(landSpec.sha256,{sha256:aligned?sha256(JSON.stringify(shape)):landSpec.sha256,geometry:shape,
-            included:aligned?new Set(modern.map(f=>f.asset.contentSha256)):null});
+            included:aligned?new Set(modern.map(f=>f.outline?.revision??f.asset.contentSha256)):null});
           const chunks=physicalChunks(shape,'neutral-land');
           landParts.set(landSpec.sha256,{id:'neutral-land',chunks});
         }
@@ -102,7 +116,7 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     const coastRecords={lifetimes:[],geometryBindings:physical.neutralLandPeriods??[]};
     const keys=rows=>rows.map(({owner,asset})=>globeTerritoryKey(owner,asset));
     const signatureOf=(keys,roots,landKey)=>JSON.stringify([keys,[...roots.values()],landKey]);
-    const align=feature=>({...feature,boundaryGeometryRevision:feature.asset.contentSha256});
+    const align=feature=>feature.outline?feature:{...feature,boundaryGeometryRevision:feature.asset.contentSha256};
     const baseRoots=rootsOf(baseRows);
     const baseKeys=keys(baseRows),slotByKey=new Map(baseKeys.map((key,slot)=>[key,slot]));
     const baseSignature=signatureOf(baseKeys,baseRoots,baseLandKey),worlds=new Map(),versions=new Map(),timeline=[];
@@ -125,15 +139,15 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
         if(!slotByKey.has(key))versions.set(key,row);
       });
     }
-    const versionFeatures=readBuiltinGeometryRows([...versions.values()],readGeometryAssets,features,geometryCache);
-    const historyBounds=development?{development:true}:emit(Buffer.from(JSON.stringify(buildHistoryPreviewBounds(
-      territorial,[...features,...versionFeatures],readGeometryAssets,geometryCache))),'inspection/');
+    const versionFeatures=readRows([...versions.values()],features);
+    const historyBounds=dated||development&&!faceTiers?{development:true}:emit(Buffer.from(JSON.stringify(buildHistoryPreviewBounds(
+      territorial,[...features,...versionFeatures],readGeometryAssets,geometryCache,faceTiers,development))),'inspection/');
     const featureBySlot=[...features,...versionFeatures].map(align);
     versionFeatures.forEach((feature,index)=>slotByKey.set(globeTerritoryKey(feature.id,feature.asset),countrySlots.length+index));
     progress("label anchors "+featureBySlot.length);
 
     const labels=resolveCountryLabelPositions(featureBySlot,Array.from(worlds.values(),world=>world.keys.map(key=>slotByKey.get(key))),feature=>{
-      const inputs = [feature.id, feature.asset.contentSha256];
+      const inputs = [feature.id, feature.boundaryGeometryRevision];
       const cached = reuse?.get('label-anchor', inputs);
       if (cached !== undefined) return cached;
       const result = computeLabelAnchor(feature);
@@ -155,9 +169,7 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
       coastSlots.set(group.hash,ref);
       return ref;
     });
-    const faceTiers=faceEdition&&(!development||dated)&&read.records.geometryBindings.some(
-      row=>row.objectRef.id==='state:soviet-union')
-      ?createFaceTiers(readGlobeFaces(readPinnedData),read.records.geometryBindings):null;
+
     if(dated){
       const reserved=new Map([...startup.base,...historyKeys].map((key,i)=>[key,i]));
       const active=baseKeys.map(key=>reserved.get(key));

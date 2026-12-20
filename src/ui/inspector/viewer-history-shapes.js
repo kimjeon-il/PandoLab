@@ -1,9 +1,11 @@
 import { createStoredAssetLoader } from '../../data/stored-asset-loader.js';
+import {outlineCoordinates} from '../../geometry/face-outline.js';
 import { createHistoryShapeInspection } from '../../document/history-shape-inspection.js';
 import { parseTemporal, temporalContains, temporalMonthEnd } from '../../document/temporal.js';
 import { historyGeometryBounds, historyPreviewFrame, rankHistoryNeighbors, traceHistoryPolygon } from '../../geometry/history-preview-geometry.js';
 
 const width=384, height=216;
+const shapeKey=shape=>shape?.outline??shape?.contentSha256;
 
 export function createViewerHistoryShapes({document,window,scroller,source,meta,
   isBuiltinMap,readMonth,readMapBounds,goToMonth,onError}) {
@@ -14,7 +16,7 @@ export function createViewerHistoryShapes({document,window,scroller,source,meta,
   const asset=meta.historyBounds;
   const loader=asset?createStoredAssetLoader({dataRevision:meta.dataRevision,cachePolicy:'immutable',
     resolveUrl:spec=>new URL(spec.url,document.baseURI).href}):null;
-  let modelPromise, selection, selected, name='', revision=0, visible=false, disposed=false;
+  let modelPromise, selection, selected, name='', revision=0, visible=false, disposed=false, catalog;
   let observer, cards=[], frame, model, bounds, running=false;
   let localWindow=false;
 
@@ -48,8 +50,11 @@ export function createViewerHistoryShapes({document,window,scroller,source,meta,
       const request=Promise.all([source.readIndex(),asset.development?{value:{schemaVersion:1,bounds:{}}}:loader.loadAsset(asset,'history-inspection',
         'geometry-bounds','역사 형상 범위',bytes=>JSON.parse(new TextDecoder().decode(bytes)))])
         .then(([index,{value}])=>{
-          if(value?.schemaVersion!==1||!value.bounds)throw Error('역사 형상 범위가 올바르지 않습니다.');
-          return {model:createHistoryShapeInspection(index),bounds:value.bounds};
+          if(![1,2].includes(value?.schemaVersion)||!value.bounds||
+            (value.schemaVersion===2&&(!value.bindings||!value.outlines||!Array.isArray(value.arcs))))
+            throw Error('역사 형상 범위가 올바르지 않습니다.');
+          catalog=value;
+          return {model:createHistoryShapeInspection(index,value.bindings),bounds:value.bounds};
         }).catch(error=>{if(modelPromise===request)modelPromise=null;throw error;});
       modelPromise=request;
     }
@@ -94,9 +99,9 @@ export function createViewerHistoryShapes({document,window,scroller,source,meta,
     }
   }
   async function readBounds(rows,isCurrent){
-    if(!asset.development)return;
+    if(!asset.development&&!catalog.partial)return;
     const missing=new Map();
-    for(const {asset:shape} of rows)if(shape&&!bounds[shape.contentSha256])missing.set(shape.contentSha256,shape);
+    for(const {asset:shape} of rows)if(shape&&!shape.outline&&!bounds[shape.contentSha256])missing.set(shape.contentSha256,shape);
     const shapes=[...missing.values()];
     for(let i=0;i<shapes.length&&isCurrent();i+=16){
       const batch=shapes.slice(i,i+16);
@@ -112,14 +117,18 @@ export function createViewerHistoryShapes({document,window,scroller,source,meta,
     await readBounds(adjacent,active);
     if(!active())return;
     const candidates=adjacent.flatMap(row=>{
-      const boxes=bounds[row.asset.contentSha256];
+      const boxes=bounds[shapeKey(row.asset)];
       return boxes?[{...row,boxes}]:[];
     });
-    const neighbors=rankHistoryNeighbors(frame,bounds[selectedAsset.contentSha256],candidates);
+    const neighbors=rankHistoryNeighbors(frame,bounds[shapeKey(selectedAsset)],candidates);
     const assets=[...neighbors.map(row=>row.asset),selectedAsset];
-    const data=await source.loadGeometry(assets,{isCurrent:active});
+    const ordinary=assets.filter(shape=>!shape.outline);
+    const data=ordinary.length?await source.loadGeometry(ordinary,{isCurrent:active}):[];
     if(!active())return;
-    draw(card,data.map(row=>JSON.parse(row.source)));
+    let i=0;
+    draw(card,assets.map(shape=>shape.outline?
+      {type:'MultiPolygon',coordinates:outlineCoordinates(catalog.outlines[shape.outline],catalog.arcs)}
+      :JSON.parse(data[i++].source)));
     card.label.textContent=neighbors.map(row=>row.name).join(' · ')||'이 범위에 주변 영토 없음';
     card.canvas.setAttribute('aria-label',name+' · '+date+' · '+card.label.textContent);
     card.loaded=true;
@@ -162,8 +171,8 @@ export function createViewerHistoryShapes({document,window,scroller,source,meta,
       if(!rows.length){setStatus('형상 없음');return;}
       await readBounds(rows,()=>current(ticket));
       if(!current(ticket))return;
-      const boxes=rows.flatMap(row=>bounds[row.asset?.contentSha256]??[]);
-      if(rows.some(row=>!bounds[row.asset?.contentSha256]))throw Error('선택한 역사 형상 범위가 누락되었습니다.');
+      const boxes=rows.flatMap(row=>bounds[shapeKey(row.asset)]??[]);
+      if(rows.some(row=>!bounds[shapeKey(row.asset)]))throw Error('선택한 역사 형상 범위가 누락되었습니다.');
       const geographic=localWindow?readMapBounds():null;
       frame=historyPreviewFrame(geographic?[geographic.flat()]:boxes,width,height);
       scope.textContent=localWindow?'전체 형상 보기':'현재 지도 범위로 비교';

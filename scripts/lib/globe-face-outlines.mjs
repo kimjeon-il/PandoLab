@@ -1,0 +1,109 @@
+import {junctionKey} from './globe-face-triangulation.mjs';
+import {createHash} from 'node:crypto';
+import {outlineCoordinates} from '../../src/geometry/face-outline.js';
+import {globeFeatureBounds} from '../../src/geometry/coordinate-bounds.js';
+
+function area(ring){
+  const [x,y]=ring[0];
+  let sum=0;
+  for(let i=1;i<ring.length;i++){
+    const a=ring[i-1],b=ring[i];
+    sum+=(a[0]-x)*(b[1]-y)-(a[1]-y)*(b[0]-x);
+  }
+  return sum;
+}
+function inside(ring,[x,y]){
+  let hit=false;
+  for(let i=1;i<ring.length;i++){
+    const [a,b]=ring[i-1],[c,d]=ring[i];
+    if((b>y)!==(d>y)&&x<(c-a)*(y-b)/(d-b)+a)hit=!hit;
+  }
+  return hit;
+}
+
+export function createFaceOutlines(data){
+  const arcs=[],positions=new Map(),cache=new Map(),endpoints=new Map(),components=new Map();
+  function component(ring){
+    const key=ring.join(',');
+    if(!components.has(key)){
+      const points=outlineCoordinates([[ring]],arcs)[0][0],size=area(points);
+      const box=size>0?globeFeatureBounds({type:'LineString',coordinates:points}).flat():null;
+      components.set(key,{points,size,box});
+    }
+    return components.get(key);
+  }
+  function index(id,day){
+    const path=data.arcPath(id,day);
+    if(!positions.has(path)){
+      const n=arcs.push(path.map(p=>p.xy));
+      positions.set(path,n);
+      endpoints.set(n,[junctionKey(path[0]),junctionKey(path.at(-1))]);
+    }
+    return positions.get(path);
+  }
+  function outline({faces,day}){
+    const included=new Set(faces),edges=[],hash=createHash('sha256');
+    for(const face of faces)for(const id of data.sides.get(face)){
+      const {left,right}=data.arcs.get(id);
+      if(included.has(left)&&included.has(right))continue;
+      const sign=left===face?1:-1;
+      edges.push(sign*index(id,day));
+      hash.update(String(sign)+':'+data.arcBytes(id,day)+';');
+    }
+    const revision=hash.digest('hex');
+    if(cache.has(revision))return cache.get(revision);
+    const outgoing=new Map(),rings=[];
+    const endpoint=(ref,end)=>endpoints.get(Math.abs(ref))[ref>0?end:1-end];
+    for(const ref of edges){
+      const key=endpoint(ref,0);
+      if(!outgoing.has(key))outgoing.set(key,[]);
+      outgoing.get(key).push(ref);
+    }
+    // Split closed walks at repeated junctions so point contacts do not
+    // fuse islands or turn a touching hole into a self-intersecting ring.
+    for(const start of outgoing.keys()){
+      let at=start;
+      const seen=new Map(),walk=[];
+      while(outgoing.get(at)?.length){
+        seen.set(at,walk.length);
+        const ref=outgoing.get(at).pop();
+        walk.push(ref);
+        at=endpoint(ref,1);
+        if(seen.has(at)){
+          const ring=walk.splice(seen.get(at));
+          for(const edge of ring)seen.delete(endpoint(edge,0));
+          rings.push(ring);
+        }
+      }
+      if(walk.length)throw Error('Open territorial outline at '+at+' on '+day);
+    }
+    const shells=[],holes=[];
+    for(const ring of rings){
+      const part=component(ring);
+      if(part.size>0)shells.push({...part,refs:[ring],rings:[part.points]});
+      if(part.size<0)holes.push({points:part.points,ring});
+    }
+    shells.sort((a,b)=>a.size-b.size);
+    for(const {points,ring} of holes){
+      const shell=shells.find(s=>inside(s.points,points[0]))??
+        shells.find(s=>points.some(p=>inside(s.points,p)));
+      if(!shell)throw Error('Uncontained territorial hole on '+day);
+      shell.refs.push(ring);
+      shell.rings.push(points);
+    }
+    if(!shells.length)throw Error('Empty territorial outline on '+day);
+    const polygons=shells.map(s=>s.refs);
+    const offsets=new Map();
+    let offset=0;
+    for(const polygon of polygons)for(const ring of polygon)for(const ref of ring){
+      const count=arcs[Math.abs(ref)-1].length-1;
+      offsets.set(ref,{offset,count});
+      offset+=count;
+    }
+    const result={revision,polygons,offsets,bounds:shells.map(s=>s.box),
+      geometry:{type:'MultiPolygon',coordinates:shells.map(s=>s.rings)}};
+    cache.set(revision,result);
+    return result;
+  }
+  return {arcs,outline};
+}

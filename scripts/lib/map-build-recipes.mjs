@@ -53,6 +53,7 @@ export function createMapRecordRecipe(readSourceBytes,{calculation,zlib=process.
   declare(['lake-chunks','globe-lakes'],lakes,{native:true,compression:true});
   declare(['historical-country'],[lib('globe-country-assets'),...mesh,...meshWriter],{native:true,compression:true});
   declare(['globe-base'],territory,{native:true,compression:true,labels:true});
+  declare(['face-mesh'],[lib('globe-territorial-faces')]);
   return kind=>{
     const recipe=operations.get(kind);
     if(!recipe)throw Error('Unknown map artifact recipe: '+kind);

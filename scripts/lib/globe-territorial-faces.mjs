@@ -1,3 +1,4 @@
+import {createFaceOutlines} from './globe-face-outlines.mjs';
 import {createHash} from 'node:crypto';
 import {refineFaceMesh,triangulateFace} from './globe-face-triangulation.mjs';
 import {inflateSync} from 'node:zlib';
@@ -75,6 +76,7 @@ export function readGlobeFaces(read,root=sovietFaceRoot){
     owners.get(face).push({from,to,ids:JSON.parse(ids)});
   }
   for(const [id,left,right,data] of rows('arc')){
+    if(arcs.has(id))throw Error('Duplicate territorial arc '+id);
     arcs.set(id,{left,right,data});
     for(const face of [left,right]){
       if(!owners.has(face))continue;
@@ -83,28 +85,56 @@ export function readGlobeFaces(read,root=sovietFaceRoot){
     }
   }
   if(manifest.variants)for(const [id,from,to,data] of file('variants.json',manifest.variants)){
+    if(!arcs.has(id)||from>to||alternates.get(id)?.some(v=>v.from<=to&&from<=v.to))
+      throw Error('Invalid territorial arc variant '+id);
     if(!alternates.has(id))alternates.set(id,[]);
     alternates.get(id).push({from,to,data});
   }
   const decoded=new Map(),features=new Map();
+  for(const [face,history] of owners){
+    if(!sides.has(face))throw Error('Missing territorial face '+face);
+    history.sort((a,b)=>a.from.localeCompare(b.from));
+    if(history.some((row,i)=>row.from>row.to||i&&history[i-1].to>=row.from))
+      throw Error('Ambiguous ownership for territorial face '+face);
+  }
+  function resolveFaceOwners(day){
+    const result=new Map();
+    for(const [face,history] of owners){
+      const row=history.find(r=>r.from<=day&&day<=r.to);
+      if(row)result.set(face,row.ids);
+    }
+    return result;
+  }
+  function resolveEntityFaces(id,day,mode='inclusive'){
+    const result=[];
+    for(const [face,ids] of resolveFaceOwners(day)){
+      if(mode==='direct'?ids.at(-1)===id:ids.includes(id))result.push(face);
+    }
+    return result;
+  }
+  const arcBytes=(id,day)=>alternates.get(id)?.find(v=>v.from<=day&&day<=v.to)?.data??arcs.get(id).data;
+  function arcPath(id,day){
+    const bytes=arcBytes(id,day);
+    if(!decoded.has(bytes))decoded.set(bytes,pathOf(bytes));
+    return decoded.get(bytes);
+  }
   function feature(face,day){
     const ids=sides.get(face);
     if(!ids)throw Error('Missing territorial face '+face);
     const versions=ids.map(id=>alternates.get(id)?.find(v=>v.from<=day&&day<=v.to));
     const key=face+':'+versions.map(v=>v?.from??'').join(',');
     if(features.has(key))return features.get(key);
-    const edges=ids.map((id,i)=>{
-      const arc=arcs.get(id),data=versions[i]?.data??arc.data;
-      if(!decoded.has(data))decoded.set(data,pathOf(data));
-      const path=decoded.get(data);
-      return arc.left===face?path:path.slice().reverse();
-    });
-    const geometry=triangulateFace(edges,face);
     const contentSha256=sha(JSON.stringify(ids.map((id,i)=>{
       const arc=arcs.get(id);
       return [arc.left===face,versions[i]?.data??arc.data];
     }))),id=manifest.parent+'/face/'+face;
-    const value={id,geometry,asset:{id,version:contentSha256,contentSha256}};
+    let geometry;
+    const value={id,asset:{id,version:contentSha256,contentSha256},get geometry(){
+      return geometry??=triangulateFace(ids.map(id=>{
+        const path=arcPath(id,day);
+        return arcs.get(id).left===face?path:path.slice().reverse();
+      }),face);
+    }};
     features.set(key,value);
     return value;
   }
@@ -122,23 +152,27 @@ export function readGlobeFaces(read,root=sovietFaceRoot){
     previous={rows,output};
     return output;
   }
-  return {parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates};
+  return {parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
+    resolveFaceOwners,resolveEntityFaces};
 }
 
 // Historical catalog slots still carry the public geometry reference used
 // by selection and labels. Resolve its fill from the dated face memberships.
-export function createFaceTiers(data,bindings){
+export function createFaceTiers(data,bindings,reuse){
   const byOwner=new Map(),lookup=new Map(),cache=new WeakMap();
   for(const [face,history] of data.owners)for(const row of history)for(const owner of row.ids){
     if(!byOwner.has(owner))byOwner.set(owner,[]);
     byOwner.get(owner).push({face,from:row.from,to:row.to});
   }
   for(const {objectRef,validFrom,validTo,geometryRef} of bindings){
-    if(objectRef.domain!=='territorial'||!byOwner.has(objectRef.id))continue;
+    if(objectRef.domain!=='territorial')continue;
     const key=globeTerritoryKey(objectRef.id,geometryRef);
     const from=validFrom??'',to=validTo??'9999-12-31';
-    const rows=byOwner.get(objectRef.id).filter(r=>r.from<=to&&r.to>=from);
-    if(!rows.length)continue;
+    const rows=byOwner.get(objectRef.id)?.filter(r=>r.from<=to&&r.to>=from);
+    if(!rows?.length){
+      if(objectRef.id===data.parent)throw Error('Missing territorial membership '+key);
+      continue;
+    }
     const first=rows.reduce((d,r)=>r.from<d?r.from:d,to);
     const start=first<from?from:first;
     const faces=[...new Set(rows.map(r=>r.face))];
@@ -165,13 +199,28 @@ export function createFaceTiers(data,bindings){
       throw Error('Conflicting territorial face membership '+key);
     lookup.set(key,{faces,day:start});
   }
-  return ({id,asset})=>{
+  const {arcs,outline}=createFaceOutlines(data);
+  const resolve=(id,asset)=>lookup.get(globeTerritoryKey(id,asset));
+  function boundary(id,asset){
+    const selected=resolve(id,asset);
+    if(!selected)return null;
+    return selected.outline??=outline(selected);
+  }
+  function tiers({id,asset}){
     const selected=lookup.get(globeTerritoryKey(id,asset));
     if(!selected)return null;
     const parts=selected.faces.map(face=>{
-      const {geometry}=data.feature(face,selected.day);
-      if(!cache.has(geometry))cache.set(geometry,GLOBE_LODS.map(lod=>refineFaceMesh(geometry,lod.maxEdgeDegrees)));
-      return cache.get(geometry);
+      const source=data.feature(face,selected.day);
+      if(!cache.has(source)){
+        const key=[source.asset.contentSha256,GLOBE_LODS];
+        let meshes=reuse?.get('face-mesh',key);
+        if(!meshes){
+          meshes=GLOBE_LODS.map(lod=>refineFaceMesh(source.geometry,lod.maxEdgeDegrees));
+          reuse?.put('face-mesh',key,meshes);
+        }
+        cache.set(source,meshes);
+      }
+      return cache.get(source);
     });
     return GLOBE_LODS.map(({id:level})=>{
       const vertices=new Float64Array(parts.reduce((n,p)=>n+p[level].vertices.length,0));
@@ -185,5 +234,6 @@ export function createFaceTiers(data,bindings){
       }
       return {id,geometry:asset,vertices,indices};
     });
-  };
+  }
+  return Object.assign(tiers,{resolve,boundary,arcs});
 }
