@@ -1,6 +1,7 @@
 import { territorialNativeEntries } from '../ui/territorial-native-label.js';
 import { worldViewChange } from '../document/world-view-change.js';
 import { parseTemporal } from '../document/temporal.js';
+import { controlAt } from '../document/territorial-affiliation.js';
 
 const idOf = row => String(row.id);
 const props = row => row?.properties??{};
@@ -30,16 +31,17 @@ const lowerBound = (rows, key) => {
 // geometry coordinates. Ancestor changes include their color dependants.
 export function createGlobeTemporalPresentation() {
   let source = null, month = null, eventsDirty = true, events = [];
-  const administrations=new Set(), rowsById = new Map(), children = new Map(), boundaries = new Map(), uncertain = new Set(), nativeDated = new Set();
+  const administrations=new Set(), controlled=new Set(), rowsById = new Map(), children = new Map(), boundaries = new Map(), uncertain = new Set(), nativeDated = new Set();
   function unlink(row) {
     const id = idOf(row), parent = props(row).parentId;
     if (parent) {const set = children.get(String(parent)); set?.delete(id); if (!set?.size)children.delete(String(parent));}
-    administrations.delete(id); boundaries.delete(id); uncertain.delete(id); nativeDated.delete(id); rowsById.delete(id);
+    administrations.delete(id); controlled.delete(id); boundaries.delete(id); uncertain.delete(id); nativeDated.delete(id); rowsById.delete(id);
   }
   function link(row) {
     const id = idOf(row), p = props(row), parent = p.parentId;
     rowsById.set(id, row);
     if(p.metadata?.occupationHistory?.length)administrations.add(id);
+    if(p.metadata?.controlHistory?.length)controlled.add(id);
     if (parent) {const key = String(parent); let set = children.get(key); if (!set) {set = new Set(); children.set(key, set);}set.add(id);}
     if (p.entityKind!=='general')return;
     const keys = new Set();
@@ -91,6 +93,11 @@ export function createGlobeTemporalPresentation() {
     }
     for (const id of new Set([...beforeRows.keys(), ...afterRows.keys()])) {
       changed.add(id); dirty.add(id);
+      const history = props(afterRows.get(id)).metadata?.controlHistory;
+      if (history !== props(beforeRows.get(id)).metadata?.controlHistory) {
+        if (history?.length) controlled.add(id); else controlled.delete(id);
+        colorRoots.add(id);
+      }
       if(props(beforeRows.get(id)).parentId!==props(afterRows.get(id)).parentId)hierarchyChanged=true;
       if(props(beforeRows.get(id)).metadata?.occupationHistory!==props(afterRows.get(id)).metadata?.occupationHistory){
         colorDirty.add(id);
@@ -110,6 +117,12 @@ export function createGlobeTemporalPresentation() {
     const monthChanged=month!==nextMonth;
     if(monthChanged)for(const id of administrations)colorDirty.add(id);
     if (month!==null&&monthChanged) {
+      const transfers = new Set();
+      for (const id of controlled) {
+        const metadata = props(rowsById.get(id)).metadata;
+        if (controlAt(metadata, month)?.color !== controlAt(metadata, nextMonth)?.color) transfers.add(id);
+      }
+      if (transfers.size) descendants(transfers, colorDirty);
       const nextKey=monthKey(nextMonth);
       if (eventsDirty) {
         events = [...boundaries].flatMap(([id, keys]) => [...keys].map(key => [key, id])).sort((a, b) => a[0]-b[0]); eventsDirty = false;
@@ -124,6 +137,6 @@ export function createGlobeTemporalPresentation() {
     source = next; month = nextMonth;
     return {dirtyIds:dirty,colorDirty,dated,changedIds:changed,hierarchyChanged,first,monthChanged,examined,receipt:receipt!==null};
   }
-  function reset() {source = null; month = null; events = []; eventsDirty = true; administrations.clear(); rowsById.clear(); children.clear(); boundaries.clear(); uncertain.clear(); nativeDated.clear();}
+  function reset() {source = null; month = null; events = []; eventsDirty = true; administrations.clear(); controlled.clear(); rowsById.clear(); children.clear(); boundaries.clear(); uncertain.clear(); nativeDated.clear();}
   return {advance, reset, descendantsOf(id){const ids=new Set();if(children.has(id))descendants(children.get(id),ids);return ids;}, matchesSource:rows => rows===source, get:id => rowsById.get(String(id))};
 }

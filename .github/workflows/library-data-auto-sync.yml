@@ -66,13 +66,14 @@ jobs:
             if (context.eventName === 'workflow_run' && context.payload.workflow_run.head_branch !== 'main') throw new Error('Invalid recovery branch');
             const policy = JSON.parse(fs.readFileSync('docs/policies/library-publication.json', 'utf8'));
             if (Object.keys(policy).length !== 1 || typeof policy.productionEnabled !== 'boolean') throw new Error('Invalid policy');
-            const enabled = policy.productionEnabled === true;
+            const channel = JSON.parse(fs.readFileSync('config/map-channel.json','utf8'));
+            const enabled = policy.productionEnabled === true && !channel.enabled;
             core.setOutput('revision', revision);
             core.setOutput('branch', branch);
             core.setOutput('app_branch', appBranch);
             core.setOutput('app_revision', appRevision);
             core.setOutput('production', String(enabled));
-            core.setOutput('allowed', String(!(branch === 'main' && !enabled)));
+            core.setOutput('allowed', String(!channel.enabled && !(branch === 'main' && !enabled)));
   sync:
     needs:
       - gate

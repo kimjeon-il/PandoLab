@@ -112,14 +112,19 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
   if (within(root, stage) || stage === root) throw Error('Pages stage must be outside the source repository');
   if (within(root, manifest) || manifest === root || within(stage, manifest)) throw Error('Pages evidence must be outside source and stage');
   if (existsSync(stage) || existsSync(manifest)) throw Error('Pages stage or evidence already exists');
-  if (mapBuildOutput) {
-    const output = resolve(mapBuildOutput);
+  const readyPath=process.env.PANDOLAB_PAGES_MAP_OUTPUT;
+  for(const directory of [mapBuildOutput,readyPath].filter(Boolean)){
+    const output = resolve(directory);
     if (output === root || within(root, output) || output === stage || within(stage, output)
         || within(output, stage) || within(output, manifest))
       throw Error('Private map reuse output must be outside the Pages artifact and source checkout');
   }
   const {sourceCommit,sourceEntries,readSourceBytes}=await readCommittedPagesSources(root);
   const pin=JSON.parse(readSourceBytes('config/library-data.json'));
+  const channel=JSON.parse(readSourceBytes('config/map-channel.json'));
+  // Old open sessions still need the last Pages files during cutover.
+  if(channel.enabled&&channel.initialRevision!==pin.revision)
+    throw Error('During map cutover only the already public fallback edition may be bundled');
   for(const path of ['config/toolchain-versions.json','pnpm-lock.yaml','pnpm-workspace.yaml','package.json','.pnpmfile.mjs',
     'assets/wasm/pandolab-core.manifest.json','assets/wasm/pandolab-core.js','assets/wasm/pandolab-core.wasm'])readSourceBytes(path);
   const {sharedSourceManifest}=await import('./package-shared-core-assets.mjs');
@@ -128,12 +133,15 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
   // working mount, which may intentionally include uncommitted data edits.
   const library=prepareLibraryMetadata({root});
   if(library.repository!==pin.repository||library.revision!==pin.revision)throw Error('Prepared library differs from the committed data pin');
-  const {buildFrontendSnapshot}=await import('../../scripts/lib/frontend-build.mjs');
+  const {buildFrontendSnapshot,pagesMapKey}=await import('../../scripts/lib/frontend-build.mjs');
   const mapBuildReuse = mapBuildOutput && createMapBuildReuse({ previous: previousMapBuild, output: mapBuildOutput });
+  const ready=readyPath?createMapBuildReuse({output:readyPath,local:true,localBudget:{bytes:1024**3,files:4}}):null;
   let snapshot, mapBuildStats;
   const started = performance.now();
   try {
     snapshot=await buildFrontendSnapshot({root,sourceCommit,readSourceBytes,projectId,pinnedArchive:library,
+      mapChannel:channel.enabled===true,
+      pagesMapReuse:ready?.scope(pagesMapKey(root,sourceCommit,projectId,readSourceBytes)),
       mapBuildReuse,buildProgress:phase=>console.log(`+${Math.round(performance.now()-started)}ms ${phase}`)});
     if (mapBuildReuse) {
       mapBuildReuse.finish();
@@ -141,6 +149,7 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
       console.log('Map build reuse: '+JSON.stringify(mapBuildStats));
     }
   } finally {
+    ready?.close();
     mapBuildReuse?.close();
   }
   if(snapshot.dataCommit!==library.revision)throw Error('Prepared library differs from the frontend data pin');

@@ -8,6 +8,7 @@ on:
       - assets/**
       - projects/**
       - config/library-data.json
+      - config/map-channel.json
       - config/generated-artifacts.json
       - config/core-source-roots.json
       - config/toolchain-versions.json
@@ -56,6 +57,16 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@v5
       - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Identify immutable map inputs
+        id: map-key
+        run: |
+          key=$(node --input-type=module -e "import {pagesMapKey} from './scripts/lib/frontend-build.mjs'; console.log(pagesMapKey())")
+          echo "key=pages-ready-$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: ready-map
+        with:
+          key: ${{ steps.map-key.outputs.key }}
+          path: ${{ runner.temp }}/pages-ready-map
       - name: Find the latest publicly verified main deployment
         id: previous
         shell: bash
@@ -77,6 +88,7 @@ jobs:
                 printf 'run=%s\nartifact=%s\n' "$run" "$artifact" >> "$GITHUB_OUTPUT"
                 found_receipt=true
               fi
+              if [[ '${{ steps.ready-map.outputs.cache-hit }}' == 'true' ]]; then break; fi
               map_artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=pages-map-build-$sha" \
                 --jq '.artifacts[] | select(.expired == false) | .id') || map_artifact=
               if [[ "$map_artifact" =~ ^[0-9]+$ ]]; then
@@ -98,7 +110,7 @@ jobs:
       - name: Restore reusable map generation results
         uses: actions/download-artifact@v7
         id: previous-map
-        if: steps.previous.outputs.map_artifact != ''
+        if: steps.ready-map.outputs.cache-hit != 'true' && steps.previous.outputs.map_artifact != ''
         continue-on-error: true
         with:
           github-token: ${{ github.token }}
@@ -111,6 +123,7 @@ jobs:
         shell: bash
         env:
           NODE_OPTIONS: --max-old-space-size=10240
+          PANDOLAB_PAGES_MAP_OUTPUT: ${{ runner.temp }}/pages-ready-map
         run: |
           args=(--map-build-output "$RUNNER_TEMP/pages-map-build")
           if [[ "$SKIP_DEPLOY_CHECKS" == "1" ]]; then args+=(--skip-checks); fi
@@ -125,6 +138,12 @@ jobs:
         run: node tools/checks/verify-pages-identity.mjs --root . --stage "$RUNNER_TEMP/pages-site" --manifest "$RUNNER_TEMP/pages-evidence.json" --expect-commit "$GITHUB_SHA"
       - name: Verify changed staged files and artifact membership
         run: node tools/build/stage-monorepo-pages.mjs --finalize --stage "$RUNNER_TEMP/pages-site" --manifest "$RUNNER_TEMP/pages-evidence.json"
+      - uses: actions/cache/save@v4
+        if: github.ref == 'refs/heads/main' && steps.ready-map.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          key: ${{ steps.map-key.outputs.key }}
+          path: ${{ runner.temp }}/pages-ready-map
       - name: Retain reusable map generation results
         uses: actions/upload-artifact@v6
         if: github.ref == 'refs/heads/main' && steps.stage.outputs.map-build-generated == 'true'

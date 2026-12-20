@@ -843,9 +843,10 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     preserveTemporalFrame() {framePreserver?.cancelScheduled();navigationPrefetch.cancel();cancelNeighborPrefetch(); framePreserved = true;}, isFramePreserved:() => framePreserved,
     resetProjectRenderState(options) {
         const adoptInitialFrom=initialLoading&&!firstCanonicalFrame&&options.isCurrent?.()!==false?generation:undefined;
+        const initialPair=adoptInitialFrom===undefined?null:geometry.initialWorld();
         transitionPreview=null;transitionPoseProbe=null;cancelPublicationCleanup();framePreserver?.clear();input.resetFrameWait();navigation.reset(camera);navigation.resetCameraPublication();drawing.clearGpuPair();generation = options.generation; geometry.clearWorld();geometry.clearFeatures(); ready = false; error = null;
         failedViewport=null;lastFailureCode=null;optionalFaults.clear();pickingFailure=null;navigationFallback=false;
-        drawing.reset();worldDisplayed=false;firstMapAt=null;surface?.releaseInitialGlobe({preservePulse:adoptInitialFrom!==undefined}); surface?.labels.cancelPending();surface?.clearLodRetention();clearPreparation({adoptInitialFrom});neighbor.reset(); publishedMonth = null; monthDirection = 0;  territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); geometry.resetTemporal(); paint.resetProject(); labelContent.resetProject(); styles.reset(); optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
+        drawing.reset(initialPair);worldDisplayed=false;firstMapAt=null;surface?.releaseInitialGlobe({preservePulse:adoptInitialFrom!==undefined}); surface?.labels.cancelPending();surface?.clearLodRetention();clearPreparation({adoptInitialFrom});neighbor.reset(); publishedMonth = null; monthDirection = 0;  territorialAssets.releaseWarm(); physicalAssets.releaseWarm(); geometry.resetTemporal(); paint.resetProject(); labelContent.resetProject(); styles.reset(); optionalPressureBlocked=false;resetGeometryPressure();catalog.reset();clearViewPlans();presentation.resetForProject(options);},
     noteNavigationFrameSample:sample=>{
        optionalWork('gpu-frame-timing',()=>surface?.noteGpuFrame(sample));
        optionalWork('gpu-lookahead-scheduling',()=>gpuLookahead.noteFrame(sample));

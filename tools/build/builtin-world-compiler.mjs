@@ -319,6 +319,41 @@ export function compileBuiltinWorldCatalog({ entities, view, currentWorld = null
     definitions.set(entity.entityId, { identity: identity(feature), currentSnapshot: false, windows,nameSource:entity });
     sourceIdentities.push({ projectEntityId: entity.entityId, sourceEntityIds: [entity.entityId], sourceFeatureIds: [] });
   }
+  // Source IDs are mapped once, before any project ID is used for presentation.
+  const histories = new Map();
+  const controllers = new Set();
+  const controlColors = new Set();
+  if (displayPolicy.controlColors !== undefined && !Array.isArray(displayPolicy.controlColors))
+    throw new Error('Invalid control color policy');
+  for (const {controllerId, color, periods} of displayPolicy.controlColors ?? []) {
+    if (controllers.has(controllerId) || !Array.isArray(periods) || !periods.length)
+      throw new Error('Duplicate or empty control color rule: ' + controllerId);
+    controllers.add(controllerId);
+    if (typeof color !== 'string' || controlColors.has(color.toLowerCase()))
+      throw new Error('Invalid or duplicate controller color: ' + controllerId);
+    controlColors.add(color.toLowerCase());
+    for (const {entityId, validFrom, validTo, sourceId} of periods) {
+      const id = sourceToProject.get(entityId) ?? entityId;
+      if (!definitions.has(id) || definitions.get(id).nameSource.entityId !== entityId)
+        throw new Error('Unknown or merged control color source: ' + entityId);
+      const history = histories.get(id) ?? [];
+      history.push({controllerId, color, validFrom, validTo, sourceId});
+      histories.set(id, history);
+    }
+  }
+  for (const [id, history] of histories) {
+    history.sort((a,b) => a.validFrom.localeCompare(b.validFrom));
+    const {controlHistory} = normalizeAffiliationMetadata({controlHistory:history});
+    const {identity, nameSource} = definitions.get(id);
+    const lifespan = lifetimeBounds(nameSource.lifetime);
+    for (const entry of controlHistory) {
+      const period = bounds(entry);
+      if (!lifespan.some(life => (!life.start || compare(life.start, period.start) <= 0)
+          && (!life.end || compare(life.end, period.end) >= 0)))
+        throw new Error('Control period outside entity lifetime: ' + id);
+    }
+    identity.properties.metadata.controlHistory = controlHistory;
+  }
   // Dated administrative ownership belongs to the compiled baseline. It must
   // resolve before parent gaps and peer-overlap classification, without
   // rewriting library source parents, coordinates or source validity.

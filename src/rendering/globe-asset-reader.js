@@ -152,7 +152,7 @@ export function createGlobeAssetReader({dataRevision, catalogPacks = new Map(), 
     signal?.throwIfAborted();
     // One network admission per pack, independently of its consumers' decode admissions.
     const {flight, release} = acquireSharedRequest(packFlights, spec.sha256, entry => {
-      const mesh=Boolean(row[globeMeshTransport]);
+      const mesh=Boolean(row[globeMeshTransport])&&spec.compressedBytes>32*1024;
       entry.bytes = loadGate.run({bytes:spec.compressedBytes * 3, priority, signal:entry.controller.signal, kind:mesh?'load-mesh-pack':'load-catalog-pack'},
         async () => {
           // All participants in a view have joined before the gate runs.
@@ -178,7 +178,7 @@ export function createGlobeAssetReader({dataRevision, catalogPacks = new Map(), 
   }
   async function load(row, kind, {phase = 'startup', label = 'Three.js 지도 자산', signal = lifetime.signal, priority = phase==='startup'?10:0, ...parameters} = {}) {
     const required = workerPriority(priority) >= 10;
-    const member = kind==='spatial-catalog-page' ? required&&catalogPacks.get(row.sha256) : row[globeMeshTransport];
+    const member = row[globeMeshTransport]??(kind==='spatial-catalog-page'&&required&&catalogPacks.get(row.sha256));
     const options={bytes:estimateGlobeWorkingBytes(row,kind),priority,signal,kind:'load-'+kind};
     async function decode(capture){
       const packed=member?await readPackedMember(row,member,phase,label,signal,priority):null;

@@ -56,9 +56,12 @@ export function createHydroSettings() {
       const category = feature.properties?.category;
       return category === 'lake' && dependencies.projectState.state.layerVisibility.lakes !== false && (0, dependencies.layerPresentation.isLayerItemVisible)('hydro', id);
     }
-    if (projectHydroResources().isSourceReplaced(id))
-      return false;
-    return hydroLayerVisible(feature?.properties?.layer_id) && dependencies.projectState.state.itemVisibility.hydro?.[id]!==false;
+    const state = dependencies.projectState.state;
+    if (projectHydroResources().isSourceReplaced(id) || state.itemVisibility.hydro?.[id] === false) return false;
+    // Dated water has its own physical scene, independent of the optional lake catalog.
+    if (feature?.properties?.physical_water === true)
+      return feature.properties.category === 'lake' && state.layerVisibility.lakes !== false;
+    return hydroLayerVisible(feature?.properties?.layer_id);
   }
 
   function hydroFeatureById(id) {

@@ -1,3 +1,4 @@
+import { openPublishedMap } from '../data/external-runtime-data.js';
 import { presentViewerLoadStatus } from './viewer-load-status.js';
 import { createStoredAssetLoader } from '../data/stored-asset-loader.js';
 import { resolveGlobeCatalogPacks } from '../rendering/globe-catalog-packs.js';
@@ -52,14 +53,19 @@ function start() {
   const attemptWakeRevision = wakeRevision;
   let importing = false;
   pending = Promise.resolve().then(async () => {
-    const meta = globalThis.PANDOLAB_BUILD_META;
+    const opening = openPublishedMap(globalThis.PANDOLAB_BUILD_META,{signal:controller.signal,allowFallback:true});
+    const [meta, core] = await Promise.all([
+      opening.then(map => {
+        if (!coreReady) warmCatalog(map,controller.signal).catch(error => {
+          if (!controller.signal.aborted) console.debug('Startup catalog prefetch deferred to renderer',error);
+        });
+        return map;
+      }),
+      coreReady ? null : loadVerifiedCore({ baseUrl: new URL('../wasm/', import.meta.url), signal: controller.signal }),
+    ]);
+    controller.signal.throwIfAborted();
+    globalThis.PANDOLAB_BUILD_META = meta;
     if (!coreReady) {
-      const verifying = loadVerifiedCore({ baseUrl: new URL('../wasm/', import.meta.url), signal: controller.signal });
-      warmCatalog(meta,controller.signal).catch(error => {
-        if (!controller.signal.aborted) console.debug('Startup catalog prefetch deferred to renderer',error);
-      });
-      const core = await verifying;
-      controller.signal.throwIfAborted();
       globalThis.PandoLabSphericalCore = core;
       coreReady = true;
     }

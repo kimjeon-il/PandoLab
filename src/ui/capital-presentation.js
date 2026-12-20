@@ -28,6 +28,7 @@ function cityName(period, date) {
 }
 
 export function capitalPresentation({periods, status}, month) {
+  if (status === 'unlisted') return {current:[], history:[], empty:'수도 자료 미수록'};
   const date = temporalMonthEnd(month).canonical;
   const current = [], history = [];
   for (const period of periods) {

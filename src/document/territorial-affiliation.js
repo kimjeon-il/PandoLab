@@ -1,5 +1,12 @@
 import { normalizeTemporalInterval, temporalContains, temporalIntervalsOverlap, temporalMonthEnd } from './temporal.js';
 
+// A dated administration can have a distinct fill without changing its parent.
+export function controlAt(metadata, month) {
+  if (!metadata?.controlHistory?.length) return null;
+  const day = temporalMonthEnd(month);
+  return metadata.controlHistory.find(row => temporalContains(row, day)) ?? null;
+}
+
 export function occupationAt(metadata,month) {
   if (!metadata?.occupationHistory?.length||!month)return null;
   const date=/^\d{4}-\d{2}$/.test(month)?temporalMonthEnd(month).canonical:month;
@@ -12,6 +19,20 @@ export function normalizeAffiliationMetadata(raw = {}) {
   if (!raw||typeof raw!=='object'||Array.isArray(raw))
     throw new TypeError('Affiliation metadata must be an object.');
   const result = structuredClone(raw);
+  if (Object.hasOwn(result, 'controlHistory')) {
+    const rows = result.controlHistory;
+    if (!Array.isArray(rows) || !rows.length) throw new Error('Invalid control history');
+    for (const [i, row] of rows.entries()) {
+      const interval = normalizeTemporalInterval(row.validFrom, row.validTo);
+      if (interval.start?.precision !== 'date' || interval.end?.precision !== 'date'
+        || interval.validFrom !== row.validFrom || interval.validTo !== row.validTo
+        || ![row.controllerId, row.sourceId].every(id => typeof id === 'string' && id && id.trim() === id)
+        || typeof row.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(row.color)
+        || (i && (rows[i-1].validFrom >= row.validFrom || temporalIntervalsOverlap(rows[i-1], row)))) {
+        throw new Error('Invalid or overlapping control interval: ' + i);
+      }
+    }
+  }
   const hasType = Object.hasOwn(result,'affiliationType');
   const hasHistory = Object.hasOwn(result,'affiliationTypeHistory');
   if (hasType&&hasHistory)throw new Error('Use either affiliationType or affiliationTypeHistory, not both.');

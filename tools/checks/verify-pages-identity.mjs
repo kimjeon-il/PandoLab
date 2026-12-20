@@ -210,6 +210,8 @@ function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=null}={})
     ||meta.appVersion!==appVersion||meta.buildId!==meta.assetRevision
     ||!meta.buildId.startsWith(appVersion+'-build-')||!HASH.test(evidence.frontendInputSha256||''))
     fail('ARTIFACT_DEPLOY_CODE','Generated JS identity differs from the source revision');
+  if(!!meta.mapChannel!==(load(root,'config/map-channel.json').enabled===true))
+    fail('ARTIFACT_DEPLOY_DATA_PIN','Unexpected map publication mode');
   if(meta.externalRuntimeData?.revision!==undefined && meta.externalRuntimeData.revision!==pin.revision)
     fail('ARTIFACT_DEPLOY_DATA_PIN','External runtime archive differs from the project data pin');
   const project=validateMapProjectManifest(meta.mapProject);

@@ -22,7 +22,7 @@ import {buildGlobeCatalogPacks,withGlobeMeshPacks} from '../../../scripts/lib/gl
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const sourceRoot=new URL('../../../',import.meta.url);
 
-test('development map records retire old cache entries across restarts', t=>{
+test('development map records retire old cache entries across restarts', async t=>{
  const output=mkdtempSync(join(tmpdir(),'pando-map-records-'));
  t.after(()=>{
   for(const name of readdirSync(output)){
@@ -45,6 +45,15 @@ test('development map records retire old cache entries across restarts', t=>{
  const retained=Array.from({length:5},(_,i)=>reopened.scope('map').get('mesh',[i])).filter(Boolean);
  assert.equal(retained.length,2);
  reopened.close();
+ const publish=()=>createMapBuildReuse({output,local:true,retainBase:true,log:()=>{}});
+ const first=publish();
+ await first.scope('map').checkpoint('globe-base',['world'],()=>({countries:4}));
+ first.close();
+ const next=publish();
+ try{
+  const base=await next.scope('map').checkpoint('globe-base',['world'],()=>assert.fail('unchanged base regenerated'));
+  assert.equal(base.countries,4);
+ }finally{next.close();}
 });
 
 test('development snapshot survives restart and rejects stale or damaged map bytes',()=>{
@@ -88,7 +97,9 @@ test('frontend refresh rejects tampered Core files while the manifest is unchang
   preparedMeshes:{schema:'pandolab-prepared-polygon-meshes',schemaVersion:2,meshes:{},inputHashes:{}},
  };
  const data=new Map(Object.entries(catalogs).map(([role,value])=>[project.resources[role].catalog,Buffer.from(JSON.stringify(value))]));
- const build=pathToCorrupt=>buildFrontendSnapshot({resourceProfile:'test-fixture',dataPaths:[...data.keys(),hydro,land],
+ const ready=new Map();
+ const pagesMapReuse={get:(kind,key)=>ready.get(key),put:(kind,key,value)=>ready.set(key,structuredClone(value))};
+ const build=pathToCorrupt=>buildFrontendSnapshot({pagesMapReuse,resourceProfile:'test-fixture',dataPaths:[...data.keys(),hydro,land],
   readPinnedData:path=>data.get(path),readSourceBytes:path=>{
    if(path==='projects/default-world/manifest.json')return Buffer.from(JSON.stringify(project));
    const bytes=readFileSync(new URL(path,sourceRoot));
@@ -96,6 +107,10 @@ test('frontend refresh rejects tampered Core files while the manifest is unchang
    return bytes;
   }});
  const initial=await build();
+ assert.ok(ready.has('default-world'));
+ const repeat=await build();
+ assert.deepEqual(repeat.buildMeta,initial.buildMeta);
+ assert.deepEqual(repeat.viewerPaths,initial.viewerPaths);
  for(const name of ['pandolab-core.js','pandolab-core.wasm']){
   const path='assets/wasm/'+name;
   assert.ok(initial.assets.has(path));

@@ -29,7 +29,9 @@ function entryMetadata(headers) {
 export function maintainStoredContent(cache, {force = false} = {}) {
   if (!cache||typeof cache.keys!=='function')return Promise.resolve();
   const state = stateFor(cache);
-  if (state.task)return state.task;
+  if (state.task)return force&&!state.forced
+    ? state.task.then(()=>maintainStoredContent(cache,{force:true})) : state.task;
+  state.forced=force;
   if (!force&&++state.writes<64&&Date.now()-state.last<300000)return Promise.resolve();
   state.writes = 0; state.last = Date.now();
   state.task = (async() => {

@@ -1,7 +1,10 @@
+import { createExternalRuntimeDataFetch } from './external-runtime-data.js';
+
 export const HYDRO_DATA_VERSION = '0.14.7';
 
 async function fetchManifest({ fetchWithRetry, url, operation, onRetry, signal }) {
   return fetchWithRetry(url, {signal}, {
+    fetchFn: createExternalRuntimeDataFetch({meta: globalThis.PANDOLAB_BUILD_META}),
     maxAttempts: 3,
     baseDelay: 400,
     maxDelay: 2400,

@@ -386,6 +386,7 @@ test('startup displays only the real pair and does not wait for optional graticu
   let cpuReady=false,gpuReady=false;
   const surface={beginGpuFrame:noop,setLayerVisibility:(layer,value)=>events.push(['layer',layer,value]),
     hasDeferredGpuWork:()=>false,hasGraticule:()=>false,
+    prepareWorldGpu(value){assert.equal(value,pair);events.push(['prewarm']);return true;},
     prepareGpuPair(_view,rows,physical){
       assert.equal(rows,pair.base.parts);assert.equal(physical,pair.physical);
       events.push(['stage']);return gpuReady;
@@ -399,7 +400,7 @@ test('startup displays only the real pair and does not wait for optional graticu
     spatialStats:()=>({submittedTriangles:42,graticuleDrawCalls:0}),reducedMotion:()=>true};
   const owner=createGlobeFrameRenderer({
     spec:{graticule:{}},state:{timelineCursor:'2026-11',layerVisibility:{},backgroundSettings:{graticule:true}},
-    geometry:{features:null,initialPreviewPair:()=>cpuReady?pair:null},
+    geometry:{features:null,initialWorld:()=>cpuReady?pair:null,initialPreviewPair:()=>cpuReady?pair:null},
     planner:{},catalog:{},requests:{has:()=>false,cancelRequest:noop,startRequest:()=>assert.fail('startup must not request grid')},
     paint:{refreshPalette:noop},presentation:{temporalPending:()=>false},
     input:{isMoving:()=>false,onFramePresented:()=>events.push(['input-presented']),onFrameDeferred:noop,onFrameUnavailable:noop},
@@ -420,5 +421,6 @@ test('startup displays only the real pair and does not wait for optional graticu
   assert.equal(owner.stats().initialGlobeFrame.phase,'globe');
   assert.equal(owner.stats().initialGlobeFrame.submittedTriangles,42);
   assert.equal(owner.stats().initialGlobeFrame.graticuleDrawCalls,0);
+  assert.equal(events.filter(row=>row[0]==='prewarm').length,1);
   assert.deepEqual(events.filter(row=>row[0]==='real-draw'),[['real-draw']]);
 });

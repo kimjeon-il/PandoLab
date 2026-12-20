@@ -568,7 +568,7 @@ function combineLakeMeshes(rows) {
 export async function buildGlobePreviewAssets({
   territorial, physical, prepared, hydro, hydroPath, month, readPinnedData, readPinnedDataBatch, readGeometryAssets,
   boundaryIdentity, computeLabelAnchor, regional = false, worldGlobe, progress = () => {},
-  development, reuse, baseInputs, hydroInputs, acceptBase, baseDependencies = () => [], pinnedDependency,
+  development, reuse, geometryCache, baseInputs, hydroInputs, acceptBase, baseDependencies = () => [], pinnedDependency,
 }) {
   const { resolvePhysicalWaterObjects, physicalWaterContextKey, physicalWaterReferenceView } = await import('../../src/data/physical-water-model.js');
   const { timelineObjectKey } = await import('../../src/document/timeline-records.js');
@@ -652,7 +652,19 @@ export async function buildGlobePreviewAssets({
     }
     return decodePolygonMesh(packet, { algorithmVersion: prepared.algorithmVersion, includeStrokeEndpoints: false });
   }
-  const emitPackedMesh = (buffer, dir) => emit(packGlobeMesh(buffer), dir, 7);
+  function emitPackedMesh(buffer,dir){
+    // Current countries share spatial cells, so only repack changed cells.
+    if(!reuse||dir!=='countries/')return emit(packGlobeMesh(buffer),dir,7);
+    const key=sha256(new Uint8Array(buffer));
+    const hit=reuse.get('country-cell',key);
+    if(hit){
+      outputAssets.set(hit.spec.url,hit.bytes);
+      return hit.spec;
+    }
+    const spec=emit(packGlobeMesh(buffer),dir,7);
+    reuse.put('country-cell',key,{spec,bytes:outputAssets.get(spec.url)});
+    return spec;
+  }
   const emitMeshChunks=(buffer,dir,lod,boundaryIndices,historySlot)=>{
     const rows=[];
     for(const {buffer:part,...row} of globeMeshChunks(buffer,{boundaryIndices,maxTriangles:lod.maxPrimitives,span:lod.span,cellDivisions:lod.cellDivisions,stableCells:historySlot!==undefined})){
@@ -752,11 +764,22 @@ export async function buildGlobePreviewAssets({
   }
   await import('../../src/rendering/workers/polygon-mesh-core.js');
   const engine = globalThis.PandoLabPolygonMeshCore;
-  const physicalGeometryKeys = new WeakMap();
-  const physicalMesh=(geometry,id,lod)=>{
-    const spec=lod.id===GLOBE_FINE_LOD?preparedMeshSpec(geometry):null;
-    if (reuse&&!physicalGeometryKeys.has(geometry)) physicalGeometryKeys.set(geometry,sha256(JSON.stringify(geometry)));
-    const inputs=[physicalGeometryKeys.get(geometry),id==='neutral-land',lod.maxEdgeDegrees,meshInputIdentity(spec)];
+  function physicalChunks(geometry,id){
+    const land=id==='neutral-land';
+    const spec=preparedMeshSpec(geometry);
+    const key=reuse&&[sha256(JSON.stringify(geometry)),land,meshInputIdentity(spec)];
+    const cached=reuse?.get('physical-chunks',key);
+    if(cached){attachAssets(cached);return cached.chunks;}
+    const chunks=lodChunks(lod=>{
+      const {positions,indices,boundaryIndices}=physicalMesh(geometry,id,lod,spec,key?.[0]);
+      return emitMeshChunks(encodeGlobeMesh({coordinates:positions,indices}),land?'land/':'waters/',lod,land?undefined:boundaryIndices);
+    });
+    if(reuse)rememberChunks('physical-chunks',key,chunks);
+    return chunks;
+  }
+  const physicalMesh=(geometry,id,lod,fineSpec,geometryKey)=>{
+    const spec=lod.id===GLOBE_FINE_LOD?fineSpec:null;
+    const inputs=[geometryKey,id==='neutral-land',lod.maxEdgeDegrees,meshInputIdentity(spec)];
     const prior=reuse?.get('physical-mesh',inputs);
     if(prior)return prior;
     const started=performance.now();
@@ -770,7 +793,7 @@ export async function buildGlobePreviewAssets({
     const read=validateBuiltinReadIndex(territorial);
     const resolve=target=>resolveBuiltinWorldGeometry(territorial,read,target).sort((a,b)=>a.owner.localeCompare(b.owner));
     const baseRows=resolve(development?.target??month);
-    const features=readBuiltinGeometryRows(baseRows,readGeometryAssets);
+    const features=readBuiltinGeometryRows(baseRows,readGeometryAssets,[],geometryCache);
     const computeContacts = cachedContacts(reuse);
     // Keep source order deterministic regardless of tier completion order.
     async function meshTiers(rows,specs,accept){
@@ -862,10 +885,7 @@ export async function buildGlobePreviewAssets({
           progress("land tessellation");
           coastLand.set(landSpec.sha256,{sha256:aligned?sha256(JSON.stringify(shape)):landSpec.sha256,geometry:shape,
             included:aligned?new Set(modern.map(f=>f.asset.contentSha256)):null});
-          const chunks=lodChunks(lod=>{
-            const {positions,indices}=physicalMesh(shape,'neutral-land',lod);
-            return emitMeshChunks(encodeGlobeMesh({coordinates:positions,indices}),'land/',lod);
-          });
+          const chunks=physicalChunks(shape,'neutral-land');
           landParts.set(landSpec.sha256,{id:'neutral-land',chunks});
         }
         land.push(landParts.get(landSpec.sha256));
@@ -875,10 +895,7 @@ export async function buildGlobePreviewAssets({
         const asset=row.assets.asset,id=row.objectRef.id;
         if(!waterParts.has(asset.sha256)){
           const geometry=await readGeometry(asset);
-          const chunks=lodChunks(lod=>{
-            const {positions,indices,boundaryIndices}=physicalMesh(geometry,id,lod);
-            return emitMeshChunks(encodeGlobeMesh({coordinates:positions,indices}),'waters/',lod,boundaryIndices);
-          });
+          const chunks=physicalChunks(geometry,id);
           waterParts.set(asset.sha256,{chunks,bounds:coordinateBounds(geometry.coordinates)});
         }
         const {chunks,bounds}=waterParts.get(asset.sha256);
@@ -924,9 +941,9 @@ export async function buildGlobePreviewAssets({
       });
     }
     const historyDirectory='historical/';
-    const versionFeatures=readBuiltinGeometryRows([...versions.values()],readGeometryAssets,features);
+    const versionFeatures=readBuiltinGeometryRows([...versions.values()],readGeometryAssets,features,geometryCache);
     const historyBounds=development?{development:true}:emit(Buffer.from(JSON.stringify(buildHistoryPreviewBounds(
-      territorial,[...features,...versionFeatures],readGeometryAssets))),'inspection/');
+      territorial,[...features,...versionFeatures],readGeometryAssets,geometryCache))),'inspection/');
     const featureBySlot=[...features,...versionFeatures].map(align);
     versionFeatures.forEach((feature,index)=>slotByKey.set(globeTerritoryKey(feature.id,feature.asset),countrySlots.length+index));
     progress("label anchors "+featureBySlot.length);
@@ -975,15 +992,32 @@ export async function buildGlobePreviewAssets({
       return {basePhysical,physicalContexts,historicalCountries,historicalBorders,owners,view,
         landSurface:sharedLand??{landParts,coastLand,groups:landSurface.groups}};
     }
-    const historicalMeshSpecs = readCountryMeshInputs(versionFeatures);
-    const historicalCountries=[];
-    progress('historical tessellation '+versionFeatures.length);
-    await meshTiers(versionFeatures,historicalMeshSpecs,(rows,index)=>{
+    const historicalCountries=new Array(versionFeatures.length);
+    const missing=[],indices=[],sliceKeys=[];
+    versionFeatures.forEach(({id,asset,geometry},index)=>{
       const slot=countrySlots.length+index;
+      const key=reuse&&[id,asset.id,asset.version,asset.contentSha256,labels[slot],meshInputIdentity(preparedMeshSpec(geometry))];
+      const hit=reuse?.get('historical-country',key);
+      if(hit){
+        attachAssets(hit);
+        // Stored history packets use owner zero. Only directory membership
+        // changes if an earlier period was inserted or dropped.
+        historicalCountries[index]={...hit.descriptor,countryChunks:hit.chunks.map(row=>({...row,slots:[slot]}))};
+      }else{
+        indices.push(index);
+        sliceKeys.push(key);
+        missing.push(versionFeatures[index]);
+      }
+    });
+    progress('historical tessellation '+missing.length+'/'+versionFeatures.length);
+    await meshTiers(missing,readCountryMeshInputs(missing),(rows,i)=>{
+      const index=indices[i],slot=countrySlots.length+index;
       const packets=rows.map(row=>combineGlobeCountryMeshes([row],{slotOffset:slot}));
       const packet=packets[GLOBE_FINE_LOD];
-      historicalCountries.push({...packet.countrySlots[0],label:countryLabelMetadata(decodeGlobeMesh(packet.buffer),packet.countrySlots,[labels[slot]])[versionFeatures[index].id]??null,
-        countryChunks:lodChunks(lod=>emitMeshChunks(packets[lod.id].buffer,historyDirectory+'countries/',lod,undefined,slot))});
+      const descriptor={...packet.countrySlots[0],label:countryLabelMetadata(decodeGlobeMesh(packet.buffer),packet.countrySlots,[labels[slot]])[missing[i].id]??null,
+        countryChunks:lodChunks(lod=>emitMeshChunks(packets[lod.id].buffer,historyDirectory+'countries/',lod,undefined,slot))};
+      historicalCountries[index]=descriptor;
+      if(reuse)rememberChunks('historical-country',sliceKeys[i],descriptor.countryChunks,descriptor);
     });
     progress('historical borders '+worlds.size);
     // Reuse contact topology across the dated catalog views.
@@ -1120,11 +1154,20 @@ export async function buildGlobePreviewAssets({
       const levels = [];
       for (const [minZoom, features] of byZoom) {
         const objectSlots = features.map(hydroSlot);
+        const inputs=reuse&&features.map((feature,i)=>{
+          if(!geometryKeys.has(feature))geometryKeys.set(feature,sha256(JSON.stringify(feature.geometry)));
+          return [objectSlots[i],geometryKeys.get(feature)];
+        });
+        const cached=reuse?.get('lake-chunks',inputs);
+        if(cached){
+          attachAssets(cached);
+          levels.push({chunks:cached.chunks,minZoom});
+          continue;
+        }
         const chunks = lodChunks(lod => {
           const rows = features.map((feature, index) => {
             if (!workingMeshes.has(feature)) workingMeshes.set(feature, []);
             const tiers = workingMeshes.get(feature);
-            if (reuse && !geometryKeys.has(feature)) geometryKeys.set(feature, sha256(JSON.stringify(feature.geometry)));
             const key = [geometryKeys.get(feature), lod.maxEdgeDegrees];
             let mesh = tiers[lod.id] ?? reuse?.get('lake-mesh', key);
             if (!mesh) {
@@ -1140,6 +1183,7 @@ export async function buildGlobePreviewAssets({
           const { positions, indices, slots, lines } = combineLakeMeshes(rows);
           return emitMeshChunks(encodeGlobeMesh({ coordinates: positions, indices, slots, units: 1e-6 }), 'lakes/', lod, lines);
         });
+        if(reuse)rememberChunks('lake-chunks',inputs,chunks);
         levels.push({ chunks, minZoom });
       }
       byMask.set(mask, levels);

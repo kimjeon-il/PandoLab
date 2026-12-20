@@ -6,6 +6,78 @@ import {normalizeTerritorialLibraryEntity,normalizeTerritorialLibraryIndex,
   territorialNameData} from '../../../tools/gis/territorial-library.js';
 import {territorialIndexEntry} from '../../../tools/gis/territorial-index-entry.js';
 import {compileBuiltinWorldCatalog} from '../../../tools/build/builtin-world-compiler.mjs';
+import {createObjectPresentation} from '../../../src/ui/object-presentation.js';
+import {createGlobeTemporalPresentation} from '../../../src/rendering/globe-temporal-presentation.js';
+
+test('dated control colors distinguish wartime administrations and transfer without changing the parent',()=>{
+ const fixture=historicalWorldCases();
+ const [parent,base,city,administration]=['republic','base','city','administration'].map((key,i)=>{
+  const source=structuredClone(fixture.entities.find(e=>e.entityId==='state:child'));
+  source.entityId='state:'+key;
+  source.parentEntityId=i?'state:republic':'';
+  source.metadata.defaultColor='#2255aa';
+  source.lifetime={validFrom:'1937-01-01',validTo:'1955-12-31'};
+  source.geometryVersions=[{versionId:key,...source.lifetime,geometry:{type:'Polygon',coordinates:[
+   [[25+i,60],[26+i,60],[26+i,61],[25+i,61],[25+i,60]]
+  ]}}];
+  return source;
+ });
+ fixture.entities.push(parent,base,city,administration);
+ const view={schemaVersion:1,id:'test',sourceInfo:{collectionMetadata:{}},selections:fixture.currentSnapshot.entityRefs.map(entityId=>({
+  entityId,geometryVersionId:fixture.entities.find(e=>e.entityId===entityId).geometryVersions[0].versionId
+ }))};
+ const periods=[{entityId:base.entityId,validFrom:'1942-01-01',validTo:'1945-08-15',sourceId:'fixture:base'},
+   {entityId:city.entityId,validFrom:'1949-05-27',validTo:'1949-09-30',sourceId:'fixture:city'}];
+ fixture.displayPolicy.controlColors=[{controllerId:'fixture:communists',color:'#cc3322',periods},
+  {controllerId:'fixture:north-china',color:'#b07841',periods:[
+   {entityId:administration.entityId,validFrom:'1942-01-01',validTo:'1945-08-15',sourceId:'fixture:north'}]}];
+ const compile=()=>compileBuiltinWorldCatalog({...fixture,view});
+ const {countries}=compile();
+ const find=source=>countries.find(c=>c.entityId===source.entityId);
+ const rows=[parent,base,city,administration].map(source=>{
+  const country=find(source);
+  const parentId=country.timelineRecords.parentRelations[0].parentId;
+  assert.equal(parentId,source.parentEntityId);
+  return {...country.identity,properties:{...country.identity.properties,parentId}};
+ });
+ const [owner,area,town,north]=rows;
+ const nested={id:'county',properties:{parentId:town.id}};
+ rows.push(nested);
+ const get=id=>rows.find(row=>row.id===id);
+ const entityRepository={get,parent:id=>get(get(id).properties.parentId)};
+ const state={timelineCursor:'1942-09'}, presentation=createObjectPresentation();
+ presentation.connect({projectState:{state},territorialModel:{entityRepository},preferences:{mapPalette:()=>({defaultLand:'#ffffff'})}});
+ const color=(row,month)=>{
+  state.timelineCursor=month;
+  return presentation.territorialEntityColor(row);
+ };
+ assert.equal(color(area,'1942-09'),'#cc3322');
+ assert.equal(presentation.territorialReferenceColor(north.id),'#b07841');
+ assert.equal(presentation.territorialReferenceColor(owner.id),'#2255aa');
+ assert.equal(color(area,'1945-08'),'#2255aa');
+ assert.equal(color(owner,'1949-05'),'#2255aa');
+ assert.equal(color(town,'1949-04'),'#2255aa');
+ assert.equal(color(nested,'1949-05'),'#cc3322');
+ assert.equal(color(town,'1949-10'),'#2255aa');
+ const presenter=createGlobeTemporalPresentation();
+ const advance=month=>presenter.advance(rows,month).colorDirty;
+ advance('1949-04');
+ const transfer=new Set([town.id,nested.id]);
+ assert.deepEqual(advance('1949-05'),transfer);
+ assert.deepEqual(advance('1949-09'),new Set());
+ assert.deepEqual(advance('1949-10'),transfer);
+ assert.deepEqual(advance('1949-05'),transfer);
+ assert.equal(color(nested,'1949-04'),'#2255aa');
+ assert.equal(entityRepository.parent(town.id),owner);
+ const other=fixture.displayPolicy.controlColors[1];
+ other.color='#CC3322';
+ assert.throws(compile,/duplicate controller color/);
+ other.color='#b07841';
+ periods.push({...periods[1]});
+ assert.throws(compile,/overlapping control/);
+ periods[2].entityId='state:missing';
+ assert.throws(compile,/control color source/);
+});
 
 const periods=[{validFrom:'1900',validTo:'1910'},{validFrom:'1991-08-24',validTo:'2014-03-17'}];
 

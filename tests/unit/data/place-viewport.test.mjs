@@ -6,6 +6,7 @@ import {createPlaceWorkerStore} from '../../../src/data/place-worker-store.js';
 import {createPlaceTileWindow,placeTileSpecsForWindow} from '../../../src/data/place-tile-window.js';
 import {mapPlaceLabelRowsAtMonth,resolvePlaceLabelRows} from '../../../src/data/place-name-policy.js';
 import {normalizePlace,PLACE_LIMITS} from '../../../src/document/place-contract.js';
+import {capitalPresentation} from '../../../src/ui/capital-presentation.js';
 
 test('city names mark modern fallback only before the current year',()=>{
  const place={name:'런던',nameNative:'London',nameTimeline:[]};
@@ -92,6 +93,19 @@ test('inactive cities do not enter the Worker search or viewport candidate budge
  assert.deepEqual(view.records.map(r=>r.sourceId),['2']);
  const search=await store.search('City',undefined,presentation);
  assert.deepEqual(search.records.map(r=>r.sourceId),['2']);
+});
+
+test('territorial history can precede its capital review without claiming that it had no capital',()=>{
+ const manifest={version:1,revision:'fixture',stages:[],tiles:{},shards:{},search:{}};
+ const id='state:fixture';
+ assert.throws(()=>createPlaceWorkerStore({manifest}).capitals(id),/capital index/i);
+ const store=createPlaceWorkerStore({manifest:{...manifest,capitalIndex:{
+  other:{status:'none',periods:[]},pending:{status:'unknown',periods:[]}
+ }}});
+ const show=key=>capitalPresentation(store.capitals(key),'1859-01');
+ assert.deepEqual(show(id),{current:[],history:[],empty:'수도 자료 미수록'});
+ assert.equal(show('other').empty,'공식 수도 없음');
+ assert.equal(show('pending').empty,'이 시기의 공식 수도 미확인');
 });
 
 test('city tiles carry capital periods through viewport reads without changing rank or zoom',async()=>{

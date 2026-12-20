@@ -54,17 +54,44 @@ export function withGlobeMeshPacks(directory,assets,views,baseCount){
     if(!groups.has(key))groups.set(key,[]);
     groups.get(key).push(packet);
   }
-  const ordered=[...groups.values()].map(rows=>rows.sort((a,b)=>a.cell-b.cell));
+  // Small, long-lived countries often differ by one historical view. Pack
+  // only overlapping lifetimes; don't widen the transfer for large meshes.
+  const ordered=[],small=[];
+  for(const group of groups.values()){
+    group.sort((a,b)=>a.cell-b.cell);
+    if(views&&group.reduce((n,p)=>n+p.spec.compressedBytes,0)<=48*1024)small.push(group);
+    else ordered.push(group);
+  }
+  small.sort((a,b)=>a[0].first-b[0].first||a[0].last-b[0].last);
+  let batch,through=-1;
+  for(const group of small){
+    const {first,last}=group[0];
+    if(first>through){
+      batch=[];
+      ordered.push(batch);
+      through=last;
+    }
+    through=Math.min(through,last);
+    batch.push(...group);
+  }
   const limits=views?{...globePackLimits.mesh,bytes:352*1024}:globePackLimits.mesh;
   const meshPacks=buildPacks(ordered,assets,limits);
   if(views){
     strokes.sort((a,b)=>a.first-b.first||a.cell-b.cell);
-    meshPacks.push(...buildPacks([strokes],assets,{...limits,bytes:64*1024}));
+    meshPacks.push(...buildPacks([strokes],assets,{...limits,bytes:128*1024}));
     // Pages already partition the versions by region. Batch the small
     // descriptors independently so a date need not wait for dozens of RTTs.
     const pages=['historicalCountries','historicalBorders'].map(kind=>directory.pages
       .filter(page=>page.kind===kind).map(({spec})=>({spec,count:1})));
     meshPacks.push(...buildPacks(pages,assets,{...limits,bytes:96*1024}));
+    // Dated physical directories are absent from the startup catalog packs.
+    // Reuse identical page groups across dates without duplicating descriptors.
+    const unique=new Map();
+    for(const context of directory.physicalContexts??[]){
+      for(const page of context.catalog.pages)if(page.lod===0)
+        unique.set(page.spec.sha256,{spec:page.spec,count:1});
+    }
+    meshPacks.push(...buildPacks([[...unique.values()]],assets,{...limits,bytes:32*1024}));
   }
   return meshPacks.length?{...directory,meshPacks}:directory;
 }

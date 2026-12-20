@@ -146,8 +146,11 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       frame.projectGeneration===generation;
     const startAdmitted=starting&&geometry.features&&geometry.physical&&!requests.has('territory-apply')&&
       presentation.countrySourceAdmitted(geometry.territories.key);
-    if(startAdmitted||ready&&!lost&&!error&&frame.projectGeneration===generation&&(canRetainPublishedWorld()||dateSourceReady)){
-      const pair=geometry.prepareWorld?.()??null;
+    // Upload the immutable first pair while Core is validating the document.
+    // Only its accepted identity may activate the staged meshes below.
+    const preparing=starting&&!startAdmitted;
+    if(starting||ready&&!lost&&!error&&frame.projectGeneration===generation&&(canRetainPublishedWorld()||dateSourceReady)){
+      const pair=preparing?geometry.initialWorld():geometry.prepareWorld?.()??null;
       if(pair!==worldCandidate){clearWorldGpu(heldWorld?.pair);worldCandidate=pair;}
       if(pair&&!worldReady){
         try{
@@ -156,7 +159,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
           else invalidate('three-navigation-world-gpu-pending');
         }catch(cause){
           clearWorldGpu(heldWorld?.pair);
-          if(startAdmitted)throw cause;
+          if(starting)throw cause;
           geometry.failWorld(cause);
         }
       }
@@ -224,7 +227,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       return {...base,deferred:true,previewRendered,transitionPreview,navigationDeferred:navigationWait&&ready&&!framePreserved&&!presentation.temporalPending()};
     };
     const viewportFailure=checkViewportFailure();
-    if(starting&&!worldReady){
+    if(starting&&(!startAdmitted||!worldReady)){
       if(startAdmitted&&geometry.worldStatus()==='failed')throw geometry.worldError();
       return defer(false,geometry.initialPreviewPair());
     }
@@ -516,7 +519,11 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       memoryOverBudget:plan.memoryOverBudget,guardPadding:plan.guardPadding,margin:plan.margin.cost};
   }
   function retry(){initialGlobeFailureContext=-1;lineFailures.clear();}
-  function reset(){releaseTemporalWorld();clearWorldGpu();lineFailures.clear();drawnFrame=lastAdmission=null;gpuStagePair=recoveryPair=null;initialGlobeFrame=null;initialGlobeFailureContext=-1;}
+  function reset(adopt=null){
+    releaseTemporalWorld();
+    if(!adopt||worldCandidate!==adopt)clearWorldGpu();
+    lineFailures.clear();drawnFrame=lastAdmission=null;gpuStagePair=recoveryPair=null;initialGlobeFrame=null;initialGlobeFailureContext=-1;
+  }
   return Object.freeze({renderFrame,clearWorldGpu,holdTemporalWorld,releaseTemporalWorld,prepareRequiredViewportGeometry,retry,reset,discard:()=>{drawnFrame=null;},
     clearAdmission:()=>{lastAdmission=null;recoveryPair=null;},clearGpuPair:()=>{gpuStagePair=recoveryPair=null;},
     get frame(){return drawnFrame;},get lastAdmission(){return lastAdmission;},get gpuPairPreparing(){return Boolean(gpuStagePair);},
