@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
 import {BUILTIN_COUNTRY_MAX_STORED_BYTES,builtinCountryFileSpecs,builtinCountryAssets,builtinGeometryAssets,builtinGeometryFiles,materializeBuiltinCountry,compileBuiltinReadIndex} from "../../src/data/builtin-country-files.js";
 import {packLibraryGzip} from './library-archive.mjs';
-import {createBuiltinGeometryReader} from './builtin-geometry-bytes.mjs';
+import {createBuiltinGeometryReader,sameBuiltinGeometryCoordinates} from './builtin-geometry-bytes.mjs';
 import {factorBuiltinBoundaryArcs} from './builtin-boundary-arc-storage.mjs';
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const fields=['entityId','file','encoding','sha256','compressedBytes','decodedBytes'];
@@ -76,6 +76,82 @@ export function readBuiltinCountryStoredBytes(entry,read){
  const bytes=chunks.length===1?chunks[0]:Buffer.concat(chunks,entry.compressedBytes);
  if(bytes.length!==entry.compressedBytes||hash(bytes)!==entry.sha256)throw Error('Invalid country bytes: '+entry.entityId);
  return bytes;
+}
+
+// The display interval can be compacted without changing the dated source
+// bindings or their original geometry references. The last reference keeps
+// the exact current display bytes when the interval reaches the present.
+export function coalesceBuiltinGeometryPeriods(country,approvedPairs,equalGeometry){
+ const approved=new Map(approvedPairs.map(pair=>[pair.right,pair]));
+ if(approved.size!==approvedPairs.length)throw Error('Duplicate approved geometry interval');
+ const result=[];
+ let previousId;
+ for(const row of country.timelineRecords.geometryBindings){
+  const pair=approved.get(row.id),prior=result.at(-1);
+  const leftId=previousId;previousId=row.id;
+  if(!pair){result.push(structuredClone(row));continue;}
+  const from=Date.parse(row.validFrom+'T00:00:00Z'),through=Date.parse(prior?.validTo+'T00:00:00Z');
+  if(!prior||pair.left!==leftId||!Number.isFinite(from)||from-through!==86400000||row.objectRef.id!==prior.objectRef.id
+    ||row.objectRef.domain!==prior.objectRef.domain||!equalGeometry(prior.geometryRef,row.geometryRef))
+   throw Error('Approved geometry interval is no longer identical and adjacent: '+row.id);
+  prior.validTo=row.validTo;
+  prior.geometryRef=structuredClone(row.geometryRef);
+  approved.delete(row.id);
+ }
+ if(approved.size)throw Error('Missing approved geometry interval');
+ return {...country,timelineRecords:{...country.timelineRecords,geometryBindings:result}};
+}
+
+export function sameCountryGeometry(country,left,right){
+ if(refKey(left)===refKey(right))return true;
+ const a=country.geometries.find(g=>refKey(g)===refKey(left)),b=country.geometries.find(g=>refKey(g)===refKey(right));
+ if(!a||!b)throw Error('Missing source or display geometry');
+ return sameBuiltinGeometryCoordinates(a.geojson,b.geojson);
+}
+
+export function encodeAdjacentBuiltinGeometryPeriods(previous,read,matches){
+ const index=structuredClone(previous),files=new Map(),assets=new Map(previous.geometryAssets.map(a=>[refKey(a),a]));
+ const geometryReader=createBuiltinGeometryReader(read),keys=new Map(),grouped=new Map();
+ const byId=new Map(previous.readIndex.records.geometryBindings.map(b=>[b.id,b]));
+ for(const pair of matches){
+  const left=byId.get(pair.left),right=byId.get(pair.right);
+  if(!left||!right||left.objectRef.id!==pair.owner||right.objectRef.id!==pair.owner
+    ||assets.get(refKey(left.geometryRef))?.contentSha256!==pair.leftHash
+    ||assets.get(refKey(right.geometryRef))?.contentSha256!==pair.rightHash)
+   throw Error('Adjacent geometry approval differs from the stored interval: '+pair.owner);
+  if(!grouped.has(pair.owner))grouped.set(pair.owner,[]);
+  grouped.get(pair.owner).push(pair);
+ }
+ const sameGeometry=(left,right)=>{
+  const a=assets.get(refKey(left)),b=assets.get(refKey(right));
+  if(!a||!b)throw Error('Missing approved geometry asset');
+  if(a.contentSha256===b.contentSha256)return true;
+  for(const asset of [a,b])if(!keys.has(asset.contentSha256))
+   keys.set(asset.contentSha256,JSON.parse(geometryReader(asset)));
+  return sameBuiltinGeometryCoordinates(keys.get(a.contentSha256),keys.get(b.contentSha256));
+ };
+ const descriptors=[];
+ for(const [owner,pairs] of grouped){
+  const entry=previous.entities.find(e=>e.entityId===owner);
+  if(!entry)throw Error('Missing approved country descriptor: '+owner);
+  const before=JSON.parse(gunzipSync(readBuiltinCountryStoredBytes(entry,read)));
+  const after=coalesceBuiltinGeometryPeriods(before,pairs,sameGeometry);
+  if(after.timelineRecords.geometryBindings.length!==before.timelineRecords.geometryBindings.length-pairs.length)
+   throw Error('Unexpected coalesced interval count: '+owner);
+  descriptors.push(after);
+ }
+ encodeBuiltinCountries(index,descriptors,files);
+ // The source geometry references and resources are deliberately retained.
+ finalizeBuiltinWorldFiles(index,files,{previousIndex:previous});
+ for(const descriptor of descriptors){
+  const entry=index.entities.find(e=>e.entityId===descriptor.entityId);
+  const restored=JSON.parse(gunzipSync(readBuiltinCountryStoredBytes(entry,p=>files.get(p)??read(p))));
+  if(JSON.stringify(restored)!==JSON.stringify(descriptor))throw Error('Coalesced country readback differs: '+entry.entityId);
+ }
+ if(JSON.stringify(index.geometryAssets)!==JSON.stringify(previous.geometryAssets))throw Error('Coalescing changed stored geometry assets');
+ for(const table of ['lifetimes','parentRelations','propertyBindings'])
+  if(JSON.stringify(index.readIndex.records[table])!==JSON.stringify(previous.readIndex.records[table]))throw Error('Coalescing changed '+table);
+ return files;
 }
 
 /** Remove selected, complete components of immutable display geometry in every owner. */

@@ -10,7 +10,29 @@ import * as reviewedEdition from '../../tools/build/reviewed-border-edition.mjs'
 import {selectPhysicalLandAsset} from '../../src/data/physical-land-patch.js';
 import {compileBuiltinReadIndex,projectTerritorialIndex,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {buildBuiltinWorldAffiliationPublication,buildBuiltinWorldLifetimePublication,buildHistoricalIslandDependencyPublication,islandIntervals,provisionalDisplayGaps} from '../../tools/build/build-builtin-world.mjs';
-import {encodeBuiltinCountries,finalizeBuiltinWorldFiles,refreshBuiltinReadIndex} from '../../tools/data/builtin-country-bytes.mjs';
+import {coalesceBuiltinGeometryPeriods,encodeBuiltinCountries,finalizeBuiltinWorldFiles,refreshBuiltinReadIndex,sameCountryGeometry} from '../../tools/data/builtin-country-bytes.mjs';
+import {sameBuiltinGeometryCoordinates} from '../../tools/data/builtin-geometry-bytes.mjs';
+
+test('identical adjacent display periods retain source periods and the latest exact geometry reference',()=>{
+ const polygon={type:'Polygon',coordinates:[[[0,0],[2,0],[2,2],[0,2],[0,0]],[[.5,.5],[.5,1],[1,1],[1,.5],[.5,.5]]]};
+ const rotated={type:'MultiPolygon',coordinates:[[[[2,2],[2,0],[0,0],[0,2],[2,2]],[[1,1],[.5,1],[.5,.5],[1,.5],[1,1]]]]};
+ assert.equal(sameBuiltinGeometryCoordinates(polygon,rotated),true);
+ const moved=structuredClone(rotated);moved.coordinates[0][0][1][0]+=1e-12;
+ assert.equal(sameBuiltinGeometryCoordinates(polygon,moved),false);
+ const a={id:'a',version:1},b={id:'b',version:1};
+ const row=(id,validFrom,validTo,geometryRef)=>({id,objectRef:{id:'A',domain:'territorial'},validFrom,validTo,geometryRef});
+ const first=row('first','1990-01-01','1990-12-31',a),second=row('second','1991-01-01',null,b);
+ const country={sourceBindings:[{...first,sourceVersionId:'old'},{...second,sourceVersionId:'new'}],timelineRecords:{geometryBindings:[first,second],propertyBindings:[{value:'new name'}]},geometries:[{...a,geojson:polygon},{...b,geojson:rotated}]};
+ const merged=coalesceBuiltinGeometryPeriods(country,[{left:'first',right:'second'}],(l,r)=>sameCountryGeometry(country,l,r));
+ assert.deepEqual(merged.timelineRecords.geometryBindings,[{...first,validTo:null,geometryRef:b}]);
+ assert.deepEqual(merged.sourceBindings,country.sourceBindings);
+ assert.deepEqual(merged.timelineRecords.propertyBindings,country.timelineRecords.propertyBindings);
+ assert.deepEqual(merged.geometries,country.geometries);
+ const gap={...country,timelineRecords:{geometryBindings:[first,{...second,validFrom:'1991-01-02'}]}};
+ assert.throws(()=>coalesceBuiltinGeometryPeriods(gap,[{left:'first',right:'second'}],()=>true),/no longer identical and adjacent/);
+ const replaced=replaceReviewedDisplayBinding(merged.timelineRecords.geometryBindings,merged.timelineRecords.geometryBindings[0],{id:'updated',version:1},{validFrom:'1990-06-01',validTo:'1990-06-30'},'1990-05-31');
+ assert.deepEqual(replaced.map(r=>[r.validFrom,r.validTo,r.geometryRef.id]),[['1990-01-01','1990-05-31','b'],['1990-06-01','1990-06-30','updated'],['1990-07-01',null,'b']]);
+});
 
 test('scoped country encoding retains an existing newline-free island geometry',()=>{
  const geometry={type:'Polygon',coordinates:[[[0,0],[1,0],[0,1],[0,0]]]};

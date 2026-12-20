@@ -635,6 +635,18 @@ export async function prepareReviewedRelease(base,records,{root=defaultRoot}={})
 
 }
 
+export async function prepareAdjacentGeometryPeriodEdition(base,matches,{root=defaultRoot}={}){
+  validateExpectedLibraryRevision(base);
+  const {encodeAdjacentBuiltinGeometryPeriods}=await import('./builtin-country-bytes.mjs');
+  return storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
+    sourceRevision:git(root,['rev-parse','HEAD']),kind:'identical adjacent display periods',candidate:true,
+    prepare:read=>{
+      const previous=JSON.parse(read(builtinIndexPath));
+      const files=encodeAdjacentBuiltinGeometryPeriods(previous,file=>read(builtinDirectory+file),matches);
+      return new Map([...files].map(([file,bytes])=>[builtinDirectory+file,bytes]));
+    }});
+}
+
 export function storeBuiltinReadIndexRepair({root=defaultRoot,baselineRevision,entityIds,recoveryRevision}){
   validateExpectedLibraryRevision(baselineRevision);
   validateExpectedLibraryRevision(recoveryRevision);
