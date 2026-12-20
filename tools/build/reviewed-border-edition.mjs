@@ -1666,6 +1666,39 @@ export function buildReviewedBorderBatch({entityIds,receipts,readBaseline,...opt
 
 // A dated display can coalesce adjacent periods. Every original source interval
 // must still be covered and every encoded coordinate must survive arc factoring.
+// Advance the shared opening of a compiled historical owner. An earlier
+// independent interval has its own parent record before later dependencies.
+export function extendReviewedDisplayStart(country,entry,review){
+ const id=country.entityId,records=country.timelineRecords,metadata=country.identity.properties.metadata;
+ const timeline=metadata.historicalTimeline,{priorStart,validFrom}=review;
+ const first=country.sourceBindings[0];
+ const parent=records.parentRelations[0],name=records.propertyBindings.find(b=>b.property==='name');
+ const independentOpening=review.openingParentId==='';
+ if(!id.startsWith('state:')||review.entityId!==id||entry.entityId!==id||timeline.entityId!==id||
+    review.descriptorSha256!==entry.sha256||!shaPattern.test(entry.sha256)||
+    !Array.isArray(review.sources)||new Set(review.sources).size<2||
+    review.sources.some(url=>typeof url!=='string'||!url.startsWith('https://'))||
+    parseTemporal(validFrom,{nullable:false}).precision!=='date'||compareTemporal(validFrom,priorStart)>=0||
+    records.lifetimes.length!==1||metadata.referenceDate!==priorStart||
+    (Object.hasOwn(review,'openingParentId')&&!independentOpening)||!parent||parent.validFrom!==priorStart||
+    (independentOpening?parent.parentId==='':(records.parentRelations.length!==1||parent.parentId!==''||!name))||
+    !equal(timeline.geometryBindings,country.sourceBindings))
+  fail('invalid historical display opening '+id);
+ const initial=[entry.coverage[0],timeline.lifetime,records.lifetimes[0],first,records.geometryBindings[0],
+  timeline.geometryVersions.find(v=>v.versionId===first.sourceVersionId)];
+ if(name)initial.push(name);
+ if(!independentOpening)initial.push(parent);
+ if(initial.some(row=>!row||row.validFrom!==priorStart)||first.objectRef.id!==id||
+    !equal(first.geometryRef,records.geometryBindings[0].geometryRef))fail('inconsistent historical opening '+id);
+ for(const row of initial)row.validFrom=validFrom;
+ if(independentOpening){
+  const validTo=new Date(Date.parse(priorStart+'T00:00:00Z')-86400000).toISOString().slice(0,10);
+  records.parentRelations.unshift({...parent,id:parent.id+':opening:'+validFrom,validFrom,validTo,parentId:''});
+ }
+ timeline.geometryBindings=structuredClone(country.sourceBindings);
+ metadata.referenceDate=validFrom;
+}
+
 export function buildJointDisplayEdition({baseline,countries,readBaseline,receipt,readEvidence,readIndexFromDescriptors}){
  const indexPath='assets/data/builtin-world/generated/v1/index.json',directory=builtinDirectory(indexPath);
  const read=readGeometryAt(readBaseline,indexPath);
@@ -1684,6 +1717,13 @@ export function buildJointDisplayEdition({baseline,countries,readBaseline,receip
  const topology=JSON.parse(checked(proof.topology)),scale=JSON.parse(checked(proof.scale));
  checked(proof.visual);
  const regions=JSON.parse(checked(proof.regions));
+ const openings=proof.earlierStart?[].concat(proof.earlierStart).map(reference=>JSON.parse(checked(reference))):[];
+ if(openings.length){
+  const sources=JSON.parse(readBaseline('assets/data/territorial-entities/generated/v2/index.json'));
+  if(new Set(openings.map(row=>row.entityId)).size!==openings.length||openings.some(opening=>
+     !countries.some(c=>c.entityId===opening.entityId)||sources.lineages.some(row=>row.entityRefs.includes(opening.entityId))))
+   fail('opening requires a selected compiled-only owner');
+ }
  if(!regions.regionalUnionChecks.length||regions.regionalUnionChecks.some(x=>!x.valid||x.holes.length)
    ||scale.scaleDenominator!==10000000||topology.sha256!==proof.master.sha256||topology.overlap.length)
   fail('unresolved joint display review');
@@ -1695,6 +1735,18 @@ export function buildJointDisplayEdition({baseline,countries,readBaseline,receip
   if(!entry||selected.has(id))fail('unknown or duplicate display owner '+id);
   selected.add(id);
   const before=readBuiltinCountry(entry,index,read);
+  const opening=openings.find(row=>row.entityId===id);
+  if(opening){
+   extendReviewedDisplayStart(before,next.entities.find(e=>e.entityId===id),opening);
+   const expected=before.identity.properties.metadata,actual=country.identity.properties.metadata;
+   if(!equal(actual.historicalTimeline.lifetime,expected.historicalTimeline.lifetime)||
+      actual.referenceDate!==expected.referenceDate||
+      !equal(actual.historicalTimeline.geometryBindings,country.sourceBindings)||
+      !equal(actual.historicalTimeline.geometryVersions.map(({versionId,validFrom,validTo})=>[versionId,validFrom,validTo]),
+             expected.historicalTimeline.geometryVersions.map(({versionId,validFrom,validTo})=>[versionId,validFrom,validTo]))||
+      country.timelineRecords.geometryBindings[0].validFrom!==opening.validFrom)
+    fail('unexpected historical opening '+id);
+  }
   for(const field of ['lifetimes','propertyBindings','parentRelations']){
    if(!equal(before.timelineRecords[field],country.timelineRecords[field]))fail('unexpected '+field+' change '+id);
   }
@@ -1716,7 +1768,7 @@ export function buildJointDisplayEdition({baseline,countries,readBaseline,receip
   }
   for(const b of country.sourceBindings){
    if(!before.sourceBindings.some(old=>old.sourceVersionId===b.sourceVersionId&&dateOverlap(b,old))||
-      !bindings.some(row=>dateOverlap(row,b)&&equal(row.geometryRef,b.geometryRef)))fail('unbound display '+id);
+      !bindings.some(row=>dateOverlap(row,b)&&sameCountryGeometry(country,row.geometryRef,b.geometryRef)))fail('unbound display '+id);
   }
   changes+=assertHistoricalCompiledChanges(country,before,{readDisplayEvidence:readEvidence});
  }

@@ -34,6 +34,28 @@ test('identical adjacent display periods retain source periods and the latest ex
  assert.deepEqual(replaced.map(r=>[r.validFrom,r.validTo,r.geometryRef.id]),[['1990-01-01','1990-05-31','b'],['1990-06-01','1990-06-30','updated'],['1990-07-01',null,'b']]);
 });
 
+test('a reviewed opening preserves the later dependent island and admits its earlier independent period',()=>{
+ const id='state:example-island',priorStart='1834-08-31',validFrom='1830-02-03',validTo='1913-03-14';
+ const objectRef={domain:'territorial',id},geometryRef={id:'island-outline',version:1};
+ const source={objectRef,validFrom:priorStart,validTo,geometryRef,sourceVersionId:'island-version'};
+ const parent={id:'parent',objectRef,validFrom:priorStart,validTo:'1912-11-23',parentId:'state:example-empire',coverageMode:'explicit'};
+ const last={...parent,id:'last',validFrom:'1912-11-24',validTo,parentId:''};
+ const country={entityId:id,sourceBindings:[source],identity:{properties:{metadata:{referenceDate:priorStart,
+  historicalTimeline:{entityId:id,lifetime:{validFrom:priorStart,validTo},geometryBindings:[structuredClone(source)],
+   geometryVersions:[{versionId:'island-version',validFrom:priorStart,validTo}]}}}},
+  timelineRecords:{lifetimes:[{objectRef,validFrom:priorStart,validTo}],propertyBindings:[],
+   geometryBindings:[{id:'geometry',objectRef,validFrom:priorStart,validTo,geometryRef}],parentRelations:[parent,last]}};
+ const entry={entityId:id,sha256:'a'.repeat(64),coverage:[{validFrom:priorStart,validTo}]};
+ reviewedEdition.extendReviewedDisplayStart(country,entry,{entityId:id,priorStart,validFrom,openingParentId:'',
+  descriptorSha256:entry.sha256,sources:['https://example.org/treaty','https://example.org/map']});
+ assert.deepEqual(country.timelineRecords.parentRelations,[{...parent,id:'parent:opening:'+validFrom,
+  validFrom,validTo:'1834-08-30',parentId:''},parent,last]);
+ assert.equal(country.timelineRecords.geometryBindings[0].validFrom,validFrom);
+ assert.equal(country.sourceBindings[0].validFrom,validFrom);
+ assert.equal(country.identity.properties.metadata.historicalTimeline.lifetime.validFrom,validFrom);
+ assert.equal(entry.coverage[0].validFrom,validFrom);
+});
+
 test('scoped country encoding retains an existing newline-free island geometry',()=>{
  const geometry={type:'Polygon',coordinates:[[[0,0],[1,0],[0,1],[0,0]]]};
  const raw=Buffer.from(JSON.stringify(geometry)),stored=gzipSync(raw);
