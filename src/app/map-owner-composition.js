@@ -16,7 +16,7 @@ import { createObjectPicking } from '../map/object-picking.js';
 import { mapProjectResourcePath } from '../data/map-project-manifest.js';
 
 /** One read-only map owner graph for the Web Viewer. */
-export function createMapOwners({buildMeta, isObjectVisible, resolveVisibilityGroup, closeActiveOverlay = null, onViewingChange = null}) {
+export function createMapOwners({buildMeta, isObjectVisible, resolveVisibilityGroup, closeActiveOverlay = null, onViewingChange = null, onHydroManifest}) {
   const capabilities = VIEWER_RESOURCE_CAPABILITIES;
   const workspaceSurfaces = createWorkspaceSurfaces();
   const projectSession = createProjectSession({resolveVisibilityGroup, onViewingChange});
@@ -31,7 +31,7 @@ export function createMapOwners({buildMeta, isObjectVisible, resolveVisibilityGr
   const territorialLabels = createTerritorialLabels({capabilities,
     placeCatalog:buildMeta?.mapProject?mapProjectResourcePath(buildMeta.mapProject,'places'):null,
     placeLifetimesCatalog:buildMeta?.mapProject?mapProjectResourcePath(buildMeta.mapProject,'placeLifetimes'):null});
-  const physicalResources = createPhysicalResources({capabilities, buildMeta});
+  const physicalResources = createPhysicalResources({capabilities, buildMeta, onHydroManifest});
   const mapHost = createMapHost();
   const objectPicking = createObjectPicking({closeActiveOverlay});
   return Object.freeze({capabilities, workspaceSurfaces, projectSession, renderQuality, pointerTargets, cameraNavigation, spatialIndex, mapProjection, objectPresentation, hydroSettings, objectCatalog, territorialLabels, physicalResources, mapHost, objectPicking});

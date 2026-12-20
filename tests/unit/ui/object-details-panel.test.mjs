@@ -312,6 +312,19 @@ test('virtual windows bound mounted rows and preserve the final partial grid row
   assert.equal(end.end,100001);assert.equal(end.after,0);
 });
 
+test('capital presentation distinguishes a temporary legislative seat from the legal capital',()=>{
+  const berlin={role:'capital',name:'베를린',functions:[],fromDate:'1990-10-03',untilDateExclusive:'1999-09-07'};
+  const bonn={role:'temporary',name:'본',functions:['legislative'],fromDate:'1990-10-03',untilDateExclusive:'1999-09-07'};
+  const berlinLater={...berlin,functions:['legislative'],fromDate:'1999-09-07',untilDateExclusive:null};
+  const data={status:'documented',periods:[berlin,bonn,berlinLater]};
+  const before=capitalPresentation(data,'1999-08'),after=capitalPresentation(data,'1999-09');
+  assert.deepEqual(before.current,[{label:'수도',value:'베를린'},{label:'의회 소재지',value:'본'}]);
+  assert.deepEqual(after.current,[{label:'수도 (입법)',value:'베를린'}]);
+  assert.deepEqual(after.history,[]);
+  assert.deepEqual(capitalPresentation({...data,periods:[{...bonn,functions:[]}]},'1999-08').current,
+    [{label:'임시수도',value:'본'}]);
+});
+
 test('capital history shows only continuous and unambiguous transfers between different cities',()=>{
   const capital=(name,dates,extra={})=>({role:'capital',name,functions:[],...dates,...extra});
   const show=periods=>capitalPresentation({status:'documented',periods},'2002-12').history;

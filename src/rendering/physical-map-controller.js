@@ -5,7 +5,7 @@ import { resolvePhysicalWaterObjects, hiddenBuiltinLakeIds, physicalWaterContext
 
 // Runtime coordinator: the data layer owns source reads and the C++ owner
 // owns admitted identities; this rendering layer owns visual preparation.
-export function createPhysicalResources({ buildMeta, capabilities = {builtinHydro:true, eagerBuiltinHydro:true} } = {}) {
+export function createPhysicalResources({ buildMeta, capabilities = {builtinHydro:true, eagerBuiltinHydro:true}, onHydroManifest } = {}) {
   // The default Viewer retains hydro decoding for lakes.
   const projectHydro = buildMeta?.mapProject?mapProjectResourcePath(buildMeta.mapProject,'lakes'):null;
   let dependencies;
@@ -21,6 +21,7 @@ export function createPhysicalResources({ buildMeta, capabilities = {builtinHydr
     if (!['builtin','project','new'].includes(source))throw new TypeError('Unknown active map source');
     hydroService?.cancel();
     activeSource = source==='builtin'?'builtin':'project';
+    if (activeSource!=='builtin') onHydroManifest?.(null);
     projectSourceEpoch++;
     physicalSelection = null; builtinTimelineView = null;
   }
@@ -155,6 +156,7 @@ export function createPhysicalResources({ buildMeta, capabilities = {builtinHydr
         if (!isCurrent())return false;
         await admitHydroFeatures();
         if (!isCurrent())return false;
+        onHydroManifest?.(manifest);
         physicalLoadState = Object.freeze({...physicalLoadState, hydroWorker: 'ready', hydro: 'ready'});
         (0, dependencies.layerPresentation.invalidateObjectPresentation)();
         dependencies.domains.objectSearchController?.render();

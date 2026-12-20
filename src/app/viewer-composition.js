@@ -6,6 +6,7 @@ import { createBrowserProjectStorage, createViewerViewStorage } from '../data/br
 import { getViewerNotifications } from '../ui/notification-presentation.js';
 import { createApplicationLifecycle } from './application-lifecycle.js';
 import { createPreferencePresentation } from '../ui/preference-presentation.js';
+import { presentReviewedHydroCredit } from '../ui/hydro-credit.js';
 import { createMapOwners } from './map-owner-composition.js';
 import { createDiagnosticLog, isRecoverableLoadError } from '../runtime/reliability-core.js';
 import { createNavigationBindings } from '../ui/navigation-bindings.js';
@@ -80,7 +81,9 @@ export async function composeViewer({ meta }) {
       .catch (error => report(error,'보기 설정을 저장하지 못했습니다.','PL-WORKSPACE-WRITE-001'));
     syncStatus();
   };
-  const owners = createMapOwners({buildMeta:runtimeContext.meta, onViewingChange:persistViewing, resolveVisibilityGroup:ref => map.objectQuery.layerGroupForObjectRef(ref), isObjectVisible:(group, id) => map.objectQuery.objectRefVisible(map.objectQuery.layerItemObjectRef(group, id)), closeActiveOverlay:() => surfaces.closeMobileSheets()});
+  const owners = createMapOwners({buildMeta:runtimeContext.meta, onViewingChange:persistViewing,
+    onHydroManifest:manifest => presentReviewedHydroCredit(get('viewerHydroCredit'),manifest),
+    resolveVisibilityGroup:ref => map.objectQuery.layerGroupForObjectRef(ref), isObjectVisible:(group, id) => map.objectQuery.objectRefVisible(map.objectQuery.layerItemObjectRef(group, id)), closeActiveOverlay:() => surfaces.closeMobileSheets()});
   const surfaces = owners.workspaceSurfaces;
   const selectController = createSelectController({document, window}); selectController.enhanceAll();
   const notifications = getViewerNotifications(document);

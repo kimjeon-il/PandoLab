@@ -32,3 +32,23 @@ test('lake display zoom weighs both surface area and effective width',()=>{
  assert.equal(hydroLakeDisplayMinZoom(1247,5),5,'a narrow lake waits for the finest existing stage');
  assert.equal(hydroLakeDisplayMinZoom(20,2),5,'small lakes retain their finest-stage display');
 });
+
+test('reviewed IGN hydro credit displays and clears the official license link',async()=>{
+ const {presentReviewedHydroCredit}=await import('../../../src/ui/hydro-credit.js');
+ const license='https://www.ign.es/resources/licencia/Condiciones_licenciaUso_IGN.pdf';
+ const url='https://api-features.idee.es/collections/standingwater/items/ES030HYSWTS0000000924086?f=json';
+ const link={hidden:true,textContent:'',removeAttribute(attribute){delete this[attribute];}};
+ const valid={sources:{reviewedIgnStandingWater:{lakes:[{source:{license,url}}]}}};
+ const unrelated={sources:{reviewedIgnStandingWater:{lakes:[{source:{license,url:'https://example.com/other-source'}}]}}};
+ const missingLicense={sources:{reviewedIgnStandingWater:{lakes:[{source:{url}}]}}};
+ for(const absent of [undefined,{},unrelated,missingLicense,null]){
+  presentReviewedHydroCredit(link,valid);
+  assert.equal(link.hidden,false);
+  assert.match(link.textContent,/Obra derivada de IGR-HI v0 2019 CC-BY 4\.0 Instituto Geográfico Nacional de España/);
+  assert.equal(link.href,license);
+  presentReviewedHydroCredit(link,absent);
+  assert.equal(link.hidden,true);
+  assert.equal(link.textContent,'');
+  assert.equal(link.href,undefined);
+ }
+});

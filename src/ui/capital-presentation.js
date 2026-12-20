@@ -6,6 +6,8 @@ const titles = {capital:'수도', joint:'공동 수도', secondary:'부수도', 
 const functions = {administrative:'행정', legislative:'입법', judicial:'사법', royal:'왕실', constitutional:'헌법상'};
 
 function roleName(period) {
+  if (period.role === 'temporary' && period.functions.length === 1
+      && period.functions[0] === 'legislative') return '의회 소재지';
   const duties = period.functions.map(key => functions[key]);
   return titles[period.role] + (duties.length ? ' (' + duties.join('·') + ')' : '');
 }

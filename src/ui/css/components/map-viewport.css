@@ -23,6 +23,23 @@
   height: 100%;
 }
 
+.viewer-hydro-credit:not([hidden]) {
+  display: block;
+  position: absolute;
+  inset-inline-start: 8px;
+  inset-block-end: calc(var(--viewer-time-height, 40px) + 22px + env(safe-area-inset-bottom, 0px));
+  z-index: 4;
+  box-sizing: border-box;
+  max-inline-size: min(34rem, calc(100% - 16px));
+  padding: 4px 8px;
+  border-radius: 4px;
+  color: var(--viewer-ink, #171717);
+  background: var(--viewer-solid, #fff);
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .map-overlay-layer {
   position: absolute;
   inset: 0;
