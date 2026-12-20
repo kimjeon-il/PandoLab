@@ -269,6 +269,38 @@ test('work edition publication resumes and connects only the Viewer data pin',t=
  assert.equal(git(f.root,'ls-remote','origin','refs/heads/main').split(/\s/)[0],viewerBefore);
 });
 
+test('work edition connects an already published compact review archive',t=>{
+ const path='assets/data/selected/input.bin';
+ const f=fixture(t,{[path]:'old map'});
+ const dataRemote=join(f.base,'data.git'),viewerRemote=join(f.base,'viewer.git');
+ for(const [root,remote] of [[f.data,dataRemote],[f.root,viewerRemote]]){
+  git(f.base,'init','--bare','-q',remote);
+  git(root,'remote','add','origin',remote);
+  git(root,'push','-q','origin','main','main:refs/heads/work/active');
+ }
+ git(f.data,'switch','-qc','review-edition');
+ const candidate=archive(f.data,{[path]:'reviewed border'}).revision;
+ git(f.data,'push','-q','origin',candidate+':refs/heads/work/active');
+ git(f.data,'switch','-q','main');
+ git(f.root,'switch','-qc','work/active');
+ const verified=[];
+ const result=publishLibraryRuntime({root:f.root,branch:'work/active',prefixes:[path],
+  expectedRemote:f.revision,sourceRevision:candidate,connectViewer:true,
+  verifyRemote:({revision,resources})=>{
+   assert.equal(revision,candidate);
+   for(const {path,oid,bytes} of resources){
+    const stored=execFileSync('git',['--git-dir='+dataRemote,'show',candidate+':'+path]);
+    assert.equal(stored.length,bytes);
+    assert.equal(execFileSync('git',['hash-object','--stdin'],{input:stored,encoding:'utf8'}).trim(),oid);
+    verified.push(path);
+   }
+  }});
+ assert.equal(result.revision,candidate);
+ assert.equal(JSON.parse(read(f.root,'config/library-data.json')).revision,candidate);
+ assert.deepEqual(verified.sort(),['archive/index.json',path]);
+ assert.equal(git(f.root,'show','--format=','--name-only',result.viewerRevision),'config/library-data.json');
+});
+
 test('branch preparation changes only verified mounts and preserves the previous private edition',t=>{
  const f=fixture(t),path='assets/data/selected/input.bin';
  git(f.root,'switch','-qc','work/maplibre');

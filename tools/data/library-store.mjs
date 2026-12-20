@@ -1078,9 +1078,20 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
      resources.set(path,oid);sizes.set(path,size);
     }
    }
-   const bytes=Buffer.from(JSON.stringify({...baseline,sourceRevision:candidate.sourceRevision,files},null,2)+'\n');
-   resources.set('archive/index.json',run(['hash-object','-w','--stdin'],bytes));
-   sizes.set('archive/index.json',bytes.length);
+   const assembledArchive={...baseline,sourceRevision:candidate.sourceRevision,files};
+   if(candidate.sourceRevision===undefined)delete assembledArchive.sourceRevision;
+   if(dataStart===source&&dataStart!==baselineRevision&&isDeepStrictEqual(assembledArchive,candidate)){
+    // A review can publish the same archive entries with compact JSON. Use
+    // the immutable remote archive bytes on retry; the complete tree still
+    // has to match after the selected data resources are reconstructed.
+    const oid=run(['rev-parse',source+':archive/index.json']);
+    resources.set('archive/index.json',oid);
+    sizes.set('archive/index.json',Number(run(['cat-file','-s',oid])));
+   }else{
+    const bytes=Buffer.from(JSON.stringify(assembledArchive,null,2)+'\n');
+    resources.set('archive/index.json',run(['hash-object','-w','--stdin'],bytes));
+    sizes.set('archive/index.json',bytes.length);
+   }
    // A removed transfer may share its underlying bytes with another edition
    // entry. Only unlink direct or content-addressed data with no consumer.
    const retired=new Set();
