@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {deflateSync} from 'node:zlib';
 import {adjudicate} from '../../../tools/data/face-decisions.mjs';
 import {sharedBorderDecisions,researchHolds} from '../../../tools/data/shared-border-decisions.mjs';
+import {workbenchDecisions} from '../../../tools/data/workbench-decisions.mjs';
 import {caspianCorrection,correctCaspian} from '../../../tools/data/lsib-caspian.mjs';
 import {createHistoryShapeInspection} from '../../../src/document/history-shape-inspection.js';
 
@@ -21,6 +22,22 @@ test('LSIB substitution matches both preimages in opposite directions and reject
 });
 
 const from='1916-11-05',to='1918-10-30';
+
+test('dated workbench decisions retain contradictory intervals and reject stale, duplicate or unrelated claims',()=>{
+  const data=borderFixture();
+  const checks=['1916-11-04',from,'1918-10-31'].map(day=>({day,
+    hashes:{A:'a'.repeat(64),B:'b'.repeat(64)},shares:{A:1,B:0}}));
+  checks[1].shares.A=0;
+  const item={face:1,from,to,checks,owner:'A',basis:'Temporal comparison'};
+  const apply=(items,revision='pin')=>workbenchDecisions(data,'pin',{items,revision});
+  assert.equal(apply([item])[0].reason,'period-continuity');
+  checks[2].shares.B=1;
+  assert.equal(apply([item])[0].reason,'period-inference');
+  assert.throws(()=>apply([item],'old'));
+  assert.throws(()=>apply([item,item]));
+  assert.throws(()=>apply([{...item,owner:'C'}]));
+  assert.throws(()=>apply([{...item,checks:checks.slice(0,2)}]));
+});
 
 function borderFixture(reason='unresolved'){
   const row={from,to,face:1,ids:[],claims:['A','B'],reason};

@@ -24,7 +24,7 @@ const index=show(dir+'index.json');
 const rows=index.readIndex.records.geometryBindings;
 const legacy=rows.filter(r=>!r.geometryRef.id.startsWith('territorial-face:'));
 const inventory={base,remaining:legacy.length,owners:new Set(legacy.map(r=>r.objectRef.id)).size,converted:rows.length-legacy.length};
-if(action==='align-borders'){
+if(action==='align-borders'||action==='review-borders'){
   if(ids.length)throw Error('Alignment uses the pinned decision ledger');
   const {sharedBorderDecisions}=await import('./shared-border-decisions.mjs');
   const {prepareFaceEdition}=await import('./library-store.mjs');
@@ -33,7 +33,9 @@ if(action==='align-borders'){
     .filter(([p])=>p.startsWith(worldFaceRoot))),base,{fetch:true});
   const data=readGlobeFaces(p=>files.get(p),worldFaceRoot);
   const manifest=JSON.parse(files.get(worldFaceRoot+'manifest.json'));
-  const decisions=sharedBorderDecisions(data,base);
+  const decisions=action==='review-borders'
+    ?(await import('./workbench-decisions.mjs')).workbenchDecisions(data,base,JSON.parse(readFileSync(0,'utf8')))
+    :sharedBorderDecisions(data,base);
   const key=(id,from)=>id+':'+from;
   const changes=new Map(decisions.map(d=>[key(d.face,d.from),d]));
   if(!changes.size){
