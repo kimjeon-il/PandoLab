@@ -157,6 +157,11 @@ water polygons including lakes**, read and follow
 Apply its [fixed WGS 84 display geometry rule](docs/policies/gis.md#표시용-폴리곤의-경위도-고정과-재사용)
 across all zoom levels and rendering LODs.
 
+- For early nineteenth-century and older work, start with regional scholarly
+  reconstructions and dated historical GIS. Follow the regional comparison,
+  source independence and face reuse rules in the GIS policy. A contemporary
+  map is optional. Verify effective dates independently of snapshot dates.
+
 - Prioritize macro territorial history: state formation, dissolution, division,
   merger and major territorial gains/losses. Verify the dates and ownership of
   the selected events.
