@@ -182,6 +182,7 @@ export function createViewerHistoryShapes({document,window,scroller,source,meta,
             notes.append(element('summary','',pending?'귀속 미확정 구간 포함':'공유 경계 판정 기록'));
             for(const r of period.reviews){
               const reason={'shared-precision':'공유 경계 정밀도 보정','precision-tie':'경계 좌표 판정 보류',
+                'modern-border':'현대 국경과 일치하는 공유 경계 적용',
                 occupation:'군정청 실효 지배 · 폴란드 귀속 기록 유지',unresolved:'귀속 근거 부족'}[r.reason];
               const range=(period.validFrom&&period.validFrom>r.from?period.validFrom:r.from)+' ~ '+
                 (period.validTo&&period.validTo<r.to?period.validTo:r.to);

@@ -119,10 +119,6 @@ export function buildFaceCatalog(data,read){
       if(ref.id.startsWith(prefix)&&!timeline.some(p=>p.ref.id===ref.id&&p.from<=startDay(row.validFrom)&&p.to>=(row.validTo??lastDay)))
         throw Error('Stale territorial face interval '+entry.entityId);
     }
-    if(JSON.stringify(updated)===JSON.stringify(bindings)&&JSON.stringify(sources)===JSON.stringify(descriptor.sourceBindings)
-      &&JSON.stringify([...refs.values()])===JSON.stringify(descriptor.geometryRefs))continue;
-    descriptor.timelineRecords.geometryBindings=updated;
-    descriptor.sourceBindings=sources;
     const reviews=new Map();
     for(const batch of data.decisions?.batches??[])for(const {from,to,claims,ids,reason} of batch.decisions){
       if(!claims.includes(entry.entityId))continue;
@@ -130,6 +126,11 @@ export function buildFaceCatalog(data,read){
       if(!reviews.has(group))reviews.set(group,{from,to,claims,ids,reason,count:0});
       reviews.get(group).count++;
     }
+    if(JSON.stringify(updated)===JSON.stringify(bindings)&&JSON.stringify(sources)===JSON.stringify(descriptor.sourceBindings)
+      &&JSON.stringify([...refs.values()])===JSON.stringify(descriptor.geometryRefs)
+      &&JSON.stringify([...reviews.values()])===JSON.stringify(descriptor.identity.properties.metadata?.territorialReviews??[]))continue;
+    descriptor.timelineRecords.geometryBindings=updated;
+    descriptor.sourceBindings=sources;
     if(reviews.size){
       const metadata=descriptor.identity.properties.metadata??={};
       metadata.territorialReviews=[...reviews.values()];

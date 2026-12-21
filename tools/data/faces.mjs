@@ -24,6 +24,51 @@ const index=show(dir+'index.json');
 const rows=index.readIndex.records.geometryBindings;
 const legacy=rows.filter(r=>!r.geometryRef.id.startsWith('territorial-face:'));
 const inventory={base,remaining:legacy.length,owners:new Set(legacy.map(r=>r.objectRef.id)).size,converted:rows.length-legacy.length};
+if(action==='align-borders'){
+  if(ids.length)throw Error('Alignment uses the pinned decision ledger');
+  const {sharedBorderDecisions}=await import('./shared-border-decisions.mjs');
+  const {prepareFaceEdition}=await import('./library-store.mjs');
+  const archive=show('archive/index.json').files;
+  const files=decodeArchiveEntries(shared,new Map(Object.entries(archive)
+    .filter(([p])=>p.startsWith(worldFaceRoot))),base,{fetch:true});
+  const data=readGlobeFaces(p=>files.get(p),worldFaceRoot);
+  const manifest=JSON.parse(files.get(worldFaceRoot+'manifest.json'));
+  const decisions=sharedBorderDecisions(data,base);
+  const key=(id,from)=>id+':'+from;
+  const changes=new Map(decisions.map(d=>[key(d.face,d.from),d]));
+  if(!changes.size){
+    console.log({base,unchanged:true});
+    process.exit(0);
+  }
+  if(data.unified)throw Error('Expected the pinned world ownership journal');
+  const write=(name,value)=>{
+    const bytes=Buffer.from(JSON.stringify(value));
+    files.set(worldFaceRoot+name,bytes);
+    return createHash('sha256').update(bytes).digest('hex');
+  };
+  for(const batch of data.decisions.batches)
+    batch.decisions=batch.decisions.map(d=>changes.get(key(d.face,d.from))??d);
+  manifest.decisions=write('decisions.json',data.decisions);
+  for(const chunk of manifest.chunks.owner){
+    const entries=JSON.parse(files.get(worldFaceRoot+chunk.file));
+    let dirty=false;
+    for(const row of entries){
+      const decision=changes.get(key(row[0],row[1]));
+      if(!decision)continue;
+      if(row[2]!==decision.to||JSON.parse(row[3]).length)throw Error('Stale face decision');
+      row[3]=JSON.stringify(decision.ids);
+      dirty=true;
+    }
+    if(dirty)chunk.sha256=write(chunk.file,entries);
+  }
+  const receipt=[base,manifest.chunks,manifest.decisions,manifest.shared];
+  manifest.approvals.push(createHash('sha256').update(JSON.stringify(receipt)).digest('hex'));
+  manifest.generation=manifest.approvals.length;
+  write('manifest.json',manifest);
+  const result=await prepareFaceEdition({base,files});
+  console.log({base,candidate:result.revision,changes:changes.size});
+  process.exit(0);
+}
 if(action==='unify'){
   if(ids.length||legacy.length)throw Error('Unification requires a complete territorial face catalog');
   const {encodeFaceTopology}=await import('./face-topology.mjs');
