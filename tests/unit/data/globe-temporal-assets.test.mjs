@@ -865,3 +865,19 @@ test('dated built-in lake visibility reaches packed globe meshes without changin
   const endedHistory=JSON.parse(gunzipSync(afterEnd.assets.get(afterEnd.preview.historyCatalog.url)));
   assert.ok(endedHistory.historyTimeline.some(([date])=>date==='2023-06'));
 });
+
+test('coast partition preserves both sides of nearly coincident outline vertices',async()=>{
+  const {createGlobeCoasts}=await import('../../../scripts/lib/globe-coast.mjs');
+  const ring=[[42,49.96],[37.87043517812006,49.98911668318368],
+    [38.484243183074526,49.9728922427419],[38.48373221742452,49.97398359845338],
+    [38.483732217424524,49.973983598453366],[38.605445217336126,49.9757907269163],[42,49.96]];
+  const original=structuredClone(ring),cut=40.3141595;
+  const results=createGlobeCoasts()(null,[{id:'test-outline',asset:{contentSha256:'test-outline'},
+    geometry:{type:'Polygon',coordinates:[ring]}}],(_id,segments)=>segments);
+  const segments=[...results.values()].flat();
+  assert.deepEqual(ring,original);
+  assert.equal(results.size,2);
+  assert.ok(segments.some(segment=>segment.some(([x])=>x<cut-1)));
+  assert.ok(segments.some(segment=>segment.some(([x])=>x>cut+1)));
+  assert.ok(!segments.some(([a,b])=>[a,b].every(([x])=>Math.abs(x-cut)<1e-9)));
+});

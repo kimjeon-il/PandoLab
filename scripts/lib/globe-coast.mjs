@@ -117,7 +117,30 @@ function partition(polygon,add) {
   const box=(w,s,e,n)=>[[[[w,s],[e,s],[e,n],[w,n],[w,s]]]];
   const halves=vertical?[box(-181,-91,at,91),box(at,-91,181,91)]:
     [box(-181,-91,181,at),box(-181,at,181,91)];
-  for(const half of halves)for(const part of clip('intersection',[polygon],half))partition(part,add);
+  let split;
+  const splitBoth=source=>halves.map(half=>clip('intersection',[source],half));
+  try{split=splitBoth(polygon);}
+  catch(error){
+    if(error.code!=='PL-GEOMETRY-CALCULATION'||error.message!=='Unable to complete output ring')throw error;
+    // Some canonical rational vertices coincide to floating-point precision.
+    // Omit only zero-length display edges for both halves of this cut.
+    // Keep all other vertices, the source ring, and the seam itself unchanged.
+    const same=(a,b)=>Math.abs(a[0]-b[0])<=1e-12&&Math.abs(a[1]-b[1])<=1e-12;
+    let removed=false;
+    const stable=polygon.map(ring=>{
+      const vertices=[];
+      for(let i=0;i<ring.length-1;i++){
+        if(vertices.length&&same(vertices.at(-1),ring[i]))removed=true;
+        else vertices.push(ring[i]);
+      }
+      if(vertices.length>1&&same(vertices[0],vertices.at(-1))){vertices.pop();removed=true;}
+      if(vertices.length<3)throw error;
+      return [...vertices,vertices[0]];
+    });
+    if(!removed)throw error;
+    split=splitBoth(stable);
+  }
+  for(const parts of split)for(const part of parts)partition(part,add);
 }
 
 // A planar union drops collinear vertices. They still control the shape
