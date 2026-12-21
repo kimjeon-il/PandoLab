@@ -1,4 +1,5 @@
 import { trackPending } from '../runtime/async-request.js';
+import {outlineCoordinates} from '../geometry/face-outline.js';
 import { createStoredAssetLoader } from './stored-asset-loader.js';
 import { createBuiltinProjectSetup } from '../document/project-setup.js';
 import { normalizeTemporalInterval } from '../document/temporal.js';
@@ -12,7 +13,7 @@ export { selectBuiltinCountries, assembleBuiltinWorld, resolveBuiltinWorldGeomet
 
 // The verified country catalog provides source coverage. The project retains
 // every original temporal interval; C++ owns month-end selection.
-export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevision, selection, assetRoot, fetchFn = globalThis.fetch, cacheStorage = globalThis.caches}) {
+export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevision, selection, assetRoot, historyBounds, fetchFn = globalThis.fetch, cacheStorage = globalThis.caches}) {
   if (!manifestUrl||!manifestSpec?.sha256||!dataRevision)throw new Error('Builtin country catalog integrity metadata is required');
   const base = new URL(manifestUrl, globalThis.location?.href), parse = bytes => JSON.parse(new TextDecoder().decode(bytes));
   const assetOptions = {dataRevision, fetchFn, cacheStorage, resolveUrl:spec => new URL(spec.url, base).href};
@@ -20,7 +21,7 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
   // unchanged files must survive a newer catalog/data revision without refetching.
   const catalogs = createStoredAssetLoader(assetOptions);
   const assets = createStoredAssetLoader({...assetOptions, cachePolicy:'immutable'});
-  let indexPromise, readMetadata, geometryAssetsByRef;
+  let indexPromise, readMetadata, geometryAssetsByRef, outlines;
   const geometries = new Map(), pending = new Map();
   const arcPacks = new Map(), pendingArcPacks = new Map();
   let retainedArcBytes = 0;
@@ -65,7 +66,7 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
     return indexPromise;
   }
   async function loadGeometry(asset) {
-    const key = asset.file;
+    const key = asset.topology?asset.id:asset.file;
     if (geometries.has(key)) {const value=geometries.get(key);geometries.delete(key);geometries.set(key,value);return value;}
     const existing = pending.get(key);
     if (existing)return existing;
@@ -74,6 +75,22 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
     return trackPending(pending, key, reading);
   }
   async function readGeometry(asset) {
+    if(asset.topology){
+      if(!historyBounds?.url)throw Error('Missing signed territorial outlines');
+      outlines??=assets.loadAsset({...historyBounds,url:new URL(historyBounds.url,assetRoot).href},
+        'history-inspection','geometry-bounds','역사 형상 범위',parse).then(({value})=>{
+        const refs=new Map();
+        for(const [key,revision] of Object.entries(value.bindings)){
+          const [,id]=JSON.parse(key);
+          refs.set(id,value.outlines[revision]);
+        }
+        return {refs,arcs:value.arcs};
+      }).catch(error=>{outlines=null;throw error;});
+      const {refs,arcs}=await outlines;
+      if(!refs.has(asset.id))throw Error('Missing topology binding '+asset.id);
+      const coordinates=outlineCoordinates(refs.get(asset.id),arcs);
+      return decodeGeometryContent(new TextEncoder().encode(JSON.stringify({type:asset.type,coordinates})),asset);
+    }
     const [transport,...dependencies] = builtinGeometryFiles(asset);
     const packs = await Promise.all(dependencies.map(loadArcPack));
     const {value} = await limitedRead(() => assets.loadAsset({...transport, url:transport.file},

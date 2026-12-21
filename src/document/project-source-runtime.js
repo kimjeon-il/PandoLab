@@ -68,6 +68,7 @@ export function createProjectSourceRuntime({buildMeta, projectDomain, baseDatase
       const assetRoot = new URL('../../../', import.meta.url);
       builtinWorldLoader = createBuiltinWorldLoader({
         selection:meta.mapProject?.resources.territorial.selection,
+        historyBounds:meta.historyBounds,
         manifestUrl:new URL(selected, assetRoot).href,
         manifestSpec:spec, dataRevision:meta.dataRevision, assetRoot,
       });

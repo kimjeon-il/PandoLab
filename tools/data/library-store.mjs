@@ -656,10 +656,21 @@ export async function prepareFaceEdition({base,files,root=defaultRoot}){
 }
 const builtinIndexPath=builtinDirectory+'index.json';
 
+// Old editions could leave content-addressed blobs outside archive/index.json.
+// Retire only the generated namespaces when switching both face roots at once.
+function retiredFaceFiles(shared,base,removed,protectedPaths){
+  if(!removed.has(builtinDirectory+'faces/soviet-union/manifest.json'))return [];
+  const roots=['boundary-arcs','geometry-recipes','geometries'].map(name=>builtinDirectory+name+'/');
+  const paths=git(shared,['ls-tree','-r','--name-only',base,...roots]).split(/\r?\n/);
+  return paths.filter(p=>roots.some(root=>p.startsWith(root))&&!removed.has(p)&&!protectedPaths.has(p)
+    &&/\/sha256-[0-9a-f]{64}\.(?:json|bin)\.gz$/.test(p));
+}
+
 export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map()}){
   validateExpectedLibraryRevision(base);
   const {readGlobeFaces}=await import('../../scripts/lib/globe-territorial-faces.mjs');
   const {buildFaceCatalog}=await import('./face-catalog.mjs');
+  const {topologyCatalog}=await import('./topology-catalog.mjs');
   return withReviewPreparationLock(root,()=>storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
     sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
     removalReceipts,prepare:(read,readMany)=>{
@@ -676,7 +687,7 @@ export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(
         ...world?index.geometryAssets.filter(a=>current.has(a.id)).flatMap(builtinGeometryFiles):[]];
       const batch=readMany([...new Set(specs.map(s=>builtinDirectory+s.file))]);
       batch.set(builtinIndexPath,bytes);
-      const result=buildFaceCatalog(data,file=>batch.get(builtinDirectory+file)??read(builtinDirectory+file));
+      const result=(data.unified?topologyCatalog:buildFaceCatalog)(data,file=>batch.get(builtinDirectory+file)??read(builtinDirectory+file));
       for(const [file,bytes] of result.files)changed.set(builtinDirectory+file,bytes);
       for(const spec of result.removed){
         const path=builtinDirectory+spec.file;
@@ -962,6 +973,7 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       put('archive/index.json',Buffer.from(JSON.stringify(archived)+'\n'));
       flushBlobs();
       const removedDirect=[...removalReceipts.keys()].filter(path=>baseline.files[path].stored===path&&!protectedPaths.has(path));
+      removedDirect.push(...retiredFaceFiles(shared,baselineRevision,removalReceipts,protectedPaths));
       const removals=removedDirect.map(path=>`0 ${'0'.repeat(40)}\t${path}\0`);
       run(['update-index','-z','--index-info'],removals.concat([...objects].map(([p,oid])=>`100644 ${oid}\t${p}\0`)).join(''));
       // Review starts from the remote tree in a partial clone. Unchanged
@@ -1130,7 +1142,13 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
   // Main publication uses a scratch index and a receipt with the original tree.
   // Filter tracked edits here. Thousands of individual asset paths can exceed
   // the Windows process command line limit before Git checks the first one.
-  const included=path=>prefixes.some(prefix=>path===prefix||path.startsWith(prefix+'/'));
+  const selectedPaths=new Set(prefixes);
+  const included=path=>{
+    for(let end=path.length;end>0;end=path.lastIndexOf('/',end-1)){
+      if(selectedPaths.has(path.slice(0,end)))return true;
+    }
+    return false;
+  };
   if(git(shared,['branch','--show-current'])!=='main'
    ||(!workPublication&&(git(shared,['diff','--cached','--name-only','--'])
     ||git(shared,['diff','--name-only','--no-renames','-z','--','archive/index.json','assets/data'])
@@ -1224,6 +1242,9 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
    // A removed transfer may share its underlying bytes with another edition
    // entry. Only unlink direct or content-addressed data with no consumer.
    const retired=new Set();
+   for(const path of retiredFaceFiles(shared,baselineRevision,new Set(removed),protectedPaths)){
+     if(!stored.has(path))retired.add(path);
+   }
    for(const path of removed){
     const entry=baseline.files[path];
     if(entry.stored!==path&&(entry.encoding==='gzip-chunks'||entry.stored!==libraryStoragePath(path,entry)))continue;

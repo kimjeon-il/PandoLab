@@ -24,6 +24,47 @@ const index=show(dir+'index.json');
 const rows=index.readIndex.records.geometryBindings;
 const legacy=rows.filter(r=>!r.geometryRef.id.startsWith('territorial-face:'));
 const inventory={base,remaining:legacy.length,owners:new Set(legacy.map(r=>r.objectRef.id)).size,converted:rows.length-legacy.length};
+if(action==='unify'){
+  if(ids.length||legacy.length)throw Error('Unification requires a complete territorial face catalog');
+  const {encodeFaceTopology}=await import('./face-topology.mjs');
+  const {prepareFaceCatalog}=await import('./library-store.mjs');
+  const {isDeepStrictEqual}=await import('node:util');
+  const archive=show('archive/index.json').files;
+  const sources=[sovietFaceRoot,worldFaceRoot];
+  const prior=decodeArchiveEntries(shared,new Map(Object.entries(archive)
+    .filter(([p])=>sources.some(root=>p.startsWith(root)))),base,{fetch:true});
+  if(JSON.parse(prior.get(worldFaceRoot+'manifest.json')).schemaVersion===2){
+    console.log({base,unchanged:true});
+    process.exit(0);
+  }
+  const history={base,sources:sources.map(root=>{
+    const {generation,fingerprint,approvals}=JSON.parse(prior.get(root+'manifest.json'));
+    return {name:root.split('/').at(-2),generation,fingerprint,approvals};
+  })};
+  const data=readGlobeFaces(p=>prior.get(p),undefined,true);
+  const {files,stats}=encodeFaceTopology(data,history);
+  const next=readGlobeFaces(p=>files.get(p),worldFaceRoot);
+  if(!isDeepStrictEqual(next.owners,data.owners)||!isDeepStrictEqual(next.periods,data.periods)||
+     !isDeepStrictEqual(next.decisions,data.decisions)||next.arcs.size!==data.arcs.size)
+    throw Error('Territorial ownership changed during unification');
+  for(const [id,{left,right}] of data.arcs){
+    const a=next.arcs.get(id);
+    if(a?.left!==left||a.right!==right)throw Error('Changed territorial adjacency '+id);
+    for(const day of [undefined,...(data.alternates.get(id)??[]).map(v=>v.from)]){
+      const points=source=>JSON.stringify(source.arcPath(id,day).map(p=>p.raw));
+      if(points(next)!==points(data))throw Error('Changed territorial coordinates '+id);
+    }
+  }
+  const removalReceipts=new Map();
+  for(const [path,entry] of Object.entries(archive)){
+    if(prior.has(path)&&!files.has(path)||path.startsWith(dir)&&
+       /^(geometries|geometry-recipes|boundary-arcs)\//.test(path.slice(dir.length)))
+      removalReceipts.set(path,{path,sha256:entry.sha256});
+  }
+  const result=await prepareFaceCatalog({base,changed:files,removalReceipts});
+  console.log({base,candidate:result.revision,...stats});
+  process.exit(0);
+}
 if(action==='decisions'){
   const files=show('archive/index.json').files;
   const read=file=>{

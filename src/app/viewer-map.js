@@ -287,7 +287,7 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
       await update();
     },
     ready:initialized,
-    historyGeometry: {readIndex:projectSourceRuntime.readBuiltinGeometryIndex,loadGeometry:projectSourceRuntime.loadGeometryResources},
+    historyGeometry: {readIndex:projectSourceRuntime.readBuiltinGeometryIndex},
     cancelSearch:() => places().cancelSearch(), update, features:entityStore.snapshot, searchPlaces:query => labelOwner.searchPlaces(query), renderer,
     capitals:countryId => places().capitals(countryId),
     loadHydroData:physicalResources.loadHydroData,

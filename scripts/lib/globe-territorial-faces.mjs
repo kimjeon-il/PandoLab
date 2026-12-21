@@ -1,3 +1,4 @@
+import {decodeFaceTopology} from './globe-face-topology.mjs';
 import {createFaceOutlines} from './globe-face-outlines.mjs';
 import {sharedArcRuns} from './globe-shared-arcs.mjs';
 import {facePeriods,startDay,worldPrefix} from './globe-face-periods.mjs';
@@ -28,12 +29,14 @@ function coordinate(value){
   return Number(x<0n?-q:q)*2**-Number(scale);
 }
 
+function makePoint(pair){
+  if(!Array.isArray(pair)||pair.length!==2)throw Error('Invalid face point');
+  const point=pair.map(coordinate);
+  if(!(Math.abs(point[0])<=180&&Math.abs(point[1])<=90))throw Error('Invalid face coordinate');
+  return {raw:pair,xy:point};
+}
 function pathOf(data){
-  return JSON.parse(inflateSync(Buffer.from(data,'base64'))).map(pair=>{
-    const point=pair.map(coordinate);
-    if(!(Math.abs(point[0])<=180&&Math.abs(point[1])<=90))throw Error('Invalid face coordinate');
-    return {raw:pair,xy:point};
-  });
+  return JSON.parse(inflateSync(Buffer.from(data,'base64'))).map(makePoint);
 }
 
 // Report faces where every triangle has coincident encoded vertices.
@@ -60,7 +63,8 @@ export const needsWorldFaces=rows=>rows.some(r=>r.geometryRef.id.startsWith(worl
 export function readGlobeFaces(read,root=sovietFaceRoot,world=false){
   const worldFaces=new Set();
   const manifest=JSON.parse(read(root+'manifest.json'));
-  if(manifest.schemaVersion!==1)throw Error('Unsupported territorial face edition');
+  const unified=manifest.schemaVersion===2&&manifest.parent==='world';
+  if(!unified&&manifest.schemaVersion!==1)throw Error('Unsupported territorial face edition');
   function file(name,hash){
     const bytes=read(root+name);
     if(sha(bytes)!==hash)throw Error('Face content mismatch: '+name);
@@ -88,14 +92,22 @@ export function readGlobeFaces(read,root=sovietFaceRoot,world=false){
   }
   const extension=world?readGlobeFaces(read,worldFaceRoot):null;
   const owners=new Map(),arcs=new Map(),sides=new Map(),alternates=new Map();
-  const periods=manifest.chunks.period?[...rows('period')]:[];
+  const topology=unified?decodeFaceTopology(localRows,makePoint):null;
+  const decoded=new Map(),features=new Map();
+  function content(raw,id){
+    if(!topology)return raw;
+    const {hash,result}=topology.path(raw,id);
+    decoded.set(hash,result);
+    return hash;
+  }
+  const periods=manifest.periods?file('periods.json',manifest.periods):manifest.chunks.period?[...rows('period')]:[];
   for(const [face,from,to,ids] of rows('owner')){
     if(!owners.has(face))owners.set(face,[]);
-    owners.get(face).push({from,to,ids:JSON.parse(ids)});
+    owners.get(face).push({from,to,ids:unified?ids:JSON.parse(ids)});
   }
   for(const [id,left,right,data] of rows('arc')){
     if(arcs.has(id))throw Error('Duplicate territorial arc '+id);
-    arcs.set(id,{left,right,data});
+    arcs.set(id,{left,right,data:content(data,id)});
     for(const face of [left,right]){
       if(!owners.has(face))continue;
       if(!sides.has(face))sides.set(face,[]);
@@ -106,10 +118,9 @@ export function readGlobeFaces(read,root=sovietFaceRoot,world=false){
     if(!arcs.has(id)||from>to||alternates.get(id)?.some(v=>v.from<=to&&from<=v.to))
       throw Error('Invalid territorial arc variant '+id);
     if(!alternates.has(id))alternates.set(id,[]);
-    alternates.get(id).push({from,to,data});
+    alternates.get(id).push({from,to,data:content(data)});
   }
   if(extension)for(const [id,versions] of extension.alternates)alternates.set(id,versions);
-  const decoded=new Map(),features=new Map();
   for(const [face,history] of owners){
     if(!sides.has(face))throw Error('Missing territorial face '+face);
     history.sort((a,b)=>a.from.localeCompare(b.from));
@@ -171,8 +182,8 @@ export function readGlobeFaces(read,root=sovietFaceRoot,world=false){
     previous={rows,output};
     return output;
   }
-  const arcRevision=sha(JSON.stringify([manifest.chunks.arc,extension?.arcRevision]));
-  const shared=extension?.shared??(manifest.shared?file('shared.json',manifest.shared):null);
+  const arcRevision=sha(JSON.stringify(unified?manifest.chunks:[manifest.chunks.arc,extension?.arcRevision]));
+  const shared=topology?{links:topology.links,revision:arcRevision}:extension?.shared??(manifest.shared?file('shared.json',manifest.shared):null);
   const decisions=extension?.decisions??(manifest.decisions?file('decisions.json',manifest.decisions):null);
   if(decisions&&!extension){
     const reviewed=new Set();
@@ -187,7 +198,7 @@ export function readGlobeFaces(read,root=sovietFaceRoot,world=false){
     for(const [face,history] of owners)for(const row of history)
       if(!row.ids.length&&!reviewed.has(face+':'+row.from))throw Error('Unreviewed neutral face '+face);
   }
-  return {arcRevision,shared,decisions,caspian:manifest.caspian,combined:world,worldFaces:root===worldFaceRoot?new Set(owners.keys()):worldFaces,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
+  return {arcRevision,shared,decisions,caspian:manifest.caspian,unified,combined:unified||world,worldFaces:unified||root===worldFaceRoot?new Set(owners.keys()):worldFaces,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
     resolveFaceOwners,resolveEntityFaces};
 }
 
@@ -200,7 +211,7 @@ export function createFaceTiers(data,bindings,reuse){
     const key=globeTerritoryKey(objectRef.id,geometryRef);
     const from=startDay(validFrom),to=validTo??'9999-12-31';
     const active=periods.get(objectRef.id)?.filter(p=>p.from<=to&&p.to>=from)??[];
-    if(!active.length&&!geometryRef.id.startsWith('territorial-face:')&&objectRef.id!==data.parent)continue;
+    if(!data.unified&&!active.length&&!geometryRef.id.startsWith('territorial-face:')&&objectRef.id!==data.parent)continue;
     if(active.length!==1||active[0].ref.id!==geometryRef.id||geometryRef.version!==1||
        from<active[0].from||to>active[0].to)throw Error('Stale face catalog binding '+key+' '+from);
     lookup.set(key,{faces:active[0].faces,day:from});

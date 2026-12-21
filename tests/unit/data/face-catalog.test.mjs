@@ -5,6 +5,32 @@ import {assertFaceBindingsPreserved} from '../../../tools/data/builtin-country-b
 import {exactBoundaryPartition} from '../../../tools/data/face-parity.mjs';
 import {sharedArcRuns} from '../../../scripts/lib/globe-shared-arcs.mjs';
 import {createFaceOutlines} from '../../../scripts/lib/globe-face-outlines.mjs';
+import {encodeFaceTopology} from '../../../tools/data/face-topology.mjs';
+import {readGlobeFaces,worldFaceRoot} from '../../../scripts/lib/globe-territorial-faces.mjs';
+
+test('one vertex pool serves signed borders and dated rational variants',()=>{
+  const date='1970-01-01';
+  const data={
+    periods:[],owners:new Map([1,2].map(id=>[id,[{from:date,to:'9999-12-31',ids:['entity'+id]}]])),
+    arcs:new Map([[1,{left:1,right:0}],[2,{left:2,right:0}]]),
+    alternates:new Map([[2,[{from:date,to:date}]]]),
+    arcPath(id,day){
+      const points=id===1?[[0,0],[1,0],[2,0],[3,0]]:day===date?[[2,0],['3/2',1],[1,0]]:[[2,0],[1,0]];
+      return points.map(raw=>({raw,xy:raw}));
+    }
+  };
+  const {files,stats}=encodeFaceTopology(data,{});
+  assert.equal(stats.vertices,5);
+  assert.equal(stats.uses-stats.runs,1);
+  const read=()=>readGlobeFaces(p=>files.get(p),worldFaceRoot);
+  const restored=read();
+  assert.deepEqual(restored.owners,data.owners);
+  assert.deepEqual(restored.arcPath(2).map(p=>p.raw),[[2,0],[1,0]]);
+  assert.deepEqual(restored.arcPath(2,date)[1],{raw:['3/2',1],xy:[1.5,1]});
+  assert.deepEqual(restored.shared.links.at(-1),[2,[[1,2,1]]]);
+  files.set(worldFaceRoot+'vertex/00000.json',Buffer.from('[]'));
+  assert.throws(read,/Face content mismatch/);
+});
 
 test('independent editions share a reversed partial frontier without changing either outline',()=>{
   const paths=new Map([

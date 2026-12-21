@@ -56,6 +56,13 @@ export function builtinGeometryAssets(index) {
   const ids = new Set();
   for (const asset of index.geometryAssets) {
     const key = JSON.stringify([asset.id, asset.version]);
+    if(asset.topology===true){
+      if(!/^territorial-face:world:[a-f0-9]{64}$/.test(asset.id)||asset.version!==1||ids.has(key)
+        ||asset.type!=='MultiPolygon'||!hash.test(asset.contentSha256)||!positive(asset.decodedBytes)
+        ||Object.keys(asset).length!==6)throw Error('Invalid territorial topology binding');
+      ids.add(key);
+      continue;
+    }
     if (typeof asset.id!=='string'||!asset.id||!Number.isInteger(asset.version)||asset.version<1||asset.version>4294967295||ids.has(key)
         ||!hash.test(asset.sha256)||!hash.test(asset.contentSha256)
         ||!['Polygon','MultiPolygon','LineString','MultiLineString'].includes(asset.type)
@@ -76,6 +83,7 @@ export function builtinGeometryAssets(index) {
 }
 
 export function builtinGeometryFiles(asset) {
+  if(asset.topology)return [];
   return asset.arcPacks?[{...asset,decodedBytes:asset.recipeBytes},...asset.arcPacks]:[asset];
 }
 
