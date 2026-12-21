@@ -19,6 +19,9 @@ import {MAP_PROJECT_ROLES,validateMapProjectManifest,mapProjectResourcePath,mapP
   from '../../src/data/map-project-manifest.js';
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+// Mesh packs duplicate independent, still-addressable files. Bound these optional
+// transfers across all Pages projects, without budgeting or dropping map data.
+const PAGES_MESH_PACK_BYTES=12_000_000;
 function viewerModulePreloads(imports, globePreview, preloads=['assets/js/modules/viewer-composition.js']) {
  const urls=Array.from(preloads,path=>imports['./'+path]);
  if(urls.some(url=>!url))throw Error('Missing Viewer module preload');
@@ -85,7 +88,7 @@ function verifiedCoreManifestHash(assets){
 }
 
 /** Build the one Viewer runtime shared by browser and Windows review, without output mutations. */
-export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,buildProgress}={}){
+export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,pagesTransport=false,buildProgress}={}){
  if(resourceProfile!==undefined&&!['map-data','test-fixture'].includes(resourceProfile))throw Error('Invalid frontend resource profile');
  root=resolve(root);const pinned=readPinnedData?null:pinnedContext(root,pinnedArchive);
  // Explicit archived verification can use an older immutable data revision.
@@ -145,6 +148,11 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  const mapProject=validateMapProjectManifest(JSON.parse(projectSource));
  if(mapProject.projectId!==projectId)throw new TypeError('Map project source identity mismatch');
  const resource=role=>mapProjectResourcePath(mapProject,role);
+ let meshPackBytes=0;
+ const reserveMeshPack=pagesTransport?bytes=>{
+   if(meshPackBytes+bytes>PAGES_MESH_PACK_BYTES)return false;
+   meshPackBytes+=bytes;return true;
+ }:undefined;
  const globeAssetPaths=new Set(),mapEntries=new Map(),generatedMaps=new Map(),relatedTerritorialCatalogs=[];
  const catalogInputs=Object.create(null);
  let worldGlobe,worldBuildKey;
@@ -238,7 +246,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
        }
      }
    }
-   const globe=await buildGlobePreviewAssets({faceEdition,progress,development:cache?.onDemand?{project:projectId,...request&&{startup:request.startups[projectId],target:request.month}}:null,territorial:viewIndex,physical:physicalCatalog,regional:Boolean(selection?.include),worldGlobe,
+   const globe=await buildGlobePreviewAssets({faceEdition,progress,reserveMeshPack,development:cache?.onDemand?{project:projectId,...request&&{startup:request.startups[projectId],target:request.month}}:null,territorial:viewIndex,physical:physicalCatalog,regional:Boolean(selection?.include),worldGlobe,
     prepared:metadata[resource('preparedMeshes')],hydro,hydroPath,
     month,readPinnedData:scopedRead,boundaryIdentity,computeLabelAnchor,
     reuse:mapReuse,baseInputs,hydroInputs:mapReuse&&[hydroPath,catalogInputs[hydroPath].sha256,pinIdentity(hydroContainer)],

@@ -282,18 +282,18 @@ function fixture(){
  const baseTerritory={countryChunks:[chunk('country')],borderChunks:[chunk('border')]};
  const globe={countrySlots:[],borderOwners:[[1,0]],
   graticule:emit('grid'),hydroMetadata:emit('hydro'),physical:null,historySlotCount:1};
- function publishHistory(){
-  for(const path of files.keys())if(path.includes('/catalog/')){files.delete(path);bytes.delete(path);}
+ function publishHistory(reserveMeshPack){
+  for(const path of files.keys())if(path.includes('/catalog/')||path.includes('/countries/packs/')){files.delete(path);bytes.delete(path);}
   const physicalDirectory=context=>{
    const result=partitionGlobePhysicalCatalog(context,history.lodVersion,value=>emit(value,'catalog/physical/'));
-   result.catalog=withGlobeMeshPacks(result.catalog,bytes);
+   result.catalog=withGlobeMeshPacks(result.catalog,bytes,undefined,undefined,reserveMeshPack);
    return result;
   };
   globe.physical=physicalDirectory(basePhysical);
   globe.territorialCatalog=withGlobeMeshPacks(partitionGlobeSpatialCatalog(describeGlobeTerritorialChunks(baseTerritory,history.lodVersion),history.lodVersion,
-   value=>emit(value,'catalog/territorial/')),bytes);
+   value=>emit(value,'catalog/territorial/')),bytes,undefined,undefined,reserveMeshPack);
   const directory=partitionGlobeHistoryCatalog({...history,physicalContexts:history.physicalContexts.map(physicalDirectory)},value=>emit(value,'catalog/pages/'));
-  const root={...withGlobeMeshPacks(directory,bytes,[{slots:[globe.countrySlots.length],borders:[0]}],globe.countrySlots.length),
+  const root={...withGlobeMeshPacks(directory,bytes,[{slots:[globe.countrySlots.length],borders:[0]}],globe.countrySlots.length,reserveMeshPack),
    history:history.history,historyTimeline:history.historyTimeline};
   for(const catalog of [globe.territorialCatalog,globe.physical.catalog,root,...root.physicalContexts.map(row=>row.catalog)]){
    for(const spec of catalog.meshPacks??[]){
@@ -345,6 +345,25 @@ test('Pages identity verifies coarse catalog pack slices without replacing descr
  meshBytes[0]^=1;
  pack.members.reverse();
  assert.throws(f.verify,{code:'ARTIFACT_DEPLOY_DATA_PIN'});
+});
+
+test('bounded mesh transport drops only duplicate transport packs, not historical pages or native packets',()=>{
+ const f=fixture();
+ const base=f.baseTerritory.countryChunks[0],historic=f.history.historicalCountries[0].countryChunks[0];
+ f.baseTerritory.countryChunks.push({...base,spec:historic.spec});
+ f.basePhysical.lakes[0].chunks.push(base);
+ f.history.historicalCountries[0].countryChunks.push(base);
+ const full=f.publishHistory();
+ assert.ok(full.meshPacks.length);
+ const packets=[...f.files].filter(([url])=>!url.includes('/catalog/')&&!url.includes('/countries/packs/'));
+ const fullPages=full.pages.map(row=>row.spec.sha256);
+ let requests=0;
+ const reduced=f.publishHistory(()=>(requests++,false));
+ assert.ok(requests>0,'mesh packs consult the publish budget');
+ assert.equal(reduced.meshPacks,undefined);
+ assert.deepEqual(reduced.pages.map(row=>row.spec.sha256),fullPages);
+ assert.deepEqual([...f.files].filter(([url])=>!url.includes('/catalog/')&&!url.includes('/countries/packs/')),packets);
+ assert.equal(f.verify(),f.files.size);
 });
 
 test('Pages identity rejects retired unpartitioned manifests and physical packets',()=>{

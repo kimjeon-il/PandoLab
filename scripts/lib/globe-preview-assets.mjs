@@ -18,7 +18,7 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export async function buildGlobePreviewAssets({
   faceEdition=false, territorial, physical, prepared, hydro, hydroPath, month, readPinnedData,
-  boundaryIdentity, computeLabelAnchor, regional = false, worldGlobe, progress = () => {},
+  boundaryIdentity, computeLabelAnchor, regional = false, worldGlobe, progress = () => {}, reserveMeshPack,
   development, reuse, baseInputs, hydroInputs, acceptBase, baseDependencies = () => [], clearDependencies = () => {}, pinnedDependency,
 }) {
   const assets = new Map();
@@ -82,14 +82,14 @@ export async function buildGlobePreviewAssets({
   progress('globe catalog assembly');
   const {territorialCatalog:territory, historyBounds, boundarySeed, countrySlots, countryLabels,
     borderOwners, graticule, historicalCountries, historicalBorders, viewBySignature, historicalViews} = base;
-  const territorialCatalog=dated?null:withGlobeMeshPacks(territory,assets);
+  const territorialCatalog=dated?null:withGlobeMeshPacks(territory,assets,undefined,undefined,reserveMeshPack);
   const otherPhysical=[...physicalContexts.values()].filter(row=>row!==basePhysical);
   const physicalIndex=new Map([basePhysical,...otherPhysical].map((row,index)=>[row.identity,index]));
   const physicalDirectory=({hiddenLakeIds,...context})=>{
     const directory=partitionGlobePhysicalCatalog({
       ...context,lakes:lakes.byMask.get(JSON.stringify(hiddenLakeIds)),
     },GLOBE_LOD_VERSION,page=>emit(Buffer.from(JSON.stringify(page)),'catalog/physical/'));
-    directory.catalog=withGlobeMeshPacks(directory.catalog,transportAssets);
+    directory.catalog=withGlobeMeshPacks(directory.catalog,transportAssets,undefined,undefined,reserveMeshPack);
     return directory;
   };
   if(dated){
@@ -100,11 +100,12 @@ export async function buildGlobePreviewAssets({
       history:encodeGlobeHistoricalViews([base.view]),historyTimeline:[[development.target,0,physicalContexts.length]]})),'catalog/');
     return {assets,catalog,landSurface:base.landSurface};
   }
+  // Give the startup physical catalog priority over historical prefetch packs.
+  const basePhysicalDirectory=physicalDirectory(basePhysical);
   const historyDirectoryIndex=partitionGlobeHistoryCatalog({lodVersion:GLOBE_LOD_VERSION,historicalCountries,historicalBorders,
     physicalContexts:otherPhysical.map(physicalDirectory)},page=>emit(Buffer.from(JSON.stringify(page)),'catalog/pages/'));
-  const historyCatalog=emit(Buffer.from(JSON.stringify({...withGlobeMeshPacks(historyDirectoryIndex,assets,historicalViews,countrySlots.length),
+  const historyCatalog=emit(Buffer.from(JSON.stringify({...withGlobeMeshPacks(historyDirectoryIndex,assets,historicalViews,countrySlots.length,reserveMeshPack),
     history:encodeGlobeHistoricalViews(historicalViews),historyTimeline:timeline.map(row=>[row.month,viewBySignature.get(row.signature),physicalIndex.get(row.physicalIdentity)])})),'catalog/');
-  const basePhysicalDirectory=physicalDirectory(basePhysical);
   const startupCatalogPacks=buildGlobeCatalogPacks(territorialCatalog,basePhysicalDirectory.catalog,assets);
   return {assets,historyBounds,boundarySeed,landSurface:sharedLand??base.landSurface,preview:{lodVersion:GLOBE_LOD_VERSION,territorialCatalog,startupCatalogPacks,countrySlots,countryLabels,borderOwners,graticule,hydroMetadata:lakes.hydroMetadata,hydroCount:lakes.hydroCount,
     hasAlternateBaseBorders:historicalViews.some(({slots})=>slots.length===countrySlots.length&&slots.every((slot,i)=>slot===i)),

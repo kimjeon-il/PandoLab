@@ -139,7 +139,7 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
   const started = performance.now();
   try {
     snapshot=await buildFrontendSnapshot({root,sourceCommit,readSourceBytes,projectId,pinnedArchive:library,
-      mapChannel:channel.enabled===true,
+      mapChannel:channel.enabled===true,pagesTransport:true,
       pagesMapReuse:ready?.scope(pagesMapKey(root,sourceCommit,projectId,readSourceBytes)),
       mapBuildReuse,buildProgress:phase=>console.log(`+${Math.round(performance.now()-started)}ms ${phase}`)});
     if (mapBuildReuse) {

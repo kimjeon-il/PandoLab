@@ -17,7 +17,7 @@ function locality(bounds){
   for(let bit=7;bit>=0;bit--)for(const n of xyz)key=2*key+((n>>bit)&1);
   return key;
 }
-export function withGlobeMeshPacks(directory,assets,views,baseCount){
+export function withGlobeMeshPacks(directory,assets,views,baseCount,reserveMeshPack){
   const spans={historicalCountries:new Map(),historicalBorders:new Map()};
   function include(map,id,i){
     if(!map.has(id))map.set(id,{first:i,last:i});
@@ -75,15 +75,15 @@ export function withGlobeMeshPacks(directory,assets,views,baseCount){
     batch.push(...group);
   }
   const limits=views?{...globePackLimits.mesh,bytes:352*1024}:globePackLimits.mesh;
-  const meshPacks=buildPacks(ordered,assets,limits);
+  const meshPacks=buildPacks(ordered,assets,limits,reserveMeshPack);
   if(views){
     strokes.sort((a,b)=>a.first-b.first||a.cell-b.cell);
-    meshPacks.push(...buildPacks([strokes],assets,{...limits,bytes:128*1024}));
+    meshPacks.push(...buildPacks([strokes],assets,{...limits,bytes:128*1024},reserveMeshPack));
     // Pages already partition the versions by region. Batch the small
     // descriptors independently so a date need not wait for dozens of RTTs.
     const pages=['historicalCountries','historicalBorders'].map(kind=>directory.pages
       .filter(page=>page.kind===kind).map(({spec})=>({spec,count:1})));
-    meshPacks.push(...buildPacks(pages,assets,{...limits,bytes:96*1024}));
+    meshPacks.push(...buildPacks(pages,assets,{...limits,bytes:96*1024},reserveMeshPack));
     // Dated physical directories are absent from the startup catalog packs.
     // Reuse identical page groups across dates without duplicating descriptors.
     const unique=new Map();
@@ -91,18 +91,18 @@ export function withGlobeMeshPacks(directory,assets,views,baseCount){
       for(const page of context.catalog.pages)if(page.lod===0)
         unique.set(page.spec.sha256,{spec:page.spec,count:1});
     }
-    meshPacks.push(...buildPacks([[...unique.values()]],assets,{...limits,bytes:32*1024}));
+    meshPacks.push(...buildPacks([[...unique.values()]],assets,{...limits,bytes:32*1024},reserveMeshPack));
   }
   return meshPacks.length?{...directory,meshPacks}:directory;
 }
 
 // Concatenate compressed assets without changing any payload or individual URL.
-function buildPacks(groups, assets, limits) {
+function buildPacks(groups, assets, limits, reserve) {
   const packs = [];
   for (const group of groups) {
     let pages = [], bytes = 0, rows = 0;
     const flush = () => {
-      if (pages.length > 1) {
+      if (pages.length > 1 && (!reserve || reserve(bytes))) {
         const stored = Buffer.concat(pages.map(({spec}) => assets.get(spec.url)), bytes);
         const sha256 = createHash('sha256').update(stored).digest('hex');
         const url = limits.path(sha256);
