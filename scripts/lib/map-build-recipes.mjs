@@ -34,8 +34,6 @@ export function createMapRecordRecipe(readSourceBytes,{calculation,zlib=process.
       native?calculation:null,compression?zlib:null,labels?d3:null]));
     for(const kind of kinds)operations.set(kind,identity);
   }
-  declare(['resolved-polygon'],[lib('builtin-geometry-packs')]);
-  declare(['startup-geometry-packs'],[lib('builtin-geometry-packs')],{native:true});
   declare(['country-mesh','physical-mesh','lake-mesh'],mesh,{native:true});
   declare(['border-contact'],pairs,{native:true});
   declare(['border-view','border-lines'],contact,{native:true});

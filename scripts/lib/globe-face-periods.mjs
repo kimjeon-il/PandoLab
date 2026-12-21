@@ -51,7 +51,7 @@ export function facePeriods(data){
   }
   for(const [id,versions] of data.alternates){
     const {left,right}=data.arcs.get(id);
-    for(const {from,to} of versions)for(const day of [from,after(to)]){
+    for(const {from,to} of versions)for(const day of to===lastDay?[from]:[from,after(to)]){
       event(day).changed.add(left).add(right);
     }
   }

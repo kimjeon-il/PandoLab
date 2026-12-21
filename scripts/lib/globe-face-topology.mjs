@@ -9,7 +9,7 @@ export function decodeFaceTopology(rows,makePoint){
       return points[i];
     });
   });
-  const links=[],sources=new Map();
+  const links=[],sources=new Map(),references=new Map();
   function path(refs,id){
     const result=[],parts=[];
     if(!refs.length)throw Error('Empty territorial arc');
@@ -32,7 +32,8 @@ export function decodeFaceTopology(rows,makePoint){
     }
     if(parts.length&&(parts.length>1||parts[0][0]!==id))links.push([id,parts]);
     const hash=createHash('sha256').update(JSON.stringify(result.map(p=>p.raw))).digest('hex');
+    references.set(hash,refs);
     return {hash,result};
   }
-  return {links,path};
+  return {links,path,runs,references};
 }

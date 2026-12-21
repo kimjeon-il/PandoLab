@@ -32,10 +32,10 @@ export function planAssets(snapshot,index,prior={}){
     files[path]=unchanged?old:{sha256:entry.sha256,bytes:entry.bytes};
     if(!unchanged)added.set(entry.sha256,{path,generated,entry});
   }
-  const {dataRevision,dataCommit,mapProject,mapProjectManifest,projectCatalogs,startupGeometryPacks,
+  const {dataRevision,dataCommit,mapProject,mapProjectManifest,projectCatalogs,
     countryBoundarySeed,globePreview,historyBounds,projectChoices}=snapshot.buildMeta;
   return {added,manifest:{format:1,files,metadata:{dataRevision,dataCommit,mapProject,mapProjectManifest,
-    projectCatalogs,startupGeometryPacks,countryBoundarySeed,globePreview,historyBounds,projectChoices}}};
+    projectCatalogs,countryBoundarySeed,globePreview,historyBounds,projectChoices}}};
 }
 
 // Stage content on the publication branch. Only the final commit changes

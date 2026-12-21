@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
 import {builtinCountryAssets,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
-import {facePeriods,lastDay,startDay} from '../../scripts/lib/globe-face-periods.mjs';
+import {facePeriods,lastDay,startDay,splitFaceBinding} from '../../scripts/lib/globe-face-periods.mjs';
 import {readBuiltinCountryStoredBytes,encodeBuiltinCountries,finalizeBuiltinWorldFiles} from './builtin-country-bytes.mjs';
 
 // Core admits immutable, byte-checked resources. Only their digest and size
@@ -17,6 +17,9 @@ export function topologyCatalog(data,read){
     if(!timeline)continue;
     const descriptor=JSON.parse(gunzipSync(readBuiltinCountryStoredBytes(entry,read)));
     const refs=new Map();
+    descriptor.timelineRecords.geometryBindings=descriptor.timelineRecords.geometryBindings.flatMap(row=>splitFaceBinding(row,timeline));
+    descriptor.sourceBindings=descriptor.sourceBindings.flatMap(row=>splitFaceBinding(row,timeline));
+    entry.coverage=descriptor.timelineRecords.geometryBindings.map(({validFrom,validTo})=>({validFrom,validTo}));
     for(const rows of [descriptor.timelineRecords.geometryBindings,descriptor.sourceBindings]){
       for(const row of rows){
         const from=startDay(row.validFrom),to=row.validTo??lastDay;

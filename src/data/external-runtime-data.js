@@ -154,9 +154,9 @@ async function readPublication(meta,current,fetchFn,signal){
   if(format!==1||!REVISION.test(metadata?.dataCommit)||!metadata.dataRevision||!HEX.test(metadata.mapProjectManifest?.sha256)||
       files?.[metadata.mapProjectManifest.url]?.sha256!==metadata.mapProjectManifest.sha256)
     throw Error('잘못된 지도 목록입니다.');
-  const {mapProject,mapProjectManifest,projectCatalogs,startupGeometryPacks,countryBoundarySeed,
+  const {mapProject,mapProjectManifest,projectCatalogs,countryBoundarySeed,
     historyBounds,projectChoices,dataRevision,dataCommit,globePreview}=metadata;
-  return Object.freeze({...meta,mapProject,mapProjectManifest,projectCatalogs,startupGeometryPacks,
+  return Object.freeze({...meta,mapProject,mapProjectManifest,projectCatalogs,
     countryBoundarySeed,historyBounds,projectChoices,dataRevision,dataCommit,
     globePreview:{...globePreview,moduleUrl:meta.globePreview.moduleUrl},
     publication:{release:current.release,sha256:hash,files}});

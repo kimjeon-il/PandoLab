@@ -12,7 +12,6 @@ import {sharedSourceManifest} from '../build/package-shared-core-assets.mjs';
 import {MAP_PROJECT_ROLES,mapProjectResourcePath,mapProjectResourcePaths,
   validateMapProjectManifest} from '../../src/data/map-project-manifest.js';
 import {validateMapCatalogCoherence} from '../../scripts/lib/map-catalog-coherence.mjs';
-import {resolveBuiltinGeometryPacks} from '../../src/data/builtin-geometry-pack-receipt.js';
 import {resolveGlobeCatalogPacks,resolveGlobeMeshPacks} from '../../src/rendering/globe-catalog-packs.js';
 import {requireGlobeLodVersion,validateGlobeLodChunks} from '../../src/rendering/globe-lod.js';
 import {validateGlobeHistoryDirectory,validateGlobeHistoryPage} from '../../src/rendering/globe-history-catalog.js';
@@ -236,13 +235,6 @@ function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=null}={})
   }
   const coherence=validateMapCatalogCoherence(project,metadata,path=>files.get(path)?.sha256);
   const territorialPath=mapProjectResourcePath(project,'territorial');
-  const packs=resolveBuiltinGeometryPacks(meta.startupGeometryPacks,files.get(territorialPath).sha256,metadata[territorialPath].geometryAssets);
-  for(const {spec,members} of packs){
-    const bytes=bytesFor(spec.url);
-    if(bytes.length!==spec.compressedBytes||files.get(spec.url).sha256!==spec.sha256
-      ||members.some(({asset,start,end})=>digest(bytes.subarray(start,end))!==asset.sha256))
-      fail('ARTIFACT_DEPLOY_DATA_PIN','Startup geometry pack differs from its pinned members');
-  }
   const coreRead=meta.globePreview?.coreRead;
   if(coreRead&&(coreRead.catalogSha256!==files.get(territorialPath).sha256
     ||coreRead.parts?.length!==3||coreRead.parts.some(spec=>

@@ -199,7 +199,7 @@ export function readGlobeFaces(read,root=sovietFaceRoot,world=false){
       if(!row.ids.length&&!reviewed.has(face+':'+row.from))throw Error('Unreviewed neutral face '+face);
   }
   return {arcRevision,shared,decisions,caspian:manifest.caspian,unified,combined:unified||world,worldFaces:unified||root===worldFaceRoot?new Set(owners.keys()):worldFaces,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
-    resolveFaceOwners,resolveEntityFaces};
+    topology,resolveFaceOwners,resolveEntityFaces};
 }
 
 // Historical catalog slots still carry the public geometry reference used
