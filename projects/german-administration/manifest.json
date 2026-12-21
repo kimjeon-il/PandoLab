@@ -11,7 +11,7 @@
       "catalog": "assets/data/projects/german-administration/territorial/index.json",
       "selection": {"include": ["DEU", "state:east-prussia", "state:west-prussia"]}
     },
-    "lakes": {"catalog": "assets/data/hydro/v0.14.7/manifest.json"},
+    "lakes": {"catalog": "assets/data/hydro/v0.14.10/manifest.json"},
     "places": {"catalog": "assets/data/places/manifest.json"},
     "placeLifetimes": {"catalog": "assets/data/places/urban-lifetimes-v1.json"},
     "physicalLand": {"catalog": "assets/data/physical-land/v1/manifest.json"},
