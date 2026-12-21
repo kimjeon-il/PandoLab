@@ -10,6 +10,7 @@ export function createHistoryShapeInspection(index,bindings={}) {
   const {records,identities}=index.readIndex;
   const subjects = new Map(identities.map(identity => [identity.id,{
     id:identity.id,name:identity.properties.name, lifetimes:[],shapes:[],parents:[],names:[],
+    reviews:identity.properties.metadata?.territorialReviews??[],
   }]));
   const assets = new Map(index.geometryAssets.map(asset => [builtinGeometryKey(asset),asset]));
   const append = (rows,field,select = row => row) => {
@@ -50,6 +51,13 @@ export function createHistoryShapeInspection(index,bindings={}) {
         last.end=row.end;
         last.validTo=row.validTo;
       } else merged.push(row);
+    }
+    for(const row of merged){
+      const reviews=subject.reviews.filter(r=>(!row.validTo||r.from<=row.validTo)&&(!row.validFrom||r.to>=row.validFrom));
+      if(reviews.length)row.reviews=reviews.map(r=>{
+        const name=owner=>at(subjects.get(owner)?.names??[],parseTemporal(r.from))?.value?.name||subjects.get(owner)?.name||owner;
+        return {...r,parties:r.claims.map(name),controller:r.ids.length?name(r.ids.at(-1)):null};
+      });
     }
     return merged;
   }

@@ -120,7 +120,7 @@ export function readGlobeFaces(read,root=sovietFaceRoot,world=false){
     const result=new Map();
     for(const [face,history] of owners){
       const row=history.find(r=>r.from<=day&&day<=r.to);
-      if(row)result.set(face,row.ids);
+      if(row?.ids.length)result.set(face,row.ids);
     }
     return result;
   }
@@ -173,7 +173,21 @@ export function readGlobeFaces(read,root=sovietFaceRoot,world=false){
   }
   const arcRevision=sha(JSON.stringify([manifest.chunks.arc,extension?.arcRevision]));
   const shared=extension?.shared??(manifest.shared?file('shared.json',manifest.shared):null);
-  return {arcRevision,shared,caspian:manifest.caspian,combined:world,worldFaces:root===worldFaceRoot?new Set(owners.keys()):worldFaces,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
+  const decisions=extension?.decisions??(manifest.decisions?file('decisions.json',manifest.decisions):null);
+  if(decisions&&!extension){
+    const reviewed=new Set();
+    for(const batch of decisions.batches)for(const d of batch.decisions){
+      const key=d.face+':'+d.from;
+      const row=owners.get(d.face)?.find(r=>r.from===d.from&&r.to===d.to);
+      if(!row||reviewed.has(key)||d.claims.length<2||!d.ids.every(id=>d.claims.includes(id))||
+        JSON.stringify(row.ids)!==JSON.stringify(d.ids)||(!d.ids.length)!==['precision-tie','unresolved'].includes(d.reason))
+        throw Error('Invalid dated ownership decision '+key);
+      reviewed.add(key);
+    }
+    for(const [face,history] of owners)for(const row of history)
+      if(!row.ids.length&&!reviewed.has(face+':'+row.from))throw Error('Unreviewed neutral face '+face);
+  }
+  return {arcRevision,shared,decisions,caspian:manifest.caspian,combined:world,worldFaces:root===worldFaceRoot?new Set(owners.keys()):worldFaces,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
     resolveFaceOwners,resolveEntityFaces};
 }
 

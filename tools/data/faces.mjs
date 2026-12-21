@@ -9,9 +9,10 @@ import {createBuiltinGeometryReader} from './builtin-geometry-bytes.mjs';
 import {builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
 import {readGlobeFaces,worldFaceRoot,sovietFaceRoot} from '../../scripts/lib/globe-territorial-faces.mjs';
 import {sharedArcRuns} from '../../scripts/lib/globe-shared-arcs.mjs';
-import {facePeriods,lastDay,startDay,uncontestedFaceIntervals} from '../../scripts/lib/globe-face-periods.mjs';
+import {facePeriods,lastDay,startDay,uncontestedFaceIntervals,splitFaceBinding} from '../../scripts/lib/globe-face-periods.mjs';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
 import {lsibFile,verifyCaspianSource,correctCaspian,caspianCorrection} from './lsib-caspian.mjs';
+import {adjudicate,occupationSource} from './face-decisions.mjs';
 
 const [action,...args]=process.argv.slice(2);
 const dates=args.includes('--hold-dates');
@@ -23,6 +24,31 @@ const index=show(dir+'index.json');
 const rows=index.readIndex.records.geometryBindings;
 const legacy=rows.filter(r=>!r.geometryRef.id.startsWith('territorial-face:'));
 const inventory={base,remaining:legacy.length,owners:new Set(legacy.map(r=>r.objectRef.id)).size,converted:rows.length-legacy.length};
+if(action==='decisions'){
+  const files=show('archive/index.json').files;
+  const read=file=>{
+    const path=worldFaceRoot+file;
+    return decodeArchiveEntries(shared,new Map([[path,files[path]]]),base,{fetch:true}).get(path);
+  };
+  const manifest=JSON.parse(read('manifest.json')),batches=[];
+  if(manifest.decisions){
+    const raw=read('decisions.json');
+    if(createHash('sha256').update(raw).digest('hex')!==manifest.decisions)throw Error('Decision digest mismatch');
+    for(const batch of JSON.parse(raw).batches){
+      const groups=new Map();
+      for(const {face,claims,ids:controllers,reason,from,to} of batch.decisions){
+        if(!ids.every(id=>claims.includes(id)))continue;
+        const key=JSON.stringify([claims,controllers,reason,from,to]);
+        if(!groups.has(key))groups.set(key,{claims,controllers,reason,from,to,faces:[]});
+        groups.get(key).faces.push(face);
+      }
+      if(groups.size)batches.push({sourceRevision:batch.base,groups:[...groups.values()]});
+    }
+  }
+  const caspian=ids.every(id=>['KAZ','TKM'].includes(id))?manifest.caspian:undefined;
+  console.log(JSON.stringify({base,caspian,batches}));
+  process.exit(0);
+}
 if(action==='publish'){
   if(ids.length!==1||!/^([a-f0-9]{40})$/.test(ids[0]))throw Error('Expected one candidate revision');
   const {facePublicationPaths,publishLibraryRuntime}=await import('./library-store.mjs');
@@ -67,6 +93,10 @@ if(action==='status'){
   process.exit(0);
 }
 const linking=action==='link',resolving=['resolve','apply'].includes(action);
+if(resolving&&!legacy.length&&!ids.length){
+  console.log({...inventory,unchanged:true});
+  process.exit(0);
+}
 if(linking?ids.length:!resolving&&(!['verify','conflicts','migrate','resume'].includes(action)||!ids.length))throw Error('Expected link or verify|conflicts|migrate|resume OWNER ...');
 if(resolving&&!ids.length)ids.push(...new Set(legacy.map(r=>r.objectRef.id)));
 const scope=process.env.FACES_SCOPE??'all';
@@ -78,6 +108,7 @@ for(const id of ids){
   seen.add(id);groups.at(-1).push(id);
 }
 const archive=show('archive/index.json').files;
+if(action==='apply'&&(hold||groups.length!==1))throw Error('Apply a single joint subdivision without hold flags');
 const assets=new Map(index.geometryAssets.map(a=>[JSON.stringify([a.id,a.version]),a]));
 const asset=r=>assets.get(JSON.stringify([r.geometryRef.id,r.geometryRef.version]));
 const corrections=new Map();
@@ -122,13 +153,20 @@ async function compile(selected,input){
   renameSync(checkpoint+'.'+process.pid,checkpoint);
   return result;
 }
-const output={arc:[],owner:[],conflicts:[]},input=[];
+const output={arc:[],owner:[],conflicts:[]},input=[],decisions=[];
 const held=new Set();
 let high=1000000000;
 for(const group of linking?[]:groups){
   const selected=legacy.filter(r=>group.includes(r.objectRef.id)&&(scope==='all'||(scope==='history')===!!r.validTo));
   if(!group.length||group.some(id=>!selected.some(r=>r.objectRef.id===id)))throw Error('Unknown or converted owner');
   let records=selected.map(describe),part=await compile(selected,records);
+  if(resolving&&part.conflicts.length){
+    if(groups.length!==1||hold)throw Error('Resolution requires one joint subdivision');
+    const source=decodeArchiveEntries(shared,new Map([[occupationSource,archive[occupationSource]]]),base,{fetch:true});
+    decisions.push(...adjudicate(part,index,JSON.parse(source.get(occupationSource))));
+    part.conflicts=[];
+    console.log('Decisions',Object.fromEntries(Object.entries(Object.groupBy(decisions,d=>d.reason)).map(([k,v])=>[k,v.length])));
+  }
   if(part.conflicts.length){
     const summary=new Map(),blocked=new Set();
     for(const [,from,to,owners] of part.conflicts){
@@ -183,6 +221,7 @@ else{
     for(const id of prior.arcs.keys())offset=Math.max(offset,id-1000000000);
     for(const id of prior.owners.keys())offset=Math.max(offset,id-1000000000);
     for(const row of output.owner)row[0]+=offset;
+    for(const d of decisions)d.face+=offset;
     for(const row of output.arc)for(let i=0;i<3;i++)if(row[i])row[i]+=offset;
   }
   files.delete(worldFaceRoot+'shared.json');
@@ -197,6 +236,14 @@ else{
     }
   }
   const manifest={schemaVersion:1,parent:'world',generation:0,approvals:[],variants:null,chunks,fingerprint:hash(JSON.stringify(chunks))};
+  if(previous?.decisions)manifest.decisions=previous.decisions;
+  if(decisions.length){
+    const path=worldFaceRoot+'decisions.json';
+    const ledger=files.has(path)?JSON.parse(files.get(path)):{schemaVersion:1,batches:[]};
+    ledger.batches.push({base,source:occupationSource,sha256:archive[occupationSource].sha256,records:input,decisions});
+    const bytes=Buffer.from(JSON.stringify(ledger));
+    files.set(path,bytes);manifest.decisions=hash(bytes);
+  }
   if(corrections.size||previous?.caspian)manifest.caspian=corrections.size?caspianCorrection:previous.caspian;
   if(previous){
     manifest.fingerprint=previous.fingerprint;
@@ -208,9 +255,11 @@ else{
   const data=readGlobeFaces(path=>files.get(path),worldFaceRoot);
   const periods=facePeriods(data),{outline}=createFaceOutlines(data);
   for(const {owner,from,to} of input){
-    const p=periods.get(owner)?.find(p=>p.from<=from&&p.to>=to);
-    if(!p)throw Error('Missing coverage '+owner+' '+from);
-    outline({faces:p.faces,day:from});
+    const selected=periods.get(owner)?.filter(p=>p.from<=to&&p.to>=from)??[];
+    if(!selected.length||selected[0].from>from||selected.at(-1).to<to||
+      splitFaceBinding({validFrom:from,validTo:to},selected).some(r=>!r.geometryRef))
+      throw Error('Missing coverage '+owner+' '+from);
+    for(const p of selected)outline({faces:p.faces,day:p.from});
   }
   for(const id of new Set(output.owner.map(row=>row[0])))data.feature(id,data.owners.get(id)[0].from).geometry;
   console.log({base,owners:new Set(input.map(r=>r.owner)).size,bindings:input.length,held:held.size,faces:data.owners.size,arcs:data.arcs.size});
@@ -223,7 +272,7 @@ else{
       console.log({base,unchanged:true});
       process.exit(0);
     }
-    manifest.approvals[manifest.generation-1]=hash(JSON.stringify([chunks,manifest.shared]));
+    if(manifest.generation)manifest.approvals[manifest.generation-1]=hash(JSON.stringify([chunks,manifest.shared,manifest.decisions,manifest.caspian]));
     files.set(worldFaceRoot+'shared.json',sharedBytes);
     files.set(worldFaceRoot+'manifest.json',Buffer.from(JSON.stringify(manifest)));
 

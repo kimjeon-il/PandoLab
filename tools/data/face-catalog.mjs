@@ -123,6 +123,21 @@ export function buildFaceCatalog(data,read){
       &&JSON.stringify([...refs.values()])===JSON.stringify(descriptor.geometryRefs))continue;
     descriptor.timelineRecords.geometryBindings=updated;
     descriptor.sourceBindings=sources;
+    const reviews=new Map();
+    for(const batch of data.decisions?.batches??[])for(const {from,to,claims,ids,reason} of batch.decisions){
+      if(!claims.includes(entry.entityId))continue;
+      const group=JSON.stringify([from,to,claims,ids,reason]);
+      if(!reviews.has(group))reviews.set(group,{from,to,claims,ids,reason,count:0});
+      reviews.get(group).count++;
+    }
+    if(reviews.size){
+      const metadata=descriptor.identity.properties.metadata??={};
+      metadata.territorialReviews=[...reviews.values()];
+      const display=new Set(bindings.map(b=>key(b.geometryRef)));
+      const attribution=entry.geometryRefs.filter(r=>!display.has(key(r))&&r.id.startsWith('historical-world:'))
+        .map(r=>({contentSha256:prior.get(key(r)).contentSha256,revision:data.decisions.batches.at(-1).base}));
+      if(attribution.length)metadata.sourceOnlyDigests=attribution;
+    }
     const history=descriptor.identity.properties.metadata?.historicalTimeline;
     if(history)history.geometryBindings=structuredClone(sources);
     descriptor.geometryRefs=[...refs.values()];

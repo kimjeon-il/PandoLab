@@ -611,6 +611,11 @@ export async function prepareFaceEdition({base,files,root=defaultRoot}){
       ![manifest.fingerprint,...manifest.approvals].every(x=>/^[a-f0-9]{64}$/.test(x)))
     throw Error('Invalid face manifest');
   const expected=new Set([index]);
+  if(world&&manifest.decisions){
+    const path=prefix+'decisions.json';
+    if(!files.has(path)||contentHash(files.get(path))!==manifest.decisions)throw Error('Invalid ownership decisions');
+    expected.add(path);
+  }
   if(world&&manifest.shared){
     const path=prefix+'shared.json';
     if(!files.has(path)||contentHash(files.get(path))!==manifest.shared)throw Error('Invalid shared boundary table');
