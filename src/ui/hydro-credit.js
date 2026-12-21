@@ -13,7 +13,7 @@ function presentCredit(link, href, text) {
   else link.removeAttribute('href');
 }
 
-export function presentReviewedHydroCredit(link, manifest, esaLink, esaLicenseLink) {
+export function presentReviewedHydroCredit(link, manifest, esaLink, esaLicenseLink, denmarkLink, denmarkLicenseLink) {
   const rows = manifest?.sources?.reviewedIgnStandingWater?.lakes;
   const source = Array.isArray(rows) && rows.find(row =>
     row?.source?.license === LICENSE && SOURCE_ITEM.test(row?.source?.url || ''))?.source;
@@ -25,4 +25,12 @@ export function presentReviewedHydroCredit(link, manifest, esaLink, esaLicenseLi
   presentCredit(esaLink, authorizedEsa ? ESA_DOI : null,
     'Prespa island outlines adapted from © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium.');
   presentCredit(esaLicenseLink, authorizedEsa ? ESA_LICENSE : null, 'CC BY 4.0');
+  const denmark = manifest?.sources?.reviewedDenmarkLakes;
+  const denmarkPolicy = 'https://mst.dk/om-miljoestyrelsen/data-og-databaser/miljoegis-data-om-natur-og-miljoe-paa-webkort';
+  const authorizedDenmark = denmark?.license === ESA_LICENSE && denmark.licensePolicy === denmarkPolicy
+    && denmark.attribution === 'Miljøstyrelsen (Danish Environmental Protection Agency)'
+    && Array.isArray(denmark.lakes) && denmark.lakes.some(row => /^DKLAKE\d+$/.test(row?.sourceId ?? ''));
+  presentCredit(denmarkLink, authorizedDenmark ? denmarkPolicy : null,
+    'Arresø and Tange Sø outlines adapted from Miljøstyrelsen (Danish Environmental Protection Agency).');
+  presentCredit(denmarkLicenseLink, authorizedDenmark ? ESA_LICENSE : null, 'CC BY 4.0');
 }
