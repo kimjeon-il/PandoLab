@@ -172,10 +172,11 @@ function restoreBoundaryVertices(result,inputs) {
 function dissolveCell(polygons) {
   try{return clip('union',polygons);}
   catch(error){
-    // Nearly coincident subdivisions can leave an open chain in the
-    // sweep. Retry the entire cell on a common grid 1000 times finer
-    // than the stroke encoding. Never omit a polygon or a failed cell.
-    if(error.code!=='PL-GEOMETRY-CALCULATION'||error.message!=='Unable to complete output ring')throw error;
+    // Nearly coincident subdivisions can leave an open chain or a
+    // missing segment in the sweep tree. Retry the entire display cell
+    // on the same shared fine grid. Never omit a polygon or a failed cell.
+    if(error.code!=='PL-GEOMETRY-CALCULATION'||!(
+      error.message==='Unable to complete output ring'||error.message==='Unable to find segment in SweepLine tree'))throw error;
     return clip('union',polygons.map(p=>p.map(ring=>ring.map(point=>
       point.map(value=>Math.round(value*1e9)/1e9)))));
   }

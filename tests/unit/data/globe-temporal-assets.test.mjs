@@ -881,3 +881,17 @@ test('coast partition preserves both sides of nearly coincident outline vertices
   assert.ok(segments.some(segment=>segment.some(([x])=>x>cut+1)));
   assert.ok(!segments.some(([a,b])=>[a,b].every(([x])=>Math.abs(x-cut)<1e-9)));
 });
+
+test('coast cell joins nearly coincident overlapping faces without losing the visible outline',async()=>{
+  const {coastCellSegments}=await import('../../../scripts/lib/globe-coast.mjs');
+  const polygons=[[[[49.401791309786084,39.764923017987094],[49.40146470510169,39.772579072854896],
+    [49.401207790314864,39.778601502410375],[49.401791309786084,39.764923017987094]]],
+  [[[49.40146470510169,39.772579072854924],[49.401207790314864,39.77860150241036],
+    [49.401207790314864,39.77860150241046],[49.40146470510169,39.772579072854924]]]];
+  const original=structuredClone(polygons);
+  const outline=coastCellSegments(polygons);
+  assert.deepEqual(polygons,original);
+  assert.ok(outline.length>=3);
+  assert.ok(outline.flat().some(([x,y])=>Math.abs(x-49.401791309786084)<1e-9&&Math.abs(y-39.764923017987094)<1e-9));
+  assert.ok(outline.flat().some(([x,y])=>Math.abs(x-49.401207790314864)<1e-9&&Math.abs(y-39.778601502410375)<1e-9));
+});
