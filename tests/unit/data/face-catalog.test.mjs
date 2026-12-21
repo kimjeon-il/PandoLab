@@ -119,3 +119,20 @@ test('shared boundary variants split both owners at exact days and restore the o
     assert.deepEqual(split.flatMap(r=>splitFaceBinding(r,rows)),split);
   }
 });
+
+test('world edits preserve parent chains and reject removal of a final active face',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const owners=new Map([['A'],['A'],['parent','B']].map((ids,i)=>[i+1,[{ids,from:'1900-01-01',to:'9999-12-31'}]]));
+  const data={owners,arcs:new Map(),alternates:new Map(),topology:{references:new Map(),runs:[]}};
+  const w=faceWorkspace(data);
+  const request={face:1,from:'A',owner:'B',start:'1946-04-07',end:'1947-01-01'};
+  assert.deepEqual(w.edit(request).ids,['parent','B']);
+  assert.deepEqual(w.active(request.start).get(1),['A']);
+  w.edit(request,true);
+  assert.deepEqual(w.active('1946-04-06').get(1),['A']);
+  assert.deepEqual(w.active(request.end).get(1),['parent','B']);
+  assert.deepEqual(w.active('1947-01-02').get(1),['A']);
+  assert.throws(()=>w.edit({...request,face:2}),/last face/);
+  assert.throws(()=>w.edit({...request,face:2,start:'1946-04-01'}),/last face/);
+  assert.deepEqual(data.owners.get(1)[0].ids,['A']);
+});

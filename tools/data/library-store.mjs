@@ -12,7 +12,7 @@ import {contentFiles,contentHash,removeContentLink,replaceLibraryFile,shareConte
 import {assertHistoricalStorageChanges} from "../gis/historical-display-storage.mjs";
 import {assertHistoricalSourceStorageChanges,worldPolygonsDisplayEvidencePath} from "../gis/historical-display-review.mjs";
 import {readBuiltinCountry,readBuiltinCountryStoredBytes,refreshBuiltinReadIndex} from "./builtin-country-bytes.mjs";
-import {builtinCountryAssets,builtinCountryFileSpecs,builtinGeometryFiles,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
+import {builtinCountryAssets,builtinCountryFileSpecs,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {decodeTerritorialSource} from './territorial-source-codec.mjs';
 import {assertOriginalAuthoringSourceStorageChanges,assertTerritorialSourceResourceBytes} from './territorial-original-authoring.mjs';
 import {defaultRoot,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,decodeArchiveEntries,withLibraryLock,withReviewPreparationLock,organizationTree} from "./library-context.mjs";
@@ -203,23 +203,13 @@ export async function storeBuiltinIslandInclusion({root=defaultRoot,baselineRevi
 
 export async function storeSmallIslandDisplay({root=defaultRoot,baselineRevision,physical,territorial}){
  const {removePhysicalLandComponents}=await import('./physical-land-storage.mjs');
- const {removeBuiltinDisplayComponents}=await import('./builtin-country-bytes.mjs');
+ if(territorial?.length||territorial?.size||Object.keys(territorial??{}).length)throw Error('Edit territorial islands through world faces');
  const manifestPath='assets/data/physical-land/v1/manifest.json';
  if(baselineRevision!==libraryConfig(root).revision)throw Error('Island review pin changed');
  return storeLocalViewerEdition({root,baselineRevision,sourceRevision:git(root,['rev-parse','HEAD']),
-  kind:'reviewed small island display',prepareRemoteWorkBranch:true,prepare:(read,readBatch)=>{
+  kind:'reviewed small island display',prepareRemoteWorkBranch:true,prepare:read=>{
    const {manifest,files}=removePhysicalLandComponents(JSON.parse(read(manifestPath)),read,physical);
    files.set(manifestPath,Buffer.from(JSON.stringify(manifest)+'\n'));
-   const index=JSON.parse(read(builtinIndexPath));
-   const changed=removeBuiltinDisplayComponents(index,path=>read(builtinDirectory+path),paths=>{
-    const result=new Map();
-    for(let i=0;i<paths.length;i+=16){
-     const batch=readBatch(paths.slice(i,i+16).map(path=>builtinDirectory+path));
-     for(const [key,value] of batch)result.set(key.slice(builtinDirectory.length),value);
-    }
-    return result;
-   },territorial);
-   for(const [path,value] of changed)files.set(builtinDirectory+path,value);
    return files;
   }});
 }
@@ -599,95 +589,22 @@ export async function storeJointDisplayEdition({root=defaultRoot,edition}){
 
 const builtinDirectory='assets/data/builtin-world/generated/v1/';
 
-// Store the reviewed graph independently of country mesh preparation.
-export async function prepareFaceEdition({base,files,root=defaultRoot}){
-  validateExpectedLibraryRevision(base);
-  const world=files.has(builtinDirectory+'faces/world/manifest.json');
-  const prefix=builtinDirectory+'faces/'+(world?'world':'soviet-union')+'/';
-  const index=prefix+'manifest.json';
-  const manifest=JSON.parse(files.get(index));
-  if(!base||manifest.schemaVersion!==1||manifest.parent!==(world?'world':'state:soviet-union')||
-      !Number.isSafeInteger(manifest.generation)||manifest.generation!==manifest.approvals.length||
-      ![manifest.fingerprint,...manifest.approvals].every(x=>/^[a-f0-9]{64}$/.test(x)))
-    throw Error('Invalid face manifest');
-  const expected=new Set([index]);
-  if(world&&manifest.decisions){
-    const path=prefix+'decisions.json';
-    if(!files.has(path)||contentHash(files.get(path))!==manifest.decisions)throw Error('Invalid ownership decisions');
-    expected.add(path);
-  }
-  if(world&&manifest.shared){
-    const path=prefix+'shared.json';
-    if(!files.has(path)||contentHash(files.get(path))!==manifest.shared)throw Error('Invalid shared boundary table');
-    expected.add(path);
-  }
-  if(manifest.variants!==null){
-    const path=prefix+'variants.json';
-    if(!files.has(path)||contentHash(files.get(path))!==manifest.variants)throw Error('Invalid dated boundaries');
-    expected.add(path);
-  }
-  for(const type of (world?['arc','owner']:['arc','owner','period'])){
-    const chunks=manifest.chunks[type];
-    if(!Array.isArray(chunks)||!chunks.length)throw Error('Missing face chunks');
-    for(const [i,chunk] of chunks.entries()){
-      const path=prefix+chunk.file;
-      if(chunk.file!==type+'/'+String(i).padStart(5,'0')+'.json'||!files.has(path)||
-         contentHash(files.get(path))!==chunk.sha256||JSON.parse(files.get(path)).length!==chunk.count)
-        throw Error('Invalid face chunk: '+path);
-      expected.add(path);
-    }
-  }
-  if(files.size!==expected.size)throw Error('Unlisted face files');
-  const shared=librarySharedCheckout(root);
-  const prior=JSON.parse(git(shared,['show',base+':archive/index.json'])).files;
-  const removalReceipts=new Map();
-  for(const [path,entry] of Object.entries(prior)){
-    if(path.startsWith(prefix)&&!files.has(path))removalReceipts.set(path,{path,sha256:entry.sha256});
-  }
-  const changed=new Map([...files].filter(([path,bytes])=>prior[path]?.sha256!==contentHash(bytes)));
-  if(prior[index]){
-    const previous=JSON.parse(decodeArchiveEntry(shared,prior[index],base,{fetch:true}));
-    if(previous.fingerprint!==manifest.fingerprint||previous.generation>manifest.generation||
-       previous.approvals.some((hash,i)=>manifest.approvals[i]!==hash)||
-       (previous.generation===manifest.generation&&(changed.size||removalReceipts.size)))
-      throw Error('Conflicting territorial face history');
-  }
-  return prepareFaceCatalog({root,base,changed,removalReceipts,edition:files});
-}
 const builtinIndexPath=builtinDirectory+'index.json';
-
-// Old editions could leave content-addressed blobs outside archive/index.json.
-// Retire only the generated namespaces when switching both face roots at once.
-function retiredFaceFiles(shared,base,removed,protectedPaths){
-  if(!removed.has(builtinDirectory+'faces/soviet-union/manifest.json'))return [];
-  const roots=['boundary-arcs','geometry-recipes','geometries'].map(name=>builtinDirectory+name+'/');
-  const paths=git(shared,['ls-tree','-r','--name-only',base,...roots]).split(/\r?\n/);
-  return paths.filter(p=>roots.some(root=>p.startsWith(root))&&!removed.has(p)&&!protectedPaths.has(p)
-    &&/\/sha256-[0-9a-f]{64}\.(?:json|bin)\.gz$/.test(p));
-}
 
 export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map()}){
   validateExpectedLibraryRevision(base);
   const {readGlobeFaces}=await import('../../scripts/lib/globe-territorial-faces.mjs');
-  const {buildFaceCatalog}=await import('./face-catalog.mjs');
   const {topologyCatalog}=await import('./topology-catalog.mjs');
   return withReviewPreparationLock(root,()=>storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
     sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
     removalReceipts,prepare:(read,readMany)=>{
-      const world=changed.has(builtinDirectory+'faces/world/manifest.json');
       const input=path=>changed.get(path)??edition.get(path)??read(path);
-      const data=world?readGlobeFaces(input,builtinDirectory+'faces/world/'):readGlobeFaces(input);
+      const data=readGlobeFaces(input);
       const bytes=read(builtinIndexPath),index=JSON.parse(bytes);
-      const owners=new Set();
-      for(const history of data.owners.values())for(const row of history)for(const id of row.ids)owners.add(id);
-      const entries=index.entities.filter(e=>owners.has(e.entityId));
-      const current=new Set(index.readIndex.records.geometryBindings.filter(r=>!r.validTo&&owners.has(r.objectRef.id)
-        &&!r.geometryRef.id.startsWith('territorial-face:')).map(r=>r.geometryRef.id));
-      const specs=[...entries.flatMap(builtinCountryFileSpecs),
-        ...world?index.geometryAssets.filter(a=>current.has(a.id)).flatMap(builtinGeometryFiles):[]];
+      const specs=index.entities.flatMap(builtinCountryFileSpecs);
       const batch=readMany([...new Set(specs.map(s=>builtinDirectory+s.file))]);
       batch.set(builtinIndexPath,bytes);
-      const result=(data.unified?topologyCatalog:buildFaceCatalog)(data,file=>batch.get(builtinDirectory+file)??read(builtinDirectory+file));
+      const result=topologyCatalog(data,file=>batch.get(builtinDirectory+file)??read(builtinDirectory+file));
       for(const [file,bytes] of result.files)changed.set(builtinDirectory+file,bytes);
       for(const spec of result.removed){
         const path=builtinDirectory+spec.file;
@@ -706,7 +623,7 @@ export function facePublicationPaths(base,source,root=defaultRoot){
   const a=table(base),b=table(source);
   const paths=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]?.sha256!==b[p]?.sha256);
   if(!paths.length||paths.some(p=>!p.startsWith(builtinDirectory)||
-    !/^(index\.json|(?:faces\/(?:soviet-union|world)|countries|country-parts|geometries|geometry-recipes|boundary-arcs)\/.+)$/.test(p.slice(builtinDirectory.length))))
+    !/^(index\.json|(?:faces\/world|countries|country-parts)\/.+)$/.test(p.slice(builtinDirectory.length))))
     throw Error('Unexpected face publication scope');
   return paths;
 }
@@ -816,14 +733,12 @@ export function storeBuiltinReadIndexRepair({root=defaultRoot,baselineRevision,e
           const descriptor=JSON.parse(gunzipSync(stored,{maxOutputLength:row.decodedBytes+1}));
           const geometryKey=ref=>JSON.stringify([ref.id,ref.version]);
           const assets=new Map(previous.geometryAssets.map(asset=>[geometryKey(asset),asset]));
-          const oldRefs=new Set(old.geometryRefs.map(geometryKey)),added=new Set();
+          const oldRefs=new Set(old.geometryRefs.map(geometryKey));
           for(const ref of descriptor.geometryRefs){
             if(oldRefs.has(geometryKey(ref)))continue;
             const asset=assets.get(geometryKey(ref));
             if(!asset)throw Error('Country recovery lacks the geometry catalog entry: '+ref.id);
-            for(const part of builtinGeometryFiles(asset))added.add(builtinDirectory+part.file);
           }
-          if(added.size)readBatch([...added]);
           verifiedDescriptors.set(row.entityId,stored);
           return {...row,geometryRefs:descriptor.geometryRefs};
         })};
@@ -973,7 +888,6 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       put('archive/index.json',Buffer.from(JSON.stringify(archived)+'\n'));
       flushBlobs();
       const removedDirect=[...removalReceipts.keys()].filter(path=>baseline.files[path].stored===path&&!protectedPaths.has(path));
-      removedDirect.push(...retiredFaceFiles(shared,baselineRevision,removalReceipts,protectedPaths));
       const removals=removedDirect.map(path=>`0 ${'0'.repeat(40)}\t${path}\0`);
       run(['update-index','-z','--index-info'],removals.concat([...objects].map(([p,oid])=>`100644 ${oid}\t${p}\0`)).join(''));
       // Review starts from the remote tree in a partial clone. Unchanged
@@ -1242,9 +1156,6 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
    // A removed transfer may share its underlying bytes with another edition
    // entry. Only unlink direct or content-addressed data with no consumer.
    const retired=new Set();
-   for(const path of retiredFaceFiles(shared,baselineRevision,new Set(removed),protectedPaths)){
-     if(!stored.has(path))retired.add(path);
-   }
    for(const path of removed){
     const entry=baseline.files[path];
     if(entry.stored!==path&&(entry.encoding==='gzip-chunks'||entry.stored!==libraryStoragePath(path,entry)))continue;
@@ -1579,8 +1490,7 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
      const path=countryBase+spec.file;
      return prefixes.some(prefix=>path===prefix||path.startsWith(prefix+'/'))&&contentHash(newBytes(path))!==archived.files[path]?.sha256;
     };
-    const countryFileChanged=entry=>[...(entry.parts||[entry]),...(builtinIndex.geometryAssets||[])
-     .filter(asset=>(entry.geometryRefs||[]).some(ref=>ref.id===asset.id&&ref.version===asset.version)).flatMap(builtinGeometryFiles)].some(changedRuntimeFile);
+    const countryFileChanged=entry=>(entry.parts||[entry]).some(changedRuntimeFile);
     assertHistoricalStorageChanges({prefixes,sourceIndex:{...sourceIndex,entities:sourceIndex.entities.filter(e=>!verifiedMetadata.has(e.entityId))},previousSourceIndex,builtinIndex:{...builtinIndex,entities:builtinIndex.entities.filter(e=>!verifiedRuntime.has(e.entityId))},previousBuiltinIndex,readSource:e=>source(e,newBytes),readPreviousSource:e=>source(e,oldBytes),readCountry:e=>country(e,builtinIndex,newBytes),readPreviousCountry:previousCountry,sourceFileChanged:e=>{if(!generatedSelected)return false;const p='assets/data/territorial-entities/source/countries/'+e.entityId.replace(':','-')+'.json';return prefixes.some(prefix=>p===prefix||p.startsWith(prefix+'/'))&&contentHash(newBytes(p))!==archived.files[p]?.sha256;},readRawSource:e=>sourceEntity('assets/data/territorial-entities/source/countries/'+e.entityId.replace(':','-')+'.json',newBytes),countryFileChanged});
   }
   const indexPath = resolve(data.checkout, 'archive/index.json');

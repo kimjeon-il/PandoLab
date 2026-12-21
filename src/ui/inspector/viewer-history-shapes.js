@@ -181,7 +181,7 @@ export function createViewerHistoryShapes({document,window,scroller,source,meta,
             const pending=period.reviews.some(r=>!r.controller);
             notes.append(element('summary','',pending?'귀속 미확정 구간 포함':'공유 경계 판정 기록'));
             for(const r of period.reviews){
-              const reason={'shared-precision':'공유 경계 정밀도 보정','precision-tie':'경계 좌표 판정 보류',
+              const reason={'editor-transfer':'검수기 귀속 변경','shared-precision':'공유 경계 정밀도 보정','precision-tie':'경계 좌표 판정 보류',
                 'modern-border':'현대 국경과 일치하는 공유 경계 적용',
                 'period-continuity':'검수기 전후 구간 귀속 일치',
                 'period-inference':'검수기 비교에 따른 추정 귀속',

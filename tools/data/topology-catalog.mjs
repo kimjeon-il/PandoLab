@@ -36,7 +36,17 @@ export function topologyCatalog(data,read){
         refs.set(ref.id,ref);
       }
     }
-    const history=descriptor.identity.properties.metadata?.historicalTimeline;
+    const reviews=new Map();
+    for(const batch of data.decisions?.batches??[])for(const {from,to,claims,ids,reason} of batch.decisions){
+      if(!claims.includes(entry.entityId))continue;
+      const key=JSON.stringify([from,to,claims,ids,reason]);
+      if(!reviews.has(key))reviews.set(key,{from,to,claims,ids,reason,count:0});
+      reviews.get(key).count++;
+    }
+    const metadata=descriptor.identity.properties.metadata??={};
+    if(reviews.size)metadata.territorialReviews=[...reviews.values()];
+    else delete metadata.territorialReviews;
+    const history=metadata.historicalTimeline;
     if(history)history.geometryBindings=structuredClone(descriptor.sourceBindings);
     descriptor.geometryRefs=[...refs.values()];
     changed.push(descriptor);

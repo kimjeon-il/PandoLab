@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as retirement from '../../../tools/gis/territorial-retirement.mjs';
+import {compileBuiltinWorldCatalog} from '../../../tools/build/builtin-world-compiler.mjs';
 import * as publication from '../../../tools/build/build-builtin-world.mjs';
 import {territorialIndexEntry} from '../../../tools/gis/territorial-index-entry.js';
 import {builtinSubunitId} from '../../../src/document/territorial-display-identity.js';
@@ -33,7 +34,8 @@ function fixture(){
   views:[{schemaVersion:1,id:'world:catalog',sourceInfo:{collectionMetadata:{type:'FeatureCollection'}},selections:entities.map(e=>({entityId:e.entityId,geometryVersionId:e.geometryVersions[0].versionId}))}]};
  const displayPolicy={schema:'pandolab-builtin-display-policy',schemaVersion:1,revision:'keep',subunits:[{sourceCountryId:'KAB',parentId:'KAZ'},{sourceCountryId:'PGA',parentId:'VNM'}],territoryMerges:[{sourceId:'BJN',controller:'COL'},{sourceId:'SER',controller:'COL'}],sourceAttributions:{}};
  const policy={schemaVersion:1,unknownPeerOverlap:'exclude-from-all',replacements:[]};
- const files=publication.buildBuiltinWorldPublication({input:{entities,view:index.views[0],policy,sourceIndex:index,displayPolicy}});
+ const historic=compileBuiltinWorldCatalog({entities,view:index.views[0],policy,displayPolicy});
+ const files=new Map([['index.json',bytes(historic.index)],['coverage-report.json',bytes(historic.coverageReport)]]);
  const retired=['BJN','SER','KAB','PGA'],manifest={schemaVersion:1,kind:'mixed-current-identity-retirement',previousIndex:receipt('index.before.json',bytes(index)),stagedIndex:receipt('index.staged.json',bytes(index)),previousBuiltinIndex:receipt('builtin.before.json',files.get('index.json')),previousCoverage:receipt('coverage.before.json',files.get('coverage-report.json')),previousCurrentWorld:receipt('world-projection.before.geojson',bytes(buildCurrentWorld({entities,view:index.views[0]}))),worldView:receipt('world.before.json',bytes(index.views[0])),displayPolicy:receipt('display.before.json',bytes(displayPolicy)),sources:retired.map(code=>{const e=entities.find(e=>e.entityId==='state:'+code),encoding=encodeTerritorialSource(e);return {entityId:e.entityId,mode:code==='PGA'?'invalid-current-identity':'absorbed-source',...(code==='PGA'?{}:{recipientEntityId:code==='KAB'?'state:KAZ':'state:COL',recipientFeatureId:code==='KAB'?'KAZ':'COL'}),source:receipt(code+'.source.json',bytes(encoding.descriptor)),geometryResources:[...encoding.geometries].map(([file,data])=>({file,receipt:receipt(file,data)})),chunk:receipt(code+'.before.gz',stored.get(e.entityId)),lineage:receipt(code+'.lineage.json',bytes(index.lineages.find(l=>l.lineageId===e.lineageId)))};})};
  const census={schemaVersion:1,countries:entities.map(e=>({entityId:e.entityId,path:base+'/source/countries/'+e.entityId.replace(':','-')+'.json',source:receipt(e.entityId+'.census.json',bytes(encodeTerritorialSource(e).descriptor))}))};manifest.sourceCensus=receipt('source-census.json',bytes(census));
  const ids=new Set(retired.map(c=>'state:'+c)),next={...structuredClone(index),entities:index.entities.filter(e=>!ids.has(e.entityId)),lineages:index.lineages.filter(e=>!retired.includes(e.lineageId.toUpperCase())),views:[{...index.views[0],selections:index.views[0].selections.filter(e=>!ids.has(e.entityId))}]};

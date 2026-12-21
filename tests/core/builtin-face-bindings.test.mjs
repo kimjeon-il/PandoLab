@@ -5,19 +5,12 @@ import {gzipSync,gunzipSync} from 'node:zlib';
 import {buildCountryBoundarySeed} from '../../scripts/lib/country-boundary-seed.mjs';
 import {createCountryLabelAnchorComputer,resolveCountryLabelPositions} from '../../scripts/lib/country-label-anchor.mjs';
 import {readFileSync} from 'node:fs';
-import {createBuiltinWorldLoader} from '../../src/data/builtin-world-loader.js';
 import {PROJECT_SCHEMA_VERSION} from '../../src/runtime/version-contract.js';
-import {buildBuiltinGeometryPacks,readResolvedBuiltinGeometry} from '../../scripts/lib/builtin-geometry-packs.mjs';
 import {historicalWorldCases} from '../fixtures/historical-world-cases.mjs';
 import {compileBuiltinWorldCatalog,readBuiltinWorldFormalNames} from '../../tools/build/builtin-world-compiler.mjs';
 import {buildBuiltinWorldNamePublication} from '../../tools/build/build-builtin-world.mjs';
-import {buildBuiltinBoundaryStorage} from '../../tools/data/builtin-country-storage.mjs';
-import {factorBuiltinBoundaryArcs} from '../../tools/data/builtin-boundary-arc-storage.mjs';
-import {createBuiltinGeometryReader} from '../../tools/data/builtin-geometry-bytes.mjs';
-import {decodeBoundaryArcPack,restoreBoundaryGeometry} from '../../src/data/builtin-boundary-arcs.js';
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-const base='https://example.test/Pando/';
 const indexPath='assets/data/builtin-world/index.json';
 function fixture(changed=false){
   const identities=[],entities=[],geometryAssets=[],files=new Map();
@@ -25,10 +18,10 @@ function fixture(changed=false){
   for(const [i,id] of ['CAN','FRA','DEU','ITA','ESP','GBR','NOR','SWE'].entries()){
     const objectRef={domain:'territorial',id};
     const source=Buffer.from(JSON.stringify({type:'Polygon',coordinates:[[[i,0],[i+1,0],[i,changed&&i===0?2:1],[i,0]]]}));
-    const stored=gzipSync(source),sha256=hash(stored),file=`geometries/sha256-${sha256}.json.gz`;
-    const geometryRef={id:`geometry:${id}`,version:1};
-    geometryAssets.push({...geometryRef,file,sha256,contentSha256:hash(source),type:'Polygon',encoding:'gzip',compressedBytes:stored.length,decodedBytes:source.length});
-    files.set(file,stored);
+    const stored=gzipSync(source),sha256=hash(stored);
+    const geometryRef={id:`territorial-face:world:${hash(source)}`,version:1};
+    geometryAssets.push({...geometryRef,topology:true,contentSha256:hash(source),type:'MultiPolygon',decodedBytes:source.length});
+    files.set(geometryRef.id,source);
     identities.push({id,properties:{entityKind:'general'}});
     entities.push({entityId:id,sha256,file:`countries/${id}-sha256-${sha256}.json.gz`,encoding:'gzip',compressedBytes:stored.length,decodedBytes:source.length,
       coverage:[{validFrom:i===0?'2026-01':null,validTo:null}],geometryRefs:[geometryRef]});
@@ -41,74 +34,8 @@ function fixture(changed=false){
     readIndex:{schemaVersion:1,identities,sourceHashes:entities.map(row=>row.sha256),records}};
   const bytes=Buffer.from(JSON.stringify(index));
   const manifestSpec={url:indexPath,sha256:hash(bytes),encoding:'identity',compressedBytes:bytes.length,decodedBytes:bytes.length};
-  const output=()=>buildBuiltinGeometryPacks({index,month:'2026-11',catalogSha256:manifestSpec.sha256,
-    readGeometryAssets:paths=>new Map(paths.map(path=>[path,files.get(path)]))});
-  return {index,bytes,manifestSpec,files,output};
+  return {index,bytes,manifestSpec,files};
 }
-
-test('builtin startup geometry packs are deterministic and isolate a single change',()=>{
-  const world=fixture(),first=world.output();
-  assert.deepEqual(first,world.output());
-  const next=fixture(true).output();
-  assert.ok(first.receipt.packs.length>1);
-  assert.equal(first.receipt.packs.filter(pack=>!next.assets.has(pack.url)).length,1);
-  assert.equal(first.receipt.packs.flatMap(pack=>pack.members).length,world.index.geometryAssets.length);
-});
-
-test('builtin boundary arcs share reversed edges and only store newly changed edges',async()=>{
-  const world=fixture(),selected=['CAN','FRA'];
-  const geometry=(edge=1)=>({type:'MultiPolygon',coordinates:[
-    [[[0,0],[1,0],[1,1],[0,edge],[0,0]],[[.2,.2],[.2,.4],[.4,.2],[.2,.2]]],
-    [[[4,0],[5,0],[4,1],[4,0]]],
-  ]});
-  const replace=(index,at,shape,files,newline)=>{
-    const source=Buffer.from(JSON.stringify(shape)+(newline?'\n':''));
-    const stored=gzipSync(source),sha256=hash(stored),file=`geometries/sha256-${sha256}.json.gz`;
-    const {id,version}=index.geometryAssets[at];
-    index.geometryAssets[at]={id,version,type:shape.type,file,encoding:'gzip',sha256,
-      contentSha256:hash(source),compressedBytes:stored.length,decodedBytes:source.length};
-    files.set(file,stored);
-    return source;
-  };
-  const before=replace(world.index,0,geometry(),world.files,true);
-  const peer=replace(world.index,1,{coordinates:[[[1,1],[1,0],[2,0],[2,1],[1,1]]],type:'Polygon'},world.files,false);
-  const {index,files,verification}=buildBuiltinBoundaryStorage({
-    previousIndex:world.index,entityIds:selected,read:file=>world.files.get(file),
-  });
-  assert.equal(verification.reusedEdges,1);
-  assert.deepEqual(index.readIndex,world.index.readIndex);
-  assert.deepEqual(index.geometryAssets.slice(2),world.index.geometryAssets.slice(2));
-  const [first,second]=index.geometryAssets;
-  const recipe=asset=>JSON.parse(gunzipSync(files.get(asset.file)));
-  const left=recipe(first),right=recipe(second);
-  const sharedRight=right.polygons[0][0][0];
-  assert.equal(left.packs[0],right.packs[sharedRight[0]]);
-  assert.deepEqual(sharedRight,[0,0,2,1]);
-  const invalid=structuredClone(right);
-  invalid.polygons[0][0][0]=[0,0,1,2];
-  const pack=decodeBoundaryArcPack(gunzipSync(files.get(second.arcPacks[0].file)));
-  assert.throws(()=>restoreBoundaryGeometry(Buffer.from(JSON.stringify(invalid)),second,[pack]),/Discontinuous/);
-
-  const manifest=files.get('index.json'),requests=[];
-  const loader=createBuiltinWorldLoader({manifestUrl:base+indexPath,
-    manifestSpec:{sha256:hash(manifest),encoding:'identity',compressedBytes:manifest.length,decodedBytes:manifest.length},
-    dataRevision:'test-arcs',assetRoot:base,cacheStorage:null,fetchFn:async url=>{
-      const path=new URL(url).pathname.replace('/Pando/','');
-      requests.push(path);
-      return new Response(path===indexPath?manifest:files.get(path.slice('assets/data/builtin-world/'.length)));
-    }});
-  const loaded=await loader.loadGeometryResources([first,second]);
-  assert.deepEqual(loaded.map(row=>Buffer.from(row.source)),[before,peer]);
-  assert.equal(requests.filter(path=>path.includes('/boundary-arcs/')).length,1);
-
-  const next=structuredClone(index),delta=new Map(),updated=replace(next,0,geometry(2),delta,true);
-  const change=factorBuiltinBoundaryArcs({index:next,previousIndex:index,entityIds:selected,files:delta,read:file=>files.get(file)});
-  assert.deepEqual(change,{converted:1,newEdges:2,reusedEdges:8});
-  assert.deepEqual(next.geometryAssets[1],second);
-  assert.equal([...delta.keys()].filter(file=>file.startsWith('boundary-arcs/')).length,1);
-  const read=createBuiltinGeometryReader(file=>delta.get(file)??files.get(file));
-  assert.deepEqual(read(next.geometryAssets[0]),updated);
-});
 
 const formalNameEvidence = (entityId,ko,validFrom,options={})=>{
  const sourceUrl='https://example.test/official/names';
@@ -199,7 +126,12 @@ test('current boundary seeds retain the exact selected shapes and reject corrupt
  const world=fixture(),computeLabelAnchor=createCountryLabelAnchorComputer(readFileSync(new URL('../../assets/js-vendor/d3.min.js',import.meta.url)));
  const options={index:world.index,month:'2026-11',catalogSha256:world.manifestSpec.sha256,algorithmSha256:'algorithm',computeLabelAnchor,readGeometryAssets:paths=>new Map(paths.map(path=>[path,world.files.get(path)]))};
  const buildSeed=opts=>{
-   const features=readResolvedBuiltinGeometry(opts);
+   const features=opts.index.entities.filter(e=>!e.coverage[0].validFrom||e.coverage[0].validFrom<=opts.month).map(entry=>{
+     const asset=opts.index.geometryAssets.find(a=>a.id===entry.geometryRefs[0].id);
+     const data=opts.readGeometryAssets([asset.id]).get(asset.id);
+     if(data.length!==asset.decodedBytes)throw Error('Invalid face projection');
+     return {id:entry.entityId,asset,geometry:JSON.parse(data)};
+   });
    return buildCountryBoundarySeed({...opts,features,labels:features.map(computeLabelAnchor)});
  };
  const first=buildSeed(options),decoded=JSON.parse(gunzipSync(first.bytes));
@@ -213,7 +145,7 @@ test('current boundary seeds retain the exact selected shapes and reject corrupt
  assert.equal(Object.keys(pastSeed.signatures).length,7);
  assert.deepEqual(Object.keys(past.labelAnchors),Object.keys(pastSeed.signatures));
  assert.equal(Object.hasOwn(past.labelAnchors,'CAN'),false);
- assert.throws(()=>buildSeed({...options,algorithmSha256:'changed',readGeometryAssets:paths=>new Map(paths.map(path=>[path,Buffer.from('corrupt')]))}),/Invalid builtin geometry stored bytes/);
+ assert.throws(()=>buildSeed({...options,algorithmSha256:'changed',readGeometryAssets:paths=>new Map(paths.map(path=>[path,Buffer.from('corrupt')]))}),/Invalid face projection/);
 });
 
 test('a fresh builtin compilation applies the dated formal name source and preserves earlier names and geometry',()=>{
@@ -275,17 +207,10 @@ test('formal name date evidence distinguishes actual dated use from publication 
 });
 
 
-test('reference-only Viewer startup fetches only the pinned index until exact geometry is requested',async()=>{
- const world=fixture(),requests=[];
- const loader=createBuiltinWorldLoader({manifestUrl:new URL(indexPath,base).href,manifestSpec:world.manifestSpec,
-  dataRevision:'fixture',assetRoot:base,cacheStorage:null,
-  fetchFn:async url=>{const path=new URL(url).pathname;requests.push(path);
-   const bytes=path.endsWith('/index.json')?world.bytes:world.files.get(path.slice(path.indexOf('geometries/')));
-   assert.ok(bytes,'Only catalog and requested geometry may be fetched');return new Response(bytes);
-  }});
- const {project}=await loader.loadProject('2026-11');
- assert.equal(project.geometries.length,0);assert.equal(project.geometryResources.length,world.index.geometryAssets.length);assert.equal(requests.length,1);
- const ref=project.geometryResources[0];const loaded=await loader.loadGeometryResources([ref]);
- assert.equal(loaded.length,1);assert.equal(loaded[0].id,ref.id);assert.equal(requests.length,2);
- await loader.loadGeometryResources([ref]);assert.equal(requests.length,2);
+test('the catalog rejects persisted polygon files and admits only face metadata',async()=>{
+ const {builtinGeometryAssets}=await import('../../src/data/builtin-country-files.js');
+ const {index}=fixture();
+ assert.equal(builtinGeometryAssets(index).length,8);
+ index.geometryAssets[0].file='geometries/old.gz';
+ assert.throws(()=>builtinGeometryAssets(index),/topology/);
 });

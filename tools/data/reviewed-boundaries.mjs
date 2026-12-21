@@ -3,7 +3,7 @@ import {dirname} from 'node:path';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {readBuiltinCountry,encodeBuiltinCountries,finalizeBuiltinWorldFiles,sameCountryGeometry} from './builtin-country-bytes.mjs';
-import {builtinCountryFileSpecs,builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
+import {builtinCountryFileSpecs} from '../../src/data/builtin-country-files.js';
 import {assertHistoricalCompiledChanges,assertHistoricalDisplayReview} from '../gis/historical-display-review.mjs';
 
 const prefix='assets/data/builtin-world/generated/v1/';
@@ -44,9 +44,7 @@ export function encodeReview({base,changes,shapes,reason,evidence,arc},read,read
   if(readBatch){
     const owners=new Set(changes.map(change=>change.id));
     const entries=index.entities.filter(entry=>owners.has(entry.entityId));
-    const references=new Set(entries.flatMap(entry=>entry.geometryRefs.map(key)));
-    const specs=new Map([...entries.flatMap(builtinCountryFileSpecs),
-      ...index.geometryAssets.filter(asset=>references.has(key(asset))).flatMap(builtinGeometryFiles)]
+    const specs=new Map(entries.flatMap(builtinCountryFileSpecs)
       .map(spec=>[spec.file,spec.compressedBytes]));
     let paths=[],bytes=0;
     const flush=()=>{

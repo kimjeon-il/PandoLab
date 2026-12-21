@@ -3,8 +3,7 @@ import {test,expect} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
-import {builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
-import {decodeBoundaryArcPack,restoreBoundaryGeometry} from '../../src/data/builtin-boundary-arcs.js';
+import {outlineCoordinates} from '../../src/geometry/face-outline.js';
 import {decodeGlobeHistoryList,globeHistoryMonthKey} from '../../src/rendering/globe-history-index.js';
 
 import {HYDRO_DATA_VERSION} from '../../src/data/physical-layer-service.js';
@@ -861,6 +860,10 @@ test('Three globe uses territorial coastlines for coastal fill',async({page})=>{
  const response=await page.request.get(url.href);
  expect(response.ok()).toBe(true);
  const index=await response.json();
+ const resource=await page.request.get(new URL(meta.historyBounds.url,page.url()).href);
+ const bytes=await resource.body();
+ expect(createHash('sha256').update(bytes).digest('hex')).toBe(meta.historyBounds.sha256);
+ const history=JSON.parse(meta.historyBounds.encoding==='gzip'?gunzipSync(bytes):bytes);
  for(const [code,near,color] of [
   ['NCL',[166.216213,-22.126016],globeCountryHex('FRA')],
   ['CHL',[-74.209291,-42.942997],globeCountryHex('CHL')],
@@ -871,16 +874,9 @@ test('Three globe uses territorial coastlines for coastal fill',async({page})=>{
   expect(slot,'current territory '+code).toBeDefined();
   const asset=index.geometryAssets.find(row=>row.id===slot.geometry.id&&row.version===slot.geometry.version);
   expect(asset.contentSha256).toBe(slot.geometry.contentSha256);
-  const [body,...packs]=await Promise.all(builtinGeometryFiles(asset).map(async spec=>{
-   const source=await page.request.get(new URL(spec.file,url).href);
-   expect(source.ok()).toBe(true);
-   const bytes=await source.body();
-   expect(createHash('sha256').update(bytes).digest('hex')).toBe(spec.sha256);
-   return gunzipSync(bytes,{maxOutputLength:spec.decodedBytes});
-  }));
-  const decoded=packs.length?restoreBoundaryGeometry(body,asset,packs.map(decodeBoundaryArcPack)):body;
-  expect(createHash('sha256').update(decoded).digest('hex')).toBe(asset.contentSha256);
-  const geometry=JSON.parse(new TextDecoder().decode(decoded));
+  const revision=history.bindings[JSON.stringify([slot.id,asset.id,asset.version])];
+  const geometry={type:asset.type,coordinates:outlineCoordinates(history.outlines[revision],history.arcs)};
+  expect(createHash('sha256').update(JSON.stringify(geometry)).digest('hex')).toBe(asset.contentSha256);
   const {center,land,ocean}=coastSamples(geometry,near);
   await go(center,10);
   await paint(land,color);await paint(ocean,'#c8dde6');

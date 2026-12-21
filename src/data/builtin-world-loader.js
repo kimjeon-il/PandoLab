@@ -5,9 +5,8 @@ import { createBuiltinProjectSetup } from '../document/project-setup.js';
 import { normalizeTemporalInterval } from '../document/temporal.js';
 import { builtinGeometryKey as geometryKey, queryMonthEnd, resolveBuiltinWorldGeometry,
   selectBuiltinCountries, assembleBuiltinWorld } from './builtin-world-catalog.js';
-import { builtinCountryAssets, builtinGeometryFiles, projectTerritorialIndex, validateBuiltinReadIndex } from './builtin-country-files.js';
+import { builtinCountryAssets, projectTerritorialIndex, validateBuiltinReadIndex } from './builtin-country-files.js';
 import { PROJECT_SCHEMA_VERSION } from '../runtime/version-contract.js';
-import { decodeBoundaryArcPack, restoreBoundaryGeometry } from './builtin-boundary-arcs.js';
 
 export { selectBuiltinCountries, assembleBuiltinWorld, resolveBuiltinWorldGeometry };
 
@@ -23,9 +22,7 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
   const assets = createStoredAssetLoader({...assetOptions, cachePolicy:'immutable'});
   let indexPromise, readMetadata, geometryAssetsByRef, outlines;
   const geometries = new Map(), pending = new Map();
-  const arcPacks = new Map(), pendingArcPacks = new Map();
-  let retainedArcBytes = 0;
-  let activeReads = 0, retainedSourceBytes = 0;
+  let retainedSourceBytes = 0;
   const sourceBudget = 16*1024*1024;
   function rememberSource(key,value) {
     const bytes = value.length*2;
@@ -35,11 +32,6 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
     retainedSourceBytes+=bytes;
     while(retainedSourceBytes>sourceBudget&&geometries.size){const oldest=geometries.keys().next().value;retainedSourceBytes-=geometries.get(oldest).length*2;geometries.delete(oldest);}
     geometries.set(key,value);
-  }
-  const readQueue = [];
-  async function limitedRead(operation) {
-    if (activeReads===6)await new Promise(resolve => readQueue.push(resolve)); else activeReads++;
-    try {return await operation();}finally {if (readQueue.length)readQueue.shift()(); else activeReads--;}
   }
   function parseIndex(bytes) {
     const value = projectTerritorialIndex(parse(bytes),selection); builtinCountryAssets(value);
@@ -66,7 +58,7 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
     return indexPromise;
   }
   async function loadGeometry(asset) {
-    const key = asset.topology?asset.id:asset.file;
+    const key = asset.id;
     if (geometries.has(key)) {const value=geometries.get(key);geometries.delete(key);geometries.set(key,value);return value;}
     const existing = pending.get(key);
     if (existing)return existing;
@@ -75,49 +67,21 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
     return trackPending(pending, key, reading);
   }
   async function readGeometry(asset) {
-    if(asset.topology){
-      if(!historyBounds?.url)throw Error('Missing signed territorial outlines');
-      outlines??=assets.loadAsset({...historyBounds,url:new URL(historyBounds.url,assetRoot).href},
-        'history-inspection','geometry-bounds','역사 형상 범위',parse).then(({value})=>{
-        const refs=new Map();
-        for(const [key,revision] of Object.entries(value.bindings)){
-          const [,id]=JSON.parse(key);
-          refs.set(id,value.outlines[revision]);
-        }
-        return {refs,arcs:value.arcs};
-      }).catch(error=>{outlines=null;throw error;});
-      const {refs,arcs}=await outlines;
-      if(!refs.has(asset.id))throw Error('Missing topology binding '+asset.id);
-      const coordinates=outlineCoordinates(refs.get(asset.id),arcs);
-      return decodeGeometryContent(new TextEncoder().encode(JSON.stringify({type:asset.type,coordinates})),asset);
-    }
-    const [transport,...dependencies] = builtinGeometryFiles(asset);
-    const packs = await Promise.all(dependencies.map(loadArcPack));
-    const {value} = await limitedRead(() => assets.loadAsset({...transport, url:transport.file},
-      'builtin-world', asset.id,'국가 형상', bytes => decodeGeometryContent(
-        dependencies.length?restoreBoundaryGeometry(bytes,asset,packs):bytes,asset)));
-    return value;
-  }
-  function loadArcPack(spec) {
-    const key = spec.file, cached = arcPacks.get(key);
-    if (cached) {
-      arcPacks.delete(key); arcPacks.set(key,cached);
-      return cached.arcs;
-    }
-    const existing = pendingArcPacks.get(key);
-    if (existing)return existing;
-    const reading = limitedRead(() => assets.loadAsset({...spec,url:spec.file},
-      'builtin-world',spec.sha256,'공유 국경 좌표',decodeBoundaryArcPack)).then(({value})=>{
-        arcPacks.set(key,{arcs:value,bytes:spec.decodedBytes});
-        retainedArcBytes+=spec.decodedBytes;
-        while (retainedArcBytes>2*1024*1024) {
-          const oldest = arcPacks.keys().next().value;
-          retainedArcBytes-=arcPacks.get(oldest).bytes;
-          arcPacks.delete(oldest);
-        }
-        return value;
-      });
-    return trackPending(pendingArcPacks,key,reading);
+    if(!asset.topology)throw Error('Unified topology required');
+    if(!historyBounds?.url)throw Error('Missing signed territorial outlines');
+    outlines??=assets.loadAsset({...historyBounds,url:new URL(historyBounds.url,assetRoot).href},
+      'history-inspection','geometry-bounds','역사 형상 범위',parse).then(({value})=>{
+      const refs=new Map();
+      for(const [key,revision] of Object.entries(value.bindings)){
+        const [,id]=JSON.parse(key);
+        refs.set(id,value.outlines[revision]);
+      }
+      return {refs,arcs:value.arcs};
+    }).catch(error=>{outlines=null;throw error;});
+    const {refs,arcs}=await outlines;
+    if(!refs.has(asset.id))throw Error('Missing topology binding '+asset.id);
+    const coordinates=outlineCoordinates(refs.get(asset.id),arcs);
+    return decodeGeometryContent(new TextEncoder().encode(JSON.stringify({type:asset.type,coordinates})),asset);
   }
   async function decodeGeometryContent(buffer, asset) {
     const digest = await globalThis.crypto.subtle.digest('SHA-256', buffer);

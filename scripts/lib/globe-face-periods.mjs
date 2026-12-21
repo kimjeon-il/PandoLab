@@ -1,7 +1,6 @@
 import {createHash} from 'node:crypto';
 import {parseTemporal,temporalFollowingDay,temporalMonthEnd,shiftTemporalMonth} from '../../src/document/temporal.js';
 
-export const facePrefix='territorial-face:soviet-union:';
 export const worldPrefix='territorial-face:world:';
 export const lastDay='9999-12-31';
 export const startDay=value=>value?text(parseTemporal(value).startKey):'';
@@ -35,7 +34,7 @@ export function uncontestedFaceIntervals(record,conflicts){
 export function faceReference(data,faces,day){
   const digest=createHash('sha256');
   for(const face of faces)digest.update(face+':'+data.feature(face,day).asset.contentSha256+';');
-  const prefix=data.worldFaces?.has(faces[0])?worldPrefix:facePrefix;
+  const prefix=worldPrefix;
   return {id:prefix+digest.digest('hex'),version:1};
 }
 

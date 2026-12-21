@@ -18,25 +18,29 @@ function fixtureHash(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+import {encodeFaceTopology} from '../../../tools/data/face-topology.mjs';
+function fixtureFaces(records,paths){
+  const owners=new Map(),arcs=new Map();
+  for(const [face,from,to,ids] of records){
+    if(!owners.has(face))owners.set(face,[]);
+    owners.get(face).push({from,to,ids:JSON.parse(ids)});
+  }
+  paths.forEach(([left,right],i)=>arcs.set(i+1,{left,right}));
+  return encodeFaceTopology({owners,arcs,periods:[],alternates:new Map(),
+    arcPath:id=>paths[id-1][2].map(raw=>({raw,xy:raw}))},{}).files;
+}
+
 test('dated face transfer reuses GPU geometry and changes the owner picked at the same point',async()=>{
   const {readGlobeFaces,createFaceTiers}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
   const {resolveGlobeFacePaint}=await import('../../../src/rendering/globe-face-ownership.js');
   const {buildGlobeSpatialIndex}=await import('../../../src/rendering/globe-spatial-partition.js');
   const {pickGlobeSlotsCooperative}=await import('../../../src/rendering/globe-picking.js');
-  const blobs=new Map();
-  const chunks={};
-  const add=(kind,rows)=>{
-    const file=kind+'/00000.json',bytes=Buffer.from(JSON.stringify(rows));
-    blobs.set(file,bytes);
-    chunks[kind]=[{file,sha256:fixtureHash(bytes),count:rows.length}];
-  };
-  add('owner',[[1,'1945-01-01','1946-04-06','["P"]'],[1,'1946-04-07','1990-12-31','["P","A"]'],
-    [2,'1945-01-01','1990-12-31','["P"]']]);
+  const records=[[1,'1945-01-01','1946-04-06','["P"]'],[1,'1946-04-07','1990-12-31','["P","A"]'],
+    [2,'1945-01-01','1990-12-31','["P"]']];
   const path=[[20,54],[21,54],[21,55],[20,55],[20,54]];
   const tiny=[[1,1],['100000000000000000001/100000000000000000000',1],[1,2],[1,1]];
-  add('arc',[path,tiny].map((ring,i)=>[i+1,i+1,0,deflateSync(JSON.stringify(ring)).toString('base64')]));
-  blobs.set('manifest.json',JSON.stringify({schemaVersion:1,parent:'P',chunks,variants:null}));
-  const data=readGlobeFaces(file=>blobs.get(file),'');
+  const blobs=fixtureFaces(records,[[1,0,path],[2,0,tiny]]);
+  const data=readGlobeFaces(file=>blobs.get(file));
   assert.deepEqual(data.resolveEntityFaces('P','1946-04-06','direct'),[1,2]);
   assert.deepEqual(data.resolveEntityFaces('P','1946-04-07','direct'),[2]);
   assert.deepEqual(data.resolveEntityFaces('P','1946-04-07'),[1,2]);
@@ -54,7 +58,7 @@ test('dated face transfer reuses GPU geometry and changes the owner picked at th
     put:(kind,key,value)=>saved.set(JSON.stringify([kind,key]),value)};
   const grant={objectRef:{domain:'territorial',id:'A'},geometryRef:asset,validFrom:'1946-04-07',validTo:'1990-12-31'};
   createFaceTiers(data,[grant],reuse)({id:'A',asset});
-  const fresh=readGlobeFaces(file=>blobs.get(file),'');
+  const fresh=readGlobeFaces(file=>blobs.get(file));
   const source=fresh.feature(1,'1946-04-08');
   Object.defineProperty(source,'geometry',{get(){throw Error('unexpected retriangulation');}});
   const reused=createFaceTiers(fresh,[{...grant,validFrom:'1946-04-08'}],reuse);
@@ -108,7 +112,9 @@ function fixturePolygon(left, bottom, width = 1) {
   ]] };
 }
 
-function reuseFixture({ lakeWidth = 1, countryWidth = 1 } = {}) {
+import {readGlobeFaces as readFixtureFaces} from '../../../scripts/lib/globe-territorial-faces.mjs';
+import {facePeriods as fixturePeriods} from '../../../scripts/lib/globe-face-periods.mjs';
+function reuseFixture({ lakeWidth = 1, countryWidth = 1, custom=false } = {}) {
   const files = new Map();
   const records = { schemaVersion: 3, lifetimes: [], geometryBindings: [], parentRelations: [], propertyBindings: [] };
   const geometryAssets = [], entities = [], identities = [];
@@ -131,6 +137,18 @@ function reuseFixture({ lakeWidth = 1, countryWidth = 1 } = {}) {
   const territorial = { entities,geometryAssets,readIndex:{schemaVersion:1,sourceHashes:entities.map(row=>row.sha256),
     identities,records} };
 
+  if(!custom){
+    const graph=fixtureFaces(entities.map(({entityId},i)=>[i+1,'1900-01-01','9999-12-31',JSON.stringify([entityId])]),
+      geometryAssets.map((a,i)=>[i+1,0,JSON.parse(gunzipSync(files.get(a.file))).coordinates[0]]));
+    for(const [file,bytes] of graph)files.set(file,bytes);
+    const periods=fixturePeriods(readFixtureFaces(p=>graph.get(p)));
+    entities.forEach((entry,i)=>{
+      const {ref}=periods.get(entry.entityId)[0],a=geometryAssets[i];
+      geometryAssets[i]={...ref,type:'MultiPolygon',topology:true,decodedBytes:a.decodedBytes,contentSha256:a.contentSha256};
+      entry.geometryRefs=[ref];
+      records.geometryBindings[i].geometryRef=ref;
+    });
+  }
   // Two tiny lakes in the same source pack. Editing the first lake changes
   // the packed file identity without changing the second lake's mesh input.
   const packHeader = Buffer.alloc(12);
@@ -176,7 +194,7 @@ function reuseFixture({ lakeWidth = 1, countryWidth = 1 } = {}) {
   const land=Buffer.from(JSON.stringify(fixturePolygon(20,25))),landStored=gzipSync(land);
   files.set('land.gz',landStored);
   return {
-    territorial,
+    territorial,faceEdition:true,
     physical:{
       asset:{url:'land.gz',encoding:'gzip',compressedBytes:landStored.length,decodedBytes:land.length,sha256:fixtureHash(landStored)},
       waterObjects:{identities:[],geometries:[],timelineRecords:{...records,lifetimes:[],geometryBindings:[],parentRelations:[]}},
@@ -184,7 +202,7 @@ function reuseFixture({ lakeWidth = 1, countryWidth = 1 } = {}) {
     prepared:{},month:'2026-12',hydroPath:'lakes.json',
     hydro:{container,index:section(compressedIndex,0),metadata:{core:section(metadata,compressedIndex.length)},
       shards:[{id:0,...section(shard,compressedIndex.length+metadata.length)}],stages:[{minZoom:6}]},
-    readPinnedData:path=>path==='lakes.bin'?bytes:files.get(path.replace(/^assets\/data\//,'')),
+    readPinnedData:path=>path==='lakes.bin'?bytes:files.get(path)??files.get(path.replace(/^assets\/data\//,'')),
     readGeometryAssets:paths=>new Map(paths.map(path=>[path,files.get(path)])),
     boundaryIdentity:{catalogSha256:'b'.repeat(64),algorithmSha256:'c'.repeat(64)},
     computeLabelAnchor:()=>null,baseInputs:[countryWidth],hydroInputs:[container.sha256],
@@ -192,29 +210,23 @@ function reuseFixture({ lakeWidth = 1, countryWidth = 1 } = {}) {
 }
 
 test('face edition builds borders, labels and inspection without reading converted polygons',async()=>{
-  const {sovietFaceRoot,readGlobeFaces}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {readGlobeFaces}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
   const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
   const {outlineCoordinates}=await import('../../../src/geometry/face-outline.js');
   const {createHistoryShapeInspection}=await import('../../../src/document/history-shape-inspection.js');
-  const fixture=reuseFixture(),parent='state:soviet-union';
+  const fixture=reuseFixture({custom:true}),parent='state:soviet-union';
   fixture.territorial=JSON.parse(JSON.stringify(fixture.territorial).replaceAll('country-a',parent));
-  const blobs=new Map(),chunks={};
-  function add(type,rows){
-    const file=type+'/00000.json',bytes=Buffer.from(JSON.stringify(rows));
-    chunks[type]=[{file,count:rows.length,sha256:fixtureHash(bytes)}];
-    blobs.set(sovietFaceRoot+file,bytes);
-  }
-  add('owner',[1,2,3].map(i=>[i,'1900-01-01','2050-12-31',JSON.stringify([i===3?'country-b':parent])]));
-  add('arc',[
+  const blobs=fixtureFaces([1,2,3,4,5].map(i=>[i,'1900-01-01','2050-12-31',JSON.stringify([i<3?parent:'country-'+['b','c','d'][i-3]])]),[
     [1,0,[[.5,1],[0,1],[0,0],[.5,0]]],[1,2,[[.5,0],[.5,1]]],
     [2,0,[[.5,0],[1,0]]],[2,3,[[1,0],[1,1]]],[2,0,[[1,1],[.5,1]]],
     [3,0,[[1,0],[2,0],[2,1],[1,1]]],
-  ].map(([l,r,path],i)=>[i+1,l,r,deflateSync(JSON.stringify(path)).toString('base64')]));
-  blobs.set(sovietFaceRoot+'manifest.json',JSON.stringify({schemaVersion:1,parent,chunks}));
+    [4,0,fixturePolygon(10,10).coordinates[0]],[5,0,fixturePolygon(11,10).coordinates[0]],
+  ]);
   for(const [id,[period]] of facePeriods(readGlobeFaces(path=>blobs.get(path)))){
     const {entities,geometryAssets,readIndex}=fixture.territorial;
     const binding=readIndex.records.geometryBindings.find(b=>b.objectRef.id===id);
-    Object.assign(geometryAssets.find(a=>a.id===id),period.ref);
+    const a=geometryAssets.find(a=>a.id===id);
+    geometryAssets[geometryAssets.indexOf(a)]={...period.ref,topology:true,type:'MultiPolygon',contentSha256:a.contentSha256,decodedBytes:a.decodedBytes};
     entities.find(e=>e.entityId===id).geometryRefs=[period.ref];
     binding.geometryRef=period.ref;
     binding.validTo=period.to;
@@ -267,10 +279,10 @@ test('map recipe invalidation follows the computation owner',()=>{
   const baseline=createMapRecordRecipe(read,{calculation:'fixture'});
   const changed=path=>createMapRecordRecipe(file=>file===path?Buffer.concat([read(file),Buffer.from('\n// changed recipe\n')]):read(file),{calculation:'fixture'});
   for(const [path,expected,stable] of [
-    ['src/data/physical-water-model.js',['globe-physical'],['globe-base','country-mesh','physical-mesh','lake-mesh','border-contact','label-anchor']],
-    ['scripts/lib/country-label-anchor.mjs',['label-anchor','globe-base'],['country-mesh','border-contact','physical-mesh','lake-mesh','country-cell']],
-    ['src/rendering/workers/polygon-mesh-core.js',['country-mesh','physical-mesh','lake-mesh','historical-country','globe-base'],['border-contact','border-view','label-anchor','country-cell','core-read-gzip']],
-    ['scripts/lib/map-record-gzip.mjs',['core-read-gzip','stroke-gzip','country-cell'],['country-mesh','border-contact','label-anchor']],
+    ['src/data/physical-water-model.js',['globe-physical'],['globe-base','face-mesh','physical-mesh','lake-mesh','border-contact','label-anchor']],
+    ['scripts/lib/country-label-anchor.mjs',['label-anchor','globe-base'],['face-mesh','border-contact','physical-mesh','lake-mesh','country-cell']],
+    ['src/rendering/workers/polygon-mesh-core.js',['physical-mesh','lake-mesh','globe-base'],['border-contact','border-view','label-anchor','country-cell','core-read-gzip']],
+    ['scripts/lib/map-record-gzip.mjs',['core-read-gzip','stroke-gzip','country-cell'],['face-mesh','border-contact','label-anchor']],
   ]){
     const candidate=changed(path);
     for(const kind of expected)assert.notEqual(candidate(kind),baseline(kind),path+' '+kind);
@@ -304,7 +316,7 @@ test('map build reuse recompiles only an edited lake or country and preserves co
     const datedLake=await build('lifetime','first',lifetime);
     assert.equal(datedLake.operations['globe-base'].reused,1);
     assert.equal(datedLake.operations['globe-physical'].generated,1);
-    for(const kind of ['country-mesh','border-contact','physical-mesh','land-alignment','lake-mesh'])
+    for(const kind of ['face-mesh','border-contact','physical-mesh','land-alignment','lake-mesh'])
       assert.equal(datedLake.operations[kind]?.generated??0,0,kind);
     const coldLifetime=await globeAssets.buildGlobePreviewAssets(lifetime);
     assert.deepEqual(outputHashes(datedLake.result),outputHashes(coldLifetime));
@@ -324,7 +336,7 @@ test('map build reuse recompiles only an edited lake or country and preserves co
     assert.deepEqual(outputHashes(renamed.result),outputHashes(first.result));
     const lake=await build('lake','first',{lakeWidth:.8});
     assert.equal(lake.operations['globe-base'].reused,1);
-    assert.equal(lake.operations['country-mesh'],undefined);
+    assert.equal(lake.operations['face-mesh'],undefined);
     assert.equal(lake.operations['physical-mesh'],undefined);
     assert.equal(lake.operations['border-contact'],undefined);
     assert.equal(lake.operations['lake-mesh'].generated,3);
@@ -334,10 +346,9 @@ test('map build reuse recompiles only an edited lake or country and preserves co
     assert.deepEqual(outputHashes(lake.result),outputHashes(coldLake));
     assert.deepEqual(lake.result.preview,coldLake.preview);
     const country=await build('country','lake',{lakeWidth:.8,countryWidth:1.1});
-    assert.equal(country.operations['resolved-polygon'].generated,1);
-    assert.equal(country.operations['resolved-polygon'].reused,3);
-    assert.equal(country.operations['country-mesh'].generated,3);
-    assert.equal(country.operations['country-mesh'].reused,9);
+    assert.equal(country.operations['resolved-polygon'],undefined);
+    assert.equal(country.operations['face-mesh'].generated,1);
+    assert.equal(country.operations['face-mesh'].reused,3);
     assert.equal(country.operations['border-contact'].generated,1);
     assert.ok(country.operations['border-contact'].reused>0);
     assert.equal(country.operations['globe-lakes'].reused,1);
@@ -358,7 +369,7 @@ test('map build reuse recompiles only an edited lake or country and preserves co
     }
     await build('historical',null,historical(1));
     const dated=await build('updated','historical',historical(1.1));
-    assert.equal(dated.operations['historical-country'].reused,1);
+    assert.equal(dated.operations['face-mesh'].reused>=1,true);
     const cold=await globeAssets.buildGlobePreviewAssets(historical(1.1));
     assert.deepEqual(outputHashes(dated.result),outputHashes(cold));
     assert.deepEqual(dated.result.preview,cold.preview);

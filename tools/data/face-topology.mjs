@@ -62,7 +62,8 @@ export function encodeFaceTopology(data,history){
   }
   const variants=[];
   for(const [id,versions] of data.alternates)for(const {from,to} of versions)
-    variants.push([id,from,to,[intern(data.arcPath(id,from).map(p=>point(p.raw)))]]);
+    variants.push([id,from,to,(data.runPaths?.(id,from)??[data.arcPath(id,from)])
+      .map(path=>intern(path.map(p=>point(p.raw))))]);
   for(const [id,rows] of data.owners)for(const {from,to,ids} of rows)owner.add([id,from,to,ids]);
   for(const w of [vertex,run,arc,owner])w.flush();
   const manifest={schemaVersion:2,parent:'world',chunks,history,caspian:data.caspian,

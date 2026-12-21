@@ -118,7 +118,7 @@ export function createFaceOutlines(data,links){
       offsets.set(ref,{offset,count});
       offset+=count;
     }
-    const result={world:data.worldFaces?.has(faces[0]),revision,polygons,offsets,bounds:shells.map(s=>s.box),
+    const result={world:true,revision,polygons,offsets,bounds:shells.map(s=>s.box),
       geometry:{type:'MultiPolygon',coordinates:shells.map(s=>s.rings)}};
     cache.set(revision,result);
     return result;

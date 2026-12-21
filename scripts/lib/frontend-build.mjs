@@ -56,7 +56,6 @@ function pinnedContext(root,archive){
 function mapRecipeIdentity(readSourceBytes) {
  const entries=['core-read-packets','globe-face-topology','globe-territorial-faces','country-boundary-seed','country-label-anchor','globe-preview-assets']
   .map(name=>'scripts/lib/'+name+'.mjs');
- entries.push('scripts/lib/globe-country-worker.mjs');
  const modules=readLocalModuleClosure(entries,readSourceBytes);
  return hash(JSON.stringify([...modules].sort(([a],[b])=>a.localeCompare(b)).map(([path,bytes])=>[path,hash(bytes)])));
 }
@@ -86,14 +85,13 @@ function verifiedCoreManifestHash(assets){
 }
 
 /** Build the one Viewer runtime shared by browser and Windows review, without output mutations. */
-export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,readPinnedDataBatch,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,buildProgress}={}){
+export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,buildProgress}={}){
  if(resourceProfile!==undefined&&!['map-data','test-fixture'].includes(resourceProfile))throw Error('Invalid frontend resource profile');
  root=resolve(root);const pinned=readPinnedData?null:pinnedContext(root,pinnedArchive);
  // Explicit archived verification can use an older immutable data revision.
  // Detect concurrent checkout-pin changes independently of the selected archive.
  const expectedCheckoutPin=pinnedArchive&&developmentMapCache?libraryConfig(root).revision:pinned?.revision;
  readPinnedData??=pinned.read;dataPaths??=pinned.dataPaths;
- readPinnedDataBatch??=pinned?.readBatch;
  sourceCommit??=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
  const readBytes=readSourceBytes??(path=>readFileSync(resolve(root,path)));
  readSourceBytes=path=>{
@@ -208,7 +206,6 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
     if(mapReuse)for(const path of paths)dependencies.set(path,pinIdentity(path));
    }
    const scopedRead=path=>{recordInputs([path]);return readPinnedData(path);};
-   const scopedBatch=readPinnedDataBatch&&(paths=>{recordInputs(paths);return readPinnedDataBatch(paths);});
    const accept=value=>Array.isArray(value.dependencies)&&value.dependencies.every(([path,identity])=>identity&&identity===pinIdentity(path));
    const {lifetimes,geometryBindings,parentRelations}=viewIndex.readIndex.records;
    const territoryKey=mapReuse&&hash(JSON.stringify([
@@ -243,7 +240,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    }
    const globe=await buildGlobePreviewAssets({faceEdition,progress,development:cache?.onDemand?{project:projectId,...request&&{startup:request.startups[projectId],target:request.month}}:null,territorial:viewIndex,physical:physicalCatalog,regional:Boolean(selection?.include),worldGlobe,
     prepared:metadata[resource('preparedMeshes')],hydro,hydroPath,
-    month,readPinnedData:scopedRead,readPinnedDataBatch:scopedBatch,boundaryIdentity,computeLabelAnchor,
+    month,readPinnedData:scopedRead,boundaryIdentity,computeLabelAnchor,
     reuse:mapReuse,baseInputs,hydroInputs:mapReuse&&[hydroPath,catalogInputs[hydroPath].sha256,pinIdentity(hydroContainer)],
     baseDependencies:()=>[...dependencies],clearDependencies:()=>dependencies.clear(),acceptBase:accept,pinnedDependency:path=>{
      recordInputs([path]);

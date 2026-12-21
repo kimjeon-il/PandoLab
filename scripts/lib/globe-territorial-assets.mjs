@@ -1,4 +1,4 @@
-import {worldFaceRoot,needsWorldFaces,createFaceTiers,readGlobeFaces} from './globe-territorial-faces.mjs';
+import {createFaceTiers,readGlobeFaces} from './globe-territorial-faces.mjs';
 import {countryLabelMetadata,historicalCountryDescriptor} from './globe-country-assets.mjs';
 import {prepareAlignedGlobeLand} from './globe-land-alignment.mjs';
 import {createHash} from 'node:crypto';
@@ -12,7 +12,6 @@ import {combineGlobeCountryMeshes,encodeGlobeStrokes} from './globe-packet-geome
 import {regionalBoundaryEdges,globeBorderGroups,prepareCoast,internalBorder,bindGlobeBorders} from './globe-border-geometry.mjs';
 import {createHistoricalContacts} from './globe-border-contacts.mjs';
 import {cachedContacts} from './globe-contact-pairs.mjs';
-import {readBuiltinGeometryRows} from './builtin-geometry-packs.mjs';
 import {validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {resolveBuiltinWorldGeometry} from '../../src/data/builtin-world-loader.js';
 import {buildHistoryPreviewBounds} from './history-preview-bounds.mjs';
@@ -29,7 +28,7 @@ function buildGraticule(){
   return encodeGlobeStrokes(coordinates);
 }
 
-export async function prepareGlobeTerritory({faceEdition,readPinnedData,territorial,physical,month,development,startup,dated,regional,sharedLand,readGeometryAssets,geometryCache,reuse,progress,source,physicalChunks,pinnedDependency,preparedMeshSpec,meshInputIdentity,readCountryMeshInputs,meshTiers,retainCountryMeshes,emit,emitMeshChunks,rememberChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies}) {
+export async function prepareGlobeTerritory({faceEdition,readPinnedData,territorial,physical,month,development,startup,dated,regional,sharedLand,reuse,progress,source,physicalChunks,pinnedDependency,emit,emitMeshChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies}) {
   // A single dated view can share all bound packets, even after a name
   // change or when another month selects exactly the same topology.
   const administrations=new Set(territorial.readIndex.identities.filter(row=>
@@ -51,21 +50,13 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     const read=validateBuiltinReadIndex(territorial);
     const resolve=target=>resolveBuiltinWorldGeometry(territorial,read,target).sort((a,b)=>a.owner.localeCompare(b.owner));
     const baseRows=resolve(development?.target??month);
-    const requiresFaces=read.records.geometryBindings.some(row=>row.geometryRef.id.startsWith('territorial-face:'));
-    if(requiresFaces&&!faceEdition)throw Error('Territorial catalog requires its pinned face edition');
-    const unified=territorial.geometryAssets.some(a=>a.topology);
-    if(unified&&territorial.geometryAssets.some(a=>!a.topology))throw Error('Mixed territorial catalog');
-    const faceTiers=faceEdition&&(requiresFaces||read.records.geometryBindings.some(row=>row.objectRef.id==='state:soviet-union'))
-      ?createFaceTiers(unified?readGlobeFaces(readPinnedData,worldFaceRoot):
-        readGlobeFaces(readPinnedData,undefined,needsWorldFaces(read.records.geometryBindings)),read.records.geometryBindings,reuse):null;
-    function readRows(rows,previous=[]){
-      const ordinary=rows.filter(row=>!faceTiers?.resolve(row.owner,row.asset));
-      if(unified&&ordinary.length)throw Error('Incomplete territorial topology');
-      const legacy=ordinary.length?readBuiltinGeometryRows(ordinary,readGeometryAssets,previous.filter(f=>!f.outline),geometryCache):[];
-      let i=0;
+    if(!faceEdition||!territorial.geometryAssets.every(a=>a.topology))throw Error('Unified face edition required');
+    const faceTiers=createFaceTiers(readGlobeFaces(readPinnedData),read.records.geometryBindings,reuse);
+    function readRows(rows){
       return rows.map(({owner:id,asset})=>{
-        const outline=faceTiers?.boundary(id,asset);
-        return outline?{id,asset,outline,geometry:outline.geometry,boundaryGeometryRevision:outline.revision}:legacy[i++];
+        const outline=faceTiers.boundary(id,asset);
+        if(!outline)throw Error('Incomplete territorial topology '+id);
+        return {id,asset,outline,geometry:outline.geometry,boundaryGeometryRevision:outline.revision};
       });
     }
     const features=readRows(baseRows);
@@ -73,13 +64,8 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     // Keep source order deterministic regardless of tier completion order.
     let countryChunks,countrySlots,preparedCountries;
     if(!dated){
-    const baseRowsToBuild=features.filter(f=>!f.outline);
-    const baseMeshSpecs = readCountryMeshInputs(baseRowsToBuild);
     const tiers=GLOBE_LODS.map(()=>[]);
-    progress('country tessellation '+features.length);
-    const built=new Map();
-    await meshTiers(baseRowsToBuild,baseMeshSpecs,(rows,i)=>built.set(baseRowsToBuild[i],rows));
-    for(const f of features)(built.get(f)??faceTiers(f)).forEach((row,i)=>tiers[i].push(row));
+    for(const f of features)faceTiers(f).forEach((row,i)=>tiers[i].push(row));
     progress('country partitions and compression');
     countryChunks=lodChunks(lod=>{
       const packet=combineGlobeCountryMeshes(tiers[lod.id]);
@@ -122,7 +108,6 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     const coastRecords={lifetimes:[],geometryBindings:physical.neutralLandPeriods??[]};
     const keys=rows=>rows.map(({owner,asset})=>globeTerritoryKey(owner,asset));
     const signatureOf=(keys,roots,landKey)=>JSON.stringify([keys,[...roots.values()],landKey]);
-    const align=feature=>feature.outline?feature:{...feature,boundaryGeometryRevision:feature.asset.contentSha256};
     const baseRoots=rootsOf(baseRows);
     const baseKeys=keys(baseRows),slotByKey=new Map(baseKeys.map((key,slot)=>[key,slot]));
     const baseSignature=signatureOf(baseKeys,baseRoots,baseLandKey),worlds=new Map(),versions=new Map(),timeline=[];
@@ -145,10 +130,10 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
         if(!slotByKey.has(key))versions.set(key,row);
       });
     }
-    const versionFeatures=readRows([...versions.values()],features);
-    const historyBounds=dated||development&&!faceTiers?{development:true}:emit(Buffer.from(JSON.stringify(buildHistoryPreviewBounds(
-      territorial,[...features,...versionFeatures],readGeometryAssets,geometryCache,faceTiers,development))),'inspection/');
-    const featureBySlot=[...features,...versionFeatures].map(align);
+    const versionFeatures=readRows([...versions.values()]);
+    const historyBounds=dated?{development:true}:emit(Buffer.from(JSON.stringify(buildHistoryPreviewBounds(
+      territorial,faceTiers,development))),'inspection/');
+    const featureBySlot=[...features,...versionFeatures];
     versionFeatures.forEach((feature,index)=>slotByKey.set(globeTerritoryKey(feature.id,feature.asset),countrySlots.length+index));
     progress("label anchors "+featureBySlot.length);
 
@@ -160,7 +145,7 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
       return reuse ? reuse.put('label-anchor', inputs, result ?? null) : result;
     });
     progress("current borders");
-    const boundarySeed=buildCountryBoundarySeed({features:features.map(align),labels,month,...boundaryIdentity,computeContacts});
+    const boundarySeed=buildCountryBoundarySeed({features,labels,month,...boundaryIdentity,computeContacts});
     const countryLabels=dated?null:countryLabelMetadata(decodeGlobeMesh(preparedCountries.buffer),countrySlots,labels);
     if(boundarySeed.spec.month!==month)throw Error('Three.js boundaries were prepared for another month');
     const {segments:sharedBoundaries}=JSON.parse(gunzipSync(boundarySeed.bytes,{maxOutputLength:boundarySeed.spec.decodedBytes}));
@@ -181,16 +166,9 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
       const active=baseKeys.map(key=>reserved.get(key));
       if(active.some(slot=>slot===undefined))throw Error('Unreserved development territory');
       const changed=features.flatMap((feature,i)=>active[i]>=startup.base.length?[i]:[]);
-      const historicalCountries=[],pending=[];
-      for(const j of changed){
-        const tiers=faceTiers?.(features[j]),slot=active[j];
-        if(tiers)historicalCountries.push({...historicalCountryDescriptor(tiers,slot,labels[j],features[j].id,lodChunks,emitMeshChunks),slot});
-        else pending.push(j);
-      }
-      const rows=pending.map(i=>features[i]);
-      await meshTiers(rows,readCountryMeshInputs(rows),(tiers,i)=>{
-        const j=pending[i],slot=active[j];
-        historicalCountries.push({...historicalCountryDescriptor(tiers,slot,labels[j],features[j].id,lodChunks,emitMeshChunks),slot});
+      const historicalCountries=changed.map(j=>{
+        const slot=active[j];
+        return {...historicalCountryDescriptor(faceTiers(features[j]),slot,labels[j],features[j].id,lodChunks,emitMeshChunks),slot};
       });
       const bound=await singleViewBorders(featureBySlot,baseGroups,baseRoots);
       const owners=bound.owners.map(([mode,...ids])=>[mode,...ids.map(i=>active[i])]);
@@ -199,36 +177,9 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
       return {historicalCountries,historicalBorders,owners,view,
         landSurface:sharedLand??{landParts,coastLand,groups:landSurface.groups}};
     }
-    const historicalCountries=new Array(versionFeatures.length);
-    const missing=[],indices=[],sliceKeys=[];
-    versionFeatures.forEach(({id,asset,geometry},index)=>{
+    const historicalCountries=versionFeatures.map((feature,index)=>{
       const slot=countrySlots.length+index;
-      const tiers=faceTiers?.(versionFeatures[index]);
-      if(tiers){
-        historicalCountries[index]=historicalCountryDescriptor(tiers,slot,labels[slot],id,lodChunks,emitMeshChunks);
-        return;
-      }
-      const spec=preparedMeshSpec(geometry);
-      const key=reuse&&[id,asset.id,asset.version,asset.contentSha256,labels[slot],meshInputIdentity(spec)];
-      const hit=reuse?.get('historical-country',key);
-      if(hit){
-        retainCountryMeshes(asset,spec);
-        attachAssets(hit);
-        // Stored history packets use owner zero. Only directory membership
-        // changes if an earlier period was inserted or dropped.
-        historicalCountries[index]={...hit.descriptor,countryChunks:hit.chunks.map(row=>({...row,slots:[slot]}))};
-      }else{
-        indices.push(index);
-        sliceKeys.push(key);
-        missing.push(versionFeatures[index]);
-      }
-    });
-    progress('historical tessellation '+missing.length+'/'+versionFeatures.length);
-    await meshTiers(missing,readCountryMeshInputs(missing),(rows,i)=>{
-      const index=indices[i],slot=countrySlots.length+index;
-      const descriptor=historicalCountryDescriptor(rows,slot,labels[slot],missing[i].id,lodChunks,emitMeshChunks);
-      historicalCountries[index]=descriptor;
-      if(reuse)rememberChunks('historical-country',sliceKeys[i],descriptor.countryChunks,descriptor);
+      return historicalCountryDescriptor(faceTiers(feature),slot,labels[slot],feature.id,lodChunks,emitMeshChunks);
     });
     progress('historical borders '+worlds.size);
     // Reuse contact topology across the dated catalog views.

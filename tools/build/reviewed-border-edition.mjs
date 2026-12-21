@@ -9,7 +9,6 @@ import {decodeTerritorialSource,encodeTerritorialSource} from '../data/territori
 import {selectTerritorialChunkBytes} from '../data/territorial-chunk-compression.mjs';
 import {assertIndexedTerritorialChunk} from '../data/territorial-metadata-projection.mjs';
 import {encodeBuiltinCountries,finalizeBuiltinWorldFiles,readBuiltinCountry,sameCountryGeometry} from '../data/builtin-country-bytes.mjs';
-import {builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
 import {approvedLsibSource} from '../data/lsib-display-sources.mjs';
 import {assertHistoricalCompiledChanges,assertHistoricalDisplayChanges,assertHistoricalSourceStorageChanges,historicalComponentSubset,historicalLsibDisplayEvidencePath,lsibDisplayEvidencePath,readHistoricalLsibDisplayEvidence,readWorldPolygonsPartition,worldPolygonsCompositionGeometry,worldPolygonsDisplayEvidencePath,worldPolygonsReviewedGeometry,worldPolygonsViewerGeometry} from '../gis/historical-display-review.mjs';
 import {assertHistoricalStorageChanges} from '../gis/historical-display-storage.mjs';
@@ -575,12 +574,9 @@ const replacedDisplayClaims=['worldPolygonsDisplay','lsibDisplay','historicalLsi
 
 function loadReviewedCountries(index,indexPath,entries,readFiles){
  const directory=indexPath.slice(0,indexPath.lastIndexOf('/')+1);
- const refs=new Set(entries.flatMap(entry=>entry.geometryRefs.map(ref=>JSON.stringify([ref.id,ref.version]))));
  const files=new Set(entries.flatMap(entry=>(entry.parts??[entry]).map(spec=>spec.file)));
- for(const asset of index.geometryAssets)if(refs.has(JSON.stringify([asset.id,asset.version])))
-  for(const spec of builtinGeometryFiles(asset))files.add(spec.file);
  const resources=readFiles([...files].map(file=>directory+file));
- return entries.map(entry=>readBuiltinCountry(entry,index,file=>resources.get(directory+file)));
+ return entries.map(entry=>readBuiltinCountry(entry,index,file=>resources.get(directory+file)??readFiles([directory+file]).get(directory+file)));
 }
 
 function measuredAlignmentImprovement({beforeMetres, afterMetres}) {

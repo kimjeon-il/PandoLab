@@ -17,9 +17,9 @@ import { compareTemporalKeys, parseTemporal } from '../../src/document/temporal.
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export async function buildGlobePreviewAssets({
-  faceEdition=false, territorial, physical, prepared, hydro, hydroPath, month, readPinnedData, readPinnedDataBatch, readGeometryAssets,
+  faceEdition=false, territorial, physical, prepared, hydro, hydroPath, month, readPinnedData,
   boundaryIdentity, computeLabelAnchor, regional = false, worldGlobe, progress = () => {},
-  development, reuse, geometryCache, baseInputs, hydroInputs, acceptBase, baseDependencies = () => [], clearDependencies = () => {}, pinnedDependency,
+  development, reuse, baseInputs, hydroInputs, acceptBase, baseDependencies = () => [], clearDependencies = () => {}, pinnedDependency,
 }) {
   const assets = new Map();
   const startup=development?.startup;
@@ -46,10 +46,10 @@ export async function buildGlobePreviewAssets({
   }
   const source=spec=>readGlobeSource(spec,readPinnedData);
   const {emit,emitMeshChunks,rememberChunks,lodChunks,emitBorderLods}=createGlobePacketWriter({reuse,output:()=>outputAssets,attachAssets});
-  const {preparedMeshSpec,meshInputIdentity,readCountryMeshInputs,physicalMesh,meshTiers,lakeMesh,retainCountryMeshes,retainPhysicalMeshes}=
-    createGlobeMeshPreparation({prepared,source,pinnedDependency,readPinnedDataBatch,reuse,progress});
+  const {preparedMeshSpec,meshInputIdentity,physicalMesh,lakeMesh,retainPhysicalMeshes}=
+    createGlobeMeshPreparation({prepared,source,pinnedDependency,reuse});
   const physicalChunks=createPhysicalChunks({preparedMeshSpec,meshInputIdentity,physicalMesh,retainPhysicalMeshes,reuse,attachAssets,lodChunks,emitMeshChunks,rememberChunks});
-  const buildBase = () => captureAssets(()=>prepareGlobeTerritory({faceEdition,readPinnedData,territorial,physical,month,development,startup,dated,regional,sharedLand,readGeometryAssets,geometryCache,reuse,progress,source,physicalChunks,pinnedDependency,preparedMeshSpec,meshInputIdentity,readCountryMeshInputs,meshTiers,retainCountryMeshes,emit,emitMeshChunks,rememberChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies}));
+  const buildBase = () => captureAssets(()=>prepareGlobeTerritory({faceEdition,readPinnedData,territorial,physical,month,development,startup,dated,regional,sharedLand,reuse,progress,source,physicalChunks,pinnedDependency,emit,emitMeshChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies}));
   const base = reuse ? await reuse.checkpoint('globe-base', baseInputs, buildBase, acceptBase) : await buildBase();
   attachAssets(base);
   clearDependencies();

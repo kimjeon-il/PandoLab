@@ -1,4 +1,3 @@
-import {boundaryArcPackPath,boundaryRecipePath,BOUNDARY_ARC_PACK_BYTES} from './builtin-boundary-arcs.js';
 
 // One physical-file contract for generation, loading and Web/App publication.
 // This cap bounds a transfer file, not a country's identity or geometry.
@@ -43,11 +42,6 @@ export function builtinCountryAssets(index) {
       files.set(spec.file, value);
     }
   }
-  for (const spec of geometryAssets.flatMap(builtinGeometryFiles)) {
-    const value = {file:spec.file, encoding:spec.encoding, sha256:spec.sha256, compressedBytes:spec.compressedBytes, decodedBytes:spec.decodedBytes};
-    const prior = files.get(spec.file); if (prior&&JSON.stringify(prior)!==JSON.stringify(value))throw Error('Conflicting builtin geometry asset pin');
-    files.set(spec.file, value);
-  }
   return [...files.values()];
 }
 
@@ -56,36 +50,14 @@ export function builtinGeometryAssets(index) {
   const ids = new Set();
   for (const asset of index.geometryAssets) {
     const key = JSON.stringify([asset.id, asset.version]);
-    if(asset.topology===true){
-      if(!/^territorial-face:world:[a-f0-9]{64}$/.test(asset.id)||asset.version!==1||ids.has(key)
-        ||asset.type!=='MultiPolygon'||!hash.test(asset.contentSha256)||!positive(asset.decodedBytes)
-        ||Object.keys(asset).length!==6)throw Error('Invalid territorial topology binding');
-      ids.add(key);
-      continue;
-    }
-    if (typeof asset.id!=='string'||!asset.id||!Number.isInteger(asset.version)||asset.version<1||asset.version>4294967295||ids.has(key)
-        ||!hash.test(asset.sha256)||!hash.test(asset.contentSha256)
-        ||!['Polygon','MultiPolygon','LineString','MultiLineString'].includes(asset.type)
-        ||asset.encoding!=='gzip'||!positive(asset.compressedBytes)||!positive(asset.decodedBytes))throw Error('Invalid builtin geometry descriptor');
-    if (Object.hasOwn(asset,'arcPacks')) {
-      if (asset.file!==boundaryRecipePath(asset.sha256)||!['Polygon','MultiPolygon'].includes(asset.type)
-        ||!positive(asset.recipeBytes)||!Array.isArray(asset.arcPacks)||!asset.arcPacks.length
-        ||asset.arcPacks.some(pack=>!pack||!hash.test(pack.sha256)||(pack.file!==boundaryArcPackPath(pack.sha256)&&pack.file!=='boundary-arcs/sha256-'+pack.sha256+'.json.gz')
-          ||pack.encoding!=='gzip'||!positive(pack.compressedBytes)||!positive(pack.decodedBytes)||pack.decodedBytes>BOUNDARY_ARC_PACK_BYTES)
-        ||new Set(asset.arcPacks.map(pack=>pack.file)).size!==asset.arcPacks.length)
-        throw Error('Invalid builtin geometry arc dependencies');
-    } else if (asset.file!==`geometries/sha256-${asset.sha256}.json.gz`||Object.hasOwn(asset,'recipeBytes')) {
-      throw Error('Invalid builtin geometry file');
-    }
+    if(asset.topology!==true||!/^territorial-face:world:[a-f0-9]{64}$/.test(asset.id)||asset.version!==1||ids.has(key)
+      ||asset.type!=='MultiPolygon'||!hash.test(asset.contentSha256)||!positive(asset.decodedBytes)
+      ||Object.keys(asset).length!==6)throw Error('Invalid territorial topology binding');
     ids.add(key);
   }
   return index.geometryAssets;
 }
 
-export function builtinGeometryFiles(asset) {
-  if(asset.topology)return [];
-  return asset.arcPacks?[{...asset,decodedBytes:asset.recipeBytes},...asset.arcPacks]:[asset];
-}
 
 /** Materialization boundary: stored descriptors contain no coordinates. The
   * compiler/domain representation is complete and never contains missing shapes. */

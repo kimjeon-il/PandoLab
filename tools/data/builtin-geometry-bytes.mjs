@@ -1,7 +1,8 @@
+import {readGlobeFaces,worldFaceRoot} from '../../scripts/lib/globe-territorial-faces.mjs';
+import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
+import {facePeriods} from '../../scripts/lib/globe-face-periods.mjs';
 import {createHash} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
-import {builtinGeometryFiles} from '../../src/data/builtin-country-files.js';
-import {decodeBoundaryArcPack,restoreBoundaryGeometry} from '../../src/data/builtin-boundary-arcs.js';
 
 export function readBuiltinGeometryTransport(read,spec) {
   const bytes = read(spec.file);
@@ -54,17 +55,19 @@ export function sameBuiltinGeometryCoordinates(left, right) {
 }
 
 export function createBuiltinGeometryReader(read) {
-  const packs = new Map();
-  return asset => {
-    const [transport,...dependencies] = builtinGeometryFiles(asset);
-    const data = readBuiltinGeometryTransport(read,transport);
-    const decoded = dependencies.length
-      ?Buffer.from(restoreBoundaryGeometry(data,asset,dependencies.map(spec=>{
-        if (!packs.has(spec.file))packs.set(spec.file,decodeBoundaryArcPack(readBuiltinGeometryTransport(read,spec)));
-        return packs.get(spec.file);
-      })))
-      :data;
-    if (digest(decoded)!==asset.contentSha256)throw Error('Invalid builtin geometry content bytes: '+asset.id);
-    return decoded;
+  let project;
+  return asset=>{
+    if(!asset.topology)throw Error('World face reference required');
+    if(!project){
+      const data=readGlobeFaces(path=>read(path.slice(worldFaceRoot.length-'faces/world/'.length)));
+      const {outline}=createFaceOutlines(data,new Map(data.shared.links));
+      const rows=new Map();
+      for(const periods of facePeriods(data).values())for(const {ref,faces,from} of periods)
+        rows.set(ref.id,{faces,day:from});
+      project=id=>outline(rows.get(id)).geometry;
+    }
+    const bytes=Buffer.from(JSON.stringify(project(asset.id)));
+    if(bytes.length!==asset.decodedBytes||digest(bytes)!==asset.contentSha256)throw Error('Invalid face projection '+asset.id);
+    return bytes;
   };
 }

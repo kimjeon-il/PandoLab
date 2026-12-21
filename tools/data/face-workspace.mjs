@@ -69,23 +69,37 @@ export function faceWorkspace(data){
     const chain=at(prior,start)?.ids;
     if(!chain||chain.at(-1)!==q.from||owner===q.from||!valid(start)||!valid(end)||start>end)
       throw Error('Stale ownership');
-    const breaks=new Set([start]);
-    for(const rows of owners.values())for(const r of rows){
+    // Only intervals containing an affected owner can change this transfer.
+    const affected=new Set([...chain,owner]),breaks=new Set([start]),relevant=[];
+    for(const [id,rows] of owners){
+      if(id===face)continue;
+      const spans=rows.filter(r=>r.from<=end&&r.to>=start&&r.ids.some(x=>affected.has(x)));
+      if(!spans.length)continue;
+      relevant.push(spans);
+      for(const r of spans){
+        if(r.from>start)breaks.add(r.from);
+        if(r.to<end)breaks.add(day(r.to,1));
+      }
+    }
+    for(const r of prior){
       if(r.from>start&&r.from<=end)breaks.add(r.from);
       if(r.to>=start&&r.to<end)breaks.add(day(r.to,1));
     }
     let ids;
     for(const d of [...breaks].sort()){
-      if(at(prior,d)?.ids.at(-1)!==q.from)throw Error('Ownership changes within interval');
-      const targets=new Map();
-      for(const rows of owners.values()){
+      if(JSON.stringify(at(prior,d)?.ids)!==JSON.stringify(chain))throw Error('Ownership changes within interval');
+      const targets=new Map(),remaining=new Set();
+      for(const rows of relevant){
         const list=at(rows,d)?.ids;
-        if(!list?.includes(owner))continue;
+        if(!list)continue;
+        for(const id of list)remaining.add(id);
+        if(!list.includes(owner))continue;
         const next=list.slice(0,list.indexOf(owner)+1);
         targets.set(JSON.stringify(next),next);
       }
       if(targets.size!==1||ids&&!targets.has(JSON.stringify(ids)))throw Error('Ambiguous or inactive owner');
       ids=targets.values().next().value;
+      if(chain.some(id=>!remaining.has(id)&&!ids.includes(id)))throw Error('Transfer would remove the last face of an active territory');
     }
     if(apply){
       owners.set(face,split(prior,start,end,r=>({...r,ids})));
@@ -138,7 +152,8 @@ export function faceWorkspace(data){
       });
       if(parts.length>1)links.push([id,parts]);
     }
-    return {...data,owners,arcPath,alternates,decisions,shared:{revision:data.arcRevision,links},
+    return {...data,owners,arcPath,alternates,decisions,
+      runPaths:(id,date)=>version(id,date).refs.map(ref=>ref<0?[...path(ref)].reverse():path(ref)),shared:{revision:data.arcRevision,links},
       arcBytes:(id,d)=>version(id,d).refs.join(',')};
   }
   function geometry(date,id){

@@ -54,23 +54,15 @@ test('history previews keep a narrow date-line frame and a slightly separated ne
   assert.ok(rings.flat().every(x=>x>0&&x<frame.width));
 });
 
-test('history bounds read a day-only geometry without fetching already decoded shapes',()=>{
-  const first={type:'Polygon',coordinates:[[[1,1],[2,1],[2,3],[1,1]]]};
-  const short={type:'Polygon',coordinates:[[[1,1],[4,1],[4,3],[1,1]]]};
-  const digest=buffer=>createHash('sha256').update(buffer).digest('hex');
-  const asset=(id,geometry)=>{
-    const decoded=Buffer.from(JSON.stringify(geometry)), bytes=gzipSync(decoded);
-    return {bytes,spec:{id,version:1,file:id+'.json.gz',sha256:digest(bytes),
-      contentSha256:digest(decoded),compressedBytes:bytes.length,decodedBytes:decoded.length}};
-  };
-  const current=asset('current',first),day=asset('day',short);
-  const bounds=buildHistoryPreviewBounds({
-    geometryAssets:[current.spec,day.spec],
+test('history bounds include day-only signed outlines and fail on missing bindings',()=>{
+  const index={
+    geometryAssets:['current','day'].map(id=>({id,version:1})),
     readIndex:{records:{geometryBindings:[binding('subject','1918-10-30',null,'current'),
       binding('subject','1918-10-29','1918-10-29','day')]}}
-  },[{asset:current.spec,geometry:first}],files=>{
-    assert.deepEqual(files,['day.json.gz']);
-    return new Map([[day.spec.file,day.bytes]]);
-  });
-  assert.deepEqual(bounds.bounds[day.spec.contentSha256],[[1,1,4,3]]);
+  };
+  const faces={arcs:[],boundary:(owner,{id})=>({revision:id,polygons:[],bounds:[[1,1,id==='day'?4:2,3]]})};
+  const result=buildHistoryPreviewBounds(index,faces);
+  assert.deepEqual(result.bounds.day,[[1,1,4,3]]);
+  assert.equal(result.bindings[JSON.stringify(['subject','day',1])],'day');
+  assert.throws(()=>buildHistoryPreviewBounds(index,{boundary:()=>null}),/Missing signed outline/);
 });

@@ -13,7 +13,7 @@
         "tests/core/builtin-world-scope.test.mjs",
         "tests/core/lsib-display-edition.test.mjs",
         "tests/core/world-bundle.test.mjs",
-        "tests/core/builtin-geometry-packs.test.mjs",
+        "tests/core/builtin-face-bindings.test.mjs",
         "tests/core/modern-boundary-freeze.test.mjs",
         "tests/unit/data/core-timeline-preparation.test.mjs",
         "tests/unit/data/core-metadata-pages.test.mjs",

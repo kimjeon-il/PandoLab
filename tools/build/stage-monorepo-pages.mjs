@@ -15,7 +15,6 @@ import { createMapBuildReuse } from '../../scripts/lib/map-build-reuse.mjs';
 const LIMIT_BYTES = 1_000_000_000;
 const REQUIRED = ['index.html', '.nojekyll'];
 const TOOL_ENTRIES = ['tools/build/stage-monorepo-pages.mjs', 'scripts/lib/frontend-build.mjs',
-  'scripts/lib/globe-country-worker.mjs', // Loaded by Worker URL, outside the static import graph.
   'tools/checks/verify-pages-identity.mjs','tools/checks/verify-pages-deployment.mjs'];
 const hash = (algorithm, bytes) => createHash(algorithm).update(bytes).digest('hex');
 const blobHash = bytes => hash('sha1', Buffer.concat([Buffer.from(`blob ${bytes.length}\0`), bytes]));

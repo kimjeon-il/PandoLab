@@ -7,7 +7,9 @@ import {gunzipSync} from 'node:zlib';
 import {execFileSync} from 'node:child_process';
 import {withLibraryOutputs} from "../data/library-runtime.mjs";
 import {libraryConfig,libraryCheckout,decodeArchiveEntry,readLibraryDataFile} from "../data/library-context.mjs";
-import {readTerritorialSources,readTerritorialSource,entityFileName,territorialSourceRoot,territorialDataRoot} from "../data/territorial-entity-sources.mjs";
+import {readGlobeFaces,worldFaceRoot} from '../../scripts/lib/globe-territorial-faces.mjs';
+import {topologyCatalog} from '../data/topology-catalog.mjs';
+import {readTerritorialSource,entityFileName,territorialSourceRoot,territorialDataRoot} from "../data/territorial-entity-sources.mjs";
 import {normalizeTerritorialLibraryEntity,normalizeTerritorialLibraryIndex} from "../gis/territorial-library.js";
 import {decodeTerritorialSource,encodeTerritorialSource} from '../data/territorial-source-codec.mjs';
 import {territorialSourceLayout,validateTerritorialSourceGeometry} from '../../src/data/territorial-source-format.js';
@@ -23,7 +25,6 @@ import {isDeepStrictEqual} from 'node:util';
 import {readProjectGenerationContext} from './project-generation-context.mjs';
 import {assertTerritorialRetirement,assertBuiltinRetirement,assertNoRetiredReferences,readRetirementReceipt,planTerritorialRetirement,mixedRetirementPublicationPlan,existingColombiaRetirementPublicationPlan,verifiedMixedCurrentWorld} from '../gis/territorial-retirement.mjs';
 import {retainAbsorbedTerritory} from '../gis/territorial-retirement.mjs';
-import {factorBuiltinBoundaryArcs} from '../data/builtin-boundary-arc-storage.mjs';
 import {assertIndexedTerritorialChunk} from '../data/territorial-metadata-projection.mjs';
 import {selectTerritorialChunkBytes} from '../data/territorial-chunk-compression.mjs';
 import {normalizeTimelineRecords} from '../../src/document/timeline-records.js';
@@ -49,29 +50,10 @@ export function recordBuiltinWorldInputs(index,sourceRevisions,view,policy){
 function loadFormalNamesForProject(generation){
  return readBuiltinWorldFormalNames(JSON.parse(readLibraryDataFile(generation.source('formalCountryNames'))));
 }
-export function buildBuiltinWorldPublication({input=null,previousIndex=null,readPreviousGeometry=null,policyFile=new URL("../../assets/data/historical-world/policy.json",import.meta.url)}={}){
- const policy=input?.policy||JSON.parse(fs.readFileSync(policyFile));
- // Explicit entities/readSource are caller-verified inputs (for example, an
- // already verified scoped authoring batch). Default readers verify stored chunks.
- const entities=input?.entities||readTerritorialSources(territorialSourceRoot,{sourceIndex:input?.sourceIndex});
- const view=input?.view||indexedTerritorialWorldView(input?.sourceIndex);
- const currentWorld=input?.currentWorld;
- const formalNames=input?input.formalNames:loadFormalNamesForProject(readProjectGenerationContext());
- const {index,countries,coverageReport}=compileBuiltinWorldCatalog({entities,view,currentWorld,policy,displayPolicy:input?.displayPolicy||loadBuiltinDisplayPolicy(),formalNames});
- // In the full compiler, previously verified geometry resources are a
- // content-addressed cache. Name/flag/property changes may replace the small
- // country descriptor but cannot re-gzip the unchanged source coordinates.
- if(previousIndex?.geometryAssets?.length){
-   const known=new Map(previousIndex.geometryAssets.map(asset=>[JSON.stringify([asset.id,asset.version]),asset]));
-   for(const asset of index.geometryAssets||[])known.set(JSON.stringify([asset.id,asset.version]),asset);
-   index.geometryAssets=[...known.values()];
- }
- const files=encodeBuiltinCountries(index,countries,new Map());
- recordBuiltinWorldInputs(index,input?.sourceIndex?Object.fromEntries(input.sourceIndex.entities.filter(row=>!['river','lake'].includes(row.entityType)).map(row=>[row.entityId,row.sha256])):
-  Object.fromEntries(entities.map(row=>[row.entityId,sha(JSON.stringify(row))])),view,policy);
- finalizeBuiltinWorldFiles(index,files,{previousIndex,readPreviousGeometry});
- files.set('coverage-report.json',Buffer.from(JSON.stringify(coverageReport)+'\n'));
- return files;
+export function buildBuiltinWorldPublication({read}){
+ if(typeof read!=='function')throw Error('A pinned world topology and descriptors are required');
+ const data=readGlobeFaces(path=>read(path.slice(worldFaceRoot.length-'faces/world/'.length)));
+ return topologyCatalog(data,read).files;
 }
 export function buildBuiltinWorldNamePublication({entityIds,sourceIndex,previousIndex,readSource=null,readPreviousSource,readCountry,formalNames=null}) {
  if(!entityIds?.length||new Set(entityIds).size!==entityIds.length)throw Error('Explicit unique name scope required');
@@ -668,8 +650,6 @@ export function buildDirectIslandPublication({generation,read,periods,remove}){
  indexedTerritorialWorldView(source);
  recordBuiltinWorldInputs(index,index.inputHashes.sourceRevisions,view,JSON.parse(read(generation.source('historicalPolicy'))));
  const output=encodeBuiltinCountries(index,countries,new Map());
- factorBuiltinBoundaryArcs({index,previousIndex:before,files:output,
-  entityIds:countries.map(c=>c.entityId),read:file=>read(dir+'/'+file)});
  finalizeBuiltinWorldFiles(index,output,{previousIndex:before});
  // Polynesia's historical provenance cites the archived CLP source.
  // Check live bindings separately from that immutable evidence.
@@ -1033,8 +1013,6 @@ async function main(){
  const sourceIndexAbsolute=path.resolve(root,sourceIndexPath);
  const output=path.dirname(path.resolve(root,generation.catalogs.territorial));
  const readInput=role=>JSON.parse(readLibraryDataFile(generation.source(role),{root}));
- const selectedPolicy=namesOnly?null:readInput('historicalPolicy');
- const selectedDisplayPolicy=namesOnly?null:readInput('displayPolicy');
  const formalNames=loadFormalNamesForProject(generation);
  const selectedRead=id=>readTerritorialSource(id,sourceRoot,{sourceIndex,
   chunkRoot:path.dirname(sourceIndexAbsolute)});
@@ -1057,8 +1035,7 @@ async function main(){
    files=buildBuiltinWorldNamePublication({entityIds:ids,sourceIndex,previousIndex:index,readSource:selectedRead,formalNames,readCountry:file=>fs.readFileSync(path.join(output,file)),
     readPreviousSource:id=>normalizeTerritorialLibraryEntity(decodeTerritorialSource(JSON.parse(decodeArchiveEntry(checkout,archive.files[`${generation.source('territorialSourceRoot')}/countries/${entityFileName(id)}`],config.revision)),file=>decodeArchiveEntry(checkout,archive.files[generation.source('territorialSourceRoot')+'/'+file],config.revision)))});
    console.log(`Name-only generation: ${ids.length} selected source; geometry and coverage reused without recomputation.`);
- }else files=buildBuiltinWorldPublication({previousIndex:index,readPreviousGeometry:file=>fs.readFileSync(path.join(output,file)),input:{sourceIndex,entities:readTerritorialSources(sourceRoot,{sourceIndex,chunkRoot:path.dirname(sourceIndexAbsolute)}),
-   policy:selectedPolicy,displayPolicy:selectedDisplayPolicy,formalNames}});
+ }else files=buildBuiltinWorldPublication({read:file=>fs.readFileSync(path.join(output,file))});
  writeBuiltinWorldPublication(files,output,{check,retirementInputs});
  console.log(`Builtin world: ${JSON.parse(files.get('index.json')).entities.length} country references; ${[...files.keys()].filter(file=>file.startsWith('countries/')||file.startsWith('country-parts/')).length} bounded files emitted; ${[...files.values()].reduce((n,b)=>n+b.length,0)} output bytes; no aggregate transport`);
 }

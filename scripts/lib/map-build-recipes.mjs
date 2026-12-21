@@ -9,7 +9,7 @@ const lib=name=>'scripts/lib/'+name+'.mjs';
 // owners are supplied by the caller rather than imported by the producer.
 export function createMapRecordRecipe(readSourceBytes,{calculation,zlib=process.versions.zlib}={}) {
   const source=[lib('globe-source')];
-  const mesh=[lib('globe-mesh-preparation'),lib('globe-country-worker'),...source];
+  const mesh=[lib('globe-mesh-preparation'),...source];
   const packet=[lib('globe-packet-writer')];
   const meshWriter=[lib('globe-mesh-writer')];
   const border=[lib('globe-border-geometry')];
@@ -34,7 +34,7 @@ export function createMapRecordRecipe(readSourceBytes,{calculation,zlib=process.
       native?calculation:null,compression?zlib:null,labels?d3:null]));
     for(const kind of kinds)operations.set(kind,identity);
   }
-  declare(['country-mesh','physical-mesh','lake-mesh'],mesh,{native:true});
+  declare(['physical-mesh','lake-mesh'],mesh,{native:true});
   declare(['border-contact'],pairs,{native:true});
   declare(['border-view','border-lines'],contact,{native:true});
   declare(['border-slices','border-membership','border-phase'],border,{native:true});
@@ -49,10 +49,8 @@ export function createMapRecordRecipe(readSourceBytes,{calculation,zlib=process.
   declare(['globe-physical'],physical,{native:true,compression:true});
   declare(['physical-geometry'],[lib('globe-physical-geometry'),...source]);
   declare(['lake-chunks','globe-lakes'],lakes,{native:true,compression:true});
-  declare(['historical-country'],[lib('globe-country-assets'),...mesh,...meshWriter],{native:true,compression:true});
   declare(['globe-base'],territory,{native:true,compression:true,labels:true});
   declare(['face-mesh'],[lib('globe-territorial-faces')]);
-  declare(['shared-arc-runs'],[lib('globe-shared-arcs')]);
   return kind=>{
     const recipe=operations.get(kind);
     if(!recipe)throw Error('Unknown map artifact recipe: '+kind);
