@@ -136,3 +136,20 @@ test('world edits preserve parent chains and reject removal of a final active fa
   assert.throws(()=>w.edit({...request,face:2,start:'1946-04-01'}),/last face/);
   assert.deepEqual(data.owners.get(1)[0].ids,['A']);
 });
+
+test('a reviewed outline drops only the exact dated backtrack and retains signed arc alignment',async()=>{
+  const {createHash}=await import('node:crypto');
+  const {outlineCoordinates}=await import('../../../src/geometry/face-outline.js');
+  const original=[[0,0],[1,0],[1.1,0],[1,0],[1,1],[0,1],[0,0]];
+  const rings=[original,original.map(([x,y])=>[x+2,y])];
+  const data={sides:new Map([[1,[1]],[2,[2]]]),arcs:new Map([[1,{left:1,right:0}],[2,{left:2,right:0}]]),
+    arcBytes:id=>String(id),arcPath:id=>rings[id-1].map(xy=>({xy,raw:xy}))};
+  const source=createFaceOutlines(data).outline({faces:[1]});
+  const hash=createHash('sha256').update(JSON.stringify(source.geometry)).digest('hex');
+  const patch={remove:[0],append:[[[[0,1],[4,5]]]]};
+  const {outline,arcs}=createFaceOutlines({...data,outlineRepairs:{[hash]:patch}});
+  const fixed=outline({faces:[1]});
+  assert.notEqual(fixed.revision,source.revision);
+  assert.deepEqual(outlineCoordinates(fixed.polygons,arcs),[[[original[0],original[1],...original.slice(4)]]]);
+  assert.deepEqual(outlineCoordinates(outline({faces:[2]}).polygons,arcs),[[rings[1]]]);
+});

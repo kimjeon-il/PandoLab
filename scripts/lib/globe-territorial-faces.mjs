@@ -171,7 +171,7 @@ export function readGlobeFaces(read,root=worldFaceRoot){
     for(const [face,history] of owners)for(const row of history)
       if(!row.ids.length&&!reviewed.has(face+':'+row.from))throw Error('Unreviewed neutral face '+face);
   }
-  return {arcRevision,shared,decisions,caspian:manifest.caspian,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
+  return {arcRevision,shared,decisions,outlineRepairs:manifest.outlineRepairs,caspian:manifest.caspian,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
     topology,resolveFaceOwners,resolveEntityFaces};
 }
 

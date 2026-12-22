@@ -24,6 +24,45 @@ function inside(ring,[x,y]){
 export function createFaceOutlines(data,links){
   const slices=new Map();
   const arcs=[],paths=[],positions=new Map(),cache=new Map(),endpoints=new Map(),components=new Map();
+  // Only reviewed display outlines are reassembled. The rational source
+  // junctions, face meshes and ownership chains remain untouched.
+  function repair(shells){
+    if(!data.outlineRepairs)return;
+    const input={type:'MultiPolygon',coordinates:shells.map(s=>s.rings)};
+    const key=createHash('sha256').update(JSON.stringify(input)).digest('hex');
+    const patch=data.outlineRepairs[key];
+    if(!patch)return;
+    if(!patch.remove.length||patch.remove.some((n,i)=>!Number.isInteger(n)||n<0||n>=shells.length||
+      i&&n<=patch.remove[i-1]))throw Error('Invalid outline repair selection');
+    const points=[];
+    for(const i of patch.remove)for(const ring of shells[i].rings)
+      for(let j=0;j<ring.length-1;j++)points.push(ring[j]);
+    for(const i of [...patch.remove].reverse())shells.splice(i,1);
+    for(const polygon of patch.append){
+      const refs=[],rings=[];
+      for(const spans of polygon){
+        const ring=[];
+        for(const span of spans){
+          const [a,b]=span;
+          if(span.length===3&&span[2]===null&&Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a)<=180&&Math.abs(b)<=90)
+            ring.push([a,b]);
+          else if(span.length===2&&Number.isInteger(a)&&Number.isInteger(b)&&a>=0&&a<=b&&b<points.length)
+            for(let j=a;j<=b;j++)ring.push(points[j]);
+          else throw Error('Invalid outline repair span');
+        }
+        if(ring.length<3)throw Error('Incomplete outline repair');
+        ring.push(ring[0]);
+        refs.push([arcs.push(ring)]);
+        // Derived rings are output only. Reserve their indices in both
+        // parallel tables so later source runs still share one signed ID.
+        paths.push(null);
+        rings.push(ring);
+      }
+      shells.push({refs,rings,box:globeFeatureBounds({type:'LineString',coordinates:rings[0]}).flat()});
+    }
+    if(!shells.length)throw Error('Empty repaired outline');
+    return createHash('sha256').update(JSON.stringify(patch)).digest('hex');
+  }
   function component(ring){
     const key=ring.join(',');
     if(!components.has(key)){
@@ -110,6 +149,7 @@ export function createFaceOutlines(data,links){
       shell.rings.push(points);
     }
     if(!shells.length)throw Error('Empty territorial outline on '+day);
+    const correction=repair(shells);
     const polygons=shells.map(s=>s.refs);
     const offsets=new Map();
     let offset=0;
@@ -118,7 +158,7 @@ export function createFaceOutlines(data,links){
       offsets.set(ref,{offset,count});
       offset+=count;
     }
-    const result={world:true,revision,polygons,offsets,bounds:shells.map(s=>s.box),
+    const result={world:true,revision:correction?revision+'-'+correction:revision,polygons,offsets,bounds:shells.map(s=>s.box),
       geometry:{type:'MultiPolygon',coordinates:shells.map(s=>s.rings)}};
     cache.set(revision,result);
     return result;
