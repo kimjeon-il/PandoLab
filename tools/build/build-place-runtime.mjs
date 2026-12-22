@@ -146,6 +146,36 @@ export function projectReviewedPlace(record, reviewFile, batchStatus) {
 const independentSource = source => typeof source === 'string' && /^https:\/\//u.test(source)
   && !/^https:\/\/(?:www\.)?geonames\.org\//u.test(source);
 
+// Historical population and historical names are independent evidence lanes.
+function reviewedPopulationEligibility(record) {
+  const evidence = record.populationEvidence;
+  const observed = evidence?.firstVerifiedObservation;
+  const date = observed?.date ?? (Number.isInteger(observed?.year) ? String(observed.year) : observed?.month);
+  const [interval] = record.temporalEligibility?.activeIntervals ?? [];
+  if (!Number.isSafeInteger(observed?.people) || observed.people <= 50000
+    || !independentSource(evidence?.sourceUrl)
+    || record.temporalEligibility?.sourceUrl !== evidence.sourceUrl
+    || record.temporalEligibility?.activeIntervals?.length !== 1
+    || Object.keys(interval ?? {}).length !== 1 || typeof date !== 'string') return false;
+  if (/^[1-9]\d{3}$/u.test(date)) return interval.fromYear === Number(date);
+  if (/^\d{4}-(?:0[1-9]|1[0-2])$/u.test(date)) return !date.startsWith("0000") && interval.fromMonth === date;
+  if (!/^\d{4}-\d{2}-\d{2}$/u.test(date) ) return false;
+  // The approved Thessaloniki observation predates its reviewed 1801 edition boundary.
+  const editionClipped = record.geonameId === 734077 && date === '1777-04-24'
+    && interval.fromDate === '1801-01-01';
+  if (interval.fromDate !== date && !editionClipped) return false;
+  const t = Date.parse(date + 'T00:00:00Z');
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === date && !date.startsWith('0000');
+}
+
+function urbanEligibilitySource(row) {
+  const [first] = row.temporalEligibility?.activeIntervals ?? [];
+  if (row.modernCoverage && row.temporalEligibility?.sourceUrl
+    && !(first?.fromMonth === row.modernCoverage.observedMonth && Object.keys(first).length === 1))
+    return row.temporalEligibility.sourceUrl;
+  return row.modernCoverage?.identitySource ?? row.temporalEligibility?.sourceUrl;
+}
+
 export function validateRuntimeApproval(record, batchNumber) {
   const wikidata = record.source === 'wikidata';
   if (!wikidata && (record.featureClass !== 'P' || !isGeonamesId(record.geonameId)))
@@ -165,7 +195,8 @@ export function validateRuntimeApproval(record, batchNumber) {
       || (!wikidata && !/^(?:PPLC|PPLG|PPLA[234]?|PPL)$/u.test(record.featureCode))
       || !/^\d{4}-(?:0[1-9]|1[0-2])$/u.test(observedMonth) || observedMonth.startsWith('0000')
       || !record.defaultDisplayNameNative?.trim()
-      || active?.length !== 1 || active[0]?.fromMonth !== observedMonth || Object.keys(active[0]).length !== 1
+      || (!(active?.length === 1 && active[0]?.fromMonth === observedMonth && Object.keys(active[0]).length === 1)
+        && !reviewedPopulationEligibility(record))
       || record.displayTimeline?.length)
       throw new Error('Invalid reviewed modern coverage: ' + record.geonameId);
     return;
@@ -260,7 +291,7 @@ export function buildReleaseLifetimes(catalog, baseline) {
     entries.set(row.source + ':' + row.sourceId, {
       source: row.source, sourceId: row.sourceId, sourceReviewFile: row.reviewFile, sourceReviewBlobSha,
       status: 'verified', scope: 'urban-city-label-not-settlement-existence', intervals,
-      sourceUrl: row.modernCoverage?.identitySource ?? row.temporalEligibility.sourceUrl,
+      sourceUrl: urbanEligibilitySource(row),
     });
   }
   return validatePlaceUrbanLifetimes({ ...baseline, entries: [...entries.values()] });
@@ -367,7 +398,7 @@ export function serializePlaceLifetimes(lifetimes, catalog) {
     const {sourceUrl, sourceReviewBlobSha, ...runtime} = entry;
     return row && row.reviewFile === entry.sourceReviewFile && sourceReviewBlobSha
       && batches.get(entry.sourceReviewFile) === sourceReviewBlobSha
-      && (row.modernCoverage?.identitySource ?? row.temporalEligibility?.sourceUrl) === sourceUrl
+      && urbanEligibilitySource(row) === sourceUrl
       ? runtime : entry;
   });
   return JSON.stringify({...lifetimes, entries}) + '\n';

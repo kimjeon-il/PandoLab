@@ -177,3 +177,25 @@ test('city viewport worker selects the finest affordable spatial stage and retai
  assert.ok(search.records.some(row=>row.sourceId==='1'));
  store.dispose?.();
 });
+
+test('reviewed independent historical city population advances eligibility without inventing a name history',()=>{
+ const identity='https://ungegn.un.org/dashboard/cities/details?id=90',census='https://example.org/census/1959',reviewFile='reports/places/tier1-major-cities-batch40-europe.json';
+ const row={geonameId:901,featureClass:'P',featureCode:'PPL',latitude:51,longitude:5,defaultDisplayNameKo:'City',defaultDisplayNameNative:'Ville',
+  reviewStatus:'modern-city-source-reviewed',modernCoverage:{identitySource:identity,nameSource:identity,observedMonth:'2026-12'},
+  temporalEligibility:{activeIntervals:[{fromDate:'1959-01-15'}],sourceUrl:census},
+  populationEvidence:{sourceUrl:census,firstVerifiedObservation:{date:'1959-01-15',people:51000}}};
+ assert.doesNotThrow(()=>validateRuntimeApproval(row,40));
+ for(const change of [
+   x=>delete x.populationEvidence, x=>x.populationEvidence.firstVerifiedObservation.people=50000,
+   x=>x.populationEvidence.sourceUrl=identity,x=>x.temporalEligibility.activeIntervals[0].fromDate='1959-01-16',
+   x=>x.displayTimeline=[{fromYear:1900,nameNative:'Unverified'}]]) {
+  const invalid=structuredClone(row);change(invalid);assert.throws(()=>validateRuntimeApproval(invalid,40),/coverage/i);
+ }
+ const year=structuredClone(row);year.temporalEligibility.activeIntervals=[{fromYear:1959}];year.populationEvidence.firstVerifiedObservation={year:1959,people:51000};assert.doesNotThrow(()=>validateRuntimeApproval(year,40));
+ const month=structuredClone(row);month.temporalEligibility.activeIntervals=[{fromMonth:'1959-01'}];month.populationEvidence.firstVerifiedObservation={month:'1959-01',people:51000};assert.doesNotThrow(()=>validateRuntimeApproval(month,40));
+ const runtime=projectReviewedPlace(row,reviewFile,'source-reviewed');
+ assert.deepEqual(runtime.nameTimeline,[]);assert.equal(runtime.populationEvidence,undefined);
+ const catalog={records:[runtime],reviewBatches:[{file:reviewFile,sourceBlobSha:'a'.repeat(40)}]},baseline={schema:'pando-place-urban-lifetimes-v1',schemaVersion:1,sourceReviewRevision:'b'.repeat(40),entries:[]};
+ const result=buildReleaseLifetimes(catalog,baseline);assert.equal(result.entries[0].sourceUrl,census);
+ const compact=JSON.parse(serializePlaceLifetimes(result,catalog));assert.deepEqual(buildReleaseLifetimes(catalog,compact),result);
+});
