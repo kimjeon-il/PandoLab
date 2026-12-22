@@ -52,6 +52,12 @@ async function request(q){
   const {date,id,box}=q;
   switch(q.action){
     case 'draft':return w.geometry(date,id);
+    case 'draftTerritories':{
+      return edits.at(-1).request.territories.map(({start,id,sourceFace})=>{
+        if(sourceFace!==undefined)return w.faceGeometry(start,[sourceFace]);
+        return w.geometry(start,id);
+      });
+    }
     case 'near':return [...w.segments(date,id)].filter(([,points])=>hits(points,box))
       .map(([run,points])=>[run,points.map(p=>p.xy)]);
     case 'faces':{
@@ -80,10 +86,23 @@ async function request(q){
     case 'prepare':{
       if(!edits.length)return {revision:base};
       const {prepareFaceCatalog}=await import('./library-store.mjs');
-      const {files}=w.encode({base,previous:sha(prior.get(worldFaceRoot+'manifest.json')),edits});
+      const history={base,previous:sha(prior.get(worldFaceRoot+'manifest.json')),edits};
+      let files;
+      if(edits.every(e=>e.request.outlineRepairs)){
+        const outlineRepairs=Object.assign({},manifest.outlineRepairs,...edits.map(e=>e.request.outlineRepairs));
+        files=new Map(prior);
+        files.set(worldFaceRoot+'manifest.json',Buffer.from(JSON.stringify({...manifest,history,outlineRepairs})));
+      }else files=w.encode(history).files;
+      if(edits.some(e=>e.request.restore)){
+        const restored=readGlobeFaces(p=>files.get(p));
+        for(const [face,rows] of restored.owners)if(!data.owners.has(face)){
+          for(const {from} of rows)restored.feature(face,from).geometry;
+        }
+      }
       const changed=new Map([...files].filter(([p,b])=>index[p]?.sha256!==sha(b)));
       const removalReceipts=new Map([...prior.keys()].filter(p=>!files.has(p)).map(path=>[path,{path,sha256:index[path].sha256}]));
-      const result=await prepareFaceCatalog({base,changed,edition:files,removalReceipts});
+      const batches=edits.map(e=>e.request).filter(r=>r.territories);
+      const result=await prepareFaceCatalog({base,changed,edition:files,removalReceipts,batches});
       return {revision:result.revision,count:result.files.length};
     }
     default:throw Error('Unknown topology request');

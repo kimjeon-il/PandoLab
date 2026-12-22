@@ -591,7 +591,7 @@ const builtinDirectory='assets/data/builtin-world/generated/v1/';
 
 const builtinIndexPath=builtinDirectory+'index.json';
 
-export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map()}){
+export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map(),batches=[]}){
   validateExpectedLibraryRevision(base);
   const {readGlobeFaces}=await import('../../scripts/lib/globe-territorial-faces.mjs');
   const {topologyCatalog}=await import('./topology-catalog.mjs');
@@ -604,7 +604,7 @@ export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(
       const specs=index.entities.flatMap(builtinCountryFileSpecs);
       const batch=readMany([...new Set(specs.map(s=>builtinDirectory+s.file))]);
       batch.set(builtinIndexPath,bytes);
-      const result=topologyCatalog(data,file=>batch.get(builtinDirectory+file)??read(builtinDirectory+file));
+      const result=topologyCatalog(data,file=>batch.get(builtinDirectory+file)??read(builtinDirectory+file),batches);
       for(const [file,bytes] of result.files)changed.set(builtinDirectory+file,bytes);
       for(const spec of result.removed){
         const path=builtinDirectory+spec.file;

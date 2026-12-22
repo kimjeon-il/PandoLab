@@ -8,6 +8,63 @@ import {createFaceOutlines} from '../../../scripts/lib/globe-face-outlines.mjs';
 import {encodeFaceTopology} from '../../../tools/data/face-topology.mjs';
 import {readGlobeFaces,worldFaceRoot} from '../../../scripts/lib/globe-territorial-faces.mjs';
 
+test('a dated seam repair reuses the preceding sliver and preserves a gap',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});
+  const id='state:test',reference='1917-12-05',start='1917-12-06',end='1918-11-12';
+  const sliver=y=>({type:'Polygon',coordinates:[[[0,0],[.002,0],[.001,y],[0,0]]]});
+  w.edit({territories:[{id,start:reference,end:reference,geometry:sliver(1e-10)},
+    {id,start,end,geometry:sliver(2e-10)}]},true);
+  const [peer,face]=w.owners.keys();
+  const seam={id,face,peer,reference,start,end};
+  assert.throws(()=>w.edit({territories:[],seams:[{...seam,end:'1918-11-13'}]}),/history/);
+  w.edit({territories:[],seams:[seam]},true);
+  assert.deepEqual(w.geometry(start,id),w.geometry(reference,id));
+  assert.equal(w.active('1918-11-13').size,0);
+  assert.equal(w.owners.has(face),false);
+});
+
+test('a missing rounded seam can rejoin its owner without taking an adjacent territory',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const id='state:test',reference='1918-01-21',start='1918-01-22',end='1918-02-28';
+  const row={from:reference,to:end,ids:[id]};
+  const paths=[[[0,0],[.001,0],[0,1e-14]],[[0,1e-14],[0,-1],[1,-1],[0,0]],[[0,0],[0,1e-14]]];
+  const fixture=()=>faceWorkspace({
+    arcs:new Map([[1,{left:1,right:2,data:1}],[2,{left:1,right:0,data:2}],[3,{left:2,right:0,data:3}]]),
+    sides:new Map([[1,[1,2]],[2,[1,3]]]),alternates:new Map(),periods:[],
+    owners:new Map([[1,[row]],[2,[{...row,to:reference}]]]),
+    topology:{runs:paths.map(line=>line.map(xy=>({xy,raw:xy}))),references:new Map([[1,[1]],[2,[2]],[3,[3]]])}
+  });
+  const w=fixture(),q={territories:[],seams:[{id,face:2,anchor:1,start,end,reference}]};
+  assert.notDeepEqual(w.geometry(start,id),w.geometry(reference,id));
+  w.edit(q,true);
+  assert.deepEqual(w.geometry(start,id),w.geometry(reference,id));
+  const occupied=fixture();
+  occupied.owners.get(2).push({from:start,to:end,ids:['state:other']});
+  assert.throws(()=>occupied.edit(q,true),/seam incidence/);
+});
+
+test('a first territorial assignment survives storage and shares its dated frontier',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const data={arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}};
+  const w=faceWorkspace(data),start='1920-03-08',end='1920-07-24',id='state:test';
+  const geometry={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]};
+  const q={territories:[{id,start,end,geometry}]};
+  const peer={type:'Polygon',coordinates:[[[1,0],[2,0],[2,1],[1,1],[1,0]]]};
+  q.territories.push({id:'state:neighbour',start,end,geometry:peer});
+  w.edit(q);assert.equal(w.active(start).size,0);
+  assert.throws(()=>w.edit({territories:[q.territories[0],q.territories[0]]}),/overlapping/);
+  w.edit(q,true);
+  const {files}=w.encode({});const read=readGlobeFaces(p=>files.get(p),worldFaceRoot);
+  const restored=faceWorkspace(read);
+  assert.equal(restored.active('1920-07-25').size,0);
+  assert.equal(restored.active('1920-03-07').size,0);
+  assert.deepEqual(restored.geometry(end,id).coordinates,[geometry.coordinates]);
+  assert.deepEqual(restored.geometry(start,'state:neighbour').coordinates,[peer.coordinates]);
+  const a=restored.segments(start,id),b=restored.segments(start,'state:neighbour');
+  assert.equal([...a.keys()].filter(k=>b.has(k)).length,1);
+});
+
 test('one vertex pool serves signed borders and dated rational variants',()=>{
   const date='1970-01-01';
   const data={
@@ -117,6 +174,25 @@ test('shared boundary variants split both owners at exact days and restore the o
     assert.deepEqual(split.at(-1).geometryRef,old);
     assert.equal(new Set(split.map(r=>r.id)).size,5);
     assert.deepEqual(split.flatMap(r=>splitFaceBinding(r,rows)),split);
+  }
+});
+
+test('dated restoration replaces a fragmented shared line on both sides only',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const current=[[0,0],[1,0],[2,0]],original=[[0,0],[1,0.2],[2,0]];
+  const runs=[current.slice(0,2),current.slice(1),[[2,0],[1,1],[0,0]],[[0,0],[1,-1],[2,0]]]
+    .map(line=>line.map(raw=>({raw,xy:raw})));
+  const ids=['A','B'],start='1920-08-12',end='1922-09-08';
+  const w=faceWorkspace({topology:{runs,references:new Map([[1,[1,2,3]],[2,[-2,-1,4]]])},
+    owners:new Map(ids.map((id,i)=>[i+1,[{from:'1900-01-01',to:'9999-12-31',ids:[id]}]])),
+    arcs:new Map([1,2].map(n=>[n,{left:n,right:0,data:n}])),
+    sides:new Map([[1,[1]],[2,[2]]]),alternates:new Map()});
+  const restore={current,original,intervals:ids.map(id=>({id,start,end}))};
+  assert.throws(()=>w.edit({restore:{...restore,current:original}}),/no longer matches/);
+  w.edit({restore},true);
+  for(const id of ids){
+    for(const date of [start,end])assert.deepEqual(w.segments(date,id).get(5).map(p=>p.xy),original);
+    for(const date of ['1920-08-11','1922-09-09'])assert.equal(w.segments(date,id).has(5),false);
   }
 });
 

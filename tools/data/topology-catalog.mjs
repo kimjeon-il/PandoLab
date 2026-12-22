@@ -7,15 +7,75 @@ import {readBuiltinCountryStoredBytes,encodeBuiltinCountries,finalizeBuiltinWorl
 
 // Core admits immutable, byte-checked resources. Only their digest and size
 // live in the catalog. The viewer projects coordinates from its signed runs.
-export function topologyCatalog(data,read){
+function bindTerritories(descriptor,timeline,definition){
+  const id=descriptor.entityId,records=descriptor.timelineRecords,props=descriptor.identity.properties;
+  if(records.geometryBindings.length&&!definition){
+    for(const {from,to} of timeline){
+      if(!records.geometryBindings.some(r=>startDay(r.validFrom)<=from&&(r.validTo??lastDay)>=from)||
+        !records.geometryBindings.some(r=>startDay(r.validFrom)<=to&&(r.validTo??lastDay)>=to))
+        throw Error('Extend existing coverage explicitly '+id+' '+from);
+    }
+    return;
+  }
+  const objectRef={domain:'territorial',id};
+  const record=(kind,i,dates)=>({id:'historical-world:'+kind+':'+id+':'+i,objectRef,...dates});
+  if(definition){
+    const {start,end,notes,urls}=definition;
+    if(!notes||!urls?.length||!start||!end||start>end)throw Error('Missing period evidence '+id);
+    const span={validFrom:start,validTo:end};
+    const meta=props.metadata,h=meta.historicalTimeline;
+    if(records.lifetimes.length>1||records.propertyBindings.length>1||records.parentRelations.length>1||
+      records.parentRelations.some(r=>r.parentId)||records.propertyBindings.some(r=>r.property!=='name')||
+      records.lifetimes.some(r=>start>r.validFrom||!r.validTo||end<r.validTo))throw Error('Cannot replace independent history '+id);
+    props.notes=notes;
+    h.lifetime=span;
+    h.sourceInfo={sourceId:id+'-history',title:notes,urls:[...new Set([...(h.sourceInfo?.urls??[]),...urls])]};
+    records.lifetimes=[record('lifetimes',0,span)];
+    records.propertyBindings=[{...record('names',0,span),property:'name',value:{name:props.name,nameExplicit:true,names:meta.nameDetails}}];
+    records.parentRelations=[];
+  }
+  records.geometryBindings=[];
+  descriptor.sourceBindings=[];
+  for(const [i,{from,to,ref}] of timeline.entries()){
+    if(!records.lifetimes.some(r=>startDay(r.validFrom)<=from&&(r.validTo??lastDay)>=to))
+      throw Error('Face outside lifetime '+id+' '+from+' '+to);
+    const span={validFrom:from,validTo:to===lastDay?null:to};
+    records.geometryBindings.push({...record('geometryBindings',i,span),geometryRef:ref});
+    descriptor.sourceBindings.push({objectRef,...span,geometryRef:ref,sourceVersionId:id+':faces:'+from});
+  }
+  if(!records.parentRelations.length)records.parentRelations=records.lifetimes.map(({validFrom,validTo},i)=>({
+    ...record('parentRelations',i,{validFrom,validTo}),parentId:'',coverageMode:'explicit'}));
+}
+
+function createTerritory({id,name,color,start}){
+  if(!/^state:[a-z0-9-]+$/.test(id)||!name||!/^#[0-9a-f]{6}$/i.test(color))throw Error('Invalid territory identity '+id);
+  const metadata={geographicRegion:'Asia',referenceDate:start,defaultColor:color,nameDetails:{ko:{common:name}},
+    historicalTimeline:{entityId:id,geometryVersions:[]}};
+  return {schemaVersion:3,entityId:id,identity:{type:'Feature',id,geometry:null,
+    properties:{schemaVersion:7,entityKind:'general',name,style:{color},locked:false,metadata}},
+    timelineRecords:{schemaVersion:3,lifetimes:[],propertyBindings:[],parentRelations:[],geometryBindings:[]},geometryRefs:[],sourceBindings:[]};
+}
+
+export function topologyCatalog(data,read,batches=[]){
   const previous=JSON.parse(read('index.json')),index=structuredClone(previous);
   const periods=facePeriods(data),assets=new Map(),files=new Map(),changed=[];
   const {outline}=createFaceOutlines(data,new Map(data.shared.links));
+  const affected=new Set(batches.flatMap(b=>b.territories.map(t=>t.id)));
+  const definitions=new Map(batches.flatMap(b=>(b.definitions??[]).map(d=>[d.id,d])));
+  const fresh=new Map();
+  for(const id of affected){
+    if(!periods.has(id))throw Error('Missing territory '+id);
+    if(index.entities.some(e=>e.entityId===id))continue;
+    if(!definitions.has(id))throw Error('Missing new identity '+id);
+    fresh.set(id,createTerritory(definitions.get(id)));
+    index.entities.push({entityId:id,coverage:[],geometryRefs:[]});
+  }
   for(const entry of index.entities){
     const timeline=periods.get(entry.entityId);
     if(!timeline&&entry.geometryRefs.length)throw Error('Missing face owner '+entry.entityId);
     if(!timeline)continue;
-    const descriptor=JSON.parse(gunzipSync(readBuiltinCountryStoredBytes(entry,read)));
+    const descriptor=fresh.get(entry.entityId)??JSON.parse(gunzipSync(readBuiltinCountryStoredBytes(entry,read)));
+    if(affected.has(entry.entityId))bindTerritories(descriptor,timeline,definitions.get(entry.entityId));
     const refs=new Map();
     descriptor.timelineRecords.geometryBindings=descriptor.timelineRecords.geometryBindings.flatMap(row=>splitFaceBinding(row,timeline));
     descriptor.sourceBindings=descriptor.sourceBindings.flatMap(row=>splitFaceBinding(row,timeline));

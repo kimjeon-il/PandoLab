@@ -26,7 +26,7 @@ export function developmentMapDisk(root,progress){
         if(!header.subarray(32).equals(digest(payload)))throw Error('snapshot checksum mismatch');
         const entry=deserialize(payload);
         const {globe}=entry,packed=globe.landSurface;
-        if(entry.key!==key||!(globe.assets instanceof Map)||!(entry.packs.assets instanceof Map)||!Buffer.isBuffer(packed))
+        if(entry.key!==key||!(globe.assets instanceof Map)||!globe.preview||!entry.prepared||!Buffer.isBuffer(packed))
           throw Error('invalid snapshot');
         // Only a cache miss for a related project needs the coast construction data.
         let surface;

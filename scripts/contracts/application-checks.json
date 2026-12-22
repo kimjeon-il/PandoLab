@@ -17,6 +17,7 @@
         "tests/core/modern-boundary-freeze.test.mjs",
         "tests/unit/data/core-timeline-preparation.test.mjs",
         "tests/unit/data/core-metadata-pages.test.mjs",
+        "tests/unit/data/face-catalog.test.mjs",
         "tests/unit/data/globe-camera.test.mjs",
         "tests/unit/data/globe-navigation-frame.test.mjs",
         "tests/unit/data/globe-navigation-prefetch.test.mjs",
