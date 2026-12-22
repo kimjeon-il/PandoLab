@@ -121,7 +121,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
         }
         surface.setLayerVisibility('lakes',state.layerVisibility.lakes!==false);
         const phase=surface.drawInitialGlobe(camera,viewport.width,viewport.height,
-          state.layerVisibility.objects===false?noSlots:pair.territories.slots,{optionalFaults});
+          state.layerVisibility.objects===false?noSlots:pair.territories.slots,{optionalFaults,month:state.timelineCursor});
         if(!phase){
           if(gpuWorkDeferred())invalidate('three-startup-gpu-work-pending');
           return false;
@@ -260,7 +260,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
         const pick=heldWorld.pick;
         const datedPick=pick&&{frame,camera,viewport,generation,contextRevision,month:heldWorld.month,territories:held.territories,
           basePrepared:held.base,physical:held.physical,pickTerritoryPlan:held.base.plan,pickPhysicalPlan:held.physical.plan,
-          visibleSlots:pick.visibleSlots,lakesVisible:pick.lakesVisible,
+          visibleSlots:pick.visibleSlots,lakesVisible:pick.lakesVisible,sharedFacePick:pick.sharedFacePick,
           hydroVisibilityKey:pick.hydroVisibilityKey,labelHit:surface.labels.hitSnapshot()};
         return {...base,deferred:true,previewRendered:true,datedPreview:true,datedPick,
           transitionPreview:{...previewResult(camera,0),month:heldWorld.month}};
@@ -287,7 +287,7 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       if(gpuWorkDeferred())invalidate('three-gpu-frame-work-pending');
       drawCount++;
       drawnFrame={frame,camera,viewport,territories:geometry.territories,basePrepared,physical,
-        visibleSlots:paint.visibleSlots(),
+        visibleSlots:paint.visibleSlots(),sharedFacePick:surface.sharedFacePickSnapshot?.(),
         pickTerritoryPlan:basePrepared.plan,pickPhysicalPlan:physical.plan,
         labelHit:surface.labels.hitSnapshot(),lakesVisible:state.layerVisibility.lakes!==false,
         generation,contextRevision,month:state.timelineCursor,
@@ -497,7 +497,10 @@ export function createGlobeFrameRenderer({spec,state,geometry,planner,catalog,re
       paint.refreshPalette(surface);
     }
     function updatePaint(){
-      if (paint.needsUpdate())metrics.run('three.paint', () => paint.updatePaint(surface, {activeSlots:geometry.activeSlots, activeSlotByKey:geometry.activeSlotByKey, features:geometry.features, descendantsOf:geometry.descendantsOf, bordersNeeded}));
+      if (paint.needsUpdate())metrics.run('three.paint', () => {
+        paint.updatePaint(surface, {activeSlots:geometry.activeSlots, activeSlotByKey:geometry.activeSlotByKey, features:geometry.features, descendantsOf:geometry.descendantsOf, bordersNeeded});
+        if(spec.sharedFaceCatalog)surface.setSharedFaceFrame(state.timelineCursor,geometry.activeSlots);
+      });
     }
     function prepareSurface(drawCamera=camera,preview=false){
       if(acceptedTerritories!==geometry.territories||acceptedPhysical!==renderPhysical)onPickingChanged();

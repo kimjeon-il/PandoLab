@@ -73,7 +73,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
   const viewport = { value: new THREE.Vector2() }, margin = { value: 0.5 };
   const labels=createThreeGlobeLabels(THREE,{scene,renderer,palette:palette.labels,capacity:PLACE_LIMITS.layoutCandidates,maxTextureSize:maxPointTextureSize,viewport,byteBudget:cacheBudget.labelAtlasBytes,residency,workScheduler,gpuFrameBudget,gpuPreparation,onReady:onLabelReady,onError:onLabelError});
   const paint=createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,countryCount,hydroCount,
-    borderOwners:packets.borderOwners,developmentHistory:packets.developmentHistory,maxPointTextureSize,readPalette:()=>palette});
+    borderOwners:packets.borderOwners,developmentHistory:packets.developmentHistory,maxPointTextureSize,readPalette:()=>palette,sharedFaceCatalog:packets.sharedFaceCatalog,sharedFaceCatalogBytes:packets.sharedFaceCatalogBytes,refs:packets.refs});
   const geometry=createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,countryCount,maxPointTextureSize,cacheBudget,
     cameraUniforms,viewport,margin,paint,residency,gpuFrameBudget,gpuPreparation,onOptionalError});
   let loadingPulse=null;
@@ -132,11 +132,12 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     geometry.setLoadingMode(false);paint.releaseLoadingPaint();
     if(!preservePulse)loadingPulse=null;
   }
-  function drawInitialGlobe(globeCamera,width,height,slots,{optionalFaults=new Map()}={}){
+  function drawInitialGlobe(globeCamera,width,height,slots,{optionalFaults=new Map(),month}={}){
     // The existing complete territorial/physical pair is sufficient for
     // the first real draw. Graticule is an optional later refinement.
     const pulse=nextInitialGlobePulse(loadingPulse,performance.now(),reducedMotion());
     if(!paint.setLoadingPaint(slots,pulse.color))return null;
+    if(paint.sharedFace)paint.setSharedFaceFrame(month,slots,true);
     geometry.setLoadingMode(true);
     const prepared=prepareDraw(globeCamera,width,height,false,optionalFaults,false,false,true);
     if(!prepared||!submitPreparedDraw(prepared))return null;
@@ -210,6 +211,7 @@ export function createThreeGlobeSurface(THREE,{canvas,context,palette,packets,co
     canRunMotionGpuLookahead:gpuFrameBudget.canRunMotionSpeculative,setPalette,restoreCountryPaint,
     appearanceRevision:()=>appearanceRevision,
     setCountryPaint(...args){paint.setCountryPaint(...args);appearanceRevision++;},
+    setSharedFaceFrame:paint.setSharedFaceFrame,sharedFacePickSnapshot:()=>paint.sharedFace?.pickSnapshot(),
     setHydroPaint(...args){paint.setHydroPaint(...args);appearanceRevision++;},
     installGraticule:geometry.installGraticule,hasGraticule:geometry.hasGraticule,
     setBorderRoles(...args){paint.setBorderRoles(...args);appearanceRevision++;},

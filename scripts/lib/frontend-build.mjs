@@ -66,14 +66,14 @@ function mapRecipeIdentity(readSourceBytes) {
 
 // UI bundles are independent of the completed map. Include assembly code,
 // project membership and the UTC startup month in addition to the mesh recipe.
-export function pagesMapKey(root=process.cwd(),sourceCommit='HEAD',projectId='default-world',read=path=>readFileSync(resolve(root,path))){
+export function pagesMapKey(root=process.cwd(),sourceCommit='HEAD',projectId='default-world',read=path=>readFileSync(resolve(root,path)),sharedFaces=projectId==='default-world'){
  const project=JSON.parse(read(mapProjectManifestSourcePath(projectId)));
  const paths=['config/library-data.json','assets/wasm/pandolab-core.manifest.json','tools/wasm/pandolab-core.manifest.json','assets/js-vendor/d3.min.js',
    'scripts/lib/frontend-build.mjs','scripts/lib/map-build-recipes.mjs','scripts/lib/map-catalog-coherence.mjs','src/data/map-project-manifest.js',
    'src/data/builtin-country-files.js','pnpm-lock.yaml',...[projectId,...project.relatedProjects??[]].map(id=>mapProjectManifestSourcePath(id))];
  const timestamp=Number(execFileSync('git',['show','-s','--format=%ct',sourceCommit],{cwd:root,encoding:'utf8'}).trim());
  return hash(JSON.stringify([mapRecipeIdentity(read),paths.map(path=>hash(read(path))),process.versions.zlib,
-   process.versions.v8,new Date(timestamp*1000).toISOString().slice(0,7)]));
+   process.versions.v8,new Date(timestamp*1000).toISOString().slice(0,7),sharedFaces?'shared-face-v1':'legacy-country-v1']));
 }
 
 function verifiedCoreManifestHash(assets){
@@ -89,8 +89,11 @@ function verifiedCoreManifestHash(assets){
 }
 
 /** Build the one Viewer runtime shared by browser and Windows review, without output mutations. */
-export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,pagesTransport=false,buildProgress}={}){
+export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,pagesTransport=false,experimentalSharedFaces,buildProgress}={}){
  if(resourceProfile!==undefined&&!['map-data','test-fixture'].includes(resourceProfile))throw Error('Invalid frontend resource profile');
+ experimentalSharedFaces??=resourceProfile!=='test-fixture'&&projectId==='default-world'&&!developmentMapCache?.onDemand;
+ if(experimentalSharedFaces&&developmentMapCache?.onDemand)throw Error('Shared faces require a full map build');
+ const pagesMode=experimentalSharedFaces?'shared-face-v1':'legacy-country-v1';
  root=resolve(root);const pinned=readPinnedData?null:pinnedContext(root,pinnedArchive);
  // Explicit archived verification can use an older immutable data revision.
  // Detect concurrent checkout-pin changes independently of the selected archive.
@@ -195,7 +198,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    throw Error('Map generator or its WASM changed. Restart the Viewer development server to load the new modules.');
   if (cache)cache.loadedRecipe=loadedRecipe;
   const cacheKey=cache?JSON.stringify([Boolean(cache.onDemand),pinned.revision,projectId,hash(source),hash(projectSource),month,recipeIdentity,
-   hash(readSourceBytes('assets/js-vendor/d3.min.js'))]):null;
+   hash(readSourceBytes('assets/js-vendor/d3.min.js')),...(experimentalSharedFaces?['shared-face-v1']:[])]):null;
   progress(projectId+' cache lookup');
   const request=cache?.historyRequest;
   if(request&&request.startups[projectId]?.identity!==hash(cacheKey))
@@ -247,7 +250,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
        }
      }
    }
-   const globe=await buildGlobePreviewAssets({faceEdition,progress,reserveMeshPack,development:cache?.onDemand?{project:projectId,...request&&{startup:request.startups[projectId],target:request.month}}:null,territorial:viewIndex,physical:physicalCatalog,regional:Boolean(selection?.include),worldGlobe,
+   const globe=await buildGlobePreviewAssets({faceEdition,progress,reserveMeshPack,experimentalSharedFaces,development:cache?.onDemand?{project:projectId,...request&&{startup:request.startups[projectId],target:request.month}}:null,territorial:viewIndex,physical:physicalCatalog,regional:Boolean(selection?.include),worldGlobe,
     prepared:metadata[resource('preparedMeshes')],hydro,hydroPath,
     month,readPinnedData:scopedRead,boundaryIdentity,computeLabelAnchor,
     reuse:mapReuse,baseInputs,hydroInputs:mapReuse&&[hydroPath,catalogInputs[hydroPath].sha256,pinIdentity(hydroContainer)],
@@ -306,7 +309,8 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    for(const path of ['build/three.module.js','build/three.core.js','LICENSE'])
      generated('assets/vendor/three/'+path.replace(/^build\//,''),readFileSync(resolve(root,'node_modules/three',path)),'viewer');
  }
- const ready=pagesMapReuse?.get('pages',projectId);
+ const cachedPages=pagesMapReuse?.get('pages',projectId);
+ const ready=cachedPages&&(cachedPages.mode??'legacy-country-v1')===pagesMode?cachedPages:undefined;
  if(ready){
    progress('reuse completed map');
    for(const [path,bytes] of ready.files){
@@ -346,7 +350,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    projectChoices.push({projectId:id,name:project.name,spec:{url,sha256,encoding:'identity',
      compressedBytes:bytes.length,decodedBytes:bytes.length}});
  }
- if(pagesMapReuse&&!ready)pagesMapReuse.put('pages',projectId,{primary,projectChoices,relatedTerritorialCatalogs,
+ if(pagesMapReuse&&!ready)pagesMapReuse.put('pages',projectId,{mode:pagesMode,primary,projectChoices,relatedTerritorialCatalogs,
    files:new Map([...globeAssetPaths].map(path=>[path,assets.get(path).bytes]))});
  let externalData;
  if(externalRuntimeData||mapOnly){

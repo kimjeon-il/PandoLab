@@ -28,7 +28,7 @@ const gpuRowIdentities=new WeakMap();
 function gpuRowIdentity(row){
   let identity=gpuRowIdentities.get(row);
   if(!identity){identity=[row.role??row.kind??null,row.role==='water'?row.id??null:null,
-    row.minZoom??null,Boolean(row.baseBorder),globePacketKey(row)];gpuRowIdentities.set(row,identity);}
+    row.minZoom??null,Boolean(row.baseBorder),globePacketKey(row)];if(row.sharedFaceGroup!==undefined)identity.push(row.sharedFaceGroup,row.sharedFaceBase);gpuRowIdentities.set(row,identity);}
   return identity;
 }
 export function globeGpuContentKey(rows,style=null){
@@ -78,7 +78,7 @@ export function fixedGlobeMeshBatches(rows) {
       group=null;result.push(row);continue;
     }
     const scope=JSON.stringify([row.catalogPage,row.role,row.lod??2,row.historySlot??null,
-      row.role==='water'?row.id:null,row.role==='lake'?row.minZoom:null]);
+      row.role==='water'?row.id:null,row.role==='lake'?row.minZoom:null,row.sharedFaceGroup??null,row.sharedFaceBase??null]);
     const {triangles,vertices}=meshSize(row),cell=globeMeshCellKey(row);
     if(!group||group.scope!==scope||ordinal!==group.last+1||!fits(group,cell,triangles,vertices,GLOBE_GPU_MESH_BATCH_LIMITS)){
       group={scope,key:row.key,first:ordinal,last:ordinal,count:0,triangles:0,vertices:0,cell};
@@ -97,9 +97,9 @@ export function globeMeshGroups(rows,compatibility=globeMeshStyle,limits=GLOBE_G
     const style=row.kind==='stroke'?null:compatibility(row),prior=result.at(-1);
     const cell=globeMeshCellKey(row),{triangles,vertices}=meshSize(row);
     if(prior&&style!==null&&prior.style===style&&prior.role===row.role&&prior.batchKey===row.gpuBatchKey&&
-      prior.historySlot===row.historySlot&&fits(prior,cell,triangles,vertices,limits)){
+      prior.historySlot===row.historySlot&&prior.sharedFaceGroup===row.sharedFaceGroup&&prior.sharedFaceBase===row.sharedFaceBase&&fits(prior,cell,triangles,vertices,limits)){
       prior.rows.push(row);prior.count++;prior.triangles+=triangles;prior.vertices+=vertices;
-    }else result.push({rows:[row],count:1,style,role:row.role,historySlot:row.historySlot,batchKey:row.gpuBatchKey,cell,triangles,vertices});
+    }else result.push({rows:[row],count:1,style,role:row.role,historySlot:row.historySlot,sharedFaceGroup:row.sharedFaceGroup,sharedFaceBase:row.sharedFaceBase,batchKey:row.gpuBatchKey,cell,triangles,vertices});
   }
   return result;
 }

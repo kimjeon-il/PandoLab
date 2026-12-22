@@ -6,6 +6,7 @@ import { renderPacketBuffers, renderBufferBytes } from './render-cache-budget.js
 import { globeSpatialUnion, createGlobeDrawSelection, globeDrawRangeCount, GLOBE_DRAW_GAP_POLICY } from './globe-spatial-partition.js';
 import { advanceGlobeStage } from './globe-gpu-stage.js';
 import {GLOBE_LOD_RETENTION,nearGlobeLodBoundary} from './globe-lod.js';
+import {sharedFacePaletteDeclarations,sharedFacePaletteSlot} from './globe-shared-face-experiment.js';
 
 const surfaceVertex = `
   attribute vec3 positionLow;
@@ -18,6 +19,7 @@ const surfaceVertex = `
     uniform sampler2D objectColors, occupationColors;
     varying vec4 stripe;
     uniform vec2 objectSize;
+    ${sharedFacePaletteDeclarations}
   #endif
   #ifdef HYDRO_PALETTE
     attribute float objectSlot;
@@ -46,7 +48,8 @@ const surfaceVertex = `
     surfaceNormal = position;
     surfaceRay = (position - eyeHigh) + (positionLow - eyeLow);
     #ifdef COUNTRY_PALETTE
-      vec2 pixel=vec2(mod(objectSlot,objectSize.x),floor(objectSlot/objectSize.x));
+      ${sharedFacePaletteSlot}
+      vec2 pixel=vec2(mod(paletteSlot,objectSize.x),floor(paletteSlot/objectSize.x));
       paint=texture2D(objectColors,(pixel+0.5)/objectSize);
       stripe=loadingCountry?vec4(0.0):texture2D(occupationColors,(pixel+0.5)/objectSize);
       if(loadingCountry)paint.rgb=loadingLandColor;
@@ -264,7 +267,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     loadingMode=value;loadingCull=null;
     for(const mesh of activeBorders)mesh.visible=!loadingMode;
   }
-  function register(packet,color,order,minZoom=-2,style='') {
+  function register(packet,color,order,minZoom=-2,style='',sharedGroup=null) {
     const geometry=new THREE.BufferGeometry();
     geometry.setAttribute('position',new THREE.BufferAttribute(packet.positions,3));
     geometry.setAttribute('positionLow',new THREE.BufferAttribute(packet.residuals,3));
@@ -272,8 +275,8 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     geometry.setIndex(new THREE.BufferAttribute(packet.indices,1));
     const material=new THREE.ShaderMaterial({
       vertexShader:surfaceVertex,fragmentShader:surfaceFragment,depthTest:style==='country',depthWrite:style==='country',side:THREE.DoubleSide,
-      defines:style==='country'?{COUNTRY_PALETTE:1}:style==='lake'?{HYDRO_PALETTE:1}:style==='land'?{NEUTRAL_LAND:1}:{},
-      uniforms:{...cameraUniforms,surfaceColor:{value:new THREE.Color(color)},...countryUniforms,minZoom:{value:minZoom},...hydroUniforms},
+      defines:style==='country'?{COUNTRY_PALETTE:1,...sharedGroup?{SHARED_FACE_PALETTE:1}:{}}:style==='lake'?{HYDRO_PALETTE:1}:style==='land'?{NEUTRAL_LAND:1}:{},
+      uniforms:{...cameraUniforms,surfaceColor:{value:new THREE.Color(color)},...countryUniforms,...sharedGroup?{...paint.sharedFace.uniforms,sharedFaceBase:{value:sharedGroup.sharedFaceBase}}:{},minZoom:{value:minZoom},...hydroUniforms},
     });
     const parts=packet.drawParts??[{packet,index:packet.spatial,offset:0}];
     const shore=shorelinePacket(parts);
@@ -283,7 +286,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
     const bounds=packet.spatialBounds??globeSpatialUnion(parts.map(row=>row.index.rootBounds));
     const count=packet.indices.length/3,mesh=createGlobeMesh(THREE,geometry,[material],order);
     const blockCount=parts.reduce((sum,{index})=>sum+globeDrawRangeCount(index),0);
-    const selection=createGlobeDrawSelection(parts,{bounds,maxGap:GLOBE_DRAW_GAP_POLICY.mesh,visibility:style==='country'?paint.countryVisibility:null});
+    const selection=createGlobeDrawSelection(parts,{bounds,maxGap:GLOBE_DRAW_GAP_POLICY.mesh,visibility:style==='country'?(sharedGroup?paint.sharedFace.visibility(sharedGroup.sharedFaceGroup):paint.countryVisibility):null});
     const resource=spatialResource(line?[mesh,line]:[mesh],material,(getCuller,currentZoom,stats)=>{
       stats.triangles+=count;stats.ranges+=blockCount;
       const {ranges,submitted,extra,savedDraws,reused,changed,reusedRegions,recomputedRegions}=selection.select(getCuller(0),count>0&&currentZoom>=minZoom);
@@ -326,7 +329,7 @@ export function createThreeGlobeGeometry(THREE,{scene,renderer,context,palette,c
   function createGroupMesh(role,group){
     const packet=combineGlobeDrawMeshes(group.rows);
     switch(role){
-      case 'territory':return register(packet,palette.defaultLand,1,-2,'country');
+      case 'territory':return register(packet,palette.defaultLand,1,-2,'country',group.sharedFaceGroup===undefined?null:group);
       case 'land':return register(packet,neutralGlobeLandColor,0,-2,'land');
       case 'water':return register(packet,palette.ocean,2);
       case 'lake':return register(packet,palette.ocean,2,group.rows[0].minZoom,'lake');

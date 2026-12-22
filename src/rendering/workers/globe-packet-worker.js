@@ -31,6 +31,13 @@ async function decodePacket({kind,bytes,spec,identityCount,historySlot,spatial =
       if (value?.version!==GLOBE_HISTORY_CATALOG_VERSION||!Array.isArray(value.pages))
         throw Error('Invalid Three.js history directory');
       break;
+    case 'shared-face-catalog':
+      value=JSON.parse(new TextDecoder().decode(decoded.buffer));
+      if(value?.schemaVersion!==1||!Array.isArray(value.groups)||!Array.isArray(value.frames)||
+          value.groups.some(g=>!Number.isSafeInteger(g?.offset)||g.offset<0||!Array.isArray(g.keys))||
+          value.frames.some(f=>typeof f?.date!=='string'||!Array.isArray(f.changes)))
+        throw Error('Invalid shared face ownership catalog');
+      break;
     case 'catalog-page':
       value=JSON.parse(new TextDecoder().decode(decoded.buffer));
       if (value?.version!==GLOBE_HISTORY_CATALOG_VERSION||!Array.isArray(value.entries))
@@ -48,7 +55,7 @@ async function decodePacket({kind,bytes,spec,identityCount,historySlot,spatial =
     default:throw Error('Unsupported globe packet kind: '+kind);
   }
   context.throwIfCancelled();
-  return {value,transferable:kind!=='hydro'&&kind!=='catalog'&&kind!=='catalog-page'&&kind!=='spatial-catalog-page'};
+  return {value,transferable:kind!=='hydro'&&kind!=='catalog'&&kind!=='shared-face-catalog'&&kind!=='catalog-page'&&kind!=='spatial-catalog-page'};
 }
 rpc.install({handlers:{
   'globe.combine-stored-strokes':async({packets}, context) => {

@@ -7,7 +7,7 @@ import {
 
 function sameDisplayedView(a,b){
   return !!a&&!!b&&a.generation===b.generation&&a.contextRevision===b.contextRevision&&a.month===b.month
-    &&a.camera===b.camera&&a.viewport===b.viewport&&a.visibleSlots===b.visibleSlots&&a.lakesVisible===b.lakesVisible;
+    &&a.camera===b.camera&&a.viewport===b.viewport&&a.visibleSlots===b.visibleSlots&&a.lakesVisible===b.lakesVisible&&a.sharedFacePick===b.sharedFacePick;
 }
 
 // A click belongs to the scene that was actually displayed at pointer-up.
@@ -114,8 +114,16 @@ export function createGlobeObjectQuery({
         return visible.map(feature => normalizeObjectRef({domain:'hydro', type:feature.properties.category, id:feature.id}));
       }
       const hits = [];
-      for (const {mesh:{packet}} of await sample.countryIndex.queryCooperative(intersect, budget))
-        hits.push(...await pickGlobeSlotsCooperative(packet, packet.spatial, ray, slot => sample.visibleSlots.has(slot), {budget}));
+      for (const row of await sample.countryIndex.queryCooperative(intersect, budget)){
+        const {mesh:{packet}}=row;
+        if(row.sharedFaceGroup===undefined)hits.push(...await pickGlobeSlotsCooperative(packet,packet.spatial,ray,slot=>sample.visibleSlots.has(slot),{budget}));
+        else {
+          if(!sample.sharedFacePick)throw Error('Missing accepted shared face ownership');
+          const candidates=local=>sample.sharedFacePick.candidates(row.sharedFaceGroup,local);
+          const faces=await pickGlobeSlotsCooperative(packet,packet.spatial,ray,local=>candidates(local).length>0,{budget});
+          for(const local of faces)hits.push(...candidates(local));
+        }
+      }
       assertCurrent();
       return hits.map(slot => refs[slot]);
     } finally {

@@ -675,6 +675,14 @@ test('Three globe presents the same LOD after resize and on returning to a zoom'
  const byZoom=new Map();
  for(const zoom of [2.75,4,6,8,4,2.75]){
   await goToCoordinate(page,[2.3488,48.8534],zoom);
+  // A camera can be accepted with a resident coarse frame before the exact
+  // spatial/LOD preparation completes. Require the full tier without forcing
+  // a new camera input, and keep the resize/revisit assertions below.
+  await expect.poll(()=>page.evaluate(()=>{
+    const s=window.__PANDOLAB_VIEWER__.rendererStats();
+    return s.geometryLod.displayed===s.geometryLod.requested
+      &&s.certifiedRevision===s.displayedRevision&&!s.moving;
+  }),{timeout:90_000,message:'Exact globe LOD did not settle at zoom '+zoom}).toBe(true);
   const stats=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats());
   expect(stats.geometryLod.displayed).toBe(stats.geometryLod.requested);
   expect(stats.optionalErrors).toEqual([]);
@@ -685,6 +693,11 @@ test('Three globe presents the same LOD after resize and on returning to a zoom'
   const width=page.viewportSize().width===840?1024:840;
   await page.setViewportSize({width,height:680});
   await ready(page,'same zoom resized',{settled:true});
+  await expect.poll(()=>page.evaluate(()=>{
+    const s=window.__PANDOLAB_VIEWER__.rendererStats();
+    return s.geometryLod.displayed===s.geometryLod.requested
+      &&s.certifiedRevision===s.displayedRevision&&!s.moving;
+  }),{timeout:90_000,message:'Exact globe LOD did not settle after resize at zoom '+zoom}).toBe(true);
   expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().geometryLod.displayed)).toBe(lod);
  }
  expect(new Set(byZoom.values()).size).toBeGreaterThan(1);

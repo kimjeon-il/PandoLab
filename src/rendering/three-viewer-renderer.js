@@ -524,14 +524,15 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
        const dimensions=context.getParameter(context.MAX_VIEWPORT_DIMS),bufferLimit=context.getParameter(context.MAX_RENDERBUFFER_SIZE);
        if(dimensions&&bufferLimit>0){maxFramebufferWidth=Math.min(dimensions[0],bufferLimit);maxFramebufferHeight=Math.min(dimensions[1],bufferLimit);}
       const threeUrl = new URL(spec.moduleUrl, document.baseURI);
-      const [THREE, restored] = await Promise.all([import(threeUrl.href), initialCamera]);
+      const [THREE, restored, sharedFaceCatalog] = await Promise.all([import(threeUrl.href), initialCamera,
+        spec.sharedFaceCatalog?load(spec.sharedFaceCatalog,'shared-face-catalog',{signal:lifetime.signal,priority:20}):null]);
       lifetime.signal.throwIfAborted();
       const palette = paint.initializePalette();
       surface = createThreeGlobeSurface(THREE, {canvas, context, palette, countryCount, hydroCount:spec.hydroCount, cacheBudget, residency, workScheduler,measure:metrics.run,
         onBeforeResize:()=>{if(firstCanonicalFrame)framePreserver.show(generation);},
         onOptionalError:(kind,cause)=>disableOptionalResource(kind,cause),
         onLabelReady:() => invalidate('three-label-sdf-ready'), onLabelError:(cause, {terminal = false} = {}) => deps.feedback.reportOperationError(cause, terminal?'지도 지명 SDF 계산에 실패하여 자동 재시도를 중단했습니다.':'지도 지명 SDF Worker를 사용할 수 없어 로컬 계산으로 전환했습니다.',terminal?'PL-THREE-SDF-002':'PL-THREE-SDF-001'), packets:{
-        borderOwners:spec.borderOwners,developmentHistory:!!spec.developmentHistory,
+        borderOwners:spec.borderOwners,developmentHistory:!!spec.developmentHistory,sharedFaceCatalog,sharedFaceCatalogBytes:(spec.sharedFaceCatalog?.decodedBytes??0)*3,refs,
       }});
       refreshHydroLedger = residency.register(() => hydroMetadata?[{protected:true, extraBytes:Math.max(0, Number(spec.hydroMetadata.decodedBytes)||0)*2+hydroSlots.size*64}]:[]);
       verifyLayout(); if (restored)syncCameraFromState(restored); else fitWorld();

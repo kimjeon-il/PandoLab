@@ -895,3 +895,27 @@ test('coast cell joins nearly coincident overlapping faces without losing the vi
   assert.ok(outline.flat().some(([x,y])=>Math.abs(x-49.401791309786084)<1e-9&&Math.abs(y-39.764923017987094)<1e-9));
   assert.ok(outline.flat().some(([x,y])=>Math.abs(x-49.401207790314864)<1e-9&&Math.abs(y-39.778601502410375)<1e-9));
 });
+
+test('opt-in shared face build replaces only the world fill assets and preserves legacy labels and borders',async()=>{
+ const fixture=reuseFixture();fixture.regional=false;
+ const legacy=await globeAssets.buildGlobePreviewAssets(fixture);
+ const shared=await globeAssets.buildGlobePreviewAssets({...fixture,experimentalSharedFaces:true});
+ assert.ok(shared.preview.sharedFaceCatalog);
+ assert.deepEqual(shared.preview.countrySlots,legacy.preview.countrySlots);
+ assert.deepEqual(shared.preview.countryLabels,legacy.preview.countryLabels);
+ assert.deepEqual(shared.preview.borderOwners,legacy.preview.borderOwners);
+ assert.deepEqual(shared.preview.historySlotCount,legacy.preview.historySlotCount);
+ assert.deepEqual(shared.preview.physical,legacy.preview.physical);
+ const history=target=>JSON.parse(gunzipSync(target.assets.get(target.preview.historyCatalog.url)));
+ const old=history(legacy),next=history(shared);
+ assert.deepEqual(next.history,old.history);assert.deepEqual(next.historyTimeline,old.historyTimeline);
+ assert.deepEqual(next.historicalCountries.map(({bounds,page,...row})=>row),old.historicalCountries.map(({bounds,page,...row})=>row));
+ assert.ok([...shared.assets.keys()].some(path=>path.includes('/experiment/shared-faces/')));
+ assert.deepEqual([...shared.assets.keys()].filter(path=>/\/globe-preview\/(?:historical\/)?countries\/sha256-[^/]+\.bin\.gz$/.test(path)),[]);
+ const {collectGlobeSpatialPages}=await import('../../../src/rendering/globe-spatial-catalog.js');
+ const cat=shared.preview.territorialCatalog,ids=cat.pages.map((_,i)=>i);
+ const rows=collectGlobeSpatialPages(cat,ids,cat.pages.map(p=>JSON.parse(gunzipSync(shared.assets.get(p.spec.url)))));
+ assert.ok(rows.filter(row=>row.role==='country').every(row=>Number.isInteger(row.sharedFaceGroup)));
+ const regions=await globeAssets.buildGlobePreviewAssets({...fixture,regional:true,experimentalSharedFaces:true});
+ assert.equal(regions.preview.sharedFaceCatalog,undefined);
+});

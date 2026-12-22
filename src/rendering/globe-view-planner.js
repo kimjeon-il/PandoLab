@@ -111,7 +111,7 @@ export function createGlobeViewPlanner({spec,state,territorialAssets,physicalAss
     const {selectedSlots,inactive}=membership.get(prepared);
     const rows = territorialAssets.plan(strokeCull, row => {
       if (row.role==='country')return (!row.bounds||cull(row.bounds))&&
-        (row.historySlot!==undefined?selectedSlots.has(row.historySlot):!row.slots?.length||row.slots.some(slot => selectedSlots.has(slot)));
+        (row.sharedFaceGroup!==undefined|| (row.historySlot!==undefined?selectedSlots.has(row.historySlot):!row.slots?.length||row.slots.some(slot => selectedSlots.has(slot))));
       if (!boundariesVisible)return false;
       return !prepared.view?.owners&&row.baseBorder&&(!row.slots?.length||row.slots.some(group=>!inactive.has(group)));
     },lod,selection.territorialSource);

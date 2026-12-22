@@ -1,5 +1,6 @@
 import { createGlobeDataTexture, createGlobeTextureCopier } from './globe-gpu-resources.js';
 import { renderPacketBuffers } from './render-cache-budget.js';
+import {createThreeSharedFacePaint} from './three-shared-face-paint.js';
 
 // Consecutive changed bytes in one texture row form one upload. Identical
 // spans in adjacent rows merge into one rectangle.
@@ -20,7 +21,8 @@ export function globeHydroTextureRects(slots, width) {
 }
 
 /** Own the palette textures and their upload acknowledgements. */
-export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,countryCount,hydroCount,borderOwners,developmentHistory,maxPointTextureSize,readPalette}){
+export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,countryCount,hydroCount,borderOwners,developmentHistory,maxPointTextureSize,readPalette,sharedFaceCatalog,refs,sharedFaceCatalogBytes=0}){
+  const sharedFace=sharedFaceCatalog?createThreeSharedFacePaint(THREE,{catalog:sharedFaceCatalog,renderer,residency,gpuFrameBudget,maxTextureSize:maxPointTextureSize,refs,estimatedBytes:sharedFaceCatalogBytes}):null;
   const countryWidth = Math.min(maxPointTextureSize, Math.max(1, countryCount)), countryHeight = Math.ceil(Math.max(1, countryCount)/countryWidth);
   const channels = new Uint8Array(countryWidth*countryHeight*4);
   const initialOwners=borderOwners;
@@ -76,7 +78,7 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
   let previousHydro = new Map(), waterMeshes = new Map(), previousWaters = new Map(), waterPaintDirty = true, previousWaterTint = null, previousWaterStyles = [];
   const reusableColor = new THREE.Color(), highlightColor = new THREE.Color();
   function restore() {
-    stripesDirty=true;countryTextureUploaded=false;countryPendingFull=true;texture.clearUpdateRanges();
+    sharedFace?.restore();stripesDirty=true;countryTextureUploaded=false;countryPendingFull=true;texture.clearUpdateRanges();
     hydroUploaded=false;hydroPendingFull=true;hydroDirtySlots.clear();borderPaintDirty=true;borderUploaded=false;
     if(loadingTexture)loadingDirty=true;
   }
@@ -264,18 +266,19 @@ export function createThreeGlobePaint(THREE,{renderer,residency,gpuFrameBudget,c
     for(const group of affected)refreshBorder(group);
   }
   function flush(){
-    const country=flushCountryPaint(),hydro=flushHydroPaint(),borders=flushBorderPaint();
-    return country&&hydro&&borders&&countryTextureUploaded&&hydroUploaded;
+    const country=flushCountryPaint(),hydro=flushHydroPaint(),borders=flushBorderPaint(),shared=sharedFace?.flush()??true;
+    return country&&hydro&&borders&&shared&&countryTextureUploaded&&hydroUploaded;
   }
   function dispose(){
-    releaseLoadingPaint();residency.remove(channels);waterMeshes.clear();
+    releaseLoadingPaint();sharedFace?.dispose();residency.remove(channels);waterMeshes.clear();
     stripeTexture.dispose();texture.dispose();hydroTexture.dispose();borderTexture.dispose();paletteCopier.dispose();
   }
-  return {countryUniforms,borderUniforms,hydroUniforms,
+  return {countryUniforms,borderUniforms,hydroUniforms,sharedFace,
+    setSharedFaceFrame:(month,slots,loading=false)=>sharedFace?.sync(month,slots,slot=>(loading?loadingBytes:channels)[slot*4+3]),
     countryVisibility:{revision:()=>countryVisibilityRevision,slotRevision:slot=>countrySlotRevisions[slot]??0,visible:slot=>slot<0||slot>=countryCount||(loadingCountry.value?loadingBytes:channels)[slot*4+3]!==0},
     borderVisibility:{revision:()=>borderVisibilityRevision,slotRevision:slot=>borderSlotRevisions[slot]??0,visible:slot=>slot<0||slot>=borderCount||borderBytes[slot]!==0},
     setCountryPaint,setHydroPaint,setBorderChanges,setBorderRoles,setBorderVisibility,restore,flush,dispose,setLoadingPaint,endLoadingPaint,releaseLoadingPaint,
-    ready:()=>!stripesDirty&&countryTextureUploaded&&hydroUploaded&&!countryPendingFull&&!hydroPendingFull&&!countryDirtySlots.size&&!hydroDirtySlots.size&&!borderPaintDirty,
+    ready:()=>(sharedFace?.ready()??true)&&!stripesDirty&&countryTextureUploaded&&hydroUploaded&&!countryPendingFull&&!hydroPendingFull&&!countryDirtySlots.size&&!hydroDirtySlots.size&&!borderPaintDirty,
     setWaterMeshes(rows){
       waterMeshes=rows;
       for(const [id,meshes] of rows){
