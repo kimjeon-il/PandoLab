@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
+import {validatePackedRuntimeData} from '../../src/data/external-runtime-data.js';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
@@ -202,8 +204,18 @@ export function stageViewerPayload(snapshot, library, stageInput, manifestInput,
     if(spec&&(bytes.length!==spec.bytes||sha256!==spec.sha256))throw Error('Pinned library transfer mismatch: '+path);
     payload.set(path,bytes);files.push({path,sourcePath,bytes:bytes.length,sha256,generated:!sourcePath});
   }
+  const packed=validatePackedRuntimeData(snapshot.buildMeta.packedRuntimeData??{});
+  for(const [path,entry] of Object.entries(packed)){
+    const pinned=library.index.files[path],stored=payload.get(entry.url);
+    if(!pinned||payload.has(path)||!stored||stored.length!==entry.bytes||hash('sha256',stored)!==entry.sha256||
+       pinned.bytes!==entry.decodedBytes||pinned.sha256!==entry.decodedSha256)
+      throw Error('Packed catalog differs from pinned library: '+path);
+    const decoded=gunzipSync(stored,{maxOutputLength:entry.decodedBytes});
+    if(decoded.length!==entry.decodedBytes||hash('sha256',decoded)!==pinned.sha256)
+      throw Error('Packed catalog decoding differs from pinned library: '+path);
+  }
   for(const path of [...REQUIRED,snapshot.buildMeta.mapProjectManifest.url,...mapProjectResourcePaths(snapshot.buildMeta.mapProject)])
-    if(!payload.has(path))throw Error('Missing protected Web URL: '+path);
+    if(!payload.has(packed[path]?.url??path))throw Error('Missing protected Web URL: '+path);
   const total=files.reduce((n,f)=>n+f.bytes,0);
   if(total>LIMIT_BYTES){
     // A capacity failure must identify its actual published asset owners;
@@ -233,6 +245,7 @@ export function stageViewerPayload(snapshot, library, stageInput, manifestInput,
     }
   }
   const evidence={schema:'pando-web-pages-staging',productMode:'viewer',projectId:snapshot.buildMeta.mapProject.projectId,sourceCommit,frontendInputSha256:snapshot.sourceSha256,metadataCheck:skipChecks?'skipped':'passed',fileCount:files.length,dataRepository:library.repository,dataCommit:library.revision,bytes:total,limitBytes:LIMIT_BYTES,excludedNativeFiles:sourceEntries.filter(f=>f.path.startsWith('native/')).length,excludedSharedFiles:sourceEntries.filter(f=>f.path.startsWith('shared/')).length,excludedAppFiles:sourceEntries.filter(f=>f.path.startsWith('apps/')).length,files};
+  if(Object.keys(packed).length)evidence.packedRuntimeData=packed;
   const reused = files.filter(file => file.stagedIdentity).length;
   evidence.transferScope = {
     previousCommit: baseline?.sourceCommit ?? null,

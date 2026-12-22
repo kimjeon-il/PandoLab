@@ -92,14 +92,14 @@ test('frontend refresh rejects tampered Core files while the manifest is unchang
   world:{schema:'pandolab-world-bundle',schemaVersion:1,assets:{}},
   territorial:{schema:'pandolab-builtin-world',schemaVersion:2,storageLayout:'descriptor-geometries-v1',entities:[],geometryAssets:[]},
   lakes:{schema:'pandolab-water-shards-v5',version:'fixture',container:{url:hydro},shards:[]},
-  places:{shards:{}},placeLifetimes:{schema:'pando-place-urban-lifetimes-v1',schemaVersion:1,entries:[]},
+  places:{shards:{},padding:'x'.repeat(1_010_000)},placeLifetimes:{schema:'pando-place-urban-lifetimes-v1',schemaVersion:1,entries:[]},
   physicalLand:{schema:'pando-physical-land-v3',sourceSha256:sha,asset:{sha256:sha,url:land}},
   preparedMeshes:{schema:'pandolab-prepared-polygon-meshes',schemaVersion:2,meshes:{},inputHashes:{}},
  };
  const data=new Map(Object.entries(catalogs).map(([role,value])=>[project.resources[role].catalog,Buffer.from(JSON.stringify(value))]));
  const ready=new Map();
  const pagesMapReuse={get:(kind,key)=>ready.get(key),put:(kind,key,value)=>ready.set(key,structuredClone(value))};
- const build=pathToCorrupt=>buildFrontendSnapshot({pagesMapReuse,resourceProfile:'test-fixture',dataPaths:[...data.keys(),hydro,land],
+ const build=(pathToCorrupt,pagesTransport=false)=>buildFrontendSnapshot({pagesMapReuse,pagesTransport,resourceProfile:'test-fixture',dataPaths:[...data.keys(),hydro,land],
   readPinnedData:path=>data.get(path),readSourceBytes:path=>{
    if(path==='projects/default-world/manifest.json')return Buffer.from(JSON.stringify(project));
    const bytes=readFileSync(new URL(path,sourceRoot));
@@ -111,6 +111,14 @@ test('frontend refresh rejects tampered Core files while the manifest is unchang
  const repeat=await build();
  assert.deepEqual(repeat.buildMeta,initial.buildMeta);
  assert.deepEqual(repeat.viewerPaths,initial.viewerPaths);
+ const compressed=await build(undefined,true),places=project.resources.places.catalog;
+ const packed=compressed.buildMeta.packedRuntimeData[places];
+ assert.ok(packed);
+ assert.equal(compressed.viewerPaths.has(places),false);
+ assert.equal(compressed.viewerPaths.has(packed.url),true);
+ assert.equal(packed.decodedSha256,digest(data.get(places)));
+ assert.deepEqual(compressed.buildMeta.projectCatalogs,initial.buildMeta.projectCatalogs);
+
  for(const name of ['pandolab-core.js','pandolab-core.wasm']){
   const path='assets/wasm/'+name;
   assert.ok(initial.assets.has(path));
@@ -139,6 +147,15 @@ test('Pages staging uses the archive receipt and rejects a same-sized working pa
  const previousEvidence=join(previous,'pages-evidence.json'),previousLive=join(previous,'live.json');
  try {
   assert.throws(()=>stageViewerPayload(snapshot,library,stage,manifest,{sourceCommit:'b'.repeat(40),readLibraryAsset:()=>local}),/Pinned library transfer mismatch/);
+  // A gzip receipt cannot replace the immutable archive's decoded identity.
+  const raw=Buffer.from('pinned'.repeat(1024)),bad=Buffer.from('edited'.repeat(1024)),stored=gzipSync(bad);
+  const packedPath=places+'.'+digest(stored)+'.gz';
+  const packedSnapshot={...snapshot,assets:new Map([...assets,[packedPath,{bytes:stored}]]),
+   viewerPaths:new Set(paths.map(path=>path===places?packedPath:path)),buildMeta:{...snapshot.buildMeta,
+    packedRuntimeData:{[places]:{url:packedPath,bytes:stored.length,sha256:digest(stored),decodedBytes:raw.length,decodedSha256:digest(raw)}}}};
+  const pinnedLibrary={...library,index:{files:{[places]:{bytes:raw.length,sha256:digest(raw)}}}};
+  assert.throws(()=>stageViewerPayload(packedSnapshot,pinnedLibrary,stage,manifest,{sourceCommit:'b'.repeat(40)}),/Packed catalog decoding differs from pinned library/);
+
   mkdirSync(previous);
   const priorFiles=paths.map(path=>{
    const bytes=path===places?local:assets.get(path).bytes;

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
+import {gzipSync} from 'node:zlib';
 import {execFileSync} from 'node:child_process';
 import {createCountryLabelAnchorComputer} from './country-label-anchor.mjs';
 import {buildFrontendIndex,emitFrontendModule,readLocalModuleClosure} from './frontend-layout.mjs';
@@ -21,7 +22,7 @@ import {MAP_PROJECT_ROLES,validateMapProjectManifest,mapProjectResourcePath,mapP
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 // Mesh packs duplicate independent, still-addressable files. Bound these optional
 // transfers across all Pages projects, without budgeting or dropping map data.
-const PAGES_MESH_PACK_BYTES=12_000_000;
+const PAGES_MESH_PACK_BYTES=8_000_000;
 function viewerModulePreloads(imports, globePreview, preloads=['assets/js/modules/viewer-composition.js']) {
  const urls=Array.from(preloads,path=>imports['./'+path]);
  if(urls.some(url=>!url))throw Error('Missing Viewer module preload');
@@ -377,10 +378,26 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  // The generated metadata carries one project manifest and one compact
  // integrity receipt per role. No duplicate world/water catalog is
  // expanded into process-global build metadata.
- const buildMeta={...(mapChannel?{mapChannel:true}:{}),appVersion,buildId,assetRevision,dataRevision,sourceCommit,dataCommit:pinned?.revision||null,...resourceProfile?{resourceProfile}:{},
+ const packedRuntimeData={};
+ const catalogReceipts=new Map(Object.values(primary.projectCatalogs).map(receipt=>[receipt.catalog,receipt]));
+ if(pagesTransport&&!externalRuntimeData)for(const {spec} of projectChoices){
+   if(!spec)continue;
+   const view=JSON.parse(assets.get(spec.url).bytes.toString('utf8'));
+   for(const receipt of Object.values(view.projectCatalogs))catalogReceipts.set(receipt.catalog,receipt);
+ }
+ if(pagesTransport&&!externalRuntimeData)for(const [path,receipt] of catalogReceipts){
+   if(receipt.bytes<1_000_000||!path.endsWith('.json'))continue;
+   const original=readPinnedData(path),stored=gzipSync(original,{level:9}),sha256=hash(stored);
+   if(hash(original)!==receipt.sha256||original.length!==receipt.bytes)throw Error('Pinned catalog changed: '+path);
+   if(stored.length>=original.length)continue;
+   const url=path+'.'+sha256+'.gz';
+   generated(url,stored,'viewer');
+   packedRuntimeData[path]={url,sha256,bytes:stored.length,decodedSha256:receipt.sha256,decodedBytes:receipt.bytes};
+ }
+ const buildMeta={...(Object.keys(packedRuntimeData).length?{packedRuntimeData}:{}),...(mapChannel?{mapChannel:true}:{}),appVersion,buildId,assetRevision,dataRevision,sourceCommit,dataCommit:pinned?.revision||null,...resourceProfile?{resourceProfile}:{},
    ...(externalData?{externalRuntimeData:externalData}:{}),
    ...primary,projectChoices,workerAssets};
- generated('assets/js/build-meta.js','// Generated product identity.\nglobalThis.PANDOLAB_BUILD_META = Object.freeze('+JSON.stringify(buildMeta,null,2)+');\n');
+ generated('assets/js/build-meta.js','// Generated product identity.\nglobalThis.PANDOLAB_BUILD_META = Object.freeze('+JSON.stringify(buildMeta,null,pagesTransport?0:2)+');\n');
  progress("viewer bundle and asset graph");
  const templates=renderProductHtml(sourceText);
  const moduleImports=paths=>Object.fromEntries([...paths].filter(p=>p.startsWith('assets/js/')&&p.endsWith('.js')).map(p=>['./'+p,'./'+p+'?v='+encodeURIComponent(assetRevision)]));
@@ -404,6 +421,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  for(const [path,bytes] of files){generated(path,bytes,'viewer');viewerPaths.add(path);}
  preloads.delete('assets/js/viewer.js');
  for(const path of globeAssetPaths)viewerPaths.add(path);
+ for(const [path,entry] of Object.entries(packedRuntimeData)){viewerPaths.delete(path);viewerPaths.add(entry.url);}
  const html={viewer:render(templates.web,moduleImports(viewerPaths),preloads)};
  generated('index.html',html.viewer,'viewer');
  const sourceSha256=hash(JSON.stringify({sourceCommit,appVersion,dataRevision,sources:sourceInputs.sort((a,b)=>a.sourcePath.localeCompare(b.sourcePath)),outputs:[...assets].map(([path,entry])=>[path,hash(entry.bytes)])}));

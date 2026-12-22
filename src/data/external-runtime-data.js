@@ -4,6 +4,48 @@ const REVISION = /^[a-f0-9]{40}$/;
 const SAFE = /^(?:assets\/data|archive\/blobs)\/[A-Za-z0-9._/-]+$/;
 const validPath = value => SAFE.test(value) && !value.split('/').some(part => !part || part === '.' || part === '..');
 
+// Pages may store large JSON catalogs as immutable gzip files. Their logical
+// paths and decoded bytes remain identical to the pinned library edition.
+export function validatePackedRuntimeData(entries) {
+  if(!entries||typeof entries!=='object'||Array.isArray(entries))throw new TypeError('Invalid packed runtime catalogs');
+  for(const [path,entry] of Object.entries(entries)) {
+    if(!validPath(path)||!path.startsWith('assets/data/')||!path.endsWith('.json')||
+       !HEX.test(entry?.sha256||'')||!HEX.test(entry?.decodedSha256||'')||
+       entry.url!==path+'.'+entry.sha256+'.gz'||!Number.isSafeInteger(entry.bytes)||entry.bytes<=0||
+       !Number.isSafeInteger(entry.decodedBytes)||entry.decodedBytes<=entry.bytes)
+      throw new TypeError('Invalid packed runtime catalog: '+path);
+  }
+  return entries;
+}
+async function verifyPackedBytes(bytes,size,expected,label) {
+  if(bytes.byteLength!==size)throw new Error('Packed runtime catalog length mismatch: '+label);
+  const digest=await crypto.subtle.digest('SHA-256',bytes);
+  if(Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')!==expected)
+    throw new Error('Packed runtime catalog hash mismatch: '+label);
+}
+function packedRuntimeFetch(entries,fetchFn) {
+  validatePackedRuntimeData(entries);
+  return async(input,init={})=>{
+    const request=input instanceof Request?input:null;
+    const url=new URL(request?.url??input,globalThis.location?.href);
+    const marker=url.pathname.lastIndexOf('/assets/data/');
+    if(marker<0||(globalThis.location?.origin&&url.origin!==globalThis.location.origin))return fetchFn(input,init);
+    const path=decodeURIComponent(url.pathname.slice(marker+1)),entry=entries[path];
+    if(!entry||!Object.hasOwn(entries,path))return fetchFn(input,init);
+    const headers=new Headers(init.headers??request?.headers);
+    if(headers.has('Range'))throw new Error('Packed runtime catalogs require a full request');
+    const direct=new URL(url);direct.pathname=url.pathname.slice(0,marker+1)+entry.url;
+    direct.search='';direct.hash='';
+    const response=await fetchFn(direct.href,{signal:init.signal??request?.signal,cache:init.cache});
+    if(!response.ok)return response;
+    const stored=await response.arrayBuffer();
+    await verifyPackedBytes(stored,entry.bytes,entry.sha256,path);
+    const decoded=await new Response(new Blob([stored]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    await verifyPackedBytes(decoded,entry.decodedBytes,entry.decodedSha256,path);
+    return new Response(decoded,{headers:{'Content-Type':'application/json','Content-Length':String(decoded.byteLength)}});
+  };
+}
+
 export function validateExternalRuntimeData(value) {
   if (!value || !REVISION.test(value.revision || '') || !value.files || typeof value.files !== 'object')
     throw new TypeError('Invalid external runtime data identity');
@@ -24,7 +66,7 @@ export function validateExternalRuntimeData(value) {
 export function createExternalRuntimeDataFetch({ meta, fetchFn = globalThis.fetch } = {}) {
   if(meta?.publication)return publishedFetch(meta.publication,fetchFn);
   const external = meta?.externalRuntimeData;
-  if (!external) return fetchFn;
+  if (!external) return meta?.packedRuntimeData?packedRuntimeFetch(meta.packedRuntimeData,fetchFn):fetchFn;
   validateExternalRuntimeData(external);
   return async function fetchRuntimeData(input, init = {}) {
     const request = input instanceof Request ? input : null;

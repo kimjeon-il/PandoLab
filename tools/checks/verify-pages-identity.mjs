@@ -8,6 +8,7 @@ import {isAbsolute,relative,resolve,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {runInNewContext} from 'node:vm';
 import {gunzipSync} from 'node:zlib';
+import {validatePackedRuntimeData} from '../../src/data/external-runtime-data.js';
 import {sharedSourceManifest} from '../build/package-shared-core-assets.mjs';
 import {MAP_PROJECT_ROLES,mapProjectResourcePath,mapProjectResourcePaths,
   validateMapProjectManifest} from '../../src/data/map-project-manifest.js';
@@ -220,30 +221,41 @@ function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=null}={})
   if(projectFile.sha256!==files.get(projectFile.url).sha256||projectFile.decodedBytes!==projectBytes.length
     ||JSON.stringify(validateMapProjectManifest(JSON.parse(projectBytes)))!==JSON.stringify(project))
     fail('ARTIFACT_DEPLOY_PROJECT','Published project manifest differs from build identity');
+  const packed=validatePackedRuntimeData(meta.packedRuntimeData??{}),decodedCatalogs=new Map();
+  for(const [path,entry] of Object.entries(packed)){
+    const declared=files.get(entry.url),stored=bytesFor(entry.url);
+    if(files.has(path)||declared?.sha256!==entry.sha256||declared.bytes!==entry.bytes)
+      fail('ARTIFACT_DEPLOY_DATA_PIN','Packed catalog receipt mismatch: '+path);
+    const decoded=gunzipSync(stored,{maxOutputLength:entry.decodedBytes});
+    if(decoded.length!==entry.decodedBytes||digest(decoded)!==entry.decodedSha256)
+      fail('ARTIFACT_DEPLOY_DATA_PIN','Packed catalog decoded identity mismatch: '+path);
+    decodedCatalogs.set(path,decoded);
+  }
+  const catalogReceipt=path=>packed[path]?{sha256:packed[path].decodedSha256,bytes:packed[path].decodedBytes}:files.get(path);
   const paths=mapProjectResourcePaths(project),metadata={};
   const catalogIdentities=paths.map(path=>{
-    const bytes=bytesFor(path);
+    const bytes=decodedCatalogs.get(path)??bytesFor(path);
     metadata[path]=JSON.parse(bytes.toString('utf8'));
-    return [path,files.get(path).sha256];
+    return [path,catalogReceipt(path).sha256];
   });
   for(const role of MAP_PROJECT_ROLES){
     const path=mapProjectResourcePath(project,role),receipt=meta.projectCatalogs?.[role];
-    const declared=files.get(path);
+    const declared=catalogReceipt(path);
     if(!receipt||receipt.catalog!==path||receipt.sha256!==declared?.sha256
       ||receipt.bytes!==declared.bytes)
       fail('ARTIFACT_DEPLOY_DATA_PIN','Catalog does not match the selected project: '+role);
   }
-  const coherence=validateMapCatalogCoherence(project,metadata,path=>files.get(path)?.sha256);
+  const coherence=validateMapCatalogCoherence(project,metadata,path=>catalogReceipt(path)?.sha256);
   const territorialPath=mapProjectResourcePath(project,'territorial');
   const coreRead=meta.globePreview?.coreRead;
-  if(coreRead&&(coreRead.catalogSha256!==files.get(territorialPath).sha256
+  if(coreRead&&(coreRead.catalogSha256!==catalogReceipt(territorialPath).sha256
     ||coreRead.parts?.length!==3||coreRead.parts.some(spec=>
       spec.url!=='assets/data/core-read/'+spec.sha256+'.bin.gz'||spec.encoding!=='gzip'
       ||files.get(spec.url)?.sha256!==spec.sha256||files.get(spec.url)?.bytes!==spec.compressedBytes)))
     fail('ARTIFACT_DEPLOY_DATA_PIN','Core read packets differ from the selected catalog or byte receipts');
   const boundary=meta.countryBoundarySeed;
-  if(boundary&&(!HASH.test(boundary.algorithmSha256||'')||boundary.territorialCatalogSha256!==files.get(territorialPath).sha256
-    ||boundary.worldCatalogSha256!==files.get(mapProjectResourcePath(project,'world')).sha256
+  if(boundary&&(!HASH.test(boundary.algorithmSha256||'')||boundary.territorialCatalogSha256!==catalogReceipt(territorialPath).sha256
+    ||boundary.worldCatalogSha256!==catalogReceipt(mapProjectResourcePath(project,'world')).sha256
     ||boundary.url!==`assets/data/display-boundaries/sha256-${boundary.sha256}.json.gz`
     ||files.get(boundary.url)?.sha256!==boundary.sha256||files.get(boundary.url)?.bytes!==boundary.compressedBytes))
     fail('ARTIFACT_DEPLOY_DATA_PIN','Boundary display derivative differs from its selected source catalogs or byte receipt');

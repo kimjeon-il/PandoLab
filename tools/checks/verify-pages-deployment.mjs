@@ -22,6 +22,7 @@ export async function verifyPagesDeployment({ baseUrl, evidence, fetchFn = globa
     || /^assets\/js\/(?:viewer|modules\/[\w-]+)\.js$/.test(file.path)
     || /^assets\/worker-runtime\/[a-f0-9]{32}\/assets\/js\/(?:workers|modules)\/[\w-]+\.js$/.test(file.path)
     || file.path.startsWith('assets/data/') && /\/(?:current|index|manifest)\.json$/.test(file.path)
+    || /^assets\/data\/.*\.json\.[a-f0-9]{64}\.gz$/.test(file.path)
     || /^assets\/data\/display-land\/sha256-[a-f0-9]{64}\.json\.gz$/.test(file.path)
     || /^assets\/data\/display-boundaries\/sha256-[a-f0-9]{64}\.json\.gz$/.test(file.path)
     || /^assets\/world-geometry\/sha256-[a-f0-9]{64}\.bin$/.test(file.path);
@@ -59,6 +60,8 @@ export async function verifyPagesDeployment({ baseUrl, evidence, fetchFn = globa
     throw new Error('Deployment build/data identity mismatch');
   if (JSON.stringify(buildMeta.externalRuntimeData || null) !== JSON.stringify(evidence.externalRuntimeData || null))
     throw new Error('Deployment external data identity mismatch');
+  if(JSON.stringify(buildMeta.packedRuntimeData||null)!==JSON.stringify(evidence.packedRuntimeData||null))
+    throw new Error('Deployment packed catalog identity mismatch');
   // Bound simultaneous transfers even when a new catalog introduces many
   // packets. A failed batch settles before the CLI retries.
   for (let offset = 0; offset < selected.length; offset += 8) {
@@ -74,10 +77,11 @@ export async function verifyPagesDeployment({ baseUrl, evidence, fetchFn = globa
     if(!response.ok||createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex')!==liveMap.mapProjectManifest.sha256)
       throw Error('Published map project identity mismatch');
     checkedExternalCatalogs++;
-  } else if (evidence.externalRuntimeData) {
+  } else if (evidence.externalRuntimeData||buildMeta.packedRuntimeData) {
     const runtimeFetch=createExternalRuntimeDataFetch({meta:buildMeta,fetchFn});
     for (const path of new Set(Object.values(buildMeta.projectCatalogs).map(item=>item.catalog))) {
       const response=await runtimeFetch(new URL(path,baseUrl),{signal:AbortSignal.timeout(30000)});
+      if(!response.ok)throw Error('Deployment catalog HTTP '+response.status+': '+path);
       await response.arrayBuffer();
       checkedExternalCatalogs++;
     }
