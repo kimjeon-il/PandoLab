@@ -4,7 +4,7 @@ import {facePeriods,startDay} from './globe-face-periods.mjs';
 import {createHash} from 'node:crypto';
 import {refineFaceMesh,triangulateFace} from './globe-face-triangulation.mjs';
 import {combineGlobeCountryMeshes} from './globe-packet-geometry.mjs';
-import {GLOBE_LODS} from '../../src/rendering/globe-lod.js';
+import {GLOBE_LODS,GLOBE_FINE_LOD} from '../../src/rendering/globe-lod.js';
 import {decodeGlobeMesh,globeTerritoryKey} from '../../src/rendering/globe-mesh.js';
 
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -175,13 +175,15 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     for(const history of owners.values())for(const row of history)row.ids=row.ids.map(mapOwner);
   }
   return {arcRevision,shared,decisions,outlineRepairs:manifest.outlineRepairs,caspian:manifest.caspian,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
-    topology,resolveFaceOwners,resolveEntityFaces};
+    topology,resolveFaceOwners,resolveEntityFaces,releaseMeshSources(){features.clear();previous=undefined;}};
 }
 
 // Historical catalog slots still carry the public geometry reference used
 // by selection and labels. Resolve its fill from the dated face memberships.
-export function createFaceTiers(data,bindings,reuse){
-  const periods=facePeriods(data),lookup=new Map(),cache=new WeakMap();
+export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
+  const periods=facePeriods(data),lookup=new Map();
+  let cache=new WeakMap();
+  const levels=fineOnly?[GLOBE_LODS[GLOBE_FINE_LOD]]:GLOBE_LODS;
   for(const {objectRef,validFrom,validTo,geometryRef} of bindings){
     if(objectRef.domain!=='territorial')continue;
     const key=globeTerritoryKey(objectRef.id,geometryRef);
@@ -205,19 +207,25 @@ export function createFaceTiers(data,bindings,reuse){
     const parts=selected.faces.map(face=>{
       const source=data.feature(face,selected.day);
       if(!cache.has(source)){
-        const key=[source.asset.contentSha256,GLOBE_LODS];
+        const key=[source.asset.contentSha256,levels];
         let meshes=reuse?.get('face-mesh',key);
+        if(!meshes&&fineOnly){
+          const old=reuse?.get('face-mesh',[source.asset.contentSha256,GLOBE_LODS]);
+          if(old)meshes=[old[GLOBE_FINE_LOD]];
+        }
         if(!meshes){
-          meshes=GLOBE_LODS.map(lod=>refineFaceMesh(source.geometry,lod.maxEdgeDegrees));
+          meshes=levels.map(lod=>refineFaceMesh(source.geometry,lod.maxEdgeDegrees));
           reuse?.put('face-mesh',key,meshes);
         }
         cache.set(source,meshes);
       }
       return cache.get(source);
     });
-    return GLOBE_LODS.map(({id:level})=>parts.length===1
-      ?{id,geometry:asset,vertices:parts[0][level].vertices,indices:parts[0][level].indices}
-      :{id,geometry:asset,parts:parts.map(part=>part[level])});
+    const result=[];
+    levels.forEach(({id:level},i)=>{result[level]=parts.length===1
+      ?{id,geometry:asset,vertices:parts[0][i].vertices,indices:parts[0][i].indices}
+      :{id,geometry:asset,parts:parts.map(part=>part[i])};});
+    return result;
   }
-  return Object.assign(tiers,{resolve,boundary,arcs});
+  return Object.assign(tiers,{resolve,boundary,arcs,releaseMeshes(){cache=new WeakMap();}});
 }

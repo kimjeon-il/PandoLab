@@ -21,9 +21,9 @@ export function countryLabelMetadata(mesh, slots, labels) {
   }));
 }
 
-export function historicalCountryDescriptor(rows,slot,label,id,lodChunks,emitMeshChunks) {
+export function historicalCountryDescriptor(rows,slot,label,id,lodChunks,emitMeshChunks,{metadataOnly=false}={}) {
   const packets=rows.map(row=>combineGlobeCountryMeshes([row],{slotOffset:slot}));
   const packet=packets[GLOBE_FINE_LOD];
   return {...packet.countrySlots[0],label:countryLabelMetadata(decodeGlobeMesh(packet.buffer),packet.countrySlots,[label])[id]??null,
-    countryChunks:lodChunks(lod=>emitMeshChunks(packets[lod.id].buffer,'historical/countries/',lod,undefined,slot))};
+    countryChunks:metadataOnly?[]:lodChunks(lod=>emitMeshChunks(packets[lod.id].buffer,'historical/countries/',lod,undefined,slot))};
 }

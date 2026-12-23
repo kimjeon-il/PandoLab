@@ -284,8 +284,42 @@ export function alignGlobeLand(geometry,features) {
   return {type:'MultiPolygon',coordinates:[...current,...unassigned]};
 }
 
-export function createGlobeCoasts(shared, reuse) {
+export function createGlobeCoasts(shared, reuse, {maxGroupSegments=250000,maxRingPoints=500000}={}) {
   const parts=new Map(),rings=new Map(),results=new Map();
+  // Parts from obsolete editions are reproducible; only keep the current view.
+  // Ring and shared-coast caches have a point/segment budget, not a count of
+  // cells, since one detailed mainland can be far larger than many islands.
+  const groupWeight=group=>Array.isArray(group)?group.length:group.segments.length;
+  let groupSegments=shared?[...shared.groups.values()].reduce((n,g)=>n+groupWeight(g),0):0,ringPoints=0;
+  function trimGroups(){
+    if(!shared)return;
+    while(groupSegments>maxGroupSegments&&shared.groups.size){
+      const [key,group]=shared.groups.entries().next().value;
+      shared.groups.delete(key);groupSegments-=groupWeight(group);
+    }
+  }
+  function rememberGroup(key,group){
+    if(!shared||!group)return;
+    const prior=shared.groups.get(key);
+    if(prior){groupSegments-=groupWeight(prior);shared.groups.delete(key);}
+    if(groupWeight(group)>maxGroupSegments){trimGroups();return;}
+    shared.groups.set(key,group);groupSegments+=groupWeight(group);trimGroups();
+  }
+  const weight=pieces=>pieces.reduce((n,{part})=>n+pointCount(part),0);
+  function rememberRing(hash,pieces){
+    const n=weight(pieces);if(n>maxRingPoints)return;
+    rings.set(hash,pieces);ringPoints+=n;
+    while(ringPoints>maxRingPoints){
+      const [key,old]=rings.entries().next().value;
+      rings.delete(key);ringPoints-=weight(old);
+    }
+  }
+  function pruneParts(land,extra){
+    const active=new Set(extra.map(f=>f.outline?.revision??f.asset.contentSha256));
+    if(land)active.add('land:'+land.sha256);
+    for(const key of parts.keys())if(!active.has(key))parts.delete(key);
+  }
+  trimGroups();
   function index(key,geometry,neutral=false) {
     if(parts.has(key))return parts.get(key);
     const inputs=[key,neutral];
@@ -295,17 +329,19 @@ export function createGlobeCoasts(shared, reuse) {
     const polygons=multiCoordinates(geometry);
     for(const [ring] of neutral?dissolve(polygons):polygons){
       const hash=digest(ring);
-      if(!rings.has(hash)){
-        const pieces=[];
+      let pieces=rings.get(hash);
+      if(pieces){rings.delete(hash);rings.set(hash,pieces);}
+      else{
+        pieces=[];
         for(const poly of wrappedParts([ring])){
           const ids=[],parts=[];
           partition(poly,(id,part)=>{ids.push(id);parts.push(part);});
           const aligned=parts[0]===poly?parts:restoreBoundaryVertices(parts,[poly]);
           aligned.forEach((part,i)=>pieces.push({id:ids[i],part,hash:digest(part)}));
         }
-        rings.set(hash,pieces);
+        rememberRing(hash,pieces);
       }
-      for(const {id,part,hash:piece} of rings.get(hash)){
+      for(const {id,part,hash:piece} of pieces){
         if(!cells.has(id))cells.set(id,new Map());
         cells.get(id).set(piece,part);
       }
@@ -328,12 +364,12 @@ export function createGlobeCoasts(shared, reuse) {
         if(!results.has(input)){
           const group=shared.groups.get(input)??reuse.get('coast-group',input);
           if(group===undefined)break;
-          if(group)shared.groups.set(input,group);
+          rememberGroup(input,group);
           results.set(input,group?emit(id,group.segments,group):null);
         }
         ready.set(id,results.get(input));
       }
-      if(ready.size===prior.length)return new Map([...ready].filter(([,row])=>row));
+      if(ready.size===prior.length){pruneParts(land,extra);return new Map([...ready].filter(([,row])=>row));}
     }
     const cells=new Map();
     const include=source=>{
@@ -359,17 +395,17 @@ export function createGlobeCoasts(shared, reuse) {
           for(const segment of coastCellSegments(inputPolygons))segments.push(segment);
           if(segments.length&&shared){
             group=shared.prepare(id,segments);
-            shared.groups.set(input,group);
           }
           reuse?.put('coast-group',input,group??null);
         }
-        if(group&&shared&&!shared.groups.has(input))shared.groups.set(input,group);
+        rememberGroup(input,group);
         results.set(input,group||segments.length?emit(id,segments,group):null);
       }
       const result=results.get(input);
       if(result)active.set(id,result);
     }
     if(viewKey)reuse.put('coast-view',viewKey,membership);
+    pruneParts(land,extra);
     return active;
   };
 }

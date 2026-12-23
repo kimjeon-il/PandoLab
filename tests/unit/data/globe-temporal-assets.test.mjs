@@ -272,6 +272,17 @@ test('development history keeps the startup slots and materializes only the requ
   assert.deepEqual(value.historicalCountries.map(row=>[row.id,row.slot]),[['country-b',3]]);
   assert.deepEqual(value.historyTimeline,[['1945-05',0,0]]);
   assert.ok(value.owners.some(([, ...ids])=>ids.includes(3)));
+  // Even an explicit flag must leave development startup and dated slices on
+  // the established legacy geometry path, including every LOD and slot.
+  const requestedCurrent=await globeAssets.buildGlobePreviewAssets({...fixture,development:{project:'example'},experimentalSharedFaces:true});
+  assert.equal(requestedCurrent.preview.sharedFaceCatalog,undefined);
+  assert.deepEqual(requestedCurrent.preview,current.preview);
+  assert.deepEqual([...requestedCurrent.assets].sort(),[...current.assets].sort());
+  const requestedDated=await globeAssets.buildGlobePreviewAssets({...fixture,development:{startup,target:'1945-05'},experimentalSharedFaces:true});
+  assert.deepEqual(requestedDated.catalog,result.catalog);
+  assert.deepEqual([...requestedDated.assets].sort(),[...result.assets].sort());
+  const requestedValue=JSON.parse(gunzipSync(requestedDated.assets.get(requestedDated.catalog.url)));
+  assert.ok(requestedValue.historicalCountries.some(row=>row.id==='country-b'&&row.slot===3));
 });
 
 test('map recipe invalidation follows the computation owner',()=>{

@@ -31,6 +31,9 @@ function buildGraticule(){
 }
 
 export async function prepareGlobeTerritory({faceEdition,readPinnedData,territorial,physical,month,development,startup,dated,regional,sharedLand,reuse,progress,source,physicalChunks,pinnedDependency,emit,emitMeshChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies,experimentalSharedFaces=false}) {
+  // Development reserves per-country slots and materializes legacy meshes.
+  // The shared-fill experiment is only valid for an undated world catalog.
+  experimentalSharedFaces=Boolean(experimentalSharedFaces&&!dated&&!development&&!regional);
   // A single dated view can share all bound packets, even after a name
   // change or when another month selects exactly the same topology.
   const read=builtinNormalizedRead(territorial,validateBuiltinReadIndex(territorial));
@@ -55,7 +58,7 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     const baseRows=resolve(development?.target??month);
     if(!faceEdition||!territorial.geometryAssets.every(a=>a.topology))throw Error('Unified face edition required');
     const faceData=readGlobeFaces(readPinnedData,undefined,{mapOwner:builtinRuntimeOwnerMapper(territorial)});
-    const faceTiers=createFaceTiers(faceData,read.records.geometryBindings,reuse);
+    const faceTiers=createFaceTiers(faceData,read.records.geometryBindings,reuse,{fineOnly:experimentalSharedFaces});
     function readRows(rows){
       return rows.map(({owner:id,asset})=>{
         const outline=faceTiers.boundary(id,asset);
@@ -72,6 +75,7 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     for(const f of features)faceTiers(f).forEach((row,i)=>tiers[i].push(row));
     progress('country partitions and compression');
     countryChunks=lodChunks(lod=>{
+      if(experimentalSharedFaces&&lod.id!==GLOBE_FINE_LOD)return [];
       const packet=combineGlobeCountryMeshes(tiers[lod.id]);
       tiers[lod.id]=null;
       if(lod.id===GLOBE_FINE_LOD)preparedCountries=packet;
@@ -82,7 +86,8 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     const readGeometry = async spec => decodePhysicalResource(spec,source(spec));
     const landSurface=sharedLand??{landParts:new Map(),coastLand:new Map(),groups:new Map(),prepare:prepareCoast};
     landSurface.prepare=prepareCoast;
-    const {landParts,coastLand}=landSurface,selectCoasts=createGlobeCoasts(landSurface,reuse);
+    const {landParts,coastLand}=landSurface;
+    let selectCoasts=createGlobeCoasts(landSurface,reuse);
     async function prepareLand(target){
       const coastEdition=neutralLandAsset(physical.modernCoast?.asset,physical.neutralLandPeriods,target);
       const landSpec=coastEdition??physical.asset;
@@ -152,6 +157,7 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     progress("current borders");
     const boundarySeed=buildCountryBoundarySeed({features,labels,month,...boundaryIdentity,computeContacts});
     const countryLabels=dated?null:countryLabelMetadata(decodeGlobeMesh(preparedCountries.buffer),countrySlots,labels);
+    preparedCountries=null;
     if(boundarySeed.spec.month!==month)throw Error('Three.js boundaries were prepared for another month');
     const {segments:sharedBoundaries}=JSON.parse(gunzipSync(boundarySeed.bytes,{maxOutputLength:boundarySeed.spec.decodedBytes}));
     const baseGroups=globeBorderGroups(regional?regionalBoundaryEdges(features,baseRoots).values():sharedBoundaries);
@@ -184,14 +190,18 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     }
     const historicalCountries=versionFeatures.map((feature,index)=>{
       const slot=countrySlots.length+index;
-      return historicalCountryDescriptor(faceTiers(feature),slot,labels[slot],feature.id,lodChunks,experimentalSharedFaces?()=>[]:emitMeshChunks);
+      return historicalCountryDescriptor(faceTiers(feature),slot,labels[slot],feature.id,lodChunks,emitMeshChunks,{metadataOnly:experimentalSharedFaces});
     });
+    // Country metadata and fill packets are final; border binding only needs outlines.
+    // Do not retain refined meshes or source triangulations during historical borders.
+    faceTiers.releaseMeshes();
+    faceData.releaseMeshSources();
     progress('historical borders '+worlds.size);
     // Reuse contact topology across the dated catalog views.
     // The partition output only re-encodes owner groups touched by changed shapes.
     const partitionSlots=new Map(),normalHistory=[],historicalViews=[],viewBySignature=new Map([[baseSignature,-1]]);
     const baseHashes=new Map(baseGroups.map(group=>[group.key,group.hash]));
-    const contactsForView=createHistoricalContacts({reuse,computeContacts,regional});
+    let contactsForView=createHistoricalContacts({reuse,computeContacts,regional});
     for(const [signature,world] of worlds){
       if(signature===baseSignature)continue;
       const orderedSlots=world.keys.map(key=>slotByKey.get(key));
@@ -223,6 +233,8 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
       historicalViews.push({slots:orderedSlots.sort((a,b)=>a-b),
         hiddenBorders:baseGroups.flatMap(({key},slot)=>activeBase.has(key)?[]:[slot]),borders:[...new Set(activeHistory)]});
     }
+    // Contacts and per-view coast indexes are no longer used by stroke binding.
+    contactsForView=null;selectCoasts=null;
     progress("border partitions and compression");
     const single=development?await singleViewBorders(featureBySlot,baseGroups,baseRoots):null;
     const {base,historical,borderOwners}=single?{historical:[],borderOwners:single.owners}:
