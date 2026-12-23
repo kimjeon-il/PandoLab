@@ -1174,3 +1174,31 @@ test('reviewed static face-zero loop adds an exact dated display triangle withou
   assert.deepEqual(fa[added.i].pickOwners,[['A']]);assert.deepEqual(fc[added.i].pickOwners,[[]]);
   assert.deepEqual(fc[base.i].pickOwners,[['B']]);assert.deepEqual(fa[base.i].pickOwners,[[]]);
 });
+test('reviewed two-triangle microface requires exact unowned submicrometer connector',async()=>{
+  const {readGlobeFaces,createFaceTiers,worldFaceRoot}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
+  const {buildSharedFaceExperiment}=await import('../../../scripts/lib/globe-shared-face-experiment.mjs');
+  const {resolveSharedFaceExperimentFrame}=await import('../../../src/rendering/globe-shared-face-experiment.js');
+  const a='1945-01-01',b='1945-06-30',c='1945-07-01',d='1945-12-31',prior='1944-01-01',priorEnd='1944-12-31';
+  const L=[1,1],L2=[1,1+1e-14],R=[3,1],M=[2,1+1e-13],K=[.5,1+1e-14];
+  const paths=[[2,1,[L,R]],[2,1,[R,M,L2]],[2,4,[L2,L]],[4,1,[L2,K,L]],[1,0,[[0,0],[4,0],[4,4],[0,4],[0,0]]],[3,0,[[5,0],[6,0],[6,1],[5,1],[5,0]]]];
+  const owners=[[1,a,d,'["A"]'],[2,prior,priorEnd,'["B"]'],[4,prior,priorEnd,'["B"]'],[4,c,d,'["B"]'],[3,a,b,'["A"]'],[3,c,d,'["B"]']];
+  const blobs=fixtureFaces(owners,paths),original=readGlobeFaces(f=>blobs.get(f)),manifest=JSON.parse(blobs.get(worldFaceRoot+'manifest.json')),periods=facePeriods(original),first=periods.get('A')[0];
+  assert.equal(original.feature(2,a).canonicalGeometry.indices.length,6);
+  const review={owner:'A',face:2,triangleCount:2,sourceSha256:original.feature(2,a).asset.contentSha256,ownerHistorySha256:fixtureHash(JSON.stringify(original.owners.get(2))),
+    neighbors:[{face:1,ownerHistorySha256:fixtureHash(JSON.stringify(original.owners.get(1)))}],
+    zeroWidthConnectors:[{id:3,peer:4,sha256:fixtureHash(JSON.stringify(original.arcs.get(3).data)),ownerHistorySha256:fixtureHash(JSON.stringify(original.owners.get(4)))}],
+    periods:[{from:first.from,to:first.to,ref:first.ref}],reason:'reviewed exact two-triangle numerical face and unowned short connector'};
+  function read(row){const raw=Buffer.from(JSON.stringify({...manifest,displayOwnerMeshInclusions:[row]}));return readGlobeFaces(f=>f===worldFaceRoot+'manifest.json'?raw:blobs.get(f));}
+  assert.throws(()=>read({...review,zeroWidthConnectors:[]}),/Stale reviewed display owner inclusion/);
+  assert.throws(()=>read({...review,zeroWidthConnectors:[{...review.zeroWidthConnectors[0],sha256:'0'.repeat(64)}]}),/Stale reviewed display owner inclusion connector/);
+  assert.throws(()=>read({...review,periods:[{...review.periods[0],to:d}]}),/Invalid reviewed display owner inclusion period/);
+  const longPaths=structuredClone(paths),longL2=[1,1+1e-7];longPaths[1][2][2]=longL2;longPaths[2][2][0]=longL2;longPaths[3][2][0]=longL2;
+  const long=fixtureFaces(owners,longPaths),longData=readGlobeFaces(f=>long.get(f)),longManifest=JSON.parse(long.get(worldFaceRoot+'manifest.json')),longReview={...review,zeroWidthConnectors:[{...review.zeroWidthConnectors[0],sha256:fixtureHash(JSON.stringify(longData.arcs.get(3).data))}]};
+  assert.throws(()=>readGlobeFaces(f=>f===worldFaceRoot+'manifest.json'?Buffer.from(JSON.stringify({...longManifest,displayOwnerMeshInclusions:[longReview]})):long.get(f)),/Nonzero reviewed display owner inclusion connector/);
+  const data=read(review);assert.deepEqual(data.owners,original.owners);assert.deepEqual(data.arcs,original.arcs);assert.deepEqual(facePeriods(data),periods);assert.deepEqual(data.feature(2,a).geometry,original.feature(2,a).geometry);
+  assert.equal(data.resolveFaceOwners(a).has(2),false);assert.deepEqual(data.resolveDisplayFaceOwners(a).get(2),['A']);assert.equal(data.resolveDisplayFaceOwners(c).has(2),false);
+  const slots=[...periods].flatMap(([id,ps])=>ps.map(p=>({objectRef:{domain:'territorial',id},validFrom:p.from,validTo:p.to,geometryRef:p.ref}))),tiers=createFaceTiers(data,slots,null,{fineOnly:true});assert.ok(tiers({id:'A',asset:first.ref}).some(Boolean));assert.deepEqual(tiers.resolve('A',first.ref).displayMeshFaces,[1,2,3]);
+  const shared=buildSharedFaceExperiment({data,dates:[a,c],maxBatchFaces:1}),g=shared.catalog.groups.findIndex(g=>g.keys[0].startsWith('2:')),paints=new Map([['A',{visible:true,color:'#ff0000'}],['B',{visible:true,color:'#00ff00'}]]);
+  assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,a,paints)[g].pickOwners,[['A']]);assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,c,paints)[g].pickOwners,[[]]);
+});

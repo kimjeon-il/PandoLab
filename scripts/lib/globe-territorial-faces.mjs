@@ -271,29 +271,49 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
   const ownerAt=(face,day)=>owners.get(face)?.find(r=>r.from<=day&&r.to>=day)?.ids??[];
   const followingDay=day=>new Date(Date.parse(day)+86400000).toISOString().slice(0,10);
   for(const row of manifest.displayOwnerMeshInclusions??[]){
-    const {owner,face,sourceSha256,ownerHistorySha256,periods,neighbors,reason}=row;
+    const {owner,face,sourceSha256,ownerHistorySha256,periods,neighbors,reason,triangleCount=1,zeroWidthConnectors=[]}=row;
     if(!owner||!reason||!owners.has(face)||!Array.isArray(periods)||!periods.length||
-       !Array.isArray(neighbors)||!neighbors.length||sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||
+       !Array.isArray(neighbors)||!neighbors.length||!Array.isArray(zeroWidthConnectors)||![1,2].includes(triangleCount)||zeroWidthConnectors.length!==triangleCount-1||sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||
        sides.get(face).some(id=>alternates.has(id))||ownerMeshInclusions.some(r=>r.face===face)||
        ownerMeshExclusions.some(r=>r.face===face))
       throw Error('Stale reviewed display owner inclusion '+face);
-    const peers=new Set(sides.get(face).map(id=>{const a=arcs.get(id);return a.left===face?a.right:a.left;}));
+    const connectorIds=new Set(),connectorPeers=new Set();
+    // An explicitly reviewed two-triangle numerical source face may have
+    // one near-coincident connector to another unowned numerical face.
+    // Its true length must be sub-micrometer and its original arc/hash
+    // and peer owner history exact; never ignore an ordinary border edge.
+    for(const c of zeroWidthConnectors){
+      const a=arcs.get(c.id);
+      if(!a||!sides.get(face).includes(c.id)||alternates.has(c.id)||sha(JSON.stringify(a.data))!==c.sha256||
+         c.peer!==(a.left===face?a.right:a.left)||!owners.has(c.peer)||
+         sha(JSON.stringify(owners.get(c.peer)))!==c.ownerHistorySha256)
+        throw Error('Stale reviewed display owner inclusion connector '+face);
+      const p=arcPath(c.id,periods[0].from);
+      if(p.length!==2||Math.hypot(p[0].xy[0]-p[1].xy[0],p[0].xy[1]-p[1].xy[1])*111195>1e-6)
+        throw Error('Nonzero reviewed display owner inclusion connector '+face);
+      connectorIds.add(c.id);connectorPeers.add(c.peer);
+    }
+    const peers=new Set(sides.get(face).filter(id=>!connectorIds.has(id)).map(id=>{const a=arcs.get(id);return a.left===face?a.right:a.left;}));
     if(peers.size!==neighbors.length||new Set(neighbors.map(n=>n.face)).size!==peers.size||
-       neighbors.some(n=>!peers.has(n.face)||!owners.has(n.face)||sha(JSON.stringify(owners.get(n.face)))!==n.ownerHistorySha256))
+       neighbors.some(n=>!peers.has(n.face)||connectorPeers.has(n.face)||!owners.has(n.face)||sha(JSON.stringify(owners.get(n.face)))!==n.ownerHistorySha256))
       throw Error('Stale reviewed display owner inclusion neighbors '+face);
     const source=feature(face,periods[0].from);
     if(source.asset.contentSha256!==sourceSha256)throw Error('Stale reviewed display owner inclusion source '+face);
     const {vertices:v,indices:t}=source.canonicalGeometry;
-    if(t.length!==3||source.geometry.indices.length!==3||source.displayMeshCollapsed)
+    if(t.length!==3*triangleCount||source.geometry.indices.length!==3*triangleCount||source.displayMeshCollapsed)
       throw Error('Non-microface reviewed display owner inclusion '+face);
-    const [a,b,c]=Array.from(t,i=>i*2),area=Math.abs((v[b]-v[a])*(v[c+1]-v[a+1])-(v[b+1]-v[a+1])*(v[c]-v[a]))/2*111195**2;
+    let area=0;
+    for(let i=0;i<t.length;i+=3){
+      const a=t[i]*2,b=t[i+1]*2,c=t[i+2]*2;
+      area+=Math.abs((v[b]-v[a])*(v[c+1]-v[a+1])-(v[b+1]-v[a+1])*(v[c]-v[a]))/2*111195**2;
+    }
     if(!Number.isFinite(area)||area>0.01)throw Error('Positive-area reviewed display owner inclusion '+face);
     const ordered=[...periods].sort((a,b)=>a.from.localeCompare(b.from)),checked=[];
     for(const [i,p] of ordered.entries()){
       const {from,to,ref}=p,invalid=()=>{throw Error('Invalid reviewed display owner inclusion period '+face+' '+from);};
       if(!from||!to||from>to||!ref?.id||ref.version!==1||i&&ordered[i-1].to>=from)invalid();
       const dates=new Set([from,to]);
-      for(const f of [face,...peers])for(const h of owners.get(f)){
+      for(const f of [face,...peers,...connectorPeers])for(const h of owners.get(f)){
         if(h.from>=from&&h.from<=to)dates.add(h.from);
         if(h.to>=from&&h.to<to)dates.add(followingDay(h.to));
       }
@@ -302,6 +322,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
         const old=ownerAt(face,day);
         if(chain.at(-1)!==owner||chain.length!==old.length+1||!old.every((id,i)=>chain[i]===id)||
            neighbors.some(n=>JSON.stringify(ownerAt(n.face,day))!==JSON.stringify(chain))||
+           (connectorPeers.size&&(old.length!==0||[...connectorPeers].some(f=>ownerAt(f,day).length!==0)))||
            feature(face,day).asset.contentSha256!==sourceSha256)invalid();
       }
       checked.push({...p,chain:mapOwner?chain.map(mapOwner):chain});
