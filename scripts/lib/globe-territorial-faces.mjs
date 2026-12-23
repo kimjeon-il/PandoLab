@@ -165,8 +165,9 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     if(meshClosedArcs.has(id)!==Boolean(review.closedRings?.includes(id)))throw Error('Conflicting reviewed closed mesh ring '+id);
   }}
   const refinedDiagonalReviews=new Map();
+  let scopedRefinedReady=false;
   for(const review of manifest.displayRefinedDiagonalRepairs??[]){
-    const {face,ownerHistorySha256,sourceSha256,meshSourceSha256,reason,levels}=review;
+    const {face,ownerHistorySha256,sourceSha256,meshSourceSha256,reason,levels,periods:reviewPeriods}=review;
     if(refinedDiagonalReviews.has(face)||!owners.has(face)||!reason||
       sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||
       sides.get(face).some(id=>alternates.has(id))||!Array.isArray(levels)||levels.length!==GLOBE_LODS.length||
@@ -175,6 +176,16 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
       throw Error('Stale reviewed refined diagonal face '+face);
     if(sha(JSON.stringify(sides.get(face).map(id=>{const arc=arcs.get(id);return [arc.left===face,arc.data];})))!==sourceSha256||
       typeof meshSourceSha256!=='string')throw Error('Stale reviewed refined diagonal source '+face);
+        if(reviewPeriods!==undefined){
+      const validDate=d=>typeof d==='string'&&/^\d{4}-\d\d-\d\d$/.test(d)&&!Number.isNaN(Date.parse(d))&&new Date(Date.parse(d)).toISOString().slice(0,10)===d;
+      if(!Array.isArray(reviewPeriods)||!reviewPeriods.length||reviewPeriods.some((p,i)=>!validDate(p.from)||!validDate(p.to)||p.from>p.to||(i&&reviewPeriods[i-1].to>=p.from)))
+        throw Error('Invalid reviewed refined diagonal periods '+face);
+      for(const {from,to} of reviewPeriods){
+        const spans=owners.get(face).filter(h=>h.from<=to&&h.to>=from);
+        if(!spans.length||spans[0].from!==from||spans.at(-1).to!==to||spans.some((h,i)=>!h.ids.length||(i&&new Date(Date.parse(spans[i-1].to)+86400000).toISOString().slice(0,10)!==h.from)))
+          throw Error('Unbound reviewed refined diagonal period '+face+' '+from);
+      }
+    }
     refinedDiagonalReviews.set(face,review);
   }
   const reviewedLoopFills=new Map();
@@ -183,7 +194,10 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     if(!ids)throw Error('Missing territorial face '+face);
     const versions=ids.map(id=>alternates.get(id)?.find(v=>v.from<=day&&day<=v.to));
     const fills=(reviewedLoopFills.get(face)??[]).filter(r=>r.periods.some(p=>p.from<=day&&p.to>=day));
-    const key=face+':'+versions.map(v=>v?.from??'').join(',')+(fills.length?':loop:'+fills.map(r=>r.key).join(','):'');
+        const candidateRefinement=refinedDiagonalReviews.get(face),refinedDiagonalReview=candidateRefinement?.periods
+      ?(scopedRefinedReady&&candidateRefinement.periods.some(p=>p.from<=day&&day<=p.to)?candidateRefinement:undefined):candidateRefinement;
+    const key=face+':'+versions.map(v=>v?.from??'').join(',')+(fills.length?':loop:'+fills.map(r=>r.key).join(','):'')+
+      (refinedDiagonalReview?.periods?':refined:'+refinedDiagonalReview.meshSourceSha256:'');
     if(features.has(key))return features.get(key);
     const contentSha256=sha(JSON.stringify(ids.map((id,i)=>{
       const arc=arcs.get(id);
@@ -191,7 +205,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     }))),id=manifest.parent+'/face/'+face;
     let geometry,canonicalGeometry;
     const review=meshRepairs.get(face),baseMeshSha256=review?sha(JSON.stringify([contentSha256,review])):contentSha256,meshSourceSha256=fills.length?sha(JSON.stringify([baseMeshSha256,...fills.map(r=>r.key)])):baseMeshSha256;
-    const refinedDiagonalReview=refinedDiagonalReviews.get(face);
+    
     if(refinedDiagonalReview&&(refinedDiagonalReview.meshSourceSha256!==meshSourceSha256||refinedDiagonalReview.sourceSha256!==contentSha256))
       throw Error('Stale reviewed refined source mesh '+face+' '+day);
     const meshContentSha256=refinedDiagonalReview?sha(JSON.stringify([meshSourceSha256,refinedDiagonalReview])):meshSourceSha256;
@@ -261,6 +275,12 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
   // for exact vetted bindings; canonical owner chains and face references
   // are never altered, and other owners continue to draw/pick the face.
   const ownerMeshExclusions=[];
+  const coversReviewedOwnerChain=(history,from,to,owner,rootOnly)=>{
+    const rows=history.filter(r=>r.from<=to&&r.to>=from);
+    if(!rows.length||rows[0].from>from||rows.at(-1).to<to)return false;
+    const ids=JSON.stringify(rows[0].ids),matches=r=>(rootOnly?r.ids.length===1:r.ids.length>1)&&r.ids.at(-1)===owner&&JSON.stringify(r.ids)===ids;
+    return rows.every((r,i)=>matches(r)&&(!i||new Date(Date.parse(rows[i-1].to)+86400000).toISOString().slice(0,10)===r.from));
+  };
   for(const row of manifest.displayOwnerMeshExclusions??[]){
     const {owner,face,sourceSha256,ownerHistorySha256,periods,reason,rootOnly=false,triangleCount=1}=row;
     if(!owner||!reason||typeof rootOnly!=='boolean'||(rootOnly?![1,3].includes(triangleCount):triangleCount!==1)||!owners.has(face)||!Array.isArray(periods)||!periods.length||
@@ -279,7 +299,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     const ordered=[...periods].sort((a,b)=>a.from.localeCompare(b.from));
     for(const [i,{from,to,ref}] of ordered.entries()){
       if(!from||!to||from>to||!ref?.id||ref.version!==1||i&&ordered[i-1].to>=from||
-         !owners.get(face).some(r=>r.from<=from&&r.to>=to&&(rootOnly?r.ids.length===1:r.ids.length>1)&&r.ids.at(-1)===owner))
+         !coversReviewedOwnerChain(owners.get(face),from,to,owner,rootOnly))
         throw Error('Invalid reviewed display owner exclusion period '+face+' '+from);
     }
     ownerMeshExclusions.push({...row,owner:mapOwner?mapOwner(owner):owner,periods:ordered});
@@ -613,11 +633,26 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     }
     return result;
   }
+  // Dated refinements may depend on existing reviewed fills. Validate
+  // against the final mesh source only after those reviews are installed.
+  scopedRefinedReady=true;
+  if([...refinedDiagonalReviews.values()].some(r=>r.periods)){
+    features.clear();sharedFeatureCache.clear();
+    for(const [face,review] of refinedDiagonalReviews)if(review.periods){
+      displayMeshVolatileFaces.add(face);
+      for(const {from,to}of review.periods){
+        const dates=new Set([from,to]);
+        for(const h of owners.get(face)){if(h.from>=from&&h.from<=to)dates.add(h.from);if(h.to>=from&&h.to<to)dates.add(followingDay(h.to));}
+        for(const r of reviewedLoopFills.get(face)??[])for(const p of r.periods){if(p.from>=from&&p.from<=to)dates.add(p.from);if(p.to>=from&&p.to<to)dates.add(followingDay(p.to));}
+        for(const day of dates)if(feature(face,day).refinedDiagonalReview!==review)throw Error('Missing reviewed refined diagonal period '+face+' '+day);
+      }
+    }
+  }
   if(mapOwner){
     for(const history of owners.values())for(const row of history)row.ids=row.ids.map(mapOwner);
   }
   return {arcRevision,shared,decisions,outlineRepairs:manifest.outlineRepairs,displayCoalescences:(manifest.displayCoalescences??[]).map(row=>mapOwner?{...row,owner:mapOwner(row.owner)}:row),caspian:manifest.caspian,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
-    topology,resolveFaceOwners,resolveDisplayFaceOwners,ownerMeshExclusions,ownerMeshInclusions,equivalentOwnerMeshInclusions,displayMeshVolatileFaces,reviewedLoopFills,resolveEntityFaces,sharedFeature,releaseMeshSources(){features.clear();sharedFeatureCache.clear();previous=undefined;}};
+    topology,resolveFaceOwners,resolveDisplayFaceOwners,ownerMeshExclusions,ownerMeshInclusions,equivalentOwnerMeshInclusions,displayMeshVolatileFaces,reviewedLoopFills,refinedDiagonalReviews,resolveEntityFaces,sharedFeature,releaseMeshSources(){features.clear();sharedFeatureCache.clear();previous=undefined;}};
 }
 
 // Historical catalog slots still carry the public geometry reference used
@@ -645,6 +680,13 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
          geometryRef.id!==approval[approval.preferred].ref.id||geometryRef.version!==approval[approval.preferred].ref.version)stale();
       for(const [i,side] of [left,right].entries())if(sha(JSON.stringify(outline({faces:active[i].faces,day:side.from}).geometry))!==side.contentSha256)stale();
       selected=active[approval.preferred==='left'?0:1];day=approval[approval.preferred].from;
+    }
+    for(const face of selected.faces){
+      const review=data.refinedDiagonalReviews?.get(face);
+      if(review?.periods){
+        const overlap=review.periods.some(p=>p.from<=to&&p.to>=from);
+        if(overlap&&!review.periods.some(p=>p.from<=from&&p.to>=to))throw Error('Partial reviewed refined diagonal binding '+key+' '+from);
+      }
     }
     for(const face of selected.faces)for(const fill of data.reviewedLoopFills?.get(face)??[]){
       if(fill.owner!==objectRef.id)continue;
@@ -680,11 +722,12 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
     const changed=excluded.length||included.length;
     const displayMeshFaces=included.length?[...selected.faces.filter(face=>!excluded.includes(face)),...included].sort((a,b)=>a-b):excluded.length?selected.faces.filter(face=>!excluded.includes(face)):selected.faces;
     if(!displayMeshFaces.length)throw Error('Empty reviewed display owner mesh '+key);
+    const refinedSignature=selected.faces.map(face=>data.refinedDiagonalReviews?.get(face)).filter(r=>r?.periods?.some(p=>p.from<=day&&day<=p.to)).map(r=>r.meshSourceSha256).join(',');
     const loopSignature=selected.faces.flatMap(face=>(data.reviewedLoopFills?.get(face)??[]).filter(fill=>fill.periods.some(p=>p.from<=day&&p.to>=day)).map(fill=>fill.key)).join(',');
     const previous=lookup.get(key);
-    if(previous&&(JSON.stringify(previous.displayMeshFaces??previous.faces)!==JSON.stringify(displayMeshFaces)||(previous.loopSignature??'')!==loopSignature))
+    if(previous&&(JSON.stringify(previous.displayMeshFaces??previous.faces)!==JSON.stringify(displayMeshFaces)||(previous.loopSignature??'')!==loopSignature||(previous.refinedSignature??'')!==refinedSignature))
       throw Error('Conflicting reviewed display owner mesh binding '+key);
-    lookup.set(key,{faces:selected.faces,day,...(changed?{displayMeshFaces}:{}),...(loopSignature?{loopSignature}:{})});
+    lookup.set(key,{faces:selected.faces,day,...(changed?{displayMeshFaces}:{}),...(loopSignature?{loopSignature}:{}),...(refinedSignature?{refinedSignature}:{})});
   }
   const resolve=(id,asset)=>lookup.get(globeTerritoryKey(id,asset));
   function boundary(id,asset){
