@@ -1202,3 +1202,23 @@ test('reviewed two-triangle microface requires exact unowned submicrometer conne
   const shared=buildSharedFaceExperiment({data,dates:[a,c],maxBatchFaces:1}),g=shared.catalog.groups.findIndex(g=>g.keys[0].startsWith('2:')),paints=new Map([['A',{visible:true,color:'#ff0000'}],['B',{visible:true,color:'#00ff00'}]]);
   assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,a,paints)[g].pickOwners,[['A']]);assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,c,paints)[g].pickOwners,[[]]);
 });
+test('explicit reviewed root-only numerical microface suppresses dated display primitive without removing source owner',async()=>{
+  const {readGlobeFaces,createFaceTiers,worldFaceRoot}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
+  const {buildSharedFaceExperiment}=await import('../../../scripts/lib/globe-shared-face-experiment.mjs');
+  const {resolveSharedFaceExperimentFrame}=await import('../../../src/rendering/globe-shared-face-experiment.js');
+  const a='1945-01-01',b='1945-06-30',c='1945-07-01',d='1945-12-31';
+  const square=x=>[[x,1],[x+1,1],[x+1,2],[x,2],[x,1]];
+  const records=[[1,a,d,'["A"]'],[2,a,d,'["A"]'],[3,a,b,'["B"]'],[3,c,d,'["A"]']];
+  const blobs=fixtureFaces(records,[[1,0,[[0,0],[2,0],[1,1e-15],[0,0]]],[2,0,square(4)],[3,0,square(6)]]),original=readGlobeFaces(f=>blobs.get(f)),manifest=JSON.parse(blobs.get(worldFaceRoot+'manifest.json')),periods=facePeriods(original),[first,second]=periods.get('A');
+  const review={owner:'A',rootOnly:true,triangleCount:1,face:1,sourceSha256:original.feature(1,a).asset.contentSha256,ownerHistorySha256:fixtureHash(JSON.stringify(original.owners.get(1))),periods:[{from:first.from,to:first.to,ref:first.ref}],reason:'reviewed root-only numerical phantom display triangle'};
+  function read(row){const raw=Buffer.from(JSON.stringify({...manifest,displayOwnerMeshExclusions:[row]}));return readGlobeFaces(f=>f===worldFaceRoot+'manifest.json'?raw:blobs.get(f));}
+  assert.throws(()=>read({...review,rootOnly:false}),/Invalid reviewed display owner exclusion period/);assert.throws(()=>read({...review,triangleCount:3}),/Non-microface reviewed display owner exclusion/);
+  assert.throws(()=>read({...review,face:2,sourceSha256:original.feature(2,a).asset.contentSha256,ownerHistorySha256:fixtureHash(JSON.stringify(original.owners.get(2)))}),/Non-microface reviewed display owner exclusion/);
+  const data=read(review);assert.deepEqual(data.owners,original.owners);assert.deepEqual(data.arcs,original.arcs);assert.deepEqual(facePeriods(data),periods);
+  assert.deepEqual(data.feature(1,a).geometry,original.feature(1,a).geometry);assert.deepEqual(data.resolveFaceOwners(a).get(1),['A']);assert(!data.resolveDisplayFaceOwners(a).has(1));assert.deepEqual(data.resolveDisplayFaceOwners(c).get(1),['A']);
+  const binding=(id,p)=>({objectRef:{domain:'territorial',id},validFrom:p.from,validTo:p.to,geometryRef:p.ref}),slots=[binding('A',first),binding('A',second),...periods.get('B').map(p=>binding('B',p))],tiers=createFaceTiers(data,slots,null,{fineOnly:true});
+  assert.deepEqual(tiers.resolve('A',first.ref).faces,[1,2]);assert.deepEqual(tiers.resolve('A',first.ref).displayMeshFaces,[2]);assert.equal(tiers.resolve('A',second.ref).displayMeshFaces,undefined);
+  const shared=buildSharedFaceExperiment({data,dates:[a,c],maxBatchFaces:1}),g=shared.catalog.groups.findIndex(g=>g.keys[0].startsWith('1:')),paints=new Map([['A',{visible:true,color:'#123456'}],['B',{visible:true,color:'#abcdef'}]]);
+  assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,a,paints)[g].pickOwners,[[]]);assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,c,paints)[g].pickOwners,[['A']]);
+});

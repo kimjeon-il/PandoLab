@@ -244,20 +244,24 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
   // are never altered, and other owners continue to draw/pick the face.
   const ownerMeshExclusions=[];
   for(const row of manifest.displayOwnerMeshExclusions??[]){
-    const {owner,face,sourceSha256,ownerHistorySha256,periods,reason}=row;
-    if(!owner||!reason||!owners.has(face)||!Array.isArray(periods)||!periods.length||
+    const {owner,face,sourceSha256,ownerHistorySha256,periods,reason,rootOnly=false,triangleCount=1}=row;
+    if(!owner||!reason||typeof rootOnly!=='boolean'||(rootOnly?![1,3].includes(triangleCount):triangleCount!==1)||!owners.has(face)||!Array.isArray(periods)||!periods.length||
        sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||sides.get(face).some(id=>alternates.has(id))||
        ownerMeshExclusions.some(r=>r.face===face&&r.owner===owner))throw Error('Stale reviewed display owner exclusion '+face);
     const source=feature(face,periods[0].from);
     if(source.asset.contentSha256!==sourceSha256)throw Error('Stale reviewed display owner exclusion source '+face);
     const {vertices:v,indices:t}=source.canonicalGeometry;
-    if(t.length!==3)throw Error('Non-microface reviewed display owner exclusion '+face);
-    const [a,b,c]=Array.from(t,i=>i*2),area=Math.abs((v[b]-v[a])*(v[c+1]-v[a+1])-(v[b+1]-v[a+1])*(v[c]-v[a]))/2*111195**2;
+    if(t.length!==3*triangleCount||(rootOnly&&(source.geometry.indices.length!==t.length||source.displayMeshCollapsed)))throw Error('Non-microface reviewed display owner exclusion '+face);
+    let area=0;
+    for(let i=0;i<t.length;i+=3){
+      const a=t[i]*2,b=t[i+1]*2,c=t[i+2]*2;
+      area+=Math.abs((v[b]-v[a])*(v[c+1]-v[a+1])-(v[b+1]-v[a+1])*(v[c]-v[a]))/2*111195**2;
+    }
     if(!Number.isFinite(area)||area>0.01)throw Error('Positive-area reviewed display owner exclusion '+face);
     const ordered=[...periods].sort((a,b)=>a.from.localeCompare(b.from));
     for(const [i,{from,to,ref}] of ordered.entries()){
       if(!from||!to||from>to||!ref?.id||ref.version!==1||i&&ordered[i-1].to>=from||
-         !owners.get(face).some(r=>r.from<=from&&r.to>=to&&r.ids.length>1&&r.ids.at(-1)===owner))
+         !owners.get(face).some(r=>r.from<=from&&r.to>=to&&(rootOnly?r.ids.length===1:r.ids.length>1)&&r.ids.at(-1)===owner))
         throw Error('Invalid reviewed display owner exclusion period '+face+' '+from);
     }
     ownerMeshExclusions.push({...row,owner:mapOwner?mapOwner(owner):owner,periods:ordered});
@@ -381,8 +385,8 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     for(const row of ownerMeshExclusions)if(row.periods.some(p=>p.from<=day&&p.to>=day)){
       const ids=result.get(row.face);
       if(!ids)continue; // The caller may intentionally restrict its owner map.
-      if(ids.at(-1)!==row.owner||ids.length<2)throw Error('Stale reviewed display owner exclusion at '+day);
-      result.set(row.face,ids.slice(0,-1));
+      if(ids.at(-1)!==row.owner||(row.rootOnly?ids.length!==1:ids.length<2))throw Error('Stale reviewed display owner exclusion at '+day);
+      if(row.rootOnly)result.delete(row.face);else result.set(row.face,ids.slice(0,-1));
     }
     for(const row of ownerMeshInclusions){
       const period=row.periods.find(p=>p.from<=day&&p.to>=day);
