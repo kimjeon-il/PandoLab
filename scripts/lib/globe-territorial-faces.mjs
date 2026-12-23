@@ -188,7 +188,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     }
     refinedDiagonalReviews.set(face,review);
   }
-  const reviewedLoopFills=new Map();
+  const reviewedLoopFills=new Map(),boundaryTriangleReviews=new Map();
   function feature(face,day){
     const ids=sides.get(face);
     if(!ids)throw Error('Missing territorial face '+face);
@@ -196,8 +196,9 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     const fills=(reviewedLoopFills.get(face)??[]).filter(r=>r.periods.some(p=>p.from<=day&&p.to>=day));
         const candidateRefinement=refinedDiagonalReviews.get(face),refinedDiagonalReview=candidateRefinement?.periods
       ?(scopedRefinedReady&&candidateRefinement.periods.some(p=>p.from<=day&&day<=p.to)?candidateRefinement:undefined):candidateRefinement;
+    const boundaryReview=boundaryTriangleReviews.get(face)?.find(r=>r.from<=day&&day<=r.to);
     const key=face+':'+versions.map(v=>v?.from??'').join(',')+(fills.length?':loop:'+fills.map(r=>r.key).join(','):'')+
-      (refinedDiagonalReview?.periods?':refined:'+refinedDiagonalReview.meshSourceSha256:'');
+      (refinedDiagonalReview?.periods?':refined:'+refinedDiagonalReview.meshSourceSha256:'')+(boundaryReview?':boundary:'+boundaryReview.key:'');
     if(features.has(key))return features.get(key);
     const contentSha256=sha(JSON.stringify(ids.map((id,i)=>{
       const arc=arcs.get(id);
@@ -208,11 +209,12 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     
     if(refinedDiagonalReview&&(refinedDiagonalReview.meshSourceSha256!==meshSourceSha256||refinedDiagonalReview.sourceSha256!==contentSha256))
       throw Error('Stale reviewed refined source mesh '+face+' '+day);
-    const meshContentSha256=refinedDiagonalReview?sha(JSON.stringify([meshSourceSha256,refinedDiagonalReview])):meshSourceSha256;
+    const meshContentSha256=boundaryReview?sha(JSON.stringify([meshSourceSha256,boundaryReview.key])):refinedDiagonalReview?sha(JSON.stringify([meshSourceSha256,refinedDiagonalReview])):meshSourceSha256;
     const paths=(display=false)=>ids.filter(id=>!display||!meshClosedArcs.has(id)).map(id=>{const path=display?(meshArcs.get(id)??arcPath(id,day)):arcPath(id,day);return arcs.get(id).left===face?path:path.slice().reverse();});
     const value={id,asset:{id,version:contentSha256,contentSha256},meshContentSha256,...(refinedDiagonalReview?{refinedDiagonalReview}:{}),displayMeshCollapsed:review?.collapsed===true,
       get canonicalGeometry(){return canonicalGeometry??=triangulateFace(paths(),face);},
       get geometry(){
+        if(boundaryReview)return boundaryReview.geometry;
         if(fills.length){
           if(review)throw Error('Conflicting reviewed loop fill and mesh repair '+face);
           if(geometry)return geometry;
@@ -648,11 +650,103 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
       }
     }
   }
+  // Reviewed exact local boundary triangles only. A source boundary point from
+  // an adjacent face may split one existing triangle; an exact paired numerical
+  // retrace triangle may be removed. All canonical topology/ownership remains.
+  const boundaryMeshDigest=g=>sha(JSON.stringify([Array.from(g.vertices),Array.from(g.indices)]));
+  const validReviewDate=d=>typeof d==='string'&&/^\d{4}-\d\d-\d\d$/.test(d)&&!Number.isNaN(Date.parse(d))&&new Date(Date.parse(d)).toISOString().slice(0,10)===d;
+  for(const group of manifest.displayBoundaryTriangleRepairs??[]){
+    const {from,to,points,operations,witnesses,reason}=group;
+    if(!validReviewDate(from)||!validReviewDate(to)||from>to||!reason||!Array.isArray(points)||points.length!==3||
+      points.some(p=>!Array.isArray(p)||p.length!==2||p.some(x=>!Number.isFinite(x)))||new Set(points.map(p=>JSON.stringify(p))).size!==3||
+      !Array.isArray(operations)||!operations.length||operations.length>2||new Set(operations.map(o=>o.face)).size!==operations.length||
+      operations.filter(o=>o.kind==='split').length!==1||operations.filter(o=>o.kind==='remove').length!==operations.length-1||
+      !Array.isArray(witnesses)||!witnesses.length||new Set(witnesses.map(w=>w.face)).size!==witnesses.length)throw Error('Invalid reviewed boundary triangle group');
+    const [a,b,c]=points,det=(p,q,r)=>(q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]),numericArea=Math.abs(det(a,b,c))*111195**2/2;
+    // Same existing numerical-triangle guard as borrowed/native reviews; no new threshold.
+    if(!Number.isFinite(numericArea)||numericArea>0.01||((c[0]-a[0])*(c[0]-b[0])+(c[1]-a[1])*(c[1]-b[1]))>=0)throw Error('Positive or noninterior reviewed boundary triangle');
+    const dates=new Set([from,to]);
+    for(const row of [...operations,...witnesses]){
+      const {face,sourceSha256,ownerHistorySha256}=row;
+      if(!owners.has(face)||sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||
+        operations.includes(row)&&(sides.get(face).some(id=>alternates.has(id))||meshRepairs.has(face)||reviewedLoopFills.has(face)||refinedDiagonalReviews.has(face)||sharedTriangleTransfers.has(face)||
+        ownerMeshExclusions.some(r=>r.face===face)||ownerMeshInclusions.some(r=>r.face===face)||equivalentOwnerMeshInclusions.some(r=>r.face===face)||
+        boundaryTriangleReviews.has(face)))throw Error('Stale reviewed boundary triangle source '+face);
+      for(const h of owners.get(face)){if(h.from>=from&&h.from<=to)dates.add(h.from);if(h.to>=from&&h.to<to)dates.add(followingDay(h.to));}
+      for(const id of sides.get(face))for(const v of alternates.get(id)??[]){if(v.from>=from&&v.from<=to)dates.add(v.from);if(v.to>=from&&v.to<to)dates.add(followingDay(v.to));}
+      for(const day of dates)if(day>=from&&day<=to&&(feature(face,day).asset.contentSha256!==sourceSha256||feature(face,day).meshContentSha256!==row.meshSourceSha256))throw Error('Stale reviewed boundary triangle edition '+face+' '+day);
+    }
+    for(const row of [...operations,...witnesses])for(const day of dates)if(day>=from&&day<=to&&(feature(row.face,day).asset.contentSha256!==row.sourceSha256||feature(row.face,day).meshContentSha256!==row.meshSourceSha256))throw Error('Stale reviewed boundary triangle complete edition '+row.face+' '+day);
+    const hasEdge=(face,p,q,day)=>sides.get(face).some(id=>{const path=arcPath(id,day);return path.slice(1).some((v,i)=>equalPoint(path[i].xy,p)&&equalPoint(v.xy,q)||equalPoint(path[i].xy,q)&&equalPoint(v.xy,p));});
+    // The split vertex must already be on the actual registered boundary of
+    // another witnessed face; both adjacent segments are checked collectively.
+    if(!witnesses.some(w=>hasEdge(w.face,a,c,from))&&!operations.some(o=>o.kind==='remove'&&hasEdge(o.face,b,c,from)))throw Error('Unwitnessed reviewed boundary triangle vertex');
+    for(const w of witnesses){if(!Array.isArray(w.owners)||!w.owners.length||w.owners.some((p,i)=>!validReviewDate(p.from)||!validReviewDate(p.to)||p.from>p.to||(i&&followingDay(w.owners[i-1].to)!==p.from))||w.owners[0].from!==from||w.owners.at(-1).to!==to)throw Error('Unscoped reviewed boundary triangle witness '+w.face);for(const day of dates){const p=w.owners.find(x=>x.from<=day&&day<=x.to);if(!p||JSON.stringify(ownerAt(w.face,day))!==JSON.stringify(p.ids))throw Error('Stale reviewed boundary triangle witness owner '+w.face+' '+day);}}
+    for(const op of operations){
+      const {face,kind,owner,triangleIndex,sourceSha256,meshSourceSha256,ownerHistorySha256,preimage,postimage,triangle,bindings}=op;
+      if(!owner||!['remove','split'].includes(kind)||!Number.isInteger(triangleIndex)||triangleIndex<0||!Array.isArray(triangle)||triangle.length!==3||
+        !Array.isArray(bindings)||!bindings.length||bindings.some((p,i)=>!validReviewDate(p.from)||!validReviewDate(p.to)||p.from>p.to||!p.ref?.id||p.ref.version!==1||(i&&followingDay(bindings[i-1].to)!==p.from))||bindings[0].from!==from||bindings.at(-1).to!==to)throw Error('Invalid reviewed boundary triangle operation '+face);
+      const history=owners.get(face).filter(h=>h.from<=to&&h.to>=from);
+      if(!history.length||history[0].from!==from||history.at(-1).to!==to||history.some((h,i)=>h.ids.length!==1||h.ids[0]!==owner||(i&&followingDay(history[i-1].to)!==h.from)))throw Error('Unbound reviewed boundary triangle owner '+face);
+      for(const day of dates)if(ownerAt(face,day).length!==1||ownerAt(face,day)[0]!==owner)throw Error('Stale reviewed boundary triangle owner '+face+' '+day);
+      const ft=feature(face,from),g=ft.geometry,at=triangleIndex*3,vs=Array.from(g.vertices),is=Array.from(g.indices);
+      if(ft.asset.contentSha256!==sourceSha256||ft.meshContentSha256!==meshSourceSha256||boundaryMeshDigest(g)!==preimage||at+2>=is.length||g.indices.length<=3||boundaryMeshDigest(ft.canonicalGeometry)!==preimage)throw Error('Stale reviewed boundary triangle preimage '+face);
+      const original=is.slice(at,at+3).map(i=>vs.slice(i*2,i*2+2));
+      if(JSON.stringify(original)!==JSON.stringify(triangle)||!original.some(p=>equalPoint(p,a))||!original.some(p=>equalPoint(p,b))||!hasEdge(face,a,b,from))throw Error('Stale reviewed boundary triangle index '+face);
+      if(kind==='remove'){
+        if(!original.some(p=>equalPoint(p,c))||!hasEdge(face,b,c,from))throw Error('Nonretraced reviewed triangle removal '+face);
+        is.splice(at,3);
+      }else{
+        const d=original.find(p=>!equalPoint(p,a)&&!equalPoint(p,b));if(!d||equalPoint(d,c))throw Error('Invalid reviewed boundary triangle split '+face);
+        let ci=-1;for(let i=0;i<vs.length;i+=2)if(equalPoint(vs.slice(i,i+2),c)){ci=i/2;break;}if(ci<0){ci=vs.length/2;vs.push(...c);}
+        const ai=is[at+original.findIndex(p=>equalPoint(p,a))],bi=is[at+original.findIndex(p=>equalPoint(p,b))],di=is[at+original.findIndex(p=>equalPoint(p,d))],sign=Math.sign(det(...original));
+        const t1=[ai,ci,di],t2=[ci,bi,di];for(const t of [t1,t2]){const q=Math.sign(det(...t.map(i=>vs.slice(i*2,i*2+2))));if(!q||!sign)throw Error('Degenerate reviewed boundary triangle split '+face);if(q!==sign)[t[1],t[2]]=[t[2],t[1]];}is.splice(at,3,...t1,...t2);
+      }
+      const geometry={vertices:Float64Array.from(vs),indices:Uint32Array.from(is)};if(boundaryMeshDigest(geometry)!==postimage)throw Error('Stale reviewed boundary triangle postimage '+face);
+      const key=sha(JSON.stringify([group,op]));boundaryTriangleReviews.set(face,[{from,to,owner:mapOwner?mapOwner(owner):owner,bindings,geometry,key}]);displayMeshVolatileFaces.add(face);
+    }
+    features.clear();sharedFeatureCache.clear();
+  }
+  // Bracketed exact-source numerical gap: only the same native triangle
+  // attested immediately before AND immediately after a single ownership
+  // binding may be borrowed into an unchanged root owner display mesh.
+  for(const row of manifest.displayBracketedBoundaryTriangleFills??[]){
+    const {from,to,points,prior,following,target,reason}=row;
+    if(!reason||!validReviewDate(from)||!validReviewDate(to)||from>to||!Array.isArray(points)||points.length!==3||
+      points.some(p=>!Array.isArray(p)||p.length!==2||p.some(x=>!Number.isFinite(x)))||new Set(points.map(p=>JSON.stringify(p))).size!==3||
+      !prior||!following||!target||new Set([prior.face,following.face,target.face]).size!==3||!validReviewDate(prior.day)||!validReviewDate(following.day)||
+      followingDay(prior.day)!==from||followingDay(to)!==following.day||!target.owner||target.binding?.from!==from||target.binding?.to!==to||!target.binding?.ref?.id||target.binding.ref.version!==1)
+      throw Error('Invalid reviewed bracketed boundary triangle fill');
+    const [a,b,c]=points,det=(p,q,r)=>(q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]),area=Math.abs(det(a,b,c))*111195**2/2;
+    if(!Number.isFinite(area)||area>0.01||((a[0]-b[0])*(a[0]-c[0])+(a[1]-b[1])*(a[1]-c[1]))>=0)throw Error('Positive or noninterior reviewed bracketed boundary triangle');
+    const exactOwner=(face,day)=>JSON.stringify(ownerAt(face,day))===JSON.stringify([target.owner]),hasEdge=(face,p,q,day)=>sides.get(face).some(id=>{const path=arcPath(id,day);return path.slice(1).some((v,i)=>equalPoint(path[i].xy,p)&&equalPoint(v.xy,q)||equalPoint(path[i].xy,q)&&equalPoint(v.xy,p));});
+    for(const source of [prior,following]){
+      const {face,day,index,triangle,sourceSha256,meshSourceSha256,ownerHistorySha256,preimage}=source;
+      if(!owners.has(face)||!Number.isInteger(index)||index<0||sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||sides.get(face).some(id=>alternates.has(id))||!exactOwner(face,day)||
+        owners.get(face).some(h=>h.from<=to&&h.to>=from)||meshRepairs.has(face)||reviewedLoopFills.has(face)||refinedDiagonalReviews.has(face)||boundaryTriangleReviews.has(face))throw Error('Stale reviewed bracketed boundary source '+face);
+      const ft=feature(face,day),g=ft.canonicalGeometry,at=index*3;
+      if(ft.asset.contentSha256!==sourceSha256||ft.meshContentSha256!==meshSourceSha256||boundaryMeshDigest(g)!==preimage||boundaryMeshDigest(ft.geometry)!==preimage||at+2>=g.indices.length||g.indices.length<=3)throw Error('Stale reviewed bracketed boundary triangle source '+face);
+      const original=Array.from(g.indices.slice(at,at+3)).map(i=>[g.vertices[i*2],g.vertices[i*2+1]]);
+      if(JSON.stringify(original)!==JSON.stringify(triangle)||original.some(p=>!points.some(q=>equalPoint(p,q))))throw Error('Stale reviewed bracketed boundary source index '+face);
+    }
+    if(JSON.stringify(prior.triangle)!==JSON.stringify(following.triangle))throw Error('Nonmatching reviewed bracketed triangles');
+    const {face,owner,sourceSha256,meshSourceSha256,ownerHistorySha256,preimage,postimage,binding}=target;
+    if(!owners.has(face)||sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||sides.get(face).some(id=>alternates.has(id))||
+      meshRepairs.has(face)||reviewedLoopFills.has(face)||refinedDiagonalReviews.has(face)||boundaryTriangleReviews.has(face)||sharedTriangleTransfers.has(face)||
+      ownerMeshExclusions.some(r=>r.face===face)||ownerMeshInclusions.some(r=>r.face===face)||equivalentOwnerMeshInclusions.some(r=>r.face===face)||
+      !owners.get(face).some(h=>h.from===from&&h.to===to&&JSON.stringify(h.ids)===JSON.stringify([owner]))||!hasEdge(face,a,c,from))throw Error('Unbound reviewed bracketed boundary target '+face);
+    const ft=feature(face,from),g=ft.geometry,vs=Array.from(g.vertices),is=Array.from(g.indices);
+    if(ft.asset.contentSha256!==sourceSha256||ft.meshContentSha256!==meshSourceSha256||boundaryMeshDigest(g)!==preimage||boundaryMeshDigest(ft.canonicalGeometry)!==preimage)throw Error('Stale reviewed bracketed boundary target preimage '+face);
+    const add=[];for(const q of prior.triangle){let i=-1;for(let j=0;j<vs.length;j+=2)if(equalPoint(vs.slice(j,j+2),q)){i=j/2;break;}if(i<0){i=vs.length/2;vs.push(...q);}add.push(i);}
+    for(let i=0;i<is.length;i+=3)if(add.every(x=>is.slice(i,i+3).includes(x)))throw Error('Duplicate reviewed bracketed boundary triangle '+face);
+    is.push(...add);const geometry={vertices:Float64Array.from(vs),indices:Uint32Array.from(is)};if(boundaryMeshDigest(geometry)!==postimage)throw Error('Stale reviewed bracketed boundary target postimage '+face);
+    const key=sha(JSON.stringify(row));boundaryTriangleReviews.set(face,[{from,to,owner:mapOwner?mapOwner(owner):owner,bindings:[binding],geometry,key}]);displayMeshVolatileFaces.add(face);features.clear();sharedFeatureCache.clear();
+  }
   if(mapOwner){
     for(const history of owners.values())for(const row of history)row.ids=row.ids.map(mapOwner);
   }
   return {arcRevision,shared,decisions,outlineRepairs:manifest.outlineRepairs,displayCoalescences:(manifest.displayCoalescences??[]).map(row=>mapOwner?{...row,owner:mapOwner(row.owner)}:row),caspian:manifest.caspian,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
-    topology,resolveFaceOwners,resolveDisplayFaceOwners,ownerMeshExclusions,ownerMeshInclusions,equivalentOwnerMeshInclusions,displayMeshVolatileFaces,reviewedLoopFills,refinedDiagonalReviews,resolveEntityFaces,sharedFeature,releaseMeshSources(){features.clear();sharedFeatureCache.clear();previous=undefined;}};
+    topology,resolveFaceOwners,resolveDisplayFaceOwners,ownerMeshExclusions,ownerMeshInclusions,equivalentOwnerMeshInclusions,displayMeshVolatileFaces,reviewedLoopFills,refinedDiagonalReviews,boundaryTriangleReviews,resolveEntityFaces,sharedFeature,releaseMeshSources(){features.clear();sharedFeatureCache.clear();previous=undefined;}};
 }
 
 // Historical catalog slots still carry the public geometry reference used
@@ -687,6 +781,9 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
         const overlap=review.periods.some(p=>p.from<=to&&p.to>=from);
         if(overlap&&!review.periods.some(p=>p.from<=from&&p.to>=to))throw Error('Partial reviewed refined diagonal binding '+key+' '+from);
       }
+    }
+    for(const face of selected.faces)for(const review of data.boundaryTriangleReviews?.get(face)??[]){
+      const overlap=review.from<=to&&review.to>=from;if(overlap&&(review.owner!==objectRef.id||!review.bindings.some(p=>p.from===from&&p.to===to&&p.ref.id===geometryRef.id&&p.ref.version===geometryRef.version)))throw Error('Stale reviewed boundary triangle binding '+key+' '+from);
     }
     for(const face of selected.faces)for(const fill of data.reviewedLoopFills?.get(face)??[]){
       if(fill.owner!==objectRef.id)continue;
@@ -723,11 +820,12 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
     const displayMeshFaces=included.length?[...selected.faces.filter(face=>!excluded.includes(face)),...included].sort((a,b)=>a-b):excluded.length?selected.faces.filter(face=>!excluded.includes(face)):selected.faces;
     if(!displayMeshFaces.length)throw Error('Empty reviewed display owner mesh '+key);
     const refinedSignature=selected.faces.map(face=>data.refinedDiagonalReviews?.get(face)).filter(r=>r?.periods?.some(p=>p.from<=day&&day<=p.to)).map(r=>r.meshSourceSha256).join(',');
+    const boundarySignature=selected.faces.flatMap(face=>(data.boundaryTriangleReviews?.get(face)??[]).filter(r=>r.from<=day&&day<=r.to).map(r=>r.key)).join(',');
     const loopSignature=selected.faces.flatMap(face=>(data.reviewedLoopFills?.get(face)??[]).filter(fill=>fill.periods.some(p=>p.from<=day&&p.to>=day)).map(fill=>fill.key)).join(',');
     const previous=lookup.get(key);
-    if(previous&&(JSON.stringify(previous.displayMeshFaces??previous.faces)!==JSON.stringify(displayMeshFaces)||(previous.loopSignature??'')!==loopSignature||(previous.refinedSignature??'')!==refinedSignature))
+    if(previous&&(JSON.stringify(previous.displayMeshFaces??previous.faces)!==JSON.stringify(displayMeshFaces)||(previous.loopSignature??'')!==loopSignature||(previous.refinedSignature??'')!==refinedSignature||(previous.boundarySignature??'')!==boundarySignature))
       throw Error('Conflicting reviewed display owner mesh binding '+key);
-    lookup.set(key,{faces:selected.faces,day,...(changed?{displayMeshFaces}:{}),...(loopSignature?{loopSignature}:{}),...(refinedSignature?{refinedSignature}:{})});
+    lookup.set(key,{faces:selected.faces,day,...(changed?{displayMeshFaces}:{}),...(loopSignature?{loopSignature}:{}),...(refinedSignature?{refinedSignature}:{}),...(boundarySignature?{boundarySignature}:{})});
   }
   const resolve=(id,asset)=>lookup.get(globeTerritoryKey(id,asset));
   function boundary(id,asset){
