@@ -19,13 +19,14 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 export async function buildGlobePreviewAssets({
   faceEdition=false, territorial, physical, prepared, hydro, hydroPath, month, readPinnedData,
   boundaryIdentity, computeLabelAnchor, regional = false, worldGlobe, progress = () => {}, reserveMeshPack,
-  development, reuse, baseInputs, hydroInputs, acceptBase, experimentalSharedFaces=false, baseDependencies = () => [], clearDependencies = () => {}, pinnedDependency,
+  development, reuse, baseInputs, hydroInputs, acceptBase, experimentalSharedFaces=false, baseDependencies = () => [], clearDependencies = () => {}, pinnedDependency,onRadialFoldHold,radialFoldScope,
 }) {
   const assets = new Map();
   const startup=development?.startup;
   const sharedLand=worldGlobe?.landSurface;
   const dated=Boolean(startup);
   const sharedFaces=experimentalSharedFaces&&!development&&!regional;
+  if(radialFoldScope&&!sharedFaces)throw Error("Scoped radial repair requires shared faces");
   // Regional catalogs reference world-owned land packets without copying
   // their bytes into a second persistent project cache.
   const transportAssets=sharedLand?{
@@ -50,8 +51,8 @@ export async function buildGlobePreviewAssets({
   const {preparedMeshSpec,meshInputIdentity,physicalMesh,lakeMesh,retainPhysicalMeshes}=
     createGlobeMeshPreparation({prepared,source,pinnedDependency,reuse});
   const physicalChunks=createPhysicalChunks({preparedMeshSpec,meshInputIdentity,physicalMesh,retainPhysicalMeshes,reuse,attachAssets,lodChunks,emitMeshChunks,rememberChunks});
-  const buildBase = () => captureAssets(()=>prepareGlobeTerritory({faceEdition,readPinnedData,territorial,physical,month,development,startup,dated,regional,sharedLand,reuse,progress,source,physicalChunks,pinnedDependency,emit,emitMeshChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies,experimentalSharedFaces:sharedFaces}));
-  const base = reuse ? await reuse.checkpoint('globe-base', sharedFaces?[...baseInputs,'shared-face-v1']:baseInputs, buildBase, acceptBase) : await buildBase();
+  const buildBase = () => captureAssets(()=>prepareGlobeTerritory({faceEdition,readPinnedData,territorial,physical,month,development,startup,dated,regional,sharedLand,reuse,progress,source,physicalChunks,pinnedDependency,emit,emitMeshChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies,experimentalSharedFaces:sharedFaces,onRadialFoldHold,radialFoldScope}));
+  const base = reuse && !onRadialFoldHold && radialFoldScope===undefined ? await reuse.checkpoint('globe-base', sharedFaces?[...baseInputs,'shared-face-v2-radial-scopes']:baseInputs, buildBase, acceptBase) : await buildBase();
   attachAssets(base);
   clearDependencies();
 

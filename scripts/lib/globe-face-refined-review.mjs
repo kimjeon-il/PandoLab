@@ -1,11 +1,12 @@
 import {createHash} from 'node:crypto';
 import {refineFaceMesh} from './globe-face-triangulation.mjs';
+import {protectGlobeFace} from './globe-face-radial-protection.mjs';
 const sha=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const meshHash=(v,i)=>sha([Array.from(v),Array.from(i)]);
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
 // These reviews authorize only an exact interior diagonal change in an existing
 // per-LOD mesh. Coordinates, boundary edges, owners, and native triangles remain immutable.
-export function refineReviewedFaceMesh(source,lod){
+function refineOriginalFaceMesh(source,lod){
   const mesh=refineFaceMesh(source.geometry,lod.maxEdgeDegrees),review=source.refinedDiagonalReview;
   if(!review)return mesh;
   const level=review.levels.find(r=>r.lod===lod.id&&r.maxEdgeDegrees===lod.maxEdgeDegrees);
@@ -39,4 +40,16 @@ export function refineReviewedFaceMesh(source,lod){
   }
   if(meshHash(v,indices)!==level.postimage)throw Error('Stale refined diagonal output '+source.id);
   return{vertices:v,indices};
+}
+
+// Optional scoped generator check. Existing releases are intentionally inert
+// until the explicit acceptance harness collects and reviews every hold.
+export function refineReviewedFaceMesh(source,lod,{onRadialFoldHold}={}){
+ const mesh=refineOriginalFaceMesh(source,lod);
+ if(typeof onRadialFoldHold!=='function')return mesh;
+ const reviewed=!!source.refinedDiagonalReview||!!(source.meshContentSha256&&
+   source.meshContentSha256!==source.asset?.contentSha256);
+ const result=protectGlobeFace(mesh,lod.maxEdgeDegrees,source.id,{reviewed});
+ for(const hold of result.holds)onRadialFoldHold({...hold,lod:lod.id});
+ return result.mesh;
 }

@@ -51,7 +51,7 @@ function collapsedFaces(packet,faces){
   return faces.filter((_,slot)=>!distinct[slot]);
 }
 
-export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
+export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFoldHold}={}){
   const manifest=JSON.parse(read(root+'manifest.json'));
   const unified=manifest.schemaVersion===2&&manifest.parent==='world';
   if(!unified)throw Error('Unsupported territorial face edition');
@@ -249,7 +249,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     if(previous?.rows.length===rows.length&&rows.every((row,i)=>row===previous.rows[i])&&
        previous.output.packets.every(packet=>packet.byteLength))return previous.output;
     const packets=GLOBE_LODS.map(lod=>combineGlobeCountryMeshes(
-      rows.map(source=>({id:source.id,geometry:source.asset,...refineReviewedFaceMesh(source,lod)}))
+      rows.map(source=>({id:source.id,geometry:source.asset,...refineReviewedFaceMesh(source,lod,{onRadialFoldHold})}))
     ).buffer);
     const histories=selected.map(face=>owners.get(face));
     const output={packets,histories,faces:selected,collapsedByLod:packets.map(packet=>collapsedFaces(packet,selected))};
@@ -751,7 +751,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
 
 // Historical catalog slots still carry the public geometry reference used
 // by selection and labels. Resolve its fill from the dated face memberships.
-export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
+export function createFaceTiers(data,bindings,reuse,{fineOnly=false,onRadialFoldHold}={}){
   const periods=facePeriods(data),lookup=new Map();
   let cache=new WeakMap();
   const levels=fineOnly?[GLOBE_LODS[GLOBE_FINE_LOD]]:GLOBE_LODS;
@@ -827,6 +827,8 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
       throw Error('Conflicting reviewed display owner mesh binding '+key);
     lookup.set(key,{faces:selected.faces,day,...(changed?{displayMeshFaces}:{}),...(loopSignature?{loopSignature}:{}),...(refinedSignature?{refinedSignature}:{}),...(boundarySignature?{boundarySignature}:{})});
   }
+  // Opt-in diagnostics must not silently reuse packets built without the check.
+  if(onRadialFoldHold)reuse=null;
   const resolve=(id,asset)=>lookup.get(globeTerritoryKey(id,asset));
   function boundary(id,asset){
     const selected=resolve(id,asset);
@@ -846,7 +848,7 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
           if(old)meshes=[old[GLOBE_FINE_LOD]];
         }
         if(!meshes){
-          meshes=levels.map(lod=>refineReviewedFaceMesh(source,lod));
+          meshes=levels.map(lod=>refineReviewedFaceMesh(source,lod,{onRadialFoldHold}));
           reuse?.put('face-mesh',key,meshes);
         }
         cache.set(source,meshes);

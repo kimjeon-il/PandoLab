@@ -33,6 +33,7 @@
         "tests/unit/data/globe-temporal-assets.test.mjs",
         "tests/unit/data/globe-coast-cache-lifetime.test.mjs",
         "tests/unit/data/globe-shared-face-experiment.test.mjs",
+        "tests/unit/data/globe-face-radial-protection.test.mjs",
         "tests/unit/data/history-shape-inspection.test.mjs",
         "tests/unit/data/globe-preview-identity.test.mjs",
         "tests/unit/data/globe-picking.test.mjs",

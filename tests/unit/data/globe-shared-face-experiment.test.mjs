@@ -222,3 +222,36 @@ test('Pages map cache separates default shared faces from explicit legacy assets
  assert.notEqual(shared,legacy);
  assert.equal(pagesMapKey(),shared);
 });
+
+test('verified radial repair is constrained to exact signed mesh and owner histories',async()=>{
+ const {createGlobeRadialScope}=await import('../../../scripts/lib/globe-face-radial-scope.mjs');
+ const {refineReviewedFaceMesh}=await import('../../../scripts/lib/globe-face-refined-review.mjs');
+ const {GLOBE_LODS}=await import('../../../src/rendering/globe-lod.js');
+ const {createHash}=await import('node:crypto');
+ const sha=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex'),mesh=m=>sha([Array.from(m.vertices),Array.from(m.indices)]);
+ const source=(id,vertices,indices)=>({id,asset:{contentSha256:sha(vertices)},meshContentSha256:sha(vertices),geometry:{vertices:Float64Array.from(vertices),indices:Uint32Array.from(indices)}});
+ const sources=new Map([[1,source('world/face/1',[100,42,101,42,100.5,42.0001,100.5,41.9],[0,1,2,1,0,3])],[2,source('world/face/2',[102,42,103,42,102.5,43],[0,1,2])]]);
+ const owners=new Map([[1,[{from:A,to:C,ids:['P']}]], [2,[{from:A,to:C,ids:['Q']}]]]);
+ const data={arcRevision:sha('fixture'),owners,arcs:new Map(),alternates:new Map(),feature:id=>sources.get(id),resolveFaceOwners:()=>new Map([[1,['P']],[2,['Q']]])};
+ const spec={schemaVersion:1,arcRevision:data.arcRevision,rules:[{id:'fixture',start:B,end:B,faces:[...sources].map(([face,s])=>({face,owner:owners.get(face)[0].ids[0],ownerHistorySha256:sha(owners.get(face)),sourceSha256:s.asset.contentSha256,meshSourceSha256:s.meshContentSha256,levels:GLOBE_LODS.map(l=>({id:l.id,maxEdgeDegrees:l.maxEdgeDegrees,before:mesh(refineReviewedFaceMesh(s,l)),after:mesh(refineReviewedFaceMesh(s,l,{onRadialFoldHold:h=>assert.fail(JSON.stringify(h))}))}))}))}]};
+ const scope=createGlobeRadialScope(data,spec);
+ assert.equal(scope.select(1,A),null); assert.ok(scope.select(1,B));assert.equal(scope.select(1,C),null);
+ assert.equal(scope.select(2,B),null);
+ const stale=structuredClone(spec);stale.rules[0].faces[0].levels[1].after='0'.repeat(64);
+ assert.throws(()=>createGlobeRadialScope(data,stale).select(1,B),/refined postimage changed/);
+ stale.rules[0].faces[0].ownerHistorySha256='0'.repeat(64);
+ assert.throws(()=>createGlobeRadialScope(data,stale),/owner history digest changed/);
+ const result=buildSharedFaceExperiment({data,dates:[A,B,C],radialFoldScope:spec});
+ assert.equal(result.catalog.groups.flatMap(g=>g.keys).filter(k=>k.includes(':radial:')).length,1);
+ // Entering/leaving the correction selects exactly one variant, never both.
+ const paint=new Map([['P',{visible:true,color:'#ff0000'}],['Q',{visible:true,color:'#00ff00'}]]);
+ for(const day of [A,B,C])assert.deepEqual(resolveSharedFaceExperimentFrame(result.catalog,day,paint).flatMap(g=>g.owners).filter(Boolean).sort(),['P','Q']);
+});
+
+test('stale automatic radial certificate leaves original map usable without partial correction',async()=>{
+ const {globeRadialScopes}=await import('../../../scripts/lib/globe-face-radial-scopes.mjs');
+ const data=fixture();data.arcRevision=globeRadialScopes[0].arcRevision; // deliberately wrong owner/source preimage
+ const baseline=buildSharedFaceExperiment({data,dates:[A,B,C],radialFoldScope:false});
+ const actual=buildSharedFaceExperiment({data,dates:[A,B,C]});
+ assert.deepEqual(actual.catalog,baseline.catalog);assert.deepEqual(actual.assets,baseline.assets);
+});
