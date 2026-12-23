@@ -380,6 +380,66 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     fills.push({key,triangle,periods:ordered,owner:mapOwner?mapOwner(owner):owner});reviewedLoopFills.set(face,fills);
     displayMeshVolatileFaces.add(face);
   }
+  // A larger, currently unowned source face may contain one exact
+  // native numerical triangle that produces an artificial display hole
+  // between two faces of the same root. Borrow only the hashed triangle
+  // for the approved adjacent display mesh and dates; the source face,
+  // its other triangles and every canonical owner remain untouched.
+  for(const row of manifest.displayBorrowedNativeTriangleFills??[]){
+    const {face,sourceFace,triangleIndex,sourceSha256,sourceOwnerHistorySha256,owner,points,arcs:reviewArcs,peers,periods,reason}=row;
+    if(!owner||!reason||face===sourceFace||!owners.has(face)||!owners.has(sourceFace)||
+       !Number.isInteger(triangleIndex)||triangleIndex<0||!Array.isArray(points)||points.length!==3||
+       points.some(p=>!Array.isArray(p)||p.length!==2||p.some(x=>!Number.isFinite(x)))||
+       new Set(points.map(p=>JSON.stringify(p))).size!==3||
+       !Array.isArray(reviewArcs)||reviewArcs.length!==2||new Set(reviewArcs.map(a=>a.id)).size!==2||
+       !Array.isArray(peers)||peers.length!==2||new Set(peers.map(p=>p.face)).size!==2||
+       !peers.some(p=>p.face===face)||!Array.isArray(periods)||!periods.length||
+       sha(JSON.stringify(owners.get(sourceFace)))!==sourceOwnerHistorySha256||
+       reviewedLoopFills.has(face)||meshRepairs.has(face)||meshRepairs.has(sourceFace)||
+       sides.get(sourceFace).some(id=>alternates.has(id))||
+       peers.some(p=>!owners.has(p.face)||p.face===sourceFace||sides.get(p.face).some(id=>alternates.has(id))||
+         sha(JSON.stringify(owners.get(p.face)))!==p.ownerHistorySha256))
+      throw Error('Stale reviewed borrowed native triangle '+face);
+    const source=feature(sourceFace,periods[0].from),g=source.canonicalGeometry,at=triangleIndex*3;
+    if(source.asset.contentSha256!==sourceSha256||g.indices.length<=3||at+2>=g.indices.length||
+       source.geometry.indices.length!==g.indices.length)
+      throw Error('Stale reviewed borrowed native triangle index '+face);
+    const trianglePoints=[0,1,2].map(i=>{const v=g.indices[at+i]*2;return [g.vertices[v],g.vertices[v+1]];});
+    if(new Set(trianglePoints.map(p=>JSON.stringify(p))).size!==3||
+       trianglePoints.some(p=>!points.some(q=>equalPoint(p,q))))
+      throw Error('Mismatched reviewed borrowed native triangle '+face);
+    const [a,b,c]=trianglePoints,area=Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]))/2*111195**2;
+    if(!Number.isFinite(area)||area>0.01)throw Error('Positive-area reviewed borrowed native triangle '+face);
+    const edges=new Set(),matchedPeers=new Set();
+    for(const r of reviewArcs){
+      const arc=arcs.get(r.id);
+      if(!arc||alternates.has(r.id)||sha(JSON.stringify(arc.data))!==r.sha256||
+         ![arc.left,arc.right].includes(sourceFace))
+        throw Error('Stale reviewed borrowed native triangle arc '+face);
+      const peer=arc.left===sourceFace?arc.right:arc.left;
+      if(!peers.some(p=>p.face===peer)||matchedPeers.has(peer))
+        throw Error('Mismatched reviewed borrowed native triangle peer '+face);
+      matchedPeers.add(peer);
+      const path=arcPath(r.id,periods[0].from),tip=points[1],matched=[0,2].filter(i=>path.slice(1).some((q,j)=>equalPoint(q.xy,tip)&&equalPoint(path[j].xy,points[i])||equalPoint(q.xy,points[i])&&equalPoint(path[j].xy,tip)));
+      if(matched.length!==1||edges.has(matched[0]))throw Error('Mismatched reviewed borrowed native triangle segment '+face);
+      edges.add(matched[0]);
+    }
+    const ordered=[...periods].sort((a,b)=>a.from.localeCompare(b.from));
+    for(const [i,{from,to,ref}] of ordered.entries()){
+      const invalid=()=>{throw Error('Invalid reviewed borrowed native triangle period '+face+' '+from);};
+      if(!from||!to||from>to||!ref?.id||ref.version!==1||i&&ordered[i-1].to>=from)invalid();
+      const dates=new Set([from,to]);
+      for(const f of [sourceFace,...peers.map(p=>p.face)])for(const h of owners.get(f)){
+        if(h.from>=from&&h.from<=to)dates.add(h.from);
+        if(h.to>=from&&h.to<to)dates.add(followingDay(h.to));
+      }
+      for(const day of dates)if(ownerAt(sourceFace,day).length||feature(sourceFace,day).asset.contentSha256!==sourceSha256||
+        peers.some(p=>{const full=ownerAt(p.face,day);return full.length!==1||full[0]!==owner||feature(p.face,day).asset.contentSha256!==p.sourceSha256;}))invalid();
+    }
+    const triangle={vertices:Float64Array.from(trianglePoints.flat()),indices:Uint32Array.from([0,1,2])},key=sha(JSON.stringify(row));
+    reviewedLoopFills.set(face,[{key,triangle,periods:ordered,owner:mapOwner?mapOwner(owner):owner}]);
+    displayMeshVolatileFaces.add(face);
+  }
   // An inactive source-edition numerical triangle may be exactly the
   // missing display wedge between two later, explicitly matched source
   // boundary segments. No new point, face, or canonical owner is created.

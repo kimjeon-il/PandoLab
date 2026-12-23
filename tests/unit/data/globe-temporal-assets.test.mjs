@@ -1260,3 +1260,27 @@ test('reviewed equivalent inactive microface fills exact matching later boundary
   assert.deepEqual(resolveSharedFaceExperimentFrame(movedShared.catalog,c,paints)[movedParent].pickOwners,[['P']]);
   assert.throws(()=>read({...transferReview,transfers:[{...transfer,triangleIndex:triangleIndex===0?1:0}]}),/Mismatched reviewed shared equivalent triangle/);
 });
+test('reviewed borrowed native triangle is exact, dated, and preserves source faces',async()=>{
+ const {readGlobeFaces,createFaceTiers,worldFaceRoot}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+ const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
+ const {buildSharedFaceExperiment}=await import('../../../scripts/lib/globe-shared-face-experiment.mjs');
+ const {resolveSharedFaceExperimentFrame}=await import('../../../src/rendering/globe-shared-face-experiment.js');
+ const a='1945-01-01',b='1945-06-30',c='1945-07-01',d='1945-12-31',prior='1944-01-01',priorEnd='1944-12-31';
+ const L=[1,1],B=[2,1],C=[1,1+1e-15],paths=[[4,2,[L,B]],[4,3,[B,C]],[4,0,[C,[0,1+1e-15],L]],[2,0,[L,[1,0],[2,0],B]],[3,0,[B,[2,2],[1,2],C]]],owners=[[2,a,d,'["A"]'],[3,a,b,'["A"]'],[3,c,d,'["B"]'],[4,prior,priorEnd,'["H"]']];
+ const blobs=fixtureFaces(owners,paths),original=readGlobeFaces(f=>blobs.get(f)),manifest=JSON.parse(blobs.get(worldFaceRoot+'manifest.json')),periods=facePeriods(original),first=periods.get('A')[0];
+ const source=original.feature(4,a),g=source.canonicalGeometry,key=pts=>pts.map(p=>JSON.stringify(p)).sort().join('|'),wanted=key([L,B,C]);let triangleIndex=-1;
+ for(let i=0;i<g.indices.length;i+=3){const pts=[0,1,2].map(j=>{const at=g.indices[i+j]*2;return [g.vertices[at],g.vertices[at+1]];});if(key(pts)===wanted)triangleIndex=i/3;}
+ assert(triangleIndex>=0&&g.indices.length>3);
+ const hash=f=>fixtureHash(JSON.stringify(original.owners.get(f))),review={face:2,sourceFace:4,triangleIndex,sourceSha256:source.asset.contentSha256,sourceOwnerHistorySha256:hash(4),owner:'A',points:[L,B,C],arcs:[1,2].map(id=>({id,sha256:fixtureHash(JSON.stringify(original.arcs.get(id).data))})),peers:[2,3].map(face=>({face,sourceSha256:original.feature(face,a).asset.contentSha256,ownerHistorySha256:hash(face)})),periods:[{from:first.from,to:first.to,ref:first.ref}],reason:'exact numerical triangle from inactive source; two positive peers share owner'};
+ function read(row){const raw=Buffer.from(JSON.stringify({...manifest,displayBorrowedNativeTriangleFills:[row]}));return readGlobeFaces(f=>f===worldFaceRoot+'manifest.json'?raw:blobs.get(f));}
+ assert.throws(()=>read({...review,sourceSha256:'0'.repeat(64)}),/Stale reviewed borrowed native triangle index/);
+ assert.throws(()=>read({...review,triangleIndex:triangleIndex===0?1:0}),/Mismatched reviewed borrowed native triangle/);
+ assert.throws(()=>read({...review,arcs:[{...review.arcs[0],sha256:'0'.repeat(64)},review.arcs[1]]}),/Stale reviewed borrowed native triangle arc/);
+ assert.throws(()=>read({...review,periods:[{...review.periods[0],to:d}]}),/Invalid reviewed borrowed native triangle period/);
+ const next=read(review);assert.deepEqual(next.owners,original.owners);assert.deepEqual(next.arcs,original.arcs);assert.deepEqual(facePeriods(next),periods);assert.deepEqual(next.feature(4,a).geometry,source.geometry);
+ assert.deepEqual(next.feature(2,a).canonicalGeometry,original.feature(2,a).geometry);assert.equal(next.feature(2,a).geometry.indices.length,original.feature(2,a).geometry.indices.length+3);
+ assert.deepEqual(next.feature(2,c).geometry,original.feature(2,c).geometry);assert.deepEqual(next.resolveDisplayFaceOwners(a),original.resolveFaceOwners(a));
+ const slots=[...periods].flatMap(([id,ps])=>ps.map(p=>({objectRef:{domain:'territorial',id},validFrom:p.from,validTo:p.to,geometryRef:p.ref}))),tiers=createFaceTiers(next,slots,null,{fineOnly:true});assert.ok(tiers({id:'A',asset:first.ref}).some(Boolean));
+ const shared=buildSharedFaceExperiment({data:next,dates:[a,c],maxBatchFaces:1}),paint=new Map([['A',{visible:true,color:'#123456'}],['B',{visible:true,color:'#abcdef'}]]),added=shared.catalog.groups.findIndex(g=>g.keys[0].endsWith(next.feature(2,a).meshContentSha256)),base=shared.catalog.groups.findIndex(g=>g.keys[0].endsWith(next.feature(2,c).meshContentSha256));
+ assert(added>=0&&base>=0&&added!==base);assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,a,paint)[added].pickOwners,[['A']]);assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,c,paint)[added].pickOwners,[[]]);assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,c,paint)[base].pickOwners,[['A']]);
+});
