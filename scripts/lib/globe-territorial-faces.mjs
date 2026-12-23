@@ -123,11 +123,11 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
   }
   // Reviewed mesh-only normalization for a physically zero-width retrace.
   // Canonical arc bytes, references, source faces and ownership are retained.
-  const meshRepairs=new Map(),meshArcs=new Map();
+  const meshRepairs=new Map(),meshArcs=new Map(),meshClosedArcs=new Set();
   const equalPoint=(a,b)=>a?.length===2&&b?.length===2&&a[0]===b[0]&&a[1]===b[1];
   for(const review of manifest.displayMeshRepairs??[]){
-    const {face,sourceSha256,ownerHistorySha256,arcs:edits,collapsed,reason}=review;
-    if(meshRepairs.has(face)||!owners.has(face)||!reason||typeof collapsed!=='boolean'||!Array.isArray(edits)||!edits.length||
+    const {face,sourceSha256,ownerHistorySha256,arcs:edits,collapsed,reason,closedRings=[]}=review;
+    if(meshRepairs.has(face)||!owners.has(face)||!reason||typeof collapsed!=='boolean'||!Array.isArray(edits)||!edits.length||!Array.isArray(closedRings)||new Set(closedRings).size!==closedRings.length||
        sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||sides.get(face).some(id=>alternates.has(id)))throw Error('Stale reviewed display mesh face '+face);
     // Every triplet is checked against the immutable original path. Remove
     // the union of reviewed interior indices once, including adjacent tips.
@@ -145,13 +145,24 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
       const path=arcPath(id),normalized=path.filter((_,i)=>!indices.has(i));
       if(meshArcs.has(id)&&JSON.stringify(meshArcs.get(id))!==JSON.stringify(normalized))throw Error('Conflicting reviewed display mesh arc '+id);
       meshArcs.set(id,normalized);
+      // A reviewed closed arc may represent a zero-width microface or hole.
+      // The normalized ring must be exactly A,A or A,B,A, never a real polygon.
+      if(closedRings.includes(id)){
+        const closed=q=>q.length>=2&&JSON.stringify(q[0].raw)===JSON.stringify(q.at(-1).raw);
+        if(!closed(path)||!closed(normalized)||normalized.length>3)throw Error('Nonempty reviewed closed mesh ring '+id);
+        meshClosedArcs.add(id);
+      }
     }
+    if(closedRings.some(id=>!edited.has(id)))throw Error('Unreviewed closed mesh ring '+face);
     const actual=sha(JSON.stringify(sides.get(face).map(id=>{const arc=arcs.get(id);return [arc.left===face,arc.data];})));
     if(actual!==sourceSha256)throw Error('Stale reviewed display mesh face hash '+face);
     meshRepairs.set(face,review);
   }
-  for(const [id] of meshArcs){const arc=arcs.get(id);for(const face of [arc.left,arc.right])if(face&&
-    !meshRepairs.get(face)?.arcs.some(edit=>edit.id===id))throw Error('Unreviewed adjacent display mesh face '+face);}
+  for(const [id] of meshArcs){const arc=arcs.get(id);for(const face of [arc.left,arc.right])if(face){
+    const review=meshRepairs.get(face);
+    if(!review?.arcs.some(edit=>edit.id===id))throw Error('Unreviewed adjacent display mesh face '+face);
+    if(meshClosedArcs.has(id)!==Boolean(review.closedRings?.includes(id)))throw Error('Conflicting reviewed closed mesh ring '+id);
+  }}
   function feature(face,day){
     const ids=sides.get(face);
     if(!ids)throw Error('Missing territorial face '+face);
@@ -164,7 +175,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     }))),id=manifest.parent+'/face/'+face;
     let geometry,canonicalGeometry;
     const review=meshRepairs.get(face),meshContentSha256=review?sha(JSON.stringify([contentSha256,review])):contentSha256;
-    const paths=(display=false)=>ids.map(id=>{const path=display?(meshArcs.get(id)??arcPath(id,day)):arcPath(id,day);return arcs.get(id).left===face?path:path.slice().reverse();});
+    const paths=(display=false)=>ids.filter(id=>!display||!meshClosedArcs.has(id)).map(id=>{const path=display?(meshArcs.get(id)??arcPath(id,day)):arcPath(id,day);return arcs.get(id).left===face?path:path.slice().reverse();});
     const value={id,asset:{id,version:contentSha256,contentSha256},meshContentSha256,displayMeshCollapsed:review?.collapsed===true,
       get canonicalGeometry(){return canonicalGeometry??=triangulateFace(paths(),face);},
       get geometry(){
@@ -173,6 +184,10 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
         if(contentSha256!==review.sourceSha256)throw Error('Stale reviewed mesh variant '+face);
         const rendered=paths(true);
         if(review.collapsed){
+          if(!rendered.length){
+            if(!review.closedRings?.length||ids.some(id=>!meshClosedArcs.has(id)))throw Error('Unreviewed empty closed mesh face '+face);
+            return geometry={vertices:Float64Array.from(meshArcs.get(review.closedRings[0])[0].xy),indices:new Uint32Array()};
+          }
           // Only an explicitly reviewed pair of exact opposite segments may collapse.
           if(rendered.length!==2||rendered.some(p=>p.length!==2)||!equalPoint(rendered[0][0].xy,rendered[1][1].xy)||
              !equalPoint(rendered[0][1].xy,rendered[1][0].xy))throw Error('Nonempty reviewed collapsed mesh '+face);

@@ -1047,3 +1047,29 @@ test('reviewed multiple tips on one arc validate immutable neighbors and normali
   const shared=buildSharedFaceExperiment({data,dates:[day]});assert.ok(shared.assets.size>0);assert.equal(shared.catalog.frames.length,1);
   assert.deepEqual(data.resolveEntityFaces('A',day),[1]);assert.deepEqual(data.resolveEntityFaces('B',day),[2]);
 });
+
+test('explicit reviewed one-arc closed zero-width microface removes its hole and owner mesh together',async()=>{
+  const {readGlobeFaces,createFaceTiers,worldFaceRoot}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
+  const {buildSharedFaceExperiment,prepareSharedFaceFill}=await import('../../../scripts/lib/globe-shared-face-experiment.mjs');
+  const day='1945-01-01',to='1945-12-31',a=[1,1],b=[2,1+1e-15],tip=[3,1];
+  const blobs=fixtureFaces([[1,day,to,'["A"]'],[2,day,to,'["B"]']],[[1,0,[[0,0],[4,0],[4,4],[0,4],[0,0]]],[1,2,[a,b,tip,a]]]);
+  const original=readGlobeFaces(f=>blobs.get(f)),manifest=JSON.parse(blobs.get(worldFaceRoot+'manifest.json'));
+  const periods=facePeriods(original),oldMeshes=[1,2].map(face=>original.feature(face,day).geometry);
+  const edit={id:2,previous:b,tip,next:a};
+  const approval=[1,2].map(face=>({face,sourceSha256:original.feature(face,day).asset.contentSha256,
+    ownerHistorySha256:fixtureHash(JSON.stringify(original.owners.get(face))),arcs:[edit],closedRings:[2],collapsed:face===2,reason:'reviewed zero-width closed microface'}));
+  function read(review){const raw=Buffer.from(JSON.stringify({...manifest,displayMeshRepairs:review}));return readGlobeFaces(f=>f===worldFaceRoot+'manifest.json'?raw:blobs.get(f));}
+  assert.throws(()=>read([approval[0],{...approval[1],closedRings:[]}]),/Conflicting reviewed closed mesh ring/);
+  assert.throws(()=>read([{...approval[0],closedRings:[2,2]},approval[1]]),/Stale reviewed display mesh face/);
+  assert.throws(()=>read([{...approval[0],closedRings:[1]},approval[1]]),/Unreviewed closed mesh ring/);
+  const data=read(approval);assert.deepEqual(data.owners,original.owners);assert.deepEqual(data.arcs,original.arcs);assert.deepEqual(facePeriods(data),periods);
+  for(const face of [1,2])assert.deepEqual(data.feature(face,day).canonicalGeometry,oldMeshes[face-1]);
+  assert.equal(data.feature(1,day).geometry.indices.length,6);assert.equal(data.feature(2,day).geometry.indices.length,0);
+  assert.ok(data.feature(2,day).displayMeshCollapsed);assert.deepEqual(data.resolveEntityFaces('B',day),[2]);
+  const slots=['A','B'].map(id=>({objectRef:{domain:'territorial',id},validFrom:day,validTo:to,geometryRef:periods.get(id)[0].ref}));
+  assert.ok(createFaceTiers(data,slots,null,{fineOnly:true})({id:'A',asset:slots[0].geometryRef}).some(Boolean));
+  const shared=buildSharedFaceExperiment({data,dates:[day],maxBatchFaces:1});const tiny=shared.catalog.groups.find(g=>g.keys[0].startsWith('2:'));
+  assert.deepEqual(tiny.chunks,[]);assert.ok(shared.assets.size>0);
+  const only=buildSharedFaceExperiment({data,dates:[day],ownerFilter:id=>id==='B'});assert.equal(only.assets.size,0);assert.deepEqual(only.catalog.frames[0].changes,[[0,['B']]]);
+});
