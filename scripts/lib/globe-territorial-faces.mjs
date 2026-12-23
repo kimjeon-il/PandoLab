@@ -163,22 +163,32 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     if(!review?.arcs.some(edit=>edit.id===id))throw Error('Unreviewed adjacent display mesh face '+face);
     if(meshClosedArcs.has(id)!==Boolean(review.closedRings?.includes(id)))throw Error('Conflicting reviewed closed mesh ring '+id);
   }}
+  const reviewedLoopFills=new Map();
   function feature(face,day){
     const ids=sides.get(face);
     if(!ids)throw Error('Missing territorial face '+face);
     const versions=ids.map(id=>alternates.get(id)?.find(v=>v.from<=day&&day<=v.to));
-    const key=face+':'+versions.map(v=>v?.from??'').join(',');
+    const fills=(reviewedLoopFills.get(face)??[]).filter(r=>r.periods.some(p=>p.from<=day&&p.to>=day));
+    const key=face+':'+versions.map(v=>v?.from??'').join(',')+(fills.length?':loop:'+fills.map(r=>r.key).join(','):'');
     if(features.has(key))return features.get(key);
     const contentSha256=sha(JSON.stringify(ids.map((id,i)=>{
       const arc=arcs.get(id);
       return [arc.left===face,versions[i]?.data??arc.data];
     }))),id=manifest.parent+'/face/'+face;
     let geometry,canonicalGeometry;
-    const review=meshRepairs.get(face),meshContentSha256=review?sha(JSON.stringify([contentSha256,review])):contentSha256;
+    const review=meshRepairs.get(face),baseMeshSha256=review?sha(JSON.stringify([contentSha256,review])):contentSha256,meshContentSha256=fills.length?sha(JSON.stringify([baseMeshSha256,...fills.map(r=>r.key)])):baseMeshSha256;
     const paths=(display=false)=>ids.filter(id=>!display||!meshClosedArcs.has(id)).map(id=>{const path=display?(meshArcs.get(id)??arcPath(id,day)):arcPath(id,day);return arcs.get(id).left===face?path:path.slice().reverse();});
     const value={id,asset:{id,version:contentSha256,contentSha256},meshContentSha256,displayMeshCollapsed:review?.collapsed===true,
       get canonicalGeometry(){return canonicalGeometry??=triangulateFace(paths(),face);},
       get geometry(){
+        if(fills.length){
+          if(review)throw Error('Conflicting reviewed loop fill and mesh repair '+face);
+          if(geometry)return geometry;
+          const base=this.canonicalGeometry,vertices=new Float64Array(base.vertices.length+fills.length*6),indices=new Uint32Array(base.indices.length+fills.length*3);
+          vertices.set(base.vertices);indices.set(base.indices);let v=base.vertices.length,i=base.indices.length;
+          for(const {triangle} of fills){vertices.set(triangle.vertices,v);for(const index of triangle.indices)indices[i++]=v/2+index;v+=triangle.vertices.length;}
+          return geometry={vertices,indices};
+        }
         if(!review)return this.canonicalGeometry;
         if(geometry)return geometry;
         if(contentSha256!==review.sourceSha256)throw Error('Stale reviewed mesh variant '+face);
@@ -298,6 +308,53 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     }
     ownerMeshInclusions.push({...row,owner:mapOwner?mapOwner(owner):owner,periods:checked});
   }
+  // Face zero is the topology's exterior/null sentinel, not an entity.
+  // Two exact static arcs can enclose a numerical zero-width hole there.
+  // Review each complete loop, derive its one triangle using the native
+  // triangulator, and append it to one existing adjacent display mesh
+  // only while both peers have the identical complete owner chain.
+  const seenLoopArcs=new Set(),displayMeshVolatileFaces=new Set();
+  for(const row of manifest.displayZeroWidthLoopFills??[]){
+    const {face,owner,arcs:reviewArcs,peers,periods,reason}=row;
+    if(!owner||!reason||!Array.isArray(reviewArcs)||reviewArcs.length!==2||
+       !Array.isArray(peers)||peers.length!==2||!Array.isArray(periods)||!periods.length||
+       new Set(reviewArcs.map(a=>a.id)).size!==2||!owners.has(face)||meshRepairs.has(face))
+      throw Error('Invalid reviewed zero-width loop fill '+face);
+    const actual=reviewArcs.map(({id,sha256})=>{
+      const a=arcs.get(id);
+      if(!a||Boolean(a.left)===Boolean(a.right)||alternates.has(id)||seenLoopArcs.has(id)||sha(JSON.stringify(a.data))!==sha256)
+        throw Error('Stale reviewed zero-width loop arc '+id);
+      return a;
+    });
+    const peerIds=new Set(actual.map(a=>a.left||a.right));
+    if(peerIds.size!==2||!peerIds.has(face)||new Set(peers.map(p=>p.face)).size!==2||
+       peers.some(p=>!peerIds.has(p.face)||!owners.has(p.face)||sha(JSON.stringify(owners.get(p.face)))!==p.ownerHistorySha256))
+      throw Error('Stale reviewed zero-width loop peers '+face);
+    const paths=reviewArcs.map(({id},i)=>{const p=arcPath(id,periods[0].from);return actual[i].left===0?p:p.slice().reverse();});
+    if(paths.reduce((n,p)=>n+p.length,0)!==5||!paths.some(p=>p.length===2)||!paths.some(p=>p.length===3)||
+       !equalPoint(paths[0][0].xy,paths[1].at(-1).xy)||!equalPoint(paths[1][0].xy,paths[0].at(-1).xy))
+      throw Error('Incomplete reviewed zero-width loop '+face);
+    const triangle=triangulateFace(paths,0),{vertices:v,indices:t}=triangle;
+    if(t.length!==3||v.length!==6)throw Error('Nontriangular reviewed zero-width loop '+face);
+    const [a,b,c]=Array.from(t,i=>i*2),area=Math.abs((v[b]-v[a])*(v[c+1]-v[a+1])-(v[b+1]-v[a+1])*(v[c]-v[a]))/2*111195**2;
+    if(!Number.isFinite(area)||area>0.01)throw Error('Positive-area reviewed zero-width loop '+face);
+    const ordered=[...periods].sort((a,b)=>a.from.localeCompare(b.from));
+    for(const [i,{from,to,ref}] of ordered.entries()){
+      const invalid=()=>{throw Error('Invalid reviewed zero-width loop period '+face+' '+from);};
+      if(!from||!to||from>to||!ref?.id||ref.version!==1||i&&ordered[i-1].to>=from)invalid();
+      const dates=new Set([from,to]);for(const p of peers)for(const h of owners.get(p.face)){
+        if(h.from>=from&&h.from<=to)dates.add(h.from);
+        if(h.to>=from&&h.to<to)dates.add(followingDay(h.to));
+      }
+      const chain=ownerAt(face,from);
+      for(const day of dates)if(chain.length!==1||chain.at(-1)!==owner||peers.some(p=>JSON.stringify(ownerAt(p.face,day))!==JSON.stringify(chain)||
+        feature(p.face,day).asset.contentSha256!==p.sourceSha256))invalid();
+    }
+    reviewArcs.forEach(a=>seenLoopArcs.add(a.id));
+    const key=sha(JSON.stringify(row)),fills=reviewedLoopFills.get(face)??[];
+    fills.push({key,triangle,periods:ordered,owner:mapOwner?mapOwner(owner):owner});reviewedLoopFills.set(face,fills);
+    displayMeshVolatileFaces.add(face);
+  }
   function resolveDisplayFaceOwners(day,result=resolveFaceOwners(day)){
 
     for(const row of ownerMeshExclusions)if(row.periods.some(p=>p.from<=day&&p.to>=day)){
@@ -324,7 +381,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     for(const history of owners.values())for(const row of history)row.ids=row.ids.map(mapOwner);
   }
   return {arcRevision,shared,decisions,outlineRepairs:manifest.outlineRepairs,displayCoalescences:(manifest.displayCoalescences??[]).map(row=>mapOwner?{...row,owner:mapOwner(row.owner)}:row),caspian:manifest.caspian,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
-    topology,resolveFaceOwners,resolveDisplayFaceOwners,ownerMeshExclusions,ownerMeshInclusions,resolveEntityFaces,releaseMeshSources(){features.clear();previous=undefined;}};
+    topology,resolveFaceOwners,resolveDisplayFaceOwners,ownerMeshExclusions,ownerMeshInclusions,displayMeshVolatileFaces,reviewedLoopFills,resolveEntityFaces,releaseMeshSources(){features.clear();previous=undefined;}};
 }
 
 // Historical catalog slots still carry the public geometry reference used
@@ -353,6 +410,12 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
       for(const [i,side] of [left,right].entries())if(sha(JSON.stringify(outline({faces:active[i].faces,day:side.from}).geometry))!==side.contentSha256)stale();
       selected=active[approval.preferred==='left'?0:1];day=approval[approval.preferred].from;
     }
+    for(const face of selected.faces)for(const fill of data.reviewedLoopFills?.get(face)??[]){
+      if(fill.owner!==objectRef.id)continue;
+      const overlapping=fill.periods.filter(p=>p.from<=to&&p.to>=from);
+      if(overlapping.length&&(!overlapping.some(p=>p.from===from&&p.to===to&&p.ref.id===geometryRef.id&&p.ref.version===geometryRef.version)))
+        throw Error('Stale reviewed zero-width loop binding '+key+' '+from);
+    }
     const excluded=[];
     for(const review of data.ownerMeshExclusions??[]){
       if(review.owner!==objectRef.id)continue;
@@ -374,10 +437,11 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
     const changed=excluded.length||included.length;
     const displayMeshFaces=included.length?[...selected.faces.filter(face=>!excluded.includes(face)),...included].sort((a,b)=>a-b):excluded.length?selected.faces.filter(face=>!excluded.includes(face)):selected.faces;
     if(!displayMeshFaces.length)throw Error('Empty reviewed display owner mesh '+key);
+    const loopSignature=selected.faces.flatMap(face=>(data.reviewedLoopFills?.get(face)??[]).filter(fill=>fill.periods.some(p=>p.from<=day&&p.to>=day)).map(fill=>fill.key)).join(',');
     const previous=lookup.get(key);
-    if(previous&&JSON.stringify(previous.displayMeshFaces??previous.faces)!==JSON.stringify(displayMeshFaces))
+    if(previous&&(JSON.stringify(previous.displayMeshFaces??previous.faces)!==JSON.stringify(displayMeshFaces)||(previous.loopSignature??'')!==loopSignature))
       throw Error('Conflicting reviewed display owner mesh binding '+key);
-    lookup.set(key,{faces:selected.faces,day,...(changed?{displayMeshFaces}:{})});
+    lookup.set(key,{faces:selected.faces,day,...(changed?{displayMeshFaces}:{}),...(loopSignature?{loopSignature}:{})});
   }
   const resolve=(id,asset)=>lookup.get(globeTerritoryKey(id,asset));
   function boundary(id,asset){

@@ -17,7 +17,7 @@ export function buildSharedFaceExperiment({data,dates,ownerFilter,maxBatchFaces=
  if(!Number.isInteger(maxBatchFaces)||maxBatchFaces<1||maxBatchFaces>65535)throw Error('Invalid local slot budget');
  if(!Array.isArray(dates)||!dates.length||dates.some((d,i)=>!/^\d{4}-\d{2}-\d{2}$/.test(d)||i>0&&dates[i-1]>=d))throw Error('Invalid sampled dates');
  const unique=new Map(),deltas=[];let previous=new Map();
- const fixedFaces=new Map(),volatileFaces=new Set();
+ const fixedFaces=new Map(),volatileFaces=new Set(data.displayMeshVolatileFaces??[]);
  for(const id of data.alternates.keys()){const arc=data.arcs.get(id);if(arc){volatileFaces.add(arc.left);volatileFaces.add(arc.right);}}
  for(const day of dates){
   const visible=new Map();

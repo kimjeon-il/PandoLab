@@ -1141,3 +1141,36 @@ test('reviewed enclosed microface inclusion restores only the approved display o
   assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,a,paints)[group].pickOwners,[['P','A']]);
   assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,c,paints)[group].pickOwners,[['P']]);
 });
+test('reviewed static face-zero loop adds an exact dated display triangle without a new owner or canonical geometry',async()=>{
+  const {readGlobeFaces,createFaceTiers,worldFaceRoot}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
+  const {buildSharedFaceExperiment}=await import('../../../scripts/lib/globe-shared-face-experiment.mjs');
+  const {resolveSharedFaceExperimentFrame}=await import('../../../src/rendering/globe-shared-face-experiment.js');
+  const a='1945-01-01',b='1945-06-30',c='1945-07-01',d='1945-12-31';
+  const L=[1,1],M=[2,1+1e-15],R=[3,1],paths=[[0,1,[L,R]],[2,0,[L,M,R]],[1,0,[L,[1,0],[3,0],R]],[2,0,[R,[3,2],[1,2],L]]];
+  const records=[[1,a,d,'["A"]'],[2,a,b,'["A"]'],[2,c,d,'["B"]']],blobs=fixtureFaces(records,paths),original=readGlobeFaces(f=>blobs.get(f)),manifest=JSON.parse(blobs.get(worldFaceRoot+'manifest.json')),periods=facePeriods(original),first=periods.get('A')[0];
+  const review={owner:'A',face:2,arcs:[1,2].map(id=>({id,sha256:fixtureHash(JSON.stringify(original.arcs.get(id).data))})),peers:[1,2].map(face=>({face,sourceSha256:original.feature(face,a).asset.contentSha256,ownerHistorySha256:fixtureHash(JSON.stringify(original.owners.get(face)))})),periods:[{from:first.from,to:first.to,ref:first.ref}],reason:'reviewed complete numerical face-zero loop between same owner peers'};
+  function read(loop){const raw=Buffer.from(JSON.stringify({...manifest,displayZeroWidthLoopFills:[loop]}));return readGlobeFaces(f=>f===worldFaceRoot+'manifest.json'?raw:blobs.get(f));}
+  assert.throws(()=>read({...review,arcs:[{...review.arcs[0],sha256:'0'.repeat(64)},review.arcs[1]]}),/Stale reviewed zero-width loop arc/);
+  assert.throws(()=>read({...review,periods:[{...review.periods[0],to:d}]}),/Invalid reviewed zero-width loop period/);
+  const thickPaths=structuredClone(paths);thickPaths[1][2][1]=[2,1.1];const thick=fixtureFaces(records,thickPaths),thickData=readGlobeFaces(f=>thick.get(f)),thickManifest=JSON.parse(thick.get(worldFaceRoot+'manifest.json')),
+    thickReview={...review,arcs:[1,2].map(id=>({id,sha256:fixtureHash(JSON.stringify(thickData.arcs.get(id).data))})),peers:[1,2].map(face=>({face,sourceSha256:thickData.feature(face,a).asset.contentSha256,ownerHistorySha256:fixtureHash(JSON.stringify(thickData.owners.get(face)))}))};
+  assert.throws(()=>readGlobeFaces(f=>f===worldFaceRoot+'manifest.json'?Buffer.from(JSON.stringify({...thickManifest,displayZeroWidthLoopFills:[thickReview]})):thick.get(f)),/Positive-area reviewed zero-width loop/);
+  const data=read(review);assert.deepEqual(data.owners,original.owners);assert.deepEqual(data.arcs,original.arcs);assert.deepEqual(facePeriods(data),periods);
+  assert.equal(data.feature(2,a).asset.contentSha256,original.feature(2,a).asset.contentSha256);
+  assert.deepEqual(data.feature(2,a).canonicalGeometry,original.feature(2,a).geometry);
+  assert.equal(data.feature(2,a).geometry.indices.length,original.feature(2,a).geometry.indices.length+3);
+  assert.notEqual(data.feature(2,a).meshContentSha256,original.feature(2,a).meshContentSha256);
+  assert.deepEqual(data.feature(2,c).geometry,original.feature(2,c).geometry);
+  assert.equal(data.feature(2,c).meshContentSha256,original.feature(2,c).meshContentSha256);
+  assert.deepEqual(data.resolveDisplayFaceOwners(a),original.resolveFaceOwners(a));assert.deepEqual(data.resolveDisplayFaceOwners(c),original.resolveFaceOwners(c));assert(!data.owners.has(0));
+  const slots=[...periods].flatMap(([id,ps])=>ps.map(p=>({objectRef:{domain:'territorial',id},validFrom:p.from,validTo:p.to,geometryRef:p.ref})));
+  const tiers=createFaceTiers(data,slots,null,{fineOnly:true});assert.ok(tiers({id:'A',asset:first.ref}).some(Boolean));
+  assert.throws(()=>createFaceTiers(data,slots.map(r=>r.objectRef.id==='A'&&r.validFrom===a?{...r,validFrom:'1945-01-02'}:r)),/Stale reviewed zero-width loop binding/);
+  const shared=buildSharedFaceExperiment({data,dates:[a,c],maxBatchFaces:1}),variants=shared.catalog.groups.map((g,i)=>({g,i})).filter(({g})=>g.keys[0].startsWith('2:'));
+  assert.equal(variants.length,2);const paints=new Map([['A',{visible:true,color:'#ff0000'}],['B',{visible:true,color:'#00ff00'}]]);
+  const fa=resolveSharedFaceExperimentFrame(shared.catalog,a,paints),fc=resolveSharedFaceExperimentFrame(shared.catalog,c,paints);
+  const added=variants.find(({g})=>g.keys[0].endsWith(data.feature(2,a).meshContentSha256)),base=variants.find(({g})=>g.keys[0].endsWith(data.feature(2,c).meshContentSha256));
+  assert.deepEqual(fa[added.i].pickOwners,[['A']]);assert.deepEqual(fc[added.i].pickOwners,[[]]);
+  assert.deepEqual(fc[base.i].pickOwners,[['B']]);assert.deepEqual(fa[base.i].pickOwners,[[]]);
+});
