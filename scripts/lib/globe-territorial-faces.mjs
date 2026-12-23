@@ -2,7 +2,8 @@ import {decodeFaceTopology} from './globe-face-topology.mjs';
 import {createFaceOutlines} from './globe-face-outlines.mjs';
 import {facePeriods,startDay} from './globe-face-periods.mjs';
 import {createHash} from 'node:crypto';
-import {refineFaceMesh,triangulateFace} from './globe-face-triangulation.mjs';
+import {triangulateFace} from './globe-face-triangulation.mjs';
+import {refineReviewedFaceMesh} from './globe-face-refined-review.mjs';
 import {combineGlobeCountryMeshes} from './globe-packet-geometry.mjs';
 import {GLOBE_LODS,GLOBE_FINE_LOD} from '../../src/rendering/globe-lod.js';
 import {decodeGlobeMesh,globeTerritoryKey} from '../../src/rendering/globe-mesh.js';
@@ -163,6 +164,19 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     if(!review?.arcs.some(edit=>edit.id===id))throw Error('Unreviewed adjacent display mesh face '+face);
     if(meshClosedArcs.has(id)!==Boolean(review.closedRings?.includes(id)))throw Error('Conflicting reviewed closed mesh ring '+id);
   }}
+  const refinedDiagonalReviews=new Map();
+  for(const review of manifest.displayRefinedDiagonalRepairs??[]){
+    const {face,ownerHistorySha256,sourceSha256,meshSourceSha256,reason,levels}=review;
+    if(refinedDiagonalReviews.has(face)||!owners.has(face)||!reason||
+      sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||
+      sides.get(face).some(id=>alternates.has(id))||!Array.isArray(levels)||levels.length!==GLOBE_LODS.length||
+      GLOBE_LODS.some(lod=>levels.filter(r=>r.lod===lod.id&&r.maxEdgeDegrees===lod.maxEdgeDegrees).length!==1)||
+      levels.some(r=>!Array.isArray(r.edits)||!r.edits.length||![r.preimage,r.postimage].every(h=>/^[0-9a-f]{64}$/.test(h))))
+      throw Error('Stale reviewed refined diagonal face '+face);
+    if(sha(JSON.stringify(sides.get(face).map(id=>{const arc=arcs.get(id);return [arc.left===face,arc.data];})))!==sourceSha256||
+      typeof meshSourceSha256!=='string')throw Error('Stale reviewed refined diagonal source '+face);
+    refinedDiagonalReviews.set(face,review);
+  }
   const reviewedLoopFills=new Map();
   function feature(face,day){
     const ids=sides.get(face);
@@ -176,9 +190,13 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
       return [arc.left===face,versions[i]?.data??arc.data];
     }))),id=manifest.parent+'/face/'+face;
     let geometry,canonicalGeometry;
-    const review=meshRepairs.get(face),baseMeshSha256=review?sha(JSON.stringify([contentSha256,review])):contentSha256,meshContentSha256=fills.length?sha(JSON.stringify([baseMeshSha256,...fills.map(r=>r.key)])):baseMeshSha256;
+    const review=meshRepairs.get(face),baseMeshSha256=review?sha(JSON.stringify([contentSha256,review])):contentSha256,meshSourceSha256=fills.length?sha(JSON.stringify([baseMeshSha256,...fills.map(r=>r.key)])):baseMeshSha256;
+    const refinedDiagonalReview=refinedDiagonalReviews.get(face);
+    if(refinedDiagonalReview&&(refinedDiagonalReview.meshSourceSha256!==meshSourceSha256||refinedDiagonalReview.sourceSha256!==contentSha256))
+      throw Error('Stale reviewed refined source mesh '+face+' '+day);
+    const meshContentSha256=refinedDiagonalReview?sha(JSON.stringify([meshSourceSha256,refinedDiagonalReview])):meshSourceSha256;
     const paths=(display=false)=>ids.filter(id=>!display||!meshClosedArcs.has(id)).map(id=>{const path=display?(meshArcs.get(id)??arcPath(id,day)):arcPath(id,day);return arcs.get(id).left===face?path:path.slice().reverse();});
-    const value={id,asset:{id,version:contentSha256,contentSha256},meshContentSha256,displayMeshCollapsed:review?.collapsed===true,
+    const value={id,asset:{id,version:contentSha256,contentSha256},meshContentSha256,...(refinedDiagonalReview?{refinedDiagonalReview}:{}),displayMeshCollapsed:review?.collapsed===true,
       get canonicalGeometry(){return canonicalGeometry??=triangulateFace(paths(),face);},
       get geometry(){
         if(fills.length){
@@ -214,8 +232,8 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     const rows=selected.map(id=>feature(id,day));
     if(previous?.rows.length===rows.length&&rows.every((row,i)=>row===previous.rows[i])&&
        previous.output.packets.every(packet=>packet.byteLength))return previous.output;
-    const packets=GLOBE_LODS.map(({maxEdgeDegrees})=>combineGlobeCountryMeshes(
-      rows.map(({id,asset,geometry})=>({id,geometry:asset,...refineFaceMesh(geometry,maxEdgeDegrees)}))
+    const packets=GLOBE_LODS.map(lod=>combineGlobeCountryMeshes(
+      rows.map(source=>({id:source.id,geometry:source.asset,...refineReviewedFaceMesh(source,lod)}))
     ).buffer);
     const histories=selected.map(face=>owners.get(face));
     const output={packets,histories,faces:selected,collapsedByLod:packets.map(packet=>collapsedFaces(packet,selected))};
@@ -687,7 +705,7 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
           if(old)meshes=[old[GLOBE_FINE_LOD]];
         }
         if(!meshes){
-          meshes=levels.map(lod=>refineFaceMesh(source.geometry,lod.maxEdgeDegrees));
+          meshes=levels.map(lod=>refineReviewedFaceMesh(source,lod));
           reuse?.put('face-mesh',key,meshes);
         }
         cache.set(source,meshes);

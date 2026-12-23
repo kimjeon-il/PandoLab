@@ -1,7 +1,7 @@
 import {temporalMonthEnd} from '../../src/document/temporal.js';
 import {describeSharedFaceChunks} from '../../src/rendering/globe-shared-face-experiment.js';
 import {GLOBE_LODS,GLOBE_LOD_VERSION,validateGlobeLodChunks} from '../../src/rendering/globe-lod.js';
-import {refineFaceMesh} from './globe-face-triangulation.mjs';
+import {refineReviewedFaceMesh} from './globe-face-refined-review.mjs';
 import {combineGlobeCountryMeshes} from './globe-packet-geometry.mjs';
 import {createGlobeMeshWriter} from './globe-mesh-writer.mjs';
 
@@ -53,7 +53,7 @@ export function buildSharedFaceExperiment({data,dates,ownerFilter,maxBatchFaces=
    const empty=part.filter(({source})=>source.geometry.indices.length===0);
    if(empty.some(({source})=>source.displayMeshCollapsed!==true))throw Error('Unreviewed empty shared face mesh');
    if(empty.length<part.length)for(const lod of GLOBE_LODS){
-    const packet=combineGlobeCountryMeshes(part.map(({source})=>({id:source.id,geometry:source.asset,...refineFaceMesh(source.geometry,lod.maxEdgeDegrees)})));
+    const packet=combineGlobeCountryMeshes(part.map(({source})=>({id:source.id,geometry:source.asset,...refineReviewedFaceMesh(source,lod)})));
     chunks.push(...writer.emitMeshChunks(packet.buffer,'experiment/shared-faces/',lod));
    }
    groups.push({cell,offset,keys,chunks});offset+=keys.length;
