@@ -380,6 +380,129 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     fills.push({key,triangle,periods:ordered,owner:mapOwner?mapOwner(owner):owner});reviewedLoopFills.set(face,fills);
     displayMeshVolatileFaces.add(face);
   }
+  // An inactive source-edition numerical triangle may be exactly the
+  // missing display wedge between two later, explicitly matched source
+  // boundary segments. No new point, face, or canonical owner is created.
+  // Its display owner chain may omit a parent already covering the wedge.
+  const equivalentOwnerMeshInclusions=[],sharedTriangleTransfers=new Map(),sharedFeatureCache=new Map();
+  function mergedRanges(rows){
+    const out=[];
+    for(const {from,to} of [...rows].sort((a,b)=>a.from.localeCompare(b.from))){
+      if(!from||!to||from>to)throw Error('Invalid reviewed equivalent microface range');
+      const last=out.at(-1);
+      if(last&&from<=last.to)throw Error('Overlapping reviewed equivalent microface range');
+      if(last&&followingDay(last.to)===from)last.to=to;else out.push({from,to});
+    }
+    return out;
+  }
+  const rangeEqual=(a,b)=>JSON.stringify(mergedRanges(a))===JSON.stringify(mergedRanges(b));
+  for(const row of manifest.displayEquivalentMicrofaceInclusions??[]){
+    const {face,sourceSha256,ownerHistorySha256,points,editions,periods,bindings,reason,transfers=[]}=row;
+    if(!reason||!owners.has(face)||!Array.isArray(points)||points.length!==3||
+       points.some(p=>!Array.isArray(p)||p.length!==2||p.some(x=>!Number.isFinite(x)))||
+       new Set(points.map(p=>JSON.stringify(p))).size!==3||
+       !Array.isArray(editions)||!editions.length||!Array.isArray(periods)||!periods.length||
+       !Array.isArray(bindings)||!bindings.length||!Array.isArray(transfers)||transfers.length>1||sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||
+       sides.get(face).some(id=>alternates.has(id))||meshRepairs.has(face)||reviewedLoopFills.has(face)||
+       ownerMeshExclusions.some(r=>r.face===face)||ownerMeshInclusions.some(r=>r.face===face)||
+       equivalentOwnerMeshInclusions.some(r=>r.face===face))
+      throw Error('Stale reviewed equivalent microface '+face);
+    const source=feature(face,periods[0].from),{vertices:v,indices:t}=source.canonicalGeometry;
+    if(source.asset.contentSha256!==sourceSha256||t.length!==3||v.length!==6||source.geometry.indices.length!==3||
+       points.some(p=>![0,2,4].some(i=>v[i]===p[0]&&v[i+1]===p[1])))
+      throw Error('Stale reviewed equivalent microface triangle '+face);
+    const [a,b,c]=Array.from(t,i=>i*2),area=Math.abs((v[b]-v[a])*(v[c+1]-v[a+1])-(v[b+1]-v[a+1])*(v[c]-v[a]))/2*111195**2;
+    if(!Number.isFinite(area)||area>0.01)throw Error('Positive-area reviewed equivalent microface '+face);
+    const sortedEditions=[...editions].sort((a,b)=>a.from.localeCompare(b.from)),sortedPeriods=[...periods].sort((a,b)=>a.from.localeCompare(b.from));
+    if(!rangeEqual(sortedEditions,sortedPeriods))throw Error('Incomplete reviewed equivalent microface editions '+face);
+    for(const e of sortedEditions){
+      if(!Array.isArray(e.arcs)||e.arcs.length!==2||new Set(e.arcs.map(a=>a.id)).size!==2||
+         !Array.isArray(e.positivePeers)||e.positivePeers.length!==2||new Set(e.positivePeers.map(p=>p.face)).size!==2||
+         !e.voidPeer||!owners.has(e.voidPeer.face)||e.voidPeer.face===face||
+         sha(JSON.stringify(owners.get(e.voidPeer.face)))!==e.voidPeer.ownerHistorySha256||
+         e.positivePeers.some(p=>!owners.has(p.face)||p.face===face||p.face===e.voidPeer.face||sha(JSON.stringify(owners.get(p.face)))!==p.ownerHistorySha256))
+        throw Error('Stale reviewed equivalent microface peers '+face);
+      for(const [i,r] of e.arcs.entries()){
+        const a=arcs.get(r.id);
+        if(!a||alternates.has(r.id)||sha(JSON.stringify(a.data))!==r.sha256||
+           ![a.left,a.right].includes(e.voidPeer.face)||
+           (a.left===e.voidPeer.face?a.right:a.left)!==e.positivePeers[i].face)
+          throw Error('Stale reviewed equivalent microface arc '+face);
+        const p=arcPath(r.id,e.from),x=points[1],y=points[i===0?0:2];
+        if(!p.slice(1).some((q,j)=>equalPoint(q.xy,x)&&equalPoint(p[j].xy,y)||equalPoint(q.xy,y)&&equalPoint(p[j].xy,x)))
+          throw Error('Mismatched reviewed equivalent microface segment '+face);
+      }
+    }
+    const transferPeriods=sortedPeriods.filter(p=>JSON.stringify(p.sharedChain??p.chain)!==JSON.stringify(p.chain));
+    if(!rangeEqual(transfers,transferPeriods))throw Error('Incomplete reviewed shared equivalent triangle transfer '+face);
+    const checkedTransfers=transfers.map(tr=>{
+      if(!owners.has(tr.face)||tr.face===face||!Number.isInteger(tr.triangleIndex)||tr.triangleIndex<0||
+         meshRepairs.has(tr.face)||reviewedLoopFills.has(tr.face)||sharedTriangleTransfers.has(tr.face)||
+         sides.get(tr.face).some(id=>alternates.has(id))||sha(JSON.stringify(owners.get(tr.face)))!==tr.ownerHistorySha256)
+        throw Error('Stale reviewed shared equivalent triangle source '+face);
+      const ft=feature(tr.face,tr.from),g=ft.canonicalGeometry,at=3*tr.triangleIndex;
+      if(ft.asset.contentSha256!==tr.sourceSha256||ft.geometry.indices.length!==g.indices.length||g.indices.length<=3||at+2>=g.indices.length)
+        throw Error('Stale reviewed shared equivalent triangle index '+face);
+      const pts=[0,1,2].map(i=>{const v=g.indices[at+i]*2;return [g.vertices[v],g.vertices[v+1]];});
+      if(new Set(pts.map(p=>JSON.stringify(p))).size!==3||pts.some(p=>!points.some(q=>equalPoint(p,q))))
+        throw Error('Mismatched reviewed shared equivalent triangle '+face);
+      return {...tr,key:sha(JSON.stringify(tr))};
+    });
+    const checked=[];
+    for(const p of sortedPeriods){
+      if(!Array.isArray(p.chain)||!p.chain.length||new Set(p.chain).size!==p.chain.length||p.sharedChain!==undefined&&(!Array.isArray(p.sharedChain)||!p.sharedChain.length||new Set(p.sharedChain).size!==p.sharedChain.length))
+        throw Error('Invalid reviewed equivalent microface chain '+face);
+      const dates=new Set([p.from,p.to]);
+      for(const h of owners.get(face)){if(h.from>=p.from&&h.from<=p.to)dates.add(h.from);if(h.to>=p.from&&h.to<p.to)dates.add(followingDay(h.to));}
+      for(const e of sortedEditions){
+        if(e.from>=p.from&&e.from<=p.to)dates.add(e.from);
+        for(const f of [...e.positivePeers,e.voidPeer])for(const h of owners.get(f.face)){
+          if(h.from>=p.from&&h.from<=p.to)dates.add(h.from);
+          if(h.to>=p.from&&h.to<p.to)dates.add(followingDay(h.to));
+        }
+      }
+      for(const tr of checkedTransfers){if(tr.from>=p.from&&tr.from<=p.to)dates.add(tr.from);if(tr.to>=p.from&&tr.to<p.to)dates.add(followingDay(tr.to));for(const h of owners.get(tr.face)){if(h.from>=p.from&&h.from<=p.to)dates.add(h.from);if(h.to>=p.from&&h.to<p.to)dates.add(followingDay(h.to));}}
+      let fullChain,voidChain;
+      for(const day of dates){
+        const e=sortedEditions.find(e=>e.from<=day&&e.to>=day);
+        if(!e)throw Error('Missing reviewed equivalent microface edition '+face);
+        const full=ownerAt(e.positivePeers[0].face,day),voidIds=ownerAt(e.voidPeer.face,day);
+        if(ownerAt(face,day).length||!full.length||voidIds.length>=full.length||
+           !voidIds.every((id,i)=>full[i]===id)||
+           JSON.stringify(full.slice(voidIds.length))!==JSON.stringify(p.chain)||
+           e.positivePeers.some(f=>JSON.stringify(ownerAt(f.face,day))!==JSON.stringify(full))||
+           fullChain&&JSON.stringify(fullChain)!==JSON.stringify(full)||voidChain&&JSON.stringify(voidChain)!==JSON.stringify(voidIds))
+          throw Error('Invalid reviewed equivalent microface ownership '+face+' '+day);
+        const tr=checkedTransfers.find(tr=>tr.from<=day&&tr.to>=day),sharedChain=p.sharedChain??p.chain;
+        if(tr){
+          if(tr.face!==e.voidPeer.face||voidIds.length!==1||feature(tr.face,day).asset.contentSha256!==tr.sourceSha256||
+             JSON.stringify(sharedChain)!==JSON.stringify(full))
+            throw Error('Invalid reviewed shared equivalent triangle transfer date '+face+' '+day);
+        }else if(JSON.stringify(sharedChain)!==JSON.stringify(p.chain))throw Error('Unreviewed shared equivalent triangle transfer '+face+' '+day);
+        fullChain=full;voidChain=voidIds;
+      }
+      checked.push({...p,chain:mapOwner?p.chain.map(mapOwner):p.chain,sharedChain:mapOwner?(p.sharedChain??p.chain).map(mapOwner):(p.sharedChain??p.chain),fullChain:mapOwner?fullChain.map(mapOwner):fullChain,voidChain:mapOwner?voidChain.map(mapOwner):voidChain});
+    }
+    const includedOwners=new Set(sortedPeriods.flatMap(p=>p.chain));
+    if(bindings.some(b=>!includedOwners.has(b.owner)||!b.ref?.id||b.ref.version!==1)||
+       [...includedOwners].some(id=>!rangeEqual(bindings.filter(b=>b.owner===id),sortedPeriods.filter(p=>p.chain.includes(id)))))
+      throw Error('Incomplete reviewed equivalent microface bindings '+face);
+    equivalentOwnerMeshInclusions.push({...row,editions:sortedEditions,periods:checked,bindings:bindings.map(b=>mapOwner?{...b,owner:mapOwner(b.owner)}:b)});
+    for(const tr of checkedTransfers){sharedTriangleTransfers.set(tr.face,tr);displayMeshVolatileFaces.add(tr.face);}
+  }
+  // The exact late parent triangle is moved only in shared rendering.
+  // Ordinary country packets preserve their established parent shape
+  // and logic, including bindings extending beyond the transfer dates.
+  function sharedFeature(face,day,base=feature(face,day)){
+    const tr=sharedTriangleTransfers.get(face);
+    if(!tr||day<tr.from||day>tr.to)return base;
+    const key=sha(JSON.stringify([base.meshContentSha256,tr.key]));
+    if(sharedFeatureCache.has(key))return sharedFeatureCache.get(key);
+    const g=base.geometry,at=3*tr.triangleIndex,indices=new Uint32Array(g.indices.length-3);
+    indices.set(g.indices.subarray(0,at));indices.set(g.indices.subarray(at+3),at);
+    const value={...base,meshContentSha256:key,geometry:{vertices:g.vertices,indices}};
+    sharedFeatureCache.set(key,value);return value;
+  }
   function resolveDisplayFaceOwners(day,result=resolveFaceOwners(day)){
 
     for(const row of ownerMeshExclusions)if(row.periods.some(p=>p.from<=day&&p.to>=day)){
@@ -400,13 +523,23 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
         throw Error('Stale reviewed display owner inclusion at '+day);
       result.set(row.face,[...period.chain]);
     }
+    for(const row of equivalentOwnerMeshInclusions){
+      const p=row.periods.find(p=>p.from<=day&&p.to>=day);
+      if(!p)continue;
+      const e=row.editions.find(e=>e.from<=day&&e.to>=day);
+      if(!e.positivePeers.every(n=>result.has(n.face))||p.voidChain.length&&!result.has(e.voidPeer.face))continue;
+      if(result.has(row.face)||e.positivePeers.some(n=>JSON.stringify(result.get(n.face))!==JSON.stringify(p.fullChain))||
+         JSON.stringify(result.get(e.voidPeer.face)??[])!==JSON.stringify(p.voidChain))
+        throw Error('Stale reviewed equivalent microface display ownership '+day);
+      result.set(row.face,[...p.sharedChain]);
+    }
     return result;
   }
   if(mapOwner){
     for(const history of owners.values())for(const row of history)row.ids=row.ids.map(mapOwner);
   }
   return {arcRevision,shared,decisions,outlineRepairs:manifest.outlineRepairs,displayCoalescences:(manifest.displayCoalescences??[]).map(row=>mapOwner?{...row,owner:mapOwner(row.owner)}:row),caspian:manifest.caspian,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
-    topology,resolveFaceOwners,resolveDisplayFaceOwners,ownerMeshExclusions,ownerMeshInclusions,displayMeshVolatileFaces,reviewedLoopFills,resolveEntityFaces,releaseMeshSources(){features.clear();previous=undefined;}};
+    topology,resolveFaceOwners,resolveDisplayFaceOwners,ownerMeshExclusions,ownerMeshInclusions,equivalentOwnerMeshInclusions,displayMeshVolatileFaces,reviewedLoopFills,resolveEntityFaces,sharedFeature,releaseMeshSources(){features.clear();sharedFeatureCache.clear();previous=undefined;}};
 }
 
 // Historical catalog slots still carry the public geometry reference used
@@ -457,6 +590,13 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
       if(!periods.length)continue;
       if(!periods.some(p=>p.from===from&&p.to===to)||selected.faces.includes(review.face))
         throw Error('Stale reviewed display owner mesh inclusion binding '+key+' '+from);
+      included.push(review.face);
+    }
+    for(const review of data.equivalentOwnerMeshInclusions??[]){
+      const periods=review.bindings.filter(p=>p.owner===objectRef.id&&p.ref.id===geometryRef.id&&p.ref.version===geometryRef.version);
+      if(!periods.length)continue;
+      if(!periods.some(p=>p.from===from&&p.to===to)||selected.faces.includes(review.face)||included.includes(review.face))
+        throw Error('Stale reviewed equivalent microface binding '+key+' '+from);
       included.push(review.face);
     }
     const changed=excluded.length||included.length;

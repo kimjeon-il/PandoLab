@@ -26,7 +26,7 @@ export function buildSharedFaceExperiment({data,dates,ownerFilter,maxBatchFaces=
   for(const [face,ids] of display){
    if(ownerFilter&&!ids.some(ownerFilter))continue;
    let row=fixedFaces.get(face);
-   if(!row){const source=data.feature(face,day);row={source,key:String(face)+':'+(source.meshContentSha256??source.asset.contentSha256)};if(!volatileFaces.has(face))fixedFaces.set(face,row);}
+   if(!row){const base=data.feature(face,day),source=data.sharedFeature?data.sharedFeature(face,day,base):base;row={source,key:String(face)+':'+(source.meshContentSha256??source.asset.contentSha256)};if(!volatileFaces.has(face))fixedFaces.set(face,row);}
    const {source,key}=row;
    if(!unique.has(key))unique.set(key,{key,source,cell:cellFor(source.geometry)});
    visible.set(key,[...ids]);

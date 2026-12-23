@@ -1222,3 +1222,41 @@ test('explicit reviewed root-only numerical microface suppresses dated display p
   const shared=buildSharedFaceExperiment({data,dates:[a,c],maxBatchFaces:1}),g=shared.catalog.groups.findIndex(g=>g.keys[0].startsWith('1:')),paints=new Map([['A',{visible:true,color:'#123456'}],['B',{visible:true,color:'#abcdef'}]]);
   assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,a,paints)[g].pickOwners,[[]]);assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,c,paints)[g].pickOwners,[['A']]);
 });
+test('reviewed equivalent inactive microface fills exact matching later boundary and drops already covered parent chain',async()=>{
+  const {readGlobeFaces,createFaceTiers,worldFaceRoot}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
+  const {buildSharedFaceExperiment}=await import('../../../scripts/lib/globe-shared-face-experiment.mjs');
+  const {resolveSharedFaceExperimentFrame}=await import('../../../src/rendering/globe-shared-face-experiment.js');
+  const a='1945-01-01',b='1945-06-30',c='1945-07-01',d='1945-12-31',prior='1944-01-01',priorEnd='1944-12-31';
+  const L=[1,1],B=[2,1],C=[1,1+1e-15];
+  const paths=[[1,0,[L,B,C,L]],[4,2,[L,B]],[4,3,[B,C]],[4,0,[C,[0,1+1e-15],L]],[2,0,[L,[1,0],[2,0],B]],[3,0,[B,[2,2],[1,2],C]]];
+  const owners=[[1,prior,priorEnd,'["H"]'],[2,a,d,'["P","A"]'],[3,a,d,'["P","A"]'],[4,prior,priorEnd,'["H"]'],[4,c,d,'["P"]']];
+  const blobs=fixtureFaces(owners,paths),original=readGlobeFaces(f=>blobs.get(f)),manifest=JSON.parse(blobs.get(worldFaceRoot+'manifest.json')),periods=facePeriods(original),child=periods.get('A')[0],[p1,p2]=periods.get('P');
+  const hash=f=>fixtureHash(JSON.stringify(original.owners.get(f))),review={face:1,sourceSha256:original.feature(1,a).asset.contentSha256,ownerHistorySha256:hash(1),points:[L,B,C],editions:[{from:a,to:d,arcs:[2,3].map(id=>({id,sha256:fixtureHash(JSON.stringify(original.arcs.get(id).data))})),positivePeers:[2,3].map(face=>({face,ownerHistorySha256:hash(face)})),voidPeer:{face:4,ownerHistorySha256:hash(4)}}],periods:[{from:a,to:b,chain:['P','A']},{from:c,to:d,chain:['A']}],bindings:[{owner:'A',from:child.from,to:child.to,ref:child.ref},{owner:'P',from:p1.from,to:p1.to,ref:p1.ref}],reason:'reviewed identical inactive numerical triangle with later two matching boundary segments and already-covered parent'};
+  function read(row){const raw=Buffer.from(JSON.stringify({...manifest,displayEquivalentMicrofaceInclusions:[row]}));return readGlobeFaces(f=>f===worldFaceRoot+'manifest.json'?raw:blobs.get(f));}
+  assert.throws(()=>read({...review,points:[L,B,[1.1,1]]}),/Stale reviewed equivalent microface triangle/);
+  assert.throws(()=>read({...review,editions:[{...review.editions[0],arcs:[{...review.editions[0].arcs[0],sha256:'0'.repeat(64)},review.editions[0].arcs[1]]}]}),/Stale reviewed equivalent microface arc/);
+  assert.throws(()=>read({...review,periods:[{from:a,to:d,chain:['P','A']}]}),/Invalid reviewed equivalent microface ownership/);
+  assert.throws(()=>read({...review,bindings:[review.bindings[0]]}),/Incomplete reviewed equivalent microface bindings/);
+  const data=read(review);assert.deepEqual(data.owners,original.owners);assert.deepEqual(data.arcs,original.arcs);assert.deepEqual(facePeriods(data),periods);assert.deepEqual(data.feature(1,a).geometry,original.feature(1,a).geometry);
+  assert(!data.resolveFaceOwners(a).has(1));assert.deepEqual(data.resolveDisplayFaceOwners(a).get(1),['P','A']);assert.deepEqual(data.resolveDisplayFaceOwners(c).get(1),['A']);assert.deepEqual(data.resolveDisplayFaceOwners(prior).get(1),['H']);
+  const slots=[...periods].flatMap(([id,ps])=>ps.map(p=>({objectRef:{domain:'territorial',id},validFrom:p.from,validTo:p.to,geometryRef:p.ref}))),tiers=createFaceTiers(data,slots,null,{fineOnly:true});
+  assert.deepEqual(tiers.resolve('A',child.ref).displayMeshFaces,[1,2,3]);assert.deepEqual(tiers.resolve('P',p1.ref).displayMeshFaces,[1,2,3]);assert.equal(tiers.resolve('P',p2.ref).displayMeshFaces,undefined);
+  assert.throws(()=>createFaceTiers(data,slots.map(r=>r.objectRef.id==='A'?{...r,validFrom:'1945-01-02'}:r)),/Stale reviewed equivalent microface binding/);
+  const shared=buildSharedFaceExperiment({data,dates:[prior,a,c],maxBatchFaces:1}),g=shared.catalog.groups.findIndex(g=>g.keys[0].startsWith('1:')),paints=new Map([['A',{visible:true,color:'#ff0000'}],['P',{visible:true,color:'#00ff00'}],['H',{visible:true,color:'#123456'}]]);
+  assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,prior,paints)[g].pickOwners,[['H']]);
+  assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,a,paints)[g].pickOwners,[['P','A']]);
+  assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,c,paints)[g].pickOwners,[['A']]);
+  const parentSource=original.feature(4,c),pg=parentSource.canonicalGeometry,key=pts=>pts.map(p=>JSON.stringify(p)).sort().join('|'),wanted=key([L,B,C]);
+  let triangleIndex=-1;for(let i=0;i<pg.indices.length;i+=3){const pts=[0,1,2].map(j=>{const at=pg.indices[i+j]*2;return [pg.vertices[at],pg.vertices[at+1]];});if(key(pts)===wanted)triangleIndex=i/3;}
+  assert(triangleIndex>=0&&pg.indices.length>3,'same native parent triangle must be present');
+  const transfer={face:4,from:c,to:d,triangleIndex,sourceSha256:parentSource.asset.contentSha256,ownerHistorySha256:hash(4)},transferReview={...review,periods:[review.periods[0],{...review.periods[1],sharedChain:['P','A']}],transfers:[transfer]};
+  const moved=read(transferReview);assert.deepEqual(moved.owners,original.owners);assert.deepEqual(moved.feature(4,c).geometry,parentSource.geometry);
+  assert.equal(moved.sharedFeature(4,c).geometry.indices.length,parentSource.geometry.indices.length-3);assert.deepEqual(moved.sharedFeature(4,prior).geometry,original.feature(4,prior).geometry);
+  assert.deepEqual(moved.resolveDisplayFaceOwners(c).get(1),['P','A']);assert.deepEqual(moved.resolveFaceOwners(c).get(4),['P']);
+  const movedTiers=createFaceTiers(moved,slots,null,{fineOnly:true});assert.equal(movedTiers.resolve('P',p2.ref).displayMeshFaces,undefined);
+  const movedShared=buildSharedFaceExperiment({data:moved,dates:[prior,a,c],maxBatchFaces:1}),movedSlot=movedShared.catalog.groups.findIndex(g=>g.keys[0].startsWith('1:')),movedParent=movedShared.catalog.groups.findIndex(g=>g.keys[0].endsWith(moved.sharedFeature(4,c).meshContentSha256));
+  assert(movedParent>=0);assert.deepEqual(resolveSharedFaceExperimentFrame(movedShared.catalog,c,paints)[movedSlot].pickOwners,[['P','A']]);
+  assert.deepEqual(resolveSharedFaceExperimentFrame(movedShared.catalog,c,paints)[movedParent].pickOwners,[['P']]);
+  assert.throws(()=>read({...transferReview,transfers:[{...transfer,triangleIndex:triangleIndex===0?1:0}]}),/Mismatched reviewed shared equivalent triangle/);
+});
