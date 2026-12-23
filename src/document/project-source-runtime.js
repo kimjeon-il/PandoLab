@@ -1,3 +1,4 @@
+import {builtinNormalizedRead} from '../data/builtin-country-identity.js';
 import { createBuiltinWorldLoader } from '../data/builtin-world-loader.js';
 import { deviceCurrentMonth } from './calendar-month.js';
 import { createBuiltinProjectSetup } from './project-setup.js';
@@ -99,7 +100,7 @@ export function createProjectSourceRuntime({buildMeta, projectDomain, baseDatase
     if (!builtinWorldLoader)throw new Error('The builtin geometry catalog has not been admitted.');
     const index = await builtinWorldLoader.loadIndex();
     if (!isCurrent()||identity!==refreshSourceIdentity())throw staleBuiltin();
-    return index;
+    return {...index,readIndex:builtinNormalizedRead(index,index.readIndex)};
   }
 
 

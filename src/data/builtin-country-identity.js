@@ -47,3 +47,33 @@ export function builtinIdentityMetadata(identities,index) {
       countryObjectId:member.countryId,normalizedObjectId:member.regimeId,legacyRuntimeId:member.legacyRuntimeId}}};
   });
 }
+// Canonical runtime IDs are projected only for an explicitly admitted edition.
+// Archived descriptor names and historical source locators stay reversible.
+export function builtinRuntimeId(index,id) {
+  if(index.countryObjects?.runtimeIdentity!=='normalized-v1')return id;
+  return builtinIdentityRegistry(index).resolveObject(id)?.regimeId??id;
+}
+export function builtinNormalizedRead(index,read) {
+  const identities=builtinIdentityMetadata(read.identities,index);
+  if(index.countryObjects?.runtimeIdentity!=='normalized-v1')return {...read,identities};
+  const registry=builtinIdentityRegistry(index),map=id=>registry.resolveObject(id)?.regimeId??id;
+  const row=x=>({...x,objectRef:x.objectRef?.domain==='territorial'?{...x.objectRef,id:map(x.objectRef.id)}:x.objectRef,
+    ...(Object.hasOwn(x,'parentId')?{parentId:map(x.parentId)}:{})});
+  const normalized=identities.map(x=>{
+    const metadata={...x.properties.metadata};
+    if(metadata.historicalTimeline?.geometryBindings)metadata.historicalTimeline={...metadata.historicalTimeline,geometryBindings:metadata.historicalTimeline.geometryBindings.map(row)};
+    if(Array.isArray(metadata.occupationHistory))metadata.occupationHistory=metadata.occupationHistory.map(o=>({...o,
+      ...(Object.hasOwn(o,'territorialOwnerId')?{territorialOwnerId:map(o.territorialOwnerId)}:{}),
+      ...(Object.hasOwn(o,'occupierId')?{occupierId:map(o.occupierId)}:{})}));
+    if(Array.isArray(metadata.territorialReviews))metadata.territorialReviews=metadata.territorialReviews.map(review=>({...review,...Array.isArray(review.claims)&&{claims:review.claims.map(map)},...Array.isArray(review.ids)&&{ids:review.ids.map(map)}}));
+    if(Object.hasOwn(metadata,'administeringEntityId'))metadata.administeringEntityId=map(metadata.administeringEntityId);
+    return {...x,id:map(x.id),properties:{...x.properties,metadata}};
+  });
+  const records=Object.fromEntries(Object.entries(read.records).map(([key,value])=>[key,Array.isArray(value)?value.map(row):value]));
+  return {...read,identities:normalized,records};
+}
+export function builtinRuntimeOwnerMapper(index) {
+  if(index.countryObjects?.runtimeIdentity!=='normalized-v1')return null;
+  const registry=builtinIdentityRegistry(index);
+  return id=>registry.resolveObject(id)?.regimeId??id;
+}

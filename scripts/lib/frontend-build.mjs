@@ -222,7 +222,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    const {lifetimes,geometryBindings,parentRelations}=viewIndex.readIndex.records;
    const territoryKey=mapReuse&&hash(JSON.stringify([
     viewIndex.readIndex.identities.map(row=>[row.id,row.properties.entityKind,Boolean(row.properties.metadata?.occupationHistory?.some(entry=>entry.phase==='wartime'))]),
-    lifetimes,geometryBindings,parentRelations,viewIndex.geometryAssets,
+    lifetimes,geometryBindings,parentRelations,viewIndex.geometryAssets,viewIndex.countryObjects?.runtimeIdentity,viewIndex.countryObjects?.sourceSha256,
    ]));
 
    const recipe=['scripts/lib/country-boundary-seed.mjs','src/geometry/boundary-topology.js','src/geometry/country-contact-core.js','src/geometry/country-contact-row-pruning.js','src/geometry/geographic-boundary.js','src/geometry/boundary-spatial-index.js','scripts/lib/country-label-anchor.mjs','assets/js-vendor/d3.min.js'];

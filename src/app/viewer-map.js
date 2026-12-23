@@ -289,7 +289,7 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
     ready:initialized,
     historyGeometry: {readIndex:projectSourceRuntime.readBuiltinGeometryIndex},
     cancelSearch:() => places().cancelSearch(), update, features:entityStore.snapshot, searchPlaces:query => labelOwner.searchPlaces(query), renderer,
-    capitals:countryId => places().capitals(countryId),
+    capitals:countryId => places().capitals(repository.get(countryId)?.properties.metadata?.legacyRuntimeId??countryId),
     loadHydroData:physicalResources.loadHydroData,
     viewState:state, objectPresentation, searchActive:() => places().isSearchOpen(), preparePhysicalContext, prepareTimelineView,
     prepareBuiltinProject:async(month, options = {}) => {

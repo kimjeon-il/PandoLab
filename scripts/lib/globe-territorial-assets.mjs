@@ -13,6 +13,7 @@ import {combineGlobeCountryMeshes,encodeGlobeStrokes} from './globe-packet-geome
 import {regionalBoundaryEdges,globeBorderGroups,prepareCoast,internalBorder,bindGlobeBorders} from './globe-border-geometry.mjs';
 import {createHistoricalContacts} from './globe-border-contacts.mjs';
 import {cachedContacts} from './globe-contact-pairs.mjs';
+import {builtinNormalizedRead,builtinRuntimeOwnerMapper} from '../../src/data/builtin-country-identity.js';
 import {validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {resolveBuiltinWorldGeometry} from '../../src/data/builtin-world-loader.js';
 import {buildHistoryPreviewBounds} from './history-preview-bounds.mjs';
@@ -32,7 +33,8 @@ function buildGraticule(){
 export async function prepareGlobeTerritory({faceEdition,readPinnedData,territorial,physical,month,development,startup,dated,regional,sharedLand,reuse,progress,source,physicalChunks,pinnedDependency,emit,emitMeshChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies,experimentalSharedFaces=false}) {
   // A single dated view can share all bound packets, even after a name
   // change or when another month selects exactly the same topology.
-  const administrations=new Set(territorial.readIndex.identities.filter(row=>
+  const read=builtinNormalizedRead(territorial,validateBuiltinReadIndex(territorial));
+  const administrations=new Set(read.identities.filter(row=>
     row.properties.metadata?.occupationHistory?.some(entry=>entry.phase==='wartime')).map(row=>row.id));
   async function singleViewBorders(rows,groups,roots){
     const key=development&&reuse?[
@@ -48,11 +50,11 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     return value;
   }
 
-    const read=validateBuiltinReadIndex(territorial);
+
     const resolve=target=>resolveBuiltinWorldGeometry(territorial,read,target).sort((a,b)=>a.owner.localeCompare(b.owner));
     const baseRows=resolve(development?.target??month);
     if(!faceEdition||!territorial.geometryAssets.every(a=>a.topology))throw Error('Unified face edition required');
-    const faceData=readGlobeFaces(readPinnedData);
+    const faceData=readGlobeFaces(readPinnedData,undefined,{mapOwner:builtinRuntimeOwnerMapper(territorial)});
     const faceTiers=createFaceTiers(faceData,read.records.geometryBindings,reuse);
     function readRows(rows){
       return rows.map(({owner:id,asset})=>{
@@ -135,7 +137,7 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
     }
     const versionFeatures=readRows([...versions.values()]);
     const historyBounds=dated?{development:true}:emit(Buffer.from(JSON.stringify(buildHistoryPreviewBounds(
-      territorial,faceTiers,development))),'inspection/');
+      {...territorial,readIndex:read},faceTiers,development))),'inspection/');
     const featureBySlot=[...features,...versionFeatures];
     versionFeatures.forEach((feature,index)=>slotByKey.set(globeTerritoryKey(feature.id,feature.asset),countrySlots.length+index));
     progress("label anchors "+featureBySlot.length);

@@ -1,6 +1,6 @@
 import { parseTemporal, temporalContains, temporalMonthEnd, sharedCalculationCore } from '../document/temporal.js';
 import { createBuiltinProjectSetup } from '../document/project-setup.js';
-import {builtinIdentityMetadata,builtinIdentityRegistry} from './builtin-country-identity.js';
+import {builtinNormalizedRead,builtinIdentityRegistry} from './builtin-country-identity.js';
 import { PROJECT_SCHEMA_VERSION } from '../runtime/version-contract.js';
 
 /** Pure dated catalog selection and project assembly; no file/cache ownership. */
@@ -56,7 +56,8 @@ export function assembleBuiltinWorld(index, countries, month) {
   }
   const used = new Set(project.timelineRecords.geometryBindings.map(row => JSON.stringify([row.geometryRef.id, row.geometryRef.version])));
   project.geometries = [...geometries].filter(([key]) => used.has(key)).map(([, value]) => value);
-  project.territorialEntities=builtinIdentityMetadata(project.territorialEntities,index);
+  const normalized=builtinNormalizedRead(index,{identities:project.territorialEntities,records:project.timelineRecords});
+  project.territorialEntities=normalized.identities;project.timelineRecords=normalized.records;
   project.projectSetup = createBuiltinProjectSetup(month);
   return project;
 }

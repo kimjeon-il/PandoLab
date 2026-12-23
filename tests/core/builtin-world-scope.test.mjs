@@ -648,3 +648,13 @@ test('canonical country identity separates normalized ID and simultaneous regime
  assert.throws(()=>builtinIdentityRegistry(bad),/duplicate|conflicting/i);
  assert.strictEqual(builtinIdentityMetadata(raw,{entities:index.entities}),raw);
 });
+
+import {builtinNormalizedRead,builtinRuntimeOwnerMapper} from '../../src/data/builtin-country-identity.js';
+test('normalized runtime owner projection preserves immutable geometry and provenance',()=>{
+ const identity={id:'state:example',properties:{metadata:{historicalTimeline:{entityId:'state:example',geometryBindings:[{objectRef:{domain:'territorial',id:'state:example'},geometryRef:{id:'shape',version:1}}]},occupationHistory:[{territorialOwnerId:'state:example',occupierId:'GBR'}]}}};
+ const record={id:'original-event',objectRef:{domain:'territorial',id:'state:example'},parentId:'state:example',geometryRef:{id:'shape',version:1},validFrom:'1900-01-01',validTo:null};
+ const index={entities:[{entityId:'state:example'},{entityId:'GBR'}],countryObjects:{schemaVersion:1,sourcePath:'ids.json',sourceSha256:'a'.repeat(64),runtimeIdentity:'normalized-v1',objects:[{countryId:'EXP',regimes:[{regimeId:'EXP',legacyRuntimeId:'state:example'}]},{countryId:'GBR',regimes:[{regimeId:'GBR',legacyRuntimeId:'GBR'}]}]}};
+ const read={identities:[identity],records:{schemaVersion:3,lifetimes:[],geometryBindings:[record],parentRelations:[record],propertyBindings:[]}};
+ const next=builtinNormalizedRead(index,read);assert.equal(next.identities[0].id,'EXP');assert.equal(next.records.geometryBindings[0].objectRef.id,'EXP');assert.equal(next.records.parentRelations[0].parentId,'EXP');assert.deepEqual(next.records.geometryBindings[0].geometryRef,record.geometryRef);assert.equal(next.records.geometryBindings[0].id,record.id);assert.equal(next.identities[0].properties.metadata.historicalTimeline.entityId,'state:example');assert.equal(next.identities[0].properties.metadata.historicalTimeline.geometryBindings[0].objectRef.id,'EXP');assert.equal(next.identities[0].properties.metadata.occupationHistory[0].territorialOwnerId,'EXP');assert.equal(builtinRuntimeOwnerMapper(index)('state:example'),'EXP');assert.equal(read.identities[0].id,'state:example');assert.equal(read.records.geometryBindings[0].objectRef.id,'state:example');
+ const old={...index,countryObjects:{...index.countryObjects,runtimeIdentity:undefined}};assert.equal(builtinNormalizedRead(old,read).identities[0].id,'state:example');assert.equal(builtinRuntimeOwnerMapper(old),null);
+});

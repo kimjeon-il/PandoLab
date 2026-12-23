@@ -43,7 +43,7 @@ export function createObjectCatalog({ isObjectVisible } = {}) {
         return {id, ...(identity.normalizedObjectId?{normalizedId,countryObjectId}:{}), name:dependencies.objectPresentation.territorialEntityName(feature),
           color:dependencies.colorModel.territorialEntityColor(feature),
           flagUrl:effectiveTerritorialFlagUrl(feature, {assetRevision:dependencies.layerPresentation.ASSET_REVISION}),
-          searchText:[...(identity.normalizedObjectId?[normalizedId,countryObjectId]:[]),dependencies.objectPresentation.territorialEntitySearchText(feature),
+          searchText:[...(identity.normalizedObjectId?[normalizedId,countryObjectId,identity.legacyRuntimeId||id]:[]),dependencies.objectPresentation.territorialEntitySearchText(feature),
             root?.id !== feature.id && root?.properties.entityKind === 'general' ? dependencies.objectPresentation.territorialEntitySearchText(root) : ''].join(' '),
           meta:'',
           folderName:'객체', countryId:String(root?.id||''), parentId:String(feature.properties.parentId||''),

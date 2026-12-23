@@ -45,7 +45,7 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
       capitalRoots = roots;
       // A continued historical identity may own capital records under its
       // original source entity ID. Only current top-level objects qualify.
-      const ids = new Set(roots.flatMap(entity => [entity.id,
+      const ids = new Set(roots.flatMap(entity => [entity.id,...(entity.properties.metadata?.legacyRuntimeId?[entity.properties.metadata.legacyRuntimeId]:[]),
         ...(entity.properties.metadata?.historicalTimeline?.sourceEntityIds ?? [])]));
       if (ids.size !== capitalOwners.size || [...ids].some(id => !capitalOwners.has(id))) {
         capitalOwners = ids;
