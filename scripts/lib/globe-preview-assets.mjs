@@ -52,7 +52,7 @@ export async function buildGlobePreviewAssets({
     createGlobeMeshPreparation({prepared,source,pinnedDependency,reuse});
   const physicalChunks=createPhysicalChunks({preparedMeshSpec,meshInputIdentity,physicalMesh,retainPhysicalMeshes,reuse,attachAssets,lodChunks,emitMeshChunks,rememberChunks});
   const buildBase = () => captureAssets(()=>prepareGlobeTerritory({faceEdition,readPinnedData,territorial,physical,month,development,startup,dated,regional,sharedLand,reuse,progress,source,physicalChunks,pinnedDependency,emit,emitMeshChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies,experimentalSharedFaces:sharedFaces,onRadialFoldHold,radialFoldScope}));
-  const base = reuse && !onRadialFoldHold && radialFoldScope===undefined ? await reuse.checkpoint('globe-base', sharedFaces?[...baseInputs,'shared-face-v6-radial-scopes']:baseInputs, buildBase, acceptBase) : await buildBase();
+  const base = reuse && !onRadialFoldHold && radialFoldScope===undefined ? await reuse.checkpoint('globe-base', sharedFaces?[...baseInputs,'shared-face-v7-radial-scopes']:baseInputs, buildBase, acceptBase) : await buildBase();
   attachAssets(base);
   clearDependencies();
 
