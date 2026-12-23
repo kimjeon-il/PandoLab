@@ -2,7 +2,7 @@
 export const globeRadialScopes = [
   {
     "schemaVersion": 1,
-    "revision": "da083fa0d5e0c3eadfc4a797e8c3292e54eb1476",
+    "revision": "17652f90eb1920c6114c85767275d16fdc800683",
     "arcRevision": "f8f8f9721a13b0bd6f9f5343fd05dec402880283060d8622361322700a2813ae",
     "rules": [
       {
@@ -836,6 +836,324 @@ export const globeRadialScopes = [
             ]
           }
         ]
+      },
+      {
+        "id": "mrt-sen",
+        "start": "1960-11-28",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000011041,
+            "owner": "MRT",
+            "ownerHistorySha256": "273ea603165bbddb8e05cd907cfe90e97d356c094b9e3a21a1b49f81a46d57ed",
+            "sourceSha256": "a8a8c2e11d85742aabc1efb8a4c9d6c1164df34a41c5657f329f28e14df74b7d",
+            "meshSourceSha256": "a8a8c2e11d85742aabc1efb8a4c9d6c1164df34a41c5657f329f28e14df74b7d",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "b7409d58d7839a8b9ef5b698dbf5b7563399090fc500d005cf4ec3a1050e7593",
+                "after": "d714ef356bc81a2b8497d6921bb1f991bab50243017d573ed754f592165344fe"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "40291693a82bbf7209e46299b3edccdc56b54c730d8506e7ad1ce320d949a2bf",
+                "after": "83168b3e28a4468caa249b3a3cd24d8bcfcecfb341028c1f663b669b97855f96"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "e805dd500ae8f99e2da3a08f9682619fa279f1c549d11b2d8febfe03f38af9b1",
+                "after": "d6ba4c7d6de9d45d62a6cd853c57b80cc9a4a1d3e1f4b970ddaa1f9c545eb31f"
+              }
+            ]
+          },
+          {
+            "face": 1000011092,
+            "owner": "SEN",
+            "ownerHistorySha256": "3bc9418828d414f8208ac9b2438bd25f22551eb0b6f6827b74bddd20d3d2ee75",
+            "sourceSha256": "7618df062a82eae2f6e9997f12e94be1ef7058cf40c9b8b3a623faa0821d73a7",
+            "meshSourceSha256": "7618df062a82eae2f6e9997f12e94be1ef7058cf40c9b8b3a623faa0821d73a7",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "6e0b6368ce5e0755f3a164a351db508848c71f5eec9918a2c340aca2265a9c5e",
+                "after": "4f3786150413a4138ccac1bf9c0dfa36dc269559feba841758ca4e95a283ac85"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "87a89fe72b72a6aca010ee5bd8c7c403e614834ff250a9530f8e0d855b18e1bb",
+                "after": "bf97a869333ae4023b0b266bb8225ec426913adac9d9f449d89522187809b44f"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "cdd47361ae1d6aaccc9314defdd7c6c885bcc4e59a7da5c323d3ff06f12e0769",
+                "after": "1e99cbeb4088843fd34f0989653bed05f8d7ba9df4b34abd8458570341377984"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "nam-zmb",
+        "start": "1990-03-21",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000010995,
+            "owner": "NAM",
+            "ownerHistorySha256": "a4d371bd957f98d8350c8e0cc1f6af9fcf6d65e285f127e82712d46095e827b5",
+            "sourceSha256": "807d21f43eb81e7a1b250238876b3fe10e62dd85393595969e4fa2b202cfd124",
+            "meshSourceSha256": "807d21f43eb81e7a1b250238876b3fe10e62dd85393595969e4fa2b202cfd124",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "265bfcb6821edb47906256fb36afa3ef27dfc580670198889aa854552178dd9a",
+                "after": "5cfee97a8ef3c96722cee58e9fe6b3648a47209527b15765d004a28b6a39fd32"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "33972415f549dd1767a3069d780c2e93c48bcfb900a61e18cc140d3aae59731a",
+                "after": "23cf6c70308bb4f2d15ed525d2ded10abd14a8d8ebf55a3c07a032561a18a358"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "a94772fa82395a32cab6f99f403f10f2ad696bf75639ebe6ee8d6fbbf36343f2",
+                "after": "0363fd4ca2c7d19ffa61d821b5da401174d3063ce94aad0c70e674ba65dc48a2"
+              }
+            ]
+          },
+          {
+            "face": 1000010996,
+            "owner": "ZMB",
+            "ownerHistorySha256": "d35c989e3842b5766745eedd5979fa3b6aada40ab25e439ddb34b23bd0994252",
+            "sourceSha256": "3886acfe89f93e60fc92a5ef0973b89d5e2935919dfc3c277785435a79f58d55",
+            "meshSourceSha256": "3886acfe89f93e60fc92a5ef0973b89d5e2935919dfc3c277785435a79f58d55",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "3bff2026dc989205cac7716767635d39b7aec1555f76334b3df1901c27374766",
+                "after": "1b18a35ebe1d9f985bd6ff1b79dafbd2ef56247666964b9cb0e0dfe5baa1db4e"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "472e0db06af77776e4e3cf3e99188335594dbb6a45e961da8dd24ecb9c346128",
+                "after": "bdaec898095e305f17b73d52011481ffe9832b592bcb83bc026e5d860cae095d"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "df1968f0f558a2341b8dc7a1a3fe77f43579ab165a7b7eafbf09b65bb2ef21f5",
+                "after": "28bff31cf2d6774ef86e538979e63dd14d29afdbe70f812023d497b3641b6d2a"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "tza-zmb",
+        "start": "1964-10-24",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000011000,
+            "owner": "TZA",
+            "ownerHistorySha256": "311bd10b6c01d5b02bff04082ba55da3cfbfe1d287648b5fb57ff3fd5f7e867c",
+            "sourceSha256": "3787f143c0f36ee671b0e28a776579507d3219624c1de5843a470a0947a33dc2",
+            "meshSourceSha256": "3787f143c0f36ee671b0e28a776579507d3219624c1de5843a470a0947a33dc2",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "d43ffc92b4d6b9a62d9754643e1939ce3e27ed433b2c65fa99a6ed900da36010",
+                "after": "ad7fd6f8ab730f5bdddbb8640243f2f41f65b808aabc5b22ba627c4c659194dc"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "fd8e977c42ab8990275c14840c331292948bdf07d1bdf0503821167edf4ebad7",
+                "after": "a0592ce4d5c6a4a775495543843afeb32d4b5f92a6291bb0b79d8da6fbf914ea"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "3c8877e71435ef27eb2dc63d3127ad39f19b89fd16ca9458c4a4aca63fe3694d",
+                "after": "3c8877e71435ef27eb2dc63d3127ad39f19b89fd16ca9458c4a4aca63fe3694d"
+              }
+            ]
+          },
+          {
+            "face": 1000010996,
+            "owner": "ZMB",
+            "ownerHistorySha256": "d35c989e3842b5766745eedd5979fa3b6aada40ab25e439ddb34b23bd0994252",
+            "sourceSha256": "3886acfe89f93e60fc92a5ef0973b89d5e2935919dfc3c277785435a79f58d55",
+            "meshSourceSha256": "3886acfe89f93e60fc92a5ef0973b89d5e2935919dfc3c277785435a79f58d55",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "3bff2026dc989205cac7716767635d39b7aec1555f76334b3df1901c27374766",
+                "after": "1b18a35ebe1d9f985bd6ff1b79dafbd2ef56247666964b9cb0e0dfe5baa1db4e"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "472e0db06af77776e4e3cf3e99188335594dbb6a45e961da8dd24ecb9c346128",
+                "after": "bdaec898095e305f17b73d52011481ffe9832b592bcb83bc026e5d860cae095d"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "df1968f0f558a2341b8dc7a1a3fe77f43579ab165a7b7eafbf09b65bb2ef21f5",
+                "after": "28bff31cf2d6774ef86e538979e63dd14d29afdbe70f812023d497b3641b6d2a"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "col-ven",
+        "start": "1831-11-21",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000012352,
+            "owner": "COL",
+            "ownerHistorySha256": "846d8b4f84a88036543b875f11983e54e65085bbc78a0af532c2fda1e25b9fd1",
+            "sourceSha256": "2688705017d9c831ea65933b64aba61a860e2dc656d9ce29f85015b77cdabe8b",
+            "meshSourceSha256": "2688705017d9c831ea65933b64aba61a860e2dc656d9ce29f85015b77cdabe8b",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "f56568d0ac3eca514e74ed2f3851edb7c3f219223e95833ecf8e0fed144b7373",
+                "after": "646f4388e42a0d5d0fc35fb8cc38559e5376b9dd07059942c798e0e1cfd4abf3"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "5e1b6cff52cbb291d5e81daa6807f67a7e3f0169df2b50c2e0b42c5882e556de",
+                "after": "7a67e96b007eb02eeb7e200e0fa49e2eb8005cefc4261f0e7cd633f6fd283b9a"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "94e1d1d73a9b64fefba54f70215f7e658beb62644bdca6495892c7f176fb3191",
+                "after": "6d1d4a34e39704aaf228481ada3c48e1d146b96ac85224e14c49fc5a95f33047"
+              }
+            ]
+          },
+          {
+            "face": 1000012353,
+            "owner": "VEN",
+            "ownerHistorySha256": "6578a0acb5dff010dfc5ac671d19e82c3f4c74b62918264b92b4cf4cf5c93fc8",
+            "sourceSha256": "87bac8495fdd5c8417b598b68a556850c9a8448f36e3ca46a7b65e3bf8863895",
+            "meshSourceSha256": "87bac8495fdd5c8417b598b68a556850c9a8448f36e3ca46a7b65e3bf8863895",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "407d4352ce0c2c0f56eb80a2f987399a54afa5b71f4039077f2499fbdaefebd0",
+                "after": "407d4352ce0c2c0f56eb80a2f987399a54afa5b71f4039077f2499fbdaefebd0"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "83da1c21365c1e5ed733b238ce41c9fb9756607a817596cf5621b32aa56e9787",
+                "after": "83da1c21365c1e5ed733b238ce41c9fb9756607a817596cf5621b32aa56e9787"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "9eef033aeba524e0649bfb336507e6bd04100707b53faa5790a44c7f059aa292",
+                "after": "9eef033aeba524e0649bfb336507e6bd04100707b53faa5790a44c7f059aa292"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "chl-arg",
+        "start": "1831-01-04",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000012240,
+            "owner": "ARG",
+            "ownerHistorySha256": "66ad5cb8c6d0a5838cacf166a64c779a0252a5943a4f44f53121a34ed335d70d",
+            "sourceSha256": "f1abd6614de25374e6ccc6ab50c5046c967377e9dabba1dee1d607e3957fe47a",
+            "meshSourceSha256": "07df6eb622c430134f966d5a5950e0d8fc767cd3fa96501c9496366a98127bcb",
+            "reviewedLocal": true,
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "0d7c4d66c5274e12c7a5d1e329c871b7128e14a8933b01517e7f5ff9efd08e72",
+                "after": "18c09fb374b8b8a215da12b24e98ea8d2049464a2fc79a0217545f926053a699",
+                "preserveIndices": [
+                  20617,
+                  20651
+                ]
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "8f6417f312b7e453a05eb75c1a9dcba34c34f575652b3102391dd57626e2ad4a",
+                "after": "084cd39ec9209549f8108fabe10965e921ecd7f11616be7f1f038fefa0e1edff",
+                "preserveIndices": [
+                  36707,
+                  36741
+                ]
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "7eb4051d08f6851ba7aa74432e379d4348a41404f7ed8d957a7cd6a2fa926e0f",
+                "after": "18a735bfb1f635bce067c9a50d504dd0315235be621f7c04e5ae005c53634a82",
+                "preserveIndices": [
+                  210028,
+                  210062
+                ]
+              }
+            ]
+          },
+          {
+            "face": 1000012245,
+            "owner": "CHL",
+            "ownerHistorySha256": "ac6ebeb1d359f3a83262cf4d3bb86cebe75e296e49ecee1d556f64bb7f473f30",
+            "sourceSha256": "5f0df698e667d4fb8e58720d191b5721ffc2ec93ad03f6265718cb2e4a0feaf7",
+            "meshSourceSha256": "5f0df698e667d4fb8e58720d191b5721ffc2ec93ad03f6265718cb2e4a0feaf7",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "982e942723f0af5b54cab6a9013d946ca36cf93a6a7237d5665901525c28590a",
+                "after": "56ca3a66896bc26d27a4b1e8636d6d50ae1ee28fdd69a3521585bf9eaa479888"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "484a0f0866f482b27d154ea7be6e60a8364aab12ebc70e73182a1e4c744e86c3",
+                "after": "584de65fb3e4299e3ff935bf655f1eced789da63bdcfbcc00fcc540a24ab5388"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "884011dcaed004a3affde9726bb5433df30aadebee587263e81f07e7c185ec1f",
+                "after": "03ff266e9f27465b3a1869650be624e24aa354632a290b18657dab0a14d860a1"
+              }
+            ]
+          }
+        ]
       }
     ]
   },
@@ -1658,6 +1976,311 @@ export const globeRadialScopes = [
                 "maxEdgeDegrees": 0.499,
                 "before": "35ea37152e031598815a3c903be3aec1a64164f61e93c385a7c45792f38a79a2",
                 "after": "4fd66d146f4020aca65ffb1894358e4edf700ed293bd3195ac6b3165fa65142e"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mrt-sen",
+        "start": "1960-11-28",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000011041,
+            "owner": "MRT",
+            "ownerHistorySha256": "273ea603165bbddb8e05cd907cfe90e97d356c094b9e3a21a1b49f81a46d57ed",
+            "sourceSha256": "a8a8c2e11d85742aabc1efb8a4c9d6c1164df34a41c5657f329f28e14df74b7d",
+            "meshSourceSha256": "a8a8c2e11d85742aabc1efb8a4c9d6c1164df34a41c5657f329f28e14df74b7d",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "b7409d58d7839a8b9ef5b698dbf5b7563399090fc500d005cf4ec3a1050e7593",
+                "after": "d714ef356bc81a2b8497d6921bb1f991bab50243017d573ed754f592165344fe"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "40291693a82bbf7209e46299b3edccdc56b54c730d8506e7ad1ce320d949a2bf",
+                "after": "83168b3e28a4468caa249b3a3cd24d8bcfcecfb341028c1f663b669b97855f96"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "e805dd500ae8f99e2da3a08f9682619fa279f1c549d11b2d8febfe03f38af9b1",
+                "after": "d6ba4c7d6de9d45d62a6cd853c57b80cc9a4a1d3e1f4b970ddaa1f9c545eb31f"
+              }
+            ]
+          },
+          {
+            "face": 1000011092,
+            "owner": "SEN",
+            "ownerHistorySha256": "3bc9418828d414f8208ac9b2438bd25f22551eb0b6f6827b74bddd20d3d2ee75",
+            "sourceSha256": "7618df062a82eae2f6e9997f12e94be1ef7058cf40c9b8b3a623faa0821d73a7",
+            "meshSourceSha256": "7618df062a82eae2f6e9997f12e94be1ef7058cf40c9b8b3a623faa0821d73a7",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "6e0b6368ce5e0755f3a164a351db508848c71f5eec9918a2c340aca2265a9c5e",
+                "after": "4f3786150413a4138ccac1bf9c0dfa36dc269559feba841758ca4e95a283ac85"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "87a89fe72b72a6aca010ee5bd8c7c403e614834ff250a9530f8e0d855b18e1bb",
+                "after": "bf97a869333ae4023b0b266bb8225ec426913adac9d9f449d89522187809b44f"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "cdd47361ae1d6aaccc9314defdd7c6c885bcc4e59a7da5c323d3ff06f12e0769",
+                "after": "1e99cbeb4088843fd34f0989653bed05f8d7ba9df4b34abd8458570341377984"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "nam-zmb",
+        "start": "1990-03-21",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000010995,
+            "owner": "NAM",
+            "ownerHistorySha256": "a4d371bd957f98d8350c8e0cc1f6af9fcf6d65e285f127e82712d46095e827b5",
+            "sourceSha256": "807d21f43eb81e7a1b250238876b3fe10e62dd85393595969e4fa2b202cfd124",
+            "meshSourceSha256": "807d21f43eb81e7a1b250238876b3fe10e62dd85393595969e4fa2b202cfd124",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "265bfcb6821edb47906256fb36afa3ef27dfc580670198889aa854552178dd9a",
+                "after": "5cfee97a8ef3c96722cee58e9fe6b3648a47209527b15765d004a28b6a39fd32"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "33972415f549dd1767a3069d780c2e93c48bcfb900a61e18cc140d3aae59731a",
+                "after": "23cf6c70308bb4f2d15ed525d2ded10abd14a8d8ebf55a3c07a032561a18a358"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "a94772fa82395a32cab6f99f403f10f2ad696bf75639ebe6ee8d6fbbf36343f2",
+                "after": "0363fd4ca2c7d19ffa61d821b5da401174d3063ce94aad0c70e674ba65dc48a2"
+              }
+            ]
+          },
+          {
+            "face": 1000010996,
+            "owner": "ZMB",
+            "ownerHistorySha256": "d35c989e3842b5766745eedd5979fa3b6aada40ab25e439ddb34b23bd0994252",
+            "sourceSha256": "3886acfe89f93e60fc92a5ef0973b89d5e2935919dfc3c277785435a79f58d55",
+            "meshSourceSha256": "3886acfe89f93e60fc92a5ef0973b89d5e2935919dfc3c277785435a79f58d55",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "3bff2026dc989205cac7716767635d39b7aec1555f76334b3df1901c27374766",
+                "after": "1b18a35ebe1d9f985bd6ff1b79dafbd2ef56247666964b9cb0e0dfe5baa1db4e"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "472e0db06af77776e4e3cf3e99188335594dbb6a45e961da8dd24ecb9c346128",
+                "after": "bdaec898095e305f17b73d52011481ffe9832b592bcb83bc026e5d860cae095d"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "df1968f0f558a2341b8dc7a1a3fe77f43579ab165a7b7eafbf09b65bb2ef21f5",
+                "after": "28bff31cf2d6774ef86e538979e63dd14d29afdbe70f812023d497b3641b6d2a"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "tza-zmb",
+        "start": "1964-10-24",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000011000,
+            "owner": "TZA",
+            "ownerHistorySha256": "311bd10b6c01d5b02bff04082ba55da3cfbfe1d287648b5fb57ff3fd5f7e867c",
+            "sourceSha256": "3787f143c0f36ee671b0e28a776579507d3219624c1de5843a470a0947a33dc2",
+            "meshSourceSha256": "3787f143c0f36ee671b0e28a776579507d3219624c1de5843a470a0947a33dc2",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "d43ffc92b4d6b9a62d9754643e1939ce3e27ed433b2c65fa99a6ed900da36010",
+                "after": "ad7fd6f8ab730f5bdddbb8640243f2f41f65b808aabc5b22ba627c4c659194dc"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "fd8e977c42ab8990275c14840c331292948bdf07d1bdf0503821167edf4ebad7",
+                "after": "a0592ce4d5c6a4a775495543843afeb32d4b5f92a6291bb0b79d8da6fbf914ea"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "3c8877e71435ef27eb2dc63d3127ad39f19b89fd16ca9458c4a4aca63fe3694d",
+                "after": "3c8877e71435ef27eb2dc63d3127ad39f19b89fd16ca9458c4a4aca63fe3694d"
+              }
+            ]
+          },
+          {
+            "face": 1000010996,
+            "owner": "ZMB",
+            "ownerHistorySha256": "d35c989e3842b5766745eedd5979fa3b6aada40ab25e439ddb34b23bd0994252",
+            "sourceSha256": "3886acfe89f93e60fc92a5ef0973b89d5e2935919dfc3c277785435a79f58d55",
+            "meshSourceSha256": "3886acfe89f93e60fc92a5ef0973b89d5e2935919dfc3c277785435a79f58d55",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "3bff2026dc989205cac7716767635d39b7aec1555f76334b3df1901c27374766",
+                "after": "1b18a35ebe1d9f985bd6ff1b79dafbd2ef56247666964b9cb0e0dfe5baa1db4e"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "472e0db06af77776e4e3cf3e99188335594dbb6a45e961da8dd24ecb9c346128",
+                "after": "bdaec898095e305f17b73d52011481ffe9832b592bcb83bc026e5d860cae095d"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "df1968f0f558a2341b8dc7a1a3fe77f43579ab165a7b7eafbf09b65bb2ef21f5",
+                "after": "28bff31cf2d6774ef86e538979e63dd14d29afdbe70f812023d497b3641b6d2a"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "col-ven",
+        "start": "1831-11-21",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000012352,
+            "owner": "COL",
+            "ownerHistorySha256": "846d8b4f84a88036543b875f11983e54e65085bbc78a0af532c2fda1e25b9fd1",
+            "sourceSha256": "2688705017d9c831ea65933b64aba61a860e2dc656d9ce29f85015b77cdabe8b",
+            "meshSourceSha256": "2688705017d9c831ea65933b64aba61a860e2dc656d9ce29f85015b77cdabe8b",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "f56568d0ac3eca514e74ed2f3851edb7c3f219223e95833ecf8e0fed144b7373",
+                "after": "646f4388e42a0d5d0fc35fb8cc38559e5376b9dd07059942c798e0e1cfd4abf3"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "5e1b6cff52cbb291d5e81daa6807f67a7e3f0169df2b50c2e0b42c5882e556de",
+                "after": "7a67e96b007eb02eeb7e200e0fa49e2eb8005cefc4261f0e7cd633f6fd283b9a"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "94e1d1d73a9b64fefba54f70215f7e658beb62644bdca6495892c7f176fb3191",
+                "after": "6d1d4a34e39704aaf228481ada3c48e1d146b96ac85224e14c49fc5a95f33047"
+              }
+            ]
+          },
+          {
+            "face": 1000012353,
+            "owner": "VEN",
+            "ownerHistorySha256": "6578a0acb5dff010dfc5ac671d19e82c3f4c74b62918264b92b4cf4cf5c93fc8",
+            "sourceSha256": "87bac8495fdd5c8417b598b68a556850c9a8448f36e3ca46a7b65e3bf8863895",
+            "meshSourceSha256": "87bac8495fdd5c8417b598b68a556850c9a8448f36e3ca46a7b65e3bf8863895",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "407d4352ce0c2c0f56eb80a2f987399a54afa5b71f4039077f2499fbdaefebd0",
+                "after": "407d4352ce0c2c0f56eb80a2f987399a54afa5b71f4039077f2499fbdaefebd0"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "83da1c21365c1e5ed733b238ce41c9fb9756607a817596cf5621b32aa56e9787",
+                "after": "83da1c21365c1e5ed733b238ce41c9fb9756607a817596cf5621b32aa56e9787"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "9eef033aeba524e0649bfb336507e6bd04100707b53faa5790a44c7f059aa292",
+                "after": "9eef033aeba524e0649bfb336507e6bd04100707b53faa5790a44c7f059aa292"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "chl-arg",
+        "start": "1831-01-04",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000012240,
+            "owner": "ARG",
+            "ownerHistorySha256": "66ad5cb8c6d0a5838cacf166a64c779a0252a5943a4f44f53121a34ed335d70d",
+            "sourceSha256": "f1abd6614de25374e6ccc6ab50c5046c967377e9dabba1dee1d607e3957fe47a",
+            "meshSourceSha256": "f1abd6614de25374e6ccc6ab50c5046c967377e9dabba1dee1d607e3957fe47a",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "c9f0a3527dcbf5e487a30214b6a737349e93d5fd99f297b063ba1e9cee9d2881",
+                "after": "894fb35f0fafd9bc0e0a89a98aab3014001f293a21f61614ca9590a3fd2f1108"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "4b3e789b24e44f4cb2556c85b4f2a98b00a430e1e057a2ccdd83ac9076c7e006",
+                "after": "9fa9296c523169290ad9dd88a615695aa0e9dba965a77aae34fa9252f629aef5"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "de39c40ff59b2a468824ddc9082e0e0b04a3b855f5b7f13010a190cb23c73018",
+                "after": "87d71e568f5a741ae41c8d856a4d7d5a2569129b85ddf6048026fb49cb82c423"
+              }
+            ]
+          },
+          {
+            "face": 1000012245,
+            "owner": "CHL",
+            "ownerHistorySha256": "ac6ebeb1d359f3a83262cf4d3bb86cebe75e296e49ecee1d556f64bb7f473f30",
+            "sourceSha256": "5f0df698e667d4fb8e58720d191b5721ffc2ec93ad03f6265718cb2e4a0feaf7",
+            "meshSourceSha256": "5f0df698e667d4fb8e58720d191b5721ffc2ec93ad03f6265718cb2e4a0feaf7",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "982e942723f0af5b54cab6a9013d946ca36cf93a6a7237d5665901525c28590a",
+                "after": "56ca3a66896bc26d27a4b1e8636d6d50ae1ee28fdd69a3521585bf9eaa479888"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "484a0f0866f482b27d154ea7be6e60a8364aab12ebc70e73182a1e4c744e86c3",
+                "after": "584de65fb3e4299e3ff935bf655f1eced789da63bdcfbcc00fcc540a24ab5388"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "884011dcaed004a3affde9726bb5433df30aadebee587263e81f07e7c185ec1f",
+                "after": "03ff266e9f27465b3a1869650be624e24aa354632a290b18657dab0a14d860a1"
               }
             ]
           }
