@@ -1018,3 +1018,32 @@ test('explicit reviewed mesh normalization preserves raw face ownership and remo
   assert.throws(()=>buildSharedFaceExperiment({data:broken,dates:[day],ownerFilter:id=>id==='B'}),/Unreviewed empty shared face mesh/);
   assert.deepEqual(data.resolveEntityFaces('A',day),[1]);
 });
+
+test('reviewed multiple tips on one arc validate immutable neighbors and normalize both incident meshes once',async()=>{
+  const {readGlobeFaces,createFaceTiers,worldFaceRoot}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
+  const {buildSharedFaceExperiment}=await import('../../../scripts/lib/globe-shared-face-experiment.mjs');
+  const day='1945-01-01',to='1945-12-31',a=[0,0],b=[4,0],t1=[1,1e-15],t2=[2,2e-15];
+  const records=[[1,day,to,'["A"]'],[2,day,to,'["B"]']];
+  const blobs=fixtureFaces(records,[[1,2,[a,t1,t2,b]],[1,0,[b,[4,2],[0,2],a]],[2,0,[a,[0,-2],[4,-2],b]]]);
+  const original=readGlobeFaces(f=>blobs.get(f)),manifest=JSON.parse(blobs.get(worldFaceRoot+'manifest.json'));
+  const periods=facePeriods(original),oldMeshes=[1,2].map(face=>original.feature(face,day).geometry);
+  const edits=[{id:1,previous:a,tip:t1,next:t2},{id:1,previous:t1,tip:t2,next:b}];
+  const approvals=[1,2].map(face=>({face,sourceSha256:original.feature(face,day).asset.contentSha256,
+    ownerHistorySha256:fixtureHash(JSON.stringify(original.owners.get(face))),arcs:face===1?edits:edits.slice().reverse(),
+    collapsed:false,reason:'reviewed simultaneous zero-width display detail'}));
+  function read(review){const raw=Buffer.from(JSON.stringify({...manifest,displayMeshRepairs:review}));return readGlobeFaces(f=>f===worldFaceRoot+'manifest.json'?raw:blobs.get(f));}
+  assert.throws(()=>read([{...approvals[0],arcs:[...edits,edits[0]]},approvals[1]]),/Duplicate reviewed display mesh tip/);
+  assert.throws(()=>read([approvals[0],{...approvals[1],arcs:[edits[0]]}]),/Conflicting reviewed display mesh arc/);
+  assert.throws(()=>read([approvals[0],{...approvals[1],arcs:[{...edits[0],next:b},edits[1]]}]),/Stale reviewed display mesh arc/);
+  assert.throws(()=>read([{...approvals[0],arcs:[{...edits[0],tip:a},edits[1]]},approvals[1]]),/Stale reviewed display mesh arc/);
+  assert.throws(()=>read([approvals[0]]),/Unreviewed adjacent display mesh face/);
+  const data=read(approvals);assert.deepEqual(data.owners,original.owners);assert.deepEqual(data.arcs,original.arcs);assert.deepEqual(facePeriods(data),periods);
+  for(const face of [1,2]){const f=data.feature(face,day);assert.deepEqual(f.canonicalGeometry,oldMeshes[face-1]);assert.equal(f.geometry.indices.length,6);
+    assert.notEqual(f.meshContentSha256,f.asset.contentSha256);assert.equal(f.geometry.vertices.length,8);}
+  // Both ordinary country tiers and actual shared GPU assets consume the same normalized meshes.
+  const slots=['A','B'].map(id=>({objectRef:{domain:'territorial',id},validFrom:day,validTo:to,geometryRef:periods.get(id)[0].ref}));
+  const tiers=createFaceTiers(data,slots,null,{fineOnly:true});for(const row of slots)assert.ok(tiers({id:row.objectRef.id,asset:row.geometryRef}).some(Boolean));
+  const shared=buildSharedFaceExperiment({data,dates:[day]});assert.ok(shared.assets.size>0);assert.equal(shared.catalog.frames.length,1);
+  assert.deepEqual(data.resolveEntityFaces('A',day),[1]);assert.deepEqual(data.resolveEntityFaces('B',day),[2]);
+});

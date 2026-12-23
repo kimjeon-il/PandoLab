@@ -129,12 +129,20 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     const {face,sourceSha256,ownerHistorySha256,arcs:edits,collapsed,reason}=review;
     if(meshRepairs.has(face)||!owners.has(face)||!reason||typeof collapsed!=='boolean'||!Array.isArray(edits)||!edits.length||
        sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||sides.get(face).some(id=>alternates.has(id)))throw Error('Stale reviewed display mesh face '+face);
-    const edited=new Set();
+    // Every triplet is checked against the immutable original path. Remove
+    // the union of reviewed interior indices once, including adjacent tips.
+    const edited=new Map();
     for(const {id,previous,tip,next} of edits){
-      if(edited.has(id)||!sides.get(face).includes(id)||alternates.has(id))throw Error('Invalid reviewed display mesh arc '+id);
-      edited.add(id);const path=arcPath(id),matches=path.map((p,i)=>equalPoint(p.xy,tip)?i:-1).filter(i=>i>=0);
+      if(!sides.get(face).includes(id)||alternates.has(id))throw Error('Invalid reviewed display mesh arc '+id);
+      const path=arcPath(id),matches=path.map((p,i)=>equalPoint(p.xy,tip)?i:-1).filter(i=>i>=0);
       if(matches.length!==1||!equalPoint(path[matches[0]-1]?.xy,previous)||!equalPoint(path[matches[0]+1]?.xy,next))throw Error('Stale reviewed display mesh arc '+id);
-      const normalized=path.filter((_,i)=>i!==matches[0]);
+      if(!edited.has(id))edited.set(id,new Set());
+      const indices=edited.get(id);
+      if(indices.has(matches[0]))throw Error('Duplicate reviewed display mesh tip '+id);
+      indices.add(matches[0]);
+    }
+    for(const [id,indices] of edited){
+      const path=arcPath(id),normalized=path.filter((_,i)=>!indices.has(i));
       if(meshArcs.has(id)&&JSON.stringify(meshArcs.get(id))!==JSON.stringify(normalized))throw Error('Conflicting reviewed display mesh arc '+id);
       meshArcs.set(id,normalized);
     }
