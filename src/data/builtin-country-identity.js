@@ -77,3 +77,33 @@ export function builtinRuntimeOwnerMapper(index) {
   const registry=builtinIdentityRegistry(index);
   return id=>registry.resolveObject(id)?.regimeId??id;
 }
+
+// Each canonical object owns the complete histories of its regimes. The
+// territorial rows are a reversible render projection, not additional countries.
+export function createBuiltinCountryObjectCatalog(index) {
+  const registry=builtinIdentityRegistry(index);
+  const read=builtinNormalizedRead(index,index.readIndex);
+  const byId=new Map(read.identities.map(row=>[row.id,row]));
+  const recordsById=new Map();
+  for(const [kind,rows] of Object.entries(read.records))if(Array.isArray(rows))for(const row of rows){
+    const id=row.objectRef.id;
+    if(!recordsById.has(id))recordsById.set(id,{});
+    const tables=recordsById.get(id);(tables[kind]??=[]).push(row);
+  }
+  const countryGroups=registry?.objects??index.entities.map(row=>({countryId:row.entityId,regimes:[{countryId:row.entityId,regimeId:row.entityId,legacyRuntimeId:row.entityId}]}));
+  const rowIds=new Map(index.entities.map(row=>[row.entityId,row]));
+  const byCountry=new Map(),byRegime=new Map(),normalized=index.countryObjects?.runtimeIdentity==='normalized-v1';
+  for(const {countryId,regimes} of countryGroups){
+    const members=regimes.map(member=>{
+      const runtimeId=normalized?member.regimeId:member.legacyRuntimeId;
+      const identity=byId.get(runtimeId),entry=rowIds.get(member.legacyRuntimeId);
+      if(!identity||!entry)throw Error('Incomplete country regime history: '+member.regimeId);
+      const data=recordsById.get(runtimeId)??{};
+      return Object.freeze({countryId,regimeId:member.regimeId,legacyRuntimeId:member.legacyRuntimeId,runtimeId,identity,
+        geometryRefs:entry.geometryRefs,coverage:entry.coverage,records:Object.freeze(Object.fromEntries(['lifetimes','geometryBindings','parentRelations','propertyBindings'].map(key=>[key,Object.freeze(data[key]??[])])))});
+    });
+    const object=Object.freeze({id:countryId,regimes:Object.freeze(members)});byCountry.set(countryId,object);
+    for(const member of members){byRegime.set(member.regimeId,member);byRegime.set(member.legacyRuntimeId,member);}
+  }
+  return Object.freeze({objects:Object.freeze([...byCountry.values()]),get:id=>byCountry.get(id)??null,regime:id=>byRegime.get(id)??null});
+}

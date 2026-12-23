@@ -104,6 +104,14 @@ export function createProjectSourceRuntime({buildMeta, projectDomain, baseDatase
   }
 
 
+  async function readBuiltinCountryObjects({isCurrent=()=>true}={}) {
+    const identity=refreshSourceIdentity();
+    if(!builtinWorldLoader)throw Error('The builtin country catalog has not been admitted.');
+    const catalog=await builtinWorldLoader.loadCountryObjects();
+    if(!isCurrent()||identity!==refreshSourceIdentity())throw staleBuiltin();
+    return catalog;
+  }
+
   // Initial document admission is the sole builtin candidate path.
   // Date changes inside an admitted document use setTimelineCursor instead.
   async function prepareProjectCandidate(month = deviceCurrentMonth(), options = {}) {
@@ -132,7 +140,7 @@ export function createProjectSourceRuntime({buildMeta, projectDomain, baseDatase
 
 
   return Object.freeze({
-    loadGeometryResources, readBuiltinGeometryIndex,
+    loadGeometryResources, readBuiltinGeometryIndex,readBuiltinCountryObjects,
     prepareProjectCandidate, dispose,
   });
 }

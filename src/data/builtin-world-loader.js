@@ -6,7 +6,7 @@ import { normalizeTemporalInterval } from '../document/temporal.js';
 import { builtinGeometryKey as geometryKey, queryMonthEnd, resolveBuiltinWorldGeometry,
   selectBuiltinCountries, selectBuiltinCountryObjects, assembleBuiltinWorld } from './builtin-world-catalog.js';
 import { builtinCountryAssets, projectTerritorialIndex, validateBuiltinReadIndex } from './builtin-country-files.js';
-import {builtinNormalizedRead,builtinIdentityRegistry} from './builtin-country-identity.js';
+import {builtinNormalizedRead,builtinIdentityRegistry,createBuiltinCountryObjectCatalog} from './builtin-country-identity.js';
 import { PROJECT_SCHEMA_VERSION } from '../runtime/version-contract.js';
 
 export { selectBuiltinCountries, selectBuiltinCountryObjects, assembleBuiltinWorld, resolveBuiltinWorldGeometry };
@@ -126,5 +126,7 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
     return {project, fingerprint:`${manifestSpec.sha256}:complete-timeline`};
   }
   async function loadCountryIdentityRegistry(){return builtinIdentityRegistry(await loadIndex());}
-  return Object.freeze({loadIndex, loadProject, loadCoreBytes, loadGeometryResources,loadCountryIdentityRegistry});
+  let countryObjectsPromise;
+  function loadCountryObjects(){return countryObjectsPromise??=loadIndex().then(createBuiltinCountryObjectCatalog).catch(error=>{countryObjectsPromise=null;throw error;});}
+  return Object.freeze({loadIndex, loadProject, loadCoreBytes, loadGeometryResources,loadCountryIdentityRegistry,loadCountryObjects});
 }
