@@ -75,6 +75,7 @@ export function createObjectQuery(dependencies) {
       const parent = dependencies.territorialModel.entityRepository.parent(ref.id);
       return { name: feature ? dependencies.objectPresentation.territorialEntityName(feature) : ref.id,
         type: '객체', detail: parent ? dependencies.objectPresentation.territorialEntityName(parent) : '',
+        description:typeof feature?.properties?.metadata?.description==='string'?feature.properties.metadata.description:'',
         flagUrl: effectiveTerritorialFlagUrl(feature, { assetRevision: dependencies.layerPresentation.ASSET_REVISION }) };
     }
     if (ref.domain === 'distribution') {

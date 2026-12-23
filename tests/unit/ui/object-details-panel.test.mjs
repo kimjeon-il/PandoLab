@@ -63,7 +63,7 @@ test('capital details follow the selected month and ignore late responses from a
 });
 
 test('child-authored types group under their parent, child buttons navigate, and roots have an empty subtitle',()=>{
-  const ids=['objectDetailCloseBtn','objectDetailObjectName','objectDetailAffiliation','objectDetailFlag','objectDetailGroups','objectDetailInfoEmpty',
+  const ids=['objectDetailCloseBtn','objectDetailObjectName','objectDetailAffiliation','objectDetailFlag','objectDetailGroups','objectDetailInfoEmpty','objectDetailDescription',
     'objectDetailTabs','objectDetailTabInfo','objectDetailInfoPane',
     'objectDetailTabHistory','objectDetailHistoryPane','objectDetailCapitals','objectDetailCapitalHistory'];
   const nodes=new Map(ids.map(id=>[id,fakeElement(id)])),operations=[],selected=[],hovered=[];
@@ -254,7 +254,7 @@ test('a mobile sheet close consumes one history entry and defers a reopen until 
 });
 
 test('repeated selection refresh reuses groups and buttons, preserving focus and live name changes',()=>{
-  const ids=['objectDetailCloseBtn','objectDetailObjectName','objectDetailAffiliation','objectDetailFlag','objectDetailGroups','objectDetailInfoEmpty',
+  const ids=['objectDetailCloseBtn','objectDetailObjectName','objectDetailAffiliation','objectDetailFlag','objectDetailGroups','objectDetailInfoEmpty','objectDetailDescription',
     'objectDetailTabs','objectDetailTabInfo','objectDetailInfoPane',
     'objectDetailTabHistory','objectDetailHistoryPane','objectDetailCapitals','objectDetailCapitalHistory'];
   const nodes=new Map(ids.map(id=>[id,fakeElement(id)]));
@@ -341,4 +341,13 @@ test('capital history shows only continuous and unambiguous transfers between di
   const monthly=[capital('본',{fromYear:1949,untilMonthExclusive:'1999-09'}),
     capital('서울',{fromMonth:'1999-09'})];
   assert.deepEqual(show(monthly),[{label:'1999-09',value:'본에서 서울로 천도함'}]);
+});
+
+test('object details shows only the concise reviewed object description and clears it on selection change',()=>{
+ const nodes=new Map(),get=id=>{if(!nodes.has(id))nodes.set(id,fakeElement(id));return nodes.get(id);};
+ const panel=createObjectDetailsPanel({document:{getElementById:get,createElement:fakeElement},surfaces:{openSurface(){return true;},closeSurface(){return true;}},displayInfo:row=>({name:row.id,description:row.id==='BAT'?'영국 관리구역.':''}),relations:()=>({children:[]})});
+ panel.syncSelection({projectGeneration:1,selection:{items:[ref('BAT')]}});
+ assert.equal(get('objectDetailDescription').textContent,'영국 관리구역.');assert.equal(get('objectDetailDescription').hidden,false);assert.equal(get('objectDetailInfoEmpty').hidden,true);
+ panel.syncSelection({projectGeneration:1,selection:{items:[ref('OTHER')]}});
+ assert.equal(get('objectDetailDescription').textContent,'');assert.equal(get('objectDetailDescription').hidden,true);assert.equal(get('objectDetailInfoEmpty').hidden,false);panel.dispose();
 });

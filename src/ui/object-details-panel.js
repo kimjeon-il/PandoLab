@@ -29,7 +29,7 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
     return node;
   };
   const title = get('objectDetailObjectName'), affiliation = get('objectDetailAffiliation'),
-    capitals = get('objectDetailCapitals'), capitalHistory = get('objectDetailCapitalHistory'),
+    description = get('objectDetailDescription'), capitals = get('objectDetailCapitals'), capitalHistory = get('objectDetailCapitalHistory'),
     flag = get('objectDetailFlag'),
     groupHost = get('objectDetailGroups'), infoEmpty = get('objectDetailInfoEmpty'), tablist = get('objectDetailTabs');
   const tabs = [
@@ -267,7 +267,7 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
     }else if (affiliation.textContent!==subtitle)affiliation.textContent = subtitle;
     affiliation.hidden = !admin&&!parentName;
     const groups = groupObjectDetailChildren(view.children);
-    infoEmpty.hidden = !!admin || groups.length>0 || Boolean(view.capitalMonth);
+    infoEmpty.hidden = !description.hidden || !!admin || groups.length>0 || Boolean(view.capitalMonth);
     syncCapitals(ref.id, view.capitalMonth, reset).catch(error => onError(error, 'capitals'));
 
     // Preserve the group and button nodes for an unchanged object.
@@ -312,7 +312,7 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
       currentKey = null; projectGeneration = null; capitalSelection = null; renderedGroups.clear();
       if (affiliation.textContent!=='')affiliation.textContent = '';
       administrationPanel?.remove();administrationPanel=null;
-      affiliation.hidden = true;
+      affiliation.hidden = true; description.textContent=''; description.hidden=true;
       if (groupHost.children.length)groupHost.replaceChildren();
       surfaces.closeSurface('details');
       return false;
@@ -322,6 +322,9 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
     const info = displayInfo(selected);
     const nextTitle = info?.name||'이름 없는 객체';
     if (title.textContent!==nextTitle)title.textContent = nextTitle;
+    const descriptionText=typeof info?.description==='string'?info.description.trim():'';
+    if(description.textContent!==descriptionText)description.textContent=descriptionText;
+    description.hidden=!descriptionText;
     const flagUrl = info?.flagUrl||'';
     if (flagUrl&&flag.getAttribute('src')!==flagUrl)flag.setAttribute('src', flagUrl);
     if (!flagUrl)flag.removeAttribute('src');
