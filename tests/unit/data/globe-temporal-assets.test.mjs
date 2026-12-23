@@ -930,3 +930,91 @@ test('opt-in shared face build replaces only the world fill assets and preserves
  const regions=await globeAssets.buildGlobePreviewAssets({...fixture,regional:true,experimentalSharedFaces:true});
  assert.equal(regions.preview.sharedFaceCatalog,undefined);
 });
+
+
+// An explicitly reviewed display equivalence must not change dated ownership.
+test('reviewed face coalescence keeps canonical owners and selects only the verified detailed outline',async()=>{
+  const {readGlobeFaces,createFaceTiers}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
+  const {createFaceOutlines}=await import('../../../scripts/lib/globe-face-outlines.mjs');
+  const records=[[1,'1945-01-01','1945-12-31','["A"]'],[2,'1946-01-01','1946-12-31','["A"]']];
+  const a=[[20,54],[21,54],[21,55],[20,55],[20,54]],b=[[20,54],[20.5,54],[21,54],[21,55],[20,55],[20,54]];
+  const blobs=fixtureFaces(records,[[1,0,a],[2,0,b]]),data=readGlobeFaces(f=>blobs.get(f));
+  const original=structuredClone(data.owners),periods=facePeriods(data).get('A');
+  const {outline}=createFaceOutlines(data,new Map(data.shared.links));
+  const side=p=>({from:p.from,to:p.to,ref:p.ref,contentSha256:fixtureHash(JSON.stringify(outline({faces:p.faces,day:p.from}).geometry))});
+  const approval={owner:'A',left:side(periods[0]),right:side(periods[1]),preferred:'right',reason:'reviewed exact same physical extent'};
+  const row={objectRef:{domain:'territorial',id:'A'},geometryRef:approval.right.ref,validFrom:approval.left.from,validTo:approval.right.to};
+  assert.throws(()=>createFaceTiers(data,[row]),/Stale face/);
+  data.displayCoalescences=[approval];
+  const tiers=createFaceTiers(data,[row],null,{fineOnly:true});
+  assert.deepEqual(tiers.resolve('A',row.geometryRef),{faces:[2],day:'1946-01-01'});
+  assert.equal(fixtureHash(JSON.stringify(tiers.boundary('A',row.geometryRef).geometry)),approval.right.contentSha256);
+  assert.ok(tiers({id:'A',asset:row.geometryRef}).some(Boolean));
+  assert.deepEqual(data.owners,original);
+  assert.deepEqual(data.resolveEntityFaces('A','1945-12-31'),[1]);
+  assert.deepEqual(data.resolveEntityFaces('A','1946-01-01'),[2]);
+  assert.throws(()=>createFaceTiers(data,[{...row,validFrom:'1945-01-02'}]),/Stale face/);
+  data.displayCoalescences=[{...approval,left:{...approval.left,contentSha256:'0'.repeat(64)}}];
+  assert.throws(()=>createFaceTiers(data,[row]),/Stale face/);
+});
+
+test('explicit reviewed mesh normalization preserves raw face ownership and removes only a collapsed display triangle',async()=>{
+  const {readGlobeFaces,createFaceTiers,worldFaceRoot}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
+  const {buildSharedFaceExperiment,prepareSharedFaceFill}=await import('../../../scripts/lib/globe-shared-face-experiment.mjs');
+  const day='1945-01-01',to='1945-12-31',a=[0,0],b=[1,0],tip=[2,1e-15];
+  const records=[[1,day,to,'["A"]'],[2,day,to,'["B"]']];
+  const blobs=fixtureFaces(records,[[1,0,[a,b]],[1,2,[b,tip,a]],[2,0,[b,[1,-1],[3,-1],[3,1],[0,1],a]]]);
+  const original=readGlobeFaces(f=>blobs.get(f)),manifest=JSON.parse(blobs.get(worldFaceRoot+'manifest.json'));
+  const oldPeriods=facePeriods(original),oldMeshes=[1,2].map(face=>original.feature(face,day).geometry);
+  const arc={id:2,previous:b,tip,next:a};
+  const approval=[1,2].map(face=>({face,sourceSha256:original.feature(face,day).asset.contentSha256,
+    ownerHistorySha256:fixtureHash(JSON.stringify(original.owners.get(face))),arcs:[arc],collapsed:face===1,reason:'reviewed only physical zero-width display detail'}));
+  function read(review){const raw=Buffer.from(JSON.stringify({...manifest,displayMeshRepairs:review}));return readGlobeFaces(f=>f===worldFaceRoot+'manifest.json'?raw:blobs.get(f));}
+  assert.throws(()=>read([approval[0]]),/Unreviewed adjacent display mesh face/);
+  assert.throws(()=>read([{...approval[0],ownerHistorySha256:'0'.repeat(64)},approval[1]]),/Stale reviewed display mesh face/);
+  const data=read(approval);assert.deepEqual(data.owners,original.owners);assert.deepEqual(facePeriods(data),oldPeriods);
+  for(const face of [1,2]){const f=data.feature(face,day);assert.deepEqual(f.canonicalGeometry,oldMeshes[face-1]);assert.notEqual(f.meshContentSha256,f.asset.contentSha256);assert.equal(f.geometry.indices.length,oldMeshes[face-1].indices.length-3);}
+  assert.equal(data.feature(1,day).geometry.indices.length,0);
+  const slots=['A','B'].map(id=>({objectRef:{domain:'territorial',id},validFrom:day,validTo:to,geometryRef:oldPeriods.get(id)[0].ref}));
+  const tiers=createFaceTiers(data,slots,null,{fineOnly:true});assert.ok(tiers({id:'B',asset:slots[1].geometryRef}).some(Boolean));
+  const shared=buildSharedFaceExperiment({data,dates:[day]});assert.equal(shared.catalog.frames.length,1);
+  const group=shared.catalog.groups.find(g=>g.keys.some(k=>k.startsWith('1:'))),slot=group.keys.findIndex(k=>k.startsWith('1:'));
+  assert.ok(group.keys[slot].endsWith(data.feature(1,day).meshContentSha256));
+  assert.ok(group.chunks.every(c=>!c.slots?.includes(slot)));
+  // A spatial group can contain only reviewed collapsed owners; preserve
+  // the owner frame/slot with no mesh assets (including an isolated filter).
+  const only=buildSharedFaceExperiment({data,dates:[day],ownerFilter:id=>id==='A'});
+  assert.equal(only.catalog.groups.length,1);assert.deepEqual(only.catalog.groups[0].chunks,[]);
+  assert.equal(only.assets.size,0);assert.deepEqual(only.catalog.frames[0].changes,[[0,['A']]]);
+  const split=buildSharedFaceExperiment({data,dates:[day],maxBatchFaces:1});
+  const emptyGroup=split.catalog.groups.find(g=>g.keys[0].startsWith('1:'));
+  assert.deepEqual(emptyGroup.chunks,[]);assert.ok(split.assets.size>0);
+  const {resolveSharedFaceExperimentFrame,describeSharedFaceChunks,createSharedFaceFrameState}=await import('../../../src/rendering/globe-shared-face-experiment.js');
+  assert.deepEqual(describeSharedFaceChunks(only.catalog),[]);
+  const ownership=resolveSharedFaceExperimentFrame(only.catalog,day,new Map([['A',{visible:true,color:'#ff0000'}]]));
+  assert.deepEqual(ownership[0].owners,['A']);assert.deepEqual(ownership[0].pickOwners,[['A']]);
+  // Real runtime loads an owner catalog without physical chunks, and only
+  // admitted triangle packets enter the object picker (not the owner slots).
+  let runtimeCatalog,attached;
+  const restricted={...data,resolveFaceOwners:d=>new Map([...data.resolveFaceOwners(d)].filter(([,ids])=>ids.includes('A')))};
+  const prepared=prepareSharedFaceFill({data:restricted,months:['1945-01'],emit:(bytes)=>{runtimeCatalog=JSON.parse(bytes);return{sha256:fixtureHash(bytes)};},attachAssets:({assets})=>{attached=assets;}});
+  assert.deepEqual(prepared.rows,[]);assert.equal(attached.size,0);assert.equal(runtimeCatalog.groups.length,1);
+  assert.deepEqual(runtimeCatalog.frames[0].changes,[[0,['A']]]);
+  const frameState=createSharedFaceFrameState(runtimeCatalog);
+  frameState.sync('1945-01',new Map([['A',0]]),()=>255);
+  assert.deepEqual(frameState.pickSnapshot().candidates(0,0),[0]);
+  const {createGlobeObjectQuery,reconcileGlobeFillPickIndex}=await import('../../../src/rendering/globe-object-query.js');
+  const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+  const emptyIndex=reconcileGlobeFillPickIndex(null,[],[]).index;
+  const camera=createGlobeCamera({center:[1,0],zoom:5},{width:100,height:100});
+  const sample={camera,month:'1945-01',visibleSlots:new Set([0]),labelHit:()=>null,countryIndex:emptyIndex,
+    waterIndex:emptyIndex,lakeIndex:emptyIndex,lakesVisible:false,sharedFacePick:frameState.pickSnapshot()};
+  const query=createGlobeObjectQuery({getAcceptedPick:()=>sample,canPickFrame:()=>true,cancelNeighborPrefetch(){},
+    startRequest:()=>new AbortController(),finishRequest(){},refs:[{domain:'territorial',id:'A'}]});
+  assert.deepEqual(await query.queryObjectRefs([50,50],{includeHydro:false,includeLabels:false}),[]);
+  const originalFeature=data.feature,broken={...data,feature:(face,d)=>face===2?{...originalFeature(face,d),geometry:{vertices:new Float64Array(),indices:new Uint32Array()},displayMeshCollapsed:false}:originalFeature(face,d)};
+  assert.throws(()=>buildSharedFaceExperiment({data:broken,dates:[day],ownerFilter:id=>id==='B'}),/Unreviewed empty shared face mesh/);
+  assert.deepEqual(data.resolveEntityFaces('A',day),[1]);
+});

@@ -3,7 +3,7 @@ import {gunzipSync} from 'node:zlib';
 import {builtinCountryAssets,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
 import {facePeriods,lastDay,startDay,splitFaceBinding} from '../../scripts/lib/globe-face-periods.mjs';
-import {readBuiltinCountryStoredBytes,encodeBuiltinCountries,finalizeBuiltinWorldFiles} from './builtin-country-bytes.mjs';
+import {readBuiltinCountryStoredBytes,encodeBuiltinCountries,finalizeBuiltinWorldFiles,coalesceBuiltinGeometryPeriods} from './builtin-country-bytes.mjs';
 
 // Core admits immutable, byte-checked resources. Only their digest and size
 // live in the catalog. The viewer projects coordinates from its signed runs.
@@ -56,9 +56,41 @@ function createTerritory({id,name,color,start}){
     timelineRecords:{schemaVersion:3,lifetimes:[],propertyBindings:[],parentRelations:[],geometryBindings:[]},geometryRefs:[],sourceBindings:[]};
 }
 
+
+// A reviewed display-only equivalence may retain a more detailed reference
+// without altering dated canonical face ownership or individual source rows.
+// All dates and content hashes are explicit; stale or overlapping approvals fail.
+export function applyReviewedDisplayCoalescences(descriptor,assets,approvals,used){
+  if(!Array.isArray(approvals))throw Error('Invalid reviewed display coalescences');
+  for(const [i,approval] of approvals.entries()){
+    if(approval?.owner!==descriptor.entityId)continue;
+    const {left,right,preferred,reason}=approval;
+    if(!left||!right||!reason||!['left','right'].includes(preferred)||used.has(i))
+      throw Error('Invalid reviewed display coalescence '+descriptor.entityId);
+    const rows=descriptor.timelineRecords.geometryBindings;
+    function match(side){
+      const found=rows.filter(r=>r.validFrom===side.from&&r.validTo===side.to&&
+        r.geometryRef.id===side.ref.id&&r.geometryRef.version===side.ref.version);
+      const asset=assets.get(side.ref.id);
+      if(found.length!==1||asset?.contentSha256!==side.contentSha256||asset.version!==side.ref.version)
+        throw Error('Stale reviewed display coalescence '+descriptor.entityId+' '+side.from);
+      return found[0];
+    }
+    const a=match(left),b=match(right),selected=structuredClone(preferred==='left'?a.geometryRef:b.geometryRef);
+    const merged=coalesceBuiltinGeometryPeriods(descriptor,[{left:a.id,right:b.id}],(l,r)=>
+      l.id===left.ref.id&&l.version===left.ref.version&&r.id===right.ref.id&&r.version===right.ref.version);
+    const row=merged.timelineRecords.geometryBindings.find(r=>r.id===a.id);
+    row.geometryRef=selected;
+    descriptor.timelineRecords.geometryBindings=merged.timelineRecords.geometryBindings;
+    used.add(i);
+  }
+}
+
 export function topologyCatalog(data,read,batches=[]){
   const previous=JSON.parse(read('index.json')),index=structuredClone(previous);
   const periods=facePeriods(data),assets=new Map(),files=new Map(),changed=[];
+  const coalescences=data.displayCoalescences??[],usedCoalescences=new Set();
+  if(!Array.isArray(coalescences))throw Error('Invalid reviewed display coalescences');
   const {outline}=createFaceOutlines(data,new Map(data.shared.links));
   const affected=new Set(batches.flatMap(b=>b.territories.map(t=>t.id)));
   const definitions=new Map(batches.flatMap(b=>(b.definitions??[]).map(d=>[d.id,d])));
@@ -96,6 +128,8 @@ export function topologyCatalog(data,read,batches=[]){
         refs.set(ref.id,ref);
       }
     }
+    applyReviewedDisplayCoalescences(descriptor,assets,coalescences,usedCoalescences);
+    entry.coverage=descriptor.timelineRecords.geometryBindings.map(({validFrom,validTo})=>({validFrom,validTo}));
     const reviews=new Map();
     for(const batch of data.decisions?.batches??[])for(const {from,to,claims,ids,reason} of batch.decisions){
       if(!claims.includes(entry.entityId))continue;
@@ -111,6 +145,7 @@ export function topologyCatalog(data,read,batches=[]){
     descriptor.geometryRefs=[...refs.values()];
     changed.push(descriptor);
   }
+  if(usedCoalescences.size!==coalescences.length)throw Error('Unconsumed reviewed display coalescences');
   index.geometryAssets=[...assets.values()];
   encodeBuiltinCountries(index,changed,files);
   finalizeBuiltinWorldFiles(index,files,{previousIndex:previous,faceEdition:true});

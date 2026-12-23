@@ -12,6 +12,7 @@ import {compileBuiltinReadIndex,projectTerritorialIndex,validateBuiltinReadIndex
 import {buildBuiltinWorldAffiliationPublication,buildBuiltinWorldLifetimePublication,buildHistoricalIslandDependencyPublication,islandIntervals,provisionalDisplayGaps} from '../../tools/build/build-builtin-world.mjs';
 import {coalesceBuiltinGeometryPeriods,encodeBuiltinCountries,finalizeBuiltinWorldFiles,refreshBuiltinReadIndex,sameCountryGeometry} from '../../tools/data/builtin-country-bytes.mjs';
 import {sameBuiltinGeometryCoordinates} from '../../tools/data/builtin-geometry-bytes.mjs';
+import {applyReviewedDisplayCoalescences} from '../../tools/data/topology-catalog.mjs';
 
 test('identical adjacent display periods retain source periods and the latest exact geometry reference',()=>{
  const polygon={type:'Polygon',coordinates:[[[0,0],[2,0],[2,2],[0,2],[0,0]],[[.5,.5],[.5,1],[1,1],[1,.5],[.5,.5]]]};
@@ -33,6 +34,30 @@ test('identical adjacent display periods retain source periods and the latest ex
  const replaced=replaceReviewedDisplayBinding(merged.timelineRecords.geometryBindings,merged.timelineRecords.geometryBindings[0],{id:'updated',version:1},{validFrom:'1990-06-01',validTo:'1990-06-30'},'1990-05-31');
  assert.deepEqual(replaced.map(r=>[r.validFrom,r.validTo,r.geometryRef.id]),[['1990-01-01','1990-05-31','b'],['1990-06-01','1990-06-30','updated'],['1990-07-01',null,'b']]);
 });
+
+
+
+test('reviewed display coalescence keeps exact dated source refs, chooses detail, and rejects stale hashes',()=>{
+ const id='A',a={id:'a',version:1},b={id:'b',version:1},ref={domain:'territorial',id};
+ const row=(id,validFrom,validTo,geometryRef)=>({id,validFrom,validTo,geometryRef,objectRef:ref});
+ const first=row('first','1991-09-02','1991-10-17',a),second=row('second','1991-10-18','1992-05-08',b);
+ const sourceBindings=[{...first,sourceVersionId:'old'},{...second,sourceVersionId:'new'}];
+ const descriptor={entityId:id,sourceBindings:structuredClone(sourceBindings),geometryRefs:[a,b],timelineRecords:{geometryBindings:[first,second],propertyBindings:[{value:'unchanged'}],parentRelations:[]}};
+ const assets=new Map([[a.id,{...a,contentSha256:'a'.repeat(64)}],[b.id,{...b,contentSha256:'b'.repeat(64)}]]);
+ const side=(r)=>({from:r.validFrom,to:r.validTo,ref:r.geometryRef,contentSha256:assets.get(r.geometryRef.id).contentSha256});
+ const approval={owner:id,left:side(first),right:side(second),preferred:'right',reason:'Exact reviewed collinear vertex refinement'};
+ const prior=structuredClone(descriptor),used=new Set();
+ applyReviewedDisplayCoalescences(descriptor,assets,[approval],used);
+ assert.deepEqual(descriptor.timelineRecords.geometryBindings,[{...first,validTo:second.validTo,geometryRef:b}]);
+ assert.deepEqual(descriptor.sourceBindings,prior.sourceBindings);
+ assert.deepEqual(descriptor.geometryRefs,prior.geometryRefs);
+ assert.deepEqual(descriptor.timelineRecords.propertyBindings,prior.timelineRecords.propertyBindings);
+ assert.deepEqual(descriptor.timelineRecords.parentRelations,prior.timelineRecords.parentRelations);
+ assert.deepEqual([...used],[0]);
+ const invalid=structuredClone(approval);invalid.left.contentSha256='0'.repeat(64);
+ assert.throws(()=>applyReviewedDisplayCoalescences(structuredClone(prior),assets,[invalid],new Set()),/Stale reviewed display coalescence/);
+});
+
 
 test('a reviewed opening preserves the later dependent island and admits its earlier independent period',()=>{
  const id='state:example-island',priorStart='1834-08-31',validFrom='1830-02-03',validTo='1913-03-14';

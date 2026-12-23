@@ -121,6 +121,29 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     const bytes=arcBytes(id,day);
     return decoded.get(bytes);
   }
+  // Reviewed mesh-only normalization for a physically zero-width retrace.
+  // Canonical arc bytes, references, source faces and ownership are retained.
+  const meshRepairs=new Map(),meshArcs=new Map();
+  const equalPoint=(a,b)=>a?.length===2&&b?.length===2&&a[0]===b[0]&&a[1]===b[1];
+  for(const review of manifest.displayMeshRepairs??[]){
+    const {face,sourceSha256,ownerHistorySha256,arcs:edits,collapsed,reason}=review;
+    if(meshRepairs.has(face)||!owners.has(face)||!reason||typeof collapsed!=='boolean'||!Array.isArray(edits)||!edits.length||
+       sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||sides.get(face).some(id=>alternates.has(id)))throw Error('Stale reviewed display mesh face '+face);
+    const edited=new Set();
+    for(const {id,previous,tip,next} of edits){
+      if(edited.has(id)||!sides.get(face).includes(id)||alternates.has(id))throw Error('Invalid reviewed display mesh arc '+id);
+      edited.add(id);const path=arcPath(id),matches=path.map((p,i)=>equalPoint(p.xy,tip)?i:-1).filter(i=>i>=0);
+      if(matches.length!==1||!equalPoint(path[matches[0]-1]?.xy,previous)||!equalPoint(path[matches[0]+1]?.xy,next))throw Error('Stale reviewed display mesh arc '+id);
+      const normalized=path.filter((_,i)=>i!==matches[0]);
+      if(meshArcs.has(id)&&JSON.stringify(meshArcs.get(id))!==JSON.stringify(normalized))throw Error('Conflicting reviewed display mesh arc '+id);
+      meshArcs.set(id,normalized);
+    }
+    const actual=sha(JSON.stringify(sides.get(face).map(id=>{const arc=arcs.get(id);return [arc.left===face,arc.data];})));
+    if(actual!==sourceSha256)throw Error('Stale reviewed display mesh face hash '+face);
+    meshRepairs.set(face,review);
+  }
+  for(const [id] of meshArcs){const arc=arcs.get(id);for(const face of [arc.left,arc.right])if(face&&
+    !meshRepairs.get(face)?.arcs.some(edit=>edit.id===id))throw Error('Unreviewed adjacent display mesh face '+face);}
   function feature(face,day){
     const ids=sides.get(face);
     if(!ids)throw Error('Missing territorial face '+face);
@@ -131,13 +154,24 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
       const arc=arcs.get(id);
       return [arc.left===face,versions[i]?.data??arc.data];
     }))),id=manifest.parent+'/face/'+face;
-    let geometry;
-    const value={id,asset:{id,version:contentSha256,contentSha256},get geometry(){
-      return geometry??=triangulateFace(ids.map(id=>{
-        const path=arcPath(id,day);
-        return arcs.get(id).left===face?path:path.slice().reverse();
-      }),face);
-    }};
+    let geometry,canonicalGeometry;
+    const review=meshRepairs.get(face),meshContentSha256=review?sha(JSON.stringify([contentSha256,review])):contentSha256;
+    const paths=(display=false)=>ids.map(id=>{const path=display?(meshArcs.get(id)??arcPath(id,day)):arcPath(id,day);return arcs.get(id).left===face?path:path.slice().reverse();});
+    const value={id,asset:{id,version:contentSha256,contentSha256},meshContentSha256,displayMeshCollapsed:review?.collapsed===true,
+      get canonicalGeometry(){return canonicalGeometry??=triangulateFace(paths(),face);},
+      get geometry(){
+        if(!review)return this.canonicalGeometry;
+        if(geometry)return geometry;
+        if(contentSha256!==review.sourceSha256)throw Error('Stale reviewed mesh variant '+face);
+        const rendered=paths(true);
+        if(review.collapsed){
+          // Only an explicitly reviewed pair of exact opposite segments may collapse.
+          if(rendered.length!==2||rendered.some(p=>p.length!==2)||!equalPoint(rendered[0][0].xy,rendered[1][1].xy)||
+             !equalPoint(rendered[0][1].xy,rendered[1][0].xy))throw Error('Nonempty reviewed collapsed mesh '+face);
+          return geometry={vertices:Float64Array.from(rendered[0][0].xy),indices:new Uint32Array()};
+        }
+        return geometry=triangulateFace(rendered,face);
+      }};
     features.set(key,value);
     return value;
   }
@@ -174,7 +208,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
   if(mapOwner){
     for(const history of owners.values())for(const row of history)row.ids=row.ids.map(mapOwner);
   }
-  return {arcRevision,shared,decisions,outlineRepairs:manifest.outlineRepairs,caspian:manifest.caspian,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
+  return {arcRevision,shared,decisions,outlineRepairs:manifest.outlineRepairs,displayCoalescences:(manifest.displayCoalescences??[]).map(row=>mapOwner?{...row,owner:mapOwner(row.owner)}:row),caspian:manifest.caspian,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
     topology,resolveFaceOwners,resolveEntityFaces,releaseMeshSources(){features.clear();previous=undefined;}};
 }
 
@@ -184,17 +218,28 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
   const periods=facePeriods(data),lookup=new Map();
   let cache=new WeakMap();
   const levels=fineOnly?[GLOBE_LODS[GLOBE_FINE_LOD]]:GLOBE_LODS;
+  const links=new Map(data.shared.links);
+  const {arcs,outline}=createFaceOutlines(data,links);
   for(const {objectRef,validFrom,validTo,geometryRef} of bindings){
     if(objectRef.domain!=='territorial')continue;
     const key=globeTerritoryKey(objectRef.id,geometryRef);
     const from=startDay(validFrom),to=validTo??'9999-12-31';
     const active=periods.get(objectRef.id)?.filter(p=>p.from<=to&&p.to>=from)??[];
-    if(active.length!==1||active[0].ref.id!==geometryRef.id||geometryRef.version!==1||
-       from<active[0].from||to>active[0].to)throw Error('Stale face catalog binding '+key+' '+from);
-    lookup.set(key,{faces:active[0].faces,day:from});
+    let selected=active[0],day=from;
+    if(active.length!==1||selected.ref.id!==geometryRef.id||geometryRef.version!==1||
+       from<selected.from||to>selected.to){
+      const approvals=(data.displayCoalescences??[]).filter(a=>a.owner===objectRef.id&&a.left?.from===from&&a.right?.to===to);
+      const approval=approvals[0],stale=()=>{throw Error('Stale face catalog binding '+key+' '+from);};
+      if(approvals.length!==1||active.length!==2||!['left','right'].includes(approval.preferred)||!approval.reason)stale();
+      const {left,right}=approval;
+      const matches=(period,side)=>period.from<=side.from&&period.to>=side.to&&period.ref.id===side.ref.id&&period.ref.version===side.ref.version;
+      if(!matches(active[0],left)||!matches(active[1],right)||left.to!==active[0].to||right.from!==active[1].from||
+         geometryRef.id!==approval[approval.preferred].ref.id||geometryRef.version!==approval[approval.preferred].ref.version)stale();
+      for(const [i,side] of [left,right].entries())if(sha(JSON.stringify(outline({faces:active[i].faces,day:side.from}).geometry))!==side.contentSha256)stale();
+      selected=active[approval.preferred==='left'?0:1];day=approval[approval.preferred].from;
+    }
+    lookup.set(key,{faces:selected.faces,day});
   }
-  const links=new Map(data.shared.links);
-  const {arcs,outline}=createFaceOutlines(data,links);
   const resolve=(id,asset)=>lookup.get(globeTerritoryKey(id,asset));
   function boundary(id,asset){
     const selected=resolve(id,asset);
@@ -207,10 +252,10 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
     const parts=selected.faces.map(face=>{
       const source=data.feature(face,selected.day);
       if(!cache.has(source)){
-        const key=[source.asset.contentSha256,levels];
+        const key=[source.meshContentSha256??source.asset.contentSha256,levels];
         let meshes=reuse?.get('face-mesh',key);
         if(!meshes&&fineOnly){
-          const old=reuse?.get('face-mesh',[source.asset.contentSha256,GLOBE_LODS]);
+          const old=reuse?.get('face-mesh',[source.meshContentSha256??source.asset.contentSha256,GLOBE_LODS]);
           if(old)meshes=[old[GLOBE_FINE_LOD]];
         }
         if(!meshes){

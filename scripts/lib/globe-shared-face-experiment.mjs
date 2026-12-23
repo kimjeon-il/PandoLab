@@ -24,7 +24,7 @@ export function buildSharedFaceExperiment({data,dates,ownerFilter,maxBatchFaces=
   for(const [face,ids] of data.resolveFaceOwners(day)){
    if(ownerFilter&&!ids.some(ownerFilter))continue;
    let row=fixedFaces.get(face);
-   if(!row){const source=data.feature(face,day);row={source,key:String(face)+':'+source.asset.contentSha256};if(!volatileFaces.has(face))fixedFaces.set(face,row);}
+   if(!row){const source=data.feature(face,day);row={source,key:String(face)+':'+(source.meshContentSha256??source.asset.contentSha256)};if(!volatileFaces.has(face))fixedFaces.set(face,row);}
    const {source,key}=row;
    if(!unique.has(key))unique.set(key,{key,source,cell:cellFor(source.geometry)});
    visible.set(key,[...ids]);
@@ -46,7 +46,11 @@ export function buildSharedFaceExperiment({data,dates,ownerFilter,maxBatchFaces=
   for(let i=0;i<rows.length;i+=maxBatchFaces){
    const part=rows.slice(i,i+maxBatchFaces),keys=part.map(x=>x.key),chunks=[];
    keys.forEach((key,j)=>positions.set(key,offset+j));
-   for(const lod of GLOBE_LODS){
+   // Reviewed zero-width faces retain their local owner slot even when a
+   // spatial batch has no drawable primitive. Never synthesize triangles.
+   const empty=part.filter(({source})=>source.geometry.indices.length===0);
+   if(empty.some(({source})=>source.displayMeshCollapsed!==true))throw Error('Unreviewed empty shared face mesh');
+   if(empty.length<part.length)for(const lod of GLOBE_LODS){
     const packet=combineGlobeCountryMeshes(part.map(({source})=>({id:source.id,geometry:source.asset,...refineFaceMesh(source.geometry,lod.maxEdgeDegrees)})));
     chunks.push(...writer.emitMeshChunks(packet.buffer,'experiment/shared-faces/',lod));
    }
