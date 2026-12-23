@@ -2,6 +2,8 @@ import {createHash} from 'node:crypto';
 import {gzipMapRecord} from './map-record-gzip.mjs';
 import {validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 
+import {builtinIdentityMetadata} from '../../src/data/builtin-country-identity.js';
+
 // PLT1. Concatenation order is part of the verified release. No cursor,
 // session ID, view state or native pointer belongs to these immutable parts.
 export function buildCoreReadPackets(index,catalogSha256,emit,reuse) {
@@ -50,7 +52,7 @@ export function buildCoreReadPackets(index,catalogSha256,emit,reuse) {
   const header={...index.template,geometries:[],
     geometryResources:index.geometryAssets.map(({id,version,type,contentSha256,decodedBytes})=>
       ({id,version,type,contentSha256,decodedBytes})),
-    territorialEntities:identities.map(row=>{
+    territorialEntities:builtinIdentityMetadata(identities,index).map(row=>{
       const {metadata}=row.properties;
       if(!metadata?.historicalTimeline)return row;
       // The inspector reads version evidence from the pinned source catalog.

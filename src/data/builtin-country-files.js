@@ -1,4 +1,6 @@
 
+import {builtinIdentityRegistry,projectBuiltinIdentityRegistry} from './builtin-country-identity.js';
+
 // One physical-file contract for generation, loading and Web/App publication.
 // This cap bounds a transfer file, not a country's identity or geometry.
 export const BUILTIN_COUNTRY_MAX_STORED_BYTES = 512*1024;
@@ -80,7 +82,8 @@ const geometryKey = ref => JSON.stringify([ref?.id, ref?.version]);
 export function projectTerritorialIndex(index,selection) {
   if (!selection)return index;
   const include=Boolean(selection.include);
-  const requested=new Set(include?selection.include:selection.exclude);
+  const identityRegistry=builtinIdentityRegistry(index);
+  const requested=new Set(Array.from(include?selection.include:selection.exclude,id=>identityRegistry?.resolveObject(id)?.legacyRuntimeId??id));
   const read=index.readIndex,positions=[],owners=new Set(),references=new Set();
   for (const [i,entry] of index.entities.entries()) {
     const selected=requested.delete(entry.entityId);
@@ -99,6 +102,7 @@ export function projectTerritorialIndex(index,selection) {
     geometryAssets:index.geometryAssets.filter(asset=>references.has(geometryKey(asset))),
     readIndex:{schemaVersion:read.schemaVersion,records,
       identities:positions.map(i=>read.identities[i]),sourceHashes:positions.map(i=>read.sourceHashes[i])}};
+  if(index.countryObjects)result.countryObjects=projectBuiltinIdentityRegistry(index,owners);
   validateBuiltinReadIndex(result);
   return result;
 }

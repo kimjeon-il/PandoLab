@@ -1,5 +1,6 @@
 import { parseTemporal, temporalContains, temporalMonthEnd, sharedCalculationCore } from '../document/temporal.js';
 import { createBuiltinProjectSetup } from '../document/project-setup.js';
+import {builtinIdentityMetadata,builtinIdentityRegistry} from './builtin-country-identity.js';
 import { PROJECT_SCHEMA_VERSION } from '../runtime/version-contract.js';
 
 /** Pure dated catalog selection and project assembly; no file/cache ownership. */
@@ -16,6 +17,12 @@ const countriesAt = (index, date) => index.entities.filter(entry => contains(ent
 export function selectBuiltinCountries(index, month) {
   validateBuiltinCatalog(index);
   return countriesAt(index, queryMonthEnd(month));
+}
+export function selectBuiltinCountryObjects(index,month) {
+  const active=new Set(selectBuiltinCountries(index,month).map(row=>row.entityId));
+  const registry=builtinIdentityRegistry(index);
+  if(!registry)return [...active].map(id=>({countryId:id,regimes:[{countryId:id,regimeId:id,legacyRuntimeId:id}]}));
+  return registry.objects.flatMap(country=>{const regimes=country.regimes.filter(row=>active.has(row.legacyRuntimeId));return regimes.length?[{countryId:country.countryId,regimes}]:[];});
 }
 export function assembleBuiltinWorld(index, countries, month) {
   validateBuiltinCatalog(index);
@@ -49,6 +56,7 @@ export function assembleBuiltinWorld(index, countries, month) {
   }
   const used = new Set(project.timelineRecords.geometryBindings.map(row => JSON.stringify([row.geometryRef.id, row.geometryRef.version])));
   project.geometries = [...geometries].filter(([key]) => used.has(key)).map(([, value]) => value);
+  project.territorialEntities=builtinIdentityMetadata(project.territorialEntities,index);
   project.projectSetup = createBuiltinProjectSetup(month);
   return project;
 }

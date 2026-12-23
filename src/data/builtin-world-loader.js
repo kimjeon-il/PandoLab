@@ -4,11 +4,12 @@ import { createStoredAssetLoader } from './stored-asset-loader.js';
 import { createBuiltinProjectSetup } from '../document/project-setup.js';
 import { normalizeTemporalInterval } from '../document/temporal.js';
 import { builtinGeometryKey as geometryKey, queryMonthEnd, resolveBuiltinWorldGeometry,
-  selectBuiltinCountries, assembleBuiltinWorld } from './builtin-world-catalog.js';
+  selectBuiltinCountries, selectBuiltinCountryObjects, assembleBuiltinWorld } from './builtin-world-catalog.js';
 import { builtinCountryAssets, projectTerritorialIndex, validateBuiltinReadIndex } from './builtin-country-files.js';
+import {builtinIdentityMetadata,builtinIdentityRegistry} from './builtin-country-identity.js';
 import { PROJECT_SCHEMA_VERSION } from '../runtime/version-contract.js';
 
-export { selectBuiltinCountries, assembleBuiltinWorld, resolveBuiltinWorldGeometry };
+export { selectBuiltinCountries, selectBuiltinCountryObjects, assembleBuiltinWorld, resolveBuiltinWorldGeometry };
 
 // The verified country catalog provides source coverage. The project retains
 // every original temporal interval; C++ owns month-end selection.
@@ -40,7 +41,7 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
     const read = validateBuiltinReadIndex(value);
     const freeze = value => {if (value&&typeof value==='object'&&!Object.isFrozen(value)) {for (const child of Object.values(value))freeze(child); Object.freeze(value);}return value;};
     freeze(read); freeze(value.template);
-    readMetadata = {...value.template, territorialEntities:read.identities, timelineRecords:read.records,
+    readMetadata = {...value.template, territorialEntities:freeze(builtinIdentityMetadata(read.identities,value)), timelineRecords:read.records,
         geometryResources:freeze(value.geometryAssets.map(({id, version, type, contentSha256, decodedBytes}) => ({id, version, type, contentSha256, decodedBytes})))};
     for (const row of value.entities) {
       if (!Array.isArray(row.coverage))throw new Error('Invalid builtin country coverage descriptor');
@@ -124,5 +125,6 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
     const project = {...readMetadata, projectSetup:createBuiltinProjectSetup(month), geometries:[]};
     return {project, fingerprint:`${manifestSpec.sha256}:complete-timeline`};
   }
-  return Object.freeze({loadIndex, loadProject, loadCoreBytes, loadGeometryResources});
+  async function loadCountryIdentityRegistry(){return builtinIdentityRegistry(await loadIndex());}
+  return Object.freeze({loadIndex, loadProject, loadCoreBytes, loadGeometryResources,loadCountryIdentityRegistry});
 }

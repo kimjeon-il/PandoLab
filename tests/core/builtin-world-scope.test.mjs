@@ -630,3 +630,21 @@ test('the reviewed modern coast is selected without replacing historical land ma
   assert.equal(select(base,modern,base,null),base);
   assert.throws(()=>select(base,modern,historical,'2026-11'),/land derivative/);
 });
+
+import {builtinIdentityRegistry,builtinIdentityMetadata,projectBuiltinIdentityRegistry} from '../../src/data/builtin-country-identity.js';
+test('canonical country identity separates normalized ID and simultaneous regime genealogy',()=>{
+ const index={entities:[{entityId:'CHN'},{entityId:'TWN'},{entityId:'state:japanese-taiwan'},{entityId:'state:qing'}],countryObjects:{schemaVersion:1,sourcePath:'identity.json',sourceSha256:'a'.repeat(64),objects:[{countryId:'CHN',regimes:[{regimeId:'CHN',legacyRuntimeId:'CHN'},{regimeId:'TWN',legacyRuntimeId:'TWN'},{regimeId:'JTW',legacyRuntimeId:'state:japanese-taiwan'}]},{countryId:'QNG',regimes:[{regimeId:'QNG',legacyRuntimeId:'state:qing'}]}]}};
+ const registry=builtinIdentityRegistry(index);
+ assert.equal(registry.objects.length,2);assert.equal(registry.resolveCountry('CHN').regimes.length,3);
+ assert.equal(registry.resolveObject('JTW'),registry.resolveObject('state:japanese-taiwan'));
+ assert.equal(registry.resolveCountry('QNG').regimes[0].legacyRuntimeId,'state:qing');
+ const raw=index.entities.map(({entityId:id})=>({id,properties:{metadata:{flagDataUrl:'flag:'+id}}}));
+ const rows=builtinIdentityMetadata(raw,index);assert.equal(rows[2].properties.metadata.normalizedObjectId,'JTW');
+ assert.equal(rows[2].properties.metadata.countryObjectId,'CHN');assert.equal(rows[2].properties.metadata.flagDataUrl,raw[2].properties.metadata.flagDataUrl);
+ assert.equal(rows[2].id,raw[2].id);assert.equal(raw[2].properties.metadata.normalizedObjectId,undefined);
+ const selected={...index,entities:[index.entities[1]],countryObjects:projectBuiltinIdentityRegistry(index,new Set(['TWN']))};
+ assert.equal(builtinIdentityRegistry(selected).resolveCountry('CHN').regimes.length,1);
+ const bad=structuredClone(index);bad.countryObjects.objects[1].regimes[0].regimeId='TWN';
+ assert.throws(()=>builtinIdentityRegistry(bad),/duplicate|conflicting/i);
+ assert.strictEqual(builtinIdentityMetadata(raw,{entities:index.entities}),raw);
+});

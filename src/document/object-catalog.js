@@ -39,10 +39,11 @@ export function createObjectCatalog({ isObjectVisible } = {}) {
     if (group === 'objects' || group === 'objectLabels') {
       return dependencies.territorialModel.entityRepository.list().map(feature => {
         const id = String(feature.id), root = dependencies.territorialModel.entityRepository.root(id);
-        return {id, name:dependencies.objectPresentation.territorialEntityName(feature),
+        const identity=feature.properties.metadata||{}, normalizedId=identity.normalizedObjectId||id, countryObjectId=identity.countryObjectId||normalizedId;
+        return {id, ...(identity.normalizedObjectId?{normalizedId,countryObjectId}:{}), name:dependencies.objectPresentation.territorialEntityName(feature),
           color:dependencies.colorModel.territorialEntityColor(feature),
           flagUrl:effectiveTerritorialFlagUrl(feature, {assetRevision:dependencies.layerPresentation.ASSET_REVISION}),
-          searchText:[dependencies.objectPresentation.territorialEntitySearchText(feature),
+          searchText:[...(identity.normalizedObjectId?[normalizedId,countryObjectId]:[]),dependencies.objectPresentation.territorialEntitySearchText(feature),
             root?.id !== feature.id && root?.properties.entityKind === 'general' ? dependencies.objectPresentation.territorialEntitySearchText(root) : ''].join(' '),
           meta:'',
           folderName:'객체', countryId:String(root?.id||''), parentId:String(feature.properties.parentId||''),
