@@ -1105,3 +1105,39 @@ test('reviewed child-only microface exclusion retains parent mesh, source owner 
   const f1=resolveSharedFaceExperimentFrame(shared.catalog,a,paints),f2=resolveSharedFaceExperimentFrame(shared.catalog,c,paints);
   assert.deepEqual(f1[group].pickOwners,[['P']]);assert.deepEqual(f2[group].pickOwners,[['P','A']]);
 });
+test('reviewed enclosed microface inclusion restores only the approved display owner and period',async()=>{
+  const {readGlobeFaces,createFaceTiers,worldFaceRoot}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
+  const {buildSharedFaceExperiment}=await import('../../../scripts/lib/globe-shared-face-experiment.mjs');
+  const {resolveSharedFaceExperimentFrame}=await import('../../../src/rendering/globe-shared-face-experiment.js');
+  const a='1945-01-01',b='1945-06-30',c='1945-07-01',d='1945-12-31';
+  const tiny=[[1,1],[2,1+1e-15],[3,1],[1,1]];
+  const records=[[1,a,b,'["P","A"]'],[1,c,d,'["P"]'],[2,a,d,'["P"]'],[3,a,d,'["P","A"]']];
+  const blobs=fixtureFaces(records,[[1,0,[[0,0],[4,0],[4,4],[0,4],[0,0]]],[1,2,tiny],[3,0,[[5,0],[6,0],[6,1],[5,1],[5,0]]]]);
+  const original=readGlobeFaces(f=>blobs.get(f)),manifest=JSON.parse(blobs.get(worldFaceRoot+'manifest.json')),periods=facePeriods(original);
+  const [first,second]=periods.get('A'),parent=periods.get('P')[0];
+  const review={owner:'A',face:2,sourceSha256:original.feature(2,a).asset.contentSha256,
+    ownerHistorySha256:fixtureHash(JSON.stringify(original.owners.get(2))),
+    neighbors:[{face:1,ownerHistorySha256:fixtureHash(JSON.stringify(original.owners.get(1)))}],
+    periods:[{from:first.from,to:first.to,ref:first.ref}],reason:'reviewed enclosed numerical microface; source owner retained'};
+  function read(inclusion){const raw=Buffer.from(JSON.stringify({...manifest,displayOwnerMeshInclusions:[inclusion]}));return readGlobeFaces(f=>f===worldFaceRoot+'manifest.json'?raw:blobs.get(f));}
+  assert.throws(()=>read({...review,neighbors:[]}),/Stale reviewed display owner inclusion/);
+  assert.throws(()=>read({...review,neighbors:[{...review.neighbors[0],ownerHistorySha256:'0'.repeat(64)}]}),/Stale reviewed display owner inclusion neighbors/);
+  assert.throws(()=>read({...review,periods:[{...review.periods[0],to:d}]}),/Invalid reviewed display owner inclusion period/);
+  const data=read(review);assert.deepEqual(data.owners,original.owners);assert.deepEqual(data.arcs,original.arcs);assert.deepEqual(facePeriods(data),periods);
+  assert.deepEqual(data.feature(2,a).geometry,original.feature(2,a).geometry);
+  assert.deepEqual(data.resolveFaceOwners(a).get(2),['P']);assert.deepEqual(data.resolveDisplayFaceOwners(a).get(2),['P','A']);
+  assert.deepEqual(data.resolveDisplayFaceOwners(c).get(2),['P']);
+  const binding=(id,p)=>({objectRef:{domain:'territorial',id},validFrom:p.from,validTo:p.to,geometryRef:p.ref});
+  const slots=[binding('A',first),binding('A',second),binding('P',parent)];
+  assert.throws(()=>createFaceTiers(data,[{...slots[0],validFrom:'1945-01-02'},slots[1],slots[2]]),/Stale reviewed display owner mesh inclusion binding/);
+  const tiers=createFaceTiers(data,slots,null,{fineOnly:true});
+  assert.deepEqual(tiers.resolve('A',first.ref).faces,[1,3]);
+  assert.deepEqual(tiers.resolve('A',first.ref).displayMeshFaces,[1,2,3]);
+  assert.equal(tiers.resolve('A',second.ref).displayMeshFaces,undefined);assert.equal(tiers.resolve('P',parent.ref).displayMeshFaces,undefined);
+  assert.ok(tiers({id:'A',asset:first.ref}).some(Boolean));assert.ok(tiers({id:'P',asset:parent.ref}).some(Boolean));
+  const shared=buildSharedFaceExperiment({data,dates:[a,c],maxBatchFaces:1}),group=shared.catalog.groups.findIndex(g=>g.keys[0].startsWith('2:'));
+  assert.ok(shared.catalog.groups[group].chunks.length);const paints=new Map([['P',{visible:true,color:'#ff0000'}],['A',{visible:true,color:'#00ff00'}]]);
+  assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,a,paints)[group].pickOwners,[['P','A']]);
+  assert.deepEqual(resolveSharedFaceExperimentFrame(shared.catalog,c,paints)[group].pickOwners,[['P']]);
+});

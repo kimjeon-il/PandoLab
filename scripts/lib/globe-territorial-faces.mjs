@@ -252,6 +252,52 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     }
     ownerMeshExclusions.push({...row,owner:mapOwner?mapOwner(owner):owner,periods:ordered});
   }
+  // An exact, numerically zero-width enclosed source triangle can leave a
+  // projected hole when its enclosing owner is absent only from that face.
+  // A review may restore that owner for painting/picking, never for the
+  // authoritative ownership timeline. Every incident peer must have the
+  // same complete owner chain throughout each specifically approved period.
+  const ownerMeshInclusions=[];
+  const ownerAt=(face,day)=>owners.get(face)?.find(r=>r.from<=day&&r.to>=day)?.ids??[];
+  const followingDay=day=>new Date(Date.parse(day)+86400000).toISOString().slice(0,10);
+  for(const row of manifest.displayOwnerMeshInclusions??[]){
+    const {owner,face,sourceSha256,ownerHistorySha256,periods,neighbors,reason}=row;
+    if(!owner||!reason||!owners.has(face)||!Array.isArray(periods)||!periods.length||
+       !Array.isArray(neighbors)||!neighbors.length||sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||
+       sides.get(face).some(id=>alternates.has(id))||ownerMeshInclusions.some(r=>r.face===face)||
+       ownerMeshExclusions.some(r=>r.face===face))
+      throw Error('Stale reviewed display owner inclusion '+face);
+    const peers=new Set(sides.get(face).map(id=>{const a=arcs.get(id);return a.left===face?a.right:a.left;}));
+    if(peers.size!==neighbors.length||new Set(neighbors.map(n=>n.face)).size!==peers.size||
+       neighbors.some(n=>!peers.has(n.face)||!owners.has(n.face)||sha(JSON.stringify(owners.get(n.face)))!==n.ownerHistorySha256))
+      throw Error('Stale reviewed display owner inclusion neighbors '+face);
+    const source=feature(face,periods[0].from);
+    if(source.asset.contentSha256!==sourceSha256)throw Error('Stale reviewed display owner inclusion source '+face);
+    const {vertices:v,indices:t}=source.canonicalGeometry;
+    if(t.length!==3||source.geometry.indices.length!==3||source.displayMeshCollapsed)
+      throw Error('Non-microface reviewed display owner inclusion '+face);
+    const [a,b,c]=Array.from(t,i=>i*2),area=Math.abs((v[b]-v[a])*(v[c+1]-v[a+1])-(v[b+1]-v[a+1])*(v[c]-v[a]))/2*111195**2;
+    if(!Number.isFinite(area)||area>0.01)throw Error('Positive-area reviewed display owner inclusion '+face);
+    const ordered=[...periods].sort((a,b)=>a.from.localeCompare(b.from)),checked=[];
+    for(const [i,p] of ordered.entries()){
+      const {from,to,ref}=p,invalid=()=>{throw Error('Invalid reviewed display owner inclusion period '+face+' '+from);};
+      if(!from||!to||from>to||!ref?.id||ref.version!==1||i&&ordered[i-1].to>=from)invalid();
+      const dates=new Set([from,to]);
+      for(const f of [face,...peers])for(const h of owners.get(f)){
+        if(h.from>=from&&h.from<=to)dates.add(h.from);
+        if(h.to>=from&&h.to<to)dates.add(followingDay(h.to));
+      }
+      const chain=ownerAt(neighbors[0].face,from);
+      for(const day of dates){
+        const old=ownerAt(face,day);
+        if(chain.at(-1)!==owner||chain.length!==old.length+1||!old.every((id,i)=>chain[i]===id)||
+           neighbors.some(n=>JSON.stringify(ownerAt(n.face,day))!==JSON.stringify(chain))||
+           feature(face,day).asset.contentSha256!==sourceSha256)invalid();
+      }
+      checked.push({...p,chain:mapOwner?chain.map(mapOwner):chain});
+    }
+    ownerMeshInclusions.push({...row,owner:mapOwner?mapOwner(owner):owner,periods:checked});
+  }
   function resolveDisplayFaceOwners(day,result=resolveFaceOwners(day)){
 
     for(const row of ownerMeshExclusions)if(row.periods.some(p=>p.from<=day&&p.to>=day)){
@@ -260,13 +306,25 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
       if(ids.at(-1)!==row.owner||ids.length<2)throw Error('Stale reviewed display owner exclusion at '+day);
       result.set(row.face,ids.slice(0,-1));
     }
+    for(const row of ownerMeshInclusions){
+      const period=row.periods.find(p=>p.from<=day&&p.to>=day);
+      if(!period)continue;
+      // A restricted caller can omit the peer faces entirely. Do not add
+      // an unrelated reviewed face to a deliberately restricted subset.
+      if(!row.neighbors.every(n=>result.has(n.face)))continue;
+      const old=result.get(row.face)??[];
+      if(old.length!==period.chain.length-1||!old.every((id,i)=>period.chain[i]===id)||
+         row.neighbors.some(n=>JSON.stringify(result.get(n.face))!==JSON.stringify(period.chain)))
+        throw Error('Stale reviewed display owner inclusion at '+day);
+      result.set(row.face,[...period.chain]);
+    }
     return result;
   }
   if(mapOwner){
     for(const history of owners.values())for(const row of history)row.ids=row.ids.map(mapOwner);
   }
   return {arcRevision,shared,decisions,outlineRepairs:manifest.outlineRepairs,displayCoalescences:(manifest.displayCoalescences??[]).map(row=>mapOwner?{...row,owner:mapOwner(row.owner)}:row),caspian:manifest.caspian,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
-    topology,resolveFaceOwners,resolveDisplayFaceOwners,ownerMeshExclusions,resolveEntityFaces,releaseMeshSources(){features.clear();previous=undefined;}};
+    topology,resolveFaceOwners,resolveDisplayFaceOwners,ownerMeshExclusions,ownerMeshInclusions,resolveEntityFaces,releaseMeshSources(){features.clear();previous=undefined;}};
 }
 
 // Historical catalog slots still carry the public geometry reference used
@@ -304,12 +362,22 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
         throw Error('Stale reviewed display owner mesh binding '+key+' '+from);
       excluded.push(review.face);
     }
-    const displayMeshFaces=excluded.length?selected.faces.filter(face=>!excluded.includes(face)):selected.faces;
+    const included=[];
+    for(const review of data.ownerMeshInclusions??[]){
+      if(review.owner!==objectRef.id)continue;
+      const periods=review.periods.filter(p=>p.ref.id===geometryRef.id&&p.ref.version===geometryRef.version);
+      if(!periods.length)continue;
+      if(!periods.some(p=>p.from===from&&p.to===to)||selected.faces.includes(review.face))
+        throw Error('Stale reviewed display owner mesh inclusion binding '+key+' '+from);
+      included.push(review.face);
+    }
+    const changed=excluded.length||included.length;
+    const displayMeshFaces=included.length?[...selected.faces.filter(face=>!excluded.includes(face)),...included].sort((a,b)=>a-b):excluded.length?selected.faces.filter(face=>!excluded.includes(face)):selected.faces;
     if(!displayMeshFaces.length)throw Error('Empty reviewed display owner mesh '+key);
     const previous=lookup.get(key);
     if(previous&&JSON.stringify(previous.displayMeshFaces??previous.faces)!==JSON.stringify(displayMeshFaces))
       throw Error('Conflicting reviewed display owner mesh binding '+key);
-    lookup.set(key,{faces:selected.faces,day,...(excluded.length?{displayMeshFaces}:{})});
+    lookup.set(key,{faces:selected.faces,day,...(changed?{displayMeshFaces}:{})});
   }
   const resolve=(id,asset)=>lookup.get(globeTerritoryKey(id,asset));
   function boundary(id,asset){
