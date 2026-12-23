@@ -2,7 +2,7 @@
 export const globeRadialScopes = [
   {
     "schemaVersion": 1,
-    "revision": "075107674f8140a2010301090d28a9cf92266129",
+    "revision": "da083fa0d5e0c3eadfc4a797e8c3292e54eb1476",
     "arcRevision": "f8f8f9721a13b0bd6f9f5343fd05dec402880283060d8622361322700a2813ae",
     "rules": [
       {
@@ -653,6 +653,189 @@ export const globeRadialScopes = [
             ]
           }
         ]
+      },
+      {
+        "id": "sds-ken",
+        "start": "2011-07-09",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000011083,
+            "owner": "KEN",
+            "ownerHistorySha256": "6724e362c43b9d4f9f92c1d565bd32bb2ca41dd5a87640816922f52c0ef78e79",
+            "sourceSha256": "34af842513509c35dfc2926c6935b872b7048414e4adf92b7b36ad67f521ba2f",
+            "meshSourceSha256": "7ad1c2580234e7f64656c363d76238777b5a05fbf6a26391fee51a42ecb7cae7",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "b796f709232e55cd168ef2711445dac5c14b484d5b2cb8f475e5736595d428db",
+                "after": "b796f709232e55cd168ef2711445dac5c14b484d5b2cb8f475e5736595d428db"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "50c307b58f10a681d52966a4031c8a0b3d75dd51551798ec9c205c0260e117d1",
+                "after": "50c307b58f10a681d52966a4031c8a0b3d75dd51551798ec9c205c0260e117d1"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "bb13e0699e9c9c373651308c47ad6fe7ef8b79942c8d190c2bbb9e7e1fdfaadd",
+                "after": "bb13e0699e9c9c373651308c47ad6fe7ef8b79942c8d190c2bbb9e7e1fdfaadd"
+              }
+            ]
+          },
+          {
+            "face": 1000011015,
+            "owner": "SDS",
+            "ownerHistorySha256": "fb923b8a90fb61b9c34319f1b785cb3564c374a90d55b4a52bbf3375ee7158c7",
+            "sourceSha256": "28a315c2ebfa7d4af0b5f22a4d71cbf93658e0f3bb7f016699cab72adfe63f32",
+            "meshSourceSha256": "28a315c2ebfa7d4af0b5f22a4d71cbf93658e0f3bb7f016699cab72adfe63f32",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "d7bd97ac0c2b2c5a5c733fa9b99316cf8705d225acf606f4f4165bf3946c1182",
+                "after": "5191374281f2fd401de331912d442f37c884be833471e019ce212f914dd93554"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "1c7d223e38c745afab356fe45194fa65cb094e44b1487291cb8d514ef0a78e73",
+                "after": "4bcace15be1b3323f1b67a6d1fe484088ad7988363632f721c54c4e19eb62ef7"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "d7f587a7d53f198a99d039336a62b3b4304547ecb36c41d3818807f2a0f3b0c8",
+                "after": "86aa45923dceba1b474eac506c0d222072a17da643c2525fbf5d0fc43ea3aa2a"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mli-mrt",
+        "start": "1960-11-28",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000011041,
+            "owner": "MRT",
+            "ownerHistorySha256": "273ea603165bbddb8e05cd907cfe90e97d356c094b9e3a21a1b49f81a46d57ed",
+            "sourceSha256": "a8a8c2e11d85742aabc1efb8a4c9d6c1164df34a41c5657f329f28e14df74b7d",
+            "meshSourceSha256": "a8a8c2e11d85742aabc1efb8a4c9d6c1164df34a41c5657f329f28e14df74b7d",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "b7409d58d7839a8b9ef5b698dbf5b7563399090fc500d005cf4ec3a1050e7593",
+                "after": "d714ef356bc81a2b8497d6921bb1f991bab50243017d573ed754f592165344fe"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "40291693a82bbf7209e46299b3edccdc56b54c730d8506e7ad1ce320d949a2bf",
+                "after": "83168b3e28a4468caa249b3a3cd24d8bcfcecfb341028c1f663b669b97855f96"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "e805dd500ae8f99e2da3a08f9682619fa279f1c549d11b2d8febfe03f38af9b1",
+                "after": "d6ba4c7d6de9d45d62a6cd853c57b80cc9a4a1d3e1f4b970ddaa1f9c545eb31f"
+              }
+            ]
+          },
+          {
+            "face": 1000011008,
+            "owner": "MLI",
+            "ownerHistorySha256": "4e99373a7d96de09aef453366077861ba7849036c2468e132227a16aa638d480",
+            "sourceSha256": "1d1aa1074f3b8133fcdf0b1aa9fede6507d0af22810107bec52d6977245649a1",
+            "meshSourceSha256": "1d1aa1074f3b8133fcdf0b1aa9fede6507d0af22810107bec52d6977245649a1",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "aea49a48f97611f43315e05c87816f20180ef361a07cbbeda1fc0ea84a8615a2",
+                "after": "fc26214cc2ec4448fcce62d4f500350cf07c9350676d1ea06aa10f6afa9ad6c4"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "8bfc858c408fa8366997f7e41cc94868c196bbec069495e1f78272c617e7456e",
+                "after": "436a8185be70d3d8146f36368ec5932103e8e832f7fd519542dde1b7906ca632"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "fc127b86dc80f7893bf1f27a214d4b5b27c2f3286ff152a1e3d781df29c11438",
+                "after": "b441ae8892fc93d4cd4df56499738400c880768647d8f8f879278d3d99496054"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "sah-mrt",
+        "start": "1976-02-27",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000011041,
+            "owner": "MRT",
+            "ownerHistorySha256": "273ea603165bbddb8e05cd907cfe90e97d356c094b9e3a21a1b49f81a46d57ed",
+            "sourceSha256": "a8a8c2e11d85742aabc1efb8a4c9d6c1164df34a41c5657f329f28e14df74b7d",
+            "meshSourceSha256": "a8a8c2e11d85742aabc1efb8a4c9d6c1164df34a41c5657f329f28e14df74b7d",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "b7409d58d7839a8b9ef5b698dbf5b7563399090fc500d005cf4ec3a1050e7593",
+                "after": "d714ef356bc81a2b8497d6921bb1f991bab50243017d573ed754f592165344fe"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "40291693a82bbf7209e46299b3edccdc56b54c730d8506e7ad1ce320d949a2bf",
+                "after": "83168b3e28a4468caa249b3a3cd24d8bcfcecfb341028c1f663b669b97855f96"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "e805dd500ae8f99e2da3a08f9682619fa279f1c549d11b2d8febfe03f38af9b1",
+                "after": "d6ba4c7d6de9d45d62a6cd853c57b80cc9a4a1d3e1f4b970ddaa1f9c545eb31f"
+              }
+            ]
+          },
+          {
+            "face": 1000011040,
+            "owner": "SAH",
+            "ownerHistorySha256": "7ba65d7841874bdfa44c0df40bccbfe30cf5e82167bc157fd9e5d767d373e4f5",
+            "sourceSha256": "31337aed805858fcef599246254460798d2d8d556d4a3bfe8b02334630bfb972",
+            "meshSourceSha256": "ab5e3ae653d7ae619861ac0de38224d473500b5e9aa36fc8202e6e5a54e6aa83",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "7da1ba50810575bc868fe720fbb15f128b77791d1c13aac466acce874537c427",
+                "after": "7da1ba50810575bc868fe720fbb15f128b77791d1c13aac466acce874537c427"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "34bfaeb6d09b0a6f345e20afd5b269f30b18c4b6d7388fa8bae922a440dd81d9",
+                "after": "34bfaeb6d09b0a6f345e20afd5b269f30b18c4b6d7388fa8bae922a440dd81d9"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "74a68ec7556ab1ec7d460f6e1452785abff07e5e0359260e3f06f04abfa55064",
+                "after": "74a68ec7556ab1ec7d460f6e1452785abff07e5e0359260e3f06f04abfa55064"
+              }
+            ]
+          }
+        ]
       }
     ]
   },
@@ -1292,6 +1475,189 @@ export const globeRadialScopes = [
                 "maxEdgeDegrees": 0.499,
                 "before": "6469cc68ffee968ccb3eb11385fe4fbdf6b08ca3a2438fa25c56f215455b32e5",
                 "after": "127f3368e907fa2d42b56e64ca9ac26515ba5dc5e429c59214fc4a02a0c9e6f1"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "sds-ken",
+        "start": "2011-07-09",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000011083,
+            "owner": "KEN",
+            "ownerHistorySha256": "6724e362c43b9d4f9f92c1d565bd32bb2ca41dd5a87640816922f52c0ef78e79",
+            "sourceSha256": "34af842513509c35dfc2926c6935b872b7048414e4adf92b7b36ad67f521ba2f",
+            "meshSourceSha256": "34af842513509c35dfc2926c6935b872b7048414e4adf92b7b36ad67f521ba2f",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "b3fafd654fd5aab1be31b1a0ce7264bc55266a55b73d0dbe53760352ec82831e",
+                "after": "b085a44f2bc8a7c392653013a9ac5d4a7cfeb0b1346317e454d770146d4f7395"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "3f6a3ced891ad91d4f5ef70fde7e873716e596a8955e82904f17444d8e2a8e20",
+                "after": "fb8f9ba973d64890d01d2530d8be29b8281969bd811b8ff3b4871fd6cb10e42f"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "12b636e647d5f8364016e290fe31f29fc4663050ffb9b72abd75d869c654506f",
+                "after": "b55aa53ac5b846da2ed0febb9d1ce5f355c7f5c27a37cc70f25101b187e803e6"
+              }
+            ]
+          },
+          {
+            "face": 1000011015,
+            "owner": "SDS",
+            "ownerHistorySha256": "fb923b8a90fb61b9c34319f1b785cb3564c374a90d55b4a52bbf3375ee7158c7",
+            "sourceSha256": "28a315c2ebfa7d4af0b5f22a4d71cbf93658e0f3bb7f016699cab72adfe63f32",
+            "meshSourceSha256": "28a315c2ebfa7d4af0b5f22a4d71cbf93658e0f3bb7f016699cab72adfe63f32",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "d7bd97ac0c2b2c5a5c733fa9b99316cf8705d225acf606f4f4165bf3946c1182",
+                "after": "5191374281f2fd401de331912d442f37c884be833471e019ce212f914dd93554"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "1c7d223e38c745afab356fe45194fa65cb094e44b1487291cb8d514ef0a78e73",
+                "after": "4bcace15be1b3323f1b67a6d1fe484088ad7988363632f721c54c4e19eb62ef7"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "d7f587a7d53f198a99d039336a62b3b4304547ecb36c41d3818807f2a0f3b0c8",
+                "after": "86aa45923dceba1b474eac506c0d222072a17da643c2525fbf5d0fc43ea3aa2a"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mli-mrt",
+        "start": "1960-11-28",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000011041,
+            "owner": "MRT",
+            "ownerHistorySha256": "273ea603165bbddb8e05cd907cfe90e97d356c094b9e3a21a1b49f81a46d57ed",
+            "sourceSha256": "a8a8c2e11d85742aabc1efb8a4c9d6c1164df34a41c5657f329f28e14df74b7d",
+            "meshSourceSha256": "a8a8c2e11d85742aabc1efb8a4c9d6c1164df34a41c5657f329f28e14df74b7d",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "b7409d58d7839a8b9ef5b698dbf5b7563399090fc500d005cf4ec3a1050e7593",
+                "after": "d714ef356bc81a2b8497d6921bb1f991bab50243017d573ed754f592165344fe"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "40291693a82bbf7209e46299b3edccdc56b54c730d8506e7ad1ce320d949a2bf",
+                "after": "83168b3e28a4468caa249b3a3cd24d8bcfcecfb341028c1f663b669b97855f96"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "e805dd500ae8f99e2da3a08f9682619fa279f1c549d11b2d8febfe03f38af9b1",
+                "after": "d6ba4c7d6de9d45d62a6cd853c57b80cc9a4a1d3e1f4b970ddaa1f9c545eb31f"
+              }
+            ]
+          },
+          {
+            "face": 1000011008,
+            "owner": "MLI",
+            "ownerHistorySha256": "4e99373a7d96de09aef453366077861ba7849036c2468e132227a16aa638d480",
+            "sourceSha256": "1d1aa1074f3b8133fcdf0b1aa9fede6507d0af22810107bec52d6977245649a1",
+            "meshSourceSha256": "1d1aa1074f3b8133fcdf0b1aa9fede6507d0af22810107bec52d6977245649a1",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "aea49a48f97611f43315e05c87816f20180ef361a07cbbeda1fc0ea84a8615a2",
+                "after": "fc26214cc2ec4448fcce62d4f500350cf07c9350676d1ea06aa10f6afa9ad6c4"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "8bfc858c408fa8366997f7e41cc94868c196bbec069495e1f78272c617e7456e",
+                "after": "436a8185be70d3d8146f36368ec5932103e8e832f7fd519542dde1b7906ca632"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "fc127b86dc80f7893bf1f27a214d4b5b27c2f3286ff152a1e3d781df29c11438",
+                "after": "b441ae8892fc93d4cd4df56499738400c880768647d8f8f879278d3d99496054"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "sah-mrt",
+        "start": "1976-02-27",
+        "end": "9999-12-31",
+        "faces": [
+          {
+            "face": 1000011041,
+            "owner": "MRT",
+            "ownerHistorySha256": "273ea603165bbddb8e05cd907cfe90e97d356c094b9e3a21a1b49f81a46d57ed",
+            "sourceSha256": "a8a8c2e11d85742aabc1efb8a4c9d6c1164df34a41c5657f329f28e14df74b7d",
+            "meshSourceSha256": "a8a8c2e11d85742aabc1efb8a4c9d6c1164df34a41c5657f329f28e14df74b7d",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "b7409d58d7839a8b9ef5b698dbf5b7563399090fc500d005cf4ec3a1050e7593",
+                "after": "d714ef356bc81a2b8497d6921bb1f991bab50243017d573ed754f592165344fe"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "40291693a82bbf7209e46299b3edccdc56b54c730d8506e7ad1ce320d949a2bf",
+                "after": "83168b3e28a4468caa249b3a3cd24d8bcfcecfb341028c1f663b669b97855f96"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "e805dd500ae8f99e2da3a08f9682619fa279f1c549d11b2d8febfe03f38af9b1",
+                "after": "d6ba4c7d6de9d45d62a6cd853c57b80cc9a4a1d3e1f4b970ddaa1f9c545eb31f"
+              }
+            ]
+          },
+          {
+            "face": 1000011040,
+            "owner": "SAH",
+            "ownerHistorySha256": "7ba65d7841874bdfa44c0df40bccbfe30cf5e82167bc157fd9e5d767d373e4f5",
+            "sourceSha256": "31337aed805858fcef599246254460798d2d8d556d4a3bfe8b02334630bfb972",
+            "meshSourceSha256": "31337aed805858fcef599246254460798d2d8d556d4a3bfe8b02334630bfb972",
+            "levels": [
+              {
+                "id": 0,
+                "maxEdgeDegrees": 4,
+                "before": "76450727b0eb7a39d453753fe2326caa8a1d9a829ec3a3d07379c58188224688",
+                "after": "fa0697900cbf536b6cdfdd46d3ae75c82e7913a5cbc57cfdc42fd52c5ea0c16c"
+              },
+              {
+                "id": 1,
+                "maxEdgeDegrees": 1.5,
+                "before": "fa673bde9e4e4b6306c8f3299875d169e5d2f1bebfcced5b39da0dc8875b1eab",
+                "after": "0b8ead5b0e7b134ddbc4f58ed50d9f39033673a2b41cd92e13b3e4df0ad914e8"
+              },
+              {
+                "id": 2,
+                "maxEdgeDegrees": 0.499,
+                "before": "35ea37152e031598815a3c903be3aec1a64164f61e93c385a7c45792f38a79a2",
+                "after": "4fd66d146f4020aca65ffb1894358e4edf700ed293bd3195ac6b3165fa65142e"
               }
             ]
           }
