@@ -228,11 +228,45 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null}={}){
     for(const [face,history] of owners)for(const row of history)
       if(!row.ids.length&&!reviewed.has(face+':'+row.from))throw Error('Unreviewed neutral face '+face);
   }
+  // A reviewed numerical microface may be visible in an enclosing parent
+  // but create a spurious child-only spur. Exclude only its display owner
+  // for exact vetted bindings; canonical owner chains and face references
+  // are never altered, and other owners continue to draw/pick the face.
+  const ownerMeshExclusions=[];
+  for(const row of manifest.displayOwnerMeshExclusions??[]){
+    const {owner,face,sourceSha256,ownerHistorySha256,periods,reason}=row;
+    if(!owner||!reason||!owners.has(face)||!Array.isArray(periods)||!periods.length||
+       sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||sides.get(face).some(id=>alternates.has(id))||
+       ownerMeshExclusions.some(r=>r.face===face&&r.owner===owner))throw Error('Stale reviewed display owner exclusion '+face);
+    const source=feature(face,periods[0].from);
+    if(source.asset.contentSha256!==sourceSha256)throw Error('Stale reviewed display owner exclusion source '+face);
+    const {vertices:v,indices:t}=source.canonicalGeometry;
+    if(t.length!==3)throw Error('Non-microface reviewed display owner exclusion '+face);
+    const [a,b,c]=Array.from(t,i=>i*2),area=Math.abs((v[b]-v[a])*(v[c+1]-v[a+1])-(v[b+1]-v[a+1])*(v[c]-v[a]))/2*111195**2;
+    if(!Number.isFinite(area)||area>0.01)throw Error('Positive-area reviewed display owner exclusion '+face);
+    const ordered=[...periods].sort((a,b)=>a.from.localeCompare(b.from));
+    for(const [i,{from,to,ref}] of ordered.entries()){
+      if(!from||!to||from>to||!ref?.id||ref.version!==1||i&&ordered[i-1].to>=from||
+         !owners.get(face).some(r=>r.from<=from&&r.to>=to&&r.ids.length>1&&r.ids.at(-1)===owner))
+        throw Error('Invalid reviewed display owner exclusion period '+face+' '+from);
+    }
+    ownerMeshExclusions.push({...row,owner:mapOwner?mapOwner(owner):owner,periods:ordered});
+  }
+  function resolveDisplayFaceOwners(day,result=resolveFaceOwners(day)){
+
+    for(const row of ownerMeshExclusions)if(row.periods.some(p=>p.from<=day&&p.to>=day)){
+      const ids=result.get(row.face);
+      if(!ids)continue; // The caller may intentionally restrict its owner map.
+      if(ids.at(-1)!==row.owner||ids.length<2)throw Error('Stale reviewed display owner exclusion at '+day);
+      result.set(row.face,ids.slice(0,-1));
+    }
+    return result;
+  }
   if(mapOwner){
     for(const history of owners.values())for(const row of history)row.ids=row.ids.map(mapOwner);
   }
   return {arcRevision,shared,decisions,outlineRepairs:manifest.outlineRepairs,displayCoalescences:(manifest.displayCoalescences??[]).map(row=>mapOwner?{...row,owner:mapOwner(row.owner)}:row),caspian:manifest.caspian,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
-    topology,resolveFaceOwners,resolveEntityFaces,releaseMeshSources(){features.clear();previous=undefined;}};
+    topology,resolveFaceOwners,resolveDisplayFaceOwners,ownerMeshExclusions,resolveEntityFaces,releaseMeshSources(){features.clear();previous=undefined;}};
 }
 
 // Historical catalog slots still carry the public geometry reference used
@@ -261,7 +295,21 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
       for(const [i,side] of [left,right].entries())if(sha(JSON.stringify(outline({faces:active[i].faces,day:side.from}).geometry))!==side.contentSha256)stale();
       selected=active[approval.preferred==='left'?0:1];day=approval[approval.preferred].from;
     }
-    lookup.set(key,{faces:selected.faces,day});
+    const excluded=[];
+    for(const review of data.ownerMeshExclusions??[]){
+      if(review.owner!==objectRef.id)continue;
+      const periods=review.periods.filter(p=>p.ref.id===geometryRef.id&&p.ref.version===geometryRef.version);
+      if(!periods.length)continue;
+      if(!periods.some(p=>p.from===from&&p.to===to)||!selected.faces.includes(review.face))
+        throw Error('Stale reviewed display owner mesh binding '+key+' '+from);
+      excluded.push(review.face);
+    }
+    const displayMeshFaces=excluded.length?selected.faces.filter(face=>!excluded.includes(face)):selected.faces;
+    if(!displayMeshFaces.length)throw Error('Empty reviewed display owner mesh '+key);
+    const previous=lookup.get(key);
+    if(previous&&JSON.stringify(previous.displayMeshFaces??previous.faces)!==JSON.stringify(displayMeshFaces))
+      throw Error('Conflicting reviewed display owner mesh binding '+key);
+    lookup.set(key,{faces:selected.faces,day,...(excluded.length?{displayMeshFaces}:{})});
   }
   const resolve=(id,asset)=>lookup.get(globeTerritoryKey(id,asset));
   function boundary(id,asset){
@@ -272,7 +320,7 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false}={}){
   function tiers({id,asset}){
     const selected=lookup.get(globeTerritoryKey(id,asset));
     if(!selected)return null;
-    const parts=selected.faces.map(face=>{
+    const parts=(selected.displayMeshFaces??selected.faces).map(face=>{
       const source=data.feature(face,selected.day);
       if(!cache.has(source)){
         const key=[source.meshContentSha256??source.asset.contentSha256,levels];

@@ -21,7 +21,9 @@ export function buildSharedFaceExperiment({data,dates,ownerFilter,maxBatchFaces=
  for(const id of data.alternates.keys()){const arc=data.arcs.get(id);if(arc){volatileFaces.add(arc.left);volatileFaces.add(arc.right);}}
  for(const day of dates){
   const visible=new Map();
-  for(const [face,ids] of data.resolveFaceOwners(day)){
+  const canonical=data.resolveFaceOwners(day);
+  const display=data.resolveDisplayFaceOwners?data.resolveDisplayFaceOwners(day,canonical):canonical;
+  for(const [face,ids] of display){
    if(ownerFilter&&!ids.some(ownerFilter))continue;
    let row=fixedFaces.get(face);
    if(!row){const source=data.feature(face,day);row={source,key:String(face)+':'+(source.meshContentSha256??source.asset.contentSha256)};if(!volatileFaces.has(face))fixedFaces.set(face,row);}
