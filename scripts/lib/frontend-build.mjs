@@ -73,7 +73,7 @@ export function pagesMapKey(root=process.cwd(),sourceCommit='HEAD',projectId='de
    'src/data/builtin-country-files.js','pnpm-lock.yaml',...[projectId,...project.relatedProjects??[]].map(id=>mapProjectManifestSourcePath(id))];
  const timestamp=Number(execFileSync('git',['show','-s','--format=%ct',sourceCommit],{cwd:root,encoding:'utf8'}).trim());
  return hash(JSON.stringify([mapRecipeIdentity(read),paths.map(path=>hash(read(path))),process.versions.zlib,
-   process.versions.v8,new Date(timestamp*1000).toISOString().slice(0,7),sharedFaces?'shared-face-v2-radial-scopes':'legacy-country-v1']));
+   process.versions.v8,new Date(timestamp*1000).toISOString().slice(0,7),sharedFaces?'shared-face-v3-radial-scopes':'legacy-country-v1']));
 }
 
 function verifiedCoreManifestHash(assets){
@@ -93,7 +93,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  if(resourceProfile!==undefined&&!['map-data','test-fixture'].includes(resourceProfile))throw Error('Invalid frontend resource profile');
  experimentalSharedFaces??=resourceProfile!=='test-fixture'&&projectId==='default-world'&&!developmentMapCache?.onDemand;
  if(experimentalSharedFaces&&developmentMapCache?.onDemand)throw Error('Shared faces require a full map build');
- const pagesMode=experimentalSharedFaces?'shared-face-v2-radial-scopes':'legacy-country-v1';
+ const pagesMode=experimentalSharedFaces?'shared-face-v3-radial-scopes':'legacy-country-v1';
  root=resolve(root);const pinned=readPinnedData?null:pinnedContext(root,pinnedArchive);
  // Explicit archived verification can use an older immutable data revision.
  // Detect concurrent checkout-pin changes independently of the selected archive.
@@ -198,7 +198,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    throw Error('Map generator or its WASM changed. Restart the Viewer development server to load the new modules.');
   if (cache)cache.loadedRecipe=loadedRecipe;
   const cacheKey=cache?JSON.stringify([Boolean(cache.onDemand),pinned.revision,projectId,hash(source),hash(projectSource),month,recipeIdentity,
-   hash(readSourceBytes('assets/js-vendor/d3.min.js')),...(experimentalSharedFaces?['shared-face-v2-radial-scopes']:[])]):null;
+   hash(readSourceBytes('assets/js-vendor/d3.min.js')),...(experimentalSharedFaces?['shared-face-v3-radial-scopes']:[])]):null;
   progress(projectId+' cache lookup');
   const request=cache?.historyRequest;
   if(request&&request.startups[projectId]?.identity!==hash(cacheKey))

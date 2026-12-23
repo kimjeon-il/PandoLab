@@ -243,6 +243,13 @@ test('verified radial repair is constrained to exact signed mesh and owner histo
  assert.throws(()=>createGlobeRadialScope(data,stale),/owner history digest changed/);
  const result=buildSharedFaceExperiment({data,dates:[A,B,C],radialFoldScope:spec});
  assert.equal(result.catalog.groups.flatMap(g=>g.keys).filter(k=>k.includes(':radial:')).length,1);
+ // Two simultaneous, identical face certificates share the same slot and
+ // packet; a conflicting postimage cannot be silently picked.
+ const duplicate=structuredClone(spec);duplicate.rules.push({...structuredClone(spec.rules[0]),id:'adjacent-pair'});
+ const shared=buildSharedFaceExperiment({data,dates:[A,B,C],radialFoldScope:duplicate});
+ assert.deepEqual(shared.catalog,result.catalog);assert.deepEqual(shared.assets,result.assets);
+ duplicate.rules[1].faces[0].levels[0].after='0'.repeat(64);
+ assert.throws(()=>createGlobeRadialScope(data,duplicate),/conflicting overlapping face certificates/);
  // Entering/leaving the correction selects exactly one variant, never both.
  const paint=new Map([['P',{visible:true,color:'#ff0000'}],['Q',{visible:true,color:'#00ff00'}]]);
  for(const day of [A,B,C])assert.deepEqual(resolveSharedFaceExperimentFrame(result.catalog,day,paint).flatMap(g=>g.owners).filter(Boolean).sort(),['P','Q']);
