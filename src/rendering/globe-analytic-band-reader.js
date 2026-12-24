@@ -1,0 +1,101 @@
+import {rat,cmp as cmpRat} from './globe-analytic-rational.js';
+const cmp=(a,b)=>typeof a==='number'&&typeof b==='number'?Math.sign(a-b):cmpRat(rat(a),rat(b));
+const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const hit=(a,b,min,max)=>!(cmp(a[1],min)<0&&cmp(b[1],min)<0||cmp(a[1],max)>0&&cmp(b[1],max)>0);
+const validBounds=b=>Array.isArray(b)&&b.length===2&&b.every(Number.isFinite)&&b[0]>=-90&&b[1]<=90&&b[0]<b[1];
+const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const utf8=new TextEncoder(),decode=new TextDecoder('utf-8',{fatal:true});
+const sha=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+export function validateBands(bounds) {
+ if(!Array.isArray(bounds)||!bounds.length||bounds.some(b=>!validBounds(b))||bounds[0][0]!==-90||bounds.at(-1)[1]!==90||bounds.some((b,i)=>i&&bounds[i-1][1]!==b[0]))throw Error('Incomplete archive coverage');
+}
+export function validatedArchiveClosure(manifest,sourceDigest){
+ if(manifest.schemaVersion!==2||manifest.format!=='exact-source-range-chunk-v2'||!hex(sourceDigest)||manifest.sourceDigest!==sourceDigest||manifest.closure?.sourceDigest!==sourceDigest||!Array.isArray(manifest.bands))throw Error('Untrusted source archive manifest');
+ validateBands(manifest.bands.map(b=>b.bounds));
+ const c=manifest.closure;return c.verified===true&&Array.isArray(c.issues)&&c.issues.length===0&&c.scope==='whole native source, signed incidence only; not overlap-free';
+}
+function uniquePut(map,key,value) {
+  if(map.has(key)&&!equal(map.get(key),value))throw Error('Conflicting exact archive row '+key);
+  map.set(key,value);
+}
+const editionKey=r=>JSON.stringify([r.arcId,r.sourceSha256,r.from??null,r.to??null]);
+
+export function createAnalyticScopeAssembler(sourceDigest,min,max,verified){
+ if(!validBounds([min,max]))throw Error('Invalid scope bounds');
+    const arcEditions=new Map(),ownerMap=new Map(),groups=new Map();
+ return {push(entries){for(const entry of entries){
+        switch(entry[0]) {
+          case 'E':uniquePut(arcEditions,entry[1],entry[2]);break;
+          case 'O':{
+            const [,face,row]=entry;
+            let r=ownerMap.get(face);if(!r)ownerMap.set(face,r=new Map());
+            uniquePut(r,row.from,row);break;
+          }
+          case 'S':{
+            const r=entry[1],key=editionKey(r);
+            if(!Number.isSafeInteger(r.offset)||r.offset<0||!Array.isArray(r.points)||r.points.length<2)throw Error('Invalid exact source range');
+            let g=groups.get(key);if(!g)groups.set(key,g={row:r,edges:new Map()});
+            if(g.row.left!==r.left||g.row.right!==r.right)throw Error('Conflicting source incidence');
+            for(let i=1;i<r.points.length;i++) {
+              const a=r.points[i-1],b=r.points[i];
+              if(hit(a,b,min,max))uniquePut(g.edges,r.offset+i-1,[a,b]);
+            }
+            break;
+          }
+          default:throw Error('Unknown exact archive row');
+        }
+ }},finish(){
+    const segments=[],faces=new Set(),usedArcs=new Set();
+    for(const {row:r,edges} of groups.values()) {
+      if(!edges.size)continue;
+      const e=arcEditions.get(r.arcId);
+      if(!e||(r.from==null&&(r.to!=null||e.base!==r.sourceSha256))||r.from&&!e.variants.some(v=>v.from===r.from&&v.to===r.to&&v.sourceSha256===r.sourceSha256))throw Error('Missing or conflicting source edition');
+      usedArcs.add(r.arcId);if(r.left)faces.add(r.left);if(r.right)faces.add(r.right);
+      let run=null,last=-1;
+      for(const [offset,[a,b]] of [...edges].sort((a,b)=>a[0]-b[0])) {
+        if(run&&offset===last+1){if(!equal(run.points.at(-1),a))throw Error('Disconnected exact overlapping ranges');run.points.push(b);}
+        else {run={...r,offset,points:[a,b]};segments.push(run);}
+        last=offset;
+      }
+    }
+    segments.sort((a,b)=>a.arcId-b.arcId||String(a.from??'').localeCompare(String(b.from??''))||a.offset-b.offset);
+    const ownerHistories=new Map();
+    for(const face of [...faces].sort((a,b)=>a-b)) {
+      const rows=[...(ownerMap.get(face)?.values()??[])].sort((a,b)=>a.from.localeCompare(b.from));
+      if(rows.some((r,i)=>i&&rows[i-1].to>=r.from))throw Error('Conflicting owner intervals');
+      if(rows.length)ownerHistories.set(face,rows);
+    }
+    return {sourceDigest:sourceDigest,segments,arcEditions:new Map([...arcEditions].filter(([id])=>usedArcs.has(id))),
+      ownerHistories,latitudeEnvelope:[min,max],bandBounds:[min,max],closedPlanarVerified:verified};
+ }};
+}
+async function unzip(bytes,limit){
+ const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader(),out=new Uint8Array(limit);
+ let p=0;
+ try{while(true){const {done,value}=await reader.read();if(done)break;if(p+value.byteLength>limit)throw Error('Archive decoded size exceeds pin');out.set(value,p);p+=value.byteLength;}}
+ finally{await reader.cancel();}
+ if(p!==limit)throw Error('Archive decoded size mismatch');return out;
+}
+export async function createAnalyticBandReader(manifest,{manifestSha256,sourceDigest,getChunk,maxDecodedChunkBytes=9*1024*1024,maxCompressedChunkBytes=9*1024*1024,maxScopeDecodedBytes=134217728}={}){
+ if(!hex(manifestSha256)||await sha(utf8.encode(JSON.stringify(manifest)))!==manifestSha256)throw Error('Archive manifest hash mismatch');
+ const verified=validatedArchiveClosure(manifest,sourceDigest);
+ if(typeof getChunk!=='function')throw Error('Missing archive fetch');
+ return async function readScope(min,max,{signal}={}){
+  const out=createAnalyticScopeAssembler(sourceDigest,min,max,verified);let total=0;
+  for(const band of manifest.bands){
+   if(band.bounds[1]<min||band.bounds[0]>max)continue;
+   for(const spec of band.chunks){
+    signal?.throwIfAborted();
+    if(!hex(spec.sha256)||!hex(spec.contentSha256)||!Number.isSafeInteger(spec.decodedBytes)||spec.decodedBytes<=0||spec.decodedBytes>maxDecodedChunkBytes||!Number.isSafeInteger(spec.compressedBytes)||spec.compressedBytes<=0||spec.compressedBytes>maxCompressedChunkBytes||!Number.isSafeInteger(spec.rowCount)||spec.rowCount<=0)throw Error('Invalid archive chunk limits');
+    total+=spec.decodedBytes;if(total>maxScopeDecodedBytes)throw Error('Archive scope exceeds configured cap');
+    const bytes=await getChunk(spec.sha256,spec,{signal});
+    if(!(bytes instanceof Uint8Array)||bytes.byteLength!==spec.compressedBytes||await sha(bytes)!==spec.sha256)throw Error('Archive transfer digest mismatch');
+    const raw=await unzip(bytes,spec.decodedBytes);
+    if(await sha(raw)!==spec.contentSha256)throw Error('Archive content digest mismatch');
+    const entries=JSON.parse(decode.decode(raw));if(!Array.isArray(entries)||entries.length!==spec.rowCount)throw Error('Archive row count mismatch');
+    out.push(entries);
+   }
+  }
+  signal?.throwIfAborted();return out.finish();
+ };
+}
