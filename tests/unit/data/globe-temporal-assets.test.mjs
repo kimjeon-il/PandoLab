@@ -1371,3 +1371,50 @@ test('reviewed active face requires exact dated source and unreviewed arc hashes
  assert.throws(()=>read([variant],[{...approved([dated])[0],sourceSha256:'0'.repeat(64)},approvals[1]]),/Stale reviewed display mesh face hash/);
  assert.throws(()=>read([variant],[{...approved([dated])[0],ownerHistorySha256:'0'.repeat(64)},approvals[1]]),/Stale reviewed display mesh face/);
 });
+
+test('dated reviewed-tip arc only accepts immutable exact triplets with explicit active approval',async()=>{
+ const {readGlobeFaces,worldFaceRoot}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+ const from='1945-01-01',oldEnd='1945-12-31',start='1946-01-01',end='1946-12-31',to='1947-12-31';
+ const a=[0,0],previous=[1,0],tip=[2,1e-15],next=[3,0],b=[4,0],c=[4,2],d=[0,2];
+ const paths=[[1,2,[a,previous,tip,next,b]],[1,0,[b,c,d,a]],[2,0,[a,[0,-2],[4,-2],b]]];
+ const owners=new Map([[1,[{from,to,ids:['A']}]], [2,[{from,to:oldEnd,ids:['B']}]]]);
+ const arcs=new Map(paths.map(([left,right],i)=>[i+1,{left,right}]));
+ function fixture(points,opts=owners){
+  const alternates=points?new Map([[1,[{from:start,to:end}]]]):new Map();
+  return encodeFaceTopology({owners:opts,arcs,periods:[],alternates,arcPath:(id,day)=>(points&&id===1&&day===start?points:paths[id-1][2]).map(raw=>({raw,xy:raw}))},{}).files;
+ }
+ const baselineBlobs=fixture(),base=readGlobeFaces(p=>baselineBlobs.get(p));
+ const approvals=[1,2].map(face=>({face,sourceSha256:base.feature(face,from).asset.contentSha256,ownerHistorySha256:fixtureHash(JSON.stringify(base.owners.get(face))),
+  arcs:[{id:1,previous,tip,next}],collapsed:false,reason:'reviewed immutable static triplet'}));
+ const points=[a,[.5,.1],previous,tip,next,b],tripletSha=fixtureHash(JSON.stringify([[previous,tip,next]]));
+ function approvalFor(points,triplet=tripletSha){
+  const blobs=fixture(points),data=readGlobeFaces(p=>blobs.get(p));
+  return {from:start,to:end,sourceSha256:data.feature(1,start).asset.contentSha256,arcVariants:[{id:1,sourceSha256:data.arcBytes(1,start),reviewedTripletsSha256:triplet}]};
+ }
+ const approved=(points,triplet)=>[{...approvals[0],datedSources:[approvalFor(points,triplet)]},approvals[1]];
+ function read(points,review,opts=owners){
+  const blobs=fixture(points,opts),m=JSON.parse(blobs.get(worldFaceRoot+'manifest.json'));
+  return readGlobeFaces(p=>p===worldFaceRoot+'manifest.json'?Buffer.from(JSON.stringify({...m,displayMeshRepairs:review})):blobs.get(p));
+ }
+ const old=read(undefined,approvals),admitted=read(points,approved(points));
+ for(const day of [from,to]){
+  assert.deepEqual(admitted.feature(1,day).geometry,old.feature(1,day).geometry);
+  assert.equal(admitted.feature(1,day).meshContentSha256,old.feature(1,day).meshContentSha256);
+ }
+ assert.deepEqual(admitted.owners,old.owners);
+ assert.deepEqual(admitted.feature(2,oldEnd).geometry,old.feature(2,oldEnd).geometry);
+ assert.deepEqual(admitted.resolveEntityFaces('B',start),[]);
+ assert.notDeepEqual(admitted.feature(1,start).geometry,old.feature(1,start).geometry);
+ const display=Array.from(admitted.feature(1,start).geometry.vertices);
+ assert(display.some((x,i)=>i%2===0&&x===.5&&display[i+1]===.1),'selected variant detail must reach rendered mesh');
+ assert(!display.some((x,i)=>i%2===0&&x===2&&display[i+1]===1e-15),'reviewed tip must still be removed');
+ assert.throws(()=>read(points,approvals),/reviewed display mesh/);
+ assert.throws(()=>read(points,approved(points,'0'.repeat(64))),/reviewed .*triplet/);
+ for(const wrong of [[a,[.5,.1],[1,.01],tip,next,b],[a,previous,tip,next,tip,b],[a,previous,[2,'1/1000000000000000'],next,b],[[-.1,0],previous,tip,next,b]]){
+  assert.throws(()=>read(wrong,approved(wrong)),/reviewed .*triplet|reviewed .*endpoint/);
+ }
+ const bothActive=new Map(owners);bothActive.set(2,[{from,to,ids:['B']}]);
+ const bothBlobs=fixture(undefined,bothActive),bothBase=readGlobeFaces(p=>bothBlobs.get(p));
+ const peer={...approvals[1],ownerHistorySha256:fixtureHash(JSON.stringify(bothBase.owners.get(2)))};
+ assert.throws(()=>read(points,[approved(points)[0],peer],bothActive),/Stale reviewed display mesh face/);
+});

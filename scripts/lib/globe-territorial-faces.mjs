@@ -126,6 +126,8 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
   // Reviewed mesh-only normalization for a physically zero-width retrace.
   // Canonical arc bytes, references, source faces and ownership are retained.
   const meshRepairs=new Map(),meshDatedSources=new Map(),meshArcs=new Map(),meshClosedArcs=new Set();
+  const meshVariantArcs=new Map(),reviewedVariantChecks=new Map(),reviewedVariantApprovals=new Map();
+  const variantKey=(id,v)=>JSON.stringify([id,v.from,v.to,v.data]);
   const equalPoint=(a,b)=>a?.length===2&&b?.length===2&&a[0]===b[0]&&a[1]===b[1];
   for(const review of manifest.displayMeshRepairs??[]){
     const {datedSources,...baseReview}=review;
@@ -133,10 +135,11 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
     if(meshRepairs.has(face)||!owners.has(face)||!reason||typeof collapsed!=='boolean'||!Array.isArray(edits)||!edits.length||!Array.isArray(closedRings)||new Set(closedRings).size!==closedRings.length||
        sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256)throw Error('Stale reviewed display mesh face '+face);
     const faceSides=sides.get(face),history=owners.get(face);
-    // The static reviewed tip arcs are immutable even during inactive
-    // dates. Only separately reviewed, unmodified-triplet source changes
-    // on other incident arcs may be used in a dated active face.
-    if(edits.some(({id})=>!faceSides.includes(id)||alternates.has(id)))throw Error('Invalid reviewed display mesh arc '+face);
+    // A directly reviewed arc variant needs explicit dated authorization
+    // from an active incident face and unchanged exact reviewed triplets
+    // on BOTH incident reviews. Validate the shared normalization below.
+    const reviewedIds=new Set(edits.map(({id})=>id));
+    if([...reviewedIds].some(id=>!faceSides.includes(id)))throw Error('Invalid reviewed display mesh arc '+face);
     const activeVariants=faceSides.flatMap(id=>(alternates.get(id)??[]).filter(v=>history.some(h=>h.ids.length&&h.from<=v.to&&v.from<=h.to)).map(v=>({id,...v})));
     if(datedSources===undefined){
       if(activeVariants.length)throw Error('Stale reviewed display mesh face '+face);
@@ -159,9 +162,14 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
         if(!Array.isArray(arcVariants)||!arcVariants.length||new Set(arcVariants.map(v=>v.id)).size!==arcVariants.length)throw Error('Invalid reviewed mesh dated arc variant '+face);
         const expected=activeVariants.filter(v=>v.from<=to&&from<=v.to);
         if(expected.length!==arcVariants.length)throw Error('Unlisted reviewed mesh dated arc variant '+face);
-        for(const {id,sourceSha256:hash} of arcVariants){
+        for(const {id,sourceSha256:hash,reviewedTripletsSha256} of arcVariants){
           const v=expected.find(v=>v.id===id&&v.from===from&&v.to===to&&v.data===hash);
           if(!v||matched.has(v)||!hex(hash))throw Error('Stale reviewed mesh dated arc variant '+face);
+          if(reviewedIds.has(id)){
+            if(!hex(reviewedTripletsSha256))throw Error('Invalid reviewed display mesh arc '+id+' missing dated triplet approval');
+            const key=variantKey(id,v),approvals=reviewedVariantApprovals.get(key)??[];
+            approvals.push({face,hash:reviewedTripletsSha256});reviewedVariantApprovals.set(key,approvals);
+          }else if(reviewedTripletsSha256!==undefined)throw Error('Invalid reviewed mesh dated arc variant '+face);
           matched.add(v);
         }
         const datedActual=sha(JSON.stringify(faceSides.map(id=>[arcs.get(id).left===face,arcBytes(id,from)])));
@@ -174,7 +182,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
     // the union of reviewed interior indices once, including adjacent tips.
     const edited=new Map();
     for(const {id,previous,tip,next} of edits){
-      if(!sides.get(face).includes(id)||alternates.has(id))throw Error('Invalid reviewed display mesh arc '+id);
+      if(!sides.get(face).includes(id))throw Error('Invalid reviewed display mesh arc '+id);
       const path=arcPath(id),matches=path.map((p,i)=>equalPoint(p.xy,tip)?i:-1).filter(i=>i>=0);
       if(matches.length!==1||!equalPoint(path[matches[0]-1]?.xy,previous)||!equalPoint(path[matches[0]+1]?.xy,next))throw Error('Stale reviewed display mesh arc '+id);
       if(!edited.has(id))edited.set(id,new Set());
@@ -186,6 +194,35 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
       const path=arcPath(id),normalized=path.filter((_,i)=>!indices.has(i));
       if(meshArcs.has(id)&&JSON.stringify(meshArcs.get(id))!==JSON.stringify(normalized))throw Error('Conflicting reviewed display mesh arc '+id);
       meshArcs.set(id,normalized);
+      const variants=alternates.get(id)??[];
+      if(variants.length){
+        if(collapsed||closedRings.length)throw Error('Invalid reviewed display mesh arc '+id+' dated closed or collapsed repair');
+        // Hash the exact original raw triplets in geometric path order,
+        // independently of the review rows' ordering. Float equality is
+        // used only to find a unique candidate tip; raw equality is strict.
+        const ordered=[...indices].sort((a,b)=>a-b),triplets=ordered.map(i=>path.slice(i-1,i+2).map(p=>p.raw)),tripletHash=sha(JSON.stringify(triplets));
+        for(const v of variants){
+          const arc=arcs.get(id);
+          if(![arc.left,arc.right].some(f=>owners.get(f)?.some(h=>h.ids.length&&h.from<=v.to&&v.from<=h.to)))
+            throw Error('Invalid reviewed display mesh arc '+id+' missing active dated triplet approval');
+          const selected=decoded.get(v.data),sameRaw=(a,b)=>JSON.stringify(a?.raw)===JSON.stringify(b?.raw);
+          if(!sameRaw(path[0],selected[0])||!sameRaw(path.at(-1),selected.at(-1)))throw Error('Invalid reviewed dated endpoint '+id);
+          const selectedIndices=[];
+          for(const [j,i] of ordered.entries()){
+            const matches=selected.map((p,k)=>equalPoint(p.xy,path[i].xy)?k:-1).filter(k=>k>=0);
+            if(matches.length!==1||matches[0]===0||matches[0]===selected.length-1||
+               j&&matches[0]<=selectedIndices[j-1]||JSON.stringify(selected.slice(matches[0]-1,matches[0]+2).map(p=>p.raw))!==JSON.stringify(triplets[j]))
+              throw Error('Stale reviewed dated triplet '+id);
+            selectedIndices.push(matches[0]);
+          }
+          const remove=new Set(selectedIndices),variantNormalized=selected.filter((_,i)=>!remove.has(i)),versions=meshVariantArcs.get(id)??new Map();
+          if(versions.has(v.data)&&JSON.stringify(versions.get(v.data))!==JSON.stringify(variantNormalized))throw Error('Conflicting reviewed dated triplet '+id);
+          versions.set(v.data,variantNormalized);meshVariantArcs.set(id,versions);
+          const key=variantKey(id,v),prior=reviewedVariantChecks.get(key);
+          if(prior&&prior.hash!==tripletHash)throw Error('Conflicting reviewed dated triplet '+id);
+          reviewedVariantChecks.set(key,{id,hash:tripletHash});
+        }
+      }
       // A reviewed closed arc may represent a zero-width microface or hole.
       // The normalized ring must be exactly A,A or A,B,A, never a real polygon.
       if(closedRings.includes(id)){
@@ -204,6 +241,12 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
     if(!review?.arcs.some(edit=>edit.id===id))throw Error('Unreviewed adjacent display mesh face '+face);
     if(meshClosedArcs.has(id)!==Boolean(review.closedRings?.includes(id)))throw Error('Conflicting reviewed closed mesh ring '+id);
   }}
+  for(const [key,check] of reviewedVariantChecks){
+    const approvals=reviewedVariantApprovals.get(key);
+    if(!approvals?.length)throw Error('Invalid reviewed display mesh arc '+check.id+' missing active dated triplet approval');
+    if(approvals.some(q=>q.hash!==check.hash))throw Error('Stale reviewed dated triplet hash '+check.id);
+  }
+  for(const key of reviewedVariantApprovals.keys())if(!reviewedVariantChecks.has(key))throw Error('Unverified reviewed dated triplet approval');
   const refinedDiagonalReviews=new Map();
   let scopedRefinedReady=false;
   for(const review of manifest.displayRefinedDiagonalRepairs??[]){
@@ -253,7 +296,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
     if(refinedDiagonalReview&&(refinedDiagonalReview.meshSourceSha256!==meshSourceSha256||refinedDiagonalReview.sourceSha256!==contentSha256))
       throw Error('Stale reviewed refined source mesh '+face+' '+day);
     const meshContentSha256=boundaryReview?sha(JSON.stringify([meshSourceSha256,boundaryReview.key])):refinedDiagonalReview?sha(JSON.stringify([meshSourceSha256,refinedDiagonalReview])):meshSourceSha256;
-    const paths=(display=false)=>ids.filter(id=>!display||!meshClosedArcs.has(id)).map(id=>{const path=display?(meshArcs.get(id)??arcPath(id,day)):arcPath(id,day);return arcs.get(id).left===face?path:path.slice().reverse();});
+    const paths=(display=false)=>ids.filter(id=>!display||!meshClosedArcs.has(id)).map(id=>{const path=display?(meshVariantArcs.get(id)?.get(arcBytes(id,day))??meshArcs.get(id)??arcPath(id,day)):arcPath(id,day);return arcs.get(id).left===face?path:path.slice().reverse();});
     const value={id,asset:{id,version:contentSha256,contentSha256},meshContentSha256,...(refinedDiagonalReview?{refinedDiagonalReview}:{}),displayMeshCollapsed:review?.collapsed===true,
       get canonicalGeometry(){return canonicalGeometry??=triangulateFace(paths(),face);},
       get geometry(){
