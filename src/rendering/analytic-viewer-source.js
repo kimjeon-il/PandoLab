@@ -45,7 +45,7 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
    return true;
   })();loaded.catch(()=>{loaded=null});return loaded;
  }
- const territoryClient=createAnalyticWorkerSessionFactory({createRpc:rpc,readAdmittedSource:async(c)=>{await initialize();return {manifest:archive,manifestSha256:spec.manifestSha256,sourceDigest:spec.sourceDigest,day:c.day,rootDepth:spec.rootDepth??-4,readIndex:rawIndex,chunkBase:runtimeAssetUrl(spec.chunkBase).href};}});
+ const territoryClient=createAnalyticWorkerSessionFactory({createRpc:rpc,readAdmittedSource:async(c)=>{await initialize();return {manifest:archive,manifestSha256:spec.manifestSha256,sourceDigest:spec.sourceDigest,day:c.day,rootDepth:spec.rootDepth??-4,adaptiveRootDepth:true,readIndex:rawIndex,chunkBase:runtimeAssetUrl(spec.chunkBase).href};}});
  const physicalClient=createAnalyticPhysicalWorkerClient({createRpc:rpc,readAdmittedSource:async(c)=>{await initialize();return {manifest:physical,manifestSha256:spec.physical.manifestSha256,sourceDigest:spec.sourceDigest,day:c.day,rootDepth:spec.rootDepth??-4,chunkBase:runtimeAssetUrl(spec.physical.chunkBase).href};}});
  function expected(day){if(!dayOK(day))fail('invalid exact day');return new Map(resolveBuiltinWorldGeometry(viewIndex,viewRead,day.slice(0,7)).map(({owner,asset})=>[owner,asset]));}
  async function prepareDated(day,{isCurrent=()=>true}={}){await initialize();expected(day);return isCurrent();}

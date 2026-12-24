@@ -59,8 +59,9 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
   while(roots.size&&(roots.size>=maxRoots||rootBytes+bytes>maxRootBytes)){const [old,v]=roots.entries().next().value;rootBytes-=v.bytes;roots.delete(old);}
   const result={root,entries,bytes};roots.set(k,result);rootBytes+=bytes;return result;
  }
- async function rootRecord(a,{signal}={}){
-  check();signal?.throwIfAborted();if(a.depth!==rootDepth)fail('invalid root address');tileBounds(a);
+ function validRootDepth(depth){return Number.isInteger(depth)&&depth>=rootDepth&&depth<=0;}
+ async function rootRecord(a,{signal}={},depth=rootDepth){
+  check();signal?.throwIfAborted();if(!validRootDepth(depth)||a.depth!==depth)fail('invalid root address');tileBounds(a);
   const k=key(a),known=roots.get(k);
   if(known){roots.delete(k);roots.set(k,known);return known;}
   if(pendingRoots.has(k))return waitFor(pendingRoots.get(k),signal);
@@ -70,13 +71,14 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
   })().finally(()=>pendingRoots.delete(k));
   pendingRoots.set(k,job);return waitFor(job,signal);
  }
- async function loadRoot(a,o){return (await rootRecord(a,o)).root;}
- async function loadCell(a,{expectedSha256,signal}={}){
-  if(!hex(expectedSha256)||a.depth<rootDepth||a.depth>20)fail('invalid child pin');
-  const distance=a.depth-rootDepth,scale=2**distance;
-  const root={depth:rootDepth,x:Math.floor(a.x/scale),y:Math.floor(a.y/scale)};
-  const record=await rootRecord(root,{signal});signal?.throwIfAborted();
+ async function loadRoot(a,o,depth=rootDepth){return (await rootRecord(a,o,depth)).root;}
+ async function loadCell(a,{expectedSha256,signal}={},depth=rootDepth){
+  if(!validRootDepth(depth)||!hex(expectedSha256)||a.depth<depth||a.depth>20)fail('invalid child pin');
+  const distance=a.depth-depth,scale=2**distance;
+  const root={depth,x:Math.floor(a.x/scale),y:Math.floor(a.y/scale)};
+  const record=await rootRecord(root,{signal},depth);signal?.throwIfAborted();
   const c=record.entries.get(key(a));if(!c||c.sha256!==expectedSha256)fail('derived child digest mismatch');return c;
  }
- return Object.freeze({loadRoot,loadCell,readStrokeScope:readScope,ownerIds(face){return ownerChains.get(face)??[];},clear(){disposed=true;lifetime.abort();for(const c of bands.values())c.releaseDate();bands.clear();roots.clear();ownerChains.clear();rootBytes=0;}});
+ function portForDepth(depth){if(!validRootDepth(depth))fail('invalid source depth');return Object.freeze({loadRoot:(a,o)=>loadRoot(a,o,depth),loadCell:(a,o)=>loadCell(a,o,depth)});}
+ return Object.freeze({loadRoot:(a,o)=>loadRoot(a,o),loadCell:(a,o)=>loadCell(a,o),portForDepth,readStrokeScope:readScope,ownerIds(face){return ownerChains.get(face)??[];},clear(){disposed=true;lifetime.abort();for(const c of bands.values())c.releaseDate();bands.clear();roots.clear();ownerChains.clear();rootBytes=0;}});
 }
