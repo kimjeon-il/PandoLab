@@ -8,6 +8,7 @@
         "--test",
         "tests/core/runtime.test.mjs",
         "tests/unit/data/globe-analytic-source.test.mjs",
+        "tests/unit/data/globe-analytic-band-archive.test.mjs",
         "tests/unit/data/globe-analytic-source-audit.test.mjs",
         "tests/unit/data/globe-analytic-compiler.test.mjs",
         "tests/unit/data/analytic-globe-raster.test.mjs",
