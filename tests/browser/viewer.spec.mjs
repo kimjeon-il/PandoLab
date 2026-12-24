@@ -1870,3 +1870,114 @@ test('Viewer long-duration stability: 100 date transitions and 30 minute navigat
   const {runViewerStability}=await import('./viewer-stability.mjs');
   await runViewerStability({page,testInfo,open,ready,month,goToCoordinate});
 });
+
+
+// One isolated registered browser contract. The synthetic source archive is
+// deliberately tiny but uses the exact production Viewer, source and Workers.
+test.describe('Analytic fixture software WebGL2',()=>{
+ test.use({launchOptions:{args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']}});
+ test('Analytic Viewer signed source browser contract',async({page},testInfo)=>{
+  test.setTimeout(180_000);
+  const {startAnalyticBrowserFixture}=await import('./analytic-browser-fixture.mjs');
+  const site=await startAnalyticBrowserFixture(),pageErrors=[];
+  page.on('pageerror',error=>pageErrors.push(error.message));
+  try{
+    await page.goto(site.url);
+    const stats=()=>page.evaluate(()=>window.fixture?.stats()??null);
+    const readyFixture=async(month,zoom=null,after=0)=>{
+      await expect.poll(async()=>{
+        const s=await stats();
+        if(s?.errors?.length||pageErrors.length)throw Error(JSON.stringify({fixture:s,pageErrors}));
+        return !!s?.canPick&&s.month===month&&!s.temporalPresentationPending&&s.displayedRevision>after&&(zoom===null||s.acceptedCamera?.zoom===zoom);
+      },{timeout:60_000,message:'Analytic frame did not publish: '+month+' '+zoom}).toBe(true);
+      return stats();
+    };
+    const query=coordinate=>page.evaluate(coordinate=>window.fixture.pick(coordinate),coordinate);
+    const cfg=await page.evaluate(()=>window.fixture?.cfg??null).catch(()=>null);
+    await expect.poll(async()=>!!await page.evaluate(()=>window.fixture?.cfg),{timeout:40_000}).toBe(true);
+    const {seam,lake,lakePoint,labelPoint,old,next}=cfg??await page.evaluate(()=>window.fixture.cfg);
+    const canvas=page.locator('#map canvas:not([data-globe-preserved-frame])').first();
+    const sample=async(coordinates,radius=0)=>{
+      const points=await page.evaluate(xs=>xs.map(x=>window.fixture.project(x)),coordinates);
+      const rect=await canvas.boundingBox();
+      expect(points.every(p=>p?.length===2&&p.every(Number.isFinite))).toBe(true);
+      return readCanvasSamples(page,await canvas.screenshot({scale:'device'}),points,rect,radius);
+    };
+    const red=[252,60,60],blue=[60,60,252],ocean=[200,221,230];
+    const allClose=(rows,color,tolerance=3)=>rows.every(p=>rgbError(p,color)<=tolerance);
+    let accepted=await readyFixture(old,10);
+    expect(accepted.analytic).toBe(true);
+    expect(accepted.legacyCountryMeshes).toBe(0);
+    expect(accepted.surface?.legacyCountryMeshes).toBe(0);
+    const initial=await sample([[seam-.015,0],[seam+.015,0],lakePoint],1);
+    expect(initial.every(p=>p&&allClose(p,red))).toBe(true);
+    expect((await query([seam+.01,0]))[0].id).toBe('FIXL');
+
+    // This non-float32 longitude would shift a split edge by visible pixels
+    // at zoom 22. Same raw owner on both sides must remain entirely filled.
+    let rev=accepted.displayedRevision;
+    await page.evaluate(()=>window.fixture.zoom(22));
+    accepted=await readyFixture(old,22,rev);
+    const seamPatch=(await sample([[seam,0]],4))[0];
+    expect(seamPatch).toHaveLength(81);
+    expect(allClose(seamPatch,red)).toBe(true);
+    expect((await query([seam-1e-7,0]))[0].id).toBe('FIXL');
+    expect((await query([seam+1e-7,0]))[0].id).toBe('FIXL');
+    await testInfo.attach('zoom-22-same-owner-seam',{body:await canvas.screenshot({scale:'device'}),contentType:'image/png'});
+
+    rev=accepted.displayedRevision;
+    await page.evaluate(()=>window.fixture.zoom(10));
+    accepted=await readyFixture(old,10,rev);
+    await page.evaluate(()=>window.fixture.labels(true));
+    // A city marker sits above the same red country. The accepted label hit
+    // must return a label, not merely the underlying territorial polygon.
+    await expect.poll(async()=>{try{return (await query(labelPoint))[0]?.id}catch{return null}},
+      {timeout:60_000,message:'Actual SDF/marker label never became pickable'}).toBe('fixture-city');
+    const labelHit=(await query(labelPoint))[0];
+    expect(labelHit.domain).toBe('label');
+    const labelPatch=(await sample([labelPoint],4))[0];
+    expect(labelPatch.some(p=>rgbError(p,red)>25)).toBe(true);
+    await testInfo.attach('actual-label-overlay',{body:await canvas.screenshot({scale:'device'}),contentType:'image/png'});
+    await page.evaluate(()=>window.fixture.labels(false));
+    await expect.poll(async()=>{try{return (await query(labelPoint))[0]?.id}catch{return null}},{timeout:30_000}).toBe('FIXL');
+    accepted=await stats();
+
+    // Hold the next exact-day source HTTP bytes. The old canvas is still
+    // displayed, but neither old nor pending geography is pick-authorized.
+    const oldPng=await canvas.screenshot({scale:'device'});
+    site.hold();
+    await page.evaluate(month=>window.fixture.changeMonth(month),next);
+    await expect.poll(()=>site.waiting,{timeout:30_000}).toBeGreaterThan(0);
+    await expect.poll(async()=>{const s=await stats();return !!s?.temporalPresentationPending&&!s.canPick},{timeout:30_000}).toBe(true);
+    expect((await canvas.screenshot({scale:'device'})).equals(oldPng)).toBe(true);
+    expect(await page.evaluate(async()=>{try{await window.fixture.pick(window.fixture.cfg.lakePoint);return 'picked'}catch(e){return e.name}})).not.toBe('picked');
+    await testInfo.attach('held-frame-unchanged',{body:oldPng,contentType:'image/png'});
+    site.release();
+
+    await readyFixture(next,10,accepted.displayedRevision);
+    const post=await sample([[seam-.015,.005],[seam+.015,.005],lakePoint],1);
+    expect(allClose(post[0],red)).toBe(true);
+    expect(allClose(post[1],blue)).toBe(true);
+    expect(allClose(post[2],ocean)).toBe(true);
+    const edge=(await sample([[seam,0]],3))[0];
+    // A 0.72px antialiased border need not contain a fully black pixel.
+    expect(edge.some(p=>Math.max(...p)<240&&Math.max(...p)>70&&Math.min(...p)<90)).toBe(true);
+    expect((await query([seam+.015,.005]))[0].id).toBe('FIXR');
+    const pickedLake=(await query(lakePoint))[0];
+    expect(pickedLake.domain).toBe('hydro');
+    expect(pickedLake.id).toBe(lake);
+    expect((await stats()).hydroAdmissions).toBeGreaterThan(0);
+    await testInfo.attach('new-date-territory-water',{body:await canvas.screenshot({scale:'device'}),contentType:'image/png'});
+    expect(pageErrors).toEqual([]);
+    expect((await stats()).errors).toEqual([]);
+    expect(site.requests.some(p=>p.startsWith('/fixture/territorial-chunks/'))).toBe(true);
+    expect(site.requests.some(p=>p.startsWith('/fixture/physical-chunks/'))).toBe(true);
+    expect(site.requests.some(p=>p.includes('globe-analytic-viewport-worker.js'))).toBe(true);
+    expect(site.requests.filter(p=>/globe-preview|prepared.mesh|legacy.country|\/countries\/.*\.bin(?:\.gz)?$/i.test(p))).toEqual([]);
+  }finally{
+    site.release();
+    await page.evaluate(()=>window.fixture?.dispose()).catch(()=>{});
+    await site.close();
+  }
+});
+});

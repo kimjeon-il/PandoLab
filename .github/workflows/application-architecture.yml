@@ -56,6 +56,8 @@ jobs:
           PANDOLAB_STABILITY_CAPTURE: ${{ inputs.group == 'browser' && contains(inputs.test_name_pattern, 'Viewer long-duration stability') && '1' || '0' }}
           PANDOLAB_BENCHMARK_CAPTURE: ${{ inputs.group == 'browser' && (contains(inputs.test_name_pattern, 'Viewer A/B frame benchmark') || contains(inputs.test_name_pattern, 'Viewer A/B visible geometry submission benchmark')) && '1' || '0' }}
           PANDOLAB_GPU_MODE: software-diagnostic
+          # The exact registered analytic fixture starts a small own server; do not build the legacy world.
+          PANDOLAB_TEST_BASE_URL: ${{ inputs.group == 'browser' && inputs.test_name_pattern == 'Analytic Viewer signed source browser contract' && 'http://127.0.0.1:1' || '' }}
         run: |
           set -euo pipefail
           args=("--group=$CHECK_GROUP")
@@ -67,12 +69,14 @@ jobs:
           node scripts/run-application-checks.mjs --plan "${args[@]}"
           pnpm install --frozen-lockfile --ignore-scripts
           if [[ "$CHECK_GROUP" == browser ]]; then
-            node tools/data/library-data.mjs --prepare-metadata
+            if [[ "$CHECK_PATTERN" != "Analytic Viewer signed source browser contract" ]]; then
+              node tools/data/library-data.mjs --prepare-metadata
+            fi
             pnpm exec playwright install chromium
           fi
           node scripts/run-application-checks.mjs "${args[@]}"
       - name: Upload browser failure or explicitly requested diagnostic evidence
-        if: inputs.group == 'browser' && !cancelled() && (failure() || contains(inputs.test_name_pattern, 'Viewer long-duration stability') || contains(inputs.test_name_pattern, 'Viewer A/B frame benchmark') || contains(inputs.test_name_pattern, 'Viewer A/B visible geometry submission benchmark'))
+        if: inputs.group == 'browser' && !cancelled() && (failure() || contains(inputs.test_name_pattern, 'Viewer long-duration stability') || contains(inputs.test_name_pattern, 'Viewer A/B frame benchmark') || contains(inputs.test_name_pattern, 'Viewer A/B visible geometry submission benchmark') || inputs.test_name_pattern == 'Analytic Viewer signed source browser contract')
         uses: actions/upload-artifact@v6
         with:
           name: viewer-check-evidence
