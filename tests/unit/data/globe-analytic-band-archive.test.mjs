@@ -75,3 +75,16 @@ test('worker viewport transfers source samples not executable camera and pick ag
  assert.deepEqual((await session.pick({coordinate:[.5,.5]})).owners,[[10,['A']]]);
  session.dispose();await assert.rejects(()=>session.pick({coordinate:[.5,.5]}),/closed/);
 });
+test('cancelled cold-cache waiter does not cancel concurrent shared band or root work',async()=>{
+ const {createAnalyticBandCellLoader}=await import('../../../src/rendering/analytic-band-cell-loader.js');
+ const source=fixture(),stored=new Map(),bounds=[];for(let y=-90;y<90;y+=4)bounds.push([y,y+4]);
+ const archive=streamAnalyticBandArchive(source,bounds,(key,bytes)=>stored.set(key,bytes));
+ let start,release;const started=new Promise(r=>start=r),gate=new Promise(r=>release=r);
+ let fetches=0;
+ const loader=await createAnalyticBandCellLoader({manifest:archive.manifest,manifestSha256:archive.manifestSha256,sourceDigest:source.sourceDigest,day:'1949-01-01',getChunk:async(key,spec,{signal})=>{fetches++;start();await gate;signal?.throwIfAborted();return stored.get(key);}});
+ const a={depth:-4,x:45,y:22},b={depth:-4,x:46,y:22},cancel=new AbortController();
+ const first=loader.loadRoot(a,{signal:cancel.signal});const firstResult=assert.rejects(first,{name:'AbortError'});
+ await started;const survivor=loader.loadRoot(a),adjacent=loader.loadRoot(b);cancel.abort();release();await firstResult;
+ const [aa,bb]=await Promise.all([survivor,adjacent]);assert.deepEqual(aa.address,a);assert.deepEqual(bb.address,b);
+ const count=fetches;await loader.loadRoot(a);assert.equal(fetches,count);loader.clear();
+});

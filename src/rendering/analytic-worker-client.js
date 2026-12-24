@@ -1,0 +1,5 @@
+// Production call receives admitted immutable manifest args and URL from the
+// existing Worker asset resolver; each open owns an isolated exact-day worker.
+export function createAnalyticWorkerSessionFactory({createRpc,readAdmittedSource}){
+ return async (c,{signal}={})=>{const args=await readAdmittedSource(c,{signal});signal?.throwIfAborted();if(args.sourceDigest!==c.sourceDigest||args.day!==c.day)throw Error('Analytic Worker source mismatch');const rpc=createRpc();try{const init=await rpc.request('globe.analytic-init',args,{signal});if(init.day!==c.day||init.sourceDigest!==c.sourceDigest)throw Error('Analytic Worker init proof mismatch');let closed=false;return Object.freeze({day:init.day,sourceDigest:init.sourceDigest,prepare:(args,{signal}={})=>rpc.request('globe.analytic-viewport',args,{signal,timeoutMs:120000}),pick:(args,{signal}={})=>rpc.request('globe.analytic-pick',args,{signal}),dispose(){if(closed)return;closed=true;rpc.stop('analytic exact day retired')}});}catch(e){rpc.stop('analytic init failed');throw e;}};
+}

@@ -13,6 +13,7 @@
         "tests/unit/data/globe-analytic-source-audit.test.mjs",
         "tests/unit/data/globe-analytic-compiler.test.mjs",
         "tests/unit/data/analytic-globe-raster.test.mjs",
+        "tests/unit/data/analytic-viewer-frame-adapter.test.mjs",
         "tests/unit/data/three-analytic-raster-surface.test.mjs",
         "tests/unit/data/globe-analytic-physical.test.mjs",
         "tests/unit/data/globe-analytic-physical-source.test.mjs",
