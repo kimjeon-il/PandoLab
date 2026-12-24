@@ -42,6 +42,10 @@ on:
         description: Optional bounded root/date scope as JSON for an analytic preview
         type: string
         default: ''
+      analytic_live_smoke:
+        description: Explicitly check the staged analytic preview in Chromium
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -162,6 +166,33 @@ jobs:
         run: node tools/checks/verify-pages-identity.mjs --root . --stage "$RUNNER_TEMP/pages-site" --manifest "$RUNNER_TEMP/pages-evidence.json" --expect-commit "$GITHUB_SHA"
       - name: Verify changed staged files and artifact membership
         run: node tools/build/stage-monorepo-pages.mjs --finalize --stage "$RUNNER_TEMP/pages-site" --manifest "$RUNNER_TEMP/pages-evidence.json"
+      - name: Inspect the staged analytic preview in Chromium
+        if: inputs.analytic_preview == true && inputs.analytic_live_smoke == true
+        shell: bash
+        env:
+          PANDOLAB_TEST_BASE_URL: http://127.0.0.1:4187
+          PANDOLAB_ANALYTIC_PREVIEW_SMOKE: '1'
+          PANDOLAB_GPU_MODE: software-diagnostic
+        run: |
+          set -euo pipefail
+          pnpm exec playwright install chromium
+          python3 -m http.server 4187 --bind 127.0.0.1 --directory "$RUNNER_TEMP/pages-site" > "$RUNNER_TEMP/analytic-smoke-server.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent --head http://127.0.0.1:4187/index.html >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent --head http://127.0.0.1:4187/index.html >/dev/null
+          node scripts/run-application-checks.mjs --group=browser --file=tests/browser/viewer.spec.mjs --test-name-pattern='Analytic staged world startup and date navigation'
+      - name: Retain requested analytic preview browser evidence
+        if: inputs.analytic_preview == true && inputs.analytic_live_smoke == true && !cancelled()
+        uses: actions/upload-artifact@v6
+        with:
+          name: analytic-live-smoke-evidence
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/cache/save@v4
         if: github.ref == 'refs/heads/main' && steps.ready-map.outputs.cache-hit != 'true'
         continue-on-error: true

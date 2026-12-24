@@ -2000,3 +2000,39 @@ test.describe('Analytic fixture software WebGL2',()=>{
   }
 });
 });
+
+
+// Explicit opt-in: serve the actual verified Pages stage, with real historical
+// source/catalog/physical assets. Never runs automatically or against a live site.
+test('Analytic staged world startup and date navigation',async({page},testInfo)=>{
+ test.skip(process.env.PANDOLAB_ANALYTIC_PREVIEW_SMOKE!=='1','Explicit staged preview required');
+ test.setTimeout(300_000);
+ await page.setViewportSize({width:640,height:360});
+ const errors=[],requests=[];page.on('pageerror',e=>errors.push(e.message));page.on('requestfailed',r=>requests.push({url:r.url(),failure:r.failure()?.errorText}));page.on('response',r=>{if(r.status()>=400)requests.push({url:r.url(),status:r.status()})});
+ const started=performance.now();
+ const measure=async(stage,after=0,month=null,expectedZoom=null)=>{
+  let sample,previous='',lastLogAt=0;
+  await expect.poll(async()=>{
+   sample=await page.evaluate(()=>{const viewer=window.__PANDOLAB_VIEWER__,s=viewer?.rendererStats(),status=document.querySelector('#viewerStatus');return{initial:!!viewer?.initialMapPresented(),analytic:s?.analytic,ready:s?.mapReady,legacy:s?.legacyCountryMeshes,rev:s?.displayedRevision??0,pending:s?.temporalPresentationPending,failed:s?.temporalPresentationFailed,error:s?.errorMessage,status:status?.textContent,month:viewer?.documentState()?.timelineCursor,visible:viewer?.visibleTerritorialCount(),acceptedCamera:document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoDrawCamera,asset:globalThis.PANDOLAB_BUILD_META?.sourceCommit,data:globalThis.PANDOLAB_BUILD_META?.dataCommit};});
+   const key=JSON.stringify(sample),now=performance.now();if(key!==previous||now-lastLogAt>10000){console.log('[analytic-stage]',stage,Math.round(now-started),key);previous=key;lastLogAt=now;}
+   if(errors.length||sample.failed)throw Error(JSON.stringify({sample,errors,requests}));
+   return sample.initial&&sample.analytic===true&&sample.ready&&sample.legacy===0&&sample.rev>after&&!sample.pending&&sample.visible>0&&(month===null||sample.month===month)&&(expectedZoom===null||sample.acceptedCamera?.zoom===expectedZoom);
+  },{timeout:90000,message:'Actual analytic stage '+stage+' not ready'}).toBe(true);
+  await testInfo.attach(stage,{body:await page.screenshot(),contentType:'image/png'});
+  return sample;
+ };
+ await page.goto('./?debug=1',{waitUntil:'domcontentloaded'});
+ const initial=await measure('real-world-startup');
+ expect(initial.asset).toBe(process.env.GITHUB_SHA);
+ expect(initial.data).toMatch(/^[0-9a-f]{40}$/);
+ const point=[10,51];
+ await page.evaluate(point=>window.__PANDOLAB_MAP_HOST__.setViewState({projection:'globe',view:{center:point,zoom:9}}),point);
+ const zoom=await measure('real-world-zoom',initial.rev,null,9);
+ const hit=await page.evaluate(point=>{const p=window.__PANDOLAB_MAP_HOST__.project(point),r=document.querySelector('#map canvas:not([data-globe-preserved-frame])').getBoundingClientRect();return{x:r.x+p[0],y:r.y+p[1]}},point);
+ expect(Number.isFinite(hit.x)&&Number.isFinite(hit.y)).toBe(true);await page.mouse.click(hit.x,hit.y);
+ await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(x=>x.id)),{timeout:20000}).toContain('DEU');
+ await page.locator('#timelineDateButton').click();await page.locator('#timelineViewUnit').selectOption('month');await page.locator('#timelineYearInput').fill('1914');await page.locator('#timelineMonthInput').selectOption('7');await page.locator('#timelineGoBtn').click();
+ await measure('real-world-historical',zoom.rev,'1914-07',9);
+ expect(errors).toEqual([]);
+ expect(requests.filter(r=>r.status>=400&&new URL(r.url).pathname.startsWith('/assets/'))).toEqual([]);
+});

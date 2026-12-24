@@ -1,7 +1,7 @@
 import {defineConfig} from '@playwright/test';
 const external=process.env.PANDO_PUBLIC_URL||process.env.PANDOLAB_TEST_BASE_URL;
 const baseURL=external||`http://127.0.0.1:${Number(process.env.PANDOLAB_TEST_PORT||4187)}`;
-const isolatedAnalyticSoftware=external==='http://127.0.0.1:1'&&process.env.PANDOLAB_GPU_MODE==='software-diagnostic';
+const isolatedAnalyticSoftware=(external==='http://127.0.0.1:1'||process.env.PANDOLAB_ANALYTIC_PREVIEW_SMOKE==='1')&&process.env.PANDOLAB_GPU_MODE==='software-diagnostic';
 export default defineConfig({
   outputDir:'test-results/viewer',
   testDir:'./tests/browser',testMatch:'viewer.spec.mjs',fullyParallel:false,workers:1,
