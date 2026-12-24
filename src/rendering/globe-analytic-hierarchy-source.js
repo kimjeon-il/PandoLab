@@ -62,15 +62,17 @@ function subtract(row,cuts){
   }
   parts.push({...row,from});return parts;
 }
+const cmpRaw=(a,b)=>typeof a==='number'&&typeof b==='number'?(a<b?-1:a>b?1:0):cmp(rat(a),rat(b));
+function checkedRaw(value){if(typeof value==='number'){if(!Number.isFinite(value))throw Error('nonfinite source coordinate');}else rat(value);}
 function sourceBounds(points){
   let box=null;
   for(const p of points){
     if(!Array.isArray(p)||p.length!==2)throw Error('Invalid hierarchy source point');
-    const x=rat(p[0]),y=rat(p[1]);
+    checkedRaw(p[0]);checkedRaw(p[1]);
     if(!box)box=[p[0],p[1],p[0],p[1]];
     else{
-      if(cmp(x,rat(box[0]))<0)box[0]=p[0];if(cmp(y,rat(box[1]))<0)box[1]=p[1];
-      if(cmp(x,rat(box[2]))>0)box[2]=p[0];if(cmp(y,rat(box[3]))>0)box[3]=p[1];
+      if(cmpRaw(p[0],box[0])<0)box[0]=p[0];if(cmpRaw(p[1],box[1])<0)box[1]=p[1];
+      if(cmpRaw(p[0],box[2])>0)box[2]=p[0];if(cmpRaw(p[1],box[3])>0)box[3]=p[1];
     }
   }
   if(!box)throw Error('Empty hierarchy source arc');
@@ -78,26 +80,35 @@ function sourceBounds(points){
 }
 function mergeBounds(a,b){
   if(!a)return [...b];
-  for(let i=0;i<4;i++){const v=cmp(rat(b[i]),rat(a[i]));if(i<2?v<0:v>0)a[i]=b[i];}
+  for(let i=0;i<4;i++){const v=cmpRaw(b[i],a[i]);if(i<2?v<0:v>0)a[i]=b[i];}
   return a;
 }
-const positiveBox=b=>b&&cmp(rat(b[0]),rat(b[2]))<0&&cmp(rat(b[1]),rat(b[3]))<0;
-function scopeBounds(faceArcs,scope){
-  const days=new Set([scope.from]);for(const arc of faceArcs.values())for(const v of arc.variants){
-    if(overlaps(v,scope)){
-      days.add(max(v.from,scope.from));const following=dayShift(v.to,1);if(following&&following<=scope.to)days.add(following);
-    }
-  }
-  const sorted=[...days].sort(),result=[];
-  for(let i=0;i<sorted.length;i++){
-    const from=sorted[i],to=i+1<sorted.length?dayShift(sorted[i+1],-1):scope.to;
+const positiveBox=b=>b&&cmpRaw(b[0],b[2])<0&&cmpRaw(b[1],b[3])<0;
+// Every selected edition changes only at these exact boundaries. Cache the
+// face's source-only box once per epoch, never an owner or hierarchy decision.
+function faceEpochBounds(faceArcs){
+  const days=new Set([START]);
+  for(const arc of faceArcs.values())for(const v of arc.variants){days.add(v.from);const following=dayShift(v.to,1);if(following)days.add(following);}
+  const ordered=[...days].sort(),boxes=new Map();
+  function at(day){
+    let lo=0,hi=ordered.length;
+    while(lo+1<hi){const mid=(lo+hi)>>1;if(ordered[mid]<=day)lo=mid;else hi=mid;}
+    const epoch=ordered[lo];if(boxes.has(epoch))return boxes.get(epoch);
     let box=null;
     for(const a of faceArcs.values()){
-      const selected=a.variants.find(v=>v.from<=from&&from<=v.to);
+      const selected=a.variants.find(v=>v.from<=epoch&&epoch<=v.to);
       const key=selected?JSON.stringify([selected.sourceSha256,selected.from,selected.to]):JSON.stringify([a.base,null,null]);
       const bounds=a.bounds.get(key);if(bounds)box=mergeBounds(box,bounds);
     }
-    if(positiveBox(box))result.push({...scope,from,to,bbox:box});
+    boxes.set(epoch,box);return box;
+  }
+  return {ordered,at};
+}
+function scopeBounds(epochs,scope){
+  const sorted=[scope.from,...epochs.ordered.filter(d=>scope.from<d&&d<=scope.to)],result=[];
+  for(let i=0;i<sorted.length;i++){
+    const from=sorted[i],to=i+1<sorted.length?dayShift(sorted[i+1],-1):scope.to,box=epochs.at(from);
+    if(positiveBox(box))result.push({...scope,from,to,bbox:[...box]});
   }
   return result;
 }
@@ -187,8 +198,8 @@ export function buildAnalyticHierarchy(index,source,{dateBound=analyticHierarchy
   }
   const faceArcs=initializeArcBounds(source,wanted),scopes=[],usedRelations=new Set();
   for(const [face,parts]of candidates){
-    const arcs=faceArcs.get(face);if(!arcs)continue;
-    for(const part of disjoint(parts,'face hierarchy '+face))for(const scope of scopeBounds(arcs,part)){
+    const arcs=faceArcs.get(face);if(!arcs)continue;const epochs=faceEpochBounds(arcs);
+    for(const part of disjoint(parts,'face hierarchy '+face))for(const scope of scopeBounds(epochs,part)){
       scopes.push(scope);usedRelations.add(scope.relationId);
     }
   }

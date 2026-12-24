@@ -50,3 +50,11 @@ test('hierarchy adapter exact day bounds intersect both registered geometry and 
  const result=buildAnalyticHierarchy(i,source());
  assert.deepEqual(result.relations.map(s=>[s.validFrom,s.validTo]),[['1941-08-05','1941-09-11']]);
 });
+test('source epoch cache preserves independent relation windows and exact mixed coordinate ties',()=>{
+ const s=source({variant:true,owners:[[22,[{from:d,to:'1941-09-03',ids:['P','C']},{from:late,to:'1941-09-06',ids:['P','C']},{from:'1941-09-07',to:end,ids:['P','C']}]]]});
+ const r=buildAnalyticHierarchy(index({parents:[rel('C','P')]}),s);
+ assert.deepEqual(r.scopes.map(x=>[x.from,x.to,x.bbox]),[[d,'1941-09-03',[1,0,2,1]],[late,late,[1,0,'5/2',1]],['1941-09-05','1941-09-06',[1,0,2,1]],['1941-09-07',end,[1,0,2,1]]]);
+ assert.notEqual(r.scopes[0].bbox,r.scopes[3].bbox);
+ s.segments[0].points[1][0]=Infinity;assert.throws(()=>buildAnalyticHierarchy(index({parents:[rel('C','P')]}),s),/nonfinite/);
+ s.segments[0].points[1][0]='1/0';assert.throws(()=>buildAnalyticHierarchy(index({parents:[rel('C','P')]}),s),/zero rational denominator/);
+});

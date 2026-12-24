@@ -1,13 +1,13 @@
 // Original JSON numbers retain their exact IEEE754 value. Rational strings
 // retain the original source intersection, never a rounded display position.
 const gcd=(a,b)=>{a=a<0n?-a:a;b=b<0n?-b:b;while(b){const t=a%b;a=b;b=t;}return a||1n;};
-export const rational=(n,d=1n)=>{if(!d)throw Error('zero rational denominator');if(d<0n){n=-n;d=-d;}const q=gcd(n,d);return[n/q,d/q];};
+export const rational=(n,d=1n)=>{if(!d)throw Error('zero rational denominator');if(d<0n){n=-n;d=-d;}if(!n)return[0n,1n];if(d===1n)return[n,1n];const q=(d&(d-1n))===0n?((n&-n)<d?(n&-n):d):gcd(n,d);return[n/q,d/q];};
 const bits=new DataView(new ArrayBuffer(8));
 export function rat(value) {
   if(Array.isArray(value)&&value.length===2&&typeof value[0]==='bigint')return rational(value[0],value[1]);
   if(typeof value==='number'){
     if(!Number.isFinite(value))throw Error('nonfinite source coordinate');
-    if(!value)return[0n,1n];
+    if(!value)return[0n,1n];if(Number.isInteger(value))return[BigInt(value),1n];
     bits.setFloat64(0,value);const b=bits.getBigUint64(0),e=Number((b>>52n)&2047n),m=(b&((1n<<52n)-1n))+(e?1n<<52n:0n),k=Math.max(1,e)-1075;
     const n=(b>>63n)?-m:m;return k>=0?rational(n<<BigInt(k)):rational(n,1n<<BigInt(-k));
   }

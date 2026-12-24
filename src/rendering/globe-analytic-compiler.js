@@ -45,20 +45,21 @@ function checkedPoint(raw){
 function validateSegment(e){
   if(cmp(max(e.a[0],e.b[0]),min(e.a[0],e.b[0]))!==0&&cmp(sub(max(e.a[0],e.b[0]),min(e.a[0],e.b[0])),rational(180n))>0)throw Error('unwrapped antimeridian requires seam source edition');
 }
-function pushEdge(out,id,left,right,sourceSha256,offset,a,b){
-  const e={arcId:id,left,right,sourceSha256,offset,a:checkedPoint(a),b:checkedPoint(b)};
+function preparationPointCache(){const cache=new WeakMap();return raw=>{const key=rawOf(raw);if(cache.has(key))return cache.get(key);const p=checkedPoint(raw);cache.set(key,p);return p;};}
+function pushEdge(out,id,left,right,sourceSha256,offset,a,b,getPoint){
+  const e={arcId:id,left,right,sourceSha256,offset,a:getPoint(a),b:getPoint(b)};
   validateSegment(e);
   if(!same(e.a,e.b))out.push(e);
 }
 function prepareArcs(arcs){
-  const result=[],ids=new Set();
+  const result=[],ids=new Set(),getPoint=preparationPointCache();
   for(const a of arcs){
     const id=a.id??a.arcId;assertSides(id,a.left,a.right);
     if(ids.has(id))throw Error('duplicate source arc');ids.add(id);
     const base=edition(a.points,a.sourceSha256),variants=variantRows(a.variants).map(row=>({...row,...edition(row.points,row.sourceSha256)}));
     const make=row=>{
       const edges=[];
-      for(let i=1;i<row.raw.length;i++)pushEdge(edges,id,a.left,a.right,row.sourceSha256,i-1,row.raw[i-1],row.raw[i]);
+      for(let i=1;i<row.raw.length;i++)pushEdge(edges,id,a.left,a.right,row.sourceSha256,i-1,row.raw[i-1],row.raw[i],getPoint);
       return{...row,edges};
     };
     result.push({id,base:make(base),variants:variants.map(make)});
@@ -71,7 +72,7 @@ function prepareSegments(rows,editions){
     const id=+id0;if(byArc.has(id)||!Number.isSafeInteger(id)||id<=0||typeof row.base!=='string')throw Error('invalid arc edition');
     byArc.set(id,{base:row.base,variants:variantRows(row.variants)});
   }
-  const editionsEdges=new Map(),seen=new Map(),sides=new Map();
+  const editionsEdges=new Map(),seen=new Map(),sides=new Map(),getPoint=preparationPointCache();
   for(const row of rows){
     const id=row.arcId??row.id,left=row.left,right=row.right,h=row.sourceSha256,offset=row.offset??0;
     assertSides(id,left,right);
@@ -87,7 +88,7 @@ function prepareSegments(rows,editions){
       const a=rawOf(row.points[i-1]),b=rawOf(row.points[i]),key=signature+':'+(offset+i-1);
       const encoded=JSON.stringify([left,right,a,b]);
       if(seen.has(key)){if(seen.get(key)!==encoded)throw Error('conflicting duplicate archived source segment');continue;}
-      seen.set(key,encoded);pushEdge(group.edges,id,left,right,h,offset+i-1,a,b);
+      seen.set(key,encoded);pushEdge(group.edges,id,left,right,h,offset+i-1,a,b,getPoint);
     }
     editionsEdges.set(signature,group);
   }
