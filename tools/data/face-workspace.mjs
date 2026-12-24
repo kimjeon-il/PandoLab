@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
 import {lastDay} from '../../scripts/lib/globe-face-periods.mjs';
 import {encodeFaceTopology} from './face-topology.mjs';
+import {exactSourceSubdivision} from './face-source-interpolation.mjs';
 
 const day=(date,delta)=>new Date(Date.parse(date)+delta*86400000).toISOString().slice(0,10);
 const valid=d=>/^\d{4}-\d\d-\d\d$/.test(d)&&day(d,0)===d;
@@ -220,12 +221,14 @@ export function faceWorkspace(data){
     return {ranges,before:current,line:original};
   }
   function reshape(q,apply){
+    if(q.generatedSourceCut===true&&q.sourceSubdivision!==true)throw Error('Generated boundary cut requires exact source subdivision');
     const {run,start,end,inside,date,periodRange}=q,points=path(run);
     if(!Number.isSafeInteger(run)||run<=0||!points||!Number.isInteger(start)||!Number.isInteger(end)||
        start<0||end>=points.length||start>=end||!segments(date,q.id).has(run))throw Error('Inactive boundary');
     const [from,to]=periodRange??['0001-01-01',lastDay];
     if(!valid(date)||!valid(from)||!valid(to)||date<from||date>to)throw Error('Invalid boundary interval');
-    const line=[points[start],...inside.map(v=>{
+    const subdivision=q.sourceSubdivision===true?exactSourceSubdivision(points,start,end,inside,hash(points.map(p=>p.raw))):null;
+    const line=subdivision?.line??[points[start],...inside.map(v=>{
       if(Number.isInteger(v)&&start<v&&v<end)return points[v];
       if(!Array.isArray(v)||v.length!==2||!v.every(Number.isFinite)||Math.abs(v[0])>180||Math.abs(v[1])>90)
         throw Error('Invalid boundary vertex');
@@ -248,7 +251,7 @@ export function faceWorkspace(data){
     }
     if(!ranges.length)throw Error('No adjacent territory');
     if(apply)runs.push(next);
-    return {ranges,run,line:line.map(p=>p.xy),before:points.slice(start,end+1).map(p=>p.xy),candidate:next.map(p=>p.xy)};
+    return {ranges,run,...(subdivision?{sourceSubdivisionProof:subdivision.proof}:{}),line:line.map(p=>p.xy),before:points.slice(start,end+1).map(p=>p.xy),candidate:next.map(p=>p.xy)};
   }
   function view(){
     const alternates=new Map(),links=[];

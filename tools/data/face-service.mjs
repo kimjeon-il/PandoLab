@@ -60,6 +60,11 @@ async function request(q){
     }
     case 'near':return [...w.segments(date,id)].filter(([,points])=>hits(points,box))
       .map(([run,points])=>[run,points.map(p=>p.xy)]);
+    case 'runSource':{
+      const points=w.segments(date,id).get(q.run);
+      if(!points)throw Error('Inactive boundary');
+      return {sourceSha256:sha(JSON.stringify(points.map(p=>p.raw))),count:points.length};
+    }
     case 'faces':{
       const active=w.active(date),faces=[];
       for(const [face,chain] of active)if(chain.includes(id)){
@@ -71,6 +76,7 @@ async function request(q){
     case 'preview':{
       const result=w.edit(q.request);
       if(!result.run)return result;
+      if(result.sourceSubdivisionProof?.exactDirectedLineConserved===true)return {...result,neighbours:[]};
       const neighbours=[];
       for(const [arc,rows] of w.history){
         const {left,right}=data.arcs.get(arc);
