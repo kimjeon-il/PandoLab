@@ -110,6 +110,7 @@ export function createAnalyticPhysicalCatalog(rows) {
         }
       }
       layers[role]=Object.freeze({arcs:Object.freeze(arcs),ownerHistories:Object.freeze(history),closedPlanarVerified:true,
+        physicalUnion:Object.freeze({role:({land:'land',water:'datedWater',lake:'builtinLake'})[role],faceIds:Object.freeze(active.map(q=>q.face))}),
         latitudeEnvelope:Object.freeze(minY?[fmt(minY),fmt(maxY)]:[-90,90]),bandBounds:Object.freeze([-90,90])});
       if(role==='lake')lakeLayer=layers[role];
       palette[role]=Object.freeze(colors);
@@ -145,9 +146,12 @@ export function composePhysicalSample(samples,{lakesVisible=true,palette}={}) {
     const lakeActive=face=>role!=='lake'||(typeof palette?.lake?.[face]?.active==='boolean'?palette.lake[face].active:null);
     if(q.kind==='face'&&Number.isSafeInteger(q.face)&&q.face>=0) {
       if(q.face) {
-        const active=lakeActive(q.face);
-        if(active===null)return {kind:'hold',role,reason:'missing lake activation palette'};
-        if(active)result={kind:'paint',role,face:q.face};
+        const exactFaces=role==='country'?[q.face]:q.faces??[q.face];
+        if(!Array.isArray(exactFaces)||!exactFaces.includes(q.face)||exactFaces.some(f=>!Number.isSafeInteger(f)||f<=0))return {kind:'hold',role,reason:'invalid physical face stack'};
+        const ids=[...new Set(exactFaces)].sort((a,b)=>a-b);
+        if(ids.some(f=>lakeActive(f)===null))return {kind:'hold',role,reason:'missing lake activation palette'};
+        const active=ids.filter(f=>lakeActive(f));
+        if(active.length)result={kind:'paint',role,face:active[0],...(active.length>1?{faces:active}:{})};
       }
       continue;
     }

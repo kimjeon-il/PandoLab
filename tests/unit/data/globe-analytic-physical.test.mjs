@@ -59,3 +59,13 @@ test('physical layer actual exact compiler query respects holes, immutable lake,
  assert.equal(f.palette.lake[activeId(f,'lake','lake')].active,false);
  assert.equal(q(waterC,[.5,.5]).face,0);
 });
+test('overlapping lake interiors retain all exact identities and only active lake paints',()=>{
+ const f=createAnalyticPhysicalCatalog([land(),lake('first',poly(ring(0,0,1,1)),{from:'1942-01-01'}),lake('second',poly(ring(.1,.1,1.1,1.1)))]).frame('1914-01-01');
+ const c=createCanonicalTileCompiler(f.layers.lake,{maxDepth:0}),p=[.55,.55],q=c.query(c.materialize(f.day,at(...p)),p);
+ assert.equal(q.kind,'face');
+ assert.deepEqual(q.faces,[activeId(f,'lake','first'),activeId(f,'lake','second')].sort((a,b)=>a-b));
+ const zero={kind:'face',face:0},samples={land:zero,country:zero,water:zero,lake:q};
+ assert.deepEqual(composePhysicalSample(samples,{palette:f.palette}),{kind:'paint',role:'lake',face:activeId(f,'lake','second')});
+ const later=createAnalyticPhysicalCatalog([lake('first',poly(ring(0,0,1,1))),lake('second',poly(ring(.1,.1,1.1,1.1)))]).frame('1942-01-01');
+ assert.deepEqual(composePhysicalSample(samples,{palette:later.palette}).faces,q.faces);
+});

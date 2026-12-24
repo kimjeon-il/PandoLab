@@ -118,3 +118,43 @@ test('analytic compiler aggregate ancestor never admits overlapping sibling leav
   const d=make(arcs,owners,{}, {hierarchy:{scopes:[scope],relations:[relation],owners}});
   assert.equal(d.query(d.materialize(day,addr),[1.5,.5]).kind,'hold');
 });
+test('analytic compiler physical union preserves all active same-role face IDs',()=>{
+  const arcs=[box(1,11,0,0,2,1),box(2,22,1,0,3,1)];
+  const owners=new Map([[11,history(JSON.stringify(['lake','superior']))],[22,history(JSON.stringify(['lake','whitefish']))]]);
+  const physicalUnion={role:'builtinLake',faceIds:[11,22]};
+  const c=make(arcs,owners,{}, {physicalUnion}),cell=c.materialize(day,addr);
+  assert.equal(cell.payload.physicalRole,'builtinLake');
+  assert.deepEqual(c.query(cell,[1.5,.5]),{kind:'face',face:11,faces:[11,22],physicalRole:'builtinLake'});
+  assert.deepEqual(queryCanonicalCell(JSON.parse(JSON.stringify(cell)),[2.5,.5]),{kind:'face',face:22,faces:[22],physicalRole:'builtinLake'});
+  const ordinary=make(arcs,owners);
+  assert.equal(ordinary.query(ordinary.materialize(day,addr),[1.5,.5]).kind,'hold');
+});
+test('analytic compiler physical union rejects territorial or mixed role owners',()=>{
+  const arcs=[box(1,11,0,0,2,1),box(2,22,1,0,3,1)];
+  const physicalUnion={role:'builtinLake',faceIds:[11,22]};
+  const good=new Map([[11,history(JSON.stringify(['lake','a']))],[22,history(JSON.stringify(['lake','b']))]]);
+  assert.throws(()=>make(arcs,new Map([[11,history('POL')],[22,history('RUS')]]),{}, {physicalUnion}),/physical/i);
+  assert.throws(()=>make(arcs,new Map([[11,history(JSON.stringify(['land','a']))],[22,history(JSON.stringify(['lake','b']))]]),{}, {physicalUnion}),/physical/i);
+  assert.throws(()=>make(arcs,good,{}, {physicalUnion:{role:'builtinLake',faceIds:[11]}}),/physical/i);
+  assert.throws(()=>make(arcs,good,{}, {physicalUnion,hierarchy:{scopes:[],relations:[]}}),/physical/i);
+});
+test('analytic compiler physical union retains fail-closed same-face bad winding',()=>{
+  const owners=new Map([[11,history(JSON.stringify(['lake','a']))]]);
+  const arcs=[box(1,11,0,0,2,1),box(2,11,1,0,3,1)];
+  const c=make(arcs,owners,{}, {physicalUnion:{role:'builtinLake',faceIds:[11]}});
+  assert.equal(c.query(c.materialize(day,addr),[1.5,.5]).kind,'hold');
+});
+test('analytic compiler physical union empty layer is explicit empty',()=>{
+  const c=make([],new Map(),{}, {physicalUnion:{role:'datedWater',faceIds:[]}}),cell=c.materialize(day,addr);
+  assert.deepEqual(c.query(cell,[1.5,.5]),{kind:'face',face:0,faces:[],physicalRole:'datedWater'});
+});
+test('analytic compiler a relation-bound scope cannot authorize another relation',()=>{
+  const arcs=[box(1,11,0,0,3,1),box(2,22,1,0,2,1)],owners=new Map([[11,history('P')],[22,history('C')]]);
+  const scope={face:22,relationId:'approved-A',childId:'C',parentId:'OTHER',from:'1900-01-01',to:'9999-12-31',bbox:[1,0,2,1]};
+  const relation={id:'different-B',objectRef:{id:'C'},parentId:'P',coverageMode:'explicit',validFrom:'1900-01-01',validTo:'9999-12-31'};
+  const c=make(arcs,owners,{}, {hierarchy:{scopes:[scope],relations:[relation],owners}});
+  assert.equal(c.query(c.materialize(day,addr),[1.5,.5]).kind,'hold');
+});
+test('analytic compiler physical role enum rejects inherited property names',()=>{
+  assert.throws(()=>make([],new Map(),{}, {physicalUnion:{role:'__proto__',faceIds:[]}}),/physical/i);
+});

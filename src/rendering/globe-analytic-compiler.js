@@ -138,8 +138,25 @@ function scanSweep(edges){
 }
 function applyGroup(w,g){for(const [f,n]of g.changes)touch(w,f,n);}
 function beforeLeft(groups,x){const w=new Map();for(const g of groups){if(cmp(g.x,x)>0)break;applyGroup(w,g);}return w;}
-function winner(faces,pairs){
+const PHYSICAL_ROLES=Object.freeze({land:'land',datedWater:'water',builtinLake:'lake'});
+function physicalContract(physicalUnion,histories,arcs,segments,hierarchy){
+  if(physicalUnion==null)return null;
+  const {role,faceIds}=physicalUnion,sourceRole=typeof role==='string'&&Object.hasOwn(PHYSICAL_ROLES,role)?PHYSICAL_ROLES[role]:null;
+  if(!sourceRole||!Array.isArray(faceIds)||hierarchy!=null)throw Error('Invalid isolated physical union contract');
+  const declared=new Set(faceIds);
+  if(declared.size!==faceIds.length||declared.size!==histories.size||[...declared].some(f=>!Number.isSafeInteger(f)||f<=0||!histories.has(f)))throw Error('Physical union face IDs mismatch');
+  for(const rows of histories.values())for(const row of rows){
+    if(!row.ids.length)continue;
+    let key;try{key=JSON.parse(row.ids[0]);}catch{throw Error('Physical owner must have exact role identity');}
+    if(row.ids.length!==1||!Array.isArray(key)||key.length!==2||key[0]!==sourceRole||typeof key[1]!=='string'||!key[1])throw Error('Mixed or territorial physical owner identity');
+  }
+  const seen=new Set();for(const row of arcs??segments??[])for(const face of [row.left,row.right])if(face){if(!declared.has(face))throw Error('Undeclared physical source face');seen.add(face);}
+  if(seen.size!==declared.size)throw Error('Missing physical source geometry');
+  return role;
+}
+function winner(faces,pairs,physicalRole=null){
   if(!faces?.length)return faces?0:null;
+  if(physicalRole)return faces[0];
   if(faces.length===1)return faces[0];
   const ranks=new Map(faces.map(f=>[f,0]));
   for(let i=0;i<faces.length;i++)for(let j=i+1;j<faces.length;j++){
@@ -150,18 +167,32 @@ function winner(faces,pairs){
   const ordered=[...ranks].sort((a,b)=>a[1]-b[1]);
   return ordered.every((x,i)=>x[1]===i)?ordered.at(-1)[0]:null;
 }
-function hierarchyPairs(hierarchy,owners,day,p){
-  const result=[],scopes=(hierarchy?.scopes??[]).filter(s=>active(s,day));
-  for(const s of scopes){
-    const child=+s.face,cids=owners.get(child);
-    if(!cids||!s.bbox||s.bbox.length!==4)continue;
-    const b=s.bbox.map(rat);
-    if(cmp(p[0],b[0])<0||cmp(p[0],b[2])>0||cmp(p[1],b[1])<0||cmp(p[1],b[3])>0)continue;
-    for(const relation of hierarchy.relations??[]){
-      if(!active(relation,day)||relation.coverageMode!=='explicit')continue;
-      const object=relation.objectRef?.id??relation.objectId;
-      if(cids.at(-1)!==object||!relation.parentId)continue;
-      for(const [parent,pids]of owners)if(parent!==child&&pids.at(-1)===relation.parentId)result.push([parent,child]);
+function dateHierarchy(hierarchy,day){
+  const scopesByFace=new Map(),relationsByChild=new Map();
+  for(const scope of hierarchy?.scopes??[])if(active(scope,day)){
+    if(!scope.bbox||scope.bbox.length!==4)continue;
+    const child=+scope.face,rows=scopesByFace.get(child)??[];
+    rows.push({...scope,exactBounds:scope.bbox.map(rat)});scopesByFace.set(child,rows);
+  }
+  for(const relation of hierarchy?.relations??[])if(active(relation,day)&&relation.coverageMode==='explicit'){
+    const child=relation.objectRef?.id??relation.objectId;if(!child||!relation.parentId)continue;
+    const rows=relationsByChild.get(child)??[];rows.push(relation);relationsByChild.set(child,rows);
+  }
+  return{scopesByFace,relationsByChild};
+}
+function hierarchyPairs(data,owners,p,faces){
+  const result=[];
+  for(const child of faces){
+    const cids=owners.get(child),object=cids?.at(-1);
+    if(!object)continue;
+    for(const s of data.scopesByFace.get(child)??[]){
+      if(s.childId&&s.childId!==object)continue;
+      const b=s.exactBounds;
+      if(cmp(p[0],b[0])<0||cmp(p[0],b[2])>0||cmp(p[1],b[1])<0||cmp(p[1],b[3])>0)continue;
+      for(const relation of data.relationsByChild.get(object)??[]){
+        if(s.relationId&&s.relationId!==relation.id||s.parentId&&s.parentId!==relation.parentId)continue;
+        for(const parent of faces)if(parent!==child&&owners.get(parent)?.at(-1)===relation.parentId)result.push([parent,child]);
+      }
     }
   }
   return result;
@@ -190,10 +221,11 @@ function sourceIndex(edges,maxBandRefs){
 /** Recoverable, self-contained directed source tile. All classification is
  * exact in source coordinates. No tolerance, triangle or country mesh. */
 export function createCanonicalTileCompiler(input,options={}){
-  const {arcs,segments,arcEditions,ownerHistories,latitudeEnvelope,bandBounds,closedPlanarVerified=false,hierarchy}=input;
+  const {arcs,segments,arcEditions,ownerHistories,latitudeEnvelope,bandBounds,closedPlanarVerified=false,hierarchy,physicalUnion}=input;
   const {maxEdges=64,maxFaces=16,maxDepth=8,maxCells=100000,maxIndexedSegments=2000000,maxBandRefs=12000000,exactOnlyFallback=false,maxExactEdges=512,maxExactFaces=128,maxBudgetDepth=maxDepth,maxOverflowDepth=maxBudgetDepth}=options;
   if((!Array.isArray(arcs)&&!Array.isArray(segments))||![maxEdges,maxFaces,maxCells,maxIndexedSegments,maxBandRefs,maxExactEdges,maxExactFaces].every(n=>Number.isSafeInteger(n)&&n>0)||![maxDepth,maxBudgetDepth,maxOverflowDepth].every(n=>Number.isInteger(n)&&n>=0&&n<=20)||maxBudgetDepth<maxDepth||maxOverflowDepth<maxBudgetDepth||maxExactEdges<maxEdges||maxExactFaces<maxFaces)throw Error('invalid analytic compiler configuration');
-  const getEdges=Array.isArray(arcs)?prepareArcs(arcs):prepareSegments(segments,arcEditions),histories=ownerMap(ownerHistories);
+  const getEdges=Array.isArray(arcs)?prepareArcs(arcs):prepareSegments(segments,arcEditions),histories=ownerMap(ownerHistories),physicalRole=physicalContract(physicalUnion,histories,arcs,segments,hierarchy);
+  const makeCell=(address,bounds,payload,children)=>finalize(address,bounds,physicalRole?{...payload,physicalRole}:payload,children);
   const boundsOf=(v,name)=>{if(!Array.isArray(v)||v.length!==2)throw Error('missing '+name);const b=v.map(rat);if(cmp(b[0],b[1])>=0)throw Error('invalid '+name);return b;};
   const envelope=boundsOf(latitudeEnvelope,'latitude envelope'),band=boundsOf(bandBounds,'source band bounds');
   let cachedDay=null,state=null;
@@ -208,18 +240,18 @@ export function createCanonicalTileCompiler(input,options={}){
     }
     if(edges.length>maxIndexedSegments)throw Error('source segment budget exceeded');
     const certified=closedPlanarVerified===true&&(!Array.isArray(arcs)||sourceClosure(edges));
-    state={owner,certified,index:sourceIndex(edges,maxBandRefs),day};cachedDay=day;return state;
+    state={owner,certified,index:sourceIndex(edges,maxBandRefs),day,hierarchy:dateHierarchy(hierarchy,day)};cachedDay=day;return state;
   }
   function materialize(day,address){
     const data=dateState(day);let cells=0;
     function visit(at,parentRays=null,parentLocal=null){
       const bounds=tileBounds(at),[x0,y0,x1,y1]=bounds;
-      if(++cells>maxCells)return finalize(at,bounds,hold('tile cell budget exceeded'));
-      if(!data.certified)return finalize(at,bounds,hold('uncertified planar source closure'));
+      if(++cells>maxCells)return makeCell(at,bounds,hold('tile cell budget exceeded'));
+      if(!data.certified)return makeCell(at,bounds,hold('uncertified planar source closure'));
       // Partial archive bounds are not a certificate of globally empty latitudes.
-      if(!Array.isArray(arcs)&&(cmp(y0,band[0])<0||cmp(y1,band[1])>0))return finalize(at,bounds,hold('source band coverage incomplete'));
-      if(cmp(y1,envelope[0])<=0||cmp(y0,envelope[1])>0)return finalize(at,bounds,{kind:'uniform',face:0,faces:[]});
-      if(cmp(max(y0,envelope[0]),band[0])<0||cmp(min(y1,envelope[1]),band[1])>0)return finalize(at,bounds,hold('source band coverage incomplete'));
+      if(!Array.isArray(arcs)&&(cmp(y0,band[0])<0||cmp(y1,band[1])>0))return makeCell(at,bounds,hold('source band coverage incomplete'));
+      if(cmp(y1,envelope[0])<=0||cmp(y0,envelope[1])>0)return makeCell(at,bounds,{kind:'uniform',face:0,faces:[]});
+      if(cmp(max(y0,envelope[0]),band[0])<0||cmp(min(y1,envelope[1]),band[1])>0)return makeCell(at,bounds,hold('source band coverage incomplete'));
       const rays=parentRays??data.index(bounds),local=[];
       for(const e of parentLocal??rays){const q=clip(e.a,e.b,bounds);if(q&&!same(...q))local.push({...e,a:q[0],b:q[1]});}
       function refine(reason,detail,depthLimit=maxBudgetDepth){
@@ -230,9 +262,9 @@ export function createCanonicalTileCompiler(input,options={}){
             if(!childRays){const b=tileBounds(child);childRays=rays.filter(e=>cmp(max(e.a[1],e.b[1]),b[1])>=0&&cmp(min(e.a[1],e.b[1]),b[3])<=0);halfRays.set(child.y,childRays);}
             return visit(child,childRays,local);
           });
-          return finalize(at,bounds,{kind:'branch',children:children.map(c=>({address:c.address,sha256:c.sha256}))},children);
+          return makeCell(at,bounds,{kind:'branch',children:children.map(c=>({address:c.address,sha256:c.sha256}))},children);
         }
-        return finalize(at,bounds,hold(reason,detail));
+        return makeCell(at,bounds,hold(reason,detail));
       }
       const localFaces=sortedFaces(local.flatMap(e=>[e.left,e.right]).filter(Boolean));
       const hard=exactOnlyFallback?maxExactEdges:maxEdges;
@@ -246,8 +278,9 @@ export function createCanonicalTileCompiler(input,options={}){
       // Explicit hierarchy scopes may begin/end within a tile; their bounds
       // participate in the same arrangement rather than authorizing a sample.
       const scopeX=[];
-      for(const s of hierarchy?.scopes??[])if(active(s,day)&&s.bbox?.length===4){
-        const b=s.bbox.map(rat);if(cmp(b[0],x1)<0&&cmp(b[2],x0)>0&&cmp(b[1],y1)<0&&cmp(b[3],y0)>0){
+      const candidateFaces=new Set(rays.flatMap(e=>[e.left,e.right]));
+      for(const f of candidateFaces)for(const s of data.hierarchy.scopesByFace.get(f)??[]){
+        const b=s.exactBounds;if(cmp(b[0],x1)<0&&cmp(b[2],x0)>0&&cmp(b[1],y1)<0&&cmp(b[3],y0)>0){
           addY(b[1]);addY(b[3]);for(const x of [b[0],b[2]])if(cmp(x,x0)>0&&cmp(x,x1)<0)scopeX.push(x);
           // A moving edge crossing a vertical scope boundary changes the
           // legality of the interval even if neither edge has an endpoint.
@@ -268,16 +301,16 @@ export function createCanonicalTileCompiler(input,options={}){
         const xs=[...xMap.values()].sort(cmp),w=new Map(start),eventMap=new Map(events.map(g=>[fmt(g.x),g]));
         for(let j=1;j<xs.length;j++){
           const xa=xs[j-1],xb=xs[j],g=eventMap.get(fmt(xa));if(g)applyGroup(w,g);
-          const x=mid(xa,xb),faces=stack(w),pairs=faces?.length>1?hierarchyPairs(hierarchy,data.owner,day,[x,y]):[];
-          const face=winner(faces,pairs);
+          const x=mid(xa,xb),faces=stack(w),pairs=faces?.length>1&&!physicalRole?hierarchyPairs(data.hierarchy,data.owner,[x,y],faces):[];
+          const face=winner(faces,pairs,physicalRole);
           if(face===null)return refine('hierarchy arrangement contains unadmitted winding',witness(y,x,w,pairs));
           for(const f of faces)faceIds.add(f);for(const pair of pairs)if(faces.includes(pair[0])&&faces.includes(pair[1]))pairMap.set(pair.join(':'),pair);
           const current=JSON.stringify([face,faces]);if(baseline===null)baseline=current;else if(baseline!==current)uniform=false;
         }
       }
       if(faceIds.size>(exactOnlyFallback?maxExactFaces:maxFaces))return refine('tile active face budget exceeded',undefined,maxOverflowDepth);
-      if(!local.length&&uniform&&baseline!==null){const [face,faces]=JSON.parse(baseline);return finalize(at,bounds,{kind:'uniform',face,faces});}
-      return finalize(at,bounds,{kind:local.length>maxEdges||faceIds.size>maxFaces?'exact':'vector',segments:local.map(rawEdge),anchors,approvedPairs:[...pairMap.values()].sort((a,b)=>a[0]-b[0]||a[1]-b[1]),faceIds:sortedFaces(faceIds)});
+      if(!local.length&&uniform&&baseline!==null){const [face,faces]=JSON.parse(baseline);return makeCell(at,bounds,{kind:'uniform',face,faces});}
+      return makeCell(at,bounds,{kind:local.length>maxEdges||faceIds.size>maxFaces?'exact':'vector',segments:local.map(rawEdge),anchors,approvedPairs:[...pairMap.values()].sort((a,b)=>a[0]-b[0]||a[1]-b[1]),faceIds:sortedFaces(faceIds)});
     }
     return visit(address);
   }
@@ -308,11 +341,14 @@ export function queryCanonicalCell(cell,rawPoint){
   }
   if(!cmpAddress(cell.address,decoded.address)||cell.sha256!==decoded.sha256)return{kind:'hold',reason:'modified tile identity'};
   const {q}=decoded;
+  const physicalRole=q.physicalRole??null;
+  if(physicalRole&&(typeof physicalRole!=='string'||!Object.hasOwn(PHYSICAL_ROLES,physicalRole)))return{kind:'hold',reason:'invalid physical tile role'};
+  const tagged=result=>physicalRole?{...result,physicalRole}:result;
   if(q.kind==='hold')return{kind:'hold',reason:q.reason,...(q.witness?{witness:q.witness}:{})};
-  if(q.kind==='uniform')return{kind:'face',face:q.face,faces:q.faces};
+  if(q.kind==='uniform')return tagged({kind:'face',face:q.face,faces:q.faces});
   if(q.kind==='branch'){
     const ref=q.children.find(c=>inside(tileBounds(c.address),p));
-    const child=ref&&cell.children.find(c=>cmpAddress(c.address,ref.address)&&c.sha256===ref.sha256);
+    const child=ref&&cell.children.find(c=>cmpAddress(c.address,ref.address)&&c.sha256===ref.sha256&&(c.payload.physicalRole??null)===physicalRole);
     return child?queryCanonicalCell(child,p):{kind:'hold',reason:'missing tile child'};
   }
   if(q.kind!=='vector'&&q.kind!=='exact')return{kind:'hold',reason:'unsupported tile payload'};
@@ -325,7 +361,7 @@ export function queryCanonicalCell(cell,rawPoint){
     const g=crossing(e,p[1]);
     if(g&&cmp(g.x,bounds[0])>0&&cmp(g.x,p[0])<0){touch(w,g.west,-1);touch(w,g.east,1);}
   }
-  const faces=stack(w);if(boundary.size)return{kind:'boundary',faces:sortedFaces([...boundary,...(faces??[])])};
-  const face=winner(faces,q.approvedPairs??[]);
-  return face===null?{kind:'hold',reason:'unadmitted exact query winding'}:{kind:'face',face,faces};
+  const faces=stack(w);if(boundary.size)return tagged({kind:'boundary',faces:sortedFaces([...boundary,...(faces??[])])});
+  const face=winner(faces,q.approvedPairs??[],physicalRole);
+  return face===null?{kind:'hold',reason:'unadmitted exact query winding'}:tagged({kind:'face',face,faces});
 }
