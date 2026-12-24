@@ -174,3 +174,8 @@ test('deferred archive editions retain exact original input snapshot across date
  const old=expected.materialize(day,addr),changed=expected.materialize(late,addr);a.points[1][0]=99;alt[1][0]=99;
  assert.equal(c.materialize(day,addr).sha256,old.sha256);assert.equal(c.materialize(late,addr).sha256,changed.sha256);assert.equal(c.materialize(day,addr).sha256,old.sha256);
 });
+test('cooperative exact compiler returns the same full tree and services cancellation',async()=>{
+ const a=box(1,11,0,0,3,1),b=box(2,22,1,0,2,1),c=make([a,b],new Map([[11,history('A')],[22,history('B')]]),{maxDepth:3,maxBudgetDepth:3,maxOverflowDepth:3});
+ const sync=c.materialize(day,addr);let yields=0;const asyncCell=await c.materializeAsync(day,addr,{sliceMs:.000001,yieldTask:async()=>{yields++;}});assert.deepEqual(asyncCell,sync);assert(yields>0);
+ const ac=new AbortController();await assert.rejects(c.materializeAsync(day,addr,{signal:ac.signal,sliceMs:.000001,yieldTask:async()=>ac.abort()}),{name:'AbortError'});assert.deepEqual(c.materialize(day,addr),sync);
+});

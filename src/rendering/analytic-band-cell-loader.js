@@ -66,7 +66,7 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
   if(pendingRoots.has(k))return waitFor(pendingRoots.get(k),signal);
   const job=(async()=>{
    const c=await compilerFor(scopeFor(a));lifetime.signal.throwIfAborted();check();
-   return cacheRoot(c.materialize(day,a));
+   return cacheRoot(await c.materializeAsync(day,a,{signal:lifetime.signal}));
   })().finally(()=>pendingRoots.delete(k));
   pendingRoots.set(k,job);return waitFor(job,signal);
  }

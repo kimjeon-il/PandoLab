@@ -147,33 +147,40 @@ function sourceClosure(edges){
   }
   return !balance.size;
 }
-function crossingGroups(edges,y){
-  const rows=edges.map(e=>crossing(e,y)).filter(Boolean).sort((a,b)=>cmp(a.x,b.x)),groups=[];
-  for(const r of rows){
-    let g=groups.at(-1);if(!g||cmp(g.x,r.x)){g={x:r.x,changes:new Map()};groups.push(g);}
-    touch(g.changes,r.west,-1);touch(g.changes,r.east,1);
-  }
-  const closure=new Map();for(const g of groups)for(const [f,n]of g.changes)touch(closure,f,n);
-  return{groups,closed:closure.size===0};
-}
-function scanSweep(edges){
+// Complete-band signed closure is still checked on every scanline. Only rays
+// whose exact longitude can fall inside the tile need interpolation/sorting.
+// All rays strictly west contribute their signed incidence to the left anchor;
+// east rays contribute to closure but not the tile arrangement.
+function scanSweep(edges,x0,x1){
   const intervals=[];
   for(const e of edges){
     const lo=min(e.a[1],e.b[1]),hi=max(e.a[1],e.b[1]);
-    if(cmp(lo,hi)<0)intervals.push({e,lo,hi});
+    if(cmp(lo,hi)<0){
+      const ascending=cmp(e.a[1],e.b[1])<0,west=ascending?e.left:e.right,east=ascending?e.right:e.left;
+      const where=cmp(max(e.a[0],e.b[0]),x0)<=0?-1:cmp(min(e.a[0],e.b[0]),x1)>=0?1:0;
+      intervals.push({e,lo,hi,west,east,where});
+    }
   }
   const starts=[...intervals].sort((a,b)=>cmp(a.lo,b.lo)),ends=[...intervals].sort((a,b)=>cmp(a.hi,b.hi)),current=new Set();
-  let i=0,j=0,previous=null;
-  return y=>{
+  const start=new Map(),closure=new Map();let i=0,j=0,previous=null;
+  function change(v,n){touch(closure,v.west,-n);touch(closure,v.east,n);if(v.where<0){touch(start,v.west,-n);touch(start,v.east,n);}else if(!v.where){if(n>0)current.add(v);else current.delete(v);}}
+  return (y,events=true)=>{
     if(previous&&cmp(previous,y)>0)throw Error('scanline sweep moved backwards');
     previous=y;
-    while(i<starts.length&&cmp(starts[i].lo,y)<=0){const v=starts[i++];if(cmp(v.hi,y)>0)current.add(v.e);}
-    while(j<ends.length&&cmp(ends[j].hi,y)<=0){current.delete(ends[j++].e);}
-    return crossingGroups([...current],y);
+    while(i<starts.length&&cmp(starts[i].lo,y)<=0){const v=starts[i++];if(cmp(v.hi,y)>0)change(v,1);else v.skipped=true;}
+    while(j<ends.length&&cmp(ends[j].hi,y)<=0){const v=ends[j++];if(!v.skipped)change(v,-1);}
+    const anchor=new Map(start),rows=[];
+    for(const v of current){
+      const r=crossing(v.e,y);if(!r)throw Error('invalid signed sweep crossing');
+      if(cmp(r.x,x0)<=0){touch(anchor,r.west,-1);touch(anchor,r.east,1);}
+      else if(events&&cmp(r.x,x1)<0)rows.push(r);
+    }
+    rows.sort((a,b)=>cmp(a.x,b.x));const groups=[];
+    for(const r of rows){let g=groups.at(-1);if(!g||cmp(g.x,r.x)){g={x:r.x,changes:new Map()};groups.push(g);}touch(g.changes,r.west,-1);touch(g.changes,r.east,1);}
+    return{groups,closed:closure.size===0,start:anchor};
   };
 }
 function applyGroup(w,g){for(const [f,n]of g.changes)touch(w,f,n);}
-function beforeLeft(groups,x){const w=new Map();for(const g of groups){if(cmp(g.x,x)>0)break;applyGroup(w,g);}return w;}
 const PHYSICAL_ROLES=Object.freeze({land:'land',datedWater:'water',builtinLake:'lake'});
 function physicalContract(physicalUnion,histories,arcs,segments,hierarchy){
   if(physicalUnion==null)return null;
@@ -278,9 +285,10 @@ export function createCanonicalTileCompiler(input,options={}){
     const certified=closedPlanarVerified===true&&(!Array.isArray(arcs)||sourceClosure(edges));
     state={owner,certified,index:sourceIndex(edges,maxBandRefs),day,hierarchy:dateHierarchy(hierarchy,day)};cachedDay=day;return state;
   }
-  function materialize(day,address){
+  function* materializeSteps(day,address){
     const data=dateState(day);let cells=0;
-    function visit(at,parentRays=null,parentLocal=null){
+    function* visit(at,parentRays=null,parentLocal=null){
+      yield;
       const bounds=tileBounds(at),[x0,y0,x1,y1]=bounds;
       if(++cells>maxCells)return makeCell(at,bounds,hold('tile cell budget exceeded'));
       if(!data.certified)return makeCell(at,bounds,hold('uncertified planar source closure'));
@@ -289,28 +297,28 @@ export function createCanonicalTileCompiler(input,options={}){
       if(cmp(y1,envelope[0])<=0||cmp(y0,envelope[1])>0)return makeCell(at,bounds,{kind:'uniform',face:0,faces:[]});
       if(cmp(max(y0,envelope[0]),band[0])<0||cmp(min(y1,envelope[1]),band[1])>0)return makeCell(at,bounds,hold('source band coverage incomplete'));
       const rays=parentRays??data.index(bounds),local=[];
-      for(const e of parentLocal??rays){const q=clip(e.a,e.b,bounds);if(q&&!same(...q))local.push({...e,a:q[0],b:q[1]});}
-      function refine(reason,detail,depthLimit=maxBudgetDepth){
+      let clips=0;for(const e of parentLocal??rays){if(++clips%128===0)yield;if(cmp(max(e.a[0],e.b[0]),x0)<0||cmp(min(e.a[0],e.b[0]),x1)>0)continue;const q=clip(e.a,e.b,bounds);if(q&&!same(...q))local.push({...e,a:q[0],b:q[1]});}
+      function* refine(reason,detail,depthLimit=maxBudgetDepth){
         if(at.depth<depthLimit&&cells+4<=maxCells){
           const halfRays=new Map();
-          const children=childAddresses(at).map(child=>{
+          const children=[];for(const child of childAddresses(at)){
             let childRays=halfRays.get(child.y);
             if(!childRays){const b=tileBounds(child);childRays=rays.filter(e=>cmp(max(e.a[1],e.b[1]),b[1])>=0&&cmp(min(e.a[1],e.b[1]),b[3])<=0);halfRays.set(child.y,childRays);}
-            return visit(child,childRays,local);
-          });
+            children.push(yield* visit(child,childRays,local));
+          }
           return makeCell(at,bounds,{kind:'branch',children:children.map(c=>({address:c.address,sha256:c.sha256}))},children);
         }
         return makeCell(at,bounds,hold(reason,detail));
       }
       const localFaces=sortedFaces(local.flatMap(e=>[e.left,e.right]).filter(Boolean));
       const hard=exactOnlyFallback?maxExactEdges:maxEdges;
-      if(local.length>hard||localFaces.length>(exactOnlyFallback?maxExactFaces:maxFaces))return refine('tile source edge/face budget exceeded',undefined,maxOverflowDepth);
-      if((local.length>maxEdges||localFaces.length>maxFaces)&&at.depth<maxDepth)return refine('tile vector budget exceeded',undefined,maxDepth);
+      if(local.length>hard||localFaces.length>(exactOnlyFallback?maxExactFaces:maxFaces))return yield* refine('tile source edge/face budget exceeded',undefined,maxOverflowDepth);
+      if((local.length>maxEdges||localFaces.length>maxFaces)&&at.depth<maxDepth)return yield* refine('tile vector budget exceeded',undefined,maxDepth);
       const ys=new Map([[fmt(y0),y0],[fmt(y1),y1]]),addY=y=>{if(cmp(y,y0)>0&&cmp(y,y1)<0)ys.set(fmt(y),y);};
       for(const e of local){addY(e.a[1]);addY(e.b[1]);}
-      for(let i=0;i<local.length;i++)for(let j=i+1;j<local.length;j++){
+      for(let i=0;i<local.length;i++){if(i%8===0)yield;for(let j=i+1;j<local.length;j++){
         const a=local[i],b=local[j],p=intersection(a.a,a.b,b.a,b.b);if(p)addY(p[1]);
-      }
+      }}
       // Explicit hierarchy scopes may begin/end within a tile; their bounds
       // participate in the same arrangement rather than authorizing a sample.
       const scopeX=[];
@@ -324,14 +332,15 @@ export function createCanonicalTileCompiler(input,options={}){
         }
       }
       const levels=[...ys.values()].sort(cmp),anchors=[],faceIds=new Set(localFaces),pairMap=new Map();let baseline=null,uniform=true;
-      const sweep=scanSweep(rays);
+      const sweep=scanSweep(rays,x0,x1);
       for(let i=1;i<levels.length;i++){
-        const from=levels[i-1],to=levels[i],y=mid(from,to),atScan=sweep(from),scan=sweep(y);
-        if(!scan.closed||!atScan.closed)return refine('unclosed signed scanline',undefined);
-        const start=beforeLeft(scan.groups,x0),atStart=beforeLeft(atScan.groups,x0),anchorFaces=stack(start),atFaces=stack(atStart);
-        if(!anchorFaces||!atFaces)return refine('invalid anchor winding',witness(y,x0,start,[]));
+        if(i%8===0)yield;
+        const from=levels[i-1],to=levels[i],y=mid(from,to),atScan=sweep(from,false),scan=sweep(y);
+        if(!scan.closed||!atScan.closed)return yield* refine('unclosed signed scanline',undefined);
+        const start=scan.start,atStart=atScan.start,anchorFaces=stack(start),atFaces=stack(atStart);
+        if(!anchorFaces||!atFaces)return yield* refine('invalid anchor winding',witness(y,x0,start,[]));
         anchors.push({from:fmt(from),to:fmt(to),faces:anchorFaces,atFaces});
-        const events=scan.groups.filter(g=>cmp(g.x,x0)>0&&cmp(g.x,x1)<0);
+        const events=scan.groups;
         const xMap=new Map([[fmt(x0),x0],[fmt(x1),x1]]);
         for(const e of events)xMap.set(fmt(e.x),e.x);for(const x of scopeX)xMap.set(fmt(x),x);
         const xs=[...xMap.values()].sort(cmp),w=new Map(start),eventMap=new Map(events.map(g=>[fmt(g.x),g]));
@@ -339,18 +348,24 @@ export function createCanonicalTileCompiler(input,options={}){
           const xa=xs[j-1],xb=xs[j],g=eventMap.get(fmt(xa));if(g)applyGroup(w,g);
           const x=mid(xa,xb),faces=stack(w),pairs=faces?.length>1&&!physicalRole?hierarchyPairs(data.hierarchy,data.owner,[x,y],faces):[];
           const face=winner(faces,pairs,physicalRole);
-          if(face===null)return refine('hierarchy arrangement contains unadmitted winding',witness(y,x,w,pairs));
+          if(face===null)return yield* refine('hierarchy arrangement contains unadmitted winding',witness(y,x,w,pairs));
           for(const f of faces)faceIds.add(f);for(const pair of pairs)if(faces.includes(pair[0])&&faces.includes(pair[1]))pairMap.set(pair.join(':'),pair);
           const current=JSON.stringify([face,faces]);if(baseline===null)baseline=current;else if(baseline!==current)uniform=false;
         }
       }
-      if(faceIds.size>(exactOnlyFallback?maxExactFaces:maxFaces))return refine('tile active face budget exceeded',undefined,maxOverflowDepth);
+      if(faceIds.size>(exactOnlyFallback?maxExactFaces:maxFaces))return yield* refine('tile active face budget exceeded',undefined,maxOverflowDepth);
       if(!local.length&&uniform&&baseline!==null){const [face,faces]=JSON.parse(baseline);return makeCell(at,bounds,{kind:'uniform',face,faces});}
       return makeCell(at,bounds,{kind:local.length>maxEdges||faceIds.size>maxFaces?'exact':'vector',segments:local.map(rawEdge),anchors,approvedPairs:[...pairMap.values()].sort((a,b)=>a[0]-b[0]||a[1]-b[1]),faceIds:sortedFaces(faceIds)});
     }
-    return visit(address);
+    return yield* visit(address);
   }
-  return {materialize,query:queryCanonicalCell,releaseDate(){cachedDay=null;state=null;}};
+  function materialize(day,address){const steps=materializeSteps(day,address);let r;do{r=steps.next();}while(!r.done);return r.value;}
+  async function materializeAsync(day,address,{signal,yieldTask=()=>new Promise(resolve=>setTimeout(resolve,0)),sliceMs=12}={}){
+    if(typeof yieldTask!=='function'||!Number.isFinite(sliceMs)||sliceMs<=0)throw Error('invalid analytic cooperative scheduler');
+    const steps=materializeSteps(day,address);let stamp=performance.now();
+    try{for(;;){signal?.throwIfAborted();const r=steps.next();if(r.done)return r.value;if(performance.now()-stamp>=sliceMs){await yieldTask();signal?.throwIfAborted();stamp=performance.now();}}}finally{steps.return();}
+  }
+  return {materialize,materializeAsync,query:queryCanonicalCell,releaseDate(){cachedDay=null;state=null;}};
 }
 function inside(bounds,p){return cmp(p[0],bounds[0])>=0&&cmp(p[0],bounds[2])<0&&cmp(p[1],bounds[1])>=0&&cmp(p[1],bounds[3])<0;}
 export function verifyCanonicalCell(cell){
