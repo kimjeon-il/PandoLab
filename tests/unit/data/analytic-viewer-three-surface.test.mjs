@@ -1,0 +1,26 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {createAnalyticViewerThreeSurface} from '../../../src/rendering/analytic-viewer-three-surface.js';
+import {createGlobeCamera} from '../../../src/rendering/globe-camera.js';
+function fixture(){
+ const log=[],state={target:null,display:null,fail:false,failCopy:false,disposed:0};let nextId=0;
+ class Scene{constructor(){this.rows=[]}add(v){this.rows.push(v)}remove(v){this.rows=this.rows.filter(x=>x!==v)}}
+ class BufferGeometry{setAttribute(){}dispose(){}}class BufferAttribute{}class ShaderMaterial{constructor(v){Object.assign(this,v)}dispose(){}}
+ class Mesh{constructor(g,m){this.geometry=g;this.material=m}}
+ class Vector2{set(x,y){this.x=x;this.y=y}}
+ class Camera{setViewOffset(){}}
+ class DataTexture{constructor(data,width,height){this.image={data,width,height}}dispose(){}}
+ class Target{constructor(width,height){this.id=++nextId;this.width=width;this.height=height;this.texture={id:this.id}}dispose(){state.disposed++}}
+ const THREE={Scene,BufferGeometry,BufferAttribute,ShaderMaterial,Mesh,Vector2,PerspectiveCamera:Camera,DataTexture,WebGLRenderTarget:Target,RGBAFormat:1,UnsignedByteType:2,HalfFloatType:3,NearestFilter:4,SRGBColorSpace:'srgb',LinearSRGBColorSpace:'linear'};
+ const gl={NO_ERROR:0,getError:()=>0,isContextLost:()=>false};
+ const renderer={capabilities:{maxTextureSize:4096},extensions:{has:()=>true},debug:{},setClearColor(){},getContext:()=>gl,setRenderTarget(t){state.target=t;log.push(['target',t?.id??null])},getRenderTarget:()=>state.target,
+ setDrawingBufferSize(w,h,dpr){state.display=null;log.push(['resize',w,h,dpr])},render(scene){if(state.target){if(state.fail){state.fail=false;throw Error('stage failure')}state.target.texture.data=scene.rows[0].material.uniforms.rasterTexture.value.image.data.slice();log.push(['stage',state.target.id]);}else{if(state.failCopy){state.failCopy=false;throw Error('copy failure')}state.display=scene.rows[0].material.uniforms.image.value.data.slice();log.push(['display']);}},dispose(){}};
+ const labels={setPalette(){},update:()=>true,hitSnapshot:()=>p=>p[0]===1?'label':null,flushUploads(){},restoreTextures(){},dispose(){}};
+ const canvas={},residency={set(){},remove(){}};const surface=createAnalyticViewerThreeSurface(THREE,{canvas,context:gl,palette:{background:'#000',labels:{}},residency,cacheBudget:{totalRenderBytes:100000,labelAtlasBytes:4096},createRenderer:()=>renderer,createLabels:()=>labels,createGpuPreparation:()=>({stats:()=>({}),dispose(){},restore(){}}),createGpuBudget:()=>({beginFrame(){}})});
+ return{surface,state,log,canvas};
+}
+const frame=(width,height,r)=>{const camera=createGlobeCamera({center:[0,0],zoom:8},{width,height});return{context:{camera,width,height,viewportWidth:width,viewportHeight:height,dpr:1},rgba:new Uint8Array(width*height*4).fill(r)}};
+test('new pixels stage before destructive canvas resize, failures preserve old target and old camera',()=>{const {surface,state,log,canvas}=fixture(),first=frame(3,2,7),second=frame(4,3,9);
+ assert.equal(surface.submit(first).status,'presented');assert.deepEqual([...state.display],[...first.rgba]);assert(log.findIndex(r=>r[0]==='stage')<log.findIndex(r=>r[0]==='resize'));
+ state.fail=true;assert.throws(()=>surface.submit(second),/stage failure/);assert.deepEqual([...state.display],[...first.rgba]);assert.equal(canvas.__pandoDrawCamera,first.context.camera.view);
+ state.failCopy=true;assert.throws(()=>surface.submit(second),/copy failure/);assert.deepEqual([...state.display],[...first.rgba]);assert.equal(canvas.__pandoDrawCamera,first.context.camera.view);
+ assert.equal(surface.submit(second).labelHit([1,0]),'label');assert.deepEqual([...state.display],[...second.rgba]);assert.equal(canvas.__pandoDrawCamera,second.context.camera.view);assert.equal(surface.stats().legacyCountryMeshes,0);surface.restore();assert.equal(canvas.__pandoDrawCamera,null);surface.dispose();assert(state.disposed>=2);
+});

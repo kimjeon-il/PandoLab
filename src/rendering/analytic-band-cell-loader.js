@@ -78,5 +78,5 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
   const record=await rootRecord(root,{signal});signal?.throwIfAborted();
   const c=record.entries.get(key(a));if(!c||c.sha256!==expectedSha256)fail('derived child digest mismatch');return c;
  }
- return Object.freeze({loadRoot,loadCell,ownerIds(face){return ownerChains.get(face)??[];},clear(){disposed=true;lifetime.abort();for(const c of bands.values())c.releaseDate();bands.clear();roots.clear();ownerChains.clear();rootBytes=0;}});
+ return Object.freeze({loadRoot,loadCell,readStrokeScope:readScope,ownerIds(face){return ownerChains.get(face)??[];},clear(){disposed=true;lifetime.abort();for(const c of bands.values())c.releaseDate();bands.clear();roots.clear();ownerChains.clear();rootBytes=0;}});
 }

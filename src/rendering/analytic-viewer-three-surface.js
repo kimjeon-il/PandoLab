@@ -1,0 +1,76 @@
+// Production surface candidate. In App src/rendering, imports below are ./...
+import {createThreeAnalyticRasterSurface} from './three-analytic-raster-surface.js';
+import {createThreeGlobeLabels} from './three-globe-labels.js';
+import {createGlobeGpuFrameBudget} from './globe-gpu-frame-budget.js';
+import {createGlobeGpuPreparation} from './globe-gpu-resources.js';
+import {createGlobeRangeCuller} from './globe-spatial-partition.js';
+import {GLOBE_FIELD_OF_VIEW} from './globe-camera.js';
+import {PLACE_LIMITS} from '../document/place-limits.js';
+import {renderCacheBudget} from './render-cache-budget.js';
+
+export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,residency,workScheduler,
+ cacheBudget=renderCacheBudget(),onBeforeResize=()=>{},onLabelReady=()=>{},onLabelError=()=>{},onRestoreNeeded=()=>{},
+ createRenderer=(o)=>new THREE.WebGLRenderer(o),createLabels=createThreeGlobeLabels,
+ createGpuPreparation=createGlobeGpuPreparation,createGpuBudget=createGlobeGpuFrameBudget}){
+ const renderer=createRenderer({canvas,context}),scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(GLOBE_FIELD_OF_VIEW,1),
+ copyScene=new THREE.Scene(),viewport={value:new THREE.Vector2()},raster=createThreeAnalyticRasterSurface(THREE,{scene});
+ const gpuFrameBudget=createGpuBudget({totalRenderBytes:cacheBudget.totalRenderBytes});
+ const gpuPreparation=createGpuPreparation(THREE,{renderer,camera,gpuFrameBudget});
+ let pixelRatio=1,accepted=null,scratch=null,closed=false,sequence=0;
+ const halfFloat=!!renderer.extensions?.has?.('EXT_color_buffer_float'),targetBytes=halfFloat?8:4;
+ // Label layout's DPR is the requested display DPR, not the still-preserved
+ // drawing buffer's DPR. Bind real methods to the actual renderer instance.
+ const labelRenderer=new Proxy(renderer,{get(target,key){if(key==='getPixelRatio')return()=>pixelRatio;const v=Reflect.get(target,key,target);return typeof v==='function'?v.bind(target):v;}});
+ const labels=createLabels(THREE,{scene,renderer:labelRenderer,palette:palette.labels,capacity:PLACE_LIMITS.layoutCandidates,maxTextureSize:renderer.capabilities.maxTextureSize,viewport,byteBudget:cacheBudget.labelAtlasBytes,residency,workScheduler,gpuFrameBudget,gpuPreparation,onReady:onLabelReady,onError:onLabelError});
+ renderer.debug.onShaderError=(gl,p,v,f)=>{throw Error([gl.getProgramInfoLog(p),gl.getShaderInfoLog(v),gl.getShaderInfoLog(f)].filter(Boolean).join('\n'))};
+ const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(new Float32Array([-1,-1,0,3,-1,0,-1,3,0]),3));
+ const copy=new THREE.ShaderMaterial({uniforms:{image:{value:null}},depthTest:false,depthWrite:false,toneMapped:false,transparent:false,
+ vertexShader:'varying vec2 uvCopy;void main(){uvCopy=(position.xy+1.0)*0.5;gl_Position=vec4(position.xy,0.,1.);}',
+ fragmentShader:'uniform sampler2D image;varying vec2 uvCopy;void main(){gl_FragColor=texture2D(image,uvCopy);\n#include <colorspace_fragment>\n}'});
+ const image=new THREE.Mesh(geo,copy);image.frustumCulled=false;copyScene.add(image);
+ const key={};
+ // Two full-size color targets + raster texture + default framebuffer
+ // conservative 12 bytes/pixel. Keep both targets counted until disposed.
+ function bytes(slot){return slot?slot.width*slot.height*targetBytes:0}
+ function updateCharge(){const n=bytes(accepted?.target)+bytes(scratch)+ (accepted?accepted.width*accepted.height*4:0);if(n)residency?.set(key,{protected:true,extraBytes:n});else residency?.remove(key);}
+ function check(){const gl=renderer.getContext?.();if(gl?.isContextLost?.())throw Error('Analytic WebGL context lost');const code=gl?.getError?.();if(code!==undefined&&code!==gl.NO_ERROR)throw Error('Analytic GPU error '+code);}
+ function dimensions(c){return {width:Math.max(1,Math.floor(c.viewportWidth*c.dpr)),height:Math.max(1,Math.floor(c.viewportHeight*c.dpr))};}
+ function configure(c){pixelRatio=c.dpr;viewport.value.set(c.viewportWidth,c.viewportHeight);const f=c.camera.frame;
+ camera.near=f.distance*.01;camera.far=f.distance+4;camera.setViewOffset(c.viewportWidth,c.viewportHeight,c.viewportWidth/2-f.center[0],c.viewportHeight/2-f.center[1],c.viewportWidth,c.viewportHeight);}
+ function setPalette(next){palette=next;labels.setPalette(next.labels);renderer.setClearColor(next.background);}
+ function prepareLabels(c,{poseKey,signal}={}){if(signal?.aborted)throw new DOMException('superseded','AbortError');
+ configure(c);gpuFrameBudget.beginFrame(++sequence);const complete=labels.update(c.camera,c.viewportWidth,c.viewportHeight,createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,0),false,Infinity,{moving:!!c.moving});
+ // Labels remain optional like existing Viewer. Required initial labels
+ // must be separately gated by the host's label/font readiness policy.
+ return {status:'ready',poseKey,hit:labels.hitSnapshot(),complete};}
+ function drawCopy(slot){renderer.setRenderTarget(null);copy.uniforms.image.value=slot.target.texture;renderer.render(copyScene,camera);check();}
+ function preserve(){if(!accepted)return false;try{drawCopy(accepted);return true;}catch(error){onRestoreNeeded(error);return false;}}
+ function submit(next){if(closed)throw Error('Analytic surface disposed');
+ const c=next.context,d=dimensions(c),limit=renderer.capabilities.maxTextureSize,area=d.width*d.height;
+ if(d.width>limit||d.height>limit||area*(12+2*targetBytes)>cacheBudget.totalRenderBytes)throw Error('Analytic target exceeds GPU admission');
+ // Account for different old/new dimensions, not only today's frame.
+ const projected=area*(12+targetBytes)+bytes(accepted?.target)+next.rgba.byteLength;
+ if(projected>cacheBudget.totalRenderBytes)throw Error('Analytic target coexistence exceeds budget');
+ check();configure(c);gpuFrameBudget.beginFrame(++sequence);
+ if(!scratch||scratch.width!==d.width||scratch.height!==d.height){scratch?.dispose();scratch=new THREE.WebGLRenderTarget(d.width,d.height,{depthBuffer:false,stencilBuffer:false,type:halfFloat?THREE.HalfFloatType:THREE.UnsignedByteType,minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});scratch.texture.colorSpace=THREE.LinearSRGBColorSpace;}
+ updateCharge();const old=accepted;let target=scratch;
+ try{
+  raster.present({status:'ready',width:c.width,height:c.height},next.rgba);
+  // Reconfigure same exact pose; async SDF readiness may have advanced.
+  labels.update(c.camera,c.viewportWidth,c.viewportHeight,createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,0),false,Infinity,{moving:!!c.moving});
+  labels.flushUploads();const labelHit=labels.hitSnapshot();
+  renderer.setRenderTarget(target);renderer.render(scene,camera);check();
+  renderer.setRenderTarget(null);
+  if(!old||old.cssWidth!==c.viewportWidth||old.cssHeight!==c.viewportHeight||old.dpr!==c.dpr){onBeforeResize(old);renderer.setDrawingBufferSize(c.viewportWidth,c.viewportHeight,c.dpr);}
+  const published={target,width:c.width,height:c.height,cssWidth:c.viewportWidth,cssHeight:c.viewportHeight,dpr:c.dpr,camera:c.camera};
+  drawCopy(published);accepted=published;scratch=old?.target??null;updateCharge();
+  return {status:'presented',labelHit};
+ }catch(error){renderer.setRenderTarget(null);
+  if(old){try{renderer.setDrawingBufferSize(old.cssWidth,old.cssHeight,old.dpr);drawCopy(old)}catch(cause){onRestoreNeeded(cause)}}
+  throw error;
+ }}
+ Object.defineProperty(canvas,'__pandoDrawCamera',{configurable:true,get:()=>accepted?.camera.view??null});
+ setPalette(palette);
+ return Object.freeze({renderer,labels,prepareLabels,submit,preserve,setPalette,restore(){accepted?.target.dispose();scratch?.dispose();accepted=null;scratch=null;gpuPreparation.restore();labels.restoreTextures();updateCharge();},stats:()=>({analyticRaster:true,legacyCountryMeshes:0,colorTargetBytes:bytes(accepted?.target)+bytes(scratch),gpuPreparation:gpuPreparation.stats()}),
+ dispose(){if(closed)return;closed=true;labels.dispose();raster.dispose();gpuPreparation.dispose();scratch?.dispose();accepted?.target.dispose();accepted=null;scratch=null;residency?.remove(key);copyScene.remove(image);geo.dispose();copy.dispose();delete canvas.__pandoDrawCamera;renderer.dispose();}});
+}

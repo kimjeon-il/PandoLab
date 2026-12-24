@@ -1,0 +1,101 @@
+// Analytic Viewer implementation: all provider contracts explicit; no old
+// globePreview data/catalog/mesh or stroke packet imports. Scratch imports
+// become ./... or ../... under App src/rendering.
+import {createGlobeViewerInput} from '../map/globe-viewer-input.js';
+import {globeFeatureBounds} from '../geometry/coordinate-bounds.js';
+import {createGlobeCamera} from './globe-camera.js';
+import {createMapPresentationSession} from './map-presentation-session.js';
+import {createGlobePaintState} from './globe-paint-state.js';
+import {createGlobeLabelContent} from './globe-label-content.js';
+import {createGlobeLabelFont} from './globe-label-font.js';
+import {createRenderingMetrics} from './rendering-metrics.js';
+import {renderCacheBudget,createRenderResidencyBudget} from './render-cache-budget.js';
+import {globeRenderPixelRatio,createGlobeFramePreservation,createGlobeAsyncFrameReadback} from './globe-frame-preservation.js';
+import {COUNTRY_LABEL_MIN_ZOOM} from './label-layout.js';
+import {PLACE_DISPLAY_ZOOM_FLOOR} from '../map/map-display-zoom.js';
+import {temporalMonthEnd} from '../document/temporal.js';
+import {createAnalyticViewerFrameAdapter,createAnalyticPaintPort} from './analytic-viewer-frame-adapter.js';
+import {createAnalyticViewerThreeSurface} from './analytic-viewer-three-surface.js';
+
+export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMapPreparation,onMapPreparationStatus,readSafeInsets,onWorldFitChange=()=>{},onSettledCamera=()=>{},source,createSurface=createAnalyticViewerThreeSurface,makeInput=createGlobeViewerInput,loadThree=url=>import(url)}){
+ const state=deps.projectState.state,spec=meta.globeAnalytic;
+ for(const name of ['prepareDated','preparePhysicalContext','admitCountry','openTerritory','preparePhysical','prepareStrokes','waterPaint','admitHydro','refForId','dispose'])if(typeof source?.[name]!=='function')throw Error('Analytic Viewer missing source '+name);
+ if(!spec?.moduleUrl&& !meta.globePreview?.moduleUrl)throw Error('Analytic Viewer Three module not admitted');
+ const budget=renderCacheBudget(),residency=createRenderResidencyBudget(budget.requiredSceneBytes,{standbyBudget:budget.totalRenderBytes}),metrics=createRenderingMetrics(),lifetime=new AbortController();
+ const invalidate=reason=>deps.domains.renderingDomain.invalidateView(reason);
+ let host,canvas,surface,adapter,paintPort,paint,labelContent,labelFont,framePreserver,admitted=null,pending=null,viewport,camera,lastFrame,loaded=false,ready=false,lost=false,disposed=false,error=null,viewportError=null,initialLoading=true,generation=0,contextRevision=0,labelRevision=0,physicalRevision=0,strokeRevision=0,sourceSequence=0,quality='medium',widthLimit=Infinity,heightLimit=Infinity;
+ let view={center:[15,12],zoom:2,bearing:0,pitch:0,roll:0},selection=null,interaction=null;
+ const readyState=()=>({mapReady:ready&&!lost,status:error||viewportError?'error':ready?'ready':'loading'});
+ const presentation=createMapPresentationSession({getGeneration:()=>generation,getContextRevision:()=>contextRevision,isDisposed:()=>disposed,getReadiness:readyState,invalidateFrame:invalidate,isProjectBlocked:()=>!!error,isRecoveryFrameAdmissible:()=>!lost,waitForCanonicalFrame:()=>presentation.waitForMapPresentation(generation)});
+ const notify=(status,label)=>{const p={status,label,mapReady:ready&&!lost,retry:status==='error'&&loaded&&!presentation.temporalPending()};presentMapPreparation?.(p,{retry:retryMapPreparation});onMapPreparationStatus?.(p,generation);};
+ const input=makeInput({getCamera:()=>loaded&&!lost?camera:null,getPresentedCamera:()=>adapter?.canPickFrame()?adapter.accepted().context.camera:null,getViewport:()=>viewport,
+ setCamera:(next)=>{camera=next;view=next.view;invalidate('analytic-camera');},invalidate,signal:lifetime.signal,beforeMovement:()=>framePreserver?.cancelScheduled(),
+ onMovementStart:()=>deps.domains.renderingDomain.beginInteraction('three-move'),
+ onMovementEnd:()=>{deps.domains.renderingDomain.endInteraction('three-move-end');invalidate('analytic-settled');}});
+ const pixelRatio=(w,h)=>globeRenderPixelRatio(w,h,globalThis.devicePixelRatio??1,widthLimit,heightLimit);
+ const currentMonth=()=>state.timelineCursor;
+ const dayFor=month=>temporalMonthEnd(month).canonical;
+ function attach(element){host=element;canvas=element.ownerDocument.createElement('canvas');canvas.style.cssText='display:block;width:100%;height:100%;touch-action:none;opacity:0';element.appendChild(canvas);input.attach(canvas);
+  framePreserver=createGlobeFramePreservation({canvas,host,residency,maxBytes:Math.floor(budget.totalRenderBytes*.08),captureBitmap:createGlobeAsyncFrameReadback({readContext:()=>canvas.getContext('webgl2')}),requestCaptureFrame:()=>invalidate('analytic-idle-frame'),canCapture:()=>ready&&!lost&&!adapter?.isFramePreserved()&&!presentation.temporalPending()&&!input.isMoving()});
+  canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();lost=true;contextRevision++;ready=false;adapter?.preserveTemporalFrame();framePreserver.show(generation);input.onFrameUnavailable();notify('loading','그래픽 연결 복구 중');},{signal:lifetime.signal});
+  canvas.addEventListener('webglcontextrestored',()=>setTimeout(()=>{if(!disposed&&lost){lost=false;contextRevision++;presentation.rebaseContext();surface?.restore?.();adapter?.retryMapPreparation();invalidate('analytic-context-restored');}},0),{signal:lifetime.signal});
+ }
+ function initialize(){if(pending)return pending;pending=(async()=>{notify('loading','지도 불러오는 중');const context=canvas.getContext('webgl2',{alpha:false,antialias:true});if(!context)throw Error('Analytic Viewer requires WebGL2');const dims=context.getParameter(context.MAX_VIEWPORT_DIMS),limit=context.getParameter(context.MAX_RENDERBUFFER_SIZE);if(dims&&limit){widthLimit=Math.min(dims[0],limit);heightLimit=Math.min(dims[1],limit);}
+  const [THREE,restored]=await Promise.all([loadThree(new URL(spec.moduleUrl??meta.globePreview.moduleUrl,canvas.ownerDocument.baseURI).href),initialCamera]);lifetime.signal.throwIfAborted();
+  const refs=source.refs,labelsBySlot=source.labelsBySlot,hydroSlots=source.hydroSlots;if(!Array.isArray(refs)||!labelsBySlot||!(hydroSlots instanceof Map))throw Error('Analytic source identity metadata missing');
+  paint=createGlobePaintState({state,refs,hydroSlots,readPalette:()=>deps.preferences.mapPalette(),territorialColor:row=>deps.colorModel.territorialEntityColor(row),territorialReferenceColor:id=>deps.colorModel.territorialReferenceColor(id),objectRefVisible:ref=>deps.objectRefVisible(ref),highlightCandidates:()=>deps.highlightCandidates(),onPickingChanged:()=>{}});
+  paintPort=createAnalyticPaintPort(THREE,{refs,readPalette:()=>deps.preferences.mapPalette()});
+  labelContent=createGlobeLabelContent({state,refs,labelsBySlot,territorialName:(row,options)=>deps.objectPresentation.territorialEntityName(row,options),readPreferences:()=>deps.preferences.userPreferences,objectRefVisible:ref=>deps.objectRefVisible(ref),isLayerItemVisible:(group,id)=>deps.layerPresentation.isLayerItemVisible(group,id),placeLabelCandidates:options=>deps.countryLabelModel.placeLabelCandidates(options)});
+  labelFont=createGlobeLabelFont({isDisposed:()=>disposed,labelContent,invalidate:reason=>{labelRevision++;invalidate(reason)},reportError:deps.feedback.reportOperationError});
+  if(selection) {labelContent.setSelection(selection);paint.setSelection(selection)}if(interaction)paint.setInteractionStyle(interaction);
+  const palette=paint.initializePalette();surface=createSurface(THREE,{canvas,context,palette,residency,cacheBudget:budget,onBeforeResize:()=>framePreserver.show(generation),onLabelReady:()=>{labelRevision++;invalidate('analytic-label-ready')},onLabelError:reportAncillaryError,onRestoreNeeded:()=>framePreserver.show(generation)});
+  adapter=createAnalyticViewerFrameAdapter({openTerritory:source.openTerritory,preparePhysical:source.preparePhysical,prepareStrokes:source.prepareStrokes,prepareLabels:(c,args)=>surface.prepareLabels(c,args),
+   submit:(next,before)=>surface.submit(next,before),preserve:()=>{surface.preserve();if(lost)framePreserver.show(generation)},onHold:e=>{viewportError=e;presentation.failTemporalPresentation(e);notify('error','현재 화면 준비 실패')},
+   onAccepted:(next)=>{source.acceptPhysical?.(next.physical);ready=true;viewportError=null;lastFrame=next.frame;canvas.style.removeProperty('opacity');framePreserver.hide();queueMicrotask(()=>{if(!disposed&&ready)notify('ready','')});},
+   invalidate,refForId:id=>source.refForId(id),admitHydro:source.admitHydro,readContext,presentation});
+  verifyLayout();if(restored)syncCameraFromState(restored);else fitWorld();loaded=true;invalidate('analytic-initial');return true;})();pending.catch(failMapPreparation);return pending;}
+ function verifyLayout(){if(!host)return;const width=host.clientWidth,height=host.clientHeight;if(!width||!height)return;const next={width,height,dpr:pixelRatio(width,height),...readSafeInsets()};if(viewport&&Object.keys(next).every(k=>viewport[k]===next[k]))return;viewport=next;camera=createGlobeCamera(view,viewport);view=camera.view;input.resetFrameWait();}
+ function syncCameraFromState(next=state.view){if(!viewport)return;input.resetFrameWait();camera=createGlobeCamera({...view,...next,center:next.center??(next.globeRotation&&next.globeRotation.slice(0,2).map(v=>-v))??view.center},viewport);view=camera.view;invalidate('analytic-camera');if(loaded&&!input.isMoving())deps.domains.renderingDomain.invalidateViewport('three-camera-jump');}
+ function worldFit(){const{width,height,left=0,right=0,top=0,bottom=0}=viewport,focal=height*1.5,radius=Math.min(width-left-right,height-top-bottom)*.43,distance=Math.hypot(1,focal/Math.max(radius,1))-1;return {center:[15,12],zoom:Math.log2(2*Math.PI*focal/(512*distance)),bearing:0,pitch:0,roll:0}}
+ function fitWorld(){if(!viewport)return false;syncCameraFromState(worldFit());onWorldFitChange();return true}
+ function fitMapBounds([[west,south],[east,north]]){if(!viewport)return false;const w=east>=west?east-west:east+360-west,extent=Math.max(w,north-south);syncCameraFromState({center:[west+w/2,(south+north)/2],zoom:extent?Math.log2(Math.min(viewport.width,viewport.height)*.65*360/(512*extent)):view.zoom});return true;}
+ async function prepareDatedTerritories(month,options={}){return source.prepareDated(dayFor(month),options)}
+ async function preparePhysicalContext(month,options={}){return source.preparePhysicalContext(dayFor(month),options)}
+ async function setTerritorialFeatures(rows,options={}){const seq=++sourceSequence,month=currentMonth(),epoch=generation;const next=await source.admitCountry(rows,{...options,day:dayFor(month),generation:epoch});if(disposed||seq!==sourceSequence||epoch!==generation||month!==currentMonth()||!next)return false;
+  if(!next.sourceDigest||!next.key||!(next.features instanceof Map)||!(next.activeSlots instanceof Set)||!(next.activeSlotByKey instanceof Map)||typeof next.descendantsOf!=='function')throw Error('Analytic admitted country contract invalid');
+  if(options.ticket!==undefined&&!presentation.acceptTemporalCountrySource(options.ticket,next.key))return false;
+  admitted={...next,month,day:dayFor(month)};paint.markCountryInputs();paint.markCountryBase();paint.markLayers();labelContent.invalidate();labelRevision++;physicalRevision++;strokeRevision++;invalidate('analytic-country-admitted');return true;}
+ function readContext(frame){if(!loaded||lost||!admitted||admitted.month!==currentMonth()||frame.projectGeneration!==generation||!presentation.countrySourceAdmitted(admitted.key)||!camera||!viewport)return null;
+  if(frame.size.width!==viewport.width||frame.size.height!==viewport.height||frame.dpr!==viewport.dpr)return null;
+  paint.refreshPalette({setPalette:p=>{surface.setPalette(p);paintPort.setPalette(p)}});
+  paint.updatePaint(paintPort,{activeSlots:admitted.activeSlots,activeSlotByKey:admitted.activeSlotByKey,features:admitted.features,descendantsOf:admitted.descendantsOf,bordersNeeded:()=>state.layerVisibility.objects!==false});
+  const moving=input.isMoving(),limit=quality==='coarse'?499:quality==='high'?922:768,flags=labelContent.refreshView({camera,view,moving,limit});labelFont.ensure(flags.names||flags.places);labelContent.update({surface,camera,view,features:admitted.features,activeSlots:admitted.activeSlots,fontReady:labelFont.ready(),flags,limit});
+  const maxPixels=source.maxPixels??1024*1024,nativeWidth=Math.floor(viewport.width*viewport.dpr),nativeHeight=Math.floor(viewport.height*viewport.dpr),scale=Math.min(1,Math.sqrt(maxPixels/(nativeWidth*nativeHeight)));
+  // Explicit raster quality aperture. Geographic picking remains exact
+  // using full CSS viewport and admitted vectors; no hidden oversize hold.
+  return {sourceDigest:admitted.sourceDigest,day:admitted.day,generation,contextRevision,camera,width:Math.max(1,Math.floor(nativeWidth*scale)),height:Math.max(1,Math.floor(nativeHeight*scale)),viewportWidth:viewport.width,viewportHeight:viewport.height,dpr:viewport.dpr,safeInsets:viewport,moving,
+    style:paintPort.snapshot({waterPaint:source.waterPaint(admitted,view,paint.currentPalette())}),labelRevision,physicalRevision,strokeRevision};}
+ function renderFrame(frame){return adapter?.renderFrame(frame)??{deferred:true}}
+ function commitVisualFrame(frame){if(!adapter?.commitVisualFrame(frame))return false;const a=adapter.accepted();framePreserver.observe(generation,frame.frameId,{moving:input.isMoving(),pose:a.poseKey});if(!input.isMoving()){onSettledCamera(a.context.camera.view);onWorldFitChange()}return true;}
+ function failMapPreparation(cause){error=cause;presentation.rejectMapPresentationWaiters(cause);notify('error','지도 준비 실패');}
+ function reportAncillaryError(cause){deps.feedback.reportOperationError(cause,'지도 부가 정보 준비 실패','PL-ANALYTIC-OPTIONAL');}
+ function retryMapPreparation(){error=null;viewportError=null;labelFont?.retry();adapter?.retryMapPreparation();invalidate('analytic-retry');}
+ const displayCamera=()=>adapter?.accepted()?.context.camera??camera;
+ const projection=Object.freeze({projectCoordinate:c=>displayCamera()?.projectCoordinate(c)??null,projectVisibleCoordinate:(c,o)=>displayCamera()?.projectVisibleCoordinate(c,o)??null,screenToGeo:p=>adapter?.canPickFrame()?displayCamera().screenToGeo(p):null,geographicBounds:()=>camera?.geographicBounds()??null});
+ function runtime(){return {renderer:'three',mapReady:ready&&!lost,webglContextLost:lost,projectRenderBlocked:!!error,moving:input.isMoving(),temporalPresentationPending:presentation.temporalPending(),temporalSourceAdmitted:presentation.ticket?.sourceAdmitted!==false,temporalPresentationFailed:!!presentation.ticket?.error,initialViewInteractive:loaded&&!lost,memoryPressure:residency.isUnderPressure()}}
+ const dirty=(fn,reason)=>{fn?.();invalidate(reason)};
+ return Object.freeze({kind:'three',projection,get loaded(){return loaded},inputElement:()=>canvas,subscribeInput:input.subscribeInput,isMoving:input.isMoving,attach,initialize,cameraSnapshot:()=>camera?.view??null,getRenderPixelRatio:()=>viewport?.dpr??1,verifyLayout,syncCameraFromState,fitWorld,fitMapBounds,fitGeometry:f=>{const b=globeFeatureBounds(f);return !!b&&fitMapBounds(b)},isAtWorldView:()=>!!viewport&&Math.abs(view.zoom-worldFit().zoom)<.01&&Math.abs(view.center[0]-15)<.1&&Math.abs(view.center[1]-12)<.1,panBy:input.panBy,
+ setTerritorialFeatures,prepareDatedTerritories,preparePhysicalContext,releasePreparedStartupResources:()=>source.releasePrepared?.(),
+ setSelection(v){selection=v;labelContent?.setSelection(v);paint?.setSelection(v);labelRevision++;strokeRevision++;invalidate('analytic-selection')},
+ setInteractionStyle(v){interaction=v;paint?.setInteractionStyle(v);strokeRevision++;invalidate('analytic-interaction')},
+ invalidateCountryColors:()=>dirty(()=>paint?.markCountryBase(),'analytic-colors'),invalidateCountryPalette:()=>dirty(()=>paint?.markPalette(),'analytic-palette'),invalidatePhysicalStyle:()=>{physicalRevision++;dirty(()=>paint?.markPhysicalStyle(),'analytic-physical-style')},
+ invalidateHydroVisibility:()=>{physicalRevision++;dirty(()=>paint?.markHydroInputs(),'analytic-hydro-visibility')},invalidatePresentationStyle:()=>{physicalRevision++;strokeRevision++;dirty(()=>paint?.markLayers(),'analytic-presentation')},
+ setRenderQuality:v=>{quality=v;labelRevision++;invalidate('analytic-quality')},labelZoomVisibility:()=>({country:!!camera&&view.zoom>=COUNTRY_LABEL_MIN_ZOOM,places:!!camera&&view.zoom>=PLACE_DISPLAY_ZOOM_FLOOR}),invalidateLabelContent:(...args)=>{labelContent?.invalidate(...args);labelRevision++;invalidate('analytic-labels')},
+ getPickingRevision:()=>adapter?.getPickingRevision()??0,canPickFrame:()=>!lost&&!!adapter?.canPickFrame(),queryObjectRefs:(...args)=>adapter?.queryObjectRefs(...args)??Promise.resolve([]),setInitialMapLoading:v=>{initialLoading=v},isStyleReady:()=>loaded,flushInput:input.flushInput,prepareNavigationFrame:verifyLayout,renderFrame,commitVisualFrame,canPresentVisualFrame:(...args)=>adapter?.canPresentVisualFrame(...args)??false,
+ beginTemporalViewTransition:(...args)=>{adapter?.preserveTemporalFrame();return presentation.beginTemporalViewTransition(...args)},admitTemporalViewTransition:presentation.admitTemporalViewTransition,finishTemporalViewTransition:presentation.finishTemporalViewTransition,waitForMapPresentation:presentation.waitForMapPresentation,hasPresentedMonth:month=>ready&&!lost&&!adapter?.isFramePreserved()&&adapter?.accepted()?.context.day===dayFor(month)&&!presentation.temporalPending(),holdFailedTemporalViewTransition:presentation.holdFailedTemporalViewTransition,waitForTemporalPresentation:presentation.waitForTemporalPresentation,getProjectGeneration:()=>generation,
+ preserveTemporalFrame:()=>adapter?.preserveTemporalFrame(),isFramePreserved:()=>adapter?.isFramePreserved()??false,
+ resetProjectRenderState(options){sourceSequence++;generation=options.generation;ready=false;error=null;viewportError=null;admitted=null;framePreserver?.clear();adapter?.resetProjectRenderState();paintPort?.reset();paint?.resetProject();labelContent?.resetProject();source.resetProject?.();presentation.resetForProject(options);},
+ noteNavigationFrameSample:()=>{},measureWork:metrics.track,measureSyncWork:metrics.run,failMapPreparation,reportAncillaryError,retryMapPreparation,getRuntimeState:runtime,
+ getStats:()=>({...runtime(),analytic:true,legacyCountryMeshes:0,frameId:lastFrame?.frameId,displayedRevision:adapter?.getPickingRevision()??0,initialLoading,performance:metrics.snapshot(),surface:surface?.stats(),preservedScreen:framePreserver?.stats(),errorMessage:(error??viewportError)?.message}),
+ dispose(){disposed=true;sourceSequence++;lifetime.abort();input.dispose();presentation.dispose();adapter?.dispose();surface?.dispose();framePreserver?.dispose();paint?.dispose();labelContent?.dispose();labelFont?.dispose();residency.dispose();source.dispose();canvas?.remove();}});
+}

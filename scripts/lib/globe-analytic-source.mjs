@@ -1,6 +1,8 @@
 import {createHash} from 'node:crypto';
 import {gzipSync, gunzipSync} from 'node:zlib';
 import {decodeFaceTopology} from './globe-face-topology.mjs';
+import {validDay as dateOK,nextDay as nextAnalyticDay} from './globe-analytic-date.mjs';
+export {nextAnalyticDay};
 
 export const analyticWorldRoot = 'assets/data/builtin-world/generated/v1/faces/world/';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -8,20 +10,6 @@ const hashJSON = value => sha(JSON.stringify(value));
 const integer = Number.isSafeInteger;
 const view = new DataView(new ArrayBuffer(8));
 const verifiedClosures = new WeakSet();
-
-function dateOK(day) {
-  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day < '0001-01-01' || day > '9999-12-31') return false;
-  const date = new Date(day + 'T00:00:00Z');
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0,10) === day;
-}
-
-export function nextAnalyticDay(day) {
-  if (!dateOK(day)) throw Error('Invalid day ' + day);
-  if (day === '9999-12-31') return null;
-  const date = new Date(day + 'T00:00:00Z');
-  date.setUTCDate(date.getUTCDate()+1);
-  return date.toISOString().slice(0,10);
-}
 
 function interval(from,to) {
   if (!dateOK(from) || !dateOK(to) || from>to) throw Error('Invalid source interval '+from+' '+to);

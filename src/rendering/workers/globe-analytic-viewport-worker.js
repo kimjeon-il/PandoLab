@@ -51,6 +51,12 @@ rpc.install({handlers:{
   if(current!==session)throw new DOMException('Analytic session superseded','AbortError');
   return result.status==='ready'?rpc.transferResult(result,[result.slots.buffer]):result;
  },
+ 'globe.analytic-strokes':async(args,ctx)=>{
+  if(!session)throw Error('Analytic session unavailable');
+  const current=session,result=await current.strokes(args,{signal:ctx.signal});ctx.throwIfCancelled();
+  if(current!==session)throw new DOMException('Analytic session superseded','AbortError');
+  return rpc.transferResult(result,[result.rgba.buffer]);
+ },
  'globe.analytic-pick':async(args,ctx)=>{
   if(!session)throw Error('Analytic session unavailable');
   const current=session,result=await current.pick(args,{signal:ctx.signal});ctx.throwIfCancelled();

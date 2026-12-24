@@ -1,6 +1,7 @@
 import {createAnalyticBandCellLoader} from './analytic-band-cell-loader.js';
 import {createAnalyticGlobeRaster,analyticTileAddress} from './analytic-globe-raster.js';
 import {createGlobeCamera} from './globe-camera.js';
+import {rasterizeAnalyticSourceStrokes} from './analytic-source-strokes.js';
 import {queryCanonicalCell} from './globe-analytic-compiler.js';
 
 const fail=m=>{throw Error('Analytic viewport worker: '+m);};
@@ -30,5 +31,12 @@ export async function createAnalyticViewportWorkerSession(args){
   if(hit.kind==='hold')return hit;
   return {...hit,owners:hit.faces.map(face=>[face,loader.ownerIds(face)])};
  }
- return Object.freeze({prepare,pick,dispose(){closed=true;generation++;raster.dispose();loader.clear();}});
+ async function strokes({view,width,height,viewportWidth=width,viewportHeight=height,safeInsets={},paint,styles},{signal}={}){
+  live();const token=generation;
+  const camera=createGlobeCamera(view,{width:viewportWidth,height:viewportHeight,...Object.fromEntries(['top','right','bottom','left'].map(k=>[k,Number(safeInsets[k]??0)]))});
+  const result=await rasterizeAnalyticSourceStrokes({camera,day:args.day,width,height,viewportWidth,viewportHeight,paint,styles,bands:args.manifest.bands.map(b=>b.bounds),readScope:loader.readStrokeScope,signal});signal?.throwIfAborted();live();
+  if(token!==generation)throw new DOMException('Stroke pose superseded','AbortError');
+  return {...result,day:args.day,sourceDigest:args.sourceDigest};
+ }
+ return Object.freeze({prepare,pick,strokes,dispose(){closed=true;generation++;raster.dispose();loader.clear();}});
 }
