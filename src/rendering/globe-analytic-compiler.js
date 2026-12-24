@@ -1,0 +1,307 @@
+import {sha256String} from './globe-analytic-sha256.js';
+import {rat, rational, rawOf, point, pointFmt, fmt, num, cmp, min, max, sub, mid, same, on, clip, crossing, intersection, tileBounds} from './globe-analytic-rational.js';
+
+const END='9999-12-31',START='0001-01-01';
+const dateLike=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v);
+const active=(row,day)=>(row.from??row.validFrom??START)<=day&&day<=(row.to??row.validTo??END);
+const hash=value=>sha256String(JSON.stringify(value));
+const sortedFaces=v=>[...new Set(v)].sort((a,b)=>a-b);
+const entryArray=value=>value instanceof Map?[...value]:Array.isArray(value)?value:Object.entries(value??{});
+const cmpAddress=(a,b)=>a.depth===b.depth&&a.x===b.x&&a.y===b.y;
+function ownerMap(rows){
+  const out=new Map();
+  for(const [id0,history]of entryArray(rows)){
+    const id=+id0;if(!Number.isSafeInteger(id)||id<=0||out.has(id)||!Array.isArray(history))throw Error('invalid face owner history');
+    const records=history.map(row=>({from:row.from,to:row.to??END,ids:[...row.ids]})).sort((a,b)=>a.from.localeCompare(b.from));
+    for(let i=0;i<records.length;i++){
+      const row=records[i];
+      if(!dateLike(row.from)||!dateLike(row.to)||row.from>row.to||!row.ids.length||row.ids.some(v=>typeof v!=='string'||!v)||new Set(row.ids).size!==row.ids.length||i&&records[i-1].to>=row.from)throw Error('invalid or overlapping owner history');
+    }
+    out.set(id,records);
+  }
+  return out;
+}
+function edition(points,sourceSha256){
+  if(!Array.isArray(points)||points.length<2)throw Error('short source arc');
+  const raw=points.map(rawOf),digest=hash(raw);
+  if(sourceSha256&&digest!==sourceSha256)throw Error('stale source arc digest');
+  return{raw,sourceSha256:digest};
+}
+function variantRows(rows=[]){
+  const ordered=rows.map(row=>({...row,to:row.to??END})).sort((a,b)=>a.from.localeCompare(b.from));
+  for(let i=0;i<ordered.length;i++){
+    const row=ordered[i];if(!dateLike(row.from)||!dateLike(row.to)||row.from>row.to||i&&ordered[i-1].to>=row.from)throw Error('overlapping or invalid arc variant');
+  }
+  return ordered;
+}
+function assertSides(id,left,right){
+  if(!Number.isSafeInteger(id)||id<=0||![left,right].every(n=>Number.isSafeInteger(n)&&n>=0)||left===right)throw Error('invalid source arc incidence');
+}
+function checkedPoint(raw){
+  const p=point(raw);
+  if(cmp(p[0],rational(-180n))<0||cmp(p[0],rational(180n))>0||cmp(p[1],rational(-90n))<0||cmp(p[1],rational(90n))>0)throw Error('source coordinate outside globe');
+  return p;
+}
+function validateSegment(e){
+  if(cmp(max(e.a[0],e.b[0]),min(e.a[0],e.b[0]))!==0&&cmp(sub(max(e.a[0],e.b[0]),min(e.a[0],e.b[0])),rational(180n))>0)throw Error('unwrapped antimeridian requires seam source edition');
+}
+function pushEdge(out,id,left,right,sourceSha256,offset,a,b){
+  const e={arcId:id,left,right,sourceSha256,offset,a:checkedPoint(a),b:checkedPoint(b)};
+  validateSegment(e);
+  if(!same(e.a,e.b))out.push(e);
+}
+function prepareArcs(arcs){
+  const result=[],ids=new Set();
+  for(const a of arcs){
+    const id=a.id??a.arcId;assertSides(id,a.left,a.right);
+    if(ids.has(id))throw Error('duplicate source arc');ids.add(id);
+    const base=edition(a.points,a.sourceSha256),variants=variantRows(a.variants).map(row=>({...row,...edition(row.points,row.sourceSha256)}));
+    const make=row=>{
+      const edges=[];
+      for(let i=1;i<row.raw.length;i++)pushEdge(edges,id,a.left,a.right,row.sourceSha256,i-1,row.raw[i-1],row.raw[i]);
+      return{...row,edges};
+    };
+    result.push({id,base:make(base),variants:variants.map(make)});
+  }
+  return day=>result.flatMap(a=>(a.variants.find(v=>active(v,day))??a.base).edges);
+}
+function prepareSegments(rows,editions){
+  const byArc=new Map();
+  for(const [id0,row]of entryArray(editions)){
+    const id=+id0;if(byArc.has(id)||!Number.isSafeInteger(id)||id<=0||typeof row.base!=='string')throw Error('invalid arc edition');
+    byArc.set(id,{base:row.base,variants:variantRows(row.variants)});
+  }
+  const editionsEdges=new Map(),seen=new Map(),sides=new Map();
+  for(const row of rows){
+    const id=row.arcId??row.id,left=row.left,right=row.right,h=row.sourceSha256,offset=row.offset??0;
+    assertSides(id,left,right);
+    if(typeof h!=='string'||!/^[a-f0-9]{64}$/.test(h)||!Number.isSafeInteger(offset)||offset<0||!Array.isArray(row.points)||row.points.length<2)throw Error('invalid archived source segment');
+    const prior=sides.get(id);if(prior&&(prior[0]!==left||prior[1]!==right))throw Error('conflicting archived arc incidence');
+    sides.set(id,[left,right]);
+    const spec=byArc.get(id);
+    if(!spec)throw Error('archived segment missing edition certificate');
+    const variant=spec.variants.find(v=>v.sourceSha256===h&&v.from===row.from&&v.to===(row.to??END));
+    if(!(h===spec.base&&!row.from)&&!variant)throw Error('unlisted archived arc edition');
+    const signature=JSON.stringify([id,h,row.from??null,row.to??null]),group=editionsEdges.get(signature)??{id,h,from:row.from??null,to:row.to??null,edges:[]};
+    for(let i=1;i<row.points.length;i++){
+      const a=rawOf(row.points[i-1]),b=rawOf(row.points[i]),key=signature+':'+(offset+i-1);
+      const encoded=JSON.stringify([left,right,a,b]);
+      if(seen.has(key)){if(seen.get(key)!==encoded)throw Error('conflicting duplicate archived source segment');continue;}
+      seen.set(key,encoded);pushEdge(group.edges,id,left,right,h,offset+i-1,a,b);
+    }
+    editionsEdges.set(signature,group);
+  }
+  return day=>{
+    const selected=new Map([...byArc].map(([id,e])=>[id,e.variants.find(v=>active(v,day))??{sourceSha256:e.base,from:null,to:null}]));
+    return [...editionsEdges.values()].filter(g=>{const r=selected.get(g.id);return r.sourceSha256===g.h&&(r.from??null)===g.from&&(r.to??null)===g.to;}).flatMap(g=>g.edges);
+  };
+}
+const touch=(m,id,n)=>{if(id){const v=(m.get(id)??0)+n;if(v)m.set(id,v);else m.delete(id);}};
+const entries=m=>[...m].sort((a,b)=>a[0]-b[0]);
+const stack=m=>[...m.values()].every(n=>n===1)?sortedFaces(m.keys()):null;
+function sourceClosure(edges){
+  const balance=new Map();
+  for(const e of edges){
+    for(const [f,sign]of [[e.left,1],[e.right,-1]])if(f){
+      for(const [p,d]of [[e.a,sign],[e.b,-sign]]){
+        const key=f+':'+pointFmt(p).join(',');const n=(balance.get(key)??0)+d;
+        if(n)balance.set(key,n);else balance.delete(key);
+      }
+    }
+  }
+  return !balance.size;
+}
+function crossingGroups(edges,y){
+  const rows=edges.map(e=>crossing(e,y)).filter(Boolean).sort((a,b)=>cmp(a.x,b.x)),groups=[];
+  for(const r of rows){
+    let g=groups.at(-1);if(!g||cmp(g.x,r.x)){g={x:r.x,changes:new Map()};groups.push(g);}
+    touch(g.changes,r.west,-1);touch(g.changes,r.east,1);
+  }
+  const closure=new Map();for(const g of groups)for(const [f,n]of g.changes)touch(closure,f,n);
+  return{groups,closed:closure.size===0};
+}
+function applyGroup(w,g){for(const [f,n]of g.changes)touch(w,f,n);}
+function beforeLeft(groups,x){const w=new Map();for(const g of groups){if(cmp(g.x,x)>0)break;applyGroup(w,g);}return w;}
+function winner(faces,pairs){
+  if(!faces?.length)return faces?0:null;
+  if(faces.length===1)return faces[0];
+  const ranks=new Map(faces.map(f=>[f,0]));
+  for(let i=0;i<faces.length;i++)for(let j=i+1;j<faces.length;j++){
+    const a=faces[i],b=faces[j],ab=pairs.some(([p,c])=>p===a&&c===b),ba=pairs.some(([p,c])=>p===b&&c===a);
+    if(ab===ba)return null;
+    const child=ab?b:a;ranks.set(child,ranks.get(child)+1);
+  }
+  const ordered=[...ranks].sort((a,b)=>a[1]-b[1]);
+  return ordered.every((x,i)=>x[1]===i)?ordered.at(-1)[0]:null;
+}
+function hierarchyPairs(hierarchy,owners,day,p){
+  const result=[],scopes=(hierarchy?.scopes??[]).filter(s=>active(s,day));
+  for(const s of scopes){
+    const child=+s.face,cids=owners.get(child);
+    if(!cids||!s.bbox||s.bbox.length!==4)continue;
+    const b=s.bbox.map(rat);
+    if(cmp(p[0],b[0])<0||cmp(p[0],b[2])>0||cmp(p[1],b[1])<0||cmp(p[1],b[3])>0)continue;
+    for(const relation of hierarchy.relations??[]){
+      if(!active(relation,day)||relation.coverageMode!=='explicit')continue;
+      const object=relation.objectRef?.id??relation.objectId;
+      if(!cids.includes(object)||!relation.parentId||relation.presentation==='occupation'&&relation.occupierId!==relation.parentId)continue;
+      for(const [parent,pids]of owners)if(parent!==child&&pids.includes(relation.parentId)&&!pids.includes(object))result.push([parent,child]);
+    }
+  }
+  return result;
+}
+function cellHash(cell){return hash({schemaVersion:cell.schemaVersion,address:cell.address,bounds:cell.bounds,payload:cell.payload});}
+function finalize(address,bounds,payload,children=[]){
+  const cell={schemaVersion:1,address:{...address},bounds:bounds.map(num),payload,children};
+  return{...cell,sha256:cellHash(cell)};
+}
+function hold(reason,witness){return{kind:'hold',reason,...(witness?{witness}: {})};}
+function childAddresses({depth,x,y}){return [0,1].flatMap(dy=>[0,1].map(dx=>({depth:depth+1,x:x*2+dx,y:y*2+dy})));}
+function rawEdge(e){return{a:pointFmt(e.a),b:pointFmt(e.b),left:e.left,right:e.right,arcId:e.arcId,sourceSha256:e.sourceSha256,offset:e.offset};}
+function witness(y,x,w,approvedPairs){return{type:'arrangement',point:pointFmt([x,y]),winding:entries(w),approvedPairs};}
+function sourceIndex(edges,maxBandRefs){
+  const bands=new Map();let refs=0;
+  for(const e of edges){
+    const a=Math.max(0,Math.floor((num(min(e.a[1],e.b[1]))+90)*4)-1),b=Math.min(719,Math.floor((num(max(e.a[1],e.b[1]))+90)*4)+1);
+    for(let i=a;i<=b;i++){if(++refs>maxBandRefs)throw Error('source band reference budget exceeded');let list=bands.get(i);if(!list)bands.set(i,list=[]);list.push(e);}
+  }
+  return bounds=>{
+    const result=new Set(),a=Math.max(0,Math.floor((num(bounds[1])+90)*4)-1),b=Math.min(719,Math.floor((num(bounds[3])+90)*4)+1);
+    for(let i=a;i<=b;i++)for(const e of bands.get(i)??[])if(cmp(max(e.a[1],e.b[1]),bounds[1])>=0&&cmp(min(e.a[1],e.b[1]),bounds[3])<=0)result.add(e);
+    return [...result];
+  };
+}
+/** Recoverable, self-contained directed source tile. All classification is
+ * exact in source coordinates. No tolerance, triangle or country mesh. */
+export function createCanonicalTileCompiler(input,options={}){
+  const {arcs,segments,arcEditions,ownerHistories,latitudeEnvelope,bandBounds,closedPlanarVerified=false,hierarchy}=input;
+  const {maxEdges=64,maxFaces=16,maxDepth=8,maxCells=100000,maxIndexedSegments=2000000,maxBandRefs=12000000,exactOnlyFallback=false,maxExactEdges=512,maxExactFaces=128,maxBudgetDepth=maxDepth,maxOverflowDepth=maxBudgetDepth}=options;
+  if((!Array.isArray(arcs)&&!Array.isArray(segments))||![maxEdges,maxFaces,maxCells,maxIndexedSegments,maxBandRefs,maxExactEdges,maxExactFaces].every(n=>Number.isSafeInteger(n)&&n>0)||![maxDepth,maxBudgetDepth,maxOverflowDepth].every(n=>Number.isInteger(n)&&n>=0&&n<=20)||maxBudgetDepth<maxDepth||maxOverflowDepth<maxBudgetDepth||maxExactEdges<maxEdges||maxExactFaces<maxFaces)throw Error('invalid analytic compiler configuration');
+  const getEdges=Array.isArray(arcs)?prepareArcs(arcs):prepareSegments(segments,arcEditions),histories=ownerMap(ownerHistories);
+  const boundsOf=(v,name)=>{if(!Array.isArray(v)||v.length!==2)throw Error('missing '+name);const b=v.map(rat);if(cmp(b[0],b[1])>=0)throw Error('invalid '+name);return b;};
+  const envelope=boundsOf(latitudeEnvelope,'latitude envelope'),band=boundsOf(bandBounds,'source band bounds');
+  let cachedDay=null,state=null;
+  function dateState(day){
+    if(!dateLike(day))throw Error('invalid active date');
+    if(cachedDay===day)return state;
+    const owner=new Map();for(const [id,rows]of histories){const r=rows.find(row=>active(row,day));if(r)owner.set(id,r.ids);}
+    const edges=[];
+    for(const e of getEdges(day)){
+      const left=owner.has(e.left)?e.left:0,right=owner.has(e.right)?e.right:0;
+      if(left!==right)edges.push({...e,left,right});
+    }
+    if(edges.length>maxIndexedSegments)throw Error('source segment budget exceeded');
+    const certified=closedPlanarVerified===true&&(!Array.isArray(arcs)||sourceClosure(edges));
+    state={owner,certified,index:sourceIndex(edges,maxBandRefs),day};cachedDay=day;return state;
+  }
+  function materialize(day,address){
+    const data=dateState(day);let cells=0;
+    function visit(at){
+      const bounds=tileBounds(at),[x0,y0,x1,y1]=bounds;
+      if(++cells>maxCells)return finalize(at,bounds,hold('tile cell budget exceeded'));
+      if(!data.certified)return finalize(at,bounds,hold('uncertified planar source closure'));
+      if(cmp(y1,envelope[0])<=0||cmp(y0,envelope[1])>0)return finalize(at,bounds,{kind:'uniform',face:0,faces:[]});
+      if(cmp(max(y0,envelope[0]),band[0])<0||cmp(min(y1,envelope[1]),band[1])>0)return finalize(at,bounds,hold('source band coverage incomplete'));
+      const rays=data.index(bounds),local=[];
+      for(const e of rays){const q=clip(e.a,e.b,bounds);if(q&&!same(...q))local.push({...e,a:q[0],b:q[1]});}
+      function refine(reason,detail,depthLimit=maxBudgetDepth){
+        if(at.depth<depthLimit&&cells+4<=maxCells){
+          const children=childAddresses(at).map(visit);
+          return finalize(at,bounds,{kind:'branch',children:children.map(c=>({address:c.address,sha256:c.sha256}))},children);
+        }
+        return finalize(at,bounds,hold(reason,detail));
+      }
+      const localFaces=sortedFaces(local.flatMap(e=>[e.left,e.right]).filter(Boolean));
+      const hard=exactOnlyFallback?maxExactEdges:maxEdges;
+      if(local.length>hard||localFaces.length>(exactOnlyFallback?maxExactFaces:maxFaces))return refine('tile source edge/face budget exceeded',undefined,maxOverflowDepth);
+      if((local.length>maxEdges||localFaces.length>maxFaces)&&at.depth<maxDepth)return refine('tile vector budget exceeded',undefined,maxDepth);
+      const ys=new Map([[fmt(y0),y0],[fmt(y1),y1]]),addY=y=>{if(cmp(y,y0)>0&&cmp(y,y1)<0)ys.set(fmt(y),y);};
+      for(const e of local){addY(e.a[1]);addY(e.b[1]);}
+      for(let i=0;i<local.length;i++)for(let j=i+1;j<local.length;j++){
+        const a=local[i],b=local[j],p=intersection(a.a,a.b,b.a,b.b);if(p)addY(p[1]);
+      }
+      // Explicit hierarchy scopes may begin/end within a tile; their bounds
+      // participate in the same arrangement rather than authorizing a sample.
+      const scopeX=[];
+      for(const s of hierarchy?.scopes??[])if(active(s,day)&&s.bbox?.length===4){
+        const b=s.bbox.map(rat);if(cmp(b[0],x1)<0&&cmp(b[2],x0)>0&&cmp(b[1],y1)<0&&cmp(b[3],y0)>0){
+          addY(b[1]);addY(b[3]);for(const x of [b[0],b[2]])if(cmp(x,x0)>0&&cmp(x,x1)<0)scopeX.push(x);
+          // A moving edge crossing a vertical scope boundary changes the
+          // legality of the interval even if neither edge has an endpoint.
+          for(const e of local)for(const x of [b[0],b[2]]){const p=intersection(e.a,e.b,[x,y0],[x,y1]);if(p)addY(p[1]);}
+        }
+      }
+      const levels=[...ys.values()].sort(cmp),anchors=[],faceIds=new Set(localFaces),pairMap=new Map();let baseline=null,uniform=true;
+      for(let i=1;i<levels.length;i++){
+        const from=levels[i-1],to=levels[i],y=mid(from,to),scan=crossingGroups(rays,y),atScan=crossingGroups(rays,from);
+        if(!scan.closed||!atScan.closed)return refine('unclosed signed scanline',undefined);
+        const start=beforeLeft(scan.groups,x0),atStart=beforeLeft(atScan.groups,x0),anchorFaces=stack(start),atFaces=stack(atStart);
+        if(!anchorFaces||!atFaces)return refine('invalid anchor winding',witness(y,x0,start,[]));
+        anchors.push({from:fmt(from),to:fmt(to),faces:anchorFaces,atFaces});
+        const events=scan.groups.filter(g=>cmp(g.x,x0)>0&&cmp(g.x,x1)<0);
+        const xMap=new Map([[fmt(x0),x0],[fmt(x1),x1]]);
+        for(const e of events)xMap.set(fmt(e.x),e.x);for(const x of scopeX)xMap.set(fmt(x),x);
+        const xs=[...xMap.values()].sort(cmp),w=new Map(start),eventMap=new Map(events.map(g=>[fmt(g.x),g]));
+        for(let j=1;j<xs.length;j++){
+          const xa=xs[j-1],xb=xs[j],g=eventMap.get(fmt(xa));if(g)applyGroup(w,g);
+          const x=mid(xa,xb),faces=stack(w),pairs=faces?.length>1?hierarchyPairs(hierarchy,data.owner,day,[x,y]):[];
+          const face=winner(faces,pairs);
+          if(face===null)return refine('hierarchy arrangement contains unadmitted winding',witness(y,x,w,pairs));
+          for(const f of faces)faceIds.add(f);for(const pair of pairs)if(faces.includes(pair[0])&&faces.includes(pair[1]))pairMap.set(pair.join(':'),pair);
+          const current=JSON.stringify([face,faces]);if(baseline===null)baseline=current;else if(baseline!==current)uniform=false;
+        }
+      }
+      if(faceIds.size>(exactOnlyFallback?maxExactFaces:maxFaces))return refine('tile active face budget exceeded',undefined,maxOverflowDepth);
+      if(!local.length&&uniform&&baseline!==null){const [face,faces]=JSON.parse(baseline);return finalize(at,bounds,{kind:'uniform',face,faces});}
+      return finalize(at,bounds,{kind:local.length>maxEdges||faceIds.size>maxFaces?'exact':'vector',segments:local.map(rawEdge),anchors,approvedPairs:[...pairMap.values()].sort((a,b)=>a[0]-b[0]||a[1]-b[1]),faceIds:sortedFaces(faceIds)});
+    }
+    return visit(address);
+  }
+  return {materialize,query:queryCanonicalCell,releaseDate(){cachedDay=null;state=null;}};
+}
+function inside(bounds,p){return cmp(p[0],bounds[0])>=0&&cmp(p[0],bounds[2])<0&&cmp(p[1],bounds[1])>=0&&cmp(p[1],bounds[3])<0;}
+export function verifyCanonicalCell(cell){
+  try{return cell?.schemaVersion===1&&typeof cell.sha256==='string'&&cellHash(cell)===cell.sha256&&Array.isArray(cell.children)&&JSON.stringify(cell.bounds)===JSON.stringify(tileBounds(cell.address).map(num));}catch{return false;}
+}
+const decodedCells=new WeakMap();
+export function queryCanonicalCell(cell,rawPoint){
+  let p,bounds;
+  try{p=point(rawPoint);bounds=tileBounds(cell.address);}catch{return{kind:'hold',reason:'invalid tile query'};}
+  if(!inside(bounds,p))return{kind:'hold',reason:'point outside tile'};
+  // Persisted tile verification is once per loaded object; consumers must treat
+  // verified content as immutable. Its source identity includes child refs.
+  let decoded=decodedCells.get(cell);
+  if(!decoded){
+    if(!verifyCanonicalCell(cell))return{kind:'hold',reason:'invalid tile digest'};
+    const q=JSON.parse(JSON.stringify(cell.payload));decoded={q,edges:[],anchors:[],address:{...cell.address},sha256:cell.sha256};
+    try{
+      if(q.kind==='vector'||q.kind==='exact'){
+        decoded.edges=q.segments.map(e=>({...e,a:point(e.a),b:point(e.b)}));
+        decoded.anchors=q.anchors.map(a=>({...a,from:rat(a.from),to:rat(a.to)}));
+      }
+    }catch{return{kind:'hold',reason:'invalid exact tile payload'};}
+    decodedCells.set(cell,decoded);
+  }
+  if(!cmpAddress(cell.address,decoded.address)||cell.sha256!==decoded.sha256)return{kind:'hold',reason:'modified tile identity'};
+  const {q}=decoded;
+  if(q.kind==='hold')return{kind:'hold',reason:q.reason,...(q.witness?{witness:q.witness}:{})};
+  if(q.kind==='uniform')return{kind:'face',face:q.face,faces:q.faces};
+  if(q.kind==='branch'){
+    const ref=q.children.find(c=>inside(tileBounds(c.address),p));
+    const child=ref&&cell.children.find(c=>cmpAddress(c.address,ref.address)&&c.sha256===ref.sha256);
+    return child?queryCanonicalCell(child,p):{kind:'hold',reason:'missing tile child'};
+  }
+  if(q.kind!=='vector'&&q.kind!=='exact')return{kind:'hold',reason:'unsupported tile payload'};
+  const anchor=decoded.anchors.find(a=>cmp(p[1],a.from)>=0&&cmp(p[1],a.to)<0);
+  if(!anchor)return{kind:'hold',reason:'missing exact winding anchor'};
+  const activeFaces=cmp(p[1],anchor.from)===0?anchor.atFaces:anchor.faces;
+  const w=new Map(activeFaces.map(f=>[f,1])),boundary=new Set();
+  for(const e of decoded.edges){
+    if(on(e.a,e.b,p)){if(e.left)boundary.add(e.left);if(e.right)boundary.add(e.right);}
+    const g=crossing(e,p[1]);
+    if(g&&cmp(g.x,bounds[0])>0&&cmp(g.x,p[0])<0){touch(w,g.west,-1);touch(w,g.east,1);}
+  }
+  const faces=stack(w);if(boundary.size)return{kind:'boundary',faces:sortedFaces([...boundary,...(faces??[])])};
+  const face=winner(faces,q.approvedPairs??[]);
+  return face===null?{kind:'hold',reason:'unadmitted exact query winding'}:{kind:'face',face,faces};
+}

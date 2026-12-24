@@ -1,0 +1,96 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createCanonicalTileCompiler,queryCanonicalCell} from '../../../src/rendering/globe-analytic-compiler.js';
+import {sha256String} from '../../../src/rendering/globe-analytic-sha256.js';
+
+const day='1941-08-01',late='1941-09-04',addr={depth:-4,x:45,y:22};
+const history=(id,from='1900-01-01',to='9999-12-31')=>[{from,to,ids:[id]}];
+const arc=(id,left,right,points,variants=[])=>({id,left,right,points,variants});
+const box=(id,face,w,s,e,n)=>arc(id,face,0,[[w,s],[e,s],[e,n],[w,n],[w,s]]);
+function make(arcs,ownerHistories,options={},extra={}) {
+  return createCanonicalTileCompiler({arcs,ownerHistories,latitudeEnvelope:[-2,2],bandBounds:[-2,2],closedPlanarVerified:true,...extra},{maxDepth:0,maxBudgetDepth:0,maxOverflowDepth:0,...options});
+}
+test('analytic compiler SHA256 source identity',()=>{
+  assert.equal(sha256String('abc'),'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  assert.equal(sha256String(''), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+});
+test('analytic compiler shared source boundary exact persisted picks',()=>{
+  const arcs=[arc(1,11,0,[[0,0],[1,0]]),arc(2,11,22,[[1,0],[1,1]]),arc(3,11,0,[[1,1],[0,1],[0,0]]),arc(4,22,0,[[1,0],[2,0],[2,1],[1,1]])];
+  // Root 0..4 longitude, -2..2 latitude.
+  const c=make(arcs,new Map([[11,history('A')],[22,history('B')]]));
+  const cell=c.materialize(day,addr);
+  assert.equal(cell.payload.kind,'vector');
+  assert.deepEqual(c.query(cell,[.5,.5]),{kind:'face',face:11,faces:[11]});
+  assert.deepEqual(queryCanonicalCell(JSON.parse(JSON.stringify(cell)),[1.5,.5]),{kind:'face',face:22,faces:[22]});
+  assert.deepEqual(c.query(cell,[1,.5]),{kind:'boundary',faces:[11,22]});
+  assert.deepEqual(c.query(cell,[3,.5]),{kind:'face',face:0,faces:[]});
+  assert.equal(c.materialize(day,addr).sha256,cell.sha256);
+});
+test('analytic compiler exact rational micro-overlap is held despite equal floats',()=>{
+  const q='1000000000000000001/1000000000000000000';
+  assert.equal(Number(q.split('/')[0])/Number(q.split('/')[1]),1);
+  const c=make([box(1,11,0,0,q,1),box(2,22,1,0,2,1)],new Map([[11,history('A')],[22,history('B')]]),{maxDepth:0,maxBudgetDepth:0,maxOverflowDepth:0});
+  const cell=c.materialize(day,addr);
+  const holds=[];function visit(x){if(x.payload.kind==='hold')holds.push(x.payload);x.children.forEach(visit)}visit(cell);
+  assert(holds.some(h=>h.witness?.winding?.some(([id])=>id===11)&&h.witness.winding.some(([id])=>id===22)));
+  assert.equal(c.query(cell,['2000000000000000001/2000000000000000000','1/2']).kind,'hold');
+});
+test('analytic compiler explicit hierarchy only admits verified parent child',()=>{
+  const arcs=[box(1,11,0,0,3,1),box(2,22,1,0,2,1)],owners=new Map([[11,history('P')],[22,history('C')]]);
+  const scope={face:22,from:'1900-01-01',to:'9999-12-31',bbox:[1,0,2,1]};
+  const relation={objectRef:{id:'C'},parentId:'P',coverageMode:'explicit',validFrom:'1900-01-01',validTo:'9999-12-31'};
+  const c=make(arcs,owners,{}, {hierarchy:{scopes:[scope],relations:[relation],owners}});
+  assert.deepEqual(c.query(c.materialize(day,addr),[1.5,.5]),{kind:'face',face:22,faces:[11,22]});
+  const denied=make(arcs,owners,{}, {hierarchy:{scopes:[scope],relations:[{...relation,coverageMode:'partition'}],owners}});
+  assert.equal(denied.query(denied.materialize(day,addr),[1.5,.5]).kind,'hold');
+  const occupied=make(arcs,owners,{}, {hierarchy:{scopes:[scope],relations:[{...relation,presentation:'occupation',occupierId:'OTHER'}],owners}});
+  assert.equal(occupied.query(occupied.materialize(day,addr),[1.5,.5]).kind,'hold');
+});
+test('analytic compiler dated source variants preserve prior and later',()=>{
+  const a=box(1,11,0,0,1,1);a.variants=[{from:late,to:late,points:[[0,0],[2,0],[2,1],[0,1],[0,0]]}];
+  const c=make([a],new Map([[11,history('A')]]));
+  for(const [d,expect] of [[day,0],[late,11],['1941-09-05',0]])assert.equal(c.query(c.materialize(d,addr),[1.5,.5]).face,expect);
+  assert.throws(()=>make([{...a,sourceSha256:'0'.repeat(64)}],new Map([[11,history('A')]])),/digest/);
+  assert.throws(()=>make([{...a,variants:[...a.variants,...a.variants]}],new Map([[11,history('A')]])),/overlap/);
+});
+test('analytic compiler open and uncertified source fail closed',()=>{
+  const owner=new Map([[11,history('A')]]),a=arc(1,11,0,[[0,0],[1,0],[1,1]]);
+  const c=make([a],owner);
+  assert.equal(c.query(c.materialize(day,addr),[1.5,.5]).kind,'hold');
+  const uncertified=make([box(1,11,0,0,1,1)],owner,{}, {closedPlanarVerified:false});
+  assert.equal(uncertified.query(uncertified.materialize(day,addr),[.5,.5]).kind,'hold');
+});
+test('analytic compiler archive offset dedup rejects conflicting duplicate',()=>{
+  const a=box(1,11,0,0,1,1),sourceSha256=sha256String(JSON.stringify(a.points));
+  const segments=[{arcId:1,left:11,right:0,sourceSha256,offset:0,points:a.points},{arcId:1,left:11,right:0,sourceSha256,offset:2,points:a.points.slice(2)}];
+  const opts={segments,arcEditions:new Map([[1,{base:sourceSha256,variants:[]}]]),arcs:undefined};
+  const c=make(undefined,new Map([[11,history('A')]]),{},opts);
+  assert.equal(c.query(c.materialize(day,addr),[.5,.5]).face,11);
+  assert.throws(()=>make(undefined,new Map([[11,history('A')]]),{}, {...opts,segments:[...segments,{...segments[1],points:[[9,9],...segments[1].points.slice(1)]}]}),/duplicate/);
+});
+test('analytic compiler verified payload cannot be changed after first pick',()=>{
+  const c=make([box(1,11,0,0,1,1)],new Map([[11,history('A')]]));
+  const cell=JSON.parse(JSON.stringify(c.materialize(day,addr)));
+  assert.equal(queryCanonicalCell(cell,[.5,.5]).face,11);
+  cell.payload.kind='uniform';cell.payload.face=99;cell.payload.faces=[99];
+  const result=queryCanonicalCell(cell,[.5,.5]);
+  assert(result.kind==='hold'||result.face===11);
+  const bad=JSON.parse(JSON.stringify(c.materialize(day,addr)));bad.payload.faceIds=[123];
+  assert.equal(queryCanonicalCell(bad,[.5,.5]).kind,'hold');
+});
+test('analytic compiler northern envelope boundary retains source line',()=>{
+  const c=make([box(1,11,0,0,1,1)],new Map([[11,history('A')]]),{}, {latitudeEnvelope:[0,1]});
+  const cell=c.materialize(day,{depth:0,x:720,y:364});
+  assert.deepEqual(c.query(cell,[.125,1]),{kind:'boundary',faces:[11]});
+});
+test('analytic compiler winding detects self-crossing source despite endpoint closure',()=>{
+  const a=arc(1,11,0,[[0,0],[2,2],[0,2],[2,0],[0,0]]);
+  const c=make([a],new Map([[11,history('A')]]));
+  assert.equal(c.query(c.materialize(day,addr),[1,.25]).kind,'hold');
+});
+test('analytic compiler narrow crossing overlap tested between intersection levels',()=>{
+  const a=arc(1,11,0,[[0,0],[2,0],[1,2],[0,0]]);
+  const b=arc(2,22,0,[[0,1],[2,1],[1,-1],[0,1]]);
+  const c=make([a,b],new Map([[11,history('A')],[22,history('B')]]));
+  assert.equal(c.query(c.materialize(day,addr),[1,.5]).kind,'hold');
+});
