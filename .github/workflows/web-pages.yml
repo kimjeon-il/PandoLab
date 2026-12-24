@@ -59,7 +59,8 @@ jobs:
       actions: read
     env:
       SKIP_DEPLOY_CHECKS: ${{ inputs.skip_checks && '1' || '0' }}
-      PANDOLAB_ANALYTIC_ONLY: ${{ inputs.analytic_preview && '1' || '0' }}
+      PANDOLAB_ANALYTIC_ONLY: ${{ (github.ref == 'refs/heads/main' || inputs.analytic_preview) && '1' || '0' }}
+      ANALYTIC_PREVIEW: ${{ inputs.analytic_preview && '1' || '0' }}
       CERTIFIED_RASTER_SCOPE: ${{ inputs.certified_raster_scope }}
     steps:
       - uses: actions/checkout@v5
@@ -74,12 +75,12 @@ jobs:
       - name: Identify immutable map inputs
         id: map-key
         run: |
-          if [[ -n "$CERTIFIED_RASTER_SCOPE" && "$PANDOLAB_ANALYTIC_ONLY" != 1 ]]; then
+          if [[ -n "$CERTIFIED_RASTER_SCOPE" && ( "$ANALYTIC_PREVIEW" != 1 || "$GITHUB_REF" == refs/heads/main ) ]]; then
             echo 'Certified raster scope requires an analytic preview.' >&2
             exit 1
           fi
-          if [[ "$PANDOLAB_ANALYTIC_ONLY" == 1 && ( "$GITHUB_REF" == refs/heads/main || "$SKIP_DEPLOY_CHECKS" == 1 ) ]]; then
-            echo 'Analytic preview requires a non-main branch and all staging checks.' >&2
+          if [[ ( "$ANALYTIC_PREVIEW" == 1 && "$GITHUB_REF" == refs/heads/main ) || ( "$PANDOLAB_ANALYTIC_ONLY" == 1 && "$SKIP_DEPLOY_CHECKS" == 1 ) ]]; then
+            echo 'Analytic publication and preview require all staging checks; bounded previews require non-main.' >&2
             exit 1
           fi
           key=$(node --input-type=module -e "import {pagesMapKey} from './scripts/lib/frontend-build.mjs'; console.log(pagesMapKey(undefined,undefined,undefined,undefined,undefined,process.env.PANDOLAB_ANALYTIC_ONLY==='1'))")
@@ -113,7 +114,9 @@ jobs:
                 found_receipt=true
               fi
               if [[ '${{ steps.ready-map.outputs.cache-hit }}' == 'true' ]]; then break; fi
-              map_artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=pages-map-build-$sha" \
+              map_name=pages-map-build-$sha
+              if [[ "$PANDOLAB_ANALYTIC_ONLY" == 1 ]]; then map_name=pages-analytic-map-build-$sha; fi
+              map_artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$map_name" \
                 --jq '.artifacts[] | select(.expired == false) | .id') || map_artifact=
               if [[ "$map_artifact" =~ ^[0-9]+$ ]]; then
                 printf 'map_run=%s\nmap_artifact=%s\n' "$run" "$map_artifact" >> "$GITHUB_OUTPUT"
@@ -204,7 +207,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && steps.stage.outputs.map-build-generated == 'true'
         continue-on-error: true
         with:
-          name: pages-map-build-${{ github.sha }}
+          name: ${{ env.PANDOLAB_ANALYTIC_ONLY == '1' && 'pages-analytic-map-build-' || 'pages-map-build-' }}${{ github.sha }}
           path: ${{ runner.temp }}/pages-map-build
           compression-level: 0
           retention-days: 7

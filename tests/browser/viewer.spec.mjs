@@ -2025,13 +2025,21 @@ test('Analytic staged world startup and date navigation',async({page},testInfo)=
  const initial=await measure('real-world-startup');
  expect(initial.asset).toBe(process.env.GITHUB_SHA);
  expect(initial.data).toMatch(/^[0-9a-f]{40}$/);
+ // debug=1 opens the diagnostic inspector as an overlay at compact/mobile
+ // widths. Exercise date navigation through the real exposed controls, not
+ // through an obstructed or force-clicked button.
+ const review=page.locator('#reviewPanel');
+ if(await review.isVisible()){await page.locator('#reviewCloseBtn').click({timeout:5000});await expect(review).toBeHidden();}
  const point=[10,51];
  await page.evaluate(point=>window.__PANDOLAB_MAP_HOST__.setViewState({projection:'globe',view:{center:point,zoom:9}}),point);
  const zoom=await measure('real-world-zoom',initial.rev,null,9);
  const hit=await page.evaluate(point=>{const p=window.__PANDOLAB_MAP_HOST__.project(point),r=document.querySelector('#map canvas:not([data-globe-preserved-frame])').getBoundingClientRect();return{x:r.x+p[0],y:r.y+p[1]}},point);
  expect(Number.isFinite(hit.x)&&Number.isFinite(hit.y)).toBe(true);await page.mouse.click(hit.x,hit.y);
  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(x=>x.id)),{timeout:20000}).toContain('DEU');
- await page.locator('#timelineDateButton').click();await page.locator('#timelineViewUnit').selectOption('month');await page.locator('#timelineYearInput').fill('1914');await page.locator('#timelineMonthInput').selectOption('7');await page.locator('#timelineGoBtn').click();
+ console.log('[analytic-stage] real-world-pick',Math.round(performance.now()-started),'DEU');
+ if(await review.isVisible()){await page.locator('#reviewCloseBtn').click({timeout:5000});await expect(review).toBeHidden();}
+ await page.locator('#timelineDateButton').click({timeout:5000});await page.locator('#timelineViewUnit').selectOption('month',{timeout:5000});await page.locator('#timelineYearInput').fill('1914',{timeout:5000});await page.locator('#timelineMonthInput').selectOption('7',{timeout:5000});await page.locator('#timelineGoBtn').click({timeout:5000});
+ console.log('[analytic-stage] real-world-date-submitted',Math.round(performance.now()-started),'1914-07');
  await measure('real-world-historical',zoom.rev,'1914-07',9);
  expect(errors).toEqual([]);
  expect(requests.filter(r=>r.status>=400&&new URL(r.url).pathname.startsWith('/assets/'))).toEqual([]);
