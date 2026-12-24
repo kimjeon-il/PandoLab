@@ -1,8 +1,10 @@
 import '../../runtime/workers/worker-rpc-host.js';
 import {createAnalyticViewportWorkerSession} from '../globe-analytic-viewport-worker-session.js';
+import {createPhysicalViewportWorkerSession} from '../globe-analytic-physical-worker-session.js';
+import {decodeStoredBuffer,validateAssetLength} from '../../data/asset-decompression.js';
 
 const rpc=self.PandoLabWorkerRpc;
-let session=null,sequence=0;
+let session=null,sequence=0,physicalSession=null,physicalSequence=0;
 async function boundedChunk(base,key,spec,{signal}={}){
  if(!/^[a-f0-9]{64}$/.test(key))throw Error('Invalid analytic chunk key');
  const url=new URL(key+'.gz',base);
@@ -16,6 +18,25 @@ async function boundedChunk(base,key,spec,{signal}={}){
  finally{await reader.cancel();}
  if(at!==bytes.length)throw Error('Incomplete analytic chunk transfer');return bytes;
 }
+async function verifiedPhysicalChunk(base,spec,{signal}={}){
+ if(!Number.isSafeInteger(spec.compressedBytes)||spec.compressedBytes<1||spec.compressedBytes>3*1024*1024||!Number.isSafeInteger(spec.decodedBytes)||spec.decodedBytes<1||spec.decodedBytes>3*1024*1024)throw Error('Invalid physical source chunk size');
+ const bytes=await boundedChunk(base,spec.sha256,spec,{signal});
+ const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
+ if(digest!==spec.sha256)throw Error('Physical source transfer digest mismatch');
+ const decoded=await decodeStoredBuffer(bytes,{...spec,encoding:'gzip'},'worker','physical','physical source',signal);
+ validateAssetLength(decoded,spec,'physical source');return new Uint8Array(decoded.buffer);
+}
+function physicalChunkCache(base,maxBytes=48*1024*1024){
+ const cache=new Map();let total=0;
+ return async(spec,o)=>{
+  const existing=cache.get(spec.sha256);
+  if(existing){cache.delete(spec.sha256);cache.set(spec.sha256,existing);return existing;}
+  const b=await verifiedPhysicalChunk(base,spec,o);
+  while(cache.size&&total+b.length>maxBytes){const [key,v]=cache.entries().next().value;total-=v.length;cache.delete(key);}
+  if(b.length<=maxBytes){cache.set(spec.sha256,b);total+=b.length;}return b;
+ };
+}
+
 rpc.install({handlers:{
  'globe.analytic-init':async({chunkBase,...args},ctx)=>{
   const token=++sequence,base=new URL(chunkBase,self.location.href);
@@ -35,5 +56,22 @@ rpc.install({handlers:{
   const current=session,result=await current.pick(args,{signal:ctx.signal});ctx.throwIfCancelled();
   if(current!==session)throw new DOMException('Analytic session superseded','AbortError');return result;
  },
- 'globe.analytic-dispose':()=>{sequence++;session?.dispose();session=null;return true;}
+ 'globe.analytic-dispose':()=>{sequence++;session?.dispose();session=null;return true;},
+ 'globe.physical-init':async({chunkBase,...args},ctx)=>{
+  const token=++physicalSequence,base=new URL(chunkBase,self.location.href);
+  if(base.origin!==self.location.origin||!base.pathname.endsWith('/'))throw Error('Invalid physical source base');
+  const next=createPhysicalViewportWorkerSession({...args,readVerifiedChunk:physicalChunkCache(base)});
+  if(token!==physicalSequence||ctx.signal.aborted){next.dispose();throw new DOMException('Physical init superseded','AbortError');}
+  physicalSession?.dispose();physicalSession=next;return {sourceDigest:args.sourceDigest,day:args.day,palette:next.palette({zoom:0})};
+ },
+ 'globe.physical-viewport':async(args,ctx)=>{
+  if(!physicalSession)throw Error('Physical session unavailable');const current=physicalSession,result=await current.prepare(args,{signal:ctx.signal});ctx.throwIfCancelled();
+  if(current!==physicalSession)throw new DOMException('Physical session superseded','AbortError');return result.status==='ready'?rpc.transferResult(result,[result.slots.buffer]):result;
+ },
+ 'globe.physical-pick':async(args,ctx)=>{
+  if(!physicalSession)throw Error('Physical session unavailable');const current=physicalSession,result=await current.pick(args,{signal:ctx.signal});ctx.throwIfCancelled();
+  if(current!==physicalSession)throw new DOMException('Physical session superseded','AbortError');return result;
+ },
+ 'globe.physical-palette':(opts)=>{if(!physicalSession)throw Error('Physical session unavailable');return physicalSession.palette(opts);},
+ 'globe.physical-dispose':()=>{physicalSequence++;physicalSession?.dispose();physicalSession=null;return true;}
 }});
