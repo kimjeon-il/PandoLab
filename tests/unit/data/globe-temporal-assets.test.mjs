@@ -1327,3 +1327,47 @@ test('reviewed inactive face accepts only disjoint unreviewed arc variants',asyn
  assert.throws(()=>read(disjoint,[{...approvals[0],sourceSha256:'0'.repeat(64)},approvals[1]]),/Stale reviewed display mesh face hash/);
  assert.throws(()=>read(disjoint,[{...approvals[0],ownerHistorySha256:'0'.repeat(64)},approvals[1]]),/Stale reviewed display mesh face/);
 });
+
+test('reviewed active face requires exact dated source and unreviewed arc hashes',async()=>{
+ const {readGlobeFaces,worldFaceRoot}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+ const from='1945-01-01',to='1947-12-31',start='1946-01-01',end='1946-12-31',a=[0,0],b=[4,0],tip=[1,1e-15],c=[4,2],d=[0,2];
+ const paths=[[1,2,[a,tip,b]],[1,3,[c,d]],[1,0,[b,c]],[1,0,[d,a]],[2,0,[a,[0,-2],[4,-2],b]],[3,0,[c,[4,4],[0,4],d]]];
+ const owners=new Map([[1,[{from,to,ids:['A']}]], [2,[{from,to,ids:['B']}]], [3,[{from,to,ids:['C']}]]]);
+ const arcs=new Map(paths.map(([left,right],i)=>[i+1,{left,right}]));
+ function fixture(variants=[]){
+  const alternates=new Map(variants.map(v=>[v.id,[{from:v.from,to:v.to}]]));
+  return encodeFaceTopology({owners,arcs,periods:[],alternates,arcPath:(id,day)=>(variants.find(v=>v.id===id&&v.from===day)?.points??paths[id-1][2]).map(raw=>({raw,xy:raw}))},{}).files;
+ }
+ const originalBlobs=fixture(),original=readGlobeFaces(p=>originalBlobs.get(p));
+ const approvals=[1,2].map(face=>({face,sourceSha256:original.feature(face,from).asset.contentSha256,
+  ownerHistorySha256:fixtureHash(JSON.stringify(original.owners.get(face))),arcs:[{id:1,previous:a,tip,next:b}],
+  collapsed:false,reason:'reviewed static zero-width tip'}));
+ const variant={id:2,from:start,to:end,points:[c,[2,2.25],d]};
+ const candidate=fixture([variant]),unreviewed=readGlobeFaces(p=>candidate.get(p));
+ const dated={from:start,to:end,sourceSha256:unreviewed.feature(1,start).asset.contentSha256,arcVariants:[{id:2,sourceSha256:unreviewed.arcBytes(2,start)}]};
+ function read(variants,review){
+  const blobs=fixture(variants),m=JSON.parse(blobs.get(worldFaceRoot+'manifest.json'));
+  return readGlobeFaces(p=>p===worldFaceRoot+'manifest.json'?Buffer.from(JSON.stringify({...m,displayMeshRepairs:review})):blobs.get(p));
+ }
+ const approved=rows=>[{...approvals[0],datedSources:rows},approvals[1]];
+ const baseline=read([],approvals),admitted=read([variant],approved([dated]));
+ assert.deepEqual(admitted.owners,baseline.owners);
+ for(const day of [from,to]){
+  assert.equal(admitted.feature(1,day).asset.contentSha256,baseline.feature(1,day).asset.contentSha256);
+  assert.equal(admitted.feature(1,day).meshContentSha256,baseline.feature(1,day).meshContentSha256);
+  assert.deepEqual(admitted.feature(1,day).geometry,baseline.feature(1,day).geometry);
+ }
+ assert.deepEqual(admitted.feature(2,start).geometry,baseline.feature(2,start).geometry);
+ assert.equal(admitted.feature(1,start).asset.contentSha256,dated.sourceSha256);
+ assert.notEqual(admitted.feature(1,start).meshContentSha256,baseline.feature(1,start).meshContentSha256);
+ assert.notDeepEqual(admitted.feature(1,start).geometry,baseline.feature(1,start).geometry);
+ assert.throws(()=>read([variant],approvals),/Stale reviewed display mesh face/);
+ assert.throws(()=>read([variant],approved([{...dated,sourceSha256:'0'.repeat(64)}])),/dated source/);
+ assert.throws(()=>read([variant],approved([{...dated,arcVariants:[{id:2,sourceSha256:'0'.repeat(64)}]}])),/dated .*variant/);
+ assert.throws(()=>read([variant],approved([{...dated,to:'1946-12-30'}])),/dated .*variant/);
+ assert.throws(()=>read([variant],approved([dated,dated])),/dated .*period/);
+ assert.throws(()=>read([variant,{id:3,from:start,to:end,points:[b,[4.1,1],c]}],approved([dated])),/dated .*variant/);
+ assert.throws(()=>read([{id:1,from:start,to:end,points:[a,[2,.1],b]}],approved([{...dated,arcVariants:[{id:1,sourceSha256:fixtureHash(JSON.stringify([a,[2,.1],b]))}]}])),/reviewed display mesh arc/);
+ assert.throws(()=>read([variant],[{...approved([dated])[0],sourceSha256:'0'.repeat(64)},approvals[1]]),/Stale reviewed display mesh face hash/);
+ assert.throws(()=>read([variant],[{...approved([dated])[0],ownerHistorySha256:'0'.repeat(64)},approvals[1]]),/Stale reviewed display mesh face/);
+});

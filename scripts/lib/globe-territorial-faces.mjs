@@ -2,6 +2,7 @@ import {decodeFaceTopology} from './globe-face-topology.mjs';
 import {createFaceOutlines} from './globe-face-outlines.mjs';
 import {facePeriods,startDay} from './globe-face-periods.mjs';
 import {createHash} from 'node:crypto';
+import {validDay,nextDay} from './globe-analytic-date.mjs';
 import {triangulateFace} from './globe-face-triangulation.mjs';
 import {refineReviewedFaceMesh} from './globe-face-refined-review.mjs';
 import {combineGlobeCountryMeshes} from './globe-packet-geometry.mjs';
@@ -124,16 +125,51 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
   }
   // Reviewed mesh-only normalization for a physically zero-width retrace.
   // Canonical arc bytes, references, source faces and ownership are retained.
-  const meshRepairs=new Map(),meshArcs=new Map(),meshClosedArcs=new Set();
+  const meshRepairs=new Map(),meshDatedSources=new Map(),meshArcs=new Map(),meshClosedArcs=new Set();
   const equalPoint=(a,b)=>a?.length===2&&b?.length===2&&a[0]===b[0]&&a[1]===b[1];
   for(const review of manifest.displayMeshRepairs??[]){
-    const {face,sourceSha256,ownerHistorySha256,arcs:edits,collapsed,reason,closedRings=[]}=review;
+    const {datedSources,...baseReview}=review;
+    const {face,sourceSha256,ownerHistorySha256,arcs:edits,collapsed,reason,closedRings=[]}=baseReview;
     if(meshRepairs.has(face)||!owners.has(face)||!reason||typeof collapsed!=='boolean'||!Array.isArray(edits)||!edits.length||!Array.isArray(closedRings)||new Set(closedRings).size!==closedRings.length||
-       sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||
-       // An alternate on an unreviewed incident arc cannot change the
-       // reviewed display if this face has no active owner in that span.
-       // Reviewed tip arcs themselves remain strictly immutable below.
-       sides.get(face).some(id=>alternates.get(id)?.some(v=>owners.get(face).some(h=>h.ids.length&&h.from<=v.to&&v.from<=h.to))))throw Error('Stale reviewed display mesh face '+face);
+       sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256)throw Error('Stale reviewed display mesh face '+face);
+    const faceSides=sides.get(face),history=owners.get(face);
+    // The static reviewed tip arcs are immutable even during inactive
+    // dates. Only separately reviewed, unmodified-triplet source changes
+    // on other incident arcs may be used in a dated active face.
+    if(edits.some(({id})=>!faceSides.includes(id)||alternates.has(id)))throw Error('Invalid reviewed display mesh arc '+face);
+    const activeVariants=faceSides.flatMap(id=>(alternates.get(id)??[]).filter(v=>history.some(h=>h.ids.length&&h.from<=v.to&&v.from<=h.to)).map(v=>({id,...v})));
+    if(datedSources===undefined){
+      if(activeVariants.length)throw Error('Stale reviewed display mesh face '+face);
+    }else{
+      if(collapsed||closedRings.length||!Array.isArray(datedSources)||!datedSources.length)throw Error('Invalid reviewed mesh dated source period '+face);
+      const matched=new Set(),hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
+      for(const [i,row] of datedSources.entries()){
+        const {from,to,sourceSha256:datedHash,arcVariants}=row;
+        if(!validDay(from)||!validDay(to)||from>to||i&&datedSources[i-1].to>=from||!hex(datedHash))throw Error('Invalid reviewed mesh dated source period '+face);
+        // Require continuous nonempty ownership over the entire approved
+        // interval, including endpoints; an orphan review is not admission.
+        let cursor=from,covered=false;
+        for(const h of history){
+          if(h.to<cursor)continue;
+          if(!h.ids.length||h.from>cursor)break;
+          if(h.to>=to){covered=true;break;}
+          cursor=nextDay(h.to);
+        }
+        if(!covered)throw Error('Unbound reviewed mesh dated source period '+face);
+        if(!Array.isArray(arcVariants)||!arcVariants.length||new Set(arcVariants.map(v=>v.id)).size!==arcVariants.length)throw Error('Invalid reviewed mesh dated arc variant '+face);
+        const expected=activeVariants.filter(v=>v.from<=to&&from<=v.to);
+        if(expected.length!==arcVariants.length)throw Error('Unlisted reviewed mesh dated arc variant '+face);
+        for(const {id,sourceSha256:hash} of arcVariants){
+          const v=expected.find(v=>v.id===id&&v.from===from&&v.to===to&&v.data===hash);
+          if(!v||matched.has(v)||!hex(hash))throw Error('Stale reviewed mesh dated arc variant '+face);
+          matched.add(v);
+        }
+        const datedActual=sha(JSON.stringify(faceSides.map(id=>[arcs.get(id).left===face,arcBytes(id,from)])));
+        if(datedActual!==datedHash)throw Error('Stale reviewed mesh dated source hash '+face);
+      }
+      if(matched.size!==activeVariants.length)throw Error('Unlisted reviewed mesh dated arc variant '+face);
+      meshDatedSources.set(face,datedSources);
+    }
     // Every triplet is checked against the immutable original path. Remove
     // the union of reviewed interior indices once, including adjacent tips.
     const edited=new Map();
@@ -161,7 +197,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
     if(closedRings.some(id=>!edited.has(id)))throw Error('Unreviewed closed mesh ring '+face);
     const actual=sha(JSON.stringify(sides.get(face).map(id=>{const arc=arcs.get(id);return [arc.left===face,arc.data];})));
     if(actual!==sourceSha256)throw Error('Stale reviewed display mesh face hash '+face);
-    meshRepairs.set(face,review);
+    meshRepairs.set(face,baseReview);
   }
   for(const [id] of meshArcs){const arc=arcs.get(id);for(const face of [arc.left,arc.right])if(face){
     const review=meshRepairs.get(face);
@@ -209,7 +245,10 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
       return [arc.left===face,versions[i]?.data??arc.data];
     }))),id=manifest.parent+'/face/'+face;
     let geometry,canonicalGeometry;
-    const review=meshRepairs.get(face),baseMeshSha256=review?sha(JSON.stringify([contentSha256,review])):contentSha256,meshSourceSha256=fills.length?sha(JSON.stringify([baseMeshSha256,...fills.map(r=>r.key)])):baseMeshSha256;
+    const review=meshRepairs.get(face),datedReview=meshDatedSources.get(face)?.find(r=>r.from<=day&&day<=r.to);
+    // Preserve the old mesh identity outside the explicitly approved
+    // source interval; only a selected dated review enters the new key.
+    const baseMeshSha256=review?sha(JSON.stringify([contentSha256,review,...datedReview?[datedReview]:[]])):contentSha256,meshSourceSha256=fills.length?sha(JSON.stringify([baseMeshSha256,...fills.map(r=>r.key)])):baseMeshSha256;
     
     if(refinedDiagonalReview&&(refinedDiagonalReview.meshSourceSha256!==meshSourceSha256||refinedDiagonalReview.sourceSha256!==contentSha256))
       throw Error('Stale reviewed refined source mesh '+face+' '+day);
@@ -229,7 +268,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
         }
         if(!review)return this.canonicalGeometry;
         if(geometry)return geometry;
-        if(contentSha256!==review.sourceSha256)throw Error('Stale reviewed mesh variant '+face);
+        if(contentSha256!==(datedReview?.sourceSha256??review.sourceSha256))throw Error('Stale reviewed mesh variant '+face);
         const rendered=paths(true);
         if(review.collapsed){
           if(!rendered.length){
