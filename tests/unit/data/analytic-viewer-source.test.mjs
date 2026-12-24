@@ -26,12 +26,29 @@ test('synthetic admitted catalog geometry binding and normalized regime IDs, exa
  const meta={dataRevision:'data-'+'a'.repeat(32),mapProject:project,mapProjectManifest:{sha256:h},projectCatalogs,globeAnalytic:{schemaVersion:1,sourceDigest:digest,nativeManifest:asset('native.json',digest),manifestSha256:h,manifest:asset('archive.json'),chunkBase:'chunks/',countryLabels:asset('labels.gz'),territorialCatalogSha256:indexSha,physicalCatalogSha256:h,hydroCatalogSha256:h,physical:{manifest:asset('physical.json',built.manifestSha256),manifestSha256:built.manifestSha256,chunkBase:'physical-chunks/',from:built.manifest.from,to:built.manifest.to}}};
  let identity={projectId:project.projectId,manifestSha256:h,dataRevision:meta.dataRevision},calls=[];
  const state={hydroFeatures:[],layerVisibility:{lakes:true},physicalSettings:{},itemVisibility:{}};
- const source=createAnalyticViewerSource({meta,state,documentModel:{snapshot:()=>({mapProjectIdentity:identity})},projectDomain:{getGeneration:()=>7},runtimeAssetUrl:x=>new URL(x,'https://fixture.invalid/'),physicalResources:{},physicalServices:{},hydroModel:{},
+ const source=createAnalyticViewerSource({meta,state,documentModel:{snapshot:()=>({mapProjectIdentity:identity})},projectDomain:{getGeneration:()=>7},runtimeAssetUrl:()=>{throw Error('Data must not resolve through Worker base')},dataAssetUrl:x=>new URL(x,'https://fixture.invalid/PandoLab/'),physicalResources:{},physicalServices:{},hydroModel:{},
  loadJson:async spec=>spec.sha256===indexSha?index:spec.url==='archive.json'?{sourceDigest:digest}:spec.url==='physical.json'?built.manifest:{schemaVersion:1,labels:[]},
  makeRpc:()=>({stop(){},async request(operation,args){calls.push([operation,args]);if(operation.endsWith('-init'))return{sourceDigest:digest,day};if(operation==='globe.analytic-viewport')return{status:'ready',histories:[[1,[{from:day,to:day,ids:['state:soviet-union']}]]]};if(operation==='globe.analytic-pick')return{kind:'face',owners:[[1,['state:soviet-union']]]};throw Error(operation)}})});
  await source.initialize();assert(source.refs.some(r=>r.id==='SUN'));assert(!source.refs.some(r=>r.id==='state:soviet-union'));
  const admitted=await source.admitCountry(rows,{day,generation:7});assert.equal(admitted.activeSlots.size,rows.length);assert.equal(source.waterPaint(admitted,{zoom:3},{ocean:'#101080'}).get('lake0').visible,false);assert.equal(source.waterPaint(admitted,{zoom:5},{ocean:'#101080'}).get('lake0').visible,true);
  const s=await source.openTerritory(admitted);assert.equal((await s.prepare({})).histories[0][1][0].ids[0],'SUN');assert.equal((await s.pick({})).owners[0][1][0],'SUN');assert(calls.find(x=>x[0]==='globe.analytic-init')[1].readIndex===index);
+ assert.equal(calls.find(x=>x[0]==='globe.analytic-init')[1].chunkBase,'https://fixture.invalid/PandoLab/chunks/');
+ assert.equal(calls.find(x=>x[0]==='globe.physical-init')[1].chunkBase,'https://fixture.invalid/PandoLab/physical-chunks/');
  const changed=rows.map((r,i)=>i? r:{...r,geometryRef:{...r.geometryRef,version:99999}});await assert.rejects(source.admitCountry(changed,{day,generation:7}),/changed Core geometry/);
  identity=null;await assert.rejects(source.admitCountry(rows,{day,generation:7}),/custom\/project/);source.dispose();
+});
+
+test('production deploy worker and Three dynamic dependency identities are explicitly catalogued',async()=>{
+ const {dynamicExpressions,runtimeDependencies}=await import('../../../scripts/lib/product-assets.mjs');
+ const {createRuntimeContext}=await import('../../../src/runtime/runtime-context.js');
+ const {workerAssetUrl}=await import('../../../src/runtime/worker-asset-url.js');
+ assert.deepEqual(dynamicExpressions['assets/js/modules/analytic-viewer-shell.js'],['url']);
+ const worker='assets/js/workers/globe-analytic-viewport-worker.js';
+ assert.deepEqual(runtimeDependencies['assets/js/modules/analytic-viewer-source.js'],[worker]);
+ const meta={appVersion:'fixture',buildId:'fixture',assetRevision:'v1',dataRevision:'d1',workerAssets:{[worker]:{url:'assets/worker-runtime/'+'a'.repeat(32)+'/'+worker}}};
+ const runtime=createRuntimeContext({meta,assetBaseUrl:'https://fixture.invalid/PandoLab/assets/js/'});
+ const url=workerAssetUrl(runtime.assetUrl('workers/globe-analytic-viewport-worker.js'),meta);
+ assert.equal(url.pathname,'/PandoLab/'+meta.workerAssets[worker].url);
+ assert.equal(url.searchParams.get('dataRevision'),'d1');
+ assert.equal(new URL('assets/data/analytic-source/manifest.json',new URL('../../',runtime.assetBaseUrl)).pathname,'/PandoLab/assets/data/analytic-source/manifest.json');
 });

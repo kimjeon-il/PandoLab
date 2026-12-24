@@ -170,7 +170,8 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
   const releaseGeometryLoader = documentSession.documentClient.setGeometryLoader(projectSourceRuntime.loadGeometryResources);
   connectOwner('hydroSettings');
   connectOwner('physicalResources');
-  const analyticSource=meta.globeAnalytic?createAnalyticViewerSource({meta,state,projectDomain,documentModel:documentSession.documentModel,runtimeAssetUrl,
+  const analyticDataRoot=new URL('../../',runtimeContext.assetBaseUrl);
+  const analyticSource=meta.globeAnalytic?createAnalyticViewerSource({meta,state,projectDomain,documentModel:documentSession.documentModel,runtimeAssetUrl,dataAssetUrl:path=>new URL(path,analyticDataRoot),
     physicalResources,physicalServices:ports.physicalServices,hydroModel:ports.hydroModel,objectRefVisible:objectQuery.objectRefVisible}):null;
   renderer = (analyticSource?createAnalyticViewerRenderer:createThreeViewerRenderer)({
     projectState: ports.projectState, layerPresentation: ports.layerPresentation,

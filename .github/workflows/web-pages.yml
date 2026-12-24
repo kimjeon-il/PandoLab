@@ -87,6 +87,8 @@ jobs:
           path: ${{ runner.temp }}/pages-ready-map
       - name: Find the latest publicly verified main deployment
         id: previous
+        # Analytic previews cannot reuse the previous legacy mesh deployment.
+        if: inputs.analytic_preview != true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

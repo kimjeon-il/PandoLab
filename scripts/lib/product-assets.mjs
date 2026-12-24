@@ -8,6 +8,7 @@ import {validateMapProjectManifest} from "../../src/data/map-project-manifest.js
 // static ESM edges are discovered by the same parser used by the build tooling.
 export const runtimeDependencies = Object.freeze({
   'assets/js/modules/globe-packet-tasks.js':['assets/js/workers/globe-packet-worker.js'],
+  'assets/js/modules/analytic-viewer-source.js':['assets/js/workers/globe-analytic-viewport-worker.js'],
   'assets/js/modules/globe-label-sdf-tasks.js':['assets/js/workers/globe-label-sdf-worker.js'],
   'assets/js/modules/three-globe-labels.js':['assets/fonts/noto-serif-kr-985fa52c/NotoSerifKR-VF.ttf'],
   'assets/js/modules/territorial-labels.js':['assets/js/workers/place-worker.js'],
@@ -19,6 +20,7 @@ export const viewerDataEntryPaths = Object.freeze([...new Set(Object.values(runt
   .filter(path => path.startsWith('assets/data/')))]);
 export const dynamicExpressions = Object.freeze({
   'assets/js/modules/three-viewer-renderer.js':['threeUrl.href'],
+  'assets/js/modules/analytic-viewer-shell.js':['url'],
   'assets/js/modules/core-wasm-loader.js': ['url'],
   'assets/js/workers/place-worker.js': ['storeModuleUrl.href'],
 });
