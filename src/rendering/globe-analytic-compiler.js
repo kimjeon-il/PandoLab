@@ -15,7 +15,7 @@ function ownerMap(rows){
     const records=history.map(row=>({from:row.from,to:row.to??END,ids:[...row.ids]})).sort((a,b)=>a.from.localeCompare(b.from));
     for(let i=0;i<records.length;i++){
       const row=records[i];
-      if(!dateLike(row.from)||!dateLike(row.to)||row.from>row.to||!row.ids.length||row.ids.some(v=>typeof v!=='string'||!v)||new Set(row.ids).size!==row.ids.length||i&&records[i-1].to>=row.from)throw Error('invalid or overlapping owner history');
+      if(!dateLike(row.from)||!dateLike(row.to)||row.from>row.to||row.ids.some(v=>typeof v!=='string'||!v)||new Set(row.ids).size!==row.ids.length||i&&records[i-1].to>=row.from)throw Error('invalid or overlapping owner history');
     }
     out.set(id,records);
   }
@@ -120,6 +120,22 @@ function crossingGroups(edges,y){
   const closure=new Map();for(const g of groups)for(const [f,n]of g.changes)touch(closure,f,n);
   return{groups,closed:closure.size===0};
 }
+function scanSweep(edges){
+  const intervals=[];
+  for(const e of edges){
+    const lo=min(e.a[1],e.b[1]),hi=max(e.a[1],e.b[1]);
+    if(cmp(lo,hi)<0)intervals.push({e,lo,hi});
+  }
+  const starts=[...intervals].sort((a,b)=>cmp(a.lo,b.lo)),ends=[...intervals].sort((a,b)=>cmp(a.hi,b.hi)),current=new Set();
+  let i=0,j=0,previous=null;
+  return y=>{
+    if(previous&&cmp(previous,y)>0)throw Error('scanline sweep moved backwards');
+    previous=y;
+    while(i<starts.length&&cmp(starts[i].lo,y)<=0){const v=starts[i++];if(cmp(v.hi,y)>0)current.add(v.e);}
+    while(j<ends.length&&cmp(ends[j].hi,y)<=0){current.delete(ends[j++].e);}
+    return crossingGroups([...current],y);
+  };
+}
 function applyGroup(w,g){for(const [f,n]of g.changes)touch(w,f,n);}
 function beforeLeft(groups,x){const w=new Map();for(const g of groups){if(cmp(g.x,x)>0)break;applyGroup(w,g);}return w;}
 function winner(faces,pairs){
@@ -144,8 +160,8 @@ function hierarchyPairs(hierarchy,owners,day,p){
     for(const relation of hierarchy.relations??[]){
       if(!active(relation,day)||relation.coverageMode!=='explicit')continue;
       const object=relation.objectRef?.id??relation.objectId;
-      if(!cids.includes(object)||!relation.parentId||relation.presentation==='occupation'&&relation.occupierId!==relation.parentId)continue;
-      for(const [parent,pids]of owners)if(parent!==child&&pids.includes(relation.parentId)&&!pids.includes(object))result.push([parent,child]);
+      if(cids.at(-1)!==object||!relation.parentId)continue;
+      for(const [parent,pids]of owners)if(parent!==child&&pids.at(-1)===relation.parentId)result.push([parent,child]);
     }
   }
   return result;
@@ -184,7 +200,7 @@ export function createCanonicalTileCompiler(input,options={}){
   function dateState(day){
     if(!dateLike(day))throw Error('invalid active date');
     if(cachedDay===day)return state;
-    const owner=new Map();for(const [id,rows]of histories){const r=rows.find(row=>active(row,day));if(r)owner.set(id,r.ids);}
+    const owner=new Map();for(const [id,rows]of histories){const r=rows.find(row=>active(row,day));if(r?.ids.length)owner.set(id,r.ids);}
     const edges=[];
     for(const e of getEdges(day)){
       const left=owner.has(e.left)?e.left:0,right=owner.has(e.right)?e.right:0;
@@ -196,17 +212,24 @@ export function createCanonicalTileCompiler(input,options={}){
   }
   function materialize(day,address){
     const data=dateState(day);let cells=0;
-    function visit(at){
+    function visit(at,parentRays=null,parentLocal=null){
       const bounds=tileBounds(at),[x0,y0,x1,y1]=bounds;
       if(++cells>maxCells)return finalize(at,bounds,hold('tile cell budget exceeded'));
       if(!data.certified)return finalize(at,bounds,hold('uncertified planar source closure'));
+      // Partial archive bounds are not a certificate of globally empty latitudes.
+      if(!Array.isArray(arcs)&&(cmp(y0,band[0])<0||cmp(y1,band[1])>0))return finalize(at,bounds,hold('source band coverage incomplete'));
       if(cmp(y1,envelope[0])<=0||cmp(y0,envelope[1])>0)return finalize(at,bounds,{kind:'uniform',face:0,faces:[]});
       if(cmp(max(y0,envelope[0]),band[0])<0||cmp(min(y1,envelope[1]),band[1])>0)return finalize(at,bounds,hold('source band coverage incomplete'));
-      const rays=data.index(bounds),local=[];
-      for(const e of rays){const q=clip(e.a,e.b,bounds);if(q&&!same(...q))local.push({...e,a:q[0],b:q[1]});}
+      const rays=parentRays??data.index(bounds),local=[];
+      for(const e of parentLocal??rays){const q=clip(e.a,e.b,bounds);if(q&&!same(...q))local.push({...e,a:q[0],b:q[1]});}
       function refine(reason,detail,depthLimit=maxBudgetDepth){
         if(at.depth<depthLimit&&cells+4<=maxCells){
-          const children=childAddresses(at).map(visit);
+          const halfRays=new Map();
+          const children=childAddresses(at).map(child=>{
+            let childRays=halfRays.get(child.y);
+            if(!childRays){const b=tileBounds(child);childRays=rays.filter(e=>cmp(max(e.a[1],e.b[1]),b[1])>=0&&cmp(min(e.a[1],e.b[1]),b[3])<=0);halfRays.set(child.y,childRays);}
+            return visit(child,childRays,local);
+          });
           return finalize(at,bounds,{kind:'branch',children:children.map(c=>({address:c.address,sha256:c.sha256}))},children);
         }
         return finalize(at,bounds,hold(reason,detail));
@@ -232,8 +255,9 @@ export function createCanonicalTileCompiler(input,options={}){
         }
       }
       const levels=[...ys.values()].sort(cmp),anchors=[],faceIds=new Set(localFaces),pairMap=new Map();let baseline=null,uniform=true;
+      const sweep=scanSweep(rays);
       for(let i=1;i<levels.length;i++){
-        const from=levels[i-1],to=levels[i],y=mid(from,to),scan=crossingGroups(rays,y),atScan=crossingGroups(rays,from);
+        const from=levels[i-1],to=levels[i],y=mid(from,to),atScan=sweep(from),scan=sweep(y);
         if(!scan.closed||!atScan.closed)return refine('unclosed signed scanline',undefined);
         const start=beforeLeft(scan.groups,x0),atStart=beforeLeft(atScan.groups,x0),anchorFaces=stack(start),atFaces=stack(atStart);
         if(!anchorFaces||!atFaces)return refine('invalid anchor winding',witness(y,x0,start,[]));

@@ -44,7 +44,9 @@ test('analytic compiler explicit hierarchy only admits verified parent child',()
   const denied=make(arcs,owners,{}, {hierarchy:{scopes:[scope],relations:[{...relation,coverageMode:'partition'}],owners}});
   assert.equal(denied.query(denied.materialize(day,addr),[1.5,.5]).kind,'hold');
   const occupied=make(arcs,owners,{}, {hierarchy:{scopes:[scope],relations:[{...relation,presentation:'occupation',occupierId:'OTHER'}],owners}});
-  assert.equal(occupied.query(occupied.materialize(day,addr),[1.5,.5]).kind,'hold');
+  assert.deepEqual(occupied.query(occupied.materialize(day,addr),[1.5,.5]),{kind:'face',face:22,faces:[11,22]});
+  const wrongOccupier=make(arcs,owners,{}, {hierarchy:{scopes:[scope],relations:[{...relation,parentId:'OTHER',presentation:'occupation',occupierId:'OTHER'}],owners}});
+  assert.equal(wrongOccupier.query(wrongOccupier.materialize(day,addr),[1.5,.5]).kind,'hold');
 });
 test('analytic compiler dated source variants preserve prior and later',()=>{
   const a=box(1,11,0,0,1,1);a.variants=[{from:late,to:late,points:[[0,0],[2,0],[2,1],[0,1],[0,0]]}];
@@ -93,4 +95,26 @@ test('analytic compiler narrow crossing overlap tested between intersection leve
   const b=arc(2,22,0,[[0,1],[2,1],[1,-1],[0,1]]);
   const c=make([a,b],new Map([[11,history('A')],[22,history('B')]]));
   assert.equal(c.query(c.materialize(day,addr),[1,.5]).kind,'hold');
+});
+test('analytic compiler partial band never invents outside-band ocean',()=>{
+  const a=box(1,11,0,0,1,1),sourceSha256=sha256String(JSON.stringify(a.points));
+  const segments=[{arcId:1,left:11,right:0,sourceSha256,offset:0,points:a.points}];
+  const c=make(undefined,new Map([[11,history('A')]]),{}, {arcs:undefined,segments,arcEditions:new Map([[1,{base:sourceSha256,variants:[]}]]),latitudeEnvelope:[0,1],bandBounds:[0,1]});
+  assert.equal(c.query(c.materialize(day,{depth:0,x:720,y:365}),[.125,1.375]).kind,'hold');
+});
+test('analytic compiler explicit empty owner epoch remains unowned',()=>{
+  const c=make([box(1,11,0,0,1,1)],new Map([[11,[{from:'1900-01-01',to:day,ids:[]},{from:late,to:'9999-12-31',ids:['A']}]]]));
+  assert.equal(c.query(c.materialize(day,addr),[.5,.5]).face,0);
+  assert.equal(c.query(c.materialize(late,addr),[.5,.5]).face,11);
+});
+test('analytic compiler aggregate ancestor never admits overlapping sibling leaves',()=>{
+  const arcs=[box(1,11,0,0,3,1),box(2,22,1,0,2,1)];
+  const owners=new Map([[11,[{from:'1900-01-01',to:'9999-12-31',ids:['P','SIBLING']}]], [22,[{from:'1900-01-01',to:'9999-12-31',ids:['P','C']}]]]);
+  const scope={face:22,from:'1900-01-01',to:'9999-12-31',bbox:[1,0,2,1]};
+  const relation={objectRef:{id:'C'},parentId:'P',coverageMode:'explicit',validFrom:'1900-01-01',validTo:'9999-12-31'};
+  const c=make(arcs,owners,{}, {hierarchy:{scopes:[scope],relations:[relation],owners}});
+  assert.equal(c.query(c.materialize(day,addr),[1.5,.5]).kind,'hold');
+  owners.set(11,history('P'));owners.set(22,[{from:'1900-01-01',to:'9999-12-31',ids:['P','C','GRANDCHILD']}]);
+  const d=make(arcs,owners,{}, {hierarchy:{scopes:[scope],relations:[relation],owners}});
+  assert.equal(d.query(d.materialize(day,addr),[1.5,.5]).kind,'hold');
 });
