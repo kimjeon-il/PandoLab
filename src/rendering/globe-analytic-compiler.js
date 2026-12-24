@@ -273,7 +273,7 @@ export function createCanonicalTileCompiler(input,options={}){
   const envelope=boundsOf(latitudeEnvelope,'latitude envelope'),band=boundsOf(bandBounds,'source band bounds');
   let cachedDay=null,state=null;
   function dateState(day){
-    if(!dateLike(day))throw Error('invalid active date');
+    if(!dateLike(day))throw Error('invalid active date');if(hierarchy?.projectedDay!==undefined&&hierarchy.projectedDay!==day)throw Error('projected hierarchy date mismatch');
     if(cachedDay===day)return state;
     const owner=new Map();for(const [id,rows]of histories){const r=rows.find(row=>active(row,day));if(r?.ids.length)owner.set(id,r.ids);}
     const edges=[];

@@ -179,3 +179,4 @@ test('cooperative exact compiler returns the same full tree and services cancell
  const sync=c.materialize(day,addr);let yields=0;const asyncCell=await c.materializeAsync(day,addr,{sliceMs:.000001,yieldTask:async()=>{yields++;}});assert.deepEqual(asyncCell,sync);assert(yields>0);
  const ac=new AbortController();await assert.rejects(c.materializeAsync(day,addr,{signal:ac.signal,sliceMs:.000001,yieldTask:async()=>ac.abort()}),{name:'AbortError'});assert.deepEqual(c.materialize(day,addr),sync);
 });
+test('exact-day projected hierarchy compiler rejects reuse on another date',()=>{const c=make([box(1,11,0,0,1,1)],new Map([[11,history('A')]]),{}, {hierarchy:{projectedDay:day,scopes:[],relations:[]}});assert.equal(c.query(c.materialize(day,addr),[.5,.5]).face,11);assert.throws(()=>c.materialize(late,addr),/projected hierarchy date mismatch/);});

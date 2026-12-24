@@ -44,7 +44,7 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
     if(prior&&JSON.stringify(prior)!==JSON.stringify(active))fail('inconsistent cross-band owner history');
     ownerChains.set(face,active);
    }
-   const hierarchy=readIndex?buildAnalyticHierarchy(readIndex,source):undefined;
+   const hierarchy=readIndex?buildAnalyticHierarchy(readIndex,source,{projectedDay:day}):undefined;
    const compiler=createCanonicalTileCompiler({...source,hierarchy},options);
    check();while(bands.size>=maxBands){const [k,c]=bands.entries().next().value;c.releaseDate();bands.delete(k);}
    bands.set(k,compiler);return compiler;

@@ -104,15 +104,16 @@ function faceEpochBounds(faceArcs){
   }
   return {ordered,at};
 }
-function scopeBounds(epochs,scope){
+function scopeBounds(epochs,scope,projectedDay=null){
   const sorted=[scope.from,...epochs.ordered.filter(d=>scope.from<d&&d<=scope.to)],result=[];
+  if(projectedDay!==null){if(projectedDay<scope.from||projectedDay>scope.to)return result;let lo=0,hi=sorted.length;while(lo+1<hi){const mid=(lo+hi)>>1;if(sorted[mid]<=projectedDay)lo=mid;else hi=mid;}const from=sorted[lo],to=lo+1<sorted.length?dayShift(sorted[lo+1],-1):scope.to,box=epochs.at(from);return positiveBox(box)?[{...scope,from,to,bbox:[...box]}]:result;}
   for(let i=0;i<sorted.length;i++){
     const from=sorted[i],to=i+1<sorted.length?dayShift(sorted[i+1],-1):scope.to,box=epochs.at(from);
     if(positiveBox(box))result.push({...scope,from,to,bbox:[...box]});
   }
   return result;
 }
-function initializeArcBounds(source,wanted){
+function initializeArcBounds(source,wanted,storeWanted=wanted){
   const editions=source.arcEditions instanceof Map?source.arcEditions:new Map(source.arcEditions??[]);
   const faceArcs=new Map();
   for(const row of source.segments??[]){
@@ -121,10 +122,15 @@ function initializeArcBounds(source,wanted){
     const variants=disjoint((e.variants??[]).map(v=>({sourceSha256:v.sourceSha256,from:exactDay(v.from),to:exactDay(v.to)})),'arc edition '+row.arcId);
     const from=row.from??null,to=row.to??null,variant=variants.find(v=>v.sourceSha256===row.sourceSha256&&v.from===from&&v.to===to);
     if(!variant&&!(from===null&&to===null&&row.sourceSha256===e.base))throw Error('Unlisted hierarchy source arc edition');
+    const storedFaces=faces.filter(f=>storeWanted.has(f));
+    // Preserve all prior source structural validation, including inactive
+    // editions and raw rational values. No inactive bbox allocation/merge.
+    if(!storedFaces.length){if(!row.points.length)throw Error('Empty hierarchy source arc');for(const p of row.points){if(!Array.isArray(p)||p.length!==2)throw Error('Invalid hierarchy source point');checkedRaw(p[0]);checkedRaw(p[1]);}for(const f of faces)if(!faceArcs.has(f))faceArcs.set(f,new Map());continue;}
     const key=JSON.stringify([row.sourceSha256,from,to]),box=sourceBounds(row.points);
     for(const f of faces){
-      const arcs=faceArcs.get(f)??new Map(),a=arcs.get(row.arcId)??{base:e.base,variants,bounds:new Map()};
-      a.bounds.set(key,mergeBounds(a.bounds.get(key),box));arcs.set(row.arcId,a);faceArcs.set(f,arcs);
+      const arcs=faceArcs.get(f)??new Map();faceArcs.set(f,arcs);if(!storeWanted.has(f))continue;
+      const a=arcs.get(row.arcId)??{base:e.base,variants,bounds:new Map()};
+      a.bounds.set(key,mergeBounds(a.bounds.get(key),box));arcs.set(row.arcId,a);
     }
   }
   return faceArcs;
@@ -133,7 +139,8 @@ function initializeArcBounds(source,wanted){
  * Native face histories use legacy runtime IDs; do not map them to a
  * country lineage or a different regime. The compiler validates actual
  * winding and terminal ownership independently of this bbox scope. */
-export function buildAnalyticHierarchy(index,source,{dateBound=analyticHierarchyDateBound}={}){
+export function buildAnalyticHierarchy(index,source,{dateBound=analyticHierarchyDateBound,projectedDay=null}={}){
+  if(projectedDay!==null)exactDay(projectedDay);
   const read=validateBuiltinReadIndex(index),known=new Map(read.identities.map(r=>[r.id,r]));
   if(!Array.isArray(source?.segments)||!(source.ownerHistories instanceof Map))throw Error('Verified band source required');
   const lifetimes=groupRecords(read.records.lifetimes,dateBound,known,'lifetime');
@@ -196,14 +203,15 @@ export function buildAnalyticHierarchy(index,source,{dateBound=analyticHierarchy
       }
     }
   }
-  const faceArcs=initializeArcBounds(source,wanted),scopes=[],usedRelations=new Set();
+  const storeWanted=projectedDay===null?wanted:new Set([...candidates].filter(([,parts])=>parts.some(p=>p.from<=projectedDay&&projectedDay<=p.to)).map(([face])=>face));
+  const faceArcs=initializeArcBounds(source,wanted,storeWanted),scopes=[],usedRelations=new Set();
   for(const [face,parts]of candidates){
-    const arcs=faceArcs.get(face);if(!arcs)continue;const epochs=faceEpochBounds(arcs);
-    for(const part of disjoint(parts,'face hierarchy '+face))for(const scope of scopeBounds(epochs,part)){
+    const arcs=faceArcs.get(face);if(!arcs)continue;const ordered=disjoint(parts,'face hierarchy '+face),selected=projectedDay===null?ordered:ordered.filter(p=>p.from<=projectedDay&&projectedDay<=p.to);if(!selected.length)continue;const epochs=faceEpochBounds(arcs);
+    for(const part of selected)for(const scope of scopeBounds(epochs,part,projectedDay)){
       scopes.push(scope);usedRelations.add(scope.relationId);
     }
   }
   const relations=[...allRelations.values()].flat().filter(r=>usedRelations.has(r.id)).sort((a,b)=>a.objectRef.id.localeCompare(b.objectRef.id)||a.from.localeCompare(b.from)||a.parentId.localeCompare(b.parentId));
   scopes.sort((a,b)=>a.face-b.face||a.from.localeCompare(b.from)||a.parentId.localeCompare(b.parentId));
-  return {relations,scopes,owners:source.ownerHistories};
+  return {relations,scopes,owners:source.ownerHistories,...(projectedDay===null?{}:{projectedDay})};
 }

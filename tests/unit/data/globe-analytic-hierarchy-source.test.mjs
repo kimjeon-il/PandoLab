@@ -58,3 +58,8 @@ test('source epoch cache preserves independent relation windows and exact mixed 
  s.segments[0].points[1][0]=Infinity;assert.throws(()=>buildAnalyticHierarchy(index({parents:[rel('C','P')]}),s),/nonfinite/);
  s.segments[0].points[1][0]='1/0';assert.throws(()=>buildAnalyticHierarchy(index({parents:[rel('C','P')]}),s),/zero rational denominator/);
 });
+test('exact-day projection retains full scope interval endpoints and inactive structural validation',()=>{
+ const i=index({parents:[rel('C','P')]}),s=source({variant:true}),full=buildAnalyticHierarchy(i,s);
+ for(const day of ['1941-08-01','1941-09-03','1941-09-04','1941-09-05','1945-01-19','2020-01-01']){const p=buildAnalyticHierarchy(i,s,{projectedDay:day}),active=full.scopes.filter(x=>x.from<=day&&day<=x.to),ids=new Set(active.map(x=>x.relationId));assert.equal(p.projectedDay,day);assert.deepEqual(p.scopes,active);assert.deepEqual(p.relations,full.relations.filter(r=>ids.has(r.id)));assert.equal(p.owners,s.ownerHistories);}
+ s.segments[0].points[1][0]=Infinity;assert.throws(()=>buildAnalyticHierarchy(i,s,{projectedDay:'2020-01-01'}),/nonfinite/);assert.throws(()=>buildAnalyticHierarchy(i,source(),{projectedDay:'2020-02-30'}),/invalid/i);
+});
