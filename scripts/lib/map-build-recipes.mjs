@@ -51,6 +51,8 @@ export function createMapRecordRecipe(readSourceBytes,{calculation,zlib=process.
   declare(['lake-chunks','globe-lakes'],lakes,{native:true,compression:true});
   declare(['globe-base'],territory,{native:true,compression:true,labels:true});
   declare(['face-mesh'],[lib('globe-territorial-faces')]);
+  declare(['analytic-band-manifest','analytic-band-chunk'],[lib('globe-analytic-build'),lib('globe-analytic-source'),lib('globe-analytic-band-archive')],{compression:true});
+  declare(['analytic-physical-manifest','analytic-physical-chunk'],[lib('globe-analytic-build'),lib('globe-analytic-physical-band'),lib('globe-analytic-physical')],{native:true,compression:true});
   return kind=>{
     const recipe=operations.get(kind);
     if(!recipe)throw Error('Unknown map artifact recipe: '+kind);

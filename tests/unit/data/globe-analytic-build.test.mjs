@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {buildAnalyticArchive,buildAnalyticPhysicalArchive,analyticChunkBase} from '../../../scripts/lib/globe-analytic-build.mjs';
+import {verifyAnalyticPagesArchive} from '../../../scripts/lib/globe-analytic-pages-identity.mjs';
+import {analyticWorldRoot as root} from '../../../scripts/lib/globe-analytic-source.mjs';
+import {createAnalyticPhysicalCatalog} from '../../../src/rendering/globe-analytic-physical.js';
+import {createStreamingAnalyticBandReader} from '../../../scripts/lib/globe-analytic-band-archive.mjs';
+const hash=b=>createHash('sha256').update(b).digest('hex');
+function fixture(extra=false){
+ const inputs=new Map(),chunks={};
+ const rows={vertex:[[-2,-1],[2,-1],[2,1],[-2,1],[10,10],[11,10],[11,11],[10,11]],
+  run:[[0,1,2,3,0],[4,5,6,7,4]],arc:[[1,11,0,[1]],[2,22,0,[2]]],
+  owner:[[11,'1900-01-01','9999-12-31',['A']],[22,'1900-01-01','9999-12-31',[extra?'C':'B']]]};
+ for(const [kind,r]of Object.entries(rows)){
+  const file=kind+'/00000.json',b=Buffer.from(JSON.stringify(r));inputs.set(root+file,b);chunks[kind]=[{file,count:r.length,sha256:hash(b)}];
+ }
+ inputs.set(root+'manifest.json',Buffer.from(JSON.stringify({schemaVersion:2,parent:'world',chunks})));
+ return inputs;
+}
+const cache=()=>{const rows=new Map();return {rows,get:(k,i)=>rows.get(JSON.stringify([k,i])),put:(k,i,v)=>{rows.set(JSON.stringify([k,i]),v);return v;}};};
+function build(inputs,reuse,other={}){
+ const assets=new Map(),spec=buildAnalyticArchive({readPinnedData:path=>{const b=inputs.get(path);assert.ok(b,path);return b;},emit:(p,b)=>assets.set(p,b),reuse,...other});return {spec,assets};
+}
+test('analytic archive full source identity; unchanged source skips restore; changed scope reuses unaffected content',()=>{
+ const reuse=cache(),one=build(fixture(),reuse),two=build(fixture(),reuse,{sourceFactory:()=>{throw Error('must not reread unchanged source');}});
+ assert.equal(one.spec.sourceDigest,two.spec.sourceDigest);
+ assert.deepEqual(one.assets,two.assets);
+ assert.ok(two.spec.cachedChunks>0);
+ const three=build(fixture(true),reuse);
+ assert.notEqual(three.spec.sourceDigest,one.spec.sourceDigest);
+ assert.ok(three.spec.cachedChunks>0);
+ const m=JSON.parse(three.assets.get(three.spec.manifest.url));
+ const read=createStreamingAnalyticBandReader(m,three.spec.manifestSha256,s=>three.assets.get(analyticChunkBase+s+'.gz'),{expectedSourceDigest:three.spec.sourceDigest});
+ assert.equal(read(-1,1).closedPlanarVerified,true);
+ assert.deepEqual(read(-1,1).ownerHistories.get(11)[0].ids,['A']);
+ assert.deepEqual(read(10,11).ownerHistories.get(22)[0].ids,['C']);
+});
+test('corrupt cached bytes rejected instead of silently emitted',()=>{
+ const reuse=cache(),one=build(fixture(),reuse),chunk=[...one.assets].find(([path])=>path.endsWith('.gz'));
+ const key=chunk[0].split('/').at(-1).slice(0,-3),bad=Buffer.from(chunk[1]);bad[2]^=1;
+ reuse.put('analytic-band-chunk',key,bad);
+ assert.throws(()=>build(fixture(),reuse),/Invalid analytic cached chunk/);
+});
+test('publication fails closed on legacy packets or changed source receipt',async()=>{
+ const {spec,assets}=build(fixture(),cache()),files=new Map([...assets].map(([path,b])=>[path,{sha256:hash(b),bytes:b.length}]));
+ const emit=(name)=>{const b=Buffer.from(name),sha256=hash(b),url='assets/data/analytic-source/'+name+'-'+sha256+'.json.gz';files.set(url,{sha256,bytes:b.length});return {url,sha256,encoding:'gzip',compressedBytes:b.length,decodedBytes:b.length};};
+ const d='a'.repeat(64),box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]},physicalCatalog={waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},source=createAnalyticPhysicalCatalog([{role:'land',id:'neutral-land',geometry:box}]);
+ const physical=await buildAnalyticPhysicalArchive({physical:physicalCatalog,physicalSha256:d,hydroSha256:d,sourceFactory:()=>source,emit:(p,b)=>{assets.set(p,b);files.set(p,{sha256:hash(b),bytes:b.length});}});
+ const a={...spec,physical,schemaVersion:1,renderer:'analytic-source-v1',coreRead:{},countryLabels:emit('labels'),physicalCatalog:'land',physicalCatalogSha256:d,hydroCatalog:'lake',hydroCatalogSha256:d,territorialCatalogSha256:d};
+ const b=emit('inspection'),catalogs={territorial:{sha256:d},physicalLand:{catalog:'land',sha256:d},lakes:{catalog:'lake',sha256:d},preparedMeshes:{current:false}};
+ assert.equal(verifyAnalyticPagesArchive(a,b,files,p=>assets.get(p),catalogs),true);
+ assert.throws(()=>verifyAnalyticPagesArchive({...a,sourceDigest:'b'.repeat(64)},b,files,p=>assets.get(p),catalogs),/receipt mismatch/);
+ files.set('assets/data/globe-preview/old.bin.gz',{sha256:d,bytes:1});
+ assert.throws(()=>verifyAnalyticPagesArchive(a,b,files,p=>assets.get(p),catalogs),/Legacy mesh/);
+});
+
+test('physical archive exact source pair cache bypasses raw reload; changed hydro preserves unchanged content',async()=>{
+ const d='a'.repeat(64),e='b'.repeat(64),box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]},physical={waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},source=createAnalyticPhysicalCatalog([{role:'land',id:'neutral-land',geometry:box}]);
+ const reuse=cache(),build=async(hydroSha256,sourceFactory)=>{const assets=new Map(),meta=await buildAnalyticPhysicalArchive({physical,physicalSha256:d,hydroSha256,sourceFactory,emit:(p,b)=>assets.set(p,b),reuse});return {assets,meta};};
+ const a=await build(d,()=>source),b=await build(d,()=>{throw Error('unchanged source should not reload');}),c=await build(e,()=>source);
+ assert.deepEqual(a.assets,b.assets);assert.deepEqual(a.assets,c.assets);assert.ok(b.meta.cachedChunks>0);assert.ok(c.meta.cachedChunks>0);
+});

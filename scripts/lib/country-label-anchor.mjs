@@ -376,7 +376,7 @@ function interiorAnchor(rings) {
 
 // One slot can be used in several dated views. Keep a sea anchor only
 // if none of the other territories visible alongside it occupies that point.
-export function resolveCountryLabelPositions(features,worldSlots,compute){
+export function resolveCountryLabelPositions(features,worldSlots,compute,{mayContain=null}={}){
   const labels=features.map(compute);
   const boxes=new WeakMap();
   function contains(geometry,[x,y]){
@@ -401,6 +401,7 @@ export function resolveCountryLabelPositions(features,worldSlots,compute){
     for(const other of slots){
       if(other===slot||seen.has(other))continue;
       seen.add(other);
+      if(mayContain&&!mayContain(features[other],label.coordinate))continue;
       if(contains(features[other].geometry,label.coordinate)){
         labels[slot]=label.interior;
         break;

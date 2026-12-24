@@ -12,6 +12,7 @@ import {validatePackedRuntimeData} from '../../src/data/external-runtime-data.js
 import {sharedSourceManifest} from '../build/package-shared-core-assets.mjs';
 import {MAP_PROJECT_ROLES,mapProjectResourcePath,mapProjectResourcePaths,
   validateMapProjectManifest} from '../../src/data/map-project-manifest.js';
+import {verifyAnalyticPagesArchive} from '../../scripts/lib/globe-analytic-pages-identity.mjs';
 import {validateMapCatalogCoherence} from '../../scripts/lib/map-catalog-coherence.mjs';
 import {resolveGlobeCatalogPacks,resolveGlobeMeshPacks} from '../../src/rendering/globe-catalog-packs.js';
 import {requireGlobeLodVersion,validateGlobeLodChunks} from '../../src/rendering/globe-lod.js';
@@ -245,9 +246,9 @@ function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=null}={})
       ||receipt.bytes!==declared.bytes)
       fail('ARTIFACT_DEPLOY_DATA_PIN','Catalog does not match the selected project: '+role);
   }
-  const coherence=validateMapCatalogCoherence(project,metadata,path=>catalogReceipt(path)?.sha256);
+  const coherence=validateMapCatalogCoherence(project,metadata,path=>catalogReceipt(path)?.sha256,{analyticOnly:Boolean(meta.globeAnalytic)});
   const territorialPath=mapProjectResourcePath(project,'territorial');
-  const coreRead=meta.globePreview?.coreRead;
+  const coreRead=meta.globeAnalytic?.coreRead??meta.globePreview?.coreRead;
   if(coreRead&&(coreRead.catalogSha256!==catalogReceipt(territorialPath).sha256
     ||coreRead.parts?.length!==3||coreRead.parts.some(spec=>
       spec.url!=='assets/data/core-read/'+spec.sha256+'.bin.gz'||spec.encoding!=='gzip'
@@ -259,7 +260,10 @@ function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=null}={})
     ||boundary.url!==`assets/data/display-boundaries/sha256-${boundary.sha256}.json.gz`
     ||files.get(boundary.url)?.sha256!==boundary.sha256||files.get(boundary.url)?.bytes!==boundary.compressedBytes))
     fail('ARTIFACT_DEPLOY_DATA_PIN','Boundary display derivative differs from its selected source catalogs or byte receipt');
-  verifyGlobePreviewIdentity(meta.globePreview,files,bytesFor,boundary,{verifyBytes:false});
+  if(meta.globeAnalytic){
+    if(meta.globePreview||boundary)fail('ARTIFACT_DEPLOY_DATA_PIN','Analytic build published legacy mesh identity');
+    verifyAnalyticPagesArchive(meta.globeAnalytic,meta.historyBounds,files,bytesFor,meta.projectCatalogs);
+  }else verifyGlobePreviewIdentity(meta.globePreview,files,bytesFor,boundary,{verifyBytes:false});
   if(meta.projectCatalogs.lakes.version!==coherence.hydroVersion
     ||meta.projectCatalogs.preparedMeshes.current!==coherence.preparedMeshesCurrent)
     fail('ARTIFACT_DEPLOY_DATA_PIN','Project catalog role versions disagree');

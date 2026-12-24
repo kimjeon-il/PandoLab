@@ -7,7 +7,7 @@ const invalid=message=>{throw new TypeError('Incompatible project catalogs: '+me
 
 // Prepared mesh inputs
 // must instead match the selected project's source catalogs byte-for-byte.
-export function validateMapCatalogCoherence(project,metadata,sha256ForPath){
+export function validateMapCatalogCoherence(project,metadata,sha256ForPath,{analyticOnly=false}={}){
  if(typeof sha256ForPath!=='function')invalid('source hash reader required');
  const path=role=>mapProjectResourcePath(project,role),get=role=>metadata[path(role)];
  const world=get('world'),country=get('territorial'),mesh=get('preparedMeshes');
@@ -26,7 +26,7 @@ export function validateMapCatalogCoherence(project,metadata,sha256ForPath){
  // Prepared polygon meshes are an optional acceleration cache. A pinned
  // previous release remains byte-integrity checked but cannot be admitted
  // against a different territory/land source; the C++ renderer recomputes.
- const preparedMeshesCurrent=mesh.retired!==true&&mesh.algorithmVersion===MESH_ALGORITHM_REVISION&&['territorial','physicalLand'].every(role=>{
+ const preparedMeshesCurrent=!analyticOnly&&mesh.retired!==true&&mesh.algorithmVersion===MESH_ALGORITHM_REVISION&&['territorial','physicalLand'].every(role=>{
    const catalog=path(role),expected=mesh.inputHashes[catalog];
    return sha(expected)&&sha256ForPath(catalog)===expected;
  });

@@ -79,7 +79,7 @@ export function createProjectSourceRuntime({buildMeta, projectDomain, baseDatase
     const active = () => !disposed&&isCurrent()&&domain.getGeneration()===expectedGeneration
       &&currentSourceIdentity()===identity;
     if (!active())throw staleBuiltin();
-    const receipt=buildMeta?.globePreview?.coreRead;
+    const receipt=buildMeta?.globeAnalytic?.coreRead??buildMeta?.globePreview?.coreRead;
     const bytes=receipt?await builtinWorldLoader.loadCoreBytes(receipt,session):
       new TextEncoder().encode(JSON.stringify({...((await builtinWorldLoader.loadProject(month,{isCurrent})).project),...session}));
     if (!active())throw staleBuiltin();

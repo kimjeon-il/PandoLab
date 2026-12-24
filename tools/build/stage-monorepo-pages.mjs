@@ -137,12 +137,13 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
   const {buildFrontendSnapshot,pagesMapKey}=await import('../../scripts/lib/frontend-build.mjs');
   const mapBuildReuse = mapBuildOutput && createMapBuildReuse({ previous: previousMapBuild, output: mapBuildOutput });
   const ready=readyPath?createMapBuildReuse({output:readyPath,local:true,localBudget:{bytes:1024**3,files:4}}):null;
+  const analyticOnly=process.env.PANDOLAB_ANALYTIC_ONLY==='1';
   let snapshot, mapBuildStats;
   const started = performance.now();
   try {
     snapshot=await buildFrontendSnapshot({root,sourceCommit,readSourceBytes,projectId,pinnedArchive:library,
-      mapChannel:channel.enabled===true,pagesTransport:true,
-      pagesMapReuse:ready?.scope(pagesMapKey(root,sourceCommit,projectId,readSourceBytes)),
+      mapChannel:channel.enabled===true,pagesTransport:true,analyticOnly,
+      pagesMapReuse:ready?.scope(pagesMapKey(root,sourceCommit,projectId,readSourceBytes,projectId==='default-world',analyticOnly)),
       mapBuildReuse,buildProgress:phase=>console.log(`+${Math.round(performance.now()-started)}ms ${phase}`)});
     if (mapBuildReuse) {
       mapBuildReuse.finish();
