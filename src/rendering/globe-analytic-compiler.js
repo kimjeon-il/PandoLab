@@ -66,13 +66,39 @@ function prepareArcs(arcs){
   }
   return day=>result.flatMap(a=>(a.variants.find(v=>active(v,day))??a.base).edges);
 }
+// Archive ranges are immutable during preparation. Validate ALL raw points and
+// every incident segment before any date is selected. Finite binary64 values
+// order exactly against the integral globe limits. A subtraction rounded to
+// exactly 180 is ambiguous, so that case uses the original rational check.
+function archivedPointValidator(getPoint){
+  const snapshots=new WeakMap();
+  return raw=>{
+    if(!Array.isArray(raw)||raw.length!==2)throw Error('invalid source point');
+    if(snapshots.has(raw))return snapshots.get(raw);
+    if(!raw.every(v=>typeof v==='number'||typeof v==='string'))throw Error('invalid archived raw coordinate');
+    const copy=[...raw];
+    if(raw.every(v=>typeof v==='number')){
+      if(!raw.every(Number.isFinite))throw Error('nonfinite source coordinate');
+      if(raw[0]<-180||raw[0]>180||raw[1]<-90||raw[1]>90)throw Error('source coordinate outside globe');
+    }else getPoint(copy);
+    snapshots.set(raw,copy);return copy;
+  };
+}
+function archivedEdgeIsNonzero(a,b,getPoint){
+  if(a.every(v=>typeof v==='number')&&b.every(v=>typeof v==='number')){
+    const dx=Math.abs(a[0]-b[0]);
+    if(dx>180)throw Error('unwrapped antimeridian requires seam source edition');
+    if(dx!==180)return a[0]!==b[0]||a[1]!==b[1];
+  }
+  const e={a:getPoint(a),b:getPoint(b)};validateSegment(e);return !same(e.a,e.b);
+}
 function prepareSegments(rows,editions){
   const byArc=new Map();
   for(const [id0,row]of entryArray(editions)){
     const id=+id0;if(byArc.has(id)||!Number.isSafeInteger(id)||id<=0||typeof row.base!=='string')throw Error('invalid arc edition');
     byArc.set(id,{base:row.base,variants:variantRows(row.variants)});
   }
-  const editionsEdges=new Map(),seen=new Map(),sides=new Map(),getPoint=preparationPointCache();
+  const editionsEdges=new Map(),sides=new Map(),getPoint=preparationPointCache(),validatePoint=archivedPointValidator(getPoint);
   for(const row of rows){
     const id=row.arcId??row.id,left=row.left,right=row.right,h=row.sourceSha256,offset=row.offset??0;
     assertSides(id,left,right);
@@ -83,18 +109,27 @@ function prepareSegments(rows,editions){
     if(!spec)throw Error('archived segment missing edition certificate');
     const variant=spec.variants.find(v=>v.sourceSha256===h&&v.from===row.from&&v.to===(row.to??END));
     if(!(h===spec.base&&!row.from)&&!variant)throw Error('unlisted archived arc edition');
-    const signature=JSON.stringify([id,h,row.from??null,row.to??null]),group=editionsEdges.get(signature)??{id,h,from:row.from??null,to:row.to??null,edges:[]};
+    const signature=JSON.stringify([id,h,row.from??null,row.to??null]),group=editionsEdges.get(signature)??{id,h,left,right,from:row.from??null,to:row.to??null,rawEdges:[],seen:new Map(),edges:null};
     for(let i=1;i<row.points.length;i++){
-      const a=rawOf(row.points[i-1]),b=rawOf(row.points[i]),key=signature+':'+(offset+i-1);
-      const encoded=JSON.stringify([left,right,a,b]);
-      if(seen.has(key)){if(seen.get(key)!==encoded)throw Error('conflicting duplicate archived source segment');continue;}
-      seen.set(key,encoded);pushEdge(group.edges,id,left,right,h,offset+i-1,a,b,getPoint);
+      const a=validatePoint(rawOf(row.points[i-1])),b=validatePoint(rawOf(row.points[i])),key=offset+i-1;
+      const old=group.seen.get(key);
+      if(old){if(JSON.stringify(old)!==JSON.stringify([a,b]))throw Error('conflicting duplicate archived source segment');continue;}
+      group.seen.set(key,[a,b]);
+      if(archivedEdgeIsNonzero(a,b,getPoint))group.rawEdges.push({offset:key,a,b});
     }
     editionsEdges.set(signature,group);
   }
-  return day=>{
+  for(const g of editionsEdges.values())g.seen=null;
+  return (day,owner)=>{
     const selected=new Map([...byArc].map(([id,e])=>[id,e.variants.find(v=>active(v,day))??{sourceSha256:e.base,from:null,to:null}]));
-    return [...editionsEdges.values()].filter(g=>{const r=selected.get(g.id);return r.sourceSha256===g.h&&(r.from??null)===g.from&&(r.to??null)===g.to;}).flatMap(g=>g.edges);
+    const result=[];
+    for(const g of editionsEdges.values()){
+      const r=selected.get(g.id);
+      if(r.sourceSha256!==g.h||(r.from??null)!==g.from||(r.to??null)!==g.to||!owner.has(g.left)&&!owner.has(g.right))continue;
+      if(!g.edges)g.edges=g.rawEdges.map(e=>({arcId:g.id,left:g.left,right:g.right,sourceSha256:g.h,offset:e.offset,a:getPoint(e.a),b:getPoint(e.b)}));
+      for(const e of g.edges)result.push(e);
+    }
+    return result;
   };
 }
 const touch=(m,id,n)=>{if(id){const v=(m.get(id)??0)+n;if(v)m.set(id,v);else m.delete(id);}};
@@ -235,7 +270,7 @@ export function createCanonicalTileCompiler(input,options={}){
     if(cachedDay===day)return state;
     const owner=new Map();for(const [id,rows]of histories){const r=rows.find(row=>active(row,day));if(r?.ids.length)owner.set(id,r.ids);}
     const edges=[];
-    for(const e of getEdges(day)){
+    for(const e of getEdges(day,owner)){
       const left=owner.has(e.left)?e.left:0,right=owner.has(e.right)?e.right:0;
       if(left!==right)edges.push({...e,left,right});
     }

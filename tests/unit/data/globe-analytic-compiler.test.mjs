@@ -158,3 +158,19 @@ test('analytic compiler a relation-bound scope cannot authorize another relation
 test('analytic compiler physical role enum rejects inherited property names',()=>{
   assert.throws(()=>make([],new Map(),{}, {physicalUnion:{role:'__proto__',faceIds:[]}}),/physical/i);
 });
+test('deferred archive preparation validates all inactive source and exact antimeridian threshold',()=>{
+ const h='a'.repeat(64),makeArchive=points=>make(undefined,new Map(),{}, {arcs:undefined,segments:[{arcId:1,left:11,right:0,sourceSha256:h,points}],arcEditions:new Map([[1,{base:h,variants:[]}]])});
+ assert.throws(()=>makeArchive([[0,0],[Infinity,0]]),/nonfinite/);
+ assert.throws(()=>makeArchive([[0,0],[181,0]]),/outside globe/);
+ assert.throws(()=>makeArchive([[-180,0],[Number.MIN_VALUE,0]]),/antimeridian/);
+ assert.doesNotThrow(()=>makeArchive([[-180,0],[-Number.MIN_VALUE,0]]));
+ assert.throws(()=>makeArchive([[0,0],['1/0',0]]),/zero rational/);
+});
+test('deferred archive editions retain exact original input snapshot across dates',()=>{
+ const a=box(1,11,0,0,1,1),alt=[[0,0],[2,0],[2,1],[0,1],[0,0]],base=sha256String(JSON.stringify(a.points)),variant=sha256String(JSON.stringify(alt));
+ const owners=new Map([[11,history('A')]]),segments=[{arcId:1,left:11,right:0,sourceSha256:base,points:a.points},{arcId:1,left:11,right:0,sourceSha256:variant,from:late,to:late,points:alt}];
+ const opts={arcs:undefined,segments,arcEditions:new Map([[1,{base,variants:[{sourceSha256:variant,from:late,to:late}]}]])};
+ const c=make(undefined,owners,{},opts),expected=make(undefined,owners,{},JSON.parse(JSON.stringify({...opts,arcEditions:[...opts.arcEditions]})));
+ const old=expected.materialize(day,addr),changed=expected.materialize(late,addr);a.points[1][0]=99;alt[1][0]=99;
+ assert.equal(c.materialize(day,addr).sha256,old.sha256);assert.equal(c.materialize(late,addr).sha256,changed.sha256);assert.equal(c.materialize(day,addr).sha256,old.sha256);
+});
