@@ -1875,7 +1875,6 @@ test('Viewer long-duration stability: 100 date transitions and 30 minute navigat
 // One isolated registered browser contract. The synthetic source archive is
 // deliberately tiny but uses the exact production Viewer, source and Workers.
 test.describe('Analytic fixture software WebGL2',()=>{
- test.use({launchOptions:{args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']}});
  test('Analytic Viewer signed source browser contract',async({page},testInfo)=>{
   test.setTimeout(180_000);
   const {startAnalyticBrowserFixture}=await import('./analytic-browser-fixture.mjs');
