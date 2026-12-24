@@ -104,7 +104,7 @@ function readArchiveTransfers({checkout,revision},entries,additionalBytes) {
 }
 
 async function stageWebPages(rootInput, stageInput, manifestInput, {
-  skipChecks = false, projectId = 'default-world', previousDeployment, previousMapBuild, mapBuildOutput,
+  skipChecks = false, projectId = 'default-world', previousDeployment, previousMapBuild, mapBuildOutput, certifiedRasterScope = null,
 } = {}) {
   const root = realpathSync(rootInput), stage = resolve(stageInput), manifest = resolve(manifestInput);
   if (relative(root,realpathSync(fileURLToPath(new URL('../../',import.meta.url))))!=='')
@@ -138,11 +138,12 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
   const mapBuildReuse = mapBuildOutput && createMapBuildReuse({ previous: previousMapBuild, output: mapBuildOutput });
   const ready=readyPath?createMapBuildReuse({output:readyPath,local:true,localBudget:{bytes:1024**3,files:4}}):null;
   const analyticOnly=process.env.PANDOLAB_ANALYTIC_ONLY==='1';
+  if(certifiedRasterScope!==null&&(!analyticOnly||skipChecks||channel.enabled))throw Error('Certified preview requires bundled analytic mode and all staging checks');
   let snapshot, mapBuildStats;
   const started = performance.now();
   try {
     snapshot=await buildFrontendSnapshot({root,sourceCommit,readSourceBytes,projectId,pinnedArchive:library,
-      mapChannel:channel.enabled===true,pagesTransport:true,analyticOnly,
+      mapChannel:channel.enabled===true,pagesTransport:true,analyticOnly,certifiedRasterScope,
       pagesMapReuse:ready?.scope(pagesMapKey(root,sourceCommit,projectId,readSourceBytes,projectId==='default-world',analyticOnly)),
       mapBuildReuse,buildProgress:phase=>console.log(`+${Math.round(performance.now()-started)}ms ${phase}`)});
     if (mapBuildReuse) {
@@ -300,12 +301,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const args = process.argv.slice(2);
   const arg = name => { const at = args.indexOf(name); return at < 0 ? null : args[at + 1]; };
   if (!arg('--stage') || !arg('--manifest')) throw Error('Usage: stage-monorepo-pages.mjs --root ROOT --stage OUT --manifest EVIDENCE [--skip-checks]');
+  const scopePath=arg('--certified-raster-scope');
+  let certifiedRasterScope=null;
+  if(scopePath){if(args.includes('--finalize'))throw Error('Certified scope applies only during staging');const stat=lstatSync(scopePath);if(!stat.isFile()||stat.size>65536)throw Error('Invalid certified raster scope file');certifiedRasterScope=JSON.parse(readFileSync(scopePath,'utf8'));if(!certifiedRasterScope||Object.getPrototypeOf(certifiedRasterScope)!==Object.prototype||Object.keys(certifiedRasterScope).some(k=>!['requests','N','rootDepth','compilerOptions','limits'].includes(k))||Object.keys(certifiedRasterScope.compilerOptions??{}).length)throw Error('Invalid certified preview scope or non-default compiler options');}
   const result = args.includes('--finalize')
     ? finalizeWebPages(arg('--stage'), arg('--manifest'))
     : await stageWebPages(arg('--root') || '.', arg('--stage'), arg('--manifest'), {
       skipChecks: args.includes('--skip-checks'), projectId: arg('--project') ?? 'default-world',
       previousDeployment: arg('--previous-deployment'),
-      previousMapBuild: arg('--previous-map-build'), mapBuildOutput: arg('--map-build-output'),
+      previousMapBuild: arg('--previous-map-build'), mapBuildOutput: arg('--map-build-output'), certifiedRasterScope,
     });
   process.stdout.write(`${result.fileCount} Web files, ${result.bytes} bytes, ${result.excludedNativeFiles} native, ${result.excludedSharedFiles} shared and ${result.excludedAppFiles} app source files excluded\n`);
   if (result.transferScope) console.log(JSON.stringify(result.transferScope));

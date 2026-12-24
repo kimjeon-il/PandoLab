@@ -38,10 +38,14 @@ on:
         description: Build the source-analytic Viewer on a non-main branch without deploying
         type: boolean
         default: false
+      certified_raster_scope:
+        description: Optional bounded root/date scope as JSON for an analytic preview
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.analytic_preview && format('web-pages-analytic-preview-{0}', github.ref) || 'web-pages' }}
+  group: ${{ github.ref == 'refs/heads/main' && 'web-pages' || format('web-pages-preview-{0}', github.ref) }}
   cancel-in-progress: true
 jobs:
   build:
@@ -52,6 +56,7 @@ jobs:
     env:
       SKIP_DEPLOY_CHECKS: ${{ inputs.skip_checks && '1' || '0' }}
       PANDOLAB_ANALYTIC_ONLY: ${{ inputs.analytic_preview && '1' || '0' }}
+      CERTIFIED_RASTER_SCOPE: ${{ inputs.certified_raster_scope }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -65,6 +70,10 @@ jobs:
       - name: Identify immutable map inputs
         id: map-key
         run: |
+          if [[ -n "$CERTIFIED_RASTER_SCOPE" && "$PANDOLAB_ANALYTIC_ONLY" != 1 ]]; then
+            echo 'Certified raster scope requires an analytic preview.' >&2
+            exit 1
+          fi
           if [[ "$PANDOLAB_ANALYTIC_ONLY" == 1 && ( "$GITHUB_REF" == refs/heads/main || "$SKIP_DEPLOY_CHECKS" == 1 ) ]]; then
             echo 'Analytic preview requires a non-main branch and all staging checks.' >&2
             exit 1
@@ -135,6 +144,10 @@ jobs:
           PANDOLAB_PAGES_MAP_OUTPUT: ${{ runner.temp }}/pages-ready-map
         run: |
           args=(--map-build-output "$RUNNER_TEMP/pages-map-build")
+          if [[ -n "$CERTIFIED_RASTER_SCOPE" ]]; then
+            printf '%s' "$CERTIFIED_RASTER_SCOPE" > "$RUNNER_TEMP/certified-raster-scope.json"
+            args+=(--certified-raster-scope "$RUNNER_TEMP/certified-raster-scope.json")
+          fi
           if [[ "$SKIP_DEPLOY_CHECKS" == "1" ]]; then args+=(--skip-checks); fi
           if [[ '${{ steps.previous-receipt.outcome }}' == 'success' ]]; then
             args+=(--previous-deployment "$RUNNER_TEMP/pages-previous")
