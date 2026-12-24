@@ -34,10 +34,14 @@ on:
         description: Skip optional staging metadata checks (pinned transfer hashes remain required)
         type: boolean
         default: false
+      analytic_preview:
+        description: Build the source-analytic Viewer on a non-main branch without deploying
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: web-pages
+  group: ${{ inputs.analytic_preview && format('web-pages-analytic-preview-{0}', github.ref) || 'web-pages' }}
   cancel-in-progress: true
 jobs:
   build:
@@ -47,6 +51,7 @@ jobs:
       actions: read
     env:
       SKIP_DEPLOY_CHECKS: ${{ inputs.skip_checks && '1' || '0' }}
+      PANDOLAB_ANALYTIC_ONLY: ${{ inputs.analytic_preview && '1' || '0' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -60,7 +65,11 @@ jobs:
       - name: Identify immutable map inputs
         id: map-key
         run: |
-          key=$(node --input-type=module -e "import {pagesMapKey} from './scripts/lib/frontend-build.mjs'; console.log(pagesMapKey())")
+          if [[ "$PANDOLAB_ANALYTIC_ONLY" == 1 && ( "$GITHUB_REF" == refs/heads/main || "$SKIP_DEPLOY_CHECKS" == 1 ) ]]; then
+            echo 'Analytic preview requires a non-main branch and all staging checks.' >&2
+            exit 1
+          fi
+          key=$(node --input-type=module -e "import {pagesMapKey} from './scripts/lib/frontend-build.mjs'; console.log(pagesMapKey(undefined,undefined,undefined,undefined,undefined,process.env.PANDOLAB_ANALYTIC_ONLY==='1'))")
           echo "key=pages-ready-$key" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: ready-map
