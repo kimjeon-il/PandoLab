@@ -1893,7 +1893,7 @@ test.describe('Analytic fixture software WebGL2',()=>{
     };
     const query=coordinate=>page.evaluate(coordinate=>window.fixture.pick(coordinate),coordinate);
     const cfg=await page.evaluate(()=>window.fixture?.cfg??null).catch(()=>null);
-    await expect.poll(async()=>!!await page.evaluate(()=>window.fixture?.cfg),{timeout:40_000}).toBe(true);
+    await expect.poll(async()=>{if(pageErrors.length)throw Error(JSON.stringify({pageErrors}));return !!await page.evaluate(()=>window.fixture?.cfg)},{timeout:40_000}).toBe(true);
     const {seam,lake,lakePoint,labelPoint,old,next,certifiedControl}=cfg??await page.evaluate(()=>window.fixture.cfg);
     const canvas=page.locator('#map canvas:not([data-globe-preserved-frame])').first();
     const sample=async(coordinates,radius=0)=>{

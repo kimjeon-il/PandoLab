@@ -18,7 +18,7 @@ export function createAnalyticPhysicalWorkerClient({createRpc,readAdmittedSource
    const paletteReader=createPhysicalBandReader(args.manifest,args.manifestSha256,()=>{throw Error('Main thread physical geometry forbidden');});
    const rpc=createRpc();
    try{
-    const init=await rpc.request('globe.physical-init',args,{signal});signal?.throwIfAborted();
+    const {result:init}=await rpc.request('globe.physical-init',args,{signal});signal?.throwIfAborted();
     if(disposed||desiredKey!==k||init.day!==c.day||init.sourceDigest!==c.sourceDigest)throw new DOMException('Physical Worker init superseded','AbortError');
     const session={key:k,rpc,paletteReader,day:c.day};sessions.set(k,session);return session;
    }catch(e){rpc.stop('physical source init failed');throw e;}
@@ -28,9 +28,9 @@ export function createAnalyticPhysicalWorkerClient({createRpc,readAdmittedSource
  async function preparePhysical(c,{poseKey,signal}={}){
   const s=await open(c,{signal});signal?.throwIfAborted();
   const args={view:c.camera.view,width:c.width,height:c.height,viewportWidth:c.viewportWidth,viewportHeight:c.viewportHeight,safeInsets:c.safeInsets,poseKey};
-  const frame=await s.rpc.request('globe.physical-viewport',args,{signal,timeoutMs:120000});signal?.throwIfAborted();
+  const {result:frame}=await s.rpc.request('globe.physical-viewport',args,{signal,timeoutMs:120000});signal?.throwIfAborted();
   if(frame.status!=='ready')return frame;
-  return {...frame,sessionKey:s.key,pick:(coordinate,{signal}={})=>s.rpc.request('globe.physical-pick',{coordinate},{signal})};
+  return {...frame,sessionKey:s.key,pick:async(coordinate,{signal}={})=>(await s.rpc.request('globe.physical-pick',{coordinate},{signal})).result};
  }
  function palette(c,{zoom,lakesVisible=true}={}){
   const s=sessions.get(key(c));if(!s)throw Error('Physical palette not admitted');
