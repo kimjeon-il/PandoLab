@@ -1961,7 +1961,7 @@ test.describe('Analytic fixture software WebGL2',()=>{
     await testInfo.attach('held-frame-unchanged',{body:oldPng,contentType:'image/png'});
     site.release();
 
-    const nextAccepted=await readyFixture(next,10,accepted.displayedRevision);
+    await readyFixture(next,10,accepted.displayedRevision);
     expect(site.requests.filter(p=>certifiedControl.paths.includes(p))).toHaveLength(priorCertifiedRequests);
     const post=await sample([[seam-.015,.005],[seam+.015,.005],lakePoint],1);
     expect(allClose(post[0],red)).toBe(true);
@@ -1982,10 +1982,14 @@ test.describe('Analytic fixture software WebGL2',()=>{
     expect(site.requests.some(p=>p.startsWith('/fixture/physical-chunks/'))).toBe(true);
     expect(site.requests.some(p=>p.includes('globe-analytic-viewport-worker.js'))).toBe(true);
     expect(site.requests.filter(p=>/globe-preview|prepared.mesh|legacy.country|\/countries\/.*\.bin(?:\.gz)?$/i.test(p))).toEqual([]);
-    const nextPng=await canvas.screenshot({scale:'device'});site.corruptCertified();await page.evaluate(month=>window.fixture.changeMonth(month),old);
+    const nextPng=await canvas.screenshot({scale:'device'});site.corruptCertified();
+    // Capture the last accepted revision at the synchronous transition boundary,
+    // not the earlier ready poll: an idle frame can publish between screenshots.
+    const prior=await page.evaluate(month=>window.fixture.changeMonth(month),old);
+    expect(prior.month).toBe(next);expect(prior.canPick).toBe(true);
     await expect.poll(()=>site.corruptedRequests.length,{timeout:30_000}).toBeGreaterThan(0);
     await expect.poll(async()=>{const s=await stats();return s?.temporalPresentationFailed&&!s.canPick&&/digest/.test(s.errorMessage??'')},{timeout:30_000}).toBe(true);
-    expect((await stats()).displayedRevision).toBe(nextAccepted.displayedRevision);
+    expect((await stats()).displayedRevision).toBe(prior.displayedRevision);
     expect((await canvas.screenshot({scale:'device'})).equals(nextPng)).toBe(true);
     expect(await page.evaluate(async()=>{try{await window.fixture.pick([window.fixture.cfg.seam-.015,.005]);return 'picked'}catch(e){return e.name}})).not.toBe('picked');
     await testInfo.attach('corrupt-certified-frame-preserved',{body:nextPng,contentType:'image/png'});expect(pageErrors).toEqual([]);
