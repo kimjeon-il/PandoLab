@@ -83,7 +83,7 @@ export async function createAnalyticBandReader(manifest,{manifestSha256,sourceDi
  return async function readScope(min,max,{signal}={}){
   const out=createAnalyticScopeAssembler(sourceDigest,min,max,verified);let total=0;
   for(const band of manifest.bands){
-   if(band.bounds[1]<min||band.bounds[0]>max)continue;
+   if(band.bounds[1]<=min||band.bounds[0]>=max)continue;
    for(const spec of band.chunks){
     signal?.throwIfAborted();
     if(!hex(spec.sha256)||!hex(spec.contentSha256)||!Number.isSafeInteger(spec.decodedBytes)||spec.decodedBytes<=0||spec.decodedBytes>maxDecodedChunkBytes||!Number.isSafeInteger(spec.compressedBytes)||spec.compressedBytes<=0||spec.compressedBytes>maxCompressedChunkBytes||!Number.isSafeInteger(spec.rowCount)||spec.rowCount<=0)throw Error('Invalid archive chunk limits');

@@ -1,0 +1,198 @@
+import {validateBuiltinReadIndex} from '../data/builtin-country-files.js';
+import {rat,cmp} from './globe-analytic-rational.js';
+
+const START='0001-01-01',END='9999-12-31';
+const min=(a,b)=>a<b?a:b,max=(a,b)=>a>b?a:b;
+const cloneRef=ref=>({id:ref.id,version:ref.version});
+const overlaps=(a,b)=>a.from<=b.to&&b.from<=a.to;
+function intersection(...rows){
+  const from=rows.reduce((v,r)=>max(v,r.from),START),to=rows.reduce((v,r)=>min(v,r.to),END);
+  return from<=to?{from,to}:null;
+}
+function exactDay(value){
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value<START||value>END)throw Error('Invalid exact positive source date '+value);
+  const date=new Date(value+'T00:00:00Z');
+  if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==value)throw Error('Invalid exact positive source date '+value);
+  return value;
+}
+// The archive uses positive civil-date endpoints. Expand an explicitly
+// recorded year/month to its existing interval bounds; this is not an
+// effective-date inference or historical reconstruction.
+export function analyticHierarchyDateBound(value,end=false){
+  if(value===null||value===undefined)return end?END:START;
+  if(typeof value!=='string')throw Error('Invalid hierarchy date');
+  if(/^\d{4}$/.test(value))return exactDay(value+(end?'-12-31':'-01-01'));
+  if(/^\d{4}-\d{2}$/.test(value)){
+    const first=exactDay(value+'-01');if(!end)return first;
+    const next=new Date(first+'T00:00:00Z');next.setUTCMonth(next.getUTCMonth()+1);next.setUTCDate(0);
+    return exactDay(next.toISOString().slice(0,10));
+  }
+  return exactDay(value);
+}
+function dayShift(day,n){
+  if(day===END&&n>0||day===START&&n<0)return null;
+  const value=new Date(exactDay(day)+'T00:00:00Z');value.setUTCDate(value.getUTCDate()+n);
+  return exactDay(value.toISOString().slice(0,10));
+}
+function interval(row,bound){
+  const from=bound(row.validFrom,false),to=bound(row.validTo,true);exactDay(from);exactDay(to);
+  if(from>to)throw Error('Reversed hierarchy interval '+row.id);return{from,to};
+}
+function disjoint(rows,label){
+  const ordered=[...rows].sort((a,b)=>a.from.localeCompare(b.from)||a.to.localeCompare(b.to));
+  if(ordered.some((r,i)=>i&&ordered[i-1].to>=r.from))throw Error('Overlapping '+label);
+  return ordered;
+}
+function groupRecords(rows,bound,known,label){
+  const group=new Map();
+  for(const r of rows){
+    const id=r.objectRef?.id;if(r.objectRef?.domain!=='territorial'||!known.has(id))throw Error('Unknown '+label+' object');
+    const list=group.get(id)??[];list.push({...r,...interval(r,bound)});group.set(id,list);
+  }
+  for(const [id,list]of group)group.set(id,disjoint(list,label+' '+id));
+  return group;
+}
+function subtract(row,cuts){
+  const parts=[];let from=row.from;
+  for(const cut of cuts){
+    if(cut.to<from||cut.from>row.to)continue;
+    if(from<cut.from)parts.push({...row,from,to:dayShift(cut.from,-1)});
+    if(cut.to>=row.to)return parts;
+    from=dayShift(cut.to,1);
+  }
+  parts.push({...row,from});return parts;
+}
+function sourceBounds(points){
+  let box=null;
+  for(const p of points){
+    if(!Array.isArray(p)||p.length!==2)throw Error('Invalid hierarchy source point');
+    const x=rat(p[0]),y=rat(p[1]);
+    if(!box)box=[p[0],p[1],p[0],p[1]];
+    else{
+      if(cmp(x,rat(box[0]))<0)box[0]=p[0];if(cmp(y,rat(box[1]))<0)box[1]=p[1];
+      if(cmp(x,rat(box[2]))>0)box[2]=p[0];if(cmp(y,rat(box[3]))>0)box[3]=p[1];
+    }
+  }
+  if(!box)throw Error('Empty hierarchy source arc');
+  return box;
+}
+function mergeBounds(a,b){
+  if(!a)return [...b];
+  for(let i=0;i<4;i++){const v=cmp(rat(b[i]),rat(a[i]));if(i<2?v<0:v>0)a[i]=b[i];}
+  return a;
+}
+const positiveBox=b=>b&&cmp(rat(b[0]),rat(b[2]))<0&&cmp(rat(b[1]),rat(b[3]))<0;
+function scopeBounds(faceArcs,scope){
+  const days=new Set([scope.from]);for(const arc of faceArcs.values())for(const v of arc.variants){
+    if(overlaps(v,scope)){
+      days.add(max(v.from,scope.from));const following=dayShift(v.to,1);if(following&&following<=scope.to)days.add(following);
+    }
+  }
+  const sorted=[...days].sort(),result=[];
+  for(let i=0;i<sorted.length;i++){
+    const from=sorted[i],to=i+1<sorted.length?dayShift(sorted[i+1],-1):scope.to;
+    let box=null;
+    for(const a of faceArcs.values()){
+      const selected=a.variants.find(v=>v.from<=from&&from<=v.to);
+      const key=selected?JSON.stringify([selected.sourceSha256,selected.from,selected.to]):JSON.stringify([a.base,null,null]);
+      const bounds=a.bounds.get(key);if(bounds)box=mergeBounds(box,bounds);
+    }
+    if(positiveBox(box))result.push({...scope,from,to,bbox:box});
+  }
+  return result;
+}
+function initializeArcBounds(source,wanted){
+  const editions=source.arcEditions instanceof Map?source.arcEditions:new Map(source.arcEditions??[]);
+  const faceArcs=new Map();
+  for(const row of source.segments??[]){
+    const faces=[row.left,row.right].filter(f=>wanted.has(f));if(!faces.length)continue;
+    const e=editions.get(row.arcId);if(!e)throw Error('Missing hierarchy source arc edition');
+    const variants=disjoint((e.variants??[]).map(v=>({sourceSha256:v.sourceSha256,from:exactDay(v.from),to:exactDay(v.to)})),'arc edition '+row.arcId);
+    const from=row.from??null,to=row.to??null,variant=variants.find(v=>v.sourceSha256===row.sourceSha256&&v.from===from&&v.to===to);
+    if(!variant&&!(from===null&&to===null&&row.sourceSha256===e.base))throw Error('Unlisted hierarchy source arc edition');
+    const key=JSON.stringify([row.sourceSha256,from,to]),box=sourceBounds(row.points);
+    for(const f of faces){
+      const arcs=faceArcs.get(f)??new Map(),a=arcs.get(row.arcId)??{base:e.base,variants,bounds:new Map()};
+      a.bounds.set(key,mergeBounds(a.bounds.get(key),box));arcs.set(row.arcId,a);faceArcs.set(f,arcs);
+    }
+  }
+  return faceArcs;
+}
+/** Build only the geographic scopes that have recorded temporal authority.
+ * Native face histories use legacy runtime IDs; do not map them to a
+ * country lineage or a different regime. The compiler validates actual
+ * winding and terminal ownership independently of this bbox scope. */
+export function buildAnalyticHierarchy(index,source,{dateBound=analyticHierarchyDateBound}={}){
+  const read=validateBuiltinReadIndex(index),known=new Map(read.identities.map(r=>[r.id,r]));
+  if(!Array.isArray(source?.segments)||!(source.ownerHistories instanceof Map))throw Error('Verified band source required');
+  const lifetimes=groupRecords(read.records.lifetimes,dateBound,known,'lifetime');
+  const geometries=groupRecords(read.records.geometryBindings,dateBound,known,'geometry binding');
+  const parents=groupRecords(read.records.parentRelations,dateBound,known,'parent relation');
+  const presence=new Map();
+  for(const id of known.keys()){
+    const spans=[];
+    for(const a of lifetimes.get(id)??[])for(const b of geometries.get(id)??[]){
+      const p=intersection(a,b);if(p)spans.push({...p,geometryRef:cloneRef(b.geometryRef),bindingId:b.id,lifetimeId:a.id});
+    }
+    presence.set(id,disjoint(spans,'active geometry presence '+id));
+  }
+  const allRelations=new Map();
+  for(const [id,identity]of known){
+    const occupations=disjoint((identity.properties.metadata?.occupationHistory??[]).map(o=>{
+      if(!['wartime','postwar','transition'].includes(o.phase)||typeof o.sourceId!=='string'||!o.sourceId)throw Error('Invalid occupation evidence '+id);
+      if(o.territorialOwnerId!=null&&!known.has(o.territorialOwnerId)||o.occupierId!=null&&!known.has(o.occupierId))throw Error('Unknown occupation identity '+id);
+      return {...o,...interval(o,dateBound)};
+    }),'occupation evidence '+id);
+    const candidates=[];
+    for(const row of parents.get(id)??[]){
+      if(!['explicit','partition'].includes(row.coverageMode))throw Error('Unknown territorial coverage mode');
+      if(row.coverageMode!=='explicit'||!row.parentId||row.parentId===id)continue;
+      for(const part of subtract(row,occupations))candidates.push({...part,sourceId:row.id,presentation:'territorial-parent'});
+    }
+    for(const o of occupations){
+      // Postwar military administration without a known territorial owner
+      // does not authorize any overlap. The occupier is never the substitute.
+      if(o.phase==='postwar'||!o.territorialOwnerId||o.territorialOwnerId===id||o.territorialOwnerId===o.occupierId)continue;
+      candidates.push({objectRef:{domain:'territorial',id},parentId:o.territorialOwnerId,coverageMode:'explicit',from:o.from,to:o.to,
+        presentation:'occupation',occupationPhase:o.phase,occupierId:o.occupierId??null,sourceId:o.sourceId});
+    }
+    const allowed=[];
+    for(const r of disjoint(candidates,'effective hierarchy '+id))for(const c of presence.get(id)??[])for(const p of presence.get(r.parentId)??[]){
+      const t=intersection(r,c,p);if(!t)continue;
+      allowed.push({...t,id:r.sourceId+'@'+t.from+'..'+t.to,objectRef:{domain:'territorial',id},parentId:r.parentId,coverageMode:'explicit',
+        validFrom:t.from,validTo:t.to,presentation:r.presentation,sourceId:r.sourceId,
+        ...(r.presentation==='occupation'?{occupationPhase:r.occupationPhase,occupierId:r.occupierId}:{}),
+        childGeometryRef:c.geometryRef,parentGeometryRef:p.geometryRef,childBindingId:c.bindingId,parentBindingId:p.bindingId});
+    }
+    if(allowed.length)allRelations.set(id,disjoint(allowed,'bound hierarchy '+id));
+  }
+  const candidates=new Map(),wanted=new Set();
+  for(const [face,rows]of source.ownerHistories){
+    if(!Number.isSafeInteger(face)||face<=0||!Array.isArray(rows))throw Error('Invalid hierarchy source owner history');
+    const history=disjoint(rows.map(r=>{
+      if(!Array.isArray(r.ids)||r.ids.some(id=>!known.has(id)))throw Error('Unknown source owner ID');
+      const from=exactDay(r.from),to=exactDay(r.to??END);if(from>to)throw Error('Reversed source owner interval');
+      return {...r,from,to};
+    }),'native owner '+face);
+    for(const own of history){
+      const id=own.ids.at(-1);
+      for(const r of allRelations.get(id)??[]){
+        const t=intersection(own,r);if(!t)continue;
+        const parts=candidates.get(face)??[];
+        parts.push({...t,face,childId:id,parentId:r.parentId,relationId:r.id,childGeometryRef:r.childGeometryRef,parentGeometryRef:r.parentGeometryRef,
+          childBindingId:r.childBindingId,parentBindingId:r.parentBindingId});
+        candidates.set(face,parts);wanted.add(face);
+      }
+    }
+  }
+  const faceArcs=initializeArcBounds(source,wanted),scopes=[],usedRelations=new Set();
+  for(const [face,parts]of candidates){
+    const arcs=faceArcs.get(face);if(!arcs)continue;
+    for(const part of disjoint(parts,'face hierarchy '+face))for(const scope of scopeBounds(arcs,part)){
+      scopes.push(scope);usedRelations.add(scope.relationId);
+    }
+  }
+  const relations=[...allRelations.values()].flat().filter(r=>usedRelations.has(r.id)).sort((a,b)=>a.objectRef.id.localeCompare(b.objectRef.id)||a.from.localeCompare(b.from)||a.parentId.localeCompare(b.parentId));
+  scopes.sort((a,b)=>a.face-b.face||a.from.localeCompare(b.from)||a.parentId.localeCompare(b.parentId));
+  return {relations,scopes,owners:source.ownerHistories};
+}

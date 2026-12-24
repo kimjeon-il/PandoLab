@@ -48,3 +48,19 @@ test('browser reader merges exact scope and refuses corrupt bytes and oversized 
  await assert.rejects(()=>bad(-2,2),/transfer digest/);
  await assert.rejects(()=>createAnalyticBandReader(archive.manifest,{...options,sourceDigest:hash('wrong')}),/Untrusted/);
 });
+test('lazy exact roots compile only from admitted source archive and reject mismatched pins',async()=>{
+ const {createAnalyticBandCellLoader}=await import('../../../src/rendering/analytic-band-cell-loader.js');
+ const {queryCanonicalCell}=await import('../../../src/rendering/globe-analytic-compiler.js');
+ const source=fixture(),stored=new Map(),bounds=[];
+ for(let y=-90;y<90;y+=4)bounds.push([y,y+4]);
+ const archive=streamAnalyticBandArchive(source,bounds,(key,bytes)=>stored.set(key,bytes));
+ let fetches=0;
+ const loader=await createAnalyticBandCellLoader({manifest:archive.manifest,manifestSha256:archive.manifestSha256,sourceDigest:source.sourceDigest,day:'1949-01-01',getChunk:async key=>{fetches++;return Uint8Array.from(stored.get(key));},maxRoots:1});
+ const address={depth:-4,x:45,y:22},root=await loader.loadRoot(address),count=fetches;
+ assert.equal(queryCanonicalCell(root,[.25,.25]).kind,'face');
+ assert.equal(queryCanonicalCell(root,[.25,.25]).face,10);
+ assert.equal(await loader.loadCell(address,{expectedSha256:root.sha256}),root);
+ assert.equal(fetches,count);
+ await assert.rejects(()=>loader.loadCell(address,{expectedSha256:'a'.repeat(64)}),/digest mismatch/);
+ loader.clear();await assert.rejects(()=>loader.loadRoot(address),/disposed/);
+});

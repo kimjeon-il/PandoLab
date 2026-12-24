@@ -1,0 +1,67 @@
+import {createAnalyticBandReader} from './globe-analytic-band-reader.js';
+import {createCanonicalTileCompiler,verifyCanonicalCell} from './globe-analytic-compiler.js';
+import {tileBounds,num} from './globe-analytic-rational.js';
+import {buildAnalyticHierarchy} from './globe-analytic-hierarchy-source.js';
+
+const fail=m=>{throw Error('Analytic cell loader: '+m);};
+const key=a=>[a.depth,a.x,a.y].join('/');
+const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
+const dateOK=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
+
+// Source manifest digest must be supplied by admitted project metadata.
+// The loader derives cells only from verified source ranges and signed incidence.
+// No trust in arbitrary worker-returned content hashes or unrelated source revisions.
+export async function createAnalyticBandCellLoader({manifest,manifestSha256,sourceDigest,getChunk,day,readIndex,rootDepth=-4,options={},maxBands=3,maxRoots=128,maxRootBytes=64*1024*1024}={}){
+ if(!dateOK(day)||!Number.isSafeInteger(rootDepth)||rootDepth< -4||rootDepth>0||![maxBands,maxRoots,maxRootBytes].every(n=>Number.isSafeInteger(n)&&n>0))fail('invalid loader contract');
+ const readScope=await createAnalyticBandReader(manifest,{manifestSha256,sourceDigest,getChunk});
+ const bands=new Map(),roots=new Map(),pendingBands=new Map(),pendingRoots=new Map();let rootBytes=0,disposed=false;
+ function check(){if(disposed)throw new DOMException('Cell loader disposed','AbortError');}
+ function scopeFor(address){
+  const [,south,,north]=tileBounds(address).map(num);
+  const band=manifest.bands.find(b=>b.bounds[0]<=south&&north<=b.bounds[1]);
+  if(!band)fail('missing complete source band');
+  return band.bounds;
+ }
+ async function compilerFor(bounds,signal){
+  check();const k=JSON.stringify(bounds),old=bands.get(k);
+  if(old){bands.delete(k);bands.set(k,old);return old;}
+  if(pendingBands.has(k))return pendingBands.get(k);
+  const job=(async()=>{
+   const source=await readScope(...bounds,{signal});
+   if(!source.closedPlanarVerified)fail('uncertified source closure');
+   const hierarchy=readIndex?buildAnalyticHierarchy(readIndex,source):undefined;
+   const compiler=createCanonicalTileCompiler({...source,hierarchy},options);
+   check();while(bands.size>=maxBands){const [k,c]=bands.entries().next().value;c.releaseDate();bands.delete(k);}
+   bands.set(k,compiler);return compiler;
+  })().finally(()=>pendingBands.delete(k));
+  pendingBands.set(k,job);return job;
+ }
+ function cacheRoot(root){
+  const entries=new Map();
+  function visit(cell){if(!verifyCanonicalCell(cell))fail('generated cell digest mismatch');entries.set(key(cell.address),cell);for(const child of cell.children)visit(child);}
+  visit(root);const bytes=JSON.stringify(root).length*2,k=key(root.address);
+  if(bytes>maxRootBytes)return {root,entries,bytes};
+  while(roots.size&&(roots.size>=maxRoots||rootBytes+bytes>maxRootBytes)){const [old,v]=roots.entries().next().value;rootBytes-=v.bytes;roots.delete(old);}
+  const result={root,entries,bytes};roots.set(k,result);rootBytes+=bytes;return result;
+ }
+ async function rootRecord(a,{signal}={}){
+  check();if(a.depth!==rootDepth)fail('invalid root address');tileBounds(a);
+  const k=key(a),known=roots.get(k);
+  if(known){roots.delete(k);roots.set(k,known);return known;}
+  if(pendingRoots.has(k))return pendingRoots.get(k);
+  const job=(async()=>{
+   const c=await compilerFor(scopeFor(a),signal);signal?.throwIfAborted();check();
+   return cacheRoot(c.materialize(day,a));
+  })().finally(()=>pendingRoots.delete(k));
+  pendingRoots.set(k,job);return job;
+ }
+ async function loadRoot(a,o){return (await rootRecord(a,o)).root;}
+ async function loadCell(a,{expectedSha256,signal}={}){
+  if(!hex(expectedSha256)||a.depth<rootDepth||a.depth>20)fail('invalid child pin');
+  const distance=a.depth-rootDepth,scale=2**distance;
+  const root={depth:rootDepth,x:Math.floor(a.x/scale),y:Math.floor(a.y/scale)};
+  const record=await rootRecord(root,{signal});signal?.throwIfAborted();
+  const c=record.entries.get(key(a));if(!c||c.sha256!==expectedSha256)fail('derived child digest mismatch');return c;
+ }
+ return Object.freeze({loadRoot,loadCell,clear(){disposed=true;for(const c of bands.values())c.releaseDate();bands.clear();roots.clear();rootBytes=0;}});
+}

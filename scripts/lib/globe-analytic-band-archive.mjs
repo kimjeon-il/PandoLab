@@ -106,7 +106,7 @@ export function createStreamingAnalyticBandReader(manifest,expectedManifestSha25
  return function readScope(min,max){
   const out=createAnalyticScopeAssembler(manifest.sourceDigest,min,max,verified);
   for(const band of manifest.bands){
-   if(band.bounds[1]<min||band.bounds[0]>max)continue;
+   if(band.bounds[1]<=min||band.bounds[0]>=max)continue;
    for(const spec of band.chunks)out.push(readChunk(get,spec));
   }
   return out.finish();

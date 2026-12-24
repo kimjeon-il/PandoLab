@@ -49,12 +49,12 @@ function sampleResult(r){
 const sampleKey=s=>JSON.stringify([s.kind,s.face,s.faces,s.physical??null]);
 const isPromise=x=>x&&typeof x.then==='function';
 const yieldTask=()=>new Promise(resolve=>setTimeout(resolve,0));
-export function createAnalyticGlobeRaster({loadCell,rootHash,queryCanonicalCell,queryPhysicalSample=null,verifyCell=verifyCanonicalCell,rootDepth=-4,maxDepth=20,maxTiles=4096,maxCells=512,maxCacheBytes=32*1024*1024,maxPixels=1024*1024,rowsPerYield=8,yieldFrame=yieldTask}={}){
- if(![loadCell,rootHash,queryCanonicalCell,verifyCell,yieldFrame].every(x=>typeof x==='function')||queryPhysicalSample!==null&&typeof queryPhysicalSample!=='function'||!validDepth(rootDepth)||!validDepth(maxDepth)||maxDepth<rootDepth||![maxTiles,maxCells,maxCacheBytes,maxPixels,rowsPerYield].every(x=>Number.isSafeInteger(x)&&x>0))fail('invalid analytic raster configuration');
+export function createAnalyticGlobeRaster({loadCell,rootHash=null,loadRoot=null,queryCanonicalCell,queryPhysicalSample=null,verifyCell=verifyCanonicalCell,rootDepth=-4,maxDepth=20,maxTiles=4096,maxCells=512,maxCacheBytes=32*1024*1024,maxPixels=1024*1024,rowsPerYield=8,yieldFrame=yieldTask}={}){
+ if(![loadCell,queryCanonicalCell,verifyCell,yieldFrame].every(x=>typeof x==='function')||typeof rootHash!=='function'&&typeof loadRoot!=='function'||queryPhysicalSample!==null&&typeof queryPhysicalSample!=='function'||!validDepth(rootDepth)||!validDepth(maxDepth)||maxDepth<rootDepth||![maxTiles,maxCells,maxCacheBytes,maxPixels,rowsPerYield].every(x=>Number.isSafeInteger(x)&&x>0))fail('invalid analytic raster configuration');
  let accepted=null,generation=0,disposed=false,cachedBytes=0;
- const cache=new Map(),pending=new Map(),uniformSamples=new WeakMap(),lifetime=new AbortController();
+ const cache=new Map(),pending=new Map(),rootDigests=new Map(),uniformSamples=new WeakMap(),lifetime=new AbortController();
  const preparedFrames=new WeakSet();
- function clearCache(){cache.clear();cachedBytes=0;}
+ function clearCache(){cache.clear();rootDigests.clear();cachedBytes=0;}
  function assertLive(){if(disposed)throw new DOMException('Raster disposed','AbortError');}
  function request(a,expectedSha256){assertLive();if(!hash.test(expectedSha256??''))fail('missing verified tile digest '+key(a));
    const k=key(a)+':'+expectedSha256,prior=cache.get(k);if(prior){cache.delete(k);cache.set(k,prior);return prior.cell;}
@@ -86,7 +86,19 @@ export function createAnalyticGlobeRaster({loadCell,rootHash,queryCanonicalCell,
      }
      const cell=request(a,expected);return isPromise(cell)?cell.then(inspect):inspect(cell);
    }
-   const a=analyticTileAddress(p,rootDepth);return descend(a,rootHash(a));
+   const a=analyticTileAddress(p,rootDepth);
+   const known=rootHash?.(a)??rootDigests.get(key(a));
+   if(known)return descend(a,known);
+   // The trusted loader must compile from bytes verified to the pinned source
+   // manifest and scope (not accept arbitrary worker-returned self hashes).
+   // request() rechecks the canonical content hash even for derived roots.
+   if(!loadRoot)fail('missing verified root '+key(a));
+   return Promise.resolve(loadRoot(a,{signal:lifetime.signal})).then(cell=>{
+     signal?.throwIfAborted();
+     if(!sameAddress(a,cell?.address)||!hash.test(cell?.sha256??'')||!verifyCell(cell))fail('invalid derived root');
+     rootDigests.set(key(a),cell.sha256);
+     return descend(a,cell.sha256);
+   });
  }
  function acceptFrame(frame){
    if(disposed||!preparedFrames.has(frame)||frame.generation!==generation)return false;
