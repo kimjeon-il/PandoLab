@@ -2015,7 +2015,7 @@ test('Analytic staged world startup and date navigation',async({page},testInfo)=
   await expect.poll(async()=>{
    sample=await page.evaluate(()=>{const viewer=window.__PANDOLAB_VIEWER__,s=viewer?.rendererStats(),status=document.querySelector('#viewerStatus');return{initial:!!viewer?.initialMapPresented(),analytic:s?.analytic,ready:s?.mapReady,legacy:s?.legacyCountryMeshes,rev:s?.displayedRevision??0,pending:s?.temporalPresentationPending,failed:s?.temporalPresentationFailed,error:s?.errorMessage,status:status?.textContent,month:viewer?.documentState()?.timelineCursor,visible:viewer?.visibleTerritorialCount(),acceptedCamera:document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoDrawCamera,asset:globalThis.PANDOLAB_BUILD_META?.sourceCommit,data:globalThis.PANDOLAB_BUILD_META?.dataCommit};});
    const key=JSON.stringify(sample),now=performance.now();if(key!==previous||now-lastLogAt>10000){console.log('[analytic-stage]',stage,Math.round(now-started),key);previous=key;lastLogAt=now;}
-   if(errors.length||sample.failed)throw Error(JSON.stringify({sample,errors,requests}));
+   if(errors.length||sample.failed||sample.error)throw Error(JSON.stringify({sample,errors,requests}));
    return sample.initial&&sample.analytic===true&&sample.ready&&sample.legacy===0&&sample.rev>after&&!sample.pending&&sample.visible>0&&(month===null||sample.month===month)&&(expectedZoom===null||sample.acceptedCamera?.zoom===expectedZoom);
   },{timeout:90000,message:'Actual analytic stage '+stage+' not ready'}).toBe(true);
   await testInfo.attach(stage,{body:await page.screenshot(),contentType:'image/png'});

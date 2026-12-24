@@ -30,3 +30,14 @@ test('physical worker returns aligned source samples and exact pick, palette ind
  assert.equal(Object.values(s.palette({zoom:8}).lake)[0].active,false);
  s.dispose();await assert.rejects(()=>s.pick({coordinate:[.5,.5]}),/disposed/);
 });
+
+test('physical reader reuses verified immutable rows across adjacent source scopes',async()=>{
+ const catalog=createAnalyticPhysicalCatalog([{role:'land',id:'land',geometry:{type:'Polygon',coordinates:[[[0,0],[1,0],[1,8],[0,8],[0,0]]]}}]);
+ const stored=new Map(),built=await prepareAnalyticPhysicalBandArchive({source:catalog,physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},from:'1949-01-01',to:'1949-01-02',put:(id,b)=>stored.set(id,b)});
+ let reads=0;const read=createPhysicalBandReader(built.manifest,built.manifestSha256,async spec=>{reads++;return gunzipSync(stored.get(spec.sha256))});
+ const a=await read.readScope('1949-01-01','land',0,4),first=reads;
+ assert.ok(first>0);
+ const b=await read.readScope('1949-01-01','land',.25,4.25);assert.equal(reads,first);
+ const c=await read.readScope('1949-01-01','land',0,4);assert.deepEqual(a,c);
+ assert.ok(b.segments.length);
+});

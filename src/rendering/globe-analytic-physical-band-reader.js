@@ -8,9 +8,13 @@ const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const validDay=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&d>=MIN&&d<=MAX&&Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
 const next=d=>{const a=new Date(d+'T00:00:00Z');a.setUTCDate(a.getUTCDate()+1);return a.toISOString().slice(0,10)};
 const decode=new TextDecoder('utf-8',{fatal:true});
+const compare=(a,b)=>typeof a==='number'&&typeof b==='number'?Math.sign(a-b):cmp(rat(a),rat(b));
+const intersects=(points,min,max)=>{for(let i=1;i<points.length;i++){const a=points[i-1][1],b=points[i][1];if(!(compare(a,min)<0&&compare(b,min)<0||compare(a,max)>0&&compare(b,max)>0))return true;}return false;};
+const bytesSha=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+
 // readVerifiedChunk(spec) authenticates compressedBytes/sha256 and bounds decoded size.
-export function createPhysicalBandReader(manifest,expectedManifestSha256,readVerifiedChunk){
- if(hash(manifest)!==expectedManifestSha256||manifest.schemaVersion!==1||manifest.format!==FORMAT||typeof readVerifiedChunk!=='function')fail('untrusted manifest');
+export function createPhysicalBandReader(manifest,expectedManifestSha256,readVerifiedChunk,{maxRowCacheBytes=6*1024*1024}={}){
+ if(hash(manifest)!==expectedManifestSha256||manifest.schemaVersion!==1||manifest.format!==FORMAT||typeof readVerifiedChunk!=='function'||!Number.isSafeInteger(maxRowCacheBytes)||maxRowCacheBytes<0)fail('untrusted manifest');
  const frames=manifest.frames;
  if(!Array.isArray(frames)||!frames.length||frames[0].from!==manifest.from||frames.at(-1).to!==manifest.to||frames.some((f,i)=>!validDay(f.from)||!validDay(f.to)||f.from>f.to||i&&next(frames[i-1].to)!==f.from))fail('invalid frame calendar');
  const geometry=new Map(),palette=new Map();
@@ -33,18 +37,33 @@ export function createPhysicalBandReader(manifest,expectedManifestSha256,readVer
   const f=at(day),hidden=new Set(f.hiddenLakeFaces),lake=palette.get(f.palette.lake);
   return {day,geometry:{...f.geometry},palette:{land:palette.get(f.palette.land),water:palette.get(f.palette.water),lake:Object.fromEntries(Object.entries(lake).map(([id,q])=>[id,{...q,active:lakesVisible&&!hidden.has(+id)&&q.minZoom<=zoom}]))}};
  }
+ // Adjacent 4-degree display requests share 5-degree archive rows. Cache
+ // only verified immutable decoded rows under their exact manifest receipt.
+ const chunkRows=new Map();let rowBytes=0;
+ async function verifiedRows(spec,signal){
+   const key=JSON.stringify([spec.sha256,spec.contentSha256,spec.decodedBytes,spec.compressedBytes,spec.rowCount]),old=chunkRows.get(key);
+   if(old){chunkRows.delete(key);chunkRows.set(key,old);return old.rows;}
+   const bytes=await readVerifiedChunk(spec,{signal});if(bytes.byteLength!==spec.decodedBytes||await bytesSha(bytes)!==spec.contentSha256)fail('raw chunk integrity');
+   const rows=JSON.parse(decode.decode(bytes));if(!Array.isArray(rows)||rows.length!==spec.rowCount)fail('row count mismatch');
+   for(const row of rows){
+     const [id,left,right,sourceSha256,points]=row;if(!Number.isSafeInteger(id)||id<=0||!Array.isArray(points)||points.length<2||!hex(sourceSha256)||hash(points)!==sourceSha256||[left,right].filter(Boolean).length!==1)fail('invalid exact raw run');
+     for(const p of points)Object.freeze(p);Object.freeze(points);Object.freeze(row);
+   }
+   Object.freeze(rows);signal?.throwIfAborted();while(chunkRows.size&&rowBytes+spec.decodedBytes>maxRowCacheBytes){const [k,v]=chunkRows.entries().next().value;chunkRows.delete(k);rowBytes-=v.bytes;}
+   if(spec.decodedBytes<=maxRowCacheBytes){chunkRows.set(key,{rows,bytes:spec.decodedBytes});rowBytes+=spec.decodedBytes;}
+   return rows;
+ }
  async function readScope(day,role,min,max,{signal}={}){
   if(!Object.hasOwn(PHYS,role)||!Number.isFinite(min)||!Number.isFinite(max)||min>=max||min< -90||max>90)fail('bad scope');
   const f=at(day),g=geometry.get(f.geometry[role]),seen=new Map(),specs=new Map(),faces=new Set();
   for(const b of g.bands)if(b.bounds[1]>min&&b.bounds[0]<max)for(const spec of b.chunks)specs.set(spec.sha256,spec);
   for(const spec of specs.values()){
    signal?.throwIfAborted();
-   const bytes=await readVerifiedChunk(spec,{signal}),text=decode.decode(bytes);if(bytes.byteLength!==spec.decodedBytes||sha256String(text)!==spec.contentSha256)fail('raw chunk integrity');
-   const rows=JSON.parse(text);if(!Array.isArray(rows)||rows.length!==spec.rowCount)fail('row count mismatch');
+   const rows=await verifiedRows(spec,signal);
    for(const row of rows){
-    const [id,left,right,sourceSha256,points]=row;if(!Number.isSafeInteger(id)||id<=0||!Array.isArray(points)||points.length<2||!hex(sourceSha256)||hash(points)!==sourceSha256||[left,right].filter(Boolean).length!==1||!g.ids.has(left||right))fail('invalid exact raw run');
+    const [id,left,right,sourceSha256,points]=row;if(!g.ids.has(left||right))fail('invalid exact raw run');
     if(seen.has(id)){if(JSON.stringify(seen.get(id))!==JSON.stringify(row))fail('conflicting shared run');continue;}
-    if(!points.slice(1).some((p,i)=>{const a=cmp(rat(points[i][1]),rat(min)),b=cmp(rat(p[1]),rat(min)),c=cmp(rat(points[i][1]),rat(max)),d=cmp(rat(p[1]),rat(max));return !(a<0&&b<0||c>0&&d>0)}))continue;
+    if(!intersects(points,min,max))continue;
     seen.set(id,row);faces.add(left||right);
    }
   }

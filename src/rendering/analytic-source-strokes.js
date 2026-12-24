@@ -44,8 +44,21 @@ export async function rasterizeAnalyticSourceStrokes({camera,day,width,height,vi
   if(Math.max(da,db,dm)+eyeLength*angular*.25<0)return;
   const pa=da>=0?camera.projectVisibleCoordinate(a,{allowOutsideViewport:true}):null,pb=db>=0?camera.projectVisibleCoordinate(b,{allowOutsideViewport:true}):null,pm=dm>=0?camera.projectVisibleCoordinate(m,{allowOutsideViewport:true}):null;
   if(pa&&pb&&pm&&angular<=.02&&distance(pm,pa,pb)<=.125/Math.max(sx,sy)){draw(pa,pb,style);return;}
-  if(depth>=28){if(pa&&pb){draw(pa,pb,style);return;}if(pa&&pm){draw(pa,pm,style);return;}if(pm&&pb){draw(pm,pb,style);return;}if(Math.max(da,db,dm)<0)return; // interval < 0.002m for native 180° segment; no drawable chord
-   fail('unresolved horizon interval');}
+  if(depth>=28){
+   // A real coast can cross the tangent exactly between two adjacent
+   // representable points. Do not fail the whole frame merely because the
+   // last drawable subinterval has only one visible sample. Bound the
+   // projected motion using the ray depth and transverse numerator; a
+   // singleton is admitted only within the existing fractional-pixel error.
+   const ray=va.map((v,i)=>v-eye[i]),depthMin=dot(ray,camera.frame.forward)-angular;
+   const transverse=Math.hypot(dot(ray,camera.frame.right),dot(ray,camera.frame.up))+angular;
+   const extent=depthMin>0?camera.frame.focal*angular*(1/depthMin+transverse/(depthMin*depthMin))*Math.max(sx,sy):Infinity;
+   if(extent<=.125){const visible=[pa,pm,pb].filter(Boolean);if(visible.length)draw(visible[0],visible.at(-1),style);return;}
+   if(depth>=48||a.every((v,i)=>v===m[i])||b.every((v,i)=>v===m[i])){
+    if(Math.max(da,db,dm)<0)return;
+    fail('unresolved horizon interval');
+   }
+  }
   project(a,m,style,depth+1);project(m,b,style,depth+1);
  }
  function line(a,b,style){if(!style||style.width<=0||style.alpha<=0)return;for(let k=-1;k<=1;k++){const q=cutRange(a,b,west+360*k,south,east+360*k,north);if(q){project(...q,style);break;}}}

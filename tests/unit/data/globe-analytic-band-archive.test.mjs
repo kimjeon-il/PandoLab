@@ -104,3 +104,14 @@ test('dated browser scope retains exact selected geometry without assembling ina
   assert.throws(()=>c.materialize(day==='1949-01-01'?'1950-01-01':'1949-01-01',address),/projected.*date/);
  }
 });
+
+test('dated display and source stroke reuse the verified active band within bounded cache',async()=>{
+ const {createAnalyticBandCellLoader}=await import('../../../src/rendering/analytic-band-cell-loader.js');
+ const s=fixture(),stored=new Map(),bounds=Array.from({length:45},(_,i)=>[-90+i*4,-86+i*4]),a=streamAnalyticBandArchive(s,bounds,(k,b)=>stored.set(k,b));let reads=0;
+ const loader=await createAnalyticBandCellLoader({manifest:a.manifest,manifestSha256:a.manifestSha256,sourceDigest:s.sourceDigest,day:'1949-01-01',getChunk:async k=>{reads++;return stored.get(k)},maxBands:1});
+ const port=loader.portForDepth(-4),addr={depth:-4,x:45,y:22},sampler=await port.loadDisplaySampler(addr);
+ assert.equal(sampler([.5,.5]).face,10);const first=reads;assert.ok(first);
+ await port.loadDisplaySampler({depth:-4,x:45,y:23});const afterSecond=reads;
+ await loader.readStrokeScope(-2,2);assert.equal(reads,afterSecond);
+ loader.clear();
+});

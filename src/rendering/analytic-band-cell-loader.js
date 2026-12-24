@@ -20,10 +20,10 @@ const dateOK=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFin
 // Source manifest digest must be supplied by admitted project metadata.
 // The loader derives cells only from verified source ranges and signed incidence.
 // No trust in arbitrary worker-returned content hashes or unrelated source revisions.
-export async function createAnalyticBandCellLoader({manifest,manifestSha256,sourceDigest,getChunk,day,readIndex,rootDepth=-4,options={},maxBands=3,maxRoots=128,maxRootBytes=64*1024*1024}={}){
- if(!dateOK(day)||!Number.isSafeInteger(rootDepth)||rootDepth< -4||rootDepth>0||![maxBands,maxRoots,maxRootBytes].every(n=>Number.isSafeInteger(n)&&n>0))fail('invalid loader contract');
+export async function createAnalyticBandCellLoader({manifest,manifestSha256,sourceDigest,getChunk,day,readIndex,rootDepth=-4,options={},maxBands=3,maxRoots=128,maxRootBytes=64*1024*1024,maxActiveScopeBytes=32*1024*1024,maxActiveScopes=45}={}){
+ if(!dateOK(day)||!Number.isSafeInteger(rootDepth)||rootDepth< -4||rootDepth>0||![maxBands,maxRoots,maxRootBytes,maxActiveScopeBytes,maxActiveScopes].every(n=>Number.isSafeInteger(n)&&n>0))fail('invalid loader contract');
  const readScope=await createAnalyticBandReader(manifest,{manifestSha256,sourceDigest,getChunk});
- const bands=new Map(),roots=new Map(),pendingBands=new Map(),pendingRoots=new Map(),ownerChains=new Map(),lifetime=new AbortController();let rootBytes=0,disposed=false;
+ const bands=new Map(),roots=new Map(),pendingBands=new Map(),pendingRoots=new Map(),ownerChains=new Map(),activeScopes=new Map(),pendingScopes=new Map(),lifetime=new AbortController();let rootBytes=0,scopeBytes=0,disposed=false;
  function check(){if(disposed)throw new DOMException('Cell loader disposed','AbortError');}
  function scopeFor(address){
   const [,south,,north]=tileBounds(address).map(num);
@@ -31,12 +31,23 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
   if(!band)fail('missing complete source band');
   return band.bounds;
  }
+ // Keep bounded active source ranges, not every historical edition. Both
+ // fills and strokes can consume the same authenticated date-local geometry.
+ function scopeSize(source){let bytes=512+source.ownerHistories.size*128+source.arcEditions.size*256;for(const run of source.segments){bytes+=256+run.points.length*64;for(const p of run.points)for(const v of p)if(typeof v==='string')bytes+=v.length*2;}return bytes;}
+ async function activeScope(bounds,{signal}={}){
+   check();signal?.throwIfAborted();const k=JSON.stringify(bounds),old=activeScopes.get(k);
+   if(old){activeScopes.delete(k);activeScopes.set(k,old);return old.source;}
+   if(pendingScopes.has(k))return waitFor(pendingScopes.get(k),signal);
+   const job=(async()=>{const source=await readScope(...bounds,{signal:lifetime.signal,projectedDay:day});check();
+     const bytes=scopeSize(source);if(bytes<=maxActiveScopeBytes){while(activeScopes.size&&(activeScopes.size>=maxActiveScopes||scopeBytes+bytes>maxActiveScopeBytes)){const [key,v]=activeScopes.entries().next().value;activeScopes.delete(key);scopeBytes-=v.bytes;}activeScopes.set(k,{source,bytes});scopeBytes+=bytes;}return source;
+   })().finally(()=>pendingScopes.delete(k));pendingScopes.set(k,job);return waitFor(job,signal);
+ }
  async function bandRecordFor(bounds){
   check();const k=JSON.stringify(bounds),old=bands.get(k);
   if(old){bands.delete(k);bands.set(k,old);return old;}
   if(pendingBands.has(k))return pendingBands.get(k);
   const job=(async()=>{
-   const source=await readScope(...bounds,{signal:lifetime.signal,projectedDay:day});
+   const source=await activeScope(bounds,{signal:lifetime.signal});
    if(!source.closedPlanarVerified)fail('uncertified source closure');
    for(const [face,rows] of source.ownerHistories){
     const active=rows.find(r=>r.from<=day&&day<=r.to)?.ids??[];
@@ -85,5 +96,5 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
    const c=await compilerFor(scopeFor(a));check();signal?.throwIfAborted();return c.displaySampler(day);
  }
  function portForDepth(depth){if(!validRootDepth(depth))fail('invalid source depth');return Object.freeze({loadRoot:(a,o)=>loadRoot(a,o,depth),loadCell:(a,o)=>loadCell(a,o,depth),loadDisplaySampler:(a,o)=>loadDisplaySampler(a,o,depth)});}
- return Object.freeze({loadRoot:(a,o)=>loadRoot(a,o),loadCell:(a,o)=>loadCell(a,o),portForDepth,ensureOwnerScope,readStrokeScope:(min,max,{signal}={})=>readScope(min,max,{signal,projectedDay:day}),ownerIds(face){return ownerChains.get(face)??[];},clear(){disposed=true;lifetime.abort();for(const c of bands.values())c.compiler?.releaseDate();bands.clear();roots.clear();ownerChains.clear();rootBytes=0;}});
+ return Object.freeze({loadRoot:(a,o)=>loadRoot(a,o),loadCell:(a,o)=>loadCell(a,o),portForDepth,ensureOwnerScope,readStrokeScope:(min,max,{signal}={})=>activeScope([min,max],{signal}),ownerIds(face){return ownerChains.get(face)??[];},clear(){disposed=true;lifetime.abort();for(const c of bands.values())c.compiler?.releaseDate();bands.clear();roots.clear();ownerChains.clear();activeScopes.clear();pendingScopes.clear();rootBytes=0;scopeBytes=0;}});
 }
