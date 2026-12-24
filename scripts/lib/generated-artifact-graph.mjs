@@ -123,7 +123,9 @@ export function artifactGraph(root,{archive=null,readGeneratedJson=p=>archive&&p
       const seed=present('assets/data/world/build-input.json')?readGeneratedJson('assets/data/world/build-input.json'):null;
       const current=readGeneratedJson('assets/data/world/current.json');
       if(!seed&&current?.schema!=='pandolab-world-bundle')throw Error('Missing pinned world output for source-free planning');
-      if(f.resolve==='shared-boundaries') {
+      if(f.resolve==='world-mesh'&&current.derivation?.meshless===true){
+        f.manual=true;f.allowEmptyOutputs=true;f.generate=[];f.validate=[];f.blockedReason='Retired map meshes are not regenerated';
+      }else if(f.resolve==='shared-boundaries') {
         const path=canonicalSharedBoundaryPath(seed?seed.sharedBoundaries:current?.compatibility?.sharedBoundaries);
         if(path)f.outputs.push('assets/data/'+path);
         else {
@@ -131,6 +133,7 @@ export function artifactGraph(root,{archive=null,readGeneratedJson=p=>archive&&p
           f.allowEmptyOutputs=true;
         }
       }else if(f.resolve==='world-bundle'){
+        if(current.derivation?.meshless===true){f.manual=true;f.generate=[];f.validate=[];f.blockedReason='Retired mesh-dependent world generator';}
         f.outputs.push(...WORLD_ROLES.map(role=>current.assets[role]).filter(Boolean).map(asset=>'assets/data/'+asset.url));
       }else if(seed){
         const manifest='assets/data/'+seed.legacyPreviewManifest;
@@ -139,6 +142,7 @@ export function artifactGraph(root,{archive=null,readGeneratedJson=p=>archive&&p
           f.outputs.push('assets/data/'+legacy.assets.canonicalMesh.url);
           f.layout={canonicalMesh:legacy.assets.canonicalMesh.url};
         }else if(f.resolve==='world-country-packet'){
+          if(current.derivation?.meshless===true){f.manual=true;f.generate=[];f.validate=[];f.blockedReason='Retired mesh-dependent world packet generator';}
           f.outputs.push(manifest,...['canonicalCountryPacket'].map(k=>'assets/data/'+legacy.assets[k].url));
           f.inputs.push('assets/data/'+legacy.assets.labelAnchors.url);
           f.layout={manifest,assets:Object.fromEntries(Object.entries(legacy.assets).filter(([role])=>['canonicalCountryPacket','canonicalMesh','labelAnchors'].includes(role)).map(([k,v])=>[k,v.url]))};
@@ -156,6 +160,9 @@ export function artifactGraph(root,{archive=null,readGeneratedJson=p=>archive&&p
           f.layout={assets:Object.fromEntries(roles.map(k=>[k,current.assets[k].url]))};
         }
       }
+    }
+    if(f.id==='prepared-mesh'&&present('assets/data/prepared-polygons/generated/v2/manifest.json')&&readGeneratedJson('assets/data/prepared-polygons/generated/v2/manifest.json').retired===true){
+      f.manual=true;f.outputs=[];f.allowEmptyOutputs=true;f.generate=[];f.validate=[];f.blockedReason='Retired map meshes are not regenerated';
     }
     if(f.resolve==='hydro') {
       // Read the project-selected catalog. A stale versioned path must never

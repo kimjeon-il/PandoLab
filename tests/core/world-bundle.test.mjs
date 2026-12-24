@@ -101,6 +101,12 @@ test('published world keeps immutable assets and verifies a shared boundary when
   assert.throws(verify, /세계지도 canonical 공유 국경선 경로|Unsafe world asset path/);
 
   delete catalog.compatibility;
+  const meshless=structuredClone(catalog);
+  meshless.derivation.meshless=true;
+  delete meshless.assets.canonicalMesh;
+  assert.ok(validateWorldBundle(meshless).assets.canonicalCountryPacket);
+  assert.equal(validateWorldBundle(meshless).assets.canonicalMesh,undefined);
+  assert.throws(()=>validateWorldBundle({...meshless,assets:{...meshless.assets,canonicalMesh:catalog.assets.canonicalMesh}}),/Retired world mesh/);
   publish();
   write(catalog.assets.canonicalMesh.url, Buffer.from('corrupt'));
   assert.throws(verify, /Published world asset integrity mismatch: canonicalMesh/);

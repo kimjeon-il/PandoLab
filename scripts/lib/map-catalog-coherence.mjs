@@ -22,10 +22,11 @@ export function validateMapCatalogCoherence(project,metadata,sha256ForPath){
  if(mesh?.schema!=='pandolab-prepared-polygon-meshes'||mesh.schemaVersion!==2||
    !record(mesh.meshes)||!record(mesh.inputHashes))
    invalid('unsupported prepared mesh index');
+ if(mesh.retired===true&&Object.keys(mesh.meshes).length)invalid('retired prepared meshes must be empty');
  // Prepared polygon meshes are an optional acceleration cache. A pinned
  // previous release remains byte-integrity checked but cannot be admitted
  // against a different territory/land source; the C++ renderer recomputes.
- const preparedMeshesCurrent=mesh.algorithmVersion===MESH_ALGORITHM_REVISION&&['territorial','physicalLand'].every(role=>{
+ const preparedMeshesCurrent=mesh.retired!==true&&mesh.algorithmVersion===MESH_ALGORITHM_REVISION&&['territorial','physicalLand'].every(role=>{
    const catalog=path(role),expected=mesh.inputHashes[catalog];
    return sha(expected)&&sha256ForPath(catalog)===expected;
  });

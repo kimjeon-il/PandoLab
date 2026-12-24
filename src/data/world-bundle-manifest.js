@@ -79,7 +79,11 @@ export function validateWorldBundle(bundle) {
   }
   if(scopedRetirement&&(bundle.assets?.preparedCountryScene||Object.keys(bundle.compatibility?.sharedBoundaries||{}).length))throw new Error('Scoped retirement caches must be detached');
   const assets = {};
+  const meshless=bundle.derivation?.meshless===true;
+  if(meshless&&(bundle.assets?.canonicalMesh||bundle.assets?.previewMesh))
+    throw new Error('Retired world mesh must not be referenced');
   for (const [role, [name, ext, encoding]] of Object.entries(ROLES)) {
+    if(meshless&&role==='canonicalMesh')continue;
     const asset = bundle.assets?.[role];
     if (!asset || !HEX_256.test(asset.sha256)
       || asset.url !== `world/objects/${name}-sha256-${asset.sha256}${ext}`
