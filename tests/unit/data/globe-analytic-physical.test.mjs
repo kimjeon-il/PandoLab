@@ -78,3 +78,18 @@ test('unchanged physical ring IDs and roots survive insertion of unrelated remot
  const dup=createAnalyticPhysicalCatalog([land({type:'MultiPolygon',coordinates:[r1,r1]})]).frame('1914-01-01');
  assert.notEqual(dup.layers.land.arcs[0].id,dup.layers.land.arcs[1].id);
 });
+test('same-ring remote edge modification reuses untouched root and exact source vertices',()=>{
+ const a=[[-2,-10],[2,-10],[2,-5],[2,0],[2,5],[2,10],[-2,10],[-2,5],[-2,0],[-2,-5],[-2,-10]],b=a.map(([x,y])=>[x,y===-10?-11:y]);
+ const x=createAnalyticPhysicalCatalog([land(poly(a))]).frame('1914-01-01');
+ const y=createAnalyticPhysicalCatalog([land(poly(b))]).frame('1914-01-01');
+ const address=at(.1,8.1);
+ assert.equal(physicalRootKey(x,'land',address),physicalRootKey(y,'land',address));
+ for(const [f,raw] of [[x,a],[y,b]]){
+  const runs=f.layers.land.arcs;
+  assert.ok(runs.length>1);
+  assert.deepEqual(runs.flatMap((r,i)=>i?r.points.slice(1):r.points),raw);
+  assert.deepEqual(runs.map(r=>r.sourceOffset),runs.map((_,i)=>runs.slice(0,i).reduce((n,r)=>n+r.points.length-1,0)));
+  assert.equal(new Set(runs.map(r=>r.sourceRingSha256)).size,1);
+  const c=createCanonicalTileCompiler(f.layers.land);assert.equal(c.query(c.materialize(f.day,address),[.1,8.1]).kind,'face');assert.ok(c.query(c.materialize(f.day,address),[.1,8.1]).face);
+ }
+});

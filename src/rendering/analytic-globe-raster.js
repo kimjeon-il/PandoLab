@@ -111,8 +111,30 @@ export function createAnalyticGlobeRaster({loadCell,rootHash=null,loadRoot=null,
      // Load only cells hit by actual screen samples; the conservative demand
      // list is returned for an external prioritized scheduler if desired.
      const slots=new Uint32Array(width*height),samples=[outside],table=new Map([[sampleKey(outside),0]]),sampleSlots=new WeakMap([[outside,0]]);
-     for(let y=0;y<height;y++){for(let x=0;x<width;x++){check();const p=camera.screenToGeo([(x+.5)*viewportWidth/width,(y+.5)*viewportHeight/height]);if(!p)continue;const value=query(p,{signal}),r=isPromise(value)?await value:value;check();let slot=sampleSlots.get(r);if(slot===undefined){const k=sampleKey(r);slot=table.get(k);if(slot===undefined){slot=samples.length;table.set(k,slot);samples.push(r);}sampleSlots.set(r,slot);}slots[y*width+x]=slot;}
-       if((y+1)%rowsPerYield===0){await yieldFrame();check();}}
+     // Group inverse-projected screen samples by source latitude/root. A
+     // curved globe scanline can alternate among many bands; sampling in
+     // screen order repeatedly evicted and rebuilt the exact source index.
+     // Fixed-size typed arrays bound temporary memory independently of geometry.
+     const lon=new Float64Array(width*height),lat=new Float64Array(width*height),next=new Int32Array(width*height),groups=new Map();
+     for(let y=0;y<height;y++){
+       for(let x=0;x<width;x++){
+         check();const p=camera.screenToGeo([(x+.5)*viewportWidth/width,(y+.5)*viewportHeight/height]);if(!p)continue;
+         const i=y*width+x,a=analyticTileAddress(p,rootDepth),k=key(a);let g=groups.get(k);
+         if(!g){g={a,first:-1,last:-1};groups.set(k,g);}
+         lon[i]=p[0];lat[i]=p[1];next[i]=-1;if(g.first<0)g.first=i;else next[g.last]=i;g.last=i;
+       }
+       if((y+1)%rowsPerYield===0){await yieldFrame();check();}
+     }
+     if(groups.size>maxTiles)fail('actual viewport tile budget exceeded');
+     let sinceYield=0;
+     for(const g of [...groups.values()].sort((a,b)=>a.a.y-b.a.y||a.a.x-b.a.x)){
+       for(let i=g.first;i>=0;i=next[i]){
+         check();const value=query([lon[i],lat[i]],{signal}),r=isPromise(value)?await value:value;check();
+         let slot=sampleSlots.get(r);
+         if(slot===undefined){const k=sampleKey(r);slot=table.get(k);if(slot===undefined){slot=samples.length;table.set(k,slot);samples.push(r);}sampleSlots.set(r,slot);}
+         slots[i]=slot;if(++sinceYield>=width*rowsPerYield){sinceYield=0;await yieldFrame();check();}
+       }
+     }
      check();const frame=Object.freeze({status:'ready',camera,width,height,viewportWidth,viewportHeight,demand,slots,samples:Object.freeze(samples),generation:token});
      preparedFrames.add(frame);if(commit)acceptFrame(frame);return frame;
    }catch(e){if(e?.name==='AbortError'||token!==generation||!isCurrent())return{status:'superseded'};return{status:'held',reason:e.message};}

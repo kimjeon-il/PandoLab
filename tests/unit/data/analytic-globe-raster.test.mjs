@@ -61,3 +61,9 @@ test('actual canonical cell digest verified before accepting branch or leaf',asy
  const invalid=await runtime.prepareViewport(view,{width:1,height:1,viewportWidth:1,viewportHeight:1});
  assert.equal(invalid.status,'held');assert.equal(runtime.acceptedFrame(),frame);
 });
+test('viewport samples grouped by source latitude avoid repeated band cache churn',async()=>{
+ const calls=[],runtime=api.createAnalyticGlobeRaster({verifyCell:()=>true,rootHash:()=>sha,loadCell:async a=>{calls.push(key(a));return {address:a,schemaVersion:1,sha256:sha,payload:{kind:'uniform'}};},queryCanonicalCell:c=>({kind:'face',face:c.address.y+1,faces:[c.address.y+1]}),maxCells:1,rowsPerYield:1});
+ const view={geographicBounds:()=>[0,-3,1,7],screenToGeo:([x])=>[.5,Math.floor(x)%2?6:-2]};
+ const frame=await runtime.prepareViewport(view,{width:6,height:1});
+ assert.equal(frame.status,'ready');assert.equal(calls.length,2);assert.deepEqual([...frame.slots].map(i=>frame.samples[i].face),[23,25,23,25,23,25]);
+});

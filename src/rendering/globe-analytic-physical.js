@@ -3,7 +3,7 @@ import {rat, rational, point, cmp, add, sub, mul, fmt, same, zero, tileBounds} f
 
 const ROLES=Object.freeze(['land','water','lake']);
 const MIN_DAY='0001-01-01',MAX_DAY='9999-12-31';
-const FORMAT='pando-analytic-physical-source-v2';
+const FORMAT='pando-analytic-physical-source-v3';
 const fail=message=>{throw Error('Analytic physical source: '+message);};
 const sha=value=>sha256String(JSON.stringify(value));
 const rootLatitudeDependencies=new WeakMap();
@@ -45,6 +45,33 @@ function analyzeRing(input,index,where) {
   return {points:pointsRaw,sourceSha256:sha(pointsRaw),interiorLeft:(sign>0)===(index===0),
     latitude:Object.freeze([fmt(minY),fmt(maxY)])};
 }
+// Long/spanning source rings partition only at existing raw vertices.
+const latitudeCmp=(a,b)=>typeof a==='number'&&typeof b==='number'?Math.sign(a-b):cmp(rat(a),rat(b));
+function latitudeBin(value,lower){
+ let lo=0,hi=36;
+ while(lo<hi){const mid=(lo+hi)>>>1,c=latitudeCmp(value,-90+5*mid);if(c>0||!lower&&c===0)lo=mid+1;else hi=mid;}
+ return Math.max(0,Math.min(35,lo-1));
+}
+function sourceRingRuns(ring){
+ const p=ring.points;
+ if(p.length<=1025&&cmp(sub(rat(ring.latitude[1]),rat(ring.latitude[0])),rational(5n))<=0)return[{...ring,sourceOffset:0,sourceRingSha256:ring.sourceSha256}];
+ const out=[];let start=0,prior=null,prevBins=[latitudeBin(p[0][1],true),latitudeBin(p[0][1],false)];
+ function flush(end){
+  if(end<=start)return;
+  const points=Object.freeze(p.slice(start,end+1));let min=points[0][1],max=min;
+  for(const q of points){if(latitudeCmp(q[1],min)<0)min=q[1];if(latitudeCmp(q[1],max)>0)max=q[1];}
+  out.push({points,sourceSha256:sha(points),latitude:Object.freeze([fmt(rat(min)),fmt(rat(max))]),sourceOffset:start,sourceRingSha256:ring.sourceSha256,interiorLeft:ring.interiorLeft});start=end;
+ }
+ for(let i=1;i<p.length;i++){
+  const bins=[latitudeBin(p[i][1],true),latitudeBin(p[i][1],false)],span=Math.min(prevBins[0],bins[0])+':'+Math.max(prevBins[1],bins[1]);
+  if(prior!==null&&(span!==prior||i-1-start>=1024))flush(i-1);
+  prior=span;prevBins=bins;
+ }
+ flush(p.length-1);
+ if(out.reduce((n,r)=>n+r.points.length-1,0)!==p.length-1)fail('incomplete raw edge run partition');
+ return out;
+}
+
 function normalizeRow(row,faceIds,arcIds) {
   if(!row||!ROLES.includes(row.role)||typeof row.id!=='string'||!row.id)fail('invalid role or identity');
   const key=JSON.stringify([row.role,row.id]),from=date(row.from,MIN_DAY),to=date(row.to,MAX_DAY);
@@ -57,10 +84,11 @@ function normalizeRow(row,faceIds,arcIds) {
     const polygon=polygons[pi];if(!Array.isArray(polygon)||!polygon.length)fail('missing exterior ring '+key);
     for(let ri=0;ri<polygon.length;ri++) {
       const ring=analyzeRing(polygon[ri],ri,key+'/'+pi+'/'+ri);
-      const ringKey=JSON.stringify([ring.sourceSha256,ring.interiorLeft]),ordinal=ordinals.get(ringKey)??0;ordinals.set(ringKey,ordinal+1);
-      const id=stableId(JSON.stringify(['arc',key,ringKey,ordinal]),arcIds);
-      arcs.push(Object.freeze({id,left:ring.interiorLeft?face:0,right:ring.interiorLeft?0:face,
-        points:ring.points,sourceSha256:ring.sourceSha256,latitude:ring.latitude}));
+      for(const run of sourceRingRuns(ring)){
+        const runKey=JSON.stringify([run.sourceSha256,run.interiorLeft]),ordinal=ordinals.get(runKey)??0;ordinals.set(runKey,ordinal+1);
+        const id=stableId(JSON.stringify(['arc',key,runKey,ordinal]),arcIds);
+        arcs.push(Object.freeze({id,left:run.interiorLeft?face:0,right:run.interiorLeft?0:face,points:run.points,sourceSha256:run.sourceSha256,latitude:run.latitude,sourceRingSha256:run.sourceRingSha256,sourceOffset:run.sourceOffset,sourcePath:Object.freeze([pi,ri])}));
+      }
     }
   }
   const minZoom=row.minZoom??0;
