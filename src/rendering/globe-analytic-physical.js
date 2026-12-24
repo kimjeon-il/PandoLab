@@ -72,6 +72,31 @@ function sourceRingRuns(ring){
  return out;
 }
 
+// IEEE-754 numeric points are exact dyadics; accumulate the shoelace
+// determinant as integer mantissas at a common exponent, without a GCD per
+// edge. Non-dyadic rational sources retain the general exact path.
+const immutableRingRuns=new WeakMap(),numBits=new DataView(new ArrayBuffer(8));
+function dyadic(v){if(!v)return [0n,0];numBits.setFloat64(0,v);const w=numBits.getBigUint64(0),e=Number((w>>52n)&2047n),m=(w&((1n<<52n)-1n))+(e?1n<<52n:0n);return [(w>>63n)?-m:m,Math.max(1,e)-1075];}
+function analyzeNumericRing(input,index,where){
+ const raw=[];let minY=Infinity,maxY=-Infinity,previous=null,n=0n,k=0;
+ function term(m,e){if(!m)return;if(!n){n=m;k=e;}else if(e<k){n=(n<<BigInt(k-e))+m;k=e;}else n+=m<<BigInt(e-k);}
+ for(const p of input){
+  if(!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite)||Math.abs(p[0])>180||Math.abs(p[1])>90)fail('invalid numeric source point '+where);
+  if(previous){const delta=Math.abs(p[0]-previous[0]);if(delta>180||delta===180&&(cmp(sub(rat(p[0]),rat(previous[0])),rational(180n))>0||cmp(sub(rat(p[0]),rat(previous[0])),rational(-180n))<0))fail('uncut antimeridian source edge '+where);}
+  const x=dyadic(p[0]),y=dyadic(p[1]);if(previous){term(previous[2][0]*y[0],previous[2][1]+y[1]);term(-previous[3][0]*x[0],previous[3][1]+x[1]);}
+  previous=[p[0],p[1],x,y];minY=Math.min(minY,p[1]);maxY=Math.max(maxY,p[1]);raw.push(Object.isFrozen(p)?p:Object.freeze([...p]));
+ }
+ if(input[0][0]!==input.at(-1)[0]||input[0][1]!==input.at(-1)[1])fail('source ring must be exactly closed '+where);if(!n)fail('zero-area source ring '+where);
+ const points=Object.freeze(raw);return {points,sourceSha256:sha(points),interiorLeft:(n>0n)===(index===0),latitude:Object.freeze([fmt(rat(minY)),fmt(rat(maxY))])};
+}
+function exactRingRuns(input,index,where){
+ if(!Array.isArray(input)||input.length<4)fail('incomplete ring '+where);
+ const cached=immutableRingRuns.get(input),role=index===0?0:1;if(cached?.has(role))return cached.get(role);
+ const numeric=input.every(p=>Array.isArray(p)&&p.length===2&&p.every(x=>typeof x==='number'));
+ const runs=sourceRingRuns(numeric?analyzeNumericRing(input,index,where):analyzeRing(input,index,where));
+ if(Object.isFrozen(input)&&input.every(p=>Object.isFrozen(p))){const m=cached??new Map();m.set(role,runs);immutableRingRuns.set(input,m);}return runs;
+}
+
 function normalizeRow(row,faceIds,arcIds) {
   if(!row||!ROLES.includes(row.role)||typeof row.id!=='string'||!row.id)fail('invalid role or identity');
   const key=JSON.stringify([row.role,row.id]),from=date(row.from,MIN_DAY),to=date(row.to,MAX_DAY);
@@ -83,8 +108,7 @@ function normalizeRow(row,faceIds,arcIds) {
   for(let pi=0;pi<polygons.length;pi++) {
     const polygon=polygons[pi];if(!Array.isArray(polygon)||!polygon.length)fail('missing exterior ring '+key);
     for(let ri=0;ri<polygon.length;ri++) {
-      const ring=analyzeRing(polygon[ri],ri,key+'/'+pi+'/'+ri);
-      for(const run of sourceRingRuns(ring)){
+      for(const run of exactRingRuns(polygon[ri],ri,key+'/'+pi+'/'+ri)){
         const runKey=JSON.stringify([run.sourceSha256,run.interiorLeft]),ordinal=ordinals.get(runKey)??0;ordinals.set(runKey,ordinal+1);
         const id=stableId(JSON.stringify(['arc',key,runKey,ordinal]),arcIds);
         arcs.push(Object.freeze({id,left:run.interiorLeft?face:0,right:run.interiorLeft?0:face,points:run.points,sourceSha256:run.sourceSha256,latitude:run.latitude,sourceRingSha256:run.sourceRingSha256,sourceOffset:run.sourceOffset,sourcePath:Object.freeze([pi,ri])}));

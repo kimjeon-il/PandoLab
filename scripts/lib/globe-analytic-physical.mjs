@@ -9,6 +9,13 @@ const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 const fail=msg=>{throw Error('Analytic physical preparation: '+msg);};
 const isPolygon=g=>g?.type==='Polygon'||g?.type==='MultiPolygon';
 const polygons=g=>g.type==='Polygon'?[g.coordinates]:g.coordinates;
+// Reconstructed land editions share the verified base ring references.
+// Only frozen source rings are eligible for the exact analysis cache.
+function freezeRawGeometry(g){
+ if(!isPolygon(g))fail('invalid physical source geometry');
+ for(const polygon of polygons(g)){for(const ring of polygon){if(!Object.isFrozen(ring)){for(const p of ring)Object.freeze(p);Object.freeze(ring);}}Object.freeze(polygon);}
+ Object.freeze(g.coordinates);return Object.freeze(g);
+}
 
 /** Read authoritative hydro pack geometry exactly once; no mesh/triangles. */
 export function readAnalyticBuiltinLakes({hydro,hydroPath,readPinnedData}){
@@ -75,7 +82,7 @@ export function createGlobeAnalyticPhysicalSource({physical,builtinLakes,hydro,h
  if(!physical||typeof readPinnedData!=='function'||!Number.isSafeInteger(maxContexts)||maxContexts<1||!Number.isSafeInteger(maxGeometryAssets)||maxGeometryAssets<1)fail('invalid source options');
  const lakes=builtinLakes??readAnalyticBuiltinLakes({hydro,hydroPath,readPinnedData});
  const builtinCatalog=createAnalyticPhysicalCatalog(physicalRowsFromSelection({lakes}));
- const landContexts=new Map(),waterContexts=new Map(),geometryAssets=new Map();
+ const landContexts=new Map(),waterContexts=new Map(),geometryAssets=new Map(),baseGeometryAssets=new Map();
  let nativeModules;
  async function modules(){
   if(!nativeModules)nativeModules=Promise.all([import('../../src/data/physical-land-patch.js'),import('../../src/data/physical-water-model.js'),import('../../src/document/temporal.js')]);
@@ -90,17 +97,17 @@ export function createGlobeAnalyticPhysicalSource({physical,builtinLakes,hydro,h
   const reference=waterModel.physicalWaterReferenceView(catalog,selected,true,waterModel.hiddenBuiltinLakeIds(catalog,day));
   const hiddenLakeIds=[...new Set(lakes.map(q=>String(q.id)).filter(id=>!reference.isActive(id)))];
   const assetKey=spec=>spec??null;
-  async function direct(spec){
+  async function direct(spec,cache=geometryAssets,limit=maxGeometryAssets){
    const key=JSON.stringify(assetKey(spec));if(!spec?.sha256)fail('missing source asset fingerprint');
-   if(geometryAssets.has(key))return retain(geometryAssets,key,geometryAssets.get(key),maxGeometryAssets);
-   const value=landModel.decodePhysicalResource(spec,readGlobeSource(spec,readPinnedData));return retain(geometryAssets,key,value,maxGeometryAssets);
+   if(cache.has(key))return retain(cache,key,cache.get(key),limit);
+   const value=freezeRawGeometry(landModel.decodePhysicalResource(spec,readGlobeSource(spec,readPinnedData)));return retain(cache,key,value,limit);
   }
   async function landGeometry(){
    if(!landSpec)return null;
    const key=JSON.stringify(['land',assetKey(landSpec)]);
    if(geometryAssets.has(key))return retain(geometryAssets,key,geometryAssets.get(key),maxGeometryAssets);
-   const geometry=await landModel.loadPhysicalLandGeometry(landSpec,{loadGeometry:direct,loadPatch:async spec=>JSON.parse(new TextDecoder().decode(readGlobeSource(spec,readPinnedData)))});
-   return retain(geometryAssets,key,geometry,maxGeometryAssets);
+   const geometry=await landModel.loadPhysicalLandGeometry(landSpec,{loadGeometry:spec=>direct(spec,baseGeometryAssets,2),loadPatch:async spec=>JSON.parse(new TextDecoder().decode(readGlobeSource(spec,readPinnedData)))});
+   return retain(geometryAssets,key,freezeRawGeometry(geometry),maxGeometryAssets);
   }
   const landKey=JSON.stringify(assetKey(landSpec));
   let landFrame=landContexts.get(landKey);

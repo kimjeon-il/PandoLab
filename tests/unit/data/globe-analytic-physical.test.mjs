@@ -93,3 +93,12 @@ test('same-ring remote edge modification reuses untouched root and exact source 
   const c=createCanonicalTileCompiler(f.layers.land);assert.equal(c.query(c.materialize(f.day,address),[.1,8.1]).kind,'face');assert.ok(c.query(c.materialize(f.day,address),[.1,8.1]).face);
  }
 });
+test('exact dyadic orientation detects subnormal positive area, caches only immutable raw rings',()=>{
+ const d=Number.MIN_VALUE,raw=[[0,0],[d,0],[d,d],[0,0]];
+ const a=createAnalyticPhysicalCatalog([land(poly(raw))]).frame('1914-01-01');
+ assert.ok(a.layers.land.arcs[0].left);assert.deepEqual(a.layers.land.arcs[0].points,raw);
+ const b=ring(0,0,1,1);const first=createAnalyticPhysicalCatalog([land(poly(b))]).frame('1914-01-01');
+ b[1][0]=2;const second=createAnalyticPhysicalCatalog([land(poly(b))]).frame('1914-01-01');assert.notEqual(first.layers.land.arcs[0].sourceSha256,second.layers.land.arcs[0].sourceSha256);
+ const frozen=Object.freeze(ring(1,1,2,2).map(Object.freeze));const x=createAnalyticPhysicalCatalog([land(poly(frozen))]).frame('1914-01-01'),y=createAnalyticPhysicalCatalog([land(poly(frozen))]).frame('1942-01-01');
+ assert.equal(x.layers.land.arcs[0].points,y.layers.land.arcs[0].points);assert.equal(x.layers.land.arcs[0].sourceSha256,y.layers.land.arcs[0].sourceSha256);
+});
