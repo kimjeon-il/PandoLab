@@ -129,7 +129,11 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
   for(const review of manifest.displayMeshRepairs??[]){
     const {face,sourceSha256,ownerHistorySha256,arcs:edits,collapsed,reason,closedRings=[]}=review;
     if(meshRepairs.has(face)||!owners.has(face)||!reason||typeof collapsed!=='boolean'||!Array.isArray(edits)||!edits.length||!Array.isArray(closedRings)||new Set(closedRings).size!==closedRings.length||
-       sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||sides.get(face).some(id=>alternates.has(id)))throw Error('Stale reviewed display mesh face '+face);
+       sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||
+       // An alternate on an unreviewed incident arc cannot change the
+       // reviewed display if this face has no active owner in that span.
+       // Reviewed tip arcs themselves remain strictly immutable below.
+       sides.get(face).some(id=>alternates.get(id)?.some(v=>owners.get(face).some(h=>h.ids.length&&h.from<=v.to&&v.from<=h.to))))throw Error('Stale reviewed display mesh face '+face);
     // Every triplet is checked against the immutable original path. Remove
     // the union of reviewed interior indices once, including adjacent tips.
     const edited=new Map();

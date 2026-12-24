@@ -1292,3 +1292,38 @@ test('reviewed root mesh exclusion covers contiguous identical source owner rows
  const good=setup(c,['A']),data=good.read();assert.deepEqual(data.owners,good.data.owners);assert.equal(data.resolveDisplayFaceOwners(a).has(1),false);assert.equal(data.resolveDisplayFaceOwners(c).has(1),false);assert.deepEqual(data.resolveDisplayFaceOwners(e).get(1),['A']);
  assert.throws(()=>setup('1945-04-02',['A']).read(),/Invalid reviewed display owner exclusion period/);assert.throws(()=>setup(c,['B']).read(),/Invalid reviewed display owner exclusion period/);assert.throws(()=>setup(c,['P','A']).read(),/Invalid reviewed display owner exclusion period/);
 });
+
+test('reviewed inactive face accepts only disjoint unreviewed arc variants',async()=>{
+ const {readGlobeFaces,worldFaceRoot}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+ const from='1945-01-01',to='1945-12-31',next='1946-01-01',end='1946-12-31';
+ const a=[0,0],b=[4,0],tip=[1,1e-15],c=[4,2],d=[0,2];
+ const paths=[[1,2,[a,tip,b]],[1,3,[c,d]],[1,0,[b,c]],[1,0,[d,a]],[2,0,[a,[0,-2],[4,-2],b]],[3,0,[c,[4,4],[0,4],d]]];
+ const owners=new Map([[1,[{from,to,ids:['A']}]], [2,[{from,to,ids:['B']}]], [3,[{from:next,to:end,ids:['C']}]]]);
+ const arcs=new Map(paths.map(([left,right],i)=>[i+1,{left,right}]));
+ function fixture(variant){
+  const alternates=variant?new Map([[variant.id,[{from:variant.from,to:variant.to}]]]):new Map();
+  return encodeFaceTopology({owners,arcs,periods:[],alternates,arcPath:(id,day)=>(variant&&id===variant.id&&day===variant.from?variant.points:paths[id-1][2]).map(raw=>({raw,xy:raw}))},{}).files;
+ }
+ const originalBlobs=fixture(),original=readGlobeFaces(p=>originalBlobs.get(p));
+ const approvals=[1,2].map(face=>({face,sourceSha256:original.feature(face,from).asset.contentSha256,
+  ownerHistorySha256:fixtureHash(JSON.stringify(original.owners.get(face))),arcs:[{id:1,previous:a,tip,next:b}],
+  collapsed:false,reason:'reviewed zero-width tip in existing active face lifetime'}));
+ function read(variant,review=approvals){
+  const blobs=fixture(variant),manifest=JSON.parse(blobs.get(worldFaceRoot+'manifest.json'));
+  return readGlobeFaces(f=>f===worldFaceRoot+'manifest.json'?Buffer.from(JSON.stringify({...manifest,displayMeshRepairs:review})):blobs.get(f));
+ }
+ const disjoint={id:2,from:next,to:end,points:[c,[2,2.25],d]};
+ const baseline=read(),admitted=read(disjoint);
+ assert.deepEqual(admitted.owners,baseline.owners);
+ for(const face of [1,2]){
+  assert.equal(admitted.feature(face,to).asset.contentSha256,baseline.feature(face,to).asset.contentSha256);
+  assert.deepEqual(admitted.feature(face,to).geometry,baseline.feature(face,to).geometry);
+ }
+ assert.deepEqual(admitted.resolveEntityFaces('A',next),[]);
+ assert.deepEqual(admitted.resolveEntityFaces('C',next),[3]);
+ assert.notEqual(admitted.feature(3,next).asset.contentSha256,baseline.feature(3,next).asset.contentSha256);
+ assert.throws(()=>read({...disjoint,from:to}),/Stale reviewed display mesh face/);
+ assert.throws(()=>read({id:1,from:next,to:end,points:[a,[2,.1],b]}),/Invalid reviewed display mesh arc/);
+ assert.throws(()=>read(disjoint,[{...approvals[0],sourceSha256:'0'.repeat(64)},approvals[1]]),/Stale reviewed display mesh face hash/);
+ assert.throws(()=>read(disjoint,[{...approvals[0],ownerHistorySha256:'0'.repeat(64)},approvals[1]]),/Stale reviewed display mesh face/);
+});
