@@ -17,6 +17,7 @@
         "tests/unit/data/analytic-source-strokes.test.mjs",
         "tests/unit/data/analytic-viewer-three-surface.test.mjs",
         "tests/unit/data/analytic-viewer-shell.test.mjs",
+        "tests/unit/data/analytic-viewer-source.test.mjs",
         "tests/unit/data/three-analytic-raster-surface.test.mjs",
         "tests/unit/data/globe-analytic-physical.test.mjs",
         "tests/unit/data/globe-analytic-physical-source.test.mjs",

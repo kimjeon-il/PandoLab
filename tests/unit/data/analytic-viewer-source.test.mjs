@@ -1,0 +1,37 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
+import {createAnalyticViewerSource} from '../../../src/rendering/analytic-viewer-source.js';
+import {createAnalyticPhysicalCatalog} from '../../../src/rendering/globe-analytic-physical.js';
+import {prepareAnalyticPhysicalBandArchive} from '../../../scripts/lib/globe-analytic-physical-band.mjs';
+import {builtinNormalizedRead} from '../../../src/data/builtin-country-identity.js';
+import {resolveBuiltinWorldGeometry} from '../../../src/data/builtin-world-catalog.js';
+import {MAP_PROJECT_ROLES} from '../../../src/data/map-project-manifest.js';
+const sha=s=>createHash('sha256').update(s).digest('hex'),h='a'.repeat(64),digest='b'.repeat(64),day='1942-01-31';
+const box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]};
+test('synthetic admitted catalog geometry binding and normalized regime IDs, exact day admission, custom edit refusal',async()=>{
+ const geo={id:'territorial-face:world:'+h,version:1},rawId='state:soviet-union',ref={domain:'territorial',id:rawId};
+ const index={entities:[{entityId:rawId,sha256:h,geometryRefs:[geo]}],geometryAssets:[{...geo,type:'MultiPolygon',contentSha256:digest,decodedBytes:128}],
+  countryObjects:{schemaVersion:1,sourcePath:'fixture.json',sourceSha256:h,runtimeIdentity:'normalized-v1',objects:[{countryId:'SUN',regimes:[{regimeId:'SUN',legacyRuntimeId:rawId}]}]},
+  readIndex:{schemaVersion:1,sourceHashes:[h],identities:[{type:'Feature',id:rawId,geometry:null,properties:{entityKind:'general',metadata:{}}}],
+   records:{schemaVersion:3,lifetimes:[{id:'l:1',objectRef:ref,validFrom:'1922-12-30',validTo:'1991-12-25'}],
+    geometryBindings:[{id:'g:1',objectRef:ref,geometryRef:geo,validFrom:'1922-12-30',validTo:'1991-12-25'}],parentRelations:[{id:'p:1',objectRef:ref,parentId:'',coverageMode:'explicit',validFrom:'1922-12-30',validTo:'1991-12-25'}],propertyBindings:[]}}};
+ const raw=JSON.stringify(index),indexSha=sha(raw);
+ const read=builtinNormalizedRead(index,index.readIndex),resolved=resolveBuiltinWorldGeometry(index,read,'1942-01'),all=new Map(read.identities.map(i=>[i.id,i]));
+ assert(resolved.some(r=>r.owner==='SUN'));
+ const rows=resolved.map(({owner,asset})=>({id:owner,geometryRef:{id:asset.id,version:asset.version,contentSha256:asset.contentSha256},properties:{...all.get(owner).properties}}));
+ const physical=createAnalyticPhysicalCatalog([{role:'land',id:'land',geometry:box},{role:'lake',id:'lake0',geometry:box,minZoom:4,properties:{category:'lake',layer_id:'lakes'}}]);
+ const built=await prepareAnalyticPhysicalBandArchive({source:physical,physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},from:'1942-01-01',to:'1942-02-01',put(){}});
+ const project={format:'pandolab-map-project-manifest',schemaVersion:1,projectId:'fixture-world',name:'Fixture',documentFormat:'pandolab-project-state',resources:Object.fromEntries(MAP_PROJECT_ROLES.map(role=>[role,{catalog:'assets/data/fixture/'+role+'.json'}])),relatedProjects:[]};
+ const projectCatalogs=Object.fromEntries(MAP_PROJECT_ROLES.map(role=>[role,{catalog:project.resources[role].catalog,sha256:role==='territorial'?indexSha:h,bytes:role==='territorial'?raw.length:100}]));
+ const asset=(url,sha256=h)=>({url,sha256,compressedBytes:100,decodedBytes:100,encoding:'identity'});
+ const meta={dataRevision:'data-'+'a'.repeat(32),mapProject:project,mapProjectManifest:{sha256:h},projectCatalogs,globeAnalytic:{schemaVersion:1,sourceDigest:digest,nativeManifest:asset('native.json',digest),manifestSha256:h,manifest:asset('archive.json'),chunkBase:'chunks/',countryLabels:asset('labels.gz'),territorialCatalogSha256:indexSha,physicalCatalogSha256:h,hydroCatalogSha256:h,physical:{manifest:asset('physical.json',built.manifestSha256),manifestSha256:built.manifestSha256,chunkBase:'physical-chunks/',from:built.manifest.from,to:built.manifest.to}}};
+ let identity={projectId:project.projectId,manifestSha256:h,dataRevision:meta.dataRevision},calls=[];
+ const state={hydroFeatures:[],layerVisibility:{lakes:true},physicalSettings:{},itemVisibility:{}};
+ const source=createAnalyticViewerSource({meta,state,documentModel:{snapshot:()=>({mapProjectIdentity:identity})},projectDomain:{getGeneration:()=>7},runtimeAssetUrl:x=>new URL(x,'https://fixture.invalid/'),physicalResources:{},physicalServices:{},hydroModel:{},
+ loadJson:async spec=>spec.sha256===indexSha?index:spec.url==='archive.json'?{sourceDigest:digest}:spec.url==='physical.json'?built.manifest:{schemaVersion:1,labels:[]},
+ makeRpc:()=>({stop(){},async request(operation,args){calls.push([operation,args]);if(operation.endsWith('-init'))return{sourceDigest:digest,day};if(operation==='globe.analytic-viewport')return{status:'ready',histories:[[1,[{from:day,to:day,ids:['state:soviet-union']}]]]};if(operation==='globe.analytic-pick')return{kind:'face',owners:[[1,['state:soviet-union']]]};throw Error(operation)}})});
+ await source.initialize();assert(source.refs.some(r=>r.id==='SUN'));assert(!source.refs.some(r=>r.id==='state:soviet-union'));
+ const admitted=await source.admitCountry(rows,{day,generation:7});assert.equal(admitted.activeSlots.size,rows.length);assert.equal(source.waterPaint(admitted,{zoom:3},{ocean:'#101080'}).get('lake0').visible,false);assert.equal(source.waterPaint(admitted,{zoom:5},{ocean:'#101080'}).get('lake0').visible,true);
+ const s=await source.openTerritory(admitted);assert.equal((await s.prepare({})).histories[0][1][0].ids[0],'SUN');assert.equal((await s.pick({})).owners[0][1][0],'SUN');assert(calls.find(x=>x[0]==='globe.analytic-init')[1].readIndex===index);
+ const changed=rows.map((r,i)=>i? r:{...r,geometryRef:{...r.geometryRef,version:99999}});await assert.rejects(source.admitCountry(changed,{day,generation:7}),/changed Core geometry/);
+ identity=null;await assert.rejects(source.admitCountry(rows,{day,generation:7}),/custom\/project/);source.dispose();
+});

@@ -6,6 +6,8 @@ import { createTerritorialEntityStore } from '../document/territorial-entity-sto
 import { temporalContains, temporalMonthEnd } from '../document/temporal.js';
 import { createDistributionRenderRows } from '../ui/map-content-presentation.js';
 import { createThreeViewerRenderer } from '../rendering/three-viewer-renderer.js';
+import { createAnalyticViewerRenderer } from '../rendering/analytic-viewer-shell.js';
+import { createAnalyticViewerSource } from '../rendering/analytic-viewer-source.js';
 import { createPhysicalSourceConfiguration, HYDRO_LAYER_META, HYDRO_CATEGORY_STYLES, PHYSICAL_DATASET } from '../data/physical-source-configuration.js';
 import '../geometry/polygon-geometry.js';
 import '../geometry/polygon-clipping-core.js';
@@ -168,14 +170,16 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
   const releaseGeometryLoader = documentSession.documentClient.setGeometryLoader(projectSourceRuntime.loadGeometryResources);
   connectOwner('hydroSettings');
   connectOwner('physicalResources');
-  renderer = createThreeViewerRenderer({
+  const analyticSource=meta.globeAnalytic?createAnalyticViewerSource({meta,state,projectDomain,documentModel:documentSession.documentModel,runtimeAssetUrl,
+    physicalResources,physicalServices:ports.physicalServices,hydroModel:ports.hydroModel,objectRefVisible:objectQuery.objectRefVisible}):null;
+  renderer = (analyticSource?createAnalyticViewerRenderer:createThreeViewerRenderer)({
     projectState: ports.projectState, layerPresentation: ports.layerPresentation,
     preferences: ports.preferences, colorModel: ports.colorModel, objectPresentation,
     highlightCandidates: objectPicking.highlightCandidates,
     countryLabelModel: labelOwner, objectRefVisible: objectQuery.objectRefVisible,
     hydroModel: ports.hydroModel, physicalResources,
     physicalServices: ports.physicalServices, domains: ports.domains, feedback: ports.feedback,
-  }, {presentMapPreparation: createViewerMapPreparationPresenter(onStatus), onMapPreparationStatus,
+  }, {source:analyticSource,presentMapPreparation: createViewerMapPreparationPresenter(onStatus), onMapPreparationStatus,
     meta, initialCamera, onWorldFitChange, onSettledCamera,
     readSafeInsets: reason => (reason ? mapProjection.refreshMapLayoutMetrics(reason) : mapProjection.projectionLayoutMetrics()).safe});
   let initialized;
