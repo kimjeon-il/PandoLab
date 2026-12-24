@@ -8,6 +8,7 @@
         "--test",
         "tests/core/runtime.test.mjs",
         "tests/unit/data/globe-analytic-source.test.mjs",
+        "tests/unit/data/globe-analytic-source-audit.test.mjs",
         "tests/core/storage.test.mjs",
         "tests/core/stored-asset-loader.test.mjs",
         "tests/core/current-world-stream.test.mjs",

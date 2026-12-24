@@ -27,7 +27,7 @@ function interval(from,to) {
   if (!dateOK(from) || !dateOK(to) || from>to) throw Error('Invalid source interval '+from+' '+to);
 }
 
-function fraction(x) {
+export function exactAnalyticFraction(x) {
   if (typeof x === 'string') {
     if (!/^-?\d+(?:\/[1-9]\d*)?$/.test(x)) throw Error('Invalid rational coordinate');
     const [n,d='1']=x.split('/');
@@ -43,7 +43,7 @@ function fraction(x) {
 
 function compare(a,b) {
   if (typeof a==='number' && typeof b==='number') return Math.sign(a-b);
-  const [n,d]=fraction(a),[m,e]=fraction(b),s=n*e-m*d;
+  const [n,d]=exactAnalyticFraction(a),[m,e]=exactAnalyticFraction(b),s=n*e-m*d;
   return s<0n?-1:s>0n?1:0;
 }
 
@@ -224,7 +224,12 @@ export function readAnalyticNativeSource(read,{root=analyticWorldRoot,packedThre
     const arcs=[...iterateArcs(new Set(ids))],faces=new Set(arcs.flatMap(a=>[a.left,a.right]).filter(Boolean));
     return {sourceDigest,arcs,ownerHistories:ownerHistories(faces),closedPlanarVerified:false};
   }
-  return {manifest,sourceDigest,iterateArcs,ownerHistories,readBands,readArcs};
+  function readFaces(faceIds) {
+    const wanted=new Set(faceIds),ids=[];
+    for(const [id,left,right] of rows('arc'))if(wanted.has(left)||wanted.has(right))ids.push(id);
+    return readArcs(ids);
+  }
+  return {manifest,sourceDigest,iterateArcs,ownerHistories,readBands,readArcs,readFaces};
 }
 export function encodeAnalyticBand(input) {
   const payload={schemaVersion:1,sourceDigest:input.sourceDigest,bounds:input.bandBounds,segments:input.segments,
@@ -250,7 +255,7 @@ function gcd(a,b) {
 }
 function exactKey(point) {
   return point.map(x=>{
-    const [n,d]=fraction(x),g=gcd(n,d);
+    const [n,d]=exactAnalyticFraction(x),g=gcd(n,d);
     return `${n/g}/${d/g}`;
   }).join(',');
 }
