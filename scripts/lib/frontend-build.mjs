@@ -1,3 +1,4 @@
+import {buildAnalyticCertifiedRasterAssets} from './globe-analytic-certified-build.mjs';
 import {analyticBuildMode,buildAnalyticArchive,buildAnalyticMetadata,buildAnalyticPhysicalArchive} from './globe-analytic-build.mjs';
 import {createMapRecordRecipe} from './map-build-recipes.mjs';
 import {buildCoreReadPackets} from './core-read-packets.mjs';
@@ -91,11 +92,12 @@ function verifiedCoreManifestHash(assets){
 }
 
 /** Build the one Viewer runtime shared by browser and Windows review, without output mutations. */
-export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,pagesTransport=false,experimentalSharedFaces,analyticOnly=false,prebuiltAnalyticArchives=null,buildProgress}={}){
+export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,pagesTransport=false,experimentalSharedFaces,analyticOnly=false,prebuiltAnalyticArchives=null,certifiedRasterScope=null,buildProgress}={}){
  if(resourceProfile!==undefined&&!['map-data','test-fixture'].includes(resourceProfile))throw Error('Invalid frontend resource profile');
  experimentalSharedFaces??=resourceProfile!=='test-fixture'&&projectId==='default-world'&&!developmentMapCache?.onDemand;
  if(experimentalSharedFaces&&developmentMapCache?.onDemand)throw Error('Shared faces require a full map build');
  if(analyticOnly&&(developmentMapCache?.onDemand||resourceProfile==='test-fixture'||mapChannel||externalRuntimeData))throw Error('Analytic mode is opt-in for bundled Viewer snapshots only');
+ if(certifiedRasterScope!==null){if(!analyticOnly||!Array.isArray(certifiedRasterScope.requests)||!certifiedRasterScope.requests.length)throw Error('Certified raster scope requires explicit bundled analytic build');pagesMapReuse=null;}
  const pagesMode=analyticOnly?analyticBuildMode:experimentalSharedFaces?'shared-face-v8-radial-scopes':'legacy-country-v1';
  root=resolve(root);const pinned=readPinnedData?null:pinnedContext(root,pinnedArchive);
  // Explicit archived verification can use an older immutable data revision.
@@ -197,6 +199,13 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   const readAnalyticSource=pinned?.readTransient??readPinnedData;
   if(!analyticArchive){progress('analytic native source bands');analyticArchive=buildAnalyticArchive({readPinnedData:readAnalyticSource,emit,reuse:mapReuse,prebuilt:prebuiltAnalyticArchives?.territorial});}
   const {cachedChunks,...archiveSpec}=analyticArchive;
+  let certifiedRaster;
+  if(certifiedRasterScope!==null&&projectId===mapProject.projectId){
+   progress(projectId+' certified raster approved scope');
+   const prepared=buildAnalyticCertifiedRasterAssets({root,sourceCommit,readSourceBytes,readPinnedData:readAnalyticSource,readGeneratedAsset:path=>{const a=assets.get(path);if(!a)throw Error('Missing emitted analytic source asset '+path);return a.bytes;},emit,sourceArchive:archiveSpec,catalogPath:territorialPath,catalogSha256:territorial.sha256,scope:certifiedRasterScope});
+   certifiedRaster=prepared.metadata;
+   progress(projectId+' certified raster '+JSON.stringify(prepared.stats));
+  }
   if(!analyticPhysical){
    progress('analytic physical source bands');
    analyticPhysical=await buildAnalyticPhysicalArchive({physical:physicalCatalog,hydro:metadata[resource('lakes')],hydroPath:resource('lakes'),
@@ -211,7 +220,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   const meta=await buildAnalyticMetadata({territorial:viewIndex,outlineTerritorial:territorial.value,sharedOutlines:analyticOutlineMeta.get(territorial.sha256),month,readPinnedData:readAnalyticSource,emit,computeLabelAnchor:createCountryLabelAnchorComputer(d3Source),d3Source,reuse:mapReuse,progress});
   analyticOutlineMeta.set(territorial.sha256,meta.sharedOutlines);
   historyBounds=meta.historyBounds;
-  globeAnalytic={schemaVersion:1,renderer:analyticBuildMode,...archiveSpec,physical:physicalSpec,coreRead,countryLabels:meta.countryLabels,
+  globeAnalytic={schemaVersion:1,renderer:analyticBuildMode,...archiveSpec,...(certifiedRaster?{certifiedRaster}:{}),physical:physicalSpec,coreRead,countryLabels:meta.countryLabels,
    territorialCatalogSha256:territorial.sha256,physicalCatalog:resource('physicalLand'),physicalCatalogSha256:projectCatalogs.physicalLand.sha256,
    hydroCatalog:resource('lakes'),hydroCatalogSha256:projectCatalogs.lakes.sha256,moduleUrl:'assets/vendor/three/three.module.js'};
  }else if(resourceProfile!=='test-fixture'){

@@ -1,9 +1,24 @@
+import {tileBounds} from '../../src/rendering/globe-analytic-rational.js';
 import {createHash} from 'node:crypto';
 import {createPhysicalBandReader} from '../../src/rendering/globe-analytic-physical-band-reader.js';
 import {validatedArchiveClosure} from '../../src/rendering/globe-analytic-band-reader.js';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex'),hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const fail=msg=>{throw Object.assign(Error('ARTIFACT_DEPLOY_DATA_PIN: '+msg),{code:'ARTIFACT_DEPLOY_DATA_PIN'});};
 const base='assets/data/analytic-source/';
+const certifiedBase='assets/data/analytic-certified-raster/',certifiedChunks=certifiedBase+'chunks/',same=(a,b)=>JSON.stringify(a)===JSON.stringify(b),int=Number.isSafeInteger,positive=x=>int(x)&&x>0;
+const certifiedDayOK=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&d>='0001-01-01'&&Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
+export function verifyCertifiedRasterPagesAssets(c,parent,files,bytesFor){
+ if(c==null)return true;
+ if(c.sourceDigest!==parent.sourceDigest||c.catalogSha256!==parent.territorialCatalogSha256||c.sourceArchiveSha256!==parent.manifestSha256||![c.sourceDigest,c.catalogSha256,c.sourceArchiveSha256,c.manifestSha256,c.rendererContract?.implementationSha256].every(hex)||c.chunkBase!==certifiedChunks||c.manifest?.sha256!==c.manifestSha256||!int(c.rootDepth)||c.rootDepth< -4||c.rootDepth>0||!int(c.N)||c.N<2||c.N>256||(c.N&(c.N-1))||c.rendererContract.rootDepth!==c.rootDepth||c.rendererContract.N!==c.N)fail('Certified parent source/catalog/recipe pin mismatch');
+ const expected=new Map();function check(path,digest,size){if(!hex(digest)||!positive(size))fail('Invalid certified payload receipt');if(expected.has(path)){if(expected.get(path)!==size)fail('Conflicting certified CAS receipt');return null;}const record=files.get(path),bytes=bytesFor(path);if(record?.sha256!==digest||record?.bytes!==size||!bytes||bytes.length!==size||sha(bytes)!==digest)fail('Staged certified payload hash/size mismatch '+path);expected.set(path,size);return bytes;}
+ const url=certifiedBase+'manifest-'+c.manifestSha256+'.json',spec=c.manifest;if(spec.url!==url||spec.encoding!=='identity'||spec.decodedBytes!==spec.compressedBytes||spec.decodedBytes>4*1024*1024)fail('Invalid certified manifest receipt');const m=JSON.parse(check(url,spec.sha256,spec.compressedBytes));
+ if(m.schemaVersion!==1||m.format!=='source-certified-raster-archive-v1'||m.sourceDigest!==c.sourceDigest||m.catalogSha256!==c.catalogSha256||m.sourceArchiveSha256!==c.sourceArchiveSha256||!same(m.rendererContract,c.rendererContract)||m.rootDepth!==c.rootDepth||m.N!==c.N||!Array.isArray(m.roots)||!m.roots.length||m.roots.length>32||!Array.isArray(m.artifacts)||!m.artifacts.length||m.artifacts.length>512)fail('Invalid admitted certified archive');
+ const adr=a=>{if(!a||Object.keys(a).length!==3||a.depth!==c.rootDepth||!int(a.x)||!int(a.y))fail('Invalid certified root address');tileBounds(a);return [a.depth,a.x,a.y].join('/');};const artifacts=new Map(),used=new Set(),roots=new Set(),cas=new Map();
+ for(const a of m.artifacts){if(!hex(a.key)||artifacts.has(a.key)||!hex(a.canonicalRootSha256)||!a.raster||!a.fallback||!positive(a.raster.canonicalCells)||!int(a.fallback.leafCount)||a.fallback.leafCount<0||a.fallback.leafCount>a.raster.canonicalCells||!int(a.fallback.fallbackCells)||a.fallback.fallbackCells<0||a.fallback.fallbackCells>c.N*c.N||a.fallback.rasterPayloadSha256!==a.raster.payloadSha256)fail('Invalid certified canonical artifact pair');adr(a.root);artifacts.set(a.key,a);
+  for(const [type,p] of [['raster',a.raster],['fallback',a.fallback]]){const max=type==='raster'?4*1024*1024:16*1024*1024;if(!hex(p.payloadSha256)||!hex(p.decodedSha256)||!positive(p.compressedBytes)||p.compressedBytes>max+65536||!positive(p.decodedBytes)||p.decodedBytes>max)fail('Invalid certified compressed artifact receipt');const sig=[p.decodedSha256,p.decodedBytes,p.compressedBytes],prior=cas.get(p.payloadSha256);if(prior&&!same(prior,sig))fail('Conflicting certified payload receipt');cas.set(p.payloadSha256,sig);}}
+ for(const r of m.roots){const k=adr(r.address);if(roots.has(k)||!Array.isArray(r.calendar)||!r.calendar.length)fail('Invalid certified root calendar');roots.add(k);let prev=null;for(const row of r.calendar){const a=artifacts.get(row.artifact);if(!hex(row.key)||row.key!==row.artifact||!a||adr(a.root)!==k||!certifiedDayOK(row.from)||!certifiedDayOK(row.to)||row.from>row.to||prev&&prev>=row.from)fail('Invalid certified root/date artifact binding');prev=row.to;used.add(row.artifact);}}
+ if(used.size!==artifacts.size)fail('Unreferenced certified artifact');for(const [key,[,,size]] of cas)check(certifiedChunks+key+'.gz',key,size);for(const path of files.keys())if(path.startsWith(certifiedBase)&&!expected.has(path))fail('Unreferenced certified asset '+path);return true;
+}
 export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalogs){
  const check=(spec,expectedUrl,{identity=false,read=false}={})=>{
   if(!spec||!hex(spec.sha256)||spec.url!==expectedUrl||spec.encoding!==(identity?'identity':'gzip')||
@@ -36,5 +51,6 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
  check(a.countryLabels,base+'labels-'+a.countryLabels?.sha256+'.json.gz');
  check(historyBounds,base+'inspection-'+historyBounds?.sha256+'.json.gz');
  if([...files.keys()].some(p=>p.startsWith('assets/data/globe-preview/')||p.startsWith('assets/data/display-boundaries/')))fail('Legacy mesh/stroke bytes entered analytic artifact');
+ verifyCertifiedRasterPagesAssets(a.certifiedRaster,a,files,bytesFor);
  return true;
 }
