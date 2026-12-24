@@ -49,10 +49,10 @@ function sampleResult(r){
 const sampleKey=s=>JSON.stringify([s.kind,s.face,s.faces,s.physical??null]);
 const isPromise=x=>x&&typeof x.then==='function';
 const yieldTask=()=>new Promise(resolve=>setTimeout(resolve,0));
-export function createAnalyticGlobeRaster({loadCell,rootHash=null,loadRoot=null,queryCanonicalCell,queryPhysicalSample=null,verifyCell=verifyCanonicalCell,rootDepth=-4,maxDepth=20,maxTiles=4096,maxCells=512,maxCacheBytes=32*1024*1024,maxPixels=1024*1024,rowsPerYield=8,yieldFrame=yieldTask}={}){
- if(![loadCell,queryCanonicalCell,verifyCell,yieldFrame].every(x=>typeof x==='function')||typeof rootHash!=='function'&&typeof loadRoot!=='function'||queryPhysicalSample!==null&&typeof queryPhysicalSample!=='function'||!validDepth(rootDepth)||!validDepth(maxDepth)||maxDepth<rootDepth||![maxTiles,maxCells,maxCacheBytes,maxPixels,rowsPerYield].every(x=>Number.isSafeInteger(x)&&x>0))fail('invalid analytic raster configuration');
+export function createAnalyticGlobeRaster({loadCell,rootHash=null,loadRoot=null,queryCanonicalCell,loadCertifiedRoot=null,queryPhysicalSample=null,verifyCell=verifyCanonicalCell,rootDepth=-4,maxDepth=20,maxTiles=4096,maxCells=512,maxCacheBytes=32*1024*1024,maxPixels=1024*1024,rowsPerYield=8,yieldFrame=yieldTask}={}){
+ if(![loadCell,queryCanonicalCell,verifyCell,yieldFrame].every(x=>typeof x==='function')||typeof rootHash!=='function'&&typeof loadRoot!=='function'||loadCertifiedRoot!==null&&typeof loadCertifiedRoot!=='function'||queryPhysicalSample!==null&&typeof queryPhysicalSample!=='function'||!validDepth(rootDepth)||!validDepth(maxDepth)||maxDepth<rootDepth||![maxTiles,maxCells,maxCacheBytes,maxPixels,rowsPerYield].every(x=>Number.isSafeInteger(x)&&x>0))fail('invalid analytic raster configuration');
  let accepted=null,generation=0,disposed=false,cachedBytes=0;
- const cache=new Map(),pending=new Map(),rootDigests=new Map(),uniformSamples=new WeakMap(),lifetime=new AbortController();
+ const cache=new Map(),pending=new Map(),rootDigests=new Map(),uniformSamples=new WeakMap(),certifiedSamples=new WeakMap(),lifetime=new AbortController();
  const preparedFrames=new WeakSet();
  function clearCache(){cache.clear();rootDigests.clear();cachedBytes=0;}
  function assertLive(){if(disposed)throw new DOMException('Raster disposed','AbortError');}
@@ -67,38 +67,14 @@ export function createAnalyticGlobeRaster({loadCell,rootHash=null,loadRoot=null,
    }).finally(()=>pending.delete(k));pending.set(k,work);return work;
  }
  function query(point,{signal}={}){
-   const p=coordinate(point);
-   function descend(a,expected){
-     signal?.throwIfAborted();
-     function inspect(cell){
-       signal?.throwIfAborted();const kind=cell.payload.kind;
-       if(kind!=='branch'){
-         let result=kind==='uniform'?uniformSamples.get(cell):undefined;
-         if(!result){result=sampleResult(queryCanonicalCell(cell,p));if(kind==='uniform')uniformSamples.set(cell,result);}
-         if(!queryPhysicalSample)return result;
-         const append=physical=>{signal?.throwIfAborted();if(physical?.kind==='hold')fail(physical.reason||'physical source hold');return Object.freeze({...result,physical});};
-         const physical=queryPhysicalSample(p,{signal});return isPromise(physical)?physical.then(append):append(physical);
-       }
-       if(a.depth>=maxDepth)fail('tile subdivision limit');const child=analyticTileAddress(p,a.depth+1),refs=cell.payload.children;
-       if(!Array.isArray(refs))fail('missing tile children');
-       const matching=refs.filter(r=>sameAddress(r.address,child));if(matching.length!==1||!hash.test(matching[0].sha256??''))fail('missing or ambiguous verified tile child');
-       return descend(child,matching[0].sha256);
-     }
-     const cell=request(a,expected);return isPromise(cell)?cell.then(inspect):inspect(cell);
-   }
-   const a=analyticTileAddress(p,rootDepth);
-   const known=rootHash?.(a)??rootDigests.get(key(a));
-   if(known)return descend(a,known);
-   // The trusted loader must compile from bytes verified to the pinned source
-   // manifest and scope (not accept arbitrary worker-returned self hashes).
-   // request() rechecks the canonical content hash even for derived roots.
-   if(!loadRoot)fail('missing verified root '+key(a));
-   return Promise.resolve(loadRoot(a,{signal:lifetime.signal})).then(cell=>{
-     signal?.throwIfAborted();
-     if(!sameAddress(a,cell?.address)||!hash.test(cell?.sha256??'')||!verifyCell(cell))fail('invalid derived root');
-     rootDigests.set(key(a),cell.sha256);
-     return descend(a,cell.sha256);
-   });
+ const p=coordinate(point);
+ function withPhysical(result){if(!queryPhysicalSample)return result;const append=physical=>{signal?.throwIfAborted();if(physical?.kind==='hold')fail(physical.reason||'physical source hold');return Object.freeze({...result,physical});};const physical=queryPhysicalSample(p,{signal});return isPromise(physical)?physical.then(append):append(physical);}
+ function descend(a,expected){signal?.throwIfAborted();function inspect(cell){signal?.throwIfAborted();const kind=cell.payload.kind;if(kind!=='branch'){let result=kind==='uniform'?uniformSamples.get(cell):undefined;if(!result){result=sampleResult(queryCanonicalCell(cell,p));if(kind==='uniform')uniformSamples.set(cell,result);}return withPhysical(result);}if(a.depth>=maxDepth)fail('tile subdivision limit');const child=analyticTileAddress(p,a.depth+1),refs=cell.payload.children;if(!Array.isArray(refs))fail('missing tile children');const matching=refs.filter(r=>sameAddress(r.address,child));if(matching.length!==1||!hash.test(matching[0].sha256??''))fail('missing or ambiguous verified tile child');return descend(child,matching[0].sha256);}const cell=request(a,expected);return isPromise(cell)?cell.then(inspect):inspect(cell);}
+ const a=analyticTileAddress(p,rootDepth);
+ function canonical(){const known=rootHash?.(a)??rootDigests.get(key(a));if(known)return descend(a,known);if(!loadRoot)fail('missing verified root '+key(a));return Promise.resolve(loadRoot(a,{signal:lifetime.signal})).then(cell=>{signal?.throwIfAborted();if(!sameAddress(a,cell?.address)||!hash.test(cell?.sha256??'')||!verifyCell(cell))fail('invalid derived root');rootDigests.set(key(a),cell.sha256);return descend(a,cell.sha256);});}
+ if(!loadCertifiedRoot)return canonical();
+ const use=root=>{signal?.throwIfAborted();if(!root)return canonical();const q=root.query(p);let result=q&&certifiedSamples.get(q);if(!result){result=sampleResult(q);certifiedSamples.set(q,result);}return withPhysical(result);};
+ const root=loadCertifiedRoot(a,{signal});return isPromise(root)?root.then(use):use(root);
  }
  function acceptFrame(frame){
    if(disposed||!preparedFrames.has(frame)||frame.generation!==generation)return false;

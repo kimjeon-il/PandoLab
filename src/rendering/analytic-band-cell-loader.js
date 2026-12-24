@@ -31,7 +31,7 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
   if(!band)fail('missing complete source band');
   return band.bounds;
  }
- async function compilerFor(bounds){
+ async function bandRecordFor(bounds){
   check();const k=JSON.stringify(bounds),old=bands.get(k);
   if(old){bands.delete(k);bands.set(k,old);return old;}
   if(pendingBands.has(k))return pendingBands.get(k);
@@ -44,13 +44,14 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
     if(prior&&JSON.stringify(prior)!==JSON.stringify(active))fail('inconsistent cross-band owner history');
     ownerChains.set(face,active);
    }
-   const hierarchy=readIndex?buildAnalyticHierarchy(readIndex,source,{projectedDay:day}):undefined;
-   const compiler=createCanonicalTileCompiler({...source,hierarchy},options);
-   check();while(bands.size>=maxBands){const [k,c]=bands.entries().next().value;c.releaseDate();bands.delete(k);}
-   bands.set(k,compiler);return compiler;
+   const record={source,compiler:null};
+   check();while(bands.size>=maxBands){const [k,c]=bands.entries().next().value;c.compiler?.releaseDate();bands.delete(k);}
+   bands.set(k,record);return record;
   })().finally(()=>pendingBands.delete(k));
   pendingBands.set(k,job);return job;
  }
+ async function compilerFor(bounds){const r=await bandRecordFor(bounds);check();if(!r.compiler){const hierarchy=readIndex?buildAnalyticHierarchy(readIndex,r.source,{projectedDay:day}):undefined;r.compiler=createCanonicalTileCompiler({...r.source,hierarchy},options);}return r.compiler;}
+ function ensureOwnerScope(a,{signal}={}){check();signal?.throwIfAborted();return waitFor(bandRecordFor(scopeFor(a)),signal).then(()=>{check();signal?.throwIfAborted();});}
  function cacheRoot(root){
   const entries=new Map();
   function visit(cell){if(!verifyCanonicalCell(cell))fail('generated cell digest mismatch');entries.set(key(cell.address),cell);for(const child of cell.children)visit(child);}
@@ -80,5 +81,5 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
   const c=record.entries.get(key(a));if(!c||c.sha256!==expectedSha256)fail('derived child digest mismatch');return c;
  }
  function portForDepth(depth){if(!validRootDepth(depth))fail('invalid source depth');return Object.freeze({loadRoot:(a,o)=>loadRoot(a,o,depth),loadCell:(a,o)=>loadCell(a,o,depth)});}
- return Object.freeze({loadRoot:(a,o)=>loadRoot(a,o),loadCell:(a,o)=>loadCell(a,o),portForDepth,readStrokeScope:readScope,ownerIds(face){return ownerChains.get(face)??[];},clear(){disposed=true;lifetime.abort();for(const c of bands.values())c.releaseDate();bands.clear();roots.clear();ownerChains.clear();rootBytes=0;}});
+ return Object.freeze({loadRoot:(a,o)=>loadRoot(a,o),loadCell:(a,o)=>loadCell(a,o),portForDepth,ensureOwnerScope,readStrokeScope:readScope,ownerIds(face){return ownerChains.get(face)??[];},clear(){disposed=true;lifetime.abort();for(const c of bands.values())c.compiler?.releaseDate();bands.clear();roots.clear();ownerChains.clear();rootBytes=0;}});
 }

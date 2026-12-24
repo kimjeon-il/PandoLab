@@ -1,3 +1,4 @@
+import {createCertifiedViewportPort} from './analytic-certified-viewport-port.js';
 import {createAnalyticBandCellLoader} from './analytic-band-cell-loader.js';
 import {createAnalyticGlobeRaster,analyticTileAddress,planAnalyticTileDemand} from './analytic-globe-raster.js';
 import {createGlobeCamera} from './globe-camera.js';
@@ -14,9 +15,10 @@ export function chooseAdaptiveRootDepth(camera,baseDepth,{maxRootDemand=16}={}){
 }
 export async function createAnalyticViewportWorkerSession(args){
  const loader=await createAnalyticBandCellLoader(args),rootDepth=args.rootDepth??-4;
+ let certified;try{certified=await createCertifiedViewportPort({certified:args.certified,sourceDigest:args.sourceDigest,catalogSha256:args.catalogSha256,sourceArchiveSha256:args.manifestSha256,day:args.day,compilerOptions:args.options??{},rootDepth,getCertifiedPacked:args.getCertifiedPacked,ensureOwnerScope:loader.ensureOwnerScope,ownerIds:loader.ownerIds});}catch(error){loader.clear();throw error;}
  const adaptive=args.adaptiveRootDepth===true;
  let raster=null,rasterDepth=null,lastPreparedDepth=rootDepth,generation=0,closed=false;
- function rasterFor(depth){if(rasterDepth!==depth){raster?.dispose();const port=loader.portForDepth(depth);raster=createAnalyticGlobeRaster({rootDepth:depth,...port,queryCanonicalCell});rasterDepth=depth;}return raster;}
+ function rasterFor(depth){if(rasterDepth!==depth){raster?.dispose();const port=loader.portForDepth(depth);raster=createAnalyticGlobeRaster({rootDepth:depth,...port,queryCanonicalCell,loadCertifiedRoot:certified?.loadCertifiedRoot??null});rasterDepth=depth;}return raster;}
  function live(){if(closed)throw new DOMException('Viewport worker closed','AbortError');}
  async function prepare({view,width,height,viewportWidth=width,viewportHeight=height,safeInsets={}},{signal}={}){
   live();const token=++generation;
@@ -37,8 +39,8 @@ export async function createAnalyticViewportWorkerSession(args){
   live();if(!Array.isArray(coordinate)||coordinate.length!==2||!coordinate.every(Number.isFinite)||coordinate[1]<-90||coordinate[1]>90)fail('invalid pick');
   coordinate=[((coordinate[0]+180)%360+360)%360-180,coordinate[1]];
   if(!Number.isInteger(requestedDepth)||requestedDepth<rootDepth||requestedDepth>0||!adaptive&&requestedDepth!==rootDepth)fail('invalid pick root depth');
-  const a=analyticTileAddress(coordinate,requestedDepth),root=await loader.portForDepth(requestedDepth).loadRoot(a,{signal});
-  signal?.throwIfAborted();live();const hit=queryCanonicalCell(root,coordinate);
+  const a=analyticTileAddress(coordinate,requestedDepth),prebuilt=certified?await certified.loadCertifiedRoot(a,{signal}):null;
+  const root=prebuilt?null:await loader.portForDepth(requestedDepth).loadRoot(a,{signal});signal?.throwIfAborted();live();const hit=prebuilt?prebuilt.query(coordinate):queryCanonicalCell(root,coordinate);
   if(hit.kind==='hold')return hit;
   return {...hit,owners:hit.faces.map(face=>[face,loader.ownerIds(face)])};
  }
@@ -49,5 +51,5 @@ export async function createAnalyticViewportWorkerSession(args){
   if(token!==generation)throw new DOMException('Stroke pose superseded','AbortError');
   return {...result,day:args.day,sourceDigest:args.sourceDigest};
  }
- return Object.freeze({prepare,pick,strokes,dispose(){closed=true;generation++;raster?.dispose();loader.clear();}});
+ return Object.freeze({prepare,pick,strokes,dispose(){closed=true;generation++;raster?.dispose();certified?.dispose();loader.clear();}});
 }

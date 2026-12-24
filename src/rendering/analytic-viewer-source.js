@@ -21,15 +21,16 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
  const spec=meta.globeAnalytic;if(spec?.schemaVersion!==1||!hex(spec.sourceDigest)||!hex(spec.manifestSha256)||spec.manifest?.sha256!==spec.manifestSha256||spec.nativeManifest?.sha256!==spec.sourceDigest||!spec.physical||spec.physical.manifestSha256!==spec.physical.manifest?.sha256)fail('missing hash-pinned source manifests');
  const receipt=mapProjectCatalogSpec(meta,'territorial');if(receipt.sha256!==spec.territorialCatalogSha256)fail('territorial catalog pin mismatch');
  if(mapProjectCatalogSpec(meta,'physicalLand').sha256!==spec.physicalCatalogSha256||mapProjectCatalogSpec(meta,'lakes').sha256!==spec.hydroCatalogSha256)fail('physical source catalog pin mismatch');
+ const cs=spec.certifiedRaster??null;if(cs&&(!hex(cs.manifestSha256)||cs.manifest?.sha256!==cs.manifestSha256||cs.manifest.url!=='assets/data/analytic-certified-raster/manifest-'+cs.manifestSha256+'.json'||cs.manifest.encoding!=='identity'||!Number.isSafeInteger(cs.manifest.decodedBytes)||cs.manifest.decodedBytes<1||cs.manifest.decodedBytes>64*1024*1024||cs.manifest.compressedBytes!==cs.manifest.decodedBytes||cs.sourceDigest!==spec.sourceDigest||cs.catalogSha256!==spec.territorialCatalogSha256||cs.sourceArchiveSha256!==spec.manifestSha256||cs.chunkBase!=='assets/data/analytic-certified-raster/chunks/'||!cs.rendererContract||cs.rendererContract.rootDepth!==cs.rootDepth||cs.rendererContract.N!==cs.N))fail('stale certified raster metadata');
  const store=createStoredAssetLoader({dataRevision:meta.dataRevision,resolveUrl:s=>runtimeAssetUrl(s.url).href});
  const json=loadJson??(async(s,signal)=>{if(!hex(s?.sha256)||![s.compressedBytes,s.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0))fail('invalid immutable asset receipt');
   return (await store.loadAsset(s,'background',s.sha256,'지도 원본 자료',buffer=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buffer)),signal)).value;});
  const rpc=makeRpc??(()=>createWorkerRpcClient({createWorker:()=>new Worker(runtimeAssetUrl('assets/js/workers/globe-analytic-viewport-worker.js'),{type:'module'}),getProjectRevision:readGeneration,defaultTimeoutMs:120000}));
  const refs=[],labelsBySlot=[],hydroSlots=new Map(),slotById=new Map(),rawToRuntime=new Map(),runtimeToRaw=new Map();
- let loaded=null,rawIndex,viewIndex,viewRead,archive,physical,labels,newest=null,disposed=false;
+ let loaded=null,rawIndex,viewIndex,viewRead,archive,physical,labels,certifiedBytes,newest=null,disposed=false;
  async function initialize(){if(disposed)throw new DOMException('Source disposed','AbortError');if(loaded)return loaded;
   loaded=(async()=>{const values=await Promise.all([json(receipt),json(spec.manifest),json(spec.physical.manifest),json(spec.countryLabels)]);
-   [rawIndex,archive,physical,labels]=values;validateBuiltinReadIndex(rawIndex);
+   [rawIndex,archive,physical,labels]=values;validateBuiltinReadIndex(rawIndex);if(cs)certifiedBytes=(await store.loadAsset(cs.manifest,'background',cs.manifestSha256,'인증 지도 자료',buffer=>new Uint8Array(buffer))).value;
    if(archive.sourceDigest!==spec.sourceDigest||physical.from!==spec.physical.from||physical.to!==spec.physical.to||labels.schemaVersion!==1||!Array.isArray(labels.labels))fail('source archive identity mismatch');
    // Full raw index is the authority for the Worker hierarchy. The selected
    // projection is only for matching the admitted Core document/view.
@@ -45,7 +46,7 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
    return true;
   })();loaded.catch(()=>{loaded=null});return loaded;
  }
- const territoryClient=createAnalyticWorkerSessionFactory({createRpc:rpc,readAdmittedSource:async(c)=>{await initialize();return {manifest:archive,manifestSha256:spec.manifestSha256,sourceDigest:spec.sourceDigest,day:c.day,rootDepth:spec.rootDepth??-4,adaptiveRootDepth:true,readIndex:rawIndex,chunkBase:runtimeAssetUrl(spec.chunkBase).href};}});
+ const territoryClient=createAnalyticWorkerSessionFactory({createRpc:rpc,readAdmittedSource:async(c)=>{await initialize();return {manifest:archive,manifestSha256:spec.manifestSha256,sourceDigest:spec.sourceDigest,day:c.day,rootDepth:spec.rootDepth??-4,adaptiveRootDepth:true,readIndex:rawIndex,chunkBase:runtimeAssetUrl(spec.chunkBase).href,catalogSha256:spec.territorialCatalogSha256,...(cs?{certified:{...cs,manifestBytes:certifiedBytes,chunkBase:runtimeAssetUrl(cs.chunkBase).href}}:{})};}});
  const physicalClient=createAnalyticPhysicalWorkerClient({createRpc:rpc,readAdmittedSource:async(c)=>{await initialize();return {manifest:physical,manifestSha256:spec.physical.manifestSha256,sourceDigest:spec.sourceDigest,day:c.day,rootDepth:spec.rootDepth??-4,chunkBase:runtimeAssetUrl(spec.physical.chunkBase).href};}});
  function expected(day){if(!dayOK(day))fail('invalid exact day');return new Map(resolveBuiltinWorldGeometry(viewIndex,viewRead,day.slice(0,7)).map(({owner,asset})=>[owner,asset]));}
  async function prepareDated(day,{isCurrent=()=>true}={}){await initialize();expected(day);return isCurrent();}

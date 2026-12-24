@@ -38,10 +38,11 @@ function physicalChunkCache(base,maxBytes=48*1024*1024){
 }
 
 rpc.install({handlers:{
- 'globe.analytic-init':async({chunkBase,...args},ctx)=>{
+ 'globe.analytic-init':async({chunkBase,certified,...args},ctx)=>{
   const token=++sequence,base=new URL(chunkBase,self.location.href);
   if(base.origin!==self.location.origin||!base.pathname.endsWith('/'))throw Error('Invalid analytic source base');
-  const next=await createAnalyticViewportWorkerSession({...args,getChunk:(key,spec,o)=>boundedChunk(base,key,spec,o)});
+  const certBase=certified?new URL(certified.chunkBase,self.location.href):null;if(certBase&&(certBase.origin!==self.location.origin||!certBase.pathname.endsWith('/')))throw Error('Invalid certified source base');
+  const next=await createAnalyticViewportWorkerSession({...args,getChunk:(key,spec,o)=>boundedChunk(base,key,spec,o),...(certified?{certified,getCertifiedPacked:(receipt,kind,o)=>boundedChunk(certBase,receipt.payloadSha256,receipt,o)}:{})});
   if(token!==sequence||ctx.signal.aborted){next.dispose();throw new DOMException('Analytic init superseded','AbortError');}
   session?.dispose();session=next;return {sourceDigest:args.sourceDigest,day:args.day};
  },
