@@ -64,3 +64,14 @@ test('lazy exact roots compile only from admitted source archive and reject mism
  await assert.rejects(()=>loader.loadCell(address,{expectedSha256:'a'.repeat(64)}),/digest mismatch/);
  loader.clear();await assert.rejects(()=>loader.loadRoot(address),/disposed/);
 });
+test('worker viewport transfers source samples not executable camera and pick agrees with source',async()=>{
+ const {createAnalyticViewportWorkerSession}=await import('../../../src/rendering/globe-analytic-viewport-worker-session.js');
+ const source=fixture(),stored=new Map(),bounds=[];for(let y=-90;y<90;y+=4)bounds.push([y,y+4]);
+ const archive=streamAnalyticBandArchive(source,bounds,(key,bytes)=>stored.set(key,bytes));
+ const session=await createAnalyticViewportWorkerSession({manifest:archive.manifest,manifestSha256:archive.manifestSha256,sourceDigest:source.sourceDigest,day:'1949-01-01',getChunk:async key=>stored.get(key)});
+ const frame=await session.prepare({view:{center:[0,0],zoom:8},width:1,height:1,viewportWidth:100,viewportHeight:100});
+ assert.equal(frame.status,'ready');assert.equal(frame.samples[frame.slots[0]].face,10);assert.deepEqual(frame.histories,[[10,[{from:'1949-01-01',to:'1949-01-01',ids:['A']}]]]);
+ assert.doesNotThrow(()=>structuredClone(frame));
+ assert.deepEqual((await session.pick({coordinate:[.5,.5]})).owners,[[10,['A']]]);
+ session.dispose();await assert.rejects(()=>session.pick({coordinate:[.5,.5]}),/closed/);
+});

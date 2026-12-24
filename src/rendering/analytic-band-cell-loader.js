@@ -14,7 +14,7 @@ const dateOK=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFin
 export async function createAnalyticBandCellLoader({manifest,manifestSha256,sourceDigest,getChunk,day,readIndex,rootDepth=-4,options={},maxBands=3,maxRoots=128,maxRootBytes=64*1024*1024}={}){
  if(!dateOK(day)||!Number.isSafeInteger(rootDepth)||rootDepth< -4||rootDepth>0||![maxBands,maxRoots,maxRootBytes].every(n=>Number.isSafeInteger(n)&&n>0))fail('invalid loader contract');
  const readScope=await createAnalyticBandReader(manifest,{manifestSha256,sourceDigest,getChunk});
- const bands=new Map(),roots=new Map(),pendingBands=new Map(),pendingRoots=new Map();let rootBytes=0,disposed=false;
+ const bands=new Map(),roots=new Map(),pendingBands=new Map(),pendingRoots=new Map(),ownerChains=new Map();let rootBytes=0,disposed=false;
  function check(){if(disposed)throw new DOMException('Cell loader disposed','AbortError');}
  function scopeFor(address){
   const [,south,,north]=tileBounds(address).map(num);
@@ -29,6 +29,12 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
   const job=(async()=>{
    const source=await readScope(...bounds,{signal});
    if(!source.closedPlanarVerified)fail('uncertified source closure');
+   for(const [face,rows] of source.ownerHistories){
+    const active=rows.find(r=>r.from<=day&&day<=r.to)?.ids??[];
+    const prior=ownerChains.get(face);
+    if(prior&&JSON.stringify(prior)!==JSON.stringify(active))fail('inconsistent cross-band owner history');
+    ownerChains.set(face,active);
+   }
    const hierarchy=readIndex?buildAnalyticHierarchy(readIndex,source):undefined;
    const compiler=createCanonicalTileCompiler({...source,hierarchy},options);
    check();while(bands.size>=maxBands){const [k,c]=bands.entries().next().value;c.releaseDate();bands.delete(k);}
@@ -63,5 +69,5 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
   const record=await rootRecord(root,{signal});signal?.throwIfAborted();
   const c=record.entries.get(key(a));if(!c||c.sha256!==expectedSha256)fail('derived child digest mismatch');return c;
  }
- return Object.freeze({loadRoot,loadCell,clear(){disposed=true;for(const c of bands.values())c.releaseDate();bands.clear();roots.clear();rootBytes=0;}});
+ return Object.freeze({loadRoot,loadCell,ownerIds(face){return ownerChains.get(face)??[];},clear(){disposed=true;for(const c of bands.values())c.releaseDate();bands.clear();roots.clear();ownerChains.clear();rootBytes=0;}});
 }

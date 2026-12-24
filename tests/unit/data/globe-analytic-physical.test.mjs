@@ -69,3 +69,12 @@ test('overlapping lake interiors retain all exact identities and only active lak
  const later=createAnalyticPhysicalCatalog([lake('first',poly(ring(0,0,1,1))),lake('second',poly(ring(.1,.1,1.1,1.1)))]).frame('1942-01-01');
  assert.deepEqual(composePhysicalSample(samples,{palette:later.palette}).faces,q.faces);
 });
+test('unchanged physical ring IDs and roots survive insertion of unrelated remote polygon',()=>{
+ const r1=poly(ring(0,30,1,31)).coordinates,r2=poly(ring(1,40,2,41)).coordinates;
+ const base=createAnalyticPhysicalCatalog([land({type:'MultiPolygon',coordinates:[r1,r2]})]).frame('1914-01-01');
+ const updated=createAnalyticPhysicalCatalog([land({type:'MultiPolygon',coordinates:[poly(ring(5,-30,6,-29)).coordinates,r1,r2]})]).frame('1914-01-01');
+ assert.equal(physicalRootKey(base,'land',at(.5,30.5)),physicalRootKey(updated,'land',at(.5,30.5)));
+ assert.equal(base.layers.land.arcs[0].id,updated.layers.land.arcs[1].id);
+ const dup=createAnalyticPhysicalCatalog([land({type:'MultiPolygon',coordinates:[r1,r1]})]).frame('1914-01-01');
+ assert.notEqual(dup.layers.land.arcs[0].id,dup.layers.land.arcs[1].id);
+});

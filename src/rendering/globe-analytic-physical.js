@@ -3,7 +3,7 @@ import {rat, rational, point, cmp, add, sub, mul, fmt, same, zero, tileBounds} f
 
 const ROLES=Object.freeze(['land','water','lake']);
 const MIN_DAY='0001-01-01',MAX_DAY='9999-12-31';
-const FORMAT='pando-analytic-physical-source-v1';
+const FORMAT='pando-analytic-physical-source-v2';
 const fail=message=>{throw Error('Analytic physical source: '+message);};
 const sha=value=>sha256String(JSON.stringify(value));
 const rootLatitudeDependencies=new WeakMap();
@@ -52,12 +52,13 @@ function normalizeRow(row,faceIds,arcIds) {
   const polygons=row.geometry?.type==='Polygon'?[row.geometry.coordinates]:
     row.geometry?.type==='MultiPolygon'?row.geometry.coordinates:null;
   if(!Array.isArray(polygons)||!polygons.length)fail('missing polygon geometry '+key);
-  const face=stableId(JSON.stringify(['face',key]),faceIds),arcs=[];
+  const face=stableId(JSON.stringify(['face',key]),faceIds),arcs=[],ordinals=new Map();
   for(let pi=0;pi<polygons.length;pi++) {
     const polygon=polygons[pi];if(!Array.isArray(polygon)||!polygon.length)fail('missing exterior ring '+key);
     for(let ri=0;ri<polygon.length;ri++) {
       const ring=analyzeRing(polygon[ri],ri,key+'/'+pi+'/'+ri);
-      const id=stableId(JSON.stringify(['arc',key,pi,ri]),arcIds);
+      const ringKey=JSON.stringify([ring.sourceSha256,ring.interiorLeft]),ordinal=ordinals.get(ringKey)??0;ordinals.set(ringKey,ordinal+1);
+      const id=stableId(JSON.stringify(['arc',key,ringKey,ordinal]),arcIds);
       arcs.push(Object.freeze({id,left:ring.interiorLeft?face:0,right:ring.interiorLeft?0:face,
         points:ring.points,sourceSha256:ring.sourceSha256,latitude:ring.latitude}));
     }

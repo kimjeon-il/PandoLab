@@ -15,6 +15,7 @@
         "tests/unit/data/analytic-globe-raster.test.mjs",
         "tests/unit/data/three-analytic-raster-surface.test.mjs",
         "tests/unit/data/globe-analytic-physical.test.mjs",
+        "tests/unit/data/globe-analytic-physical-source.test.mjs",
         "tests/core/storage.test.mjs",
         "tests/core/stored-asset-loader.test.mjs",
         "tests/core/current-world-stream.test.mjs",
