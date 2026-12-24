@@ -20,55 +20,55 @@ function uniquePut(map,key,value) {
 }
 const editionKey=r=>JSON.stringify([r.arcId,r.sourceSha256,r.from??null,r.to??null]);
 
-export function createAnalyticScopeAssembler(sourceDigest,min,max,verified){
+export function createAnalyticScopeAssembler(sourceDigest,min,max,verified,{projectedDay=null}={}){
  if(!validBounds([min,max]))throw Error('Invalid scope bounds');
-    const arcEditions=new Map(),ownerMap=new Map(),groups=new Map();
+ if(projectedDay!==null&&(!verified||typeof projectedDay!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(projectedDay)||!Number.isFinite(Date.parse(projectedDay+'T00:00:00Z'))||new Date(projectedDay+'T00:00:00Z').toISOString().slice(0,10)!==projectedDay))throw Error('Invalid projected source date');
+ const arcEditions=new Map(),ownerMap=new Map(),groups=new Map(),pending=[];
+ function segment(r){
+   const key=editionKey(r);if(!Number.isSafeInteger(r.offset)||r.offset<0||!Array.isArray(r.points)||r.points.length<2)throw Error('Invalid exact source range');
+   let g=groups.get(key);if(!g)groups.set(key,g={row:r,edges:new Map()});
+   if(g.row.left!==r.left||g.row.right!==r.right)throw Error('Conflicting source incidence');
+   for(let i=1;i<r.points.length;i++){
+     const a=r.points[i-1],b=r.points[i];if(hit(a,b,min,max))uniquePut(g.edges,r.offset+i-1,[a,b]);
+   }
+ }
  return {push(entries){for(const entry of entries){
-        switch(entry[0]) {
-          case 'E':uniquePut(arcEditions,entry[1],entry[2]);break;
-          case 'O':{
-            const [,face,row]=entry;
-            let r=ownerMap.get(face);if(!r)ownerMap.set(face,r=new Map());
-            uniquePut(r,row.from,row);break;
-          }
-          case 'S':{
-            const r=entry[1],key=editionKey(r);
-            if(!Number.isSafeInteger(r.offset)||r.offset<0||!Array.isArray(r.points)||r.points.length<2)throw Error('Invalid exact source range');
-            let g=groups.get(key);if(!g)groups.set(key,g={row:r,edges:new Map()});
-            if(g.row.left!==r.left||g.row.right!==r.right)throw Error('Conflicting source incidence');
-            for(let i=1;i<r.points.length;i++) {
-              const a=r.points[i-1],b=r.points[i];
-              if(hit(a,b,min,max))uniquePut(g.edges,r.offset+i-1,[a,b]);
-            }
-            break;
-          }
-          default:throw Error('Unknown exact archive row');
-        }
+   switch(entry[0]){
+     case 'E':uniquePut(arcEditions,entry[1],entry[2]);break;
+     case 'O':{const [,face,row]=entry;let r=ownerMap.get(face);if(!r)ownerMap.set(face,r=new Map());uniquePut(r,row.from,row);break;}
+     case 'S':if(projectedDay===null)segment(entry[1]);else pending.push(entry[1]);break;
+     default:throw Error('Unknown exact archive row');
+   }
  }},finish(){
-    const segments=[],faces=new Set(),usedArcs=new Set();
-    for(const {row:r,edges} of groups.values()) {
-      if(!edges.size)continue;
-      const e=arcEditions.get(r.arcId);
-      if(!e||(r.from==null&&(r.to!=null||e.base!==r.sourceSha256))||r.from&&!e.variants.some(v=>v.from===r.from&&v.to===r.to&&v.sourceSha256===r.sourceSha256))throw Error('Missing or conflicting source edition');
-      usedArcs.add(r.arcId);if(r.left)faces.add(r.left);if(r.right)faces.add(r.right);
-      let run=null,last=-1;
-      for(const [offset,[a,b]] of [...edges].sort((a,b)=>a[0]-b[0])) {
-        if(run&&offset===last+1){if(!equal(run.points.at(-1),a))throw Error('Disconnected exact overlapping ranges');run.points.push(b);}
-        else {run={...r,offset,points:[a,b]};segments.push(run);}
-        last=offset;
-      }
-    }
-    segments.sort((a,b)=>a.arcId-b.arcId||String(a.from??'').localeCompare(String(b.from??''))||a.offset-b.offset);
-    const ownerHistories=new Map();
-    for(const face of [...faces].sort((a,b)=>a-b)) {
-      const rows=[...(ownerMap.get(face)?.values()??[])].sort((a,b)=>a.from.localeCompare(b.from));
-      if(rows.some((r,i)=>i&&rows[i-1].to>=r.from))throw Error('Conflicting owner intervals');
-      if(rows.length)ownerHistories.set(face,rows);
-    }
-    return {sourceDigest:sourceDigest,segments,arcEditions:new Map([...arcEditions].filter(([id])=>usedArcs.has(id))),
-      ownerHistories,latitudeEnvelope:[min,max],bandBounds:[min,max],closedPlanarVerified:verified};
+   function verifyEdition(r){const e=arcEditions.get(r.arcId);if(!e||(r.from==null&&(r.to!=null||e.base!==r.sourceSha256))||r.from&&!e.variants.some(v=>v.from===r.from&&v.to===r.to&&v.sourceSha256===r.sourceSha256))throw Error('Missing or conflicting source edition');return e;}
+   const activeOwners=new Map();
+   if(projectedDay!==null){
+     // Authenticate all chunks before selection. Skip inactive point expansion;
+     // the original signed archive and its full calendar remain unchanged.
+     for(const [f,rows]of ownerMap){const ordered=[...rows.values()].sort((a,b)=>a.from.localeCompare(b.from));if(ordered.some((r,i)=>i&&ordered[i-1].to>=r.from))throw Error('Conflicting owner intervals');const a=ordered.find(r=>r.from<=projectedDay&&projectedDay<=r.to);if(a?.ids.length)activeOwners.set(f,a);}
+     for(const r of pending){const e=verifyEdition(r),active=e.variants.find(v=>v.from<=projectedDay&&projectedDay<=v.to)??{sourceSha256:e.base,from:null,to:null};if(active.sourceSha256===r.sourceSha256&&(r.from??null)===(active.from??null)&&(r.to??null)===(active.to??null)&&(activeOwners.has(r.left)||activeOwners.has(r.right)))segment(r);}
+     pending.length=0;
+   }
+   const segments=[],faces=new Set(),usedArcs=new Set();
+   for(const {row:r,edges} of groups.values()){
+     if(!edges.size)continue;verifyEdition(r);
+     usedArcs.add(r.arcId);if(r.left)faces.add(r.left);if(r.right)faces.add(r.right);
+     let run=null,last=-1;
+     for(const [offset,[a,b]] of [...edges].sort((a,b)=>a[0]-b[0])){
+       if(run&&offset===last+1){if(!equal(run.points.at(-1),a))throw Error('Disconnected exact overlapping ranges');run.points.push(b);}
+       else {run={...r,offset,points:[a,b]};segments.push(run);}last=offset;
+     }
+   }
+   segments.sort((a,b)=>a.arcId-b.arcId||String(a.from??'').localeCompare(String(b.from??''))||a.offset-b.offset);
+   const ownerHistories=new Map();
+   for(const face of [...faces].sort((a,b)=>a-b)){
+     const rows=projectedDay===null?[...(ownerMap.get(face)?.values()??[])].sort((a,b)=>a.from.localeCompare(b.from)):activeOwners.has(face)?[activeOwners.get(face)]:[];
+     if(rows.some((r,i)=>i&&rows[i-1].to>=r.from))throw Error('Conflicting owner intervals');if(rows.length)ownerHistories.set(face,rows);
+   }
+   return {sourceDigest,segments,arcEditions:new Map([...arcEditions].filter(([id])=>usedArcs.has(id))),ownerHistories,latitudeEnvelope:[min,max],bandBounds:[min,max],closedPlanarVerified:verified,...(projectedDay===null?{}:{projectedDay})};
  }};
 }
+
 async function unzip(bytes,limit){
  const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader(),out=new Uint8Array(limit);
  let p=0;
@@ -80,8 +80,8 @@ export async function createAnalyticBandReader(manifest,{manifestSha256,sourceDi
  if(!hex(manifestSha256)||await sha(utf8.encode(JSON.stringify(manifest)))!==manifestSha256)throw Error('Archive manifest hash mismatch');
  const verified=validatedArchiveClosure(manifest,sourceDigest);
  if(typeof getChunk!=='function')throw Error('Missing archive fetch');
- return async function readScope(min,max,{signal}={}){
-  const out=createAnalyticScopeAssembler(sourceDigest,min,max,verified);let total=0;
+ return async function readScope(min,max,{signal,projectedDay=null}={}){
+  const out=createAnalyticScopeAssembler(sourceDigest,min,max,verified,{projectedDay});let total=0;
   for(const band of manifest.bands){
    if(band.bounds[1]<=min||band.bounds[0]>=max)continue;
    for(const spec of band.chunks){

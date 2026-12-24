@@ -1,5 +1,5 @@
 import {sha256String} from './globe-analytic-sha256.js';
-import {rat, rational, rawOf, point, pointFmt, fmt, num, cmp, min, max, sub, mid, same, on, clip, crossing, intersection, tileBounds} from './globe-analytic-rational.js';
+import {rat, rational, rawOf, point, pointFmt, fmt, num, cmp, min, max, add, sub, mid, same, on, clip, crossing, intersection, tileBounds} from './globe-analytic-rational.js';
 
 const END='9999-12-31',START='0001-01-01';
 const dateLike=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -64,7 +64,7 @@ function prepareArcs(arcs){
     };
     result.push({id,base:make(base),variants:variants.map(make)});
   }
-  return day=>result.flatMap(a=>(a.variants.find(v=>active(v,day))??a.base).edges);
+  return (day,owner,rawMode=false)=>result.flatMap(a=>{const row=a.variants.find(v=>active(v,day))??a.base;return rawMode?row.edges.map(e=>({...e,a:row.raw[e.offset],b:row.raw[e.offset+1]})):row.edges;});
 }
 // Archive ranges are immutable during preparation. Validate ALL raw points and
 // every incident segment before any date is selected. Finite binary64 values
@@ -120,12 +120,13 @@ function prepareSegments(rows,editions){
     editionsEdges.set(signature,group);
   }
   for(const g of editionsEdges.values())g.seen=null;
-  return (day,owner)=>{
+  return (day,owner,rawMode=false)=>{
     const selected=new Map([...byArc].map(([id,e])=>[id,e.variants.find(v=>active(v,day))??{sourceSha256:e.base,from:null,to:null}]));
     const result=[];
     for(const g of editionsEdges.values()){
       const r=selected.get(g.id);
       if(r.sourceSha256!==g.h||(r.from??null)!==g.from||(r.to??null)!==g.to||!owner.has(g.left)&&!owner.has(g.right))continue;
+      if(rawMode){for(const e of g.rawEdges)result.push({...e,arcId:g.id,left:g.left,right:g.right});continue;}
       if(!g.edges)g.edges=g.rawEdges.map(e=>({arcId:g.id,left:g.left,right:g.right,sourceSha256:g.h,offset:e.offset,a:getPoint(e.a),b:getPoint(e.b)}));
       for(const e of g.edges)result.push(e);
     }
@@ -261,10 +262,64 @@ function sourceIndex(edges,maxBandRefs){
     return [...result];
   };
 }
+// Raster display queries classify actual pixel centers, not entire cells. The
+// exact cell compiler remains authoritative for source arrangement auditing and
+// picking. A signed ray counts each active face once, including shared borders;
+// arbitrary overlaps fail rather than acquiring a paint order. Float predicates
+// only accelerate certified signs; uncertain signs use exact source rationals.
+function directDisplaySampler(edges,owner,hierarchy,physicalRole,band,envelope,maxBandRefs) {
+  const EPS=Number.EPSILON, bins=new Map(), ids=[0,...owner.keys()].sort((a,b)=>a-b);
+  const slots=new Map(ids.map((id,i)=>[id,i])), counts=new Int32Array(ids.length),balance=new Int32Array(ids.length),seen=new Uint8Array(ids.length),touched=[];
+  let refs=0;const bucket=y=>Math.floor(y*20);
+  function approx(q){const v=num(q),e=1e-12;if(!Number.isFinite(v)||cmp(q,sub(rat(v),rat(e)))<0||cmp(q,add(rat(v),rat(e)))>0)throw Error('unbounded rational source coordinate');return v;}
+  for(const row of edges){
+    const left=slots.get(row.left)??0,right=slots.get(row.right)??0;if(left===right)continue;
+    const a=row.a,b=row.b,numeric=[...a,...b].every(v=>typeof v==='number');
+    const pa=numeric?null:point(a),pb=numeric?null:point(b),[ax,ay]=numeric?a:pa.map(approx),[bx,by]=numeric?b:pb.map(approx),error=numeric?0:1e-12;
+    const e={a,b,pa,pb,ax,ay,bx,by,error,left,right};
+    for(let i=bucket(Math.min(ay,by)-error)-1;i<=bucket(Math.max(ay,by)+error)+1;i++){
+      if(++refs>maxBandRefs)throw Error('display source reference budget exceeded');
+      let list=bins.get(i);if(!list)bins.set(i,list=[]);list.push(e);
+    }
+  }
+  function touch(arr,id,d){if(!id)return;if(!seen[id]){seen[id]=1;touched.push(id);}arr[id]+=d;}
+  return raw=>{
+    let p=null;const numeric=Array.isArray(raw)&&raw.length===2&&raw.every(v=>typeof v==='number'&&Number.isFinite(v));
+    let x,y;try{if(numeric){[x,y]=raw;}else{p=point(raw);[x,y]=p.map(approx);}}catch{return hold('invalid display source sample');}
+    if(x< -180||x>=180||y< -90||y>=90)return hold('display source sample outside globe');
+    const exactPoint=()=>p??=point(raw);
+    if(numeric?y<num(band[0])||y>=num(band[1]):cmp(exactPoint()[1],band[0])<0||cmp(exactPoint()[1],band[1])>=0)return hold('source band coverage incomplete');
+    if(numeric?y<num(envelope[0])||y>num(envelope[1]):cmp(exactPoint()[1],envelope[0])<0||cmp(exactPoint()[1],envelope[1])>0)return {kind:'face',face:0,faces:[]};
+    const boundary=new Set();
+    function event(left,right,sign,west){touch(balance,left,-sign);touch(balance,right,sign);if(west){touch(counts,left,-sign);touch(counts,right,sign);}}
+    function exact(e){const a=e.pa??point(e.a),b=e.pb??point(e.b),q=exactPoint();if(on(a,b,q)){if(e.left)boundary.add(e.left);if(e.right)boundary.add(e.right);}const g=crossing({a,b,left:e.left,right:e.right},q[1]);if(g)event(g.west,g.east,1,cmp(g.x,q[0])<0);}
+    try{
+      for(const e of bins.get(bucket(y))??[]){
+        const {ax,ay,bx,by,error,left,right}=e;
+        if(!numeric){exact(e);continue;}
+        if(y<Math.min(ay,by)-error||y>Math.max(ay,by)+error)continue;
+        if(error&&(Math.abs(y-ay)<=error||Math.abs(y-by)<=error)){exact(e);continue;}
+        const dx=bx-ax,dy=by-ay,px=x-ax,py=y-ay,a=dx*py,b=dy*px,det=a-b;
+        const bound=32*EPS*(Math.abs(a)+Math.abs(b))+Number.MIN_VALUE*32+2*error*(2*(Math.abs(px)+Math.abs(py))+Math.abs(dx)+Math.abs(dy)+4*error);
+        if(Math.abs(det)<=bound){
+          if(!error&&dy===0&&(x<Math.min(ax,bx)||x>Math.max(ax,bx)))continue;
+          exact(e);continue;
+        }
+        if(dy===0||y===Math.max(ay,by))continue;
+        event(left,right,dy>0?1:-1,dy>0?det<0:det>0);
+      }
+      const f=[];for(const i of touched){if(balance[i]||counts[i]!==0&&counts[i]!==1)return hold('invalid display source winding');if(counts[i])f.push(ids[i]);}
+      const faces=sortedFaces(f),tag=r=>physicalRole?{...r,physicalRole}:r;
+      if(boundary.size)return tag({kind:'boundary',faces:sortedFaces([...faces,...[...boundary].map(i=>ids[i])])});
+      const pairs=faces.length>1&&!physicalRole?hierarchyPairs(hierarchy,owner,exactPoint(),faces):[];
+      const face=winner(faces,pairs,physicalRole);return face===null?hold('unadmitted display source winding'):tag({kind:'face',face,faces});
+    }finally{for(const i of touched){counts[i]=0;balance[i]=0;seen[i]=0;}touched.length=0;}
+  };
+}
 /** Recoverable, self-contained directed source tile. All classification is
  * exact in source coordinates. No tolerance, triangle or country mesh. */
 export function createCanonicalTileCompiler(input,options={}){
-  const {arcs,segments,arcEditions,ownerHistories,latitudeEnvelope,bandBounds,closedPlanarVerified=false,hierarchy,physicalUnion}=input;
+  const {arcs,segments,arcEditions,ownerHistories,latitudeEnvelope,bandBounds,closedPlanarVerified=false,hierarchy,physicalUnion,projectedDay}=input;
   const {maxEdges=64,maxFaces=16,maxDepth=8,maxCells=100000,maxIndexedSegments=2000000,maxBandRefs=12000000,exactOnlyFallback=false,maxExactEdges=512,maxExactFaces=128,maxBudgetDepth=maxDepth,maxOverflowDepth=maxBudgetDepth}=options;
   if((!Array.isArray(arcs)&&!Array.isArray(segments))||![maxEdges,maxFaces,maxCells,maxIndexedSegments,maxBandRefs,maxExactEdges,maxExactFaces].every(n=>Number.isSafeInteger(n)&&n>0)||![maxDepth,maxBudgetDepth,maxOverflowDepth].every(n=>Number.isInteger(n)&&n>=0&&n<=20)||maxBudgetDepth<maxDepth||maxOverflowDepth<maxBudgetDepth||maxExactEdges<maxEdges||maxExactFaces<maxFaces)throw Error('invalid analytic compiler configuration');
   const getEdges=Array.isArray(arcs)?prepareArcs(arcs):prepareSegments(segments,arcEditions),histories=ownerMap(ownerHistories),physicalRole=physicalContract(physicalUnion,histories,arcs,segments,hierarchy);
@@ -273,7 +328,7 @@ export function createCanonicalTileCompiler(input,options={}){
   const envelope=boundsOf(latitudeEnvelope,'latitude envelope'),band=boundsOf(bandBounds,'source band bounds');
   let cachedDay=null,state=null;
   function dateState(day){
-    if(!dateLike(day))throw Error('invalid active date');if(hierarchy?.projectedDay!==undefined&&hierarchy.projectedDay!==day)throw Error('projected hierarchy date mismatch');
+    if(!dateLike(day))throw Error('invalid active date');if(projectedDay!==undefined&&projectedDay!==day)throw Error('projected source date mismatch');if(hierarchy?.projectedDay!==undefined&&hierarchy.projectedDay!==day)throw Error('projected hierarchy date mismatch');
     if(cachedDay===day)return state;
     const owner=new Map();for(const [id,rows]of histories){const r=rows.find(row=>active(row,day));if(r?.ids.length)owner.set(id,r.ids);}
     const edges=[];
@@ -365,7 +420,18 @@ export function createCanonicalTileCompiler(input,options={}){
     const steps=materializeSteps(day,address);let stamp=performance.now();
     try{for(;;){signal?.throwIfAborted();const r=steps.next();if(r.done)return r.value;if(performance.now()-stamp>=sliceMs){await yieldTask();signal?.throwIfAborted();stamp=performance.now();}}}finally{steps.return();}
   }
-  return {materialize,materializeAsync,query:queryCanonicalCell,releaseDate(){cachedDay=null;state=null;}};
+  let directDay=null,direct=null;
+  function displaySampler(day){
+    if(!dateLike(day)||projectedDay!==undefined&&projectedDay!==day||hierarchy?.projectedDay!==undefined&&hierarchy.projectedDay!==day)throw Error('invalid projected display source date');
+    if(directDay===day)return direct;
+    if(!closedPlanarVerified){direct=()=>hold('uncertified planar source closure');directDay=day;return direct;}
+    const owner=new Map();for(const [id,rows]of histories){const r=rows.find(row=>active(row,day));if(r?.ids.length)owner.set(id,r.ids);}
+    if(Array.isArray(arcs)&&!dateState(day).certified){direct=()=>hold('uncertified planar source closure');directDay=day;return direct;}
+    const edges=getEdges(day,owner,true);if(edges.length>maxIndexedSegments)throw Error('source segment budget exceeded');
+    direct=directDisplaySampler(edges,owner,dateHierarchy(hierarchy,day),physicalRole,band,envelope,maxBandRefs);directDay=day;return direct;
+  }
+  return {materialize,materializeAsync,displaySampler,query:queryCanonicalCell,releaseDate(){cachedDay=null;state=null;directDay=null;direct=null;}};
+
 }
 function inside(bounds,p){return cmp(p[0],bounds[0])>=0&&cmp(p[0],bounds[2])<0&&cmp(p[1],bounds[1])>=0&&cmp(p[1],bounds[3])<0;}
 export function verifyCanonicalCell(cell){

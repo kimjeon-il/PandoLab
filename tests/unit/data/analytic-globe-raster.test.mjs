@@ -67,3 +67,11 @@ test('viewport samples grouped by source latitude avoid repeated band cache chur
  const frame=await runtime.prepareViewport(view,{width:6,height:1});
  assert.equal(frame.status,'ready');assert.equal(calls.length,2);assert.deepEqual([...frame.slots].map(i=>frame.samples[i].face),[23,25,23,25,23,25]);
 });
+
+test('display fallback loads one bounded sampler per root while pick uses canonical source',async()=>{
+ const calls=[],runtime=api.createAnalyticGlobeRaster({verifyCell:()=>true,rootHash:()=>sha,loadCell:async a=>{calls.push('pick');return {address:a,schemaVersion:1,sha256:sha,payload:{kind:'uniform'}};},queryCanonicalCell:()=>({kind:'face',face:1,faces:[1]}),loadDisplaySampler:async a=>{calls.push('display:'+a.x);return()=>({kind:'face',face:1,faces:[1]})}});
+ const view={geographicBounds:()=>[0,0,1,1],screenToGeo:()=>[.5,.5]};
+ const frame=await runtime.prepareViewport(view,{width:8,height:4});assert.equal(frame.status,'ready');assert.deepEqual(calls,['display:45']);assert.equal(frame.samples[frame.slots[0]].face,1);
+ const hit=await runtime.pick([.5,.5],{coordinate:true,day:'2020',histories:new Map([[1,[{from:'1900',to:'2099',ids:['A']}]]]),paintById:new Map([['A',{rgba:[1,2,3,255]}]])});
+ assert.equal(hit.status,'ready');assert.deepEqual(calls,['display:45','pick']);
+});

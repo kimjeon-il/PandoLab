@@ -49,8 +49,8 @@ function sampleResult(r){
 const sampleKey=s=>JSON.stringify([s.kind,s.face,s.faces,s.physical??null]);
 const isPromise=x=>x&&typeof x.then==='function';
 const yieldTask=()=>new Promise(resolve=>setTimeout(resolve,0));
-export function createAnalyticGlobeRaster({loadCell,rootHash=null,loadRoot=null,queryCanonicalCell,loadCertifiedRoot=null,queryPhysicalSample=null,verifyCell=verifyCanonicalCell,rootDepth=-4,maxDepth=20,maxTiles=4096,maxCells=512,maxCacheBytes=32*1024*1024,maxPixels=1024*1024,rowsPerYield=8,yieldFrame=yieldTask}={}){
- if(![loadCell,queryCanonicalCell,verifyCell,yieldFrame].every(x=>typeof x==='function')||typeof rootHash!=='function'&&typeof loadRoot!=='function'||loadCertifiedRoot!==null&&typeof loadCertifiedRoot!=='function'||queryPhysicalSample!==null&&typeof queryPhysicalSample!=='function'||!validDepth(rootDepth)||!validDepth(maxDepth)||maxDepth<rootDepth||![maxTiles,maxCells,maxCacheBytes,maxPixels,rowsPerYield].every(x=>Number.isSafeInteger(x)&&x>0))fail('invalid analytic raster configuration');
+export function createAnalyticGlobeRaster({loadCell,rootHash=null,loadRoot=null,queryCanonicalCell,loadCertifiedRoot=null,loadDisplaySampler=null,queryPhysicalSample=null,verifyCell=verifyCanonicalCell,rootDepth=-4,maxDepth=20,maxTiles=4096,maxCells=512,maxCacheBytes=32*1024*1024,maxPixels=1024*1024,rowsPerYield=8,yieldFrame=yieldTask}={}){
+ if(![loadCell,queryCanonicalCell,verifyCell,yieldFrame].every(x=>typeof x==='function')||typeof rootHash!=='function'&&typeof loadRoot!=='function'||loadCertifiedRoot!==null&&typeof loadCertifiedRoot!=='function'||loadDisplaySampler!==null&&typeof loadDisplaySampler!=='function'||queryPhysicalSample!==null&&typeof queryPhysicalSample!=='function'||!validDepth(rootDepth)||!validDepth(maxDepth)||maxDepth<rootDepth||![maxTiles,maxCells,maxCacheBytes,maxPixels,rowsPerYield].every(x=>Number.isSafeInteger(x)&&x>0))fail('invalid analytic raster configuration');
  let accepted=null,generation=0,disposed=false,cachedBytes=0;
  const cache=new Map(),pending=new Map(),rootDigests=new Map(),uniformSamples=new WeakMap(),certifiedSamples=new WeakMap(),lifetime=new AbortController();
  const preparedFrames=new WeakSet();
@@ -104,8 +104,15 @@ export function createAnalyticGlobeRaster({loadCell,rootHash=null,loadRoot=null,
      if(groups.size>maxTiles)fail('actual viewport tile budget exceeded');
      let sinceYield=0;
      for(const g of [...groups.values()].sort((a,b)=>a.a.y-b.a.y||a.a.x-b.a.x)){
+       let direct=null;
+       if(loadDisplaySampler&&!queryPhysicalSample){
+         const certified=loadCertifiedRoot?await loadCertifiedRoot(g.a,{signal}):null;check();
+         if(!certified){direct=await loadDisplaySampler(g.a,{signal});check();if(typeof direct!=='function')fail('missing verified display sampler');}
+       }
        for(let i=g.first;i>=0;i=next[i]){
-         check();const value=query([lon[i],lat[i]],{signal}),r=isPromise(value)?await value:value;check();
+         check();const p=[lon[i],lat[i]];let value;
+         if(direct){const q=direct(p);if(q.kind==='hold'){const checked=query(p,{signal});if(isPromise(checked))await checked;fail(q.reason);}value=sampleResult(q);}else value=query(p,{signal});
+         const r=isPromise(value)?await value:value;check();
          let slot=sampleSlots.get(r);
          if(slot===undefined){const k=sampleKey(r);slot=table.get(k);if(slot===undefined){slot=samples.length;table.set(k,slot);samples.push(r);}sampleSlots.set(r,slot);}
          slots[i]=slot;if(++sinceYield>=width*rowsPerYield){sinceYield=0;await yieldFrame();check();}

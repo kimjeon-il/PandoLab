@@ -89,3 +89,18 @@ test('cancelled cold-cache waiter does not cancel concurrent shared band or root
  const count=fetches;await loader.loadRoot(a);assert.equal(fetches,count);loader.clear();
 });
 test('adaptive root ports share exact pinned band and ancestor hashes but reject cross-depth stale pin',async()=>{const {createAnalyticBandCellLoader}=await import('../../../src/rendering/analytic-band-cell-loader.js');const {queryCanonicalCell}=await import('../../../src/rendering/globe-analytic-compiler.js');const source=fixture(),stored=new Map(),bounds=[];for(let y=-90;y<90;y+=4)bounds.push([y,y+4]);const archive=streamAnalyticBandArchive(source,bounds,(key,bytes)=>stored.set(key,bytes));let fetches=0;const loader=await createAnalyticBandCellLoader({manifest:archive.manifest,manifestSha256:archive.manifestSha256,sourceDigest:source.sourceDigest,day:'1949-01-01',rootDepth:-4,getChunk:async key=>{fetches++;return stored.get(key);}});const coarse=loader.portForDepth(-4),fine=loader.portForDepth(0),a={depth:-4,x:45,y:22},b={depth:0,x:721,y:361},r=await coarse.loadRoot(a),count=fetches,f=await fine.loadRoot(b);assert.equal(fetches,count);assert.deepEqual(queryCanonicalCell(r,[.3,.3]),queryCanonicalCell(f,[.3,.3]));assert.equal(await fine.loadCell(b,{expectedSha256:f.sha256}),f);await assert.rejects(fine.loadCell(b,{expectedSha256:r.sha256}),/digest mismatch/);await assert.rejects(fine.loadRoot(a),/root address/);assert.throws(()=>loader.portForDepth(-5),/source depth/);assert.throws(()=>loader.portForDepth(1),/source depth/);loader.clear();await assert.rejects(fine.loadRoot(b),/disposed/);});
+
+test('dated browser scope retains exact selected geometry without assembling inactive editions',async()=>{
+ const {createAnalyticBandReader}=await import('../../../src/rendering/globe-analytic-band-reader.js');
+ const {createCanonicalTileCompiler}=await import('../../../src/rendering/globe-analytic-compiler.js');
+ const s=fixture(),stored=new Map(),a=streamAnalyticBandArchive(s,[[-90,90]],(key,b)=>stored.set(key,b));
+ const read=await createAnalyticBandReader(a.manifest,{manifestSha256:a.manifestSha256,sourceDigest:s.sourceDigest,getChunk:async key=>stored.get(key)});
+ const full=await read(-2,2),address={depth:-4,x:45,y:22};
+ for(const day of ['1949-01-01','1950-01-01','1951-01-01']){
+  const selected=await read(-2,2,{projectedDay:day});assert.equal(selected.projectedDay,day);assert.equal(selected.segments.length,1);
+  const c=createCanonicalTileCompiler(selected),expected=createCanonicalTileCompiler(full).materialize(day,address);
+  assert.equal(c.materialize(day,address).sha256,expected.sha256);
+  for(const p of [[.5,.5],[.5,1.5],[3.5,.5]])assert.deepEqual(c.displaySampler(day)(p),createCanonicalTileCompiler(full).query(expected,p));
+  assert.throws(()=>c.materialize(day==='1949-01-01'?'1950-01-01':'1949-01-01',address),/projected.*date/);
+ }
+});

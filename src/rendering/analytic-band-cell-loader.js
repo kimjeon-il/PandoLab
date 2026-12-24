@@ -36,7 +36,7 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
   if(old){bands.delete(k);bands.set(k,old);return old;}
   if(pendingBands.has(k))return pendingBands.get(k);
   const job=(async()=>{
-   const source=await readScope(...bounds,{signal:lifetime.signal});
+   const source=await readScope(...bounds,{signal:lifetime.signal,projectedDay:day});
    if(!source.closedPlanarVerified)fail('uncertified source closure');
    for(const [face,rows] of source.ownerHistories){
     const active=rows.find(r=>r.from<=day&&day<=r.to)?.ids??[];
@@ -80,6 +80,10 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
   const record=await rootRecord(root,{signal},depth);signal?.throwIfAborted();
   const c=record.entries.get(key(a));if(!c||c.sha256!==expectedSha256)fail('derived child digest mismatch');return c;
  }
- function portForDepth(depth){if(!validRootDepth(depth))fail('invalid source depth');return Object.freeze({loadRoot:(a,o)=>loadRoot(a,o,depth),loadCell:(a,o)=>loadCell(a,o,depth)});}
- return Object.freeze({loadRoot:(a,o)=>loadRoot(a,o),loadCell:(a,o)=>loadCell(a,o),portForDepth,ensureOwnerScope,readStrokeScope:readScope,ownerIds(face){return ownerChains.get(face)??[];},clear(){disposed=true;lifetime.abort();for(const c of bands.values())c.compiler?.releaseDate();bands.clear();roots.clear();ownerChains.clear();rootBytes=0;}});
+ async function loadDisplaySampler(a,{signal}={},depth=rootDepth){
+   check();signal?.throwIfAborted();if(!validRootDepth(depth)||a.depth!==depth)fail('invalid display root address');
+   const c=await compilerFor(scopeFor(a));check();signal?.throwIfAborted();return c.displaySampler(day);
+ }
+ function portForDepth(depth){if(!validRootDepth(depth))fail('invalid source depth');return Object.freeze({loadRoot:(a,o)=>loadRoot(a,o,depth),loadCell:(a,o)=>loadCell(a,o,depth),loadDisplaySampler:(a,o)=>loadDisplaySampler(a,o,depth)});}
+ return Object.freeze({loadRoot:(a,o)=>loadRoot(a,o),loadCell:(a,o)=>loadCell(a,o),portForDepth,ensureOwnerScope,readStrokeScope:(min,max,{signal}={})=>readScope(min,max,{signal,projectedDay:day}),ownerIds(face){return ownerChains.get(face)??[];},clear(){disposed=true;lifetime.abort();for(const c of bands.values())c.compiler?.releaseDate();bands.clear();roots.clear();ownerChains.clear();rootBytes=0;}});
 }

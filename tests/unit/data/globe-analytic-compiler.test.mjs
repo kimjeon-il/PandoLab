@@ -180,3 +180,16 @@ test('cooperative exact compiler returns the same full tree and services cancell
  const ac=new AbortController();await assert.rejects(c.materializeAsync(day,addr,{signal:ac.signal,sliceMs:.000001,yieldTask:async()=>ac.abort()}),{name:'AbortError'});assert.deepEqual(c.materialize(day,addr),sync);
 });
 test('exact-day projected hierarchy compiler rejects reuse on another date',()=>{const c=make([box(1,11,0,0,1,1)],new Map([[11,history('A')]]),{}, {hierarchy:{projectedDay:day,scopes:[],relations:[]}});assert.equal(c.query(c.materialize(day,addr),[.5,.5]).face,11);assert.throws(()=>c.materialize(late,addr),/projected hierarchy date mismatch/);});
+
+test('direct display source samples preserve exact incidence, rational boundaries and ownership',()=>{
+ const owner=new Map([[11,history('A')],[22,history('B')]]),arcs=[arc(1,11,0,[[0,0],[1,0]]),arc(2,11,22,[[1,0],[1,1]]),arc(3,11,0,[[1,1],[0,1],[0,0]]),arc(4,22,0,[[1,0],[2,0],[2,1],[1,1]])];
+ const c=make(arcs,owner),root=c.materialize(day,addr),sample=c.displaySampler(day);
+ for(const p of [[.4,.5],[1,.5],[1.5,.5],[3,.5],[1-Number.EPSILON,.5],[1+Number.EPSILON,.5],[.5,0],[.5,1]])assert.deepEqual(sample(p),c.query(root,p));
+ const q='1000000000000000001/1000000000000000000',overlap=make([box(1,11,0,0,q,1),box(2,22,1,0,2,1)],owner).displaySampler(day);
+ assert.equal(overlap(['2000000000000000001/2000000000000000000','1/2']).kind,'hold');
+ const hierarchy={scopes:[{face:22,from:'1900-01-01',to:'9999-12-31',bbox:[1,0,2,1]}],relations:[{objectRef:{id:'B'},parentId:'A',coverageMode:'explicit'}]};
+ const child=make([box(1,11,0,0,3,1),box(2,22,1,0,2,1)],owner,{}, {hierarchy}).displaySampler(day);
+ assert.deepEqual(child([1.5,.5]),{kind:'face',face:22,faces:[11,22]});
+ assert.equal(sample([.5,3]).kind,'hold');
+ assert.equal(make([arc(1,11,0,[[0,0],[1,0],[1,1]])],owner).displaySampler(day)([.5,.5]).kind,'hold');
+});

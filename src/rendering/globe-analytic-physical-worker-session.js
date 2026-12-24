@@ -45,10 +45,10 @@ export function createPhysicalViewportWorkerSession({manifest,manifestSha256,sou
    return cells;
   })().finally(()=>pendingRoots.delete(key));pendingRoots.set(key,job);return waiter(job,signal);
  }
- function sample(cells,p){
+ function sample(cells,p,direct=false){
   const water=[];let land=false;
   for(const role of ROLES){
-   const q=queryCanonicalCell(cells[role],p);
+   const q=direct?cells[role](p):queryCanonicalCell(cells[role],p);
    if(q.kind==='hold')fail(q.reason??'physical source hold');
    if(!['face','boundary'].includes(q.kind)||!Array.isArray(q.faces))fail('invalid exact physical face result');
    if(role==='land'){land=q.faces.length>0;continue;}
@@ -75,8 +75,8 @@ export function createPhysicalViewportWorkerSession({manifest,manifestSha256,sou
    }
    let n=0;
    for(const g of [...groups.values()].sort((a,b)=>a.a.y-b.a.y||a.a.x-b.a.x)){
-    const cells=await cellsFor(g.a,signal);check();
-    for(let i=g.first;i>=0;i=next[i]){check();const s=sample(cells,[lon[i],lat[i]]),key=JSON.stringify(s);let slot=table.get(key);if(slot===undefined){slot=samples.length;table.set(key,slot);samples.push(s);}slots[i]=slot;if(++n>=width*8){n=0;await waitTask();check();}}
+    const cs=await compilerSet(g.a);check();const samplers=Object.fromEntries(ROLES.map(role=>[role,cs[role].displaySampler(day)]));check();
+    for(let i=g.first;i>=0;i=next[i]){check();const s=sample(samplers,[lon[i],lat[i]],true),key=JSON.stringify(s);let slot=table.get(key);if(slot===undefined){slot=samples.length;table.set(key,slot);samples.push(s);}slots[i]=slot;if(++n>=width*8){n=0;await waitTask();check();}}
    }
    const frame=reader.frame(day,{zoom:Math.max(0,view.zoom),lakesVisible:true});
    return {status:'ready',day,sourceDigest,poseKey,slots,samples,palette:frame.palette};
