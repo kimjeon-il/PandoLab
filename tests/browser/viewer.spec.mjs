@@ -1895,7 +1895,7 @@ test.describe('Analytic fixture software WebGL2',()=>{
     const query=coordinate=>page.evaluate(coordinate=>window.fixture.pick(coordinate),coordinate);
     const cfg=await page.evaluate(()=>window.fixture?.cfg??null).catch(()=>null);
     await expect.poll(async()=>!!await page.evaluate(()=>window.fixture?.cfg),{timeout:40_000}).toBe(true);
-    const {seam,lake,lakePoint,labelPoint,old,next}=cfg??await page.evaluate(()=>window.fixture.cfg);
+    const {seam,lake,lakePoint,labelPoint,old,next,certifiedControl}=cfg??await page.evaluate(()=>window.fixture.cfg);
     const canvas=page.locator('#map canvas:not([data-globe-preserved-frame])').first();
     const sample=async(coordinates,radius=0)=>{
       const points=await page.evaluate(xs=>xs.map(x=>window.fixture.project(x)),coordinates);
@@ -1912,6 +1912,13 @@ test.describe('Analytic fixture software WebGL2',()=>{
     const initial=await sample([[seam-.015,0],[seam+.015,0],lakePoint],1);
     expect(initial.every(p=>p&&allClose(p,red))).toBe(true);
     expect((await query([seam+.01,0]))[0].id).toBe('FIXL');
+    expect(certifiedControl.fallbackCells).toBeGreaterThan(0);
+    for(const p of certifiedControl.paths)expect(site.requests).toContain(p);
+    const northSouth=[[seam-.015,.005],[seam+.015,.005],[seam-.015,-.005],[seam+.015,-.005]];
+    expect((await sample(northSouth,1)).every(p=>allClose(p,red))).toBe(true);
+    for(const p of northSouth)expect((await query(p))[0].id).toBe('FIXL');
+    expect(await page.evaluate(()=>window.fixture.staleCertifiedProbe('catalog'))).toMatch(/stale certified raster metadata/);
+    expect(await page.evaluate(()=>window.fixture.staleCertifiedProbe('renderer'))).toMatch(/source\/catalog mismatch/);
 
     // This non-float32 longitude would shift a split edge by visible pixels
     // at zoom 22. Same raw owner on both sides must remain entirely filled.
@@ -1945,6 +1952,7 @@ test.describe('Analytic fixture software WebGL2',()=>{
     // Hold the next exact-day source HTTP bytes. The old canvas is still
     // displayed, but neither old nor pending geography is pick-authorized.
     const oldPng=await canvas.screenshot({scale:'device'});
+    const priorCertifiedRequests=site.requests.filter(p=>certifiedControl.paths.includes(p)).length;
     site.hold();
     await page.evaluate(month=>window.fixture.changeMonth(month),next);
     await expect.poll(()=>site.waiting,{timeout:30_000}).toBeGreaterThan(0);
@@ -1954,7 +1962,8 @@ test.describe('Analytic fixture software WebGL2',()=>{
     await testInfo.attach('held-frame-unchanged',{body:oldPng,contentType:'image/png'});
     site.release();
 
-    await readyFixture(next,10,accepted.displayedRevision);
+    const nextAccepted=await readyFixture(next,10,accepted.displayedRevision);
+    expect(site.requests.filter(p=>certifiedControl.paths.includes(p))).toHaveLength(priorCertifiedRequests);
     const post=await sample([[seam-.015,.005],[seam+.015,.005],lakePoint],1);
     expect(allClose(post[0],red)).toBe(true);
     expect(allClose(post[1],blue)).toBe(true);
@@ -1974,6 +1983,13 @@ test.describe('Analytic fixture software WebGL2',()=>{
     expect(site.requests.some(p=>p.startsWith('/fixture/physical-chunks/'))).toBe(true);
     expect(site.requests.some(p=>p.includes('globe-analytic-viewport-worker.js'))).toBe(true);
     expect(site.requests.filter(p=>/globe-preview|prepared.mesh|legacy.country|\/countries\/.*\.bin(?:\.gz)?$/i.test(p))).toEqual([]);
+    const nextPng=await canvas.screenshot({scale:'device'});site.corruptCertified();await page.evaluate(month=>window.fixture.changeMonth(month),old);
+    await expect.poll(()=>site.corruptedRequests.length,{timeout:30_000}).toBeGreaterThan(0);
+    await expect.poll(async()=>{const s=await stats();return s?.temporalPresentationFailed&&!s.canPick&&/digest/.test(s.errorMessage??'')},{timeout:30_000}).toBe(true);
+    expect((await stats()).displayedRevision).toBe(nextAccepted.displayedRevision);
+    expect((await canvas.screenshot({scale:'device'})).equals(nextPng)).toBe(true);
+    expect(await page.evaluate(async()=>{try{await window.fixture.pick([window.fixture.cfg.seam-.015,.005]);return 'picked'}catch(e){return e.name}})).not.toBe('picked');
+    await testInfo.attach('corrupt-certified-frame-preserved',{body:nextPng,contentType:'image/png'});expect(pageErrors).toEqual([]);
   }finally{
     site.release();
     await page.evaluate(()=>window.fixture?.dispose()).catch(()=>{});

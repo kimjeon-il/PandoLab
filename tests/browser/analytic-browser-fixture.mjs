@@ -1,6 +1,10 @@
 // Standalone browser fixture, not a deployment or an alternate renderer.
 // The test serves only small synthetic pinned catalogs plus actual App JS/WASM/Three/font.
 import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {buildAnalyticCertifiedRasterAssets} from '../../scripts/lib/globe-analytic-certified-build.mjs';
+import {analyticManifestSpec} from '../../scripts/lib/globe-analytic-build.mjs';
+import {analyticWorldRoot} from '../../scripts/lib/globe-analytic-source.mjs';
 import {createServer} from 'node:http';
 import {readFileSync,statSync,createReadStream} from 'node:fs';
 import {resolve,extname,sep} from 'node:path';
@@ -31,7 +35,7 @@ function fixtureIndex(){
  const row=(id,raw,g)=>({id,geometryRef:{...g,contentSha256:digest(g)},properties:{entityKind:'general',name:id,metadata:{legacyRuntimeId:raw}}});
  return{index,rows:{[old]:[row(leftId,left,a)],[next]:[row(leftId,left,b),row(rightId,right,c)]}};
 }
-async function prepare(){
+async function prepare(root){
  const nativeManifest=addJson('fixture/native.json',native);if(nativeManifest.sha256!==sourceDigest)throw Error('native fixture digest');
  const bands=[];for(let lat=-90;lat<90;lat+=4)bands.push([lat,lat+4]);
  const territorial=streamAnalyticBandArchive(source,bands,(key,bytes)=>assets.set('/fixture/territorial-chunks/'+key+'.gz',bytes));
@@ -42,23 +46,28 @@ async function prepare(){
  const physicalManifest=addJson('fixture/physical-manifest.json',built.manifest);
  if(physicalManifest.sha256!==built.manifestSha256)throw Error('physical fixture digest');
  const {index,rows}=fixtureIndex(),catalog=addJson('assets/data/fixture/territorial.json',index),physicalCatalog=addJson('assets/data/fixture/physicalLand.json',{}),hydroCatalog=addJson('assets/data/fixture/lakes.json',{}),labels=addJson('fixture/labels.json',{schemaVersion:1,labels:[]});
+ const sourceArchiveSpec=analyticManifestSpec(territorial.manifest),certifiedRoot={depth:0,x:724,y:360};
+ const certified=buildAnalyticCertifiedRasterAssets({root,sourceCommit:execFileSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),readSourceBytes:p=>readFileSync(resolve(root,p)),readPinnedData:p=>{if(p===analyticWorldRoot+'manifest.json')return assets.get('/'+nativeManifest.url);if(p===catalog.url)return assets.get('/'+catalog.url);throw Error('Unexpected fixture pin '+p);},readGeneratedAsset:p=>{if(p===sourceArchiveSpec.url)return assets.get('/'+manifest.url);if(p.startsWith('assets/data/analytic-source/chunks/'))return assets.get('/fixture/territorial-chunks/'+p.slice('assets/data/analytic-source/chunks/'.length));throw Error('Unexpected certified source asset '+p);},emit:(p,b)=>assets.set('/'+p,b),sourceArchive:{sourceDigest,manifestSha256:manifest.sha256,manifest:sourceArchiveSpec,chunkBase:'assets/data/analytic-source/chunks/'},catalogPath:catalog.url,catalogSha256:catalog.sha256,scope:{rootDepth:0,N:64,requests:[{address:certifiedRoot,from:firstDay,to:firstDay}]}});
+ const certifiedManifest=JSON.parse(assets.get('/'+certified.metadata.manifest.url)),artifact=certifiedManifest.artifacts[0];
+ if(certified.stats.roots!==1||certified.stats.artifacts!==1||!artifact?.fallback.fallbackCells||artifact.canonicalHolds)throw Error('Fixture certified root must exercise exact fallback without source holds');
+ const certifiedPaths=[artifact.raster.payloadSha256,artifact.fallback.payloadSha256].map(key=>'/'+certified.metadata.chunkBase+key+'.gz');
  const project={format:'pandolab-map-project-manifest',schemaVersion:1,projectId:'fixture-world',name:'Fixture',documentFormat:'pandolab-project-state',resources:Object.fromEntries(MAP_PROJECT_ROLES.map(role=>[role,{catalog:'assets/data/fixture/'+role+'.json'}])),relatedProjects:[]};
  const byRole={territorial:catalog,physicalLand:physicalCatalog,lakes:hydroCatalog};
  const projectCatalogs=Object.fromEntries(MAP_PROJECT_ROLES.map(role=>[role,{catalog:project.resources[role].catalog,sha256:byRole[role]?.sha256??digest(role),bytes:byRole[role]?.compressedBytes??1}]));
  const dataRevision='data-'+'a'.repeat(32),assetRevision='fixture',workerPath='assets/worker-runtime/'+'0'.repeat(32)+'/assets/js/workers/globe-label-sdf-worker.js';
- const meta={assetRevision,dataRevision,mapProject:project,mapProjectManifest:{sha256:digest(project)},projectCatalogs,workerAssets:{'assets/js/rendering/workers/globe-label-sdf-worker.js':{url:workerPath}},globeAnalytic:{schemaVersion:1,renderer:'analytic',sourceDigest,nativeManifest,manifest,manifestSha256:manifest.sha256,chunkBase:'fixture/territorial-chunks/',rootDepth:-4,countryLabels:labels,territorialCatalogSha256:catalog.sha256,physicalCatalogSha256:physicalCatalog.sha256,hydroCatalogSha256:hydroCatalog.sha256,moduleUrl:'vendor/three/three.module.js',physical:{manifest:physicalManifest,manifestSha256:physicalManifest.sha256,chunkBase:'fixture/physical-chunks/',from:firstDay,to:end}}};
- addJson('fixture/config.json',{meta,rows,seam,lake,lakePoint,labelPoint,old,next});
+ const meta={assetRevision,dataRevision,mapProject:project,mapProjectManifest:{sha256:digest(project)},projectCatalogs,workerAssets:{'assets/js/rendering/workers/globe-label-sdf-worker.js':{url:workerPath}},globeAnalytic:{schemaVersion:1,renderer:'analytic',sourceDigest,nativeManifest,manifest,manifestSha256:manifest.sha256,chunkBase:'fixture/territorial-chunks/',rootDepth:-4,certifiedRaster:certified.metadata,countryLabels:labels,territorialCatalogSha256:catalog.sha256,physicalCatalogSha256:physicalCatalog.sha256,hydroCatalogSha256:hydroCatalog.sha256,moduleUrl:'vendor/three/three.module.js',physical:{manifest:physicalManifest,manifestSha256:physicalManifest.sha256,chunkBase:'fixture/physical-chunks/',from:firstDay,to:end}}};
+ addJson('fixture/config.json',{meta,rows,seam,lake,lakePoint,labelPoint,old,next,certifiedControl:{root:certifiedRoot,day:firstDay,paths:certifiedPaths,fallbackCells:artifact.fallback.fallbackCells}});
 }
 const type=path=>({'.mjs':'text/javascript','.js':'text/javascript','.json':'application/json','.wasm':'application/wasm','.ttf':'font/ttf','.html':'text/html','.gz':'application/octet-stream'}[extname(path)]??'application/octet-stream');
 export async function startAnalyticBrowserFixture(root=process.cwd()){
- assets.clear();await prepare();const requests=[],waiting=new Set();let hold=false;
+ assets.clear();await prepare(root);const requests=[],waiting=new Set(),corruptedRequests=[];let hold=false,corrupt=false;
  function send(res,path,bytes){res.writeHead(200,{'Content-Type':type(path),'Content-Length':bytes.length,'Cache-Control':'no-store'});res.end(bytes)}
  function serveFile(res,base,path){const f=resolve(base,path);if(!f.startsWith(resolve(base)+sep))throw Error('unsafe fixture path');const st=statSync(f);if(!st.isFile())throw Error('not file');res.writeHead(200,{'Content-Type':type(f),'Content-Length':st.size,'Cache-Control':'no-store'});createReadStream(f).pipe(res);}
  const server=createServer((req,res)=>{const path=new URL(req.url,'http://fixture').pathname;requests.push(path);
   const deliver=()=>{try{
    if(path==='/'){send(res,'index.html',Buffer.from("<!doctype html><meta charset=utf-8><title>Analytic Viewer fixture</title><style>body{margin:0}#map{position:relative;width:128px;height:96px}</style><div id=map></div><script type=module src=/fixture/scenario.js></script>"));return;}
    if(path==='/fixture/scenario.js'){serveFile(res,resolve(root,'tests/browser'),'analytic-viewer-scenario.js');return;}
-   if(assets.has(path)){send(res,path,assets.get(path));return;}
+   if(assets.has(path)){let bytes=assets.get(path);if(corrupt&&path.startsWith('/assets/data/analytic-certified-raster/chunks/')){bytes=Buffer.from(bytes);bytes[3]^=1;corruptedRequests.push(path);}send(res,path,bytes);return;}
    if(path==='/assets/js/workers/globe-analytic-viewport-worker.js'){send(res,path,Buffer.from("import '/assets/js/rendering/workers/globe-analytic-viewport-worker.js';"));return;}
    if(/^\/assets\/worker-runtime\/[0-9a-f]{32}\/assets\/js\/workers\/globe-label-sdf-worker\.js$/.test(path)){send(res,path,Buffer.from("import '/assets/js/rendering/workers/globe-label-sdf-worker.js';"));return;}
    if(path.startsWith('/assets/js/')){serveFile(res,resolve(root,'src'),path.slice('/assets/js/'.length));return;}
@@ -71,5 +80,5 @@ export async function startAnalyticBrowserFixture(root=process.cwd()){
   if(hold&&path.startsWith('/fixture/territorial-chunks/')){waiting.add(deliver);res.once('close',()=>waiting.delete(deliver));return;}deliver();
  });
  await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok)});
- return {url:'http://127.0.0.1:'+server.address().port+'/',requests,hold(){hold=true},get waiting(){return waiting.size},release(){hold=false;for(const fn of waiting)fn();waiting.clear()},async close(){hold=false;for(const fn of waiting)fn();waiting.clear();server.closeAllConnections();await new Promise(ok=>server.close(ok))}};
+ return {url:'http://127.0.0.1:'+server.address().port+'/',requests,corruptedRequests,corruptCertified(){corrupt=true},hold(){hold=true},get waiting(){return waiting.size},release(){hold=false;for(const fn of waiting)fn();waiting.clear()},async close(){hold=false;for(const fn of waiting)fn();waiting.clear();server.closeAllConnections();await new Promise(ok=>server.close(ok))}};
 }
