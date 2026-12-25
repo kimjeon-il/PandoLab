@@ -2096,10 +2096,14 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   console.log('[analytic-mobile-motion]',JSON.stringify(movement));expect(movement.after.indexUploads).toBe(movement.before.indexUploads);expect(movement.after.paletteUploads).toBeLessThanOrEqual(movement.before.paletteUploads+2);expect(chunks()).toEqual([]);expect(errors).toEqual([]);
   // Actual touch events, not setViewState jumps: cross the old fixed 2.5 cutoff.
   const viewCanvas=page.locator('#map canvas:not([data-globe-preserved-frame])'),box=await viewCanvas.boundingBox();const x=box.x+box.width/2,y=box.y+box.height/2;const points=span=>[{id:0,x:x-span,y},{id:1,x:x+span,y}];
+  const pinchStarted=performance.now();
   await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:points(24)});
   for(const span of [32,42,52,64,78,94,110]){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(span)});await page.waitForTimeout(60);}
   await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-  await expect.poll(()=>page.evaluate(()=>document.querySelector('#map canvas:not([data-globe-preserved-frame])').__pandoDrawCamera?.zoom??0),{timeout:5000}).toBeGreaterThan(2.5);
+  // Time the rendered result inside the browser, not the throttled CDP/
+  // Playwright transport (which can deliver an already-valid result late).
+  const pinch=await page.evaluate(async()=>{const start=performance.now(),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])');let zoom=canvas.__pandoDrawCamera?.zoom??0;while(zoom<=2.5&&performance.now()-start<5000){await new Promise(requestAnimationFrame);zoom=canvas.__pandoDrawCamera?.zoom??0;}return{zoom,elapsed:performance.now()-start,requested:window.__PANDOLAB_MAP_HOST__.getViewState().camera.zoom};});
+  console.log('[analytic-mobile-pinch]',JSON.stringify({...pinch,dispatchAndReadMs:Math.round(performance.now()-pinchStarted)}));expect(pinch.zoom).toBeGreaterThan(2.5);expect(pinch.elapsed).toBeLessThan(5000);
   await testInfo.attach('real-mobile-pinch-past-old-limit',{body:await page.screenshot(),contentType:'image/png'});expect(errors).toEqual([]);
 
 

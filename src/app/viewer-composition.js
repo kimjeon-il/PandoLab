@@ -89,9 +89,10 @@ export async function composeViewer({ meta }) {
   const selectController = createSelectController({document, window}); selectController.enhanceAll();
   const notifications = getViewerNotifications(document);
   const report = (error, message = '작업을 완료하지 못했습니다.', code = 'PL-MAP-OPERATION') => notifications.reportOperationError(error, message, code);
-  const readSavedCamera = () => {mark('SAVED-VIEW · 저장된 지도 위치');return viewStorage.readCamera().catch (error => {
-    report(error,'지도 위치를 복원하지 못했습니다.','PL-WORKSPACE-READ-001');
-    return null;
+  let optionalCameraStorageFailed=false,lastCameraKey=null;
+  const stopOptionalCameraStorage=(error,code)=>{if(!optionalCameraStorageFailed)console.warn('['+code+']',error);optionalCameraStorageFailed=true;};
+  const readSavedCamera = () => {mark('SAVED-VIEW · 저장된 지도 위치');return optionalCameraStorageFailed?Promise.resolve(null):viewStorage.readCamera().catch(error=>{
+    stopOptionalCameraStorage(error,'PL-WORKSPACE-READ-001');return null;
   });};
   const documentSession = createDocumentSession({initialProject:createInitialDocument({appVersion:meta.appVersion})});
   const disposables = [tooltipController, selectController, preferencePresentation, surfaces, documentSession.documentClient, initialPresentation];
@@ -215,8 +216,9 @@ export async function composeViewer({ meta }) {
   map = createViewerMap({owners, runtimeContext, projectDomain, documentSession:activeSession, diagnostics, getInteractionStyle:() => preferencePresentation.interactionStyle, onStatus:notifications.setActionStatus, getPreferences:() => preferencePresentation.current, refreshSearch:() => searchController.render(), onError:report,
     initialCamera:readSavedCamera().then(saved=>saved??(initialView?{center:initialView.center,zoom:initialView.zoom}:null)), onWorldFitChange:syncResetView,
     onSettledCamera:camera => {
-      viewStorage.writeCamera(camera)
-        .catch(error => report(error,'지도 위치를 저장하지 못했습니다.','PL-WORKSPACE-WRITE-001'));
+      if(optionalCameraStorageFailed)return;
+      const key=JSON.stringify([camera.projection,camera.center,camera.bearing,camera.pitch,camera.roll]);if(key===lastCameraKey)return;lastCameraKey=key;
+      viewStorage.writeCamera(camera).catch(error=>stopOptionalCameraStorage(error,'PL-WORKSPACE-WRITE-001'));
     },
     onMapPreparationStatus:initialPresentation.observe});
   map.renderer.setInitialMapLoading(true);
