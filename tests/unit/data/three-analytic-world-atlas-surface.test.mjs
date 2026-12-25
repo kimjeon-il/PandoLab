@@ -27,6 +27,13 @@ test('returning to a resident vector plan retains its distinct GPU palette and o
  assert.equal(s.stats().paletteUploads,3);assert.equal(s.stats().physicalMetaBuilds,2,'territorial paint must not rebuild unchanged water IDs');assert.equal(s.stats().physicalUploads,2);
  const hide={...c,style:{...c.style,water:new Map([['A',{visible:false}],['B',{visible:false}]])}};
  s.present({...a,palette:changed},hide);assert.equal(s.stats().physicalMetaBuilds,3);assert.equal(s.stats().physicalUploads,3);assert.equal(s.mesh.material.uniforms.physicalMeta.value.image.data[0],0);
+ const m=()=>s.mesh.material.uniforms.ownerMeta.value,r=()=>s.mesh.material.uniforms.ownerRoles.value,oldM=m(),oldR=r();oldM.needsUpdate=false;oldR.needsUpdate=false;
+ const differentRoles={meta:a.ownerMeta.meta,roles:Uint8Array.from([2,0,0,0])};
+ s.present({...a,palette:changed,ownerMeta:differentRoles},hide);
+ assert.strictEqual(m(),oldM);assert.strictEqual(r(),oldR);assert.equal(oldM.needsUpdate,false,'selection role change must not re-upload owner identity');assert.equal(oldR.needsUpdate,true);assert.equal(oldR.image.data[0],2);
+ oldM.needsUpdate=false;oldR.needsUpdate=false;
+ s.present({...a,palette:changed,ownerMeta:{meta:Uint8Array.from([7,0,0,0]),roles:differentRoles.roles}},hide);
+ assert.strictEqual(m(),oldM);assert.strictEqual(r(),oldR);assert.equal(oldM.needsUpdate,true);assert.equal(oldR.needsUpdate,false,'owner change must not re-upload unchanged selection roles');assert.equal(oldM.image.data[0],7);
  s.dispose();assert(old.every(t=>t.disposed));
 });
 

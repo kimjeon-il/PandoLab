@@ -239,7 +239,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
  }
  function installStrokeSource(a,entry,source,notify=true){
    entry.strokePlans=[...strokePlans(entry),...(source.lods??[source]).map(lod=>createVectorStrokeGpuPlan(THREE,lod,uniforms))];entry.strokePlan=entry.strokePlans[0];
-   for(const plan of entry.strokePlans)plan.setVisibility(entry.paint.metaTex.image.data,entry.paint.physicalTex.image.data,entry.paint.rolesTex.image.data,entry.paint.strokeEnabledRoles??0);
+   for(const plan of entry.strokePlans)plan.setVisibility(entry.paint.lastMeta.meta,entry.paint.lastPhysical,entry.paint.lastMeta.roles,entry.paint.strokeEnabledRoles??0);
    entry.bytes=entry.structuralBytes+paintBytes(entry.paint)+strokeBytes(entry);
    markVector(vectorKey(a),entry,vectorSource===vectorKey(a));trimLruEntries(vectorCache,new Set([vectorSource]),Math.max(localVectorBudget(),entry.bytes),v=>v.bytes,discardVector);
    if(notify&&directProgramsReady&&vectorSource===vectorKey(a))onStrokeReady();
@@ -320,7 +320,21 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
   if(p.lastColors!==palette&&(!p.lastColors||p.lastColors.length!==palette.length||palette.some((v,i)=>v!==p.lastColors[i]))){const count=palette.length/4,w=Math.min(maxTextureSize,count),h=Math.ceil(count/w);if(h>maxTextureSize)throw Error('GPU atlas palette texture limit');const bytes=new Uint8Array(w*h*4);bytes.set(palette);p.colors=updatePaintTexture(p.colors,bytes,w,h,THREE.SRGBColorSpace);uniforms.atlasPalette.value=p.colors;uniforms.paletteSize.value.set(w,h);p.lastColors=palette;paletteUploads++;paintChanged=true;}else if(p.lastColors!==palette)p.lastColors=palette;
   uniforms.atlasPalette.value=p.colors;uniforms.paletteSize.value.set(p.colors.image.width,p.colors.image.height);
   const detail=vector?null:g.detail??null;bindDetail(detail);uniforms.detailEnabled.value=detail?1:0;
- const meta=g.ownerMeta;if(meta&&meta!==p.lastMeta&&(!p.lastMeta||meta.meta.length!==p.lastMeta.meta.length||meta.meta.some((x,i)=>x!==p.lastMeta.meta[i])||meta.roles.some((x,i)=>x!==p.lastMeta.roles[i]))){const count=meta.meta.length/4,w=Math.min(maxTextureSize,count),h=Math.ceil(count/w),buf=new Uint8Array(w*h*4),rb=new Uint8Array(w*h*4);buf.set(meta.meta);rb.set(meta.roles);p.metaTex?.dispose();p.rolesTex?.dispose();p.metaTex=texture(buf,w,h,THREE.NoColorSpace);p.rolesTex=texture(rb,w,h,THREE.NoColorSpace);uniforms.ownerMeta.value=p.metaTex;uniforms.ownerRoles.value=p.rolesTex;uniforms.ownerSize.value.set(w,h);p.lastMeta=meta;p.activeSelectedMask=0;for(let i=0;i<meta.roles.length;i+=4){const a=meta.roles[i],b=meta.roles[i+1];if(a>0&&a<7)p.activeSelectedMask|=1<<a;if(b>0&&b<7)p.activeSelectedMask|=1<<b;}ownerUploads++;paintChanged=true;}else if(meta)p.lastMeta=meta;
+ const meta=g.ownerMeta;
+ if(meta&&meta!==p.lastMetaInput){
+  const equal=(a,b)=>a===b||!!b&&a.length===b.length&&!a.some((x,i)=>x!==b[i]);
+  const ownerChanged=!equal(meta.meta,p.lastMeta?.meta),rolesChanged=!equal(meta.roles,p.lastMeta?.roles);
+  if(ownerChanged||rolesChanged){
+   const count=meta.meta.length/4,w=Math.min(maxTextureSize,count),h=Math.ceil(count/w);
+   if(ownerChanged){const buf=new Uint8Array(w*h*4);buf.set(meta.meta);p.metaTex=updatePaintTexture(p.metaTex,buf,w,h,THREE.NoColorSpace);}
+   if(rolesChanged){const rb=new Uint8Array(w*h*4);rb.set(meta.roles);p.rolesTex=updatePaintTexture(p.rolesTex,rb,w,h,THREE.NoColorSpace);p.activeSelectedMask=0;for(let i=0;i<meta.roles.length;i+=4){const a=meta.roles[i],b=meta.roles[i+1];if(a>0&&a<7)p.activeSelectedMask|=1<<a;if(b>0&&b<7)p.activeSelectedMask|=1<<b;}}
+   // Keep immutable semantic inputs distinct from mutable texture bytes.
+   // Stroke filtering compares the previous admitted arrays by identity.
+   p.lastMeta={meta:ownerChanged?meta.meta:p.lastMeta.meta,roles:rolesChanged?meta.roles:p.lastMeta.roles};
+   ownerUploads++;paintChanged=true;
+  }
+  p.lastMetaInput=meta;
+ }
  if(p.metaTex){uniforms.ownerMeta.value=p.metaTex;uniforms.ownerRoles.value=p.rolesTex;uniforms.ownerSize.value.set(p.metaTex.image.width,p.metaTex.image.height);}
  const style=c.style;
  // Physical sources remain resident and unmodified. At ordinary world
@@ -368,7 +382,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
   for(let i=1;i<7;i++){const role=style.strokeRoleStyles?.[i];if(!(role?.alpha>0)||!(p.activeSelectedMask&(1<<i)))continue;enabled|=1<<i;if(!tint)tint=rgb(role);else if(!same(tint,rgb(role)))compatible=false;}
   p.strokeEnabledRoles=enabled;p.strokeCompatible=compatible;
   uniforms.vectorSelectedColor.value.set(...(tint??[0,0,0]).map(linear));
-  if(entry.strokePlan&&p.metaTex&&p.physicalTex&&p.rolesTex&&strokePlans(entry).map(plan=>plan.setVisibility(p.metaTex.image.data,p.physicalTex.image.data,p.rolesTex.image.data,enabled)).some(Boolean)){
+  if(entry.strokePlan&&p.metaTex&&p.physicalTex&&p.rolesTex&&strokePlans(entry).map(plan=>plan.setVisibility(p.lastMeta.meta,p.lastPhysical,p.lastMeta.roles,enabled)).some(Boolean)){
    entry.bytes=entry.structuralBytes+paintBytes(p)+strokeBytes(entry);markVector(vectorKey(a),entry,true);
    trimLruEntries(vectorCache,new Set([vectorKey(a)]),Math.max(localVectorBudget(),entry.bytes),v=>v.bytes,discardVector);
   }
