@@ -70,6 +70,13 @@ test('historical uniform role reuse preserves admitted source packs and skips un
   const partial=await historic.vectorRoots({addresses:[address],rolesByAddress:[['lake']]});
   assert.deepEqual(partial.rows[0].roles,{lake:original.rows[0].roles.lake});assert.ok(reads>before);
   await assert.rejects(historic.vectorRoots({addresses:[address],rolesByAddress:[['land','land']]}),/role demand/);
+  const eight=Array.from({length:8},(_,i)=>({...address,x:address.x+i}));
+  const noRoles=eight.map(()=>[]),allEmpty=await historic.vectorRoots({addresses:eight,rolesByAddress:noRoles});
+  assert.deepEqual(allEmpty.rows,eight.map(address=>({address,roles:{}})));
+  const cancellation=new AbortController(),timer=setTimeout(()=>cancellation.abort(),0);
+  try{await assert.rejects(historic.vectorRoots({addresses:eight,rolesByAddress:noRoles},{signal:cancellation.signal}),{name:'AbortError'});}
+  finally{clearTimeout(timer);}
+
   const bad=structuredClone(built.manifest),frame=bad.frames[0];bad.geometry[frame.geometry.lake].bands[18]=null;
   const altered=sha256String(JSON.stringify(bad)),guard=createHistoricUniformPhysicalCache({manifest:bad,manifestSha256:altered,sourceDigest,archiveSha256,modernDay});
   guard.remember({...world,physicalSha256:altered});

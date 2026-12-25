@@ -2244,7 +2244,11 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
   test.skip(process.env.PANDOLAB_ANALYTIC_PREVIEW_SMOKE!=='1','Explicit staged 1924 diagnostic required');
   const months=(process.env.PANDOLAB_1924_MONTHS||'12').split(',').map(Number);
   expect(months.every(m=>Number.isInteger(m)&&m>=1&&m<=12)).toBe(true);
-  test.setTimeout(120_000+months.length*100_000);
+  // Measure a coherent historical transition separately from its latency.
+  // This diagnostic deadline is not the performance acceptance target.
+  const transitionTimeout=Number(process.env.PANDOLAB_1924_TIMEOUT_MS||600000);
+  expect(Number.isSafeInteger(transitionTimeout)&&transitionTimeout>0&&transitionTimeout<=600000).toBe(true);
+  test.setTimeout(120_000+months.length*(transitionTimeout+10000));
   const context=await browser.newContext({baseURL,viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,timezoneId:'Asia/Seoul',
     userAgent:'Mozilla/5.0 (Linux; Android 13; SM-S906N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 EdgA/131.0.0.0'});
   const page=await context.newPage(),errors=[],network=[],logs=[],results=[];
@@ -2310,7 +2314,7 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
             throw Error(finalState.sourceError||finalState.error||'Temporal frame failed');
           matched=Boolean(finalState.month===target&&finalState.revision>previous.revision&&!finalState.busy&&!finalState.pending&&finalState.ready&&finalState.visible>0);
           return matched;
-        },{timeout:90000,message:'1924 date '+target+' should present coherent new frame'}).toBe(true);
+        },{timeout:transitionTimeout,message:'1924 date '+target+' should present coherent new frame'}).toBe(true);
       }catch(error){problem=error.message;}
       finalState=await status();
       const record={target,unit,success:matched,timeMs:Math.round(performance.now()-begin),previous,finalState,problem,

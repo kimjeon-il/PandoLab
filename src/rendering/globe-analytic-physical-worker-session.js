@@ -93,10 +93,11 @@ export function createPhysicalViewportWorkerSession({manifest,manifestSha256,sou
  async function vectorRoots({addresses,rolesByAddress},{signal}={}){
   live();if(!Array.isArray(addresses)||addresses.length>4050||addresses.some(a=>!Number.isInteger(a.depth)||a.depth<rootDepth||a.depth>0))fail('invalid vector root demand');
   if(rolesByAddress!==undefined&&(!Array.isArray(rolesByAddress)||rolesByAddress.length!==addresses.length||rolesByAddress.some(roles=>!Array.isArray(roles)||new Set(roles).size!==roles.length||roles.some(role=>!ROLES.includes(role)))))fail('invalid vector role demand');
-  const rows=[];for(const [i,address] of addresses.entries()){
+  const rows=[];let sliceStart=performance.now(),sliceRoots=0;for(const [i,address] of addresses.entries()){
    signal?.throwIfAborted();const wanted=rolesByAddress?.[i]??ROLES,roles={};
    if(wanted.length){const compilers=await compilerSet(address,wanted);for(const role of wanted){const c=compilers[role];signal?.throwIfAborted();try{roles[role]=c.materializeVectorDisplay(day,address);}catch{roles[role]=packVectorCell(await c.materializeAsync(day,address,{signal}));}}}
-   rows.push({address,roles});await waitTask();live();
+   rows.push({address,roles});
+   if(++sliceRoots>=8||performance.now()-sliceStart>=12){await waitTask();live();signal?.throwIfAborted();sliceRoots=0;sliceStart=performance.now();}
   }
   return {sourceDigest,day,rows,palette:baseFrame.palette};
  }
