@@ -1,4 +1,4 @@
-import {mergeVectorWorldPacks,assembleAdaptiveVectorPacks} from './analytic-vector-world.js';
+import {mergeVectorWorldPacks,mergeVectorWorldChunks,packSparseVectorWorldChunk,assembleAdaptiveVectorPacks} from './analytic-vector-world.js';
 import {createHistoricUniformPhysicalCache} from './analytic-historic-uniform-physical.js';
 import {readAnalyticRenderCatalog} from './analytic-render-catalog.js';
 import {createVectorWorldLoader,createVectorBundleLoader,validateVectorWorldIndex,planHistoricVectorRoots,planHistoricVectorNavigationRoots} from './analytic-vector-world-loader.js';
@@ -128,7 +128,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  const historicalChunks=new Map(),historicalPlans=new Map();let historicalBytes=0,historicPhysicalUniforms=null;
  const physicalRoles=['land','water','lake'];let reusedPhysicalRoles=0,compiledPhysicalRoles=0;
  const historicalBudget=Math.floor(cacheBudget.totalRenderBytes*.24);
- async function prepareHistoricVectors(c,{poseKey,signal,territorySession,active,index,physicalSession}){
+ async function prepareHistoricVectors(c,{poseKey,signal,territorySession,active,index,physicalSession,onProgress}){
   const depth=c.camera.view.zoom>=8?-1:c.camera.view.zoom>=5?-2:-4,rootKey=a=>a.depth+':'+a.x+':'+a.y;
   const match=[...historicalPlans].reverse().find(([,row])=>row.day===c.day&&row.generation===c.generation&&row.depth===depth&&row.world.covers(c));
   const plan=match?null:planHistoricVectorNavigationRoots(c,depth),ids=plan?.map(rootKey),planKey=match?.[0]??JSON.stringify([c.day,c.generation,ids]);
@@ -136,13 +136,15 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   const pick=async(coordinate,{signal}={})=>(await physicalSession.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
   const result=(world,histories)=>({gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:physicalSession.key,pick}});
   if(prior)return result(prior.world,prior.histories);
-  const loaded=new Map(),missing=[],cacheKey=a=>JSON.stringify([c.day,c.generation,rootKey(a)]);
+  const loaded=new Map(),missing=[],cacheKey=a=>JSON.stringify([c.day,c.generation,rootKey(a)]),compactChunks=depth===-4?[]:null;
   for(const address of plan){const old=touchLruEntry(historicalChunks,cacheKey(address));if(old)loaded.set(rootKey(address),old);else missing.push(address);}
   // Keep each RPC batch bounded and grouped in latitude order, rather than
   // constructing every 4-degree region when the camera is already close.
-  for(let offset=0;offset<missing.length;offset+=8){
+  const demand=compactChunks?plan:missing;
+  for(let offset=0;offset<demand.length;offset+=8){
    signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');
-   const addresses=missing.slice(offset,offset+8),reusable=addresses.map(a=>historicPhysicalUniforms?.materialize(c.day,a)??{}),rolesByAddress=reusable.map(roles=>physicalRoles.filter(r=>!Object.hasOwn(roles,r)));
+   const group=demand.slice(offset,offset+8),addresses=compactChunks?group.filter(a=>!loaded.has(rootKey(a))):group;
+   if(addresses.length){const reusable=addresses.map(a=>historicPhysicalUniforms?.materialize(c.day,a)??{}),rolesByAddress=reusable.map(roles=>physicalRoles.filter(r=>!Object.hasOwn(roles,r)));
    const [territorial,physical]=await Promise.all([territorySession.vectorRoots({addresses},{signal}),physicalSession.rpc.request('globe.physical-vector',{addresses,rolesByAddress},{signal,timeoutMs:300000}).then(r=>r.result)]);
    if(territorial.day!==c.day||physical.day!==c.day||territorial.sourceDigest!==c.sourceDigest||physical.sourceDigest!==c.sourceDigest||territorial.rows.length!==addresses.length||physical.rows.length!==addresses.length)fail('historical vector source mismatch');
    const histories=new Map(territorial.histories);
@@ -156,16 +158,33 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
     while(historicalChunks.size&&historicalBytes+row.bytes>historicalBudget){const [old,v]=historicalChunks.entries().next().value;historicalBytes-=v.bytes;historicalChunks.delete(old);}
     if(row.bytes<=historicalBudget){setLruEntry(historicalChunks,cacheKey(address),row);historicalBytes+=row.bytes;}
    }
+   }
+   signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');
+   if(compactChunks){
+    // Keep source order, including cached roots between missing roots.
+    // The temporary raw batch can now be retired beyond the bounded LRU.
+    const batch=group.map(a=>loaded.get(rootKey(a))),owners=new Map();
+    for(const row of batch){if(!row)fail('missing historical vector root');for(const [f,ids]of row.histories){const prior=owners.get(f);if(prior&&JSON.stringify(prior)!==JSON.stringify(ids))fail('historic owner mismatch');owners.set(f,ids);}}
+    compactChunks.push(packSparseVectorWorldChunk(batch.map(r=>r.entry),{physicalNames:batch[0]?.palette??{},histories:[...owners]}));
+    for(const address of group)loaded.delete(rootKey(address));
+   }
+   onProgress?.(compactChunks?Math.min(offset+8,plan.length):loaded.size,plan.length);
   }
-  signal?.throwIfAborted();const rows=plan.map(a=>loaded.get(rootKey(a))),histories=new Map(),set=new Set(ids);
-  for(const row of rows)for(const [f,ids]of row.histories){const prior=histories.get(f);if(prior&&JSON.stringify(prior)!==JSON.stringify(ids))fail('historic owner mismatch');histories.set(f,ids);}
-  const merged=mergeVectorWorldPacks(assembleAdaptiveVectorPacks(rows.map(r=>r.entry),depth),{physicalNames:rows[0]?.palette??{}});
+  signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');
+  const set=new Set(ids);let merged,histories;
+  if(compactChunks){const {histories:ownerRows,...world}=mergeVectorWorldChunks(compactChunks);merged=world;histories=new Map(ownerRows);compactChunks.length=0;}
+  else{
+   const rows=plan.map(a=>loaded.get(rootKey(a)));histories=new Map();
+   for(const row of rows)for(const [f,ids]of row.histories){const prior=histories.get(f);if(prior&&JSON.stringify(prior)!==JSON.stringify(ids))fail('historic owner mismatch');histories.set(f,ids);}
+   merged=mergeVectorWorldPacks(assembleAdaptiveVectorPacks(rows.map(r=>r.entry),depth),{physicalNames:rows[0]?.palette??{}});
+  }
+  signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');
   const world={...merged,day:c.day,range:{from:c.day,to:c.day},sourceDigest:c.sourceDigest,
    covers:context=>planHistoricVectorRoots(context,depth).every(a=>set.has(rootKey(a)))};
   setLruEntry(historicalPlans,planKey,{world,histories,day:c.day,generation:c.generation,depth});trimLruCount(historicalPlans,2);
   return result(world,histories);
  }
- async function prepareAtlas(c,{poseKey,signal,preferGpu=false,session:territorySession}){
+ async function prepareAtlas(c,{poseKey,signal,preferGpu=false,session:territorySession,onProgress}){
   if(vectorSpec&&atlasSupportsDay(vectorSpec,c.day)&&preferGpu){
    const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted vector date');
    const [world,session]=await Promise.all([prepareVectorIndex().then(index=>vectorLoader.prepare(index,c,{signal})),physicalClient.open(c,{signal})]);signal?.throwIfAborted();
@@ -177,7 +196,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   if(vectorSpec&&preferGpu){
    const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation||!territorySession?.vectorRoots)fail('unadmitted historical vector date');
    const [index,physicalSession]=await Promise.all([prepareVectorIndex(),physicalClient.open(c,{signal})]);
-   return prepareHistoricVectors(c,{poseKey,signal,territorySession,active,index,physicalSession});
+   return prepareHistoricVectors(c,{poseKey,signal,territorySession,active,index,physicalSession,onProgress});
   }
   if(!atlasSupportsDay(atlasSpec,c.day)||!preferGpu&&c.camera.view.zoom>DISPLAY_ATLAS_MAX_ZOOM)return null;
   const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted atlas date');

@@ -2267,7 +2267,7 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
     const viewer=window.__PANDOLAB_VIEWER__,s=viewer?.rendererStats(),build=globalThis.PANDOLAB_BUILD_META;
     const status=document.getElementById('viewerStatus'),err=document.getElementById('timelineDateError'),controls=document.getElementById('timelineControls'),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])');
     return {initial:!!viewer?.initialMapPresented(),ready:s?.mapReady,analytic:s?.analytic,month:viewer?.documentState()?.timelineCursor,revision:s?.displayedRevision??0,
-      pending:s?.temporalPresentationPending,failed:s?.temporalPresentationFailed,error:s?.errorMessage,sourceError:err&&!err.hidden?err.textContent:null,
+      pending:s?.temporalPresentationPending,failed:s?.temporalPresentationFailed,progress:s?.historicalProgress,error:s?.errorMessage,sourceError:err&&!err.hidden?err.textContent:null,
       busy:controls?.getAttribute('aria-busy')==='true',status:{text:status?.textContent,ready:status?.dataset.ready,hidden:status?.hidden},camera:window.__PANDOLAB_MAP_HOST__?.getViewState()?.camera,
       acceptedCamera:canvas?.__pandoDrawCamera,acceptedRaster:s?.acceptedRaster,visible:viewer?.visibleTerritorialCount(),asset:build?.sourceCommit,data:build?.dataCommit};
   });
@@ -2308,7 +2308,7 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
         let previousLog='';
         await expect.poll(async()=>{
           finalState=await status();
-          const row={month:finalState.month,rev:finalState.revision,busy:finalState.busy,pending:finalState.pending,failed:finalState.failed,error:finalState.error,sourceError:finalState.sourceError,status:finalState.status};
+          const row={month:finalState.month,rev:finalState.revision,busy:finalState.busy,pending:finalState.pending,failed:finalState.failed,progress:finalState.progress,error:finalState.error,sourceError:finalState.sourceError,status:finalState.status};
           if(JSON.stringify(row)!==previousLog){console.log('[1924 progress]',target,Math.round(performance.now()-begin),JSON.stringify(row));previousLog=JSON.stringify(row);}
           if(finalState.sourceError||finalState.failed||finalState.error||errors.length>idx.errors)
             throw Error(finalState.sourceError||finalState.error||'Temporal frame failed');

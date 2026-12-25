@@ -205,3 +205,19 @@ test('point certificates prove entire open vector cells, not sampled colors',asy
  }
  assert(checked>0&&mixed>0);assert.deepEqual(world.rows,original);
 });
+
+test('ordered sparse historical batches retain exact GPU rows, dictionaries and owner histories',async()=>{
+ const {mergeVectorWorldPacks,mergeVectorWorldChunks,packSparseVectorWorldChunk,queryVectorWorld}=await import('../../../src/rendering/analytic-vector-world.js');
+ const empty={nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples:[{kind:'face',face:0,faces:[]}]};
+ const plan=Array.from({length:19},(_,i)=>({address:{depth:-4,x:45+i,y:22},roles:{territory:i%3===0?p:empty,land:i%2===0?p:empty,water:i%4===0?p:empty,lake:empty}}));
+ const options={physicalNames:{water:{10:{id:'sea'}},lake:{}}};
+ const original=mergeVectorWorldPacks(plan,options),chunks=[];
+ // Cache hits interleaved with misses must still follow original plan order.
+ const cached=new Map(plan.filter((_,i)=>i%2===0).map(e=>[e.address.x,e]));
+ for(let i=0;i<plan.length;i+=8){const group=plan.slice(i,i+8),rows=group.map(e=>cached.get(e.address.x)??e),chunk=packSparseVectorWorldChunk(rows,{...options,histories:rows.some(e=>e.roles.territory===p)?[[10,['A']]]:[]});
+  assert.equal(chunk.rootPointers.length,rows.length*4);assert.equal(chunk.rows.length+chunk.rootPointers.length,mergeVectorWorldPacks(rows,options).rows.length-(4050-rows.length)*4);chunks.push(chunk);}
+ const merged=mergeVectorWorldChunks(chunks);
+ assert.deepEqual(merged.rows,original.rows);assert.deepEqual(merged.territory,original.territory);assert.deepEqual(merged.physical,original.physical);assert.deepEqual(merged.histories,[[10,['A']]]);
+ for(const e of plan)for(const dx of [.1,1,3.9])for(const dy of [-1.9,0,1.9])assert.deepEqual(queryVectorWorld(merged,e.address.x*4-180+dx,dy),queryVectorWorld(original,e.address.x*4-180+dx,dy));
+ const conflicting={...chunks[1],histories:[[10,['B']]]};assert.throws(()=>mergeVectorWorldChunks([chunks[0],conflicting]),/inconsistent ownership/);
+});

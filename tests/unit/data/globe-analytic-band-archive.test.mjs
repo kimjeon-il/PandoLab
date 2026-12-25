@@ -133,3 +133,17 @@ test('preferred archive loads only active rows without duplicating historical ge
  for(const day of ['1949-12-31','1950-01-01','1950-12-31']){fetched.length=0;assert.deepEqual(await newRead(-2,2,{projectedDay:day}),await oldRead(-2,2,{projectedDay:day}));assert.ok(fetched.some(k=>history.has(k)));}
  assert.deepEqual(await newRead(-2,2),await oldRead(-2,2));
 });
+
+test('exact archive range fetches bounded chunks in parallel and assembles in source order',async()=>{
+ const {createAnalyticBandReader}=await import('../../../src/rendering/globe-analytic-band-reader.js');
+ const source=fixture(),stored=new Map(),archive=streamAnalyticBandArchive(source,[[-90,0],[0,90]],(key,bytes)=>stored.set(key,bytes),{chunkBytes:300,maxStagedBytes:4096,maxRowBytes:4096,maxSegmentsPerRow:1});
+ let active=0,peak=0,reads=0;
+ const reader=await createAnalyticBandReader(archive.manifest,{manifestSha256:archive.manifestSha256,sourceDigest:source.sourceDigest,getChunk:async key=>{
+  reads++;peak=Math.max(peak,++active);await new Promise(resolve=>setTimeout(resolve,5));active--;return stored.get(key);
+ }});
+ const result=await reader(-2,2,{projectedDay:'1949-01-01'});
+ assert.ok(peak>=2&&peak<=3,'independent compressed archive reads must overlap within a small bound');
+ assert.equal(reads,archive.manifest.bands.reduce((n,b)=>n+b.chunks.length,0));
+ const direct=await createAnalyticBandReader(archive.manifest,{manifestSha256:archive.manifestSha256,sourceDigest:source.sourceDigest,getChunk:async key=>stored.get(key)});
+ assert.deepEqual(result,await direct(-2,2,{projectedDay:'1949-01-01'}));
+});

@@ -68,6 +68,10 @@ export function buildVectorArrangement(address,{getCandidates,sample,resolve,phy
   for(const e of edges){addY(e.a[1]);addY(e.b[1]);}
   for(let i=0;i<edges.length;i++)for(let j=i+1;j<edges.length;j++){
    const a=edges[i],b=edges[j];if(disjoint(a,b))continue;
+   // Horizontal edges, touching Y extents, and shared endpoints can only
+   // contribute an intersection Y already present in the endpoint levels.
+   if(!a.dySign||!b.dySign||cmp(a.displayBounds[3],b.displayBounds[1])===0||cmp(b.displayBounds[3],a.displayBounds[1])===0||
+      same(a.a,b.a)||same(a.a,b.b)||same(a.b,b.a)||same(a.b,b.b))continue;
    const p=intersection(a.a,a.b,b.a,b.b);if(p)addY(p[1]);
   }
   // Scope boundaries only matter to explicit parent/child authorization;

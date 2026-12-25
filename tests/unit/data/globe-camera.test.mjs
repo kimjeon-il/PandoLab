@@ -762,3 +762,34 @@ test('constrained orientation interpolation preserves bearing and avoids pole cr
     assert.ok(Math.abs(pose.center[0])>=179);
   }
 });
+
+test('verified temporal work renews only its live date waiter, not a stale or stalled request',async t=>{
+ const {createMapPresentationSession}=await import('../../../src/rendering/map-presentation-session.js');
+ t.mock.timers.enable({apis:['setTimeout']});
+ const session=createMapPresentationSession({getGeneration:()=>1,getContextRevision:()=>0,isDisposed:()=>false,
+  getReadiness:()=>({mapReady:true}),invalidateFrame(){},isProjectBlocked:()=>false,isRecoveryFrameAdmissible:()=>true,
+  presentationTimeoutMs:30,presentationMaxTimeoutMs:100});
+ try{
+  const token=session.beginTemporalViewTransition(),ticket=session.ticket,job={};
+  session.acceptTemporalCountrySource(token,'world');session.admitTemporalViewTransition(token);
+  const waiting=session.waitForTemporalPresentation(token);let outcome='pending';waiting.then(()=>outcome='ready',()=>outcome='rejected');
+  t.mock.timers.tick(20);assert.equal(session.noteTemporalProgress(ticket,job,8,24),true);
+  t.mock.timers.tick(20);await Promise.resolve();assert.equal(outcome,'pending');
+  assert.equal(session.noteTemporalProgress(ticket,job,8,24),false);
+  assert.equal(session.noteTemporalProgress({},job,16,24),false);
+  assert.equal(session.noteTemporalProgress(ticket,job,16,24),true);
+  t.mock.timers.tick(20);const frame={frameId:5,projectGeneration:1};session.markTemporalFrame(frame);assert.equal(session.commitVisualFrame(frame),true);assert.equal(await waiting,true);
+  const next=session.beginTemporalViewTransition(),nextTicket=session.ticket;
+  session.acceptTemporalCountrySource(next,'next');session.admitTemporalViewTransition(next);
+  const stalled=session.waitForTemporalPresentation(next);stalled.catch(()=>{});
+  assert.equal(session.noteTemporalProgress(ticket,job,24,24),false);
+  t.mock.timers.tick(31);await assert.rejects(stalled,{code:'PL-MAP-PRESENTATION-TIMEOUT'});
+  assert.equal(session.noteTemporalProgress(nextTicket,job,8,24),false);
+  const long=session.beginTemporalViewTransition(),longTicket=session.ticket;
+  session.acceptTemporalCountrySource(long,'long');session.admitTemporalViewTransition(long);
+  const capped=session.waitForTemporalPresentation(long);capped.catch(()=>{});
+  for(let i=1;i<=4;i++){t.mock.timers.tick(20);assert.equal(session.noteTemporalProgress(longTicket,job,i,10),true);}
+  t.mock.timers.tick(21);await assert.rejects(capped,{code:'PL-MAP-PRESENTATION-TIMEOUT'});
+
+ }finally{session.dispose();t.mock.timers.reset();}
+});

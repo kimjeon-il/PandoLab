@@ -63,6 +63,15 @@ export function mergeVectorWorldPacks(entries,{physicalNames={}}={}){
  check(next===rowCount,'row accounting mismatch');
  return {rows,territory,physical,rootCount:ROOT_COUNT,rootCols:VECTOR_ROOT_COLS,rootRows:VECTOR_ROOT_ROWS};
 }
+// Compact one ordered historical batch without a binary encode/decode
+// round trip. Keep absolute logical program pointers; merging the chunks
+// relocates them exactly as for the immutable current-world assets.
+export function packSparseVectorWorldChunk(entries,{physicalNames={},histories=[]}={}){
+ const world=mergeVectorWorldPacks(entries,{physicalNames}),addresses=entries.map(e=>e.address);
+ const rootPointers=new Float32Array(addresses.length*4);
+ for(const [i,a]of addresses.entries()){const root=a.y*VECTOR_ROOT_COLS+a.x;rootPointers.set(world.rows.subarray(root*4,root*4+4),i*4);}
+ return {addresses,rootPointers,rows:world.rows.slice(ROOT_COUNT*4),territory:world.territory,physical:world.physical,histories};
+}
 export function queryVectorWorld(world,lon,lat){
  if(!Number.isFinite(lon)||!Number.isFinite(lat)||lon< -180||lon>=180||lat< -90||lat>=90)return null;
  const xf=(lon+180)/4,yf=(lat+90)/4,x=Math.floor(xf),y=Math.floor(yf);

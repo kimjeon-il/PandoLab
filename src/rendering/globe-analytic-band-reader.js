@@ -86,7 +86,7 @@ export async function createAnalyticBandReader(manifest,{manifestSha256,sourceDi
  if(typeof getChunk!=='function')throw Error('Missing archive fetch');
  return async function readScope(min,max,{signal,projectedDay=null}={}){
   const out=createAnalyticScopeAssembler(sourceDigest,min,max,verified,{projectedDay});let total=0;
-  const range=manifest.preferredRange,preferred=!!range&&projectedDay!==null&&range.from<=projectedDay&&projectedDay<=range.to;
+  const range=manifest.preferredRange,preferred=!!range&&projectedDay!==null&&range.from<=projectedDay&&projectedDay<=range.to,specs=[];
   for(const band of manifest.bands){
    if(band.bounds[1]<=min||band.bounds[0]>=max)continue;
    for(const spec of band.chunks){
@@ -94,14 +94,35 @@ export async function createAnalyticBandReader(manifest,{manifestSha256,sourceDi
     signal?.throwIfAborted();
     if(!hex(spec.sha256)||!hex(spec.contentSha256)||!Number.isSafeInteger(spec.decodedBytes)||spec.decodedBytes<=0||spec.decodedBytes>maxDecodedChunkBytes||!Number.isSafeInteger(spec.compressedBytes)||spec.compressedBytes<=0||spec.compressedBytes>maxCompressedChunkBytes||!Number.isSafeInteger(spec.rowCount)||spec.rowCount<=0)throw Error('Invalid archive chunk limits');
     total+=spec.decodedBytes;if(total>maxScopeDecodedBytes)throw Error('Archive scope exceeds configured cap');
-    const bytes=await getChunk(spec.sha256,spec,{signal});
+    specs.push(spec);
+   }
+  }
+  // Overlap independent transfers, while authenticating, decoding and
+  // assembling strictly in source order. Keep a small compressed-byte
+  // window; inactive historical point ranges are still never expanded.
+  const controller=new AbortController(),requestSignal=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
+  const pending=new Map();let next=0,pendingBytes=0;
+  function fill(){
+   while(next<specs.length&&pending.size<3){
+    const spec=specs[next];if(pendingBytes+spec.compressedBytes>maxCompressedChunkBytes*2&&pending.size)break;
+    requestSignal.throwIfAborted();const i=next++;pendingBytes+=spec.compressedBytes;
+    pending.set(i,Promise.resolve().then(()=>getChunk(spec.sha256,spec,{signal:requestSignal})).then(bytes=>({bytes}),error=>({error})));
+   }
+  }
+  try{
+   fill();
+   for(let i=0;i<specs.length;i++){
+    const spec=specs[i],result=await pending.get(i);
+    requestSignal.throwIfAborted();if(Object.hasOwn(result,'error'))throw result.error;
+    const bytes=result.bytes;pending.delete(i);pendingBytes-=spec.compressedBytes;fill();
     if(!(bytes instanceof Uint8Array)||bytes.byteLength!==spec.compressedBytes||await sha(bytes)!==spec.sha256)throw Error('Archive transfer digest mismatch');
     const raw=await unzip(bytes,spec.decodedBytes);
     if(await sha(raw)!==spec.contentSha256)throw Error('Archive content digest mismatch');
     const entries=JSON.parse(decode.decode(raw));if(!Array.isArray(entries)||entries.length!==spec.rowCount)throw Error('Archive row count mismatch');
     out.push(entries);
    }
-  }
-  signal?.throwIfAborted();return out.finish();
+   requestSignal.throwIfAborted();return out.finish();
+  }finally{controller.abort();}
+
  };
 }

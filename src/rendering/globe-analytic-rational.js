@@ -33,12 +33,23 @@ export const same=(a,b)=>cmp(a[0],b[0])===0&&cmp(a[1],b[1])===0;
 export const between=(p,a,b)=>cmp(p,min(a,b))>=0&&cmp(p,max(a,b))<=0;
 export const cross=(a,b,p)=>sub(mul(sub(b[0],a[0]),sub(p[1],a[1])),mul(sub(b[1],a[1]),sub(p[0],a[0])));
 export const on=(a,b,p)=>cmp(cross(a,b,p),zero)===0&&between(p[0],a[0],b[0])&&between(p[1],a[1],b[1]);
+// The intermediate intersection determinants need only signs and ratios.
+// Keep unreduced integer fractions until a genuine intersection survives
+// the exact parameter range tests; normalize only the returned point.
+const rawSub=(a,b)=>[a[0]*b[1]-b[0]*a[1],a[1]*b[1]];
+const rawMul=(a,b)=>[a[0]*b[0],a[1]*b[1]];
+const rawDet=(a,b,c,d)=>rawSub(rawMul(a,d),rawMul(b,c));
+function unitRatio(a,b){
+  let n=a[0]*b[1],d=a[1]*b[0];
+  if(d<0n){n=-n;d=-d;}
+  return n>=0n&&n<=d?[n,d]:null;
+}
 export function intersection(a,b,c,d) {
-  const dx=sub(b[0],a[0]),dy=sub(b[1],a[1]),ex=sub(d[0],c[0]),ey=sub(d[1],c[1]);
-  const den=sub(mul(dx,ey),mul(dy,ex));if(!cmp(den,zero))return null;
-  const ux=sub(c[0],a[0]),uy=sub(c[1],a[1]),t=div(sub(mul(ux,ey),mul(uy,ex)),den),u=div(sub(mul(ux,dy),mul(uy,dx)),den);
-  if(cmp(t,zero)<0||cmp(t,one)>0||cmp(u,zero)<0||cmp(u,one)>0)return null;
-  return[add(a[0],mul(t,dx)),add(a[1],mul(t,dy))];
+  const dx=rawSub(b[0],a[0]),dy=rawSub(b[1],a[1]),ex=rawSub(d[0],c[0]),ey=rawSub(d[1],c[1]);
+  const den=rawDet(dx,dy,ex,ey);if(!den[0])return null;
+  const ux=rawSub(c[0],a[0]),uy=rawSub(c[1],a[1]),t=unitRatio(rawDet(ux,uy,ex,ey),den);
+  if(!t||!unitRatio(rawDet(ux,uy,dx,dy),den))return null;
+  const q=rational(t[0],t[1]);return[add(a[0],mul(q,rational(...dx))),add(a[1],mul(q,rational(...dy)))];
 }
 export function clip(a,b,bounds){
   const dx=sub(b[0],a[0]),dy=sub(b[1],a[1]),[x0,y0,x1,y1]=bounds;

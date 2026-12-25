@@ -6,7 +6,7 @@ export function createMapPresentationSession({
   invalidateFrame, isProjectBlocked,
   isRecoveryFrameAdmissible, onTemporalFailure = () => {},
   onTemporalRetired = () => {}, onTemporalAdmitted = () => {}, waitForCanonicalFrame,
-  now = () => performance.now(), presentationTimeoutMs=90000,
+  now = () => performance.now(), presentationTimeoutMs=90000, presentationMaxTimeoutMs=540000,
 }) {
   const mapWaiters = new Set();
   let committedGeneration = -1;
@@ -50,14 +50,16 @@ export function createMapPresentationSession({
     if (!temporalPending() && committedGeneration === getGeneration() && getReadiness().mapReady)
       return Promise.resolve(true);
     return new Promise((resolve, reject) => {
-      let deadline;
+      let deadline,maxDeadline;
       const finish=(callback,value)=>{
-        mapWaiters.delete(waiter);deadline?.dispose();callback(value);
+        mapWaiters.delete(waiter);deadline?.dispose();maxDeadline?.dispose();callback(value);
       };
-      const waiter={generation,ticket,resolve:value=>finish(resolve,value),reject:error=>finish(reject,error)};
+      const waiter={generation,ticket,renew:()=>deadline?.renew(),resolve:value=>finish(resolve,value),reject:error=>finish(reject,error)};
       mapWaiters.add(waiter);
-      deadline=createForegroundDeadline(()=>waiter.reject(Object.assign(
-        new Error('지도 화면 표시 응답 시간 초과'),{code:'PL-MAP-PRESENTATION-TIMEOUT',name:'TimeoutError'})),presentationTimeoutMs);
+      const timeout=()=>waiter.reject(Object.assign(
+        new Error('지도 화면 표시 응답 시간 초과'),{code:'PL-MAP-PRESENTATION-TIMEOUT',name:'TimeoutError'}));
+      deadline=createForegroundDeadline(timeout,presentationTimeoutMs);
+      if(ticket)maxDeadline=createForegroundDeadline(timeout,Math.max(presentationTimeoutMs,presentationMaxTimeoutMs));
       invalidateFrame('await-current-map-frame');
     });
   }
@@ -122,6 +124,20 @@ export function createMapPresentationSession({
     return {token:ticket.token, sourceAdmitted:ticket.sourceAdmitted,
       tasks:Object.fromEntries(Object.entries(ticket.preparations).map(([name, row]) => [name, {...row}])),
       joinElapsedMs:ticket.preparationFinishedAt===null?null:Math.max(0, ticket.preparationFinishedAt-ticket.preparationStartedAt)};
+  }
+  // Renew only on completed, source-verified work from the currently live
+  // frame. A dead worker still times out, and a hard foreground limit caps
+  // a genuinely long transition.
+  function noteTemporalProgress(ticket,job,completed,total) {
+    if(!temporalPending()||ticket!==temporalTicket||ticket.error||!ticket.isCurrent()||
+      ticket.generation!==getGeneration()||ticket.context!==getContextRevision()||ticket.sourceAdmitted!==true||
+      !job||!Number.isSafeInteger(completed)||!Number.isSafeInteger(total)||completed<1||completed>total||
+      ![...mapWaiters].some(w=>w.ticket===ticket))return false;
+    const prior=ticket.progress;
+    if(prior?.job===job&&(prior.total!==total||prior.completed>=completed))return false;
+    ticket.progress={job,completed,total};
+    for(const waiter of mapWaiters)if(waiter.ticket===ticket)waiter.renew();
+    return true;
   }
   function acceptTemporalCountrySource(token, content) {
     const ticket = temporalTicket;
@@ -222,7 +238,7 @@ export function createMapPresentationSession({
     get ticket() { return temporalTicket; },
     get pendingMapWaiterCount() { return mapWaiters.size; },
     temporalPending, countrySourceAdmitted, beginTemporalViewTransition, admitTemporalViewTransition, temporalPreparationStats,
-    acceptTemporalCountrySource, finishTemporalViewTransition, holdFailedTemporalViewTransition,
+    acceptTemporalCountrySource, noteTemporalProgress, finishTemporalViewTransition, holdFailedTemporalViewTransition,
     canPresentVisualFrame, failTemporalPresentation, waitForTemporalPresentation,
     waitForMapPresentation, rejectMapPresentationWaiters, settleMapPresentationWaiters,
     rebaseContext, markTemporalFrame, commitVisualFrame, resetForProject, dispose,
