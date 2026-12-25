@@ -11,7 +11,7 @@ uniform sampler2D vectorTable,atlasPalette,ownerMeta,ownerRoles,physicalMeta;
 uniform vec2 vectorSize,paletteSize,ownerSize,physicalSize,dictCounts;
 uniform vec2 viewportSize,rasterSize,screenCenter,centerRoot,centerFraction;
 uniform vec3 eye,right,up,forward,localEye,localRight,localUp,localForward,background;
-uniform float focal,dpr,nearView,centerLat,eyeC,bordersEnabled;
+uniform float focal,dpr,nearView,centerLat,eyeC,bordersEnabled,fastMotion;
 uniform int maxVectorSteps,vectorLayers,aaSamples,borderAxes;
 uniform vec4 normalBorder,internalBorder,hydroBorder,selectedBorder[7];
 uniform float hydroWidth;
@@ -219,7 +219,10 @@ void main(){
  bool safe=center.x>=0.0&&ids.x>=0.0&&footprint>0.0&&footprint<0.2&&center.y>0.0&&center.y<44.0;
  float coverage=min(min(margins.x,margins.y),min(margins.z,margins.w));
  vec3 color;
- if(safe&&coverage>footprint)color=paint(ids,css);
+ // During an actual gesture, retain the full framebuffer and analytical
+ // antialiased strokes. Avoid four repeated fill classifications only for
+ // interior pixels; the settled frame restores full fill supersampling.
+ if((safe&&coverage>footprint)||(fastMotion>0.5&&center.x>=0.0&&ids.x>=0.0))color=paint(ids,css);
  else{color=vec3(0.0);int j=0;while(j<aaSamples){vec2 pos=css+vec2(j%2==0?-stepSize.x:stepSize.x,j<2?-stepSize.y:stepSize.y);color+=paint(vectorLook(pos,false),pos);j++;}color/=float(aaSamples);}
  float r=max(max(borderWidth.x,borderWidth.y),hydroWidth);for(int j=1;j<7;j++)r=max(r,selectedWidth[j]);r=r*.5+0.5/dpr;
  float budget=footprint*max(1.0,r*dpr);

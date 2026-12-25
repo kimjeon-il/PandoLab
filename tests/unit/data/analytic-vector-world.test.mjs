@@ -171,3 +171,23 @@ test('vector display generalization stays below one physical screen pixel',async
  assert.equal(vectorWorldDisplayChunks(index,{...context,dpr:3})[0].lod,'coarse');
  assert.equal(vectorWorldDisplayChunks(index,{...context,dpr:4})[0].lod,'exact');
 });
+
+test('navigation reserve budgets only resident vector programs, not hundreds of discarded disk root tables',async()=>{
+ const {vectorWorldNavigationChunks,vectorWorldDisplayChunks}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+ const chunks=[];for(let y=0;y<45;y++)for(let x=0;x<90;x+=8){const count=Math.min(8,90-x),asset={sha256:y+':'+x,decodedBytes:64800+4096};chunks.push({x,y,count,asset,coarseAsset:asset,coarseTolerance:.025});}
+ const index={chunks},ctx=lon=>({camera:createGlobeCamera({center:[lon,12],zoom:1.2317863042840913},{width:390,height:844}),viewportWidth:390,viewportHeight:844,width:1170,height:2532,dpr:3});
+ const resident=new Set(vectorWorldNavigationChunks(index,ctx(15),{reserveBudget:2*1024*1024}).map(t=>t.asset.sha256));
+ for(let i=1;i<=8;i++)assert(vectorWorldDisplayChunks(index,ctx(15+i*2)).every(t=>resident.has(t.asset.sha256)),'ordinary world-fit pan would reload at step '+i);
+});
+
+test('first world view retains every geographic root when all transport bundles are already required',async()=>{
+ const {createVectorWorldLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const {mergeVectorWorldPacks,encodeVectorWorldChunk}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+ const chunks=[],bundle={sha256:'shared-world-transport',compressedBytes:50000};
+ for(let y=0;y<45;y++)for(let x=0;x<90;x+=8){const count=Math.min(8,90-x),asset={sha256:y+':'+x,decodedBytes:64800+4096,compressedBytes:100,bundle,x,y,count};chunks.push({x,y,count,asset,coarseAsset:asset,coarseTolerance:.025});}
+ const index={chunks,day,range:{from:day,to:day}},ctx=lon=>({camera:createGlobeCamera({center:[lon,12],zoom:1.23},{width:390,height:844}),viewportWidth:390,viewportHeight:844,dpr:3});
+ const loader=createVectorWorldLoader({cacheBytes:16*1024*1024,planBytes:16*1024*1024,globalPlanBudget:8*1024*1024,load:async a=>{const addresses=Array.from({length:a.count},(_,i)=>({depth:-4,x:a.x+i,y:a.y}));return encodeVectorWorldChunk(mergeVectorWorldPacks(addresses.map(address=>({address,roles:{territory:p,land:p}}))),addresses,[[10,['A']]]);}});
+ try{const world=await loader.prepare(index,ctx(15));assert(world.covers(ctx(-165)));assert.strictEqual(await loader.prepare(index,ctx(-165)),world);}finally{loader.clear();}
+});

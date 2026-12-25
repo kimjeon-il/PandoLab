@@ -65,8 +65,14 @@ export function vectorWorldDisplayChunks(index,c,padding=8,options){
 // The visible horizon is not a cache boundary. Reserve a bounded adjacent
 // geographic footprint with a conservative rotation margin; keep the exact
 // current-view requirement separate so small camera changes reuse one plan.
+// The per-file full root table (4050 vec4 rows) is removed on decode.
+// Admission must account for one shared root table plus program/dictionary
+// bytes, not the disk-only overhead repeated in every compressed transport.
+const ROOT_TABLE_BYTES=VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS*16;
+export function estimateVectorPlanResidentBytes(rows){return rows.reduce((n,t)=>{const bytes=t.asset.decodedBytes??0;return n+(bytes>=ROOT_TABLE_BYTES?bytes-ROOT_TABLE_BYTES:bytes);},ROOT_TABLE_BYTES);}
+function transportBytes(rows){const packs=new Map();for(const {asset}of rows){const a=asset.bundle??asset;packs.set(a.sha256,a.compressedBytes??Infinity);}return [...packs.values()].reduce((n,b)=>n+b,0);}
 export function vectorWorldNavigationChunks(index,c,{reserveBudget=12*1024*1024}={}){
- const visible=vectorWorldDisplayChunks(index,c),size=rows=>rows.reduce((n,t)=>n+(t.asset.decodedBytes??0),0);
+ const visible=vectorWorldDisplayChunks(index,c),size=estimateVectorPlanResidentBytes;
  const currentBytes=size(visible),allowance=Math.min(reserveBudget,Math.max(2*1024*1024,currentBytes*.35)),extent=Math.min(c.viewportWidth,c.viewportHeight);
  for(const fraction of [.24,.16,.08]){
   const padding=Math.max(8,Math.round(extent*fraction)),expanded=vectorWorldDisplayChunks(index,c,padding,{horizonPadding:padding});
@@ -120,13 +126,15 @@ export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*
   if(closed)fail('disposed');signal?.throwIfAborted();
   const recent=[...plans].reverse();
   for(const [priorKey,prior]of recent)if(prior.index===index&&prior.covers(c)){touchLruEntry(plans,priorKey);return prior;}
-  let needed=vectorWorldNavigationChunks(index,c,{reserveBudget:Math.min(16*1024*1024,Math.floor(planBytes*.2))});
-  // First paint is still local. On later world-scale moves, an affordable
-  // complete coarse vector world makes every hemisphere resident once,
-  // without relying on a large raster or repeatedly reassembling a view.
-  if(globalPlanBudget>0&&recent.some(([,p])=>p.index===index)&&index.chunks.every(t=>coarseFits(t,c))){
-   const global=index.chunks.map(t=>({...t,asset:t.coarseAsset,lod:'coarse'}));
-   if(global.reduce((n,t)=>n+t.asset.decodedBytes,0)<=globalPlanBudget)needed=global;
+  let needed=vectorWorldNavigationChunks(index,c,{reserveBudget:Math.min(16*1024*1024,Math.floor(planBytes*.25))});
+  // If the local navigation reserve already needs every transport bundle,
+  // completing the global coarse table adds no network bytes. Preserve a
+  // single whole-world table immediately when the resident budget allows.
+  // Otherwise begin viewport-first and promote on a later nonresident view.
+  if(globalPlanBudget>0&&index.chunks.every(t=>coarseFits(t,c))){
+   const global=index.chunks.map(t=>({...t,asset:t.coarseAsset,lod:'coarse'})),localTransport=transportBytes(needed),globalTransport=transportBytes(global);
+   const sameTransport=Number.isFinite(localTransport)&&globalTransport<=localTransport;
+   if(estimateVectorPlanResidentBytes(global)<=globalPlanBudget&&(sameTransport||recent.some(([,p])=>p.index===index)))needed=global;
   }
   if(!needed.length)fail('empty visible vector plan');
   const hashes=needed.map(t=>t.asset.sha256),k=JSON.stringify(hashes);
