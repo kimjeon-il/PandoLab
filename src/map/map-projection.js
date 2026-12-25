@@ -37,8 +37,12 @@ export function createMapProjection() {
   function refreshMapLayoutMetrics(reason = 'layout') {
     const mapElement = (0, dependencies.platform.$)('map');
     const bounds = mapElement?.getBoundingClientRect?.();
-    const width = Math.max(1, bounds?.width || mapElement?.clientWidth || dependencies.projectState.state.size.width || 900);
-    const height = Math.max(1, bounds?.height || mapElement?.clientHeight || dependencies.projectState.state.size.height || 650);
+    // The globe renderer and its frame admission both use the integer CSS
+    // client viewport. A fractional bounding rectangle (mobile browser bars,
+    // display scaling) is not the same viewport identity, and can leave the
+    // first accepted frame deferred forever. Use one measurement contract.
+    const width = Math.max(1, mapElement?.clientWidth || bounds?.width || dependencies.projectState.state.size.width || 900);
+    const height = Math.max(1, mapElement?.clientHeight || bounds?.height || dependencies.projectState.state.size.height || 650);
     const safe = readMapSafeInsets();
     mapLayoutMetricsRefreshCount += 1;
     mapLayoutMetricsSnapshot = (0, dependencies.mapLayout.createMapLayoutMetricsSnapshot)({

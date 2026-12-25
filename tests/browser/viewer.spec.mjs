@@ -2055,13 +2055,24 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   // A fresh mobile viewer must not lose the fast path on calendar rollover.
   await page.clock.setFixedTime(new Date('2027-01-01T00:05:00+09:00'));
   // Reproduce the two optional browser-storage failures that previously held startup forever.
-  await page.addInitScript(()=>{if(globalThis.CacheStorage)globalThis.CacheStorage.prototype.open=()=>new Promise(()=>{});if(globalThis.IDBFactory)globalThis.IDBFactory.prototype.open=()=>({});});
+  await page.addInitScript(()=>{
+   if(globalThis.CacheStorage)globalThis.CacheStorage.prototype.open=()=>new Promise(()=>{});
+   if(globalThis.IDBFactory)globalThis.IDBFactory.prototype.open=()=>({});
+   // Mobile toolbars and display scaling can give a fractional CSS rect
+   // while the canvas client viewport is integer. The production frame
+   // must not silently defer forever because those readings disagree.
+   const read=Element.prototype.getBoundingClientRect;
+   Element.prototype.getBoundingClientRect=function(){
+    const box=read.call(this);
+    return this.id==='map'?new DOMRect(box.x,box.y,this.clientWidth+.25,this.clientHeight-.25):box;
+   };
+  });
   page.on('request',r=>requests.add(r.url()));page.on('pageerror',e=>errors.push(e.message));
   const cdp=await context.newCDPSession(page);await cdp.send('Network.enable');await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:50,downloadThroughput:40_000_000/8,uploadThroughput:20_000_000/8,connectionType:'cellular4g'});await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});
   const started=performance.now(),status=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v?.rendererStats(),m=globalThis.PANDOLAB_BUILD_META;return{initial:!!v?.initialMapPresented(),ready:s?.mapReady,analytic:s?.analytic,legacy:s?.legacyCountryMeshes,first:s?.firstRaster,accepted:s?.acceptedRaster,atlas:s?.displayAtlas,error:s?.errorMessage,visible:v?.visibleTerritorialCount(),asset:m?.sourceCommit,data:m?.dataCommit,manifest:m?.globeAnalytic?.manifest?.url,month:v?.documentState()?.timelineCursor};});
   await page.goto('./?debug=1&diagnose=1',{waitUntil:'domcontentloaded'});let first;
   await expect.poll(async()=>{first=await status();if(first.error||errors.length)throw Error(JSON.stringify({first,errors}));return !!(first.initial&&first.ready&&first.analytic&&first.visible>0&&first.first);},{timeout:120000,message:'Mobile first coherent frame'}).toBe(true);
-  const firstMs=Math.round(performance.now()-started);await expect(page.locator('#pandolabStartupTrace')).toContainText('READY',{timeout:10000});expect(first.asset).toBe(process.env.GITHUB_SHA);expect(first.legacy).toBe(0);expect(first.first.width*first.first.height).toBeLessThanOrEqual(160000);
+  const firstMs=Math.round(performance.now()-started);await expect(page.locator('#pandolabStartupTrace')).toContainText('READY',{timeout:10000});const dimensions=await page.evaluate(()=>{const map=document.getElementById('map'),rect=map.getBoundingClientRect(),viewport=window.__PANDOLAB_MAP_HOST__.getViewportSize();return{css:[rect.width,rect.height],client:[map.clientWidth,map.clientHeight],viewport:[viewport.width,viewport.height]};});expect(dimensions.css).not.toEqual(dimensions.client);expect(dimensions.viewport).toEqual(dimensions.client);expect(first.asset).toBe(process.env.GITHUB_SHA);expect(first.legacy).toBe(0);expect(first.first.width*first.first.height).toBeLessThanOrEqual(160000);
   const manifest=await (await page.request.get(new URL(first.manifest,page.url()).href)).json();expect(manifest.preferredRange).toBeTruthy();
   const historical=new Set(manifest.bands.flatMap(b=>b.chunks.filter(c=>c.scope==='history').map(c=>c.sha256))),active=new Map(manifest.bands.flatMap(b=>b.chunks.filter(c=>c.scope==='preferred').map(c=>[c.sha256,c.compressedBytes])));
   const chunks=()=>[...requests].map(u=>new URL(u).pathname.match(/\/analytic-source\/chunks\/([a-f0-9]{64})\.gz$/)?.[1]).filter(Boolean);

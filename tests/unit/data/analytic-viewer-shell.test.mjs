@@ -1,5 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {createAnalyticViewerRenderer} from '../../../src/rendering/analytic-viewer-shell.js';
+import {createMapProjection} from '../../../src/map/map-projection.js';
+import {createMapLayoutMetricsSnapshot,DEFAULT_SAFE_INSETS} from '../../../src/map/map-layout-metrics.js';
 import {createHash} from 'node:crypto';
 import {normalizeObjectRef} from '../../../src/document/object-ref-identity.js';
 import {createAnalyticViewportWorkerSession} from '../../../src/rendering/globe-analytic-viewport-worker-session.js';
@@ -9,7 +11,7 @@ for(let y=-90;y<90;y+=4)bands.push([y,y+4]);
 const a=streamAnalyticBandArchive({sourceDigest:digest,*iterateArcs(){yield{id:1,left:2,right:0,sourceSha256:sha(pts),points:pts,variants:[]}},ownerHistories(){return new Map([[2,[{from:'1900-01-01',to:'1949-12-31',ids:['A']},{from:'1950-01-01',to:'9999-12-31',ids:['B']}]]])}},bands,(k,v)=>bytes.set(k,v));
 class Color{constructor(v){const n=typeof v==='number'?v:parseInt(String(v).replace('#',''),16);this.r=(n>>16&255)/255;this.g=(n>>8&255)/255;this.b=(n&255)/255}convertLinearToSRGB(){return this}convertSRGBToLinear(){return this}lerp(c,t){for(const k of ['r','g','b'])this[k]+=(c[k]-this[k])*t;return this}}
 const delay=()=>new Promise(r=>setTimeout(r,5));
-test('actual Viewer shell publishes canonical month, matching source, and old pixels until next admitted day',async()=>{
+async function exerciseShell({fractional=false}={}){
  const refs=['A','B'].map(id=>normalizeObjectRef({domain:'territorial',type:'entity',id})),state={timelineCursor:'1949-12',layerVisibility:{objects:true,objectNames:false,labels:false,lakes:true},layerPresentation:{},labelSettings:{},resourceCapabilities:{}};
  const palette={defaultLand:'#808080',background:'#202020',ocean:'#101080',border:'#000000',labels:{text:'#fff',halo:'#000'}};
  let displayed=null,holds=0,submitted=0,invalidates=0,failInitialPhysical=true;const seenDays=[];
@@ -21,19 +23,29 @@ test('actual Viewer shell publishes canonical month, matching source, and old pi
  async prepareStrokes(c,{poseKey}){return{status:'ready',poseKey,rgba:new Uint8Array(c.width*c.height*4)}},waterPaint:()=>new Map(),admitHydro:async()=>[],dispose(){}};
  const context={MAX_VIEWPORT_DIMS:1,MAX_RENDERBUFFER_SIZE:2,getParameter:k=>k===1?[4096,4096]:4096};
  const ownerDocument={baseURI:'https://invalid.example/',createElement:()=>({ownerDocument,style:{cssText:'',removeProperty(){}},getContext:()=>context,addEventListener(){},remove(){}})};
- const host={ownerDocument,clientWidth:3,clientHeight:3,appendChild(){}};
+ const host={ownerDocument,clientWidth:3,clientHeight:3,appendChild(){},getBoundingClientRect:()=>({width:fractional?3.25:3,height:fractional?2.75:3})};
+ const projection=createMapProjection(),previousDocument=globalThis.document,previousWindow=globalThis.window;
+ projection.connect({platform:{$:()=>host},projectState:{state:{size:{width:3,height:3}}},surfaces:{isMobile:()=>fractional},mapLayout:{DEFAULT_SAFE_INSETS,createMapLayoutMetricsSnapshot}});
+ projection.initializeMapLayoutMetricsSnapshot();
+ let measured;
+ try{globalThis.document={querySelector:()=>null};globalThis.window={devicePixelRatio:1};measured=projection.refreshMapLayoutMetrics();}
+ finally{if(previousDocument===undefined)delete globalThis.document;else globalThis.document=previousDocument;if(previousWindow===undefined)delete globalThis.window;else globalThis.window=previousWindow;}
+
  const fakeInput=()=>({attach(){},subscribeInput(){},isMoving:()=>false,onFrameUnavailable(){},resetFrameWait(){},panBy(){},flushInput(){},dispose(){}});
  const createSurface=()=>({labels:{setCandidateGroups(){}},setPalette(){},prepareLabels:(c,{poseKey})=>({status:'ready',poseKey,hit:()=>null}),
  submit(next){submitted++;displayed=next;return{status:'presented',labelHit:()=>null}},preserve(){holds++},dispose(){},stats:()=>({})});
  const r=createAnalyticViewerRenderer(deps,{meta:{globeAnalytic:{moduleUrl:'three.js'}},initialCamera:Promise.resolve({center:[0,0],zoom:8,bearing:0,pitch:0,roll:0}),readSafeInsets:()=>({top:0,bottom:0,left:0,right:0}),source,createSurface,makeInput:fakeInput,loadThree:async()=>({Color})});
- r.attach(host);await r.initialize();r.verifyLayout();
+ try{r.attach(host);await r.initialize();r.verifyLayout();
  const row=id=>({id,properties:{metadata:{}}});
  assert(await r.setTerritorialFeatures([row('A')]));assert.equal(seenDays.at(-1),'1949-12-31');
- let id=0;const frame=()=>({frameId:++id,viewRevision:id,projectionRevision:1,projectGeneration:0,size:{width:3,height:3},dpr:1});
+ let id=0;const frame=()=>({frameId:++id,viewRevision:id,projectionRevision:1,projectGeneration:0,size:{width:measured.width,height:measured.height},dpr:1});
  async function render(f){for(let i=0;i<200;i++){const result=r.renderFrame(f);if(result.succeeded){assert(r.canPresentVisualFrame(f,result));assert(r.commitVisualFrame(f));return}await delay()}throw Error('not ready '+JSON.stringify(r.getStats()))}
  const waiter=r.waitForMapPresentation(0).then(()=>null,error=>error);r.renderFrame(frame());const failed=await Promise.race([waiter,new Promise(resolve=>setTimeout(()=>resolve('still loading'),300))]);assert.ok(failed instanceof Error,'failed initial frame must reject its loading waiter');
  assert.ok(await r.waitForMapPresentation(0).then(()=>false,()=>true),'a later initial waiter must reject the held error');failInitialPhysical=false;r.retryMapPreparation();
  await render(frame());assert(r.hasPresentedMonth('1949-12'));assert(r.getRuntimeState().mapReady);assert.equal(displayed.context.width,1);assert.equal(displayed.context.height,1);assert.equal((await r.queryObjectRefs([1.5,1.5]))[0].id,'A');await delay();const firstInvalidates=invalidates;await render(frame());assert.equal(displayed.context.width,3);assert.equal(displayed.context.height,3);assert.equal((await r.queryObjectRefs([1.5,1.5]))[0].id,'A');assert.ok(firstInvalidates>0);const before=displayed;
  const token=r.beginTemporalViewTransition(()=>true);state.timelineCursor='1950-01';const country=r.setTerritorialFeatures([row('B')],{ticket:token});r.admitTemporalViewTransition(token,{country});await country;assert.equal(displayed,before);assert(!r.canPickFrame());
- assert.equal(seenDays.at(-1),'1950-01-31');await render(frame());assert(r.hasPresentedMonth('1950-01'));assert.equal((await r.queryObjectRefs([1.5,1.5]))[0].id,'B');assert.equal(submitted,3);assert(holds>=1);assert(invalidates>0);r.dispose();
-});
+ assert.equal(seenDays.at(-1),'1950-01-31');await render(frame());assert(r.hasPresentedMonth('1950-01'));assert.equal((await r.queryObjectRefs([1.5,1.5]))[0].id,'B');assert.equal(submitted,3);assert(holds>=1);assert(invalidates>0);
+ }finally{r.dispose();}
+}
+test('actual Viewer shell publishes canonical month, matching source, and old pixels until next admitted day',()=>exerciseShell());
+test('fractional mobile CSS viewport admits the same first frame as the integer canvas viewport',()=>exerciseShell({fractional:true}));
