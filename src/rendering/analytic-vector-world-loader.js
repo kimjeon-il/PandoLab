@@ -17,8 +17,8 @@ function cartesianBounds(x,y,count){
 }
 // Bound the geographic tile as an exact sphere patch (not screen samples).
 // Include a small pixel padding for anti-alias and border shader probes.
-export function planVectorWorldChunks(chunks,c,padding=8){
- const test=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,padding,{horizonPadding:1e-7});
+export function planVectorWorldChunks(chunks,c,padding=8,{horizonPadding=1e-7}={}){
+ const test=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,padding,{horizonPadding});
  return chunks.filter(t=>test(cartesianBounds(t.x,t.y,t.count))).sort((a,b)=>a.y-b.y||a.x-b.x);
 }
 export function validateVectorWorldIndex(index,expected){
@@ -53,9 +53,26 @@ export function validateVectorWorldIndex(index,expected){
  }
  return index;
 }
-export function vectorWorldDisplayChunks(index,c,padding=8){
+function coarseFits(t,c){
  const pixelsPerDegree=c.camera.frame.focal/c.camera.frame.distance*Math.PI/180;
- return planVectorWorldChunks(index.chunks,c,padding).map(t=>pixelsPerDegree*t.coarseTolerance<=.25&&t.coarseAsset?{...t,asset:t.coarseAsset,lod:'coarse'}:{...t,lod:'exact'});
+ const rasterDpr=c.width>0&&c.height>0?Math.min(c.width/c.viewportWidth,c.height/c.viewportHeight):c.dpr??1;
+ const cssError=pixelsPerDegree*t.coarseTolerance;
+ return !!t.coarseAsset&&cssError<=.25&&cssError*rasterDpr<=.75;
+}
+export function vectorWorldDisplayChunks(index,c,padding=8,options){
+ return planVectorWorldChunks(index.chunks,c,padding,options).map(t=>coarseFits(t,c)?{...t,asset:t.coarseAsset,lod:'coarse'}:{...t,lod:'exact'});
+}
+// The visible horizon is not a cache boundary. Reserve a bounded adjacent
+// geographic footprint with a conservative rotation margin; keep the exact
+// current-view requirement separate so small camera changes reuse one plan.
+export function vectorWorldNavigationChunks(index,c,{reserveBudget=12*1024*1024}={}){
+ const visible=vectorWorldDisplayChunks(index,c),size=rows=>rows.reduce((n,t)=>n+(t.asset.decodedBytes??0),0);
+ const currentBytes=size(visible),allowance=Math.min(reserveBudget,Math.max(2*1024*1024,currentBytes*.35)),extent=Math.min(c.viewportWidth,c.viewportHeight);
+ for(const fraction of [.24,.16,.08]){
+  const padding=Math.max(8,Math.round(extent*fraction)),expanded=vectorWorldDisplayChunks(index,c,padding,{horizonPadding:padding});
+  if(size(expanded)<=currentBytes+allowance)return expanded;
+ }
+ return visible;
 }
 // Network admission for immutable compressed transport groups is separate
 // from native vector decode. Only groups intersecting a requested view enter
@@ -86,7 +103,7 @@ export function createVectorBundleLoader({load,cacheBytes=16*1024*1024,concurren
  }
  return Object.freeze({prepare,read,clear(){generation++;rows.clear();flights.clear();}});
 }
-export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*1024*1024,planBytes=48*1024*1024,concurrent=8}){
+export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*1024*1024,planBytes=48*1024*1024,globalPlanBudget=0,concurrent=8}){
  const chunks=new Map(),flights=new Map(),plans=new Map();let closed=false;
  const bytesOf=value=>value.rows.byteLength+(value.rootPointers?.byteLength??0);
  function get(t){
@@ -101,10 +118,18 @@ export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*
  }
  async function prepare(index,c,{signal}={}){
   if(closed)fail('disposed');signal?.throwIfAborted();
-  const needed=vectorWorldDisplayChunks(index,c,c.camera.view.zoom>=3?Math.max(8,Math.min(c.viewportWidth,c.viewportHeight)*.12):8);
+  const recent=[...plans].reverse();
+  for(const [priorKey,prior]of recent)if(prior.index===index&&prior.covers(c)){touchLruEntry(plans,priorKey);return prior;}
+  let needed=vectorWorldNavigationChunks(index,c,{reserveBudget:Math.min(16*1024*1024,Math.floor(planBytes*.2))});
+  // First paint is still local. On later world-scale moves, an affordable
+  // complete coarse vector world makes every hemisphere resident once,
+  // without relying on a large raster or repeatedly reassembling a view.
+  if(globalPlanBudget>0&&recent.some(([,p])=>p.index===index)&&index.chunks.every(t=>coarseFits(t,c))){
+   const global=index.chunks.map(t=>({...t,asset:t.coarseAsset,lod:'coarse'}));
+   if(global.reduce((n,t)=>n+t.asset.decodedBytes,0)<=globalPlanBudget)needed=global;
+  }
   if(!needed.length)fail('empty visible vector plan');
   const hashes=needed.map(t=>t.asset.sha256),k=JSON.stringify(hashes);
-  for(const [priorKey,prior]of plans)if(prior.index===index&&prior.covers(c)){touchLruEntry(plans,priorKey);return prior;}
   const previous=touchLruEntry(plans,k);if(previous&&previous.index===index)return previous;
   if(prepareBundles)await prepareBundles(needed.filter(t=>!chunks.has(t.asset.sha256)&&!flights.has(t.asset.sha256)).map(t=>t.asset),signal);
   signal?.throwIfAborted();
@@ -126,17 +151,22 @@ export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*
 // Historical close-ups compile only geographical roots actually intersecting
 // the view. No whole 32-degree pack is generated for a single street-scale
 // viewport. Missing subroots are never admitted as visible coverage.
-export function planHistoricVectorRoots(c,depth=-4){
+const historicBounds=new Map(),historicPosePlans=new WeakMap();
+export function planHistoricVectorRoots(c,depth=-4,padding=8,horizonPadding=1e-7){
  if(!Number.isInteger(depth)||depth< -4||depth>0)fail('historic vector depth');
- const test=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,8,{horizonPadding:1e-7}),out=[];
+ const planKey=JSON.stringify([depth,padding,horizonPadding,c.viewportWidth,c.viewportHeight]);let pose=historicPosePlans.get(c.camera);if(!pose){pose=new Map();historicPosePlans.set(c.camera,pose);}const cached=pose.get(planKey);if(cached)return cached;
+ const test=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,padding,{horizonPadding}),out=[];
  function visit(x,y,d){
-  const step=4/2**(d+4),west=x*step-180,east=west+step,south=y*step-90,north=south+step;
-  const xs=[west,east,...[-180,-90,0,90,180].filter(v=>v>west&&v<east)],ys=[south,north,...[0].filter(v=>v>south&&v<north)],b=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
+  const k=[d,x,y].join(':');let b=historicBounds.get(k);if(!b){const step=4/2**(d+4),west=x*step-180,east=west+step,south=y*step-90,north=south+step;
+  const xs=[west,east,...[-180,-90,0,90,180].filter(v=>v>west&&v<east)],ys=[south,north,...[0].filter(v=>v>south&&v<north)];b=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
   for(const lon of xs)for(const lat of ys){const v=globeVector([lon,lat]);for(let i=0;i<3;i++){b[i]=Math.min(b[i],v[i]-1e-12);b[i+3]=Math.max(b[i+3],v[i]+1e-12);}}
+  if(historicBounds.size>=24000)historicBounds.delete(historicBounds.keys().next().value);historicBounds.set(k,b);}
   if(!test(b))return;
   if(d===depth){out.push({depth:d,x,y});return;}
   for(let j=0;j<4;j++)visit(x*2+j%2,y*2+Math.floor(j/2),d+1);
  }
  for(let y=0;y<VECTOR_ROOT_ROWS;y++)for(let x=0;x<VECTOR_ROOT_COLS;x++)visit(x,y,-4);
- return out.sort((a,b)=>a.y-b.y||a.x-b.x);
+ const result=Object.freeze(out.sort((a,b)=>a.y-b.y||a.x-b.x).map(Object.freeze));pose.set(planKey,result);return result;
 }
+
+export function planHistoricVectorNavigationRoots(c,depth=-4){const visible=planHistoricVectorRoots(c,depth),limit=visible.length+Math.max(4,Math.floor(visible.length*.18));for(const fraction of [.16,.08,.04]){const padding=Math.max(8,Math.round(Math.min(c.viewportWidth,c.viewportHeight)*fraction)),expanded=planHistoricVectorRoots(c,depth,padding,padding);if(expanded.length<=limit)return expanded;}return visible;}

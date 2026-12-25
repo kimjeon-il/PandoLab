@@ -70,11 +70,11 @@ test('historical close view wraps finer source programs into parent roots withou
  const a=assembleAdaptiveVectorPacks([{address:fine,roles:{territory:small,land:small}}],-2);
  const w=mergeVectorWorldPacks(a);
  assert.equal(queryVectorWorld(w,1.5,.5).territory.face,10);
- const {planHistoricVectorRoots}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const {planHistoricVectorRoots,planHistoricVectorNavigationRoots}=await import('../../../src/rendering/analytic-vector-world-loader.js');
  const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
  const camera=createGlobeCamera({center:[18.5,49.8],zoom:12},{width:390,height:740});
  const plan=planHistoricVectorRoots({camera,viewportWidth:390,viewportHeight:740},-1);
- assert(plan.length<12&&plan.length>0);
+ assert(plan.length<12&&plan.length>0);const context={camera,viewportWidth:390,viewportHeight:740};assert.strictEqual(planHistoricVectorRoots(context,-1),plan);const reserved=planHistoricVectorNavigationRoots(context,-1);const key=a=>JSON.stringify(a);assert(plan.every(a=>reserved.some(b=>key(a)===key(b))));
 });
 test('production vector band emits exact and coarse content-addressed assets with complete root coverage',async()=>{
  const {compileAnalyticVectorBand}=await import('../../../scripts/lib/globe-analytic-vector-band.mjs');
@@ -106,4 +106,68 @@ test('members whose compressed bytes belong to a bundle do not duplicate the sto
  const {createAnalyticDetailPackCache}=await import('../../../src/rendering/analytic-detail-pack-cache.js');
  const cache=createAnalyticDetailPackCache({decodedBudget:8,storedBudget:4,load:async()=>({value:new Uint8Array(8),storedBuffer:new Uint8Array(2).buffer,cacheStored:false}),decode:async()=>new Uint8Array(8)});
  await cache.get({sha256:"8".repeat(64),compressedBytes:2,decodedBytes:8});assert.equal(cache.stats().storedBytes,0);assert.equal(cache.stats().decodedBytes,8);
+});
+
+test('resident vector navigation plan covers ordinary mobile globe rotation without new data or texture plans',async()=>{
+ const {createVectorWorldLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const {mergeVectorWorldPacks,encodeVectorWorldChunk}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+ const viewport={width:390,height:844,dpr:3},chunks=[];
+ for(let y=0;y<45;y++)for(let x=0;x<90;x+=8){
+  const count=Math.min(8,90-x),asset={sha256:y+':'+x,decodedBytes:4096,x,y,count};
+  chunks.push({x,y,count,asset});
+ }
+ const index={chunks,day,range:{from:day,to:day}},ctx=lon=>({camera:createGlobeCamera({center:[lon,37],zoom:2},viewport),viewportWidth:viewport.width,viewportHeight:viewport.height,dpr:viewport.dpr});
+ let loads=0;
+ const loader=createVectorWorldLoader({cacheBytes:32*1024*1024,planBytes:48*1024*1024,load:async a=>{
+  loads++;const addresses=Array.from({length:a.count},(_,i)=>({depth:-4,x:a.x+i,y:a.y}));
+  return encodeVectorWorldChunk(mergeVectorWorldPacks(addresses.map(address=>({address,roles:{territory:p,land:p}}))),addresses,[[10,['A']]]);
+ }});
+ try{
+  const first=await loader.prepare(index,ctx(127)),initialLoads=loads;
+  for(let i=1;i<=8;i++){
+   const c=ctx(127+i*2);
+   assert(first.covers(c),'ordinary rotation must stay in the admitted resident plan at step '+i);
+   assert.strictEqual(await loader.prepare(index,c),first);
+   assert.equal(loads,initialLoads);
+  }
+ }finally{loader.clear();}
+});
+
+test('world-scale navigation promotes once to an affordable global coarse vector plan after first view',async()=>{
+ const {createVectorWorldLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const {mergeVectorWorldPacks,encodeVectorWorldChunk}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+ const viewport={width:390,height:844,dpr:3},chunks=[];
+ for(let y=0;y<45;y++)for(let x=0;x<90;x+=8){
+  const count=Math.min(8,90-x),asset={sha256:y+':'+x,decodedBytes:4096,x,y,count};
+  chunks.push({x,y,count,asset,coarseAsset:asset,coarseTolerance:.025});
+ }
+ const index={chunks,day,range:{from:day,to:day}},ctx=lon=>({camera:createGlobeCamera({center:[lon,37],zoom:1.2},viewport),viewportWidth:viewport.width,viewportHeight:viewport.height,dpr:viewport.dpr});
+ let loads=0;
+ const loader=createVectorWorldLoader({cacheBytes:32*1024*1024,planBytes:48*1024*1024,globalPlanBudget:8*1024*1024,load:async a=>{
+  loads++;const addresses=Array.from({length:a.count},(_,i)=>({depth:-4,x:a.x+i,y:a.y}));
+  return encodeVectorWorldChunk(mergeVectorWorldPacks(addresses.map(address=>({address,roles:{territory:p,land:p}}))),addresses,[[10,['A']]]);
+ }});
+ try{
+  const initial=await loader.prepare(index,ctx(127));assert(loads<chunks.length,'first paint remains viewport-first');
+  assert(!initial.covers(ctx(-53)));
+  const global=await loader.prepare(index,ctx(-53));
+  for(const lon of [-170,-80,0,90,170]){
+    assert(global.covers(ctx(lon)));
+    assert.strictEqual(await loader.prepare(index,ctx(lon)),global);
+  }
+  assert.equal(loads,chunks.length,'each shared vector chunk is loaded once');
+ }finally{loader.clear();}
+});
+
+test('vector display generalization stays below one physical screen pixel',async()=>{
+ const {vectorWorldDisplayChunks}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+ const viewport={width:390,height:844},camera=createGlobeCamera({center:[0,0],zoom:2.5},viewport);
+ const index={chunks:[{x:44,y:22,count:4,asset:{sha256:'exact'},coarseAsset:{sha256:'coarse'},coarseTolerance:.025}]};
+ const context={camera,viewportWidth:390,viewportHeight:844};
+ assert.equal(vectorWorldDisplayChunks(index,{...context,dpr:1})[0].lod,'coarse');
+ assert.equal(vectorWorldDisplayChunks(index,{...context,dpr:3})[0].lod,'coarse');
+ assert.equal(vectorWorldDisplayChunks(index,{...context,dpr:4})[0].lod,'exact');
 });

@@ -32,10 +32,16 @@ export function createPhysicalBandReader(manifest,expectedManifestSha256,readVer
  }
  if(new Set(frames.map(f=>f.geometry.lake)).size!==1)fail('builtin lake geometry changed');
  function at(day){if(!validDay(day)||day<manifest.from||day>manifest.to)fail('day outside archive');let lo=0,hi=frames.length;while(lo<hi){const mid=(lo+hi)>>>1;if(frames[mid].to<day)lo=mid+1;else hi=mid;}return frames[lo];}
+ const visibilityCache=new WeakMap(),paintCache=new Map();
  function frame(day,{zoom=Infinity,lakesVisible=true}={}){
   if(typeof zoom!=='number'||Number.isNaN(zoom)||zoom<0||typeof lakesVisible!=='boolean')fail('invalid visibility');
-  const f=at(day),hidden=new Set(f.hiddenLakeFaces),lake=palette.get(f.palette.lake);
-  return {day,geometry:{...f.geometry},palette:{land:palette.get(f.palette.land),water:palette.get(f.palette.water),lake:Object.fromEntries(Object.entries(lake).map(([id,q])=>[id,{...q,active:lakesVisible&&!hidden.has(+id)&&q.minZoom<=zoom}]))}};
+  const f=at(day),lake=palette.get(f.palette.lake);let visibility=visibilityCache.get(f);
+  if(!visibility){const hidden=new Set(f.hiddenLakeFaces),thresholds=[...new Set(Object.entries(lake).filter(([id,q])=>!hidden.has(+id)).map(([,q])=>q.minZoom))].sort((a,b)=>a-b);visibility={hidden,thresholds};visibilityCache.set(f,visibility);}
+  const {hidden,thresholds}=visibility;let lo=0,hi=thresholds.length;while(lo<hi){const mid=(lo+hi)>>>1;if(thresholds[mid]<=zoom)lo=mid+1;else hi=mid;}
+  const key=JSON.stringify([f.from,lakesVisible?lo:-1]);let paint=paintCache.get(key);
+  if(!paint){paint=Object.freeze({land:palette.get(f.palette.land),water:palette.get(f.palette.water),lake:Object.freeze(Object.fromEntries(Object.entries(lake).map(([id,q])=>[id,Object.freeze({...q,active:lakesVisible&&!hidden.has(+id)&&q.minZoom<=zoom})]))) });}
+  paintCache.delete(key);paintCache.set(key,paint);while(paintCache.size>8)paintCache.delete(paintCache.keys().next().value);
+  return {day,geometry:{...f.geometry},palette:paint};
  }
  // Adjacent 4-degree display requests share 5-degree archive rows. Cache
  // only verified immutable decoded rows under their exact manifest receipt.

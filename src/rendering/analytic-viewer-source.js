@@ -1,6 +1,6 @@
 import {mergeVectorWorldPacks,assembleAdaptiveVectorPacks} from './analytic-vector-world.js';
 import {readAnalyticRenderCatalog} from './analytic-render-catalog.js';
-import {createVectorWorldLoader,createVectorBundleLoader,validateVectorWorldIndex,planHistoricVectorRoots} from './analytic-vector-world-loader.js';
+import {createVectorWorldLoader,createVectorBundleLoader,validateVectorWorldIndex,planHistoricVectorRoots,planHistoricVectorNavigationRoots} from './analytic-vector-world-loader.js';
 import {decodeDetailIndex,planMixedDetailTiles,mergeMixedDetailPalette,packMixedDetailTiles} from './analytic-detail-atlas.js';
 import {createAnalyticDetailPackCache,createAnalyticDetailPlanCache} from './analytic-detail-pack-cache.js';
 import {renderCacheBudget} from './render-cache-budget.js';
@@ -50,7 +50,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   const packed=await vectorBundles.read(a);
   return {value:await decodeVector(a,packed),storedBuffer:packed,cacheStored:false};
  },decode:decodeVector});
- const vectorLoader=createVectorWorldLoader({load:a=>vectorPacks.get(a),prepareBundles:vectorBundles.prepare,cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.18),planBytes:Math.floor(cacheBudget.totalRenderBytes*.24),concurrent:cacheBudget.concurrentLoads});
+ const vectorLoader=createVectorWorldLoader({load:a=>vectorPacks.get(a),prepareBundles:vectorBundles.prepare,cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.22),planBytes:Math.floor(cacheBudget.totalRenderBytes*.34),globalPlanBudget:Math.floor(cacheBudget.totalRenderBytes*.25),concurrent:cacheBudget.concurrentLoads});
  function prepareVectorIndex(){if(!vectorSpec)return Promise.resolve(null);if(!vectorIndexPromise){const job=json(vectorSpec.index).then(v=>validateVectorWorldIndex(v,vectorSpec));vectorIndexPromise=job;job.catch(()=>{if(vectorIndexPromise===job)vectorIndexPromise=null;});}return vectorIndexPromise;}
 
  if(atlasSpec&&(!hex(atlasSpec.asset?.sha256)||atlasSpec.sourceDigest!==spec.sourceDigest||atlasSpec.archiveSha256!==spec.manifestSha256||atlasSpec.physicalSha256!==spec.physical.manifestSha256||!atlasSupportsDay(atlasSpec,atlasSpec.day)||atlasSpec.asset.url!=='assets/data/analytic-source/display-atlas-'+atlasSpec.asset.sha256+'.bin.gz'||atlasSpec.asset.encoding!=='gzip'||atlasSpec.asset.decodedBytes>24*1024*1024))fail('invalid display atlas receipt');
@@ -121,7 +121,8 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  const historicalBudget=Math.floor(cacheBudget.totalRenderBytes*.24);
  async function prepareHistoricVectors(c,{poseKey,signal,territorySession,active,index,physicalSession}){
   const depth=c.camera.view.zoom>=8?-1:c.camera.view.zoom>=5?-2:-4,rootKey=a=>a.depth+':'+a.x+':'+a.y;
-  const plan=planHistoricVectorRoots(c,depth),ids=plan.map(rootKey),planKey=JSON.stringify([c.day,c.generation,ids]);
+  const match=[...historicalPlans].reverse().find(([,row])=>row.day===c.day&&row.generation===c.generation&&row.depth===depth&&row.world.covers(c));
+  const plan=match?null:planHistoricVectorNavigationRoots(c,depth),ids=plan?.map(rootKey),planKey=match?.[0]??JSON.stringify([c.day,c.generation,ids]);
   const prior=touchLruEntry(historicalPlans,planKey);
   const pick=async(coordinate,{signal}={})=>(await physicalSession.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
   const result=(world,histories)=>({gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:physicalSession.key,pick}});
@@ -150,7 +151,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   const merged=mergeVectorWorldPacks(assembleAdaptiveVectorPacks(rows.map(r=>r.entry),depth),{physicalNames:rows[0]?.palette??{}});
   const world={...merged,day:c.day,range:{from:c.day,to:c.day},sourceDigest:c.sourceDigest,
    covers:context=>planHistoricVectorRoots(context,depth).every(a=>set.has(rootKey(a)))};
-  setLruEntry(historicalPlans,planKey,{world,histories});trimLruCount(historicalPlans,2);
+  setLruEntry(historicalPlans,planKey,{world,histories,day:c.day,generation:c.generation,depth});trimLruCount(historicalPlans,2);
   return result(world,histories);
  }
  async function prepareAtlas(c,{poseKey,signal,preferGpu=false,session:territorySession}){
@@ -180,11 +181,14 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   const indices=await Promise.all(specs.map(level));signal?.throwIfAborted();const plan=planMixedDetailTiles(indices,c,2048),key=JSON.stringify([c.day,c.generation,plan.key]);if(!plan.entries.length)return null;const existing=detailPlans.get(key);if(existing)return existing;
   const packs=[...new Map(plan.entries.map(({tile:t})=>[t.asset.sha256,t.asset])).values()],raw=new Map();let next=0;const load=async()=>{for(;;){const i=next++;if(i>=packs.length)return;signal?.throwIfAborted();const a=packs[i];const b=await detailPacks.get(a);raw.set(a.sha256,b);}};await Promise.all(Array.from({length:Math.min(8,packs.length)},load));signal?.throwIfAborted();if(newest!==active)return null;const mergeKey=JSON.stringify([c.day,c.generation]);let merged=touchLruEntry(detailMerged,mergeKey);if(!merged){merged=mergeMixedDetailPalette(base.atlas,indices,ids=>rawChain(ids,active));setLruEntry(detailMerged,mergeKey,merged);trimLruCount(detailMerged,4);}const detail=packMixedDetailTiles(plan,k=>raw.get(k),merged),value={atlas:merged.atlas,histories:merged.histories,detail,detailResolution:detail.resolution};return detailPlans.put(key,value);
  }
- function waterPaint(admitted,view,palette){const p=physicalClient.palette(admitted,{zoom:Math.max(0,view.zoom),lakesVisible:state.layerVisibility.lakes!==false}),out=new Map(),resources=projectResourceIndex('hydro',state.hydroFeatures??[]);
+ let waterPaintCache=null;
+ function waterPaint(admitted,view,palette){const lakes=state.layerVisibility.lakes!==false,p=physicalClient.palette(admitted,{zoom:Math.max(0,view.zoom),lakesVisible:lakes}),resources=projectResourceIndex('hydro',state.hydroFeatures??[]),key=JSON.stringify([lakes,palette.ocean,resources.replacedSourceIds,state.itemVisibility?.hydro??{},state.physicalSettings?.hydroLayers??{}]);
+  if(waterPaintCache?.palette===p&&waterPaintCache.key===key)return waterPaintCache.out;
+  const out=new Map(),ocean=Object.freeze(rgba(palette.ocean));
   for(const role of ['water','lake'])for(const item of Object.values(p[role])){const id=item.id;if(out.has(id))fail('ambiguous water identity '+id);const builtin=role==='lake',hidden=resources.isSourceReplaced(id)||state.itemVisibility?.hydro?.[id]===false;
    const enabled=builtin?item.active&&state.physicalSettings?.hydroLayers?.[item.layer_id]!==false:true;
-   out.set(id,{builtin,visible:!hidden&&enabled,rgba:rgba(palette.ocean),selectable:item.category==='lake'&&state.layerVisibility.lakes!==false,metadata:item});}
-  return out;
+   out.set(id,Object.freeze({builtin,visible:!hidden&&enabled,rgba:ocean,selectable:item.category==='lake'&&lakes,metadata:item}));}
+  waterPaintCache={palette:p,key,out};return out;
  }
  async function admitHydro(ids,{signal,isCurrent=()=>true}={}){signal?.throwIfAborted();if(!isCurrent())throw new DOMException('Hydro pick superseded','AbortError');
   let rows=ids.map(id=>hydroModel.hydroFeatureById(id));
@@ -193,5 +197,5 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   if(visible.length&&!await physicalResources.admitHydroFeatures(visible,{isCurrent}))fail('hydro selection admission failed');
   if(!isCurrent())throw new DOMException('Hydro pick superseded','AbortError');return visible.map(row=>normalizeObjectRef({domain:'hydro',type:row.properties.category,id:row.properties.pandolab_id??row.id}));
  }
- return Object.freeze({refs,labelsBySlot,hydroSlots,initialize,prepareDated,preparePhysicalContext,admitCountry,openTerritory,prepareAtlas,prepareDetailAtlas,preparePhysical:physicalClient.preparePhysical,prepareStrokes:createAnalyticSourceStrokeProvider(),acceptPhysical:physicalClient.acceptPhysical,waterPaint,admitHydro,refForId:id=>refs[slotById.get(id)]??null,detailCacheStats:()=>({...detailPacks.stats(),plans:detailPlans.stats()}),resetProject(){newest=null;detailPlans.clear();detailMerged.clear()},dispose(){disposed=true;physicalClient.dispose();newest=null;detailPlans.clear();detailPacks.clear();vectorPacks.clear();vectorBundles.clear();vectorLoader.clear();historicalChunks.clear();historicalPlans.clear();historicalBytes=0;detailIndexes.clear();detailMerged.clear();}});
+ return Object.freeze({refs,labelsBySlot,hydroSlots,initialize,prepareDated,preparePhysicalContext,admitCountry,openTerritory,prepareAtlas,prepareDetailAtlas,preparePhysical:physicalClient.preparePhysical,prepareStrokes:createAnalyticSourceStrokeProvider(),acceptPhysical:physicalClient.acceptPhysical,waterPaint,admitHydro,refForId:id=>refs[slotById.get(id)]??null,detailCacheStats:()=>({...detailPacks.stats(),plans:detailPlans.stats()}),resetProject(){newest=null;waterPaintCache=null;detailPlans.clear();detailMerged.clear()},dispose(){disposed=true;waterPaintCache=null;physicalClient.dispose();newest=null;detailPlans.clear();detailPacks.clear();vectorPacks.clear();vectorBundles.clear();vectorLoader.clear();historicalChunks.clear();historicalPlans.clear();historicalBytes=0;detailIndexes.clear();detailMerged.clear();}});
 }

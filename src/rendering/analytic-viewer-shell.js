@@ -29,7 +29,7 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
  let view={center:[15,12],zoom:2,bearing:0,pitch:0,roll:0},selection=null,interaction=null;
  const readyState=()=>({mapReady:ready&&!lost,status:error||viewportError?'error':ready?'ready':'loading'});
  const presentation=createMapPresentationSession({getGeneration:()=>generation,getContextRevision:()=>contextRevision,isDisposed:()=>disposed,getReadiness:readyState,invalidateFrame:invalidate,isProjectBlocked:()=>!!error,isRecoveryFrameAdmissible:()=>!lost,waitForCanonicalFrame:()=>presentation.waitForMapPresentation(generation)});
- const notify=(status,label)=>{const p={status,label,mapReady:ready&&!lost,retry:status==='error'&&loaded&&!presentation.temporalPending()};presentMapPreparation?.(p,{retry:retryMapPreparation});onMapPreparationStatus?.(p,generation);};
+ let lastNotice=null;const notify=(status,label)=>{const p={status,label,mapReady:ready&&!lost,retry:status==='error'&&loaded&&!presentation.temporalPending()};const key=JSON.stringify([generation,p]);if(lastNotice===key)return;lastNotice=key;presentMapPreparation?.(p,{retry:retryMapPreparation});onMapPreparationStatus?.(p,generation);};
  const input=makeInput({getCamera:()=>loaded&&!lost?camera:null,getPresentedCamera:()=>adapter?.canPickFrame()?adapter.accepted().context.camera:null,getViewport:()=>viewport,
  setCamera:(next)=>{camera=next;view=next.view;invalidate('analytic-camera');},invalidate,signal:lifetime.signal,beforeMovement:()=>framePreserver?.cancelScheduled(),
  onMovementStart:()=>deps.domains.renderingDomain.beginInteraction('three-move'),
@@ -84,7 +84,7 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
   // immediately; its committed source/picking remain exact. Once visible, a
   // new render restores the full normal pixel budget without blocking startup.
   return {sourceDigest:admitted.sourceDigest,day:admitted.day,generation,contextRevision,camera,...raster,viewportWidth:viewport.width,viewportHeight:viewport.height,dpr:viewport.dpr,safeInsets:viewport,moving,
-    style:paintPort.snapshot({waterPaint:source.waterPaint(admitted,view,paint.currentPalette())}),labelRevision,physicalRevision,strokeRevision};}
+    style:paintPort.snapshot({waterPaint:source.waterPaint(admitted,view,paint.currentPalette()),stableWaterPaint:true}),labelRevision,physicalRevision,strokeRevision};}
  function renderFrame(frame){return adapter?.renderFrame(frame)??{deferred:true}}
  function commitVisualFrame(frame){if(!adapter?.commitVisualFrame(frame))return false;const a=adapter.accepted();framePreserver.observe(generation,frame.frameId,{moving:input.isMoving(),pose:a.poseKey});if(!input.isMoving()){onSettledCamera(a.context.camera.view);onWorldFitChange()}return true;}
  function failMapPreparation(cause){error=cause;presentation.rejectMapPresentationWaiters(cause);notify('error','지도 준비 실패');}
