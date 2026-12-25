@@ -75,7 +75,10 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
   // Reconfigure same exact pose; async SDF readiness may have advanced.
   if(!alreadyPrepared){cadence.labelPreparations++;labels.update(c.camera,c.viewportWidth,c.viewportHeight,createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,0),false,Infinity,{moving:!!c.moving});}else cadence.duplicateLabelPreparationsAvoided++;
   labels.flushUploads();const labelHit=labels.hitSnapshot();
-  const drawStarted=performance.now();renderer.setRenderTarget(target);renderer.render(scene,camera);if(deferValidation)checkContext();else check();
+  const drawStarted=performance.now();if(next.gpuAtlas&&projected+area*4<=cacheBudget.totalRenderBytes){
+   const cameraChanged=!!old&&old.camera!==c.camera&&old.resourceRows===resourceRows;
+   worldAtlas.renderStrokes(renderer,c,camera,{interactive:!!c.moving||cameraChanged});
+  }renderer.setRenderTarget(target);renderer.render(scene,camera);if(deferValidation)checkContext();else check();
   renderer.setRenderTarget(null);
   if(!old||old.width!==d.width||old.height!==d.height||old.cssWidth!==c.viewportWidth||old.cssHeight!==c.viewportHeight||old.dpr!==c.dpr){onBeforeResize(old);renderer.setDrawingBufferSize(d.width,d.height,1);}
   const published={target,width:c.width,height:c.height,cssWidth:c.viewportWidth,cssHeight:c.viewportHeight,dpr:c.dpr,camera:c.camera,resourceRows,resourcePalette,resourceOwners};

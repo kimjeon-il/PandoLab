@@ -9,6 +9,7 @@ import {validateMapProjectManifest} from "../../src/data/map-project-manifest.js
 export const runtimeDependencies = Object.freeze({
   'assets/js/modules/globe-packet-tasks.js':['assets/js/workers/globe-packet-worker.js'],
   'assets/js/modules/analytic-viewer-source.js':['assets/js/workers/globe-analytic-viewport-worker.js'],
+  'assets/js/modules/analytic-vector-stroke-client.js':['assets/js/workers/analytic-vector-stroke-worker.js'],
   'assets/js/modules/globe-label-sdf-tasks.js':['assets/js/workers/globe-label-sdf-worker.js'],
   'assets/js/modules/three-globe-labels.js':['assets/fonts/noto-serif-kr-985fa52c/NotoSerifKR-VF.ttf'],
   'assets/js/modules/territorial-labels.js':['assets/js/workers/place-worker.js'],

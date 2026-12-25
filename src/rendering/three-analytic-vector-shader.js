@@ -7,11 +7,11 @@ export const VECTOR_WORLD_FRAGMENT=`
 precision highp float;
 precision highp int;
 precision highp sampler2D;
-uniform sampler2D vectorTable,rootTable,certifiedSlots,atlasPalette,ownerMeta,ownerRoles,physicalMeta;
+uniform sampler2D vectorTable,rootTable,certifiedSlots,atlasPalette,ownerMeta,ownerRoles,physicalMeta,vectorStrokeMask;
 uniform vec2 vectorSize,rootSize,certificateSize,paletteSize,ownerSize,physicalSize,dictCounts;
 uniform vec2 viewportSize,rasterSize,screenCenter,centerRoot,centerFraction;
 uniform vec3 eye,right,up,forward,localEye,localRight,localUp,localForward,background;
-uniform float focal,dpr,nearView,centerLat,eyeC,bordersEnabled,fastMotion,certificateScale;
+uniform float focal,dpr,nearView,centerLat,eyeC,bordersEnabled,fastMotion,certificateScale,vectorStrokesReady;
 uniform int maxVectorSteps,vectorLayers,aaSamples,borderAxes,rootSlotStride;
 uniform vec4 normalBorder,internalBorder,hydroBorder,selectedBorder[7];
 uniform float hydroWidth;
@@ -232,7 +232,16 @@ void main(){
  else{color=vec3(0.0);int j=0;while(j<aaSamples){vec2 pos=css+vec2(j%2==0?-stepSize.x:stepSize.x,j<2?-stepSize.y:stepSize.y);color+=paint(vectorLook(pos,false),pos);j++;}color/=float(aaSamples);}
  float r=max(max(borderWidth.x,borderWidth.y),hydroWidth);for(int j=1;j<7;j++)r=max(r,selectedWidth[j]);r=r*.5+0.5/dpr;
  float budget=footprint*max(1.0,r*dpr);
- if(center.x>=0.0&&ids.x>=0.0&&(!safe||coverage<=budget)){
+ if(vectorStrokesReady>0.5&&safe){
+  // Same full-resolution source-vector line coverage. At limb/polar
+  // instability preserve the original exact seam path below.
+  vec4 mask=texture2D(vectorStrokeMask,vec2(uvAtlas.x,1.-uvAtlas.y)),ink=vec4(0.);
+  ink=stronger(ink,vec4(normalBorder.rgb,mask.r));
+  ink=stronger(ink,vec4(internalBorder.rgb,mask.g));
+  if(paletteAt(dictCounts.x*2.0+dictCounts.y+ids.w).a<=.5)ink=stronger(ink,vec4(hydroBorder.rgb,mask.b));
+  ink=stronger(ink,vec4(hydroBorder.rgb,mask.a));
+  color=mix(color,ink.rgb,ink.a);
+ }else if(center.x>=0.0&&ids.x>=0.0&&(!safe||coverage<=budget)){
   vec4 ink=vec4(0.0),roots=rootRow(int(center.y)*90+int(center.x));vec4 farGeo[4];bool farReady=false;float seamBudget=max(length(dx),length(dy))*r*dpr*1.76776695;
   for(int layer=0;layer<4;layer++){
    if(layer>=vectorLayers||(layer==1&&bordersEnabled<.5)||(layer>=2&&hydroBorder.a<=0.0)||safe&&margins[layer]>budget)continue;
