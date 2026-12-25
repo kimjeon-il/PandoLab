@@ -2237,3 +2237,82 @@ test('Analytic staged world startup and date navigation on slow mobile transport
   expect(result.legacy).toBe(0);expect(errors).toEqual([]);
  }finally{await context.close();}
 });
+
+// Opt-in failure reproduction for the reported Android Edge date transition.
+// The timeline defaults to year view, which resolves a historical year to December.
+test('Analytic staged world startup and date navigation across 1924',async({browser,baseURL},testInfo)=>{
+  test.skip(process.env.PANDOLAB_ANALYTIC_PREVIEW_SMOKE!=='1','Explicit staged 1924 diagnostic required');
+  const months=(process.env.PANDOLAB_1924_MONTHS||'12,1,7').split(',').map(Number);
+  expect(months.every(m=>Number.isInteger(m)&&m>=1&&m<=12)).toBe(true);
+  test.setTimeout(180_000+months.length*100_000);
+  const context=await browser.newContext({baseURL,viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,timezoneId:'Asia/Seoul',
+    userAgent:'Mozilla/5.0 (Linux; Android 13; SM-S906N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 EdgA/131.0.0.0'});
+  const page=await context.newPage(),errors=[],network=[],logs=[],results=[];
+  page.on('pageerror',e=>errors.push({message:e.message,stack:e.stack}));
+  page.on('console',m=>{
+    if(['error','warning','warn'].includes(m.type())||/historical|temporal|analytic.*error/i.test(m.text()))logs.push({level:m.type(),message:m.text(),location:m.location()});
+  });
+  page.on('requestfailed',r=>network.push({url:r.url(),failure:r.failure()?.errorText}));
+  page.on('response',r=>{if(r.status()>=400)network.push({url:r.url(),status:r.status()});});
+  await page.clock.setFixedTime(new Date('2026-12-25T23:59:00+09:00'));
+  const cdp=await context.newCDPSession(page);
+  await cdp.send('Network.enable');
+  await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:50,downloadThroughput:40_000_000/8,uploadThroughput:20_000_000/8,connectionType:'cellular4g'});
+  await cdp.send('Emulation.setCPUThrottlingRate',{rate:Number(process.env.PANDOLAB_1924_CPU_RATE||2)});
+  const status=()=>page.evaluate(()=>{
+    const viewer=window.__PANDOLAB_VIEWER__,s=viewer?.rendererStats(),build=globalThis.PANDOLAB_BUILD_META;
+    const status=document.getElementById('viewerStatus'),err=document.getElementById('timelineDateError'),controls=document.getElementById('timelineControls'),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])');
+    return {initial:!!viewer?.initialMapPresented(),ready:s?.mapReady,analytic:s?.analytic,month:viewer?.documentState()?.timelineCursor,revision:s?.displayedRevision??0,
+      pending:s?.temporalPresentationPending,failed:s?.temporalPresentationFailed,error:s?.errorMessage,sourceError:err&&!err.hidden?err.textContent:null,
+      busy:controls?.getAttribute('aria-busy')==='true',status:{text:status?.textContent,ready:status?.dataset.ready,hidden:status?.hidden},camera:window.__PANDOLAB_MAP_HOST__?.getViewState()?.camera,
+      acceptedCamera:canvas?.__pandoDrawCamera,acceptedRaster:s?.acceptedRaster,visible:viewer?.visibleTerritorialCount(),asset:build?.sourceCommit,data:build?.dataCommit};
+  });
+  try{
+    await page.goto('./?debug=1&diagnose=1',{waitUntil:'domcontentloaded'});
+    let initial;
+    await expect.poll(async()=>{initial=await status();if(initial.error||errors.length)throw Error(JSON.stringify({initial,errors,network,logs}));return !!(initial.initial&&initial.ready&&initial.analytic&&initial.visible>0);},{timeout:120000,message:'1924 diagnostic initial current map ready'}).toBe(true);
+    if(process.env.GITHUB_SHA)expect(initial.asset).toBe(process.env.GITHUB_SHA);
+    if(process.env.PANDOLAB_EXPECT_DATA_SHA)expect(initial.data).toBe(process.env.PANDOLAB_EXPECT_DATA_SHA);
+    console.log('[1924 initial]',JSON.stringify(initial));
+    const review=page.locator('#reviewPanel');
+    if(await review.isVisible()){await page.locator('#reviewCloseBtn').click();await expect(review).toBeHidden();}
+    for(const m of months){
+      const previous=await status(),idx={errors:errors.length,network:network.length,logs:logs.length};
+      const target='1924-'+String(m).padStart(2,'0'),unit=m===12?'year':'month';
+      const begin=performance.now();
+      let finalState,problem,matched=false;
+      try{
+        const date=page.locator('#timelineDateButton'),popover=page.locator('#timelinePopover');
+        if(!await popover.isVisible())await date.click();
+        await page.locator('#timelineViewUnit').selectOption(unit);
+        await page.locator('#timelineYearInput').fill('1924');
+        if(unit==='month')await page.locator('#timelineMonthInput').selectOption(String(m));
+        await page.locator('#timelineGoBtn').click();
+        let previousLog='';
+        await expect.poll(async()=>{
+          finalState=await status();
+          const row={month:finalState.month,rev:finalState.revision,busy:finalState.busy,pending:finalState.pending,failed:finalState.failed,error:finalState.error,sourceError:finalState.sourceError,status:finalState.status};
+          if(JSON.stringify(row)!==previousLog){console.log('[1924 progress]',target,Math.round(performance.now()-begin),JSON.stringify(row));previousLog=JSON.stringify(row);}
+          if(finalState.sourceError||finalState.failed||finalState.error||errors.length>idx.errors)
+            throw Error(finalState.sourceError||finalState.error||'Temporal frame failed');
+          matched=Boolean(finalState.month===target&&finalState.revision>previous.revision&&!finalState.busy&&!finalState.pending&&finalState.ready&&finalState.visible>0);
+          return matched;
+        },{timeout:90000,message:'1924 date '+target+' should present coherent new frame'}).toBe(true);
+      }catch(error){problem=error.message;}
+      finalState=await status();
+      const record={target,unit,success:matched,timeMs:Math.round(performance.now()-begin),previous,finalState,problem,
+        errors:errors.slice(idx.errors),network:network.slice(idx.network),logs:logs.slice(idx.logs)};
+      results.push(record);
+      console.log('[1924 result]',JSON.stringify(record));
+      await testInfo.attach(target,{body:await page.screenshot(),contentType:'image/png'});
+      // If the previous frame was restored, test subsequent months too;
+      // stop only when the app cannot continue.
+      if(!matched&&(finalState.busy||!finalState.ready))break;
+    }
+    expect(results.length,'Every requested month tested').toBe(months.length);
+    expect(results.filter(v=>!v.success),'A failed historical transition and its exact error/requests').toEqual([]);
+  }finally{
+    await testInfo.attach('1924-diagnostics',{body:JSON.stringify({results,errors,network,logs},null,2),contentType:'application/json'});
+    await context.close();
+  }
+});
