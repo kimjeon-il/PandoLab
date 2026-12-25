@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import{createHash}from'node:crypto';
-import {createAnalyticViewerFrameAdapter,composeAnalyticFrame}from '../../../src/rendering/analytic-viewer-frame-adapter.js';import {createAnalyticViewportWorkerSession}from '../../../src/rendering/globe-analytic-viewport-worker-session.js';
+import {createAnalyticViewerFrameAdapter,createAnalyticPaintPort,composeAnalyticFrame}from '../../../src/rendering/analytic-viewer-frame-adapter.js';import {createAnalyticViewportWorkerSession}from '../../../src/rendering/globe-analytic-viewport-worker-session.js';
 import {streamAnalyticBandArchive}from '../../../scripts/lib/globe-analytic-band-archive.mjs';import {createGlobeCamera}from '../../../src/rendering/globe-camera.js';import {createCanonicalTileCompiler}from '../../../src/rendering/globe-analytic-compiler.js';import {createAnalyticPhysicalCatalog}from '../../../src/rendering/globe-analytic-physical.js';import {analyticTileAddress}from '../../../src/rendering/analytic-globe-raster.js';import {createMapPresentationSession}from '../../../src/rendering/map-presentation-session.js';
 const sha=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');const ring=(a,b,c,d)=>[[a,b],[c,b],[c,d],[a,d],[a,b]];const poly=(...rings)=>({type:'Polygon',coordinates:rings});const sourceDigest=sha('adapter fixture');
 const pts=ring(-2,-2,2,2),source={sourceDigest,*iterateArcs(){yield{id:1,left:10,right:0,points:pts,sourceSha256:sha(pts),variants:[]}},ownerHistories(){return new Map([[10,[{from:'1900-01-01',to:'1949-12-31',ids:['A']},{from:'1950-01-01',to:'9999-12-31',ids:['B']}]]])}};const bytes=new Map(),bands=[];for(let y=-90;y<90;y+=4)bands.push([y,y+4]);const archive=streamAnalyticBandArchive(source,bands,(k,b)=>bytes.set(k,b));
@@ -88,4 +88,29 @@ test('explicit world-fit supersedes a pending regional navigation plan without a
   await waitReady(a,reset);assert(a.commitVisualFrame(reset));assert.strictEqual(presented.gpuAtlas.atlas,global);assert.equal(presented.context.camera.view.zoom,1.23);
   const before=submits;releaseObsolete();await delay();await publish();assert.equal(submits,before,'late cancelled regional result cannot replace or redraw the global frame');assert.strictEqual(presented.gpuAtlas.atlas,global);assert.deepEqual(holds,[]);
  }finally{a.dispose();}
+});
+
+test('identical analytic role, hydro and layer dirty inputs retain one immutable paint snapshot',()=>{
+ class Color{constructor(hex){const n=Number.parseInt(hex.slice(1),16);this.r=(n>>16&255)/255;this.g=(n>>8&255)/255;this.b=(n&255)/255;}convertLinearToSRGB(){return this;}convertSRGBToLinear(){return this;}lerp(other,t){for(const k of ['r','g','b'])this[k]+=(other[k]-this[k])*t;return this;}}
+ const palette={defaultLand:'#eeeeee',background:'#ffffff',ocean:'#ccddee',border:'#000000',strokes:{}};
+ const port=createAnalyticPaintPort({Color},{refs:[{id:'A'},{id:'B'}],readPalette:()=>palette});
+ const water=new Map([['lake',{visible:true,builtin:true,rgba:[2,3,4,255]}]]),snapshot=()=>port.snapshot({waterPaint:water,stableWaterPaint:true});
+ const roles=()=>[{width:0,alpha:0,fillAlpha:0},,{color:'#ff0000',width:2,alpha:.5,fillAlpha:.2,cap:'round',join:'round',dash:[3,2],casing:null,blendMode:'normal',antiAlias:true,coverage:'union'}];
+ const b=new Map([[0,2]]),h=new Map([[1,2]]),w=new Map([['lake',2]]),style=roles();
+ port.setBorderRoles(b,style);port.setHydroPaint(h,w,style);
+ const first=snapshot();
+ for(let i=0;i<5;i++){port.setBorderRoles(new Map(b),roles());port.setHydroPaint(new Map(h),new Map(w),roles());port.setLayerVisibility('lakes',true);port.setLayerVisibility('borders',1);assert.strictEqual(snapshot(),first);}
+ // Callers retain their own mutable map/array; the admitted snapshot must
+ // not change silently until the setter sees their newly changed values.
+ b.set(1,2);style[2].dash[0]=9;style[2].alpha=.7;
+ assert.deepEqual([...first.borderRoles],[[0,2]]);assert.deepEqual(first.strokeRoleStyles[2].dash,[3,2]);assert.equal(first.strokeRoleStyles[2].alpha,.5);
+ port.setBorderRoles(b,style);let changed=snapshot();assert.notStrictEqual(changed,first);assert.deepEqual([...changed.borderRoles],[[0,2],[1,2]]);assert.deepEqual(changed.strokeRoleStyles[2].dash,[9,2]);assert.equal(changed.strokeRoleStyles[2].alpha,.7);
+ for(const [field,value]of [['width',3],['color','#00ff00'],['fillAlpha',.3],['antiAlias',false],['coverage','normal'],['dash',[1,2]]]){
+  style[2][field]=value;port.setBorderRoles(b,style);const next=snapshot();assert.notStrictEqual(next,changed,field);changed=next;
+ }
+ h.set(2,3);w.set('river',1);port.setHydroPaint(h,w,style);let next=snapshot();assert.notStrictEqual(next,changed);assert.deepEqual([...next.waterRoles],[['lake',2],['river',1]]);assert.deepEqual([...next.hydroRoles],[[1,2],[2,3]]);
+ port.setHydroPaint(new Map(h),new Map(w),style.map(row=>row&&({...row,...Array.isArray(row.dash)?{dash:[...row.dash]}:{}})));assert.strictEqual(snapshot(),next);
+ port.setLayerVisibility('lakes',false);changed=snapshot();assert.notStrictEqual(changed,next);assert.equal(changed.lakes,false);port.setLayerVisibility('lakes',0);assert.strictEqual(snapshot(),changed);
+ port.setLayerVisibility('borders',false);next=snapshot();assert.notStrictEqual(next,changed);assert.equal(next.borders,false);
+ port.reset();assert.notStrictEqual(snapshot(),next,'project reset invalidates snapshot');
 });

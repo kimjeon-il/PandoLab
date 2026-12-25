@@ -23,6 +23,28 @@ function frozenStyle(s){
  const country=new Map([...map(s.country)].map(([k,v])=>[k,copy(v)])),water=new Map([...map(s.water)].map(([k,v])=>[k,copy(v)]));
  const result=Object.freeze({...s,country,water,backgroundRGBA:Object.freeze([...rgba(s.backgroundRGBA)]),oceanRGBA:Object.freeze([...rgba(s.oceanRGBA)]),landRGBA:Object.freeze([...rgba(s.landRGBA)]),borderRGBA:Object.freeze([...rgba(s.borderRGBA??s.landRGBA)])});immutableStyles.add(result);return result;
 }
+// Role maps contain primitive identity/code pairs. Stroke rows contain
+// explicit paint/shape fields, including the source-stroke dash array; do
+// not treat an outline-width-only comparison as full visual equivalence.
+function samePaintRoleMap(a,b){if(!(b instanceof Map)||a.size!==b.size)return false;for(const [k,v]of a)if((v!==null&&typeof v==='object')||!b.has(k)||!Object.is(v,b.get(k)))return false;return true;}
+function samePaintRoleStyles(a,b){
+ if(!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length)return false;
+ for(let i=0;i<a.length;i++){
+  if(Object.hasOwn(a,i)!==Object.hasOwn(b,i))return false;
+  if(!Object.hasOwn(a,i))continue;
+  const x=a[i],y=b[i];if(x==null||y==null){if(x!==y)return false;continue;}
+  const keys=Object.keys(x);if(keys.length!==Object.keys(y).length)return false;
+  for(const k of keys){
+   if(!Object.hasOwn(y,k))return false;
+   if(k==='dash'&&Array.isArray(x[k])&&Array.isArray(y[k])){if(!sameArray(x[k],y[k]))return false;}
+   else if((x[k]!==null&&typeof x[k]==='object')||(y[k]!==null&&typeof y[k]==='object')||!Object.is(x[k],y[k]))return false;
+  }
+ }
+ return true;
+}
+function copyPaintRoleStyles(rows){
+ return Array.isArray(rows)?Object.freeze(rows.map(row=>row==null?row:Object.freeze({...row,...Array.isArray(row.dash)?{dash:Object.freeze([...row.dash])}:{}}))):rows;
+}
 // The real globe paint state remains authoritative. THREE.Color's exact
 // color parser and linear/sRGB conversion reproduce old fill/highlights.
 export function createAnalyticPaintPort(THREE,{refs,readPalette}){
@@ -31,8 +53,10 @@ export function createAnalyticPaintPort(THREE,{refs,readPalette}){
  const css=color=>convert(color,null,false);
  return Object.freeze({
   setCountryPaint(rows){for(const [slot,p]of rows){const id=refs[slot]?.id;if(id===undefined)fail('unknown country paint slot');country.set(id,copy({visible:p.visible===true,rgba:convert(p.color,p.highlight,true),stripeRGBA:p.stripeColor?convert(p.stripeColor,p.highlight,false):null,ownerId:p.ownerId}));}revision++;},
-  setPalette(p){palette=p;revision++},setBorderRoles(r,s){borderRoles=new Map(r);roleStyles=s;revision++},
-  setHydroPaint(h,w,s){hydroRoles=new Map(h);waterRoles=new Map(w);roleStyles=s;revision++},setLayerVisibility(k,v){layers={...layers,[k]:Boolean(v)};revision++},
+  setPalette(p){palette=p;revision++},
+  setBorderRoles(r,s){const sameRoles=samePaintRoleMap(borderRoles,r),sameStyles=samePaintRoleStyles(roleStyles,s);if(sameRoles&&sameStyles)return;if(!sameRoles)borderRoles=new Map(r);if(!sameStyles)roleStyles=copyPaintRoleStyles(s);revision++;},
+  setHydroPaint(h,w,s){const sameHydro=samePaintRoleMap(hydroRoles,h),sameWater=samePaintRoleMap(waterRoles,w),sameStyles=samePaintRoleStyles(roleStyles,s);if(sameHydro&&sameWater&&sameStyles)return;if(!sameHydro)hydroRoles=new Map(h);if(!sameWater)waterRoles=new Map(w);if(!sameStyles)roleStyles=copyPaintRoleStyles(s);revision++;},
+  setLayerVisibility(k,v){const visible=Boolean(v);if(layers[k]===visible)return;layers={...layers,[k]:visible};revision++;},
   snapshot({waterPaint=new Map(),borderRGBA=css(palette.border??palette.defaultLand),stableWaterPaint=false}={}){if(stableWaterPaint&&snapshotCache?.revision===revision&&snapshotCache.waterPaint===waterPaint&&sameArray(snapshotCache.borderRGBA,borderRGBA))return snapshotCache.value;const value=frozenStyle({revision,country,water:waterPaint,backgroundRGBA:css(palette.background),oceanRGBA:css(palette.ocean),landRGBA:css(palette.defaultLand),borderRGBA,borders:layers.borders,lakes:layers.lakes,borderRoles:new Map(borderRoles),waterRoles:new Map(waterRoles),hydroRoles:new Map(hydroRoles),roleStyles,strokeStyles:Object.fromEntries(Object.entries(palette.strokes??{}).map(([key,value])=>[key,{...value,rgba:css(value.color??palette.border)}])),strokeRoleStyles:roleStyles.map?.(value=>value?{...value,rgba:css(value.color??palette.border)}:null)??[],borderOwnerRoles:new Map([...borderRoles].map(([slot,code])=>[refs[slot]?.id,code]))});if(stableWaterPaint)snapshotCache={revision,waterPaint,borderRGBA,value};return value;},
   reset(){country.clear();borderRoles.clear();waterRoles.clear();hydroRoles.clear();revision++},
  });

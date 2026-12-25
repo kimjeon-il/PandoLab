@@ -21,7 +21,13 @@ test('returning to a resident vector plan retains its distinct GPU palette and o
  const c={camera,width:10,height:10,viewportWidth:10,viewportHeight:10,dpr:1,style:{backgroundRGBA:[255,255,255,255],water:new Map([['A',{visible:true}],['B',{visible:false}]])}};
  const refs=()=>['vectorTable','rootTable','atlasPalette','ownerMeta','ownerRoles','physicalMeta'].map(k=>s.mesh.material.uniforms[k].value);
  s.present(a,c);const old=refs();s.present(b,c);assert(old.every(t=>!t.disposed),'leaving view must not dispose resident GPU paint');s.present(a,c);
- assert.deepEqual(refs(),old);assert.equal(s.stats().vectorUploads,2);assert.equal(s.stats().paletteUploads,2);assert.equal(s.stats().physicalMetaBuilds,2);s.dispose();assert(old.every(t=>t.disposed));
+ assert.deepEqual(refs(),old);assert.equal(s.stats().vectorUploads,2);assert.equal(s.stats().paletteUploads,2);assert.equal(s.stats().physicalMetaBuilds,2);
+ const changed=a.palette.slice();changed[0]=99;const unchangedWater={...c,style:{...c.style,water:new Map([['A',{visible:true,rgba:[2,3,4,255]}],['B',{visible:false}]])}};
+ s.present({...a,palette:changed},unchangedWater);
+ assert.equal(s.stats().paletteUploads,3);assert.equal(s.stats().physicalMetaBuilds,2,'territorial paint must not rebuild unchanged water IDs');assert.equal(s.stats().physicalUploads,2);
+ const hide={...c,style:{...c.style,water:new Map([['A',{visible:false}],['B',{visible:false}]])}};
+ s.present({...a,palette:changed},hide);assert.equal(s.stats().physicalMetaBuilds,3);assert.equal(s.stats().physicalUploads,3);assert.equal(s.mesh.material.uniforms.physicalMeta.value.image.data[0],0);
+ s.dispose();assert(old.every(t=>t.disposed));
 });
 
 test('GPU root constants inline uniform sample pointers without mutating canonical vector rows',()=>{const rows=new Float32Array([1,2,-1,3,0,7,0,0,1,9,0,0,0,0,0,0]);const before=rows.slice(),p=packVectorRootConstants({rows,rootCount:1},16);assert.deepEqual([...p.data],[-9,2,-1,-2]);assert.deepEqual(rows,before);});

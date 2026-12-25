@@ -59,7 +59,7 @@ export async function runHistoricalVectorBatches({count,prepare,readTerritory,re
  }finally{stopped=true;}
 }
 export async function prepareHistoricPrecompiledFrame({c,poseKey,signal,physicalSession,loader,ownerResolver,normalize,check,onProgress}){
- const display=loader.displayPlan?.(c.day,c)??{addresses:planHistoricVectorNavigationRoots(c,-4),coarse:false,global:false},addresses=display.addresses,id=a=>a.depth+':'+a.x+':'+a.y,covered=new Set(addresses.map(id));
+ const display=loader.displayPlan?.(c.day,c)??{addresses:planHistoricVectorNavigationRoots(c,-4),coarse:false,global:false},addresses=display.addresses,id=a=>a.depth+':'+a.x+':'+a.y,covered=display.global?null:new Set(addresses.map(id));
  const physicalNames=physicalSession.paletteReader.frame(c.day).palette;
  const program=await loader.prepare(c.day,addresses,{physicalNames,signal,coarse:display.coarse,context:c});
  signal?.throwIfAborted();check();

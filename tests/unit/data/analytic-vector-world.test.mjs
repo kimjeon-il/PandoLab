@@ -468,9 +468,14 @@ test('far-view historical loader admits the entire globe under the established s
  const raw=encodeVectorRoleProgram({nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples:[{kind:'face',face:0,faces:[]}],maxDepth:0,maxSlabs:0,maxRuns:0}),id='1'.repeat(64),day='1924-12-31',pins={sourceDigest:'a'.repeat(64),archiveSha256:'b'.repeat(64),physicalSha256:'c'.repeat(64)},asset={sha256:id,url:'assets/data/analytic-source/role-program-'+id+'.bin.gz',encoding:'gzip',decodedSha256:id,decodedBytes:raw.byteLength,compressedBytes:raw.byteLength},epoch=[[day,day,id]];
  const roots=Array.from({length:4050},(_,i)=>({address:{depth:-4,x:i%90,y:Math.floor(i/90)},roles:{territory:epoch,land:epoch,water:epoch,lake:epoch}}));
  const index={schema:1,...pins,from:day,to:day,roots,assets:{[id]:asset},coarseTolerance:.025,coarseByExact:{[id]:id}},camera=createGlobeCamera({center:[15,12],zoom:1.2317863042840913,bearing:0,pitch:0,roll:0},{width:390,height:844}),context={camera,viewportWidth:390,viewportHeight:844,width:1170,height:2532,dpr:3};
- const loader=createHistoricRoleProgramLoader({index,pins,planBytes:48*1024*1024,load:async()=>raw}),plan=loader.displayPlan(day,context);
+ let cullReads=0;const instrumented={...camera,frame:new Proxy({...camera.frame},{get(target,key){if(['eye','right','up','forward'].includes(key))cullReads++;return target[key];}})},observed={...context,camera:instrumented};
+ const loader=createHistoricRoleProgramLoader({index,pins,planBytes:48*1024*1024,load:async()=>raw}),plan=loader.displayPlan(day,observed);
  assert.equal(plan.global,true);assert.equal(plan.coarse,true);assert.equal(plan.addresses.length,4050);
- const lowMemory=createHistoricRoleProgramLoader({index,pins,planBytes:1024,load:async()=>raw});assert.equal(lowMemory.displayPlan(day,context).global,false);
+ assert.deepEqual(plan.addresses,roots.map(r=>r.address));assert.equal(cullReads,0,'global admission must not compute an unused visible region');
+ assert.strictEqual(loader.displayPlan(day,context),plan,'unchanged global date admission must reuse the result, not rescan all roots');
+ const lowMemory=createHistoricRoleProgramLoader({index,pins,planBytes:1024,load:async()=>raw}),local=lowMemory.displayPlan(day,observed);
+ assert.equal(local.global,false);assert(cullReads>0,'local fallback still calculates exact visible region');
+ const {planHistoricVectorNavigationRoots}=await import('../../../src/rendering/analytic-vector-world-loader.js');assert.deepEqual(local.addresses,planHistoricVectorNavigationRoots(context,-4));
  const near={...context,camera:createGlobeCamera({center:[15,12],zoom:8,bearing:0,pitch:0,roll:0},{width:390,height:844})};assert.equal(loader.displayPlan(day,near).coarse,false);
 });
 
@@ -597,4 +602,17 @@ test('standalone intent reserves spare bytes and cancellation stops unstarted ch
   controller.abort();release.shift()();assert.equal((await result).name,'AbortError');assert.deepEqual(loads,['exact-0']);assert.equal(loader.stats().chunks,1,'started immutable chunk remains reusable after reversal');
   const actual=loader.prepare(index,ctx);await new Promise(r=>setImmediate(r));release.shift()();await new Promise(r=>setImmediate(r));release.shift()();assert((await actual).covers(ctx));assert.deepEqual(loads,['exact-0','exact-1','exact-2']);
  }finally{loader.clear();}
+});
+
+test('physical paint identity excludes only irrelevant hidden lakes, not dated geography or visible active flags',async()=>{
+ const {createPhysicalBandReader}=await import('../../../src/rendering/globe-analytic-physical-band-reader.js'),{sha256String}=await import('../../../src/rendering/globe-analytic-sha256.js'),hash=x=>sha256String(JSON.stringify(x));
+ const geometry={},palette={},bands=Array.from({length:36},(_,i)=>({bounds:[-90+5*i,-85+5*i],chunks:[]}));
+ function role(role,items,edition=0){const p=Object.fromEntries(items.map(([id,name,minZoom])=>[id,{id:name,role,minZoom}])),g={role,edition,closedPlanarVerified:true,bands,identities:items.map(([id,name])=>[id,JSON.stringify([role,name])])};const gi=hash(g),pi=hash(p);geometry[gi]=g;palette[pi]=p;return[gi,pi];}
+ const land=role('land',[[1,'land',0]]),land2=role('land',[[1,'land',0]],1),water=role('water',[]),lake=role('lake',[[2,'low',2],[3,'high',5]]);
+ const frames=[{from:'2020-01-01',to:'2020-01-01',land,hiddenLakeFaces:[]},{from:'2020-01-02',to:'2020-01-02',land:land2,hiddenLakeFaces:[3]},{from:'2020-01-03',to:'2020-01-03',land,hiddenLakeFaces:[2,3]}].map(f=>({from:f.from,to:f.to,geometry:{land:f.land[0],water:water[0],lake:lake[0]},palette:{land:f.land[1],water:water[1],lake:lake[1]},hiddenLakeFaces:f.hiddenLakeFaces}));
+ const manifest={schemaVersion:1,format:'pando-analytic-physical-band-v1',from:frames[0].from,to:frames.at(-1).to,geometry,palette,frames},r=createPhysicalBandReader(manifest,hash(manifest),()=>{throw Error('geometry read');});
+ const a=r.frame('2020-01-01',{zoom:3}),b=r.frame('2020-01-02',{zoom:3}),c=r.frame('2020-01-03',{zoom:3});
+ assert.strictEqual(a.palette,b.palette);assert.notEqual(a.day,b.day);assert.notDeepEqual(a.geometry,b.geometry);assert.notStrictEqual(b.palette,c.palette);assert.equal(c.palette.lake[2].active,false);
+ assert.notStrictEqual(r.frame(a.day,{zoom:5}).palette,r.frame(b.day,{zoom:5}).palette);
+ assert.strictEqual(r.frame(a.day,{zoom:0}).palette,r.frame(c.day,{zoom:6,lakesVisible:false}).palette);
 });

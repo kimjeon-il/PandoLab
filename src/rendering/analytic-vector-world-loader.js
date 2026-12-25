@@ -354,15 +354,21 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
   if(planSize(world)<=remaining){setLruEntry(plans,planKey,world);trimLruEntries(plans,null,remaining,planSize);}
   return world;
  }
+ const globalAddresses=roots.size===VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS?Object.freeze(index.roots.map(r=>r.address)):null;
+ const globalPlan=globalAddresses?Object.freeze({addresses:globalAddresses,coarse:true,global:true,...(coarseOnly?{coarseOnly:true}:{})}):null;let globalAdmissionDay=null,globalAdmission=false;
  function displayPlan(day,c){
   if(closed||!historicDay(day)||!historicRoleCovers(windows,day))fail('historic role date or plan');
-  const coarse=!!coarseByExact&&historicRoleCoarseFits(c);if(coarseOnly&&(!coarse||!(c.camera.view.zoom<5)))fail('historic coarse-only zoom admission');const visible=planHistoricVectorNavigationRoots(c,-4);
-  if(!coarse||roots.size!==VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS)return {addresses:visible,coarse,global:false,...(coarseOnly?{coarseOnly:true}:{})};
-  let bytes=ROOT_TABLE_BYTES;
-  for(const data of roots.values())for(const role of HISTORIC_ROLES)bytes+=assets.get(selectId(idAt(data[role],day),true)).decodedBytes;
-  // Count every root attachment (not merely distinct compressed files);
-  // only admit whole-world residency when its estimated table fits.
-  return bytes+VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS*64*16<=planBytes?{addresses:index.roots.map(r=>r.address),coarse,global:true,...(coarseOnly?{coarseOnly:true}:{})}:{addresses:visible,coarse,global:false,...(coarseOnly?{coarseOnly:true}:{})};
+  const coarse=!!coarseByExact&&historicRoleCoarseFits(c);if(coarseOnly&&(!coarse||!(c.camera.view.zoom<5)))fail('historic coarse-only zoom admission');
+  const local=()=>({addresses:planHistoricVectorNavigationRoots(c,-4),coarse,global:false,...(coarseOnly?{coarseOnly:true}:{})});
+  if(!coarse||!globalAddresses)return local();
+  if(globalAdmissionDay!==day){
+   let bytes=ROOT_TABLE_BYTES;
+   for(const data of roots.values())for(const role of HISTORIC_ROLES)bytes+=assets.get(selectId(idAt(data[role],day),true)).decodedBytes;
+   // Count every root attachment (not merely distinct compressed files).
+   // Both the index and admission budget are fixed for this loader.
+   globalAdmission=bytes+VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS*64*16<=planBytes;globalAdmissionDay=day;
+  }
+  return globalAdmission?globalPlan:local();
  }
  // Start bounded immutable transfer in parallel with the document's date
  // switch; never start a second page-arena transaction or source compiler.

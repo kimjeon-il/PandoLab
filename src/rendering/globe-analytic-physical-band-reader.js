@@ -36,9 +36,22 @@ export function createPhysicalBandReader(manifest,expectedManifestSha256,readVer
  function frame(day,{zoom=Infinity,lakesVisible=true}={}){
   if(typeof zoom!=='number'||Number.isNaN(zoom)||zoom<0||typeof lakesVisible!=='boolean')fail('invalid visibility');
   const f=at(day),lake=palette.get(f.palette.lake);let visibility=visibilityCache.get(f);
-  if(!visibility){const hidden=new Set(f.hiddenLakeFaces),thresholds=[...new Set(Object.entries(lake).filter(([id,q])=>!hidden.has(+id)).map(([,q])=>q.minZoom))].sort((a,b)=>a-b);visibility={hidden,thresholds};visibilityCache.set(f,visibility);}
+  if(!visibility){
+   const hidden=new Set(f.hiddenLakeFaces),allThresholds=Object.values(lake).map(q=>q.minZoom),validThresholds=allThresholds.every(Number.isFinite);
+   // A hidden lake above the current threshold cannot affect paint. Use
+   // the admitted palette's full threshold set, independent of the dated
+   // hidden subset. Cache the exact relevant hidden IDs once per bucket.
+   const thresholds=[...new Set(validThresholds?allThresholds:Object.entries(lake).filter(([id])=>!hidden.has(+id)).map(([,q])=>q.minZoom))].sort((a,b)=>a-b);
+   visibility={hidden,thresholds,validThresholds,hiddenKeys:new Map(),paletteKey:JSON.stringify([f.palette.land,f.palette.water,f.palette.lake])};visibilityCache.set(f,visibility);
+  }
   const {hidden,thresholds}=visibility;let lo=0,hi=thresholds.length;while(lo<hi){const mid=(lo+hi)>>>1;if(thresholds[mid]<=zoom)lo=mid+1;else hi=mid;}
-  const key=JSON.stringify([f.from,lakesVisible?lo:-1]);let paint=paintCache.get(key);
+  let key;
+  if(visibility.validThresholds){
+   const bucket=lakesVisible?lo:0;
+   let hiddenKey=visibility.hiddenKeys.get(bucket);if(hiddenKey===undefined){hiddenKey=bucket?[...hidden].filter(id=>lake[id].minZoom<=thresholds[bucket-1]).sort((a,b)=>a-b).join(','):'';visibility.hiddenKeys.set(bucket,hiddenKey);if(visibility.hiddenKeys.size>8)visibility.hiddenKeys.delete(visibility.hiddenKeys.keys().next().value);}
+   key=visibility.paletteKey+':'+bucket+':'+hiddenKey;
+  }else key=JSON.stringify([f.from,lakesVisible?lo:-1]);
+  let paint=paintCache.get(key);
   if(!paint){paint=Object.freeze({land:palette.get(f.palette.land),water:palette.get(f.palette.water),lake:Object.freeze(Object.fromEntries(Object.entries(lake).map(([id,q])=>[id,Object.freeze({...q,active:lakesVisible&&!hidden.has(+id)&&q.minZoom<=zoom})]))) });}
   paintCache.delete(key);paintCache.set(key,paint);while(paintCache.size>8)paintCache.delete(paintCache.keys().next().value);
   return {day,geometry:{...f.geometry},palette:paint};

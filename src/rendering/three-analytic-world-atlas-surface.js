@@ -338,19 +338,22 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
  }
  // Distinct physical sample slots can contain the same visible lake. Map
  // their top visible water ID, not raw slot/colour, to avoid internal seams.
- if(vector&&(a.physical!==p.lastPhysicalAtlas||palette!==p.lastPhysicalPalette)){
+ if(vector&&(a.physical!==p.lastPhysicalAtlas||style.water!==p.lastPhysicalWater||style.lakes!==p.lastPhysicalLakes)){
   const count=a.physical.length,w=Math.min(maxTextureSize,count),h=Math.ceil(count/w);
-  let byPalette=physicalRowsCache.get(a.physical);if(!byPalette){byPalette=new WeakMap();physicalRowsCache.set(a.physical,byPalette);}
-  let buf=byPalette.get(palette);
+  // Only effective visible water identities affect this buffer. Country
+  // colours, water colours and inactive lakes must not invalidate it.
+  const active=new Set();for(const [id,q]of style.water??[])if(q?.visible&&(!q.builtin||style.lakes!==false))active.add(id);
+  const cached=physicalRowsCache.get(a.physical);
+  let buf=cached&&cached.active.size===active.size&&[...active].every(id=>cached.active.has(id))?cached.buf:null;
   if(!buf){physicalMetaBuilds++;buf=new Uint8Array(w*h*4);const visibleIds=new Map();
   if(h>maxTextureSize)throw Error('Physical boundary palette exceeds GPU capacity');
   for(let i=0;i<count;i++){
-   const sample=a.physical[i],id=[...(sample.waters??[])].reverse().find(id=>{const p=style.water?.get(id);return p?.visible&&(!p.builtin||style.lakes!==false)});
+   const sample=a.physical[i],waters=sample.waters??[];let id;for(let j=waters.length-1;j>=0;j--)if(active.has(waters[j])){id=waters[j];break;}
    if(id!==undefined){if(!visibleIds.has(id))visibleIds.set(id,visibleIds.size+1);const v=visibleIds.get(id);if(v>65535)throw Error('Physical boundary identity overflow');buf[i*4]=v&255;buf[i*4+1]=v>>8;}
   }
-  byPalette.set(palette,buf);}
+  physicalRowsCache.set(a.physical,{active,buf});}
   if(!p.lastPhysical||p.lastPhysical.length!==buf.length||buf.some((x,i)=>x!==p.lastPhysical[i])){p.physicalTex=updatePaintTexture(p.physicalTex,buf,w,h,THREE.NoColorSpace);uniforms.physicalMeta.value=p.physicalTex;uniforms.physicalSize.value.set(w,h);p.lastPhysical=buf;physicalUploads++;paintChanged=true;}
-  p.lastPhysicalAtlas=a.physical;p.lastPhysicalPalette=palette;
+  p.lastPhysicalAtlas=a.physical;p.lastPhysicalWater=style.water;p.lastPhysicalLakes=style.lakes;
  }
  if(vector&&p.physicalTex){uniforms.physicalMeta.value=p.physicalTex;uniforms.physicalSize.value.set(p.physicalTex.image.width,p.physicalTex.image.height);}
  if(entry&&paintChanged){entry.bytes=entry.structuralBytes+paintBytes(p)+strokeBytes(entry);markVector(vectorKey(a),entry,true);trimLruEntries(vectorCache,new Set([vectorKey(a)]),Math.max(localVectorBudget(),entry.bytes),v=>v.bytes,discardVector);}
