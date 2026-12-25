@@ -313,7 +313,20 @@ function directDisplaySampler(edges,owner,hierarchy,physicalRole,band,envelope,m
     try{
       for(const e of bins.get(bucket(y))??[]){
         const {ax,ay,bx,by,error,left,right}=e;
-        if(!numeric){exact(e);continue;}
+        if(!numeric){
+          // The rational coordinate approximation is certified within 1e-12
+          // per component. A 4e-12 margin covers both endpoint and query
+          // approximation bounds plus ordinary subtraction roundoff on
+          // WGS84 coordinates. Only disjoint or strictly bounding predicates
+          // take this fast path; every uncertain case stays exact.
+          const pad=4e-12,loY=Math.min(ay,by),hiY=Math.max(ay,by);
+          if(y<loY-pad||y>hiY+pad)continue;
+          if(y>loY+pad&&y<hiY-pad){
+            if(x>Math.max(ax,bx)+pad){event(left,right,by>ay?1:-1,true);continue;}
+            if(x<Math.min(ax,bx)-pad){event(left,right,by>ay?1:-1,false);continue;}
+          }
+          exact(e);continue;
+        }
         if(y<Math.min(ay,by)-error||y>Math.max(ay,by)+error)continue;
         if(error&&(Math.abs(y-ay)<=error||Math.abs(y-by)<=error)){exact(e);continue;}
         const dx=bx-ax,dy=by-ay,px=x-ax,py=y-ay,a=dx*py,b=dy*px,det=a-b;

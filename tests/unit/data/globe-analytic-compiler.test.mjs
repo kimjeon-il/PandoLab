@@ -193,3 +193,20 @@ test('direct display source samples preserve exact incidence, rational boundarie
  assert.equal(sample([.5,3]).kind,'hold');
  assert.equal(make([arc(1,11,0,[[0,0],[1,0],[1,1]])],owner).displaySampler(day)([.5,.5]).kind,'hold');
 });
+
+test('certified rational ray bounding preserves exact near-boundary winding and hierarchy',()=>{
+ const owner=new Map([[11,history('A')],[22,history('B')],[33,history('C')]]);
+ const sparse=[arc(1,11,0,[[0,0],['1/3',0]]),arc(2,11,22,[['1/3',0],['2/3','3/2']]),arc(3,11,0,[['2/3','3/2'],[0,'3/2'],[0,0]]),arc(4,22,0,[['1/3',0],[2,0],[2,'3/2'],['2/3','3/2']]),arc(5,33,0,[[20,0],[21,0],[21,1],[20,1],[20,0]])];
+ const scenarios=[{arcs:sparse},{arcs:[box(11,11,0,0,'1000000000000000001/1000000000000000000',1),box(12,22,1,0,2,1)]},{arcs:[box(21,11,0,0,3,1),box(22,22,1,0,2,1)],hierarchy:{scopes:[{face:22,from:'1900-01-01',to:'9999-12-31',bbox:[1,0,2,1]}],relations:[{objectRef:{id:'B'},parentId:'A',coverageMode:'explicit'}]}}];
+ const points=[];
+ for(let y=-3;y<=18;y++)for(let x=-3;x<=36;x++)points.push([x+'/12',y+'/12']);
+ for(const y of ['0','1/1000000000000000000','1/2','999999999999999999/1000000000000000000','1','1000000000000000001/1000000000000000000','3/2'])for(const x of ['1/3','2/3','4/9','1','1000000000000000001/1000000000000000000','2000000000000000001/2000000000000000000','-179','179','20','21'])points.push([x,y]);
+ const values=[];
+ for(const {arcs,hierarchy} of scenarios){
+  const sample=make(arcs,owner,{vectorFastUniform:true},{hierarchy}).displaySampler('1924-12-31');
+  for(const p of points)values.push(sample(p));
+ }
+ assert.equal(values.length,2850);
+ // Exact pre-optimization oracle, including sub-double overlaps and shared boundaries.
+ assert.equal(sha256String(JSON.stringify(values)),'fc2b40357d3d70e77df85798dfac7f23f7a2439eb80e47f029c5a585216de470');
+});
