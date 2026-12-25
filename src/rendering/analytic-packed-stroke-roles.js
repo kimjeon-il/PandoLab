@@ -71,10 +71,11 @@ export function validatePackedStrokeIndex(index,expected){
   req(hex(id)&&a.sha256===id&&hex(a.decodedSha256)&&a.encoding==='gzip'&&a.url===base+'stroke-role-'+id+'.bin.gz'&&Number.isSafeInteger(a.compressedBytes)&&a.compressedBytes>0&&a.compressedBytes<=2*1024*1024&&Number.isSafeInteger(a.decodedBytes)&&a.decodedBytes>0&&a.decodedBytes<=memberLimit,'asset receipt');
   compressed+=a.compressedBytes;req(compressed<=32*1024*1024,'publication budget');
   req(Number.isInteger(a.role)&&a.role>=0&&a.role<4&&a.lods?.length===2&&a.lods.every(v=>Number.isSafeInteger(v)&&v>=0)&&Number.isSafeInteger(a.rawCount)&&a.rawCount>0,'asset shape');
-  const b=a.bundle;req(b&&hex(b.sha256)&&b.url===base+'stroke-bundle-'+b.sha256+'.bin'&&b.encoding==='identity'&&b.memberEncoding===undefined&&Number.isSafeInteger(b.compressedBytes)&&b.compressedBytes>0&&b.compressedBytes<=2*1024*1024&&b.decodedBytes===b.compressedBytes&&Number.isSafeInteger(a.bundleOffset)&&a.bundleOffset>=0&&a.bundleOffset+a.compressedBytes<=b.compressedBytes,'bundle receipt');
-  let g=bounds.get(b.sha256);if(!g)bounds.set(b.sha256,g={b,r:[]});req(same(g.b,b),'bundle conflict');g.r.push([a.bundleOffset,a.bundleOffset+a.compressedBytes]);
+  const b=a.bundle,decoded=b?.memberEncoding==='decoded',size=decoded?a.decodedBytes:a.compressedBytes,extent=b?.decodedBytes;
+  req(b&&hex(b.sha256)&&b.url===base+'stroke-bundle-'+b.sha256+(decoded?'.bin.gz':'.bin')&&b.encoding===(decoded?'gzip':'identity')&&Number.isSafeInteger(b.compressedBytes)&&b.compressedBytes>0&&b.compressedBytes<=2*1024*1024&&Number.isSafeInteger(extent)&&extent>0&&extent<=2*1024*1024&&(decoded?hex(b.decodedSha256):b.memberEncoding===undefined&&b.decodedSha256===undefined&&extent===b.compressedBytes)&&Number.isSafeInteger(a.bundleOffset)&&a.bundleOffset>=0&&a.bundleOffset+size<=extent,'bundle receipt');
+  let g=bounds.get(b.sha256);if(!g)bounds.set(b.sha256,g={b,r:[]});req(same(g.b,b),'bundle conflict');g.r.push([a.bundleOffset,a.bundleOffset+size]);
  }
- for(const {b,r}of bounds.values()){let at=0;for(const [lo,hi]of r.sort((a,b)=>a[0]-b[0])){req(lo===at,'bundle order/extent');at=hi;}req(at===b.compressedBytes,'bundle extent');}
+ for(const {b,r}of bounds.values()){let at=0;for(const [lo,hi]of r.sort((a,b)=>a[0]-b[0])){req(lo===at,'bundle order/extent');at=hi;}req(at===b.decodedBytes,'bundle extent');}
  for(const p of index.plans){
   req(hex(p.key)&&!seen.has(p.key)&&Array.isArray(p.chunks)&&p.chunks.length<=4095&&Array.isArray(p.counts)&&p.counts.length===4&&p.counts.every(v=>Number.isSafeInteger(v)&&v>=0),'plan receipt');seen.add(p.key);let prior=-1,counts=[0,0,0,0];
   for(const c of p.chunks){req(Number.isInteger(c.root)&&c.root>=0&&c.root<rootCount&&[0,1].includes(c.phase)&&(!c.phase||c.root%90===89)&&c.root*2+c.phase>prior&&c.refs?.length===4,'chunk order');prior=c.root*2+c.phase;for(const [role,r]of c.refs.entries())if(r!==null){req(r?.length===2&&hex(r[0])&&index.assets[r[1]]?.role===role,'role reference');refs.add(r[1]);counts[role]+=index.assets[r[1]].rawCount;}}
@@ -103,14 +104,17 @@ export async function preparePackedStrokePlan(index,frame,world,{context,options
   }
  }
  req(total<=limit,'total LOD bytes');
- const byBundle=new Map();let maxBundle=0,maxMember=0;
- for(const [id,targets]of jobs){if(!targets.some(t=>!t.s.dropped))continue;const a=index.assets[id],key=a.bundle.sha256;let g=byBundle.get(key);if(!g)byBundle.set(key,g={bundle:a.bundle,ids:[]});g.ids.push(id);maxBundle=Math.max(maxBundle,a.bundle.compressedBytes);maxMember=Math.max(maxMember,a.decodedBytes+a.compressedBytes);}
- if(total+maxBundle+maxMember>maxWorkingBytes)return null;
+ const byBundle=new Map();let peakScratch=0;
+ for(const [id,targets]of jobs){if(!targets.some(t=>!t.s.dropped))continue;const a=index.assets[id],key=a.bundle.sha256;let g=byBundle.get(key);if(!g)byBundle.set(key,g={bundle:a.bundle,ids:[]});g.ids.push(id);// Outer transport holds bounded compressed input and decoded output
+ // (plus their stream/copy scratch) once; each member is only a view.
+ // Identity transport retains the original one-member inflate allowance.
+ const b=a.bundle,scratch=b.memberEncoding==='decoded'?2*(b.compressedBytes+b.decodedBytes):b.compressedBytes+a.decodedBytes+a.compressedBytes;peakScratch=Math.max(peakScratch,scratch);}
+ if(total+peakScratch>maxWorkingBytes)return null;
  for(const s of states)if(!s.dropped)for(const g of s.groups.values())g.rows=new Float32Array(g.size);
  const dicts=[world.territory,world.physical].map(d=>new Map(d.map((v,i)=>[JSON.stringify(v),i])));
  for(const {bundle,ids}of byBundle.values()){
-  signal?.throwIfAborted();const whole=await loadBundle(bundle,signal);req(whole instanceof ArrayBuffer&&whole.byteLength===bundle.compressedBytes&&await byteHash(whole)===bundle.sha256,'bundle transfer');
-  for(const id of ids){signal?.throwIfAborted();const a=index.assets[id],packed=new Uint8Array(whole,a.bundleOffset,a.compressedBytes);req(await byteHash(packed)===id,'compressed member');const raw=await decodeMember(a,packed,signal);req(raw?.byteLength===a.decodedBytes&&await byteHash(raw)===a.decodedSha256,'decoded receipt');const m=decodePackedStrokeRole(raw);req(same(packedStrokeMemberReceipt(m),{role:a.role,lods:a.lods,rawCount:a.rawCount}),'member descriptor');
+  signal?.throwIfAborted();const whole=await loadBundle(bundle,signal);req(whole instanceof ArrayBuffer&&whole.byteLength===bundle.decodedBytes&&await byteHash(whole)===(bundle.decodedSha256??bundle.sha256),'bundle transfer');
+  for(const id of ids){signal?.throwIfAborted();const a=index.assets[id];let raw;if(bundle.memberEncoding==='decoded'){raw=new Uint8Array(whole,a.bundleOffset,a.decodedBytes);}else{const packed=new Uint8Array(whole,a.bundleOffset,a.compressedBytes);req(await byteHash(packed)===id,'compressed member');raw=await decodeMember(a,packed,signal);}req(raw?.byteLength===a.decodedBytes&&await byteHash(raw)===a.decodedSha256,'decoded receipt');const m=decodePackedStrokeRole(raw);req(same(packedStrokeMemberReceipt(m),{role:a.role,lods:a.lods,rawCount:a.rawCount}),'member descriptor');
    const refs=m.slots.map(v=>{const r=dicts[m.role===0?0:1].get(JSON.stringify(v));req(r!==undefined,'unbound semantic sample');return r;});
    for(const {s,g,at,k}of jobs.get(id)){if(s.dropped)continue;const l=m.lods[k];for(let j=0,i=at;j<l.count*8;j+=8,i+=9){for(let q=0;q<6;q++){const f=l.get(j+q);req(Number.isFinite(f)&&Math.abs(f)<=1,'endpoint coordinate');g.rows[i+q]=f;}const x=l.get(j+6),y=l.get(j+7);req(Number.isInteger(x)&&Number.isInteger(y)&&refs[x]!==undefined&&refs[y]!==undefined&&refs[x]!==refs[y],'semantic transition');g.rows[i+6]=refs[x];g.rows[i+7]=refs[y];g.rows[i+8]=m.role;}
     for(let q=0;q<3;q++){g.bounds[q]=Math.min(g.bounds[q],l.bounds[q]);g.bounds[q+3]=Math.max(g.bounds[q+3],l.bounds[q+3]);}

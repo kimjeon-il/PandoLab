@@ -6,7 +6,7 @@ const base='assets/data/analytic-source/';
 // Group existing gzip members by 128° × 16° geographic blocks. This is
 // transport only: each exact compressed member and original source remain
 // unchanged, including the case where coarse and fine share one member.
-export function bundleVectorCoarseChunks(chunks,coarseBytes,emit,{blockCols=32,blockRows=4,groupTag=()=>'',decodedBundle=()=>false}={}) {
+export function bundleVectorCoarseChunks(chunks,coarseBytes,emit,{blockCols=32,blockRows=4,groupTag=()=>'',decodedBundle=()=>false,maxDecodedBundleBytes=null}={}) {
  const groups=new Map(),descriptors=new Map(),maxBytes=2*1024*1024;
  for(const row of chunks){
   const c=row.coarseAsset;if(!c)continue;
@@ -21,9 +21,9 @@ export function bundleVectorCoarseChunks(chunks,coarseBytes,emit,{blockCols=32,b
   // thousands of separate browser stream setups. Verify every original
   // member's exact decoded bytes before changing transport; detail assets
   // retain their independent gzip members.
-  if(members.every(m=>decodedBundle(m.spec))&&members.reduce((n,m)=>n+m.spec.decodedBytes,0)<=8*1024*1024){
+  if(members.every(m=>decodedBundle(m.spec))&&members.reduce((n,m)=>n+m.spec.decodedBytes,0)<=(maxDecodedBundleBytes??8*1024*1024)){
    const parts=members.map(({spec,bytes})=>{const body=gunzipSync(bytes,{maxOutputLength:spec.decodedBytes});if(body.length!==spec.decodedBytes||sha(body)!==spec.decodedSha256)throw Error('Invalid decoded role bundle member');return body;}),candidate=Buffer.concat(parts),encoded=gzipSync(candidate,{level:6,mtime:0});
-   if(encoded.length<=maxBytes&&encoded.length<=packed.length){packed=encoded;raw=candidate;}
+   if(encoded.length<=maxBytes&&(maxDecodedBundleBytes===null?encoded.length<=packed.length:encoded.length<packed.length)){packed=encoded;raw=candidate;}
   }
   const digest=sha(packed),bundle={url:base+'vector-bundle-'+digest+(raw?'.bin.gz':'.bin'),sha256:digest,encoding:raw?'gzip':'identity',compressedBytes:packed.length,decodedBytes:raw?.length??packed.length,...(raw?{memberEncoding:'decoded',decodedSha256:sha(raw)}:{})};
   emit(bundle.url,packed);let offset=0;
@@ -32,14 +32,14 @@ export function bundleVectorCoarseChunks(chunks,coarseBytes,emit,{blockCols=32,b
   }
  }
  for(const members of groups.values()){
-  let pending=[],size=0;
+  let pending=[],size=0,decodedSize=0;
   for(const spec of members){
    if(descriptors.has(spec.sha256)||pending.some(m=>m.spec.sha256===spec.sha256))continue;
    const bytes=coarseBytes.get(spec.sha256);
    if(!bytes||bytes.length!==spec.compressedBytes||sha(bytes)!==spec.sha256)throw Error('Invalid compressed vector bundle member');
    if(bytes.length>maxBytes){emit(spec.url,bytes);descriptors.set(spec.sha256,spec);continue;}
-   if(size+bytes.length>maxBytes){flush(pending);pending=[];size=0;}
-   pending.push({spec,bytes});size+=bytes.length;
+   if(size+bytes.length>maxBytes||maxDecodedBundleBytes!==null&&pending.length&&decodedSize+spec.decodedBytes>maxDecodedBundleBytes){flush(pending);pending=[];size=0;decodedSize=0;}
+   pending.push({spec,bytes});size+=bytes.length;decodedSize+=spec.decodedBytes;
   }
   flush(pending);
  }

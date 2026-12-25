@@ -8,7 +8,7 @@ import {bundleVectorCoarseChunks} from './globe-analytic-vector-transport.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex'),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b),roles=['territory','land','water','lake'],base='assets/data/analytic-source/',req=(c,m)=>{if(!c)throw Error('Packed stroke preview: '+m);};
 export const packedStrokePins=i=>Object.fromEntries(['sourceDigest','archiveSha256','physicalSha256','coarseDerivationSha256','from','to','windows'].filter(k=>i[k]!==undefined).map(k=>[k,i[k]]));
 const maxBytes=32*1024*1024;
-export function buildPackedHistoricStrokePreview(index,{physicalReader,physicalFrames,readRole,emit=()=>{},read,remove=()=>{},verifyOnly=false,progress=()=>{}}){
+export function buildPackedHistoricStrokePreview(index,{physicalReader,physicalFrames,readRole,emit=()=>{},read,remove=()=>{},verifyOnly=false,outerGzip=true,progress=()=>{}}){
  req(index.coarseOnly===true&&index.coarseTolerance===.025&&index.windows?.length===2&&index.roots.length===4050,'coarse-only preview windows');
  // Only actual program and physical-frame changes, never fabricated date
  // samples. Bound the optional pilot; no all-era promotion.
@@ -36,9 +36,11 @@ export function buildPackedHistoricStrokePreview(index,{physicalReader,physicalF
  }
  const draft={schema:1,mode:'packed-role-strokes-preview-v1',pins:packedStrokePins(index),lods:PACKED_STROKE_LODS,plans,assets};
  if(verifyOnly)return draft;
- // Bundle original gzip members, not expanded raw arrays, grouped by first
- // use so unrelated historic changes do not require a new decode/download.
- const members=Object.values(assets).map(asset=>({x:0,y:0,asset,coarseAsset:asset})),packaged=bundleVectorCoarseChunks(members,{get:id=>read(assets[id].url)},(url,bytes)=>emit(url.replace(base+'vector-bundle-',base+'stroke-bundle-'),bytes),{groupTag:r=>firstUse.get(r.asset.sha256),decodedBundle:()=>false}),out={};
+ // Group by first use and preserve original logical member receipts.
+ // A bounded saving outer gzip inflates once in the client. Both compressed
+ // and decoded transport extents are capped for the existing stroke scratch;
+ // non-saving/oversized members retain the original identity bundle.
+ const members=Object.values(assets).map(asset=>({x:0,y:0,asset,coarseAsset:asset})),packaged=bundleVectorCoarseChunks(members,{get:id=>read(assets[id].url)},(url,bytes)=>emit(url.replace(base+'vector-bundle-',base+'stroke-bundle-'),bytes),{groupTag:r=>firstUse.get(r.asset.sha256),decodedBundle:()=>outerGzip,maxDecodedBundleBytes:outerGzip?2*1024*1024:null}),out={};
  for(const r of packaged){const a=r.coarseAsset;req(a.bundle,'standalone packed stroke asset');out[a.sha256]={...a,bundle:{...a.bundle,url:a.bundle.url.replace(base+'vector-bundle-',base+'stroke-bundle-')}};remove(a.url);}
  return validatePackedStrokeIndex({...draft,assets:out},draft.pins);
 }
@@ -51,6 +53,18 @@ export function verifyPackedHistoricStrokePreview(strokes,index,options){
  const unbundle=i=>Object.fromEntries(Object.entries(i.assets).sort(([a],[b])=>a.localeCompare(b)).map(([id,{bundle,bundleOffset,...rest}])=>[id,rest]));
  req(same(strokes.plans,derived.plans)&&same(unbundle(strokes),unbundle(derived)),'deterministic derivation mismatch');
  const groups=new Map();for(const a of Object.values(strokes.assets)){let g=groups.get(a.bundle.sha256);if(!g)groups.set(a.bundle.sha256,g={spec:a.bundle,members:[]});g.members.push(a);}
- for(const {spec,members}of groups.values()){const b=options.read(spec.url);req(b.length===spec.compressedBytes&&sha(b)===spec.sha256,'bundle digest');for(const a of members){const packed=b.subarray(a.bundleOffset,a.bundleOffset+a.compressedBytes);req(sha(packed)===a.sha256,'member digest');const raw=gunzipSync(packed,{maxOutputLength:a.decodedBytes});req(raw.length===a.decodedBytes&&sha(raw)===a.decodedSha256,'member decoded digest');}}
+ for(const {spec,members}of groups.values()){
+  const b=options.read(spec.url),decoded=spec.memberEncoding==='decoded';req(b.length===spec.compressedBytes&&sha(b)===spec.sha256,'bundle digest');
+  const body=decoded?gunzipSync(b,{maxOutputLength:spec.decodedBytes}):b;req(body.length===spec.decodedBytes&&(!decoded||sha(body)===spec.decodedSha256),'decoded bundle digest');
+  for(const a of members){
+   const member=body.subarray(a.bundleOffset,a.bundleOffset+(decoded?a.decodedBytes:a.compressedBytes));
+   const raw=decoded?member:gunzipSync(member,{maxOutputLength:a.decodedBytes});
+   req(raw.length===a.decodedBytes&&sha(raw)===a.decodedSha256,'member decoded digest');
+   // Preserve the exact original compressed identity even when only its
+   // decoded bytes are carried by the outer transport.
+   const packed=decoded?gzipSync(raw,{level:6,mtime:0}):member;
+   req(packed.length===a.compressedBytes&&sha(packed)===a.sha256,'member digest');
+  }
+ }
  return true;
 }

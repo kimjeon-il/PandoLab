@@ -1,6 +1,7 @@
 import test from'node:test';import assert from'node:assert/strict';import{createHash}from'node:crypto';import{gzipSync,gunzipSync}from'node:zlib';
 import{encodeVectorRoleProgram,decodeVectorRoleProgram,mergeVectorRolePrograms}from'../../../src/rendering/analytic-vector-world.js';
 import{buildVectorStrokeGpuLods}from'../../../src/rendering/analytic-vector-stroke-rows.js';
+import{bundleVectorCoarseChunks}from'../../../scripts/lib/globe-analytic-vector-transport.mjs';
 import{buildPackedHistoricStrokePreview,verifyPackedHistoricStrokePreview,packedStrokePins}from'../../../scripts/lib/globe-analytic-packed-stroke-preview.mjs';
 import{packedStrokeFrameIdentity,preparePackedStrokePlan,validatePackedStrokeIndex,PACKED_STROKE_LODS}from'../../../src/rendering/analytic-packed-stroke-roles.js';
 const sha=b=>createHash('sha256').update(b).digest('hex'),roles=['territory','land','water','lake'],from='1924-12-31',to='2026-12-25',options={lods:PACKED_STROKE_LODS,maxTotalBytes:28*1024*1024};
@@ -13,7 +14,7 @@ function fixture(){
  const index={schema:1,coarseOnly:true,coarseTolerance:.025,sourceDigest:'a'.repeat(64),archiveSha256:'b'.repeat(64),physicalSha256:'c'.repeat(64),coarseDerivationSha256:'d'.repeat(64),from,to,windows,roots,assets};
  const palette=day=>({water:{4:{id:'x'},5:{id:day===from?'x':'y'}}}),physicalReader={frame:day=>({palette:palette(day)})},physicalFrames=windows,emit=(url,b)=>staged.set(url,b),read=url=>staged.get(url),remove=url=>staged.delete(url),readRole=s=>raws.get(s.sha256),args={physicalReader,physicalFrames,emit,read,remove,readRole};
  const world=day=>{const frame=packedStrokeFrameIdentity(index,day,palette(day)),w=mergeVectorRolePrograms(roots.map(r=>({address:r.address,roles:Object.fromEntries(roles.map((role,k)=>[role,decodeVectorRoleProgram(raws.get(frame.ids[r.address.y*90+r.address.x][k]))]))})),{physicalNames:palette(day)});w.certificate={};return {w,frame};};
- const loadBundle=async a=>Uint8Array.from(read(a.url)).buffer,decodeMember=async(a,b)=>gunzipSync(b,{maxOutputLength:a.decodedBytes});
+ const loadBundle=async a=>Uint8Array.from(a.memberEncoding==='decoded'?gunzipSync(read(a.url),{maxOutputLength:a.decodedBytes}):read(a.url)).buffer,decodeMember=async(a,b)=>gunzipSync(b,{maxOutputLength:a.decodedBytes});
  return{index,args,world,staged,loadBundle,decodeMember};
 }
 test('preview producer and independent verifier preserve exact ordered GPU rows, seams, bounds and physical aliases across actual fixture epochs',async()=>{
@@ -21,7 +22,7 @@ test('preview producer and independent verifier preserve exact ordered GPU rows,
  for(const day of [from,to,from]){const{w,frame}=f.world(day),base=buildVectorStrokeGpuLods(w,options.lods,{maxTotalBytes:options.maxTotalBytes}),got=await preparePackedStrokePlan(p,frame,w,{context:{camera:{view:{zoom:1}},coarseAdmitted:true},options,loadBundle:f.loadBundle,decodeMember:f.decodeMember});assert.deepEqual(got,base);}
 });
 test('packed preview fails closed on source/receipt/corrupt bytes; high zoom, wrong frame or insufficient budget fall back',async()=>{
- const f=fixture(),p=buildPackedHistoricStrokePreview(f.index,f.args),{w,frame}=f.world(from),o={context:{camera:{view:{zoom:1}},coarseAdmitted:true},options,loadBundle:f.loadBundle,decodeMember:f.decodeMember};
+ const f=fixture(),p=buildPackedHistoricStrokePreview(f.index,{...f.args,outerGzip:false}),{w,frame}=f.world(from),o={context:{camera:{view:{zoom:1}},coarseAdmitted:true},options,loadBundle:f.loadBundle,decodeMember:f.decodeMember};
  assert.equal(await preparePackedStrokePlan(p,frame,w,{...o,context:{camera:{view:{zoom:5}},coarseAdmitted:true}}),null);assert.equal(await preparePackedStrokePlan(p,frame,w,{...o,context:{camera:{view:{zoom:1}},coarseAdmitted:false}}),null);assert.equal(await preparePackedStrokePlan(p,{...frame,key:'0'.repeat(64)},w,o),null);assert.equal(await preparePackedStrokePlan(p,frame,w,{...o,maxWorkingBytes:1}),null);
  const bad=structuredClone(p);bad.pins.sourceDigest='f'.repeat(64);assert.throws(()=>validatePackedStrokeIndex(bad,packedStrokePins(f.index)),/identity/);
  const dep=structuredClone(p),r=dep.plans[0].chunks.find(c=>c.refs.some(Boolean)).refs.find(Boolean);r[0]='e'.repeat(64);assert.throws(()=>verifyPackedHistoricStrokePreview(dep,f.index,f.args),/derivation/);await assert.rejects(preparePackedStrokePlan(dep,frame,w,o),/seam identity/);
@@ -42,4 +43,41 @@ test('stage rederivation inflates each actual compressed role bundle once per da
  const expectedReads=uniquePerDay.reduce((n,s)=>n+s.size,0),maxInflations=uniquePerDay.reduce((n,s)=>n+new Set([...s].map(id=>index.assets[id].bundle.sha256)).size,0);
  assert(verifyPackedHistoricStrokePreview(original,index,{...f.args,readRole}));
  assert.equal(readCount,expectedReads);assert.equal(inflationCount,maxInflations);assert.equal(inflationCount,4);assert(inflationCount<readCount);
+});
+
+test('bounded decoded outer stroke transport authenticates exact member bytes without per-member inflation, and preserves legacy identity fallback',async()=>{
+ const f=fixture(),p=buildPackedHistoricStrokePreview(f.index,f.args),{w,frame}=f.world(from),base=buildVectorStrokeGpuLods(w,options.lods,{maxTotalBytes:options.maxTotalBytes});
+ const decoded=Object.values(p.assets).filter(a=>a.bundle.memberEncoding==='decoded');
+ assert(decoded.length>0,'saving decoded outer bundles are required');
+ assert(Object.values(p.assets).every(a=>a.bundle.compressedBytes<=2*1024*1024&&a.bundle.decodedBytes<=2*1024*1024));
+ assert(verifyPackedHistoricStrokePreview(p,f.index,f.args));
+ let calls=0,memberInflations=0;const o={context:{camera:{view:{zoom:1}},coarseAdmitted:true},options,loadBundle:async a=>{calls++;return f.loadBundle(a);},decodeMember:async(a,b)=>{assert.notEqual(a.bundle.memberEncoding,'decoded');memberInflations++;return f.decodeMember(a,b);}};
+ assert.deepEqual(await preparePackedStrokePlan(p,frame,w,o),base);
+ assert(calls>0);assert(memberInflations<decoded.length);
+ const priorCalls=calls;assert.equal(await preparePackedStrokePlan(p,frame,w,{...o,maxWorkingBytes:base.bytes}),null);assert.equal(calls,priorCalls);
+ const encoded=f.staged.get(decoded[0].bundle.url),broken=Buffer.from(encoded);broken[0]^=1;
+ assert.throws(()=>verifyPackedHistoricStrokePreview(p,f.index,{...f.args,read:url=>url===decoded[0].bundle.url?broken:f.args.read(url)}),/bundle digest/);
+ const row=decoded[0],bad=structuredClone(p);bad.assets[row.sha256].bundle.decodedBytes=2*1024*1024+1;assert.throws(()=>validatePackedStrokeIndex(bad,packedStrokePins(f.index)),/bundle receipt/);
+ const gap=structuredClone(p);gap.assets[row.sha256].bundleOffset++;assert.throws(()=>validatePackedStrokeIndex(gap,packedStrokePins(f.index)),/bundle/);
+ await assert.rejects(preparePackedStrokePlan(p,frame,w,{...o,loadBundle:async a=>{const v=new Uint8Array(await f.loadBundle(a));if(a.memberEncoding==='decoded')v[0]^=1;return v.buffer;}}),/bundle transfer/);
+ const preAborted=new AbortController();preAborted.abort();await assert.rejects(preparePackedStrokePlan(p,frame,w,{...o,signal:preAborted.signal}),{name:'AbortError'});
+ const cancelled=new AbortController();await assert.rejects(preparePackedStrokePlan(p,frame,w,{...o,signal:cancelled.signal,loadBundle:async a=>{const v=await f.loadBundle(a);cancelled.abort();return v;}}),{name:'AbortError'});
+ const legacy=buildPackedHistoricStrokePreview(f.index,{...f.args,outerGzip:false});assert(Object.values(legacy.assets).every(a=>a.bundle.encoding==='identity'));assert.deepEqual(await preparePackedStrokePlan(legacy,frame,w,o),base);
+});
+
+test('decoded transport partitions by both extents, preserves original receipts, and keeps non-saving/oversized identity groups',()=>{
+ const cap=2*1024*1024,stored=new Map(),emitted=new Map(),members=[];
+ function add(raw){const packed=gzipSync(raw,{level:6,mtime:0}),id=sha(packed),a={sha256:id,decodedSha256:sha(raw),encoding:'gzip',url:'member-'+id,compressedBytes:packed.length,decodedBytes:raw.length};stored.set(id,packed);members.push({x:0,y:0,asset:a,coarseAsset:a});}
+ add(Buffer.alloc(cap/2,1));add(Buffer.alloc(cap/2,2));add(Buffer.alloc(cap/2,3));add(Buffer.alloc(cap+1,4));
+ const rows=bundleVectorCoarseChunks(members,stored,(u,b)=>emitted.set(u,b),{decodedBundle:()=>true,maxDecodedBundleBytes:cap});
+ assert.equal(rows[0].coarseAsset.bundle.sha256,rows[1].coarseAsset.bundle.sha256);
+ assert.equal(rows[0].coarseAsset.bundle.memberEncoding,'decoded');
+ assert.notEqual(rows[1].coarseAsset.bundle.sha256,rows[2].coarseAsset.bundle.sha256);
+ assert.equal(rows[2].coarseAsset.bundle.encoding,'identity');assert.equal(rows[3].coarseAsset.bundle.encoding,'identity');
+ for(const {coarseAsset:a}of rows){
+  const b=a.bundle;assert(b.compressedBytes<=cap&&b.decodedBytes<=cap);
+  const transport=emitted.get(b.url);assert.equal(sha(transport),b.sha256);
+  const raw=b.memberEncoding==='decoded'?gunzipSync(transport).subarray(a.bundleOffset,a.bundleOffset+a.decodedBytes):gunzipSync(transport.subarray(a.bundleOffset,a.bundleOffset+a.compressedBytes));
+  assert.equal(sha(raw),a.decodedSha256);assert.equal(sha(gzipSync(raw,{level:6,mtime:0})),a.sha256);
+ }
 });
