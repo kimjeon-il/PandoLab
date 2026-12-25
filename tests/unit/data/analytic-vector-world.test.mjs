@@ -511,3 +511,10 @@ test('historical physical plan cache does not invalidate for a palette-only fram
  const two=structuredClone(manifest);two.frames=[{from,to:'1924-06-30',geometry:{land:'a'}},{from:mid,to,geometry:{land:'b'}}];two.geometry.b={...two.geometry.a,bands:[local,{...remote,chunks:[{sha256:'e'.repeat(64)}]}]};
  assert.equal(key(two),key(manifest));two.geometry.b.bands=[{...local,chunks:[{sha256:'f'.repeat(64)}]},remote];assert.notEqual(key(two),key(manifest));
 });
+
+test('spatial epoch planner only evaluates roots affected by a certified face or geometry change',async()=>{
+ const {planHistoricVectorRoleEpochsSpatial}=await import('../../../scripts/lib/globe-analytic-role-spatial-epochs.mjs'),from='1924-01-01',mid='1924-07-01',to='1924-12-31',other={...address,x:55};
+ const source={closedPlanarVerified:true,segments:[{arcId:1,left:10,right:0,points:[[.1,0],[1,1]]},{arcId:2,left:20,right:0,points:[[41,0],[42,1]]}],arcEditions:new Map([[1,{variants:[]}],[2,{variants:[]}]]),ownerHistories:new Map([[10,[{from,to,ids:['A']}]], [20,[{from,to:'1924-06-30',ids:['B']}] ]])};
+ const evaluated=[];const plan=planHistoricVectorRoleEpochsSpatial({source,compiler:{vectorEpochFingerprint(day,a){evaluated.push([day,a.x]);return{structuralKey:a.x===address.x?'a':day===from?'b':'c'};}},addresses:[address,other],from,to});
+ assert.deepEqual(evaluated,[[from,address.x],[from,other.x],[mid,other.x]]);assert.deepEqual(plan.roots.map(r=>r.epochs.length),[1,2]);
+});

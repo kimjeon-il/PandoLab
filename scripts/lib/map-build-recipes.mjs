@@ -55,7 +55,7 @@ export function createMapRecordRecipe(readSourceBytes,{calculation,zlib=process.
   declare(['analytic-vector-band'],[lib('globe-analytic-vector-world'),lib('globe-analytic-vector-band-worker')],{compression:true});
   declare(['historical-vector-role-v1','historical-vector-role-content-v1'],[lib('globe-analytic-vector-world')],{compression:true});
   declare(['historical-role-coarse-v1','historical-role-coarse-content-v1'],[lib('globe-analytic-role-coarse-cache')],{compression:true});
-  declare(['historical-role-plan-v1'],[lib('globe-analytic-role-plan-cache'),lib('globe-analytic-role-epochs'),lib('globe-analytic-vector-world')],{compression:true});
+  declare(['historical-role-plan-v1'],[lib('globe-analytic-role-plan-cache'),lib('globe-analytic-role-spatial-epochs'),lib('globe-analytic-vector-world')],{compression:true});
   declare(['analytic-display-atlas'],[lib('globe-analytic-display-atlas')],{compression:true});
   declare(['analytic-detail-atlas'],[lib('globe-analytic-detail-atlas')],{compression:true});
   declare(['analytic-physical-manifest','analytic-physical-chunk'],[lib('globe-analytic-build'),lib('globe-analytic-physical-band'),lib('globe-analytic-physical')],{native:true,compression:true});

@@ -10,7 +10,8 @@ import {buildHistoricRoleProgramIndex,planHistoricVectorRoleEpochs}from'./globe-
 import {bundleHistoricRolePrograms}from'./globe-analytic-vector-transport.mjs';
 import {HISTORIC_ROLE_COARSE_TOLERANCE}from'../../src/rendering/analytic-vector-role-lod.js';
 import {displayAtlasDateRange}from'../../src/rendering/analytic-display-atlas.js';
-import {planHistoricVectorRoleEpochsMemoized,planHistoricPhysicalVectorRoleEpochs}from'./globe-analytic-role-epochs.mjs';
+import {planHistoricPhysicalVectorRoleEpochs}from'./globe-analytic-role-epochs.mjs';
+import {planHistoricVectorRoleEpochsSpatial}from'./globe-analytic-role-spatial-epochs.mjs';
 import {historicTerritoryPlanKey,historicPhysicalPlanKey,getHistoricRolePlan}from'./globe-analytic-role-plan-cache.mjs';
 import {historicCoarseRoleAsset}from'./globe-analytic-role-coarse-cache.mjs';
 import {mkdtempSync,readFileSync,writeFileSync,unlinkSync,rmSync}from'node:fs';
@@ -64,7 +65,7 @@ export async function buildHistoricRoleWorldPreview({archive,physical,readGenera
    const addresses=Array.from({length:VECTOR_ROOT_COLS},(_,x)=>({depth:-4,x,y})),compilers={};
    const territoryCompiler=()=>compilers.territory??=createCanonicalTileCompiler(territory,options);
    const territoryKey=historicTerritoryPlanKey({scope:territory,hierarchy,addresses,from,to,compilerDigest});
-   const planned={territory:await getHistoricRolePlan({reuse,key:territoryKey,addresses,from,to,compute:()=>(single?planHistoricVectorRoleEpochs:planHistoricVectorRoleEpochsMemoized)({source:territory,compiler:territoryCompiler(),addresses,from,to})})};
+   const planned={territory:await getHistoricRolePlan({reuse,key:territoryKey,addresses,from,to,compute:()=>(single?planHistoricVectorRoleEpochs:planHistoricVectorRoleEpochsSpatial)({source:territory,compiler:territoryCompiler(),addresses,from,to})})};
    for(const role of roles.slice(1)){
     const key=historicPhysicalPlanKey({manifest:pmanifest,role,addresses,from,to,compilerDigest});
     planned[role]=await getHistoricRolePlan({reuse,key,addresses,from,to,compute:async()=>{
