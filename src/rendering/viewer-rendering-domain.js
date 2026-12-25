@@ -57,6 +57,10 @@ export function createViewerRenderingDomain(options) {
     }
     try {
       const started=globalThis.performance.now();
+      // Never prepare a new view while the previous GPU publication is
+      // still in flight. Coalesce pointer input at its owner, and keep just
+      // one retry wake; don't build labels, palettes or old poses behind it.
+      if(renderer.canBeginNavigationFrame?.()===false){stats.gpuBusyDeferrals=(stats.gpuBusyDeferrals??0)+1;invalidate('gpu-frame-pacing');return;}
       measure('viewer.input',()=>{renderer.flushInput?.();renderer.prepareNavigationFrame?.();});
       const runtime=renderer.getRuntimeState(),moving=runtime.moving===true;
       const frame=measure('viewer.prepare-view',()=>prepareView({frameId:++frameId}));

@@ -7,8 +7,8 @@ export const VECTOR_WORLD_FRAGMENT=`
 precision highp float;
 precision highp int;
 precision highp sampler2D;
-uniform sampler2D vectorTable,atlasPalette,ownerMeta,ownerRoles,physicalMeta;
-uniform vec2 vectorSize,paletteSize,ownerSize,physicalSize,dictCounts;
+uniform sampler2D vectorTable,rootTable,atlasPalette,ownerMeta,ownerRoles,physicalMeta;
+uniform vec2 vectorSize,rootSize,paletteSize,ownerSize,physicalSize,dictCounts;
 uniform vec2 viewportSize,rasterSize,screenCenter,centerRoot,centerFraction;
 uniform vec3 eye,right,up,forward,localEye,localRight,localUp,localForward,background;
 uniform float focal,dpr,nearView,centerLat,eyeC,bordersEnabled,fastMotion;
@@ -22,9 +22,10 @@ vec4 vecRow(int i){
  int width=int(vectorSize.x);
  return texture2D(vectorTable,(vec2(float(i%width),float(i/width))+0.5)/vectorSize);
 }
+vec4 rootRow(int i){int width=int(rootSize.x);return texture2D(rootTable,(vec2(float(i%width),float(i/width))+0.5)/rootSize);}
 vec2 queryProgramEdges(int root,vec2 p,out vec4 leftEdge,out vec4 rightEdge,out float seam,out vec2 span){
  leftEdge=rightEdge=vec4(0.0);seam=min(min(p.x,1.0-p.x),min(p.y,1.0-p.y));span=vec2(0.0);
- if(root<0)return vec2(0.0,seam);
+ if(root<0)return vec2(root<-1?float(-root-2):0.0,seam);
  vec4 n=vecRow(root);float scale=1.0;
  int depth=0;while(n.x==1.0&&depth<maxVectorSteps){
   depth++;
@@ -52,7 +53,7 @@ vec2 queryProgramEdges(int root,vec2 p,out vec4 leftEdge,out vec4 rightEdge,out 
  return vec2(curr.z,max(0.0,margin)*scale);
 }
 vec2 queryProgramMargin(int root,vec2 p){
- if(root<0)return vec2(0.0,min(min(p.x,1.0-p.x),min(p.y,1.0-p.y)));
+ if(root<0)return vec2(root<-1?float(-root-2):0.0,min(min(p.x,1.0-p.x),min(p.y,1.0-p.y)));
  vec4 n=vecRow(root);float scale=1.0;
  int depth=0;while(n.x==1.0&&depth<maxVectorSteps){
   depth++;
@@ -77,7 +78,7 @@ vec2 queryProgramMargin(int root,vec2 p){
 }
 // Hot-path owner lookup: no adjacent segment/clearance texture reads.
 int queryProgram(int root,vec2 p){
- if(root<0)return 0;
+ if(root<0)return root<-1?-root-2:0;
  vec4 n=vecRow(root);int depth=0;
  while(n.x==1.0&&depth<maxVectorSteps){depth++;ivec2 c=ivec2(greaterThanEqual(p,vec2(.5)));p=2.0*p-vec2(c);n=vecRow(int(vecRow(int(n.y))[c.x+2*c.y]));}
  if(n.x==0.0)return int(n.y);
@@ -114,13 +115,13 @@ vec4 geographicRoot(vec2 css){
 }
 vec4 vectorSample(vec4 p,int layers,out vec4 margins){
  margins=vec4(0.0);if(p.x<0.0)return vec4(-1.0);
- vec4 r=vecRow(int(p.y)*90+int(p.x));if(r.x<0.0)return vec4(-1.0);
+ vec4 r=rootRow(int(p.y)*90+int(p.x));if(r.x==-1.0)return vec4(-1.0);
  vec4 ids=vec4(0.0);int k=0;while(k<layers){
   vec2 q=queryProgramMargin(int(r[k]),p.zw);ids[k]=q.x;margins[k]=q.y;k++;
  }
  return ids;
 }
-vec4 vectorLook(vec2 css,bool onlyOwner){vec4 p=geographicRoot(css);if(p.x<0.0)return vec4(-1.0);vec4 roots=vecRow(int(p.y)*90+int(p.x));if(roots.x<0.0)return vec4(-1.0);vec4 ids=vec4(0.0);int layers=onlyOwner?1:vectorLayers;for(int k=0;k<4;k++){if(k>=layers)break;ids[k]=float(queryProgram(int(roots[k]),p.zw));}return ids;}
+vec4 vectorLook(vec2 css,bool onlyOwner){vec4 p=geographicRoot(css);if(p.x<0.0)return vec4(-1.0);vec4 roots=rootRow(int(p.y)*90+int(p.x));if(roots.x==-1.0)return vec4(-1.0);vec4 ids=vec4(0.0);int layers=onlyOwner?1:vectorLayers;for(int k=0;k<4;k++){if(k>=layers)break;ids[k]=float(queryProgram(int(roots[k]),p.zw));}return ids;}
 vec4 paletteAt(float i){return texture2D(atlasPalette,(vec2(mod(i,paletteSize.x),floor(i/paletteSize.x))+0.5)/paletteSize);}
 vec3 paint(vec4 key,vec2 css){
  if(key.x<0.0)return background;
@@ -178,7 +179,7 @@ vec4 exactEdgeInk(int layer,float slot,vec4 edge,vec2 span,vec2 dx,vec2 dy,vec2 
  float width;vec4 q=layerPair(layer,slot,edge.z,abs(grad.x)>=abs(grad.y)?css.y:css.x,width);
  return distanceInk(q,width,length(foot)/dpr);
 }
-float layerLook(vec2 css,int layer){vec4 p=geographicRoot(css);if(p.x<0.0)return -1.0;vec4 r=vecRow(int(p.y)*90+int(p.x));if(r.x<0.0)return -1.0;return float(queryProgram(int(r[layer]),p.zw));}
+float layerLook(vec2 css,int layer){vec4 p=geographicRoot(css);if(p.x<0.0)return -1.0;vec4 r=rootRow(int(p.y)*90+int(p.x));if(r.x==-1.0)return -1.0;return float(queryProgram(int(r[layer]),p.zw));}
 // Horizontal edges and hierarchy/root/slab junctions need neighboring
 // programs. Restrict this bounded fallback to pixels near those seams.
 // Find the real transition along each axis, then combine perpendicular
@@ -227,7 +228,7 @@ void main(){
  float r=max(max(borderWidth.x,borderWidth.y),hydroWidth);for(int j=1;j<7;j++)r=max(r,selectedWidth[j]);r=r*.5+0.5/dpr;
  float budget=footprint*max(1.0,r*dpr);
  if(center.x>=0.0&&ids.x>=0.0&&(!safe||coverage<=budget)){
-  vec4 ink=vec4(0.0),roots=vecRow(int(center.y)*90+int(center.x));float seamBudget=max(length(dx),length(dy))*r*dpr*1.76776695;
+  vec4 ink=vec4(0.0),roots=rootRow(int(center.y)*90+int(center.x));float seamBudget=max(length(dx),length(dy))*r*dpr*1.76776695;
   for(int layer=0;layer<4;layer++){
    if(layer>=vectorLayers||(layer==1&&bordersEnabled<.5)||(layer>=2&&hydroBorder.a<=0.0)||safe&&margins[layer]>budget)continue;
    // A higher visible water layer covers the lower water edge.

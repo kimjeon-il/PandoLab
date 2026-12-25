@@ -331,3 +331,9 @@ test('ordinary notification uses the user-facing summary without internal error 
   assert.equal(details.hidden,true);assert.doesNotMatch(strong.textContent,/PL-PRIVATE-TEST/);
  }finally{notifications.dispose();}
 });
+
+test('busy GPU coalesces gestures before any new view or map preparation',()=>{
+ const previous=globalThis.requestAnimationFrame,queue=[],calls=[];globalThis.requestAnimationFrame=fn=>{queue.push(fn);return queue.length;};
+ let ready=false;const domain=createViewerRenderingDomain({mapRenderer:{loaded:true,getRuntimeState:()=>({mapReady:true,moving:true,webglContextLost:false}),canBeginNavigationFrame:()=>ready,flushInput:()=>calls.push('input'),prepareNavigationFrame:()=>calls.push('navigation'),setSelection(){},renderFrame:()=>{calls.push('render');return{succeeded:true}},canPresentVisualFrame:()=>true,commitVisualFrame:()=>{calls.push('commit');return true},failMapPreparation:e=>assert.fail(e),reportAncillaryError:e=>assert.fail(e)},selectionDomain:{snapshot:()=>({})},prepareView:()=>{calls.push('view');return{frameId:1}},labelResources:{preparePlaces:()=>Promise.resolve(false),beginPlaceInteraction(){},disposePlaces(){}}});
+ try{domain.invalidateView('drag');queue.shift()();assert.deepEqual(calls,[]);assert.equal(queue.length,1);domain.invalidateView('latest-drag');queue.shift()();assert.deepEqual(calls,[]);ready=true;queue.shift()();assert.deepEqual(calls,['input','navigation','view','render','commit']);}finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
+});
