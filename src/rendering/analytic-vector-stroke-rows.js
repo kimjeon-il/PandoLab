@@ -137,32 +137,49 @@ export function compactVectorStrokeChunk(rows,{toleranceRoot=0,maxSpanRoot=.25}=
 // Each packed render-only instance has two Cartesian unit endpoints and
 // its raw adjacent slot pair/role. Grouping is geographical, not temporal;
 // a camera change selects existing cells, never recomputes vertices.
-export function buildVectorStrokeGpuCells(world,{toleranceRoot=.0025,maxSpanRoot=.25,cellRoots=8,maxBytes=24*1024*1024}={}){
- if(!Number.isInteger(cellRoots)||cellRoots<1||!Number.isFinite(maxBytes)||maxBytes<=0)throw Error('Invalid GPU stroke budget');
- const groups=new Map(),rad=Math.PI/180,rootLongitude=360/world.rootCols,rootLatitude=180/world.rootRows;
- let total=0;const xyz=(x,y)=>{const l=(x*rootLongitude-180)*rad,p=(y*rootLatitude-90)*rad,c=Math.cos(p);return [c*Math.cos(l),c*Math.sin(l),Math.sin(p)];};
- const boundPad=Math.max(1e-6,(maxSpanRoot*Math.max(rootLongitude,rootLatitude)*rad)**2);
- const {counts}=visitVectorStrokeChunks(world,(root,source)=>{
-  const compact=compactVectorStrokeChunk(source,{toleranceRoot,maxSpanRoot});
-  if(!compact.length)return;
-  const count=compact.length/8,bytes=count*9*4;total+=bytes;if(total>maxBytes)throw Error('GPU vector stroke budget exceeded');
-  const x=root%world.rootCols,y=Math.floor(root/world.rootCols),key=Math.floor(x/cellRoots)+':'+Math.floor(y/cellRoots);
-  let g=groups.get(key);if(!g){g={chunks:[],size:0,bounds:[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity]};groups.set(key,g);}
-  const packed=new Float32Array(count*9);
-  for(let j=0,i=0;j<compact.length;j+=8,i+=9){
-   const a=xyz(compact[j],compact[j+1]),b=xyz(compact[j+2],compact[j+3]);
-   for(let k=0;k<3;k++){packed[i+k]=a[k];packed[i+3+k]=b[k];g.bounds[k]=Math.min(g.bounds[k],a[k]-boundPad,b[k]-boundPad);g.bounds[k+3]=Math.max(g.bounds[k+3],a[k]+boundPad,b[k]+boundPad);}
-   packed[i+6]=compact[j+4];packed[i+7]=compact[j+5];packed[i+8]=compact[j+6];
-  }
-  g.chunks.push(packed);g.size+=packed.length;
+export function buildVectorStrokeGpuLods(world,options,{maxTotalBytes=64*1024*1024}={}){
+ if(!Array.isArray(options)||!options.length||!(maxTotalBytes>0))throw Error('Invalid GPU stroke levels');
+ const rad=Math.PI/180,rootLongitude=360/world.rootCols,rootLatitude=180/world.rootRows;
+ const xyz=(x,y)=>{const l=(x*rootLongitude-180)*rad,p=(y*rootLatitude-90)*rad,c=Math.cos(p);return [c*Math.cos(l),c*Math.sin(l),Math.sin(p)];};
+ const states=options.map(({toleranceRoot=.0025,maxSpanRoot=.25,cellRoots=8,maxBytes=24*1024*1024})=>{
+  if(!Number.isInteger(cellRoots)||cellRoots<1||!Number.isFinite(maxBytes)||maxBytes<=0)throw Error('Invalid GPU stroke budget');
+  return {groups:new Map(),total:0,toleranceRoot,maxSpanRoot,cellRoots,maxBytes,boundPad:Math.max(1e-6,(maxSpanRoot*Math.max(rootLongitude,rootLatitude)*rad)**2),dropped:false};
  });
- const cells=[];for(const [key,g] of groups){const rows=new Float32Array(g.size);let at=0;for(const part of g.chunks){rows.set(part,at);at+=part.length;}cells.push({key,rows,bounds:g.bounds});}
- return {cells,counts,bytes:total,segments:total/36,toleranceRoot,maxSpanRoot};
+ let allocated=0;
+ function drop(state){allocated-=state.total;state.total=0;state.groups.clear();state.dropped=true;}
+ const {counts}=visitVectorStrokeChunks(world,(root,source)=>{
+  for(let index=0;index<states.length;index++){
+   const state=states[index];if(state.dropped)continue;
+   const {toleranceRoot,maxSpanRoot,cellRoots,maxBytes,boundPad,groups}=state;
+   const compact=compactVectorStrokeChunk(source,{toleranceRoot,maxSpanRoot});if(!compact.length)continue;
+   const count=compact.length/8,bytes=count*36;
+   if(index===0&&allocated+bytes>maxTotalBytes)for(const finer of states.slice(1).reverse())if(!finer.dropped&&allocated+bytes>maxTotalBytes)drop(finer);
+   if(state.total+bytes>maxBytes||allocated+bytes>maxTotalBytes){if(index===0)throw Error('GPU vector stroke budget exceeded');drop(state);continue;}
+   state.total+=bytes;allocated+=bytes;
+   const x=root%world.rootCols,y=Math.floor(root/world.rootCols),key=Math.floor(x/cellRoots)+':'+Math.floor(y/cellRoots);
+   let g=groups.get(key);if(!g){g={chunks:[],size:0,bounds:[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity]};groups.set(key,g);}
+   const packed=new Float32Array(count*9);
+   for(let j=0,i=0;j<compact.length;j+=8,i+=9){
+    const a=xyz(compact[j],compact[j+1]),b=xyz(compact[j+2],compact[j+3]);
+    for(let k=0;k<3;k++){packed[i+k]=a[k];packed[i+3+k]=b[k];g.bounds[k]=Math.min(g.bounds[k],a[k]-boundPad,b[k]-boundPad);g.bounds[k+3]=Math.max(g.bounds[k+3],a[k]+boundPad,b[k]+boundPad);}
+    packed[i+6]=compact[j+4];packed[i+7]=compact[j+5];packed[i+8]=compact[j+6];
+   }
+   g.chunks.push(packed);g.size+=packed.length;
+  }
+ });
+ const lods=states.filter(s=>!s.dropped).map(s=>{
+  const cells=[];for(const [key,g] of s.groups){const rows=new Float32Array(g.size);let at=0;for(const part of g.chunks){rows.set(part,at);at+=part.length;}cells.push({key,rows,bounds:g.bounds});}
+  return {cells,counts,bytes:s.total,segments:s.total/36,toleranceRoot:s.toleranceRoot,maxSpanRoot:s.maxSpanRoot};
+ });
+ return {lods,counts,bytes:allocated};
+}
+export function buildVectorStrokeGpuCells(world,options={}){
+ return buildVectorStrokeGpuLods(world,[options],{maxTotalBytes:options.maxBytes??24*1024*1024}).lods[0];
 }
 // Resolve only semantic visibility and channel when ownership/physical paint
 // actually changes. The source endpoints stay cached; camera movement never
 // runs this routine. Width/alpha remain GPU uniforms.
-export function filterVectorStrokeCells(source,owner,physical){
+export function filterVectorStrokeCells(source,owner,physical,roles=null,enabledRoles=0){
  if(!(owner instanceof Uint8Array)||!(physical instanceof Uint8Array))throw Error('Missing stroke style identities');
  function channel(a,b,role){
   if(a===b||a<0||b<0)return -1;
@@ -170,7 +187,9 @@ export function filterVectorStrokeCells(source,owner,physical){
   if(role===0){
    if(l+3>=owner.length||r+3>=owner.length)throw Error('Stroke owner slot outside palette');
    if(owner[l]===owner[r]&&owner[l+1]===owner[r+1])return -1;
-   return (owner[l+2]!==0||owner[l+3]!==0)&&owner[l+2]===owner[r+2]&&owner[l+3]===owner[r+3]?1:0;
+   const internal=(owner[l+2]!==0||owner[l+3]!==0)&&owner[l+2]===owner[r+2]&&owner[l+3]===owner[r+3];
+   const selected=roles?Math.max(roles[l],roles[r],internal?0:Math.max(roles[l+1],roles[r+1])):0;
+   return selected>0&&selected<7&&(enabledRoles&(1<<selected))?4+selected:internal?1:0;
   }
   if(role===1)return (a>0)===(b>0)?-1:0;
   if(l+1>=physical.length||r+1>=physical.length)throw Error('Stroke physical slot outside palette');

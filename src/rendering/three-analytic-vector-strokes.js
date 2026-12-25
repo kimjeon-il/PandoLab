@@ -10,19 +10,23 @@ uniform vec3 eye,right,up,forward;
 uniform vec2 viewportSize,screenCenter,borderWidth;
 uniform float focal,dpr,bordersEnabled,hydroWidth;
 uniform int vectorLayers;
-uniform vec4 normalBorder,internalBorder,hydroBorder;
+uniform vec4 normalBorder,internalBorder,hydroBorder,selectedBorder[7];
+uniform float selectedWidth[7];
 varying vec2 strokePoint;
 varying float strokeLength,strokeRadius,strokeAlpha,strokeRole,strokeVertical;
 void main(){
  gl_Position=vec4(2.,2.,0.,1.);strokePoint=vec2(0.);strokeLength=strokeRadius=strokeAlpha=strokeRole=strokeVertical=0.;
  int role=int(sourcePair.x);
- if(role>=vectorLayers)return;
+ if(role<4&&role>=vectorLayers)return;
  if(role==0){
   if(bordersEnabled<.5)return;strokeRadius=borderWidth.x*.5;strokeAlpha=normalBorder.a;strokeRole=0.;
  }else if(role==1){
   if(bordersEnabled<.5)return;strokeRadius=borderWidth.y*.5;strokeAlpha=internalBorder.a;strokeRole=1.;
- }else{
+ }else if(role<4){
   strokeRadius=hydroWidth*.5;strokeAlpha=hydroBorder.a;strokeRole=float(role);
+ }else{
+  int selected=role-4;if(selected<1||selected>=7)return;
+  strokeRadius=selectedWidth[selected]*.5;strokeAlpha=selectedBorder[selected].a;strokeRole=float(role);
  }
  if(strokeRadius<=0.||strokeAlpha<=0.)return;
  float fa=dot(startPoint,eye)-1.,fb=dot(endPoint,eye)-1.;
@@ -50,7 +54,7 @@ void main(){
  float aa=.5/dpr,alpha=strokeAlpha*(1.-smoothstep(max(0.,strokeRadius-aa),strokeRadius+aa,d));
  if(strokeRole>.5&&strokeRole<1.5){float along=strokeVertical>.5?viewportSize.y-gl_FragCoord.y/dpr:gl_FragCoord.x/dpr;if(mod(along,5.)>=3.)alpha=0.;}
  gl_FragColor=vec4(0.);
- if(strokeRole<.5)gl_FragColor.r=alpha;else if(strokeRole<1.5)gl_FragColor.g=alpha;else if(strokeRole<2.5)gl_FragColor.b=alpha;else gl_FragColor.a=alpha;
+ if(strokeRole<1.5)gl_FragColor.r=alpha;else if(strokeRole<2.5)gl_FragColor.g=alpha;else if(strokeRole<3.5)gl_FragColor.b=alpha;else gl_FragColor.a=alpha;
 }
 `;
 // The slot-pair buffer is uploaded just once per admitted vector plan. The
@@ -58,13 +62,13 @@ void main(){
 export function createVectorStrokeGpuPlan(THREE,source,uniforms){
  const scene=new THREE.Scene(),material=new THREE.ShaderMaterial({uniforms,vertexShader:VECTOR_STROKE_VERTEX,fragmentShader:VECTOR_STROKE_FRAGMENT,
   depthTest:false,depthWrite:false,toneMapped:false,transparent:true,blending:THREE.CustomBlending,blendEquation:THREE.MaxEquation,blendSrc:THREE.OneFactor,blendDst:THREE.OneFactor,blendEquationAlpha:THREE.MaxEquation,blendSrcAlpha:THREE.OneFactor,blendDstAlpha:THREE.OneFactor});
- let cells=[],disposed=false,priorOwner=null,priorPhysical=null,activeBytes=0,activeBuffers=new Set();
+ let cells=[],disposed=false,priorOwner=null,priorPhysical=null,priorRoles=null,priorEnabled=-1,activeBytes=0,activeBuffers=new Set();
  const rawBuffers=new Set(source.cells.map(c=>c.rows.buffer));
  const quadPosition=new THREE.BufferAttribute(Float32Array.of(0,-1,0,1,-1,0,0,1,0,1,1,0),3),quadIndex=new THREE.BufferAttribute(Uint16Array.of(0,1,2,2,1,3),1);
  function clear(){for(const cell of cells){scene.remove(cell.mesh);cell.geometry.dispose();}cells=[];}
- function setVisibility(owner,physical){
-  if(priorOwner===owner&&priorPhysical===physical)return false;
-  const visible=filterVectorStrokeCells(source,owner,physical);clear();priorOwner=owner;priorPhysical=physical;activeBytes=visible.bytes;activeBuffers=new Set(visible.cells.map(c=>c.rows.buffer));
+ function setVisibility(owner,physical,roles=null,enabled=0){
+  if(priorOwner===owner&&priorPhysical===physical&&priorRoles===roles&&priorEnabled===enabled)return false;
+  const visible=filterVectorStrokeCells(source,owner,physical,roles,enabled);clear();priorOwner=owner;priorPhysical=physical;priorRoles=roles;priorEnabled=enabled;activeBytes=visible.bytes;activeBuffers=new Set(visible.cells.map(c=>c.rows.buffer));
   for(const cell of visible.cells){
    const geometry=new THREE.InstancedBufferGeometry(),buffer=new THREE.InstancedInterleavedBuffer(cell.rows,9,1);
    geometry.setAttribute('position',quadPosition);geometry.setIndex(quadIndex);

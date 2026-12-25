@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {extractVectorStrokeRows,visitVectorStrokeChunks,compactVectorStrokeChunk,buildVectorStrokeGpuCells,filterVectorStrokeCells} from '../../../src/rendering/analytic-vector-stroke-rows.js';
+import {extractVectorStrokeRows,visitVectorStrokeChunks,compactVectorStrokeChunk,buildVectorStrokeGpuCells,buildVectorStrokeGpuLods,filterVectorStrokeCells} from '../../../src/rendering/analytic-vector-stroke-rows.js';
 const empty=[-1,-1,-1,-1];
 function world(rootRows,programs){return{rootCols:90,rootRows:45,rootCount:4050,rows:Float32Array.from([...Array.from({length:4050},(_,i)=>rootRows[i]??empty).flat(),...programs.flat()])};}
 test('vector stroke extraction emits the shared boundary exactly once and never draws a missing root edge',()=>{
@@ -70,4 +70,21 @@ test('visible stroke packing removes only semantically identical source boundari
  const physical=Uint8Array.from([0,0,0,0,1,0,0,0,1,0,0,0,2,0,0,0,0,0,0,0]),before=rows.slice();
  const result=filterVectorStrokeCells({cells:[{key:'test',rows,bounds:[0,0,0,1,1,1]}]},owner,physical);
  assert.equal(result.segments,4);assert.equal(result.bytes,4*36);assert.deepEqual([...result.cells[0].rows].filter((_,i)=>i%9===6),[1,0,0,3]);assert.deepEqual(rows,before);
+});
+
+test('selected stroke roles preserve the exact normal/internal precedence without camera-dependent repacking',()=>{
+ const row=(a,b)=>[1,0,0,0,1,0,a,b,0],rows=Float32Array.from([...row(1,2),...row(1,3),...row(2,3)]);
+ const owner=Uint8Array.from([0,0,0,0,1,0,9,0,2,0,9,0,3,0,8,0]),physical=new Uint8Array(owner.length);
+ const roles=Uint8Array.from([0,0,0,0,0,6,0,0,3,0,0,0,0,0,0,0]);
+ const src={cells:[{key:'selected',rows,bounds:[0,0,0,1,1,1]}]};
+ const active=filterVectorStrokeCells(src,owner,physical,roles,(1<<3)|(1<<6));
+ assert.deepEqual([...active.cells[0].rows].filter((_,i)=>i%9===6),[7,10,7]);
+ const hidden=filterVectorStrokeCells(src,owner,physical,roles,0);
+ assert.deepEqual([...hidden.cells[0].rows].filter((_,i)=>i%9===6),[1,0,0]);
+});
+
+test('coarse and closer stroke levels share one source scan and remain independently reusable',()=>{
+ const w=world({0:[4050,-1,-1,-1],1:[4051,-1,-1,-1]},[[0,5,0,0],[0,7,0,0]]);
+ const result=buildVectorStrokeGpuLods(w,[{toleranceRoot:.003,maxSpanRoot:.25},{toleranceRoot:.0017,maxSpanRoot:.2}]);
+ assert.deepEqual(result.counts,[1,0,0,0]);assert.equal(result.lods.length,2);assert.equal(result.lods[0].segments,4);assert.equal(result.lods[1].segments,5);assert.equal(result.bytes,9*36);
 });

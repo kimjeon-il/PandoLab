@@ -10,7 +10,7 @@ precision highp sampler2D;
 uniform sampler2D vectorTable,rootTable,certifiedSlots,atlasPalette,ownerMeta,ownerRoles,physicalMeta,vectorStrokeMask;
 uniform vec2 vectorSize,rootSize,certificateSize,paletteSize,ownerSize,physicalSize,dictCounts;
 uniform vec2 viewportSize,rasterSize,screenCenter,centerRoot,centerFraction;
-uniform vec3 eye,right,up,forward,localEye,localRight,localUp,localForward,background;
+uniform vec3 eye,right,up,forward,localEye,localRight,localUp,localForward,background,vectorSelectedColor;
 uniform float focal,dpr,nearView,centerLat,eyeC,bordersEnabled,fastMotion,certificateScale,vectorStrokesReady;
 uniform int maxVectorSteps,vectorLayers,aaSamples,borderAxes,rootSlotStride,vectorRowMask,vectorRowShift,rootRowMask,rootRowShift;
 uniform vec4 normalBorder,internalBorder,hydroBorder,selectedBorder[7];
@@ -246,10 +246,10 @@ void main(){
   // Full-resolution source-vector line coverage. No repeated seam
   // search exists in this separately compiled interactive program.
   vec4 mask=texture2D(vectorStrokeMask,vec2(uvAtlas.x,1.-uvAtlas.y)),ink=vec4(0.);
+  ink=stronger(ink,vec4(vectorSelectedColor,mask.a));
   ink=stronger(ink,vec4(normalBorder.rgb,mask.r));
-  ink=stronger(ink,vec4(internalBorder.rgb,mask.g));
-  if(paletteAt(dictCounts.x*2.0+dictCounts.y+ids.w).a<=.5)ink=stronger(ink,vec4(hydroBorder.rgb,mask.b));
-  ink=stronger(ink,vec4(hydroBorder.rgb,mask.a));
+  if(paletteAt(dictCounts.x*2.0+dictCounts.y+ids.w).a<=.5)ink=stronger(ink,vec4(hydroBorder.rgb,mask.g));
+  ink=stronger(ink,vec4(hydroBorder.rgb,mask.b));
   color=mix(color,ink.rgb,ink.a);
  }
  #else

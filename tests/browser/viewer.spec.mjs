@@ -2130,6 +2130,7 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   await checkHeld(()=>expect.poll(async()=>{dragFinished=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().surface.gpuCadence);return !dragFinished.pending;},{timeout:12000,message:'Final touch-drag frame must actually finish on the GPU'}).toBe(true));
   console.log('[analytic-mobile-real-drag]',JSON.stringify({...drag,dragFinished,dispatchAndSettleMs:Math.round(performance.now()-dragStarted)}));
   expect(drag.events.events).toBeGreaterThan(0);expect(drag.gpu.vectorUploads).toBe(beforeDrag.gpu.vectorUploads);expect(drag.gpu.paletteUploads).toBe(beforeDrag.gpu.paletteUploads);expect(dragFinished.submitted-dragFinished.completed).toBe(0);
+  expect((await status()).gpuAtlas.strokeLevels).toBeGreaterThanOrEqual(2);
   await beginGestureTrace();const pinchStarted=performance.now(),beforePinch=await gestureCamera();
   await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:points(24)});
   for(const span of [32,42,52]){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(span)});await page.waitForTimeout(60);}
