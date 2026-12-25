@@ -112,7 +112,7 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
   // The first coherent map is sampled at a bounded resolution and presented
   // immediately; its committed source/picking remain exact. Once visible, a
   // new render restores the full normal pixel budget without blocking startup.
-  return {sourceDigest:admitted.sourceDigest,day:admitted.day,generation,contextRevision,navigationEpoch,camera,...raster,viewportWidth:viewport.width,viewportHeight:viewport.height,dpr:viewport.dpr,safeInsets:viewport,moving,fastPaint:moving||fastPaintRequested,
+  return {sourceDigest:admitted.sourceDigest,day:admitted.day,generation,contextRevision,navigationEpoch,camera,...raster,viewportWidth:viewport.width,viewportHeight:viewport.height,dpr:viewport.dpr,safeInsets:viewport,moving,fastPaint:moving||fastPaintRequested,labelFree:!flags.names&&!flags.places,
     style:paintPort.snapshot({waterPaint:source.waterPaint(admitted,view,paint.currentPalette()),stableWaterPaint:true}),labelRevision,physicalRevision,strokeRevision};}
  function renderFrame(frame){const result=adapter?.renderFrame(frame)??{deferred:true};if(result.deferred)input.onFrameDeferred?.();return result;}
  function commitVisualFrame(frame){if(!adapter?.commitVisualFrame(frame))return false;const a=adapter.accepted();framePreserver.observe(generation,frame.frameId,{moving:input.isMoving(),pose:a.poseKey});if(!input.isMoving()){onSettledCamera(a.context.camera.view);onWorldFitChange()}if(!a.reused)input.emit?.('render');input.onFramePresented?.({caughtUp:a.context.camera===camera});return true;}

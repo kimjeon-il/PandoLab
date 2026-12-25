@@ -2317,7 +2317,7 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
     return {initial:!!viewer?.initialMapPresented(),ready:s?.mapReady,analytic:s?.analytic,month:viewer?.documentState()?.timelineCursor,revision:s?.displayedRevision??0,
       pending:s?.temporalPresentationPending,failed:s?.temporalPresentationFailed,progress:s?.historicalProgress,error:s?.errorMessage,sourceError:err&&!err.hidden?err.textContent:null,
       busy:controls?.getAttribute('aria-busy')==='true',status:{text:status?.textContent,ready:status?.dataset.ready,hidden:status?.hidden},camera:window.__PANDOLAB_MAP_HOST__?.getViewState()?.camera,
-      paged:s?.surface?.gpuAtlas?.pagedVector,strokeFailures:s?.surface?.gpuAtlas?.strokeFailures,gpuAtlas:s?.surface?.gpuAtlas,cadence:s?.surface?.gpuCadence,performance:s?.performance?.phases,acceptedCamera:canvas?.__pandoDrawCamera,acceptedRaster:s?.acceptedRaster,visible:viewer?.visibleTerritorialCount(),asset:build?.sourceCommit,data:build?.dataCommit};
+      paged:s?.surface?.gpuAtlas?.pagedVector,strokeFailures:s?.surface?.gpuAtlas?.strokeFailures,gpuAtlas:s?.surface?.gpuAtlas,colorTargetReuses:s?.surface?.colorTargetReuses,cadence:s?.surface?.gpuCadence,performance:s?.performance?.phases,acceptedCamera:canvas?.__pandoDrawCamera,acceptedRaster:s?.acceptedRaster,visible:viewer?.visibleTerritorialCount(),asset:build?.sourceCommit,data:build?.dataCommit};
   });
   try{
     await page.goto('./?debug=1&diagnose=1',{waitUntil:'domcontentloaded'});
