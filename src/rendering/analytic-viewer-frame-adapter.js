@@ -45,15 +45,31 @@ function samePaintRoleStyles(a,b){
 function copyPaintRoleStyles(rows){
  return Array.isArray(rows)?Object.freeze(rows.map(row=>row==null?row:Object.freeze({...row,...Array.isArray(row.dash)?{dash:Object.freeze([...row.dash])}:{}}))):rows;
 }
+// Map palette has a small explicit value contract. Compare every known
+// field, including label colors, the full stroke shape, and border RGB.
+// Unknown nested objects fail closed rather than becoming cache aliases.
+function samePaletteRecord(a,b,compare){if(!a||!b||typeof a!=='object'||typeof b!=='object')return false;const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&compare(a[k],b[k],k));}
+const samePaletteScalar=(a,b)=>(a===null||typeof a!=='object')&&(b===null||typeof b!=='object')&&Object.is(a,b);
+function samePaintPalette(a,b){return samePaletteRecord(a,b,(x,y,k)=>{
+ if(k==='labels')return samePaletteRecord(x,y,samePaletteScalar);
+ if(k==='strokes')return samePaletteRecord(x,y,(row,other)=>samePaintRoleStyles([row],[other]));
+ if(k==='borderGpu')return sameArray(x,y);
+ return samePaletteScalar(x,y);
+});}
+function copyPaintPalette(p){return Object.freeze({...p,
+ ...Array.isArray(p.borderGpu)?{borderGpu:Object.freeze([...p.borderGpu])}:{},
+ ...p.labels&&typeof p.labels==='object'?{labels:Object.freeze({...p.labels})}:{},
+ ...p.strokes&&typeof p.strokes==='object'?{strokes:Object.freeze(Object.fromEntries(Object.entries(p.strokes).map(([key,row])=>[key,copyPaintRoleStyles([row])[0]])))}:{}
+});}
 // The real globe paint state remains authoritative. THREE.Color's exact
 // color parser and linear/sRGB conversion reproduce old fill/highlights.
 export function createAnalyticPaintPort(THREE,{refs,readPalette}){
- const country=new Map();let palette=readPalette(),borderRoles=new Map(),roleStyles={},waterRoles=new Map(),hydroRoles=new Map(),layers={lakes:true,borders:true},revision=0,snapshotCache=null;
+ const country=new Map();let palette=copyPaintPalette(readPalette()),borderRoles=new Map(),roleStyles={},waterRoles=new Map(),hydroRoles=new Map(),layers={lakes:true,borders:true},revision=0,snapshotCache=null;
  const convert=(color,highlight,tint)=>{const c=new THREE.Color(color??palette.defaultLand);if(tint&&color)c.convertLinearToSRGB().lerp(new THREE.Color(palette.defaultLand).convertLinearToSRGB(),.25).convertSRGBToLinear();if(highlight?.alpha>0)c.lerp(new THREE.Color(highlight.color),highlight.alpha);c.convertLinearToSRGB();return [clamp(c.r*255),clamp(c.g*255),clamp(c.b*255),255]};
  const css=color=>convert(color,null,false);
  return Object.freeze({
   setCountryPaint(rows){for(const [slot,p]of rows){const id=refs[slot]?.id;if(id===undefined)fail('unknown country paint slot');country.set(id,copy({visible:p.visible===true,rgba:convert(p.color,p.highlight,true),stripeRGBA:p.stripeColor?convert(p.stripeColor,p.highlight,false):null,ownerId:p.ownerId}));}revision++;},
-  setPalette(p){palette=p;revision++},
+  setPalette(p){if(samePaintPalette(palette,p))return false;palette=copyPaintPalette(p);revision++;return true;},
   setBorderRoles(r,s){const sameRoles=samePaintRoleMap(borderRoles,r),sameStyles=samePaintRoleStyles(roleStyles,s);if(sameRoles&&sameStyles)return;if(!sameRoles)borderRoles=new Map(r);if(!sameStyles)roleStyles=copyPaintRoleStyles(s);revision++;},
   setHydroPaint(h,w,s){const sameHydro=samePaintRoleMap(hydroRoles,h),sameWater=samePaintRoleMap(waterRoles,w),sameStyles=samePaintRoleStyles(roleStyles,s);if(sameHydro&&sameWater&&sameStyles)return;if(!sameHydro)hydroRoles=new Map(h);if(!sameWater)waterRoles=new Map(w);if(!sameStyles)roleStyles=copyPaintRoleStyles(s);revision++;},
   setLayerVisibility(k,v){const visible=Boolean(v);if(layers[k]===visible)return;layers={...layers,[k]:visible};revision++;},

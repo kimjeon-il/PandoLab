@@ -131,6 +131,11 @@ test('resident vector navigation plan covers ordinary mobile globe rotation with
    assert.strictEqual(await loader.prepare(index,c),first);
    assert.equal(loads,initialLoads);
   }
+  const c=ctx(139);let culls=0;Object.defineProperty(chunks,'filter',{value(...args){culls++;return Array.prototype.filter.apply(this,args);}});
+  assert(first.covers(c));const initialCulls=culls;assert(initialCulls>0);
+  assert(first.coversGeometry(c));assert(first.covers({...c}));assert.strictEqual(await loader.prepare(index,c),first);
+  assert.equal(culls,initialCulls,'repeated admission of the identical camera must not recull the same geography');
+  first.covers({...c,viewportWidth:391});assert(culls>initialCulls,'a changed viewport must recalculate coverage');
  }finally{loader.clear();}
 });
 

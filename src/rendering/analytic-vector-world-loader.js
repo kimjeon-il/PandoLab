@@ -168,9 +168,20 @@ export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*
   // A complete world has no geometric coverage test. For uniform coarse
   // coverage only the existing scalar screen-error threshold can change.
   const certificate=complete&&uniformCoarse&&estimateVectorPlanResidentBytes(needed)+world.rootCount*64*16<=Math.min(globalPlanBudget,planBytes)?buildVectorPointCertificates(world,8):null;
+  // Frame admission, fallback admission and the final GPU validation often
+  // ask the same immutable camera for coverage. Share one cull result across
+  // those checks; a changed camera or raster/viewport still rechecks it.
+  let coverageMemo=null;
+  function localCoverage(c){
+   const k=[c.viewportWidth,c.viewportHeight,c.width,c.height,c.dpr];
+   if(coverageMemo?.camera===c.camera&&k.every((v,i)=>Object.is(v,coverageMemo.key[i])))return coverageMemo;
+   const visible=planVectorWorldChunks(index.chunks,c),geometry=complete||visible.every(t=>locations.has(t.y+':'+t.x));
+   const precision=visible.every(t=>keys.has((coarseFits(t,c)?t.coarseAsset:t.asset).sha256)||locations.get(t.y+':'+t.x)==='exact');
+   return coverageMemo={camera:c.camera,key:k,geometry,precision};
+  }
   const result={...world,certificate,index,day:index.day,range:index.range,sourceDigest:index.sourceDigest,archiveSha256:index.archiveSha256,physicalSha256:index.physicalSha256,
-   covers:context=>allExact||uniformCoarse&&coarseFits(needed[0],context)||(!uniformCoarse&&vectorWorldDisplayChunks(index,context).every(t=>keys.has(t.asset.sha256)||locations.get(t.y+':'+t.x)==='exact')),
-   coversGeometry:context=>complete||planVectorWorldChunks(index.chunks,context).every(t=>locations.has(t.y+':'+t.x))};
+   covers:context=>allExact||uniformCoarse&&coarseFits(needed[0],context)||(!uniformCoarse&&localCoverage(context).precision),
+   coversGeometry:context=>complete||localCoverage(context).geometry};
   if(!closed&&bytesOf(result)<=planBytes){setLruEntry(plans,k,result);trimLruEntries(plans,null,planBytes,bytesOf);}
   return result;
   }finally{foreground--;}

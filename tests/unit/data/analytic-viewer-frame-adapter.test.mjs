@@ -114,3 +114,14 @@ test('identical analytic role, hydro and layer dirty inputs retain one immutable
  port.setLayerVisibility('borders',false);next=snapshot();assert.notStrictEqual(next,changed);assert.equal(next.borders,false);
  port.reset();assert.notStrictEqual(snapshot(),next,'project reset invalidates snapshot');
 });
+
+test('palette equality includes nested labels, stroke shape and border bytes without aliasing caller mutation',()=>{
+ class Color{constructor(hex){const n=Number.parseInt(hex.slice(1),16);this.r=(n>>16&255)/255;this.g=(n>>8&255)/255;this.b=(n&255)/255;}convertLinearToSRGB(){return this;}convertSRGBToLinear(){return this;}lerp(){return this;}}
+ const palette={defaultLand:'#eeeeee',background:'#ffffff',ocean:'#ccddee',border:'#000000',borderGpu:[0,0,0],labels:{text:'#111111',halo:'#ffffff'},strokes:{country:{width:1,alpha:1,dash:[3,2],antiAlias:true,color:'#000000',casing:null}}};
+ const port=createAnalyticPaintPort({Color},{refs:[],readPalette:()=>palette}),water=new Map(),snap=()=>port.snapshot({waterPaint:water,stableWaterPaint:true});
+ let prior=snap();assert.equal(port.setPalette(structuredClone(palette)),false);assert.strictEqual(snap(),prior);
+ for(const change of [p=>p.labels.text='#222222',p=>p.borderGpu[0]=1,p=>p.strokes.country.dash[0]=4,p=>p.strokes.country.antiAlias=false,p=>p.ocean='#010203',p=>p.strokes.country.width=2]){
+  change(palette);assert.equal(port.setPalette(palette),true);const next=snap();assert.notStrictEqual(next,prior);prior=next;
+  assert.equal(port.setPalette(structuredClone(palette)),false);assert.strictEqual(snap(),prior);
+ }
+});

@@ -13,9 +13,9 @@ for(let y=-90;y<90;y+=4)bands.push([y,y+4]);
 const a=streamAnalyticBandArchive({sourceDigest:digest,*iterateArcs(){yield{id:1,left:2,right:0,sourceSha256:sha(pts),points:pts,variants:[]}},ownerHistories(){return new Map([[2,[{from:'1900-01-01',to:'1949-12-31',ids:['A']},{from:'1950-01-01',to:'9999-12-31',ids:['B']}]]])}},bands,(k,v)=>bytes.set(k,v));
 class Color{constructor(v){const n=typeof v==='number'?v:parseInt(String(v).replace('#',''),16);this.r=(n>>16&255)/255;this.g=(n>>8&255)/255;this.b=(n&255)/255}convertLinearToSRGB(){return this}convertSRGBToLinear(){return this}lerp(c,t){for(const k of ['r','g','b'])this[k]+=(c[k]-this[k])*t;return this}}
 const delay=()=>new Promise(r=>setTimeout(r,5));
-async function exerciseShell({fractional=false,savedAtlas=false,deferRefine=false,intentPrefetch=false}={}){
+async function exerciseShell({fractional=false,savedAtlas=false,deferRefine=false,intentPrefetch=false,paletteNoop=false}={}){
  const refs=['A','B'].map(id=>normalizeObjectRef({domain:'territorial',type:'entity',id})),state={timelineCursor:'1949-12',layerVisibility:{objects:true,objectNames:false,labels:false,lakes:true},layerPresentation:{},labelSettings:{},resourceCapabilities:{}};
- const palette={defaultLand:'#808080',background:'#202020',ocean:'#101080',border:'#000000',labels:{text:'#fff',halo:'#000'}};
+ let palette={defaultLand:'#808080',background:'#202020',ocean:'#101080',border:'#000000',labels:{text:'#fff',halo:'#000'}};
  let displayed=null,holds=0,submitted=0,invalidates=0,failInitialPhysical=!savedAtlas;const seenDays=[],settledZooms=[],prefetches=[];let intent=null;
  const deps={projectState:{state},preferences:{mapPalette:()=>palette,userPreferences:{labels:{place:{}}}},colorModel:{territorialEntityColor:r=>r.id==='A'?'#ff0000':'#0000ff',territorialReferenceColor:()=> '#444444'},objectRefVisible:()=>true,highlightCandidates:()=>[],objectPresentation:{territorialEntityName:r=>r?.id},layerPresentation:{isLayerItemVisible:()=>false},countryLabelModel:{placeLabelCandidates:()=>({rows:[]})},domains:{renderingDomain:{invalidateView:()=>invalidates++,invalidateViewport(){},beginInteraction(){},endInteraction(){}}},feedback:{reportOperationError(){}}};
  const source={refs,labelsBySlot:[],hydroSlots:new Map(),initialMaxPixels:1,refForId:id=>refs.find(r=>r.id===id),prepareDated:async d=>{seenDays.push(d);return true},preparePhysicalContext:async()=>true,
@@ -36,7 +36,7 @@ async function exerciseShell({fractional=false,savedAtlas=false,deferRefine=fals
  finally{if(previousDocument===undefined)delete globalThis.document;else globalThis.document=previousDocument;if(previousWindow===undefined)delete globalThis.window;else globalThis.window=previousWindow;}
 
  let gpuReady=true,moving=false,inputPorts,framePresented=0,frameDeferred=0;const fakeInput=ports=>(inputPorts=ports,{attach(){},subscribeInput(){},isMoving:()=>moving,peekPinchIntent:()=>intent,onFrameUnavailable(){},onFramePresented(){framePresented++;},onFrameDeferred(){frameDeferred++;},resetFrameWait(){},panBy(){},flushInput(){},dispose(){}});
- let surfaceOpts;const createSurface=(_THREE,opts)=>(surfaceOpts=opts,{supportsAtlas:intentPrefetch,canCaptureRecoveryFrame:()=>gpuReady,labels:{setCandidateGroups(){}},setPalette(){},prepareLabels:(c,{poseKey})=>({status:'ready',poseKey,hit:()=>null}),
+ let surfaceOpts,paletteUpdates=0;const createSurface=(_THREE,opts)=>(surfaceOpts=opts,{supportsAtlas:intentPrefetch,canCaptureRecoveryFrame:()=>gpuReady,labels:{setCandidateGroups(){}},setPalette(){paletteUpdates++;},prepareLabels:(c,{poseKey})=>({status:'ready',poseKey,hit:()=>null}),
  submit(next){submitted++;displayed=next;return{status:'presented',labelHit:()=>null}},preserve(){holds++},dispose(){},stats:()=>({})});
  const r=createAnalyticViewerRenderer(deps,{meta:{globeAnalytic:{moduleUrl:'three.js',...(savedAtlas?{displayAtlas:{day:'1949-12-31',range:{from:'1949-12-31',to:'1949-12-31'}}}:{})}},navigationIdleMs:10,onSettledCamera:c=>settledZooms.push(c.zoom),initialCamera:savedAtlas?createViewerViewStorage({storage:{readCamera:async()=>({projection:'globe',center:[0,0],zoom:8,bearing:0,pitch:0,roll:0})},projectId:'world',dataRevision:'rev'}).readCamera():Promise.resolve({center:[0,0],zoom:8,bearing:0,pitch:0,roll:0}),readSafeInsets:()=>({top:0,bottom:0,left:0,right:0}),source,createSurface,makeInput:fakeInput,loadThree:async()=>({Color})});
  try{r.attach(host);await r.initialize();r.verifyLayout();
@@ -44,7 +44,16 @@ async function exerciseShell({fractional=false,savedAtlas=false,deferRefine=fals
  assert(await r.setTerritorialFeatures([row('A')]));assert.equal(seenDays.at(-1),'1949-12-31');
  let id=0;const frame=()=>({frameId:++id,viewRevision:id,projectionRevision:1,projectGeneration:0,size:{width:measured.width,height:measured.height},dpr:1});
  async function render(f){for(let i=0;i<200;i++){const result=r.renderFrame(f);if(result.succeeded){assert(r.canPresentVisualFrame(f,result));assert(r.commitVisualFrame(f));return}await delay()}throw Error('not ready '+JSON.stringify(r.getStats()))}
- if(savedAtlas){const fitZoom=Math.max(-2,Math.log2(2*Math.PI*4.5/(512*(Math.hypot(1,4.5/1.29)-1))));await render(frame());assert.equal(displayed.context.camera.view.zoom,fitZoom,'legacy saved zoom must be ignored');assert.equal(r.getStats().displayAtlas,true);assert.deepEqual(displayed.context.camera.view.center,[0,0]);await delay();assert.equal(r.cameraSnapshot().zoom,fitZoom,'no automatic saved zoom restoration');await render(frame());assert.equal(displayed.context.camera.view.zoom,fitZoom);assert.ok(settledZooms.every(z=>z===fitZoom));if(intentPrefetch){
+ if(savedAtlas){const fitZoom=Math.max(-2,Math.log2(2*Math.PI*4.5/(512*(Math.hypot(1,4.5/1.29)-1))));await render(frame());assert.equal(displayed.context.camera.view.zoom,fitZoom,'legacy saved zoom must be ignored');assert.equal(r.getStats().displayAtlas,true);assert.deepEqual(displayed.context.camera.view.center,[0,0]);await delay();assert.equal(r.cameraSnapshot().zoom,fitZoom,'no automatic saved zoom restoration');await render(frame());assert.equal(displayed.context.camera.view.zoom,fitZoom);assert.ok(settledZooms.every(z=>z===fitZoom));if(paletteNoop){
+  const previous=paletteUpdates,revision=displayed.context.style.revision;
+  palette={...palette,labels:{...palette.labels}};r.invalidateCountryPalette();await render(frame());
+  assert.equal(paletteUpdates,previous,'equal fresh palette must not refresh accepted GPU state');
+  assert.equal(displayed.context.style.revision,revision,'equal palette must not invalidate paint');
+  palette={...palette,labels:{...palette.labels,text:'#abc'}};r.invalidateCountryPalette();await render(frame());
+  assert.equal(paletteUpdates,previous+1,'label palette change must reach the surface');
+  assert(displayed.context.style.revision>revision);const next=displayed.context.style.revision;
+  palette={...palette,ocean:'#203040'};r.invalidateCountryPalette();await render(frame());assert.equal(paletteUpdates,previous+2);assert(displayed.context.style.revision>next);assert.deepEqual(displayed.context.style.oceanRGBA,[32,48,64,255]);return;
+ }if(intentPrefetch){
   const before=r.cameraSnapshot(),zoom=z=>{const camera=createGlobeCamera({...before,zoom:z},{width:measured.width,height:measured.height});return{zoom:z,project:()=>camera};};
   intent=zoom(0);r.prefetchNavigationIntent();await delay();assert.equal(prefetches.length,0,'still-admitted coarse intent does not fetch exact data');
   intent=zoom(4);r.prefetchNavigationIntent();r.prefetchNavigationIntent();await delay();assert.equal(prefetches.length,1);assert.deepEqual(r.cameraSnapshot(),before);assert.equal(prefetches[0].c.camera.view.zoom,4);
@@ -76,3 +85,5 @@ test('legacy saved close-up starts at world-fit zoom and never restores the old 
 test('programmatic camera jumps retain full-resolution fast paint and defer optional fill supersampling until GPU idle',()=>exerciseShell({savedAtlas:true,deferRefine:true}));
 
 test('actual shell exact pinch bundle prefetch is one-shot, read-only and cancelled by reversal, explicit jump and date',()=>exerciseShell({savedAtlas:true,intentPrefetch:true}));
+
+test('same semantic palette notification does not refresh the analytic surface, real label and water changes do',()=>exerciseShell({savedAtlas:true,paletteNoop:true}));
