@@ -2090,8 +2090,18 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   await testInfo.attach('mobile-refined',{body:await page.screenshot(),contentType:'image/png'});
   // Real moving world poses on the same resident atlas must not regenerate
   // screen-wide source samples, create worker requests, or upload new textures.
+  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().surface.gpuAtlas?.detailResolution??0),{timeout:90000}).toBeGreaterThan(0);
+  expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().surface.gpuAtlas.bordersEnabled)).toBe(true);
   const movement=await page.evaluate(async()=>{const host=window.__PANDOLAB_MAP_HOST__,viewer=window.__PANDOLAB_VIEWER__,before=viewer.rendererStats().surface.gpuAtlas,base=host.getViewState().camera,rows=[];for(let i=1;i<=8;i++){const center=[base.center[0]+i*2,base.center[1]],t=performance.now();host.setViewState({projection:'globe',view:{...base,center}});for(;;){await new Promise(requestAnimationFrame);const actual=document.querySelector('#map canvas:not([data-globe-preserved-frame])').__pandoDrawCamera;if(actual?.center[0]===center[0])break;if(performance.now()-t>3000)throw Error('world atlas drag publication timeout');}rows.push(performance.now()-t);}return{rows,before,after:viewer.rendererStats().surface.gpuAtlas};});
-  console.log('[analytic-mobile-motion]',JSON.stringify(movement));expect(movement.after.indexUploads).toBe(movement.before.indexUploads);expect(movement.after.paletteUploads).toBe(movement.before.paletteUploads);expect(chunks()).toEqual([]);expect(errors).toEqual([]);
+  console.log('[analytic-mobile-motion]',JSON.stringify(movement));expect(movement.after.indexUploads).toBe(movement.before.indexUploads);expect(movement.after.paletteUploads).toBeLessThanOrEqual(movement.before.paletteUploads+2);expect(chunks()).toEqual([]);expect(errors).toEqual([]);
+  // Actual touch events, not setViewState jumps: cross the old fixed 2.5 cutoff.
+  const viewCanvas=page.locator('#map canvas:not([data-globe-preserved-frame])'),box=await viewCanvas.boundingBox();const x=box.x+box.width/2,y=box.y+box.height/2;const points=span=>[{id:0,x:x-span,y},{id:1,x:x+span,y}];
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:points(24)});
+  for(const span of [32,42,52,64,78,94,110]){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(span)});await page.waitForTimeout(60);}
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await expect.poll(()=>page.evaluate(()=>document.querySelector('#map canvas:not([data-globe-preserved-frame])').__pandoDrawCamera?.zoom??0),{timeout:5000}).toBeGreaterThan(2.5);
+  await testInfo.attach('real-mobile-pinch-past-old-limit',{body:await page.screenshot(),contentType:'image/png'});expect(errors).toEqual([]);
+
 
  }finally{await context.close();}
 });

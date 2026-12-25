@@ -1,3 +1,4 @@
+import {buildAnalyticDetailAtlas} from './globe-analytic-detail-atlas.mjs';
 import {buildAnalyticDisplayAtlas} from './globe-analytic-display-atlas.mjs';
 import {buildAnalyticCertifiedRasterAssets} from './globe-analytic-certified-build.mjs';
 import {analyticBuildMode,buildAnalyticArchive,buildAnalyticMetadata,buildAnalyticPhysicalArchive} from './globe-analytic-build.mjs';
@@ -228,7 +229,8 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   const meta=await buildAnalyticMetadata({territorial:viewIndex,outlineTerritorial:territorial.value,sharedOutlines:analyticOutlineMeta.get(territorial.sha256),month,readPinnedData:readAnalyticSource,emit,computeLabelAnchor:createCountryLabelAnchorComputer(d3Source),d3Source,reuse:mapReuse,progress});
   analyticOutlineMeta.set(territorial.sha256,meta.sharedOutlines);
   historyBounds=meta.historyBounds;
-  globeAnalytic={schemaVersion:1,renderer:analyticBuildMode,...archiveSpec,...(certifiedRaster?{certifiedRaster}:{}),physical:physicalSpec,displayAtlas,coreRead,countryLabels:meta.countryLabels,
+  const detailAtlases=[];for(const resolution of [16,32,64]){const key=JSON.stringify([atlasKey,'detail-grid-v1',resolution]);const cached=mapReuse?.get('analytic-detail-atlas',key);if(cached?.meta?.index?.sha256&&Array.isArray(cached.files)&&cached.files.every(([path,bytes,digest])=>hash(bytes)===digest)){for(const [path,bytes]of cached.files)emit(path,bytes);detailAtlases.push(cached.meta);}else{const files=[];const d=await buildAnalyticDetailAtlas({archive:archiveSpec,physical:physicalSpec,rawIndex:territorial.value,day:preferredDay,resolution,readGenerated:path=>{const a=assets.get(path);if(!a)throw Error('Missing detail source '+path);return a.bytes;},emit:(path,bytes)=>{files.push([path,bytes,hash(bytes)]);emit(path,bytes);},progress});detailAtlases.push(d);mapReuse?.put('analytic-detail-atlas',key,{meta:d,files});}}
+  globeAnalytic={schemaVersion:1,renderer:analyticBuildMode,...archiveSpec,...(certifiedRaster?{certifiedRaster}:{}),physical:physicalSpec,displayAtlas,detailAtlases,coreRead,countryLabels:meta.countryLabels,
    territorialCatalogSha256:territorial.sha256,physicalCatalog:resource('physicalLand'),physicalCatalogSha256:projectCatalogs.physicalLand.sha256,
    hydroCatalog:resource('lakes'),hydroCatalogSha256:projectCatalogs.lakes.sha256,moduleUrl:'assets/vendor/three/three.module.js'};
  }else if(resourceProfile!=='test-fixture'){

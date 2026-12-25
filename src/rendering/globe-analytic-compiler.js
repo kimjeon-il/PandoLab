@@ -283,7 +283,7 @@ function directDisplaySampler(edges,owner,hierarchy,physicalRole,band,envelope,m
     }
   }
   function touch(arr,id,d){if(!id)return;if(!seen[id]){seen[id]=1;touched.push(id);}arr[id]+=d;}
-  return raw=>{
+  const sample=raw=>{
     let p=null;const numeric=Array.isArray(raw)&&raw.length===2&&raw.every(v=>typeof v==='number'&&Number.isFinite(v));
     let x,y;try{if(numeric){[x,y]=raw;}else{p=point(raw);[x,y]=p.map(approx);}}catch{return hold('invalid display source sample');}
     if(x< -180||x>=180||y< -90||y>=90)return hold('display source sample outside globe');
@@ -315,6 +315,26 @@ function directDisplaySampler(edges,owner,hierarchy,physicalRole,band,envelope,m
       const face=winner(faces,pairs,physicalRole);return face===null?hold('unadmitted display source winding'):tag({kind:'face',face,faces});
     }finally{for(const i of touched){counts[i]=0;balance[i]=0;seen[i]=0;}touched.length=0;}
   };
+  // An exact geographic row is constant between source-edge crossings.
+  // Guard crossing-adjacent samples individually using the original predicate.
+  // No geographic coordinate or source owner is synthesized by this raster cache.
+  sample.scanline=(y,x0,step,width)=>{
+    if(!Number.isFinite(y)||!Number.isFinite(x0)||!(step>0)||!Number.isSafeInteger(width)||width<1||x0< -180||x0+step*width>180+1e-9)throw Error('invalid source scanline');
+    const cuts=new Set([0,width]);let fallback=false;
+    const add=i=>{if(i>0&&i<width)cuts.add(i);};
+    const mark=(x,uncertainty=0)=>{const k=(x-x0)/step-.5,margin=Math.ceil(uncertainty/step)+2;if(!Number.isFinite(k)||margin>32){fallback=true;return;}for(let j=Math.floor(k)-margin;j<=Math.floor(k)+margin+1;j++)add(j);};
+    for(const e of bins.get(bucket(y))??[]){const {ax,ay,bx,by,error}=e,lo=Math.min(ay,by),hi=Math.max(ay,by),dy=by-ay,dx=bx-ax;if(y<lo-error||y>hi+error)continue;
+      if(error&&(Math.abs(y-lo)<=error||Math.abs(y-hi)<=error)){fallback=true;break;}
+      if(!dy){if(y===ay){mark(ax,error);mark(bx,error);}continue;}
+      if(y<lo||y>hi)continue;
+      const x=ax+dx*((y-ay)/dy),uncertainty=1e-10+error*(8+8*Math.abs(dx)/Math.max(Math.abs(dy)-2*error,1e-30));mark(x,uncertainty);if(fallback)break;
+    }
+    const sorted=fallback?Array.from({length:width+1},(_,i)=>i):[...cuts].sort((a,b)=>a-b),runs=[];
+    const at=i=>sample([x0+(i+.5)*step,y]);const append=(start,end,v)=>{const key=JSON.stringify(v),prev=runs.at(-1);if(prev&&prev.key===key)prev.end=end;else runs.push({start,end,sample:v,key});};
+    for(let i=1;i<sorted.length;i++){const start=sorted[i-1],end=sorted[i],v=at(start);if(v.kind==='hold')throw Error(v.reason);if(!physicalRole&&v.faces.length>1&&end-start>1){for(let j=start;j<end;j++)append(j,j+1,at(j));}else append(start,end,v);}
+    return runs.map(({key,...r})=>r);
+  };
+  return sample;
 }
 /** Recoverable, self-contained directed source tile. All classification is
  * exact in source coordinates. No tolerance, triangle or country mesh. */

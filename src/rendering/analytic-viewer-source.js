@@ -1,3 +1,4 @@
+import {decodeDetailIndex,planMixedDetailTiles,mergeMixedDetailPalette,packMixedDetailTiles} from './analytic-detail-atlas.js';
 import {decodeAnalyticDisplayAtlas,displayAtlasFrames,DISPLAY_ATLAS_MAX_ZOOM,atlasSupportsDay,displayAtlasDateRange} from './analytic-display-atlas.js';
 // Authentic Viewer source adapter. Raw owner IDs stay in the archive worker;
 // Core's normalized regime identity is mapped reversibly at this sole port.
@@ -77,7 +78,7 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
  function rawChain(ids,active){return ids.flatMap(raw=>{const id=rawToRuntime.get(raw);if(!id)fail('unregistered native owner '+raw);if(!slotById.has(id))return []; // explicitly excluded project objects only
   if(!active.features.has(id))fail('native owner has no admitted dated Core binding '+id);return[id]});}
  async function openTerritory(c,o){const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted territorial date');
-  const lazy=atlasSupportsDay(atlasSpec,c.day)&&c.camera.view.zoom<=DISPLAY_ATLAS_MAX_ZOOM;let pending=null,closed=false;
+  const lazy=atlasSupportsDay(atlasSpec,c.day);let pending=null,closed=false;
   const getWorker=async()=>{if(closed)throw new DOMException('Territory session closed','AbortError');if(!pending){pending=territoryClient(c,lazy?{}:o);pending.catch(()=>{pending=null});}const w=await pending;if(closed){w.dispose();throw new DOMException('Territory session closed','AbortError');}return w;};
   if(!lazy)await getWorker();
   return Object.freeze({day:c.day,sourceDigest:c.sourceDigest,dispose(){closed=true;pending?.then(w=>w.dispose()).catch(()=>{});},async prepare(args,opts){const worker=await getWorker();const f=await worker.prepare(args,opts);if(f.status!=='ready')return f;return {...f,histories:f.histories.map(([id,rows])=>[id,rows.map(r=>({...r,ids:rawChain(r.ids,active)}))])};},
@@ -85,13 +86,19 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
    async strokes(args,opts){const worker=await getWorker();const paint=new Map([...rawToRuntime].filter(([,id])=>!slotById.has(id)).map(([raw])=>[raw,false]));for(const [id,value]of args.paint){const raw=runtimeToRaw.get(id);if(!raw)fail('unknown stroke owner '+id);paint.set(raw,value);}const selected=args.styles.selected.map(([id,role])=>{const raw=runtimeToRaw.get(id);if(!raw)fail('unknown stroke role owner '+id);return[raw,role]});return worker.strokes({...args,paint:[...paint],styles:{...args.styles,selected}},opts);}});
  }
  async function prepareAtlas(c,{poseKey,signal,preferGpu=false}){
-  if(!atlasSupportsDay(atlasSpec,c.day)||c.camera.view.zoom>DISPLAY_ATLAS_MAX_ZOOM)return null;
+  if(!atlasSupportsDay(atlasSpec,c.day)||!preferGpu&&c.camera.view.zoom>DISPLAY_ATLAS_MAX_ZOOM)return null;
   const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted atlas date');
   if(!atlasPromise){globalThis.__PANDOLAB_STARTUP_TRACE__?.mark('ATLAS · 세계지도 채색 받기');atlasPromise=store.loadAsset(atlasSpec.asset,'background',atlasSpec.asset.sha256,'세계지도 채색 타일',buffer=>decodeAnalyticDisplayAtlas(buffer,atlasSpec)).then(r=>r.value);atlasPromise.catch(()=>{atlasPromise=null});}
   const atlas=await atlasPromise;globalThis.__PANDOLAB_STARTUP_TRACE__?.mark('ATLAS-DRAW · 채색 표시');signal?.throwIfAborted();const session=await physicalClient.open(c,{signal});
   const pick=async(coordinate,{signal}={})=>(await session.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
   if(preferGpu)return {gpuAtlas:{atlas,histories:new Map([...atlas.owners].map(([face,ids])=>[face,rawChain(ids,active)]))},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:session.key,pick}};
   return displayAtlasFrames(atlas,c,{poseKey,sessionKey:session.key,ownerChain:ids=>rawChain(ids,active),pick});
+ }
+ const detailIndexes=new Map(),detailPacks=new Map(),detailMerged=new Map();let detailPackBytes=0,lastDetail=null;
+ async function prepareDetailAtlas(c,{signal,base}){const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation||!base?.atlas)return null;const specs=(spec.detailAtlases??[]).filter(d=>atlasSupportsDay(d,c.day)&&d.sourceDigest===spec.sourceDigest&&d.archiveSha256===spec.manifestSha256&&d.physicalSha256===spec.physical.manifestSha256);if(!specs.length)return null;
+  const level=async d=>{let job=detailIndexes.get(d.resolution);if(!job){job=store.loadAsset(d.index,'background',d.index.sha256,'지도 상세 색인',b=>decodeDetailIndex(b,d)).then(r=>r.value);detailIndexes.set(d.resolution,job);job.catch(()=>detailIndexes.delete(d.resolution));}return job;};
+  const indices=await Promise.all(specs.map(level));signal?.throwIfAborted();const plan=planMixedDetailTiles(indices,c,2048),key=plan.key;if(!plan.entries.length)return null;if(lastDetail?.key===key&&lastDetail.day===c.day&&lastDetail.generation===c.generation)return lastDetail.value;
+  const packs=[...new Map(plan.entries.map(({tile:t})=>[t.asset.sha256,t.asset])).values()],raw=new Map();let next=0;const load=async()=>{for(;;){const i=next++;if(i>=packs.length)return;signal?.throwIfAborted();const a=packs[i];let b=detailPacks.get(a.sha256);if(!b){b=(await store.loadAsset(a,'background',a.sha256,'지도 상세 타일',v=>new Uint8Array(v))).value;while(detailPacks.size&&detailPackBytes+b.byteLength>24*1024*1024){const [k,v]=detailPacks.entries().next().value;detailPacks.delete(k);detailPackBytes-=v.byteLength;}if(b.byteLength<=24*1024*1024){detailPacks.set(a.sha256,b);detailPackBytes+=b.byteLength;}}raw.set(a.sha256,b);}};await Promise.all(Array.from({length:Math.min(8,packs.length)},load));signal?.throwIfAborted();if(newest!==active)return null;const mergeKey=JSON.stringify([c.day,c.generation]);let merged=detailMerged.get(mergeKey);if(!merged){merged=mergeMixedDetailPalette(base.atlas,indices,ids=>rawChain(ids,active));detailMerged.set(mergeKey,merged);}const detail=packMixedDetailTiles(plan,k=>raw.get(k),merged),value={atlas:merged.atlas,histories:merged.histories,detail,detailResolution:detail.resolution};lastDetail={key,day:c.day,generation:c.generation,value};return value;
  }
  function waterPaint(admitted,view,palette){const p=physicalClient.palette(admitted,{zoom:Math.max(0,view.zoom),lakesVisible:state.layerVisibility.lakes!==false}),out=new Map(),resources=projectResourceIndex('hydro',state.hydroFeatures??[]);
   for(const role of ['water','lake'])for(const item of Object.values(p[role])){const id=item.id;if(out.has(id))fail('ambiguous water identity '+id);const builtin=role==='lake',hidden=resources.isSourceReplaced(id)||state.itemVisibility?.hydro?.[id]===false;
@@ -106,5 +113,5 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
   if(visible.length&&!await physicalResources.admitHydroFeatures(visible,{isCurrent}))fail('hydro selection admission failed');
   if(!isCurrent())throw new DOMException('Hydro pick superseded','AbortError');return visible.map(row=>normalizeObjectRef({domain:'hydro',type:row.properties.category,id:row.properties.pandolab_id??row.id}));
  }
- return Object.freeze({refs,labelsBySlot,hydroSlots,initialize,prepareDated,preparePhysicalContext,admitCountry,openTerritory,prepareAtlas,preparePhysical:physicalClient.preparePhysical,prepareStrokes:createAnalyticSourceStrokeProvider(),acceptPhysical:physicalClient.acceptPhysical,waterPaint,admitHydro,refForId:id=>refs[slotById.get(id)]??null,resetProject(){newest=null},dispose(){disposed=true;physicalClient.dispose();newest=null;}});
+ return Object.freeze({refs,labelsBySlot,hydroSlots,initialize,prepareDated,preparePhysicalContext,admitCountry,openTerritory,prepareAtlas,prepareDetailAtlas,preparePhysical:physicalClient.preparePhysical,prepareStrokes:createAnalyticSourceStrokeProvider(),acceptPhysical:physicalClient.acceptPhysical,waterPaint,admitHydro,refForId:id=>refs[slotById.get(id)]??null,resetProject(){newest=null;lastDetail=null;detailMerged.clear()},dispose(){disposed=true;physicalClient.dispose();newest=null;lastDetail=null;detailPacks.clear();detailIndexes.clear();detailMerged.clear();detailPackBytes=0;}});
 }

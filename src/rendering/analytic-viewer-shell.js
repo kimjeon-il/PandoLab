@@ -16,7 +16,7 @@ import {PLACE_DISPLAY_ZOOM_FLOOR} from '../map/map-display-zoom.js';
 import {temporalMonthEnd} from '../document/temporal.js';
 import {createAnalyticViewerFrameAdapter,createAnalyticPaintPort} from './analytic-viewer-frame-adapter.js';
 import {createAnalyticViewerThreeSurface} from './analytic-viewer-three-surface.js';
-import {atlasSupportsDay,DISPLAY_ATLAS_MAX_ZOOM} from './analytic-display-atlas.js';
+import {atlasSupportsDay} from './analytic-display-atlas.js';
 
 export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMapPreparation,onMapPreparationStatus,readSafeInsets,onWorldFitChange=()=>{},onSettledCamera=()=>{},source,createSurface=createAnalyticViewerThreeSurface,makeInput=createGlobeViewerInput,loadThree=url=>import(url)}){
  const state=deps.projectState.state,spec=meta.globeAnalytic;
@@ -34,7 +34,7 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
  onMovementStart:()=>deps.domains.renderingDomain.beginInteraction('three-move'),
  onMovementEnd:()=>{deps.domains.renderingDomain.endInteraction('three-move-end');invalidate('analytic-settled');}});
  const pixelRatio=(w,h)=>globeRenderPixelRatio(w,h,globalThis.devicePixelRatio??1,widthLimit,heightLimit);
- const rasterSize=initial=>{const gpuWorld=surface?.supportsAtlas&&atlasSupportsDay(spec.displayAtlas,dayFor(currentMonth()))&&view.zoom<=DISPLAY_ATLAS_MAX_ZOOM;const maxPixels=source.maxPixels??1024*1024,rasterBudget=gpuWorld?Math.min(3*1024*1024,Math.floor((budget.totalRenderBytes-40*1024*1024)/32)):initial?Math.min(maxPixels,source.initialMaxPixels??160000):maxPixels;
+ const rasterSize=initial=>{const gpuWorld=surface?.supportsAtlas&&atlasSupportsDay(spec.displayAtlas,dayFor(currentMonth()))&&512*2**view.zoom/360*viewport.dpr<=64*1.5;const maxPixels=source.maxPixels??1024*1024,rasterBudget=gpuWorld?Math.min(3*1024*1024,Math.floor((budget.totalRenderBytes-40*1024*1024)/32)):initial?Math.min(maxPixels,source.initialMaxPixels??160000):maxPixels;
   const w=Math.floor(viewport.width*viewport.dpr),h=Math.floor(viewport.height*viewport.dpr),scale=Math.min(1,Math.sqrt(rasterBudget/(w*h)));
   return {width:Math.max(1,Math.floor(w*scale)),height:Math.max(1,Math.floor(h*scale))};};
  const currentMonth=()=>state.timelineCursor;
@@ -53,7 +53,7 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
   labelFont=createGlobeLabelFont({isDisposed:()=>disposed,labelContent,invalidate:reason=>{labelRevision++;invalidate(reason)},reportError:deps.feedback.reportOperationError});
   if(selection) {labelContent.setSelection(selection);paint.setSelection(selection)}if(interaction)paint.setInteractionStyle(interaction);
   const palette=paint.initializePalette();surface=createSurface(THREE,{canvas,context,palette,residency,cacheBudget:budget,onBeforeResize:()=>framePreserver.show(generation),onLabelReady:()=>{labelRevision++;invalidate('analytic-label-ready')},onLabelError:reportAncillaryError,onRestoreNeeded:()=>framePreserver.show(generation)});
-  adapter=createAnalyticViewerFrameAdapter({openTerritory:source.openTerritory,preparePhysical:source.preparePhysical,prepareStrokes:source.prepareStrokes,prepareAtlas:source.prepareAtlas,preferGpuAtlas:surface.supportsAtlas===true,prepareLabels:(c,args)=>surface.prepareLabels(c,args),
+  adapter=createAnalyticViewerFrameAdapter({openTerritory:source.openTerritory,preparePhysical:source.preparePhysical,prepareStrokes:source.prepareStrokes,prepareAtlas:source.prepareAtlas,prepareDetailAtlas:source.prepareDetailAtlas,preferGpuAtlas:surface.supportsAtlas===true,prepareLabels:(c,args)=>surface.prepareLabels(c,args),
    submit:(next,before)=>surface.submit(next,before),preserve:()=>{surface.preserve();if(lost)framePreserver.show(generation)},onHold:e=>{viewportError=e;if(!ready)presentation.rejectMapPresentationWaiters(e);presentation.failTemporalPresentation(e);notify('error','현재 화면 준비 실패')},
    onAccepted:(next)=>{source.acceptPhysical?.(next.physical);const first=!ready,full=rasterSize(false),refine=first&&(next.context.width!==full.width||next.context.height!==full.height);acceptedRaster={width:next.context.width,height:next.context.height};if(first)firstRaster=acceptedRaster;ready=true;viewportError=null;lastFrame=next.frame;canvas.style.removeProperty('opacity');framePreserver.hide();queueMicrotask(()=>{if(!disposed&&ready){notify('ready','');if(refine)invalidate('analytic-initial-refine');}});},
    invalidate,refForId:id=>source.refForId(id),admitHydro:source.admitHydro,readContext,presentation});
