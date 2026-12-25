@@ -1,7 +1,7 @@
 import {mergeVectorWorldPacks,mergeVectorWorldChunks,packSparseVectorWorldChunk,assembleAdaptiveVectorPacks} from './analytic-vector-world.js';
 import {createHistoricUniformPhysicalCache} from './analytic-historic-uniform-physical.js';
 import {readAnalyticRenderCatalog} from './analytic-render-catalog.js';
-import {createVectorWorldLoader,createVectorBundleLoader,validateVectorWorldIndex,planHistoricVectorRoots,planHistoricVectorNavigationRoots} from './analytic-vector-world-loader.js';
+import {createVectorWorldLoader,createVectorBundleLoader,validateVectorWorldIndex,createHistoricRoleProgramLoader,createHistoricRoleOwnerResolver,planHistoricVectorRoots,planHistoricVectorNavigationRoots} from './analytic-vector-world-loader.js';
 import {decodeDetailIndex,planMixedDetailTiles,mergeMixedDetailPalette,packMixedDetailTiles} from './analytic-detail-atlas.js';
 import {createAnalyticDetailPackCache,createAnalyticDetailPlanCache} from './analytic-detail-pack-cache.js';
 import {renderCacheBudget} from './render-cache-budget.js';
@@ -57,6 +57,17 @@ export async function runHistoricalVectorBatches({count,prepare,readTerritory,re
   }
  }finally{stopped=true;}
 }
+export async function prepareHistoricPrecompiledFrame({c,poseKey,signal,physicalSession,loader,ownerResolver,normalize,check,onProgress}){
+ const addresses=planHistoricVectorNavigationRoots(c,-4),id=a=>a.depth+':'+a.x+':'+a.y,covered=new Set(addresses.map(id));
+ const physicalNames=physicalSession.paletteReader.frame(c.day).palette;
+ const program=await loader.prepare(c.day,addresses,{physicalNames,signal});
+ signal?.throwIfAborted();check();
+ const histories=new Map([...ownerResolver.resolve(program,c.day)].map(([face,ids])=>[face,normalize(ids)]));
+ const world={...program,day:c.day,range:{from:c.day,to:c.day},sourceDigest:c.sourceDigest,covers:context=>context.camera.view.zoom<5&&planHistoricVectorRoots(context,-4).every(a=>covered.has(id(a)))};
+ const pick=async(coordinate,{signal}={})=>(await physicalSession.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
+ onProgress?.(addresses.length,addresses.length);
+ return {gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:physicalSession.key,pick}};
+}
 export function createAnalyticViewerSource({meta,state,startupAssets=null,projectDomain,documentModel,runtimeAssetUrl,dataAssetUrl=runtimeAssetUrl,physicalResources,physicalServices,hydroModel,objectRefVisible,readGeneration=()=>projectDomain.getGeneration(),makeRpc,loadJson}){
  const spec=meta.globeAnalytic;if(spec?.schemaVersion!==1||!hex(spec.sourceDigest)||!hex(spec.manifestSha256)||spec.manifest?.sha256!==spec.manifestSha256||spec.nativeManifest?.sha256!==spec.sourceDigest||!spec.physical||spec.physical.manifestSha256!==spec.physical.manifest?.sha256)fail('missing hash-pinned source manifests');
  const receipt=mapProjectCatalogSpec(meta,'territorial');if(receipt.sha256!==spec.territorialCatalogSha256)fail('territorial catalog pin mismatch');
@@ -84,6 +95,20 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  },decode:decodeVector});
  const vectorLoader=createVectorWorldLoader({load:a=>vectorPacks.get(a),prepareBundles:vectorBundles.prepare,cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.22),planBytes:Math.floor(cacheBudget.totalRenderBytes*.34),globalPlanBudget:Math.floor(cacheBudget.totalRenderBytes*.25),concurrent:cacheBudget.concurrentLoads});
  function prepareVectorIndex(){if(!vectorSpec)return Promise.resolve(null);if(!vectorIndexPromise){const job=json(vectorSpec.index).then(v=>validateVectorWorldIndex(v,vectorSpec));vectorIndexPromise=job;job.catch(()=>{if(vectorIndexPromise===job)vectorIndexPromise=null;});}return vectorIndexPromise;}
+ const historicRoleSpec=spec.historicRolePrograms??null;let historicRolePromise=null,historicRoleLoader=null;
+ if(historicRoleSpec){
+  const r=historicRoleSpec.range,receipt=(a,prefix)=>hex(a?.sha256)&&hex(a.decodedSha256)&&a.encoding==='gzip'&&a.url==='assets/data/analytic-source/'+prefix+a.sha256+'.json.gz'&&[a.compressedBytes,a.decodedBytes].every(v=>Number.isSafeInteger(v)&&v>0)&&a.decodedBytes<=64*1024*1024;
+  if(!r||!dayOK(r.from)||!dayOK(r.to)||r.from>r.to||historicRoleSpec.sourceDigest!==spec.sourceDigest||historicRoleSpec.archiveSha256!==spec.manifestSha256||historicRoleSpec.physicalSha256!==spec.physical.manifestSha256||!receipt(historicRoleSpec.index,'historic-role-index-')||!receipt(historicRoleSpec.owners,'historic-role-owners-'))fail('invalid historical role cache receipt');
+ }
+ function prepareHistoricRoleLoader(){
+  if(!historicRolePromise){const job=Promise.all([json(historicRoleSpec.index),json(historicRoleSpec.owners)]).then(([index,owners])=>{
+   const pins={sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,physicalSha256:spec.physical.manifestSha256,from:historicRoleSpec.range.from,to:historicRoleSpec.range.to};
+   if(index.from!==pins.from||index.to!==pins.to||index.roots?.length!==4050)fail('incomplete historical role world');
+   if(disposed)throw new DOMException('Source disposed','AbortError');
+   historicRoleLoader=createHistoricRoleProgramLoader({index,pins,load:a=>vectorPacks.get(a),cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.16),planBytes:Math.floor(cacheBudget.totalRenderBytes*.28),concurrent:cacheBudget.concurrentLoads});
+   return {loader:historicRoleLoader,ownerResolver:createHistoricRoleOwnerResolver(owners,pins)};
+  });historicRolePromise=job;job.catch(()=>{if(historicRolePromise===job){historicRoleLoader?.clear();historicRoleLoader=null;historicRolePromise=null;}});}return historicRolePromise;
+ }
 
  if(atlasSpec&&(!hex(atlasSpec.asset?.sha256)||atlasSpec.sourceDigest!==spec.sourceDigest||atlasSpec.archiveSha256!==spec.manifestSha256||atlasSpec.physicalSha256!==spec.physical.manifestSha256||!atlasSupportsDay(atlasSpec,atlasSpec.day)||atlasSpec.asset.url!=='assets/data/analytic-source/display-atlas-'+atlasSpec.asset.sha256+'.bin.gz'||atlasSpec.asset.encoding!=='gzip'||atlasSpec.asset.decodedBytes>24*1024*1024))fail('invalid display atlas receipt');
  function prepareWorldAtlas(){if(!atlasSpec)return Promise.resolve(null);if(!atlasPromise){globalThis.__PANDOLAB_STARTUP_TRACE__?.mark('ATLAS · 세계지도 채색 받기');const job=store.loadAsset(atlasSpec.asset,'background',atlasSpec.asset.sha256,'세계지도 채색 타일',buffer=>decodeAnalyticDisplayAtlas(buffer,atlasSpec)).then(r=>r.value);atlasPromise=job;job.catch(()=>{if(atlasPromise===job)atlasPromise=null;});}return atlasPromise;}
@@ -226,6 +251,11 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
    const pick=async(coordinate,{signal}={})=>(await session.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
    return {gpuAtlas:{atlas:world,histories:vectorOwnerHistories(world,active),vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:session.key,pick}};
   }
+  if(historicRoleSpec&&preferGpu&&c.camera.view.zoom<5&&historicRoleSpec.range.from<=c.day&&c.day<=historicRoleSpec.range.to){
+   const active=newest,check=()=>{signal?.throwIfAborted();if(newest!==active||!active||active.day!==c.day||active.generation!==c.generation)throw new DOMException('Historical vector superseded','AbortError');};check();
+   const [{loader,ownerResolver},physicalSession]=await Promise.all([prepareHistoricRoleLoader(),physicalClient.open(c,{signal})]);check();
+   return prepareHistoricPrecompiledFrame({c,poseKey,signal,physicalSession,loader,ownerResolver,normalize:ids=>rawChain(ids,active),check,onProgress});
+  }
   if(vectorSpec&&preferGpu){
    const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation||!territorySession?.vectorRoots)fail('unadmitted historical vector date');
    const [index,physicalSession]=await Promise.all([prepareVectorIndex(),physicalClient.open(c,{signal})]);
@@ -261,5 +291,5 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   if(visible.length&&!await physicalResources.admitHydroFeatures(visible,{isCurrent}))fail('hydro selection admission failed');
   if(!isCurrent())throw new DOMException('Hydro pick superseded','AbortError');return visible.map(row=>normalizeObjectRef({domain:'hydro',type:row.properties.category,id:row.properties.pandolab_id??row.id}));
  }
- return Object.freeze({refs,labelsBySlot,hydroSlots,initialize,prepareDated,preparePhysicalContext,admitCountry,openTerritory,prepareAtlas,prepareDetailAtlas,preparePhysical:physicalClient.preparePhysical,prepareStrokes:createAnalyticSourceStrokeProvider(),acceptPhysical:physicalClient.acceptPhysical,waterPaint,admitHydro,refForId:id=>refs[slotById.get(id)]??null,detailCacheStats:()=>({...detailPacks.stats(),plans:detailPlans.stats(),historicPhysicalUniforms:{...(historicPhysicalUniforms?.stats()??{}),reusedPhysicalRoles,compiledPhysicalRoles}}),resetProject(){newest=null;waterPaintCache=null;historicPhysicalUniforms?.clear();historicPhysicalUniforms=null;reusedPhysicalRoles=compiledPhysicalRoles=0;detailPlans.clear();detailMerged.clear()},dispose(){disposed=true;historicPhysicalUniforms?.clear();historicPhysicalUniforms=null;waterPaintCache=null;physicalClient.dispose();newest=null;detailPlans.clear();detailPacks.clear();vectorPacks.clear();vectorBundles.clear();vectorLoader.clear();historicalChunks.clear();historicalPlans.clear();historicalBytes=0;detailIndexes.clear();detailMerged.clear();}});
+ return Object.freeze({refs,labelsBySlot,hydroSlots,initialize,prepareDated,preparePhysicalContext,admitCountry,openTerritory,prepareAtlas,prepareDetailAtlas,preparePhysical:physicalClient.preparePhysical,prepareStrokes:createAnalyticSourceStrokeProvider(),acceptPhysical:physicalClient.acceptPhysical,waterPaint,admitHydro,refForId:id=>refs[slotById.get(id)]??null,detailCacheStats:()=>({...detailPacks.stats(),plans:detailPlans.stats(),historicPhysicalUniforms:{...(historicPhysicalUniforms?.stats()??{}),reusedPhysicalRoles,compiledPhysicalRoles}}),resetProject(){newest=null;waterPaintCache=null;historicPhysicalUniforms?.clear();historicPhysicalUniforms=null;reusedPhysicalRoles=compiledPhysicalRoles=0;detailPlans.clear();detailMerged.clear()},dispose(){disposed=true;historicPhysicalUniforms?.clear();historicPhysicalUniforms=null;waterPaintCache=null;physicalClient.dispose();newest=null;detailPlans.clear();detailPacks.clear();historicRoleLoader?.clear();historicRoleLoader=null;vectorPacks.clear();vectorBundles.clear();vectorLoader.clear();historicalChunks.clear();historicalPlans.clear();historicalBytes=0;detailIndexes.clear();detailMerged.clear();}});
 }

@@ -267,7 +267,7 @@ test('offline historical role producer compiles only unique verified local epoch
  let calls=0;const compile=async({role,sourceKey})=>{calls++;return role==='territory'&&sourceKey===one?p:empty;};
  const options={...pins,compilerDigest,from,to,roots,compile,emit:(path,b)=>files.set(path,b),reuse};
  const index=await buildHistoricRoleProgramIndex(options);
- assert.equal(calls,5);assert.equal(Object.keys(index.assets).length,2);assert.equal(files.size,2);
+ assert.equal(calls,5);assert.equal(Object.keys(index.assets).length,2);assert.equal(files.size,2);assert.equal(saved.size,7,'five epoch references and only two unique cached payloads');
  for(const [id,a]of Object.entries(index.assets)){assert.equal(sha(files.get(a.url)),id);assert.equal(sha(gunzipSync(files.get(a.url))),a.decodedSha256);}
  const next=await buildHistoricRoleProgramIndex(options);assert.equal(calls,5);assert.deepEqual(next,index);
  const loader=createHistoricRoleProgramLoader({index,pins,load:async a=>gunzipSync(files.get(a.url))});
@@ -285,4 +285,27 @@ test('role epoch planner only retains actual regional structural changes, not ow
  assert.deepEqual(result.events,[first,ownerChange,variant,'1924-07-02']);assert.equal(result.roots.length,1);
  const rows=result.roots[0].epochs;assert.deepEqual(rows.map(r=>r.slice(0,2)),[[first,'1924-06-30'],[variant,variant],['1924-07-02',last]]);
  assert.equal(rows[0][2],rows[2][2]);assert.notEqual(rows[1][2],rows[0][2]);compiler.releaseDate();
+});
+
+test('historical role asset transport bundles each immutable program once, preserving compressed bytes',async()=>{
+ const {bundleHistoricRolePrograms}=await import('../../../scripts/lib/globe-analytic-vector-transport.mjs');assert.equal(typeof bundleHistoricRolePrograms,'function');
+ const {createHash}=await import('node:crypto'),{gzipSync}=await import('node:zlib'),sha=b=>createHash('sha256').update(b).digest('hex');
+ const a=gzipSync(Buffer.from('program A')),b=gzipSync(Buffer.from('program B'));
+ const receipt=bytes=>({sha256:sha(bytes),url:'assets/data/analytic-source/role-program-'+sha(bytes)+'.bin.gz',encoding:'gzip',compressedBytes:bytes.length,decodedBytes:9,decodedSha256:'b'.repeat(64)});
+ const x=receipt(a),y=receipt(b),assets={[x.sha256]:x,[y.sha256]:y},original=new Map([[x.url,a],[y.url,b]]),output=new Map(),removed=new Set(),first='1924-01-01',last='1924-12-31',epoch=id=>[[first,last,id]];
+ const roots=[{address,roles:{territory:epoch(x.sha256),land:epoch(y.sha256),water:epoch(y.sha256),lake:epoch(y.sha256)}},{address:{...address,x:46},roles:{territory:epoch(x.sha256),land:epoch(y.sha256),water:epoch(y.sha256),lake:epoch(y.sha256)}}];
+ const index=bundleHistoricRolePrograms({roots,assets},{read:p=>original.get(p),emit:(p,bytes)=>output.set(p,bytes),remove:p=>removed.add(p)});
+ assert.equal(output.size,1);assert.deepEqual(removed,new Set([x.url,y.url]));assert.equal(Object.keys(index.assets).length,2);
+ for(const d of Object.values(index.assets)){const data=output.get(d.bundle.url);assert.equal(sha(data),d.bundle.sha256);assert.deepEqual(data.subarray(d.bundleOffset,d.bundleOffset+d.compressedBytes),original.get(d.url));}
+});
+
+test('historical precompiled programs resolve dated owner references separately from unchanged GPU geometry',async()=>{
+ const {createHistoricRoleOwnerResolver}=await import('../../../src/rendering/analytic-vector-world-loader.js');assert.equal(typeof createHistoricRoleOwnerResolver,'function');
+ const sourceDigest='a'.repeat(64),archiveSha256='b'.repeat(64),from='1924-01-01',to='1924-12-31';
+ const table={schema:1,sourceDigest,archiveSha256,from,to,histories:[[10,[{from,to:'1924-06-30',ids:['A']},{from:'1924-07-01',to,ids:['B']}]]]};
+ const world={territory:[{kind:'face',face:0,faces:[]},{kind:'face',face:10,faces:[10]}]};
+ const resolver=createHistoricRoleOwnerResolver(table,{sourceDigest,archiveSha256,from,to});
+ assert.deepEqual([...resolver.resolve(world,from)],[[10,['A']]]);assert.deepEqual([...resolver.resolve(world,to)],[[10,['B']]]);
+ assert.throws(()=>resolver.resolve({territory:[{kind:'face',face:12,faces:[12]}]},from),/historic owner/);
+ const invalid=structuredClone(table);invalid.histories[0][1][1].from='1924-06-30';assert.throws(()=>createHistoricRoleOwnerResolver(invalid,{sourceDigest,archiveSha256,from,to}),/historic owner/);
 });

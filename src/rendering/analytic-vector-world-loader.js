@@ -170,7 +170,14 @@ const nextHistoricDay=d=>{const value=new Date(d+'T00:00:00Z');value.setUTCDate(
 export function createHistoricRoleProgramLoader({index,pins,load,cacheBytes=32*1024*1024,planBytes=48*1024*1024,concurrent=8}){
  if(index?.schema!==1||!['sourceDigest','archiveSha256','physicalSha256'].every(k=>hex(index[k])&&index[k]===pins?.[k])||!historicDay(index.from)||!historicDay(index.to)||index.from>index.to||!Array.isArray(index.roots)||typeof load!=='function')fail('historic role index identity');
  const assets=new Map(Object.entries(index.assets??{}));
- for(const [id,a]of assets)if(!hex(id)||a?.sha256!==id||!hex(a.decodedSha256)||a.encoding!=='gzip'||a.url!=='assets/data/analytic-source/role-program-'+id+'.bin.gz'||![a.decodedBytes,a.compressedBytes].every(n=>Number.isSafeInteger(n)&&n>0)||a.decodedBytes>64*1024*1024)fail('historic role asset receipt');
+ const bundles=new Map();
+ for(const [id,a]of assets){
+  if(!hex(id)||a?.sha256!==id||!hex(a.decodedSha256)||a.encoding!=='gzip'||a.url!=='assets/data/analytic-source/role-program-'+id+'.bin.gz'||![a.decodedBytes,a.compressedBytes].every(n=>Number.isSafeInteger(n)&&n>0)||a.decodedBytes>64*1024*1024)fail('historic role asset receipt');
+  if(a.bundle){const b=a.bundle,o=a.bundleOffset;if(!hex(b.sha256)||b.url!=='assets/data/analytic-source/vector-bundle-'+b.sha256+'.bin'||b.encoding!=='identity'||!Number.isSafeInteger(b.compressedBytes)||b.compressedBytes<1||b.compressedBytes>2*1024*1024||b.decodedBytes!==b.compressedBytes||!Number.isSafeInteger(o)||o<0||o+a.compressedBytes>b.compressedBytes)fail('historic role bundle receipt');
+   let group=bundles.get(b.sha256);if(!group){group={spec:b,ranges:[]};bundles.set(b.sha256,group);}else if(JSON.stringify(group.spec)!==JSON.stringify(b))fail('historic role conflicting bundle');group.ranges.push([o,o+a.compressedBytes]);
+  }else if(a.bundleOffset!==undefined)fail('historic role orphan bundle offset');
+ }
+ for(const {spec,ranges}of bundles.values()){let end=0;for(const [a,b]of ranges.sort((x,y)=>x[0]-y[0])){if(a!==end)fail('historic role bundle gap');end=b;}if(end!==spec.compressedBytes)fail('historic role bundle extent');}
  const roots=new Map(),validAddress=a=>a?.depth===-4&&Number.isInteger(a.x)&&Number.isInteger(a.y)&&a.x>=0&&a.x<VECTOR_ROOT_COLS&&a.y>=0&&a.y<VECTOR_ROOT_ROWS;
  for(const item of index.roots){
   const a=item.address;if(!validAddress(a)||roots.has(key(a.x,a.y)))fail('historic role root duplicate or invalid');
@@ -208,6 +215,31 @@ export function createHistoricRoleProgramLoader({index,pins,load,cacheBytes=32*1
   return world;
  }
  return Object.freeze({prepare,clear(){closed=true;cache.clear();flights.clear();plans.clear();},stats:()=>({programs:cache.size,plans:plans.size,bytes:[...cache.values()].reduce((n,r)=>n+r.bytes,0)})});
+}
+
+// Raw face-owner rows are a separate authenticated timeline. Program bytes
+// and GPU geometry can remain identical across a transfer of sovereignty.
+export function createHistoricRoleOwnerResolver(table,pins){
+ if(table?.schema!==1||!['sourceDigest','archiveSha256'].every(k=>hex(table[k])&&table[k]===pins[k])||table.from!==pins.from||table.to!==pins.to||!historicDay(table.from)||!historicDay(table.to)||table.from>table.to||!Array.isArray(table.histories))fail('historic owner source identity');
+ const histories=new Map(),memo=new WeakMap();
+ for(const [face,rows]of table.histories){
+  if(!Number.isSafeInteger(face)||face<=0||histories.has(face)||!Array.isArray(rows))fail('historic owner face receipt');
+  const list=rows.map(row=>({...row,ids:Array.isArray(row.ids)?[...row.ids]:null}));
+  for(const [i,r]of list.entries())if(!historicDay(r.from)||!historicDay(r.to)||r.from>r.to||!r.ids||r.ids.some(id=>typeof id!=='string'||!id)||new Set(r.ids).size!==r.ids.length||i&&list[i-1].to>=r.from)fail('historic owner interval');
+  histories.set(face,list);
+ }
+ function resolve(world,day){
+  if(!historicDay(day)||day<table.from||day>table.to||!Array.isArray(world?.territory))fail('historic owner date or program');
+  let dates=memo.get(world);if(!dates){dates=new Map();memo.set(world,dates);}
+  const prior=touchLruEntry(dates,day);if(prior)return prior;
+  const wanted=new Set(world.territory.flatMap(s=>s.faces)),out=new Map();
+  for(const face of wanted){const list=histories.get(face);if(!list)fail('historic owner missing face '+face);
+   let lo=0,hi=list.length;while(lo<hi){const m=(lo+hi)>>>1;if(list[m].to<day)lo=m+1;else hi=m;}
+   const row=list[lo];if(!row||row.from>day||!row.ids.length)fail('historic owner inactive face '+face);
+   out.set(face,row.ids);
+  }setLruEntry(dates,day,out);while(dates.size>4)dates.delete(dates.keys().next().value);return out;
+ }
+ return Object.freeze({resolve});
 }
 
 // Historical close-ups compile only geographical roots actually intersecting

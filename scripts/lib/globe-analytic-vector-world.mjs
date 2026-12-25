@@ -64,16 +64,18 @@ export async function buildHistoricRoleProgramIndex({sourceDigest,archiveSha256,
  async function program(address,role,sourceKey,day){
   const reuseKey=sourceCacheKey(address,role,sourceKey);
   const prior=local.get(reuseKey);if(prior)return prior;
-  let cached=reuse?.get('historical-vector-role-v1',reuseKey),bytes,descriptor;
-  if(cached?.bytes instanceof Uint8Array&&cached.descriptor?.sha256===sha(cached.bytes)){
-   const p=cached.descriptor,raw=gunzipSync(cached.bytes,{maxOutputLength:p.decodedBytes});
-   if(p.url!==base+'role-program-'+p.sha256+'.bin.gz'||p.encoding!=='gzip'||p.compressedBytes!==cached.bytes.byteLength||p.decodedBytes!==raw.byteLength||p.decodedSha256!==sha(raw))throw Error('Invalid cached historical role program');
-   bytes=Buffer.from(cached.bytes);descriptor=p;progress('historical role reused '+role+' '+address.x+','+address.y);
+  const cached=reuse?.get('historical-vector-role-v1',reuseKey),cachedBytes=hex(cached?.sha256)?reuse?.get('historical-vector-role-content-v1',cached.sha256):null;let bytes,descriptor;
+  if(cachedBytes instanceof Uint8Array&&cached.sha256===sha(cachedBytes)){
+   const p=cached,raw=gunzipSync(cachedBytes,{maxOutputLength:p.decodedBytes});
+   if(p.url!==base+'role-program-'+p.sha256+'.bin.gz'||p.encoding!=='gzip'||p.compressedBytes!==cachedBytes.byteLength||p.decodedBytes!==raw.byteLength||p.decodedSha256!==sha(raw))throw Error('Invalid cached historical role program');
+   bytes=Buffer.from(cachedBytes);descriptor=p;progress('historical role reused '+role+' '+address.x+','+address.y);
   }else{
    const packed=await compile({address,role,sourceKey,day}),raw=Buffer.from(encodeVectorRoleProgram(packed));
    decodeVectorRoleProgram(raw);bytes=gzipSync(raw,{level:6,mtime:0});const digest=sha(bytes);
    descriptor={url:base+'role-program-'+digest+'.bin.gz',sha256:digest,decodedSha256:sha(raw),encoding:'gzip',compressedBytes:bytes.byteLength,decodedBytes:raw.byteLength};
-   reuse?.put('historical-vector-role-v1',reuseKey,{bytes,descriptor});progress('historical role compiled '+role+' '+address.x+','+address.y);
+   const existing=reuse?.get('historical-vector-role-content-v1',digest);
+   if(!(existing instanceof Uint8Array)||sha(existing)!==digest)reuse?.put('historical-vector-role-content-v1',digest,bytes);
+   reuse?.put('historical-vector-role-v1',reuseKey,descriptor);progress('historical role compiled '+role+' '+address.x+','+address.y);
   }
   const id=descriptor.sha256;if(!written.has(id)){emit(descriptor.url,bytes);written.add(id);allAssets[id]=descriptor;}else if(JSON.stringify(allAssets[id])!==JSON.stringify(descriptor))throw Error('Historical role asset conflict');
   local.set(reuseKey,id);return id;

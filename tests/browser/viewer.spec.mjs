@@ -2282,7 +2282,7 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
   await page.addInitScript(installHistoricalRpcTimingProbe);
   page.on('requestfinished',request=>{
     const pathname=new URL(request.url()).pathname;
-    if(/\/analytic-source\/chunks\//.test(pathname)||/\/analytic-physical\//.test(pathname)){
+    if(/\/analytic-source\/(?:chunks\/|historic-role-|role-program-|vector-bundle-)/.test(pathname)||/\/analytic-physical\//.test(pathname)){
       const timing=request.timing();transfers.push({pathname,startTime:timing.startTime,requestStart:timing.requestStart,responseStart:timing.responseStart,responseEnd:timing.responseEnd});
     }
   });
@@ -2361,6 +2361,8 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
         return [op,{calls:rows.length,roots:sum(row=>row.addresses.length),workerMs:Math.round(sum(row=>row.workerMs??0)),roundTripMs:Math.round(sum(row=>row.finish-row.start)),slowest:rows.slice().sort((a,b)=>(b.workerMs??0)-(a.workerMs??0)).slice(0,12)}];
       }));
       const vectorRows=workerRows.filter(row=>row.operation.endsWith('-vector')),paired=new Map();
+      const precalculated=await page.evaluate(target=>{const r=globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms?.range,[y,m]=target.split('-').map(Number),day=new Date(Date.UTC(y,m,0)).toISOString().slice(0,10);return !!r&&r.from<=day&&day<=r.to;},target);
+      if(precalculated&&matched)expect(vectorRows,'Precompiled historical date must not regenerate source vector roots').toEqual([]);
       for(const row of vectorRows){const key=JSON.stringify(row.addresses),pair=paired.get(key)??[];pair.push(row);paired.set(key,pair);}
       const batchRanges=[...paired.values()].map(pair=>[Math.min(...pair.map(r=>r.start)),Math.max(...pair.map(r=>r.finish))]);
       // Bounded lane lookahead allows batches to overlap. Report union
@@ -2368,7 +2370,7 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
       const sorted=batchRanges.slice().sort((a,b)=>a[0]-b[0]);let end=-Infinity,union=0;
       for(const [a,b] of sorted){union+=Math.max(0,b-Math.max(a,end));end=Math.max(end,b);}
       const rpcBatchWallMs=Math.round(union),rpcPairedDurationMs=Math.round(batchRanges.reduce((n,[a,b])=>n+b-a,0));
-      const profile={byOperation,rpcBatchWallMs,rpcPairedDurationMs,batches:paired.size,transferRows:transfers.slice(transferStart)};
+      const profile={precalculated,byOperation,rpcBatchWallMs,rpcPairedDurationMs,batches:paired.size,transferRows:transfers.slice(transferStart)};
       record.profile=profile;
       console.log('[1924 RPC profile]',JSON.stringify(profile));
       results.push(record);

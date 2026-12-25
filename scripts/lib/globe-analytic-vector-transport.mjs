@@ -71,3 +71,19 @@ export async function stageVectorWorldTransport(build,emit){
  for(const [path,bytes]of staged)emit(path,bytes);
  return world;
 }
+
+// Each role program is already compressed and content-addressed. Group its
+// first geographic use with neighboring programs, never copy a member
+// because a second date/root references it. Read members lazily so a large
+// all-era edition does not allocate another complete compressed archive.
+export function bundleHistoricRolePrograms(index,{read,emit,remove}){
+ const members=[],seen=new Set(),assets=index.assets;
+ for(const {address,roles}of index.roots)for(const role of ['territory','land','water','lake'])for(const [, ,id]of roles[role]){
+  if(seen.has(id))continue;const spec=assets[id];if(!spec||spec.sha256!==id)throw Error('Unregistered historical role program');
+  seen.add(id);members.push({x:address.x,y:address.y,asset:spec,coarseAsset:spec});
+ }
+ if(seen.size!==Object.keys(assets).length)throw Error('Unreferenced historical role program');
+ const packaged=bundleVectorCoarseChunks(members,{get:id=>read(assets[id].url)},emit),nextAssets={};
+ for(const row of packaged){const spec=row.coarseAsset;nextAssets[spec.sha256]=spec;if(spec.bundle)remove(spec.url);}
+ return {...index,assets:nextAssets};
+}
