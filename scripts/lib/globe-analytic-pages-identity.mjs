@@ -1,5 +1,5 @@
 import {gunzipSync} from 'node:zlib';
-import {decodeAnalyticDisplayAtlas} from '../../src/rendering/analytic-display-atlas.js';
+import {decodeAnalyticDisplayAtlas,displayAtlasDateRange} from '../../src/rendering/analytic-display-atlas.js';
 import {tileBounds} from '../../src/rendering/globe-analytic-rational.js';
 import {createHash} from 'node:crypto';
 import {createPhysicalBandReader} from '../../src/rendering/globe-analytic-physical-band-reader.js';
@@ -50,7 +50,7 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
  createPhysicalBandReader(physical,p.manifestSha256,()=>{throw Error('No publication validation chunk read');});
  for(const g of Object.values(physical.geometry))for(const b of g.bands)for(const spec of b.chunks)
   check({...spec,url:p.chunkBase+spec.sha256+'.gz',encoding:'gzip'},p.chunkBase+spec.sha256+'.gz');
- if(a.displayAtlas){const d=a.displayAtlas;if(d.sourceDigest!==a.sourceDigest||d.archiveSha256!==a.manifestSha256||d.physicalSha256!==p.manifestSha256||!/^\d{4}-\d{2}-\d{2}$/.test(d.day)||d.width!==d.height*2||d.width*d.height>4*1024*1024)fail('Invalid world display atlas identity');const packed=check(d.asset,base+'display-atlas-'+d.asset?.sha256+'.bin.gz',{read:true}),raw=gunzipSync(packed,{maxOutputLength:d.asset.decodedBytes});if(raw.length!==d.asset.decodedBytes||sha(raw)!==d.asset.decodedSha256)fail('Invalid decoded display atlas');const decoded=decodeAnalyticDisplayAtlas(raw,d);if(decoded.w!==d.width||decoded.h!==d.height)fail('Display atlas grid mismatch');}
+ if(a.displayAtlas){const d=a.displayAtlas;if(d.sourceDigest!==a.sourceDigest||d.archiveSha256!==a.manifestSha256||d.physicalSha256!==p.manifestSha256||!/^\d{4}-\d{2}-\d{2}$/.test(d.day)||d.width!==d.height*2||d.width*d.height>4*1024*1024)fail('Invalid world display atlas identity');if(d.range&&JSON.stringify(d.range)!==JSON.stringify(displayAtlasDateRange(manifest,physical,d.day)))fail('Display atlas date equivalence mismatch');const packed=check(d.asset,base+'display-atlas-'+d.asset?.sha256+'.bin.gz',{read:true}),raw=gunzipSync(packed,{maxOutputLength:d.asset.decodedBytes});if(raw.length!==d.asset.decodedBytes||sha(raw)!==d.asset.decodedSha256)fail('Invalid decoded display atlas');const decoded=decodeAnalyticDisplayAtlas(raw,d);if(decoded.w!==d.width||decoded.h!==d.height)fail('Display atlas grid mismatch');}
  check(a.countryLabels,base+'labels-'+a.countryLabels?.sha256+'.json.gz');
  check(historyBounds,base+'inspection-'+historyBounds?.sha256+'.json.gz');
  if([...files.keys()].some(p=>p.startsWith('assets/data/globe-preview/')||p.startsWith('assets/data/display-boundaries/')))fail('Legacy mesh/stroke bytes entered analytic artifact');

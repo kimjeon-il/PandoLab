@@ -1,3 +1,4 @@
+import {displayAtlasDateRange} from '../../src/rendering/analytic-display-atlas.js';
 // Build a current-month world-fit display cache from the authenticated source.
 // This is a small raster of sampled source face identities, not a mesh or
 // an alternate national boundary dataset. Exact geometry remains separate.
@@ -11,7 +12,7 @@ export async function buildAnalyticDisplayAtlas({archive,physical,readGenerated,
  if(w!==h*2||w%360||h%180||w*h>4*1024*1024)throw Error('Invalid world atlas resolution');
  const manifestBytes=readGenerated(archive.manifest.url),physicalBytes=readGenerated(physical.manifest.url);
  if(sha(manifestBytes)!==archive.manifestSha256||sha(physicalBytes)!==physical.manifestSha256)throw Error('Display atlas source pin mismatch');
- const manifest=JSON.parse(manifestBytes),pmanifest=JSON.parse(physicalBytes),sourceDigest=archive.sourceDigest;
+ const manifest=JSON.parse(manifestBytes),pmanifest=JSON.parse(physicalBytes),sourceDigest=archive.sourceDigest,range=displayAtlasDateRange(manifest,pmanifest,day);
  const reader=await createAnalyticBandReader(manifest,{sourceDigest,manifestSha256:archive.manifestSha256,getChunk:async k=>readGenerated(archive.chunkBase+k+'.gz')});
  const pr=createPhysicalBandReader(pmanifest,physical.manifestSha256,async spec=>{const b=readGenerated(physical.chunkBase+spec.sha256+'.gz');if(b.length!==spec.compressedBytes||sha(b)!==spec.sha256)throw Error('Display atlas physical chunk mismatch');return gunzipSync(b,{maxOutputLength:spec.decodedBytes});});
  const palette=pr.frame(day).palette,ti=Buffer.alloc(w*h*2),pi=Buffer.alloc(w*h*2),territory=[{kind:'face',face:0,faces:[]}],pSamples=[{land:false,waters:[]}],tkeys=new Map([[JSON.stringify(territory[0]),0]]),pkeys=new Map([[JSON.stringify(pSamples[0]),0]]),histories=new Map();
@@ -26,6 +27,6 @@ export async function buildAnalyticDisplayAtlas({archive,physical,readGenerated,
   }
   c.releaseDate();for(const v of Object.values(pc))v.releaseDate();progress('world display atlas band '+min+'..'+max);
  }
- const head=Buffer.from(JSON.stringify({schema:1,day,sourceDigest,archiveSha256:archive.manifestSha256,physicalSha256:physical.manifestSha256,w,h,territory,physical:pSamples,histories:[...histories].sort((a,b)=>a[0]-b[0])})),size=Buffer.alloc(4);size.writeUInt32LE(head.length);const raw=Buffer.concat([size,head,ti,pi]),bytes=gzipSync(raw,{level:9,mtime:0}),hash=sha(bytes),url='assets/data/analytic-source/display-atlas-'+hash+'.bin.gz';emit(url,bytes);
- return {day,sourceDigest,archiveSha256:archive.manifestSha256,physicalSha256:physical.manifestSha256,width:w,height:h,asset:{url,sha256:hash,decodedSha256:sha(raw),encoding:'gzip',compressedBytes:bytes.length,decodedBytes:raw.length}};
+ const head=Buffer.from(JSON.stringify({schema:1,day,range,sourceDigest,archiveSha256:archive.manifestSha256,physicalSha256:physical.manifestSha256,w,h,territory,physical:pSamples,histories:[...histories].sort((a,b)=>a[0]-b[0])})),size=Buffer.alloc(4);size.writeUInt32LE(head.length);const raw=Buffer.concat([size,head,ti,pi]),bytes=gzipSync(raw,{level:9,mtime:0}),hash=sha(bytes),url='assets/data/analytic-source/display-atlas-'+hash+'.bin.gz';emit(url,bytes);
+ return {day,range,sourceDigest,archiveSha256:archive.manifestSha256,physicalSha256:physical.manifestSha256,width:w,height:h,asset:{url,sha256:hash,decodedSha256:sha(raw),encoding:'gzip',compressedBytes:bytes.length,decodedBytes:raw.length}};
 }

@@ -1,4 +1,4 @@
-import {decodeAnalyticDisplayAtlas,displayAtlasFrames,DISPLAY_ATLAS_MAX_ZOOM} from './analytic-display-atlas.js';
+import {decodeAnalyticDisplayAtlas,displayAtlasFrames,DISPLAY_ATLAS_MAX_ZOOM,atlasSupportsDay,displayAtlasDateRange} from './analytic-display-atlas.js';
 // Authentic Viewer source adapter. Raw owner IDs stay in the archive worker;
 // Core's normalized regime identity is mapped reversibly at this sole port.
 import {createStoredAssetLoader} from '../data/stored-asset-loader.js';
@@ -30,11 +30,12 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
  const refs=[],labelsBySlot=[],hydroSlots=new Map(),slotById=new Map(),rawToRuntime=new Map(),runtimeToRaw=new Map();
  let loaded=null,rawIndex,viewIndex,viewRead,archive,physical,labels,certifiedBytes,newest=null,disposed=false;
  const atlasSpec=spec.displayAtlas;let atlasPromise=null;
- if(atlasSpec&&(!hex(atlasSpec.asset?.sha256)||atlasSpec.sourceDigest!==spec.sourceDigest||atlasSpec.archiveSha256!==spec.manifestSha256||atlasSpec.physicalSha256!==spec.physical.manifestSha256||!dayOK(atlasSpec.day)||atlasSpec.asset.url!=='assets/data/analytic-source/display-atlas-'+atlasSpec.asset.sha256+'.bin.gz'||atlasSpec.asset.encoding!=='gzip'||atlasSpec.asset.decodedBytes>24*1024*1024))fail('invalid display atlas receipt');
+ if(atlasSpec&&(!hex(atlasSpec.asset?.sha256)||atlasSpec.sourceDigest!==spec.sourceDigest||atlasSpec.archiveSha256!==spec.manifestSha256||atlasSpec.physicalSha256!==spec.physical.manifestSha256||!atlasSupportsDay(atlasSpec,atlasSpec.day)||atlasSpec.asset.url!=='assets/data/analytic-source/display-atlas-'+atlasSpec.asset.sha256+'.bin.gz'||atlasSpec.asset.encoding!=='gzip'||atlasSpec.asset.decodedBytes>24*1024*1024))fail('invalid display atlas receipt');
  async function initialize(){if(disposed)throw new DOMException('Source disposed','AbortError');if(loaded)return loaded;
   loaded=(async()=>{const values=await Promise.all([json(receipt),json(spec.manifest),json(spec.physical.manifest),json(spec.countryLabels)]);
    [rawIndex,archive,physical,labels]=values;validateBuiltinReadIndex(rawIndex);if(cs)certifiedBytes=(await store.loadAsset(cs.manifest,'background',cs.manifestSha256,'인증 지도 자료',buffer=>new Uint8Array(buffer))).value;
    if(archive.sourceDigest!==spec.sourceDigest||physical.from!==spec.physical.from||physical.to!==spec.physical.to||labels.schemaVersion!==1||!Array.isArray(labels.labels))fail('source archive identity mismatch');
+   if(atlasSpec?.range&&JSON.stringify(atlasSpec.range)!==JSON.stringify(displayAtlasDateRange(archive,physical,atlasSpec.day)))fail('display atlas date equivalence mismatch');
    // Full raw index is the authority for the Worker hierarchy. The selected
    // projection is only for matching the admitted Core document/view.
    const registry=builtinIdentityRegistry(rawIndex);
@@ -76,7 +77,7 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
  function rawChain(ids,active){return ids.flatMap(raw=>{const id=rawToRuntime.get(raw);if(!id)fail('unregistered native owner '+raw);if(!slotById.has(id))return []; // explicitly excluded project objects only
   if(!active.features.has(id))fail('native owner has no admitted dated Core binding '+id);return[id]});}
  async function openTerritory(c,o){const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted territorial date');
-  const lazy=atlasSpec&&c.day===atlasSpec.day&&c.camera.view.zoom<=DISPLAY_ATLAS_MAX_ZOOM;let pending=null,closed=false;
+  const lazy=atlasSupportsDay(atlasSpec,c.day)&&c.camera.view.zoom<=DISPLAY_ATLAS_MAX_ZOOM;let pending=null,closed=false;
   const getWorker=async()=>{if(closed)throw new DOMException('Territory session closed','AbortError');if(!pending){pending=territoryClient(c,lazy?{}:o);pending.catch(()=>{pending=null});}const w=await pending;if(closed){w.dispose();throw new DOMException('Territory session closed','AbortError');}return w;};
   if(!lazy)await getWorker();
   return Object.freeze({day:c.day,sourceDigest:c.sourceDigest,dispose(){closed=true;pending?.then(w=>w.dispose()).catch(()=>{});},async prepare(args,opts){const worker=await getWorker();const f=await worker.prepare(args,opts);if(f.status!=='ready')return f;return {...f,histories:f.histories.map(([id,rows])=>[id,rows.map(r=>({...r,ids:rawChain(r.ids,active)}))])};},
@@ -84,7 +85,7 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
    async strokes(args,opts){const worker=await getWorker();const paint=new Map([...rawToRuntime].filter(([,id])=>!slotById.has(id)).map(([raw])=>[raw,false]));for(const [id,value]of args.paint){const raw=runtimeToRaw.get(id);if(!raw)fail('unknown stroke owner '+id);paint.set(raw,value);}const selected=args.styles.selected.map(([id,role])=>{const raw=runtimeToRaw.get(id);if(!raw)fail('unknown stroke role owner '+id);return[raw,role]});return worker.strokes({...args,paint:[...paint],styles:{...args.styles,selected}},opts);}});
  }
  async function prepareAtlas(c,{poseKey,signal}){
-  if(!atlasSpec||c.day!==atlasSpec.day||c.camera.view.zoom>DISPLAY_ATLAS_MAX_ZOOM)return null;
+  if(!atlasSupportsDay(atlasSpec,c.day)||c.camera.view.zoom>DISPLAY_ATLAS_MAX_ZOOM)return null;
   const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted atlas date');
   if(!atlasPromise){atlasPromise=store.loadAsset(atlasSpec.asset,'background',atlasSpec.asset.sha256,'세계지도 채색 타일',buffer=>decodeAnalyticDisplayAtlas(buffer,atlasSpec)).then(r=>r.value);atlasPromise.catch(()=>{atlasPromise=null});}
   const atlas=await atlasPromise;signal?.throwIfAborted();const session=await physicalClient.open(c,{signal});

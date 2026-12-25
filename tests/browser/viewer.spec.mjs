@@ -2049,9 +2049,11 @@ test('Analytic staged world startup and date navigation',async({page},testInfo)=
 // network latency, no live public writes or browser profile reuse.
 test('Analytic staged world startup and date navigation on high-DPR mobile',async({browser,baseURL},testInfo)=>{
  test.skip(process.env.PANDOLAB_ANALYTIC_PREVIEW_SMOKE!=='1','Explicit staged preview required');test.setTimeout(300_000);
- const context=await browser.newContext({baseURL,viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true});
+ const context=await browser.newContext({baseURL,viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,timezoneId:'Asia/Seoul'});
  try{
   const page=await context.newPage(),requests=new Set(),errors=[];
+  // A fresh mobile viewer must not lose the fast path on calendar rollover.
+  await page.clock.setFixedTime(new Date('2027-01-01T00:05:00+09:00'));
   page.on('request',r=>requests.add(r.url()));page.on('pageerror',e=>errors.push(e.message));
   const cdp=await context.newCDPSession(page);await cdp.send('Network.enable');await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:50,downloadThroughput:40_000_000/8,uploadThroughput:20_000_000/8,connectionType:'cellular4g'});await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});
   const started=performance.now(),status=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v?.rendererStats(),m=globalThis.PANDOLAB_BUILD_META;return{initial:!!v?.initialMapPresented(),ready:s?.mapReady,analytic:s?.analytic,legacy:s?.legacyCountryMeshes,first:s?.firstRaster,accepted:s?.acceptedRaster,atlas:s?.displayAtlas,error:s?.errorMessage,visible:v?.visibleTerritorialCount(),asset:m?.sourceCommit,data:m?.dataCommit,manifest:m?.globeAnalytic?.manifest?.url,month:v?.documentState()?.timelineCursor};});
@@ -2061,7 +2063,7 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   const manifest=await (await page.request.get(new URL(first.manifest,page.url()).href)).json();expect(manifest.preferredRange).toBeTruthy();
   const historical=new Set(manifest.bands.flatMap(b=>b.chunks.filter(c=>c.scope==='history').map(c=>c.sha256))),active=new Map(manifest.bands.flatMap(b=>b.chunks.filter(c=>c.scope==='preferred').map(c=>[c.sha256,c.compressedBytes])));
   const chunks=()=>[...requests].map(u=>new URL(u).pathname.match(/\/analytic-source\/chunks\/([a-f0-9]{64})\.gz$/)?.[1]).filter(Boolean);
-  expect(first.atlas).toBe(true);expect(chunks().filter(k=>active.has(k))).toEqual([]);expect(chunks().filter(k=>historical.has(k))).toEqual([]);
+  expect(first.month).toBe('2027-01');expect(first.atlas).toBe(true);expect(chunks().filter(k=>active.has(k))).toEqual([]);expect(chunks().filter(k=>historical.has(k))).toEqual([]);
   console.log('[analytic-mobile] first',firstMs,JSON.stringify({first,territorialChunks:chunks().length,territorialBytes:chunks().reduce((n,k)=>n+(active.get(k)??0),0)}));
   await testInfo.attach('mobile-first',{body:await page.screenshot(),contentType:'image/png'});
   let full;await expect.poll(async()=>{full=await status();if(full.error||errors.length)throw Error(JSON.stringify({full,errors}));return !!(full.accepted&&full.accepted.width*full.accepted.height>160000);},{timeout:120000,message:'Mobile full resolution refinement'}).toBe(true);
