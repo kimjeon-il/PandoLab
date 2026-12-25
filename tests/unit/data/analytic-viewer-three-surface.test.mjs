@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createAnalyticViewerThreeSurface} from '../../../src/rendering/analytic-viewer-three-surface.js';
 import {createGlobeCamera} from '../../../src/rendering/globe-camera.js';
-function fixture({fence=false,fenceTimers=null,vector=false}={}){
+function fixture({fence=false,fenceTimers=null,vector=false,cold=false}={}){
  const log=[],state={target:null,display:null,fail:false,failCopy:false,disposed:0,fenceReady:false,fences:0,deletedFences:0,waits:0,getErrors:0,errorCode:0,targetAllocations:0};let nextId=0;
  class Scene{constructor(){this.rows=[]}add(v){this.rows.push(v)}remove(v){this.rows=this.rows.filter(x=>x!==v)}}
  class BufferGeometry{setAttribute(){}dispose(){}}class BufferAttribute{}class ShaderMaterial{constructor(v){Object.assign(this,v)}dispose(){}}
@@ -14,7 +14,7 @@ function fixture({fence=false,fenceTimers=null,vector=false}={}){
  const renderer={capabilities:{maxTextureSize:4096},extensions:{has:()=>true},debug:{},setClearColor(){},getContext:()=>gl,setRenderTarget(t){state.target=t;log.push(['target',t?.id??null])},getRenderTarget:()=>state.target,
  setDrawingBufferSize(w,h,dpr){state.display=null;log.push(['resize',w,h,dpr])},render(scene){if(state.target){if(state.fail){state.fail=false;throw Error('stage failure')}state.target.texture.data=vector?state.vectorColor.slice():scene.rows[0].material.uniforms.rasterTexture.value.image.data.slice();log.push(['stage',state.target.id]);}else{if(state.failCopy){state.failCopy=false;throw Error('copy failure')}state.display=scene.rows[0].material.uniforms.image.value.data.slice();log.push(['display']);}},dispose(){}};
  const labels={setPalette(){},update:()=>true,hitSnapshot:()=>p=>!vector&&p[0]===1?'label':null,drawCalls:()=>0,flushUploads(){},restoreTextures(){},dispose(){}};
- const plans=new Map();const createWorldAtlas=()=>{let plan;return{present(g){const id=g.atlas.rows;if(!plans.has(id))plans.set(id,{});plan=plans.get(id);state.vectorColor=g.palette;log.push(['bind',g.atlas.day]);},directStrokeIdentity:()=>plan,renderStrokes(){log.push(['stroke']);return true;},stats:()=>({}),reset(){plans.clear();},dispose(){}};};
+ const plans=new Map();const createWorldAtlas=()=>{let plan,prepared=null;log.push(['atlas-create']);return{preflightVectorStrokes(g){if(cold){prepared=g.atlas;log.push(['preflight']);}},beginFirstPackedDirect(a){return cold&&prepared===a?{}:null;},completeFirstPackedDirect(t,ok,failed){if(t)log.push(['cold-complete',ok,!!failed]);},present(g){const id=g.atlas.rows;if(!plans.has(id))plans.set(id,{});plan=plans.get(id);state.vectorColor=g.palette;log.push(['bind',g.atlas.day]);},directStrokeIdentity:()=>plan,renderStrokes(_r,_c,_camera,token){log.push(token?['cold-stroke']:['stroke']);if(token&&state.failCold){state.failCold=false;throw Error('direct stroke failure');}return true;},stats:()=>({}),reset(){plans.clear();},dispose(){}};};
  const canvas={},residency={set(){},remove(){}};const surface=createAnalyticViewerThreeSurface(THREE,{canvas,context:gl,palette:{background:'#000',labels:{}},residency,cacheBudget:{totalRenderBytes:100000,labelAtlasBytes:4096},createRenderer:()=>renderer,createLabels:()=>labels,createGpuPreparation:()=>({stats:()=>({}),dispose(){},restore(){}}),createGpuBudget:()=>({beginFrame(){}}),...(vector?{createWorldAtlas}:{}),...(fenceTimers??{})});
  return{surface,state,log,canvas};
 }
@@ -96,4 +96,17 @@ test('immediately prior completed full-resolution label-free target can be copie
   submit(make(b,10));const sizeBefore=stages();submit(make(a,7,{width:6,height:4,dpr:2}));assert.equal(stages(),sizeBefore+1,'resize/DPR change cannot reuse previous target');
   surface.restore();submit(make(a,7));submit(make(b,10));state.errorCode=1282;assert.throws(()=>surface.submit(make(a,7)),/Analytic GPU error/);state.errorCode=0;const errorBefore=stages();submit(make(a,7));assert.equal(stages(),errorBefore+1,'a prior GL error invalidates cached target');
  }finally{surface.dispose();}
+});
+
+test('first packed preview creates invisible atlas in preflight and only validates real direct draw after fence completion; failures reuse original fill',async()=>{
+ const prior=globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW;globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW=true;
+ function first(n){const f=frame(3,2,n);f.context.camera=createGlobeCamera({center:[15,12],zoom:1.23},{width:3,height:2});f.gpuAtlas={vector:true,atlas:{rows:new Float32Array(4),certificate:{},requestPackedStrokePlan(){},day:'2026-12-25'},palette:new Uint8Array(16).fill(n),ownerMeta:{meta:new Uint8Array(4),roles:new Uint8Array(4)}};return f;}
+ try{
+  const {surface,state,log,canvas}=fixture({fence:true,vector:true,cold:true}),f=first(7);await surface.preflightVectorStrokes(f.gpuAtlas,f.context,{});assert.equal(log.filter(r=>r[0]==='atlas-create').length,1);assert(log.some(r=>r[0]==='preflight'));assert(!log.some(r=>r[0]==='bind'));assert.equal(canvas.__pandoDrawCamera,null);
+  surface.submit(f);assert.equal(log.filter(r=>r[0]==='cold-stroke').length,1);assert.equal(log.filter(r=>r[0]==='stage').length,1);assert(!log.some(r=>r[0]==='cold-complete'));assert.equal(surface.canBeginFrame(),false);state.fenceReady=true;assert(surface.canBeginFrame());assert.deepEqual(log.filter(r=>r[0]==='cold-complete'),[['cold-complete',true,false]]);assert.deepEqual(state.display,new Uint8Array(16).fill(7));surface.dispose();
+  for(const kind of ['failCold','fail']){
+   const {surface,state,log}=fixture({fence:true,vector:true,cold:true}),f=first(9);await surface.preflightVectorStrokes(f.gpuAtlas,f.context,{});state[kind]=true;assert.equal(surface.submit(f).status,'presented');assert.equal(log.filter(r=>r[0]==='cold-stroke').length,1);assert.deepEqual(log.filter(r=>r[0]==='cold-complete'),[['cold-complete',false,true]]);assert.deepEqual(state.display,new Uint8Array(16).fill(9));state.fenceReady=true;assert(surface.canBeginFrame());assert.equal(log.filter(r=>r[0]==='cold-complete').length,1);surface.dispose();
+  }
+  const {surface:s2,state:st2,log:l2}=fixture({fence:true,vector:true,cold:true}),f2=first(3);await s2.preflightVectorStrokes(f2.gpuAtlas,f2.context,{});s2.submit(f2);st2.errorCode=1282;st2.fenceReady=true;assert.throws(()=>s2.canBeginFrame(),/GPU error/);assert.deepEqual(l2.filter(r=>r[0]==='cold-complete'),[['cold-complete',false,true]]);s2.dispose();
+ }finally{if(prior===undefined)delete globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW;else globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW=prior;}
 });
