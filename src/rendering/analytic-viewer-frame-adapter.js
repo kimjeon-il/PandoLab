@@ -21,7 +21,7 @@ const immutableStyles=new WeakSet();
 function frozenStyle(s){
  if(immutableStyles.has(s))return s;
  const country=new Map([...map(s.country)].map(([k,v])=>[k,copy(v)])),water=new Map([...map(s.water)].map(([k,v])=>[k,copy(v)]));
- const result=Object.freeze({...s,country,water,backgroundRGBA:Object.freeze([...rgba(s.backgroundRGBA)]),oceanRGBA:Object.freeze([...rgba(s.oceanRGBA)]),landRGBA:Object.freeze([...rgba(s.landRGBA)]),borderRGBA:Object.freeze([...rgba(s.borderRGBA??s.landRGBA)])});immutableStyles.add(result);return result;
+ const result=Object.freeze({...s,country,water,...s.borderOwnerRoles instanceof Map?{borderOwnerRoles:new Map(s.borderOwnerRoles)}:{},backgroundRGBA:Object.freeze([...rgba(s.backgroundRGBA)]),oceanRGBA:Object.freeze([...rgba(s.oceanRGBA)]),landRGBA:Object.freeze([...rgba(s.landRGBA)]),borderRGBA:Object.freeze([...rgba(s.borderRGBA??s.landRGBA)])});immutableStyles.add(result);return result;
 }
 // Role maps contain primitive identity/code pairs. Stroke rows contain
 // explicit paint/shape fields, including the source-stroke dash array; do
@@ -101,6 +101,16 @@ export function composeAnalyticFrame(territory,physical,histories,c,stroke){vali
   if(s.kind!=='outside'&&stroke&&stroke[i*4+3])color=blend(color,stroke.subarray(i*4,i*4+4),stroke[i*4+3]/255);
   out.set(color,i*4);
  }return out;}
+// Fill colors and encoded ownership are separate GPU resources. They
+// share the same admitted source histories and visible owner selection,
+// but a color/water refresh cannot change owner IDs or border-role bytes.
+const samePaintRGBA=(a,b)=>a===b||sameArray(a,b);
+function samePaintRows(a,b,compare){if(a===b)return true;if(a.size!==b.size)return false;for(const [id,row]of a){if(!b.has(id)||!compare(row,b.get(id)))return false;}return true;}
+function sameCountryVisibility(a,b){return samePaintRows(a,b,(x,y)=>Object.is(x.visible,y.visible));}
+function sameCountryOrder(a,b){if(a===b)return true;if(a.size!==b.size)return false;const keys=b.keys();for(const id of a.keys())if(!Object.is(id,keys.next().value))return false;return true;}
+function sameOwnerRoles(a,b){return a===b||a instanceof Map&&b instanceof Map&&samePaintRoleMap(a,b);}
+function sameCountryColors(a,b){return samePaintRows(a,b,(x,y)=>samePaintRGBA(x.rgba,y.rgba)&&samePaintRGBA(x.stripeRGBA,y.stripeRGBA));}
+function sameWaterColors(a,b){return samePaintRows(a,b,(x,y)=>Object.is(x.visible,y.visible)&&Object.is(x.builtin,y.builtin)&&samePaintRGBA(x.rgba,y.rgba));}
 // openTerritory creates one admitted day/source RPC session. Keep the displayed
 // session alive while a different day's work is pending, so an accepted click
 // cannot be redirected to a newer worker epoch. At most 2 admitted sessions.
@@ -108,8 +118,17 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
  for(const f of [openTerritory,preparePhysical,prepareStrokes,prepareLabels,submit,preserve,refForId,readContext])if(typeof f!=='function')fail('required production port unavailable');
  let accepted=null,pending=null,ready=null,staged=null,desired=null,sequence=0,revision=0,disposed=false,held=false;const sessions=new Map();let baseGpu=null,detailGpu=null,detailJob=null,detailRequested=null,detailRevision=0,exactRequested=null,detailRetryTimer=null,detailFailures=0,detailFailurePose=null;
  const gpuPaintCache=new WeakMap();
- function gpuPaint(atlas,histories,style){const hit=gpuPaintCache.get(atlas),old=hit?.style;if(hit&&hit.histories===histories&&old===style)return hit.paint;const sameWater=old&&(old.water===style.water||old.water.size===style.water.size&&[...style.water].every(([id,w])=>{const prior=old.water.get(id);return prior&&prior.visible===w.visible&&prior.builtin===w.builtin&&sameArray(prior.rgba,w.rgba);}));if(hit&&hit.histories===histories&&old.revision===style.revision&&old.lakes===style.lakes&&sameWater&&sameArray(old.oceanRGBA,style.oceanRGBA)&&sameArray(old.landRGBA,style.landRGBA))return hit.paint;
-  const paint={palette:composeAtlasPalette(atlas,histories,style),ownerMeta:composeAtlasOwnerMeta(atlas,histories,style)};gpuPaintCache.set(atlas,{histories,style,paint});return paint;}
+ function gpuPaint(atlas,histories,style){
+  const hit=gpuPaintCache.get(atlas),old=hit?.style,sameHistory=hit?.histories===histories;
+  if(sameHistory&&old===style)return hit.paint;
+  const sameVisibility=sameHistory&&sameCountryVisibility(old.country,style.country);
+  const keepPalette=sameVisibility&&sameCountryColors(old.country,style.country)&&old.lakes===style.lakes&&sameWaterColors(old.water,style.water)&&samePaintRGBA(old.oceanRGBA,style.oceanRGBA)&&samePaintRGBA(old.landRGBA,style.landRGBA);
+  // The ordered global country keys define owner encodings even for hidden
+  // entries. Preserve that order and the exact border role values.
+  const keepOwners=sameVisibility&&sameCountryOrder(old.country,style.country)&&sameOwnerRoles(old.borderOwnerRoles,style.borderOwnerRoles);
+  const paint=keepPalette&&keepOwners?hit.paint:{palette:keepPalette?hit.paint.palette:composeAtlasPalette(atlas,histories,style),ownerMeta:keepOwners?hit.paint.ownerMeta:composeAtlasOwnerMeta(atlas,histories,style)};
+  gpuPaintCache.set(atlas,{histories,style,paint});return paint;
+ }
  function stopUnused(){for(const [k,s]of sessions)if(s!==accepted?.session&&s!==ready?.session&&s!==staged?.session&&s!==pending?.session){sessions.delete(k);s.dispose?.();}}
  function cancel(){sequence++;pending?.controller.abort();pending=null;ready=null;staged=null;stopUnused();}
  function sameSource(a,b){return a&&b&&a.sourceDigest===b.sourceDigest&&a.day===b.day&&a.generation===b.generation&&a.contextRevision===b.contextRevision;}

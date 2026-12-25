@@ -38,6 +38,9 @@ test('inactive hydro role is not submitted and warm buffers are retained on zoom
  const render=()=>plan.scene.rows.filter(m=>m.visible).forEach(m=>m.onBeforeRender());
  plan.prepare(c,{warm:true});assert.equal(plan.submittedCells,2);assert.equal(plan.submittedSegments,2);render();assert.equal(plan.geometryUploads,2);
  plan.prepare(c);assert.equal(plan.submittedCells,1);assert.equal(plan.submittedSegments,1);assert.deepEqual(initial.map(m=>m.visible),[true,false]);render();
+ let visibilityWrites=0;for(const mesh of initial){let value=mesh.visible;Object.defineProperty(mesh,'visible',{get:()=>value,set:v=>{visibilityWrites++;value=v;},configurable:true});}
+ plan.prepare({...c});assert.equal(visibilityWrites,0,'identical pose and hydro layers must not cull/write every stroke cell again');
+ plan.prepare({...c,viewportWidth:391});assert(visibilityWrites>0);
  uniforms.vectorLayers.value=4;plan.prepare(c);assert.equal(plan.submittedCells,2);assert.deepEqual(initial.map(m=>m.visible),[true,true]);render();
  uniforms.vectorLayers.value=2;plan.prepare(c);assert.equal(plan.submittedCells,0);
  assert.equal(plan.setVisibility(owner,physical),false);assert.deepEqual(plan.scene.rows,initial);assert.equal(plan.geometryUploads,2);assert.equal(plan.geometryUploadBytes,72);assert.equal(disposed,0);plan.dispose();
