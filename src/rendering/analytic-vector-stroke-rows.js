@@ -224,7 +224,24 @@ export function filterVectorStrokeCells(source,owner,physical,roles=null,enabled
    continue;
   }
   const channels=new Int8Array(input.length/9);let count=0;
-  for(let i=0,j=0;i<input.length;i+=9,j++){channels[j]=channel(input[i+6],input[i+7],input[i+8]);if(channels[j]>=0)count++;}
+  // MAX blending is idempotent: drawing the same ordered float32 endpoints
+  // and same resolved channel twice contributes exactly the same coverage.
+  // Deduplicate only bit-identical render records, never the source slots,
+  // other channels, reversed paths, or nearby coordinates. A bounded hash
+  // table is per spatial cell and avoids allocating strings per segment.
+  const bits=new Uint32Array(input.buffer,input.byteOffset,input.length),size=2**Math.ceil(Math.log2(Math.max(2,channels.length*2))),seen=new Uint32Array(size);
+  for(let i=0,j=0;i<input.length;i+=9,j++){
+   const role=channel(input[i+6],input[i+7],input[i+8]);channels[j]=role;if(role<0)continue;
+   let h=role+1;for(let k=0;k<6;k++)h=Math.imul(h^bits[i+k],16777619);
+   let at=h&(size-1),duplicate=false;
+   while(seen[at]){
+    const prior=seen[at]-1,offset=prior*9;
+    if(channels[prior]===role&&bits[offset]===bits[i]&&bits[offset+1]===bits[i+1]&&bits[offset+2]===bits[i+2]&&bits[offset+3]===bits[i+3]&&bits[offset+4]===bits[i+4]&&bits[offset+5]===bits[i+5]){duplicate=true;break;}
+    at=(at+1)&(size-1);
+   }
+   if(duplicate){channels[j]=-1;continue;}
+   seen[at]=j+1;count++;
+  }
   let visible=null;
   if(count){
    if(prior?.visible&&channels.length===prior.channels.length&&channels.every((v,i)=>v===prior.channels[i]))visible=prior.visible;

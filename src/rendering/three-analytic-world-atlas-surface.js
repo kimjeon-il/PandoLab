@@ -161,9 +161,10 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
   (async()=>{
    entry.warmedPlans??=new Set();
    for(const plan of entry.strokePlans){if(entry.warmedPlans.has(plan))continue;
-    const warmed=await prepareStrokeGpu(plan,directWarmScene,isCurrent,uniforms);if(warmed===false||!isCurrent())return;
-    entry.warmedPlans.add(plan);strokeReady++;onStrokeReady();
+    const warmed=await prepareStrokeGpu(plan,directWarmScene,isCurrent,uniforms,!a.certificate);if(warmed===false||!isCurrent())return;
+    entry.warmedPlans.add(plan);
    }
+   strokeReady++;onStrokeReady();
   })().catch(()=>{if(isCurrent()){entry.strokeFailed=true;strokeFailures++;}}).finally(()=>{entry.strokeWarming=false;});
  }
  function prepareStrokePlan(a,entry,c){

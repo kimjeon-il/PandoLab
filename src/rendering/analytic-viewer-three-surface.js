@@ -49,9 +49,9 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  // actual gesture. The 1x1 buffer is never displayed: it only warms GPU
  // programs and buffers while the independently rendered initial map is
  // already available. Poll a fence without synchronously stalling traffic.
- async function prepareStrokeGpu(plan,directWarmScene,isCurrent=()=>true,strokeUniforms=null){
+ async function prepareStrokeGpu(plan,directWarmScene,isCurrent=()=>true,strokeUniforms=null,allowMotionWarm=false){
   async function waitIdle(){
-   while(!closed&&plan.alive()&&isCurrent()&&(!lastSubmittedContext||!canCaptureRecoveryFrame()))await new Promise(resolve=>setTimeout(resolve,40));
+   while(!closed&&plan.alive()&&isCurrent()&&(!lastSubmittedContext||(!allowMotionWarm&&lastSubmittedContext.moving)||!canCaptureRecoveryFrame()))await new Promise(resolve=>setTimeout(resolve,40));
    return !closed&&plan.alive()&&isCurrent();
   }
   if(!await waitIdle())return false;

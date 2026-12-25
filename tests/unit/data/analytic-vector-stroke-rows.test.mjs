@@ -69,7 +69,7 @@ test('visible stroke packing removes only semantically identical source boundari
  const owner=Uint8Array.from([0,0,0,0,1,0,9,0,1,0,9,0,2,0,9,0,3,0,8,0]);
  const physical=Uint8Array.from([0,0,0,0,1,0,0,0,1,0,0,0,2,0,0,0,0,0,0,0]),before=rows.slice();
  const result=filterVectorStrokeCells({cells:[{key:'test',rows,bounds:[0,0,0,1,1,1]}]},owner,physical);
- assert.equal(result.segments,4);assert.equal(result.bytes,4*36);assert.deepEqual([...result.cells[0].rows].filter((_,i)=>i%9===6),[1,0,0,3]);assert.deepEqual(rows,before);
+ assert.equal(result.segments,3);assert.equal(result.bytes,3*36);assert.deepEqual([...result.cells[0].rows].filter((_,i)=>i%9===6),[1,0,3]);assert.deepEqual(rows,before);
 });
 
 test('selected stroke roles preserve the exact normal/internal precedence without camera-dependent repacking',()=>{
@@ -78,9 +78,9 @@ test('selected stroke roles preserve the exact normal/internal precedence withou
  const roles=Uint8Array.from([0,0,0,0,0,6,0,0,3,0,0,0,0,0,0,0]);
  const src={cells:[{key:'selected',rows,bounds:[0,0,0,1,1,1]}]};
  const active=filterVectorStrokeCells(src,owner,physical,roles,(1<<3)|(1<<6));
- assert.deepEqual([...active.cells[0].rows].filter((_,i)=>i%9===6),[7,10,7]);
+ assert.deepEqual([...active.cells[0].rows].filter((_,i)=>i%9===6),[7,10]);
  const hidden=filterVectorStrokeCells(src,owner,physical,roles,0);
- assert.deepEqual([...hidden.cells[0].rows].filter((_,i)=>i%9===6),[1,0,0]);
+ assert.deepEqual([...hidden.cells[0].rows].filter((_,i)=>i%9===6),[1,0]);
 });
 
 test('coarse and closer stroke levels share one source scan and remain independently reusable',()=>{
@@ -102,4 +102,15 @@ test('water visibility changes never repack political and shore source buffers',
  const c=filterVectorStrokeCells(result,owner,off,null,0,cache);
  assert.equal(a.cells.length,1);assert.equal(b.cells.length,2);assert.equal(c.cells.length,1);
  assert.equal(a.cells[0].rows,b.cells[0].rows);assert.equal(a.cells[0].rows,c.cells[0].rows);
+});
+
+test('coincident same-role GPU strokes are submitted once without changing source or removing different channels',()=>{
+ const rows=Float32Array.from([1,0,0,0,1,0,1,2,0,1,0,0,0,1,0,0,1,1,1,0,0,0,1,0,1,3,0,0,1,0,1,0,0,1,2,0]);
+ const owner=Uint8Array.from([0,0,0,0,1,0,0,0,2,0,0,0,3,0,0,0]),physical=new Uint8Array(16),original=rows.slice(),src={cells:[{key:'one',rows,bounds:[0,0,0,1,1,1]}]},cache=new Map();
+ const plain=filterVectorStrokeCells(src,owner,physical,null,0,cache);
+ assert.equal(plain.segments,2,'three exact ordered strokes of the same role collapse to one; reversed stays intact');
+ assert.deepEqual(rows,original);
+ const roles=Uint8Array.from([0,0,0,0,0,0,0,0,0,0,0,0,5,0,0,0]);
+ const selected=filterVectorStrokeCells(src,owner,physical,roles,1<<5,cache);
+ assert.equal(selected.segments,3,'coincident stroke with a different channel is still rendered');
 });
