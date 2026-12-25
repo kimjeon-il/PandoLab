@@ -191,3 +191,17 @@ test('first world view retains every geographic root when all transport bundles 
  const loader=createVectorWorldLoader({cacheBytes:16*1024*1024,planBytes:16*1024*1024,globalPlanBudget:8*1024*1024,load:async a=>{const addresses=Array.from({length:a.count},(_,i)=>({depth:-4,x:a.x+i,y:a.y}));return encodeVectorWorldChunk(mergeVectorWorldPacks(addresses.map(address=>({address,roles:{territory:p,land:p}}))),addresses,[[10,['A']]]);}});
  try{const world=await loader.prepare(index,ctx(15));assert(world.covers(ctx(-165)));assert.strictEqual(await loader.prepare(index,ctx(-165)),world);const c=ctx(31);let eyeReads=0;const observed={...c,camera:{view:c.camera.view,frame:new Proxy(c.camera.frame,{get(target,key){if(key==='eye')eyeReads++;return Reflect.get(target,key)}})}};assert(world.covers(observed));assert(world.coversGeometry(observed));assert.equal(eyeReads,0,'full resident uniform coarse plan does not recull descriptors');}finally{loader.clear();}
 });
+
+test('point certificates prove entire open vector cells, not sampled colors',async()=>{
+ const {mergeVectorWorldPacks,queryVectorWorld}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {buildVectorPointCertificates}=await import('../../../src/rendering/analytic-vector-certificates.js');
+ const world=mergeVectorWorldPacks([{address,roles:{territory:p,land:p}}]),original=world.rows.slice(),cert=buildVectorPointCertificates(world,8);
+ let checked=0,mixed=0;for(let y=0;y<8;y++)for(let x=0;x<8;x++){
+  const j=((address.y*8+y)*cert.width+address.x*8+x)*4,slot=cert.slots[j];if(slot<0){mixed++;continue;}
+  for(const u of [.01,.25,.5,.75,.99])for(const v of [.01,.25,.5,.75,.99]){
+   const lon=address.x*4-180+4*(x+u)/8,lat=address.y*4-90+4*(y+v)/8,actual=queryVectorWorld(world,lon,lat);
+   assert.deepEqual(actual.territory,world.territory[slot]);assert.deepEqual(actual.land,world.physical[cert.slots[j+1]]);checked++;
+  }
+ }
+ assert(checked>0&&mixed>0);assert.deepEqual(world.rows,original);
+});

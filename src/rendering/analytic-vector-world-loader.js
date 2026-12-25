@@ -1,6 +1,7 @@
 import {createGlobeRangeCuller} from './globe-spatial-partition.js';
 import {globeVector} from './globe-camera.js';
 import {decodeVectorWorldChunk,mergeVectorWorldChunks,VECTOR_ROOT_COLS,VECTOR_ROOT_ROWS} from './analytic-vector-world.js';
+import {buildVectorPointCertificates} from './analytic-vector-certificates.js';
 import {touchLruEntry,setLruEntry,trimLruEntries} from '../runtime/lru-cache.js';
 
 const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
@@ -111,7 +112,7 @@ export function createVectorBundleLoader({load,cacheBytes=16*1024*1024,concurren
 }
 export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*1024*1024,planBytes=48*1024*1024,globalPlanBudget=0,concurrent=8}){
  const chunks=new Map(),flights=new Map(),plans=new Map();let closed=false;
- const bytesOf=value=>value.rows.byteLength+(value.rootPointers?.byteLength??0);
+ const bytesOf=value=>value.rows.byteLength+(value.rootPointers?.byteLength??0)+(value.certificate?.slots.byteLength??0);
  function get(t){
   const id=t.asset.sha256,old=touchLruEntry(chunks,id);if(old)return Promise.resolve(old);
   if(flights.has(id))return flights.get(id);
@@ -150,7 +151,8 @@ export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*
   const complete=locations.size===index.chunks.length&&index.chunks.every(t=>locations.has(t.y+':'+t.x)),allExact=complete&&needed.every(t=>t.lod==='exact'),uniformCoarse=complete&&needed.every(t=>t.lod==='coarse'&&t.coarseTolerance===needed[0].coarseTolerance);
   // A complete world has no geometric coverage test. For uniform coarse
   // coverage only the existing scalar screen-error threshold can change.
-  const result={...world,index,day:index.day,range:index.range,sourceDigest:index.sourceDigest,archiveSha256:index.archiveSha256,physicalSha256:index.physicalSha256,
+  const certificate=complete&&uniformCoarse&&estimateVectorPlanResidentBytes(needed)+world.rootCount*64*16<=Math.min(globalPlanBudget,planBytes)?buildVectorPointCertificates(world,8):null;
+  const result={...world,certificate,index,day:index.day,range:index.range,sourceDigest:index.sourceDigest,archiveSha256:index.archiveSha256,physicalSha256:index.physicalSha256,
    covers:context=>allExact||uniformCoarse&&coarseFits(needed[0],context)||(!uniformCoarse&&vectorWorldDisplayChunks(index,context).every(t=>keys.has(t.asset.sha256)||locations.get(t.y+':'+t.x)==='exact')),
    coversGeometry:context=>complete||planVectorWorldChunks(index.chunks,context).every(t=>locations.has(t.y+':'+t.x))};
   if(!closed&&bytesOf(result)<=planBytes){setLruEntry(plans,k,result);trimLruEntries(plans,null,planBytes,bytesOf);}

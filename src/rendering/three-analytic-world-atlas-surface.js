@@ -15,9 +15,25 @@ export function packAtlasIndices(atlas,maxSize){
 export function packVectorRootConstants(atlas,maxSize){
  const rows=atlas.rows,count=rows.length/4,roots=atlas.rootCount??Math.min(4050,count),width=Math.min(maxSize,roots),height=Math.ceil(roots/width);
  if(!Number.isInteger(roots)||roots<=0||roots>count||height>maxSize)throw Error('Vector root table exceeds GPU texture capacity');
- const data=new Float32Array(width*height*4);data.fill(-1);data.set(rows.subarray(0,roots*4));
- for(let i=0;i<roots*4;i++){const pointer=data[i];if(Number.isInteger(pointer)&&pointer>=roots&&pointer<count&&rows[pointer*4]===0){const slot=rows[pointer*4+1];if(Number.isInteger(slot)&&slot>=0&&slot<16777214)data[i]=-2-slot;}}
- return{data,width,height};
+ const data=new Float32Array(width*height*4);data.fill(-1);data.set(rows.subarray(0,roots*4));let maxSlot=0;
+ for(let i=0;i<roots*4;i++){const pointer=data[i];if(Number.isInteger(pointer)&&pointer>=roots&&pointer<count&&rows[pointer*4]===0){const slot=rows[pointer*4+1];if(Number.isInteger(slot)&&slot>=0&&slot<16777214){data[i]=-2-slot;maxSlot=Math.max(maxSlot,slot);}}}
+ const stride=2**Math.ceil(Math.log2(maxSlot+1)),maxClearance=Math.floor((16777214-maxSlot)/stride);
+ if(roots===4050&&maxClearance>0){
+  // For a root of constant sample ID, each additional ring of identical
+  // neighboring roots certifies one further root width of seam clearance.
+  const cols=90,rowsN=45,dist=new Uint8Array(roots),queue=new Int32Array(roots);
+  for(let k=0;k<4;k++){
+   let head=0,tail=0;dist.fill(255);
+   for(let y=0;y<rowsN;y++)for(let x=0;x<cols;x++){
+    const i=y*cols+x,id=data[i*4+k];let edge=id>=-1||y===0||y===rowsN-1;
+    if(!edge)for(let dy=-1;dy<=1&&!edge;dy++)for(let dx=-1;dx<=1;dx++)if(data[((y+dy)*cols+(x+dx+cols)%cols)*4+k]!==id){edge=true;break;}
+    if(edge){dist[i]=0;queue[tail++]=i;}
+   }
+   while(head<tail){const i=queue[head++],y=Math.floor(i/cols),x=i%cols,d=dist[i]+1;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){if(y+dy<0||y+dy>=rowsN)continue;const j=(y+dy)*cols+(x+dx+cols)%cols;if(dist[j]===255){dist[j]=d;queue[tail++]=j;}}}
+   for(let i=0;i<roots;i++)if(data[i*4+k]<-1)data[i*4+k]-=Math.min(maxClearance,dist[i])*stride;
+  }
+ }
+ return{data,width,height,stride};
 }
 const linear=n=>n/255<=.04045?n/255/12.92:((n/255+.055)/1.055)**2.4;
 export const WORLD_ATLAS_VERTEX=`varying vec2 uvAtlas;
@@ -83,7 +99,7 @@ void main(){vec2 css=uvAtlas*viewportSize,stepSize=0.25*viewportSize/rasterSize;
 }`;
 export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize,residency,renderOrder=-1,detailCacheBytes=32*1024*1024,vectorCacheBytes=detailCacheBytes}){
  const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array([-1,-1,0,3,-1,0,-1,3,0]),3));
- const uniforms={maxVectorSteps:{value:24},vectorLayers:{value:4},aaSamples:{value:4},borderAxes:{value:2},vectorTable:{value:null},rootTable:{value:null},rootSize:{value:new THREE.Vector2()},vectorSize:{value:new THREE.Vector2()},centerRoot:{value:new THREE.Vector2()},centerFraction:{value:new THREE.Vector2()},localEye:{value:new THREE.Vector3()},localRight:{value:new THREE.Vector3()},localUp:{value:new THREE.Vector3()},localForward:{value:new THREE.Vector3()},nearView:{value:0},centerLat:{value:0},eyeC:{value:0},atlasIds:{value:null},atlasPalette:{value:null},detailIds:{value:null},detailLookup:{value:null},ownerMeta:{value:null},ownerRoles:{value:null},physicalMeta:{value:null},physicalSize:{value:new THREE.Vector2()},hydroBorder:{value:new THREE.Vector4()},hydroWidth:{value:0},detailSize:{value:new THREE.Vector2()},detailTileSize:{value:new THREE.Vector2()},ownerSize:{value:new THREE.Vector2()},detailCols:{value:1},detailResolution:{value:1},detailEnabled:{value:0},bordersEnabled:{value:0},fastMotion:{value:0},normalBorder:{value:new THREE.Vector4()},internalBorder:{value:new THREE.Vector4()},borderWidth:{value:new THREE.Vector2()},selectedBorder:{value:Array.from({length:7},()=>new THREE.Vector4())},selectedWidth:{value:Array(7).fill(0)},viewportSize:{value:new THREE.Vector2()},rasterSize:{value:new THREE.Vector2()},screenCenter:{value:new THREE.Vector2()},geoSize:{value:new THREE.Vector2()},packedSize:{value:new THREE.Vector2()},paletteSize:{value:new THREE.Vector2()},dictCounts:{value:new THREE.Vector2()},eye:{value:new THREE.Vector3()},right:{value:new THREE.Vector3()},up:{value:new THREE.Vector3()},forward:{value:new THREE.Vector3()},background:{value:new THREE.Vector3()},focal:{value:1},dpr:{value:1}};
+ const uniforms={maxVectorSteps:{value:24},vectorLayers:{value:4},aaSamples:{value:4},borderAxes:{value:2},vectorTable:{value:null},rootTable:{value:null},rootSize:{value:new THREE.Vector2()},rootSlotStride:{value:1},certifiedSlots:{value:null},certificateSize:{value:new THREE.Vector2()},certificateScale:{value:0},vectorSize:{value:new THREE.Vector2()},centerRoot:{value:new THREE.Vector2()},centerFraction:{value:new THREE.Vector2()},localEye:{value:new THREE.Vector3()},localRight:{value:new THREE.Vector3()},localUp:{value:new THREE.Vector3()},localForward:{value:new THREE.Vector3()},nearView:{value:0},centerLat:{value:0},eyeC:{value:0},atlasIds:{value:null},atlasPalette:{value:null},detailIds:{value:null},detailLookup:{value:null},ownerMeta:{value:null},ownerRoles:{value:null},physicalMeta:{value:null},physicalSize:{value:new THREE.Vector2()},hydroBorder:{value:new THREE.Vector4()},hydroWidth:{value:0},detailSize:{value:new THREE.Vector2()},detailTileSize:{value:new THREE.Vector2()},ownerSize:{value:new THREE.Vector2()},detailCols:{value:1},detailResolution:{value:1},detailEnabled:{value:0},bordersEnabled:{value:0},fastMotion:{value:0},normalBorder:{value:new THREE.Vector4()},internalBorder:{value:new THREE.Vector4()},borderWidth:{value:new THREE.Vector2()},selectedBorder:{value:Array.from({length:7},()=>new THREE.Vector4())},selectedWidth:{value:Array(7).fill(0)},viewportSize:{value:new THREE.Vector2()},rasterSize:{value:new THREE.Vector2()},screenCenter:{value:new THREE.Vector2()},geoSize:{value:new THREE.Vector2()},packedSize:{value:new THREE.Vector2()},paletteSize:{value:new THREE.Vector2()},dictCounts:{value:new THREE.Vector2()},eye:{value:new THREE.Vector3()},right:{value:new THREE.Vector3()},up:{value:new THREE.Vector3()},forward:{value:new THREE.Vector3()},background:{value:new THREE.Vector3()},focal:{value:1},dpr:{value:1}};
  const material=new THREE.ShaderMaterial({uniforms,depthTest:false,depthWrite:false,transparent:false,toneMapped:false,vertexShader:WORLD_ATLAS_VERTEX,fragmentShader:WORLD_ATLAS_FRAGMENT});
  const vectorMaterial=new THREE.ShaderMaterial({uniforms,depthTest:false,depthWrite:false,transparent:false,toneMapped:false,vertexShader:VECTOR_WORLD_VERTEX,fragmentShader:VECTOR_WORLD_FRAGMENT});
  const mesh=new THREE.Mesh(geometry,material);mesh.renderOrder=renderOrder;mesh.frustumCulled=false;mesh.visible=false;scene.add(mesh);
@@ -101,8 +117,8 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
   markDetail(detail,row,true);uniforms.detailIds.value=row.tex;uniforms.detailLookup.value=row.lookup;uniforms.detailSize.value.set(detail.width,detail.height);uniforms.detailResolution.value=detail.resolution;
   trimLruEntries(detailCache,new Set([detail]),Math.max(detailCacheBytes,row.bytes),v=>v.bytes,discardDetail);
  }
- function discardVector(rows,row){vectorCache.delete(rows);residency?.remove(row.key);row.texture.dispose();row.rootTexture.dispose();disposePaint(row.paint);if(vectorSource===rows){vectorSource=vectorTexture=null;uniforms.vectorTable.value=uniforms.rootTable.value=null;}}
- function markVector(rows,row,active){residency?.set(row.key,{protected:active,buffers:new Set([row.texture,row.rootTexture,...paintTextures(row.paint)].map(t=>t.image.data.buffer)),extraBytes:row.bytes,lastUsed:performance.now(),evictionPriority:2,evict:()=>{if(vectorSource!==rows)discardVector(rows,row);}});}
+ function discardVector(rows,row){vectorCache.delete(rows);residency?.remove(row.key);row.texture.dispose();row.rootTexture.dispose();row.certificateTexture?.dispose();disposePaint(row.paint);if(vectorSource===rows){vectorSource=vectorTexture=null;uniforms.vectorTable.value=uniforms.rootTable.value=uniforms.certifiedSlots.value=null;uniforms.certificateScale.value=0;}}
+ function markVector(rows,row,active){residency?.set(row.key,{protected:active,buffers:new Set([row.texture,row.rootTexture,row.certificateTexture,...paintTextures(row.paint)].filter(Boolean).map(t=>t.image.data.buffer)),extraBytes:row.bytes,lastUsed:performance.now(),evictionPriority:2,evict:()=>{if(vectorSource!==rows)discardVector(rows,row);}});}
  function bindVector(a,c){
   if(vectorSource!==a.rows){
    if(vectorSource){const old=vectorCache.get(vectorSource);if(old)markVector(vectorSource,old,false);}
@@ -116,10 +132,12 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
     texture.flipY=false;texture.generateMipmaps=false;texture.minFilter=texture.magFilter=THREE.NearestFilter;texture.colorSpace=THREE.NoColorSpace;texture.needsUpdate=true;
     const root=packVectorRootConstants(a,maxTextureSize),rootTexture=new THREE.DataTexture(root.data,root.width,root.height,THREE.RGBAFormat,THREE.FloatType);
     rootTexture.flipY=false;rootTexture.generateMipmaps=false;rootTexture.minFilter=rootTexture.magFilter=THREE.NearestFilter;rootTexture.colorSpace=THREE.NoColorSpace;rootTexture.needsUpdate=true;
-    const structuralBytes=raw.byteLength+root.data.byteLength;
-    entry={key:{},texture,rootTexture,w,h,bytes:structuralBytes,structuralBytes,paint:{}};setLruEntry(vectorCache,a.rows,entry);vectorUploads++;
+    const cert=a.certificate;let certificateTexture=null;
+    if(cert&&cert.width<=maxTextureSize&&cert.height<=maxTextureSize){certificateTexture=new THREE.DataTexture(cert.slots,cert.width,cert.height,THREE.RGBAFormat,THREE.FloatType);certificateTexture.flipY=false;certificateTexture.generateMipmaps=false;certificateTexture.minFilter=certificateTexture.magFilter=THREE.NearestFilter;certificateTexture.colorSpace=THREE.NoColorSpace;certificateTexture.needsUpdate=true;}
+    const structuralBytes=raw.byteLength+root.data.byteLength+(certificateTexture?cert.slots.byteLength:0);
+    entry={key:{},texture,rootTexture,rootStride:root.stride,certificateTexture,certificateScale:certificateTexture?cert.scale:0,w,h,bytes:structuralBytes,structuralBytes,paint:{}};setLruEntry(vectorCache,a.rows,entry);vectorUploads++;
    }
-   vectorTexture=entry.texture;vectorSource=a.rows;uniforms.vectorTable.value=vectorTexture;uniforms.vectorSize.value.set(entry.w,entry.h);uniforms.rootTable.value=entry.rootTexture;uniforms.rootSize.value.set(entry.rootTexture.image.width,entry.rootTexture.image.height);markVector(a.rows,entry,true);
+   vectorTexture=entry.texture;vectorSource=a.rows;uniforms.vectorTable.value=vectorTexture;uniforms.vectorSize.value.set(entry.w,entry.h);uniforms.rootTable.value=entry.rootTexture;uniforms.rootSize.value.set(entry.rootTexture.image.width,entry.rootTexture.image.height);uniforms.rootSlotStride.value=entry.rootStride;uniforms.certifiedSlots.value=entry.certificateTexture;uniforms.certificateScale.value=entry.certificateScale;if(entry.certificateTexture)uniforms.certificateSize.value.set(entry.certificateTexture.image.width,entry.certificateTexture.image.height);markVector(a.rows,entry,true);
   }
   const f=c.camera.frame,[lon,lat]=c.camera.view.center,rad=Math.PI/180,L=lon*rad,P=lat*rad,cs=Math.cos(P),sn=Math.sin(P),cl=Math.cos(L),sl=Math.sin(L);
   const basis=[[cs*cl,cs*sl,sn],[-sl,cl,0],[-sn*cl,-sn*sl,cs]];
@@ -134,7 +152,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
   if(vector){
    bindVector(a,c);
   }else{
-  if(vectorSource){const old=vectorCache.get(vectorSource),rows=vectorSource;vectorSource=vectorTexture=null;uniforms.vectorTable.value=uniforms.rootTable.value=null;if(old)markVector(rows,old,false);}
+  if(vectorSource){const old=vectorCache.get(vectorSource),rows=vectorSource;vectorSource=vectorTexture=null;uniforms.vectorTable.value=uniforms.rootTable.value=uniforms.certifiedSlots.value=null;uniforms.certificateScale.value=0;if(old)markVector(rows,old,false);}
   mesh.material=material;
   if(!source||a.ti!==source.ti||a.pi!==source.pi){const packed=packAtlasIndices(a,maxTextureSize);ids?.dispose();ids=texture(packed.bytes,packed.width,packed.height,THREE.NoColorSpace);uniforms.atlasIds.value=ids;uniforms.geoSize.value.set(a.w,a.h);uniforms.packedSize.value.set(packed.width,packed.height);uniforms.dictCounts.value.set(a.territory.length,a.physical.length);uploads++;disposePaint(rasterPaint);rasterPaint={};}source=a; }uniforms.dictCounts.value.set(a.territory.length,a.physical.length);
   const entry=vector?vectorCache.get(a.rows):null,p=entry?.paint??rasterPaint;let paintChanged=false;
@@ -166,6 +184,6 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
  const normal=style.strokeStyles?.country,internal=style.strokeStyles?.['country-internal'];const set=(v,s)=>v.set(...(s?.rgba??[0,0,0,255]).slice(0,3).map(linear),s?.alpha??0);set(uniforms.normalBorder.value,normal);set(uniforms.internalBorder.value,internal);const hydro=style.strokeStyles?.['hydro-boundary'];set(uniforms.hydroBorder.value,hydro);uniforms.hydroWidth.value=hydro?.width??0;uniforms.bordersEnabled.value=style.borders?1:0;uniforms.borderWidth.value.set(normal?.width??0,internal?.width??0);for(let i=0;i<7;i++){set(uniforms.selectedBorder.value[i],style.strokeRoleStyles?.[i]);uniforms.selectedWidth.value[i]=style.strokeRoleStyles?.[i]?.width??0;}
  const f=c.camera.frame;uniforms.viewportSize.value.set(c.viewportWidth,c.viewportHeight);uniforms.rasterSize.value.set(c.width,c.height);uniforms.screenCenter.value.set(...f.center);for(const k of ['eye','right','up','forward'])uniforms[k].value.set(...f[k]);uniforms.focal.value=f.focal;uniforms.dpr.value=Math.min(c.width/c.viewportWidth,c.height/c.viewportHeight);uniforms.fastMotion.value=c.moving?1:0;uniforms.background.value.set(...c.style.backgroundRGBA.slice(0,3).map(linear));if(!vector||ids)charge();mesh.visible=true;
  }
- function reset(){detailSource=null;detailVisible=false;for(const [d,row]of detailCache)discardDetail(d,row);uniforms.detailIds.value=uniforms.detailLookup.value=null;for(const [rows,row]of vectorCache)discardVector(rows,row);ids?.dispose();disposePaint(rasterPaint);rasterPaint={};ids=vectorTexture=vectorSource=source=null;uniforms.atlasPalette.value=uniforms.ownerMeta.value=uniforms.ownerRoles.value=uniforms.physicalMeta.value=null;physicalRowsCache=new WeakMap();uniforms.vectorTable.value=uniforms.rootTable.value=null;mesh.visible=false;charge();}
+ function reset(){detailSource=null;detailVisible=false;for(const [d,row]of detailCache)discardDetail(d,row);uniforms.detailIds.value=uniforms.detailLookup.value=null;for(const [rows,row]of vectorCache)discardVector(rows,row);ids?.dispose();disposePaint(rasterPaint);rasterPaint={};ids=vectorTexture=vectorSource=source=null;uniforms.atlasPalette.value=uniforms.ownerMeta.value=uniforms.ownerRoles.value=uniforms.physicalMeta.value=null;physicalRowsCache=new WeakMap();uniforms.vectorTable.value=uniforms.rootTable.value=uniforms.certifiedSlots.value=null;uniforms.certificateScale.value=0;mesh.visible=false;charge();}
  return Object.freeze({mesh,present,hide:()=>{mesh.visible=false;detailVisible=false;if(detailSource){const row=detailCache.get(detailSource);if(row)markDetail(detailSource,row,false);}},reset,stats:()=>({physicalMetaBuilds,ownerUploads,physicalUploads,vectorUploads,vectorHits,vectorCacheEntries:vectorCache.size,vectorCacheBytes:[...vectorCache.values()].reduce((n,r)=>n+r.bytes,0),indexUploads:uploads,paletteUploads,detailUploads,detailHits,detailCacheEntries:detailCache.size,detailCacheBytes:[...detailCache.values()].reduce((n,r)=>n+r.bytes,0),detailResolution:detailSource?.resolution??0,bordersEnabled:!!uniforms.bordersEnabled.value}),dispose(){reset();scene.remove(mesh);material.dispose();vectorMaterial.dispose();geometry.dispose()}});
 }
