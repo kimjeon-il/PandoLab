@@ -2274,7 +2274,7 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
   // This diagnostic deadline is not the performance acceptance target.
   const transitionTimeout=Number(process.env.PANDOLAB_1924_TIMEOUT_MS||600000);
   expect(Number.isSafeInteger(transitionTimeout)&&transitionTimeout>0&&transitionTimeout<=600000).toBe(true);
-  test.setTimeout(120_000+months.length*(transitionTimeout+10000));
+  test.setTimeout(120_000+(months.length+2)*(transitionTimeout+10000));
   const context=await browser.newContext({baseURL,viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,timezoneId:'Asia/Seoul',
     userAgent:'Mozilla/5.0 (Linux; Android 13; SM-S906N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 EdgA/131.0.0.0'});
   const page=await context.newPage(),errors=[],network=[],logs=[],results=[];
@@ -2315,9 +2315,12 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
     console.log('[1924 initial]',JSON.stringify(initial));
     const review=page.locator('#reviewPanel');
     if(await review.isVisible()){await page.locator('#reviewCloseBtn').click();await expect(review).toBeHidden();}
-    for(const m of months){
+    const targets=months.map(m=>({y:1924,m}));
+    const roleRange=await page.evaluate(()=>globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms?.range??null);
+    if(!process.env.PANDOLAB_1924_MONTHS&&roleRange?.from==='1924-12-31'&&roleRange?.to>roleRange.from){const [y,m]=roleRange.to.split('-').map(Number);targets.push({y,m},{y:1924,m:12});}
+    for(const {y,m} of targets){
       const previous=await status(),idx={errors:errors.length,network:network.length,logs:logs.length};
-      const target='1924-'+String(m).padStart(2,'0'),unit=m===12?'year':'month';
+      const target=String(y)+'-'+String(m).padStart(2,'0'),unit=m===12?'year':'month';
       const transferStart=transfers.length,workerStart=await page.evaluate(()=>globalThis.__pandoHistoricalRpcTimingRows.length);
       const begin=performance.now();
       let finalState,problem,matched=false;
@@ -2327,20 +2330,20 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
         // stalled for the entire prior diagnostic before any date input).
         // This exercises the same submit/change handlers and preserves the
         // runtime temporal transaction, with explicit evidence of submission.
-        const submission=await page.evaluate(({m,unit})=>{
+        const submission=await page.evaluate(({y,m,unit})=>{
           const get=id=>document.getElementById(id),button=get('timelineDateButton'),popover=get('timelinePopover');
           if(button.disabled)throw Error('Timeline button disabled before diagnostic');
           if(popover.hidden)button.click();
           if(popover.hidden)throw Error('Timeline popover did not open');
           const select=get('timelineViewUnit'),year=get('timelineYearInput'),month=get('timelineMonthInput'),go=get('timelineGoBtn');
           select.value=unit;select.dispatchEvent(new Event('change',{bubbles:true}));
-          year.value='1924';year.dispatchEvent(new Event('input',{bubbles:true}));
+          year.value=String(y);year.dispatchEvent(new Event('input',{bubbles:true}));
           if(unit==='month'){month.value=String(m);month.dispatchEvent(new Event('input',{bubbles:true}));}
           if(go.disabled)throw Error('Timeline submit unexpectedly disabled');
           go.click();return {year:year.value,month:month.value,unit:select.value,busy:get('timelineControls').getAttribute('aria-busy')};
-        },{m,unit});
+        },{y,m,unit});
         console.log('[1924 submitted]',target,JSON.stringify(submission));
-        expect(submission.year).toBe('1924');expect(submission.busy).toBe('true');
+        expect(submission.year).toBe(String(y));expect(submission.busy).toBe('true');
         let previousLog='';
         await expect.poll(async()=>{
           finalState=await status();
@@ -2380,7 +2383,7 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
       // stop only when the app cannot continue.
       if(!matched&&(finalState.busy||!finalState.ready))break;
     }
-    expect(results.length,'Every requested month tested').toBe(months.length);
+    expect(results.length,'Every requested month tested').toBe(targets.length);
     expect(results.filter(v=>!v.success),'A failed historical transition and its exact error/requests').toEqual([]);
   }finally{
     await testInfo.attach('1924-diagnostics',{body:JSON.stringify({results,errors,network,logs},null,2),contentType:'application/json'});

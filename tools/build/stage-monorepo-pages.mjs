@@ -144,7 +144,7 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
   try {
     snapshot=await buildFrontendSnapshot({root,sourceCommit,readSourceBytes,projectId,pinnedArchive:library,
       mapChannel:channel.enabled===true,pagesTransport:true,analyticOnly,certifiedRasterScope,
-      historicRolePreviewDay:analyticOnly&&process.env.ANALYTIC_PREVIEW==='1'&&certifiedRasterScope===null?'1924-12-31':null,
+      historicRolePreviewRange:analyticOnly&&process.env.ANALYTIC_PREVIEW==='1'&&certifiedRasterScope===null?{from:'1924-12-31',to:'1925-05-31'}:null,
       pagesMapReuse:ready?.scope(pagesMapKey(root,sourceCommit,projectId,readSourceBytes,projectId==='default-world',analyticOnly)),
       mapBuildReuse,buildProgress:phase=>console.log(`+${Math.round(performance.now()-started)}ms ${phase}`)});
     if (mapBuildReuse) {

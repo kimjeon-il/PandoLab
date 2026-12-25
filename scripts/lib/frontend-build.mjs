@@ -96,7 +96,7 @@ function verifiedCoreManifestHash(assets){
 }
 
 /** Build the one Viewer runtime shared by browser and Windows review, without output mutations. */
-export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,pagesTransport=false,experimentalSharedFaces,analyticOnly=false,prebuiltAnalyticArchives=null,certifiedRasterScope=null,historicRolePreviewDay=null,buildProgress}={}){
+export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,pagesTransport=false,experimentalSharedFaces,analyticOnly=false,prebuiltAnalyticArchives=null,certifiedRasterScope=null,historicRolePreviewDay=null,historicRolePreviewRange=null,buildProgress}={}){
  if(resourceProfile!==undefined&&!['map-data','test-fixture'].includes(resourceProfile))throw Error('Invalid frontend resource profile');
  experimentalSharedFaces??=resourceProfile!=='test-fixture'&&projectId==='default-world'&&!developmentMapCache?.onDemand;
  if(experimentalSharedFaces&&developmentMapCache?.onDemand)throw Error('Shared faces require a full map build');
@@ -223,7 +223,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   const readVectorAsset=path=>{const a=assets.get(path);if(!a)throw Error('Missing vector source '+path);return a.bytes;};
   const vectorWorld=await stageVectorWorldTransport(vectorEmit=>buildAnalyticVectorWorld({archive:archiveSpec,physical:physicalSpec,rawIndex:territorial.value,day:preferredDay,
    readGenerated:readVectorAsset,emit:vectorEmit,reuse:mapReuse,progress}),emit);
-  const historicRolePrograms=historicRolePreviewDay&&projectId===mapProject.projectId?await buildHistoricRoleWorldPreview({archive:archiveSpec,physical:physicalSpec,rawIndex:territorial.value,day:historicRolePreviewDay,readGenerated:readVectorAsset,readSourceBytes,emit,reuse:mapReuse,progress}):null;
+  const historicRolePrograms=(historicRolePreviewDay||historicRolePreviewRange)&&projectId===mapProject.projectId?await buildHistoricRoleWorldPreview({archive:archiveSpec,physical:physicalSpec,rawIndex:territorial.value,day:historicRolePreviewDay,range:historicRolePreviewRange,readGenerated:readVectorAsset,readSourceBytes,emit,reuse:mapReuse,progress}):null;
   const coreRead=buildCoreReadPackets(viewIndex,territorial.sha256,emit,mapReuse);
   const renderRaw=Buffer.from(JSON.stringify(projectAnalyticRenderCatalog(territorial.value,territorial.sha256)));
   const renderBytes=gzipSync(renderRaw,{level:6}),renderSha=hash(renderBytes);
@@ -360,7 +360,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
      generated('assets/vendor/three/'+path.replace(/^build\//,''),readFileSync(resolve(root,'node_modules/three',path)),'viewer');
  }
  const cachedPages=pagesMapReuse?.get('pages',projectId);
- const ready=cachedPages&&!historicRolePreviewDay&&(cachedPages.mode??'legacy-country-v1')===pagesMode?cachedPages:undefined;
+ const ready=cachedPages&&!historicRolePreviewDay&&!historicRolePreviewRange&&(cachedPages.mode??'legacy-country-v1')===pagesMode?cachedPages:undefined;
  if(ready){
    progress('reuse completed map');
    for(const [path,bytes] of ready.files){
@@ -400,7 +400,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    projectChoices.push({projectId:id,name:project.name,spec:{url,sha256,encoding:'identity',
      compressedBytes:bytes.length,decodedBytes:bytes.length}});
  }
- if(pagesMapReuse&&!ready&&!historicRolePreviewDay)pagesMapReuse.put('pages',projectId,{mode:pagesMode,primary,projectChoices,relatedTerritorialCatalogs,
+ if(pagesMapReuse&&!ready&&!historicRolePreviewDay&&!historicRolePreviewRange)pagesMapReuse.put('pages',projectId,{mode:pagesMode,primary,projectChoices,relatedTerritorialCatalogs,
    files:new Map([...globeAssetPaths].map(path=>[path,assets.get(path).bytes]))});
  let externalData;
  if(externalRuntimeData||mapOnly){

@@ -343,3 +343,58 @@ test('a historical group retains authenticated bundle bytes while other groups e
  });
  assert.deepEqual(calls,['a','b']);
 });
+
+test('historical planner skips owner-only events unrelated to active hierarchy and reuses returning whole-band signatures',async()=>{
+ const {planHistoricVectorRoleEpochsMemoized:planHistoricVectorRoleEpochs}=await import('../../../scripts/lib/globe-analytic-role-epochs.mjs');
+ const from='1924-01-01',to='1924-12-31',a='1924-04-01',b='1924-07-01';
+ const original={id:1,left:10,right:0,points:[[.5,-1],[2,-1],[2,1],[.5,1],[.5,-1]],variants:[]},
+ source={arcs:[original],ownerHistories:new Map([[10,[{from,to:'1924-03-31',ids:['A']},{from:a,to:'1924-06-30',ids:['B']},{from:b,to,ids:['A']}]]]),latitudeEnvelope:[-2,2],bandBounds:[-2,2],closedPlanarVerified:true};
+ const c=createCanonicalTileCompiler(source,{vectorFastUniform:true,maxDepth:0,maxBudgetDepth:0,maxOverflowDepth:0});
+ let calls=0;const reduced=planHistoricVectorRoleEpochs({source,compiler:{vectorEpochFingerprint(...args){calls++;return c.vectorEpochFingerprint(...args);}},addresses:[address],from,to});
+ assert.equal(calls,1);assert.deepEqual(reduced.events,[from,a,b]);assert.equal(reduced.roots[0].epochs.length,1);
+ for(const d of reduced.events)assert.equal(reduced.roots[0].epochs[0][2],c.vectorEpochFingerprint(d,address).structuralKey);
+});
+
+test('band signature does not skip a scoped child or explicit parent change',async()=>{
+ const {planHistoricVectorRoleEpochsMemoized:planHistoricVectorRoleEpochs}=await import('../../../scripts/lib/globe-analytic-role-epochs.mjs');
+ const from='1924-01-01',to='1924-12-31',middle='1924-07-01';
+ const source={ownerHistories:new Map([[10,[{from,to:'1924-06-30',ids:['A']},{from:middle,to,ids:['B']}]], [11,[{from,to,ids:['C']}]]]),hierarchy:{scopes:[{face:11,childId:'C',parentId:'A',from,to,bbox:[0,0,2,2]}],relations:[{objectRef:{id:'C'},parentId:'A',coverageMode:'explicit',from,to}]}};
+ const examined=[];const result=planHistoricVectorRoleEpochs({source,compiler:{vectorEpochFingerprint(day){examined.push(day);return{structuralKey:day===from?'before':'after'};}},addresses:[address],from,to});
+ assert.deepEqual(examined,[from,middle]);assert.deepEqual(result.roots[0].epochs,[[from,'1924-06-30','before'],[middle,to,'after']]);
+});
+
+test('physical role epoch planner uses geometry rather than palette or unrelated frame changes',async()=>{
+ const m=await import('../../../scripts/lib/globe-analytic-role-epochs.mjs');
+ assert.equal(typeof m.planHistoricPhysicalVectorRoleEpochs,'function');
+ const from='1924-01-01',to='1924-12-31',frames=[
+  {from,to:'1924-02-29',geometry:{lake:'a'}},
+  {from:'1924-03-01',to:'1924-04-30',geometry:{lake:'a'}},
+  {from:'1924-05-01',to:'1924-06-30',geometry:{lake:'b'}},
+  {from:'1924-07-01',to:'1924-12-31',geometry:{lake:'c'}}];
+ const reads=[],compiled=[];
+ const reader={frame:day=>frames.find(f=>f.from<=day&&day<=f.to),readScope:async(day,role,min,max)=>{reads.push([day,role,min,max]);const g=reader.frame(day).geometry[role];return{localKey:g==='c'?'changed':'stable'};}};
+ const r=await m.planHistoricPhysicalVectorRoleEpochs({frames,reader,role:'lake',from,to,addresses:[address],createCompiler:scope=>({vectorEpochFingerprint(){compiled.push(scope.localKey);return{structuralKey:scope.localKey};},releaseDate(){}})});
+ assert.equal(reads.length,3);assert.deepEqual(compiled,['stable','changed']);assert.deepEqual(r.roots[0].epochs,[[from,'1924-06-30','stable'],['1924-07-01',to,'changed']]);
+});
+
+test('historic publication validates every owner date and physical identity across a shared role program',async()=>{
+ const {verifyHistoricRoleSemanticCoverage}=await import('../../../scripts/lib/globe-analytic-pages-identity.mjs');
+ const from='1924-01-01',to='1924-12-31',mid='1924-07-01',root={address,roles:{territory:[[from,to,'t']],land:[[from,to,'land']],water:[[from,to,'w']],lake:[[from,to,'l']]}},index={roots:[root]};
+ const owners={histories:[[10,[{from,to:'1924-06-30',ids:['A']},{from:mid,to,ids:['B']}]]]},faces=new Map([['t',[10]],['land',[11]],['w',[20]],['l',[30]]]);
+ const frames=[{from,to:'1924-06-30'},{from:mid,to}],reader={frame:()=>({palette:{water:{20:{id:'river'}},lake:{30:{id:'lake'}}}})};
+ assert.equal(verifyHistoricRoleSemanticCoverage(index,owners,faces,frames,reader),true);
+ const missing=structuredClone(owners);missing.histories[0][1][1].from='1924-07-02';
+ assert.throws(()=>verifyHistoricRoleSemanticCoverage(index,missing,faces,frames,reader),/owner coverage gap/);
+ const absent={frame:day=>({palette:{water:day===mid?{}:{20:{id:'river'}},lake:{30:{id:'lake'}}}})};
+ assert.throws(()=>verifyHistoricRoleSemanticCoverage(index,owners,faces,frames,absent),/identity coverage gap/);
+});
+
+test('historic multi-date transport separates date-specific programs from stable ones in one region',async()=>{
+ const {bundleHistoricRolePrograms}=await import('../../../scripts/lib/globe-analytic-vector-transport.mjs');
+ const {createHash}=await import('node:crypto'),{gzipSync}=await import('node:zlib'),sha=b=>createHash('sha256').update(b).digest('hex');
+ const from='1924-01-01',to='1924-12-31',mid='1924-07-01',assets={},files=new Map(),output=new Map();
+ const ids=['stable','early','late'].map(x=>{const b=gzipSync(Buffer.from(x)),id=sha(b),url='assets/data/analytic-source/role-program-'+id+'.bin.gz';assets[id]={sha256:id,url,encoding:'gzip',decodedSha256:sha(Buffer.from(x)),decodedBytes:x.length,compressedBytes:b.length};files.set(url,b);return id;});
+ const blank=[[from,to,ids[0]]],roots=[{address,roles:{territory:[[from,'1924-06-30',ids[1]],[mid,to,ids[2]]],land:blank,water:blank,lake:blank}}];
+ const packaged=bundleHistoricRolePrograms({from,to,roots,assets},{read:p=>files.get(p),emit:(p,b)=>output.set(p,b),remove:()=>{}});
+ assert.equal(new Set(ids.map(id=>packaged.assets[id].bundle.sha256)).size,3);assert.equal(output.size,3);
+});

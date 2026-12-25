@@ -6,11 +6,11 @@ const base='assets/data/analytic-source/';
 // Group existing gzip members by 128° × 16° geographic blocks. This is
 // transport only: each exact compressed member and original source remain
 // unchanged, including the case where coarse and fine share one member.
-export function bundleVectorCoarseChunks(chunks,coarseBytes,emit,{blockCols=32,blockRows=4}={}) {
+export function bundleVectorCoarseChunks(chunks,coarseBytes,emit,{blockCols=32,blockRows=4,groupTag=()=>''}={}) {
  const groups=new Map(),descriptors=new Map(),maxBytes=2*1024*1024;
  for(const row of chunks){
   const c=row.coarseAsset;if(!c)continue;
-  const k=Math.floor(row.y/blockRows)+':'+Math.floor(row.x/blockCols);
+  const k=Math.floor(row.y/blockRows)+':'+Math.floor(row.x/blockCols)+':'+groupTag(row);
   if(!groups.has(k))groups.set(k,[]);
   groups.get(k).push(c);
  }
@@ -77,13 +77,18 @@ export async function stageVectorWorldTransport(build,emit){
 // because a second date/root references it. Read members lazily so a large
 // all-era edition does not allocate another complete compressed archive.
 export function bundleHistoricRolePrograms(index,{read,emit,remove}){
- const members=[],seen=new Set(),assets=index.assets;
+ const members=[],seen=new Set(),assets=index.assets,coverage=new Map(),multi=!!index.from&&!!index.to&&index.from<index.to;
+ if(multi)for(const {roles}of index.roots)for(const role of ['territory','land','water','lake'])for(const [from,to,id]of roles[role]){const prior=coverage.get(id);if(!prior)coverage.set(id,[from,to]);else{if(from<prior[0])prior[0]=from;if(to>prior[1])prior[1]=to;}}
  for(const {address,roles}of index.roots)for(const role of ['territory','land','water','lake'])for(const [, ,id]of roles[role]){
   if(seen.has(id))continue;const spec=assets[id];if(!spec||spec.sha256!==id)throw Error('Unregistered historical role program');
   seen.add(id);members.push({x:address.x,y:address.y,asset:spec,coarseAsset:spec});
  }
  if(seen.size!==Object.keys(assets).length)throw Error('Unreferenced historical role program');
- const packaged=bundleVectorCoarseChunks(members,{get:id=>read(assets[id].url)},emit,{blockCols:6,blockRows:10}),nextAssets={};
+ // A date-local asset must not force downloading other historical variants
+ // merely because they share a geographic block. Long-lived content gets
+ // its own lane, and other members are grouped by earliest active month.
+ const groupTag=row=>{if(!multi)return '';const [first,last]=coverage.get(row.asset.sha256);return first<=index.from&&last>=index.to?'stable':'epoch:'+first.slice(0,7);};
+ const packaged=bundleVectorCoarseChunks(members,{get:id=>read(assets[id].url)},emit,{blockCols:6,blockRows:10,groupTag}),nextAssets={};
  for(const row of packaged){const spec=row.coarseAsset;nextAssets[spec.sha256]=spec;if(spec.bundle)remove(spec.url);}
  return {...index,assets:nextAssets};
 }

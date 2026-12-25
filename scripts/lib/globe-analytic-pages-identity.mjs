@@ -25,6 +25,22 @@ export function verifyCertifiedRasterPagesAssets(c,parent,files,bytesFor){
  for(const r of m.roots){const k=adr(r.address);if(roots.has(k)||!Array.isArray(r.calendar)||!r.calendar.length)fail('Invalid certified root calendar');roots.add(k);let prev=null;for(const row of r.calendar){const a=artifacts.get(row.artifact);if(!hex(row.key)||row.key!==row.artifact||!a||adr(a.root)!==k||!certifiedDayOK(row.from)||!certifiedDayOK(row.to)||row.from>row.to||prev&&prev>=row.from)fail('Invalid certified root/date artifact binding');prev=row.to;used.add(row.artifact);}}
  if(used.size!==artifacts.size)fail('Unreferenced certified artifact');for(const [key,[,,size]] of cas)check(certifiedChunks+key+'.gz',key,size);for(const path of files.keys())if(path.startsWith(certifiedBase)&&!expected.has(path))fail('Unreferenced certified asset '+path);return true;
 }
+export function verifyHistoricRoleSemanticCoverage(index,owners,facesByProgram,frames,reader){
+ const roles=['territory','land','water','lake'];
+  const ownerRows=new Map(owners.histories),checked=new Set(),nextDay=d=>{const n=new Date(d+'T00:00:00Z');n.setUTCDate(n.getUTCDate()+1);return n.toISOString().slice(0,10);};
+  // Validate each dated program's semantic coverage, including owner changes
+  // inside a structurally identical epoch. Retain typed arrays only for the
+  // first full-world verification rather than all historical editions.
+  for(const row of index.roots)for(const role of roles)for(const [from,to,id]of row.roles[role]){
+   const key=JSON.stringify([role,from,to,id]);if(checked.has(key))continue;checked.add(key);
+   const faces=facesByProgram.get(id);if(!faces)fail('Missing verified historical role program');
+   if(role==='territory')for(const face of faces){const rows=ownerRows.get(face);if(!rows)fail('Historical territory owner missing');let at=from;
+    for(const r of rows){if(r.to<at)continue;if(r.from>at||!r.ids.length)break;if(r.to>=to){at=null;break;}at=nextDay(r.to);}
+    if(at!==null)fail('Historical territory owner coverage gap');
+   }else if(role!=='land')for(const frame of frames){if(frame.to<from||frame.from>to)continue;const p=reader.frame(frame.from<from?from:frame.from).palette[role];for(const face of faces)if(typeof p[face]?.id!=='string')fail('Historic physical role identity coverage gap');}
+  }
+ return true;
+}
 export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalogs,fullTerritorial=null){
  const check=(spec,expectedUrl,{identity=false,read=false}={})=>{
   if(!spec||!hex(spec.sha256)||spec.url!==expectedUrl||spec.encoding!==(identity?'identity':'gzip')||
@@ -71,22 +87,24 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
  }
  if(a.historicRolePrograms){
   const d=a.historicRolePrograms,pins={sourceDigest:a.sourceDigest,archiveSha256:a.manifestSha256,physicalSha256:p.manifestSha256,from:d.range?.from,to:d.range?.to};
-  if(d.sourceDigest!==pins.sourceDigest||d.archiveSha256!==pins.archiveSha256||d.physicalSha256!==pins.physicalSha256||!certifiedDayOK(pins.from)||!certifiedDayOK(pins.to)||pins.from!==pins.to)fail('Historical role preview source range mismatch');
+  if(d.sourceDigest!==pins.sourceDigest||d.archiveSha256!==pins.archiveSha256||d.physicalSha256!==pins.physicalSha256||!certifiedDayOK(pins.from)||!certifiedDayOK(pins.to)||pins.from>pins.to)fail('Historical role preview source range mismatch');
   function jsonAsset(s,prefix){const b=gunzipSync(check(s,base+prefix+s.sha256+'.json.gz',{read:true}),{maxOutputLength:s.decodedBytes});if(b.length!==s.decodedBytes||sha(b)!==s.decodedSha256)fail('Historic role index digest');return JSON.parse(b);}
   const index=jsonAsset(d.index,'historic-role-index-'),owners=jsonAsset(d.owners,'historic-role-owners-');
   if(index.roots?.length!==4050||index.from!==pins.from||index.to!==pins.to)fail('Incomplete historic role world');
   createHistoricRoleProgramLoader({index,pins,load:()=>{throw Error('No publication validation network read');}}).clear();
-  const resolver=createHistoricRoleOwnerResolver(owners,pins),programs=new Map(),bundles=new Map(),ranges=new Map();
+  const resolver=createHistoricRoleOwnerResolver(owners,pins),programs=new Map(),facesByProgram=new Map(),bundles=new Map(),ranges=new Map();
+  const roles=['territory','land','water','lake'],firstIds=new Set(index.roots.flatMap(row=>roles.map(role=>row.roles[role][0][2])));
   for(const [id,s]of Object.entries(index.assets)){let packed;
    if(s.bundle){const b=s.bundle;if(!hex(b.sha256)||b.url!==base+'vector-bundle-'+b.sha256+'.bin'||b.encoding!=='identity'||!positive(b.compressedBytes)||b.compressedBytes>2*1024*1024||b.compressedBytes!==b.decodedBytes||!int(s.bundleOffset)||s.bundleOffset<0||s.bundleOffset+s.compressedBytes>b.compressedBytes)fail('Invalid historic role bundle');
     let bytes=bundles.get(b.sha256);if(!bytes){bytes=check(b,b.url,{identity:true,read:true});bundles.set(b.sha256,bytes);ranges.set(b.sha256,[]);}ranges.get(b.sha256).push([s.bundleOffset,s.bundleOffset+s.compressedBytes]);packed=bytes.subarray(s.bundleOffset,s.bundleOffset+s.compressedBytes);
     if(packed.length!==s.compressedBytes||sha(packed)!==id)fail('Historic role bundle member hash');
    }else packed=check(s,base+'role-program-'+id+'.bin.gz',{read:true});
-   const raw=gunzipSync(packed,{maxOutputLength:s.decodedBytes});if(raw.length!==s.decodedBytes||sha(raw)!==s.decodedSha256)fail('Historic role program hash');programs.set(id,decodeVectorRoleProgram(raw));
+   const raw=gunzipSync(packed,{maxOutputLength:s.decodedBytes});if(raw.length!==s.decodedBytes||sha(raw)!==s.decodedSha256)fail('Historic role program hash');const program=decodeVectorRoleProgram(raw);facesByProgram.set(id,[...new Set(program.metadata.samples.flatMap(sample=>sample.faces))]);if(firstIds.has(id))programs.set(id,program);
   }
   for(const [id,list]of ranges){let end=0;for(const [lo,hi]of list.sort((a,b)=>a[0]-b[0])){if(lo!==end)fail('Historic role bundle gap');end=hi;}if(end!==bundles.get(id).length)fail('Historic role bundle extent');}
-  const palette=createPhysicalBandReader(physical,p.manifestSha256,()=>{throw Error('No publication validation chunk read');}).frame(pins.from).palette;
-  const roles=['territory','land','water','lake'],world=mergeVectorRolePrograms(index.roots.map(row=>({address:row.address,roles:Object.fromEntries(roles.map(role=>[role,programs.get(row.roles[role][0][2])]))})),{physicalNames:palette});
+  const reader=createPhysicalBandReader(physical,p.manifestSha256,()=>{throw Error('No publication validation chunk read');}),palette=reader.frame(pins.from).palette;
+  verifyHistoricRoleSemanticCoverage(index,owners,facesByProgram,physical.frames,reader);
+  const world=mergeVectorRolePrograms(index.roots.map(row=>({address:row.address,roles:Object.fromEntries(roles.map(role=>[role,programs.get(row.roles[role][0][2])]))})),{physicalNames:palette});
   resolver.resolve(world,pins.from);
  }
  if(a.displayAtlas){const d=a.displayAtlas;if(d.sourceDigest!==a.sourceDigest||d.archiveSha256!==a.manifestSha256||d.physicalSha256!==p.manifestSha256||!/^\d{4}-\d{2}-\d{2}$/.test(d.day)||d.width!==d.height*2||d.width*d.height>4*1024*1024)fail('Invalid world display atlas identity');if(d.range&&JSON.stringify(d.range)!==JSON.stringify(displayAtlasDateRange(manifest,physical,d.day)))fail('Display atlas date equivalence mismatch');const packed=check(d.asset,base+'display-atlas-'+d.asset?.sha256+'.bin.gz',{read:true}),raw=gunzipSync(packed,{maxOutputLength:d.asset.decodedBytes});if(raw.length!==d.asset.decodedBytes||sha(raw)!==d.asset.decodedSha256)fail('Invalid decoded display atlas');const decoded=decodeAnalyticDisplayAtlas(raw,d);if(decoded.w!==d.width||decoded.h!==d.height)fail('Display atlas grid mismatch');}
