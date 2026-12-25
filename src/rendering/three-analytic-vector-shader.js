@@ -124,7 +124,8 @@ vec4 vectorSample(vec4 p,int layers,out vec4 margins){
  return ids;
 }
 vec4 pointCertificate(vec4 p){if(certificateScale<=0.0)return vec4(-1.0);vec2 at=(p.xy+p.zw)*certificateScale,f=fract(at);if(min(min(f.x,1.0-f.x),min(f.y,1.0-f.y))<0.0001)return vec4(-1.0);vec2 q=floor(at);return texelFetch(certifiedSlots,ivec2(q),0);}
-vec4 vectorLook(vec2 css,bool onlyOwner){vec4 p=geographicRoot(css);if(p.x<0.0)return vec4(-1.0);vec4 roots=rootRow(int(p.y)*90+int(p.x));if(roots.x==-1.0)return vec4(-1.0);vec4 ids=vec4(0.0),cert=pointCertificate(p);int layers=onlyOwner?1:vectorLayers;for(int k=0;k<4;k++){if(k>=layers)break;ids[k]=cert[k]>=0.0?cert[k]:float(queryProgram(int(roots[k]),p.zw));}return ids;}
+vec4 vectorLookRoot(vec4 p,bool onlyOwner){if(p.x<0.0)return vec4(-1.0);vec4 roots=rootRow(int(p.y)*90+int(p.x));if(roots.x==-1.0)return vec4(-1.0);vec4 ids=vec4(0.0),cert=pointCertificate(p);int layers=onlyOwner?1:vectorLayers;for(int k=0;k<4;k++){if(k>=layers)break;ids[k]=cert[k]>=0.0?cert[k]:float(queryProgram(int(roots[k]),p.zw));}return ids;}
+vec4 vectorLook(vec2 css,bool onlyOwner){return vectorLookRoot(geographicRoot(css),onlyOwner);}
 vec4 paletteAt(float i){int p=int(i),w=int(paletteSize.x);return texelFetch(atlasPalette,ivec2(p%w,p/w),0);}
 vec3 paint(vec4 key,vec2 css){
  if(key.x<0.0)return background;
@@ -223,7 +224,17 @@ void main(){
  }
 
  vec2 a=css+vec2(-stepSize.x,-stepSize.y),b=css+vec2(stepSize.x,-stepSize.y),c=css+vec2(-stepSize.x,stepSize.y),d=css+stepSize;
- vec4 center=geographicRoot(css),margins;vec4 ids=vectorSample(center,vectorLayers,margins);
+ vec4 center=geographicRoot(css),margins;vec4 ids;
+ #ifdef VECTOR_DIRECT_STROKES
+ // The moving fill already uses the exact center sample. Its independent
+ // antialiased line pass does not need the adjacent-edge clearances.
+ // Certified cells provide an exact constant owner; otherwise trace the
+ // same source program. Keep the settled clearance/AA path unchanged.
+ if(fastMotion>0.5){ids=vectorLookRoot(center,false);margins=vec4(0.0);}
+ else ids=vectorSample(center,vectorLayers,margins);
+ #else
+ ids=vectorSample(center,vectorLayers,margins);
+ #endif
  // The root-relative derivative is continuous across tile seams. Only skip
  // extra source queries when the exact local edge/slab clearance is larger
  // than a conservative screen footprint. Limb/pole and any missing root
