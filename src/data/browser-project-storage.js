@@ -74,13 +74,13 @@ export function createViewerViewStorage({storage, projectId, dataRevision, now =
     const record = {documentId, viewingPresentation, savedAt:now()};
     return storage.writeView(record);
   }
-  const writeCamera = camera => camera?.projection?storage.writeCamera(projectId, camera):Promise.resolve();
+  const writeCamera = camera => camera?.projection?storage.writeCamera(projectId,{projection:camera.projection,center:camera.center,bearing:camera.bearing,pitch:camera.pitch,roll:camera.roll}):Promise.resolve();
   async function readCamera() {
     const camera = await storage.readCamera(projectId);
     if (camera?.projection!=='globe'||!Array.isArray(camera.center)||camera.center.length!==2||
-      !camera.center.every(Number.isFinite)||!Number.isFinite(camera.zoom))return null;
+      !camera.center.every(Number.isFinite))return null;
     return {globeRotation:[-camera.center[0], -Math.max(-90, Math.min(90, camera.center[1])), 0],
-      zoom:camera.zoom, bearing:camera.bearing, pitch:camera.pitch, roll:camera.roll};
+      bearing:camera.bearing, pitch:camera.pitch, roll:camera.roll};
   }
   return Object.freeze({writeView, writeCamera, readCamera, readView:() => storage.readView(documentId)});
 }

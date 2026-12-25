@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {createAnalyticViewerRenderer} from '../../../src/rendering/analytic-viewer-shell.js';
+import {createViewerViewStorage} from '../../../src/data/browser-project-storage.js';
 import {createMapProjection} from '../../../src/map/map-projection.js';
 import {createMapLayoutMetricsSnapshot,DEFAULT_SAFE_INSETS} from '../../../src/map/map-layout-metrics.js';
 import {createHash} from 'node:crypto';
@@ -35,13 +36,13 @@ async function exerciseShell({fractional=false,savedAtlas=false}={}){
  const fakeInput=()=>({attach(){},subscribeInput(){},isMoving:()=>false,onFrameUnavailable(){},resetFrameWait(){},panBy(){},flushInput(){},dispose(){}});
  const createSurface=()=>({labels:{setCandidateGroups(){}},setPalette(){},prepareLabels:(c,{poseKey})=>({status:'ready',poseKey,hit:()=>null}),
  submit(next){submitted++;displayed=next;return{status:'presented',labelHit:()=>null}},preserve(){holds++},dispose(){},stats:()=>({})});
- const r=createAnalyticViewerRenderer(deps,{meta:{globeAnalytic:{moduleUrl:'three.js',...(savedAtlas?{displayAtlas:{day:'1949-12-31',range:{from:'1949-12-31',to:'1949-12-31'}}}:{})}},onSettledCamera:c=>settledZooms.push(c.zoom),initialCamera:Promise.resolve({center:[0,0],zoom:8,bearing:0,pitch:0,roll:0}),readSafeInsets:()=>({top:0,bottom:0,left:0,right:0}),source,createSurface,makeInput:fakeInput,loadThree:async()=>({Color})});
+ const r=createAnalyticViewerRenderer(deps,{meta:{globeAnalytic:{moduleUrl:'three.js',...(savedAtlas?{displayAtlas:{day:'1949-12-31',range:{from:'1949-12-31',to:'1949-12-31'}}}:{})}},onSettledCamera:c=>settledZooms.push(c.zoom),initialCamera:savedAtlas?createViewerViewStorage({storage:{readCamera:async()=>({projection:'globe',center:[0,0],zoom:8,bearing:0,pitch:0,roll:0})},projectId:'world',dataRevision:'rev'}).readCamera():Promise.resolve({center:[0,0],zoom:8,bearing:0,pitch:0,roll:0}),readSafeInsets:()=>({top:0,bottom:0,left:0,right:0}),source,createSurface,makeInput:fakeInput,loadThree:async()=>({Color})});
  try{r.attach(host);await r.initialize();r.verifyLayout();
  const row=id=>({id,properties:{metadata:{}}});
  assert(await r.setTerritorialFeatures([row('A')]));assert.equal(seenDays.at(-1),'1949-12-31');
  let id=0;const frame=()=>({frameId:++id,viewRevision:id,projectionRevision:1,projectGeneration:0,size:{width:measured.width,height:measured.height},dpr:1});
  async function render(f){for(let i=0;i<200;i++){const result=r.renderFrame(f);if(result.succeeded){assert(r.canPresentVisualFrame(f,result));assert(r.commitVisualFrame(f));return}await delay()}throw Error('not ready '+JSON.stringify(r.getStats()))}
- if(savedAtlas){await render(frame());assert.equal(displayed.context.camera.view.zoom,2.5,'first map must take bounded atlas aperture, not saved expensive zoom');assert.equal(r.getStats().displayAtlas,true);assert.deepEqual(settledZooms,[],'temporary overview must not overwrite saved pose');await delay();assert.equal(r.cameraSnapshot().zoom,8,'restore saved zoom after first coherent frame');await render(frame());assert.equal(displayed.context.camera.view.zoom,8);assert.equal(r.getStats().displayAtlas,false);assert.deepEqual(settledZooms,[8]);return;}
+ if(savedAtlas){const fitZoom=Math.max(-2,Math.log2(2*Math.PI*4.5/(512*(Math.hypot(1,4.5/1.29)-1))));await render(frame());assert.equal(displayed.context.camera.view.zoom,fitZoom,'legacy saved zoom must be ignored');assert.equal(r.getStats().displayAtlas,true);assert.deepEqual(displayed.context.camera.view.center,[0,0]);await delay();assert.equal(r.cameraSnapshot().zoom,fitZoom,'no automatic saved zoom restoration');await render(frame());assert.equal(displayed.context.camera.view.zoom,fitZoom);assert.ok(settledZooms.every(z=>z===fitZoom));return;}
  const waiter=r.waitForMapPresentation(0).then(()=>null,error=>error);r.renderFrame(frame());const failed=await Promise.race([waiter,new Promise(resolve=>setTimeout(()=>resolve('still loading'),300))]);assert.ok(failed instanceof Error,'failed initial frame must reject its loading waiter');
  assert.ok(await r.waitForMapPresentation(0).then(()=>false,()=>true),'a later initial waiter must reject the held error');failInitialPhysical=false;r.retryMapPreparation();
  await render(frame());assert(r.hasPresentedMonth('1949-12'));assert(r.getRuntimeState().mapReady);assert.equal(displayed.context.width,1);assert.equal(displayed.context.height,1);assert.equal((await r.queryObjectRefs([1.5,1.5]))[0].id,'A');await delay();const firstInvalidates=invalidates;await render(frame());assert.equal(displayed.context.width,3);assert.equal(displayed.context.height,3);assert.equal((await r.queryObjectRefs([1.5,1.5]))[0].id,'A');assert.ok(firstInvalidates>0);const before=displayed;
@@ -52,4 +53,4 @@ async function exerciseShell({fractional=false,savedAtlas=false}={}){
 test('actual Viewer shell publishes canonical month, matching source, and old pixels until next admitted day',()=>exerciseShell());
 test('fractional mobile CSS viewport admits the same first frame as the integer canvas viewport',()=>exerciseShell({fractional:true}));
 
-test('saved close-up uses bounded atlas first and preserves saved camera until restored exact frame',()=>exerciseShell({savedAtlas:true}));
+test('legacy saved close-up starts at world-fit zoom and never restores the old zoom',()=>exerciseShell({savedAtlas:true}));

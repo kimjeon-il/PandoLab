@@ -417,9 +417,9 @@ test('Viewer view storage keeps the revision-scoped view and project-scoped came
  await owner.writeView({x:1});
  await owner.writeCamera(camera);
  assert.deepEqual(written[0],['view',{documentId:'map-project:world:rev',viewingPresentation:{x:1},savedAt:'date'}]);
- assert.deepEqual(written[1],['camera','world',camera]);
+ assert.deepEqual(written[1],['camera','world',{projection:'globe',center:[20,100],bearing:0,pitch:0,roll:0}]);
  assert.deepEqual(await owner.readView(),{documentId:'map-project:world:rev'});
- assert.deepEqual(await owner.readCamera(),{globeRotation:[-20,-90,0],zoom:3,bearing:0,pitch:0,roll:0});
+ assert.deepEqual(await owner.readCamera(),{globeRotation:[-20,-90,0],bearing:0,pitch:0,roll:0});
  camera={projection:'flat',center:[20,20],zoom:3};
  assert.equal(await owner.readCamera(),null);
 });

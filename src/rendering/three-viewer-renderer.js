@@ -535,7 +535,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
         borderOwners:spec.borderOwners,developmentHistory:!!spec.developmentHistory,sharedFaceCatalog,sharedFaceCatalogBytes:(spec.sharedFaceCatalog?.decodedBytes??0)*3,refs,
       }});
       refreshHydroLedger = residency.register(() => hydroMetadata?[{protected:true, extraBytes:Math.max(0, Number(spec.hydroMetadata.decodedBytes)||0)*2+hydroSlots.size*64}]:[]);
-      verifyLayout(); if (restored)syncCameraFromState(restored); else fitWorld();
+      verifyLayout(); if (restored&&viewport)syncCameraFromState({...restored,zoom:Number.isFinite(restored.zoom)?restored.zoom:worldFit().zoom}); else fitWorld();
       // Launch optional visible lines independently of the required land/water plan.
       // Required land, border and water reservations are made first by the
       // temporal/view plan. Graticule starts on the first eligible render.
