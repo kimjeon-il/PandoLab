@@ -12,7 +12,8 @@ import {MESH_ALGORITHM_REVISION} from '../../src/rendering/country-mesh-codec.js
 import {decodeArchiveEntries,prefetchArchiveEntries} from '../data/library-context.mjs';
 import {prepareLibraryMetadata} from '../data/library-runtime.mjs';
 import { pagesFileNeedsByteCheck, publishedPagesFiles, stagedFileIdentity } from '../../scripts/lib/pages-file-receipts.mjs';
-import {previewCoarseProofPath,previewCoarseAllowed,retainPreviewCoarseProof,removePreviewCoarseProof} from '../../scripts/lib/globe-analytic-coarse-preview-spool.mjs';
+import {previewCoarseProofPath,previewCoarseAllowed,retainPreviewCoarseProof,completePreviewCoarseCacheProof,removePreviewCoarseProof} from '../../scripts/lib/globe-analytic-coarse-preview-spool.mjs';
+import {historicRoleContentRecipe} from '../../scripts/lib/globe-analytic-coarse-cache-reader.mjs';
 import { createMapBuildReuse } from '../../scripts/lib/map-build-reuse.mjs';
 
 const LIMIT_BYTES = 1_000_000_000;
@@ -140,7 +141,7 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
   const ready=readyPath?createMapBuildReuse({output:readyPath,local:true,localBudget:{bytes:1024**3,files:4}}):null;
   const analyticOnly=process.env.PANDOLAB_ANALYTIC_ONLY==='1';
   if(certifiedRasterScope!==null&&(!analyticOnly||skipChecks||channel.enabled))throw Error('Certified preview requires bundled analytic mode and all staging checks');
-  let snapshot, mapBuildStats,previewReceipt=null,privateProofPath=null;
+  let snapshot, mapBuildStats,previewReceipt=null,privateProofPath=null,cacheRecipe=null;
   const historicPreview=analyticOnly&&process.env.ANALYTIC_PREVIEW==='1'&&certifiedRasterScope===null;
   const coarsePreview=historicPreview&&projectId==='default-world';
   if(coarsePreview){
@@ -148,6 +149,9 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
     if(skipChecks||channel.enabled||!previewCoarseAllowed(process.env,branch))throw Error('Historic coarse-only preview requires non-main analytic preview with all checks');
     privateProofPath=previewCoarseProofPath({root,stage,manifest});
     if(existsSync(privateProofPath))throw Error('Private historical coarse preview proof already exists');
+    if(mapBuildReuse)cacheRecipe=historicRoleContentRecipe(path=>{
+      const b=readSourceBytes(path);return /\.(?:[cm]?js|json|css|html|svg|txt|md)$|\/(?:LICENSE|NOTICE)$/i.test(path)?Buffer.from(b.toString('utf8').replaceAll('\r\n','\n')):b;
+    });
   }
   const started = performance.now();
   try {
@@ -156,7 +160,7 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
       mapChannel:channel.enabled===true,pagesTransport:true,analyticOnly,certifiedRasterScope,
       historicRolePreviewRange:historicPreview?{from:'1924-12-31',to:'1925-05-31'}:null,
       historicRoleCoarseOnly:coarsePreview,
-      retainPrivateHistoricRoleDerivation:coarsePreview?(proof,readExact)=>{if(previewReceipt)throw Error('Duplicate private historical proof');previewReceipt=retainPreviewCoarseProof(privateProofPath,proof,readExact);}:null,
+      retainPrivateHistoricRoleDerivation:coarsePreview?(proof,readExact,cacheScope)=>{if(previewReceipt)throw Error('Duplicate private historical proof');previewReceipt=retainPreviewCoarseProof(privateProofPath,proof,readExact,{cacheScope,recipe:cacheRecipe});}:null,
       pagesMapReuse:ready?.scope(pagesMapKey(root,sourceCommit,projectId,readSourceBytes,projectId==='default-world',analyticOnly)),
       mapBuildReuse,buildProgress:phase=>console.log(`+${Math.round(performance.now()-started)}ms ${phase}`)});
     if (mapBuildReuse) {
@@ -168,6 +172,7 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
     ready?.close();
     mapBuildReuse?.close();
   }
+  if(previewReceipt?.storage==='pending-cache')previewReceipt=completePreviewCoarseCacheProof(privateProofPath,previewReceipt,{output:mapBuildOutput,previous:previousMapBuild,recipe:cacheRecipe,scope:{root,stage,proofPath:privateProofPath}});
   if(coarsePreview&&(!previewReceipt||snapshot.buildMeta.globeAnalytic?.historicRolePrograms?.coarseDerivationSha256!==previewReceipt.sha256||snapshot.buildMeta.globeAnalytic?.historicRolePrograms?.coarseOnly!==true))throw Error('Missing private coarse-only preview derivation');
   if(snapshot.dataCommit!==library.revision)throw Error('Prepared library differs from the frontend data pin');
   if(sourceCommit!==gitHead(root))throw Error('Source commit changed during Pages staging');

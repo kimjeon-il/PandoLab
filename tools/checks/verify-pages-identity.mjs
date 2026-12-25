@@ -12,7 +12,8 @@ import {validatePackedRuntimeData} from '../../src/data/external-runtime-data.js
 import {sharedSourceManifest} from '../build/package-shared-core-assets.mjs';
 import {MAP_PROJECT_ROLES,mapProjectResourcePath,mapProjectResourcePaths,
   validateMapProjectManifest} from '../../src/data/map-project-manifest.js';
-import {previewCoarseProofPath,previewCoarseAllowed,consumePreviewCoarseProof,rejectPreviewOnlyDeployment} from '../../scripts/lib/globe-analytic-coarse-preview-spool.mjs';
+import {previewCoarseProofPath,previewCoarseAllowed,consumePreviewCoarseProof,removePreviewCoarseProof,rejectPreviewOnlyDeployment} from '../../scripts/lib/globe-analytic-coarse-preview-spool.mjs';
+import {historicRoleContentRecipe} from '../../scripts/lib/globe-analytic-coarse-cache-reader.mjs';
 import {verifyAnalyticPagesArchive} from '../../scripts/lib/globe-analytic-pages-identity.mjs';
 import {validateMapCatalogCoherence} from '../../scripts/lib/map-catalog-coherence.mjs';
 import {resolveGlobeCatalogPacks,resolveGlobeMeshPacks} from '../../src/rendering/globe-catalog-packs.js';
@@ -338,7 +339,16 @@ function main(args=process.argv.slice(2)){
       writeFileSync(resolve(manifest),JSON.stringify({...evidence,deploymentIdentity:checked},null,2)+'\n');
       return checked;
     };
-    result=privatePath?consumePreviewCoarseProof(privatePath,receipt,verify):verify(null);
+    try{
+    if(receipt?.storage==='cache-v1'&&(!COMMIT.test(evidence.sourceCommit)||gitHead(root)!==evidence.sourceCommit))throw Error('Private historical recipe source commit mismatch');
+    const cacheOptions=receipt?.storage==='cache-v1'?{
+      cacheRecipe:historicRoleContentRecipe(path=>{
+        const b=execFileSync('git',['show',evidence.sourceCommit+':'+path],{cwd:root,maxBuffer:16*1024*1024});
+        return /\.(?:[cm]?js|json|css|html|svg|txt|md)$|\/(?:LICENSE|NOTICE)$/i.test(path)?Buffer.from(b.toString('utf8').replaceAll('\r\n','\n')):b;
+      }),cacheScope:{root,stage,proofPath:privatePath}
+    }:undefined;
+    result=privatePath?consumePreviewCoarseProof(privatePath,receipt,verify,cacheOptions):verify(null);
+    }catch(error){if(privatePath)removePreviewCoarseProof(privatePath);throw error;}
   }
   console.log('ARTIFACT_DEPLOY_IDENTITY '+JSON.stringify(result));
 }

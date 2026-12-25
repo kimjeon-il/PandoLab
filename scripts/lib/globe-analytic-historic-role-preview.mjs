@@ -115,7 +115,7 @@ export async function buildHistoricRoleWorldPreview({archive,physical,readGenera
    const {proof,index:coarse}=deriveHistoricCoarseOnly(index,{readExact:a=>read(a.url),emit:stage});
    // Caller must save proof and exact bytes to a private durable verifier
    // store BEFORE deleting the temporary exact spool. Never publish them.
-   await retainPrivateDerivation(proof,a=>read(a.url));
+   await retainPrivateDerivation(proof,a=>read(a.url),reuse);
    for(const [id,a]of Object.entries(index.assets))if(!coarse.assets[id])remove(a.url);
    // Transport groups all selected members as coarse without changing the
    // existing bundler contract or exposing a fake exact→coarse map.

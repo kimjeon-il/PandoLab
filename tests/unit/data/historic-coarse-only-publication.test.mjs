@@ -105,3 +105,48 @@ test('private verification consumer cleans handoff on success, rejected derivati
   assert.throws(()=>consumePreviewCoarseProof(path,{...receipt,sha256:'0'.repeat(64)},()=>false),/private historical/);assert(!existsSync(path));
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+test('private cache proof reuses packed CAS across output, pure previous hit, and mixed carry-forward; exact SHA and key recipe remain mandatory',async()=>{
+ const {mkdtempSync,rmSync,readdirSync,readFileSync,writeFileSync,existsSync}=await import('node:fs'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const {createMapBuildReuse}=await import('../../../scripts/lib/map-build-reuse.mjs');
+ const {retainPreviewCoarseProof,completePreviewCoarseCacheProof,consumePreviewCoarseProof,openPreviewCoarseProof}=await import('../../../scripts/lib/globe-analytic-coarse-preview-spool.mjs');
+ const {historicRoleContentKey}=await import('../../../scripts/lib/globe-analytic-coarse-cache-reader.mjs');
+ const dir=mkdtempSync(join(tmpdir(),'pando-role-cache-proof-')),path=join(dir,'proof'),output=join(dir,'cache'),pure=join(dir,'pure'),mixed=join(dir,'mixed'),scope={root:join(dir,'source'),stage:join(dir,'site'),proofPath:path},recipe='a'.repeat(64),kind='historical-vector-role-content-v1';
+ try{
+  const {exact,files}=fixture(),{index,proof}=deriveHistoricCoarseOnly(exact,{readExact:a=>files.get(a.url)});
+  const read=a=>files.get(a.url),opts={cacheRecipe:recipe,cacheScope:scope};
+  let reuse=createMapBuildReuse({output,log:()=>{}}),cache=reuse.scope(recipe);
+  for(const [id,a]of Object.entries(exact.assets))cache.put(kind,id,read(a));
+  const retain=()=>retainPreviewCoarseProof(path,proof,()=>{throw Error('must not duplicate exact bytes');},{cacheScope:cache,recipe});
+  const complete=(receipt,out,previous)=>completePreviewCoarseCacheProof(path,receipt,{output:out,previous,recipe,scope});
+  let pending=retain();assert.equal(pending.storage,'pending-cache');assert.deepEqual(readdirSync(path),['proof.json']);reuse.finish();reuse.close();
+  let receipt=complete(pending,output);assert.equal(receipt.storage,'cache-v1');assert.deepEqual(readdirSync(path).sort(),['cache-ref.json','proof.json']);
+  assert(consumePreviewCoarseProof(path,receipt,p=>verifyHistoricCoarseOnlyPublication(index,p.proof,p.readExact),opts));assert(!existsSync(path));
+  reuse=createMapBuildReuse({previous:output,output:pure,log:()=>{}});cache=reuse.scope(recipe);
+  pending=retain();reuse.finish();reuse.close();receipt=complete(pending,pure,output);
+  assert.equal(JSON.parse(readFileSync(join(path,'cache-ref.json'))).path,output);assert(consumePreviewCoarseProof(path,receipt,p=>verifyHistoricCoarseOnlyPublication(index,p.proof,p.readExact),opts));
+  reuse=createMapBuildReuse({previous:output,output:mixed,log:()=>{}});cache=reuse.scope(recipe);cache.put('other','x',Buffer.from('x'));
+  pending=retain();reuse.finish();reuse.close();receipt=complete(pending,mixed,output);
+  assert.equal(JSON.parse(readFileSync(join(path,'cache-ref.json'))).path,mixed);
+  assert.throws(()=>openPreviewCoarseProof(path,receipt,{...opts,cacheRecipe:'b'.repeat(64)}),/cache reference/);
+  const reader=openPreviewCoarseProof(path,receipt,opts),victim=Object.values(exact.assets)[0],cacheIndex=JSON.parse(readFileSync(join(mixed,'index.json'))),entry=new Map(cacheIndex.records).get(historicRoleContentKey(recipe,victim.sha256)),packed=readFileSync(join(mixed,'records.bin'));
+  packed[entry.offset]^=1;writeFileSync(join(mixed,'records.bin'),packed);
+  assert.throws(()=>reader.readExact(victim),/cache reference/);reader.close();
+  assert.throws(()=>consumePreviewCoarseProof(path,receipt,p=>verifyHistoricCoarseOnlyPublication(index,p.proof,p.readExact),opts),/cache reference/);assert(!existsSync(path));
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('cache missing record falls back to bounded spool, present corrupt/wrong-recipe record fails closed',async()=>{
+ const {mkdtempSync,rmSync,readdirSync,existsSync}=await import('node:fs'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const {retainPreviewCoarseProof,consumePreviewCoarseProof}=await import('../../../scripts/lib/globe-analytic-coarse-preview-spool.mjs');
+ const {historicRoleContentKey}=await import('../../../scripts/lib/globe-analytic-coarse-cache-reader.mjs');
+ const dir=mkdtempSync(join(tmpdir(),'pando-role-cache-miss-')),path=join(dir,'proof'),recipe='a'.repeat(64);
+ try{
+  const {exact,files}=fixture(),{index,proof}=deriveHistoricCoarseOnly(exact,{readExact:a=>files.get(a.url)}),read=a=>files.get(a.url),keyFor=(_,id)=>historicRoleContentKey(recipe,id);
+  const receipt=retainPreviewCoarseProof(path,proof,read,{recipe,cacheScope:{keyFor,has:()=>false,get:()=>{throw Error('unexpected cache get');}}});
+  assert.equal(receipt.storage,undefined);assert.equal(readdirSync(path).length,Object.keys(exact.assets).length+1);
+  assert(consumePreviewCoarseProof(path,receipt,p=>verifyHistoricCoarseOnlyPublication(index,p.proof,p.readExact)));
+  assert.throws(()=>retainPreviewCoarseProof(path,proof,read,{recipe,cacheScope:{keyFor,has:()=>true,get:()=>Buffer.from('corrupt')}}),/private historical/);
+  assert.throws(()=>retainPreviewCoarseProof(path,proof,read,{recipe,cacheScope:{keyFor:()=> 'f'.repeat(64),has:()=>true,get:()=>null}}),/private historical/);assert(!existsSync(path));
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
