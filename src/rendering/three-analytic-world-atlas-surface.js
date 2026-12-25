@@ -161,7 +161,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
   (async()=>{
    entry.warmedPlans??=new Set();
    for(const plan of entry.strokePlans){if(entry.warmedPlans.has(plan))continue;
-    const warmed=await prepareStrokeGpu(plan,directWarmScene,isCurrent,uniforms,!a.certificate);if(warmed===false||!isCurrent())return;
+    const warmed=await prepareStrokeGpu(plan,directWarmScene,isCurrent,uniforms);if(warmed===false||!isCurrent())return;
     entry.warmedPlans.add(plan);
    }
    strokeReady++;onStrokeReady();
@@ -286,7 +286,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
    trimLruEntries(vectorCache,new Set([a.rows]),Math.max(vectorCacheBytes,entry.bytes),v=>v.bytes,discardVector);
   }
  }
- const f=c.camera.frame;uniforms.viewportSize.value.set(c.viewportWidth,c.viewportHeight);uniforms.rasterSize.value.set(c.width,c.height);uniforms.screenCenter.value.set(...f.center);for(const k of ['eye','right','up','forward'])uniforms[k].value.set(...f[k]);uniforms.focal.value=f.focal;uniforms.dpr.value=Math.min(c.width/c.viewportWidth,c.height/c.viewportHeight);uniforms.fastMotion.value=c.moving?1:0;uniforms.background.value.set(...c.style.backgroundRGBA.slice(0,3).map(linear));if(!vector||ids)charge();mesh.visible=true;
+ const f=c.camera.frame;uniforms.viewportSize.value.set(c.viewportWidth,c.viewportHeight);uniforms.rasterSize.value.set(c.width,c.height);uniforms.screenCenter.value.set(...f.center);for(const k of ['eye','right','up','forward'])uniforms[k].value.set(...f[k]);uniforms.focal.value=f.focal;uniforms.dpr.value=Math.min(c.width/c.viewportWidth,c.height/c.viewportHeight);uniforms.fastMotion.value=c.moving||c.fastPaint?1:0;uniforms.background.value.set(...c.style.backgroundRGBA.slice(0,3).map(linear));if(!vector||ids)charge();mesh.visible=true;
  }
  function renderStrokes(renderer,c,camera){
   uniforms.vectorStrokesReady.value=0;lastStrokePlan=null;

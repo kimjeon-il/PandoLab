@@ -10,7 +10,7 @@ import {PLACE_LIMITS} from '../document/place-limits.js';
 import {renderCacheBudget} from './render-cache-budget.js';
 
 export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,residency,workScheduler,
- cacheBudget=renderCacheBudget(),onBeforeResize=()=>{},onLabelReady=()=>{},onStrokeReady=()=>{},onLabelError=()=>{},onRestoreNeeded=()=>{},
+ cacheBudget=renderCacheBudget(),onBeforeResize=()=>{},onLabelReady=()=>{},onStrokeReady=()=>{},canPrepareStrokeGpu=c=>!c?.moving&&!c?.fastPaint,onLabelError=()=>{},onRestoreNeeded=()=>{},
  createRenderer=(o)=>new THREE.WebGLRenderer(o),createLabels=createThreeGlobeLabels,
  createGpuPreparation=createGlobeGpuPreparation,createGpuBudget=createGlobeGpuFrameBudget,
  setFenceTimer=setTimeout,clearFenceTimer=clearTimeout}){
@@ -49,9 +49,9 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  // actual gesture. The 1x1 buffer is never displayed: it only warms GPU
  // programs and buffers while the independently rendered initial map is
  // already available. Poll a fence without synchronously stalling traffic.
- async function prepareStrokeGpu(plan,directWarmScene,isCurrent=()=>true,strokeUniforms=null,allowMotionWarm=false){
+ async function prepareStrokeGpu(plan,directWarmScene,isCurrent=()=>true,strokeUniforms=null){
   async function waitIdle(){
-   while(!closed&&plan.alive()&&isCurrent()&&(!lastSubmittedContext||(!allowMotionWarm&&lastSubmittedContext.moving)||!canCaptureRecoveryFrame()))await new Promise(resolve=>setTimeout(resolve,40));
+   while(!closed&&plan.alive()&&isCurrent()&&(!lastSubmittedContext||!canPrepareStrokeGpu(lastSubmittedContext)||!canCaptureRecoveryFrame()))await new Promise(resolve=>setTimeout(resolve,40));
    return !closed&&plan.alive()&&isCurrent();
   }
   if(!await waitIdle())return false;
