@@ -1,3 +1,4 @@
+import {projectAnalyticRenderCatalog} from '../../src/rendering/analytic-render-catalog.js';
 import {buildAnalyticVectorWorld} from './globe-analytic-vector-world.mjs';
 import {buildAnalyticCertifiedRasterAssets} from './globe-analytic-certified-build.mjs';
 import {analyticBuildMode,buildAnalyticArchive,buildAnalyticMetadata,buildAnalyticPhysicalArchive} from './globe-analytic-build.mjs';
@@ -74,7 +75,7 @@ export function pagesMapKey(root=process.cwd(),sourceCommit='HEAD',projectId='de
  const project=JSON.parse(read(mapProjectManifestSourcePath(projectId)));
  const paths=['config/library-data.json','assets/wasm/pandolab-core.manifest.json','tools/wasm/pandolab-core.manifest.json','assets/js-vendor/d3.min.js',
    'scripts/lib/frontend-build.mjs','scripts/lib/map-build-recipes.mjs','scripts/lib/map-catalog-coherence.mjs','src/data/map-project-manifest.js',
-   'src/data/builtin-country-files.js','pnpm-lock.yaml',...[projectId,...project.relatedProjects??[]].map(id=>mapProjectManifestSourcePath(id))];
+   'src/data/builtin-country-files.js','src/rendering/analytic-render-catalog.js','pnpm-lock.yaml',...[projectId,...project.relatedProjects??[]].map(id=>mapProjectManifestSourcePath(id))];
  const timestamp=Number(execFileSync('git',['show','-s','--format=%ct',sourceCommit],{cwd:root,encoding:'utf8'}).trim());
  return hash(JSON.stringify([mapRecipeIdentity(read),paths.map(path=>hash(read(path))),process.versions.zlib,
    process.versions.v8,new Date(timestamp*1000).toISOString().slice(0,7),analyticOnly?analyticBuildMode:sharedFaces?'shared-face-v8-radial-scopes':'legacy-country-v1']));
@@ -220,13 +221,17 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   const vectorWorld=await buildAnalyticVectorWorld({archive:archiveSpec,physical:physicalSpec,rawIndex:territorial.value,day:preferredDay,
    readGenerated:path=>{const a=assets.get(path);if(!a)throw Error('Missing vector source '+path);return a.bytes;},emit,reuse:mapReuse,progress});
   const coreRead=buildCoreReadPackets(viewIndex,territorial.sha256,emit,mapReuse);
+  const renderRaw=Buffer.from(JSON.stringify(projectAnalyticRenderCatalog(territorial.value,territorial.sha256)));
+  const renderBytes=gzipSync(renderRaw,{level:6}),renderSha=hash(renderBytes);
+  const renderCatalog={url:'assets/data/analytic-source/render-catalog-'+renderSha+'.json.gz',sha256:renderSha,decodedSha256:hash(renderRaw),encoding:'gzip',compressedBytes:renderBytes.length,decodedBytes:renderRaw.length,catalogSha256:territorial.sha256};
+  emit(renderCatalog.url,renderBytes);
   // Signed outlines/labels are metadata, not fill packets or contact seeds.
   progress(projectId+' analytic signed outlines and labels');
   const d3Source=readSourceBytes('assets/js-vendor/d3.min.js');
   const meta=await buildAnalyticMetadata({territorial:viewIndex,outlineTerritorial:territorial.value,sharedOutlines:analyticOutlineMeta.get(territorial.sha256),month,readPinnedData:readAnalyticSource,emit,computeLabelAnchor:createCountryLabelAnchorComputer(d3Source),d3Source,reuse:mapReuse,progress});
   analyticOutlineMeta.set(territorial.sha256,meta.sharedOutlines);
   historyBounds=meta.historyBounds;
-  globeAnalytic={schemaVersion:1,renderer:analyticBuildMode,...archiveSpec,...(certifiedRaster?{certifiedRaster}:{}),physical:physicalSpec,vectorWorld,coreRead,countryLabels:meta.countryLabels,
+  globeAnalytic={schemaVersion:1,renderer:analyticBuildMode,...archiveSpec,...(certifiedRaster?{certifiedRaster}:{}),physical:physicalSpec,vectorWorld,coreRead,renderCatalog,countryLabels:meta.countryLabels,
    territorialCatalogSha256:territorial.sha256,physicalCatalog:resource('physicalLand'),physicalCatalogSha256:projectCatalogs.physicalLand.sha256,
    hydroCatalog:resource('lakes'),hydroCatalogSha256:projectCatalogs.lakes.sha256,moduleUrl:'assets/vendor/three/three.module.js'};
  }else if(resourceProfile!=='test-fixture'){

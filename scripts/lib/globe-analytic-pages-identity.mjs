@@ -1,3 +1,4 @@
+import {projectAnalyticRenderCatalog,readAnalyticRenderCatalog} from '../../src/rendering/analytic-render-catalog.js';
 import {validateVectorWorldIndex} from '../../src/rendering/analytic-vector-world-loader.js';
 import {decodeVectorWorldChunk,mergeVectorWorldChunks} from '../../src/rendering/analytic-vector-world.js';
 import {decodeDetailIndex} from '../../src/rendering/analytic-detail-atlas.js';
@@ -24,7 +25,7 @@ export function verifyCertifiedRasterPagesAssets(c,parent,files,bytesFor){
  for(const r of m.roots){const k=adr(r.address);if(roots.has(k)||!Array.isArray(r.calendar)||!r.calendar.length)fail('Invalid certified root calendar');roots.add(k);let prev=null;for(const row of r.calendar){const a=artifacts.get(row.artifact);if(!hex(row.key)||row.key!==row.artifact||!a||adr(a.root)!==k||!certifiedDayOK(row.from)||!certifiedDayOK(row.to)||row.from>row.to||prev&&prev>=row.from)fail('Invalid certified root/date artifact binding');prev=row.to;used.add(row.artifact);}}
  if(used.size!==artifacts.size)fail('Unreferenced certified artifact');for(const [key,[,,size]] of cas)check(certifiedChunks+key+'.gz',key,size);for(const path of files.keys())if(path.startsWith(certifiedBase)&&!expected.has(path))fail('Unreferenced certified asset '+path);return true;
 }
-export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalogs){
+export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalogs,fullTerritorial=null){
  const check=(spec,expectedUrl,{identity=false,read=false}={})=>{
   if(!spec||!hex(spec.sha256)||spec.url!==expectedUrl||spec.encoding!==(identity?'identity':'gzip')||
     !Number.isSafeInteger(spec.compressedBytes)||spec.compressedBytes<=0||
@@ -64,6 +65,12 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
  }
  if(a.displayAtlas){const d=a.displayAtlas;if(d.sourceDigest!==a.sourceDigest||d.archiveSha256!==a.manifestSha256||d.physicalSha256!==p.manifestSha256||!/^\d{4}-\d{2}-\d{2}$/.test(d.day)||d.width!==d.height*2||d.width*d.height>4*1024*1024)fail('Invalid world display atlas identity');if(d.range&&JSON.stringify(d.range)!==JSON.stringify(displayAtlasDateRange(manifest,physical,d.day)))fail('Display atlas date equivalence mismatch');const packed=check(d.asset,base+'display-atlas-'+d.asset?.sha256+'.bin.gz',{read:true}),raw=gunzipSync(packed,{maxOutputLength:d.asset.decodedBytes});if(raw.length!==d.asset.decodedBytes||sha(raw)!==d.asset.decodedSha256)fail('Invalid decoded display atlas');const decoded=decodeAnalyticDisplayAtlas(raw,d);if(decoded.w!==d.width||decoded.h!==d.height)fail('Display atlas grid mismatch');}
  for(const d of a.detailAtlases??[]){if(d.sourceDigest!==a.sourceDigest||d.archiveSha256!==a.manifestSha256||d.physicalSha256!==p.manifestSha256||!same(d.range,displayAtlasDateRange(manifest,physical,d.day)))fail('detail atlas identity mismatch');const raw=gunzipSync(check(d.index,base+'detail-index-'+d.index.sha256+'.json.gz',{read:true}),{maxOutputLength:d.index.decodedBytes});if(raw.length!==d.index.decodedBytes||sha(raw)!==d.index.decodedSha256)fail('detail index digest mismatch');const detail=decodeDetailIndex(raw,d),seen=new Map();for(const t of detail.tiles.values()){const s=t.asset;if(seen.has(s.sha256)){if(!same(seen.get(s.sha256),s))fail('conflicting detail pack');continue;}seen.set(s.sha256,s);const b=gunzipSync(check(s,base+'detail-'+s.sha256+'.bin.gz',{read:true}),{maxOutputLength:s.decodedBytes});if(b.length!==s.decodedBytes||sha(b)!==s.decodedSha256)fail('detail pack digest mismatch');}}
+ if(a.renderCatalog){
+   const d=a.renderCatalog,raw=gunzipSync(check(d,base+'render-catalog-'+d.sha256+'.json.gz',{read:true}),{maxOutputLength:d.decodedBytes});
+   if(d.catalogSha256!==a.territorialCatalogSha256||sha(raw)!==d.decodedSha256||raw.length!==d.decodedBytes||!fullTerritorial)fail('render catalog identity mismatch');
+   const packet=JSON.parse(raw);readAnalyticRenderCatalog(packet,a.territorialCatalogSha256);
+   if(!same(packet,projectAnalyticRenderCatalog(fullTerritorial,a.territorialCatalogSha256)))fail('render catalog source projection mismatch');
+ }
  check(a.countryLabels,base+'labels-'+a.countryLabels?.sha256+'.json.gz');
  check(historyBounds,base+'inspection-'+historyBounds?.sha256+'.json.gz');
  if([...files.keys()].some(p=>p.startsWith('assets/data/globe-preview/')||p.startsWith('assets/data/display-boundaries/')))fail('Legacy mesh/stroke bytes entered analytic artifact');

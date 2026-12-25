@@ -1,4 +1,5 @@
 import {mergeVectorWorldPacks,assembleAdaptiveVectorPacks} from './analytic-vector-world.js';
+import {readAnalyticRenderCatalog} from './analytic-render-catalog.js';
 import {createVectorWorldLoader,validateVectorWorldIndex,planHistoricVectorRoots} from './analytic-vector-world-loader.js';
 import {decodeDetailIndex,planMixedDetailTiles,mergeMixedDetailPalette,packMixedDetailTiles} from './analytic-detail-atlas.js';
 import {createAnalyticDetailPackCache,createAnalyticDetailPlanCache} from './analytic-detail-pack-cache.js';
@@ -46,7 +47,13 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
  if(atlasSpec&&(!hex(atlasSpec.asset?.sha256)||atlasSpec.sourceDigest!==spec.sourceDigest||atlasSpec.archiveSha256!==spec.manifestSha256||atlasSpec.physicalSha256!==spec.physical.manifestSha256||!atlasSupportsDay(atlasSpec,atlasSpec.day)||atlasSpec.asset.url!=='assets/data/analytic-source/display-atlas-'+atlasSpec.asset.sha256+'.bin.gz'||atlasSpec.asset.encoding!=='gzip'||atlasSpec.asset.decodedBytes>24*1024*1024))fail('invalid display atlas receipt');
  function prepareWorldAtlas(){if(!atlasSpec)return Promise.resolve(null);if(!atlasPromise){globalThis.__PANDOLAB_STARTUP_TRACE__?.mark('ATLAS · 세계지도 채색 받기');const job=store.loadAsset(atlasSpec.asset,'background',atlasSpec.asset.sha256,'세계지도 채색 타일',buffer=>decodeAnalyticDisplayAtlas(buffer,atlasSpec)).then(r=>r.value);atlasPromise=job;job.catch(()=>{if(atlasPromise===job)atlasPromise=null;});}return atlasPromise;}
  async function initialize(){if(disposed)throw new DOMException('Source disposed','AbortError');if(loaded)return loaded;
-  loaded=(async()=>{const valuesPromise=Promise.all([json(receipt),json(spec.manifest),json(spec.physical.manifest),json(spec.countryLabels)]);if(vectorSpec)prepareVectorIndex().catch(()=>{});if(atlasSpec&&(!/^\d{4}-\d{2}$/.test(state.timelineCursor??'')||state.timelineCursor>=atlasSpec.range?.from?.slice(0,7)&&state.timelineCursor<=atlasSpec.range?.to?.slice(0,7)))prepareWorldAtlas().catch(()=>{});const values=await valuesPromise;
+  loaded=(async()=>{const trace=globalThis.__PANDOLAB_STARTUP_TRACE__;
+   const load=(name,asset)=>json(asset).then(value=>{trace?.mark(name+' · 자료 확인 완료');return value;});
+   const catalog=spec.renderCatalog;
+   if(catalog&&(!hex(catalog.sha256)||catalog.url!=='assets/data/analytic-source/render-catalog-'+catalog.sha256+'.json.gz'||catalog.encoding!=='gzip'||catalog.catalogSha256!==receipt.sha256))fail('invalid render catalog receipt');
+   const valuesPromise=Promise.all([
+    load('MAP-INDEX',catalog??receipt).then(value=>catalog?readAnalyticRenderCatalog(value,receipt.sha256):value),
+    load('MAP-ARC',spec.manifest),load('MAP-PHYSICAL',spec.physical.manifest),load('MAP-LABELS',spec.countryLabels)]);if(vectorSpec)prepareVectorIndex().catch(()=>{});if(atlasSpec&&(!/^\d{4}-\d{2}$/.test(state.timelineCursor??'')||state.timelineCursor>=atlasSpec.range?.from?.slice(0,7)&&state.timelineCursor<=atlasSpec.range?.to?.slice(0,7)))prepareWorldAtlas().catch(()=>{});const values=await valuesPromise;
    [rawIndex,archive,physical,labels]=values;const rawRead=validateBuiltinReadIndex(rawIndex);if(cs)certifiedBytes=(await store.loadAsset(cs.manifest,'background',cs.manifestSha256,'인증 지도 자료',buffer=>new Uint8Array(buffer))).value;
    if(archive.sourceDigest!==spec.sourceDigest||physical.from!==spec.physical.from||physical.to!==spec.physical.to||labels.schemaVersion!==1||!Array.isArray(labels.labels))fail('source archive identity mismatch');
    if(atlasSpec?.range&&JSON.stringify(atlasSpec.range)!==JSON.stringify(displayAtlasDateRange(archive,physical,atlasSpec.day)))fail('display atlas date equivalence mismatch');
@@ -61,6 +68,7 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
    const allowed=new Set(viewRead.records.geometryBindings.map(r=>key(r.objectRef.id,r.geometryRef))),labelMap=new Map();
    for(const l of labels.labels){const k=key(l.id,l.geometry);if(!allowed.has(k)||labelMap.has(k)||!Array.isArray(l.coordinate)||l.coordinate.length!==2||!l.coordinate.every(Number.isFinite)||!Number.isFinite(l.area)||l.area<=0)fail('invalid label binding');labelMap.set(k,l);}
    labels=labelMap;
+   trace?.mark('MAP-VALIDATE · 지도 자료 검증 완료');
    let slot=0;for(const palette of Object.values(physical.palette))for(const item of Object.values(palette))if(item.role!=='land'&&!hydroSlots.has(item.id))hydroSlots.set(item.id,slot++);
    return true;
   })();loaded.catch(()=>{loaded=null});return loaded;

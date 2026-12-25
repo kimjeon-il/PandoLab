@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
 import {createAnalyticViewerSource} from '../../../src/rendering/analytic-viewer-source.js';
+import {projectAnalyticRenderCatalog} from '../../../src/rendering/analytic-render-catalog.js';
 import {createAnalyticPhysicalCatalog} from '../../../src/rendering/globe-analytic-physical.js';
 import {prepareAnalyticPhysicalBandArchive} from '../../../scripts/lib/globe-analytic-physical-band.mjs';
 import {builtinNormalizedRead} from '../../../src/data/builtin-country-identity.js';
@@ -7,7 +8,7 @@ import {resolveBuiltinWorldGeometry} from '../../../src/data/builtin-world-catal
 import {MAP_PROJECT_ROLES} from '../../../src/data/map-project-manifest.js';
 const sha=s=>createHash('sha256').update(s).digest('hex'),h='a'.repeat(64),digest='b'.repeat(64),day='1942-01-31';
 const box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]};
-test('synthetic admitted catalog geometry binding and normalized regime IDs, exact day admission, custom edit refusal',async()=>{
+for(const compact of [false,true])test('synthetic admitted catalog geometry binding and normalized regime IDs, exact day admission, custom edit refusal'+(compact?' with compact source':' using original catalog'),async()=>{
  const geo={id:'territorial-face:world:'+h,version:1},rawId='state:soviet-union',ref={domain:'territorial',id:rawId};
  const index={entities:[{entityId:rawId,sha256:h,geometryRefs:[geo]}],geometryAssets:[{...geo,type:'MultiPolygon',contentSha256:digest,decodedBytes:128}],
   countryObjects:{schemaVersion:1,sourcePath:'fixture.json',sourceSha256:h,runtimeIdentity:'normalized-v1',objects:[{countryId:'SUN',regimes:[{regimeId:'SUN',legacyRuntimeId:rawId}]}]},
@@ -24,10 +25,13 @@ test('synthetic admitted catalog geometry binding and normalized regime IDs, exa
  const projectCatalogs=Object.fromEntries(MAP_PROJECT_ROLES.map(role=>[role,{catalog:project.resources[role].catalog,sha256:role==='territorial'?indexSha:h,bytes:role==='territorial'?raw.length:100}]));
  const asset=(url,sha256=h)=>({url,sha256,compressedBytes:100,decodedBytes:100,encoding:'identity'});
  const meta={dataRevision:'data-'+'a'.repeat(32),mapProject:project,mapProjectManifest:{sha256:h},projectCatalogs,globeAnalytic:{schemaVersion:1,sourceDigest:digest,nativeManifest:asset('native.json',digest),manifestSha256:h,manifest:asset('archive.json'),chunkBase:'chunks/',countryLabels:asset('labels.gz'),territorialCatalogSha256:indexSha,physicalCatalogSha256:h,hydroCatalogSha256:h,physical:{manifest:asset('physical.json',built.manifestSha256),manifestSha256:built.manifestSha256,chunkBase:'physical-chunks/',from:built.manifest.from,to:built.manifest.to}}};
+ const renderPacket=compact?projectAnalyticRenderCatalog(index,indexSha):null;
+ const admittedIndex=renderPacket?.index??index;
+ if(compact)meta.globeAnalytic.renderCatalog={...asset('assets/data/analytic-source/render-catalog-'+digest+'.json.gz',digest),encoding:'gzip',catalogSha256:indexSha};
  let identity={projectId:project.projectId,manifestSha256:h,dataRevision:meta.dataRevision},calls=[];
  const state={hydroFeatures:[],layerVisibility:{lakes:true},physicalSettings:{},itemVisibility:{}};
  const source=createAnalyticViewerSource({meta,state,documentModel:{snapshot:()=>({mapProjectIdentity:identity})},projectDomain:{getGeneration:()=>7},runtimeAssetUrl:()=>{throw Error('Data must not resolve through Worker base')},dataAssetUrl:x=>new URL(x,'https://fixture.invalid/PandoLab/'),physicalResources:{},physicalServices:{},hydroModel:{},
- loadJson:async spec=>spec.sha256===indexSha?index:spec.url==='archive.json'?{sourceDigest:digest}:spec.url==='physical.json'?built.manifest:{schemaVersion:1,labels:[]},
+ loadJson:async spec=>{if(spec.sha256===indexSha){assert(!compact,'compact startup must not read full document catalog');return index;}if(compact&&spec.url===meta.globeAnalytic.renderCatalog.url)return renderPacket;return spec.url==='archive.json'?{sourceDigest:digest}:spec.url==='physical.json'?built.manifest:{schemaVersion:1,labels:[]};},
  makeRpc:()=>({stop(){},async request(operation,args){calls.push([operation,args]);if(operation.endsWith('-init'))return{result:{sourceDigest:digest,day}};if(operation==='globe.analytic-viewport')return{result:{status:'ready',histories:[[1,[{from:day,to:day,ids:['state:soviet-union']}]]]}};if(operation==='globe.analytic-pick')return{result:{kind:'face',owners:[[1,['state:soviet-union']]]}};if(operation==='globe.analytic-strokes')return{result:{rgba:new Uint8Array([1,2,3,4])}};if(operation==='globe.physical-viewport')return{result:{status:'ready',slots:new Uint32Array([1])}};if(operation==='globe.physical-pick')return{result:{kind:'land'}};throw Error(operation)}})});
  // Each identity registry build reads the same immutable object table.
  // Startup has three required builds, not an additional build per country.
@@ -36,7 +40,7 @@ test('synthetic admitted catalog geometry binding and normalized regime IDs, exa
  await source.initialize();assert.equal(registryReads,6,'reuse the raw registry while mapping owner IDs');
  assert(source.refs.some(r=>r.id==='SUN'));assert(!source.refs.some(r=>r.id==='state:soviet-union'));
  const admitted=await source.admitCountry(rows,{day,generation:7});assert.equal(admitted.activeSlots.size,rows.length);assert.equal(source.waterPaint(admitted,{zoom:3},{ocean:'#101080'}).get('lake0').visible,false);assert.equal(source.waterPaint(admitted,{zoom:5},{ocean:'#101080'}).get('lake0').visible,true);
- const s=await source.openTerritory(admitted);assert.equal((await s.prepare({})).histories[0][1][0].ids[0],'SUN');assert.equal((await s.pick({})).owners[0][1][0],'SUN');assert(calls.find(x=>x[0]==='globe.analytic-init')[1].readIndex===index);
+ const s=await source.openTerritory(admitted);assert.equal((await s.prepare({})).histories[0][1][0].ids[0],'SUN');assert.equal((await s.pick({})).owners[0][1][0],'SUN');assert(calls.find(x=>x[0]==='globe.analytic-init')[1].readIndex===admittedIndex);
  assert.equal(calls.find(x=>x[0]==='globe.analytic-init')[1].chunkBase,'https://fixture.invalid/PandoLab/chunks/');
  assert.equal(calls.find(x=>x[0]==='globe.physical-init')[1].chunkBase,'https://fixture.invalid/PandoLab/physical-chunks/');
  const strokes=await s.strokes({paint:[],styles:{selected:[]}});assert.deepEqual([...strokes.rgba],[1,2,3,4]);
@@ -58,4 +62,19 @@ test('production deploy worker and Three dynamic dependency identities are expli
  assert.equal(url.pathname,'/PandoLab/'+meta.workerAssets[worker].url);
  assert.equal(url.searchParams.get('dataRevision'),'d1');
  assert.equal(new URL('assets/data/analytic-source/manifest.json',new URL('../../',runtime.assetBaseUrl)).pathname,'/PandoLab/assets/data/analytic-source/manifest.json');
+});
+
+test('render source catalog omits document-only identity and property data but preserves temporal geometry authority',async()=>{
+ const {projectAnalyticRenderCatalog,readAnalyticRenderCatalog}=await import('../../../src/rendering/analytic-render-catalog.js');
+ const id='A',g={id:'territorial-face:world:'+h,version:1},ref={domain:'territorial',id};
+ const life={id:'l',objectRef:ref,validFrom:'1900-01-01',validTo:null};
+ const geometry={id:'g',objectRef:ref,geometryRef:g,validFrom:'1900-01-01',validTo:null};
+ const relation={id:'p',objectRef:ref,parentId:'',coverageMode:'explicit',validFrom:'1900-01-01',validTo:null};
+ const index={schema:'pandolab-builtin-world',schemaVersion:2,entities:[{entityId:id,sha256:h,geometryRefs:[g]}],sourceIdentities:[],geometryAssets:[{...g,type:'MultiPolygon',contentSha256:digest,decodedBytes:12}],readIndex:{schemaVersion:1,sourceHashes:[h],identities:[{id,type:'Feature',geometry:null,properties:{entityKind:'general',metadata:{occupationHistory:[],historicalTimeline:{massive:'x'.repeat(400000)}},name:'A'}}],records:{schemaVersion:3,lifetimes:[life],geometryBindings:[geometry],parentRelations:[relation],propertyBindings:[{id:'name',objectRef:ref,property:'name',value:{name:'A',nameExplicit:true,names:{ko:{common:'A'}}},validFrom:'1900-01-01',validTo:null}]}}};
+ const packed=projectAnalyticRenderCatalog(index,h),p=readAnalyticRenderCatalog(packed,h);
+ assert(JSON.stringify(packed).length<2000);
+ assert.deepEqual(p.readIndex.records.geometryBindings,[geometry]);assert.deepEqual(p.readIndex.records.parentRelations,[relation]);assert.deepEqual(p.readIndex.identities[0].properties.metadata.occupationHistory,[]);
+ assert.deepEqual(resolveBuiltinWorldGeometry(p,builtinNormalizedRead(p,p.readIndex),'1942-01'),resolveBuiltinWorldGeometry(index,builtinNormalizedRead(index,index.readIndex),'1942-01'));
+ assert.throws(()=>readAnalyticRenderCatalog(packed,digest),/catalog/);
+ assert.equal(index.readIndex.identities[0].properties.metadata.historicalTimeline.massive.length,400000);
 });

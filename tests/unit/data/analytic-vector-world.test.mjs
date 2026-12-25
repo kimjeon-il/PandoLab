@@ -39,6 +39,7 @@ test('binary spatial vector chunks merge without changing roles or source picks'
  const {mergeVectorWorldPacks,mergeVectorWorldChunks,encodeVectorWorldChunk,decodeVectorWorldChunk,queryVectorWorld}=await import('../../../src/rendering/analytic-vector-world.js');
  const address2={depth:-4,x:46,y:22},a=mergeVectorWorldPacks([{address,roles:{territory:p,land:p}}]),b=mergeVectorWorldPacks([{address:address2,roles:{territory:p,land:p}}]);
  const ca=decodeVectorWorldChunk(encodeVectorWorldChunk(a,[address],[[10,['A']]])),cb=decodeVectorWorldChunk(encodeVectorWorldChunk(b,[address2],[[10,['A']]]));
+ assert.equal(ca.rows.byteLength+ca.rootPointers.byteLength,a.rows.byteLength-(4050-1)*16);
  const both=mergeVectorWorldChunks([ca,cb]);
  for(const lon of [1,3,5,7])assert.deepEqual(queryVectorWorld(both,lon,0),queryVectorWorld(lon<4?a:b,lon,0));
  assert.deepEqual(both.histories,[[10,['A']]]);

@@ -100,12 +100,21 @@ export function decodeVectorWorldChunk(raw){
  check(n>0&&n<=bytes.length-4,'invalid chunk header');
  const h=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(4,4+n)));
  check(h.schema===1&&Array.isArray(h.addresses)&&Array.isArray(h.territory)&&Array.isArray(h.physical)&&Array.isArray(h.histories)&&Number.isSafeInteger(h.rowCount)&&h.rowCount>=ROOT_COUNT&&h.rowCount<LIMIT&&bytes.length===4+n+h.rowCount*16,'chunk format');
- return {...h,rows:new Float32Array(Uint8Array.from(bytes.subarray(4+n)).buffer)};
+ // Each on-disk chunk has a full 4050-entry root table, although only
+ // up to eight roots belong to it. Keep the actual root pointers and the
+ // program rows only. Pointers retain their original logical indices.
+ const data=4+n,view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),rootPointers=new Float32Array(h.addresses.length*4);
+ for(let i=0;i<h.addresses.length;i++){
+  const {depth,x,y}=h.addresses[i];check(depth===VECTOR_ROOT_DEPTH&&Number.isInteger(x)&&Number.isInteger(y)&&x>=0&&x<VECTOR_ROOT_COLS&&y>=0&&y<VECTOR_ROOT_ROWS,'invalid chunk address');
+  const root=y*VECTOR_ROOT_COLS+x;
+  for(let j=0;j<4;j++)rootPointers[i*4+j]=view.getFloat32(data+(root*4+j)*4,true);
+ }
+ return {...h,rootPointers,rows:new Float32Array(Uint8Array.from(bytes.subarray(data+ROOT_COUNT*16)).buffer)};
 }
 // Relocate only structural pointers. Geometry, winding samples and ownership
 // are immutable. Spatial chunk reuse is therefore independent of viewpoint.
 export function mergeVectorWorldChunks(chunks){
- let count=ROOT_COUNT;for(const c of chunks)count+=c.rows.length/4-ROOT_COUNT;
+ let count=ROOT_COUNT;for(const c of chunks)count+=c.rows.length/4-(c.rootPointers?0:ROOT_COUNT);
  check(count<LIMIT,'combined GPU pointer limit');
  const rows=new Float32Array(count*4);rows.fill(-1,0,ROOT_COUNT*4);
  const territory=[EMPTY],physical=[EMPTY_PHYSICAL],td=new Map([[JSON.stringify(EMPTY),0]]),pd=new Map([[JSON.stringify(EMPTY_PHYSICAL),0]]),histories=new Map();
@@ -115,11 +124,11 @@ export function mergeVectorWorldChunks(chunks){
  });
  let next=ROOT_COUNT;
  for(const chunk of chunks){
-  const total=chunk.rows.length/4,offset=next-ROOT_COUNT;
+  const sparse=!!chunk.rootPointers,total=chunk.rows.length/4+(sparse?ROOT_COUNT:0),offset=next-ROOT_COUNT;
   const t=remap(chunk.territory,territory,td),p=remap(chunk.physical,physical,pd);
   for(const [face,ids] of chunk.histories){const prior=histories.get(face);check(!prior||JSON.stringify(prior)===JSON.stringify(ids),'inconsistent ownership');histories.set(face,ids);}
-  rows.set(chunk.rows.subarray(ROOT_COUNT*4),next*4);
-  const visited=new Map(),at=i=>chunk.rows.subarray(4*i,4*i+4),pointer=i=>{check(Number.isInteger(i)&&i>=ROOT_COUNT&&i<total,'invalid chunk pointer');return i+offset;};
+  rows.set(sparse?chunk.rows:chunk.rows.subarray(ROOT_COUNT*4),next*4);
+  const visited=new Map(),at=i=>{const j=i-(sparse?ROOT_COUNT:0);return chunk.rows.subarray(4*j,4*j+4);},pointer=i=>{check(Number.isInteger(i)&&i>=ROOT_COUNT&&i<total,'invalid chunk pointer');return i+offset;};
   function visit(i,table){
    const dest=pointer(i),prior=visited.get(i);if(prior){check(prior===table,'cross-role node alias');return dest;}visited.set(i,table);
    const [kind,a,b]=at(i);
@@ -138,9 +147,9 @@ export function mergeVectorWorldChunks(chunks){
    }else throw Error('Vector world: invalid chunk node type');
    return dest;
   }
-  for(const a of chunk.addresses){
+  for(const [rootNumber,a] of chunk.addresses.entries()){
    const {depth,x,y}=a;check(depth===VECTOR_ROOT_DEPTH&&x>=0&&x<VECTOR_ROOT_COLS&&y>=0&&y<VECTOR_ROOT_ROWS,'invalid chunk address');
-   const index=y*VECTOR_ROOT_COLS+x,root=at(index);check(root[0]>=ROOT_COUNT&&rows[index*4]===-1,'missing or duplicate root');
+   const index=y*VECTOR_ROOT_COLS+x,root=sparse?chunk.rootPointers.subarray(rootNumber*4,rootNumber*4+4):at(index);check(root[0]>=ROOT_COUNT&&rows[index*4]===-1,'missing or duplicate root');
    for(let j=0;j<4;j++)if(root[j]>=0)rows[index*4+j]=visit(root[j],j===0?t:p);
   }
   next+=total-ROOT_COUNT;

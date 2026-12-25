@@ -41,7 +41,7 @@ export function vectorWorldDisplayChunks(index,c,padding=8){
 }
 export function createVectorWorldLoader({load,cacheBytes=32*1024*1024,planBytes=48*1024*1024,concurrent=8}){
  const chunks=new Map(),flights=new Map(),plans=new Map();let closed=false;
- const bytesOf=value=>value.rows.byteLength;
+ const bytesOf=value=>value.rows.byteLength+(value.rootPointers?.byteLength??0);
  function get(t){
   const id=t.asset.sha256,old=touchLruEntry(chunks,id);if(old)return Promise.resolve(old);
   if(flights.has(id))return flights.get(id);

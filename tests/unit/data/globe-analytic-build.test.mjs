@@ -50,6 +50,13 @@ test('publication fails closed on legacy packets or changed source receipt',asyn
  const a={...spec,physical,schemaVersion:1,renderer:'analytic-source-v1',coreRead:{},countryLabels:emit('labels'),physicalCatalog:'land',physicalCatalogSha256:d,hydroCatalog:'lake',hydroCatalogSha256:d,territorialCatalogSha256:d};
  const b=emit('inspection'),catalogs={territorial:{sha256:d},physicalLand:{catalog:'land',sha256:d},lakes:{catalog:'lake',sha256:d},preparedMeshes:{current:false}};
  assert.equal(verifyAnalyticPagesArchive(a,b,files,p=>assets.get(p),catalogs),true);
+ const {projectAnalyticRenderCatalog}=await import('../../../src/rendering/analytic-render-catalog.js');
+ const {gzipSync}=await import('node:zlib');
+ const rawCatalog={entities:[],geometryAssets:[],sourceIdentities:[],readIndex:{schemaVersion:1,sourceHashes:[],identities:[],records:{schemaVersion:3,lifetimes:[],geometryBindings:[],parentRelations:[],propertyBindings:[]}}};
+ const projection=Buffer.from(JSON.stringify(projectAnalyticRenderCatalog(rawCatalog,d))),packed=gzipSync(projection),sha256=hash(packed),url='assets/data/analytic-source/render-catalog-'+sha256+'.json.gz';assets.set(url,packed);files.set(url,{sha256,bytes:packed.length});
+ const renderCatalog={url,sha256,encoding:'gzip',catalogSha256:d,compressedBytes:packed.length,decodedBytes:projection.length,decodedSha256:hash(projection)};
+ assert.equal(verifyAnalyticPagesArchive({...a,renderCatalog},b,files,p=>assets.get(p),catalogs,rawCatalog),true);
+ assert.throws(()=>verifyAnalyticPagesArchive({...a,renderCatalog},b,files,p=>assets.get(p),catalogs,{...rawCatalog,sourceIdentities:[{id:'wrong'}]}),/render catalog source projection mismatch/);
  assert.throws(()=>verifyAnalyticPagesArchive({...a,sourceDigest:'b'.repeat(64)},b,files,p=>assets.get(p),catalogs),/receipt mismatch/);
  files.set('assets/data/globe-preview/old.bin.gz',{sha256:d,bytes:1});
  assert.throws(()=>verifyAnalyticPagesArchive(a,b,files,p=>assets.get(p),catalogs),/Legacy mesh/);

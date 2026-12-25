@@ -262,7 +262,7 @@ function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=null}={})
     fail('ARTIFACT_DEPLOY_DATA_PIN','Boundary display derivative differs from its selected source catalogs or byte receipt');
   if(meta.globeAnalytic){
     if(meta.globePreview||boundary)fail('ARTIFACT_DEPLOY_DATA_PIN','Analytic build published legacy mesh identity');
-    verifyAnalyticPagesArchive(meta.globeAnalytic,meta.historyBounds,files,bytesFor,meta.projectCatalogs);
+    verifyAnalyticPagesArchive(meta.globeAnalytic,meta.historyBounds,files,bytesFor,meta.projectCatalogs,metadata[mapProjectResourcePath(project,'territorial')]);
   }else verifyGlobePreviewIdentity(meta.globePreview,files,bytesFor,boundary,{verifyBytes:false});
   if(meta.projectCatalogs.lakes.version!==coherence.hydroVersion
     ||meta.projectCatalogs.preparedMeshes.current!==coherence.preparedMeshesCurrent)
