@@ -10,7 +10,7 @@ function compatible(a,b){
  if(!sameSlots(a.runs,b.runs)||Math.abs(a.hi-b.lo)>1e-7)return false;
  return a.runs.every((r,i)=>Math.abs(r[1]-b.runs[i][0])<1e-7&&(!seam(r[1])||i===a.runs.length-1));
 }
-function canJoin(slabs,start,end,tolerance){
+export function canJoinVectorSlabs(slabs,start,end,tolerance){
  const a=slabs[start],b=slabs[end],dy=b.hi-a.lo;if(!(dy>0)||!sameSlots(a.runs,b.runs))return false;
  for(let i=start;i<=end;i++){
   const s=slabs[i];
@@ -36,7 +36,7 @@ export function generalizeVectorWorld(world,toleranceDegrees){
   for(let j=0;j<b;j++){const [lo,hi,start,count]=readRow(input,a+j);slabs.push({lo,hi,runs:Array.from({length:count},(_,k)=>readRow(input,start+k))});}
   const groups=[],tolerance=toleranceDegrees/4*2**depth;
   for(let j=0;j<slabs.length;){
-   let end=j;while(end+1<slabs.length&&canJoin(slabs,j,end+1,tolerance))end++;
+   let end=j;while(end+1<slabs.length&&canJoinVectorSlabs(slabs,j,end+1,tolerance))end++;
    const first=slabs[j],last=slabs[end];groups.push({lo:first.lo,hi:last.hi,runs:first.runs.map((r,k)=>[r[0],last.runs[k][1],r[2],0])});j=end+1;
   }
   const start=output.length;for(const _ of groups)add(null);

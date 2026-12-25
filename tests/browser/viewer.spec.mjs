@@ -2274,7 +2274,7 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
   // This diagnostic deadline is not the performance acceptance target.
   const transitionTimeout=Number(process.env.PANDOLAB_1924_TIMEOUT_MS||600000);
   expect(Number.isSafeInteger(transitionTimeout)&&transitionTimeout>0&&transitionTimeout<=600000).toBe(true);
-  test.setTimeout(120_000+(months.length+2)*(transitionTimeout+10000));
+  test.setTimeout(120_000+(months.length+4)*(transitionTimeout+10000));
   const context=await browser.newContext({baseURL,viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,timezoneId:'Asia/Seoul',
     userAgent:'Mozilla/5.0 (Linux; Android 13; SM-S906N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 EdgA/131.0.0.0'});
   const page=await context.newPage(),errors=[],network=[],logs=[],results=[];
@@ -2316,8 +2316,11 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
     const review=page.locator('#reviewPanel');
     if(await review.isVisible()){await page.locator('#reviewCloseBtn').click();await expect(review).toBeHidden();}
     const targets=months.map(m=>({y:1924,m}));
-    const roleRange=await page.evaluate(()=>globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms?.range??null);
-    if(!process.env.PANDOLAB_1924_MONTHS&&roleRange?.from==='1924-12-31'&&roleRange?.to>roleRange.from){const [y,m]=roleRange.to.split('-').map(Number);targets.push({y,m},{y:1924,m:12});}
+    const roleSpec=await page.evaluate(()=>{const r=globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms;return r?{range:r.range,windows:r.windows}:null;});
+    const roleRange=roleSpec?.windows?.[0]??roleSpec?.range;
+    if(!process.env.PANDOLAB_1924_MONTHS&&roleRange?.from==='1924-12-31'&&roleRange?.to>roleRange.from){const [y,m]=roleRange.to.split('-').map(Number);targets.push({y,m},{y:1924,m:12});
+      if(roleSpec.windows?.length>1){const [cy,cm]=initial.month.split('-').map(Number);targets.push({y:cy,m:cm},{y:1924,m:12});}}
+
     for(const {y,m} of targets){
       const previous=await status(),idx={errors:errors.length,network:network.length,logs:logs.length};
       const target=String(y)+'-'+String(m).padStart(2,'0'),unit=m===12?'year':'month';
@@ -2364,7 +2367,7 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
         return [op,{calls:rows.length,roots:sum(row=>row.addresses.length),workerMs:Math.round(sum(row=>row.workerMs??0)),roundTripMs:Math.round(sum(row=>row.finish-row.start)),slowest:rows.slice().sort((a,b)=>(b.workerMs??0)-(a.workerMs??0)).slice(0,12)}];
       }));
       const vectorRows=workerRows.filter(row=>row.operation.endsWith('-vector')),paired=new Map();
-      const precalculated=await page.evaluate(target=>{const r=globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms?.range,[y,m]=target.split('-').map(Number),day=new Date(Date.UTC(y,m,0)).toISOString().slice(0,10);return !!r&&r.from<=day&&day<=r.to;},target);
+      const precalculated=await page.evaluate(target=>{const r=globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms,[y,m]=target.split('-').map(Number),day=new Date(Date.UTC(y,m,0)).toISOString().slice(0,10);return !!r&&(r.windows??[r.range]).some(w=>w.from<=day&&day<=w.to);},target);
       if(precalculated&&matched)expect(vectorRows,'Precompiled historical date must not regenerate source vector roots').toEqual([]);
       for(const row of vectorRows){const key=JSON.stringify(row.addresses),pair=paired.get(key)??[];pair.push(row);paired.set(key,pair);}
       const batchRanges=[...paired.values()].map(pair=>[Math.min(...pair.map(r=>r.start)),Math.max(...pair.map(r=>r.finish))]);

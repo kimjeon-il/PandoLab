@@ -1,6 +1,7 @@
 import {projectAnalyticRenderCatalog,readAnalyticRenderCatalog} from '../../src/rendering/analytic-render-catalog.js';
 import {validateVectorWorldIndex,createHistoricRoleProgramLoader,createHistoricRoleOwnerResolver} from '../../src/rendering/analytic-vector-world-loader.js';
-import {decodeVectorWorldChunk,mergeVectorWorldChunks,decodeVectorRoleProgram,mergeVectorRolePrograms} from '../../src/rendering/analytic-vector-world.js';
+import {decodeVectorWorldChunk,mergeVectorWorldChunks,decodeVectorRoleProgram,encodeVectorRoleProgram,mergeVectorRolePrograms} from '../../src/rendering/analytic-vector-world.js';
+import {generalizeVectorRoleProgram}from'../../src/rendering/analytic-vector-role-lod.js';
 import {decodeDetailIndex} from '../../src/rendering/analytic-detail-atlas.js';
 import {gunzipSync} from 'node:zlib';
 import {decodeAnalyticDisplayAtlas,displayAtlasDateRange} from '../../src/rendering/analytic-display-atlas.js';
@@ -86,22 +87,22 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
   }
  }
  if(a.historicRolePrograms){
-  const d=a.historicRolePrograms,pins={sourceDigest:a.sourceDigest,archiveSha256:a.manifestSha256,physicalSha256:p.manifestSha256,from:d.range?.from,to:d.range?.to};
+  const d=a.historicRolePrograms,pins={sourceDigest:a.sourceDigest,archiveSha256:a.manifestSha256,physicalSha256:p.manifestSha256,from:d.range?.from,to:d.range?.to,...(d.windows?{windows:d.windows}:{})};
   if(d.sourceDigest!==pins.sourceDigest||d.archiveSha256!==pins.archiveSha256||d.physicalSha256!==pins.physicalSha256||!certifiedDayOK(pins.from)||!certifiedDayOK(pins.to)||pins.from>pins.to)fail('Historical role preview source range mismatch');
   function jsonAsset(s,prefix){const b=gunzipSync(check(s,base+prefix+s.sha256+'.json.gz',{read:true}),{maxOutputLength:s.decodedBytes});if(b.length!==s.decodedBytes||sha(b)!==s.decodedSha256)fail('Historic role index digest');return JSON.parse(b);}
   const index=jsonAsset(d.index,'historic-role-index-'),owners=jsonAsset(d.owners,'historic-role-owners-');
-  if(index.roots?.length!==4050||index.from!==pins.from||index.to!==pins.to)fail('Incomplete historic role world');
+  if(index.roots?.length!==4050||index.from!==pins.from||index.to!==pins.to||index.coarseTolerance!==d.coarseTolerance)fail('Incomplete historic role world');
   createHistoricRoleProgramLoader({index,pins,load:()=>{throw Error('No publication validation network read');}}).clear();
-  const resolver=createHistoricRoleOwnerResolver(owners,pins),programs=new Map(),facesByProgram=new Map(),bundles=new Map(),ranges=new Map();
+  const resolver=createHistoricRoleOwnerResolver(owners,pins),programs=new Map(),facesByProgram=new Map(),bundleLengths=new Map(),ranges=new Map();let currentBundle=null,currentBytes=null;
   const roles=['territory','land','water','lake'],firstIds=new Set(index.roots.flatMap(row=>roles.map(role=>row.roles[role][0][2])));
-  for(const [id,s]of Object.entries(index.assets)){let packed;
+  for(const [id,s]of Object.entries(index.assets).sort(([a,x],[b,y])=>(x.bundle?.sha256??'~'+a).localeCompare(y.bundle?.sha256??'~'+b))){let packed;
    if(s.bundle){const b=s.bundle;if(!hex(b.sha256)||b.url!==base+'vector-bundle-'+b.sha256+'.bin'||b.encoding!=='identity'||!positive(b.compressedBytes)||b.compressedBytes>2*1024*1024||b.compressedBytes!==b.decodedBytes||!int(s.bundleOffset)||s.bundleOffset<0||s.bundleOffset+s.compressedBytes>b.compressedBytes)fail('Invalid historic role bundle');
-    let bytes=bundles.get(b.sha256);if(!bytes){bytes=check(b,b.url,{identity:true,read:true});bundles.set(b.sha256,bytes);ranges.set(b.sha256,[]);}ranges.get(b.sha256).push([s.bundleOffset,s.bundleOffset+s.compressedBytes]);packed=bytes.subarray(s.bundleOffset,s.bundleOffset+s.compressedBytes);
+    if(currentBundle!==b.sha256){currentBytes=check(b,b.url,{identity:true,read:true});currentBundle=b.sha256;bundleLengths.set(b.sha256,currentBytes.length);ranges.set(b.sha256,[]);}ranges.get(b.sha256).push([s.bundleOffset,s.bundleOffset+s.compressedBytes]);packed=currentBytes.subarray(s.bundleOffset,s.bundleOffset+s.compressedBytes);
     if(packed.length!==s.compressedBytes||sha(packed)!==id)fail('Historic role bundle member hash');
    }else packed=check(s,base+'role-program-'+id+'.bin.gz',{read:true});
-   const raw=gunzipSync(packed,{maxOutputLength:s.decodedBytes});if(raw.length!==s.decodedBytes||sha(raw)!==s.decodedSha256)fail('Historic role program hash');const program=decodeVectorRoleProgram(raw);facesByProgram.set(id,[...new Set(program.metadata.samples.flatMap(sample=>sample.faces))]);if(firstIds.has(id))programs.set(id,program);
+   const raw=gunzipSync(packed,{maxOutputLength:s.decodedBytes});if(raw.length!==s.decodedBytes||sha(raw)!==s.decodedSha256)fail('Historic role program hash');const program=decodeVectorRoleProgram(raw);if(index.coarseByExact?.[id]){const related=index.assets[index.coarseByExact[id]],coarse=encodeVectorRoleProgram(generalizeVectorRoleProgram(program,index.coarseTolerance));if(!related||sha(Buffer.from(coarse))!==related.decodedSha256||coarse.length!==related.decodedBytes)fail('Historical role LOD derivation mismatch');}facesByProgram.set(id,[...new Set(program.metadata.samples.flatMap(sample=>sample.faces))]);if(firstIds.has(id))programs.set(id,program);
   }
-  for(const [id,list]of ranges){let end=0;for(const [lo,hi]of list.sort((a,b)=>a[0]-b[0])){if(lo!==end)fail('Historic role bundle gap');end=hi;}if(end!==bundles.get(id).length)fail('Historic role bundle extent');}
+  for(const [id,list]of ranges){let end=0;for(const [lo,hi]of list.sort((a,b)=>a[0]-b[0])){if(lo!==end)fail('Historic role bundle gap');end=hi;}if(end!==bundleLengths.get(id))fail('Historic role bundle extent');}
   const reader=createPhysicalBandReader(physical,p.manifestSha256,()=>{throw Error('No publication validation chunk read');}),palette=reader.frame(pins.from).palette;
   verifyHistoricRoleSemanticCoverage(index,owners,facesByProgram,physical.frames,reader);
   const world=mergeVectorRolePrograms(index.roots.map(row=>({address:row.address,roles:Object.fromEntries(roles.map(role=>[role,programs.get(row.roles[role][0][2])]))})),{physicalNames:palette});

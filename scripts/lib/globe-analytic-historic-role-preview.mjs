@@ -5,9 +5,11 @@ import {createPhysicalBandReader}from'../../src/rendering/globe-analytic-physica
 import {buildAnalyticHierarchy}from'../../src/rendering/globe-analytic-hierarchy-source.js';
 import {createCanonicalTileCompiler}from'../../src/rendering/globe-analytic-compiler.js';
 import {packVectorCell}from'../../src/rendering/analytic-vector-pack.js';
-import {VECTOR_ROOT_COLS,VECTOR_ROOT_ROWS}from'../../src/rendering/analytic-vector-world.js';
+import {VECTOR_ROOT_COLS,VECTOR_ROOT_ROWS,decodeVectorRoleProgram,encodeVectorRoleProgram}from'../../src/rendering/analytic-vector-world.js';
 import {buildHistoricRoleProgramIndex,planHistoricVectorRoleEpochs}from'./globe-analytic-vector-world.mjs';
 import {bundleHistoricRolePrograms}from'./globe-analytic-vector-transport.mjs';
+import {generalizeVectorRoleProgram,HISTORIC_ROLE_COARSE_TOLERANCE}from'../../src/rendering/analytic-vector-role-lod.js';
+import {displayAtlasDateRange}from'../../src/rendering/analytic-display-atlas.js';
 import {planHistoricVectorRoleEpochsMemoized,planHistoricPhysicalVectorRoleEpochs}from'./globe-analytic-role-epochs.mjs';
 import {mkdtempSync,readFileSync,writeFileSync,unlinkSync,rmSync}from'node:fs';
 import {tmpdir}from'node:os';
@@ -23,17 +25,24 @@ function jsonAsset(value,prefix,emit){
 // transport as the future full historical index, never a date-wide raster
 // or a duplicate country mesh. Public default keeps its current assets
 // until a complete range and actual navigation checks are admitted.
-export async function buildHistoricRoleWorldPreview({archive,physical,readGenerated,readSourceBytes,rawIndex,day,range=null,emit,reuse,progress=()=>{}}){
- const from=range?.from??day,to=range?.to??day,single=from===to;
+export async function buildHistoricRoleWorldPreview({archive,physical,readGenerated,readSourceBytes,rawIndex,day,range=null,modernWorld=null,displayLod=false,emit,reuse,progress=()=>{}}){
+ const requested={from:range?.from??day,to:range?.to??day};
  const validDay=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
- if(!validDay(from)||!validDay(to)||from>to)throw Error('Invalid historic role range');
+ if(!validDay(requested.from)||!validDay(requested.to)||requested.from>requested.to)throw Error('Invalid historic role range');
  const manifestBytes=readGenerated(archive.manifest.url),pbytes=readGenerated(physical.manifest.url);
  if(sha(manifestBytes)!==archive.manifestSha256||sha(pbytes)!==physical.manifestSha256)throw Error('Historical preview source pin mismatch');
  const manifest=JSON.parse(manifestBytes),pmanifest=JSON.parse(pbytes),sourceDigest=archive.sourceDigest,pins={sourceDigest,archiveSha256:archive.manifestSha256,physicalSha256:physical.manifestSha256};
+ const windows=[requested];let modernWindow=null;
+ if(modernWorld){
+  const expected=displayAtlasDateRange(manifest,pmanifest,modernWorld.day);
+  if(JSON.stringify(expected)!==JSON.stringify(modernWorld.range)||expected.from<=requested.to)throw Error('Invalid shared modern role calendar');
+  modernWindow={...expected};windows.push(modernWindow);
+ }
+ const from=windows[0].from,to=windows.at(-1).to,calendar=windows.length>1?{windows}:{};
  const compilerDigest=sha(Buffer.concat(['src/rendering/globe-analytic-compiler.js','src/rendering/analytic-vector-arrangement.js','src/rendering/analytic-vector-pack.js','src/rendering/analytic-vector-world.js','src/rendering/globe-analytic-rational.js','src/rendering/globe-analytic-hierarchy-source.js'].map(readSourceBytes).concat([Buffer.from(JSON.stringify(options))])));
  const reader=await createAnalyticBandReader(manifest,{sourceDigest,manifestSha256:archive.manifestSha256,getChunk:async id=>readGenerated(archive.chunkBase+id+'.gz')});
  const pr=createPhysicalBandReader(pmanifest,physical.manifestSha256,async spec=>{const b=readGenerated(physical.chunkBase+spec.sha256+'.gz');if(sha(b)!==spec.sha256||b.length!==spec.compressedBytes)throw Error('Historical physical source transfer mismatch');return gunzipSync(b,{maxOutputLength:spec.decodedBytes});});
- const roots=[],assets={},owners=new Map(),staged=new Map(),spool=single?null:mkdtempSync(join(tmpdir(),'pandolab-role-programs-'));
+ const roots=[],assets={},ownerWindows=windows.map(()=>new Map()),staged=new Map(),spool=windows.length===1&&from===to?null:mkdtempSync(join(tmpdir(),'pandolab-role-programs-'));
  let ordinal=0;
  // A complete historic edition can contain hundreds of MB. Hold only the
  // current band's compiler and a file receipt per staged compressed program;
@@ -46,7 +55,10 @@ export async function buildHistoricRoleWorldPreview({archive,physical,readGenera
  function remove(path){const row=staged.get(path);if(row?.file)unlinkSync(row.file);staged.delete(path);}
  try{
   for(let y=0;y<VECTOR_ROOT_ROWS;y++){
-   const min=y*4-90,max=min+4,projection=single?{projectedDay:from}:{},scope=await reader(min,max,projection),hierarchy=buildAnalyticHierarchy(rawIndex,scope,projection),territory={...scope,hierarchy};
+   const min=y*4-90,max=min+4,bandRoots=[];
+   for(const [windowIndex,window]of windows.entries()){
+   const sharedModern=window===modernWindow,from=sharedModern?modernWorld.day:window.from,to=sharedModern?modernWorld.day:window.to,single=from===to;
+   const projection=single?{projectedDay:from}:{},scope=await reader(min,max,projection),hierarchy=buildAnalyticHierarchy(rawIndex,scope,projection),territory={...scope,hierarchy};
    const addresses=Array.from({length:VECTOR_ROOT_COLS},(_,x)=>({depth:-4,x,y})),territoryCompiler=createCanonicalTileCompiler(territory,options);
    const planned={territory:(single?planHistoricVectorRoleEpochs:planHistoricVectorRoleEpochsMemoized)({source:territory,compiler:territoryCompiler,addresses,from,to})};
    const compilers={territory:territoryCompiler};
@@ -66,17 +78,32 @@ export async function buildHistoricRoleWorldPreview({archive,physical,readGenera
       if(!single&&c.vectorEpochFingerprint(day,address).structuralKey!==sourceKey)throw Error('Historical role epoch compiler mismatch');
       try{return c.materializeVectorDisplay(day,address);}catch{return packVectorCell(await c.materializeAsync(day,address));}
      }});
-    roots.push(...index.roots);for(const [id,desc]of Object.entries(index.assets)){const old=assets[id];if(old&&JSON.stringify(old)!==JSON.stringify(desc))throw Error('Conflicting historical role receipt');assets[id]=desc;}
+    for(const [i,row]of index.roots.entries()){
+     const epochs=sharedModern?Object.fromEntries(roles.map(role=>[role,[[window.from,window.to,row.roles[role][0][2]]]])):row.roles;
+     if(!bandRoots[i])bandRoots[i]={address:row.address,roles:Object.fromEntries(roles.map(role=>[role,[]]))};
+     if(JSON.stringify(bandRoots[i].address)!==JSON.stringify(row.address))throw Error('Historic window root mismatch');
+     for(const role of roles)bandRoots[i].roles[role].push(...epochs[role]);
+    }
+    for(const [id,desc]of Object.entries(index.assets)){const old=assets[id];if(old&&JSON.stringify(old)!==JSON.stringify(desc))throw Error('Conflicting historical role receipt');assets[id]=desc;}
     for(const [face,rows]of scope.ownerHistories){
-     const history=single?[{from,to,ids:rows.find(r=>r.from<=from&&from<=r.to)?.ids??[]}]:rows.filter(r=>r.from<=to&&from<=r.to).map(r=>({from:r.from<from?from:r.from,to:r.to>to?to:r.to,ids:r.ids}));
-     const old=owners.get(face);if(old&&JSON.stringify(old)!==JSON.stringify(history))throw Error('Conflicting historical owner timeline');owners.set(face,history);
+     const history=rows.filter(r=>r.from<=window.to&&window.from<=r.to).map(r=>({from:r.from<window.from?window.from:r.from,to:r.to>window.to?window.to:r.to,ids:r.ids}));
+     const owners=ownerWindows[windowIndex],old=owners.get(face);if(old&&JSON.stringify(old)!==JSON.stringify(history))throw Error('Conflicting historical owner timeline');owners.set(face,history);
     }
    }finally{physicalCompiler?.releaseDate();for(const c of Object.values(compilers))c.releaseDate();}
-   progress('historic role preview source band '+min+'..'+max);
+   }
+   roots.push(...bandRoots);progress('historic role preview source band '+min+'..'+max);
   }
-  const index=bundleHistoricRolePrograms({schema:1,...pins,from,to,roots,assets},{read,emit:stage,remove});
+  const coarseByExact={};
+  if(displayLod)for(const [id,a]of Object.entries(assets)){
+   const raw=gunzipSync(read(a.url),{maxOutputLength:a.decodedBytes});if(sha(raw)!==a.decodedSha256)throw Error('Historical role LOD source receipt');
+   const low=Buffer.from(encodeVectorRoleProgram(generalizeVectorRoleProgram(decodeVectorRoleProgram(raw)))),bytes=gzipSync(low,{level:6,mtime:0}),cid=sha(bytes),desc={url:base+'role-program-'+cid+'.bin.gz',sha256:cid,decodedSha256:sha(low),encoding:'gzip',compressedBytes:bytes.length,decodedBytes:low.length};
+   coarseByExact[id]=cid;const prior=assets[cid];if(prior&&JSON.stringify(prior)!==JSON.stringify(desc))throw Error('Historical coarse role conflict');if(!prior){assets[cid]=desc;stage(desc.url,bytes);}
+  }
+  const lod=displayLod?{coarseByExact,coarseTolerance:HISTORIC_ROLE_COARSE_TOLERANCE}:{};
+  const index=bundleHistoricRolePrograms({schema:1,...pins,from,to,...calendar,...lod,roots,assets},{read,emit:stage,remove});
   for(const path of staged.keys()){emit(path,read(path));remove(path);}
-  const ownerTable={schema:1,sourceDigest,archiveSha256:pins.archiveSha256,from,to,histories:[...owners].sort((a,b)=>a[0]-b[0])};
-  return {...pins,range:{from,to},index:jsonAsset(index,'historic-role-index-',emit),owners:jsonAsset(ownerTable,'historic-role-owners-',emit)};
+  const owners=new Map();for(const windowOwners of ownerWindows)for(const [face,rows]of windowOwners){const prior=owners.get(face)??[];prior.push(...rows);owners.set(face,prior);}
+  const ownerTable={schema:1,sourceDigest,archiveSha256:pins.archiveSha256,from,to,...calendar,histories:[...owners].sort((a,b)=>a[0]-b[0])};
+  return {...pins,range:{from,to},...calendar,...(displayLod?{coarseTolerance:HISTORIC_ROLE_COARSE_TOLERANCE}:{}),index:jsonAsset(index,'historic-role-index-',emit),owners:jsonAsset(ownerTable,'historic-role-owners-',emit)};
  }finally{if(spool)rmSync(spool,{recursive:true,force:true});}
 }

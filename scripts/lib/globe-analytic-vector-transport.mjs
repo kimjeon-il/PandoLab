@@ -77,17 +77,23 @@ export async function stageVectorWorldTransport(build,emit){
 // because a second date/root references it. Read members lazily so a large
 // all-era edition does not allocate another complete compressed archive.
 export function bundleHistoricRolePrograms(index,{read,emit,remove}){
- const members=[],seen=new Set(),assets=index.assets,coverage=new Map(),multi=!!index.from&&!!index.to&&index.from<index.to;
- if(multi)for(const {roles}of index.roots)for(const role of ['territory','land','water','lake'])for(const [from,to,id]of roles[role]){const prior=coverage.get(id);if(!prior)coverage.set(id,[from,to]);else{if(from<prior[0])prior[0]=from;if(to>prior[1])prior[1]=to;}}
- for(const {address,roles}of index.roots)for(const role of ['territory','land','water','lake'])for(const [, ,id]of roles[role]){
-  if(seen.has(id))continue;const spec=assets[id];if(!spec||spec.sha256!==id)throw Error('Unregistered historical role program');
-  seen.add(id);members.push({x:address.x,y:address.y,asset:spec,coarseAsset:spec});
+ const members=[],seen=new Set(),assets=index.assets,coverage=new Map(),multi=!!index.from&&!!index.to&&index.from<index.to,coarseMap=index.coarseByExact??null,coarseIds=new Set(Object.values(coarseMap??{}));
+ for(const {address,roles}of index.roots)for(const role of ['territory','land','water','lake'])for(const [from,to,exact]of roles[role]){
+  const ids=coarseMap?[exact,coarseMap[exact]]:[exact];
+  for(const id of new Set(ids)){
+   if(multi){const prior=coverage.get(id);if(!prior)coverage.set(id,[from,to]);else{if(from<prior[0])prior[0]=from;if(to>prior[1])prior[1]=to;}}
+   if(seen.has(id))continue;const spec=assets[id];if(!spec||spec.sha256!==id)throw Error('Unregistered historical role program');
+   seen.add(id);const globalCoarse=coarseMap&&coarseIds.has(id);members.push({x:globalCoarse?0:address.x,y:globalCoarse?0:address.y,asset:spec,coarseAsset:spec});
+  }
  }
  if(seen.size!==Object.keys(assets).length)throw Error('Unreferenced historical role program');
  // A date-local asset must not force downloading other historical variants
  // merely because they share a geographic block. Long-lived content gets
  // its own lane, and other members are grouped by earliest active month.
- const groupTag=row=>{if(!multi)return '';const [first,last]=coverage.get(row.asset.sha256);return first<=index.from&&last>=index.to?'stable':'epoch:'+first.slice(0,7);};
+ // Coarse whole-globe admission uses the same bounded 2MiB bundles but
+ // combines its small spatial groups, so the first parallel load does
+ // not open hundreds of tiny requests. Exact detail stays geographic.
+ const groupTag=row=>{const id=row.asset.sha256,lod=coarseMap?(coarseIds.has(id)?'coarse:':'exact:'):'';if(!multi)return lod;const [first,last]=coverage.get(id);return lod+(first<=index.from&&last>=index.to?'stable':'epoch:'+first.slice(0,7));};
  const packaged=bundleVectorCoarseChunks(members,{get:id=>read(assets[id].url)},emit,{blockCols:6,blockRows:10,groupTag}),nextAssets={};
  for(const row of packaged){const spec=row.coarseAsset;nextAssets[spec.sha256]=spec;if(spec.bundle)remove(spec.url);}
  return {...index,assets:nextAssets};

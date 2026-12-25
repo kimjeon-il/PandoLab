@@ -1,7 +1,7 @@
 import {mergeVectorWorldPacks,mergeVectorWorldChunks,packSparseVectorWorldChunk,assembleAdaptiveVectorPacks} from './analytic-vector-world.js';
 import {createHistoricUniformPhysicalCache} from './analytic-historic-uniform-physical.js';
 import {readAnalyticRenderCatalog} from './analytic-render-catalog.js';
-import {createVectorWorldLoader,createVectorBundleLoader,validateVectorWorldIndex,createHistoricRoleProgramLoader,createHistoricRoleOwnerResolver,planHistoricVectorRoots,planHistoricVectorNavigationRoots} from './analytic-vector-world-loader.js';
+import {createVectorWorldLoader,createVectorBundleLoader,validateVectorWorldIndex,createHistoricRoleProgramLoader,createHistoricRoleOwnerResolver,planHistoricVectorRoots,planHistoricVectorNavigationRoots,historicRoleWindows,historicRoleCoarseFits} from './analytic-vector-world-loader.js';
 import {decodeDetailIndex,planMixedDetailTiles,mergeMixedDetailPalette,packMixedDetailTiles} from './analytic-detail-atlas.js';
 import {createAnalyticDetailPackCache,createAnalyticDetailPlanCache} from './analytic-detail-pack-cache.js';
 import {renderCacheBudget} from './render-cache-budget.js';
@@ -58,12 +58,12 @@ export async function runHistoricalVectorBatches({count,prepare,readTerritory,re
  }finally{stopped=true;}
 }
 export async function prepareHistoricPrecompiledFrame({c,poseKey,signal,physicalSession,loader,ownerResolver,normalize,check,onProgress}){
- const addresses=planHistoricVectorNavigationRoots(c,-4),id=a=>a.depth+':'+a.x+':'+a.y,covered=new Set(addresses.map(id));
+ const display=loader.displayPlan?.(c.day,c)??{addresses:planHistoricVectorNavigationRoots(c,-4),coarse:false,global:false},addresses=display.addresses,id=a=>a.depth+':'+a.x+':'+a.y,covered=new Set(addresses.map(id));
  const physicalNames=physicalSession.paletteReader.frame(c.day).palette;
- const program=await loader.prepare(c.day,addresses,{physicalNames,signal});
+ const program=await loader.prepare(c.day,addresses,{physicalNames,signal,coarse:display.coarse});
  signal?.throwIfAborted();check();
  const histories=new Map([...ownerResolver.resolve(program,c.day)].map(([face,ids])=>[face,normalize(ids)]));
- const world={...program,day:c.day,range:{from:c.day,to:c.day},sourceDigest:c.sourceDigest,covers:context=>context.camera.view.zoom<5&&planHistoricVectorRoots(context,-4).every(a=>covered.has(id(a)))};
+ const world={...program,day:c.day,range:{from:c.day,to:c.day},sourceDigest:c.sourceDigest,covers:context=>context.camera.view.zoom<5&&(!display.coarse||historicRoleCoarseFits(context))&&(display.global||planHistoricVectorRoots(context,-4).every(a=>covered.has(id(a)))),coversGeometry:context=>display.global||planHistoricVectorRoots(context,-4).every(a=>covered.has(id(a)))};
  const pick=async(coordinate,{signal}={})=>(await physicalSession.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
  onProgress?.(addresses.length,addresses.length);
  return {gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:physicalSession.key,pick}};
@@ -95,17 +95,18 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  },decode:decodeVector});
  const vectorLoader=createVectorWorldLoader({load:a=>vectorPacks.get(a),prepareBundles:vectorBundles.prepare,cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.22),planBytes:Math.floor(cacheBudget.totalRenderBytes*.34),globalPlanBudget:Math.floor(cacheBudget.totalRenderBytes*.25),concurrent:cacheBudget.concurrentLoads});
  function prepareVectorIndex(){if(!vectorSpec)return Promise.resolve(null);if(!vectorIndexPromise){const job=json(vectorSpec.index).then(v=>validateVectorWorldIndex(v,vectorSpec));vectorIndexPromise=job;job.catch(()=>{if(vectorIndexPromise===job)vectorIndexPromise=null;});}return vectorIndexPromise;}
- const historicRoleSpec=spec.historicRolePrograms??null;let historicRolePromise=null,historicRoleLoader=null;
+ const historicRoleSpec=spec.historicRolePrograms??null;let historicRolePromise=null,historicRoleLoader=null,roleWindows=null;
  if(historicRoleSpec){
   const r=historicRoleSpec.range,receipt=(a,prefix)=>hex(a?.sha256)&&hex(a.decodedSha256)&&a.encoding==='gzip'&&a.url==='assets/data/analytic-source/'+prefix+a.sha256+'.json.gz'&&[a.compressedBytes,a.decodedBytes].every(v=>Number.isSafeInteger(v)&&v>0)&&a.decodedBytes<=64*1024*1024;
   if(!r||!dayOK(r.from)||!dayOK(r.to)||r.from>r.to||historicRoleSpec.sourceDigest!==spec.sourceDigest||historicRoleSpec.archiveSha256!==spec.manifestSha256||historicRoleSpec.physicalSha256!==spec.physical.manifestSha256||!receipt(historicRoleSpec.index,'historic-role-index-')||!receipt(historicRoleSpec.owners,'historic-role-owners-'))fail('invalid historical role cache receipt');
+  roleWindows=historicRoleWindows({from:r.from,to:r.to,...(historicRoleSpec.windows?{windows:historicRoleSpec.windows}:{})});
  }
  function prepareHistoricRoleLoader(){
   if(!historicRolePromise){const job=Promise.all([json(historicRoleSpec.index),json(historicRoleSpec.owners)]).then(([index,owners])=>{
-   const pins={sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,physicalSha256:spec.physical.manifestSha256,from:historicRoleSpec.range.from,to:historicRoleSpec.range.to};
+   const pins={sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,physicalSha256:spec.physical.manifestSha256,from:historicRoleSpec.range.from,to:historicRoleSpec.range.to,...(historicRoleSpec.windows?{windows:historicRoleSpec.windows}:{})};
    if(index.from!==pins.from||index.to!==pins.to||index.roots?.length!==4050)fail('incomplete historical role world');
    if(disposed)throw new DOMException('Source disposed','AbortError');
-   historicRoleLoader=createHistoricRoleProgramLoader({index,pins,load:a=>vectorPacks.get(a),withBundle:vectorBundles.withBundle,decodeBundleMember:decodeVector,cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.16),planBytes:Math.floor(cacheBudget.totalRenderBytes*.28),concurrent:cacheBudget.concurrentLoads});
+   historicRoleLoader=createHistoricRoleProgramLoader({index,pins,load:a=>vectorPacks.get(a),withBundle:vectorBundles.withBundle,decodeBundleMember:decodeVector,cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.16),storedBudget:Math.min(40*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.125)),planBytes:Math.floor(cacheBudget.totalRenderBytes*.28),concurrent:cacheBudget.concurrentLoads});
    return {loader:historicRoleLoader,ownerResolver:createHistoricRoleOwnerResolver(owners,pins)};
   });historicRolePromise=job;job.catch(()=>{if(historicRolePromise===job){historicRoleLoader?.clear();historicRoleLoader=null;historicRolePromise=null;}});}return historicRolePromise;
  }
@@ -243,6 +244,14 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   return result(world,histories);
  }
  async function prepareAtlas(c,{poseKey,signal,preferGpu=false,session:territorySession,onProgress}){
+  const modern=vectorSpec&&atlasSupportsDay(vectorSpec,c.day),roleDay=roleWindows?.some(w=>w.from<=c.day&&c.day<=w.to);
+  // The modern whole-world path can share the same existing far-view LOD
+  // programs as history; preserve the previous exact high-zoom source path.
+  if(historicRoleSpec&&preferGpu&&c.camera.view.zoom<5&&roleDay&&(!modern||historicRoleSpec.coarseTolerance===.025&&historicRoleCoarseFits(c))){
+   const active=newest,check=()=>{signal?.throwIfAborted();if(newest!==active||!active||active.day!==c.day||active.generation!==c.generation)throw new DOMException('Historical vector superseded','AbortError');};check();
+   const [{loader,ownerResolver},physicalSession]=await Promise.all([prepareHistoricRoleLoader(),physicalClient.open(c,{signal})]);check();
+   return prepareHistoricPrecompiledFrame({c,poseKey,signal,physicalSession,loader,ownerResolver,normalize:ids=>rawChain(ids,active),check,onProgress});
+  }
   if(vectorSpec&&atlasSupportsDay(vectorSpec,c.day)&&preferGpu){
    const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted vector date');
    const [world,session]=await Promise.all([prepareVectorIndex().then(index=>vectorLoader.prepare(index,c,{signal})),physicalClient.open(c,{signal})]);signal?.throwIfAborted();
@@ -250,11 +259,6 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
    try{historicPhysicalUniforms??=createHistoricUniformPhysicalCache({manifest:physical,manifestSha256:spec.physical.manifestSha256,sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,modernDay:vectorSpec.day});historicPhysicalUniforms.remember(world);}catch{historicPhysicalUniforms?.clear();historicPhysicalUniforms=null;}
    const pick=async(coordinate,{signal}={})=>(await session.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
    return {gpuAtlas:{atlas:world,histories:vectorOwnerHistories(world,active),vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:session.key,pick}};
-  }
-  if(historicRoleSpec&&preferGpu&&c.camera.view.zoom<5&&historicRoleSpec.range.from<=c.day&&c.day<=historicRoleSpec.range.to){
-   const active=newest,check=()=>{signal?.throwIfAborted();if(newest!==active||!active||active.day!==c.day||active.generation!==c.generation)throw new DOMException('Historical vector superseded','AbortError');};check();
-   const [{loader,ownerResolver},physicalSession]=await Promise.all([prepareHistoricRoleLoader(),physicalClient.open(c,{signal})]);check();
-   return prepareHistoricPrecompiledFrame({c,poseKey,signal,physicalSession,loader,ownerResolver,normalize:ids=>rawChain(ids,active),check,onProgress});
   }
   if(vectorSpec&&preferGpu){
    const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation||!territorySession?.vectorRoots)fail('unadmitted historical vector date');

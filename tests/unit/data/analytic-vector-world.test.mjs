@@ -398,3 +398,78 @@ test('historic multi-date transport separates date-specific programs from stable
  const packaged=bundleHistoricRolePrograms({from,to,roots,assets},{read:p=>files.get(p),emit:(p,b)=>output.set(p,b),remove:()=>{}});
  assert.equal(new Set(ids.map(id=>packaged.assets[id].bundle.sha256)).size,3);assert.equal(output.size,3);
 });
+
+test('one content-addressed role loader shares programs across disjoint verified calendars and rejects the unsupported gap',async()=>{
+ const {encodeVectorRoleProgram}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {createHistoricRoleProgramLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const a=encodeVectorRoleProgram(p),b=encodeVectorRoleProgram({nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples:[{kind:'face',face:0,faces:[]}],maxDepth:0,maxSlabs:0,maxRuns:0});
+ const ids=['1'.repeat(64),'2'.repeat(64)],pins={sourceDigest:'a'.repeat(64),archiveSha256:'b'.repeat(64),physicalSha256:'c'.repeat(64)},from='1924-12-31',to='2026-12-31',windows=[{from,to:from},{from:to,to}];
+ const assets=Object.fromEntries(ids.map((id,i)=>[id,{sha256:id,url:'assets/data/analytic-source/role-program-'+id+'.bin.gz',encoding:'gzip',decodedSha256:id,decodedBytes:[a,b][i].byteLength,compressedBytes:[a,b][i].byteLength}]));
+ const shared=windows.map(w=>[w.from,w.to,ids[1]]),territory=[[from,from,ids[0]],[to,to,ids[1]]],index={schema:1,...pins,from,to,windows,assets,roots:[{address,roles:{territory,land:shared,water:shared,lake:shared}}]};
+ const calls=[];const loader=createHistoricRoleProgramLoader({index,pins:{...pins,windows},load:async asset=>{calls.push(asset.sha256);return asset.sha256===ids[0]?a:b;}});
+ const modern=await loader.prepare(to,[address]),historical=await loader.prepare(from,[address]);assert.equal(calls.length,2);
+ assert.strictEqual(await loader.prepare(to,[address]),modern);assert.equal(calls.length,2);
+ await assert.rejects(loader.prepare('1950-01-01',[address]),/historic role date/);
+ const bad=structuredClone(index);bad.roots[0].roles.territory=[[from,to,ids[0]]];assert.throws(()=>createHistoricRoleProgramLoader({index:bad,pins:{...pins,windows},load:async()=>a}),/historic role epoch/);
+});
+
+test('historical program cache retains compressed verified members after decoded eviction, not whole bundle refetches',async()=>{
+ const {encodeVectorRoleProgram}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {createHistoricRoleProgramLoader,createVectorBundleLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const a=encodeVectorRoleProgram(p),b=encodeVectorRoleProgram({nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples:[{kind:'face',face:0,faces:[]}],maxDepth:0,maxSlabs:0,maxRuns:0});
+ const ids=['1'.repeat(64),'2'.repeat(64)],pins={sourceDigest:'a'.repeat(64),archiveSha256:'b'.repeat(64),physicalSha256:'c'.repeat(64)},from='1924-12-31',to='2026-12-31',windows=[{from,to:from},{from:to,to}];
+ const bundles=ids.map((id,i)=>({sha256:['d','e'][i].repeat(64),url:'assets/data/analytic-source/vector-bundle-'+['d','e'][i].repeat(64)+'.bin',encoding:'identity',compressedBytes:[a,b][i].byteLength,decodedBytes:[a,b][i].byteLength}));
+ const assets=Object.fromEntries(ids.map((id,i)=>[id,{sha256:id,url:'assets/data/analytic-source/role-program-'+id+'.bin.gz',encoding:'gzip',decodedSha256:id,decodedBytes:[a,b][i].byteLength,compressedBytes:[a,b][i].byteLength,bundle:bundles[i],bundleOffset:0}]));
+ const shared=windows.map(w=>[w.from,w.to,ids[1]]),territory=[[from,from,ids[0]],[to,to,ids[1]]],index={schema:1,...pins,from,to,windows,assets,roots:[{address,roles:{territory,land:shared,water:shared,lake:shared}}]};
+ let calls=0;const transport=createVectorBundleLoader({cacheBytes:0,load:async bundle=>{calls++;return Uint8Array.from(bundle.sha256===bundles[0].sha256?a:b).buffer;}});
+ const loader=createHistoricRoleProgramLoader({index,pins:{...pins,windows},cacheBytes:0,planBytes:0,storedBudget:a.byteLength+b.byteLength,withBundle:transport.withBundle,decodeBundleMember:async(_,bytes)=>bytes,load:async asset=>transport.read(asset)});
+ await loader.prepare(to,[address]);await loader.prepare(from,[address]);await loader.prepare(to,[address]);await loader.prepare(from,[address]);
+ assert.equal(calls,2);assert.equal(loader.stats().storedBytes,a.byteLength+b.byteLength);
+});
+
+test('role far-view program uses the existing vector LOD formula and preserves raw semantic samples',async()=>{
+ const {encodeVectorRoleProgram,decodeVectorRoleProgram,mergeVectorRolePrograms,queryVectorWorld}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {generalizeVectorRoleProgram,HISTORIC_ROLE_COARSE_TOLERANCE}=await import('../../../src/rendering/analytic-vector-role-lod.js');
+ const {generalizeVectorWorld}=await import('../../../src/rendering/analytic-vector-display-lod.js');
+ const raw=decodeVectorRoleProgram(encodeVectorRoleProgram(p)),coarse=decodeVectorRoleProgram(encodeVectorRoleProgram(generalizeVectorRoleProgram(raw)));
+ assert.deepEqual(coarse.metadata.samples,raw.metadata.samples);
+ const a=generalizeVectorWorld(mergeVectorRolePrograms([{address,roles:{territory:raw}}]),HISTORIC_ROLE_COARSE_TOLERANCE),b=mergeVectorRolePrograms([{address,roles:{territory:coarse}}]);
+ for(let x=.05;x<4;x+=.11)for(let y=-1.95;y<2;y+=.11)assert.deepEqual(queryVectorWorld(a,x,y),queryVectorWorld(b,x,y));
+});
+
+test('historical role loader independently admits a bounded existing-LOD program only when explicitly requested',async()=>{
+ const {encodeVectorRoleProgram}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {createHistoricRoleProgramLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const a=encodeVectorRoleProgram(p),b=encodeVectorRoleProgram({nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples:[{kind:'face',face:0,faces:[]}],maxDepth:0,maxSlabs:0,maxRuns:0});
+ const ids=['1'.repeat(64),'2'.repeat(64)],pins={sourceDigest:'a'.repeat(64),archiveSha256:'b'.repeat(64),physicalSha256:'c'.repeat(64)},day='1924-12-31',assets=Object.fromEntries(ids.map((id,i)=>[id,{sha256:id,url:'assets/data/analytic-source/role-program-'+id+'.bin.gz',encoding:'gzip',decodedSha256:id,decodedBytes:[a,b][i].byteLength,compressedBytes:[a,b][i].byteLength}]));
+ const exact=[[day,day,ids[0]]],blank=[[day,day,ids[1]]],index={schema:1,...pins,from:day,to:day,assets,coarseTolerance:.025,coarseByExact:{[ids[0]]:ids[1],[ids[1]]:ids[1]},roots:[{address,roles:{territory:exact,land:blank,water:blank,lake:blank}}]};
+ const calls=[];const loader=createHistoricRoleProgramLoader({index,pins,load:async d=>{calls.push(d.sha256);return d.sha256===ids[0]?a:b;}});
+ const {queryVectorWorld}=await import('../../../src/rendering/analytic-vector-world.js');
+ assert.equal(queryVectorWorld(await loader.prepare(day,[address],{coarse:true}),1,0).territory.face,0);
+ assert.deepEqual(calls,[ids[1]]);
+ assert.equal(queryVectorWorld(await loader.prepare(day,[address]),1,0).territory.face,10);assert.deepEqual(calls,[ids[1],ids[0]]);
+ const invalid=structuredClone(index);delete invalid.coarseByExact[ids[0]];assert.throws(()=>createHistoricRoleProgramLoader({index:invalid,pins,load:async()=>a}),/coarse role/);
+});
+
+test('far-view role bundles do not include exact-only bytes',async()=>{
+ const {bundleHistoricRolePrograms}=await import('../../../scripts/lib/globe-analytic-vector-transport.mjs');
+ const {createHash}=await import('node:crypto'),{gzipSync}=await import('node:zlib'),sha=b=>createHash('sha256').update(b).digest('hex');
+ const from='1924-01-01',to='1924-12-31',assets={},files=new Map(),out=new Map();
+ const ids=['exact','coarse'].map(x=>{const b=gzipSync(Buffer.from(x)),id=sha(b),url='assets/data/analytic-source/role-program-'+id+'.bin.gz';assets[id]={sha256:id,url,encoding:'gzip',decodedSha256:sha(Buffer.from(x)),decodedBytes:x.length,compressedBytes:b.length};files.set(url,b);return id;});
+ const e=[[from,to,ids[0]]],index=bundleHistoricRolePrograms({from,to,assets,roots:[{address,roles:{territory:e,land:e,water:e,lake:e}}],coarseByExact:{[ids[0]]:ids[1]},coarseTolerance:.025},{read:p=>files.get(p),emit:(p,b)=>out.set(p,b),remove:()=>{}});
+ assert.notEqual(index.assets[ids[0]].bundle.sha256,index.assets[ids[1]].bundle.sha256);
+ assert.equal(out.get(index.assets[ids[1]].bundle.url).length,assets[ids[1]].compressedBytes);
+});
+
+test('far-view historical loader admits the entire globe under the established screen-error and resident bounds',async()=>{
+ const {encodeVectorRoleProgram}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {createHistoricRoleProgramLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+ const raw=encodeVectorRoleProgram({nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples:[{kind:'face',face:0,faces:[]}],maxDepth:0,maxSlabs:0,maxRuns:0}),id='1'.repeat(64),day='1924-12-31',pins={sourceDigest:'a'.repeat(64),archiveSha256:'b'.repeat(64),physicalSha256:'c'.repeat(64)},asset={sha256:id,url:'assets/data/analytic-source/role-program-'+id+'.bin.gz',encoding:'gzip',decodedSha256:id,decodedBytes:raw.byteLength,compressedBytes:raw.byteLength},epoch=[[day,day,id]];
+ const roots=Array.from({length:4050},(_,i)=>({address:{depth:-4,x:i%90,y:Math.floor(i/90)},roles:{territory:epoch,land:epoch,water:epoch,lake:epoch}}));
+ const index={schema:1,...pins,from:day,to:day,roots,assets:{[id]:asset},coarseTolerance:.025,coarseByExact:{[id]:id}},camera=createGlobeCamera({center:[15,12],zoom:1.2317863042840913,bearing:0,pitch:0,roll:0},{width:390,height:844}),context={camera,viewportWidth:390,viewportHeight:844,width:1170,height:2532,dpr:3};
+ const loader=createHistoricRoleProgramLoader({index,pins,planBytes:48*1024*1024,load:async()=>raw}),plan=loader.displayPlan(day,context);
+ assert.equal(plan.global,true);assert.equal(plan.coarse,true);assert.equal(plan.addresses.length,4050);
+ const lowMemory=createHistoricRoleProgramLoader({index,pins,planBytes:1024,load:async()=>raw});assert.equal(lowMemory.displayPlan(day,context).global,false);
+ const near={...context,camera:createGlobeCamera({center:[15,12],zoom:8,bearing:0,pitch:0,roll:0},{width:390,height:844})};assert.equal(loader.displayPlan(day,near).coarse,false);
+});

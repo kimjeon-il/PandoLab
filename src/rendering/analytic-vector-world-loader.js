@@ -71,6 +71,7 @@ export function vectorWorldDisplayChunks(index,c,padding=8,options){
 // bytes, not the disk-only overhead repeated in every compressed transport.
 const ROOT_TABLE_BYTES=VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS*16;
 export function estimateVectorPlanResidentBytes(rows){return rows.reduce((n,t)=>{const bytes=t.asset.decodedBytes??0;return n+(bytes>=ROOT_TABLE_BYTES?bytes-ROOT_TABLE_BYTES:bytes);},ROOT_TABLE_BYTES);}
+export const historicRoleCoarseFits=c=>coarseFits({coarseAsset:true,coarseTolerance:.025},c);
 function transportBytes(rows){const packs=new Map();for(const {asset}of rows){const a=asset.bundle??asset;packs.set(a.sha256,a.compressedBytes??Infinity);}return [...packs.values()].reduce((n,b)=>n+b,0);}
 export function vectorWorldNavigationChunks(index,c,{reserveBudget=12*1024*1024}={}){
  const visible=vectorWorldDisplayChunks(index,c),size=estimateVectorPlanResidentBytes;
@@ -168,9 +169,26 @@ export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*
 const HISTORIC_ROLES=['territory','land','water','lake'];
 const historicDay=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
 const nextHistoricDay=d=>{const value=new Date(d+'T00:00:00Z');value.setUTCDate(value.getUTCDate()+1);return value.toISOString().slice(0,10);};
-export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null,decodeBundleMember=null,cacheBytes=32*1024*1024,planBytes=48*1024*1024,concurrent=8}){
+export function historicRoleWindows(value,pins=value){
+ const from=value?.from,to=value?.to,windows=value?.windows??[{from,to}],expected=pins?.windows??[{from,to}];
+ if(!historicDay(from)||!historicDay(to)||!Array.isArray(windows)||!windows.length||windows[0]?.from!==from||windows.at(-1)?.to!==to||JSON.stringify(windows)!==JSON.stringify(expected))fail('historic role calendar windows');
+ for(const [i,w]of windows.entries())if(!historicDay(w.from)||!historicDay(w.to)||w.from>w.to||i&&windows[i-1].to>=w.from)fail('historic role calendar window ordering');
+ return windows.map(w=>({from:w.from,to:w.to}));
+}
+function historicRoleCovers(windows,day){return windows.some(w=>w.from<=day&&day<=w.to);}
+function historicRoleEpochs(list,windows,assets){
+ if(!Array.isArray(list)||!list.length)fail('historic role epoch coverage');
+ let cursor=0;
+ for(const w of windows){
+  let expected=w.from,done=false;
+  while(cursor<list.length){const r=list[cursor++];if(!Array.isArray(r)||r.length!==3||!historicDay(r[0])||!historicDay(r[1])||r[0]!==expected||r[0]>r[1]||r[1]>w.to||!assets.has(r[2]))fail('historic role epoch range');
+   if(r[1]===w.to){done=true;break;}expected=nextHistoricDay(r[1]);}
+  if(!done)fail('historic role epoch coverage');
+ }if(cursor!==list.length)fail('historic role epoch outside windows');
+}
+export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null,decodeBundleMember=null,cacheBytes=32*1024*1024,storedBudget=0,planBytes=48*1024*1024,concurrent=8}){
  if(index?.schema!==1||!['sourceDigest','archiveSha256','physicalSha256'].every(k=>hex(index[k])&&index[k]===pins?.[k])||!historicDay(index.from)||!historicDay(index.to)||index.from>index.to||!Array.isArray(index.roots)||typeof load!=='function')fail('historic role index identity');
- const assets=new Map(Object.entries(index.assets??{}));
+ const windows=historicRoleWindows(index,pins),assets=new Map(Object.entries(index.assets??{}));
  const bundles=new Map();
  for(const [id,a]of assets){
   if(!hex(id)||a?.sha256!==id||!hex(a.decodedSha256)||a.encoding!=='gzip'||a.url!=='assets/data/analytic-source/role-program-'+id+'.bin.gz'||![a.decodedBytes,a.compressedBytes].every(n=>Number.isSafeInteger(n)&&n>0)||a.decodedBytes>64*1024*1024)fail('historic role asset receipt');
@@ -179,30 +197,40 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
   }else if(a.bundleOffset!==undefined)fail('historic role orphan bundle offset');
  }
  for(const {spec,ranges}of bundles.values()){let end=0;for(const [a,b]of ranges.sort((x,y)=>x[0]-y[0])){if(a!==end)fail('historic role bundle gap');end=b;}if(end!==spec.compressedBytes)fail('historic role bundle extent');}
- const roots=new Map(),validAddress=a=>a?.depth===-4&&Number.isInteger(a.x)&&Number.isInteger(a.y)&&a.x>=0&&a.x<VECTOR_ROOT_COLS&&a.y>=0&&a.y<VECTOR_ROOT_ROWS;
+ const roots=new Map(),exactIds=new Set(),validAddress=a=>a?.depth===-4&&Number.isInteger(a.x)&&Number.isInteger(a.y)&&a.x>=0&&a.x<VECTOR_ROOT_COLS&&a.y>=0&&a.y<VECTOR_ROOT_ROWS;
  for(const item of index.roots){
   const a=item.address;if(!validAddress(a)||roots.has(key(a.x,a.y)))fail('historic role root duplicate or invalid');
   const roles={};
-  for(const role of HISTORIC_ROLES){const list=item.roles?.[role];if(!Array.isArray(list)||!list.length||list[0]?.[0]!==index.from||list.at(-1)?.[1]!==index.to)fail('historic role epoch coverage');
-   for(let i=0;i<list.length;i++){const r=list[i];if(!Array.isArray(r)||r.length!==3||!historicDay(r[0])||!historicDay(r[1])||r[0]>r[1]||!assets.has(r[2])||i&&nextHistoricDay(list[i-1][1])!==r[0])fail('historic role epoch range');}
+  for(const role of HISTORIC_ROLES){const list=item.roles?.[role];historicRoleEpochs(list,windows,assets);for(const row of list)exactIds.add(row[2]);
    roles[role]=list.map(row=>[...row]);
   }roots.set(key(a.x,a.y),roles);
  }
- const cache=new Map(),flights=new Map(),plans=new Map();let closed=false;
+ const coarseByExact=index.coarseByExact?new Map(Object.entries(index.coarseByExact)):null;
+ if(coarseByExact&&(index.coarseTolerance!==.025||coarseByExact.size!==exactIds.size||[...exactIds].some(id=>!assets.has(coarseByExact.get(id)))))fail('coarse role program coverage');
+ if(!coarseByExact&&index.coarseTolerance!==undefined)fail('coarse role receipt without programs');
+ const selectId=(id,coarse)=>coarse?coarseByExact.get(id):id;
+  const cache=new Map(),stored=new Map(),flights=new Map(),plans=new Map(),usage=new Map();let closed=false,storedBytes=0;
+ for(const item of index.roots)for(const role of HISTORIC_ROLES)for(const [from,to,id]of item.roles[role]){const prior=usage.get(id);if(prior){if(from<prior.from)prior.from=from;if(to>prior.to)prior.to=to;}else usage.set(id,{from,to});}
+ const shared=new Set([...usage].filter(([,r])=>r.from<=index.from&&r.to>=index.to).flatMap(([id])=>coarseByExact?[id,coarseByExact.get(id)]:[id]));
+ function retainStored(id,bytes){
+  if(closed||!Number.isFinite(storedBudget)||storedBudget<=0||!(bytes instanceof ArrayBuffer)||bytes.byteLength>storedBudget)return;
+  const old=stored.get(id);if(old){storedBytes-=old.byteLength;stored.delete(id);}stored.set(id,bytes);storedBytes+=bytes.byteLength;
+  while(storedBytes>storedBudget){let victim;for(const key of stored.keys())if(!shared.has(key)){victim=key;break;}victim??=stored.keys().next().value;const value=stored.get(victim);stored.delete(victim);storedBytes-=value.byteLength;}
+ }
  function idAt(list,day){let lo=0,hi=list.length;while(lo<hi){const m=(lo+hi)>>>1;if(list[m][1]<day)lo=m+1;else hi=m;}return list[lo][2];}
  function get(id,loadMember=load){
   const old=touchLruEntry(cache,id);if(old)return Promise.resolve(old.program);if(flights.has(id))return flights.get(id);
-  const asset=assets.get(id),job=Promise.resolve().then(()=>loadMember(asset)).then(raw=>{
+  const asset=assets.get(id),job=Promise.resolve().then(()=>{const packed=touchLruEntry(stored,id);return packed&&decodeBundleMember?decodeBundleMember(asset,packed):loadMember(asset);}).then(raw=>{
    if(raw?.byteLength!==asset.decodedBytes)fail('historic role program byte receipt');
    const program=decodeVectorRoleProgram(raw);if(!closed&&asset.decodedBytes<=cacheBytes){setLruEntry(cache,id,{program,bytes:asset.decodedBytes});trimLruEntries(cache,null,cacheBytes,r=>r.bytes);}return program;
   }).finally(()=>flights.delete(id));flights.set(id,job);return job;
  }
- async function prepare(day,addresses,{physicalNames={},signal}={}){
-  if(closed||!historicDay(day)||day<index.from||day>index.to||!Array.isArray(addresses)||!addresses.length)fail('historic role date or plan');
+ async function prepare(day,addresses,{physicalNames={},signal,coarse=false}={}){
+  if(closed||coarse&&!coarseByExact||!historicDay(day)||!historicRoleCovers(windows,day)||!Array.isArray(addresses)||!addresses.length)fail('historic role date or plan');
   signal?.throwIfAborted();const seen=new Set(),wanted=addresses.map(address=>{
    if(!validAddress(address))fail('historic role root missing or duplicate');
    const id=key(address.x,address.y),roles=roots.get(id);if(!roles||seen.has(id))fail('historic role root missing or duplicate');seen.add(id);
-   return{address,ids:HISTORIC_ROLES.map(role=>idAt(roles[role],day))};
+   return{address,ids:HISTORIC_ROLES.map(role=>selectId(idAt(roles[role],day),coarse))};
   });
   // Geometry can be reused even when paint or dated owner histories change.
   // The physical program's numeric face IDs must still map to the same IDs.
@@ -217,22 +245,36 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
   await Promise.all(Array.from({length:Math.min(Math.max(1,Math.min(concurrent,8)),groups.length)},async()=>{for(;;){
    signal?.throwIfAborted();const i=cursor++;if(i>=groups.length)return;const group=groups[i],bundle=assets.get(group[0]).bundle;
    async function readGroup(loadMember){for(const id of group){signal?.throwIfAborted();loaded.set(id,await get(id,loadMember));}}
-   if(bundle&&withBundle&&decodeBundleMember&&group.some(id=>!cache.has(id)&&!flights.has(id)))await withBundle(bundle,read=>readGroup(a=>decodeBundleMember(a,read(a))));
+   if(bundle&&withBundle&&decodeBundleMember&&group.some(id=>!cache.has(id)&&!flights.has(id)&&!stored.has(id)))await withBundle(bundle,read=>readGroup(async a=>{const packed=read(a),raw=await decodeBundleMember(a,packed);retainStored(a.sha256,packed);return raw;}));
    else await readGroup(load);
   }}));
   signal?.throwIfAborted();if(closed)fail('historic role loader disposed');
   const world=mergeVectorRolePrograms(wanted.map(r=>({address:r.address,roles:Object.fromEntries(HISTORIC_ROLES.map((role,i)=>[role,loaded.get(r.ids[i])]))})),{physicalNames});
-  if(world.rows.byteLength<=planBytes){setLruEntry(plans,planKey,world);trimLruEntries(plans,null,planBytes,r=>r.rows.byteLength);}
+  // Keep the existing global far-view exact point certificates; otherwise
+  // replacing the old vector transport would add expensive GPU lookups.
+  if(coarse&&wanted.length===VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS&&world.rows.byteLength+world.rootCount*64*16<=planBytes)world.certificate=buildVectorPointCertificates(world,8);
+  const planSize=w=>w.rows.byteLength+(w.certificate?.slots.byteLength??0);
+  if(planSize(world)<=planBytes){setLruEntry(plans,planKey,world);trimLruEntries(plans,null,planBytes,planSize);}
   return world;
  }
- return Object.freeze({prepare,clear(){closed=true;cache.clear();flights.clear();plans.clear();},stats:()=>({programs:cache.size,plans:plans.size,bytes:[...cache.values()].reduce((n,r)=>n+r.bytes,0)})});
+ function displayPlan(day,c){
+  if(closed||!historicDay(day)||!historicRoleCovers(windows,day))fail('historic role date or plan');
+  const coarse=!!coarseByExact&&historicRoleCoarseFits(c),visible=planHistoricVectorNavigationRoots(c,-4);
+  if(!coarse||roots.size!==VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS)return {addresses:visible,coarse,global:false};
+  let bytes=ROOT_TABLE_BYTES;
+  for(const data of roots.values())for(const role of HISTORIC_ROLES)bytes+=assets.get(selectId(idAt(data[role],day),true)).decodedBytes;
+  // Count every root attachment (not merely distinct compressed files);
+  // only admit whole-world residency when its estimated table fits.
+  return bytes+VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS*64*16<=planBytes?{addresses:index.roots.map(r=>r.address),coarse,global:true}:{addresses:visible,coarse,global:false};
+ }
+ return Object.freeze({prepare,displayPlan,clear(){closed=true;cache.clear();stored.clear();storedBytes=0;flights.clear();plans.clear();},stats:()=>({programs:cache.size,plans:plans.size,bytes:[...cache.values()].reduce((n,r)=>n+r.bytes,0),storedMembers:stored.size,storedBytes})});
 }
 
 // Raw face-owner rows are a separate authenticated timeline. Program bytes
 // and GPU geometry can remain identical across a transfer of sovereignty.
 export function createHistoricRoleOwnerResolver(table,pins){
  if(table?.schema!==1||!['sourceDigest','archiveSha256'].every(k=>hex(table[k])&&table[k]===pins[k])||table.from!==pins.from||table.to!==pins.to||!historicDay(table.from)||!historicDay(table.to)||table.from>table.to||!Array.isArray(table.histories))fail('historic owner source identity');
- const histories=new Map(),memo=new WeakMap();
+ const windows=historicRoleWindows(table,pins),histories=new Map(),memo=new WeakMap();
  for(const [face,rows]of table.histories){
   if(!Number.isSafeInteger(face)||face<=0||histories.has(face)||!Array.isArray(rows))fail('historic owner face receipt');
   const list=rows.map(row=>({...row,ids:Array.isArray(row.ids)?[...row.ids]:null}));
@@ -240,7 +282,7 @@ export function createHistoricRoleOwnerResolver(table,pins){
   histories.set(face,list);
  }
  function resolve(world,day){
-  if(!historicDay(day)||day<table.from||day>table.to||!Array.isArray(world?.territory))fail('historic owner date or program');
+  if(!historicDay(day)||!historicRoleCovers(windows,day)||!Array.isArray(world?.territory))fail('historic owner date or program');
   let dates=memo.get(world);if(!dates){dates=new Map();memo.set(world,dates);}
   const prior=touchLruEntry(dates,day);if(prior)return prior;
   const wanted=new Set(world.territory.flatMap(s=>s.faces)),out=new Map();
