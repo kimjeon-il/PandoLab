@@ -58,10 +58,10 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
   const estimate={...ctx,camera:{frame:{focal:camera.frame.focal,distance:camera.frame.distance/2**delta}}};
   if(delta<=0||historicRoleCoarseFits(estimate)){cancelNavigationPrefetch();return;}
   const accepted=adapter?.accepted();if(navigationPrefetchAttempted||!accepted?.gpuAtlas?.atlas?.certificate||accepted.context.day!==admitted.day||accepted.context.sourceDigest!==admitted.sourceDigest||accepted.context.generation!==generation)return;
-  const projected=intent.project(),c={...ctx,camera:projected,day:admitted.day,sourceDigest:admitted.sourceDigest,generation};
+  const projected=intent.project(),c={...ctx,camera:projected,day:admitted.day,sourceDigest:admitted.sourceDigest,generation,contextRevision,navigationEpoch};
   if(historicRoleCoarseFits(c))return;
   navigationPrefetchAttempted=true;navigationPrefetchStarted++;const controller=new AbortController();navigationPrefetch=controller;
-  Promise.resolve().then(()=>source.prefetchNavigation(c,{signal:controller.signal})).catch(()=>{}).finally(()=>{if(navigationPrefetch===controller){navigationPrefetchFinished++;navigationPrefetch=null;}});
+  Promise.resolve().then(()=>source.prefetchNavigation(c,{signal:controller.signal,canAssemble:()=>!disposed&&!lost&&generation===c.generation&&contextRevision===c.contextRevision&&navigationEpoch===c.navigationEpoch&&!residency.isUnderPressure()})).catch(()=>{}).finally(()=>{if(navigationPrefetch===controller){navigationPrefetchFinished++;navigationPrefetch=null;}});
  }catch{cancelNavigationPrefetch();}}
  function noteNavigation(){if(!loaded)return;fastPaintRequested=true;requestPaintRefine();}
  const input=makeInput({getCamera:()=>loaded&&!lost?camera:null,getPresentedCamera:()=>adapter?.canPickFrame()?adapter.accepted().context.camera:null,getViewport:()=>viewport,

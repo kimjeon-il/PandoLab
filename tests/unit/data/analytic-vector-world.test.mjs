@@ -638,3 +638,35 @@ test('admitted paged exact kind-0 physical roles skip empty raw RPC roots and pr
  assert.throws(()=>validateHistoricPhysicalDemand(demand,{...result,rows:result.rows.slice(1)},{day,sourceDigest,count:3}),/mismatch/);
  assert.deepEqual(validateHistoricPhysicalDemand(historicPhysicalDemand([a],[[]]),null,{day,sourceDigest,count:1}),[{}]);
 });
+
+test('bounded exact queued-intent assembly shares one immutable source plan with the actual covered camera',async()=>{
+ const {createVectorWorldLoader,createVectorBundleLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const {mergeVectorWorldPacks,encodeVectorWorldChunk}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+ const rows=[0,1,2].map(i=>{const a={...address,x:address.x+i},raw=encodeVectorWorldChunk(mergeVectorWorldPacks([{address:a,roles:{territory:p,land:p}}]),[a],[[10,['A']]]),asset={sha256:'exact-'+i,decodedBytes:raw.byteLength,compressedBytes:raw.byteLength};return{a,raw,asset};});
+ const bundle={sha256:'bundle',compressedBytes:rows[0].raw.byteLength,decodedBytes:rows[0].raw.byteLength};Object.assign(rows[0].asset,{bundle,bundleOffset:0});
+ const index={chunks:rows.map(({a,asset},i)=>({x:a.x,y:a.y,count:1,asset,coarseAsset:{...asset,sha256:'coarse-'+i},coarseTolerance:.025})),day,range:{from:day,to:day},sourceDigest:'a'.repeat(64)};
+ const cAt=z=>({camera:createGlobeCamera({center:[3,0],zoom:z},{width:390,height:844}),viewportWidth:390,viewportHeight:844,width:1170,height:2532,dpr:3,day,sourceDigest:index.sourceDigest,generation:1,contextRevision:0,navigationEpoch:2});
+ const forecast=cAt(3.1),actualContext=cAt(3.428),transfers=[],decodes=[],release=new Map();
+ const delayed=(id,raw)=>{transfers.push(id);return new Promise(resolve=>release.set(id,()=>resolve(Uint8Array.from(raw).buffer)));};
+ const bundles=createVectorBundleLoader({cacheBytes:rows[0].raw.byteLength*2,load:()=>delayed('bundle',rows[0].raw)});
+ const loader=createVectorWorldLoader({concurrent:2,cacheBytes:4*1024*1024,planBytes:4*1024*1024,prepareBundles:bundles.prepare,load:async a=>{decodes.push(a.sha256);return a.bundle?bundles.read(a):delayed(a.sha256,rows.find(r=>r.asset===a).raw);}});
+ const tick=()=>new Promise(r=>setImmediate(r));
+ try{
+  assert.equal(await loader.preflight(index,cAt(2.347)),false,'coarse-admitted intent does not assemble');
+  assert.equal(await loader.preflight(index,forecast,{canContinue:()=>false}),false,'pressure guard declines');
+  const controller=new AbortController(),early=loader.preflight(index,forecast,{signal:controller.signal}),earlyResult=early.catch(e=>e);await tick();assert.deepEqual(new Set(transfers),new Set(['bundle','exact-1','exact-2']));assert.equal(loader.stats().plans,0);
+  const foreground=loader.prepare(index,actualContext);await tick();controller.abort();release.get('bundle')();release.get('exact-1')();await tick();assert(decodes.includes('exact-0'));release.get('exact-2')();
+  const world=await foreground;assert(world.covers(actualContext));assert.equal((await earlyResult).name,'AbortError');assert.equal(transfers.length,3);assert.equal(decodes.length,3);
+  assert.strictEqual(await loader.prepare(index,actualContext),world);assert.equal(loader.stats().plans,1);
+  assert.equal(loader.stats().sourcePreflightAdopted,1);assert.equal(loader.stats().sourcePreflightAssembled,1,'foreground shares one source merge');
+ }finally{loader.clear();bundles.clear();}
+ const fast=createVectorWorldLoader({cacheBytes:4*1024*1024,planBytes:4*1024*1024,prepareBundles:async()=>{},load:async a=>rows.find(r=>r.asset===a).raw});
+ try{assert.equal(await fast.preflight(index,forecast),true);assert.equal(fast.stats().sourcePreflightAssembled,1);const world=await fast.prepare(index,actualContext);assert(world.covers(actualContext));assert.equal(fast.stats().sourcePreflightAdopted,1);assert.strictEqual(await fast.prepare(index,actualContext),world);}finally{fast.clear();}
+ let permits=true;const loaded=[];let unblock;const pressure=createVectorWorldLoader({cacheBytes:4*1024*1024,planBytes:4*1024*1024,concurrent:1,prepareBundles:async()=>{},load:async a=>{loaded.push(a.sha256);if(!unblock)await new Promise(r=>unblock=r);return rows.find(r=>r.asset===a).raw;}});
+ try{const pending=pressure.preflight(index,forecast,{canContinue:()=>permits}).catch(e=>e);await tick();assert.equal(loaded.length,1);permits=false;unblock();assert.equal((await pending).name,'AbortError');assert.equal(pressure.stats().plans,0);assert.equal(pressure.stats().sourcePreflightAssembled,0);assert((await pressure.prepare(index,actualContext)).covers(actualContext));assert.equal(new Set(loaded).size,loaded.length,'foreground reuses prior admitted immutable chunk');}finally{pressure.clear();}
+ let releaseMismatch;const mismatchLoads=[];const mismatch=createVectorWorldLoader({cacheBytes:4*1024*1024,planBytes:4*1024*1024,concurrent:1,prepareBundles:async()=>{},load:async a=>{mismatchLoads.push(a.sha256);if(!releaseMismatch)await new Promise(r=>releaseMismatch=r);return rows.find(r=>r.asset===a).raw;}});
+ try{const pending=mismatch.preflight(index,forecast).catch(e=>e);await tick();const actual=mismatch.prepare(index,{...actualContext,navigationEpoch:actualContext.navigationEpoch+1});releaseMismatch();assert.equal((await pending).name,'AbortError');assert((await actual).covers(actualContext));assert.equal(mismatch.stats().sourcePreflightAssembled,0,'superseded navigation cannot publish a speculative plan');assert.equal(mismatch.stats().sourcePreflightAdopted,0);assert.equal(new Set(mismatchLoads).size,mismatchLoads.length);}finally{mismatch.clear();}
+ const tight=createVectorWorldLoader({cacheBytes:rows[0].raw.byteLength,planBytes:rows[0].raw.byteLength,prepareBundles:async()=>{},load:async()=>{throw Error('speculative allocation over budget');}});
+ try{assert.equal(await tight.preflight(index,forecast),false);assert.equal(tight.stats().plans,0);}finally{tight.clear();}
+});

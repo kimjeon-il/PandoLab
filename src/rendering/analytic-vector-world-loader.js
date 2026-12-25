@@ -5,6 +5,7 @@ import {decodeVectorWorldChunk,mergeVectorWorldChunks,decodeVectorRoleProgram,me
 import {packedStrokeFrameIdentity} from './analytic-packed-stroke-roles.js';
 import {buildVectorPointCertificates} from './analytic-vector-certificates.js';
 import {touchLruEntry,setLruEntry,trimLruEntries} from '../runtime/lru-cache.js';
+import {waitForConsumer} from '../runtime/async-request.js';
 
 const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
 const fail=m=>{throw Error('Vector map: '+m);};
@@ -116,7 +117,7 @@ export function createVectorBundleLoader({load,cacheBytes=16*1024*1024,concurren
  return Object.freeze({prepare,read,withBundle,clear(){generation++;rows.clear();flights.clear();}});
 }
 export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*1024*1024,planBytes=48*1024*1024,globalPlanBudget=0,concurrent=8}){
- const chunks=new Map(),flights=new Map(),plans=new Map(),flightBytes=new Map(),queue=[];let closed=false,activeGets=0,foreground=0;
+ const chunks=new Map(),flights=new Map(),plans=new Map(),flightBytes=new Map(),queue=[];let closed=false,activeGets=0,foreground=0,sourcePreflight=null,sourcePreflightAssembled=0,sourcePreflightAdopted=0;const preparedSourcePlans=new WeakSet();
  const limit=Math.max(1,Math.floor(concurrent)),bytesOf=value=>value.rows.byteLength+(value.rootPointers?.byteLength??0)+(value.certificate?.slots.byteLength??0);
  // Both foreground and queued-intent consumers share one bounded set of
  // chunk requests. A flight is entered before waiting for an admission
@@ -138,31 +139,51 @@ export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*
   const job=new Promise((resolve,reject)=>queue.push({t,id,resolve,reject})).finally(()=>{flights.delete(id);flightBytes.delete(id);});
   flights.set(id,job);flightBytes.set(id,t.asset.decodedBytes+(t.asset.compressedBytes??0));pump();return job;
  }
- async function prepare(index,c,{signal}={}){
-  if(closed)fail('disposed');signal?.throwIfAborted();foreground++;
+ function samePreflightContext(a,b){return ['day','generation','sourceDigest','contextRevision','navigationEpoch','width','height','viewportWidth','viewportHeight','dpr'].every(k=>Object.is(a[k],b[k]));}
+ function plannedCovers(job,index,c){return job.index===index&&samePreflightContext(job.context,c)&&!job.controller.signal.aborted&&planVectorWorldChunks(index.chunks,c).every(t=>job.locations.has(t.y+':'+t.x));}
+ function adoptPrepared(world){if(preparedSourcePlans.delete(world))sourcePreflightAdopted++;return world;}
+ async function prepare(index,c,{signal}={},internal=null){
+  if(closed)fail('disposed');signal?.throwIfAborted();
+  const candidate=internal?null:sourcePreflight;
+  if(candidate){
+   if(plannedCovers(candidate,index,c)){
+    candidate.users++;
+    try{const world=await waitForConsumer(candidate.promise,signal);signal?.throwIfAborted();if(world.covers(c))return adoptPrepared(world);}
+    catch(error){signal?.throwIfAborted();if(closed)throw error;}
+    finally{candidate.users--;if(!candidate.live&&!candidate.users)candidate.controller.abort();}
+   }else if(!candidate.users){candidate.live=false;candidate.controller.abort();}
+  }
+  const check=()=>{signal?.throwIfAborted();if(internal&&!internal.users&&!internal.canContinue())throw new DOMException('Exact source preflight no longer admitted','AbortError');};
+  foreground++;
   try{
   const recent=[...plans].reverse();
-  for(const [priorKey,prior]of recent)if(prior.index===index&&prior.covers(c)){touchLruEntry(plans,priorKey);return prior;}
-  let needed=vectorWorldNavigationChunks(index,c,{reserveBudget:Math.min(16*1024*1024,Math.floor(planBytes*.25))});
+  for(const [priorKey,prior]of recent)if(prior.index===index&&prior.covers(c)){touchLruEntry(plans,priorKey);return internal?prior:adoptPrepared(prior);}
+  let needed=internal?.needed??vectorWorldNavigationChunks(index,c,{reserveBudget:Math.min(16*1024*1024,Math.floor(planBytes*.25))});
   // If the local navigation reserve already needs every transport bundle,
   // completing the global coarse table adds no network bytes. Preserve a
   // single whole-world table immediately when the resident budget allows.
   // Otherwise begin viewport-first and promote on a later nonresident view.
-  if(globalPlanBudget>0&&index.chunks.every(t=>coarseFits(t,c))){
+  if(!internal&&globalPlanBudget>0&&index.chunks.every(t=>coarseFits(t,c))){
    const global=index.chunks.map(t=>({...t,asset:t.coarseAsset,lod:'coarse'})),localTransport=transportBytes(needed),globalTransport=transportBytes(global);
    const sameTransport=Number.isFinite(localTransport)&&globalTransport<=localTransport;
    if(estimateVectorPlanResidentBytes(global)<=globalPlanBudget&&(sameTransport||recent.some(([,p])=>p.index===index)))needed=global;
   }
   if(!needed.length)fail('empty visible vector plan');
   const hashes=needed.map(t=>t.asset.sha256),k=JSON.stringify(hashes);
-  const previous=touchLruEntry(plans,k);if(previous&&previous.index===index)return previous;
-  if(prepareBundles)await prepareBundles(needed.filter(t=>!chunks.has(t.asset.sha256)&&!flights.has(t.asset.sha256)).map(t=>t.asset),signal);
-  signal?.throwIfAborted();
-  const promiseRows=Array(needed.length);let cursor=0;
-  await Promise.all(Array.from({length:Math.min(Math.max(1,concurrent),needed.length)},async()=>{
-   for(;;){signal?.throwIfAborted();const i=cursor++;if(i>=needed.length)return;promiseRows[i]=await get(needed[i]);}
-  }));
-  signal?.throwIfAborted();
+  const previous=touchLruEntry(plans,k);if(previous&&previous.index===index)return internal?previous:adoptPrepared(previous);
+  const bundleJob=prepareBundles?prepareBundles(needed.filter(t=>!chunks.has(t.asset.sha256)&&!flights.has(t.asset.sha256)).map(t=>t.asset),signal):null;
+  if(!internal&&bundleJob)await bundleJob;
+  if(internal&&bundleJob)bundleJob.catch(()=>{});
+  check();
+  const promiseRows=Array(needed.length),order=needed.map((_,i)=>i);let cursor=0;
+  // Keep the existing early overlap: launch standalone reads while the
+  // shared bundle transport uploads. Original root order is unchanged.
+  if(internal)order.sort((a,b)=>Number(!!needed[a].asset.bundle)-Number(!!needed[b].asset.bundle));
+  const reads=Array.from({length:Math.min(Math.max(1,concurrent),needed.length)},async()=>{
+   for(;;){check();const i=order[cursor++];if(i===undefined)return;promiseRows[i]=await get(needed[i]);}
+  });
+  await Promise.all(internal&&bundleJob?[bundleJob,...reads]:reads);
+  check();
   const world=mergeVectorWorldChunks(promiseRows),keys=new Set(hashes),locations=new Map(needed.map(t=>[t.y+':'+t.x,t.lod]));
   const complete=locations.size===index.chunks.length&&index.chunks.every(t=>locations.has(t.y+':'+t.x)),allExact=complete&&needed.every(t=>t.lod==='exact'),uniformCoarse=complete&&needed.every(t=>t.lod==='coarse'&&t.coarseTolerance===needed[0].coarseTolerance);
   // A complete world has no geometric coverage test. For uniform coarse
@@ -182,9 +203,32 @@ export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*
   const result={...world,certificate,index,day:index.day,range:index.range,sourceDigest:index.sourceDigest,archiveSha256:index.archiveSha256,physicalSha256:index.physicalSha256,
    covers:context=>allExact||uniformCoarse&&coarseFits(needed[0],context)||(!uniformCoarse&&localCoverage(context).precision),
    coversGeometry:context=>complete||localCoverage(context).geometry};
+  if(internal){sourcePreflightAssembled++;preparedSourcePlans.add(result);}
   if(!closed&&bytesOf(result)<=planBytes){setLruEntry(plans,k,result);trimLruEntries(plans,null,planBytes,bytesOf);}
   return result;
   }finally{foreground--;}
+ }
+ // Assemble only a bounded exact plan for a real queued pinch, using
+ // the normal authenticated chunk flights and plan cache. A foreground
+ // camera may join this one assembly only when exact coverage already
+ // follows from its selected chunk addresses. No GPU state is touched.
+ async function preflight(index,c,{signal,canContinue=()=>true}={}){
+  if(closed||foreground||sourcePreflight||signal?.aborted||!canContinue()||historicRoleCoarseFits(c)||[...plans.values()].some(p=>p.index===index&&p.covers(c)))return false;
+  const needed=vectorWorldNavigationChunks(index,c,{reserveBudget:Math.min(16*1024*1024,Math.floor(planBytes*.25))});
+  if(!needed.length||needed.some(t=>t.lod!=='exact'||!Number.isSafeInteger(t.asset.decodedBytes)||t.asset.decodedBytes<=0||!Number.isSafeInteger(t.asset.compressedBytes)||t.asset.compressedBytes<=0))return false;
+  const missing=[...new Map(needed.filter(t=>!chunks.has(t.asset.sha256)&&!flights.has(t.asset.sha256)).map(t=>[t.asset.sha256,t.asset])).values()];
+  const chunkReserve=missing.reduce((n,a)=>n+a.decodedBytes+a.compressedBytes,0)+[...chunks.values()].reduce((n,v)=>n+bytesOf(v),0)+[...flightBytes.values()].reduce((n,v)=>n+v,0);
+  const planReserve=ROOT_TABLE_BYTES+needed.reduce((n,t)=>n+t.asset.decodedBytes,0)+[...plans.values()].reduce((n,v)=>n+bytesOf(v),0);
+  // Reserve the full decoded receipts, not merely the estimated merged
+  // rows. No resident plan or chunk may be evicted for speculative work.
+  if(chunkReserve>cacheBytes||planReserve>planBytes)return false;
+  const controller=new AbortController(),job={index,context:c,needed,locations:new Set(needed.map(t=>t.y+':'+t.x)),controller,users:0,live:true,canContinue};
+  sourcePreflight=job;
+  const cancel=()=>{job.live=false;if(!job.users)controller.abort();};
+  signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();
+  job.promise=prepare(index,c,{signal:controller.signal},job).finally(()=>{signal?.removeEventListener('abort',cancel);if(sourcePreflight===job)sourcePreflight=null;});
+  try{const world=await waitForConsumer(job.promise,signal);return !closed&&!signal?.aborted&&world.covers(c);}
+  finally{job.live=false;if(!job.users)controller.abort();}
  }
  // Bundle transfers and standalone exact asset reads may overlap the
  // accepted GPU frame. Standalone reads use the normal verified get()
@@ -205,7 +249,7 @@ export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*
   }});
   await Promise.all([bundleJob,...chunkJobs]);return !closed&&!signal?.aborted;
  }
- return Object.freeze({prepare,prefetch,clear(){closed=true;for(const row of queue.splice(0))row.reject(new DOMException('Vector loader disposed','AbortError'));chunks.clear();flights.clear();flightBytes.clear();plans.clear();},stats:()=>({chunks:chunks.size,plans:plans.size,bytes:[...chunks.values(),...plans.values()].reduce((n,v)=>n+bytesOf(v),0)})});
+ return Object.freeze({prepare,prefetch,preflight,clear(){closed=true;sourcePreflight?.controller.abort();sourcePreflight=null;for(const row of queue.splice(0))row.reject(new DOMException('Vector loader disposed','AbortError'));chunks.clear();flights.clear();flightBytes.clear();plans.clear();},stats:()=>({sourcePreflightAssembled,sourcePreflightAdopted,chunks:chunks.size,plans:plans.size,bytes:[...chunks.values(),...plans.values()].reduce((n,v)=>n+bytesOf(v),0)})});
 }
 
 // Historical programs use independent role content IDs, not one complete
