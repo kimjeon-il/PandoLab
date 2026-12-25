@@ -36,7 +36,7 @@ import { createSurfaceController } from '../ui/surface-controller.js';
 import { createPreferencesDialog } from '../ui/preferences-dialog.js';
 import { installDialogAccessibilityController } from '../ui/dialog-accessibility-controller.js';
 
-export async function composeViewer({ meta }) {
+export async function composeViewer({ meta,startupAssets=null }) {
   const mark=phase=>globalThis.__PANDOLAB_STARTUP_TRACE__?.mark(phase);mark('PROJECT · 지도 자료 목록');
   meta=await selectMapProject(meta,window.location.href);
   globalThis.PANDOLAB_BUILD_META=meta;
@@ -213,7 +213,7 @@ export async function composeViewer({ meta }) {
   disposables.push(objectDetailsPanel);
   const resetView = get('resetViewBtn');
   const syncResetView = () => resetView.classList.toggle('is-world-view', map.renderer.isAtWorldView());
-  map = createViewerMap({owners, runtimeContext, projectDomain, documentSession:activeSession, diagnostics, getInteractionStyle:() => preferencePresentation.interactionStyle, onStatus:notifications.setActionStatus, getPreferences:() => preferencePresentation.current, refreshSearch:() => searchController.render(), onError:report,
+  map = createViewerMap({owners, runtimeContext,startupAssets, projectDomain, documentSession:activeSession, diagnostics, getInteractionStyle:() => preferencePresentation.interactionStyle, onStatus:notifications.setActionStatus, getPreferences:() => preferencePresentation.current, refreshSearch:() => searchController.render(), onError:report,
     initialCamera:readSavedCamera().then(saved=>saved??(initialView?{center:initialView.center,zoom:initialView.zoom}:null)), onWorldFitChange:syncResetView,
     onSettledCamera:camera => {
       if(optionalCameraStorageFailed)return;

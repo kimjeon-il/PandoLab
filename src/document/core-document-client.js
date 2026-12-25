@@ -1,4 +1,5 @@
 import { createWorkerRpcClient } from '../runtime/worker-rpc.js';
+import { createForegroundDeadline } from '../runtime/reliability-core.js';
 import { createVerifiedCoreWorker } from '../runtime/core-wasm-loader.js';
 import { workerAssetUrl } from '../runtime/worker-asset-url.js';
 import { viewerPolicy } from '../app/viewer-policy.js';
@@ -12,6 +13,7 @@ export function createCoreDocumentClient({
   createWorker = () => createVerifiedCoreWorker(workerAssetUrl(new URL('../workers/core-viewer-session-worker.js', import.meta.url)), { type: 'module' }),
   onTransition = () => {},
   prepareTransition = null,
+  documentOperationTimeoutMs = 120000,
 } = {}) {
   let currentState = null;
   let disposed = false;
@@ -35,6 +37,7 @@ export function createCoreDocumentClient({
   // After a lost reply the document state is unknown. Only load or initialize
   // can open a new session, since all other operations require currentState.
   const rpc = createWorkerRpcClient({ createWorker, isCurrent: () => true,
+    schedule:(callback,delay)=>createForegroundDeadline(callback,delay),clearSchedule:deadline=>deadline.dispose(),
     onCrash: () => { transportGeneration++; currentState = null; } });
   function ordered(operation, payload, options = {}, requiresDocument = true, atomic = false, injectEpoch = requiresDocument) {
     const result = queue.then(async () => {
@@ -53,13 +56,14 @@ export function createCoreDocumentClient({
       // A synchronous C++ confirm cannot be interrupted. Once dispatched, its
       // acknowledgement must update the read model even if the caller aborts.
       // A native commit cannot be interrupted. Likewise, speculative work
-      // must receive its acknowledgement so that cancelled handles can be
-      // explicitly released rather than leaking after a lost Worker result.
+      // normally receive their acknowledgement even if the caller aborts.
+      // A foreground inactivity deadline retires the entire Worker on a lost
+      // acknowledgement: never continue or replay unknown native state.
       const pages = createCoreMetadataPageReceiver(operation);
       let result;
       try {
         const response = await rpc.request(operation, request, {
-          ...(atomic || speculative ? {timeoutMs:0} : {signal:options.signal}),
+          ...(atomic || speculative ? {timeoutMs:documentOperationTimeoutMs,retireOnTimeout:true} : {signal:options.signal}),
           transfer, onRequestEvent:pages.accept,
         });
         result = pages.finish(response.result);
@@ -79,7 +83,7 @@ export function createCoreDocumentClient({
         if (Number.isSafeInteger(sourceId) && sourceId>0) {
           await rpc.request(speculative.release,
             { [speculative.id]:sourceId, expectedEpoch:request.expectedEpoch },
-            { timeoutMs:0 });
+            { timeoutMs:documentOperationTimeoutMs,retireOnTimeout:true });
         }
         throw cancelled(options.signal?.aborted?'PL-CORE-CANCELLED':'PL-CORE-STALE',
           'Detached temporal source/candidate was superseded and released.');

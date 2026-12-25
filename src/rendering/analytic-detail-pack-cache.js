@@ -17,7 +17,7 @@ export function createAnalyticDetailPackCache({decodedBudget,storedBudget,load,d
   const job=(async()=>{
    let value;
    if(packed!==undefined){matches(spec,packed,spec.compressedBytes);storedHits++;decodes++;value=await decode(spec,packed);}
-   else{loads++;const r=await load(spec);value=r.value;const b=r.storedBuffer;if(!(b instanceof ArrayBuffer))throw Error('Unverified detail stored representation');matches(spec,b,spec.compressedBytes);if(g===generation)admit(stored,key,b,storedBudget);}
+   else{loads++;const r=await load(spec);value=r.value;const b=r.storedBuffer;if(!(b instanceof ArrayBuffer))throw Error('Unverified detail stored representation');matches(spec,b,spec.compressedBytes);if(g===generation&&r.cacheStored!==false)admit(stored,key,b,storedBudget);}
    if(!(value instanceof Uint8Array))throw Error('Invalid decoded detail representation');matches(spec,value,spec.decodedBytes);
    if(g===generation)admit(decoded,key,value,decodedBudget);return value;
   })();

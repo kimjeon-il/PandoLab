@@ -312,6 +312,7 @@ export function createWorkerRpcClient({
     projectRevision = currentRevision(),
     priority = 0,
     timeoutMs = defaultTimeoutMs,
+    retireOnTimeout = false,
     signal = null,
     transfer = [],
     metadata = null,
@@ -386,8 +387,14 @@ export function createWorkerRpcClient({
         const version = ++entry.timeoutVersion;
         entry.timeoutHandle = schedule(() => {
           if (!pending.has(entry.requestId) || entry.settled || version !== entry.timeoutVersion) return;
-          postCancel(entry, 'timeout');
           metrics.timedOut += 1;
+          // Atomic document work may already have committed. Do not leave an
+          // unknown native state alive or automatically replay a lost write.
+          if(retireOnTimeout){
+            handleCrash('PL-WORKER-RPC-TIMEOUT',`Worker 작업이 ${timeout}ms 동안 응답하지 않았습니다. 문서 엔진을 종료했습니다.`);
+            return;
+          }
+          postCancel(entry, 'timeout');
           rejectEntry(entry, createWorkerRpcError({
             message: entry.progress ? `Worker 작업이 ${timeout}ms 동안 진행되지 않았습니다.` : `Worker 작업이 ${timeout}ms 제한 시간을 초과했습니다.`,
             category: WORKER_RPC_ERROR_CATEGORIES.TIMEOUT,

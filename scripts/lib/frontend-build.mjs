@@ -1,5 +1,6 @@
 import {projectAnalyticRenderCatalog} from '../../src/rendering/analytic-render-catalog.js';
 import {buildAnalyticVectorWorld} from './globe-analytic-vector-world.mjs';
+import {packageVectorWorldTransport} from './globe-analytic-vector-transport.mjs';
 import {buildAnalyticCertifiedRasterAssets} from './globe-analytic-certified-build.mjs';
 import {analyticBuildMode,buildAnalyticArchive,buildAnalyticMetadata,buildAnalyticPhysicalArchive} from './globe-analytic-build.mjs';
 import {createMapRecordRecipe} from './map-build-recipes.mjs';
@@ -218,8 +219,9 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   }
   const {stats:physicalStats,cachedChunks:physicalCachedChunks,...physicalSpec}=analyticPhysical;
   progress(projectId+' world vector programs');
-  const vectorWorld=await buildAnalyticVectorWorld({archive:archiveSpec,physical:physicalSpec,rawIndex:territorial.value,day:preferredDay,
-   readGenerated:path=>{const a=assets.get(path);if(!a)throw Error('Missing vector source '+path);return a.bytes;},emit,reuse:mapReuse,progress});
+  const readVectorAsset=path=>{const a=assets.get(path);if(!a)throw Error('Missing vector source '+path);return a.bytes;};
+  const vectorWorld=packageVectorWorldTransport(await buildAnalyticVectorWorld({archive:archiveSpec,physical:physicalSpec,rawIndex:territorial.value,day:preferredDay,
+   readGenerated:readVectorAsset,emit,reuse:mapReuse,progress}),{read:readVectorAsset,emit,remove:path=>assets.delete(path)});
   const coreRead=buildCoreReadPackets(viewIndex,territorial.sha256,emit,mapReuse);
   const renderRaw=Buffer.from(JSON.stringify(projectAnalyticRenderCatalog(territorial.value,territorial.sha256)));
   const renderBytes=gzipSync(renderRaw,{level:6}),renderSha=hash(renderBytes);

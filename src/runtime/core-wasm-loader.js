@@ -1,5 +1,5 @@
-import { subscribeAbort, waitForConsumer } from './async-request.js';
-import { fetchWithRetry } from './reliability-core.js';
+import { subscribeAbort } from './async-request.js';
+import { fetchWithRetry, waitForStartupPhase } from './reliability-core.js';
 import { createStoredAssetLoader } from '../data/stored-asset-loader.js';
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const digestSyntax = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
@@ -69,7 +69,7 @@ async function requestSharedCore(manifest, signal) {
 
 /** Opens only the manifest-pinned JS/WASM pair for this compiled C++ source. */
 export async function loadVerifiedCore({baseUrl, fetchAsset = globalThis.fetch,
-  importModule = url => import(url), subtle = null, signal = null, cacheStorage = globalThis.caches, sharedCore = null,onProgress=()=>{},
+  importModule = url => import(url), subtle = null, signal = null, cacheStorage = globalThis.caches, sharedCore = null,onProgress=()=>{},phaseTimeoutMs=45000,
   createModuleUrl = bytes => {
     if (typeof Blob!=='function'||typeof URL.createObjectURL!=='function'||typeof URL.revokeObjectURL!=='function')
       fail('PL-CORE-WASM-DEPENDENCY','Verified JavaScript Blob module support is required.');
@@ -102,13 +102,13 @@ export async function loadVerifiedCore({baseUrl, fetchAsset = globalThis.fetch,
   if(prepared){
     if(!sameIdentity(prepared.identity,identity(manifest))||!(prepared.module instanceof WebAssembly.Module)
       ||!(prepared.jsBytes instanceof ArrayBuffer))fail('PL-CORE-WASM-SHARED','Shared Core does not match the pinned Worker manifest.');
-    if(await hashing.digest('SHA-256',prepared.jsBytes).then(hex)!==manifest.assets.js.sha256)
+    if(await waitForStartupPhase(()=>hashing.digest('SHA-256',prepared.jsBytes).then(hex),{signal,timeoutMs:phaseTimeoutMs,code:'PL-CORE-WASM-VERIFY-TIMEOUT',message:'엔진 무결성 검증 응답 시간 초과'})!==manifest.assets.js.sha256)
       fail('PL-CORE-WASM-INTEGRITY','Shared JavaScript bytes differ from the verified engine.');
     jsBytes=prepared.jsBytes;compiledModule=prepared.module;metrics.shared=true;
   }else{
     // The existing stored-byte owner verifies both cache hits and downloads.
     // No second WASM hash/copy or parallel persistent cache is necessary.
-    const stored=createStoredAssetLoader({cachePolicy:'immutable',cacheStorage,subtle:hashing,resolveUrl:spec=>spec.url,
+    const stored=createStoredAssetLoader({cachePolicy:'immutable',cacheStorage,deferCacheWrite:true,subtle:hashing,resolveUrl:spec=>spec.url,
       fetchFn:(url,options)=>{metrics.assetRequests++;return fetchAsset(url,{...options,cache:'no-store'});}});
     const readAsset=async asset=>{
       const url=new URL(asset.file,baseUrl);url.searchParams.set('sha256',asset.sha256);
@@ -126,11 +126,13 @@ export async function loadVerifiedCore({baseUrl, fetchAsset = globalThis.fetch,
   onProgress('CORE-IMPORT · 엔진 실행 모듈');
   const verifiedModuleUrl = createModuleUrl(jsBytes);
   try {
-    const {default:createCore} = await importModule(verifiedModuleUrl);
+    const {default:createCore} = await waitForStartupPhase(()=>importModule(verifiedModuleUrl),{
+      signal,timeoutMs:phaseTimeoutMs,code:'PL-CORE-WASM-IMPORT-TIMEOUT',message:'엔진 실행 모듈 응답 시간 초과'});
     let rejectInstantiation;
     const failure = new Promise((_, reject) => {rejectInstantiation = reject;});
     onProgress('CORE-WASM · 엔진 초기화');
     const factoryStart = now();
+    const core = await waitForStartupPhase(phaseSignal=>{
     const instancePromise = createCore({...(wasmBytes?{wasmBinary:wasmBytes}:{}), locateFile:name => new URL(name, baseUrl).href,
       instantiateWasm(imports, receive) {
         const begin = now();
@@ -138,11 +140,12 @@ export async function loadVerifiedCore({baseUrl, fetchAsset = globalThis.fetch,
           const instance = compiledModule?result:result.instance;
           compiledModule ||= result.module;
           metrics.instantiateMs+=now()-begin;
-          receive(instance, compiledModule);
+          if(!phaseSignal.aborted)receive(instance, compiledModule);
         }).catch (rejectInstantiation);
         return {};
       }});
-    const core = await waitForConsumer(Promise.race([instancePromise, failure]), signal);
+    return Promise.race([instancePromise, failure]);
+    },{signal,timeoutMs:phaseTimeoutMs,code:'PL-CORE-WASM-INIT-TIMEOUT',message:'엔진 초기화 응답 시간 초과'});
     metrics.factoryMs = now()-factoryStart;
     signal?.throwIfAborted();
     if (core.coreAbiVersion!==manifest.abiVersion||core.coreSourceSha256!==manifest.sourceSha256

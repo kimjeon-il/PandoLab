@@ -26,7 +26,7 @@ export async function prepareProjectCandidateWithGeometry({prepareCandidate, pre
 // Project-scoped source preparation and Core admission. A source adapter
 // supplies country bytes; the accepted C++ document is the only writable map.
 // Historical geometry bytes stay lazy and retain their existing verified cache.
-export function createProjectSourceRuntime({buildMeta, projectDomain, baseDataset} = {}) {
+export function createProjectSourceRuntime({buildMeta,startupAssets=null, projectDomain, baseDataset} = {}) {
   if (typeof projectDomain?.getGeneration!=='function' || typeof baseDataset!=='string' || !baseDataset)
     throw new TypeError('Project source runtime requires the active project domain and base dataset.');
   let builtinWorldLoader = null;
@@ -68,7 +68,7 @@ export function createProjectSourceRuntime({buildMeta, projectDomain, baseDatase
       if (spec?.url!==selected)throw new TypeError('Project territorial catalog differs from the pinned source receipt');
       const assetRoot = new URL('../../../', import.meta.url);
       builtinWorldLoader = createBuiltinWorldLoader({
-        selection:meta.mapProject?.resources.territorial.selection,
+        selection:meta.mapProject?.resources.territorial.selection,startupAssets,
         historyBounds:meta.historyBounds,
         manifestUrl:new URL(selected, assetRoot).href,
         manifestSpec:spec, dataRevision:meta.dataRevision, assetRoot,

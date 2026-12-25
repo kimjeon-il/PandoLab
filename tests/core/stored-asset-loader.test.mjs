@@ -218,3 +218,58 @@ test('a stalled optional cache persistence cannot block verified initial assets'
  const loader=loaderFor({cacheStorage:{open:async()=>({match:async()=>null,put:()=>stalled})},cacheTimeoutMs:10,fetchFn(){requests++;return new Response('globe');}});
  const result=await Promise.race([load(loader),new Promise((_,reject)=>setTimeout(()=>reject(Error('optional cache write blocked startup')),1000))]);assert.equal(result.value,'globe');assert.equal(requests,1);assert.equal(result.cacheHit,false);
 });
+
+test('unresponsive SHA256 verifier rejects without admitting unverified bytes',async()=>{
+ const loader=loaderFor({cacheStorage:null,processingTimeoutMs:20,
+  subtle:{digest:()=>new Promise(()=>{})},fetchFn:async()=>new Response('globe')});
+ const result=await Promise.race([
+  loader.validateStoredAsset(new TextEncoder().encode('globe').buffer,spec,'fixture').then(()=>null,error=>error),
+  new Promise(resolve=>setTimeout(()=>resolve('still loading'),250)),
+ ]);
+ assert.equal(result?.code,'PL-ASSET-VERIFY-TIMEOUT');
+});
+test('unresponsive gzip expansion rejects and cancels its stream',async()=>{
+ const {decodeStoredBuffer}=await import('../../src/data/asset-decompression.js');
+ const original=globalThis.DecompressionStream;let aborted=false;
+ try{
+  globalThis.DecompressionStream=class {
+   constructor(){
+    this.readable=new ReadableStream({cancel(){aborted=true}});
+    this.writable=new WritableStream({write(){return new Promise(()=>{})},abort(){aborted=true}});
+   }
+  };
+  const result=await Promise.race([
+   decodeStoredBuffer(new Uint8Array([1]).buffer,{encoding:'gzip',decodedBytes:1},'startup','test','fixture',null,()=>{},20).then(()=>null,error=>error),
+   new Promise(resolve=>setTimeout(()=>resolve('still loading'),250)),
+  ]);
+  assert.equal(result?.code,'PL-ASSET-DECODE-TIMEOUT');
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(aborted,true);
+ }finally{globalThis.DecompressionStream=original;}
+});
+
+test('startup transfer survives a completed prefetch without persistent storage',async()=>{
+ const {createStartupAssetPool}=await import('../../src/data/stored-asset-loader.js');
+ let downloads=0;
+ const pool=createStartupAssetPool(loaderFor({cacheStorage:null,fetchFn(){downloads++;return new Response('globe');}}),{maxDecodedBytes:10});
+ await pool.warm([spec]);
+ assert.equal(downloads,1);
+ const found=pool.take({...spec,url:'https://viewer.test/alias'});
+ assert.equal(decode(await found),'globe');
+ assert.equal(pool.take(spec),null);
+ assert.equal(downloads,1);
+ assert.equal(pool.take({...spec,decodedBytes:6}),null);
+});
+
+test('gzip decoding uses verified in-memory bytes even without Blob stream progress',async()=>{
+ const {gzipSync}=await import('node:zlib');
+ const {decodeStoredBuffer,validateAssetLength}=await import('../../src/data/asset-decompression.js');
+ const packed=new Uint8Array(gzipSync('globe')).buffer;
+ const original=Blob.prototype.stream;
+ try{
+  Blob.prototype.stream=function(){return new ReadableStream();};
+  const receipt={encoding:'gzip',decodedBytes:5};
+  const row=await decodeStoredBuffer(packed,receipt,'startup','test','fixture',null,()=>{},30);
+  validateAssetLength(row,receipt,'fixture');
+  assert.equal(decode(row.buffer),'globe');
+ }finally{Blob.prototype.stream=original;}
+});

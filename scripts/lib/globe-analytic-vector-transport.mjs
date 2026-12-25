@@ -1,0 +1,60 @@
+import {createHash} from 'node:crypto';
+import {gzipSync,gunzipSync} from 'node:zlib';
+const sha=b=>createHash('sha256').update(b).digest('hex');
+const base='assets/data/analytic-source/';
+
+// Group existing gzip members by 128° × 16° geographic blocks. This is
+// transport only: each exact compressed member and original source remain
+// unchanged, including the case where coarse and fine share one member.
+export function bundleVectorCoarseChunks(chunks,coarseBytes,emit) {
+ const groups=new Map(),descriptors=new Map(),maxBytes=2*1024*1024;
+ for(const row of chunks){
+  const c=row.coarseAsset;if(!c)continue;
+  const k=Math.floor(row.y/4)+':'+Math.floor(row.x/32);
+  if(!groups.has(k))groups.set(k,[]);
+  groups.get(k).push(c);
+ }
+ function flush(members){
+  if(!members.length)return;
+  const packed=Buffer.concat(members.map(m=>m.bytes)),digest=sha(packed);
+  const bundle={url:base+'vector-bundle-'+digest+'.bin',sha256:digest,encoding:'identity',compressedBytes:packed.length,decodedBytes:packed.length};
+  emit(bundle.url,packed);let offset=0;
+  for(const {spec,bytes}of members){
+   descriptors.set(spec.sha256,{...spec,bundle,bundleOffset:offset});offset+=bytes.length;
+  }
+ }
+ for(const members of groups.values()){
+  let pending=[],size=0;
+  for(const spec of members){
+   if(descriptors.has(spec.sha256)||pending.some(m=>m.spec.sha256===spec.sha256))continue;
+   const bytes=coarseBytes.get(spec.sha256);
+   if(!bytes||bytes.length!==spec.compressedBytes||sha(bytes)!==spec.sha256)throw Error('Invalid compressed vector bundle member');
+   if(bytes.length>maxBytes){emit(spec.url,bytes);descriptors.set(spec.sha256,spec);continue;}
+   if(size+bytes.length>maxBytes){flush(pending);pending=[];size=0;}
+   pending.push({spec,bytes});size+=bytes.length;
+  }
+  flush(pending);
+ }
+ return chunks.map(row=>({...row,asset:descriptors.get(row.asset.sha256)??row.asset,
+  ...(row.coarseAsset?{coarseAsset:descriptors.get(row.coarseAsset.sha256)}:{})}));
+}
+
+// Keep the native band compiler and its cache recipe unchanged. The transport
+// pass consumes its already verified compressed assets and replaces only
+// generated logical files; no historical shape or calculation changes.
+export function packageVectorWorldTransport(world,{read,emit,remove}){
+ const prior=read(world.index.url);
+ if(prior.length!==world.index.compressedBytes||sha(prior)!==world.index.sha256)throw Error('Invalid original vector index');
+ const raw=gunzipSync(prior,{maxOutputLength:world.index.decodedBytes});
+ if(raw.length!==world.index.decodedBytes||sha(raw)!==world.index.decodedSha256)throw Error('Invalid decoded vector index');
+ const index=JSON.parse(raw),coarse=new Map();
+ for(const row of index.chunks)if(row.coarseAsset&&!coarse.has(row.coarseAsset.sha256))
+  coarse.set(row.coarseAsset.sha256,read(row.coarseAsset.url));
+ const chunks=bundleVectorCoarseChunks(index.chunks,coarse,emit);
+ const output=Buffer.from(JSON.stringify({...index,chunks})),packed=gzipSync(output,{level:6,mtime:0}),digest=sha(packed);
+ const spec={url:base+'vector-index-'+digest+'.json.gz',sha256:digest,decodedSha256:sha(output),encoding:'gzip',compressedBytes:packed.length,decodedBytes:output.length};
+ emit(spec.url,packed);
+ for(const row of chunks)if(row.coarseAsset?.bundle)remove(row.coarseAsset.url);
+ if(spec.url!==world.index.url)remove(world.index.url);
+ return {...world,index:spec};
+}

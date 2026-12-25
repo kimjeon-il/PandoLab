@@ -1,3 +1,4 @@
+import {decodeStoredBuffer} from './asset-decompression.js';
 // The data archive owns byte identity; viewer paths are only logical names.
 const HEX = /^[a-f0-9]{64}$/;
 const REVISION = /^[a-f0-9]{40}$/;
@@ -40,7 +41,7 @@ function packedRuntimeFetch(entries,fetchFn) {
     if(!response.ok)return response;
     const stored=await response.arrayBuffer();
     await verifyPackedBytes(stored,entry.bytes,entry.sha256,path);
-    const decoded=await new Response(new Blob([stored]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    const {buffer:decoded}=await decodeStoredBuffer(stored,{encoding:'gzip',decodedBytes:entry.decodedBytes},'startup',path,path,init.signal??request?.signal);
     await verifyPackedBytes(decoded,entry.decodedBytes,entry.decodedSha256,path);
     return new Response(decoded,{headers:{'Content-Type':'application/json','Content-Length':String(decoded.byteLength)}});
   };
@@ -96,7 +97,7 @@ export function createExternalRuntimeDataFetch({ meta, fetchFn = globalThis.fetc
     if (segment && response.status !== 206) throw new Error('External runtime segment requires HTTP 206: ' + logical);
     if (!segment && entry.encoding === 'gzip') {
       if (typeof DecompressionStream !== 'function') throw new Error('External archive gzip decoding is unavailable');
-      bytes = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+      bytes = (await decodeStoredBuffer(bytes,{encoding:'gzip',decodedBytes:entry.bytes},'startup',logical,logical,init.signal??request?.signal)).buffer;
     }
     const expected = segment || entry;
     if (bytes.byteLength !== expected.bytes) throw new Error('External runtime data length mismatch: ' + logical);

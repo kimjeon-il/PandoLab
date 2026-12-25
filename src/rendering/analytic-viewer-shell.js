@@ -4,6 +4,7 @@
 import {createGlobeViewerInput} from '../map/globe-viewer-input.js';
 import {globeFeatureBounds} from '../geometry/coordinate-bounds.js';
 import {createGlobeCamera} from './globe-camera.js';
+import {waitForStartupPhase} from '../runtime/reliability-core.js';
 import {createMapPresentationSession} from './map-presentation-session.js';
 import {createGlobePaintState} from './globe-paint-state.js';
 import {createGlobeLabelContent} from './globe-label-content.js';
@@ -45,7 +46,7 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
   canvas.addEventListener('webglcontextrestored',()=>setTimeout(()=>{if(!disposed&&lost){lost=false;contextRevision++;presentation.rebaseContext();surface?.restore?.();adapter?.retryMapPreparation();invalidate('analytic-context-restored');}},0),{signal:lifetime.signal});
  }
  function initialize(){if(pending)return pending;pending=(async()=>{notify('loading','지도 불러오는 중');globalThis.__PANDOLAB_STARTUP_TRACE__?.mark('GPU · 화면 연결');const context=canvas.getContext('webgl2',{alpha:false,antialias:true});if(!context)throw Error('Analytic Viewer requires WebGL2');const dims=context.getParameter(context.MAX_VIEWPORT_DIMS),limit=context.getParameter(context.MAX_RENDERBUFFER_SIZE);if(dims&&limit){widthLimit=Math.min(dims[0],limit);heightLimit=Math.min(dims[1],limit);}
-  const [THREE,restored]=await Promise.all([loadThree(new URL(spec.moduleUrl??meta.globePreview.moduleUrl,canvas.ownerDocument.baseURI).href),initialCamera]);lifetime.signal.throwIfAborted();globalThis.__PANDOLAB_STARTUP_TRACE__?.mark('MAP-SOURCE · 지도 자료 읽기');await source.initialize?.();lifetime.signal.throwIfAborted();
+  const [THREE,restored]=await Promise.all([waitForStartupPhase(()=>loadThree(new URL(spec.moduleUrl??meta.globePreview.moduleUrl,canvas.ownerDocument.baseURI).href),{signal:lifetime.signal,code:'PL-GPU-MODULE-TIMEOUT',message:'그래픽 모듈 응답 시간 초과'}),initialCamera]);lifetime.signal.throwIfAborted();globalThis.__PANDOLAB_STARTUP_TRACE__?.mark('MAP-SOURCE · 지도 자료 읽기');await source.initialize?.();lifetime.signal.throwIfAborted();
   const refs=source.refs,labelsBySlot=source.labelsBySlot,hydroSlots=source.hydroSlots;if(!Array.isArray(refs)||!labelsBySlot||!(hydroSlots instanceof Map))throw Error('Analytic source identity metadata missing');
   paint=createGlobePaintState({state,refs,hydroSlots,readPalette:()=>deps.preferences.mapPalette(),territorialColor:row=>deps.colorModel.territorialEntityColor(row),territorialReferenceColor:id=>deps.colorModel.territorialReferenceColor(id),objectRefVisible:ref=>deps.objectRefVisible(ref),highlightCandidates:()=>deps.highlightCandidates(),onPickingChanged:()=>{}});
   paintPort=createAnalyticPaintPort(THREE,{refs,readPalette:()=>deps.preferences.mapPalette()});

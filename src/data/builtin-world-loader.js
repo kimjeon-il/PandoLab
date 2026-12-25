@@ -13,7 +13,7 @@ export { selectBuiltinCountries, selectBuiltinCountryObjects, assembleBuiltinWor
 
 // The verified country catalog provides source coverage. The project retains
 // every original temporal interval; C++ owns month-end selection.
-export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevision, selection, assetRoot, historyBounds, fetchFn = globalThis.fetch, cacheStorage = globalThis.caches}) {
+export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevision, selection, assetRoot, historyBounds,startupAssets=null, fetchFn = globalThis.fetch, cacheStorage = globalThis.caches}) {
   if (!manifestUrl||!manifestSpec?.sha256||!dataRevision)throw new Error('Builtin country catalog integrity metadata is required');
   const base = new URL(manifestUrl, globalThis.location?.href), parse = bytes => JSON.parse(new TextDecoder().decode(bytes));
   const assetOptions = {dataRevision, fetchFn, cacheStorage, resolveUrl:spec => new URL(spec.url, base).href};
@@ -105,6 +105,8 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
     if(receipt.catalogSha256!==manifestSpec.sha256||receipt.parts.length!==3)
       throw Error('Core packets do not match the selected territorial catalog');
     const parts=await Promise.all(receipt.parts.map(async spec=>{
+      const warmed=await startupAssets?.take(spec);
+      if(warmed)return new Uint8Array(warmed);
       const {value}=await assets.loadAsset({...spec,url:new URL(spec.url,assetRoot).href},
         'builtin-world',spec.sha256,'지도 문서',buffer=>new Uint8Array(buffer));
       return value;

@@ -1,3 +1,4 @@
+import {createForegroundDeadline} from '../runtime/reliability-core.js';
 // One renderer-independent owner for temporal map admission and accepted-frame waiters.
 // GPU resources, pixel buffers and canonical document state remain with their existing owners.
 export function createMapPresentationSession({
@@ -5,7 +6,7 @@ export function createMapPresentationSession({
   invalidateFrame, isProjectBlocked,
   isRecoveryFrameAdmissible, onTemporalFailure = () => {},
   onTemporalRetired = () => {}, onTemporalAdmitted = () => {}, waitForCanonicalFrame,
-  now = () => performance.now(),
+  now = () => performance.now(), presentationTimeoutMs=90000,
 }) {
   const mapWaiters = new Set();
   let committedGeneration = -1;
@@ -49,7 +50,14 @@ export function createMapPresentationSession({
     if (!temporalPending() && committedGeneration === getGeneration() && getReadiness().mapReady)
       return Promise.resolve(true);
     return new Promise((resolve, reject) => {
-      mapWaiters.add({ generation, ticket, resolve, reject });
+      let deadline;
+      const finish=(callback,value)=>{
+        mapWaiters.delete(waiter);deadline?.dispose();callback(value);
+      };
+      const waiter={generation,ticket,resolve:value=>finish(resolve,value),reject:error=>finish(reject,error)};
+      mapWaiters.add(waiter);
+      deadline=createForegroundDeadline(()=>waiter.reject(Object.assign(
+        new Error('지도 화면 표시 응답 시간 초과'),{code:'PL-MAP-PRESENTATION-TIMEOUT',name:'TimeoutError'})),presentationTimeoutMs);
       invalidateFrame('await-current-map-frame');
     });
   }

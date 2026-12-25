@@ -2072,7 +2072,7 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
     return this.id==='map'?new DOMRect(box.x,box.y,this.clientWidth+.25,this.clientHeight-.25):box;
    };
   });
-  page.on('request',r=>{requests.add(r.url());if(/\/vector-[a-f0-9]{64}\.bin\.gz(?:[?#]|$)/.test(r.url()))vectorFetches.push(r.url());});page.on('pageerror',e=>errors.push(e.message));
+  page.on('request',r=>{requests.add(r.url());if(/\/vector-(?:bundle-)?[a-f0-9]{64}\.bin(?:\.gz)?(?:[?#]|$)/.test(r.url()))vectorFetches.push(r.url());});page.on('pageerror',e=>errors.push(e.message));
   const cdp=await context.newCDPSession(page);await cdp.send('Network.enable');await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:50,downloadThroughput:40_000_000/8,uploadThroughput:20_000_000/8,connectionType:'cellular4g'});await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});
   const started=performance.now(),status=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v?.rendererStats(),m=globalThis.PANDOLAB_BUILD_META;return{initial:!!v?.initialMapPresented(),ready:s?.mapReady,analytic:s?.analytic,legacy:s?.legacyCountryMeshes,first:s?.firstRaster,accepted:s?.acceptedRaster,atlas:s?.displayAtlas,gpuAtlas:s?.surface?.gpuAtlas,error:s?.errorMessage,visible:v?.visibleTerritorialCount(),asset:m?.sourceCommit,data:m?.dataCommit,manifest:m?.globeAnalytic?.manifest?.url,month:v?.documentState()?.timelineCursor};});
   await page.goto('./?debug=1&diagnose=1',{waitUntil:'domcontentloaded'});let first;
@@ -2082,7 +2082,8 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   const historical=new Set(manifest.bands.flatMap(b=>b.chunks.filter(c=>c.scope==='history').map(c=>c.sha256))),active=new Map(manifest.bands.flatMap(b=>b.chunks.filter(c=>c.scope==='preferred').map(c=>[c.sha256,c.compressedBytes])));
   const chunks=()=>[...requests].map(u=>new URL(u).pathname.match(/\/analytic-source\/chunks\/([a-f0-9]{64})\.gz$/)?.[1]).filter(Boolean);
   expect(first.month).toBe('2027-01');expect(first.atlas).toBe(true);expect(chunks().filter(k=>active.has(k))).toEqual([]);expect(chunks().filter(k=>historical.has(k))).toEqual([]);
-  console.log('[analytic-mobile] first',firstMs,JSON.stringify({first,territorialChunks:chunks().length,territorialBytes:chunks().reduce((n,k)=>n+(active.get(k)??0),0)}));
+  const initialVectorRequests=vectorFetches.length;expect(initialVectorRequests).toBeLessThan(60);expect(vectorFetches.some(u=>u.includes('/vector-bundle-'))).toBe(true);
+  console.log('[analytic-mobile] first',firstMs,JSON.stringify({first,initialVectorRequests,territorialChunks:chunks().length,territorialBytes:chunks().reduce((n,k)=>n+(active.get(k)??0),0)}));
   await testInfo.attach('mobile-first',{body:await page.screenshot(),contentType:'image/png'});
   let full;await expect.poll(async()=>{full=await status();if(full.error||errors.length)throw Error(JSON.stringify({full,errors}));return !!(full.accepted&&full.accepted.width*full.accepted.height>160000);},{timeout:120000,message:'Mobile full resolution refinement'}).toBe(true);
   expect(full.atlas).toBe(true);expect(full.accepted.width*full.accepted.height).toBeLessThanOrEqual(3*1024*1024);expect(chunks()).toEqual([]);expect(errors).toEqual([]);
@@ -2141,5 +2142,34 @@ test('Analytic staged world startup and date navigation with saved mobile close-
   await expect.poll(async()=>{const saved=await readSaved();return !!saved&&!Object.hasOwn(saved,'zoom')},{timeout:10000}).toBe(true);console.log('[analytic-mobile-saved] first',Math.round(performance.now()-started),JSON.stringify({first,territorialRequests:requests.filter(u=>u.includes('/analytic-source/chunks/')).length}));
   await testInfo.attach('mobile-saved-first',{body:await page.screenshot(),contentType:'image/png'});
   await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().acceptedRaster?.width*window.__PANDOLAB_VIEWER__.rendererStats().acceptedRaster?.height),{timeout:120000}).toBeGreaterThan(160000);const refined=await state();expect(refined.camera.zoom).toBeCloseTo(first.camera.zoom,6);expect(refined.atlas).toBe(true);expect(requests.filter(u=>u.includes('/analytic-source/chunks/'))).toHaveLength(0);expect(errors).toEqual([]);
+ }finally{await context.close();}
+});
+
+
+// Match the reported phone viewport and a realistic slower mobile connection.
+// Cache Storage can be unavailable and Blob-backed scheduling unresponsive;
+// the verified buffer path must still produce a complete vector map.
+test('Analytic staged world startup and date navigation on slow mobile transport',async({browser,baseURL})=>{
+ test.skip(process.env.PANDOLAB_ANALYTIC_PREVIEW_SMOKE!=='1','Explicit staged preview required');test.setTimeout(180_000);
+ const context=await browser.newContext({baseURL,viewport:{width:411,height:811},deviceScaleFactor:2.625,isMobile:true,hasTouch:true,timezoneId:'Asia/Seoul'});
+ try{
+  const page=await context.newPage(),errors=[],requests=[];
+  await page.addInitScript(()=>{
+   if(globalThis.CacheStorage)CacheStorage.prototype.open=()=>new Promise(()=>{});
+   Blob.prototype.stream=()=>new ReadableStream();
+  });
+  page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>requests.push(r.url()));
+  const cdp=await context.newCDPSession(page);await cdp.send('Network.enable');
+  await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:160,downloadThroughput:8_000_000/8,uploadThroughput:2_000_000/8,connectionType:'cellular4g'});
+  await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});
+  const started=performance.now();await page.goto('./?debug=1&diagnose=1',{waitUntil:'domcontentloaded'});
+  let result;await expect.poll(async()=>{
+   result=await page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v?.rendererStats();return {ready:v?.initialMapPresented()&&s?.mapReady,visible:v?.visibleTerritorialCount(),atlas:s?.surface?.gpuAtlas?.bordersEnabled,legacy:s?.legacyCountryMeshes};});
+   return Boolean(result.ready&&result.visible>0&&result.atlas);
+  },{timeout:120000,message:'Slow mobile initial complete vector frame'}).toBe(true);
+  const groups=requests.filter(u=>u.includes('/vector-bundle-'));
+  console.log('[analytic-slow-mobile] first',Math.round(performance.now()-started),JSON.stringify({result,groups:groups.length}));
+  expect(groups.length).toBeGreaterThan(0);expect(groups.length).toBeLessThanOrEqual(36);
+  expect(result.legacy).toBe(0);expect(errors).toEqual([]);
  }finally{await context.close();}
 });

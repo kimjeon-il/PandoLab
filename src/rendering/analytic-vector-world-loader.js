@@ -23,23 +23,70 @@ export function planVectorWorldChunks(chunks,c,padding=8){
 }
 export function validateVectorWorldIndex(index,expected){
  if(index.schema!==1||index.day!==expected.day||index.sourceDigest!==expected.sourceDigest||index.archiveSha256!==expected.archiveSha256||index.physicalSha256!==expected.physicalSha256||JSON.stringify(index.range)!==JSON.stringify(expected.range)||!Array.isArray(index.chunks))fail('source index identity');
- const coverage=new Set(),assets=new Map();
+ const coverage=new Set(),assets=new Map(),bundles=new Map();
+ function receipt(a){
+  if(!hex(a?.sha256)||!hex(a.decodedSha256)||a.encoding!=='gzip'||a.url!=='assets/data/analytic-source/vector-'+a.sha256+'.bin.gz'||![a.compressedBytes,a.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0)||a.decodedBytes>64*1024*1024)fail('chunk descriptor');
+  if(assets.has(a.sha256)){if(JSON.stringify(assets.get(a.sha256))!==JSON.stringify(a))fail('conflicting chunk digest');return;}
+  assets.set(a.sha256,a);
+  if(a.bundle){
+   const b=a.bundle,o=a.bundleOffset;
+   if(!hex(b.sha256)||b.url!=='assets/data/analytic-source/vector-bundle-'+b.sha256+'.bin'||b.encoding!=='identity'||!Number.isSafeInteger(b.compressedBytes)||b.compressedBytes<1||b.compressedBytes>2*1024*1024||b.decodedBytes!==b.compressedBytes||!Number.isSafeInteger(o)||o<0||o+a.compressedBytes>b.compressedBytes)fail('invalid vector bundle member');
+   let group=bundles.get(b.sha256);
+   if(!group){group={spec:b,ranges:[]};bundles.set(b.sha256,group);}
+   else if(JSON.stringify(group.spec)!==JSON.stringify(b))fail('conflicting vector bundle');
+   group.ranges.push([o,o+a.compressedBytes]);
+  }else if(a.bundleOffset!==undefined)fail('orphan vector bundle offset');
+ }
+
  for(const t of index.chunks){
   const {x,y,count,asset:a}=t;
-  if(![x,y,count].every(Number.isSafeInteger)||x<0||y<0||y>=VECTOR_ROOT_ROWS||count<1||count>8||x+count>VECTOR_ROOT_COLS||!hex(a?.sha256)||!hex(a.decodedSha256)||a.encoding!=='gzip'||a.url!=='assets/data/analytic-source/vector-'+a.sha256+'.bin.gz'||![a.compressedBytes,a.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0)||a.decodedBytes>64*1024*1024)fail('chunk descriptor');
-  if(assets.has(a.sha256)&&JSON.stringify(assets.get(a.sha256))!==JSON.stringify(a))fail('conflicting chunk digest');assets.set(a.sha256,a);
-  if(t.coarseAsset){const b=t.coarseAsset;if(t.coarseTolerance!==.025||!hex(b.sha256)||!hex(b.decodedSha256)||b.encoding!=='gzip'||b.url!=='assets/data/analytic-source/vector-'+b.sha256+'.bin.gz'||![b.compressedBytes,b.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0)||b.decodedBytes>64*1024*1024)fail('coarse vector descriptor');}
+  if(![x,y,count].every(Number.isSafeInteger)||x<0||y<0||y>=VECTOR_ROOT_ROWS||count<1||count>8||x+count>VECTOR_ROOT_COLS)fail('chunk descriptor');
+  receipt(a);
+  if(t.coarseAsset){if(t.coarseTolerance!==.025)fail('coarse vector descriptor');receipt(t.coarseAsset);}
 
   for(let j=0;j<count;j++){const k=key(x+j,y);if(coverage.has(k))fail('overlapping geographic roots');coverage.add(k);}
  }
  if(coverage.size!==VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS)fail('incomplete world vector roots');
+ for(const {spec,ranges}of bundles.values()){
+  let end=0;for(const [from,to]of ranges.sort((a,b)=>a[0]-b[0])){if(from!==end)fail('vector bundle gap or overlap');end=to;}
+  if(end!==spec.compressedBytes)fail('incomplete vector bundle coverage');
+ }
  return index;
 }
 export function vectorWorldDisplayChunks(index,c,padding=8){
  const pixelsPerDegree=c.camera.frame.focal/c.camera.frame.distance*Math.PI/180;
  return planVectorWorldChunks(index.chunks,c,padding).map(t=>pixelsPerDegree*t.coarseTolerance<=.25&&t.coarseAsset?{...t,asset:t.coarseAsset,lod:'coarse'}:{...t,lod:'exact'});
 }
-export function createVectorWorldLoader({load,cacheBytes=32*1024*1024,planBytes=48*1024*1024,concurrent=8}){
+// Network admission for immutable compressed transport groups is separate
+// from native vector decode. Only groups intersecting a requested view enter
+// this bounded cache, and revisits reuse them without new network transfers.
+export function createVectorBundleLoader({load,cacheBytes=16*1024*1024,concurrent=6}){
+ const rows=new Map(),flights=new Map();let generation=0;
+ function get(spec){
+  const id=spec.sha256,old=touchLruEntry(rows,id);if(old)return Promise.resolve(old);
+  if(flights.has(id))return flights.get(id);
+  const g=generation;
+  const job=Promise.resolve(load(spec)).then(bytes=>{
+   if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==spec.compressedBytes)fail('invalid vector bundle bytes');
+   if(g===generation&&bytes.byteLength<=cacheBytes){setLruEntry(rows,id,bytes);trimLruEntries(rows,null,cacheBytes,b=>b.byteLength);}
+   return bytes;
+  });
+  flights.set(id,job);job.finally(()=>{if(flights.get(id)===job)flights.delete(id);}).catch(()=>{});return job;
+ }
+ async function prepare(assets,signal){
+  const specs=[...new Map(assets.filter(a=>a.bundle).map(a=>[a.bundle.sha256,a.bundle])).values()];
+  // Never prefetch more than the resident compressed window.
+  if(specs.reduce((n,s)=>n+s.compressedBytes,0)>cacheBytes)return;
+  let i=0;await Promise.all(Array.from({length:Math.min(concurrent,specs.length)},async()=>{
+   for(;;){signal?.throwIfAborted();const j=i++;if(j>=specs.length)return;await get(specs[j]);}
+  }));
+ }
+ async function read(asset){
+  const bytes=await get(asset.bundle);return bytes.slice(asset.bundleOffset,asset.bundleOffset+asset.compressedBytes);
+ }
+ return Object.freeze({prepare,read,clear(){generation++;rows.clear();flights.clear();}});
+}
+export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*1024*1024,planBytes=48*1024*1024,concurrent=8}){
  const chunks=new Map(),flights=new Map(),plans=new Map();let closed=false;
  const bytesOf=value=>value.rows.byteLength+(value.rootPointers?.byteLength??0);
  function get(t){
@@ -59,6 +106,8 @@ export function createVectorWorldLoader({load,cacheBytes=32*1024*1024,planBytes=
   const hashes=needed.map(t=>t.asset.sha256),k=JSON.stringify(hashes);
   for(const [priorKey,prior]of plans)if(prior.index===index&&prior.covers(c)){touchLruEntry(plans,priorKey);return prior;}
   const previous=touchLruEntry(plans,k);if(previous&&previous.index===index)return previous;
+  if(prepareBundles)await prepareBundles(needed.filter(t=>!chunks.has(t.asset.sha256)&&!flights.has(t.asset.sha256)).map(t=>t.asset),signal);
+  signal?.throwIfAborted();
   const promiseRows=Array(needed.length);let cursor=0;
   await Promise.all(Array.from({length:Math.min(Math.max(1,concurrent),needed.length)},async()=>{
    for(;;){signal?.throwIfAborted();const i=cursor++;if(i>=needed.length)return;promiseRows[i]=await get(needed[i]);}

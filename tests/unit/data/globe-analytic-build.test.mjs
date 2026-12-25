@@ -82,3 +82,28 @@ test('preferred archive reuse stays exact across months in the same source inter
  const read=createStreamingAnalyticBandReader(em,earlier.spec.manifestSha256,s=>earlier.assets.get(analyticChunkBase+s+'.gz'),{expectedSourceDigest:earlier.spec.sourceDigest});
  assert.deepEqual(read(-1,1).ownerHistories.get(11)[0].ids,['A']);
 });
+
+test('world vector coarse bundles store each compressed chunk once and preserve exact bytes',async()=>{
+ const {bundleVectorCoarseChunks,packageVectorWorldTransport}=await import('../../../scripts/lib/globe-analytic-vector-transport.mjs');
+ const {gzipSync}=await import('node:zlib');
+ const data=new Map(),assets=new Map();
+ const asset=value=>{const raw=Buffer.from(value),b=gzipSync(raw),sha256=hash(b),url='assets/data/analytic-source/vector-'+sha256+'.bin.gz';data.set(sha256,b);return {url,sha256,encoding:'gzip',compressedBytes:b.length,decodedBytes:raw.length,decodedSha256:hash(raw)};};
+ const fine=asset('exact one'),a=asset('coarse one'),b=asset('shared exact and coarse');
+ const rows=[{x:0,y:0,asset:fine,coarseAsset:a},{x:8,y:0,asset:b,coarseAsset:b}];
+ const out=bundleVectorCoarseChunks(rows,data,(p,bytes)=>assets.set(p,bytes));
+ assert.equal(out[0].asset.bundle,undefined);
+ assert.equal(out[0].coarseAsset.bundle.sha256,out[1].asset.bundle.sha256);
+ assert.deepEqual(out[1].asset,out[1].coarseAsset);
+ assert.equal(assets.size,1);
+ for(const row of out) {
+  const c=row.coarseAsset,packed=assets.get(c.bundle.url).subarray(c.bundleOffset,c.bundleOffset+c.compressedBytes);
+  assert.deepEqual(packed,data.get(c.sha256));
+ }
+ const oldRaw=Buffer.from(JSON.stringify({chunks:rows,day:'2026-12-25'})),oldPacked=gzipSync(oldRaw),oldSha=hash(oldPacked);
+ const oldIndex={url:'assets/data/analytic-source/vector-index-'+oldSha+'.json.gz',sha256:oldSha,decodedSha256:hash(oldRaw),encoding:'gzip',decodedBytes:oldRaw.length,compressedBytes:oldPacked.length};
+ const stage=new Map([[oldIndex.url,oldPacked],...[fine,a,b].map(spec=>[spec.url,data.get(spec.sha256)])]);
+ const packaged=packageVectorWorldTransport({index:oldIndex},{read:p=>stage.get(p),emit:(p,bytes)=>stage.set(p,bytes),remove:p=>stage.delete(p)});
+ assert.equal(stage.size,3);assert.equal(stage.has(fine.url),true);assert.equal(stage.has(a.url),false);assert.equal(stage.has(b.url),false);assert.equal(stage.has(oldIndex.url),false);
+ const {gunzipSync}=await import('node:zlib'),after=JSON.parse(gunzipSync(stage.get(packaged.index.url)));
+ assert.deepEqual(after.chunks,out);
+});

@@ -213,3 +213,22 @@ test('more than twelve name changes share the property-only classification',asyn
  assert.equal(store.presentationChange(before,rows),null);
  store.dispose();
 });
+
+test('unacknowledged atomic document load retires the Worker before an explicit reload',async()=>{
+ const workers=[];let transitions=0;
+ const client=createCoreDocumentClient({documentOperationTimeoutMs:20,onTransition:()=>transitions++,
+  createWorker:()=>{
+   const worker={messages:[],postMessage(message){this.messages.push(message)},terminate(){this.terminated=true}};
+   workers.push(worker);return worker;
+  }});
+ try{
+  const stalled=client.load('{}').then(()=>null,error=>error);
+  const failure=await Promise.race([stalled,new Promise(resolve=>setTimeout(()=>resolve('still loading'),250))]);
+  assert.equal(failure?.code,'PL-WORKER-RPC-TIMEOUT');assert.equal(failure.outcomeUnknown,true);
+  assert.equal(workers[0].terminated,true);assert.equal(client.state(),null);assert.equal(transitions,0);
+  const explicit=client.load('{}');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(workers.length,2);const request=workers[1].messages[0];
+  workers[1].onmessage({data:{...request,type:'result',ok:true,result:{state:{epoch:1}}}});
+  await explicit;assert.equal(client.state().epoch,1);assert.equal(transitions,1);
+ }finally{client.dispose();}
+});

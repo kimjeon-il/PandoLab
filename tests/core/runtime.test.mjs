@@ -339,6 +339,41 @@ test('Core loader rejects stale compiled source identity despite valid paired by
   assert.equal(fixture.factories(),1);
 });
 
+test('verified Core import that never completes rejects and revokes the Blob', async()=>{
+  const fixture=await wasmFixture();let revoked=0;
+  const result=await Promise.race([
+    loadVerifiedCore({...fixture.options,phaseTimeoutMs:20,importModule:()=>new Promise(()=>{}),
+      revokeModuleUrl:()=>{revoked++;}}).then(()=>null,error=>error),
+    new Promise(resolve=>setTimeout(()=>resolve('still loading'),250)),
+  ]);
+  assert.equal(result?.code,'PL-CORE-WASM-IMPORT-TIMEOUT');
+  assert.equal(revoked,1);assert.equal(fixture.factories(),0);
+});
+test('verified Core factory that never completes rejects and revokes the Blob', async()=>{
+  const fixture=await wasmFixture();let revoked=0;
+  const result=await Promise.race([
+    loadVerifiedCore({...fixture.options,phaseTimeoutMs:20,importModule:async()=>({default:()=>new Promise(()=>{})}),
+      revokeModuleUrl:()=>{revoked++;}}).then(()=>null,error=>error),
+    new Promise(resolve=>setTimeout(()=>resolve('still loading'),250)),
+  ]);
+  assert.equal(result?.code,'PL-CORE-WASM-INIT-TIMEOUT');
+  assert.equal(revoked,1);
+});
+test('map presentation without any accepted frame ends its wait and releases the waiter', async()=>{
+  const session=createMapPresentationSession({getGeneration:()=>3,getContextRevision:()=>8,
+    isDisposed:()=>false,getReadiness:()=>({mapReady:false}),invalidateFrame:()=>{},
+    isProjectBlocked:()=>false,isRecoveryFrameAdmissible:()=>true,waitForCanonicalFrame:async()=>true,
+    presentationTimeoutMs:20});
+  try {
+    const result=await Promise.race([
+      session.waitForMapPresentation(3).then(()=>null,error=>error),
+      new Promise(resolve=>setTimeout(()=>resolve('still loading'),250)),
+    ]);
+    assert.equal(result?.code,'PL-MAP-PRESENTATION-TIMEOUT');
+    assert.equal(session.pendingMapWaiterCount,0);
+  }finally {session.dispose();}
+});
+
 test('mesh decoder rejects corrupt range metadata from an otherwise valid packed mesh',()=>{
   const mesh={positions:new Int32Array([0,0,1,0,0,1]),countryIndices:new Uint16Array([0,0,0]),
     triangleIndices:new Uint32Array([0,1,2]),lineIndices:new Uint32Array([0,1]),

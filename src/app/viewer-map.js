@@ -45,7 +45,7 @@ function createViewerMapPreparationPresenter(onStatus) {
   };
 }
 /** Map presentation adapter for the Web Viewer. */
-export function createViewerMap({ runtimeContext, owners, projectDomain, documentSession, getPreferences, onError, refreshSearch, onStatus, diagnostics, getInteractionStyle, onMapPreparationStatus = null, initialCamera, onWorldFitChange, onSettledCamera }) {
+export function createViewerMap({ runtimeContext,startupAssets=null, owners, projectDomain, documentSession, getPreferences, onError, refreshSearch, onStatus, diagnostics, getInteractionStyle, onMapPreparationStatus = null, initialCamera, onWorldFitChange, onSettledCamera }) {
   const meta = runtimeContext.meta;
   const d3 = globalThis.d3;
   if (!d3) throw new Error('지도 투영 라이브러리를 불러오지 못했습니다.');
@@ -166,12 +166,12 @@ export function createViewerMap({ runtimeContext, owners, projectDomain, documen
     },
   });
   connectOwner('objectCatalog');
-  const projectSourceRuntime = createProjectSourceRuntime({buildMeta: meta, projectDomain, baseDataset: BASE_DATASET});
+  const projectSourceRuntime = createProjectSourceRuntime({buildMeta: meta,startupAssets, projectDomain, baseDataset: BASE_DATASET});
   const releaseGeometryLoader = documentSession.documentClient.setGeometryLoader(projectSourceRuntime.loadGeometryResources);
   connectOwner('hydroSettings');
   connectOwner('physicalResources');
   const analyticDataRoot=new URL('../../',runtimeContext.assetBaseUrl);
-  const analyticSource=meta.globeAnalytic?createAnalyticViewerSource({meta,state,projectDomain,documentModel:documentSession.documentModel,runtimeAssetUrl,dataAssetUrl:path=>new URL(path,analyticDataRoot),
+  const analyticSource=meta.globeAnalytic?createAnalyticViewerSource({meta,state,startupAssets,projectDomain,documentModel:documentSession.documentModel,runtimeAssetUrl,dataAssetUrl:path=>new URL(path,analyticDataRoot),
     physicalResources,physicalServices:ports.physicalServices,hydroModel:ports.hydroModel,objectRefVisible:objectQuery.objectRefVisible}):null;
   renderer = (analyticSource?createAnalyticViewerRenderer:createThreeViewerRenderer)({
     projectState: ports.projectState, layerPresentation: ports.layerPresentation,

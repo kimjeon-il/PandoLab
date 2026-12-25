@@ -1,6 +1,6 @@
 import {mergeVectorWorldPacks,assembleAdaptiveVectorPacks} from './analytic-vector-world.js';
 import {readAnalyticRenderCatalog} from './analytic-render-catalog.js';
-import {createVectorWorldLoader,validateVectorWorldIndex,planHistoricVectorRoots} from './analytic-vector-world-loader.js';
+import {createVectorWorldLoader,createVectorBundleLoader,validateVectorWorldIndex,planHistoricVectorRoots} from './analytic-vector-world-loader.js';
 import {decodeDetailIndex,planMixedDetailTiles,mergeMixedDetailPalette,packMixedDetailTiles} from './analytic-detail-atlas.js';
 import {createAnalyticDetailPackCache,createAnalyticDetailPlanCache} from './analytic-detail-pack-cache.js';
 import {renderCacheBudget} from './render-cache-budget.js';
@@ -25,7 +25,7 @@ const hex=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const key=(id,r)=>JSON.stringify([id,r?.id,r?.version]);
 const dayOK=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d);
 const rgba=color=>{if(typeof color!=='string'||!/^#[0-9a-f]{6}$/i.test(color))fail('unadmitted water color');return[parseInt(color.slice(1,3),16),parseInt(color.slice(3,5),16),parseInt(color.slice(5,7),16),255]};
-export function createAnalyticViewerSource({meta,state,projectDomain,documentModel,runtimeAssetUrl,dataAssetUrl=runtimeAssetUrl,physicalResources,physicalServices,hydroModel,objectRefVisible,readGeneration=()=>projectDomain.getGeneration(),makeRpc,loadJson}){
+export function createAnalyticViewerSource({meta,state,startupAssets=null,projectDomain,documentModel,runtimeAssetUrl,dataAssetUrl=runtimeAssetUrl,physicalResources,physicalServices,hydroModel,objectRefVisible,readGeneration=()=>projectDomain.getGeneration(),makeRpc,loadJson}){
  const spec=meta.globeAnalytic;if(spec?.schemaVersion!==1||!hex(spec.sourceDigest)||!hex(spec.manifestSha256)||spec.manifest?.sha256!==spec.manifestSha256||spec.nativeManifest?.sha256!==spec.sourceDigest||!spec.physical||spec.physical.manifestSha256!==spec.physical.manifest?.sha256)fail('missing hash-pinned source manifests');
  const receipt=mapProjectCatalogSpec(meta,'territorial');if(receipt.sha256!==spec.territorialCatalogSha256)fail('territorial catalog pin mismatch');
  if(mapProjectCatalogSpec(meta,'physicalLand').sha256!==spec.physicalCatalogSha256||mapProjectCatalogSpec(meta,'lakes').sha256!==spec.hydroCatalogSha256)fail('physical source catalog pin mismatch');
@@ -34,14 +34,23 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
  const reserveDeferredWrite=bytes=>{const size=bytes*2;if(pendingPersistenceBytes+size>cacheBudget.persistenceBytes)return null;pendingPersistenceBytes+=size;let released=false;return()=>{if(!released){released=true;pendingPersistenceBytes-=size;}};};
  const store=createStoredAssetLoader({dataRevision:meta.dataRevision,cachePolicy:'immutable',deferCacheWrite:true,reserveDeferredWrite,resolveUrl:s=>dataAssetUrl(s.url).href});
  const json=loadJson??(async(s,signal)=>{if(!hex(s?.sha256)||![s.compressedBytes,s.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0))fail('invalid immutable asset receipt');
+  const warmed=await startupAssets?.take(s);
+  signal?.throwIfAborted();
+  if(warmed)return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(warmed));
   return (await store.loadAsset(s,'background',s.sha256,'지도 원본 자료',buffer=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buffer)),signal)).value;});
  const rpc=makeRpc??(()=>createWorkerRpcClient({createWorker:()=>new Worker(runtimeAssetUrl('workers/globe-analytic-viewport-worker.js'),{type:'module'}),getProjectRevision:readGeneration,defaultTimeoutMs:120000}));
  const refs=[],labelsBySlot=[],hydroSlots=new Map(),slotById=new Map(),rawToRuntime=new Map(),runtimeToRaw=new Map();
  let loaded=null,rawIndex,viewIndex,viewRead,archive,physical,labels,certifiedBytes,newest=null,disposed=false;
  const atlasSpec=spec.displayAtlas,vectorSpec=spec.vectorWorld;let atlasPromise=null,vectorIndexPromise=null;
  if(vectorSpec&&(!hex(vectorSpec.index?.sha256)||vectorSpec.sourceDigest!==spec.sourceDigest||vectorSpec.archiveSha256!==spec.manifestSha256||vectorSpec.physicalSha256!==spec.physical.manifestSha256||!atlasSupportsDay(vectorSpec,vectorSpec.day)||vectorSpec.index.encoding!=='gzip'||vectorSpec.index.url!=='assets/data/analytic-source/vector-index-'+vectorSpec.index.sha256+'.json.gz'))fail('invalid vector world receipt');
- const vectorPacks=createAnalyticDetailPackCache({decodedBudget:0,storedBudget:Math.min(24*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.1)),load:a=>store.loadAsset(a,'background',a.sha256,'지도 벡터 자료',v=>new Uint8Array(v)),decode:async(a,b)=>(await store.decodeStoredAsset(b,a,'background',a.sha256,'지도 벡터 자료',v=>new Uint8Array(v))).value});
- const vectorLoader=createVectorWorldLoader({load:a=>vectorPacks.get(a),cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.18),planBytes:Math.floor(cacheBudget.totalRenderBytes*.24),concurrent:cacheBudget.concurrentLoads});
+ const vectorBundles=createVectorBundleLoader({cacheBytes:Math.min(16*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.12)),concurrent:Math.max(6,cacheBudget.concurrentLoads),load:async a=>(await store.loadAsset(a,'background',a.sha256,'지도 벡터 묶음',v=>v)).value});
+ const decodeVector=async(a,b)=>(await store.decodeStoredAsset(b,a,'background',a.sha256,'지도 벡터 자료',v=>new Uint8Array(v))).value;
+ const vectorPacks=createAnalyticDetailPackCache({decodedBudget:0,storedBudget:Math.min(24*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.1)),load:async a=>{
+  if(!a.bundle)return store.loadAsset(a,'background',a.sha256,'지도 벡터 자료',v=>new Uint8Array(v));
+  const packed=await vectorBundles.read(a);
+  return {value:await decodeVector(a,packed),storedBuffer:packed,cacheStored:false};
+ },decode:decodeVector});
+ const vectorLoader=createVectorWorldLoader({load:a=>vectorPacks.get(a),prepareBundles:vectorBundles.prepare,cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.18),planBytes:Math.floor(cacheBudget.totalRenderBytes*.24),concurrent:cacheBudget.concurrentLoads});
  function prepareVectorIndex(){if(!vectorSpec)return Promise.resolve(null);if(!vectorIndexPromise){const job=json(vectorSpec.index).then(v=>validateVectorWorldIndex(v,vectorSpec));vectorIndexPromise=job;job.catch(()=>{if(vectorIndexPromise===job)vectorIndexPromise=null;});}return vectorIndexPromise;}
 
  if(atlasSpec&&(!hex(atlasSpec.asset?.sha256)||atlasSpec.sourceDigest!==spec.sourceDigest||atlasSpec.archiveSha256!==spec.manifestSha256||atlasSpec.physicalSha256!==spec.physical.manifestSha256||!atlasSupportsDay(atlasSpec,atlasSpec.day)||atlasSpec.asset.url!=='assets/data/analytic-source/display-atlas-'+atlasSpec.asset.sha256+'.bin.gz'||atlasSpec.asset.encoding!=='gzip'||atlasSpec.asset.decodedBytes>24*1024*1024))fail('invalid display atlas receipt');
@@ -184,5 +193,5 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
   if(visible.length&&!await physicalResources.admitHydroFeatures(visible,{isCurrent}))fail('hydro selection admission failed');
   if(!isCurrent())throw new DOMException('Hydro pick superseded','AbortError');return visible.map(row=>normalizeObjectRef({domain:'hydro',type:row.properties.category,id:row.properties.pandolab_id??row.id}));
  }
- return Object.freeze({refs,labelsBySlot,hydroSlots,initialize,prepareDated,preparePhysicalContext,admitCountry,openTerritory,prepareAtlas,prepareDetailAtlas,preparePhysical:physicalClient.preparePhysical,prepareStrokes:createAnalyticSourceStrokeProvider(),acceptPhysical:physicalClient.acceptPhysical,waterPaint,admitHydro,refForId:id=>refs[slotById.get(id)]??null,detailCacheStats:()=>({...detailPacks.stats(),plans:detailPlans.stats()}),resetProject(){newest=null;detailPlans.clear();detailMerged.clear()},dispose(){disposed=true;physicalClient.dispose();newest=null;detailPlans.clear();detailPacks.clear();vectorPacks.clear();vectorLoader.clear();historicalChunks.clear();historicalPlans.clear();historicalBytes=0;detailIndexes.clear();detailMerged.clear();}});
+ return Object.freeze({refs,labelsBySlot,hydroSlots,initialize,prepareDated,preparePhysicalContext,admitCountry,openTerritory,prepareAtlas,prepareDetailAtlas,preparePhysical:physicalClient.preparePhysical,prepareStrokes:createAnalyticSourceStrokeProvider(),acceptPhysical:physicalClient.acceptPhysical,waterPaint,admitHydro,refForId:id=>refs[slotById.get(id)]??null,detailCacheStats:()=>({...detailPacks.stats(),plans:detailPlans.stats()}),resetProject(){newest=null;detailPlans.clear();detailMerged.clear()},dispose(){disposed=true;physicalClient.dispose();newest=null;detailPlans.clear();detailPacks.clear();vectorPacks.clear();vectorBundles.clear();vectorLoader.clear();historicalChunks.clear();historicalPlans.clear();historicalBytes=0;detailIndexes.clear();detailMerged.clear();}});
 }

@@ -57,8 +57,14 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
  if(a.vectorWorld){const d=a.vectorWorld;if(d.sourceDigest!==a.sourceDigest||d.archiveSha256!==a.manifestSha256||d.physicalSha256!==p.manifestSha256||!same(d.range,displayAtlasDateRange(manifest,physical,d.day)))fail('vector world identity mismatch');
   const raw=gunzipSync(check(d.index,base+'vector-index-'+d.index.sha256+'.json.gz',{read:true}),{maxOutputLength:d.index.decodedBytes});
   if(raw.length!==d.index.decodedBytes||sha(raw)!==d.index.decodedSha256)fail('vector index digest mismatch');
-  const index=validateVectorWorldIndex(JSON.parse(raw),d);for(const row of index.chunks){
-   for(const s of [row.asset,row.coarseAsset].filter(Boolean)){const b=gunzipSync(check(s,base+'vector-'+s.sha256+'.bin.gz',{read:true}),{maxOutputLength:s.decodedBytes});
+  const index=validateVectorWorldIndex(JSON.parse(raw),d),bundles=new Map();for(const row of index.chunks){
+   for(const s of [row.asset,row.coarseAsset].filter(Boolean)){
+   let packed;if(s.bundle){let bundle=bundles.get(s.bundle.sha256);
+    if(!bundle){bundle=check(s.bundle,s.bundle.url,{identity:true,read:true});bundles.set(s.bundle.sha256,bundle);}
+    packed=bundle.subarray(s.bundleOffset,s.bundleOffset+s.compressedBytes);
+    if(packed.length!==s.compressedBytes||sha(packed)!==s.sha256)fail('vector bundle member digest mismatch');
+   }else packed=check(s,base+'vector-'+s.sha256+'.bin.gz',{read:true});
+   const b=gunzipSync(packed,{maxOutputLength:s.decodedBytes});
    if(b.length!==s.decodedBytes||sha(b)!==s.decodedSha256)fail('vector chunk digest mismatch');
    const c=decodeVectorWorldChunk(b);if(!same(c.addresses,Array.from({length:row.count},(_,i)=>({depth:-4,x:row.x+i,y:row.y}))))fail('vector chunk coverage mismatch');mergeVectorWorldChunks([c]);}
   }

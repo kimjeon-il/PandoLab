@@ -86,3 +86,24 @@ test('production vector band emits exact and coarse content-addressed assets wit
  const chunks=result.files.filter((_,i)=>i%2===0).map(([,bytes])=>decodeVectorWorldChunk(gunzipSync(bytes)));
  const world=mergeVectorWorldChunks(chunks);assert.equal(queryVectorWorld(world,1,0).territory.face,10);
 });
+
+test('visible vector bundle transport reads one group for multiple members and retains it on return',async()=>{
+ const {createVectorBundleLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ let downloads=0;
+ const bundle={sha256:'a'.repeat(64),compressedBytes:6};
+ const a={bundle,bundleOffset:0,compressedBytes:2},b={bundle,bundleOffset:2,compressedBytes:4};
+ const loader=createVectorBundleLoader({cacheBytes:10,concurrent:2,load:async()=>{downloads++;return new Uint8Array([1,2,3,4,5,6]).buffer;}});
+ await loader.prepare([a,b]);
+ const results=await Promise.all([loader.read(a),loader.read(b)]);
+ assert.deepEqual([...new Uint8Array(results[0])],[1,2]);
+ assert.deepEqual([...new Uint8Array(results[1])],[3,4,5,6]);
+ assert.equal(downloads,1);
+ await loader.prepare([a]);await loader.read(a);assert.equal(downloads,1);
+ loader.clear();
+});
+
+test('members whose compressed bytes belong to a bundle do not duplicate the stored cache',async()=>{
+ const {createAnalyticDetailPackCache}=await import('../../../src/rendering/analytic-detail-pack-cache.js');
+ const cache=createAnalyticDetailPackCache({decodedBudget:8,storedBudget:4,load:async()=>({value:new Uint8Array(8),storedBuffer:new Uint8Array(2).buffer,cacheStored:false}),decode:async()=>new Uint8Array(8)});
+ await cache.get({sha256:"8".repeat(64),compressedBytes:2,decodedBytes:8});assert.equal(cache.stats().storedBytes,0);assert.equal(cache.stats().decodedBytes,8);
+});

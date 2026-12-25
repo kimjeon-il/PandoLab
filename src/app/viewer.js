@@ -1,9 +1,9 @@
 import { openPublishedMap } from '../data/external-runtime-data.js';
 import { presentViewerLoadStatus } from './viewer-load-status.js';
-import { createStoredAssetLoader } from '../data/stored-asset-loader.js';
+import { createStoredAssetLoader,createStartupAssetPool } from '../data/stored-asset-loader.js';
 import { resolveGlobeCatalogPacks } from '../rendering/globe-catalog-packs.js';
 import { loadVerifiedCore } from '../runtime/core-wasm-loader.js';
-import { isRecoverableLoadError } from '../runtime/reliability-core.js';
+import { isRecoverableLoadError, waitForStartupPhase } from '../runtime/reliability-core.js';
 
 import { installRuntimePerformanceMetrics } from '../runtime/runtime-performance-metrics.js';
 installRuntimePerformanceMetrics();
@@ -48,6 +48,7 @@ async function warmCatalog(meta, signal) {
 }
 function start() {
   if (pending || handedOff || controller.signal.aborted) return pending;
+  let startupAssets=null;
   retryPending = false;
   status.dataset.ready = 'false';
   presentViewerLoadStatus(status, '지도 불러오는 중…', {loading:true});
@@ -58,7 +59,17 @@ function start() {
     const opening = openPublishedMap(globalThis.PANDOLAB_BUILD_META,{signal:controller.signal,allowFallback:true});
     const [meta, core] = await Promise.all([
       opening.then(map => {
-        if (!coreReady) warmCatalog(map,controller.signal).catch(error => {
+        globalThis.PANDOLAB_BUILD_META=map;
+        const id=new URL(location.href).searchParams.get('project'),a=map.globeAnalytic;
+        if(a&&(!id||id===map.mapProject.projectId)){
+          const loader=createStoredAssetLoader({dataRevision:map.dataRevision,cachePolicy:'immutable',deferCacheWrite:true,
+            resolveUrl:row=>new URL(row.url,document.baseURI).href});
+          startupAssets=createStartupAssetPool(loader,{signal:controller.signal});
+          // These are the exact first-view dependencies, not visible tiles or
+          // retained old mesh files. Their verified bytes cross the handoff.
+          void startupAssets.warm([...(a.coreRead?.parts??[]),a.renderCatalog,a.manifest,a.physical?.manifest,
+            a.countryLabels,a.vectorWorld?.index]);
+        }else if (!coreReady) warmCatalog(map,controller.signal).catch(error => {
           if (!controller.signal.aborted) console.debug('Startup catalog prefetch deferred to renderer',error);
         });
         return map;
@@ -73,13 +84,15 @@ function start() {
     }
     mark('COMPOSE · 지도 프로그램 불러오기');
     importing = true;
-    const { composeViewer } = await import("./viewer-composition.js");
+    const { composeViewer } = await waitForStartupPhase(()=>import("./viewer-composition.js"),{
+      signal:controller.signal,code:'PL-VIEWER-COMPOSE-TIMEOUT',message:'지도 프로그램 응답 시간 초과'});
     controller.signal.throwIfAborted();
     importing = false;
     handedOff = true;
     detach();
-    await composeViewer({ meta });
+    await composeViewer({ meta,startupAssets });
   }).catch (error => {
+    startupAssets?.clear();
     if (controller.signal.aborted) return;
     console.error('[PL-VIEWER-START]', error);globalThis.__PANDOLAB_STARTUP_TRACE__?.error(error);
     const importTransportError = importing && error?.name === 'TypeError'

@@ -168,6 +168,24 @@ export function createForegroundDeadline(callback, milliseconds, environment = g
   } });
 }
 
+// Browser module imports and engine factories are not fetchWithRetry calls.
+// Give each mandatory startup phase its own foreground-only deadline and
+// retire the consumer on cancellation. An unresponsive dependency cannot
+// keep the initial spinner alive or publish its late result.
+export async function waitForStartupPhase(operation, {signal=null,timeoutMs=45000,
+  code='PL-STARTUP-TIMEOUT',message='지도 초기화 응답 시간 초과',environment=globalThis}={}) {
+  const controller=new AbortController();
+  const detach=forwardAbort(signal,controller);
+  const deadline=createForegroundDeadline(()=>controller.abort(
+    Object.assign(new Error(message),{code,name:'TimeoutError'})),timeoutMs,environment);
+  try {
+    return await waitForConsumer(Promise.resolve().then(()=>{
+      controller.signal.throwIfAborted();
+      return operation(controller.signal);
+    }),controller.signal);
+  }finally{deadline.dispose();detach();}
+}
+
 export async function fetchWithRetry(input, init = {}, {
   maxAttempts = 3,
   baseDelay = 400,

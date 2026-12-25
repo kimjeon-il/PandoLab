@@ -1,12 +1,13 @@
 import { waitForConsumer, acquireSharedRequest } from '../runtime/async-request.js';
-import { fetchWithRetry, isRetryableHttpStatus, withRetry, delayWithSignal } from '../runtime/reliability-core.js';
+import { fetchWithRetry, isRetryableHttpStatus, withRetry, delayWithSignal, waitForStartupPhase } from '../runtime/reliability-core.js';
 import { createExternalRuntimeDataFetch } from './external-runtime-data.js';
 import { createStoredAssetCache, hasImmutableAssetHash } from './stored-asset-cache.js';
 import { decodeStoredBuffer, validateAssetLength } from './asset-decompression.js';
 
 const assetFlightsByScope = new WeakMap();
+const processingTimedOut=error=>['PL-ASSET-VERIFY-TIMEOUT','PL-ASSET-DECODE-TIMEOUT'].includes(error?.code);
 // Shared stored-byte cache, integrity and decoding owner for packed world and catalog assets.
-export function createStoredAssetLoader({dataRevision, resolveUrl, report = () => {}, fetchFn = globalThis.fetch, cacheStorage = globalThis.caches, cachePolicy = 'revision', deferCacheWrite = false, reserveDeferredWrite = null, subtle = globalThis.crypto?.subtle,cacheTimeoutMs=1500}) {
+export function createStoredAssetLoader({dataRevision, resolveUrl, report = () => {}, fetchFn = globalThis.fetch, cacheStorage = globalThis.caches, cachePolicy = 'revision', deferCacheWrite = false, reserveDeferredWrite = null, subtle = globalThis.crypto?.subtle,cacheTimeoutMs=1500,processingTimeoutMs=60000}) {
  const flightScope = cacheStorage || fetchFn;
  if (!assetFlightsByScope.has(flightScope))assetFlightsByScope.set(flightScope, new Map());
  const storedFlights = assetFlightsByScope.get(flightScope);
@@ -61,12 +62,12 @@ function validateStoredSize(storedBuffer, spec, label) {
   if (expectedBytes > 0 && storedBuffer.byteLength !== expectedBytes) throw new Error(`${label} 저장 크기가 올바르지 않습니다.`);
 }
 
-async function validateStoredAsset(storedBuffer, spec, label) {
+async function validateStoredAsset(storedBuffer, spec, label, signal=null) {
   validateStoredSize(storedBuffer, spec, label);
   const expectedHash = String(spec.sha256 || '').toLowerCase();
   if (!expectedHash) return;
   if (!subtle) throw new Error(`${label} 무결성을 확인할 수 없습니다.`);
-  const digest = await subtle.digest('SHA-256', storedBuffer);
+  const digest = await waitForStartupPhase(()=>subtle.digest('SHA-256', storedBuffer),{signal,timeoutMs:processingTimeoutMs,code:'PL-ASSET-VERIFY-TIMEOUT',message:`${label} 무결성 검증 응답 시간 초과`});
   const actualHash = [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('');
   if (actualHash !== expectedHash) throw new Error(`${label} 무결성 검증에 실패했습니다.`);
 }
@@ -83,7 +84,7 @@ async function downloadStoredAsset({url,spec,phase,key,label,signal,attempt}) {
     },
   });
   signal?.throwIfAborted();
-  await validateStoredAsset(read.storedBuffer,spec,label);
+  await validateStoredAsset(read.storedBuffer,spec,label,signal);
   return {read,responseHeaders};
 }
 
@@ -104,12 +105,12 @@ async function readImmutableCache(cache,spec,url,phase,key,label,signal) {
   try {
     signal.throwIfAborted();
     const read=await optionalCache(cache,()=>consumeStoredResponse(match.response,spec,phase,key,label,'cache',undefined,signal));if(!read)return null;
-    await validateStoredAsset(read.storedBuffer,spec,label);
+    await validateStoredAsset(read.storedBuffer,spec,label,signal);
     signal.throwIfAborted();
     touchStoredContent(cache,match.key,match.response.headers);
     return read;
   } catch (error) {
-    if (signal.aborted || error?.name==='AbortError') throw error;
+    if (signal.aborted || error?.name==='AbortError' || processingTimedOut(error)) throw error;
     await deleteEntry(cache,match.key);
     report(phase,`${key}-cache-repair`,`${label}: 손상된 저장 데이터를 지웠습니다.`,1,1,true,{source:'cache',recovered:true});
     return null;
@@ -144,7 +145,7 @@ async function loadImmutable(spec,phase,key,label,validate,signal,representation
         return {read,attempt:current};
       },{
         signal:flight.controller.signal,maxAttempts:3,baseDelay:500,maxDelay:1000,jitter:0,
-        shouldRetry:error=>!Number.isFinite(error?.httpStatus)||isRetryableHttpStatus(error.httpStatus),
+        shouldRetry:error=>!processingTimedOut(error)&&(!Number.isFinite(error?.httpStatus)||isRetryableHttpStatus(error.httpStatus)),
         onRetry:({attempt:current})=>report(phase,`${key}-retry`,`${label} 준비를 다시 시도합니다. (${current+1}/3)`,1,1,false,{attempt:current}),
       });
       ({read,attempt}=await waitForConsumer(flight.network,signal));
@@ -154,7 +155,7 @@ async function loadImmutable(spec,phase,key,label,validate,signal,representation
     const decoding=(async()=>{
       // Raw buffers may be mutated or transferred by a consumer.
       const input=representation==='stored'||spec.encoding!=='gzip'?read.storedBuffer.slice(0):read.storedBuffer;
-      const decoded=representation==='decoded'?await decodeStoredBuffer(input,spec,phase,key,label,signal,report):
+      const decoded=representation==='decoded'?await decodeStoredBuffer(input,spec,phase,key,label,signal,report,processingTimeoutMs):
         {buffer:input,decodedBytes:input.byteLength,decompressMs:0};
       if (representation==='decoded') validateAssetLength(decoded,spec,label);
       return {...decoded,value:await validate(decoded.buffer,label)};
@@ -175,7 +176,7 @@ async function loadImmutable(spec,phase,key,label,validate,signal,representation
     return {...read,...decoded,get storedBuffer(){return read.storedBuffer.slice(0);},transferredBytes,
       cacheWriteMs,milliseconds:read.readMs+(cacheWriteMs??0)+decoded.decompressMs,cacheHit};
   } catch (error) {
-    if (!cachedOnly || signal?.aborted || error?.name==='AbortError') throw error;
+    if (!cachedOnly || signal?.aborted || error?.name==='AbortError' || processingTimedOut(error)) throw error;
     return null;
   } finally {release();}
 }
@@ -201,7 +202,7 @@ async function loadRepresentation(spec, phase, key, label, validate, signal, rep
   signal?.throwIfAborted();
   if (cachePolicy==='immutable' && hasImmutableAssetHash(spec.sha256))
     return loadImmutable(spec,phase,key,label,validate,signal,representation,cachedOnly);
-  const decode=buffer=>representation==='decoded' ? decodeStoredBuffer(buffer,spec,phase,key,label,signal,report):Promise.resolve({buffer,decodedBytes:buffer.byteLength,decompressMs:0});
+  const decode=buffer=>representation==='decoded' ? decodeStoredBuffer(buffer,spec,phase,key,label,signal,report,processingTimeoutMs):Promise.resolve({buffer,decodedBytes:buffer.byteLength,decompressMs:0});
   const url = resolveUrl(spec);
   const cache = await openDataCache(),cacheKey=storedKey(spec,url);
   if (cache) {
@@ -211,7 +212,7 @@ async function loadRepresentation(spec, phase, key, label, validate, signal, rep
       try {
         signal?.throwIfAborted();
         const read = await optionalCache(cache,()=>consumeStoredResponse(cached, spec, phase, key, label, 'cache', () => {}, signal));if(!read)throw Error('Optional cached read timed out');
-        await validateStoredAsset(read.storedBuffer, spec, label);
+        await validateStoredAsset(read.storedBuffer, spec, label,signal);
         const decoded = await decode(read.storedBuffer);
         const result = {
           ...read,
@@ -226,7 +227,7 @@ async function loadRepresentation(spec, phase, key, label, validate, signal, rep
         if(cachePolicy==='immutable')touchStoredContent(cache,match.key,match.response.headers);
         return { ...result, value, cacheHit: true };
       } catch (error) {
-        if (signal?.aborted || error?.name === 'AbortError') throw error;
+        if (signal?.aborted || error?.name === 'AbortError' || processingTimedOut(error)) throw error;
         await deleteEntry(cache,match.key);
         report(phase, `${key}-cache-repair`, `${label}: 손상된 저장 데이터를 지우고 다시 받습니다.`, 1, 1, true, { source: 'cache', recovered: true });
       }
@@ -281,7 +282,7 @@ async function loadRepresentation(spec, phase, key, label, validate, signal, rep
     } catch (error) {
       lease?.release();
       lastError = error;
-      if (signal?.aborted || error?.name === 'AbortError') throw error;
+      if (signal?.aborted || error?.name === 'AbortError' || processingTimedOut(error)) throw error;
       if (Number.isFinite(error?.httpStatus) && !isRetryableHttpStatus(error.httpStatus)) throw error;
       if (cache) await deleteEntry(cache,cacheKey);
       if (attempt < 3) {
@@ -303,11 +304,38 @@ const loadCachedAsset = (spec, phase, key, label, validate, signal = null) => lo
 const loadCachedStoredAsset = (spec, phase, key, label, validate, signal = null) => loadRepresentation(spec, phase, key, label, validate, signal,'stored', true);
 async function decodeStoredAsset(storedBuffer, spec, phase, key, label, validate, {persist = false} = {}) {
  await validateStoredAsset(storedBuffer, spec, label);
- const result = await decodeStoredBuffer(storedBuffer, spec, phase, key, label, null, report);
+ const result = await decodeStoredBuffer(storedBuffer, spec, phase, key, label, null, report,processingTimeoutMs);
  validateAssetLength(result, spec, label);
  const value = await validate(result.buffer, label);
  if (persist)await cacheStoredBuffer(await openDataCache(), storedKey(spec, resolveUrl(spec)), storedBuffer);
  return {...result, value};
 }
 return Object.freeze({storedCache, loadAsset, loadStoredAsset, loadCachedAsset, loadCachedStoredAsset, hasStoredAsset, decodeStoredAsset, validateStoredAsset});
+}
+
+// A small pinned startup handoff, not a second persistent cache. Speculative
+// decoded bytes survive until their first actual consumer even on browsers
+// without Cache Storage; each admitted value is transferred only once.
+export function createStartupAssetPool(loader,{maxDecodedBytes=24*1024*1024,signal=null}={}) {
+ const rows=new Map();let reserved=0;
+ const identity=s=>JSON.stringify([s.sha256,s.encoding,s.compressedBytes,s.decodedBytes]);
+ function warm(specs) {
+  const jobs=[];
+  for(const spec of specs) {
+   if(!spec||!hasImmutableAssetHash(spec.sha256)||![spec.compressedBytes,spec.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0))continue;
+   const key=identity(spec);
+   if(rows.has(key)||reserved+spec.decodedBytes>maxDecodedBytes)continue;
+   reserved+=spec.decodedBytes;
+   const job=loader.loadAsset(spec,'startup',spec.sha256,'지도 초기 자료',buffer=>buffer,signal)
+    .then(result=>result.value).catch(()=>null);
+   rows.set(key,{job,bytes:spec.decodedBytes});jobs.push(job);
+  }
+  return Promise.all(jobs);
+ }
+ function take(spec) {
+  const key=identity(spec),row=rows.get(key);
+  if(!row)return null;
+  rows.delete(key);reserved-=row.bytes;return row.job;
+ }
+ return Object.freeze({warm,take,clear(){rows.clear();reserved=0;}});
 }
