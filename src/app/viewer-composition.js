@@ -220,6 +220,12 @@ export async function composeViewer({ meta }) {
     },
     onMapPreparationStatus:initialPresentation.observe});
   map.renderer.setInitialMapLoading(true);
+  // Opt-in diagnostic only: compare producer and consumer viewport identities,
+  // saved camera and scheduling while the first paint remains uncommitted.
+  if(inspectParams.get('diagnose')==='1')globalThis.__PANDOLAB_STARTUP_TRACE__?.inspect(()=>{
+    const r=map.renderer.getRuntimeState(),s=map.renderingDomain.getStats(),h=get('map'),v=map.viewState.size,c=map.renderer.cameraSnapshot();
+    return {day:map.viewState.timelineCursor,zoom:c?.zoom,client:[h.clientWidth,h.clientHeight],frameSize:[v.width,v.height],dpr:map.renderer.getRenderPixelRatio(),generation:map.renderer.getProjectGeneration(),loaded:map.renderer.loaded,ready:r.mapReady,lost:r.webglContextLost,blocked:r.projectRenderBlocked,temporal:r.temporalPresentationPending,source:r.temporalSourceAdmitted,frames:s.lastFrameId,committed:s.visualFrameCommittedCount,invalidations:s.invalidations,last:s.lastReason};
+  });
   map.ready.then(syncResetView)
     .catch (error => report(error,'지도 보기 설정을 연결하지 못했습니다.','PL-WORKSPACE-WRITE-001'));
   disposables.push(map);

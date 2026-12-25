@@ -2088,3 +2088,31 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   await testInfo.attach('mobile-refined',{body:await page.screenshot(),contentType:'image/png'});
  }finally{await context.close();}
 });
+
+// A real returning mobile profile, unlike the deliberately storage-stalled cold test.
+// The saved near-threshold view used to require 20 MB of territory source before first paint.
+test('Analytic staged world startup and date navigation with saved mobile close-up',async({browser,baseURL},testInfo)=>{
+ test.skip(process.env.PANDOLAB_ANALYTIC_PREVIEW_SMOKE!=='1','Explicit staged preview required');test.setTimeout(300_000);
+ const context=await browser.newContext({baseURL,viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,timezoneId:'Asia/Seoul'});
+ try{
+  const page=await context.newPage(),requests=[],errors=[];
+  // Seed the real IndexedDB schema on this same origin without a second viewer initialization.
+  await page.route('**/seed-saved-view',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>seed</title>'}));
+  await page.goto('./seed-saved-view');
+  const meta=await page.evaluate(async()=>{const text=await fetch('./assets/js/build-meta.js').then(r=>r.text());const m=JSON.parse(text.slice(text.indexOf('Object.freeze(')+14,text.lastIndexOf(');')));return{projectId:m.mapProject.projectId};});
+  await page.evaluate(({projectId})=>new Promise((resolve,reject)=>{const open=indexedDB.open('pandolab-viewer',2);open.onupgradeneeded=()=>open.result.createObjectStore('views');open.onerror=()=>reject(open.error);open.onsuccess=()=>{const db=open.result,tx=db.transaction('views','readwrite');tx.objectStore('views').put({projection:'globe',center:[15,12],zoom:2.6,bearing:0,pitch:0,roll:0},'active-view:'+projectId+':camera');tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>reject(tx.error);};}),meta);
+  page.on('request',r=>requests.push(r.url()));page.on('pageerror',e=>errors.push(e.message));
+  const cdp=await context.newCDPSession(page);await cdp.send('Network.enable');await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:50,downloadThroughput:40_000_000/8,uploadThroughput:20_000_000/8,connectionType:'cellular4g'});await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});
+  const started=performance.now();await page.goto('./?debug=1&diagnose=1',{waitUntil:'domcontentloaded'});let first;
+  const state=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v?.rendererStats();return {initial:v?.initialMapPresented(),ready:s?.mapReady,atlas:s?.displayAtlas,error:s?.errorMessage,camera:document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoDrawCamera,source:globalThis.PANDOLAB_BUILD_META?.sourceCommit};});
+  await expect.poll(async()=>{first=await state();if(first.error||errors.length)throw Error(JSON.stringify({first,errors}));return !!(first.initial&&first.ready&&first.atlas);},{timeout:120000,message:'Saved close-up must first publish bounded atlas'}).toBe(true);
+  expect(first.camera.zoom).toBe(2.5);expect(first.camera.center).toEqual([15,12]);expect(first.source).toBe(process.env.GITHUB_SHA);
+  // No previous pose may be persisted as an intermediate approximation.
+  const saved=await page.evaluate(({projectId})=>new Promise((resolve,reject)=>{const open=indexedDB.open('pandolab-viewer',2);open.onsuccess=()=>{const db=open.result,tx=db.transaction('views','readonly'),req=tx.objectStore('views').get('active-view:'+projectId+':camera');tx.oncomplete=()=>{db.close();resolve(req.result);};tx.onerror=()=>reject(tx.error);};open.onerror=()=>reject(open.error);}),meta);
+  expect(saved.zoom).toBe(2.6);console.log('[analytic-mobile-saved] first',Math.round(performance.now()-started),JSON.stringify({first,territorialRequests:requests.filter(u=>u.includes('/analytic-source/chunks/')).length}));
+  await testInfo.attach('mobile-saved-first',{body:await page.screenshot(),contentType:'image/png'});
+  // The exact pose restoration is intentionally asynchronous; verify it on this actual staged source.
+  await expect.poll(async()=>{const r=await state();if(r.error||errors.length)throw Error(JSON.stringify({r,errors}));return r.ready&&r.camera?.zoom===2.6&&!r.atlas;},{timeout:220000,message:'Saved exact camera must restore after atlas'}).toBe(true);
+  console.log('[analytic-mobile-saved] restored',Math.round(performance.now()-started));await testInfo.attach('mobile-saved-exact',{body:await page.screenshot(),contentType:'image/png'});
+ }finally{await context.close();}
+});
