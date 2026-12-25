@@ -2281,6 +2281,16 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
   const page=await context.newPage(),errors=[],network=[],logs=[],results=[];
   const transfers=[];
   await page.addInitScript(installHistoricalRpcTimingProbe);
+  await page.addInitScript(()=>{
+   // Test-only timestamp recorder. Preserve the site's original trace and
+   // never display these internal phases in the public loading notice.
+   const rows=[];window.__pandoTemporalPhases=rows;let trace;
+   Object.defineProperty(window,'__PANDOLAB_STARTUP_TRACE__',{configurable:true,get:()=>trace,set:value=>{
+    trace=value;for(const name of ['mark','frame']){const original=value?.[name];if(typeof original!=='function')continue;
+     value[name]=function(label,...args){if(/COUNTRIES|territory open:|atlas check|atlas sample ready|GPU submit/.test(String(label)))rows.push({phase:String(label),at:performance.now()});return Reflect.apply(original,this,[label,...args]);};
+    }
+   }});
+  });
   if(paged)await page.addInitScript(()=>{globalThis.__PANDOLAB_DIRECT_PAGED_ROLES=true;});
   page.on('requestfinished',request=>{
     const pathname=new URL(request.url()).pathname;
@@ -2306,7 +2316,7 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
     return {initial:!!viewer?.initialMapPresented(),ready:s?.mapReady,analytic:s?.analytic,month:viewer?.documentState()?.timelineCursor,revision:s?.displayedRevision??0,
       pending:s?.temporalPresentationPending,failed:s?.temporalPresentationFailed,progress:s?.historicalProgress,error:s?.errorMessage,sourceError:err&&!err.hidden?err.textContent:null,
       busy:controls?.getAttribute('aria-busy')==='true',status:{text:status?.textContent,ready:status?.dataset.ready,hidden:status?.hidden},camera:window.__PANDOLAB_MAP_HOST__?.getViewState()?.camera,
-      paged:s?.surface?.gpuAtlas?.pagedVector,strokeFailures:s?.surface?.gpuAtlas?.strokeFailures,acceptedCamera:canvas?.__pandoDrawCamera,acceptedRaster:s?.acceptedRaster,visible:viewer?.visibleTerritorialCount(),asset:build?.sourceCommit,data:build?.dataCommit};
+      paged:s?.surface?.gpuAtlas?.pagedVector,strokeFailures:s?.surface?.gpuAtlas?.strokeFailures,cadence:s?.surface?.gpuCadence,performance:s?.performance?.phases,acceptedCamera:canvas?.__pandoDrawCamera,acceptedRaster:s?.acceptedRaster,visible:viewer?.visibleTerritorialCount(),asset:build?.sourceCommit,data:build?.dataCommit};
   });
   try{
     await page.goto('./?debug=1&diagnose=1',{waitUntil:'domcontentloaded'});
@@ -2328,9 +2338,9 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
     for(const {y,m} of targets){
       const previous=await status(),idx={errors:errors.length,network:network.length,logs:logs.length};
       const target=String(y)+'-'+String(m).padStart(2,'0'),unit=m===12?'year':'month';
-      const transferStart=transfers.length,workerStart=await page.evaluate(()=>globalThis.__pandoHistoricalRpcTimingRows.length);
+      const transferStart=transfers.length,workerStart=await page.evaluate(()=>globalThis.__pandoHistoricalRpcTimingRows.length),traceStart=await page.evaluate(()=>({at:performance.now(),index:window.__pandoTemporalPhases.length}));
       const begin=performance.now();
-      let finalState,problem,matched=false;
+      let finalState,problem,matched=false,requiredGpuFrame=null;
       try{
         // Dispatch the actual installed DOM controls, not Playwright's
         // actionability animation-frame polling (which independently
@@ -2358,7 +2368,11 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
           if(JSON.stringify(row)!==previousLog){console.log('[1924 progress]',target,Math.round(performance.now()-begin),JSON.stringify(row));previousLog=JSON.stringify(row);}
           if(finalState.sourceError||finalState.failed||finalState.error||errors.length>idx.errors)
             throw Error(finalState.sourceError||finalState.error||'Temporal frame failed');
-          matched=Boolean(finalState.month===target&&finalState.revision>previous.revision&&!finalState.busy&&!finalState.pending&&finalState.ready&&finalState.visible>0);
+          const admitted=Boolean(finalState.month===target&&finalState.revision>previous.revision&&!finalState.busy&&!finalState.pending&&finalState.ready&&finalState.visible>0);
+          if(admitted&&requiredGpuFrame===null)requiredGpuFrame=finalState.cadence?.submitted??0;
+          // CPU publication alone is not a painted frame. Wait for the
+          // actual submitted GPU command's completion where fencing exists.
+          matched=admitted&&((requiredGpuFrame??0)===0||(finalState.cadence?.completed??0)>=requiredGpuFrame);
           return matched;
         },{timeout:transitionTimeout,message:'1924 date '+target+' should present coherent new frame'}).toBe(true);
       }catch(error){problem=error.message;}
@@ -2380,7 +2394,9 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
       const sorted=batchRanges.slice().sort((a,b)=>a[0]-b[0]);let end=-Infinity,union=0;
       for(const [a,b] of sorted){union+=Math.max(0,b-Math.max(a,end));end=Math.max(end,b);}
       const rpcBatchWallMs=Math.round(union),rpcPairedDurationMs=Math.round(batchRanges.reduce((n,[a,b])=>n+b-a,0));
-      const profile={precalculated,byOperation,rpcBatchWallMs,rpcPairedDurationMs,batches:paired.size,transferRows:transfers.slice(transferStart)};
+      const timelinePhases=await page.evaluate(start=>window.__pandoTemporalPhases.slice(start.index).map(row=>({phase:row.phase,ms:Math.round(row.at-start.at)})),traceStart);
+      const metrics=Object.fromEntries(Object.entries(finalState.performance??{}).map(([name,v])=>[name,{calls:v.count-(previous.performance?.[name]?.count??0),ms:Math.round(v.totalMs-(previous.performance?.[name]?.totalMs??0))}]).filter(([,v])=>v.calls>0));
+      const profile={precalculated,byOperation,rpcBatchWallMs,rpcPairedDurationMs,batches:paired.size,transferRows:transfers.slice(transferStart),timelinePhases,metrics,requiredGpuFrame,completedGpuFrame:finalState.cadence?.completed};
       record.profile=profile;
       console.log('[1924 RPC profile]',JSON.stringify(profile));
       if(paged&&matched){
