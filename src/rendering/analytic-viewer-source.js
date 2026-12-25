@@ -84,12 +84,14 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
    async pick(args,opts){const worker=await getWorker();const hit=await worker.pick(args,opts);if(hit.kind==='hold')return hit;return {...hit,owners:hit.owners.map(([id,ids])=>[id,rawChain(ids,active)])};},
    async strokes(args,opts){const worker=await getWorker();const paint=new Map([...rawToRuntime].filter(([,id])=>!slotById.has(id)).map(([raw])=>[raw,false]));for(const [id,value]of args.paint){const raw=runtimeToRaw.get(id);if(!raw)fail('unknown stroke owner '+id);paint.set(raw,value);}const selected=args.styles.selected.map(([id,role])=>{const raw=runtimeToRaw.get(id);if(!raw)fail('unknown stroke role owner '+id);return[raw,role]});return worker.strokes({...args,paint:[...paint],styles:{...args.styles,selected}},opts);}});
  }
- async function prepareAtlas(c,{poseKey,signal}){
+ async function prepareAtlas(c,{poseKey,signal,preferGpu=false}){
   if(!atlasSupportsDay(atlasSpec,c.day)||c.camera.view.zoom>DISPLAY_ATLAS_MAX_ZOOM)return null;
   const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted atlas date');
   if(!atlasPromise){globalThis.__PANDOLAB_STARTUP_TRACE__?.mark('ATLAS · 세계지도 채색 받기');atlasPromise=store.loadAsset(atlasSpec.asset,'background',atlasSpec.asset.sha256,'세계지도 채색 타일',buffer=>decodeAnalyticDisplayAtlas(buffer,atlasSpec)).then(r=>r.value);atlasPromise.catch(()=>{atlasPromise=null});}
   const atlas=await atlasPromise;globalThis.__PANDOLAB_STARTUP_TRACE__?.mark('ATLAS-DRAW · 채색 표시');signal?.throwIfAborted();const session=await physicalClient.open(c,{signal});
-  return displayAtlasFrames(atlas,c,{poseKey,sessionKey:session.key,ownerChain:ids=>rawChain(ids,active),pick:async(coordinate,{signal}={})=>(await session.rpc.request('globe.physical-pick',{coordinate},{signal})).result});
+  const pick=async(coordinate,{signal}={})=>(await session.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
+  if(preferGpu)return {gpuAtlas:{atlas,histories:new Map([...atlas.owners].map(([face,ids])=>[face,rawChain(ids,active)]))},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:session.key,pick}};
+  return displayAtlasFrames(atlas,c,{poseKey,sessionKey:session.key,ownerChain:ids=>rawChain(ids,active),pick});
  }
  function waterPaint(admitted,view,palette){const p=physicalClient.palette(admitted,{zoom:Math.max(0,view.zoom),lakesVisible:state.layerVisibility.lakes!==false}),out=new Map(),resources=projectResourceIndex('hydro',state.hydroFeatures??[]);
   for(const role of ['water','lake'])for(const item of Object.values(p[role])){const id=item.id;if(out.has(id))fail('ambiguous water identity '+id);const builtin=role==='lake',hidden=resources.isSourceReplaced(id)||state.itemVisibility?.hydro?.[id]===false;

@@ -217,10 +217,10 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   }
   const {stats:physicalStats,cachedChunks:physicalCachedChunks,...physicalSpec}=analyticPhysical;
   progress(projectId+' world-fit display atlas');
-  const atlasKey=[archiveSpec.manifestSha256,physicalSpec.manifestSha256,territorial.sha256,preferredDay,1440,720];
+  const atlasKey=[archiveSpec.manifestSha256,physicalSpec.manifestSha256,territorial.sha256,preferredDay,2880,1440];
   const cachedAtlas=mapReuse?.get('analytic-display-atlas',atlasKey);let displayAtlas;
   if(cachedAtlas&&cachedAtlas.meta?.asset?.sha256===hash(cachedAtlas.bytes)){displayAtlas=cachedAtlas.meta;emit(displayAtlas.asset.url,cachedAtlas.bytes);}
-  else{let atlasBytes;displayAtlas=await buildAnalyticDisplayAtlas({archive:archiveSpec,physical:physicalSpec,rawIndex:territorial.value,day:preferredDay,readGenerated:path=>{const a=assets.get(path);if(!a)throw Error('Missing atlas source '+path);return a.bytes;},emit:(path,bytes)=>{atlasBytes=bytes;emit(path,bytes);},progress});mapReuse?.put('analytic-display-atlas',atlasKey,{meta:displayAtlas,bytes:atlasBytes});}
+  else{let atlasBytes;displayAtlas=await buildAnalyticDisplayAtlas({archive:archiveSpec,physical:physicalSpec,rawIndex:territorial.value,day:preferredDay,w:2880,h:1440,readGenerated:path=>{const a=assets.get(path);if(!a)throw Error('Missing atlas source '+path);return a.bytes;},emit:(path,bytes)=>{atlasBytes=bytes;emit(path,bytes);},progress});mapReuse?.put('analytic-display-atlas',atlasKey,{meta:displayAtlas,bytes:atlasBytes});}
   const coreRead=buildCoreReadPackets(viewIndex,territorial.sha256,emit,mapReuse);
   // Signed outlines/labels are metadata, not fill packets or contact seeds.
   progress(projectId+' analytic signed outlines and labels');

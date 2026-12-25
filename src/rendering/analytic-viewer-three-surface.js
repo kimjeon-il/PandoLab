@@ -1,5 +1,6 @@
 // Production surface candidate. In App src/rendering, imports below are ./...
 import {createThreeAnalyticRasterSurface} from './three-analytic-raster-surface.js';
+import {createThreeAnalyticWorldAtlasSurface} from './three-analytic-world-atlas-surface.js';
 import {createThreeGlobeLabels} from './three-globe-labels.js';
 import {createGlobeGpuFrameBudget} from './globe-gpu-frame-budget.js';
 import {createGlobeGpuPreparation} from './globe-gpu-resources.js';
@@ -16,7 +17,8 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  copyScene=new THREE.Scene(),viewport={value:new THREE.Vector2()},raster=createThreeAnalyticRasterSurface(THREE,{scene});
  const gpuFrameBudget=createGpuBudget({totalRenderBytes:cacheBudget.totalRenderBytes});
  const gpuPreparation=createGpuPreparation(THREE,{renderer,camera,gpuFrameBudget});
- let pixelRatio=1,accepted=null,scratch=null,closed=false,sequence=0;
+ let pixelRatio=1,accepted=null,scratch=null,closed=false,sequence=0,worldAtlas=null;
+ const supportsAtlas=typeof THREE.Vector3==='function'&&renderer.capabilities.maxTextureSize>=2048;
  const halfFloat=!!renderer.extensions?.has?.('EXT_color_buffer_float'),targetBytes=halfFloat?8:4;
  // Label layout's DPR is the requested display DPR, not the still-preserved
  // drawing buffer's DPR. Bind real methods to the actual renderer instance.
@@ -49,13 +51,13 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  const c=next.context,d=dimensions(c),limit=renderer.capabilities.maxTextureSize,area=d.width*d.height;
  if(d.width>limit||d.height>limit||area*(12+2*targetBytes)>cacheBudget.totalRenderBytes)throw Error('Analytic target exceeds GPU admission');
  // Account for different old/new dimensions, not only today's frame.
- const projected=area*(12+targetBytes)+bytes(accepted?.target)+next.rgba.byteLength;
+ const projected=area*(12+targetBytes)+bytes(accepted?.target)+(next.rgba?.byteLength??0);
  if(projected>cacheBudget.totalRenderBytes)throw Error('Analytic target coexistence exceeds budget');
  check();configure(c);gpuFrameBudget.beginFrame(++sequence);
  if(!scratch||scratch.width!==d.width||scratch.height!==d.height){scratch?.dispose();scratch=new THREE.WebGLRenderTarget(d.width,d.height,{depthBuffer:false,stencilBuffer:false,type:halfFloat?THREE.HalfFloatType:THREE.UnsignedByteType,minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});scratch.texture.colorSpace=THREE.LinearSRGBColorSpace;}
  updateCharge();const old=accepted;let target=scratch;
  try{
-  raster.present({status:'ready',width:c.width,height:c.height},next.rgba);
+  if(next.gpuAtlas){if(!supportsAtlas)throw Error('GPU atlas unavailable');raster.hide();worldAtlas??=createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize:renderer.capabilities.maxTextureSize,residency});worldAtlas.present(next.gpuAtlas,c);}else{worldAtlas?.hide();raster.present({status:'ready',width:c.width,height:c.height},next.rgba);}
   // Reconfigure same exact pose; async SDF readiness may have advanced.
   labels.update(c.camera,c.viewportWidth,c.viewportHeight,createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,0),false,Infinity,{moving:!!c.moving});
   labels.flushUploads();const labelHit=labels.hitSnapshot();
@@ -71,6 +73,6 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  }}
  Object.defineProperty(canvas,'__pandoDrawCamera',{configurable:true,get:()=>accepted?.camera.view??null});
  setPalette(palette);
- return Object.freeze({renderer,labels,prepareLabels,submit,preserve,setPalette,restore(){accepted?.target.dispose();scratch?.dispose();accepted=null;scratch=null;gpuPreparation.restore();labels.restoreTextures();updateCharge();},stats:()=>({analyticRaster:true,legacyCountryMeshes:0,colorTargetBytes:bytes(accepted?.target)+bytes(scratch),gpuPreparation:gpuPreparation.stats()}),
- dispose(){if(closed)return;closed=true;labels.dispose();raster.dispose();gpuPreparation.dispose();scratch?.dispose();accepted?.target.dispose();accepted=null;scratch=null;residency?.remove(key);copyScene.remove(image);geo.dispose();copy.dispose();delete canvas.__pandoDrawCamera;renderer.dispose();}});
+ return Object.freeze({renderer,labels,prepareLabels,submit,preserve,setPalette,supportsAtlas,restore(){worldAtlas?.reset();accepted?.target.dispose();scratch?.dispose();accepted=null;scratch=null;gpuPreparation.restore();labels.restoreTextures();updateCharge();},stats:()=>({analyticRaster:true,legacyCountryMeshes:0,gpuAtlas:worldAtlas?.stats(),colorTargetBytes:bytes(accepted?.target)+bytes(scratch),gpuPreparation:gpuPreparation.stats()}),
+ dispose(){if(closed)return;closed=true;labels.dispose();raster.dispose();worldAtlas?.dispose();gpuPreparation.dispose();scratch?.dispose();accepted?.target.dispose();accepted=null;scratch=null;residency?.remove(key);copyScene.remove(image);geo.dispose();copy.dispose();delete canvas.__pandoDrawCamera;renderer.dispose();}});
 }

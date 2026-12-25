@@ -38,5 +38,5 @@ export function createThreeAnalyticRasterSurface(THREE,{scene,renderOrder=-1}={}
    texture.needsUpdate=true;mesh.visible=true;
  }
  function dispose(){if(disposed)return;disposed=true;mesh.visible=false;scene.remove(mesh);texture?.dispose();material.dispose();geometry.dispose();texture=null;}
- return Object.freeze({mesh,present,dispose});
+ return Object.freeze({mesh,present,hide:()=>{mesh.visible=false},dispose});
 }
