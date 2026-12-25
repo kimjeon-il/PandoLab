@@ -2061,6 +2061,7 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   await page.clock.setFixedTime(new Date('2027-01-01T00:05:00+09:00'));
   // Reproduce the two optional browser-storage failures that previously held startup forever.
   await page.addInitScript(()=>{
+   globalThis.__PANDOLAB_GPU_PROFILE__=true;
    if(globalThis.CacheStorage)globalThis.CacheStorage.prototype.open=()=>new Promise(()=>{});
    if(globalThis.IDBFactory)globalThis.IDBFactory.prototype.open=()=>({});
    // Mobile toolbars and display scaling can give a fractional CSS rect

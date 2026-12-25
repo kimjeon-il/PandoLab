@@ -337,3 +337,13 @@ test('busy GPU coalesces gestures before any new view or map preparation',()=>{
  let ready=false;const domain=createViewerRenderingDomain({mapRenderer:{loaded:true,getRuntimeState:()=>({mapReady:true,moving:true,webglContextLost:false}),canBeginNavigationFrame:()=>ready,flushInput:()=>calls.push('input'),prepareNavigationFrame:()=>calls.push('navigation'),setSelection(){},renderFrame:()=>{calls.push('render');return{succeeded:true}},canPresentVisualFrame:()=>true,commitVisualFrame:()=>{calls.push('commit');return true},failMapPreparation:e=>assert.fail(e),reportAncillaryError:e=>assert.fail(e)},selectionDomain:{snapshot:()=>({})},prepareView:()=>{calls.push('view');return{frameId:1}},labelResources:{preparePlaces:()=>Promise.resolve(false),beginPlaceInteraction(){},disposePlaces(){}}});
  try{domain.invalidateView('drag');queue.shift()();assert.deepEqual(calls,[]);assert.equal(queue.length,1);domain.invalidateView('latest-drag');queue.shift()();assert.deepEqual(calls,[]);ready=true;queue.shift()();assert.deepEqual(calls,['input','navigation','view','render','commit']);}finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
 });
+
+test('prolonged GPU wait polls at a bounded cadence and preserves latest input',()=>{
+ const previous=globalThis.requestAnimationFrame,queue=[],timers=[],calls=[];globalThis.requestAnimationFrame=fn=>{queue.push(fn);return queue.length;};
+ let ready=false;const domain=createViewerRenderingDomain({setTimer:(fn,ms)=>{timers.push({fn,ms});return timers.length;},clearTimer:()=>{},mapRenderer:{loaded:true,getRuntimeState:()=>({mapReady:true,moving:true,webglContextLost:false}),canBeginNavigationFrame:()=>ready,flushInput:()=>calls.push('input'),prepareNavigationFrame:()=>calls.push('navigation'),setSelection(){},renderFrame:()=>{calls.push('render');return{succeeded:true}},canPresentVisualFrame:()=>true,commitVisualFrame:()=>{calls.push('commit');return true},failMapPreparation:e=>assert.fail(e),reportAncillaryError:e=>assert.fail(e)},selectionDomain:{snapshot:()=>({})},prepareView:()=>{calls.push('view');return{frameId:1}},labelResources:{preparePlaces:()=>Promise.resolve(false),beginPlaceInteraction(){},disposePlaces(){}}});
+ try{
+  domain.invalidateView('drag');queue.shift()();queue.shift()();queue.shift()();
+  assert.deepEqual(calls,[]);assert.equal(queue.length,0);assert.equal(timers.length,1);assert.equal(timers[0].ms,8);
+  domain.invalidateView('latest');assert.equal(queue.length,0);ready=true;timers.shift().fn();queue.shift()();assert.deepEqual(calls,['input','navigation','view','render','commit']);
+ }finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
+});

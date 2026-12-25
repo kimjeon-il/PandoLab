@@ -1,8 +1,8 @@
 /** Schedule and publish the next drawn Viewer frame. */
 export function createViewerRenderingDomain(options) {
-  const {mapRenderer:renderer, selectionDomain, prepareView, labelResources} = options;
+  const {mapRenderer:renderer, selectionDomain, prepareView, labelResources,setTimer=setTimeout,clearTimer=clearTimeout} = options;
   const measure=(name,work)=>renderer.measureSyncWork?renderer.measureSyncWork(name,work):work();
-  let disposed = false, queued = false, frameId = 0, contentDirty = true, selectionDirty = true;
+  let disposed = false, queued = false, frameId = 0, contentDirty = true, selectionDirty = true,gpuRetryTimer=null,consecutiveGpuBusy=0;
   let pendingPlaceViewport = null, previousMovingFrameAt=null, blockedSince=null,previousContinuousPaintAt=null;
   const stats = {invalidations:0, visualFrameCommittedCount:0};
   function invalidate(reason = 'map-change', content = false) {
@@ -60,7 +60,17 @@ export function createViewerRenderingDomain(options) {
       // Never prepare a new view while the previous GPU publication is
       // still in flight. Coalesce pointer input at its owner, and keep just
       // one retry wake; don't build labels, palettes or old poses behind it.
-      if(renderer.canBeginNavigationFrame?.()===false){stats.gpuBusyDeferrals=(stats.gpuBusyDeferrals??0)+1;invalidate('gpu-frame-pacing');return;}
+      if(renderer.canBeginNavigationFrame?.()===false){
+       stats.gpuBusyDeferrals=(stats.gpuBusyDeferrals??0)+1;consecutiveGpuBusy++;
+       // A headless/fast compositor can otherwise issue several hundred
+       // cross-process fence polls per second while nothing can be drawn.
+       // Preserve immediate normal-frame pacing; back off only prolonged
+       // waits, and coalesce all new input into the single pending wake.
+       if(consecutiveGpuBusy<3)invalidate('gpu-frame-pacing');
+       else if(!queued){queued=true;gpuRetryTimer=setTimer(()=>{gpuRetryTimer=null;if(!disposed)requestAnimationFrame(render);},8);}
+       return;
+      }
+      consecutiveGpuBusy=0;
       measure('viewer.input',()=>{renderer.flushInput?.();renderer.prepareNavigationFrame?.();});
       const runtime=renderer.getRuntimeState(),moving=runtime.moving===true;
       const frame=measure('viewer.prepare-view',()=>prepareView({frameId:++frameId}));
@@ -115,7 +125,7 @@ export function createViewerRenderingDomain(options) {
     endInteraction(reason) {previousMovingFrameAt=previousContinuousPaintAt=null;preparePlacesForPublication(); return invalidate(reason);},
     resetProjectGeneration(generation, presentation) {previousMovingFrameAt=blockedSince=previousContinuousPaintAt=null;renderer.resetProjectRenderState({generation, ...presentation}); return invalidate('project-generation', true);},
     getStats:() => ({...stats, lastFrameId:frameId}), getDistributionRenderRows:options.getDistributionRenderRows,
-    dispose() {disposed = true; labelResources.disposePlaces();},
+    dispose() {disposed = true;if(gpuRetryTimer!==null)clearTimer(gpuRetryTimer);gpuRetryTimer=null; labelResources.disposePlaces();},
   };
   return Object.freeze(methods);
 }

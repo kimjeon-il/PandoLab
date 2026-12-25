@@ -12,17 +12,16 @@ uniform vec2 vectorSize,rootSize,certificateSize,paletteSize,ownerSize,physicalS
 uniform vec2 viewportSize,rasterSize,screenCenter,centerRoot,centerFraction;
 uniform vec3 eye,right,up,forward,localEye,localRight,localUp,localForward,background;
 uniform float focal,dpr,nearView,centerLat,eyeC,bordersEnabled,fastMotion,certificateScale,vectorStrokesReady;
-uniform int maxVectorSteps,vectorLayers,aaSamples,borderAxes,rootSlotStride;
+uniform int maxVectorSteps,vectorLayers,aaSamples,borderAxes,rootSlotStride,vectorRowMask,vectorRowShift,rootRowMask,rootRowShift;
 uniform vec4 normalBorder,internalBorder,hydroBorder,selectedBorder[7];
 uniform float hydroWidth;
 uniform vec2 borderWidth;
 uniform float selectedWidth[7];
 varying vec2 uvAtlas;
 vec4 vecRow(int i){
- int width=int(vectorSize.x);
- return texture2D(vectorTable,(vec2(float(i%width),float(i/width))+0.5)/vectorSize);
+ return texelFetch(vectorTable,ivec2(i&vectorRowMask,i>>vectorRowShift),0);
 }
-vec4 rootRow(int i){int width=int(rootSize.x);return texture2D(rootTable,(vec2(float(i%width),float(i/width))+0.5)/rootSize);}
+vec4 rootRow(int i){return texelFetch(rootTable,ivec2(i&rootRowMask,i>>rootRowShift),0);}
 int uniformSlot(int root){return (-root-2)%rootSlotStride;}
 float uniformClearance(int root){return float((-root-2)/rootSlotStride);}
 vec2 queryProgramEdges(int root,vec2 p,out vec4 leftEdge,out vec4 rightEdge,out float seam,out vec2 span){
@@ -124,9 +123,9 @@ vec4 vectorSample(vec4 p,int layers,out vec4 margins){
  }
  return ids;
 }
-vec4 pointCertificate(vec4 p){if(certificateScale<=0.0)return vec4(-1.0);vec2 at=(p.xy+p.zw)*certificateScale,f=fract(at);if(min(min(f.x,1.0-f.x),min(f.y,1.0-f.y))<0.0001)return vec4(-1.0);vec2 q=floor(at);return texture2D(certifiedSlots,(q+.5)/certificateSize);}
+vec4 pointCertificate(vec4 p){if(certificateScale<=0.0)return vec4(-1.0);vec2 at=(p.xy+p.zw)*certificateScale,f=fract(at);if(min(min(f.x,1.0-f.x),min(f.y,1.0-f.y))<0.0001)return vec4(-1.0);vec2 q=floor(at);return texelFetch(certifiedSlots,ivec2(q),0);}
 vec4 vectorLook(vec2 css,bool onlyOwner){vec4 p=geographicRoot(css);if(p.x<0.0)return vec4(-1.0);vec4 roots=rootRow(int(p.y)*90+int(p.x));if(roots.x==-1.0)return vec4(-1.0);vec4 ids=vec4(0.0),cert=pointCertificate(p);int layers=onlyOwner?1:vectorLayers;for(int k=0;k<4;k++){if(k>=layers)break;ids[k]=cert[k]>=0.0?cert[k]:float(queryProgram(int(roots[k]),p.zw));}return ids;}
-vec4 paletteAt(float i){return texture2D(atlasPalette,(vec2(mod(i,paletteSize.x),floor(i/paletteSize.x))+0.5)/paletteSize);}
+vec4 paletteAt(float i){int p=int(i),w=int(paletteSize.x);return texelFetch(atlasPalette,ivec2(p%w,p/w),0);}
 vec3 paint(vec4 key,vec2 css){
  if(key.x<0.0)return background;
  float t=key.x,p=key.y,waterBase=dictCounts.x*2.0+dictCounts.y;
@@ -213,6 +212,16 @@ vec4 seamStroke(int layer,vec4 center,vec2 css,float radius,vec4 farGeo[4]){
 }
 void main(){
  vec2 css=uvAtlas*viewportSize,stepSize=0.25*viewportSize/rasterSize;
+ // Outside the projected sphere, neither the four AA probes nor the
+ // neighboring derivatives can reach a geographic sample. Keep a padded
+ // band so derivatives and analytic globe-edge antialiasing are unchanged.
+ float disk=focal/sqrt(max(eyeC,1e-12)),pad=2.0*max(viewportSize.x/rasterSize.x,viewportSize.y/rasterSize.y)+.005;
+ if(length(css-screenCenter)>disk+pad){
+  gl_FragColor=vec4(background,1.0);
+  #include <colorspace_fragment>
+  return;
+ }
+
  vec2 a=css+vec2(-stepSize.x,-stepSize.y),b=css+vec2(stepSize.x,-stepSize.y),c=css+vec2(-stepSize.x,stepSize.y),d=css+stepSize;
  vec4 center=geographicRoot(css),margins;vec4 ids=vectorSample(center,vectorLayers,margins);
  // The root-relative derivative is continuous across tile seams. Only skip

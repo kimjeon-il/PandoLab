@@ -11,11 +11,20 @@ export function packAtlasIndices(atlas,maxSize){
  for(let i=0;i<count;i++){const t=atlas.ti[i],p=atlas.pi[i],j=i*4;bytes[j]=t&255;bytes[j+1]=t>>8;bytes[j+2]=p&255;bytes[j+3]=p>>8;}
  return {bytes,width,height};
 }
+// Integer table addressing avoids normalized float-coordinate rounding
+// and dynamic division in the repeated vector lookups. Rows are powers of
+// two, so every original linear source pointer is represented exactly.
+export function vectorTextureLayout(count,maxSize){
+ if(!Number.isSafeInteger(count)||count<=0||!Number.isSafeInteger(maxSize)||maxSize<=0)throw Error('Vector table exceeds GPU capacity');
+ const shift=Math.min(Math.ceil(Math.log2(count)),Math.floor(Math.log2(maxSize))),width=2**shift,height=Math.ceil(count/width);
+ if(height>maxSize)throw Error('Vector table exceeds GPU capacity');
+ return {width,height,mask:width-1,shift};
+}
 // A uniform root needs no additional program texture lookup. Encode its
 // immutable sample slot as a negative constant in a tiny GPU-only root table;
 // -1 remains missing coverage. Canonical source rows are never changed.
 export function packVectorRootConstants(atlas,maxSize){
- const rows=atlas.rows,count=rows.length/4,roots=atlas.rootCount??Math.min(4050,count),width=Math.min(maxSize,roots),height=Math.ceil(roots/width);
+ const rows=atlas.rows,count=rows.length/4,roots=atlas.rootCount??Math.min(4050,count),{width,height,mask,shift}=vectorTextureLayout(roots,maxSize);
  if(!Number.isInteger(roots)||roots<=0||roots>count||height>maxSize)throw Error('Vector root table exceeds GPU texture capacity');
  const data=new Float32Array(width*height*4);data.fill(-1);data.set(rows.subarray(0,roots*4));let maxSlot=0;
  for(let i=0;i<roots*4;i++){const pointer=data[i];if(Number.isInteger(pointer)&&pointer>=roots&&pointer<count&&rows[pointer*4]===0){const slot=rows[pointer*4+1];if(Number.isInteger(slot)&&slot>=0&&slot<16777214){data[i]=-2-slot;maxSlot=Math.max(maxSlot,slot);}}}
@@ -35,7 +44,7 @@ export function packVectorRootConstants(atlas,maxSize){
    for(let i=0;i<roots;i++)if(data[i*4+k]<-1)data[i*4+k]-=Math.min(maxClearance,dist[i])*stride;
   }
  }
- return{data,width,height,stride};
+ return{data,width,height,stride,mask,shift};
 }
 const linear=n=>n/255<=.04045?n/255/12.92:((n/255+.055)/1.055)**2.4;
 export const WORLD_ATLAS_VERTEX=`varying vec2 uvAtlas;
@@ -101,7 +110,7 @@ void main(){vec2 css=uvAtlas*viewportSize,stepSize=0.25*viewportSize/rasterSize;
 }`;
 export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize,residency,renderOrder=-1,detailCacheBytes=32*1024*1024,vectorCacheBytes=detailCacheBytes,onStrokeReady=()=>{},prepareStrokeGpu=async()=>{},enableDirectStrokes=true}){
  const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array([-1,-1,0,3,-1,0,-1,3,0]),3));
- const uniforms={vectorStrokeMask:{value:null},vectorStrokesReady:{value:0},maxVectorSteps:{value:24},vectorLayers:{value:4},aaSamples:{value:4},borderAxes:{value:2},vectorTable:{value:null},rootTable:{value:null},rootSize:{value:new THREE.Vector2()},rootSlotStride:{value:1},certifiedSlots:{value:null},certificateSize:{value:new THREE.Vector2()},certificateScale:{value:0},vectorSize:{value:new THREE.Vector2()},centerRoot:{value:new THREE.Vector2()},centerFraction:{value:new THREE.Vector2()},localEye:{value:new THREE.Vector3()},localRight:{value:new THREE.Vector3()},localUp:{value:new THREE.Vector3()},localForward:{value:new THREE.Vector3()},nearView:{value:0},centerLat:{value:0},eyeC:{value:0},atlasIds:{value:null},atlasPalette:{value:null},detailIds:{value:null},detailLookup:{value:null},ownerMeta:{value:null},ownerRoles:{value:null},physicalMeta:{value:null},physicalSize:{value:new THREE.Vector2()},hydroBorder:{value:new THREE.Vector4()},hydroWidth:{value:0},detailSize:{value:new THREE.Vector2()},detailTileSize:{value:new THREE.Vector2()},ownerSize:{value:new THREE.Vector2()},detailCols:{value:1},detailResolution:{value:1},detailEnabled:{value:0},bordersEnabled:{value:0},fastMotion:{value:0},normalBorder:{value:new THREE.Vector4()},internalBorder:{value:new THREE.Vector4()},borderWidth:{value:new THREE.Vector2()},selectedBorder:{value:Array.from({length:7},()=>new THREE.Vector4())},selectedWidth:{value:Array(7).fill(0)},viewportSize:{value:new THREE.Vector2()},rasterSize:{value:new THREE.Vector2()},screenCenter:{value:new THREE.Vector2()},geoSize:{value:new THREE.Vector2()},packedSize:{value:new THREE.Vector2()},paletteSize:{value:new THREE.Vector2()},dictCounts:{value:new THREE.Vector2()},eye:{value:new THREE.Vector3()},right:{value:new THREE.Vector3()},up:{value:new THREE.Vector3()},forward:{value:new THREE.Vector3()},background:{value:new THREE.Vector3()},focal:{value:1},dpr:{value:1}};
+ const uniforms={vectorStrokeMask:{value:null},vectorStrokesReady:{value:0},vectorRowMask:{value:0},vectorRowShift:{value:0},rootRowMask:{value:0},rootRowShift:{value:0},maxVectorSteps:{value:24},vectorLayers:{value:4},aaSamples:{value:4},borderAxes:{value:2},vectorTable:{value:null},rootTable:{value:null},rootSize:{value:new THREE.Vector2()},rootSlotStride:{value:1},certifiedSlots:{value:null},certificateSize:{value:new THREE.Vector2()},certificateScale:{value:0},vectorSize:{value:new THREE.Vector2()},centerRoot:{value:new THREE.Vector2()},centerFraction:{value:new THREE.Vector2()},localEye:{value:new THREE.Vector3()},localRight:{value:new THREE.Vector3()},localUp:{value:new THREE.Vector3()},localForward:{value:new THREE.Vector3()},nearView:{value:0},centerLat:{value:0},eyeC:{value:0},atlasIds:{value:null},atlasPalette:{value:null},detailIds:{value:null},detailLookup:{value:null},ownerMeta:{value:null},ownerRoles:{value:null},physicalMeta:{value:null},physicalSize:{value:new THREE.Vector2()},hydroBorder:{value:new THREE.Vector4()},hydroWidth:{value:0},detailSize:{value:new THREE.Vector2()},detailTileSize:{value:new THREE.Vector2()},ownerSize:{value:new THREE.Vector2()},detailCols:{value:1},detailResolution:{value:1},detailEnabled:{value:0},bordersEnabled:{value:0},fastMotion:{value:0},normalBorder:{value:new THREE.Vector4()},internalBorder:{value:new THREE.Vector4()},borderWidth:{value:new THREE.Vector2()},selectedBorder:{value:Array.from({length:7},()=>new THREE.Vector4())},selectedWidth:{value:Array(7).fill(0)},viewportSize:{value:new THREE.Vector2()},rasterSize:{value:new THREE.Vector2()},screenCenter:{value:new THREE.Vector2()},geoSize:{value:new THREE.Vector2()},packedSize:{value:new THREE.Vector2()},paletteSize:{value:new THREE.Vector2()},dictCounts:{value:new THREE.Vector2()},eye:{value:new THREE.Vector3()},right:{value:new THREE.Vector3()},up:{value:new THREE.Vector3()},forward:{value:new THREE.Vector3()},background:{value:new THREE.Vector3()},focal:{value:1},dpr:{value:1}};
  const material=new THREE.ShaderMaterial({uniforms,depthTest:false,depthWrite:false,transparent:false,toneMapped:false,vertexShader:WORLD_ATLAS_VERTEX,fragmentShader:WORLD_ATLAS_FRAGMENT});
  const vectorMaterial=new THREE.ShaderMaterial({uniforms,depthTest:false,depthWrite:false,transparent:false,toneMapped:false,vertexShader:VECTOR_WORLD_VERTEX,fragmentShader:VECTOR_WORLD_FRAGMENT});
  const directMaterial=enableDirectStrokes?new THREE.ShaderMaterial({uniforms,defines:{VECTOR_DIRECT_STROKES:1},depthTest:false,depthWrite:false,transparent:false,toneMapped:false,vertexShader:VECTOR_WORLD_VERTEX,fragmentShader:VECTOR_WORLD_FRAGMENT}):null;
@@ -144,7 +153,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
    let entry=touchLruEntry(vectorCache,a.rows);
    if(entry)vectorHits++;
    else{
-    const count=a.rows.length/4,w=Math.min(maxTextureSize,count),h=Math.ceil(count/w);
+    const count=a.rows.length/4,{width:w,height:h,mask,shift}=vectorTextureLayout(count,maxTextureSize);
     if(!Number.isInteger(count)||w<1||h>maxTextureSize||!THREE.FloatType)throw Error('Vector table exceeds GPU texture capacity');
     const raw=w*h*4===a.rows.length?a.rows:new Float32Array(w*h*4);if(raw!==a.rows)raw.set(a.rows);
     const texture=new THREE.DataTexture(raw,w,h,THREE.RGBAFormat,THREE.FloatType);
@@ -154,9 +163,9 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
     const cert=a.certificate;let certificateTexture=null;
     if(cert&&cert.width<=maxTextureSize&&cert.height<=maxTextureSize){certificateTexture=new THREE.DataTexture(cert.slots,cert.width,cert.height,THREE.RGBAFormat,THREE.FloatType);certificateTexture.flipY=false;certificateTexture.generateMipmaps=false;certificateTexture.minFilter=certificateTexture.magFilter=THREE.NearestFilter;certificateTexture.colorSpace=THREE.NoColorSpace;certificateTexture.needsUpdate=true;}
     const structuralBytes=raw.byteLength+root.data.byteLength+(certificateTexture?cert.slots.byteLength:0);
-    entry={key:{},texture,rootTexture,rootStride:root.stride,certificateTexture,certificateScale:certificateTexture?cert.scale:0,w,h,bytes:structuralBytes,structuralBytes,paint:{}};setLruEntry(vectorCache,a.rows,entry);vectorUploads++;
+    entry={key:{},texture,rootTexture,rootStride:root.stride,rootMask:root.mask,rootShift:root.shift,mask,shift,certificateTexture,certificateScale:certificateTexture?cert.scale:0,w,h,bytes:structuralBytes,structuralBytes,paint:{}};setLruEntry(vectorCache,a.rows,entry);vectorUploads++;
    }
-   vectorTexture=entry.texture;vectorSource=a.rows;uniforms.vectorTable.value=vectorTexture;uniforms.vectorSize.value.set(entry.w,entry.h);uniforms.rootTable.value=entry.rootTexture;uniforms.rootSize.value.set(entry.rootTexture.image.width,entry.rootTexture.image.height);uniforms.rootSlotStride.value=entry.rootStride;uniforms.certifiedSlots.value=entry.certificateTexture;uniforms.certificateScale.value=entry.certificateScale;if(entry.certificateTexture)uniforms.certificateSize.value.set(entry.certificateTexture.image.width,entry.certificateTexture.image.height);markVector(a.rows,entry,true);prepareStrokePlan(a,entry);
+   vectorTexture=entry.texture;vectorSource=a.rows;uniforms.vectorTable.value=vectorTexture;uniforms.vectorSize.value.set(entry.w,entry.h);uniforms.rootTable.value=entry.rootTexture;uniforms.rootSize.value.set(entry.rootTexture.image.width,entry.rootTexture.image.height);uniforms.rootSlotStride.value=entry.rootStride;uniforms.vectorRowMask.value=entry.mask;uniforms.vectorRowShift.value=entry.shift;uniforms.rootRowMask.value=entry.rootMask;uniforms.rootRowShift.value=entry.rootShift;uniforms.certifiedSlots.value=entry.certificateTexture;uniforms.certificateScale.value=entry.certificateScale;if(entry.certificateTexture)uniforms.certificateSize.value.set(entry.certificateTexture.image.width,entry.certificateTexture.image.height);markVector(a.rows,entry,true);prepareStrokePlan(a,entry);
   }
   const f=c.camera.frame,[lon,lat]=c.camera.view.center,rad=Math.PI/180,L=lon*rad,P=lat*rad,cs=Math.cos(P),sn=Math.sin(P),cl=Math.cos(L),sl=Math.sin(L);
   const basis=[[cs*cl,cs*sl,sn],[-sl,cl,0],[-sn*cl,-sn*sl,cs]];

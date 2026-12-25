@@ -19,15 +19,20 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  const gpuPreparation=createGpuPreparation(THREE,{renderer,camera,gpuFrameBudget});
  let pixelRatio=1,accepted=null,scratch=null,closed=false,sequence=0,worldAtlas=null,flight=null,preparedContext=null,completedCamera=null,lastSubmittedContext=null;
  const cadence={submitted:0,completed:0,busyDeferrals:0,timedFlights:0,totalFlightMs:0,maxFlightMs:0,errorChecks:0,errorCheckMs:0,maxErrorCheckMs:0,labelPreparations:0,duplicateLabelPreparationsAvoided:0};
- const syncGl=renderer.getContext?.();
+ const syncGl=renderer.getContext?.(),profileGpu=globalThis.__PANDOLAB_GPU_PROFILE__===true;let stageFences=[],lastStagePoll=-Infinity;
  const canFence=typeof syncGl?.fenceSync==='function'&&typeof syncGl?.clientWaitSync==='function'&&typeof syncGl?.deleteSync==='function';
- function clearFlight(){if(flight){syncGl.deleteSync(flight.sync);flight=null;}}
- function canBeginFrame(){if(!flight||!canFence)return true;if(syncGl.isContextLost?.()){clearFlight();return false;}const elapsed=Math.max(0,performance.now()-flight.started),result=syncGl.clientWaitSync(flight.sync,0,0);if(result===syncGl.TIMEOUT_EXPIRED){cadence.busyDeferrals++;flight.waited=true;return false;}if(result===syncGl.WAIT_FAILED){clearFlight();throw Error('Analytic GPU frame synchronization failed');}cadence.completed++;if(flight.waited||elapsed<=100){cadence.timedFlights++;cadence.totalFlightMs+=elapsed;cadence.maxFlightMs=Math.max(cadence.maxFlightMs,elapsed);gpuFrameBudget.noteFrame?.({frameId:flight.sequence,durationMs:elapsed,painted:true,moving:flight.moving});}const {deferredValidation,camera:finishedCamera}=flight;clearFlight();if(deferredValidation)check();completedCamera=finishedCamera;return true;}
+ function clearFlight(){if(flight){syncGl.deleteSync(flight.sync);flight=null;}for(const row of stageFences)syncGl.deleteSync(row.sync);stageFences=[];}
+ function markStage(name,started){if(!profileGpu||!canFence)return;const sync=syncGl.fenceSync(syncGl.SYNC_GPU_COMMANDS_COMPLETE,0);if(sync){stageFences.push({name,started,sync});(cadence.stages??={})[name]={pending:true};}}
+ function pollStages(force=false){if(!profileGpu||(!force&&performance.now()-lastStagePoll<32))return;lastStagePoll=performance.now();
+  for(const row of stageFences){const status=syncGl.clientWaitSync(row.sync,0,0);if(status!==syncGl.TIMEOUT_EXPIRED){syncGl.deleteSync(row.sync);cadence.stages[row.name]={pending:false,waitMs:Math.max(0,performance.now()-row.started),status};row.done=true;}}
+  stageFences=stageFences.filter(row=>!row.done);
+ }
+ function canBeginFrame(){if(!flight||!canFence)return true;if(syncGl.isContextLost?.()){clearFlight();return false;}const elapsed=Math.max(0,performance.now()-flight.started),result=syncGl.clientWaitSync(flight.sync,0,0);if(result===syncGl.TIMEOUT_EXPIRED){cadence.busyDeferrals++;flight.waited=true;pollStages();return false;}if(result===syncGl.WAIT_FAILED){clearFlight();throw Error('Analytic GPU frame synchronization failed');}cadence.completed++;if(flight.waited||elapsed<=100){cadence.timedFlights++;cadence.totalFlightMs+=elapsed;cadence.maxFlightMs=Math.max(cadence.maxFlightMs,elapsed);gpuFrameBudget.noteFrame?.({frameId:flight.sequence,durationMs:elapsed,painted:true,moving:flight.moving});}const {deferredValidation,camera:finishedCamera}=flight;pollStages(true);clearFlight();if(deferredValidation)check();completedCamera=finishedCamera;return true;}
  function canCaptureRecoveryFrame(){
   if(!flight||!canFence)return true;if(syncGl.isContextLost?.())return false;
   const status=syncGl.clientWaitSync(flight.sync,0,0);return status===syncGl.ALREADY_SIGNALED||status===syncGl.CONDITION_SATISFIED;
  }
- function noteFlight(c,started=performance.now(),deferredValidation=false){if(!canFence){completedCamera=c.camera.view;return;}clearFlight();const sync=syncGl.fenceSync(syncGl.SYNC_GPU_COMMANDS_COMPLETE,0);if(!sync)throw Error('Analytic GPU frame synchronization unavailable');flight={sync,started,sequence,moving:!!c.moving,waited:false,deferredValidation,camera:c.camera.view};cadence.submitted++;syncGl.flush?.();}
+ function noteFlight(c,started=performance.now(),deferredValidation=false){if(!canFence){completedCamera=c.camera.view;return;}if(flight){syncGl.deleteSync(flight.sync);flight=null;}const sync=syncGl.fenceSync(syncGl.SYNC_GPU_COMMANDS_COMPLETE,0);if(!sync)throw Error('Analytic GPU frame synchronization unavailable');flight={sync,started,sequence,moving:!!c.moving,waited:false,deferredValidation,camera:c.camera.view};cadence.submitted++;syncGl.flush?.();}
  // Compile and upload new persistent stroke geometry before its first
  // actual gesture. The 1x1 buffer is never displayed: it only warms GPU
  // programs and buffers while the independently rendered initial map is
@@ -108,13 +113,13 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
   const drawStarted=performance.now();if(next.gpuAtlas&&projected+area*4<=cacheBudget.totalRenderBytes){
    const cameraChanged=!!old&&old.camera!==c.camera&&old.resourceRows===resourceRows;
    worldAtlas.renderStrokes(renderer,c,camera,{interactive:!!c.moving||cameraChanged});
-  }renderer.setRenderTarget(target);renderer.render(scene,camera);if(deferValidation)checkContext();else check();
+  }if(c.moving)markStage('stroke-mask',drawStarted);renderer.setRenderTarget(target);renderer.render(scene,camera);if(c.moving)markStage('fill-labels',drawStarted);if(deferValidation)checkContext();else check();
   renderer.setRenderTarget(null);
   if(!old||old.width!==d.width||old.height!==d.height||old.cssWidth!==c.viewportWidth||old.cssHeight!==c.viewportHeight||old.dpr!==c.dpr){onBeforeResize(old);renderer.setDrawingBufferSize(d.width,d.height,1);}
   const published={target,width:c.width,height:c.height,cssWidth:c.viewportWidth,cssHeight:c.viewportHeight,dpr:c.dpr,camera:c.camera,resourceRows,resourcePalette,resourceOwners};
-  drawCopy(published,!deferValidation);noteFlight(c,drawStarted,deferValidation);accepted=published;scratch=old?.target??null;updateCharge();
+  drawCopy(published,!deferValidation);if(c.moving)markStage('canvas-copy',drawStarted);noteFlight(c,drawStarted,deferValidation);accepted=published;scratch=old?.target??null;updateCharge();
   return {status:'presented',labelHit};
- }catch(error){renderer.setRenderTarget(null);
+ }catch(error){if(profileGpu){for(const row of stageFences)syncGl.deleteSync(row.sync);stageFences=[];}renderer.setRenderTarget(null);
   if(old){try{renderer.setDrawingBufferSize(old.width,old.height,1);drawCopy(old)}catch(cause){onRestoreNeeded(cause)}}
   throw error;
  }}
