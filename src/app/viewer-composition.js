@@ -458,7 +458,7 @@ export async function composeViewer({ meta }) {
       status.dataset.ready='false';
       if(!automatic&&map?.renderer.loaded)map.renderer.failMapPreparation(error);
       const message=automatic?'연결이 복구되면 지도를 다시 불러옵니다. ':
-        '지도 상세 자료 불러오기 실패 ('+(error?.code??'PL-MAP-START')+'). ';
+        '지도 상세 자료 불러오기 실패.'+(debugEnabled?' ('+(error?.code??'PL-MAP-START')+')':'');
       presentViewerLoadStatus(status,message,{error:true,cause:error,retry:()=>{
         if(map?.renderer.loaded)map.renderer.retryMapPreparation();
         retry().catch(report);

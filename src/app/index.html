@@ -14,8 +14,8 @@
   (function(){
     var started=Date.now(),phase='HTML · 프로그램 시작 대기',rows=[],done=false,lastError='',debug=/(?:[?&])diagnose=1(?:&|$)/.test(location.search);
     function draw(){var elapsed=Math.floor((Date.now()-started)/1000),status=document.getElementById('viewerStatus');if(status&&status.dataset.ready==='true')done=true;
-      if(!done&&elapsed>=8&&status&&!status.hidden)status.textContent='지도 불러오는 중… ['+phase+'] '+elapsed+'초';
-      if(lastError&&!done&&status&&!status.hidden&&elapsed>=8)status.textContent='지도 시작 오류 ['+phase+'] '+lastError;
+      if(debug&&!done&&elapsed>=8&&status&&!status.hidden)status.textContent='지도 불러오는 중… ['+phase+'] '+elapsed+'초';
+      if(debug&&lastError&&!done&&status&&!status.hidden&&elapsed>=8)status.textContent='지도 시작 오류 ['+phase+'] '+lastError;
       if(debug&&document.body){var panel=document.getElementById('pandolabStartupTrace');if(!panel){panel=document.createElement('pre');panel.id='pandolabStartupTrace';panel.style.cssText='position:fixed;z-index:2147483647;left:8px;right:8px;bottom:8px;max-height:48vh;overflow:auto;margin:0;padding:8px;background:#fff;color:#111;border:1px solid #888;font:11px/1.35 monospace;white-space:pre-wrap;overflow-wrap:anywhere;';document.body.appendChild(panel);}
         var m=window.PANDOLAB_BUILD_META;panel.textContent='PandoLab '+(m?String(m.sourceCommit).slice(0,7):'metadata pending')+' · '+elapsed+'s · '+(done?'READY':phase)+'\nWASM='+typeof WebAssembly+' Worker='+typeof Worker+' gzip='+typeof DecompressionStream+' crypto='+Boolean(window.crypto&&window.crypto.subtle)+' online='+navigator.onLine+'\n'+rows.slice(-18).join('\n')+(lastError?'\nERROR: '+lastError:'');}
     }

@@ -301,3 +301,33 @@ test('only an accepted full foreground frame grants a navigation GPU scheduling 
     assert.ok(samples.every(s=>s.durationMs>=0&&s.intervalMs>=0));
   }finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
 });
+
+test('ordinary startup retains the normal loading copy even after a diagnostic error',async()=>{
+ const {readFileSync}=await import('node:fs'),vm=await import('node:vm');
+ const html=readFileSync(new URL('../../../src/app/index.html',import.meta.url),'utf8');
+ const script=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(m=>m[1].includes('__PANDOLAB_STARTUP_TRACE__'))[1];
+ let now=0,tick;
+ const status={hidden:false,dataset:{ready:'false'},textContent:'지도 불러오는 중…'};
+ const document={body:{},getElementById:id=>id==='viewerStatus'?status:null,
+  createElement:()=>{throw Error('ordinary page must not create a diagnostic panel')}};
+ const window={addEventListener(){}};
+ vm.runInNewContext(script,{window,document,location:{search:''},Date:{now:()=>now},navigator:{onLine:true},
+  setInterval(fn){tick=fn;return 1},clearInterval(){}});
+ now=10000;window.__PANDOLAB_STARTUP_TRACE__.mark('CORE-WASM · 엔진 초기화');
+ window.__PANDOLAB_STARTUP_TRACE__.error({code:'PL-TEST'});tick();
+ assert.equal(status.textContent,'지도 불러오는 중…');
+});
+
+test('ordinary notification uses the user-facing summary without internal error codes',async()=>{
+ const {createNotificationPresentation}=await import('../../../src/ui/notification-presentation.js');
+ const node=()=>({hidden:false,textContent:'',dataset:{},classList:{add(){},remove(){}},
+  setAttribute(){},removeAttribute(){},addEventListener(){},removeEventListener(){}});
+ const strong=node(),notice=node(),details=node(),body=node();notice.querySelector=()=>strong;
+ const notifications=createNotificationPresentation({document:{body,defaultView:{location:{search:''}}},
+  getElement:key=>({actionStatus:notice,notificationDebugDetails:details})[key]});
+ try{
+  const message=notifications.reportOperationError(Error('내부 자료 확인 단계에서 오류가 발생했습니다.'),'지도 준비를 완료하지 못했습니다.','PL-PRIVATE-TEST');
+  assert.equal(message,'지도 준비를 완료하지 못했습니다.');
+  assert.equal(details.hidden,true);assert.doesNotMatch(strong.textContent,/PL-PRIVATE-TEST/);
+ }finally{notifications.dispose();}
+});

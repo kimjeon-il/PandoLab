@@ -155,7 +155,7 @@ export function createNotificationPresentation(ports) {
     console.error(`[${code}]`, error);
     const detail = isSafeKoreanErrorMessage(error) ? String(error.message).trim() : '';
     const fallbackSummary = String(fallbackMessage || '').split(/(?<=[.!?])\s+/u)[0];
-    const message = detail ? `${detail} · ${code}` : `${fallbackSummary} · ${code}`;
+    const message = debugEnabled ? `${detail||fallbackSummary} · ${code}` : fallbackSummary||detail;
     setActionStatus(message, 'error', timeout,{cause:error});
     return message;
   }
