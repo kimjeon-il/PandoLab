@@ -1,0 +1,13 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createVectorStrokeGpuPlan} from '../../../src/rendering/three-analytic-vector-strokes.js';
+test('retained stroke cells reuse indexed quads and never rebuild for unchanged paint',()=>{
+ let disposed=0;class Scene{constructor(){this.rows=[]}add(m){this.rows.push(m)}remove(m){this.rows=this.rows.filter(x=>x!==m)}}class Geometry{constructor(){this.attributes={}}setAttribute(k,v){this.attributes[k]=v}setIndex(v){this.index=v}dispose(){disposed++}}class Attribute{constructor(array,itemSize){Object.assign(this,{array,itemSize})}}class Buffer{constructor(array,stride){Object.assign(this,{array,stride})}}class Interleaved{constructor(data,itemSize,offset){Object.assign(this,{data,itemSize,offset})}}class Mat{dispose(){}}class Mesh{constructor(geometry,material){Object.assign(this,{geometry,material})}}
+ const THREE={Scene,ShaderMaterial:Mat,InstancedBufferGeometry:Geometry,InstancedInterleavedBuffer:Buffer,BufferAttribute:Attribute,InterleavedBufferAttribute:Interleaved,Mesh,CustomBlending:1,MaxEquation:2,OneFactor:3};
+ const source={cells:[{key:'test',rows:Float32Array.from([1,0,0,0,1,0,1,2,0]),bounds:[0,0,0,1,1,1]}],toleranceRoot:.003,maxSpanRoot:.25};
+ const plan=createVectorStrokeGpuPlan(THREE,source,{}),owner=Uint8Array.from([0,0,0,0,1,0,0,0,2,0,0,0]),physical=new Uint8Array(12);
+ assert(plan.setVisibility(owner,physical));const first=plan.scene.rows[0].geometry;
+ assert.equal(first.attributes.position.array.length/3,4);assert.deepEqual([...first.index.array],[0,1,2,2,1,3]);assert.equal(first.instanceCount,1);
+ assert.equal(plan.setVisibility(owner,physical),false);assert.equal(plan.scene.rows[0].geometry,first);assert.equal(disposed,0);
+ const next=owner.slice();next[8]=1;assert(plan.setVisibility(next,physical));assert.equal(plan.scene.rows.length,0);assert.equal(disposed,1);plan.dispose();
+});

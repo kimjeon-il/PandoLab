@@ -95,13 +95,13 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  // Account for different old/new dimensions, not only today's frame.
  const projected=area*(12+targetBytes)+bytes(accepted?.target)+(next.rgba?.byteLength??0);
  if(projected>cacheBudget.totalRenderBytes)throw Error('Analytic target coexistence exceeds budget');
- // Steady camera-only gesture passes do not need three driver round
+ // Steady camera-only frames (including the settled frame) do not need three driver round
  // trips. Context loss is still checked; GL errors are read once after the
  // actual frame fence completes, before the next navigation frame begins.
- // New resources, resize, first frame, and unfenced/static draws retain
+ // New resources, resize, first frame, and unfenced draws retain
  // immediate error checks and rollback.
  const resourceRows=next.gpuAtlas?.atlas?.rows,resourcePalette=next.gpuAtlas?.palette,resourceOwners=next.gpuAtlas?.ownerMeta;
- const deferValidation=!!(canFence&&c.moving&&accepted&&accepted.width===d.width&&accepted.height===d.height&&accepted.cssWidth===c.viewportWidth&&accepted.cssHeight===c.viewportHeight&&accepted.dpr===c.dpr&&accepted.resourceRows===resourceRows&&accepted.resourcePalette===resourcePalette&&accepted.resourceOwners===resourceOwners);
+ const deferValidation=!!(canFence&&accepted&&accepted.width===d.width&&accepted.height===d.height&&accepted.cssWidth===c.viewportWidth&&accepted.cssHeight===c.viewportHeight&&accepted.dpr===c.dpr&&accepted.resourceRows===resourceRows&&accepted.resourcePalette===resourcePalette&&accepted.resourceOwners===resourceOwners);
  if(deferValidation)checkContext();else check();const alreadyPrepared=preparedContext===c;preparedContext=null;if(!alreadyPrepared){configure(c);gpuFrameBudget.beginFrame(++sequence,{moving:!!c.moving,startedAt:performance.now()});}
  if(!scratch||scratch.width!==d.width||scratch.height!==d.height){scratch?.dispose();scratch=new THREE.WebGLRenderTarget(d.width,d.height,{depthBuffer:false,stencilBuffer:false,type:halfFloat?THREE.HalfFloatType:THREE.UnsignedByteType,minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});scratch.texture.colorSpace=THREE.LinearSRGBColorSpace;}
  updateCharge();const old=accepted;let target=scratch;
@@ -111,8 +111,7 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
   if(!alreadyPrepared){cadence.labelPreparations++;labels.update(c.camera,c.viewportWidth,c.viewportHeight,createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,0),false,Infinity,{moving:!!c.moving});}else cadence.duplicateLabelPreparationsAvoided++;
   labels.flushUploads();const labelHit=labels.hitSnapshot();
   const drawStarted=performance.now();if(next.gpuAtlas&&projected+area*4<=cacheBudget.totalRenderBytes){
-   const cameraChanged=!!old&&old.camera!==c.camera&&old.resourceRows===resourceRows;
-   worldAtlas.renderStrokes(renderer,c,camera,{interactive:!!c.moving||cameraChanged});
+   worldAtlas.renderStrokes(renderer,c,camera);
   }if(c.moving)markStage('stroke-mask',drawStarted);renderer.setRenderTarget(target);renderer.render(scene,camera);if(c.moving)markStage('fill-labels',drawStarted);if(deferValidation)checkContext();else check();
   renderer.setRenderTarget(null);
   if(!old||old.width!==d.width||old.height!==d.height||old.cssWidth!==c.viewportWidth||old.cssHeight!==c.viewportHeight||old.dpr!==c.dpr){onBeforeResize(old);renderer.setDrawingBufferSize(d.width,d.height,1);}

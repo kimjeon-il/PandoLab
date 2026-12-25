@@ -225,10 +225,10 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
  const normal=style.strokeStyles?.country,internal=style.strokeStyles?.['country-internal'];const set=(v,s)=>v.set(...(s?.rgba??[0,0,0,255]).slice(0,3).map(linear),s?.alpha??0);set(uniforms.normalBorder.value,normal);set(uniforms.internalBorder.value,internal);const hydro=style.strokeStyles?.['hydro-boundary'];set(uniforms.hydroBorder.value,hydro);uniforms.hydroWidth.value=hydro?.width??0;uniforms.bordersEnabled.value=style.borders?1:0;uniforms.borderWidth.value.set(normal?.width??0,internal?.width??0);for(let i=0;i<7;i++){set(uniforms.selectedBorder.value[i],style.strokeRoleStyles?.[i]);uniforms.selectedWidth.value[i]=style.strokeRoleStyles?.[i]?.width??0;}
  const f=c.camera.frame;uniforms.viewportSize.value.set(c.viewportWidth,c.viewportHeight);uniforms.rasterSize.value.set(c.width,c.height);uniforms.screenCenter.value.set(...f.center);for(const k of ['eye','right','up','forward'])uniforms[k].value.set(...f[k]);uniforms.focal.value=f.focal;uniforms.dpr.value=Math.min(c.width/c.viewportWidth,c.height/c.viewportHeight);uniforms.fastMotion.value=c.moving?1:0;uniforms.background.value.set(...c.style.backgroundRGBA.slice(0,3).map(linear));if(!vector||ids)charge();mesh.visible=true;
  }
- function renderStrokes(renderer,c,camera,{interactive=c.moving}={}){
+ function renderStrokes(renderer,c,camera){
   uniforms.vectorStrokesReady.value=0;
   const entry=vectorCache.get(vectorSource),plan=entry?.strokePlan;
-  if(!enableDirectStrokes||!interactive||!plan||!entry.strokeWarmed||entry.paint.hasSelectedStroke||!renderer.getClearColor||!renderer.getClearAlpha||!THREE.WebGLRenderTarget)return false;
+  if(!enableDirectStrokes||!plan||!entry.strokeWarmed||entry.paint.hasSelectedStroke||!renderer.getClearColor||!renderer.getClearAlpha||!THREE.WebGLRenderTarget)return false;
   const dpr=uniforms.dpr.value,f=c.camera.frame,scale=f.focal/Math.max(f.distance,1e-6)*dpr*Math.PI/45;
   // Bound the root-coordinate display simplification plus the chord sagitta.
   // When the bound fails use the original exact renderer, never upscale.

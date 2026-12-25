@@ -60,13 +60,14 @@ export function createVectorStrokeGpuPlan(THREE,source,uniforms){
   depthTest:false,depthWrite:false,toneMapped:false,transparent:true,blending:THREE.CustomBlending,blendEquation:THREE.MaxEquation,blendSrc:THREE.OneFactor,blendDst:THREE.OneFactor,blendEquationAlpha:THREE.MaxEquation,blendSrcAlpha:THREE.OneFactor,blendDstAlpha:THREE.OneFactor});
  let cells=[],disposed=false,priorOwner=null,priorPhysical=null,activeBytes=0,activeBuffers=new Set();
  const rawBuffers=new Set(source.cells.map(c=>c.rows.buffer));
+ const quadPosition=new THREE.BufferAttribute(Float32Array.of(0,-1,0,1,-1,0,0,1,0,1,1,0),3),quadIndex=new THREE.BufferAttribute(Uint16Array.of(0,1,2,2,1,3),1);
  function clear(){for(const cell of cells){scene.remove(cell.mesh);cell.geometry.dispose();}cells=[];}
  function setVisibility(owner,physical){
   if(priorOwner===owner&&priorPhysical===physical)return false;
   const visible=filterVectorStrokeCells(source,owner,physical);clear();priorOwner=owner;priorPhysical=physical;activeBytes=visible.bytes;activeBuffers=new Set(visible.cells.map(c=>c.rows.buffer));
   for(const cell of visible.cells){
    const geometry=new THREE.InstancedBufferGeometry(),buffer=new THREE.InstancedInterleavedBuffer(cell.rows,9,1);
-   geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array([0,-1,0,1,-1,0,0,1,0,0,1,0,1,-1,0,1,1,0]),3));
+   geometry.setAttribute('position',quadPosition);geometry.setIndex(quadIndex);
    geometry.setAttribute('startPoint',new THREE.InterleavedBufferAttribute(buffer,3,0));geometry.setAttribute('endPoint',new THREE.InterleavedBufferAttribute(buffer,3,3));geometry.setAttribute('sourcePair',new THREE.InterleavedBufferAttribute(buffer,3,6));geometry.instanceCount=cell.rows.length/9;
    const mesh=new THREE.Mesh(geometry,material);mesh.frustumCulled=false;scene.add(mesh);cells.push({mesh,geometry,bounds:cell.bounds});
   }
