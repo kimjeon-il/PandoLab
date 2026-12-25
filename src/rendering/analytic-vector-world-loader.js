@@ -2,6 +2,7 @@ import {createDirectPagedRoles} from './analytic-paged-role-authority.js';
 import {createGlobeRangeCuller} from './globe-spatial-partition.js';
 import {globeVector} from './globe-camera.js';
 import {decodeVectorWorldChunk,mergeVectorWorldChunks,decodeVectorRoleProgram,mergeVectorRolePrograms,VECTOR_ROOT_COLS,VECTOR_ROOT_ROWS} from './analytic-vector-world.js';
+import {packedStrokeFrameIdentity} from './analytic-packed-stroke-roles.js';
 import {buildVectorPointCertificates} from './analytic-vector-certificates.js';
 import {touchLruEntry,setLruEntry,trimLruEntries} from '../runtime/lru-cache.js';
 
@@ -188,7 +189,7 @@ function historicRoleEpochs(list,windows,assets){
   if(!done)fail('historic role epoch coverage');
  }if(cursor!==list.length)fail('historic role epoch outside windows');
 }
-export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null,decodeBundleMember=null,cacheBytes=32*1024*1024,storedBudget=0,planBytes=48*1024*1024,pagedBudget=0,pagedPhysicalManifest=null,prepareBundles=null,concurrent=8}){
+export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null,decodeBundleMember=null,cacheBytes=32*1024*1024,storedBudget=0,planBytes=48*1024*1024,pagedBudget=0,pagedPhysicalManifest=null,prepareBundles=null,packedStrokeProvider=null,packedStrokeScratchBytes=0,concurrent=8}){
  if(index?.schema!==1||!['sourceDigest','archiveSha256','physicalSha256'].every(k=>hex(index[k])&&index[k]===pins?.[k])||!historicDay(index.from)||!historicDay(index.to)||index.from>index.to||!Array.isArray(index.roots)||typeof load!=='function')fail('historic role index identity');
  const windows=historicRoleWindows(index,pins),assets=new Map(Object.entries(index.assets??{})),coarseOnly=index.coarseOnly===true;
  if(coarseOnly!==(pins?.coarseOnly===true)||coarseOnly&&(index.coarseByExact||index.coarseTolerance!==.025||!hex(index.coarseDerivationSha256)||index.coarseDerivationSha256!==pins.coarseDerivationSha256)||!coarseOnly&&(index.coarseOnly!==undefined||index.coarseDerivationSha256!==undefined))fail('historic coarse-only identity');
@@ -312,6 +313,12 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
   // Keep the existing global far-view exact point certificates; otherwise
   // replacing the old vector transport would add expensive GPU lookups.
   if(!tx&&coarse&&wanted.length===VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS&&world.rows.byteLength+world.rootCount*64*16<=planBytes)world.certificate=buildVectorPointCertificates(world,8);
+  // Preview derivative readiness contract. Exact source table remains active;
+  // only choose this path for complete admitted coarse worlds. The surface
+  // may request it asynchronously and keep its original vector worker fallback.
+  if(coarseOnly&&coarse&&world.certificate&&wanted.length===VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS&&packedStrokeProvider){
+   const frame=packedStrokeFrameIdentity(index,day,physicalNames);if(frame){world.packedStrokeScratchBytes=packedStrokeScratchBytes;world.requestPackedStrokePlan=(c,options,{signal,maxWorkingBytes}={})=>{if(closed||!(c.camera?.view?.zoom<5)||!historicRoleCoarseFits(c))return Promise.resolve(null);return packedStrokeProvider(frame,world,{context:{...c,coarseAdmitted:true},options,signal,maxWorkingBytes});};}
+  }
   const planSize=w=>(w.pagedRows?w.pagedRows.roots.byteLength+w.territory.length*16+w.physical.length*16:w.rows.byteLength)+(w.certificate?.slots.byteLength??0),remaining=Math.max(0,planBytes-(paged?.stats().bytes??0));
   if(planSize(world)<=remaining){setLruEntry(plans,planKey,world);trimLruEntries(plans,null,remaining,planSize);}
   return world;

@@ -7,7 +7,7 @@ export function visitVectorStrokeChunks(world,visit){
  const {rows,pagedRows:paged,rootCols:cols,rootRows:height,rootCount}=world,shift=paged?Math.log2(paged.pageRows):0,mask=paged?paged.pageRows-1:0,scalar=paged?i=>{if(i<rootCount*4)return paged.roots[i];const r=i>>>2,page=paged.pages[r>>>shift];if(!page)throw Error('Missing active vector stroke page');return page[(r&mask)*4+(i&3)];}:i=>rows[i],rowCount=paged?.usedRows??rows?.length/4;
  if((!(rows instanceof Float32Array)&&!paged)||!Number.isSafeInteger(rootCount)||rootCount!==cols*height||(!paged&&rows.length%4))throw Error('Invalid vector stroke source');
  const counts=[0,0,0,0];let segments=[];
- function flush(root){if(segments.length){visit(root,new Float64Array(segments));segments=[];}}
+ function flush(root,phase=0){if(segments.length){visit(root,new Float64Array(segments),phase);segments=[];}}
  function emit(x0,y0,x1,y1,a,b,role,seam=0){
   if(a===b||(x0===x1&&y0===y1))return;
   segments.push(x0,y0,x1,y1,a,b,role,seam);counts[role]++;
@@ -76,7 +76,7 @@ export function visitVectorStrokeChunks(world,visit){
    nextTop[x]=top;previousRight=right;if(x===0)firstLeft=left;flush(id);
   }
   // The physically coincident dateline is one line, never an empty margin.
-  if(previousRight&&firstLeft){for(let role=0;role<4;role++)connect(previousRight[role],firstLeft[role],(lo,hi)=>[cols,lo,cols,hi],role);flush(y*cols+cols-1);}
+  if(previousRight&&firstLeft){for(let role=0;role<4;role++)connect(previousRight[role],firstLeft[role],(lo,hi)=>[cols,lo,cols,hi],role);flush(y*cols+cols-1,1);}
   previousTop=nextTop;
  }
  return Object.freeze({counts:Object.freeze(counts)});

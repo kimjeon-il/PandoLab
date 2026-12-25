@@ -1,3 +1,4 @@
+import {validatePackedStrokeIndex,preparePackedStrokePlan} from './analytic-packed-stroke-roles.js';
 import {mergeVectorWorldPacks,mergeVectorWorldChunks,packSparseVectorWorldChunk,assembleAdaptiveVectorPacks} from './analytic-vector-world.js';
 import {createHistoricUniformPhysicalCache} from './analytic-historic-uniform-physical.js';
 import {readAnalyticRenderCatalog} from './analytic-render-catalog.js';
@@ -107,6 +108,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   const r=historicRoleSpec.range,receipt=(a,prefix)=>hex(a?.sha256)&&hex(a.decodedSha256)&&a.encoding==='gzip'&&a.url==='assets/data/analytic-source/'+prefix+a.sha256+'.json.gz'&&[a.compressedBytes,a.decodedBytes].every(v=>Number.isSafeInteger(v)&&v>0)&&a.decodedBytes<=64*1024*1024;
   if(historicRoleSpec.coarseOnly===true?(historicRoleSpec.coarseTolerance!==.025||!hex(historicRoleSpec.coarseDerivationSha256)):historicRoleSpec.coarseOnly!==undefined||historicRoleSpec.coarseDerivationSha256!==undefined)fail('invalid historical coarse-only receipt');
   if(!r||!dayOK(r.from)||!dayOK(r.to)||r.from>r.to||historicRoleSpec.sourceDigest!==spec.sourceDigest||historicRoleSpec.archiveSha256!==spec.manifestSha256||historicRoleSpec.physicalSha256!==spec.physical.manifestSha256||!receipt(historicRoleSpec.index,'historic-role-index-')||!receipt(historicRoleSpec.owners,'historic-role-owners-'))fail('invalid historical role cache receipt');
+  if(historicRoleSpec.strokeIndex&&(!historicRoleSpec.coarseOnly||!receipt(historicRoleSpec.strokeIndex,'historic-stroke-index-')||historicRoleSpec.strokeIndex.decodedBytes>16*1024*1024))fail('invalid packed stroke preview receipt');
   roleWindows=historicRoleWindows({from:r.from,to:r.to,...(historicRoleSpec.windows?{windows:historicRoleSpec.windows}:{})});
  }
  function prepareHistoricRoleLoader(){
@@ -114,7 +116,13 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
    const pins={sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,physicalSha256:spec.physical.manifestSha256,from:historicRoleSpec.range.from,to:historicRoleSpec.range.to,...(historicRoleSpec.windows?{windows:historicRoleSpec.windows}:{}),...(historicRoleSpec.coarseOnly?{coarseOnly:true,coarseDerivationSha256:historicRoleSpec.coarseDerivationSha256}:{})};
    if(index.from!==pins.from||index.to!==pins.to||index.roots?.length!==4050||index.coarseTolerance!==historicRoleSpec.coarseTolerance)fail('incomplete historical role world');
    if(disposed)throw new DOMException('Source disposed','AbortError');
-   historicRoleLoader=createHistoricRoleProgramLoader({index,pins,load:a=>vectorPacks.get(a),withBundle:vectorBundles.withBundle,decodeBundleMember:decodeVector,prepareBundles:vectorBundles.prepare,cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.16),storedBudget:Math.min(40*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.125)),planBytes:Math.floor(cacheBudget.totalRenderBytes*.28),pagedBudget:globalThis.__PANDOLAB_DIRECT_PAGED_ROLES===true?Math.min(96*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.32)):0,pagedPhysicalManifest:globalThis.__PANDOLAB_DIRECT_PAGED_ROLES===true?physical:null,concurrent:cacheBudget.concurrentLoads});
+   const packedStrokeProvider=historicRoleSpec.strokeIndex&&globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW===true?async(frame,world,args)=>{
+    // A bounded per-request index parse; no hidden persistent decoded
+    // index/geometry allocation alongside the authoritative GPU world.
+    const expected=Object.fromEntries(['sourceDigest','archiveSha256','physicalSha256','coarseDerivationSha256','from','to','windows'].filter(k=>index[k]!==undefined).map(k=>[k,index[k]]));
+    try{return await preparePackedStrokePlan(validatePackedStrokeIndex(await json(historicRoleSpec.strokeIndex,args.signal),expected),frame,world,{...args,loadBundle:async(a,signal)=>(await store.loadAsset(a,'background',a.sha256,'지도 국경 자료',v=>v,signal)).value,decodeMember:(a,b)=>decodeVector(a,b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength))});}catch(error){if(args.signal?.aborted)throw error;return null;}
+   }:null;
+   historicRoleLoader=createHistoricRoleProgramLoader({index,pins,packedStrokeProvider,packedStrokeScratchBytes:packedStrokeProvider?3*historicRoleSpec.strokeIndex.decodedBytes+historicRoleSpec.strokeIndex.compressedBytes+12*1024*1024:0,load:a=>vectorPacks.get(a),withBundle:vectorBundles.withBundle,decodeBundleMember:decodeVector,prepareBundles:vectorBundles.prepare,cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.16),storedBudget:Math.min(40*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.125)),planBytes:Math.floor(cacheBudget.totalRenderBytes*.28),pagedBudget:globalThis.__PANDOLAB_DIRECT_PAGED_ROLES===true?Math.min(96*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.32)):0,pagedPhysicalManifest:globalThis.__PANDOLAB_DIRECT_PAGED_ROLES===true?physical:null,concurrent:cacheBudget.concurrentLoads});
    return {loader:historicRoleLoader,ownerResolver:createHistoricRoleOwnerResolver(owners,pins)};
   });historicRolePromise=job;job.catch(()=>{if(historicRolePromise===job){historicRoleLoader?.clear();historicRoleLoader=null;historicRolePromise=null;}});}return historicRolePromise;
  }

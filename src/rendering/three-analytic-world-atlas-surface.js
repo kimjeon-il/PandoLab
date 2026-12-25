@@ -132,7 +132,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
  const directMaterial=enableDirectStrokes?new THREE.ShaderMaterial({uniforms,defines:{VECTOR_DIRECT_STROKES:1},depthTest:false,depthWrite:false,transparent:false,toneMapped:false,vertexShader:VECTOR_WORLD_VERTEX,fragmentShader:VECTOR_WORLD_FRAGMENT}):null;
  const directWarmScene=directMaterial&&THREE.Scene?new THREE.Scene():null;if(directWarmScene){const warmMesh=new THREE.Mesh(geometry,directMaterial);warmMesh.frustumCulled=false;directWarmScene.add(warmMesh);}
  const mesh=new THREE.Mesh(geometry,material);mesh.renderOrder=renderOrder;mesh.frustumCulled=false;mesh.visible=false;scene.add(mesh);
- let directProgramsReady=false,preflight=null,strokePreflightStarted=0,strokePreflightReady=0,strokePreflightTimeouts=0,strokePreflightAdopted=0,lastStrokeBuildMs=null,lastStrokePreflightMs=null;
+ let directProgramsReady=false,preflight=null,strokePreflightStarted=0,strokePreflightReady=0,strokePreflightTimeouts=0,strokePreflightAdopted=0,packedStrokeStarted=0,packedStrokeReady=0,packedStrokeFallbacks=0,lastStrokeBuildMs=null,lastStrokePreflightMs=null;
  let source=null,ids=null,vectorTexture=null,vectorSource=null,vectorUploads=0,vectorHits=0,uploads=0,paletteUploads=0,detailUploads=0,detailHits=0,detailSource=null,detailVisible=false,physicalMetaBuilds=0,ownerUploads=0,physicalUploads=0,rasterPaint={},strokeMask=null,strokeBuilds=0,strokeReady=0,strokeFailures=0,strokeDraws=0,lastStrokePlan=null;let physicalRowsCache=new WeakMap();const key={},strokeMaskKey={},detailCache=new Map(),vectorCache=new Map();
  const texture=(data,w,h,colorSpace)=>{const t=new THREE.DataTexture(data,w,h,THREE.RGBAFormat,THREE.UnsignedByteType);t.flipY=false;t.generateMipmaps=false;t.minFilter=t.magFilter=THREE.NearestFilter;t.colorSpace=colorSpace;t.needsUpdate=true;return t;};
  function updatePaintTexture(prior,data,w,h,colorSpace){
@@ -172,20 +172,39 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
    strokeReady++;onStrokeReady();
   })().catch(()=>{if(isCurrent()){entry.strokeFailed=true;strokeFailures++;}}).finally(()=>{entry.strokeWarming=false;});
  }
- // Preflight only a new local plan after the identical direct programs
+ // Preflight a new exact local or certified packed global plan after the identical direct programs
  // have been warmed. Leave the accepted atlas/GPU bindings untouched.
+ function strokeOptions(a,precision,budget){return a.certificate?{lods:[{...precision,cellRoots:8,maxBytes:Math.min(budget,16*1024*1024)},{toleranceRoot:.0017,maxSpanRoot:.2,cellRoots:4,maxBytes:Math.min(budget,19*1024*1024)}],maxTotalBytes:budget}:{...precision,cellRoots:2,maxBytes:budget};}
+ const workerCopyBytes=a=>a.pagedRows?a.pagedRows.activePages.reduce((n,i)=>n+a.pagedRows.pages[i].byteLength,0):a.rows.byteLength;
+ const packedEligible=(a,c)=>a.certificate&&typeof a.requestPackedStrokePlan==='function'&&c.camera.view.zoom<5&&Number.isSafeInteger(a.packedStrokeScratchBytes)&&a.packedStrokeScratchBytes>=12*1024*1024;
+ // One job owns packed download/decode and (only on failure) the same exact
+ // worker fallback. Reserve before I/O, including bounded index/transport
+ // scratch, result rows, and worst-case existing worker copy. Never run both.
+ function packedStrokeJob(a,c,options,budget){
+  if(!packedEligible(a,c)||!directProgramsReady||residency?.isUnderPressure?.())return null;
+  const bytes=budget+Math.max(a.packedStrokeScratchBytes,workerCopyBytes(a)),release=residency?.reserve?.(bytes,{kind:'packed-vector-stroke',optional:true,trimFirst:false});
+  if(residency&&!release)return null;
+  const controller=new AbortController();let worker=null;packedStrokeStarted++;
+  const promise=Promise.resolve().then(()=>a.requestPackedStrokePlan(c,options,{signal:controller.signal,maxWorkingBytes:budget+8*1024*1024})).catch(error=>{controller.signal.throwIfAborted();return null;}).then(result=>{
+   controller.signal.throwIfAborted();if(result){packedStrokeReady++;return result;}
+   packedStrokeFallbacks++;worker=requestStrokeCells(a,options);return worker.promise;
+  }).finally(()=>release?.());
+  return {packed:true,promise,cancel(){if(controller.signal.aborted)return;controller.abort();worker?.cancel();}};
+ }
  function dropPreflight(){const p=preflight;if(!p)return;preflight=null;p.signal?.removeEventListener('abort',p.abort);residency?.remove(p.charge);p.job?.cancel();}
  async function preflightVectorStrokes(g,c,{signal}={}){
   const a=g.atlas,identity=vectorKey(a);
-  if(!directProgramsReady||!enableDirectStrokes||a.certificate||!a.rows||a.rootCount!==4050||vectorSource===identity||vectorCache.has(identity)||typeof Worker==='undefined'||!THREE.InstancedBufferGeometry||signal?.aborted||[...vectorCache.values()].some(e=>e.strokeBuild)||residency?.isUnderPressure?.())return;
   if(preflight&&preflight.identity!==identity)dropPreflight();
-  const precision=vectorStrokePrecision(c,false);if(!precision)return;
+  if(!directProgramsReady||!enableDirectStrokes||a.certificate&&!packedEligible(a,c)||!a.rows&&!a.pagedRows||a.rootCount!==4050||vectorSource===identity||vectorCache.has(identity)||typeof Worker==='undefined'||!THREE.InstancedBufferGeometry||signal?.aborted||[...vectorCache.values()].some(e=>e.strokeBuild)||residency?.isUnderPressure?.())return;
+  const precision=vectorStrokePrecision(c,!!a.certificate);if(!precision)return;
   if(!preflight){
-   const table=vectorTextureLayout(a.rows.length/4,maxTextureSize),root=vectorTextureLayout(a.rootCount,maxTextureSize),structuralBytes=(table.width*table.height+root.width*root.height)*16;
-   const budget=Math.min(16*1024*1024,Math.max(0,localVectorBudget()-structuralBytes-512*1024));if(budget<1024*1024)return;
-   const options={...precision,cellRoots:2,maxBytes:budget},job=requestStrokeCells(a,options),p={identity,precision,job,budget,signal,charge:{},result:null,started:performance.now()};
+   let structuralBytes=a.certificate?.slots.byteLength??0;
+   if(!a.pagedRows){const table=vectorTextureLayout(a.rows.length/4,maxTextureSize),root=vectorTextureLayout(a.rootCount,maxTextureSize);structuralBytes+=(table.width*table.height+root.width*root.height)*16;}
+   const budget=Math.min(a.certificate?28*1024*1024:16*1024*1024,Math.max(0,localVectorBudget()-structuralBytes-512*1024)*(a.certificate?1.25:1));if(budget<(a.certificate?8:1)*1024*1024)return;
+   const options=strokeOptions(a,precision,budget),job=a.certificate?packedStrokeJob(a,c,options,budget):requestStrokeCells(a,options);if(!job)return;
+   const p={identity,precision,options,job,budget,signal,charge:{},result:null,started:performance.now()};
    preflight=p;strokeBuilds++;strokePreflightStarted++;p.abort=()=>{if(preflight===p)dropPreflight();};signal?.addEventListener('abort',p.abort,{once:true});
-   residency?.set(p.charge,{protected:true,extraBytes:a.rows.byteLength+budget});
+   if(!job.packed)residency?.set(p.charge,{protected:true,extraBytes:workerCopyBytes(a)+budget});
    p.done=job.promise.then(result=>{if(preflight===p){p.result=result;strokePreflightReady++;lastStrokePreflightMs=lastStrokeBuildMs=performance.now()-p.started;residency?.set(p.charge,{protected:true,buffers:new Set((result.lods??[result]).flatMap(l=>l.cells.map(c=>c.rows.buffer))),extraBytes:0});}return result;},()=>{if(preflight===p)dropPreflight();return null;});
   }
   // A slow worker must not block a viewport indefinitely. At the deadline
@@ -219,22 +238,23 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
   // At higher zoom a 32-degree cell can admit tens of thousands of
   // offscreen lines. Use smaller spatial cells for the finer plan only;
   // this changes neither endpoint coordinates nor stroke precision.
-  const options=a.certificate?{lods:[{...precision,cellRoots:8,maxBytes:Math.min(budget,16*1024*1024)},{toleranceRoot:.0017,maxSpanRoot:.2,cellRoots:4,maxBytes:Math.min(budget,19*1024*1024)}],maxTotalBytes:budget}:{...precision,cellRoots:2,maxBytes:budget};
+  const options=strokeOptions(a,precision,budget);
   let adopted=preflight?.identity===vectorKey(a)?preflight:null;
-  if(adopted&&(!selectVectorStrokePlan([adopted.precision],c)||adopted.budget>budget)){dropPreflight();adopted=null;}
+  if(adopted&&(!selectVectorStrokePlan(adopted.options.lods??[adopted.precision],c)||adopted.budget>budget)){dropPreflight();adopted=null;}
   if(adopted){
    strokePreflightAdopted++;preflight=null;adopted.signal?.removeEventListener('abort',adopted.abort);residency?.remove(adopted.charge);
    if(adopted.result){installStrokeSource(a,entry,adopted.result,false);return;}
   }else if(preflight)return;
-  const started=adopted?.started??performance.now(),job=adopted?.job??requestStrokeCells(a,options);entry.strokeBuild=job;entry.strokeWorkerKey={};residency?.set(entry.strokeWorkerKey,{protected:true,extraBytes:(a.pagedRows?a.pagedRows.activePages.reduce((n,i)=>n+a.pagedRows.pages[i].byteLength,0):a.rows.byteLength)+budget});if(!adopted)strokeBuilds++;
+  const started=adopted?.started??performance.now(),job=adopted?.job??packedStrokeJob(a,c,options,budget)??requestStrokeCells(a,options);entry.strokeBuild=job;entry.strokeWorkerKey={};if(!job.packed)residency?.set(entry.strokeWorkerKey,{protected:true,extraBytes:workerCopyBytes(a)+budget});if(!adopted)strokeBuilds++;
   job.promise.then(source=>{
+   if(entry.strokeBuild!==job)return;
    residency?.remove(entry.strokeWorkerKey);entry.strokeWorkerKey=null;if(vectorCache.get(vectorKey(a))!==entry)return;
    entry.strokeBuild=null;lastStrokeBuildMs=performance.now()-started;installStrokeSource(a,entry,source);
-  }).catch(()=>{if(entry.strokeWorkerKey)residency?.remove(entry.strokeWorkerKey);entry.strokeWorkerKey=null;if(vectorCache.get(vectorKey(a))!==entry)return;entry.strokeBuild=null;entry.bytes=entry.structuralBytes+paintBytes(entry.paint)+strokeBytes(entry);markVector(vectorKey(a),entry,vectorSource===vectorKey(a));entry.strokeFailed=true;strokeFailures++;});
+  }).catch(()=>{if(entry.strokeBuild!==job)return;if(entry.strokeWorkerKey)residency?.remove(entry.strokeWorkerKey);entry.strokeWorkerKey=null;if(vectorCache.get(vectorKey(a))!==entry)return;entry.strokeBuild=null;entry.bytes=entry.structuralBytes+paintBytes(entry.paint)+strokeBytes(entry);markVector(vectorKey(a),entry,vectorSource===vectorKey(a));entry.strokeFailed=true;strokeFailures++;});
  }
  function bindVector(a,c){
   if(vectorSource!==vectorKey(a)){
-   if(vectorSource){const old=vectorCache.get(vectorSource);if(old)markVector(vectorSource,old,false);}
+   if(vectorSource){const old=vectorCache.get(vectorSource);if(old){if(old.strokeBuild?.packed&&!old.strokePlan){const abandoned=old.strokeBuild;old.strokeBuild=null;abandoned.cancel();if(old.strokeWorkerKey)residency?.remove(old.strokeWorkerKey);old.strokeWorkerKey=null;}markVector(vectorSource,old,false);}}
    const identity=vectorKey(a);if(preflight&&preflight.identity!==identity)dropPreflight();let entry=touchLruEntry(vectorCache,identity),binding=null;
    if(a.pagedRows){pagedGpu??=createPagedVectorGpu(THREE,{renderer,maxTextureSize,packRoots:packVectorRootConstants});binding=pagedGpu.present(a);markPaged(true);}
    else if(pagedGpu)markPaged(false);
@@ -345,5 +365,5 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
   uniforms.vectorStrokeMask.value=strokeMask.texture;uniforms.vectorStrokesReady.value=1;mesh.material=directMaterial;lastStrokePlan=plan;strokeDraws++;return true;
  }
  function reset(){dropPreflight();directProgramsReady=false;pagedGpu?.dispose();pagedGpu=null;pagedCpuPages=[];residency?.remove(pagedKey);residency?.remove(pagedCpuKey);lastStrokePlan=null;strokeMask?.dispose();strokeMask=null;uniforms.vectorStrokeMask.value=null;uniforms.vectorStrokesReady.value=0;residency?.remove(strokeMaskKey);detailSource=null;detailVisible=false;for(const [d,row]of detailCache)discardDetail(d,row);uniforms.detailIds.value=uniforms.detailLookup.value=null;for(const [rows,row]of vectorCache)discardVector(rows,row);ids?.dispose();disposePaint(rasterPaint);rasterPaint={};ids=vectorTexture=vectorSource=source=null;uniforms.atlasPalette.value=uniforms.ownerMeta.value=uniforms.ownerRoles.value=uniforms.physicalMeta.value=null;physicalRowsCache=new WeakMap();uniforms.vectorTable.value=uniforms.rootTable.value=uniforms.certifiedSlots.value=null;uniforms.certificateScale.value=0;mesh.visible=false;charge();}
- return Object.freeze({mesh,present,preflightVectorStrokes,renderStrokes,hide:()=>{mesh.visible=false;detailVisible=false;if(detailSource){const row=detailCache.get(detailSource);if(row)markDetail(detailSource,row,false);}},reset,stats:()=>({pagedVector:pagedGpu?(()=>{const {cpuPages,cpuRoot,...rest}=pagedGpu.stats();return {...rest,cpuBytes:cpuPages.reduce((n,p)=>n+p.byteLength,0)};})():undefined,strokeBuilds,strokeReady,strokeFailures,strokeDraws,strokePreflightStarted,strokePreflightReady,strokePreflightTimeouts,strokePreflightAdopted,lastStrokeBuildMs,lastStrokePreflightMs,strokeCells:lastStrokePlan?.submittedCells??0,strokeSegments:lastStrokePlan?.submittedSegments??0,strokeTolerance:lastStrokePlan?.toleranceRoot??null,strokeBufferUploads:[...vectorCache.values()].flatMap(strokePlans).reduce((n,p)=>n+p.geometryUploads,0),strokeBufferUploadBytes:[...vectorCache.values()].flatMap(strokePlans).reduce((n,p)=>n+p.geometryUploadBytes,0),strokeLevels:vectorSource?strokePlans(vectorCache.get(vectorSource)??{}).length:0,strokeUsed:uniforms.vectorStrokesReady.value>0.5,physicalMetaBuilds,ownerUploads,physicalUploads,vectorUploads,vectorHits,vectorCacheEntries:vectorCache.size,vectorCacheBytes:[...vectorCache.values()].reduce((n,r)=>n+r.bytes,0),indexUploads:uploads,paletteUploads,detailUploads,detailHits,detailCacheEntries:detailCache.size,detailCacheBytes:[...detailCache.values()].reduce((n,r)=>n+r.bytes,0),detailResolution:detailSource?.resolution??0,bordersEnabled:!!uniforms.bordersEnabled.value}),dispose(){reset();scene.remove(mesh);material.dispose();vectorMaterial.dispose();directMaterial?.dispose();geometry.dispose()}});
+ return Object.freeze({mesh,present,preflightVectorStrokes,renderStrokes,hide:()=>{mesh.visible=false;detailVisible=false;if(detailSource){const row=detailCache.get(detailSource);if(row)markDetail(detailSource,row,false);}},reset,stats:()=>({pagedVector:pagedGpu?(()=>{const {cpuPages,cpuRoot,...rest}=pagedGpu.stats();return {...rest,cpuBytes:cpuPages.reduce((n,p)=>n+p.byteLength,0)};})():undefined,strokeBuilds,strokeReady,strokeFailures,strokeDraws,strokePreflightStarted,strokePreflightReady,strokePreflightTimeouts,strokePreflightAdopted,packedStrokeStarted,packedStrokeReady,packedStrokeFallbacks,lastStrokeBuildMs,lastStrokePreflightMs,strokeCells:lastStrokePlan?.submittedCells??0,strokeSegments:lastStrokePlan?.submittedSegments??0,strokeTolerance:lastStrokePlan?.toleranceRoot??null,strokeBufferUploads:[...vectorCache.values()].flatMap(strokePlans).reduce((n,p)=>n+p.geometryUploads,0),strokeBufferUploadBytes:[...vectorCache.values()].flatMap(strokePlans).reduce((n,p)=>n+p.geometryUploadBytes,0),strokeLevels:vectorSource?strokePlans(vectorCache.get(vectorSource)??{}).length:0,strokeUsed:uniforms.vectorStrokesReady.value>0.5,physicalMetaBuilds,ownerUploads,physicalUploads,vectorUploads,vectorHits,vectorCacheEntries:vectorCache.size,vectorCacheBytes:[...vectorCache.values()].reduce((n,r)=>n+r.bytes,0),indexUploads:uploads,paletteUploads,detailUploads,detailHits,detailCacheEntries:detailCache.size,detailCacheBytes:[...detailCache.values()].reduce((n,r)=>n+r.bytes,0),detailResolution:detailSource?.resolution??0,bordersEnabled:!!uniforms.bordersEnabled.value}),dispose(){reset();scene.remove(mesh);material.dispose();vectorMaterial.dispose();directMaterial?.dispose();geometry.dispose()}});
 }

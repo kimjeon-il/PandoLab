@@ -2292,10 +2292,10 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
     }
    }});
   });
-  if(paged)await page.addInitScript(()=>{globalThis.__PANDOLAB_DIRECT_PAGED_ROLES=true;});
+  if(paged)await page.addInitScript(()=>{globalThis.__PANDOLAB_DIRECT_PAGED_ROLES=true;globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW=true;});
   page.on('requestfinished',request=>{
     const pathname=new URL(request.url()).pathname;
-    if(/\/analytic-source\/(?:chunks\/|historic-role-|role-program-|vector-bundle-)/.test(pathname)||/\/analytic-physical\//.test(pathname)){
+    if(/\/analytic-source\/(?:chunks\/|historic-role-|historic-stroke-|stroke-role-|stroke-bundle-|role-program-|vector-bundle-)/.test(pathname)||/\/analytic-physical\//.test(pathname)){
       const timing=request.timing();transfers.push({pathname,startTime:timing.startTime,requestStart:timing.requestStart,responseStart:timing.responseStart,responseEnd:timing.responseEnd});
     }
   });
@@ -2330,7 +2330,8 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
     const review=page.locator('#reviewPanel');
     if(await review.isVisible()){await page.locator('#reviewCloseBtn').click();await expect(review).toBeHidden();}
     const targets=months.map(m=>({y:1924,m}));
-    const roleSpec=await page.evaluate(()=>{const r=globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms;return r?{range:r.range,windows:r.windows}:null;});
+    const roleSpec=await page.evaluate(()=>{const r=globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms;return r?{range:r.range,windows:r.windows,packedStrokes:!!r.strokeIndex}:null;});
+    if(paged&&roleSpec?.packedStrokes){const start=performance.now();await expect.poll(async()=>(await status()).gpuAtlas?.strokeReady??0,{timeout:90000,message:'Warm existing direct stroke shaders before packed date diagnostic'}).toBeGreaterThan(0);console.log('[packed stroke existing shaders warm]',Math.round(performance.now()-start));}
     const roleRange=roleSpec?.windows?.[0]??roleSpec?.range;
     if(!process.env.PANDOLAB_1924_MONTHS&&roleRange?.from==='1924-12-31'){
       if(roleRange.to>roleRange.from){const [y,m]=roleRange.to.split('-').map(Number);targets.push({y,m},{y:1924,m:12});}
@@ -2410,7 +2411,7 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
         if(results.some(r=>r.target===target)||target===initial.month){
           expect(geometryAppend,'resident backward date must not append geometry').toBe(0);
           expect(record.paged.structuralUpload,'only the small changed root table may upload').toBeLessThanOrEqual(4050*16+1024);
-          expect(profile.transferRows.filter(r=>/historic-role-|role-program-|vector-bundle-/.test(r.pathname)),'resident backward date must not refetch role programs').toEqual([]);
+          expect(profile.transferRows.filter(r=>/historic-role-|historic-stroke-|stroke-role-|stroke-bundle-|role-program-|vector-bundle-/.test(r.pathname)),'resident backward date must not refetch role programs').toEqual([]);
         }
       }
       results.push(record);
@@ -2422,6 +2423,7 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
     }
     expect(results.length,'Every requested month tested').toBe(targets.length);
     expect(results.filter(v=>!v.success),'A failed historical transition and its exact error/requests').toEqual([]);
+    if(paged&&roleSpec?.packedStrokes)expect(Math.max(0,...results.map(r=>r.finalState.gpuAtlas?.packedStrokeReady??0)),'At least one admitted packed stroke preview must actually render via the connected plan').toBeGreaterThan(0);
     // A coarse-only public candidate must not trap the user at the far-view
     // error limit. Exercise the real historical touch route, then require
     // the exact source fallback to present the requested higher-zoom pose.
