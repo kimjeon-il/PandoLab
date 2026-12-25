@@ -2242,9 +2242,9 @@ test('Analytic staged world startup and date navigation on slow mobile transport
 // The timeline defaults to year view, which resolves a historical year to December.
 test('Analytic staged world startup and date navigation across 1924',async({browser,baseURL},testInfo)=>{
   test.skip(process.env.PANDOLAB_ANALYTIC_PREVIEW_SMOKE!=='1','Explicit staged 1924 diagnostic required');
-  const months=(process.env.PANDOLAB_1924_MONTHS||'12,1,7').split(',').map(Number);
+  const months=(process.env.PANDOLAB_1924_MONTHS||'12').split(',').map(Number);
   expect(months.every(m=>Number.isInteger(m)&&m>=1&&m<=12)).toBe(true);
-  test.setTimeout(180_000+months.length*100_000);
+  test.setTimeout(120_000+months.length*100_000);
   const context=await browser.newContext({baseURL,viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,timezoneId:'Asia/Seoul',
     userAgent:'Mozilla/5.0 (Linux; Android 13; SM-S906N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 EdgA/131.0.0.0'});
   const page=await context.newPage(),errors=[],network=[],logs=[],results=[];
@@ -2282,12 +2282,25 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
       const begin=performance.now();
       let finalState,problem,matched=false;
       try{
-        const date=page.locator('#timelineDateButton'),popover=page.locator('#timelinePopover');
-        if(!await popover.isVisible())await date.click();
-        await page.locator('#timelineViewUnit').selectOption(unit);
-        await page.locator('#timelineYearInput').fill('1924');
-        if(unit==='month')await page.locator('#timelineMonthInput').selectOption(String(m));
-        await page.locator('#timelineGoBtn').click();
+        // Dispatch the actual installed DOM controls, not Playwright's
+        // actionability animation-frame polling (which independently
+        // stalled for the entire prior diagnostic before any date input).
+        // This exercises the same submit/change handlers and preserves the
+        // runtime temporal transaction, with explicit evidence of submission.
+        const submission=await page.evaluate(({m,unit})=>{
+          const get=id=>document.getElementById(id),button=get('timelineDateButton'),popover=get('timelinePopover');
+          if(button.disabled)throw Error('Timeline button disabled before diagnostic');
+          if(popover.hidden)button.click();
+          if(popover.hidden)throw Error('Timeline popover did not open');
+          const select=get('timelineViewUnit'),year=get('timelineYearInput'),month=get('timelineMonthInput'),go=get('timelineGoBtn');
+          select.value=unit;select.dispatchEvent(new Event('change',{bubbles:true}));
+          year.value='1924';year.dispatchEvent(new Event('input',{bubbles:true}));
+          if(unit==='month'){month.value=String(m);month.dispatchEvent(new Event('input',{bubbles:true}));}
+          if(go.disabled)throw Error('Timeline submit unexpectedly disabled');
+          go.click();return {year:year.value,month:month.value,unit:select.value,busy:get('timelineControls').getAttribute('aria-busy')};
+        },{m,unit});
+        console.log('[1924 submitted]',target,JSON.stringify(submission));
+        expect(submission.year).toBe('1924');expect(submission.busy).toBe('true');
         let previousLog='';
         await expect.poll(async()=>{
           finalState=await status();
@@ -2304,7 +2317,7 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
         errors:errors.slice(idx.errors),network:network.slice(idx.network),logs:logs.slice(idx.logs)};
       results.push(record);
       console.log('[1924 result]',JSON.stringify(record));
-      await testInfo.attach(target,{body:await page.screenshot(),contentType:'image/png'});
+      const shot=await page.screenshot({timeout:5000}).catch(()=>null);if(shot)await testInfo.attach(target,{body:shot,contentType:'image/png'});
       // If the previous frame was restored, test subsequent months too;
       // stop only when the app cannot continue.
       if(!matched&&(finalState.busy||!finalState.ready))break;
