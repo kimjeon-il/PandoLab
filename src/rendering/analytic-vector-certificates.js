@@ -39,11 +39,30 @@ export function buildVectorPointCertificates(world,scale=8){
   }
   return covered>=y1&&value>=0?value:-1;
  }
+ // The source pointer names an immutable role-local vector program during
+ // this invocation. Reuse its already-certified block directly in slots,
+ // avoiding an extra block allocation and any cross-transaction pointer cache.
+ const memo=new Map(),rowStride=width*4;
  for(let ry=0;ry<rootRows;ry++)for(let rx=0;rx<cols;rx++){
   const root=(ry*cols+rx)*4;if(scalar(root)<0)continue;
-  for(let cy=0;cy<scale;cy++)for(let cx=0;cx<scale;cx++){
-   const idx=((ry*scale+cy)*width+rx*scale+cx)*4;
-   for(let k=0;k<4;k++)slots[idx+k]=certify(scalar(root+k),cx/scale,cy/scale,(cx+1)/scale,(cy+1)/scale);
+  const base=(ry*scale*width+rx*scale)*4;
+  for(let k=0;k<4;k++){
+   const pointer=scalar(root+k),dst=base+k;
+   let constant;
+   if(pointer<0)constant=0;
+   else if(!Number.isInteger(pointer)||pointer>=rowCount)constant=-1;
+   else if(scalar(pointer*4)===0)constant=scalar(pointer*4+1);
+   if(constant!==undefined){
+    for(let cy=0;cy<scale;cy++)for(let cx=0;cx<scale;cx++)slots[dst+cy*rowStride+cx*4]=constant;
+    continue;
+   }
+   const src=memo.get(pointer);
+   if(src!==undefined){
+    for(let cy=0;cy<scale;cy++)for(let cx=0;cx<scale;cx++){const off=cy*rowStride+cx*4;slots[dst+off]=slots[src+off];}
+   }else{
+    for(let cy=0;cy<scale;cy++)for(let cx=0;cx<scale;cx++)slots[dst+cy*rowStride+cx*4]=certify(pointer,cx/scale,cy/scale,(cx+1)/scale,(cy+1)/scale);
+    memo.set(pointer,dst);
+   }
   }
  }
  return Object.freeze({scale,width,height,slots});
