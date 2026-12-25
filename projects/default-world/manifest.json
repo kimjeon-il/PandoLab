@@ -14,7 +14,7 @@
       "selection": {"exclude": ["state:east-prussia", "state:west-prussia"]}
     },
     "lakes": {
-      "catalog": "assets/data/hydro/v0.14.12/manifest.json"
+      "catalog": "assets/data/hydro/v0.14.22/manifest.json"
     },
     "places": {
       "catalog": "assets/data/places/manifest.json"
