@@ -1087,7 +1087,19 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     }
     return byPage;
   }
-  function preparePage(page,rows){
+  function preparePage(page,rows,{moving=false}={}){
+    if(moving){
+      // Keep already drawable label pages/batches during navigation.
+      // Large atlas writes and first-use GPU allocation compete with the
+      // map frame; the existing fallback reprojects resident glyphs and
+      // the same pending work is admitted on the settled frame.
+      if(!page.upload.uploaded||page.upload.rects.length||page.upload.pendingFull)return false;
+      for(let first=0,index=0;first<rows.length;first+=maxRows,index++){
+        const batch=page.batches[index],needed=Math.min(maxRows,rows.length-first);
+        if(!batch?.ready||batch.capacity<needed)return false;
+      }
+      return true;
+    }
     if(!uploadFull(page.upload)||!flush(page.upload))return false;
     for(let first=0,index=0;first<rows.length;first+=maxRows,index++){
       if(!prepareBatch(page,rows,first,Math.min(maxRows,rows.length-first),index))return false;
@@ -1148,7 +1160,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     let {renderRows,hitGrid}=layoutCache;
     const {camera,width,height,candidates,available,strict,candidateLimit}=layoutCache;
     let complete=true,byPage=groupByPage(renderRows);
-    for(const [page,rows] of byPage)if(!preparePage(page,rows))complete=false;
+    for(const [page,rows] of byPage)if(!preparePage(page,rows,{moving:layoutCache.moving&&!strict}))complete=false;
     if(!complete){
       if(strict)return false;
       // A deferred page or batch may not claim space from a drawable label.
