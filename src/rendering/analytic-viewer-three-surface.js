@@ -37,7 +37,7 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  // actual gesture. The 1x1 buffer is never displayed: it only warms GPU
  // programs and buffers while the independently rendered initial map is
  // already available. Poll a fence without synchronously stalling traffic.
- async function prepareStrokeGpu(plan,directWarmScene,isCurrent=()=>true){
+ async function prepareStrokeGpu(plan,directWarmScene,isCurrent=()=>true,strokeUniforms=null){
   async function waitIdle(){
    while(!closed&&plan.alive()&&isCurrent()&&(!lastSubmittedContext||lastSubmittedContext.moving||!canCaptureRecoveryFrame()))await new Promise(resolve=>setTimeout(resolve,40));
    return !closed&&plan.alive()&&isCurrent();
@@ -47,17 +47,28 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
   if(!await waitIdle())return false;
   plan.prepare(lastSubmittedContext,{padding:96,horizonPadding:.02,warm:true});
   const target=new THREE.WebGLRenderTarget(1,1,{depthBuffer:false,stencilBuffer:false});
+  const fillWarm=directWarmScene&&strokeUniforms?new THREE.WebGLRenderTarget(1,1,{depthBuffer:false,stencilBuffer:false,type:halfFloat?THREE.HalfFloatType:THREE.UnsignedByteType,minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter}):null;
+  if(fillWarm)fillWarm.texture.colorSpace=THREE.LinearSRGBColorSpace;
   const prior=renderer.getRenderTarget(),color=renderer.getClearColor(new THREE.Color()),alpha=renderer.getClearAlpha();let sync=null;
   try{
    try{
-    renderer.setRenderTarget(target);renderer.setClearColor(0,0);renderer.render(plan.scene,camera);
+    const previousLayers=strokeUniforms?.vectorLayers.value,previousMotion=strokeUniforms?.fastMotion.value,previousMask=strokeUniforms?.vectorStrokeMask.value;
+    try{
+     // Compile alone does not exercise lazy driver backend code. Draw both
+     // the complete water-capable stroke program and a true direct fill
+     // into separate one-pixel targets, using production attachment formats.
+     // No new map or image is shown; this only prepares existing GPU programs.
+     if(strokeUniforms){strokeUniforms.vectorLayers.value=4;strokeUniforms.fastMotion.value=1;}
+     renderer.setRenderTarget(target);renderer.setClearColor(0,0);renderer.render(plan.scene,camera);
+     if(fillWarm){strokeUniforms.vectorStrokeMask.value=target.texture;renderer.setRenderTarget(fillWarm);renderer.render(directWarmScene,camera);}
+    }finally{if(strokeUniforms){strokeUniforms.vectorLayers.value=previousLayers;strokeUniforms.fastMotion.value=previousMotion;strokeUniforms.vectorStrokeMask.value=previousMask;}}
     if(canFence){sync=syncGl.fenceSync(syncGl.SYNC_GPU_COMMANDS_COMPLETE,0);syncGl.flush?.();}
    }finally{renderer.setClearColor(color,alpha);renderer.setRenderTarget(prior);}
    if(sync){const stop=performance.now()+30000;for(;;){if(closed||!plan.alive()||!isCurrent())break;
     const status=syncGl.clientWaitSync(sync,0,0);if(status===syncGl.WAIT_FAILED)throw Error('Vector stroke GPU warmup failed');if(status!==syncGl.TIMEOUT_EXPIRED)break;
     if(performance.now()>stop)throw Error('Vector stroke GPU warmup timeout');await new Promise(resolve=>setTimeout(resolve,16));}}
    if(!closed&&plan.alive()&&isCurrent()){check();return true;}return false;
-  }finally{if(sync)syncGl.deleteSync(sync);target.dispose();}
+  }finally{if(sync)syncGl.deleteSync(sync);target.dispose();fillWarm?.dispose();}
  }
  const supportsAtlas=typeof THREE.Vector3==='function'&&renderer.capabilities.maxTextureSize>=2048;
  const halfFloat=!!renderer.extensions?.has?.('EXT_color_buffer_float'),targetBytes=halfFloat?8:4;

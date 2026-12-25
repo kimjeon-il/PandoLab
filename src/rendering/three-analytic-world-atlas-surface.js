@@ -153,7 +153,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
   entry.strokeWarming=true;
   const isCurrent=()=>vectorSource===a.rows&&vectorCache.get(a.rows)===entry;
   (async()=>{
-   for(const plan of entry.strokePlans){const warmed=await prepareStrokeGpu(plan,directWarmScene,isCurrent);if(warmed===false||!isCurrent())return;}
+   for(const plan of entry.strokePlans){const warmed=await prepareStrokeGpu(plan,directWarmScene,isCurrent,uniforms);if(warmed===false||!isCurrent())return;}
    entry.strokeWarmed=true;strokeReady++;onStrokeReady();
   })().catch(()=>{if(isCurrent()){entry.strokeFailed=true;strokeFailures++;}}).finally(()=>{entry.strokeWarming=false;});
  }
