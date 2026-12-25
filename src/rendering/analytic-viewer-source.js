@@ -136,6 +136,9 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   const pick=async(coordinate,{signal}={})=>(await physicalSession.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
   const result=(world,histories)=>({gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:physicalSession.key,pick}});
   if(prior)return result(prior.world,prior.histories);
+  // The pinned physical manifest has already been admitted on this thread.
+  // Use its default palette once; do not clone the same large map per worker batch.
+  const physicalNames=physicalSession.paletteReader.frame(c.day).palette;
   const loaded=new Map(),missing=[],cacheKey=a=>JSON.stringify([c.day,c.generation,rootKey(a)]),compactChunks=depth===-4?[]:null;
   for(const address of plan){const old=touchLruEntry(historicalChunks,cacheKey(address));if(old)loaded.set(rootKey(address),old);else missing.push(address);}
   // Keep each RPC batch bounded and grouped in latitude order, rather than
@@ -145,7 +148,8 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
    signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');
    const group=demand.slice(offset,offset+8),addresses=compactChunks?group.filter(a=>!loaded.has(rootKey(a))):group;
    if(addresses.length){const reusable=addresses.map(a=>historicPhysicalUniforms?.materialize(c.day,a)??{}),rolesByAddress=reusable.map(roles=>physicalRoles.filter(r=>!Object.hasOwn(roles,r)));
-   const [territorial,physical]=await Promise.all([territorySession.vectorRoots({addresses},{signal}),physicalSession.rpc.request('globe.physical-vector',{addresses,rolesByAddress},{signal,timeoutMs:300000}).then(r=>r.result)]);
+   const [territorial,physical]=await Promise.all([territorySession.vectorRoots({addresses},{signal}),physicalSession.rpc.request('globe.physical-vector',{addresses,rolesByAddress,includePalette:false},{signal,timeoutMs:300000}).then(r=>r.result)]);
+   signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');
    if(territorial.day!==c.day||physical.day!==c.day||territorial.sourceDigest!==c.sourceDigest||physical.sourceDigest!==c.sourceDigest||territorial.rows.length!==addresses.length||physical.rows.length!==addresses.length)fail('historical vector source mismatch');
    const histories=new Map(territorial.histories);
    for(let i=0;i<addresses.length;i++){
@@ -153,7 +157,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
     const loadedRoles=physical.rows[i].roles;if(!loadedRoles||Object.keys(loadedRoles).length!==rolesByAddress[i].length||rolesByAddress[i].some(role=>!Object.hasOwn(loadedRoles,role)))fail('historical vector physical role coverage mismatch');
     const roles={territory:territorial.rows[i].pack,...reusable[i],...loadedRoles},faces=new Set(roles.territory.samples.flatMap(v=>v.faces)),entry={address,roles};
     reusedPhysicalRoles+=Object.keys(reusable[i]).length;compiledPhysicalRoles+=rolesByAddress[i].length;
-    const row={entry,histories:[...histories].filter(([f])=>faces.has(f)),palette:physical.palette,bytes:JSON.stringify(roles).length*2};
+    const row={entry,histories:[...histories].filter(([f])=>faces.has(f)),bytes:JSON.stringify(roles).length*2};
     loaded.set(rootKey(address),row);
     while(historicalChunks.size&&historicalBytes+row.bytes>historicalBudget){const [old,v]=historicalChunks.entries().next().value;historicalBytes-=v.bytes;historicalChunks.delete(old);}
     if(row.bytes<=historicalBudget){setLruEntry(historicalChunks,cacheKey(address),row);historicalBytes+=row.bytes;}
@@ -165,7 +169,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
     // The temporary raw batch can now be retired beyond the bounded LRU.
     const batch=group.map(a=>loaded.get(rootKey(a))),owners=new Map();
     for(const row of batch){if(!row)fail('missing historical vector root');for(const [f,ids]of row.histories){const prior=owners.get(f);if(prior&&JSON.stringify(prior)!==JSON.stringify(ids))fail('historic owner mismatch');owners.set(f,ids);}}
-    compactChunks.push(packSparseVectorWorldChunk(batch.map(r=>r.entry),{physicalNames:batch[0]?.palette??{},histories:[...owners]}));
+    compactChunks.push(packSparseVectorWorldChunk(batch.map(r=>r.entry),{physicalNames,histories:[...owners]}));
     for(const address of group)loaded.delete(rootKey(address));
    }
    onProgress?.(compactChunks?Math.min(offset+8,plan.length):loaded.size,plan.length);
@@ -176,7 +180,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   else{
    const rows=plan.map(a=>loaded.get(rootKey(a)));histories=new Map();
    for(const row of rows)for(const [f,ids]of row.histories){const prior=histories.get(f);if(prior&&JSON.stringify(prior)!==JSON.stringify(ids))fail('historic owner mismatch');histories.set(f,ids);}
-   merged=mergeVectorWorldPacks(assembleAdaptiveVectorPacks(rows.map(r=>r.entry),depth),{physicalNames:rows[0]?.palette??{}});
+   merged=mergeVectorWorldPacks(assembleAdaptiveVectorPacks(rows.map(r=>r.entry),depth),{physicalNames});
   }
   signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');
   const world={...merged,day:c.day,range:{from:c.day,to:c.day},sourceDigest:c.sourceDigest,

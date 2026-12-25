@@ -1,4 +1,4 @@
-import {rat,fmt,num,cmp,min,max,add,sub,mul,div,mid,pointFmt,tileBounds,clip,same,intersection} from './globe-analytic-rational.js';
+import {rational,rat,fmt,num,cmp,min,max,add,sub,mul,div,mid,pointFmt,tileBounds,clip,same,intersection} from './globe-analytic-rational.js';
 
 const f32=Math.fround;
 const zero=rat(0);
@@ -11,9 +11,13 @@ function boundsOf(e){
 }
 function enriched(e,a,b){
  const bounds=boundsOf({a,b}),dx=sub(b[0],a[0]),dy=sub(b[1],a[1]),dySign=cmp(dy,zero);
- return {...e,a,b,displayBounds:bounds,dx,dy,dySign,slope:dySign?div(dx,dy):null};
+ // The affine x(y) is fixed for each clipped edge. Keep exact coefficients
+ // with one common denominator, normalizing only the evaluated crossing.
+ const slope=dySign?div(dx,dy):null,intercept=slope?sub(a[0],mul(slope,a[1])):null;
+ const affine=slope?[slope[0]*intercept[1],intercept[0]*slope[1],slope[1]*intercept[1]]:null;
+ return {...e,a,b,displayBounds:bounds,dx,dy,dySign,slope,affine};
 }
-const xAt=(e,y)=>add(e.a[0],mul(e.slope,sub(y,e.a[1])));
+const xAt=(e,y)=>rational(e.affine[0]*y[0]+e.affine[1]*y[1],e.affine[2]*y[1]);
 function crossingCached(e,y){if(!e.dySign||cmp(y,e.displayBounds[1])<0||cmp(y,e.displayBounds[3])>=0)return null;return{x:xAt(e,y),west:e.dySign>0?e.left:e.right,east:e.dySign>0?e.right:e.left};}
 function touch(w,face,n){if(face){const v=(w.get(face)??0)+n;if(v)w.set(face,v);else w.delete(face);}}
 function disjoint(a,b){
@@ -108,7 +112,8 @@ export function buildVectorArrangement(address,{getCandidates,sample,resolve,phy
    let prior=x0;
    for(const r of rows){
     const faces=[...winding].map(([face,count])=>{if(count!==1)throw Error('Unadmitted vector winding '+JSON.stringify({address:at,point:pointFmt([mid(prior,r.x),yy]),face,count}));return face;}).sort((a,b)=>a-b);
-    const point=[mid(prior,r.x),yy];
+    // Only a multi-face territorial hierarchy consults a witness point.
+    const point=faces.length>1&&!physicalRole?[mid(prior,r.x),yy]:null;
     const face=resolve(faces,point);
     if(face==null)throw Error('Unadmitted vector hierarchy');
     const id=slot({face,faces});

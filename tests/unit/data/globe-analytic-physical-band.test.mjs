@@ -73,6 +73,14 @@ test('historical uniform role reuse preserves admitted source packs and skips un
   const eight=Array.from({length:8},(_,i)=>({...address,x:address.x+i}));
   const noRoles=eight.map(()=>[]),allEmpty=await historic.vectorRoots({addresses:eight,rolesByAddress:noRoles});
   assert.deepEqual(allEmpty.rows,eight.map(address=>({address,roles:{}})));
+  // The physical manifest/palette is already admitted in the viewer. A batch
+  // may omit its identical default palette without changing any vector data.
+  const {palette:workerPalette,...withoutPalette}=allEmpty;
+  const admittedPalette=createPhysicalBandReader(built.manifest,built.manifestSha256,()=>{throw Error('unexpected palette geometry read')}).frame(historyDay).palette;
+  assert.deepEqual(workerPalette,admittedPalette);
+  const lean=await historic.vectorRoots({addresses:eight,rolesByAddress:noRoles,includePalette:false});
+  assert.deepEqual(lean,withoutPalette);
+
   const cancellation=new AbortController(),timer=setTimeout(()=>cancellation.abort(),0);
   try{await assert.rejects(historic.vectorRoots({addresses:eight,rolesByAddress:noRoles},{signal:cancellation.signal}),{name:'AbortError'});}
   finally{clearTimeout(timer);}
