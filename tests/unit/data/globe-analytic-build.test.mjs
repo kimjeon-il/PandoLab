@@ -61,3 +61,17 @@ test('physical archive exact source pair cache bypasses raw reload; changed hydr
  const a=await build(d,()=>source),b=await build(d,()=>{throw Error('unchanged source should not reload');}),c=await build(e,()=>source);
  assert.deepEqual(a.assets,b.assets);assert.deepEqual(a.assets,c.assets);assert.ok(b.meta.cachedChunks>0);assert.ok(c.meta.cachedChunks>0);
 });
+
+test('preferred archive reuse stays exact across months in the same source interval',()=>{
+ const reuse=cache(),inputs=fixture(),one=build(inputs,reuse,{preferredDay:'2026-12-31'});
+ const m=JSON.parse(one.assets.get(one.spec.manifest.url));
+ assert.deepEqual(m.preferredRange,{from:'1900-01-01',to:'9999-12-31'});
+ const two=build(inputs,reuse,{preferredDay:'2027-01-31',sourceFactory:()=>{throw Error('must reuse unchanged preferred interval');}});
+ assert.deepEqual(one.assets,two.assets);assert.ok(two.spec.cachedChunks>0);
+ const earlier=build(inputs,reuse,{preferredDay:'1800-01-01'});
+ const em=JSON.parse(earlier.assets.get(earlier.spec.manifest.url));
+ assert.deepEqual(em.preferredRange,{from:'0001-01-01',to:'1899-12-31'});
+ assert.equal(earlier.spec.sourceDigest,one.spec.sourceDigest);
+ const read=createStreamingAnalyticBandReader(em,earlier.spec.manifestSha256,s=>earlier.assets.get(analyticChunkBase+s+'.gz'),{expectedSourceDigest:earlier.spec.sourceDigest});
+ assert.deepEqual(read(-1,1).ownerHistories.get(11)[0].ids,['A']);
+});

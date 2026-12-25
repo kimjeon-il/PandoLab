@@ -115,3 +115,21 @@ test('dated display and source stroke reuse the verified active band within boun
  await loader.readStrokeScope(-2,2);assert.equal(reads,afterSecond);
  loader.clear();
 });
+
+test('preferred archive loads only active rows without duplicating historical geometry',async()=>{
+ const {createAnalyticBandReader}=await import('../../../src/rendering/globe-analytic-band-reader.js');
+ const {gunzipSync}=await import('node:zlib');
+ const source=fixture(),oldFiles=new Map(),newFiles=new Map(),bounds=[[-90,0],[0,90]],opts={chunkBytes:300,maxStagedBytes:4096,maxRowBytes:4096,maxSegmentsPerRow:1};
+ const old=streamAnalyticBandArchive(source,bounds,(key,b)=>oldFiles.set(key,b),opts);
+ const preferred=streamAnalyticBandArchive(source,bounds,(key,b)=>newFiles.set(key,b),{...opts,preferredDay:'1951-01-01'});
+ assert.deepEqual(preferred.manifest.preferredRange,{from:'1951-01-01',to:'9999-12-31'});
+ assert.ok(preferred.peakStagedBytes<=opts.maxStagedBytes);
+ const rows=(m,files)=>m.bands.flatMap(b=>b.chunks.flatMap(s=>JSON.parse(gunzipSync(files.get(s.sha256))).map(row=>JSON.stringify([b.bounds,row])))).sort();
+ assert.deepEqual(rows(preferred.manifest,newFiles),rows(old.manifest,oldFiles));
+ const oldRead=await createAnalyticBandReader(old.manifest,{sourceDigest:source.sourceDigest,manifestSha256:old.manifestSha256,getChunk:async k=>oldFiles.get(k)});
+ const fetched=[];const newRead=await createAnalyticBandReader(preferred.manifest,{sourceDigest:source.sourceDigest,manifestSha256:preferred.manifestSha256,getChunk:async k=>{fetched.push(k);return newFiles.get(k);}});
+ const chunks=preferred.manifest.bands.flatMap(b=>b.chunks),history=new Set(chunks.filter(s=>s.scope==='history').map(s=>s.sha256));assert.ok(history.size>0);
+ for(const day of ['1951-01-01','2026-12-31','9999-12-31']){fetched.length=0;assert.deepEqual(await newRead(-2,2,{projectedDay:day}),await oldRead(-2,2,{projectedDay:day}));assert.ok(fetched.every(k=>!history.has(k)));}
+ for(const day of ['1949-12-31','1950-01-01','1950-12-31']){fetched.length=0;assert.deepEqual(await newRead(-2,2,{projectedDay:day}),await oldRead(-2,2,{projectedDay:day}));assert.ok(fetched.some(k=>history.has(k)));}
+ assert.deepEqual(await newRead(-2,2),await oldRead(-2,2));
+});

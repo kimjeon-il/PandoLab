@@ -22,39 +22,59 @@ function validateBands(bounds) {
 // Tee the native source stream into bounded serialized chunks. No global
 // geometry copies per date and no whole-corpus repetition per latitude band.
 export function streamAnalyticBandArchive(source,bounds,put,{chunkBytes=8*1024*1024,maxStagedBytes=64*1024*1024,
-  maxRowBytes=1024*1024,maxSegmentsPerRow=1024}={}) {
+  maxRowBytes=1024*1024,maxSegmentsPerRow=1024,preferredDay=null}={}) {
   validateBands(bounds);
   if(![chunkBytes,maxStagedBytes,maxRowBytes,maxSegmentsPerRow].every(x=>Number.isSafeInteger(x)&&x>0)||
     chunkBytes>maxStagedBytes||maxRowBytes>maxStagedBytes)throw Error('Invalid archive staging limits');
-  const bands=bounds.map(b=>({bounds:b,chunks:[],lines:[],bytes:0})),members=new Map();
-  let staged=0,peakStagedBytes=0;
-  function flush(i) {
-    const band=bands[i];if(!band.lines.length)return;
-    const raw=Buffer.from('['+band.lines.join(',')+']'),bytes=gzipSync(raw,{level:6,mtime:0});
-    const spec={sha256:sha(bytes),contentSha256:sha(raw),compressedBytes:bytes.length,decodedBytes:raw.length,rowCount:band.lines.length};
-    put(spec.sha256,bytes,spec);band.chunks.push(spec);
-    staged-=band.bytes;band.lines=[];band.bytes=0;
+  if(preferredDay!==null&&!dayOK(preferredDay))throw Error('Invalid preferred archive date');
+  const preferred=preferredDay!==null;
+  const bandBuffers=()=>({lines:[],bytes:0});
+  const bands=bounds.map(b=>({bounds:b,chunks:[],buffers:[bandBuffers(),bandBuffers()]})),members=new Map();
+  // A single exact source row belongs to one partition. The preferred
+  // interval ends at any ownership or arc-edition transition, so other
+  // dates can always reconstruct the full history from both partitions.
+  const preferredRange={from:'0001-01-01',to:'9999-12-31'};
+  const ownerRows=preferred?source.ownerHistories():null;
+  function markDate(day){
+    if(!preferred||!day)return;
+    if(day<=preferredDay){if(day>preferredRange.from)preferredRange.from=day;}
+    else {const end=prior(day);if(end<preferredRange.to)preferredRange.to=end;}
   }
-  function emit(i,row) {
+  function markInterval(row){markDate(row.from);markDate(nextAnalyticDay(row.to));}
+  function activeOwner(face){return !!ownerRows?.get(face)?.find(r=>r.from<=preferredDay&&preferredDay<=r.to)?.ids.length;}
+  if(preferred)for(const rows of ownerRows.values())for(const row of rows)markInterval(row);
+  let staged=0,peakStagedBytes=0;
+  function flush(i,scope=0) {
+    const band=bands[i],buffer=band.buffers[scope];if(!buffer.lines.length)return;
+    const raw=Buffer.from('['+buffer.lines.join(',')+']'),bytes=gzipSync(raw,{level:6,mtime:0});
+    const spec={sha256:sha(bytes),contentSha256:sha(raw),compressedBytes:bytes.length,decodedBytes:raw.length,rowCount:buffer.lines.length,...(preferred?{scope:scope===0?'preferred':'history'}:{})};
+    put(spec.sha256,bytes,spec);band.chunks.push(spec);
+    staged-=buffer.bytes;band.buffers[scope]=bandBuffers();
+  }
+  function emit(i,row,scope=0) {
     const line=JSON.stringify(row),size=Buffer.byteLength(line)+1;
     if(size>maxRowBytes)throw Error('Archive row exceeds configured bound');
     const band=bands[i];
-    if(band.bytes&&band.bytes+size>chunkBytes)flush(i);
+    if(band.buffers[scope].bytes&&band.buffers[scope].bytes+size>chunkBytes)flush(i,scope);
     while(staged+size>maxStagedBytes) {
-      let largest=-1;
-      for(let j=0;j<bands.length;j++)if(bands[j].bytes&&(largest<0||bands[j].bytes>bands[largest].bytes))largest=j;
-      if(largest<0)throw Error('Archive staging invariant');
-      flush(largest);
+      let largest=null;
+      for(let j=0;j<bands.length;j++)for(let k=0;k<2;k++)if(bands[j].buffers[k].bytes&&(!largest||bands[j].buffers[k].bytes>largest.bytes))largest={j,k,bytes:bands[j].buffers[k].bytes};
+      if(!largest)throw Error('Archive staging invariant');
+      flush(largest.j,largest.k);
     }
-    band.lines.push(line);band.bytes+=size;staged+=size;peakStagedBytes=Math.max(staged,peakStagedBytes);
-    if(band.bytes>=chunkBytes)flush(i);
+    const buffer=band.buffers[scope];buffer.lines.push(line);buffer.bytes+=size;staged+=size;peakStagedBytes=Math.max(staged,peakStagedBytes);
+    if(buffer.bytes>=chunkBytes)flush(i,scope);
   }
   function mark(face,i){if(!face)return;let s=members.get(face);if(!s)members.set(face,s=new Set());s.add(i);}
   function emitArc(arc) {
     const editions=[arc,...arc.variants];
     const meta={base:arc.sourceSha256,variants:arc.variants.map(v=>({from:v.from,to:v.to,sourceSha256:v.sourceSha256}))};
-    const touched=new Set();
+    const touched=new Set(),preferredTouched=new Set();
+    if(preferred)for(const variant of arc.variants)markInterval(variant);
+    const selected=preferred?(arc.variants.find(v=>v.from<=preferredDay&&preferredDay<=v.to)??arc):null;
+    const owned=preferred&&(activeOwner(arc.left)||activeOwner(arc.right));
     for(const edition of editions) {
+      const scope=preferred&&(!owned||edition!==selected)?1:0;
       const points=edition.points;
       let latMin=points[0][1],latMax=points[0][1];
       for(const p of points){if(cmp(p[1],latMin)<0)latMin=p[1];if(cmp(p[1],latMax)>0)latMax=p[1];}
@@ -65,10 +85,11 @@ export function streamAnalyticBandArchive(source,bounds,put,{chunkBytes=8*1024*1
           for(let pos=lo;pos<hi;) {
             const end=Math.min(hi,pos+maxSegmentsPerRow);
             emit(i,['S',{arcId:arc.id,left:arc.left,right:arc.right,sourceSha256:edition.sourceSha256,
-              from:edition.from??null,to:edition.to??null,offset:pos,points:points.slice(pos,end+1)}]);
+              from:edition.from??null,to:edition.to??null,offset:pos,points:points.slice(pos,end+1)}],scope);
             pos=end;
           }
           touched.add(i);
+          if(scope===0)preferredTouched.add(i);
         }
         for(let j=0;j<points.length-1;j++){
           if(hit(points[j],points[j+1],min,max)){if(start<0)start=j;}
@@ -77,18 +98,18 @@ export function streamAnalyticBandArchive(source,bounds,put,{chunkBytes=8*1024*1
         if(start>=0)range(start,points.length-1);
       }
     }
-    for(const i of touched){emit(i,['E',arc.id,meta]);mark(arc.left,i);mark(arc.right,i);}
+    for(const i of touched){emit(i,['E',arc.id,meta],preferred&&!preferredTouched.has(i)?1:0);mark(arc.left,i);mark(arc.right,i);}
   }
   const tee={sourceDigest:source.sourceDigest,
     *iterateArcs(){for(const arc of source.iterateArcs()){emitArc(arc);yield arc;}},
-    ownerHistories(){const owners=source.ownerHistories();for(const [face,rows] of owners)
-      for(const i of members.get(face)??[])for(const row of rows)emit(i,['O',face,row]);return owners;}
+    ownerHistories(){const owners=ownerRows??source.ownerHistories();for(const [face,rows] of owners)
+      for(const i of members.get(face)??[])for(const row of rows)emit(i,['O',face,row],preferred&&!(row.from<=preferredDay&&preferredDay<=row.to&&row.ids.length)?1:0);return owners;}
   };
   const closure=certifyAnalyticSource(tee);
-  for(let i=0;i<bands.length;i++)flush(i);
+  for(let i=0;i<bands.length;i++){flush(i,0);flush(i,1);}
   if(staged!==0)throw Error('Archive flush invariant');
   const manifest={schemaVersion:2,sourceDigest:source.sourceDigest,closure,
-    bands:bands.map(({bounds,chunks})=>({bounds,chunks})),format:'exact-source-range-chunk-v2'};
+    bands:bands.map(({bounds,chunks})=>({bounds,chunks})),format:'exact-source-range-chunk-v2',...(preferred?{preferredRange}:{})};
   return {manifest,manifestSha256:hash(manifest),peakStagedBytes};
 }
 function readChunk(get,spec) {

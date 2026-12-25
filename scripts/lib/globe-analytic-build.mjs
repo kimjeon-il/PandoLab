@@ -18,20 +18,23 @@ function verifiedChunk(bytes,spec){
  const raw=gunzipSync(bytes,{maxOutputLength:spec.decodedBytes});
  if(raw.length!==spec.decodedBytes||hash(raw)!==spec.contentSha256)throw Error('Invalid analytic cached decoded chunk');
 }
-export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticBandGrid,sourceFactory=readAnalyticNativeSource,prebuilt=null}){
+export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticBandGrid,sourceFactory=readAnalyticNativeSource,prebuilt=null,preferredDay=null}){
  const nativeBytes=readPinnedData(analyticWorldRoot+'manifest.json'),sourceDigest=hash(nativeBytes);
- const identity=[analyticBuildMode,sourceDigest,bounds];
+ const identity=[analyticBuildMode,sourceDigest,bounds,...(preferredDay!==null?['preferred-archive-v1']:[])];
  const cached=reuse?.get('analytic-band-manifest',identity);
+ const compatible=manifest=>preferredDay===null?manifest?.preferredRange===undefined:!!manifest?.preferredRange&&manifest.preferredRange.from<=preferredDay&&preferredDay<=manifest.preferredRange.to;
  let manifest,cachedChunks=0;
  if(prebuilt){
   const candidate=prebuilt.manifest;
   if(candidate?.sourceDigest!==sourceDigest||manifestHash(candidate)!==prebuilt.manifestSha256||
      JSON.stringify(candidate.bands.map(b=>b.bounds))!==JSON.stringify(bounds)||!validatedArchiveClosure(candidate,sourceDigest))throw Error('Prebuilt analytic source archive differs from exact native pin');
-  const chunks=new Map(candidate.bands.flatMap(b=>b.chunks).map(spec=>[spec.sha256,spec]));
-  for(const [key,spec]of chunks){const bytes=prebuilt.getChunk(key);verifiedChunk(bytes,spec);emit(analyticChunkBase+key+'.gz',bytes);reuse?.put('analytic-band-chunk',key,bytes);}
-  reuse?.put('analytic-band-manifest',identity,candidate);manifest=candidate;cachedChunks=chunks.size;
+  if(compatible(candidate)){
+   const chunks=new Map(candidate.bands.flatMap(b=>b.chunks).map(spec=>[spec.sha256,spec]));
+   for(const [key,spec]of chunks){const bytes=prebuilt.getChunk(key);verifiedChunk(bytes,spec);emit(analyticChunkBase+key+'.gz',bytes);reuse?.put('analytic-band-chunk',key,bytes);}
+   reuse?.put('analytic-band-manifest',identity,candidate);manifest=candidate;cachedChunks=chunks.size;
+  }
  }
- if(!manifest&&cached?.sourceDigest===sourceDigest&&cached.bands?.length===bounds.length){
+ if(!manifest&&cached?.sourceDigest===sourceDigest&&cached.bands?.length===bounds.length&&compatible(cached)){
   const available=[];
   for(const [i,band] of cached.bands.entries()){
    if(JSON.stringify(band.bounds)!==JSON.stringify(bounds[i]))break;
@@ -56,7 +59,7 @@ export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticB
    if(prior!==undefined){verifiedChunk(prior,spec);bytes=prior;cachedChunks++;}
    else reuse?.put('analytic-band-chunk',key,bytes);
    emit(analyticChunkBase+key+'.gz',bytes);
-  });
+  },{preferredDay});
   manifest=archived.manifest;
   if(archived.manifestSha256!==manifestHash(manifest)||manifest.sourceDigest!==sourceDigest)
     throw Error('Analytic archive manifest identity mismatch');

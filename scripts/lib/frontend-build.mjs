@@ -197,7 +197,10 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  if(analyticOnly){
   const emit=(path,bytes)=>{generated(path,bytes,'viewer');globeAssetPaths.add(path);};
   const readAnalyticSource=pinned?.readTransient??readPinnedData;
-  if(!analyticArchive){progress('analytic native source bands');analyticArchive=buildAnalyticArchive({readPinnedData:readAnalyticSource,emit,reuse:mapReuse,prebuilt:prebuiltAnalyticArchives?.territorial});}
+  const buildDate=new Date(Number(execFileSync('git',['show','-s','--format=%ct',sourceCommit],{cwd:root,encoding:'utf8'}).trim())*1000);
+  const month=buildDate.toISOString().slice(0,7);
+  const preferredDay=new Date(Date.UTC(buildDate.getUTCFullYear(),buildDate.getUTCMonth()+1,0)).toISOString().slice(0,10);
+  if(!analyticArchive){progress('analytic native source bands');analyticArchive=buildAnalyticArchive({readPinnedData:readAnalyticSource,emit,reuse:mapReuse,prebuilt:prebuiltAnalyticArchives?.territorial,preferredDay});}
   const {cachedChunks,...archiveSpec}=analyticArchive;
   let certifiedRaster;
   if(certifiedRasterScope!==null&&projectId===mapProject.projectId){
@@ -215,7 +218,6 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   const coreRead=buildCoreReadPackets(viewIndex,territorial.sha256,emit,mapReuse);
   // Signed outlines/labels are metadata, not fill packets or contact seeds.
   progress(projectId+' analytic signed outlines and labels');
-  const month=new Date(Number(execFileSync('git',['show','-s','--format=%ct',sourceCommit],{cwd:root,encoding:'utf8'}).trim())*1000).toISOString().slice(0,7);
   const d3Source=readSourceBytes('assets/js-vendor/d3.min.js');
   const meta=await buildAnalyticMetadata({territorial:viewIndex,outlineTerritorial:territorial.value,sharedOutlines:analyticOutlineMeta.get(territorial.sha256),month,readPinnedData:readAnalyticSource,emit,computeLabelAnchor:createCountryLabelAnchorComputer(d3Source),d3Source,reuse:mapReuse,progress});
   analyticOutlineMeta.set(territorial.sha256,meta.sharedOutlines);

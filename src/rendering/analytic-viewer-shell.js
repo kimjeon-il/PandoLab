@@ -23,7 +23,7 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
  if(!spec?.moduleUrl&& !meta.globePreview?.moduleUrl)throw Error('Analytic Viewer Three module not admitted');
  const budget=renderCacheBudget(),residency=createRenderResidencyBudget(budget.requiredSceneBytes,{standbyBudget:budget.totalRenderBytes}),metrics=createRenderingMetrics(),lifetime=new AbortController();
  const invalidate=reason=>deps.domains.renderingDomain.invalidateView(reason);
- let host,canvas,surface,adapter,paintPort,paint,labelContent,labelFont,framePreserver,admitted=null,pending=null,viewport,camera,lastFrame,loaded=false,ready=false,lost=false,disposed=false,error=null,viewportError=null,initialLoading=true,generation=0,contextRevision=0,labelRevision=0,physicalRevision=0,strokeRevision=0,sourceSequence=0,quality='medium',widthLimit=Infinity,heightLimit=Infinity;
+ let host,canvas,surface,adapter,paintPort,paint,labelContent,labelFont,framePreserver,admitted=null,pending=null,viewport,camera,lastFrame,firstRaster=null,acceptedRaster=null,loaded=false,ready=false,lost=false,disposed=false,error=null,viewportError=null,initialLoading=true,generation=0,contextRevision=0,labelRevision=0,physicalRevision=0,strokeRevision=0,sourceSequence=0,quality='medium',widthLimit=Infinity,heightLimit=Infinity;
  let view={center:[15,12],zoom:2,bearing:0,pitch:0,roll:0},selection=null,interaction=null;
  const readyState=()=>({mapReady:ready&&!lost,status:error||viewportError?'error':ready?'ready':'loading'});
  const presentation=createMapPresentationSession({getGeneration:()=>generation,getContextRevision:()=>contextRevision,isDisposed:()=>disposed,getReadiness:readyState,invalidateFrame:invalidate,isProjectBlocked:()=>!!error,isRecoveryFrameAdmissible:()=>!lost,waitForCanonicalFrame:()=>presentation.waitForMapPresentation(generation)});
@@ -33,6 +33,9 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
  onMovementStart:()=>deps.domains.renderingDomain.beginInteraction('three-move'),
  onMovementEnd:()=>{deps.domains.renderingDomain.endInteraction('three-move-end');invalidate('analytic-settled');}});
  const pixelRatio=(w,h)=>globeRenderPixelRatio(w,h,globalThis.devicePixelRatio??1,widthLimit,heightLimit);
+ const rasterSize=initial=>{const maxPixels=source.maxPixels??1024*1024,budget=initial?Math.min(maxPixels,source.initialMaxPixels??160000):maxPixels;
+  const w=Math.floor(viewport.width*viewport.dpr),h=Math.floor(viewport.height*viewport.dpr),scale=Math.min(1,Math.sqrt(budget/(w*h)));
+  return {width:Math.max(1,Math.floor(w*scale)),height:Math.max(1,Math.floor(h*scale))};};
  const currentMonth=()=>state.timelineCursor;
  const dayFor=month=>temporalMonthEnd(month).canonical;
  function attach(element){host=element;canvas=element.ownerDocument.createElement('canvas');canvas.style.cssText='display:block;width:100%;height:100%;touch-action:none;opacity:0';element.appendChild(canvas);input.attach(canvas);
@@ -51,7 +54,7 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
   const palette=paint.initializePalette();surface=createSurface(THREE,{canvas,context,palette,residency,cacheBudget:budget,onBeforeResize:()=>framePreserver.show(generation),onLabelReady:()=>{labelRevision++;invalidate('analytic-label-ready')},onLabelError:reportAncillaryError,onRestoreNeeded:()=>framePreserver.show(generation)});
   adapter=createAnalyticViewerFrameAdapter({openTerritory:source.openTerritory,preparePhysical:source.preparePhysical,prepareStrokes:source.prepareStrokes,prepareLabels:(c,args)=>surface.prepareLabels(c,args),
    submit:(next,before)=>surface.submit(next,before),preserve:()=>{surface.preserve();if(lost)framePreserver.show(generation)},onHold:e=>{viewportError=e;presentation.failTemporalPresentation(e);notify('error','현재 화면 준비 실패')},
-   onAccepted:(next)=>{source.acceptPhysical?.(next.physical);ready=true;viewportError=null;lastFrame=next.frame;canvas.style.removeProperty('opacity');framePreserver.hide();queueMicrotask(()=>{if(!disposed&&ready)notify('ready','')});},
+   onAccepted:(next)=>{source.acceptPhysical?.(next.physical);const first=!ready,full=rasterSize(false),refine=first&&(next.context.width!==full.width||next.context.height!==full.height);acceptedRaster={width:next.context.width,height:next.context.height};if(first)firstRaster=acceptedRaster;ready=true;viewportError=null;lastFrame=next.frame;canvas.style.removeProperty('opacity');framePreserver.hide();queueMicrotask(()=>{if(!disposed&&ready){notify('ready','');if(refine)invalidate('analytic-initial-refine');}});},
    invalidate,refForId:id=>source.refForId(id),admitHydro:source.admitHydro,readContext,presentation});
   verifyLayout();if(restored)syncCameraFromState(restored);else fitWorld();loaded=true;invalidate('analytic-initial');return true;})();pending.catch(failMapPreparation);return pending;}
  function verifyLayout(){if(!host)return;const width=host.clientWidth,height=host.clientHeight;if(!width||!height)return;const next={width,height,dpr:pixelRatio(width,height),...readSafeInsets()};if(viewport&&Object.keys(next).every(k=>viewport[k]===next[k]))return;viewport=next;camera=createGlobeCamera(view,viewport);view=camera.view;input.resetFrameWait();}
@@ -70,10 +73,13 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
   paint.refreshPalette({setPalette:p=>{surface.setPalette(p);paintPort.setPalette(p)}});
   paint.updatePaint(paintPort,{activeSlots:admitted.activeSlots,activeSlotByKey:admitted.activeSlotByKey,features:admitted.features,descendantsOf:admitted.descendantsOf,bordersNeeded:()=>state.layerVisibility.objects!==false});
   const moving=input.isMoving(),limit=quality==='coarse'?499:quality==='high'?922:768,flags=labelContent.refreshView({camera,view,moving,limit});labelFont.ensure(flags.names||flags.places);labelContent.update({surface,camera,view,features:admitted.features,activeSlots:admitted.activeSlots,fontReady:labelFont.ready(),flags,limit});
-  const maxPixels=source.maxPixels??1024*1024,nativeWidth=Math.floor(viewport.width*viewport.dpr),nativeHeight=Math.floor(viewport.height*viewport.dpr),scale=Math.min(1,Math.sqrt(maxPixels/(nativeWidth*nativeHeight)));
+  const raster=rasterSize(!ready);
   // Explicit raster quality aperture. Geographic picking remains exact
   // using full CSS viewport and admitted vectors; no hidden oversize hold.
-  return {sourceDigest:admitted.sourceDigest,day:admitted.day,generation,contextRevision,camera,width:Math.max(1,Math.floor(nativeWidth*scale)),height:Math.max(1,Math.floor(nativeHeight*scale)),viewportWidth:viewport.width,viewportHeight:viewport.height,dpr:viewport.dpr,safeInsets:viewport,moving,
+  // The first coherent map is sampled at a bounded resolution and presented
+  // immediately; its committed source/picking remain exact. Once visible, a
+  // new render restores the full normal pixel budget without blocking startup.
+  return {sourceDigest:admitted.sourceDigest,day:admitted.day,generation,contextRevision,camera,...raster,viewportWidth:viewport.width,viewportHeight:viewport.height,dpr:viewport.dpr,safeInsets:viewport,moving,
     style:paintPort.snapshot({waterPaint:source.waterPaint(admitted,view,paint.currentPalette())}),labelRevision,physicalRevision,strokeRevision};}
  function renderFrame(frame){return adapter?.renderFrame(frame)??{deferred:true}}
  function commitVisualFrame(frame){if(!adapter?.commitVisualFrame(frame))return false;const a=adapter.accepted();framePreserver.observe(generation,frame.frameId,{moving:input.isMoving(),pose:a.poseKey});if(!input.isMoving()){onSettledCamera(a.context.camera.view);onWorldFitChange()}return true;}
@@ -94,8 +100,8 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
  getPickingRevision:()=>adapter?.getPickingRevision()??0,canPickFrame:()=>!lost&&!!adapter?.canPickFrame(),queryObjectRefs:(...args)=>adapter?.queryObjectRefs(...args)??Promise.resolve([]),setInitialMapLoading:v=>{initialLoading=v},isStyleReady:()=>loaded,flushInput:input.flushInput,prepareNavigationFrame:verifyLayout,renderFrame,commitVisualFrame,canPresentVisualFrame:(...args)=>adapter?.canPresentVisualFrame(...args)??false,
  beginTemporalViewTransition:(...args)=>{adapter?.preserveTemporalFrame();return presentation.beginTemporalViewTransition(...args)},admitTemporalViewTransition:presentation.admitTemporalViewTransition,finishTemporalViewTransition:presentation.finishTemporalViewTransition,waitForMapPresentation:presentation.waitForMapPresentation,hasPresentedMonth:month=>ready&&!lost&&!adapter?.isFramePreserved()&&adapter?.accepted()?.context.day===dayFor(month)&&!presentation.temporalPending(),holdFailedTemporalViewTransition:presentation.holdFailedTemporalViewTransition,waitForTemporalPresentation:presentation.waitForTemporalPresentation,getProjectGeneration:()=>generation,
  preserveTemporalFrame:()=>adapter?.preserveTemporalFrame(),isFramePreserved:()=>adapter?.isFramePreserved()??false,
- resetProjectRenderState(options){sourceSequence++;generation=options.generation;ready=false;error=null;viewportError=null;admitted=null;framePreserver?.clear();adapter?.resetProjectRenderState();paintPort?.reset();paint?.resetProject();labelContent?.resetProject();source.resetProject?.();presentation.resetForProject(options);},
+ resetProjectRenderState(options){sourceSequence++;generation=options.generation;ready=false;firstRaster=null;acceptedRaster=null;error=null;viewportError=null;admitted=null;framePreserver?.clear();adapter?.resetProjectRenderState();paintPort?.reset();paint?.resetProject();labelContent?.resetProject();source.resetProject?.();presentation.resetForProject(options);},
  noteNavigationFrameSample:()=>{},measureWork:metrics.track,measureSyncWork:metrics.run,failMapPreparation,reportAncillaryError,retryMapPreparation,getRuntimeState:runtime,
- getStats:()=>({...runtime(),analytic:true,legacyCountryMeshes:0,frameId:lastFrame?.frameId,displayedRevision:adapter?.getPickingRevision()??0,initialLoading,performance:metrics.snapshot(),surface:surface?.stats(),preservedScreen:framePreserver?.stats(),errorMessage:(error??viewportError)?.message}),
+ getStats:()=>({...runtime(),analytic:true,legacyCountryMeshes:0,frameId:lastFrame?.frameId,displayedRevision:adapter?.getPickingRevision()??0,initialLoading,firstRaster,acceptedRaster,performance:metrics.snapshot(),surface:surface?.stats(),preservedScreen:framePreserver?.stats(),errorMessage:(error??viewportError)?.message}),
  dispose(){disposed=true;sourceSequence++;lifetime.abort();input.dispose();presentation.dispose();adapter?.dispose();surface?.dispose();framePreserver?.dispose();paint?.dispose();labelContent?.dispose();labelFont?.dispose();residency.dispose();source.dispose();canvas?.remove();}});
 }

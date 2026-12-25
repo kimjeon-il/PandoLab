@@ -4,6 +4,7 @@ const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const hit=(a,b,min,max)=>!(cmp(a[1],min)<0&&cmp(b[1],min)<0||cmp(a[1],max)>0&&cmp(b[1],max)>0);
 const validBounds=b=>Array.isArray(b)&&b.length===2&&b.every(Number.isFinite)&&b[0]>=-90&&b[1]<=90&&b[0]<b[1];
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const validDay=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
 const utf8=new TextEncoder(),decode=new TextDecoder('utf-8',{fatal:true});
 const sha=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
 export function validateBands(bounds) {
@@ -12,6 +13,9 @@ export function validateBands(bounds) {
 export function validatedArchiveClosure(manifest,sourceDigest){
  if(manifest.schemaVersion!==2||manifest.format!=='exact-source-range-chunk-v2'||!hex(sourceDigest)||manifest.sourceDigest!==sourceDigest||manifest.closure?.sourceDigest!==sourceDigest||!Array.isArray(manifest.bands))throw Error('Untrusted source archive manifest');
  validateBands(manifest.bands.map(b=>b.bounds));
+ const range=manifest.preferredRange;
+ if(range!==undefined&&(!validDay(range?.from)||!validDay(range?.to)||range.from>range.to||manifest.bands.some(b=>!Array.isArray(b.chunks)||b.chunks.some(s=>!['preferred','history'].includes(s.scope)))))throw Error('Invalid preferred archive partition');
+ if(range===undefined&&manifest.bands.some(b=>!Array.isArray(b.chunks)||b.chunks.some(s=>s.scope!==undefined)))throw Error('Unbound archive partition');
  const c=manifest.closure;return c.verified===true&&Array.isArray(c.issues)&&c.issues.length===0&&c.scope==='whole native source, signed incidence only; not overlap-free';
 }
 function uniquePut(map,key,value) {
@@ -22,7 +26,7 @@ const editionKey=r=>JSON.stringify([r.arcId,r.sourceSha256,r.from??null,r.to??nu
 
 export function createAnalyticScopeAssembler(sourceDigest,min,max,verified,{projectedDay=null}={}){
  if(!validBounds([min,max]))throw Error('Invalid scope bounds');
- if(projectedDay!==null&&(!verified||typeof projectedDay!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(projectedDay)||!Number.isFinite(Date.parse(projectedDay+'T00:00:00Z'))||new Date(projectedDay+'T00:00:00Z').toISOString().slice(0,10)!==projectedDay))throw Error('Invalid projected source date');
+ if(projectedDay!==null&&(!verified||!validDay(projectedDay)))throw Error('Invalid projected source date');
  const arcEditions=new Map(),ownerMap=new Map(),groups=new Map(),pending=[];
  function segment(r){
    const key=editionKey(r);if(!Number.isSafeInteger(r.offset)||r.offset<0||!Array.isArray(r.points)||r.points.length<2)throw Error('Invalid exact source range');
@@ -82,9 +86,11 @@ export async function createAnalyticBandReader(manifest,{manifestSha256,sourceDi
  if(typeof getChunk!=='function')throw Error('Missing archive fetch');
  return async function readScope(min,max,{signal,projectedDay=null}={}){
   const out=createAnalyticScopeAssembler(sourceDigest,min,max,verified,{projectedDay});let total=0;
+  const range=manifest.preferredRange,preferred=!!range&&projectedDay!==null&&range.from<=projectedDay&&projectedDay<=range.to;
   for(const band of manifest.bands){
    if(band.bounds[1]<=min||band.bounds[0]>=max)continue;
    for(const spec of band.chunks){
+    if(preferred&&spec.scope==='history')continue;
     signal?.throwIfAborted();
     if(!hex(spec.sha256)||!hex(spec.contentSha256)||!Number.isSafeInteger(spec.decodedBytes)||spec.decodedBytes<=0||spec.decodedBytes>maxDecodedChunkBytes||!Number.isSafeInteger(spec.compressedBytes)||spec.compressedBytes<=0||spec.compressedBytes>maxCompressedChunkBytes||!Number.isSafeInteger(spec.rowCount)||spec.rowCount<=0)throw Error('Invalid archive chunk limits');
     total+=spec.decodedBytes;if(total>maxScopeDecodedBytes)throw Error('Archive scope exceeds configured cap');
