@@ -1,11 +1,20 @@
 import {createPhysicalBandReader} from './globe-analytic-physical-band-reader.js';
 export function createAnalyticPhysicalWorkerClient({createRpc,readAdmittedSource}){
  if(typeof createRpc!=='function'||typeof readAdmittedSource!=='function')throw Error('Physical worker ports unavailable');
- const sessions=new Map(),pending=new Map();let acceptedKey=null,desiredKey=null,disposed=false;
+ const sessions=new Map(),pending=new Map();let acceptedKey=null,desiredKey=null,disposed=false,paletteSource=null;
  const key=c=>JSON.stringify([c.sourceDigest,c.day,c.generation]);
  const live=k=>!disposed&&(k===acceptedKey||k===desiredKey),aborted=()=>new DOMException('Physical Worker session superseded','AbortError');
  function retire(){
   for(const [k,s]of sessions)if(!live(k)){sessions.delete(k);s.stop();}
+ }
+ // The source manifest is an authenticated JSON edition, not a dated
+ // projection. Freeze the already verified object before retaining its
+ // reader, so identical-object reuse cannot bypass verification on mutation.
+ function freezeTree(value){if(value&&typeof value==='object'){for(const child of Object.values(value))freezeTree(child);Object.freeze(value);}return value;}
+ function paletteFor(args){
+  if(paletteSource?.manifest===args.manifest&&paletteSource.sha===args.manifestSha256)return paletteSource.reader;
+  const reader=createPhysicalBandReader(args.manifest,args.manifestSha256,()=>{throw Error('Main thread physical geometry forbidden');});
+  freezeTree(args.manifest);paletteSource={manifest:args.manifest,sha:args.manifestSha256,reader};return reader;
  }
  // A verified precompiled frame only needs the immutable physical palette.
  // Defer the exact source worker until a pick or high-detail viewport
@@ -18,7 +27,7 @@ export function createAnalyticPhysicalWorkerClient({createRpc,readAdmittedSource
    if(!task){task=(async()=>{
     const args=await readAdmittedSource(c,{signal});signal?.throwIfAborted();
     if(args.sourceDigest!==c.sourceDigest||args.day!==c.day)throw Error('Physical Worker source mismatch');
-    const paletteReader=createPhysicalBandReader(args.manifest,args.manifestSha256,()=>{throw Error('Main thread physical geometry forbidden');});
+    const paletteReader=paletteFor(args);
     // Validate the exact requested day even when no worker is needed yet.
     paletteReader.frame(c.day);
     if(!live(k))throw aborted();
@@ -56,5 +65,5 @@ export function createAnalyticPhysicalWorkerClient({createRpc,readAdmittedSource
   const s=sessions.get(key(c));if(!s)throw Error('Physical palette not admitted');
   return s.paletteReader.frame(c.day,{zoom:Math.max(0,zoom??c.camera?.view?.zoom??0),lakesVisible}).palette;
  }
- return Object.freeze({preparePhysical,open,palette,acceptPhysical(frame){acceptedKey=frame?.sessionKey??null;retire();},dispose(){disposed=true;acceptedKey=desiredKey=null;for(const s of sessions.values())s.stop();sessions.clear();}});
+ return Object.freeze({preparePhysical,open,palette,acceptPhysical(frame){acceptedKey=frame?.sessionKey??null;retire();},dispose(){disposed=true;acceptedKey=desiredKey=null;for(const s of sessions.values())s.stop();sessions.clear();paletteSource=null;}});
 }

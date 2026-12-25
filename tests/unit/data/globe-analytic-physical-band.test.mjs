@@ -117,3 +117,15 @@ test('lazy physical source does not publish a superseded initialization',async()
  const old=await client.open(context('1949-01-01'),{lazy:true}),pending=old.rpc.request('globe.physical-pick',{});await Promise.resolve();assert.equal(typeof finish,'function');
  await client.open(context('1950-01-01'),{lazy:true});assert.equal(stops,1);finish();await assert.rejects(pending,{name:'AbortError'});assert.equal(picks,0);client.dispose();assert.equal(stops,1);
 });
+
+test('physical palette reuses the same verified immutable manifest across dates but rejects a changed receipt',async()=>{
+ const {createAnalyticPhysicalWorkerClient}=await import('../../../src/rendering/analytic-physical-worker-client.js');
+ const catalog=createAnalyticPhysicalCatalog([{role:'land',id:'land',geometry:box(0,0)}]);
+ const built=await prepareAnalyticPhysicalBandArchive({source:catalog,physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},from:'1949-01-01',to:'1950-01-02',put:()=>{}});
+ const sourceDigest='a'.repeat(64),context=day=>({day,sourceDigest,generation:1});let manifest=built.manifest;
+ const client=createAnalyticPhysicalWorkerClient({createRpc:()=>{throw Error('unexpected worker');},readAdmittedSource:async c=>({...c,manifest,manifestSha256:built.manifestSha256})});
+ const a=await client.open(context('1949-01-01'),{lazy:true}),b=await client.open(context('1950-01-01'),{lazy:true});
+ assert.strictEqual(a.paletteReader,b.paletteReader);assert(Object.isFrozen(manifest)&&Object.isFrozen(manifest.frames)&&Object.isFrozen(manifest.frames[0]));
+ manifest=structuredClone(manifest);manifest.frames[0].from='1949-01-02';
+ await assert.rejects(client.open(context('1949-01-02'),{lazy:true}),/untrusted manifest/);client.dispose();
+});
