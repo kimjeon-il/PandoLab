@@ -21,6 +21,7 @@
         "tests/unit/data/analytic-vector-pack.test.mjs",
         "tests/unit/data/analytic-vector-world.test.mjs",
         "tests/unit/data/direct-paged-role-integration.test.mjs",
+        "tests/unit/data/historic-coarse-only-publication.test.mjs",
         "tests/unit/data/globe-analytic-rational.test.mjs",
         "tests/unit/data/analytic-globe-raster.test.mjs",
         "tests/unit/data/analytic-viewer-frame-adapter.test.mjs",

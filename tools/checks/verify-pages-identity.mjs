@@ -12,6 +12,7 @@ import {validatePackedRuntimeData} from '../../src/data/external-runtime-data.js
 import {sharedSourceManifest} from '../build/package-shared-core-assets.mjs';
 import {MAP_PROJECT_ROLES,mapProjectResourcePath,mapProjectResourcePaths,
   validateMapProjectManifest} from '../../src/data/map-project-manifest.js';
+import {previewCoarseProofPath,previewCoarseAllowed,consumePreviewCoarseProof,rejectPreviewOnlyDeployment} from '../../scripts/lib/globe-analytic-coarse-preview-spool.mjs';
 import {verifyAnalyticPagesArchive} from '../../scripts/lib/globe-analytic-pages-identity.mjs';
 import {validateMapCatalogCoherence} from '../../scripts/lib/map-catalog-coherence.mjs';
 import {resolveGlobeCatalogPacks,resolveGlobeMeshPacks} from '../../src/rendering/globe-catalog-packs.js';
@@ -182,7 +183,7 @@ export function verifyGlobePreviewIdentity(globe,files,bytesFor,boundary=null,{ 
   return seenPackets.size;
 }
 
-function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=null}={}){
+function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=null,coarseProof=null}={}){
   root=resolve(root);stage=resolve(stage);
   const {head,pin,files,source,toolchain}=checkOwnership({root,evidence,expectedCommit});
   const seen=new Set();
@@ -215,6 +216,8 @@ function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=null}={})
     fail('ARTIFACT_DEPLOY_DATA_PIN','Unexpected map publication mode');
   if(meta.externalRuntimeData?.revision!==undefined && meta.externalRuntimeData.revision!==pin.revision)
     fail('ARTIFACT_DEPLOY_DATA_PIN','External runtime archive differs from the project data pin');
+  const coarseMeta=meta.globeAnalytic?.historicRolePrograms,preview=evidence.historicCoarseOnlyPreview;
+  if((coarseMeta?.coarseOnly===true)!==!!preview||preview&&(!coarseProof||coarseMeta.coarseDerivationSha256!==preview.sha256))fail('ARTIFACT_DEPLOY_DATA_PIN','Missing or mismatched private preview derivation');
   const project=validateMapProjectManifest(meta.mapProject);
   if(project.projectId!==evidence.projectId)fail('ARTIFACT_DEPLOY_PROJECT','Staged project ID differs from Pages evidence');
   const projectFile=meta.mapProjectManifest;
@@ -262,7 +265,7 @@ function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=null}={})
     fail('ARTIFACT_DEPLOY_DATA_PIN','Boundary display derivative differs from its selected source catalogs or byte receipt');
   if(meta.globeAnalytic){
     if(meta.globePreview||boundary)fail('ARTIFACT_DEPLOY_DATA_PIN','Analytic build published legacy mesh identity');
-    verifyAnalyticPagesArchive(meta.globeAnalytic,meta.historyBounds,files,bytesFor,meta.projectCatalogs,metadata[mapProjectResourcePath(project,'territorial')]);
+    verifyAnalyticPagesArchive(meta.globeAnalytic,meta.historyBounds,files,bytesFor,meta.projectCatalogs,metadata[mapProjectResourcePath(project,'territorial')],{coarseProof});
   }else verifyGlobePreviewIdentity(meta.globePreview,files,bytesFor,boundary,{verifyBytes:false});
   if(meta.projectCatalogs.lakes.version!==coherence.hydroVersion
     ||meta.projectCatalogs.preparedMeshes.current!==coherence.preparedMeshesCurrent)
@@ -287,12 +290,14 @@ function verifyStagedPagesIdentity({root,stage,evidence,expectedCommit=null}={})
   return Object.freeze({schema:'pando-p2-deploy-identity-v1',verified:true,
     sourceCommit:head,dataCommit:pin.revision,projectId:project.projectId,
     frontendInputSha256:evidence.frontendInputSha256,
+    ...(preview?{historicCoarseOnlyPreview:preview.sha256}:{}),
     dataRevision,coreSourceSha256:source.sourceSha256,coreAbiVersion:core.abiVersion,
     coreCompilerVersion:core.compiler.version,
     verifiedPaths:[...seen].sort()});
 }
 
 function verifyPagesIdentityReceipt({root,evidence,expectedCommit=null}={}){
+  rejectPreviewOnlyDeployment(evidence);
   root=resolve(root);
   const {head,pin,source,toolchain,files}=checkOwnership({root,evidence,expectedCommit});
   const proof=evidence.deploymentIdentity;
@@ -321,8 +326,19 @@ function main(args=process.argv.slice(2)){
   else{
     const stage=arg('--stage');
     if(!stage)throw Error('Required --stage DIR unless --receipt-only');
-    result=verifyStagedPagesIdentity({...options,stage});
-    writeFileSync(resolve(manifest),JSON.stringify({...evidence,deploymentIdentity:result},null,2)+'\n');
+    const receipt=evidence.historicCoarseOnlyPreview;
+    let privatePath=null;
+    if(receipt){
+      let branch='';try{branch=execFileSync('git',['symbolic-ref','--short','-q','HEAD'],{cwd:root,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();}catch{}
+      if(!previewCoarseAllowed(process.env,branch))throw Error('Historic coarse-only private gate is preview-only');
+      privatePath=previewCoarseProofPath({root,stage,manifest});
+    }
+    const verify=coarseProof=>{
+      const checked=verifyStagedPagesIdentity({...options,stage,coarseProof});
+      writeFileSync(resolve(manifest),JSON.stringify({...evidence,deploymentIdentity:checked},null,2)+'\n');
+      return checked;
+    };
+    result=privatePath?consumePreviewCoarseProof(privatePath,receipt,verify):verify(null);
   }
   console.log('ARTIFACT_DEPLOY_IDENTITY '+JSON.stringify(result));
 }

@@ -13,6 +13,7 @@ import {displayAtlasDateRange}from'../../src/rendering/analytic-display-atlas.js
 import {planHistoricPhysicalVectorRoleEpochs}from'./globe-analytic-role-epochs.mjs';
 import {planHistoricVectorRoleEpochsSpatial}from'./globe-analytic-role-spatial-epochs.mjs';
 import {historicTerritoryPlanKey,historicPhysicalPlanKey,getHistoricRolePlan}from'./globe-analytic-role-plan-cache.mjs';
+import {deriveHistoricCoarseOnly} from './globe-analytic-coarse-only-publication.mjs';
 import {historicCoarseRoleAsset}from'./globe-analytic-role-coarse-cache.mjs';
 import {mkdtempSync,readFileSync,writeFileSync,unlinkSync,rmSync}from'node:fs';
 import {tmpdir}from'node:os';
@@ -28,7 +29,8 @@ function jsonAsset(value,prefix,emit){
 // transport as the future full historical index, never a date-wide raster
 // or a duplicate country mesh. Public default keeps its current assets
 // until a complete range and actual navigation checks are admitted.
-export async function buildHistoricRoleWorldPreview({archive,physical,readGenerated,readSourceBytes,rawIndex,day,range=null,modernWorld=null,displayLod=false,emit,reuse,progress=()=>{}}){
+export async function buildHistoricRoleWorldPreview({archive,physical,readGenerated,readSourceBytes,rawIndex,day,range=null,modernWorld=null,displayLod=false,coarseOnly=false,retainPrivateDerivation=null,emit,reuse,progress=()=>{}}){
+ if(coarseOnly&&(!displayLod||typeof retainPrivateDerivation!=='function'))throw Error('Coarse-only publication requires private exact derivation retention');
  const requested={from:range?.from??day,to:range?.to??day};
  const validDay=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
  if(!validDay(requested.from)||!validDay(requested.to)||requested.from>requested.to)throw Error('Invalid historic role range');
@@ -101,17 +103,28 @@ export async function buildHistoricRoleWorldPreview({archive,physical,readGenera
    roots.push(...bandRoots);progress('historic role preview source band '+min+'..'+max);
   }
   const coarseByExact={};
-  if(displayLod){const formulaDigest=sha(Buffer.concat(['src/rendering/analytic-vector-role-lod.js','src/rendering/analytic-vector-display-lod.js','src/rendering/analytic-vector-world.js'].map(readSourceBytes)));
+  if(displayLod&&!coarseOnly){const formulaDigest=sha(Buffer.concat(['src/rendering/analytic-vector-role-lod.js','src/rendering/analytic-vector-display-lod.js','src/rendering/analytic-vector-world.js'].map(readSourceBytes)));
    for(const [id,a]of Object.entries(assets)){
     const {descriptor:desc,bytes}=historicCoarseRoleAsset({exact:a,read,formulaDigest,reuse}),cid=desc.sha256;
     coarseByExact[id]=cid;const prior=assets[cid];if(prior&&JSON.stringify(prior)!==JSON.stringify(desc))throw Error('Historical coarse role conflict');if(!prior){assets[cid]=desc;stage(desc.url,bytes);}
    }
   }
-  const lod=displayLod?{coarseByExact,coarseTolerance:HISTORIC_ROLE_COARSE_TOLERANCE}:{};
-  const index=bundleHistoricRolePrograms({schema:1,...pins,from,to,...calendar,...lod,roots,assets},{read,emit:stage,remove,outerGzip:displayLod});
+  const lod=displayLod&&!coarseOnly?{coarseByExact,coarseTolerance:HISTORIC_ROLE_COARSE_TOLERANCE}:{};
+  let index={schema:1,...pins,from,to,...calendar,...lod,roots,assets};
+  if(coarseOnly){
+   const {proof,index:coarse}=deriveHistoricCoarseOnly(index,{readExact:a=>read(a.url),emit:stage});
+   // Caller must save proof and exact bytes to a private durable verifier
+   // store BEFORE deleting the temporary exact spool. Never publish them.
+   await retainPrivateDerivation(proof,a=>read(a.url));
+   for(const [id,a]of Object.entries(index.assets))if(!coarse.assets[id])remove(a.url);
+   // Transport groups all selected members as coarse without changing the
+   // existing bundler contract or exposing a fake exact→coarse map.
+   const {coarseByExact:_unused,...packed}=bundleHistoricRolePrograms({...coarse,coarseByExact:Object.fromEntries(Object.keys(coarse.assets).map(id=>[id,id]))},{read,emit:stage,remove,outerGzip:displayLod});
+   index=packed;
+  }else index=bundleHistoricRolePrograms(index,{read,emit:stage,remove,outerGzip:displayLod});
   for(const path of staged.keys()){emit(path,read(path));remove(path);}
   const owners=new Map();for(const windowOwners of ownerWindows)for(const [face,rows]of windowOwners){const prior=owners.get(face)??[];prior.push(...rows);owners.set(face,prior);}
   const ownerTable={schema:1,sourceDigest,archiveSha256:pins.archiveSha256,from,to,...calendar,histories:[...owners].sort((a,b)=>a[0]-b[0])};
-  return {...pins,range:{from,to},...calendar,...(displayLod?{coarseTolerance:HISTORIC_ROLE_COARSE_TOLERANCE}:{}),index:jsonAsset(index,'historic-role-index-',emit),owners:jsonAsset(ownerTable,'historic-role-owners-',emit)};
+  return {...pins,range:{from,to},...calendar,...(displayLod?{coarseTolerance:HISTORIC_ROLE_COARSE_TOLERANCE}:{}),...(coarseOnly?{coarseOnly:true,coarseDerivationSha256:index.coarseDerivationSha256}:{}),index:jsonAsset(index,'historic-role-index-',emit),owners:jsonAsset(ownerTable,'historic-role-owners-',emit)};
  }finally{if(spool)rmSync(spool,{recursive:true,force:true});}
 }

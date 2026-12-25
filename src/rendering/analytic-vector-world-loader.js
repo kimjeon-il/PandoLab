@@ -190,7 +190,8 @@ function historicRoleEpochs(list,windows,assets){
 }
 export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null,decodeBundleMember=null,cacheBytes=32*1024*1024,storedBudget=0,planBytes=48*1024*1024,pagedBudget=0,pagedPhysicalManifest=null,prepareBundles=null,concurrent=8}){
  if(index?.schema!==1||!['sourceDigest','archiveSha256','physicalSha256'].every(k=>hex(index[k])&&index[k]===pins?.[k])||!historicDay(index.from)||!historicDay(index.to)||index.from>index.to||!Array.isArray(index.roots)||typeof load!=='function')fail('historic role index identity');
- const windows=historicRoleWindows(index,pins),assets=new Map(Object.entries(index.assets??{}));
+ const windows=historicRoleWindows(index,pins),assets=new Map(Object.entries(index.assets??{})),coarseOnly=index.coarseOnly===true;
+ if(coarseOnly!==(pins?.coarseOnly===true)||coarseOnly&&(index.coarseByExact||index.coarseTolerance!==.025||!hex(index.coarseDerivationSha256)||index.coarseDerivationSha256!==pins.coarseDerivationSha256)||!coarseOnly&&(index.coarseOnly!==undefined||index.coarseDerivationSha256!==undefined))fail('historic coarse-only identity');
  const bundles=new Map();
  for(const [id,a]of assets){
   if(!hex(id)||a?.sha256!==id||!hex(a.decodedSha256)||a.encoding!=='gzip'||a.url!=='assets/data/analytic-source/role-program-'+id+'.bin.gz'||![a.decodedBytes,a.compressedBytes].every(n=>Number.isSafeInteger(n)&&n>0)||a.decodedBytes>64*1024*1024)fail('historic role asset receipt');
@@ -208,8 +209,9 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
    roles[role]=list.map(row=>[...row]);
   }roots.set(key(a.x,a.y),roles);
  }
- const coarseByExact=index.coarseByExact?new Map(Object.entries(index.coarseByExact)):null;
+ const coarseByExact=coarseOnly?new Map([...exactIds].map(id=>[id,id])):index.coarseByExact?new Map(Object.entries(index.coarseByExact)):null;
  if(coarseByExact&&(index.coarseTolerance!==.025||coarseByExact.size!==exactIds.size||[...exactIds].some(id=>!assets.has(coarseByExact.get(id)))))fail('coarse role program coverage');
+ if(coarseOnly&&exactIds.size!==assets.size)fail('unreferenced historic coarse-only asset');
  if(!coarseByExact&&index.coarseTolerance!==undefined)fail('coarse role receipt without programs');
  const selectId=(id,coarse)=>coarse?coarseByExact.get(id):id;
  // Admit a bounded calendar window against the union of its authenticated
@@ -273,7 +275,8 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
    const program=decodeVectorRoleProgram(raw);if(retainDecoded&&!closed&&asset.decodedBytes<=cacheBytes){setLruEntry(cache,id,{program,bytes:asset.decodedBytes});trimLruEntries(cache,null,cacheBytes,r=>r.bytes);}return program;
   }).finally(()=>flights.delete(id));flights.set(id,job);return job;
  }
- async function prepare(day,addresses,{physicalNames={},signal,coarse=false}={}){
+ async function prepare(day,addresses,{physicalNames={},signal,coarse=false,context}={}){
+  if(coarseOnly&&(!coarse||!context||!(context.camera.view.zoom<5)||!historicRoleCoarseFits(context)))fail('historic coarse-only zoom admission');
   if(closed||coarse&&!coarseByExact||!historicDay(day)||!historicRoleCovers(windows,day)||!Array.isArray(addresses)||!addresses.length)fail('historic role date or plan');
   signal?.throwIfAborted();const seen=new Set(),wanted=addresses.map(address=>{
    if(!validAddress(address))fail('historic role root missing or duplicate');
@@ -315,13 +318,13 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
  }
  function displayPlan(day,c){
   if(closed||!historicDay(day)||!historicRoleCovers(windows,day))fail('historic role date or plan');
-  const coarse=!!coarseByExact&&historicRoleCoarseFits(c),visible=planHistoricVectorNavigationRoots(c,-4);
-  if(!coarse||roots.size!==VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS)return {addresses:visible,coarse,global:false};
+  const coarse=!!coarseByExact&&historicRoleCoarseFits(c);if(coarseOnly&&(!coarse||!(c.camera.view.zoom<5)))fail('historic coarse-only zoom admission');const visible=planHistoricVectorNavigationRoots(c,-4);
+  if(!coarse||roots.size!==VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS)return {addresses:visible,coarse,global:false,...(coarseOnly?{coarseOnly:true}:{})};
   let bytes=ROOT_TABLE_BYTES;
   for(const data of roots.values())for(const role of HISTORIC_ROLES)bytes+=assets.get(selectId(idAt(data[role],day),true)).decodedBytes;
   // Count every root attachment (not merely distinct compressed files);
   // only admit whole-world residency when its estimated table fits.
-  return bytes+VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS*64*16<=planBytes?{addresses:index.roots.map(r=>r.address),coarse,global:true}:{addresses:visible,coarse,global:false};
+  return bytes+VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS*64*16<=planBytes?{addresses:index.roots.map(r=>r.address),coarse,global:true,...(coarseOnly?{coarseOnly:true}:{})}:{addresses:visible,coarse,global:false,...(coarseOnly?{coarseOnly:true}:{})};
  }
  // Start bounded immutable transfer in parallel with the document's date
  // switch; never start a second page-arena transaction or source compiler.

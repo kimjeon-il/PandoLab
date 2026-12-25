@@ -12,6 +12,7 @@ import {MESH_ALGORITHM_REVISION} from '../../src/rendering/country-mesh-codec.js
 import {decodeArchiveEntries,prefetchArchiveEntries} from '../data/library-context.mjs';
 import {prepareLibraryMetadata} from '../data/library-runtime.mjs';
 import { pagesFileNeedsByteCheck, publishedPagesFiles, stagedFileIdentity } from '../../scripts/lib/pages-file-receipts.mjs';
+import {previewCoarseProofPath,previewCoarseAllowed,retainPreviewCoarseProof,removePreviewCoarseProof} from '../../scripts/lib/globe-analytic-coarse-preview-spool.mjs';
 import { createMapBuildReuse } from '../../scripts/lib/map-build-reuse.mjs';
 
 const LIMIT_BYTES = 1_000_000_000;
@@ -139,12 +140,23 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
   const ready=readyPath?createMapBuildReuse({output:readyPath,local:true,localBudget:{bytes:1024**3,files:4}}):null;
   const analyticOnly=process.env.PANDOLAB_ANALYTIC_ONLY==='1';
   if(certifiedRasterScope!==null&&(!analyticOnly||skipChecks||channel.enabled))throw Error('Certified preview requires bundled analytic mode and all staging checks');
-  let snapshot, mapBuildStats;
+  let snapshot, mapBuildStats,previewReceipt=null,privateProofPath=null;
+  const historicPreview=analyticOnly&&process.env.ANALYTIC_PREVIEW==='1'&&certifiedRasterScope===null;
+  const coarsePreview=historicPreview&&projectId==='default-world';
+  if(coarsePreview){
+    let branch='';try{branch=execFileSync('git',['symbolic-ref','--short','-q','HEAD'],{cwd:root,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();}catch{}
+    if(skipChecks||channel.enabled||!previewCoarseAllowed(process.env,branch))throw Error('Historic coarse-only preview requires non-main analytic preview with all checks');
+    privateProofPath=previewCoarseProofPath({root,stage,manifest});
+    if(existsSync(privateProofPath))throw Error('Private historical coarse preview proof already exists');
+  }
   const started = performance.now();
+  try {
   try {
     snapshot=await buildFrontendSnapshot({root,sourceCommit,readSourceBytes,projectId,pinnedArchive:library,
       mapChannel:channel.enabled===true,pagesTransport:true,analyticOnly,certifiedRasterScope,
-      historicRolePreviewRange:analyticOnly&&process.env.ANALYTIC_PREVIEW==='1'&&certifiedRasterScope===null?{from:'1924-12-31',to:'1925-05-31'}:null,
+      historicRolePreviewRange:historicPreview?{from:'1924-12-31',to:'1925-05-31'}:null,
+      historicRoleCoarseOnly:coarsePreview,
+      retainPrivateHistoricRoleDerivation:coarsePreview?(proof,readExact)=>{if(previewReceipt)throw Error('Duplicate private historical proof');previewReceipt=retainPreviewCoarseProof(privateProofPath,proof,readExact);}:null,
       pagesMapReuse:ready?.scope(pagesMapKey(root,sourceCommit,projectId,readSourceBytes,projectId==='default-world',analyticOnly)),
       mapBuildReuse,buildProgress:phase=>console.log(`+${Math.round(performance.now()-started)}ms ${phase}`)});
     if (mapBuildReuse) {
@@ -156,6 +168,7 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
     ready?.close();
     mapBuildReuse?.close();
   }
+  if(coarsePreview&&(!previewReceipt||snapshot.buildMeta.globeAnalytic?.historicRolePrograms?.coarseDerivationSha256!==previewReceipt.sha256||snapshot.buildMeta.globeAnalytic?.historicRolePrograms?.coarseOnly!==true))throw Error('Missing private coarse-only preview derivation');
   if(snapshot.dataCommit!==library.revision)throw Error('Prepared library differs from the frontend data pin');
   if(sourceCommit!==gitHead(root))throw Error('Source commit changed during Pages staging');
   const transferEntries=new Map([...snapshot.viewerPaths].filter(path=>!snapshot.assets.has(path)).map(path=>{
@@ -166,7 +179,7 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
   const stagedBytes=[...snapshot.viewerPaths].reduce((total,path)=>total+(snapshot.assets.get(path)?.bytes.length??transferEntries.get(path).bytes),0);
   const transferStart = performance.now();
   const result = stageViewerPayload(snapshot, library, stage, manifest, {
-    sourceCommit, sourceEntries, skipChecks, previousDeployment,
+    sourceCommit, sourceEntries, skipChecks, previousDeployment,historicCoarseOnlyPreview:previewReceipt,
     readLibraryAsset: readArchiveTransfers(library,transferEntries,stagedBytes),
   });
   console.log(`Pages asset transfer and staging: ${Math.round(performance.now()-transferStart)}ms`);
@@ -175,14 +188,17 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
     appendFileSync(process.env.GITHUB_OUTPUT,`map-build-generated=${generated}\n`);
   }
   return result;
+  }catch(error){if(privateProofPath)removePreviewCoarseProof(privateProofPath);throw error;}
 }
 
 // Package the already selected Viewer assets. The Pages entry point verifies
 // committed source and prepares the pinned library before invoking this step.
 export function stageViewerPayload(snapshot, library, stageInput, manifestInput, {
-  sourceCommit, sourceEntries = [], skipChecks = false, readLibraryAsset, previousDeployment,
+  sourceCommit, sourceEntries = [], skipChecks = false, readLibraryAsset, previousDeployment,historicCoarseOnlyPreview=null,
 }) {
   const stage = resolve(stageInput), manifest = resolve(manifestInput);
+  const coarseMeta=snapshot.buildMeta.globeAnalytic?.historicRolePrograms;
+  if((coarseMeta?.coarseOnly===true)!==!!historicCoarseOnlyPreview||historicCoarseOnlyPreview&&coarseMeta.coarseDerivationSha256!==historicCoarseOnlyPreview.sha256)throw Error('Missing or mismatched private historical preview receipt');
   if (within(stage, manifest) || stage === manifest) throw Error('Pages evidence must be outside stage');
   if (existsSync(stage) || existsSync(manifest)) throw Error('Pages stage or evidence already exists');
   if([...snapshot.viewerPaths].some(path=>path.endsWith('/assets/js/workers/core-viewer-session-worker.js')))for(const name of ['pandolab-core.js','pandolab-core.wasm','pandolab-core.manifest.json']){const path='assets/wasm/'+name;if(!snapshot.assets.has(path))throw Error('Missing protected Web URL: '+path);snapshot.viewerPaths.add(path);}
@@ -248,6 +264,7 @@ export function stageViewerPayload(snapshot, library, stageInput, manifestInput,
     }
   }
   const evidence={schema:'pando-web-pages-staging',productMode:'viewer',projectId:snapshot.buildMeta.mapProject.projectId,sourceCommit,frontendInputSha256:snapshot.sourceSha256,metadataCheck:skipChecks?'skipped':'passed',fileCount:files.length,dataRepository:library.repository,dataCommit:library.revision,bytes:total,limitBytes:LIMIT_BYTES,excludedNativeFiles:sourceEntries.filter(f=>f.path.startsWith('native/')).length,excludedSharedFiles:sourceEntries.filter(f=>f.path.startsWith('shared/')).length,excludedAppFiles:sourceEntries.filter(f=>f.path.startsWith('apps/')).length,files};
+  if(historicCoarseOnlyPreview)evidence.historicCoarseOnlyPreview=historicCoarseOnlyPreview;
   if(Object.keys(packed).length)evidence.packedRuntimeData=packed;
   const reused = files.filter(file => file.stagedIdentity).length;
   evidence.transferScope = {
@@ -267,6 +284,7 @@ export function finalizeWebPages(stageInput, manifestInput) {
   if (within(stage, manifest) || stage === manifest) throw Error('Pages evidence must be outside stage');
   const evidence = JSON.parse(readFileSync(manifest, 'utf8'));
   if (evidence.schema !== 'pando-web-pages-staging') throw Error('Invalid Pages staging evidence');
+  if(evidence.historicCoarseOnlyPreview&&(!evidence.deploymentIdentity?.verified||evidence.deploymentIdentity.historicCoarseOnlyPreview!==evidence.historicCoarseOnlyPreview.sha256||existsSync(manifest+'.historic-coarse-private')))throw Error('Historic coarse-only preview requires completed private gate and spool cleanup');
   if (!lstatSync(stage).isDirectory())throw Error('Invalid Pages stage directory');
   const remaining = new Map(evidence.files.map(file => [file.path, file]));
   if (remaining.size!==evidence.files.length || remaining.size!==evidence.fileCount)

@@ -60,10 +60,10 @@ export async function runHistoricalVectorBatches({count,prepare,readTerritory,re
 export async function prepareHistoricPrecompiledFrame({c,poseKey,signal,physicalSession,loader,ownerResolver,normalize,check,onProgress}){
  const display=loader.displayPlan?.(c.day,c)??{addresses:planHistoricVectorNavigationRoots(c,-4),coarse:false,global:false},addresses=display.addresses,id=a=>a.depth+':'+a.x+':'+a.y,covered=new Set(addresses.map(id));
  const physicalNames=physicalSession.paletteReader.frame(c.day).palette;
- const program=await loader.prepare(c.day,addresses,{physicalNames,signal,coarse:display.coarse});
+ const program=await loader.prepare(c.day,addresses,{physicalNames,signal,coarse:display.coarse,context:c});
  signal?.throwIfAborted();check();
  const histories=new Map([...ownerResolver.resolve(program,c.day)].map(([face,ids])=>[face,normalize(ids)]));
- const world={...program,day:c.day,range:{from:c.day,to:c.day},sourceDigest:c.sourceDigest,covers:context=>context.camera.view.zoom<5&&(!display.coarse||historicRoleCoarseFits(context))&&(display.global||planHistoricVectorRoots(context,-4).every(a=>covered.has(id(a)))),coversGeometry:context=>display.global||planHistoricVectorRoots(context,-4).every(a=>covered.has(id(a)))};
+ const world={...program,day:c.day,range:{from:c.day,to:c.day},sourceDigest:c.sourceDigest,covers:context=>context.camera.view.zoom<5&&(!display.coarse||historicRoleCoarseFits(context))&&(display.global||planHistoricVectorRoots(context,-4).every(a=>covered.has(id(a)))),coversGeometry:context=>(!display.coarseOnly||context.camera.view.zoom<5&&historicRoleCoarseFits(context))&&(display.global||planHistoricVectorRoots(context,-4).every(a=>covered.has(id(a))))};
  const pick=async(coordinate,{signal}={})=>(await physicalSession.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
  onProgress?.(addresses.length,addresses.length);
  return {gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:physicalSession.key,pick}};
@@ -101,13 +101,14 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  const historicRoleSpec=spec.historicRolePrograms??null;let historicRolePromise=null,historicRoleLoader=null,roleWindows=null,rolePrefetch=null;
  if(historicRoleSpec){
   const r=historicRoleSpec.range,receipt=(a,prefix)=>hex(a?.sha256)&&hex(a.decodedSha256)&&a.encoding==='gzip'&&a.url==='assets/data/analytic-source/'+prefix+a.sha256+'.json.gz'&&[a.compressedBytes,a.decodedBytes].every(v=>Number.isSafeInteger(v)&&v>0)&&a.decodedBytes<=64*1024*1024;
+  if(historicRoleSpec.coarseOnly===true?(historicRoleSpec.coarseTolerance!==.025||!hex(historicRoleSpec.coarseDerivationSha256)):historicRoleSpec.coarseOnly!==undefined||historicRoleSpec.coarseDerivationSha256!==undefined)fail('invalid historical coarse-only receipt');
   if(!r||!dayOK(r.from)||!dayOK(r.to)||r.from>r.to||historicRoleSpec.sourceDigest!==spec.sourceDigest||historicRoleSpec.archiveSha256!==spec.manifestSha256||historicRoleSpec.physicalSha256!==spec.physical.manifestSha256||!receipt(historicRoleSpec.index,'historic-role-index-')||!receipt(historicRoleSpec.owners,'historic-role-owners-'))fail('invalid historical role cache receipt');
   roleWindows=historicRoleWindows({from:r.from,to:r.to,...(historicRoleSpec.windows?{windows:historicRoleSpec.windows}:{})});
  }
  function prepareHistoricRoleLoader(){
   if(!historicRolePromise){const job=Promise.all([json(historicRoleSpec.index),json(historicRoleSpec.owners)]).then(([index,owners])=>{
-   const pins={sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,physicalSha256:spec.physical.manifestSha256,from:historicRoleSpec.range.from,to:historicRoleSpec.range.to,...(historicRoleSpec.windows?{windows:historicRoleSpec.windows}:{})};
-   if(index.from!==pins.from||index.to!==pins.to||index.roots?.length!==4050)fail('incomplete historical role world');
+   const pins={sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,physicalSha256:spec.physical.manifestSha256,from:historicRoleSpec.range.from,to:historicRoleSpec.range.to,...(historicRoleSpec.windows?{windows:historicRoleSpec.windows}:{}),...(historicRoleSpec.coarseOnly?{coarseOnly:true,coarseDerivationSha256:historicRoleSpec.coarseDerivationSha256}:{})};
+   if(index.from!==pins.from||index.to!==pins.to||index.roots?.length!==4050||index.coarseTolerance!==historicRoleSpec.coarseTolerance)fail('incomplete historical role world');
    if(disposed)throw new DOMException('Source disposed','AbortError');
    historicRoleLoader=createHistoricRoleProgramLoader({index,pins,load:a=>vectorPacks.get(a),withBundle:vectorBundles.withBundle,decodeBundleMember:decodeVector,prepareBundles:vectorBundles.prepare,cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.16),storedBudget:Math.min(40*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.125)),planBytes:Math.floor(cacheBudget.totalRenderBytes*.28),pagedBudget:globalThis.__PANDOLAB_DIRECT_PAGED_ROLES===true?Math.min(96*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.32)):0,pagedPhysicalManifest:globalThis.__PANDOLAB_DIRECT_PAGED_ROLES===true?physical:null,concurrent:cacheBudget.concurrentLoads});
    return {loader:historicRoleLoader,ownerResolver:createHistoricRoleOwnerResolver(owners,pins)};
@@ -150,7 +151,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  async function prepareDated(day,{isCurrent=()=>true,prefetchContext=null}={}){
   await initialize();expected(day);if(!isCurrent())return false;
   rolePrefetch?.abort();rolePrefetch=null;
-  if(prefetchContext&&precompiledPhysicalDay(day)&&historicRoleCoarseFits(prefetchContext)){
+  if(prefetchContext&&prefetchContext.camera.view.zoom<5&&precompiledPhysicalDay(day)&&historicRoleCoarseFits(prefetchContext)){
    const controller=new AbortController();rolePrefetch=controller;
    // Warm only immutable bytes in parallel with Core's date preparation.
    // Errors remain nonfatal here; actual preparation verifies or retries.
@@ -261,7 +262,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   const modern=vectorSpec&&atlasSupportsDay(vectorSpec,c.day),roleDay=roleWindows?.some(w=>w.from<=c.day&&c.day<=w.to);
   // The modern whole-world path can share the same existing far-view LOD
   // programs as history; preserve the previous exact high-zoom source path.
-  if(historicRoleSpec&&preferGpu&&c.camera.view.zoom<5&&roleDay&&(!modern||historicRoleSpec.coarseTolerance===.025&&historicRoleCoarseFits(c))){
+  if(historicRoleSpec&&preferGpu&&c.camera.view.zoom<5&&roleDay&&(!historicRoleSpec.coarseOnly||historicRoleCoarseFits(c))&&(!modern||historicRoleSpec.coarseTolerance===.025&&historicRoleCoarseFits(c))){
    const active=newest,check=()=>{signal?.throwIfAborted();if(newest!==active||!active||active.day!==c.day||active.generation!==c.generation)throw new DOMException('Historical vector superseded','AbortError');};check();
    const [{loader,ownerResolver},physicalSession]=await Promise.all([prepareHistoricRoleLoader(),physicalClient.open(c,{signal,lazy:true})]);check();
    return prepareHistoricPrecompiledFrame({c,poseKey,signal,physicalSession,loader,ownerResolver,normalize:ids=>rawChain(ids,active),check,onProgress});

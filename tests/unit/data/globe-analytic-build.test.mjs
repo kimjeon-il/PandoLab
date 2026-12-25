@@ -131,3 +131,35 @@ test('world vector coarse bundles store each compressed chunk once and preserve 
  assert.equal(globalFiles.has(oldIndex.url),false);
  assert.deepEqual([...globalMembership].sort(),[...globalFiles.keys()].sort());
 });
+
+test('publication gate independently verifies private exact role derivation and outer gzip decoded offsets; artifact-only gate fails closed',async()=>{
+ const {deriveHistoricCoarseOnly}=await import('../../../scripts/lib/globe-analytic-coarse-only-publication.mjs');
+ const {bundleHistoricRolePrograms}=await import('../../../scripts/lib/globe-analytic-vector-transport.mjs');
+ const {encodeVectorRoleProgram}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {gunzipSync,gzipSync}=await import('node:zlib');
+ const {spec,assets}=build(fixture(),cache()),files=new Map([...assets].map(([path,b])=>[path,{sha256:hash(b),bytes:b.length}]));
+ const emitBytes=(path,b)=>{assets.set(path,b);files.set(path,{sha256:hash(b),bytes:b.length});};
+ const emit=(name)=>{const b=Buffer.from(name),sha256=hash(b),url='assets/data/analytic-source/'+name+'-'+sha256+'.json.gz';emitBytes(url,b);return {url,sha256,encoding:'gzip',compressedBytes:b.length,decodedBytes:b.length};};
+ const json=(value,prefix)=>{const raw=Buffer.from(JSON.stringify(value)),b=gzipSync(raw,{level:6,mtime:0}),sha256=hash(b),url='assets/data/analytic-source/'+prefix+sha256+'.json.gz';emitBytes(url,b);return {url,sha256,decodedSha256:hash(raw),encoding:'gzip',compressedBytes:b.length,decodedBytes:raw.length};};
+ const d='a'.repeat(64),box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]},physicalCatalog={waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},
+ physical=await buildAnalyticPhysicalArchive({physical:physicalCatalog,physicalSha256:d,hydroSha256:d,sourceFactory:()=>createAnalyticPhysicalCatalog([{role:'land',id:'neutral-land',geometry:box}]),emit:emitBytes});
+ const a={...spec,physical,schemaVersion:1,renderer:'analytic-source-v1',coreRead:{},countryLabels:emit('labels'),physicalCatalog:'land',physicalCatalogSha256:d,hydroCatalog:'lake',hydroCatalogSha256:d,territorialCatalogSha256:d},history=emit('inspection'),catalogs={territorial:{sha256:d},physicalLand:{catalog:'land',sha256:d},lakes:{catalog:'lake',sha256:d},preparedMeshes:{current:false}};
+ const from='1924-12-31',to='1925-05-31',pins={sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,physicalSha256:physical.manifestSha256,from,to},exactFiles=new Map(),exactAssets={};
+ const samples=[{kind:'face',face:0,faces:[]}],uniform={nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples,maxDepth:0,maxRuns:0,maxSlabs:0};
+ const split={nodes:[[2,0,2,0]],children:[],slabs:[[0,.5,0,1],[.5,1,1,1]],runs:[[1,1,0,0],[1,1,0,0]],samples,maxDepth:0,maxRuns:1,maxSlabs:2};
+ const id=p=>{const raw=Buffer.from(encodeVectorRoleProgram(p)),b=gzipSync(raw,{level:6,mtime:0}),sha256=hash(b),url='assets/data/analytic-source/role-program-'+sha256+'.bin.gz';exactFiles.set(url,b);exactAssets[sha256]={url,sha256,decodedSha256:hash(raw),encoding:'gzip',compressedBytes:b.length,decodedBytes:raw.length};return sha256;};
+ const u=id(uniform),s=id(split),blank=[[from,to,u]],roots=Array.from({length:4050},(_,i)=>({address:{depth:-4,x:i%90,y:Math.floor(i/90)},roles:{territory:i===0?[[from,to,s]]:blank,land:blank,water:blank,lake:blank}}));
+ const exact={schema:1,...pins,roots,assets:exactAssets},readExact=a=>exactFiles.get(a.url),staged=new Map(),{index:coarse,proof}=deriveHistoricCoarseOnly(exact,{readExact,emit:(p,b)=>staged.set(p,b)});
+ const {coarseByExact:_,...index}=bundleHistoricRolePrograms({...coarse,coarseByExact:Object.fromEntries(Object.keys(coarse.assets).map(id=>[id,id]))},{read:p=>staged.get(p),emit:(p,b)=>staged.set(p,b),remove:p=>staged.delete(p),outerGzip:true});
+ for(const [p,b]of staged)emitBytes(p,b);
+ assert(Object.values(index.assets).some(a=>a.bundle?.memberEncoding==='decoded'));
+ assert(![...exactFiles.keys()].some(p=>files.has(p)));
+ const asSpec=index=>({...a,historicRolePrograms:{sourceDigest:pins.sourceDigest,archiveSha256:pins.archiveSha256,physicalSha256:pins.physicalSha256,range:{from,to},coarseOnly:true,coarseTolerance:.025,coarseDerivationSha256:coarse.coarseDerivationSha256,index:json(index,'historic-role-index-'),owners:json({schema:1,...pins,histories:[]},'historic-role-owners-')}});
+ const valid=asSpec(index);
+ assert.throws(()=>verifyAnalyticPagesArchive(valid,history,files,p=>assets.get(p),catalogs),/Missing private historical/);
+ assert.equal(verifyAnalyticPagesArchive(valid,history,files,p=>assets.get(p),catalogs,null,{coarseProof:{proof,readExact}}),true);
+ const wrong=structuredClone(index);Object.values(wrong.assets).at(-1).bundleOffset++;
+ assert.throws(()=>verifyAnalyticPagesArchive(asSpec(wrong),history,files,p=>assets.get(p),catalogs,null,{coarseProof:{proof,readExact}}),/historic role bundle/);
+ const bytes=Object.values(index.assets)[0].bundle;const packed=assets.get(bytes.url);assert.equal(hash(gunzipSync(packed)),bytes.decodedSha256);
+ assert.throws(()=>verifyAnalyticPagesArchive(valid,history,files,p=>assets.get(p),catalogs,null,{coarseProof:{proof,readExact:()=>Buffer.from('corrupt')}}),/derivation mismatch/);
+});

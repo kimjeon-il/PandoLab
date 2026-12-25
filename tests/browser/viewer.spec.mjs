@@ -2405,6 +2405,21 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
     }
     expect(results.length,'Every requested month tested').toBe(targets.length);
     expect(results.filter(v=>!v.success),'A failed historical transition and its exact error/requests').toEqual([]);
+    // A coarse-only public candidate must not trap the user at the far-view
+    // error limit. Exercise the real historical touch route, then require
+    // the exact source fallback to present the requested higher-zoom pose.
+    const coarseOnly=await page.evaluate(()=>globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms?.coarseOnly===true);
+    if(coarseOnly){
+      const box=await page.locator('#map canvas:not([data-globe-preserved-frame])').boundingBox();expect(box).toBeTruthy();
+      const x=Math.round(box.x+box.width/2),y=Math.round(box.y+box.height/2),start=performance.now(),rowStart=await page.evaluate(()=>globalThis.__pandoHistoricalRpcTimingRows.length);
+      const touch=(type,n)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{id:0,x:x-n,y},{id:1,x:x+n,y}]});
+      await touch('touchStart',24);for(const n of [40,56,72,96,112]){await touch('touchMove',n);await page.waitForTimeout(40);}await touch('touchEnd',0);
+      let near;
+      await expect.poll(async()=>{near=await status();if(near.error||near.failed||near.sourceError||errors.length)throw Error(JSON.stringify({near,errors}));return !!(near.ready&&near.camera?.zoom>=3&&near.acceptedCamera?.zoom>=3&&Math.abs(near.camera.zoom-near.acceptedCamera.zoom)<.001);},{timeout:120000,message:'Historical exact-detail view must follow the requested pinch beyond the coarse error bound'}).toBe(true);
+      const rpc=await page.evaluate(start=>globalThis.__pandoHistoricalRpcTimingRows.slice(start),rowStart);expect(rpc.some(r=>r.operation==='globe.analytic-vector'&&r.ok),'Historical source vectors required after leaving verified far coverage').toBe(true);
+      console.log('[historic-coarse-only exact zoom]',JSON.stringify({timeMs:Math.round(performance.now()-start),zoom:near.acceptedCamera.zoom,sourceRoots:rpc.filter(r=>r.operation==='globe.analytic-vector').reduce((n,r)=>n+r.addresses.length,0),data:near.data,asset:near.asset,paged}));
+      const shot=await page.screenshot();await testInfo.attach('1924-exact-zoom',{body:shot,contentType:'image/png'});
+    }
   }finally{
     await testInfo.attach('1924-diagnostics',{body:JSON.stringify({results,errors,network,logs},null,2),contentType:'application/json'});
     await context.close();

@@ -4,10 +4,12 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout } from 'node:timers/promises';
 import { createExternalRuntimeDataFetch, openPublishedMap } from '../../src/data/external-runtime-data.js';
+import {rejectPreviewOnlyDeployment} from '../../scripts/lib/globe-analytic-coarse-preview-spool.mjs';
 import { pagesFileNeedsByteCheck } from '../../scripts/lib/pages-file-receipts.mjs';
 
 // Transfer checks only: semantic data checks belong to the selected data task.
 export async function verifyPagesDeployment({ baseUrl, evidence, fetchFn = globalThis.fetch }) {
+  rejectPreviewOnlyDeployment(evidence);
   if (evidence?.schema !== 'pando-web-pages-staging'
     || !/^[a-f0-9]{40}$/.test(evidence.sourceCommit) || !/^[a-f0-9]{40}$/.test(evidence.dataCommit)) {
     throw new Error('Missing deployment identity');
@@ -56,6 +58,7 @@ export async function verifyPagesDeployment({ baseUrl, evidence, fetchFn = globa
   }
   const identityBytes = await verify(identity);
   const buildMeta = JSON.parse(identityBytes.toString().match(/Object\.freeze\(([\s\S]*)\);\s*$/)?.[1] || 'null');
+  if(buildMeta?.globeAnalytic?.historicRolePrograms?.coarseOnly===true)throw Error('Historic coarse-only preview cannot enter public deployment');
   if (buildMeta?.sourceCommit !== evidence.sourceCommit || buildMeta?.dataCommit !== evidence.dataCommit || !buildMeta?.dataRevision)
     throw new Error('Deployment build/data identity mismatch');
   if (JSON.stringify(buildMeta.externalRuntimeData || null) !== JSON.stringify(evidence.externalRuntimeData || null))

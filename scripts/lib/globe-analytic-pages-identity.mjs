@@ -1,6 +1,7 @@
 import {projectAnalyticRenderCatalog,readAnalyticRenderCatalog} from '../../src/rendering/analytic-render-catalog.js';
 import {validateVectorWorldIndex,createHistoricRoleProgramLoader,createHistoricRoleOwnerResolver} from '../../src/rendering/analytic-vector-world-loader.js';
 import {decodeVectorWorldChunk,mergeVectorWorldChunks,decodeVectorRoleProgram,encodeVectorRoleProgram,mergeVectorRolePrograms} from '../../src/rendering/analytic-vector-world.js';
+import {verifyHistoricCoarseOnlyPublication} from './globe-analytic-coarse-only-publication.mjs';
 import {generalizeVectorRoleProgram}from'../../src/rendering/analytic-vector-role-lod.js';
 import {decodeDetailIndex} from '../../src/rendering/analytic-detail-atlas.js';
 import {gzipSync,gunzipSync} from 'node:zlib';
@@ -42,7 +43,7 @@ export function verifyHistoricRoleSemanticCoverage(index,owners,facesByProgram,f
   }
  return true;
 }
-export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalogs,fullTerritorial=null){
+export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalogs,fullTerritorial=null,{coarseProof=null}={}){
  const check=(spec,expectedUrl,{identity=false,read=false}={})=>{
   if(!spec||!hex(spec.sha256)||spec.url!==expectedUrl||spec.encoding!==(identity?'identity':'gzip')||
     !Number.isSafeInteger(spec.compressedBytes)||spec.compressedBytes<=0||
@@ -87,12 +88,16 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
   }
  }
  if(a.historicRolePrograms){
-  const d=a.historicRolePrograms,pins={sourceDigest:a.sourceDigest,archiveSha256:a.manifestSha256,physicalSha256:p.manifestSha256,from:d.range?.from,to:d.range?.to,...(d.windows?{windows:d.windows}:{})};
+  const d=a.historicRolePrograms,pins={sourceDigest:a.sourceDigest,archiveSha256:a.manifestSha256,physicalSha256:p.manifestSha256,from:d.range?.from,to:d.range?.to,...(d.windows?{windows:d.windows}:{}),...(d.coarseOnly===true?{coarseOnly:true,coarseDerivationSha256:d.coarseDerivationSha256}:{})};
   if(d.sourceDigest!==pins.sourceDigest||d.archiveSha256!==pins.archiveSha256||d.physicalSha256!==pins.physicalSha256||!certifiedDayOK(pins.from)||!certifiedDayOK(pins.to)||pins.from>pins.to)fail('Historical role preview source range mismatch');
   function jsonAsset(s,prefix){const b=gunzipSync(check(s,base+prefix+s.sha256+'.json.gz',{read:true}),{maxOutputLength:s.decodedBytes});if(b.length!==s.decodedBytes||sha(b)!==s.decodedSha256)fail('Historic role index digest');return JSON.parse(b);}
   const index=jsonAsset(d.index,'historic-role-index-'),owners=jsonAsset(d.owners,'historic-role-owners-');
   if(index.roots?.length!==4050||index.from!==pins.from||index.to!==pins.to||index.coarseTolerance!==d.coarseTolerance)fail('Incomplete historic role world');
   createHistoricRoleProgramLoader({index,pins,load:()=>{throw Error('No publication validation network read');}}).clear();
+  if(index.coarseOnly===true){
+   if(!coarseProof)fail('Missing private historical coarse-only derivation');
+   try{verifyHistoricCoarseOnlyPublication(index,coarseProof.proof,coarseProof.readExact);}catch{fail('Historical coarse-only derivation mismatch');}
+  }
   const resolver=createHistoricRoleOwnerResolver(owners,pins),programs=new Map(),facesByProgram=new Map(),bundleLengths=new Map(),ranges=new Map();let currentBundle=null,currentBytes=null;
   const roles=['territory','land','water','lake'],firstIds=new Set(index.roots.flatMap(row=>roles.map(role=>row.roles[role][0][2])));
   for(const [id,s]of Object.entries(index.assets).sort(([a,x],[b,y])=>(x.bundle?.sha256??'~'+a).localeCompare(y.bundle?.sha256??'~'+b))){let packed,raw;
