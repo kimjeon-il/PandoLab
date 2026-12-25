@@ -96,13 +96,14 @@ export function installTimelineControls({ document, window, getMonth, getRange =
   const change = async (requested, nextUnit) => {
     if(locked()||disposed)return false;
     const request = ++changeRequest, session = editSession;
-    let failure=null;
+    let failure=null, preparing=false;
     changing=true;
     sync();
     try {
       const point = parseTemporal(requested, { nullable: false });
       if (point.precision !== 'month') throw new TypeError('연도와 월을 확인하세요.');
       if(!permitted(point.canonical))throw new RangeError('활성 프로젝트의 시간 탐색 범위를 벗어났습니다.');
+      preparing=true;
       const accepted = await setMonth(point.canonical);
       if (disposed || request !== changeRequest) return false;
       if (accepted === false)return false;
@@ -119,7 +120,10 @@ export function installTimelineControls({ document, window, getMonth, getRange =
         sync();
         if(failure&&session===editSession){
           if(!editing)beginEdit();
-          showError(String(failure?.message||failure));
+          if(preparing){
+            window.console?.error?.('Timeline date preparation failed',failure);
+            showError('지도를 불러오지 못했습니다.');
+          }else showError(String(failure?.message||failure));
         }
       }
     }

@@ -54,3 +54,15 @@ test('direct vector arrangement admits explicit hierarchy instead of falling bac
  assert.deepEqual(queryVectorPack(pack,1.5/4,2.5/4),{kind:'face',face:22,faces:[11,22]});
  assert.deepEqual(queryVectorPack(pack,.5/4,2.5/4),{kind:'face',face:11,faces:[11]});
 });
+
+test('exact clip and slope reuse preserves the complete subdivided hierarchy vector program',async()=>{
+ const {createHash}=await import('node:crypto');
+ const o=owners([11,22]),arcs=[box(1,11,.1,-1.8,3.8,1.8),{id:2,left:22,right:0,points:[[.8,-.75],[2.4,-.5],[1.4,.75],[.8,-.75]]}];
+ const hierarchy={scopes:[{face:22,from:'1900-01-01',to:'9999-12-31',bbox:[.8,-.75,2.4,.75]}],relations:[{objectRef:{id:'22'},parentId:'11',coverageMode:'explicit',validFrom:'1900-01-01',validTo:'9999-12-31'}],owners:o};
+ const c=createCanonicalTileCompiler({arcs,ownerHistories:o,latitudeEnvelope:[-2,2],bandBounds:[-2,2],closedPlanarVerified:true,hierarchy},{vectorFastUniform:true,maxEdges:3,maxDepth:4,maxBudgetDepth:4,maxOverflowDepth:6});
+ const pack=c.materializeVectorDisplay('1924-12-31',address);
+ assert.equal(pack.nodes.length,17);assert.equal(pack.slabs.length,35);assert.equal(pack.runs.length,58);
+ // Pre-optimization exact compiler output, including all float32 endpoints,
+ // sample memberships, node ordering, and hierarchy scope splits.
+ assert.equal(createHash('sha256').update(JSON.stringify(pack)).digest('hex'),'ca294ad98df626a276a38333c62f215f51c8bb536f0bfb0b28243d048d0d8c96');
+});

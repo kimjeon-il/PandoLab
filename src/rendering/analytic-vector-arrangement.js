@@ -1,11 +1,24 @@
-import {rat,fmt,num,cmp,min,max,add,sub,mul,div,mid,pointFmt,tileBounds,clip,same,crossing,intersection} from './globe-analytic-rational.js';
+import {rat,fmt,num,cmp,min,max,add,sub,mul,div,mid,pointFmt,tileBounds,clip,same,intersection} from './globe-analytic-rational.js';
 
 const f32=Math.fround;
-const xAt=(e,y)=>add(e.a[0],mul(div(sub(e.b[0],e.a[0]),sub(e.b[1],e.a[1])),sub(y,e.a[1])));
+const zero=rat(0);
+// Retain exact rational endpoints and the same slab arithmetic. Cache
+// bounds, direction and slope on already clipped edges so nested cells
+// and repeated crossing calculations never rederive the same fractions.
+function boundsOf(e){
+ const {a,b}=e;
+ return [min(a[0],b[0]),min(a[1],b[1]),max(a[0],b[0]),max(a[1],b[1])];
+}
+function enriched(e,a,b){
+ const bounds=boundsOf({a,b}),dx=sub(b[0],a[0]),dy=sub(b[1],a[1]),dySign=cmp(dy,zero);
+ return {...e,a,b,displayBounds:bounds,dx,dy,dySign,slope:dySign?div(dx,dy):null};
+}
+const xAt=(e,y)=>add(e.a[0],mul(e.slope,sub(y,e.a[1])));
+function crossingCached(e,y){if(!e.dySign||cmp(y,e.displayBounds[1])<0||cmp(y,e.displayBounds[3])>=0)return null;return{x:xAt(e,y),west:e.dySign>0?e.left:e.right,east:e.dySign>0?e.right:e.left};}
 function touch(w,face,n){if(face){const v=(w.get(face)??0)+n;if(v)w.set(face,v);else w.delete(face);}}
 function disjoint(a,b){
- return cmp(max(a.a[0],a.b[0]),min(b.a[0],b.b[0]))<0||cmp(max(b.a[0],b.b[0]),min(a.a[0],a.b[0]))<0||
-  cmp(max(a.a[1],a.b[1]),min(b.a[1],b.b[1]))<0||cmp(max(b.a[1],b.b[1]),min(a.a[1],a.b[1]))<0;
+ return cmp(a.displayBounds[2],b.displayBounds[0])<0||cmp(b.displayBounds[2],a.displayBounds[0])<0||
+  cmp(a.displayBounds[3],b.displayBounds[1])<0||cmp(b.displayBounds[3],a.displayBounds[1])<0;
 }
 function insideDouble(value,lo,hi){const n=num(value),q=rat(n);return cmp(q,lo)>0&&cmp(q,hi)<0?n:fmt(value);}
 // Display-only vector arrangement from a certified, dated source. Read a
@@ -25,18 +38,24 @@ export function buildVectorArrangement(address,{getCandidates,sample,resolve,phy
   if(result.kind!=='face')throw Error('Vector winding anchor not admitted: '+(result.reason??result.kind));
   return result;
  }
- function visit(at,parent=null,depth=0){
+ function visit(at,parent=null,depth=0,parentScopes=scopeBounds){
   if(nodes.length>=maxCells)throw Error('Vector cell budget exceeded');
   const index=nodes.length;nodes.push(null);maxDepthSeen=Math.max(maxDepthSeen,depth);
   const bounds=tileBounds(at),[x0,y0,x1,y1]=bounds,edges=[];
   for(const e of parent??getCandidates(bounds)){
-   if(cmp(max(e.a[0],e.b[0]),x0)<0||cmp(min(e.a[0],e.b[0]),x1)>0||cmp(max(e.a[1],e.b[1]),y0)<0||cmp(min(e.a[1],e.b[1]),y1)>0)continue;
-   const pair=clip(e.a,e.b,bounds);
-   if(pair&&!same(...pair))edges.push({...e,a:pair[0],b:pair[1]});
+   const eb=e.displayBounds??boundsOf(e);
+   if(cmp(eb[2],x0)<0||cmp(eb[0],x1)>0||cmp(eb[3],y0)<0||cmp(eb[1],y1)>0)continue;
+   if(cmp(eb[0],x0)>=0&&cmp(eb[2],x1)<=0&&cmp(eb[1],y0)>=0&&cmp(eb[3],y1)<=0){
+    if(!same(e.a,e.b))edges.push(e.displayBounds?e:enriched(e,e.a,e.b));
+   }else{
+    const pair=clip(e.a,e.b,bounds);
+    if(pair&&!same(...pair))edges.push(enriched(e,pair[0],pair[1]));
+   }
   }
+  const relevant=parentScopes.filter(b=>cmp(b[0],x1)<0&&cmp(b[2],x0)>0&&cmp(b[1],y1)<0&&cmp(b[3],y0)>0);
   if((edges.length>maxEdges&&at.depth<maxDepth)||(edges.length>maxExactEdges&&at.depth<maxOverflowDepth)){
    const start=children.length;children.push(0,0,0,0);
-   for(let j=0;j<4;j++)children[start+j]=visit({depth:at.depth+1,x:2*at.x+j%2,y:2*at.y+Math.floor(j/2)},edges,depth+1);
+   for(let j=0;j<4;j++)children[start+j]=visit({depth:at.depth+1,x:2*at.x+j%2,y:2*at.y+Math.floor(j/2)},edges,depth+1,relevant);
    nodes[index]=[1,start,0,0];return index;
   }
   if(edges.length>maxExactEdges)throw Error('Vector edge budget exceeded');
@@ -53,13 +72,12 @@ export function buildVectorArrangement(address,{getCandidates,sample,resolve,phy
   }
   // Scope boundaries only matter to explicit parent/child authorization;
   // splitting them preserves the same source geometry and fail-closed rule.
-  const relevant=scopeBounds.filter(b=>cmp(b[0],x1)<0&&cmp(b[2],x0)>0&&cmp(b[1],y1)<0&&cmp(b[3],y0)>0);
   for(const b of relevant){
    addY(b[1]);addY(b[3]);
    for(const x of [b[0],b[2]])if(cmp(x,x0)>0&&cmp(x,x1)<0){
     for(const e of edges){
-     if(cmp(x,min(e.a[0],e.b[0]))<=0||cmp(x,max(e.a[0],e.b[0]))>=0)continue;
-     const yy=add(e.a[1],mul(div(sub(e.b[1],e.a[1]),sub(e.b[0],e.a[0])),sub(x,e.a[0])));
+     if(cmp(x,e.displayBounds[0])<=0||cmp(x,e.displayBounds[2])>=0)continue;
+     const yy=add(e.a[1],mul(div(e.dy,e.dx),sub(x,e.a[0])));
      if(cmp(yy,b[1])>=0&&cmp(yy,b[3])<=0)addY(yy);
     }
    }
@@ -69,7 +87,7 @@ export function buildVectorArrangement(address,{getCandidates,sample,resolve,phy
   for(let i=1;i<levels.length;i++){
    const lo=levels[i-1],hi=levels[i],yy=mid(lo,hi),cuts=new Map();
    for(const e of edges){
-    const c=crossing(e,yy);if(!c||cmp(c.x,x0)<=0||cmp(c.x,x1)>=0)continue;
+    const c=crossingCached(e,yy);if(!c||cmp(c.x,x0)<=0||cmp(c.x,x1)>=0)continue;
     const key=fmt(c.x),group=cuts.get(key)??{x:c.x,edge:e,changes:new Map()};
     touch(group.changes,c.west,-1);touch(group.changes,c.east,1);cuts.set(key,group);
    }

@@ -117,7 +117,7 @@ function fixture(){
  const ids=['timelineControls','timelinePopover','timelineDateForm','timelineYearInput','timelineMonthInput',
   'timelineGoBtn','timelineDateButton','timelineDateButtonText','timelineDateError','timelineViewUnit','timelineMonthFields',...stepIds];
  const nodes=new Map(ids.map(id=>[id,node()])),get=id=>nodes.get(id);
- const window=node(),document={...node(),getElementById:get};
+ const diagnostics=[],window={...node(),console:{error:(...args)=>diagnostics.push(args)}},document={...node(),getElementById:get};
  let month='2025-12';const requests=[],notifications=[];
  const clock=createProjectMonthClock({now:()=>new Date(2026,10,25),coalesceRequests:false,
   onPendingChange:()=>window.fire('pandolab:timeline-pending'),
@@ -128,7 +128,7 @@ function fixture(){
   setMonth:clock.selectMonth,notify:(...args)=>notifications.push(args),getRange:()=>({start:'1900-12',end:'2026-11'}),now:()=>new Date(2026,10,25)});
  const locked=()=>[...stepIds,'timelineDateButton','timelineGoBtn','timelineYearInput','timelineMonthInput','timelineViewUnit'].every(id=>get(id).disabled);
  const flush=async()=>{for(let i=0;i<24;i++)await Promise.resolve();};
- return {get,window,clock,requests,notifications,locked,flush,dispose(){dispose();clock.dispose();}};
+ return {get,window,clock,requests,notifications,diagnostics,locked,flush,dispose(){dispose();clock.dispose();}};
 }
 
 test('timeline buttons reject repeated and synthetic input until the date promise settles',async()=>{
@@ -150,8 +150,9 @@ test('timeline buttons reject repeated and synthetic input until the date promis
   assert.equal(requests.length,2);
   requests[1].reject(Error('date preparation failed'));await f.flush();
   assert.equal(get('timelineGoBtn').disabled,false);
-  assert.equal(get('timelineYearInput').value,'1922');assert.equal(get('timelineDateError').textContent,'date preparation failed');
-  assert.deepEqual(f.notifications.at(-1),['date preparation failed','error',4400,{key:'timeline'}]);
+  assert.equal(get('timelineYearInput').value,'1922');assert.equal(get('timelineDateError').textContent,'지도를 불러오지 못했습니다.');
+  assert.deepEqual(f.notifications.at(-1),['지도를 불러오지 못했습니다.','error',4400,{key:'timeline'}]);
+  assert.equal(f.diagnostics.at(-1)[1].message,'date preparation failed');
   get('timelineDateForm').fire('submit');assert.equal(requests.length,3);
   requests[2].cancel();await f.flush();assert.equal(get('timelineGoBtn').disabled,false);
   get('timelineDateForm').fire('submit');requests[3].complete();await f.flush();

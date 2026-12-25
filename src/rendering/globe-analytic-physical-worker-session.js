@@ -22,14 +22,16 @@ export function createPhysicalViewportWorkerSession({manifest,manifestSha256,sou
  let disposed=false,generation=0,rootBytes=0;
  const bands=new Map(),roots=new Map(),pendingBands=new Map(),pendingRoots=new Map();
  const live=()=>{if(disposed)throw new DOMException('Physical session disposed','AbortError');};
- async function compilerSet(a){
+ async function compilerSet(a,roles=ROLES){
   const [,min,,max]=tileBounds(a).map(num),key=[min,max].join('/');
-  if(bands.has(key)){const v=bands.get(key);bands.delete(key);bands.set(key,v);return v;}
-  if(pendingBands.has(key))return pendingBands.get(key);
+  // Requests may overlap with exact picking. Finish an in-flight band
+  // admission before extending its compiler set with unrequested roles.
+  while(pendingBands.has(key))await pendingBands.get(key);
+  const compilers=bands.get(key)??{},needed=roles.filter(role=>!Object.hasOwn(compilers,role));
+  if(!needed.length){if(bands.has(key)){bands.delete(key);bands.set(key,compilers);}return compilers;}
   const job=(async()=>{
-   const compilers={};
-   // Sequential decoding keeps the maximum live source scopes bounded.
-   for(const role of ROLES){const scope=await reader.readScope(day,role,min,max,{signal:lifetime.signal});live();compilers[role]=createCanonicalTileCompiler(scope,options);}
+   for(const role of needed){const scope=await reader.readScope(day,role,min,max,{signal:lifetime.signal});live();compilers[role]=createCanonicalTileCompiler(scope,options);}
+   if(bands.has(key))bands.delete(key);
    while(bands.size>=maxBandSets){const [old,set]=bands.entries().next().value;for(const c of Object.values(set))c.releaseDate();bands.delete(old);}
    bands.set(key,compilers);return compilers;
   })().finally(()=>pendingBands.delete(key));pendingBands.set(key,job);return job;
@@ -88,11 +90,12 @@ export function createPhysicalViewportWorkerSession({manifest,manifestSha256,sou
   const p=[((coordinate[0]+180)%360+360)%360-180,coordinate[1]],cells=await cellsFor(analyticTileAddress(p,rootDepth),signal);signal?.throwIfAborted();live();
   const s=sample(cells,p);return {status:'ready',ids:s.waters,land:s.land};
  }
- async function vectorRoots({addresses},{signal}={}){
+ async function vectorRoots({addresses,rolesByAddress},{signal}={}){
   live();if(!Array.isArray(addresses)||addresses.length>4050||addresses.some(a=>!Number.isInteger(a.depth)||a.depth<rootDepth||a.depth>0))fail('invalid vector root demand');
-  const rows=[];for(const address of addresses){
-   signal?.throwIfAborted();const compilers=await compilerSet(address),roles={};
-   for(const [role,c]of Object.entries(compilers)){signal?.throwIfAborted();try{roles[role]=c.materializeVectorDisplay(day,address);}catch{roles[role]=packVectorCell(await c.materializeAsync(day,address,{signal}));}}
+  if(rolesByAddress!==undefined&&(!Array.isArray(rolesByAddress)||rolesByAddress.length!==addresses.length||rolesByAddress.some(roles=>!Array.isArray(roles)||new Set(roles).size!==roles.length||roles.some(role=>!ROLES.includes(role)))))fail('invalid vector role demand');
+  const rows=[];for(const [i,address] of addresses.entries()){
+   signal?.throwIfAborted();const wanted=rolesByAddress?.[i]??ROLES,roles={};
+   if(wanted.length){const compilers=await compilerSet(address,wanted);for(const role of wanted){const c=compilers[role];signal?.throwIfAborted();try{roles[role]=c.materializeVectorDisplay(day,address);}catch{roles[role]=packVectorCell(await c.materializeAsync(day,address,{signal}));}}}
    rows.push({address,roles});await waitTask();live();
   }
   return {sourceDigest,day,rows,palette:baseFrame.palette};
