@@ -37,6 +37,7 @@ import { createPreferencesDialog } from '../ui/preferences-dialog.js';
 import { installDialogAccessibilityController } from '../ui/dialog-accessibility-controller.js';
 
 export async function composeViewer({ meta }) {
+  const mark=phase=>globalThis.__PANDOLAB_STARTUP_TRACE__?.mark(phase);mark('PROJECT · 지도 자료 목록');
   meta=await selectMapProject(meta,window.location.href);
   globalThis.PANDOLAB_BUILD_META=meta;
   const {projectId,initialView}=meta.mapProject;
@@ -47,7 +48,7 @@ export async function composeViewer({ meta }) {
   const assetBaseUrl = new URL('../', import.meta.url);
   const projectRuntime = createMapProjectRuntime({meta, assetBaseUrl});
   let physical;
-  try {physical = await projectRuntime.hydratePhysicalMetadata();}
+  try {mark('PHYSICAL-META · 지형 자료 목록');physical = await projectRuntime.hydratePhysicalMetadata();}
   catch (error) {
     status.dataset.ready = 'false';
     presentViewerLoadStatus(status,'프로젝트 자료 카탈로그를 확인하지 못했습니다.', {error:true,cause:error});
@@ -88,13 +89,14 @@ export async function composeViewer({ meta }) {
   const selectController = createSelectController({document, window}); selectController.enhanceAll();
   const notifications = getViewerNotifications(document);
   const report = (error, message = '작업을 완료하지 못했습니다.', code = 'PL-MAP-OPERATION') => notifications.reportOperationError(error, message, code);
-  const readSavedCamera = () => viewStorage.readCamera().catch (error => {
+  const readSavedCamera = () => {mark('SAVED-VIEW · 저장된 지도 위치');return viewStorage.readCamera().catch (error => {
     report(error,'지도 위치를 복원하지 못했습니다.','PL-WORKSPACE-READ-001');
     return null;
-  });
+  });};
   const documentSession = createDocumentSession({initialProject:createInitialDocument({appVersion:meta.appVersion})});
   const disposables = [tooltipController, selectController, preferencePresentation, surfaces, documentSession.documentClient, initialPresentation];
   function composeMap() {
+  mark('COMPOSE-MAP · 지도 화면 구성');
   let openingPreserved = null;
   const projectDomain = createProjectDomain({documentClient:documentSession.documentClient, documentModel:documentSession.documentModel,
     readBuiltinSelectionCatalogs:() => map?[{domain:'placeBuiltin', refs:map.placeSelectionReferences()}, {domain:'hydroBuiltin', refs:map.hydroSelectionReferences()}]:[], publishCommand:() => map.refreshSelection(),
@@ -336,7 +338,7 @@ export async function composeViewer({ meta }) {
       ||projectDomain.getGeneration()!==presentedGeneration)return false;
     // Completion belongs to the actual current-generation bitmap/frame, not
     // the decoded document, a queued repaint or optional DEM completion.
-    await map.renderer.waitForMapPresentation(presentedGeneration);
+    mark('DISPLAY · 지도 첫 화면 대기');await map.renderer.waitForMapPresentation(presentedGeneration);
     if (request!==projectDomain.getOpenRevision()||(options?.isCurrent?.()===false)
       ||projectDomain.getGeneration()!==presentedGeneration)return false;
     presentedMonth = {scope:projectDomain.activeProjectScope(),
@@ -429,7 +431,7 @@ export async function composeViewer({ meta }) {
   }
   const lifecycle = createApplicationLifecycle({window, document,
     // Only initial engine admission is safe to repeat. DOM/map composition is not.
-    compose:[() => documentSession.documentClient.load(JSON.stringify(documentSession.documentModel.snapshot())), composeMap],
+    compose:[() => {mark('DOCUMENT · 지도 문서 엔진');return documentSession.documentClient.load(JSON.stringify(documentSession.documentModel.snapshot()));}, composeMap],
     startup:async() => {
       // Source admission can start immediately. The accepted scene still
       // waits for map.ready in the map owner before it can be submitted.

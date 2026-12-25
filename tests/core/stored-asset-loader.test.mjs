@@ -206,3 +206,15 @@ test('an open Viewer, lake manifest and late place Worker follow one immutable m
  current={...active,generation:1,release:'1'.repeat(40)};
  assert.equal((await open()).publication.release,active.release);
 });
+
+test('a stalled optional CacheStorage open cannot freeze verified startup download',async()=>{
+ const stalled=new Promise(()=>{});let requests=0;
+ const loader=loaderFor({cacheStorage:{open:()=>stalled},cacheTimeoutMs:10,fetchFn(){requests++;return new Response('globe');}});
+ const result=await Promise.race([load(loader),new Promise((_,reject)=>setTimeout(()=>reject(Error('optional cache open blocked startup')),1000))]);assert.equal(result.value,'globe');assert.equal(requests,1);assert.equal(result.cacheHit,false);
+});
+
+test('a stalled optional cache persistence cannot block verified initial assets',async()=>{
+ const stalled=new Promise(()=>{});let requests=0;
+ const loader=loaderFor({cacheStorage:{open:async()=>({match:async()=>null,put:()=>stalled})},cacheTimeoutMs:10,fetchFn(){requests++;return new Response('globe');}});
+ const result=await Promise.race([load(loader),new Promise((_,reject)=>setTimeout(()=>reject(Error('optional cache write blocked startup')),1000))]);assert.equal(result.value,'globe');assert.equal(requests,1);assert.equal(result.cacheHit,false);
+});

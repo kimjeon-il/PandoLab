@@ -6,14 +6,14 @@ import { decodeStoredBuffer, validateAssetLength } from './asset-decompression.j
 
 const assetFlightsByScope = new WeakMap();
 // Shared stored-byte cache, integrity and decoding owner for packed world and catalog assets.
-export function createStoredAssetLoader({dataRevision, resolveUrl, report = () => {}, fetchFn = globalThis.fetch, cacheStorage = globalThis.caches, cachePolicy = 'revision', deferCacheWrite = false, reserveDeferredWrite = null, subtle = globalThis.crypto?.subtle}) {
+export function createStoredAssetLoader({dataRevision, resolveUrl, report = () => {}, fetchFn = globalThis.fetch, cacheStorage = globalThis.caches, cachePolicy = 'revision', deferCacheWrite = false, reserveDeferredWrite = null, subtle = globalThis.crypto?.subtle,cacheTimeoutMs=1500}) {
  const flightScope = cacheStorage || fetchFn;
  if (!assetFlightsByScope.has(flightScope))assetFlightsByScope.set(flightScope, new Map());
  const storedFlights = assetFlightsByScope.get(flightScope);
  fetchFn = createExternalRuntimeDataFetch({meta:globalThis.PANDOLAB_BUILD_META, fetchFn});
- const storedCache = createStoredAssetCache({dataRevision, cacheStorage, cachePolicy});
+ const storedCache = createStoredAssetCache({dataRevision, cacheStorage, cachePolicy,cacheTimeoutMs});
  const {storedKey, findStored, openDataCache,
-   cacheStoredBuffer, touch:touchStoredContent} = storedCache;
+   cacheStoredBuffer, touch:touchStoredContent,optional:optionalCache,deleteEntry} = storedCache;
 
 async function consumeStoredResponse(response, spec, phase, key, label, source, touch = () => {}, signal = null) {
   const startedAt = performance.now();
@@ -103,14 +103,14 @@ async function readImmutableCache(cache,spec,url,phase,key,label,signal) {
   if (!match) return null;
   try {
     signal.throwIfAborted();
-    const read=await consumeStoredResponse(match.response,spec,phase,key,label,'cache',undefined,signal);
+    const read=await optionalCache(cache,()=>consumeStoredResponse(match.response,spec,phase,key,label,'cache',undefined,signal));if(!read)return null;
     await validateStoredAsset(read.storedBuffer,spec,label);
     signal.throwIfAborted();
     touchStoredContent(cache,match.key,match.response.headers);
     return read;
   } catch (error) {
     if (signal.aborted || error?.name==='AbortError') throw error;
-    await cache.delete(match.key).catch(()=>false);
+    await deleteEntry(cache,match.key);
     report(phase,`${key}-cache-repair`,`${label}: 손상된 저장 데이터를 지웠습니다.`,1,1,true,{source:'cache',recovered:true});
     return null;
   }
@@ -210,7 +210,7 @@ async function loadRepresentation(spec, phase, key, label, validate, signal, rep
       const cached=match.response;
       try {
         signal?.throwIfAborted();
-        const read = await consumeStoredResponse(cached, spec, phase, key, label, 'cache', () => {}, signal);
+        const read = await optionalCache(cache,()=>consumeStoredResponse(cached, spec, phase, key, label, 'cache', () => {}, signal));if(!read)throw Error('Optional cached read timed out');
         await validateStoredAsset(read.storedBuffer, spec, label);
         const decoded = await decode(read.storedBuffer);
         const result = {
@@ -227,7 +227,7 @@ async function loadRepresentation(spec, phase, key, label, validate, signal, rep
         return { ...result, value, cacheHit: true };
       } catch (error) {
         if (signal?.aborted || error?.name === 'AbortError') throw error;
-        await cache.delete(match.key).catch(() => false);
+        await deleteEntry(cache,match.key);
         report(phase, `${key}-cache-repair`, `${label}: 손상된 저장 데이터를 지우고 다시 받습니다.`, 1, 1, true, { source: 'cache', recovered: true });
       }
     }
@@ -283,7 +283,7 @@ async function loadRepresentation(spec, phase, key, label, validate, signal, rep
       lastError = error;
       if (signal?.aborted || error?.name === 'AbortError') throw error;
       if (Number.isFinite(error?.httpStatus) && !isRetryableHttpStatus(error.httpStatus)) throw error;
-      if (cache) await cache.delete(cacheKey).catch(() => false);
+      if (cache) await deleteEntry(cache,cacheKey);
       if (attempt < 3) {
         report(phase, `${key}-retry`, `${label} 준비를 다시 시도합니다. (${attempt + 1}/3)`, attempt, 3, false, { attempt });
         await delayWithSignal(500 * 2 ** (attempt - 1), signal);

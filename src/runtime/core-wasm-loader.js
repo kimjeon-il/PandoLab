@@ -69,7 +69,7 @@ async function requestSharedCore(manifest, signal) {
 
 /** Opens only the manifest-pinned JS/WASM pair for this compiled C++ source. */
 export async function loadVerifiedCore({baseUrl, fetchAsset = globalThis.fetch,
-  importModule = url => import(url), subtle = null, signal = null, cacheStorage = globalThis.caches, sharedCore = null,
+  importModule = url => import(url), subtle = null, signal = null, cacheStorage = globalThis.caches, sharedCore = null,onProgress=()=>{},
   createModuleUrl = bytes => {
     if (typeof Blob!=='function'||typeof URL.createObjectURL!=='function'||typeof URL.revokeObjectURL!=='function')
       fail('PL-CORE-WASM-DEPENDENCY','Verified JavaScript Blob module support is required.');
@@ -81,6 +81,7 @@ export async function loadVerifiedCore({baseUrl, fetchAsset = globalThis.fetch,
   if (!hashing||typeof hashing.digest!=='function'||typeof fetchAsset!=='function'
     ||typeof importModule!=='function'||typeof createModuleUrl!=='function'||typeof revokeModuleUrl!=='function')
     fail('PL-CORE-WASM-DEPENDENCY','Required verified WASM loader dependencies are missing.');
+  onProgress('CORE-MANIFEST · 엔진 목록');
   const manifestUrl = new URL('pandolab-core.manifest.json', baseUrl);
   const manifest = await fetchWithRetry(manifestUrl.href, {cache:'no-store', signal}, {fetchFn:fetchAsset, timeoutMs:30000,
     consume:response => {
@@ -94,6 +95,7 @@ export async function loadVerifiedCore({baseUrl, fetchAsset = globalThis.fetch,
     ||manifest.assets?.wasm?.file!=='pandolab-core.wasm'
     ||!digestSyntax(manifest.assets.js.sha256)||!digestSyntax(manifest.assets.wasm.sha256))
     fail('PL-CORE-WASM-MANIFEST','공통 C++ 엔진 manifest가 현재 계약과 일치하지 않습니다.');
+  onProgress('CORE-ASSETS · 엔진 자료 확인');
   const prepared=sharedCore||await requestSharedCore(manifest,signal);
   let jsBytes,wasmBytes,compiledModule;
   const readStart=now();
@@ -121,11 +123,13 @@ export async function loadVerifiedCore({baseUrl, fetchAsset = globalThis.fetch,
   }
   metrics.assetReadVerifyMs = now()-readStart;
   signal?.throwIfAborted();
+  onProgress('CORE-IMPORT · 엔진 실행 모듈');
   const verifiedModuleUrl = createModuleUrl(jsBytes);
   try {
     const {default:createCore} = await importModule(verifiedModuleUrl);
     let rejectInstantiation;
     const failure = new Promise((_, reject) => {rejectInstantiation = reject;});
+    onProgress('CORE-WASM · 엔진 초기화');
     const factoryStart = now();
     const instancePromise = createCore({...(wasmBytes?{wasmBinary:wasmBytes}:{}), locateFile:name => new URL(name, baseUrl).href,
       instantiateWasm(imports, receive) {
@@ -149,7 +153,7 @@ export async function loadVerifiedCore({baseUrl, fetchAsset = globalThis.fetch,
     globalThis.__PANDOLAB_PERFORMANCE__?.record('core.ready', elapsed, metrics);
     if (metrics.shared&&typeof globalThis.document==='undefined'&&typeof globalThis.postMessage==='function')
       globalThis.postMessage({type:'pando-core-timing', identity:identity(manifest), milliseconds:elapsed, metrics});
-    return core;
+    onProgress('CORE-READY · 엔진 준비 완료');return core;
   }finally {revokeModuleUrl(verifiedModuleUrl);}
 }
 // @worker-transport dedicated: verified engine owner hands compiled code to child workers before their independent domain RPC sessions

@@ -87,8 +87,8 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
  async function prepareAtlas(c,{poseKey,signal}){
   if(!atlasSupportsDay(atlasSpec,c.day)||c.camera.view.zoom>DISPLAY_ATLAS_MAX_ZOOM)return null;
   const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted atlas date');
-  if(!atlasPromise){atlasPromise=store.loadAsset(atlasSpec.asset,'background',atlasSpec.asset.sha256,'세계지도 채색 타일',buffer=>decodeAnalyticDisplayAtlas(buffer,atlasSpec)).then(r=>r.value);atlasPromise.catch(()=>{atlasPromise=null});}
-  const atlas=await atlasPromise;signal?.throwIfAborted();const session=await physicalClient.open(c,{signal});
+  if(!atlasPromise){globalThis.__PANDOLAB_STARTUP_TRACE__?.mark('ATLAS · 세계지도 채색 받기');atlasPromise=store.loadAsset(atlasSpec.asset,'background',atlasSpec.asset.sha256,'세계지도 채색 타일',buffer=>decodeAnalyticDisplayAtlas(buffer,atlasSpec)).then(r=>r.value);atlasPromise.catch(()=>{atlasPromise=null});}
+  const atlas=await atlasPromise;globalThis.__PANDOLAB_STARTUP_TRACE__?.mark('ATLAS-DRAW · 채색 표시');signal?.throwIfAborted();const session=await physicalClient.open(c,{signal});
   return displayAtlasFrames(atlas,c,{poseKey,sessionKey:session.key,ownerChain:ids=>rawChain(ids,active),pick:async(coordinate,{signal}={})=>(await session.rpc.request('globe.physical-pick',{coordinate},{signal})).result});
  }
  function waterPaint(admitted,view,palette){const p=physicalClient.palette(admitted,{zoom:Math.max(0,view.zoom),lakesVisible:state.layerVisibility.lakes!==false}),out=new Map(),resources=projectResourceIndex('hydro',state.hydroFeatures??[]);

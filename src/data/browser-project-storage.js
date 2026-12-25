@@ -4,7 +4,9 @@ export function createBrowserProjectStorage({
   storeName,
   viewKey,
   databaseVersion = 2,
+  readTimeoutMs = 2500,
 }) {
+  if(!Number.isFinite(readTimeoutMs)||readTimeoutMs<=0)throw Error('Invalid optional viewing storage deadline');
   let databasePromise = null;
   const documentKey = id => {
     if (typeof id!=='string'||!id.trim())throw new TypeError('Workspace documentId is required.');
@@ -15,14 +17,16 @@ export function createBrowserProjectStorage({
     if (!indexedDB) return Promise.reject(new Error('IndexedDB를 지원하지 않는 브라우저입니다.'));
     if (databasePromise) return databasePromise;
     databasePromise = new Promise((resolve, reject) => {
-      const request = indexedDB.open(databaseName, databaseVersion);
+      const request = indexedDB.open(databaseName, databaseVersion);let settled=false;
+      const finish=(error,db)=>{if(settled){db?.close?.();return;}settled=true;clearTimeout(timer);if(error)reject(error);else resolve(db);};
+      const timer=setTimeout(()=>finish(Error('지도 위치 저장소 열기 시간 초과')),readTimeoutMs);
       request.onupgradeneeded = () => {
         const database = request.result;
         if (!database.objectStoreNames.contains(storeName)) database.createObjectStore(storeName);
       };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error || new Error('IndexedDB 열기 실패'));
-      request.onblocked = () => reject(new Error('다른 창에서 자동저장 DB를 사용 중입니다.'));
+      request.onsuccess = () => finish(null,request.result);
+      request.onerror = () => finish(request.error || new Error('IndexedDB 열기 실패'));
+      request.onblocked = () => finish(new Error('다른 창에서 자동저장 DB를 사용 중입니다.'));
     }).catch (error => { databasePromise = null; throw error; });
     return databasePromise;
   }
@@ -32,8 +36,11 @@ export function createBrowserProjectStorage({
     return new Promise((resolve, reject) => {
       const transaction = database.transaction(storeName, 'readonly');
       const request = transaction.objectStore(storeName).get(key);
-      transaction.oncomplete = () => resolve(request.result ?? null);
-      transaction.onerror = () => reject(transaction.error || new Error(errorMessage));
+      let settled=false;const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(error);else resolve(value);};
+      const timer=setTimeout(()=>{finish(Error(`${errorMessage}: 시간 초과`));try{transaction.abort?.();}catch(_){/* optional read already released */}},readTimeoutMs);
+      transaction.oncomplete = () => finish(null,request.result ?? null);
+      transaction.onerror = () => finish(transaction.error || new Error(errorMessage));
+      transaction.onabort = () => finish(transaction.error || new Error(`${errorMessage} 취소`));
     });
   }
 

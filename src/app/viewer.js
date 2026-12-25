@@ -7,6 +7,7 @@ import { isRecoverableLoadError } from '../runtime/reliability-core.js';
 
 import { installRuntimePerformanceMetrics } from '../runtime/runtime-performance-metrics.js';
 installRuntimePerformanceMetrics();
+const mark=phase=>globalThis.__PANDOLAB_STARTUP_TRACE__?.mark(phase);mark('APP · 시작 모듈');
 
 // Preflight owns no map/document. Only after a verified engine exists may the
 // application graph evaluate temporal.js and hand startup to its lifecycle.
@@ -53,6 +54,7 @@ function start() {
   const attemptWakeRevision = wakeRevision;
   let importing = false;
   pending = Promise.resolve().then(async () => {
+    mark('META · 배포 정보와 엔진 확인');
     const opening = openPublishedMap(globalThis.PANDOLAB_BUILD_META,{signal:controller.signal,allowFallback:true});
     const [meta, core] = await Promise.all([
       opening.then(map => {
@@ -61,7 +63,7 @@ function start() {
         });
         return map;
       }),
-      coreReady ? null : loadVerifiedCore({ baseUrl: new URL('../wasm/', import.meta.url), signal: controller.signal }),
+      coreReady ? null : loadVerifiedCore({ baseUrl: new URL('../wasm/', import.meta.url), signal: controller.signal, onProgress:mark }),
     ]);
     controller.signal.throwIfAborted();
     globalThis.PANDOLAB_BUILD_META = meta;
@@ -69,6 +71,7 @@ function start() {
       globalThis.PandoLabSphericalCore = core;
       coreReady = true;
     }
+    mark('COMPOSE · 지도 프로그램 불러오기');
     importing = true;
     const { composeViewer } = await import("./viewer-composition.js");
     controller.signal.throwIfAborted();
@@ -78,7 +81,7 @@ function start() {
     await composeViewer({ meta });
   }).catch (error => {
     if (controller.signal.aborted) return;
-    console.error('[PL-VIEWER-START]', error);
+    console.error('[PL-VIEWER-START]', error);globalThis.__PANDOLAB_STARTUP_TRACE__?.error(error);
     const importTransportError = importing && error?.name === 'TypeError'
       && /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed/i.test(error.message);
     retryPending = !handedOff && (isRecoverableLoadError(error) || importTransportError);
