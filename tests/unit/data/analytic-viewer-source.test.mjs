@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
-import {createAnalyticViewerSource} from '../../../src/rendering/analytic-viewer-source.js';
+import {createAnalyticViewerSource,createVectorOwnerHistoryCache} from '../../../src/rendering/analytic-viewer-source.js';
 import {projectAnalyticRenderCatalog} from '../../../src/rendering/analytic-render-catalog.js';
 import {createAnalyticPhysicalCatalog} from '../../../src/rendering/globe-analytic-physical.js';
 import {prepareAnalyticPhysicalBandArchive} from '../../../scripts/lib/globe-analytic-physical-band.mjs';
@@ -78,3 +78,5 @@ test('render source catalog omits document-only identity and property data but p
  assert.throws(()=>readAnalyticRenderCatalog(packed,digest),/catalog/);
  assert.equal(index.readIndex.identities[0].properties.metadata.historicalTimeline.massive.length,400000);
 });
+
+test('resident vector plan reuses normalized owner history for the same admitted date',()=>{let calls=0;const cache=createVectorOwnerHistoryCache((ids,active)=>{calls++;return ids.map(id=>active.prefix+id)}),a={histories:[[1,['A']]]},b={histories:[[2,['B']]]},day={prefix:'old:'},next={prefix:'new:'};const first=cache(a,day);cache(b,day);assert.strictEqual(cache(a,day),first);assert.equal(calls,2);assert.deepEqual([...cache(a,next)],[[1,['new:A']]]);assert.equal(calls,3);});

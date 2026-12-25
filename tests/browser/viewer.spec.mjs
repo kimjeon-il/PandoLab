@@ -2112,7 +2112,11 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   const visit=async center=>{await page.evaluate(center=>window.__PANDOLAB_MAP_HOST__.setViewState({projection:'globe',view:{center,zoom:2.5}}),center);
    await expect.poll(()=>page.evaluate(()=>document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoDrawCamera?.center),{timeout:90000,message:'GPU vector plan admission'}).toEqual(center);return gpuStats();};
   const europe=await visit([15,45]),america=await visit([-100,40]),beforeReturn=vectorFetches.length,returned=await visit([15,45]);
-  expect(vectorFetches.length).toBe(beforeReturn);if(america.vectorCacheEntries>=2){expect(returned.vectorUploads).toBe(america.vectorUploads);expect(returned.vectorHits).toBeGreaterThan(america.vectorHits);}
+  expect(vectorFetches.length).toBe(beforeReturn);
+  if(america.vectorUploads===europe.vectorUploads||america.vectorCacheEntries>=2){
+   expect(returned.vectorUploads).toBe(america.vectorUploads);expect(returned.paletteUploads).toBe(america.paletteUploads);expect(returned.ownerUploads).toBe(america.ownerUploads);expect(returned.physicalUploads).toBe(america.physicalUploads);
+   if(america.vectorUploads>europe.vectorUploads)expect(returned.vectorHits).toBeGreaterThan(america.vectorHits);
+  }
   console.log('[analytic-mobile-offscreen-cache]',JSON.stringify({europe,america,returned,beforeReturn,afterReturn:vectorFetches.length}));expect(errors).toEqual([]);
 
 

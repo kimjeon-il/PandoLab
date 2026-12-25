@@ -4,10 +4,22 @@ test('GPU world surface reuses geographic index and palette on camera changes, r
 test('separate vector cache budget retains two plans and AA uses actual framebuffer scale',()=>{
  class V{set(...v){this.v=v}}class Geo{setAttribute(){}dispose(){}}class Mat{constructor(v){Object.assign(this,v)}dispose(){}}class Mesh{constructor(geometry,material){Object.assign(this,{geometry,material})}}class Texture{constructor(data,width,height){this.image={data,width,height}}dispose(){}}
  const THREE={Vector2:V,Vector3:V,Vector4:V,BufferGeometry:Geo,BufferAttribute:class{},ShaderMaterial:Mat,Mesh,DataTexture:Texture,RGBAFormat:1,UnsignedByteType:2,FloatType:4,NearestFilter:3,NoColorSpace:'none',SRGBColorSpace:'srgb'};
- const s=createThreeAnalyticWorldAtlasSurface(THREE,{scene:{add(){},remove(){}},maxTextureSize:2048,detailCacheBytes:16,vectorCacheBytes:128});
+ const s=createThreeAnalyticWorldAtlasSurface(THREE,{scene:{add(){},remove(){}},maxTextureSize:2048,detailCacheBytes:16,vectorCacheBytes:192});
  const a=()=>({rows:new Float32Array(16),territory:[{}],physical:[{land:false,waters:[]}]});
  const [one,two]=[a(),a()],palette=new Uint8Array(16),camera=createGlobeCamera({center:[0,0],zoom:1},{width:10,height:10});
  const c={camera,width:15,height:15,viewportWidth:10,viewportHeight:10,dpr:3,style:{backgroundRGBA:[255,255,255,255],strokeStyles:{country:{rgba:[0,0,0,255],width:.72,alpha:1},'hydro-boundary':{rgba:[0,0,0,255],width:1,alpha:1}},water:new Map()}};
  s.present({atlas:one,palette},c);s.present({atlas:one,palette},{...c,camera:createGlobeCamera({center:[1,0],zoom:1},{width:10,height:10})});assert.equal(s.stats().physicalMetaBuilds,1);const tex=s.mesh.material.uniforms.vectorTable.value;s.present({atlas:two,palette},c);s.present({atlas:one,palette},c);
  assert.equal(s.stats().vectorUploads,2);assert.equal(s.stats().physicalMetaBuilds,2);assert.strictEqual(s.mesh.material.uniforms.vectorTable.value,tex);assert.equal(s.mesh.material.uniforms.dpr.value,1.5);assert.equal(s.mesh.material.uniforms.hydroWidth.value,1);s.dispose();
+});
+
+test('returning to a resident vector plan retains its distinct GPU palette and ownership textures',()=>{
+ class V{set(...v){this.v=v}}class Geo{setAttribute(){}dispose(){}}class Mat{constructor(v){Object.assign(this,v)}dispose(){}}class Mesh{constructor(geometry,material){Object.assign(this,{geometry,material})}}class Texture{constructor(data,width,height){this.image={data,width,height};this.disposed=false}dispose(){this.disposed=true}}
+ const THREE={Vector2:V,Vector3:V,Vector4:V,BufferGeometry:Geo,BufferAttribute:class{},ShaderMaterial:Mat,Mesh,DataTexture:Texture,RGBAFormat:1,UnsignedByteType:2,FloatType:4,NearestFilter:3,NoColorSpace:'none',SRGBColorSpace:'srgb'};
+ const s=createThreeAnalyticWorldAtlasSurface(THREE,{scene:{add(){},remove(){}},maxTextureSize:2048,vectorCacheBytes:512});
+ const plan=(color,id)=>({atlas:{rows:new Float32Array(16),territory:[{}],physical:[{land:false,waters:[id]}]},palette:Uint8Array.from([color,0,0,255,0,0,0,0,0,0,0,255,0,0,0,255]),ownerMeta:{meta:Uint8Array.from([color,0,0,0]),roles:new Uint8Array(4)}});
+ const a=plan(1,'A'),b=plan(2,'B'),camera=createGlobeCamera({center:[0,0],zoom:1},{width:10,height:10});
+ const c={camera,width:10,height:10,viewportWidth:10,viewportHeight:10,dpr:1,style:{backgroundRGBA:[255,255,255,255],water:new Map([['A',{visible:true}],['B',{visible:false}]])}};
+ const refs=()=>['vectorTable','atlasPalette','ownerMeta','ownerRoles','physicalMeta'].map(k=>s.mesh.material.uniforms[k].value);
+ s.present(a,c);const old=refs();s.present(b,c);assert(old.every(t=>!t.disposed),'leaving view must not dispose resident GPU paint');s.present(a,c);
+ assert.deepEqual(refs(),old);assert.equal(s.stats().vectorUploads,2);assert.equal(s.stats().paletteUploads,2);assert.equal(s.stats().physicalMetaBuilds,2);s.dispose();assert(old.every(t=>t.disposed));
 });

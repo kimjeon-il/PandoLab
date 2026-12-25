@@ -25,6 +25,12 @@ const hex=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const key=(id,r)=>JSON.stringify([id,r?.id,r?.version]);
 const dayOK=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d);
 const rgba=color=>{if(typeof color!=='string'||!/^#[0-9a-f]{6}$/i.test(color))fail('unadmitted water color');return[parseInt(color.slice(1,3),16),parseInt(color.slice(3,5),16),parseInt(color.slice(5,7),16),255]};
+// Each resident geographic plan already contains immutable raw owner chains.
+// Normalize only once for the same admitted dated Core state.
+export function createVectorOwnerHistoryCache(normalize){
+ const worlds=new WeakMap();
+ return (world,active)=>{let dates=worlds.get(world);if(!dates){dates=new WeakMap();worlds.set(world,dates);}let result=dates.get(active);if(!result){result=new Map(world.histories.map(([face,ids])=>[face,normalize(ids,active)]));dates.set(active,result);}return result;};
+}
 export function createAnalyticViewerSource({meta,state,startupAssets=null,projectDomain,documentModel,runtimeAssetUrl,dataAssetUrl=runtimeAssetUrl,physicalResources,physicalServices,hydroModel,objectRefVisible,readGeneration=()=>projectDomain.getGeneration(),makeRpc,loadJson}){
  const spec=meta.globeAnalytic;if(spec?.schemaVersion!==1||!hex(spec.sourceDigest)||!hex(spec.manifestSha256)||spec.manifest?.sha256!==spec.manifestSha256||spec.nativeManifest?.sha256!==spec.sourceDigest||!spec.physical||spec.physical.manifestSha256!==spec.physical.manifest?.sha256)fail('missing hash-pinned source manifests');
  const receipt=mapProjectCatalogSpec(meta,'territorial');if(receipt.sha256!==spec.territorialCatalogSha256)fail('territorial catalog pin mismatch');
@@ -106,6 +112,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   newest={sourceDigest:spec.sourceDigest,day,generation,key:JSON.stringify([spec.sourceDigest,day,[...features].map(([id])=>key(id,want.get(id))).sort()]),features,activeSlots,activeSlotByKey,descendantsOf};
   return newest;
  }
+ const vectorOwnerHistories=createVectorOwnerHistoryCache(rawChain);
  function rawChain(ids,active){return ids.flatMap(raw=>{const id=rawToRuntime.get(raw);if(!id)fail('unregistered native owner '+raw);if(!slotById.has(id))return []; // explicitly excluded project objects only
   if(!active.features.has(id))fail('native owner has no admitted dated Core binding '+id);return[id]});}
  async function openTerritory(c,o){const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted territorial date');
@@ -160,7 +167,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
    const [world,session]=await Promise.all([prepareVectorIndex().then(index=>vectorLoader.prepare(index,c,{signal})),physicalClient.open(c,{signal})]);signal?.throwIfAborted();
    if(newest!==active)throw new DOMException('Vector date superseded','AbortError');
    const pick=async(coordinate,{signal}={})=>(await session.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
-   return {gpuAtlas:{atlas:world,histories:new Map(world.histories.map(([face,ids])=>[face,rawChain(ids,active)])),vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:session.key,pick}};
+   return {gpuAtlas:{atlas:world,histories:vectorOwnerHistories(world,active),vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:session.key,pick}};
   }
   if(vectorSpec&&preferGpu){
    const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation||!territorySession?.vectorRoots)fail('unadmitted historical vector date');

@@ -124,12 +124,13 @@ vec4 vectorLook(vec2 css,bool onlyOwner){vec4 p=geographicRoot(css);if(p.x<0.0)r
 vec4 paletteAt(float i){return texture2D(atlasPalette,(vec2(mod(i,paletteSize.x),floor(i/paletteSize.x))+0.5)/paletteSize);}
 vec3 paint(vec4 key,vec2 css){
  if(key.x<0.0)return background;
- float t=key.x,p=key.y;
- vec4 country=paletteAt(t),stripe=paletteAt(dictCounts.x+t),physical=paletteAt(dictCounts.x*2.0+p);
- vec4 lake=paletteAt(dictCounts.x*2.0+dictCounts.y+key.w),water=paletteAt(dictCounts.x*2.0+dictCounts.y+key.z);
- if(lake.a>0.5)return lake.rgb;if(water.a>0.5)return water.rgb;
- vec3 color=country.a>0.5?country.rgb:physical.rgb;
- if(stripe.a>0.5&&country.a>0.5){float u=(css.x-(viewportSize.y-css.y))*0.70710678,d=abs(mod(mod(u,9.0)+9.0,9.0)-4.5),aa=0.5/dpr;color=mix(stripe.rgb,color,smoothstep(1.3-aa,1.3+aa,d));}
+ float t=key.x,p=key.y,waterBase=dictCounts.x*2.0+dictCounts.y;
+ if(key.w>0.0){vec4 lake=paletteAt(waterBase+key.w);if(lake.a>0.5)return lake.rgb;}
+ if(key.z>0.0){vec4 water=paletteAt(waterBase+key.z);if(water.a>0.5)return water.rgb;}
+ vec4 country=t>0.0?paletteAt(t):vec4(0.0);
+ if(country.a<=0.5)return paletteAt(dictCounts.x*2.0+p).rgb;
+ vec3 color=country.rgb;vec4 stripe=paletteAt(dictCounts.x+t);
+ if(stripe.a>0.5){float u=(css.x-(viewportSize.y-css.y))*0.70710678,d=abs(mod(mod(u,9.0)+9.0,9.0)-4.5),aa=0.5/dpr;color=mix(stripe.rgb,color,smoothstep(1.3-aa,1.3+aa,d));}
  return color;
 }
 vec4 ownerAt(float t,sampler2D table){if(t<0.0)return vec4(0.0);return floor(texture2D(table,(vec2(mod(t,ownerSize.x),floor(t/ownerSize.x))+0.5)/ownerSize)*255.0+0.5);}
@@ -221,8 +222,9 @@ void main(){
  if(safe&&coverage>footprint)color=paint(ids,css);
  else{color=vec3(0.0);int j=0;while(j<aaSamples){vec2 pos=css+vec2(j%2==0?-stepSize.x:stepSize.x,j<2?-stepSize.y:stepSize.y);color+=paint(vectorLook(pos,false),pos);j++;}color/=float(aaSamples);}
  float r=max(max(borderWidth.x,borderWidth.y),hydroWidth);for(int j=1;j<7;j++)r=max(r,selectedWidth[j]);r=r*.5+0.5/dpr;
- if(center.x>=0.0&&ids.x>=0.0){
-  vec4 ink=vec4(0.0),roots=vecRow(int(center.y)*90+int(center.x));float budget=footprint*max(1.0,r*dpr),seamBudget=max(length(dx),length(dy))*r*dpr*1.76776695;
+ float budget=footprint*max(1.0,r*dpr);
+ if(center.x>=0.0&&ids.x>=0.0&&(!safe||coverage<=budget)){
+  vec4 ink=vec4(0.0),roots=vecRow(int(center.y)*90+int(center.x));float seamBudget=max(length(dx),length(dy))*r*dpr*1.76776695;
   for(int layer=0;layer<4;layer++){
    if(layer>=vectorLayers||(layer==1&&bordersEnabled<.5)||(layer>=2&&hydroBorder.a<=0.0)||safe&&margins[layer]>budget)continue;
    // A higher visible water layer covers the lower water edge.
