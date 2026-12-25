@@ -116,20 +116,31 @@ export function createVectorBundleLoader({load,cacheBytes=16*1024*1024,concurren
  return Object.freeze({prepare,read,withBundle,clear(){generation++;rows.clear();flights.clear();}});
 }
 export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*1024*1024,planBytes=48*1024*1024,globalPlanBudget=0,concurrent=8}){
- const chunks=new Map(),flights=new Map(),plans=new Map();let closed=false;
- const bytesOf=value=>value.rows.byteLength+(value.rootPointers?.byteLength??0)+(value.certificate?.slots.byteLength??0);
+ const chunks=new Map(),flights=new Map(),plans=new Map(),flightBytes=new Map(),queue=[];let closed=false,activeGets=0,foreground=0;
+ const limit=Math.max(1,Math.floor(concurrent)),bytesOf=value=>value.rows.byteLength+(value.rootPointers?.byteLength??0)+(value.certificate?.slots.byteLength??0);
+ // Both foreground and queued-intent consumers share one bounded set of
+ // chunk requests. A flight is entered before waiting for an admission
+ // slot so an actual frame can join without issuing a second decode.
+ function pump(){
+  while(!closed&&activeGets<limit&&queue.length){
+   const {t,id,resolve,reject}=queue.shift();activeGets++;
+   Promise.resolve().then(()=>load(t.asset)).then(raw=>{
+    const chunk=decodeVectorWorldChunk(raw),wanted=Array.from({length:t.count},(_,i)=>key(t.x+i,t.y));
+    if(JSON.stringify(chunk.addresses.map(a=>key(a.x,a.y)))!==JSON.stringify(wanted))fail('root descriptor mismatch');
+    if(!closed&&bytesOf(chunk)<=cacheBytes){setLruEntry(chunks,id,chunk);trimLruEntries(chunks,null,cacheBytes,bytesOf);}
+    return chunk;
+   }).then(resolve,reject).finally(()=>{activeGets--;pump();});
+  }
+ }
  function get(t){
   const id=t.asset.sha256,old=touchLruEntry(chunks,id);if(old)return Promise.resolve(old);
   if(flights.has(id))return flights.get(id);
-  const job=Promise.resolve(load(t.asset)).then(raw=>{
-   const chunk=decodeVectorWorldChunk(raw),wanted=Array.from({length:t.count},(_,i)=>key(t.x+i,t.y));
-   if(JSON.stringify(chunk.addresses.map(a=>key(a.x,a.y)))!==JSON.stringify(wanted))fail('root descriptor mismatch');
-   if(!closed&&bytesOf(chunk)<=cacheBytes){setLruEntry(chunks,id,chunk);trimLruEntries(chunks,null,cacheBytes,bytesOf);}
-   return chunk;
-  }).finally(()=>flights.delete(id));flights.set(id,job);return job;
+  const job=new Promise((resolve,reject)=>queue.push({t,id,resolve,reject})).finally(()=>{flights.delete(id);flightBytes.delete(id);});
+  flights.set(id,job);flightBytes.set(id,t.asset.decodedBytes+(t.asset.compressedBytes??0));pump();return job;
  }
  async function prepare(index,c,{signal}={}){
-  if(closed)fail('disposed');signal?.throwIfAborted();
+  if(closed)fail('disposed');signal?.throwIfAborted();foreground++;
+  try{
   const recent=[...plans].reverse();
   for(const [priorKey,prior]of recent)if(prior.index===index&&prior.covers(c)){touchLruEntry(plans,priorKey);return prior;}
   let needed=vectorWorldNavigationChunks(index,c,{reserveBudget:Math.min(16*1024*1024,Math.floor(planBytes*.25))});
@@ -162,17 +173,28 @@ export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*
    coversGeometry:context=>complete||planVectorWorldChunks(index.chunks,context).every(t=>locations.has(t.y+':'+t.x))};
   if(!closed&&bytesOf(result)<=planBytes){setLruEntry(plans,k,result);trimLruEntries(plans,null,planBytes,bytesOf);}
   return result;
+  }finally{foreground--;}
  }
- // Begin only the verified bundle transfers for a genuinely requested
- // exact view. The normal prepare() owns decode, merge and source admission.
+ // Bundle transfers and standalone exact asset reads may overlap the
+ // accepted GPU frame. Standalone reads use the normal verified get()
+ // path, never a second speculative raw cache or assembled render plan.
  async function prefetch(index,c,{signal}={}){
-  if(closed||!prepareBundles||signal?.aborted||historicRoleCoarseFits(c)||[...plans.values()].some(p=>p.index===index&&p.covers(c)))return false;
+  if(closed||!prepareBundles||signal?.aborted||foreground||historicRoleCoarseFits(c)||[...plans.values()].some(p=>p.index===index&&p.covers(c)))return false;
   const needed=vectorWorldNavigationChunks(index,c,{reserveBudget:Math.min(16*1024*1024,Math.floor(planBytes*.25))});
-  const assets=needed.filter(t=>t.lod==='exact'&&!chunks.has(t.asset.sha256)&&!flights.has(t.asset.sha256)).map(t=>t.asset);
-  if(assets.length)await prepareBundles(assets,signal);
-  return !closed&&!signal?.aborted;
+  const missing=needed.filter(t=>t.lod==='exact'&&!chunks.has(t.asset.sha256)&&!flights.has(t.asset.sha256));
+  // Reserve conservatively by the complete authenticated decoded+packed
+  // lengths, without evicting any currently resident chunk for speculation.
+  let available=Math.max(0,cacheBytes-[...chunks.values()].reduce((n,v)=>n+bytesOf(v),0)-[...flightBytes.values()].reduce((n,v)=>n+v,0));
+  const standalone=[];for(const t of missing){const a=t.asset;if(a.bundle)continue;const reserve=a.decodedBytes+a.compressedBytes;if(!Number.isFinite(reserve)||reserve<=0||reserve>available)continue;available-=reserve;standalone.push(t);}
+  let cursor=0;
+  const bundleJob=prepareBundles(missing.filter(t=>t.asset.bundle).map(t=>t.asset),signal);
+  const chunkJobs=Array.from({length:Math.min(limit,standalone.length)},async()=>{for(;;){
+   signal?.throwIfAborted();if(closed||foreground||flights.size>=limit)return;
+   const t=standalone[cursor++];if(!t)return;await get(t);
+  }});
+  await Promise.all([bundleJob,...chunkJobs]);return !closed&&!signal?.aborted;
  }
- return Object.freeze({prepare,prefetch,clear(){closed=true;chunks.clear();flights.clear();plans.clear();},stats:()=>({chunks:chunks.size,plans:plans.size,bytes:[...chunks.values(),...plans.values()].reduce((n,v)=>n+bytesOf(v),0)})});
+ return Object.freeze({prepare,prefetch,clear(){closed=true;for(const row of queue.splice(0))row.reject(new DOMException('Vector loader disposed','AbortError'));chunks.clear();flights.clear();flightBytes.clear();plans.clear();},stats:()=>({chunks:chunks.size,plans:plans.size,bytes:[...chunks.values(),...plans.values()].reduce((n,v)=>n+bytesOf(v),0)})});
 }
 
 // Historical programs use independent role content IDs, not one complete
