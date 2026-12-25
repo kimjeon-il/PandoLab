@@ -108,7 +108,8 @@ export function createVectorBundleLoader({load,cacheBytes=16*1024*1024,concurren
  async function read(asset){
   const bytes=await get(asset.bundle);return bytes.slice(asset.bundleOffset,asset.bundleOffset+asset.compressedBytes);
  }
- return Object.freeze({prepare,read,clear(){generation++;rows.clear();flights.clear();}});
+ async function withBundle(spec,use){const bytes=await get(spec);return use(asset=>{if(asset.bundle?.sha256!==spec.sha256)fail('vector bundle group mismatch');return bytes.slice(asset.bundleOffset,asset.bundleOffset+asset.compressedBytes);});}
+ return Object.freeze({prepare,read,withBundle,clear(){generation++;rows.clear();flights.clear();}});
 }
 export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*1024*1024,planBytes=48*1024*1024,globalPlanBudget=0,concurrent=8}){
  const chunks=new Map(),flights=new Map(),plans=new Map();let closed=false;
@@ -167,7 +168,7 @@ export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*
 const HISTORIC_ROLES=['territory','land','water','lake'];
 const historicDay=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
 const nextHistoricDay=d=>{const value=new Date(d+'T00:00:00Z');value.setUTCDate(value.getUTCDate()+1);return value.toISOString().slice(0,10);};
-export function createHistoricRoleProgramLoader({index,pins,load,cacheBytes=32*1024*1024,planBytes=48*1024*1024,concurrent=8}){
+export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null,decodeBundleMember=null,cacheBytes=32*1024*1024,planBytes=48*1024*1024,concurrent=8}){
  if(index?.schema!==1||!['sourceDigest','archiveSha256','physicalSha256'].every(k=>hex(index[k])&&index[k]===pins?.[k])||!historicDay(index.from)||!historicDay(index.to)||index.from>index.to||!Array.isArray(index.roots)||typeof load!=='function')fail('historic role index identity');
  const assets=new Map(Object.entries(index.assets??{}));
  const bundles=new Map();
@@ -189,9 +190,9 @@ export function createHistoricRoleProgramLoader({index,pins,load,cacheBytes=32*1
  }
  const cache=new Map(),flights=new Map(),plans=new Map();let closed=false;
  function idAt(list,day){let lo=0,hi=list.length;while(lo<hi){const m=(lo+hi)>>>1;if(list[m][1]<day)lo=m+1;else hi=m;}return list[lo][2];}
- function get(id){
+ function get(id,loadMember=load){
   const old=touchLruEntry(cache,id);if(old)return Promise.resolve(old.program);if(flights.has(id))return flights.get(id);
-  const asset=assets.get(id),job=Promise.resolve().then(()=>load(asset)).then(raw=>{
+  const asset=assets.get(id),job=Promise.resolve().then(()=>loadMember(asset)).then(raw=>{
    if(raw?.byteLength!==asset.decodedBytes)fail('historic role program byte receipt');
    const program=decodeVectorRoleProgram(raw);if(!closed&&asset.decodedBytes<=cacheBytes){setLruEntry(cache,id,{program,bytes:asset.decodedBytes});trimLruEntries(cache,null,cacheBytes,r=>r.bytes);}return program;
   }).finally(()=>flights.delete(id));flights.set(id,job);return job;
@@ -207,8 +208,18 @@ export function createHistoricRoleProgramLoader({index,pins,load,cacheBytes=32*1
   // The physical program's numeric face IDs must still map to the same IDs.
   const physicalKey=HISTORIC_ROLES.slice(1).map(role=>Object.entries(physicalNames[role]??{}).map(([face,item])=>[face,item?.id]));
   const planKey=JSON.stringify([wanted.map(r=>[r.address.x,r.address.y,r.ids]),physicalKey]),prior=touchLruEntry(plans,planKey);if(prior)return prior;
-  const needed=[...new Set(wanted.flatMap(r=>r.ids))],loaded=new Map();let cursor=0;
-  await Promise.all(Array.from({length:Math.min(Math.max(1,concurrent),needed.length)},async()=>{for(;;){signal?.throwIfAborted();const i=cursor++;if(i>=needed.length)return;const id=needed[i];loaded.set(id,await get(id));}}));
+  const needed=[...new Set(wanted.flatMap(r=>r.ids))],loaded=new Map(),byTransport=new Map();let cursor=0;
+  // Concurrent workers own independent transport groups. Process members of
+  // a group together so its compressed bytes are not evicted midway through
+  // decoding, and another worker does not spend its slot on the same fetch.
+  for(const id of needed){const a=assets.get(id),transport=a.bundle?.sha256??id;if(!byTransport.has(transport))byTransport.set(transport,[]);byTransport.get(transport).push(id);}
+  const groups=[...byTransport.values()];
+  await Promise.all(Array.from({length:Math.min(Math.max(1,Math.min(concurrent,8)),groups.length)},async()=>{for(;;){
+   signal?.throwIfAborted();const i=cursor++;if(i>=groups.length)return;const group=groups[i],bundle=assets.get(group[0]).bundle;
+   async function readGroup(loadMember){for(const id of group){signal?.throwIfAborted();loaded.set(id,await get(id,loadMember));}}
+   if(bundle&&withBundle&&decodeBundleMember&&group.some(id=>!cache.has(id)&&!flights.has(id)))await withBundle(bundle,read=>readGroup(a=>decodeBundleMember(a,read(a))));
+   else await readGroup(load);
+  }}));
   signal?.throwIfAborted();if(closed)fail('historic role loader disposed');
   const world=mergeVectorRolePrograms(wanted.map(r=>({address:r.address,roles:Object.fromEntries(HISTORIC_ROLES.map((role,i)=>[role,loaded.get(r.ids[i])]))})),{physicalNames});
   if(world.rows.byteLength<=planBytes){setLruEntry(plans,planKey,world);trimLruEntries(plans,null,planBytes,r=>r.rows.byteLength);}

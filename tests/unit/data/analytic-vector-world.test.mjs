@@ -309,3 +309,37 @@ test('historical precompiled programs resolve dated owner references separately 
  assert.throws(()=>resolver.resolve({territory:[{kind:'face',face:12,faces:[12]}]},from),/historic owner/);
  const invalid=structuredClone(table);invalid.histories[0][1][1].from='1924-06-30';assert.throws(()=>createHistoricRoleOwnerResolver(invalid,{sourceDigest,archiveSha256,from,to}),/historic owner/);
 });
+
+test('historic role transport keeps distant longitude blocks separate while preserving exact members',async()=>{
+ const {bundleHistoricRolePrograms}=await import('../../../scripts/lib/globe-analytic-vector-transport.mjs');
+ const {createHash}=await import('node:crypto'),{gzipSync}=await import('node:zlib'),sha=b=>createHash('sha256').update(b).digest('hex');
+ const first='1924-01-01',last='1924-12-31',assets={},files=new Map(),output=new Map();
+ const roots=[0,12,24].map((x,i)=>{const b=gzipSync(Buffer.from('different program '+i)),id=sha(b),url='assets/data/analytic-source/role-program-'+id+'.bin.gz';assets[id]={sha256:id,url,encoding:'gzip',decodedSha256:sha(Buffer.from('different program '+i)),decodedBytes:19,compressedBytes:b.length};files.set(url,b);const epoch=[[first,last,id]];return{address:{depth:-4,x,y:20},roles:{territory:epoch,land:epoch,water:epoch,lake:epoch}};});
+ const index=bundleHistoricRolePrograms({roots,assets},{read:p=>files.get(p),emit:(p,b)=>output.set(p,b),remove:()=>{}});
+ assert.equal(output.size,3);
+ for(const d of Object.values(index.assets))assert.deepEqual(output.get(d.bundle.url).subarray(d.bundleOffset,d.bundleOffset+d.compressedBytes),files.get(d.url));
+});
+
+test('historical loader starts independent transport bundles without waiting for every member of one bundle',async()=>{
+ const {encodeVectorRoleProgram}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {createHistoricRoleProgramLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const raw=encodeVectorRoleProgram(p),first='1924-01-01',last='1924-12-31',pins={sourceDigest:'a'.repeat(64),archiveSha256:'b'.repeat(64),physicalSha256:'c'.repeat(64)},assets={},roots=[],ids=['1','2','3','4'].map(c=>c.repeat(64));
+ const bundles=['d','e'].map(c=>({sha256:c.repeat(64),url:'assets/data/analytic-source/vector-bundle-'+c.repeat(64)+'.bin',encoding:'identity',compressedBytes:2*raw.byteLength,decodedBytes:2*raw.byteLength}));
+ ids.forEach((id,i)=>assets[id]={sha256:id,url:'assets/data/analytic-source/role-program-'+id+'.bin.gz',encoding:'gzip',decodedSha256:id,decodedBytes:raw.byteLength,compressedBytes:raw.byteLength,bundle:bundles[i>>1],bundleOffset:(i%2)*raw.byteLength});
+ for(let i=0;i<4;i++){const epoch=[[first,last,ids[i]]];roots.push({address:{depth:-4,x:45+i,y:22},roles:{territory:epoch,land:epoch,water:epoch,lake:epoch}});}
+ const calls=[],releases=[];const loader=createHistoricRoleProgramLoader({index:{schema:1,...pins,from:first,to:last,assets,roots},pins,concurrent:2,load:asset=>new Promise(resolve=>{calls.push(asset.bundle.sha256);releases.push(()=>resolve(raw));})});
+ const pending=loader.prepare(first,roots.map(r=>r.address),{physicalNames:{land:{},water:{10:{id:'water1'}},lake:{10:{id:'lake1'}}}});await new Promise(r=>setImmediate(r));const started=[...calls];for(let i=0;i<3;i++){releases.splice(0).forEach(r=>r());await new Promise(r=>setImmediate(r));}await pending;
+ assert.equal(new Set(started).size,2,'two independent transport requests begin concurrently');assert.equal(calls.length,4);
+});
+
+test('a historical group retains authenticated bundle bytes while other groups evict the LRU cache',async()=>{
+ const {createVectorBundleLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const a={sha256:'a',compressedBytes:4},b={sha256:'b',compressedBytes:4},calls=[];
+ const bundle=createVectorBundleLoader({cacheBytes:4,load:async spec=>{calls.push(spec.sha256);return new Uint8Array(spec===a?[1,2,3,4]:[5,6,7,8]).buffer;}});
+ await bundle.withBundle(a,async read=>{
+  assert.deepEqual([...new Uint8Array(read({bundle:a,bundleOffset:0,compressedBytes:2}))],[1,2]);
+  await bundle.read({bundle:b,bundleOffset:0,compressedBytes:4});
+  assert.deepEqual([...new Uint8Array(read({bundle:a,bundleOffset:2,compressedBytes:2}))],[3,4]);
+ });
+ assert.deepEqual(calls,['a','b']);
+});

@@ -6,11 +6,11 @@ const base='assets/data/analytic-source/';
 // Group existing gzip members by 128° × 16° geographic blocks. This is
 // transport only: each exact compressed member and original source remain
 // unchanged, including the case where coarse and fine share one member.
-export function bundleVectorCoarseChunks(chunks,coarseBytes,emit) {
+export function bundleVectorCoarseChunks(chunks,coarseBytes,emit,{blockCols=32,blockRows=4}={}) {
  const groups=new Map(),descriptors=new Map(),maxBytes=2*1024*1024;
  for(const row of chunks){
   const c=row.coarseAsset;if(!c)continue;
-  const k=Math.floor(row.y/4)+':'+Math.floor(row.x/32);
+  const k=Math.floor(row.y/blockRows)+':'+Math.floor(row.x/blockCols);
   if(!groups.has(k))groups.set(k,[]);
   groups.get(k).push(c);
  }
@@ -73,7 +73,7 @@ export async function stageVectorWorldTransport(build,emit){
 }
 
 // Each role program is already compressed and content-addressed. Group its
-// first geographic use with neighboring programs, never copy a member
+// first geographic use in 24° × 40° blocks, never copy a member
 // because a second date/root references it. Read members lazily so a large
 // all-era edition does not allocate another complete compressed archive.
 export function bundleHistoricRolePrograms(index,{read,emit,remove}){
@@ -83,7 +83,7 @@ export function bundleHistoricRolePrograms(index,{read,emit,remove}){
   seen.add(id);members.push({x:address.x,y:address.y,asset:spec,coarseAsset:spec});
  }
  if(seen.size!==Object.keys(assets).length)throw Error('Unreferenced historical role program');
- const packaged=bundleVectorCoarseChunks(members,{get:id=>read(assets[id].url)},emit),nextAssets={};
+ const packaged=bundleVectorCoarseChunks(members,{get:id=>read(assets[id].url)},emit,{blockCols:6,blockRows:10}),nextAssets={};
  for(const row of packaged){const spec=row.coarseAsset;nextAssets[spec.sha256]=spec;if(spec.bundle)remove(spec.url);}
  return {...index,assets:nextAssets};
 }

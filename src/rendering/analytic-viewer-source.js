@@ -105,7 +105,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
    const pins={sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,physicalSha256:spec.physical.manifestSha256,from:historicRoleSpec.range.from,to:historicRoleSpec.range.to};
    if(index.from!==pins.from||index.to!==pins.to||index.roots?.length!==4050)fail('incomplete historical role world');
    if(disposed)throw new DOMException('Source disposed','AbortError');
-   historicRoleLoader=createHistoricRoleProgramLoader({index,pins,load:a=>vectorPacks.get(a),cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.16),planBytes:Math.floor(cacheBudget.totalRenderBytes*.28),concurrent:cacheBudget.concurrentLoads});
+   historicRoleLoader=createHistoricRoleProgramLoader({index,pins,load:a=>vectorPacks.get(a),withBundle:vectorBundles.withBundle,decodeBundleMember:decodeVector,cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.16),planBytes:Math.floor(cacheBudget.totalRenderBytes*.28),concurrent:cacheBudget.concurrentLoads});
    return {loader:historicRoleLoader,ownerResolver:createHistoricRoleOwnerResolver(owners,pins)};
   });historicRolePromise=job;job.catch(()=>{if(historicRolePromise===job){historicRoleLoader?.clear();historicRoleLoader=null;historicRolePromise=null;}});}return historicRolePromise;
  }
