@@ -25,3 +25,20 @@ test('retained stroke cells reuse indexed quads and never rebuild for unchanged 
  }
  assert.equal(resident.geometryUploads,2);assert.equal(resident.geometryUploadBytes,72);resident.dispose();
 });
+
+test('inactive hydro role is not submitted and warm buffers are retained on zoom',async()=>{
+ const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+ let disposed=0;class Scene{constructor(){this.rows=[]}add(m){this.rows.push(m)}remove(m){this.rows=this.rows.filter(x=>x!==m)}}class Geometry{constructor(){this.attributes={}}setAttribute(k,v){this.attributes[k]=v}setIndex(v){this.index=v}dispose(){disposed++}}class Attribute{constructor(array,itemSize){Object.assign(this,{array,itemSize})}}class Buffer extends Attribute{}class Interleaved{constructor(data,itemSize,offset){Object.assign(this,{data,itemSize,offset})}}class Mat{dispose(){}}class Mesh{constructor(geometry,material){Object.assign(this,{geometry,material})}}
+ const THREE={Scene,ShaderMaterial:Mat,InstancedBufferGeometry:Geometry,InstancedInterleavedBuffer:Buffer,BufferAttribute:Attribute,InterleavedBufferAttribute:Interleaved,Mesh,CustomBlending:1,MaxEquation:2,OneFactor:3};
+ const cell=(key,role)=>({key,hydro:true,hydroRole:role,rows:Float32Array.from([1,0,0,.9999,.01,0,1,2,role]),bounds:[.9998,-.001,-.001,1.001,.011,.001]});
+ const source={cells:[cell('0:0:1',2),cell('0:0:2',3)]};
+ const uniforms={vectorLayers:{value:3}},owner=new Uint8Array(12),physical=new Uint8Array(12),plan=createVectorStrokeGpuPlan(THREE,source,uniforms);
+ assert(plan.setVisibility(owner,physical));const initial=plan.scene.rows.slice();
+ const c={camera:createGlobeCamera({center:[0,0],zoom:1.23},{width:390,height:844}),viewportWidth:390,viewportHeight:844};
+ const render=()=>plan.scene.rows.filter(m=>m.visible).forEach(m=>m.onBeforeRender());
+ plan.prepare(c,{warm:true});assert.equal(plan.submittedCells,2);assert.equal(plan.submittedSegments,2);render();assert.equal(plan.geometryUploads,2);
+ plan.prepare(c);assert.equal(plan.submittedCells,1);assert.equal(plan.submittedSegments,1);assert.deepEqual(initial.map(m=>m.visible),[true,false]);render();
+ uniforms.vectorLayers.value=4;plan.prepare(c);assert.equal(plan.submittedCells,2);assert.deepEqual(initial.map(m=>m.visible),[true,true]);render();
+ uniforms.vectorLayers.value=2;plan.prepare(c);assert.equal(plan.submittedCells,0);
+ assert.equal(plan.setVisibility(owner,physical),false);assert.deepEqual(plan.scene.rows,initial);assert.equal(plan.geometryUploads,2);assert.equal(plan.geometryUploadBytes,72);assert.equal(disposed,0);plan.dispose();
+});

@@ -32,6 +32,31 @@ export function createVectorOwnerHistoryCache(normalize){
  const worlds=new WeakMap();
  return (world,active)=>{let dates=worlds.get(world);if(!dates){dates=new WeakMap();worlds.set(world,dates);}let result=dates.get(active);if(!result){result=new Map(world.histories.map(([face,ids])=>[face,normalize(ids,active)]));dates.set(active,result);}return result;};
 }
+// Keep the two independent source workers busy without retaining an
+// unbounded queue of decoded root objects. At most one pair is prepared
+// ahead of ordered admission, and each worker has one request in flight.
+export async function runHistoricalVectorBatches({count,prepare,readTerritory,readPhysical,consume,check,lookahead=true}){
+ let stopped=false;
+ function start(index,previous){
+  check();const batch=prepare(index);
+  const lane=(read,prior)=>{
+   const job=Promise.resolve(prior).then(()=>{if(stopped)throw new DOMException('Historical vector stopped','AbortError');check();return read(batch);});
+   // A lookahead failure may arrive before the current pair completes.
+   // It is still awaited in order, without an unhandled rejection.
+   job.catch(()=>{});return job;
+  };
+  return {batch,territory:lane(readTerritory,previous?.territory),physical:lane(readPhysical,previous?.physical)};
+ }
+ try{
+  let current=count?start(0):null;
+  for(let index=0;index<count;index++){
+   const next=lookahead&&index+1<count?start(index+1,current):null;
+   const [territory,physical]=await Promise.all([current.territory,current.physical]);
+   check();await consume(current.batch,territory,physical);
+   current=next??(index+1<count?start(index+1):null);
+  }
+ }finally{stopped=true;}
+}
 export function createAnalyticViewerSource({meta,state,startupAssets=null,projectDomain,documentModel,runtimeAssetUrl,dataAssetUrl=runtimeAssetUrl,physicalResources,physicalServices,hydroModel,objectRefVisible,readGeneration=()=>projectDomain.getGeneration(),makeRpc,loadJson}){
  const spec=meta.globeAnalytic;if(spec?.schemaVersion!==1||!hex(spec.sourceDigest)||!hex(spec.manifestSha256)||spec.manifest?.sha256!==spec.manifestSha256||spec.nativeManifest?.sha256!==spec.sourceDigest||!spec.physical||spec.physical.manifestSha256!==spec.physical.manifest?.sha256)fail('missing hash-pinned source manifests');
  const receipt=mapProjectCatalogSpec(meta,'territorial');if(receipt.sha256!==spec.territorialCatalogSha256)fail('territorial catalog pin mismatch');
@@ -144,12 +169,16 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   // Keep each RPC batch bounded and grouped in latitude order, rather than
   // constructing every 4-degree region when the camera is already close.
   const demand=compactChunks?plan:missing;
-  for(let offset=0;offset<demand.length;offset+=8){
-   signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');
-   const group=demand.slice(offset,offset+8),addresses=compactChunks?group.filter(a=>!loaded.has(rootKey(a))):group;
-   if(addresses.length){const reusable=addresses.map(a=>historicPhysicalUniforms?.materialize(c.day,a)??{}),rolesByAddress=reusable.map(roles=>physicalRoles.filter(r=>!Object.hasOwn(roles,r)));
-   const [territorial,physical]=await Promise.all([territorySession.vectorRoots({addresses},{signal}),physicalSession.rpc.request('globe.physical-vector',{addresses,rolesByAddress,includePalette:false},{signal,timeoutMs:300000}).then(r=>r.result)]);
-   signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');
+  const checkHistorical=()=>{signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');};
+  await runHistoricalVectorBatches({count:Math.ceil(demand.length/8),check:checkHistorical,lookahead:!!compactChunks,
+   prepare:i=>{const offset=i*8,group=demand.slice(offset,offset+8),addresses=compactChunks?group.filter(a=>!loaded.has(rootKey(a))):group;
+    const reusable=addresses.map(a=>historicPhysicalUniforms?.materialize(c.day,a)??{}),rolesByAddress=reusable.map(roles=>physicalRoles.filter(r=>!Object.hasOwn(roles,r)));
+    return {offset,group,addresses,reusable,rolesByAddress};},
+   readTerritory:({addresses})=>addresses.length?territorySession.vectorRoots({addresses},{signal}):null,
+   readPhysical:({addresses,rolesByAddress})=>addresses.length?physicalSession.rpc.request('globe.physical-vector',{addresses,rolesByAddress,includePalette:false},{signal,timeoutMs:300000}).then(r=>r.result):null,
+   consume:({offset,group,addresses,reusable,rolesByAddress},territorial,physical)=>{
+   if(addresses.length){
+   checkHistorical();
    if(territorial.day!==c.day||physical.day!==c.day||territorial.sourceDigest!==c.sourceDigest||physical.sourceDigest!==c.sourceDigest||territorial.rows.length!==addresses.length||physical.rows.length!==addresses.length)fail('historical vector source mismatch');
    const histories=new Map(territorial.histories);
    for(let i=0;i<addresses.length;i++){
@@ -173,8 +202,8 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
     for(const address of group)loaded.delete(rootKey(address));
    }
    onProgress?.(compactChunks?Math.min(offset+8,plan.length):loaded.size,plan.length);
-  }
-  signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');
+  }});
+  checkHistorical();
   const set=new Set(ids);let merged,histories;
   if(compactChunks){const {histories:ownerRows,...world}=mergeVectorWorldChunks(compactChunks);merged=world;histories=new Map(ownerRows);compactChunks.length=0;}
   else{

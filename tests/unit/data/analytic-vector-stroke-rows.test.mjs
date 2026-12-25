@@ -114,3 +114,19 @@ test('coincident same-role GPU strokes are submitted once without changing sourc
  const selected=filterVectorStrokeCells(src,owner,physical,roles,1<<5,cache);
  assert.equal(selected.segments,3,'coincident stroke with a different channel is still rendered');
 });
+
+test('hydro lanes retain independent exact role 2 and 3 rows and bounds',()=>{
+ const w=world({0:[4050,-1,4052,4054],1:[4051,-1,4053,4055]},[[0,5,0,0],[0,7,0,0],[0,1,0,0],[0,2,0,0],[0,3,0,0],[0,4,0,0]]);
+ const before=w.rows.slice(),result=buildVectorStrokeGpuCells(w,{toleranceRoot:0,maxSpanRoot:.25});
+ assert.deepEqual(result.counts,[1,0,1,1]);assert.equal(result.segments,12);assert.equal(result.bytes,432);
+ assert.deepEqual(result.cells.map(c=>c.key),['0:0:0','0:0:1','0:0:2']);
+ assert.deepEqual(result.cells.map(c=>[!!c.hydro,c.hydroRole??0]),[[false,0],[true,2],[true,3]]);
+ const rows=result.cells.map(c=>Array.from({length:4},(_,i)=>[...c.rows.slice(i*9,i*9+9)]));
+ for(let i=0;i<4;i++){
+  assert.deepEqual(rows[0][i].slice(0,6),rows[1][i].slice(0,6));
+  assert.deepEqual(rows[0][i].slice(0,6),rows[2][i].slice(0,6));
+  assert.deepEqual(rows.map(a=>a[i].slice(6)),[[5,7,0],[1,2,2],[3,4,3]]);
+ }
+ assert.deepEqual(result.cells[0].bounds,result.cells[1].bounds);assert.deepEqual(result.cells[1].bounds,result.cells[2].bounds);
+ assert.deepEqual(w.rows,before);
+});

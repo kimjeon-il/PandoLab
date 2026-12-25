@@ -80,3 +80,26 @@ test('render source catalog omits document-only identity and property data but p
 });
 
 test('resident vector plan reuses normalized owner history for the same admitted date',()=>{let calls=0;const cache=createVectorOwnerHistoryCache((ids,active)=>{calls++;return ids.map(id=>active.prefix+id)}),a={histories:[[1,['A']]]},b={histories:[[2,['B']]]},day={prefix:'old:'},next={prefix:'new:'};const first=cache(a,day);cache(b,day);assert.strictEqual(cache(a,day),first);assert.equal(calls,2);assert.deepEqual([...cache(a,next)],[[1,['new:A']]]);assert.equal(calls,3);});
+
+test('historical vector workers advance independently with bounded one-batch lead and ordered admission',async()=>{
+ const {runHistoricalVectorBatches}=await import('../../../src/rendering/analytic-viewer-source.js');
+ assert.equal(typeof runHistoricalVectorBatches,'function');
+ const started=[[],[]],pending=[new Map(),new Map()],accepted=[];
+ const lane=n=>batch=>new Promise(resolve=>{started[n].push(batch);pending[n].set(batch,resolve);});
+ const tick=()=>new Promise(resolve=>setImmediate(resolve));
+ const work=runHistoricalVectorBatches({count:3,prepare:i=>i,readTerritory:lane(0),readPhysical:lane(1),consume:(batch,a,b)=>accepted.push([batch,a,b]),check:()=>{}});
+ await tick();assert.deepEqual(started,[[0],[0]]);
+ pending[0].get(0)('T0');await tick();assert.deepEqual(started,[[0,1],[0]]);assert.deepEqual(accepted,[]);
+ pending[0].get(1)('T1');await tick();assert.deepEqual(started,[[0,1],[0]],'fast lane cannot get two batches ahead');
+ pending[1].get(0)('P0');await tick();assert.deepEqual(accepted,[[0,'T0','P0']]);assert.deepEqual(started,[[0,1,2],[0,1]]);
+ pending[1].get(1)('P1');await tick();assert.deepEqual(accepted,[[0,'T0','P0'],[1,'T1','P1']]);assert.deepEqual(started,[[0,1,2],[0,1,2]]);
+ pending[0].get(2)('T2');pending[1].get(2)('P2');await work;assert.deepEqual(accepted,[[0,'T0','P0'],[1,'T1','P1'],[2,'T2','P2']]);
+});
+
+test('historical vector lookahead cannot admit superseded groups',async()=>{
+ const {runHistoricalVectorBatches}=await import('../../../src/rendering/analytic-viewer-source.js');assert.equal(typeof runHistoricalVectorBatches,'function');
+ const ctl=new AbortController(),pending=[new Map(),new Map()],started=[[],[]],accepted=[];
+ const lane=n=>batch=>new Promise(resolve=>{started[n].push(batch);pending[n].set(batch,resolve);});
+ const work=runHistoricalVectorBatches({count:3,prepare:i=>i,readTerritory:lane(0),readPhysical:lane(1),consume:i=>accepted.push(i),check:()=>ctl.signal.throwIfAborted()});
+ const tick=()=>new Promise(resolve=>setImmediate(resolve));await tick();ctl.abort();pending[0].get(0)('T0');pending[1].get(0)('P0');await assert.rejects(work,{name:'AbortError'});await tick();assert.deepEqual(started,[[0],[0]]);assert.deepEqual(accepted,[]);
+});

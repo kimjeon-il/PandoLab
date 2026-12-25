@@ -2363,8 +2363,12 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
       const vectorRows=workerRows.filter(row=>row.operation.endsWith('-vector')),paired=new Map();
       for(const row of vectorRows){const key=JSON.stringify(row.addresses),pair=paired.get(key)??[];pair.push(row);paired.set(key,pair);}
       const batchRanges=[...paired.values()].map(pair=>[Math.min(...pair.map(r=>r.start)),Math.max(...pair.map(r=>r.finish))]);
-      const rpcBatchWallMs=Math.round(batchRanges.reduce((n,[a,b])=>n+b-a,0));
-      const profile={byOperation,rpcBatchWallMs,batches:paired.size,transferRows:transfers.slice(transferStart)};
+      // Bounded lane lookahead allows batches to overlap. Report union
+      // wall time rather than counting overlapping paired ranges twice.
+      const sorted=batchRanges.slice().sort((a,b)=>a[0]-b[0]);let end=-Infinity,union=0;
+      for(const [a,b] of sorted){union+=Math.max(0,b-Math.max(a,end));end=Math.max(end,b);}
+      const rpcBatchWallMs=Math.round(union),rpcPairedDurationMs=Math.round(batchRanges.reduce((n,[a,b])=>n+b-a,0));
+      const profile={byOperation,rpcBatchWallMs,rpcPairedDurationMs,batches:paired.size,transferRows:transfers.slice(transferStart)};
       record.profile=profile;
       console.log('[1924 RPC profile]',JSON.stringify(profile));
       results.push(record);
