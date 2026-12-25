@@ -9,5 +9,10 @@ test('retained stroke cells reuse indexed quads and never rebuild for unchanged 
  assert(plan.setVisibility(owner,physical));const first=plan.scene.rows[0].geometry;
  assert.equal(first.attributes.position.array.length/3,4);assert.deepEqual([...first.index.array],[0,1,2,2,1,3]);assert.equal(first.instanceCount,1);
  assert.equal(plan.setVisibility(owner,physical),false);assert.equal(plan.scene.rows[0].geometry,first);assert.equal(disposed,0);
+ // The lake visibility palette can change with zoom without changing any
+ // political/shoreline stroke. It must not discard their GPU allocations.
+ const zoomPhysical=physical.slice();zoomPhysical[4]=9;
+ assert.equal(plan.setVisibility(owner,zoomPhysical),false);
+ assert.equal(plan.scene.rows[0].geometry,first);assert.equal(disposed,0);
  const next=owner.slice();next[8]=1;assert(plan.setVisibility(next,physical));assert.equal(plan.scene.rows.length,0);assert.equal(disposed,1);plan.dispose();
 });

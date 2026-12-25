@@ -159,7 +159,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
    for(const plan of entry.strokePlans)plan.setVisibility(entry.paint.metaTex.image.data,entry.paint.physicalTex.image.data,entry.paint.rolesTex.image.data,entry.paint.strokeEnabledRoles??0);
    entry.bytes=entry.structuralBytes+paintBytes(entry.paint)+strokeBytes(entry);
    markVector(a.rows,entry,vectorSource===a.rows);trimLruEntries(vectorCache,new Set([vectorSource]),Math.max(vectorCacheBytes,entry.bytes),v=>v.bytes,discardVector);
-   await prepareStrokeGpu(entry.strokePlan,directWarmScene);if(vectorCache.get(a.rows)!==entry)return;entry.strokeWarmed=true;strokeReady++;onStrokeReady();
+   for(const plan of entry.strokePlans){await prepareStrokeGpu(plan,directWarmScene);if(vectorCache.get(a.rows)!==entry)return;}entry.strokeWarmed=true;strokeReady++;onStrokeReady();
   }).catch(()=>{if(entry.strokeWorkerKey)residency?.remove(entry.strokeWorkerKey);entry.strokeWorkerKey=null;if(vectorCache.get(a.rows)!==entry)return;entry.strokeBuild=null;for(const plan of strokePlans(entry))plan.dispose();entry.strokePlans=[];entry.strokePlan=null;entry.strokeWarmed=false;entry.bytes=entry.structuralBytes+paintBytes(entry.paint);markVector(a.rows,entry,vectorSource===a.rows);entry.strokeFailed=true;strokeFailures++;});
  }
  function bindVector(a,c){

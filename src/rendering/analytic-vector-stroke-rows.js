@@ -179,7 +179,7 @@ export function buildVectorStrokeGpuCells(world,options={}){
 // Resolve only semantic visibility and channel when ownership/physical paint
 // actually changes. The source endpoints stay cached; camera movement never
 // runs this routine. Width/alpha remain GPU uniforms.
-export function filterVectorStrokeCells(source,owner,physical,roles=null,enabledRoles=0){
+export function filterVectorStrokeCells(source,owner,physical,roles=null,enabledRoles=0,cache=null){
  if(!(owner instanceof Uint8Array)||!(physical instanceof Uint8Array))throw Error('Missing stroke style identities');
  function channel(a,b,role){
   if(a===b||a<0||b<0)return -1;
@@ -196,13 +196,38 @@ export function filterVectorStrokeCells(source,owner,physical,roles=null,enabled
   return physical[l]===physical[r]&&physical[l+1]===physical[r+1]?-1:role;
  }
  const cells=[];let bytes=0;
+ function changed(a,b,slots){
+  if(a===b)return false;
+  if(!a||!b)return true;
+  for(const slot of slots){const i=slot*4;for(let j=0;j<4;j++)if(a[i+j]!==b[i+j])return true;}
+  return false;
+ }
  for(const cell of source.cells){
-  const input=cell.rows,roles=new Int8Array(input.length/9);let count=0;
-  for(let i=0,j=0;i<input.length;i+=9,j++){roles[j]=channel(input[i+6],input[i+7],input[i+8]);if(roles[j]>=0)count++;}
-  if(!count)continue;
-  const rows=new Float32Array(count*9);let at=0;
-  for(let i=0,j=0;i<input.length;i+=9,j++)if(roles[j]>=0){for(let k=0;k<6;k++)rows[at+k]=input[i+k];rows[at+6]=roles[j];at+=9;}
-  cells.push({key:cell.key,rows,bounds:cell.bounds});bytes+=rows.byteLength;
+  const input=cell.rows,prior=cache?.get(cell.key);
+  let political=prior?.political,hydro=prior?.hydro;
+  if(cache&&!prior){
+   const p=new Set(),h=new Set();
+   for(let i=0;i<input.length;i+=9){const role=input[i+8],slots=role===0?p:role>=2?h:null;if(slots){slots.add(input[i+6]);slots.add(input[i+7]);}}
+   political=Uint32Array.from(p);hydro=Uint32Array.from(h);
+  }
+  if(prior&&(!political.length||(prior.enabledRoles===enabledRoles&&!changed(prior.owner,owner,political)&&!changed(prior.roles,roles,political)))&&(!hydro.length||!changed(prior.physical,physical,hydro))){
+   prior.owner=owner;prior.physical=physical;prior.roles=roles;prior.enabledRoles=enabledRoles;
+   if(prior.visible){cells.push(prior.visible);bytes+=prior.visible.rows.byteLength;}
+   continue;
+  }
+  const channels=new Int8Array(input.length/9);let count=0;
+  for(let i=0,j=0;i<input.length;i+=9,j++){channels[j]=channel(input[i+6],input[i+7],input[i+8]);if(channels[j]>=0)count++;}
+  let visible=null;
+  if(count){
+   if(prior?.visible&&channels.length===prior.channels.length&&channels.every((v,i)=>v===prior.channels[i]))visible=prior.visible;
+   else{
+    const rows=new Float32Array(count*9);let at=0;
+    for(let i=0,j=0;i<input.length;i+=9,j++)if(channels[j]>=0){for(let k=0;k<6;k++)rows[at+k]=input[i+k];rows[at+6]=channels[j];at+=9;}
+    visible={key:cell.key,rows,bounds:cell.bounds};
+   }
+   cells.push(visible);bytes+=visible.rows.byteLength;
+  }
+  cache?.set(cell.key,{political,hydro,owner,physical,roles,enabledRoles,channels,visible});
  }
  return {cells,bytes,segments:bytes/36};
 }

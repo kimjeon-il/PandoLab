@@ -63,23 +63,31 @@ export function createVectorStrokeGpuPlan(THREE,source,uniforms){
  const scene=new THREE.Scene(),material=new THREE.ShaderMaterial({uniforms,vertexShader:VECTOR_STROKE_VERTEX,fragmentShader:VECTOR_STROKE_FRAGMENT,
   depthTest:false,depthWrite:false,toneMapped:false,transparent:true,blending:THREE.CustomBlending,blendEquation:THREE.MaxEquation,blendSrc:THREE.OneFactor,blendDst:THREE.OneFactor,blendEquationAlpha:THREE.MaxEquation,blendSrcAlpha:THREE.OneFactor,blendDstAlpha:THREE.OneFactor});
  let cells=[],disposed=false,priorOwner=null,priorPhysical=null,priorRoles=null,priorEnabled=-1,activeBytes=0,activeBuffers=new Set();
+ const filterCache=new Map();
  const rawBuffers=new Set(source.cells.map(c=>c.rows.buffer));
  const quadPosition=new THREE.BufferAttribute(Float32Array.of(0,-1,0,1,-1,0,0,1,0,1,1,0),3),quadIndex=new THREE.BufferAttribute(Uint16Array.of(0,1,2,2,1,3),1);
  function clear(){for(const cell of cells){scene.remove(cell.mesh);cell.geometry.dispose();}cells=[];}
  function setVisibility(owner,physical,roles=null,enabled=0){
   if(priorOwner===owner&&priorPhysical===physical&&priorRoles===roles&&priorEnabled===enabled)return false;
-  const visible=filterVectorStrokeCells(source,owner,physical,roles,enabled);clear();priorOwner=owner;priorPhysical=physical;priorRoles=roles;priorEnabled=enabled;activeBytes=visible.bytes;activeBuffers=new Set(visible.cells.map(c=>c.rows.buffer));
+  const visible=filterVectorStrokeCells(source,owner,physical,roles,enabled,filterCache);
+  const old=new Map(cells.map(c=>[c.key,c]));let changed=false;cells=[];
+  priorOwner=owner;priorPhysical=physical;priorRoles=roles;priorEnabled=enabled;activeBytes=visible.bytes;activeBuffers=new Set(visible.cells.map(c=>c.rows.buffer));
   for(const cell of visible.cells){
+   const cached=old.get(cell.key);old.delete(cell.key);
+   if(cached?.rows===cell.rows){cells.push(cached);continue;}
+   if(cached){scene.remove(cached.mesh);cached.geometry.dispose();}
+   changed=true;
    const geometry=new THREE.InstancedBufferGeometry(),buffer=new THREE.InstancedInterleavedBuffer(cell.rows,9,1);
    geometry.setAttribute('position',quadPosition);geometry.setIndex(quadIndex);
    geometry.setAttribute('startPoint',new THREE.InterleavedBufferAttribute(buffer,3,0));geometry.setAttribute('endPoint',new THREE.InterleavedBufferAttribute(buffer,3,3));geometry.setAttribute('sourcePair',new THREE.InterleavedBufferAttribute(buffer,3,6));geometry.instanceCount=cell.rows.length/9;
-   const mesh=new THREE.Mesh(geometry,material);mesh.frustumCulled=false;scene.add(mesh);cells.push({mesh,geometry,bounds:cell.bounds});
+   const mesh=new THREE.Mesh(geometry,material);mesh.frustumCulled=false;scene.add(mesh);cells.push({key:cell.key,rows:cell.rows,mesh,geometry,bounds:cell.bounds});
   }
-  return true;
+  for(const cached of old.values()){scene.remove(cached.mesh);cached.geometry.dispose();changed=true;}
+  return changed;
  }
- return {scene,alive:()=>!disposed,setVisibility,get bytes(){return activeBytes;},get buffers(){return new Set([...rawBuffers,...activeBuffers]);},toleranceRoot:source.toleranceRoot,maxSpanRoot:source.maxSpanRoot,
+ return {scene,alive:()=>!disposed,setVisibility,get bytes(){return activeBytes;},get buffers(){return new Set([...rawBuffers,...activeBuffers,...[...filterCache.values()].flatMap(c=>[c.political.buffer,c.hydro.buffer,c.channels.buffer])]);},toleranceRoot:source.toleranceRoot,maxSpanRoot:source.maxSpanRoot,
   prepare(c,{padding=8,horizonPadding=1e-5}={}){const visible=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,padding,{horizonPadding});for(const cell of cells)cell.mesh.visible=visible(cell.bounds);},
-  dispose(){if(disposed)return;disposed=true;clear();material.dispose();activeBuffers.clear();}
+  dispose(){if(disposed)return;disposed=true;clear();material.dispose();activeBuffers.clear();filterCache.clear();}
  };
 
 }
