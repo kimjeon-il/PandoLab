@@ -54,8 +54,8 @@ test('already warmed direct shaders admit a newly built precision plan while a p
  class V{set(...v){this.v=v}}class Geo{setAttribute(){}setIndex(){}dispose(){}}class Mat{constructor(v){Object.assign(this,v)}dispose(){}}class Mesh{constructor(geometry,material){Object.assign(this,{geometry,material})}}class Texture{constructor(data,width,height){this.image={data,width,height}}dispose(){}}class Scene{constructor(){this.rows=[]}add(v){this.rows.push(v)}remove(v){this.rows=this.rows.filter(x=>x!==v)}}class Target{constructor(width,height){Object.assign(this,{width,height,texture:{}})}dispose(){}}
  const THREE={Vector2:V,Vector3:V,Vector4:V,Color:V,BufferGeometry:Geo,InstancedBufferGeometry:Geo,InstancedInterleavedBuffer:class{},InterleavedBufferAttribute:class{},BufferAttribute:class{},ShaderMaterial:Mat,Mesh,Scene,WebGLRenderTarget:Target,DataTexture:Texture,RGBAFormat:1,UnsignedByteType:2,FloatType:4,NearestFilter:3,NoColorSpace:'none',SRGBColorSpace:'srgb'};
  const worker=globalThis.Worker,work=[];globalThis.Worker=class{};
- let warmCalls=0,releaseWarm,ready=0;const renderer={getClearColor:()=>0,getClearAlpha:()=>0,getRenderTarget:()=>null,setRenderTarget(){},setClearColor(){},clear(){},render(scene){scene.rows.filter(m=>m.visible).forEach(m=>m.onBeforeRender?.());}};
- const s=createThreeAnalyticWorldAtlasSurface(THREE,{scene:new Scene(),renderer,maxTextureSize:2048,vectorCacheBytes:64*1024*1024,onStrokeReady:()=>ready++,requestStrokeCells:(atlas,options)=>({promise:new Promise(resolve=>work.push({resolve,options})),cancel(){}}),prepareStrokeGpu:async()=>{if(++warmCalls===1)return true;return new Promise(resolve=>releaseWarm=resolve);}});
+ let warmCalls=0,releaseWarm,ready=0,cancelled=0;const renderer={getClearColor:()=>0,getClearAlpha:()=>0,getRenderTarget:()=>null,setRenderTarget(){},setClearColor(){},clear(){},render(scene){scene.rows.filter(m=>m.visible).forEach(m=>m.onBeforeRender?.());}};
+ const s=createThreeAnalyticWorldAtlasSurface(THREE,{scene:new Scene(),renderer,maxTextureSize:2048,vectorCacheBytes:64*1024*1024,onStrokeReady:()=>ready++,strokePreflightMs:10,requestStrokeCells:(atlas,options)=>{let reject;return{promise:new Promise((resolve,r)=>{reject=r;work.push({resolve,options})}),cancel(){cancelled++;reject(new Error('cancelled'));}};},prepareStrokeGpu:async()=>{if(++warmCalls===1)return true;return new Promise(resolve=>releaseWarm=resolve);}});
  const ctx=(zoom,moving=false)=>({camera:createGlobeCamera({center:[0,0],zoom},{width:390,height:844}),width:1170,height:2532,viewportWidth:390,viewportHeight:844,dpr:3,moving,style:{backgroundRGBA:[255,255,255,255],borders:true,water:new Map([['W',{visible:true,builtin:false}]]),strokeStyles:{country:{rgba:[0,0,0,255],alpha:1,width:.72},'hydro-boundary':{rgba:[0,0,0,255],alpha:1,width:.72}}}});
  const atlas=()=>({rootCount:4050,rootCols:90,rootRows:45,rows:new Float32Array(4051*4).fill(-1),territory:[{}],physical:[{land:false,waters:[]},{land:false,waters:['W']}]});
  const g=a=>({atlas:a,palette:new Uint8Array(24),ownerMeta:{meta:new Uint8Array(4),roles:new Uint8Array(4)}});
@@ -64,6 +64,18 @@ test('already warmed direct shaders admit a newly built precision plan while a p
  try{s.present(g(atlas()),far);assert.equal(s.renderStrokes(renderer,far,{}),false,'first plan must not bypass actual GPU shader readiness');resolveWorker();await tick();assert.equal(warmCalls,1);assert.equal(ready,1);assert(s.renderStrokes(renderer,far,{}));
   const local=atlas();s.present(g(local),near);assert.equal(s.renderStrokes(renderer,near,{}),false,'unbuilt precise source cannot render as direct stroke');resolveWorker();await tick();assert.equal(warmCalls,2);
   assert(s.renderStrokes(renderer,near,{}),'new exact stroke geometry uses already warmed identical shaders without waiting for idle');assert(s.stats().strokeUsed);assert(s.stats().strokeSegments>0);assert.equal(ready,2,'ready exact source requests a held-pose update');assert(s.stats().strokeBufferUploads>0);
-  releaseWarm(false);await tick();s.reset();s.present(g(atlas()),far);resolveWorker();await tick();assert.equal(s.renderStrokes(renderer,far,{}),false,'context reset clears prior shader readiness');releaseWarm(false);
+  releaseWarm(false);await tick();
+  // A preflight does not publish new paint or geometry while the old
+  // accepted atlas is being displayed; its completed CPU rows are consumed
+  // in the first exact local draw, without starting a second worker.
+  const oldTable=s.mesh.material.uniforms.vectorTable.value,preflightAtlas=atlas(),preflightContext=ctx(3.6,true);
+  const pending=s.preflightVectorStrokes(g(preflightAtlas),preflightContext,{});assert.equal(work.length,1);assert.strictEqual(s.mesh.material.uniforms.vectorTable.value,oldTable);
+  resolveWorker();await pending;s.present(g(preflightAtlas),preflightContext);assert(s.renderStrokes(renderer,preflightContext,{}));assert.equal(work.length,0);assert(s.stats().strokeUsed);assert(s.stats().strokeSegments>0);await tick();releaseWarm(false);await tick();
+  // Timeout permits normal exact fallback, but adopts the very same
+  // Worker job; finishing it immediately enables direct stroke rendering.
+  const slowAtlas=atlas(),slow=ctx(3.8,true);await s.preflightVectorStrokes(g(slowAtlas),slow,{});assert.equal(work.length,1);
+  s.present(g(slowAtlas),slow);assert.equal(work.length,1);assert.equal(s.renderStrokes(renderer,slow,{}),false);resolveWorker();await tick();assert(s.renderStrokes(renderer,slow,{}));await tick();releaseWarm(false);await tick();
+  const controller=new AbortController(),abandoned=s.preflightVectorStrokes(g(atlas()),slow,{signal:controller.signal});assert.equal(work.length,1);controller.abort();await abandoned;work.shift();assert.equal(cancelled,1,'obsolete preflight cancels immutable worker once without publishing');
+  s.reset();s.present(g(atlas()),far);resolveWorker();await tick();assert.equal(s.renderStrokes(renderer,far,{}),false,'context reset clears prior shader readiness');releaseWarm(false);
  }finally{s.dispose();if(worker===undefined)delete globalThis.Worker;else globalThis.Worker=worker;}
 });
