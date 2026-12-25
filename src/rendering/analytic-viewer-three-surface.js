@@ -17,21 +17,30 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  copyScene=new THREE.Scene(),viewport={value:new THREE.Vector2()},raster=createThreeAnalyticRasterSurface(THREE,{scene});
  const gpuFrameBudget=createGpuBudget({totalRenderBytes:cacheBudget.totalRenderBytes});
  const gpuPreparation=createGpuPreparation(THREE,{renderer,camera,gpuFrameBudget});
- let pixelRatio=1,accepted=null,scratch=null,closed=false,sequence=0,worldAtlas=null,flight=null,preparedContext=null,completedCamera=null;
+ let pixelRatio=1,accepted=null,scratch=null,closed=false,sequence=0,worldAtlas=null,flight=null,preparedContext=null,completedCamera=null,lastSubmittedContext=null;
  const cadence={submitted:0,completed:0,busyDeferrals:0,timedFlights:0,totalFlightMs:0,maxFlightMs:0,errorChecks:0,errorCheckMs:0,maxErrorCheckMs:0,labelPreparations:0,duplicateLabelPreparationsAvoided:0};
  const syncGl=renderer.getContext?.();
  const canFence=typeof syncGl?.fenceSync==='function'&&typeof syncGl?.clientWaitSync==='function'&&typeof syncGl?.deleteSync==='function';
  function clearFlight(){if(flight){syncGl.deleteSync(flight.sync);flight=null;}}
  function canBeginFrame(){if(!flight||!canFence)return true;if(syncGl.isContextLost?.()){clearFlight();return false;}const elapsed=Math.max(0,performance.now()-flight.started),result=syncGl.clientWaitSync(flight.sync,0,0);if(result===syncGl.TIMEOUT_EXPIRED){cadence.busyDeferrals++;flight.waited=true;return false;}if(result===syncGl.WAIT_FAILED){clearFlight();throw Error('Analytic GPU frame synchronization failed');}cadence.completed++;if(flight.waited||elapsed<=100){cadence.timedFlights++;cadence.totalFlightMs+=elapsed;cadence.maxFlightMs=Math.max(cadence.maxFlightMs,elapsed);gpuFrameBudget.noteFrame?.({frameId:flight.sequence,durationMs:elapsed,painted:true,moving:flight.moving});}const {deferredValidation,camera:finishedCamera}=flight;clearFlight();if(deferredValidation)check();completedCamera=finishedCamera;return true;}
+ function canCaptureRecoveryFrame(){
+  if(!flight||!canFence)return true;if(syncGl.isContextLost?.())return false;
+  const status=syncGl.clientWaitSync(flight.sync,0,0);return status===syncGl.ALREADY_SIGNALED||status===syncGl.CONDITION_SATISFIED;
+ }
  function noteFlight(c,started=performance.now(),deferredValidation=false){if(!canFence){completedCamera=c.camera.view;return;}clearFlight();const sync=syncGl.fenceSync(syncGl.SYNC_GPU_COMMANDS_COMPLETE,0);if(!sync)throw Error('Analytic GPU frame synchronization unavailable');flight={sync,started,sequence,moving:!!c.moving,waited:false,deferredValidation,camera:c.camera.view};cadence.submitted++;syncGl.flush?.();}
  // Compile and upload new persistent stroke geometry before its first
  // actual gesture. The 1x1 buffer is never displayed: it only warms GPU
  // programs and buffers while the independently rendered initial map is
  // already available. Poll a fence without synchronously stalling traffic.
- async function prepareStrokeGpu(plan){
-  if(closed||!plan.alive())return;
-  if(typeof renderer.compileAsync==='function')await renderer.compileAsync(plan.scene,camera);else renderer.compile?.(plan.scene,camera);
-  if(closed||!plan.alive())return;
+ async function prepareStrokeGpu(plan,directWarmScene){
+  async function waitIdle(){
+   while(!closed&&plan.alive()&&(!lastSubmittedContext||lastSubmittedContext.moving||!canCaptureRecoveryFrame()))await new Promise(resolve=>setTimeout(resolve,40));
+   return !closed&&plan.alive();
+  }
+  if(!await waitIdle())return;
+  if(typeof renderer.compileAsync==='function'){await renderer.compileAsync(plan.scene,camera);if(directWarmScene)await renderer.compileAsync(directWarmScene,camera);}else{renderer.compile?.(plan.scene,camera);if(directWarmScene)renderer.compile?.(directWarmScene,camera);}
+  if(!await waitIdle())return;
+  plan.prepare(lastSubmittedContext,{padding:96,horizonPadding:.02});
   const target=new THREE.WebGLRenderTarget(1,1,{depthBuffer:false,stencilBuffer:false});
   const prior=renderer.getRenderTarget(),color=renderer.getClearColor(new THREE.Color()),alpha=renderer.getClearAlpha();let sync=null;
   try{
@@ -77,7 +86,7 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  function preserve(){if(!accepted)return false;try{drawCopy(accepted);return true;}catch(error){onRestoreNeeded(error);return false;}}
  function submit(next){if(closed)throw Error('Analytic surface disposed');
  const c=next.context,d=dimensions(c),limit=renderer.capabilities.maxTextureSize,area=d.width*d.height;
- if(d.width>limit||d.height>limit||area*(12+2*targetBytes)>cacheBudget.totalRenderBytes)throw Error('Analytic target exceeds GPU admission');
+ lastSubmittedContext=c;if(d.width>limit||d.height>limit||area*(12+2*targetBytes)>cacheBudget.totalRenderBytes)throw Error('Analytic target exceeds GPU admission');
  // Account for different old/new dimensions, not only today's frame.
  const projected=area*(12+targetBytes)+bytes(accepted?.target)+(next.rgba?.byteLength??0);
  if(projected>cacheBudget.totalRenderBytes)throw Error('Analytic target coexistence exceeds budget');
@@ -112,6 +121,6 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  Object.defineProperty(canvas,'__pandoDrawCamera',{configurable:true,get:()=>accepted?.camera.view??null});
  Object.defineProperty(canvas,'__pandoCompletedCamera',{configurable:true,get:()=>completedCamera});
  setPalette(palette);
- return Object.freeze({renderer,labels,prepareLabels,submit,preserve,setPalette,supportsAtlas,canBeginFrame,abandonFrameFence(){flight=null;preparedContext=null;completedCamera=null;},restore(){preparedContext=null;completedCamera=null;clearFlight();worldAtlas?.reset();accepted?.target.dispose();scratch?.dispose();accepted=null;scratch=null;gpuPreparation.restore();labels.restoreTextures();updateCharge();},stats:()=>({analyticRaster:true,legacyCountryMeshes:0,gpuAtlas:worldAtlas?.stats(),colorTargetBytes:bytes(accepted?.target)+bytes(scratch),gpuPreparation:gpuPreparation.stats(),gpuCadence:{...cadence,pending:!!flight}}),
+ return Object.freeze({renderer,labels,prepareLabels,submit,preserve,setPalette,supportsAtlas,canBeginFrame,canCaptureRecoveryFrame,abandonFrameFence(){flight=null;preparedContext=null;completedCamera=null;},restore(){preparedContext=null;completedCamera=null;lastSubmittedContext=null;clearFlight();worldAtlas?.reset();accepted?.target.dispose();scratch?.dispose();accepted=null;scratch=null;gpuPreparation.restore();labels.restoreTextures();updateCharge();},stats:()=>({analyticRaster:true,legacyCountryMeshes:0,gpuAtlas:worldAtlas?.stats(),colorTargetBytes:bytes(accepted?.target)+bytes(scratch),gpuPreparation:gpuPreparation.stats(),gpuCadence:{...cadence,pending:!!flight}}),
  dispose(){if(closed)return;closed=true;clearFlight();labels.dispose();raster.dispose();worldAtlas?.dispose();gpuPreparation.dispose();scratch?.dispose();accepted?.target.dispose();accepted=null;scratch=null;residency?.remove(key);copyScene.remove(image);geo.dispose();copy.dispose();delete canvas.__pandoDrawCamera;delete canvas.__pandoCompletedCamera;renderer.dispose();}});
 }

@@ -159,3 +159,31 @@ export function buildVectorStrokeGpuCells(world,{toleranceRoot=.0025,maxSpanRoot
  const cells=[];for(const [key,g] of groups){const rows=new Float32Array(g.size);let at=0;for(const part of g.chunks){rows.set(part,at);at+=part.length;}cells.push({key,rows,bounds:g.bounds});}
  return {cells,counts,bytes:total,segments:total/36,toleranceRoot,maxSpanRoot};
 }
+// Resolve only semantic visibility and channel when ownership/physical paint
+// actually changes. The source endpoints stay cached; camera movement never
+// runs this routine. Width/alpha remain GPU uniforms.
+export function filterVectorStrokeCells(source,owner,physical){
+ if(!(owner instanceof Uint8Array)||!(physical instanceof Uint8Array))throw Error('Missing stroke style identities');
+ function channel(a,b,role){
+  if(a===b||a<0||b<0)return -1;
+  const l=a*4,r=b*4;
+  if(role===0){
+   if(l+3>=owner.length||r+3>=owner.length)throw Error('Stroke owner slot outside palette');
+   if(owner[l]===owner[r]&&owner[l+1]===owner[r+1])return -1;
+   return (owner[l+2]!==0||owner[l+3]!==0)&&owner[l+2]===owner[r+2]&&owner[l+3]===owner[r+3]?1:0;
+  }
+  if(role===1)return (a>0)===(b>0)?-1:0;
+  if(l+1>=physical.length||r+1>=physical.length)throw Error('Stroke physical slot outside palette');
+  return physical[l]===physical[r]&&physical[l+1]===physical[r+1]?-1:role;
+ }
+ const cells=[];let bytes=0;
+ for(const cell of source.cells){
+  const input=cell.rows,roles=new Int8Array(input.length/9);let count=0;
+  for(let i=0,j=0;i<input.length;i+=9,j++){roles[j]=channel(input[i+6],input[i+7],input[i+8]);if(roles[j]>=0)count++;}
+  if(!count)continue;
+  const rows=new Float32Array(count*9);let at=0;
+  for(let i=0,j=0;i<input.length;i+=9,j++)if(roles[j]>=0){for(let k=0;k<6;k++)rows[at+k]=input[i+k];rows[at+6]=roles[j];at+=9;}
+  cells.push({key:cell.key,rows,bounds:cell.bounds});bytes+=rows.byteLength;
+ }
+ return {cells,bytes,segments:bytes/36};
+}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {extractVectorStrokeRows,visitVectorStrokeChunks,compactVectorStrokeChunk,buildVectorStrokeGpuCells} from '../../../src/rendering/analytic-vector-stroke-rows.js';
+import {extractVectorStrokeRows,visitVectorStrokeChunks,compactVectorStrokeChunk,buildVectorStrokeGpuCells,filterVectorStrokeCells} from '../../../src/rendering/analytic-vector-stroke-rows.js';
 const empty=[-1,-1,-1,-1];
 function world(rootRows,programs){return{rootCols:90,rootRows:45,rootCount:4050,rows:Float32Array.from([...Array.from({length:4050},(_,i)=>rootRows[i]??empty).flat(),...programs.flat()])};}
 test('vector stroke extraction emits the shared boundary exactly once and never draws a missing root edge',()=>{
@@ -62,4 +62,12 @@ test('background line preparation transfers only a copy and terminates on comple
  assert.notEqual(sent.data.world.rows.buffer,w.rows.buffer);assert.equal(sent.transfer[0],sent.data.world.rows.buffer);
  assert.deepEqual(w.rows,original);worker.onmessage({data:{status:'ready',result:{cells:[],bytes:0}}});
  assert.equal((await run.promise).bytes,0);assert.equal(stopped,1);
+});
+test('visible stroke packing removes only semantically identical source boundaries and keeps role styles',()=>{
+ const row=(a,b,role)=>[1,0,0,0,1,0,a,b,role];
+ const rows=Float32Array.from([...row(1,2,0),...row(1,3,0),...row(1,4,0),...row(0,1,1),...row(1,2,1),...row(1,2,2),...row(1,3,3)]);
+ const owner=Uint8Array.from([0,0,0,0,1,0,9,0,1,0,9,0,2,0,9,0,3,0,8,0]);
+ const physical=Uint8Array.from([0,0,0,0,1,0,0,0,1,0,0,0,2,0,0,0,0,0,0,0]),before=rows.slice();
+ const result=filterVectorStrokeCells({cells:[{key:'test',rows,bounds:[0,0,0,1,1,1]}]},owner,physical);
+ assert.equal(result.segments,4);assert.equal(result.bytes,4*36);assert.deepEqual([...result.cells[0].rows].filter((_,i)=>i%9===6),[1,0,0,3]);assert.deepEqual(rows,before);
 });

@@ -53,3 +53,10 @@ test('completed camera only advances after the frame fence signals',()=>{
  state.fenceReady=true;assert(surface.canBeginFrame());assert.equal(canvas.__pandoCompletedCamera,b.context.camera.view);
  surface.restore();assert.equal(canvas.__pandoCompletedCamera,null);surface.dispose();
 });
+
+test('recovery capture cannot enqueue behind an unfinished GPU frame',()=>{
+ const {surface,state,canvas}=fixture({fence:true});surface.submit(frame(3,2,7));
+ assert.equal(surface.canCaptureRecoveryFrame(),false);assert.equal(state.deletedFences,0);assert.equal(canvas.__pandoCompletedCamera,null);
+ state.fenceReady=true;assert.equal(surface.canCaptureRecoveryFrame(),true);assert.equal(state.deletedFences,0);
+ assert(surface.canBeginFrame());assert.equal(state.deletedFences,1);surface.dispose();
+});

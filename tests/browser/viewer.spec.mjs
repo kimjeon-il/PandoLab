@@ -2097,7 +2097,7 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   await page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.requestRepaint('mobile-gesture-initial-fence'));
   await expect.poll(()=>page.evaluate(()=>!!document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoCompletedCamera),{timeout:15000}).toBe(true);
   const gestureCamera=()=>page.evaluate(()=>document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoCompletedCamera);
-  const gestureDiagnostic=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v.rendererStats(),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])'),t=window.__pandoGestureTrace;return{requested:window.__PANDOLAB_MAP_HOST__.getViewState().camera,draw:canvas.__pandoDrawCamera,completed:canvas.__pandoCompletedCamera,moving:s.moving,input:s.input,cadence:s.surface.gpuCadence,gpu:s.surface.gpuAtlas,trace:t&&{events:t.events,first:t.first,last:t.last,frames:t.frames}}});
+  const gestureDiagnostic=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v.rendererStats(),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])'),t=window.__pandoGestureTrace;return{requested:window.__PANDOLAB_MAP_HOST__.getViewState().camera,draw:canvas.__pandoDrawCamera,completed:canvas.__pandoCompletedCamera,moving:s.moving,input:s.input,cadence:s.surface.gpuCadence,gpu:s.surface.gpuAtlas,preservedScreen:s.preservedScreen,trace:t&&{events:t.events,first:t.first,last:t.last,frames:t.frames}}});
   const checkHeld=async fn=>{try{await fn();}catch(error){console.log('[analytic-mobile-held-failure]',JSON.stringify(await gestureDiagnostic()));throw error;}};
 
   const beginGestureTrace=()=>page.evaluate(()=>{

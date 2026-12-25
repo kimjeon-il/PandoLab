@@ -1,3 +1,4 @@
+import {filterVectorStrokeCells} from './analytic-vector-stroke-rows.js';
 import {createGlobeRangeCuller} from './globe-spatial-partition.js';
 // Output is a full-frame, transient GPU coverage mask, not a sampled world
 // map. Each channel stores max coverage of an original vector stroke role.
@@ -6,29 +7,21 @@ export const VECTOR_STROKE_VERTEX=`
 precision highp float;
 attribute vec3 startPoint,endPoint,sourcePair;
 uniform vec3 eye,right,up,forward;
-uniform vec2 viewportSize,screenCenter,ownerSize,physicalSize,borderWidth;
-uniform sampler2D ownerMeta,physicalMeta;
+uniform vec2 viewportSize,screenCenter,borderWidth;
 uniform float focal,dpr,bordersEnabled,hydroWidth;
 uniform int vectorLayers;
 uniform vec4 normalBorder,internalBorder,hydroBorder;
 varying vec2 strokePoint;
 varying float strokeLength,strokeRadius,strokeAlpha,strokeRole,strokeVertical;
-vec4 ownerAt(float i){return floor(texture2D(ownerMeta,(vec2(mod(i,ownerSize.x),floor(i/ownerSize.x))+.5)/ownerSize)*255.+.5);}
-vec4 physicalAt(float i){return floor(texture2D(physicalMeta,(vec2(mod(i,physicalSize.x),floor(i/physicalSize.x))+.5)/physicalSize)*255.+.5);}
 void main(){
  gl_Position=vec4(2.,2.,0.,1.);strokePoint=vec2(0.);strokeLength=strokeRadius=strokeAlpha=strokeRole=strokeVertical=0.;
- float a=sourcePair.x,b=sourcePair.y;int role=int(sourcePair.z);
- if(role>=vectorLayers||a==b||min(a,b)<0.)return;
+ int role=int(sourcePair.x);
+ if(role>=vectorLayers)return;
  if(role==0){
-  if(bordersEnabled<.5)return;
-  vec4 l=ownerAt(a),r=ownerAt(b);if(all(equal(l.xy,r.xy)))return;
-  bool internal=all(equal(l.zw,r.zw))&&any(notEqual(l.zw,vec2(0.)));
-  strokeRadius=(internal?borderWidth.y:borderWidth.x)*.5;strokeAlpha=internal?internalBorder.a:normalBorder.a;strokeRole=internal?1.:0.;
+  if(bordersEnabled<.5)return;strokeRadius=borderWidth.x*.5;strokeAlpha=normalBorder.a;strokeRole=0.;
  }else if(role==1){
-  if(bordersEnabled<.5||(a>0.)==(b>0.))return;
-  strokeRadius=borderWidth.x*.5;strokeAlpha=normalBorder.a;strokeRole=0.;
+  if(bordersEnabled<.5)return;strokeRadius=borderWidth.y*.5;strokeAlpha=internalBorder.a;strokeRole=1.;
  }else{
-  if(hydroBorder.a<=0.||all(equal(physicalAt(a).xy,physicalAt(b).xy)))return;
   strokeRadius=hydroWidth*.5;strokeAlpha=hydroBorder.a;strokeRole=float(role);
  }
  if(strokeRadius<=0.||strokeAlpha<=0.)return;
@@ -65,15 +58,23 @@ void main(){
 export function createVectorStrokeGpuPlan(THREE,source,uniforms){
  const scene=new THREE.Scene(),material=new THREE.ShaderMaterial({uniforms,vertexShader:VECTOR_STROKE_VERTEX,fragmentShader:VECTOR_STROKE_FRAGMENT,
   depthTest:false,depthWrite:false,toneMapped:false,transparent:true,blending:THREE.CustomBlending,blendEquation:THREE.MaxEquation,blendSrc:THREE.OneFactor,blendDst:THREE.OneFactor,blendEquationAlpha:THREE.MaxEquation,blendSrcAlpha:THREE.OneFactor,blendDstAlpha:THREE.OneFactor});
- const cells=[];let disposed=false;
- for(const cell of source.cells){
-  const geometry=new THREE.InstancedBufferGeometry(),buffer=new THREE.InstancedInterleavedBuffer(cell.rows,9,1);
-  geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array([0,-1,0,1,-1,0,0,1,0,0,1,0,1,-1,0,1,1,0]),3));
-  geometry.setAttribute('startPoint',new THREE.InterleavedBufferAttribute(buffer,3,0));geometry.setAttribute('endPoint',new THREE.InterleavedBufferAttribute(buffer,3,3));geometry.setAttribute('sourcePair',new THREE.InterleavedBufferAttribute(buffer,3,6));geometry.instanceCount=cell.rows.length/9;
-  const mesh=new THREE.Mesh(geometry,material);mesh.frustumCulled=false;scene.add(mesh);cells.push({mesh,geometry,bounds:cell.bounds});
+ let cells=[],disposed=false,priorOwner=null,priorPhysical=null,activeBytes=0,activeBuffers=new Set();
+ const rawBuffers=new Set(source.cells.map(c=>c.rows.buffer));
+ function clear(){for(const cell of cells){scene.remove(cell.mesh);cell.geometry.dispose();}cells=[];}
+ function setVisibility(owner,physical){
+  if(priorOwner===owner&&priorPhysical===physical)return false;
+  const visible=filterVectorStrokeCells(source,owner,physical);clear();priorOwner=owner;priorPhysical=physical;activeBytes=visible.bytes;activeBuffers=new Set(visible.cells.map(c=>c.rows.buffer));
+  for(const cell of visible.cells){
+   const geometry=new THREE.InstancedBufferGeometry(),buffer=new THREE.InstancedInterleavedBuffer(cell.rows,9,1);
+   geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array([0,-1,0,1,-1,0,0,1,0,0,1,0,1,-1,0,1,1,0]),3));
+   geometry.setAttribute('startPoint',new THREE.InterleavedBufferAttribute(buffer,3,0));geometry.setAttribute('endPoint',new THREE.InterleavedBufferAttribute(buffer,3,3));geometry.setAttribute('sourcePair',new THREE.InterleavedBufferAttribute(buffer,3,6));geometry.instanceCount=cell.rows.length/9;
+   const mesh=new THREE.Mesh(geometry,material);mesh.frustumCulled=false;scene.add(mesh);cells.push({mesh,geometry,bounds:cell.bounds});
+  }
+  return true;
  }
- return {scene,alive:()=>!disposed,bytes:source.bytes,buffers:new Set(source.cells.map(c=>c.rows.buffer)),toleranceRoot:source.toleranceRoot,maxSpanRoot:source.maxSpanRoot,
-  prepare(c){const visible=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,8,{horizonPadding:1e-5});for(const cell of cells)cell.mesh.visible=visible(cell.bounds);},
-  dispose(){if(disposed)return;disposed=true;for(const cell of cells){scene.remove(cell.mesh);cell.geometry.dispose();}material.dispose();}
+ return {scene,alive:()=>!disposed,setVisibility,get bytes(){return activeBytes;},get buffers(){return new Set([...rawBuffers,...activeBuffers]);},toleranceRoot:source.toleranceRoot,maxSpanRoot:source.maxSpanRoot,
+  prepare(c,{padding=8,horizonPadding=1e-5}={}){const visible=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,padding,{horizonPadding});for(const cell of cells)cell.mesh.visible=visible(cell.bounds);},
+  dispose(){if(disposed)return;disposed=true;clear();material.dispose();activeBuffers.clear();}
  };
+
 }

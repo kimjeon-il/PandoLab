@@ -228,6 +228,13 @@ export function placeGlobeLabels(candidates, camera, viewport, previous, onGrid 
 // its already measured metrics and the current camera/collision grid.
 export const GLOBE_MOTION_LABEL_LAYOUT_MS=40;
 const GLOBE_MOTION_LABEL_ZOOM_STEP=.25;
+function motionLabelSeedDisplacement(seed,camera){
+ const a=seed.center,b=camera.view.center;
+ if(!a||!b)return 0;
+ const va=globeVector(a),vb=globeVector(b),dot=va.reduce((sum,x,i)=>sum+x*vb[i],0);
+ const angle=Math.acos(Math.max(-1,Math.min(1,dot))),scale=camera.frame.focal/Math.max(1e-6,camera.frame.distance);
+ return angle*scale;
+}
 function limitLabelGroups(rows,limit){
   if(rows.length<=limit||limit<2)return rows.slice(0,limit);
   const countries=[],places=[];
@@ -246,11 +253,14 @@ export function createGlobeLabelLayoutCadence({now=()=>performance.now()}={}){
     totalCandidates,readVisible,ready,measureLabel,previous,pixelBudget=Infinity}){
     const time=now(),zoom=camera.view.zoom,motion=moving&&!requireComplete;
     const reproject=Boolean(motion&&seed&&seed.revision===revision&&seed.width===width&&seed.height===height&&
-      seed.candidateLimit===candidateLimit&&time>=seed.time&&time-seed.time<GLOBE_MOTION_LABEL_LAYOUT_MS&&
+      seed.candidateLimit===candidateLimit&&time>=seed.time&&seed.reprojects<3&&
+      (time-seed.time<GLOBE_MOTION_LABEL_LAYOUT_MS||seed.reprojects<2)&&
+      motionLabelSeedDisplacement(seed,camera)<Math.min(48,width*.15,height*.15)&&
       Math.abs(zoom-seed.zoom)<GLOBE_MOTION_LABEL_ZOOM_STEP&&
       (zoom>=COUNTRY_LABEL_MIN_ZOOM)===(seed.zoom>=COUNTRY_LABEL_MIN_ZOOM));
     let candidates,available,spatialCandidates,budgetOmitted,fullBudgetCandidates,unprepared=null;
     if(reproject){
+      seed.reprojects++;
       // Do not keep an atlas page alive just because a label was visible at
       // the last full layout. Evicted runs never block a ready label.
       candidates=seed.rows.filter(row=>ready(row.atlasKey));
@@ -285,7 +295,7 @@ export function createGlobeLabelLayoutCadence({now=()=>performance.now()}={}){
       [collisionHints,nextCollisionHints]=[nextCollisionHints,collisionHints];
       // Retain the full result, not the latest reduced result: a label
       // that temporarily crosses the horizon or overlaps can reappear.
-      seed=motion?{rows:layout,width,height,revision,candidateLimit,zoom,time,
+      seed=motion?{rows:layout,width,height,revision,candidateLimit,zoom,time,center:camera.view.center?.slice(),reprojects:0,
         spatialCandidates,budgetOmitted,fullBudgetCandidates}:null;
     }
     const demand=unprepared?placeGlobeLabels(unprepared,camera,{width,height},previous,null,measureLabel,null,pixelBudget):layout;

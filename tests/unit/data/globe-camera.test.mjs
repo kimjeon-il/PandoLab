@@ -616,9 +616,14 @@ test('moving label layout reprojects the prior winners without another spatial s
   assert.notEqual(b.layout[0].left,a.layout[0].left);
   assert.equal(b.layout[0].left+b.layout[0].right,2*cameraAt(.3).projectVisibleCoordinate([0,0])[0]);
   assert.notEqual(b.hitGrid.cells,a.hitGrid.cells,'published pick snapshots retain their own grid');
-  time=GLOBE_MOTION_LABEL_LAYOUT_MS;
-  assert.equal(cadence.update({...args,camera:cameraAt(.6)}).stats.layoutMode,'full');
+  time=GLOBE_MOTION_LABEL_LAYOUT_MS+100;
+  assert.equal(cadence.update({...args,camera:cameraAt(.6)}).stats.layoutMode,'reproject','slow GPU frames must still reuse the measured winners');
+  assert.equal(scans,1);
+  time+=100;
+  assert.equal(cadence.update({...args,camera:cameraAt(.9)}).stats.layoutMode,'full','the bounded accepted-frame cadence still refreshes new labels');
   assert.equal(scans,2);
+  time+=10;
+  assert.equal(cadence.update({...args,camera:cameraAt(25)}).stats.layoutMode,'full','a large camera displacement admits new labels immediately');
 });
 test('moving label reuse checks current overlap, zoom visibility, atlas availability and screen clipping',async()=>{
   const {createGlobeLabelLayoutCadence}=await import('../../../src/rendering/three-globe-labels.js');

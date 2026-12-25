@@ -41,7 +41,14 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
  const currentMonth=()=>state.timelineCursor;
  const dayFor=month=>temporalMonthEnd(month).canonical;
  function attach(element){host=element;canvas=element.ownerDocument.createElement('canvas');canvas.style.cssText='display:block;width:100%;height:100%;touch-action:none;opacity:0';element.appendChild(canvas);input.attach(canvas);
-  framePreserver=createGlobeFramePreservation({canvas,host,residency,maxBytes:Math.floor(budget.totalRenderBytes*.08),captureBitmap:createGlobeAsyncFrameReadback({readContext:()=>canvas.getContext('webgl2')}),requestCaptureFrame:()=>invalidate('analytic-idle-frame'),canCapture:()=>ready&&!lost&&!adapter?.isFramePreserved()&&!presentation.temporalPending()&&!input.isMoving()});
+  framePreserver=createGlobeFramePreservation({canvas,host,residency,maxBytes:Math.floor(budget.totalRenderBytes*.08),idleMs:6000,
+   captureBitmap:createGlobeAsyncFrameReadback({readContext:()=>canvas.getContext('webgl2')}),
+   // The analytic surface already retains the accepted offscreen color
+   // target. Copy that exact target before an optional recovery readback;
+   // never request a full scene render (or read a reused cleared buffer)
+   // merely to refresh a recovery screenshot every short pause.
+   requestCaptureFrame:()=>{const a=adapter?.accepted();if(a&&!input.isMoving()&&surface?.preserve()){framePreserver.observe(generation,lastFrame?.frameId,{moving:false,pose:a.poseKey});}},
+   canCapture:()=>ready&&!lost&&!adapter?.isFramePreserved()&&!presentation.temporalPending()&&!input.isMoving()&&(surface?.canCaptureRecoveryFrame?.()??true)});
   canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();lost=true;surface?.abandonFrameFence?.();contextRevision++;ready=false;adapter?.preserveTemporalFrame();framePreserver.show(generation);input.onFrameUnavailable();notify('loading','그래픽 연결 복구 중');},{signal:lifetime.signal});
   canvas.addEventListener('webglcontextrestored',()=>setTimeout(()=>{if(!disposed&&lost){lost=false;contextRevision++;presentation.rebaseContext();surface?.restore?.();adapter?.retryMapPreparation();invalidate('analytic-context-restored');}},0),{signal:lifetime.signal});
  }
@@ -66,7 +73,7 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
    invalidate,refForId:id=>source.refForId(id),admitHydro:source.admitHydro,readContext,presentation});
   verifyLayout();if(restored&&viewport)syncCameraFromState({...restored,zoom:Number.isFinite(restored.zoom)?restored.zoom:worldFit().zoom});else fitWorld();loaded=true;invalidate('analytic-initial');return true;})();pending.catch(failMapPreparation);return pending;}
  function verifyLayout(){if(!host)return;const width=host.clientWidth,height=host.clientHeight;if(!width||!height)return;const next={width,height,dpr:pixelRatio(width,height),...readSafeInsets()};if(viewport&&Object.keys(next).every(k=>viewport[k]===next[k]))return;viewport=next;camera=createGlobeCamera(view,viewport);view=camera.view;input.resetFrameWait();}
- function syncCameraFromState(next=state.view){if(!viewport)return;input.resetFrameWait();camera=createGlobeCamera({...view,...next,center:next.center??(next.globeRotation&&next.globeRotation.slice(0,2).map(v=>-v))??view.center},viewport);view=camera.view;invalidate('analytic-camera');}
+ function syncCameraFromState(next=state.view){if(!viewport)return;framePreserver?.cancelScheduled();input.resetFrameWait();camera=createGlobeCamera({...view,...next,center:next.center??(next.globeRotation&&next.globeRotation.slice(0,2).map(v=>-v))??view.center},viewport);view=camera.view;invalidate('analytic-camera');}
  function worldFit(){const{width,height,left=0,right=0,top=0,bottom=0}=viewport,focal=height*1.5,radius=Math.min(width-left-right,height-top-bottom)*.43,distance=Math.hypot(1,focal/Math.max(radius,1))-1;return {center:[15,12],zoom:Math.log2(2*Math.PI*focal/(512*distance)),bearing:0,pitch:0,roll:0}}
  function fitWorld(){if(!viewport)return false;syncCameraFromState(worldFit());onWorldFitChange();return true}
  function fitMapBounds([[west,south],[east,north]]){if(!viewport)return false;const w=east>=west?east-west:east+360-west,extent=Math.max(w,north-south);syncCameraFromState({center:[west+w/2,(south+north)/2],zoom:extent?Math.log2(Math.min(viewport.width,viewport.height)*.65*360/(512*extent)):view.zoom});return true;}
