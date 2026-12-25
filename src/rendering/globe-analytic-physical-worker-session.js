@@ -1,3 +1,4 @@
+import {packVectorCell} from './analytic-vector-pack.js';
 import {createPhysicalBandReader} from './globe-analytic-physical-band-reader.js';
 import {createCanonicalTileCompiler,queryCanonicalCell} from './globe-analytic-compiler.js';
 import {analyticTileAddress} from './analytic-globe-raster.js';
@@ -87,5 +88,14 @@ export function createPhysicalViewportWorkerSession({manifest,manifestSha256,sou
   const p=[((coordinate[0]+180)%360+360)%360-180,coordinate[1]],cells=await cellsFor(analyticTileAddress(p,rootDepth),signal);signal?.throwIfAborted();live();
   const s=sample(cells,p);return {status:'ready',ids:s.waters,land:s.land};
  }
- return Object.freeze({prepare,pick,palette:o=>reader.frame(day,o).palette,dispose(){disposed=true;generation++;lifetime.abort();for(const b of bands.values())for(const c of Object.values(b))c.releaseDate();bands.clear();roots.clear();rootBytes=0;}});
+ async function vectorRoots({addresses},{signal}={}){
+  live();if(!Array.isArray(addresses)||addresses.length>4050||addresses.some(a=>!Number.isInteger(a.depth)||a.depth<rootDepth||a.depth>0))fail('invalid vector root demand');
+  const rows=[];for(const address of addresses){
+   signal?.throwIfAborted();const compilers=await compilerSet(address),roles={};
+   for(const [role,c]of Object.entries(compilers)){signal?.throwIfAborted();try{roles[role]=c.materializeVectorDisplay(day,address);}catch{roles[role]=packVectorCell(await c.materializeAsync(day,address,{signal}));}}
+   rows.push({address,roles});await waitTask();live();
+  }
+  return {sourceDigest,day,rows,palette:baseFrame.palette};
+ }
+ return Object.freeze({prepare,pick,vectorRoots,palette:o=>reader.frame(day,o).palette,dispose(){disposed=true;generation++;lifetime.abort();for(const b of bands.values())for(const c of Object.values(b))c.releaseDate();bands.clear();roots.clear();rootBytes=0;}});
 }

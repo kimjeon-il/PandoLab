@@ -262,3 +262,10 @@ test('stale automatic radial certificate leaves original map usable without part
  const actual=buildSharedFaceExperiment({data,dates:[A,B,C]});
  assert.deepEqual(actual.catalog,baseline.catalog);assert.deepEqual(actual.assets,baseline.assets);
 });
+
+test('Pages analytic map cache invalidates a detail producer change but not a GPU display-only change',async()=>{
+ const {pagesMapKey}=await import('../../../scripts/lib/frontend-build.mjs');const {readFileSync}=await import('node:fs');
+ const args=[process.cwd(),'HEAD','default-world'];const read=p=>readFileSync(p);const prior=pagesMapKey(...args,read,true,true);const changed=name=>pagesMapKey(...args,p=>p===name?Buffer.concat([read(p),Buffer.from('\n// change\n')]):read(p),true,true);
+ assert.notEqual(changed('scripts/lib/globe-analytic-detail-atlas.mjs'),prior);
+ assert.equal(changed('src/rendering/three-analytic-world-atlas-surface.js'),prior);
+});

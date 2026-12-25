@@ -34,7 +34,7 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
  onMovementStart:()=>deps.domains.renderingDomain.beginInteraction('three-move'),
  onMovementEnd:()=>{deps.domains.renderingDomain.endInteraction('three-move-end');invalidate('analytic-settled');}});
  const pixelRatio=(w,h)=>globeRenderPixelRatio(w,h,globalThis.devicePixelRatio??1,widthLimit,heightLimit);
- const rasterSize=initial=>{const gpuWorld=surface?.supportsAtlas&&atlasSupportsDay(spec.displayAtlas,dayFor(currentMonth()))&&512*2**view.zoom/360*viewport.dpr<=64*1.5;const maxPixels=source.maxPixels??1024*1024,rasterBudget=gpuWorld?Math.min(3*1024*1024,Math.floor((budget.totalRenderBytes-40*1024*1024)/32)):initial?Math.min(maxPixels,source.initialMaxPixels??160000):maxPixels;
+ const rasterSize=initial=>{const gpuWorld=surface?.supportsAtlas&&(!!spec.vectorWorld||atlasSupportsDay(spec.displayAtlas,dayFor(currentMonth()))&&512*2**view.zoom/360*viewport.dpr<=64*1.5);const maxPixels=source.maxPixels??1024*1024,rasterBudget=gpuWorld?Math.min(3*1024*1024,Math.floor((budget.totalRenderBytes-40*1024*1024)/32)):initial?Math.min(maxPixels,source.initialMaxPixels??160000):maxPixels;
   const w=Math.floor(viewport.width*viewport.dpr),h=Math.floor(viewport.height*viewport.dpr),scale=Math.min(1,Math.sqrt(rasterBudget/(w*h)));
   return {width:Math.max(1,Math.floor(w*scale)),height:Math.max(1,Math.floor(h*scale))};};
  const currentMonth=()=>state.timelineCursor;

@@ -51,5 +51,13 @@ export async function createAnalyticViewportWorkerSession(args){
   if(token!==generation)throw new DOMException('Stroke pose superseded','AbortError');
   return {...result,day:args.day,sourceDigest:args.sourceDigest};
  }
- return Object.freeze({prepare,pick,strokes,dispose(){closed=true;generation++;raster?.dispose();certified?.dispose();loader.clear();}});
+ async function vectorRoots({addresses},{signal}={}){
+  live();if(!Array.isArray(addresses)||addresses.length>4050)fail('invalid vector root demand');
+  const rows=[],faces=new Set();for(const a of addresses){
+   signal?.throwIfAborted();const pack=await loader.loadVectorPack(a,{signal});rows.push({address:a,pack});for(const v of pack.samples)for(const f of v.faces)faces.add(f);
+   await new Promise(resolve=>setTimeout(resolve,0));live();
+  }
+  return {day:args.day,sourceDigest:args.sourceDigest,rows,histories:[...faces].map(f=>[f,loader.ownerIds(f)])};
+ }
+ return Object.freeze({prepare,pick,strokes,vectorRoots,dispose(){closed=true;generation++;raster?.dispose();certified?.dispose();loader.clear();}});
 }

@@ -1,3 +1,5 @@
+import {VECTOR_WORLD_VERTEX,VECTOR_WORLD_FRAGMENT} from './three-analytic-vector-shader.js';
+import {setLruEntry,touchLruEntry,trimLruEntries} from '../runtime/lru-cache.js';
 // Fixed screen triangle, GPU ray-to-globe texture lookup. The texture stores
 // display sample IDs only; exact geographic picking stays in the vector Worker.
 export function packAtlasIndices(atlas,maxSize){
@@ -69,23 +71,65 @@ void main(){vec2 css=uvAtlas*viewportSize,stepSize=0.25*viewportSize/rasterSize;
  gl_FragColor=vec4(color,1.0);
  #include <colorspace_fragment>
 }`;
-export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize,residency,renderOrder=-1}){
+export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize,residency,renderOrder=-1,detailCacheBytes=32*1024*1024}){
  const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array([-1,-1,0,3,-1,0,-1,3,0]),3));
- const uniforms={atlasIds:{value:null},atlasPalette:{value:null},detailIds:{value:null},detailLookup:{value:null},ownerMeta:{value:null},ownerRoles:{value:null},detailSize:{value:new THREE.Vector2()},detailTileSize:{value:new THREE.Vector2()},ownerSize:{value:new THREE.Vector2()},detailCols:{value:1},detailResolution:{value:1},detailEnabled:{value:0},bordersEnabled:{value:0},fastMotion:{value:0},normalBorder:{value:new THREE.Vector4()},internalBorder:{value:new THREE.Vector4()},borderWidth:{value:new THREE.Vector2()},selectedBorder:{value:Array.from({length:7},()=>new THREE.Vector4())},selectedWidth:{value:Array(7).fill(0)},viewportSize:{value:new THREE.Vector2()},rasterSize:{value:new THREE.Vector2()},screenCenter:{value:new THREE.Vector2()},geoSize:{value:new THREE.Vector2()},packedSize:{value:new THREE.Vector2()},paletteSize:{value:new THREE.Vector2()},dictCounts:{value:new THREE.Vector2()},eye:{value:new THREE.Vector3()},right:{value:new THREE.Vector3()},up:{value:new THREE.Vector3()},forward:{value:new THREE.Vector3()},background:{value:new THREE.Vector3()},focal:{value:1},dpr:{value:1}};
+ const uniforms={maxVectorSteps:{value:24},vectorLayers:{value:4},aaSamples:{value:4},borderAxes:{value:2},vectorTable:{value:null},vectorSize:{value:new THREE.Vector2()},centerRoot:{value:new THREE.Vector2()},centerFraction:{value:new THREE.Vector2()},localEye:{value:new THREE.Vector3()},localRight:{value:new THREE.Vector3()},localUp:{value:new THREE.Vector3()},localForward:{value:new THREE.Vector3()},nearView:{value:0},centerLat:{value:0},eyeC:{value:0},atlasIds:{value:null},atlasPalette:{value:null},detailIds:{value:null},detailLookup:{value:null},ownerMeta:{value:null},ownerRoles:{value:null},detailSize:{value:new THREE.Vector2()},detailTileSize:{value:new THREE.Vector2()},ownerSize:{value:new THREE.Vector2()},detailCols:{value:1},detailResolution:{value:1},detailEnabled:{value:0},bordersEnabled:{value:0},fastMotion:{value:0},normalBorder:{value:new THREE.Vector4()},internalBorder:{value:new THREE.Vector4()},borderWidth:{value:new THREE.Vector2()},selectedBorder:{value:Array.from({length:7},()=>new THREE.Vector4())},selectedWidth:{value:Array(7).fill(0)},viewportSize:{value:new THREE.Vector2()},rasterSize:{value:new THREE.Vector2()},screenCenter:{value:new THREE.Vector2()},geoSize:{value:new THREE.Vector2()},packedSize:{value:new THREE.Vector2()},paletteSize:{value:new THREE.Vector2()},dictCounts:{value:new THREE.Vector2()},eye:{value:new THREE.Vector3()},right:{value:new THREE.Vector3()},up:{value:new THREE.Vector3()},forward:{value:new THREE.Vector3()},background:{value:new THREE.Vector3()},focal:{value:1},dpr:{value:1}};
  const material=new THREE.ShaderMaterial({uniforms,depthTest:false,depthWrite:false,transparent:false,toneMapped:false,vertexShader:WORLD_ATLAS_VERTEX,fragmentShader:WORLD_ATLAS_FRAGMENT});
+ const vectorMaterial=new THREE.ShaderMaterial({uniforms,depthTest:false,depthWrite:false,transparent:false,toneMapped:false,vertexShader:VECTOR_WORLD_VERTEX,fragmentShader:VECTOR_WORLD_FRAGMENT});
  const mesh=new THREE.Mesh(geometry,material);mesh.renderOrder=renderOrder;mesh.frustumCulled=false;mesh.visible=false;scene.add(mesh);
- let source=null,ids=null,colors=null,lastColors=null,uploads=0,paletteUploads=0,detailUploads=0,detailSource=null,detailTex=null,lookupTex=null,metaTex=null,rolesTex=null,lastMeta=null;const key={};
+ let source=null,ids=null,vectorTexture=null,vectorSource=null,vectorUploads=0,vectorHits=0,colors=null,lastColors=null,uploads=0,paletteUploads=0,detailUploads=0,detailHits=0,detailSource=null,detailVisible=false,metaTex=null,rolesTex=null,lastMeta=null;const key={},detailCache=new Map(),vectorCache=new Map();
  const texture=(data,w,h,colorSpace)=>{const t=new THREE.DataTexture(data,w,h,THREE.RGBAFormat,THREE.UnsignedByteType);t.flipY=false;t.generateMipmaps=false;t.minFilter=t.magFilter=THREE.NearestFilter;t.colorSpace=colorSpace;t.needsUpdate=true;return t;};
- function charge(){if(ids)residency?.set(key,{protected:true,extraBytes:2*([ids,colors,detailTex,lookupTex,metaTex,rolesTex].reduce((n,t)=>n+(t?.image.data.byteLength??0),0))});else residency?.remove(key);}
- function present(g,c){const a=g.atlas;
-  if(!source||a.ti!==source.ti||a.pi!==source.pi){const packed=packAtlasIndices(a,maxTextureSize);ids?.dispose();ids=texture(packed.bytes,packed.width,packed.height,THREE.NoColorSpace);uniforms.atlasIds.value=ids;uniforms.geoSize.value.set(a.w,a.h);uniforms.packedSize.value.set(packed.width,packed.height);uniforms.dictCounts.value.set(a.territory.length,a.physical.length);uploads++;lastColors=null;}source=a;uniforms.dictCounts.value.set(a.territory.length,a.physical.length);
+ function charge(){if(ids||vectorTexture)residency?.set(key,{protected:true,extraBytes:2*([ids,colors,metaTex,rolesTex].reduce((n,t)=>n+(t?.image.data.byteLength??0),0))});else residency?.remove(key);}
+ function discardDetail(d,row){detailCache.delete(d);residency?.remove(row.key);row.tex.dispose();row.lookup.dispose();if(detailSource===d){detailSource=null;uniforms.detailIds.value=uniforms.detailLookup.value=null;}}
+ function markDetail(d,row,active){residency?.set(row.key,{protected:active,buffers:row.buffers,extraBytes:row.bytes,lastUsed:performance.now(),evictionPriority:2,evict:()=>{if(detailSource!==d||!detailVisible)discardDetail(d,row)}});}
+ function bindDetail(detail){if(detail===detailSource){if(detail&&!detailVisible){detailVisible=true;const row=touchLruEntry(detailCache,detail);if(row)markDetail(detail,row,true);}return;}const prior=detailSource;detailSource=detail??null;detailVisible=!!detail;if(prior){const r=detailCache.get(prior);if(r)markDetail(prior,r,false);}
+  if(!detail){uniforms.detailIds.value=null;uniforms.detailLookup.value=null;return;}
+  let row=touchLruEntry(detailCache,detail);if(row)detailHits++;else{row={key:{},tex:texture(detail.bytes,detail.width,detail.height,THREE.NoColorSpace),lookup:texture(detail.lookup,23,45,THREE.NoColorSpace),buffers:new Set([detail.bytes.buffer,detail.lookup.buffer]),bytes:detail.bytes.byteLength+detail.lookup.byteLength};setLruEntry(detailCache,detail,row);detailUploads++;}
+  markDetail(detail,row,true);uniforms.detailIds.value=row.tex;uniforms.detailLookup.value=row.lookup;uniforms.detailSize.value.set(detail.width,detail.height);uniforms.detailResolution.value=detail.resolution;
+  trimLruEntries(detailCache,new Set([detail]),Math.max(detailCacheBytes,row.bytes),v=>v.bytes,discardDetail);
+ }
+ function discardVector(rows,row){vectorCache.delete(rows);residency?.remove(row.key);row.texture.dispose();if(vectorSource===rows){vectorSource=vectorTexture=null;uniforms.vectorTable.value=null;}}
+ function markVector(rows,row,active){residency?.set(row.key,{protected:active,buffers:new Set([row.texture.image.data.buffer]),extraBytes:row.bytes,lastUsed:performance.now(),evictionPriority:2,evict:()=>{if(vectorSource!==rows)discardVector(rows,row);}});}
+ function bindVector(a,c){
+  if(vectorSource!==a.rows){
+   if(vectorSource){const old=vectorCache.get(vectorSource);if(old)markVector(vectorSource,old,false);}
+   let entry=touchLruEntry(vectorCache,a.rows);
+   if(entry)vectorHits++;
+   else{
+    const count=a.rows.length/4,w=Math.min(maxTextureSize,count),h=Math.ceil(count/w);
+    if(!Number.isInteger(count)||w<1||h>maxTextureSize||!THREE.FloatType)throw Error('Vector table exceeds GPU texture capacity');
+    const raw=w*h*4===a.rows.length?a.rows:new Float32Array(w*h*4);if(raw!==a.rows)raw.set(a.rows);
+    const texture=new THREE.DataTexture(raw,w,h,THREE.RGBAFormat,THREE.FloatType);
+    texture.flipY=false;texture.generateMipmaps=false;texture.minFilter=texture.magFilter=THREE.NearestFilter;texture.colorSpace=THREE.NoColorSpace;texture.needsUpdate=true;
+    entry={key:{},texture,w,h,bytes:raw.byteLength};setLruEntry(vectorCache,a.rows,entry);vectorUploads++;
+   }
+   vectorTexture=entry.texture;vectorSource=a.rows;uniforms.vectorTable.value=vectorTexture;uniforms.vectorSize.value.set(entry.w,entry.h);markVector(a.rows,entry,true);
+   trimLruEntries(vectorCache,new Set([a.rows]),Math.max(detailCacheBytes,entry.bytes),v=>v.bytes,discardVector);
+  }
+  const f=c.camera.frame,[lon,lat]=c.camera.view.center,rad=Math.PI/180,L=lon*rad,P=lat*rad,cs=Math.cos(P),sn=Math.sin(P),cl=Math.cos(L),sl=Math.sin(L);
+  const basis=[[cs*cl,cs*sl,sn],[-sl,cl,0],[-sn*cl,-sn*sl,cs]];
+  const local=v=>basis.map(a=>a.reduce((sum,x,i)=>sum+x*v[i],0));
+  for(const [name,value] of [['localEye',f.eye],['localRight',f.right],['localUp',f.up],['localForward',f.forward]])uniforms[name].value.set(...local(value));
+  const x=(lon+180)/4,y=(lat+90)/4,rx=Math.floor(x),ry=Math.min(44,Math.floor(y)),distance=Math.hypot(...f.eye);
+  uniforms.centerRoot.value.set(rx,ry);uniforms.centerFraction.value.set(x-rx,y-ry);uniforms.centerLat.value=P;
+  uniforms.eyeC.value=(distance-1)*(distance+1);uniforms.nearView.value=f.distance<.08&&Math.abs(lat)<86?1:0;
+  mesh.material=vectorMaterial;
+ }
+ function present(g,c){const a=g.atlas,vector=a.rows instanceof Float32Array;
+  if(vector){
+   if(mesh.material!==vectorMaterial)lastColors=null;
+   bindVector(a,c);
+  }else{
+  if(mesh.material!==material)lastColors=null;
+  mesh.material=material;
+  if(!source||a.ti!==source.ti||a.pi!==source.pi){const packed=packAtlasIndices(a,maxTextureSize);ids?.dispose();ids=texture(packed.bytes,packed.width,packed.height,THREE.NoColorSpace);uniforms.atlasIds.value=ids;uniforms.geoSize.value.set(a.w,a.h);uniforms.packedSize.value.set(packed.width,packed.height);uniforms.dictCounts.value.set(a.territory.length,a.physical.length);uploads++;lastColors=null;}source=a; }uniforms.dictCounts.value.set(a.territory.length,a.physical.length);
   const palette=g.palette;if(!(palette instanceof Uint8Array)||palette.length!==(a.territory.length+a.physical.length)*8)throw Error('GPU atlas palette size mismatch');
   if(lastColors!==palette&&(!lastColors||lastColors.length!==palette.length||palette.some((v,i)=>v!==lastColors[i]))){const count=palette.length/4,w=Math.min(maxTextureSize,count),h=Math.ceil(count/w);if(h>maxTextureSize)throw Error('GPU atlas palette texture limit');const bytes=new Uint8Array(w*h*4);bytes.set(palette);colors?.dispose();colors=texture(bytes,w,h,THREE.SRGBColorSpace);uniforms.atlasPalette.value=colors;uniforms.paletteSize.value.set(w,h);lastColors=palette;paletteUploads++;}
-  const detail=g.detail;if(detail&&detail!==detailSource){detailTex?.dispose();lookupTex?.dispose();detailTex=texture(detail.bytes,detail.width,detail.height,THREE.NoColorSpace);lookupTex=texture(detail.lookup,23,45,THREE.NoColorSpace);uniforms.detailIds.value=detailTex;uniforms.detailLookup.value=lookupTex;uniforms.detailSize.value.set(detail.width,detail.height);uniforms.detailResolution.value=detail.resolution;detailSource=detail;detailUploads++;}uniforms.detailEnabled.value=detail?1:0;
+  const detail=vector?null:g.detail??null;bindDetail(detail);uniforms.detailEnabled.value=detail?1:0;
  const meta=g.ownerMeta;if(meta&&meta!==lastMeta&&(!lastMeta||meta.meta.length!==lastMeta.meta.length||meta.meta.some((x,i)=>x!==lastMeta.meta[i])||meta.roles.some((x,i)=>x!==lastMeta.roles[i]))){const count=meta.meta.length/4,w=Math.min(maxTextureSize,count),h=Math.ceil(count/w),buf=new Uint8Array(w*h*4),rb=new Uint8Array(w*h*4);buf.set(meta.meta);rb.set(meta.roles);metaTex?.dispose();rolesTex?.dispose();metaTex=texture(buf,w,h,THREE.NoColorSpace);rolesTex=texture(rb,w,h,THREE.NoColorSpace);uniforms.ownerMeta.value=metaTex;uniforms.ownerRoles.value=rolesTex;uniforms.ownerSize.value.set(w,h);lastMeta=meta;}
  const style=c.style,normal=style.strokeStyles?.country,internal=style.strokeStyles?.['country-internal'];const set=(v,s)=>v.set(...(s?.rgba??[0,0,0,255]).slice(0,3).map(linear),s?.alpha??0);set(uniforms.normalBorder.value,normal);set(uniforms.internalBorder.value,internal);uniforms.bordersEnabled.value=style.borders?1:0;uniforms.borderWidth.value.set(normal?.width??0,internal?.width??0);for(let i=0;i<7;i++){set(uniforms.selectedBorder.value[i],style.strokeRoleStyles?.[i]);uniforms.selectedWidth.value[i]=style.strokeRoleStyles?.[i]?.width??0;}
  const f=c.camera.frame;uniforms.viewportSize.value.set(c.viewportWidth,c.viewportHeight);uniforms.rasterSize.value.set(c.width,c.height);uniforms.screenCenter.value.set(...f.center);for(const k of ['eye','right','up','forward'])uniforms[k].value.set(...f[k]);uniforms.focal.value=f.focal;uniforms.dpr.value=c.dpr;uniforms.fastMotion.value=c.moving?1:0;uniforms.background.value.set(...c.style.backgroundRGBA.slice(0,3).map(linear));charge();mesh.visible=true;
  }
- function reset(){for(const t of [ids,colors,detailTex,lookupTex,metaTex,rolesTex])t?.dispose();ids=colors=lastColors=source=detailSource=detailTex=lookupTex=metaTex=rolesTex=lastMeta=null;mesh.visible=false;charge();}
- return Object.freeze({mesh,present,hide:()=>{mesh.visible=false},reset,stats:()=>({indexUploads:uploads,paletteUploads,detailUploads,detailResolution:detailSource?.resolution??0,bordersEnabled:!!uniforms.bordersEnabled.value}),dispose(){reset();scene.remove(mesh);material.dispose();geometry.dispose()}});
+ function reset(){detailSource=null;detailVisible=false;for(const [d,row]of detailCache)discardDetail(d,row);uniforms.detailIds.value=uniforms.detailLookup.value=null;for(const [rows,row]of vectorCache)discardVector(rows,row);for(const t of [ids,colors,metaTex,rolesTex])t?.dispose();ids=vectorTexture=vectorSource=colors=lastColors=source=metaTex=rolesTex=lastMeta=null;uniforms.vectorTable.value=null;mesh.visible=false;charge();}
+ return Object.freeze({mesh,present,hide:()=>{mesh.visible=false;detailVisible=false;if(detailSource){const row=detailCache.get(detailSource);if(row)markDetail(detailSource,row,false);}},reset,stats:()=>({vectorUploads,vectorHits,vectorCacheEntries:vectorCache.size,vectorCacheBytes:[...vectorCache.values()].reduce((n,r)=>n+r.bytes,0),indexUploads:uploads,paletteUploads,detailUploads,detailHits,detailCacheEntries:detailCache.size,detailCacheBytes:[...detailCache.values()].reduce((n,r)=>n+r.bytes,0),detailResolution:detailSource?.resolution??0,bordersEnabled:!!uniforms.bordersEnabled.value}),dispose(){reset();scene.remove(mesh);material.dispose();vectorMaterial.dispose();geometry.dispose()}});
 }

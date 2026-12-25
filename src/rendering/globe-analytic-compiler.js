@@ -1,3 +1,4 @@
+import {buildVectorArrangement} from './analytic-vector-arrangement.js';
 import {sha256String} from './globe-analytic-sha256.js';
 import {rat, rational, rawOf, point, pointFmt, fmt, num, cmp, min, max, add, sub, mid, same, on, clip, crossing, intersection, tileBounds} from './globe-analytic-rational.js';
 
@@ -250,17 +251,33 @@ function hold(reason,witness){return{kind:'hold',reason,...(witness?{witness}: {
 function childAddresses({depth,x,y}){return [0,1].flatMap(dy=>[0,1].map(dx=>({depth:depth+1,x:x*2+dx,y:y*2+dy})));}
 function rawEdge(e){return{a:pointFmt(e.a),b:pointFmt(e.b),left:e.left,right:e.right,arcId:e.arcId,sourceSha256:e.sourceSha256,offset:e.offset};}
 function witness(y,x,w,approvedPairs){return{type:'arrangement',point:pointFmt([x,y]),winding:entries(w),approvedPairs};}
-function sourceIndex(edges,maxBandRefs){
-  const bands=new Map();let refs=0;
+function sourceIndex(edges,maxBandRefs,includeSpatial=false){
+  const bands=new Map(),spatial=new Map();let refs=0;
   for(const e of edges){
     const a=Math.max(0,Math.floor((num(min(e.a[1],e.b[1]))+90)*4)-1),b=Math.min(719,Math.floor((num(max(e.a[1],e.b[1]))+90)*4)+1);
     for(let i=a;i<=b;i++){if(++refs>maxBandRefs)throw Error('source band reference budget exceeded');let list=bands.get(i);if(!list)bands.set(i,list=[]);list.push(e);}
+    if(includeSpatial){
+      // Coarse boxes select candidates only. Exact clipping below decides
+      // admission; outward padding cannot move source geometry.
+      const loX=Math.max(0,Math.floor((num(min(e.a[0],e.b[0]))+180-1e-9)/4)),hiX=Math.min(89,Math.floor((num(max(e.a[0],e.b[0]))+180+1e-9)/4));
+      const loY=Math.max(0,Math.floor((num(min(e.a[1],e.b[1]))+90-1e-9)/4)),hiY=Math.min(44,Math.floor((num(max(e.a[1],e.b[1]))+90+1e-9)/4));
+      for(let y=loY;y<=hiY;y++)for(let x=loX;x<=hiX;x++){
+        if(++refs>maxBandRefs)throw Error('source spatial reference budget exceeded');
+        const key=y*90+x;let list=spatial.get(key);if(!list)spatial.set(key,list=[]);list.push(e);
+      }
+    }
   }
-  return bounds=>{
+  const query=bounds=>{
     const result=new Set(),a=Math.max(0,Math.floor((num(bounds[1])+90)*4)-1),b=Math.min(719,Math.floor((num(bounds[3])+90)*4)+1);
     for(let i=a;i<=b;i++)for(const e of bands.get(i)??[])if(cmp(max(e.a[1],e.b[1]),bounds[1])>=0&&cmp(min(e.a[1],e.b[1]),bounds[3])<=0)result.add(e);
     return [...result];
   };
+  if(includeSpatial)query.local=bounds=>{
+    const x=Math.max(0,Math.min(89,Math.floor((num(mid(bounds[0],bounds[2]))+180)/4)));
+    const y=Math.max(0,Math.min(44,Math.floor((num(mid(bounds[1],bounds[3]))+90)/4)));
+    return spatial.get(y*90+x)??[];
+  };
+  return query;
 }
 // Raster display queries classify actual pixel centers, not entire cells. The
 // exact cell compiler remains authoritative for source arrangement auditing and
@@ -340,7 +357,7 @@ function directDisplaySampler(edges,owner,hierarchy,physicalRole,band,envelope,m
  * exact in source coordinates. No tolerance, triangle or country mesh. */
 export function createCanonicalTileCompiler(input,options={}){
   const {arcs,segments,arcEditions,ownerHistories,latitudeEnvelope,bandBounds,closedPlanarVerified=false,hierarchy,physicalUnion,projectedDay}=input;
-  const {maxEdges=64,maxFaces=16,maxDepth=8,maxCells=100000,maxIndexedSegments=2000000,maxBandRefs=12000000,exactOnlyFallback=false,maxExactEdges=512,maxExactFaces=128,maxBudgetDepth=maxDepth,maxOverflowDepth=maxBudgetDepth}=options;
+  const {maxEdges=64,maxFaces=16,maxDepth=8,maxCells=100000,maxIndexedSegments=2000000,maxBandRefs=12000000,exactOnlyFallback=false,vectorFastUniform=false,maxExactEdges=512,maxExactFaces=128,maxBudgetDepth=maxDepth,maxOverflowDepth=maxBudgetDepth}=options;
   if((!Array.isArray(arcs)&&!Array.isArray(segments))||![maxEdges,maxFaces,maxCells,maxIndexedSegments,maxBandRefs,maxExactEdges,maxExactFaces].every(n=>Number.isSafeInteger(n)&&n>0)||![maxDepth,maxBudgetDepth,maxOverflowDepth].every(n=>Number.isInteger(n)&&n>=0&&n<=20)||maxBudgetDepth<maxDepth||maxOverflowDepth<maxBudgetDepth||maxExactEdges<maxEdges||maxExactFaces<maxFaces)throw Error('invalid analytic compiler configuration');
   const getEdges=Array.isArray(arcs)?prepareArcs(arcs):prepareSegments(segments,arcEditions),histories=ownerMap(ownerHistories),physicalRole=physicalContract(physicalUnion,histories,arcs,segments,hierarchy);
   const makeCell=(address,bounds,payload,children)=>finalize(address,bounds,physicalRole?{...payload,physicalRole}:payload,children);
@@ -358,7 +375,7 @@ export function createCanonicalTileCompiler(input,options={}){
     }
     if(edges.length>maxIndexedSegments)throw Error('source segment budget exceeded');
     const certified=closedPlanarVerified===true&&(!Array.isArray(arcs)||sourceClosure(edges));
-    state={owner,certified,index:sourceIndex(edges,maxBandRefs),day,hierarchy:dateHierarchy(hierarchy,day)};cachedDay=day;return state;
+    state={owner,certified,index:sourceIndex(edges,maxBandRefs,vectorFastUniform),day,hierarchy:dateHierarchy(hierarchy,day)};cachedDay=day;return state;
   }
   function* materializeSteps(day,address){
     const data=dateState(day);let cells=0;
@@ -371,8 +388,9 @@ export function createCanonicalTileCompiler(input,options={}){
       if(!Array.isArray(arcs)&&(cmp(y0,band[0])<0||cmp(y1,band[1])>0))return makeCell(at,bounds,hold('source band coverage incomplete'));
       if(cmp(y1,envelope[0])<=0||cmp(y0,envelope[1])>0)return makeCell(at,bounds,{kind:'uniform',face:0,faces:[]});
       if(cmp(max(y0,envelope[0]),band[0])<0||cmp(min(y1,envelope[1]),band[1])>0)return makeCell(at,bounds,hold('source band coverage incomplete'));
-      const rays=parentRays??data.index(bounds),local=[];
-      let clips=0;for(const e of parentLocal??rays){if(++clips%128===0)yield;if(cmp(max(e.a[0],e.b[0]),x0)<0||cmp(min(e.a[0],e.b[0]),x1)>0)continue;const q=clip(e.a,e.b,bounds);if(q&&!same(...q))local.push({...e,a:q[0],b:q[1]});}
+      let rays=parentRays;const local=[];
+      const candidates=parentLocal??(data.index.local?data.index.local(bounds):(rays??=data.index(bounds)));
+      let clips=0;for(const e of candidates){if(++clips%128===0)yield;if(cmp(max(e.a[0],e.b[0]),x0)<0||cmp(min(e.a[0],e.b[0]),x1)>0)continue;const q=clip(e.a,e.b,bounds);if(q&&!same(...q))local.push({...e,a:q[0],b:q[1]});}
       function* refine(reason,detail,depthLimit=maxBudgetDepth){
         if(at.depth<depthLimit&&cells+4<=maxCells){
           const halfRays=new Map();
@@ -385,6 +403,15 @@ export function createCanonicalTileCompiler(input,options={}){
         }
         return makeCell(at,bounds,hold(reason,detail));
       }
+      // With no source edge inside a connected open tile, each face's
+      // winding is constant. The certified direct predicate may establish a
+      // single-owner or empty tile without repeating a full-band exact sweep.
+      // Multi-owner hierarchy and all boundaries still use the exact path.
+      if(vectorFastUniform&&!local.length){
+        const s=displaySampler(day)([num(mid(x0,x1)),num(mid(y0,y1))]);
+        if(s.kind==='face'&&s.faces.length<=1)return makeCell(at,bounds,{kind:'uniform',face:s.face,faces:s.faces});
+      }
+      rays??=data.index(bounds);
       const localFaces=sortedFaces(local.flatMap(e=>[e.left,e.right]).filter(Boolean));
       const hard=exactOnlyFallback?maxExactEdges:maxEdges;
       if(local.length>hard||localFaces.length>(exactOnlyFallback?maxExactFaces:maxFaces))return yield* refine('tile source edge/face budget exceeded',undefined,maxOverflowDepth);
@@ -392,7 +419,12 @@ export function createCanonicalTileCompiler(input,options={}){
       const ys=new Map([[fmt(y0),y0],[fmt(y1),y1]]),addY=y=>{if(cmp(y,y0)>0&&cmp(y,y1)<0)ys.set(fmt(y),y);};
       for(const e of local){addY(e.a[1]);addY(e.b[1]);}
       for(let i=0;i<local.length;i++){if(i%8===0)yield;for(let j=i+1;j<local.length;j++){
-        const a=local[i],b=local[j],p=intersection(a.a,a.b,b.a,b.b);if(p)addY(p[1]);
+        const a=local[i],b=local[j];
+        if(cmp(max(a.a[0],a.b[0]),min(b.a[0],b.b[0]))<0||
+           cmp(max(b.a[0],b.b[0]),min(a.a[0],a.b[0]))<0||
+           cmp(max(a.a[1],a.b[1]),min(b.a[1],b.b[1]))<0||
+           cmp(max(b.a[1],b.b[1]),min(a.a[1],a.b[1]))<0)continue;
+        const p=intersection(a.a,a.b,b.a,b.b);if(p)addY(p[1]);
       }}
       // Explicit hierarchy scopes may begin/end within a tile; their bounds
       // participate in the same arrangement rather than authorizing a sample.
@@ -450,7 +482,16 @@ export function createCanonicalTileCompiler(input,options={}){
     const edges=getEdges(day,owner,true);if(edges.length>maxIndexedSegments)throw Error('source segment budget exceeded');
     direct=directDisplaySampler(edges,owner,dateHierarchy(hierarchy,day),physicalRole,band,envelope,maxBandRefs);directDay=day;return direct;
   }
-  return {materialize,materializeAsync,displaySampler,query:queryCanonicalCell,releaseDate(){cachedDay=null;state=null;directDay=null;direct=null;}};
+  function materializeVectorDisplay(day,address){
+    const data=dateState(day),bounds=tileBounds(address);
+    if(!data.certified)throw Error('Uncertified vector source closure');
+    if(cmp(bounds[1],band[0])<0||cmp(bounds[3],band[1])>0)throw Error('Incomplete vector source band');
+    const sample=displaySampler(day);
+    const scopeBounds=[...data.hierarchy.scopesByFace.values()].flatMap(rows=>rows.map(row=>row.exactBounds));
+    return buildVectorArrangement(address,{getCandidates:b=>data.index.local?.(b)??data.index(b),sample,physicalRole,scopeBounds,
+      resolve:(faces,p)=>winner(faces,faces.length>1&&!physicalRole?hierarchyPairs(data.hierarchy,data.owner,p,faces):[],physicalRole),maxEdges,maxDepth,maxOverflowDepth,maxCells,maxExactEdges});
+  }
+  return {materialize,materializeAsync,materializeVectorDisplay,displaySampler,query:queryCanonicalCell,releaseDate(){cachedDay=null;state=null;directDay=null;direct=null;}};
 
 }
 function inside(bounds,p){return cmp(p[0],bounds[0])>=0&&cmp(p[0],bounds[2])<0&&cmp(p[1],bounds[1])>=0&&cmp(p[1],bounds[3])<0;}

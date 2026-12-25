@@ -1,0 +1,187 @@
+// A spatial root lookup addresses vector programs, not texels representing
+// countries. A program consists of a quadtree, exact-slab line endpoints
+// and sample IDs. Its rows remain independent of camera zoom and resolution.
+export const VECTOR_ROOT_DEPTH=-4;
+export const VECTOR_ROOT_COLS=90;
+export const VECTOR_ROOT_ROWS=45;
+const ROOT_COUNT=VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS;
+const ROLES=['territory','land','water','lake'];
+const EMPTY={kind:'face',face:0,faces:[]};
+const EMPTY_PHYSICAL={land:false,waters:[]};
+const LIMIT=2**24;
+const f32=Math.fround;
+const check=(v,m)=>{if(!v)throw Error('Vector world: '+m);};
+
+export function mergeVectorWorldPacks(entries,{physicalNames={}}={}){
+ let rowCount=ROOT_COUNT;
+ for(const entry of entries)for(const role of ROLES){
+  const p=entry.roles[role];if(!p)continue;
+  check(p.children.length%4===0,'invalid child rows');
+  rowCount+=p.nodes.length+p.children.length/4+p.slabs.length+p.runs.length;
+ }
+ check(rowCount<LIMIT,'GPU pointer precision limit');
+ const rows=new Float32Array(rowCount*4);rows.fill(-1,0,ROOT_COUNT*4);
+ const territory=[EMPTY],physical=[EMPTY_PHYSICAL],td=new Map([[JSON.stringify(EMPTY),0]]),pd=new Map([[JSON.stringify(EMPTY_PHYSICAL),0]]);
+ const sampleSlot=(s,role)=>{
+  let value,dict,list;
+  if(role==='territory'){value=s;dict=td;list=territory;}
+  else{
+   const waters=role==='land'?[]:s.faces.map(face=>{
+    const item=physicalNames[role]?.[face];check(typeof item?.id==='string','unknown physical face');return item.id;
+   });
+   value={land:role==='land'&&s.faces.length>0,waters:[...new Set(waters)]};dict=pd;list=physical;
+  }
+  const key=JSON.stringify(value);let id=dict.get(key);
+  if(id===undefined){id=list.length;check(id<LIMIT,'sample precision limit');list.push(value);dict.set(key,id);}
+  return id;
+ };
+ let next=ROOT_COUNT;
+ const put=(at,values)=>rows.set(values,4*at);
+ for(const {address,roles} of entries){
+  const {depth,x,y}=address;
+  check(depth===VECTOR_ROOT_DEPTH&&x>=0&&x<VECTOR_ROOT_COLS&&y>=0&&y<VECTOR_ROOT_ROWS,'invalid root address');
+  const root=y*VECTOR_ROOT_COLS+x;
+  check(rows[root*4]===-1&&roles.territory,'duplicate or incomplete root');
+  for(let k=0;k<ROLES.length;k++){
+   const role=ROLES[k],p=roles[role];if(!p)continue;
+   const n=next,ch=n+p.nodes.length,s=ch+p.children.length/4,r=s+p.slabs.length;
+   const slots=p.samples.map(v=>sampleSlot(v,role));
+   rows[root*4+k]=n;
+   for(let j=0;j<p.nodes.length;j++){
+    const [type,a,b]=p.nodes[j];
+    if(type===0){check(Number.isInteger(slots[a]),'unknown sample');put(n+j,[0,slots[a],0,0]);}
+    else if(type===1){check(a%4===0,'misaligned child table');put(n+j,[1,ch+a/4,0,0]);}
+    else if(type===2)put(n+j,[2,s+a,b,0]);
+    else throw Error('Vector world: unknown node type');
+   }
+   for(let j=0;j<p.children.length;j+=4)put(ch+j/4,p.children.slice(j,j+4).map(a=>n+a));
+   for(let j=0;j<p.slabs.length;j++){const [lo,hi,start,count]=p.slabs[j];put(s+j,[lo,hi,r+start,count]);}
+   for(let j=0;j<p.runs.length;j++){const [lo,hi,id]=p.runs[j];check(Number.isInteger(slots[id]),'unknown run sample');put(r+j,[lo,hi,slots[id],0]);}
+   next=r+p.runs.length;
+  }
+ }
+ check(next===rowCount,'row accounting mismatch');
+ return {rows,territory,physical,rootCount:ROOT_COUNT,rootCols:VECTOR_ROOT_COLS,rootRows:VECTOR_ROOT_ROWS};
+}
+export function queryVectorWorld(world,lon,lat){
+ if(!Number.isFinite(lon)||!Number.isFinite(lat)||lon< -180||lon>=180||lat< -90||lat>=90)return null;
+ const xf=(lon+180)/4,yf=(lat+90)/4,x=Math.floor(xf),y=Math.floor(yf);
+ const row=i=>world.rows.subarray(i*4,i*4+4),root=row(y*VECTOR_ROOT_COLS+x);
+ if(root[0]<0)return null;
+ function query(index,u,v){
+  if(index<0)return 0;
+  u=f32(u);v=f32(v);let n=row(index);
+  for(let depth=0;depth<24&&n[0]===1;depth++){
+   const dx=u>=.5?1:0,dy=v>=.5?1:0;u=f32(2*u-dx);v=f32(2*v-dy);n=row(row(n[1])[dx+2*dy]);
+  }
+  if(n[0]===0)return n[1];check(n[0]===2,'invalid leaf');
+  let lo=n[1],hi=lo+n[2];
+  while(lo+1<hi){const m=(lo+hi)>>1;if(v>=row(m)[0])lo=m;else hi=m;}
+  const slab=row(lo),t=f32(f32(v-slab[0])/f32(slab[1]-slab[0]));
+  lo=slab[2];hi=lo+slab[3];
+  while(lo<hi){const m=(lo+hi)>>1,r=row(m),cut=f32(r[0]+f32(f32(r[1]-r[0])*t));if(u<cut)hi=m;else lo=m+1;}
+  return row(Math.min(lo,slab[2]+slab[3]-1))[2];
+ }
+ const code=Array.from(root,i=>query(i,xf-x,yf-y));
+ return {territory:world.territory[code[0]],land:world.physical[code[1]],water:world.physical[code[2]],lake:world.physical[code[3]]};
+}
+
+export function encodeVectorWorldChunk(world,addresses,histories){
+ const header=new TextEncoder().encode(JSON.stringify({schema:1,territory:world.territory,physical:world.physical,histories,rowCount:world.rows.length/4,addresses}));
+ const raw=new Uint8Array(4+header.length+world.rows.byteLength);
+ new DataView(raw.buffer).setUint32(0,header.length,true);raw.set(header,4);
+ raw.set(new Uint8Array(world.rows.buffer,world.rows.byteOffset,world.rows.byteLength),4+header.length);
+ return raw;
+}
+export function decodeVectorWorldChunk(raw){
+ const bytes=raw instanceof Uint8Array?raw:new Uint8Array(raw);
+ check(bytes.byteLength>4,'short chunk');
+ const n=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).getUint32(0,true);
+ check(n>0&&n<=bytes.length-4,'invalid chunk header');
+ const h=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(4,4+n)));
+ check(h.schema===1&&Array.isArray(h.addresses)&&Array.isArray(h.territory)&&Array.isArray(h.physical)&&Array.isArray(h.histories)&&Number.isSafeInteger(h.rowCount)&&h.rowCount>=ROOT_COUNT&&h.rowCount<LIMIT&&bytes.length===4+n+h.rowCount*16,'chunk format');
+ return {...h,rows:new Float32Array(Uint8Array.from(bytes.subarray(4+n)).buffer)};
+}
+// Relocate only structural pointers. Geometry, winding samples and ownership
+// are immutable. Spatial chunk reuse is therefore independent of viewpoint.
+export function mergeVectorWorldChunks(chunks){
+ let count=ROOT_COUNT;for(const c of chunks)count+=c.rows.length/4-ROOT_COUNT;
+ check(count<LIMIT,'combined GPU pointer limit');
+ const rows=new Float32Array(count*4);rows.fill(-1,0,ROOT_COUNT*4);
+ const territory=[EMPTY],physical=[EMPTY_PHYSICAL],td=new Map([[JSON.stringify(EMPTY),0]]),pd=new Map([[JSON.stringify(EMPTY_PHYSICAL),0]]),histories=new Map();
+ const remap=(items,list,dict)=>items.map(value=>{
+  const key=JSON.stringify(value);let id=dict.get(key);
+  if(id===undefined){id=list.length;list.push(value);dict.set(key,id);}return id;
+ });
+ let next=ROOT_COUNT;
+ for(const chunk of chunks){
+  const total=chunk.rows.length/4,offset=next-ROOT_COUNT;
+  const t=remap(chunk.territory,territory,td),p=remap(chunk.physical,physical,pd);
+  for(const [face,ids] of chunk.histories){const prior=histories.get(face);check(!prior||JSON.stringify(prior)===JSON.stringify(ids),'inconsistent ownership');histories.set(face,ids);}
+  rows.set(chunk.rows.subarray(ROOT_COUNT*4),next*4);
+  const visited=new Map(),at=i=>chunk.rows.subarray(4*i,4*i+4),pointer=i=>{check(Number.isInteger(i)&&i>=ROOT_COUNT&&i<total,'invalid chunk pointer');return i+offset;};
+  function visit(i,table){
+   const dest=pointer(i),prior=visited.get(i);if(prior){check(prior===table,'cross-role node alias');return dest;}visited.set(i,table);
+   const [kind,a,b]=at(i);
+   if(kind===0){check(Number.isInteger(table[a]),'invalid uniform sample');rows[dest*4+1]=table[a];}
+   else if(kind===1){
+    rows[dest*4+1]=pointer(a);
+    for(let j=0;j<4;j++)rows[pointer(a)*4+j]=visit(at(a)[j],table);
+   }else if(kind===2){
+    check(Number.isInteger(b)&&b>0,'invalid slab count');rows[dest*4+1]=pointer(a);
+    for(let j=0;j<b;j++){
+     const s=a+j,[lo,hi,start,n]=at(s),sd=pointer(s);
+     check(Number.isInteger(n)&&n>0&&Number.isFinite(lo)&&Number.isFinite(hi)&&lo<=hi,'invalid slab row');
+     rows[sd*4+2]=pointer(start);
+     for(let k=0;k<n;k++){const r=start+k,rd=pointer(r),sample=at(r)[2];check(Number.isInteger(table[sample]),'invalid run sample');rows[rd*4+2]=table[sample];}
+    }
+   }else throw Error('Vector world: invalid chunk node type');
+   return dest;
+  }
+  for(const a of chunk.addresses){
+   const {depth,x,y}=a;check(depth===VECTOR_ROOT_DEPTH&&x>=0&&x<VECTOR_ROOT_COLS&&y>=0&&y<VECTOR_ROOT_ROWS,'invalid chunk address');
+   const index=y*VECTOR_ROOT_COLS+x,root=at(index);check(root[0]>=ROOT_COUNT&&rows[index*4]===-1,'missing or duplicate root');
+   for(let j=0;j<4;j++)if(root[j]>=0)rows[index*4+j]=visit(root[j],j===0?t:p);
+  }
+  next+=total-ROOT_COUNT;
+ }
+ return {rows,territory,physical,histories:[...histories],rootCount:ROOT_COUNT,rootCols:VECTOR_ROOT_COLS,rootRows:VECTOR_ROOT_ROWS};
+}
+
+// Stitch finer source roots into the world-root address space without
+// changing any of their edge functions. The caller must prove visible
+// subroot coverage before publishing a frame.
+export function assembleAdaptiveVectorPacks(entries,depth){
+ if(depth===VECTOR_ROOT_DEPTH)return entries;
+ check(Number.isInteger(depth)&&depth>VECTOR_ROOT_DEPTH&&depth<=0,'adaptive depth');
+ const scale=2**(depth-VECTOR_ROOT_DEPTH),groups=new Map();
+ for(const e of entries){check(e.address.depth===depth,'adaptive address mismatch');const x=Math.floor(e.address.x/scale),y=Math.floor(e.address.y/scale),k=y*VECTOR_ROOT_COLS+x;
+  let g=groups.get(k);if(!g){g={address:{depth:-4,x,y},entries:new Map()};groups.set(k,g);}g.entries.set(e.address.y*1440+e.address.x,e.roles);
+ }
+ return [...groups.values()].map(g=>{
+  const roles={};
+  for(const role of ROLES){
+   const nodes=[],children=[],slabs=[],runs=[],samples=[EMPTY],map=new Map([[JSON.stringify(EMPTY),0]]);
+   const sample=s=>{const k=JSON.stringify(s);let id=map.get(k);if(id===undefined){id=samples.length;samples.push(s);map.set(k,id);}return id;};
+   function append(pack){
+    if(!pack){const i=nodes.length;nodes.push([0,0,0,0]);return i;}
+    const start=nodes.length,ci=children.length,si=slabs.length,ri=runs.length,ids=pack.samples.map(sample);
+    for(const n of pack.nodes){const [kind,a,b]=n;nodes.push(kind===0?[0,ids[a],0,0]:kind===1?[1,ci+a,0,0]:[2,si+a,b,0]);}
+    for(const n of pack.children)children.push(n+start);
+    for(const [lo,hi,at,count]of pack.slabs)slabs.push([lo,hi,at+ri,count]);
+    for(const [lo,hi,id]of pack.runs)runs.push([lo,hi,ids[id],0]);return start;
+   }
+   function visit(x,y,d){
+    if(d===depth)return append(g.entries.get(y*1440+x)?.[role]);
+    const localScale=2**(depth-d);
+    let any=false;for(let j=0;j<localScale&&!any;j++)for(let i=0;i<localScale;i++)if(g.entries.has((y*localScale+j)*1440+x*localScale+i)){any=true;break;}
+    if(!any)return append(null);
+    const at=nodes.length;nodes.push(null);const ci=children.length;children.push(0,0,0,0);
+    for(let j=0;j<4;j++)children[ci+j]=visit(x*2+j%2,y*2+Math.floor(j/2),d+1);
+    nodes[at]=[1,ci,0,0];return at;
+   }
+   visit(g.address.x,g.address.y,-4);roles[role]={nodes,children,slabs,runs,samples};
+  }
+  return {address:g.address,roles};
+ });
+}

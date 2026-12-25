@@ -1,0 +1,93 @@
+import {createGlobeRangeCuller} from './globe-spatial-partition.js';
+import {globeVector} from './globe-camera.js';
+import {decodeVectorWorldChunk,mergeVectorWorldChunks,VECTOR_ROOT_COLS,VECTOR_ROOT_ROWS} from './analytic-vector-world.js';
+import {touchLruEntry,setLruEntry,trimLruEntries} from '../runtime/lru-cache.js';
+
+const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
+const fail=m=>{throw Error('Vector map: '+m);};
+const key=(x,y)=>y*VECTOR_ROOT_COLS+x;
+const boundsCache=new Map();
+function cartesianBounds(x,y,count){
+ const k=[x,y,count].join(':');let box=boundsCache.get(k);if(box)return box;
+ const west=-180+x*4,east=west+count*4,south=-90+y*4,north=south+4;
+ const lon=[west,east,...[-180,-90,0,90,180].filter(v=>v>west&&v<east)],lat=[south,north,...[0].filter(v=>v>south&&v<north)];
+ box=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
+ for(const l of lon)for(const p of lat){const v=globeVector([l,p]);for(let i=0;i<3;i++){box[i]=Math.min(box[i],v[i]-1e-12);box[i+3]=Math.max(box[i+3],v[i]+1e-12);}}
+ boundsCache.set(k,box);return box;
+}
+// Bound the geographic tile as an exact sphere patch (not screen samples).
+// Include a small pixel padding for anti-alias and border shader probes.
+export function planVectorWorldChunks(chunks,c,padding=8){
+ const test=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,padding,{horizonPadding:1e-7});
+ return chunks.filter(t=>test(cartesianBounds(t.x,t.y,t.count))).sort((a,b)=>a.y-b.y||a.x-b.x);
+}
+export function validateVectorWorldIndex(index,expected){
+ if(index.schema!==1||index.day!==expected.day||index.sourceDigest!==expected.sourceDigest||index.archiveSha256!==expected.archiveSha256||index.physicalSha256!==expected.physicalSha256||JSON.stringify(index.range)!==JSON.stringify(expected.range)||!Array.isArray(index.chunks))fail('source index identity');
+ const coverage=new Set(),assets=new Map();
+ for(const t of index.chunks){
+  const {x,y,count,asset:a}=t;
+  if(![x,y,count].every(Number.isSafeInteger)||x<0||y<0||y>=VECTOR_ROOT_ROWS||count<1||count>8||x+count>VECTOR_ROOT_COLS||!hex(a?.sha256)||!hex(a.decodedSha256)||a.encoding!=='gzip'||a.url!=='assets/data/analytic-source/vector-'+a.sha256+'.bin.gz'||![a.compressedBytes,a.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0)||a.decodedBytes>64*1024*1024)fail('chunk descriptor');
+  if(assets.has(a.sha256)&&JSON.stringify(assets.get(a.sha256))!==JSON.stringify(a))fail('conflicting chunk digest');assets.set(a.sha256,a);
+  if(t.coarseAsset){const b=t.coarseAsset;if(t.coarseTolerance!==.025||!hex(b.sha256)||!hex(b.decodedSha256)||b.encoding!=='gzip'||b.url!=='assets/data/analytic-source/vector-'+b.sha256+'.bin.gz'||![b.compressedBytes,b.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0)||b.decodedBytes>64*1024*1024)fail('coarse vector descriptor');}
+
+  for(let j=0;j<count;j++){const k=key(x+j,y);if(coverage.has(k))fail('overlapping geographic roots');coverage.add(k);}
+ }
+ if(coverage.size!==VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS)fail('incomplete world vector roots');
+ return index;
+}
+export function vectorWorldDisplayChunks(index,c,padding=8){
+ const pixelsPerDegree=c.camera.frame.focal/c.camera.frame.distance*Math.PI/180;
+ return planVectorWorldChunks(index.chunks,c,padding).map(t=>pixelsPerDegree*t.coarseTolerance<=.25&&t.coarseAsset?{...t,asset:t.coarseAsset,lod:'coarse'}:{...t,lod:'exact'});
+}
+export function createVectorWorldLoader({load,cacheBytes=32*1024*1024,planBytes=48*1024*1024,concurrent=8}){
+ const chunks=new Map(),flights=new Map(),plans=new Map();let closed=false;
+ const bytesOf=value=>value.rows.byteLength;
+ function get(t){
+  const id=t.asset.sha256,old=touchLruEntry(chunks,id);if(old)return Promise.resolve(old);
+  if(flights.has(id))return flights.get(id);
+  const job=Promise.resolve(load(t.asset)).then(raw=>{
+   const chunk=decodeVectorWorldChunk(raw),wanted=Array.from({length:t.count},(_,i)=>key(t.x+i,t.y));
+   if(JSON.stringify(chunk.addresses.map(a=>key(a.x,a.y)))!==JSON.stringify(wanted))fail('root descriptor mismatch');
+   if(!closed&&bytesOf(chunk)<=cacheBytes){setLruEntry(chunks,id,chunk);trimLruEntries(chunks,null,cacheBytes,bytesOf);}
+   return chunk;
+  }).finally(()=>flights.delete(id));flights.set(id,job);return job;
+ }
+ async function prepare(index,c,{signal}={}){
+  if(closed)fail('disposed');signal?.throwIfAborted();
+  const needed=vectorWorldDisplayChunks(index,c,c.camera.view.zoom>=3?Math.max(8,Math.min(c.viewportWidth,c.viewportHeight)*.12):8);
+  if(!needed.length)fail('empty visible vector plan');
+  const hashes=needed.map(t=>t.asset.sha256),k=JSON.stringify(hashes);
+  for(const [priorKey,prior]of plans)if(prior.index===index&&prior.covers(c)){touchLruEntry(plans,priorKey);return prior;}
+  const previous=touchLruEntry(plans,k);if(previous&&previous.index===index)return previous;
+  const promiseRows=Array(needed.length);let cursor=0;
+  await Promise.all(Array.from({length:Math.min(Math.max(1,concurrent),needed.length)},async()=>{
+   for(;;){signal?.throwIfAborted();const i=cursor++;if(i>=needed.length)return;promiseRows[i]=await get(needed[i]);}
+  }));
+  signal?.throwIfAborted();
+  const world=mergeVectorWorldChunks(promiseRows),keys=new Set(hashes),locations=new Map(needed.map(t=>[t.y+':'+t.x,t.lod]));
+  const result={...world,index,day:index.day,range:index.range,sourceDigest:index.sourceDigest,archiveSha256:index.archiveSha256,physicalSha256:index.physicalSha256,
+   covers:context=>vectorWorldDisplayChunks(index,context).every(t=>keys.has(t.asset.sha256)||locations.get(t.y+':'+t.x)==='exact'),
+   coversGeometry:context=>planVectorWorldChunks(index.chunks,context).every(t=>locations.has(t.y+':'+t.x))};
+  if(!closed&&bytesOf(result)<=planBytes){setLruEntry(plans,k,result);trimLruEntries(plans,null,planBytes,bytesOf);}
+  return result;
+ }
+ return Object.freeze({prepare,clear(){closed=true;chunks.clear();flights.clear();plans.clear();},stats:()=>({chunks:chunks.size,plans:plans.size,bytes:[...chunks.values(),...plans.values()].reduce((n,v)=>n+bytesOf(v),0)})});
+}
+
+// Historical close-ups compile only geographical roots actually intersecting
+// the view. No whole 32-degree pack is generated for a single street-scale
+// viewport. Missing subroots are never admitted as visible coverage.
+export function planHistoricVectorRoots(c,depth=-4){
+ if(!Number.isInteger(depth)||depth< -4||depth>0)fail('historic vector depth');
+ const test=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,8,{horizonPadding:1e-7}),out=[];
+ function visit(x,y,d){
+  const step=4/2**(d+4),west=x*step-180,east=west+step,south=y*step-90,north=south+step;
+  const xs=[west,east,...[-180,-90,0,90,180].filter(v=>v>west&&v<east)],ys=[south,north,...[0].filter(v=>v>south&&v<north)],b=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
+  for(const lon of xs)for(const lat of ys){const v=globeVector([lon,lat]);for(let i=0;i<3;i++){b[i]=Math.min(b[i],v[i]-1e-12);b[i+3]=Math.max(b[i+3],v[i]+1e-12);}}
+  if(!test(b))return;
+  if(d===depth){out.push({depth:d,x,y});return;}
+  for(let j=0;j<4;j++)visit(x*2+j%2,y*2+Math.floor(j/2),d+1);
+ }
+ for(let y=0;y<VECTOR_ROOT_ROWS;y++)for(let x=0;x<VECTOR_ROOT_COLS;x++)visit(x,y,-4);
+ return out.sort((a,b)=>a.y-b.y||a.x-b.x);
+}

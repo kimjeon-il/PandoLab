@@ -52,6 +52,9 @@ rpc.install({handlers:{
   if(current!==session)throw new DOMException('Analytic session superseded','AbortError');
   return result.status==='ready'?rpc.transferResult(result,[result.slots.buffer]):result;
  },
+ 'globe.analytic-vector':async(args,ctx)=>{
+  if(!session)throw Error('Analytic session unavailable');const current=session,result=await current.vectorRoots(args,{signal:ctx.signal});ctx.throwIfCancelled();if(current!==session)throw new DOMException('Analytic vector superseded','AbortError');return result;
+ },
  'globe.analytic-strokes':async(args,ctx)=>{
   if(!session)throw Error('Analytic session unavailable');
   const current=session,result=await current.strokes(args,{signal:ctx.signal});ctx.throwIfCancelled();
@@ -74,6 +77,9 @@ rpc.install({handlers:{
  'globe.physical-viewport':async(args,ctx)=>{
   if(!physicalSession)throw Error('Physical session unavailable');const current=physicalSession,result=await current.prepare(args,{signal:ctx.signal});ctx.throwIfCancelled();
   if(current!==physicalSession)throw new DOMException('Physical session superseded','AbortError');return result.status==='ready'?rpc.transferResult(result,[result.slots.buffer]):result;
+ },
+ 'globe.physical-vector':async(args,ctx)=>{
+  if(!physicalSession)throw Error('Physical session unavailable');const current=physicalSession,result=await current.vectorRoots(args,{signal:ctx.signal});ctx.throwIfCancelled();if(current!==physicalSession)throw new DOMException('Physical vector superseded','AbortError');return result;
  },
  'globe.physical-pick':async(args,ctx)=>{
   if(!physicalSession)throw Error('Physical session unavailable');const current=physicalSession,result=await current.pick(args,{signal:ctx.signal});ctx.throwIfCancelled();

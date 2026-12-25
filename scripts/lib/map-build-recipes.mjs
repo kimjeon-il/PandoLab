@@ -52,6 +52,7 @@ export function createMapRecordRecipe(readSourceBytes,{calculation,zlib=process.
   declare(['globe-base'],territory,{native:true,compression:true,labels:true});
   declare(['face-mesh'],[lib('globe-territorial-faces')]);
   declare(['analytic-band-manifest','analytic-band-chunk'],[lib('globe-analytic-build'),lib('globe-analytic-source'),lib('globe-analytic-band-archive')],{compression:true});
+  declare(['analytic-vector-band'],[lib('globe-analytic-vector-world'),lib('globe-analytic-vector-band-worker')],{compression:true});
   declare(['analytic-display-atlas'],[lib('globe-analytic-display-atlas')],{compression:true});
   declare(['analytic-detail-atlas'],[lib('globe-analytic-detail-atlas')],{compression:true});
   declare(['analytic-physical-manifest','analytic-physical-chunk'],[lib('globe-analytic-build'),lib('globe-analytic-physical-band'),lib('globe-analytic-physical')],{native:true,compression:true});

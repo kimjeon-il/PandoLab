@@ -18,6 +18,8 @@
         "tests/unit/data/globe-analytic-hierarchy-source.test.mjs",
         "tests/unit/data/globe-analytic-source-audit.test.mjs",
         "tests/unit/data/globe-analytic-compiler.test.mjs",
+        "tests/unit/data/analytic-vector-pack.test.mjs",
+        "tests/unit/data/analytic-vector-world.test.mjs",
         "tests/unit/data/globe-analytic-rational.test.mjs",
         "tests/unit/data/analytic-globe-raster.test.mjs",
         "tests/unit/data/analytic-viewer-frame-adapter.test.mjs",

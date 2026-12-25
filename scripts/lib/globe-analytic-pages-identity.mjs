@@ -1,3 +1,5 @@
+import {validateVectorWorldIndex} from '../../src/rendering/analytic-vector-world-loader.js';
+import {decodeVectorWorldChunk,mergeVectorWorldChunks} from '../../src/rendering/analytic-vector-world.js';
 import {decodeDetailIndex} from '../../src/rendering/analytic-detail-atlas.js';
 import {gunzipSync} from 'node:zlib';
 import {decodeAnalyticDisplayAtlas,displayAtlasDateRange} from '../../src/rendering/analytic-display-atlas.js';
@@ -51,6 +53,15 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
  createPhysicalBandReader(physical,p.manifestSha256,()=>{throw Error('No publication validation chunk read');});
  for(const g of Object.values(physical.geometry))for(const b of g.bands)for(const spec of b.chunks)
   check({...spec,url:p.chunkBase+spec.sha256+'.gz',encoding:'gzip'},p.chunkBase+spec.sha256+'.gz');
+ if(a.vectorWorld){const d=a.vectorWorld;if(d.sourceDigest!==a.sourceDigest||d.archiveSha256!==a.manifestSha256||d.physicalSha256!==p.manifestSha256||!same(d.range,displayAtlasDateRange(manifest,physical,d.day)))fail('vector world identity mismatch');
+  const raw=gunzipSync(check(d.index,base+'vector-index-'+d.index.sha256+'.json.gz',{read:true}),{maxOutputLength:d.index.decodedBytes});
+  if(raw.length!==d.index.decodedBytes||sha(raw)!==d.index.decodedSha256)fail('vector index digest mismatch');
+  const index=validateVectorWorldIndex(JSON.parse(raw),d);for(const row of index.chunks){
+   for(const s of [row.asset,row.coarseAsset].filter(Boolean)){const b=gunzipSync(check(s,base+'vector-'+s.sha256+'.bin.gz',{read:true}),{maxOutputLength:s.decodedBytes});
+   if(b.length!==s.decodedBytes||sha(b)!==s.decodedSha256)fail('vector chunk digest mismatch');
+   const c=decodeVectorWorldChunk(b);if(!same(c.addresses,Array.from({length:row.count},(_,i)=>({depth:-4,x:row.x+i,y:row.y}))))fail('vector chunk coverage mismatch');mergeVectorWorldChunks([c]);}
+  }
+ }
  if(a.displayAtlas){const d=a.displayAtlas;if(d.sourceDigest!==a.sourceDigest||d.archiveSha256!==a.manifestSha256||d.physicalSha256!==p.manifestSha256||!/^\d{4}-\d{2}-\d{2}$/.test(d.day)||d.width!==d.height*2||d.width*d.height>4*1024*1024)fail('Invalid world display atlas identity');if(d.range&&JSON.stringify(d.range)!==JSON.stringify(displayAtlasDateRange(manifest,physical,d.day)))fail('Display atlas date equivalence mismatch');const packed=check(d.asset,base+'display-atlas-'+d.asset?.sha256+'.bin.gz',{read:true}),raw=gunzipSync(packed,{maxOutputLength:d.asset.decodedBytes});if(raw.length!==d.asset.decodedBytes||sha(raw)!==d.asset.decodedSha256)fail('Invalid decoded display atlas');const decoded=decodeAnalyticDisplayAtlas(raw,d);if(decoded.w!==d.width||decoded.h!==d.height)fail('Display atlas grid mismatch');}
  for(const d of a.detailAtlases??[]){if(d.sourceDigest!==a.sourceDigest||d.archiveSha256!==a.manifestSha256||d.physicalSha256!==p.manifestSha256||!same(d.range,displayAtlasDateRange(manifest,physical,d.day)))fail('detail atlas identity mismatch');const raw=gunzipSync(check(d.index,base+'detail-index-'+d.index.sha256+'.json.gz',{read:true}),{maxOutputLength:d.index.decodedBytes});if(raw.length!==d.index.decodedBytes||sha(raw)!==d.index.decodedSha256)fail('detail index digest mismatch');const detail=decodeDetailIndex(raw,d),seen=new Map();for(const t of detail.tiles.values()){const s=t.asset;if(seen.has(s.sha256)){if(!same(seen.get(s.sha256),s))fail('conflicting detail pack');continue;}seen.set(s.sha256,s);const b=gunzipSync(check(s,base+'detail-'+s.sha256+'.bin.gz',{read:true}),{maxOutputLength:s.decodedBytes});if(b.length!==s.decodedBytes||sha(b)!==s.decodedSha256)fail('detail pack digest mismatch');}}
  check(a.countryLabels,base+'labels-'+a.countryLabels?.sha256+'.json.gz');

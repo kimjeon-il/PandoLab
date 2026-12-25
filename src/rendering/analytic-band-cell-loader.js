@@ -1,3 +1,4 @@
+import {packVectorCell} from './analytic-vector-pack.js';
 import {createAnalyticBandReader} from './globe-analytic-band-reader.js';
 import {createCanonicalTileCompiler,verifyCanonicalCell} from './globe-analytic-compiler.js';
 import {tileBounds,num} from './globe-analytic-rational.js';
@@ -95,6 +96,11 @@ export async function createAnalyticBandCellLoader({manifest,manifestSha256,sour
    check();signal?.throwIfAborted();if(!validRootDepth(depth)||a.depth!==depth)fail('invalid display root address');
    const c=await compilerFor(scopeFor(a));check();signal?.throwIfAborted();return c.displaySampler(day);
  }
+ async function loadVectorPack(a,{signal}={}){
+  check();signal?.throwIfAborted();if(!validRootDepth(a.depth))fail('invalid world vector root');
+  const c=await compilerFor(scopeFor(a));signal?.throwIfAborted();
+  try{return c.materializeVectorDisplay(day,a);}catch{return packVectorCell(await c.materializeAsync(day,a,{signal}));}
+ }
  function portForDepth(depth){if(!validRootDepth(depth))fail('invalid source depth');return Object.freeze({loadRoot:(a,o)=>loadRoot(a,o,depth),loadCell:(a,o)=>loadCell(a,o,depth),loadDisplaySampler:(a,o)=>loadDisplaySampler(a,o,depth)});}
- return Object.freeze({loadRoot:(a,o)=>loadRoot(a,o),loadCell:(a,o)=>loadCell(a,o),portForDepth,ensureOwnerScope,readStrokeScope:(min,max,{signal}={})=>activeScope([min,max],{signal}),ownerIds(face){return ownerChains.get(face)??[];},clear(){disposed=true;lifetime.abort();for(const c of bands.values())c.compiler?.releaseDate();bands.clear();roots.clear();ownerChains.clear();activeScopes.clear();pendingScopes.clear();rootBytes=0;scopeBytes=0;}});
+ return Object.freeze({loadVectorPack,loadRoot:(a,o)=>loadRoot(a,o),loadCell:(a,o)=>loadCell(a,o),portForDepth,ensureOwnerScope,readStrokeScope:(min,max,{signal}={})=>activeScope([min,max],{signal}),ownerIds(face){return ownerChains.get(face)??[];},clear(){disposed=true;lifetime.abort();for(const c of bands.values())c.compiler?.releaseDate();bands.clear();roots.clear();ownerChains.clear();activeScopes.clear();pendingScopes.clear();rootBytes=0;scopeBytes=0;}});
 }
