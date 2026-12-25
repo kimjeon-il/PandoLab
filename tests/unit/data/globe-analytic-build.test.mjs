@@ -84,7 +84,7 @@ test('preferred archive reuse stays exact across months in the same source inter
 });
 
 test('world vector coarse bundles store each compressed chunk once and preserve exact bytes',async()=>{
- const {bundleVectorCoarseChunks,packageVectorWorldTransport}=await import('../../../scripts/lib/globe-analytic-vector-transport.mjs');
+ const {bundleVectorCoarseChunks,packageVectorWorldTransport,stageVectorWorldTransport}=await import('../../../scripts/lib/globe-analytic-vector-transport.mjs');
  const {gzipSync}=await import('node:zlib');
  const data=new Map(),assets=new Map();
  const asset=value=>{const raw=Buffer.from(value),b=gzipSync(raw),sha256=hash(b),url='assets/data/analytic-source/vector-'+sha256+'.bin.gz';data.set(sha256,b);return {url,sha256,encoding:'gzip',compressedBytes:b.length,decodedBytes:raw.length,decodedSha256:hash(raw)};};
@@ -106,4 +106,16 @@ test('world vector coarse bundles store each compressed chunk once and preserve 
  assert.equal(stage.size,3);assert.equal(stage.has(fine.url),true);assert.equal(stage.has(a.url),false);assert.equal(stage.has(b.url),false);assert.equal(stage.has(oldIndex.url),false);
  const {gunzipSync}=await import('node:zlib'),after=JSON.parse(gunzipSync(stage.get(packaged.index.url)));
  assert.deepEqual(after.chunks,out);
+ // The frontend owns an append-only global membership set across map projects.
+ // Do not ever register a superseded member in that set, or another view's
+ // existing asset may be deleted and the cached Pages snapshot will fail.
+ const globalFiles=new Map([[b.url,data.get(b.sha256)]]),globalMembership=new Set([b.url]);
+ const staged=await stageVectorWorldTransport(async emit=>{
+  emit(oldIndex.url,oldPacked);for(const v of [fine,a,b])emit(v.url,data.get(v.sha256));
+  return {index:oldIndex};
+ },(path,bytes)=>{globalMembership.add(path);globalFiles.set(path,bytes);});
+ assert.deepEqual(staged,packaged);
+ assert.equal(globalFiles.has(b.url),true);assert.equal(globalFiles.has(a.url),false);
+ assert.equal(globalFiles.has(oldIndex.url),false);
+ assert.deepEqual([...globalMembership].sort(),[...globalFiles.keys()].sort());
 });

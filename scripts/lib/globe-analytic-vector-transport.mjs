@@ -58,3 +58,16 @@ export function packageVectorWorldTransport(world,{read,emit,remove}){
  if(spec.url!==world.index.url)remove(world.index.url);
  return {...world,index:spec};
 }
+
+// Build into a project-local map first. The global Pages membership is
+// append-only and may contain assets referenced by another project. Publish
+// only the finalized transport files, never delete from that global owner.
+export async function stageVectorWorldTransport(build,emit){
+ const staged=new Map(),stage=(path,bytes)=>staged.set(path,bytes);
+ const world=packageVectorWorldTransport(await build(stage),{
+  read:path=>{const bytes=staged.get(path);if(!bytes)throw Error('Missing staged vector asset '+path);return bytes;},
+  emit:stage,remove:path=>staged.delete(path)
+ });
+ for(const [path,bytes]of staged)emit(path,bytes);
+ return world;
+}
