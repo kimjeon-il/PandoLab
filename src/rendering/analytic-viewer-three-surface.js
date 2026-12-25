@@ -12,27 +12,39 @@ import {renderCacheBudget} from './render-cache-budget.js';
 export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,residency,workScheduler,
  cacheBudget=renderCacheBudget(),onBeforeResize=()=>{},onLabelReady=()=>{},onLabelError=()=>{},onRestoreNeeded=()=>{},
  createRenderer=(o)=>new THREE.WebGLRenderer(o),createLabels=createThreeGlobeLabels,
- createGpuPreparation=createGlobeGpuPreparation,createGpuBudget=createGlobeGpuFrameBudget}){
+ createGpuPreparation=createGlobeGpuPreparation,createGpuBudget=createGlobeGpuFrameBudget,
+ setFenceTimer=setTimeout,clearFenceTimer=clearTimeout}){
  const renderer=createRenderer({canvas,context}),scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(GLOBE_FIELD_OF_VIEW,1),
  copyScene=new THREE.Scene(),viewport={value:new THREE.Vector2()},raster=createThreeAnalyticRasterSurface(THREE,{scene});
  const gpuFrameBudget=createGpuBudget({totalRenderBytes:cacheBudget.totalRenderBytes});
  const gpuPreparation=createGpuPreparation(THREE,{renderer,camera,gpuFrameBudget});
  let pixelRatio=1,accepted=null,scratch=null,closed=false,sequence=0,worldAtlas=null,flight=null,preparedContext=null,completedCamera=null,lastSubmittedContext=null;
  const cadence={submitted:0,completed:0,busyDeferrals:0,timedFlights:0,totalFlightMs:0,maxFlightMs:0,errorChecks:0,errorCheckMs:0,maxErrorCheckMs:0,labelPreparations:0,duplicateLabelPreparationsAvoided:0};
- const syncGl=renderer.getContext?.(),profileGpu=globalThis.__PANDOLAB_GPU_PROFILE__===true;let stageFences=[],lastStagePoll=-Infinity;
+ const syncGl=renderer.getContext?.(),profileGpu=globalThis.__PANDOLAB_GPU_PROFILE__===true;let stageFences=[],lastStagePoll=-Infinity,fenceTimer=null,lastFencePoll=-Infinity,asyncFlightError=null;
  const canFence=typeof syncGl?.fenceSync==='function'&&typeof syncGl?.clientWaitSync==='function'&&typeof syncGl?.deleteSync==='function';
- function clearFlight(){if(flight){syncGl.deleteSync(flight.sync);flight=null;}for(const row of stageFences)syncGl.deleteSync(row.sync);stageFences=[];}
+ function clearFlight(){if(fenceTimer!==null){clearFenceTimer(fenceTimer);fenceTimer=null;}if(flight){syncGl.deleteSync(flight.sync);flight=null;}for(const row of stageFences)syncGl.deleteSync(row.sync);stageFences=[];}
  function markStage(name,started){if(!profileGpu||!canFence)return;const sync=syncGl.fenceSync(syncGl.SYNC_GPU_COMMANDS_COMPLETE,0);if(sync){stageFences.push({name,started,sync});(cadence.stages??={})[name]={pending:true};}}
  function pollStages(force=false){if(!profileGpu||(!force&&performance.now()-lastStagePoll<32))return;lastStagePoll=performance.now();
   for(const row of stageFences){const status=syncGl.clientWaitSync(row.sync,0,0);if(status!==syncGl.TIMEOUT_EXPIRED){syncGl.deleteSync(row.sync);cadence.stages[row.name]={pending:false,waitMs:Math.max(0,performance.now()-row.started),status};row.done=true;}}
   stageFences=stageFences.filter(row=>!row.done);
  }
- function canBeginFrame(){if(!flight||!canFence)return true;if(syncGl.isContextLost?.()){clearFlight();return false;}const elapsed=Math.max(0,performance.now()-flight.started),result=syncGl.clientWaitSync(flight.sync,0,0);if(result===syncGl.TIMEOUT_EXPIRED){cadence.busyDeferrals++;flight.waited=true;pollStages();return false;}if(result===syncGl.WAIT_FAILED){clearFlight();throw Error('Analytic GPU frame synchronization failed');}cadence.completed++;if(flight.waited||elapsed<=100){cadence.timedFlights++;cadence.totalFlightMs+=elapsed;cadence.maxFlightMs=Math.max(cadence.maxFlightMs,elapsed);gpuFrameBudget.noteFrame?.({frameId:flight.sequence,durationMs:elapsed,painted:true,moving:flight.moving});}const {deferredValidation,camera:finishedCamera}=flight;pollStages(true);clearFlight();if(deferredValidation)check();completedCamera=finishedCamera;return true;}
+ function pollFlight(){if(!flight||!canFence)return true;lastFencePoll=performance.now();if(syncGl.isContextLost?.()){clearFlight();return false;}const elapsed=Math.max(0,performance.now()-flight.started),result=syncGl.clientWaitSync(flight.sync,0,0);if(result===syncGl.TIMEOUT_EXPIRED){cadence.busyDeferrals++;flight.waited=true;pollStages();return false;}if(result===syncGl.WAIT_FAILED){clearFlight();throw Error('Analytic GPU frame synchronization failed');}cadence.completed++;if(flight.waited||elapsed<=100){cadence.timedFlights++;cadence.totalFlightMs+=elapsed;cadence.maxFlightMs=Math.max(cadence.maxFlightMs,elapsed);gpuFrameBudget.noteFrame?.({frameId:flight.sequence,durationMs:elapsed,painted:true,moving:flight.moving});}const {deferredValidation,camera:finishedCamera}=flight;pollStages(true);clearFlight();if(deferredValidation)check();completedCamera=finishedCamera;return true;}
+ // The last submitted pose may have no further input or invalidation while
+ // fingers are still down. A completed GPU command must be observed even
+ // then. Reuse the same nonblocking fence check; skip redundant polling
+ // when the normal navigation scheduler has recently checked it.
+ function pollOutstandingFrame(){
+  fenceTimer=null;if(closed||!flight)return;
+  try{if(performance.now()-lastFencePoll>=12)pollFlight();}
+  catch(error){asyncFlightError=error;onRestoreNeeded(error);return;}
+  if(flight)fenceTimer=setFenceTimer(pollOutstandingFrame,16);
+ }
+ function canBeginFrame(){if(asyncFlightError){const error=asyncFlightError;asyncFlightError=null;throw error;}return pollFlight();}
  function canCaptureRecoveryFrame(){
   if(!flight||!canFence)return true;if(syncGl.isContextLost?.())return false;
   const status=syncGl.clientWaitSync(flight.sync,0,0);return status===syncGl.ALREADY_SIGNALED||status===syncGl.CONDITION_SATISFIED;
  }
- function noteFlight(c,started=performance.now(),deferredValidation=false){if(!canFence){completedCamera=c.camera.view;return;}if(flight){syncGl.deleteSync(flight.sync);flight=null;}const sync=syncGl.fenceSync(syncGl.SYNC_GPU_COMMANDS_COMPLETE,0);if(!sync)throw Error('Analytic GPU frame synchronization unavailable');flight={sync,started,sequence,moving:!!c.moving,waited:false,deferredValidation,camera:c.camera.view};cadence.submitted++;syncGl.flush?.();}
+ function noteFlight(c,started=performance.now(),deferredValidation=false){if(!canFence){completedCamera=c.camera.view;return;}if(flight){syncGl.deleteSync(flight.sync);flight=null;}const sync=syncGl.fenceSync(syncGl.SYNC_GPU_COMMANDS_COMPLETE,0);if(!sync)throw Error('Analytic GPU frame synchronization unavailable');flight={sync,started,sequence,moving:!!c.moving,waited:false,deferredValidation,camera:c.camera.view};cadence.submitted++;syncGl.flush?.();lastFencePoll=-Infinity;if(fenceTimer!==null)clearFenceTimer(fenceTimer);fenceTimer=setFenceTimer(pollOutstandingFrame,16);}
  // Compile and upload new persistent stroke geometry before its first
  // actual gesture. The 1x1 buffer is never displayed: it only warms GPU
  // programs and buffers while the independently rendered initial map is
@@ -136,6 +148,6 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  Object.defineProperty(canvas,'__pandoDrawCamera',{configurable:true,get:()=>accepted?.camera.view??null});
  Object.defineProperty(canvas,'__pandoCompletedCamera',{configurable:true,get:()=>completedCamera});
  setPalette(palette);
- return Object.freeze({renderer,labels,prepareLabels,submit,preserve,setPalette,supportsAtlas,canBeginFrame,canCaptureRecoveryFrame,abandonFrameFence(){flight=null;preparedContext=null;completedCamera=null;},restore(){preparedContext=null;completedCamera=null;lastSubmittedContext=null;clearFlight();worldAtlas?.reset();accepted?.target.dispose();scratch?.dispose();accepted=null;scratch=null;gpuPreparation.restore();labels.restoreTextures();updateCharge();},stats:()=>({analyticRaster:true,legacyCountryMeshes:0,gpuAtlas:worldAtlas?.stats(),colorTargetBytes:bytes(accepted?.target)+bytes(scratch),gpuPreparation:gpuPreparation.stats(),labelCache:labels.cacheStats?.(),gpuCadence:{...cadence,pending:!!flight}}),
+ return Object.freeze({renderer,labels,prepareLabels,submit,preserve,setPalette,supportsAtlas,canBeginFrame,canCaptureRecoveryFrame,abandonFrameFence(){if(fenceTimer!==null){clearFenceTimer(fenceTimer);fenceTimer=null;}flight=null;asyncFlightError=null;preparedContext=null;completedCamera=null;},restore(){asyncFlightError=null;preparedContext=null;completedCamera=null;lastSubmittedContext=null;clearFlight();worldAtlas?.reset();accepted?.target.dispose();scratch?.dispose();accepted=null;scratch=null;gpuPreparation.restore();labels.restoreTextures();updateCharge();},stats:()=>({analyticRaster:true,legacyCountryMeshes:0,gpuAtlas:worldAtlas?.stats(),colorTargetBytes:bytes(accepted?.target)+bytes(scratch),gpuPreparation:gpuPreparation.stats(),labelCache:labels.cacheStats?.(),gpuCadence:{...cadence,pending:!!flight}}),
  dispose(){if(closed)return;closed=true;clearFlight();labels.dispose();raster.dispose();worldAtlas?.dispose();gpuPreparation.dispose();scratch?.dispose();accepted?.target.dispose();accepted=null;scratch=null;residency?.remove(key);copyScene.remove(image);geo.dispose();copy.dispose();delete canvas.__pandoDrawCamera;delete canvas.__pandoCompletedCamera;renderer.dispose();}});
 }

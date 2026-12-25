@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createAnalyticViewerThreeSurface} from '../../../src/rendering/analytic-viewer-three-surface.js';
 import {createGlobeCamera} from '../../../src/rendering/globe-camera.js';
-function fixture({fence=false}={}){
+function fixture({fence=false,fenceTimers=null}={}){
  const log=[],state={target:null,display:null,fail:false,failCopy:false,disposed:0,fenceReady:false,fences:0,deletedFences:0,waits:0,getErrors:0,errorCode:0};let nextId=0;
  class Scene{constructor(){this.rows=[]}add(v){this.rows.push(v)}remove(v){this.rows=this.rows.filter(x=>x!==v)}}
  class BufferGeometry{setAttribute(){}dispose(){}}class BufferAttribute{}class ShaderMaterial{constructor(v){Object.assign(this,v)}dispose(){}}
@@ -14,7 +14,7 @@ function fixture({fence=false}={}){
  const renderer={capabilities:{maxTextureSize:4096},extensions:{has:()=>true},debug:{},setClearColor(){},getContext:()=>gl,setRenderTarget(t){state.target=t;log.push(['target',t?.id??null])},getRenderTarget:()=>state.target,
  setDrawingBufferSize(w,h,dpr){state.display=null;log.push(['resize',w,h,dpr])},render(scene){if(state.target){if(state.fail){state.fail=false;throw Error('stage failure')}state.target.texture.data=scene.rows[0].material.uniforms.rasterTexture.value.image.data.slice();log.push(['stage',state.target.id]);}else{if(state.failCopy){state.failCopy=false;throw Error('copy failure')}state.display=scene.rows[0].material.uniforms.image.value.data.slice();log.push(['display']);}},dispose(){}};
  const labels={setPalette(){},update:()=>true,hitSnapshot:()=>p=>p[0]===1?'label':null,flushUploads(){},restoreTextures(){},dispose(){}};
- const canvas={},residency={set(){},remove(){}};const surface=createAnalyticViewerThreeSurface(THREE,{canvas,context:gl,palette:{background:'#000',labels:{}},residency,cacheBudget:{totalRenderBytes:100000,labelAtlasBytes:4096},createRenderer:()=>renderer,createLabels:()=>labels,createGpuPreparation:()=>({stats:()=>({}),dispose(){},restore(){}}),createGpuBudget:()=>({beginFrame(){}})});
+ const canvas={},residency={set(){},remove(){}};const surface=createAnalyticViewerThreeSurface(THREE,{canvas,context:gl,palette:{background:'#000',labels:{}},residency,cacheBudget:{totalRenderBytes:100000,labelAtlasBytes:4096},createRenderer:()=>renderer,createLabels:()=>labels,createGpuPreparation:()=>({stats:()=>({}),dispose(){},restore(){}}),createGpuBudget:()=>({beginFrame(){}}),...(fenceTimers??{})});
  return{surface,state,log,canvas};
 }
 const frame=(width,height,r)=>{const camera=createGlobeCamera({center:[0,0],zoom:8},{width,height});return{context:{camera,width,height,viewportWidth:width,viewportHeight:height,dpr:1},rgba:new Uint8Array(width*height*4).fill(r)}};
@@ -59,4 +59,18 @@ test('recovery capture cannot enqueue behind an unfinished GPU frame',()=>{
  assert.equal(surface.canCaptureRecoveryFrame(),false);assert.equal(state.deletedFences,0);assert.equal(canvas.__pandoCompletedCamera,null);
  state.fenceReady=true;assert.equal(surface.canCaptureRecoveryFrame(),true);assert.equal(state.deletedFences,0);
  assert(surface.canBeginFrame());assert.equal(state.deletedFences,1);surface.dispose();
+});
+
+
+test('last submitted frame completes without further touch input or a repaint request',()=>{
+ const timers=new Map();let serial=0;
+ const {surface,state,canvas,log}=fixture({fence:true,fenceTimers:{setFenceTimer(fn){const id=++serial;timers.set(id,fn);return id;},clearFenceTimer(id){timers.delete(id);}}});
+ const a=frame(3,2,7);surface.submit(a);
+ assert.equal(canvas.__pandoCompletedCamera,null);assert.equal(timers.size,1);
+ const draws=log.filter(x=>x[0]==='display').length;
+ state.fenceReady=true;const [id,callback]=timers.entries().next().value;timers.delete(id);callback();
+ assert.equal(canvas.__pandoCompletedCamera,a.context.camera.view);
+ assert.equal(surface.stats().gpuCadence.pending,false);assert.equal(timers.size,0);
+ assert.equal(log.filter(x=>x[0]==='display').length,draws,'observing completion does not enqueue another draw');
+ surface.dispose();
 });
