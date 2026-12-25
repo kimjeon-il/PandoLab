@@ -87,7 +87,10 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  const atlasSpec=spec.displayAtlas,vectorSpec=spec.vectorWorld;let atlasPromise=null,vectorIndexPromise=null;
  if(vectorSpec&&(!hex(vectorSpec.index?.sha256)||vectorSpec.sourceDigest!==spec.sourceDigest||vectorSpec.archiveSha256!==spec.manifestSha256||vectorSpec.physicalSha256!==spec.physical.manifestSha256||!atlasSupportsDay(vectorSpec,vectorSpec.day)||vectorSpec.index.encoding!=='gzip'||vectorSpec.index.url!=='assets/data/analytic-source/vector-index-'+vectorSpec.index.sha256+'.json.gz'))fail('invalid vector world receipt');
  const vectorBundles=createVectorBundleLoader({cacheBytes:Math.min(16*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.12)),concurrent:Math.max(6,cacheBudget.concurrentLoads),load:async a=>(await store.loadAsset(a,'background',a.sha256,'지도 벡터 묶음',v=>v)).value});
- const decodeVector=async(a,b)=>(await store.decodeStoredAsset(b,a,'background',a.sha256,'지도 벡터 자료',v=>new Uint8Array(v))).value;
+ const decodeVector=async(a,b)=>{
+  if(a.bundle?.memberEncoding==='decoded'){await store.validateStoredAsset(b,{sha256:a.decodedSha256,compressedBytes:a.decodedBytes},'지도 벡터 자료');return new Uint8Array(b);}
+  return (await store.decodeStoredAsset(b,a,'background',a.sha256,'지도 벡터 자료',v=>new Uint8Array(v))).value;
+ };
  const vectorPacks=createAnalyticDetailPackCache({decodedBudget:0,storedBudget:Math.min(24*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.1)),load:async a=>{
   if(!a.bundle)return store.loadAsset(a,'background',a.sha256,'지도 벡터 자료',v=>new Uint8Array(v));
   const packed=await vectorBundles.read(a);

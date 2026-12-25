@@ -86,6 +86,7 @@ export function vectorWorldNavigationChunks(index,c,{reserveBudget=12*1024*1024}
 // Network admission for immutable compressed transport groups is separate
 // from native vector decode. Only groups intersecting a requested view enter
 // this bounded cache, and revisits reuse them without new network transfers.
+const decodedBundle=b=>b?.memberEncoding==='decoded',bundleMemberLength=a=>decodedBundle(a.bundle)?a.decodedBytes:a.compressedBytes;
 export function createVectorBundleLoader({load,cacheBytes=16*1024*1024,concurrent=6}){
  const rows=new Map(),flights=new Map();let generation=0;
  function get(spec){
@@ -93,7 +94,7 @@ export function createVectorBundleLoader({load,cacheBytes=16*1024*1024,concurren
   if(flights.has(id))return flights.get(id);
   const g=generation;
   const job=Promise.resolve(load(spec)).then(bytes=>{
-   if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==spec.compressedBytes)fail('invalid vector bundle bytes');
+   if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==(decodedBundle(spec)?spec.decodedBytes:spec.compressedBytes))fail('invalid vector bundle bytes');
    if(g===generation&&bytes.byteLength<=cacheBytes){setLruEntry(rows,id,bytes);trimLruEntries(rows,null,cacheBytes,b=>b.byteLength);}
    return bytes;
   });
@@ -102,15 +103,15 @@ export function createVectorBundleLoader({load,cacheBytes=16*1024*1024,concurren
  async function prepare(assets,signal){
   const specs=[...new Map(assets.filter(a=>a.bundle).map(a=>[a.bundle.sha256,a.bundle])).values()];
   // Never prefetch more than the resident compressed window.
-  if(specs.reduce((n,s)=>n+s.compressedBytes,0)>cacheBytes)return;
+  if(specs.reduce((n,s)=>n+(decodedBundle(s)?s.decodedBytes:s.compressedBytes),0)>cacheBytes)return;
   let i=0;await Promise.all(Array.from({length:Math.min(concurrent,specs.length)},async()=>{
    for(;;){signal?.throwIfAborted();const j=i++;if(j>=specs.length)return;await get(specs[j]);}
   }));
  }
  async function read(asset){
-  const bytes=await get(asset.bundle);return bytes.slice(asset.bundleOffset,asset.bundleOffset+asset.compressedBytes);
+  const bytes=await get(asset.bundle);return bytes.slice(asset.bundleOffset,asset.bundleOffset+bundleMemberLength(asset));
  }
- async function withBundle(spec,use){const bytes=await get(spec);return use(asset=>{if(asset.bundle?.sha256!==spec.sha256)fail('vector bundle group mismatch');return bytes.slice(asset.bundleOffset,asset.bundleOffset+asset.compressedBytes);});}
+ async function withBundle(spec,use){const bytes=await get(spec);return use(asset=>{if(asset.bundle?.sha256!==spec.sha256)fail('vector bundle group mismatch');return bytes.slice(asset.bundleOffset,asset.bundleOffset+bundleMemberLength(asset));});}
  return Object.freeze({prepare,read,withBundle,clear(){generation++;rows.clear();flights.clear();}});
 }
 export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*1024*1024,planBytes=48*1024*1024,globalPlanBudget=0,concurrent=8}){
@@ -193,11 +194,12 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
  const bundles=new Map();
  for(const [id,a]of assets){
   if(!hex(id)||a?.sha256!==id||!hex(a.decodedSha256)||a.encoding!=='gzip'||a.url!=='assets/data/analytic-source/role-program-'+id+'.bin.gz'||![a.decodedBytes,a.compressedBytes].every(n=>Number.isSafeInteger(n)&&n>0)||a.decodedBytes>64*1024*1024)fail('historic role asset receipt');
-  if(a.bundle){const b=a.bundle,o=a.bundleOffset;if(!hex(b.sha256)||b.url!=='assets/data/analytic-source/vector-bundle-'+b.sha256+'.bin'||b.encoding!=='identity'||!Number.isSafeInteger(b.compressedBytes)||b.compressedBytes<1||b.compressedBytes>2*1024*1024||b.decodedBytes!==b.compressedBytes||!Number.isSafeInteger(o)||o<0||o+a.compressedBytes>b.compressedBytes)fail('historic role bundle receipt');
-   let group=bundles.get(b.sha256);if(!group){group={spec:b,ranges:[]};bundles.set(b.sha256,group);}else if(JSON.stringify(group.spec)!==JSON.stringify(b))fail('historic role conflicting bundle');group.ranges.push([o,o+a.compressedBytes]);
+  if(a.bundle){const b=a.bundle,o=a.bundleOffset,raw=decodedBundle(b),extent=raw?b.decodedBytes:b.compressedBytes,size=bundleMemberLength(a);
+   if(!hex(b.sha256)||b.url!=='assets/data/analytic-source/vector-bundle-'+b.sha256+(raw?'.bin.gz':'.bin')||b.encoding!==(raw?'gzip':'identity')||!Number.isSafeInteger(b.compressedBytes)||b.compressedBytes<1||b.compressedBytes>2*1024*1024||raw&&(!hex(b.decodedSha256)||!Number.isSafeInteger(b.decodedBytes)||b.decodedBytes<1||b.decodedBytes>8*1024*1024)||!raw&&(b.memberEncoding!==undefined||b.decodedBytes!==b.compressedBytes)||!Number.isSafeInteger(o)||o<0||o+size>extent)fail('historic role bundle receipt');
+   let group=bundles.get(b.sha256);if(!group){group={spec:b,ranges:[]};bundles.set(b.sha256,group);}else if(JSON.stringify(group.spec)!==JSON.stringify(b))fail('historic role conflicting bundle');group.ranges.push([o,o+size]);
   }else if(a.bundleOffset!==undefined)fail('historic role orphan bundle offset');
  }
- for(const {spec,ranges}of bundles.values()){let end=0;for(const [a,b]of ranges.sort((x,y)=>x[0]-y[0])){if(a!==end)fail('historic role bundle gap');end=b;}if(end!==spec.compressedBytes)fail('historic role bundle extent');}
+ for(const {spec,ranges}of bundles.values()){let end=0;for(const [a,b]of ranges.sort((x,y)=>x[0]-y[0])){if(a!==end)fail('historic role bundle gap');end=b;}if(end!==(decodedBundle(spec)?spec.decodedBytes:spec.compressedBytes))fail('historic role bundle extent');}
  const roots=new Map(),exactIds=new Set(),validAddress=a=>a?.depth===-4&&Number.isInteger(a.x)&&Number.isInteger(a.y)&&a.x>=0&&a.x<VECTOR_ROOT_COLS&&a.y>=0&&a.y<VECTOR_ROOT_ROWS;
  for(const item of index.roots){
   const a=item.address;if(!validAddress(a)||roots.has(key(a.x,a.y)))fail('historic role root duplicate or invalid');
@@ -216,7 +218,7 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
  // per varying window and let the normal plan LRU retain additional ones
  // whenever its measured resident budget permits.
  const bindingKey=names=>JSON.stringify(Object.entries(names??{}).map(([face,item])=>[face,item?.id]));
- let paged=null;const pagedWindows=[];
+ let paged=null;const pagedWindows=[],pagedRawUses=new Map();
  if(pagedBudget>0&&coarseByExact&&roots.size===VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS){
   let uses=new Map(),certBytes=0,maxPages=0;const pageRows=16384,pageBytes=pageRows*16,limit=Math.min(planBytes,pagedBudget),certSize=VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS*(64*16+16);
   // If an old, very broad window cannot fit the resident arena, keep the
@@ -253,7 +255,7 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
    if(!Number.isSafeInteger(pages)||pages<=0||pages*pageRows>2048*2048||pages*pageBytes+cert>limit)continue;
    uses=candidate;maxPages=pages;certBytes=cert;pagedWindows.push({...w,bindings});
   }
-  if(pagedWindows.length&&maxPages>0)paged=createDirectPagedRoles({pageRows,maxPages});
+  if(pagedWindows.length&&maxPages>0){paged=createDirectPagedRoles({pageRows,maxPages});for(const key of uses.keys()){const id=key.split(':',3)[1];pagedRawUses.set(id,(pagedRawUses.get(id)??0)+1);}}
  }
  const cache=new Map(),stored=new Map(),flights=new Map(),plans=new Map(),usage=new Map();let closed=false,storedBytes=0;
  for(const item of index.roots)for(const role of HISTORIC_ROLES)for(const [from,to,id]of item.roles[role]){const prior=usage.get(id);if(prior){if(from<prior.from)prior.from=from;if(to>prior.to)prior.to=to;}else usage.set(id,{from,to});}
@@ -294,7 +296,10 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
   await Promise.all(Array.from({length:Math.min(Math.max(1,Math.min(concurrent,8)),groups.length)},async()=>{for(;;){
    signal?.throwIfAborted();const i=cursor++;if(i>=groups.length)return;const group=groups[i],bundle=assets.get(group[0]).bundle;
    async function readGroup(loadMember){for(const id of group){signal?.throwIfAborted();const program=await get(id,loadMember,!tx);signal?.throwIfAborted();if(tx){for(const role of missing.get(id))records.set(role+':'+id,tx.install(role,id,program));}else loaded.set(id,program);}}
-   if(bundle&&withBundle&&decodeBundleMember&&group.some(id=>!cache.has(id)&&!flights.has(id)&&!stored.has(id)))await withBundle(bundle,read=>readGroup(async a=>{const packed=read(a),raw=await decodeBundleMember(a,packed);retainStored(a.sha256,packed);return raw;}));
+   if(bundle&&withBundle&&decodeBundleMember&&group.some(id=>!cache.has(id)&&!flights.has(id)&&!stored.has(id)))await withBundle(bundle,read=>readGroup(async a=>{const packed=read(a),raw=await decodeBundleMember(a,packed);// A directly installed program is already authoritative in the paged arena.
+      // Keep a second raw member copy only if another admitted role or
+      // physical binding can need the same original bytes.
+      if(!tx||(pagedRawUses.get(a.sha256)??0)>1)retainStored(a.sha256,packed);return raw;}));
    else await readGroup(load);
   }}));
   signal?.throwIfAborted();if(closed)fail('historic role loader disposed');

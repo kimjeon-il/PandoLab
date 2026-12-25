@@ -6,7 +6,7 @@ const base='assets/data/analytic-source/';
 // Group existing gzip members by 128° × 16° geographic blocks. This is
 // transport only: each exact compressed member and original source remain
 // unchanged, including the case where coarse and fine share one member.
-export function bundleVectorCoarseChunks(chunks,coarseBytes,emit,{blockCols=32,blockRows=4,groupTag=()=>''}={}) {
+export function bundleVectorCoarseChunks(chunks,coarseBytes,emit,{blockCols=32,blockRows=4,groupTag=()=>'',decodedBundle=()=>false}={}) {
  const groups=new Map(),descriptors=new Map(),maxBytes=2*1024*1024;
  for(const row of chunks){
   const c=row.coarseAsset;if(!c)continue;
@@ -16,11 +16,19 @@ export function bundleVectorCoarseChunks(chunks,coarseBytes,emit,{blockCols=32,b
  }
  function flush(members){
   if(!members.length)return;
-  const packed=Buffer.concat(members.map(m=>m.bytes)),digest=sha(packed);
-  const bundle={url:base+'vector-bundle-'+digest+'.bin',sha256:digest,encoding:'identity',compressedBytes:packed.length,decodedBytes:packed.length};
+  let packed=Buffer.concat(members.map(m=>m.bytes)),raw=null;
+  // For a small set of far-view members, one bounded gzip stream avoids
+  // thousands of separate browser stream setups. Verify every original
+  // member's exact decoded bytes before changing transport; detail assets
+  // retain their independent gzip members.
+  if(members.every(m=>decodedBundle(m.spec))&&members.reduce((n,m)=>n+m.spec.decodedBytes,0)<=8*1024*1024){
+   const parts=members.map(({spec,bytes})=>{const body=gunzipSync(bytes,{maxOutputLength:spec.decodedBytes});if(body.length!==spec.decodedBytes||sha(body)!==spec.decodedSha256)throw Error('Invalid decoded role bundle member');return body;}),candidate=Buffer.concat(parts),encoded=gzipSync(candidate,{level:6,mtime:0});
+   if(encoded.length<=maxBytes&&encoded.length<=packed.length){packed=encoded;raw=candidate;}
+  }
+  const digest=sha(packed),bundle={url:base+'vector-bundle-'+digest+(raw?'.bin.gz':'.bin'),sha256:digest,encoding:raw?'gzip':'identity',compressedBytes:packed.length,decodedBytes:raw?.length??packed.length,...(raw?{memberEncoding:'decoded',decodedSha256:sha(raw)}:{})};
   emit(bundle.url,packed);let offset=0;
   for(const {spec,bytes}of members){
-   descriptors.set(spec.sha256,{...spec,bundle,bundleOffset:offset});offset+=bytes.length;
+   descriptors.set(spec.sha256,{...spec,bundle,bundleOffset:offset});offset+=raw?spec.decodedBytes:bytes.length;
   }
  }
  for(const members of groups.values()){
@@ -76,7 +84,7 @@ export async function stageVectorWorldTransport(build,emit){
 // first geographic use in 24° × 40° blocks, never copy a member
 // because a second date/root references it. Read members lazily so a large
 // all-era edition does not allocate another complete compressed archive.
-export function bundleHistoricRolePrograms(index,{read,emit,remove}){
+export function bundleHistoricRolePrograms(index,{read,emit,remove,outerGzip=false}){
  const members=[],seen=new Set(),assets=index.assets,coverage=new Map(),multi=!!index.from&&!!index.to&&index.from<index.to,coarseMap=index.coarseByExact??null,coarseIds=new Set(Object.values(coarseMap??{}));
  for(const {address,roles}of index.roots)for(const role of ['territory','land','water','lake'])for(const [from,to,exact]of roles[role]){
   const ids=coarseMap?[exact,coarseMap[exact]]:[exact];
@@ -94,7 +102,7 @@ export function bundleHistoricRolePrograms(index,{read,emit,remove}){
  // combines its small spatial groups, so the first parallel load does
  // not open hundreds of tiny requests. Exact detail stays geographic.
  const groupTag=row=>{const id=row.asset.sha256,lod=coarseMap?(coarseIds.has(id)?'coarse:':'exact:'):'';if(!multi)return lod;const [first,last]=coverage.get(id);return lod+(first<=index.from&&last>=index.to?'stable':'epoch:'+first.slice(0,7));};
- const packaged=bundleVectorCoarseChunks(members,{get:id=>read(assets[id].url)},emit,{blockCols:6,blockRows:10,groupTag}),nextAssets={};
+ const packaged=bundleVectorCoarseChunks(members,{get:id=>read(assets[id].url)},emit,{blockCols:6,blockRows:10,groupTag,decodedBundle:spec=>outerGzip&&coarseIds.has(spec.sha256)}),nextAssets={};
  for(const row of packaged){const spec=row.coarseAsset;nextAssets[spec.sha256]=spec;if(spec.bundle)remove(spec.url);}
  return {...index,assets:nextAssets};
 }

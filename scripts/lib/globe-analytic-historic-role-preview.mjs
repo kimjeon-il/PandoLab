@@ -108,7 +108,7 @@ export async function buildHistoricRoleWorldPreview({archive,physical,readGenera
    }
   }
   const lod=displayLod?{coarseByExact,coarseTolerance:HISTORIC_ROLE_COARSE_TOLERANCE}:{};
-  const index=bundleHistoricRolePrograms({schema:1,...pins,from,to,...calendar,...lod,roots,assets},{read,emit:stage,remove});
+  const index=bundleHistoricRolePrograms({schema:1,...pins,from,to,...calendar,...lod,roots,assets},{read,emit:stage,remove,outerGzip:displayLod});
   for(const path of staged.keys()){emit(path,read(path));remove(path);}
   const owners=new Map();for(const windowOwners of ownerWindows)for(const [face,rows]of windowOwners){const prior=owners.get(face)??[];prior.push(...rows);owners.set(face,prior);}
   const ownerTable={schema:1,sourceDigest,archiveSha256:pins.archiveSha256,from,to,...calendar,histories:[...owners].sort((a,b)=>a[0]-b[0])};

@@ -3,7 +3,7 @@ import {validateVectorWorldIndex,createHistoricRoleProgramLoader,createHistoricR
 import {decodeVectorWorldChunk,mergeVectorWorldChunks,decodeVectorRoleProgram,encodeVectorRoleProgram,mergeVectorRolePrograms} from '../../src/rendering/analytic-vector-world.js';
 import {generalizeVectorRoleProgram}from'../../src/rendering/analytic-vector-role-lod.js';
 import {decodeDetailIndex} from '../../src/rendering/analytic-detail-atlas.js';
-import {gunzipSync} from 'node:zlib';
+import {gzipSync,gunzipSync} from 'node:zlib';
 import {decodeAnalyticDisplayAtlas,displayAtlasDateRange} from '../../src/rendering/analytic-display-atlas.js';
 import {tileBounds} from '../../src/rendering/globe-analytic-rational.js';
 import {createHash} from 'node:crypto';
@@ -95,12 +95,20 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
   createHistoricRoleProgramLoader({index,pins,load:()=>{throw Error('No publication validation network read');}}).clear();
   const resolver=createHistoricRoleOwnerResolver(owners,pins),programs=new Map(),facesByProgram=new Map(),bundleLengths=new Map(),ranges=new Map();let currentBundle=null,currentBytes=null;
   const roles=['territory','land','water','lake'],firstIds=new Set(index.roots.flatMap(row=>roles.map(role=>row.roles[role][0][2])));
-  for(const [id,s]of Object.entries(index.assets).sort(([a,x],[b,y])=>(x.bundle?.sha256??'~'+a).localeCompare(y.bundle?.sha256??'~'+b))){let packed;
-   if(s.bundle){const b=s.bundle;if(!hex(b.sha256)||b.url!==base+'vector-bundle-'+b.sha256+'.bin'||b.encoding!=='identity'||!positive(b.compressedBytes)||b.compressedBytes>2*1024*1024||b.compressedBytes!==b.decodedBytes||!int(s.bundleOffset)||s.bundleOffset<0||s.bundleOffset+s.compressedBytes>b.compressedBytes)fail('Invalid historic role bundle');
-    if(currentBundle!==b.sha256){currentBytes=check(b,b.url,{identity:true,read:true});currentBundle=b.sha256;bundleLengths.set(b.sha256,currentBytes.length);ranges.set(b.sha256,[]);}ranges.get(b.sha256).push([s.bundleOffset,s.bundleOffset+s.compressedBytes]);packed=currentBytes.subarray(s.bundleOffset,s.bundleOffset+s.compressedBytes);
+  for(const [id,s]of Object.entries(index.assets).sort(([a,x],[b,y])=>(x.bundle?.sha256??'~'+a).localeCompare(y.bundle?.sha256??'~'+b))){let packed,raw;
+   if(s.bundle){
+    const b=s.bundle,decoded=b.memberEncoding==='decoded',extent=decoded?b.decodedBytes:b.compressedBytes,size=decoded?s.decodedBytes:s.compressedBytes;
+    if(!hex(b.sha256)||b.url!==base+'vector-bundle-'+b.sha256+(decoded?'.bin.gz':'.bin')||b.encoding!==(decoded?'gzip':'identity')||!positive(b.compressedBytes)||b.compressedBytes>2*1024*1024||decoded&&(!hex(b.decodedSha256)||!positive(b.decodedBytes)||b.decodedBytes>8*1024*1024)||!decoded&&(b.memberEncoding!==undefined||b.compressedBytes!==b.decodedBytes)||!int(s.bundleOffset)||s.bundleOffset<0||s.bundleOffset+size>extent)fail('Invalid historic role bundle');
+    if(currentBundle!==b.sha256){const bytes=check(b,b.url,{identity:!decoded,read:true});currentBytes=decoded?gunzipSync(bytes,{maxOutputLength:b.decodedBytes}):bytes;
+     if(currentBytes.length!==extent||decoded&&sha(currentBytes)!==b.decodedSha256)fail('Historic role decoded bundle hash');
+     currentBundle=b.sha256;bundleLengths.set(b.sha256,currentBytes.length);ranges.set(b.sha256,[]);}
+    ranges.get(b.sha256).push([s.bundleOffset,s.bundleOffset+size]);const member=currentBytes.subarray(s.bundleOffset,s.bundleOffset+size);
+    if(decoded){raw=member;packed=gzipSync(raw,{level:6,mtime:0});}else packed=member;
+    // Re-encode decoded members with the exact registered recipe; the
+    // original compressed identity and existing LOD proof stay mandatory.
     if(packed.length!==s.compressedBytes||sha(packed)!==id)fail('Historic role bundle member hash');
    }else packed=check(s,base+'role-program-'+id+'.bin.gz',{read:true});
-   const raw=gunzipSync(packed,{maxOutputLength:s.decodedBytes});if(raw.length!==s.decodedBytes||sha(raw)!==s.decodedSha256)fail('Historic role program hash');const program=decodeVectorRoleProgram(raw);if(index.coarseByExact?.[id]){const related=index.assets[index.coarseByExact[id]],coarse=encodeVectorRoleProgram(generalizeVectorRoleProgram(program,index.coarseTolerance));if(!related||sha(Buffer.from(coarse))!==related.decodedSha256||coarse.length!==related.decodedBytes)fail('Historical role LOD derivation mismatch');}facesByProgram.set(id,[...new Set(program.metadata.samples.flatMap(sample=>sample.faces))]);if(firstIds.has(id))programs.set(id,program);
+   raw??=gunzipSync(packed,{maxOutputLength:s.decodedBytes});if(raw.length!==s.decodedBytes||sha(raw)!==s.decodedSha256)fail('Historic role program hash');const program=decodeVectorRoleProgram(raw);if(index.coarseByExact?.[id]){const related=index.assets[index.coarseByExact[id]],coarse=encodeVectorRoleProgram(generalizeVectorRoleProgram(program,index.coarseTolerance));if(!related||sha(Buffer.from(coarse))!==related.decodedSha256||coarse.length!==related.decodedBytes)fail('Historical role LOD derivation mismatch');}facesByProgram.set(id,[...new Set(program.metadata.samples.flatMap(sample=>sample.faces))]);if(firstIds.has(id))programs.set(id,program);
   }
   for(const [id,list]of ranges){let end=0;for(const [lo,hi]of list.sort((a,b)=>a[0]-b[0])){if(lo!==end)fail('Historic role bundle gap');end=hi;}if(end!==bundleLengths.get(id))fail('Historic role bundle extent');}
   const reader=createPhysicalBandReader(physical,p.manifestSha256,()=>{throw Error('No publication validation chunk read');}),palette=reader.frame(pins.from).palette;

@@ -518,3 +518,23 @@ test('spatial epoch planner only evaluates roots affected by a certified face or
  const evaluated=[];const plan=planHistoricVectorRoleEpochsSpatial({source,compiler:{vectorEpochFingerprint(day,a){evaluated.push([day,a.x]);return{structuralKey:a.x===address.x?'a':day===from?'b':'c'};}},addresses:[address,other],from,to});
  assert.deepEqual(evaluated,[[from,address.x],[from,other.x],[mid,other.x]]);assert.deepEqual(plan.roots.map(r=>r.epochs.length),[1,2]);
 });
+
+test('outer gzip role transport decodes each verified member once and preserves exact role identities',async()=>{
+ const {bundleHistoricRolePrograms}=await import('../../../scripts/lib/globe-analytic-vector-transport.mjs');
+ const {createVectorBundleLoader,createHistoricRoleProgramLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const {encodeVectorRoleProgram,queryVectorWorld}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {createHash}=await import('node:crypto'),{gzipSync,gunzipSync}=await import('node:zlib'),sha=b=>createHash('sha256').update(b).digest('hex');
+ const day='1924-12-31',pins={sourceDigest:'a'.repeat(64),archiveSha256:'b'.repeat(64),physicalSha256:'c'.repeat(64)},assets={},files=new Map(),bundles=new Map();
+ const ids=[0,10].map(face=>{const raw=encodeVectorRoleProgram({nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples:[{kind:'face',face,faces:face?[face]:[]}],maxDepth:0,maxSlabs:0,maxRuns:0}),stored=gzipSync(raw,{level:6,mtime:0}),id=sha(stored),url='assets/data/analytic-source/role-program-'+id+'.bin.gz';assets[id]={sha256:id,url,encoding:'gzip',decodedSha256:sha(raw),decodedBytes:raw.byteLength,compressedBytes:stored.length};files.set(url,stored);return id;});
+ const epoch=id=>[[day,day,id]],index=bundleHistoricRolePrograms({schema:1,...pins,from:day,to:day,assets,roots:[{address,roles:{territory:epoch(ids[1]),land:epoch(ids[0]),water:epoch(ids[0]),lake:epoch(ids[0])}}],coarseByExact:Object.fromEntries(ids.map(id=>[id,id])),coarseTolerance:.025},{read:p=>files.get(p),emit:(p,b)=>bundles.set(p,b),remove:()=>{},outerGzip:true});
+ const a=index.assets[ids[1]],b=index.assets[ids[0]];assert.equal(a.bundle.memberEncoding,'decoded');assert.equal(a.bundle.encoding,'gzip');assert.deepEqual(a.bundle,b.bundle);
+ const whole=gunzipSync(bundles.get(a.bundle.url));assert.equal(sha(whole),a.bundle.decodedSha256);let downloads=0;
+ const transport=createVectorBundleLoader({load:async spec=>{downloads++;const bytes=gunzipSync(bundles.get(spec.url));return Uint8Array.from(bytes).buffer;}});
+ const loader=createHistoricRoleProgramLoader({index,pins,load:()=>{throw Error('standalone not expected');},withBundle:transport.withBundle,decodeBundleMember:async(spec,raw)=>{assert.equal(sha(Buffer.from(raw)),spec.decodedSha256);assert.equal(raw.byteLength,spec.decodedBytes);return raw;}});
+ assert.equal(queryVectorWorld(await loader.prepare(day,[address],{coarse:true}),1,0).territory.face,10);assert.equal(downloads,1);
+ // The already installed territorial program has only one admitted use.
+ // Retain raw bytes for the shared physical program only, not for both.
+ const wholeIndex={...index,roots:Array.from({length:4050},(_,i)=>({address:{depth:-4,x:i%90,y:Math.floor(i/90)},roles:index.roots[0].roles}))},direct=createHistoricRoleProgramLoader({index:wholeIndex,pins,load:()=>{throw Error('standalone not expected');},withBundle:transport.withBundle,decodeBundleMember:async(spec,raw)=>{assert.equal(sha(Buffer.from(raw)),spec.decodedSha256);return raw;},planBytes:48*1024*1024,pagedBudget:24*1024*1024,storedBudget:1024*1024});
+ const world=await direct.prepare(day,wholeIndex.roots.map(r=>r.address),{coarse:true});assert(world.pagedRows);assert.equal(direct.stats().storedMembers,1);assert.equal(downloads,1);direct.clear();
+ const broken=structuredClone(index);broken.assets[ids[1]].bundleOffset++;assert.throws(()=>createHistoricRoleProgramLoader({index:broken,pins,load:async()=>null}),/bundle/);
+});

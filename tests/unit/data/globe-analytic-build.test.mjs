@@ -58,6 +58,18 @@ test('publication fails closed on legacy packets or changed source receipt',asyn
  assert.equal(verifyAnalyticPagesArchive({...a,renderCatalog},b,files,p=>assets.get(p),catalogs,rawCatalog),true);
  assert.throws(()=>verifyAnalyticPagesArchive({...a,renderCatalog},b,files,p=>assets.get(p),catalogs,{...rawCatalog,sourceIdentities:[{id:'wrong'}]}),/render catalog source projection mismatch/);
  assert.throws(()=>verifyAnalyticPagesArchive({...a,sourceDigest:'b'.repeat(64)},b,files,p=>assets.get(p),catalogs),/receipt mismatch/);
+ // A published outer gzip role bundle retains every original compressed
+ // member identity and the existing independent LOD/semantic gate.
+ const {encodeVectorRoleProgram}=await import('../../../src/rendering/analytic-vector-world.js'),{bundleHistoricRolePrograms}=await import('../../../scripts/lib/globe-analytic-vector-transport.mjs');
+ const day='1924-12-31',rawRole=encodeVectorRoleProgram({nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples:[{kind:'face',face:0,faces:[]}],maxDepth:0,maxSlabs:0,maxRuns:0}),roleBytes=gzipSync(rawRole,{level:6,mtime:0}),id=hash(roleBytes),urlRole='assets/data/analytic-source/role-program-'+id+'.bin.gz',role={sha256:id,url:urlRole,encoding:'gzip',compressedBytes:roleBytes.length,decodedBytes:rawRole.byteLength,decodedSha256:hash(rawRole)},epoch=[[day,day,id]],roles={territory:epoch,land:epoch,water:epoch,lake:epoch};
+ const hp={sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,physicalSha256:physical.manifestSha256},put=(path,bytes)=>{assets.set(path,bytes);files.set(path,{sha256:hash(bytes),bytes:bytes.length});};
+ const roleIndex=bundleHistoricRolePrograms({schema:1,...hp,from:day,to:day,assets:{[id]:role},roots:Array.from({length:4050},(_,i)=>({address:{depth:-4,x:i%90,y:Math.floor(i/90)},roles})),coarseByExact:{[id]:id},coarseTolerance:.025},{read:()=>roleBytes,emit:put,remove:()=>{},outerGzip:true});
+ assert.equal(roleIndex.assets[id].bundle.memberEncoding,'decoded');
+ const jsonAsset=(name,value)=>{const raw=Buffer.from(JSON.stringify(value)),packed=gzipSync(raw,{level:6,mtime:0}),sha256=hash(packed),url='assets/data/analytic-source/'+name+'-'+sha256+'.json.gz';put(url,packed);return {url,sha256,decodedSha256:hash(raw),encoding:'gzip',compressedBytes:packed.length,decodedBytes:raw.length};};
+ const owners=jsonAsset('historic-role-owners',{schema:1,sourceDigest:hp.sourceDigest,archiveSha256:hp.archiveSha256,from:day,to:day,histories:[]}),roleSpec={...hp,range:{from:day,to:day},coarseTolerance:.025,index:jsonAsset('historic-role-index',roleIndex),owners};
+ assert.equal(verifyAnalyticPagesArchive({...a,historicRolePrograms:roleSpec},b,files,p=>assets.get(p),catalogs),true);
+ const changed=structuredClone(roleIndex);changed.assets[id].bundle.decodedSha256='f'.repeat(64);
+ assert.throws(()=>verifyAnalyticPagesArchive({...a,historicRolePrograms:{...roleSpec,index:jsonAsset('historic-role-index',changed)}},b,files,p=>assets.get(p),catalogs),/decoded bundle hash/);
  files.set('assets/data/globe-preview/old.bin.gz',{sha256:d,bytes:1});
  assert.throws(()=>verifyAnalyticPagesArchive(a,b,files,p=>assets.get(p),catalogs),/Legacy mesh/);
 });
