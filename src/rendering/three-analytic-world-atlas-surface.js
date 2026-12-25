@@ -151,7 +151,10 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
   if(!enableDirectStrokes||a.rootCount!==4050||typeof Worker==='undefined'||!THREE.InstancedBufferGeometry||entry.strokeBuild||entry.strokePlan||entry.strokeFailed||[...vectorCache.values()].some(row=>row!==entry&&row.strokeBuild))return;
   const budget=Math.min(a.certificate?28*1024*1024:16*1024*1024,Math.max(0,vectorCacheBytes-entry.structuralBytes-512*1024)*(a.certificate?1.25:1)),precision=vectorStrokePrecision(c,!!a.certificate);
   if(!precision||budget<(a.certificate?8:1)*1024*1024)return;
-  const options=a.certificate?{lods:[{...precision,maxBytes:Math.min(budget,16*1024*1024)},{toleranceRoot:.0017,maxSpanRoot:.2,maxBytes:Math.min(budget,19*1024*1024)}],maxTotalBytes:budget}:{...precision,maxBytes:budget};
+  // At higher zoom a 32-degree cell can admit tens of thousands of
+  // offscreen lines. Use smaller spatial cells for the finer plan only;
+  // this changes neither endpoint coordinates nor stroke precision.
+  const options=a.certificate?{lods:[{...precision,cellRoots:8,maxBytes:Math.min(budget,16*1024*1024)},{toleranceRoot:.0017,maxSpanRoot:.2,cellRoots:4,maxBytes:Math.min(budget,19*1024*1024)}],maxTotalBytes:budget}:{...precision,cellRoots:2,maxBytes:budget};
   const job=requestVectorStrokeCells(a,options);entry.strokeBuild=job;entry.strokeWorkerKey={};residency?.set(entry.strokeWorkerKey,{protected:true,extraBytes:a.rows.byteLength+budget});strokeBuilds++;
   job.promise.then(async source=>{
    residency?.remove(entry.strokeWorkerKey);entry.strokeWorkerKey=null;if(vectorCache.get(a.rows)!==entry)return;
