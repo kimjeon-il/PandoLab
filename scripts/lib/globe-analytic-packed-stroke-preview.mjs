@@ -19,7 +19,16 @@ export function buildPackedHistoricStrokePreview(index,{physicalReader,physicalF
  const assets={},plans=[],cached=new Map(),firstUse=new Map();let compressed=0;
  for(const day of [...dates].sort()){
   const palette=physicalReader.frame(day).palette,frame=packedStrokeFrameIdentity(index,day,palette);req(frame,'calendar identity');if(plans.some(p=>p.key===frame.key))continue;
-  const programs=new Map(),entries=index.roots.map(r=>({address:r.address,roles:Object.fromEntries(roles.map((role,k)=>{const id=frame.ids[r.address.y*90+r.address.x][k];let p=programs.get(id);if(!p){const spec=index.assets[id],raw=readRole(spec);req(raw.length===spec.decodedBytes&&sha(raw)===spec.decodedSha256,'role decoded receipt');p=decodeVectorRoleProgram(raw);programs.set(id,p);}return[role,p];}))}));
+  // Stage verification has a one-bundle authenticated reader. Group every
+  // distinct member needed by this date before opening its transport; a
+  // root's territory/land/water/lake lanes may otherwise alternate stable
+  // and epoch bundles thousands of times. Program insertion order does not
+  // define sample slots: relocation below still visits the original roots
+  // and ordered roles. No additional decoded transport is retained.
+  const programs=new Map(),needed=[...new Set(frame.ids.flat())],transport=id=>index.assets[id].bundle?.sha256??id;
+  needed.sort((a,b)=>transport(a).localeCompare(transport(b))||a.localeCompare(b));
+  for(const id of needed){const spec=index.assets[id],raw=readRole(spec);req(raw.length===spec.decodedBytes&&sha(raw)===spec.decodedSha256,'role decoded receipt');programs.set(id,decodeVectorRoleProgram(raw));}
+  const entries=index.roots.map(r=>({address:r.address,roles:Object.fromEntries(roles.map((role,k)=>[role,programs.get(frame.ids[r.address.y*90+r.address.x][k])]))}));
   const world=mergeVectorRolePrograms(entries,{physicalNames:palette});entries.length=0;programs.clear();
   const plan=buildPackedStrokePlan(world,frame,(raw,meta)=>{
    const bytes=gzipSync(raw,{level:6,mtime:0}),id=sha(bytes);if(!assets[id]){compressed+=bytes.length;req(compressed<=maxBytes&&bytes.length<=2*1024*1024,'packed stroke publication cap');const a={url:base+'stroke-role-'+id+'.bin.gz',sha256:id,encoding:'gzip',decodedSha256:sha(raw),compressedBytes:bytes.length,decodedBytes:raw.length,...packedStrokeMemberReceipt(meta)};assets[id]=a;firstUse.set(id,day);if(!verifyOnly)emit(a.url,bytes);}return id;

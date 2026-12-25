@@ -28,3 +28,18 @@ test('packed preview fails closed on source/receipt/corrupt bytes; high zoom, wr
  await assert.rejects(preparePackedStrokePlan(p,frame,w,{...o,loadBundle:async a=>{const b=new Uint8Array(await f.loadBundle(a));b[0]^=1;return b.buffer;}}),/bundle transfer/);
  await assert.rejects(preparePackedStrokePlan(p,frame,w,{...o,decodeMember:async(a,b)=>{const raw=await f.decodeMember(a,b);raw[0]^=1;return raw;}}),/decoded receipt/);
 });
+
+test('stage rederivation inflates each actual compressed role bundle once per date without changing selected bytes or ordered slots',()=>{
+ const f=fixture(),original=buildPackedHistoricStrokePreview(f.index,f.args),index=structuredClone(f.index);
+ const ids=Object.keys(index.assets),groups=[ids.filter((_,i)=>i%2===0),ids.filter((_,i)=>i%2===1)],bundles=new Map();let inflationCount=0,readCount=0,previousId=null,current=null;
+ for(const g of groups){const parts=g.map(id=>f.args.readRole(index.assets[id])),raw=Buffer.concat(parts),bundle=gzipSync(raw,{level:6,mtime:0}),id=sha(bundle),spec={sha256:id,decodedSha256:sha(raw),compressedBytes:bundle.length,decodedBytes:raw.length,encoding:'gzip',memberEncoding:'decoded'};
+  bundles.set(id,bundle);let offset=0;for(let i=0;i<g.length;i++){const a=index.assets[g[i]];a.bundle=spec;a.bundleOffset=offset;offset+=parts[i].length;}
+ }
+ function readRole(a){readCount++;const b=a.bundle;if(previousId!==b.sha256){const packed=bundles.get(b.sha256);assert.equal(sha(packed),b.sha256);current=gunzipSync(packed,{maxOutputLength:b.decodedBytes});assert.equal(current.length,b.decodedBytes);assert.equal(sha(current),b.decodedSha256);previousId=b.sha256;inflationCount++;}
+  const member=current.subarray(a.bundleOffset,a.bundleOffset+a.decodedBytes);assert.equal(sha(member),a.decodedSha256);assert.deepEqual(member,Buffer.from(f.args.readRole(a)));return member;
+ }
+ const uniquePerDay=[from,to].map(day=>new Set(index.roots.flatMap(r=>roles.map(role=>r.roles[role].find(row=>row[0]<=day&&day<=row[1])[2]))));
+ const expectedReads=uniquePerDay.reduce((n,s)=>n+s.size,0),maxInflations=uniquePerDay.reduce((n,s)=>n+new Set([...s].map(id=>index.assets[id].bundle.sha256)).size,0);
+ assert(verifyPackedHistoricStrokePreview(original,index,{...f.args,readRole}));
+ assert.equal(readCount,expectedReads);assert.equal(inflationCount,maxInflations);assert.equal(inflationCount,4);assert(inflationCount<readCount);
+});
