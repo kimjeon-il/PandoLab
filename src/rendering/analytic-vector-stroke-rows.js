@@ -156,19 +156,27 @@ export function buildVectorStrokeGpuLods(world,options,{maxTotalBytes=64*1024*10
    if(index===0&&allocated+bytes>maxTotalBytes)for(const finer of states.slice(1).reverse())if(!finer.dropped&&allocated+bytes>maxTotalBytes)drop(finer);
    if(state.total+bytes>maxBytes||allocated+bytes>maxTotalBytes){if(index===0)throw Error('GPU vector stroke budget exceeded');drop(state);continue;}
    state.total+=bytes;allocated+=bytes;
-   const x=root%world.rootCols,y=Math.floor(root/world.rootCols),key=Math.floor(x/cellRoots)+':'+Math.floor(y/cellRoots);
-   let g=groups.get(key);if(!g){g={chunks:[],size:0,bounds:[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity]};groups.set(key,g);}
-   const packed=new Float32Array(count*9);
-   for(let j=0,i=0;j<compact.length;j+=8,i+=9){
+   const x=root%world.rootCols,y=Math.floor(root/world.rootCols),base=Math.floor(x/cellRoots)+':'+Math.floor(y/cellRoots);
+   // Political/shoreline and water visibility have independent lifetimes.
+   // Store them as separate immutable instances within the same geographic
+   // cell, with no duplicated source coordinates or extra source scan.
+   const counts=[0,0];for(let j=0;j<compact.length;j+=8)counts[compact[j+6]>=2?1:0]++;
+   const lanes=counts.map((n,lane)=>{
+    if(!n)return null;
+    const key=base+':'+lane;
+    let g=groups.get(key);if(!g){g={chunks:[],size:0,bounds:[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity]};groups.set(key,g);}
+    const packed=new Float32Array(n*9);g.chunks.push(packed);g.size+=packed.length;return {g,packed,at:0};
+   });
+   for(let j=0;j<compact.length;j+=8){
+    const lane=lanes[compact[j+6]>=2?1:0],{g,packed,at:i}=lane;
     const a=xyz(compact[j],compact[j+1]),b=xyz(compact[j+2],compact[j+3]);
     for(let k=0;k<3;k++){packed[i+k]=a[k];packed[i+3+k]=b[k];g.bounds[k]=Math.min(g.bounds[k],a[k]-boundPad,b[k]-boundPad);g.bounds[k+3]=Math.max(g.bounds[k+3],a[k]+boundPad,b[k]+boundPad);}
-    packed[i+6]=compact[j+4];packed[i+7]=compact[j+5];packed[i+8]=compact[j+6];
+    packed[i+6]=compact[j+4];packed[i+7]=compact[j+5];packed[i+8]=compact[j+6];lane.at+=9;
    }
-   g.chunks.push(packed);g.size+=packed.length;
   }
  });
  const lods=states.filter(s=>!s.dropped).map(s=>{
-  const cells=[];for(const [key,g] of s.groups){const rows=new Float32Array(g.size);let at=0;for(const part of g.chunks){rows.set(part,at);at+=part.length;}cells.push({key,rows,bounds:g.bounds});}
+  const cells=[];for(const [key,g] of s.groups){const rows=new Float32Array(g.size);let at=0;for(const part of g.chunks){rows.set(part,at);at+=part.length;}cells.push({key,rows,bounds:g.bounds,hydro:key.endsWith(':1')});}
   return {cells,counts,bytes:s.total,segments:s.total/36,toleranceRoot:s.toleranceRoot,maxSpanRoot:s.maxSpanRoot};
  });
  return {lods,counts,bytes:allocated};

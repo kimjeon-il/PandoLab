@@ -15,4 +15,13 @@ test('retained stroke cells reuse indexed quads and never rebuild for unchanged 
  assert.equal(plan.setVisibility(owner,zoomPhysical),false);
  assert.equal(plan.scene.rows[0].geometry,first);assert.equal(disposed,0);
  const next=owner.slice();next[8]=1;assert(plan.setVisibility(next,physical));assert.equal(plan.scene.rows.length,0);assert.equal(disposed,1);plan.dispose();
+ const hydroSource={...source,cells:[...source.cells,{key:'water',hydro:true,rows:Float32Array.from([1,0,0,0,1,0,1,2,3]),bounds:[0,0,0,1,1,1]}]};
+ const resident=createVectorStrokeGpuPlan(THREE,hydroSource,{});
+ assert(resident.setVisibility(owner,physical));const initial=resident.scene.rows.slice();
+ assert.equal(initial.length,2);initial.forEach(m=>m.onBeforeRender());assert.equal(resident.geometryUploads,2);
+ for(const palette of [zoomPhysical,physical,zoomPhysical,physical]){
+  assert.equal(resident.setVisibility(owner,palette),false);assert.deepEqual(resident.scene.rows,initial);
+  initial.forEach(m=>m.onBeforeRender());
+ }
+ assert.equal(resident.geometryUploads,2);assert.equal(resident.geometryUploadBytes,72);resident.dispose();
 });

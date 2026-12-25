@@ -88,3 +88,18 @@ test('coarse and closer stroke levels share one source scan and remain independe
  const result=buildVectorStrokeGpuLods(w,[{toleranceRoot:.003,maxSpanRoot:.25},{toleranceRoot:.0017,maxSpanRoot:.2}]);
  assert.deepEqual(result.counts,[1,0,0,0]);assert.equal(result.lods.length,2);assert.equal(result.lods[0].segments,4);assert.equal(result.lods[1].segments,5);assert.equal(result.bytes,9*36);
 });
+
+test('water visibility changes never repack political and shore source buffers',()=>{
+ const w=world({0:[4050,-1,-1,4052],1:[4051,-1,-1,4053]},[[0,5,0,0],[0,7,0,0],[0,1,0,0],[0,2,0,0]]);
+ const result=buildVectorStrokeGpuCells(w,{toleranceRoot:0,maxSpanRoot:.25});
+ assert.equal(result.cells.length,2);
+ const roles=result.cells.map(c=>[...new Set([...c.rows].filter((_,i)=>i%9===8))]);
+ assert.deepEqual(roles,[[0],[3]]);
+ const owner=new Uint8Array(32);owner[5*4]=1;owner[7*4]=2;
+ const off=new Uint8Array(12),on=off.slice();on[2*4]=9;const cache=new Map();
+ const a=filterVectorStrokeCells(result,owner,off,null,0,cache);
+ const b=filterVectorStrokeCells(result,owner,on,null,0,cache);
+ const c=filterVectorStrokeCells(result,owner,off,null,0,cache);
+ assert.equal(a.cells.length,1);assert.equal(b.cells.length,2);assert.equal(c.cells.length,1);
+ assert.equal(a.cells[0].rows,b.cells[0].rows);assert.equal(a.cells[0].rows,c.cells[0].rows);
+});

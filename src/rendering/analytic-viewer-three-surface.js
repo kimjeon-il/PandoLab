@@ -45,7 +45,7 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
   if(!await waitIdle())return;
   if(typeof renderer.compileAsync==='function'){await renderer.compileAsync(plan.scene,camera);if(directWarmScene)await renderer.compileAsync(directWarmScene,camera);}else{renderer.compile?.(plan.scene,camera);if(directWarmScene)renderer.compile?.(directWarmScene,camera);}
   if(!await waitIdle())return;
-  plan.prepare(lastSubmittedContext,{padding:96,horizonPadding:.02});
+  plan.prepare(lastSubmittedContext,{padding:96,horizonPadding:.02,warm:true});
   const target=new THREE.WebGLRenderTarget(1,1,{depthBuffer:false,stencilBuffer:false});
   const prior=renderer.getRenderTarget(),color=renderer.getClearColor(new THREE.Color()),alpha=renderer.getClearAlpha();let sync=null;
   try{

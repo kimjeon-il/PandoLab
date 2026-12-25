@@ -7,7 +7,8 @@ export const VECTOR_STROKE_VERTEX=`
 precision highp float;
 attribute vec3 startPoint,endPoint,sourcePair;
 uniform vec3 eye,right,up,forward;
-uniform vec2 viewportSize,screenCenter,borderWidth;
+uniform vec2 viewportSize,screenCenter,borderWidth,physicalSize;
+uniform sampler2D physicalMeta;
 uniform float focal,dpr,bordersEnabled,hydroWidth;
 uniform int vectorLayers;
 uniform vec4 normalBorder,internalBorder,hydroBorder,selectedBorder[7];
@@ -16,8 +17,18 @@ varying vec2 strokePoint;
 varying float strokeLength,strokeRadius,strokeAlpha,strokeRole,strokeVertical;
 void main(){
  gl_Position=vec4(2.,2.,0.,1.);strokePoint=vec2(0.);strokeLength=strokeRadius=strokeAlpha=strokeRole=strokeVertical=0.;
- int role=int(sourcePair.x);
+ // Water visibility changes with zoom. Keep the raw adjacent physical
+ // slots in their own immutable buffers and resolve them on the GPU.
+ bool hydroSource=sourcePair.z>=2.;
+ int role=hydroSource?int(sourcePair.z):int(sourcePair.x);
  if(role<4&&role>=vectorLayers)return;
+ if(hydroSource){
+  int w=int(physicalSize.x),a=int(sourcePair.x),b=int(sourcePair.y);
+  if(w<1||a==b||a<0||b<0)return;
+  vec2 left=texelFetch(physicalMeta,ivec2(a%w,a/w),0).rg;
+  vec2 right=texelFetch(physicalMeta,ivec2(b%w,b/w),0).rg;
+  if(all(equal(left,right)))return;
+ }
  if(role==0){
   if(bordersEnabled<.5)return;strokeRadius=borderWidth.x*.5;strokeAlpha=normalBorder.a;strokeRole=0.;
  }else if(role==1){
@@ -63,13 +74,16 @@ export function createVectorStrokeGpuPlan(THREE,source,uniforms){
  const scene=new THREE.Scene(),material=new THREE.ShaderMaterial({uniforms,vertexShader:VECTOR_STROKE_VERTEX,fragmentShader:VECTOR_STROKE_FRAGMENT,
   depthTest:false,depthWrite:false,toneMapped:false,transparent:true,blending:THREE.CustomBlending,blendEquation:THREE.MaxEquation,blendSrc:THREE.OneFactor,blendDst:THREE.OneFactor,blendEquationAlpha:THREE.MaxEquation,blendSrcAlpha:THREE.OneFactor,blendDstAlpha:THREE.OneFactor});
  let cells=[],disposed=false,priorOwner=null,priorPhysical=null,priorRoles=null,priorEnabled=-1,activeBytes=0,activeBuffers=new Set();
- const filterCache=new Map();
+ const filterCache=new Map(),stableSource={cells:source.cells.filter(c=>!c.hydro)},hydroCells=source.cells.filter(c=>c.hydro);
+ let geometryUploads=0,geometryUploadBytes=0;
  const rawBuffers=new Set(source.cells.map(c=>c.rows.buffer));
  const quadPosition=new THREE.BufferAttribute(Float32Array.of(0,-1,0,1,-1,0,0,1,0,1,1,0),3),quadIndex=new THREE.BufferAttribute(Uint16Array.of(0,1,2,2,1,3),1);
  function clear(){for(const cell of cells){scene.remove(cell.mesh);cell.geometry.dispose();}cells=[];}
  function setVisibility(owner,physical,roles=null,enabled=0){
   if(priorOwner===owner&&priorPhysical===physical&&priorRoles===roles&&priorEnabled===enabled)return false;
-  const visible=filterVectorStrokeCells(source,owner,physical,roles,enabled,filterCache);
+  const visible=filterVectorStrokeCells(stableSource,owner,physical,roles,enabled,filterCache);
+  // Immutable water rows are shared directly, with GPU role filtering.
+  for(const cell of hydroCells){visible.cells.push(cell);visible.bytes+=cell.rows.byteLength;}
   const old=new Map(cells.map(c=>[c.key,c]));let changed=false;cells=[];
   priorOwner=owner;priorPhysical=physical;priorRoles=roles;priorEnabled=enabled;activeBytes=visible.bytes;activeBuffers=new Set(visible.cells.map(c=>c.rows.buffer));
   for(const cell of visible.cells){
@@ -80,13 +94,14 @@ export function createVectorStrokeGpuPlan(THREE,source,uniforms){
    const geometry=new THREE.InstancedBufferGeometry(),buffer=new THREE.InstancedInterleavedBuffer(cell.rows,9,1);
    geometry.setAttribute('position',quadPosition);geometry.setIndex(quadIndex);
    geometry.setAttribute('startPoint',new THREE.InterleavedBufferAttribute(buffer,3,0));geometry.setAttribute('endPoint',new THREE.InterleavedBufferAttribute(buffer,3,3));geometry.setAttribute('sourcePair',new THREE.InterleavedBufferAttribute(buffer,3,6));geometry.instanceCount=cell.rows.length/9;
-   const mesh=new THREE.Mesh(geometry,material);mesh.frustumCulled=false;scene.add(mesh);cells.push({key:cell.key,rows:cell.rows,mesh,geometry,bounds:cell.bounds});
+   const mesh=new THREE.Mesh(geometry,material);mesh.frustumCulled=false;
+   let first=true;mesh.onBeforeRender=()=>{if(first){first=false;geometryUploads++;geometryUploadBytes+=cell.rows.byteLength;}};scene.add(mesh);cells.push({key:cell.key,rows:cell.rows,mesh,geometry,bounds:cell.bounds,hydro:!!cell.hydro});
   }
   for(const cached of old.values()){scene.remove(cached.mesh);cached.geometry.dispose();changed=true;}
   return changed;
  }
- return {scene,alive:()=>!disposed,setVisibility,get bytes(){return activeBytes;},get buffers(){return new Set([...rawBuffers,...activeBuffers,...[...filterCache.values()].flatMap(c=>[c.political.buffer,c.hydro.buffer,c.channels.buffer])]);},toleranceRoot:source.toleranceRoot,maxSpanRoot:source.maxSpanRoot,
-  prepare(c,{padding=8,horizonPadding=1e-5}={}){const visible=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,padding,{horizonPadding});for(const cell of cells)cell.mesh.visible=visible(cell.bounds);},
+ return {scene,alive:()=>!disposed,setVisibility,get bytes(){return activeBytes;},get geometryUploads(){return geometryUploads;},get geometryUploadBytes(){return geometryUploadBytes;},get buffers(){return new Set([...rawBuffers,...activeBuffers,...[...filterCache.values()].flatMap(c=>[c.political.buffer,c.hydro.buffer,c.channels.buffer])]);},toleranceRoot:source.toleranceRoot,maxSpanRoot:source.maxSpanRoot,
+  prepare(c,{padding=8,horizonPadding=1e-5,warm=false}={}){const visible=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,padding,{horizonPadding});for(const cell of cells)cell.mesh.visible=(warm||!cell.hydro||(uniforms.vectorLayers?.value??4)>2)&&visible(cell.bounds);},
   dispose(){if(disposed)return;disposed=true;clear();material.dispose();activeBuffers.clear();filterCache.clear();}
  };
 
