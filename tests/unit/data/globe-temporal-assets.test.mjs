@@ -1418,3 +1418,13 @@ test('dated reviewed-tip arc only accepts immutable exact triplets with explicit
  const peer={...approvals[1],ownerHistorySha256:fixtureHash(JSON.stringify(bothBase.owners.get(2)))};
  assert.throws(()=>read(points,[approved(points)[0],peer],bothActive),/Stale reviewed display mesh face/);
 });
+
+test('detail atlas build cache recognizes producer and scanline recipe changes',()=>{
+ const read=path=>readFileSync(new URL('../../../'+path,import.meta.url));
+ const make=patch=>createMapRecordRecipe(path=>path===patch?Buffer.concat([read(path),Buffer.from('\n// changed detail recipe\n')]):read(path),{calculation:'fixture'});
+ const recipe=make();
+ const baseline=recipe('analytic-detail-atlas');
+ assert.match(baseline,/^[a-f0-9]{64}$/);
+ assert.notEqual(make('scripts/lib/globe-analytic-detail-atlas.mjs')('analytic-detail-atlas'),baseline);
+ assert.notEqual(make('src/rendering/globe-analytic-compiler.js')('analytic-detail-atlas'),baseline);
+});
