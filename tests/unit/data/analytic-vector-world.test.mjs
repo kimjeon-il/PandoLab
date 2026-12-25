@@ -221,3 +221,68 @@ test('ordered sparse historical batches retain exact GPU rows, dictionaries and 
  for(const e of plan)for(const dx of [.1,1,3.9])for(const dy of [-1.9,0,1.9])assert.deepEqual(queryVectorWorld(merged,e.address.x*4-180+dx,dy),queryVectorWorld(original,e.address.x*4-180+dx,dy));
  const conflicting={...chunks[1],histories:[[10,['B']]]};assert.throws(()=>mergeVectorWorldChunks([chunks[0],conflicting]),/inconsistent ownership/);
 });
+
+test('precompiled role programs preserve exact GPU source rows while owners and root addresses stay separate',async()=>{
+ const m=await import('../../../src/rendering/analytic-vector-world.js');assert.equal(typeof m.encodeVectorRoleProgram,'function');
+ const raw=m.encodeVectorRoleProgram(p),decoded=m.decodeVectorRoleProgram(raw);
+ const second={depth:-4,x:46,y:22},physicalNames={land:{},water:{10:{id:'river1'}},lake:{10:{id:'lake1'}}};
+ const exact=m.mergeVectorWorldPacks([{address,roles:{territory:p,land:p,water:p,lake:p}},{address:second,roles:{territory:p,land:p}}],{physicalNames});
+ const cached=m.mergeVectorRolePrograms([{address,roles:{territory:decoded,land:decoded,water:decoded,lake:decoded}},{address:second,roles:{territory:decoded,land:decoded}}],{physicalNames});
+ assert.deepEqual(cached,exact);assert.deepEqual(m.encodeVectorRoleProgram(p),raw);assert(!new TextDecoder().decode(raw).includes('1900-01-01'));
+ assert.throws(()=>m.decodeVectorRoleProgram(raw.subarray(0,raw.length-1)),/Vector world/);
+ const invalid={...p,nodes:p.nodes.map(row=>row.slice())};invalid.nodes[0]=[1,4*999999,0,0];assert.throws(()=>m.decodeVectorRoleProgram(m.encodeVectorRoleProgram(invalid)),/Vector world/);
+});
+
+test('historical precompiled role assets share unchanged bytes across dates and load only the changed program',async()=>{
+ const {encodeVectorRoleProgram,mergeVectorWorldPacks}=await import('../../../src/rendering/analytic-vector-world.js');
+ const loaderModule=await import('../../../src/rendering/analytic-vector-world-loader.js');assert.equal(typeof loaderModule.createHistoricRoleProgramLoader,'function');
+ const a=encodeVectorRoleProgram(p),empty={nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples:[{kind:'face',face:0,faces:[]}],maxDepth:0,maxSlabs:0,maxRuns:0},b=encodeVectorRoleProgram(empty);
+ const first='1924-01-01',last='1924-12-31',change='1924-07-01',p1='1'.repeat(64),p2='2'.repeat(64),source='a'.repeat(64),archive='b'.repeat(64),physical='c'.repeat(64);
+ const receipt=(id,bytes)=>({sha256:id,decodedSha256:id,encoding:'gzip',url:'assets/data/analytic-source/role-program-'+id+'.bin.gz',decodedBytes:bytes.byteLength,compressedBytes:bytes.byteLength});
+ const assets={[p1]:receipt(p1,a),[p2]:receipt(p2,b)};
+ const reused=[[first,last,p1]],blank=[[first,last,p2]],second={depth:-4,x:46,y:22};
+ const index={schema:1,sourceDigest:source,archiveSha256:archive,physicalSha256:physical,from:first,to:last,assets,roots:[
+  {address,roles:{territory:reused,land:blank,water:blank,lake:blank}},
+  {address:second,roles:{territory:[[first,'1924-06-30',p1],[change,last,p2]],land:blank,water:blank,lake:blank}}
+ ]};
+ const calls=[];const loader=loaderModule.createHistoricRoleProgramLoader({index,pins:{sourceDigest:source,archiveSha256:archive,physicalSha256:physical},cacheBytes:1024*1024,load:async asset=>{calls.push(asset.sha256);return asset.sha256===p1?a:b;}});
+ const physicalNames={land:{},water:{},lake:{}},addresses=[address,second];
+ const firstWorld=await loader.prepare(first,addresses,{physicalNames});const laterWorld=await loader.prepare(change,addresses,{physicalNames});
+ assert.deepEqual(firstWorld,mergeVectorWorldPacks(addresses.map(address=>({address,roles:{territory:p,land:empty,water:empty,lake:empty}})),{physicalNames}));
+ assert.deepEqual(laterWorld,mergeVectorWorldPacks([{address,roles:{territory:p,land:empty,water:empty,lake:empty}},{address:second,roles:{territory:empty,land:empty,water:empty,lake:empty}}],{physicalNames}));
+ assert.deepEqual(calls.sort(),[p1,p2]);assert.strictEqual(await loader.prepare(first,addresses,{physicalNames}),firstWorld);assert.equal(calls.length,2);
+ await assert.rejects(loader.prepare(first,[{depth:-4,x:47,y:22}],{physicalNames}),/historic role root/);
+ const gap=structuredClone(index);gap.roots[1].roles.territory[1][0]='1924-07-02';
+ assert.throws(()=>loaderModule.createHistoricRoleProgramLoader({index:gap,pins:{sourceDigest:source,archiveSha256:archive,physicalSha256:physical},load:async()=>a}),/historic role epoch/);
+});
+
+test('offline historical role producer compiles only unique verified local epochs and reuses persistent bytes',async()=>{
+ const {buildHistoricRoleProgramIndex}=await import('../../../scripts/lib/globe-analytic-vector-world.mjs');assert.equal(typeof buildHistoricRoleProgramIndex,'function');
+ const {createHistoricRoleProgramLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const {gunzipSync}=await import('node:zlib'),{createHash}=await import('node:crypto');const sha=b=>createHash('sha256').update(b).digest('hex');
+ const from='1924-01-01',to='1924-12-31',middle='1924-07-01',empty={nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples:[{kind:'face',face:0,faces:[]}],maxDepth:0,maxSlabs:0,maxRuns:0};
+ const z='0'.repeat(64),one='1'.repeat(64),source='a'.repeat(64),archive='b'.repeat(64),physical='c'.repeat(64),compilerDigest='d'.repeat(64),pins={sourceDigest:source,archiveSha256:archive,physicalSha256:physical};
+ const rows=[[from,to,z]],territory=[[from,'1924-06-30',one],[middle,to,z]],roots=[{address,roles:{territory,land:rows,water:rows,lake:rows}}];
+ const saved=new Map(),reuse={get:(k,id)=>saved.get(k+id),put:(k,id,v)=>saved.set(k+id,v)},files=new Map();
+ let calls=0;const compile=async({role,sourceKey})=>{calls++;return role==='territory'&&sourceKey===one?p:empty;};
+ const options={...pins,compilerDigest,from,to,roots,compile,emit:(path,b)=>files.set(path,b),reuse};
+ const index=await buildHistoricRoleProgramIndex(options);
+ assert.equal(calls,5);assert.equal(Object.keys(index.assets).length,2);assert.equal(files.size,2);
+ for(const [id,a]of Object.entries(index.assets)){assert.equal(sha(files.get(a.url)),id);assert.equal(sha(gunzipSync(files.get(a.url))),a.decodedSha256);}
+ const next=await buildHistoricRoleProgramIndex(options);assert.equal(calls,5);assert.deepEqual(next,index);
+ const loader=createHistoricRoleProgramLoader({index,pins,load:async a=>gunzipSync(files.get(a.url))});
+ const before=await loader.prepare(from,[address]),after=await loader.prepare(middle,[address]);
+ const {queryVectorWorld}=await import('../../../src/rendering/analytic-vector-world.js');assert.equal(queryVectorWorld(before,1,0).territory.face,10);assert.equal(queryVectorWorld(after,1,0).territory.face,0);
+});
+
+test('role epoch planner only retains actual regional structural changes, not owner-only dates',async()=>{
+ const {planHistoricVectorRoleEpochs}=await import('../../../scripts/lib/globe-analytic-vector-world.mjs');assert.equal(typeof planHistoricVectorRoleEpochs,'function');
+ const first='1924-01-01',ownerChange='1924-03-01',variant='1924-07-01',last='1924-12-31';
+ const original={id:1,left:10,right:0,points:[[.5,-1],[2,-1],[2,1],[.5,1],[.5,-1]],variants:[{from:variant,to:variant,points:[[.5,-1],[3,-1],[3,1],[.5,1],[.5,-1]]}]};
+ const source={arcs:[original],ownerHistories:new Map([[10,[{from:first,to:'1924-02-29',ids:['A']},{from:ownerChange,to:last,ids:['B']}]]]),latitudeEnvelope:[-2,2],bandBounds:[-2,2],closedPlanarVerified:true};
+ const compiler=createCanonicalTileCompiler(source,{vectorFastUniform:true,maxDepth:0,maxBudgetDepth:0,maxOverflowDepth:0});
+ const result=planHistoricVectorRoleEpochs({source,compiler,addresses:[address],from:first,to:last});
+ assert.deepEqual(result.events,[first,ownerChange,variant,'1924-07-02']);assert.equal(result.roots.length,1);
+ const rows=result.roots[0].epochs;assert.deepEqual(rows.map(r=>r.slice(0,2)),[[first,'1924-06-30'],[variant,variant],['1924-07-02',last]]);
+ assert.equal(rows[0][2],rows[2][2]);assert.notEqual(rows[1][2],rows[0][2]);compiler.releaseDate();
+});

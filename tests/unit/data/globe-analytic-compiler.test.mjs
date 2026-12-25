@@ -233,3 +233,16 @@ test('display arrangement computes exact affine cuts and only builds required hi
  assert.equal(sha256String(JSON.stringify(pack)),'92ae6163818ac076ed7642c6fbbd222b8c403a6349a541d55abb8221739aff77');
  assert.deepEqual(pack,compiler.materializeVectorDisplay(date,addr));
 });
+
+test('local vector epoch key separates ownership, active geometry and intersecting hierarchy scopes',()=>{
+ const a=box(1,11,.25,.25,1,1);a.variants=[{from:'1941-10-01',to:'1941-10-01',points:[[.25,.25],[2,.25],[2,1],[.25,1],[.25,.25]]}];
+ const owners=new Map([[11,[{from:'1900-01-01',to:'1941-08-31',ids:['A']},{from:'1941-09-01',to:'9999-12-31',ids:['B']}]]]);
+ const compiler=make([a],owners,{vectorFastUniform:true}),before=compiler.vectorEpochFingerprint(day,addr),after=compiler.vectorEpochFingerprint(late,addr);
+ assert.equal(before.structuralKey,after.structuralKey);assert.notEqual(before.semanticKey,after.semanticKey);
+ assert.deepEqual(compiler.materializeVectorDisplay(day,addr),compiler.materializeVectorDisplay(late,addr));
+ const variant=compiler.vectorEpochFingerprint('1941-10-01',addr);assert.notEqual(variant.structuralKey,before.structuralKey);
+ const extra=make([a],owners,{vectorFastUniform:true},{hierarchy:{scopes:[{face:99,from:'1941-09-01',to:'9999-12-31',bbox:[1.5,-1,2.5,1]}],relations:[]}});
+ assert.notEqual(extra.vectorEpochFingerprint(day,addr).structuralKey,extra.vectorEpochFingerprint(late,addr).structuralKey,'even an unrelated intersecting bbox contributes arrangement cuts');
+ const outside=make([box(2,22,-2,-2,6,2)],new Map([[22,history('C','1941-09-01')]]),{vectorFastUniform:true});
+ assert.notEqual(outside.vectorEpochFingerprint(day,addr).structuralKey,outside.vectorEpochFingerprint(late,addr).structuralKey,'an enclosing face changes the raw winding seed even without local interior edges');
+});
