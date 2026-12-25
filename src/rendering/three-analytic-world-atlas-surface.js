@@ -29,6 +29,12 @@ export function vectorStrokePrecision(c,globalCoarse=false){
  if(globalCoarse)return {toleranceRoot:.003,maxSpanRoot:.25};
  return {toleranceRoot:Math.min(.003,.15/(Math.SQRT2*scale*1.4)),maxSpanRoot:Math.min(.25,Math.sqrt(.12*8/(scale*Math.PI/45*1.4)))};
 }
+// The same precision admission is used for plan creation and presentation.
+export function selectVectorStrokePlan(plans,c){
+ const f=c.camera.frame,dpr=Math.min(c.width/c.viewportWidth,c.height/c.viewportHeight),scale=f.focal/Math.max(f.distance,1e-6)*dpr*Math.PI/45;
+ if(scale/(Math.PI/45)*2e-7>.2)return undefined;
+ return plans.find(plan=>scale*(Math.SQRT2*plan.toleranceRoot+plan.maxSpanRoot**2*Math.PI/45/8)*1.4<=.75);
+}
 // A uniform root needs no additional program texture lookup. Encode its
 // immutable sample slot as a negative constant in a tiny GPU-only root table;
 // -1 remains missing coverage. Canonical source rows are never changed.
@@ -149,21 +155,30 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
  function discardVector(rows,row){vectorCache.delete(rows);residency?.remove(row.key);row.texture.dispose();row.rootTexture.dispose();row.certificateTexture?.dispose();row.strokeBuild?.cancel();if(row.strokeWorkerKey)residency?.remove(row.strokeWorkerKey);for(const plan of strokePlans(row))plan.dispose();disposePaint(row.paint);if(vectorSource===rows){vectorSource=vectorTexture=null;uniforms.vectorTable.value=uniforms.rootTable.value=uniforms.certifiedSlots.value=null;uniforms.certificateScale.value=0;}}
  function markVector(rows,row,active){residency?.set(row.key,{protected:active,buffers:new Set([...([row.texture,row.rootTexture,row.certificateTexture,...paintTextures(row.paint)].filter(Boolean).map(t=>t.image.data.buffer)),...strokeBuffers(row)]),extraBytes:row.bytes,lastUsed:performance.now(),evictionPriority:2,evict:()=>{if(vectorSource!==rows)discardVector(rows,row);}});}
  function warmStrokePlan(a,entry){
-  if(entry.strokeWarmed||entry.strokeWarming||!entry.strokePlan||vectorSource!==a.rows)return;
+  if(entry.strokeFailed||entry.strokeWarming||!entry.strokePlan||vectorSource!==a.rows||strokePlans(entry).every(p=>entry.warmedPlans?.has(p)))return;
   entry.strokeWarming=true;
   const isCurrent=()=>vectorSource===a.rows&&vectorCache.get(a.rows)===entry;
   (async()=>{
-   for(const plan of entry.strokePlans){const warmed=await prepareStrokeGpu(plan,directWarmScene,isCurrent,uniforms);if(warmed===false||!isCurrent())return;}
-   entry.strokeWarmed=true;strokeReady++;onStrokeReady();
+   entry.warmedPlans??=new Set();
+   for(const plan of entry.strokePlans){if(entry.warmedPlans.has(plan))continue;
+    const warmed=await prepareStrokeGpu(plan,directWarmScene,isCurrent,uniforms);if(warmed===false||!isCurrent())return;
+    entry.warmedPlans.add(plan);strokeReady++;onStrokeReady();
+   }
   })().catch(()=>{if(isCurrent()){entry.strokeFailed=true;strokeFailures++;}}).finally(()=>{entry.strokeWarming=false;});
  }
  function prepareStrokePlan(a,entry,c){
   // Global and local admitted spatial plans use the same immutable source
   // rows. Local plans need a tighter display tolerance and shorter chords.
   // Never manufacture a boundary against a region missing from the plan.
-  if(entry.strokePlan&&!entry.strokeFailed){warmStrokePlan(a,entry);return;}
+  if(entry.strokePlan){
+   warmStrokePlan(a,entry);
+   // Keep every already admitted plan; refine a local plan only when
+   // none fits the current camera. Global coarse roots are replaced by
+   // the separately requested local source, not rebuilt for every zoom.
+   if(a.certificate||selectVectorStrokePlan(strokePlans(entry),c)||entry.strokeWarming||strokePlans(entry).length>=3)return;
+  }
   if(!enableDirectStrokes||a.rootCount!==4050||typeof Worker==='undefined'||!THREE.InstancedBufferGeometry||entry.strokeBuild||entry.strokeFailed||[...vectorCache.values()].some(row=>row!==entry&&row.strokeBuild))return;
-  const budget=Math.min(a.certificate?28*1024*1024:16*1024*1024,Math.max(0,vectorCacheBytes-entry.structuralBytes-512*1024)*(a.certificate?1.25:1)),precision=vectorStrokePrecision(c,!!a.certificate);
+  const budget=Math.min(a.certificate?28*1024*1024:16*1024*1024,Math.max(0,vectorCacheBytes-entry.structuralBytes-strokeBytes(entry)-512*1024)*(a.certificate?1.25:1)),precision=vectorStrokePrecision(c,!!a.certificate);
   if(!precision||budget<(a.certificate?8:1)*1024*1024)return;
   // At higher zoom a 32-degree cell can admit tens of thousands of
   // offscreen lines. Use smaller spatial cells for the finer plan only;
@@ -172,12 +187,12 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
   const job=requestVectorStrokeCells(a,options);entry.strokeBuild=job;entry.strokeWorkerKey={};residency?.set(entry.strokeWorkerKey,{protected:true,extraBytes:a.rows.byteLength+budget});strokeBuilds++;
   job.promise.then(async source=>{
    residency?.remove(entry.strokeWorkerKey);entry.strokeWorkerKey=null;if(vectorCache.get(a.rows)!==entry)return;
-   entry.strokeBuild=null;entry.strokePlans=(source.lods??[source]).map(lod=>createVectorStrokeGpuPlan(THREE,lod,uniforms));entry.strokePlan=entry.strokePlans[0];
+   entry.strokeBuild=null;entry.strokePlans=[...strokePlans(entry),...(source.lods??[source]).map(lod=>createVectorStrokeGpuPlan(THREE,lod,uniforms))];entry.strokePlan=entry.strokePlans[0];
    for(const plan of entry.strokePlans)plan.setVisibility(entry.paint.metaTex.image.data,entry.paint.physicalTex.image.data,entry.paint.rolesTex.image.data,entry.paint.strokeEnabledRoles??0);
    entry.bytes=entry.structuralBytes+paintBytes(entry.paint)+strokeBytes(entry);
    markVector(a.rows,entry,vectorSource===a.rows);trimLruEntries(vectorCache,new Set([vectorSource]),Math.max(vectorCacheBytes,entry.bytes),v=>v.bytes,discardVector);
    warmStrokePlan(a,entry);
-  }).catch(()=>{if(entry.strokeWorkerKey)residency?.remove(entry.strokeWorkerKey);entry.strokeWorkerKey=null;if(vectorCache.get(a.rows)!==entry)return;entry.strokeBuild=null;for(const plan of strokePlans(entry))plan.dispose();entry.strokePlans=[];entry.strokePlan=null;entry.strokeWarmed=false;entry.bytes=entry.structuralBytes+paintBytes(entry.paint);markVector(a.rows,entry,vectorSource===a.rows);entry.strokeFailed=true;strokeFailures++;});
+  }).catch(()=>{if(entry.strokeWorkerKey)residency?.remove(entry.strokeWorkerKey);entry.strokeWorkerKey=null;if(vectorCache.get(a.rows)!==entry)return;entry.strokeBuild=null;entry.bytes=entry.structuralBytes+paintBytes(entry.paint)+strokeBytes(entry);markVector(a.rows,entry,vectorSource===a.rows);entry.strokeFailed=true;strokeFailures++;});
  }
  function bindVector(a,c){
   if(vectorSource!==a.rows){
@@ -210,7 +225,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
  }
  function present(g,c){uniforms.vectorStrokesReady.value=0;const a=g.atlas,vector=a.rows instanceof Float32Array;
   if(vector){
-   bindVector(a,c);if(!c.moving){const resident=vectorCache.get(a.rows);if(resident)prepareStrokePlan(a,resident,c);}
+   bindVector(a,c);{const resident=vectorCache.get(a.rows);if(resident)prepareStrokePlan(a,resident,c);}
   }else{
   if(vectorSource){const old=vectorCache.get(vectorSource),rows=vectorSource;vectorSource=vectorTexture=null;uniforms.vectorTable.value=uniforms.rootTable.value=uniforms.certifiedSlots.value=null;uniforms.certificateScale.value=0;if(old)markVector(rows,old,false);}
   mesh.material=material;
@@ -275,12 +290,8 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
  function renderStrokes(renderer,c,camera){
   uniforms.vectorStrokesReady.value=0;lastStrokePlan=null;
   const entry=vectorCache.get(vectorSource);
-  if(!enableDirectStrokes||!entry?.strokePlan||!entry.strokeWarmed||!entry.paint.strokeCompatible||!renderer.getClearColor||!renderer.getClearAlpha||!THREE.WebGLRenderTarget)return false;
-  const dpr=uniforms.dpr.value,f=c.camera.frame,scale=f.focal/Math.max(f.distance,1e-6)*dpr*Math.PI/45;
-  // Bound the root-coordinate display simplification plus the chord sagitta.
-  // When the bound fails use the original exact renderer, never upscale.
-  if(scale/(Math.PI/45)*2e-7>.2)return false;
-  const plan=strokePlans(entry).find(plan=>scale*(Math.SQRT2*plan.toleranceRoot+plan.maxSpanRoot**2*Math.PI/45/8)*1.4<=.75);
+  if(!enableDirectStrokes||!entry?.strokePlan||!entry.warmedPlans?.size||!entry.paint.strokeCompatible||!renderer.getClearColor||!renderer.getClearAlpha||!THREE.WebGLRenderTarget)return false;
+  const plan=selectVectorStrokePlan(strokePlans(entry).filter(p=>entry.warmedPlans.has(p)),c);
   if(!plan)return false;
   if(!strokeMask||strokeMask.width!==c.width||strokeMask.height!==c.height){
    strokeMask?.dispose();strokeMask=new THREE.WebGLRenderTarget(c.width,c.height,{depthBuffer:false,stencilBuffer:false,type:THREE.UnsignedByteType,minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});

@@ -10,7 +10,7 @@ import {PLACE_LIMITS} from '../document/place-limits.js';
 import {renderCacheBudget} from './render-cache-budget.js';
 
 export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,residency,workScheduler,
- cacheBudget=renderCacheBudget(),onBeforeResize=()=>{},onLabelReady=()=>{},onLabelError=()=>{},onRestoreNeeded=()=>{},
+ cacheBudget=renderCacheBudget(),onBeforeResize=()=>{},onLabelReady=()=>{},onStrokeReady=()=>{},onLabelError=()=>{},onRestoreNeeded=()=>{},
  createRenderer=(o)=>new THREE.WebGLRenderer(o),createLabels=createThreeGlobeLabels,
  createGpuPreparation=createGlobeGpuPreparation,createGpuBudget=createGlobeGpuFrameBudget,
  setFenceTimer=setTimeout,clearFenceTimer=clearTimeout}){
@@ -51,13 +51,13 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  // already available. Poll a fence without synchronously stalling traffic.
  async function prepareStrokeGpu(plan,directWarmScene,isCurrent=()=>true,strokeUniforms=null){
   async function waitIdle(){
-   while(!closed&&plan.alive()&&isCurrent()&&(!lastSubmittedContext||lastSubmittedContext.moving||!canCaptureRecoveryFrame()))await new Promise(resolve=>setTimeout(resolve,40));
+   while(!closed&&plan.alive()&&isCurrent()&&(!lastSubmittedContext||!canCaptureRecoveryFrame()))await new Promise(resolve=>setTimeout(resolve,40));
    return !closed&&plan.alive()&&isCurrent();
   }
   if(!await waitIdle())return false;
   if(typeof renderer.compileAsync==='function'){await renderer.compileAsync(plan.scene,camera);if(directWarmScene)await renderer.compileAsync(directWarmScene,camera);}else{renderer.compile?.(plan.scene,camera);if(directWarmScene)renderer.compile?.(directWarmScene,camera);}
   if(!await waitIdle())return false;
-  plan.prepare(lastSubmittedContext,{padding:96,horizonPadding:.02,warm:true});
+  plan.prepare(lastSubmittedContext,{padding:lastSubmittedContext.moving?8:96,horizonPadding:.02,warm:true});
   const target=new THREE.WebGLRenderTarget(1,1,{depthBuffer:false,stencilBuffer:false});
   const fillWarm=directWarmScene&&strokeUniforms?new THREE.WebGLRenderTarget(1,1,{depthBuffer:false,stencilBuffer:false,type:halfFloat?THREE.HalfFloatType:THREE.UnsignedByteType,minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter}):null;
   if(fillWarm)fillWarm.texture.colorSpace=THREE.LinearSRGBColorSpace;
@@ -129,7 +129,7 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  if(!scratch||scratch.width!==d.width||scratch.height!==d.height){scratch?.dispose();scratch=new THREE.WebGLRenderTarget(d.width,d.height,{depthBuffer:false,stencilBuffer:false,type:halfFloat?THREE.HalfFloatType:THREE.UnsignedByteType,minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});scratch.texture.colorSpace=THREE.LinearSRGBColorSpace;}
  updateCharge();const old=accepted;let target=scratch;
  try{
-  if(next.gpuAtlas){if(!supportsAtlas)throw Error('GPU atlas unavailable');raster.hide();worldAtlas??=createThreeAnalyticWorldAtlasSurface(THREE,{scene,prepareStrokeGpu,maxTextureSize:renderer.capabilities.maxTextureSize,residency,detailCacheBytes:cacheBudget.totalRenderBytes>=200*1024*1024?32*1024*1024:16*1024*1024,vectorCacheBytes:Math.min(96*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.32))});worldAtlas.present(next.gpuAtlas,c);}else{worldAtlas?.hide();raster.present({status:'ready',width:c.width,height:c.height},next.rgba);}
+  if(next.gpuAtlas){if(!supportsAtlas)throw Error('GPU atlas unavailable');raster.hide();worldAtlas??=createThreeAnalyticWorldAtlasSurface(THREE,{scene,prepareStrokeGpu,onStrokeReady,maxTextureSize:renderer.capabilities.maxTextureSize,residency,detailCacheBytes:cacheBudget.totalRenderBytes>=200*1024*1024?32*1024*1024:16*1024*1024,vectorCacheBytes:Math.min(96*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.32))});worldAtlas.present(next.gpuAtlas,c);}else{worldAtlas?.hide();raster.present({status:'ready',width:c.width,height:c.height},next.rgba);}
   // Reconfigure same exact pose; async SDF readiness may have advanced.
   if(!alreadyPrepared){cadence.labelPreparations++;labels.update(c.camera,c.viewportWidth,c.viewportHeight,createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,0),false,Infinity,{moving:!!c.moving});}else cadence.duplicateLabelPreparationsAvoided++;
   labels.flushUploads();const labelHit=labels.hitSnapshot();

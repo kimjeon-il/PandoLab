@@ -51,3 +51,21 @@ test('failed optional detail request retries without camera movement and keeps w
 });
 
 test('unchanged presentation does not resubmit GPU pixels, but preserved frame recovers',async()=>{const f=fixture(),a=f.adapter;try{let frame=f.frame();await waitReady(a,frame);assert(a.commitVisualFrame(frame));assert.equal(f.stats().submits,1);frame=f.frame();await waitReady(a,frame);assert(a.commitVisualFrame(frame));assert.equal(f.stats().submits,1);a.preserveTemporalFrame();frame=f.frame();await waitReady(a,frame);assert(a.commitVisualFrame(frame));assert.equal(f.stats().submits,2);}finally{a.dispose();}});
+
+test('vector navigation starts precision upgrade once and does not abandon it on every held pointer pose',async()=>{
+ const day='2026-12-31',style={revision:1,country:new Map([['A',{visible:true,rgba:[255,0,0,255]}]]),water:new Map(),backgroundRGBA:[0,0,0,255],landRGBA:[1,1,1,255],oceanRGBA:[0,0,1,255],borders:true,lakes:true};
+ const cameraAt=(center,zoom)=>createGlobeCamera({center,zoom},{width:viewportWidth,height:viewportHeight,...safe});
+ const c={sourceDigest,day,generation:1,contextRevision:0,camera:cameraAt([0,0],1),width:2,height:1,viewportWidth,viewportHeight,dpr:1,safeInsets:safe,style,moving:false};
+ const atlas=(covers,coversGeometry)=>({rows:new Float32Array(4),sourceDigest,day,territory:[{kind:'face',face:0,faces:[]},{kind:'face',face:10,faces:[10]}],physical:[{land:false,waters:[]}],covers,coversGeometry});
+ const coarse=atlas(x=>x.camera.view.zoom<3,()=>true),exact=atlas(()=>true,()=>true),histories=new Map([[10,['A']]]);let calls=0,aborts=0,resolveUpgrade=null,presented,held=[];
+ const a=createAnalyticViewerFrameAdapter({preferGpuAtlas:true,readContext:()=>c,openTerritory:async()=>({day,sourceDigest,prepare(){throw Error('unexpected CPU path')},pick:async()=>({kind:'face',face:10,faces:[10],owners:[[10,['A']]]})}),preparePhysical(){throw Error('unexpected CPU path')},prepareStrokes(){throw Error('unexpected CPU path')},prepareLabels:(_,{poseKey})=>({status:'ready',poseKey,hit:()=>null}),
+ prepareAtlas:async(_,{poseKey,signal})=>{const number=++calls;let world=coarse;if(number>1){signal.addEventListener('abort',()=>aborts++);await new Promise(resolve=>resolveUpgrade=resolve);world=exact;}return{gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day,sourceDigest,poseKey,pick:async()=>({status:'ready',ids:[]})}}},
+ submit:n=>{presented=n;return{status:'presented',labelHit:()=>null}},preserve(){},refForId:id=>({id,domain:'territorial'}),onHold:e=>held.push(e)});
+ let id=0,frame=()=>({frameId:++id,viewRevision:id,projectionRevision:1});
+ try{let f=frame();await waitReady(a,f);assert(a.commitVisualFrame(f));assert.equal(calls,1);
+  c.moving=true;c.camera=cameraAt([1,0],3.6);f=frame();assert(a.renderFrame(f).succeeded);assert(a.commitVisualFrame(f));await delay();assert.equal(calls,2,'start one precise local source plan while coarse geometry is still drawable');
+  for(let i=2;i<6;i++){c.camera=cameraAt([i,0],3.6+i*.01);f=frame();assert(a.renderFrame(f).succeeded);assert(a.commitVisualFrame(f));await delay();}
+  assert.equal(calls,2,'held navigation must not rebuild same containing plan');assert.equal(aborts,0,'do not abort in-flight immutable data on every camera event');resolveUpgrade();await delay();await delay();
+  f=frame();await waitReady(a,f);assert(a.commitVisualFrame(f));assert.equal(presented.gpuAtlas.atlas,exact);assert.equal(presented.context.camera,c.camera);assert.equal(calls,2);assert.deepEqual(held,[]);
+ }finally{a.dispose();}
+});

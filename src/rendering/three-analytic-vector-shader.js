@@ -24,8 +24,8 @@ vec4 vecRow(int i){
 vec4 rootRow(int i){return texelFetch(rootTable,ivec2(i&rootRowMask,i>>rootRowShift),0);}
 int uniformSlot(int root){return (-root-2)%rootSlotStride;}
 float uniformClearance(int root){return float((-root-2)/rootSlotStride);}
-vec2 queryProgramEdges(int root,vec2 p,out vec4 leftEdge,out vec4 rightEdge,out float seam,out vec2 span){
- leftEdge=rightEdge=vec4(0.0);seam=min(min(p.x,1.0-p.x),min(p.y,1.0-p.y));span=vec2(0.0);
+vec2 queryProgramEdges(int root,vec2 p,out vec4 leftEdge,out vec4 rightEdge,out float seam,out vec2 span,out vec4 slabs){
+ leftEdge=rightEdge=vec4(0.0);seam=min(min(p.x,1.0-p.x),min(p.y,1.0-p.y));span=vec2(0.0);slabs=vec4(-1.0,-1.0,0.0,1.0);
  if(root<0)return vec2(root<-1?float(uniformSlot(root)):0.0,seam);
  vec4 n=vecRow(root);float scale=1.0;
  int depth=0;while(n.x==1.0&&depth<maxVectorSteps){
@@ -39,6 +39,7 @@ vec2 queryProgramEdges(int root,vec2 p,out vec4 leftEdge,out vec4 rightEdge,out 
  if(n.x==0.0)return vec2(n.y,seam);
  int lo=int(n.y),hi=lo+int(n.z);
  int i=0;while(lo+1<hi&&i<maxVectorSteps){i++;int m=(lo+hi)/2;if(p.y>=vecRow(m).x)lo=m;else hi=m;}
+ slabs=vec4(lo>int(n.y)?float(lo-1):-1.0,lo+1<int(n.y+n.z)?float(lo+1):-1.0,p.x,scale);
  vec4 slab=vecRow(lo);float dy=slab.y-slab.x;
  float t=dy>0.0?clamp((p.y-slab.x)/dy,0.0,1.0):0.0;
  lo=int(slab.z);hi=lo+int(slab.w);
@@ -183,6 +184,26 @@ vec4 exactEdgeInk(int layer,float slot,vec4 edge,vec2 span,vec2 dx,vec2 dy,vec2 
  float width;vec4 q=layerPair(layer,slot,edge.z,abs(grad.x)>=abs(grad.y)?css.y:css.x,width);
  return distanceInk(q,width,length(foot)/dpr);
 }
+// Horizontal transitions must inspect the immediate adjacent slab, not
+// a distant sample that can jump completely over a thin territory.
+float slabEndSlot(int row,float x,bool upper){
+ vec4 slab=vecRow(row);int lo=int(slab.z),hi=lo+int(slab.w),i=0;
+ while(lo<hi&&i<maxVectorSteps){i++;int m=(lo+hi)/2;vec4 r=vecRow(m);if(x<(upper?r.y:r.x))hi=m;else lo=m+1;}
+ return vecRow(min(lo,int(slab.z+slab.w)-1)).z;
+}
+vec4 horizontalSlabInk(int layer,vec4 slabs,vec2 span,vec2 dx,vec2 dy,vec2 css,float r){
+ vec4 ink=vec4(0.0);vec2 grad=vec2(dx.y,dy.y);float norm=dot(grad,grad);
+ if(norm<=0.0)return ink;
+ for(int k=0;k<2;k++){
+  int other=int(slabs[k]);if(other<0)continue;
+  vec2 foot=span[k]*grad/norm;float dist=length(foot)/dpr;if(dist>r)continue;
+  float x=slabs.z+dot(vec2(dx.x,dy.x),foot)/slabs.w;if(x<0.0||x>=1.0)continue;
+  float a=slabEndSlot(other+(k==0?1:-1),x,k!=0),b=slabEndSlot(other,x,k==0),width;
+  vec4 q=layerPair(layer,a,b,css.x,width);
+  ink=stronger(ink,distanceInk(q,width,dist));
+ }
+ return ink;
+}
 float layerLookPoint(vec4 p,int layer){if(p.x<0.0)return -1.0;vec4 r=rootRow(int(p.y)*90+int(p.x));if(r.x==-1.0)return -1.0;float cert=pointCertificate(p)[layer];return cert>=0.0?cert:float(queryProgram(int(r[layer]),p.zw));}
 float layerLook(vec2 css,int layer){return layerLookPoint(geographicRoot(css),layer);}
 // Horizontal edges and hierarchy/root/slab junctions need neighboring
@@ -270,8 +291,8 @@ void main(){
    if(layer>=vectorLayers||(layer==1&&bordersEnabled<.5)||(layer>=2&&hydroBorder.a<=0.0)||safe&&margins[layer]>budget)continue;
    // A higher visible water layer covers the lower water edge.
    if(layer==2&&paletteAt(dictCounts.x*2.0+dictCounts.y+ids.w).a>0.5)continue;
-   vec4 l,q;float seam;vec2 span;queryProgramEdges(int(roots[layer]),center.zw,l,q,seam,span);
-   if(safe){ink=stronger(ink,exactEdgeInk(layer,ids[layer],l,span,dx,dy,css));ink=stronger(ink,exactEdgeInk(layer,ids[layer],q,span,dx,dy,css));}
+   vec4 l,q,slabs;float seam;vec2 span;queryProgramEdges(int(roots[layer]),center.zw,l,q,seam,span,slabs);
+   if(safe){ink=stronger(ink,exactEdgeInk(layer,ids[layer],l,span,dx,dy,css));ink=stronger(ink,exactEdgeInk(layer,ids[layer],q,span,dx,dy,css));if(seam<=seamBudget)ink=stronger(ink,horizontalSlabInk(layer,slabs,span,dx,dy,css,r));}
    if(!safe||seam<=seamBudget){
     float radius=r*1.41421356;
     if(!farReady){farGeo[0]=geographicRoot(css+vec2(radius,0.0));farGeo[1]=geographicRoot(css-vec2(radius,0.0));farGeo[2]=geographicRoot(css+vec2(0.0,radius));farGeo[3]=geographicRoot(css-vec2(0.0,radius));farReady=true;}
