@@ -13,7 +13,7 @@ function fixture({fence=false,fenceTimers=null,vector=false,cold=false}={}){
  const gl={NO_ERROR:0,getError:()=>{state.getErrors++;return state.errorCode},isContextLost:()=>false};if(fence)Object.assign(gl,{SYNC_GPU_COMMANDS_COMPLETE:1,ALREADY_SIGNALED:2,CONDITION_SATISFIED:3,TIMEOUT_EXPIRED:4,WAIT_FAILED:5,fenceSync(){state.fences++;return{serial:state.fences}},flush(){},clientWaitSync(){state.waits++;return state.fenceReady?2:4},deleteSync(){state.deletedFences++}});
  const renderer={capabilities:{maxTextureSize:4096},extensions:{has:()=>true},debug:{},setClearColor(){},getContext:()=>gl,setRenderTarget(t){state.target=t;log.push(['target',t?.id??null])},getRenderTarget:()=>state.target,
  setDrawingBufferSize(w,h,dpr){state.display=null;log.push(['resize',w,h,dpr])},render(scene){if(state.target){if(state.fail){state.fail=false;throw Error('stage failure')}state.target.texture.data=vector?state.vectorColor.slice():scene.rows[0].material.uniforms.rasterTexture.value.image.data.slice();log.push(['stage',state.target.id]);}else{if(state.failCopy){state.failCopy=false;throw Error('copy failure')}state.display=scene.rows[0].material.uniforms.image.value.data.slice();log.push(['display']);}},dispose(){}};
- const labels={setPalette(){},update:()=>true,hitSnapshot:()=>p=>!vector&&p[0]===1?'label':null,drawCalls:()=>0,flushUploads(){},restoreTextures(){},dispose(){}};
+ const labels={setPalette(){},update:()=>true,hitSnapshot:()=>state.labelHit??(p=>!vector&&p[0]===1?'label':null),drawCalls:()=>state.labelDrawCalls??0,flushUploads(){},restoreTextures(){},dispose(){}};
  const plans=new Map();const createWorldAtlas=()=>{let plan,prepared=null;log.push(['atlas-create']);return{preflightVectorStrokes(g){if(cold){prepared=g.atlas;log.push(['preflight']);}},beginFirstPackedDirect(a){return cold&&prepared===a?{}:null;},completeFirstPackedDirect(t,ok,failed){if(t)log.push(['cold-complete',ok,!!failed]);},present(g){const id=g.atlas.rows;if(!plans.has(id))plans.set(id,{});plan=plans.get(id);state.vectorColor=g.palette;log.push(['bind',g.atlas.day]);},directStrokeIdentity:()=>plan,renderStrokes(_r,_c,_camera,token){log.push(token?['cold-stroke']:['stroke']);if(token&&state.failCold){state.failCold=false;throw Error('direct stroke failure');}return true;},stats:()=>({}),reset(){plans.clear();},dispose(){}};};
  const canvas={},residency={set(){},remove(){}};const surface=createAnalyticViewerThreeSurface(THREE,{canvas,context:gl,palette:{background:'#000',labels:{}},residency,cacheBudget:{totalRenderBytes:100000,labelAtlasBytes:4096},createRenderer:()=>renderer,createLabels:()=>labels,createGpuPreparation:()=>({stats:()=>({}),dispose(){},restore(){}}),createGpuBudget:()=>({beginFrame(){}}),...(vector?{createWorldAtlas}:{}),...(fenceTimers??{})});
  return{surface,state,log,canvas};
@@ -109,4 +109,30 @@ test('first packed preview creates invisible atlas in preflight and only validat
   }
   const {surface:s2,state:st2,log:l2}=fixture({fence:true,vector:true,cold:true}),f2=first(3);await s2.preflightVectorStrokes(f2.gpuAtlas,f2.context,{});s2.submit(f2);st2.errorCode=1282;st2.fenceReady=true;assert.throws(()=>s2.canBeginFrame(),/GPU error/);assert.deepEqual(l2.filter(r=>r[0]==='cold-complete'),[['cold-complete',false,true]]);s2.dispose();
  }finally{if(prior===undefined)delete globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW;else globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW=prior;}
+});
+
+test('completed same-pose direct frame ignores invisible label invalidation but redraws visible labels and idle quality',()=>{
+ const {surface,state,log,canvas}=fixture({fence:true,vector:true}),camera=createGlobeCamera({center:[15,12],zoom:3.428},{width:3,height:2}),sourceDigest='a'.repeat(64),atlas={day:'1924-12-31',sourceDigest,rows:new Float32Array(4),territory:[{}],physical:[{}],certificate:{}};
+ const style={revision:1,borders:true,lakes:true,water:new Map(),backgroundRGBA:[0,0,0,255],strokeStyles:{country:{rgba:[0,0,0,255],width:1,alpha:1}},strokeRoleStyles:[]};
+ const make=(overrides={})=>({poseKey:'same',context:{camera,width:3,height:2,viewportWidth:3,viewportHeight:2,dpr:1,day:atlas.day,sourceDigest,generation:1,contextRevision:0,labelFree:false,moving:true,fastPaint:false,style,...overrides},gpuAtlas:{vector:true,atlas,palette:new Uint8Array(16).fill(7),ownerMeta:{meta:new Uint8Array(4),roles:new Uint8Array(4)}}});
+ const count=kind=>log.filter(x=>x[0]===kind).length;
+ const complete=()=>{state.fenceReady=true;assert(surface.canBeginFrame());};
+ const submit=f=>{state.fenceReady=false;return surface.submit(f);};
+ try{
+  submit(make());complete();const h=()=>null;state.labelHit=h;
+  const labelRevision=make({labelRevision:1});surface.prepareLabels(labelRevision.context,{poseKey:'same'});
+  assert.equal(submit(labelRevision).labelHit,h);assert.equal(count('stage'),1);assert.equal(count('stroke'),1);assert.equal(count('display'),1);assert.equal(state.fences,1);assert.equal(state.targetAllocations,1);assert.equal(canvas.__pandoCompletedCamera,camera.view);assert.equal(surface.stats().displayedFrameNoops,1);
+  state.labelDrawCalls=1;submit(make({labelRevision:2}));complete();assert.equal(count('stage'),2);
+  state.labelDrawCalls=0;submit(make({labelRevision:3}));complete();assert.equal(count('stage'),3,'cannot erase visible labels with noop');
+  submit(make({moving:false,fastPaint:true}));assert.equal(count('stage'),3,'same effective motion quality');assert.equal(state.fences,3);
+  submit(make({moving:false}));complete();assert.equal(count('stage'),4,'idle AA refinement must draw');
+  const changed=make({moving:false});changed.gpuAtlas.palette[0]=8;submit(changed);complete();assert.equal(count('stage'),5,'paint bytes changed');
+  submit(changed);assert.equal(count('stage'),5,'identical completed frame');assert.equal(state.fences,5);
+  const other=make({moving:false});other.gpuAtlas.atlas={...atlas,certificate:{}};submit(other);complete();assert.equal(count('stage'),6,'certificate changed');
+  const changedStyle=make({moving:false,style:{...style,revision:2}});submit(changedStyle);complete();assert.equal(count('stage'),7,'style revision changed');
+  submit(changedStyle);assert.equal(count('stage'),7);
+  state.errorCode=1282;assert.throws(()=>surface.submit(changedStyle),/GPU error/);state.errorCode=0;
+  submit(changedStyle);complete();assert.equal(count('stage'),8,'GL error invalidates noop');
+  submit(make({moving:false}));const before=count('stage');submit(make({moving:false}));assert.equal(count('stage'),before+1,'pending fence cannot noop');complete();
+ }finally{surface.dispose();}
 });
