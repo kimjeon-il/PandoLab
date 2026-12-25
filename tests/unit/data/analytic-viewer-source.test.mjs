@@ -5,6 +5,7 @@ import {createAnalyticPhysicalCatalog} from '../../../src/rendering/globe-analyt
 import {prepareAnalyticPhysicalBandArchive} from '../../../scripts/lib/globe-analytic-physical-band.mjs';
 import {builtinNormalizedRead} from '../../../src/data/builtin-country-identity.js';
 import {resolveBuiltinWorldGeometry} from '../../../src/data/builtin-world-catalog.js';
+import {sharedCalculationCore} from '../../../src/document/temporal.js';
 import {MAP_PROJECT_ROLES} from '../../../src/data/map-project-manifest.js';
 const sha=s=>createHash('sha256').update(s).digest('hex'),h='a'.repeat(64),digest='b'.repeat(64),day='1942-01-31';
 const box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]};
@@ -39,7 +40,18 @@ for(const compact of [false,true])test('synthetic admitted catalog geometry bind
  Object.defineProperty(index.countryObjects,'objects',{enumerable:true,get(){registryReads++;return objects;}});
  await source.initialize();assert.equal(registryReads,6,'reuse the raw registry while mapping owner IDs');
  assert(source.refs.some(r=>r.id==='SUN'));assert(!source.refs.some(r=>r.id==='state:soviet-union'));
- const admitted=await source.admitCountry(rows,{day,generation:7});assert.equal(admitted.activeSlots.size,rows.length);assert.equal(source.waterPaint(admitted,{zoom:3},{ocean:'#101080'}).get('lake0').visible,false);assert.equal(source.waterPaint(admitted,{zoom:5},{ocean:'#101080'}).get('lake0').visible,true);const water=source.waterPaint(admitted,{zoom:5},{ocean:'#101080'});assert.strictEqual(source.waterPaint(admitted,{zoom:5.1},{ocean:'#101080'}),water);state.itemVisibility.hydro={lake0:false};assert.equal(source.waterPaint(admitted,{zoom:5.1},{ocean:'#101080'}).get('lake0').visible,false);state.itemVisibility.hydro={};assert.equal(source.waterPaint(admitted,{zoom:5.1},{ocean:'#101080'}).get('lake0').visible,true);
+ const originalResolve=sharedCalculationCore.timelineResolveWorld;let resolutions=0,admitted;
+ sharedCalculationCore.timelineResolveWorld=function(...args){resolutions++;return Reflect.apply(originalResolve,this,args);};
+ try{
+  assert.equal(await source.prepareDated(day),true);admitted=await source.admitCountry(rows,{day,generation:7});
+  assert.equal(resolutions,1,'preparation and admission reuse one exact native date resolution');
+  assert.equal(await source.prepareDated('1942-02-28'),true);assert.equal(resolutions,2);
+  assert.equal(await source.prepareDated(day),true);assert.equal(resolutions,2,'a returning month reuses its immutable geometry bindings');
+  for(let month=3;month<=9;month++)assert.equal(await source.prepareDated('1942-'+String(month).padStart(2,'0')+'-28'),true);
+  assert.equal(resolutions,9);assert.equal(await source.prepareDated('1942-02-28'),true);assert.equal(resolutions,10,'least recently used date is resolved again after the bounded cache fills');
+  assert.equal(await source.prepareDated(day),true);assert.equal(resolutions,11,'evicted immutable date is safely recomputed');
+ }finally{sharedCalculationCore.timelineResolveWorld=originalResolve;}
+ assert.equal(admitted.activeSlots.size,rows.length);assert.equal(source.waterPaint(admitted,{zoom:3},{ocean:'#101080'}).get('lake0').visible,false);assert.equal(source.waterPaint(admitted,{zoom:5},{ocean:'#101080'}).get('lake0').visible,true);const water=source.waterPaint(admitted,{zoom:5},{ocean:'#101080'});assert.strictEqual(source.waterPaint(admitted,{zoom:5.1},{ocean:'#101080'}),water);state.itemVisibility.hydro={lake0:false};assert.equal(source.waterPaint(admitted,{zoom:5.1},{ocean:'#101080'}).get('lake0').visible,false);state.itemVisibility.hydro={};assert.equal(source.waterPaint(admitted,{zoom:5.1},{ocean:'#101080'}).get('lake0').visible,true);
  const s=await source.openTerritory(admitted);assert.equal((await s.prepare({})).histories[0][1][0].ids[0],'SUN');assert.equal((await s.pick({})).owners[0][1][0],'SUN');assert(calls.find(x=>x[0]==='globe.analytic-init')[1].readIndex===admittedIndex);
  assert.equal(calls.find(x=>x[0]==='globe.analytic-init')[1].chunkBase,'https://fixture.invalid/PandoLab/chunks/');
  assert.equal(calls.find(x=>x[0]==='globe.physical-init')[1].chunkBase,'https://fixture.invalid/PandoLab/physical-chunks/');
