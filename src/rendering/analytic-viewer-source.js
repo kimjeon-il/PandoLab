@@ -4,7 +4,7 @@ import {decodeAnalyticDisplayAtlas,displayAtlasFrames,DISPLAY_ATLAS_MAX_ZOOM,atl
 import {createStoredAssetLoader} from '../data/stored-asset-loader.js';
 import {mapProjectCatalogSpec} from '../data/map-project-runtime.js';
 import {validateBuiltinReadIndex,projectTerritorialIndex} from '../data/builtin-country-files.js';
-import {builtinIdentityRegistry,builtinNormalizedRead,builtinRuntimeId} from '../data/builtin-country-identity.js';
+import {builtinIdentityRegistry,builtinNormalizedRead} from '../data/builtin-country-identity.js';
 import {resolveBuiltinWorldGeometry} from '../data/builtin-world-catalog.js';
 import {featureGeometryReference} from '../geometry/geometry-version-store.js';
 import {normalizeObjectRef} from '../document/object-ref-identity.js';
@@ -33,15 +33,15 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
  if(atlasSpec&&(!hex(atlasSpec.asset?.sha256)||atlasSpec.sourceDigest!==spec.sourceDigest||atlasSpec.archiveSha256!==spec.manifestSha256||atlasSpec.physicalSha256!==spec.physical.manifestSha256||!atlasSupportsDay(atlasSpec,atlasSpec.day)||atlasSpec.asset.url!=='assets/data/analytic-source/display-atlas-'+atlasSpec.asset.sha256+'.bin.gz'||atlasSpec.asset.encoding!=='gzip'||atlasSpec.asset.decodedBytes>24*1024*1024))fail('invalid display atlas receipt');
  async function initialize(){if(disposed)throw new DOMException('Source disposed','AbortError');if(loaded)return loaded;
   loaded=(async()=>{const values=await Promise.all([json(receipt),json(spec.manifest),json(spec.physical.manifest),json(spec.countryLabels)]);
-   [rawIndex,archive,physical,labels]=values;validateBuiltinReadIndex(rawIndex);if(cs)certifiedBytes=(await store.loadAsset(cs.manifest,'background',cs.manifestSha256,'인증 지도 자료',buffer=>new Uint8Array(buffer))).value;
+   [rawIndex,archive,physical,labels]=values;const rawRead=validateBuiltinReadIndex(rawIndex);if(cs)certifiedBytes=(await store.loadAsset(cs.manifest,'background',cs.manifestSha256,'인증 지도 자료',buffer=>new Uint8Array(buffer))).value;
    if(archive.sourceDigest!==spec.sourceDigest||physical.from!==spec.physical.from||physical.to!==spec.physical.to||labels.schemaVersion!==1||!Array.isArray(labels.labels))fail('source archive identity mismatch');
    if(atlasSpec?.range&&JSON.stringify(atlasSpec.range)!==JSON.stringify(displayAtlasDateRange(archive,physical,atlasSpec.day)))fail('display atlas date equivalence mismatch');
    // Full raw index is the authority for the Worker hierarchy. The selected
    // projection is only for matching the admitted Core document/view.
-   const registry=builtinIdentityRegistry(rawIndex);
-   for(const entry of rawIndex.entities){const raw=entry.entityId,member=registry?.resolveObject(raw),id=builtinRuntimeId(rawIndex,raw);if(member&&member.legacyRuntimeId!==raw||rawToRuntime.has(raw)||runtimeToRaw.has(id))fail('ambiguous raw/runtime identity');rawToRuntime.set(raw,id);runtimeToRaw.set(id,raw);}
+   const registry=builtinIdentityRegistry(rawIndex),normalized=rawIndex.countryObjects?.runtimeIdentity==='normalized-v1';
+   for(const entry of rawIndex.entities){const raw=entry.entityId,member=registry?.resolveObject(raw),id=normalized?(member?.regimeId??raw):raw;if(member&&member.legacyRuntimeId!==raw||rawToRuntime.has(raw)||runtimeToRaw.has(id))fail('ambiguous raw/runtime identity');rawToRuntime.set(raw,id);runtimeToRaw.set(id,raw);}
    viewIndex=projectTerritorialIndex(rawIndex,meta.mapProject.resources.territorial.selection);
-   viewRead=builtinNormalizedRead(viewIndex,validateBuiltinReadIndex(viewIndex));
+   viewRead=builtinNormalizedRead(viewIndex,viewIndex===rawIndex?rawRead:validateBuiltinReadIndex(viewIndex));
    for(const identity of viewRead.identities){const id=identity.id,ref=normalizeObjectRef({domain:'territorial',type:'entity',id});if(!ref||slotById.has(id))fail('invalid selected object');slotById.set(id,refs.length);refs.push(ref);labelsBySlot.push(null);}
    const allowed=new Set(viewRead.records.geometryBindings.map(r=>key(r.objectRef.id,r.geometryRef))),labelMap=new Map();
    for(const l of labels.labels){const k=key(l.id,l.geometry);if(!allowed.has(k)||labelMap.has(k)||!Array.isArray(l.coordinate)||l.coordinate.length!==2||!l.coordinate.every(Number.isFinite)||!Number.isFinite(l.area)||l.area<=0)fail('invalid label binding');labelMap.set(k,l);}

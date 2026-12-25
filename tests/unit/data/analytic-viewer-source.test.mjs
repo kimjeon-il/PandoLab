@@ -29,7 +29,12 @@ test('synthetic admitted catalog geometry binding and normalized regime IDs, exa
  const source=createAnalyticViewerSource({meta,state,documentModel:{snapshot:()=>({mapProjectIdentity:identity})},projectDomain:{getGeneration:()=>7},runtimeAssetUrl:()=>{throw Error('Data must not resolve through Worker base')},dataAssetUrl:x=>new URL(x,'https://fixture.invalid/PandoLab/'),physicalResources:{},physicalServices:{},hydroModel:{},
  loadJson:async spec=>spec.sha256===indexSha?index:spec.url==='archive.json'?{sourceDigest:digest}:spec.url==='physical.json'?built.manifest:{schemaVersion:1,labels:[]},
  makeRpc:()=>({stop(){},async request(operation,args){calls.push([operation,args]);if(operation.endsWith('-init'))return{result:{sourceDigest:digest,day}};if(operation==='globe.analytic-viewport')return{result:{status:'ready',histories:[[1,[{from:day,to:day,ids:['state:soviet-union']}]]]}};if(operation==='globe.analytic-pick')return{result:{kind:'face',owners:[[1,['state:soviet-union']]]}};if(operation==='globe.analytic-strokes')return{result:{rgba:new Uint8Array([1,2,3,4])}};if(operation==='globe.physical-viewport')return{result:{status:'ready',slots:new Uint32Array([1])}};if(operation==='globe.physical-pick')return{result:{kind:'land'}};throw Error(operation)}})});
- await source.initialize();assert(source.refs.some(r=>r.id==='SUN'));assert(!source.refs.some(r=>r.id==='state:soviet-union'));
+ // Each identity registry build reads the same immutable object table.
+ // Startup has three required builds, not an additional build per country.
+ const objects=index.countryObjects.objects;let registryReads=0;
+ Object.defineProperty(index.countryObjects,'objects',{enumerable:true,get(){registryReads++;return objects;}});
+ await source.initialize();assert.equal(registryReads,6,'reuse the raw registry while mapping owner IDs');
+ assert(source.refs.some(r=>r.id==='SUN'));assert(!source.refs.some(r=>r.id==='state:soviet-union'));
  const admitted=await source.admitCountry(rows,{day,generation:7});assert.equal(admitted.activeSlots.size,rows.length);assert.equal(source.waterPaint(admitted,{zoom:3},{ocean:'#101080'}).get('lake0').visible,false);assert.equal(source.waterPaint(admitted,{zoom:5},{ocean:'#101080'}).get('lake0').visible,true);
  const s=await source.openTerritory(admitted);assert.equal((await s.prepare({})).histories[0][1][0].ids[0],'SUN');assert.equal((await s.pick({})).owners[0][1][0],'SUN');assert(calls.find(x=>x[0]==='globe.analytic-init')[1].readIndex===index);
  assert.equal(calls.find(x=>x[0]==='globe.analytic-init')[1].chunkBase,'https://fixture.invalid/PandoLab/chunks/');
