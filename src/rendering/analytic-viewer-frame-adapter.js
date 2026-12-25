@@ -50,7 +50,7 @@ export function composeAnalyticFrame(territory,physical,histories,c,stroke){vali
 // openTerritory creates one admitted day/source RPC session. Keep the displayed
 // session alive while a different day's work is pending, so an accepted click
 // cannot be redirected to a newer worker epoch. At most 2 admitted sessions.
-export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,prepareStrokes,prepareLabels,submit,preserve,onHold=()=>{},onAccepted=()=>{},invalidate=()=>{},refForId,admitHydro=async ids=>ids.map(id=>({id,domain:'hydro',type:'lake'})),readContext,presentation}){
+export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,prepareStrokes,prepareLabels,prepareAtlas=async()=>null,submit,preserve,onHold=()=>{},onAccepted=()=>{},invalidate=()=>{},refForId,admitHydro=async ids=>ids.map(id=>({id,domain:'hydro',type:'lake'})),readContext,presentation}){
  for(const f of [openTerritory,preparePhysical,prepareStrokes,prepareLabels,submit,preserve,refForId,readContext])if(typeof f!=='function')fail('required production port unavailable');
  let accepted=null,pending=null,ready=null,staged=null,desired=null,sequence=0,revision=0,disposed=false,held=false;const sessions=new Map();
  function stopUnused(){for(const [k,s]of sessions)if(s!==accepted?.session&&s!==ready?.session&&s!==staged?.session&&s!==pending?.session){sessions.delete(k);s.dispose?.();}}
@@ -62,10 +62,11 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
   if(!pending||pending.key!==key){cancel();const token=++sequence,controller=new AbortController(),job={key,poseKey,controller,session:null};pending=job;const live=()=>!disposed&&token===sequence&&pending===job&&!controller.signal.aborted;const signal=controller.signal;
    (async()=>{try{const sessionKey=JSON.stringify([c.sourceDigest,c.day,c.generation]);let session=sessions.get(sessionKey);if(!session){session=await openTerritory(c,{signal});if(!live()){session.dispose?.();return;}if(session?.day!==c.day||session?.sourceDigest!==c.sourceDigest||typeof session.prepare!=='function'||typeof session.pick!=='function')fail('unverified territory session');sessions.set(sessionKey,session);}job.session=session;stopUnused();
      const previous=accepted?.poseKey===poseKey&&accepted.session===session?accepted:null;
-     const [tf,pf,lf]=await Promise.all([previous?.territory??session.prepare({view:c.camera.view,width:c.width,height:c.height,viewportWidth:c.viewportWidth,viewportHeight:c.viewportHeight,safeInsets:insets(c.safeInsets)},{signal}),preparePhysical(c,{poseKey,signal}),prepareLabels(c,{poseKey,signal})]);if(!live())return;
+     const atlas=await prepareAtlas(c,{poseKey,signal,session});if(!live())return;
+     const [tf,pf,lf]=await Promise.all([atlas?.territory??previous?.territory??session.prepare({view:c.camera.view,width:c.width,height:c.height,viewportWidth:c.viewportWidth,viewportHeight:c.viewportHeight,safeInsets:insets(c.safeInsets)},{signal}),atlas?.physical??preparePhysical(c,{poseKey,signal}),prepareLabels(c,{poseKey,signal})]);if(!live())return;
      const histories=validateTerritory(tf,c);if(!histories)fail(tf.reason??'unready territory');validatePhysical(pf,c);if(lf?.status!=='ready'||lf.poseKey!==poseKey||typeof lf.hit!=='function')fail('labels not admitted');
-     const needsStrokes=c.style.borders||c.style.borderRoles?.size>0;let stroke=null;if(needsStrokes){const sf=await prepareStrokes(c,{poseKey,signal,territory:tf,physical:pf,session});if(!live())return;if(sf?.status!=='ready'||sf.poseKey!==poseKey)fail('source strokes not admitted');stroke=sf.rgba;}
-     const bytes=composeAnalyticFrame(tf,pf,histories,c,stroke);if(!live())return;ready={key,poseKey,context:c,territory:tf,physical:pf,labels:lf,session,rgba:bytes};pending=null;invalidate('analytic-frame-ready');
+     const needsStrokes=c.style.borders||c.style.borderRoles?.size>0;let stroke=null;if(needsStrokes&&!atlas){const sf=await prepareStrokes(c,{poseKey,signal,territory:tf,physical:pf,session});if(!live())return;if(sf?.status!=='ready'||sf.poseKey!==poseKey)fail('source strokes not admitted');stroke=sf.rgba;}
+     const bytes=composeAnalyticFrame(tf,pf,histories,c,stroke);if(!live())return;ready={key,poseKey,context:c,territory:tf,physical:pf,labels:lf,session,rgba:bytes,atlas:!!atlas};pending=null;invalidate('analytic-frame-ready');
     }catch(e){if(!live())return;pending=null;held=true;stopUnused();onHold(e);}})();
   }return{deferred:true};
  }

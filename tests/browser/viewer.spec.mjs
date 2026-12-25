@@ -2053,19 +2053,19 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
  try{
   const page=await context.newPage(),requests=new Set(),errors=[];
   page.on('request',r=>requests.add(r.url()));page.on('pageerror',e=>errors.push(e.message));
-  const cdp=await context.newCDPSession(page);await cdp.send('Network.enable');await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:50,downloadThroughput:40_000_000/8,uploadThroughput:20_000_000/8,connectionType:'cellular4g'});
-  const started=performance.now(),status=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v?.rendererStats(),m=globalThis.PANDOLAB_BUILD_META;return{initial:!!v?.initialMapPresented(),ready:s?.mapReady,analytic:s?.analytic,legacy:s?.legacyCountryMeshes,first:s?.firstRaster,accepted:s?.acceptedRaster,error:s?.errorMessage,visible:v?.visibleTerritorialCount(),asset:m?.sourceCommit,data:m?.dataCommit,manifest:m?.globeAnalytic?.manifest?.url,month:v?.documentState()?.timelineCursor};});
+  const cdp=await context.newCDPSession(page);await cdp.send('Network.enable');await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:50,downloadThroughput:40_000_000/8,uploadThroughput:20_000_000/8,connectionType:'cellular4g'});await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});
+  const started=performance.now(),status=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v?.rendererStats(),m=globalThis.PANDOLAB_BUILD_META;return{initial:!!v?.initialMapPresented(),ready:s?.mapReady,analytic:s?.analytic,legacy:s?.legacyCountryMeshes,first:s?.firstRaster,accepted:s?.acceptedRaster,atlas:s?.displayAtlas,error:s?.errorMessage,visible:v?.visibleTerritorialCount(),asset:m?.sourceCommit,data:m?.dataCommit,manifest:m?.globeAnalytic?.manifest?.url,month:v?.documentState()?.timelineCursor};});
   await page.goto('./?debug=1',{waitUntil:'domcontentloaded'});let first;
   await expect.poll(async()=>{first=await status();if(first.error||errors.length)throw Error(JSON.stringify({first,errors}));return !!(first.initial&&first.ready&&first.analytic&&first.visible>0&&first.first);},{timeout:120000,message:'Mobile first coherent frame'}).toBe(true);
   const firstMs=Math.round(performance.now()-started);expect(first.asset).toBe(process.env.GITHUB_SHA);expect(first.legacy).toBe(0);expect(first.first.width*first.first.height).toBeLessThanOrEqual(160000);
   const manifest=await (await page.request.get(new URL(first.manifest,page.url()).href)).json();expect(manifest.preferredRange).toBeTruthy();
   const historical=new Set(manifest.bands.flatMap(b=>b.chunks.filter(c=>c.scope==='history').map(c=>c.sha256))),active=new Map(manifest.bands.flatMap(b=>b.chunks.filter(c=>c.scope==='preferred').map(c=>[c.sha256,c.compressedBytes])));
   const chunks=()=>[...requests].map(u=>new URL(u).pathname.match(/\/analytic-source\/chunks\/([a-f0-9]{64})\.gz$/)?.[1]).filter(Boolean);
-  expect(chunks().some(k=>active.has(k))).toBe(true);expect(chunks().filter(k=>historical.has(k))).toEqual([]);
+  expect(first.atlas).toBe(true);expect(chunks().filter(k=>active.has(k))).toEqual([]);expect(chunks().filter(k=>historical.has(k))).toEqual([]);
   console.log('[analytic-mobile] first',firstMs,JSON.stringify({first,territorialChunks:chunks().length,territorialBytes:chunks().reduce((n,k)=>n+(active.get(k)??0),0)}));
   await testInfo.attach('mobile-first',{body:await page.screenshot(),contentType:'image/png'});
   let full;await expect.poll(async()=>{full=await status();if(full.error||errors.length)throw Error(JSON.stringify({full,errors}));return !!(full.accepted&&full.accepted.width*full.accepted.height>160000);},{timeout:120000,message:'Mobile full resolution refinement'}).toBe(true);
-  expect(full.accepted.width*full.accepted.height).toBeLessThanOrEqual(1024*1024);expect(chunks().filter(k=>historical.has(k))).toEqual([]);expect(errors).toEqual([]);
+  expect(full.atlas).toBe(true);expect(full.accepted.width*full.accepted.height).toBeLessThanOrEqual(1024*1024);expect(chunks()).toEqual([]);expect(errors).toEqual([]);
   console.log('[analytic-mobile] refined',Math.round(performance.now()-started),JSON.stringify({accepted:full.accepted}));
   await testInfo.attach('mobile-refined',{body:await page.screenshot(),contentType:'image/png'});
  }finally{await context.close();}

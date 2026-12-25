@@ -1,3 +1,4 @@
+import {buildAnalyticDisplayAtlas} from './globe-analytic-display-atlas.mjs';
 import {buildAnalyticCertifiedRasterAssets} from './globe-analytic-certified-build.mjs';
 import {analyticBuildMode,buildAnalyticArchive,buildAnalyticMetadata,buildAnalyticPhysicalArchive} from './globe-analytic-build.mjs';
 import {createMapRecordRecipe} from './map-build-recipes.mjs';
@@ -61,7 +62,7 @@ function pinnedContext(root,archive){
 }
 
 function mapRecipeIdentity(readSourceBytes) {
- const entries=['core-read-packets','globe-face-topology','globe-territorial-faces','country-boundary-seed','country-label-anchor','globe-preview-assets','globe-analytic-build','globe-analytic-band-archive','globe-analytic-source','globe-analytic-outlines','globe-analytic-physical-band','globe-analytic-physical']
+ const entries=['core-read-packets','globe-face-topology','globe-territorial-faces','country-boundary-seed','country-label-anchor','globe-preview-assets','globe-analytic-build','globe-analytic-display-atlas','globe-analytic-band-archive','globe-analytic-source','globe-analytic-outlines','globe-analytic-physical-band','globe-analytic-physical']
   .map(name=>'scripts/lib/'+name+'.mjs');
  const modules=readLocalModuleClosure(entries,readSourceBytes);
  return hash(JSON.stringify([...modules].sort(([a],[b])=>a.localeCompare(b)).map(([path,bytes])=>[path,hash(bytes)])));
@@ -215,6 +216,11 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
     physicalSha256:projectCatalogs.physicalLand.sha256,hydroSha256:projectCatalogs.lakes.sha256,readPinnedData:readAnalyticSource,emit,reuse:mapReuse,prebuilt:prebuiltAnalyticArchives?.physical});
   }
   const {stats:physicalStats,cachedChunks:physicalCachedChunks,...physicalSpec}=analyticPhysical;
+  progress(projectId+' world-fit display atlas');
+  const atlasKey=[archiveSpec.manifestSha256,physicalSpec.manifestSha256,territorial.sha256,preferredDay,1440,720];
+  const cachedAtlas=mapReuse?.get('analytic-display-atlas',atlasKey);let displayAtlas;
+  if(cachedAtlas&&cachedAtlas.meta?.asset?.sha256===hash(cachedAtlas.bytes)){displayAtlas=cachedAtlas.meta;emit(displayAtlas.asset.url,cachedAtlas.bytes);}
+  else{let atlasBytes;displayAtlas=await buildAnalyticDisplayAtlas({archive:archiveSpec,physical:physicalSpec,rawIndex:territorial.value,day:preferredDay,readGenerated:path=>{const a=assets.get(path);if(!a)throw Error('Missing atlas source '+path);return a.bytes;},emit:(path,bytes)=>{atlasBytes=bytes;emit(path,bytes);},progress});mapReuse?.put('analytic-display-atlas',atlasKey,{meta:displayAtlas,bytes:atlasBytes});}
   const coreRead=buildCoreReadPackets(viewIndex,territorial.sha256,emit,mapReuse);
   // Signed outlines/labels are metadata, not fill packets or contact seeds.
   progress(projectId+' analytic signed outlines and labels');
@@ -222,7 +228,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   const meta=await buildAnalyticMetadata({territorial:viewIndex,outlineTerritorial:territorial.value,sharedOutlines:analyticOutlineMeta.get(territorial.sha256),month,readPinnedData:readAnalyticSource,emit,computeLabelAnchor:createCountryLabelAnchorComputer(d3Source),d3Source,reuse:mapReuse,progress});
   analyticOutlineMeta.set(territorial.sha256,meta.sharedOutlines);
   historyBounds=meta.historyBounds;
-  globeAnalytic={schemaVersion:1,renderer:analyticBuildMode,...archiveSpec,...(certifiedRaster?{certifiedRaster}:{}),physical:physicalSpec,coreRead,countryLabels:meta.countryLabels,
+  globeAnalytic={schemaVersion:1,renderer:analyticBuildMode,...archiveSpec,...(certifiedRaster?{certifiedRaster}:{}),physical:physicalSpec,displayAtlas,coreRead,countryLabels:meta.countryLabels,
    territorialCatalogSha256:territorial.sha256,physicalCatalog:resource('physicalLand'),physicalCatalogSha256:projectCatalogs.physicalLand.sha256,
    hydroCatalog:resource('lakes'),hydroCatalogSha256:projectCatalogs.lakes.sha256,moduleUrl:'assets/vendor/three/three.module.js'};
  }else if(resourceProfile!=='test-fixture'){

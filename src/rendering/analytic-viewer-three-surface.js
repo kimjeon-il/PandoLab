@@ -34,8 +34,8 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  function bytes(slot){return slot?slot.width*slot.height*targetBytes:0}
  function updateCharge(){const n=bytes(accepted?.target)+bytes(scratch)+ (accepted?accepted.width*accepted.height*4:0);if(n)residency?.set(key,{protected:true,extraBytes:n});else residency?.remove(key);}
  function check(){const gl=renderer.getContext?.();if(gl?.isContextLost?.())throw Error('Analytic WebGL context lost');const code=gl?.getError?.();if(code!==undefined&&code!==gl.NO_ERROR)throw Error('Analytic GPU error '+code);}
- function dimensions(c){return {width:Math.max(1,Math.floor(c.viewportWidth*c.dpr)),height:Math.max(1,Math.floor(c.viewportHeight*c.dpr))};}
- function configure(c){pixelRatio=c.dpr;viewport.value.set(c.viewportWidth,c.viewportHeight);const f=c.camera.frame;
+ function dimensions(c){return {width:c.width,height:c.height};}
+ function configure(c){pixelRatio=Math.min(c.width/c.viewportWidth,c.height/c.viewportHeight);viewport.value.set(c.viewportWidth,c.viewportHeight);const f=c.camera.frame;
  camera.near=f.distance*.01;camera.far=f.distance+4;camera.setViewOffset(c.viewportWidth,c.viewportHeight,c.viewportWidth/2-f.center[0],c.viewportHeight/2-f.center[1],c.viewportWidth,c.viewportHeight);}
  function setPalette(next){palette=next;labels.setPalette(next.labels);renderer.setClearColor(next.background);}
  function prepareLabels(c,{poseKey,signal}={}){if(signal?.aborted)throw new DOMException('superseded','AbortError');
@@ -61,12 +61,12 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
   labels.flushUploads();const labelHit=labels.hitSnapshot();
   renderer.setRenderTarget(target);renderer.render(scene,camera);check();
   renderer.setRenderTarget(null);
-  if(!old||old.cssWidth!==c.viewportWidth||old.cssHeight!==c.viewportHeight||old.dpr!==c.dpr){onBeforeResize(old);renderer.setDrawingBufferSize(c.viewportWidth,c.viewportHeight,c.dpr);}
+  if(!old||old.width!==d.width||old.height!==d.height||old.cssWidth!==c.viewportWidth||old.cssHeight!==c.viewportHeight||old.dpr!==c.dpr){onBeforeResize(old);renderer.setDrawingBufferSize(d.width,d.height,1);}
   const published={target,width:c.width,height:c.height,cssWidth:c.viewportWidth,cssHeight:c.viewportHeight,dpr:c.dpr,camera:c.camera};
   drawCopy(published);accepted=published;scratch=old?.target??null;updateCharge();
   return {status:'presented',labelHit};
  }catch(error){renderer.setRenderTarget(null);
-  if(old){try{renderer.setDrawingBufferSize(old.cssWidth,old.cssHeight,old.dpr);drawCopy(old)}catch(cause){onRestoreNeeded(cause)}}
+  if(old){try{renderer.setDrawingBufferSize(old.width,old.height,1);drawCopy(old)}catch(cause){onRestoreNeeded(cause)}}
   throw error;
  }}
  Object.defineProperty(canvas,'__pandoDrawCamera',{configurable:true,get:()=>accepted?.camera.view??null});

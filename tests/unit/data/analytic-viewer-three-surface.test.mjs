@@ -24,3 +24,9 @@ test('new pixels stage before destructive canvas resize, failures preserve old t
  state.failCopy=true;assert.throws(()=>surface.submit(second),/copy failure/);assert.deepEqual([...state.display],[...first.rgba]);assert.equal(canvas.__pandoDrawCamera,first.context.camera.view);
  assert.equal(surface.submit(second).labelHit([1,0]),'label');assert.deepEqual([...state.display],[...second.rgba]);assert.equal(canvas.__pandoDrawCamera,second.context.camera.view);assert.equal(surface.stats().legacyCountryMeshes,0);surface.restore();assert.equal(canvas.__pandoDrawCamera,null);surface.dispose();assert(state.disposed>=2);
 });
+
+test('bounded first raster also bounds the actual GPU render target on high-DPR mobile',()=>{
+ const {surface,log}=fixture(),camera=createGlobeCamera({center:[0,0],zoom:1},{width:100,height:100});
+ const first={context:{camera,width:10,height:10,viewportWidth:100,viewportHeight:100,dpr:3},rgba:new Uint8Array(400)};
+ assert.equal(surface.submit(first).status,'presented');assert(log.some(r=>r[0]==='resize'&&r[1]===10&&r[2]===10&&r[3]===1));surface.dispose();
+});

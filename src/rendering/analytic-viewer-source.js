@@ -1,3 +1,4 @@
+import {decodeAnalyticDisplayAtlas,displayAtlasFrames,DISPLAY_ATLAS_MAX_ZOOM} from './analytic-display-atlas.js';
 // Authentic Viewer source adapter. Raw owner IDs stay in the archive worker;
 // Core's normalized regime identity is mapped reversibly at this sole port.
 import {createStoredAssetLoader} from '../data/stored-asset-loader.js';
@@ -28,6 +29,8 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
  const rpc=makeRpc??(()=>createWorkerRpcClient({createWorker:()=>new Worker(runtimeAssetUrl('workers/globe-analytic-viewport-worker.js'),{type:'module'}),getProjectRevision:readGeneration,defaultTimeoutMs:120000}));
  const refs=[],labelsBySlot=[],hydroSlots=new Map(),slotById=new Map(),rawToRuntime=new Map(),runtimeToRaw=new Map();
  let loaded=null,rawIndex,viewIndex,viewRead,archive,physical,labels,certifiedBytes,newest=null,disposed=false;
+ const atlasSpec=spec.displayAtlas;let atlasPromise=null;
+ if(atlasSpec&&(!hex(atlasSpec.asset?.sha256)||atlasSpec.sourceDigest!==spec.sourceDigest||atlasSpec.archiveSha256!==spec.manifestSha256||atlasSpec.physicalSha256!==spec.physical.manifestSha256||!dayOK(atlasSpec.day)||atlasSpec.asset.url!=='assets/data/analytic-source/display-atlas-'+atlasSpec.asset.sha256+'.bin.gz'||atlasSpec.asset.encoding!=='gzip'||atlasSpec.asset.decodedBytes>24*1024*1024))fail('invalid display atlas receipt');
  async function initialize(){if(disposed)throw new DOMException('Source disposed','AbortError');if(loaded)return loaded;
   loaded=(async()=>{const values=await Promise.all([json(receipt),json(spec.manifest),json(spec.physical.manifest),json(spec.countryLabels)]);
    [rawIndex,archive,physical,labels]=values;validateBuiltinReadIndex(rawIndex);if(cs)certifiedBytes=(await store.loadAsset(cs.manifest,'background',cs.manifestSha256,'인증 지도 자료',buffer=>new Uint8Array(buffer))).value;
@@ -72,10 +75,20 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
  }
  function rawChain(ids,active){return ids.flatMap(raw=>{const id=rawToRuntime.get(raw);if(!id)fail('unregistered native owner '+raw);if(!slotById.has(id))return []; // explicitly excluded project objects only
   if(!active.features.has(id))fail('native owner has no admitted dated Core binding '+id);return[id]});}
- async function openTerritory(c,o){const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted territorial date');const worker=await territoryClient(c,o);
-  return Object.freeze({...worker,async prepare(args,opts){const f=await worker.prepare(args,opts);if(f.status!=='ready')return f;return {...f,histories:f.histories.map(([id,rows])=>[id,rows.map(r=>({...r,ids:rawChain(r.ids,active)}))])};},
-   async pick(args,opts){const hit=await worker.pick(args,opts);if(hit.kind==='hold')return hit;return {...hit,owners:hit.owners.map(([id,ids])=>[id,rawChain(ids,active)])};},
-   async strokes(args,opts){const paint=new Map([...rawToRuntime].filter(([,id])=>!slotById.has(id)).map(([raw])=>[raw,false]));for(const [id,value]of args.paint){const raw=runtimeToRaw.get(id);if(!raw)fail('unknown stroke owner '+id);paint.set(raw,value);}const selected=args.styles.selected.map(([id,role])=>{const raw=runtimeToRaw.get(id);if(!raw)fail('unknown stroke role owner '+id);return[raw,role]});return worker.strokes({...args,paint:[...paint],styles:{...args.styles,selected}},opts);}});
+ async function openTerritory(c,o){const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted territorial date');
+  const lazy=atlasSpec&&c.day===atlasSpec.day&&c.camera.view.zoom<=DISPLAY_ATLAS_MAX_ZOOM;let pending=null,closed=false;
+  const getWorker=async()=>{if(closed)throw new DOMException('Territory session closed','AbortError');if(!pending){pending=territoryClient(c,lazy?{}:o);pending.catch(()=>{pending=null});}const w=await pending;if(closed){w.dispose();throw new DOMException('Territory session closed','AbortError');}return w;};
+  if(!lazy)await getWorker();
+  return Object.freeze({day:c.day,sourceDigest:c.sourceDigest,dispose(){closed=true;pending?.then(w=>w.dispose()).catch(()=>{});},async prepare(args,opts){const worker=await getWorker();const f=await worker.prepare(args,opts);if(f.status!=='ready')return f;return {...f,histories:f.histories.map(([id,rows])=>[id,rows.map(r=>({...r,ids:rawChain(r.ids,active)}))])};},
+   async pick(args,opts){const worker=await getWorker();const hit=await worker.pick(args,opts);if(hit.kind==='hold')return hit;return {...hit,owners:hit.owners.map(([id,ids])=>[id,rawChain(ids,active)])};},
+   async strokes(args,opts){const worker=await getWorker();const paint=new Map([...rawToRuntime].filter(([,id])=>!slotById.has(id)).map(([raw])=>[raw,false]));for(const [id,value]of args.paint){const raw=runtimeToRaw.get(id);if(!raw)fail('unknown stroke owner '+id);paint.set(raw,value);}const selected=args.styles.selected.map(([id,role])=>{const raw=runtimeToRaw.get(id);if(!raw)fail('unknown stroke role owner '+id);return[raw,role]});return worker.strokes({...args,paint:[...paint],styles:{...args.styles,selected}},opts);}});
+ }
+ async function prepareAtlas(c,{poseKey,signal}){
+  if(!atlasSpec||c.day!==atlasSpec.day||c.camera.view.zoom>DISPLAY_ATLAS_MAX_ZOOM)return null;
+  const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted atlas date');
+  if(!atlasPromise){atlasPromise=store.loadAsset(atlasSpec.asset,'background',atlasSpec.asset.sha256,'세계지도 채색 타일',buffer=>decodeAnalyticDisplayAtlas(buffer,atlasSpec)).then(r=>r.value);atlasPromise.catch(()=>{atlasPromise=null});}
+  const atlas=await atlasPromise;signal?.throwIfAborted();const session=await physicalClient.open(c,{signal});
+  return displayAtlasFrames(atlas,c,{poseKey,sessionKey:session.key,ownerChain:ids=>rawChain(ids,active),pick:async(coordinate,{signal}={})=>(await session.rpc.request('globe.physical-pick',{coordinate},{signal})).result});
  }
  function waterPaint(admitted,view,palette){const p=physicalClient.palette(admitted,{zoom:Math.max(0,view.zoom),lakesVisible:state.layerVisibility.lakes!==false}),out=new Map(),resources=projectResourceIndex('hydro',state.hydroFeatures??[]);
   for(const role of ['water','lake'])for(const item of Object.values(p[role])){const id=item.id;if(out.has(id))fail('ambiguous water identity '+id);const builtin=role==='lake',hidden=resources.isSourceReplaced(id)||state.itemVisibility?.hydro?.[id]===false;
@@ -90,5 +103,5 @@ export function createAnalyticViewerSource({meta,state,projectDomain,documentMod
   if(visible.length&&!await physicalResources.admitHydroFeatures(visible,{isCurrent}))fail('hydro selection admission failed');
   if(!isCurrent())throw new DOMException('Hydro pick superseded','AbortError');return visible.map(row=>normalizeObjectRef({domain:'hydro',type:row.properties.category,id:row.properties.pandolab_id??row.id}));
  }
- return Object.freeze({refs,labelsBySlot,hydroSlots,initialize,prepareDated,preparePhysicalContext,admitCountry,openTerritory,preparePhysical:physicalClient.preparePhysical,prepareStrokes:createAnalyticSourceStrokeProvider(),acceptPhysical:physicalClient.acceptPhysical,waterPaint,admitHydro,refForId:id=>refs[slotById.get(id)]??null,resetProject(){newest=null},dispose(){disposed=true;physicalClient.dispose();newest=null;}});
+ return Object.freeze({refs,labelsBySlot,hydroSlots,initialize,prepareDated,preparePhysicalContext,admitCountry,openTerritory,prepareAtlas,preparePhysical:physicalClient.preparePhysical,prepareStrokes:createAnalyticSourceStrokeProvider(),acceptPhysical:physicalClient.acceptPhysical,waterPaint,admitHydro,refForId:id=>refs[slotById.get(id)]??null,resetProject(){newest=null},dispose(){disposed=true;physicalClient.dispose();newest=null;}});
 }
