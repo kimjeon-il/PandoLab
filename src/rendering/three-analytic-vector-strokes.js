@@ -77,7 +77,7 @@ export function createVectorStrokeGpuPlan(THREE,source,uniforms){
  const filterCache=new Map(),stableSource={cells:source.cells.filter(c=>!c.hydro)},hydroCells=source.cells.filter(c=>c.hydro);
  let geometryUploads=0,geometryUploadBytes=0,submittedSegments=0,submittedCells=0;
  const rawBuffers=new Set(source.cells.map(c=>c.rows.buffer));
- const quadPosition=new THREE.BufferAttribute(Float32Array.of(0,-1,0,1,-1,0,0,1,0,1,1,0),3),quadIndex=new THREE.BufferAttribute(Uint16Array.of(0,1,2,2,1,3),1);
+ const quadPositions=Float32Array.of(0,-1,0,1,-1,0,0,1,0,1,1,0),quadIndices=Uint16Array.of(0,1,2,2,1,3);
  function clear(){for(const cell of cells){scene.remove(cell.mesh);cell.geometry.dispose();}cells=[];}
  function setVisibility(owner,physical,roles=null,enabled=0){
   if(priorOwner===owner&&priorPhysical===physical&&priorRoles===roles&&priorEnabled===enabled)return false;
@@ -92,7 +92,10 @@ export function createVectorStrokeGpuPlan(THREE,source,uniforms){
    if(cached){scene.remove(cached.mesh);cached.geometry.dispose();}
    changed=true;
    const geometry=new THREE.InstancedBufferGeometry(),buffer=new THREE.InstancedInterleavedBuffer(cell.rows,9,1);
-   geometry.setAttribute('position',quadPosition);geometry.setIndex(quadIndex);
+   // Three.js owns GPU attributes by geometry disposal. Distinct small
+   // attribute objects prevent one retired cell deleting the quad/index
+   // buffer referenced by another retained cell's VAO.
+   geometry.setAttribute('position',new THREE.BufferAttribute(quadPositions,3));geometry.setIndex(new THREE.BufferAttribute(quadIndices,1));
    geometry.setAttribute('startPoint',new THREE.InterleavedBufferAttribute(buffer,3,0));geometry.setAttribute('endPoint',new THREE.InterleavedBufferAttribute(buffer,3,3));geometry.setAttribute('sourcePair',new THREE.InterleavedBufferAttribute(buffer,3,6));geometry.instanceCount=cell.rows.length/9;
    const mesh=new THREE.Mesh(geometry,material);mesh.frustumCulled=false;
    let first=true;mesh.onBeforeRender=()=>{if(first){first=false;geometryUploads++;geometryUploadBytes+=cell.rows.byteLength;}};scene.add(mesh);cells.push({key:cell.key,rows:cell.rows,mesh,geometry,bounds:cell.bounds,hydro:!!cell.hydro});

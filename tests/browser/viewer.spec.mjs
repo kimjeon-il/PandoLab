@@ -2010,7 +2010,7 @@ test('Analytic staged world startup and date navigation',async({page},testInfo)=
  test.skip(process.env.PANDOLAB_ANALYTIC_PREVIEW_SMOKE!=='1','Explicit staged preview required');
  test.setTimeout(300_000);
  await page.setViewportSize({width:640,height:360});
- const errors=[],requests=[];page.on('pageerror',e=>errors.push(e.message));page.on('requestfailed',r=>requests.push({url:r.url(),failure:r.failure()?.errorText}));page.on('response',r=>{if(r.status()>=400)requests.push({url:r.url(),status:r.status()})});
+ const errors=[],requests=[];page.on('console',m=>{if(/WebGL|GL_INVALID|GPU error/i.test(m.text()))console.log('[analytic-gl]',m.type(),m.text());});page.on('pageerror',e=>errors.push(e.message));page.on('requestfailed',r=>requests.push({url:r.url(),failure:r.failure()?.errorText}));page.on('response',r=>{if(r.status()>=400)requests.push({url:r.url(),status:r.status()})});
  const started=performance.now();
  const measure=async(stage,after=0,month=null,expectedZoom=null)=>{
   let sample,previous='',lastLogAt=0;
@@ -2060,8 +2060,12 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   // A fresh mobile viewer must not lose the fast path on calendar rollover.
   await page.clock.setFixedTime(new Date('2027-01-01T00:05:00+09:00'));
   // Reproduce the two optional browser-storage failures that previously held startup forever.
-  await page.addInitScript(()=>{
-   globalThis.__PANDOLAB_GPU_PROFILE__=true;
+  // Test production navigation without extra per-stage GL fence queries.
+  // The strict before-release completed-frame and timing gates below
+  // still apply. Opt in to intrusive phase instrumentation only for
+  // a separate diagnostic run.
+  await page.addInitScript(profileGpu=>{
+   globalThis.__PANDOLAB_GPU_PROFILE__=profileGpu;
    if(globalThis.CacheStorage)globalThis.CacheStorage.prototype.open=()=>new Promise(()=>{});
    if(globalThis.IDBFactory)globalThis.IDBFactory.prototype.open=()=>({});
    // Mobile toolbars and display scaling can give a fractional CSS rect
@@ -2072,7 +2076,7 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
     const box=read.call(this);
     return this.id==='map'?new DOMRect(box.x,box.y,this.clientWidth+.25,this.clientHeight-.25):box;
    };
-  });
+  },process.env.PANDOLAB_PROFILE_GPU_STAGES==='1');
   page.on('request',r=>{requests.add(r.url());if(/\/vector-(?:bundle-)?[a-f0-9]{64}\.bin(?:\.gz)?(?:[?#]|$)/.test(r.url()))vectorFetches.push(r.url());});page.on('pageerror',e=>errors.push(e.message));
   const cdp=await context.newCDPSession(page);await cdp.send('Network.enable');await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:50,downloadThroughput:40_000_000/8,uploadThroughput:20_000_000/8,connectionType:'cellular4g'});await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});
   const started=performance.now(),status=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v?.rendererStats(),m=globalThis.PANDOLAB_BUILD_META;return{initial:!!v?.initialMapPresented(),ready:s?.mapReady,analytic:s?.analytic,legacy:s?.legacyCountryMeshes,first:s?.firstRaster,accepted:s?.acceptedRaster,atlas:s?.displayAtlas,gpuAtlas:s?.surface?.gpuAtlas,error:s?.errorMessage,visible:v?.visibleTerritorialCount(),asset:m?.sourceCommit,data:m?.dataCommit,manifest:m?.globeAnalytic?.manifest?.url,month:v?.documentState()?.timelineCursor};});
