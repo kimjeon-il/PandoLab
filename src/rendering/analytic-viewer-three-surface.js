@@ -37,14 +37,14 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  // actual gesture. The 1x1 buffer is never displayed: it only warms GPU
  // programs and buffers while the independently rendered initial map is
  // already available. Poll a fence without synchronously stalling traffic.
- async function prepareStrokeGpu(plan,directWarmScene){
+ async function prepareStrokeGpu(plan,directWarmScene,isCurrent=()=>true){
   async function waitIdle(){
-   while(!closed&&plan.alive()&&(!lastSubmittedContext||lastSubmittedContext.moving||!canCaptureRecoveryFrame()))await new Promise(resolve=>setTimeout(resolve,40));
-   return !closed&&plan.alive();
+   while(!closed&&plan.alive()&&isCurrent()&&(!lastSubmittedContext||lastSubmittedContext.moving||!canCaptureRecoveryFrame()))await new Promise(resolve=>setTimeout(resolve,40));
+   return !closed&&plan.alive()&&isCurrent();
   }
-  if(!await waitIdle())return;
+  if(!await waitIdle())return false;
   if(typeof renderer.compileAsync==='function'){await renderer.compileAsync(plan.scene,camera);if(directWarmScene)await renderer.compileAsync(directWarmScene,camera);}else{renderer.compile?.(plan.scene,camera);if(directWarmScene)renderer.compile?.(directWarmScene,camera);}
-  if(!await waitIdle())return;
+  if(!await waitIdle())return false;
   plan.prepare(lastSubmittedContext,{padding:96,horizonPadding:.02,warm:true});
   const target=new THREE.WebGLRenderTarget(1,1,{depthBuffer:false,stencilBuffer:false});
   const prior=renderer.getRenderTarget(),color=renderer.getClearColor(new THREE.Color()),alpha=renderer.getClearAlpha();let sync=null;
@@ -53,10 +53,10 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
     renderer.setRenderTarget(target);renderer.setClearColor(0,0);renderer.render(plan.scene,camera);
     if(canFence){sync=syncGl.fenceSync(syncGl.SYNC_GPU_COMMANDS_COMPLETE,0);syncGl.flush?.();}
    }finally{renderer.setClearColor(color,alpha);renderer.setRenderTarget(prior);}
-   if(sync){const stop=performance.now()+30000;for(;;){if(closed||!plan.alive())break;
+   if(sync){const stop=performance.now()+30000;for(;;){if(closed||!plan.alive()||!isCurrent())break;
     const status=syncGl.clientWaitSync(sync,0,0);if(status===syncGl.WAIT_FAILED)throw Error('Vector stroke GPU warmup failed');if(status!==syncGl.TIMEOUT_EXPIRED)break;
     if(performance.now()>stop)throw Error('Vector stroke GPU warmup timeout');await new Promise(resolve=>setTimeout(resolve,16));}}
-   if(!closed&&plan.alive())check();
+   if(!closed&&plan.alive()&&isCurrent()){check();return true;}return false;
   }finally{if(sync)syncGl.deleteSync(sync);target.dispose();}
  }
  const supportsAtlas=typeof THREE.Vector3==='function'&&renderer.capabilities.maxTextureSize>=2048;

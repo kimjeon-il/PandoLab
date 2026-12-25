@@ -75,7 +75,7 @@ export function createVectorStrokeGpuPlan(THREE,source,uniforms){
   depthTest:false,depthWrite:false,toneMapped:false,transparent:true,blending:THREE.CustomBlending,blendEquation:THREE.MaxEquation,blendSrc:THREE.OneFactor,blendDst:THREE.OneFactor,blendEquationAlpha:THREE.MaxEquation,blendSrcAlpha:THREE.OneFactor,blendDstAlpha:THREE.OneFactor});
  let cells=[],disposed=false,priorOwner=null,priorPhysical=null,priorRoles=null,priorEnabled=-1,activeBytes=0,activeBuffers=new Set();
  const filterCache=new Map(),stableSource={cells:source.cells.filter(c=>!c.hydro)},hydroCells=source.cells.filter(c=>c.hydro);
- let geometryUploads=0,geometryUploadBytes=0;
+ let geometryUploads=0,geometryUploadBytes=0,submittedSegments=0,submittedCells=0;
  const rawBuffers=new Set(source.cells.map(c=>c.rows.buffer));
  const quadPosition=new THREE.BufferAttribute(Float32Array.of(0,-1,0,1,-1,0,0,1,0,1,1,0),3),quadIndex=new THREE.BufferAttribute(Uint16Array.of(0,1,2,2,1,3),1);
  function clear(){for(const cell of cells){scene.remove(cell.mesh);cell.geometry.dispose();}cells=[];}
@@ -100,8 +100,8 @@ export function createVectorStrokeGpuPlan(THREE,source,uniforms){
   for(const cached of old.values()){scene.remove(cached.mesh);cached.geometry.dispose();changed=true;}
   return changed;
  }
- return {scene,alive:()=>!disposed,setVisibility,get bytes(){return activeBytes;},get geometryUploads(){return geometryUploads;},get geometryUploadBytes(){return geometryUploadBytes;},get buffers(){return new Set([...rawBuffers,...activeBuffers,...[...filterCache.values()].flatMap(c=>[c.political.buffer,c.hydro.buffer,c.channels.buffer])]);},toleranceRoot:source.toleranceRoot,maxSpanRoot:source.maxSpanRoot,
-  prepare(c,{padding=8,horizonPadding=1e-5,warm=false}={}){const visible=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,padding,{horizonPadding});for(const cell of cells)cell.mesh.visible=(warm||!cell.hydro||(uniforms.vectorLayers?.value??4)>2)&&visible(cell.bounds);},
+ return {scene,alive:()=>!disposed,setVisibility,get bytes(){return activeBytes;},get geometryUploads(){return geometryUploads;},get geometryUploadBytes(){return geometryUploadBytes;},get submittedSegments(){return submittedSegments;},get submittedCells(){return submittedCells;},get buffers(){return new Set([...rawBuffers,...activeBuffers,...[...filterCache.values()].flatMap(c=>[c.political.buffer,c.hydro.buffer,c.channels.buffer])]);},toleranceRoot:source.toleranceRoot,maxSpanRoot:source.maxSpanRoot,
+  prepare(c,{padding=8,horizonPadding=1e-5,warm=false}={}){const visible=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,padding,{horizonPadding});submittedSegments=submittedCells=0;for(const cell of cells){cell.mesh.visible=(warm||!cell.hydro||(uniforms.vectorLayers?.value??4)>2)&&visible(cell.bounds);if(cell.mesh.visible){submittedCells++;submittedSegments+=cell.geometry.instanceCount;}}},
   dispose(){if(disposed)return;disposed=true;clear();material.dispose();activeBuffers.clear();filterCache.clear();}
  };
 
