@@ -3,27 +3,47 @@ export function createAnalyticPhysicalWorkerClient({createRpc,readAdmittedSource
  if(typeof createRpc!=='function'||typeof readAdmittedSource!=='function')throw Error('Physical worker ports unavailable');
  const sessions=new Map(),pending=new Map();let acceptedKey=null,desiredKey=null,disposed=false;
  const key=c=>JSON.stringify([c.sourceDigest,c.day,c.generation]);
+ const live=k=>!disposed&&(k===acceptedKey||k===desiredKey),aborted=()=>new DOMException('Physical Worker session superseded','AbortError');
  function retire(){
-  for(const [k,s]of sessions)if(k!==acceptedKey&&k!==desiredKey){sessions.delete(k);s.rpc.stop('physical exact day retired');}
+  for(const [k,s]of sessions)if(!live(k)){sessions.delete(k);s.stop();}
  }
- async function open(c,{signal}={}){
-  if(disposed)throw new DOMException('Physical worker disposed','AbortError');signal?.throwIfAborted();
-  const k=key(c);desiredKey=k;retire();if(sessions.has(k))return sessions.get(k);
-  if(pending.has(k))return pending.get(k);
-  const task=(async()=>{
-   const args=await readAdmittedSource(c,{signal});signal?.throwIfAborted();
-   if(args.sourceDigest!==c.sourceDigest||args.day!==c.day)throw Error('Physical Worker source mismatch');
-   // Main thread admits the pinned small palette manifest without reading any
-   // raw edge chunks. All geometry compilation remains in the worker.
-   const paletteReader=createPhysicalBandReader(args.manifest,args.manifestSha256,()=>{throw Error('Main thread physical geometry forbidden');});
-   const rpc=createRpc();
-   try{
-    const {result:init}=await rpc.request('globe.physical-init',args,{signal});signal?.throwIfAborted();
-    if(disposed||desiredKey!==k||init.day!==c.day||init.sourceDigest!==c.sourceDigest)throw new DOMException('Physical Worker init superseded','AbortError');
-    const session={key:k,rpc,paletteReader,day:c.day};sessions.set(k,session);return session;
-   }catch(e){rpc.stop('physical source init failed');throw e;}
-  })().finally(()=>pending.delete(k));
-  pending.set(k,task);return task;
+ // A verified precompiled frame only needs the immutable physical palette.
+ // Defer the exact source worker until a pick or high-detail viewport
+ // requires it. Its original source/hash checks still run before any query.
+ async function open(c,{signal,lazy=false}={}){
+  if(disposed)throw aborted();signal?.throwIfAborted();
+  const k=key(c);desiredKey=k;retire();let session=sessions.get(k);
+  if(!session){
+   let task=pending.get(k);
+   if(!task){task=(async()=>{
+    const args=await readAdmittedSource(c,{signal});signal?.throwIfAborted();
+    if(args.sourceDigest!==c.sourceDigest||args.day!==c.day)throw Error('Physical Worker source mismatch');
+    const paletteReader=createPhysicalBandReader(args.manifest,args.manifestSha256,()=>{throw Error('Main thread physical geometry forbidden');});
+    // Validate the exact requested day even when no worker is needed yet.
+    paletteReader.frame(c.day);
+    if(!live(k))throw aborted();
+    let worker=null,initializing=null,closed=false;
+    const check=()=>{if(closed||!live(k))throw aborted();};
+    function ensure(){
+     check();
+     if(!initializing){
+      worker=createRpc();const rpc=worker;
+      const job=Promise.resolve().then(async()=>{
+       check();const {result:init}=await rpc.request('globe.physical-init',args);
+       check();if(init.day!==c.day||init.sourceDigest!==c.sourceDigest)throw Error('Physical Worker init identity mismatch');return rpc;
+      }).catch(e=>{if(worker===rpc){worker=null;initializing=null;rpc.stop('physical source init failed');}throw e;});
+      initializing=job;
+     }
+     return initializing;
+    }
+    const s={key:k,day:c.day,paletteReader,ensure,rpc:{async request(op,args,options={}){options.signal?.throwIfAborted();const rpc=await ensure();options.signal?.throwIfAborted();check();return rpc.request(op,args,options);}},stop(){closed=true;const rpc=worker;worker=null;initializing=null;rpc?.stop('physical exact day retired');}};
+    sessions.set(k,s);return s;
+   })().finally(()=>pending.delete(k));pending.set(k,task);}
+   session=await task;
+  }
+  signal?.throwIfAborted();if(!live(k))throw aborted();
+  if(!lazy){await session.ensure();signal?.throwIfAborted();if(!live(k))throw aborted();}
+  return session;
  }
  async function preparePhysical(c,{poseKey,signal}={}){
   const s=await open(c,{signal});signal?.throwIfAborted();
@@ -36,5 +56,5 @@ export function createAnalyticPhysicalWorkerClient({createRpc,readAdmittedSource
   const s=sessions.get(key(c));if(!s)throw Error('Physical palette not admitted');
   return s.paletteReader.frame(c.day,{zoom:Math.max(0,zoom??c.camera?.view?.zoom??0),lakesVisible}).palette;
  }
- return Object.freeze({preparePhysical,open,palette,acceptPhysical(frame){acceptedKey=frame?.sessionKey??null;retire();},dispose(){disposed=true;acceptedKey=desiredKey=null;for(const s of sessions.values())s.rpc.stop('physical worker disposed');sessions.clear();}});
+ return Object.freeze({preparePhysical,open,palette,acceptPhysical(frame){acceptedKey=frame?.sessionKey??null;retire();},dispose(){disposed=true;acceptedKey=desiredKey=null;for(const s of sessions.values())s.stop();sessions.clear();}});
 }

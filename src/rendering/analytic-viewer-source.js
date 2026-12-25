@@ -142,9 +142,10 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  }
  const territoryClient=createAnalyticWorkerSessionFactory({createRpc:rpc,readAdmittedSource:async(c)=>{await initialize();return {manifest:archive,manifestSha256:spec.manifestSha256,sourceDigest:spec.sourceDigest,day:c.day,rootDepth:spec.rootDepth??-4,adaptiveRootDepth:true,options:{vectorFastUniform:true,maxEdges:48,maxFaces:16,maxDepth:6,maxBudgetDepth:8,maxOverflowDepth:10,exactOnlyFallback:true,maxExactEdges:512,maxExactFaces:128},readIndex:rawIndex,chunkBase:dataAssetUrl(spec.chunkBase).href,catalogSha256:spec.territorialCatalogSha256,...(cs?{certified:{...cs,manifestBytes:certifiedBytes,chunkBase:dataAssetUrl(cs.chunkBase).href}}:{})};}});
  const physicalClient=createAnalyticPhysicalWorkerClient({createRpc:rpc,readAdmittedSource:async(c)=>{await initialize();return {manifest:physical,manifestSha256:spec.physical.manifestSha256,sourceDigest:spec.sourceDigest,day:c.day,rootDepth:spec.rootDepth??-4,options:{vectorFastUniform:true,maxEdges:48,maxFaces:16,maxDepth:6,maxBudgetDepth:8,maxOverflowDepth:10,exactOnlyFallback:true,maxExactEdges:512,maxExactFaces:128},chunkBase:dataAssetUrl(spec.physical.chunkBase).href};}});
+ const precompiledPhysicalDay=day=>!!roleWindows?.some(w=>w.from<=day&&day<=w.to);
  function expected(day){if(!dayOK(day))fail('invalid exact day');return new Map(resolveBuiltinWorldGeometry(viewIndex,viewRead,day.slice(0,7)).map(({owner,asset})=>[owner,asset]));}
  async function prepareDated(day,{isCurrent=()=>true}={}){await initialize();expected(day);return isCurrent();}
- async function preparePhysicalContext(day,{isCurrent=()=>true}={}){await initialize();if(!isCurrent())return false;await physicalClient.open({sourceDigest:spec.sourceDigest,day,generation:readGeneration()});return isCurrent();}
+ async function preparePhysicalContext(day,{isCurrent=()=>true}={}){await initialize();if(!isCurrent())return false;await physicalClient.open({sourceDigest:spec.sourceDigest,day,generation:readGeneration()},{lazy:precompiledPhysicalDay(day)});return isCurrent();}
  function checkDocument(){const snapshot=documentModel.snapshot();const identity=snapshot.mapProjectIdentity;
   if(identity?.projectId!==meta.mapProject.projectId||identity?.manifestSha256!==meta.mapProjectManifest.sha256||identity?.dataRevision!==meta.dataRevision)fail('custom/project geometry lacks admitted analytic source');
   // Project-added/replaced lake geometry has no immutable analytic edition.
@@ -156,7 +157,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
     features.set(id,row);activeSlots.add(slot);activeSlotByKey.set(refs[slot].key,slot);
   }
   if(features.size!==want.size||[...want.keys()].some(id=>!features.has(id)))fail('Core country membership differs from source date');
-  await physicalClient.open({sourceDigest:spec.sourceDigest,day,generation});
+  await physicalClient.open({sourceDigest:spec.sourceDigest,day,generation},{lazy:precompiledPhysicalDay(day)});
   if(disposed||!isCurrent()||generation!==readGeneration())return null;
   const children=new Map();for(const [id,row]of features){const parent=row.properties?.parentId;if(parent){if(!children.has(parent))children.set(parent,[]);children.get(parent).push(id);}}
   const descendantsOf=id=>{const out=[],seen=new Set([id]),queue=[id];while(queue.length)for(const child of children.get(queue.shift())??[]){if(seen.has(child))fail('cyclic admitted parent relation');seen.add(child);out.push(child);queue.push(child)}return out;};
@@ -249,7 +250,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   // programs as history; preserve the previous exact high-zoom source path.
   if(historicRoleSpec&&preferGpu&&c.camera.view.zoom<5&&roleDay&&(!modern||historicRoleSpec.coarseTolerance===.025&&historicRoleCoarseFits(c))){
    const active=newest,check=()=>{signal?.throwIfAborted();if(newest!==active||!active||active.day!==c.day||active.generation!==c.generation)throw new DOMException('Historical vector superseded','AbortError');};check();
-   const [{loader,ownerResolver},physicalSession]=await Promise.all([prepareHistoricRoleLoader(),physicalClient.open(c,{signal})]);check();
+   const [{loader,ownerResolver},physicalSession]=await Promise.all([prepareHistoricRoleLoader(),physicalClient.open(c,{signal,lazy:true})]);check();
    return prepareHistoricPrecompiledFrame({c,poseKey,signal,physicalSession,loader,ownerResolver,normalize:ids=>rawChain(ids,active),check,onProgress});
   }
   if(vectorSpec&&atlasSupportsDay(vectorSpec,c.day)&&preferGpu){

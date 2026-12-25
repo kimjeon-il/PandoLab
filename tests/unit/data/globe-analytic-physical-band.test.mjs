@@ -91,3 +91,29 @@ test('historical uniform role reuse preserves admitted source packs and skips un
   assert.deepEqual(guard.materialize(historyDay,address),{land:reused.land,water:reused.water});
  }finally{modern.dispose();historic.dispose();baseline.dispose();}
 });
+
+test('precompiled frame admits source palette without a worker and opens exact picks on demand',async()=>{
+ const {createAnalyticPhysicalWorkerClient}=await import('../../../src/rendering/analytic-physical-worker-client.js');
+ const catalog=createAnalyticPhysicalCatalog([{role:'land',id:'land',geometry:box(0,0)}]);
+ const built=await prepareAnalyticPhysicalBandArchive({source:catalog,physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},from:'1949-01-01',to:'1950-01-02',put:()=>{}});
+ const sourceDigest='a'.repeat(64),context=day=>({day,sourceDigest,generation:1}),calls=[],stopped=[];
+ let workers=0;
+ const client=createAnalyticPhysicalWorkerClient({createRpc(){const id=++workers;return{async request(op,args){calls.push([id,op,args.day]);if(op==='globe.physical-init')return{result:{day:args.day,sourceDigest}};return{result:{status:'ready',ids:[]}};},stop(){stopped.push(id);}}},readAdmittedSource:async c=>({...c,manifest:built.manifest,manifestSha256:built.manifestSha256})});
+ const a=await client.open(context('1949-01-01'),{lazy:true});assert.equal(workers,0);assert.ok(client.palette(context('1949-01-01')).land);
+ client.acceptPhysical({sessionKey:a.key});
+ const b=await client.open(context('1950-01-01'),{lazy:true});assert.equal(workers,0);
+ await Promise.all([b.rpc.request('globe.physical-pick',{}),b.rpc.request('globe.physical-pick',{})]);assert.equal(workers,1);assert.equal(calls.filter(c=>c[1]==='globe.physical-init').length,1);
+ client.acceptPhysical({sessionKey:b.key});await assert.rejects(()=>a.rpc.request('globe.physical-pick',{}),{name:'AbortError'});
+ const eager=await client.open(context('1949-01-01'));assert.equal(workers,2);assert.ok(eager.paletteReader);
+ client.dispose();assert.deepEqual(stopped.sort(),[1,2]);
+});
+
+test('lazy physical source does not publish a superseded initialization',async()=>{
+ const {createAnalyticPhysicalWorkerClient}=await import('../../../src/rendering/analytic-physical-worker-client.js');
+ const catalog=createAnalyticPhysicalCatalog([{role:'land',id:'land',geometry:box(0,0)}]);
+ const built=await prepareAnalyticPhysicalBandArchive({source:catalog,physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},from:'1949-01-01',to:'1950-01-02',put:()=>{}});
+ const sourceDigest='a'.repeat(64),context=day=>({day,sourceDigest,generation:1});let finish,stops=0,picks=0;
+ const client=createAnalyticPhysicalWorkerClient({createRpc:()=>({request(op,args){if(op==='globe.physical-init')return new Promise(resolve=>{finish=()=>resolve({result:{day:args.day,sourceDigest}});});picks++;return Promise.resolve({result:{status:'ready',ids:[]}});},stop(){stops++;}}),readAdmittedSource:async c=>({...c,manifest:built.manifest,manifestSha256:built.manifestSha256})});
+ const old=await client.open(context('1949-01-01'),{lazy:true}),pending=old.rpc.request('globe.physical-pick',{});await Promise.resolve();assert.equal(typeof finish,'function');
+ await client.open(context('1950-01-01'),{lazy:true});assert.equal(stops,1);finish();await assert.rejects(pending,{name:'AbortError'});assert.equal(picks,0);client.dispose();assert.equal(stops,1);
+});
