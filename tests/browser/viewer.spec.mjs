@@ -2267,10 +2267,10 @@ function installHistoricalRpcTimingProbe(){
 
 // Opt-in failure reproduction for the reported Android Edge date transition.
 // The timeline defaults to year view, which resolves a historical year to December.
-for(const paged of [false,true])test('Analytic staged world startup and date navigation across 1924'+(paged?' (direct paged candidate)':''),async({browser,baseURL},testInfo)=>{
+for(const {paged,cold} of [{paged:false,cold:false},{paged:true,cold:false},{paged:true,cold:true}])test('Analytic staged world startup and date navigation across 1924'+(cold?' (cold packed immediate date)':paged?' (direct paged candidate)':''),async({browser,baseURL},testInfo)=>{
   test.skip(process.env.PANDOLAB_ANALYTIC_PREVIEW_SMOKE!=='1','Explicit staged 1924 diagnostic required');
   test.skip(process.env.PANDOLAB_DIRECT_PAGED==='1'&&!paged,'Explicit paged-only diagnostic');
-  const months=(process.env.PANDOLAB_1924_MONTHS||'12').split(',').map(Number);
+  const months=cold?[12]:(process.env.PANDOLAB_1924_MONTHS||'12').split(',').map(Number);
   expect(months.every(m=>Number.isInteger(m)&&m>=1&&m<=12)).toBe(true);
   // Measure a coherent historical transition separately from its latency.
   // This diagnostic deadline is not the performance acceptance target.
@@ -2317,28 +2317,44 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
     return {initial:!!viewer?.initialMapPresented(),ready:s?.mapReady,analytic:s?.analytic,month:viewer?.documentState()?.timelineCursor,revision:s?.displayedRevision??0,
       pending:s?.temporalPresentationPending,failed:s?.temporalPresentationFailed,progress:s?.historicalProgress,error:s?.errorMessage,sourceError:err&&!err.hidden?err.textContent:null,
       busy:controls?.getAttribute('aria-busy')==='true',status:{text:status?.textContent,ready:status?.dataset.ready,hidden:status?.hidden},camera:window.__PANDOLAB_MAP_HOST__?.getViewState()?.camera,
-      paged:s?.surface?.gpuAtlas?.pagedVector,strokeFailures:s?.surface?.gpuAtlas?.strokeFailures,gpuAtlas:s?.surface?.gpuAtlas,colorTargetReuses:s?.surface?.colorTargetReuses,cadence:s?.surface?.gpuCadence,performance:s?.performance?.phases,acceptedCamera:canvas?.__pandoDrawCamera,acceptedRaster:s?.acceptedRaster,visible:viewer?.visibleTerritorialCount(),asset:build?.sourceCommit,data:build?.dataCommit};
+      paged:s?.surface?.gpuAtlas?.pagedVector,strokeFailures:s?.surface?.gpuAtlas?.strokeFailures,gpuAtlas:s?.surface?.gpuAtlas,colorTargetReuses:s?.surface?.colorTargetReuses,cadence:s?.surface?.gpuCadence,performance:s?.performance?.phases,acceptedCamera:canvas?.__pandoDrawCamera,completedCamera:canvas?.__pandoCompletedCamera,acceptedRaster:s?.acceptedRaster,visible:viewer?.visibleTerritorialCount(),asset:build?.sourceCommit,data:build?.dataCommit};
   });
+  let firstCompletion=null;
   try{
+    const navigationStart=performance.now();
     await page.goto('./?debug=1&diagnose=1',{waitUntil:'domcontentloaded'});
     let initial;
-    await expect.poll(async()=>{initial=await status();if(initial.error||errors.length)throw Error(JSON.stringify({initial,errors,network,logs}));return !!(initial.initial&&initial.ready&&initial.analytic&&initial.visible>0);},{timeout:120000,message:'1924 diagnostic initial current map ready'}).toBe(true);
+    await expect.poll(async()=>{initial=await status();if(initial.error||errors.length)throw Error(JSON.stringify({initial,errors,network,logs}));return !!(initial.initial&&initial.ready&&initial.analytic&&initial.visible>0&&(!cold||(initial.cadence?.completed>0&&initial.completedCamera&&JSON.stringify(initial.completedCamera)===JSON.stringify(initial.acceptedCamera)&&initial.gpuAtlas?.bordersEnabled)));},{timeout:120000,message:'1924 diagnostic initial current map ready'}).toBe(true);
+    const firstObservedMs=Math.round(performance.now()-navigationStart);
+    // This is a fresh context, without an explicit shader-warm wait. The
+    // ordinary analytic fill also contains outlines, so fallback is valid.
+    // Only a single, actually completed GPU draw with a used direct stroke
+    // plan can establish cold-direct admission. A later warm frame cannot.
+    if(cold){
+      const g=initial.gpuAtlas,c=initial.cadence;
+      const classification=c.submitted===1&&c.completed===1
+        ?g.strokeUsed&&g.strokeDraws===1&&g.strokeReady>0&&g.packedStrokeReady>0&&g.strokePreflightAdopted>0&&g.strokePreflightTimeouts===0?'validated-first-packed-direct':g.strokeUsed?'direct-first-frame-unproven':'first-frame-fallback'
+        :'first-frame-path-not-isolated';
+      firstCompletion={timeMs:firstObservedMs,classification,initialTransfers:transfers.slice(),packedStrokeStarted:g.packedStrokeStarted,packedStrokeReady:g.packedStrokeReady,packedStrokeFallbacks:g.packedStrokeFallbacks,strokePreflightStarted:g.strokePreflightStarted,strokePreflightReady:g.strokePreflightReady,strokePreflightAdopted:g.strokePreflightAdopted,strokePreflightTimeouts:g.strokePreflightTimeouts,strokeDraws:g.strokeDraws,strokeUsed:g.strokeUsed,strokeReady:g.strokeReady,bordersEnabled:g.bordersEnabled,cadence:c};
+      console.log('[cold packed first completed frame]',JSON.stringify(firstCompletion));
+    }
     if(process.env.GITHUB_SHA)expect(initial.asset).toBe(process.env.GITHUB_SHA);
     if(process.env.PANDOLAB_EXPECT_DATA_SHA)expect(initial.data).toBe(process.env.PANDOLAB_EXPECT_DATA_SHA);
     if(paged){expect(initial.paged?.usedRows,'admitted direct paged modern world').toBeGreaterThan(4050);expect(initial.paged.cpuBytes).toBeGreaterThan(0);expect(initial.paged.gpuBytes).toBeGreaterThan(0);}
     console.log('[1924 initial]',JSON.stringify(initial));
     const review=page.locator('#reviewPanel');
-    if(await review.isVisible()){await page.locator('#reviewCloseBtn').click();await expect(review).toBeHidden();}
+    if(!cold&&await review.isVisible()){await page.locator('#reviewCloseBtn').click();await expect(review).toBeHidden();}
     const targets=months.map(m=>({y:1924,m}));
     const roleSpec=await page.evaluate(()=>{const r=globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms;return r?{range:r.range,windows:r.windows,packedStrokes:!!r.strokeIndex}:null;});
-    if(paged&&roleSpec?.packedStrokes){const start=performance.now();await expect.poll(async()=>(await status()).gpuAtlas?.strokeReady??0,{timeout:90000,message:'Warm existing direct stroke shaders before packed date diagnostic'}).toBeGreaterThan(0);console.log('[packed stroke existing shaders warm]',Math.round(performance.now()-start));}
+    if(cold)test.skip(!roleSpec?.packedStrokes,'Cold packed case requires explicit packed preview assets');
+    if(!cold&&paged&&roleSpec?.packedStrokes){const start=performance.now();await expect.poll(async()=>(await status()).gpuAtlas?.strokeReady??0,{timeout:90000,message:'Warm existing direct stroke shaders before packed date diagnostic'}).toBeGreaterThan(0);console.log('[packed stroke existing shaders warm]',Math.round(performance.now()-start));}
     const roleRange=roleSpec?.windows?.[0]??roleSpec?.range;
-    if(!process.env.PANDOLAB_1924_MONTHS&&roleRange?.from==='1924-12-31'){
+    if(!cold&&!process.env.PANDOLAB_1924_MONTHS&&roleRange?.from==='1924-12-31'){
       if(roleRange.to>roleRange.from){const [y,m]=roleRange.to.split('-').map(Number);targets.push({y,m},{y:1924,m:12});}
       if(roleSpec.windows?.length>1){const [cy,cm]=initial.month.split('-').map(Number);targets.push({y:cy,m:cm},{y:1924,m:12});}}
 
     for(const {y,m} of targets){
-      const previous=await status(),idx={errors:errors.length,network:network.length,logs:logs.length};
+      const previous=cold?initial:await status(),idx={errors:errors.length,network:network.length,logs:logs.length};
       const target=String(y)+'-'+String(m).padStart(2,'0'),unit=m===12?'year':'month';
       const transferStart=transfers.length,workerStart=await page.evaluate(()=>globalThis.__pandoHistoricalRpcTimingRows.length),traceStart=await page.evaluate(()=>({at:performance.now(),index:window.__pandoTemporalPhases.length}));
       const begin=performance.now();
@@ -2349,7 +2365,7 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
         // stalled for the entire prior diagnostic before any date input).
         // This exercises the same submit/change handlers and preserves the
         // runtime temporal transaction, with explicit evidence of submission.
-        const submission=await page.evaluate(({y,m,unit})=>{
+        const submission=await page.evaluate(({y,m,unit,cold})=>{
           const get=id=>document.getElementById(id),button=get('timelineDateButton'),popover=get('timelinePopover');
           if(button.disabled)throw Error('Timeline button disabled before diagnostic');
           if(popover.hidden)button.click();
@@ -2359,8 +2375,10 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
           year.value=String(y);year.dispatchEvent(new Event('input',{bubbles:true}));
           if(unit==='month'){month.value=String(m);month.dispatchEvent(new Event('input',{bubbles:true}));}
           if(go.disabled)throw Error('Timeline submit unexpectedly disabled');
-          go.click();return {year:year.value,month:month.value,unit:select.value,busy:get('timelineControls').getAttribute('aria-busy')};
-        },{y,m,unit});
+          const stats=cold?window.__PANDOLAB_VIEWER__.rendererStats().surface:null;
+          go.click();return {year:year.value,month:month.value,unit:select.value,busy:get('timelineControls').getAttribute('aria-busy'),...(stats?{gpu:{cadence:stats.gpuCadence,atlas:stats.gpuAtlas}}:{})};
+        },{y,m,unit,cold});
+        if(cold){firstCompletion.submitAfterNavigationMs=Math.round(performance.now()-navigationStart);firstCompletion.submitAfterFirstObservedMs=firstCompletion.submitAfterNavigationMs-firstObservedMs;firstCompletion.submissionGpu=submission.gpu;console.log('[cold packed immediate submission]',JSON.stringify({submitAfterNavigationMs:firstCompletion.submitAfterNavigationMs,submitAfterFirstObservedMs:firstCompletion.submitAfterFirstObservedMs,gpu:submission.gpu}));}
         console.log('[1924 submitted]',target,JSON.stringify(submission));
         expect(submission.year).toBe(String(y));expect(submission.busy).toBe('true');
         let previousLog='';
@@ -2423,12 +2441,12 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
     }
     expect(results.length,'Every requested month tested').toBe(targets.length);
     expect(results.filter(v=>!v.success),'A failed historical transition and its exact error/requests').toEqual([]);
-    if(paged&&roleSpec?.packedStrokes)expect(Math.max(0,...results.map(r=>r.finalState.gpuAtlas?.packedStrokeReady??0)),'At least one admitted packed stroke preview must actually render via the connected plan').toBeGreaterThan(0);
+    if(!cold&&paged&&roleSpec?.packedStrokes)expect(Math.max(0,...results.map(r=>r.finalState.gpuAtlas?.packedStrokeReady??0)),'At least one admitted packed stroke preview must actually render via the connected plan').toBeGreaterThan(0);
     // A coarse-only public candidate must not trap the user at the far-view
     // error limit. Exercise the real historical touch route, then require
     // the exact source fallback to present the requested higher-zoom pose.
     const coarseOnly=await page.evaluate(()=>globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms?.coarseOnly===true);
-    if(coarseOnly){
+    if(!cold&&coarseOnly){
       const box=await page.locator('#map canvas:not([data-globe-preserved-frame])').boundingBox();expect(box).toBeTruthy();
       const x=Math.round(box.x+box.width/2),y=Math.round(box.y+box.height/2),start=performance.now(),rowStart=await page.evaluate(()=>globalThis.__pandoHistoricalRpcTimingRows.length);
       const touch=(type,n)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{id:0,x:x-n,y},{id:1,x:x+n,y}]});
@@ -2440,7 +2458,7 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
       const shot=await page.screenshot();await testInfo.attach('1924-exact-zoom',{body:shot,contentType:'image/png'});
     }
   }finally{
-    await testInfo.attach('1924-diagnostics',{body:JSON.stringify({results,errors,network,logs},null,2),contentType:'application/json'});
+    await testInfo.attach('1924-diagnostics',{body:JSON.stringify({firstCompletion,results,errors,network,logs},null,2),contentType:'application/json'});
     await context.close();
   }
 });
