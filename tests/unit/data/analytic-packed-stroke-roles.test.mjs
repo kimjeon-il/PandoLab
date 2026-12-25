@@ -81,3 +81,16 @@ test('decoded transport partitions by both extents, preserves original receipts,
   assert.equal(sha(raw),a.decodedSha256);assert.equal(sha(gzipSync(raw,{level:6,mtime:0})),a.sha256);
  }
 });
+
+test('required stroke bundle lookahead is ordered, charged, single decode per bundle and drains on error',async()=>{
+ const f=fixture(),p=buildPackedHistoricStrokePreview(f.index,f.args),{w,frame}=f.world(to),base=buildVectorStrokeGpuLods(w,options.lods,{maxTotalBytes:options.maxTotalBytes});
+ const o={context:{camera:{view:{zoom:1}},coarseAdmitted:true},options,decodeMember:f.decodeMember};
+ const receipts=new Map();for(const a of Object.values(p.assets)){const b=a.bundle,s=b.memberEncoding==='decoded'?2*(b.compressedBytes+b.decodedBytes):2*b.compressedBytes+a.decodedBytes;receipts.set(b.sha256,Math.max(receipts.get(b.sha256)??0,s));}
+ let active=0,peak=0,calls=[];const loadBundle=async(a,signal)=>{calls.push(a.sha256);peak=Math.max(peak,++active);try{await new Promise(r=>setTimeout(r,10));signal?.throwIfAborted();return await f.loadBundle(a);}finally{active--;}};
+ assert.deepEqual(await preparePackedStrokePlan(p,frame,w,{...o,loadBundle}),base);
+ assert(calls.length>=2,'fixture requires both old and later bundles');assert.equal(new Set(calls).size,calls.length);assert.equal(peak,2);assert.equal(active,0);
+ const wanted=calls.slice(),serialBudget=base.bytes+Math.max(...wanted.map(k=>receipts.get(k)));calls=[];peak=0;
+ assert.deepEqual(await preparePackedStrokePlan(p,frame,w,{...o,loadBundle,maxWorkingBytes:serialBudget}),base);assert.equal(peak,1);assert.deepEqual(calls,wanted);
+ calls=[];peak=0;await assert.rejects(preparePackedStrokePlan(p,frame,w,{...o,loadBundle:async(a,signal)=>{calls.push(a.sha256);active++;try{await new Promise(r=>setTimeout(r,a.sha256===wanted[0]?1:15));signal?.throwIfAborted();const bytes=await f.loadBundle(a);if(a.sha256===wanted[0])new Uint8Array(bytes)[0]^=1;return bytes;}finally{active--;}}}),/bundle transfer/);
+ assert.equal(active,0);assert.equal(calls.length,2);
+});

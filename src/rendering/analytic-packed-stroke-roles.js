@@ -105,21 +105,30 @@ export async function preparePackedStrokePlan(index,frame,world,{context,options
  }
  req(total<=limit,'total LOD bytes');
  const byBundle=new Map();let peakScratch=0;
- for(const [id,targets]of jobs){if(!targets.some(t=>!t.s.dropped))continue;const a=index.assets[id],key=a.bundle.sha256;let g=byBundle.get(key);if(!g)byBundle.set(key,g={bundle:a.bundle,ids:[]});g.ids.push(id);// Outer transport holds bounded compressed input and decoded output
+ for(const [id,targets]of jobs){if(!targets.some(t=>!t.s.dropped))continue;const a=index.assets[id],key=a.bundle.sha256;let g=byBundle.get(key);if(!g)byBundle.set(key,g={bundle:a.bundle,ids:[],scratch:0});g.ids.push(id);// Outer transport holds bounded compressed input and decoded output
  // (plus their stream/copy scratch) once; each member is only a view.
  // Identity transport retains the original one-member inflate allowance.
- const b=a.bundle,scratch=b.memberEncoding==='decoded'?2*(b.compressedBytes+b.decodedBytes):b.compressedBytes+a.decodedBytes+a.compressedBytes;peakScratch=Math.max(peakScratch,scratch);}
+ const b=a.bundle,scratch=b.memberEncoding==='decoded'?2*(b.compressedBytes+b.decodedBytes):b.compressedBytes+a.decodedBytes+a.compressedBytes;g.scratch=Math.max(g.scratch,scratch);peakScratch=Math.max(peakScratch,scratch);}
  if(total+peakScratch>maxWorkingBytes)return null;
  for(const s of states)if(!s.dropped)for(const g of s.groups.values())g.rows=new Float32Array(g.size);
  const dicts=[world.territory,world.physical].map(d=>new Map(d.map((v,i)=>[JSON.stringify(v),i])));
- for(const {bundle,ids}of byBundle.values()){
-  signal?.throwIfAborted();const whole=await loadBundle(bundle,signal);req(whole instanceof ArrayBuffer&&whole.byteLength===bundle.decodedBytes&&await byteHash(whole)===(bundle.decodedSha256??bundle.sha256),'bundle transfer');
+ // Only already-admitted required groups. A single lookahead may share
+ // this transaction's scratch when the two complete worst-case charges fit.
+ // Maintain ordered consumption/validation and await every started transport
+ // before the reservation is released, including error or supersession.
+ const queue=[...byBundle.values()],controller=new AbortController(),abort=()=>controller.abort(signal.reason);
+ signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
+ let pending=null;const start=g=>{const job=Promise.resolve().then(()=>{controller.signal.throwIfAborted();return loadBundle(g.bundle,controller.signal);});job.catch(()=>{});return job;};
+ try{for(let q=0;q<queue.length;q++){
+  const {bundle,ids,scratch}=queue[q];controller.signal.throwIfAborted();const current=pending??start(queue[q]);pending=null;
+  if(q+1<queue.length&&total+scratch+queue[q+1].scratch<=maxWorkingBytes)pending=start(queue[q+1]);
+  const whole=await current;req(whole instanceof ArrayBuffer&&whole.byteLength===bundle.decodedBytes&&await byteHash(whole)===(bundle.decodedSha256??bundle.sha256),'bundle transfer');
   for(const id of ids){signal?.throwIfAborted();const a=index.assets[id];let raw;if(bundle.memberEncoding==='decoded'){raw=new Uint8Array(whole,a.bundleOffset,a.decodedBytes);}else{const packed=new Uint8Array(whole,a.bundleOffset,a.compressedBytes);req(await byteHash(packed)===id,'compressed member');raw=await decodeMember(a,packed,signal);}req(raw?.byteLength===a.decodedBytes&&await byteHash(raw)===a.decodedSha256,'decoded receipt');const m=decodePackedStrokeRole(raw);req(same(packedStrokeMemberReceipt(m),{role:a.role,lods:a.lods,rawCount:a.rawCount}),'member descriptor');
    const refs=m.slots.map(v=>{const r=dicts[m.role===0?0:1].get(JSON.stringify(v));req(r!==undefined,'unbound semantic sample');return r;});
    for(const {s,g,at,k}of jobs.get(id)){if(s.dropped)continue;const l=m.lods[k];for(let j=0,i=at;j<l.count*8;j+=8,i+=9){for(let q=0;q<6;q++){const f=l.get(j+q);req(Number.isFinite(f)&&Math.abs(f)<=1,'endpoint coordinate');g.rows[i+q]=f;}const x=l.get(j+6),y=l.get(j+7);req(Number.isInteger(x)&&Number.isInteger(y)&&refs[x]!==undefined&&refs[y]!==undefined&&refs[x]!==refs[y],'semantic transition');g.rows[i+6]=refs[x];g.rows[i+7]=refs[y];g.rows[i+8]=m.role;}
     for(let q=0;q<3;q++){g.bounds[q]=Math.min(g.bounds[q],l.bounds[q]);g.bounds[q+3]=Math.max(g.bounds[q+3],l.bounds[q+3]);}
    }
   }
- }
+ }}finally{controller.abort();signal?.removeEventListener('abort',abort);if(pending)await pending.catch(()=>{});}
  signal?.throwIfAborted();return {lods:states.filter(s=>!s.dropped).map(s=>({cells:[...s.groups].map(([key,g])=>({key,rows:g.rows,bounds:g.bounds,hydro:g.hydroRole>0,hydroRole:g.hydroRole})),counts:p.counts,bytes:s.total,segments:s.total/36,toleranceRoot:s.toleranceRoot,maxSpanRoot:s.maxSpanRoot})),counts:p.counts,bytes:total};
 }
