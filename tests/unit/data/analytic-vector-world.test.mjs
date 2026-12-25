@@ -473,3 +473,41 @@ test('far-view historical loader admits the entire globe under the established s
  const lowMemory=createHistoricRoleProgramLoader({index,pins,planBytes:1024,load:async()=>raw});assert.equal(lowMemory.displayPlan(day,context).global,false);
  const near={...context,camera:createGlobeCamera({center:[15,12],zoom:8,bearing:0,pitch:0,roll:0},{width:390,height:844})};assert.equal(loader.displayPlan(day,near).coarse,false);
 });
+
+test('verified historical role plan cache is local, reuses identical receipts and rejects changed source or incomplete calendar',async()=>{
+ const {historicTerritoryPlanKey,getHistoricRolePlan}=await import('../../../scripts/lib/globe-analytic-role-plan-cache.mjs'),from='1924-01-01',to='1924-12-31',compilerDigest='a'.repeat(64),addresses=[address];
+ const source={closedPlanarVerified:true,bandBounds:[-2,2],latitudeEnvelope:[-2,2],segments:[{arcId:1,left:10,right:0,sourceSha256:'b'.repeat(64),offset:0,points:[[0,0],[1,1]],from:null,to:null}],arcEditions:new Map(),ownerHistories:new Map([[10,[{from,to,ids:['A']}]]])};
+ const hierarchy={scopes:[],relations:[]},key=historicTerritoryPlanKey({scope:source,hierarchy,addresses,from,to,compilerDigest}),reuseMap=new Map(),reuse={get:(k,id)=>reuseMap.get(k+id),put:(k,id,v)=>reuseMap.set(k+id,v)};
+ let computations=0;const compute=()=>{computations++;return{roots:[{address,epochs:[[from,to,'c'.repeat(64)]]}]};},opts={reuse,key,addresses,from,to,compute};
+ await getHistoricRolePlan(opts);await getHistoricRolePlan(opts);assert.equal(computations,1);
+ const moved=structuredClone(source);moved.segments[0].sourceSha256='d'.repeat(64);assert.notEqual(historicTerritoryPlanKey({scope:moved,hierarchy,addresses,from,to,compilerDigest}),key);
+ const stale=structuredClone(source);stale.segments[0].points[0][0]=.1;assert.notEqual(historicTerritoryPlanKey({scope:stale,hierarchy,addresses,from,to,compilerDigest}),key);
+ reuseMap.set('historical-role-plan-v1'+key,{roots:[{address,epochs:[[from,'1924-02-01','c'.repeat(64)]]}]});await getHistoricRolePlan(opts);assert.equal(computations,2);
+});
+
+test('an unchanged projected modern edition reuses its verified local structural keys across calendar days',async()=>{
+ const {historicTerritoryPlanKey,getHistoricRolePlan}=await import('../../../scripts/lib/globe-analytic-role-plan-cache.mjs'),a='2026-12-31',b='2027-01-31',compilerDigest='a'.repeat(64),addresses=[address];
+ const source={closedPlanarVerified:true,bandBounds:[-2,2],latitudeEnvelope:[-2,2],segments:[{arcId:1,left:10,right:0,sourceSha256:'b'.repeat(64),offset:0,points:[[0,0],[1,1]]}],arcEditions:new Map(),ownerHistories:new Map([[10,[{from:'2026-01-01',to:'9999-12-31',ids:['A']}]]])};
+ const hierarchy={scopes:[],relations:[]},key=day=>historicTerritoryPlanKey({scope:{...source,projectedDay:day},hierarchy,addresses,from:day,to:day,compilerDigest});
+ assert.equal(key(a),key(b));
+ const map=new Map(),reuse={get:(k,id)=>map.get(k+id),put:(k,id,v)=>map.set(k+id,v)};let calls=0;
+ await getHistoricRolePlan({reuse,key:key(a),addresses,from:a,to:a,compute:()=>{calls++;return{roots:[{address,epochs:[[a,a,'c'.repeat(64)]]}]};}});
+ const out=await getHistoricRolePlan({reuse,key:key(b),addresses,from:b,to:b,compute:()=>{throw Error('unchanged edition recompiled');}});
+ assert.equal(calls,1);assert.deepEqual(out.roots[0].epochs,[[b,b,'c'.repeat(64)]]);
+});
+
+test('historical coarse derived asset reuses authenticated compressed bytes by exact program and formula',async()=>{
+ const {historicCoarseRoleAsset}=await import('../../../scripts/lib/globe-analytic-role-coarse-cache.mjs'),{encodeVectorRoleProgram}=await import('../../../src/rendering/analytic-vector-world.js'),{createHash}=await import('node:crypto'),{gzipSync}=await import('node:zlib'),sha=b=>createHash('sha256').update(b).digest('hex');
+ const raw=encodeVectorRoleProgram(p),bytes=gzipSync(raw,{level:6,mtime:0}),id=sha(bytes),exact={sha256:id,decodedSha256:sha(raw),compressedBytes:bytes.length,decodedBytes:raw.length,url:'assets/data/analytic-source/role-program-'+id+'.bin.gz'},cache=new Map(),reuse={get:(k,id)=>cache.get(k+id),put:(k,id,v)=>cache.set(k+id,v)};
+ let reads=0;const options={exact,read:()=>{reads++;return bytes;},formulaDigest:'a'.repeat(64),reuse};
+ const first=historicCoarseRoleAsset(options),second=historicCoarseRoleAsset(options);assert.equal(reads,1);assert.equal(second.reused,true);assert.deepEqual(first.descriptor,second.descriptor);assert.deepEqual(first.bytes,second.bytes);
+ historicCoarseRoleAsset({...options,formulaDigest:'b'.repeat(64)});assert.equal(reads,2);
+});
+
+test('historical physical plan cache does not invalidate for a palette-only frame or a different geographic band',async()=>{
+ const {historicPhysicalPlanKey}=await import('../../../scripts/lib/globe-analytic-role-plan-cache.mjs');
+ const from='1924-01-01',to='1924-12-31',mid='1924-07-01',compilerDigest='a'.repeat(64),addresses=[address],local={bounds:[-5,0],chunks:[{sha256:'b'.repeat(64),contentSha256:'c'.repeat(64)}]},remote={bounds:[20,25],chunks:[{sha256:'d'.repeat(64)}]};
+ const manifest={frames:[{from,to,geometry:{land:'a'}}],geometry:{a:{role:'land',identities:[[1,'land']],bands:[local,remote]}}},key=m=>historicPhysicalPlanKey({manifest:m,role:'land',addresses,from,to,compilerDigest});
+ const two=structuredClone(manifest);two.frames=[{from,to:'1924-06-30',geometry:{land:'a'}},{from:mid,to,geometry:{land:'b'}}];two.geometry.b={...two.geometry.a,bands:[local,{...remote,chunks:[{sha256:'e'.repeat(64)}]}]};
+ assert.equal(key(two),key(manifest));two.geometry.b.bands=[{...local,chunks:[{sha256:'f'.repeat(64)}]},remote];assert.notEqual(key(two),key(manifest));
+});

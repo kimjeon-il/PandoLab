@@ -2318,7 +2318,8 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
     const targets=months.map(m=>({y:1924,m}));
     const roleSpec=await page.evaluate(()=>{const r=globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms;return r?{range:r.range,windows:r.windows}:null;});
     const roleRange=roleSpec?.windows?.[0]??roleSpec?.range;
-    if(!process.env.PANDOLAB_1924_MONTHS&&roleRange?.from==='1924-12-31'&&roleRange?.to>roleRange.from){const [y,m]=roleRange.to.split('-').map(Number);targets.push({y,m},{y:1924,m:12});
+    if(!process.env.PANDOLAB_1924_MONTHS&&roleRange?.from==='1924-12-31'){
+      if(roleRange.to>roleRange.from){const [y,m]=roleRange.to.split('-').map(Number);targets.push({y,m},{y:1924,m:12});}
       if(roleSpec.windows?.length>1){const [cy,cm]=initial.month.split('-').map(Number);targets.push({y:cy,m:cm},{y:1924,m:12});}}
 
     for(const {y,m} of targets){

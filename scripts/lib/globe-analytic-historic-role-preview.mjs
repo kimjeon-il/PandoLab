@@ -5,12 +5,14 @@ import {createPhysicalBandReader}from'../../src/rendering/globe-analytic-physica
 import {buildAnalyticHierarchy}from'../../src/rendering/globe-analytic-hierarchy-source.js';
 import {createCanonicalTileCompiler}from'../../src/rendering/globe-analytic-compiler.js';
 import {packVectorCell}from'../../src/rendering/analytic-vector-pack.js';
-import {VECTOR_ROOT_COLS,VECTOR_ROOT_ROWS,decodeVectorRoleProgram,encodeVectorRoleProgram}from'../../src/rendering/analytic-vector-world.js';
+import {VECTOR_ROOT_COLS,VECTOR_ROOT_ROWS}from'../../src/rendering/analytic-vector-world.js';
 import {buildHistoricRoleProgramIndex,planHistoricVectorRoleEpochs}from'./globe-analytic-vector-world.mjs';
 import {bundleHistoricRolePrograms}from'./globe-analytic-vector-transport.mjs';
-import {generalizeVectorRoleProgram,HISTORIC_ROLE_COARSE_TOLERANCE}from'../../src/rendering/analytic-vector-role-lod.js';
+import {HISTORIC_ROLE_COARSE_TOLERANCE}from'../../src/rendering/analytic-vector-role-lod.js';
 import {displayAtlasDateRange}from'../../src/rendering/analytic-display-atlas.js';
 import {planHistoricVectorRoleEpochsMemoized,planHistoricPhysicalVectorRoleEpochs}from'./globe-analytic-role-epochs.mjs';
+import {historicTerritoryPlanKey,historicPhysicalPlanKey,getHistoricRolePlan}from'./globe-analytic-role-plan-cache.mjs';
+import {historicCoarseRoleAsset}from'./globe-analytic-role-coarse-cache.mjs';
 import {mkdtempSync,readFileSync,writeFileSync,unlinkSync,rmSync}from'node:fs';
 import {tmpdir}from'node:os';
 import {join}from'node:path';
@@ -59,23 +61,27 @@ export async function buildHistoricRoleWorldPreview({archive,physical,readGenera
    for(const [windowIndex,window]of windows.entries()){
    const sharedModern=window===modernWindow,from=sharedModern?modernWorld.day:window.from,to=sharedModern?modernWorld.day:window.to,single=from===to;
    const projection=single?{projectedDay:from}:{},scope=await reader(min,max,projection),hierarchy=buildAnalyticHierarchy(rawIndex,scope,projection),territory={...scope,hierarchy};
-   const addresses=Array.from({length:VECTOR_ROOT_COLS},(_,x)=>({depth:-4,x,y})),territoryCompiler=createCanonicalTileCompiler(territory,options);
-   const planned={territory:(single?planHistoricVectorRoleEpochs:planHistoricVectorRoleEpochsMemoized)({source:territory,compiler:territoryCompiler,addresses,from,to})};
-   const compilers={territory:territoryCompiler};
+   const addresses=Array.from({length:VECTOR_ROOT_COLS},(_,x)=>({depth:-4,x,y})),compilers={};
+   const territoryCompiler=()=>compilers.territory??=createCanonicalTileCompiler(territory,options);
+   const territoryKey=historicTerritoryPlanKey({scope:territory,hierarchy,addresses,from,to,compilerDigest});
+   const planned={territory:await getHistoricRolePlan({reuse,key:territoryKey,addresses,from,to,compute:()=>(single?planHistoricVectorRoleEpochs:planHistoricVectorRoleEpochsMemoized)({source:territory,compiler:territoryCompiler(),addresses,from,to})})};
    for(const role of roles.slice(1)){
-    if(single){const s=await pr.readScope(from,role,min,max);compilers[role]=createCanonicalTileCompiler(s,options);planned[role]=planHistoricVectorRoleEpochs({source:s,compiler:compilers[role],addresses,from,to});}
-    else planned[role]=await planHistoricPhysicalVectorRoleEpochs({frames:pmanifest.frames,reader:pr,role,from,to,addresses,createCompiler:s=>createCanonicalTileCompiler(s,options)});
+    const key=historicPhysicalPlanKey({manifest:pmanifest,role,addresses,from,to,compilerDigest});
+    planned[role]=await getHistoricRolePlan({reuse,key,addresses,from,to,compute:async()=>{
+     if(single){const s=await pr.readScope(from,role,min,max);compilers[role]=createCanonicalTileCompiler(s,options);return planHistoricVectorRoleEpochs({source:s,compiler:compilers[role],addresses,from,to});}
+     return planHistoricPhysicalVectorRoleEpochs({frames:pmanifest.frames,reader:pr,role,from,to,addresses,createCompiler:s=>createCanonicalTileCompiler(s,options)});
+    }});
    }
    const plans=addresses.map((address,i)=>({address,roles:Object.fromEntries(roles.map(role=>[role,planned[role].roots[i].epochs]))}));
    let physicalCompiler=null,physicalKey=null;
    try{
     const index=await buildHistoricRoleProgramIndex({...pins,compilerDigest,from,to,roots:plans,reuse,emit:stage,
      async compile({address,role,day,sourceKey}){
-      let c=compilers[role];
+      let c=role==='territory'?territoryCompiler():compilers[role];
       if(!c){const key=role+' '+day;if(key!==physicalKey){physicalCompiler?.releaseDate();physicalCompiler=createCanonicalTileCompiler(await pr.readScope(day,role,min,max),options);physicalKey=key;}c=physicalCompiler;}
       // The range planner and representative compiler must agree, even when
       // a nonconsecutive date returned to a prior identical regional key.
-      if(!single&&c.vectorEpochFingerprint(day,address).structuralKey!==sourceKey)throw Error('Historical role epoch compiler mismatch');
+      if(c.vectorEpochFingerprint(day,address).structuralKey!==sourceKey)throw Error('Historical role epoch compiler mismatch');
       try{return c.materializeVectorDisplay(day,address);}catch{return packVectorCell(await c.materializeAsync(day,address));}
      }});
     for(const [i,row]of index.roots.entries()){
@@ -94,10 +100,11 @@ export async function buildHistoricRoleWorldPreview({archive,physical,readGenera
    roots.push(...bandRoots);progress('historic role preview source band '+min+'..'+max);
   }
   const coarseByExact={};
-  if(displayLod)for(const [id,a]of Object.entries(assets)){
-   const raw=gunzipSync(read(a.url),{maxOutputLength:a.decodedBytes});if(sha(raw)!==a.decodedSha256)throw Error('Historical role LOD source receipt');
-   const low=Buffer.from(encodeVectorRoleProgram(generalizeVectorRoleProgram(decodeVectorRoleProgram(raw)))),bytes=gzipSync(low,{level:6,mtime:0}),cid=sha(bytes),desc={url:base+'role-program-'+cid+'.bin.gz',sha256:cid,decodedSha256:sha(low),encoding:'gzip',compressedBytes:bytes.length,decodedBytes:low.length};
-   coarseByExact[id]=cid;const prior=assets[cid];if(prior&&JSON.stringify(prior)!==JSON.stringify(desc))throw Error('Historical coarse role conflict');if(!prior){assets[cid]=desc;stage(desc.url,bytes);}
+  if(displayLod){const formulaDigest=sha(Buffer.concat(['src/rendering/analytic-vector-role-lod.js','src/rendering/analytic-vector-display-lod.js','src/rendering/analytic-vector-world.js'].map(readSourceBytes)));
+   for(const [id,a]of Object.entries(assets)){
+    const {descriptor:desc,bytes}=historicCoarseRoleAsset({exact:a,read,formulaDigest,reuse}),cid=desc.sha256;
+    coarseByExact[id]=cid;const prior=assets[cid];if(prior&&JSON.stringify(prior)!==JSON.stringify(desc))throw Error('Historical coarse role conflict');if(!prior){assets[cid]=desc;stage(desc.url,bytes);}
+   }
   }
   const lod=displayLod?{coarseByExact,coarseTolerance:HISTORIC_ROLE_COARSE_TOLERANCE}:{};
   const index=bundleHistoricRolePrograms({schema:1,...pins,from,to,...calendar,...lod,roots,assets},{read,emit:stage,remove});
