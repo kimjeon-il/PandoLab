@@ -69,3 +69,23 @@ test('vector navigation starts precision upgrade once and does not abandon it on
   f=frame();await waitReady(a,f);assert(a.commitVisualFrame(f));assert.equal(presented.gpuAtlas.atlas,exact);assert.equal(presented.context.camera,c.camera);assert.equal(calls,2);assert.deepEqual(held,[]);
  }finally{a.dispose();}
 });
+
+test('explicit world-fit supersedes a pending regional navigation plan without abandoning held pointer updates',async()=>{
+ const day='2026-12-31',style={revision:1,country:new Map([['A',{visible:true,rgba:[255,0,0,255]}]]),water:new Map(),backgroundRGBA:[0,0,0,255],landRGBA:[1,1,1,255],oceanRGBA:[0,0,1,255],borders:true,lakes:true};
+ const cameraAt=zoom=>createGlobeCamera({center:[15,12],zoom},{width:viewportWidth,height:viewportHeight,...safe});
+ const c={sourceDigest,day,generation:1,contextRevision:0,navigationEpoch:0,camera:cameraAt(1.23),width:2,height:1,viewportWidth,viewportHeight,dpr:1,safeInsets:safe,style,moving:false};
+ const atlas=(covers,coversGeometry)=>({rows:new Float32Array(4),sourceDigest,day,territory:[{kind:'face',face:0,faces:[]},{kind:'face',face:10,faces:[10]}],physical:[{land:false,waters:[]}],covers,coversGeometry});
+ const global=atlas(x=>x.camera.view.zoom<3,()=>true),local=atlas(x=>x.camera.view.zoom>=3&&x.camera.view.zoom<3.4,x=>x.camera.view.zoom>=3),obsolete=atlas(x=>x.camera.view.zoom>=3.4,x=>x.camera.view.zoom>=3);
+ const histories=new Map([[10,['A']]]),calls=[],holds=[];let aborts=0,releaseLocal,releaseObsolete,presented,submits=0;
+ const a=createAnalyticViewerFrameAdapter({preferGpuAtlas:true,readContext:()=>c,openTerritory:async()=>({day,sourceDigest,prepare(){throw Error('unexpected CPU path')},pick:async()=>({kind:'face',face:10,faces:[10],owners:[[10,['A']]]})}),preparePhysical(){throw Error('unexpected CPU path')},prepareStrokes(){throw Error('unexpected CPU path')},prepareLabels:(_,{poseKey})=>({status:'ready',poseKey,hit:()=>null}),
+  prepareAtlas:async(ctx,{poseKey,signal})=>{const zoom=ctx.camera.view.zoom;calls.push(zoom);let world=global;if(zoom>=3){signal.addEventListener('abort',()=>aborts++);if(zoom<3.4){await new Promise(resolve=>releaseLocal=resolve);world=local;}else{await new Promise(resolve=>releaseObsolete=resolve);world=obsolete;}}return{gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day,sourceDigest,poseKey,pick:async()=>({status:'ready',ids:[]})}}},
+  submit:n=>{submits++;presented=n;return{status:'presented',labelHit:()=>null}},preserve(){},refForId:id=>({id,domain:'territorial'}),onHold:e=>holds.push(e)});
+ let id=0;const frame=()=>({frameId:++id,viewRevision:id,projectionRevision:1});const publish=async()=>{const f=frame();await waitReady(a,f);assert(a.commitVisualFrame(f));};
+ try{await publish();c.moving=true;c.camera=cameraAt(3.2);await publish();await delay();releaseLocal();await delay();await publish();assert.equal(presented.gpuAtlas.atlas,local);
+  c.camera=cameraAt(3.428);await publish();await delay();c.camera=cameraAt(3.45);await publish();assert.deepEqual(calls,[1.23,3.2,3.428]);assert.equal(aborts,0);
+  c.moving=false;c.navigationEpoch++;c.camera=cameraAt(1.23);const reset=frame();assert(a.renderFrame(reset).deferred);await delay();
+  assert.deepEqual(calls,[1.23,3.2,3.428,1.23],'explicit fit must immediately request the cached global plan');assert.equal(aborts,1);
+  await waitReady(a,reset);assert(a.commitVisualFrame(reset));assert.strictEqual(presented.gpuAtlas.atlas,global);assert.equal(presented.context.camera.view.zoom,1.23);
+  const before=submits;releaseObsolete();await delay();await publish();assert.equal(submits,before,'late cancelled regional result cannot replace or redraw the global frame');assert.strictEqual(presented.gpuAtlas.atlas,global);assert.deepEqual(holds,[]);
+ }finally{a.dispose();}
+});

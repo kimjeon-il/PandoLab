@@ -2159,7 +2159,8 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   console.log('[analytic-mobile-pinch]',JSON.stringify({...pinch,heldPinch,dispatchAndReadMs:Math.round(performance.now()-pinchStarted)}));expect(pinch.zoom).toBeGreaterThan(2.5);
   await testInfo.attach('real-mobile-pinch-past-old-limit',{body:await page.screenshot(),contentType:'image/png'});expect(errors).toEqual([]);
   await page.evaluate(view=>window.__PANDOLAB_MAP_HOST__.setViewState({projection:'globe',view}),beforeDrag.camera);
-  await expect.poll(async()=>JSON.stringify(await gestureCamera()),{timeout:15000}).toEqual(JSON.stringify(beforeDrag.camera));
+  try{await expect.poll(async()=>JSON.stringify(await gestureCamera()),{timeout:15000}).toEqual(JSON.stringify(beforeDrag.camera));}
+  catch(error){console.log('[analytic-mobile-world-fit-failure]',JSON.stringify(await gestureDiagnostic()));throw error;}
   // Real moving world poses on the same resident atlas must not regenerate
   // screen-wide source samples, create worker requests, or upload new textures.
   await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().surface.gpuAtlas?.vectorUploads??0),{timeout:90000}).toBeGreaterThan(0);

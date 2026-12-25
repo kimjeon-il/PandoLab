@@ -76,6 +76,10 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
  function resetDetailRetry(){if(detailRetryTimer!==null)clearTimeout(detailRetryTimer);detailRetryTimer=null;detailFailures=0;detailFailurePose=null;}
  function retry(){resetDetailRetry();held=false;cancel();exactRequested=null;detailRequested=null;detailJob?.controller.abort();detailJob=null;invalidate('analytic-retry');}
  function renderFrame(frame){if(disposed)return{deferred:true};const context=readContext(frame);if(!context)return{deferred:true};validContext(context);const c={...context,style:frozenStyle(context.style)},poseKey=frameKey(c),key=JSON.stringify([poseKey,c.style.revision,c.labelRevision??0,c.physicalRevision??0,c.strokeRevision??0,!!c.moving,!!c.fastPaint]);desired=c;const done=()=>{presentation?.markTemporalFrame(frame);return {succeeded:true,deferred:false,presentationReady:true,frameId:frame.frameId,viewRevision:frame.viewRevision,projectionRevision:frame.projectionRevision}};
+  // A fit, programmatic jump or layout change supersedes a regional
+  // plan for the old camera. Ordinary held input keeps its immutable
+  // source request coalesced; the epoch is not part of frame identity.
+  if(pending&&!pending.exact&&sameSource(pending.context,c)&&pending.context.navigationEpoch!==c.navigationEpoch&&pending.poseKey!==poseKey)cancel();
   if(staged?.key===key||ready?.key===key){staged=ready??staged;ready=null;staged.frame=frame;return done();}
   const matched=preferGpuAtlas&&baseGpu&&baseGpu.context.generation===c.generation&&baseGpu.context.contextRevision===c.contextRevision&&baseGpu.context.day===c.day&&baseGpu.context.sourceDigest===c.sourceDigest&&atlasSupportsDay(baseGpu.gpuAtlas.atlas,c.day);
   const covered=matched&&(!baseGpu.gpuAtlas.vector||baseGpu.gpuAtlas.atlas.covers(c));

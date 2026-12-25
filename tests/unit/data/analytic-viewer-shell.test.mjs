@@ -43,7 +43,10 @@ async function exerciseShell({fractional=false,savedAtlas=false,deferRefine=fals
  let id=0;const frame=()=>({frameId:++id,viewRevision:id,projectionRevision:1,projectGeneration:0,size:{width:measured.width,height:measured.height},dpr:1});
  async function render(f){for(let i=0;i<200;i++){const result=r.renderFrame(f);if(result.succeeded){assert(r.canPresentVisualFrame(f,result));assert(r.commitVisualFrame(f));return}await delay()}throw Error('not ready '+JSON.stringify(r.getStats()))}
  if(savedAtlas){const fitZoom=Math.max(-2,Math.log2(2*Math.PI*4.5/(512*(Math.hypot(1,4.5/1.29)-1))));await render(frame());assert.equal(displayed.context.camera.view.zoom,fitZoom,'legacy saved zoom must be ignored');assert.equal(r.getStats().displayAtlas,true);assert.deepEqual(displayed.context.camera.view.center,[0,0]);await delay();assert.equal(r.cameraSnapshot().zoom,fitZoom,'no automatic saved zoom restoration');await render(frame());assert.equal(displayed.context.camera.view.zoom,fitZoom);assert.ok(settledZooms.every(z=>z===fitZoom));if(deferRefine){
+  const epoch=displayed.context.navigationEpoch;
   gpuReady=false;r.syncCameraFromState({...displayed.context.camera.view,center:[1,1]});await render(frame());
+  assert.equal(displayed.context.navigationEpoch,epoch+1,'programmatic camera jump starts a new navigation epoch');
+  r.verifyLayout();await render(frame());assert.equal(displayed.context.navigationEpoch,epoch+1,'unchanged layout does not create a new navigation epoch');
   assert.equal(displayed.context.fastPaint,true);assert.equal(displayed.context.moving,false);assert.equal(surfaceOpts.canPrepareStrokeGpu(displayed.context),false);
   await new Promise(r=>setTimeout(r,30));const beforeIdle=invalidates;
   await new Promise(r=>setTimeout(r,120));assert.equal(invalidates,beforeIdle,'do not submit optional settled fill while previous GPU work is pending');
