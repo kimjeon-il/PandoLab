@@ -24,6 +24,27 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  function clearFlight(){if(flight){syncGl.deleteSync(flight.sync);flight=null;}}
  function canBeginFrame(){if(!flight||!canFence)return true;if(syncGl.isContextLost?.()){clearFlight();return false;}const elapsed=Math.max(0,performance.now()-flight.started),result=syncGl.clientWaitSync(flight.sync,0,0);if(result===syncGl.TIMEOUT_EXPIRED){cadence.busyDeferrals++;flight.waited=true;return false;}if(result===syncGl.WAIT_FAILED){clearFlight();throw Error('Analytic GPU frame synchronization failed');}cadence.completed++;if(flight.waited||elapsed<=100){cadence.timedFlights++;cadence.totalFlightMs+=elapsed;cadence.maxFlightMs=Math.max(cadence.maxFlightMs,elapsed);gpuFrameBudget.noteFrame?.({frameId:flight.sequence,durationMs:elapsed,painted:true,moving:flight.moving});}const {deferredValidation,camera:finishedCamera}=flight;clearFlight();if(deferredValidation)check();completedCamera=finishedCamera;return true;}
  function noteFlight(c,started=performance.now(),deferredValidation=false){if(!canFence){completedCamera=c.camera.view;return;}clearFlight();const sync=syncGl.fenceSync(syncGl.SYNC_GPU_COMMANDS_COMPLETE,0);if(!sync)throw Error('Analytic GPU frame synchronization unavailable');flight={sync,started,sequence,moving:!!c.moving,waited:false,deferredValidation,camera:c.camera.view};cadence.submitted++;syncGl.flush?.();}
+ // Compile and upload new persistent stroke geometry before its first
+ // actual gesture. The 1x1 buffer is never displayed: it only warms GPU
+ // programs and buffers while the independently rendered initial map is
+ // already available. Poll a fence without synchronously stalling traffic.
+ async function prepareStrokeGpu(plan){
+  if(closed||!plan.alive())return;
+  if(typeof renderer.compileAsync==='function')await renderer.compileAsync(plan.scene,camera);else renderer.compile?.(plan.scene,camera);
+  if(closed||!plan.alive())return;
+  const target=new THREE.WebGLRenderTarget(1,1,{depthBuffer:false,stencilBuffer:false});
+  const prior=renderer.getRenderTarget(),color=renderer.getClearColor(new THREE.Color()),alpha=renderer.getClearAlpha();let sync=null;
+  try{
+   try{
+    renderer.setRenderTarget(target);renderer.setClearColor(0,0);renderer.render(plan.scene,camera);
+    if(canFence){sync=syncGl.fenceSync(syncGl.SYNC_GPU_COMMANDS_COMPLETE,0);syncGl.flush?.();}
+   }finally{renderer.setClearColor(color,alpha);renderer.setRenderTarget(prior);}
+   if(sync){const stop=performance.now()+30000;for(;;){if(closed||!plan.alive())break;
+    const status=syncGl.clientWaitSync(sync,0,0);if(status===syncGl.WAIT_FAILED)throw Error('Vector stroke GPU warmup failed');if(status!==syncGl.TIMEOUT_EXPIRED)break;
+    if(performance.now()>stop)throw Error('Vector stroke GPU warmup timeout');await new Promise(resolve=>setTimeout(resolve,16));}}
+   if(!closed&&plan.alive())check();
+  }finally{if(sync)syncGl.deleteSync(sync);target.dispose();}
+ }
  const supportsAtlas=typeof THREE.Vector3==='function'&&renderer.capabilities.maxTextureSize>=2048;
  const halfFloat=!!renderer.extensions?.has?.('EXT_color_buffer_float'),targetBytes=halfFloat?8:4;
  // Label layout's DPR is the requested display DPR, not the still-preserved
@@ -71,7 +92,7 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  if(!scratch||scratch.width!==d.width||scratch.height!==d.height){scratch?.dispose();scratch=new THREE.WebGLRenderTarget(d.width,d.height,{depthBuffer:false,stencilBuffer:false,type:halfFloat?THREE.HalfFloatType:THREE.UnsignedByteType,minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});scratch.texture.colorSpace=THREE.LinearSRGBColorSpace;}
  updateCharge();const old=accepted;let target=scratch;
  try{
-  if(next.gpuAtlas){if(!supportsAtlas)throw Error('GPU atlas unavailable');raster.hide();worldAtlas??=createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize:renderer.capabilities.maxTextureSize,residency,detailCacheBytes:cacheBudget.totalRenderBytes>=200*1024*1024?32*1024*1024:16*1024*1024,vectorCacheBytes:Math.min(96*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.32))});worldAtlas.present(next.gpuAtlas,c);}else{worldAtlas?.hide();raster.present({status:'ready',width:c.width,height:c.height},next.rgba);}
+  if(next.gpuAtlas){if(!supportsAtlas)throw Error('GPU atlas unavailable');raster.hide();worldAtlas??=createThreeAnalyticWorldAtlasSurface(THREE,{scene,prepareStrokeGpu,maxTextureSize:renderer.capabilities.maxTextureSize,residency,detailCacheBytes:cacheBudget.totalRenderBytes>=200*1024*1024?32*1024*1024:16*1024*1024,vectorCacheBytes:Math.min(96*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.32))});worldAtlas.present(next.gpuAtlas,c);}else{worldAtlas?.hide();raster.present({status:'ready',width:c.width,height:c.height},next.rgba);}
   // Reconfigure same exact pose; async SDF readiness may have advanced.
   if(!alreadyPrepared){cadence.labelPreparations++;labels.update(c.camera,c.viewportWidth,c.viewportHeight,createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,0),false,Infinity,{moving:!!c.moving});}else cadence.duplicateLabelPreparationsAvoided++;
   labels.flushUploads();const labelHit=labels.hitSnapshot();

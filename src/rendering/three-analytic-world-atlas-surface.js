@@ -99,7 +99,7 @@ void main(){vec2 css=uvAtlas*viewportSize,stepSize=0.25*viewportSize/rasterSize;
  gl_FragColor=vec4(color,1.0);
  #include <colorspace_fragment>
 }`;
-export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize,residency,renderOrder=-1,detailCacheBytes=32*1024*1024,vectorCacheBytes=detailCacheBytes,onStrokeReady=()=>{},enableDirectStrokes=true}){
+export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize,residency,renderOrder=-1,detailCacheBytes=32*1024*1024,vectorCacheBytes=detailCacheBytes,onStrokeReady=()=>{},prepareStrokeGpu=async()=>{},enableDirectStrokes=true}){
  const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array([-1,-1,0,3,-1,0,-1,3,0]),3));
  const uniforms={vectorStrokeMask:{value:null},vectorStrokesReady:{value:0},maxVectorSteps:{value:24},vectorLayers:{value:4},aaSamples:{value:4},borderAxes:{value:2},vectorTable:{value:null},rootTable:{value:null},rootSize:{value:new THREE.Vector2()},rootSlotStride:{value:1},certifiedSlots:{value:null},certificateSize:{value:new THREE.Vector2()},certificateScale:{value:0},vectorSize:{value:new THREE.Vector2()},centerRoot:{value:new THREE.Vector2()},centerFraction:{value:new THREE.Vector2()},localEye:{value:new THREE.Vector3()},localRight:{value:new THREE.Vector3()},localUp:{value:new THREE.Vector3()},localForward:{value:new THREE.Vector3()},nearView:{value:0},centerLat:{value:0},eyeC:{value:0},atlasIds:{value:null},atlasPalette:{value:null},detailIds:{value:null},detailLookup:{value:null},ownerMeta:{value:null},ownerRoles:{value:null},physicalMeta:{value:null},physicalSize:{value:new THREE.Vector2()},hydroBorder:{value:new THREE.Vector4()},hydroWidth:{value:0},detailSize:{value:new THREE.Vector2()},detailTileSize:{value:new THREE.Vector2()},ownerSize:{value:new THREE.Vector2()},detailCols:{value:1},detailResolution:{value:1},detailEnabled:{value:0},bordersEnabled:{value:0},fastMotion:{value:0},normalBorder:{value:new THREE.Vector4()},internalBorder:{value:new THREE.Vector4()},borderWidth:{value:new THREE.Vector2()},selectedBorder:{value:Array.from({length:7},()=>new THREE.Vector4())},selectedWidth:{value:Array(7).fill(0)},viewportSize:{value:new THREE.Vector2()},rasterSize:{value:new THREE.Vector2()},screenCenter:{value:new THREE.Vector2()},geoSize:{value:new THREE.Vector2()},packedSize:{value:new THREE.Vector2()},paletteSize:{value:new THREE.Vector2()},dictCounts:{value:new THREE.Vector2()},eye:{value:new THREE.Vector3()},right:{value:new THREE.Vector3()},up:{value:new THREE.Vector3()},forward:{value:new THREE.Vector3()},background:{value:new THREE.Vector3()},focal:{value:1},dpr:{value:1}};
  const material=new THREE.ShaderMaterial({uniforms,depthTest:false,depthWrite:false,transparent:false,toneMapped:false,vertexShader:WORLD_ATLAS_VERTEX,fragmentShader:WORLD_ATLAS_FRAGMENT});
@@ -129,11 +129,12 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
   const budget=Math.min(16*1024*1024,vectorCacheBytes-entry.structuralBytes-512*1024);
   if(budget<8*1024*1024)return;
   const job=requestVectorStrokeCells(a,{toleranceRoot:.0025,maxSpanRoot:.25,maxBytes:budget});entry.strokeBuild=job;entry.strokeWorkerKey={};residency?.set(entry.strokeWorkerKey,{protected:true,extraBytes:a.rows.byteLength+budget});strokeBuilds++;
-  job.promise.then(source=>{
+  job.promise.then(async source=>{
    residency?.remove(entry.strokeWorkerKey);entry.strokeWorkerKey=null;if(vectorCache.get(a.rows)!==entry)return;
-   entry.strokeBuild=null;entry.strokePlan=createVectorStrokeGpuPlan(THREE,source,uniforms);entry.bytes=entry.structuralBytes+paintBytes(entry.paint)+entry.strokePlan.bytes;strokeReady++;
-   markVector(a.rows,entry,vectorSource===a.rows);trimLruEntries(vectorCache,new Set([vectorSource]),Math.max(vectorCacheBytes,entry.bytes),v=>v.bytes,discardVector);onStrokeReady();
-  }).catch(()=>{if(entry.strokeWorkerKey)residency?.remove(entry.strokeWorkerKey);entry.strokeWorkerKey=null;if(vectorCache.get(a.rows)!==entry)return;entry.strokeBuild=null;entry.strokeFailed=true;strokeFailures++;});
+   entry.strokeBuild=null;entry.strokePlan=createVectorStrokeGpuPlan(THREE,source,uniforms);entry.bytes=entry.structuralBytes+paintBytes(entry.paint)+entry.strokePlan.bytes;
+   markVector(a.rows,entry,vectorSource===a.rows);trimLruEntries(vectorCache,new Set([vectorSource]),Math.max(vectorCacheBytes,entry.bytes),v=>v.bytes,discardVector);
+   await prepareStrokeGpu(entry.strokePlan);if(vectorCache.get(a.rows)!==entry)return;entry.strokeWarmed=true;strokeReady++;onStrokeReady();
+  }).catch(()=>{if(entry.strokeWorkerKey)residency?.remove(entry.strokeWorkerKey);entry.strokeWorkerKey=null;if(vectorCache.get(a.rows)!==entry)return;entry.strokeBuild=null;entry.strokePlan?.dispose();entry.strokePlan=null;entry.strokeWarmed=false;entry.bytes=entry.structuralBytes+paintBytes(entry.paint);markVector(a.rows,entry,vectorSource===a.rows);entry.strokeFailed=true;strokeFailures++;});
  }
  function bindVector(a,c){
   if(vectorSource!==a.rows){
@@ -216,7 +217,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
  function renderStrokes(renderer,c,camera,{interactive=c.moving}={}){
   uniforms.vectorStrokesReady.value=0;
   const entry=vectorCache.get(vectorSource),plan=entry?.strokePlan;
-  if(!enableDirectStrokes||!interactive||!plan||entry.paint.hasSelectedStroke||!renderer.getClearColor||!renderer.getClearAlpha||!THREE.WebGLRenderTarget)return false;
+  if(!enableDirectStrokes||!interactive||!plan||!entry.strokeWarmed||entry.paint.hasSelectedStroke||!renderer.getClearColor||!renderer.getClearAlpha||!THREE.WebGLRenderTarget)return false;
   const dpr=uniforms.dpr.value,f=c.camera.frame,scale=f.focal/Math.max(f.distance,1e-6)*dpr*Math.PI/45;
   // Bound the root-coordinate display simplification plus the chord sagitta.
   // When the bound fails use the original exact renderer, never upscale.

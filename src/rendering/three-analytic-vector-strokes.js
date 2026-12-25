@@ -65,15 +65,15 @@ void main(){
 export function createVectorStrokeGpuPlan(THREE,source,uniforms){
  const scene=new THREE.Scene(),material=new THREE.ShaderMaterial({uniforms,vertexShader:VECTOR_STROKE_VERTEX,fragmentShader:VECTOR_STROKE_FRAGMENT,
   depthTest:false,depthWrite:false,toneMapped:false,transparent:true,blending:THREE.CustomBlending,blendEquation:THREE.MaxEquation,blendSrc:THREE.OneFactor,blendDst:THREE.OneFactor,blendEquationAlpha:THREE.MaxEquation,blendSrcAlpha:THREE.OneFactor,blendDstAlpha:THREE.OneFactor});
- const cells=[];
+ const cells=[];let disposed=false;
  for(const cell of source.cells){
   const geometry=new THREE.InstancedBufferGeometry(),buffer=new THREE.InstancedInterleavedBuffer(cell.rows,9,1);
   geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array([0,-1,0,1,-1,0,0,1,0,0,1,0,1,-1,0,1,1,0]),3));
   geometry.setAttribute('startPoint',new THREE.InterleavedBufferAttribute(buffer,3,0));geometry.setAttribute('endPoint',new THREE.InterleavedBufferAttribute(buffer,3,3));geometry.setAttribute('sourcePair',new THREE.InterleavedBufferAttribute(buffer,3,6));geometry.instanceCount=cell.rows.length/9;
   const mesh=new THREE.Mesh(geometry,material);mesh.frustumCulled=false;scene.add(mesh);cells.push({mesh,geometry,bounds:cell.bounds});
  }
- return {scene,bytes:source.bytes,buffers:new Set(source.cells.map(c=>c.rows.buffer)),toleranceRoot:source.toleranceRoot,maxSpanRoot:source.maxSpanRoot,
+ return {scene,alive:()=>!disposed,bytes:source.bytes,buffers:new Set(source.cells.map(c=>c.rows.buffer)),toleranceRoot:source.toleranceRoot,maxSpanRoot:source.maxSpanRoot,
   prepare(c){const visible=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,8,{horizonPadding:1e-5});for(const cell of cells)cell.mesh.visible=visible(cell.bounds);},
-  dispose(){for(const cell of cells){scene.remove(cell.mesh);cell.geometry.dispose();}material.dispose();}
+  dispose(){if(disposed)return;disposed=true;for(const cell of cells){scene.remove(cell.mesh);cell.geometry.dispose();}material.dispose();}
  };
 }

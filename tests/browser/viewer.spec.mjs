@@ -2097,6 +2097,9 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   await page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.requestRepaint('mobile-gesture-initial-fence'));
   await expect.poll(()=>page.evaluate(()=>!!document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoCompletedCamera),{timeout:15000}).toBe(true);
   const gestureCamera=()=>page.evaluate(()=>document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoCompletedCamera);
+  const gestureDiagnostic=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v.rendererStats(),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])'),t=window.__pandoGestureTrace;return{requested:window.__PANDOLAB_MAP_HOST__.getViewState().camera,draw:canvas.__pandoDrawCamera,completed:canvas.__pandoCompletedCamera,moving:s.moving,input:s.input,cadence:s.surface.gpuCadence,gpu:s.surface.gpuAtlas,trace:t&&{events:t.events,first:t.first,last:t.last,frames:t.frames}}});
+  const checkHeld=async fn=>{try{await fn();}catch(error){console.log('[analytic-mobile-held-failure]',JSON.stringify(await gestureDiagnostic()));throw error;}};
+
   const beginGestureTrace=()=>page.evaluate(()=>{
    const canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])');
    const trace={active:true,events:0,first:0,last:0,released:0,frames:[],baseline:JSON.stringify(canvas.__pandoCompletedCamera),lastPose:JSON.stringify(canvas.__pandoCompletedCamera)};
@@ -2113,10 +2116,10 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   const preDragPixels=await viewCanvas.screenshot();await beginGestureTrace();const initialCompleted=await gestureCamera();
   const dragStarted=performance.now();await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{id:0,x,y}]});
   for(const delta of [10,20,30]){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{id:0,x:x+delta,y:y+delta/3}]});await page.waitForTimeout(60);}
-  await expect.poll(async()=>JSON.stringify(await gestureCamera()),{timeout:3000,message:'A changed GPU-completed drag pose must appear while the finger remains down'}).not.toEqual(JSON.stringify(initialCompleted));
+  await checkHeld(()=>expect.poll(async()=>JSON.stringify(await gestureCamera()),{timeout:3000,message:'A changed GPU-completed drag pose must appear while the finger remains down'}).not.toEqual(JSON.stringify(initialCompleted)));
   const midDrag=await gestureCamera(),midDragPixels=await viewCanvas.screenshot();expect(midDragPixels.equals(preDragPixels)).toBe(false);await testInfo.attach('mobile-held-drag',{body:midDragPixels,contentType:'image/png'});
   for(const delta of [40,50,60]){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{id:0,x:x+delta,y:y+delta/3}]});await page.waitForTimeout(60);}
-  await expect.poll(async()=>JSON.stringify(await gestureCamera()),{timeout:3000,message:'A second GPU-completed drag response must appear before touchend'}).not.toEqual(JSON.stringify(midDrag));
+  await checkHeld(()=>expect.poll(async()=>JSON.stringify(await gestureCamera()),{timeout:3000,message:'A second GPU-completed drag response must appear before touchend'}).not.toEqual(JSON.stringify(midDrag)));
   await expect.poll(async()=>(await gestureTrace()).frames.length,{timeout:1000}).toBeGreaterThanOrEqual(2);const heldDrag=await gestureTrace();expect((await status()).gpuAtlas.strokeDraws).toBeGreaterThan(0);expect(heldDrag.released).toBe(0);expect(heldDrag.frames.length).toBeGreaterThanOrEqual(2);expect(heldDrag.firstResponseMs).toBeLessThan(3000);console.log('[analytic-mobile-held-drag]',JSON.stringify(heldDrag));
   await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await stopGestureTrace();
   let drag;
@@ -2129,10 +2132,10 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   await beginGestureTrace();const pinchStarted=performance.now(),beforePinch=await gestureCamera();
   await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:points(24)});
   for(const span of [32,42,52]){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(span)});await page.waitForTimeout(60);}
-  await expect.poll(async()=>(await gestureCamera())?.zoom??0,{timeout:3000,message:'Pinch zoom changes visibly while fingers are down'}).toBeGreaterThan(beforePinch.zoom);
+  await checkHeld(()=>expect.poll(async()=>(await gestureCamera())?.zoom??0,{timeout:3000,message:'Pinch zoom changes visibly while fingers are down'}).toBeGreaterThan(beforePinch.zoom));
   const midPinch=await gestureCamera();
   for(const span of [64,78,94,110]){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(span)});await page.waitForTimeout(60);}
-  await expect.poll(async()=>(await gestureCamera())?.zoom??0,{timeout:5000,message:'Pinch crosses old zoom limit in a GPU-completed frame before release'}).toBeGreaterThan(Math.max(2.5,midPinch.zoom));
+  await checkHeld(()=>expect.poll(async()=>(await gestureCamera())?.zoom??0,{timeout:5000,message:'Pinch crosses old zoom limit in a GPU-completed frame before release'}).toBeGreaterThan(Math.max(2.5,midPinch.zoom)));
   await expect.poll(async()=>(await gestureTrace()).frames.length,{timeout:1000}).toBeGreaterThanOrEqual(2);const heldPinch=await gestureTrace();expect(heldPinch.frames.length).toBeGreaterThanOrEqual(2);expect(heldPinch.released).toBe(0);expect(heldPinch.firstResponseMs).toBeLessThan(3000);
   await testInfo.attach('real-mobile-held-pinch',{body:await page.screenshot(),contentType:'image/png'});
   await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await stopGestureTrace();

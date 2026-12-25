@@ -232,9 +232,9 @@ void main(){
  else{color=vec3(0.0);int j=0;while(j<aaSamples){vec2 pos=css+vec2(j%2==0?-stepSize.x:stepSize.x,j<2?-stepSize.y:stepSize.y);color+=paint(vectorLook(pos,false),pos);j++;}color/=float(aaSamples);}
  float r=max(max(borderWidth.x,borderWidth.y),hydroWidth);for(int j=1;j<7;j++)r=max(r,selectedWidth[j]);r=r*.5+0.5/dpr;
  float budget=footprint*max(1.0,r*dpr);
- if(vectorStrokesReady>0.5&&safe){
-  // Same full-resolution source-vector line coverage. At limb/polar
-  // instability preserve the original exact seam path below.
+ if(vectorStrokesReady>0.5&&center.x>=0.0&&ids.x>=0.0&&focal/sqrt(max(dot(eye,eye)-1.0,1e-8))-length(css-screenCenter)>2.0){
+  // Same full-resolution source-vector line coverage. At the exact sphere limb
+  // preserve the original exact seam path below.
   vec4 mask=texture2D(vectorStrokeMask,vec2(uvAtlas.x,1.-uvAtlas.y)),ink=vec4(0.);
   ink=stronger(ink,vec4(normalBorder.rgb,mask.r));
   ink=stronger(ink,vec4(internalBorder.rgb,mask.g));
