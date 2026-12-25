@@ -2372,7 +2372,7 @@ for(const paged of [false,true])test('Analytic staged world startup and date nav
       }));
       const vectorRows=workerRows.filter(row=>row.operation.endsWith('-vector')),paired=new Map();
       const precalculated=await page.evaluate(target=>{const r=globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms,[y,m]=target.split('-').map(Number),day=new Date(Date.UTC(y,m,0)).toISOString().slice(0,10);return !!r&&(r.windows??[r.range]).some(w=>w.from<=day&&day<=w.to);},target);
-      if(precalculated&&matched)expect(vectorRows,'Precompiled historical date must not regenerate source vector roots').toEqual([]);
+      if(precalculated&&matched){expect(vectorRows,'Precompiled historical date must not regenerate source vector roots').toEqual([]);expect(byOperation['globe.physical-init'].calls,'Precompiled far-view date must not start the raw physical worker before a pick').toBe(0);}
       for(const row of vectorRows){const key=JSON.stringify(row.addresses),pair=paired.get(key)??[];pair.push(row);paired.set(key,pair);}
       const batchRanges=[...paired.values()].map(pair=>[Math.min(...pair.map(r=>r.start)),Math.max(...pair.map(r=>r.finish))]);
       // Bounded lane lookahead allows batches to overlap. Report union

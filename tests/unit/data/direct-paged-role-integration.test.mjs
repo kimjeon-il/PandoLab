@@ -48,7 +48,7 @@ test('paged Three surface uploads raw CPU pages without merged CPU texture; back
  s.present(...a);assert.strictEqual(s.mesh.material.uniforms.vectorTable.value,tex);assert.equal(s.stats().pagedVector.usedRows,mid.usedRows);assert.deepEqual(rootTex.gpu,root);s.dispose();loader.clear();
 });
 
-test('paged admission accepts an exact covered modern range with invariant selected coarse roles and actual physical bindings; true multi-epoch window stays flat',async()=>{
+test('paged admission reuses invariant programs and accepts bounded true geometry epochs with actual physical bindings',async()=>{
  const f=fixture(),modernFrom='2026-01-01',mid='2026-07-01',before='2026-06-30',windows=[{from,to:from},{from:modernFrom,to}],index=f.index;
  index.windows=windows;for(const root of index.roots)for(const role of roles)root.roles[role][1][0]=modernFrom;
  const r=index.roots.find(r=>r.address.x===address.x&&r.address.y===address.y),id=r.roles.territory[1][2],alias='f'.repeat(64);
@@ -59,8 +59,11 @@ test('paged admission accepts an exact covered modern range with invariant selec
  const a=await loader.prepare(modernFrom,plan.addresses,{coarse:true,physicalNames:f.names(to)}),b=await loader.prepare(to,plan.addresses,{coarse:true,physicalNames:f.names(to)});
  assert(a.pagedRows);assert.strictEqual(a,b,'owner/name-only dates share admitted geometry/certificate');const historic=await loader.prepare(from,plan.addresses,{coarse:true,physicalNames:f.names(from)});assert(historic.pagedRows);assert.strictEqual(a.pagedRows.arenaId,historic.pagedRows.arenaId);loader.clear();
  // Same covered interval, but a real changed coarse program in the second
- // half: the modern window is not admitted to the direct arena.
- index.coarseByExact[alias]=r.roles.territory[0][2];const fallback=createHistoricRoleProgramLoader(opts),flat=await fallback.prepare(to,plan.addresses,{coarse:true,physicalNames:f.names(to)});assert(flat.rows instanceof Float32Array);assert(!flat.pagedRows);const old=await fallback.prepare(from,plan.addresses,{coarse:true,physicalNames:f.names(from)});assert(old.pagedRows);fallback.clear();
+ // half. Admit both dates when every program/physical binding fits.
+ index.coarseByExact[alias]=r.roles.territory[0][2];const multi=createHistoricRoleProgramLoader(opts),m1=await multi.prepare(modernFrom,plan.addresses,{coarse:true,physicalNames:f.names(to)}),m2=await multi.prepare(to,plan.addresses,{coarse:true,physicalNames:f.names(to)});
+ assert(m1.pagedRows&&m2.pagedRows);assert.strictEqual(m1.pagedRows.arenaId,m2.pagedRows.arenaId);assert.notDeepEqual(m1.pagedRows.roots,m2.pagedRows.roots);
+ const old=await multi.prepare(from,plan.addresses,{coarse:true,physicalNames:f.names(from)});assert(old.pagedRows);assert.strictEqual(old.pagedRows.arenaId,m1.pagedRows.arenaId);multi.clear();
+ const fallback=createHistoricRoleProgramLoader({...opts,pagedBudget:1}),flat=await fallback.prepare(to,plan.addresses,{coarse:true,physicalNames:f.names(to)});assert(flat.rows instanceof Float32Array);assert(!flat.pagedRows);fallback.clear();
 });
 
 test('fragmented root-table transitions use bounded copy count rather than hundreds of tiny GL calls',async()=>{

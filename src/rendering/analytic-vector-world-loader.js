@@ -210,45 +210,52 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
  if(coarseByExact&&(index.coarseTolerance!==.025||coarseByExact.size!==exactIds.size||[...exactIds].some(id=>!assets.has(coarseByExact.get(id)))))fail('coarse role program coverage');
  if(!coarseByExact&&index.coarseTolerance!==undefined)fail('coarse role receipt without programs');
  const selectId=(id,coarse)=>coarse?coarseByExact.get(id):id;
- // Preview-only bounded opt-in. Each selected coarse program must be
- // invariant throughout a verified explicit window (the raw exact asset may
- // have multiple epochs with identical coarse bytes). Physical numeric face
- // IDs need their actual object binding signatures too. The source passes
- // the already SHA-pinned physical manifest, not a new download.
+ // Admit a bounded calendar window against the union of its authenticated
+ // coarse programs, not against one date or an arbitrary fragment limit.
+ // Old and new published frames may coexist; retain two certificate plans
+ // per varying window and let the normal plan LRU retain additional ones
+ // whenever its measured resident budget permits.
  const bindingKey=names=>JSON.stringify(Object.entries(names??{}).map(([face,item])=>[face,item?.id]));
  let paged=null;const pagedWindows=[];
  if(pagedBudget>0&&coarseByExact&&roots.size===VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS){
-  const uses=new Map();let certBytes=0;
-  for(const w of windows){
-   const roleUses=new Map();let invariant=true;
+  let uses=new Map(),certBytes=0,maxPages=0;const pageRows=16384,pageBytes=pageRows*16,limit=Math.min(planBytes,pagedBudget),certSize=VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS*(64*16+16);
+  // If an old, very broad window cannot fit the resident arena, keep the
+  // modern window eligible. Flat rendering remains the existing fallback.
+  for(const w of [...windows].reverse()){
+   const roleUses=new Map(),events=new Set([w.from]);
    for(const data of roots.values())for(const role of HISTORIC_ROLES){
-    const selected=[...new Set(data[role].filter(([from,to])=>from<=w.to&&w.from<=to).map(r=>coarseByExact.get(r[2])))];
-    if(selected.length!==1){invariant=false;break;}roleUses.set(role+':'+selected[0],{role,id:selected[0]});
+    let last=null;for(const [from,to,exact]of data[role]){
+     if(to<w.from||from>w.to)continue;const id=coarseByExact.get(exact);
+     roleUses.set(role+':'+id,{role,id});
+     if(last!==null&&last!==id&&from>w.from)events.add(from);last=id;
+    }
    }
-   if(!invariant)continue;
    const bindings=new Map();let bounded=true;
    if(pagedPhysicalManifest){
-    const frames=pagedPhysicalManifest.frames?.filter(f=>f.from<=w.to&&w.from<=f.to)??[];let expected=w.from;
+    const frames=pagedPhysicalManifest.frames?.filter(f=>f.from<=w.to&&w.from<=f.to)??[];let expected=w.from,lastBinding=null;
     for(const f of frames){
      if(f.from>expected||f.to<expected){bounded=false;break;}
      const water=pagedPhysicalManifest.palette?.[f.palette?.water],lake=pagedPhysicalManifest.palette?.[f.palette?.lake];
-     if(!water||!lake){bounded=false;break;}const pair=[bindingKey(water),bindingKey(lake)];bindings.set(JSON.stringify(pair),pair);
+     if(!water||!lake){bounded=false;break;}const pair=[bindingKey(water),bindingKey(lake)],signature=JSON.stringify(pair);bindings.set(signature,pair);
+     if(lastBinding!==null&&lastBinding!==signature&&f.from>w.from)events.add(f.from);lastBinding=signature;
      if(f.to>=w.to){expected=null;break;}expected=nextHistoricDay(f.to);
     }
     if(expected!==null||!bindings.size)bounded=false;
    }else if(w.from===w.to)bindings.set('singleton:'+w.from,null);
    else bounded=false;
    if(!bounded)continue;
+   const candidate=new Map(uses);
    for(const {role,id}of roleUses.values()){
-    if(role==='water'||role==='lake')for(const [signature,pair]of bindings){const key=pair?pair[role==='water'?0:1]:signature;uses.set(role+':'+id+':'+key,assets.get(id).decodedBytes);}
-    else uses.set(role+':'+id,assets.get(id).decodedBytes);
+    if(role==='water'||role==='lake')for(const [signature,pair]of bindings){const key=pair?pair[role==='water'?0:1]:signature;candidate.set(role+':'+id+':'+key,assets.get(id).decodedBytes);}
+    else candidate.set(role+':'+id,assets.get(id).decodedBytes);
    }
-   certBytes+=bindings.size*VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS*(64*16+16);pagedWindows.push({...w,bindings});
+   const cap=ROOT_TABLE_BYTES+[...candidate.values()].reduce((n,b)=>n+b,0),pages=Math.ceil(cap/pageBytes),cert=certBytes+Math.min(2,events.size)*certSize;
+   if(!Number.isSafeInteger(pages)||pages<=0||pages*pageRows>2048*2048||pages*pageBytes+cert>limit)continue;
+   uses=candidate;maxPages=pages;certBytes=cert;pagedWindows.push({...w,bindings});
   }
-  const pageRows=16384,pageBytes=pageRows*16,cap=ROOT_TABLE_BYTES+[...uses.values()].reduce((n,b)=>n+b,0),maxPages=Math.ceil(cap/pageBytes);
-  if(pagedWindows.length&&maxPages>0&&maxPages*pageRows<=2048*2048&&maxPages*pageBytes+certBytes<=Math.min(planBytes,pagedBudget))paged=createDirectPagedRoles({pageRows,maxPages});
+  if(pagedWindows.length&&maxPages>0)paged=createDirectPagedRoles({pageRows,maxPages});
  }
-  const cache=new Map(),stored=new Map(),flights=new Map(),plans=new Map(),usage=new Map();let closed=false,storedBytes=0;
+ const cache=new Map(),stored=new Map(),flights=new Map(),plans=new Map(),usage=new Map();let closed=false,storedBytes=0;
  for(const item of index.roots)for(const role of HISTORIC_ROLES)for(const [from,to,id]of item.roles[role]){const prior=usage.get(id);if(prior){if(from<prior.from)prior.from=from;if(to>prior.to)prior.to=to;}else usage.set(id,{from,to});}
  const shared=new Set([...usage].filter(([,r])=>r.from<=index.from&&r.to>=index.to).flatMap(([id])=>coarseByExact?[id,coarseByExact.get(id)]:[id]));
  function retainStored(id,bytes){
