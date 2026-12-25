@@ -163,7 +163,16 @@ export function createVectorWorldLoader({load,prepareBundles=null,cacheBytes=32*
   if(!closed&&bytesOf(result)<=planBytes){setLruEntry(plans,k,result);trimLruEntries(plans,null,planBytes,bytesOf);}
   return result;
  }
- return Object.freeze({prepare,clear(){closed=true;chunks.clear();flights.clear();plans.clear();},stats:()=>({chunks:chunks.size,plans:plans.size,bytes:[...chunks.values(),...plans.values()].reduce((n,v)=>n+bytesOf(v),0)})});
+ // Begin only the verified bundle transfers for a genuinely requested
+ // exact view. The normal prepare() owns decode, merge and source admission.
+ async function prefetch(index,c,{signal}={}){
+  if(closed||!prepareBundles||signal?.aborted||historicRoleCoarseFits(c)||[...plans.values()].some(p=>p.index===index&&p.covers(c)))return false;
+  const needed=vectorWorldNavigationChunks(index,c,{reserveBudget:Math.min(16*1024*1024,Math.floor(planBytes*.25))});
+  const assets=needed.filter(t=>t.lod==='exact'&&!chunks.has(t.asset.sha256)&&!flights.has(t.asset.sha256)).map(t=>t.asset);
+  if(assets.length)await prepareBundles(assets,signal);
+  return !closed&&!signal?.aborted;
+ }
+ return Object.freeze({prepare,prefetch,clear(){closed=true;chunks.clear();flights.clear();plans.clear();},stats:()=>({chunks:chunks.size,plans:plans.size,bytes:[...chunks.values(),...plans.values()].reduce((n,v)=>n+bytesOf(v),0)})});
 }
 
 // Historical programs use independent role content IDs, not one complete

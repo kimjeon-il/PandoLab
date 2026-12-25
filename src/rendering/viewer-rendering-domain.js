@@ -61,6 +61,7 @@ export function createViewerRenderingDomain(options) {
       // still in flight. Coalesce pointer input at its owner, and keep just
       // one retry wake; don't build labels, palettes or old poses behind it.
       if(renderer.canBeginNavigationFrame?.()===false){
+       renderer.prefetchNavigationIntent?.();
        stats.gpuBusyDeferrals=(stats.gpuBusyDeferrals??0)+1;consecutiveGpuBusy++;
        // A headless/fast compositor can otherwise issue several hundred
        // cross-process fence polls per second while nothing can be drawn.

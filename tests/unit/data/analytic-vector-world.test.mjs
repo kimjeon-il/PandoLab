@@ -548,3 +548,20 @@ test('historical date preparation prefetches only missing coarse transport witho
  await loader.prepare(day,loader.displayPlan(day,ctx).addresses,{coarse:true});await loader.prefetch(day,ctx);assert.deepEqual(prefetch,[[a]]);
  await loader.prefetch(to,ctx);assert.deepEqual(prefetch,[[a],[b]]);assert.deepEqual(loaded,[a]);loader.clear();
 });
+
+test('actual exact navigation intent starts only the existing bundle flight before source preparation and joins it after cancellation',async()=>{
+ const {createVectorWorldLoader,createVectorBundleLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const {mergeVectorWorldPacks,encodeVectorWorldChunk}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+ const raw=encodeVectorWorldChunk(mergeVectorWorldPacks([{address,roles:{territory:p,land:p}}]),[address],[[10,['A']]]);
+ const bundle={sha256:'bundle',compressedBytes:raw.byteLength,decodedBytes:raw.byteLength},asset={sha256:'exact',decodedBytes:raw.byteLength,compressedBytes:raw.byteLength,bundle,bundleOffset:0},coarseAsset={...asset,sha256:'coarse',bundle:{...bundle,sha256:'coarse-bundle'}};
+ const index={chunks:[{x:address.x,y:address.y,count:1,asset,coarseAsset,coarseTolerance:.025}],day,range:{from:day,to:day}};
+ const cAt=z=>({camera:createGlobeCamera({center:[1,0],zoom:z},{width:390,height:844}),viewportWidth:390,viewportHeight:844,width:1170,height:2532,dpr:3});
+ let downloads=0,decodes=0,release;const bundles=createVectorBundleLoader({cacheBytes:raw.byteLength*2,load:()=>{downloads++;return new Promise(resolve=>release=()=>resolve(Uint8Array.from(raw).buffer));}});
+ const loader=createVectorWorldLoader({prepareBundles:bundles.prepare,load:async a=>{decodes++;return bundles.read(a);}});
+ try{assert.equal(await loader.prefetch(index,cAt(2.347)),false);assert.equal(downloads,0);
+  const controller=new AbortController(),prefetch=loader.prefetch(index,cAt(3.428),{signal:controller.signal});await Promise.resolve();assert.equal(downloads,1);assert.equal(decodes,0,'bundle read begins without merging a future camera');
+  controller.abort();const admitted=loader.prepare(index,cAt(3.428));await Promise.resolve();assert.equal(downloads,1,'actual request joins exact in-flight bundle');release();
+  await assert.rejects(prefetch,{name:'AbortError'});const result=await admitted;assert(result.covers(cAt(3.428)));assert.equal(downloads,1);assert.equal(decodes,1);assert.strictEqual(await loader.prepare(index,cAt(3.428)),result);assert.equal(await loader.prefetch(index,cAt(3.428)),false);
+ }finally{loader.clear();bundles.clear();}
+});
