@@ -621,3 +621,20 @@ test('physical paint identity excludes only irrelevant hidden lakes, not dated g
  assert.notStrictEqual(r.frame(a.day,{zoom:5}).palette,r.frame(b.day,{zoom:5}).palette);
  assert.strictEqual(r.frame(a.day,{zoom:0}).palette,r.frame(c.day,{zoom:6,lakesVisible:false}).palette);
 });
+
+test('admitted paged exact kind-0 physical roles skip empty raw RPC roots and preserve exact missing subset',async()=>{
+ const {createHistoricUniformPhysicalCache,historicPhysicalDemand,validateHistoricPhysicalDemand}=await import('../../../src/rendering/analytic-historic-uniform-physical.js'),{sha256String}=await import('../../../src/rendering/globe-analytic-sha256.js'),hash=x=>sha256String(JSON.stringify(x));
+ const day='1924-12-31',sourceDigest='a'.repeat(64),archiveSha256='b'.repeat(64),geometry={},frame={from:day,to:day,geometry:{}},bands=Array.from({length:36},(_,i)=>({bounds:[-90+5*i,-85+5*i],chunks:[]}));
+ for(const [i,role]of ['land','water','lake'].entries()){const g={role,closedPlanarVerified:true,bands,identities:[[i+1,JSON.stringify([role,role])]]},key=hash(g);geometry[key]=g;frame.geometry[role]=key;}
+ const manifest={frames:[frame],geometry},physicalSha256=hash(manifest),cache=createHistoricUniformPhysicalCache({manifest,manifestSha256:physicalSha256,sourceDigest,archiveSha256,modernDay:day});
+ const roots=new Float32Array(4050*4);roots.fill(-1);roots.set([4050,4051,4052,4053]);const table=[[0,0,0,0],[0,1,0,0],[0,2,0,0],[0,3,0,0]],pagedRows={roots,usedRows:4054,rowAt:i=>table[i-4050]},world={pagedRows,rootCount:4050,rootCols:90,rootRows:45,physical:[{land:false,waters:[]},{land:true,waters:[]},{land:false,waters:['water']},{land:false,waters:['lake']}],sourceDigest,archiveSha256,physicalSha256,day};
+ assert.throws(()=>cache.remember({...world,physicalSha256:'c'.repeat(64)}),/mismatch/);cache.remember(world);
+ const a={depth:-4,x:0,y:0},b={depth:-4,x:1,y:0},c={depth:-4,x:2,y:0},reuse=cache.materialize(day,a);
+ assert.deepEqual(Object.keys(reuse),['land','water','lake']);assert.deepEqual(reuse.land.samples,[{kind:'face',face:1,faces:[1]}]);assert.deepEqual(reuse.water.samples,[{kind:'face',face:2,faces:[2]}]);assert.deepEqual(reuse.lake.samples,[{kind:'face',face:3,faces:[3]}]);
+ assert.deepEqual(cache.materialize(day,{...a,depth:-3}),{});assert.deepEqual(cache.materialize(day,b),{});
+ const demand=historicPhysicalDemand([a,b,c],[[],['water'],['land','lake']]);assert.deepEqual(demand.addresses,[b,c]);assert.deepEqual(demand.rolesByAddress,[['water'],['land','lake']]);
+ const result={day,sourceDigest,rows:[{address:b,roles:{water:reuse.water}},{address:c,roles:{land:reuse.land,lake:reuse.lake}}]};
+ assert.deepEqual(validateHistoricPhysicalDemand(demand,result,{day,sourceDigest,count:3}),[{},result.rows[0].roles,result.rows[1].roles]);
+ assert.throws(()=>validateHistoricPhysicalDemand(demand,{...result,rows:result.rows.slice(1)},{day,sourceDigest,count:3}),/mismatch/);
+ assert.deepEqual(validateHistoricPhysicalDemand(historicPhysicalDemand([a],[[]]),null,{day,sourceDigest,count:1}),[{}]);
+});

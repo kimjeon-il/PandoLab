@@ -41,18 +41,20 @@ export function createHistoricUniformPhysicalCache({manifest,manifestSha256,sour
   }));previousDay=day;return proof;
  }
  function remember(world){
-  if(world?.sourceDigest!==sourceDigest||world?.physicalSha256!==manifestSha256||world?.archiveSha256!==archiveSha256||world?.day!==modernDay||world?.rootCount!==ROOTS||world?.rootCols!==COLS||world?.rootRows!==ROWS||!(world.rows instanceof Float32Array)||!Array.isArray(world.physical))throw Error('Physical uniform history vector source mismatch');
-  if(seenWorlds.has(world))return;
+  const paged=world?.pagedRows,rootTable=paged?.roots??world?.rows;
+  if(world?.sourceDigest!==sourceDigest||world?.physicalSha256!==manifestSha256||world?.archiveSha256!==archiveSha256||world?.day!==modernDay||world?.rootCount!==ROOTS||world?.rootCols!==COLS||world?.rootRows!==ROWS||!(rootTable instanceof Float32Array)||rootTable.length<ROOTS*4||paged&&typeof paged.rowAt!=='function'||!Array.isArray(world.physical))throw Error('Physical uniform history vector source mismatch');
+  if(seenWorlds.has(rootTable))return;
+  const rowAt=paged?paged.rowAt:i=>world.rows.subarray(i*4,i*4+4),extent=paged?.usedRows??world.rows.length/4;
   for(let root=0;root<ROOTS;root++){
-   const r=root*4;if(world.rows[r]<ROOTS)continue;
+   const r=root*4;if(rootTable[r]<ROOTS)continue;
    for(let role=0;role<ROLES.length;role++){
-    const i=world.rows[r+role+1];if(!Number.isInteger(i)||i<ROOTS||i*4+3>=world.rows.length||world.rows[i*4]!==0)continue;
-    const slot=world.rows[i*4+1],v=world.physical[slot];if(!Number.isInteger(slot)||typeof v?.land!=='boolean'||!Array.isArray(v.waters)||v.waters.some(id=>typeof id!=='string'))continue;
+    const i=rootTable[r+role+1];if(!Number.isInteger(i)||i<ROOTS||i>=extent)continue;const node=rowAt(i);if(node[0]!==0)continue;
+    const slot=node[1],v=world.physical[slot];if(!Number.isInteger(slot)||typeof v?.land!=='boolean'||!Array.isArray(v.waters)||v.waters.some(id=>typeof id!=='string'))continue;
     if(role===0?v.waters.length>0:v.land)continue;
     cached.set(root*3+role,{land:v.land,waters:[...v.waters]});
    }
   }
-  seenWorlds.add(world);
+  seenWorlds.add(rootTable);
  }
  function materialize(day,address){
   if(address.depth!==-4||!Number.isInteger(address.x)||!Number.isInteger(address.y)||address.x<0||address.x>=COLS||address.y<0||address.y>=ROWS)return {};
@@ -72,4 +74,19 @@ export function createHistoricUniformPhysicalCache({manifest,manifestSha256,sour
   return result;
  }
  return Object.freeze({remember,materialize,stats:()=>({residentUniformRoles:cached.size}),clear(){cached.clear();seenWorlds=new WeakSet();}});
+}
+
+// A physical RPC contains only actually missing roles. All-reused roots
+// require no source call merely to return three empty role dictionaries.
+export function historicPhysicalDemand(addresses,rolesByAddress){
+ if(addresses.length!==rolesByAddress.length)throw Error('Physical demand coverage mismatch');
+ const indices=[],wanted=[],roles=[];for(const [i,a]of addresses.entries())if(rolesByAddress[i].length){indices.push(i);wanted.push(a);roles.push(rolesByAddress[i]);}
+ return {indices,addresses:wanted,rolesByAddress:roles};
+}
+export function validateHistoricPhysicalDemand(demand,result,{day,sourceDigest,count}){
+ const out=Array.from({length:count},()=>({}));
+ if(!demand.addresses.length){if(result!==null)throw Error('Unexpected physical result');return out;}
+ if(result?.day!==day||result.sourceDigest!==sourceDigest||result.rows?.length!==demand.addresses.length)throw Error('Historical physical source mismatch');
+ for(const [i,a]of demand.addresses.entries()){const row=result.rows[i],roles=row?.roles,needed=demand.rolesByAddress[i];if(!same(a,row?.address)||!roles||Object.keys(roles).length!==needed.length||needed.some(role=>!Object.hasOwn(roles,role)))throw Error('Historical vector physical role coverage mismatch');out[demand.indices[i]]=roles;}
+ return out;
 }
