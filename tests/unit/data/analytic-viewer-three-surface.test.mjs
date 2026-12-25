@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createAnalyticViewerThreeSurface} from '../../../src/rendering/analytic-viewer-three-surface.js';
 import {createGlobeCamera} from '../../../src/rendering/globe-camera.js';
 function fixture({fence=false}={}){
- const log=[],state={target:null,display:null,fail:false,failCopy:false,disposed:0,fenceReady:false,fences:0,deletedFences:0,waits:0,getErrors:0};let nextId=0;
+ const log=[],state={target:null,display:null,fail:false,failCopy:false,disposed:0,fenceReady:false,fences:0,deletedFences:0,waits:0,getErrors:0,errorCode:0};let nextId=0;
  class Scene{constructor(){this.rows=[]}add(v){this.rows.push(v)}remove(v){this.rows=this.rows.filter(x=>x!==v)}}
  class BufferGeometry{setAttribute(){}dispose(){}}class BufferAttribute{}class ShaderMaterial{constructor(v){Object.assign(this,v)}dispose(){}}
  class Mesh{constructor(g,m){this.geometry=g;this.material=m}}
@@ -10,7 +10,7 @@ function fixture({fence=false}={}){
  class DataTexture{constructor(data,width,height){this.image={data,width,height}}dispose(){}}
  class Target{constructor(width,height){this.id=++nextId;this.width=width;this.height=height;this.texture={id:this.id}}dispose(){state.disposed++}}
  const THREE={Scene,BufferGeometry,BufferAttribute,ShaderMaterial,Mesh,Vector2,PerspectiveCamera:Camera,DataTexture,WebGLRenderTarget:Target,RGBAFormat:1,UnsignedByteType:2,HalfFloatType:3,NearestFilter:4,SRGBColorSpace:'srgb',LinearSRGBColorSpace:'linear'};
- const gl={NO_ERROR:0,getError:()=>{state.getErrors++;return 0},isContextLost:()=>false};if(fence)Object.assign(gl,{SYNC_GPU_COMMANDS_COMPLETE:1,ALREADY_SIGNALED:2,CONDITION_SATISFIED:3,TIMEOUT_EXPIRED:4,WAIT_FAILED:5,fenceSync(){state.fences++;return{serial:state.fences}},flush(){},clientWaitSync(){state.waits++;return state.fenceReady?2:4},deleteSync(){state.deletedFences++}});
+ const gl={NO_ERROR:0,getError:()=>{state.getErrors++;return state.errorCode},isContextLost:()=>false};if(fence)Object.assign(gl,{SYNC_GPU_COMMANDS_COMPLETE:1,ALREADY_SIGNALED:2,CONDITION_SATISFIED:3,TIMEOUT_EXPIRED:4,WAIT_FAILED:5,fenceSync(){state.fences++;return{serial:state.fences}},flush(){},clientWaitSync(){state.waits++;return state.fenceReady?2:4},deleteSync(){state.deletedFences++}});
  const renderer={capabilities:{maxTextureSize:4096},extensions:{has:()=>true},debug:{},setClearColor(){},getContext:()=>gl,setRenderTarget(t){state.target=t;log.push(['target',t?.id??null])},getRenderTarget:()=>state.target,
  setDrawingBufferSize(w,h,dpr){state.display=null;log.push(['resize',w,h,dpr])},render(scene){if(state.target){if(state.fail){state.fail=false;throw Error('stage failure')}state.target.texture.data=scene.rows[0].material.uniforms.rasterTexture.value.image.data.slice();log.push(['stage',state.target.id]);}else{if(state.failCopy){state.failCopy=false;throw Error('copy failure')}state.display=scene.rows[0].material.uniforms.image.value.data.slice();log.push(['display']);}},dispose(){}};
  const labels={setPalette(){},update:()=>true,hitSnapshot:()=>p=>p[0]===1?'label':null,flushUploads(){},restoreTextures(){},dispose(){}};
@@ -34,3 +34,22 @@ test('bounded first raster also bounds the actual GPU render target on high-DPR 
 test('GPU completion fence prevents preparing a second pending frame and releases without blocking',()=>{const {surface,state}=fixture({fence:true});assert(surface.canBeginFrame());surface.submit(frame(3,2,7));assert.equal(state.fences,1);assert.equal(surface.canBeginFrame(),false);assert.equal(surface.canBeginFrame(),false);assert.equal(state.deletedFences,0);state.fenceReady=true;assert(surface.canBeginFrame());assert.equal(state.deletedFences,1);surface.submit(frame(3,2,9));surface.restore();assert.equal(state.deletedFences,2);surface.dispose();});
 
 test('same-frame label preparation is not repeated during GPU submission',()=>{const {surface}=fixture(),f=frame(3,2,7);surface.prepareLabels(f.context,{poseKey:'same'});surface.submit(f);assert.equal(surface.stats().gpuCadence.labelPreparations,1);assert.equal(surface.stats().gpuCadence.duplicateLabelPreparationsAvoided,1);surface.dispose();});
+
+test('steady fenced motion defers driver error round trips until actual GPU completion, without losing error reporting',()=>{
+ const {surface,state}=fixture({fence:true});surface.submit(frame(3,2,7));state.fenceReady=true;assert(surface.canBeginFrame());
+ const count=state.getErrors,f=frame(3,2,9);f.context.moving=true;state.fenceReady=false;
+ surface.submit(f);assert.equal(state.getErrors,count,'do not synchronously query after every pass while dragging');
+ assert.equal(surface.canBeginFrame(),false);assert.equal(state.getErrors,count);
+ state.errorCode=1282;state.fenceReady=true;assert.throws(()=>surface.canBeginFrame(),/Analytic GPU error 1282/);assert.equal(state.getErrors,count+1);surface.dispose();
+});
+
+test('completed camera only advances after the frame fence signals',()=>{
+ const {surface,state,canvas}=fixture({fence:true});const a=frame(3,2,7);surface.submit(a);
+ assert.equal(canvas.__pandoCompletedCamera,null);
+ assert.equal(surface.canBeginFrame(),false);assert.equal(canvas.__pandoCompletedCamera,null);
+ state.fenceReady=true;assert(surface.canBeginFrame());assert.equal(canvas.__pandoCompletedCamera,a.context.camera.view);
+ const b=frame(3,2,9);b.context.camera=createGlobeCamera({center:[2,0],zoom:8},{width:3,height:2});
+ state.fenceReady=false;surface.submit(b);assert.equal(canvas.__pandoCompletedCamera,a.context.camera.view);
+ state.fenceReady=true;assert(surface.canBeginFrame());assert.equal(canvas.__pandoCompletedCamera,b.context.camera.view);
+ surface.restore();assert.equal(canvas.__pandoCompletedCamera,null);surface.dispose();
+});

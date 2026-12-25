@@ -2089,36 +2089,63 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   expect(full.atlas).toBe(true);expect(full.accepted.width*full.accepted.height).toBeLessThanOrEqual(3*1024*1024);expect(chunks()).toEqual([]);expect(errors).toEqual([]);
   console.log('[analytic-mobile] refined',Math.round(performance.now()-started),JSON.stringify({accepted:full.accepted}));
   await testInfo.attach('mobile-refined',{body:await page.screenshot(),contentType:'image/png'});
+  // Actual touch events, not setViewState jumps: cross the old fixed 2.5 cutoff.
+  const viewCanvas=page.locator('#map canvas:not([data-globe-preserved-frame])'),box=await viewCanvas.boundingBox();const x=box.x+box.width/2,y=box.y+box.height/2;const points=span=>[{id:0,x:x-span,y},{id:1,x:x+span,y}];
+  // Keep the finger down and require multiple completed, changed poses
+  // before release, not just a correct camera after a frozen gesture.
+  await page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.requestRepaint('mobile-gesture-initial-fence'));
+  await expect.poll(()=>page.evaluate(()=>!!document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoCompletedCamera),{timeout:15000}).toBe(true);
+  const gestureCamera=()=>page.evaluate(()=>document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoCompletedCamera);
+  const beginGestureTrace=()=>page.evaluate(()=>{
+   const canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])');
+   const trace={active:true,events:0,first:0,last:0,released:0,frames:[],baseline:JSON.stringify(canvas.__pandoCompletedCamera),lastPose:JSON.stringify(canvas.__pandoCompletedCamera)};
+   window.__pandoGestureTrace=trace;
+   const pointer=e=>{if(e.pointerType!=='touch')return;const t=performance.now();if(e.type==='pointermove'){trace.events++;trace.first||=t;trace.last=t;}else if(e.type==='pointerup'||e.type==='pointercancel'){trace.released||=t;}};
+   for(const type of ['pointermove','pointerup','pointercancel'])canvas.addEventListener(type,pointer);
+   trace.stop=()=>{trace.active=false;for(const type of ['pointermove','pointerup','pointercancel'])canvas.removeEventListener(type,pointer);};
+   const tick=()=>{if(!trace.active)return;const pose=canvas.__pandoCompletedCamera,key=JSON.stringify(pose);if(trace.first&&pose&&key!==trace.lastPose){trace.frames.push({pose,t:performance.now()});trace.lastPose=key;}requestAnimationFrame(tick);};requestAnimationFrame(tick);
+  });
+  const gestureTrace=()=>page.evaluate(()=>{const t=window.__pandoGestureTrace;return{events:t.events,first:t.first,last:t.last,released:t.released,frames:t.frames,firstResponseMs:t.frames.length?t.frames[0].t-t.first:null,longestGapMs:t.frames.length>1?Math.max(...t.frames.slice(1).map((f,i)=>f.t-t.frames[i].t)):null}});
+  const stopGestureTrace=()=>page.evaluate(()=>window.__pandoGestureTrace.stop());
+  // Verify the actual pointer route, not only the scripted camera API.
+  const beforeDrag=await page.evaluate(()=>({camera:window.__PANDOLAB_MAP_HOST__.getViewState().camera,gpu:window.__PANDOLAB_VIEWER__.rendererStats().surface.gpuAtlas,input:window.__PANDOLAB_VIEWER__.rendererStats().input}));
+  const preDragPixels=await viewCanvas.screenshot();await beginGestureTrace();const initialCompleted=await gestureCamera();
+  const dragStarted=performance.now();await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{id:0,x,y}]});
+  for(const delta of [10,20,30]){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{id:0,x:x+delta,y:y+delta/3}]});await page.waitForTimeout(60);}
+  await expect.poll(async()=>JSON.stringify(await gestureCamera()),{timeout:3000,message:'A changed GPU-completed drag pose must appear while the finger remains down'}).not.toEqual(JSON.stringify(initialCompleted));
+  const midDrag=await gestureCamera(),midDragPixels=await viewCanvas.screenshot();expect(midDragPixels.equals(preDragPixels)).toBe(false);await testInfo.attach('mobile-held-drag',{body:midDragPixels,contentType:'image/png'});
+  for(const delta of [40,50,60]){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{id:0,x:x+delta,y:y+delta/3}]});await page.waitForTimeout(60);}
+  await expect.poll(async()=>JSON.stringify(await gestureCamera()),{timeout:3000,message:'A second GPU-completed drag response must appear before touchend'}).not.toEqual(JSON.stringify(midDrag));
+  await expect.poll(async()=>(await gestureTrace()).frames.length,{timeout:1000}).toBeGreaterThanOrEqual(2);const heldDrag=await gestureTrace();expect(heldDrag.released).toBe(0);expect(heldDrag.frames.length).toBeGreaterThanOrEqual(2);expect(heldDrag.firstResponseMs).toBeLessThan(3000);console.log('[analytic-mobile-held-drag]',JSON.stringify(heldDrag));
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await stopGestureTrace();
+  let drag;
+  await expect.poll(async()=>{drag=await page.evaluate(()=>{const s=window.__PANDOLAB_VIEWER__.rendererStats(),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])');return{camera:canvas.__pandoDrawCamera,target:window.__PANDOLAB_MAP_HOST__.getViewState().camera,moving:s.moving,input:s.input,gpu:s.surface.gpuAtlas,cadence:s.surface.gpuCadence,events:{events:window.__pandoGestureTrace.events,first:window.__pandoGestureTrace.first,last:window.__pandoGestureTrace.last}}});return !drag.moving&&!drag.input?.pending&&drag.camera?.center[0]!==beforeDrag.camera.center[0]&&JSON.stringify(drag.camera)===JSON.stringify(drag.target);},{timeout:15000,message:'Actual touch drag must settle latest requested camera'}).toBe(true);
+  await page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.requestRepaint('verified-gesture-completion'));
+  let dragFinished;
+  await expect.poll(async()=>{dragFinished=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().surface.gpuCadence);return !dragFinished.pending;},{timeout:12000,message:'Final touch-drag frame must actually finish on the GPU'}).toBe(true);
+  console.log('[analytic-mobile-real-drag]',JSON.stringify({...drag,dragFinished,dispatchAndSettleMs:Math.round(performance.now()-dragStarted)}));
+  expect(drag.events.events).toBeGreaterThan(0);expect(drag.gpu.vectorUploads).toBe(beforeDrag.gpu.vectorUploads);expect(drag.gpu.paletteUploads).toBe(beforeDrag.gpu.paletteUploads);expect(dragFinished.submitted-dragFinished.completed).toBe(0);
+  await beginGestureTrace();const pinchStarted=performance.now(),beforePinch=await gestureCamera();
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:points(24)});
+  for(const span of [32,42,52]){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(span)});await page.waitForTimeout(60);}
+  await expect.poll(async()=>(await gestureCamera())?.zoom??0,{timeout:3000,message:'Pinch zoom changes visibly while fingers are down'}).toBeGreaterThan(beforePinch.zoom);
+  const midPinch=await gestureCamera();
+  for(const span of [64,78,94,110]){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(span)});await page.waitForTimeout(60);}
+  await expect.poll(async()=>(await gestureCamera())?.zoom??0,{timeout:5000,message:'Pinch crosses old zoom limit in a GPU-completed frame before release'}).toBeGreaterThan(Math.max(2.5,midPinch.zoom));
+  await expect.poll(async()=>(await gestureTrace()).frames.length,{timeout:1000}).toBeGreaterThanOrEqual(2);const heldPinch=await gestureTrace();expect(heldPinch.frames.length).toBeGreaterThanOrEqual(2);expect(heldPinch.released).toBe(0);expect(heldPinch.firstResponseMs).toBeLessThan(3000);
+  await testInfo.attach('real-mobile-held-pinch',{body:await page.screenshot(),contentType:'image/png'});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await stopGestureTrace();
+  const pinch=await page.evaluate(()=>{const s=window.__PANDOLAB_VIEWER__.rendererStats(),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])');return{zoom:canvas.__pandoCompletedCamera?.zoom??0,requested:window.__PANDOLAB_MAP_HOST__.getViewState().camera.zoom,input:s.input,cadence:s.surface.gpuCadence};});
+  console.log('[analytic-mobile-pinch]',JSON.stringify({...pinch,heldPinch,dispatchAndReadMs:Math.round(performance.now()-pinchStarted)}));expect(pinch.zoom).toBeGreaterThan(2.5);
+  await testInfo.attach('real-mobile-pinch-past-old-limit',{body:await page.screenshot(),contentType:'image/png'});expect(errors).toEqual([]);
+  await page.evaluate(view=>window.__PANDOLAB_MAP_HOST__.setViewState({projection:'globe',view}),beforeDrag.camera);
+  await expect.poll(async()=>JSON.stringify(await gestureCamera()),{timeout:15000}).toEqual(JSON.stringify(beforeDrag.camera));
   // Real moving world poses on the same resident atlas must not regenerate
   // screen-wide source samples, create worker requests, or upload new textures.
   await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().surface.gpuAtlas?.vectorUploads??0),{timeout:90000}).toBeGreaterThan(0);
   expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().surface.gpuAtlas.bordersEnabled)).toBe(true);
   const movement=await page.evaluate(async()=>{const host=window.__PANDOLAB_MAP_HOST__,viewer=window.__PANDOLAB_VIEWER__,before=viewer.rendererStats().surface.gpuAtlas,base=host.getViewState().camera,rows=[];for(let i=1;i<=8;i++){const center=[base.center[0]+i*2,base.center[1]],t=performance.now();host.setViewState({projection:'globe',view:{...base,center}});for(;;){await new Promise(requestAnimationFrame);const actual=document.querySelector('#map canvas:not([data-globe-preserved-frame])').__pandoDrawCamera;if(actual?.center[0]===center[0])break;if(performance.now()-t>3000){const stats=viewer.rendererStats();throw Error('world atlas drag publication timeout '+JSON.stringify({step:i,center,actual,previousRows:rows,lastReason:stats.lastReason,performance:stats.performance,gpuAtlas:stats.surface?.gpuAtlas,cadence:stats.surface?.gpuCadence,input:stats.input,elapsed:performance.now()-t}));}}rows.push(performance.now()-t);}return{rows,before,after:viewer.rendererStats().surface.gpuAtlas,cadence:viewer.rendererStats().surface.gpuCadence};});
   console.log('[analytic-mobile-motion]',JSON.stringify(movement));expect(movement.after.indexUploads).toBe(0);expect(movement.after.vectorUploads).toBe(movement.before.vectorUploads);expect(movement.after.paletteUploads).toBe(movement.before.paletteUploads);expect(movement.cadence.submitted-movement.cadence.completed).toBeLessThanOrEqual(1);expect(movement.cadence.completed).toBeGreaterThan(0);expect(chunks()).toEqual([]);expect(errors).toEqual([]);
-  // Actual touch events, not setViewState jumps: cross the old fixed 2.5 cutoff.
-  const viewCanvas=page.locator('#map canvas:not([data-globe-preserved-frame])'),box=await viewCanvas.boundingBox();const x=box.x+box.width/2,y=box.y+box.height/2;const points=span=>[{id:0,x:x-span,y},{id:1,x:x+span,y}];
-  // Verify the actual pointer route, not only the scripted camera API.
-  const beforeDrag=await page.evaluate(()=>({camera:window.__PANDOLAB_MAP_HOST__.getViewState().camera,gpu:window.__PANDOLAB_VIEWER__.rendererStats().surface.gpuAtlas,input:window.__PANDOLAB_VIEWER__.rendererStats().input}));
-  await page.evaluate(()=>{const canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])');window.__pandoGestureReceipt={events:0,first:0,last:0};canvas.addEventListener('pointermove',e=>{if(e.pointerType==='touch'){const r=window.__pandoGestureReceipt;r.events++;r.first||=performance.now();r.last=performance.now();}});});
-  const dragStarted=performance.now();await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{id:0,x,y}]});
-  for(const delta of [10,20,30,40,50,60])await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{id:0,x:x+delta,y:y+delta/3}]});
-  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-  let drag;
-  await expect.poll(async()=>{drag=await page.evaluate(()=>{const s=window.__PANDOLAB_VIEWER__.rendererStats(),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])');return{camera:canvas.__pandoDrawCamera,target:window.__PANDOLAB_MAP_HOST__.getViewState().camera,moving:s.moving,input:s.input,gpu:s.surface.gpuAtlas,cadence:s.surface.gpuCadence,events:window.__pandoGestureReceipt}});return !drag.moving&&!drag.input?.pending&&drag.camera?.center[0]!==beforeDrag.camera.center[0]&&JSON.stringify(drag.camera)===JSON.stringify(drag.target);},{timeout:15000,message:'Actual touch drag must settle latest requested camera'}).toBe(true);
-  await page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.requestRepaint('verified-gesture-completion'));
-  let dragFinished;
-  await expect.poll(async()=>{dragFinished=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().surface.gpuCadence);return !dragFinished.pending;},{timeout:12000,message:'Final touch-drag frame must actually finish on the GPU'}).toBe(true);
-  console.log('[analytic-mobile-real-drag]',JSON.stringify({...drag,dragFinished,dispatchAndSettleMs:Math.round(performance.now()-dragStarted)}));
-  expect(drag.events.events).toBeGreaterThan(0);expect(drag.gpu.vectorUploads).toBe(beforeDrag.gpu.vectorUploads);expect(drag.gpu.paletteUploads).toBe(beforeDrag.gpu.paletteUploads);expect(dragFinished.submitted-dragFinished.completed).toBe(0);
-  const pinchStarted=performance.now();
-  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:points(24)});
-  for(const span of [32,42,52,64,78,94,110]){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(span)});await page.waitForTimeout(60);}
-  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-  // Time the rendered result inside the browser, not the throttled CDP/
-  // Playwright transport (which can deliver an already-valid result late).
-  const pinch=await page.evaluate(async()=>{const start=performance.now(),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])');let zoom=canvas.__pandoDrawCamera?.zoom??0;while(zoom<=2.5&&performance.now()-start<5000){await new Promise(requestAnimationFrame);zoom=canvas.__pandoDrawCamera?.zoom??0;}const s=window.__PANDOLAB_VIEWER__.rendererStats();return{zoom,elapsed:performance.now()-start,requested:window.__PANDOLAB_MAP_HOST__.getViewState().camera.zoom,input:s.input,cadence:s.surface.gpuCadence};});
-  console.log('[analytic-mobile-pinch]',JSON.stringify({...pinch,dispatchAndReadMs:Math.round(performance.now()-pinchStarted)}));expect(pinch.zoom).toBeGreaterThan(2.5);expect(pinch.elapsed).toBeLessThan(5000);
-  await testInfo.attach('real-mobile-pinch-past-old-limit',{body:await page.screenshot(),contentType:'image/png'});expect(errors).toEqual([]);
   // Return to a prior geographic plan under the explicit cache budget.
   // A different hemisphere must not discard already verified source packs.
   const gpuStats=()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().surface.gpuAtlas);
