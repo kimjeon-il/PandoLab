@@ -2037,7 +2037,10 @@ test('Analytic staged world startup and date navigation',async({page},testInfo)=
  expect(Number.isFinite(hit.x)&&Number.isFinite(hit.y)).toBe(true);await page.mouse.click(hit.x,hit.y);
  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(x=>x.id)),{timeout:20000}).toContain('DEU');
  console.log('[analytic-stage] real-world-pick',Math.round(performance.now()-started),'DEU');
- if(await review.isVisible()){await page.locator('#reviewCloseBtn').click({timeout:5000});await expect(review).toBeHidden();}
+ // The debug selection opens its lazy history panel asynchronously. A
+ // snapshot of isVisible() can be false before the import opens it.
+ await expect(review).toBeVisible({timeout:20000});
+ await page.locator('#reviewCloseBtn').click({timeout:5000});await expect(review).toBeHidden();
  await page.locator('#timelineDateButton').click({timeout:5000});await page.locator('#timelineViewUnit').selectOption('month',{timeout:5000});await page.locator('#timelineYearInput').fill('1914',{timeout:5000});await page.locator('#timelineMonthInput').selectOption('7',{timeout:5000});await page.locator('#timelineGoBtn').click({timeout:5000});
  console.log('[analytic-stage] real-world-date-submitted',Math.round(performance.now()-started),'1914-07');
  await measure('real-world-historical',zoom.rev,'1914-07',9);
