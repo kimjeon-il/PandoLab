@@ -163,6 +163,19 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize
  const meta=g.ownerMeta;if(meta&&meta!==p.lastMeta&&(!p.lastMeta||meta.meta.length!==p.lastMeta.meta.length||meta.meta.some((x,i)=>x!==p.lastMeta.meta[i])||meta.roles.some((x,i)=>x!==p.lastMeta.roles[i]))){const count=meta.meta.length/4,w=Math.min(maxTextureSize,count),h=Math.ceil(count/w),buf=new Uint8Array(w*h*4),rb=new Uint8Array(w*h*4);buf.set(meta.meta);rb.set(meta.roles);p.metaTex?.dispose();p.rolesTex?.dispose();p.metaTex=texture(buf,w,h,THREE.NoColorSpace);p.rolesTex=texture(rb,w,h,THREE.NoColorSpace);uniforms.ownerMeta.value=p.metaTex;uniforms.ownerRoles.value=p.rolesTex;uniforms.ownerSize.value.set(w,h);p.lastMeta=meta;ownerUploads++;paintChanged=true;}else if(meta)p.lastMeta=meta;
  if(p.metaTex){uniforms.ownerMeta.value=p.metaTex;uniforms.ownerRoles.value=p.rolesTex;uniforms.ownerSize.value.set(p.metaTex.image.width,p.metaTex.image.height);}
  const style=c.style;
+ // Physical sources remain resident and unmodified. At ordinary world
+ // zoom no builtin lake is visible; do not query its vector program on
+ // every fragment. Re-enable immediately when the original visibility
+ // policy changes, with no geometry re-upload or new fetch.
+ if(vector){
+  if(p.lastLayerStyle!==style){
+   let layers=2;
+   if(!(style.water instanceof Map))layers=4;
+   else for(const item of style.water.values())if(item?.visible){if(item.builtin){if(style.lakes!==false){layers=4;break;}}else layers=Math.max(layers,3);}
+   p.vectorLayers=layers;p.lastLayerStyle=style;
+  }
+  uniforms.vectorLayers.value=p.vectorLayers;
+ }
  // Distinct physical sample slots can contain the same visible lake. Map
  // their top visible water ID, not raw slot/colour, to avoid internal seams.
  if(vector&&(a.physical!==p.lastPhysicalAtlas||palette!==p.lastPhysicalPalette)){

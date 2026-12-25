@@ -116,7 +116,8 @@ vec4 geographicRoot(vec2 css){
  return vec4(floor(root),fract(root));
 }
 vec4 vectorSample(vec4 p,int layers,out vec4 margins){
- margins=vec4(0.0);if(p.x<0.0)return vec4(-1.0);
+ // Invisible trailing physical programs have no fill or stroke transitions.
+ margins=vec4(1e6);if(p.x<0.0)return vec4(-1.0);
  vec4 r=rootRow(int(p.y)*90+int(p.x));if(r.x==-1.0)return vec4(-1.0);
  vec4 ids=vec4(0.0);int k=0;while(k<layers){
   vec2 q=queryProgramMargin(int(r[k]),p.zw);ids[k]=q.x;margins[k]=q.y;k++;
