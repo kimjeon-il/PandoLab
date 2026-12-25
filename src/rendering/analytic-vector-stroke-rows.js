@@ -4,8 +4,8 @@
 // the paint state decides visibility, so no era or camera can change geometry.
 // This does not tessellate territory interiors or modify source rows.
 export function visitVectorStrokeChunks(world,visit){
- const {rows,rootCols:cols,rootRows:height,rootCount}=world;
- if(!(rows instanceof Float32Array)||!Number.isSafeInteger(rootCount)||rootCount!==cols*height||rows.length%4)throw Error('Invalid vector stroke source');
+ const {rows,pagedRows:paged,rootCols:cols,rootRows:height,rootCount}=world,shift=paged?Math.log2(paged.pageRows):0,mask=paged?paged.pageRows-1:0,scalar=paged?i=>{if(i<rootCount*4)return paged.roots[i];const r=i>>>2,page=paged.pages[r>>>shift];if(!page)throw Error('Missing active vector stroke page');return page[(r&mask)*4+(i&3)];}:i=>rows[i],rowCount=paged?.usedRows??rows?.length/4;
+ if((!(rows instanceof Float32Array)&&!paged)||!Number.isSafeInteger(rootCount)||rootCount!==cols*height||(!paged&&rows.length%4))throw Error('Invalid vector stroke source');
  const counts=[0,0,0,0];let segments=[];
  function flush(root){if(segments.length){visit(root,new Float64Array(segments));segments=[];}}
  function emit(x0,y0,x1,y1,a,b,role,seam=0){
@@ -28,12 +28,12 @@ export function visitVectorStrokeChunks(world,visit){
  }
  function merge(a,b){const list=[];for(const [lo,hi,slot] of a)add(list,lo,hi,slot);for(const [lo,hi,slot] of b)add(list,lo,hi,slot);return list;}
  function node(pointer,x,y,size,role,depth=0){
-  if(depth>24||!Number.isInteger(pointer)||pointer>=rows.length/4)throw Error('Invalid vector stroke program');
-  const i=pointer*4,kind=pointer<0?0:rows[i],a=pointer<0?0:rows[i+1],b=pointer<0?0:rows[i+2];
+  if(depth>24||!Number.isInteger(pointer)||pointer>=rowCount)throw Error('Invalid vector stroke program');
+  const i=pointer*4,kind=pointer<0?0:scalar(i),a=pointer<0?0:scalar(i+1),b=pointer<0?0:scalar(i+2);
   const X=v=>x+size*v,Y=v=>y+size*v;
   if(kind===0)return {left:[[y,y+size,a]],right:[[y,y+size,a]],bottom:[[x,x+size,a]],top:[[x,x+size,a]]};
   if(kind===1){
-   const h=size*.5,z=Array.from({length:4},(_,q)=>node(rows[4*a+q],x+q%2*h,y+Math.floor(q/2)*h,h,role,depth+1));
+   const h=size*.5,z=Array.from({length:4},(_,q)=>node(scalar(4*a+q),x+q%2*h,y+Math.floor(q/2)*h,h,role,depth+1));
    connect(z[0].right,z[1].left,(lo,hi)=>[x+h,lo,x+h,hi],role);
    connect(z[2].right,z[3].left,(lo,hi)=>[x+h,lo,x+h,hi],role);
    connect(z[0].top,z[2].bottom,(lo,hi)=>[lo,y+h,hi,y+h],role);
@@ -43,17 +43,17 @@ export function visitVectorStrokeChunks(world,visit){
   if(kind!==2)throw Error('Unknown vector stroke node');
   const left=[],right=[];let bottom=null,top=null;
   for(let s=a;s<a+b;s++){
-   const j=s*4,lo=rows[j],hi=rows[j+1],first=rows[j+2],end=first+rows[j+3];
+   const j=s*4,lo=scalar(j),hi=scalar(j+1),first=scalar(j+2),end=first+scalar(j+3);
    if(!(hi>lo))continue;
    const low=[],high=[];let p0=0,p1=0;
    for(let r=first;r<end;r++){
-    const n=r*4,x0=rows[n],x1=rows[n+1],slot=rows[n+2];
+    const n=r*4,x0=scalar(n),x1=scalar(n+1),slot=scalar(n+2);
     add(low,X(p0),X(x0),slot);add(high,X(p1),X(x1),slot);
-    if(r+1<end)emit(X(x0),Y(lo),X(x1),Y(hi),slot,rows[n+6],role);
+    if(r+1<end)emit(X(x0),Y(lo),X(x1),Y(hi),slot,scalar(n+6),role);
     p0=x0;p1=x1;
    }
    if(top)connect(top,low,(l,h)=>[l,Y(lo),h,Y(lo)],role);else bottom=low;
-   top=high;add(left,Y(lo),Y(hi),rows[first*4+2]);add(right,Y(lo),Y(hi),rows[(end-1)*4+2]);
+   top=high;add(left,Y(lo),Y(hi),scalar(first*4+2));add(right,Y(lo),Y(hi),scalar((end-1)*4+2));
   }
   if(!bottom||!top)throw Error('Empty vector stroke slab');
   return {left,right,bottom,top};
@@ -65,10 +65,10 @@ export function visitVectorStrokeChunks(world,visit){
  for(let y=0;y<height;y++){
   const nextTop=Array(cols).fill(null);let previousRight=null,firstLeft=null;
   for(let x=0;x<cols;x++){
-   const id=y*cols+x,i=id*4;if(rows[i]<0){previousRight=null;continue;}
+   const id=y*cols+x,i=id*4;if(scalar(i)<0){previousRight=null;continue;}
    const top=[],right=[],left=[];
    for(let role=0;role<4;role++){
-    const a=node(rows[i+role],x,y,1,role);
+    const a=node(scalar(i+role),x,y,1,role);
     if(previousRight)connect(previousRight[role],a.left,(lo,hi)=>[x,lo,x,hi],role);
     if(previousTop[x])connect(previousTop[x][role],a.bottom,(lo,hi)=>[lo,y,hi,y],role);
     top.push(a.top);right.push(a.right);left.push(a.left);

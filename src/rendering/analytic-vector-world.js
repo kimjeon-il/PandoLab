@@ -151,7 +151,7 @@ export function mergeVectorRolePrograms(entries,{physicalNames={}}={}){
 export function queryVectorWorld(world,lon,lat){
  if(!Number.isFinite(lon)||!Number.isFinite(lat)||lon< -180||lon>=180||lat< -90||lat>=90)return null;
  const xf=(lon+180)/4,yf=(lat+90)/4,x=Math.floor(xf),y=Math.floor(yf);
- const row=i=>world.rows.subarray(i*4,i*4+4),root=row(y*VECTOR_ROOT_COLS+x);
+ const paged=world.pagedRows,row=paged?paged.rowAt:i=>world.rows.subarray(i*4,i*4+4),root=paged?paged.roots.subarray((y*VECTOR_ROOT_COLS+x)*4,(y*VECTOR_ROOT_COLS+x+1)*4):row(y*VECTOR_ROOT_COLS+x);
  if(root[0]<0)return null;
  function query(index,u,v){
   if(index<0)return 0;

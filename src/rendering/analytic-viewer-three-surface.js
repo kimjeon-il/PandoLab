@@ -123,13 +123,13 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  // actual frame fence completes, before the next navigation frame begins.
  // New resources, resize, first frame, and unfenced draws retain
  // immediate error checks and rollback.
- const resourceRows=next.gpuAtlas?.atlas?.rows,resourcePalette=next.gpuAtlas?.palette,resourceOwners=next.gpuAtlas?.ownerMeta;
+ const resourceRows=next.gpuAtlas?.atlas?.pagedRows??next.gpuAtlas?.atlas?.rows,resourcePalette=next.gpuAtlas?.palette,resourceOwners=next.gpuAtlas?.ownerMeta;
  const deferValidation=!!(canFence&&accepted&&accepted.width===d.width&&accepted.height===d.height&&accepted.cssWidth===c.viewportWidth&&accepted.cssHeight===c.viewportHeight&&accepted.dpr===c.dpr&&accepted.resourceRows===resourceRows&&accepted.resourcePalette===resourcePalette&&accepted.resourceOwners===resourceOwners);
  if(deferValidation)checkContext();else check();const alreadyPrepared=preparedContext===c;preparedContext=null;if(!alreadyPrepared){configure(c);gpuFrameBudget.beginFrame(++sequence,{moving:!!c.moving,startedAt:performance.now()});}
  if(!scratch||scratch.width!==d.width||scratch.height!==d.height){scratch?.dispose();scratch=new THREE.WebGLRenderTarget(d.width,d.height,{depthBuffer:false,stencilBuffer:false,type:halfFloat?THREE.HalfFloatType:THREE.UnsignedByteType,minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});scratch.texture.colorSpace=THREE.LinearSRGBColorSpace;}
  updateCharge();const old=accepted;let target=scratch;
  try{
-  if(next.gpuAtlas){if(!supportsAtlas)throw Error('GPU atlas unavailable');raster.hide();worldAtlas??=createThreeAnalyticWorldAtlasSurface(THREE,{scene,prepareStrokeGpu,onStrokeReady,maxTextureSize:renderer.capabilities.maxTextureSize,residency,detailCacheBytes:cacheBudget.totalRenderBytes>=200*1024*1024?32*1024*1024:16*1024*1024,vectorCacheBytes:Math.min(96*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.32))});worldAtlas.present(next.gpuAtlas,c);}else{worldAtlas?.hide();raster.present({status:'ready',width:c.width,height:c.height},next.rgba);}
+  if(next.gpuAtlas){if(!supportsAtlas)throw Error('GPU atlas unavailable');raster.hide();worldAtlas??=createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,prepareStrokeGpu,onStrokeReady,maxTextureSize:renderer.capabilities.maxTextureSize,residency,detailCacheBytes:cacheBudget.totalRenderBytes>=200*1024*1024?32*1024*1024:16*1024*1024,vectorCacheBytes:Math.min(96*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.32))});worldAtlas.present(next.gpuAtlas,c);}else{worldAtlas?.hide();raster.present({status:'ready',width:c.width,height:c.height},next.rgba);}
   // Reconfigure same exact pose; async SDF readiness may have advanced.
   if(!alreadyPrepared){cadence.labelPreparations++;labels.update(c.camera,c.viewportWidth,c.viewportHeight,createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,0),false,Infinity,{moving:!!c.moving});}else cadence.duplicateLabelPreparationsAvoided++;
   labels.flushUploads();const labelHit=labels.hitSnapshot();

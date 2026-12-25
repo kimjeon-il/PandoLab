@@ -2266,8 +2266,9 @@ function installHistoricalRpcTimingProbe(){
 
 // Opt-in failure reproduction for the reported Android Edge date transition.
 // The timeline defaults to year view, which resolves a historical year to December.
-test('Analytic staged world startup and date navigation across 1924',async({browser,baseURL},testInfo)=>{
+for(const paged of [false,true])test('Analytic staged world startup and date navigation across 1924'+(paged?' (direct paged candidate)':''),async({browser,baseURL},testInfo)=>{
   test.skip(process.env.PANDOLAB_ANALYTIC_PREVIEW_SMOKE!=='1','Explicit staged 1924 diagnostic required');
+  test.skip(process.env.PANDOLAB_DIRECT_PAGED==='1'&&!paged,'Explicit paged-only diagnostic');
   const months=(process.env.PANDOLAB_1924_MONTHS||'12').split(',').map(Number);
   expect(months.every(m=>Number.isInteger(m)&&m>=1&&m<=12)).toBe(true);
   // Measure a coherent historical transition separately from its latency.
@@ -2280,6 +2281,7 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
   const page=await context.newPage(),errors=[],network=[],logs=[],results=[];
   const transfers=[];
   await page.addInitScript(installHistoricalRpcTimingProbe);
+  if(paged)await page.addInitScript(()=>{globalThis.__PANDOLAB_DIRECT_PAGED_ROLES=true;});
   page.on('requestfinished',request=>{
     const pathname=new URL(request.url()).pathname;
     if(/\/analytic-source\/(?:chunks\/|historic-role-|role-program-|vector-bundle-)/.test(pathname)||/\/analytic-physical\//.test(pathname)){
@@ -2304,7 +2306,7 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
     return {initial:!!viewer?.initialMapPresented(),ready:s?.mapReady,analytic:s?.analytic,month:viewer?.documentState()?.timelineCursor,revision:s?.displayedRevision??0,
       pending:s?.temporalPresentationPending,failed:s?.temporalPresentationFailed,progress:s?.historicalProgress,error:s?.errorMessage,sourceError:err&&!err.hidden?err.textContent:null,
       busy:controls?.getAttribute('aria-busy')==='true',status:{text:status?.textContent,ready:status?.dataset.ready,hidden:status?.hidden},camera:window.__PANDOLAB_MAP_HOST__?.getViewState()?.camera,
-      acceptedCamera:canvas?.__pandoDrawCamera,acceptedRaster:s?.acceptedRaster,visible:viewer?.visibleTerritorialCount(),asset:build?.sourceCommit,data:build?.dataCommit};
+      paged:s?.surface?.gpuAtlas?.pagedVector,strokeFailures:s?.surface?.gpuAtlas?.strokeFailures,acceptedCamera:canvas?.__pandoDrawCamera,acceptedRaster:s?.acceptedRaster,visible:viewer?.visibleTerritorialCount(),asset:build?.sourceCommit,data:build?.dataCommit};
   });
   try{
     await page.goto('./?debug=1&diagnose=1',{waitUntil:'domcontentloaded'});
@@ -2312,6 +2314,7 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
     await expect.poll(async()=>{initial=await status();if(initial.error||errors.length)throw Error(JSON.stringify({initial,errors,network,logs}));return !!(initial.initial&&initial.ready&&initial.analytic&&initial.visible>0);},{timeout:120000,message:'1924 diagnostic initial current map ready'}).toBe(true);
     if(process.env.GITHUB_SHA)expect(initial.asset).toBe(process.env.GITHUB_SHA);
     if(process.env.PANDOLAB_EXPECT_DATA_SHA)expect(initial.data).toBe(process.env.PANDOLAB_EXPECT_DATA_SHA);
+    if(paged){expect(initial.paged?.usedRows,'admitted direct paged modern world').toBeGreaterThan(4050);expect(initial.paged.cpuBytes).toBeGreaterThan(0);expect(initial.paged.gpuBytes).toBeGreaterThan(0);}
     console.log('[1924 initial]',JSON.stringify(initial));
     const review=page.locator('#reviewPanel');
     if(await review.isVisible()){await page.locator('#reviewCloseBtn').click();await expect(review).toBeHidden();}
@@ -2380,6 +2383,19 @@ test('Analytic staged world startup and date navigation across 1924',async({brow
       const profile={precalculated,byOperation,rpcBatchWallMs,rpcPairedDurationMs,batches:paired.size,transferRows:transfers.slice(transferStart)};
       record.profile=profile;
       console.log('[1924 RPC profile]',JSON.stringify(profile));
+      if(paged&&matched){
+        expect(finalState.paged?.usedRows,'accepted direct paged world').toBeGreaterThan(4050);
+        expect(finalState.paged.cpuBytes).toBeGreaterThan(0);
+        expect(finalState.strokeFailures).toBe(0);
+        expect(finalState.paged.usedRows).toBeGreaterThanOrEqual(previous.paged.usedRows);
+        const geometryAppend=(finalState.paged.usedRows-previous.paged.usedRows)*16;
+        record.paged={geometryAppend,structuralUpload:finalState.paged.bytes-previous.paged.bytes,cpuBytes:finalState.paged.cpuBytes,gpuBytes:finalState.paged.gpuBytes};
+        if(results.some(r=>r.target===target)||target===initial.month){
+          expect(geometryAppend,'resident backward date must not append geometry').toBe(0);
+          expect(record.paged.structuralUpload,'only the small changed root table may upload').toBeLessThanOrEqual(4050*16+1024);
+          expect(profile.transferRows.filter(r=>/historic-role-|role-program-|vector-bundle-/.test(r.pathname)),'resident backward date must not refetch role programs').toEqual([]);
+        }
+      }
       results.push(record);
       console.log('[1924 result]',JSON.stringify({...record,profile:undefined}));
       const shot=await page.screenshot({timeout:5000}).catch(()=>null);if(shot)await testInfo.attach(target,{body:shot,contentType:'image/png'});

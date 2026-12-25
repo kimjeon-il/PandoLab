@@ -1,3 +1,4 @@
+import {createDirectPagedRoles} from './analytic-paged-role-authority.js';
 import {createGlobeRangeCuller} from './globe-spatial-partition.js';
 import {globeVector} from './globe-camera.js';
 import {decodeVectorWorldChunk,mergeVectorWorldChunks,decodeVectorRoleProgram,mergeVectorRolePrograms,VECTOR_ROOT_COLS,VECTOR_ROOT_ROWS} from './analytic-vector-world.js';
@@ -186,7 +187,7 @@ function historicRoleEpochs(list,windows,assets){
   if(!done)fail('historic role epoch coverage');
  }if(cursor!==list.length)fail('historic role epoch outside windows');
 }
-export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null,decodeBundleMember=null,cacheBytes=32*1024*1024,storedBudget=0,planBytes=48*1024*1024,concurrent=8}){
+export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null,decodeBundleMember=null,cacheBytes=32*1024*1024,storedBudget=0,planBytes=48*1024*1024,pagedBudget=0,pagedPhysicalManifest=null,concurrent=8}){
  if(index?.schema!==1||!['sourceDigest','archiveSha256','physicalSha256'].every(k=>hex(index[k])&&index[k]===pins?.[k])||!historicDay(index.from)||!historicDay(index.to)||index.from>index.to||!Array.isArray(index.roots)||typeof load!=='function')fail('historic role index identity');
  const windows=historicRoleWindows(index,pins),assets=new Map(Object.entries(index.assets??{}));
  const bundles=new Map();
@@ -209,6 +210,44 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
  if(coarseByExact&&(index.coarseTolerance!==.025||coarseByExact.size!==exactIds.size||[...exactIds].some(id=>!assets.has(coarseByExact.get(id)))))fail('coarse role program coverage');
  if(!coarseByExact&&index.coarseTolerance!==undefined)fail('coarse role receipt without programs');
  const selectId=(id,coarse)=>coarse?coarseByExact.get(id):id;
+ // Preview-only bounded opt-in. Each selected coarse program must be
+ // invariant throughout a verified explicit window (the raw exact asset may
+ // have multiple epochs with identical coarse bytes). Physical numeric face
+ // IDs need their actual object binding signatures too. The source passes
+ // the already SHA-pinned physical manifest, not a new download.
+ const bindingKey=names=>JSON.stringify(Object.entries(names??{}).map(([face,item])=>[face,item?.id]));
+ let paged=null;const pagedWindows=[];
+ if(pagedBudget>0&&coarseByExact&&roots.size===VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS){
+  const uses=new Map();let certBytes=0;
+  for(const w of windows){
+   const roleUses=new Map();let invariant=true;
+   for(const data of roots.values())for(const role of HISTORIC_ROLES){
+    const selected=[...new Set(data[role].filter(([from,to])=>from<=w.to&&w.from<=to).map(r=>coarseByExact.get(r[2])))];
+    if(selected.length!==1){invariant=false;break;}roleUses.set(role+':'+selected[0],{role,id:selected[0]});
+   }
+   if(!invariant)continue;
+   const bindings=new Map();let bounded=true;
+   if(pagedPhysicalManifest){
+    const frames=pagedPhysicalManifest.frames?.filter(f=>f.from<=w.to&&w.from<=f.to)??[];let expected=w.from;
+    for(const f of frames){
+     if(f.from>expected||f.to<expected){bounded=false;break;}
+     const water=pagedPhysicalManifest.palette?.[f.palette?.water],lake=pagedPhysicalManifest.palette?.[f.palette?.lake];
+     if(!water||!lake){bounded=false;break;}const pair=[bindingKey(water),bindingKey(lake)];bindings.set(JSON.stringify(pair),pair);
+     if(f.to>=w.to){expected=null;break;}expected=nextHistoricDay(f.to);
+    }
+    if(expected!==null||!bindings.size)bounded=false;
+   }else if(w.from===w.to)bindings.set('singleton:'+w.from,null);
+   else bounded=false;
+   if(!bounded)continue;
+   for(const {role,id}of roleUses.values()){
+    if(role==='water'||role==='lake')for(const [signature,pair]of bindings){const key=pair?pair[role==='water'?0:1]:signature;uses.set(role+':'+id+':'+key,assets.get(id).decodedBytes);}
+    else uses.set(role+':'+id,assets.get(id).decodedBytes);
+   }
+   certBytes+=bindings.size*VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS*(64*16+16);pagedWindows.push({...w,bindings});
+  }
+  const pageRows=16384,pageBytes=pageRows*16,cap=ROOT_TABLE_BYTES+[...uses.values()].reduce((n,b)=>n+b,0),maxPages=Math.ceil(cap/pageBytes);
+  if(pagedWindows.length&&maxPages>0&&maxPages*pageRows<=2048*2048&&maxPages*pageBytes+certBytes<=Math.min(planBytes,pagedBudget))paged=createDirectPagedRoles({pageRows,maxPages});
+ }
   const cache=new Map(),stored=new Map(),flights=new Map(),plans=new Map(),usage=new Map();let closed=false,storedBytes=0;
  for(const item of index.roots)for(const role of HISTORIC_ROLES)for(const [from,to,id]of item.roles[role]){const prior=usage.get(id);if(prior){if(from<prior.from)prior.from=from;if(to>prior.to)prior.to=to;}else usage.set(id,{from,to});}
  const shared=new Set([...usage].filter(([,r])=>r.from<=index.from&&r.to>=index.to).flatMap(([id])=>coarseByExact?[id,coarseByExact.get(id)]:[id]));
@@ -218,11 +257,11 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
   while(storedBytes>storedBudget){let victim;for(const key of stored.keys())if(!shared.has(key)){victim=key;break;}victim??=stored.keys().next().value;const value=stored.get(victim);stored.delete(victim);storedBytes-=value.byteLength;}
  }
  function idAt(list,day){let lo=0,hi=list.length;while(lo<hi){const m=(lo+hi)>>>1;if(list[m][1]<day)lo=m+1;else hi=m;}return list[lo][2];}
- function get(id,loadMember=load){
+ function get(id,loadMember=load,retainDecoded=true){
   const old=touchLruEntry(cache,id);if(old)return Promise.resolve(old.program);if(flights.has(id))return flights.get(id);
   const asset=assets.get(id),job=Promise.resolve().then(()=>{const packed=touchLruEntry(stored,id);return packed&&decodeBundleMember?decodeBundleMember(asset,packed):loadMember(asset);}).then(raw=>{
    if(raw?.byteLength!==asset.decodedBytes)fail('historic role program byte receipt');
-   const program=decodeVectorRoleProgram(raw);if(!closed&&asset.decodedBytes<=cacheBytes){setLruEntry(cache,id,{program,bytes:asset.decodedBytes});trimLruEntries(cache,null,cacheBytes,r=>r.bytes);}return program;
+   const program=decodeVectorRoleProgram(raw);if(retainDecoded&&!closed&&asset.decodedBytes<=cacheBytes){setLruEntry(cache,id,{program,bytes:asset.decodedBytes});trimLruEntries(cache,null,cacheBytes,r=>r.bytes);}return program;
   }).finally(()=>flights.delete(id));flights.set(id,job);return job;
  }
  async function prepare(day,addresses,{physicalNames={},signal,coarse=false}={}){
@@ -235,8 +274,11 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
   // Geometry can be reused even when paint or dated owner histories change.
   // The physical program's numeric face IDs must still map to the same IDs.
   const physicalKey=HISTORIC_ROLES.slice(1).map(role=>Object.entries(physicalNames[role]??{}).map(([face,item])=>[face,item?.id]));
-  const planKey=JSON.stringify([wanted.map(r=>[r.address.x,r.address.y,r.ids]),physicalKey]),prior=touchLruEntry(plans,planKey);if(prior)return prior;
-  const needed=[...new Set(wanted.flatMap(r=>r.ids))],loaded=new Map(),byTransport=new Map();let cursor=0;
+  const admittedWindow=pagedWindows.find(w=>w.from<=day&&day<=w.to),binding=JSON.stringify([bindingKey(physicalNames.water),bindingKey(physicalNames.lake)]),admitted=admittedWindow&&(admittedWindow.bindings.has(binding)||admittedWindow.bindings.has('singleton:'+day)),direct=!!(paged&&coarse&&wanted.length===VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS&&admitted);
+  const planKey=JSON.stringify([direct,wanted.map(r=>[r.address.x,r.address.y,r.ids]),direct?binding:physicalKey]),prior=touchLruEntry(plans,planKey);if(prior)return prior;
+  const tx=direct?paged.begin(physicalNames):null,records=new Map(),missing=new Map();
+  if(tx)for(const row of wanted)for(const [i,role]of HISTORIC_ROLES.entries()){const id=row.ids[i],k=role+':'+id;if(records.has(k))continue;const existing=tx.lookup(role,id);if(existing)records.set(k,existing);else{let neededRoles=missing.get(id);if(!neededRoles)missing.set(id,neededRoles=new Set());neededRoles.add(role);}}
+  const needed=tx?[...missing.keys()]:[...new Set(wanted.flatMap(r=>r.ids))],loaded=new Map(),byTransport=new Map();let cursor=0;
   // Concurrent workers own independent transport groups. Process members of
   // a group together so its compressed bytes are not evicted midway through
   // decoding, and another worker does not spend its slot on the same fetch.
@@ -244,17 +286,19 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
   const groups=[...byTransport.values()];
   await Promise.all(Array.from({length:Math.min(Math.max(1,Math.min(concurrent,8)),groups.length)},async()=>{for(;;){
    signal?.throwIfAborted();const i=cursor++;if(i>=groups.length)return;const group=groups[i],bundle=assets.get(group[0]).bundle;
-   async function readGroup(loadMember){for(const id of group){signal?.throwIfAborted();loaded.set(id,await get(id,loadMember));}}
+   async function readGroup(loadMember){for(const id of group){signal?.throwIfAborted();const program=await get(id,loadMember,!tx);signal?.throwIfAborted();if(tx){for(const role of missing.get(id))records.set(role+':'+id,tx.install(role,id,program));}else loaded.set(id,program);}}
    if(bundle&&withBundle&&decodeBundleMember&&group.some(id=>!cache.has(id)&&!flights.has(id)&&!stored.has(id)))await withBundle(bundle,read=>readGroup(async a=>{const packed=read(a),raw=await decodeBundleMember(a,packed);retainStored(a.sha256,packed);return raw;}));
    else await readGroup(load);
   }}));
   signal?.throwIfAborted();if(closed)fail('historic role loader disposed');
-  const world=mergeVectorRolePrograms(wanted.map(r=>({address:r.address,roles:Object.fromEntries(HISTORIC_ROLES.map((role,i)=>[role,loaded.get(r.ids[i])]))})),{physicalNames});
+  let world;
+  if(tx){for(const r of wanted)tx.attach(r.address,Object.fromEntries(HISTORIC_ROLES.map((role,i)=>[role,records.get(role+':'+r.ids[i])])));const pending=tx.finish();world=pending.world;world.certificate=buildVectorPointCertificates(world,8);signal?.throwIfAborted();paged.commit(pending);}
+  else world=mergeVectorRolePrograms(wanted.map(r=>({address:r.address,roles:Object.fromEntries(HISTORIC_ROLES.map((role,i)=>[role,loaded.get(r.ids[i])]))})),{physicalNames});
   // Keep the existing global far-view exact point certificates; otherwise
   // replacing the old vector transport would add expensive GPU lookups.
-  if(coarse&&wanted.length===VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS&&world.rows.byteLength+world.rootCount*64*16<=planBytes)world.certificate=buildVectorPointCertificates(world,8);
-  const planSize=w=>w.rows.byteLength+(w.certificate?.slots.byteLength??0);
-  if(planSize(world)<=planBytes){setLruEntry(plans,planKey,world);trimLruEntries(plans,null,planBytes,planSize);}
+  if(!tx&&coarse&&wanted.length===VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS&&world.rows.byteLength+world.rootCount*64*16<=planBytes)world.certificate=buildVectorPointCertificates(world,8);
+  const planSize=w=>(w.pagedRows?w.pagedRows.roots.byteLength+w.territory.length*16+w.physical.length*16:w.rows.byteLength)+(w.certificate?.slots.byteLength??0),remaining=Math.max(0,planBytes-(paged?.stats().bytes??0));
+  if(planSize(world)<=remaining){setLruEntry(plans,planKey,world);trimLruEntries(plans,null,remaining,planSize);}
   return world;
  }
  function displayPlan(day,c){
@@ -267,7 +311,7 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
   // only admit whole-world residency when its estimated table fits.
   return bytes+VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS*64*16<=planBytes?{addresses:index.roots.map(r=>r.address),coarse,global:true}:{addresses:visible,coarse,global:false};
  }
- return Object.freeze({prepare,displayPlan,clear(){closed=true;cache.clear();stored.clear();storedBytes=0;flights.clear();plans.clear();},stats:()=>({programs:cache.size,plans:plans.size,bytes:[...cache.values()].reduce((n,r)=>n+r.bytes,0),storedMembers:stored.size,storedBytes})});
+ return Object.freeze({prepare,displayPlan,clear(){closed=true;cache.clear();stored.clear();storedBytes=0;flights.clear();plans.clear();paged=null;},stats:()=>({programs:cache.size,plans:plans.size,bytes:[...cache.values()].reduce((n,r)=>n+r.bytes,0),storedMembers:stored.size,storedBytes,paged:paged?.stats()})});
 }
 
 // Raw face-owner rows are a separate authenticated timeline. Program bytes
@@ -285,7 +329,7 @@ export function createHistoricRoleOwnerResolver(table,pins){
   if(!historicDay(day)||!historicRoleCovers(windows,day)||!Array.isArray(world?.territory))fail('historic owner date or program');
   let dates=memo.get(world);if(!dates){dates=new Map();memo.set(world,dates);}
   const prior=touchLruEntry(dates,day);if(prior)return prior;
-  const wanted=new Set(world.territory.flatMap(s=>s.faces)),out=new Map();
+  const wanted=new Set(world.activeFaceIds??world.territory.flatMap(s=>s.faces)),out=new Map();
   for(const face of wanted){const list=histories.get(face);if(!list)fail('historic owner missing face '+face);
    let lo=0,hi=list.length;while(lo<hi){const m=(lo+hi)>>>1;if(list[m].to<day)lo=m+1;else hi=m;}
    const row=list[lo];if(!row||row.from>day||!row.ids.length)fail('historic owner inactive face '+face);
