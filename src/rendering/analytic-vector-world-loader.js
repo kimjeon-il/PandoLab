@@ -188,7 +188,7 @@ function historicRoleEpochs(list,windows,assets){
   if(!done)fail('historic role epoch coverage');
  }if(cursor!==list.length)fail('historic role epoch outside windows');
 }
-export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null,decodeBundleMember=null,cacheBytes=32*1024*1024,storedBudget=0,planBytes=48*1024*1024,pagedBudget=0,pagedPhysicalManifest=null,concurrent=8}){
+export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null,decodeBundleMember=null,cacheBytes=32*1024*1024,storedBudget=0,planBytes=48*1024*1024,pagedBudget=0,pagedPhysicalManifest=null,prepareBundles=null,concurrent=8}){
  if(index?.schema!==1||!['sourceDigest','archiveSha256','physicalSha256'].every(k=>hex(index[k])&&index[k]===pins?.[k])||!historicDay(index.from)||!historicDay(index.to)||index.from>index.to||!Array.isArray(index.roots)||typeof load!=='function')fail('historic role index identity');
  const windows=historicRoleWindows(index,pins),assets=new Map(Object.entries(index.assets??{}));
  const bundles=new Map();
@@ -257,7 +257,7 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
   }
   if(pagedWindows.length&&maxPages>0){paged=createDirectPagedRoles({pageRows,maxPages});for(const key of uses.keys()){const id=key.split(':',3)[1];pagedRawUses.set(id,(pagedRawUses.get(id)??0)+1);}}
  }
- const cache=new Map(),stored=new Map(),flights=new Map(),plans=new Map(),usage=new Map();let closed=false,storedBytes=0;
+ const cache=new Map(),stored=new Map(),flights=new Map(),plans=new Map(),usage=new Map(),installedIds=new Set();let closed=false,storedBytes=0;
  for(const item of index.roots)for(const role of HISTORIC_ROLES)for(const [from,to,id]of item.roles[role]){const prior=usage.get(id);if(prior){if(from<prior.from)prior.from=from;if(to>prior.to)prior.to=to;}else usage.set(id,{from,to});}
  const shared=new Set([...usage].filter(([,r])=>r.from<=index.from&&r.to>=index.to).flatMap(([id])=>coarseByExact?[id,coarseByExact.get(id)]:[id]));
  function retainStored(id,bytes){
@@ -304,7 +304,7 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
   }}));
   signal?.throwIfAborted();if(closed)fail('historic role loader disposed');
   let world;
-  if(tx){for(const r of wanted)tx.attach(r.address,Object.fromEntries(HISTORIC_ROLES.map((role,i)=>[role,records.get(role+':'+r.ids[i])])));const pending=tx.finish();world=pending.world;world.certificate=buildVectorPointCertificates(world,8);signal?.throwIfAborted();paged.commit(pending);}
+  if(tx){for(const r of wanted)tx.attach(r.address,Object.fromEntries(HISTORIC_ROLES.map((role,i)=>[role,records.get(role+':'+r.ids[i])])));const pending=tx.finish();world=pending.world;world.certificate=buildVectorPointCertificates(world,8);signal?.throwIfAborted();paged.commit(pending);for(const row of wanted)for(const id of row.ids)installedIds.add(id);}
   else world=mergeVectorRolePrograms(wanted.map(r=>({address:r.address,roles:Object.fromEntries(HISTORIC_ROLES.map((role,i)=>[role,loaded.get(r.ids[i])]))})),{physicalNames});
   // Keep the existing global far-view exact point certificates; otherwise
   // replacing the old vector transport would add expensive GPU lookups.
@@ -323,7 +323,17 @@ export function createHistoricRoleProgramLoader({index,pins,load,withBundle=null
   // only admit whole-world residency when its estimated table fits.
   return bytes+VECTOR_ROOT_COLS*VECTOR_ROOT_ROWS*64*16<=planBytes?{addresses:index.roots.map(r=>r.address),coarse,global:true}:{addresses:visible,coarse,global:false};
  }
- return Object.freeze({prepare,displayPlan,clear(){closed=true;cache.clear();stored.clear();storedBytes=0;flights.clear();plans.clear();paged=null;},stats:()=>({programs:cache.size,plans:plans.size,bytes:[...cache.values()].reduce((n,r)=>n+r.bytes,0),storedMembers:stored.size,storedBytes,paged:paged?.stats()})});
+ // Start bounded immutable transfer in parallel with the document's date
+ // switch; never start a second page-arena transaction or source compiler.
+ // The actual frame still owns admission and all byte/geometry validation.
+ async function prefetch(day,c,{signal}={}){
+  if(closed||!prepareBundles||signal?.aborted)return false;const plan=displayPlan(day,c);
+  if(!plan.global||!plan.coarse)return false;
+  const needed=new Set();for(const address of plan.addresses)for(const role of HISTORIC_ROLES){const id=selectId(idAt(roots.get(key(address.x,address.y))[role],day),true);if(!installedIds.has(id)&&!cache.has(id)&&!stored.has(id)&&!flights.has(id))needed.add(id);}
+  if(!needed.size)return true;
+  await prepareBundles([...needed].map(id=>assets.get(id)),signal);return !closed&&!signal?.aborted;
+ }
+ return Object.freeze({prepare,displayPlan,prefetch,clear(){closed=true;cache.clear();stored.clear();storedBytes=0;flights.clear();plans.clear();installedIds.clear();paged=null;},stats:()=>({programs:cache.size,plans:plans.size,bytes:[...cache.values()].reduce((n,r)=>n+r.bytes,0),storedMembers:stored.size,storedBytes,paged:paged?.stats()})});
 }
 
 // Raw face-owner rows are a separate authenticated timeline. Program bytes

@@ -538,3 +538,13 @@ test('outer gzip role transport decodes each verified member once and preserves 
  const world=await direct.prepare(day,wholeIndex.roots.map(r=>r.address),{coarse:true});assert(world.pagedRows);assert.equal(direct.stats().storedMembers,1);assert.equal(downloads,1);direct.clear();
  const broken=structuredClone(index);broken.assets[ids[1]].bundleOffset++;assert.throws(()=>createHistoricRoleProgramLoader({index:broken,pins,load:async()=>null}),/bundle/);
 });
+
+test('historical date preparation prefetches only missing coarse transport without decoding or duplicating a completed date',async()=>{
+ const {createHistoricRoleProgramLoader}=await import('../../../src/rendering/analytic-vector-world-loader.js'),{encodeVectorRoleProgram}=await import('../../../src/rendering/analytic-vector-world.js'),{createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
+ const a='1'.repeat(64),b='2'.repeat(64),day='1924-12-31',to='1925-01-31',pins={sourceDigest:'a'.repeat(64),archiveSha256:'b'.repeat(64),physicalSha256:'c'.repeat(64)},raw=encodeVectorRoleProgram({nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples:[{kind:'face',face:0,faces:[]}],maxDepth:0,maxSlabs:0,maxRuns:0}),spec=id=>({sha256:id,url:'assets/data/analytic-source/role-program-'+id+'.bin.gz',encoding:'gzip',decodedSha256:id,decodedBytes:raw.byteLength,compressedBytes:raw.byteLength}),assets={[a]:spec(a),[b]:spec(b)},list=[[day,'1925-01-01',a],['1925-01-02',to,b]],roots=Array.from({length:4050},(_,i)=>({address:{depth:-4,x:i%90,y:Math.floor(i/90)},roles:{territory:list,land:list,water:list,lake:list}})),index={schema:1,...pins,from:day,to,roots,assets,coarseTolerance:.025,coarseByExact:{[a]:a,[b]:b}};
+ const camera=createGlobeCamera({center:[15,12],zoom:1.2317863042840913,bearing:0,pitch:0,roll:0},{width:390,height:844}),ctx={camera,viewportWidth:390,viewportHeight:844,width:1170,height:2532,dpr:3},prefetch=[],loaded=[];
+ const loader=createHistoricRoleProgramLoader({index,pins,planBytes:48*1024*1024,load:async s=>{loaded.push(s.sha256);return raw;},prepareBundles:async specs=>prefetch.push(specs.map(s=>s.sha256))});
+ await loader.prefetch(day,ctx);assert.deepEqual(prefetch,[[a]]);assert.deepEqual(loaded,[]);
+ await loader.prepare(day,loader.displayPlan(day,ctx).addresses,{coarse:true});await loader.prefetch(day,ctx);assert.deepEqual(prefetch,[[a]]);
+ await loader.prefetch(to,ctx);assert.deepEqual(prefetch,[[a],[b]]);assert.deepEqual(loaded,[a]);loader.clear();
+});

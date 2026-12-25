@@ -90,7 +90,10 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
  function worldFit(){const{width,height,left=0,right=0,top=0,bottom=0}=viewport,focal=height*1.5,radius=Math.min(width-left-right,height-top-bottom)*.43,distance=Math.hypot(1,focal/Math.max(radius,1))-1;return {center:[15,12],zoom:Math.log2(2*Math.PI*focal/(512*distance)),bearing:0,pitch:0,roll:0}}
  function fitWorld(){if(!viewport)return false;syncCameraFromState(worldFit());onWorldFitChange();return true}
  function fitMapBounds([[west,south],[east,north]]){if(!viewport)return false;const w=east>=west?east-west:east+360-west,extent=Math.max(w,north-south);syncCameraFromState({center:[west+w/2,(south+north)/2],zoom:extent?Math.log2(Math.min(viewport.width,viewport.height)*.65*360/(512*extent)):view.zoom});return true;}
- async function prepareDatedTerritories(month,options={}){return source.prepareDated(dayFor(month),options)}
+ async function prepareDatedTerritories(month,options={}){
+  const prefetchContext=camera&&viewport?{camera,...rasterSize(false),viewportWidth:viewport.width,viewportHeight:viewport.height,dpr:viewport.dpr}:null;
+  return source.prepareDated(dayFor(month),{...options,prefetchContext});
+ }
  async function preparePhysicalContext(month,options={}){return source.preparePhysicalContext(dayFor(month),options)}
  async function setTerritorialFeatures(rows,options={}){const seq=++sourceSequence,month=currentMonth(),epoch=generation;globalThis.__PANDOLAB_STARTUP_TRACE__?.mark('COUNTRIES · 국가 자료 준비');const next=await source.admitCountry(rows,{...options,day:dayFor(month),generation:epoch});if(disposed||seq!==sourceSequence||epoch!==generation||month!==currentMonth()||!next)return false;
   if(!next.sourceDigest||!next.key||!(next.features instanceof Map)||!(next.activeSlots instanceof Set)||!(next.activeSlotByKey instanceof Map)||typeof next.descendantsOf!=='function')throw Error('Analytic admitted country contract invalid');
