@@ -4,6 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {librarySharedCheckout,decodeArchiveEntries} from './library-context.mjs';
 import {worldFaceRoot,readGlobeFaces} from '../../scripts/lib/globe-territorial-faces.mjs';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
+import {readGlobeOutlines} from '../../scripts/lib/globe-analytic-outlines.mjs';
 import {facePeriods} from '../../scripts/lib/globe-face-periods.mjs';
 import {faceWorkspace} from './face-workspace.mjs';
 
@@ -11,12 +12,13 @@ const cwd=librarySharedCheckout(),base=process.argv[2];
 if(!/^[0-9a-f]{40}$/.test(base))throw Error('Invalid edition');
 const index=JSON.parse(execFileSync('git',['show',base+':archive/index.json'],{cwd,maxBuffer:128<<20})).files;
 const prior=decodeArchiveEntries(cwd,new Map(Object.entries(index).filter(([p])=>p.startsWith(worldFaceRoot))),base,{fetch:true});
-const data=readGlobeFaces(p=>prior.get(p),worldFaceRoot);
+let data;
 const manifest=JSON.parse(prior.get(worldFaceRoot+'manifest.json'));
 let workspace,immutable,applied=[];
 const sha=b=>createHash('sha256').update(b).digest('hex');
 function original(ref){
   if(!immutable){
+    const data=readGlobeOutlines(p=>prior.get(p),worldFaceRoot);
     const catalog=new Map();
     for(const periods of facePeriods(data).values())for(const {ref,faces,from} of periods)
       catalog.set(ref.id,{faces,day:from});
@@ -39,6 +41,7 @@ async function request(q){
     if(sha(raw)!==q.hash)throw Error('Territorial projection mismatch '+q.ref);
     return raw;
   }
+  data??=readGlobeFaces(p=>prior.get(p),worldFaceRoot);
   const edits=q.edits??[];
   if(applied.some((stamp,i)=>edits[i]?.stamp!==stamp)){
     workspace=null;applied=[];

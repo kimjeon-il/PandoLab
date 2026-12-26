@@ -933,6 +933,26 @@ test('opt-in shared face build replaces only the world fill assets and preserves
 
 
 // An explicitly reviewed display equivalence must not change dated ownership.
+test('identical outlines across three dated faces require every approved join',async()=>{
+  const {readGlobeFaces,createFaceTiers}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
+  const {readGlobeOutlines,createOutlineLookup}=await import('../../../scripts/lib/globe-analytic-outlines.mjs');
+  const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
+  const ring=[[20,54],[21,54],[21,55],[20,55],[20,54]];
+  const records=[1,2,3].map(i=>[i,'194'+i+'-01-01','194'+i+'-12-31','["A"]']);
+  const blobs=fixtureFaces(records,records.map(([id])=>[id,0,ring]));
+  for(const [read,lookup] of [[readGlobeOutlines,createOutlineLookup],[readGlobeFaces,createFaceTiers]]){
+    const data=read(f=>blobs.get(f)),periods=facePeriods(data).get('A');
+    const first=periods[0],last=periods[2];
+    const row={objectRef:{domain:'territorial',id:'A'},validFrom:first.from,validTo:last.to,geometryRef:last.ref};
+    const sha=fixtureHash(JSON.stringify(lookup(data,[{...row,validFrom:last.from}]).boundary('A',last.ref).geometry));
+    data.displayCoalescences=periods.slice(1).map((p,i)=>({owner:'A',preferred:'right',reason:'equal',
+      left:{...periods[i],from:first.from,contentSha256:sha},right:{...p,contentSha256:sha}}));
+    assert.equal(fixtureHash(JSON.stringify(lookup(data,[row]).boundary('A',last.ref).geometry)),sha);
+    data.displayCoalescences.shift();
+    assert.throws(()=>lookup(data,[row]),/Stale face/);
+  }
+});
+
 test('reviewed face coalescence keeps canonical owners and selects only the verified detailed outline',async()=>{
   const {readGlobeFaces,createFaceTiers}=await import('../../../scripts/lib/globe-territorial-faces.mjs');
   const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');

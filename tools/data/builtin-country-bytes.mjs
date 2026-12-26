@@ -93,7 +93,7 @@ export function sameCountryGeometry(country,left,right){
 
 export function encodeAdjacentBuiltinGeometryPeriods(previous,read,matches,readBatch){
  const index=structuredClone(previous),files=new Map(),assets=new Map(previous.geometryAssets.map(a=>[refKey(a),a]));
- const keys=new Map(),grouped=new Map();
+ const keys=new Map(),grouped=new Map(),approvals=[],starts=new Map();
  const byId=new Map(previous.readIndex.records.geometryBindings.map(b=>[b.id,b]));
  for(const pair of matches){
   const left=byId.get(pair.left),right=byId.get(pair.right);
@@ -101,6 +101,16 @@ export function encodeAdjacentBuiltinGeometryPeriods(previous,read,matches,readB
     ||assets.get(refKey(left.geometryRef))?.contentSha256!==pair.leftHash
     ||assets.get(refKey(right.geometryRef))?.contentSha256!==pair.rightHash)
    throw Error('Adjacent geometry approval differs from the stored interval: '+pair.owner);
+  const from=starts.get(pair.left)??left.validFrom;
+  starts.set(pair.right,from);
+  if(left.geometryRef.id.startsWith('territorial-face:')){
+   if(pair.leftHash!==pair.rightHash||!pair.leftHash)throw Error('Face outlines must match exactly');
+   if(refKey(left.geometryRef)!==refKey(right.geometryRef)){
+    approvals.push({owner:pair.owner,preferred:'right',reason:'Identical adjacent WGS84 outlines',
+     left:{from,to:left.validTo,ref:left.geometryRef,contentSha256:pair.leftHash},
+     right:{from:right.validFrom,to:right.validTo??'9999-12-31',ref:right.geometryRef,contentSha256:pair.rightHash}});
+   }
+  }
   if(!grouped.has(pair.owner))grouped.set(pair.owner,[]);
   grouped.get(pair.owner).push(pair);
  }
@@ -126,6 +136,7 @@ export function encodeAdjacentBuiltinGeometryPeriods(previous,read,matches,readB
   if(!entry)throw Error('Missing approved country descriptor: '+owner);
   const before=JSON.parse(gunzipSync(readBuiltinCountryStoredBytes(entry,read)));
   const after=coalesceBuiltinGeometryPeriods(before,pairs,sameGeometry);
+  entry.coverage=after.timelineRecords.geometryBindings.map(({validFrom,validTo})=>({validFrom,validTo}));
   if(after.timelineRecords.geometryBindings.length!==before.timelineRecords.geometryBindings.length-pairs.length)
    throw Error('Unexpected coalesced interval count: '+owner);
   descriptors.push(after);
@@ -136,7 +147,13 @@ export function encodeAdjacentBuiltinGeometryPeriods(previous,read,matches,readB
  // Preserve the exact prior inventory, including any separately retained source assets.
  index.geometryAssets=structuredClone(previous.geometryAssets);
  // The source geometry references and resources are deliberately retained.
- finalizeBuiltinWorldFiles(index,files,{previousIndex:previous});
+ const faceEdition=matches.length>0&&matches.every(p=>byId.get(p.left).geometryRef.id.startsWith('territorial-face:')&&p.leftHash===p.rightHash);
+ finalizeBuiltinWorldFiles(index,files,{previousIndex:previous,faceEdition});
+ if(approvals.length){
+  const file='faces/world/manifest.json',manifest=JSON.parse(read(file));
+  (manifest.displayCoalescences??=[]).push(...approvals);
+  files.set(file,Buffer.from(JSON.stringify(manifest)));
+ }
  for(const descriptor of descriptors){
   const entry=index.entities.find(e=>e.entityId===descriptor.entityId);
   const restored=JSON.parse(gunzipSync(readBuiltinCountryStoredBytes(entry,p=>files.get(p)??read(p))));

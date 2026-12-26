@@ -1,6 +1,6 @@
 import {decodeFaceTopology} from './globe-face-topology.mjs';
 import {createFaceOutlines} from './globe-face-outlines.mjs';
-import {facePeriods,startDay} from './globe-face-periods.mjs';
+import {facePeriods,startDay,exactDisplayChain} from './globe-face-periods.mjs';
 import {createHash} from 'node:crypto';
 import {globeTerritoryKey} from '../../src/rendering/globe-mesh.js';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -135,7 +135,9 @@ export function createOutlineLookup(data,bindings,{onMismatch}={}){
     const from=startDay(validFrom),to=validTo??'9999-12-31';
     const active=periods.get(objectRef.id)?.filter(p=>p.from<=to&&p.to>=from)??[];
     let selected=active[0],day=from;
-    if(active.length!==1||selected.ref.id!==geometryRef.id||geometryRef.version!==1||
+    if(exactDisplayChain(data,active,objectRef.id,from,to,geometryRef,outline)){
+      selected=active.at(-1);day=selected.from;
+    }else if(active.length!==1||selected.ref.id!==geometryRef.id||geometryRef.version!==1||
        from<selected.from||to>selected.to){
       const approvals=(data.displayCoalescences??[]).filter(a=>a.owner===objectRef.id&&a.left?.from===from&&a.right?.to===to);
       const approval=approvals[0],stale=()=>{const mismatch={key,from,to,active:active.map(({from,to,ref})=>({from,to,ref})),expected:geometryRef};if(onMismatch){onMismatch(mismatch);return true;}throw Error('Stale face catalog binding '+key+' '+from);};
