@@ -34,7 +34,33 @@ function bindTerritories(descriptor,timeline,definition){
     if(!notes||!urls?.length||!start||!end||start>end)throw Error('Missing period evidence '+id);
     const span={validFrom:start,validTo:end};
     const meta=props.metadata,h=meta.historicalTimeline;
-    if(definition.extendFrom){
+    if(definition.prepend){
+      // Earlier geometry for an existing entity. Never rewrite its later
+      // identifiers, ownership, names or flag history at the join.
+      const {parents,flags}=definition.prepend;
+      const next=d=>temporalFollowingDay(parseTemporal(d).startKey);
+      const follows=(a,b)=>a&&b&&String(next(a))===String(parseTemporal(b).startKey);
+      const first=rows=>rows.map(r=>r.validFrom).sort()[0];
+      const existingFlags=records.propertyBindings.filter(r=>r.property==='flag');
+      if(records.lifetimes.length!==1||records.lifetimes[0].validFrom!==start||
+         !follows(end,first(records.geometryBindings))||!follows(end,first(records.parentRelations))||
+         timeline[0].from!==start||!parents.length||parents[0].validFrom!==start||
+         parents.at(-1).validTo!==end||parents.some((r,i)=>!r.parentId||r.parentId===id||
+           !r.validTo||r.validFrom>r.validTo||i&&!follows(parents[i-1].validTo,r.validFrom)))
+        throw Error('Invalid earlier ownership '+id);
+      const prior=parents.map(({validFrom,validTo,parentId})=>({
+        ...record('earlier-parent',validFrom,{validFrom,validTo}),parentId,coverageMode:'explicit'}));
+      const earlier=flags.map(({validFrom,validTo,value},i)=>{
+        if(!validFrom||!validTo||validFrom<start||validTo<validFrom||
+           i&&flags[i-1].validTo>=validFrom||existingFlags.some(f=>f.validFrom<=validTo)||
+           value.policy!=='embedded'||!value.embeddedDataUrl?.startsWith('data:image/svg+xml;base64,'))
+          throw Error('Invalid earlier flag '+id+' '+validFrom);
+        return {...record('earlier-flag',validFrom,{validFrom,validTo}),property:'flag',value};
+      });
+      records.parentRelations.unshift(...prior);
+      records.propertyBindings.push(...earlier);
+      props.notes=[props.notes,notes,...urls].filter(Boolean).join('\n');
+    }else if(definition.extendFrom){
       const [life]=records.lifetimes,previous=definition.extendFrom;
       const names=records.propertyBindings.filter(r=>r.property==='name'&&r.validTo===previous);
       if(records.lifetimes.length!==1||life.validFrom!==start||life.validTo!==previous||end<=previous||
@@ -71,8 +97,10 @@ function bindTerritories(descriptor,timeline,definition){
       records.parentRelations=[];
       if(definition.reviewKind)meta.reviewKind=definition.reviewKind;
     }
-    h.lifetime=span;
-    h.sourceInfo={sourceId:id+'-history',title:notes,urls:[...new Set([...(h.sourceInfo?.urls??[]),...urls])]};
+    if(!definition.prepend){
+      h.lifetime=span;
+      h.sourceInfo={sourceId:id+'-history',title:notes,urls:[...new Set([...(h.sourceInfo?.urls??[]),...urls])]};
+    }
   }
   records.geometryBindings=[];
   descriptor.sourceBindings=[];
@@ -125,7 +153,7 @@ export function registerTerritories(index,definitions,read){
   return next;
 }
 
-export function topologyCatalog(data,read,batches=[],readSource){
+export function topologyCatalog(data,read,batches=[],readSource,scope=null){
   const previous=JSON.parse(read('index.json')),index=structuredClone(previous);
   const periods=facePeriods(data),assets=new Map(),files=new Map(),changed=[];
   const coalescences=data.displayCoalescences??[],usedCoalescences=new Set();
@@ -142,7 +170,13 @@ export function topologyCatalog(data,read,batches=[],readSource){
     index.entities.push({entityId:id,coverage:[],geometryRefs:[]});
   }
   const registry=registerTerritories(index,[...fresh.keys()].map(id=>definitions.get(id)),readSource);
+  if(scope){
+    const retained=new Set(index.entities.filter(e=>!scope.has(e.entityId)).flatMap(e=>e.geometryRefs.map(r=>r.id)));
+    for(const asset of previous.geometryAssets)if(retained.has(asset.id))assets.set(asset.id,asset);
+    for(const [i,row] of coalescences.entries())if(!scope.has(row.owner))usedCoalescences.add(i);
+  }
   for(const entry of index.entities){
+    if(scope&&!scope.has(entry.entityId))continue;
     const timeline=periods.get(entry.entityId);
     if(!timeline&&entry.geometryRefs.length)throw Error('Missing face owner '+entry.entityId);
     if(!timeline)continue;
