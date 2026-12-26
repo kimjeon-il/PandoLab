@@ -3,7 +3,7 @@ import {gunzipSync} from 'node:zlib';
 import {builtinCountryAssets,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
 import {facePeriods,lastDay,startDay,splitFaceBinding} from '../../scripts/lib/globe-face-periods.mjs';
-import {readBuiltinCountryStoredBytes,encodeBuiltinCountries,finalizeBuiltinWorldFiles,coalesceBuiltinGeometryPeriods} from './builtin-country-bytes.mjs';
+import {readBuiltinCountryStoredBytes,encodeBuiltinCountries,finalizeBuiltinWorldFiles,applyReviewedDisplayCoalescences} from './builtin-country-bytes.mjs';
 
 // Core admits immutable, byte-checked resources. Only their digest and size
 // live in the catalog. The viewer projects coordinates from its signed runs.
@@ -54,36 +54,6 @@ function createTerritory({id,name,color,start}){
   return {schemaVersion:3,entityId:id,identity:{type:'Feature',id,geometry:null,
     properties:{schemaVersion:7,entityKind:'general',name,style:{color},locked:false,metadata}},
     timelineRecords:{schemaVersion:3,lifetimes:[],propertyBindings:[],parentRelations:[],geometryBindings:[]},geometryRefs:[],sourceBindings:[]};
-}
-
-
-// A reviewed display-only equivalence may retain a more detailed reference
-// without altering dated canonical face ownership or individual source rows.
-// All dates and content hashes are explicit; stale or overlapping approvals fail.
-export function applyReviewedDisplayCoalescences(descriptor,assets,approvals,used){
-  if(!Array.isArray(approvals))throw Error('Invalid reviewed display coalescences');
-  for(const [i,approval] of approvals.entries()){
-    if(approval?.owner!==descriptor.entityId)continue;
-    const {left,right,preferred,reason}=approval;
-    if(!left||!right||!reason||!['left','right'].includes(preferred)||used.has(i))
-      throw Error('Invalid reviewed display coalescence '+descriptor.entityId);
-    const rows=descriptor.timelineRecords.geometryBindings;
-    function match(side){
-      const found=rows.filter(r=>r.validFrom===side.from&&r.validTo===side.to&&
-        r.geometryRef.id===side.ref.id&&r.geometryRef.version===side.ref.version);
-      const asset=assets.get(side.ref.id);
-      if(found.length!==1||asset?.contentSha256!==side.contentSha256||asset.version!==side.ref.version)
-        throw Error('Stale reviewed display coalescence '+descriptor.entityId+' '+side.from);
-      return found[0];
-    }
-    const a=match(left),b=match(right),selected=structuredClone(preferred==='left'?a.geometryRef:b.geometryRef);
-    const merged=coalesceBuiltinGeometryPeriods(descriptor,[{left:a.id,right:b.id}],(l,r)=>
-      l.id===left.ref.id&&l.version===left.ref.version&&r.id===right.ref.id&&r.version===right.ref.version);
-    const row=merged.timelineRecords.geometryBindings.find(r=>r.id===a.id);
-    row.geometryRef=selected;
-    descriptor.timelineRecords.geometryBindings=merged.timelineRecords.geometryBindings;
-    used.add(i);
-  }
 }
 
 export function topologyCatalog(data,read,batches=[]){

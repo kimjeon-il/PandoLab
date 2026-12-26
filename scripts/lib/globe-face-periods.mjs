@@ -4,22 +4,25 @@ import {parseTemporal,temporalFollowingDay,temporalMonthEnd,shiftTemporalMonth} 
 export const worldPrefix='territorial-face:world:';
 export const lastDay='9999-12-31';
 
-// Longer display intervals require an explicit approval at every join.
-// Every source period in the chain must reproduce the same exact outline.
-export function exactDisplayChain(data,active,owner,from,to,ref,outline){
-  if(active.length<3||active[0].from>from||active.at(-1).to<to)return false;
-  const last=active.at(-1).ref;
-  if(last.id!==ref.id||last.version!==ref.version)return false;
-  const digest=p=>createHash('sha256').update(JSON.stringify(outline({faces:p.faces,day:p.from<from?from:p.from}).geometry)).digest('hex');
-  const hash=digest(active[0]);
-  const matches=(side,p)=>side?.ref?.id===p.ref.id&&side.ref.version===p.ref.version&&side.contentSha256===hash;
-  return active.slice(1).every((p,i)=>{
-    const previous=active[i],end=p.to>to?to:p.to;
-    const approvals=(data.displayCoalescences??[]).filter(a=>a.owner===owner&&a.left?.from===from&&a.right?.to===end);
-    const a=approvals[0];
-    return approvals.length===1&&a.reason&&a.preferred==='right'&&after(previous.to)===p.from&&
-      a.left.to===previous.to&&a.right.from===p.from&&matches(a.left,previous)&&matches(a.right,p)&&digest(p)===hash;
-  });
+// Replay reviewed joins in their recorded order. Each leaf keeps its own
+// effective dates and source hash, even when an earlier join is nested.
+export function resolveDisplayPeriod(data,active,owner,from,to,ref,outline){
+  if(!active.length||active[0].from>from||active.at(-1).to<to||ref.version!==1)return null;
+  const same=(a,b)=>a.id===b?.id&&a.version===b.version;
+  const parts=active.map(p=>({period:p,from:p.from<from?from:p.from,to:p.to>to?to:p.to,day:p.from<from?from:p.from}));
+  if(parts.length>1){
+    const matches=(p,s)=>p&&p.from===s.from&&p.to===s.to&&same(p.period.ref,s.ref)&&
+      createHash('sha256').update(JSON.stringify(outline({faces:p.period.faces,day:p.day}).geometry)).digest('hex')===s.contentSha256;
+    for(const a of data.displayCoalescences??[]){
+      if(a.owner!==owner||a.left?.from<from||a.right?.to>to)continue;
+      if(!a.reason||!a.left||!a.right||!['left','right'].includes(a.preferred))return null;
+      const i=parts.findIndex(p=>p.from===a.left.from);
+      if(i<0||!matches(parts[i],a.left)||!matches(parts[i+1],a.right)||after(a.left.to)!==a.right.from)return null;
+      const pick=parts[a.preferred==='left'?i:i+1];
+      parts.splice(i,2,{...pick,from:a.left.from,to:a.right.to});
+    }
+  }
+  return parts.length===1&&same(parts[0].period.ref,ref)?parts[0]:null;
 }
 export const startDay=value=>value?text(parseTemporal(value).startKey):'';
 const text=key=>key.map((v,i)=>String(v).padStart(i?2:4,'0')).join('-');

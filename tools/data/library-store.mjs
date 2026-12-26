@@ -687,15 +687,17 @@ export async function prepareReviewedRelease(base,records,{root=defaultRoot}={})
 
 }
 
-export async function prepareAdjacentGeometryPeriodEdition(base,matches,{root=defaultRoot}={}){
+export async function prepareAdjacentGeometryPeriodEdition(base,matches,{root=defaultRoot,reviews=[]}={}){
   validateExpectedLibraryRevision(base);
   const {encodeAdjacentBuiltinGeometryPeriods}=await import('./builtin-country-bytes.mjs');
+  if(reviews.length&&matches.length)throw Error('Keep reviewed and exact joins separate');
   return storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
-    sourceRevision:git(root,['rev-parse','HEAD']),kind:'identical adjacent display periods',candidate:true,
+    sourceRevision:git(root,['rev-parse','HEAD']),kind:reviews.length?'reviewed adjacent display periods':'identical adjacent display periods',candidate:true,
     prepare:(read,readBatch)=>{
       const previous=JSON.parse(read(builtinIndexPath));
       const files=encodeAdjacentBuiltinGeometryPeriods(previous,file=>read(builtinDirectory+file),matches,
-        paths=>new Map([...readBatch(paths.map(path=>builtinDirectory+path))].map(([path,bytes])=>[path.slice(builtinDirectory.length),bytes])));
+        paths=>new Map([...readBatch(paths.map(path=>builtinDirectory+path))].map(([path,bytes])=>[path.slice(builtinDirectory.length),bytes])),
+        reviews);
       return new Map([...files].map(([file,bytes])=>[builtinDirectory+file,bytes]));
     }});
 }

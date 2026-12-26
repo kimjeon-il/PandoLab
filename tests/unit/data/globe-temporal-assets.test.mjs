@@ -948,8 +948,17 @@ test('identical outlines across three dated faces require every approved join',a
     data.displayCoalescences=periods.slice(1).map((p,i)=>({owner:'A',preferred:'right',reason:'equal',
       left:{...periods[i],from:first.from,contentSha256:sha},right:{...p,contentSha256:sha}}));
     assert.equal(fixtureHash(JSON.stringify(lookup(data,[row]).boundary('A',last.ref).geometry)),sha);
+    const prior=data.displayCoalescences[0];
+    const reverse={...data.displayCoalescences[1],left:{...first,contentSha256:sha},
+      right:{...periods[1],to:last.to,contentSha256:sha},preferred:'left'};
+    const next={...prior,left:{...periods[1],contentSha256:sha},right:{...last,contentSha256:sha},preferred:'left'};
+    data.displayCoalescences=[next,reverse];
+    const merged={...row,geometryRef:first.ref};
+    assert.equal(fixtureHash(JSON.stringify(lookup(data,[merged]).boundary('A',first.ref).geometry)),sha);
+    next.right.contentSha256='0'.repeat(64);
+    assert.throws(()=>lookup(data,[merged]),/Stale face/);
     data.displayCoalescences.shift();
-    assert.throws(()=>lookup(data,[row]),/Stale face/);
+    assert.throws(()=>lookup(data,[merged]),/Stale face/);
   }
 });
 

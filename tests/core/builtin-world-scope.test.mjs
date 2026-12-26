@@ -10,9 +10,8 @@ import * as reviewedEdition from '../../tools/build/reviewed-border-edition.mjs'
 import {selectPhysicalLandAsset} from '../../src/data/physical-land-patch.js';
 import {compileBuiltinReadIndex,projectTerritorialIndex,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {buildBuiltinWorldAffiliationPublication,buildBuiltinWorldLifetimePublication,buildHistoricalIslandDependencyPublication,islandIntervals,provisionalDisplayGaps} from '../../tools/build/build-builtin-world.mjs';
-import {coalesceBuiltinGeometryPeriods,encodeBuiltinCountries,finalizeBuiltinWorldFiles,refreshBuiltinReadIndex,sameCountryGeometry} from '../../tools/data/builtin-country-bytes.mjs';
+import {applyReviewedDisplayCoalescences,coalesceBuiltinGeometryPeriods,encodeBuiltinCountries,finalizeBuiltinWorldFiles,refreshBuiltinReadIndex,sameCountryGeometry} from '../../tools/data/builtin-country-bytes.mjs';
 import {sameBuiltinGeometryCoordinates} from '../../tools/data/builtin-geometry-bytes.mjs';
-import {applyReviewedDisplayCoalescences} from '../../tools/data/topology-catalog.mjs';
 
 test('identical adjacent display periods retain source periods and the latest exact geometry reference',()=>{
  const polygon={type:'Polygon',coordinates:[[[0,0],[2,0],[2,2],[0,2],[0,0]],[[.5,.5],[.5,1],[1,1],[1,.5],[.5,.5]]]};
@@ -54,6 +53,11 @@ test('reviewed display coalescence keeps exact dated source refs, chooses detail
  assert.deepEqual(descriptor.timelineRecords.propertyBindings,prior.timelineRecords.propertyBindings);
  assert.deepEqual(descriptor.timelineRecords.parentRelations,prior.timelineRecords.parentRelations);
  assert.deepEqual([...used],[0]);
+ const open=structuredClone(prior);
+ open.timelineRecords.geometryBindings[1].validTo=null;
+ const ongoing={...approval,right:{...approval.right,to:'9999-12-31'}};
+ applyReviewedDisplayCoalescences(open,assets,[ongoing],new Set());
+ assert.deepEqual(open.timelineRecords.geometryBindings,[{...first,validTo:null,geometryRef:b}]);
  const invalid=structuredClone(approval);invalid.left.contentSha256='0'.repeat(64);
  assert.throws(()=>applyReviewedDisplayCoalescences(structuredClone(prior),assets,[invalid],new Set()),/Stale reviewed display coalescence/);
 });
