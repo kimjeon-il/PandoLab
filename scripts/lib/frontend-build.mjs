@@ -64,9 +64,12 @@ function pinnedContext(root,archive){
    }};
 }
 
-function mapRecipeIdentity(readSourceBytes) {
+function mapRecipeIdentity(readSourceBytes,analyticOnly=false) {
  const entries=['core-read-packets','globe-face-topology','globe-territorial-faces','country-boundary-seed','country-label-anchor','globe-preview-assets','globe-analytic-build','globe-analytic-display-atlas','globe-analytic-detail-atlas','globe-analytic-band-archive','globe-analytic-source','globe-analytic-outlines','globe-analytic-physical-band','globe-analytic-physical']
   .map(name=>'scripts/lib/'+name+'.mjs');
+ // The band worker is loaded by URL, outside the static module graph.
+ if(analyticOnly)entries.push('scripts/lib/globe-analytic-vector-world.mjs',
+   'scripts/lib/globe-analytic-vector-band-worker.mjs','scripts/lib/globe-analytic-vector-transport.mjs');
  const modules=readLocalModuleClosure(entries,readSourceBytes);
  return hash(JSON.stringify([...modules].sort(([a],[b])=>a.localeCompare(b)).map(([path,bytes])=>[path,hash(bytes)])));
 }
@@ -79,7 +82,7 @@ export function pagesMapKey(root=process.cwd(),sourceCommit='HEAD',projectId='de
    'scripts/lib/frontend-build.mjs','scripts/lib/map-build-recipes.mjs','scripts/lib/map-catalog-coherence.mjs','src/data/map-project-manifest.js',
    'src/data/builtin-country-files.js','src/rendering/analytic-render-catalog.js','pnpm-lock.yaml',...[projectId,...project.relatedProjects??[]].map(id=>mapProjectManifestSourcePath(id))];
  const timestamp=Number(execFileSync('git',['show','-s','--format=%ct',sourceCommit],{cwd:root,encoding:'utf8'}).trim());
- return hash(JSON.stringify([mapRecipeIdentity(read),paths.map(path=>hash(read(path))),process.versions.zlib,
+ return hash(JSON.stringify([mapRecipeIdentity(read,analyticOnly),paths.map(path=>hash(read(path))),process.versions.zlib,
    process.versions.v8,new Date(timestamp*1000).toISOString().slice(0,7),analyticOnly?analyticBuildMode:sharedFaces?'shared-face-v8-radial-scopes':'legacy-country-v1']));
 }
 

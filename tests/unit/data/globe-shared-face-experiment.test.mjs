@@ -263,9 +263,13 @@ test('stale automatic radial certificate leaves original map usable without part
  assert.deepEqual(actual.catalog,baseline.catalog);assert.deepEqual(actual.assets,baseline.assets);
 });
 
-test('Pages analytic map cache invalidates a detail producer change but not a GPU display-only change',async()=>{
+test('Pages analytic map cache tracks the pin, vector producers and worker independently of display code',async()=>{
  const {pagesMapKey}=await import('../../../scripts/lib/frontend-build.mjs');const {readFileSync}=await import('node:fs');
  const args=[process.cwd(),'HEAD','default-world'];const read=p=>readFileSync(p);const prior=pagesMapKey(...args,read,true,true);const changed=name=>pagesMapKey(...args,p=>p===name?Buffer.concat([read(p),Buffer.from('\n// change\n')]):read(p),true,true);
  assert.notEqual(changed('scripts/lib/globe-analytic-detail-atlas.mjs'),prior);
+ for(const input of ['config/library-data.json','scripts/lib/globe-analytic-vector-world.mjs',
+  'scripts/lib/globe-analytic-vector-band-worker.mjs','scripts/lib/globe-analytic-vector-transport.mjs'])
+  assert.notEqual(changed(input),prior,input);
  assert.equal(changed('src/rendering/three-analytic-world-atlas-surface.js'),prior);
+ assert.equal(changed('src/ui/inspector/viewer-review-panel.js'),prior);
 });
