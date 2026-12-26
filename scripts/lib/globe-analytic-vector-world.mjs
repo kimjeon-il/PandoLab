@@ -10,7 +10,6 @@ import {displayAtlasDateRange} from '../../src/rendering/analytic-display-atlas.
 
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const base='assets/data/analytic-source/';
-const stable=v=>JSON.stringify(v,(_,x)=>x instanceof Map?[...x]:x);
 function compileBand(data){return new Promise((resolve,reject)=>{const worker=new Worker(new URL('./globe-analytic-vector-band-worker.mjs',import.meta.url),{workerData:data});worker.once('message',value=>{if(value?.error)reject(Error(value.error));else resolve({chunks:value.chunks,files:value.files.map(([path,b,digest])=>[path,Buffer.from(b),digest])});});worker.once('error',reject);worker.once('exit',code=>{if(code)reject(Error('Vector band worker exited '+code));});});}
 function asset(raw,name){
  const bytes=gzipSync(raw,{level:6,mtime:0}),digest=sha(bytes);
@@ -31,9 +30,17 @@ export async function buildAnalyticVectorWorld({archive,physical,readGenerated,r
  async function buildBand(y){
   const min=-90+y*4,max=min+4,scope=await reader(min,max,{projectedDay:day}),hierarchy=buildAnalyticHierarchy(rawIndex,scope,{projectedDay:day});
   const roles={territory:{...scope,hierarchy}};for(const role of ['land','water','lake'])roles[role]=await pr.readScope(day,role,min,max);
-  // Pin the exact active source, not the whole project revision. The
-  // projectedDay and sourceDigest identify the reader, but are not geometry.
-  const sourceKey=sha(stable(Object.entries(roles).map(([role,v])=>[role,v.segments,v.arcs,v.arcEditions,v.ownerHistories,v.latitudeEnvelope,v.bandBounds,v.closedPlanarVerified,v.physicalUnion,v.hierarchy,role==='territory'?null:[...v.ownerHistories.keys()].map(f=>[f,palette[role]?.[f]??null])])));
+  // The readers already verified editions and selected the active runs.
+  // Hash the in-band coordinates, not inactive variants or a whole arc
+  // spanning other bands. Physical localKey includes the verified face IDs
+  // used by mergeVectorWorldPacks, independent of palette styling.
+  const sourceKey=sha(JSON.stringify([y,scope.bandBounds,scope.closedPlanarVerified,
+   scope.segments.map(s=>[s.arcId,s.left,s.right,s.offset,s.points]),
+   Array.from(scope.ownerHistories,([face,[owner]])=>[face,owner.ids]),
+   hierarchy.scopes.map(s=>[s.face,s.childId,s.parentId,s.relationId,s.bbox]),
+   hierarchy.relations.map(r=>[r.id,r.objectRef.id,r.parentId,r.coverageMode]),
+   roles.land.localKey,roles.water.localKey,roles.lake.localKey
+  ]));
   const cached=reuse?.get('analytic-vector-band',sourceKey);
   if(cached?.chunks?.length&&cached.files?.length===cached.chunks.length*2&&cached.files.every(([path,b,digest])=>sha(b)===digest)){
    for(const [path,b]of cached.files)emit(path,b);bandResults[y]=cached.chunks;progress('vector world reused band '+min+'..'+max);return;

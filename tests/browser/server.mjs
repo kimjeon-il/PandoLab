@@ -21,11 +21,11 @@ let faces;
 const readPinnedData=path=>{
   const entry=index.files[path];
   if(!entry)throw Error('Missing pinned Viewer asset: '+path);
-  if(path.startsWith(analyticWorldRoot)){
+  if(path.startsWith(analyticWorldRoot)&&path!==analyticWorldRoot+'manifest.json'){
     if(!faces){
       progress('read pinned face batch');
       faces=decodeArchiveEntries(checkout,new Map(Object.entries(index.files)
-        .filter(([name])=>name.startsWith(analyticWorldRoot))),config.revision,{fetch});
+        .filter(([name])=>name.startsWith(analyticWorldRoot)&&name!==analyticWorldRoot+'manifest.json')),config.revision,{fetch});
     }
     return faces.get(path);
   }
@@ -35,16 +35,25 @@ const readPinnedData=path=>{
 const cache=createMapBuildReuse({local:true,output:resolve(root,'.library-data/development-map/browser'),
   localBudget:{bytes:1024**3,files:1}});
 const completed=cache.scope(key);
-let snapshot;
+let snapshot,records;
 try{
   snapshot=await buildFrontendSnapshot({root,sourceCommit,projectId,readPinnedData,analyticOnly:true,buildProgress:progress,
+    // Leave the individual records unopened on a completed snapshot hit.
+    mapBuildReuse:{scope(producers){
+      records=createMapBuildReuse({local:true,output:resolve(root,'.library-data/development-map/analytic-records'),
+        localBudget:{bytes:768*1024**2,files:8192}});
+      return records.scope(producers);
+    }},
     pagesMapReuse:{get:completed.get,put(...args){
       if(recipe()!==key)throw Error('Map inputs changed during browser preparation');
       return completed.put(...args);
     }},
     dataPaths:Object.keys(index.files).filter(path=>path.startsWith('assets/data/'))});
+  if(records)for(const [kind,{generated,reused,rejected}] of Object.entries(records.stats().operations))
+    progress(`${kind}: generated=${generated} reused=${reused} rejected=${rejected}`);
 }finally{
   faces=undefined;
+  records?.close();
   cache.close();
 }
 // Decode requested immutable assets only. Never materialize a library checkout.

@@ -22,7 +22,7 @@ function validateBands(bounds) {
 // Tee the native source stream into bounded serialized chunks. No global
 // geometry copies per date and no whole-corpus repetition per latitude band.
 export function streamAnalyticBandArchive(source,bounds,put,{chunkBytes=8*1024*1024,maxStagedBytes=64*1024*1024,
-  maxRowBytes=1024*1024,maxSegmentsPerRow=1024,preferredDay=null}={}) {
+  maxRowBytes=1024*1024,maxSegmentsPerRow=1024,preferredDay=null,readCompressed}={}) {
   validateBands(bounds);
   if(![chunkBytes,maxStagedBytes,maxRowBytes,maxSegmentsPerRow].every(x=>Number.isSafeInteger(x)&&x>0)||
     chunkBytes>maxStagedBytes||maxRowBytes>maxStagedBytes)throw Error('Invalid archive staging limits');
@@ -46,9 +46,11 @@ export function streamAnalyticBandArchive(source,bounds,put,{chunkBytes=8*1024*1
   let staged=0,peakStagedBytes=0;
   function flush(i,scope=0) {
     const band=bands[i],buffer=band.buffers[scope];if(!buffer.lines.length)return;
-    const raw=Buffer.from('['+buffer.lines.join(',')+']'),bytes=gzipSync(raw,{level:6,mtime:0});
-    const spec={sha256:sha(bytes),contentSha256:sha(raw),compressedBytes:bytes.length,decodedBytes:raw.length,rowCount:buffer.lines.length,...(preferred?{scope:scope===0?'preferred':'history'}:{})};
-    put(spec.sha256,bytes,spec);band.chunks.push(spec);
+    const raw=Buffer.from('['+buffer.lines.join(',')+']'),contentSha256=sha(raw);
+    const prior=readCompressed?.(contentSha256,raw.length);
+    const bytes=prior??gzipSync(raw,{level:6,mtime:0});
+    const spec={sha256:sha(bytes),contentSha256,compressedBytes:bytes.length,decodedBytes:raw.length,rowCount:buffer.lines.length,...(preferred?{scope:scope===0?'preferred':'history'}:{})};
+    put(spec.sha256,bytes,spec,prior!==undefined);band.chunks.push(spec);
     staged-=buffer.bytes;band.buffers[scope]=bandBuffers();
   }
   function emit(i,row,scope=0) {
