@@ -628,6 +628,41 @@ export function faceWorkspace(data){
   }
   function replaceTerritories(rows,apply,seams=[]){
     const ranges=[],removed=new Map(),plans=[],ends=new Map();
+    // Keep the partition of an already reviewed neighbour. Only exact
+    // existing vertices can split a replacement, never interpolated points.
+    const referencesUsed=new Map();
+    // An earlier administration can use the same signed runs without creating
+    // another outline. Bind the preview to the exact donor and its ownership.
+    if(rows.some(r=>r.reuseNext)){
+      if(seams.length||new Set(rows.map(r=>r.id)).size!==rows.length)
+        throw Error('Expected one earlier interval per territory');
+      for(const row of rows){
+        const {id,start,end}=row;
+        if(row.reuseNext!==true||!id||!valid(start)||!valid(end)||start>end||
+          Object.keys(row).some(k=>!['id','start','end','geometry','reuseNext'].includes(k)))
+          throw Error('Invalid earlier territory');
+        const next=day(end,1),donor=active(next,id);
+        if(!donor.size)throw Error('Missing adjacent territory '+id);
+        if(!row.geometry||hash(row.geometry)!==hash(geometry(next,id)))
+          throw Error('Changed donor outline '+id);
+        for(const [face,prior] of candidates([id])){
+          if(!donor.has(face)&&!prior.some(r=>r.ids.includes(id)&&r.from<=end&&r.to>=start))continue;
+          if(removed.has(face)||prior.some(r=>r.from<=end&&start<=r.to))
+            throw Error('Occupied earlier territory '+id+' '+face);
+          if(donor.get(face).length!==1||decisions?.batches.some(b=>b.decisions.some(d=>
+             d.face===face&&d.from<=next&&d.to>=start)))
+            throw Error('Shared or disputed territory '+face);
+          const sides=data.sides.get(face);
+          if(!sides?.length||sides.some(n=>version(n,start)!==version(n,next)))
+            throw Error('Changing earlier boundary '+face);
+          const source=dependencyHash({id,start:next,end:next,sourceFace:face});
+          ranges.push({face,start,end,owners:[id],source});
+          removed.set(face,[...prior,{from:start,to:end,ids:[id]}].sort((a,b)=>a.from.localeCompare(b.from)));
+        }
+      }
+      if(apply)for(const [face,history] of removed)owners.set(face,history);
+      return {ranges};
+    }
     if(rows.some(r=>r.predecessor)){
       const {id,predecessor}=rows[0];
       if(!predecessor||!id||id===predecessor||seams.length||rows.some(({id:target,predecessor:prior,start,end},i)=>
@@ -665,7 +700,24 @@ export function faceWorkspace(data){
       // selected face has the reviewed chain throughout the entire interval.
       const chain=selection?.ownerChain===undefined?[id]:selection.ownerChain;
       const matches=ids=>ids.length===chain.length&&ids.every((owner,i)=>chain[i]===owner);
+      let referenceCuts;
       if(selection){
+        if(selection.sharedBoundary){
+          const {id:peer,date}=selection.sharedBoundary;
+          if(!peer||!valid(date))throw Error('Invalid shared boundary source');
+          const key=JSON.stringify([peer,date]);
+          if(!referencesUsed.has(key)){
+            const lines=segments(date,peer);
+            if(!lines.size)throw Error('Inactive shared boundary source');
+            const cuts=new Set();
+            for(const points of lines.values())for(const p of [points[0],points.at(-1)])
+              cuts.add(p.xy.join(','));
+            referencesUsed.set(key,cuts);
+          }
+          referenceCuts=new Set(referencesUsed.get(key));
+          for(const points of segments(start,id).values())for(const p of [points[0],points.at(-1)])
+            referenceCuts.add(p.xy.join(','));
+        }
         if(!Array.isArray(selection.faces)||!selected.size||selected.size!==selection.faces.length||
            sourceFace!==undefined||retainComponents!==undefined)throw Error('Invalid face selection');
         if(!Array.isArray(chain)||chain.at(-1)!==id||new Set(chain).size!==chain.length||
@@ -815,7 +867,7 @@ export function faceWorkspace(data){
               throw Error('Invalid territorial vertex '+id);
           }
         }
-        plans.push({chain,start,end,rings});
+        plans.push({chain,start,end,rings,referenceCuts});
       }
       if(retainComponents!==undefined){
         ranges.push({start,end,owners:[id]});
@@ -830,7 +882,7 @@ export function faceWorkspace(data){
           throw Error('Resolve shared ownership first '+id+' '+face);
         removed.set(face,split(current,start,end,r=>({...r,ids:[]})).filter(r=>r.ids.length));
       }
-      ranges.push({start,end,owners:chain});
+      ranges.push({start,end,owners:chain,...(referenceCuts?{partition:hash([...referenceCuts].sort())}:{})});
     }
     // Reuse the adjacent edition's seam without rewriting the enclosing face.
     for(const {id,start,end,face,peer,reference,anchor} of seams){
@@ -907,14 +959,14 @@ export function faceWorkspace(data){
         history.set(patch.arc,split(history.get(patch.arc),patch.start,patch.end,r=>({...r,refs})));
       }
       for(const [id,rows] of removed)if(rows.length)owners.set(id,rows);else owners.delete(id);
-      for(const {chain,start,end,rings} of plans){
+      for(const {chain,start,end,rings,referenceCuts} of plans){
         owners.set(face,[{from:start,to:end,ids:[...chain]}]);
         data.sides.set(face,[]);
         for(const ring of rings){
           const refs=[];
           let from=0;
           for(let i=1;i<ring.length;i++){
-            if(!junctions.has(ring[i].join(',')))continue;
+            if(!junctions.has(ring[i].join(','))&&!referenceCuts?.has(ring[i].join(',')))continue;
             refs.push(runs.push(ring.slice(from,i+1).map(raw=>({raw,xy:raw}))));
             from=i;
           }

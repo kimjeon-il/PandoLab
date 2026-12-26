@@ -326,7 +326,7 @@ test('Three globe keeps its map ready and reuses loaded spatial chunks while nav
   page.on('pageerror', error => console.error('Three globe page error:', error));
   page.on('console', message => { if (message.type() === 'error') console.error('Three globe error:', message.text()); });
   await page.addInitScript(() => {
-   localStorage.setItem('pandolab-user-preferences',JSON.stringify({version:2,selection:{color:'#ff00fd',fillStrength:0}}));
+   localStorage.setItem('pandolab-user-preferences',JSON.stringify({version:2,appearance:{northUp:false},selection:{color:'#ff00fd',fillStrength:0}}));
    const prototype = window.WebGL2RenderingContext.prototype;
    window.globeBufferWrites = 0;
    for (const method of ['bufferData', 'bufferSubData']) {
@@ -1142,6 +1142,34 @@ test('Viewer paints the correct search layout before startup completes',async({b
    expect(globe.x-header.x).toBeCloseTo(header.x+header.width-gear.x-gear.width,0);
   }finally{release?.();await context.close();}
  }
+});
+
+test('north-up preference persists and restores the heading after a polar drag',async({page})=>{
+  await open(page);
+  const lock=page.getByRole('checkbox',{name:'북쪽을 위로 고정'});
+  await page.locator('#preferencesBtn').click();
+  await expect(lock).toBeChecked();
+  await lock.uncheck();
+  await page.reload();
+  await ready(page,'free rotation restored');
+  await page.locator('#preferencesBtn').click();
+  await expect(lock).not.toBeChecked();
+  await page.locator('#preferencesCloseBtn').click();
+  await goToCoordinate(page,[25,89],3);
+  const box=await page.locator('#map canvas').boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
+  await page.mouse.move(x,y);
+  await page.mouse.down();
+  await page.mouse.move(x,y+60,{steps:5});
+  await page.mouse.up();
+  await expect.poll(async()=>Math.abs((await camera(page)).camera.bearing)).toBeGreaterThan(150);
+  await ready(page,'crossed north pole',{settled:true});
+  await page.locator('#preferencesBtn').click();
+  const before=(await camera(page)).camera;
+  await lock.check();
+  await expect.poll(async()=>(await camera(page)).camera.bearing).toBe(0);
+  const after=(await camera(page)).camera;
+  expect(after.center).toEqual(before.center);
+  expect(after.zoom).toBe(before.zoom);
 });
 
 test('Viewer navigation uses readable controls across layouts and themes',async({browser,baseURL,page})=>{

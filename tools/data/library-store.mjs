@@ -15,7 +15,7 @@ import {readBuiltinCountry,readBuiltinCountryStoredBytes,refreshBuiltinReadIndex
 import {builtinCountryAssets,builtinCountryFileSpecs,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {decodeTerritorialSource} from './territorial-source-codec.mjs';
 import {assertOriginalAuthoringSourceStorageChanges,assertTerritorialSourceResourceBytes} from './territorial-original-authoring.mjs';
-import {defaultRoot,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,decodeArchiveEntries,withLibraryLock,withCheckoutLock,organizationTree} from "./library-context.mjs";
+import {defaultRoot,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,decodeArchiveEntries,withLibraryLock,organizationTree} from "./library-context.mjs";
 import {reportRegistry,writeReportRegistry,checkedReportPath,assertReportSubject} from "./library-reports.mjs";
 import {compactOwnedCheckout,libraryWriteLeases,scopesOverlap,prepareOwnedLibraryData,ownedMaterializedView} from "./library-runtime.mjs";
 import {libraryStoragePath, preserveClassifiedStorage} from './library-storage-paths.mjs';
@@ -794,19 +794,6 @@ function checkBuiltinPublication({baseline,candidate,included,read,readBaseline}
 
 // Keep a verified candidate while another writer uses the checkout. Only
 // retry lock acquisition. A changed ref must go back through preparation.
-async function commitReviewedEdition(root, revision, commit){
-  const deadline=Date.now()+120000;
-  for(let delay=250;;delay=Math.min(delay*2,3000)){
-    try{
-      withLibraryLock(root,commit);
-      return {revision};
-    }catch(error){
-      if(Date.now()>=deadline||error.cause?.code!=='EEXIST'||!/^Library (preparation|storage) is already running/.test(error.message))throw error;
-      await new Promise(resolve=>setTimeout(resolve,delay));
-    }
-  }
-}
-
 function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevision,sourceRevision,kind,prepare,candidate=false,reviewWork=false,reviewRecords=[],advanceWorkBranch=false,prepareRemoteWorkBranch=false,retainPin=false,removalReceipts=new Map()}){
   const prepareEdition=()=>{
     if(!reviewWork&&(git(root,['rev-parse','HEAD'])!==sourceRevision||(!candidate&&git(root,['symbolic-ref','--short','HEAD'])!=='work/active')
@@ -935,15 +922,15 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       if(prepareRemoteWorkBranch)
         return {revision,retained:null,files:[...files.keys()].sort(),removed:[...removalReceipts.keys()].sort()};
       if(reviewWork){
-        return commitReviewedEdition(root,revision,()=>{
-          if(git(shared,['rev-parse',workRef])!==local||git(shared,['for-each-ref','--format=%(objectname)',pendingRef])!==previousPending)
-            throw Error('PANDO_RETRY_HEAD');
-          if(!previousPending&&git(shared,['rev-parse','refs/remotes/origin/work/active'])!==baselineRevision)
-            throw Error('PANDO_RETRY_HEAD');
-          if(libraryWriteLeases(shared).some(l=>l.alive&&l.prefixes.some(p=>[...selected].some(q=>scopesOverlap(p,q)))))throw Error('A library writer overlaps the Viewer edition');
-          run(['update-ref','--stdin'],['start',...reviewRecords.map(id=>'create refs/pando/review/records/'+id+' '+revision),'update '+workRef+' '+revision+' '+local,
-          (previousPending?'update '+pendingRef+' '+revision+' '+previousPending:'create '+pendingRef+' '+revision),'prepare','commit',''].join('\n'));
-        });
+        // Compare and advance just these refs in a single Git transaction.
+        if(git(shared,['rev-parse',workRef])!==local||git(shared,['for-each-ref','--format=%(objectname)',pendingRef])!==previousPending)
+          throw Error('PANDO_RETRY_HEAD');
+        if(!previousPending&&git(shared,['rev-parse','refs/remotes/origin/work/active'])!==baselineRevision)
+          throw Error('PANDO_RETRY_HEAD');
+        if(libraryWriteLeases(shared).some(l=>l.alive&&l.prefixes.some(p=>[...selected].some(q=>scopesOverlap(p,q)))))throw Error('A library writer overlaps the Viewer edition');
+        run(['update-ref','--stdin'],['start',...(!previousPending?['verify refs/remotes/origin/work/active '+baselineRevision]:[]),...reviewRecords.map(id=>'create refs/pando/review/records/'+id+' '+revision),'update '+workRef+' '+revision+' '+local,
+        (previousPending?'update '+pendingRef+' '+revision+' '+previousPending:'create '+pendingRef+' '+revision),'prepare','commit',''].join('\n'));
+        return {revision};
       }
       if(advanceWorkBranch){
         git(shared,['update-ref',workRef,revision,baselineRevision]);
@@ -1080,10 +1067,9 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
  if((!connectViewer&&!expectedRemote)||!Array.isArray(prefixes)||!prefixes.length
    ||prefixes.some(path=>!/^assets\/data\/[A-Za-z0-9._/-]+$/.test(path)||path.split('/').some(part=>!part||part==='.'||part==='..')))
   throw Error('Runtime publication requires explicit data prefixes and an expected remote revision');
- const publish=trial?fn=>withCheckoutLock(librarySharedCheckout(root),fn):fn=>withLibraryLock(root,fn);
- return publish(()=>{
+ const workPublication=trial||branch==='work/active';
+ const publish=()=>{
   const shared=librarySharedCheckout(root),config=libraryConfig(root),source=sourceRevision??config.revision,head=git(shared,['rev-parse','HEAD']);
-  const workPublication=trial||branch==='work/active';
   if(!trial&&workPublication&&(git(root,['branch','--show-current'])!==branch||!sourceRevision))
    throw Error('Work branch publication requires the Viewer work branch and an explicit stored edition');
   // Main publication uses a scratch index and a receipt with the original tree.
@@ -1101,16 +1087,18 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
     ||git(shared,['diff','--name-only','--no-renames','-z','--','archive/index.json','assets/data'])
       .split('\0').some(path=>path==='archive/index.json'||included(path)))))
    throw Error('Preserve library source work before runtime publication');
-  if(libraryWriteLeases(shared).some(lease=>lease.alive&&lease.prefixes.some(a=>prefixes.some(b=>scopesOverlap(a,b)))))throw Error('Runtime publication overlaps an active writer');
+  const checkWriters=()=>{
+   if(libraryWriteLeases(shared).some(lease=>lease.alive&&lease.prefixes.some(a=>prefixes.some(b=>scopesOverlap(a,b)))))throw Error('Runtime publication overlaps an active writer');
+  };
+  checkWriters();
   const ref=libraryPublicationRef(branch);
   const remote=()=>publicationHead(shared,ref);
   const dataStart=remote();
   function changedHead(message,cause){
     const error=Error(message,{cause});
     if(workPublication){
-      git(shared,['fetch','--no-tags','origin',ref]);
-      const latest=git(shared,['rev-parse','FETCH_HEAD']);
-      if(latest!==remote())throw error;
+      const latest=remote();
+      git(shared,['fetch','--no-tags','--no-write-fetch-head','origin',latest]);
       if(latest!==baselineRevision){
         git(shared,['merge-base','--is-ancestor',baselineRevision,latest]);
         error.remoteRevision=latest;
@@ -1125,7 +1113,7 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
    throw Error('The work branch candidate must name its publication baseline as its sole parent');
   if(dataStart!==baselineRevision){
     const canRetry=connectViewer||(workPublication&&!updateAppPin&&directCandidate);
-    if(canRetry)git(shared,['fetch','--no-tags','origin',ref]);
+    if(canRetry)git(shared,['fetch','--no-tags','--no-write-fetch-head','origin',dataStart]);
     if(!canRetry||git(shared,['rev-list','--parents','-n','1',dataStart])!==dataStart+' '+baselineRevision)
     changedHead('Runtime publication remote '+branch+' advanced; preserve both revisions and retry');
   }
@@ -1227,6 +1215,7 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
     if(![revision,dataStart].includes(pin.revision)||!isDeepStrictEqual(pin,{...config,revision:pin.revision}))
      throw Error('The remote Viewer pin points to a different edition');
    }
+   checkWriters();
    if(remote()!==dataStart)changedHead('Runtime publication remote '+branch+' changed before push');
    if(revision!==dataStart){
     try{run(['push','origin',revision+':'+ref]);}
@@ -1239,9 +1228,16 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
    const assertDataHead=()=>{
     if(remote()!==revision)throw Error('Runtime publication remote revision verification failed');
    };
-   assertDataHead();
+   if(!workPublication)assertDataHead();
    verifyRemote({repository:config.repository,revision,resources:[...resources].map(([path,oid])=>({path,oid,bytes:sizes.get(path)}))});
-   if(remote()!==revision)throw Error('Runtime publication remote advanced during byte verification');
+   // The verified commit remains published when another editor advances the
+   // same branch. Never move a newer Viewer pin back to this revision.
+   const publishedHead=remote();
+   if(publishedHead!==revision){
+    if(!workPublication||(!connectViewer&&updateAppPin))throw Error('Runtime publication remote advanced during byte verification');
+    git(shared,['fetch','--no-tags','--no-write-fetch-head','origin',publishedHead]);
+    git(shared,['merge-base','--is-ancestor',revision,publishedHead]);
+   }
    // Record ancestry only: source/report editions remain independent of this
    // scoped remote tree. Never push this local receipt or the source HEAD.
    let receipt=null;
@@ -1252,8 +1248,23 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
    }
    let viewerRevision;
    if(connectViewer){
-    try{viewerRevision=connectPublishedViewer(root,ref,viewerStart,config,revision,assertDataHead);}
-    catch(error){throw Error('Map edition '+revision+' is published. Viewer connection is incomplete; retry the same publication. '+error.message,{cause:error});}
+    try{
+     assertDataHead();
+     viewerRevision=connectPublishedViewer(root,ref,viewerStart,config,revision,assertDataHead);
+    }catch(error){
+     const latest=remote();
+     if(latest===revision)throw Error('Map edition '+revision+' is published. Viewer connection is incomplete; retry the same publication. '+error.message,{cause:error});
+     if(latest!==publishedHead){
+      git(shared,['fetch','--no-tags','--no-write-fetch-head','origin',latest]);
+      git(shared,['merge-base','--is-ancestor',revision,latest]);
+     }
+     const current=viewerPublicationState(root,ref);
+     const pin=JSON.parse(git(root,['show',current.remote+':'+viewerPinPath]));
+     if(!isDeepStrictEqual(pin,{...config,revision:latest}))throw Error('Map edition '+revision+' is published; newer Viewer pin not verified.',{cause:error});
+     viewerRevision=connectPublishedViewer(root,ref,current,config,latest,()=>{
+      if(remote()!==latest)throw Error('Viewer map edition advanced again');
+     });
+    }
    }else if(updateAppPin){
     if(workPublication&&(git(root,['branch','--show-current'])!==branch||!isDeepStrictEqual(libraryConfig(root),config)))
      throw Error('Viewer branch or data pin changed during work branch publication');
@@ -1261,7 +1272,10 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
    }
    return {revision,parent:baselineRevision,sourceRevision:source,localReceipt:receipt,paths:selected.map(([path])=>path),removed,storedObjects:resources.size-1,...(connectViewer?{viewerRevision}:{})};
   }finally{for(const path of [scratch+'.lock',scratch])if(existsSync(path))unlinkSync(path);}
- });
+ };
+ // Immutable work editions use private indexes and fast-forward-only pushes.
+ // Main records a receipt in the source checkout and still needs its writer lock.
+ return workPublication?publish():withLibraryLock(root,publish);
 }
 
 export function recordReportOwner(root, source, paths, owner = libraryOwnerId(root)) {

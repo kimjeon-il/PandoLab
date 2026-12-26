@@ -1,7 +1,7 @@
 import {mkdirSync,writeFileSync,unlinkSync} from 'node:fs';
 import {resolve,dirname} from 'node:path';
 import {buildFrontendSnapshot,pagesMapKey} from '../../scripts/lib/frontend-build.mjs';
-import {createMapBuildReuse} from '../../scripts/lib/map-build-reuse.mjs';
+import {createMapBuildReuse,developmentMapRecords} from '../../scripts/lib/map-build-reuse.mjs';
 import {createBranchPreviewServer} from '../../scripts/branch-preview-server.mjs';
 import {libraryConfig,git,libraryRuntimeLeasePath} from '../../tools/data/library-context.mjs';
 
@@ -23,8 +23,7 @@ try{
   snapshot=await buildFrontendSnapshot({root,sourceCommit,projectId,analyticOnly:true,buildProgress:progress,
     // Leave the individual records unopened on a completed snapshot hit.
     mapBuildReuse:{scope(producers){
-      records=createMapBuildReuse({local:true,output:resolve(root,'.library-data/development-map/analytic-records'),
-        localBudget:{bytes:1024**3,files:16384}});
+      records=developmentMapRecords(root);
       return records.scope(producers);
     }},
     pagesMapReuse:{get:completed.get,put(...args){

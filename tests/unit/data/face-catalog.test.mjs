@@ -31,6 +31,30 @@ test('exterior relink shares exact peer junctions without moving display bends',
   assert.deepEqual(w.arcPath(1,date)[1].raw,join.raw);
 });
 
+test('an earlier administration reuses the next verified face without displacing another owner',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const id='example',start='1958-12-18',end='1960-08-02',reference='1960-08-03';
+  const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});
+  const geometry={type:'Polygon',coordinates:[[[0,0],[1,0],[0,1],[0,0]]]};
+  w.edit({territories:[{id,start:reference,end:'1970-01-01',geometry}]},true);
+  const [face]=w.active(reference,id).keys();
+  const request={territories:[{id,start,end,geometry:w.geometry(reference,id),reuseNext:true}]};
+  const mismatch={type:'Polygon',coordinates:[[[0,0],[2,0],[0,1],[0,0]]]};
+  assert.throws(()=>w.edit({territories:[{id,start,end,geometry:mismatch,reuseNext:true}]}),/outline/);
+  const rows=w.owners.get(face);
+  rows.unshift({from:start,to:start,ids:['neighbour']});
+  assert.throws(()=>w.edit(request,true),/Occupied/);
+  assert.equal(w.active(start,id).size,0);
+  rows.shift();
+  const result=w.edit(request);
+  assert.equal(w.active(start,id).size,0);
+  assert.deepEqual(w.edit(request,true),result);
+  assert.deepEqual([...w.active(end,id).keys()],[face]);
+  assert.equal(w.active('1958-12-17',id).size,0);
+  assert.deepEqual(w.geometry(start,id),w.geometry(reference,id));
+  assert.throws(()=>w.edit(request,true),/Occupied/);
+});
+
 test('detached additions preserve existing faces and expire with their own interval',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});

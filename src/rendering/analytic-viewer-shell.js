@@ -66,7 +66,9 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
   Promise.resolve().then(()=>source.prefetchNavigation(c,{signal:controller.signal,canAssemble:()=>!disposed&&!lost&&generation===c.generation&&contextRevision===c.contextRevision&&navigationEpoch===c.navigationEpoch&&!residency.isUnderPressure()})).catch(()=>{}).finally(()=>{if(navigationPrefetch===controller){navigationPrefetchFinished++;navigationPrefetch=null;}});
  }catch{cancelNavigationPrefetch();}}
  function noteNavigation(){if(!loaded)return;fastPaintRequested=true;requestPaintRefine();}
- const input=makeInput({getCamera:()=>loaded&&!lost?camera:null,getPresentedCamera:()=>adapter?.canPickFrame()?adapter.accepted().context.camera:null,getViewport:()=>viewport,
+ const input=makeInput({
+    readNorthUp:()=>deps.preferences.userPreferences.appearance.northUp,
+    getCamera:()=>loaded&&!lost?camera:null,getPresentedCamera:()=>adapter?.canPickFrame()?adapter.accepted().context.camera:null,getViewport:()=>viewport,
  setCamera:(next,{invalidateFrame=true}={})=>{if(next!==camera){if(camera&&next.view.zoom<camera.view.zoom)cancelNavigationPrefetch();framePreserver?.cancelScheduled();noteNavigation();}camera=next;view=next.view;if(invalidateFrame)invalidate('analytic-camera');},invalidate,signal:lifetime.signal,beforeMovement:()=>framePreserver?.cancelScheduled(),
  onMovementStart:()=>{cancelNavigationPrefetch({reset:true});deps.domains.renderingDomain.beginInteraction('three-move');},
  onMovementEnd:()=>{requestPaintRefine();deps.domains.renderingDomain.endInteraction('three-move-end');}});
@@ -164,7 +166,7 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
  }
  function runtime(){return {renderer:'three',mapReady:ready&&!lost,webglContextLost:lost,projectRenderBlocked:!!error,moving:input.isMoving(),temporalPresentationPending:presentation.temporalPending(),temporalSourceAdmitted:presentation.ticket?.sourceAdmitted!==false,temporalPresentationFailed:!!presentation.ticket?.error,initialViewInteractive:loaded&&!lost,memoryPressure:residency.isUnderPressure()}}
  const dirty=(fn,reason)=>{fn?.();invalidate(reason)};
- return Object.freeze({kind:'three',projection,get loaded(){return loaded},inputElement:()=>canvas,subscribeInput:input.subscribeInput,isMoving:input.isMoving,attach,initialize,cameraSnapshot:()=>camera?.view??null,getRenderPixelRatio:()=>viewport?.dpr??1,verifyLayout,syncCameraFromState,fitWorld,fitMapBounds,fitGeometry:f=>{const b=globeFeatureBounds(f);return !!b&&fitMapBounds(b)},isAtWorldView:()=>!!viewport&&Math.abs(view.zoom-worldFit().zoom)<.01&&Math.abs(view.center[0]-15)<.1&&Math.abs(view.center[1]-12)<.1,panBy:input.panBy,
+ return Object.freeze({kind:'three',projection,get loaded(){return loaded},inputElement:()=>canvas,subscribeInput:input.subscribeInput,isMoving:input.isMoving,attach,initialize,cameraSnapshot:()=>camera?.view??null,getRenderPixelRatio:()=>viewport?.dpr??1,verifyLayout,syncNorthUp:input.syncNorthUp,syncCameraFromState,fitWorld,fitMapBounds,fitGeometry:f=>{const b=globeFeatureBounds(f);return !!b&&fitMapBounds(b)},isAtWorldView:()=>!!viewport&&Math.abs(view.zoom-worldFit().zoom)<.01&&Math.abs(view.center[0]-15)<.1&&Math.abs(view.center[1]-12)<.1,panBy:input.panBy,
  setTerritorialFeatures,prepareDatedTerritories,preparePhysicalContext,releasePreparedStartupResources:()=>source.releasePrepared?.(),
  setSelection(v){selection=v;const labels=labelContent?.setSelection(v),roles=paint?.setSelection(v);if(!labels&&!roles)return;if(labels)labelRevision++;if(roles)strokeRevision++;invalidate('analytic-selection')},
  setInteractionStyle(v){interaction=v;if(!paint?.setInteractionStyle(v))return;strokeRevision++;invalidate('analytic-interaction')},

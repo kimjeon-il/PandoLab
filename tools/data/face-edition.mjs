@@ -11,7 +11,5 @@ try{
   process.stdout.write(JSON.stringify({revision:result.revision,count:result.paths.length}));
 }catch(error){
   if(error.remoteRevision)process.stdout.write(JSON.stringify({retryBase:error.remoteRevision}));
-  else if(error.cause?.code==='EEXIST'&&error.cause.path?.endsWith('.lock'))
-    process.stdout.write(JSON.stringify({busy:true}));
   else throw error;
 }

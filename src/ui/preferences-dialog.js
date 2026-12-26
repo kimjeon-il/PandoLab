@@ -64,6 +64,7 @@ export function createPreferencesDialog({ document, window = globalThis.window,
       button.setAttribute('aria-pressed', String(button.dataset.preferenceTheme === preferences.appearance.theme));
     get('preferencesObjectColorsInput').checked = view.layerPresentation?.styles?.objects?.colorVisible !== false;
     get('preferencesNativeNamesInput').checked = preferences.labels.place.showNativeNames;
+    get('preferencesNorthUpInput').checked = preferences.appearance.northUp;
     get('preferencesSmoothLinesInput').checked = preferences.appearance.smoothLines;
     get('preferencesFormalCountryNamesInput').checked = preferences.appearance.showFormalCountryNames;
     get('preferencesGraticuleInput').checked = view.backgroundSettings?.graticule !== false;
@@ -113,6 +114,7 @@ export function createPreferencesDialog({ document, window = globalThis.window,
   });
   for (const button of modal.querySelectorAll('[data-preference-theme]'))
     listen(button,'click', () => applyAppearance({theme:button.dataset.preferenceTheme}));
+  listen(get('preferencesNorthUpInput'),'change', event => applyAppearance({northUp:event.currentTarget.checked},{reason:'north-up'}));
   listen(get('preferencesSmoothLinesInput'),'change', event => applyAppearance({smoothLines:event.currentTarget.checked}));
   listen(get('preferencesFormalCountryNamesInput'),'change', event =>
     applyAppearance({showFormalCountryNames:event.currentTarget.checked}, {reason:'formal-country-name-display'}));

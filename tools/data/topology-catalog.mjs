@@ -76,7 +76,7 @@ function bindTerritories(descriptor,timeline,definition){
       const follows=(a,b)=>a&&b&&String(next(a))===String(parseTemporal(b).startKey);
       const first=rows=>rows.map(r=>r.validFrom).sort()[0];
       const existingFlags=records.propertyBindings.filter(r=>r.property==='flag');
-      if(records.lifetimes.length!==1||records.lifetimes[0].validFrom!==start||
+      if(!records.lifetimes.some(r=>startDay(r.validFrom)<=start&&(r.validTo??lastDay)>=end)||
          !follows(end,first(records.geometryBindings))||!follows(end,first(records.parentRelations))||
          timeline[0].from!==start||!parents.length||parents[0].validFrom!==start||
          parents.at(-1).validTo!==end||parents.some((r,i)=>!r.parentId||r.parentId===id||
@@ -94,6 +94,22 @@ function bindTerritories(descriptor,timeline,definition){
       records.parentRelations.unshift(...prior);
       records.propertyBindings.push(...earlier);
       props.notes=[props.notes,notes,...urls].filter(Boolean).join('\n');
+      // A continuous face can span multiple lifetimes. Keep the later
+      // bindings, including the original source version at the transition.
+      let last=null;
+      for(const {from,to,ref} of timeline){
+        if(from>end)break;
+        if(last===null?from!==start:!follows(last,from))throw Error('Incomplete earlier territory '+id);
+        const dates={validFrom:from,validTo:to>end?end:to};
+        records.geometryBindings.push({...record('geometryBindings',from,dates),geometryRef:ref});
+        descriptor.sourceBindings.push({objectRef,...dates,geometryRef:ref,sourceVersionId:id+':faces:'+from});
+        last=dates.validTo;
+        if(last===end)break;
+      }
+      if(last!==end)throw Error('Incomplete earlier territory '+id);
+      for(const rows of [records.geometryBindings,descriptor.sourceBindings])
+        rows.sort((a,b)=>startDay(a.validFrom).localeCompare(startDay(b.validFrom)));
+      return;
     }else if(definition.extendFrom){
       const [life]=records.lifetimes,previous=definition.extendFrom;
       const names=records.propertyBindings.filter(r=>r.property==='name'&&r.validTo===previous);

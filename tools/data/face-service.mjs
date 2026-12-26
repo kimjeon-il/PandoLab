@@ -149,7 +149,11 @@ async function handle(q){
       const joining=edits.every(({request})=>request.territories?.length&&
         request.territories.every(t=>t.predecessor)&&!request.seams?.length&&
         (request.definitions??[]).every(d=>d.names&&d.id===request.territories[0].id));
-      const scope=scoped||joining?new Set(appliedRanges.flatMap(rows=>rows.flatMap(r=>r.owners))):null;
+      const extending=edits.every(({request})=>request.territories?.length&&
+        request.territories.every(t=>t.reuseNext===true)&&!request.seams?.length&&
+        request.definitions?.length===request.territories.length&&request.territories.every(t=>
+          request.definitions.some(d=>d.prepend&&d.id===t.id&&d.start===t.start&&d.end===t.end)));
+      const scope=scoped||joining||extending?new Set(appliedRanges.flatMap(rows=>rows.flatMap(r=>r.owners))):null;
       if(joining){
         const old=new Set(batches.map(b=>b.territories[0].predecessor));
         for(const id of old)scope.add(id);
