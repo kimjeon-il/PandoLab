@@ -38,11 +38,11 @@ const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const active=(r,d)=>r.from<=d&&d<=r.to;
 const validDay=d=>{try{nextAnalyticDay(d);return true;}catch{return false;}};
 const sizeOK=x=>Number.isSafeInteger(x)&&x>0;
-const compilerKeys=new Set(['maxEdges','maxFaces','maxDepth','maxCells','maxIndexedSegments','maxBandRefs','exactOnlyFallback','maxExactEdges','maxExactFaces','maxBudgetDepth','maxOverflowDepth']);
+const compilerKeys=new Set(['vectorFastUniform','maxEdges','maxFaces','maxDepth','maxCells','maxIndexedSegments','maxBandRefs','exactOnlyFallback','maxExactEdges','maxExactFaces','maxBudgetDepth','maxOverflowDepth']);
 function contract({implementationSha256,compilerOptions,N,rootDepth}) {
  if(!hex(implementationSha256)||!Number.isSafeInteger(rootDepth)||rootDepth< -4||rootDepth>0||!Number.isSafeInteger(N)||N<2||N>256||(N&(N-1))||!compilerOptions||Object.getPrototypeOf(compilerOptions)!==Object.prototype)throw Error('Invalid certified raster contract');
  const entries=Object.entries(compilerOptions).sort(([a],[b])=>a.localeCompare(b));
- for(const [k,v] of entries)if(!compilerKeys.has(k)||(k==='exactOnlyFallback'?typeof v!=='boolean':!Number.isSafeInteger(v)||v<0))throw Error('Invalid certified compiler option '+k);
+ for(const [k,v] of entries)if(!compilerKeys.has(k)||(k==='exactOnlyFallback'||k==='vectorFastUniform'?typeof v!=='boolean':!Number.isSafeInteger(v)||v<0))throw Error('Invalid certified compiler option '+k);
  return {implementationSha256,compilerOptions:Object.fromEntries(entries),N,rootDepth};
 }
 function normalizedAddress(a,rootDepth){if(!a||a.depth!==rootDepth||!Number.isSafeInteger(a.x)||!Number.isSafeInteger(a.y))throw Error('Invalid certified root address');const adr={depth:a.depth,x:a.x,y:a.y};tileBounds(adr);return adr;}
