@@ -3,6 +3,7 @@ import {buildAnalyticVectorWorld} from './globe-analytic-vector-world.mjs';
 import {buildHistoricRoleWorldPreview} from './globe-analytic-historic-role-preview.mjs';
 import {stageVectorWorldTransport} from './globe-analytic-vector-transport.mjs';
 import {buildAnalyticCertifiedRasterAssets} from './globe-analytic-certified-build.mjs';
+import {createAnalyticInputReader} from './globe-analytic-source.mjs';
 import {analyticBuildMode,buildAnalyticArchive,buildAnalyticMetadata,buildAnalyticPhysicalArchive} from './globe-analytic-build.mjs';
 import {createMapRecordRecipe} from './map-build-recipes.mjs';
 import {buildCoreReadPackets} from './core-read-packets.mjs';
@@ -99,7 +100,7 @@ function verifiedCoreManifestHash(assets){
 }
 
 /** Build the one Viewer runtime shared by browser and Windows review, without output mutations. */
-export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,pagesTransport=false,experimentalSharedFaces,analyticOnly=false,prebuiltAnalyticArchives=null,certifiedRasterScope=null,historicRolePreviewDay=null,historicRolePreviewRange=null,historicRoleCoarseOnly=false,retainPrivateHistoricRoleDerivation=null,buildProgress}={}){
+export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,readPinnedBatch,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,pagesTransport=false,experimentalSharedFaces,analyticOnly=false,prebuiltAnalyticArchives=null,certifiedRasterScope=null,historicRolePreviewDay=null,historicRolePreviewRange=null,historicRoleCoarseOnly=false,retainPrivateHistoricRoleDerivation=null,buildProgress}={}){
  if(resourceProfile!==undefined&&!['map-data','test-fixture'].includes(resourceProfile))throw Error('Invalid frontend resource profile');
  experimentalSharedFaces??=resourceProfile!=='test-fixture'&&projectId==='default-world'&&!developmentMapCache?.onDemand;
  if(experimentalSharedFaces&&developmentMapCache?.onDemand)throw Error('Shared faces require a full map build');
@@ -178,6 +179,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  const catalogInputs=Object.create(null);
  let worldGlobe,worldBuildKey,analyticArchive,analyticPhysical;
  const analyticOutlineMeta=new Map(),analyticVectorWorlds=new Map();
+ const readAnalyticSource=analyticOnly?createAnalyticInputReader(pinned?.readTransient??readPinnedData,pinned?.readBatch??readPinnedBatch,mapReuse,progress):null;
  async function prepareView(project,source){
  const {projectId}=project;
  const resource=role=>mapProjectResourcePath(project,role);
@@ -208,11 +210,10 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  let countryBoundarySeed,globePreview,globeAnalytic,historyBounds,mapEntry;
  if(analyticOnly){
   const emit=(path,bytes)=>{generated(path,bytes,'viewer');globeAssetPaths.add(path);};
-  const readAnalyticSource=pinned?.readTransient??readPinnedData;
   const buildDate=new Date(Number(execFileSync('git',['show','-s','--format=%ct',sourceCommit],{cwd:root,encoding:'utf8'}).trim())*1000);
   const month=buildDate.toISOString().slice(0,7);
   const preferredDay=new Date(Date.UTC(buildDate.getUTCFullYear(),buildDate.getUTCMonth()+1,0)).toISOString().slice(0,10);
-  if(!analyticArchive){progress('analytic native source bands');analyticArchive=buildAnalyticArchive({readPinnedData:readAnalyticSource,emit,reuse:mapReuse,prebuilt:prebuiltAnalyticArchives?.territorial,preferredDay});}
+  if(!analyticArchive){progress('analytic native source bands');analyticArchive=buildAnalyticArchive({readPinnedData:readAnalyticSource,emit,reuse:mapReuse,progress,prebuilt:prebuiltAnalyticArchives?.territorial,preferredDay});}
   const {cachedChunks,...archiveSpec}=analyticArchive;
   let certifiedRaster;
   if(certifiedRasterScope!==null&&projectId===mapProject.projectId){

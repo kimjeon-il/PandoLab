@@ -21,16 +21,27 @@ function inside(ring,[x,y]){
   return hit;
 }
 
+const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const patchDigest=patch=>patch?digest(patch):undefined;
+function remap(polygons,slot){
+  return polygons.map(p=>p.map(r=>r.map(ref=>{
+    const index=slot(Math.abs(ref));
+    if(!index)throw Error('Missing signed outline edge');
+    return Math.sign(ref)*index;
+  })));
+}
 export function createFaceOutlines(data,links){
+  const memo=data.outlineMemo;
   const slices=new Map();
   const arcs=[],paths=[],positions=new Map(),cache=new Map(),endpoints=new Map(),components=new Map();
   // Only reviewed display outlines are reassembled. The rational source
   // junctions, face meshes and ownership chains remain untouched.
-  function repair(shells){
-    if(!data.outlineRepairs)return;
+  function repair(shells,record){
+    if(!data.outlineRepairs&&!record)return;
     const input={type:'MultiPolygon',coordinates:shells.map(s=>s.rings)};
-    const key=createHash('sha256').update(JSON.stringify(input)).digest('hex');
-    const patch=data.outlineRepairs[key];
+    const key=digest(input);
+    if(record)record.before=key;
+    const patch=data.outlineRepairs?.[key];
     if(!patch)return;
     if(!patch.remove.length||patch.remove.some((n,i)=>!Number.isInteger(n)||n<0||n>=shells.length||
       i&&n<=patch.remove[i-1]))throw Error('Invalid outline repair selection');
@@ -61,7 +72,7 @@ export function createFaceOutlines(data,links){
       shells.push({refs,rings,box:globeFeatureBounds({type:'LineString',coordinates:rings[0]}).flat()});
     }
     if(!shells.length)throw Error('Empty repaired outline');
-    return createHash('sha256').update(JSON.stringify(patch)).digest('hex');
+    return patchDigest(patch);
   }
   function component(ring){
     const key=ring.join(',');
@@ -86,6 +97,7 @@ export function createFaceOutlines(data,links){
     return positions.get(path);
   }
   function outline({faces,day}){
+    const parts=memo?[]:null;
     const included=new Set(faces),edges=[],hash=createHash('sha256');
     for(const face of faces)for(const id of data.sides.get(face)){
       const {left,right}=data.arcs.get(id);
@@ -97,6 +109,7 @@ export function createFaceOutlines(data,links){
       }else{
         for(let i=0;i<runs.length;i++){
           const [source,a,b]=runs[sign>0?i:runs.length-1-i];
+          if(memo)parts.push([edges.length,data.arcBytes(source),a,b]);
           const lo=Math.min(a,b),hi=Math.max(a,b),key=source+':'+lo+':'+hi;
           if(!slices.has(key)){
             const path=data.arcPath(source);
@@ -109,6 +122,28 @@ export function createFaceOutlines(data,links){
     }
     const revision=hash.digest('hex');
     if(cache.has(revision))return cache.get(revision);
+    // The global signed indices depend on binding order. Store indices into
+    // this outline's own ordered edges, with separate slots for repair rings.
+    let inputKey,local,slots;
+    if(memo){
+      local=new Map();slots=[0];
+      const refs=edges.map(ref=>{
+        const n=Math.abs(ref);
+        if(!local.has(n)){local.set(n,slots.length);slots.push(n);}
+        return Math.sign(ref)*local.get(n);
+      });
+      inputKey=digest([revision,parts,refs]);
+      const saved=memo.reuse.get('analytic-signed-outline',inputKey);
+      if(saved&&saved.correction===patchDigest(data.outlineRepairs?.[saved.before])){
+        for(const ring of saved.extra){slots.push(arcs.push(ring));paths.push(null);}
+        const polygons=remap(saved.polygons,index=>slots[index]);
+        const result={world:true,revision:saved.revision,polygons,bounds:saved.bounds,
+          get geometry(){return {type:'MultiPolygon',coordinates:outlineCoordinates(polygons,arcs)};}};
+        memo.verified.set(result.revision,saved);
+        cache.set(revision,result);
+        return result;
+      }
+    }
     const outgoing=new Map(),rings=[];
     const endpoint=(ref,end)=>endpoints.get(Math.abs(ref))[ref>0?end:1-end];
     for(const ref of edges){
@@ -149,7 +184,8 @@ export function createFaceOutlines(data,links){
       shell.rings.push(points);
     }
     if(!shells.length)throw Error('Empty territorial outline on '+day);
-    const correction=repair(shells);
+    const beforeRepair=arcs.length,record=memo?{}:null;
+    const correction=repair(shells,record);
     const polygons=shells.map(s=>s.refs);
     const offsets=new Map();
     let offset=0;
@@ -160,6 +196,11 @@ export function createFaceOutlines(data,links){
     }
     const result={world:true,revision:correction?revision+'-'+correction:revision,polygons,offsets,bounds:shells.map(s=>s.box),
       geometry:{type:'MultiPolygon',coordinates:shells.map(s=>s.rings)}};
+    if(memo){
+      const extra=arcs.slice(beforeRepair);
+      const relative=remap(polygons,n=>n>beforeRepair?slots.length+n-beforeRepair-1:local.get(n));
+      memo.pending.set(result.revision,{inputKey,before:record.before,correction,revision:result.revision,polygons:relative,extra,bounds:result.bounds});
+    }
     cache.set(revision,result);
     return result;
   }

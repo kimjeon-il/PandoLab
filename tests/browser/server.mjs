@@ -1,6 +1,5 @@
 import {mkdirSync,writeFileSync,unlinkSync} from 'node:fs';
 import {resolve,dirname} from 'node:path';
-import {analyticWorldRoot} from '../../scripts/lib/globe-analytic-source.mjs';
 import {buildFrontendSnapshot,pagesMapKey} from '../../scripts/lib/frontend-build.mjs';
 import {createMapBuildReuse} from '../../scripts/lib/map-build-reuse.mjs';
 import {createBranchPreviewServer} from '../../scripts/branch-preview-server.mjs';
@@ -16,28 +15,20 @@ const key=recipe();
 if(libraryConfig(root).revision!==config.revision)throw Error('Map pin changed before browser preparation');
 const fetch=process.env.CI==='true';
 const index=JSON.parse(git(checkout,['show',config.revision+':archive/index.json'],{allowFetch:fetch}));
-// A completed map needs no raw face batch. Decode it once on first use during a rebuild.
-let faces;
-const readPinnedData=path=>{
+function pinnedEntry(path){
   const entry=index.files[path];
   if(!entry)throw Error('Missing pinned Viewer asset: '+path);
-  if(path.startsWith(analyticWorldRoot)&&path!==analyticWorldRoot+'manifest.json'){
-    if(!faces){
-      progress('read pinned face batch');
-      faces=decodeArchiveEntries(checkout,new Map(Object.entries(index.files)
-        .filter(([name])=>name.startsWith(analyticWorldRoot)&&name!==analyticWorldRoot+'manifest.json')),config.revision,{fetch});
-    }
-    return faces.get(path);
-  }
-  return decodeArchiveEntry(checkout,entry,config.revision,{fetch});
-};
+  return entry;
+}
+const readPinnedData=path=>decodeArchiveEntry(checkout,pinnedEntry(path),config.revision,{fetch});
+const readPinnedBatch=paths=>decodeArchiveEntries(checkout,new Map(paths.map(path=>[path,pinnedEntry(path)])),config.revision,{fetch});
 
 const cache=createMapBuildReuse({local:true,output:resolve(root,'.library-data/development-map/browser'),
   localBudget:{bytes:1024**3,files:1}});
 const completed=cache.scope(key);
 let snapshot,records;
 try{
-  snapshot=await buildFrontendSnapshot({root,sourceCommit,projectId,readPinnedData,analyticOnly:true,buildProgress:progress,
+  snapshot=await buildFrontendSnapshot({root,sourceCommit,projectId,readPinnedData,readPinnedBatch,analyticOnly:true,buildProgress:progress,
     // Leave the individual records unopened on a completed snapshot hit.
     mapBuildReuse:{scope(producers){
       records=createMapBuildReuse({local:true,output:resolve(root,'.library-data/development-map/analytic-records'),
@@ -52,7 +43,6 @@ try{
   if(records)for(const [kind,{generated,reused,rejected}] of Object.entries(records.stats().operations))
     progress(`${kind}: generated=${generated} reused=${reused} rejected=${rejected}`);
 }finally{
-  faces=undefined;
   records?.close();
   cache.close();
 }

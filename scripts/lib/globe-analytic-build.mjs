@@ -18,7 +18,7 @@ function verifiedChunk(bytes,spec){
  const raw=gunzipSync(bytes,{maxOutputLength:spec.decodedBytes});
  if(raw.length!==spec.decodedBytes||hash(raw)!==spec.contentSha256)throw Error('Invalid analytic cached decoded chunk');
 }
-export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticBandGrid,sourceFactory=readAnalyticNativeSource,prebuilt=null,preferredDay=null}){
+export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticBandGrid,sourceFactory=readAnalyticNativeSource,prebuilt=null,preferredDay=null,progress}){
  const nativeBytes=readPinnedData(analyticWorldRoot+'manifest.json'),sourceDigest=hash(nativeBytes);
  const identity=[analyticBuildMode,sourceDigest,bounds,...(preferredDay!==null?['preferred-archive-v1']:[])];
  const cached=reuse?.get('analytic-band-manifest',identity);
@@ -58,7 +58,7 @@ export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticB
    if(reused)cachedChunks++;
    else reuse?.put('analytic-band-chunk',spec.contentSha256,{bytes,sha256:key});
    emit(analyticChunkBase+key+'.gz',bytes);
-  },{preferredDay,readCompressed(contentSha256,decodedBytes){
+  },{preferredDay,reuse,progress,readCompressed(contentSha256,decodedBytes){
    const saved=reuse?.get('analytic-band-chunk',contentSha256);
    if(saved===undefined)return;
    verifiedChunk(saved.bytes,{sha256:saved.sha256,compressedBytes:saved.bytes?.length,contentSha256,decodedBytes});
@@ -163,9 +163,12 @@ export async function buildAnalyticMetadata({territorial,outlineTerritorial=terr
  const allAssets=new Map(outlineTerritorial.geometryAssets.map(a=>[JSON.stringify([a.id,a.version]),a]));
  // Signed outline closure owns one temporary source topology. Once its compact
  // inspector tables are produced, no per-country geometry closure is retained.
+ const memo=reuse?{reuse,verified:new Map(),pending:new Map()}:null;
  function signedBounds(){
   const outlineRead=builtinNormalizedRead(outlineTerritorial,validateBuiltinReadIndex(outlineTerritorial));
-  const data=readGlobeOutlines(readPinnedData,undefined,{mapOwner:builtinRuntimeOwnerMapper(outlineTerritorial)}),tiers=createOutlineLookup(data,outlineRead.records.geometryBindings);
+  const data=readGlobeOutlines(readPinnedData,undefined,{mapOwner:builtinRuntimeOwnerMapper(outlineTerritorial)});
+  data.outlineMemo=memo;
+  const tiers=createOutlineLookup(data,outlineRead.records.geometryBindings);
   return {bounds:buildHistoryPreviewBounds({...outlineTerritorial,readIndex:outlineRead},tiers),geometryBindings:outlineRead.records.geometryBindings};
  }
  if(!sharedOutlines&&outlineKey){
@@ -208,7 +211,25 @@ export async function buildAnalyticMetadata({territorial,outlineTerritorial=terr
  if(!sharedOutlines)for(const {objectRef,geometryRef} of outlineData.geometryBindings){
   const revision=bounds.bindings[globeTerritoryKey(objectRef.id,geometryRef)];
   if(!revision)throw Error('Analytic outline binding missing '+objectRef.id);
-  geometryFor(revision,geometryRef);
+  const prior=memo?.verified.get(revision);
+  if(prior){
+   const key=JSON.stringify([geometryRef.id,geometryRef.version]);
+   if(!prior.contentSha256||prior.contentSha256!==allAssets.get(key)?.contentSha256)
+    throw Error('Analytic outline geometry identity mismatch '+key);
+   verified.add(key);outlineBoxes.set(revision,prior.boxes);
+  }else geometryFor(revision,geometryRef);
+ }
+ if(memo&&!sharedOutlines){
+  // Only persist outlines admitted by the signed binding and geometry checks.
+  for(const {objectRef,geometryRef} of outlineData.geometryBindings){
+   const revision=bounds.bindings[globeTerritoryKey(objectRef.id,geometryRef)];
+   const record=memo.pending.get(revision);
+   if(!record)continue;
+   const asset=allAssets.get(JSON.stringify([geometryRef.id,geometryRef.version]));
+   reuse.put('analytic-signed-outline',record.inputKey,{...record,contentSha256:asset.contentSha256,boxes:outlineBoxes.get(revision)});
+   memo.pending.delete(revision);
+  }
+  progress('analytic signed outlines built '+(Object.keys(bounds.outlines).length-memo.verified.size)+' reused '+memo.verified.size);
  }
  geometries.clear();
  const rows=[],slotByKey=new Map(),worldSlots=[],worldKeys=new Set();

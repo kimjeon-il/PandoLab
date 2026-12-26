@@ -42,7 +42,9 @@ export function createMapRecordRecipe(readSourceBytes,{calculation,zlib=process.
   declare(['land-alignment'],[lib('globe-land-alignment'),...source],{native:true});
   declare(['label-anchor'],label,{labels:true});
   declare(['analytic-label-anchor'],[...label,lib('globe-analytic-build')],{labels:true});
-  declare(['analytic-outlines'],[lib('globe-analytic-build'),lib('globe-analytic-outlines'),lib('history-preview-bounds')],{native:true,compression:true});
+  declare(['analytic-input'],[lib('globe-analytic-source')]);
+  declare(['analytic-arc-rows'],[lib('globe-analytic-band-archive')]);
+  declare(['analytic-outlines','analytic-signed-outline'],[lib('globe-analytic-build'),lib('globe-analytic-outlines'),lib('history-preview-bounds')],{native:true,compression:true});
   declare(['stroke-gzip','core-read-gzip'],[lib('map-record-gzip')],{compression:true});
   declare(['country-cell'],meshWriter,{compression:true});
   declare(['stroke-chunks'],packet,{compression:true});

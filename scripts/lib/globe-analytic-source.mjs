@@ -11,6 +11,44 @@ const integer = Number.isSafeInteger;
 const view = new DataView(new ArrayBuffer(8));
 const verifiedClosures = new WeakSet();
 
+// The manifest is always read at the selected pin. Only missing content is
+// requested from the archive, in a single batch shared by both consumers.
+export function createAnalyticInputReader(read,readBatch,reuse,progress=()=>{}){
+ const manifestPath=analyticWorldRoot+'manifest.json';
+ let manifest,files;
+ return path=>{
+  if(path===manifestPath)return manifest??=read(path);
+  if(!path.startsWith(analyticWorldRoot))return read(path);
+  if(!files){
+   const index=JSON.parse(manifest??=read(manifestPath)),missing=new Map();
+   files=new Map();
+   function request(name,digest){
+    const key=analyticWorldRoot+name;
+    const bytes=reuse?.get('analytic-input',digest);
+    if(bytes!==undefined&&sha(bytes)===digest)files.set(key,bytes);
+    else missing.set(key,digest);
+   }
+   for(const kind of ['vertex','run','arc','owner','period']){
+    for(const [i,spec] of (index.chunks[kind]??[]).entries()){
+     if(spec.file!==kind+'/'+String(i).padStart(5,'0')+'.json')throw Error('Unexpected face chunk');
+     request(spec.file,spec.sha256);
+    }
+   }
+   for(const name of ['variants','periods','decisions'])if(index[name])request(name+'.json',index[name]);
+   progress('analytic inputs read '+missing.size+' reused '+files.size);
+   const batch=missing.size&&readBatch?readBatch([...missing.keys()]):null;
+   for(const [key,digest] of missing){
+    const bytes=batch?batch.get(key):read(key);
+    if(!bytes||sha(bytes)!==digest)throw Error('Invalid pinned analytic input '+key);
+    reuse?.put('analytic-input',digest,bytes);
+    files.set(key,bytes);
+   }
+  }
+  if(!files.has(path))throw Error('Undeclared analytic input '+path);
+  return files.get(path);
+ };
+}
+
 function interval(from,to) {
   if (!dateOK(from) || !dateOK(to) || from>to) throw Error('Invalid source interval '+from+' '+to);
 }

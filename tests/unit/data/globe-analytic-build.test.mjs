@@ -4,7 +4,9 @@ import {createHash} from 'node:crypto';
 import {buildAnalyticArchive,buildAnalyticPhysicalArchive,buildAnalyticMetadata,analyticChunkBase} from '../../../scripts/lib/globe-analytic-build.mjs';
 import {buildAnalyticVectorWorld} from '../../../scripts/lib/globe-analytic-vector-world.mjs';
 import {verifyAnalyticPagesArchive} from '../../../scripts/lib/globe-analytic-pages-identity.mjs';
-import {analyticWorldRoot as root} from '../../../scripts/lib/globe-analytic-source.mjs';
+import {readGlobeOutlines} from '../../../scripts/lib/globe-analytic-outlines.mjs';
+import {facePeriods} from '../../../scripts/lib/globe-face-periods.mjs';
+import {createAnalyticInputReader,analyticWorldRoot as root} from '../../../scripts/lib/globe-analytic-source.mjs';
 import {createAnalyticPhysicalCatalog} from '../../../src/rendering/globe-analytic-physical.js';
 import {createStreamingAnalyticBandReader} from '../../../scripts/lib/globe-analytic-band-archive.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
@@ -54,41 +56,57 @@ test('editing one face rebuilds only its latitude band and label and matches an 
    inputs.set(root+'variants.json',variants);manifest.variants=hash(variants);
   }
   replaceRows('vertex',vertices);
+  // A reviewed ring also allocates an output-only signed arc. It must move
+  // with the unchanged polygon when the binding order changes.
+  const before=hash(JSON.stringify({type:'MultiPolygon',coordinates:[[[...rings[0],rings[0][0]]]]}));
+  manifest.outlineRepairs={[before]:{remove:[0],append:[[[[0,3]]]]}};
   inputs.set(root+'manifest.json',Buffer.from(JSON.stringify(manifest)));
-  const {spec:archive,assets}=build(inputs,reuse,{preferredDay:day});
-  const emit=(path,bytes)=>assets.set(path,bytes),messages=[],progress=s=>messages.push(s);
+  const messages=[],progress=s=>messages.push(s),requested=[];
+  const readPinnedData=createAnalyticInputReader(path=>{
+   assert.equal(path,root+'manifest.json');return inputs.get(path);
+  },paths=>{
+   requested.push(...paths);return new Map(paths.map(p=>[p,inputs.get(p)]));
+  },reuse,progress);
+  const {spec:archive,assets}=build(inputs,reuse,{preferredDay:day,progress,readPinnedData});
+  const emit=(path,bytes)=>assets.set(path,bytes);
   const physical=await buildAnalyticPhysicalArchive({physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},
    physicalSha256:d,hydroSha256:d,sourceFactory:()=>createAnalyticPhysicalCatalog([]),emit,reuse});
   const records={schemaVersion:3,lifetimes:[],geometryBindings:[],parentRelations:[],propertyBindings:[]};
   const readIndex={schemaVersion:1,sourceHashes:[],identities:[],records};
   const rawIndex={entities:[],geometryAssets:[],readIndex};
-  const bounds={bindings:{},outlines:{},arcs:[]};
+  const periods=facePeriods(readGlobeOutlines(readPinnedData));
   for(const [i,id]of ['A','B'].entries()){
    const ring=[...rings[i],rings[i][0]],geometry={type:'MultiPolygon',coordinates:[[ring]]};
-   const digest=hash(JSON.stringify(geometry)),geometryRef={id:'territorial-face:world:'+digest,version:1};
+   const digest=hash(JSON.stringify(geometry)),geometryRef=periods.get(id).at(-1).ref;
    rawIndex.entities.push({entityId:id,sha256:digest,geometryRefs:[geometryRef]});
    rawIndex.geometryAssets.push({...geometryRef,type:geometry.type,contentSha256:digest});
-   const span={objectRef:{domain:'territorial',id},validFrom:'1900-01-01',validTo:null};
+   const span={objectRef:{domain:'territorial',id},validFrom:'1911-01-01',validTo:null};
    readIndex.sourceHashes.push(digest);readIndex.identities.push({type:'Feature',id,geometry:null,properties:{entityKind:'general',metadata:{}}});
    records.lifetimes.push({...span,id:'life'+id});records.geometryBindings.push({...span,id:'geo'+id,geometryRef});
    records.parentRelations.push({...span,id:'parent'+id,parentId:'',coverageMode:'explicit'});
-   bounds.bindings[JSON.stringify([id,geometryRef.id,1])]=digest;
-   bounds.outlines[digest]=[[[bounds.arcs.push(ring)]]];
   }
+  // Force a different shared arc number for the unchanged first polygon.
+  if(east>11)records.geometryBindings.reverse();
   await buildAnalyticVectorWorld({archive,physical,rawIndex,day,readGenerated:p=>assets.get(p),emit,reuse,progress});
   const computed=[];
-  await buildAnalyticMetadata({territorial:rawIndex,month:day.slice(0,7),sharedOutlines:{bounds,historyBounds:{}},
+  await buildAnalyticMetadata({territorial:rawIndex,month:day.slice(0,7),readPinnedData,progress,
    d3Source:'this.d3={geo:{area:()=>1}}',computeLabelAnchor:({geometry})=>{
     const coordinate=geometry.coordinates[0][0][1];computed.push(coordinate);return {coordinate};
    },emit,reuse});
-  return {assets,computed,bands:messages.filter(s=>s.startsWith('vector world source band'))};
+  return {assets,computed,messages,requested,bands:messages.filter(s=>s.startsWith('vector world source band'))};
  }
  const reuse=cache(),initial=await edition(11,reuse),changed=await edition(11.5,reuse);
  assert.equal(initial.bands.length,45);assert.equal(initial.computed.length,2);
+ assert.deepEqual(changed.requested,[root+'vertex/00000.json']);
+ assert.ok(changed.messages.includes('analytic arc editions classified 1 reused 1'));
+ assert.ok(changed.messages.includes('analytic signed outlines built 1 reused 1'));
  assert.deepEqual(changed.bands,['vector world source band 10..14']);
  assert.deepEqual(changed.computed,[[11.5,10.25]]);
  assert.deepEqual(changed.assets,(await edition(11.5)).assets);
  const dated=await edition(11.5,reuse,true);
+ assert.deepEqual(dated.requested,[root+'vertex/00000.json',root+'run/00000.json',root+'variants.json']);
+ assert.ok(dated.messages.includes('analytic arc editions classified 1 reused 2'));
+ assert.ok(dated.messages.includes('analytic signed outlines built 0 reused 2'));
  assert.deepEqual(dated.bands,[]);
  assert.deepEqual(dated.computed,[]);
  assert.ok([...dated.assets.keys()].some(path=>path.startsWith(analyticChunkBase)&&!changed.assets.has(path)));
