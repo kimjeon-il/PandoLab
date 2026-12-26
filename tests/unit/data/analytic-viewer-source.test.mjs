@@ -61,6 +61,19 @@ for(const compact of [false,true])test('synthetic admitted catalog geometry bind
  identity=null;await assert.rejects(source.admitCountry(rows,{day,generation:7}),/custom\/project/);source.dispose();
 });
 
+test('map label font uses one losslessly compressed browser asset in the deployment closure',async()=>{
+ const {GLOBE_LABEL_FONT_PATH}=await import('../../../src/rendering/globe-label-raster.js');
+ const {runtimeDependencies}=await import('../../../scripts/lib/product-assets.mjs');
+ const {existsSync}=await import('node:fs');
+ assert.match(GLOBE_LABEL_FONT_PATH,/\.woff2$/);
+ assert.deepEqual(runtimeDependencies['assets/js/modules/three-globe-labels.js'],[GLOBE_LABEL_FONT_PATH]);
+ const asset=new URL('../../../'+GLOBE_LABEL_FONT_PATH,import.meta.url);
+ const font=readFileSync(asset);
+ assert.equal(font.subarray(0,4).toString('ascii'),'wOF2');
+ assert(font.byteLength<7*1024*1024);
+ assert.equal(existsSync(new URL(asset.href.replace(/\.woff2$/,'.ttf'))),false);
+});
+
 test('production deploy worker and Three dynamic dependency identities are explicitly catalogued',async()=>{
  const {dynamicExpressions,runtimeDependencies}=await import('../../../scripts/lib/product-assets.mjs');
  const {createRuntimeContext}=await import('../../../src/runtime/runtime-context.js');
