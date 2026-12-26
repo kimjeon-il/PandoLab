@@ -68,7 +68,8 @@ function start() {
           // These are the exact first-view dependencies, not visible tiles or
           // retained old mesh files. Their verified bytes cross the handoff.
           void startupAssets.warm([...(a.coreRead?.parts??[]),a.renderCatalog,a.manifest,a.physical?.manifest,
-            a.countryLabels,...(a.historicRolePrograms?.windows?[a.historicRolePrograms.index,a.historicRolePrograms.owners]:[a.vectorWorld?.index])]);
+            a.countryLabels,...(a.historicRolePrograms?.windows?[a.historicRolePrograms.index,a.historicRolePrograms.owners]:[a.vectorWorld?.index])],
+            {storedFallback:a.historicRolePrograms?.windows?[a.historicRolePrograms.index]:[]});
         }else if (!coreReady) warmCatalog(map,controller.signal).catch(error => {
           if (!controller.signal.aborted) console.debug('Startup catalog prefetch deferred to renderer',error);
         });

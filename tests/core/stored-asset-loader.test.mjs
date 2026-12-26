@@ -260,6 +260,23 @@ test('startup transfer survives a completed prefetch without persistent storage'
  assert.equal(pool.take({...spec,decodedBytes:6}),null);
 });
 
+test('mandatory compressed startup receipt warms even when its decoded size exceeds the handoff budget',async()=>{
+ const {gzipSync}=await import('node:zlib');
+ const {createStartupAssetPool}=await import('../../src/data/stored-asset-loader.js');
+ const plain='mandatory role index '.repeat(400),packed=gzipSync(plain);
+ const role={url:'https://viewer.test/role.json.gz',sha256:createHash('sha256').update(packed).digest('hex'),encoding:'gzip',compressedBytes:packed.length,decodedBytes:Buffer.byteLength(plain)};
+ const spare={...spec,url:'https://viewer.test/other.bin',sha256:createHash('sha256').update('other').digest('hex')};
+ const requests=[];
+ const pool=createStartupAssetPool(loaderFor({cacheStorage:null,fetchFn(url){requests.push(url);return new Response(url===role.url?packed:url===spare.url?'other':'globe');}}),{maxDecodedBytes:packed.length+10});
+ await pool.warm([spec,role,spare],{storedFallback:[role]});
+ assert.deepEqual(new Set(requests),new Set([spec.url,role.url,spare.url]));
+ assert.equal(decode(await pool.take(role)),plain);
+ assert.equal(pool.take(role),null);
+ assert.equal(decode(await pool.take(spec)),'globe');
+ assert.equal(decode(await pool.take(spare)),'other');
+ assert.equal(requests.length,3);
+});
+
 test('gzip decoding uses verified in-memory bytes even without Blob stream progress',async()=>{
  const {gzipSync}=await import('node:zlib');
  const {decodeStoredBuffer,validateAssetLength}=await import('../../src/data/asset-decompression.js');

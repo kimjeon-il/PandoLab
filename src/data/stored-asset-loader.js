@@ -319,23 +319,38 @@ return Object.freeze({storedCache, loadAsset, loadStoredAsset, loadCachedAsset, 
 export function createStartupAssetPool(loader,{maxDecodedBytes=24*1024*1024,signal=null}={}) {
  const rows=new Map();let reserved=0;
  const identity=s=>JSON.stringify([s.sha256,s.encoding,s.compressedBytes,s.decodedBytes]);
- function warm(specs) {
-  const jobs=[];
+ function warm(specs,{storedFallback=[]}={}) {
+  const jobs=[],fallbackKeys=new Set(storedFallback.filter(Boolean).map(identity));
   for(const spec of specs) {
    if(!spec||!hasImmutableAssetHash(spec.sha256)||![spec.compressedBytes,spec.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0))continue;
    const key=identity(spec);
-   if(rows.has(key)||reserved+spec.decodedBytes>maxDecodedBytes)continue;
-   reserved+=spec.decodedBytes;
-   const job=loader.loadAsset(spec,'startup',spec.sha256,'지도 초기 자료',buffer=>buffer,signal)
+   if(rows.has(key))continue;
+   // A mandatory gzip index may miss the decoded budget despite its small
+   // transfer. Hold its verified compressed bytes in that same budget and
+   // decode once when its actual consumer takes it.
+   const stored=reserved+spec.decodedBytes>maxDecodedBytes&&fallbackKeys.has(key)&&spec.encoding==='gzip'&&spec.compressedBytes<spec.decodedBytes;
+   const bytes=stored?spec.compressedBytes:spec.decodedBytes;
+   if(reserved+bytes>maxDecodedBytes)continue;
+   reserved+=bytes;
+   const load=stored?loader.loadStoredAsset:loader.loadAsset;
+   const job=load(spec,'startup',spec.sha256,'지도 초기 자료',buffer=>buffer,signal)
     .then(result=>result.value).catch(()=>null);
-   rows.set(key,{job,bytes:spec.decodedBytes});jobs.push(job);
+   rows.set(key,{job,bytes,stored});jobs.push(job);
   }
   return Promise.all(jobs);
  }
  function take(spec) {
   const key=identity(spec),row=rows.get(key);
   if(!row)return null;
-  rows.delete(key);reserved-=row.bytes;return row.job;
+  rows.delete(key);reserved-=row.bytes;
+  if(!row.stored)return row.job;
+  return row.job.then(async buffer=>{
+   if(!buffer)return null;
+   signal?.throwIfAborted();
+   const result=await loader.decodeStoredAsset(buffer,spec,'startup',spec.sha256,'지도 초기 자료',value=>value);
+   signal?.throwIfAborted();
+   return result.value;
+  }).catch(()=>null);
  }
  return Object.freeze({warm,take,clear(){rows.clear();reserved=0;}});
 }
