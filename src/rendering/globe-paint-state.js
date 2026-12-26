@@ -29,19 +29,28 @@ export function createGlobePaintState({
   function markLayers() {layerPaintDirty = paintDirty = true;}
   function setSelection(value) {
     const roles = globeInteractionRoles(value, highlightCandidates());
-    if (!sameGlobeRoleInputs(interactionRefs.territorial, roles.territorial))markCountryRoles();
-    if (!sameGlobeRoleInputs(interactionRefs.hydro, roles.hydro))markHydroRoles();
+    const country = !sameGlobeRoleInputs(interactionRefs.territorial, roles.territorial);
+    const hydro = !sameGlobeRoleInputs(interactionRefs.hydro, roles.hydro);
+    if (country)markCountryRoles();
+    if (hydro)markHydroRoles();
     interactionRefs = roles;
+    return country || hydro;
   }
   function setInteractionStyle(value) {
     const next = globeInteractionStyles(value);
-    if (globeRoleStyleKey(roleStyles,'fill')!==globeRoleStyleKey(next,'fill')) {
+    const fill = globeRoleStyleKey(roleStyles,'fill')!==globeRoleStyleKey(next,'fill');
+    const outline = globeRoleStyleKey(roleStyles,'outline')!==globeRoleStyleKey(next,'outline');
+    const water = style?.selection.color!==value?.selection.color;
+    if (!fill && !outline && !water && Boolean(style)===Boolean(value))return false;
+    if (water)markHydroStyle();
+    if (fill) {
       countryEmphasisDirty = true;
       markHydroStyle();
     }
-    if (globeRoleStyleKey(roleStyles,'outline')!==globeRoleStyleKey(next,'outline'))markCountryRoles();
+    if (outline)markCountryRoles();
     if (Boolean(style)!==Boolean(value)) {markCountryRoles(); markHydroRoles();}
     style = value; roleStyles = next;
+    return true;
   }
   function refreshPalette(surface) {
     if (paletteDirty) {

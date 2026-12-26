@@ -25,8 +25,10 @@ export function createGlobeLabelContent({
   function setSelection(value) {
     const prior = (selection?.selection?.items??[]).filter(ref => ref.domain==='label').map(ref => ref.key);
     const next = (value?.selection?.items??[]).filter(ref => ref.domain==='label').map(ref => ref.key);
-    if (prior.length!==next.length||prior.some((key, i) => key!==next[i]))invalidate({countries:false});
+    const changed = prior.length!==next.length||prior.some((key, i) => key!==next[i]);
+    if (changed)invalidate({countries:false});
     selection = value;
+    return changed;
   }
   function visibility(view){
     return {names:territorialNamesVisible(state)&&view.zoom>=COUNTRY_LABEL_MIN_ZOOM,

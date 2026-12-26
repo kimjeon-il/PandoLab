@@ -1,6 +1,7 @@
 import {atlasSupportsDay} from './analytic-display-atlas.js';
 // Exact sample renderer bridge: production shell supplies camera/input, source
 // metadata, labels and the same map presentation session. No triangle packets.
+import {resourceUpdate} from '../runtime/resource-dependency-policy.js';
 const fail=m=>{throw Error('Analytic viewer: '+m)};
 const abort=()=>new DOMException('Analytic frame superseded','AbortError');
 const rgba=v=>{if(!Array.isArray(v)||v.length!==4||v.some(n=>!Number.isInteger(n)||n<0||n>255))fail('invalid paint');return v;};
@@ -166,7 +167,16 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
   return{deferred:true};
   function startFrame(exact){if(pending?.key===key&&pending.exact===exact)return;cancel();const token=++sequence,controller=new AbortController(),job={key,poseKey,context:c,controller,session:null,exact};pending=job;const live=()=>!disposed&&token===sequence&&pending===job&&!controller.signal.aborted;const signal=controller.signal;
    (async()=>{try{globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('territory open: '+c.day+' zoom '+c.camera.view.zoom);const sessionKey=JSON.stringify([c.sourceDigest,c.day,c.generation]);let session=sessions.get(sessionKey);if(!session){session=await openTerritory(c,{signal});if(!live()){session.dispose?.();return;}if(session?.day!==c.day||session?.sourceDigest!==c.sourceDigest||typeof session.prepare!=='function'||typeof session.pick!=='function')fail('unverified territory session');sessions.set(sessionKey,session);}job.session=session;stopUnused();
-     const previous=accepted?.poseKey===poseKey&&accepted.session===session?accepted:null;
+     const previous=accepted?.poseKey===poseKey&&accepted.session===session&&!accepted.atlas?accepted:null;
+     // Exact samples depend on the session and raster pose. Labels are composited separately.
+     const dependencies=ctx=>({source:ctx.sourceDigest,content:ctx.day,context:null,
+      preparation:JSON.stringify([poseKey,ctx.style.revision,ctx.physicalRevision??0,ctx.strokeRevision??0]),
+      presentation:String(ctx.labelRevision??0)});
+     if(previous&&!exact&&!resourceUpdate(dependencies(previous.context),dependencies(c)).prepare){
+      const labels=await prepareLabels(c,{poseKey,signal});if(!live())return;
+      if(labels?.status!=='ready'||labels.poseKey!==poseKey||typeof labels.hit!=='function')fail('labels not admitted');
+      ready={...previous,key,context:c,frame,labels,reused:false};pending=null;invalidate('analytic-frame-ready');return;
+     }
      globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('atlas check');const ticket=presentation?.ticket,atlas=exact?null:await prepareAtlas(c,{poseKey,signal,session,preferGpu:preferGpuAtlas,onProgress:(completed,total)=>{if(live()&&ticket)presentation.noteTemporalProgress?.(ticket,token,completed,total);}});if(!live())return;globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.(atlas?'atlas sample ready':'exact territory and physical sampling');
      if(atlas?.gpuAtlas){if(!preferGpuAtlas)fail('GPU atlas without surface support');validateGpuAtlas(atlas.gpuAtlas,atlas.physical,c);const {atlas:sourceAtlas,histories}=atlas.gpuAtlas;
       // An admitted vector plan can serve the latest camera, rather than
@@ -181,7 +191,7 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
        invalidate('analytic-vector-navigation-ready');return;
       }
       const labels=await prepareLabels(c,{poseKey,signal});if(!live())return;if(labels?.status!=='ready'||labels.poseKey!==poseKey||typeof labels.hit!=='function')fail('labels not admitted');ready={key,poseKey,context:c,territory:{status:'ready',day:c.day,sourceDigest:c.sourceDigest},physical:atlas.physical,labels,session,gpuAtlas:{...atlas.gpuAtlas,atlas:sourceAtlas,histories,...gpuPaint(sourceAtlas,histories,c.style)},atlas:true,detailRevision};baseGpu=ready;pending=null;invalidate('analytic-frame-ready');return;}
-     const [tf,pf,lf]=await Promise.all([atlas?.territory??previous?.territory??session.prepare({view:c.camera.view,width:c.width,height:c.height,viewportWidth:c.viewportWidth,viewportHeight:c.viewportHeight,safeInsets:insets(c.safeInsets)},{signal}),atlas?.physical??preparePhysical(c,{poseKey,signal}),prepareLabels(c,{poseKey,signal})]);if(!live())return;
+     const [tf,pf,lf]=await Promise.all([atlas?.territory??previous?.territory??session.prepare({view:c.camera.view,width:c.width,height:c.height,viewportWidth:c.viewportWidth,viewportHeight:c.viewportHeight,safeInsets:insets(c.safeInsets)},{signal}),atlas?.physical??previous?.physical??preparePhysical(c,{poseKey,signal}),prepareLabels(c,{poseKey,signal})]);if(!live())return;
      globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('validate raster and labels');const histories=validateTerritory(tf,c);if(!histories)fail(tf.reason??'unready territory');validatePhysical(pf,c);if(lf?.status!=='ready'||lf.poseKey!==poseKey||typeof lf.hit!=='function')fail('labels not admitted');
      const needsStrokes=c.style.borders||c.style.borderRoles?.size>0;let stroke=null;if(needsStrokes){globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('exact border strokes');const sf=await prepareStrokes(c,{poseKey,signal,territory:tf,physical:pf,session});if(!live())return;if(sf?.status!=='ready'||sf.poseKey!==poseKey)fail('source strokes not admitted');stroke=sf.rgba;}
      globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('compose raster');const bytes=composeAnalyticFrame(tf,pf,histories,c,stroke);if(!live())return;ready={key,poseKey,context:c,territory:tf,physical:pf,labels:lf,session,rgba:bytes,atlas:!!atlas};pending=null;globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('raster ready; await publication');invalidate('analytic-frame-ready');

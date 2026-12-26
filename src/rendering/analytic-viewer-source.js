@@ -5,6 +5,7 @@ import {readAnalyticRenderCatalog} from './analytic-render-catalog.js';
 import {createVectorWorldLoader,createVectorBundleLoader,validateVectorWorldIndex,createHistoricRoleProgramLoader,createHistoricRoleOwnerResolver,planHistoricVectorRoots,planHistoricVectorNavigationRoots,historicRoleWindows,historicRoleCoarseFits} from './analytic-vector-world-loader.js';
 import {decodeDetailIndex,planMixedDetailTiles,mergeMixedDetailPalette,packMixedDetailTiles} from './analytic-detail-atlas.js';
 import {createAnalyticDetailPackCache,createAnalyticDetailPlanCache} from './analytic-detail-pack-cache.js';
+import {sameStructuredValue} from '../runtime/structured-value.js';
 import {renderCacheBudget} from './render-cache-budget.js';
 import {touchLruEntry,setLruEntry,trimLruCount} from '../runtime/lru-cache.js';
 import {decodeAnalyticDisplayAtlas,displayAtlasFrames,DISPLAY_ATLAS_MAX_ZOOM,atlasSupportsDay,displayAtlasDateRange} from './analytic-display-atlas.js';
@@ -103,7 +104,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  },decode:decodeVector});
  const vectorLoader=createVectorWorldLoader({load:a=>vectorPacks.get(a),prepareBundles:vectorBundles.prepare,cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.22),planBytes:Math.floor(cacheBudget.totalRenderBytes*.34),globalPlanBudget:Math.floor(cacheBudget.totalRenderBytes*.25),concurrent:cacheBudget.concurrentLoads});
  function prepareVectorIndex(){if(!vectorSpec)return Promise.resolve(null);if(!vectorIndexPromise){const job=json(vectorSpec.index).then(v=>validateVectorWorldIndex(v,vectorSpec));vectorIndexPromise=job;job.catch(()=>{if(vectorIndexPromise===job)vectorIndexPromise=null;});}return vectorIndexPromise;}
- const historicRoleSpec=spec.historicRolePrograms??null;let historicRolePromise=null,historicRoleLoader=null,roleWindows=null,rolePrefetch=null,packedStartupIndexWarmed=false,firstDated=true;
+ const historicRoleSpec=spec.historicRolePrograms??null;let historicRolePromise=null,historicRoleLoader=null,roleWindows=null,rolePrefetch=null,rolePrefetchKey=null,packedStartupIndexWarmed=false,firstDated=true;
  if(historicRoleSpec){
   const r=historicRoleSpec.range,receipt=(a,prefix)=>hex(a?.sha256)&&hex(a.decodedSha256)&&a.encoding==='gzip'&&a.url==='assets/data/analytic-source/'+prefix+a.sha256+'.json.gz'&&[a.compressedBytes,a.decodedBytes].every(v=>Number.isSafeInteger(v)&&v>0)&&a.decodedBytes<=64*1024*1024;
   if(historicRoleSpec.coarseOnly===true?(historicRoleSpec.coarseTolerance!==.025||!hex(historicRoleSpec.coarseDerivationSha256)):historicRoleSpec.coarseOnly!==undefined||historicRoleSpec.coarseDerivationSha256!==undefined)fail('invalid historical coarse-only receipt');
@@ -159,9 +160,13 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  const territoryClient=createAnalyticWorkerSessionFactory({createRpc:rpc,readAdmittedSource:async(c)=>{await initialize();return {manifest:archive,manifestSha256:spec.manifestSha256,sourceDigest:spec.sourceDigest,day:c.day,rootDepth:spec.rootDepth??-4,adaptiveRootDepth:true,options:{vectorFastUniform:true,maxEdges:48,maxFaces:16,maxDepth:6,maxBudgetDepth:8,maxOverflowDepth:10,exactOnlyFallback:true,maxExactEdges:512,maxExactFaces:128},readIndex:rawIndex,chunkBase:dataAssetUrl(spec.chunkBase).href,catalogSha256:spec.territorialCatalogSha256,...(cs?{certified:{...cs,manifestBytes:certifiedBytes,chunkBase:dataAssetUrl(cs.chunkBase).href}}:{})};}});
  const physicalClient=createAnalyticPhysicalWorkerClient({createRpc:rpc,readAdmittedSource:async(c)=>{await initialize();return {manifest:physical,manifestSha256:spec.physical.manifestSha256,sourceDigest:spec.sourceDigest,day:c.day,rootDepth:spec.rootDepth??-4,options:{vectorFastUniform:true,maxEdges:48,maxFaces:16,maxDepth:6,maxBudgetDepth:8,maxOverflowDepth:10,exactOnlyFallback:true,maxExactEdges:512,maxExactFaces:128},chunkBase:dataAssetUrl(spec.physical.chunkBase).href};}});
  const precompiledPhysicalDay=day=>!!roleWindows?.some(w=>w.from<=day&&day<=w.to);
- function expected(day){if(!dayOK(day))fail('invalid exact day');const month=day.slice(0,7),hit=touchLruEntry(expectedByMonth,month);if(hit)return hit;const rows=new Map(resolveBuiltinWorldGeometry(viewIndex,viewRead,month).map(({owner,asset})=>[owner,asset]));setLruEntry(expectedByMonth,month,rows);trimLruCount(expectedByMonth,8);return rows;}
+ function expected(day){if(!dayOK(day))fail('invalid exact day');const month=day.slice(0,7),hit=touchLruEntry(expectedByMonth,month);if(hit)return hit;const rows=new Map(resolveBuiltinWorldGeometry(viewIndex,viewRead,month).map(({owner,asset})=>[owner,asset]));setLruEntry(expectedByMonth,month,rows);trimLruCount(expectedByMonth,Math.round(cacheBudget.historicalCpuBytes/(12*1024*1024)));return rows;}
  async function prepareDated(day,{isCurrent=()=>true,prefetchContext=null}={}){
   await initialize();expected(day);if(!isCurrent())return false;
+  const view=prefetchContext?.camera.view;
+  const requestKey=view&&JSON.stringify([day,readGeneration(),view.center,view.zoom,view.bearing,view.pitch,view.roll,
+   prefetchContext.width,prefetchContext.height,prefetchContext.viewportWidth,prefetchContext.viewportHeight,prefetchContext.dpr]);
+  if(rolePrefetch&&requestKey===rolePrefetchKey)return true;
   rolePrefetch?.abort();rolePrefetch=null;const startup=firstDated;firstDated=false;
   if(prefetchContext&&prefetchContext.camera.view.zoom<5&&precompiledPhysicalDay(day)&&historicRoleCoarseFits(prefetchContext)){
    // The first eligible preview already requires this same immutable index.
@@ -170,10 +175,10 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
    if(startup&&!packedStartupIndexWarmed&&historicRoleSpec.strokeIndex&&globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW===true&&startupAssets){
     packedStartupIndexWarmed=true;void startupAssets.warm([historicRoleSpec.strokeIndex]);
    }
-   const controller=new AbortController();rolePrefetch=controller;
+   const controller=new AbortController();rolePrefetch=controller;rolePrefetchKey=requestKey;
    // Warm only immutable bytes in parallel with Core's date preparation.
    // Errors remain nonfatal here; actual preparation verifies or retries.
-   prepareHistoricRoleLoader().then(({loader})=>loader.prefetch(day,prefetchContext,{signal:controller.signal})).catch(()=>{});
+   prepareHistoricRoleLoader().then(({loader})=>loader.prefetch(day,prefetchContext,{signal:controller.signal})).catch(()=>{}).finally(()=>{if(rolePrefetch===controller)rolePrefetch=null;});
   }
   return true;
  }
@@ -191,6 +196,8 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   if(features.size!==want.size||[...want.keys()].some(id=>!features.has(id)))fail('Core country membership differs from source date');
   await physicalClient.open({sourceDigest:spec.sourceDigest,day,generation},{lazy:precompiledPhysicalDay(day)});
   if(disposed||!isCurrent()||generation!==readGeneration())return null;
+  if(newest?.generation===generation&&newest.day===day&&newest.features.size===features.size&&
+     [...features].every(([id,row])=>newest.features.has(id)&&sameStructuredValue(newest.features.get(id).properties,row.properties)))return newest;
   const children=new Map();for(const [id,row]of features){const parent=row.properties?.parentId;if(parent){if(!children.has(parent))children.set(parent,[]);children.get(parent).push(id);}}
   const descendantsOf=id=>{const out=[],seen=new Set([id]),queue=[id];while(queue.length)for(const child of children.get(queue.shift())??[]){if(seen.has(child))fail('cyclic admitted parent relation');seen.add(child);out.push(child);queue.push(child)}return out;};
   for(const slot of activeSlots){const id=refs[slot].id;labelsBySlot[slot]=labels.get(key(id,want.get(id)))??null;}
@@ -214,8 +221,10 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  const historicalBudget=Math.floor(cacheBudget.totalRenderBytes*.24);
  async function prepareHistoricVectors(c,{poseKey,signal,territorySession,active,index,physicalSession,onProgress}){
   const depth=c.camera.view.zoom>=8?-1:c.camera.view.zoom>=5?-2:-4,rootKey=a=>a.depth+':'+a.x+':'+a.y;
-  const match=[...historicalPlans].reverse().find(([,row])=>row.day===c.day&&row.generation===c.generation&&row.depth===depth&&row.world.covers(c));
-  const plan=match?null:planHistoricVectorNavigationRoots(c,depth),ids=plan?.map(rootKey),planKey=match?.[0]??JSON.stringify([c.day,c.generation,ids]);
+  // This owner is pin-scoped. Only immutable compiled roots survive a project switch.
+  // The pick session and publication checks still belong to the current generation.
+  const match=[...historicalPlans].reverse().find(([,row])=>row.day===c.day&&row.depth===depth&&row.world.covers(c));
+  const plan=match?null:planHistoricVectorNavigationRoots(c,depth),ids=plan?.map(rootKey),planKey=match?.[0]??JSON.stringify([c.day,depth,ids]);
   const prior=touchLruEntry(historicalPlans,planKey);
   const pick=async(coordinate,{signal}={})=>(await physicalSession.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
   const result=(world,histories)=>({gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:physicalSession.key,pick}});
@@ -232,7 +241,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   // The pinned physical manifest has already been admitted on this thread.
   // Use its default palette once; do not clone the same large map per worker batch.
   const physicalNames=physicalSession.paletteReader.frame(c.day).palette;
-  const loaded=new Map(),missing=[],cacheKey=a=>JSON.stringify([c.day,c.generation,rootKey(a)]),compactChunks=depth===-4?[]:null;
+  const loaded=new Map(),missing=[],cacheKey=a=>JSON.stringify([c.day,rootKey(a)]),compactChunks=depth===-4?[]:null;
   for(const address of plan){const old=touchLruEntry(historicalChunks,cacheKey(address));if(old)loaded.set(rootKey(address),old);else missing.push(address);}
   // Keep each RPC batch bounded and grouped in latitude order, rather than
   // constructing every 4-degree region when the camera is already close.
@@ -282,7 +291,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');
   const world={...merged,day:c.day,range:{from:c.day,to:c.day},sourceDigest:c.sourceDigest,
    covers:context=>planHistoricVectorRoots(context,depth).every(a=>set.has(rootKey(a)))};
-  setLruEntry(historicalPlans,planKey,{world,histories,day:c.day,generation:c.generation,depth});trimLruCount(historicalPlans,2);
+  setLruEntry(historicalPlans,planKey,{world,histories,day:c.day,depth});trimLruCount(historicalPlans,cacheBudget.historicalCpuBytes<48*1024*1024?1:2);
   return result(world,histories);
  }
  async function prefetchNavigation(c,{signal,canAssemble=()=>false}={}){

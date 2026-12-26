@@ -45,6 +45,14 @@ async function exerciseShell({fractional=false,savedAtlas=false,deferRefine=fals
  let id=0;const frame=()=>({frameId:++id,viewRevision:id,projectionRevision:1,projectGeneration:0,size:{width:measured.width,height:measured.height},dpr:1});
  async function render(f){for(let i=0;i<200;i++){const result=r.renderFrame(f);if(result.succeeded){assert(r.canPresentVisualFrame(f,result));assert(r.commitVisualFrame(f));return}await delay()}throw Error('not ready '+JSON.stringify(r.getStats()))}
  if(savedAtlas){const fitZoom=Math.max(-2,Math.log2(2*Math.PI*4.5/(512*(Math.hypot(1,4.5/1.29)-1))));await render(frame());assert.equal(displayed.context.camera.view.zoom,fitZoom,'legacy saved zoom must be ignored');assert.equal(r.getStats().displayAtlas,true);assert.deepEqual(displayed.context.camera.view.center,[0,0]);await delay();assert.equal(r.cameraSnapshot().zoom,fitZoom,'no automatic saved zoom restoration');await render(frame());assert.equal(displayed.context.camera.view.zoom,fitZoom);assert.ok(settledZooms.every(z=>z===fitZoom));if(paletteNoop){
+  const country=row('A');await r.setTerritorialFeatures([country]);await render(frame());
+  const start=invalidates,sub=submitted;
+  for(let i=0;i<20;i++){
+   r.syncCameraFromState(r.cameraSnapshot());r.setRenderQuality('medium');r.setInteractionStyle(null);
+   r.setSelection({selection:{items:[]}});assert(await r.setTerritorialFeatures([country]));
+  }
+  assert.equal(invalidates,start);assert.equal(submitted,sub);
+  r.setRenderQuality('high');assert.ok(invalidates>start);await render(frame());
   const previous=paletteUpdates,revision=displayed.context.style.revision;
   palette={...palette,labels:{...palette.labels}};r.invalidateCountryPalette();await render(frame());
   assert.equal(paletteUpdates,previous,'equal fresh palette must not refresh accepted GPU state');

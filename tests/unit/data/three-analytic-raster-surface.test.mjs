@@ -1,5 +1,12 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 const code=await import('../../../src/rendering/three-analytic-raster-surface.js').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND')return{};throw e});
+test('same raster survives label redraw but uploads again for a restored context',()=>{
+ const {THREE,scene}=fake(),s=code.createThreeAnalyticRasterSurface(THREE,{scene});
+ const frame={status:'ready',width:1,height:1,contextRevision:0},pixels=new Uint8Array(4);
+ s.present(frame,pixels);const texture=s.mesh.material.uniforms.rasterTexture.value;
+ texture.needsUpdate=false;s.hide();s.present(frame,pixels);assert(s.mesh.visible);assert.equal(texture.needsUpdate,false);
+ s.present({...frame,contextRevision:1},pixels);assert.equal(texture.needsUpdate,true);s.dispose();
+});
 function fake(){
  const state={geometry:0,textures:0,disposed:0,geometryDisposed:0,materialDisposed:0};
  class BufferGeometry{constructor(){state.geometry++;this.attrs={};}setAttribute(k,a){this.attrs[k]=a;}dispose(){state.geometryDisposed++;}}

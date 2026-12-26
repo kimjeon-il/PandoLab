@@ -33,9 +33,19 @@ export function createDistributionRenderRows(distribution) {
     const activeId = visibleLayers.some(layer => layer.id === selectedLayerId) ? selectedLayerId : visibleLayers[0]?.id;
     const displayedLayers = renderMode === modes.SINGLE
       ? visibleLayers.filter(layer => layer.id === activeId) : visibleLayers;
-    const entriesByLayer = new Map(visibleLayers.map(layer => [layer.id, []]));
+    const entriesByLayer = new Map(displayedLayers.map(layer => [layer.id, []]));
     for (const entry of state.distributionEntries || []) if (exists(entry))entriesByLayer.get(entry.layerId)?.push(entry);
-    const ranges = new Map(visibleLayers.map(layer => [layer.id, distributionValueRange(layer, entriesByLayer.get(layer.id))]));
+    // Re-evaluate lifetimes first. Only displayed entries contribute to bounds or ranges.
+    const previous = distributionRenderRowCache;
+    const inputs = displayedLayers.flatMap(layer => entriesByLayer.get(layer.id).map(entry => [layer, entry]));
+    if (previous.countryGeometryRevision === countryRevision && previous.entities === state.territorialEntities
+      && previous.rows.length === inputs.length && inputs.every(([layer, entry], i) =>
+        previous.rows[i].layer === layer && previous.rows[i].entry === entry)) {
+      Object.assign(previous, {layers: state.distributionLayers, entries: state.distributionEntries,
+        month, renderMode, selectedLayerId, groupVisible, layerItems});
+      return previous.rows;
+    }
+    const ranges = new Map(displayedLayers.map(layer => [layer.id, distributionValueRange(layer, entriesByLayer.get(layer.id))]));
     const rows = displayedLayers.flatMap(layer => (entriesByLayer.get(layer.id) || []).map(entry => {
       const geometry = entry.mode === (d.DISTRIBUTION_MODES || {}).TERRITORIAL
         ? d.territorialEntityRepository.get(entry.territorialUnitId)?.geometry : entry.geometry;

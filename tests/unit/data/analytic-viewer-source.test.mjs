@@ -44,6 +44,7 @@ for(const compact of [false,true])test('synthetic admitted catalog geometry bind
  sharedCalculationCore.timelineResolveWorld=function(...args){resolutions++;return Reflect.apply(originalResolve,this,args);};
  try{
   assert.equal(await source.prepareDated(day),true);admitted=await source.admitCountry(rows,{day,generation:7});
+  assert.equal(await source.admitCountry(structuredClone(rows),{day,generation:7}),admitted);
   assert.equal(resolutions,1,'preparation and admission reuse one exact native date resolution');
   assert.equal(await source.prepareDated('1942-02-28'),true);assert.equal(resolutions,2);
   assert.equal(await source.prepareDated(day),true);assert.equal(resolutions,2,'a returning month reuses its immutable geometry bindings');
