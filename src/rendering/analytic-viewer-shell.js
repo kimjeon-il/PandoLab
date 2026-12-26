@@ -119,7 +119,7 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
   if(!next.sourceDigest||!next.key||!(next.features instanceof Map)||!(next.activeSlots instanceof Set)||!(next.activeSlotByKey instanceof Map)||typeof next.descendantsOf!=='function')throw Error('Analytic admitted country contract invalid');
   if(options.ticket!==undefined&&!presentation.acceptTemporalCountrySource(options.ticket,next.key))return false;
   if(options.ticket===undefined&&!lost&&!error&&admitted?.key===next.key&&admitted.sourceDigest===next.sourceDigest&&admitted.month===month&&admitted.features.size===next.features.size&&
-     [...next.features].every(([id,row])=>admitted.features.get(id)===row))return true;
+     (next.features===admitted.features||[...next.features].every(([id,row])=>admitted.features.get(id)===row)))return true;
   cancelNavigationPrefetch({reset:true});
   admitted={...next,month,day:dayFor(month)};
   paint.markCountryInputs();paint.markCountryBase();paint.markLayers();labelContent.invalidate();labelRevision++;physicalRevision++;strokeRevision++;invalidate('analytic-country-admitted');return true;}

@@ -58,6 +58,9 @@ for(const compact of [false,true])test('synthetic admitted catalog geometry bind
  assert.equal(calls.find(x=>x[0]==='globe.physical-init')[1].chunkBase,'https://fixture.invalid/PandoLab/physical-chunks/');
  const strokes=await s.strokes({paint:[],styles:{selected:[]}});assert.deepEqual([...strokes.rgba],[1,2,3,4]);
  const physicalFrame=await source.preparePhysical({...admitted,camera:{view:{zoom:5}},width:1,height:1,viewportWidth:1,viewportHeight:1},{poseKey:'fixture'});assert.equal(physicalFrame.status,'ready');assert.deepEqual([...physicalFrame.slots],[1]);assert.deepEqual(await physicalFrame.pick([0,0]),{kind:'land'});
+ const renamed=structuredClone(rows);renamed[0].properties={...renamed[0].properties,name:'Updated label'};
+ const updated=await source.admitCountry(renamed,{day,generation:7});
+ assert.notEqual(updated,admitted);assert.equal(updated.features.get(String(renamed[0].id)).properties.name,'Updated label');
  const changed=rows.map((r,i)=>i? r:{...r,geometryRef:{...r.geometryRef,version:99999}});await assert.rejects(source.admitCountry(changed,{day,generation:7}),/changed Core geometry/);
  identity=null;await assert.rejects(source.admitCountry(rows,{day,generation:7}),/custom\/project/);source.dispose();
 });

@@ -9,7 +9,7 @@ export function globeInteractionStyles(style) {
 }
 export function globeRoleStyleKey(rows, kind) {
   return JSON.stringify(rows.map(row => kind==='fill'?[row?.color, row?.fillAlpha??0]:
-    [row?.color, row?.width??0, row?.alpha??0]));
+    [row?.color, row?.width??0, row?.alpha??0, row?.dash, row?.cap, row?.join, row?.casing, row?.coverage, row?.antiAlias]));
 }
 export function globeInteractionRoles(selection, candidates = []) {
   const domains = {territorial:new Map(), hydro:new Map()};
