@@ -3,7 +3,7 @@
 export const GLOBE_LABEL_FONT_SIZE = 56, GLOBE_LABEL_OUTLINE_RANGE = 12;
 // Preserve the label layout and atlas quad padding independently of the distance range.
 export const GLOBE_LABEL_PADDING = 9;
-export const GLOBE_LABEL_FONT_PATH = 'assets/fonts/noto-serif-kr-985fa52c/NotoSerifKR-VF.ttf';
+export const GLOBE_LABEL_FONT_PATH = 'assets/fonts/noto-serif-kr-985fa52c/NotoSerifKR-VF.woff2';
 export const GLOBE_LABEL_FONT_FAMILY = 'Pando Noto Serif KR';
 export const GLOBE_LABEL_WEIGHT_RANGE = '200 900';
 

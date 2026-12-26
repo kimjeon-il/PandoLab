@@ -11,7 +11,7 @@ export const runtimeDependencies = Object.freeze({
   'assets/js/modules/analytic-viewer-source.js':['assets/js/workers/globe-analytic-viewport-worker.js'],
   'assets/js/modules/analytic-vector-stroke-client.js':['assets/js/workers/analytic-vector-stroke-worker.js'],
   'assets/js/modules/globe-label-sdf-tasks.js':['assets/js/workers/globe-label-sdf-worker.js'],
-  'assets/js/modules/three-globe-labels.js':['assets/fonts/noto-serif-kr-985fa52c/NotoSerifKR-VF.ttf'],
+  'assets/js/modules/three-globe-labels.js':['assets/fonts/noto-serif-kr-985fa52c/NotoSerifKR-VF.woff2'],
   'assets/js/modules/territorial-labels.js':['assets/js/workers/place-worker.js'],
   'assets/js/modules/object-search-runtime.js':['assets/js/workers/object-search-worker.js'],
   'assets/js/modules/core-document-client.js': ['assets/js/workers/core-viewer-session-worker.js'],
