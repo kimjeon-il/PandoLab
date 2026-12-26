@@ -304,7 +304,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    const {buildGlobePreviewAssets}=await import('./globe-preview-assets.mjs');
    const hydroPath=resource('lakes'),hydro=metadata[hydroPath];
    const hydroContainer=hydroPath.slice(0,hydroPath.lastIndexOf('/')+1)+hydro.container.url;
-   const faceEdition=Array.from(dataPaths??[]).includes('assets/data/builtin-world/generated/v1/faces/world/manifest.json');
+   const faceEdition=Array.from(dataPaths??[]).includes('assets/data/territories/faces/world/manifest.json');
    const baseInputs=mapReuse&&[faceEdition,
     projectId,territorialPath,territoryKey,hash(JSON.stringify([physicalCatalog.asset,physicalCatalog.modernCoast,physicalCatalog.neutralLandPeriods])),projectCatalogs.preparedMeshes.sha256,
     month,Boolean(selection?.include),worldBuildKey??null,

@@ -11,6 +11,26 @@ import {createFaceOutlines} from '../../../scripts/lib/globe-face-outlines.mjs';
 import {encodeFaceTopology} from '../../../tools/data/face-topology.mjs';
 import {readGlobeFaces,worldFaceRoot} from '../../../scripts/lib/globe-territorial-faces.mjs';
 
+test('exterior relink shares exact peer junctions without moving display bends',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const date='1918-11-30',lo={xy:[0,0],raw:[0,0]},hi={xy:[1,0],raw:[1,0]};
+  const join={xy:[1/3,0],raw:['1/3',0]},rounded={xy:join.xy,raw:join.xy};
+  const w=faceWorkspace({
+    arcs:new Map([[1,{left:1,right:0,data:'a'}],[2,{left:2,right:0,data:'b'}]]),
+    sides:new Map([[1,[1]],[2,[2]]]),alternates:new Map(),
+    owners:new Map([[1,[{from:date,to:date,ids:['a']}]],[2,[{from:date,to:date,ids:['b']}]]]),
+    topology:{references:new Map([['a',[1,2]],['b',[3,4]]]),
+      runs:[[lo,rounded],[rounded,hi],[hi,join],[join,lo]]}
+  });
+  const relink={id:'a',peer:'b',date,arcs:[1],chains:[{before:[1,2],after:[-4,-3]}]};
+  assert.throws(()=>w.edit({relink:{...relink,chains:[{before:[1],after:[-4]}]}},true),/Mismatched/);
+  assert.equal(w.edit({relink}).ranges.length,1);
+  assert.deepEqual(w.arcPath(1,date)[1].raw,rounded.raw);
+  w.edit({relink},true);
+  assert.deepEqual(w.arcPath(1,date),w.arcPath(2,date).slice().reverse());
+  assert.deepEqual(w.arcPath(1,date)[1].raw,join.raw);
+});
+
 test('detached additions preserve existing faces and expire with their own interval',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});

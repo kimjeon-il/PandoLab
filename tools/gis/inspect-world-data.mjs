@@ -165,8 +165,8 @@ function entityVersion(entity, date) {
 }
 
 function loadIndex(dataDir) {
-  const file = path.join(dataDir, 'territorial-entities/generated/v2/index.json');
-  const index = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const file = path.join(dataDir, 'territories/index.json');
+  const index = JSON.parse(fs.readFileSync(file, 'utf8')).sourceCatalog;
   if (index.schemaVersion !== 2 || !Array.isArray(index.entities) || !Array.isArray(index.snapshots)) fail('Unsupported territorial library index');
   return index;
 }
@@ -192,7 +192,7 @@ function selectedRows(index, args) {
 
 function loadEntity(row, dataDir) {
   if (!/^[A-Za-z0-9_-]+\.json\.gz$/.test(row.file)) fail(`Invalid entity chunk path: ${row.file}`);
-  const binary = fs.readFileSync(path.join(dataDir, 'territorial-entities/generated/v2', row.file));
+  const binary = fs.readFileSync(path.join(dataDir, 'territories/observations', row.file));
   const actual = createHash('sha256').update(binary).digest('hex');
   if (actual !== row.sha256) fail(`${row.file} checksum mismatch (expected ${row.sha256}, got ${actual})`);
   const entity = JSON.parse(gunzipSync(binary));
@@ -316,7 +316,7 @@ export function inspect(args) {
     console.log(JSON.stringify({ mode: 'summary', bbox: args.bbox, date: args.date ?? null, total: summaries.length, entities: summaries }, null, 2));
   } else {
     writeGeoJson(features, args, { mode: args.mode, bbox: args.bbox, date: args.date ?? null,
-      source: 'territorial-entities/generated/v2 verified chunks',
+      source: 'territories/observations verified chunks',
       bboxTreatment: args.mode === 'polygon' ? 'whole polygon components with intersecting component envelope, not clipped'
         : 'line segment clipping; synthetic endpoints flagged; no artificial border edges',
       disclaimer: 'A country boundary includes inland borders as well as coastlines; classification requires neighboring polygons.' });

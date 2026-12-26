@@ -10,10 +10,91 @@ const hash = /^[0-9a-f]{64}$/;
 const maxRecordBytes = 2_000_000_000;
 const localLimits = { bytes: 512 * 1024 ** 2, files: 8192 };
 
+// The interactive editor and local Viewer share the same immutable records.
+// Open lazily so an ordinary lookup never scans or trims a writer's cache.
+export function developmentMapRecords(root,log) {
+  const output=resolve(root,'.library-data/development-map/analytic-records');
+  // Isolate the input/index budget from eviction by large raster or GPU builds.
+  const directory=join(output,'source');
+  // SQLite releases a writer claim on process exit, including abnormal
+  // termination. Readers never wait for computation when their root exists.
+  let claims;
+  function registry(){
+    if(!claims){
+      const {DatabaseSync}=process.getBuiltinModule('node:sqlite');
+      claims=new DatabaseSync(join(directory,'readers.sqlite'));
+      claims.exec('PRAGMA busy_timeout=150000; CREATE TABLE IF NOT EXISTS readers(pid INTEGER, root TEXT, keys TEXT, PRIMARY KEY(pid,root))');
+    }
+    return claims;
+  }
+  function exclusive(build){
+    // Keep publication serialization separate from the reader registry:
+    // an editor opening A can pin its pages while B is still being built.
+    const {DatabaseSync}=process.getBuiltinModule('node:sqlite');
+    const db=new DatabaseSync(join(directory,'writer.sqlite'));
+    try{
+      db.exec('PRAGMA busy_timeout=150000; BEGIN IMMEDIATE');
+      const result=build();
+      db.exec('COMMIT');
+      return result;
+    }finally{db.close();}
+  }
+  function protectedKeys(){
+    const alive=new Set();
+    for(const row of registry().prepare('SELECT * FROM readers').all()){
+      try{process.kill(row.pid,0);}
+      catch(error){
+        if(error.code==='ESRCH'){
+          registry().prepare('DELETE FROM readers WHERE pid=?').run(row.pid);
+          continue;
+        }
+      }
+      for(const key of JSON.parse(row.keys))alive.add(key);
+    }
+    return alive;
+  }
+  function closeReaders(){
+    if(!claims)return;
+    claims.prepare('DELETE FROM readers WHERE pid=?').run(process.pid);
+    claims.close();claims=null;
+  }
+  const source=createMapBuildReuse({local:true,lazyLocal:true,log,output:directory,protectedKeys,
+    localBudget:{bytes:512*1024**2,files:8192}});
+  const other=createMapBuildReuse({local:true,lazyLocal:true,log,output,
+    localBudget:{bytes:1024**3,files:16384}});
+  return {
+    scope(recipe){
+      const a=source.scope(recipe),b=other.scope(recipe);
+      const shared=new Set(['analytic-input','analytic-source-index','analytic-topology-page','analytic-inspection-part']);
+      const pins=new Map();
+      const api={local:true,exclusive,
+        pin(root,keys){
+          pins.set(root,(pins.get(root)??0)+1);
+          registry().prepare('INSERT OR REPLACE INTO readers VALUES(?,?,?)').run(process.pid,root,JSON.stringify(keys));
+        },
+        release(root){
+          if(pins.get(root)>1){pins.set(root,pins.get(root)-1);return;}
+          pins.delete(root);
+          claims?.prepare('DELETE FROM readers WHERE pid=? AND root=?').run(process.pid,root);
+        }
+      };
+      for(const method of ['get','put','has','keyFor','retain','checkpoint'])
+        api[method]=(kind,...args)=>(shared.has(kind)?a:b)[method](kind,...args);
+      return api;
+    },
+    stats(){
+      const a=source.stats(),b=other.stats();
+      return {...b,readBytes:a.readBytes+b.readBytes,outputBytes:a.outputBytes+b.outputBytes,
+        operations:{...a.operations,...b.operations}};
+    },
+    close(){try{source.close();other.close();}finally{closeReaders();}}
+  };
+}
+
 // Local records are reproducible. Bound the cache across revisions and worker
 // restarts. Evict unreferenced revisions first, then the oldest active
 // records if even the current dependency set exceeds the budget.
-export function trimDevelopmentMapRecords(output, {bytes = localLimits.bytes, files = localLimits.files} = {}, used = new Set()) {
+export function trimDevelopmentMapRecords(output, {bytes = localLimits.bytes, files = localLimits.files} = {}, used = new Set(), protectedKeys = new Set()) {
   const root = resolve(output);
   if (!Number.isSafeInteger(bytes) || bytes < 0 || !Number.isSafeInteger(files) || files < 0)
     throw Error('Invalid local map cache budget');
@@ -39,6 +120,7 @@ export function trimDevelopmentMapRecords(output, {bytes = localLimits.bytes, fi
   let removedBytes = 0, removedFiles = 0;
   for (const record of records) {
     if (total <= bytes && count <= files) break;
+    if(protectedKeys.has(record.path.slice(-68,-4)))continue;
     const current = lstatSync(record.path,{bigint:true,throwIfNoEntry:false});
     if (!current) { total-=Number(record.info.size); count--; continue; }
     const bucket = lstatSync(dirname(record.path),{throwIfNoEntry:false});
@@ -56,7 +138,7 @@ export function trimDevelopmentMapRecords(output, {bytes = localLimits.bytes, fi
 
 // This private transport is independent of the Viewer and its public packet
 // format. A packed index avoids creating a file for each small mesh or contact.
-export function createMapBuildReuse({ previous, output, local = false, retainBase = !local, log = console.log, localBudget = localLimits, localCompressionLevel = 1 }) {
+export function createMapBuildReuse({ lazyLocal = false, protectedKeys, previous, output, local = false, retainBase = !local, log = console.log, localBudget = localLimits, localCompressionLevel = 1 }) {
   if (previous && resolve(previous) === resolve(output)) throw Error('Map build cache output must be separate from its input');
   mkdirSync(output, { recursive: true });
   const localUsed=new Set();
@@ -66,11 +148,12 @@ export function createMapBuildReuse({ previous, output, local = false, retainBas
     const result=trimDevelopmentMapRecords(output,{
       bytes:Math.max(0,localBudget.bytes-reserveBytes),
       files:Math.max(0,localBudget.files-reserveFiles)
-    },localUsed);
+    },localUsed,protectedKeys?.());
     localBytes=result.bytes??0;localCount=result.files??0;
     localSinceTrim = 0; localWrites = 0;
   }
-  if (local) trimLocal();
+  let initialized = !lazyLocal;
+  if (local && initialized) trimLocal();
   const records = new Map(), written = new Map(), usedPrevious = new Set(), counts = new Map();
   let previousFd, previousBytes = 0, outputFd, outputBytes = 0, carryForwardMs = 0, closed = false;
   if (previous) {
@@ -114,10 +197,12 @@ export function createMapBuildReuse({ previous, output, local = false, retainBas
   // Development uses atomic, independently replaceable records across restarts.
   // Pages keeps the packed transport and its bounded carry-forward policy.
   const fileFor = key => join(output, key.slice(0,2), key+'.bin');
+  let readBytes=0;
   function read(key) {
     if (local) {
       try {
         const data = readFileSync(fileFor(key)), bytes = data.subarray(32);
+        readBytes+=data.length;
         if (!bytes.length || digest(bytes) !== data.toString('hex',0,32)) return null;
         return {bytes,entry:{decodedBytes:maxRecordBytes}};
       } catch(error) {if(error.code==='ENOENT')return null;throw error;}
@@ -168,6 +253,7 @@ export function createMapBuildReuse({ previous, output, local = false, retainBas
 
   function append(key, bytes, entry) {
     if(local){
+      if(!initialized){trimLocal();initialized=true;}
       const size=bytes.length+32;
       if (size > localBudget.bytes || !localBudget.files) return;
       if (localBytes+size>localBudget.bytes||localCount+1>localBudget.files)
@@ -310,12 +396,12 @@ export function createMapBuildReuse({ previous, output, local = false, retainBas
       const key = keyFor(kind, inputs);
       return local ? existsSync(fileFor(key)) : written.has(key) || records.has(key);
     }
-    return { get, put, checkpoint, keyFor, has, retain };
+    return { get, put, checkpoint, keyFor, has, retain, local };
   }
 
   return {
     scope,
-    stats: () => ({ previousBytes, outputBytes, carryForwardMs, records: written.size, operations: Object.fromEntries(counts) }),
+    stats: () => ({ readBytes, previousBytes, outputBytes, carryForwardMs, records: written.size, operations: Object.fromEntries(counts) }),
     finish() {
       if(local){trimLocal();return;}
       if (closed) throw Error('Map build cache is closed');
@@ -331,7 +417,7 @@ export function createMapBuildReuse({ previous, output, local = false, retainBas
     close() {
       if (closed) return;
       closed = true;
-      if(local)trimLocal();
+      if(local){if(initialized)trimLocal();}
       else closeSync(outputFd);
       if (previousFd !== undefined) closeSync(previousFd);
     },

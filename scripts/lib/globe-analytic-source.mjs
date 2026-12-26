@@ -4,7 +4,7 @@ import {decodeFaceTopology} from './globe-face-topology.mjs';
 import {validDay as dateOK,nextDay as nextAnalyticDay} from './globe-analytic-date.mjs';
 export {nextAnalyticDay};
 
-export const analyticWorldRoot = 'assets/data/builtin-world/generated/v1/faces/world/';
+export const analyticWorldRoot = 'assets/data/territories/faces/world/';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const hashJSON = value => sha(JSON.stringify(value));
 const integer = Number.isSafeInteger;

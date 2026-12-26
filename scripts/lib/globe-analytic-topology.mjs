@@ -2,6 +2,7 @@ import {gzipSync,gunzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
 import {analyticWorldRoot,validatePoint,certifyAnalyticSource} from './globe-analytic-source.mjs';
 import {validDay,nextDay} from './globe-analytic-date.mjs';
+import {makePoint} from './globe-analytic-outlines.mjs';
 import {classifyEdition} from './globe-analytic-band-archive.mjs';
 
 const hash=b=>createHash('sha256').update(b).digest('hex');
@@ -15,7 +16,21 @@ const pageFor=id=>Math.floor(id/pageSize);
 const bucket=id=>Math.floor(id/32768);
 const blockKind='analytic-topology-page';
 const headKind='analytic-topology';
-class MissingPage extends Error {}
+export class MissingPage extends Error {}
+const sourceKind='analytic-source-index';
+const sourceKey=(bounds,digest)=>['world',bounds,digest];
+function extent(points){
+ let l=180,b=90,r=-180,t=-90;
+ for(const raw of points){
+  const [x,y]=typeof raw[0]==='number'&&typeof raw[1]==='number'?raw:makePoint(raw).xy;
+  l=Math.min(x,l);r=Math.max(x,r);b=Math.min(y,b);t=Math.max(y,t);
+ }
+ return [l,b,r,t];
+}
+export function* topologyCells([l,b,r,t]){
+ for(let y=Math.max(-18,Math.floor(b/5));y<=Math.min(18,Math.floor(t/5));y++)
+  for(let x=Math.max(-36,Math.floor(l/5));x<=Math.min(36,Math.floor(r/5));x++)yield (y+18)*73+x+36;
+}
 
 // Writes are immutable. Only the small root is replaced after all users have
 // successfully staged the snapshot. The packed Pages cache retains child keys.
@@ -48,33 +63,76 @@ function topologyPages(reuse,root){
    if(root.pages[key]!==h||!reuse.has?.(blockKind,h))reuse.put(blockKind,h,rows);
    root.pages[key]=h;
   }
+  changed.clear();
   for(const h of Object.values(root.pages))reuse.retain?.(blockKind,h);
  }
  return {get,set,edge,finish};
 }
 
-export function prepareTopology(read,reuse,bounds,day,progress=()=>{}){
- const bytes=read(analyticWorldRoot+'manifest.json'),manifest=JSON.parse(bytes),sourceDigest=hash(bytes);
+export function prepareTopology(read,reuse,bounds,day,progress=()=>{},{sourceOnly=false,rebuild=false,claimed=false}={}){
+ const bytes=read(analyticWorldRoot+'manifest.json'),manifest=read.manifest??JSON.parse(bytes),sourceDigest=hash(bytes);
  check(manifest.schemaVersion===2&&manifest.parent==='world','invalid source');
  const key=['world',bounds,day===null];
- const previous=reuse?.get(headKind,key);
- const usable=previous&&previous.blocks&&(!day||previous.range.from<=day&&day<=previous.range.to);
+ const shared=sourceOnly||reuse?.local;
+ const exact=shared&&!rebuild&&reuse?.get(sourceKind,sourceKey(bounds,sourceDigest),v=>v.sourceDigest===sourceDigest);
+ if(reuse?.exclusive&&!claimed&&!exact){
+  return reuse.exclusive(()=>prepareTopology(read,reuse,bounds,day,progress,{sourceOnly,rebuild,claimed:true}));
+ }
+ const previous=!rebuild&&(sourceOnly?(exact||reuse?.get(sourceKind,sourceKey(bounds,'latest'))):reuse?.get(headKind,key));
+ const usable=previous&&(sourceOnly||previous.blocks&&(!day||previous.range.from<=day&&day<=previous.range.to));
  const open=prior=>{
-  const base=prior?structuredClone(prior):{pages:{},events:{},ownerKeys:{},neutral:{},arcCount:0,variants:0,faces:0,epochs:0};
+  // A first Viewer build can start from the workbench's certified pages.
+  // Only its band packets need initial population.
+  const seed=!prior&&!sourceOnly&&exact?.sourceDigest===sourceDigest?exact:null;
+  if(seed)prior={...seed,manifest};
+  const base=prior?(sourceOnly&&exact?{...prior}:structuredClone(prior)):{pages:{},events:{},ownerKeys:{},neutral:{},arcCount:0,variants:0,faces:0,epochs:0};
   const db=topologyPages(reuse,base);
   const delta=update(db,base,manifest,read,bounds,day,sourceDigest,progress);
+  if(seed){
+   for(let id=1;id<=base.maxArc;id++){
+    const arc=db.get('a',id);
+    if(!arc)continue;
+    delta.arcs.add(id);
+    for(const i of arc.bands)delta.dirtyRows.add(i+':a:'+bucket(id));
+    for(const f of [arc.left,arc.right])if(f&&!delta.changedOwners.has(f)){
+     delta.changedOwners.add(f);
+     for(const i of db.get('fb',f)??[])delta.dirtyRows.add(i+':o:'+bucket(f));
+    }
+   }
+  }
   if(reuse?.retain)for(const specs of Object.values(manifest.chunks))for(const s of specs)reuse.retain('analytic-input',s.sha256);
   base.manifest=manifest;
   base.sourceDigest=sourceDigest;
+  // Commit only the certified source here. A failed GPU build must not
+  // advance the Viewer packet/label checkpoint.
+  if(reuse&&shared&&!exact){
+    db.finish();
+    const {blocks,range,inspection,containment,...source}=base;
+    // The verified manifest itself lives once in analytic-input. A delta
+    // only needs its partitions and auxiliary file digests.
+    const {chunks,variants,periods,decisions}=manifest;
+    source.manifest={chunks,variants,periods,decisions};
+    if(!reuse.has||Object.values(source.pages).every(h=>reuse.has(blockKind,h))){
+     reuse.put(sourceKind,sourceKey(bounds,sourceDigest),source);
+     reuse.put(sourceKind,sourceKey(bounds,'latest'),source);
+    }
+  }
+  if(reuse?.pin){
+   const keys=Object.values(base.pages).map(h=>reuse.keyFor(blockKind,h));
+   for(const list of Object.values(manifest.chunks))for(const spec of list)keys.push(reuse.keyFor('analytic-input',spec.sha256));
+   keys.push(reuse.keyFor(sourceKind,sourceKey(bounds,sourceDigest)));
+   reuse.pin(sourceDigest,keys);
+  }
   return {...delta,db,base,prior,sourceDigest,manifest,commit(){
    db.finish();
    if(reuse&&base.blocks)reuse.put(headKind,key,base);
   }};
  };
- try{return open(usable&&(!reuse.has||Object.values(previous.pages).every(h=>reuse.has(blockKind,h)))?previous:null);}
+ try{return open(usable&&(sourceOnly&&exact||!reuse.has||Object.values(previous.pages).every(h=>reuse.has(blockKind,h)))?previous:null);}
  catch(error){
   if(!(error instanceof MissingPage))throw error;
   progress('rebuild evicted topology '+error.message);
+  if(exact)return prepareTopology(read,reuse,bounds,day,progress,{sourceOnly,rebuild:true,claimed});
   return open(null);
  }
 }
@@ -157,7 +215,9 @@ function update(db,state,m,read,bounds,day,sourceDigest,progress){
   for(const id of get('ra',run)??[])arcs.add(id);
  }
  const variantMap=new Map();
- for(const [id,from,to,refs]of file('variants')){
+ if(old&&old.variants===m.variants){
+  for(const [id,rows]of Object.entries(state.variantRefs))variantMap.set(+id,rows);
+ }else for(const [id,from,to,refs]of file('variants')){
   check(positive(id)&&dateRange(from,to),'bad variant');
   if(!variantMap.has(id))variantMap.set(id,[]);
   variantMap.get(id).push({from,to,refs});
@@ -223,9 +283,19 @@ function update(db,state,m,read,bounds,day,sourceDigest,progress){
    shared.add(run);
   }
  }
+ const tiles=new Map();
+ function spatial(arc,add){
+  for(const v of [arc,...arc.variants])for(const cell of topologyCells(v.box)){
+   if(!tiles.has(cell))tiles.set(cell,new Set(get('tile',cell)));
+   if(add)tiles.get(cell).add(arc.id);else tiles.get(cell).delete(arc.id);
+  }
+ }
  function attach(arc,add){
   if(!arc)return;
   const n=add?1:-1;
+  spatial(arc,add);
+  state.maxArc=Math.max(state.maxArc??0,arc.id);
+  state.maxFace=Math.max(state.maxFace??0,arc.left,arc.right);
   state.arcCount+=n;state.variants+=n*arc.variants.length;
   for(const v of arc.variants)event(v,n);
   for(const f of [arc.left,arc.right])if(f){
@@ -247,7 +317,7 @@ function update(db,state,m,read,bounds,day,sourceDigest,progress){
    const ranges=cached?.ranges??classifyEdition(points,bounds,1024);
    if(!cached)classified++;
    for(const [i]of ranges)bands.add(i);
-   return {refs,from,to,sourceSha256,ranges,ends:[points[0],points.at(-1)]};
+   return {refs,from,to,sourceSha256,ranges,box:cached?.box??extent(points),ends:[points[0],points.at(-1)]};
   }
   const arc={id,left,right,order,...edition({refs}),variants:(variantMap.get(id)??[]).map(edition),bands:[...bands]};
   connect(arc,true);
@@ -274,6 +344,7 @@ function update(db,state,m,read,bounds,day,sourceDigest,progress){
   }
   set('a',id,arc);attach(arc,true);
  }
+ for(const [cell,ids]of tiles)set('tile',cell,[...ids]);
  for(const f of reordered)if(!faces.has(f)){
   const ids=get('s',f),order=id=>get('a',id).order,before=id=>previousOrder.get(id)??order(id);
   if(!same([...ids].sort((a,b)=>before(a)-before(b)),[...ids].sort((a,b)=>order(a)-order(b))))touched.add(f);
@@ -345,6 +416,20 @@ function update(db,state,m,read,bounds,day,sourceDigest,progress){
  }
  function active(rows){return !!rows?.find(r=>r.from<=day&&day<=r.to)?.ids.length;}
  for(const [id,setOfFaces]of ownerSets)set('of',id,[...setOfFaces]);
+ // Compact union of active intervals for the global ownership menu.
+ // Update only chains touched by a changed ownership row.
+ for(const [owner,id]of Object.entries(byOwner))if(ownerSets.has(id)){
+  const spans=[];
+  for(const f of ownerSets.get(id))for(const r of get('o',f))if(r.ids.includes(owner))spans.push([r.from,r.to]);
+  spans.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+  const union=[];
+  for(const span of spans){
+   const prior=union.at(-1);
+   if(!prior||prior[1]<span[0]&&nextDay(prior[1])!==span[0])union.push(span);
+   else if(prior[1]<span[1])prior[1]=span[1];
+  }
+  set('life',id,union);
+ }
  if(!m.decisions)check(!Object.keys(state.neutral).length,'unreviewed ownership');
  if(m.decisions&&(beforeOwners.size||old?.decisions!==m.decisions)){
   const reviewed=new Set();

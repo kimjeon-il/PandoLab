@@ -92,7 +92,7 @@ function prepareColombianRetirement(plan,readRecovery){
  const {stored}=selectTerritorialChunkBytes(bytes,chunkBytes);
  const nextEntry=territorialIndexEntry(chunk,{...entry,sha256:sha(stored),compressedBytes:stored.length,decodedBytes:bytes.length});
  recoveryReceipts.set(base+'/source/countries/state-COL.json',recipient.source);
- recoveryReceipts.set(base+'/generated/v2/'+entry.file,recipient.chunk);
+ recoveryReceipts.set('assets/data/territories/observations/'+entry.file,recipient.chunk);
  return {nextEntry,stored,geometry:version.geometry};
 }
 function metadataOnlyEdits(before,edits,entityId){
@@ -110,7 +110,7 @@ function metadataOnlyEdits(before,edits,entityId){
 export function verifiedMixedRuntimeCountries(plan,{readRecovery=readFileSync}={}){
  if(!plan.mixed)fail('mixed runtime contract required');const manifest=plan.manifest,rows=manifest.runtimeUpdates;
  if(!Array.isArray(rows))fail('explicit mixed runtime updates required');equal(rows.map(r=>r.entityId).sort(),['CHN','COL','KAZ','PHL','TWN','VNM','state:soviet-union-kazakh-ssr'],'exact six runtime and one recipe metadata owners required');
- const recover=r=>readRetirementReceipt(r,readRecovery),oldIndex=plan.previousBuiltinIndex,builtin='assets/data/builtin-world/generated/v1/';
+ const recover=r=>readRetirementReceipt(r,readRecovery),oldIndex=plan.previousBuiltinIndex,builtin='assets/data/territories/';
  function oldCountry(row){const entry=oldIndex.entities.find(e=>e.entityId===row.entityId);if(!entry||!Array.isArray(row.beforeFiles))fail('indexed runtime preimage required');const receipts=unique(row.beforeFiles,'file'),used=new Set();const c=readBuiltinCountry(entry,oldIndex,file=>{const r=receipts.get(file)?.receipt;if(!r)fail('missing runtime preimage file');used.add(file);plan.recoveryReceipts.set(builtin+file,r);return recover(r);});if(used.size!==receipts.size)fail('unselected runtime preimage file');return c;}
  const kab=manifest.kabAddition;if(kab?.entityId!==builtinSubunitId('KAB'))fail('indexed old KAB addition required');const kabCountry=oldCountry(kab),kabBinding=kabCountry.sourceBindings.filter(b=>b.validTo===null);if(kabBinding.length!==1)fail('ambiguous old KAB current');const kabGeometry=kabCountry.geometries.find(g=>referenceKey(g)===referenceKey(kabBinding[0].geometryRef))?.geojson;
  const fixed={VNM:[624,625,626,630],PHL:[4858,4859,4860,4861],CHN:[854],TWN:[319]},countries=new Map(),previous=new Map();
@@ -141,8 +141,9 @@ export function planTerritorialRetirement(manifest,previousIndex,{readRecovery=r
  if(mixed||existingColombia){equal(manifest.sources.map(r=>r.entityId).sort(),mixed?['state:BJN','state:KAB','state:PGA','state:SER']:['state:BJN','state:PGA','state:SER'],mixed?'exact four-object retirement scope required':'exact three-object retirement scope required');for(const r of manifest.sources){const recipient=r.entityId==='state:KAB'?'KAZ':'COL';if(r.entityId==='state:PGA'){if(r.mode!=='invalid-current-identity'||r.recipientEntityId!==undefined||r.recipientFeatureId!==undefined)fail('PGA invalid identity cannot transfer ownership');}else if(r.mode!=='absorbed-source'||r.recipientEntityId!=='state:'+recipient||r.recipientFeatureId!==recipient)fail('explicit absorbed-source recipient mismatch');}}
 
  const recover=receipt=>readRetirementReceipt(receipt,readRecovery);
- equal(JSON.parse(recover(manifest.previousIndex)),previousIndex,'stale previous index');
- const stagedIndex=JSON.parse(recover(manifest.stagedIndex));
+ const catalog=JSON.parse(recover(manifest.previousIndex));
+ equal(catalog.sourceCatalog,previousIndex,'stale previous index');
+ const stagedIndex=JSON.parse(recover(manifest.stagedIndex)).sourceCatalog;
  if(splitOutlyingIslands||independentId)equal(stagedIndex,previousIndex,'retirement must use the exact pinned catalog');
  equal({...stagedIndex,entities:[]},{...previousIndex,entities:[]},'staged catalog metadata differs from pinned baseline');
  equal(stagedIndex.entities.map(row=>row.entityId),previousIndex.entities.map(row=>row.entityId),'staged catalog membership differs');
@@ -152,8 +153,8 @@ export function planTerritorialRetirement(manifest,previousIndex,{readRecovery=r
  equal(previousIndex.views[0],world,'world source/index mismatch');
  const display=validateBuiltinDisplayPolicy(JSON.parse(recover(manifest.displayPolicy)));
  const sourceIds=new Set(),featureIds=new Set(),lineageIds=new Set(),removePaths=[],retiredSources=new Map();
- const recoveryReceipts=new Map([[`${base}/generated/v2/index.json`,manifest.previousIndex],[`${base}/source/views/world.json`,manifest.worldView],[retirementDisplayPath,manifest.displayPolicy],
-  ['assets/data/builtin-world/generated/v1/index.json',manifest.previousBuiltinIndex],['assets/data/builtin-world/generated/v1/coverage-report.json',manifest.previousCoverage],
+ const recoveryReceipts=new Map([[`assets/data/territories/index.json`,manifest.previousIndex],[`${base}/source/views/world.json`,manifest.worldView],[retirementDisplayPath,manifest.displayPolicy],
+  ['assets/data/territories/coverage-report.json',manifest.previousCoverage],
   [retirementWorldPath,manifest.previousCurrentWorld]]);
  recover(manifest.previousCurrentWorld);
  for(const row of manifest.sources){
@@ -202,13 +203,13 @@ export function planTerritorialRetirement(manifest,previousIndex,{readRecovery=r
   }else if((mixed||existingColombia)&&row.mode==='absorbed-source'){if(!entities.has(row.recipientEntityId)||manifest.sources.some(r=>r.entityId===row.recipientEntityId)||subunits.length+merges.length!==1||(subunits[0]?.parentId??merges[0]?.controller)!==row.recipientFeatureId)fail('absorbed recipient must match actual existing display relationship');}else if(subunits.length!==1||merges.length)fail('one paired display subunit required');
 
   sourceIds.add(row.entityId);featureIds.add(featureId);lineageIds.add(lineage.lineageId);
-  const paths=[`${base}/source/countries/${row.entityId.replace(':','-')}.json`,`${base}/generated/v2/${entry.file}`,`${base}/source/lineages/${lineage.lineageId}.json`];
+  const paths=[`${base}/source/countries/${row.entityId.replace(':','-')}.json`,`assets/data/territories/observations/${entry.file}`,`${base}/source/lineages/${lineage.lineageId}.json`];
   removePaths.push(...paths);[row.source,row.chunk,row.lineage].forEach((receipt,i)=>recoveryReceipts.set(paths[i],receipt));
  }
  const metadataUpdates=new Map(),sourceCensusReceipts=new Map();
  if(mixed){for(const row of manifest.sourceMetadataUpdates||[]){if(!['state:KAZ','state:soviet-union-kazakh-ssr'].includes(row.entityId)||metadataUpdates.has(row.entityId))fail('unregistered survivor metadata owner');const beforeDescriptor=JSON.parse(recover(row.beforeDescriptor)),afterDescriptor=JSON.parse(recover(row.afterDescriptor)),beforeChunkBytes=recover(row.beforeChunk),afterChunkBytes=recover(row.afterChunk),beforeChunk=JSON.parse(gunzipSync(beforeChunkBytes)),afterChunk=JSON.parse(gunzipSync(afterChunkBytes)),entry=entities.get(row.entityId);if(!entry||entry.sha256!==sha(beforeChunkBytes)||entry.compressedBytes!==beforeChunkBytes.length||beforeChunk.entityId!==row.entityId||beforeDescriptor.entityId!==row.entityId)fail('survivor metadata chunk/index preimage differs');
    if(beforeDescriptor.geometryVersions.some(v=>v.modernBoundarySupplement&&Object.hasOwn(v.modernBoundarySupplement,'wholeFeatureCompletion')))fail('completed source cannot use retirement metadata correction');equal(afterDescriptor,metadataOnlyEdits(beforeDescriptor,row.edits,row.entityId),'canonical survivor changes outside approved metadata');equal(afterChunk,metadataOnlyEdits(beforeChunk,row.chunkEdits,row.entityId),'generated survivor changes outside approved metadata');
-   const nextEntry=territorialIndexEntry(afterChunk,{sha256:sha(afterChunkBytes),compressedBytes:afterChunkBytes.length,decodedBytes:gunzipSync(afterChunkBytes).length,...(entry.storageLayout?{storageLayout:entry.storageLayout}:{})});equal(stagedIndex.entities.find(e=>e.entityId===row.entityId),nextEntry,'staged survivor index not paired to metadata-only chunk');metadataUpdates.set(row.entityId,{...row,beforeDescriptorReceipt:row.beforeDescriptor,afterDescriptorReceipt:row.afterDescriptor,beforeChunkReceipt:row.beforeChunk,afterChunkReceipt:row.afterChunk,beforeDescriptor,afterDescriptor,beforeChunk,afterChunk,nextEntry});recoveryReceipts.set(`${base}/source/countries/${row.entityId.replace(':','-')}.json`,row.beforeDescriptor);recoveryReceipts.set(`${base}/generated/v2/${entry.file}`,row.beforeChunk);
+   const nextEntry=territorialIndexEntry(afterChunk,{sha256:sha(afterChunkBytes),compressedBytes:afterChunkBytes.length,decodedBytes:gunzipSync(afterChunkBytes).length,...(entry.storageLayout?{storageLayout:entry.storageLayout}:{})});equal(stagedIndex.entities.find(e=>e.entityId===row.entityId),nextEntry,'staged survivor index not paired to metadata-only chunk');metadataUpdates.set(row.entityId,{...row,beforeDescriptorReceipt:row.beforeDescriptor,afterDescriptorReceipt:row.afterDescriptor,beforeChunkReceipt:row.beforeChunk,afterChunkReceipt:row.afterChunk,beforeDescriptor,afterDescriptor,beforeChunk,afterChunk,nextEntry});recoveryReceipts.set(`${base}/source/countries/${row.entityId.replace(':','-')}.json`,row.beforeDescriptor);recoveryReceipts.set(`assets/data/territories/observations/${entry.file}`,row.beforeChunk);
   }for(const row of stagedIndex.entities)if(!metadataUpdates.has(row.entityId))equal(row,entities.get(row.entityId),'unselected staged survivor changed');
  }
  let colombianChunk=null;
@@ -231,7 +232,7 @@ export function planTerritorialRetirement(manifest,previousIndex,{readRecovery=r
  }
  assertNoRetiredReferences(index,new Set([...sourceIds,...lineageIds]));assertNoRetiredReferences(displayPolicy,featureIds);
  return {index,stagedIndex,displayPolicy,previousDisplayPolicy:display,sourceIds,featureIds,lineageIds,removePaths,recoveryReceipts,mixed,existingColombia,splitOutlyingIslands,independentId,colombianChunk,sourceCensusPaths,sourceCensusReceipts,metadataUpdates,manifest,
-  previousBuiltinIndex:JSON.parse(recover(manifest.previousBuiltinIndex)),previousCoverage:JSON.parse(recover(manifest.previousCoverage))};
+  previousBuiltinIndex:catalog,previousCoverage:JSON.parse(recover(manifest.previousCoverage))};
 }
 
 export function assertTerritorialRetirement({manifest,previousIndex,index,displayPolicy,readRecovery}){

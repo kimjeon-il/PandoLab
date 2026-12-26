@@ -9,7 +9,7 @@ import {compileBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 
 /** Upgrade only small metadata, never geometry, meshes or source GIS. */
 function buildBuiltinReadIndex({root=process.cwd()}={}){
- const base='assets/data/builtin-world/generated/v1/';
+ const base='assets/data/territories/';
  const read=file=>readLibraryDataFile(base+file,{root,fetch:true});
  const before=read('index.json'),index=JSON.parse(before);
  const descriptors=index.entities.map(entry=>{

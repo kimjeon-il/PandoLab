@@ -10,7 +10,7 @@
       "catalog": "assets/data/world/current.json"
     },
     "territorial": {
-      "catalog": "assets/data/builtin-world/generated/v1/index.json",
+      "catalog": "assets/data/territories/index.json",
       "selection": {"exclude": ["state:east-prussia", "state:west-prussia"]}
     },
     "lakes": {

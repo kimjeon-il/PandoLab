@@ -4,7 +4,7 @@ import {facePeriods,startDay,resolveDisplayPeriod} from './globe-face-periods.mj
 import {createHash} from 'node:crypto';
 import {globeTerritoryKey} from '../../src/rendering/globe-mesh.js';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
-export const worldFaceRoot='assets/data/builtin-world/generated/v1/faces/world/';
+export const worldFaceRoot='assets/data/territories/faces/world/';
 
 function coordinate(value){
   if(typeof value==='number')return value;
@@ -23,7 +23,7 @@ function coordinate(value){
   return Number(x<0n?-q:q)*2**-Number(scale);
 }
 
-function makePoint(pair){
+export function makePoint(pair){
   if(!Array.isArray(pair)||pair.length!==2)throw Error('Invalid face point');
   const point=pair.map(coordinate);
   if(!(Math.abs(point[0])<=180&&Math.abs(point[1])<=90))throw Error('Invalid face coordinate');

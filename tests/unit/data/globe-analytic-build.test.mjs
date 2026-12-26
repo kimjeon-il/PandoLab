@@ -45,6 +45,64 @@ test('analytic archive full source identity; unchanged source skips restore; cha
  assert.deepEqual(read(-1,1).ownerHistories.get(11)[0].ids,['A']);
  assert.deepEqual(read(10,11).ownerHistories.get(22)[0].ids,['C']);
 });
+test('indexed workspace edits both sides only in the selected interval and isolates other sessions',async()=>{
+ const {faceWorkspace,indexedWorkspaceData}=await import('../../../tools/data/face-workspace.mjs');
+ const inputs=fixture(),manifest=JSON.parse(inputs.get(root+'manifest.json'));
+ for(const [kind,rows]of Object.entries({
+  vertex:[[0,0],[1,0],[1,1],[0,1],[2,0],[2,1]],
+  run:[[1,2],[2,3,0,1],[1,4,5,2]],
+  arc:[[1,11,22,[1]],[2,11,0,[2]],[3,22,0,[3]]]
+ })){
+  const spec=manifest.chunks[kind][0],bytes=Buffer.from(JSON.stringify(rows));
+  inputs.set(root+spec.file,bytes);spec.count=rows.length;spec.sha256=hash(bytes);
+ }
+ inputs.set(root+'manifest.json',Buffer.from(JSON.stringify(manifest)));
+ const index=prepareTopology(p=>inputs.get(p),cache(),analyticBandGrid,null,()=>{},{sourceOnly:true});
+ const open=()=>faceWorkspace(indexedWorkspaceData(index));
+ const w=open(),other=open(),date='1920-01-01';
+ const edit={run:1,start:0,end:1,id:'A',date,inside:[[1.1,.5]],periodRange:[date,'1920-12-31']};
+ const {ranges}=w.edit(edit,true);
+ assert.deepEqual(ranges.map(r=>r.owners),[['A'],['B']]);
+ assert.deepEqual(w.effective(date,'B'),edit.periodRange);
+ for(const id of ['A','B']){
+  assert.deepEqual(w.segments(date,id).get(4).map(p=>p.xy),[[1,0],[1.1,.5],[1,1]]);
+  assert.ok(w.segments('1921-01-01',id).has(1));
+  assert.ok(other.segments(date,id).has(1));
+ }
+ assert.deepEqual(w.members(date).sort(),['A','B']);
+ assert.throws(()=>w.edit({face:11,from:'A',owner:'B',start:date,end:date}),/last face/);
+});
+
+test('a review index seeds Viewer bands and keeps the previous edition usable after an ownership change',async()=>{
+ const reuse={...cache(),local:true};
+ const reads=[];
+ function open(input){
+  const read=createAnalyticInputReader(p=>{reads.push(p);return input.get(p);},null,reuse);
+  return prepareTopology(read,reuse,analyticBandGrid,null,()=>{},{sourceOnly:true});
+ }
+ const a=open(fixture());
+ assert.equal(a.base.blocks,undefined);
+ assert.equal(a.db.get('o',22)[0].ids[0],'B');
+ reads.length=0;
+ const b=open(fixture(true));
+ assert.deepEqual([...b.windows.keys()].sort(),['B','C']);
+ assert.deepEqual(reads,[root+'manifest.json',root+'owner/00000.json']);
+ assert.deepEqual(b.db.get('of',b.base.ownerKeys.C),[22]);
+ assert.deepEqual(b.db.get('life',b.base.ownerKeys.B),[]);
+ reads.length=0;
+ const again=open(fixture());
+ assert.deepEqual(reads,[root+'manifest.json']);
+ assert.deepEqual(again.db.get('o',22)[0].ids,['B']);
+ assert.equal(again.windows.size,0);
+ const options={preferredDay:'2026-12-31'};
+ assert.deepEqual(build(fixture(),reuse,options).assets,build(fixture(),null,options).assets);
+ reuse.rows.delete(JSON.stringify(['analytic-topology-page',a.base.pages['o:0']]));
+ assert.throws(()=>open(fixture()).db.get('o',22),/o:0/);
+ const read=createAnalyticInputReader(p=>fixture().get(p),null,reuse);
+ const repaired=prepareTopology(read,reuse,analyticBandGrid,null,()=>{},{sourceOnly:true,rebuild:true});
+ assert.deepEqual(repaired.db.get('o',22)[0].ids,['B']);
+});
+
 test('renumbered runs preserve face closure and the reverse index follows the next edit',()=>{
  const reuse=cache(),progress=[];
  function remap(east){

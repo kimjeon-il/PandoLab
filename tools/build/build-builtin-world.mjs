@@ -32,7 +32,7 @@ import {composeHistoricalTerritories,historicalContinuationRecipients,remapConti
 import {compareTemporal,normalizeTemporalInterval,parseTemporal,temporalIntervalsOverlap} from '../../src/document/temporal.js';
 export {finalizeBuiltinWorldFiles};
 
-const output=fileURLToPath(new URL("../../assets/data/builtin-world/generated/v1/",import.meta.url));
+const output=fileURLToPath(new URL("../../assets/data/territories/",import.meta.url));
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 // A removal can be activated only from this owner's executed producer, not a
 // caller-authored file map. The proof binds immutable content, not mutable state.
@@ -189,7 +189,7 @@ export function buildBuiltinWorldAffiliationPublication({generation,read,updates
  * of the modern successor's original geometry and lifetime.
  */
 export function buildHistoricalIslandDependencyPublication({baseline,read,dependencies}){
- const root='assets/data/builtin-world/generated/v1/',indexPath=root+'index.json';
+ const root='assets/data/territories/',indexPath=root+'index.json';
  const previous=JSON.parse(read(indexPath)),index=structuredClone(previous);
  const coverage=JSON.parse(read(root+'coverage-report.json'));
  const countries=[],files=new Map();
@@ -552,11 +552,11 @@ export function islandIntervals(row,periods){
 }
 
 export function buildDirectIslandPublication({generation,read,periods,remove}){
- const root=generation.source('territorialSourceRoot'),ip=generation.source('territorialSourceIndex');
+ const root=generation.source('territorialSourceRoot');
  const catalog=generation.catalogs.territorial,dir=path.posix.dirname(catalog);
  const coveragePath=dir+'/coverage-report.json',policyPath=generation.source('displayPolicy');
  const coverage=JSON.parse(read(coveragePath)),display=validateBuiltinDisplayPolicy(JSON.parse(read(policyPath)));
- const source=JSON.parse(read(ip)),before=JSON.parse(read(catalog)),index=structuredClone(before);
+ const before=JSON.parse(read(catalog)),index=structuredClone(before),source=index.sourceCatalog;
  const files=new Map(),countries=[],donors=new Map(),retired=new Set(),sourceIds=new Set();
  const json=value=>Buffer.from(JSON.stringify(value,null,2)+'\n');
  const readGeometry=file=>read(root+'/'+file);
@@ -565,7 +565,7 @@ export function buildDirectIslandPublication({generation,read,periods,remove}){
   const projectId=before.sourceIdentities.find(e=>isDeepStrictEqual(e.sourceEntityIds,[id]))?.projectEntityId;
   const descriptor=before.entities.find(e=>e.entityId===projectId);
   if(!descriptor||!entry||before.inputHashes.sourceRevisions[id]!==entry.sha256)throw Error('Unpaired island input '+code);
-  const rawPath=root+'/countries/'+entityFileName(id),chunkPath=path.posix.dirname(ip)+'/'+entry.file;
+  const rawPath=root+'/countries/'+entityFileName(id),chunkPath=dir+'/observations/'+entry.file;
   const bytes=read(chunkPath);assertIndexedTerritorialChunk(entry,bytes);
   const decode=item=>item.storageLayout?decodeTerritorialSource(item,readGeometry):item;
   const raw=decode(JSON.parse(read(rawPath))),chunk=decode(JSON.parse(gunzipSync(bytes)));
@@ -657,7 +657,7 @@ export function buildDirectIslandPublication({generation,read,periods,remove}){
  assertNoRetiredReferences([source.views,source.snapshots,source.lineages,source.entities.map(e=>[e.entityId,e.parentEntityId]),
   index.sourceIdentities,index.inputHashes.sourceRevisions,index.readIndex.records],sourceIds);
  for(const [file,bytes] of output)files.set(dir+'/'+file,bytes);
- files.set(ip,json(source));files.set(viewPath,json(view));files.set(policyPath,json(display));
+ files.set(viewPath,json(view));files.set(policyPath,json(display));
  files.set(coveragePath,Buffer.from(JSON.stringify(coverage)+'\n'));
  return files;
 }
@@ -665,12 +665,10 @@ export function buildDirectIslandPublication({generation,read,periods,remove}){
 function buildBuiltinWorldSourcePublication({generation,read,updates,edit,timelineTables=[],reviewedAffiliationInputs,addedGeometry=null}) {
  if(!(updates instanceof Map)||!updates.size)throw Error('Explicit territorial source scope required');
  const rawRoot=generation.source('territorialSourceRoot');
- const sourceIndexPath=generation.source('territorialSourceIndex');
- const sourceRoot=path.posix.dirname(sourceIndexPath);
  const builtinIndexPath=generation.catalogs.territorial;
  const builtinRoot=path.posix.dirname(builtinIndexPath);
- const source=JSON.parse(read(sourceIndexPath));
- const before=JSON.parse(read(builtinIndexPath)),index=structuredClone(before);
+ const sourceRoot=builtinRoot+'/observations';
+ const before=JSON.parse(read(builtinIndexPath)),index=structuredClone(before),source=index.sourceCatalog;
  const files=new Map(),builtinFiles=new Map(),countries=[];
  const children=new Set(before.readIndex.records.parentRelations.filter(row=>row.parentId).map(row=>row.objectRef.id));
  const revisions=index.inputHashes.sourceRevisions;
@@ -733,7 +731,6 @@ function buildBuiltinWorldSourcePublication({generation,read,updates,edit,timeli
  if(!isDeepStrictEqual(originalAssets,before.geometryAssets)||
    Object.keys(before.readIndex.records).some(table=>!isDeepStrictEqual(sharedRows(index.readIndex.records,table),sharedRows(before.readIndex.records,table))))
    throw Error('Territorial source publication changed geometry or timeline records');
- files.set(sourceIndexPath,Buffer.from(JSON.stringify(source,null,2)+'\n'));
  for(const [path,bytes] of builtinFiles)files.set(builtinRoot+'/'+path,bytes);
  return files;
 }
@@ -815,6 +812,7 @@ export function buildBuiltinWorldRetirementPublication({retirement,sourceIndex,p
   if(plan.existingColombia)revisions['state:COL']=plan.colombianChunk.nextEntry.sha256;
   recordBuiltinWorldInputs(index,revisions,view,policy);
   files.set('coverage-report.json',Buffer.from(JSON.stringify(coverage)+'\n'));
+  index.sourceCatalog=sourceIndex;
   finalizeBuiltinWorldFiles(index,files,{previousIndex});
   assertBuiltinRetirement({plan,previousSourceIndex,sourceIndex,previousIndex,index,previousCoverage,coverage,policy,readRecovery,
    readDescriptor:entry=>JSON.parse(gunzipSync(readBuiltinCountryStoredBytes(entry,file=>files.get(file))))});
@@ -822,6 +820,7 @@ export function buildBuiltinWorldRetirementPublication({retirement,sourceIndex,p
  }
  const retired=plan.independentId?plan.featureIds:new Set([...plan.featureIds].map(builtinSubunitId));
  const index=structuredClone(previousIndex),coverage=structuredClone(previousCoverage);
+ index.sourceCatalog=sourceIndex;
  index.entities=index.entities.filter(row=>!retired.has(row.entityId));
  const retainedGeometry=new Set(index.entities.flatMap(row=>row.geometryRefs.map(ref=>JSON.stringify([ref.id,ref.version]))));
  index.geometryAssets=index.geometryAssets.filter(asset=>retainedGeometry.has(JSON.stringify([asset.id,asset.version])));
@@ -851,7 +850,7 @@ export function buildMinorOutlyingIslandPublication({plan,previousSourceIndex,po
   ||source.sourcePackageSha256!=='55fab422ef09e35eb48d68141b9ece0ace86d4276dfe332a04dfd401c0bfc80c'
   ||!isDeepStrictEqual(source.features?.map(r=>r.feature.genc),codes)
   ||new Set(source.features.map(r=>r.id)).size!==codes.length)fail('exact nine original features required');
- const sourceRoot='assets/data/territorial-entities/source/',generated='assets/data/territorial-entities/generated/v2/';
+ const sourceRoot='assets/data/territorial-entities/source/',generated='assets/data/territories/observations/';
  const usa=decodeTerritorialSource(JSON.parse(readBaseline(sourceRoot+'countries/state-USA.json')),file=>readBaseline(sourceRoot+file));
  const usaSelection=plan.index.views[0].selections.find(row=>row.entityId==='state:USA');
  const sourceId='dos-world-polygons-11.4-g99_5',displayFrom='2025-02-24';
@@ -913,6 +912,7 @@ export function buildMinorOutlyingIslandPublication({plan,previousSourceIndex,po
   view:previousView,policy,previousIndex:plan.previousBuiltinIndex,previousCoverage:plan.previousCoverage,
   displayPolicy:plan.displayPolicy,readRecovery});
  const index=JSON.parse(files.get('index.json')),coverage=JSON.parse(files.get('coverage-report.json'));
+ index.sourceCatalog=nextSourceIndex;
  index.entities.push(...compiled.index.entities.filter(e=>expectedIds.includes(e.entityId)));
  index.sourceIdentities.push(...compiled.index.sourceIdentities.filter(e=>expectedIds.includes(e.projectEntityId)));
  coverage.entities.push(...compiled.coverageReport.entities.filter(e=>expectedIds.includes(e.entityId)));
@@ -1009,24 +1009,21 @@ async function main(){
  if(selected&&!namesOnly)throw Error('--entities requires --names-only');
  const generation=readProjectGenerationContext({root,projectId});
  const sourceRoot=path.resolve(root,generation.source('territorialSourceRoot'));
- const sourceIndexPath=generation.source('territorialSourceIndex');
- const sourceIndexAbsolute=path.resolve(root,sourceIndexPath);
  const output=path.dirname(path.resolve(root,generation.catalogs.territorial));
- const readInput=role=>JSON.parse(readLibraryDataFile(generation.source(role),{root}));
  const formalNames=loadFormalNamesForProject(generation);
  const selectedRead=id=>readTerritorialSource(id,sourceRoot,{sourceIndex,
-  chunkRoot:path.dirname(sourceIndexAbsolute)});
- const sourceIndex=readInput('territorialSourceIndex');
+  chunkRoot:path.join(output,'observations')});
  const priorCatalogPath=path.join(output,'index.json');
  const index=(selected||retirementFile||fs.existsSync(priorCatalogPath))
    ?JSON.parse(fs.readFileSync(priorCatalogPath)):null;
+ const sourceIndex=index.sourceCatalog;
  let files,retirementInputs=null;
  if(retirementFile){
   const retirement=JSON.parse(fs.readFileSync(retirementFile));
-  retirementInputs={retirement,sourceIndex,previousSourceIndex:JSON.parse(fs.readFileSync(retirement.previousIndex.path)),
+  retirementInputs={retirement,sourceIndex,previousSourceIndex:JSON.parse(fs.readFileSync(retirement.previousIndex.path)).sourceCatalog,
    view:JSON.parse(fs.readFileSync(path.join(territorialSourceRoot,'views/world.json'))),
-   policy:JSON.parse(fs.readFileSync(new URL('../../assets/data/historical-world/policy.json',import.meta.url))),displayPolicy:planTerritorialRetirement(retirement,JSON.parse(readRetirementReceipt(retirement.previousIndex))).displayPolicy};
-  const input={...retirementInputs,formalNames,previousIndex:JSON.parse(readRetirementReceipt(retirement.previousBuiltinIndex)),previousCoverage:JSON.parse(readRetirementReceipt(retirement.previousCoverage))};
+   policy:JSON.parse(fs.readFileSync(new URL('../../assets/data/historical-world/policy.json',import.meta.url))),displayPolicy:planTerritorialRetirement(retirement,JSON.parse(readRetirementReceipt(retirement.previousIndex)).sourceCatalog).displayPolicy};
+  const input={...retirementInputs,formalNames,previousIndex:JSON.parse(readRetirementReceipt(retirement.previousIndex)),previousCoverage:JSON.parse(readRetirementReceipt(retirement.previousCoverage))};
   files=buildBuiltinWorldRetirementPublication(input);
  }else if(namesOnly){
    const ids=selected.split(',').filter(Boolean);

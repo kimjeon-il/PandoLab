@@ -103,7 +103,7 @@ test('scoped country encoding retains an existing newline-free island geometry',
 });
 
 test('historical island dependency reuses the admitted outline and establishes dated parent ownership',()=>{
- const root='assets/data/builtin-world/generated/v1/';
+ const root='assets/data/territories/';
  const shape={type:'Polygon',coordinates:[[[0,0],[1,0],[0,1],[0,0]]]};
  const make=(id,start,ref)=>{
   const objectRef={domain:'territorial',id},period={validFrom:start,validTo:null};
@@ -299,14 +299,13 @@ test('provisional display gaps retain the adjoining admitted geometry and exact 
 });
 
 function historicalPublicationFixture(parentId=null){
-  const id='state:history',objectRef={domain:'territorial',id},geometryRef={id:'fixed-geometry',version:1};
+  const id='state:history',objectRef={domain:'territorial',id},geometryRef={id:'territorial-face:world:'+'a'.repeat(64),version:1};
   const lifetime={validFrom:'1922-12-30',validTo:'1991'};
   const geometryVersions=[{versionId:'source',...lifetime}];
   const raw={entityId:id,lifetime,geometryVersions};
   const geometryBindings=[{id:'bound',objectRef,geometryRef,validFrom:lifetime.validFrom,validTo:'1991-12-24'}];
   const parentRelations=[{id:'root',objectRef,parentId,coverageMode:'explicit',validFrom:lifetime.validFrom,validTo:'1991-12-24'}];
-  const country={schemaVersion:2,entityId:id,sourceBindings:geometryBindings,
-    geometries:[{...geometryRef,geojson:{type:'Polygon',coordinates:[[[0,0],[1,0],[0,1],[0,0]]]}}],
+  const country={schemaVersion:3,entityId:id,sourceBindings:geometryBindings,geometryRefs:[geometryRef],
     identity:{id,geometry:null,properties:{entityKind:'state',metadata:{historicalTimeline:{entityId:id,lifetime,geometryVersions}}}},
     timelineRecords:{schemaVersion:3,lifetimes:[{id:'live',objectRef,...lifetime}],geometryBindings,parentRelations,
       propertyBindings:[{id:'name',objectRef,property:'name',value:{name:'Historical state'},validFrom:lifetime.validFrom,validTo:'1991-12-31'}]}};
@@ -315,29 +314,30 @@ function historicalPublicationFixture(parentId=null){
   const sourceBytes=gzipSync(format(raw)),sha256=createHash('sha256').update(sourceBytes).digest('hex');
   const source={entities:[{...raw,...lifetime,file:'state-history.json.gz',compressedBytes:sourceBytes.length,sha256}]};
   const index={schema:'pandolab-builtin-world',schemaVersion:2,entities:[{entityId:id,geometryRefs:[geometryRef]}],
-    geometryAssets:[],
+    geometryAssets:[{...geometryRef,topology:true,contentSha256:'a'.repeat(64),type:'MultiPolygon',decodedBytes:123}],
     sourceIdentities:[{projectEntityId:id,sourceEntityIds:[id]}],inputHashes:{sourceRevisions:{[id]:sha256}}};
   const countries=[country];
   if(parentId){
     index.entities.push({entityId:parentId,geometryRefs:[]});
-    countries.push({schemaVersion:2,entityId:parentId,geometries:[],sourceBindings:[],
+    countries.push({schemaVersion:3,entityId:parentId,geometryRefs:[],sourceBindings:[],
       identity:{id:parentId,geometry:null,properties:{entityKind:'general'}},
       timelineRecords:{schemaVersion:3,lifetimes:[],geometryBindings:[],parentRelations:[],propertyBindings:[]}});
   }
   const stored=finalizeBuiltinWorldFiles(index,encodeBuiltinCountries(index,countries,new Map()));
-  const sourceIndex='territorial/generated/index.json',worldIndex='world/index.json';
-  const paths={territorialSourceRoot:'territorial/source',territorialSourceIndex:sourceIndex};
+  const worldIndex='world/index.json';
+  const paths={territorialSourceRoot:'territorial/source'};
   const generation={source:name=>paths[name],catalogs:{territorial:worldIndex}};
-  const input=new Map([[sourceIndex,format(source)],['territorial/source/countries/state-history.json',format(raw)],
-    ['territorial/generated/state-history.json.gz',sourceBytes],...[...stored].map(([file,bytes])=>['world/'+file,bytes])]);
+  const input=new Map([['territorial/source/countries/state-history.json',format(raw)],
+    ['world/observations/state-history.json.gz',sourceBytes],...[...stored].map(([file,bytes])=>['world/'+file,bytes])]);
+  input.set(worldIndex,format({...JSON.parse(input.get(worldIndex)),sourceCatalog:source}));
   const read=file=>{assert.ok(input.has(file),'Unexpected read '+file);return input.get(file);};
-  return {id,objectRef,index:JSON.parse(read(worldIndex)),sourceIndex,worldIndex,input,format,generation,read,geometryBindings,parentRelations,lifetime};
+  return {id,objectRef,index:JSON.parse(read(worldIndex)),worldIndex,input,format,generation,read,geometryBindings,parentRelations,lifetime};
 }
 
 test('project-only child affiliation requires the reviewed descriptor and its recorded status',()=>{
-  const {id,index,sourceIndex,worldIndex,input,format,generation,read}=historicalPublicationFixture('parent');
+  const {id,index,worldIndex,input,format,generation,read}=historicalPublicationFixture('parent');
   delete index.inputHashes.sourceRevisions[id];
-  input.set(sourceIndex,format({entities:[]}));
+  index.sourceCatalog={entities:[]};
   input.set(worldIndex,format(index));
   const apply=(descriptor,affiliationType='colony')=>buildBuiltinWorldAffiliationPublication({generation,read,
     updates:new Map([[id,{affiliationType}]]),reviewedAffiliationInputs:new Map([[id,{descriptor}]])});
@@ -349,8 +349,8 @@ test('project-only child affiliation requires the reviewed descriptor and its re
   assert.deepEqual(updated.readIndex.records,index.readIndex.records);
 });
 
-test('a historical lifetime correction updates both catalogs and preserves admitted geometry periods',()=>{
-  const {id,objectRef,index,sourceIndex,worldIndex,generation,read,geometryBindings,parentRelations,lifetime}=historicalPublicationFixture();
+test('a historical lifetime correction updates the shared catalog and preserves admitted geometry periods',()=>{
+  const {id,objectRef,index,worldIndex,generation,read,geometryBindings,parentRelations,lifetime}=historicalPublicationFixture();
   const value={validFrom:'1922-12-13',validTo:'1991-12-25'};
   const files=buildBuiltinWorldLifetimePublication({generation,read,updates:new Map([[id,value]])});
   const corrected=JSON.parse(files.get(worldIndex)),records=corrected.readIndex.records;
@@ -360,7 +360,7 @@ test('a historical lifetime correction updates both catalogs and preserves admit
   assert.deepEqual(records.geometryBindings,geometryBindings);
   assert.deepEqual(records.parentRelations,parentRelations);
   assert.deepEqual(corrected.geometryAssets,index.geometryAssets);
-  const correctedSource=JSON.parse(files.get(sourceIndex)).entities[0];
+  const correctedSource=corrected.sourceCatalog.entities[0];
   assert.deepEqual(correctedSource.lifetime,value);
   assert.deepEqual(correctedSource.geometryVersions,[{versionId:'source',...lifetime,validTo:value.validTo}]);
   assert.throws(()=>buildBuiltinWorldLifetimePublication({generation,read,updates:new Map([[id,{...value,validTo:'1991-12-23'}]])}),/admitted/);

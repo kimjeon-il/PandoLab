@@ -10,7 +10,7 @@ import {GLOBE_LODS,GLOBE_FINE_LOD} from '../../src/rendering/globe-lod.js';
 import {decodeGlobeMesh,globeTerritoryKey} from '../../src/rendering/globe-mesh.js';
 
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
-export const worldFaceRoot='assets/data/builtin-world/generated/v1/faces/world/';
+export const worldFaceRoot='assets/data/territories/faces/world/';
 
 function coordinate(value){
   if(typeof value==='number')return value;

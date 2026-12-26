@@ -12,11 +12,16 @@ import {readBuiltinCountryStoredBytes,encodeBuiltinCountries,finalizeBuiltinWorl
 function bindTerritories(descriptor,timeline,definition){
   const id=descriptor.entityId,records=descriptor.timelineRecords,props=descriptor.identity.properties;
   if(definition?.names){
-    for(const {start,end,previous,name} of definition.names){
+    for(const {start,end,previous,name,formal,previousFormal} of definition.names){
       const matches=records.propertyBindings.filter(r=>r.property==='name'&&r.validFrom===start&&r.validTo===end);
       if(!name||matches.length!==1||matches[0].value.name!==previous||matches[0].value.names.ko.common!==previous)
         throw Error('Changed historical name '+id+' '+start);
-      matches[0].value.name=matches[0].value.names.ko.common=name;
+      const ko=matches[0].value.names.ko;
+      if(formal!==undefined){
+        if(!formal.trim()||ko.formal!==previousFormal)throw Error('Changed formal name '+id+' '+start);
+        ko.formal=formal;
+      }
+      matches[0].value.name=ko.common=name;
     }
   }
   if(records.geometryBindings.length&&(!definition||definition.names)){
@@ -34,7 +39,36 @@ function bindTerritories(descriptor,timeline,definition){
     if(!notes||!urls?.length||!start||!end||start>end)throw Error('Missing period evidence '+id);
     const span={validFrom:start,validTo:end};
     const meta=props.metadata,h=meta.historicalTimeline;
-    if(definition.prepend){
+    if(definition.fillGap){
+      // Only bridge an explicitly bounded gap inside an existing lifetime.
+      // Keep every dated property, source and geometry record on both sides.
+      const next=d=>String(temporalFollowingDay(parseTemporal(d).startKey));
+      const before=rows=>rows.find(r=>r.validTo&&next(r.validTo)===String(parseTemporal(start).startKey));
+      const after=rows=>rows.find(r=>r.validFrom>end);
+      const periods=timeline.filter(r=>r.from<=end&&r.to>=start);
+      if(!records.lifetimes.some(r=>startDay(r.validFrom)<=start&&(r.validTo??lastDay)>=end)||
+        !periods.length||periods[0].from!==start||periods.at(-1).to!==end||
+        periods.some((r,i)=>i&&next(periods[i-1].to)!==String(parseTemporal(r.from).startKey)))
+        throw Error('Incomplete territory gap '+id);
+      for(const rows of [records.geometryBindings,descriptor.sourceBindings,records.parentRelations]){
+        if(!before(rows)||!after(rows)||after(rows).validFrom!==definition.fillGap.resume||
+           rows.some(r=>startDay(r.validFrom)<=end&&(r.validTo??lastDay)>=start))
+          throw Error('Changed territory gap '+id);
+      }
+      const left=before(records.parentRelations),right=after(records.parentRelations);
+      if(left.parentId!==right.parentId||left.coverageMode!==right.coverageMode)
+        throw Error('Ambiguous territory gap ownership '+id);
+      records.parentRelations.splice(records.parentRelations.indexOf(left)+1,0,
+        {...left,...record('parentRelations',start,span)});
+      for(const {from,to,ref} of periods){
+        const dates={validFrom:from,validTo:to};
+        records.geometryBindings.push({...record('geometryBindings',from,dates),geometryRef:ref});
+        descriptor.sourceBindings.push({objectRef,...dates,geometryRef:ref,sourceVersionId:id+':faces:'+from});
+      }
+      for(const rows of [records.geometryBindings,descriptor.sourceBindings])
+        rows.sort((a,b)=>startDay(a.validFrom).localeCompare(startDay(b.validFrom)));
+      return;
+    }else if(definition.prepend){
       // Earlier geometry for an existing entity. Never rewrite its later
       // identifiers, ownership, names or flag history at the join.
       const {parents,flags}=definition.prepend;
@@ -126,14 +160,26 @@ function createTerritory({id,name,color,start}){
 
 export const identityRegistryPath='assets/data/territorial-entities/source/country-identity-registry.json';
 
-export function registerTerritories(index,definitions,read){
+export function registerTerritories(index,definitions,read,mergers=new Map()){
   const registry=index.countryObjects;
-  if(!registry||!definitions.length)return;
+  if(!definitions.length&&!mergers.size)return;
+  if(!registry&&!mergers.size)return;
   const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
   if(registry.sourcePath!==identityRegistryPath)throw Error('Unexpected identity registry source');
   const bytes=read(identityRegistryPath),source=JSON.parse(bytes);
   if(hash(bytes)!==registry.sourceSha256||JSON.stringify(source.countryObjects)!==JSON.stringify(registry.objects))
     throw Error('Changed identity registry');
+  for(const [id,prior] of mergers){
+    const country=registry.objects.find(c=>c.regimes.some(r=>r.legacyRuntimeId===id));
+    if(!country?.regimes.some(r=>r.legacyRuntimeId===prior))throw Error('Cannot merge different countries');
+    country.regimes=country.regimes.filter(r=>r.legacyRuntimeId!==prior);
+    const current=index.sourceIdentities.find(r=>r.projectEntityId===id);
+    const previous=index.sourceIdentities.find(r=>r.projectEntityId===prior);
+    for(const key of ['sourceEntityIds','sourceFeatureIds','originals'])
+      current[key]=[...(current[key]??[]),...(previous[key]??[])];
+    index.sourceIdentities=index.sourceIdentities.filter(r=>r!==previous);
+    index.entities=index.entities.filter(e=>e.entityId!==prior);
+  }
   for(const {id,code,countryId} of definitions){
     if(!/^[A-Z]{3}$/.test(code??''))throw Error('Missing territorial object code '+id);
     const regime={regimeId:code,legacyRuntimeId:id};
@@ -153,6 +199,25 @@ export function registerTerritories(index,definitions,read){
   return next;
 }
 
+function joinEarlierRegime(target,prior){
+  const id=target.entityId,records=target.timelineRecords,earlier=prior.timelineRecords;
+  const first=records.lifetimes[0].validFrom;
+  if(!first||earlier.lifetimes.some(r=>!r.validTo||r.validTo>=first))
+    throw Error('Regime lifetimes overlap');
+  const rebind=r=>({...r,objectRef:{domain:'territorial',id}});
+  for(const table of ['lifetimes','geometryBindings','parentRelations','propertyBindings']){
+    const rows=earlier[table].map((r,i)=>({...rebind(r),id:'historical-world:'+table+':'+id+':earlier:'+r.validFrom+':'+i}));
+    records[table].unshift(...rows);
+  }
+  target.sourceBindings.unshift(...prior.sourceBindings.map(rebind));
+  const h=target.identity.properties.metadata.historicalTimeline;
+  const old=prior.identity.properties.metadata.historicalTimeline;
+  h.sourceEntityIds=[...new Set([...(old.sourceEntityIds??[]),...(h.sourceEntityIds??[])])];
+  h.geometryVersions=[...(old.geometryVersions??[]),...(h.geometryVersions??[])];
+  h.lifetime.validFrom=records.lifetimes[0].validFrom;
+  if(old.sourceInfo)h.earlierSourceInfo=old.sourceInfo;
+}
+
 export function topologyCatalog(data,read,batches=[],readSource,scope=null){
   const previous=JSON.parse(read('index.json')),index=structuredClone(previous);
   const periods=facePeriods(data),assets=new Map(),files=new Map(),changed=[];
@@ -169,7 +234,9 @@ export function topologyCatalog(data,read,batches=[],readSource,scope=null){
     fresh.set(id,createTerritory(definitions.get(id)));
     index.entities.push({entityId:id,coverage:[],geometryRefs:[]});
   }
-  const registry=registerTerritories(index,[...fresh.keys()].map(id=>definitions.get(id)),readSource);
+  const mergers=new Map(batches.flatMap(b=>b.territories.filter(t=>t.predecessor).map(t=>[t.id,t.predecessor])));
+  for(const prior of mergers.values())if(periods.has(prior))throw Error('Predecessor still active');
+  const registry=registerTerritories(index,[...fresh.keys()].map(id=>definitions.get(id)),readSource,mergers);
   if(scope){
     const retained=new Set(index.entities.filter(e=>!scope.has(e.entityId)).flatMap(e=>e.geometryRefs.map(r=>r.id)));
     for(const asset of previous.geometryAssets)if(retained.has(asset.id))assets.set(asset.id,asset);
@@ -181,6 +248,10 @@ export function topologyCatalog(data,read,batches=[],readSource,scope=null){
     if(!timeline&&entry.geometryRefs.length)throw Error('Missing face owner '+entry.entityId);
     if(!timeline)continue;
     const descriptor=fresh.get(entry.entityId)??JSON.parse(gunzipSync(readBuiltinCountryStoredBytes(entry,read)));
+    if(mergers.has(entry.entityId)){
+      const prior=previous.entities.find(e=>e.entityId===mergers.get(entry.entityId));
+      joinEarlierRegime(descriptor,JSON.parse(gunzipSync(readBuiltinCountryStoredBytes(prior,read))));
+    }
     if(affected.has(entry.entityId))bindTerritories(descriptor,timeline,definitions.get(entry.entityId));
     const refs=new Map();
     descriptor.timelineRecords.geometryBindings=descriptor.timelineRecords.geometryBindings.flatMap(row=>splitFaceBinding(row,timeline));

@@ -22,7 +22,30 @@ function boundsOf(coordinates){
 
 // Public descriptors are immutable. The private root also stores admission
 // checks and binding dependencies, never a second copy of the geometry.
-export function buildInspection({topology,bindings,allAssets,mapOwner,reuse,emit,progress}){
+export function inspectionGeometry(reuse,sourceDigest){
+ const shared=reuse.get(partKind,['lookup',sourceDigest]),cache=new Map();
+ function load(spec){
+  if(!spec)return;
+  if(cache.has(spec.sha256))return cache.get(spec.sha256);
+  const bytes=reuse.get(partKind,spec.sha256);
+  if(!bytes||sha(bytes)!==spec.sha256)return;
+  const data=JSON.parse(gunzipSync(bytes,{maxOutputLength:spec.decodedBytes}));
+  if(cache.size>=24)cache.delete(cache.keys().next().value);
+  cache.set(spec.sha256,data);
+  return data;
+ }
+ return content=>{
+  const lookup=shared?.shapes[content]?shared:reuse.get(partKind,['shape',content]);
+  const part=load(lookup?.shapes[content]);
+  if(!part)return;
+  const paths=part.paths.map(([cell,key])=>load(lookup.cells[cell])?.[key]?.[1]);
+  if(paths.some(p=>!p))return;
+  const geometry={type:'MultiPolygon',coordinates:outlineCoordinates(part.polygons,paths)};
+  if(digest(geometry)===content)return geometry;
+ };
+}
+
+export function buildInspection({topology,bindings,allAssets,mapOwner,reuse,emit,progress,singleContent}){
  const {manifest,base:state,prior}=topology;
  const owner=id=>mapOwner?mapOwner(id):id;
  const dirty=new Set(),affected=new Map();
@@ -153,6 +176,11 @@ export function buildInspection({topology,bindings,allAssets,mapOwner,reuse,emit
  const historyBounds=put('inspection',root);
  emit(historyBounds.url,read(historyBounds));
  state.inspection={signatures,aliases,bindings:next,records,cells};
+ // Only publish references to parts already written and verified. The editor
+ // also checks the reconstructed geometry against the selected catalog.
+ if(reuse?.local)reuse.put(partKind,singleContent?['shape',singleContent]:['lookup',topology.sourceDigest],{
+  cells,shapes:Object.fromEntries(Object.values(records).map(r=>[r.content,r.spec]))
+ });
  progress('analytic signed outlines built '+built+' reused '+(Object.keys(records).length-built)+' cells updated '+edits.size);
  function geometryFor(revision){
   if(!geometries.has(revision)){

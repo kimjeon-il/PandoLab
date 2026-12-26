@@ -2,9 +2,9 @@ import {isDeepStrictEqual} from 'node:util';
 import {readLibraryDataFile} from './library-context.mjs';
 import {readTerritorialSources} from './territorial-entity-sources.mjs';
 
-const defaultSourceIndex='assets/data/territorial-entities/generated/v2/index.json';
+const defaultSourceIndex='assets/data/territories/index.json';
 
-export function indexedTerritorialWorldView(sourceIndex=JSON.parse(readLibraryDataFile(defaultSourceIndex))){
+export function indexedTerritorialWorldView(sourceIndex=JSON.parse(readLibraryDataFile(defaultSourceIndex)).sourceCatalog){
   if(!Array.isArray(sourceIndex?.views) || !Array.isArray(sourceIndex.entities))
     throw new Error('Expected a current world view in the territorial source index');
   const views=sourceIndex.views.filter(view=>view.id==='world:catalog');

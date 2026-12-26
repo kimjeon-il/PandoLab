@@ -71,7 +71,7 @@ function activeHierarchyKey(scope,hierarchy,day,faces){
 }
 function hierarchyDays(h,from,to){const days=new Set();for(const r of [...h.scopes,...h.relations]){if(r.from>=from&&r.from<=to)days.add(r.from);const n=nextAnalyticDay(r.to);if(n&&n>=from&&n<=to)days.add(n);}return [...days];}
 function actualHolds(root){return root.payload.kind==='hold'?1:root.children.reduce((n,c)=>n+actualHolds(c),0);}
-export function buildCertifiedRasterArchive({readPinnedData,sourceDigest,catalogSha256,catalogPath='assets/data/builtin-world/generated/v1/index.json',sourceArchive,rendererImplementationSha256,compilerOptions={},rootDepth=-4,N=64,requests,emit,prior=null,limits={}}){
+export function buildCertifiedRasterArchive({readPinnedData,sourceDigest,catalogSha256,catalogPath='assets/data/territories/index.json',sourceArchive,rendererImplementationSha256,compilerOptions={},rootDepth=-4,N=64,requests,emit,prior=null,limits={}}){
  if(typeof readPinnedData!=='function'||typeof emit!=='function'||!hex(sourceDigest)||!hex(catalogSha256)||!sourceArchive||!hex(sourceArchive.manifestSha256)||typeof sourceArchive.getChunk!=='function')throw Error('Missing pinned certified source inputs');
  const native=readPinnedData(analyticWorldRoot+'manifest.json'),catalog=readPinnedData(catalogPath);if(sha(native)!==sourceDigest||sha(catalog)!==catalogSha256)throw Error('Pinned source/catalog bytes mismatch');const index=JSON.parse(catalog);
  const rendererContract=contract({implementationSha256:rendererImplementationSha256,compilerOptions,N,rootDepth});

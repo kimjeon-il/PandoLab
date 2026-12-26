@@ -210,7 +210,7 @@ function proveNeighbors({sourceIndex,builtin,policy,ids,binding,rawSections,disp
  return readOnly;
 }
 
-export function buildReviewedBorderEdition({baseline,entityIds,receipt,readBaseline,readEvidence,sourceRoot,sourceIndexPath,builtinIndexPath,policyPath}){
+export function buildReviewedBorderEdition({baseline,entityIds,receipt,readBaseline,readEvidence,sourceRoot,builtinIndexPath,policyPath}){
  const selected=[...entityIds].sort();
  if(selected.length!==2||selected[0]===selected[1]||selected.some(id=>!/^state:[A-Z]{3}$/.test(id)))fail('exactly two country IDs required');
  const reportFiles=new Map();
@@ -225,12 +225,12 @@ export function buildReviewedBorderEdition({baseline,entityIds,receipt,readBasel
  if(input.schemaVersion!==1||input.baseline!==baseline||!equal(input.entities.map(row=>row.entityId),selected))fail('reviewed revision or country scope differs');
  archived(input.visual);
  const json=p=>JSON.parse(readBaseline(p));
- const v2=json(sourceIndexPath),index=json(builtinIndexPath),policy=json(policyPath);
+ const index=json(builtinIndexPath),observations=index.sourceCatalog,policy=json(policyPath);
  if(index.inputHashes.policy!==coordinateDigest(policy))fail('reviewed historical policy differs');
  const rawPath=id=>sourceRoot+'/countries/'+id.replace(':','-')+'.json';
  const source=(id,read)=>decodeTerritorialSource(JSON.parse(read(rawPath(id))),p=>read(sourceRoot+'/'+p));
  const countryBase=builtinIndexPath.slice(0,builtinIndexPath.lastIndexOf('/')+1);
- const nativeBase=sourceIndexPath.slice(0,sourceIndexPath.lastIndexOf('/')+1);
+ const nativeBase=builtinIndexPath.slice(0,builtinIndexPath.lastIndexOf('/')+1)+'observations/';
  const readCountry=(owner,read=readBaseline,catalog=index)=>{
   const spec=catalog.entities.find(row=>row.entityId===owner);
   if(!spec)fail('country payload missing '+owner);
@@ -238,7 +238,7 @@ export function buildReviewedBorderEdition({baseline,entityIds,receipt,readBasel
  };
  const old=selected.map(id=>source(id,readBaseline));
  const oldVersions=old.map((entity,i)=>{
-  const selection=v2.views[0].selections.find(row=>row.entityId===entity.entityId);
+  const selection=observations.views[0].selections.find(row=>row.entityId===entity.entityId);
   const version=entity.geometryVersions.find(v=>v.versionId===selection?.geometryVersionId);
   if(!version||version.validTo!==null||input.entities[i].rawBefore!==geometryDigest(version.geometry))fail('source preimage differs '+entity.entityId);
   return version;
@@ -288,7 +288,7 @@ export function buildReviewedBorderEdition({baseline,entityIds,receipt,readBasel
  const afterDisplay=applyReviewedSharedArcs(beforeDisplay,input.sections);
  const rawSections=authority?[]:validateReviewedPair(beforeRaw,afterRaw,rawChanges,'raw');
  const displaySections=validateReviewedPair(beforeDisplay,afterDisplay,input.sections,'display');
- const dependencies=proveNeighbors({sourceIndex:v2,builtin:index,policy,ids:selected,binding,rawSections,displaySections,
+ const dependencies=proveNeighbors({sourceIndex:observations,builtin:index,policy,ids:selected,binding,rawSections,displaySections,
   readRaw:id=>source(id,readBaseline),readCountry});
 
  const files=new Map(),nativeRows=new Map(),outCountries=[];
@@ -330,7 +330,7 @@ export function buildReviewedBorderEdition({baseline,entityIds,receipt,readBasel
    const {descriptor,geometries}=encodeTerritorialSource(projected);
    files.set(rawPath(entity.entityId),jsonBytes(descriptor));
    files.set(resourcePath,geometries.get(resourcePath.slice(sourceRoot.length+1)));
-   const prior=v2.entities.find(r=>r.entityId===entity.entityId),descriptorBytes=jsonBytes(descriptor);
+   const prior=observations.entities.find(r=>r.entityId===entity.entityId),descriptorBytes=jsonBytes(descriptor);
    const previous=readBaseline(nativeBase+prior.file);
    assertIndexedTerritorialChunk(prior,previous);
    const {stored}=selectTerritorialChunkBytes(descriptorBytes,previous);
@@ -354,9 +354,9 @@ export function buildReviewedBorderEdition({baseline,entityIds,receipt,readBasel
     counterpartVersions:[{entityId:ownerIds[1-i],versionId:oldVersions[1-i].versionId,geometrySha256:geometryDigest(afterDisplay[1-i])}]}]}};
   outCountries.push(country);
  }
- const native={...v2,entities:v2.entities.map(row=>nativeRows.get(row.entityId)||row)};
- if(!authority)files.set(sourceIndexPath,jsonBytes(native));
+ const native={...observations,entities:observations.entities.map(row=>nativeRows.get(row.entityId)||row)};
  const catalogue=structuredClone(index);
+ if(!authority)catalogue.sourceCatalog=native;
  for(const [id,entry] of nativeRows)catalogue.inputHashes.sourceRevisions[id]=entry.sha256;
  catalogue.inputHashes.entities=coordinateDigest(catalogue.inputHashes.sourceRevisions);
  const encoded=encodeBuiltinCountries(catalogue,outCountries,new Map());
@@ -377,7 +377,7 @@ export function buildReviewedBorderEdition({baseline,entityIds,receipt,readBasel
   const decoded=JSON.parse(gunzipSync(bytes));
   return decoded.storageLayout?decodeTerritorialSource(decoded,p=>read(sourceRoot+'/'+p)):decoded;
  };
- assertHistoricalStorageChanges({prefixes:[...files.keys()],sourceIndex:native,previousSourceIndex:v2,builtinIndex:catalogue,previousBuiltinIndex:index,
+ assertHistoricalStorageChanges({prefixes:[...files.keys()],sourceIndex:native,previousSourceIndex:observations,builtinIndex:catalogue,previousBuiltinIndex:index,
   readSource:row=>generated(row,readNext),readPreviousSource:row=>generated(row,readBaseline),
   readCountry:row=>readCountry(row.entityId,readNext,catalogue),readPreviousCountry:row=>readCountry(row.entityId),
   sourceFileChanged:row=>nativeRows.has(row.entityId),readRawSource:row=>source(row.entityId,readNext),
@@ -1757,7 +1757,7 @@ export function extendReviewedDisplayStart(country,entry,review){
 }
 
 export function buildJointDisplayEdition({baseline,countries,readBaseline,receipt,readEvidence,readIndexFromDescriptors}){
- const indexPath='assets/data/builtin-world/generated/v1/index.json',directory=builtinDirectory(indexPath);
+ const indexPath='assets/data/territories/index.json',directory=builtinDirectory(indexPath);
  const read=readGeometryAt(readBaseline,indexPath);
  const indexBytes=readBaseline(indexPath),index=JSON.parse(indexBytes);
  const checked=spec=>{
@@ -1776,7 +1776,7 @@ export function buildJointDisplayEdition({baseline,countries,readBaseline,receip
  const regions=JSON.parse(checked(proof.regions));
  const openings=proof.earlierStart?[].concat(proof.earlierStart).map(reference=>JSON.parse(checked(reference))):[];
  if(openings.length){
-  const sources=JSON.parse(readBaseline('assets/data/territorial-entities/generated/v2/index.json'));
+  const sources=JSON.parse(readBaseline(indexPath)).sourceCatalog;
   if(new Set(openings.map(row=>row.entityId)).size!==openings.length||openings.some(opening=>
      !countries.some(c=>c.entityId===opening.entityId)||sources.lineages.some(row=>row.entityRefs.includes(opening.entityId))))
    fail('opening requires a selected compiled-only owner');

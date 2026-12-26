@@ -4,7 +4,7 @@ import {mapProjectManifestSourcePath,validateMapProjectManifest,mapProjectResour
  from '../../src/data/map-project-manifest.js';
 
 export const GENERATION_INPUT_ROLES=Object.freeze([
- 'territorialSourceRoot','territorialSourceIndex','territorialCurrentWorld',
+ 'territorialSourceRoot','territorialCurrentWorld',
  'historicalPolicy','displayPolicy','formalCountryNames','worldBuildRecipe',
 ]);
 const validPath=value=>typeof value==='string'&&/^assets\/data\/[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value)
