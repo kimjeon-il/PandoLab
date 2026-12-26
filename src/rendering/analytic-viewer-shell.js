@@ -1,6 +1,7 @@
 // Analytic Viewer implementation: all provider contracts explicit; no old
 // globePreview data/catalog/mesh or stroke packet imports. Scratch imports
 // become ./... or ../... under App src/rendering.
+import {sameStructuredValue} from '../runtime/structured-value.js';
 import {createGlobeViewerInput} from '../map/globe-viewer-input.js';
 import {globeFeatureBounds} from '../geometry/coordinate-bounds.js';
 import {createGlobeCamera} from './globe-camera.js';
@@ -145,6 +146,22 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
  function retryMapPreparation(){error=null;viewportError=null;labelFont?.retry();adapter?.retryMapPreparation();invalidate('analytic-retry');}
  const displayCamera=()=>adapter?.accepted()?.context.camera??camera;
  const projection=Object.freeze({projectCoordinate:c=>displayCamera()?.projectCoordinate(c)??null,projectVisibleCoordinate:(c,o)=>displayCamera()?.projectVisibleCoordinate(c,o)??null,screenToGeo:p=>adapter?.canPickFrame()?displayCamera().screenToGeo(p):null,geographicBounds:()=>camera?.geographicBounds()??null});
+ // Observers must see the frame committed by the adapter, never a pending pose.
+ function publicationStats(){
+  const scene=adapter?.accepted(),c=scene?.context,frame=scene?.frame;
+  const displayedRevision=adapter?.getPickingRevision()??0;
+  const presentedFrame=ready&&!disposed&&!lost&&frame&&frame.projectGeneration===generation
+    &&c.generation===generation&&c.contextRevision===contextRevision?{
+     frameId:frame.frameId,viewRevision:frame.viewRevision,generation:c.generation,
+     month:c.day.slice(0,7),camera:c.camera.view,size:{...frame.size},dpr:frame.dpr
+    }:null;
+  const current=presentedFrame&&!error&&!viewportError&&!presentation.temporalPending()
+    &&adapter.isPublishedCurrent()&&presentedFrame.month===currentMonth()&&c.sourceDigest===admitted?.sourceDigest
+    &&sameStructuredValue(c.camera.view,camera.view)&&sameStructuredValue(c.safeInsets,viewport)
+    &&c.labelRevision===labelRevision&&c.strokeRevision===strokeRevision&&c.physicalRevision===physicalRevision;
+  return {generation,mapReadiness:readyState(),presentedFrame,displayedRevision,
+    certifiedRevision:current?displayedRevision:null};
+ }
  function runtime(){return {renderer:'three',mapReady:ready&&!lost,webglContextLost:lost,projectRenderBlocked:!!error,moving:input.isMoving(),temporalPresentationPending:presentation.temporalPending(),temporalSourceAdmitted:presentation.ticket?.sourceAdmitted!==false,temporalPresentationFailed:!!presentation.ticket?.error,initialViewInteractive:loaded&&!lost,memoryPressure:residency.isUnderPressure()}}
  const dirty=(fn,reason)=>{fn?.();invalidate(reason)};
  return Object.freeze({kind:'three',projection,get loaded(){return loaded},inputElement:()=>canvas,subscribeInput:input.subscribeInput,isMoving:input.isMoving,attach,initialize,cameraSnapshot:()=>camera?.view??null,getRenderPixelRatio:()=>viewport?.dpr??1,verifyLayout,syncCameraFromState,fitWorld,fitMapBounds,fitGeometry:f=>{const b=globeFeatureBounds(f);return !!b&&fitMapBounds(b)},isAtWorldView:()=>!!viewport&&Math.abs(view.zoom-worldFit().zoom)<.01&&Math.abs(view.center[0]-15)<.1&&Math.abs(view.center[1]-12)<.1,panBy:input.panBy,
@@ -159,6 +176,6 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
  preserveTemporalFrame:()=>adapter?.preserveTemporalFrame(),isFramePreserved:()=>adapter?.isFramePreserved()??false,
  resetProjectRenderState(options){cancelNavigationPrefetch({reset:true});cancelPaintRefine();fastPaintRequested=false;input.resetFrameWait();labelGroupsReady=null;sourceSequence++;generation=options.generation;ready=false;firstRaster=null;acceptedRaster=null;error=null;viewportError=null;admitted=null;framePreserver?.clear();adapter?.resetProjectRenderState();paintPort?.reset();paint?.resetProject();labelContent?.resetProject();source.resetProject?.();presentation.resetForProject(options);},
  noteNavigationFrameSample:()=>{},measureWork:metrics.track,measureSyncWork:metrics.run,failMapPreparation,reportAncillaryError,retryMapPreparation,getRuntimeState:runtime,
- getStats:()=>({...runtime(),analytic:true,navigationPrefetchStarted,navigationPrefetchCancelled,navigationPrefetchFinished,...(profilePreparation?{preparationProbe:phaseProbe?{...phaseProbe}:null,sourcePreparation:source.detailCacheStats?.()?.vectorPreflight??null}:{}),historicalProgress:presentation.ticket?.progress?{completed:presentation.ticket.progress.completed,total:presentation.ticket.progress.total}:null,legacyCountryMeshes:0,frameId:lastFrame?.frameId,displayedRevision:adapter?.getPickingRevision()??0,initialLoading,firstRaster,acceptedRaster,displayAtlas:adapter?.accepted()?.atlas??false,performance:metrics.snapshot(),input:input.frameStats?.(),surface:surface?.stats(),preservedScreen:framePreserver?.stats(),errorMessage:(error??viewportError)?.message}),
+ getStats:()=>({...runtime(),analytic:true,navigationPrefetchStarted,navigationPrefetchCancelled,navigationPrefetchFinished,...(profilePreparation?{preparationProbe:phaseProbe?{...phaseProbe}:null,sourcePreparation:source.detailCacheStats?.()?.vectorPreflight??null}:{}),historicalProgress:presentation.ticket?.progress?{completed:presentation.ticket.progress.completed,total:presentation.ticket.progress.total}:null,legacyCountryMeshes:0,frameId:lastFrame?.frameId,...publicationStats(),initialLoading,firstRaster,acceptedRaster,displayAtlas:adapter?.accepted()?.atlas??false,performance:metrics.snapshot(),input:input.frameStats?.(),surface:surface?.stats(),preservedScreen:framePreserver?.stats(),errorMessage:(error??viewportError)?.message}),
  dispose(){disposed=true;cancelNavigationPrefetch({reset:true});cancelPaintRefine();sourceSequence++;lifetime.abort();input.dispose();presentation.dispose();adapter?.dispose();surface?.dispose();framePreserver?.dispose();paint?.dispose();labelContent?.dispose();labelFont?.dispose();residency.dispose();source.dispose();canvas?.remove();}});
 }

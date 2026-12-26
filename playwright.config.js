@@ -12,5 +12,5 @@ export default defineConfig({
       args:isolatedAnalyticSoftware?['--use-angle=swiftshader','--enable-unsafe-swiftshader']:process.platform==='win32'?['--use-angle=d3d11']:[]},
     trace:'retain-on-failure',screenshot:'only-on-failure'},
   webServer:external?undefined:{command:`"${process.execPath}" tests/browser/server.mjs`,url:baseURL,
-    reuseExistingServer:false,timeout:300_000},
+    reuseExistingServer:false,timeout:1_200_000},
 });

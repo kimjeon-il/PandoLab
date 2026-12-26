@@ -81,8 +81,13 @@ async function exerciseShell({fractional=false,savedAtlas=false,deferRefine=fals
  const waiter=r.waitForMapPresentation(0).then(()=>null,error=>error);r.renderFrame(frame());const failed=await Promise.race([waiter,new Promise(resolve=>setTimeout(()=>resolve('still loading'),300))]);assert.ok(failed instanceof Error,'failed initial frame must reject its loading waiter');
  assert.ok(await r.waitForMapPresentation(0).then(()=>false,()=>true),'a later initial waiter must reject the held error');failInitialPhysical=false;r.retryMapPreparation();
  await render(frame());assert(framePresented>0);assert(frameDeferred>0);const beforeInput=invalidates,inputCamera=inputPorts.getCamera();inputPorts.setCamera(inputCamera,{invalidateFrame:false});assert.equal(invalidates,beforeInput);assert(r.hasPresentedMonth('1949-12'));assert(r.getRuntimeState().mapReady);assert.equal(displayed.context.width,1);assert.equal(displayed.context.height,1);assert.equal((await r.queryObjectRefs([1.5,1.5]))[0].id,'A');await delay();const firstInvalidates=invalidates;await render(frame());assert.equal(displayed.context.width,3);assert.equal(displayed.context.height,3);assert.equal((await r.queryObjectRefs([1.5,1.5]))[0].id,'A');assert.ok(firstInvalidates>0);const before=displayed;
+ const published=r.getStats();
+ assert.equal(published.presentedFrame.month,'1949-12');
+ assert.equal(published.certifiedRevision,published.displayedRevision);
+ assert.ok(published.certifiedRevision>0);
  const token=r.beginTemporalViewTransition(()=>true);state.timelineCursor='1950-01';const country=r.setTerritorialFeatures([row('B')],{ticket:token});r.admitTemporalViewTransition(token,{country});await country;assert.equal(displayed,before);assert(!r.canPickFrame());
- assert.equal(seenDays.at(-1),'1950-01-31');await render(frame());assert(r.hasPresentedMonth('1950-01'));assert.equal((await r.queryObjectRefs([1.5,1.5]))[0].id,'B');assert.equal(submitted,3);assert(holds>=1);assert(invalidates>0);
+ assert.equal(r.getStats().presentedFrame.month,'1949-12');assert.equal(r.getStats().certifiedRevision,null);
+ assert.equal(seenDays.at(-1),'1950-01-31');await render(frame());assert(r.hasPresentedMonth('1950-01'));assert.equal(r.getStats().presentedFrame.month,'1950-01');assert.ok(r.getStats().certifiedRevision>0);assert.equal((await r.queryObjectRefs([1.5,1.5]))[0].id,'B');assert.equal(submitted,3);assert(holds>=1);assert(invalidates>0);
  }finally{r.dispose();}
 }
 test('actual Viewer shell publishes canonical month, matching source, and old pixels until next admitted day',()=>exerciseShell());

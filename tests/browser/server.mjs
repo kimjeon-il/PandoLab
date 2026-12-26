@@ -1,20 +1,27 @@
 import {mkdirSync,writeFileSync,unlinkSync} from 'node:fs';
 import {resolve,dirname} from 'node:path';
+import {analyticWorldRoot} from '../../scripts/lib/globe-analytic-source.mjs';
 import {buildFrontendSnapshot} from '../../scripts/lib/frontend-build.mjs';
 import {createBranchPreviewServer} from '../../scripts/branch-preview-server.mjs';
 import {libraryConfig,libraryCheckout,git,decodeArchiveEntries,decodeArchiveEntry,libraryRuntimeLeasePath} from '../../tools/data/library-context.mjs';
 
 const root=resolve(process.cwd()),port=Number(process.env.PANDOLAB_TEST_PORT||4187);
 const config=libraryConfig(root),checkout=libraryCheckout(root);
-const index=JSON.parse(git(checkout,['show',config.revision+':archive/index.json']));
+const fetch=process.env.CI==='true';
+const index=JSON.parse(git(checkout,['show',config.revision+':archive/index.json'],{allowFetch:fetch}));
+// Read the same immutable face edition as the analytic Viewer in a single Git batch.
+const faces=decodeArchiveEntries(checkout,new Map(Object.entries(index.files)
+  .filter(([path])=>path.startsWith(analyticWorldRoot))),config.revision,{fetch});
 const readPinnedData=path=>{
+  if(faces.has(path))return faces.get(path);
   const entry=index.files[path];
   if(!entry)throw Error('Missing pinned Viewer asset: '+path);
-  return decodeArchiveEntry(checkout,entry,config.revision,{fetch:process.env.CI==='true'});
+  return decodeArchiveEntry(checkout,entry,config.revision,{fetch});
 };
-const readPinnedDataBatch=paths=>decodeArchiveEntries(checkout,new Map(paths.map(path=>[path,index.files[path]])),config.revision,{fetch:process.env.CI==='true'});
-const snapshot=await buildFrontendSnapshot({root,readPinnedData,readPinnedDataBatch,
+
+const snapshot=await buildFrontendSnapshot({root,readPinnedData,analyticOnly:true,buildProgress:console.log,
   dataPaths:Object.keys(index.files).filter(path=>path.startsWith('assets/data/'))});
+faces.clear();
 // Decode requested immutable assets only. Never materialize a library checkout.
 const assets=new Map([...snapshot.assets].filter(([path])=>snapshot.viewerPaths.has(path)));
 const server=createBranchPreviewServer(root,{reports:false,pinnedAssetsOnly:true,assets:()=>assets,

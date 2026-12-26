@@ -52,7 +52,7 @@ function readPresentedFrame({month=null,camera=null,afterFrame=null,coordinate=n
   return {blockers:Object.keys(checks).filter(key=>!checks[key]),frame:frame??null,point,points,rect,
     unexpectedInput:window.__pandoFrameProbe?.unexpectedInput?.()??null,requestedCamera:camera,currentCamera:current?.camera??null,
     rendererStatus:stats?.mapReadiness?.status??null,errorMessage:stats?.errorMessage??null,
-    webglContextLost:stats?.webglContextLost??null,sourceRevision:stats?.sourceRevision??null,
+    webglContextLost:stats?.webglContextLost??null,certifiedRevision:stats?.certifiedRevision??null,
     displayedRevision:stats?.displayedRevision??null,viewerStatus:status?.textContent??null,loadingKind:status?.dataset.loadingKind??null,geometryLod:stats?.geometryLod??null,navigation:stats?.navigation??null,
     pending:{loads:stats?.loadGate?.queued??0,worker:stats?.workScheduler?.queued??0,reservedBytes:stats?.loadGate?.reservedBytes??0,gpu:stats?.gpuFrame?.deferred??null},
     pressure:stats?.geometryPressureRecovery??null,viewportError:stats?.viewportError??null};
@@ -1561,6 +1561,9 @@ test('built-in map opens in the read-only inspector and exports diagnostics with
   const diagnostics=JSON.parse(await readFile(await download.path(),'utf8'));
   expect(diagnostics.schema).toBe('pando-viewer-inspection-v2');
   expect(diagnostics.map.renderer).toBe('three');expect(diagnostics.map.frameAcknowledged).toBe(true);
+  expect(diagnostics.map.frameId).toBeGreaterThan(0);
+  expect(diagnostics.map.certifiedRevision).toBe(diagnostics.map.displayedRevision);
+  expect(diagnostics.data.month).toBe(before.state.timelineCursor);
   expect(diagnostics.data.projectId).toBe(before.project.documentId);
   expect(diagnostics.data.readOnly).toBe(true);
   await page.keyboard.press('Escape');
@@ -2072,10 +2075,10 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
    // Mobile toolbars and display scaling can give a fractional CSS rect
    // while the canvas client viewport is integer. The production frame
    // must not silently defer forever because those readings disagree.
-   const read=Element.prototype.getBoundingClientRect;
-   Element.prototype.getBoundingClientRect=function(){
+   const read=globalThis.Element.prototype.getBoundingClientRect;
+   globalThis.Element.prototype.getBoundingClientRect=function(){
     const box=read.call(this);
-    return this.id==='map'?new DOMRect(box.x,box.y,this.clientWidth+.25,this.clientHeight-.25):box;
+    return this.id==='map'?new globalThis.DOMRect(box.x,box.y,this.clientWidth+.25,this.clientHeight-.25):box;
    };
   },process.env.PANDOLAB_PROFILE_GPU_STAGES==='1');
   page.on('request',r=>{requests.add(r.url());if(/\/vector-(?:bundle-)?[a-f0-9]{64}\.bin(?:\.gz)?(?:[?#]|$)/.test(r.url()))vectorFetches.push(r.url());});page.on('pageerror',e=>errors.push(e.message));
@@ -2221,7 +2224,7 @@ test('Analytic staged world startup and date navigation on slow mobile transport
  try{
   const page=await context.newPage(),errors=[],requests=[];
   await page.addInitScript(()=>{
-   if(globalThis.CacheStorage)CacheStorage.prototype.open=()=>new Promise(()=>{});
+   if(globalThis.CacheStorage)globalThis.CacheStorage.prototype.open=()=>new Promise(()=>{});
    Blob.prototype.stream=()=>new ReadableStream();
   });
   page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>requests.push(r.url()));
@@ -2477,8 +2480,8 @@ test('Analytic staged world startup and date navigation GPU stage profile diagno
    globalThis.__PANDOLAB_GPU_PROFILE__=true;
    if(globalThis.CacheStorage)globalThis.CacheStorage.prototype.open=()=>new Promise(()=>{});
    if(globalThis.IDBFactory)globalThis.IDBFactory.prototype.open=()=>({});
-   const read=Element.prototype.getBoundingClientRect;
-   Element.prototype.getBoundingClientRect=function(){const box=read.call(this);return this.id==='map'?new DOMRect(box.x,box.y,this.clientWidth+.25,this.clientHeight-.25):box;};
+   const read=globalThis.Element.prototype.getBoundingClientRect;
+   globalThis.Element.prototype.getBoundingClientRect=function(){const box=read.call(this);return this.id==='map'?new globalThis.DOMRect(box.x,box.y,this.clientWidth+.25,this.clientHeight-.25):box;};
   });
   page.on('request',r=>{if(/\/vector-(?:bundle-)?[a-f0-9]{64}\.bin(?:\.gz)?(?:[?#]|$)/.test(r.url()))requests.push(r.url());});
   page.on('pageerror',e=>errors.push(e.message));

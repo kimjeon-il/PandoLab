@@ -249,7 +249,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
       metrics('reviewMapMetrics', [
         ['렌더러', result.map.renderer], ['지도 준비 상태', result.map.presentation],
         ['현재 프레임 반영', result.map.frameAcknowledged],
-        ['표시 리비전', result.map.displayedRevision], ['요청 리비전', result.map.sourceRevision],
+        ['표시 리비전', result.map.displayedRevision], ['게시 프레임 번호', result.map.frameId],
         ['프레임 확인 리비전', result.map.certifiedRevision], ['그래픽 컨텍스트 유실', result.map.contextLost],
         ['현재 프로젝트 세대', result.map.projectGeneration],
         ['렌더링 차단', result.map.projectRenderBlocked]
