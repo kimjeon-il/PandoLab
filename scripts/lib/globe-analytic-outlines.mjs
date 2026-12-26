@@ -120,8 +120,11 @@ export function readGlobeOutlines(read,root=worldFaceRoot,{mapOwner=null}={}){
       for(const [face,history]of owners)for(const row of history)if(!row.ids.length&&!reviewed.has(face+':'+row.from))throw Error('Unreviewed neutral face '+face);
     }
     if(mapOwner)for(const history of owners.values())for(const row of history)row.ids=row.ids.map(mapOwner);
+    const arcRevision=sha(JSON.stringify(manifest.chunks));
+    const displayMetadata=Object.fromEntries(Object.entries(manifest).filter(([key])=>key.startsWith('display')&&key!=='displayCoalescences'));
     return {parent:manifest.parent,owners,arcs,sides,alternates,periods,arcBytes,arcPath,feature,decisions,
-      shared:{links:topology.links},outlineRepairs:manifest.outlineRepairs,
+      topology,arcRevision,caspian:manifest.caspian,displayMetadata,
+      shared:{links:topology.links,revision:arcRevision},outlineRepairs:manifest.outlineRepairs,
       displayCoalescences:(manifest.displayCoalescences??[]).map(row=>mapOwner?{...row,owner:mapOwner(row.owner)}:row)};
   }
 }

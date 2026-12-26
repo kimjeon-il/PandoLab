@@ -41,7 +41,7 @@ async function request(q){
     if(sha(raw)!==q.hash)throw Error('Territorial projection mismatch '+q.ref);
     return raw;
   }
-  data??=readGlobeFaces(p=>prior.get(p),worldFaceRoot);
+  data??=readGlobeOutlines(p=>prior.get(p),worldFaceRoot);
   const edits=q.edits??[];
   if(applied.some((stamp,i)=>edits[i]?.stamp!==stamp)){
     workspace=null;applied=[];

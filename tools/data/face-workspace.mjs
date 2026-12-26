@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
-import {lastDay} from '../../scripts/lib/globe-face-periods.mjs';
+import {lastDay,facePeriods,faceReference} from '../../scripts/lib/globe-face-periods.mjs';
 import {encodeFaceTopology} from './face-topology.mjs';
 import {exactSourceSubdivision} from './face-source-interpolation.mjs';
 
@@ -20,7 +20,43 @@ function split(rows,from,to,change){
   });
 }
 
+// A previously approved comparison survives removal of the same detached
+// polygon on both sides. Require the exact preimages, including nested joins.
+function transferredReviews(data,transfers){
+  const approvals=data.displayCoalescences;
+  if(!transfers.length||!approvals?.length)return approvals;
+  const reviewed=structuredClone(approvals);
+  const {outline}=createFaceOutlines(data,new Map(data.shared.links));
+  const periods=facePeriods(data);
+  for(const row of reviewed){
+    const removed=transfers.filter(t=>t.from===row.owner&&t.start<=row.right.to&&t.end>=row.left.from);
+    if(!removed.length)continue;
+    const changes=new Map();
+    for(const p of periods.get(row.owner)){
+      if(p.to<row.left.from||p.from>row.right.to)continue;
+      const cut=removed.filter(t=>t.start<=p.from&&t.end>=p.to&&p.faces.includes(t.face));
+      if(cut.length!==1)throw Error('Review partial transfer '+row.owner);
+      const faces=p.faces.filter(f=>f!==cut[0].face),day=p.from;
+      const before=outline({faces:p.faces,day}).geometry,after=outline({faces,day}).geometry;
+      const island=outline({faces:[cut[0].face],day}).geometry;
+      const polygons=g=>(g.type==='Polygon'?[g.coordinates]:g.coordinates).map(hash).sort();
+      if(hash(polygons(before))!==hash([...polygons(after),...polygons(island)].sort()))
+        throw Error('Transfer changed the retained outline '+row.owner);
+      changes.set(p.ref.id,{prior:hash(before),island:hash(polygons(island)),ref:faceReference(data,faces,day),contentSha256:hash(after)});
+    }
+    if(new Set([...changes.values()].map(c=>c.island)).size!==1)throw Error('Nonuniform island transfer');
+    for(const side of [row.left,row.right]){
+      const change=changes.get(side.ref.id);
+      if(!change||change.prior!==side.contentSha256)throw Error('Stale transfer comparison '+row.owner);
+      side.ref=change.ref;
+      side.contentSha256=change.contentSha256;
+    }
+  }
+  return reviewed;
+}
+
 export function faceWorkspace(data){
+  const transfers=[];
   data={...data,arcs:new Map(data.arcs),sides:new Map(data.sides)};
   const {references,runs}=data.topology;
   const paths=new Map(),owners=new Map(data.owners),history=new Map();
@@ -104,6 +140,7 @@ export function faceWorkspace(data){
       if(chain.some(id=>!remaining.has(id)&&!ids.includes(id)))throw Error('Transfer would remove the last face of an active territory');
     }
     if(apply){
+      transfers.push(q);
       owners.set(face,split(prior,start,end,r=>({...r,ids})));
       for(const batch of decisions?.batches??[])batch.decisions=batch.decisions.flatMap(d=>d.face!==face?[d]:
         split([d],start,end,r=>({...r,ids,claims:[...new Set([...r.claims,...ids])],
@@ -483,5 +520,5 @@ export function faceWorkspace(data){
   return {active,segments,geometry,arcPath,path,owners,history,
     faceGeometry:(day,faces)=>createFaceOutlines({...data,arcPath,arcBytes:(n,d)=>version(n,d).refs.join(',')}).outline({faces,day}).geometry,
     edit:(q,apply=false)=>q.outlineRepairs?repairOutlines(q,apply):q.territories?replaceTerritories(q.territories,apply,q.seams):q.restore?restore(q,apply):q.face?transfer(q,apply):reshape(q,apply),
-    encode:receipt=>encodeFaceTopology(view(),receipt)};
+    encode:receipt=>encodeFaceTopology({...view(),displayCoalescences:transferredReviews(data,transfers)},receipt)};
 }

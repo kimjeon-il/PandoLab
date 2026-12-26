@@ -1,5 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {registerTerritories,identityRegistryPath} from '../../../tools/data/topology-catalog.mjs';
+import {builtinIdentityRegistry} from '../../../src/data/builtin-country-identity.js';
 import {facePeriods,splitFaceBinding,uncontestedFaceIntervals} from '../../../scripts/lib/globe-face-periods.mjs';
 import {assertFaceBindingsPreserved} from '../../../tools/data/builtin-country-bytes.mjs';
 import {exactBoundaryPartition} from '../../../tools/data/face-parity.mjs';
@@ -7,6 +10,20 @@ import {sharedArcRuns} from '../../../scripts/lib/globe-shared-arcs.mjs';
 import {createFaceOutlines} from '../../../scripts/lib/globe-face-outlines.mjs';
 import {encodeFaceTopology} from '../../../tools/data/face-topology.mjs';
 import {readGlobeFaces,worldFaceRoot} from '../../../scripts/lib/globe-territorial-faces.mjs';
+
+test('new dated territories resolve through the same source and runtime identity',()=>{
+  const bytes=Buffer.from('{"countryObjects":[],"notes":"keep"}');
+  const hash=b=>createHash('sha256').update(b).digest('hex');
+  const id='state:test',code='TST';
+  const index={entities:[{entityId:id}],sourceIdentities:[],countryObjects:{schemaVersion:1,objects:[],
+    sourcePath:identityRegistryPath,sourceSha256:hash(bytes)}};
+  const next=registerTerritories(index,[{id,code}],()=>bytes);
+  assert.equal(index.countryObjects.sourceSha256,hash(next));
+  assert.equal(JSON.parse(next).notes,'keep');
+  assert.deepEqual(JSON.parse(next).countryObjects,index.countryObjects.objects);
+  assert.equal(builtinIdentityRegistry(index).resolveObject(code).legacyRuntimeId,id);
+  assert.throws(()=>registerTerritories(index,[{id,code}],()=>bytes),/Changed identity/);
+});
 
 test('a dated seam repair reuses the preceding sliver and preserves a gap',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
@@ -63,6 +80,13 @@ test('a first territorial assignment survives storage and shares its dated front
   assert.deepEqual(restored.geometry(start,'state:neighbour').coordinates,[peer.coordinates]);
   const a=restored.segments(start,id),b=restored.segments(start,'state:neighbour');
   assert.equal([...a.keys()].filter(k=>b.has(k)).length,1);
+  const {readGlobeOutlines}=await import('../../../scripts/lib/globe-analytic-outlines.mjs');
+  const meta=worldFaceRoot+'manifest.json';
+  const displayMeshRepairs=[{face:999,sourceSha256:'retired mesh'}];
+  files.set(meta,Buffer.from(JSON.stringify({...JSON.parse(files.get(meta)),displayMeshRepairs})));
+  const analytic=faceWorkspace(readGlobeOutlines(p=>files.get(p)));
+  assert.deepEqual(analytic.geometry(start,id),restored.geometry(start,id));
+  assert.deepEqual(JSON.parse(analytic.encode({}).files.get(meta)).displayMeshRepairs,displayMeshRepairs);
 });
 
 test('one vertex pool serves signed borders and dated rational variants',()=>{

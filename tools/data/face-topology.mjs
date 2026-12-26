@@ -71,6 +71,8 @@ export function encodeFaceTopology(data,history){
     variants:variants.length?put('variants.json',variants):null,
     periods:data.periods.length?put('periods.json',data.periods):null};
   if(data.outlineRepairs)manifest.outlineRepairs=data.outlineRepairs;
+  if(data.displayCoalescences?.length)manifest.displayCoalescences=data.displayCoalescences;
+  Object.assign(manifest,data.displayMetadata);
   put('manifest.json',manifest);
   return {files,stats:{vertices:points.size,visits,runs:count,uses}};
 }

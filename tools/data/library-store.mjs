@@ -20,6 +20,7 @@ import {reportRegistry,writeReportRegistry,checkedReportPath,assertReportSubject
 import {compactOwnedCheckout,libraryWriteLeases,scopesOverlap,prepareOwnedLibraryData,ownedMaterializedView} from "./library-runtime.mjs";
 import {libraryStoragePath, preserveClassifiedStorage} from './library-storage-paths.mjs';
 import {assertModernFreeze} from './modern-boundary-freeze.mjs';
+import {identityRegistryPath} from './topology-catalog.mjs';
 
 function validateExpectedLibraryRevision(expectedRevision) {
   if (expectedRevision !== undefined && (typeof expectedRevision !== 'string' || !/^[a-f0-9]{40}$/.test(expectedRevision))) {
@@ -593,18 +594,19 @@ const builtinIndexPath=builtinDirectory+'index.json';
 
 export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map(),batches=[]}){
   validateExpectedLibraryRevision(base);
-  const {readGlobeFaces}=await import('../../scripts/lib/globe-territorial-faces.mjs');
+  const {readGlobeOutlines}=await import('../../scripts/lib/globe-analytic-outlines.mjs');
   const {topologyCatalog}=await import('./topology-catalog.mjs');
   return withReviewPreparationLock(root,()=>storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
     sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
     removalReceipts,prepare:(read,readMany)=>{
       const input=path=>changed.get(path)??edition.get(path)??read(path);
-      const data=readGlobeFaces(input);
+      const data=readGlobeOutlines(input);
       const bytes=read(builtinIndexPath),index=JSON.parse(bytes);
       const specs=index.entities.flatMap(builtinCountryFileSpecs);
       const batch=readMany([...new Set(specs.map(s=>builtinDirectory+s.file))]);
       batch.set(builtinIndexPath,bytes);
-      const result=topologyCatalog(data,file=>batch.get(builtinDirectory+file)??read(builtinDirectory+file),batches);
+      const result=topologyCatalog(data,file=>batch.get(builtinDirectory+file)??read(builtinDirectory+file),batches,read);
+      if(result.registry)changed.set(identityRegistryPath,result.registry);
       for(const [file,bytes] of result.files)changed.set(builtinDirectory+file,bytes);
       for(const spec of result.removed){
         const path=builtinDirectory+spec.file;
@@ -622,8 +624,13 @@ export function facePublicationPaths(base,source,root=defaultRoot){
   const table=rev=>JSON.parse(git(shared,['show',rev+':archive/index.json'])).files;
   const a=table(base),b=table(source);
   const paths=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]?.sha256!==b[p]?.sha256);
-  if(!paths.length||paths.some(p=>!p.startsWith(builtinDirectory)||
-    !/^(index\.json|(?:faces\/world|countries|country-parts)\/.+)$/.test(p.slice(builtinDirectory.length))))
+  if(paths.includes(identityRegistryPath)){
+    const index=JSON.parse(decodeArchiveEntry(shared,b[builtinIndexPath],source));
+    if(!paths.includes(builtinIndexPath)||index.countryObjects?.sourcePath!==identityRegistryPath||
+      index.countryObjects.sourceSha256!==b[identityRegistryPath]?.sha256)throw Error('Unpaired identity registry');
+  }
+  if(!paths.length||paths.some(p=>p!==identityRegistryPath&&(!p.startsWith(builtinDirectory)||
+    !/^(index\.json|(?:faces\/world|countries|country-parts)\/.+)$/.test(p.slice(builtinDirectory.length)))))
     throw Error('Unexpected face publication scope');
   return paths;
 }
