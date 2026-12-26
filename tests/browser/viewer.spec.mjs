@@ -2066,6 +2066,7 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   // a separate diagnostic run.
   await page.addInitScript(profileGpu=>{
    globalThis.__PANDOLAB_GPU_PROFILE__=profileGpu;
+   globalThis.__PANDOLAB_ANALYTIC_PHASE_DIAGNOSTIC__=true;
    if(globalThis.CacheStorage)globalThis.CacheStorage.prototype.open=()=>new Promise(()=>{});
    if(globalThis.IDBFactory)globalThis.IDBFactory.prototype.open=()=>({});
    // Mobile toolbars and display scaling can give a fractional CSS rect
@@ -2102,7 +2103,7 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   await page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.requestRepaint('mobile-gesture-initial-fence'));
   await expect.poll(()=>page.evaluate(()=>!!document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoCompletedCamera),{timeout:15000}).toBe(true);
   const gestureCamera=()=>page.evaluate(()=>document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoCompletedCamera);
-  const gestureDiagnostic=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v.rendererStats(),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])'),t=window.__pandoGestureTrace;return{requested:window.__PANDOLAB_MAP_HOST__.getViewState().camera,draw:canvas.__pandoDrawCamera,completed:canvas.__pandoCompletedCamera,moving:s.moving,input:s.input,navigationPrefetch:{started:s.navigationPrefetchStarted,cancelled:s.navigationPrefetchCancelled,finished:s.navigationPrefetchFinished},displayedFrameNoops:s.surface.displayedFrameNoops,cadence:s.surface.gpuCadence,gpu:s.surface.gpuAtlas,labelCache:s.surface.labelCache,preservedScreen:s.preservedScreen,trace:t&&{events:t.events,first:t.first,last:t.last,frames:t.frames}}});
+  const gestureDiagnostic=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v.rendererStats(),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])'),t=window.__pandoGestureTrace;return{requested:window.__PANDOLAB_MAP_HOST__.getViewState().camera,draw:canvas.__pandoDrawCamera,completed:canvas.__pandoCompletedCamera,moving:s.moving,input:s.input,navigationPrefetch:{started:s.navigationPrefetchStarted,cancelled:s.navigationPrefetchCancelled,finished:s.navigationPrefetchFinished},preparationProbe:s.preparationProbe,sourcePreparation:s.sourcePreparation,displayedFrameNoops:s.surface.displayedFrameNoops,cadence:s.surface.gpuCadence,gpu:s.surface.gpuAtlas,labelCache:s.surface.labelCache,preservedScreen:s.preservedScreen,trace:t&&{events:t.events,first:t.first,last:t.last,frames:t.frames}}});
   const checkHeld=async fn=>{try{await fn();}catch(error){
    console.log('[analytic-mobile-held-failure]',JSON.stringify(await gestureDiagnostic()));
    // Keep the original timing failure, but determine whether the GPU is
@@ -2155,7 +2156,7 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   await expect.poll(async()=>(await gestureTrace()).frames.length,{timeout:1000}).toBeGreaterThanOrEqual(2);const heldPinch=await gestureTrace();expect(heldPinch.frames.length).toBeGreaterThanOrEqual(2);expect(heldPinch.released).toBe(0);expect(heldPinch.firstResponseMs).toBeLessThan(3000);
   await testInfo.attach('real-mobile-held-pinch',{body:await page.screenshot(),contentType:'image/png'});
   await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await stopGestureTrace();
-  const pinch=await page.evaluate(()=>{const s=window.__PANDOLAB_VIEWER__.rendererStats(),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])');return{zoom:canvas.__pandoCompletedCamera?.zoom??0,requested:window.__PANDOLAB_MAP_HOST__.getViewState().camera.zoom,input:s.input,cadence:s.surface.gpuCadence};});
+  const pinch=await page.evaluate(()=>{const s=window.__PANDOLAB_VIEWER__.rendererStats(),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])');return{zoom:canvas.__pandoCompletedCamera?.zoom??0,requested:window.__PANDOLAB_MAP_HOST__.getViewState().camera.zoom,input:s.input,preparationProbe:s.preparationProbe,sourcePreparation:s.sourcePreparation,cadence:s.surface.gpuCadence};});
   console.log('[analytic-mobile-pinch]',JSON.stringify({...pinch,heldPinch,dispatchAndReadMs:Math.round(performance.now()-pinchStarted)}));expect(pinch.zoom).toBeGreaterThan(2.5);
   await testInfo.attach('real-mobile-pinch-past-old-limit',{body:await page.screenshot(),contentType:'image/png'});expect(errors).toEqual([]);
   await page.evaluate(view=>window.__PANDOLAB_MAP_HOST__.setViewState({projection:'globe',view}),beforeDrag.camera);
