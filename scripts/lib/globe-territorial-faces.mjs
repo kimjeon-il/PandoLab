@@ -1,6 +1,6 @@
 import {decodeFaceTopology} from './globe-face-topology.mjs';
 import {createFaceOutlines} from './globe-face-outlines.mjs';
-import {facePeriods,startDay} from './globe-face-periods.mjs';
+import {facePeriods,startDay,resolveDisplayPeriod} from './globe-face-periods.mjs';
 import {createHash} from 'node:crypto';
 import {validDay,nextDay} from './globe-analytic-date.mjs';
 import {triangulateFace} from './globe-face-triangulation.mjs';
@@ -10,7 +10,7 @@ import {GLOBE_LODS,GLOBE_FINE_LOD} from '../../src/rendering/globe-lod.js';
 import {decodeGlobeMesh,globeTerritoryKey} from '../../src/rendering/globe-mesh.js';
 
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
-export const worldFaceRoot='assets/data/builtin-world/generated/v1/faces/world/';
+export const worldFaceRoot='assets/data/territories/faces/world/';
 
 function coordinate(value){
   if(typeof value==='number')return value;
@@ -848,19 +848,11 @@ export function createFaceTiers(data,bindings,reuse,{fineOnly=false,onRadialFold
     const key=globeTerritoryKey(objectRef.id,geometryRef);
     const from=startDay(validFrom),to=validTo??'9999-12-31';
     const active=periods.get(objectRef.id)?.filter(p=>p.from<=to&&p.to>=from)??[];
-    let selected=active[0],day=from;
-    if(active.length!==1||selected.ref.id!==geometryRef.id||geometryRef.version!==1||
-       from<selected.from||to>selected.to){
-      const approvals=(data.displayCoalescences??[]).filter(a=>a.owner===objectRef.id&&a.left?.from===from&&a.right?.to===to);
-      const approval=approvals[0],stale=()=>{throw Error('Stale face catalog binding '+key+' '+from);};
-      if(approvals.length!==1||active.length!==2||!['left','right'].includes(approval.preferred)||!approval.reason)stale();
-      const {left,right}=approval;
-      const matches=(period,side)=>period.from<=side.from&&period.to>=side.to&&period.ref.id===side.ref.id&&period.ref.version===side.ref.version;
-      if(!matches(active[0],left)||!matches(active[1],right)||left.to!==active[0].to||right.from!==active[1].from||
-         geometryRef.id!==approval[approval.preferred].ref.id||geometryRef.version!==approval[approval.preferred].ref.version)stale();
-      for(const [i,side] of [left,right].entries())if(sha(JSON.stringify(outline({faces:active[i].faces,day:side.from}).geometry))!==side.contentSha256)stale();
-      selected=active[approval.preferred==='left'?0:1];day=approval[approval.preferred].from;
+    const resolved=resolveDisplayPeriod(data,active,objectRef.id,from,to,geometryRef,outline);
+    if(!resolved){
+      throw Error('Stale face catalog binding '+key+' '+from);
     }
+    const {period:selected,day}=resolved;
     for(const face of selected.faces){
       const review=data.refinedDiagonalReviews?.get(face);
       if(review?.periods){

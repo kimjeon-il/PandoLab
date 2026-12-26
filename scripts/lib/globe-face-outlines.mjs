@@ -21,16 +21,18 @@ function inside(ring,[x,y]){
   return hit;
 }
 
+const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const patchDigest=patch=>patch?digest(patch):undefined;
 export function createFaceOutlines(data,links){
   const slices=new Map();
   const arcs=[],paths=[],positions=new Map(),cache=new Map(),endpoints=new Map(),components=new Map();
   // Only reviewed display outlines are reassembled. The rational source
   // junctions, face meshes and ownership chains remain untouched.
-  function repair(shells){
-    if(!data.outlineRepairs)return;
+  function repair(shells,record){
     const input={type:'MultiPolygon',coordinates:shells.map(s=>s.rings)};
-    const key=createHash('sha256').update(JSON.stringify(input)).digest('hex');
-    const patch=data.outlineRepairs[key];
+    const key=digest(input);
+    if(record)record.before=key;
+    const patch=data.outlineRepairs?.[key];
     if(!patch)return;
     if(!patch.remove.length||patch.remove.some((n,i)=>!Number.isInteger(n)||n<0||n>=shells.length||
       i&&n<=patch.remove[i-1]))throw Error('Invalid outline repair selection');
@@ -61,7 +63,7 @@ export function createFaceOutlines(data,links){
       shells.push({refs,rings,box:globeFeatureBounds({type:'LineString',coordinates:rings[0]}).flat()});
     }
     if(!shells.length)throw Error('Empty repaired outline');
-    return createHash('sha256').update(JSON.stringify(patch)).digest('hex');
+    return patchDigest(patch);
   }
   function component(ring){
     const key=ring.join(',');
@@ -149,7 +151,8 @@ export function createFaceOutlines(data,links){
       shell.rings.push(points);
     }
     if(!shells.length)throw Error('Empty territorial outline on '+day);
-    const correction=repair(shells);
+    const record={};
+    const correction=repair(shells,record);
     const polygons=shells.map(s=>s.refs);
     const offsets=new Map();
     let offset=0;
@@ -158,7 +161,7 @@ export function createFaceOutlines(data,links){
       offsets.set(ref,{offset,count});
       offset+=count;
     }
-    const result={world:true,revision:correction?revision+'-'+correction:revision,polygons,offsets,bounds:shells.map(s=>s.box),
+    const result={world:true,before:record.before,revision:correction?revision+'-'+correction:revision,polygons,offsets,bounds:shells.map(s=>s.box),
       geometry:{type:'MultiPolygon',coordinates:shells.map(s=>s.rings)}};
     cache.set(revision,result);
     return result;

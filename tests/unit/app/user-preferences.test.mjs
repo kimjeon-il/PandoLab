@@ -26,11 +26,12 @@ test('map water follows object colors independently of application appearance',(
  for(const stroke of Object.values(base.strokes))assert.equal(stroke.color,'#000000');
  assert.equal(base.baseLandAlpha,1);
  assert.equal(defaultUserPreferences().appearance.theme,'system');
+ assert.equal(defaultUserPreferences().appearance.northUp,true);
  assert.equal(normalizeUserPreferences({version:2,appearance:{theme:'dark'}}).appearance.theme,'dark');
 });
 test('preferences round-trip retains current settings without rewriting on load',()=>{
  let writes=0;
- const source={version:2,appearance:{theme:'dark',smoothLines:false},
+ const source={version:2,appearance:{theme:'dark',smoothLines:false,northUp:false},
   selection:{color:'#ff2255',outlineVisible:false,fillStrength:0.62},
   labels:{country:{font:'serif',color:'#112233'},place:{font:'gothic',showNativeNames:true}},
   backgrounds:{viewer:{graticule:false}},timeline:{defaultWorldFollowCurrentMonth:false}};
@@ -40,6 +41,7 @@ test('preferences round-trip retains current settings without rewriting on load'
  assert.equal(writes,0);
  assert.equal(loaded.appearance.theme,'dark');
  assert.equal(loaded.appearance.smoothLines,false);
+ assert.equal(loaded.appearance.northUp,false);
  assert.equal(loaded.appearance.showFormalCountryNames,false);
  assert.equal(loaded.selection.color,'#ff2255');
  assert.equal(loaded.selection.outlineVisible,false);

@@ -7,7 +7,7 @@ import {selectTerritorialChunkSource,assertIndexedTerritorialChunk} from '../dat
 import {readProjectGenerationContext} from './project-generation-context.mjs';
 import {encodeTerritorialSource} from '../data/territorial-source-codec.mjs';
 import {territorialSourceLayout} from '../../src/data/territorial-source-format.js';
-import {readTerritorialSource,readTerritorialSourceDescriptors,readTerritorialLineages,entityFileName,territorialDataRoot,territorialSourceRoot} from '../data/territorial-entity-sources.mjs';
+import {readTerritorialSource,readTerritorialSourceDescriptors,readTerritorialLineages,entityFileName,territorialSourceRoot} from '../data/territorial-entity-sources.mjs';
 import {indexedTerritorialWorldView} from '../data/territorial-current-world.mjs';
 import {parseTemporal} from "../../src/document/temporal.js";
 import {territorialIndexEntry} from "../gis/territorial-index-entry.js";
@@ -16,7 +16,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {planTerritorialRetirement,readRetirementReceipt} from '../gis/territorial-retirement.mjs';
 
 export function buildTerritorialRetirementIndex({previousIndex,retirement,view,displayPolicy,readRecovery,pathExists}){
- const pinned=JSON.parse(readRetirementReceipt(retirement.previousIndex,readRecovery));
+ const pinned=JSON.parse(readRetirementReceipt(retirement.previousIndex,readRecovery)).sourceCatalog;
  const plan=planTerritorialRetirement(retirement,pinned,{readRecovery});
  if(!isDeepStrictEqual(previousIndex,plan.stagedIndex))throw Error('Territorial retirement: stale staged source index');
  if(!isDeepStrictEqual(view,plan.index.views[0])||!isDeepStrictEqual(displayPolicy,plan.displayPolicy))throw Error('Territorial retirement: unpaired active view or display policy');
@@ -30,8 +30,19 @@ const root=fileURLToPath(new URL('../../',import.meta.url));
 const projectId=projectArg?.slice(10)||null;
 const project=projectId?readProjectGenerationContext({root,projectId}):null;
 const sourceRoot=project?path.resolve(root,project.source('territorialSourceRoot')):territorialSourceRoot;
-const output=project?path.dirname(path.resolve(root,project.source('territorialSourceIndex')))
- :path.join(territorialDataRoot,'generated/v2');
+const catalogPath=path.resolve(root,project?project.catalogs.territorial:'assets/data/territories/index.json');
+const output=path.join(path.dirname(catalogPath),'observations');
+const catalog=JSON.parse(fs.readFileSync(catalogPath));
+function publishObservations(index){
+ if(check){
+  if(!isDeepStrictEqual(catalog.sourceCatalog,JSON.parse(JSON.stringify(index))))throw Error('Stale territorial observations');
+ }else{
+  const latest=JSON.parse(fs.readFileSync(catalogPath));
+  if(!isDeepStrictEqual(latest.sourceCatalog,catalog.sourceCatalog))throw Error('Territory observations changed during generation');
+  latest.sourceCatalog=index;
+  writeLibraryOutput(catalogPath,JSON.stringify(latest)+'\n');
+ }
+}
 const check=process.argv.includes('--check');
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const scope=process.argv.find(arg=>arg.startsWith('--entities='));
@@ -41,19 +52,16 @@ if(retirementFile){
  if(scope)throw Error('Publish the explicit retirement baseline before ordinary entity chunk updates');
  const retirement=JSON.parse(fs.readFileSync(retirementFile.slice('--retirement-manifest='.length)));
  if(['existing-colombian-territories','split-us-minor-outlying-islands'].includes(retirement.kind))throw Error('Use --store-local-retirement for the paired archive transition');
- const previousIndex=JSON.parse(check?readRetirementReceipt(retirement.stagedIndex):fs.readFileSync(path.join(output,'index.json')));
+ const previousIndex=check?JSON.parse(readRetirementReceipt(retirement.stagedIndex)).sourceCatalog:catalog.sourceCatalog;
  const index=buildTerritorialRetirementIndex({previousIndex,retirement,
-  view:JSON.parse(fs.readFileSync(path.join(sourceRoot,'views/world.json'))),displayPolicy:planTerritorialRetirement(retirement,JSON.parse(readRetirementReceipt(retirement.previousIndex))).displayPolicy,
+  view:JSON.parse(fs.readFileSync(path.join(sourceRoot,'views/world.json'))),displayPolicy:planTerritorialRetirement(retirement,JSON.parse(readRetirementReceipt(retirement.previousIndex)).sourceCatalog).displayPolicy,
   pathExists:logical=>fs.existsSync(fileURLToPath(new URL('../../'+logical,import.meta.url)))});
- const bytes=`${JSON.stringify(index,null,2)}\n`;
- if(check){if(fs.readFileSync(path.join(output,'index.json'),'utf8')!==bytes)throw Error('Stale territorial retirement index');}
- else writeLibraryOutput(path.join(output,'index.json'),bytes);
+ publishObservations(index);
  console.log('Published explicit territorial retirement index; surviving chunks reused unchanged');
 }else{
 const selected=scope?scope.slice('--entities='.length).split(','):null;
 if(selected&&(!selected.length||new Set(selected).size!==selected.length))throw new Error('Unique entity IDs required');
-const existingIndexPath=path.join(output,'index.json');
-const priorIndex=fs.existsSync(existingIndexPath)?JSON.parse(fs.readFileSync(existingIndexPath,'utf8')):null;
+const priorIndex=catalog.sourceCatalog;
 const previous=selected?priorIndex:null;
 if(selected&&!previous)throw new Error('Scoped chunk publication requires a prior index');
 const descriptors=readTerritorialSourceDescriptors(sourceRoot);
@@ -68,7 +76,7 @@ const entities=selected?selected.map(id=>{
 }):descriptors;
 const priorRows=new Map((priorIndex?.entities||[]).map(row=>[row.entityId,row]));
 if(selected&&selected.some(id=>!previous.entities.some(row=>row.entityId===id)))throw new Error('Scoped publication cannot add catalog identities');
-const expectedFiles=new Set(['index.json']);
+const expectedFiles=new Set();
 fs.mkdirSync(output,{recursive:true});
 const index={schemaVersion:2,lineages:previous?.lineages||readTerritorialLineages(sourceRoot),entities:entities.map(entity=>{
  // The intermediate catalog stores metadata only. Immutable coordinates are
@@ -97,9 +105,7 @@ if(!selected)for(const file of fs.readdirSync(output)) if(!expectedFiles.has(fil
 // Regenerate the full index when a source geometry version changes. The index
 // contains all entity metadata, including per-chunk hashes, and must be rebuilt
 // with the corresponding chunk. Do not publish a source-only change.
-const indexBytes=`${JSON.stringify(index,null,2)}\n`;
-if(check){if(fs.readFileSync(path.join(output,'index.json'),'utf8').replaceAll('\r\n','\n')!==indexBytes)throw new Error('Stale territorial index');}
-else writeLibraryOutput(path.join(output,'index.json'),indexBytes);
+publishObservations(index);
 console.log(`${check?'Checked':'Built'} ${entities.length} territorial chunks and ${index.snapshots.length} reference snapshots`);
 }
 }

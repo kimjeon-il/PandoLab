@@ -5,6 +5,7 @@ import {createAnalyticPhysicalCatalog} from '../../../src/rendering/globe-analyt
 import {prepareAnalyticPhysicalBandArchive} from '../../../scripts/lib/globe-analytic-physical-band.mjs';
 import {builtinNormalizedRead} from '../../../src/data/builtin-country-identity.js';
 import {resolveBuiltinWorldGeometry} from '../../../src/data/builtin-world-catalog.js';
+import {sharedCalculationCore} from '../../../src/document/temporal.js';
 import {MAP_PROJECT_ROLES} from '../../../src/data/map-project-manifest.js';
 const sha=s=>createHash('sha256').update(s).digest('hex'),h='a'.repeat(64),digest='b'.repeat(64),day='1942-01-31';
 const box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]};
@@ -39,14 +40,42 @@ for(const compact of [false,true])test('synthetic admitted catalog geometry bind
  Object.defineProperty(index.countryObjects,'objects',{enumerable:true,get(){registryReads++;return objects;}});
  await source.initialize();assert.equal(registryReads,6,'reuse the raw registry while mapping owner IDs');
  assert(source.refs.some(r=>r.id==='SUN'));assert(!source.refs.some(r=>r.id==='state:soviet-union'));
- const admitted=await source.admitCountry(rows,{day,generation:7});assert.equal(admitted.activeSlots.size,rows.length);assert.equal(source.waterPaint(admitted,{zoom:3},{ocean:'#101080'}).get('lake0').visible,false);assert.equal(source.waterPaint(admitted,{zoom:5},{ocean:'#101080'}).get('lake0').visible,true);const water=source.waterPaint(admitted,{zoom:5},{ocean:'#101080'});assert.strictEqual(source.waterPaint(admitted,{zoom:5.1},{ocean:'#101080'}),water);state.itemVisibility.hydro={lake0:false};assert.equal(source.waterPaint(admitted,{zoom:5.1},{ocean:'#101080'}).get('lake0').visible,false);state.itemVisibility.hydro={};assert.equal(source.waterPaint(admitted,{zoom:5.1},{ocean:'#101080'}).get('lake0').visible,true);
+ const originalResolve=sharedCalculationCore.timelineResolveWorld;let resolutions=0,admitted;
+ sharedCalculationCore.timelineResolveWorld=function(...args){resolutions++;return Reflect.apply(originalResolve,this,args);};
+ try{
+  assert.equal(await source.prepareDated(day),true);admitted=await source.admitCountry(rows,{day,generation:7});
+  assert.equal(await source.admitCountry(structuredClone(rows),{day,generation:7}),admitted);
+  assert.equal(resolutions,1,'preparation and admission reuse one exact native date resolution');
+  assert.equal(await source.prepareDated('1942-02-28'),true);assert.equal(resolutions,2);
+  assert.equal(await source.prepareDated(day),true);assert.equal(resolutions,2,'a returning month reuses its immutable geometry bindings');
+  for(let month=3;month<=9;month++)assert.equal(await source.prepareDated('1942-'+String(month).padStart(2,'0')+'-28'),true);
+  assert.equal(resolutions,9);assert.equal(await source.prepareDated('1942-02-28'),true);assert.equal(resolutions,10,'least recently used date is resolved again after the bounded cache fills');
+  assert.equal(await source.prepareDated(day),true);assert.equal(resolutions,11,'evicted immutable date is safely recomputed');
+ }finally{sharedCalculationCore.timelineResolveWorld=originalResolve;}
+ assert.equal(admitted.activeSlots.size,rows.length);assert.equal(source.waterPaint(admitted,{zoom:3},{ocean:'#101080'}).get('lake0').visible,false);assert.equal(source.waterPaint(admitted,{zoom:5},{ocean:'#101080'}).get('lake0').visible,true);const water=source.waterPaint(admitted,{zoom:5},{ocean:'#101080'});assert.strictEqual(source.waterPaint(admitted,{zoom:5.1},{ocean:'#101080'}),water);state.itemVisibility.hydro={lake0:false};assert.equal(source.waterPaint(admitted,{zoom:5.1},{ocean:'#101080'}).get('lake0').visible,false);state.itemVisibility.hydro={};assert.equal(source.waterPaint(admitted,{zoom:5.1},{ocean:'#101080'}).get('lake0').visible,true);
  const s=await source.openTerritory(admitted);assert.equal((await s.prepare({})).histories[0][1][0].ids[0],'SUN');assert.equal((await s.pick({})).owners[0][1][0],'SUN');assert(calls.find(x=>x[0]==='globe.analytic-init')[1].readIndex===admittedIndex);
  assert.equal(calls.find(x=>x[0]==='globe.analytic-init')[1].chunkBase,'https://fixture.invalid/PandoLab/chunks/');
  assert.equal(calls.find(x=>x[0]==='globe.physical-init')[1].chunkBase,'https://fixture.invalid/PandoLab/physical-chunks/');
  const strokes=await s.strokes({paint:[],styles:{selected:[]}});assert.deepEqual([...strokes.rgba],[1,2,3,4]);
  const physicalFrame=await source.preparePhysical({...admitted,camera:{view:{zoom:5}},width:1,height:1,viewportWidth:1,viewportHeight:1},{poseKey:'fixture'});assert.equal(physicalFrame.status,'ready');assert.deepEqual([...physicalFrame.slots],[1]);assert.deepEqual(await physicalFrame.pick([0,0]),{kind:'land'});
+ const renamed=structuredClone(rows);renamed[0].properties={...renamed[0].properties,name:'Updated label'};
+ const updated=await source.admitCountry(renamed,{day,generation:7});
+ assert.notEqual(updated,admitted);assert.equal(updated.features.get(String(renamed[0].id)).properties.name,'Updated label');
  const changed=rows.map((r,i)=>i? r:{...r,geometryRef:{...r.geometryRef,version:99999}});await assert.rejects(source.admitCountry(changed,{day,generation:7}),/changed Core geometry/);
  identity=null;await assert.rejects(source.admitCountry(rows,{day,generation:7}),/custom\/project/);source.dispose();
+});
+
+test('map label font uses one losslessly compressed browser asset in the deployment closure',async()=>{
+ const {GLOBE_LABEL_FONT_PATH}=await import('../../../src/rendering/globe-label-raster.js');
+ const {runtimeDependencies}=await import('../../../scripts/lib/product-assets.mjs');
+ const {existsSync}=await import('node:fs');
+ assert.match(GLOBE_LABEL_FONT_PATH,/\.woff2$/);
+ assert.deepEqual(runtimeDependencies['assets/js/modules/three-globe-labels.js'],[GLOBE_LABEL_FONT_PATH]);
+ const asset=new URL('../../../'+GLOBE_LABEL_FONT_PATH,import.meta.url);
+ const font=readFileSync(asset);
+ assert.equal(font.subarray(0,4).toString('ascii'),'wOF2');
+ assert(font.byteLength<7*1024*1024);
+ assert.equal(existsSync(new URL(asset.href.replace(/\.woff2$/,'.ttf'))),false);
 });
 
 test('production deploy worker and Three dynamic dependency identities are explicitly catalogued',async()=>{
@@ -80,3 +109,36 @@ test('render source catalog omits document-only identity and property data but p
 });
 
 test('resident vector plan reuses normalized owner history for the same admitted date',()=>{let calls=0;const cache=createVectorOwnerHistoryCache((ids,active)=>{calls++;return ids.map(id=>active.prefix+id)}),a={histories:[[1,['A']]]},b={histories:[[2,['B']]]},day={prefix:'old:'},next={prefix:'new:'};const first=cache(a,day);cache(b,day);assert.strictEqual(cache(a,day),first);assert.equal(calls,2);assert.deepEqual([...cache(a,next)],[[1,['new:A']]]);assert.equal(calls,3);});
+
+test('historical vector workers advance independently with bounded one-batch lead and ordered admission',async()=>{
+ const {runHistoricalVectorBatches}=await import('../../../src/rendering/analytic-viewer-source.js');
+ assert.equal(typeof runHistoricalVectorBatches,'function');
+ const started=[[],[]],pending=[new Map(),new Map()],accepted=[];
+ const lane=n=>batch=>new Promise(resolve=>{started[n].push(batch);pending[n].set(batch,resolve);});
+ const tick=()=>new Promise(resolve=>setImmediate(resolve));
+ const work=runHistoricalVectorBatches({count:3,prepare:i=>i,readTerritory:lane(0),readPhysical:lane(1),consume:(batch,a,b)=>accepted.push([batch,a,b]),check:()=>{}});
+ await tick();assert.deepEqual(started,[[0],[0]]);
+ pending[0].get(0)('T0');await tick();assert.deepEqual(started,[[0,1],[0]]);assert.deepEqual(accepted,[]);
+ pending[0].get(1)('T1');await tick();assert.deepEqual(started,[[0,1],[0]],'fast lane cannot get two batches ahead');
+ pending[1].get(0)('P0');await tick();assert.deepEqual(accepted,[[0,'T0','P0']]);assert.deepEqual(started,[[0,1,2],[0,1]]);
+ pending[1].get(1)('P1');await tick();assert.deepEqual(accepted,[[0,'T0','P0'],[1,'T1','P1']]);assert.deepEqual(started,[[0,1,2],[0,1,2]]);
+ pending[0].get(2)('T2');pending[1].get(2)('P2');await work;assert.deepEqual(accepted,[[0,'T0','P0'],[1,'T1','P1'],[2,'T2','P2']]);
+});
+
+test('historical vector lookahead cannot admit superseded groups',async()=>{
+ const {runHistoricalVectorBatches}=await import('../../../src/rendering/analytic-viewer-source.js');assert.equal(typeof runHistoricalVectorBatches,'function');
+ const ctl=new AbortController(),pending=[new Map(),new Map()],started=[[],[]],accepted=[];
+ const lane=n=>batch=>new Promise(resolve=>{started[n].push(batch);pending[n].set(batch,resolve);});
+ const work=runHistoricalVectorBatches({count:3,prepare:i=>i,readTerritory:lane(0),readPhysical:lane(1),consume:i=>accepted.push(i),check:()=>ctl.signal.throwIfAborted()});
+ const tick=()=>new Promise(resolve=>setImmediate(resolve));await tick();ctl.abort();pending[0].get(0)('T0');pending[1].get(0)('P0');await assert.rejects(work,{name:'AbortError'});await tick();assert.deepEqual(started,[[0],[0]]);assert.deepEqual(accepted,[]);
+});
+
+test('precompiled historical frame only loads source programs and resolves dated owners without compiling roots',async()=>{
+ const {prepareHistoricPrecompiledFrame}=await import('../../../src/rendering/analytic-viewer-source.js');assert.equal(typeof prepareHistoricPrecompiledFrame,'function');
+ const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');const camera=createGlobeCamera({center:[15,12],zoom:1.2317863},{width:390,height:844});
+ const c={camera,viewportWidth:390,viewportHeight:844,day:'1924-12-31',sourceDigest:digest,generation:7};
+ const roles={},program={rows:new Float32Array(16),territory:[{kind:'face',face:10,faces:[10]}],physical:[]},calls=[],physicalSession={key:'session',paletteReader:{frame:()=>({palette:roles})},rpc:{request:async()=>({result:{kind:'land'}})}};
+ const result=await prepareHistoricPrecompiledFrame({c,poseKey:'pose',physicalSession,loader:{prepare:async(d,roots,{physicalNames})=>{calls.push({d,roots,physicalNames});return program;}},ownerResolver:{resolve:(w,d)=>{assert.equal(w,program);assert.equal(d,c.day);return new Map([[10,['RAW']]]);}},normalize:ids=>ids.map(x=>'ACTIVE:'+x),check:()=>{}});
+ assert.equal(calls.length,1);assert(calls[0].roots.length>1000);assert.strictEqual(calls[0].physicalNames,roles);
+ assert.strictEqual(result.gpuAtlas.atlas.rows,program.rows);assert.equal(result.gpuAtlas.histories.get(10)[0],'ACTIVE:RAW');assert(result.gpuAtlas.atlas.covers(c));const near={...c,camera:createGlobeCamera({center:[15,12],zoom:8},{width:390,height:844})};assert(!result.gpuAtlas.atlas.covers(near),'detailed historical views keep their exact local precision path');assert.deepEqual(await result.physical.pick([0,0]),{kind:'land'});
+});

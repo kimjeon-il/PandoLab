@@ -5,6 +5,8 @@ import {
 import { readReviewEvidenceFiles } from '../../data/review-evidence-files.js';
 import { collectViewerInspection } from './viewer-inspector-state.js';
 import { viewerPolicy } from '../../app/viewer-policy.js';
+import { renderCacheBudget } from '../../rendering/render-cache-budget.js';
+import { setLruEntry, touchLruEntry, trimLruEntries } from '../../runtime/lru-cache.js';
 import { createStoredAssetLoader } from '../../data/stored-asset-loader.js';
 import { territorialSourceLayout, validateTerritorialSourceGeometry } from '../../data/territorial-source-format.js';
 
@@ -22,19 +24,21 @@ function element(document, name, className, value) {
 /** Only consume the immutable source objects recorded by E3, after checking both raw and geometry SHA. */
 async function readReviewGeometry(inspection, sourceEntityId, change, {
   fetchFn = globalThis.fetch, subtle = globalThis.crypto?.subtle, signal,
-  sourceBytes = null,
+  sourceBytes = null, decodedResources, byteBudget,
 } = {}) {
   if (!inspection||change?.kind!=='geometry'||change.sourceEntityId!==sourceEntityId)
     no('선택된 항목이 원본 형상 변경이 아닙니다.');
   if (!subtle)no('원본 SHA 검증에는 보안 연결이 필요합니다.');
   const dataset = inspection.diff.dataset, output = [];
-  const decodedResources = new Map();
+  if (sourceBytes)decodedResources = new Map();
   async function readResource(revision, resource, sha256, side) {
-    if (decodedResources.has(sha256))return decodedResources.get(sha256);
+    signal.throwIfAborted();
     if (!resource||typeof resource.url!=='string'||!/^[-A-Za-z0-9_./]+$/.test(resource.url)
       ||resource.url.startsWith('/')||resource.url.split('/').some(p => !p||p==='.'||p==='..')
       ||![resource.compressedBytes, resource.decodedBytes].every(n => Number.isSafeInteger(n)&&n>0&&n<=16*1024*1024))
       no('원본 자료의 전송 정보가 올바르지 않습니다.');
+    const cached = touchLruEntry(decodedResources, sha256);
+    if (cached?.byteLength===resource.decodedBytes)return cached;
     const url = 'https://raw.githubusercontent.com/kimjeon-il/PandoLab-Data/'+revision+'/'+resource.url;
     let raw = sourceBytes?.get(sha256);
     if (!raw) {
@@ -54,7 +58,10 @@ async function readReviewGeometry(inspection, sourceEntityId, change, {
     if (!ArrayBuffer.isView(raw)||raw.byteLength!==resource.decodedBytes||raw.byteLength>16*1024*1024||raw.byteLength===0)
       no('원본 파일의 형식 또는 크기가 올바르지 않습니다.');
     if (hex(await subtle.digest('SHA-256', raw))!==sha256)no('원본 Git 객체 SHA-256 불일치: '+side);
-    decodedResources.set(sha256, raw); return raw;
+    signal.throwIfAborted();
+    setLruEntry(decodedResources, sha256, raw);
+    trimLruEntries(decodedResources, null, byteBudget, bytes => bytes.byteLength, null, {entryLimit:64});
+    return raw;
   }
   for (const [revision, expected, side] of [
     [dataset.baseRevision, change.before,'before'],
@@ -200,6 +207,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     if (transient||!node&&tone) notify(message, tone);
   };
   const err = message => feedback('reviewLoadStatus', message, 'error');
+  const decodedResources = new Map(), byteBudget = Math.floor(renderCacheBudget().historicalCpuBytes / 4);
   let current = null, chosenEntity = null, chosenChange = null, activeFetch = null, requestSerial = 0;
   let trigger = null, disposed = false, rawObjectBytes = new Map(), loadSerial = 0;
   // Verified change rows are indexed once; presenters only consume the index.
@@ -241,7 +249,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
       metrics('reviewMapMetrics', [
         ['렌더러', result.map.renderer], ['지도 준비 상태', result.map.presentation],
         ['현재 프레임 반영', result.map.frameAcknowledged],
-        ['표시 리비전', result.map.displayedRevision], ['요청 리비전', result.map.sourceRevision],
+        ['표시 리비전', result.map.displayedRevision], ['게시 프레임 번호', result.map.frameId],
         ['프레임 확인 리비전', result.map.certifiedRevision], ['그래픽 컨텍스트 유실', result.map.contextLost],
         ['현재 프로젝트 세대', result.map.projectGeneration],
         ['렌더링 차단', result.map.projectRenderBlocked]
@@ -453,7 +461,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     try {
       const result = await readReviewEvidenceFiles(inputFiles, {subtle:window.crypto?.subtle});
       if (ticket!==loadSerial||disposed)return;
-      abortFetch(); current = result.inspection;
+      abortFetch(); decodedResources.clear(); current = result.inspection;
       changesByEntity = new Map(current.entities.map(row => [row.sourceEntityId, []]));
       for (const change of current.diff.changes) changesByEntity.get(change.sourceEntityId)?.push(change);
       chosenEntity = null; chosenChange = null; rawObjectBytes = new Map();
@@ -492,7 +500,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     try {
       const pair = await readReviewGeometry(current, entity, change, {
         fetchFn:window.fetch?.bind(window), subtle:window.crypto?.subtle,
-        signal:activeFetch.signal, sourceBytes:useLocal?rawObjectBytes:null,
+        signal:activeFetch.signal, decodedResources, byteBudget, sourceBytes:useLocal?rawObjectBytes:null,
       });
       if (!isCurrent())return;
       renderGeometryPair(document, pair);
@@ -604,7 +612,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     get activeTab() {return activeTab;},
     resetHistoryProject() {history.resetProject();},
     get snapshot() {return current;},
-    dispose() {if (disposed)return; close(); disposed = true; history.dispose(); abortFetch(); rawObjectBytes.clear(); changesByEntity.clear();
+    dispose() {if (disposed)return; close(); disposed = true; history.dispose(); abortFetch(); rawObjectBytes.clear(); decodedResources.clear(); changesByEntity.clear();
       for (const unsubscribe of subscriptions.splice(0))unsubscribe();},
   });
 }

@@ -316,6 +316,8 @@ export function createViewerMap({ runtimeContext,startupAssets=null, owners, pro
 
     applyPresentation:projectSession.applyViewingPresentation,
     refreshAppearance(options) {
+      if (options?.northUpChanged)renderer.syncNorthUp();
+      if (options?.reason==='north-up')return;
       if (options?.reason === 'native-name-visibility') return renderingDomain.invalidateLabels(options.reason);
       if (options?.reason === 'background-preference') return renderingDomain.invalidateProject(options.reason);
       if (options?.reason==='formal-country-name-display')renderingDomain.invalidateLabels(options.reason);

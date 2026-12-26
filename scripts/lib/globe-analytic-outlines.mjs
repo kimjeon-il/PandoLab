@@ -1,10 +1,10 @@
 import {decodeFaceTopology} from './globe-face-topology.mjs';
 import {createFaceOutlines} from './globe-face-outlines.mjs';
-import {facePeriods,startDay} from './globe-face-periods.mjs';
+import {facePeriods,startDay,resolveDisplayPeriod} from './globe-face-periods.mjs';
 import {createHash} from 'node:crypto';
 import {globeTerritoryKey} from '../../src/rendering/globe-mesh.js';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
-export const worldFaceRoot='assets/data/builtin-world/generated/v1/faces/world/';
+export const worldFaceRoot='assets/data/territories/faces/world/';
 
 function coordinate(value){
   if(typeof value==='number')return value;
@@ -23,7 +23,7 @@ function coordinate(value){
   return Number(x<0n?-q:q)*2**-Number(scale);
 }
 
-function makePoint(pair){
+export function makePoint(pair){
   if(!Array.isArray(pair)||pair.length!==2)throw Error('Invalid face point');
   const point=pair.map(coordinate);
   if(!(Math.abs(point[0])<=180&&Math.abs(point[1])<=90))throw Error('Invalid face coordinate');
@@ -120,11 +120,80 @@ export function readGlobeOutlines(read,root=worldFaceRoot,{mapOwner=null}={}){
       for(const [face,history]of owners)for(const row of history)if(!row.ids.length&&!reviewed.has(face+':'+row.from))throw Error('Unreviewed neutral face '+face);
     }
     if(mapOwner)for(const history of owners.values())for(const row of history)row.ids=row.ids.map(mapOwner);
+    const arcRevision=sha(JSON.stringify(manifest.chunks));
+    const displayMetadata=Object.fromEntries(Object.entries(manifest).filter(([key])=>key.startsWith('display')&&key!=='displayCoalescences'));
     return {parent:manifest.parent,owners,arcs,sides,alternates,periods,arcBytes,arcPath,feature,decisions,
-      shared:{links:topology.links},outlineRepairs:manifest.outlineRepairs,
+      topology,arcRevision,caspian:manifest.caspian,displayMetadata,
+      shared:{links:topology.links,revision:arcRevision},outlineRepairs:manifest.outlineRepairs,
       displayCoalescences:(manifest.displayCoalescences??[]).map(row=>mapOwner?{...row,owner:mapOwner(row.owner)}:row)};
   }
 }
+// Rehydrate only the owners whose dated dependencies changed. Preserve
+// source order when choosing the first directed use of a shared run.
+export function indexedOutlineData(index,wanted,mapOwner){
+ const {db:{get},base,path,item,manifest}=index;
+ const owners=new Map(),arcs=new Map(),sides=new Map(),alternates=new Map(),decoded=new Map(),links=[];
+ const owner=id=>mapOwner?mapOwner(id):id;
+ const selected=new Set();
+ for(const [raw,n]of Object.entries(base.ownerKeys))if(wanted.has(owner(raw)))
+  for(const f of get('of',n)??[])selected.add(f);
+ const ordered=ids=>[...ids].sort((a,b)=>get('a',a).order-get('a',b).order);
+ const runSource=new Map(),spans=new Map();
+ function runs(id){
+  const a=get('a',id),parts=[];
+  for(const ref of a.refs){
+   const n=Math.abs(ref);
+   if(!runSource.has(n)){
+    const first=ordered(get('ra',n)).find(i=>get('a',i).refs.some(r=>Math.abs(r)===n));
+    if(!spans.has(first)){
+     const offsets=new Map();
+     let start=0;
+     for(const r of get('a',first).refs){
+      const end=start+item('run',Math.abs(r)).length-1;
+      if(!offsets.has(Math.abs(r)))offsets.set(Math.abs(r),r>0?[first,start,end]:[first,end,start]);
+      start=end;
+     }
+     spans.set(first,offsets);
+    }
+    runSource.set(n,spans.get(first).get(n));
+   }
+   const [source,l,h]=runSource.get(n);
+   parts.push(ref>0?[source,l,h]:[source,h,l]);
+  }
+  return parts;
+ }
+ for(const f of selected){
+  const rows=get('o',f).map(r=>({...r,ids:r.ids.map(owner).filter(id=>wanted.has(id))})).filter(r=>r.ids.length);
+  owners.set(f,rows);
+  const ids=ordered(get('s',f));sides.set(f,ids);
+  for(const id of ids)if(!arcs.has(id)){
+   const a=get('a',id);arcs.set(id,a);
+   if(a.variants.length)alternates.set(id,a.variants);
+   const parts=runs(id);
+   if(parts.length>1||parts[0][0]!==id)links.push([id,parts]);
+  }
+ }
+ function edition(id,day){
+  const a=get('a',id);
+  return day?a.variants.find(v=>v.from<=day&&day<=v.to)??a:a;
+ }
+ const arcBytes=(id,day)=>edition(id,day).sourceSha256;
+ function arcPath(id,day){
+  const v=edition(id,day);
+  if(!decoded.has(v.sourceSha256))decoded.set(v.sourceSha256,path(v.refs).map(makePoint));
+  return decoded.get(v.sourceSha256);
+ }
+ const features=new Map();
+ function feature(face,day){
+  const ids=sides.get(face);
+  const key=JSON.stringify(ids.map(id=>[arcs.get(id).left===face,arcBytes(id,day)]));
+  if(!features.has(key))features.set(key,{asset:{contentSha256:sha(key)}});
+  return features.get(key);
+ }
+ return {owners,arcs,sides,alternates,arcBytes,arcPath,feature,shared:{links},outlineRepairs:manifest.outlineRepairs,
+  displayCoalescences:(manifest.displayCoalescences??[]).map(r=>({...r,owner:owner(r.owner)}))};
+}
+
 export function createOutlineLookup(data,bindings,{onMismatch}={}){
   const periods=facePeriods(data),lookup=new Map();
   const links=new Map(data.shared.links);
@@ -134,19 +203,12 @@ export function createOutlineLookup(data,bindings,{onMismatch}={}){
     const key=globeTerritoryKey(objectRef.id,geometryRef);
     const from=startDay(validFrom),to=validTo??'9999-12-31';
     const active=periods.get(objectRef.id)?.filter(p=>p.from<=to&&p.to>=from)??[];
-    let selected=active[0],day=from;
-    if(active.length!==1||selected.ref.id!==geometryRef.id||geometryRef.version!==1||
-       from<selected.from||to>selected.to){
-      const approvals=(data.displayCoalescences??[]).filter(a=>a.owner===objectRef.id&&a.left?.from===from&&a.right?.to===to);
-      const approval=approvals[0],stale=()=>{const mismatch={key,from,to,active:active.map(({from,to,ref})=>({from,to,ref})),expected:geometryRef};if(onMismatch){onMismatch(mismatch);return true;}throw Error('Stale face catalog binding '+key+' '+from);};
-      if(approvals.length!==1||active.length!==2||!['left','right'].includes(approval.preferred)||!approval.reason){if(stale())continue;}
-      const {left,right}=approval;
-      const matches=(period,side)=>period.from<=side.from&&period.to>=side.to&&period.ref.id===side.ref.id&&period.ref.version===side.ref.version;
-      if(!matches(active[0],left)||!matches(active[1],right)||left.to!==active[0].to||right.from!==active[1].from||
-         geometryRef.id!==approval[approval.preferred].ref.id||geometryRef.version!==approval[approval.preferred].ref.version){if(stale())continue;}
-      if([left,right].some((side,i)=>sha(JSON.stringify(outline({faces:active[i].faces,day:side.from}).geometry))!==side.contentSha256)){if(stale())continue;}
-      selected=active[approval.preferred==='left'?0:1];day=approval[approval.preferred].from;
+    const resolved=resolveDisplayPeriod(data,active,objectRef.id,from,to,geometryRef,outline);
+    if(!resolved){
+      if(onMismatch){onMismatch({key,from,to,active:active.map(({from,to,ref})=>({from,to,ref})),expected:geometryRef});continue;}
+      throw Error('Stale face catalog binding '+key+' '+from);
     }
+    const {period:selected,day}=resolved;
     const previous=lookup.get(key);
     if(previous&&JSON.stringify(previous.faces)!==JSON.stringify(selected.faces))throw Error('Conflicting outline binding '+key);
     lookup.set(key,{faces:selected.faces,day});

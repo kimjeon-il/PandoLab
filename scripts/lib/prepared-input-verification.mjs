@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {readBuiltinCountryStoredBytes} from "../../tools/data/builtin-country-bytes.mjs";
 import {builtinCountryAssets} from "../../src/data/builtin-country-files.js";
 
-const builtinRoot='assets/data/builtin-world/generated/v1/';
+const builtinRoot='assets/data/territories/';
 /** Verify existing input identities, reconstructing only one country at a time.
  * A logical country hash does not require its retired oversized physical file.
  * Stale hashes and unreferenced inputs still fail; no archive fallback is used. */

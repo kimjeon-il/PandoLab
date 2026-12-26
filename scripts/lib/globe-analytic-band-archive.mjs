@@ -14,7 +14,26 @@ const hit=(a,b,min,max)=>!(cmp(a[1],min)<0&&cmp(b[1],min)<0||cmp(a[1],max)>0&&cm
 const rangeHit=(a,b,min,max)=>!(cmp(a,min)<0&&cmp(b,min)<0||cmp(a,max)>0&&cmp(b,max)>0);
 const dayOK=d=>{try{nextAnalyticDay(d);return true;}catch{return false;}};
 const validBounds=b=>Array.isArray(b)&&b.length===2&&b.every(Number.isFinite)&&b[0]>=-90&&b[1]<=90&&b[0]<b[1];
-function validateBands(bounds) {
+export function classifyEdition(points,bounds,maxSegmentsPerRow){
+ const ranges=[];
+ let latMin=points[0][1],latMax=points[0][1];
+ for(const p of points){if(cmp(p[1],latMin)<0)latMin=p[1];if(cmp(p[1],latMax)>0)latMax=p[1];}
+ for(const [i,[min,max]]of bounds.entries()){
+  if(!rangeHit(latMin,latMax,min,max))continue;
+  let start=-1;
+  for(let j=0;j<points.length;j++){
+   if(j<points.length-1&&hit(points[j],points[j+1],min,max)){
+    if(start<0)start=j;
+   }else if(start>=0){
+    for(let pos=start;pos<j;pos+=maxSegmentsPerRow)ranges.push([i,pos,Math.min(j,pos+maxSegmentsPerRow)]);
+    start=-1;
+   }
+  }
+ }
+ return ranges;
+}
+
+export function validateBands(bounds) {
   if(!Array.isArray(bounds)||!bounds.length||bounds.some(b=>!validBounds(b))||bounds[0][0]!==-90||bounds.at(-1)[1]!==90||
     bounds.some((b,i)=>i&&bounds[i-1][1]!==b[0]))throw Error('Band grid must partition the complete globe latitude');
 }
@@ -22,7 +41,7 @@ function validateBands(bounds) {
 // Tee the native source stream into bounded serialized chunks. No global
 // geometry copies per date and no whole-corpus repetition per latitude band.
 export function streamAnalyticBandArchive(source,bounds,put,{chunkBytes=8*1024*1024,maxStagedBytes=64*1024*1024,
-  maxRowBytes=1024*1024,maxSegmentsPerRow=1024,preferredDay=null}={}) {
+  maxRowBytes=1024*1024,maxSegmentsPerRow=1024,preferredDay=null,readCompressed}={}) {
   validateBands(bounds);
   if(![chunkBytes,maxStagedBytes,maxRowBytes,maxSegmentsPerRow].every(x=>Number.isSafeInteger(x)&&x>0)||
     chunkBytes>maxStagedBytes||maxRowBytes>maxStagedBytes)throw Error('Invalid archive staging limits');
@@ -46,13 +65,15 @@ export function streamAnalyticBandArchive(source,bounds,put,{chunkBytes=8*1024*1
   let staged=0,peakStagedBytes=0;
   function flush(i,scope=0) {
     const band=bands[i],buffer=band.buffers[scope];if(!buffer.lines.length)return;
-    const raw=Buffer.from('['+buffer.lines.join(',')+']'),bytes=gzipSync(raw,{level:6,mtime:0});
-    const spec={sha256:sha(bytes),contentSha256:sha(raw),compressedBytes:bytes.length,decodedBytes:raw.length,rowCount:buffer.lines.length,...(preferred?{scope:scope===0?'preferred':'history'}:{})};
-    put(spec.sha256,bytes,spec);band.chunks.push(spec);
+    const raw=Buffer.from('['+buffer.lines.join(',')+']'),contentSha256=sha(raw);
+    const prior=readCompressed?.(contentSha256,raw.length);
+    const bytes=prior??gzipSync(raw,{level:6,mtime:0});
+    const spec={sha256:sha(bytes),contentSha256,compressedBytes:bytes.length,decodedBytes:raw.length,rowCount:buffer.lines.length,...(preferred?{scope:scope===0?'preferred':'history'}:{})};
+    put(spec.sha256,bytes,spec,prior!==undefined);band.chunks.push(spec);
     staged-=buffer.bytes;band.buffers[scope]=bandBuffers();
   }
   function emit(i,row,scope=0) {
-    const line=JSON.stringify(row),size=Buffer.byteLength(line)+1;
+    const line=typeof row==='string'?row:JSON.stringify(row),size=Buffer.byteLength(line)+1;
     if(size>maxRowBytes)throw Error('Archive row exceeds configured bound');
     const band=bands[i];
     if(band.buffers[scope].bytes&&band.buffers[scope].bytes+size>chunkBytes)flush(i,scope);
@@ -75,27 +96,11 @@ export function streamAnalyticBandArchive(source,bounds,put,{chunkBytes=8*1024*1
     const owned=preferred&&(activeOwner(arc.left)||activeOwner(arc.right));
     for(const edition of editions) {
       const scope=preferred&&(!owned||edition!==selected)?1:0;
-      const points=edition.points;
-      let latMin=points[0][1],latMax=points[0][1];
-      for(const p of points){if(cmp(p[1],latMin)<0)latMin=p[1];if(cmp(p[1],latMax)>0)latMax=p[1];}
-      for(let i=0;i<bands.length;i++) {
-        const [min,max]=bounds[i];if(!rangeHit(latMin,latMax,min,max))continue;
-        let start=-1;
-        function range(lo,hi) {
-          for(let pos=lo;pos<hi;) {
-            const end=Math.min(hi,pos+maxSegmentsPerRow);
-            emit(i,['S',{arcId:arc.id,left:arc.left,right:arc.right,sourceSha256:edition.sourceSha256,
-              from:edition.from??null,to:edition.to??null,offset:pos,points:points.slice(pos,end+1)}],scope);
-            pos=end;
-          }
-          touched.add(i);
-          if(scope===0)preferredTouched.add(i);
-        }
-        for(let j=0;j<points.length-1;j++){
-          if(hit(points[j],points[j+1],min,max)){if(start<0)start=j;}
-          else if(start>=0){range(start,j);start=-1;}
-        }
-        if(start>=0)range(start,points.length-1);
+      for(const [i,pos,end]of classifyEdition(edition.points,bounds,maxSegmentsPerRow)){
+        emit(i,['S',{arcId:arc.id,left:arc.left,right:arc.right,sourceSha256:edition.sourceSha256,
+          from:edition.from??null,to:edition.to??null,offset:pos,points:edition.points.slice(pos,end+1)}],scope);
+        touched.add(i);
+        if(scope===0)preferredTouched.add(i);
       }
     }
     for(const i of touched){emit(i,['E',arc.id,meta],preferred&&!preferredTouched.has(i)?1:0);mark(arc.left,i);mark(arc.right,i);}

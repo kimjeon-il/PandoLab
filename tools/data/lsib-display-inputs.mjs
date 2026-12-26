@@ -9,7 +9,7 @@ import {readBuiltinCountryStoredBytes} from './builtin-country-bytes.mjs';
 import {approvedLsibSource} from './lsib-display-sources.mjs';
 import {defaultRoot,decodeArchiveEntry,decodeArchiveEntries,git,libraryConfig,librarySharedCheckout} from './library-context.mjs';
 
-const builtin='assets/data/builtin-world/generated/v1/';
+const builtin='assets/data/territories/';
 const source='tools/historical-library/sources/lsib-11.4/';
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const key=ref=>JSON.stringify([ref.id,ref.version]);

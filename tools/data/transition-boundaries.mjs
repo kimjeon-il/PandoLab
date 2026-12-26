@@ -21,7 +21,7 @@ withLibraryLock(defaultRoot,()=>{
     const tip=git(shared,['ls-remote','--exit-code','origin','refs/heads/work/active']).split(/\s/)[0];
     git(shared,['merge-base','--is-ancestor',libraryConfig(defaultRoot).revision,tip]);
     git(shared,['merge-base','--is-ancestor',revision,tip]);
-    const index=JSON.parse(git(shared,['show',tip+':assets/data/builtin-world/generated/v1/index.json']));
+    const index=JSON.parse(git(shared,['show',tip+':assets/data/territories/index.json']));
     const modern=Object.fromEntries(modernShapes(index));
     if (action==='begin') {
       if(revision!==tip||!Object.keys(modern).length)throw Error('Select the exact modern work revision');

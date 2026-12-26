@@ -11,7 +11,7 @@ function hash(v,n=64){if(typeof v!=='string'||!new RegExp(`^(?!0{${n}}$)[a-f0-9]
 // world resolvers. Do not accept caller-controlled paths from a manifest here.
 function outputFamily(p){
  if(typeof p!=='string'||!p||p.split('/').some(s=>!s||s==='.'||s==='..'||['source','private','reports'].includes(s))||!/^[a-zA-Z0-9_./-]+$/.test(p))fail('INVALID_OUTPUT_PATH');
- for(const [prefix,family] of [['territorial-entities/generated/v2/','territorial'],['builtin-world/generated/v1/','builtin-world'],['prepared-polygons/generated/v2/','prepared-mesh']])if(p.startsWith('assets/data/'+prefix)&&/\.(?:json|geojson|bin)(?:\.gz)?$/.test(p))return family;
+ for(const [prefix,family] of [['territories/observations/','territorial'],['territories/','builtin-world'],['prepared-polygons/generated/v2/','prepared-mesh']])if(p.startsWith('assets/data/'+prefix)&&/\.(?:json|geojson|bin)(?:\.gz)?$/.test(p))return family;
  const fixed={
  'territorial-entities/generated/current-world.geojson':'current-world','world/current.json':'world-bundle',
  'world-mesh-v0.36.1.bin.gz':'world-mesh','world-preview-v0.36.1.json':'world-country-packet',

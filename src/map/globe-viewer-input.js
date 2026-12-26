@@ -18,12 +18,13 @@ export function globeInertiaStep(velocity,elapsed){
 }
 
 export function createGlobeViewerInput({
-  getCamera, getPresentedCamera=()=>null, getViewport, setCamera, invalidate, beforeMovement, onMovementStart, onMovementEnd, signal,
+  getCamera, readNorthUp=()=>true, getPresentedCamera=()=>null, getViewport, setCamera, invalidate, beforeMovement, onMovementStart, onMovementEnd, signal,
   now=()=>performance.now(),reducedMotion=()=>globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches===true,
   requestFrame=fn=>globalThis.requestAnimationFrame(fn),cancelFrame=id=>globalThis.cancelAnimationFrame(id),
   setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id),
 }) {
   const events = new Map(), pointers = new Map();
+  let northFrame=null;
   let moving = false, moveTimer, velocity, pointerTravel = 0, lastPointerMove = 0, pending = null;
   let dragOrigin=null,dragStarted=false;
   let wheel=null,wheelWake=false,wheelIdle=true,inertiaAt=null,inertiaDeadline=null,inertiaRemaining=0,inertiaTimer=null,inertiaRequested=false;
@@ -43,6 +44,18 @@ export function createGlobeViewerInput({
   function emit(type, event = {}) {for (const callback of events.get(type)??[])callback(event);}
   // Coalesce event bursts before the next map frame. Camera math and
   // invalidation must not scale with the input device's sampling rate.
+  function applyGesture(camera,gesture){
+    const northUp=readNorthUp(),next=camera.drag(gesture.from,gesture.to,northUp);
+    return gesture.kind==='pinch'?next.zoomAt(gesture.to,gesture.zoom,northUp):next;
+  }
+  // A source-only forecast uses the actual queued pinch, without consuming
+  // input, updating the requested camera, or preparing a visual frame.
+  function peekPinchIntent(){
+    const camera=getCamera();if(!camera||!pending)return null;
+    const gestures=[pending,...queued].map(g=>({...g}));if(!gestures.some(g=>g.kind==='pinch'))return null;
+    const zoom=camera.view.zoom+gestures.reduce((n,g)=>n+(g.kind==='pinch'?g.zoom:0),0);
+    return {zoom,project:()=>gestures.reduce(applyGesture,camera)};
+  }
   function flushDirectInput(){
     const camera=getCamera();
     if(!pending||!camera)return false;
@@ -51,8 +64,7 @@ export function createGlobeViewerInput({
     // input uses a separate, time-based target.
     while(pending){
       const gesture=pending;pending=queued.shift()??null;
-      next=gesture.kind==='pinch'?next.drag(gesture.from,gesture.to).zoomAt(gesture.to,gesture.zoom):
-        next.drag(gesture.from,gesture.to);
+      next=applyGesture(next,gesture);
     }
     setCamera(next,{invalidateFrame:false});return true;
   }
@@ -66,7 +78,7 @@ export function createGlobeViewerInput({
     let folded=false;
     for(const prefix of wheel.prefix){
       const delta=prefix.target-camera.view.zoom;
-      if(Math.abs(delta)>1e-10){camera=camera.zoomAt(prefix.point,delta);folded=true;}
+      if(Math.abs(delta)>1e-10){camera=camera.zoomAt(prefix.point,delta,readNorthUp());folded=true;}
     }
     wheel.prefix.length=0;
     let remaining=wheel.target-camera.view.zoom;
@@ -98,7 +110,7 @@ export function createGlobeViewerInput({
     if(!step&&!folded){invalidate('three-wheel-tick');return false;}
     wheel.at=time;wheel.awaiting=true;wheel.lastStep=step;
     if(jump)inputStats.wheelCatchUps++;
-    setCamera(step?camera.zoomAt(wheel.point,step):camera,{invalidateFrame:false});
+    setCamera(step?camera.zoomAt(wheel.point,step,readNorthUp()):camera,{invalidateFrame:false});
     inputStats.wheelSteps++;return true;
   }
   function flushInput(){
@@ -168,7 +180,10 @@ export function createGlobeViewerInput({
     // A fresh gesture grabs the actual globe. This also covers a direct
     // drag whose pointer was released while the final pose was still
     // awaiting resources; do not inherit that invisible displacement.
-    if(rebase){
+    if(northFrame!==null){
+      cancelFrame(northFrame);northFrame=null;
+      if(readNorthUp()&&getCamera())setCamera(getCamera().northAt(1));
+    }else if(rebase){
       const presented=getPresentedCamera();
       if(presented&&presented!==getCamera())setCamera(presented);
     }
@@ -177,6 +192,27 @@ export function createGlobeViewerInput({
     clearTimer(moveTimer);moveTimer=null;cancelHover();
     if(moving)return;
     beforeMovement();moving=true;emit('movestart');onMovementStart();
+  }
+  function syncNorthUp(){
+    if(!readNorthUp()){
+      if(northFrame!==null){interruptAnimation();finishMovement({force:true});}
+      return;
+    }
+    flushDirectInput();
+    const start=getCamera();
+    if(!start)return;
+    interruptAnimation();
+    if(!start.view.bearing&&!start.view.roll){finishMovement({force:true});return;}
+    beginMovement();
+    const started=now();
+    const tick=()=>{
+      const t=clamp((now()-started)/280,0,1);
+      northFrame=t<1?requestFrame(tick):null;
+      setCamera(start.northAt(t*t*(3-2*t)));
+      if(t===1)finishMovement({force:true});
+    };
+    if(reducedMotion()){setCamera(start.northAt(1));finishMovement({force:true});}
+    else northFrame=requestFrame(tick);
   }
   function attach(canvas) {
     function screenPoint(event,fresh=false){
@@ -257,7 +293,7 @@ export function createGlobeViewerInput({
     listen('pointerleave',()=>{cancelHover();emit('mouseout');});
     listen('wheel', event => {
       if (!getCamera())return; event.preventDefault();
-      if(inertiaAt!==null)interruptAnimation({rebase:true});
+      if(inertiaAt!==null||northFrame!==null)interruptAnimation({rebase:true});
       beginMovement();velocity=null;inertiaAt=null;
       const units = event.deltaMode===1?16:event.deltaMode===2?getViewport().height:1;
       const point=screenPoint(event);
@@ -326,17 +362,18 @@ export function createGlobeViewerInput({
       const delta=step.delta.map(value=>value*scale);
       inertiaRemaining-=distance;inertiaRequested=true;
       inputStats.inertiaSteps++;inputStats.inertiaDistance+=distance;
-      setCamera(camera.drag(point,[point[0]+delta[0],point[1]+delta[1]]));
+      setCamera(camera.drag(point,[point[0]+delta[0],point[1]+delta[1]],readNorthUp()));
     }else invalidate('three-inertia-tick');
   }
   function panBy(dx, dy) {if (!getCamera())return false;interruptAnimation({rebase:!!wheel||inertiaAt!==null});beginMovement(); const point = getCamera().frame.center; queueGesture('pan',point,[point[0]+dx,point[1]+dy]); flushDirectInput();if(!pointers.size)finishMovement();return true;}
   function dispose() {
+    if(northFrame!==null){cancelFrame(northFrame);northFrame=null;}
     resetFrameWait({finish:false});moving=false;
     events.clear();
     pointers.clear();
   }
-  return Object.freeze({attach, subscribeInput, emit, isMoving:() => moving, flushInput, advanceInertia,onFrameDeferred,onFramePresented,onFrameUnavailable,resetFrameWait,frameStats:()=>({...inputStats,pending:!!pending||!!wheel,queued:queued.length,
+  return Object.freeze({attach, syncNorthUp, subscribeInput, emit, isMoving:() => moving, peekPinchIntent, flushInput, advanceInertia,onFrameDeferred,onFramePresented,onFrameUnavailable,resetFrameWait,frameStats:()=>({...inputStats,pending:!!pending||!!wheel,queued:queued.length,
     wheelTarget:wheel?.target??null,wheelAwaiting:!!wheel?.awaiting,inertiaActive:inertiaAt!==null,inertiaRemaining,inertiaDeadline}), transitionAnchor:()=>wheel?.point??null,
-    hasPendingCameraInput:()=>Boolean(pending||queued.length||wheel&&(wheel.prefix.length||Math.abs(wheel.target-(getCamera()?.view?.zoom??wheel.target))>1e-10)),
+    hasPendingCameraInput:()=>Boolean(northFrame!==null||pending||queued.length||wheel&&(wheel.prefix.length||Math.abs(wheel.target-(getCamera()?.view?.zoom??wheel.target))>1e-10)),
     panBy, dispose});
 }

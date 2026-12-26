@@ -96,6 +96,27 @@ function arcballPoint(frame,point){
   const angle=base+remaining*extension/(remaining+extension);
   return {vector:normalized(add(scale(radial,Math.cos(angle)),scale(tangent,Math.sin(angle)/sine))),exact:false};
 }
+// Rotate the camera basis from the new pointer ray back to the grabbed
+// point. Transporting the horizontal axis keeps the pose continuous at poles.
+function arcRotation(from,to,limit=Math.PI){
+  const normal=cross(from,to),sine=length(normal);
+  if(sine<1e-14)return vector=>vector;
+  const axis=scale(normal,1/sine),angle=Math.min(limit,Math.atan2(sine,dot(from,to)));
+  const c=Math.cos(angle),s=Math.sin(angle);
+  return vector=>add(scale(vector,c),add(scale(cross(axis,vector),s),scale(axis,dot(axis,vector)*(1-c))));
+}
+function bearingAt(center,horizontal){
+  const {east,north}=globeTangentBasis(center);
+  return wrap(Math.atan2(-dot(horizontal,north),dot(horizontal,east))/radians);
+}
+function freeCenter(view,anchor,target,limit){
+  const {radial,horizontal}=globeOrientation(view);
+  const rotate=arcRotation(target,anchor,limit*radians);
+  const axis=rotate(radial),center=mapCoordinate(axis);
+  if(Math.hypot(axis[0],axis[1])<1e-12)center[0]=view.center[0];
+  return {...view,center,bearing:bearingAt(center,rotate(horizontal))};
+}
+
 // Constrained arcball: the camera is rotated about the geographic polar
 // axis and the local east axis, never about its viewing direction. With
 // bearing/pitch/roll fixed, a destination surface vector expressed in the
@@ -149,11 +170,21 @@ function constrainedCenter(view,anchor,target,maxCenterDegrees,maxAxisDegrees){
   return best;
 }
 
-// A constrained navigation preview cannot pass over a pole and introduce
-// a new bearing. Explicit non-navigation orientations still interpolate
-// their own requested wrapped bearing.
+// Keep locked pans on the same heading while allowing free pole crossings.
 export function interpolateGlobeOrientation(from,to,t){
   if(t<=0)return from;if(t>=1)return to;
+  // A pole crossing reverses the coordinate meridian and bearing together.
+  // Interpolate the visible axes to avoid a half-turn in a recovery frame.
+  if(from.bearing!==to.bearing){
+    const a=globeOrientation(from),b=globeOrientation(to);
+    const angle=Math.atan2(length(cross(a.radial,b.radial)),dot(a.radial,b.radial));
+    if(angle>1e-12&&angle<Math.PI-1e-12){
+      const rotate=arcRotation(a.radial,b.radial,angle*t),center=mapCoordinate(rotate(a.radial));
+      const heading=bearingAt(center,rotate(a.horizontal));
+      const transported=bearingAt(to.center,arcRotation(a.radial,b.radial)(a.horizontal));
+      return {...from,center,bearing:wrap(heading+wrap(to.bearing-transported)*t)};
+    }
+  }
   return {...from,center:[wrap(from.center[0]+wrap(to.center[0]-from.center[0])*t),
     from.center[1]+(to.center[1]-from.center[1])*t],
     bearing:from.bearing===to.bearing?from.bearing:wrap(from.bearing+wrap(to.bearing-from.bearing)*t)};
@@ -205,19 +236,20 @@ export function createGlobeCamera(view, viewport) {
     return projectVisibleVector(globeVector(coordinate), options);
   }
 
-  function drag(from,to){
+  function drag(from,to,northUp=true){
     if(![...from,...to].every(Number.isFinite))return self;
     const pixels=Math.hypot(to[0]-from[0],to[1]-from[1]);
     if(!pixels)return self;
     const start=arcballPoint(frame,from),end=arcballPoint(frame,to);
     const rate=Math.min(GLOBE_ARCBALL_POLICY.maxDegreesPerPixel,
       GLOBE_ARCBALL_POLICY.relativeGain/referenceZoomPixelsPerDegree(snapshot.zoom));
-    const pose=constrainedCenter(snapshot,start.vector,end.vector,pixels*rate,
-      Math.min(180,pixels*GLOBE_ARCBALL_POLICY.maxDegreesPerPixel));
+    const pose=northUp?constrainedCenter(snapshot,start.vector,end.vector,pixels*rate,
+      Math.min(180,pixels*GLOBE_ARCBALL_POLICY.maxDegreesPerPixel)):
+      freeCenter(snapshot,start.vector,end.vector,pixels*rate);
     return pose===snapshot?self:createGlobeCamera(pose,viewport);
   }
 
-  function zoomAt(point,delta){
+  function zoomAt(point,delta,northUp=true){
     if(!Number.isFinite(delta)||!point.every(Number.isFinite))return self;
     const zoom=clamp(snapshot.zoom+delta,-2,22);
     if(zoom===snapshot.zoom)return self;
@@ -230,13 +262,16 @@ export function createGlobeCamera(view, viewport) {
     const targetRay=plain.worldRay(point),target=targetRay?
       normalized(add(targetRay.origin,scale(targetRay.direction,targetRay.start))):arcballPoint(plain.frame,point).vector;
     const limit=Math.min(90,Math.abs(zoom-snapshot.zoom)*GLOBE_ARCBALL_POLICY.maxZoomDegreesPerLevel);
-    const pose=constrainedCenter(next,anchor,target,limit,limit);
+    const pose=northUp?constrainedCenter(next,anchor,target,limit,limit):freeCenter(next,anchor,target,limit);
     return pose===next?plain:createGlobeCamera(pose,viewport);
   }
 
   const self=Object.freeze({ view: snapshot, frame: Object.freeze(frame),
     projectCoordinate: coordinate => projectVector(globeVector(coordinate), frame), projectVisibleCoordinate, projectVisibleVector,
     screenToGeo: point => { const ray = worldRay(point); return ray?mapCoordinate(add(ray.origin, scale(ray.direction, ray.start))):null; },
-    worldRay, geographicBounds, drag, zoomAt });
+    worldRay, geographicBounds, drag, zoomAt,
+    northAt:progress=>createGlobeCamera({...snapshot,
+      bearing:progress===1?0:snapshot.bearing*(1-progress),
+      roll:progress===1?0:snapshot.roll*(1-progress)},viewport) });
   return self;
 }

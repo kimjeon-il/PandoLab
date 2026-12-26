@@ -15,7 +15,15 @@ test('date calendar, immutable lake and exact band source picks',async()=>{
  for(const [day,role,x,y,expected] of [['1914-01-01','land',.5,.5,true],['1914-01-01','water',10.5,10.5,false],['1942-01-01','water',10.5,10.5,true],['2026-12-24','lake',20.5,20.5,true]]){
   const scope=await read.readScope(day,role,y,y+.25),c=createCanonicalTileCompiler(scope),address={depth:0,x:Math.floor((x+180)*4),y:Math.floor((y+90)*4)};const q=c.query(c.materialize(day,address),[x+.01,y+.01]);assert.equal(q.kind,'face');assert.equal(!!q.face,expected);
  }
- const id=Object.keys(read.frame('1919-02-20').palette.lake)[0];assert.equal(read.frame('1919-02-20',{zoom:2}).palette.lake[id].active,false);assert.equal(read.frame('1919-02-20',{zoom:3}).palette.lake[id].active,true);const below=read.frame('1919-02-20',{zoom:2}).palette,above=read.frame('1919-02-21',{zoom:3.1}).palette;assert.strictEqual(read.frame('1919-02-22',{zoom:3.2}).palette,above);assert.strictEqual(read.frame('1919-02-22',{zoom:2.5}).palette,below);assert.notStrictEqual(above,below);assert.equal(read.frame('1919-02-22',{zoom:3.2,lakesVisible:false}).palette.lake[id].active,false);assert.equal((await read.readScope('1914-01-01','lake',20,21)).localKey,(await read.readScope('2026-12-24','lake',20,21)).localKey);
+ const id=Object.keys(read.frame('1919-02-20').palette.lake)[0];assert.equal(read.frame('1919-02-20',{zoom:2}).palette.lake[id].active,false);assert.equal(read.frame('1919-02-20',{zoom:3}).palette.lake[id].active,true);const below=read.frame('1919-02-20',{zoom:2}).palette,above=read.frame('1919-02-21',{zoom:3.1}).palette;assert.strictEqual(read.frame('1919-02-22',{zoom:3.2}).palette,above);assert.strictEqual(read.frame('1919-02-22',{zoom:2.5}).palette,below);assert.notStrictEqual(above,below);
+ // The hidden-lake calendar changes, but its lake is below the current
+ // visibility threshold in both frames. Reuse the exact paint, not geometry/day.
+ const hiddenBelow=read.frame('1914-01-01',{zoom:2}),visibleBelow=read.frame('1919-02-20',{zoom:2});
+ assert.strictEqual(hiddenBelow.palette,visibleBelow.palette);
+ assert.notEqual(hiddenBelow.day,visibleBelow.day);
+ assert.notStrictEqual(read.frame('1914-01-01',{zoom:3}).palette,above);
+ assert.strictEqual(read.frame('1919-04-01',{zoom:2,lakesVisible:false}).palette,below);
+ assert.equal(read.frame('1919-02-22',{zoom:3.2,lakesVisible:false}).palette.lake[id].active,false);assert.equal((await read.readScope('1914-01-01','lake',20,21)).localKey,(await read.readScope('2026-12-24','lake',20,21)).localKey);
  assert.throws(()=>createPhysicalBandReader(out.manifest,'0'.repeat(64),async()=>new Uint8Array()),/untrusted/);const corrupt=createPhysicalBandReader(out.manifest,out.manifestSha256,async()=>new Uint8Array([1]));await assert.rejects(corrupt.readScope('1914-01-01','land',0,.25),/integrity/);
 });
 test('physical worker returns aligned source samples and exact pick, palette independent',async()=>{
@@ -73,6 +81,14 @@ test('historical uniform role reuse preserves admitted source packs and skips un
   const eight=Array.from({length:8},(_,i)=>({...address,x:address.x+i}));
   const noRoles=eight.map(()=>[]),allEmpty=await historic.vectorRoots({addresses:eight,rolesByAddress:noRoles});
   assert.deepEqual(allEmpty.rows,eight.map(address=>({address,roles:{}})));
+  // The physical manifest/palette is already admitted in the viewer. A batch
+  // may omit its identical default palette without changing any vector data.
+  const {palette:workerPalette,...withoutPalette}=allEmpty;
+  const admittedPalette=createPhysicalBandReader(built.manifest,built.manifestSha256,()=>{throw Error('unexpected palette geometry read')}).frame(historyDay).palette;
+  assert.deepEqual(workerPalette,admittedPalette);
+  const lean=await historic.vectorRoots({addresses:eight,rolesByAddress:noRoles,includePalette:false});
+  assert.deepEqual(lean,withoutPalette);
+
   const cancellation=new AbortController(),timer=setTimeout(()=>cancellation.abort(),0);
   try{await assert.rejects(historic.vectorRoots({addresses:eight,rolesByAddress:noRoles},{signal:cancellation.signal}),{name:'AbortError'});}
   finally{clearTimeout(timer);}
@@ -82,4 +98,42 @@ test('historical uniform role reuse preserves admitted source packs and skips un
   guard.remember({...world,physicalSha256:altered});
   assert.deepEqual(guard.materialize(historyDay,address),{land:reused.land,water:reused.water});
  }finally{modern.dispose();historic.dispose();baseline.dispose();}
+});
+
+test('precompiled frame admits source palette without a worker and opens exact picks on demand',async()=>{
+ const {createAnalyticPhysicalWorkerClient}=await import('../../../src/rendering/analytic-physical-worker-client.js');
+ const catalog=createAnalyticPhysicalCatalog([{role:'land',id:'land',geometry:box(0,0)}]);
+ const built=await prepareAnalyticPhysicalBandArchive({source:catalog,physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},from:'1949-01-01',to:'1950-01-02',put:()=>{}});
+ const sourceDigest='a'.repeat(64),context=day=>({day,sourceDigest,generation:1}),calls=[],stopped=[];
+ let workers=0;
+ const client=createAnalyticPhysicalWorkerClient({createRpc(){const id=++workers;return{async request(op,args){calls.push([id,op,args.day]);if(op==='globe.physical-init')return{result:{day:args.day,sourceDigest}};return{result:{status:'ready',ids:[]}};},stop(){stopped.push(id);}}},readAdmittedSource:async c=>({...c,manifest:built.manifest,manifestSha256:built.manifestSha256})});
+ const a=await client.open(context('1949-01-01'),{lazy:true});assert.equal(workers,0);assert.ok(client.palette(context('1949-01-01')).land);
+ client.acceptPhysical({sessionKey:a.key});
+ const b=await client.open(context('1950-01-01'),{lazy:true});assert.equal(workers,0);
+ await Promise.all([b.rpc.request('globe.physical-pick',{}),b.rpc.request('globe.physical-pick',{})]);assert.equal(workers,1);assert.equal(calls.filter(c=>c[1]==='globe.physical-init').length,1);
+ client.acceptPhysical({sessionKey:b.key});await assert.rejects(()=>a.rpc.request('globe.physical-pick',{}),{name:'AbortError'});
+ const eager=await client.open(context('1949-01-01'));assert.equal(workers,2);assert.ok(eager.paletteReader);
+ client.dispose();assert.deepEqual(stopped.sort(),[1,2]);
+});
+
+test('lazy physical source does not publish a superseded initialization',async()=>{
+ const {createAnalyticPhysicalWorkerClient}=await import('../../../src/rendering/analytic-physical-worker-client.js');
+ const catalog=createAnalyticPhysicalCatalog([{role:'land',id:'land',geometry:box(0,0)}]);
+ const built=await prepareAnalyticPhysicalBandArchive({source:catalog,physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},from:'1949-01-01',to:'1950-01-02',put:()=>{}});
+ const sourceDigest='a'.repeat(64),context=day=>({day,sourceDigest,generation:1});let finish,stops=0,picks=0;
+ const client=createAnalyticPhysicalWorkerClient({createRpc:()=>({request(op,args){if(op==='globe.physical-init')return new Promise(resolve=>{finish=()=>resolve({result:{day:args.day,sourceDigest}});});picks++;return Promise.resolve({result:{status:'ready',ids:[]}});},stop(){stops++;}}),readAdmittedSource:async c=>({...c,manifest:built.manifest,manifestSha256:built.manifestSha256})});
+ const old=await client.open(context('1949-01-01'),{lazy:true}),pending=old.rpc.request('globe.physical-pick',{});await Promise.resolve();assert.equal(typeof finish,'function');
+ await client.open(context('1950-01-01'),{lazy:true});assert.equal(stops,1);finish();await assert.rejects(pending,{name:'AbortError'});assert.equal(picks,0);client.dispose();assert.equal(stops,1);
+});
+
+test('physical palette reuses the same verified immutable manifest across dates but rejects a changed receipt',async()=>{
+ const {createAnalyticPhysicalWorkerClient}=await import('../../../src/rendering/analytic-physical-worker-client.js');
+ const catalog=createAnalyticPhysicalCatalog([{role:'land',id:'land',geometry:box(0,0)}]);
+ const built=await prepareAnalyticPhysicalBandArchive({source:catalog,physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},from:'1949-01-01',to:'1950-01-02',put:()=>{}});
+ const sourceDigest='a'.repeat(64),context=day=>({day,sourceDigest,generation:1});let manifest=built.manifest;
+ const client=createAnalyticPhysicalWorkerClient({createRpc:()=>{throw Error('unexpected worker');},readAdmittedSource:async c=>({...c,manifest,manifestSha256:built.manifestSha256})});
+ const a=await client.open(context('1949-01-01'),{lazy:true}),b=await client.open(context('1950-01-01'),{lazy:true});
+ assert.strictEqual(a.paletteReader,b.paletteReader);assert(Object.isFrozen(manifest)&&Object.isFrozen(manifest.frames)&&Object.isFrozen(manifest.frames[0]));
+ manifest=structuredClone(manifest);manifest.frames[0].from='1949-01-02';
+ await assert.rejects(client.open(context('1949-01-02'),{lazy:true}),/untrusted manifest/);client.dispose();
 });

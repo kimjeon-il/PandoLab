@@ -1,8 +1,11 @@
 import {projectAnalyticRenderCatalog} from '../../src/rendering/analytic-render-catalog.js';
 import {buildAnalyticVectorWorld} from './globe-analytic-vector-world.mjs';
+import {buildHistoricRoleWorldPreview} from './globe-analytic-historic-role-preview.mjs';
 import {stageVectorWorldTransport} from './globe-analytic-vector-transport.mjs';
 import {buildAnalyticCertifiedRasterAssets} from './globe-analytic-certified-build.mjs';
-import {analyticBuildMode,buildAnalyticArchive,buildAnalyticMetadata,buildAnalyticPhysicalArchive} from './globe-analytic-build.mjs';
+import {createAnalyticInputReader} from './globe-analytic-source.mjs';
+import {prepareTopology} from './globe-analytic-topology.mjs';
+import {analyticBandGrid,analyticBuildMode,buildAnalyticArchive,buildAnalyticMetadata,buildAnalyticPhysicalArchive} from './globe-analytic-build.mjs';
 import {createMapRecordRecipe} from './map-build-recipes.mjs';
 import {buildCoreReadPackets} from './core-read-packets.mjs';
 import assert from 'node:assert/strict';
@@ -63,9 +66,12 @@ function pinnedContext(root,archive){
    }};
 }
 
-function mapRecipeIdentity(readSourceBytes) {
+function mapRecipeIdentity(readSourceBytes,analyticOnly=false) {
  const entries=['core-read-packets','globe-face-topology','globe-territorial-faces','country-boundary-seed','country-label-anchor','globe-preview-assets','globe-analytic-build','globe-analytic-display-atlas','globe-analytic-detail-atlas','globe-analytic-band-archive','globe-analytic-source','globe-analytic-outlines','globe-analytic-physical-band','globe-analytic-physical']
   .map(name=>'scripts/lib/'+name+'.mjs');
+ // The band worker is loaded by URL, outside the static module graph.
+ if(analyticOnly)entries.push('scripts/lib/globe-analytic-vector-world.mjs',
+   'scripts/lib/globe-analytic-vector-band-worker.mjs','scripts/lib/globe-analytic-vector-transport.mjs');
  const modules=readLocalModuleClosure(entries,readSourceBytes);
  return hash(JSON.stringify([...modules].sort(([a],[b])=>a.localeCompare(b)).map(([path,bytes])=>[path,hash(bytes)])));
 }
@@ -78,7 +84,7 @@ export function pagesMapKey(root=process.cwd(),sourceCommit='HEAD',projectId='de
    'scripts/lib/frontend-build.mjs','scripts/lib/map-build-recipes.mjs','scripts/lib/map-catalog-coherence.mjs','src/data/map-project-manifest.js',
    'src/data/builtin-country-files.js','src/rendering/analytic-render-catalog.js','pnpm-lock.yaml',...[projectId,...project.relatedProjects??[]].map(id=>mapProjectManifestSourcePath(id))];
  const timestamp=Number(execFileSync('git',['show','-s','--format=%ct',sourceCommit],{cwd:root,encoding:'utf8'}).trim());
- return hash(JSON.stringify([mapRecipeIdentity(read),paths.map(path=>hash(read(path))),process.versions.zlib,
+ return hash(JSON.stringify([mapRecipeIdentity(read,analyticOnly),paths.map(path=>hash(read(path))),process.versions.zlib,
    process.versions.v8,new Date(timestamp*1000).toISOString().slice(0,7),analyticOnly?analyticBuildMode:sharedFaces?'shared-face-v8-radial-scopes':'legacy-country-v1']));
 }
 
@@ -95,7 +101,7 @@ function verifiedCoreManifestHash(assets){
 }
 
 /** Build the one Viewer runtime shared by browser and Windows review, without output mutations. */
-export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,pagesTransport=false,experimentalSharedFaces,analyticOnly=false,prebuiltAnalyticArchives=null,certifiedRasterScope=null,buildProgress}={}){
+export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,readPinnedData,readPinnedBatch,dataPaths,readSourceBytes,sourcePaths,runtimeDependencyMap,resourceProfile,projectId='default-world',mapOnly=false,mapChannel=false,externalRuntimeData=false,workerSourceTransform=(_path,source)=>source,developmentMapCache,pinnedArchive,mapBuildReuse,pagesMapReuse,pagesTransport=false,experimentalSharedFaces,analyticOnly=false,prebuiltAnalyticArchives=null,certifiedRasterScope=null,historicRolePreviewDay=null,historicRolePreviewRange=null,historicRoleCoarseOnly=false,retainPrivateHistoricRoleDerivation=null,buildProgress}={}){
  if(resourceProfile!==undefined&&!['map-data','test-fixture'].includes(resourceProfile))throw Error('Invalid frontend resource profile');
  experimentalSharedFaces??=resourceProfile!=='test-fixture'&&projectId==='default-world'&&!developmentMapCache?.onDemand;
  if(experimentalSharedFaces&&developmentMapCache?.onDemand)throw Error('Shared faces require a full map build');
@@ -135,8 +141,13 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  const calculation=developmentMapCache?.onDemand?hash(JSON.stringify([manifest.compiler,manifest.abiVersion,
    manifest.inputs.filter(({path})=>!/^src\/document\/native\/(bindings\/(session|place)-bindings|src\/(document-session|presentation|placenames|snapshot))\.cpp$/.test(path))])):wasm;
  const recipeDigest=(mapBuildReuse||developmentMapCache)&&pinned?hash(JSON.stringify([mapRecipeIdentity(readSourceBytes),hash(readSourceBytes('scripts/lib/map-build-recipes.mjs'))])):null;
- const toolManifest=mapBuildReuse&&pinned?hash(readSourceBytes('tools/wasm/pandolab-core.manifest.json')):null;
- const mapReuse=mapBuildReuse&&pinned ? mapBuildReuse.scope(createMapRecordRecipe(readSourceBytes,{calculation:hash(JSON.stringify([calculation,toolManifest]))})) : null;
+ const cachedPages=pagesMapReuse?.get('pages',projectId);
+ const ready=cachedPages&&!historicRolePreviewDay&&!historicRolePreviewRange&&(cachedPages.mode??'legacy-country-v1')===pagesMode?cachedPages:undefined;
+ // Analytic records identify their verified inputs by content, including when
+ // the caller provides a scoped archive reader rather than a checkout.
+ const useRecords=!ready&&mapBuildReuse&&(pinned||analyticOnly);
+ const toolManifest=useRecords?hash(readSourceBytes('tools/wasm/pandolab-core.manifest.json')):null;
+ const mapReuse=useRecords?mapBuildReuse.scope(createMapRecordRecipe(readSourceBytes,{calculation:hash(JSON.stringify([calculation,toolManifest]))})):null;
  const generated=(path,bytes,product='shared')=>assets.set(path,{publicPath:path,sourcePath:null,product,bytes:Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes)});
  const read=path=>{
   if(assets.has(path))return assets.get(path).bytes.toString('utf8');
@@ -167,8 +178,9 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  }:undefined;
  const globeAssetPaths=new Set(),mapEntries=new Map(),generatedMaps=new Map(),relatedTerritorialCatalogs=[];
  const catalogInputs=Object.create(null);
- let worldGlobe,worldBuildKey,analyticArchive,analyticPhysical;
- const analyticOutlineMeta=new Map();
+ let worldGlobe,worldBuildKey,analyticArchive,analyticPhysical,topology;
+ const analyticOutlineMeta=new Map(),analyticVectorWorlds=new Map();
+ const readAnalyticSource=analyticOnly?createAnalyticInputReader(pinned?.readTransient??readPinnedData,pinned?.readBatch??readPinnedBatch,mapReuse,progress):null;
  async function prepareView(project,source){
  const {projectId}=project;
  const resource=role=>mapProjectResourcePath(project,role);
@@ -199,11 +211,13 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  let countryBoundarySeed,globePreview,globeAnalytic,historyBounds,mapEntry;
  if(analyticOnly){
   const emit=(path,bytes)=>{generated(path,bytes,'viewer');globeAssetPaths.add(path);};
-  const readAnalyticSource=pinned?.readTransient??readPinnedData;
   const buildDate=new Date(Number(execFileSync('git',['show','-s','--format=%ct',sourceCommit],{cwd:root,encoding:'utf8'}).trim())*1000);
   const month=buildDate.toISOString().slice(0,7);
   const preferredDay=new Date(Date.UTC(buildDate.getUTCFullYear(),buildDate.getUTCMonth()+1,0)).toISOString().slice(0,10);
-  if(!analyticArchive){progress('analytic native source bands');analyticArchive=buildAnalyticArchive({readPinnedData:readAnalyticSource,emit,reuse:mapReuse,prebuilt:prebuiltAnalyticArchives?.territorial,preferredDay});}
+  if(!analyticArchive){
+   progress('analytic native source bands');
+   topology=prepareTopology(readAnalyticSource,mapReuse,analyticBandGrid,preferredDay,progress);
+   analyticArchive=buildAnalyticArchive({topology,readPinnedData:readAnalyticSource,emit,reuse:mapReuse,progress,prebuilt:prebuiltAnalyticArchives?.territorial,preferredDay});}
   const {cachedChunks,...archiveSpec}=analyticArchive;
   let certifiedRaster;
   if(certifiedRasterScope!==null&&projectId===mapProject.projectId){
@@ -218,10 +232,17 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
     physicalSha256:projectCatalogs.physicalLand.sha256,hydroSha256:projectCatalogs.lakes.sha256,readPinnedData:readAnalyticSource,emit,reuse:mapReuse,prebuilt:prebuiltAnalyticArchives?.physical});
   }
   const {stats:physicalStats,cachedChunks:physicalCachedChunks,...physicalSpec}=analyticPhysical;
-  progress(projectId+' world vector programs');
+  // Related projects may filter the same raw catalog. The program compiler
+  // uses the unfiltered hierarchy and the snapshot's common source pair/day.
+  let vectorWorld=analyticVectorWorlds.get(territorial.sha256);
   const readVectorAsset=path=>{const a=assets.get(path);if(!a)throw Error('Missing vector source '+path);return a.bytes;};
-  const vectorWorld=await stageVectorWorldTransport(vectorEmit=>buildAnalyticVectorWorld({archive:archiveSpec,physical:physicalSpec,rawIndex:territorial.value,day:preferredDay,
-   readGenerated:readVectorAsset,emit:vectorEmit,reuse:mapReuse,progress}),emit);
+  if(!vectorWorld){
+   progress(projectId+' world vector programs');
+   vectorWorld=await stageVectorWorldTransport(vectorEmit=>buildAnalyticVectorWorld({archive:archiveSpec,physical:physicalSpec,rawIndex:territorial.value,day:preferredDay,
+    readGenerated:readVectorAsset,emit:vectorEmit,reuse:mapReuse,progress}),emit);
+   analyticVectorWorlds.set(territorial.sha256,vectorWorld);
+  }else progress(projectId+' reuse world vector programs');
+  const historicRolePrograms=(historicRolePreviewDay||historicRolePreviewRange)&&projectId===mapProject.projectId?await buildHistoricRoleWorldPreview({archive:archiveSpec,physical:physicalSpec,rawIndex:territorial.value,day:historicRolePreviewDay,range:historicRolePreviewRange,modernWorld:historicRolePreviewRange?vectorWorld:null,displayLod:!!historicRolePreviewRange,coarseOnly:historicRoleCoarseOnly,packedStrokePreview:historicRoleCoarseOnly&&!!historicRolePreviewRange&&!!retainPrivateHistoricRoleDerivation,retainPrivateDerivation:retainPrivateHistoricRoleDerivation,readGenerated:readVectorAsset,readSourceBytes,emit,reuse:mapReuse,progress}):null;
   const coreRead=buildCoreReadPackets(viewIndex,territorial.sha256,emit,mapReuse);
   const renderRaw=Buffer.from(JSON.stringify(projectAnalyticRenderCatalog(territorial.value,territorial.sha256)));
   const renderBytes=gzipSync(renderRaw,{level:6}),renderSha=hash(renderBytes);
@@ -230,10 +251,11 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   // Signed outlines/labels are metadata, not fill packets or contact seeds.
   progress(projectId+' analytic signed outlines and labels');
   const d3Source=readSourceBytes('assets/js-vendor/d3.min.js');
-  const meta=await buildAnalyticMetadata({territorial:viewIndex,outlineTerritorial:territorial.value,sharedOutlines:analyticOutlineMeta.get(territorial.sha256),month,readPinnedData:readAnalyticSource,emit,computeLabelAnchor:createCountryLabelAnchorComputer(d3Source),d3Source,reuse:mapReuse,progress});
+  const meta=await buildAnalyticMetadata({territorial:viewIndex,outlineTerritorial:territorial.value,sharedOutlines:analyticOutlineMeta.get(territorial.sha256),
+   topology,month,readPinnedData:readAnalyticSource,emit,computeLabelAnchor:createCountryLabelAnchorComputer(d3Source),d3Source,reuse:mapReuse,progress});
   analyticOutlineMeta.set(territorial.sha256,meta.sharedOutlines);
   historyBounds=meta.historyBounds;
-  globeAnalytic={schemaVersion:1,renderer:analyticBuildMode,...archiveSpec,...(certifiedRaster?{certifiedRaster}:{}),physical:physicalSpec,vectorWorld,coreRead,renderCatalog,countryLabels:meta.countryLabels,
+  globeAnalytic={schemaVersion:1,renderer:analyticBuildMode,...archiveSpec,...(certifiedRaster?{certifiedRaster}:{}),physical:physicalSpec,vectorWorld,...(historicRolePrograms?{historicRolePrograms}:{}),coreRead,renderCatalog,countryLabels:meta.countryLabels,
    territorialCatalogSha256:territorial.sha256,physicalCatalog:resource('physicalLand'),physicalCatalogSha256:projectCatalogs.physicalLand.sha256,
    hydroCatalog:resource('lakes'),hydroCatalogSha256:projectCatalogs.lakes.sha256,moduleUrl:'assets/vendor/three/three.module.js'};
  }else if(resourceProfile!=='test-fixture'){
@@ -282,7 +304,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    const {buildGlobePreviewAssets}=await import('./globe-preview-assets.mjs');
    const hydroPath=resource('lakes'),hydro=metadata[hydroPath];
    const hydroContainer=hydroPath.slice(0,hydroPath.lastIndexOf('/')+1)+hydro.container.url;
-   const faceEdition=Array.from(dataPaths??[]).includes('assets/data/builtin-world/generated/v1/faces/world/manifest.json');
+   const faceEdition=Array.from(dataPaths??[]).includes('assets/data/territories/faces/world/manifest.json');
    const baseInputs=mapReuse&&[faceEdition,
     projectId,territorialPath,territoryKey,hash(JSON.stringify([physicalCatalog.asset,physicalCatalog.modernCoast,physicalCatalog.neutralLandPeriods])),projectCatalogs.preparedMeshes.sha256,
     month,Boolean(selection?.include),worldBuildKey??null,
@@ -357,8 +379,6 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    for(const path of ['build/three.module.js','build/three.core.js','LICENSE'])
      generated('assets/vendor/three/'+path.replace(/^build\//,''),readFileSync(resolve(root,'node_modules/three',path)),'viewer');
  }
- const cachedPages=pagesMapReuse?.get('pages',projectId);
- const ready=cachedPages&&(cachedPages.mode??'legacy-country-v1')===pagesMode?cachedPages:undefined;
  if(ready){
    progress('reuse completed map');
    for(const [path,bytes] of ready.files){
@@ -398,7 +418,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    projectChoices.push({projectId:id,name:project.name,spec:{url,sha256,encoding:'identity',
      compressedBytes:bytes.length,decodedBytes:bytes.length}});
  }
- if(pagesMapReuse&&!ready)pagesMapReuse.put('pages',projectId,{mode:pagesMode,primary,projectChoices,relatedTerritorialCatalogs,
+ if(pagesMapReuse&&!ready&&!historicRolePreviewDay&&!historicRolePreviewRange)pagesMapReuse.put('pages',projectId,{mode:pagesMode,primary,projectChoices,relatedTerritorialCatalogs,
    files:new Map([...globeAssetPaths].map(path=>[path,assets.get(path).bytes]))});
  let externalData;
  if(externalRuntimeData||mapOnly){
@@ -476,12 +496,15 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  for(const [path,entry] of Object.entries(packedRuntimeData)){viewerPaths.delete(path);viewerPaths.add(entry.url);}
  const html={viewer:render(templates.web,moduleImports(viewerPaths),preloads)};
  generated('index.html',html.viewer,'viewer');
- const sourceSha256=hash(JSON.stringify({sourceCommit,appVersion,dataRevision,sources:sourceInputs.sort((a,b)=>a.sourcePath.localeCompare(b.sourcePath)),outputs:[...assets].map(([path,entry])=>[path,hash(entry.bytes)])}));
+ // Parallel workers and cached bands can emit the same files in different orders.
+ const outputs=[...assets.keys()].sort().map(path=>[path,hash(assets.get(path).bytes)]);
+ const sourceSha256=hash(JSON.stringify({sourceCommit,appVersion,dataRevision,sources:sourceInputs.sort((a,b)=>a.sourcePath.localeCompare(b.sourcePath)),outputs}));
  if(developmentMapCache&&mapEntries.size){
   if(libraryConfig(root).revision!==expectedCheckoutPin)throw Error('Map pin changed during preparation');
   for(const [id,entry] of generatedMaps)developmentMapCache.disk.write(id,entry);
   developmentMapCache.entries=mapEntries;
  }
+ topology?.commit();
  progress('snapshot ready');
  return{root,sourceCommit,sourceSha256,dataRevision,dataCommit:pinned?.revision||null,assets,index,viewerPaths,html,buildMeta,sourceInputs,readPinnedRuntimeAsset:readPinnedData};
 }

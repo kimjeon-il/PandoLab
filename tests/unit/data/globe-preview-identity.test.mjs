@@ -45,6 +45,13 @@ test('development map records retire old cache entries across restarts', async t
  const retained=Array.from({length:5},(_,i)=>reopened.scope('map').get('mesh',[i])).filter(Boolean);
  assert.equal(retained.length,2);
  reopened.close();
+ const partial=createMapBuildReuse({output,local:true,localBudget:{bytes:1024,files:2},log:()=>{}});
+ const records=partial.scope('map');
+ records.retain('mesh',[retained[0].i]);
+ records.put('mesh',[5],{i:5});
+ assert.deepEqual(records.get('mesh',[retained[0].i]),retained[0]);
+ assert.equal(records.get('mesh',[retained[1].i]),undefined);
+ partial.close();
  const publish=()=>createMapBuildReuse({output,local:true,retainBase:true,log:()=>{}});
  const first=publish();
  await first.scope('map').checkpoint('globe-base',['world'],()=>({countries:4}));

@@ -2,11 +2,17 @@ import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {libraryConfig,librarySharedCheckout,decodeArchiveEntries} from './library-context.mjs';
 import {worldFaceRoot} from '../../scripts/lib/globe-territorial-faces.mjs';
+import {worldIndexPath} from './territory-catalog.mjs';
 const [action,...ids]=process.argv.slice(2);
 const shared=librarySharedCheckout(),base=libraryConfig().revision;
-const dir='assets/data/builtin-world/generated/v1/';
+if(action==='reconcile'){
+  if(ids.length!==1||!/^[0-9a-f]{40}$/.test(ids[0]))throw Error('Expected the reviewed data baseline');
+  const {prepareTerritoryCatalog}=await import('./library-store.mjs');
+  console.log(JSON.stringify(prepareTerritoryCatalog({base:ids[0]})));
+  process.exit(0);
+}
 const show=file=>JSON.parse(execFileSync('git',['show',base+':'+file],{cwd:shared,maxBuffer:128<<20}));
-const index=show(dir+'index.json');
+const index=show(worldIndexPath);
 const rows=index.readIndex.records.geometryBindings;
 if(index.geometryAssets.some(a=>!a.topology))throw Error('Unified topology required');
 if(action==='inventory'||action==='status'){
@@ -46,4 +52,4 @@ if(action==='publish'){
   console.log({data:result.revision,app:result.viewerRevision,added:result.paths.length,removed:result.removed.length});
   process.exit(0);
 }
-throw Error('Expected inventory, decisions or publish');
+throw Error('Expected inventory, decisions, reconcile or publish');

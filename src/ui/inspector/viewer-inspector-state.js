@@ -5,6 +5,7 @@ export function collectViewerInspection({rendererStats = {}, documentSnapshot = 
   readOnly = true, territorialCount = null, evidenceLoaded = false, performanceReport = null, diagnosticEvents = [],
   capturedAt = new Date().toISOString()} = {}) {
   const gpu = rendererStats||{}, doc = documentSnapshot||{};
+  const frame = gpu.presentedFrame;
   const report = performanceReport&&typeof performanceReport==='object'?performanceReport:null;
   const events = Array.isArray(diagnosticEvents)?diagnosticEvents:[];
   return Object.freeze({schema:'pando-viewer-inspection-v2', capturedAt:brief(capturedAt, 48),
@@ -13,12 +14,12 @@ export function collectViewerInspection({rendererStats = {}, documentSnapshot = 
       countryCount:number(territorialCount),
       projectGeneration:number(gpu.generation),
       displayedRevision:number(gpu.displayedRevision),
-      sourceRevision:number(gpu.sourceRevision),
+      frameId:number(frame?.frameId),
       certifiedRevision:number(gpu.certifiedRevision),
       contextLost:gpu.webglContextLost===true,
-      frameAcknowledged:gpu.mapReadiness?.mapReady===true&&!gpu.webglContextLost
-        &&Number.isSafeInteger(gpu.sourceRevision)&&gpu.sourceRevision>0
-        &&gpu.displayedRevision===gpu.sourceRevision&&gpu.certifiedRevision===gpu.sourceRevision,
+      frameAcknowledged:gpu.mapReadiness?.mapReady===true&&!gpu.webglContextLost&&!gpu.projectRenderBlocked
+        &&!gpu.temporalPresentationPending&&number(frame?.frameId)>0&&frame.generation===gpu.generation
+        &&frame.month===month&&number(gpu.displayedRevision)>0&&gpu.certifiedRevision===gpu.displayedRevision,
       projectRenderBlocked:gpu.projectRenderBlocked===true},
     data:{month:brief(month||'미확인', 40),
       sourceRevision:brief(meta.dataRevision||meta.assetRevision||'빌드 정보 없음', 80),

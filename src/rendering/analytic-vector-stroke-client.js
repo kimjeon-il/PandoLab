@@ -9,8 +9,8 @@ export function requestVectorStrokeCells(world,options,{createWorker=()=>new Wor
    worker.onerror=e=>{if(settled||closed)return;settled=true;stop();reject(Error(e?.message??'Vector stroke worker failed'));};
    // Transfer a private copy; the authoritative world table remains resident
    // for exact fill and hit-testing throughout the preparation.
-   const rows=world.rows.slice();
-   worker.postMessage({world:{rows,rootCols:world.rootCols,rootRows:world.rootRows,rootCount:world.rootCount},options},[rows.buffer]);
+   if(world.pagedRows){const p=world.pagedRows,pages=[],transfer=[],roots=p.roots.slice();transfer.push(roots.buffer);for(const i of p.activePages){const page=p.pages[i].slice();pages[i]=page;transfer.push(page.buffer);}worker.postMessage({world:{pagedRows:{pages,pageRows:p.pageRows,usedRows:p.usedRows,roots},rootCols:world.rootCols,rootRows:world.rootRows,rootCount:world.rootCount},options},transfer);}
+   else{const rows=world.rows.slice();worker.postMessage({world:{rows,rootCols:world.rootCols,rootRows:world.rootRows,rootCount:world.rootCount},options},[rows.buffer]);}
   }catch(error){closed=true;worker?.terminate();settled=true;reject(error);}
  });
  return {promise,cancel(){if(closed)return;closed=true;settled=true;worker?.terminate();rejectPending(new DOMException('Vector stroke preparation cancelled','AbortError'));}};

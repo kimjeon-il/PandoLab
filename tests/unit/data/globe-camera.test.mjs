@@ -697,6 +697,37 @@ test('arcball bounds the formerly unstable five-pixel near-limb drag',()=>{
   assert.ok(angle>0&&angle<=5.00001,`unexpected ${angle} degree rotation`);
   assert.ok(next.view.center.every(Number.isFinite));
 });
+test('free globe crosses both poles and returns north at the same center and zoom',async()=>{
+  const {interpolateGlobeOrientation}=await import('../../../src/rendering/globe-camera.js');
+  for(const sign of [-1,1]){
+    const size={width:900,height:650},from=[450,325],to=[450,325+sign*60];
+    const first=createGlobeCamera({center:[25,sign*89],zoom:3},size);
+    const next=first.drag(from,to,false);
+    assert.ok(Math.abs(next.view.bearing)>179.99);
+    assert.ok(Math.abs(next.view.center[1])<89);
+    const point=next.projectVisibleCoordinate(first.view.center);
+    assert.ok(Math.hypot(point[0]-to[0],point[1]-to[1])<1e-5);
+    const midway=createGlobeCamera(interpolateGlobeOrientation(first.view,next.view,.5),size);
+    assert.ok(midway.frame.right.every((v,i)=>Math.abs(v-first.frame.right[i])<1e-9));
+    const back=next.drag(to,from,false);
+    assert.ok(Math.hypot(...back.view.center.map((v,i)=>v-first.view.center[i]))<1e-7);
+    const zoom=next.zoomAt([510,355],.25,false);
+    const hit=zoom.projectVisibleCoordinate(next.screenToGeo([510,355]));
+    assert.ok(Math.hypot(hit[0]-510,hit[1]-355)<1e-5);
+  }
+  let camera=createGlobeCamera({center:[14,76],zoom:4,bearing:83,roll:0},viewport),time=0,frame,locked=false;
+  const initial=camera.view;
+  const input=createGlobeViewerInput({getCamera:()=>camera,getViewport:()=>viewport,readNorthUp:()=>locked,
+    setCamera:next=>{camera=next;},beforeMovement(){},onMovementStart(){},onMovementEnd(){},invalidate(){},
+    signal:new AbortController().signal,now:()=>time,reducedMotion:()=>false,requestFrame:fn=>{frame=fn;return 1;},cancelFrame:()=>{frame=null;}});
+  locked=true;input.syncNorthUp();
+  time=140;frame();assert.ok(camera.view.bearing>0&&camera.view.bearing<83);
+  time=280;frame();assert.equal(camera.view.bearing,0);
+  assert.deepEqual(camera.view.center,initial.center);assert.equal(camera.view.zoom,initial.zoom);
+  assert.equal(input.isMoving(),false);
+  input.dispose();
+});
+
 test('constrained arcball keeps feasible interior surface grabs and the saved bearing',()=>{
   const size={width:1280,height:720};
   for(const zoom of [2,5,12,22])for(const center of [[179.9,0],[15,35],[20,75],[-20,-75]]){

@@ -13,7 +13,7 @@ import {prepareLibraryData,prepareLibraryMetadata,withLibraryWrite,removeRuntime
 import {hydrateReports,reportRegistry} from '../../tools/data/library-reports.mjs';
 import {storeLibraryData,runtimeStoreIndex,publishLibraryRuntime} from '../../tools/data/library-store.mjs';
 import {libraryStoragePath} from '../../tools/data/library-storage-paths.mjs';
-import {decodeArchiveEntry,withLibraryLock,withReviewPreparationLock} from '../../tools/data/library-context.mjs';
+import {decodeArchiveEntry,withLibraryLock} from '../../tools/data/library-context.mjs';
 import {publishLibraryReports,checkLibraryReports,createReportRetirementCommit} from '../../tools/data/library-report-publication.mjs';
 import {previewGeneratedCleanup,applyGeneratedCleanup} from '../../tools/data/worktree-generated.mjs';
 import {installFrontendSnapshot} from '../../tools/data/worktree-storage.mjs';
@@ -227,6 +227,11 @@ test('work edition publication resumes and connects only the Viewer data pin',t=
  const viewerBefore=git(f.root,'rev-parse','HEAD');
  put(f.root,'unfinished.txt','keep the staged work');
  git(f.root,'add','unfinished.txt');
+ // An unrelated preparation owns both general locks throughout publication.
+ const locks=['.library-data/prepare.lock','.git/pando-library.lock'];
+ const holder=JSON.stringify({pid:process.pid});
+ put(f.root,locks[0],holder);
+ put(f.data,locks[1],holder);
  const run={root:f.root,branch:'work/active',prefixes:[path],sourceRevision:candidate,connectViewer:true};
  const remoteHead=root=>git(root,'ls-remote','origin','refs/heads/work/active').split(/\s/)[0];
 
@@ -264,27 +269,25 @@ test('work edition publication resumes and connects only the Viewer data pin',t=
  assert.equal(git(f.root,'diff','--cached','--name-only'),'unfinished.txt');
  assert.equal(read(f.root,'unfinished.txt'),'keep the staged work');
  assert.equal(publishLibraryRuntime(options).viewerRevision,result.viewerRevision);
+ assert.equal(read(f.root,locks[0]),holder);
+ assert.equal(read(f.data,locks[1]),holder);
  assert.deepEqual(verified,[dataPublished,dataPublished]);
  assert.equal(remoteHead(f.data),dataPublished);
  assert.equal(git(f.root,'ls-remote','origin','refs/heads/main').split(/\s/)[0],viewerBefore);
-});
 
-test('only one review prepares data while ordinary publication remains available',async t=>{
- const f=fixture(t);
- let release;
- const first=withReviewPreparationLock(f.root,()=>new Promise(resolve=>{release=resolve;}));
- let grouped;
- try{
-  await assert.rejects(withReviewPreparationLock(f.root,()=>assert.fail('duplicate preparation')),
-   /Library preparation is already running for a reviewed edition/);
-  grouped=withReviewPreparationLock(f.root,()=> 'grouped review',{batch:true});
-  await assert.rejects(withReviewPreparationLock(f.root,()=>assert.fail('bypassed grouped review')),
-   /Library preparation is already running for a reviewed edition/);
-  assert.equal(withLibraryLock(f.root,()=>'ordinary publication'),'ordinary publication');
- }finally{release('approved');}
- assert.equal(await first,'approved');
- assert.equal(await grouped,'grouped review');
- assert.equal(await withReviewPreparationLock(f.root,()=> 'next review'),'next review');
+ // A second publisher finishes while this one is reading back immutable bytes.
+ let successor;
+ const retained=publishLibraryRuntime({...options,verifyRemote:()=>{
+  successor=git(f.data,'commit-tree',dataPublished+'^{tree}','-p',dataPublished,'-m','Later edition');
+  git(f.data,'push','-q','origin',successor+':refs/heads/work/active');
+  put(f.root,'config/library-data.json',JSON.stringify({...f.config,revision:successor}));
+  git(f.root,'commit','-qm','Connect later edition','--','config/library-data.json');
+  git(f.root,'push','-q','origin','HEAD:refs/heads/work/active');
+ }});
+ assert.equal(retained.revision,dataPublished);
+ assert.equal(retained.viewerRevision,remoteHead(f.root));
+ assert.equal(JSON.parse(read(f.root,'config/library-data.json')).revision,successor);
+ assert.equal(git(f.root,'diff','--cached','--name-only'),'unfinished.txt');
 });
 
 test('work edition connects an already published compact review archive',t=>{

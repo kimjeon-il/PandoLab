@@ -11,7 +11,7 @@
         "assets/data/territorial-entities/source/"
       ],
       "outputs": [
-        "assets/data/territorial-entities/generated/v2/"
+        "assets/data/territories/observations/"
       ],
       "generate": [
         [
@@ -80,7 +80,11 @@
         "projects/default-world/manifest.json"
       ],
       "outputs": [
-        "assets/data/builtin-world/generated/v1/"
+        "assets/data/territories/index.json",
+        "assets/data/territories/countries/",
+        "assets/data/territories/country-parts/",
+        "assets/data/territories/faces/",
+        "assets/data/territories/coverage-report.json"
       ],
       "generate": [
         [

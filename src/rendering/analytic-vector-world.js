@@ -72,10 +72,86 @@ export function packSparseVectorWorldChunk(entries,{physicalNames={},histories=[
  for(const [i,a]of addresses.entries()){const root=a.y*VECTOR_ROOT_COLS+a.x;rootPointers.set(world.rows.subarray(root*4,root*4+4),i*4);}
  return {addresses,rootPointers,rows:world.rows.slice(ROOT_COUNT*4),territory:world.territory,physical:world.physical,histories};
 }
+// Content-addressable role programs are independent of date, root address,
+// owner history and paint. The existing exact f32 display arrangement is
+// encoded without duplicating the whole-world root table in each payload.
+const ROLE_PROGRAM_ARRAYS=['nodes','children','slabs','runs'];
+const roleProgramCount=lengths=>4*(lengths[0]+lengths[2]+lengths[3])+lengths[1];
+export function encodeVectorRoleProgram(pack){
+ const lengths=ROLE_PROGRAM_ARRAYS.map(k=>pack[k]?.length);
+ check(lengths.every(v=>Number.isSafeInteger(v)&&v>=0)&&lengths[0]>0&&lengths[1]%4===0,'invalid role program lengths');
+ const count=roleProgramCount(lengths);check(count<LIMIT*4,'role program size limit');
+ const header=new TextEncoder().encode(JSON.stringify({schema:1,lengths,samples:pack.samples,maxSlabs:pack.maxSlabs,maxRuns:pack.maxRuns,maxDepth:pack.maxDepth}));
+ const offset=Math.ceil((4+header.length)/4)*4,raw=new Uint8Array(offset+count*4),v=new DataView(raw.buffer);
+ v.setUint32(0,header.length,true);raw.set(header,4);
+ let at=offset;
+ function write(x){check(Number.isFinite(x)&&Object.is(f32(x),x),'role program value precision');v.setFloat32(at,x,true);at+=4;}
+ for(const k of ROLE_PROGRAM_ARRAYS)if(k==='children')for(const x of pack[k])write(x);else for(const row of pack[k]){check(row.length===4,'role program row width');for(const x of row)write(x);}
+ check(at===raw.length,'role program extent');return raw;
+}
+export function decodeVectorRoleProgram(raw){
+ const bytes=raw instanceof Uint8Array?raw:new Uint8Array(raw);
+ check(bytes.length>=4,'short role program');const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),n=v.getUint32(0,true);
+ check(n>0&&n<=bytes.length-4,'role program header size');
+ const metadata=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(4,4+n))),{lengths,samples}=metadata;
+ check(metadata.schema===1&&Array.isArray(lengths)&&lengths.length===4&&lengths.every(x=>Number.isSafeInteger(x)&&x>=0)&&lengths[0]>0&&lengths[1]%4===0,'role program metadata');
+ check(Array.isArray(samples)&&samples.length>0&&samples.length<LIMIT&&samples.every(s=>s?.kind==='face'&&Number.isSafeInteger(s.face)&&s.face>=0&&Array.isArray(s.faces)&&s.faces.every((f,i)=>Number.isSafeInteger(f)&&f>0&&(!i||s.faces[i-1]<f))&&(s.faces.length?s.faces.includes(s.face):s.face===0)),'role program samples');
+ check([metadata.maxSlabs,metadata.maxRuns,metadata.maxDepth].every(x=>Number.isSafeInteger(x)&&x>=0),'role program maxima');
+ const count=roleProgramCount(lengths),offset=Math.ceil((4+n)/4)*4;
+ check(count<LIMIT*4&&bytes.length===offset+count*4,'role program byte extent');
+ const little=new Uint8Array(new Uint32Array([1]).buffer)[0]===1,payload=bytes.subarray(offset);
+ let values;
+ if(little){const aligned=payload.byteOffset%4?Uint8Array.from(payload):payload;values=new Float32Array(aligned.buffer,aligned.byteOffset,count);}
+ else{values=new Float32Array(count);for(let j=0;j<count;j++)values[j]=v.getFloat32(offset+j*4,true);}
+ const [nn,nc,ns,nr]=lengths,isIndex=(x,end)=>Number.isInteger(x)&&x>=0&&x<end;
+ for(let j=0;j<nn;j++){const i=j*4,kind=values[i],x=values[i+1],count=values[i+2];
+  if(kind===0)check(isIndex(x,samples.length),'role uniform sample');
+  else if(kind===1){check(isIndex(x,nc)&&x%4===0&&x+4<=nc,'role child offset');for(let k=0;k<4;k++){const child=values[nn*4+x+k];check(isIndex(child,nn)&&child>j,'role child pointer');}}
+  else{check(kind===2&&isIndex(x,ns)&&Number.isInteger(count)&&count>0&&x+count<=ns,'role slab pointer');}
+ }
+ let start=nn*4+nc;
+ for(let j=0;j<ns;j++){const i=start+j*4,lo=values[i],hi=values[i+1],x=values[i+2],n=values[i+3];check(Number.isFinite(lo)&&Number.isFinite(hi)&&lo<=hi&&isIndex(x,nr)&&Number.isInteger(n)&&n>0&&x+n<=nr,'role slab interval');}
+ start+=ns*4;
+ for(let j=0;j<nr;j++){const i=start+j*4;check(Number.isFinite(values[i])&&Number.isFinite(values[i+1])&&isIndex(values[i+2],samples.length),'role run interval');}
+ return {metadata,values};
+}
+// Directly relocate the verified typed programs to the same GPU table as
+// mergeVectorWorldPacks(), with no per-row JSON reconstruction.
+export function mergeVectorRolePrograms(entries,{physicalNames={}}={}){
+ let rowCount=ROOT_COUNT;
+ for(const entry of entries)for(const role of ROLES){const p=entry.roles[role];if(p){const [n,ch,s,r]=p.metadata.lengths;rowCount+=n+ch/4+s+r;}}
+ check(rowCount<LIMIT,'GPU pointer precision limit');
+ const rows=new Float32Array(rowCount*4);rows.fill(-1,0,ROOT_COUNT*4);
+ const territory=[EMPTY],physical=[EMPTY_PHYSICAL],td=new Map([[JSON.stringify(EMPTY),0]]),pd=new Map([[JSON.stringify(EMPTY_PHYSICAL),0]]);
+ function slot(sample,role){
+  const isTerritory=role==='territory',list=isTerritory?territory:physical,dict=isTerritory?td:pd;
+  const value=isTerritory?sample:{land:role==='land'&&sample.faces.length>0,waters:role==='land'?[]:[...new Set(sample.faces.map(f=>{const id=physicalNames[role]?.[f]?.id;check(typeof id==='string','unknown physical face');return id;}))]};
+  const key=JSON.stringify(value);let id=dict.get(key);if(id===undefined){id=list.length;check(id<LIMIT,'sample precision limit');list.push(value);dict.set(key,id);}return id;
+ }
+ let next=ROOT_COUNT;
+ for(const {address,roles} of entries){
+  const {depth,x,y}=address;check(depth===VECTOR_ROOT_DEPTH&&Number.isInteger(x)&&Number.isInteger(y)&&x>=0&&x<VECTOR_ROOT_COLS&&y>=0&&y<VECTOR_ROOT_ROWS,'invalid root address');
+  const root=y*VECTOR_ROOT_COLS+x;check(rows[root*4]===-1&&roles.territory,'duplicate or incomplete root');
+  for(let k=0;k<ROLES.length;k++){
+   const role=ROLES[k],p=roles[role];if(!p)continue;
+   const [nn,nc,ns,nr]=p.metadata.lengths,ar=p.values,n=next,ch=n+nn,s=ch+nc/4,r=s+ns;
+   const ids=p.metadata.samples.map(v=>slot(v,role));rows[root*4+k]=n;
+   for(let j=0;j<nn;j++){const a=j*4,b=(n+j)*4,kind=ar[a],v=ar[a+1];rows[b]=kind;if(kind===0){check(Number.isInteger(ids[v]),'unknown sample');rows[b+1]=ids[v];}else if(kind===1)rows[b+1]=ch+v/4;else{check(kind===2,'unknown node type');rows[b+1]=s+v;rows[b+2]=ar[a+2];}}
+   let offset=nn*4;
+   for(let j=0;j<nc;j++)rows[ch*4+j]=n+ar[offset+j];offset+=nc;
+   for(let j=0;j<ns;j++){const a=offset+j*4,b=(s+j)*4;rows[b]=ar[a];rows[b+1]=ar[a+1];rows[b+2]=r+ar[a+2];rows[b+3]=ar[a+3];}offset+=ns*4;
+   for(let j=0;j<nr;j++){const a=offset+j*4,b=(r+j)*4;rows[b]=ar[a];rows[b+1]=ar[a+1];check(Number.isInteger(ids[ar[a+2]]),'unknown run sample');rows[b+2]=ids[ar[a+2]];}
+   next=r+nr;
+  }
+ }
+ check(next===rowCount,'row accounting mismatch');
+ return {rows,territory,physical,rootCount:ROOT_COUNT,rootCols:VECTOR_ROOT_COLS,rootRows:VECTOR_ROOT_ROWS};
+}
+
 export function queryVectorWorld(world,lon,lat){
  if(!Number.isFinite(lon)||!Number.isFinite(lat)||lon< -180||lon>=180||lat< -90||lat>=90)return null;
  const xf=(lon+180)/4,yf=(lat+90)/4,x=Math.floor(xf),y=Math.floor(yf);
- const row=i=>world.rows.subarray(i*4,i*4+4),root=row(y*VECTOR_ROOT_COLS+x);
+ const paged=world.pagedRows,row=paged?paged.rowAt:i=>world.rows.subarray(i*4,i*4+4),root=paged?paged.roots.subarray((y*VECTOR_ROOT_COLS+x)*4,(y*VECTOR_ROOT_COLS+x+1)*4):row(y*VECTOR_ROOT_COLS+x);
  if(root[0]<0)return null;
  function query(index,u,v){
   if(index<0)return 0;

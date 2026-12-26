@@ -91,7 +91,8 @@ export async function composeViewer({ meta,startupAssets=null }) {
   const report = (error, message = '작업을 완료하지 못했습니다.', code = 'PL-MAP-OPERATION') => notifications.reportOperationError(error, message, code);
   let optionalCameraStorageFailed=false,lastCameraKey=null;
   const stopOptionalCameraStorage=(error,code)=>{if(!optionalCameraStorageFailed)console.warn('['+code+']',error);optionalCameraStorageFailed=true;};
-  const readSavedCamera = () => {mark('SAVED-VIEW · 저장된 지도 위치');return optionalCameraStorageFailed?Promise.resolve(null):viewStorage.readCamera().catch(error=>{
+  const readSavedCamera = () => {mark('SAVED-VIEW · 저장된 지도 위치');return optionalCameraStorageFailed?Promise.resolve(null):viewStorage.readCamera().then(camera=>
+    camera&&preferencePresentation.current.appearance.northUp?{...camera,bearing:0,roll:0}:camera).catch(error=>{
     stopOptionalCameraStorage(error,'PL-WORKSPACE-READ-001');return null;
   });};
   const documentSession = createDocumentSession({initialProject:createInitialDocument({appVersion:meta.appVersion})});

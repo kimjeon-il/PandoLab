@@ -5,7 +5,7 @@ import {encodeTerritorialSource,decodeTerritorialSource} from '../../../tools/da
 import {prepareLibraryData,withLibraryWrite} from '../../../tools/data/library-runtime.mjs';
 import {storeLibraryData} from '../../../tools/data/library-store.mjs';
 import {decodeArchiveEntry,libraryCheckout} from '../../../tools/data/library-context.mjs';
-const SOURCE=base+'countries/state-AAA.json',GENERATED=base.replace('/source/','/generated/v2/')+'index.json';
+const SOURCE=base+'countries/state-AAA.json',GENERATED='assets/data/territories/'+'index.json';
 import {put,git,rejected,initFixtureRepository} from './helpers/isolated-library-store.mjs';
 function isolated(t,{omitPinned=false,mutateAfterPin,rawFileOnly=false}={}){
  for(const k of ['PANDOLAB_LIBRARY_DATA_ROOT','GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE'])assert(!process.env[k],'unset '+k+' for isolated store');

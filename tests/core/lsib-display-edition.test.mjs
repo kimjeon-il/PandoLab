@@ -614,7 +614,7 @@ test('joint review moves dated water, its shared dry mask and the territorial ed
   const change = {id:binding.id,from:binding.validFrom,to:null,previous:old,geometry:put('lake',gzipSync(encodePolygonBlock(shape))),
     provenance:{method:'shoreline'},land:{previous:old,patch}};
   const run = () => buildJointDisplayEdition({baseline:'sample',countries:[next],readEvidence:k=>evidence.get(k),
-    readBaseline:k=>k===path?source:k==='base'?originalBytes:initial.get(k.slice('assets/data/builtin-world/generated/v1/'.length)),
+    readBaseline:k=>k===path?source:k==='base'?originalBytes:initial.get(k.slice('assets/data/territories/'.length)),
     receipt:put('edition',{baseline:'sample',indexSha256:sha(initial.get('index.json')),master:proof,visual:proof,
       records:[{id:'display',owner,ordinal:0,from:original.validFrom,to:null,geometrySha256,wkbSha256:proof.sha256}],
       topology:put('topology',{sha256:proof.sha256,overlap:[],records:[['display',owner,0,0,proof.sha256,true]]}),
@@ -622,7 +622,7 @@ test('joint review moves dated water, its shared dry mask and the territorial ed
       regions:put('regions',{regionalUnionChecks:[{valid:true,holes:[]}]}),
       water:put('water',{objectId:'lake',manifestSha256:sha(source),bindings:[change]})})});
   const {files} = run(), published = JSON.parse(files.get(path)), [lake,other] = published.waterObjects.geometries;
-  assert.ok(files.has('assets/data/builtin-world/generated/v1/index.json'));
+  assert.ok(files.has('assets/data/territories/index.json'));
   assert.equal(lake.geometryRef.version,2);
   assert.deepEqual(published.waterObjects.timelineRecords.geometryBindings[0].geometryRef,lake.geometryRef);
   assert.equal(sha(files.get(lake.asset.url)),change.geometry.sha256);

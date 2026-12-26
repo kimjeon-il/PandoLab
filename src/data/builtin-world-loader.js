@@ -1,5 +1,5 @@
 import { trackPending } from '../runtime/async-request.js';
-import {outlineCoordinates} from '../geometry/face-outline.js';
+import {inspectionSource} from './inspection-source.js';
 import { createStoredAssetLoader } from './stored-asset-loader.js';
 import { createBuiltinProjectSetup } from '../document/project-setup.js';
 import { normalizeTemporalInterval } from '../document/temporal.js';
@@ -70,18 +70,20 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
   async function readGeometry(asset) {
     if(!asset.topology)throw Error('Unified topology required');
     if(!historyBounds?.url)throw Error('Missing signed territorial outlines');
-    outlines??=assets.loadAsset({...historyBounds,url:new URL(historyBounds.url,assetRoot).href},
-      'history-inspection','geometry-bounds','역사 형상 범위',parse).then(({value})=>{
+    const inspection=inspectionSource(historyBounds,assets,assetRoot);
+    outlines??=inspection.index().then(value=>{
       const refs=new Map();
-      for(const [key,revision] of Object.entries(value.bindings)){
-        const [,id]=JSON.parse(key);
-        refs.set(id,value.outlines[revision]);
+      for(const [key,revision]of Object.entries(value.bindings)){
+        const [,id,version]=JSON.parse(key);
+        const slot=JSON.stringify([id,version]);
+        if(refs.has(slot)&&refs.get(slot)!==revision)throw Error('Conflicting topology binding '+id);
+        refs.set(slot,revision);
       }
-      return {refs,arcs:value.arcs};
+      return refs;
     }).catch(error=>{outlines=null;throw error;});
-    const {refs,arcs}=await outlines;
-    if(!refs.has(asset.id))throw Error('Missing topology binding '+asset.id);
-    const coordinates=outlineCoordinates(refs.get(asset.id),arcs);
+    const refs=await outlines,slot=JSON.stringify([asset.id,asset.version]);
+    if(!refs.has(slot))throw Error('Missing topology binding '+asset.id);
+    const coordinates=await inspection.coordinates(refs.get(slot));
     return decodeGeometryContent(new TextEncoder().encode(JSON.stringify({type:asset.type,coordinates})),asset);
   }
   async function decodeGeometryContent(buffer, asset) {

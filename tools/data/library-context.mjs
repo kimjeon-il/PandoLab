@@ -214,46 +214,6 @@ export function prefetchArchiveEntries({checkout,revision,entries,additionalByte
   return {fetched:missing.length};
 }
 
-// Review workers share the data checkout. Serializing only their expensive
-// preparation avoids rebuilding the same stale tree in several servers while
-// keeping the ordinary library publication lock limited to the final commit.
-export async function withReviewPreparationLock(root, operation, {batch=false}={}) {
-  const checkout = librarySharedCheckout(root);
-  const common = sharedGitDirectory(checkout);
-  const path = resolve(common, 'pando-review-preparation.lock');
-  const intent = resolve(common, 'pando-review-batch.lock');
-  const busy = error => Error('Library preparation is already running for a reviewed edition; retry after it finishes.', {cause:error});
-  const acquire = target => {
-    discardDeadLibraryLock(target);
-    const handle = openSync(target, 'wx');
-    try { writeFileSync(handle, JSON.stringify({pid:process.pid,checkout})); }
-    catch(error){closeSync(handle);unlinkSync(target);throw error;}
-    return handle;
-  };
-  let handle, batchHandle;
-  try {
-    discardDeadLibraryLock(intent);
-    if (batch) batchHandle=acquire(intent);
-    else if (existsSync(intent)) throw busy();
-    const deadline=Date.now()+180000;
-    for(;;){
-      try { handle=acquire(path); break; }
-      catch(error){
-        if(error.code!=='EEXIST')throw error;
-        if(!batch||Date.now()>=deadline)throw busy(error);
-        await new Promise(resolve=>setTimeout(resolve,500));
-      }
-    }
-    return await operation();
-  } catch(error){
-    if(error.code==='EEXIST')throw busy(error);
-    throw error;
-  } finally {
-    if(handle!==undefined){closeSync(handle);unlinkSync(path);}
-    if(batchHandle!==undefined){closeSync(batchHandle);unlinkSync(intent);}
-  }
-}
-
 export function withLibraryLock(root, operation, { maintenance = false, organizing = false, compact = false } = {}) {
   const lockPath = resolve(root, '.library-data/prepare.lock');
   mkdirSync(dirname(lockPath), { recursive: true });

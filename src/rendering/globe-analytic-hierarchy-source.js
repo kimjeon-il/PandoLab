@@ -139,10 +139,12 @@ function initializeArcBounds(source,wanted,storeWanted=wanted){
  * Native face histories use legacy runtime IDs; do not map them to a
  * country lineage or a different regime. The compiler validates actual
  * winding and terminal ownership independently of this bbox scope. */
-export function buildAnalyticHierarchy(index,source,{dateBound=analyticHierarchyDateBound,projectedDay=null}={}){
+export function buildAnalyticHierarchy(index,source,options){
+ return prepareAnalyticHierarchy(index,options).resolve(source);
+}
+export function prepareAnalyticHierarchy(index,{dateBound=analyticHierarchyDateBound,projectedDay=null}={}){
   if(projectedDay!==null)exactDay(projectedDay);
   const read=validateBuiltinReadIndex(index),known=new Map(read.identities.map(r=>[r.id,r]));
-  if(!Array.isArray(source?.segments)||!(source.ownerHistories instanceof Map))throw Error('Verified band source required');
   const lifetimes=groupRecords(read.records.lifetimes,dateBound,known,'lifetime');
   const geometries=groupRecords(read.records.geometryBindings,dateBound,known,'geometry binding');
   const parents=groupRecords(read.records.parentRelations,dateBound,known,'parent relation');
@@ -184,6 +186,16 @@ export function buildAnalyticHierarchy(index,source,{dateBound=analyticHierarchy
     }
     if(allowed.length)allRelations.set(id,disjoint(allowed,'bound hierarchy '+id));
   }
+  function dependencies(ids){
+    return ids.map(id=>{
+      if(!known.has(id))throw Error('Unknown source owner ID');
+      const rows=allRelations.get(id)??[];
+      return [id,rows.filter(r=>!projectedDay||r.from<=projectedDay&&projectedDay<=r.to).map(r=>[r.id,r.parentId,r.coverageMode])];
+    });
+  }
+  return {resolve,dependencies};
+  function resolve(source){
+  if(!Array.isArray(source?.segments)||!(source.ownerHistories instanceof Map))throw Error('Verified band source required');
   const candidates=new Map(),wanted=new Set();
   for(const [face,rows]of source.ownerHistories){
     if(!Number.isSafeInteger(face)||face<=0||!Array.isArray(rows))throw Error('Invalid hierarchy source owner history');
@@ -214,4 +226,5 @@ export function buildAnalyticHierarchy(index,source,{dateBound=analyticHierarchy
   const relations=[...allRelations.values()].flat().filter(r=>usedRelations.has(r.id)).sort((a,b)=>a.objectRef.id.localeCompare(b.objectRef.id)||a.from.localeCompare(b.from)||a.parentId.localeCompare(b.parentId));
   scopes.sort((a,b)=>a.face-b.face||a.from.localeCompare(b.from)||a.parentId.localeCompare(b.parentId));
   return {relations,scopes,owners:source.ownerHistories,...(projectedDay===null?{}:{projectedDay})};
+  }
 }

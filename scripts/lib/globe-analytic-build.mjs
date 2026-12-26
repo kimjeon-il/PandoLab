@@ -1,7 +1,9 @@
 import {createHash} from 'node:crypto';
 import {gzipSync,gunzipSync} from 'node:zlib';
-import {readAnalyticNativeSource,analyticWorldRoot} from './globe-analytic-source.mjs';
-import {streamAnalyticBandArchive} from './globe-analytic-band-archive.mjs';
+import {buildInspection} from './globe-analytic-inspection.mjs';
+import {prepareTopology,indexedBands} from './globe-analytic-topology.mjs';
+import {createAnalyticInputReader,analyticWorldRoot} from './globe-analytic-source.mjs';
+import {validateBands} from './globe-analytic-band-archive.mjs';
 import {validatedArchiveClosure} from '../../src/rendering/globe-analytic-band-reader.js';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const manifestHash=m=>hash(JSON.stringify(m));
@@ -18,7 +20,8 @@ function verifiedChunk(bytes,spec){
  const raw=gunzipSync(bytes,{maxOutputLength:spec.decodedBytes});
  if(raw.length!==spec.decodedBytes||hash(raw)!==spec.contentSha256)throw Error('Invalid analytic cached decoded chunk');
 }
-export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticBandGrid,sourceFactory=readAnalyticNativeSource,prebuilt=null,preferredDay=null}){
+export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticBandGrid,prebuilt=null,preferredDay=null,progress,topology}){
+ validateBands(bounds);
  const nativeBytes=readPinnedData(analyticWorldRoot+'manifest.json'),sourceDigest=hash(nativeBytes);
  const identity=[analyticBuildMode,sourceDigest,bounds,...(preferredDay!==null?['preferred-archive-v1']:[])];
  const cached=reuse?.get('analytic-band-manifest',identity);
@@ -29,16 +32,19 @@ export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticB
   if(candidate?.sourceDigest!==sourceDigest||manifestHash(candidate)!==prebuilt.manifestSha256||
      JSON.stringify(candidate.bands.map(b=>b.bounds))!==JSON.stringify(bounds)||!validatedArchiveClosure(candidate,sourceDigest))throw Error('Prebuilt analytic source archive differs from exact native pin');
   if(compatible(candidate)){
+   // An imported stream need not share the local partitioning. Never
+   // publish the previous native block table under a different edition.
+   if(topology&&topology.prior?.sourceDigest!==sourceDigest)delete topology.base.blocks;
    const chunks=new Map(candidate.bands.flatMap(b=>b.chunks).map(spec=>[spec.sha256,spec]));
-   for(const [key,spec]of chunks){const bytes=prebuilt.getChunk(key);verifiedChunk(bytes,spec);emit(analyticChunkBase+key+'.gz',bytes);reuse?.put('analytic-band-chunk',key,bytes);}
+   for(const [key,spec]of chunks){const bytes=prebuilt.getChunk(key);verifiedChunk(bytes,spec);emit(analyticChunkBase+key+'.gz',bytes);reuse?.put('analytic-band-chunk',spec.contentSha256,{bytes,sha256:key});}
    reuse?.put('analytic-band-manifest',identity,candidate);manifest=candidate;cachedChunks=chunks.size;
   }
  }
- if(!manifest&&cached?.sourceDigest===sourceDigest&&cached.bands?.length===bounds.length&&compatible(cached)){
+ if(!manifest&&(!topology||topology.prior?.sourceDigest===sourceDigest)&&cached?.sourceDigest===sourceDigest&&cached.bands?.length===bounds.length&&compatible(cached)){
   const available=[];
   for(const [i,band] of cached.bands.entries()){
    if(JSON.stringify(band.bounds)!==JSON.stringify(bounds[i]))break;
-   const files=band.chunks.map(spec=>[spec,reuse.get('analytic-band-chunk',spec.sha256)]);
+   const files=band.chunks.map(spec=>[spec,reuse.get('analytic-band-chunk',spec.contentSha256)?.bytes]);
    if(files.some(([,b])=>b===undefined))break;
    for(const [spec,bytes] of files)verifiedChunk(bytes,spec);
    available.push(...files);
@@ -51,18 +57,21 @@ export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticB
   }
  }
  if(!manifest){
-  const source=sourceFactory(readPinnedData);
-  if(source.sourceDigest!==sourceDigest)throw Error('Analytic source pin changed');
-  const archived=streamAnalyticBandArchive(source,bounds,(key,bytes,spec)=>{
-   if(key!==spec.sha256)throw Error('Invalid analytic stream key');
-   const prior=reuse?.get('analytic-band-chunk',key);
-   if(prior!==undefined){verifiedChunk(prior,spec);bytes=prior;cachedChunks++;}
-   else reuse?.put('analytic-band-chunk',key,bytes);
-   emit(analyticChunkBase+key+'.gz',bytes);
-  },{preferredDay});
-  manifest=archived.manifest;
-  if(archived.manifestSha256!==manifestHash(manifest)||manifest.sourceDigest!==sourceDigest)
-    throw Error('Analytic archive manifest identity mismatch');
+  const reader=readPinnedData.part?readPinnedData:createAnalyticInputReader(readPinnedData,null,reuse,progress);
+  const index=topology??prepareTopology(reader,reuse,bounds,preferredDay,progress);
+  if(index.sourceDigest!==sourceDigest)throw Error('Analytic source pin changed');
+  manifest=indexedBands(index,bounds,preferredDay,spec=>{
+   const saved=reuse?.get('analytic-band-chunk',spec.contentSha256);
+   if(!saved)return;
+   verifiedChunk(saved.bytes,spec);
+   return saved.bytes;
+  },(spec,bytes,reused)=>{
+   if(reused)cachedChunks++;
+   else reuse?.put('analytic-band-chunk',spec.contentSha256,{bytes,sha256:spec.sha256});
+   emit(analyticChunkBase+spec.sha256+'.gz',bytes);
+  },progress);
+  if(!validatedArchiveClosure(manifest,sourceDigest))throw Error('Invalid indexed source closure');
+  if(!topology)index.commit();
   reuse?.put('analytic-band-manifest',identity,manifest);
  }
  if(!validatedArchiveClosure(manifest,sourceDigest))throw Error('Analytic native closure not certified');
@@ -152,50 +161,22 @@ export async function analyticLabelWorldMembership(territorial,read,months,{pari
 // Not a mesh: signed inspector outlines plus anchor metadata retain existing
 // geometry binding hashes and source policy. The actual renderer uses native
 // directed source arcs, never these projected inspection polygons.
-export async function buildAnalyticMetadata({territorial,outlineTerritorial=territorial,sharedOutlines=null,month,readPinnedData,emit,computeLabelAnchor,d3Source,reuse,progress=()=>{}}){
- const [{readGlobeOutlines,createOutlineLookup},{builtinNormalizedRead,builtinRuntimeOwnerMapper},{validateBuiltinReadIndex},{buildHistoryPreviewBounds},{resolveCountryLabelPositions},{globeHistoryMonths},{globeTerritoryKey},{outlineCoordinates},{runInNewContext}]=await Promise.all([
-  import('./globe-analytic-outlines.mjs'),import('../../src/data/builtin-country-identity.js'),import('../../src/data/builtin-country-files.js'),import('./history-preview-bounds.mjs'),import('./country-label-anchor.mjs'),import('./globe-history-months.mjs'),import('../../src/rendering/globe-mesh.js'),import('../../src/geometry/face-outline.js'),import('node:vm')]);
+export async function buildAnalyticMetadata({territorial,outlineTerritorial=territorial,sharedOutlines=null,topology,month,readPinnedData,emit,computeLabelAnchor,d3Source,reuse,progress=()=>{}}){
+ const [{builtinNormalizedRead,builtinRuntimeOwnerMapper},{validateBuiltinReadIndex},{resolveCountryLabelPositions},{globeHistoryMonths},{globeTerritoryKey},{runInNewContext}]=await Promise.all([
+  import('../../src/data/builtin-country-identity.js'),import('../../src/data/builtin-country-files.js'),import('./country-label-anchor.mjs'),import('./globe-history-months.mjs'),import('../../src/rendering/globe-mesh.js'),import('node:vm')]);
  const read=builtinNormalizedRead(territorial,validateBuiltinReadIndex(territorial));
  const allAssets=new Map(outlineTerritorial.geometryAssets.map(a=>[JSON.stringify([a.id,a.version]),a]));
- // Signed outline closure owns one temporary source topology. Once its compact
- // inspector tables are produced, no per-country geometry closure is retained.
- function signedBounds(){
+ let standalone=false;
+ if(!sharedOutlines){
+  if(!topology){
+   topology=prepareTopology(readPinnedData,reuse,analyticBandGrid,null,progress);
+   standalone=true;
+  }
   const outlineRead=builtinNormalizedRead(outlineTerritorial,validateBuiltinReadIndex(outlineTerritorial));
-  const data=readGlobeOutlines(readPinnedData,undefined,{mapOwner:builtinRuntimeOwnerMapper(outlineTerritorial)}),tiers=createOutlineLookup(data,outlineRead.records.geometryBindings);
-  return {bounds:buildHistoryPreviewBounds({...outlineTerritorial,readIndex:outlineRead},tiers),geometryBindings:outlineRead.records.geometryBindings};
+  sharedOutlines=buildInspection({topology,bindings:outlineRead.records.geometryBindings,allAssets,
+   mapOwner:builtinRuntimeOwnerMapper(outlineTerritorial),reuse,emit,progress});
  }
- progress("analytic signed outline construction");
- const outlineData=sharedOutlines??signedBounds(),bounds=outlineData.bounds;
- const geometries=new Map(),verified=new Set(),outlineBoxes=new Map();
- function geometryFor(revision,asset){
-  let g=geometries.get(revision);
-  if(!g){
-   const refs=bounds.outlines[revision];if(!refs)throw Error('Analytic signed outline missing '+revision);
-   g={type:'MultiPolygon',coordinates:outlineCoordinates(refs,bounds.arcs)};
-  }
-  const k=JSON.stringify([asset.id,asset.version]);
-  if(!verified.has(k)){
-   if(hash(JSON.stringify(g))!==allAssets.get(k)?.contentSha256)throw Error('Analytic outline geometry identity mismatch '+k);
-   verified.add(k);
-  }
-  if(!outlineBoxes.has(revision))outlineBoxes.set(revision,g.coordinates.map(([outer])=>{
-   let l=Infinity,r=-Infinity,b=Infinity,t=-Infinity;
-   for(const [x,y]of outer){l=Math.min(l,x);r=Math.max(r,x);b=Math.min(b,y);t=Math.max(t,y);}
-   return [l,b,r,t];
-  }));
-  geometries.delete(revision);geometries.set(revision,g);
-  while(geometries.size>16)geometries.delete(geometries.keys().next().value);
-  return g;
- }
- // Inspector resources must remain valid even for a sub-month version not
- // reached by a month-end label. Validate every admitted binding.
- progress("analytic outline binding identity verification");
- if(!sharedOutlines)for(const {objectRef,geometryRef} of outlineData.geometryBindings){
-  const revision=bounds.bindings[globeTerritoryKey(objectRef.id,geometryRef)];
-  if(!revision)throw Error('Analytic outline binding missing '+objectRef.id);
-  geometryFor(revision,geometryRef);
- }
- geometries.clear();
+ const {bounds,historyBounds,geometryFor,outlineBoxes}=sharedOutlines;
  const rows=[],slotByKey=new Map(),worldSlots=[],worldKeys=new Set();
  const months=[...new Set([month,...globeHistoryMonths(month,read.records)])];
  progress("analytic Core-normalized label membership");
@@ -216,35 +197,50 @@ export async function buildAnalyticMetadata({territorial,outlineTerritorial=terr
    return v+(i?-small:small);
   },0),0);
  }
- const areas=new Map(),areaByRevision=new Map(),localAnchors=new Map();
+ const areas=new Map(),localAnchors=new Map();
+ let computed=0;
  progress("analytic label anchors "+rows.length);
+ const containment={},previous=topology?.prior?.containment??{};
  const labels=resolveCountryLabelPositions(rows,worldSlots,feature=>{
-  const input=[feature.id,feature.boundaryGeometryRevision],key=JSON.stringify(input),revision=feature.boundaryGeometryRevision;
-  if(!areaByRevision.has(revision))areaByRevision.set(revision,totalArea(feature.geometry));
-  areas.set(feature,areaByRevision.get(revision));
-  if(localAnchors.has(key))return localAnchors.get(key);
-  const saved=reuse?.get('label-anchor',input);
-  if(saved!==undefined){localAnchors.set(key,saved);return saved;}
-  const label=computeLabelAnchor({geometry:feature.geometry})??null;reuse?.put('label-anchor',input,label);localAnchors.set(key,label);return label;
- },{mayContain:(feature,[x,y])=>{
+  // Verified above against the signed outline. IDs and versions can change
+  // without moving any coordinate. Neighbour containment is still dated.
+  const key=feature.asset.contentSha256;
+  let record=localAnchors.get(key)??reuse?.get('analytic-label-anchor',key);
+  if(!record){
+   const geometry=feature.geometry;
+   record={area:totalArea(geometry),label:computeLabelAnchor({geometry})??null};
+   reuse?.put('analytic-label-anchor',key,record);computed++;
+  }
+  localAnchors.set(key,record);areas.set(feature,record.area);
+  return record.label;
+ },{containsCandidate:(feature,point,test)=>{
+  const key=JSON.stringify([feature.asset.contentSha256,...point]);
+  return containment[key]??=previous[key]??test();
+ },mayContain:(feature,[x,y])=>{
   const boxes=outlineBoxes.get(feature.boundaryGeometryRevision);
   // This exactly matches the existing bounding-box rejection, and delegates
   // all surviving candidates to the original polygon containment routine.
   return !boxes||boxes.some(([l,b,r,t])=>y>=b&&y<=t&&(r-l>180||x>=l&&x<=r));
  }});
+ if(topology){
+  if(topology.base.containment===undefined||!topology.labelPass)topology.base.containment={};
+  topology.labelPass=true;
+  Object.assign(topology.base.containment,containment);
+ }
+ progress('analytic label anchors computed '+computed+' reused '+(rows.length-computed));
  const labelRows=rows.flatMap((row,i)=>{
   const l=labels[i];if(!l?.coordinate)return [];
   const {coordinate,groupAreaKm2,groupWidthKm,fitProfile}=l,area=areas.get(row);
   if(!(area>0))return [];
   return [{id:row.id,geometry:{id:row.asset.id,version:row.asset.version},coordinate,area,groupAreaKm2,groupWidthKm,fitProfile,fitKey:fitProfile?hash(JSON.stringify([fitProfile,coordinate,area,groupWidthKm,groupAreaKm2])):null}];
  });
- geometries.clear();
  function emitJson(kind,data){
   const raw=Buffer.from(JSON.stringify(data)),bytes=gzipSync(raw,{level:6}),sha256=hash(bytes),url='assets/data/analytic-source/'+kind+'-'+sha256+'.json.gz';
-  emit(url,bytes);return {url,sha256,encoding:'gzip',compressedBytes:bytes.length,decodedBytes:raw.length};
+  const spec={url,sha256,encoding:'gzip',compressedBytes:bytes.length,decodedBytes:raw.length};
+  emit(url,bytes);return spec;
  }
  progress("analytic outline/label receipts");
- const historyBounds=sharedOutlines?.historyBounds??emitJson('inspection',bounds);
  const countryLabels=emitJson('labels',{schemaVersion:1,labels:labelRows});
- return {historyBounds,countryLabels,sharedOutlines:{bounds,historyBounds}};
+ if(standalone)topology.commit();
+ return {historyBounds,countryLabels,sharedOutlines};
 }

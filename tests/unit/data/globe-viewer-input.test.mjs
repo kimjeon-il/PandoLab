@@ -14,7 +14,7 @@ function harness({reduced=false}={}){
     now:()=>time,reducedMotion:()=>reduced,setTimer:(fn,ms)=>{timers.set(++serial,{fn,at:time+ms});return serial;},clearTimer:id=>timers.delete(id)});
   input.attach({addEventListener:(type,fn)=>handlers.set(type,fn),getBoundingClientRect:()=>({left:0,top:0}),setPointerCapture(){}});
   const wheel=(deltaY,x=point[0],y=point[1])=>handlers.get('wheel')({deltaY,deltaMode:0,clientX:x,clientY:y,preventDefault(){}});
-  const pointer=(type,x,y)=>handlers.get(type)({type,button:0,pointerId:1,clientX:x,clientY:y});
+  const pointer=(type,x,y,id=1)=>handlers.get(type)({type,button:0,pointerId:id,clientX:x,clientY:y});
   function tick(ms){time+=ms;for(const [id,timer] of [...timers])if(timer.at<=time){timers.delete(id);timer.fn();}}
   function present(caughtUp=true){if(caughtUp)presented=camera;input.onFramePresented({caughtUp});}
   function frame(ms=1000/60){tick(ms);input.flushInput();present();}
@@ -298,4 +298,12 @@ test('pointer threshold and captured release preserve the full actual drag endpo
     near(h.camera.view.center[0],final.view.center[0]);near(h.camera.view.center[1],final.view.center[1]);
     assert.equal(h.input.isMoving(),false);
   }finally{h.dispose();}
+});
+
+test('queued pinch exposes the exact pending camera without consuming input or publishing a pose',()=>{
+ const h=harness();try{h.pointer('pointerdown',450,350,1);h.pointer('pointerdown',550,350,2);h.pointer('pointermove',400,350,1);h.pointer('pointermove',600,350,2);
+ const start=h.camera,stats=h.stats();const intent=h.input.peekPinchIntent();assert(intent.zoom>start.view.zoom);const predicted=intent.project();
+ assert.strictEqual(h.camera,start);assert.deepEqual(h.stats(),stats);assert(h.input.frameStats().pending);assert.deepEqual(h.input.peekPinchIntent().project().view,predicted.view);
+ assert(h.input.flushInput());assert.deepEqual(h.camera.view,predicted.view);assert.equal(h.stats().calculations,stats.calculations+1);assert.equal(h.input.peekPinchIntent(),null);
+ }finally{h.dispose();}
 });

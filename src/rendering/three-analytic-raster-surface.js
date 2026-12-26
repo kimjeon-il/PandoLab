@@ -22,12 +22,16 @@ export function createThreeAnalyticRasterSurface(THREE,{scene,renderOrder=-1}={}
      }`,
  });
  const mesh=new THREE.Mesh(geometry,material);mesh.renderOrder=renderOrder;mesh.frustumCulled=false;mesh.visible=false;scene.add(mesh);
- let texture=null,disposed=false;
+ let texture=null,disposed=false,uploadedContext;
  function present(frame,rgba){
    if(disposed)throw Error('Analytic raster surface disposed');
    if(frame?.status!=='ready')throw Error('Analytic raster frame not accepted');
    const {width,height}=frame;
    if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<=0||height<=0||!(rgba instanceof Uint8Array)||rgba.length!==width*height*4)throw Error('Analytic raster texture size mismatch');
+   // Published raster buffers are immutable. A label-only frame shares the same pixels.
+   if(texture&&texture.image.data===rgba&&texture.image.width===width&&texture.image.height===height&&uploadedContext===frame.contextRevision){
+     mesh.visible=true;return;
+   }
    if(!texture||texture.image.width!==width||texture.image.height!==height){
      const previous=texture;
      texture=new THREE.DataTexture(rgba,width,height,THREE.RGBAFormat,THREE.UnsignedByteType);
@@ -35,7 +39,7 @@ export function createThreeAnalyticRasterSurface(THREE,{scene,renderOrder=-1}={}
      material.uniforms.rasterTexture.value=texture;
      previous?.dispose();
    }else texture.image.data=rgba;
-   texture.needsUpdate=true;mesh.visible=true;
+   texture.needsUpdate=true;uploadedContext=frame.contextRevision;mesh.visible=true;
  }
  function dispose(){if(disposed)return;disposed=true;mesh.visible=false;scene.remove(mesh);texture?.dispose();material.dispose();geometry.dispose();texture=null;}
  return Object.freeze({mesh,present,hide:()=>{mesh.visible=false},dispose});

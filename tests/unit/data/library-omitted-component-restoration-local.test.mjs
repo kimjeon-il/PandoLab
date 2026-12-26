@@ -15,7 +15,7 @@ import {storeLibraryData} from '../../../tools/data/library-store.mjs';
 import {decodeArchiveEntry,libraryCheckout} from '../../../tools/data/library-context.mjs';
 import {fixture as createRestorationFixture,hash,json,gh,base,R,marker,wkb,blob,poly,multi,componentHash} from './helpers/restoration-fixture.mjs';
 const fixture=revision=>createRestorationFixture(revision,{storageFixture:true});
-const GENERATED=base.replace('/source/','/generated/v2/')+'index.json';
+const GENERATED='assets/data/territories/'+'index.json';
 const SOURCE=base+'countries/state-AAA.json';
 const SENTINEL='assets/data/restoration-local-sentinel.json';
 import {put,git,initFixtureRepository} from './helpers/isolated-library-store.mjs';

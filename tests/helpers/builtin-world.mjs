@@ -3,7 +3,7 @@ import {assembleBuiltinWorld,selectBuiltinCountries} from "../../src/data/builti
 import {temporalContains,temporalMonthEnd} from "../../src/document/temporal.js";
 import {readBuiltinCountry} from "../../tools/data/builtin-country-bytes.mjs";
 
-const root=new URL('../../assets/data/builtin-world/generated/v1/',import.meta.url);
+const root=new URL('../../assets/data/territories/',import.meta.url);
 let catalog;
 const cache=new Map();
 const scopedCountries=new Map();

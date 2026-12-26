@@ -239,6 +239,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     }));
   }
   const input = createGlobeViewerInput({
+    readNorthUp:()=>deps.preferences.userPreferences.appearance.northUp,
     getCamera:() => !firstCanonicalFrame&&!initialPreviewVisible?null:navigation.target??camera,
     getPresentedCamera:()=>validTransitionPreview()&&transitionPreview.month?transitionPreview.camera:canRetainPublishedWorld()&&lastFrame?.size.width===viewport?.width&&lastFrame?.size.height===viewport?.height&&lastFrame?.dpr===viewport?.dpr?(validTransitionPreview()?transitionPreview.camera:lastCamera):null,
     getViewport:() => viewport, setCamera:(next,options)=>setCamera(next,{...options,gesture:true}), invalidate,
@@ -824,7 +825,7 @@ export function createThreeViewerRenderer(deps, {meta, initialCamera, presentMap
     initialViewInteractive:initialViewInteractive(),
     memoryPressure:residency.isUnderPressure()});
   return Object.freeze({kind:'three', projection, get loaded() {return loaded;}, inputElement:() => canvas, subscribeInput:input.subscribeInput, isMoving:isNavigationMoving, attach, initialize,
-    cameraSnapshot:() => camera?.view??null, getRenderPixelRatio:() => viewport?.dpr??pixelRatio(host?.clientWidth??1,host?.clientHeight??1), verifyLayout, syncCameraFromState, fitWorld, fitMapBounds, fitGeometry,
+    cameraSnapshot:() => camera?.view??null, getRenderPixelRatio:() => viewport?.dpr??pixelRatio(host?.clientWidth??1,host?.clientHeight??1), verifyLayout, syncNorthUp:input.syncNorthUp, syncCameraFromState, fitWorld, fitMapBounds, fitGeometry,
     isAtWorldView:() => Boolean(viewport&&Math.abs(view.zoom-worldFit().zoom)<0.01&&Math.abs(view.center[0]-15)<0.1&&Math.abs(view.center[1]-12)<0.1),
     panBy:input.panBy,
     setTerritorialFeatures:geometry.setTerritorialFeatures, preparePhysicalContext:geometry.preparePhysicalContext,

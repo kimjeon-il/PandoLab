@@ -1,6 +1,7 @@
 import {atlasSupportsDay} from './analytic-display-atlas.js';
 // Exact sample renderer bridge: production shell supplies camera/input, source
 // metadata, labels and the same map presentation session. No triangle packets.
+import {resourceUpdate} from '../runtime/resource-dependency-policy.js';
 const fail=m=>{throw Error('Analytic viewer: '+m)};
 const abort=()=>new DOMException('Analytic frame superseded','AbortError');
 const rgba=v=>{if(!Array.isArray(v)||v.length!==4||v.some(n=>!Number.isInteger(n)||n<0||n>255))fail('invalid paint');return v;};
@@ -21,18 +22,58 @@ const immutableStyles=new WeakSet();
 function frozenStyle(s){
  if(immutableStyles.has(s))return s;
  const country=new Map([...map(s.country)].map(([k,v])=>[k,copy(v)])),water=new Map([...map(s.water)].map(([k,v])=>[k,copy(v)]));
- const result=Object.freeze({...s,country,water,backgroundRGBA:Object.freeze([...rgba(s.backgroundRGBA)]),oceanRGBA:Object.freeze([...rgba(s.oceanRGBA)]),landRGBA:Object.freeze([...rgba(s.landRGBA)]),borderRGBA:Object.freeze([...rgba(s.borderRGBA??s.landRGBA)])});immutableStyles.add(result);return result;
+ const result=Object.freeze({...s,country,water,...s.borderOwnerRoles instanceof Map?{borderOwnerRoles:new Map(s.borderOwnerRoles)}:{},backgroundRGBA:Object.freeze([...rgba(s.backgroundRGBA)]),oceanRGBA:Object.freeze([...rgba(s.oceanRGBA)]),landRGBA:Object.freeze([...rgba(s.landRGBA)]),borderRGBA:Object.freeze([...rgba(s.borderRGBA??s.landRGBA)])});immutableStyles.add(result);return result;
 }
+// Role maps contain primitive identity/code pairs. Stroke rows contain
+// explicit paint/shape fields, including the source-stroke dash array; do
+// not treat an outline-width-only comparison as full visual equivalence.
+function samePaintRoleMap(a,b){if(!(b instanceof Map)||a.size!==b.size)return false;for(const [k,v]of a)if((v!==null&&typeof v==='object')||!b.has(k)||!Object.is(v,b.get(k)))return false;return true;}
+function samePaintRoleStyles(a,b){
+ if(!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length)return false;
+ for(let i=0;i<a.length;i++){
+  if(Object.hasOwn(a,i)!==Object.hasOwn(b,i))return false;
+  if(!Object.hasOwn(a,i))continue;
+  const x=a[i],y=b[i];if(x==null||y==null){if(x!==y)return false;continue;}
+  const keys=Object.keys(x);if(keys.length!==Object.keys(y).length)return false;
+  for(const k of keys){
+   if(!Object.hasOwn(y,k))return false;
+   if(k==='dash'&&Array.isArray(x[k])&&Array.isArray(y[k])){if(!sameArray(x[k],y[k]))return false;}
+   else if((x[k]!==null&&typeof x[k]==='object')||(y[k]!==null&&typeof y[k]==='object')||!Object.is(x[k],y[k]))return false;
+  }
+ }
+ return true;
+}
+function copyPaintRoleStyles(rows){
+ return Array.isArray(rows)?Object.freeze(rows.map(row=>row==null?row:Object.freeze({...row,...Array.isArray(row.dash)?{dash:Object.freeze([...row.dash])}:{}}))):rows;
+}
+// Map palette has a small explicit value contract. Compare every known
+// field, including label colors, the full stroke shape, and border RGB.
+// Unknown nested objects fail closed rather than becoming cache aliases.
+function samePaletteRecord(a,b,compare){if(!a||!b||typeof a!=='object'||typeof b!=='object')return false;const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&compare(a[k],b[k],k));}
+const samePaletteScalar=(a,b)=>(a===null||typeof a!=='object')&&(b===null||typeof b!=='object')&&Object.is(a,b);
+function samePaintPalette(a,b){return samePaletteRecord(a,b,(x,y,k)=>{
+ if(k==='labels')return samePaletteRecord(x,y,samePaletteScalar);
+ if(k==='strokes')return samePaletteRecord(x,y,(row,other)=>samePaintRoleStyles([row],[other]));
+ if(k==='borderGpu')return sameArray(x,y);
+ return samePaletteScalar(x,y);
+});}
+function copyPaintPalette(p){return Object.freeze({...p,
+ ...Array.isArray(p.borderGpu)?{borderGpu:Object.freeze([...p.borderGpu])}:{},
+ ...p.labels&&typeof p.labels==='object'?{labels:Object.freeze({...p.labels})}:{},
+ ...p.strokes&&typeof p.strokes==='object'?{strokes:Object.freeze(Object.fromEntries(Object.entries(p.strokes).map(([key,row])=>[key,copyPaintRoleStyles([row])[0]])))}:{}
+});}
 // The real globe paint state remains authoritative. THREE.Color's exact
 // color parser and linear/sRGB conversion reproduce old fill/highlights.
 export function createAnalyticPaintPort(THREE,{refs,readPalette}){
- const country=new Map();let palette=readPalette(),borderRoles=new Map(),roleStyles={},waterRoles=new Map(),hydroRoles=new Map(),layers={lakes:true,borders:true},revision=0,snapshotCache=null;
+ const country=new Map();let palette=copyPaintPalette(readPalette()),borderRoles=new Map(),roleStyles={},waterRoles=new Map(),hydroRoles=new Map(),layers={lakes:true,borders:true},revision=0,snapshotCache=null;
  const convert=(color,highlight,tint)=>{const c=new THREE.Color(color??palette.defaultLand);if(tint&&color)c.convertLinearToSRGB().lerp(new THREE.Color(palette.defaultLand).convertLinearToSRGB(),.25).convertSRGBToLinear();if(highlight?.alpha>0)c.lerp(new THREE.Color(highlight.color),highlight.alpha);c.convertLinearToSRGB();return [clamp(c.r*255),clamp(c.g*255),clamp(c.b*255),255]};
  const css=color=>convert(color,null,false);
  return Object.freeze({
   setCountryPaint(rows){for(const [slot,p]of rows){const id=refs[slot]?.id;if(id===undefined)fail('unknown country paint slot');country.set(id,copy({visible:p.visible===true,rgba:convert(p.color,p.highlight,true),stripeRGBA:p.stripeColor?convert(p.stripeColor,p.highlight,false):null,ownerId:p.ownerId}));}revision++;},
-  setPalette(p){palette=p;revision++},setBorderRoles(r,s){borderRoles=new Map(r);roleStyles=s;revision++},
-  setHydroPaint(h,w,s){hydroRoles=new Map(h);waterRoles=new Map(w);roleStyles=s;revision++},setLayerVisibility(k,v){layers={...layers,[k]:Boolean(v)};revision++},
+  setPalette(p){if(samePaintPalette(palette,p))return false;palette=copyPaintPalette(p);revision++;return true;},
+  setBorderRoles(r,s){const sameRoles=samePaintRoleMap(borderRoles,r),sameStyles=samePaintRoleStyles(roleStyles,s);if(sameRoles&&sameStyles)return;if(!sameRoles)borderRoles=new Map(r);if(!sameStyles)roleStyles=copyPaintRoleStyles(s);revision++;},
+  setHydroPaint(h,w,s){const sameHydro=samePaintRoleMap(hydroRoles,h),sameWater=samePaintRoleMap(waterRoles,w),sameStyles=samePaintRoleStyles(roleStyles,s);if(sameHydro&&sameWater&&sameStyles)return;if(!sameHydro)hydroRoles=new Map(h);if(!sameWater)waterRoles=new Map(w);if(!sameStyles)roleStyles=copyPaintRoleStyles(s);revision++;},
+  setLayerVisibility(k,v){const visible=Boolean(v);if(layers[k]===visible)return;layers={...layers,[k]:visible};revision++;},
   snapshot({waterPaint=new Map(),borderRGBA=css(palette.border??palette.defaultLand),stableWaterPaint=false}={}){if(stableWaterPaint&&snapshotCache?.revision===revision&&snapshotCache.waterPaint===waterPaint&&sameArray(snapshotCache.borderRGBA,borderRGBA))return snapshotCache.value;const value=frozenStyle({revision,country,water:waterPaint,backgroundRGBA:css(palette.background),oceanRGBA:css(palette.ocean),landRGBA:css(palette.defaultLand),borderRGBA,borders:layers.borders,lakes:layers.lakes,borderRoles:new Map(borderRoles),waterRoles:new Map(waterRoles),hydroRoles:new Map(hydroRoles),roleStyles,strokeStyles:Object.fromEntries(Object.entries(palette.strokes??{}).map(([key,value])=>[key,{...value,rgba:css(value.color??palette.border)}])),strokeRoleStyles:roleStyles.map?.(value=>value?{...value,rgba:css(value.color??palette.border)}:null)??[],borderOwnerRoles:new Map([...borderRoles].map(([slot,code])=>[refs[slot]?.id,code]))});if(stableWaterPaint)snapshotCache={revision,waterPaint,borderRGBA,value};return value;},
   reset(){country.clear();borderRoles.clear();waterRoles.clear();hydroRoles.clear();revision++},
  });
@@ -53,7 +94,7 @@ export function composeAtlasPalette(atlas,histories,style){
  return out;
 }
 export function composeAtlasOwnerMeta(atlas,histories,style){const ids=new Map([...style.country.keys()].map((id,i)=>[id,i+1])),t=atlas.territory.length,meta=new Uint8Array(t*4),roles=new Uint8Array(t*4);for(let i=0;i<t;i++){const sample=atlas.territory[i],own=ownerRows(sample,histories,style),id=own.owner;if(!id)continue;const chain=sample.faces.map(f=>(histories.get(f)??[]).filter(x=>style.country.get(x)?.visible)).find(x=>x.at(-1)===id)??[id],owner=ids.get(id),root=ids.get(chain[0]);if(owner>65535||root>65535)fail('atlas owner encoding overflow');meta.set([owner&255,owner>>8,root&255,root>>8],i*4);roles[i*4]=style.borderOwnerRoles?.get(id)??0;roles[i*4+1]=style.borderOwnerRoles?.get(chain[0])??0;}return{meta,roles};}
-function validateGpuAtlas(g,physical,c){const a=g?.atlas;if(!a||!atlasSupportsDay(a,c.day)||a.sourceDigest!==c.sourceDigest||(g.vector?!(a.rows instanceof Float32Array)||typeof a.covers!=='function'||!a.covers(c):!(a.ti instanceof Uint16Array)||!(a.pi instanceof Uint16Array)||a.ti.length!==a.w*a.h||a.pi.length!==a.ti.length)||!(g.histories instanceof Map)||!Array.isArray(a.territory)||!Array.isArray(a.physical)||physical?.status!=='ready'||physical.day!==c.day||physical.sourceDigest!==c.sourceDigest||physical.poseKey!==frameKey(c)||typeof physical.pick!=='function')fail('GPU atlas frame identity mismatch');}
+function validateGpuAtlas(g,physical,c){const a=g?.atlas;if(!a||!atlasSupportsDay(a,c.day)||a.sourceDigest!==c.sourceDigest||(g.vector?(!(a.rows instanceof Float32Array)&&!(a.pagedRows?.roots instanceof Float32Array&&typeof a.pagedRows.rowAt==='function'))||typeof a.covers!=='function'||!a.covers(c):!(a.ti instanceof Uint16Array)||!(a.pi instanceof Uint16Array)||a.ti.length!==a.w*a.h||a.pi.length!==a.ti.length)||!(g.histories instanceof Map)||!Array.isArray(a.territory)||!Array.isArray(a.physical)||physical?.status!=='ready'||physical.day!==c.day||physical.sourceDigest!==c.sourceDigest||physical.poseKey!==frameKey(c)||typeof physical.pick!=='function')fail('GPU atlas frame identity mismatch');}
 export function composeAnalyticFrame(territory,physical,histories,c,stroke){validatePhysical(physical,c);const style=c.style,colors=territory.samples.map(s=>ownerRows(s,histories,style)),out=new Uint8Array(c.width*c.height*4);if(stroke!==null&&(!(stroke instanceof Uint8Array)||stroke.length!==out.length))fail('invalid aligned source strokes');
  for(let i=0;i<territory.slots.length;i++){const s=territory.samples[territory.slots[i]],p=physical.samples[physical.slots[i]],own=colors[territory.slots[i]],paint=style.country.get(own.owner);let color=s.kind==='outside'?style.backgroundRGBA:p.land?style.landRGBA:style.oceanRGBA;
   if(s.kind!=='outside'&&paint){color=rgba(paint.rgba);if(paint.stripeRGBA){const x=(i%c.width+.5)*c.viewportWidth/c.width,y=c.viewportHeight-(Math.floor(i/c.width)+.5)*c.viewportHeight/c.height,u=(x-y)*.70710678,d=Math.abs(((u%9)+9)%9-4.5),aa=.5/c.dpr;color=blend(rgba(paint.stripeRGBA),color,smooth(1.3-aa,1.3+aa,d));}}
@@ -61,6 +102,16 @@ export function composeAnalyticFrame(territory,physical,histories,c,stroke){vali
   if(s.kind!=='outside'&&stroke&&stroke[i*4+3])color=blend(color,stroke.subarray(i*4,i*4+4),stroke[i*4+3]/255);
   out.set(color,i*4);
  }return out;}
+// Fill colors and encoded ownership are separate GPU resources. They
+// share the same admitted source histories and visible owner selection,
+// but a color/water refresh cannot change owner IDs or border-role bytes.
+const samePaintRGBA=(a,b)=>a===b||sameArray(a,b);
+function samePaintRows(a,b,compare){if(a===b)return true;if(a.size!==b.size)return false;for(const [id,row]of a){if(!b.has(id)||!compare(row,b.get(id)))return false;}return true;}
+function sameCountryVisibility(a,b){return samePaintRows(a,b,(x,y)=>Object.is(x.visible,y.visible));}
+function sameCountryOrder(a,b){if(a===b)return true;if(a.size!==b.size)return false;const keys=b.keys();for(const id of a.keys())if(!Object.is(id,keys.next().value))return false;return true;}
+function sameOwnerRoles(a,b){return a===b||a instanceof Map&&b instanceof Map&&samePaintRoleMap(a,b);}
+function sameCountryColors(a,b){return samePaintRows(a,b,(x,y)=>samePaintRGBA(x.rgba,y.rgba)&&samePaintRGBA(x.stripeRGBA,y.stripeRGBA));}
+function sameWaterColors(a,b){return samePaintRows(a,b,(x,y)=>Object.is(x.visible,y.visible)&&Object.is(x.builtin,y.builtin)&&samePaintRGBA(x.rgba,y.rgba));}
 // openTerritory creates one admitted day/source RPC session. Keep the displayed
 // session alive while a different day's work is pending, so an accepted click
 // cannot be redirected to a newer worker epoch. At most 2 admitted sessions.
@@ -68,14 +119,27 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
  for(const f of [openTerritory,preparePhysical,prepareStrokes,prepareLabels,submit,preserve,refForId,readContext])if(typeof f!=='function')fail('required production port unavailable');
  let accepted=null,pending=null,ready=null,staged=null,desired=null,sequence=0,revision=0,disposed=false,held=false;const sessions=new Map();let baseGpu=null,detailGpu=null,detailJob=null,detailRequested=null,detailRevision=0,exactRequested=null,detailRetryTimer=null,detailFailures=0,detailFailurePose=null;
  const gpuPaintCache=new WeakMap();
- function gpuPaint(atlas,histories,style){const hit=gpuPaintCache.get(atlas),old=hit?.style;if(hit&&hit.histories===histories&&old===style)return hit.paint;const sameWater=old&&(old.water===style.water||old.water.size===style.water.size&&[...style.water].every(([id,w])=>{const prior=old.water.get(id);return prior&&prior.visible===w.visible&&prior.builtin===w.builtin&&sameArray(prior.rgba,w.rgba);}));if(hit&&hit.histories===histories&&old.revision===style.revision&&old.lakes===style.lakes&&sameWater&&sameArray(old.oceanRGBA,style.oceanRGBA)&&sameArray(old.landRGBA,style.landRGBA))return hit.paint;
-  const paint={palette:composeAtlasPalette(atlas,histories,style),ownerMeta:composeAtlasOwnerMeta(atlas,histories,style)};gpuPaintCache.set(atlas,{histories,style,paint});return paint;}
+ function gpuPaint(atlas,histories,style){
+  const hit=gpuPaintCache.get(atlas),old=hit?.style,sameHistory=hit?.histories===histories;
+  if(sameHistory&&old===style)return hit.paint;
+  const sameVisibility=sameHistory&&sameCountryVisibility(old.country,style.country);
+  const keepPalette=sameVisibility&&sameCountryColors(old.country,style.country)&&old.lakes===style.lakes&&sameWaterColors(old.water,style.water)&&samePaintRGBA(old.oceanRGBA,style.oceanRGBA)&&samePaintRGBA(old.landRGBA,style.landRGBA);
+  // The ordered global country keys define owner encodings even for hidden
+  // entries. Preserve that order and the exact border role values.
+  const keepOwners=sameVisibility&&sameCountryOrder(old.country,style.country)&&sameOwnerRoles(old.borderOwnerRoles,style.borderOwnerRoles);
+  const paint=keepPalette&&keepOwners?hit.paint:{palette:keepPalette?hit.paint.palette:composeAtlasPalette(atlas,histories,style),ownerMeta:keepOwners?hit.paint.ownerMeta:composeAtlasOwnerMeta(atlas,histories,style)};
+  gpuPaintCache.set(atlas,{histories,style,paint});return paint;
+ }
  function stopUnused(){for(const [k,s]of sessions)if(s!==accepted?.session&&s!==ready?.session&&s!==staged?.session&&s!==pending?.session){sessions.delete(k);s.dispose?.();}}
  function cancel(){sequence++;pending?.controller.abort();pending=null;ready=null;staged=null;stopUnused();}
  function sameSource(a,b){return a&&b&&a.sourceDigest===b.sourceDigest&&a.day===b.day&&a.generation===b.generation&&a.contextRevision===b.contextRevision;}
  function resetDetailRetry(){if(detailRetryTimer!==null)clearTimeout(detailRetryTimer);detailRetryTimer=null;detailFailures=0;detailFailurePose=null;}
  function retry(){resetDetailRetry();held=false;cancel();exactRequested=null;detailRequested=null;detailJob?.controller.abort();detailJob=null;invalidate('analytic-retry');}
- function renderFrame(frame){if(disposed)return{deferred:true};const context=readContext(frame);if(!context)return{deferred:true};validContext(context);const c={...context,style:frozenStyle(context.style)},poseKey=frameKey(c),key=JSON.stringify([poseKey,c.style.revision,c.labelRevision??0,c.physicalRevision??0,c.strokeRevision??0,!!c.moving,!!c.fastPaint]);desired=c;const done=()=>{presentation?.markTemporalFrame(frame);return {succeeded:true,deferred:false,presentationReady:true,frameId:frame.frameId,viewRevision:frame.viewRevision,projectionRevision:frame.projectionRevision}};
+ function renderFrame(frame){if(disposed)return{deferred:true};const context=readContext(frame);if(!context)return{deferred:true};validContext(context);const c={...context,style:frozenStyle(context.style)},poseKey=frameKey(c),key=JSON.stringify([poseKey,c.style.revision,c.labelRevision??0,c.physicalRevision??0,c.strokeRevision??0,!!c.moving,!!c.fastPaint]);desired={...c,key};const done=()=>{presentation?.markTemporalFrame(frame);return {succeeded:true,deferred:false,presentationReady:true,frameId:frame.frameId,viewRevision:frame.viewRevision,projectionRevision:frame.projectionRevision}};
+  // A fit, programmatic jump or layout change supersedes a regional
+  // plan for the old camera. Ordinary held input keeps its immutable
+  // source request coalesced; the epoch is not part of frame identity.
+  if(pending&&!pending.exact&&sameSource(pending.context,c)&&pending.context.navigationEpoch!==c.navigationEpoch&&pending.poseKey!==poseKey)cancel();
   if(staged?.key===key||ready?.key===key){staged=ready??staged;ready=null;staged.frame=frame;return done();}
   const matched=preferGpuAtlas&&baseGpu&&baseGpu.context.generation===c.generation&&baseGpu.context.contextRevision===c.contextRevision&&baseGpu.context.day===c.day&&baseGpu.context.sourceDigest===c.sourceDigest&&atlasSupportsDay(baseGpu.gpuAtlas.atlas,c.day);
   const covered=matched&&(!baseGpu.gpuAtlas.vector||baseGpu.gpuAtlas.atlas.covers(c));
@@ -103,7 +167,16 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
   return{deferred:true};
   function startFrame(exact){if(pending?.key===key&&pending.exact===exact)return;cancel();const token=++sequence,controller=new AbortController(),job={key,poseKey,context:c,controller,session:null,exact};pending=job;const live=()=>!disposed&&token===sequence&&pending===job&&!controller.signal.aborted;const signal=controller.signal;
    (async()=>{try{globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('territory open: '+c.day+' zoom '+c.camera.view.zoom);const sessionKey=JSON.stringify([c.sourceDigest,c.day,c.generation]);let session=sessions.get(sessionKey);if(!session){session=await openTerritory(c,{signal});if(!live()){session.dispose?.();return;}if(session?.day!==c.day||session?.sourceDigest!==c.sourceDigest||typeof session.prepare!=='function'||typeof session.pick!=='function')fail('unverified territory session');sessions.set(sessionKey,session);}job.session=session;stopUnused();
-     const previous=accepted?.poseKey===poseKey&&accepted.session===session?accepted:null;
+     const previous=accepted?.poseKey===poseKey&&accepted.session===session&&!accepted.atlas?accepted:null;
+     // Exact samples depend on the session and raster pose. Labels are composited separately.
+     const dependencies=ctx=>({source:ctx.sourceDigest,content:ctx.day,context:null,
+      preparation:JSON.stringify([poseKey,ctx.style.revision,ctx.physicalRevision??0,ctx.strokeRevision??0]),
+      presentation:String(ctx.labelRevision??0)});
+     if(previous&&!exact&&!resourceUpdate(dependencies(previous.context),dependencies(c)).prepare){
+      const labels=await prepareLabels(c,{poseKey,signal});if(!live())return;
+      if(labels?.status!=='ready'||labels.poseKey!==poseKey||typeof labels.hit!=='function')fail('labels not admitted');
+      ready={...previous,key,context:c,frame,labels,reused:false};pending=null;invalidate('analytic-frame-ready');return;
+     }
      globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('atlas check');const ticket=presentation?.ticket,atlas=exact?null:await prepareAtlas(c,{poseKey,signal,session,preferGpu:preferGpuAtlas,onProgress:(completed,total)=>{if(live()&&ticket)presentation.noteTemporalProgress?.(ticket,token,completed,total);}});if(!live())return;globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.(atlas?'atlas sample ready':'exact territory and physical sampling');
      if(atlas?.gpuAtlas){if(!preferGpuAtlas)fail('GPU atlas without surface support');validateGpuAtlas(atlas.gpuAtlas,atlas.physical,c);const {atlas:sourceAtlas,histories}=atlas.gpuAtlas;
       // An admitted vector plan can serve the latest camera, rather than
@@ -118,7 +191,7 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
        invalidate('analytic-vector-navigation-ready');return;
       }
       const labels=await prepareLabels(c,{poseKey,signal});if(!live())return;if(labels?.status!=='ready'||labels.poseKey!==poseKey||typeof labels.hit!=='function')fail('labels not admitted');ready={key,poseKey,context:c,territory:{status:'ready',day:c.day,sourceDigest:c.sourceDigest},physical:atlas.physical,labels,session,gpuAtlas:{...atlas.gpuAtlas,atlas:sourceAtlas,histories,...gpuPaint(sourceAtlas,histories,c.style)},atlas:true,detailRevision};baseGpu=ready;pending=null;invalidate('analytic-frame-ready');return;}
-     const [tf,pf,lf]=await Promise.all([atlas?.territory??previous?.territory??session.prepare({view:c.camera.view,width:c.width,height:c.height,viewportWidth:c.viewportWidth,viewportHeight:c.viewportHeight,safeInsets:insets(c.safeInsets)},{signal}),atlas?.physical??preparePhysical(c,{poseKey,signal}),prepareLabels(c,{poseKey,signal})]);if(!live())return;
+     const [tf,pf,lf]=await Promise.all([atlas?.territory??previous?.territory??session.prepare({view:c.camera.view,width:c.width,height:c.height,viewportWidth:c.viewportWidth,viewportHeight:c.viewportHeight,safeInsets:insets(c.safeInsets)},{signal}),atlas?.physical??previous?.physical??preparePhysical(c,{poseKey,signal}),prepareLabels(c,{poseKey,signal})]);if(!live())return;
      globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('validate raster and labels');const histories=validateTerritory(tf,c);if(!histories)fail(tf.reason??'unready territory');validatePhysical(pf,c);if(lf?.status!=='ready'||lf.poseKey!==poseKey||typeof lf.hit!=='function')fail('labels not admitted');
      const needsStrokes=c.style.borders||c.style.borderRoles?.size>0;let stroke=null;if(needsStrokes){globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('exact border strokes');const sf=await prepareStrokes(c,{poseKey,signal,territory:tf,physical:pf,session});if(!live())return;if(sf?.status!=='ready'||sf.poseKey!==poseKey)fail('source strokes not admitted');stroke=sf.rgba;}
      globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('compose raster');const bytes=composeAnalyticFrame(tf,pf,histories,c,stroke);if(!live())return;ready={key,poseKey,context:c,territory:tf,physical:pf,labels:lf,session,rgba:bytes,atlas:!!atlas};pending=null;globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('raster ready; await publication');invalidate('analytic-frame-ready');
@@ -130,5 +203,5 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
  function canPickFrame(){return !disposed&&!held&&!!accepted&&(!desired||accepted.context.generation===desired.generation&&accepted.context.contextRevision===desired.contextRevision&&accepted.context.day===desired.day&&accepted.context.sourceDigest===desired.sourceDigest);}
  async function queryObjectRefs(point,{includeHydro=true,includeLabels=true,signal}={}){const scene=accepted;if(!canPickFrame())throw abort();const current=()=>!disposed&&!held&&scene.poseKey===accepted?.poseKey&&!signal?.aborted;const check=()=>{if(!current())throw abort()};check();const label=scene.labelHit(point);if(label&&(includeLabels||label.domain==='territorial'))return[label];const coord=scene.context.camera.screenToGeo(point);if(!coord)return[];const [water,territory]=await Promise.all([scene.physical.pick(coord,{signal}),scene.session.pick({coordinate:coord,...(scene.territory.rootDepth===undefined?{}:{rootDepth:scene.territory.rootDepth})},{signal})]);check();if(water?.status!=='ready'||territory?.kind==='hold'||!Array.isArray(territory?.owners)||!Array.isArray(water.ids))throw Error('Exact displayed source pick unavailable');const visible=water.ids.filter(id=>{const p=scene.context.style.water.get(id);return p?.visible&&(!p.builtin||scene.context.style.lakes!==false)});if(visible.length){if(!includeHydro)return[];const selectable=visible.filter(id=>scene.context.style.water.get(id).selectable!==false);if(!selectable.length)return[];const refs=await admitHydro(selectable,{signal,isCurrent:current});check();return refs;}
    const histories=new Map(territory.owners),own=ownerRows(territory,histories,scene.context.style);return own.owners.map(refForId).filter(Boolean);}
- return Object.freeze({renderFrame,commitVisualFrame,canPresentVisualFrame,queryObjectRefs,canPickFrame,getPickingRevision:()=>revision,accepted:()=>accepted,preserveTemporalFrame(){cancel();held=true;preserve(accepted)},isFramePreserved:()=>held,resetProjectRenderState(){resetDetailRetry();cancel();detailJob?.controller.abort();baseGpu=detailGpu=detailJob=null;detailRequested=exactRequested=null;detailRevision=0;accepted=null;desired=null;held=false;revision++;stopUnused()},retryMapPreparation:retry,dispose(){disposed=true;resetDetailRetry();cancel();detailJob?.controller.abort();baseGpu=detailGpu=detailJob=null;accepted=null;stopUnused();}});
+ return Object.freeze({renderFrame,commitVisualFrame,canPresentVisualFrame,queryObjectRefs,canPickFrame,getPickingRevision:()=>revision,isPublishedCurrent:()=>canPickFrame()&&accepted.key===desired?.key,accepted:()=>accepted,preserveTemporalFrame(){cancel();held=true;preserve(accepted)},isFramePreserved:()=>held,resetProjectRenderState(){resetDetailRetry();cancel();detailJob?.controller.abort();baseGpu=detailGpu=detailJob=null;detailRequested=exactRequested=null;detailRevision=0;accepted=null;desired=null;held=false;revision++;stopUnused()},retryMapPreparation:retry,dispose(){disposed=true;resetDetailRetry();cancel();detailJob?.controller.abort();baseGpu=detailGpu=detailJob=null;accepted=null;stopUnused();}});
 }

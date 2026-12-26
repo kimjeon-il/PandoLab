@@ -14,8 +14,8 @@ import {decodeTerritorialSource} from '../../tools/data/territorial-source-codec
 import {validateTerritorialSourceGeometry} from '../../src/data/territorial-source-format.js';
 import {createAutoPublicationReceipt} from './library-auto-publication.mjs';
 const FAMILIES=Object.freeze(['territorial','current-world','world-mesh','world-country-packet','world-bundle','shared-boundaries','builtin-world','prepared-mesh']);
-const COUNTRY='assets/data/builtin-world/generated/v1/';
-const TERRITORIAL='assets/data/territorial-entities/generated/v2/';
+const COUNTRY='assets/data/territories/';
+const TERRITORIAL='assets/data/territories/observations/';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const json=(root,p)=>JSON.parse(readFileSync(safePath(root,p),'utf8'));
 function fail(message){throw Error('AUTO_RUNTIME_'+message);}
@@ -68,7 +68,7 @@ function countries(root,decodeIds=new Set()){
 }
 
 function verifyNativeProjection(root,writes){
- const index=json(root,TERRITORIAL+'index.json');
+ const index=json(root,COUNTRY+'index.json').sourceCatalog;
  for(const w of writes){
   if(w.path.includes('/source/geometries/'))continue;
   if(w.path.endsWith('/views/world.json')){assert.deepEqual(index.views?.find(v=>v.id==='world:catalog'),JSON.parse(w.bytes),'AUTO_RUNTIME_WORLD_SOURCE_MISMATCH');continue;}
@@ -141,7 +141,7 @@ export async function deriveAutomaticRuntime({root,inputProjection,inputDataSha,
   const checkout=resolve(safePath(root,stageDir),'checkout');
   for(const w of writes)assert.deepEqual(readFileSync(safePath(checkout,w.path)),w.bytes,'AUTO_RUNTIME_STAGE_SOURCE_CHANGED');
   verifyNativeProjection(checkout,writes);
-  const compiledIndex=json(checkout,COUNTRY+'index.json'),nativeIndex=json(checkout,TERRITORIAL+'index.json');
+  const compiledIndex=json(checkout,COUNTRY+'index.json'),nativeIndex=compiledIndex.sourceCatalog;
   if(inputProjection.viewChanged){const world=writes.find(w=>w.path.endsWith('/views/world.json'));if(compiledIndex.inputHashes?.view!==hash(JSON.stringify(JSON.parse(world.bytes))))fail('COMPILED_WORLD_SOURCE');}
   for(const id of inputProjection.changedEntityIds){const native=nativeIndex.entities.find(e=>e.entityId===id);if(compiledIndex.inputHashes?.sourceRevisions?.[id]!==native?.sha256)fail('COMPILED_SOURCE_REVISION: '+id);}
   const changed=new Set(inputProjection.changedEntityIds.map(id=>id.slice(6))),compiled=countries(checkout,changed);

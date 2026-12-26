@@ -3,6 +3,27 @@ import {parseTemporal,temporalFollowingDay,temporalMonthEnd,shiftTemporalMonth} 
 
 export const worldPrefix='territorial-face:world:';
 export const lastDay='9999-12-31';
+
+// Replay reviewed joins in their recorded order. Each leaf keeps its own
+// effective dates and source hash, even when an earlier join is nested.
+export function resolveDisplayPeriod(data,active,owner,from,to,ref,outline){
+  if(!active.length||active[0].from>from||active.at(-1).to<to||ref.version!==1)return null;
+  const same=(a,b)=>a.id===b?.id&&a.version===b.version;
+  const parts=active.map(p=>({period:p,from:p.from<from?from:p.from,to:p.to>to?to:p.to,day:p.from<from?from:p.from}));
+  if(parts.length>1){
+    const matches=(p,s)=>p&&p.from===s.from&&p.to===s.to&&same(p.period.ref,s.ref)&&
+      createHash('sha256').update(JSON.stringify(outline({faces:p.period.faces,day:p.day}).geometry)).digest('hex')===s.contentSha256;
+    for(const a of data.displayCoalescences??[]){
+      if(a.owner!==owner||a.left?.from<from||a.right?.to>to)continue;
+      if(!a.reason||!a.left||!a.right||!['left','right'].includes(a.preferred))return null;
+      const i=parts.findIndex(p=>p.from===a.left.from);
+      if(i<0||!matches(parts[i],a.left)||!matches(parts[i+1],a.right)||after(a.left.to)!==a.right.from)return null;
+      const pick=parts[a.preferred==='left'?i:i+1];
+      parts.splice(i,2,{...pick,from:a.left.from,to:a.right.to});
+    }
+  }
+  return parts.length===1&&same(parts[0].period.ref,ref)?parts[0]:null;
+}
 export const startDay=value=>value?text(parseTemporal(value).startKey):'';
 const text=key=>key.map((v,i)=>String(v).padStart(i?2:4,'0')).join('-');
 const after=day=>text(temporalFollowingDay(parseTemporal(day).startKey));

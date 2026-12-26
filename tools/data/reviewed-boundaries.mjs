@@ -6,7 +6,7 @@ import {readBuiltinCountry,encodeBuiltinCountries,finalizeBuiltinWorldFiles,same
 import {builtinCountryFileSpecs} from '../../src/data/builtin-country-files.js';
 import {assertHistoricalCompiledChanges,assertHistoricalDisplayReview} from '../gis/historical-display-review.mjs';
 
-const prefix='assets/data/builtin-world/generated/v1/';
+const prefix='assets/data/territories/';
 const key=g=>JSON.stringify([g.id,g.version]);
 const hash=g=>createHash('sha256').update(JSON.stringify([g.type,g.coordinates])).digest('hex');
 const period=(a,b)=>(a.validFrom||'')===b.start&&(a.validTo||'')===b.end;

@@ -80,7 +80,7 @@ function validateMembership(lineages,byId){
     }
   }
 }
-function assertIndexedSource(entity,{sourceIndex=null,chunkRoot=path.join(territorialDataRoot,'generated/v2'),sourceRoot=territorialSourceRoot}={}){
+function assertIndexedSource(entity,{sourceIndex=null,chunkRoot=path.resolve(territorialDataRoot,'../territories/observations'),sourceRoot=territorialSourceRoot}={}){
   if(!sourceIndex)return;
   const entries=sourceIndex.entities.filter(row=>row.entityId===entity.entityId);
   if(!entries.length)throw new Error(`Missing indexed territorial source: ${entity.entityId}`);

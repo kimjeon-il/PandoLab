@@ -1,9 +1,11 @@
+import {validatePackedStrokeIndex,preparePackedStrokePlan} from './analytic-packed-stroke-roles.js';
 import {mergeVectorWorldPacks,mergeVectorWorldChunks,packSparseVectorWorldChunk,assembleAdaptiveVectorPacks} from './analytic-vector-world.js';
-import {createHistoricUniformPhysicalCache} from './analytic-historic-uniform-physical.js';
+import {createHistoricUniformPhysicalCache,historicPhysicalDemand,validateHistoricPhysicalDemand} from './analytic-historic-uniform-physical.js';
 import {readAnalyticRenderCatalog} from './analytic-render-catalog.js';
-import {createVectorWorldLoader,createVectorBundleLoader,validateVectorWorldIndex,planHistoricVectorRoots,planHistoricVectorNavigationRoots} from './analytic-vector-world-loader.js';
+import {createVectorWorldLoader,createVectorBundleLoader,validateVectorWorldIndex,createHistoricRoleProgramLoader,createHistoricRoleOwnerResolver,planHistoricVectorRoots,planHistoricVectorNavigationRoots,historicRoleWindows,historicRoleCoarseFits} from './analytic-vector-world-loader.js';
 import {decodeDetailIndex,planMixedDetailTiles,mergeMixedDetailPalette,packMixedDetailTiles} from './analytic-detail-atlas.js';
 import {createAnalyticDetailPackCache,createAnalyticDetailPlanCache} from './analytic-detail-pack-cache.js';
+import {sameStructuredValue} from '../runtime/structured-value.js';
 import {renderCacheBudget} from './render-cache-budget.js';
 import {touchLruEntry,setLruEntry,trimLruCount} from '../runtime/lru-cache.js';
 import {decodeAnalyticDisplayAtlas,displayAtlasFrames,DISPLAY_ATLAS_MAX_ZOOM,atlasSupportsDay,displayAtlasDateRange} from './analytic-display-atlas.js';
@@ -32,6 +34,42 @@ export function createVectorOwnerHistoryCache(normalize){
  const worlds=new WeakMap();
  return (world,active)=>{let dates=worlds.get(world);if(!dates){dates=new WeakMap();worlds.set(world,dates);}let result=dates.get(active);if(!result){result=new Map(world.histories.map(([face,ids])=>[face,normalize(ids,active)]));dates.set(active,result);}return result;};
 }
+// Keep the two independent source workers busy without retaining an
+// unbounded queue of decoded root objects. At most one pair is prepared
+// ahead of ordered admission, and each worker has one request in flight.
+export async function runHistoricalVectorBatches({count,prepare,readTerritory,readPhysical,consume,check,lookahead=true}){
+ let stopped=false;
+ function start(index,previous){
+  check();const batch=prepare(index);
+  const lane=(read,prior)=>{
+   const job=Promise.resolve(prior).then(()=>{if(stopped)throw new DOMException('Historical vector stopped','AbortError');check();return read(batch);});
+   // A lookahead failure may arrive before the current pair completes.
+   // It is still awaited in order, without an unhandled rejection.
+   job.catch(()=>{});return job;
+  };
+  return {batch,territory:lane(readTerritory,previous?.territory),physical:lane(readPhysical,previous?.physical)};
+ }
+ try{
+  let current=count?start(0):null;
+  for(let index=0;index<count;index++){
+   const next=lookahead&&index+1<count?start(index+1,current):null;
+   const [territory,physical]=await Promise.all([current.territory,current.physical]);
+   check();await consume(current.batch,territory,physical);
+   current=next??(index+1<count?start(index+1):null);
+  }
+ }finally{stopped=true;}
+}
+export async function prepareHistoricPrecompiledFrame({c,poseKey,signal,physicalSession,loader,ownerResolver,normalize,check,onProgress}){
+ const display=loader.displayPlan?.(c.day,c)??{addresses:planHistoricVectorNavigationRoots(c,-4),coarse:false,global:false},addresses=display.addresses,id=a=>a.depth+':'+a.x+':'+a.y,covered=display.global?null:new Set(addresses.map(id));
+ const physicalNames=physicalSession.paletteReader.frame(c.day).palette;
+ const program=await loader.prepare(c.day,addresses,{physicalNames,signal,coarse:display.coarse,context:c});
+ signal?.throwIfAborted();check();
+ const histories=new Map([...ownerResolver.resolve(program,c.day)].map(([face,ids])=>[face,normalize(ids)]));
+ const world={...program,day:c.day,range:{from:c.day,to:c.day},sourceDigest:c.sourceDigest,covers:context=>context.camera.view.zoom<5&&(!display.coarse||historicRoleCoarseFits(context))&&(display.global||planHistoricVectorRoots(context,-4).every(a=>covered.has(id(a)))),coversGeometry:context=>(!display.coarseOnly||context.camera.view.zoom<5&&historicRoleCoarseFits(context))&&(display.global||planHistoricVectorRoots(context,-4).every(a=>covered.has(id(a))))};
+ const pick=async(coordinate,{signal}={})=>(await physicalSession.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
+ onProgress?.(addresses.length,addresses.length);
+ return {gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:physicalSession.key,pick}};
+}
 export function createAnalyticViewerSource({meta,state,startupAssets=null,projectDomain,documentModel,runtimeAssetUrl,dataAssetUrl=runtimeAssetUrl,physicalResources,physicalServices,hydroModel,objectRefVisible,readGeneration=()=>projectDomain.getGeneration(),makeRpc,loadJson}){
  const spec=meta.globeAnalytic;if(spec?.schemaVersion!==1||!hex(spec.sourceDigest)||!hex(spec.manifestSha256)||spec.manifest?.sha256!==spec.manifestSha256||spec.nativeManifest?.sha256!==spec.sourceDigest||!spec.physical||spec.physical.manifestSha256!==spec.physical.manifest?.sha256)fail('missing hash-pinned source manifests');
  const receipt=mapProjectCatalogSpec(meta,'territorial');if(receipt.sha256!==spec.territorialCatalogSha256)fail('territorial catalog pin mismatch');
@@ -47,11 +85,18 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   return (await store.loadAsset(s,'background',s.sha256,'지도 원본 자료',buffer=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buffer)),signal)).value;});
  const rpc=makeRpc??(()=>createWorkerRpcClient({createWorker:()=>new Worker(runtimeAssetUrl('workers/globe-analytic-viewport-worker.js'),{type:'module'}),getProjectRevision:readGeneration,defaultTimeoutMs:120000}));
  const refs=[],labelsBySlot=[],hydroSlots=new Map(),slotById=new Map(),rawToRuntime=new Map(),runtimeToRaw=new Map();
+ // The verified source catalogs are fixed for this adapter's lifetime. Core
+ // date preparation and its later admission must not independently resolve
+ // the same complete timeline through WASM. Retain only a bounded month LRU.
+ const expectedByMonth=new Map();
  let loaded=null,rawIndex,viewIndex,viewRead,archive,physical,labels,certifiedBytes,newest=null,disposed=false;
  const atlasSpec=spec.displayAtlas,vectorSpec=spec.vectorWorld;let atlasPromise=null,vectorIndexPromise=null;
  if(vectorSpec&&(!hex(vectorSpec.index?.sha256)||vectorSpec.sourceDigest!==spec.sourceDigest||vectorSpec.archiveSha256!==spec.manifestSha256||vectorSpec.physicalSha256!==spec.physical.manifestSha256||!atlasSupportsDay(vectorSpec,vectorSpec.day)||vectorSpec.index.encoding!=='gzip'||vectorSpec.index.url!=='assets/data/analytic-source/vector-index-'+vectorSpec.index.sha256+'.json.gz'))fail('invalid vector world receipt');
  const vectorBundles=createVectorBundleLoader({cacheBytes:Math.min(16*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.12)),concurrent:Math.max(6,cacheBudget.concurrentLoads),load:async a=>(await store.loadAsset(a,'background',a.sha256,'지도 벡터 묶음',v=>v)).value});
- const decodeVector=async(a,b)=>(await store.decodeStoredAsset(b,a,'background',a.sha256,'지도 벡터 자료',v=>new Uint8Array(v))).value;
+ const decodeVector=async(a,b)=>{
+  if(a.bundle?.memberEncoding==='decoded'){await store.validateStoredAsset(b,{sha256:a.decodedSha256,compressedBytes:a.decodedBytes},'지도 벡터 자료');return new Uint8Array(b);}
+  return (await store.decodeStoredAsset(b,a,'background',a.sha256,'지도 벡터 자료',v=>new Uint8Array(v))).value;
+ };
  const vectorPacks=createAnalyticDetailPackCache({decodedBudget:0,storedBudget:Math.min(24*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.1)),load:async a=>{
   if(!a.bundle)return store.loadAsset(a,'background',a.sha256,'지도 벡터 자료',v=>new Uint8Array(v));
   const packed=await vectorBundles.read(a);
@@ -59,6 +104,29 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  },decode:decodeVector});
  const vectorLoader=createVectorWorldLoader({load:a=>vectorPacks.get(a),prepareBundles:vectorBundles.prepare,cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.22),planBytes:Math.floor(cacheBudget.totalRenderBytes*.34),globalPlanBudget:Math.floor(cacheBudget.totalRenderBytes*.25),concurrent:cacheBudget.concurrentLoads});
  function prepareVectorIndex(){if(!vectorSpec)return Promise.resolve(null);if(!vectorIndexPromise){const job=json(vectorSpec.index).then(v=>validateVectorWorldIndex(v,vectorSpec));vectorIndexPromise=job;job.catch(()=>{if(vectorIndexPromise===job)vectorIndexPromise=null;});}return vectorIndexPromise;}
+ const historicRoleSpec=spec.historicRolePrograms??null;let historicRolePromise=null,historicRoleLoader=null,roleWindows=null,rolePrefetch=null,rolePrefetchKey=null,packedStartupIndexWarmed=false,firstDated=true;
+ if(historicRoleSpec){
+  const r=historicRoleSpec.range,receipt=(a,prefix)=>hex(a?.sha256)&&hex(a.decodedSha256)&&a.encoding==='gzip'&&a.url==='assets/data/analytic-source/'+prefix+a.sha256+'.json.gz'&&[a.compressedBytes,a.decodedBytes].every(v=>Number.isSafeInteger(v)&&v>0)&&a.decodedBytes<=64*1024*1024;
+  if(historicRoleSpec.coarseOnly===true?(historicRoleSpec.coarseTolerance!==.025||!hex(historicRoleSpec.coarseDerivationSha256)):historicRoleSpec.coarseOnly!==undefined||historicRoleSpec.coarseDerivationSha256!==undefined)fail('invalid historical coarse-only receipt');
+  if(!r||!dayOK(r.from)||!dayOK(r.to)||r.from>r.to||historicRoleSpec.sourceDigest!==spec.sourceDigest||historicRoleSpec.archiveSha256!==spec.manifestSha256||historicRoleSpec.physicalSha256!==spec.physical.manifestSha256||!receipt(historicRoleSpec.index,'historic-role-index-')||!receipt(historicRoleSpec.owners,'historic-role-owners-'))fail('invalid historical role cache receipt');
+  if(historicRoleSpec.strokeIndex&&(!historicRoleSpec.coarseOnly||!receipt(historicRoleSpec.strokeIndex,'historic-stroke-index-')||historicRoleSpec.strokeIndex.decodedBytes>16*1024*1024))fail('invalid packed stroke preview receipt');
+  roleWindows=historicRoleWindows({from:r.from,to:r.to,...(historicRoleSpec.windows?{windows:historicRoleSpec.windows}:{})});
+ }
+ function prepareHistoricRoleLoader(){
+  if(!historicRolePromise){const job=Promise.all([json(historicRoleSpec.index),json(historicRoleSpec.owners)]).then(([index,owners])=>{
+   const pins={sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,physicalSha256:spec.physical.manifestSha256,from:historicRoleSpec.range.from,to:historicRoleSpec.range.to,...(historicRoleSpec.windows?{windows:historicRoleSpec.windows}:{}),...(historicRoleSpec.coarseOnly?{coarseOnly:true,coarseDerivationSha256:historicRoleSpec.coarseDerivationSha256}:{})};
+   if(index.from!==pins.from||index.to!==pins.to||index.roots?.length!==4050||index.coarseTolerance!==historicRoleSpec.coarseTolerance)fail('incomplete historical role world');
+   if(disposed)throw new DOMException('Source disposed','AbortError');
+   const packedStrokeProvider=historicRoleSpec.strokeIndex&&globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW===true?async(frame,world,args)=>{
+    // A bounded per-request index parse; no hidden persistent decoded
+    // index/geometry allocation alongside the authoritative GPU world.
+    const expected=Object.fromEntries(['sourceDigest','archiveSha256','physicalSha256','coarseDerivationSha256','from','to','windows'].filter(k=>index[k]!==undefined).map(k=>[k,index[k]]));
+    try{return await preparePackedStrokePlan(validatePackedStrokeIndex(await json(historicRoleSpec.strokeIndex,args.signal),expected),frame,world,{...args,loadBundle:async(a,signal)=>(await store.loadAsset(a,'background',a.sha256,'지도 국경 자료',v=>v,signal)).value,decodeMember:(a,b)=>decodeVector(a,b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength))});}catch(error){if(args.signal?.aborted)throw error;return null;}
+   }:null;
+   historicRoleLoader=createHistoricRoleProgramLoader({index,pins,packedStrokeProvider,packedStrokeScratchBytes:packedStrokeProvider?3*historicRoleSpec.strokeIndex.decodedBytes+historicRoleSpec.strokeIndex.compressedBytes+12*1024*1024:0,load:a=>vectorPacks.get(a),withBundle:vectorBundles.withBundle,decodeBundleMember:decodeVector,prepareBundles:vectorBundles.prepare,cacheBytes:Math.floor(cacheBudget.totalRenderBytes*.16),storedBudget:Math.min(40*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.125)),planBytes:Math.floor(cacheBudget.totalRenderBytes*.28),pagedBudget:globalThis.__PANDOLAB_DIRECT_PAGED_ROLES===true?Math.min(96*1024*1024,Math.floor(cacheBudget.totalRenderBytes*.32)):0,pagedPhysicalManifest:globalThis.__PANDOLAB_DIRECT_PAGED_ROLES===true?physical:null,concurrent:cacheBudget.concurrentLoads});
+   return {loader:historicRoleLoader,ownerResolver:createHistoricRoleOwnerResolver(owners,pins)};
+  });historicRolePromise=job;job.catch(()=>{if(historicRolePromise===job){historicRoleLoader?.clear();historicRoleLoader=null;historicRolePromise=null;}});}return historicRolePromise;
+ }
 
  if(atlasSpec&&(!hex(atlasSpec.asset?.sha256)||atlasSpec.sourceDigest!==spec.sourceDigest||atlasSpec.archiveSha256!==spec.manifestSha256||atlasSpec.physicalSha256!==spec.physical.manifestSha256||!atlasSupportsDay(atlasSpec,atlasSpec.day)||atlasSpec.asset.url!=='assets/data/analytic-source/display-atlas-'+atlasSpec.asset.sha256+'.bin.gz'||atlasSpec.asset.encoding!=='gzip'||atlasSpec.asset.decodedBytes>24*1024*1024))fail('invalid display atlas receipt');
  function prepareWorldAtlas(){if(!atlasSpec)return Promise.resolve(null);if(!atlasPromise){globalThis.__PANDOLAB_STARTUP_TRACE__?.mark('ATLAS · 세계지도 채색 받기');const job=store.loadAsset(atlasSpec.asset,'background',atlasSpec.asset.sha256,'세계지도 채색 타일',buffer=>decodeAnalyticDisplayAtlas(buffer,atlasSpec)).then(r=>r.value);atlasPromise=job;job.catch(()=>{if(atlasPromise===job)atlasPromise=null;});}return atlasPromise;}
@@ -79,7 +147,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
    const registry=builtinIdentityRegistry(rawIndex),normalized=rawIndex.countryObjects?.runtimeIdentity==='normalized-v1';
    for(const entry of rawIndex.entities){const raw=entry.entityId,member=registry?.resolveObject(raw),id=normalized?(member?.regimeId??raw):raw;if(member&&member.legacyRuntimeId!==raw||rawToRuntime.has(raw)||runtimeToRaw.has(id))fail('ambiguous raw/runtime identity');rawToRuntime.set(raw,id);runtimeToRaw.set(id,raw);}
    viewIndex=projectTerritorialIndex(rawIndex,meta.mapProject.resources.territorial.selection);
-   viewRead=builtinNormalizedRead(viewIndex,viewIndex===rawIndex?rawRead:validateBuiltinReadIndex(viewIndex));
+   viewRead=builtinNormalizedRead(viewIndex,viewIndex===rawIndex?rawRead:validateBuiltinReadIndex(viewIndex));expectedByMonth.clear();
    for(const identity of viewRead.identities){const id=identity.id,ref=normalizeObjectRef({domain:'territorial',type:'entity',id});if(!ref||slotById.has(id))fail('invalid selected object');slotById.set(id,refs.length);refs.push(ref);labelsBySlot.push(null);}
    const allowed=new Set(viewRead.records.geometryBindings.map(r=>key(r.objectRef.id,r.geometryRef))),labelMap=new Map();
    for(const l of labels.labels){const k=key(l.id,l.geometry);if(!allowed.has(k)||labelMap.has(k)||!Array.isArray(l.coordinate)||l.coordinate.length!==2||!l.coordinate.every(Number.isFinite)||!Number.isFinite(l.area)||l.area<=0)fail('invalid label binding');labelMap.set(k,l);}
@@ -91,9 +159,30 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  }
  const territoryClient=createAnalyticWorkerSessionFactory({createRpc:rpc,readAdmittedSource:async(c)=>{await initialize();return {manifest:archive,manifestSha256:spec.manifestSha256,sourceDigest:spec.sourceDigest,day:c.day,rootDepth:spec.rootDepth??-4,adaptiveRootDepth:true,options:{vectorFastUniform:true,maxEdges:48,maxFaces:16,maxDepth:6,maxBudgetDepth:8,maxOverflowDepth:10,exactOnlyFallback:true,maxExactEdges:512,maxExactFaces:128},readIndex:rawIndex,chunkBase:dataAssetUrl(spec.chunkBase).href,catalogSha256:spec.territorialCatalogSha256,...(cs?{certified:{...cs,manifestBytes:certifiedBytes,chunkBase:dataAssetUrl(cs.chunkBase).href}}:{})};}});
  const physicalClient=createAnalyticPhysicalWorkerClient({createRpc:rpc,readAdmittedSource:async(c)=>{await initialize();return {manifest:physical,manifestSha256:spec.physical.manifestSha256,sourceDigest:spec.sourceDigest,day:c.day,rootDepth:spec.rootDepth??-4,options:{vectorFastUniform:true,maxEdges:48,maxFaces:16,maxDepth:6,maxBudgetDepth:8,maxOverflowDepth:10,exactOnlyFallback:true,maxExactEdges:512,maxExactFaces:128},chunkBase:dataAssetUrl(spec.physical.chunkBase).href};}});
- function expected(day){if(!dayOK(day))fail('invalid exact day');return new Map(resolveBuiltinWorldGeometry(viewIndex,viewRead,day.slice(0,7)).map(({owner,asset})=>[owner,asset]));}
- async function prepareDated(day,{isCurrent=()=>true}={}){await initialize();expected(day);return isCurrent();}
- async function preparePhysicalContext(day,{isCurrent=()=>true}={}){await initialize();if(!isCurrent())return false;await physicalClient.open({sourceDigest:spec.sourceDigest,day,generation:readGeneration()});return isCurrent();}
+ const precompiledPhysicalDay=day=>!!roleWindows?.some(w=>w.from<=day&&day<=w.to);
+ function expected(day){if(!dayOK(day))fail('invalid exact day');const month=day.slice(0,7),hit=touchLruEntry(expectedByMonth,month);if(hit)return hit;const rows=new Map(resolveBuiltinWorldGeometry(viewIndex,viewRead,month).map(({owner,asset})=>[owner,asset]));setLruEntry(expectedByMonth,month,rows);trimLruCount(expectedByMonth,Math.round(cacheBudget.historicalCpuBytes/(12*1024*1024)));return rows;}
+ async function prepareDated(day,{isCurrent=()=>true,prefetchContext=null}={}){
+  await initialize();expected(day);if(!isCurrent())return false;
+  const view=prefetchContext?.camera.view;
+  const requestKey=view&&JSON.stringify([day,readGeneration(),view.center,view.zoom,view.bearing,view.pitch,view.roll,
+   prefetchContext.width,prefetchContext.height,prefetchContext.viewportWidth,prefetchContext.viewportHeight,prefetchContext.dpr]);
+  if(rolePrefetch&&requestKey===rolePrefetchKey)return true;
+  rolePrefetch?.abort();rolePrefetch=null;const startup=firstDated;firstDated=false;
+  if(prefetchContext&&prefetchContext.camera.view.zoom<5&&precompiledPhysicalDay(day)&&historicRoleCoarseFits(prefetchContext)){
+   // The first eligible preview already requires this same immutable index.
+   // Use the existing bounded startup handoff; json() takes its decoded
+   // bytes once. No new retained parsed object, storage or extra request.
+   if(startup&&!packedStartupIndexWarmed&&historicRoleSpec.strokeIndex&&globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW===true&&startupAssets){
+    packedStartupIndexWarmed=true;void startupAssets.warm([historicRoleSpec.strokeIndex]);
+   }
+   const controller=new AbortController();rolePrefetch=controller;rolePrefetchKey=requestKey;
+   // Warm only immutable bytes in parallel with Core's date preparation.
+   // Errors remain nonfatal here; actual preparation verifies or retries.
+   prepareHistoricRoleLoader().then(({loader})=>loader.prefetch(day,prefetchContext,{signal:controller.signal})).catch(()=>{}).finally(()=>{if(rolePrefetch===controller)rolePrefetch=null;});
+  }
+  return true;
+ }
+ async function preparePhysicalContext(day,{isCurrent=()=>true}={}){await initialize();if(!isCurrent())return false;await physicalClient.open({sourceDigest:spec.sourceDigest,day,generation:readGeneration()},{lazy:precompiledPhysicalDay(day)});return isCurrent();}
  function checkDocument(){const snapshot=documentModel.snapshot();const identity=snapshot.mapProjectIdentity;
   if(identity?.projectId!==meta.mapProject.projectId||identity?.manifestSha256!==meta.mapProjectManifest.sha256||identity?.dataRevision!==meta.dataRevision)fail('custom/project geometry lacks admitted analytic source');
   // Project-added/replaced lake geometry has no immutable analytic edition.
@@ -105,8 +194,10 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
     features.set(id,row);activeSlots.add(slot);activeSlotByKey.set(refs[slot].key,slot);
   }
   if(features.size!==want.size||[...want.keys()].some(id=>!features.has(id)))fail('Core country membership differs from source date');
-  await physicalClient.open({sourceDigest:spec.sourceDigest,day,generation});
+  await physicalClient.open({sourceDigest:spec.sourceDigest,day,generation},{lazy:precompiledPhysicalDay(day)});
   if(disposed||!isCurrent()||generation!==readGeneration())return null;
+  if(newest?.generation===generation&&newest.day===day&&newest.features.size===features.size&&
+     [...features].every(([id,row])=>newest.features.has(id)&&sameStructuredValue(newest.features.get(id).properties,row.properties)))return newest;
   const children=new Map();for(const [id,row]of features){const parent=row.properties?.parentId;if(parent){if(!children.has(parent))children.set(parent,[]);children.get(parent).push(id);}}
   const descendantsOf=id=>{const out=[],seen=new Set([id]),queue=[id];while(queue.length)for(const child of children.get(queue.shift())??[]){if(seen.has(child))fail('cyclic admitted parent relation');seen.add(child);out.push(child);queue.push(child)}return out;};
   for(const slot of activeSlots){const id=refs[slot].id;labelsBySlot[slot]=labels.get(key(id,want.get(id)))??null;}
@@ -125,35 +216,54 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
    async pick(args,opts){const worker=await getWorker();const hit=await worker.pick(args,opts);if(hit.kind==='hold')return hit;return {...hit,owners:hit.owners.map(([id,ids])=>[id,rawChain(ids,active)])};},
    async strokes(args,opts){const worker=await getWorker();const paint=new Map([...rawToRuntime].filter(([,id])=>!slotById.has(id)).map(([raw])=>[raw,false]));for(const [id,value]of args.paint){const raw=runtimeToRaw.get(id);if(!raw)fail('unknown stroke owner '+id);paint.set(raw,value);}const selected=args.styles.selected.map(([id,role])=>{const raw=runtimeToRaw.get(id);if(!raw)fail('unknown stroke role owner '+id);return[raw,role]});return worker.strokes({...args,paint:[...paint],styles:{...args.styles,selected}},opts);}});
  }
- const historicalChunks=new Map(),historicalPlans=new Map();let historicalBytes=0,historicPhysicalUniforms=null;
+ const historicalChunks=new Map(),historicalPlans=new Map();let historicalBytes=0,historicPhysicalUniforms=null,historicPhysicalUniformDay=null,precompiledUniformSource=null;
  const physicalRoles=['land','water','lake'];let reusedPhysicalRoles=0,compiledPhysicalRoles=0;
  const historicalBudget=Math.floor(cacheBudget.totalRenderBytes*.24);
  async function prepareHistoricVectors(c,{poseKey,signal,territorySession,active,index,physicalSession,onProgress}){
   const depth=c.camera.view.zoom>=8?-1:c.camera.view.zoom>=5?-2:-4,rootKey=a=>a.depth+':'+a.x+':'+a.y;
-  const match=[...historicalPlans].reverse().find(([,row])=>row.day===c.day&&row.generation===c.generation&&row.depth===depth&&row.world.covers(c));
-  const plan=match?null:planHistoricVectorNavigationRoots(c,depth),ids=plan?.map(rootKey),planKey=match?.[0]??JSON.stringify([c.day,c.generation,ids]);
+  // This owner is pin-scoped. Only immutable compiled roots survive a project switch.
+  // The pick session and publication checks still belong to the current generation.
+  const match=[...historicalPlans].reverse().find(([,row])=>row.day===c.day&&row.depth===depth&&row.world.covers(c));
+  const plan=match?null:planHistoricVectorNavigationRoots(c,depth),ids=plan?.map(rootKey),planKey=match?.[0]??JSON.stringify([c.day,depth,ids]);
   const prior=touchLruEntry(historicalPlans,planKey);
   const pick=async(coordinate,{signal}={})=>(await physicalSession.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
   const result=(world,histories)=>({gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:physicalSession.key,pick}});
   if(prior)return result(prior.world,prior.histories);
-  const loaded=new Map(),missing=[],cacheKey=a=>JSON.stringify([c.day,c.generation,rootKey(a)]),compactChunks=depth===-4?[]:null;
+  // The already accepted global coarse role table still owns its bytes.
+  // Only when an exact depth−4 regional request really needs source roots,
+  // recover its unchanged kind-0 physical roles. A weak reference prevents
+  // pinning a second table and ordinary dates do no additional work.
+  const precompiled=depth===-4&&precompiledUniformSource?.day===c.day?precompiledUniformSource.ref.deref():null;
+  if(precompiled)try{
+   if(historicPhysicalUniformDay!==c.day){historicPhysicalUniforms=createHistoricUniformPhysicalCache({manifest:physical,manifestSha256:spec.physical.manifestSha256,sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,modernDay:c.day});historicPhysicalUniformDay=c.day;}
+   historicPhysicalUniforms.remember({...precompiled,archiveSha256:spec.manifestSha256,physicalSha256:spec.physical.manifestSha256});
+  }catch{historicPhysicalUniforms?.clear();historicPhysicalUniforms=null;historicPhysicalUniformDay=null;}
+  // The pinned physical manifest has already been admitted on this thread.
+  // Use its default palette once; do not clone the same large map per worker batch.
+  const physicalNames=physicalSession.paletteReader.frame(c.day).palette;
+  const loaded=new Map(),missing=[],cacheKey=a=>JSON.stringify([c.day,rootKey(a)]),compactChunks=depth===-4?[]:null;
   for(const address of plan){const old=touchLruEntry(historicalChunks,cacheKey(address));if(old)loaded.set(rootKey(address),old);else missing.push(address);}
   // Keep each RPC batch bounded and grouped in latitude order, rather than
   // constructing every 4-degree region when the camera is already close.
   const demand=compactChunks?plan:missing;
-  for(let offset=0;offset<demand.length;offset+=8){
-   signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');
-   const group=demand.slice(offset,offset+8),addresses=compactChunks?group.filter(a=>!loaded.has(rootKey(a))):group;
-   if(addresses.length){const reusable=addresses.map(a=>historicPhysicalUniforms?.materialize(c.day,a)??{}),rolesByAddress=reusable.map(roles=>physicalRoles.filter(r=>!Object.hasOwn(roles,r)));
-   const [territorial,physical]=await Promise.all([territorySession.vectorRoots({addresses},{signal}),physicalSession.rpc.request('globe.physical-vector',{addresses,rolesByAddress},{signal,timeoutMs:300000}).then(r=>r.result)]);
-   if(territorial.day!==c.day||physical.day!==c.day||territorial.sourceDigest!==c.sourceDigest||physical.sourceDigest!==c.sourceDigest||territorial.rows.length!==addresses.length||physical.rows.length!==addresses.length)fail('historical vector source mismatch');
-   const histories=new Map(territorial.histories);
+  const checkHistorical=()=>{signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');};
+  await runHistoricalVectorBatches({count:Math.ceil(demand.length/8),check:checkHistorical,lookahead:!!compactChunks,
+   prepare:i=>{const offset=i*8,group=demand.slice(offset,offset+8),addresses=compactChunks?group.filter(a=>!loaded.has(rootKey(a))):group;
+    const reusable=addresses.map(a=>historicPhysicalUniforms?.materialize(c.day,a)??{}),rolesByAddress=reusable.map(roles=>physicalRoles.filter(r=>!Object.hasOwn(roles,r)));
+    return {offset,group,addresses,reusable,rolesByAddress,physicalDemand:historicPhysicalDemand(addresses,rolesByAddress)};},
+   readTerritory:({addresses})=>addresses.length?territorySession.vectorRoots({addresses},{signal}):null,
+   readPhysical:({physicalDemand})=>physicalDemand.addresses.length?physicalSession.rpc.request('globe.physical-vector',{addresses:physicalDemand.addresses,rolesByAddress:physicalDemand.rolesByAddress,includePalette:false},{signal,timeoutMs:300000}).then(r=>r.result):null,
+   consume:({offset,group,addresses,reusable,rolesByAddress,physicalDemand},territorial,physical)=>{
+   if(addresses.length){
+   checkHistorical();
+   if(territorial.day!==c.day||territorial.sourceDigest!==c.sourceDigest||territorial.rows.length!==addresses.length)fail('historical vector source mismatch');
+   const physicalRows=validateHistoricPhysicalDemand(physicalDemand,physical,{day:c.day,sourceDigest:c.sourceDigest,count:addresses.length}),histories=new Map(territorial.histories);
    for(let i=0;i<addresses.length;i++){
-    const address=addresses[i];if(JSON.stringify(address)!==JSON.stringify(territorial.rows[i].address)||JSON.stringify(address)!==JSON.stringify(physical.rows[i].address))fail('historic vector root mismatch');
-    const loadedRoles=physical.rows[i].roles;if(!loadedRoles||Object.keys(loadedRoles).length!==rolesByAddress[i].length||rolesByAddress[i].some(role=>!Object.hasOwn(loadedRoles,role)))fail('historical vector physical role coverage mismatch');
+    const address=addresses[i];if(JSON.stringify(address)!==JSON.stringify(territorial.rows[i].address))fail('historic vector root mismatch');
+    const loadedRoles=physicalRows[i];
     const roles={territory:territorial.rows[i].pack,...reusable[i],...loadedRoles},faces=new Set(roles.territory.samples.flatMap(v=>v.faces)),entry={address,roles};
     reusedPhysicalRoles+=Object.keys(reusable[i]).length;compiledPhysicalRoles+=rolesByAddress[i].length;
-    const row={entry,histories:[...histories].filter(([f])=>faces.has(f)),palette:physical.palette,bytes:JSON.stringify(roles).length*2};
+    const row={entry,histories:[...histories].filter(([f])=>faces.has(f)),bytes:JSON.stringify(roles).length*2};
     loaded.set(rootKey(address),row);
     while(historicalChunks.size&&historicalBytes+row.bytes>historicalBudget){const [old,v]=historicalChunks.entries().next().value;historicalBytes-=v.bytes;historicalChunks.delete(old);}
     if(row.bytes<=historicalBudget){setLruEntry(historicalChunks,cacheKey(address),row);historicalBytes+=row.bytes;}
@@ -165,31 +275,50 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
     // The temporary raw batch can now be retired beyond the bounded LRU.
     const batch=group.map(a=>loaded.get(rootKey(a))),owners=new Map();
     for(const row of batch){if(!row)fail('missing historical vector root');for(const [f,ids]of row.histories){const prior=owners.get(f);if(prior&&JSON.stringify(prior)!==JSON.stringify(ids))fail('historic owner mismatch');owners.set(f,ids);}}
-    compactChunks.push(packSparseVectorWorldChunk(batch.map(r=>r.entry),{physicalNames:batch[0]?.palette??{},histories:[...owners]}));
+    compactChunks.push(packSparseVectorWorldChunk(batch.map(r=>r.entry),{physicalNames,histories:[...owners]}));
     for(const address of group)loaded.delete(rootKey(address));
    }
    onProgress?.(compactChunks?Math.min(offset+8,plan.length):loaded.size,plan.length);
-  }
-  signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');
+  }});
+  checkHistorical();
   const set=new Set(ids);let merged,histories;
   if(compactChunks){const {histories:ownerRows,...world}=mergeVectorWorldChunks(compactChunks);merged=world;histories=new Map(ownerRows);compactChunks.length=0;}
   else{
    const rows=plan.map(a=>loaded.get(rootKey(a)));histories=new Map();
    for(const row of rows)for(const [f,ids]of row.histories){const prior=histories.get(f);if(prior&&JSON.stringify(prior)!==JSON.stringify(ids))fail('historic owner mismatch');histories.set(f,ids);}
-   merged=mergeVectorWorldPacks(assembleAdaptiveVectorPacks(rows.map(r=>r.entry),depth),{physicalNames:rows[0]?.palette??{}});
+   merged=mergeVectorWorldPacks(assembleAdaptiveVectorPacks(rows.map(r=>r.entry),depth),{physicalNames});
   }
   signal?.throwIfAborted();if(newest!==active)throw new DOMException('Historical vector superseded','AbortError');
   const world={...merged,day:c.day,range:{from:c.day,to:c.day},sourceDigest:c.sourceDigest,
    covers:context=>planHistoricVectorRoots(context,depth).every(a=>set.has(rootKey(a)))};
-  setLruEntry(historicalPlans,planKey,{world,histories,day:c.day,generation:c.generation,depth});trimLruCount(historicalPlans,2);
+  setLruEntry(historicalPlans,planKey,{world,histories,day:c.day,depth});trimLruCount(historicalPlans,cacheBudget.historicalCpuBytes<48*1024*1024?1:2);
   return result(world,histories);
  }
+ async function prefetchNavigation(c,{signal,canAssemble=()=>false}={}){
+  const active=newest;if(disposed||signal?.aborted||!active||active.day!==c.day||active.generation!==c.generation||c.sourceDigest!==spec.sourceDigest||!vectorSpec||!atlasSupportsDay(vectorSpec,c.day)||historicRoleCoarseFits(c))return false;
+  const index=await prepareVectorIndex();if(disposed||newest!==active||signal?.aborted)return false;
+  if(await vectorLoader.preflight(index,c,{signal,canContinue:()=>!disposed&&newest===active&&canAssemble()}))return true;
+  signal?.throwIfAborted();if(disposed||newest!==active)return false;return vectorLoader.prefetch(index,c,{signal});
+ }
  async function prepareAtlas(c,{poseKey,signal,preferGpu=false,session:territorySession,onProgress}){
+  const modern=vectorSpec&&atlasSupportsDay(vectorSpec,c.day),roleDay=roleWindows?.some(w=>w.from<=c.day&&c.day<=w.to);
+  // The modern whole-world path can share the same existing far-view LOD
+  // programs as history; preserve the previous exact high-zoom source path.
+  if(historicRoleSpec&&preferGpu&&c.camera.view.zoom<5&&roleDay&&(!historicRoleSpec.coarseOnly||historicRoleCoarseFits(c))&&(!modern||historicRoleSpec.coarseTolerance===.025&&historicRoleCoarseFits(c))){
+   const active=newest,check=()=>{signal?.throwIfAborted();if(newest!==active||!active||active.day!==c.day||active.generation!==c.generation)throw new DOMException('Historical vector superseded','AbortError');};check();
+   const [{loader,ownerResolver},physicalSession]=await Promise.all([prepareHistoricRoleLoader(),physicalClient.open(c,{signal,lazy:true})]);check();
+   const result=await prepareHistoricPrecompiledFrame({c,poseKey,signal,physicalSession,loader,ownerResolver,normalize:ids=>rawChain(ids,active),check,onProgress});
+   const world=result.gpuAtlas.atlas;
+   // A weak handle only; no scan/reconstruction on an ordinary date
+   // publication. The exact regional path above may later use it.
+   if(world.certificate&&world.rootCount===4050&&typeof WeakRef==='function')precompiledUniformSource={day:c.day,ref:new WeakRef(world)};
+   return result;
+  }
   if(vectorSpec&&atlasSupportsDay(vectorSpec,c.day)&&preferGpu){
    const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted vector date');
    const [world,session]=await Promise.all([prepareVectorIndex().then(index=>vectorLoader.prepare(index,c,{signal})),physicalClient.open(c,{signal})]);signal?.throwIfAborted();
    if(newest!==active)throw new DOMException('Vector date superseded','AbortError');
-   try{historicPhysicalUniforms??=createHistoricUniformPhysicalCache({manifest:physical,manifestSha256:spec.physical.manifestSha256,sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,modernDay:vectorSpec.day});historicPhysicalUniforms.remember(world);}catch{historicPhysicalUniforms?.clear();historicPhysicalUniforms=null;}
+   try{if(historicPhysicalUniformDay!==vectorSpec.day){historicPhysicalUniforms=createHistoricUniformPhysicalCache({manifest:physical,manifestSha256:spec.physical.manifestSha256,sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,modernDay:vectorSpec.day});historicPhysicalUniformDay=vectorSpec.day;}historicPhysicalUniforms.remember(world);}catch{historicPhysicalUniforms?.clear();historicPhysicalUniforms=null;historicPhysicalUniformDay=null;}
    const pick=async(coordinate,{signal}={})=>(await session.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
    return {gpuAtlas:{atlas:world,histories:vectorOwnerHistories(world,active),vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:session.key,pick}};
   }
@@ -228,5 +357,5 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   if(visible.length&&!await physicalResources.admitHydroFeatures(visible,{isCurrent}))fail('hydro selection admission failed');
   if(!isCurrent())throw new DOMException('Hydro pick superseded','AbortError');return visible.map(row=>normalizeObjectRef({domain:'hydro',type:row.properties.category,id:row.properties.pandolab_id??row.id}));
  }
- return Object.freeze({refs,labelsBySlot,hydroSlots,initialize,prepareDated,preparePhysicalContext,admitCountry,openTerritory,prepareAtlas,prepareDetailAtlas,preparePhysical:physicalClient.preparePhysical,prepareStrokes:createAnalyticSourceStrokeProvider(),acceptPhysical:physicalClient.acceptPhysical,waterPaint,admitHydro,refForId:id=>refs[slotById.get(id)]??null,detailCacheStats:()=>({...detailPacks.stats(),plans:detailPlans.stats(),historicPhysicalUniforms:{...(historicPhysicalUniforms?.stats()??{}),reusedPhysicalRoles,compiledPhysicalRoles}}),resetProject(){newest=null;waterPaintCache=null;historicPhysicalUniforms?.clear();historicPhysicalUniforms=null;reusedPhysicalRoles=compiledPhysicalRoles=0;detailPlans.clear();detailMerged.clear()},dispose(){disposed=true;historicPhysicalUniforms?.clear();historicPhysicalUniforms=null;waterPaintCache=null;physicalClient.dispose();newest=null;detailPlans.clear();detailPacks.clear();vectorPacks.clear();vectorBundles.clear();vectorLoader.clear();historicalChunks.clear();historicalPlans.clear();historicalBytes=0;detailIndexes.clear();detailMerged.clear();}});
+ return Object.freeze({refs,labelsBySlot,hydroSlots,initialize,prepareDated,preparePhysicalContext,admitCountry,openTerritory,prepareAtlas,prefetchNavigation,prepareDetailAtlas,preparePhysical:physicalClient.preparePhysical,prepareStrokes:createAnalyticSourceStrokeProvider(),acceptPhysical:physicalClient.acceptPhysical,waterPaint,admitHydro,refForId:id=>refs[slotById.get(id)]??null,releasePrepared(){if(packedStartupIndexWarmed)startupAssets.take(historicRoleSpec.strokeIndex);},detailCacheStats:()=>({...detailPacks.stats(),vectorPreflight:vectorLoader.stats(),plans:detailPlans.stats(),historicPhysicalUniforms:{...(historicPhysicalUniforms?.stats()??{}),reusedPhysicalRoles,compiledPhysicalRoles}}),resetProject(){if(packedStartupIndexWarmed)startupAssets.take(historicRoleSpec.strokeIndex);firstDated=false;rolePrefetch?.abort();rolePrefetch=null;newest=null;waterPaintCache=null;historicPhysicalUniforms?.clear();historicPhysicalUniforms=null;historicPhysicalUniformDay=null;precompiledUniformSource=null;reusedPhysicalRoles=compiledPhysicalRoles=0;detailPlans.clear();detailMerged.clear()},dispose(){if(packedStartupIndexWarmed)startupAssets.take(historicRoleSpec.strokeIndex);firstDated=false;rolePrefetch?.abort();rolePrefetch=null;disposed=true;expectedByMonth.clear();historicPhysicalUniforms?.clear();historicPhysicalUniforms=null;historicPhysicalUniformDay=null;precompiledUniformSource=null;waterPaintCache=null;physicalClient.dispose();newest=null;detailPlans.clear();detailPacks.clear();historicRoleLoader?.clear();historicRoleLoader=null;vectorPacks.clear();vectorBundles.clear();vectorLoader.clear();historicalChunks.clear();historicalPlans.clear();historicalBytes=0;detailIndexes.clear();detailMerged.clear();}});
 }

@@ -1,6 +1,6 @@
 import {buildVectorArrangement} from './analytic-vector-arrangement.js';
 import {sha256String} from './globe-analytic-sha256.js';
-import {rat, rational, rawOf, point, pointFmt, fmt, num, cmp, min, max, add, sub, mid, same, on, clip, crossing, intersection, tileBounds} from './globe-analytic-rational.js';
+import {rat, rational, rawOf, point, pointFmt, fmt, num, cmp, min, max, add, sub, mul, mid, same, on, clip, crossing, intersection, tileBounds} from './globe-analytic-rational.js';
 
 const END='9999-12-31',START='0001-01-01';
 const dateLike=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -504,7 +504,48 @@ export function createCanonicalTileCompiler(input,options={}){
     return buildVectorArrangement(address,{getCandidates:b=>data.index.local?.(b)??data.index(b),sample,physicalRole,scopeBounds,
       resolve:(faces,p)=>winner(faces,faces.length>1&&!physicalRole?hierarchyPairs(data.hierarchy,data.owner,p,faces):[],physicalRole),maxEdges,maxDepth,maxOverflowDepth,maxCells,maxExactEdges});
   }
-  return {materialize,materializeAsync,materializeVectorDisplay,displaySampler,query:queryCanonicalCell,releaseDate(){cachedDay=null;state=null;directDay=null;direct=null;}};
+  // Fingerprint the inputs affecting an exact local display arrangement,
+  // independently from date and owner labels. Use the same already-indexed
+  // active edges, sampler and hierarchy as the actual compiler; do not
+  // reparse the full source band for each root.
+  function vectorEpochFingerprint(day,address){
+    const data=dateState(day),b=tileBounds(address);
+    if(!data.certified||cmp(b[1],band[0])<0||cmp(b[3],band[1])>0)throw Error('Uncertified vector epoch source');
+    const local=[],faces=new Set();
+    for(const e of data.index.local?.(b)??data.index(b)){
+      if(cmp(max(e.a[0],e.b[0]),b[0])<0||cmp(min(e.a[0],e.b[0]),b[2])>0||cmp(max(e.a[1],e.b[1]),b[1])<0||cmp(min(e.a[1],e.b[1]),b[3])>0)continue;
+      const q=clip(e.a,e.b,b);if(!q||same(...q))continue;
+      // Preserve multiplicity and ordering: coincident signed incidence is
+      // not a geometric set. No rounding or owner-chain alias is allowed.
+      local.push([e.arcId,e.offset,pointFmt(e.a),pointFmt(e.b),pointFmt(q[0]),pointFmt(q[1]),e.left,e.right]);
+      if(e.left)faces.add(e.left);if(e.right)faces.add(e.right);
+    }
+    const sample=displaySampler(day);let anchor=null,seed=null;
+    for(const ix of [7,3,10,1,12]){if(anchor)break;for(const iy of [8,4,12,1,16]){
+      const p=[add(b[0],mul(sub(b[2],b[0]),rational(BigInt(ix),13n))),add(b[1],mul(sub(b[3],b[1]),rational(BigInt(iy),17n)))];
+      const result=sample(pointFmt(p));if(result.kind==='boundary')continue;
+      if(result.kind!=='face')throw Error('Unadmitted vector epoch anchor '+result.reason);
+      anchor=pointFmt(p);seed=result.faces;for(const f of seed)faces.add(f);break;
+    }}
+    if(!anchor)throw Error('No certified vector epoch interior anchor');
+    const boxes=new Set(),pairs=new Set();
+    for(const [child,scopes]of data.hierarchy.scopesByFace)for(const scope of scopes){
+      const q=scope.exactBounds;
+      if(cmp(q[0],b[2])>=0||cmp(q[2],b[0])<=0||cmp(q[1],b[3])>=0||cmp(q[3],b[1])<=0)continue;
+      const box=q.map(fmt);boxes.add(JSON.stringify(box)); // even unrelated scopes split arrangement slabs
+      const object=data.owner.get(child)?.at(-1);
+      if(!faces.has(child)||!object||scope.childId&&scope.childId!==object)continue;
+      for(const r of data.hierarchy.relationsByChild.get(object)??[]){
+        if(scope.relationId&&scope.relationId!==r.id||scope.parentId&&scope.parentId!==r.parentId)continue;
+        for(const parent of faces)if(parent!==child&&data.owner.get(parent)?.at(-1)===r.parentId)pairs.add(JSON.stringify([parent,child,box]));
+      }
+    }
+    const semantic=[...faces].sort((a,b)=>a-b).map(f=>[f,data.owner.get(f)??[]]);
+    const geometryKey=hash([address,band.map(fmt),envelope.map(fmt),local,anchor,seed]),admissionKey=hash([[...boxes].sort(),[...pairs].sort()]),semanticKey=hash(semantic);
+    const structuralKey=hash(['vector-local-epoch-v1',geometryKey,admissionKey,physicalRole,maxEdges,maxFaces,maxCells,maxDepth,maxBudgetDepth,maxOverflowDepth,maxExactEdges,maxExactFaces,vectorFastUniform,exactOnlyFallback]);
+    return {structuralKey,geometryKey,admissionKey,semanticKey};
+  }
+  return {materialize,materializeAsync,materializeVectorDisplay,vectorEpochFingerprint,displaySampler,query:queryCanonicalCell,releaseDate(){cachedDay=null;state=null;directDay=null;direct=null;}};
 
 }
 function inside(bounds,p){return cmp(p[0],bounds[0])>=0&&cmp(p[0],bounds[2])<0&&cmp(p[1],bounds[1])>=0&&cmp(p[1],bounds[3])<0;}

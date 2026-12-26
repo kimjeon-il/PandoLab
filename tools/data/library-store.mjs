@@ -15,11 +15,14 @@ import {readBuiltinCountry,readBuiltinCountryStoredBytes,refreshBuiltinReadIndex
 import {builtinCountryAssets,builtinCountryFileSpecs,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {decodeTerritorialSource} from './territorial-source-codec.mjs';
 import {assertOriginalAuthoringSourceStorageChanges,assertTerritorialSourceResourceBytes} from './territorial-original-authoring.mjs';
-import {defaultRoot,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,decodeArchiveEntries,withLibraryLock,withReviewPreparationLock,organizationTree} from "./library-context.mjs";
+import {defaultRoot,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,decodeArchiveEntries,withLibraryLock,organizationTree} from "./library-context.mjs";
 import {reportRegistry,writeReportRegistry,checkedReportPath,assertReportSubject} from "./library-reports.mjs";
 import {compactOwnedCheckout,libraryWriteLeases,scopesOverlap,prepareOwnedLibraryData,ownedMaterializedView} from "./library-runtime.mjs";
 import {libraryStoragePath, preserveClassifiedStorage} from './library-storage-paths.mjs';
 import {assertModernFreeze} from './modern-boundary-freeze.mjs';
+import {identityRegistryPath} from './topology-catalog.mjs';
+import {worldDirectory as builtinDirectory,worldIndexPath as builtinIndexPath,
+  assertTerritoryScope,assertTerritoryWrite,prepareTerritoryWrite,territoryInput} from './territory-catalog.mjs';
 
 function validateExpectedLibraryRevision(expectedRevision) {
   if (expectedRevision !== undefined && (typeof expectedRevision !== 'string' || !/^[a-f0-9]{40}$/.test(expectedRevision))) {
@@ -32,7 +35,7 @@ function validateExpectedBranch(expectedBranch) {
 }
 
 function archiveFile(path,bytes,direct,put){
-  direct ||= path.startsWith('assets/data/builtin-world/generated/v1/faces/');
+  direct ||= path.startsWith('assets/data/territories/faces/');
   direct ||= /^assets\/data\/hydro\/v\d+\.\d+\.\d+\/(?:manifest\.json|hydro\.bin)$/.test(path);
   const sha256=contentHash(bytes);
   const sourceGeometry=path.startsWith('assets/data/territorial-entities/source/geometries/');
@@ -275,7 +278,7 @@ export async function storeBuiltinHistoricalComponentReuse({root=defaultRoot,don
  const stored=storeLocalViewerEdition({root,baselineRevision:baseline,sourceRevision:git(root,['rev-parse','HEAD']),
   kind:'historical polygon component reuse',prepare:readBaseline=>{
    const edition=buildHistoricalComponentReuse({baseline,donorRevision,readBaseline,readDonor,updates,
-    indexPath:'assets/data/builtin-world/generated/v1/index.json'});
+    indexPath:'assets/data/territories/index.json'});
    assertReviewedBorderEdition(edition);plan=edition.plan;
    return edition.files;
   }});
@@ -303,7 +306,7 @@ export async function storeBuiltinHistoricalModernReuse({root=defaultRoot,candid
  const stored=storeLocalViewerEdition({root,baselineRevision:baseline,sourceRevision:git(root,['rev-parse','HEAD']),
   kind:'reviewed historical modern reuse',prepareRemoteWorkBranch,prepare:(readBaseline,readBaselineFiles)=>{
    const edition=buildHistoricalModernReuseAlignment({baseline,donorRevision,readBaseline,readBaselineFiles,readDonor,readDonorFiles,candidate,
-    indexPath:'assets/data/builtin-world/generated/v1/index.json'});
+    indexPath:'assets/data/territories/index.json'});
    assertReviewedBorderEdition(edition);
    plan=edition.plan;
    return edition.files;
@@ -330,12 +333,12 @@ export async function storeBuiltinHistoricalViewerIntegration({root=defaultRoot,
  const archive=revision=>JSON.parse(git(shared,['show',revision+':archive/index.json'])).files;
  const common=archive(commonRevision),history=archive(historyRevision),published=archive(publicationBaseline);
  const same=(a,b)=>a?.sha256===b?.sha256&&a?.bytes===b?.bytes;
- const indexPath='assets/data/builtin-world/generated/v1/index.json';
+ const indexPath='assets/data/territories/index.json';
  const prefix=indexPath.slice(0,indexPath.lastIndexOf('/')+1);
  const scopedInputs=[];
  for(const path of new Set([...Object.keys(common),...Object.keys(history)])){
-  if(!path.startsWith('assets/data/')||path.startsWith(prefix)||same(common[path],history[path]))continue;
-  const isHistoricalSource=/^assets\/data\/territorial-entities\/(?:source\/countries\/state-soviet-union[-\w]*\.json|generated\/v2\/(?:state-soviet-union[-\w]*\.json\.gz|index\.json))$/.test(path);
+  if(!path.startsWith('assets/data/')||(path.startsWith(prefix)&&!path.startsWith(prefix+'observations/'))||same(common[path],history[path]))continue;
+  const isHistoricalSource=/^assets\/data\/(?:territorial-entities\/source\/countries\/state-soviet-union[-\w]*\.json|territories\/observations\/state-soviet-union[-\w]*\.json\.gz)$/.test(path);
   if(!isHistoricalSource&&!/^assets\/data\/builtin-world\/source\/lsib-11\.4-historical-display\/[a-f0-9]{64}\.json\.gz$/.test(path))
    throw Error('Unexpected input in the historical Viewer release: '+path);
   if(!history[path]||!same(published[path],common[path]))throw Error('Historical Viewer source input conflicts with publication: '+path);
@@ -359,7 +362,7 @@ export async function storeWorldPolygonsDisplay({root=defaultRoot,sourceBytes,re
   const {buildWorldPolygonsDisplayEdition,assertReviewedBorderEdition}=await import('../build/reviewed-border-edition.mjs');
   validateExpectedLibraryRevision(pendingRevision);
   const appRevision=libraryConfig(root).revision,baselineRevision=pendingRevision??appRevision,sourceRevision=git(root,['rev-parse','HEAD']);
-  const indexPath='assets/data/builtin-world/generated/v1/index.json';
+  const indexPath='assets/data/territories/index.json';
   if([repairDetachedHoles,composition,reviewed,partition].filter(Boolean).length>1)throw Error('Choose one World Polygons display edition');
   const sourcePath=worldPolygonsDisplayEvidencePath(repairDetachedHoles||composition||reviewed||partition?contentHash(sourceBytes):null,
     partition?'partitions':reviewed?'reviewed':composition?'compositions':'repairs');
@@ -382,7 +385,7 @@ export async function storeLsibDisplay({root=defaultRoot,sourceBytes,displayVali
   let plan;
   const stored=storeLocalViewerEdition({root,baselineRevision,appRevision,sourceRevision,kind:historical?'historical LSIB 11.4 display':'LSIB 11.4 display',
     advanceWorkBranch:publicationBaseline===undefined,prepare:readBaseline=>{
-      const inputs={baseline:baselineRevision,readBaseline,indexPath:'assets/data/builtin-world/generated/v1/index.json',sourceBytes};
+      const inputs={baseline:baselineRevision,readBaseline,indexPath:'assets/data/territories/index.json',sourceBytes};
       const edition=historical?buildHistoricalLsibDisplayEdition({...inputs,includeSameSource})
         :buildLsibDisplayEdition({...inputs,expectedDisplayValidFrom:displayValidFrom});
       assertReviewedBorderEdition(edition);
@@ -404,7 +407,7 @@ export async function storeArchivedTerritorialRestoration({root=defaultRoot,publ
   const stored=storeLocalViewerEdition({root,appRevision,sourceRevision,baselineRevision:publicationBaseline,
     kind:'archived territorial display restoration',prepare:(readBaseline,readBaselineFiles)=>{
       const edition=buildArchivedTerritorialRestoration({
-        baseline:publicationBaseline,donorRevision,indexPath:'assets/data/builtin-world/generated/v1/index.json',
+        baseline:publicationBaseline,donorRevision,indexPath:'assets/data/territories/index.json',
         readBaseline,readBaselineFiles,
         readDonor:path=>decodeArchiveEntry(shared,donor[path],donorRevision),
         readDonorFiles:paths=>decodeArchiveEntries(shared,new Map(paths.map(path=>[path,donor[path]])),donorRevision),
@@ -434,7 +437,7 @@ export async function storeReviewedNeAlignment({root=defaultRoot,baselineRevisio
       };
       for(const evidence of receipts){
         const edition=buildReviewedNeAlignment({baseline:baselineRevision,readBaseline:read,readBaselineFiles:readFiles,
-          indexPath:'assets/data/builtin-world/generated/v1/index.json',sourceBytes:evidence});
+          indexPath:'assets/data/territories/index.json',sourceBytes:evidence});
         assertReviewedBorderEdition(edition);
         for(const [name,bytes] of edition.files)files.set(name,bytes);
         plans.push(edition.plan);
@@ -457,7 +460,7 @@ export async function storeReviewedSplineAlignment({root=defaultRoot,baselineRev
   const stored=storeLocalViewerEdition({root,baselineRevision,appRevision,sourceRevision:git(root,['rev-parse','HEAD']),
     kind:'reviewed boundary spline',prepareRemoteWorkBranch,prepare:(readBaseline,readBaselineFiles)=>{
       const edition=buildReviewedSplineAlignment({baseline:baselineRevision,readBaseline,readBaselineFiles,
-        indexPath:'assets/data/builtin-world/generated/v1/index.json',receipts});
+        indexPath:'assets/data/territories/index.json',receipts});
       assertReviewedBorderEdition(edition);
       plan=edition.plan;
       return edition.files;
@@ -480,10 +483,10 @@ export async function storeLocalTerritorialRetirement({root=defaultRoot,retireme
     return decodeArchiveEntry(shared,entry,baselineRevision);
   };
   const readRecovery=path=>split&&path===retirement.replacementSource?.path?replacementSource:read(path);
-  const territorial='assets/data/territorial-entities', builtin='assets/data/builtin-world/generated/v1';
-  const indexPath=territorial+'/generated/v2/index.json', viewPath=territorial+'/source/views/world.json';
+  const territorial='assets/data/territorial-entities', builtin='assets/data/territories';
+  const indexPath=builtinIndexPath, viewPath=territorial+'/source/views/world.json';
   const policyPath='assets/data/historical-world/policy.json', worldPath='assets/data/world/current.json';
-  const previousSourceIndex=JSON.parse(read(indexPath));
+  const previousSourceIndex=JSON.parse(read(indexPath)).sourceCatalog;
   const plan=planTerritorialRetirement(retirement,previousSourceIndex,{readRecovery:read});
   const {colombianChunk}=plan,policy=JSON.parse(read(policyPath));
   if(plan.existingColombia){
@@ -504,7 +507,7 @@ export async function storeLocalTerritorialRetirement({root=defaultRoot,retireme
     assertNoRetiredReferences(JSON.parse(bytes),retiredReferences);
   const publication=split?buildMinorOutlyingIslandPublication({plan,previousSourceIndex,policy,readBaseline:read,readRecovery}):{
     sourceIndex:plan.index,view:plan.index.views[0],displayPolicy:plan.displayPolicy,
-    sourceFiles:independent?new Map():new Map([[territorial+'/generated/v2/'+colombianChunk.nextEntry.file,colombianChunk.stored]]),
+    sourceFiles:independent?new Map():new Map([['assets/data/territories/observations/'+colombianChunk.nextEntry.file,colombianChunk.stored]]),
     files:buildBuiltinWorldRetirementPublication({retirement,sourceIndex:plan.index,previousSourceIndex,view:plan.index.views[0],
       policy,previousIndex:plan.previousBuiltinIndex,previousCoverage:plan.previousCoverage,displayPolicy:plan.displayPolicy,readRecovery}),
   };
@@ -527,7 +530,9 @@ export async function storeLocalTerritorialRetirement({root=defaultRoot,retireme
   const files=new Map(world.files);
   for(const [file,bytes] of publication.files)files.set(builtin+'/'+file,bytes);
   for(const [file,bytes] of publication.sourceFiles)files.set(file,bytes);
-  files.set(indexPath,serialize(publication.sourceIndex));
+  const catalog=JSON.parse(files.get(indexPath));
+  catalog.sourceCatalog=publication.sourceIndex;
+  files.set(indexPath,Buffer.from(JSON.stringify(catalog)+'\n'));
   files.set(viewPath,serialize(publication.view));
   if(!independent)files.set(retirementDisplayPath,serialize(publication.displayPolicy));
   const evidence=serialize({schemaVersion:1,baselineRevision,retirement,worldProof:JSON.parse(world.proofBytes)});
@@ -581,37 +586,41 @@ export function storeLocalProjectCatalog({root=defaultRoot,projectId,baselineRev
 export async function storeJointDisplayEdition({root=defaultRoot,edition}){
   const {assertReviewedBorderEdition}=await import('../build/reviewed-border-edition.mjs');
   assertReviewedBorderEdition(edition);
-  if(edition.plan.kind!=='joint-display'||!edition.files.has('assets/data/builtin-world/generated/v1/index.json'))
+  if(edition.plan.kind!=='joint-display'||!edition.files.has('assets/data/territories/index.json'))
     throw Error('Expected a reviewed joint display edition');
   return storeLocalViewerEdition({root,baselineRevision:edition.baseline,appRevision:libraryConfig(root).revision,sourceRevision:git(root,['rev-parse','HEAD']),
     kind:'joint display',retainPin:true,prepare:()=>edition.files});
 }
 
-const builtinDirectory='assets/data/builtin-world/generated/v1/';
-
-const builtinIndexPath=builtinDirectory+'index.json';
-
-export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map(),batches=[]}){
+export function prepareTerritoryCatalog({root=defaultRoot,base}){
   validateExpectedLibraryRevision(base);
-  const {readGlobeFaces}=await import('../../scripts/lib/globe-territorial-faces.mjs');
+  return storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
+    sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial catalog',candidate:true,
+    prepare:read=>new Map([[builtinIndexPath,read(builtinIndexPath)]])});
+}
+
+export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map(),batches=[],scope=null}){
+  validateExpectedLibraryRevision(base);
+  const {readGlobeOutlines}=await import('../../scripts/lib/globe-analytic-outlines.mjs');
   const {topologyCatalog}=await import('./topology-catalog.mjs');
-  return withReviewPreparationLock(root,()=>storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
+  return storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
     sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
     removalReceipts,prepare:(read,readMany)=>{
       const input=path=>changed.get(path)??edition.get(path)??read(path);
-      const data=readGlobeFaces(input);
+      const data=readGlobeOutlines(input);
       const bytes=read(builtinIndexPath),index=JSON.parse(bytes);
-      const specs=index.entities.flatMap(builtinCountryFileSpecs);
+      const specs=index.entities.filter(e=>!scope||scope.has(e.entityId)).flatMap(builtinCountryFileSpecs);
       const batch=readMany([...new Set(specs.map(s=>builtinDirectory+s.file))]);
       batch.set(builtinIndexPath,bytes);
-      const result=topologyCatalog(data,file=>batch.get(builtinDirectory+file)??read(builtinDirectory+file),batches);
+      const result=topologyCatalog(data,file=>batch.get(builtinDirectory+file)??read(builtinDirectory+file),batches,read,scope);
+      if(result.registry)changed.set(identityRegistryPath,result.registry);
       for(const [file,bytes] of result.files)changed.set(builtinDirectory+file,bytes);
       for(const spec of result.removed){
         const path=builtinDirectory+spec.file;
         removalReceipts.set(path,{path,sha256:spec.sha256});
       }
       return changed;
-    }}));
+    }});
 }
 
 export function facePublicationPaths(base,source,root=defaultRoot){
@@ -622,8 +631,13 @@ export function facePublicationPaths(base,source,root=defaultRoot){
   const table=rev=>JSON.parse(git(shared,['show',rev+':archive/index.json'])).files;
   const a=table(base),b=table(source);
   const paths=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]?.sha256!==b[p]?.sha256);
-  if(!paths.length||paths.some(p=>!p.startsWith(builtinDirectory)||
-    !/^(index\.json|(?:faces\/world|countries|country-parts)\/.+)$/.test(p.slice(builtinDirectory.length))))
+  if(paths.includes(identityRegistryPath)){
+    const index=JSON.parse(decodeArchiveEntry(shared,b[builtinIndexPath],source));
+    if(!paths.includes(builtinIndexPath)||index.countryObjects?.sourcePath!==identityRegistryPath||
+      index.countryObjects.sourceSha256!==b[identityRegistryPath]?.sha256)throw Error('Unpaired identity registry');
+  }
+  if(!paths.length||paths.some(p=>p!==identityRegistryPath&&(!p.startsWith(builtinDirectory)||
+    !/^(index\.json|(?:faces\/world|countries|country-parts)\/.+)$/.test(p.slice(builtinDirectory.length)))))
     throw Error('Unexpected face publication scope');
   return paths;
 }
@@ -655,7 +669,7 @@ export async function storeReviewedWorkChanges(payload,{root=defaultRoot}={}){
   const shared=librarySharedCheckout(root);
   const reviewRecords=payload.reviewRecords??[payload.reviewRecord];
   if(!Array.isArray(reviewRecords)||!reviewRecords.length||new Set(reviewRecords).size!==reviewRecords.length||reviewRecords.some(id=>!/^[a-f0-9]{64}$/.test(id)))throw Error('Missing review record');
-  return withReviewPreparationLock(root,()=>{
+  const attempt=async()=>{
     const local=git(shared,['rev-parse','refs/heads/work/active']);
     const remote=git(shared,['rev-parse','refs/remotes/origin/work/active']);
     const base=git(shared,['merge-base',local,remote]);
@@ -667,7 +681,13 @@ export async function storeReviewedWorkChanges(payload,{root=defaultRoot}={}){
     return storeLocalViewerEdition({root,baselineRevision:latest,appRevision:libraryConfig(root).revision,
       sourceRevision:git(root,['rev-parse','HEAD']),kind:'reviewed boundaries',advanceWorkBranch:true,reviewWork:true,reviewRecords,
       prepare:(read,readBatch)=>encodeReview(payload,read,readBatch)});
-  },{batch:reviewRecords.length>1});
+  };
+  for(let retries=0;;retries++){
+    try{return await attempt();}
+    catch(error){
+      if(retries>=2||!/(PANDO_RETRY_HEAD|cannot lock ref)/.test(error.message))throw error;
+    }
+  }
 }
 
 // Build from the published data tree, never the head of an unrelated edit.
@@ -687,15 +707,17 @@ export async function prepareReviewedRelease(base,records,{root=defaultRoot}={})
 
 }
 
-export async function prepareAdjacentGeometryPeriodEdition(base,matches,{root=defaultRoot}={}){
+export async function prepareAdjacentGeometryPeriodEdition(base,matches,{root=defaultRoot,reviews=[]}={}){
   validateExpectedLibraryRevision(base);
   const {encodeAdjacentBuiltinGeometryPeriods}=await import('./builtin-country-bytes.mjs');
+  if(reviews.length&&matches.length)throw Error('Keep reviewed and exact joins separate');
   return storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
-    sourceRevision:git(root,['rev-parse','HEAD']),kind:'identical adjacent display periods',candidate:true,
+    sourceRevision:git(root,['rev-parse','HEAD']),kind:reviews.length?'reviewed adjacent display periods':'identical adjacent display periods',candidate:true,
     prepare:(read,readBatch)=>{
       const previous=JSON.parse(read(builtinIndexPath));
       const files=encodeAdjacentBuiltinGeometryPeriods(previous,file=>read(builtinDirectory+file),matches,
-        paths=>new Map([...readBatch(paths.map(path=>builtinDirectory+path))].map(([path,bytes])=>[path.slice(builtinDirectory.length),bytes])));
+        paths=>new Map([...readBatch(paths.map(path=>builtinDirectory+path))].map(([path,bytes])=>[path.slice(builtinDirectory.length),bytes])),
+        reviews);
       return new Map([...files].map(([file,bytes])=>[builtinDirectory+file,bytes]));
     }});
 }
@@ -751,12 +773,16 @@ export function storeBuiltinReadIndexRepair({root=defaultRoot,baselineRevision,e
 
 // Check the effective publication, including descriptor files retained from
 // the destination. A scoped push must not publish one side of the pair alone.
-function checkBuiltinPublication({baseline,candidate,included,read}){
+function checkBuiltinPublication({baseline,candidate,included,read,readBaseline}){
   const descriptorPath=path=>path.startsWith(builtinDirectory+'countries/')||path.startsWith(builtinDirectory+'country-parts/');
   const touched=path=>included(path)&&baseline.files[path]?.sha256!==candidate.files[path]?.sha256;
-  const changed=Object.keys({...baseline.files,...candidate.files}).filter(path=>descriptorPath(path)&&touched(path));
-  if(!touched(builtinIndexPath)&&!changed.length)return;
+  const changed=Object.keys({...baseline.files,...candidate.files}).filter(path=>territoryInput(path)&&touched(path));
+  if(!changed.length)return;
   const index=JSON.parse(read(builtinIndexPath));
+  const receipt=path=>(included(path)?candidate:baseline).files[path]?.sha256;
+  assertTerritoryScope(changed,baseline.files,receipt,read,index,readBaseline);
+  assertTerritoryWrite(index,receipt);
+  if(!touched(builtinIndexPath)&&!changed.some(descriptorPath))return;
   validateBuiltinReadIndex(index);
   for(const entry of index.entities)for(const spec of builtinCountryFileSpecs(entry)){
     const path=builtinDirectory+spec.file;
@@ -768,23 +794,10 @@ function checkBuiltinPublication({baseline,candidate,included,read}){
 
 // Keep a verified candidate while another writer uses the checkout. Only
 // retry lock acquisition. A changed ref must go back through preparation.
-async function commitReviewedEdition(root, revision, commit){
-  const deadline=Date.now()+120000;
-  for(let delay=250;;delay=Math.min(delay*2,3000)){
-    try{
-      withLibraryLock(root,commit);
-      return {revision};
-    }catch(error){
-      if(Date.now()>=deadline||error.cause?.code!=='EEXIST'||!/^Library (preparation|storage) is already running/.test(error.message))throw error;
-      await new Promise(resolve=>setTimeout(resolve,delay));
-    }
-  }
-}
-
 function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevision,sourceRevision,kind,prepare,candidate=false,reviewWork=false,reviewRecords=[],advanceWorkBranch=false,prepareRemoteWorkBranch=false,retainPin=false,removalReceipts=new Map()}){
   const prepareEdition=()=>{
-    if(git(root,['rev-parse','HEAD'])!==sourceRevision||(!candidate&&!reviewWork&&git(root,['symbolic-ref','--short','HEAD'])!=='work/active')
-      ||libraryConfig(root).revision!==appRevision)
+    if(!reviewWork&&(git(root,['rev-parse','HEAD'])!==sourceRevision||(!candidate&&git(root,['symbolic-ref','--short','HEAD'])!=='work/active')
+      ||libraryConfig(root).revision!==appRevision))
       throw Error('Application revision changed before storing the Viewer edition');
     const shared=librarySharedCheckout(root),head=git(shared,['rev-parse','HEAD']);
     // A remote-based preparation uses pinned archive bytes and a scratch index.
@@ -825,8 +838,10 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       if(!entry)throw Error('Missing source in Viewer baseline: '+path);
       return entry;
     };
-    const files=prepare(path=>decodeArchiveEntry(shared,entryFor(path),baselineRevision,{fetch:!!candidate}),
+    const read=path=>decodeArchiveEntry(shared,entryFor(path),baselineRevision,{fetch:!!candidate});
+    const files=prepare(read,
       paths=>decodeArchiveEntries(shared,new Map(paths.map(path=>[path,entryFor(path)])),baselineRevision,{fetch:!!candidate}));
+    prepareTerritoryWrite(files,baseline.files,read,removalReceipts);
     if(files.has(builtinIndexPath))assertModernFreeze(shared,
       ()=>JSON.parse(decodeArchiveEntry(shared,entryFor(builtinIndexPath),baselineRevision)),
       ()=>JSON.parse(files.get(builtinIndexPath)));
@@ -907,15 +922,15 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       if(prepareRemoteWorkBranch)
         return {revision,retained:null,files:[...files.keys()].sort(),removed:[...removalReceipts.keys()].sort()};
       if(reviewWork){
-        return commitReviewedEdition(root,revision,()=>{
-          if(git(root,['rev-parse','HEAD'])!==sourceRevision||libraryConfig(root).revision!==appRevision)
-            throw Error('PANDO_RETRY_HEAD');
-          if(!previousPending&&git(shared,['rev-parse','refs/remotes/origin/work/active'])!==baselineRevision)
-            throw Error('PANDO_RETRY_HEAD');
-          if(libraryWriteLeases(shared).some(l=>l.alive&&l.prefixes.some(p=>[...selected].some(q=>scopesOverlap(p,q)))))throw Error('A library writer overlaps the Viewer edition');
-          run(['update-ref','--stdin'],['start',...reviewRecords.map(id=>'create refs/pando/review/records/'+id+' '+revision),'update '+workRef+' '+revision+' '+local,
-          (previousPending?'update '+pendingRef+' '+revision+' '+previousPending:'create '+pendingRef+' '+revision),'prepare','commit',''].join('\n'));
-        });
+        // Compare and advance just these refs in a single Git transaction.
+        if(git(shared,['rev-parse',workRef])!==local||git(shared,['for-each-ref','--format=%(objectname)',pendingRef])!==previousPending)
+          throw Error('PANDO_RETRY_HEAD');
+        if(!previousPending&&git(shared,['rev-parse','refs/remotes/origin/work/active'])!==baselineRevision)
+          throw Error('PANDO_RETRY_HEAD');
+        if(libraryWriteLeases(shared).some(l=>l.alive&&l.prefixes.some(p=>[...selected].some(q=>scopesOverlap(p,q)))))throw Error('A library writer overlaps the Viewer edition');
+        run(['update-ref','--stdin'],['start',...(!previousPending?['verify refs/remotes/origin/work/active '+baselineRevision]:[]),...reviewRecords.map(id=>'create refs/pando/review/records/'+id+' '+revision),'update '+workRef+' '+revision+' '+local,
+        (previousPending?'update '+pendingRef+' '+revision+' '+previousPending:'create '+pendingRef+' '+revision),'prepare','commit',''].join('\n'));
+        return {revision};
       }
       if(advanceWorkBranch){
         git(shared,['update-ref',workRef,revision,baselineRevision]);
@@ -1005,16 +1020,17 @@ function viewerPublicationState(root,ref){
 function connectPublishedViewer(root,ref,start,config,revision,assertDataHead){
  const pin={...config,revision};
  let viewerRevision=start.remote;
- if(start.remote===start.head&&config.revision!==revision){
+ const remotePin=start.remote===start.head?config:JSON.parse(git(root,['show',start.remote+':'+viewerPinPath]));
+ if(remotePin.revision!==revision){
   const scratch=resolve(root,'.library-data','viewer-pin-'+randomUUID()+'.index');
   const env={...process.env,GIT_INDEX_FILE:scratch,GIT_NO_LAZY_FETCH:'1'};
   const run=(args,input)=>execFileSync('git',[...gitOptions,...args],{cwd:root,env,input,encoding:'utf8',stdio:'pipe'}).trim();
   try{
-   run(['read-tree',start.head]);
+   run(['read-tree',start.remote]);
    const oid=run(['hash-object','-w','--stdin'],JSON.stringify(pin,null,2)+'\n');
    run(['update-index','--cacheinfo','100644,'+oid+','+viewerPinPath]);
    const tree=run(['write-tree']);
-   viewerRevision=run([...publisherIdentity,'commit-tree',tree,'-p',start.head,'-m','Pin map edition '+revision]);
+   viewerRevision=run([...publisherIdentity,'commit-tree',tree,'-p',start.remote,'-m','Pin map edition '+revision]);
   }finally{
    for(const path of [scratch+'.lock',scratch])if(existsSync(path))unlinkSync(path);
   }
@@ -1040,7 +1056,10 @@ function connectPublishedViewer(root,ref,start,config,revision,assertDataHead){
 }
 
 export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,sourceRevision,branch='main',updateAppPin=true,connectViewer=false,verifyRemote=verifyRemoteRuntimeResources}={}){
- validateExpectedBranch(branch);
+ // Isolated review runs publish only data and never write Viewer pins or receipts.
+ const trial=Boolean(/^work\/review-race-[a-z0-9-]+$/.test(branch)&&branch===process.env.PANDO_REVIEW_TEST_BRANCH
+   &&!connectViewer&&!updateAppPin&&sourceRevision&&expectedRemote);
+ if(!trial)validateExpectedBranch(branch);
  validateExpectedLibraryRevision(sourceRevision);
  validateExpectedLibraryRevision(expectedRemote);
  if(connectViewer&&(branch!=='work/active'||!sourceRevision))
@@ -1048,10 +1067,10 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
  if((!connectViewer&&!expectedRemote)||!Array.isArray(prefixes)||!prefixes.length
    ||prefixes.some(path=>!/^assets\/data\/[A-Za-z0-9._/-]+$/.test(path)||path.split('/').some(part=>!part||part==='.'||part==='..')))
   throw Error('Runtime publication requires explicit data prefixes and an expected remote revision');
- return withLibraryLock(root,()=>{
+ const workPublication=trial||branch==='work/active';
+ const publish=()=>{
   const shared=librarySharedCheckout(root),config=libraryConfig(root),source=sourceRevision??config.revision,head=git(shared,['rev-parse','HEAD']);
-  const workPublication=branch==='work/active';
-  if(workPublication&&(git(root,['branch','--show-current'])!==branch||!sourceRevision))
+  if(!trial&&workPublication&&(git(root,['branch','--show-current'])!==branch||!sourceRevision))
    throw Error('Work branch publication requires the Viewer work branch and an explicit stored edition');
   // Main publication uses a scratch index and a receipt with the original tree.
   // Filter tracked edits here. Thousands of individual asset paths can exceed
@@ -1068,10 +1087,25 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
     ||git(shared,['diff','--name-only','--no-renames','-z','--','archive/index.json','assets/data'])
       .split('\0').some(path=>path==='archive/index.json'||included(path)))))
    throw Error('Preserve library source work before runtime publication');
-  if(libraryWriteLeases(shared).some(lease=>lease.alive&&lease.prefixes.some(a=>prefixes.some(b=>scopesOverlap(a,b)))))throw Error('Runtime publication overlaps an active writer');
+  const checkWriters=()=>{
+   if(libraryWriteLeases(shared).some(lease=>lease.alive&&lease.prefixes.some(a=>prefixes.some(b=>scopesOverlap(a,b)))))throw Error('Runtime publication overlaps an active writer');
+  };
+  checkWriters();
   const ref=libraryPublicationRef(branch);
   const remote=()=>publicationHead(shared,ref);
   const dataStart=remote();
+  function changedHead(message,cause){
+    const error=Error(message,{cause});
+    if(workPublication){
+      const latest=remote();
+      git(shared,['fetch','--no-tags','--no-write-fetch-head','origin',latest]);
+      if(latest!==baselineRevision){
+        git(shared,['merge-base','--is-ancestor',baselineRevision,latest]);
+        error.remoteRevision=latest;
+      }
+    }
+    throw error;
+  }
   const parents=workPublication?git(shared,['rev-list','--parents','-n','1',source]).split(/\s+/).slice(1):[];
   const baselineRevision=expectedRemote??parents[0];
   const directCandidate=parents.length===1&&parents[0]===baselineRevision;
@@ -1079,9 +1113,9 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
    throw Error('The work branch candidate must name its publication baseline as its sole parent');
   if(dataStart!==baselineRevision){
     const canRetry=connectViewer||(workPublication&&!updateAppPin&&directCandidate);
-    if(canRetry)git(shared,['fetch','--no-tags','origin',ref]);
+    if(canRetry)git(shared,['fetch','--no-tags','--no-write-fetch-head','origin',dataStart]);
     if(!canRetry||git(shared,['rev-list','--parents','-n','1',dataStart])!==dataStart+' '+baselineRevision)
-    throw Error('Runtime publication remote '+branch+' advanced; preserve both revisions and retry');
+    changedHead('Runtime publication remote '+branch+' advanced; preserve both revisions and retry');
   }
   const viewerStart=connectViewer?viewerPublicationState(root,ref):null;
   if(workPublication&&(connectViewer||updateAppPin)&&config.revision!==dataStart)
@@ -1091,7 +1125,7 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
   if(workPublication&&included(builtinIndexPath))assertModernFreeze(shared,
     ()=>JSON.parse(decodeArchiveEntry(shared,baseline.files[builtinIndexPath],baselineRevision)),
     ()=>JSON.parse(decodeArchiveEntry(shared,candidate.files[builtinIndexPath],source)));
-  checkBuiltinPublication({baseline,candidate,included,read:path=>{
+  checkBuiltinPublication({baseline,candidate,included,readBaseline:path=>decodeArchiveEntry(shared,baseline.files[path],baselineRevision),read:path=>{
     const selected=included(path),entry=(selected?candidate:baseline).files[path];
     if(!entry)throw Error('Publication is missing '+path);
     return decodeArchiveEntry(shared,entry,selected?source:baselineRevision);
@@ -1171,22 +1205,39 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
    let revision=baselineRevision;
    if(dataStart!==baselineRevision){
     if(git(shared,['rev-parse',dataStart+'^{tree}'],{allowFetch:true})!==tree)
-     throw Error('The newer remote work edition differs from this publication; reconcile the selected changes');
+     changedHead('The newer remote work edition differs from this publication; reconcile the selected changes');
     revision=dataStart;
    }else if(tree!==previousTree){
     revision=run([...publisherIdentity,'commit-tree',tree,'-p',baselineRevision,'-m','Publish selected runtime assets']);
    }
-   if(viewerStart&&viewerStart.head!==viewerStart.remote
-      &&!isDeepStrictEqual(JSON.parse(git(root,['show',viewerStart.remote+':'+viewerPinPath])),{...config,revision}))
-    throw Error('The remote Viewer pin points to a different edition');
-   if(remote()!==dataStart)throw Error('Runtime publication remote '+branch+' changed before push');
-   if(revision!==dataStart)run(['push','origin',revision+':'+ref]);
+   if(viewerStart&&viewerStart.head!==viewerStart.remote){
+    const pin=JSON.parse(git(root,['show',viewerStart.remote+':'+viewerPinPath]));
+    if(![revision,dataStart].includes(pin.revision)||!isDeepStrictEqual(pin,{...config,revision:pin.revision}))
+     throw Error('The remote Viewer pin points to a different edition');
+   }
+   checkWriters();
+   if(remote()!==dataStart)changedHead('Runtime publication remote '+branch+' changed before push');
+   if(revision!==dataStart){
+    try{run(['push','origin',revision+':'+ref]);}
+    catch(error){
+     const actual=remote();
+     if(actual===dataStart)throw error;
+     if(actual!==revision)changedHead('Remote advanced during push',error);
+    }
+   }
    const assertDataHead=()=>{
     if(remote()!==revision)throw Error('Runtime publication remote revision verification failed');
    };
-   assertDataHead();
+   if(!workPublication)assertDataHead();
    verifyRemote({repository:config.repository,revision,resources:[...resources].map(([path,oid])=>({path,oid,bytes:sizes.get(path)}))});
-   if(remote()!==revision)throw Error('Runtime publication remote advanced during byte verification');
+   // The verified commit remains published when another editor advances the
+   // same branch. Never move a newer Viewer pin back to this revision.
+   const publishedHead=remote();
+   if(publishedHead!==revision){
+    if(!workPublication||(!connectViewer&&updateAppPin))throw Error('Runtime publication remote advanced during byte verification');
+    git(shared,['fetch','--no-tags','--no-write-fetch-head','origin',publishedHead]);
+    git(shared,['merge-base','--is-ancestor',revision,publishedHead]);
+   }
    // Record ancestry only: source/report editions remain independent of this
    // scoped remote tree. Never push this local receipt or the source HEAD.
    let receipt=null;
@@ -1197,8 +1248,23 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
    }
    let viewerRevision;
    if(connectViewer){
-    try{viewerRevision=connectPublishedViewer(root,ref,viewerStart,config,revision,assertDataHead);}
-    catch(error){throw Error('Map edition '+revision+' is published. Viewer connection is incomplete; retry the same publication. '+error.message,{cause:error});}
+    try{
+     assertDataHead();
+     viewerRevision=connectPublishedViewer(root,ref,viewerStart,config,revision,assertDataHead);
+    }catch(error){
+     const latest=remote();
+     if(latest===revision)throw Error('Map edition '+revision+' is published. Viewer connection is incomplete; retry the same publication. '+error.message,{cause:error});
+     if(latest!==publishedHead){
+      git(shared,['fetch','--no-tags','--no-write-fetch-head','origin',latest]);
+      git(shared,['merge-base','--is-ancestor',revision,latest]);
+     }
+     const current=viewerPublicationState(root,ref);
+     const pin=JSON.parse(git(root,['show',current.remote+':'+viewerPinPath]));
+     if(!isDeepStrictEqual(pin,{...config,revision:latest}))throw Error('Map edition '+revision+' is published; newer Viewer pin not verified.',{cause:error});
+     viewerRevision=connectPublishedViewer(root,ref,current,config,latest,()=>{
+      if(remote()!==latest)throw Error('Viewer map edition advanced again');
+     });
+    }
    }else if(updateAppPin){
     if(workPublication&&(git(root,['branch','--show-current'])!==branch||!isDeepStrictEqual(libraryConfig(root),config)))
      throw Error('Viewer branch or data pin changed during work branch publication');
@@ -1206,7 +1272,10 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
    }
    return {revision,parent:baselineRevision,sourceRevision:source,localReceipt:receipt,paths:selected.map(([path])=>path),removed,storedObjects:resources.size-1,...(connectViewer?{viewerRevision}:{})};
   }finally{for(const path of [scratch+'.lock',scratch])if(existsSync(path))unlinkSync(path);}
- });
+ };
+ // Immutable work editions use private indexes and fast-forward-only pushes.
+ // Main records a receipt in the source checkout and still needs its writer lock.
+ return workPublication?publish():withLibraryLock(root,publish);
 }
 
 export function recordReportOwner(root, source, paths, owner = libraryOwnerId(root)) {
@@ -1243,9 +1312,9 @@ export function assertMixedRetirementWorldPairing({plan,files,prefixes,removePat
  if(!plan?.mixed||!plan.verifiedRuntimeCountries||!plan.verifiedRuntimeFiles)throw Error('Territorial retirement: verified mixed runtime plan required');const proof=assertVerifiedScopedWorldRetirement(files),hash=b=>createHash('sha256').update(b).digest('hex');
  if(archived.files['assets/data/world/current.json']?.sha256!==proof.baselineWorldSha256||archived.files[retirementWorldPath]?.sha256!==proof.baselineCurrentWorldSha256)throw Error('Territorial retirement: world baseline differs from pinned archive');for(const r of proof.baselineAssets)if(archived.files[r.path]?.sha256!==r.sha256||archived.files[r.path]?.bytes!==r.bytes)throw Error('Territorial retirement: world asset baseline differs from pinned archive');
  const additions={};for(const [id,n]of Object.entries({VNM:4,PHL:4,CHN:1,TWN:1})){const c=plan.verifiedRuntimeCountries.get(id),b=c.sourceBindings.find(b=>b.validTo===null),g=c.geometries.find(g=>g.id===b.geometryRef.id&&g.version===b.geometryRef.version).geojson;additions[id]=g.coordinates.slice(-n);}if(hash(JSON.stringify(Object.fromEntries(Object.entries(additions).sort(([a],[b])=>a.localeCompare(b)))))!==proof.canonicalAdditionsSha256)throw Error('Territorial retirement: world additions differ from verified source-exact components');
- const expected=new Set([...plan.removePaths,'assets/data/territorial-entities/generated/v2/index.json','assets/data/territorial-entities/source/views/world.json',retirementDisplayPath,retirementWorldPath,'assets/data/builtin-world/generated/v1/index.json','assets/data/builtin-world/generated/v1/coverage-report.json',...proof.files.map(r=>r.path),...[...plan.verifiedRuntimeFiles.keys()].map(p=>'assets/data/builtin-world/generated/v1/'+p),...[...plan.metadataUpdates.values()].flatMap(r=>['assets/data/territorial-entities/source/countries/'+r.entityId.replace(':','-')+'.json','assets/data/territorial-entities/generated/v2/'+r.nextEntry.file])]);
+ const expected=new Set([...plan.removePaths,'assets/data/territorial-entities/source/views/world.json',retirementDisplayPath,retirementWorldPath,'assets/data/territories/index.json','assets/data/territories/coverage-report.json',...proof.files.map(r=>r.path),...[...plan.verifiedRuntimeFiles.keys()].map(p=>'assets/data/territories/'+p),...[...plan.metadataUpdates.values()].flatMap(r=>['assets/data/territorial-entities/source/countries/'+r.entityId.replace(':','-')+'.json','assets/data/territories/observations/'+r.nextEntry.file])]);
  if(!isDeepStrictEqual([...expected].sort(),[...prefixes].sort())||!isDeepStrictEqual([...plan.removePaths].sort(),[...removePaths].sort()))throw Error('Territorial retirement: exact paired source/runtime/world scopes required');
- for(const r of proof.files){const bytes=readNew(r.path);if(!Buffer.isBuffer(bytes)||bytes.length!==r.bytes||hash(bytes)!==r.sha256)throw Error('Territorial retirement: world output differs from verified producer');}for(const [p,b]of plan.verifiedRuntimeFiles)if(!readNew('assets/data/builtin-world/generated/v1/'+p).equals(b))throw Error('Territorial retirement: runtime output bytes differ from verified producer');return proof;
+ for(const r of proof.files){const bytes=readNew(r.path);if(!Buffer.isBuffer(bytes)||bytes.length!==r.bytes||hash(bytes)!==r.sha256)throw Error('Territorial retirement: world output differs from verified producer');}for(const [p,b]of plan.verifiedRuntimeFiles)if(!readNew('assets/data/territories/'+p).equals(b))throw Error('Territorial retirement: runtime output bytes differ from verified producer');return proof;
 }
 
 export function assertTerritorialStorageScope(prefixes,libraryIndex,previousIndex,{readLineage,readSourceDescriptor,retirement=null,displayPolicy,worldView,readRecovery,removePaths=[],pathExists}={}) {
@@ -1253,8 +1322,8 @@ export function assertTerritorialStorageScope(prefixes,libraryIndex,previousInde
   if(retirement){
     const plan=assertTerritorialRetirement({manifest:retirement,previousIndex,index:libraryIndex,displayPolicy,readRecovery});
     if(JSON.stringify(worldView)!==JSON.stringify(plan.index.views[0]))throw Error('Territorial retirement requires the exact paired world view source');
-    const paired=[...plan.removePaths,'assets/data/territorial-entities/generated/v2/index.json','assets/data/territorial-entities/source/views/world.json',retirementDisplayPath,retirementWorldPath,
-      'assets/data/builtin-world/generated/v1/index.json','assets/data/builtin-world/generated/v1/coverage-report.json',...[...plan.metadataUpdates.values()].flatMap(row=>['assets/data/territorial-entities/source/countries/'+row.entityId.replace(':','-')+'.json','assets/data/territorial-entities/generated/v2/'+row.nextEntry.file])];
+    const paired=[...plan.removePaths,'assets/data/territorial-entities/source/views/world.json',retirementDisplayPath,retirementWorldPath,
+      'assets/data/territories/index.json','assets/data/territories/coverage-report.json',...[...plan.metadataUpdates.values()].flatMap(row=>['assets/data/territorial-entities/source/countries/'+row.entityId.replace(':','-')+'.json','assets/data/territories/observations/'+row.nextEntry.file])];
     if(paired.some(path=>!prefixes.includes(path))||plan.removePaths.some(path=>!removePaths.includes(path))
       ||removePaths.some(path=>path.startsWith('assets/data/territorial-entities/')&&!plan.removePaths.includes(path)))
       throw Error('Territorial retirement requires exact paired paths and explicit removals');
@@ -1266,12 +1335,12 @@ export function assertTerritorialStorageScope(prefixes,libraryIndex,previousInde
   }
   const base='assets/data/territorial-entities',included=path=>prefixes.some(prefix=>path===prefix||path.startsWith(prefix+'/'));
   if(included(base)){if(retirement)throw Error("Territorial retirement requires bounded file scopes");return;}
-  if(!included(base+'/generated/v2/index.json'))throw Error('Scoped territorial storage requires the paired index');
+  if(!included(builtinIndexPath))throw Error('Scoped territorial storage requires the paired index');
   const previous=new Map(previousIndex.entities.map(row=>[row.entityId,row])),next=new Map(libraryIndex.entities.map(row=>[row.entityId,row]));
   if(next.size!==libraryIndex.entities.length||[...previous.keys()].some(id=>!next.has(id)))throw Error('Scoped territorial storage cannot remove or duplicate catalog membership');
   const additions=libraryIndex.entities.filter(row=>!previous.has(row.entityId));
   for(const entry of libraryIndex.entities)if(previous.get(entry.entityId)?.sha256!==entry.sha256) {
-    if(!included(base+'/generated/v2/'+entry.file)||!included(base+'/source/countries/'+entry.entityId.replace(':','-')+'.json'))
+    if(!included('assets/data/territories/observations/'+entry.file)||!included(base+'/source/countries/'+entry.entityId.replace(':','-')+'.json'))
       throw Error('Scoped territorial storage requires source, chunk and index together: '+entry.entityId);
   }
   const oldLineages=new Map((previousIndex.lineages||[]).map(row=>[row.lineageId,row])),lineages=new Map((libraryIndex.lineages||[]).map(row=>[row.lineageId,row]));
@@ -1311,7 +1380,7 @@ export function assertTerritorialStorageScope(prefixes,libraryIndex,previousInde
       continue;
     }
     const entry=libraryIndex.entities.find(row=>prefix===base+'/source/countries/'+row.entityId.replace(':','-')+'.json');
-    if(!entry||!included(base+'/generated/v2/'+entry.file))throw Error('Scoped territorial storage requires explicit paired source files');
+    if(!entry||!included('assets/data/territories/observations/'+entry.file))throw Error('Scoped territorial storage requires explicit paired source files');
   }
   return retirementPlan;
 }
@@ -1384,14 +1453,14 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
     retirementReadRecovery=p=>{if(typeof p!=='string'||!p.startsWith('reports/')||p.split('/').some(x=>!x||x==='.'||x==='..')||!retirementEvidenceIndex.files[p])throw Error('Territorial retirement: archived report recovery required');return decodeArchiveEntry(data.checkout,retirementEvidenceIndex.files[p],retirementEvidenceRevision,{fetch:false});};
   }
 
-  const territorial='assets/data/territorial-entities',generated=territorial+'/generated/v2/';
+  const territorial='assets/data/territorial-entities',generated='assets/data/territories/observations/';
   const decodeSource=(descriptor,read)=>decodeTerritorialSource(descriptor,file=>read(territorial+'/source/'+file));
   const sourceEntity=(p,read)=>decodeSource(JSON.parse(read(p)),read);
   const previousSource=p=>readPreviousSource?readPreviousSource(p,oldBytes):sourceEntity(p,oldBytes);
   const generatedSelected=prefixes.some(p=>p===territorial||p.startsWith(generated)||generated.startsWith(p+'/'));
   let retirementPlan=null;
   if(generatedSelected){
-    const libraryIndex=JSON.parse(newBytes(generated+'index.json')),previousIndex=JSON.parse(oldBytes(generated+'index.json'));
+    const libraryIndex=JSON.parse(newBytes(builtinIndexPath)).sourceCatalog,previousIndex=JSON.parse(oldBytes(builtinIndexPath)).sourceCatalog;
     retirementPlan=assertTerritorialStorageScope(prefixes,libraryIndex,previousIndex,{readLineage:id=>JSON.parse(newBytes(territorial+'/source/lineages/'+id+'.json')),readSourceDescriptor:p=>JSON.parse(newBytes(p)),retirement,removePaths,readRecovery:retirementReadRecovery,pathExists:p=>existsSync(resolve(data.materialized,p)),
       ...(retirement?{displayPolicy:JSON.parse(newBytes(retirementDisplayPath)),worldView:JSON.parse(newBytes(territorial+"/source/views/world.json"))}:{})});
   }
@@ -1453,12 +1522,14 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
     else assertHistoricalSourceStorageChanges(raw,previous,{prefixes,readEvidence:readSourceEvidence,getSourceSnapshot,
       sourceDataRevision:pinnedRevision,readCandidateDescriptor:path=>JSON.parse(newBytes(path)),readPreviousDescriptor:path=>JSON.parse(oldBytes(path))});
   }
-  const reviewScopes=['assets/data/territorial-entities','assets/data/builtin-world'];
+  const reviewScopes=['assets/data/territorial-entities','assets/data/builtin-world','assets/data/territories'];
   if(prefixes.some(p=>reviewScopes.some(s=>p===s||p.startsWith(s+'/')||s.startsWith(p+'/')))){
-    const sourceBase='assets/data/territorial-entities/generated/v2/',countryBase='assets/data/builtin-world/generated/v1/';
-    const sourceIndex=JSON.parse(newBytes(sourceBase+'index.json')),previousSourceIndex=JSON.parse(oldBytes(sourceBase+'index.json'));
-    const builtinSelected=prefixes.some(p=>p==='assets/data/builtin-world'||p.startsWith('assets/data/builtin-world/')||'assets/data/builtin-world'.startsWith(p+'/'));
-    const builtinIndex=builtinSelected?JSON.parse(newBytes(countryBase+'index.json')):{entities:[]},previousBuiltinIndex=builtinSelected?JSON.parse(oldBytes(countryBase+'index.json')):{entities:[]};
+    const sourceBase='assets/data/territories/observations/',countryBase='assets/data/territories/';
+    const builtinSelected=prefixes.some(p=>p===countryBase.slice(0,-1)||p.startsWith(countryBase)||countryBase.startsWith(p+'/'));
+    const builtinIndex=JSON.parse(newBytes(builtinIndexPath)),previousBuiltinIndex=JSON.parse(oldBytes(builtinIndexPath));
+    const sourceIndex=builtinIndex.sourceCatalog,previousSourceIndex=previousBuiltinIndex.sourceCatalog;
+    if(!generatedSelected&&!isDeepStrictEqual(sourceIndex,previousSourceIndex))
+      throw Error('Changing territory observations requires their paired source scope');
     if(builtinSelected)validateBuiltinReadIndex(builtinIndex);
     if(builtinSelected)assertModernFreeze(librarySharedCheckout(root),()=>previousBuiltinIndex,()=>builtinIndex);
     if(retirement){
@@ -1541,6 +1612,7 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
       || [...trackedReports].some(file => file.startsWith(path + '/'))) throw Error(`Explicit report deletion must name a plain file: ${path}`);
   }
   const seen = new Set();
+  const territoryWrites=new Map();
   if (verifyRemoteBytes) for (const path of prefixes) {
     const output = safeChild(data.materialized, path);
     if (!existsSync(output)||!lstatSync(output).isFile()) throw Error('Missing release output for byte verification: '+path);
@@ -1552,11 +1624,27 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
       const path = prefix + '/' + entry.name;
       if (entry.isSymbolicLink()) throw Error(`Unexpected nested library link: ${path}`);
       if (entry.isDirectory()) visit(resolve(directory, entry.name), path);
-      else if (entry.isFile() && included(path) && !removed.has(path)) { seen.add(path); store(path, readFileSync(resolve(directory, entry.name))); }
+      else if (entry.isFile() && included(path) && !removed.has(path)) {
+        seen.add(path);
+        const bytes=readFileSync(resolve(directory,entry.name));
+        if(territoryInput(path)&&archived.files[path]?.sha256!==contentHash(bytes))territoryWrites.set(path,bytes);
+        else store(path,bytes);
+      }
     }
   };
   const managedMounts = libraryConfig(root).mounts.filter(path => path !== 'reports');
   if (!reportData && data.materialized) for (const path of managedMounts) visit(safeChild(data.materialized, path), path);
+  if(territoryWrites.size||removePaths.some(territoryInput)){
+    prepareTerritoryWrite(territoryWrites,archived.files,oldBytes,removed);
+    if(territoryWrites.has(builtinIndexPath)&&!included(builtinIndexPath)){
+      // Use only the pinned index plus selected edits. Do not import an
+      // unrelated materialized catalog when updating an original source.
+      if(libraryWriteLeases(librarySharedCheckout(root)).some(lease=>lease.alive&&lease.prefixes.some(p=>scopesOverlap(p,builtinIndexPath))))
+        throw Error('A library writer overlaps the territory catalog');
+      prefixes=[...prefixes,builtinIndexPath];
+    }
+    for(const [path,bytes] of territoryWrites)store(path,bytes);
+  }
   // Store only this branch's mutable scope. Shared originals from another
   // branch must never be implicitly imported into a branch publication.
   visit(editRoot, 'reports');

@@ -20,10 +20,11 @@ export function createPreferencePresentation({document, window, onChange = () =>
     window.__PANDOLAB_THEME__ = theme; window.__PANDOLAB_INTERACTION_STYLE__ = interactionStyle;
   }
   function apply(next, {persist = true, rerender = true, reason = 'user-preferences'} = {}) {
+    const previousNorthUp = current.appearance.northUp;
     const previousCountryNames = current.appearance.showFormalCountryNames;
     current = freezeStructuredValue(persist ? saveUserPreferences(next) : next === current ? current : structuredClone(next));
     render();
-    onChange({reason, rerender, interactionStyle, countryNamesChanged:previousCountryNames!==current.appearance.showFormalCountryNames});
+    onChange({reason, rerender, interactionStyle, northUpChanged:previousNorthUp!==current.appearance.northUp, countryNamesChanged:previousCountryNames!==current.appearance.showFormalCountryNames});
     return current;
   }
   function applySystemTheme(matchesDark) {systemTheme = matchesDark?'dark':'light'; apply(current, {persist:false, reason:'system-theme'});}
