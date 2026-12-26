@@ -60,7 +60,14 @@ function bindTerritories(descriptor,timeline,definition){
         records.lifetimes.some(r=>start>r.validFrom||!r.validTo||end<r.validTo))throw Error('Cannot replace independent history '+id);
       props.notes=notes;
       records.lifetimes=[record('lifetimes',0,span)];
-      records.propertyBindings=[{...record('names',0,span),property:'name',value:{name:props.name,nameExplicit:true,names:meta.nameDetails}}];
+      const names=definition.nameHistory??[{...span,name:props.name}];
+      if(!Array.isArray(names)||names[0]?.validFrom!==start||names.at(-1)?.validTo!==end||
+        names.some((r,i)=>!r.name?.trim()||!r.validFrom||!r.validTo||r.validFrom>r.validTo||
+          i&&String(parseTemporal(r.validFrom).startKey)!==String(temporalFollowingDay(parseTemporal(names[i-1].validTo).startKey))))
+        throw Error('Incomplete territorial name history '+id);
+      records.propertyBindings=names.map(({validFrom,validTo,name},i)=>({
+        ...record('names',i,{validFrom,validTo}),property:'name',
+        value:{name,nameExplicit:true,names:name===props.name?meta.nameDetails:{ko:{common:name}}}}));
       records.parentRelations=[];
       if(definition.reviewKind)meta.reviewKind=definition.reviewKind;
     }
@@ -99,9 +106,15 @@ export function registerTerritories(index,definitions,read){
   const bytes=read(identityRegistryPath),source=JSON.parse(bytes);
   if(hash(bytes)!==registry.sourceSha256||JSON.stringify(source.countryObjects)!==JSON.stringify(registry.objects))
     throw Error('Changed identity registry');
-  for(const {id,code} of definitions){
+  for(const {id,code,countryId} of definitions){
     if(!/^[A-Z]{3}$/.test(code??''))throw Error('Missing territorial object code '+id);
-    registry.objects.push({countryId:code,regimes:[{regimeId:code,legacyRuntimeId:id}]});
+    const regime={regimeId:code,legacyRuntimeId:id};
+    if(countryId===undefined)registry.objects.push({countryId:code,regimes:[regime]});
+    else{
+      const country=registry.objects.find(c=>c.countryId===countryId);
+      if(!country)throw Error('Unknown country for new regime '+id);
+      country.regimes.push(regime);
+    }
     index.sourceIdentities.push({projectEntityId:id,sourceEntityIds:[id],sourceFeatureIds:[]});
   }
   registry.objects.sort((a,b)=>a.countryId.localeCompare(b.countryId));

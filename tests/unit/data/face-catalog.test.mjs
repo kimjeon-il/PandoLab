@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {registerTerritories,identityRegistryPath} from '../../../tools/data/topology-catalog.mjs';
+import {registerTerritories,identityRegistryPath,topologyCatalog} from '../../../tools/data/topology-catalog.mjs';
 import {builtinIdentityRegistry} from '../../../src/data/builtin-country-identity.js';
 import {facePeriods,splitFaceBinding,uncontestedFaceIntervals} from '../../../scripts/lib/globe-face-periods.mjs';
 import {assertFaceBindingsPreserved} from '../../../tools/data/builtin-country-bytes.mjs';
@@ -23,6 +23,33 @@ test('new dated territories resolve through the same source and runtime identity
   assert.deepEqual(JSON.parse(next).countryObjects,index.countryObjects.objects);
   assert.equal(builtinIdentityRegistry(index).resolveObject(code).legacyRuntimeId,id);
   assert.throws(()=>registerTerritories(index,[{id,code}],()=>bytes),/Changed identity/);
+  const earlier={id:'state:earlier',code:'EAR',countryId:code};
+  index.entities.push({entityId:earlier.id});
+  assert.throws(()=>registerTerritories(index,[{...earlier,countryId:'BAD'}],()=>next),/Unknown country/);
+  const linked=registerTerritories(index,[earlier],()=>next);
+  assert.equal(JSON.parse(linked).countryObjects.length,1);
+  assert.equal(builtinIdentityRegistry(index).resolveObject('EAR').countryId,code);
+  assert.equal(builtinIdentityRegistry(index).resolveObject(code).legacyRuntimeId,id);
+});
+
+test('territorial renaming keeps one geometry and requires continuous names',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const {compileBuiltinReadIndex}=await import('../../../src/data/builtin-country-files.js');
+  const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});
+  const id='state:test',start='1967-11-30',end='1990-05-21';
+  const territories=[{id,start,end,geometry:{type:'Polygon',coordinates:[[[0,0],[1,0],[0,1],[0,0]]]}}];
+  w.edit({territories},true);
+  const {files}=w.encode({}),data=readGlobeFaces(p=>files.get(p),worldFaceRoot);
+  const index={schema:'pandolab-builtin-world',schemaVersion:2,entities:[],geometryAssets:[],storageLayout:'descriptor-geometries-v1'};
+  index.readIndex=compileBuiltinReadIndex(index,[]);
+  const definition={id,start,end,name:'First',notes:'Test',urls:['https://example.org'],color:'#123456'};
+  const build=validFrom=>topologyCatalog(data,()=>JSON.stringify(index),[{territories,definitions:[{...definition,
+    nameHistory:[{validFrom:start,validTo:'1970-11-29',name:'First'},{validFrom,validTo:end,name:'Second'}]}]}]);
+  const {records}=JSON.parse(build('1970-11-30').files.get('index.json')).readIndex;
+  assert.equal(records.geometryBindings.length,1);
+  assert.deepEqual(records.propertyBindings.map(r=>[r.validFrom,r.validTo,r.value.name,r.value.names.ko.common]),
+    [[start,'1970-11-29','First','First'],['1970-11-30',end,'Second','Second']]);
+  for(const date of ['1970-11-29','1970-12-01'])assert.throws(()=>build(date),/Incomplete territorial name history/);
 });
 
 test('a dated seam repair reuses the preceding sliver and preserves a gap',async()=>{
