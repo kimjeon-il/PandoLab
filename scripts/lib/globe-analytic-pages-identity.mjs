@@ -138,7 +138,36 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
    if(!same(packet,projectAnalyticRenderCatalog(fullTerritorial,a.territorialCatalogSha256)))fail('render catalog source projection mismatch');
  }
  check(a.countryLabels,base+'labels-'+a.countryLabels?.sha256+'.json.gz');
- check(historyBounds,base+'inspection-'+historyBounds?.sha256+'.json.gz');
+ function inspectionPart(spec,kind){
+  const packed=check(spec,base+kind+'-'+spec?.sha256+'.json.gz',{read:true});
+  const raw=gunzipSync(packed,{maxOutputLength:spec.decodedBytes});
+  if(raw.length!==spec.decodedBytes)fail('Inspection part length');
+  return JSON.parse(raw);
+ }
+ const history=inspectionPart(historyBounds,'inspection');
+ if(history.schemaVersion!==3||!history.cells||!history.bindings||!history.bounds||!history.outlines)fail('Invalid inspection index');
+ const references=new Map(),revisions=new Set(Object.values(history.bindings));
+ if(revisions.size!==Object.keys(history.outlines).length||revisions.size!==Object.keys(history.bounds).length)fail('Inspection revision count');
+ for(const revision of revisions){
+  if(!Object.hasOwn(history.bounds,revision)||!Object.hasOwn(history.outlines,revision))fail('Missing inspection revision');
+  const part=inspectionPart(history.outlines[revision],'inspection-shape');
+  for(const polygon of part.polygons)for(const ring of polygon)for(const ref of ring)
+   if(!int(ref)||!ref||Math.abs(ref)>part.paths.length)fail('Invalid signed inspection edge');
+  for(const [cell,key]of part.paths){
+   if(!int(cell)||!hex(key)||!Object.hasOwn(history.cells,cell))fail('Missing inspection cell');
+   const id=cell+':'+key;
+   references.set(id,(references.get(id)??0)+1);
+  }
+ }
+ for(const [id,spec]of Object.entries(history.cells)){
+  const table=inspectionPart(spec,'inspection-cell');
+  for(const [key,[count,path]]of Object.entries(table)){
+   const ref=id+':'+key;
+   if(!positive(count)||references.get(ref)!==count||!Array.isArray(path)||path.length<2||sha(JSON.stringify(path))!==key)fail('Invalid inspection path');
+   references.delete(ref);
+  }
+ }
+ if(references.size)fail('Missing shared inspection path');
  const strokeIndexes=[...files.keys()].filter(p=>p.startsWith(base+'historic-stroke-index-'));if(strokeIndexes.length!==(a.historicRolePrograms?.strokeIndex?1:0)||strokeIndexes.some(p=>p!==a.historicRolePrograms?.strokeIndex?.url)||[...files.keys()].some(p=>p.startsWith(base+'stroke-role-')||!a.historicRolePrograms?.strokeIndex&&p.startsWith(base+'stroke-bundle-')))fail('Unexpected packed stroke publication files');
  if([...files.keys()].some(p=>p.startsWith('assets/data/globe-preview/')||p.startsWith('assets/data/display-boundaries/')))fail('Legacy mesh/stroke bytes entered analytic artifact');
  verifyCertifiedRasterPagesAssets(a.certifiedRaster,a,files,bytesFor);

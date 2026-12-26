@@ -128,6 +128,72 @@ export function readGlobeOutlines(read,root=worldFaceRoot,{mapOwner=null}={}){
       displayCoalescences:(manifest.displayCoalescences??[]).map(row=>mapOwner?{...row,owner:mapOwner(row.owner)}:row)};
   }
 }
+// Rehydrate only the owners whose dated dependencies changed. Preserve
+// source order when choosing the first directed use of a shared run.
+export function indexedOutlineData(index,wanted,mapOwner){
+ const {db:{get},base,path,item,manifest}=index;
+ const owners=new Map(),arcs=new Map(),sides=new Map(),alternates=new Map(),decoded=new Map(),links=[];
+ const owner=id=>mapOwner?mapOwner(id):id;
+ const selected=new Set();
+ for(const [raw,n]of Object.entries(base.ownerKeys))if(wanted.has(owner(raw)))
+  for(const f of get('of',n)??[])selected.add(f);
+ const ordered=ids=>[...ids].sort((a,b)=>get('a',a).order-get('a',b).order);
+ const runSource=new Map(),spans=new Map();
+ function runs(id){
+  const a=get('a',id),parts=[];
+  for(const ref of a.refs){
+   const n=Math.abs(ref);
+   if(!runSource.has(n)){
+    const first=ordered(get('ra',n)).find(i=>get('a',i).refs.some(r=>Math.abs(r)===n));
+    if(!spans.has(first)){
+     const offsets=new Map();
+     let start=0;
+     for(const r of get('a',first).refs){
+      const end=start+item('run',Math.abs(r)).length-1;
+      if(!offsets.has(Math.abs(r)))offsets.set(Math.abs(r),r>0?[first,start,end]:[first,end,start]);
+      start=end;
+     }
+     spans.set(first,offsets);
+    }
+    runSource.set(n,spans.get(first).get(n));
+   }
+   const [source,l,h]=runSource.get(n);
+   parts.push(ref>0?[source,l,h]:[source,h,l]);
+  }
+  return parts;
+ }
+ for(const f of selected){
+  const rows=get('o',f).map(r=>({...r,ids:r.ids.map(owner).filter(id=>wanted.has(id))})).filter(r=>r.ids.length);
+  owners.set(f,rows);
+  const ids=ordered(get('s',f));sides.set(f,ids);
+  for(const id of ids)if(!arcs.has(id)){
+   const a=get('a',id);arcs.set(id,a);
+   if(a.variants.length)alternates.set(id,a.variants);
+   const parts=runs(id);
+   if(parts.length>1||parts[0][0]!==id)links.push([id,parts]);
+  }
+ }
+ function edition(id,day){
+  const a=get('a',id);
+  return day?a.variants.find(v=>v.from<=day&&day<=v.to)??a:a;
+ }
+ const arcBytes=(id,day)=>edition(id,day).sourceSha256;
+ function arcPath(id,day){
+  const v=edition(id,day);
+  if(!decoded.has(v.sourceSha256))decoded.set(v.sourceSha256,path(v.refs).map(makePoint));
+  return decoded.get(v.sourceSha256);
+ }
+ const features=new Map();
+ function feature(face,day){
+  const ids=sides.get(face);
+  const key=JSON.stringify(ids.map(id=>[arcs.get(id).left===face,arcBytes(id,day)]));
+  if(!features.has(key))features.set(key,{asset:{contentSha256:sha(key)}});
+  return features.get(key);
+ }
+ return {owners,arcs,sides,alternates,arcBytes,arcPath,feature,shared:{links},outlineRepairs:manifest.outlineRepairs,
+  displayCoalescences:(manifest.displayCoalescences??[]).map(r=>({...r,owner:owner(r.owner)}))};
+}
+
 export function createOutlineLookup(data,bindings,{onMismatch}={}){
   const periods=facePeriods(data),lookup=new Map();
   const links=new Map(data.shared.links);

@@ -14,7 +14,26 @@ const hit=(a,b,min,max)=>!(cmp(a[1],min)<0&&cmp(b[1],min)<0||cmp(a[1],max)>0&&cm
 const rangeHit=(a,b,min,max)=>!(cmp(a,min)<0&&cmp(b,min)<0||cmp(a,max)>0&&cmp(b,max)>0);
 const dayOK=d=>{try{nextAnalyticDay(d);return true;}catch{return false;}};
 const validBounds=b=>Array.isArray(b)&&b.length===2&&b.every(Number.isFinite)&&b[0]>=-90&&b[1]<=90&&b[0]<b[1];
-function validateBands(bounds) {
+export function classifyEdition(points,bounds,maxSegmentsPerRow){
+ const ranges=[];
+ let latMin=points[0][1],latMax=points[0][1];
+ for(const p of points){if(cmp(p[1],latMin)<0)latMin=p[1];if(cmp(p[1],latMax)>0)latMax=p[1];}
+ for(const [i,[min,max]]of bounds.entries()){
+  if(!rangeHit(latMin,latMax,min,max))continue;
+  let start=-1;
+  for(let j=0;j<points.length;j++){
+   if(j<points.length-1&&hit(points[j],points[j+1],min,max)){
+    if(start<0)start=j;
+   }else if(start>=0){
+    for(let pos=start;pos<j;pos+=maxSegmentsPerRow)ranges.push([i,pos,Math.min(j,pos+maxSegmentsPerRow)]);
+    start=-1;
+   }
+  }
+ }
+ return ranges;
+}
+
+export function validateBands(bounds) {
   if(!Array.isArray(bounds)||!bounds.length||bounds.some(b=>!validBounds(b))||bounds[0][0]!==-90||bounds.at(-1)[1]!==90||
     bounds.some((b,i)=>i&&bounds[i-1][1]!==b[0]))throw Error('Band grid must partition the complete globe latitude');
 }
@@ -22,7 +41,7 @@ function validateBands(bounds) {
 // Tee the native source stream into bounded serialized chunks. No global
 // geometry copies per date and no whole-corpus repetition per latitude band.
 export function streamAnalyticBandArchive(source,bounds,put,{chunkBytes=8*1024*1024,maxStagedBytes=64*1024*1024,
-  maxRowBytes=1024*1024,maxSegmentsPerRow=1024,preferredDay=null,readCompressed,reuse,progress=()=>{}}={}) {
+  maxRowBytes=1024*1024,maxSegmentsPerRow=1024,preferredDay=null,readCompressed}={}) {
   validateBands(bounds);
   if(![chunkBytes,maxStagedBytes,maxRowBytes,maxSegmentsPerRow].every(x=>Number.isSafeInteger(x)&&x>0)||
     chunkBytes>maxStagedBytes||maxRowBytes>maxStagedBytes)throw Error('Invalid archive staging limits');
@@ -68,55 +87,6 @@ export function streamAnalyticBandArchive(source,bounds,put,{chunkBytes=8*1024*1
     if(buffer.bytes>=chunkBytes)flush(i,scope);
   }
   function mark(face,i){if(!face)return;let s=members.get(face);if(!s)members.set(face,s=new Set());s.add(i);}
-  // Keep a bounded page of prepared rows. Its bucket only locates candidates.
-  // A hit requires the same directed sides, exact coordinates and edition.
-  // Ownership and preferred/history routing are evaluated again below.
-  let bucket,previous,current,classified=0,replayed=0;
-  function finishPage(){
-    if(current&&current.size&&(!previous||previous.size!==current.size||[...current].some(([k,v])=>previous.get(k)!==v)))
-      reuse.put('analytic-arc-rows',bucket,current);
-  }
-  function rowsFor(arc,edition,append){
-    let key,rows;
-    if(reuse){
-      const page=Math.floor(arc.id/512);
-      if(bucket?.[0]!==page){
-        finishPage();
-        bucket=[page,bounds,maxSegmentsPerRow];
-        previous=reuse.get('analytic-arc-rows',bucket);
-        current=new Map();
-      }
-      key=JSON.stringify([arc.id,arc.left,arc.right,edition.from,edition.to,edition.sourceSha256]);
-      rows=previous?.get(key);
-      if(rows){
-        current.set(key,rows);replayed++;
-        for(const [index,line]of rows)append(index,line);
-        return;
-      }
-      rows=[];current.set(key,rows);
-    }
-    classified++;
-    const points=edition.points;
-    let latMin=points[0][1],latMax=points[0][1];
-    for(const p of points){if(cmp(p[1],latMin)<0)latMin=p[1];if(cmp(p[1],latMax)>0)latMax=p[1];}
-    for(let i=0;i<bands.length;i++){
-      const [min,max]=bounds[i];if(!rangeHit(latMin,latMax,min,max))continue;
-      let start=-1;
-      function range(lo,hi){
-        for(let pos=lo;pos<hi;){
-          const end=Math.min(hi,pos+maxSegmentsPerRow);
-          const line=JSON.stringify(['S',{arcId:arc.id,left:arc.left,right:arc.right,sourceSha256:edition.sourceSha256,
-            from:edition.from??null,to:edition.to??null,offset:pos,points:points.slice(pos,end+1)}]);
-          rows?.push([i,line]);append(i,line);pos=end;
-        }
-      }
-      for(let j=0;j<points.length-1;j++){
-        if(hit(points[j],points[j+1],min,max)){if(start<0)start=j;}
-        else if(start>=0){range(start,j);start=-1;}
-      }
-      if(start>=0)range(start,points.length-1);
-    }
-  }
   function emitArc(arc) {
     const editions=[arc,...arc.variants];
     const meta={base:arc.sourceSha256,variants:arc.variants.map(v=>({from:v.from,to:v.to,sourceSha256:v.sourceSha256}))};
@@ -126,10 +96,12 @@ export function streamAnalyticBandArchive(source,bounds,put,{chunkBytes=8*1024*1
     const owned=preferred&&(activeOwner(arc.left)||activeOwner(arc.right));
     for(const edition of editions) {
       const scope=preferred&&(!owned||edition!==selected)?1:0;
-      rowsFor(arc,edition,(i,line)=>{
-        emit(i,line,scope);touched.add(i);
+      for(const [i,pos,end]of classifyEdition(edition.points,bounds,maxSegmentsPerRow)){
+        emit(i,['S',{arcId:arc.id,left:arc.left,right:arc.right,sourceSha256:edition.sourceSha256,
+          from:edition.from??null,to:edition.to??null,offset:pos,points:edition.points.slice(pos,end+1)}],scope);
+        touched.add(i);
         if(scope===0)preferredTouched.add(i);
-      });
+      }
     }
     for(const i of touched){emit(i,['E',arc.id,meta],preferred&&!preferredTouched.has(i)?1:0);mark(arc.left,i);mark(arc.right,i);}
   }
@@ -139,8 +111,6 @@ export function streamAnalyticBandArchive(source,bounds,put,{chunkBytes=8*1024*1
       for(const i of members.get(face)??[])for(const row of rows)emit(i,['O',face,row],preferred&&!(row.from<=preferredDay&&preferredDay<=row.to&&row.ids.length)?1:0);return owners;}
   };
   const closure=certifyAnalyticSource(tee);
-  finishPage();
-  progress('analytic arc editions classified '+classified+' reused '+replayed);
   for(let i=0;i<bands.length;i++){flush(i,0);flush(i,1);}
   if(staged!==0)throw Error('Archive flush invariant');
   const manifest={schemaVersion:2,sourceDigest:source.sourceDigest,closure,

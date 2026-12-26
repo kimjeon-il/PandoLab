@@ -11,8 +11,9 @@ const maxRecordBytes = 2_000_000_000;
 const localLimits = { bytes: 512 * 1024 ** 2, files: 8192 };
 
 // Local records are reproducible. Bound the cache across revisions and worker
-// restarts, retaining the most recently generated records.
-export function trimDevelopmentMapRecords(output, {bytes = localLimits.bytes, files = localLimits.files} = {}) {
+// restarts. Evict unreferenced revisions first, then the oldest active
+// records if even the current dependency set exceeds the budget.
+export function trimDevelopmentMapRecords(output, {bytes = localLimits.bytes, files = localLimits.files} = {}, used = new Set()) {
   const root = resolve(output);
   if (!Number.isSafeInteger(bytes) || bytes < 0 || !Number.isSafeInteger(files) || files < 0)
     throw Error('Invalid local map cache budget');
@@ -30,10 +31,10 @@ export function trimDevelopmentMapRecords(output, {bytes = localLimits.bytes, fi
       if (!entry.isFile() || entry.isSymbolicLink() || !/^[a-f0-9]{64}\.bin$/.test(entry.name) ||
           !entry.name.startsWith(bucket.name)) continue;
       const path = join(directory,entry.name), info = lstatSync(path,{bigint:true,throwIfNoEntry:false});
-      if (info?.isFile() && !info.isSymbolicLink() && info.nlink === 1n) records.push({path,info});
+      if (info?.isFile() && !info.isSymbolicLink() && info.nlink === 1n) records.push({path,info,active:used.has(entry.name.slice(0,-4))});
     }
   }
-  records.sort((a,b)=>a.info.mtimeNs<b.info.mtimeNs?-1:a.info.mtimeNs>b.info.mtimeNs?1:a.path.localeCompare(b.path));
+  records.sort((a,b)=>a.active!==b.active?Number(a.active)-Number(b.active):a.info.mtimeNs<b.info.mtimeNs?-1:a.info.mtimeNs>b.info.mtimeNs?1:a.path.localeCompare(b.path));
   let total = records.reduce((sum,record)=>sum+Number(record.info.size),0), count = records.length;
   let removedBytes = 0, removedFiles = 0;
   for (const record of records) {
@@ -55,16 +56,17 @@ export function trimDevelopmentMapRecords(output, {bytes = localLimits.bytes, fi
 
 // This private transport is independent of the Viewer and its public packet
 // format. A packed index avoids creating a file for each small mesh or contact.
-export function createMapBuildReuse({ previous, output, local = false, retainBase = !local, log = console.log, localBudget = localLimits }) {
+export function createMapBuildReuse({ previous, output, local = false, retainBase = !local, log = console.log, localBudget = localLimits, localCompressionLevel = 1 }) {
   if (previous && resolve(previous) === resolve(output)) throw Error('Map build cache output must be separate from its input');
   mkdirSync(output, { recursive: true });
+  const localUsed=new Set();
   let localSinceTrim=0, localWrites=0, localBytes=0, localCount=0;
   function trimLocal(reserveBytes=0,reserveFiles=0) {
     if (!local) return;
     const result=trimDevelopmentMapRecords(output,{
       bytes:Math.max(0,localBudget.bytes-reserveBytes),
       files:Math.max(0,localBudget.files-reserveFiles)
-    });
+    },localUsed);
     localBytes=result.bytes??0;localCount=result.files??0;
     localSinceTrim = 0; localWrites = 0;
   }
@@ -180,6 +182,7 @@ export function createMapBuildReuse({ previous, output, local = false, retainBas
         writeFileSync(temp,Buffer.concat([Buffer.from(entry.sha256,'hex'),bytes]),{flag:'wx'});
         renameSync(temp,file);
       } finally {if(existsSync(temp))unlinkSync(temp);}
+      localUsed.add(key);
       outputBytes+=bytes.length;
       localSinceTrim+=size; localBytes+=size; localWrites++; localCount++;
       return;
@@ -242,7 +245,8 @@ export function createMapBuildReuse({ previous, output, local = false, retainBas
         const { bytes, entry } = cached;
         const value = deserialize(inflateRawSync(bytes, { maxOutputLength: entry.decodedBytes }));
         if (accept && !accept(value)) return null;
-        if (!local&&!written.has(key))usedPrevious.add(key);
+        if (local)localUsed.add(key);
+        else if (!written.has(key))usedPrevious.add(key);
         return { value };
       } catch (error) {
         count(kind, 'rejected', 0);
@@ -253,7 +257,7 @@ export function createMapBuildReuse({ previous, output, local = false, retainBas
     function store(key, value, children) {
       const payload = serialize(value);
       if (payload.length > maxRecordBytes) throw Error('Map build cache record exceeds its size limit');
-      const bytes = deflateRawSync(payload, { level: 1 });
+      const bytes = deflateRawSync(payload, { level: local ? localCompressionLevel : 1 });
       append(key, bytes, { bytes: bytes.length, decodedBytes: payload.length, sha256: digest(bytes), children });
     }
     function get(kind, inputs, accept) {
@@ -293,8 +297,8 @@ export function createMapBuildReuse({ previous, output, local = false, retainBas
     // A prepared packet already has its final bytes, but its reusable mesh
     // records remain dependencies of the surrounding snapshot.
     function retain(kind,inputs) {
-      if(local)return;
       const key=keyFor(kind,inputs);
+      if(local){localUsed.add(key);return;}
       if(!written.has(key)){
         if(!records.has(key))return;
         usedPrevious.add(key);

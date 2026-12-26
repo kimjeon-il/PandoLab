@@ -43,8 +43,8 @@ export function createMapRecordRecipe(readSourceBytes,{calculation,zlib=process.
   declare(['label-anchor'],label,{labels:true});
   declare(['analytic-label-anchor'],[...label,lib('globe-analytic-build')],{labels:true});
   declare(['analytic-input'],[lib('globe-analytic-source')]);
-  declare(['analytic-arc-rows'],[lib('globe-analytic-band-archive')]);
-  declare(['analytic-outlines','analytic-signed-outline'],[lib('globe-analytic-build'),lib('globe-analytic-outlines'),lib('history-preview-bounds')],{native:true,compression:true});
+  declare(['analytic-topology','analytic-topology-page'],[...label,lib('globe-analytic-topology'),lib('globe-analytic-outlines'),lib('globe-analytic-build')],{compression:true,labels:true});
+  declare(['analytic-inspection-part'],[lib('globe-analytic-inspection')],{compression:true});
   declare(['stroke-gzip','core-read-gzip'],[lib('map-record-gzip')],{compression:true});
   declare(['country-cell'],meshWriter,{compression:true});
   declare(['stroke-chunks'],packet,{compression:true});
@@ -56,7 +56,7 @@ export function createMapRecordRecipe(readSourceBytes,{calculation,zlib=process.
   declare(['globe-base'],territory,{native:true,compression:true,labels:true});
   declare(['face-mesh'],[lib('globe-territorial-faces')]);
   declare(['analytic-band-manifest','analytic-band-chunk'],[lib('globe-analytic-build'),lib('globe-analytic-source'),lib('globe-analytic-band-archive')],{compression:true});
-  declare(['analytic-vector-band'],[lib('globe-analytic-vector-world'),lib('globe-analytic-vector-band-worker')],{compression:true});
+  declare(['analytic-vector-band','analytic-vector-dependencies'],[lib('globe-analytic-vector-world'),lib('globe-analytic-vector-band-worker')],{compression:true});
   declare(['historical-vector-role-v1','historical-vector-role-content-v1'],[lib('globe-analytic-vector-world')],{compression:true});
   declare(['historical-role-coarse-v1','historical-role-coarse-content-v1'],[lib('globe-analytic-role-coarse-cache')],{compression:true});
   declare(['historical-role-plan-v1'],[lib('globe-analytic-role-plan-cache'),lib('globe-analytic-role-spatial-epochs'),lib('globe-analytic-vector-world')],{compression:true});

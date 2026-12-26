@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {gunzipSync as unpack,gzipSync as pack} from 'node:zlib';
+import {inspectionSource} from '../../../src/data/inspection-source.js';
+import {prepareTopology} from '../../../scripts/lib/globe-analytic-topology.mjs';
 import {createHash} from 'node:crypto';
-import {buildAnalyticArchive,buildAnalyticPhysicalArchive,buildAnalyticMetadata,analyticChunkBase} from '../../../scripts/lib/globe-analytic-build.mjs';
+import {analyticBandGrid,buildAnalyticArchive,buildAnalyticPhysicalArchive,buildAnalyticMetadata,analyticChunkBase} from '../../../scripts/lib/globe-analytic-build.mjs';
 import {buildAnalyticVectorWorld} from '../../../scripts/lib/globe-analytic-vector-world.mjs';
 import {verifyAnalyticPagesArchive} from '../../../scripts/lib/globe-analytic-pages-identity.mjs';
 import {readGlobeOutlines} from '../../../scripts/lib/globe-analytic-outlines.mjs';
@@ -26,7 +29,10 @@ function build(inputs,reuse,other={}){
  const assets=new Map(),spec=buildAnalyticArchive({readPinnedData:path=>{const b=inputs.get(path);assert.ok(b,path);return b;},emit:(p,b)=>assets.set(p,b),reuse,...other});return {spec,assets};
 }
 test('analytic archive full source identity; unchanged source skips restore; changed scope reuses unaffected content',()=>{
- const reuse=cache(),one=build(fixture(),reuse),two=build(fixture(),reuse,{sourceFactory:()=>{throw Error('must not reread unchanged source');}});
+ const reuse=cache(),inputs=fixture(),one=build(inputs,reuse);
+ const two=build(inputs,reuse,{readPinnedData:path=>{
+  assert.equal(path,root+'manifest.json');return inputs.get(path);
+ }});
  assert.equal(one.spec.sourceDigest,two.spec.sourceDigest);
  assert.deepEqual(one.assets,two.assets);
  assert.ok(two.spec.cachedChunks>0);
@@ -38,6 +44,69 @@ test('analytic archive full source identity; unchanged source skips restore; cha
  assert.equal(read(-1,1).closedPlanarVerified,true);
  assert.deepEqual(read(-1,1).ownerHistories.get(11)[0].ids,['A']);
  assert.deepEqual(read(10,11).ownerHistories.get(22)[0].ids,['C']);
+});
+test('renumbered runs preserve face closure and the reverse index follows the next edit',()=>{
+ const reuse=cache(),progress=[];
+ function remap(east){
+  const input=fixture(),manifest=JSON.parse(input.get(root+'manifest.json'));
+  for(const kind of ['run','arc','vertex']){
+   const spec=manifest.chunks[kind][0],rows=JSON.parse(input.get(root+spec.file));
+   if(kind==='run')rows.reverse();
+   if(kind==='arc')for(const arc of rows)arc[3]=[3-arc[0]];
+   if(kind==='vertex')rows[5][0]=east;
+   const bytes=Buffer.from(JSON.stringify(rows));
+   spec.sha256=hash(bytes);input.set(root+spec.file,bytes);
+  }
+  input.set(root+'manifest.json',Buffer.from(JSON.stringify(manifest)));
+  return input;
+ }
+ build(fixture(),reuse);
+ const run=input=>build(input,reuse,{progress:m=>progress.push(m)});
+ const moved=run(remap(11));
+ assert.ok(progress.some(m=>m.endsWith('classified 0 verified faces 0')));
+ assert.deepEqual(moved.assets,build(remap(11)).assets);
+ progress.length=0;
+ const edited=run(remap(12));
+ assert.ok(progress.some(m=>m.endsWith('classified 1 verified faces 1')));
+ assert.deepEqual(edited.assets,build(remap(12)).assets);
+});
+test('changing the first source of a shared run invalidates its other owner only on reversal',()=>{
+ function shared(ref){
+  const inputs=fixture(),manifest=JSON.parse(inputs.get(root+'manifest.json'));
+  const spec=manifest.chunks.arc[0],bytes=Buffer.from(JSON.stringify([[1,11,0,[ref]],[2,22,0,[1]]]));
+  inputs.set(root+spec.file,bytes);spec.sha256=hash(bytes);
+  inputs.set(root+'manifest.json',Buffer.from(JSON.stringify(manifest)));
+  return inputs;
+ }
+ for(const [ref,expected]of [[1,['A']],[-1,['A','B']]]){
+  const reuse=cache(),original=shared(ref);
+  build(original,reuse);
+  const moved=shared(2),read=createAnalyticInputReader(p=>moved.get(p),null,reuse);
+  const index=prepareTopology(read,reuse,analyticBandGrid,null);
+  assert.deepEqual([...index.windows.keys()].sort(),expected);
+ }
+});
+test('a failed face closure preserves the prior topology and a shifted owner row stays untouched',()=>{
+ const reuse=cache(),day='2026-12-31',messages=[];
+ function update(kind,rows){
+  const inputs=fixture(),manifest=JSON.parse(inputs.get(root+'manifest.json'));
+  const row=manifest.chunks[kind][0],bytes=Buffer.from(JSON.stringify(rows));
+  inputs.set(root+row.file,bytes);row.sha256=hash(bytes);row.count=rows.length;
+  inputs.set(root+'manifest.json',Buffer.from(JSON.stringify(manifest)));
+  return inputs;
+ }
+ const run=(inputs,cache)=>build(inputs,cache,{preferredDay:day,progress:m=>messages.push(m)});
+ run(fixture(),reuse);
+ const broken=update('run',[[0,1,2,3],[4,5,6,7,4]]);
+ assert.throws(()=>run(broken,reuse),/unclosed face/);
+ const inserted=update('owner',[[11,'1900-01-01','1920-12-31',['C']],[11,'1921-01-01','9999-12-31',['A']],[22,'1900-01-01','9999-12-31',['B']]]);
+ messages.length=0;
+ const changed=run(inserted,reuse);
+ assert.ok(messages.some(s=>s.endsWith('classified 0 verified faces 1')));
+ assert.deepEqual(changed.assets,run(inserted).assets);
+ const head=[...reuse.rows.entries()].find(([key])=>JSON.parse(key)[0]==='analytic-topology')[1];
+ reuse.rows.delete(JSON.stringify(['analytic-topology-page',head.pages['o:0']]));
+ assert.deepEqual(run(fixture(true),reuse).assets,run(fixture(true)).assets);
 });
 test('editing one face rebuilds only its latitude band and label and matches an uncached build',async()=>{
  const day='2026-12-31',d=hash('physical');
@@ -67,7 +136,8 @@ test('editing one face rebuilds only its latitude band and label and matches an 
   },paths=>{
    requested.push(...paths);return new Map(paths.map(p=>[p,inputs.get(p)]));
   },reuse,progress);
-  const {spec:archive,assets}=build(inputs,reuse,{preferredDay:day,progress,readPinnedData});
+  const topology=prepareTopology(readPinnedData,reuse,analyticBandGrid,day,progress);
+  const {spec:archive,assets}=build(inputs,reuse,{preferredDay:day,progress,readPinnedData,topology});
   const emit=(path,bytes)=>assets.set(path,bytes);
   const physical=await buildAnalyticPhysicalArchive({physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},
    physicalSha256:d,hydroSha256:d,sourceFactory:()=>createAnalyticPhysicalCatalog([]),emit,reuse});
@@ -89,24 +159,40 @@ test('editing one face rebuilds only its latitude band and label and matches an 
   if(east>11)records.geometryBindings.reverse();
   await buildAnalyticVectorWorld({archive,physical,rawIndex,day,readGenerated:p=>assets.get(p),emit,reuse,progress});
   const computed=[];
-  await buildAnalyticMetadata({territorial:rawIndex,month:day.slice(0,7),readPinnedData,progress,
+  const {historyBounds}=await buildAnalyticMetadata({territorial:rawIndex,month:day.slice(0,7),readPinnedData,progress,topology,
    d3Source:'this.d3={geo:{area:()=>1}}',computeLabelAnchor:({geometry})=>{
     const coordinate=geometry.coordinates[0][0][1];computed.push(coordinate);return {coordinate};
    },emit,reuse});
+  topology.commit();
+  const loads=[],loader={async loadAsset(spec,phase,key,label,decode){
+   const path=spec.url.slice('https://example.test/'.length);loads.push(path);
+   const bytes=assets.get(path);assert.equal(hash(bytes),spec.sha256);
+   return {value:decode(unpack(bytes))};
+  }};
+  const source=inspectionSource(historyBounds,loader,'https://example.test/');
+  const catalog=await source.index();
+  assert.equal(loads.length,1);
+  for(const [i,id]of ['A','B'].entries()){
+   const ref=periods.get(id).at(-1).ref;
+   const key=catalog.bindings[JSON.stringify([id,ref.id,ref.version])];
+   const actual=await source.coordinates(key);
+   assert.deepEqual(actual,[[[...rings[i],rings[i][0]]]]);
+   const n=loads.length;await source.coordinates(key);assert.equal(loads.length,n);
+  }
   return {assets,computed,messages,requested,bands:messages.filter(s=>s.startsWith('vector world source band'))};
  }
  const reuse=cache(),initial=await edition(11,reuse),changed=await edition(11.5,reuse);
  assert.equal(initial.bands.length,45);assert.equal(initial.computed.length,2);
  assert.deepEqual(changed.requested,[root+'vertex/00000.json']);
- assert.ok(changed.messages.includes('analytic arc editions classified 1 reused 1'));
- assert.ok(changed.messages.includes('analytic signed outlines built 1 reused 1'));
+ assert.ok(changed.messages.some(s=>s.endsWith('classified 1 verified faces 1')));
+ assert.ok(changed.messages.some(s=>s.startsWith('analytic signed outlines built 1 reused 1')));
  assert.deepEqual(changed.bands,['vector world source band 10..14']);
  assert.deepEqual(changed.computed,[[11.5,10.25]]);
  assert.deepEqual(changed.assets,(await edition(11.5)).assets);
  const dated=await edition(11.5,reuse,true);
  assert.deepEqual(dated.requested,[root+'vertex/00000.json',root+'run/00000.json',root+'variants.json']);
- assert.ok(dated.messages.includes('analytic arc editions classified 1 reused 2'));
- assert.ok(dated.messages.includes('analytic signed outlines built 0 reused 2'));
+ assert.ok(dated.messages.some(s=>s.endsWith('classified 1 verified faces 1')));
+ assert.ok(dated.messages.some(s=>s.startsWith('analytic signed outlines built 0 reused 2')));
  assert.deepEqual(dated.bands,[]);
  assert.deepEqual(dated.computed,[]);
  assert.ok([...dated.assets.keys()].some(path=>path.startsWith(analyticChunkBase)&&!changed.assets.has(path)));
@@ -119,14 +205,27 @@ test('corrupt cached bytes rejected instead of silently emitted',()=>{
  assert.throws(()=>build(fixture(),reuse),/Invalid analytic cached chunk/);
  assert.throws(()=>build(fixture(true),reuse),/Invalid analytic cached chunk/);
 });
+function inspectionFixture(assets,files,omit=false){
+ function part(kind,value){
+  const raw=Buffer.from(JSON.stringify(value)),bytes=pack(raw),sha256=hash(bytes);
+  const url='assets/data/analytic-source/inspection'+kind+'-'+sha256+'.json.gz';
+  assets.set(url,bytes);files.set(url,{sha256,bytes:bytes.length});
+  return {url,sha256,encoding:'gzip',compressedBytes:bytes.length,decodedBytes:raw.length};
+ }
+ const path=[[0,0],[0,1],[1,1],[0,0]],key=hash(JSON.stringify(path));
+ const shape=part('-shape',{paths:[[0,key]],polygons:[[[-1]]]});
+ const cell=part('-cell',omit?{}:{[key]:[1,path]});
+ return part('',{schemaVersion:3,bindings:{key:'r'},bounds:{r:[0,0,1,1]},cells:{0:cell},outlines:{r:shape}});
+}
 test('publication fails closed on legacy packets or changed source receipt',async()=>{
  const {spec,assets}=build(fixture(),cache()),files=new Map([...assets].map(([path,b])=>[path,{sha256:hash(b),bytes:b.length}]));
  const emit=(name)=>{const b=Buffer.from(name),sha256=hash(b),url='assets/data/analytic-source/'+name+'-'+sha256+'.json.gz';files.set(url,{sha256,bytes:b.length});return {url,sha256,encoding:'gzip',compressedBytes:b.length,decodedBytes:b.length};};
  const d='a'.repeat(64),box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]},physicalCatalog={waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},source=createAnalyticPhysicalCatalog([{role:'land',id:'neutral-land',geometry:box}]);
  const physical=await buildAnalyticPhysicalArchive({physical:physicalCatalog,physicalSha256:d,hydroSha256:d,sourceFactory:()=>source,emit:(p,b)=>{assets.set(p,b);files.set(p,{sha256:hash(b),bytes:b.length});}});
  const a={...spec,physical,schemaVersion:1,renderer:'analytic-source-v1',coreRead:{},countryLabels:emit('labels'),physicalCatalog:'land',physicalCatalogSha256:d,hydroCatalog:'lake',hydroCatalogSha256:d,territorialCatalogSha256:d};
- const b=emit('inspection'),catalogs={territorial:{sha256:d},physicalLand:{catalog:'land',sha256:d},lakes:{catalog:'lake',sha256:d},preparedMeshes:{current:false}};
+ const b=inspectionFixture(assets,files),catalogs={territorial:{sha256:d},physicalLand:{catalog:'land',sha256:d},lakes:{catalog:'lake',sha256:d},preparedMeshes:{current:false}};
  assert.equal(verifyAnalyticPagesArchive(a,b,files,p=>assets.get(p),catalogs),true);
+ assert.throws(()=>verifyAnalyticPagesArchive(a,inspectionFixture(assets,files,true),files,p=>assets.get(p),catalogs),/Missing shared inspection path/);
  const {projectAnalyticRenderCatalog}=await import('../../../src/rendering/analytic-render-catalog.js');
  const {gzipSync}=await import('node:zlib');
  const rawCatalog={entities:[],geometryAssets:[],sourceIdentities:[],readIndex:{schemaVersion:1,sourceHashes:[],identities:[],records:{schemaVersion:3,lifetimes:[],geometryBindings:[],parentRelations:[],propertyBindings:[]}}};
@@ -220,7 +319,7 @@ test('publication gate independently verifies private exact role derivation and 
  const json=(value,prefix)=>{const raw=Buffer.from(JSON.stringify(value)),b=gzipSync(raw,{level:6,mtime:0}),sha256=hash(b),url='assets/data/analytic-source/'+prefix+sha256+'.json.gz';emitBytes(url,b);return {url,sha256,decodedSha256:hash(raw),encoding:'gzip',compressedBytes:b.length,decodedBytes:raw.length};};
  const d='a'.repeat(64),box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]},physicalCatalog={waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},
  physical=await buildAnalyticPhysicalArchive({physical:physicalCatalog,physicalSha256:d,hydroSha256:d,sourceFactory:()=>createAnalyticPhysicalCatalog([{role:'land',id:'neutral-land',geometry:box}]),emit:emitBytes});
- const a={...spec,physical,schemaVersion:1,renderer:'analytic-source-v1',coreRead:{},countryLabels:emit('labels'),physicalCatalog:'land',physicalCatalogSha256:d,hydroCatalog:'lake',hydroCatalogSha256:d,territorialCatalogSha256:d},history=emit('inspection'),catalogs={territorial:{sha256:d},physicalLand:{catalog:'land',sha256:d},lakes:{catalog:'lake',sha256:d},preparedMeshes:{current:false}};
+ const a={...spec,physical,schemaVersion:1,renderer:'analytic-source-v1',coreRead:{},countryLabels:emit('labels'),physicalCatalog:'land',physicalCatalogSha256:d,hydroCatalog:'lake',hydroCatalogSha256:d,territorialCatalogSha256:d},history=inspectionFixture(assets,files),catalogs={territorial:{sha256:d},physicalLand:{catalog:'land',sha256:d},lakes:{catalog:'lake',sha256:d},preparedMeshes:{current:false}};
  const from='1924-12-31',to='1925-05-31',pins={sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,physicalSha256:physical.manifestSha256,from,to},exactFiles=new Map(),exactAssets={};
  const samples=[{kind:'face',face:0,faces:[]}],uniform={nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples,maxDepth:0,maxRuns:0,maxSlabs:0};
  const split={nodes:[[2,0,2,0]],children:[],slabs:[[0,.5,0,1],[.5,1,1,1]],runs:[[1,1,0,0],[1,1,0,0]],samples,maxDepth:0,maxRuns:1,maxSlabs:2};

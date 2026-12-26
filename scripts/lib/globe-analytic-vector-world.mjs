@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {gunzipSync,gzipSync} from 'node:zlib';
 import {createAnalyticBandReader} from '../../src/rendering/globe-analytic-band-reader.js';
 import {createPhysicalBandReader} from '../../src/rendering/globe-analytic-physical-band-reader.js';
-import {buildAnalyticHierarchy} from '../../src/rendering/globe-analytic-hierarchy-source.js';
+import {prepareAnalyticHierarchy} from '../../src/rendering/globe-analytic-hierarchy-source.js';
 import {VECTOR_ROOT_ROWS,VECTOR_ROOT_COLS,encodeVectorRoleProgram,decodeVectorRoleProgram} from '../../src/rendering/analytic-vector-world.js';
 import {displayAtlasDateRange} from '../../src/rendering/analytic-display-atlas.js';
 
@@ -23,12 +23,26 @@ export async function buildAnalyticVectorWorld({archive,physical,readGenerated,r
  const manifest=JSON.parse(manifestBytes),pmanifest=JSON.parse(physicalBytes),sourceDigest=archive.sourceDigest,range=displayAtlasDateRange(manifest,pmanifest,day);
  const reader=await createAnalyticBandReader(manifest,{sourceDigest,manifestSha256:archive.manifestSha256,getChunk:async k=>readGenerated(archive.chunkBase+k+'.gz')});
  const pr=createPhysicalBandReader(pmanifest,physical.manifestSha256,async spec=>{const bytes=readGenerated(physical.chunkBase+spec.sha256+'.gz');if(bytes.length!==spec.compressedBytes||sha(bytes)!==spec.sha256)throw Error('Vector physical chunk transfer mismatch');return gunzipSync(bytes,{maxOutputLength:spec.decodedBytes});});
- const palette=pr.frame(day).palette,chunks=[];
+ const frame=pr.frame(day),palette=frame.palette,chunks=[];
+ const prepared=prepareAnalyticHierarchy(rawIndex,{projectedDay:day});
+ const preferred=manifest.preferredRange&&manifest.preferredRange.from<=day&&day<=manifest.preferredRange.to;
+ function restore(sourceKey,y,min,max){
+  if(!sourceKey)return false;
+  const cached=reuse?.get('analytic-vector-band',sourceKey);
+  if(!cached?.chunks?.length||cached.files?.length!==cached.chunks.length*2||!cached.files.every(([,b,digest])=>sha(b)===digest))return false;
+  for(const [path,b]of cached.files)emit(path,b);
+  bandResults[y]=cached.chunks;progress('vector world reused band '+min+'..'+max);return true;
+ }
  // Bounded to one latitude band in the build process, so global history
  // cannot cause an all-source materialization or memory spike.
  const bandResults=new Array(VECTOR_ROOT_ROWS);let next=0;
  async function buildBand(y){
-  const min=-90+y*4,max=min+4,scope=await reader(min,max,{projectedDay:day}),hierarchy=buildAnalyticHierarchy(rawIndex,scope,{projectedDay:day});
+  const min=-90+y*4,max=min+4;
+  const fingerprint=sha(JSON.stringify([y,preferred?null:day,frame.geometry,
+   manifest.bands.filter(b=>b.bounds[0]<max&&b.bounds[1]>min).flatMap(b=>b.chunks.filter(s=>!preferred||s.scope!=='history').map(s=>s.contentSha256))]));
+  const prior=reuse?.get('analytic-vector-dependencies',fingerprint);
+  if(prior&&prior.relations===sha(JSON.stringify(prepared.dependencies(prior.ids)))&&restore(prior.sourceKey,y,min,max))return;
+  const scope=await reader(min,max,{projectedDay:day}),hierarchy=prepared.resolve(scope);
   const roles={territory:{...scope,hierarchy}};for(const role of ['land','water','lake'])roles[role]=await pr.readScope(day,role,min,max);
   // The readers already verified editions and selected the active runs.
   // Hash the in-band coordinates, not inactive variants or a whole arc
@@ -41,10 +55,9 @@ export async function buildAnalyticVectorWorld({archive,physical,readGenerated,r
    hierarchy.relations.map(r=>[r.id,r.objectRef.id,r.parentId,r.coverageMode]),
    roles.land.localKey,roles.water.localKey,roles.lake.localKey
   ]));
-  const cached=reuse?.get('analytic-vector-band',sourceKey);
-  if(cached?.chunks?.length&&cached.files?.length===cached.chunks.length*2&&cached.files.every(([path,b,digest])=>sha(b)===digest)){
-   for(const [path,b]of cached.files)emit(path,b);bandResults[y]=cached.chunks;progress('vector world reused band '+min+'..'+max);return;
-  }
+  const ids=[...new Set([...scope.ownerHistories.values()].flatMap(rows=>rows.flatMap(r=>r.ids)))].sort();
+  reuse?.put('analytic-vector-dependencies',fingerprint,{sourceKey,ids,relations:sha(JSON.stringify(prepared.dependencies(ids)))});
+  if(restore(sourceKey,y,min,max))return;
   const {chunks:bandChunks,files}=await compileBand({roles,palette,day,y});
   for(const [path,b]of files)emit(path,b);
   reuse?.put('analytic-vector-band',sourceKey,{chunks:bandChunks,files});bandResults[y]=bandChunks;progress('vector world source band '+min+'..'+max);

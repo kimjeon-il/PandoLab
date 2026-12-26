@@ -1,0 +1,498 @@
+import {gzipSync,gunzipSync} from 'node:zlib';
+import {createHash} from 'node:crypto';
+import {analyticWorldRoot,validatePoint,certifyAnalyticSource} from './globe-analytic-source.mjs';
+import {validDay,nextDay} from './globe-analytic-date.mjs';
+import {classifyEdition} from './globe-analytic-band-archive.mjs';
+
+const hash=b=>createHash('sha256').update(b).digest('hex');
+const digest=v=>hash(JSON.stringify(v));
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const check=(ok,message)=>{if(!ok)throw Error('Territory index: '+message);};
+const positive=id=>Number.isSafeInteger(id)&&id>0;
+const dateRange=(from,to)=>validDay(from)&&validDay(to)&&from<=to;
+const pageSize=4096;
+const pageFor=id=>Math.floor(id/pageSize);
+const bucket=id=>Math.floor(id/32768);
+const blockKind='analytic-topology-page';
+const headKind='analytic-topology';
+class MissingPage extends Error {}
+
+// Writes are immutable. Only the small root is replaced after all users have
+// successfully staged the snapshot. The packed Pages cache retains child keys.
+function topologyPages(reuse,root){
+ const loaded=new Map(),changed=new Set();
+ function page(kind,id,write=false){
+  const key=kind+':'+pageFor(id);
+  if(!loaded.has(key)){
+   const hash=root.pages[key];
+   const rows=hash?reuse.get(blockKind,hash):[];
+   if(!rows)throw new MissingPage(key);
+   loaded.set(key,hash?rows.slice():rows);
+  }
+  if(write)changed.add(key);
+  return loaded.get(key);
+ }
+ function get(kind,id){return page(kind,id)[id%pageSize];}
+ function set(kind,id,value){page(kind,id,true)[id%pageSize]=value;}
+ function edge(kind,id,value,add){
+  const old=get(kind,id);
+  if(!old){if(add)set(kind,id,[value]);return;}
+  const i=old.indexOf(value);
+  if(add&&i<0){set(kind,id,[...old,value]);}
+  if(!add&&i>=0){set(kind,id,old.filter(v=>v!==value));}
+ }
+ function finish(){
+  if(!reuse)return;
+  for(const key of changed){
+   const rows=loaded.get(key),h=digest(rows);
+   if(root.pages[key]!==h||!reuse.has?.(blockKind,h))reuse.put(blockKind,h,rows);
+   root.pages[key]=h;
+  }
+  for(const h of Object.values(root.pages))reuse.retain?.(blockKind,h);
+ }
+ return {get,set,edge,finish};
+}
+
+export function prepareTopology(read,reuse,bounds,day,progress=()=>{}){
+ const bytes=read(analyticWorldRoot+'manifest.json'),manifest=JSON.parse(bytes),sourceDigest=hash(bytes);
+ check(manifest.schemaVersion===2&&manifest.parent==='world','invalid source');
+ const key=['world',bounds,day===null];
+ const previous=reuse?.get(headKind,key);
+ const usable=previous&&previous.blocks&&(!day||previous.range.from<=day&&day<=previous.range.to);
+ const open=prior=>{
+  const base=prior?structuredClone(prior):{pages:{},events:{},ownerKeys:{},neutral:{},arcCount:0,variants:0,faces:0,epochs:0};
+  const db=topologyPages(reuse,base);
+  const delta=update(db,base,manifest,read,bounds,day,sourceDigest,progress);
+  if(reuse?.retain)for(const specs of Object.values(manifest.chunks))for(const s of specs)reuse.retain('analytic-input',s.sha256);
+  base.manifest=manifest;
+  base.sourceDigest=sourceDigest;
+  return {...delta,db,base,prior,sourceDigest,manifest,commit(){
+   db.finish();
+   if(reuse&&base.blocks)reuse.put(headKind,key,base);
+  }};
+ };
+ try{return open(usable&&(!reuse.has||Object.values(previous.pages).every(h=>reuse.has(blockKind,h)))?previous:null);}
+ catch(error){
+  if(!(error instanceof MissingPage))throw error;
+  progress('rebuild evicted topology '+error.message);
+  return open(null);
+ }
+}
+
+function update(db,state,m,read,bounds,day,sourceDigest,progress){
+ const {get,set,edge}=db,old=state.manifest;
+ const touched=new Set(),arcs=new Set(),faces=new Set(),dirtyRows=new Set(),changedOwners=new Set();
+ const sources={},loaded=new Map(),changed=[],raw=new Map();
+ for(const kind of ['vertex','run','arc','owner']){
+  let offset=kind==='run'?1:0;
+  const entries=m.chunks[kind].map((spec,i)=>{
+   check(spec.file===kind+'/'+String(i).padStart(5,'0')+'.json'&&Number.isSafeInteger(spec.count)&&spec.count>=0,'bad '+kind+' partition');
+   const entry={...spec,offset};offset+=spec.count;
+   if(old?.chunks[kind][i]?.sha256!==entry.sha256)changed.push(entry);
+   return entry;
+  });
+  sources[kind]={entries,limit:offset};
+ }
+ for(const name of ['variants','decisions','periods'])if(m[name]&&old?.[name]!==m[name])changed.push({file:name+'.json',sha256:m[name]});
+ read.prepare?.(changed);
+ function rows(spec){
+  if(!spec)return [];
+  if(!loaded.has(spec.sha256)){
+   const bytes=read.part?read.part(spec):read(analyticWorldRoot+spec.file);
+   if(!bytes)throw new MissingPage(spec.file);
+   check(hash(bytes)===spec.sha256,'source mismatch '+spec.file);
+   loaded.set(spec.sha256,JSON.parse(bytes));
+  }
+  const v=loaded.get(spec.sha256);
+  check(spec.count===undefined||Array.isArray(v)&&v.length===spec.count,'bad length '+spec.file);
+  return v;
+ }
+ function item(kind,id){
+  const {entries,limit}=sources[kind];
+  check(Number.isSafeInteger(id)&&id>=(kind==='run'?1:0)&&id<limit,'missing '+kind+' '+id);
+  let a=0,b=entries.length;
+  while(a+1<b){const mid=(a+b)>>1;if(entries[mid].offset<=id)a=mid;else b=mid;}
+  return rows(entries[a])[id-entries[a].offset];
+ }
+ function file(name){return m[name]?rows({file:name+'.json',sha256:m[name]}):[];}
+ // Positional tables can be split differently without changing their IDs.
+ function diff(kind,visit){
+  const a=old?.chunks[kind]??[],b=sources[kind].entries;
+  let offset=kind==='run'?1:0;
+  for(let i=0;i<Math.max(a.length,b.length);i++){
+   const prev=a[i],next=b[i];
+   if(!prev||!next||prev.sha256!==next.sha256||prev.count!==next.count||offset!==next.offset){
+    const before=rows(prev),after=rows(next);
+    for(let j=0;j<Math.max(before.length,after.length);j++){
+     const id=offset+j,newId=next?.offset+j;
+     if(before[j]&&after[j]&&id===newId&&same(before[j],after[j]))continue;
+     if(before[j])visit(id,before[j],false);
+     if(after[j])visit(newId,after[j],true);
+    }
+   }
+   offset+=prev?.count??0;
+  }
+ }
+ const changedRuns=new Set();
+ diff('vertex',(id,v,add)=>{
+  if(add)validatePoint(v);
+  for(const run of get('vr',id)??[])changedRuns.add(run);
+ });
+ // Apply removals before insertions, including when rows move between files.
+ function changes(kind,fn){
+  const added=[];
+  diff(kind,(id,row,add)=>add?added.push([id,row]):fn(id,row,false));
+  for(const [id,row]of added)fn(id,row,true);
+ }
+ changes('run',(id,run,add)=>{
+  check(Array.isArray(run)&&run.length>=2,'short run');
+  for(const v of run){
+   check(Number.isSafeInteger(v)&&v>=0&&(!add||v<sources.vertex.limit),'invalid vertex');
+   edge('vr',v,id,add);
+  }
+  changedRuns.add(id);
+ });
+ for(const run of changedRuns){
+  if(run<sources.run.limit)for(const v of item('run',run))check(v<sources.vertex.limit,'deleted vertex');
+  for(const id of get('ra',run)??[])arcs.add(id);
+ }
+ const variantMap=new Map();
+ for(const [id,from,to,refs]of file('variants')){
+  check(positive(id)&&dateRange(from,to),'bad variant');
+  if(!variantMap.has(id))variantMap.set(id,[]);
+  variantMap.get(id).push({from,to,refs});
+ }
+ for(const [id,list]of variantMap){
+  list.sort((a,b)=>a.from.localeCompare(b.from));
+  check(!list.some((v,i)=>i&&list[i-1].to>=v.from),'overlapping variants');
+  if(!same(state.variantRefs?.[id],list))arcs.add(id);
+ }
+ for(const id of Object.keys(state.variantRefs??{}))if(!variantMap.has(+id))arcs.add(+id);
+ state.variantRefs=Object.fromEntries(variantMap);
+ changes('arc',(order,[id,left,right,refs],add)=>{
+  check(positive(id)&&[left,right].every(x=>x===0||positive(x))&&left!==right,'bad arc');
+  if(add)check(raw.get(id)===null||!get('a',id),'duplicate arc '+id);
+  raw.set(id,add?{id,left,right,refs,order}:null);
+  arcs.add(id);
+ });
+ function markFace(f){
+  if(!f||faces.has(f))return;
+  faces.add(f);
+ }
+ function event(row,n){
+  for(const d of [row.from,nextDay(row.to)])if(d){
+   const v=(state.events[d]??0)+n;
+   if(v)state.events[d]=v;else delete state.events[d];
+  }
+ }
+ function path(refs){
+  check(Array.isArray(refs)&&refs.length,'empty arc');
+  const points=[];let last;
+  for(const ref of refs){
+   const run=item('run',Math.abs(ref));
+   for(let i=0;i<run.length;i++){
+    const id=run[ref>0?i:run.length-1-i];
+    if(i===0&&points.length)check(last===id,'disconnected run');
+    else points.push(item('vertex',id));
+    last=id;
+   }
+  }
+  return points;
+ }
+ // A shared slice keeps its exact signed path when a different source
+ // arc first supplies the same run in the same direction. Only a change
+ // of direction requires re-indexing the other consumers of that slice.
+ function direction(run){
+  let first,sign;
+  for(const id of get('ra',run)??[]){
+   const a=get('a',id);
+   if(first&&first.order<a.order)continue;
+   const ref=a.refs.find(r=>Math.abs(r)===run);
+   if(ref){first=a;sign=Math.sign(ref);}
+  }
+  return sign;
+ }
+ // Run and vertex numbers can all change during source compaction.
+ // Compare actual signed spans, not those positional IDs. Reconnect the
+ // reverse edges even when the geometric and calendar dependencies match.
+ const shared=new Set(),previousOrder=new Map(),reordered=new Set();
+ function connect(arc,add){
+  for(const v of [arc,...arc.variants])for(const ref of v.refs){
+   const run=Math.abs(ref);
+   edge('ra',run,arc.id,add);
+   shared.add(run);
+  }
+ }
+ function attach(arc,add){
+  if(!arc)return;
+  const n=add?1:-1;
+  state.arcCount+=n;state.variants+=n*arc.variants.length;
+  for(const v of arc.variants)event(v,n);
+  for(const f of [arc.left,arc.right])if(f){
+   markFace(f);edge('s',f,arc.id,add);
+  }
+  for(const i of arc.bands)dirtyRows.add(i+':a:'+bucket(arc.id));
+ }
+ let classified=0,onlyVariants=!!old;
+ const changedDates=[];
+ for(const id of arcs){
+  const prior=get('a',id),next=raw.has(id)?raw.get(id):prior;
+  if(prior)connect(prior,false);
+  if(!next){attach(prior,false);onlyVariants=false;check(!variantMap.has(id),'orphan variant');set('a',id,null);continue;}
+  const {left,right,refs,order}=next;
+  const bands=new Set();
+  function edition({refs,from=null,to=null}){
+   const points=path(refs),sourceSha256=digest(points);
+   const cached=prior&&[prior,...prior.variants].find(v=>v.sourceSha256===sourceSha256);
+   const ranges=cached?.ranges??classifyEdition(points,bounds,1024);
+   if(!cached)classified++;
+   for(const [i]of ranges)bands.add(i);
+   return {refs,from,to,sourceSha256,ranges,ends:[points[0],points.at(-1)]};
+  }
+  const arc={id,left,right,order,...edition({refs}),variants:(variantMap.get(id)??[]).map(edition),bands:[...bands]};
+  connect(arc,true);
+  const sameBase=prior&&prior.sourceSha256===arc.sourceSha256&&left===prior.left&&right===prior.right;
+  if(prior&&order!==prior.order){
+   previousOrder.set(id,prior.order);
+   if(left)reordered.add(left);
+   if(right)reordered.add(right);
+  }
+  if(prior)arc.layout=prior.layout;
+  if(sameBase&&arc.variants.length===prior.variants.length&&arc.variants.every((v,i)=>{
+   const p=prior.variants[i];
+   return v.from===p.from&&v.to===p.to&&v.sourceSha256===p.sourceSha256;
+  })){
+   set('a',id,arc);
+   arcs.delete(id);
+   continue;
+  }
+  attach(prior,false);
+  if(!sameBase)onlyVariants=false;
+  if(onlyVariants){
+   for(const [before,after]of [[prior,arc],[arc,prior]])for(const v of before.variants)
+    if(!after.variants.some(w=>w.from===v.from&&w.to===v.to&&w.sourceSha256===v.sourceSha256))changedDates.push([v.from,v.to]);
+  }
+  set('a',id,arc);attach(arc,true);
+ }
+ for(const f of reordered)if(!faces.has(f)){
+  const ids=get('s',f),order=id=>get('a',id).order,before=id=>previousOrder.get(id)??order(id);
+  if(!same([...ids].sort((a,b)=>before(a)-before(b)),[...ids].sort((a,b)=>order(a)-order(b))))touched.add(f);
+ }
+ const related=new Set();
+ for(const run of shared)for(const id of get('ra',run)??[])related.add(id);
+ for(const id of related){
+  const a=get('a',id);
+  const layout=a.refs.map(ref=>{
+   const n=Math.abs(ref);
+   return Math.sign(ref)*direction(n)*(item('run',n).length-1);
+  });
+  if(!same(layout,a.layout)){
+   if(old&&a.layout){
+    if(a.left)touched.add(a.left);
+    if(a.right)touched.add(a.right);
+   }
+   set('a',id,{...a,layout});
+  }
+ }
+ if(touched.size)onlyVariants=false;
+
+ const byOwner=state.ownerKeys,ownerSets=new Map();
+ function ownerFaces(id){
+  if(!Object.hasOwn(byOwner,id))Object.defineProperty(byOwner,id,{value:Object.keys(byOwner).length,enumerable:true});
+  return byOwner[id];
+ }
+ const beforeOwners=new Map(),afterOwners=new Map();
+ changes('owner',(_,[f,from,to,ids],add)=>{
+  check(positive(f)&&dateRange(from,to)&&Array.isArray(ids)&&ids.every(x=>typeof x==='string'&&x),'bad owner');
+  if(!beforeOwners.has(f)){
+   const rows=get('o',f)??[];
+   beforeOwners.set(f,rows);
+   afterOwners.set(f,rows.slice());
+  }
+  const history=afterOwners.get(f);
+  if(add)history.push({from,to,ids});
+  else{
+   const i=history.findIndex(v=>v.from===from);
+   check(i>=0,'missing prior ownership');history.splice(i,1);
+  }
+ });
+ for(const [f,prior]of beforeOwners){
+  const rows=afterOwners.get(f);
+  rows.sort((a,b)=>a.from.localeCompare(b.from));
+  if(same(rows,prior)){beforeOwners.delete(f);continue;}
+  markFace(f);
+  set('o',f,rows);
+  check(!rows.some((v,i)=>i&&rows[i-1].to>=v.from),'overlapping ownership');
+  for(const [history,add]of [[prior,false],[rows,true]]){
+   for(const row of history){
+    event(row,add?1:-1);
+    if(!row.ids.length){
+     const key=f+':'+row.from;
+     if(add)state.neutral[key]=true;else delete state.neutral[key];
+    }
+   }
+   for(const id of new Set(history.flatMap(v=>v.ids))){
+    const n=ownerFaces(id);
+    if(!ownerSets.has(n))ownerSets.set(n,new Set(get('of',n)));
+    if(add)ownerSets.get(n).add(f);else ownerSets.get(n).delete(f);
+   }
+  }
+  state.faces+=Number(!!rows.length)-Number(!!prior.length);
+  changedOwners.add(f);
+  if(day&&active(prior)!==active(rows))for(const id of get('s',f)??[]){
+   arcs.add(id);for(const i of get('a',id).bands)dirtyRows.add(i+':a:'+bucket(id));
+  }
+ }
+ function active(rows){return !!rows?.find(r=>r.from<=day&&day<=r.to)?.ids.length;}
+ for(const [id,setOfFaces]of ownerSets)set('of',id,[...setOfFaces]);
+ if(!m.decisions)check(!Object.keys(state.neutral).length,'unreviewed ownership');
+ if(m.decisions&&(beforeOwners.size||old?.decisions!==m.decisions)){
+  const reviewed=new Set();
+  for(const batch of file('decisions').batches)for(const d of batch.decisions){
+   const key=d.face+':'+d.from,row=get('o',d.face)?.find(r=>r.from===d.from&&r.to===d.to);
+   check(row&&!reviewed.has(key)&&d.claims.length>=2&&d.ids.every(id=>d.claims.includes(id))&&
+    same(row.ids,d.ids)&&(!d.ids.length)===['precision-tie','unresolved'].includes(d.reason),'invalid ownership decision '+key);
+   reviewed.add(key);
+  }
+  for(const key in state.neutral)check(reviewed.has(key),'unreviewed ownership '+key);
+ }
+ if(m.periods&&old?.periods!==m.periods)file('periods');
+ const affectedArcs=new Set(),histories=new Map();
+ for(const f of faces){
+  const rows=get('o',f)??[],previous=get('fb',f)??[],bands=new Set();
+  if(rows.length)histories.set(f,rows);
+  for(const id of get('s',f)??[]){
+   affectedArcs.add(id);
+   for(const i of get('a',id).bands)bands.add(i);
+  }
+  const current=[...bands].sort((a,b)=>a-b);
+  if(changedOwners.has(f)||!same(current,previous)){
+   for(const i of [...previous,...current])dirtyRows.add(i+':o:'+bucket(f));
+   set('fb',f,current);
+   changedOwners.add(f);
+  }
+  state.epochs-=get('epochs',f)??0;
+  if(!rows.length)set('epochs',f,0);
+ }
+ const windows=new Map();
+ if(old)for(const f of new Set([...faces,...touched]))if(f){
+  for(const rows of [beforeOwners.get(f),get('o',f)])for(const row of rows??[])for(const id of row.ids){
+   if(!windows.has(id))windows.set(id,new Map());
+   windows.get(id).set(row.from+'/'+row.to,[row.from,row.to]);
+  }
+ }
+ if(faces.size){
+  const closure=certifyAnalyticSource({sourceDigest,ownerHistories:()=>histories,
+   *iterateArcs(){
+    for(const id of affectedArcs){
+     const a=get('a',id);
+     yield {left:faces.has(a.left)?a.left:0,right:faces.has(a.right)?a.right:0,points:a.ends,
+      variants:a.variants.map(v=>({from:v.from,to:v.to,points:v.ends}))};
+    }
+   }
+  },(f,n)=>set('epochs',f,n));
+  check(closure.verified,'unclosed face '+JSON.stringify(closure.issues[0]));
+  state.epochs+=closure.faceEpochChecks;
+ }
+ if(day){
+  let from='0001-01-01',to='9999-12-31';
+  for(const d of Object.keys(state.events).sort()){
+   if(d<=day)from=d;
+   else{const end=new Date(d+'T00:00:00Z');end.setUTCDate(end.getUTCDate()-1);to=end.toISOString().slice(0,10);break;}
+  }
+  state.range={from,to};
+ }
+ const closure={schemaVersion:1,sourceDigest,arcCount:state.arcCount,variantCount:state.variants,
+  ownerFaceCount:state.faces,faceEpochChecks:state.epochs,verified:true,issues:[],scope:'whole native source, signed incidence only; not overlap-free'};
+ progress('analytic topology inputs '+changed.length+' decoded '+loaded.size+' classified '+classified+' verified faces '+faces.size);
+ return {dirtyRows,windows,arcs,changedOwners,path,item,closure,active,
+  dates:onlyVariants&&!beforeOwners.size?changedDates:null};
+}
+// The band format already allows several independently verified members.
+// Keep stable ID partitions so an insertion cannot shift subsequent chunks.
+export function indexedBands(index,bounds,day,readChunk,writeChunk,progress=()=>{}){
+ const {db:{get},path,base,sourceDigest,closure,dirtyRows,arcs,changedOwners,active}=index;
+ const blocks=base.blocks??={},edits=new Map();
+ function append(i,kind,id,history,row){
+  const k=i+':'+kind+':'+bucket(id);
+  if(!edits.has(k))edits.set(k,[[],[]]);
+  edits.get(k)[history?1:0].push(row);
+ }
+ function addArc(id,only){
+  const a=get('a',id);if(!a)return;
+  const {left,right,variants}=a;
+  const preferred=day&&(active(get('o',left))||active(get('o',right)));
+  const selected=variants.find(v=>v.from<=day&&day<=v.to)??a;
+  const preferredBands=new Set();
+  for(const v of [a,...variants]){
+   const history=day&&(!preferred||v!==selected);
+   let points;
+   for(const [i,offset,end]of v.ranges){
+    if(only!==undefined&&i!==only)continue;
+    points??=path(v.refs);
+    append(i,'a',id,history,['S',{arcId:id,left,right,sourceSha256:v.sourceSha256,from:v.from,to:v.to,offset,points:points.slice(offset,end+1)}]);
+    if(!history)preferredBands.add(i);
+   }
+  }
+  const meta={base:a.sourceSha256,variants:variants.map(({from,to,sourceSha256})=>({from,to,sourceSha256}))};
+  for(const i of a.bands)if(only===undefined||only===i)append(i,'a',id,day&&!preferredBands.has(i),['E',id,meta]);
+ }
+ function addOwner(id,only){
+  for(const i of get('fb',id)??[])if(only===undefined||only===i)for(const row of get('o',id)??[])
+   append(i,'o',id,day&&!(row.from<=day&&day<=row.to&&row.ids.length),['O',id,row]);
+ }
+ for(const id of arcs)addArc(id);
+ for(const id of changedOwners)addOwner(id);
+ const bands=bounds.map(bounds=>({bounds,chunks:[]}));
+ const rowId=r=>r[0]==='S'?r[1].arcId:r[1];
+ const keys=[...new Set([...Object.keys(blocks),...dirtyRows])].sort();
+ let rebuilt=0;
+ for(const k of keys){
+  const [band,kind,group]=k.split(':'),i=+band,specs=blocks[k]??[];
+  const cached=specs.map(spec=>readChunk(spec));
+  if(!dirtyRows.has(k)&&cached.every(Boolean)){
+   for(let j=0;j<specs.length;j++)writeChunk(specs[j],cached[j],true);
+   bands[i].chunks.push(...specs);continue;
+  }
+  if(cached.some(b=>!b)){
+   edits.delete(k);
+   for(let id=+group*32768;id<(+group+1)*32768;id++)(kind==='a'?addArc:addOwner)(id,i);
+  }else{
+   const dirty=kind==='a'?arcs:changedOwners;
+   for(const [j,s]of specs.entries()){
+    const rows=JSON.parse(gunzipSync(cached[j],{maxOutputLength:s.decodedBytes}));
+    check(rows.length===s.rowCount,'bad prior row count');
+    for(const row of rows)if(!dirty.has(rowId(row)))append(i,kind,rowId(row),s.scope==='history',row);
+   }
+  }
+  const next=[];
+  for(const [lane,rows]of (edits.get(k)??[]).entries()){
+   // Stable sort preserves the order of ranges within one edition and
+   // calendar order within one face.
+   rows.sort((a,b)=>rowId(a)-rowId(b));
+   let lines=[],size=1;
+   function flush(){
+    if(!lines.length)return;
+    const raw=Buffer.from('['+lines.join(',')+']'),contentSha256=hash(raw);
+    const prior=specs.find(s=>s.contentSha256===contentSha256);
+    const saved=prior&&cached[specs.indexOf(prior)];
+    const bytes=saved||gzipSync(raw,{level:6,mtime:0});
+    const spec={sha256:hash(bytes),contentSha256,compressedBytes:bytes.length,decodedBytes:raw.length,rowCount:lines.length,
+     ...(day?{scope:lane?'history':'preferred'}:{})};
+    next.push(spec);writeChunk(spec,bytes,!!saved);lines=[];size=1;
+   }
+   for(const r of rows){
+    const line=JSON.stringify(r),n=Buffer.byteLength(line)+1;
+    check(n<=1024**2,'oversized row');
+    if(size+n>8*1024**2)flush();
+    lines.push(line);size+=n;
+   }
+   flush();
+  }
+  edits.delete(k);
+  if(next.length)blocks[k]=next;else delete blocks[k];
+  bands[i].chunks.push(...next);rebuilt++;
+ }
+ progress('analytic band blocks updated '+rebuilt+' retained '+(keys.length-rebuilt));
+ return {schemaVersion:2,sourceDigest,closure,bands,format:'exact-source-range-chunk-v2',...(day?{preferredRange:base.range}:{})};
+}

@@ -4,7 +4,8 @@ import {buildHistoricRoleWorldPreview} from './globe-analytic-historic-role-prev
 import {stageVectorWorldTransport} from './globe-analytic-vector-transport.mjs';
 import {buildAnalyticCertifiedRasterAssets} from './globe-analytic-certified-build.mjs';
 import {createAnalyticInputReader} from './globe-analytic-source.mjs';
-import {analyticBuildMode,buildAnalyticArchive,buildAnalyticMetadata,buildAnalyticPhysicalArchive} from './globe-analytic-build.mjs';
+import {prepareTopology} from './globe-analytic-topology.mjs';
+import {analyticBandGrid,analyticBuildMode,buildAnalyticArchive,buildAnalyticMetadata,buildAnalyticPhysicalArchive} from './globe-analytic-build.mjs';
 import {createMapRecordRecipe} from './map-build-recipes.mjs';
 import {buildCoreReadPackets} from './core-read-packets.mjs';
 import assert from 'node:assert/strict';
@@ -177,7 +178,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  }:undefined;
  const globeAssetPaths=new Set(),mapEntries=new Map(),generatedMaps=new Map(),relatedTerritorialCatalogs=[];
  const catalogInputs=Object.create(null);
- let worldGlobe,worldBuildKey,analyticArchive,analyticPhysical;
+ let worldGlobe,worldBuildKey,analyticArchive,analyticPhysical,topology;
  const analyticOutlineMeta=new Map(),analyticVectorWorlds=new Map();
  const readAnalyticSource=analyticOnly?createAnalyticInputReader(pinned?.readTransient??readPinnedData,pinned?.readBatch??readPinnedBatch,mapReuse,progress):null;
  async function prepareView(project,source){
@@ -213,7 +214,10 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   const buildDate=new Date(Number(execFileSync('git',['show','-s','--format=%ct',sourceCommit],{cwd:root,encoding:'utf8'}).trim())*1000);
   const month=buildDate.toISOString().slice(0,7);
   const preferredDay=new Date(Date.UTC(buildDate.getUTCFullYear(),buildDate.getUTCMonth()+1,0)).toISOString().slice(0,10);
-  if(!analyticArchive){progress('analytic native source bands');analyticArchive=buildAnalyticArchive({readPinnedData:readAnalyticSource,emit,reuse:mapReuse,progress,prebuilt:prebuiltAnalyticArchives?.territorial,preferredDay});}
+  if(!analyticArchive){
+   progress('analytic native source bands');
+   topology=prepareTopology(readAnalyticSource,mapReuse,analyticBandGrid,preferredDay,progress);
+   analyticArchive=buildAnalyticArchive({topology,readPinnedData:readAnalyticSource,emit,reuse:mapReuse,progress,prebuilt:prebuiltAnalyticArchives?.territorial,preferredDay});}
   const {cachedChunks,...archiveSpec}=analyticArchive;
   let certifiedRaster;
   if(certifiedRasterScope!==null&&projectId===mapProject.projectId){
@@ -248,7 +252,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   progress(projectId+' analytic signed outlines and labels');
   const d3Source=readSourceBytes('assets/js-vendor/d3.min.js');
   const meta=await buildAnalyticMetadata({territorial:viewIndex,outlineTerritorial:territorial.value,sharedOutlines:analyticOutlineMeta.get(territorial.sha256),
-   outlineKey:[archiveSpec.sourceDigest,territorial.sha256],month,readPinnedData:readAnalyticSource,emit,computeLabelAnchor:createCountryLabelAnchorComputer(d3Source),d3Source,reuse:mapReuse,progress});
+   topology,month,readPinnedData:readAnalyticSource,emit,computeLabelAnchor:createCountryLabelAnchorComputer(d3Source),d3Source,reuse:mapReuse,progress});
   analyticOutlineMeta.set(territorial.sha256,meta.sharedOutlines);
   historyBounds=meta.historyBounds;
   globeAnalytic={schemaVersion:1,renderer:analyticBuildMode,...archiveSpec,...(certifiedRaster?{certifiedRaster}:{}),physical:physicalSpec,vectorWorld,...(historicRolePrograms?{historicRolePrograms}:{}),coreRead,renderCatalog,countryLabels:meta.countryLabels,
@@ -500,6 +504,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
   for(const [id,entry] of generatedMaps)developmentMapCache.disk.write(id,entry);
   developmentMapCache.entries=mapEntries;
  }
+ topology?.commit();
  progress('snapshot ready');
  return{root,sourceCommit,sourceSha256,dataRevision,dataCommit:pinned?.revision||null,assets,index,viewerPaths,html,buildMeta,sourceInputs,readPinnedRuntimeAsset:readPinnedData};
 }

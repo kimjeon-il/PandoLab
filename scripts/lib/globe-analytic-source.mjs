@@ -14,39 +14,46 @@ const verifiedClosures = new WeakSet();
 // The manifest is always read at the selected pin. Only missing content is
 // requested from the archive, in a single batch shared by both consumers.
 export function createAnalyticInputReader(read,readBatch,reuse,progress=()=>{}){
- const manifestPath=analyticWorldRoot+'manifest.json';
- let manifest,files;
- return path=>{
+ const manifestPath=analyticWorldRoot+'manifest.json',files=new Map();
+ let manifest,index;
+ function getIndex(){
+  if(!index){
+   const m=JSON.parse(manifest??=read(manifestPath));
+   index=new Map(Object.values(m.chunks).flat().map(s=>[s.file,s]));
+   for(const name of ['variants','periods','decisions'])if(m[name])index.set(name+'.json',{file:name+'.json',sha256:m[name]});
+  }
+  return index;
+ }
+ function prepare(specs){
+  const missing=new Map();
+  for(const spec of specs){
+   if(files.has(spec.sha256))continue;
+   const bytes=reuse?.get('analytic-input',spec.sha256);
+   if(bytes&&sha(bytes)===spec.sha256)files.set(spec.sha256,bytes);
+   else if(getIndex().get(spec.file)?.sha256===spec.sha256)missing.set(analyticWorldRoot+spec.file,spec.sha256);
+  }
+  if(!missing.size)return;
+  progress('analytic inputs read '+missing.size);
+  const batch=readBatch?.([...missing.keys()]);
+  for(const [key,digest] of missing){
+   const bytes=batch?batch.get(key):read(key);
+   if(!bytes||sha(bytes)!==digest)throw Error('Invalid pinned analytic input '+key);
+   reuse?.put('analytic-input',digest,bytes);
+   files.set(digest,bytes);
+  }
+ }
+ function part(spec){
+  if(!files.has(spec.sha256))prepare([spec]);
+  return files.get(spec.sha256);
+ }
+ function reader(path){
   if(path===manifestPath)return manifest??=read(path);
   if(!path.startsWith(analyticWorldRoot))return read(path);
-  if(!files){
-   const index=JSON.parse(manifest??=read(manifestPath)),missing=new Map();
-   files=new Map();
-   function request(name,digest){
-    const key=analyticWorldRoot+name;
-    const bytes=reuse?.get('analytic-input',digest);
-    if(bytes!==undefined&&sha(bytes)===digest)files.set(key,bytes);
-    else missing.set(key,digest);
-   }
-   for(const kind of ['vertex','run','arc','owner','period']){
-    for(const [i,spec] of (index.chunks[kind]??[]).entries()){
-     if(spec.file!==kind+'/'+String(i).padStart(5,'0')+'.json')throw Error('Unexpected face chunk');
-     request(spec.file,spec.sha256);
-    }
-   }
-   for(const name of ['variants','periods','decisions'])if(index[name])request(name+'.json',index[name]);
-   progress('analytic inputs read '+missing.size+' reused '+files.size);
-   const batch=missing.size&&readBatch?readBatch([...missing.keys()]):null;
-   for(const [key,digest] of missing){
-    const bytes=batch?batch.get(key):read(key);
-    if(!bytes||sha(bytes)!==digest)throw Error('Invalid pinned analytic input '+key);
-    reuse?.put('analytic-input',digest,bytes);
-    files.set(key,bytes);
-   }
-  }
-  if(!files.has(path))throw Error('Undeclared analytic input '+path);
-  return files.get(path);
- };
+  const spec=getIndex().get(path.slice(analyticWorldRoot.length));
+  if(!spec)throw Error('Undeclared analytic input '+path);
+  return part(spec);
+ }
+ return Object.assign(reader,{prepare,part});
 }
 
 function interval(from,to) {
@@ -73,7 +80,7 @@ function compare(a,b) {
   return s<0n?-1:s>0n?1:0;
 }
 
-function validatePoint(point) {
+export function validatePoint(point) {
   if (!Array.isArray(point) || point.length!==2 ||
       point.some(x=>typeof x!=='string'&&!Number.isFinite(x)) ||
       compare(point[0],-180)<0 || compare(point[0],180)>0 ||
@@ -296,7 +303,7 @@ function signedEnds(map,points,sign) {
 
 // Signed endpoint incidence for every active source epoch. This is a
 // closure certificate only, not certification of non-overlap or simple rings.
-export function certifyAnalyticSource(source) {
+export function certifyAnalyticSource(source,recordFace) {
   const base=new Map(),events=new Map(),faceIds=new Set();
   let arcCount=0,variantCount=0;
   function balance(face) {
@@ -337,6 +344,7 @@ export function certifyAnalyticSource(source) {
   let faceEpochChecks=0;
   for(const [face,rows] of owners) {
     if(!faceIds.has(face)){issues.push({face,reason:'owner without source arcs'});continue;}
+    const before=faceEpochChecks;
     const e=events.get(face)??new Map(),days=new Set(e.keys());
     for(const r of rows){days.add(r.from);const end=nextAnalyticDay(r.to);if(end)days.add(end);}
     const b=new Map(base.get(face)??[]);
@@ -350,6 +358,7 @@ export function certifyAnalyticSource(source) {
         if(b.size)issues.push({face,day,reason:'nonzero exact endpoint incidence',unbalanced:[...b].slice(0,8),count:b.size});
       }
     }
+    recordFace?.(face,faceEpochChecks-before);
   }
   const receipt=Object.freeze({schemaVersion:1,sourceDigest:source.sourceDigest,arcCount,variantCount,
     ownerFaceCount:owners.size,faceEpochChecks,verified:issues.length===0,issues,

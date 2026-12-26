@@ -3,7 +3,7 @@ import {test,expect} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
-import {outlineCoordinates} from '../../src/geometry/face-outline.js';
+import {inspectionSource} from '../../src/data/inspection-source.js';
 import {decodeGlobeHistoryList,globeHistoryMonthKey} from '../../src/rendering/globe-history-index.js';
 
 import {HYDRO_DATA_VERSION} from '../../src/data/physical-layer-service.js';
@@ -151,7 +151,7 @@ const camera=page=>page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.getViewState()
 
 test('debug history shows dated shapes and opens the matching month on the globe',async({page})=>{
   const requests=[];
-  page.on('request',request=>{if(request.url().includes('/inspection/'))requests.push(request.url());});
+  page.on('request',request=>{if(/\/inspection(?:\/|-(?:shape-|cell-)?[a-f0-9]{64}\.json\.gz)/.test(request.url()))requests.push(request.url());});
   const inspectorModules=[];
   page.on('request',request=>{
     if (/\/viewer-(inspector-controller|review-panel|history-shapes)\.js\b/.test(request.url()))inspectorModules.push(request.url());
@@ -174,7 +174,7 @@ test('debug history shows dated shapes and opens the matching month on the globe
   await expect(event.locator('..').locator('canvas')).toHaveAttribute('aria-label',/1918-10-29 ·/);
   await event.click();
   await expect(page.getByLabel('비교 날짜')).toHaveValue('1918-10-29');
-  await expect(page.locator('#reviewHistoryMapNote')).toContainText('월말은 이 카드와 형상이 다릅니다.');
+  await expect(page.locator('#reviewHistoryMapNote')).toHaveText('1918년 10월 말 · 다른 형상');
   expect(await page.evaluate(()=>window.__PANDOLAB_VIEWER__.documentState().timelineCursor)).toBe(month);
   await page.getByRole('button',{name:'본 지도에서 보기'}).click();
   await ready(page,'history preview month',{month:'1918-10'});
@@ -875,10 +875,16 @@ test('Three globe uses territorial coastlines for coastal fill',async({page})=>{
  const response=await page.request.get(url.href);
  expect(response.ok()).toBe(true);
  const index=await response.json();
- const resource=await page.request.get(new URL(meta.historyBounds.url,page.url()).href);
- const bytes=await resource.body();
- expect(createHash('sha256').update(bytes).digest('hex')).toBe(meta.historyBounds.sha256);
- const history=JSON.parse(meta.historyBounds.encoding==='gzip'?gunzipSync(bytes):bytes);
+ const inspection=inspectionSource(meta.historyBounds,{
+  async loadAsset(spec,phase,key,label,decode){
+   const response=await page.request.get(spec.url);
+   expect(response.ok()).toBe(true);
+   const bytes=await response.body();
+   expect(createHash('sha256').update(bytes).digest('hex')).toBe(spec.sha256);
+   return {value:decode(spec.encoding==='gzip'?gunzipSync(bytes):bytes)};
+  }
+ },page.url());
+ const history=await inspection.index();
  for(const [code,near,color] of [
   ['NCL',[166.216213,-22.126016],globeCountryHex('FRA')],
   ['CHL',[-74.209291,-42.942997],globeCountryHex('CHL')],
@@ -890,7 +896,7 @@ test('Three globe uses territorial coastlines for coastal fill',async({page})=>{
   const asset=index.geometryAssets.find(row=>row.id===slot.geometry.id&&row.version===slot.geometry.version);
   expect(asset.contentSha256).toBe(slot.geometry.contentSha256);
   const revision=history.bindings[JSON.stringify([slot.id,asset.id,asset.version])];
-  const geometry={type:asset.type,coordinates:outlineCoordinates(history.outlines[revision],history.arcs)};
+  const geometry={type:asset.type,coordinates:await inspection.coordinates(revision)};
   expect(createHash('sha256').update(JSON.stringify(geometry)).digest('hex')).toBe(asset.contentSha256);
   const {center,land,ocean}=coastSamples(geometry,near);
   await go(center,10);
