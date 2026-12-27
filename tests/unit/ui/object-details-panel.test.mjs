@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {detailRelations} from '../../../src/document/territorial-affiliation.js';
 import {createObjectDetailsPanel,groupObjectDetailChildren} from '../../../src/ui/object-details-panel.js';
 import {capitalPresentation} from '../../../src/ui/capital-presentation.js';
 import {createSurfaceController} from '../../../src/ui/surface-controller.js';
@@ -114,6 +115,22 @@ test('child-authored types group under their parent, child buttons navigate, and
   assert.equal(ukraine.firstElementChild.getAttribute('src'),'flags/dated.svg');
   ukraine.firstElementChild.fire('error');
   assert.equal(ukraine.firstElementChild.children[0].getAttribute('href'),'#icon-flag-outline');
+
+  const territory = Object.freeze([{id:'A'},{id:'Z'}]);
+  const occupied = {id:'W',properties:{metadata:{occupationHistory:[
+    {validFrom:'1916-11-05',validTo:'1918-10-30',occupierId:'DEU'},
+  ]}}};
+  const repository = {children:()=>territory,list:()=>[...territory,occupied]};
+  const relationsAt = month => detailRelations(repository,'DEU',month,
+    id=>({name:{A:'가',Z:'하',W:'바르샤바'}[id]}));
+  view.children=relationsAt('1917-01');
+  ui.syncSelection(snapshot);
+  const host=nodes.get('objectDetailGroups');
+  assert.equal(host.children.length,1);
+  for(const tile of host.firstElementChild.children[1].children)tile.fire('click');
+  assert.deepEqual(selected.slice(-3),['A','W','Z']);
+  assert.deepEqual(relationsAt('1918-11').map(row=>row.id),['A','Z']);
+  assert.deepEqual(repository.children(),[{id:'A'},{id:'Z'}]);
 
   // Re-read the active dated parent; no second parent/child registry is kept by the UI.
   view={parentName:'소련',affiliationType:'구성국',children:[]};

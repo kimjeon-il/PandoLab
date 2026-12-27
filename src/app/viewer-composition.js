@@ -13,7 +13,7 @@ import { createNavigationBindings } from '../ui/navigation-bindings.js';
 import { createSelectController } from '../ui/select-controller.js';
 import { createSelectionUiController } from '../ui/selection-ui-controller.js';
 import { createObjectDetailsPanel } from '../ui/object-details-panel.js';
-import { affiliationTypeAt, occupationAt } from '../document/territorial-affiliation.js';
+import { affiliationTypeAt, detailRelations, occupationAt } from '../document/territorial-affiliation.js';
 import { createTooltipController } from '../ui/tooltip-controller.js';
 import { createAppObjectSearchController } from '../ui/object-search-controller.js';
 import { createObjectSearchRuntime } from '../document/object-search-runtime.js';
@@ -191,10 +191,7 @@ export async function composeViewer({ meta,startupAssets=null }) {
         parentName:parent?objectInfo(parent.id).name:'',
         affiliationType,
         affiliationSubjectName:lessee?objectInfo(lessee).name:'',
-        children:repository.children(ref.id).map(child => {
-          const {name, flagUrl} = objectInfo(child.id);
-          return {id:child.id, name, flagUrl, affiliationType:affiliationTypeAt(child.properties?.metadata, month)};
-        }),
+        children:detailRelations(repository, ref.id, month, objectInfo),
       };
     },
     selectObject:async id => {
