@@ -98,7 +98,7 @@ struct PreparedTimelineWorld::Data {
     // only dates on which an identity's direct projection can change.
     struct Event {TemporalKey date;std::size_t owner;};
     std::vector<Event> events;
-    // A cold resolution needs only owners with a covering geometry. The
+    // A cold resolution includes living territories and mapped water. The
     // compact interval tree indexes catalog ranks, not duplicate identities.
     struct CoverageNode {
         std::size_t owner;
@@ -166,8 +166,14 @@ PreparedTimelineWorld::PreparedTimelineWorld(TimelineRecords records,std::vector
     }),events.end());
     events.shrink_to_fit();
     std::vector<Data::CoverageNode> coverage;
-    coverage.reserve(next->records.geometryBindings.size());
+    coverage.reserve(next->records.lifetimes.size());
+    for(const auto& [ref,entries]:next->lifetimes){
+        if(ref.domain!="territorial")continue;
+        const auto owner=next->catalogOrder.at(ref);
+        for(const auto& entry:entries)coverage.push_back({owner,entry.validity,{}});
+    }
     for(const auto& [ref,entries]:next->geometries){
+        if(ref.domain=="territorial")continue;
         const auto owner=next->catalogOrder.at(ref);
         // Merge consecutive coverage for the same owner without changing
         // its independently indexed geometry versions.
@@ -408,9 +414,10 @@ ResolvedWorld PreparedTimelineWorld::resolve(const std::string& month,const Reso
     const auto makeRow=[&](const ObjectRef& ref)->std::shared_ptr<ResolvedEntity>{
         const auto* lifetime=selected(index.lifetimes,ref,atEnd);
         const auto* geometry=selected(index.geometries,ref,atEnd);
-        if(!lifetime||!geometry)return {};
+        if(!lifetime||(!geometry&&ref.domain!="territorial"))return {};
         const auto* parent=selected(index.parents,ref,atEnd);
-        auto row=std::make_shared<ResolvedEntity>(ResolvedEntity{ref,geometry->geometryRef,geometry->rendering,
+        auto row=std::make_shared<ResolvedEntity>(ResolvedEntity{ref,
+            geometry?std::optional<GeometryRef>{geometry->geometryRef}:std::nullopt,geometry?geometry->rendering:"{}",
             parent?parent->parentId:"",parent?parent->coverageMode:"explicit"});
         row->validity=lifetime->validity;
         const auto found=result.activeProperties().find(ref);
@@ -425,8 +432,8 @@ ResolvedWorld PreparedTimelineWorld::resolve(const std::string& month,const Reso
     const auto updateResources=[&](const ObjectRef& ref,const ResolvedEntity* before,const ResolvedEntity* after){
         if((before!=nullptr)!=(after!=nullptr))membershipChanged=true;
         if(!before||!after||!(before->geometryRef==after->geometryRef)){
-            if(before)--geometryCountChanges[before->geometryRef];
-            if(after)++geometryCountChanges[after->geometryRef];
+            if(before&&before->geometryRef)--geometryCountChanges[*before->geometryRef];
+            if(after&&after->geometryRef)++geometryCountChanges[*after->geometryRef];
         }
         const auto oldParent=before?before->parentId:std::string{};
         const auto newParent=after?after->parentId:std::string{};

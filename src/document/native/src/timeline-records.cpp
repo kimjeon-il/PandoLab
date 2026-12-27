@@ -146,11 +146,12 @@ struct ParentGraph {
             if (life.empty())for (std::size_t i = 3; i<slots.size(); ++i)if (!slots[i].empty())
                 fail("TIMELINE_OUTSIDE_LIFETIME","Properties outside the lifetime of "+ref.domain+":"+ref.id+".");
             if (ref.domain!="territorial")continue;
-            if (!life.empty()&&geometry.empty()!=parent.empty())
-                fail("TIMELINE_GAP","Geometry and parent coverage differ for "+ref.domain+":"+ref.id+".");
+            if (!geometry.empty()&&parent.empty())
+                fail("TIMELINE_GAP","Mapped territory requires an explicit root or parent for "+ref.id+".");
             const auto prior = parents.find(ref.id);
-            const bool present = !life.empty()&&!parent.empty();
-            const auto next = present?parent.begin()->second:std::string{};
+            // Every living territory is a valid target, even before its first map.
+            const bool present = !life.empty();
+            const auto next = parent.empty()?std::string{}:parent.begin()->second;
             if (prior==parents.end()&&!present)continue;
             if (prior!=parents.end()&&present&&prior->second==next)continue;
             changed.insert(ref.id);

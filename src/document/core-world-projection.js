@@ -95,18 +95,20 @@ export function createCoreWorldProjection({readProject, readGeometries}) {
   }
   function projectRow(row,identities,sourceGeometries,resources,referenceDate,previousWorld,recordBinding){
       const identity=identities[row.objectRef.domain]?.get(row.objectRef.id);
-      const resource=resources?.get(refKey(row.geometryRef))||null;
+      const unmapped=row.objectRef.domain==='territorial' && row.geometryRef===null;
+      if(!unmapped&&!row.geometryRef)invalid('Missing Core geometry reference: '+row.objectRef.id);
+      const resource=unmapped?null:resources?.get(refKey(row.geometryRef))||null;
       // Resource-backed rows do not pin coordinates in historical world views.
       // An undeclared missing geometry is still a rejected Core response.
-      const geometry=resource?null:sourceGeometries.get(row.geometryRef);
-      if (!identity || (!geometry&&!resource) || !Array.isArray(row.ancestors))
+      const geometry=unmapped||resource?null:sourceGeometries.get(row.geometryRef);
+      if (!identity || (!unmapped&&!geometry&&!resource) || !Array.isArray(row.ancestors))
         invalid(`The C++ world contains an unknown/duplicate identity or geometry: ${row.objectRef.id}`);
       for (const field of ['parentId','coverageMode','validFrom','validTo','rootId'])
         if (!Object.hasOwn(row, field)) invalid(`Required C++ world field is missing: ${field}`);
       if (!row.properties || typeof row.properties !== 'object') invalid('C++ temporal property projection is required.');
       // Identity and geometry are from the unchanged, immutable source snapshot.
       // Reuse a resolved row when only the cursor changed, not its visible data.
-      const candidates=sourceBindingCandidates(identity,row.geometryRef);
+      const candidates=unmapped?[]:sourceBindingCandidates(identity,row.geometryRef);
       const {selected:selectedBinding,range}=sourceBindingCertificate(candidates,referenceDate,bindingInterval);
       recordBinding(range);
       const sourceBinding=selectedBinding?.binding;
@@ -146,7 +148,7 @@ export function createCoreWorldProjection({readProject, readGeometries}) {
           &&(prior.identity===row.identity||(prior.identity.id===row.identity.id&&sameDisplayValue(prior.identity.properties,row.identity.properties)))
           &&['parentId','coverageMode','validFrom','validTo'].every(field=>prior[field]===row[field]))view=priorView;
         else if(isHydro)view=freeze({...row.identity,geometry:row.geometry,...(row.geometryResource?{geometryRef:row.geometryResource}:{})});
-        else view=freeze({...row.identity,geometry:row.geometry,...(row.geometryResource?{geometryRef:row.geometryResource}:{}),properties:{...row.identity.properties,
+        else view=freeze({...row.identity,geometry:row.geometry,...(row.geometryRef===null?{geometryRef:null}:row.geometryResource?{geometryRef:row.geometryResource}:{}),properties:{...row.identity.properties,
           parentId:row.parentId,coverageMode:row.coverageMode,validFrom:row.validFrom,validTo:row.validTo}});
         viewsByRow.set(row,view);
       }

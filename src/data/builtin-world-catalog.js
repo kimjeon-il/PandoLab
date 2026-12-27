@@ -68,5 +68,6 @@ export function resolveBuiltinWorldGeometry(index, read, month) {
     entities:read.identities.map(row => ({objectRef:{domain:'territorial', id:row.id}, entityKind:row.properties.entityKind})),
     geometryType:ref => catalog.get(builtinGeometryKey(ref))?.type ?? '',
   }, month);
-  return world.entities.map(row => ({owner:row.objectRef.id, rootId:row.rootId, asset:catalog.get(builtinGeometryKey(row.geometryRef))}));
+  return world.entities.filter(row=>row.geometryRef!==null)
+    .map(row => ({owner:row.objectRef.id, rootId:row.rootId, asset:catalog.get(builtinGeometryKey(row.geometryRef))}));
 }

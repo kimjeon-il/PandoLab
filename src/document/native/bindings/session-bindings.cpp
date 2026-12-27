@@ -20,7 +20,9 @@ namespace {
 val geometry(const GeometryRef& ref) { auto value = val::object(); value.set("id", webString(ref.id)); value.set("version", ref.version); return value; }
 val object(const ObjectRef& ref) { auto value = val::object(); value.set("domain", webString(ref.domain)); value.set("id", webString(ref.id)); return value; }
 val worldEntity(const ResolvedEntity& row) {
-    auto v = val::object(); v.set("objectRef", object(row.objectRef)); v.set("geometryRef", geometry(row.geometryRef)); v.set("rendering", val::global("JSON").call<val>("parse", row.rendering));
+    auto v = val::object(); v.set("objectRef", object(row.objectRef));
+    v.set("geometryRef", row.geometryRef?geometry(*row.geometryRef):val::null());
+    v.set("rendering", val::global("JSON").call<val>("parse", row.rendering));
     v.set("parentId", webString(row.parentId)); v.set("coverageMode", webString(row.coverageMode)); v.set("rootId", webString(row.rootId));
     v.set("validFrom", optional(row.validity.from)); v.set("validTo", optional(row.validity.to));
     auto ancestors = val::array(); unsigned j = 0; for (const auto& id:row.ancestors)ancestors.set(j++, webString(id));

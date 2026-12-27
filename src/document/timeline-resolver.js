@@ -57,7 +57,7 @@ export function resolveWorld(identities, records, geometries, month) {
       objectRef: Object.freeze(result.objectRef),
       identity: freeze(projectTimelineIdentity(structuredClone(identityById.get(timelineObjectKey(result.objectRef))), result.properties)),
       geometryRef: Object.freeze(result.geometryRef),
-      geometry: geometries.get(result.geometryRef),
+      geometry: result.geometryRef===null?null:geometries.get(result.geometryRef),
       parentId: result.parentId,
       coverageMode: result.coverageMode,
       validFrom: result.validFrom,

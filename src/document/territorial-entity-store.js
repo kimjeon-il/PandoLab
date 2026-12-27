@@ -105,8 +105,9 @@ export function createTerritorialEntityStore({ documentModel, documentClient, on
     classification = {before, after, result};
     return result;
   }
+  const mappedRoot = row => row.geometryRef!==null && row.properties.entityKind==='general' && !row.properties.parentId;
   const dependencies = rows => ({ source: 'territorial-root-geometry',
-    content: resourceKey(rows.filter(feature => feature.properties.entityKind === 'general' && !feature.properties.parentId)
+    content: resourceKey(rows.filter(mappedRoot)
       .map(feature => [feature.id, featureGeometryKey(feature)])), preparation: 'roots-v1', context: null, presentation: 'roots' });
   const unsubscribe = documentClient.subscribeTransitions(() => {
     const next = documentModel.territorialViews(), prior = previous;
@@ -121,7 +122,7 @@ export function createTerritorialEntityStore({ documentModel, documentClient, on
     previous = next;
     if (changedIds.size) {
       const presentationOnly = presentationChange(prior, next);
-      const rootGeometry = row => row.properties.entityKind==='general'&&!row.properties.parentId?featureGeometryKey(row):null;
+      const rootGeometry = row => mappedRoot(row)?featureGeometryKey(row):null;
       const rootGeometryChanged = presentationOnly===null
         ?indices?indices.some(i => rootGeometry(prior[i])!==rootGeometry(next[i])):resourceUpdate(dependencies(prior), dependencies(next)).prepare:false;
       onEntitiesReplaced(next, {changedIds, previous:prior, rootGeometryChanged,

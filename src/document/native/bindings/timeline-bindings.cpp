@@ -178,7 +178,7 @@ val webWorld(const ResolvedWorld& world) {
     unsigned index=0;
     for(const auto& row:world.entities()) {
         auto value=val::object(),ancestors=val::array();
-        value.set("objectRef",webObjectRef(row.objectRef));value.set("geometryRef",webRef(row.geometryRef));
+        value.set("objectRef",webObjectRef(row.objectRef));value.set("geometryRef",row.geometryRef?webRef(*row.geometryRef):val::null());
         value.set("rendering",val::global("JSON").call<val>("parse",row.rendering));
         value.set("parentId",webText(row.parentId));value.set("coverageMode",webText(row.coverageMode));
         value.set("rootId",webText(row.rootId));
