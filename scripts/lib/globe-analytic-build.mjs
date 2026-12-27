@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {gzipSync,gunzipSync} from 'node:zlib';
-import {buildInspection} from './globe-analytic-inspection.mjs';
+import {buildInspection,countryAreaCalculator} from './globe-analytic-inspection.mjs';
 import {prepareTopology,indexedBands} from './globe-analytic-topology.mjs';
 import {createAnalyticInputReader,analyticWorldRoot} from './globe-analytic-source.mjs';
 import {validateBands} from './globe-analytic-band-archive.mjs';
@@ -20,6 +20,44 @@ function verifiedChunk(bytes,spec){
  const raw=gunzipSync(bytes,{maxOutputLength:spec.decodedBytes});
  if(raw.length!==spec.decodedBytes||hash(raw)!==spec.contentSha256)throw Error('Invalid analytic cached decoded chunk');
 }
+// Publish the signed index and its referenced pools, never copies of
+// coordinate sequences clipped to each latitude or each historical window.
+function transportFaceIndex(index,read,emit,bounds){
+ const {manifest:{chunks},sourceDigest,closure,base}=index;
+ const records=new Map(chunks.render.map(r=>[r.content,r]));
+ const bands=bounds.map(bounds=>({bounds,chunks:[]}));
+ const pools={vertex:[],run:[],owner:{}};
+ read.prepare?.([...chunks.vertex,...chunks.run,...Object.entries(base.pages)
+  .filter(([key])=>/^[oa]:/.test(key)).map(([,content])=>records.get(content))]);
+ function send(spec){
+  const b=read(analyticWorldRoot+spec.file);
+  if(!b||hash(b)!==spec.sha256)throw Error('Invalid territory block '+spec.file);
+  const bytes=spec.content?b:gzipSync(b,{level:6});
+  const sha256=spec.content?spec.sha256:hash(bytes);
+  emit(analyticChunkBase+sha256+'.gz',bytes);
+  return {sha256,contentSha256:spec.content??spec.sha256,decodedBytes:spec.size??b.length,
+   compressedBytes:bytes.length,rowCount:spec.count};
+ }
+ for(const kind of ['vertex','run']){
+  let start=kind==='run'?1:0;
+  for(const spec of chunks[kind]){
+   pools[kind].push({...send(spec),start});
+   start+=spec.count;
+  }
+ }
+ for(const [key,content] of Object.entries(base.pages)){
+  const [kind,page]=key.split(':');
+  if(kind==='o')pools.owner[page]=send(records.get(content));
+  if(kind==='a'){
+   const spec=records.get(content);
+   if(!Array.isArray(spec.bands))throw Error('Missing territorial range membership');
+   if(!spec.bands.length)continue;
+   const receipt=send(spec);
+   for(const i of spec.bands)bands[i].chunks.push(receipt);
+  }
+ }
+ return {schemaVersion:2,format:'signed-face-index',sourceDigest,closure,bands,pools};
+}
 export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticBandGrid,prebuilt=null,preferredDay=null,progress,topology}){
  validateBands(bounds);
  const nativeBytes=readPinnedData(analyticWorldRoot+'manifest.json'),sourceDigest=hash(nativeBytes);
@@ -27,7 +65,13 @@ export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticB
  const cached=reuse?.get('analytic-band-manifest',identity);
  const compatible=manifest=>preferredDay===null?manifest?.preferredRange===undefined:!!manifest?.preferredRange&&manifest.preferredRange.from<=preferredDay&&preferredDay<=manifest.preferredRange.to;
  let manifest,cachedChunks=0;
- if(prebuilt){
+ const native=JSON.parse(nativeBytes);
+ if(native.renderIndex||native.chunks.render){
+  const index=topology??prepareTopology(readPinnedData,reuse,bounds,preferredDay,progress);
+  if(!index.stored||index.sourceDigest!==sourceDigest)throw Error('Wrong signed territory index');
+  manifest=transportFaceIndex(index,readPinnedData,emit,bounds);
+  index.vertexTransport=manifest.pools.vertex.map(s=>({...s,url:analyticChunkBase+s.sha256+'.gz',encoding:'gzip'}));
+ }else if(prebuilt){
   const candidate=prebuilt.manifest;
   if(candidate?.sourceDigest!==sourceDigest||manifestHash(candidate)!==prebuilt.manifestSha256||
      JSON.stringify(candidate.bands.map(b=>b.bounds))!==JSON.stringify(bounds)||!validatedArchiveClosure(candidate,sourceDigest))throw Error('Prebuilt analytic source archive differs from exact native pin');
@@ -86,7 +130,7 @@ export async function buildAnalyticPhysicalArchive({physical,hydro,hydroPath,phy
  if(![physicalSha256,hydroSha256].every(h=>/^[a-f0-9]{64}$/.test(h)))throw Error('Missing pinned physical catalog hash');
  const [{prepareAnalyticPhysicalBandArchive},{createGlobeAnalyticPhysicalSource},{createPhysicalBandReader}]=await Promise.all([
   import('./globe-analytic-physical-band.mjs'),import('./globe-analytic-physical.mjs'),import('../../src/rendering/globe-analytic-physical-band-reader.js')]);
- const cacheKey=[analyticBuildMode,physicalSha256,hydroSha256,from,to];
+ const cacheKey=[analyticBuildMode,'crossings',physicalSha256,hydroSha256,from,to];
  const cached=reuse?.get('analytic-physical-manifest',cacheKey);
  let manifest,stats,cachedChunks=0;
  if(prebuilt){
@@ -162,8 +206,8 @@ export async function analyticLabelWorldMembership(territorial,read,months,{pari
 // geometry binding hashes and source policy. The actual renderer uses native
 // directed source arcs, never these projected inspection polygons.
 export async function buildAnalyticMetadata({territorial,outlineTerritorial=territorial,sharedOutlines=null,topology,month,readPinnedData,emit,computeLabelAnchor,d3Source,reuse,progress=()=>{}}){
- const [{builtinNormalizedRead,builtinRuntimeOwnerMapper},{validateBuiltinReadIndex},{resolveCountryLabelPositions},{globeHistoryMonths},{globeTerritoryKey},{runInNewContext}]=await Promise.all([
-  import('../../src/data/builtin-country-identity.js'),import('../../src/data/builtin-country-files.js'),import('./country-label-anchor.mjs'),import('./globe-history-months.mjs'),import('../../src/rendering/globe-mesh.js'),import('node:vm')]);
+ const [{builtinNormalizedRead,builtinRuntimeOwnerMapper},{validateBuiltinReadIndex},{resolveCountryLabelPositions},{globeHistoryMonths},{globeTerritoryKey}]=await Promise.all([
+  import('../../src/data/builtin-country-identity.js'),import('../../src/data/builtin-country-files.js'),import('./country-label-anchor.mjs'),import('./globe-history-months.mjs'),import('../../src/rendering/globe-mesh.js')]);
  const read=builtinNormalizedRead(territorial,validateBuiltinReadIndex(territorial));
  const allAssets=new Map(outlineTerritorial.geometryAssets.map(a=>[JSON.stringify([a.id,a.version]),a]));
  let standalone=false;
@@ -174,7 +218,7 @@ export async function buildAnalyticMetadata({territorial,outlineTerritorial=terr
   }
   const outlineRead=builtinNormalizedRead(outlineTerritorial,validateBuiltinReadIndex(outlineTerritorial));
   sharedOutlines=buildInspection({topology,bindings:outlineRead.records.geometryBindings,allAssets,
-   mapOwner:builtinRuntimeOwnerMapper(outlineTerritorial),reuse,emit,progress});
+   mapOwner:builtinRuntimeOwnerMapper(outlineTerritorial),reuse,emit,progress,readPinnedData,vertices:topology.vertexTransport});
  }
  const {bounds,historyBounds,geometryFor,outlineBoxes}=sharedOutlines;
  const rows=[],slotByKey=new Map(),worldSlots=[],worldKeys=new Set();
@@ -190,13 +234,7 @@ export async function buildAnalyticMetadata({territorial,outlineTerritorial=terr
   });
   const worldKey=JSON.stringify(slots);if(!worldKeys.has(worldKey)){worldKeys.add(worldKey);worldSlots.push(slots);}
  }
- const vm={};runInNewContext(String(d3Source),vm);const sphereArea=vm.d3.geo.area;
- function totalArea(geometry){
-  return geometry.coordinates.reduce((sum,polygon)=>sum+polygon.reduce((v,ring,i)=>{
-   const a=sphereArea({type:'Polygon',coordinates:[ring]}),small=Math.min(a,4*Math.PI-a);
-   return v+(i?-small:small);
-  },0),0);
- }
+ const totalArea=sharedOutlines.anchors?null:countryAreaCalculator(d3Source);
  const areas=new Map(),localAnchors=new Map();
  let computed=0;
  progress("analytic label anchors "+rows.length);
@@ -205,7 +243,8 @@ export async function buildAnalyticMetadata({territorial,outlineTerritorial=terr
   // Verified above against the signed outline. IDs and versions can change
   // without moving any coordinate. Neighbour containment is still dated.
   const key=feature.asset.contentSha256;
-  let record=localAnchors.get(key)??reuse?.get('analytic-label-anchor',key);
+  let record=sharedOutlines.anchors?.get(key)??localAnchors.get(key)??reuse?.get('analytic-label-anchor',key);
+  if(!record&&sharedOutlines.anchors)throw Error('Missing stored label anchor '+key);
   if(!record){
    const geometry=feature.geometry;
    record={area:totalArea(geometry),label:computeLabelAnchor({geometry})??null};

@@ -6,22 +6,7 @@ import {globeTerritoryKey} from '../../src/rendering/globe-mesh.js';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 export const worldFaceRoot='assets/data/territories/faces/world/';
 
-function coordinate(value){
-  if(typeof value==='number')return value;
-  const [n,d='1']=value.split('/');
-  // Round a rational intersection once. Dividing two already rounded
-  // Numbers can put a shared junction on the opposite side of a line.
-  const x=BigInt(n),y=BigInt(d);
-  if(!x)return 0;
-  const a=x<0n?-x:x;
-  const shift=BigInt(53+y.toString(2).length-a.toString(2).length);
-  const scale=(a<<shift)>=y*(1n<<53n)?shift-1n:shift;
-  const scaled=a<<scale;
-  let q=scaled/y;
-  const rest=(scaled%y)*2n;
-  if(rest>y||(rest===y&&q%2n))q++;
-  return Number(x<0n?-q:q)*2**-Number(scale);
-}
+import {faceCoordinate as coordinate} from '../../src/geometry/face-outline.js';
 
 export function makePoint(pair){
   if(!Array.isArray(pair)||pair.length!==2)throw Error('Invalid face point');

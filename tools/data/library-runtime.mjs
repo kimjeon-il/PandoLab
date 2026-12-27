@@ -10,6 +10,7 @@ import {defaultRoot,LIBRARY_WORK_OWNERS,gitOptions,git,libraryConfig,libraryChec
 import {excludeReportStorage,reportContext} from "./library-reports.mjs";
 import {compactDuplicatePacks,evictRemoteLooseBlobs,gitPackRetirementGuard,pruneVerifiedPackedLooseObjects} from "./library-git.mjs";
 import {archiveStoredResources} from './library-archive.mjs';
+import {libraryRelease} from './library-context.mjs';
 
 const retirementHash=record=>{const owned={...record};delete owned.retirement;return contentHash(Buffer.from(JSON.stringify(owned)));};
 const retiringView=record=>record.retirement?.schema==='pando-runtime-retirement-v1'&&record.retirement.ownerSha256===retirementHash(record);
@@ -98,7 +99,7 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
       }
     }
   }
-  const archiveRevision=git(shared,['rev-parse','HEAD']),writers=libraryWriteLeases(shared).filter(lease=>lease.alive);
+  const archiveRevision=libraryConfig(root).revision,writers=libraryWriteLeases(shared).filter(lease=>lease.alive);
   const candidates=[];
   for(const {base,owner} of bases)for(const item of readdirSync(base,{withFileTypes:true})){
     if(!item.isDirectory()||item.isSymbolicLink()||!/^[a-f0-9]{40}$/.test(item.name))continue;
@@ -111,24 +112,18 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
   const signature = JSON.stringify({ bases,refs,archiveRevision,currentRevision,pinned:[...pinned].sort(),writers:writers.map(lease=>[lease.file,lease.view]),active: [...active].sort(),ownership });
   if (signature === lastRetirementSignature) return;
   const skipped=[],indexes=new Map(),verifiedOriginals=new Set();let retiredViews=0,removedBlobs=0;
-  const remoteTrees=new Map();
-  const advertised=remoteRecovery?git(shared,['ls-remote','--heads','origin']).split('\n').filter(Boolean).map(line=>line.split(/\s+/)[0]):[];
-  const remoteTree=revision=>{
-    if(!remoteTrees.has(revision)){
-      let tree=null;
-      for(const tip of advertised){
-        try{git(shared,['merge-base','--is-ancestor',revision,tip]);tree=new Set(git(shared,['ls-tree','-r','--name-only',revision]).split('\n'));break;}catch{/* No recoverable advertised revision. */}
-      }
-      remoteTrees.set(revision,tree);
+  const archiveIndex=revision=>{
+    if(!indexes.has(revision)){
+      const pin=libraryConfig(root);
+      const registered=JSON.parse(readFileSync(new URL('../../config/library-releases.json',import.meta.url)));
+      // Unlisted editions require a remote descriptor. Offline cleanup must
+      // retain private files when it cannot prove their recoverability.
+      if(!registered[revision]&&(!remoteRecovery||revision!==pin.revision))return null;
+      indexes.set(revision,libraryRelease(root,{...pin,revision},{fetch:remoteRecovery}).index().files);
     }
-    return remoteTrees.get(revision);
+    return indexes.get(revision);
   };
-  const archiveIndex=revision=>{if(!indexes.has(revision)){let index=null;try{index=JSON.parse(git(shared,['show',revision+':archive/index.json'],{allowFetch:!!remoteTree(revision)})).files;}catch{/* Preserve bytes when the historical index is unavailable. */}indexes.set(revision,index);}return indexes.get(revision);};
-  const proveOriginal=(entry,revision)=>{
-    const tree=remoteTree(revision);
-    if(tree&&archiveStoredResources(entry).every(resource=>tree.has(resource.stored)))return;
-    decodeArchiveEntry(shared,entry,revision,{fetch:false});
-  };
+  const proveOriginal=(entry,revision)=>decodeArchiveEntry(shared,entry,revision);
   for (const item of candidates.sort((a,b)=>b.directory.length-a.directory.length)) {
     const {directory,base}=item,owner=resolve(directory,'.cache-owner.json');
     if(pinned.has(item.revision)||[...active].some(path=>overlaps(path,directory))||!existsSync(owner))continue;
@@ -373,7 +368,18 @@ export function materializeRuntimeView({ root, index, source = null, fetch=false
     if(project.projectId!==id)throw new TypeError('Related library project identity mismatch');
     return project.resources.territorial.catalog;
   });
-  index=runtimeArchiveIndex(index,entry=>decodeArchiveEntry(libraryCheckout(root),entry,config.revision,{fetch}),{purpose,prefixes,projectManifest,relatedTerritorialCatalogs});
+  const release=libraryRelease(root,config,{fetch});
+  const readEntry=entry=>{
+    const path=contentPath(shared,entry.sha256);
+    if(existsSync(path)){
+      const bytes=readFileSync(path);
+      if(bytes.length!==entry.bytes||contentHash(bytes)!==entry.sha256)throw Error('Corrupt library input: '+entry.stored);
+      return bytes;
+    }
+    if(!fetch)throw Error('Missing offline library input: '+entry.stored);
+    return release.decode(entry);
+  };
+  index=runtimeArchiveIndex(index,readEntry,{purpose,prefixes,projectManifest,relatedTerritorialCatalogs});
   source ||= libraryMaterializedRoot(root);
   const sourceOwnerPath=resolve(source,'.cache-owner.json');
   const sourceOwner=existsSync(sourceOwnerPath)?JSON.parse(readFileSync(sourceOwnerPath,'utf8')):null;
@@ -443,7 +449,7 @@ export function materializeRuntimeView({ root, index, source = null, fetch=false
     for (const file of previous) {
       if (['.complete', '.cache-owner.json'].includes(file.logical)) continue;
       const old = containedPath(source, file.logical), entry = index.files[file.logical];
-      const original = existsSync(old) ? readFileSync(old) : entry ? decodeArchiveEntry(libraryCheckout(root), entry, config.revision,{fetch}) : null;
+      const original = existsSync(old) ? readFileSync(old) : entry ? readEntry(entry) : null;
       if (!original || !original.equals(readFileSync(file.path))) throw Error(`Unknown pending runtime work must be preserved: ${file.path}`);
     }
     for (const file of previous) {
@@ -458,7 +464,6 @@ export function materializeRuntimeView({ root, index, source = null, fetch=false
   if (additional >= 1024 ** 3) {
     const disk = statfsSync(shared); if (disk.bavail * disk.bsize < additional + 5 * 1024 ** 3) throw Error('Runtime sharing requires its peak additional bytes plus 5 GiB headroom');
   }
-  if(fetch)prefetchArchiveEntries({checkout:libraryCheckout(root),revision:config.revision,entries:incoming.filter(([path,entry])=>!existsSync(containedPath(source,path))&&!present.has(entry.sha256)).map(([,entry])=>entry),additionalBytes:additional});
   mkdirSync(pending, { recursive: true });
   let copyFallbackBudgetChecked = false;
   const write = (logical, bytes, expected = null) => {
@@ -501,7 +506,7 @@ export function materializeRuntimeView({ root, index, source = null, fetch=false
       const bytes=readFileSync(contentPath(shared,entry.sha256));
       if(bytes.length!==entry.bytes||contentHash(bytes)!==entry.sha256)throw Error('Existing immutable runtime blob changed: '+logical);
       write(logical,bytes,entry);
-    } else write(logical, decodeArchiveEntry(libraryCheckout(root), entry, config.revision,{fetch}), entry);
+    } else write(logical, readEntry(entry), entry);
   }
   for (const file of sourceFiles) if (!Object.hasOwn(index.files, file.logical)) {
     const bytes = readFileSync(file.path);
@@ -720,41 +725,24 @@ export function writeLibraryOutput(path, bytes, options) {
 function prepareOwnedLibraryMetadata({ root, fetch }) {
   root = resolve(root); const checkout = libraryCheckout(root);
   const config = libraryConfig(root);
-  if (!existsSync(resolve(checkout, '.git'))) {
-    if (!fetch) throw Error('Pinned library checkout is missing');
-    mkdirSync(dirname(checkout), { recursive: true });
-    execFileSync('git', [...gitOptions, '-c', 'core.autocrlf=false', 'clone', '--filter=blob:none', '--no-checkout', `https://github.com/${config.repository}.git`, checkout], { stdio: 'inherit' });
-    git(checkout, ['config', 'core.autocrlf', 'false']);
-    setMetadataCheckout(checkout,{fetch:true});
-    // A no-checkout clone has no working snapshot yet, not user deletions.
-    git(checkout, ['fetch', '--filter=blob:none', 'origin', config.revision]);
-    git(checkout, ['checkout', '--detach', config.revision],{allowFetch:true});
+  const release=libraryRelease(root,config,{fetch});
+  if(release){
+    const index=release.index();
+    if(!index.files||typeof index.files!=='object'||Array.isArray(index.files))throw Error('Invalid released archive index');
+    return {checkout,config,index,repository:config.repository,revision:config.revision,release};
   }
-  let current;
-  try { current = git(checkout, ['rev-parse', 'HEAD']); } catch { current = ''; }
-  let index;
-  try { index = JSON.parse(git(checkout, ['show', `${config.revision}:archive/index.json`],{allowFetch:fetch})); }
-  catch (error) {
-    if (!fetch) throw error;
-    git(checkout, ['fetch', '--filter=blob:none', 'origin', config.revision]);
-    index = JSON.parse(git(checkout, ['show', `${config.revision}:archive/index.json`],{allowFetch:fetch}));
-  }
-  // The archive checkout owns stored work. Runtime pairing is selected by the
-  // pinned Git tree, not by moving that checkout back over later reports/WIP.
-  if (!current || !existsSync(resolve(checkout, 'archive/index.json'))) throw Error('Library archive checkout is incomplete; preserve its work before repairing it.');
-  if (!index || typeof index.files !== 'object' || !index.files || Array.isArray(index.files)) throw Error('Invalid pinned library archive index');
-  return { checkout, config, index, repository: config.repository, revision: config.revision };
+  throw Error('Missing library release');
 }
 
 export function prepareOwnedLibraryData({ root, fetch, purpose = 'viewer', prefixes = [], source = null, projectId = 'default-world', mount = true, maintenance = true }) {
   if (typeof mount !== 'boolean' || (!mount && purpose !== 'gis')) throw Error('Unmounted preparation is limited to explicit GIS source work');
   root = resolve(root);
-  const { checkout, config, index } = prepareOwnedLibraryMetadata({ root, fetch });
-  excludeReportStorage(librarySharedCheckout(root));
+  const { checkout, config, index, release } = prepareOwnedLibraryMetadata({ root, fetch });
+  const hasGit=existsSync(resolve(checkout,'.git'));
+  if(hasGit)excludeReportStorage(librarySharedCheckout(root));
   const reportRoot = libraryReportRoot(root);
   if (existsSync(resolve(checkout, '.working/report-owner.json'))) throw Error('Centralize existing report originals with --centralize-reports --apply before preparing data.');
   mkdirSync(reportRoot, { recursive: true });
-  reportContext(root); // Metadata only; report editions stay independent of the runtime pin.
   if (purpose === 'reports') return { repository: config.repository, revision: config.revision,
     checkout, materialized: null, files: {}, archiveFiles: index.files };
   let projectManifest=null;
@@ -771,9 +759,14 @@ export function prepareOwnedLibraryData({ root, fetch, purpose = 'viewer', prefi
     return { repository: config.repository, revision: config.revision, checkout, materialized,
       files: prepared.files, archiveFiles: index.files, preparation: prepared.preparation, mounted: false };
   }
-  const excludePath = resolve(checkout, git(checkout, ['rev-parse', '--git-path', 'info/exclude']));
-  const exclude = existsSync(excludePath) ? readFileSync(excludePath, 'utf8') : '';
-  if (!exclude.split(/\r?\n/).includes('/.working/')) { mkdirSync(dirname(excludePath), { recursive: true }); writeFileSync(excludePath, exclude + '\n/.working/\n'); }
+  if(hasGit){
+    const excludePath = resolve(checkout, git(checkout, ['rev-parse', '--git-path', 'info/exclude']));
+    const exclude = existsSync(excludePath) ? readFileSync(excludePath, 'utf8') : '';
+    if (!exclude.split(/\r?\n/).includes('/.working/')) {
+      mkdirSync(dirname(excludePath), { recursive: true });
+      writeFileSync(excludePath, exclude + '\n/.working/\n');
+    }
+  }
   for (const path of config.mounts) {
     const output = safeChild(root, path);
     const target = path === 'reports' ? reportRoot : safeChild(materialized, path);
@@ -803,17 +796,8 @@ export function prepareOwnedLibraryData({ root, fetch, purpose = 'viewer', prefi
   }
   // The development server needs the verified mount, not a storage maintenance
   // pass on every launch. Regular library preparation still owns both tasks.
-  const cacheRetirement = maintenance ? retireOwnedCaches(root, materialized) : null;
-  const compaction = maintenance ? compactOwnedCheckout(checkout, true) : null;
-  let objectRetirement=null;
-  if(maintenance&&fetch){
-    try{
-      objectRetirement=evictRemoteLooseBlobs(librarySharedCheckout(root),{
-        apply:true,packs:true,mixedPacks:true,minBytes:4*1024**3,
-        protectedRevisions:currentLibraryStoragePins(root),assertIdle:gitPackRetirementGuard(),
-      });
-    }catch(error){objectRetirement={status:'deferred',reason:error.message};}
-  }
+  const cacheRetirement = maintenance&&hasGit ? retireOwnedCaches(root, materialized) : null;
+  const compaction=null,objectRetirement=null;
   const prepared = JSON.parse(readFileSync(resolve(materialized, '.cache-owner.json'), 'utf8'));
   return { repository: config.repository, revision: config.revision, checkout, materialized,
     files: prepared.files, archiveFiles: index.files, preparation: prepared.preparation, compaction, cacheRetirement, objectRetirement };

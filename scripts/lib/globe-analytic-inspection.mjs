@@ -3,7 +3,10 @@ import {createHash} from 'node:crypto';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {indexedOutlineData,createOutlineLookup} from './globe-analytic-outlines.mjs';
 import {globeTerritoryKey} from '../../src/rendering/globe-mesh.js';
-import {outlineCoordinates} from '../../src/geometry/face-outline.js';
+import {outlineCoordinates,indexedCoordinates,inspectionVertex} from '../../src/geometry/face-outline.js';
+import {worldFaceRoot} from './globe-analytic-outlines.mjs';
+import {createCountryLabelAnchorComputer} from './country-label-anchor.mjs';
+import {runInNewContext} from 'node:vm';
 
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const digest=v=>sha(JSON.stringify(v));
@@ -20,32 +23,151 @@ function boundsOf(coordinates){
  });
 }
 
-// Public descriptors are immutable. The private root also stores admission
-// checks and binding dependencies, never a second copy of the geometry.
-export function inspectionGeometry(reuse,sourceDigest){
- const shared=reuse.get(partKind,['lookup',sourceDigest]),cache=new Map();
- function load(spec){
-  if(!spec)return;
-  if(cache.has(spec.sha256))return cache.get(spec.sha256);
-  const bytes=reuse.get(partKind,spec.sha256);
-  if(!bytes||sha(bytes)!==spec.sha256)return;
-  const data=JSON.parse(gunzipSync(bytes,{maxOutputLength:spec.decodedBytes}));
-  if(cache.size>=24)cache.delete(cache.keys().next().value);
-  cache.set(spec.sha256,data);
-  return data;
- }
- return content=>{
-  const lookup=shared?.shapes[content]?shared:reuse.get(partKind,['shape',content]);
-  const part=load(lookup?.shapes[content]);
-  if(!part)return;
-  const paths=part.paths.map(([cell,key])=>load(lookup.cells[cell])?.[key]?.[1]);
-  if(paths.some(p=>!p))return;
-  const geometry={type:'MultiPolygon',coordinates:outlineCoordinates(part.polygons,paths)};
-  if(digest(geometry)===content)return geometry;
- };
+export function countryAreaCalculator(d3Source){
+ const vm={};runInNewContext(String(d3Source),vm);
+ return geometry=>geometry.coordinates.reduce((sum,polygon)=>sum+polygon.reduce((v,ring,i)=>{
+  const area=vm.d3.geo.area({type:'Polygon',coordinates:[ring]}),small=Math.min(area,4*Math.PI-area);
+  return v+(i?-small:small);
+ },0),0);
 }
 
-export function buildInspection({topology,bindings,allAssets,mapOwner,reuse,emit,progress,singleContent}){
+// Bind presentation to the same immutable edit as the signed topology.
+// Country names and changes of sovereignty do not change the geometry key.
+export function storeFacePresentation({data,index,files,prior,receipts,changed,removalReceipts,d3Source}){
+ const path=worldFaceRoot+'manifest.json',manifest=JSON.parse(files.get(path));
+ if(!manifest.renderIndex)throw Error('Missing face index before presentation save');
+ const old=JSON.parse(prior.get(path)),previous=new Map((old.chunks.presentation??[]).map(s=>[s.content,s]));
+ const assets=new Map(index.geometryAssets.map(a=>[JSON.stringify([a.id,a.version]),a]));
+ const todo=[],kept=new Map(),missing=new Set(),pending=new Map(),retained=new Set();
+ const recipe=digest(['face-presentation-1',sha(d3Source)]);
+ const vertices=manifest.chunks.vertex;
+ const offsets=[];let count=0;
+ for(const s of vertices){offsets.push(count);count+=s.count;}
+ function page(id){
+  let lo=0,hi=offsets.length;
+  while(lo+1<hi){const mid=(lo+hi)>>1;if(offsets[mid]<=id)lo=mid;else hi=mid;}
+  return lo;
+ }
+ for(const row of index.readIndex.records.geometryBindings){
+  if(row.objectRef.domain!=='territorial')continue;
+  const ref=row.geometryRef,asset=assets.get(JSON.stringify([ref.id,ref.version]));
+  if(!asset)throw Error('Missing presentation binding '+ref.id);
+  const content=asset.contentSha256,oldSpec=previous.get(content);
+  if(kept.has(content)||missing.has(content))continue;
+  if(oldSpec&&old.presentationRecipe===recipe&&oldSpec.pages.every(i=>
+    vertices[i]?.sha256===old.chunks.vertex[i]?.sha256&&offsets[i]===oldSpec.starts[i])){
+   const file=worldFaceRoot+oldSpec.file,bytes=prior.get(file);
+   if(bytes){
+    if(sha(bytes)!==oldSpec.sha256)throw Error('Corrupt stored inspection '+content);
+    pending.set(file,bytes);
+   }else if(receipts?.[file]?.sha256!==oldSpec.sha256)throw Error('Missing stored inspection '+content);
+   kept.set(content,oldSpec);retained.add(file);
+  }else{todo.push(row);missing.add(content);}
+ }
+ if(todo.length){
+  const lookup=createOutlineLookup(data,todo),anchor=createCountryLabelAnchorComputer(d3Source),area=countryAreaCalculator(d3Source);
+  const ids=new WeakMap();
+  data.topology.points.forEach(({xy},i)=>ids.set(xy,i));
+  for(const row of todo){
+   const ref=row.geometryRef,asset=assets.get(JSON.stringify([ref.id,ref.version]));
+   const {geometry,bounds,before}=lookup.boundary(row.objectRef.id,asset);
+   const content=digest(geometry);
+   if(content!==asset.contentSha256)throw Error('Stored outline differs from catalog '+ref.id);
+   const used=new Set(),repairs=[];
+   const approved=new Set(manifest.outlineRepairs?.[before]?.append.flat(2)
+    .filter(s=>s.length===3&&s[2]===null).map(([x,y])=>JSON.stringify([x,y])));
+   const rings=geometry.coordinates.map(p=>p.map(r=>r.slice(0,-1).map(point=>{
+    const i=ids.get(point);
+    // Explicitly reviewed display patches may contain an inserted point.
+    if(i===undefined){
+     if(!approved.has(JSON.stringify(point)))throw Error('Unregistered inspection vertex '+ref.id);
+     return -repairs.push(point);
+    }
+    used.add(page(i));return i;
+   })));
+   const pages=[...used].sort((a,b)=>a-b),starts=Object.fromEntries(pages.map(i=>[i,offsets[i]]));
+   const raw=Buffer.from(JSON.stringify({rings,repairs})),bytes=gzipSync(raw,{level:6});
+   const file='presentation/'+content+'.json.gz';
+   kept.set(content,{file,content,sha256:sha(bytes),size:raw.length,count:rings.length,
+    pages,starts,bounds,boxes:boundsOf(geometry.coordinates),area:area(geometry),label:anchor({geometry})??null});
+   pending.set(worldFaceRoot+file,bytes);
+  }
+ }
+ manifest.chunks.presentation=[...kept.values()].sort((a,b)=>a.content.localeCompare(b.content));
+ manifest.presentationRecipe=recipe;
+ for(const s of previous.values()){
+  const file=worldFaceRoot+s.file;
+  if(pending.has(file)||retained.has(file))removalReceipts.delete(file);
+  else{files.delete(file);changed.delete(file);removalReceipts.set(file,{path:file,sha256:s.sha256});}
+ }
+ pending.set(path,Buffer.from(JSON.stringify(manifest)));
+ for(const [file,bytes] of pending){
+  files.set(file,bytes);
+  if(!prior.get(file)?.equals(bytes))changed.set(file,bytes);
+  else changed.delete(file);
+ }
+ return todo.length;
+}
+
+function presentationBytes(read,spec){
+ const bytes=read(worldFaceRoot+spec.file);
+ if(!bytes||sha(bytes)!==spec.sha256)throw Error('Invalid stored presentation '+spec.content);
+ return bytes;
+}
+
+export function readStoredOutline(read,manifest,spec,vertex){
+ if(!spec)throw Error('Missing stored outline');
+ if(!vertex){
+  const parts=spec.pages.map(i=>manifest.chunks.vertex[i]);
+  read.prepare([spec,...parts]);
+  vertex=inspectionVertex(parts.map((part,k)=>{
+   const rows=JSON.parse(read.part(part));
+   if(rows.length!==part.count)throw Error('Incomplete stored vertex page');
+   return {start:spec.starts[spec.pages[k]],rows};
+  }));
+ }
+ const shape=JSON.parse(gunzipSync(presentationBytes(read,spec),{maxOutputLength:spec.size}));
+ const geometry={type:'MultiPolygon',coordinates:indexedCoordinates(shape,vertex)};
+ if(digest(geometry)!==spec.content)throw Error('Stored presentation geometry mismatch');
+ return geometry;
+}
+
+function storedInspection(topology,bindings,allAssets,emit,read,vertices){
+ if(!vertices)throw Error('Missing signed vertex transport');
+ const specs=new Map(topology.manifest.chunks.presentation.map(s=>[s.content,s]));
+ read.prepare?.([...specs.values()]);
+ const root={schemaVersion:4,bindings:{},bounds:{},outlines:{},vertices};
+ const outlineBoxes=new Map(),anchors=new Map();
+ for(const row of bindings){
+  if(row.objectRef.domain!=='territorial')continue;
+  const ref=row.geometryRef,content=allAssets.get(JSON.stringify([ref.id,ref.version]))?.contentSha256;
+  const spec=specs.get(content);
+  if(!spec)throw Error('Missing stored presentation '+ref.id);
+  root.bindings[polygonKey(row)]=content;
+  if(root.outlines[content])continue;
+  const bytes=presentationBytes(read,spec),url=base+'inspection-shape-'+spec.sha256+'.json.gz';
+  emit(url,bytes);
+  root.outlines[content]={url,encoding:'gzip',sha256:spec.sha256,compressedBytes:bytes.length,decodedBytes:spec.size,pages:spec.pages};
+  root.bounds[content]=spec.bounds;
+  outlineBoxes.set(content,spec.boxes);anchors.set(content,{area:spec.area,label:spec.label});
+ }
+ const raw=Buffer.from(JSON.stringify(root)),bytes=gzipSync(raw,{level:6}),sha256=sha(bytes);
+ const historyBounds={url:base+'inspection-'+sha256+'.json.gz',sha256,encoding:'gzip',compressedBytes:bytes.length,decodedBytes:raw.length};
+ emit(historyBounds.url,bytes);
+ const geometries=new Map();
+ function geometryFor(content){
+  if(!geometries.has(content)){
+   const geometry=readStoredOutline(read,topology.manifest,specs.get(content),i=>topology.item('vertex',i));
+   if(geometries.size>=16)geometries.delete(geometries.keys().next().value);
+   geometries.set(content,geometry);
+  }
+  return geometries.get(content);
+ }
+ return {bounds:root,historyBounds,geometryFor,outlineBoxes,anchors};
+}
+
+export function buildInspection({topology,bindings,allAssets,mapOwner,reuse,emit,progress,readPinnedData,vertices}){
+ if(topology.stored)return storedInspection(topology,bindings,allAssets,emit,readPinnedData,vertices);
  const {manifest,base:state,prior}=topology;
  const owner=id=>mapOwner?mapOwner(id):id;
  const dirty=new Set(),affected=new Map();
@@ -176,11 +298,6 @@ export function buildInspection({topology,bindings,allAssets,mapOwner,reuse,emit
  const historyBounds=put('inspection',root);
  emit(historyBounds.url,read(historyBounds));
  state.inspection={signatures,aliases,bindings:next,records,cells};
- // Only publish references to parts already written and verified. The editor
- // also checks the reconstructed geometry against the selected catalog.
- if(reuse?.local)reuse.put(partKind,singleContent?['shape',singleContent]:['lookup',topology.sourceDigest],{
-  cells,shapes:Object.fromEntries(Object.values(records).map(r=>[r.content,r.spec]))
- });
  progress('analytic signed outlines built '+built+' reused '+(Object.keys(records).length-built)+' cells updated '+edits.size);
  function geometryFor(revision){
   if(!geometries.has(revision)){

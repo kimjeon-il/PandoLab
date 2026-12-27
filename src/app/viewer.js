@@ -65,11 +65,7 @@ function start() {
           const loader=createStoredAssetLoader({dataRevision:map.dataRevision,cachePolicy:'immutable',deferCacheWrite:true,
             resolveUrl:row=>new URL(row.url,document.baseURI).href});
           startupAssets=createStartupAssetPool(loader,{signal:controller.signal});
-          // These are the exact first-view dependencies, not visible tiles or
-          // retained old mesh files. Their verified bytes cross the handoff.
-          void startupAssets.warm([...(a.coreRead?.parts??[]),a.renderCatalog,a.manifest,a.physical?.manifest,
-            a.countryLabels,...(a.historicRolePrograms?.windows?[a.historicRolePrograms.index,a.historicRolePrograms.owners]:[a.vectorWorld?.index])],
-            {storedFallback:a.historicRolePrograms?.windows?[a.historicRolePrograms.index]:[]});
+          void startupAssets.warm([...(a.coreRead?.parts??[]),a.renderCatalog,a.manifest,a.physical?.manifest,a.countryLabels]);
         }else if (!coreReady) warmCatalog(map,controller.signal).catch(error => {
           if (!controller.signal.aborted) console.debug('Startup catalog prefetch deferred to renderer',error);
         });

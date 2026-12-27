@@ -48,14 +48,6 @@ export function createGlobeViewerInput({
     const northUp=readNorthUp(),next=camera.drag(gesture.from,gesture.to,northUp);
     return gesture.kind==='pinch'?next.zoomAt(gesture.to,gesture.zoom,northUp):next;
   }
-  // A source-only forecast uses the actual queued pinch, without consuming
-  // input, updating the requested camera, or preparing a visual frame.
-  function peekPinchIntent(){
-    const camera=getCamera();if(!camera||!pending)return null;
-    const gestures=[pending,...queued].map(g=>({...g}));if(!gestures.some(g=>g.kind==='pinch'))return null;
-    const zoom=camera.view.zoom+gestures.reduce((n,g)=>n+(g.kind==='pinch'?g.zoom:0),0);
-    return {zoom,project:()=>gestures.reduce(applyGesture,camera)};
-  }
   function flushDirectInput(){
     const camera=getCamera();
     if(!pending||!camera)return false;
@@ -372,7 +364,7 @@ export function createGlobeViewerInput({
     events.clear();
     pointers.clear();
   }
-  return Object.freeze({attach, syncNorthUp, subscribeInput, emit, isMoving:() => moving, peekPinchIntent, flushInput, advanceInertia,onFrameDeferred,onFramePresented,onFrameUnavailable,resetFrameWait,frameStats:()=>({...inputStats,pending:!!pending||!!wheel,queued:queued.length,
+  return Object.freeze({attach, syncNorthUp, subscribeInput, emit, isMoving:() => moving, flushInput, advanceInertia,onFrameDeferred,onFramePresented,onFrameUnavailable,resetFrameWait,frameStats:()=>({...inputStats,pending:!!pending||!!wheel,queued:queued.length,
     wheelTarget:wheel?.target??null,wheelAwaiting:!!wheel?.awaiting,inertiaActive:inertiaAt!==null,inertiaRemaining,inertiaDeadline}), transitionAnchor:()=>wheel?.point??null,
     hasPendingCameraInput:()=>Boolean(northFrame!==null||pending||queued.length||wheel&&(wheel.prefix.length||Math.abs(wheel.target-(getCamera()?.view?.zoom??wheel.target))>1e-10)),
     panBy, dispose});

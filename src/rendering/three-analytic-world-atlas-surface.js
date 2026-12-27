@@ -21,29 +21,15 @@ export function vectorTextureLayout(count,maxSize){
  if(height>maxSize)throw Error('Vector table exceeds GPU capacity');
  return {width,height,mask:width-1,shift};
 }
-// Use a source-relative display tolerance for each admitted local plan.
-// Extremely close views whose absolute unit-vector precision is insufficient
-// retain the original high-precision local renderer, never a zoom cap.
-export function vectorStrokePrecision(c,globalCoarse=false){
- const f=c.camera.frame,dpr=Math.max(c.dpr??1,Math.min(c.width/c.viewportWidth,c.height/c.viewportHeight)),pxPerRad=f.focal/Math.max(f.distance,1e-9)*dpr,scale=pxPerRad*Math.PI/45;
- if(!(scale>0)||pxPerRad*2e-7>.2)return null;
- if(globalCoarse)return {toleranceRoot:.003,maxSpanRoot:.25};
- return {toleranceRoot:Math.min(.003,.15/(Math.SQRT2*scale*1.4)),maxSpanRoot:Math.min(.25,Math.sqrt(.12*8/(scale*Math.PI/45*1.4)))};
-}
-// The same precision admission is used for plan creation and presentation.
-export function selectVectorStrokePlan(plans,c){
- const f=c.camera.frame,dpr=Math.min(c.width/c.viewportWidth,c.height/c.viewportHeight),scale=f.focal/Math.max(f.distance,1e-6)*dpr*Math.PI/45;
- if(scale/(Math.PI/45)*2e-7>.2)return undefined;
- return plans.find(plan=>scale*(Math.SQRT2*plan.toleranceRoot+plan.maxSpanRoot**2*Math.PI/45/8)*1.4<=.75);
-}
 // A uniform root needs no additional program texture lookup. Encode its
 // immutable sample slot as a negative constant in a tiny GPU-only root table;
 // -1 remains missing coverage. Canonical source rows are never changed.
+import {encodeVectorAddress} from './analytic-paged-role-authority.js';
 export function packVectorRootConstants(atlas,maxSize){
  const rows=atlas.rows,paged=atlas.pagedRows,count=paged?.usedRows??rows?.length/4,roots=atlas.rootCount??Math.min(4050,count),{width,height,mask,shift}=vectorTextureLayout(roots,maxSize);
  if(!Number.isInteger(roots)||roots<=0||roots>count||height>maxSize)throw Error('Vector root table exceeds GPU texture capacity');
  const data=new Float32Array(width*height*4);data.fill(-1);data.set(paged?.roots??rows.subarray(0,roots*4));const scalar=paged?i=>paged.rowAt(Math.floor(i/4))[i%4]:i=>rows[i];let maxSlot=0;
- for(let i=0;i<roots*4;i++){const pointer=data[i];if(Number.isInteger(pointer)&&pointer>=roots&&pointer<count&&scalar(pointer*4)===0){const slot=scalar(pointer*4+1);if(Number.isInteger(slot)&&slot>=0&&slot<16777214){data[i]=-2-slot;maxSlot=Math.max(maxSlot,slot);}}}
+ for(let i=0;i<roots*4;i++){const pointer=paged?paged.roots[i]:data[i];data[i]=encodeVectorAddress(pointer);if(Number.isInteger(pointer)&&pointer>=roots&&pointer<count&&scalar(pointer*4)===0){const slot=scalar(pointer*4+1);if(Number.isInteger(slot)&&slot>=0&&slot<16777214){data[i]=-2-slot;maxSlot=Math.max(maxSlot,slot);}}}
  const stride=2**Math.ceil(Math.log2(maxSlot+1)),maxClearance=Math.floor((16777214-maxSlot)/stride);
  if(roots===4050&&maxClearance>0){
   // For a root of constant sample ID, each additional ring of identical
@@ -124,15 +110,16 @@ void main(){vec2 css=uvAtlas*viewportSize,stepSize=0.25*viewportSize/rasterSize;
  gl_FragColor=vec4(color,1.0);
  #include <colorspace_fragment>
 }`;
-export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTextureSize,residency,renderOrder=-1,detailCacheBytes=32*1024*1024,vectorCacheBytes=detailCacheBytes,onStrokeReady=()=>{},prepareStrokeGpu=async()=>{},requestStrokeCells=requestVectorStrokeCells,strokePreflightMs=1800,enableDirectStrokes=true}){
+export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTextureSize,residency,renderOrder=-1,detailCacheBytes=32*1024*1024,vectorCacheBytes=detailCacheBytes,strokeResidentBytes=Infinity,requestStrokeCells=requestVectorStrokeCells,enableDirectStrokes=true}){
  const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array([-1,-1,0,3,-1,0,-1,3,0]),3));
- const uniforms={vectorSelectedColor:{value:new THREE.Vector3()},vectorStrokeMask:{value:null},vectorStrokesReady:{value:0},vectorRowMask:{value:0},vectorRowShift:{value:0},rootRowMask:{value:0},rootRowShift:{value:0},maxVectorSteps:{value:24},vectorLayers:{value:4},aaSamples:{value:4},borderAxes:{value:2},vectorTable:{value:null},rootTable:{value:null},rootSize:{value:new THREE.Vector2()},rootSlotStride:{value:1},certifiedSlots:{value:null},certificateSize:{value:new THREE.Vector2()},certificateScale:{value:0},vectorSize:{value:new THREE.Vector2()},centerRoot:{value:new THREE.Vector2()},centerFraction:{value:new THREE.Vector2()},localEye:{value:new THREE.Vector3()},localRight:{value:new THREE.Vector3()},localUp:{value:new THREE.Vector3()},localForward:{value:new THREE.Vector3()},nearView:{value:0},centerLat:{value:0},eyeC:{value:0},atlasIds:{value:null},atlasPalette:{value:null},detailIds:{value:null},detailLookup:{value:null},ownerMeta:{value:null},ownerRoles:{value:null},physicalMeta:{value:null},physicalSize:{value:new THREE.Vector2()},hydroBorder:{value:new THREE.Vector4()},hydroWidth:{value:0},detailSize:{value:new THREE.Vector2()},detailTileSize:{value:new THREE.Vector2()},ownerSize:{value:new THREE.Vector2()},detailCols:{value:1},detailResolution:{value:1},detailEnabled:{value:0},bordersEnabled:{value:0},fastMotion:{value:0},normalBorder:{value:new THREE.Vector4()},internalBorder:{value:new THREE.Vector4()},borderWidth:{value:new THREE.Vector2()},selectedBorder:{value:Array.from({length:7},()=>new THREE.Vector4())},selectedWidth:{value:Array(7).fill(0)},viewportSize:{value:new THREE.Vector2()},rasterSize:{value:new THREE.Vector2()},screenCenter:{value:new THREE.Vector2()},geoSize:{value:new THREE.Vector2()},packedSize:{value:new THREE.Vector2()},paletteSize:{value:new THREE.Vector2()},dictCounts:{value:new THREE.Vector2()},eye:{value:new THREE.Vector3()},right:{value:new THREE.Vector3()},up:{value:new THREE.Vector3()},forward:{value:new THREE.Vector3()},background:{value:new THREE.Vector3()},focal:{value:1},dpr:{value:1}};
+ const uniforms={enabledStrokeRoles:{value:0},vectorSelectedColor:{value:new THREE.Vector3()},vectorStrokeMask:{value:null},vectorStrokesReady:{value:0},vectorRowMask:{value:0},vectorRowShift:{value:0},rootRowMask:{value:0},rootRowShift:{value:0},maxVectorSteps:{value:24},vectorLayers:{value:4},aaSamples:{value:4},borderAxes:{value:2},vectorTable:{value:null},vectorPages:{value:null},vectorLayerRows:{value:0},rootTable:{value:null},rootSize:{value:new THREE.Vector2()},rootSlotStride:{value:1},certifiedSlots:{value:null},certificateSize:{value:new THREE.Vector2()},certificateScale:{value:0},vectorSize:{value:new THREE.Vector2()},centerRoot:{value:new THREE.Vector2()},centerFraction:{value:new THREE.Vector2()},localEye:{value:new THREE.Vector3()},localRight:{value:new THREE.Vector3()},localUp:{value:new THREE.Vector3()},localForward:{value:new THREE.Vector3()},nearView:{value:0},centerLat:{value:0},eyeC:{value:0},atlasIds:{value:null},atlasPalette:{value:null},detailIds:{value:null},detailLookup:{value:null},ownerMeta:{value:null},ownerRoles:{value:null},physicalMeta:{value:null},physicalSize:{value:new THREE.Vector2()},hydroBorder:{value:new THREE.Vector4()},hydroWidth:{value:0},detailSize:{value:new THREE.Vector2()},detailTileSize:{value:new THREE.Vector2()},ownerSize:{value:new THREE.Vector2()},detailCols:{value:1},detailResolution:{value:1},detailEnabled:{value:0},bordersEnabled:{value:0},fastMotion:{value:0},normalBorder:{value:new THREE.Vector4()},internalBorder:{value:new THREE.Vector4()},borderWidth:{value:new THREE.Vector2()},selectedBorder:{value:Array.from({length:7},()=>new THREE.Vector4())},selectedWidth:{value:Array(7).fill(0)},viewportSize:{value:new THREE.Vector2()},rasterSize:{value:new THREE.Vector2()},screenCenter:{value:new THREE.Vector2()},geoSize:{value:new THREE.Vector2()},packedSize:{value:new THREE.Vector2()},paletteSize:{value:new THREE.Vector2()},dictCounts:{value:new THREE.Vector2()},eye:{value:new THREE.Vector3()},right:{value:new THREE.Vector3()},up:{value:new THREE.Vector3()},forward:{value:new THREE.Vector3()},background:{value:new THREE.Vector3()},focal:{value:1},dpr:{value:1}};
  const material=new THREE.ShaderMaterial({uniforms,depthTest:false,depthWrite:false,transparent:false,toneMapped:false,vertexShader:WORLD_ATLAS_VERTEX,fragmentShader:WORLD_ATLAS_FRAGMENT});
  const vectorMaterial=new THREE.ShaderMaterial({uniforms,depthTest:false,depthWrite:false,transparent:false,toneMapped:false,vertexShader:VECTOR_WORLD_VERTEX,fragmentShader:VECTOR_WORLD_FRAGMENT});
- const directMaterial=enableDirectStrokes?new THREE.ShaderMaterial({uniforms,defines:{VECTOR_DIRECT_STROKES:1},depthTest:false,depthWrite:false,transparent:false,toneMapped:false,vertexShader:VECTOR_WORLD_VERTEX,fragmentShader:VECTOR_WORLD_FRAGMENT}):null;
- const directWarmScene=directMaterial&&THREE.Scene?new THREE.Scene():null;if(directWarmScene){const warmMesh=new THREE.Mesh(geometry,directMaterial);warmMesh.frustumCulled=false;directWarmScene.add(warmMesh);}
+ const warmScene=THREE.Scene?new THREE.Scene():null;
+ if(warmScene){const warmMesh=new THREE.Mesh(geometry,vectorMaterial);warmMesh.frustumCulled=false;warmScene.add(warmMesh);}
  const mesh=new THREE.Mesh(geometry,material);mesh.renderOrder=renderOrder;mesh.frustumCulled=false;mesh.visible=false;scene.add(mesh);
- let directProgramsReady=false,firstPackedDirect=null,preflight=null,strokePreflightStarted=0,strokePreflightReady=0,strokePreflightTimeouts=0,strokePreflightAdopted=0,packedStrokeStarted=0,packedStrokeReady=0,packedStrokeFallbacks=0,lastStrokeBuildMs=null,lastStrokePreflightMs=null;
+ let preflight=null,strokePreflightStarted=0,strokePreflightReady=0,strokePreflightAdopted=0,lastStrokeBuildMs=null,lastStrokePreflightMs=null;
+ const strokeResources=new WeakMap();
  let source=null,ids=null,vectorTexture=null,vectorSource=null,vectorUploads=0,vectorHits=0,uploads=0,paletteUploads=0,detailUploads=0,detailHits=0,detailSource=null,detailVisible=false,physicalMetaBuilds=0,ownerUploads=0,physicalUploads=0,rasterPaint={},strokeMask=null,strokeBuilds=0,strokeReady=0,strokeFailures=0,strokeDraws=0,lastStrokePlan=null;let physicalRowsCache=new WeakMap();const key={},strokeMaskKey={},detailCache=new Map(),vectorCache=new Map();
  const texture=(data,w,h,colorSpace)=>{const t=new THREE.DataTexture(data,w,h,THREE.RGBAFormat,THREE.UnsignedByteType);t.flipY=false;t.generateMipmaps=false;t.minFilter=t.magFilter=THREE.NearestFilter;t.colorSpace=colorSpace;t.needsUpdate=true;return t;};
  function updatePaintTexture(prior,data,w,h,colorSpace){
@@ -153,134 +140,55 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
  }
  const vectorKey=a=>a.pagedRows??a.rows,pagedKey={},pagedCpuKey={};let pagedGpu=null,pagedCpuPages=[];
  const localVectorBudget=()=>Math.max(0,vectorCacheBytes-(pagedGpu?.stats().gpuBytes??0));
- function markPaged(active){if(!pagedGpu)return;const st=pagedGpu.stats();if(st.cpuPages.length>=pagedCpuPages.length)pagedCpuPages=st.cpuPages;residency?.set(pagedCpuKey,{protected:true,buffers:new Set(pagedCpuPages.filter(Boolean).map(p=>p.buffer)),extraBytes:0,lastUsed:performance.now()});residency?.set(pagedKey,{protected:active,buffers:new Set(st.cpuRoot?[st.cpuRoot.buffer]:[]),extraBytes:st.gpuBytes,lastUsed:performance.now(),evictionPriority:2,evict:()=>{if(vectorSource?.arenaId===undefined){pagedGpu?.dispose();pagedGpu=null;}}});}
- const strokePlans=row=>row.strokePlans??(row.strokePlan?[row.strokePlan]:[]);
+ function markPaged(active){if(!pagedGpu)return;const st=pagedGpu.stats();pagedCpuPages=st.cpuPages;residency?.set(pagedCpuKey,{protected:true,buffers:new Set(pagedCpuPages.filter(Boolean).map(p=>p.buffer)),extraBytes:0,lastUsed:performance.now()});residency?.set(pagedKey,{protected:active,buffers:new Set(st.cpuRoot?[st.cpuRoot.buffer]:[]),extraBytes:st.gpuBytes,lastUsed:performance.now(),evictionPriority:2,evict:()=>{if(vectorSource?.arenaId===undefined){pagedGpu?.dispose();pagedGpu=null;}}});}
+ const strokePlans=row=>row.strokePlan?[row.strokePlan]:[];
  const strokeBytes=row=>strokePlans(row).reduce((n,plan)=>n+plan.bytes,0);
  const strokeBuffers=row=>strokePlans(row).flatMap(plan=>[...plan.buffers]);
- function discardVector(rows,row){vectorCache.delete(rows);residency?.remove(row.key);row.texture?.dispose();row.rootTexture?.dispose();row.certificateTexture?.dispose();row.strokeBuild?.cancel();if(row.strokeWorkerKey)residency?.remove(row.strokeWorkerKey);for(const plan of strokePlans(row))plan.dispose();disposePaint(row.paint);if(vectorSource===rows){vectorSource=vectorTexture=null;uniforms.vectorTable.value=uniforms.rootTable.value=uniforms.certifiedSlots.value=null;uniforms.certificateScale.value=0;}}
+ function discardVector(rows,row){vectorCache.delete(rows);residency?.remove(row.key);row.texture?.dispose();row.rootTexture?.dispose();row.certificateTexture?.dispose();for(const plan of strokePlans(row))plan.dispose();disposePaint(row.paint);if(vectorSource===rows){vectorSource=vectorTexture=null;uniforms.vectorPages.value=uniforms.vectorTable.value=uniforms.rootTable.value=uniforms.certifiedSlots.value=null;uniforms.certificateScale.value=0;}}
  function markVector(rows,row,active){residency?.set(row.key,{protected:active,buffers:new Set([...([row.texture,row.rootTexture,row.certificateTexture,...paintTextures(row.paint)].filter(Boolean).map(t=>t.image.data.buffer)),...strokeBuffers(row)]),extraBytes:row.bytes,lastUsed:performance.now(),evictionPriority:2,evict:()=>{if(vectorSource!==rows)discardVector(rows,row);}});}
- function warmStrokePlan(a,entry){
-  if(firstPackedDirect?.identity===vectorKey(a)||entry.strokeFailed||entry.strokeWarming||!entry.strokePlan||vectorSource!==vectorKey(a)||strokePlans(entry).every(p=>entry.warmedPlans?.has(p)))return;
-  entry.strokeWarming=true;
-  const isCurrent=()=>vectorSource===vectorKey(a)&&vectorCache.get(vectorKey(a))===entry;
-  (async()=>{
-   entry.warmedPlans??=new Set();
-   for(const plan of entry.strokePlans){if(entry.warmedPlans.has(plan))continue;
-    const warmed=await prepareStrokeGpu(plan,directWarmScene,isCurrent,uniforms);if(warmed===false||!isCurrent())return;
-    entry.warmedPlans.add(plan);if(warmed===true)directProgramsReady=true;
-   }
-   strokeReady++;onStrokeReady();
-  })().catch(()=>{if(isCurrent()){entry.strokeFailed=true;strokeFailures++;}}).finally(()=>{entry.strokeWarming=false;});
+ function dropPreflight(){
+  const p=preflight;if(!p)return;preflight=null;p.signal?.removeEventListener('abort',p.abort);residency?.remove(p.charge);p.job.cancel();
  }
- // Preflight a new exact local or certified packed global plan after the identical direct programs
- // have been warmed. Leave the accepted atlas/GPU bindings untouched.
- function strokeOptions(a,precision,budget){return a.certificate?{lods:[{...precision,cellRoots:8,maxBytes:Math.min(budget,16*1024*1024)},{toleranceRoot:.0017,maxSpanRoot:.2,cellRoots:4,maxBytes:Math.min(budget,19*1024*1024)}],maxTotalBytes:budget}:{...precision,cellRoots:2,maxBytes:budget};}
- const workerCopyBytes=a=>a.pagedRows?a.pagedRows.activePages.reduce((n,i)=>n+a.pagedRows.pages[i].byteLength,0):a.rows.byteLength;
- const packedEligible=(a,c)=>a.certificate&&typeof a.requestPackedStrokePlan==='function'&&c.camera.view.zoom<5&&Number.isSafeInteger(a.packedStrokeScratchBytes)&&a.packedStrokeScratchBytes>=12*1024*1024;
- // One job owns packed download/decode and (only on failure) the same exact
- // worker fallback. Reserve before I/O, including bounded index/transport
- // scratch, result rows, and worst-case existing worker copy. Never run both.
- function packedStrokeJob(a,c,options,budget){
-  if(!packedEligible(a,c)||!directProgramsReady&&globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW!==true||residency?.isUnderPressure?.())return null;
-  const bytes=budget+Math.max(a.packedStrokeScratchBytes,workerCopyBytes(a));
-  // Before first bind reserve headroom for the mandatory atlas/targets too;
-  // do not allocate or charge those textures twice.
-  if(!vectorSource&&residency?.pressure){const p=residency.pressure(),structure=a.pagedRows?Math.ceil(a.pagedRows.capacityRows/2048)*2048*16+65536+(a.certificate?.slots.byteLength??0):a.rows.byteLength+(a.certificate?.slots.byteLength??0)+65536,targets=c.width*c.height*32;if(p.totalBytes+bytes+structure+targets>p.byteBudget)return null;}
-  const release=residency?.reserve?.(bytes,{kind:'packed-vector-stroke',optional:true,trimFirst:false});
-  if(residency&&!release)return null;
-  const controller=new AbortController();let worker=null,usedPacked=false;packedStrokeStarted++;
-  const promise=Promise.resolve().then(()=>a.requestPackedStrokePlan(c,options,{signal:controller.signal,maxWorkingBytes:budget+8*1024*1024})).catch(error=>{controller.signal.throwIfAborted();return null;}).then(result=>{
-   controller.signal.throwIfAborted();if(result){usedPacked=true;packedStrokeReady++;return result;}
-   packedStrokeFallbacks++;worker=requestStrokeCells(a,options);return worker.promise;
-  }).finally(()=>release?.());
-  return {packed:true,get usedPacked(){return usedPacked;},promise,cancel(){if(controller.signal.aborted)return;controller.abort();worker?.cancel();}};
- }
- function abandonPackedEntry(entry){if(!entry?.strokeBuild?.packed||entry.strokePlan)return;const job=entry.strokeBuild;entry.strokeBuild=null;job.cancel();if(entry.strokeWorkerKey)residency?.remove(entry.strokeWorkerKey);entry.strokeWorkerKey=null;}
- function dropPreflight(){const p=preflight;if(!p)return;preflight=null;p.signal?.removeEventListener('abort',p.abort);residency?.remove(p.charge);p.job?.cancel();}
  async function preflightVectorStrokes(g,c,{signal}={}){
   const a=g.atlas,identity=vectorKey(a);
-  if(preflight&&preflight.identity!==identity)dropPreflight();
-  const coldPacked=globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW===true&&packedEligible(a,c);
-  if(coldPacked&&!directProgramsReady)for(const [id,entry]of vectorCache)if(id!==identity)abandonPackedEntry(entry);
-  if(!directProgramsReady&&!coldPacked||!enableDirectStrokes||a.certificate&&!packedEligible(a,c)||!a.rows&&!a.pagedRows||a.rootCount!==4050||vectorSource===identity||vectorCache.has(identity)||typeof Worker==='undefined'||!THREE.InstancedBufferGeometry||signal?.aborted||[...vectorCache.values()].some(e=>e.strokeBuild)||residency?.isUnderPressure?.())return;
-  const precision=vectorStrokePrecision(c,!!a.certificate);if(!precision)return;
-  if(!preflight){
-   let structuralBytes=a.certificate?.slots.byteLength??0;
-   if(!a.pagedRows){const table=vectorTextureLayout(a.rows.length/4,maxTextureSize),root=vectorTextureLayout(a.rootCount,maxTextureSize);structuralBytes+=(table.width*table.height+root.width*root.height)*16;}
-   const available=a.pagedRows&&!pagedGpu?Math.max(0,vectorCacheBytes-Math.ceil(a.pagedRows.capacityRows/2048)*2048*16-65536):localVectorBudget();
-   const budget=Math.min(a.certificate?28*1024*1024:16*1024*1024,Math.max(0,available-structuralBytes-512*1024)*(a.certificate?1.25:1));if(budget<(a.certificate?8:1)*1024*1024)return;
-   const options=strokeOptions(a,precision,budget),job=a.certificate?packedStrokeJob(a,c,options,budget):requestStrokeCells(a,options);if(!job)return;
-   const p={identity,precision,options,job,budget,signal,charge:{},result:null,started:performance.now()};
-   preflight=p;strokeBuilds++;strokePreflightStarted++;p.abort=()=>{if(preflight===p)dropPreflight();};signal?.addEventListener('abort',p.abort,{once:true});
-   if(!job.packed)residency?.set(p.charge,{protected:true,extraBytes:workerCopyBytes(a)+budget});
-   p.done=job.promise.then(result=>{if(preflight===p){p.result=result;strokePreflightReady++;lastStrokePreflightMs=lastStrokeBuildMs=performance.now()-p.started;residency?.set(p.charge,{protected:true,buffers:new Set((result.lods??[result]).flatMap(l=>l.cells.map(c=>c.rows.buffer))),extraBytes:0});}return result;},()=>{if(preflight===p)dropPreflight();return null;});
-  }
-  // A slow worker must not block a viewport indefinitely. At the deadline
-  // present() adopts this same in-flight job rather than launching another.
-  const p=preflight;if(!p)return;let timer;
-  try{await Promise.race([p.done,new Promise(resolve=>{timer=setTimeout(()=>{p.timedOut=true;strokePreflightTimeouts++;resolve();},strokePreflightMs);})]);}
-  finally{clearTimeout(timer);}
+  if(!enableDirectStrokes||!identity||a.rootCount!==4050||vectorCache.get(identity)?.strokePlan||identity.strokes)return;
+  signal?.throwIfAborted();
+  if(preflight?.identity===identity)return preflight.done;
+  dropPreflight();
+  const old=vectorSource?.strokes;
+  const previous=old&&vectorSource?.arenaId?{pages:vectorSource,source:old}:undefined;
+  const start=performance.now(),job=requestStrokeCells(a,{cellRoots:4,previous});
+  const p={identity,job,signal,charge:{},abort:()=>{if(preflight===p)dropPreflight();}};
+  preflight=p;strokeBuilds++;strokePreflightStarted++;
+  signal?.addEventListener('abort',p.abort,{once:true});
+  const copies=a.pagedRows?a.pagedRows.activePages.length*a.pagedRows.pageRows*16:a.rows.byteLength;
+  residency?.set(p.charge,{protected:true,extraBytes:copies});
+  p.done=job.promise.then(result=>{
+   signal?.throwIfAborted();if(preflight!==p)throw new DOMException('Stale stroke source','AbortError');
+   identity.strokes=result;strokePreflightReady++;lastStrokePreflightMs=lastStrokeBuildMs=performance.now()-start;
+  }).catch(error=>{if(error.name!=='AbortError')strokeFailures++;throw error;}).finally(()=>{if(preflight===p)dropPreflight();});
+  return p.done;
  }
- // CPU readiness and shader readiness are distinct. The very first
- // immutable packed source may use the actual direct draw as GPU warmup,
- // never fake sampler state or a second hidden render.
- function beginFirstPackedDirect(a,c){
-  const p=preflight;
-  if(globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW!==true||directProgramsReady||firstPackedDirect||!p?.result||p.timedOut||!p.job.usedPacked||p.identity!==vectorKey(a)||!packedEligible(a,c)||c.moving||c.fastPaint||!selectVectorStrokePlan(p.result.lods??[p.result],c))return null;
-  firstPackedDirect={identity:p.identity,atlas:a,plan:null};return firstPackedDirect;
- }
- function completeFirstPackedDirect(token,validated,failed=false){
-  if(!token||token!==firstPackedDirect)return false;
-  firstPackedDirect=null;const entry=vectorCache.get(token.identity);
-  if(validated&&token.plan&&entry&&strokePlans(entry).includes(token.plan)){directProgramsReady=true;entry.warmedPlans??=new Set();entry.warmedPlans.add(token.plan);strokeReady++;onStrokeReady();}
-  else if(failed&&entry){entry.strokeFailed=true;strokeFailures++;uniforms.vectorStrokesReady.value=0;uniforms.vectorStrokeMask.value=null;mesh.material=vectorMaterial;lastStrokePlan=null;}
-  if(entry&&!failed&&vectorSource===token.identity)warmStrokePlan(token.atlas,entry);
-  return true;
- }
- function installStrokeSource(a,entry,source,notify=true){
-   entry.strokePlans=[...strokePlans(entry),...(source.lods??[source]).map(lod=>createVectorStrokeGpuPlan(THREE,lod,uniforms))];entry.strokePlan=entry.strokePlans[0];
-   for(const plan of entry.strokePlans)plan.setVisibility(entry.paint.lastMeta.meta,entry.paint.lastPhysical,entry.paint.lastMeta.roles,entry.paint.strokeEnabledRoles??0);
+ function prepareStrokePlan(a,entry){
+   if(entry.strokePlan||!enableDirectStrokes||a.rootCount!==4050)return;
+   const source=vectorKey(a).strokes;if(!source)throw Error('Exact world strokes are not ready');
+   entry.strokePlan=createVectorStrokeGpuPlan(THREE,source,uniforms,strokeResources,strokeResidentBytes,a.pagedRows?.arenaId);strokeReady++;strokePreflightAdopted++;
    entry.bytes=entry.structuralBytes+paintBytes(entry.paint)+strokeBytes(entry);
    markVector(vectorKey(a),entry,vectorSource===vectorKey(a));trimLruEntries(vectorCache,new Set([vectorSource]),Math.max(localVectorBudget(),entry.bytes),v=>v.bytes,discardVector);
-   if(notify&&directProgramsReady&&vectorSource===vectorKey(a))onStrokeReady();
-   warmStrokePlan(a,entry);
  }
- function prepareStrokePlan(a,entry,c){
-  // Global and local admitted spatial plans use the same immutable source
-  // rows. Local plans need a tighter display tolerance and shorter chords.
-  // Never manufacture a boundary against a region missing from the plan.
-  if(entry.strokePlan){
-   warmStrokePlan(a,entry);
-   // Keep every already admitted plan; refine a local plan only when
-   // none fits the current camera. Global coarse roots are replaced by
-   // the separately requested local source, not rebuilt for every zoom.
-   if(a.certificate||selectVectorStrokePlan(strokePlans(entry),c)||entry.strokeWarming||strokePlans(entry).length>=3)return;
-  }
-  if(!enableDirectStrokes||a.rootCount!==4050||typeof Worker==='undefined'||!THREE.InstancedBufferGeometry||entry.strokeBuild||entry.strokeFailed||[...vectorCache.values()].some(row=>row!==entry&&row.strokeBuild))return;
-  const budget=Math.min(a.certificate?28*1024*1024:16*1024*1024,Math.max(0,localVectorBudget()-entry.structuralBytes-strokeBytes(entry)-512*1024)*(a.certificate?1.25:1)),precision=vectorStrokePrecision(c,!!a.certificate);
-  if(!precision||budget<(a.certificate?8:1)*1024*1024)return;
-  // At higher zoom a 32-degree cell can admit tens of thousands of
-  // offscreen lines. Use smaller spatial cells for the finer plan only;
-  // this changes neither endpoint coordinates nor stroke precision.
-  const options=strokeOptions(a,precision,budget);
-  let adopted=preflight?.identity===vectorKey(a)?preflight:null;
-  if(adopted&&(!selectVectorStrokePlan(adopted.options.lods??[adopted.precision],c)||adopted.budget>budget)){dropPreflight();adopted=null;}
-  if(adopted){
-   strokePreflightAdopted++;preflight=null;adopted.signal?.removeEventListener('abort',adopted.abort);residency?.remove(adopted.charge);
-   if(adopted.result){installStrokeSource(a,entry,adopted.result,false);return;}
-  }else if(preflight)return;
-  const started=adopted?.started??performance.now(),job=adopted?.job??packedStrokeJob(a,c,options,budget)??requestStrokeCells(a,options);entry.strokeBuild=job;entry.strokeWorkerKey={};if(!job.packed)residency?.set(entry.strokeWorkerKey,{protected:true,extraBytes:workerCopyBytes(a)+budget});if(!adopted)strokeBuilds++;
-  job.promise.then(source=>{
-   if(entry.strokeBuild!==job)return;
-   residency?.remove(entry.strokeWorkerKey);entry.strokeWorkerKey=null;if(vectorCache.get(vectorKey(a))!==entry)return;
-   entry.strokeBuild=null;lastStrokeBuildMs=performance.now()-started;installStrokeSource(a,entry,source);
-  }).catch(()=>{if(entry.strokeBuild!==job)return;if(entry.strokeWorkerKey)residency?.remove(entry.strokeWorkerKey);entry.strokeWorkerKey=null;if(vectorCache.get(vectorKey(a))!==entry)return;entry.strokeBuild=null;entry.bytes=entry.structuralBytes+paintBytes(entry.paint)+strokeBytes(entry);markVector(vectorKey(a),entry,vectorSource===vectorKey(a));entry.strokeFailed=true;strokeFailures++;});
- }
- function bindVector(a,c){
+ function bindVectorResources(a){
   if(vectorSource!==vectorKey(a)){
-   if(vectorSource){const old=vectorCache.get(vectorSource);if(old){abandonPackedEntry(old);markVector(vectorSource,old,false);}}
+   if(vectorSource){const old=vectorCache.get(vectorSource);if(old){markVector(vectorSource,old,false);}}
    const identity=vectorKey(a);if(preflight&&preflight.identity!==identity)dropPreflight();let entry=touchLruEntry(vectorCache,identity),binding=null;
-   if(a.pagedRows){pagedGpu??=createPagedVectorGpu(THREE,{renderer,maxTextureSize,packRoots:packVectorRootConstants});binding=pagedGpu.present(a);markPaged(true);}
+   if(a.pagedRows||a.rows.length/4>maxTextureSize**2){
+    pagedGpu??=createPagedVectorGpu(THREE,{renderer,maxTextureSize,packRoots:packVectorRootConstants});
+    // A contiguous signed index can exceed one 2D texture. Expose the
+    // same immutable buffer to the array uploader without a second copy.
+    const n=a.rows?.length/4;
+    binding=pagedGpu.present(a.pagedRows?a:{...a,pagedRows:{arenaId:a.rows,capacityRows:n,usedRows:n,
+     pageRows:n,pages:[a.rows],roots:a.rows.subarray(0,a.rootCount*4),rowAt:i=>a.rows.subarray(i*4,i*4+4)}});
+    markPaged(true);
+   }
    else if(pagedGpu)markPaged(false);
    if(entry)vectorHits++;
    else if(binding){const cert=a.certificate;let certificateTexture=null;if(cert&&cert.width<=maxTextureSize&&cert.height<=maxTextureSize){certificateTexture=new THREE.DataTexture(cert.slots,cert.width,cert.height,THREE.RGBAFormat,THREE.FloatType);certificateTexture.flipY=false;certificateTexture.generateMipmaps=false;certificateTexture.minFilter=certificateTexture.magFilter=THREE.NearestFilter;certificateTexture.colorSpace=THREE.NoColorSpace;certificateTexture.needsUpdate=true;}const structuralBytes=certificateTexture?cert.slots.byteLength:0;entry={key:{},bytes:structuralBytes,structuralBytes,certificateTexture,certificateScale:certificateTexture?cert.scale:0,paint:{}};setLruEntry(vectorCache,identity,entry);vectorUploads++;}
@@ -297,8 +205,17 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
     const structuralBytes=raw.byteLength+root.data.byteLength+(certificateTexture?cert.slots.byteLength:0);
     entry={key:{},texture,rootTexture,rootStride:root.stride,rootMask:root.mask,rootShift:root.shift,mask,shift,certificateTexture,certificateScale:certificateTexture?cert.scale:0,w,h,bytes:structuralBytes,structuralBytes,paint:{}};setLruEntry(vectorCache,identity,entry);vectorUploads++;
    }
-   const table=binding??entry;vectorTexture=table.texture;vectorSource=identity;uniforms.vectorTable.value=vectorTexture;uniforms.vectorSize.value.set(table.w,table.h);uniforms.rootTable.value=table.rootTexture;uniforms.rootSize.value.set(table.rootTexture.image.width,table.rootTexture.image.height);uniforms.rootSlotStride.value=table.rootStride;uniforms.vectorRowMask.value=table.mask;uniforms.vectorRowShift.value=table.shift;uniforms.rootRowMask.value=table.rootMask;uniforms.rootRowShift.value=table.rootShift;uniforms.certifiedSlots.value=entry.certificateTexture;uniforms.certificateScale.value=entry.certificateScale;if(entry.certificateTexture)uniforms.certificateSize.value.set(entry.certificateTexture.image.width,entry.certificateTexture.image.height);markVector(vectorKey(a),entry,true);
+   // Share resident attributes before the previous frame is evicted.
+   const table=binding??entry;vectorTexture=table.texture;vectorSource=identity;uniforms.vectorLayerRows.value=vectorTexture.isDataArrayTexture?table.h:0;uniforms.vectorPages.value=vectorTexture.isDataArrayTexture?vectorTexture:null;uniforms.vectorTable.value=vectorTexture.isDataArrayTexture?null:vectorTexture;uniforms.vectorSize.value.set(table.w,table.h);uniforms.rootTable.value=table.rootTexture;uniforms.rootSize.value.set(table.rootTexture.image.width,table.rootTexture.image.height);uniforms.rootSlotStride.value=table.rootStride;uniforms.vectorRowMask.value=table.mask;uniforms.vectorRowShift.value=table.shift;uniforms.rootRowMask.value=table.rootMask;uniforms.rootRowShift.value=table.rootShift;uniforms.certifiedSlots.value=entry.certificateTexture;uniforms.certificateScale.value=entry.certificateScale;if(entry.certificateTexture)uniforms.certificateSize.value.set(entry.certificateTexture.image.width,entry.certificateTexture.image.height);prepareStrokePlan(a,entry);markVector(vectorKey(a),entry,true);
   }
+ }
+ function uploadInitialWorld(a,camera){
+  if(vectorSource||!a.pagedRows)return;
+  bindVectorResources(a);
+  vectorCache.get(vectorSource).strokePlan?.upload(renderer,camera);
+ }
+ function bindVector(a,c){
+  bindVectorResources(a);
   const f=c.camera.frame,[lon,lat]=c.camera.view.center,rad=Math.PI/180,L=lon*rad,P=lat*rad,cs=Math.cos(P),sn=Math.sin(P),cl=Math.cos(L),sl=Math.sin(L);
   const basis=[[cs*cl,cs*sl,sn],[-sl,cl,0],[-sn*cl,-sn*sl,cs]];
   const local=v=>basis.map(a=>a.reduce((sum,x,i)=>sum+x*v[i],0));
@@ -374,29 +291,23 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
  const normal=style.strokeStyles?.country,internal=style.strokeStyles?.['country-internal'];const set=(v,s)=>v.set(...(s?.rgba??[0,0,0,255]).slice(0,3).map(linear),s?.alpha??0);set(uniforms.normalBorder.value,normal);set(uniforms.internalBorder.value,internal);const hydro=style.strokeStyles?.['hydro-boundary'];set(uniforms.hydroBorder.value,hydro);uniforms.hydroWidth.value=hydro?.width??0;uniforms.bordersEnabled.value=style.borders?1:0;uniforms.borderWidth.value.set(normal?.width??0,internal?.width??0);for(let i=0;i<7;i++){set(uniforms.selectedBorder.value[i],style.strokeRoleStyles?.[i]);uniforms.selectedWidth.value[i]=style.strokeRoleStyles?.[i]?.width??0;}
  // Normal and internal outline colors are identical in the existing
  // map theme. Pack their max coverage together and reserve a separate
- // channel for the active selection tint; retain the original path if a
- // future custom style needs more than one tint or distinct border colors.
+ // channel for the active selection tint.
  if(entry){
-  const rgb=s=>(s?.rgba??[0,0,0,255]).slice(0,3),same=(a,b)=>a.every((v,i)=>v===b[i]);
-  let enabled=0,tint=null,compatible=same(rgb(normal),rgb(internal));
-  for(let i=1;i<7;i++){const role=style.strokeRoleStyles?.[i];if(!(role?.alpha>0)||!(p.activeSelectedMask&(1<<i)))continue;enabled|=1<<i;if(!tint)tint=rgb(role);else if(!same(tint,rgb(role)))compatible=false;}
-  p.strokeEnabledRoles=enabled;p.strokeCompatible=compatible;
+  const rgb=s=>(s?.rgba??[0,0,0,255]).slice(0,3);
+  let enabled=0,tint=null;
+  for(let i=1;i<7;i++){const role=style.strokeRoleStyles?.[i];if(!(role?.alpha>0)||!(p.activeSelectedMask&(1<<i)))continue;enabled|=1<<i;if(!tint)tint=rgb(role);}
+  uniforms.enabledStrokeRoles.value=enabled;
   uniforms.vectorSelectedColor.value.set(...(tint??[0,0,0]).map(linear));
-  if(entry.strokePlan&&p.metaTex&&p.physicalTex&&p.rolesTex&&strokePlans(entry).map(plan=>plan.setVisibility(p.lastMeta.meta,p.lastPhysical,p.lastMeta.roles,enabled)).some(Boolean)){
-   entry.bytes=entry.structuralBytes+paintBytes(p)+strokeBytes(entry);markVector(vectorKey(a),entry,true);
-   trimLruEntries(vectorCache,new Set([vectorKey(a)]),Math.max(localVectorBudget(),entry.bytes),v=>v.bytes,discardVector);
-  }
  }
- const f=c.camera.frame;uniforms.viewportSize.value.set(c.viewportWidth,c.viewportHeight);uniforms.rasterSize.value.set(c.width,c.height);uniforms.screenCenter.value.set(...f.center);for(const k of ['eye','right','up','forward'])uniforms[k].value.set(...f[k]);uniforms.focal.value=f.focal;uniforms.dpr.value=Math.min(c.width/c.viewportWidth,c.height/c.viewportHeight);uniforms.fastMotion.value=c.moving||c.fastPaint?1:0;uniforms.background.value.set(...c.style.backgroundRGBA.slice(0,3).map(linear));if(!vector||ids)charge();mesh.visible=true;if(entry)prepareStrokePlan(a,entry,c);
+ const f=c.camera.frame;uniforms.viewportSize.value.set(c.viewportWidth,c.viewportHeight);uniforms.rasterSize.value.set(c.width,c.height);uniforms.screenCenter.value.set(...f.center);for(const k of ['eye','right','up','forward'])uniforms[k].value.set(...f[k]);uniforms.focal.value=f.focal;uniforms.dpr.value=Math.min(c.width/c.viewportWidth,c.height/c.viewportHeight);uniforms.fastMotion.value=c.moving||c.fastPaint?1:0;uniforms.background.value.set(...c.style.backgroundRGBA.slice(0,3).map(linear));if(!vector||ids)charge();mesh.visible=true;
  }
- function directStrokeIdentity(c,token=null){
+ function directStrokeIdentity(){
   const entry=vectorCache.get(vectorSource);
-  if(!enableDirectStrokes||!entry?.strokePlan||entry.strokeFailed||!directProgramsReady&&!(token&&token===firstPackedDirect&&token.identity===vectorSource)||!entry.paint.strokeCompatible||!renderer?.getClearColor||!renderer?.getClearAlpha||!THREE.WebGLRenderTarget)return null;
-  return selectVectorStrokePlan(strokePlans(entry),c)??null;
+  return entry?.strokePlan??null;
  }
- function renderStrokes(renderer,c,camera,token=null){
+ function renderStrokes(renderer,c,camera){
   uniforms.vectorStrokesReady.value=0;lastStrokePlan=null;
-  const plan=directStrokeIdentity(c,token);
+  const plan=directStrokeIdentity();
   if(!plan)return false;
   if(!strokeMask||strokeMask.width!==c.width||strokeMask.height!==c.height){
    strokeMask?.dispose();strokeMask=new THREE.WebGLRenderTarget(c.width,c.height,{depthBuffer:false,stencilBuffer:false,type:THREE.UnsignedByteType,minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});
@@ -404,10 +315,10 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
   }
   const priorColor=renderer.getClearColor(new THREE.Color()),priorAlpha=renderer.getClearAlpha(),priorTarget=renderer.getRenderTarget();
   try{
-   plan.prepare(c);renderer.setRenderTarget(strokeMask);renderer.setClearColor(0,0);renderer.clear(true,false,false);renderer.render(plan.scene,camera);
+   renderer.setRenderTarget(strokeMask);plan.upload?.(renderer,camera);plan.prepare(c);renderer.setClearColor(0,0);renderer.clear(true,false,false);renderer.render(plan.scene,camera);
   }finally{renderer.setClearColor(priorColor,priorAlpha);renderer.setRenderTarget(priorTarget);}
-  uniforms.vectorStrokeMask.value=strokeMask.texture;uniforms.vectorStrokesReady.value=1;mesh.material=directMaterial;lastStrokePlan=plan;if(token&&token===firstPackedDirect)token.plan=plan;strokeDraws++;return true;
+  uniforms.vectorStrokeMask.value=strokeMask.texture;uniforms.vectorStrokesReady.value=1;lastStrokePlan=plan;strokeDraws++;return true;
  }
- function reset(){dropPreflight();firstPackedDirect=null;directProgramsReady=false;pagedGpu?.dispose();pagedGpu=null;pagedCpuPages=[];residency?.remove(pagedKey);residency?.remove(pagedCpuKey);lastStrokePlan=null;strokeMask?.dispose();strokeMask=null;uniforms.vectorStrokeMask.value=null;uniforms.vectorStrokesReady.value=0;residency?.remove(strokeMaskKey);detailSource=null;detailVisible=false;for(const [d,row]of detailCache)discardDetail(d,row);uniforms.detailIds.value=uniforms.detailLookup.value=null;for(const [rows,row]of vectorCache)discardVector(rows,row);ids?.dispose();disposePaint(rasterPaint);rasterPaint={};ids=vectorTexture=vectorSource=source=null;uniforms.atlasPalette.value=uniforms.ownerMeta.value=uniforms.ownerRoles.value=uniforms.physicalMeta.value=null;physicalRowsCache=new WeakMap();uniforms.vectorTable.value=uniforms.rootTable.value=uniforms.certifiedSlots.value=null;uniforms.certificateScale.value=0;mesh.visible=false;charge();}
- return Object.freeze({mesh,present,preflightVectorStrokes,beginFirstPackedDirect,completeFirstPackedDirect,directStrokeIdentity,renderStrokes,hide:()=>{mesh.visible=false;detailVisible=false;if(detailSource){const row=detailCache.get(detailSource);if(row)markDetail(detailSource,row,false);}},reset,stats:()=>({pagedVector:pagedGpu?(()=>{const {cpuPages,cpuRoot,...rest}=pagedGpu.stats();return {...rest,cpuBytes:cpuPages.reduce((n,p)=>n+p.byteLength,0)};})():undefined,strokeBuilds,strokeReady,strokeFailures,strokeDraws,strokePreflightStarted,strokePreflightReady,strokePreflightTimeouts,strokePreflightAdopted,packedStrokeStarted,packedStrokeReady,packedStrokeFallbacks,lastStrokeBuildMs,lastStrokePreflightMs,strokeCells:lastStrokePlan?.submittedCells??0,strokeSegments:lastStrokePlan?.submittedSegments??0,strokeTolerance:lastStrokePlan?.toleranceRoot??null,strokeBufferUploads:[...vectorCache.values()].flatMap(strokePlans).reduce((n,p)=>n+p.geometryUploads,0),strokeBufferUploadBytes:[...vectorCache.values()].flatMap(strokePlans).reduce((n,p)=>n+p.geometryUploadBytes,0),strokeLevels:vectorSource?strokePlans(vectorCache.get(vectorSource)??{}).length:0,strokeUsed:uniforms.vectorStrokesReady.value>0.5,physicalMetaBuilds,ownerUploads,physicalUploads,vectorUploads,vectorHits,vectorCacheEntries:vectorCache.size,vectorCacheBytes:[...vectorCache.values()].reduce((n,r)=>n+r.bytes,0),indexUploads:uploads,paletteUploads,detailUploads,detailHits,detailCacheEntries:detailCache.size,detailCacheBytes:[...detailCache.values()].reduce((n,r)=>n+r.bytes,0),detailResolution:detailSource?.resolution??0,bordersEnabled:!!uniforms.bordersEnabled.value}),dispose(){reset();scene.remove(mesh);material.dispose();vectorMaterial.dispose();directMaterial?.dispose();geometry.dispose()}});
+ function reset(){geometry.dispose();dropPreflight();pagedGpu?.dispose();pagedGpu=null;pagedCpuPages=[];residency?.remove(pagedKey);residency?.remove(pagedCpuKey);lastStrokePlan=null;strokeMask?.dispose();strokeMask=null;uniforms.vectorStrokeMask.value=null;uniforms.vectorStrokesReady.value=0;residency?.remove(strokeMaskKey);detailSource=null;detailVisible=false;for(const [d,row]of detailCache)discardDetail(d,row);uniforms.detailIds.value=uniforms.detailLookup.value=null;for(const [rows,row]of vectorCache)discardVector(rows,row);ids?.dispose();disposePaint(rasterPaint);rasterPaint={};ids=vectorTexture=vectorSource=source=null;uniforms.atlasPalette.value=uniforms.ownerMeta.value=uniforms.ownerRoles.value=uniforms.physicalMeta.value=null;physicalRowsCache=new WeakMap();uniforms.vectorTable.value=uniforms.rootTable.value=uniforms.certifiedSlots.value=null;uniforms.certificateScale.value=0;mesh.visible=false;charge();}
+ return Object.freeze({mesh,present,preflightVectorStrokes,uploadInitialWorld,warmScene,directStrokeIdentity,renderStrokes,hide:()=>{mesh.visible=false;detailVisible=false;if(detailSource){const row=detailCache.get(detailSource);if(row)markDetail(detailSource,row,false);}},reset,stats:()=>({pagedVector:pagedGpu?(()=>{const {cpuPages,cpuRoot,...rest}=pagedGpu.stats();return {...rest,cpuBytes:cpuPages.reduce((n,p)=>n+p.byteLength,0)};})():undefined,strokeBuilds,strokeReady,strokeFailures,strokeDraws,strokePreflightStarted,strokePreflightReady,strokePreflightAdopted,lastStrokeBuildMs,lastStrokePreflightMs,strokeCells:lastStrokePlan?.submittedCells??0,strokeSegments:lastStrokePlan?.submittedSegments??0,strokeEvictedBytes:lastStrokePlan?.evictedBytes??0,strokeBufferUploads:[...vectorCache.values()].flatMap(strokePlans).reduce((n,p)=>n+p.geometryUploads,0),strokeBufferUploadBytes:[...vectorCache.values()].flatMap(strokePlans).reduce((n,p)=>n+p.geometryUploadBytes,0),strokeUsed:uniforms.vectorStrokesReady.value>0.5,physicalMetaBuilds,ownerUploads,physicalUploads,vectorUploads,vectorHits,vectorCacheEntries:vectorCache.size,vectorCacheBytes:[...vectorCache.values()].reduce((n,r)=>n+r.bytes,0),indexUploads:uploads,paletteUploads,detailUploads,detailHits,detailCacheEntries:detailCache.size,detailCacheBytes:[...detailCache.values()].reduce((n,r)=>n+r.bytes,0),detailResolution:detailSource?.resolution??0,bordersEnabled:!!uniforms.bordersEnabled.value}),dispose(){reset();scene.remove(mesh);material.dispose();vectorMaterial.dispose()}});
 }

@@ -1,3 +1,4 @@
+import {edition,channelHead} from './library-editions.mjs';
 import {execFileSync} from "node:child_process";
 import {chmodSync,closeSync,copyFileSync,existsSync,lstatSync,mkdirSync,openSync,readFileSync,readdirSync,realpathSync,renameSync,rmdirSync,statfsSync,symlinkSync,unlinkSync,writeFileSync} from "node:fs";
 import {dirname,relative,resolve,sep} from "node:path";
@@ -31,6 +32,7 @@ function atomicReportJSON(path, value) {
 }
 
 export function excludeReportStorage(shared) {
+  if(!existsSync(resolve(shared,'.git')))return;
   const common = resolve(shared, git(shared, ['rev-parse', '--git-common-dir']));
   const path = resolve(common, 'info/exclude'), text = existsSync(path) ? readFileSync(path, 'utf8') : '';
   const patterns = ['/.working/', '/.pando-store/', '/.pando-cache/', '/.pando-worktrees/', '/private-evidence/', '/reports/.owners.json', '/reports/.provenance.json', '/reports/.centralization.pending.json', '/reports/.edits/', '/reports/.variants/', '/reports/.views/'];
@@ -38,28 +40,20 @@ export function excludeReportStorage(shared) {
   if (missing.length) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text + '\n' + missing.join('\n') + '\n'); }
 }
 
-function reportMainRevision(root, allowFetch = true) {
-  const shared = librarySharedCheckout(root);
-  for (const ref of ['refs/remotes/origin/main', 'refs/heads/main']) {
-    let revision;
-    try { revision = git(shared, ['rev-parse', '--verify', ref]); } catch { continue; }
-    const index = JSON.parse(git(shared, ['show', `${revision}:archive/index.json`], { allowFetch }));
-    if (index.reportLayout === 'subjects-v1') return revision;
+export function reportContext(root){
+  const checkout=libraryCheckout(root),owner=libraryOwnerId(root),registry=reportRegistry(root);
+  if(!registry.owners[owner]){
+    registry.owners[owner]={revision:channelHead('reports')};
+    writeReportRegistry(root,registry);
   }
-  return git(shared, ['rev-parse', 'HEAD']);
-}
-
-export function reportContext(root, { allowFetch = true } = {}) {
-  const checkout = libraryCheckout(root), owner = libraryOwnerId(root), registry = reportRegistry(root);
-  if (!registry.owners[owner]) {
-    const revision = reportMainRevision(root, allowFetch);
-    const index = JSON.parse(git(checkout, ['show', `${revision}:archive/index.json`]));
-    git(librarySharedCheckout(root), ['update-ref', `refs/pando/reports/${owner}`, revision]);
-    if (index.reportLayout) registry.reportLayout = index.reportLayout;
-    registry.owners[owner] = { revision }; writeReportRegistry(root, registry);
+  const {revision,overrides={}}=registry.owners[owner];
+  const files={...edition(revision).index.files};
+  for(const [path,id] of Object.entries(overrides)){
+    const entry=edition(id).index.files[path];
+    if(entry)files[path]=entry;
+    else delete files[path];
   }
-  const revision = registry.owners[owner].revision;
-  return { checkout, owner, revision, base:libraryReportRoot(root), files: JSON.parse(git(checkout, ['show', `${revision}:archive/index.json`])).files };
+  return {checkout,owner,revision,overrides,base:libraryReportRoot(root),files};
 }
 
 export function checkedReportPath(base, path) {
@@ -80,7 +74,7 @@ function originalReport(context, logical, entry) {
   if (matchingReport(canonical, entry)) return canonical;
   const variant = checkedReportPath(base, `.variants/${entry.sha256}`);
   if (!existsSync(variant)) {
-    const bytes = decodeArchiveEntry(context.checkout, entry, context.revision,{fetch:true});
+    const bytes = decodeArchiveEntry(context.checkout, entry, context.overrides[logical]??context.revision,{fetch:true});
     mkdirSync(dirname(variant), { recursive: true }); writeFileSync(variant, bytes, { flag: 'wx' });
     shareContentFile(dirname(base), variant, entry);
   }
@@ -138,11 +132,6 @@ function hydrateOwnedReports({ root, path, access }) {
   return view;
 }
 
-export function centralizeLibraryReports({ root = defaultRoot, apply = false } = {}) {
-  const operation = () => centralizeOwnedReports(root, apply);
-  return apply ? withLibraryLock(root, operation) : operation();
-}
-
 export function assertReportProducersIdle(shared = null) {
   if (process.platform !== 'win32') return;
   const output = execFileSync('powershell.exe', ['-NoProfile', '-Command', "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(python|node|pandolab).*\\.exe$' } | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
@@ -157,199 +146,7 @@ export function assertReportProducersIdle(shared = null) {
   if (writers.length) throw Error(`Report producers are running; retry after completion: ${writers.map(item => `${item.ProcessId}: ${item.CommandLine}`).join('; ')}`);
 }
 
-function centralizeOwnedReports(root, apply) {
-  const shared = librarySharedCheckout(root), base = resolve(shared, 'reports');
-  const common = resolve(shared, git(shared, ['rev-parse', '--git-common-dir']));
-  if (!apply && existsSync(resolve(common, 'pando-library.lock'))) throw Error('Library storage is already running.');
-  const roots = git(root, ['worktree', 'list', '--porcelain']).split('\n').filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
-  const owners = [];
-  for (const app of roots) {
-    if (!existsSync(resolve(app, '.library-data/repository'))) continue;
-    if (resolve(app) !== resolve(root) && existsSync(resolve(app, '.library-data/prepare.lock'))) throw Error(`Library operation is running: ${app}`);
-    const checkout = libraryCheckout(app), id = libraryOwnerId(app);
-    const legacy = resolve(checkout, '.working/report-owner.json');
-    const registration = existsSync(legacy) ? JSON.parse(readFileSync(legacy, 'utf8')) : null;
-    const revision = registration?.revision || reportRegistry(app).owners[id]?.revision || git(checkout, ['rev-parse', 'HEAD']);
-    owners.push({ id, app, checkout, revision, activePath: registration ? resolve(checkout, '.working', registration.path) : null, files: JSON.parse(git(checkout, ['show', `${revision}:archive/index.json`])).files });
-  }
-  const main = owners.find(owner => owner.checkout === shared) || { id: 'main', checkout: shared, revision: git(shared, ['rev-parse', 'HEAD']) };
-  main.files ||= JSON.parse(git(shared, ['show', `${main.revision}:archive/index.json`])).files;
-  const baseline = Object.fromEntries(Object.entries(main.files).filter(([key]) => key.startsWith('reports/')));
-  const baselineOwners = new Map(Object.keys(baseline).map(key => [key, main]));
-  for (const owner of owners) for (const [key, entry] of Object.entries(owner.files)) {
-    if (key.startsWith('reports/') && !baseline[key]) { baseline[key] = entry; baselineOwners.set(key, owner); }
-  }
-  const sources = [], markers = [], directories = [], oldIndexes = new Map();
-  for (const owner of owners) {
-    const working = resolve(owner.checkout, '.working');
-    if (!existsSync(working)) continue;
-    for (const file of plainReportFiles(working)) {
-      if (file.logical === 'report-owner.json' || file.logical.endsWith('/.reports-complete')) { markers.push(file); continue; }
-      const slash = file.logical.indexOf('/'), revision = file.logical.slice(0, slash), rel = file.logical.slice(slash + 1);
-      const bytes = readFileSync(file.path), sha256 = reportDigest(bytes);
-      const record = { ...file, owner: owner.id, sourceRevision: revision, sha256, active: Boolean(owner.activePath && file.path.startsWith(owner.activePath + sep)) };
-      if (rel.startsWith('private-evidence/')) record.destination = resolve(shared, 'private-evidence', owner.id, revision, rel.slice(17));
-      else if (rel.startsWith('reports/')) {
-        const logical = rel, canonical = baseline[logical];
-        if (canonical?.sha256 === sha256) record.destination = checkedReportPath(base, logical.slice(8));
-        else {
-          if (!oldIndexes.has(revision)) {
-            try { oldIndexes.set(revision, JSON.parse(git(owner.checkout, ['show', `${revision}:archive/index.json`])).files); }
-            catch { oldIndexes.set(revision, {}); }
-          }
-          const archived = owner.files[logical]?.sha256 === sha256 || oldIndexes.get(revision)[logical]?.sha256 === sha256;
-          record.destination = checkedReportPath(base, archived || !record.active ? `.variants/${sha256}` : `.edits/${owner.id}/${logical.slice(8)}`);
-          record.classification = archived ? 'archived-variant' : record.active ? 'unfinished-original' : 'inactive-unfinished-original';
-        }
-      } else throw Error(`Unrecognized working original must be reviewed: ${file.path}`);
-      record.classification ||= rel.startsWith('private-evidence/') ? 'private-original' : 'shared-original';
-      sources.push(record);
-    }
-    directories.push(working);
-  }
-  sources.sort((a, b) => Number(b.active) - Number(a.active) || a.path.localeCompare(b.path));
-  const destinationHashes = new Map();
-  for (const record of sources) {
-    const previous = destinationHashes.get(record.destination);
-    if ((previous && previous !== record.sha256) || (existsSync(record.destination) && !matchingReport(record.destination, record) && record.destination.includes(`${sep}.edits${sep}`))) {
-      record.destination = checkedReportPath(base, `.variants/${record.sha256}`);
-      record.classification = 'conflicting-original';
-    }
-    destinationHashes.set(record.destination, record.sha256);
-  }
-  const duplicates = new Set(), result = { schemaVersion: 1, apply, shared, sourceFiles: sources.length, sourceBytes: 0, duplicateBytes: 0, deletedBytes: 0, movedBytes: 0, preservedFiles: 0, owners: owners.map(({ id, revision }) => ({ id, revision })) };
-  for (const record of sources) {
-    result.sourceBytes += record.bytes;
-    if (duplicates.has(record.sha256)) result.duplicateBytes += record.bytes;
-    duplicates.add(record.sha256);
-  }
-  if (!apply) return result;
-  if (!sources.length && !markers.length && existsSync(resolve(base, '.owners.json')) && !existsSync(resolve(base, '.centralization.pending.json'))) return result;
-  assertReportProducersIdle(shared);
-  const disk = statfsSync(shared); result.freeBytesBefore = disk.bavail * disk.bsize;
-  if (result.freeBytesBefore < 7 * 1024 ** 3) throw Error('Report migration requires 2 GiB peak space plus 5 GiB headroom.');
-  const dirty = git(shared, ['status', '--porcelain', '-z']).split('\0').filter(Boolean)
-    .filter(row => !/^\?\? reports\/\.(?:edits|variants|views)(?:\/|$)/.test(row)).join('\0');
-  const pending = resolve(base, '.centralization.pending.json');
-  if (dirty && !existsSync(pending)) throw Error('Preserve existing library checkout changes before centralization.');
-  if (dirty) {
-    const allowed = new Set(['archive/index.json', 'reports/.centralization.pending.json', ...Object.keys(baseline), ...Object.values(baseline).map(entry => entry.stored)]);
-    for (const row of dirty.split('\0').filter(Boolean)) {
-      if (/^[RC]|^.[RC]/.test(row) || !allowed.has(row.slice(3))) throw Error(`Unrelated checkout changes must be preserved before resuming: ${row}`);
-    }
-  }
-  // No nested links may enter any destination, including private evidence.
-  for (const record of sources) checkedReportPath(shared, relative(shared, record.destination));
-  const unchanged = file => {
-    checkedReportPath(shared, relative(shared, file.path));
-    const now = lstatSync(file.path);
-    if (!now.isFile() || now.isSymbolicLink() || now.size !== file.bytes || now.mtimeMs !== file.mtime || now.ctimeMs !== file.ctime) throw Error(`Source changed during review: ${file.path}`);
-  };
-  sources.forEach(unchanged); markers.forEach(unchanged);
-  mkdirSync(base, { recursive: true });
-  const provenancePath = resolve(base, '.provenance.json');
-  const previous = existsSync(provenancePath) ? JSON.parse(readFileSync(provenancePath, 'utf8')) : { schemaVersion: 1, sources: [] };
-  const journal = existsSync(pending) ? JSON.parse(readFileSync(pending, 'utf8')) : { sources: [] };
-  const provenance = new Map([...previous.sources, ...journal.sources, ...sources].map(item => [item.path, item]));
-  atomicReportJSON(pending, { sources: [...provenance.values()] });
-  excludeReportStorage(shared);
-  const byDestination = new Map(); for (const record of sources) if (!byDestination.has(record.destination)) byDestination.set(record.destination, record);
-  const retained = new Set();
-  const moveOrVerify = record => {
-    unchanged(record);
-    if (reportDigest(readFileSync(record.path)) !== record.sha256) throw Error(`Source bytes changed: ${record.path}`);
-    mkdirSync(dirname(record.destination), { recursive: true });
-    if (!existsSync(record.destination)) { renameSync(record.path, record.destination); result.movedBytes += record.bytes; }
-    else {
-      if (!matchingReport(record.destination, record)) throw Error(`Destination contains different work: ${record.destination}`);
-      if (!readFileSync(record.destination).equals(readFileSync(record.path))) throw Error('Retained original byte comparison failed');
-      unlinkSync(record.path); result.deletedBytes += record.bytes;
-    }
-    if (!matchingReport(record.destination, record)) throw Error(`Relocated original verification failed: ${record.destination}`);
-    retained.add(record.path);
-  };
-  // Replace tracked archive excerpts with full originals. Preserve any raw
-  // baseline already installed by an interrupted migration.
-  for (const [logical, entry] of Object.entries(baseline)) {
-    const destination = checkedReportPath(base, logical.slice(8));
-    if (matchingReport(destination, entry)) continue;
-    if (existsSync(destination)) {
-      const raw = readFileSync(destination), hash = reportDigest(raw);
-      const baselineOwner = baselineOwners.get(logical);
-      let historical;
-      try { historical = execFileSync('git', [...gitOptions, 'show', `${baselineOwner.revision}:${logical}`], { cwd: shared, maxBuffer: Math.max(raw.length * 2, 16 * 1024 * 1024), stdio: ['pipe', 'pipe', 'pipe'] }); } catch { historical = null; }
-      if (!historical?.equals(raw)) {
-        const keep = checkedReportPath(base, `.variants/${hash}`); mkdirSync(dirname(keep), { recursive: true });
-        if (!existsSync(keep)) renameSync(destination, keep); else if (readFileSync(keep).equals(raw)) unlinkSync(destination); else throw Error('Existing variant differs');
-      } else unlinkSync(destination);
-    }
-    const candidate = byDestination.get(destination);
-    if (candidate && !retained.has(candidate.path)) moveOrVerify(candidate);
-    else { mkdirSync(dirname(destination), { recursive: true }); writeFileSync(destination, decodeArchiveEntry(shared, entry, baselineOwners.get(logical).revision), { flag: 'wx' }); }
-  }
-  for (const record of sources) if (!retained.has(record.path)) moveOrVerify(record);
-  assertReportProducersIdle(shared);
-  // Store raw originals directly; keep compressed originals in historical Git
-  // commits, and remove only formerly report-owned, now-unreferenced tree blobs.
-  const indexPath = resolve(shared, 'archive/index.json'), index = JSON.parse(readFileSync(indexPath, 'utf8'));
-  const oldStored = new Set();
-  for (const [logical, entry] of Object.entries(baseline)) {
-    if (!matchingReport(checkedReportPath(base, logical.slice(8)), entry)) throw Error(`Missing canonical original: ${logical}`);
-    oldStored.add(entry.stored); index.files[logical] = { ...entry, stored: logical, encoding: 'identity' };
-  }
-  const referenced = new Set(Object.values(index.files).map(entry => entry.stored));
-  const retired = [...oldStored].filter(path => path.startsWith('archive/blobs/') && !referenced.has(path));
-  const tracked = new Set(git(shared, ['ls-tree', '-r', '--name-only', '-z', 'HEAD']).split('\0').filter(Boolean));
-  if (retired.length) {
-    execFileSync('git', [...gitOptions, 'update-index', '--force-remove', '-z', '--stdin'], { cwd: shared, input: retired.join('\0') + '\0' });
-    for (const path of retired) if (existsSync(safeChild(shared, path))) unlinkSync(safeChild(shared, path));
-  }
-  writeFileSync(indexPath, JSON.stringify(index) + '\n');
-  execFileSync('git', [...gitOptions, 'add', '--sparse', '--pathspec-from-file=-', '--pathspec-file-nul'], { cwd: shared, input: ['archive/index.json', ...Object.keys(baseline)].join('\0') + '\0' });
-  if (git(shared, ['diff', '--cached', '--name-only'])) execFileSync('git', [...gitOptions, '-c', 'user.name=Pando library publisher', '-c', 'user.email=library-publisher@users.noreply.github.com', 'commit', '--only', '--pathspec-from-file=-', '--pathspec-file-nul', '-m', 'Centralize full report originals and preserve branch evidence'], {
-    cwd: shared, input: ['archive/index.json', ...Object.keys(baseline), ...retired.filter(path => tracked.has(path))].join('\0') + '\0', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
-  });
-  const registry = { schemaVersion: 1, owners: Object.fromEntries(owners.map(owner => [owner.id, { revision: owner.checkout === shared ? git(shared, ['rev-parse', 'HEAD']) : owner.revision }])) };
-  writeReportRegistry(root, registry);
-  atomicReportJSON(provenancePath, { schemaVersion: 1, sources: [...provenance.values()] });
-  setMetadataCheckout(shared);
-  const remaining = git(shared, ['status', '--porcelain', '-z']).split('\0').filter(Boolean);
-  if (remaining.some(row => row.slice(3) === 'archive/index.json' || row.slice(3).startsWith('reports/') || retired.includes(row.slice(3)))) throw Error('Task-owned data changes remain after report publication; preserve the recovery journal.');
-  for (const owner of owners) {
-    const mount = resolve(owner.app, 'reports');
-    if (existsSync(mount)) {
-      if (!lstatSync(mount).isSymbolicLink()) throw Error(`Existing report directory must be preserved: ${mount}`);
-      const target = realpathSync(mount);
-      if (target !== realpathSync(base)) {
-        if (!target.startsWith(resolve(owner.checkout, '.working') + sep)) throw Error(`Unknown report mount must be preserved: ${mount}`);
-        unlinkSync(mount);
-      }
-    }
-    if (!existsSync(mount)) symlinkSync(base, mount, process.platform === 'win32' ? 'junction' : 'dir');
-  }
-  for (const file of markers) { unchanged(file); unlinkSync(file.path); }
-  const removeEmpty = directory => {
-    if (!existsSync(directory)) return;
-    for (const name of readdirSync(directory)) {
-      const child = resolve(directory, name), stamp = lstatSync(child);
-      if (stamp.isSymbolicLink()) throw Error(`Linked directory appeared during cleanup: ${child}`);
-      if (stamp.isDirectory()) removeEmpty(child);
-    }
-    if (!readdirSync(directory).length) rmdirSync(directory);
-  };
-  for (const directory of directories) removeEmpty(directory);
-  // All historical sources, including already moved journal entries, must still
-  // have an exact retained copy before removing the recovery journal.
-  for (const record of provenance.values()) if (!matchingReport(record.destination, record)) throw Error(`Provenance original missing: ${record.destination}`);
-  unlinkSync(pending);
-  result.preservedFiles = provenance.size;
-  const after = statfsSync(shared); result.freeBytesAfter = after.bavail * after.bsize; result.freeBytesDelta = result.freeBytesAfter - result.freeBytesBefore;
-  return result;
-}
-
 export function assertReportSubject(root, path) {
-  const layout = reportRegistry(root).reportLayout || JSON.parse(git(librarySharedCheckout(root), ['show', `${reportMainRevision(root)}:archive/index.json`])).reportLayout;
-  if (layout !== 'subjects-v1') return;
   const subject = path.slice(8).split('/')[0];
   if (!Object.hasOwn(REPORT_SUBJECTS, subject)) throw Error(`Use a canonical report subject; obsolete path: ${path}`);
 }

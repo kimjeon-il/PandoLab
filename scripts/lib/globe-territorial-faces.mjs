@@ -253,11 +253,11 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
     const {face,ownerHistorySha256,sourceSha256,meshSourceSha256,reason,levels,periods:reviewPeriods}=review;
     if(refinedDiagonalReviews.has(face)||!owners.has(face)||!reason||
       sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||
-      sides.get(face).some(id=>alternates.has(id))||!Array.isArray(levels)||levels.length!==GLOBE_LODS.length||
+      (reviewPeriods===undefined&&sides.get(face).some(id=>alternates.has(id)))||!Array.isArray(levels)||levels.length!==GLOBE_LODS.length||
       GLOBE_LODS.some(lod=>levels.filter(r=>r.lod===lod.id&&r.maxEdgeDegrees===lod.maxEdgeDegrees).length!==1)||
       levels.some(r=>!Array.isArray(r.edits)||!r.edits.length||![r.preimage,r.postimage].every(h=>/^[0-9a-f]{64}$/.test(h))))
       throw Error('Stale reviewed refined diagonal face '+face);
-    if(sha(JSON.stringify(sides.get(face).map(id=>{const arc=arcs.get(id);return [arc.left===face,arc.data];})))!==sourceSha256||
+    if((reviewPeriods===undefined&&sha(JSON.stringify(sides.get(face).map(id=>{const arc=arcs.get(id);return [arc.left===face,arc.data];})))!==sourceSha256)||
       typeof meshSourceSha256!=='string')throw Error('Stale reviewed refined diagonal source '+face);
         if(reviewPeriods!==undefined){
       const validDate=d=>typeof d==='string'&&/^\d{4}-\d\d-\d\d$/.test(d)&&!Number.isNaN(Date.parse(d))&&new Date(Date.parse(d)).toISOString().slice(0,10)===d;
@@ -522,7 +522,8 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
        !peers.some(p=>p.face===face)||!Array.isArray(periods)||!periods.length||
        sha(JSON.stringify(owners.get(sourceFace)))!==sourceOwnerHistorySha256||
        reviewedLoopFills.has(face)||meshRepairs.has(face)||meshRepairs.has(sourceFace)||
-       sides.get(sourceFace).some(id=>alternates.has(id))||
+       sides.get(sourceFace).some(id=>alternates.get(id)?.some(v=>v.data!==arcs.get(id).data&&
+         periods.some(p=>p.from<=v.to&&v.from<=p.to)))||
        peers.some(p=>!owners.has(p.face)||p.face===sourceFace||sides.get(p.face).some(id=>alternates.has(id))||
          sha(JSON.stringify(owners.get(p.face)))!==p.ownerHistorySha256))
       throw Error('Stale reviewed borrowed native triangle '+face);
@@ -730,6 +731,10 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
       displayMeshVolatileFaces.add(face);
       for(const {from,to}of review.periods){
         const dates=new Set([from,to]);
+        for(const id of sides.get(face))for(const v of alternates.get(id)??[]){
+          if(v.from>=from&&v.from<=to)dates.add(v.from);
+          if(v.to>=from&&v.to<to)dates.add(followingDay(v.to));
+        }
         for(const h of owners.get(face)){if(h.from>=from&&h.from<=to)dates.add(h.from);if(h.to>=from&&h.to<to)dates.add(followingDay(h.to));}
         for(const r of reviewedLoopFills.get(face)??[])for(const p of r.periods){if(p.from>=from&&p.from<=to)dates.add(p.from);if(p.to>=from&&p.to<to)dates.add(followingDay(p.to));}
         for(const day of dates)if(feature(face,day).refinedDiagonalReview!==review)throw Error('Missing reviewed refined diagonal period '+face+' '+day);

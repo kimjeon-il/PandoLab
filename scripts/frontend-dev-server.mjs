@@ -47,15 +47,22 @@ export async function startDevelopmentServer({repository=root,product='viewer',p
  const prepare=async()=>{const projectPath=resolve(repository,mapProjectManifestSourcePath(projectId));const next=readFileSync(resolve(repository,'config/library-data.json'),'utf8')+'\n'+(existsSync(projectPath)?readFileSync(projectPath,'utf8'):'');if(next!==preparedPin){prepared=await prepareLibraryWhenAvailable(()=>prepareLibrary({root:repository,projectId,maintenance:false}));preparedPin=next;}};
  await prepare();progress('library ready');current=await build();
  const reloadSource=Buffer.from(`let revision;async function check(){try{const state=await fetch('/__shell/health',{cache:'no-store'}).then(r=>r.json());if(revision!==undefined&&revision!==state.revision){location.reload();return;}revision=state.revision;}catch{}setTimeout(check,1000);}check();`);
- let basePaths;
- const decorate=()=>{basePaths=Array.from(current.assets.keys());const html=current.assets.get('index.html').bytes;current.assets.set('index.html',{bytes:Buffer.concat([html,Buffer.from('<script type="module" src="/__frontend/reload.js"></script>')])});current.assets.set('__frontend/reload.js',{bytes:reloadSource});};
+ let basePaths,activeStartups;
+ const decorate=()=>{
+   // A pending or failed refresh must not replace the served history inputs.
+   activeStartups=new Map(developmentMapCache.startups);
+   basePaths=Array.from(current.assets.keys());
+   const html=current.assets.get('index.html').bytes;
+   current.assets.set('index.html',{bytes:Buffer.concat([html,Buffer.from('<script type="module" src="/__frontend/reload.js"></script>')])});
+   current.assets.set('__frontend/reload.js',{bytes:reloadSource});
+ };
  decorate();
  const updateLease=async()=>{await mkdir(dirname(lease),{recursive:true});await writeFile(lease,JSON.stringify({pid:process.pid,root:repository,product,materialized:[libraryMaterializedRoot(repository)]}));};
  async function refresh(){dirty=true;if(pending)return pending;pending=(async()=>{do{dirty=false;try{await prepare();const next=await build();current=next;complete.clear();inFlight.clear();decorate();if(observe)await updateLease();error=null;revision++;}catch(failure){error=failure.message;console.error('Development assets rejected:',error);}}while(dirty);})().finally(()=>{pending=null;});return pending;}
  const inFlight=new Map(), complete=new Map();
  let historyWorker,closed=false,queue=Promise.resolve();
  async function history(project,month,identity,response){
-   const startup=developmentMapCache.startups.get(project);
+   const startup=activeStartups.get(project);
    if(!startup||startup.identity!==identity||!startup.intervals.includes(month))throw Error('Unknown development map interval');
    const key=identity+'/'+month;
    if(complete.has(key))return complete.get(key);
@@ -78,7 +85,8 @@ export async function startDevelopmentServer({repository=root,product='viewer',p
    const request=queue.then(async()=>{
      if(closed||owner!==current||!job.clients.size)throw Error('Stale development request');
      const worker=new Worker(new URL('./lib/development-history-worker.mjs',import.meta.url),{
-       execArgv:[],workerData:{root:repository,projectId,basePaths,historyRequest:{project,month,startups:Object.fromEntries(developmentMapCache.startups)}}});
+       execArgv:[],workerData:{root:repository,projectId,basePaths,dataCommit:owner.evidence.dataCommit,
+         historyRequest:{project,month,startups:Object.fromEntries(activeStartups)}}});
      job.worker=historyWorker=worker;
      try{
        const result=await Promise.race([once(worker,'message'),once(worker,'exit').then(()=>{throw Error('History generation superseded');})]);

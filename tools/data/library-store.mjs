@@ -1,3 +1,5 @@
+import {storeReports} from './library-report-publication.mjs';
+import {edition as remoteEdition,requireAncestor,channelHead,storeEdition,publishEdition} from './library-editions.mjs';
 import {planSourceGeometryArchive,archiveStoredResources,packLibraryGzip} from './library-archive.mjs';
 import {assertVerifiedScopedWorldRetirement,buildScopedWorldRetirement} from '../build/build-scoped-world-retirement.mjs';
 import {INDEPENDENT_WORLD_RETIREMENT_IDS} from '../../src/data/world-bundle-manifest.js';
@@ -20,7 +22,7 @@ import {reportRegistry,writeReportRegistry,checkedReportPath,assertReportSubject
 import {compactOwnedCheckout,libraryWriteLeases,scopesOverlap,prepareOwnedLibraryData,ownedMaterializedView} from "./library-runtime.mjs";
 import {libraryStoragePath, preserveClassifiedStorage} from './library-storage-paths.mjs';
 import {assertModernFreeze} from './modern-boundary-freeze.mjs';
-import {identityRegistryPath} from './topology-catalog.mjs';
+import {identityRegistryPath,unmappedTerritories} from './topology-catalog.mjs';
 import {worldDirectory as builtinDirectory,worldIndexPath as builtinIndexPath,
   assertTerritoryScope,assertTerritoryWrite,prepareTerritoryWrite,territoryInput} from './territory-catalog.mjs';
 
@@ -268,8 +270,8 @@ export async function storeBuiltinHistoricalComponentReuse({root=defaultRoot,don
  validateExpectedLibraryRevision(donorRevision);
  if(!donorRevision)throw Error('Pinned component donor revision is required');
  const baseline=libraryConfig(root).revision,shared=librarySharedCheckout(root);
- git(shared,['merge-base','--is-ancestor',donorRevision,'HEAD']);
- const donor=JSON.parse(git(shared,['show',donorRevision+':archive/index.json']));
+ remoteEdition(donorRevision);
+ const donor=remoteEdition(donorRevision).index;
  const readDonor=p=>{
   if(!donor.files[p])throw Error('Missing donor archive input: '+p);
   return decodeArchiveEntry(shared,donor.files[p],donorRevision);
@@ -292,8 +294,8 @@ export async function storeBuiltinHistoricalModernReuse({root=defaultRoot,candid
  validateExpectedLibraryRevision(donorRevision);
  const shared=librarySharedCheckout(root);
  if(!donorRevision||baseline!==libraryConfig(root).revision)throw Error('Historical reuse requires the current Viewer pin and a pinned donor');
- git(shared,['merge-base','--is-ancestor',donorRevision,'HEAD']);
- const donor=JSON.parse(git(shared,['show',donorRevision+':archive/index.json']));
+ remoteEdition(donorRevision);
+ const donor=remoteEdition(donorRevision).index;
  const readDonor=path=>{
   if(!donor.files[path])throw Error('Missing historical reuse donor input: '+path);
   return decodeArchiveEntry(shared,donor.files[path],donorRevision);
@@ -328,9 +330,9 @@ export async function storeBuiltinHistoricalViewerIntegration({root=defaultRoot,
  const historyRevision=libraryConfig(root).revision,shared=librarySharedCheckout(root);
  for(const revision of [publicationBaseline,commonRevision,historyRevision])validateExpectedLibraryRevision(revision);
  if(!publicationBaseline||!commonRevision)throw Error('Historical publication requires explicit public and common data pins');
- for(const revision of [publicationBaseline,historyRevision])git(shared,['merge-base','--is-ancestor',commonRevision,revision]);
+ for(const revision of [publicationBaseline,historyRevision])requireAncestor(commonRevision,revision);
  const sourceRevision=git(root,['rev-parse','HEAD']);
- const archive=revision=>JSON.parse(git(shared,['show',revision+':archive/index.json'])).files;
+ const archive=revision=>remoteEdition(revision).index.files;
  const common=archive(commonRevision),history=archive(historyRevision),published=archive(publicationBaseline);
  const same=(a,b)=>a?.sha256===b?.sha256&&a?.bytes===b?.bytes;
  const indexPath='assets/data/territories/index.json';
@@ -401,7 +403,7 @@ export async function storeArchivedTerritorialRestoration({root=defaultRoot,publ
   validateExpectedLibraryRevision(donorRevision);
   if(!publicationBaseline||!donorRevision)throw Error('Archived territorial restoration requires two explicit pins');
   const shared=librarySharedCheckout(root);
-  const donor=JSON.parse(git(shared,['show',donorRevision+':archive/index.json'])).files;
+  const donor=remoteEdition(donorRevision).index.files;
   const appRevision=libraryConfig(root).revision,sourceRevision=git(root,['rev-parse','HEAD']);
   let plan;
   const stored=storeLocalViewerEdition({root,appRevision,sourceRevision,baselineRevision:publicationBaseline,
@@ -455,7 +457,7 @@ export async function storeReviewedSplineAlignment({root=defaultRoot,baselineRev
     throw Error('Spline alignment requires an explicit baseline and reviewed evidence');
   const appRevision=libraryConfig(root).revision;
   if(!prepareRemoteWorkBranch&&baselineRevision!==appRevision)
-    git(librarySharedCheckout(root),['merge-base','--is-ancestor',appRevision,baselineRevision]);
+    requireAncestor(appRevision,baselineRevision);
   let plan;
   const stored=storeLocalViewerEdition({root,baselineRevision,appRevision,sourceRevision:git(root,['rev-parse','HEAD']),
     kind:'reviewed boundary spline',prepareRemoteWorkBranch,prepare:(readBaseline,readBaselineFiles)=>{
@@ -476,7 +478,7 @@ export async function storeLocalTerritorialRetirement({root=defaultRoot,retireme
   if(split!==Buffer.isBuffer(replacementSource))throw Error('Original outlying-island features required for an aggregate split');
   const {buildBuiltinWorldRetirementPublication,buildMinorOutlyingIslandPublication}=await import('../build/build-builtin-world.mjs');
   const baselineRevision=libraryConfig(root).revision, sourceRevision=git(root,['rev-parse','HEAD']);
-  const shared=librarySharedCheckout(root), archive=JSON.parse(git(shared,['show',baselineRevision+':archive/index.json']));
+  const shared=librarySharedCheckout(root), archive=remoteEdition(baselineRevision).index;
   const read=path=>{
     const entry=archive.files[path];
     if(!entry)throw Error('Missing retirement baseline: '+path);
@@ -599,20 +601,28 @@ export function prepareTerritoryCatalog({root=defaultRoot,base}){
     prepare:read=>new Map([[builtinIndexPath,read(builtinIndexPath)]])});
 }
 
-export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map(),batches=[],scope=null}){
+export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map(),prior,receipts,batches=[],scope=null,indexOnly=false}){
   validateExpectedLibraryRevision(base);
   const {readGlobeOutlines}=await import('../../scripts/lib/globe-analytic-outlines.mjs');
   const {topologyCatalog}=await import('./topology-catalog.mjs');
+  const {storeFacePresentation}=await import('../../scripts/lib/globe-analytic-inspection.mjs');
   return storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
     sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
     removalReceipts,prepare:(read,readMany)=>{
       const input=path=>changed.get(path)??edition.get(path)??read(path);
       const data=readGlobeOutlines(input);
       const bytes=read(builtinIndexPath),index=JSON.parse(bytes);
+      if(indexOnly){
+        storeFacePresentation({data,index,files:edition,prior,receipts,changed,removalReceipts,
+          d3Source:readFileSync(resolve(root,'assets/js-vendor/d3.min.js'))});
+        return changed;
+      }
       const specs=index.entities.filter(e=>!scope||scope.has(e.entityId)).flatMap(builtinCountryFileSpecs);
       const batch=readMany([...new Set(specs.map(s=>builtinDirectory+s.file))]);
       batch.set(builtinIndexPath,bytes);
       const result=topologyCatalog(data,file=>batch.get(builtinDirectory+file)??read(builtinDirectory+file),batches,read,scope);
+      storeFacePresentation({data,index:JSON.parse(result.files.get('index.json')),files:edition,prior,receipts,changed,
+        removalReceipts,d3Source:readFileSync(resolve(root,'assets/js-vendor/d3.min.js'))});
       if(result.registry)changed.set(identityRegistryPath,result.registry);
       for(const [file,bytes] of result.files)changed.set(builtinDirectory+file,bytes);
       for(const spec of result.removed){
@@ -627,8 +637,8 @@ export function facePublicationPaths(base,source,root=defaultRoot){
   const shared=librarySharedCheckout(root);
   validateExpectedLibraryRevision(base);
   validateExpectedLibraryRevision(source);
-  if(git(shared,['rev-parse',source+'^'])!==base)throw Error('Face publication baseline changed');
-  const table=rev=>JSON.parse(git(shared,['show',rev+':archive/index.json'])).files;
+  if(remoteEdition(source).parent!==base)throw Error('Face publication baseline changed');
+  const table=rev=>remoteEdition(rev).index.files;
   const a=table(base),b=table(source);
   const paths=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]?.sha256!==b[p]?.sha256);
   if(paths.includes(identityRegistryPath)){
@@ -645,20 +655,24 @@ export function facePublicationPaths(base,source,root=defaultRoot){
 // Reviewed historical imports may introduce an entirely new territorial identity
 // or fill a previously unrepresented finite period. Keep their runtime edition
 // tied to the remote work branch and use the same atomic archive preparation.
-export async function prepareReviewedHistoricalSnapshotEdition({root=defaultRoot,baselineRevision,build}){
+export async function prepareReviewedHistoricalSnapshotEdition({root=defaultRoot,baselineRevision,build,unmapped}){
   validateExpectedLibraryRevision(baselineRevision);
-  if(!baselineRevision||typeof build!=='function')throw Error('A pinned historical snapshot builder is required');
+  if(!baselineRevision||(unmapped===undefined?typeof build!=='function':build!==undefined))
+    throw Error('Expected one pinned historical snapshot source');
   const sourceRevision=git(root,['rev-parse','HEAD']);
   return storeLocalViewerEdition({root,baselineRevision,appRevision:libraryConfig(root).revision,sourceRevision,
     kind:'reviewed historical snapshots',prepareRemoteWorkBranch:true,
     prepare:read=>{
-      const files=build(file=>read(builtinDirectory+file));
+      const readCountry=file=>read(builtinDirectory+file);
+      const {files,registry}=unmapped===undefined?{files:build(readCountry)}:unmappedTerritories(readCountry,unmapped,read);
       if(!(files instanceof Map)||!files.has('index.json'))throw Error('Missing reviewed historical catalog');
-      return new Map([...files].map(([file,bytes])=>{
+      const result=new Map([...files].map(([file,bytes])=>{
         if(!/^[a-zA-Z0-9._/-]+$/.test(file)||file.split('/').some(part=>!part||part==='.'||part==='..'))
           throw Error('Invalid historical catalog resource path: '+file);
         return [builtinDirectory+file,bytes];
       }));
+      if(registry)result.set(identityRegistryPath,registry);
+      return result;
     }});
 }
 
@@ -670,14 +684,8 @@ export async function storeReviewedWorkChanges(payload,{root=defaultRoot}={}){
   const reviewRecords=payload.reviewRecords??[payload.reviewRecord];
   if(!Array.isArray(reviewRecords)||!reviewRecords.length||new Set(reviewRecords).size!==reviewRecords.length||reviewRecords.some(id=>!/^[a-f0-9]{64}$/.test(id)))throw Error('Missing review record');
   const attempt=async()=>{
-    const local=git(shared,['rev-parse','refs/heads/work/active']);
-    const remote=git(shared,['rev-parse','refs/remotes/origin/work/active']);
-    const base=git(shared,['merge-base',local,remote]);
-    // Only journal-owned chains can be reconciled automatically.
-    if(base!==local&&base!==remote&&git(shared,['for-each-ref','--format=%(objectname)','refs/pando/review/pending'])!==local)
-      throw Error('작업판이 분기되어 원격과 대조가 필요합니다.');
-    const latest=base===local?remote:local;
-    git(shared,['merge-base','--is-ancestor',payload.base,latest]);
+    const latest=channelHead('work/active');
+    requireAncestor(payload.base,latest);
     return storeLocalViewerEdition({root,baselineRevision:latest,appRevision:libraryConfig(root).revision,
       sourceRevision:git(root,['rev-parse','HEAD']),kind:'reviewed boundaries',advanceWorkBranch:true,reviewWork:true,reviewRecords,
       prepare:(read,readBatch)=>encodeReview(payload,read,readBatch)});
@@ -732,12 +740,12 @@ export function storeBuiltinReadIndexRepair({root=defaultRoot,baselineRevision,e
       const verifiedDescriptors=new Map();
       if(recoveryRevision){
         const shared=librarySharedCheckout(root);
-        git(shared,['merge-base','--is-ancestor',recoveryRevision,baselineRevision]);
-        const entry=JSON.parse(git(shared,['show',baselineRevision+':archive/index.json'])).files[builtinIndexPath];
+        requireAncestor(recoveryRevision,baselineRevision);
+        const entry=remoteEdition(baselineRevision).index.files[builtinIndexPath];
         previous=JSON.parse(decodeArchiveEntry(shared,entry,recoveryRevision));
         if(entry.stored!==builtinIndexPath||entry.encoding!=='identity')
           throw Error('Catalog recovery requires a directly stored catalog');
-        const current=JSON.parse(git(shared,['show',baselineRevision+':'+entry.stored]));
+        const current=JSON.parse(remoteEdition(baselineRevision).read(entry.stored));
         const metadata=({...current});
         const oldMetadata=({...previous});
         const entities=metadata.entities,oldEntities=oldMetadata.entities;
@@ -799,40 +807,9 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
     if(!reviewWork&&(git(root,['rev-parse','HEAD'])!==sourceRevision||(!candidate&&git(root,['symbolic-ref','--short','HEAD'])!=='work/active')
       ||libraryConfig(root).revision!==appRevision))
       throw Error('Application revision changed before storing the Viewer edition');
-    const shared=librarySharedCheckout(root),head=git(shared,['rev-parse','HEAD']);
-    // A remote-based preparation uses pinned archive bytes and a scratch index.
-    // Only modes that advance a local ref require clean authoring files.
-    if(git(shared,['symbolic-ref','--short','HEAD'])!=='main'
-      ||(!prepareRemoteWorkBranch&&git(shared,['status','--porcelain','--untracked-files=no',...(retainPin||reviewWork||candidate)?['--','archive','assets/data']:[]])))
-      throw Error('Preserve the library checkout edits before storing the Viewer edition');
-    const workRef='refs/heads/work/active';
-    const pendingRef='refs/pando/review/pending';
-    let local, previousPending='';
-    if(reviewWork){
-      local=git(shared,['rev-parse',workRef]);
-      previousPending=git(shared,['for-each-ref','--format=%(objectname)',pendingRef]);
-      if(!advanceWorkBranch)throw Error('Review work branch is required');
-      const remote=git(shared,['rev-parse','refs/remotes/origin/work/active']);
-      if(previousPending){
-        if(previousPending!==local||local!==baselineRevision)throw Error('PANDO_RETRY_HEAD');
-      }else{
-        if(remote!==baselineRevision)throw Error('PANDO_RETRY_HEAD');
-        git(shared,['merge-base','--is-ancestor',local,remote]);
-      }
-    }else if(prepareRemoteWorkBranch){
-      const remote=git(shared,['ls-remote','--exit-code','origin',workRef]).split(/\s+/)[0];
-      if(advanceWorkBranch||remote!==baselineRevision)
-        throw Error('The remote work branch must match the prepared edition baseline');
-      git(shared,['merge-base','--is-ancestor',appRevision,baselineRevision]);
-    }else if(retainPin||candidate){
-      git(shared,['cat-file','-e',baselineRevision+'^{commit}']);
-    }else if(advanceWorkBranch){
-      if(git(shared,['rev-parse',workRef])!==baselineRevision)
-        throw Error('Local library work branch differs from the Viewer edition baseline');
-      if(baselineRevision!==appRevision&&git(shared,['rev-parse',baselineRevision+'^'])!==appRevision)
-        throw Error('Pending Viewer edition must directly descend from the paired data pin');
-    }else git(shared,['merge-base','--is-ancestor',baselineRevision,head]);
-    const baseline=JSON.parse(git(shared,['show',baselineRevision+':archive/index.json']));
+    const shared=librarySharedCheckout(root),head=baselineRevision;
+    if((reviewWork||prepareRemoteWorkBranch)&&channelHead('work/active')!==baselineRevision)throw Error('PANDO_RETRY_HEAD');
+    const parent=remoteEdition(baselineRevision),baseline=parent.index;
     const entryFor=path=>{
       const entry=baseline.files[path];
       if(!entry)throw Error('Missing source in Viewer baseline: '+path);
@@ -857,94 +834,16 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       throw Error('A library writer overlaps the Viewer edition');
     const protectedPaths=new Set(Object.entries(baseline.files).filter(([p])=>!selected.has(p))
       .flatMap(([,spec])=>archiveStoredResources(spec).map(r=>r.stored)));
-    const scratch=resolve(shared,'.pando-store','viewer-edition-'+randomUUID()+'.index');
-    mkdirSync(dirname(scratch),{recursive:true});
-    const date=reviewWork?new Date().toISOString():git(root,['show','-s','--format=%aI',sourceRevision]);
-    const env={...process.env,GIT_INDEX_FILE:scratch,GIT_NO_LAZY_FETCH:'1',GIT_OPTIONAL_LOCKS:'0',
-      GIT_AUTHOR_DATE:date,GIT_COMMITTER_DATE:date};
-    const run=(args,input)=>execFileSync('git',[...gitOptions,...args],{cwd:shared,env,input,encoding:'utf8',maxBuffer:32*1024*1024}).trim();
-    const objects=new Map();
-    const mapObject=(path,oid)=>{
-      if(protectedPaths.has(path)&&git(shared,['rev-parse',baselineRevision+':'+path])!==oid)
-        throw Error('Viewer edition collides with a retained object: '+path);
-      if(objects.has(path)&&objects.get(path)!==oid)throw Error('Conflicting Viewer edition object: '+path);
-      objects.set(path,oid);
-    };
-    // Batch only the candidate's own temporary blobs. The scratch index and
-    // exact archive readback below still fence publication from other work.
-    const pending=[];
+    const resources=new Map();
     const put=(path,bytes)=>{
-      if(!candidate||kind!=='territorial faces')return mapObject(path,run(['hash-object','-w','--stdin'],bytes));
-      pending.push({path,bytes});
+      if(protectedPaths.has(path)&&!parent.read(path).equals(bytes))throw Error('Shared resource conflict: '+path);
+      resources.set(path,bytes);
     };
-    function flushBlobs(){
-      for(let i=0;i<pending.length;i+=256){
-        const batch=pending.slice(i,i+256),paths=[];
-        try{
-          for(const {bytes} of batch){
-            const temp=scratch+'.blob-'+paths.length;
-            writeFileSync(temp,bytes,{flag:'wx'});
-            paths.push(temp);
-          }
-          const names=paths.map(p=>p.replaceAll('\\','/'));
-          const ids=run(['hash-object','-w','--no-filters','--stdin-paths'],names.join('\n')+'\n').split(/\r?\n/);
-          if(ids.length!==batch.length||ids.some(id=>!/^[a-f0-9]{40}$/.test(id)))throw Error('Incomplete face blob batch');
-          batch.forEach(({path},n)=>mapObject(path,ids[n]));
-        }finally{
-          for(const temp of paths)unlinkSync(temp);
-        }
-      }
-    }
-    const ident=['-c','user.name=Pando library publisher','-c','user.email=library-publisher@users.noreply.github.com'];
-    try{
-      run(['read-tree',baselineRevision]);
-      for(const [logical,bytes] of files)archived.files[logical]=archiveFile(logical,bytes,directories.has(dirname(logical)),put);
-      archived.sourceRevision=sourceRevision;
-      put('archive/index.json',Buffer.from(JSON.stringify(archived)+'\n'));
-      flushBlobs();
-      const removedDirect=[...removalReceipts.keys()].filter(path=>baseline.files[path].stored===path&&!protectedPaths.has(path));
-      const removals=removedDirect.map(path=>`0 ${'0'.repeat(40)}\t${path}\0`);
-      run(['update-index','-z','--index-info'],removals.concat([...objects].map(([p,oid])=>`100644 ${oid}\t${p}\0`)).join(''));
-      // Review starts from the remote tree in a partial clone. Unchanged
-      // archive blobs may be remote-only. All replacement bytes are written
-      // above and read back below before either review ref can advance.
-      const tree=run(advanceWorkBranch&&!reviewWork?['write-tree']:['write-tree','--missing-ok']);
-      const revision=run([...ident,'commit-tree',tree,'-p',baselineRevision,'-m','Store '+kind+' Viewer edition'+(reviewWork&&reviewRecords.length?'\n\n'+reviewRecords.map(id=>'Review record: '+id).join('\n'):'')]);
-      const readback=decodeArchiveEntries(shared,new Map([...files.keys()].map(p=>[p,archived.files[p]])),revision);
-      for(const [p,bytes] of files)if(!readback.get(p).equals(bytes))throw Error('Edition readback differs: '+p);
-      for(const [p,entry] of Object.entries(baseline.files))if(!selected.has(p)&&!isDeepStrictEqual(entry,archived.files[p]))
-        throw Error('Viewer edition changed an unselected file: '+p);
-      if(candidate)return {revision,files:[...selected]};
-      if(retainPin){
-        run(['update-ref','refs/pando/editions/pin/'+revision,revision,'0'.repeat(40)]);
-        return {revision,retained:revision,files:[...selected].sort()};
-      }
-      if(prepareRemoteWorkBranch)
-        return {revision,retained:null,files:[...files.keys()].sort(),removed:[...removalReceipts.keys()].sort()};
-      if(reviewWork){
-        // Compare and advance just these refs in a single Git transaction.
-        if(git(shared,['rev-parse',workRef])!==local||git(shared,['for-each-ref','--format=%(objectname)',pendingRef])!==previousPending)
-          throw Error('PANDO_RETRY_HEAD');
-        if(!previousPending&&git(shared,['rev-parse','refs/remotes/origin/work/active'])!==baselineRevision)
-          throw Error('PANDO_RETRY_HEAD');
-        if(libraryWriteLeases(shared).some(l=>l.alive&&l.prefixes.some(p=>[...selected].some(q=>scopesOverlap(p,q)))))throw Error('A library writer overlaps the Viewer edition');
-        run(['update-ref','--stdin'],['start',...(!previousPending?['verify refs/remotes/origin/work/active '+baselineRevision]:[]),...reviewRecords.map(id=>'create refs/pando/review/records/'+id+' '+revision),'update '+workRef+' '+revision+' '+local,
-        (previousPending?'update '+pendingRef+' '+revision+' '+previousPending:'create '+pendingRef+' '+revision),'prepare','commit',''].join('\n'));
-        return {revision};
-      }
-      if(advanceWorkBranch){
-        git(shared,['update-ref',workRef,revision,baselineRevision]);
-        return {revision,retained:revision,files:[...files.keys()].sort(),removed:[...removalReceipts.keys()].sort()};
-      }
-      // Reachability keeps the edition pinned without moving the authoring tree
-      // back to the application's older data or publishing unrelated history.
-      const retained=run([...ident,'commit-tree',git(shared,['rev-parse',head+'^{tree}']),'-p',head,'-p',revision,
-        '-m','Retain local '+kind+' Viewer edition '+revision]);
-      git(shared,['update-ref','refs/heads/main',retained,head]);
-      return {revision,retained,files:[...selected].sort()};
-    }finally{
-      for(const p of [scratch+'.lock',scratch])if(existsSync(p))unlinkSync(p);
-    }
+    for(const [logical,bytes] of files)archived.files[logical]=archiveFile(logical,bytes,directories.has(dirname(logical)),put);
+    archived.sourceRevision=sourceRevision;
+    const revision=storeEdition(parent,archived,resources,reviewRecords);
+    if(reviewWork)publishEdition('work/active',baselineRevision,revision);
+    return {revision,retained:revision,files:[...files.keys()].sort(),removed:[...removalReceipts.keys()].sort()};
   };
   return reviewWork||candidate?prepareEdition():withLibraryLock(root,prepareEdition);
 }
@@ -976,27 +875,11 @@ export function storeLibraryData({ root = defaultRoot, push = false, prefixes = 
   if (verifyRemoteBytes && (!push||expectedBranch!=='work/active'||expectedAppBranch!=='work/active'||!expectedRevision
     ||removePaths.length||prefixes.some(path=>!path.startsWith('assets/data/'))))
     throw Error('Remote byte verification requires an exact runtime work/active publication scope');
-  for (const path of prefixes) if (path === 'reports' || path.startsWith('reports/')) assertReportSubject(root, path);
+  if(prefixes.some(path=>path==='reports'||path.startsWith('reports/'))){
+    if(!prefixes.every(path=>path.startsWith('reports/')))throw Error('Store reports separately from runtime data');
+    return storeReports({root,prefixes,removePaths,expectedRemote:expectedRevision,push}).revision;
+  }
   return withLibraryLock(root, () => storeOwnedLibraryData({ root, push, prefixes, removePaths, expectedRevision, expectedBranch, expectedAppBranch, readPreviousCountry,readPreviousSource,retirement,worldRetirementFiles,materialized,verifyRemoteBytes }));
-}
-
-/** Publish selected stored runtime bytes without exporting unrelated local history. */
-function verifyRemoteRuntimeResources(input){
- const script=`import {createHash} from 'node:crypto';
- const parts=[];for await(const chunk of process.stdin)parts.push(chunk);
- const input=JSON.parse(Buffer.concat(parts)),queue=input.resources.slice();let done=0;
- await Promise.all(Array.from({length:4},async()=>{while(queue.length){const spec=queue.shift();let failure;
-  for(let attempt=0;attempt<3;attempt++){try{
-   const response=await fetch('https://raw.githubusercontent.com/'+input.repository+'/'+input.revision+'/'+spec.path,{cache:'no-store',signal:AbortSignal.timeout(60000)});
-   if(!response.ok)throw Error('Remote archive HTTP '+response.status+': '+spec.path);
-   const bytes=Buffer.from(await response.arrayBuffer());
-   const oid=createHash('sha1').update(Buffer.from('blob '+bytes.length+'\\0')).update(bytes).digest('hex');
-   if(bytes.length!==spec.bytes||oid!==spec.oid)throw Error('Remote archive byte mismatch: '+spec.path);
-   failure=null;break;
-  }catch(error){failure=error;if(attempt<2)await new Promise(resolve=>setTimeout(resolve,3000));}}
-  if(failure)throw failure;done++;if(done%16===0||done===input.resources.length)console.log('Remote runtime objects verified: '+done+'/'+input.resources.length);
- }}));`;
- execFileSync(process.execPath,['--input-type=module','-e',script],{input:JSON.stringify(input),stdio:['pipe','inherit','inherit']});
 }
 
 const viewerPinPath='config/library-data.json';
@@ -1055,11 +938,8 @@ function connectPublishedViewer(root,ref,start,config,revision,assertDataHead){
  return viewerRevision;
 }
 
-export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,sourceRevision,branch='main',updateAppPin=true,connectViewer=false,verifyRemote=verifyRemoteRuntimeResources}={}){
- // Isolated review runs publish only data and never write Viewer pins or receipts.
- const trial=Boolean(/^work\/review-race-[a-z0-9-]+$/.test(branch)&&branch===process.env.PANDO_REVIEW_TEST_BRANCH
-   &&!connectViewer&&!updateAppPin&&sourceRevision&&expectedRemote);
- if(!trial)validateExpectedBranch(branch);
+export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,sourceRevision,branch='main',updateAppPin=true,connectViewer=false}={}){
+ validateExpectedBranch(branch);
  validateExpectedLibraryRevision(sourceRevision);
  validateExpectedLibraryRevision(expectedRemote);
  if(connectViewer&&(branch!=='work/active'||!sourceRevision))
@@ -1067,14 +947,11 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
  if((!connectViewer&&!expectedRemote)||!Array.isArray(prefixes)||!prefixes.length
    ||prefixes.some(path=>!/^assets\/data\/[A-Za-z0-9._/-]+$/.test(path)||path.split('/').some(part=>!part||part==='.'||part==='..')))
   throw Error('Runtime publication requires explicit data prefixes and an expected remote revision');
- const workPublication=trial||branch==='work/active';
+ const workPublication=branch==='work/active';
  const publish=()=>{
-  const shared=librarySharedCheckout(root),config=libraryConfig(root),source=sourceRevision??config.revision,head=git(shared,['rev-parse','HEAD']);
-  if(!trial&&workPublication&&(git(root,['branch','--show-current'])!==branch||!sourceRevision))
+  const shared=librarySharedCheckout(root),config=libraryConfig(root),source=sourceRevision??config.revision;
+  if(workPublication&&(git(root,['branch','--show-current'])!==branch||!sourceRevision))
    throw Error('Work branch publication requires the Viewer work branch and an explicit stored edition');
-  // Main publication uses a scratch index and a receipt with the original tree.
-  // Filter tracked edits here. Thousands of individual asset paths can exceed
-  // the Windows process command line limit before Git checks the first one.
   const selectedPaths=new Set(prefixes);
   const included=path=>{
     for(let end=path.length;end>0;end=path.lastIndexOf('/',end-1)){
@@ -1082,46 +959,17 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
     }
     return false;
   };
-  if(git(shared,['branch','--show-current'])!=='main'
-   ||(!workPublication&&(git(shared,['diff','--cached','--name-only','--'])
-    ||git(shared,['diff','--name-only','--no-renames','-z','--','archive/index.json','assets/data'])
-      .split('\0').some(path=>path==='archive/index.json'||included(path)))))
-   throw Error('Preserve library source work before runtime publication');
   const checkWriters=()=>{
    if(libraryWriteLeases(shared).some(lease=>lease.alive&&lease.prefixes.some(a=>prefixes.some(b=>scopesOverlap(a,b)))))throw Error('Runtime publication overlaps an active writer');
   };
   checkWriters();
   const ref=libraryPublicationRef(branch);
-  const remote=()=>publicationHead(shared,ref);
-  const dataStart=remote();
-  function changedHead(message,cause){
-    const error=Error(message,{cause});
-    if(workPublication){
-      const latest=remote();
-      git(shared,['fetch','--no-tags','--no-write-fetch-head','origin',latest]);
-      if(latest!==baselineRevision){
-        git(shared,['merge-base','--is-ancestor',baselineRevision,latest]);
-        error.remoteRevision=latest;
-      }
-    }
-    throw error;
-  }
-  const parents=workPublication?git(shared,['rev-list','--parents','-n','1',source]).split(/\s+/).slice(1):[];
-  const baselineRevision=expectedRemote??parents[0];
-  const directCandidate=parents.length===1&&parents[0]===baselineRevision;
-  if(connectViewer&&!directCandidate)
-   throw Error('The work branch candidate must name its publication baseline as its sole parent');
-  if(dataStart!==baselineRevision){
-    const canRetry=connectViewer||(workPublication&&!updateAppPin&&directCandidate);
-    if(canRetry)git(shared,['fetch','--no-tags','--no-write-fetch-head','origin',dataStart]);
-    if(!canRetry||git(shared,['rev-list','--parents','-n','1',dataStart])!==dataStart+' '+baselineRevision)
-    changedHead('Runtime publication remote '+branch+' advanced; preserve both revisions and retry');
-  }
+  const candidateView=remoteEdition(source),baselineRevision=expectedRemote??candidateView.parent;
+  const dataStart=channelHead(branch);
+  if(dataStart!==baselineRevision&&dataStart!==source)throw Object.assign(Error('PANDO_RETRY_HEAD'),{remoteRevision:dataStart});
+  if(connectViewer&&candidateView.parent!==baselineRevision)throw Error('Unexpected Viewer edition parent');
   const viewerStart=connectViewer?viewerPublicationState(root,ref):null;
-  if(workPublication&&(connectViewer||updateAppPin)&&config.revision!==dataStart)
-   git(shared,['merge-base','--is-ancestor',config.revision,baselineRevision]);
-  const baseline=JSON.parse(git(shared,['show',baselineRevision+':archive/index.json'],{allowFetch:true}));
-  const candidate=JSON.parse(git(shared,['show',source+':archive/index.json']));
+  const parent=remoteEdition(baselineRevision),baseline=parent.index,candidate=candidateView.index;
   if(workPublication&&included(builtinIndexPath))assertModernFreeze(shared,
     ()=>JSON.parse(decodeArchiveEntry(shared,baseline.files[builtinIndexPath],baselineRevision)),
     ()=>JSON.parse(decodeArchiveEntry(shared,candidate.files[builtinIndexPath],source)));
@@ -1139,173 +987,35 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
   const removed=Object.keys(baseline.files).filter(path=>included(path)&&!candidate.files[path]);
   if(!selected.length&&!removed.length)throw Error('Runtime publication selected no stored assets');
   const protectedPaths=new Set(Object.entries(baseline.files).filter(([path])=>!included(path)).flatMap(([,entry])=>archiveStoredResources(entry).map(spec=>spec.stored)));
-  const scratch=resolve(shared,'.pando-store','runtime-publication-'+randomUUID()+'.index');mkdirSync(dirname(scratch),{recursive:true});
-  const env={...process.env,GIT_INDEX_FILE:scratch,GIT_NO_LAZY_FETCH:'1',GIT_OPTIONAL_LOCKS:'0'};
-  const run=(args,input)=>execFileSync('git',[...gitOptions,...args],{cwd:shared,env,input,encoding:'utf8',stdio:'pipe',maxBuffer:32*1024*1024}).trim();
-  const resources=new Map(),files={...baseline.files};
-  try{
-   run(['read-tree',baselineRevision]);
-   for(const path of removed)delete files[path];
-   // Read selected immutable blobs in bounded batches. Large arc editions
-   // should not need three separate Git processes per resource on Windows.
-   const stored=new Set(),batch=new Map();
-   let batchBytes=0;
-   const verifyBatch=()=>{
-    if(batch.size)decodeArchiveEntries(shared,batch,source);
-    batch.clear();batchBytes=0;
-   };
-   for(const [path,entry]of selected){
-    if(batchBytes+entry.bytes>32*1024*1024)verifyBatch();
-    batch.set(path,entry);batchBytes+=entry.bytes;
-    files[path]=entry;
-    for(const spec of archiveStoredResources(entry))stored.add(spec.stored);
-   }
-   verifyBatch();
-   const paths=[...stored],sizes=new Map();
-   if(paths.length){
-    const headers=run(['cat-file','--batch-check'],paths.map(path=>source+':'+path+'\n').join('')).split('\n');
-    for(const [i,path]of paths.entries()){
-     const match=/^([0-9a-f]{40}) blob (\d+)$/.exec(headers[i]);
-     if(!match)throw Error('Missing publication resource: '+path);
-     const oid=match[1],size=Number(match[2]);
-     if(size>90*1024*1024)throw Error('Runtime archive object exceeds publication size bound: '+path);
-     if(protectedPaths.has(path)&&git(shared,['rev-parse',baselineRevision+':'+path])!==oid)throw Error('Stored path collision with unselected original: '+path);
-     resources.set(path,oid);sizes.set(path,size);
+  const index=structuredClone(baseline),resources=new Map();
+  for(const path of removed)delete index.files[path];
+  for(const [path,entry] of selected){
+    if(isDeepStrictEqual(entry,baseline.files[path]))continue;
+    for(const {stored} of archiveStoredResources(entry)){
+      const bytes=candidateView.read(stored);
+      if(protectedPaths.has(stored)&&!parent.read(stored).equals(bytes))throw Error('Shared resource conflict: '+stored);
+      resources.set(stored,bytes);
     }
-   }
-   const assembledArchive={...baseline,sourceRevision:candidate.sourceRevision,files};
-   if(candidate.sourceRevision===undefined)delete assembledArchive.sourceRevision;
-   if(dataStart===source&&dataStart!==baselineRevision&&isDeepStrictEqual(assembledArchive,candidate)){
-    // A review can publish the same archive entries with compact JSON. Use
-    // the immutable remote archive bytes on retry; the complete tree still
-    // has to match after the selected data resources are reconstructed.
-    const oid=run(['rev-parse',source+':archive/index.json']);
-    resources.set('archive/index.json',oid);
-    sizes.set('archive/index.json',Number(run(['cat-file','-s',oid])));
-   }else{
-    const bytes=Buffer.from(JSON.stringify(assembledArchive,null,2)+'\n');
-    resources.set('archive/index.json',run(['hash-object','-w','--stdin'],bytes));
-    sizes.set('archive/index.json',bytes.length);
-   }
-   // A removed transfer may share its underlying bytes with another edition
-   // entry. Only unlink direct or content-addressed data with no consumer.
-   const retired=new Set();
-   for(const path of removed){
-    const entry=baseline.files[path];
-    if(entry.stored!==path&&(entry.encoding==='gzip-chunks'||entry.stored!==libraryStoragePath(path,entry)))continue;
-    if(!protectedPaths.has(entry.stored)&&!stored.has(entry.stored))retired.add(entry.stored);
-   }
-   const deletions=[...retired].map(path=>`0 ${'0'.repeat(40)}\t${path}\0`);
-   run(['update-index','-z','--index-info'],deletions.concat([...resources].map(([path,oid])=>`100644 ${oid}\t${path}\0`)).join(''));
-   const tree=run(['write-tree','--missing-ok']),previousTree=git(shared,['rev-parse',baselineRevision+'^{tree}']);
-   if(workPublication&&tree!==previousTree){
-    if(parents.length!==1||parents[0]!==baselineRevision)
-     throw Error('The work branch candidate must name the expected remote revision as its sole parent');
-   }
-   let revision=baselineRevision;
-   if(dataStart!==baselineRevision){
-    if(git(shared,['rev-parse',dataStart+'^{tree}'],{allowFetch:true})!==tree)
-     changedHead('The newer remote work edition differs from this publication; reconcile the selected changes');
-    revision=dataStart;
-   }else if(tree!==previousTree){
-    revision=run([...publisherIdentity,'commit-tree',tree,'-p',baselineRevision,'-m','Publish selected runtime assets']);
-   }
-   if(viewerStart&&viewerStart.head!==viewerStart.remote){
-    const pin=JSON.parse(git(root,['show',viewerStart.remote+':'+viewerPinPath]));
-    if(![revision,dataStart].includes(pin.revision)||!isDeepStrictEqual(pin,{...config,revision:pin.revision}))
-     throw Error('The remote Viewer pin points to a different edition');
-   }
-   checkWriters();
-   if(remote()!==dataStart)changedHead('Runtime publication remote '+branch+' changed before push');
-   if(revision!==dataStart){
-    try{run(['push','origin',revision+':'+ref]);}
-    catch(error){
-     const actual=remote();
-     if(actual===dataStart)throw error;
-     if(actual!==revision)changedHead('Remote advanced during push',error);
-    }
-   }
-   const assertDataHead=()=>{
-    if(remote()!==revision)throw Error('Runtime publication remote revision verification failed');
-   };
-   if(!workPublication)assertDataHead();
-   verifyRemote({repository:config.repository,revision,resources:[...resources].map(([path,oid])=>({path,oid,bytes:sizes.get(path)}))});
-   // The verified commit remains published when another editor advances the
-   // same branch. Never move a newer Viewer pin back to this revision.
-   const publishedHead=remote();
-   if(publishedHead!==revision){
-    if(!workPublication||(!connectViewer&&updateAppPin))throw Error('Runtime publication remote advanced during byte verification');
-    git(shared,['fetch','--no-tags','--no-write-fetch-head','origin',publishedHead]);
-    git(shared,['merge-base','--is-ancestor',revision,publishedHead]);
-   }
-   // Record ancestry only: source/report editions remain independent of this
-   // scoped remote tree. Never push this local receipt or the source HEAD.
-   let receipt=null;
-   if(!workPublication){
-    let recorded=false;try{run(['merge-base','--is-ancestor',revision,head]);recorded=true;}catch(error){if(error.status!==1)throw error;}
-    receipt=recorded?head:run(['-c','user.name=Pando library publisher','-c','user.email=library-publisher@users.noreply.github.com','commit-tree',git(shared,['rev-parse',head+'^{tree}']),'-p',head,'-p',revision,'-m','Record scoped runtime publication '+revision]);
-    if(!recorded)run(['update-ref','refs/heads/main',receipt,head]);
-   }
-   let viewerRevision;
-   if(connectViewer){
-    try{
-     assertDataHead();
-     viewerRevision=connectPublishedViewer(root,ref,viewerStart,config,revision,assertDataHead);
-    }catch(error){
-     const latest=remote();
-     if(latest===revision)throw Error('Map edition '+revision+' is published. Viewer connection is incomplete; retry the same publication. '+error.message,{cause:error});
-     if(latest!==publishedHead){
-      git(shared,['fetch','--no-tags','--no-write-fetch-head','origin',latest]);
-      git(shared,['merge-base','--is-ancestor',revision,latest]);
-     }
-     const current=viewerPublicationState(root,ref);
-     const pin=JSON.parse(git(root,['show',current.remote+':'+viewerPinPath]));
-     if(!isDeepStrictEqual(pin,{...config,revision:latest}))throw Error('Map edition '+revision+' is published; newer Viewer pin not verified.',{cause:error});
-     viewerRevision=connectPublishedViewer(root,ref,current,config,latest,()=>{
-      if(remote()!==latest)throw Error('Viewer map edition advanced again');
-     });
-    }
-   }else if(updateAppPin){
-    if(workPublication&&(git(root,['branch','--show-current'])!==branch||!isDeepStrictEqual(libraryConfig(root),config)))
-     throw Error('Viewer branch or data pin changed during work branch publication');
-    writeFileSync(resolve(root,'config/library-data.json'),JSON.stringify({...config,revision},null,2)+'\n');
-   }
-   return {revision,parent:baselineRevision,sourceRevision:source,localReceipt:receipt,paths:selected.map(([path])=>path),removed,storedObjects:resources.size-1,...(connectViewer?{viewerRevision}:{})};
-  }finally{for(const path of [scratch+'.lock',scratch])if(existsSync(path))unlinkSync(path);}
- };
- // Immutable work editions use private indexes and fast-forward-only pushes.
- // Main records a receipt in the source checkout and still needs its writer lock.
- return workPublication?publish():withLibraryLock(root,publish);
-}
-
-export function recordReportOwner(root, source, paths, owner = libraryOwnerId(root)) {
-  const shared = librarySharedCheckout(root), registry = reportRegistry(root);
-  const previous = registry.owners[owner]?.revision || source;
-  let revision = source;
-  if (previous !== source) {
-    const selected = new Set(paths), included = path => selected.has(path);
-    const before = JSON.parse(git(shared, ['show', `${previous}:archive/index.json`]));
-    const after = JSON.parse(git(shared, ['show', `${source}:archive/index.json`]));
-    const files = Object.fromEntries(Object.entries(before.files).filter(([path]) => !included(path)));
-    for (const [path, entry] of Object.entries(after.files)) if (included(path)) files[path] = entry;
-    const bytes = Buffer.from(JSON.stringify({ ...before, reportLayout: after.reportLayout || before.reportLayout, files }) + '\n');
-    const oid = execFileSync('git', [...gitOptions, 'hash-object', '-w', '--stdin'], { cwd: shared, input: bytes, encoding: 'utf8' }).trim();
-    const scratch = resolve(shared, '.pando-store/report-owner.index'), env = { ...process.env, GIT_INDEX_FILE: scratch, GIT_NO_LAZY_FETCH: '1' };
-    mkdirSync(dirname(scratch), { recursive: true });
-    const indexGit = args => execFileSync('git', [...gitOptions, ...args], { cwd: shared, env, encoding: 'utf8', stdio: 'pipe' }).trim();
-    try {
-      indexGit(['read-tree', previous]);
-      const removed = organizationTree(shared, previous).filter(item => included(item.path)).map(item => `0 ${'0'.repeat(40)}\t${item.path}\0`);
-      const added = organizationTree(shared, source).filter(item => included(item.path)).map(item => `${item.mode} ${item.oid}\t${item.path}\0`);
-      execFileSync('git', [...gitOptions, 'update-index', '-z', '--index-info'], { cwd: shared, env, input: [...removed, ...added, `100644 ${oid}\tarchive/index.json\0`].join(''), stdio: 'pipe' });
-      // Untouched entries come from the existing owner tree and may be promised
-      // remote blobs. The selected report originals were stored in source.
-      const tree = indexGit(['write-tree', '--missing-ok']);
-      revision = tree === git(shared, ['rev-parse', `${previous}^{tree}`]) ? previous : git(shared, ['-c', 'user.name=Pando library publisher', '-c', 'user.email=library-publisher@users.noreply.github.com', 'commit-tree', tree, '-p', previous, '-m', 'Record selected report editions']);
-    } finally { if (existsSync(scratch)) unlinkSync(scratch); }
+    index.files[path]=entry;
   }
-  git(shared, ['update-ref', `refs/pando/reports/${owner}`, revision]);
-  registry.owners[owner] = { revision }; writeReportRegistry(root, registry);
+  index.sourceRevision=candidate.sourceRevision;
+  const revision=candidateView.parent===baselineRevision&&isDeepStrictEqual(index,candidate)
+    ?source:resources.size||removed.length?storeEdition(parent,index,resources):baselineRevision;
+  checkWriters();
+  publishEdition(branch,baselineRevision,revision);
+  const assertDataHead=()=>{if(channelHead(branch)!==revision)throw Error('Published edition changed');};
+  const published=remoteEdition(revision);
+  for(const [path,entry] of selected)if(!isDeepStrictEqual(entry,baseline.files[path]))published.decode(entry);
+  assertDataHead();
+  let viewerRevision;
+  if(connectViewer)viewerRevision=connectPublishedViewer(root,ref,viewerStart,config,revision,assertDataHead);
+  else if(updateAppPin){
+    if(!isDeepStrictEqual(libraryConfig(root),config))throw Error('Viewer pin changed during publication');
+    writeFileSync(resolve(root,viewerPinPath),JSON.stringify({...config,revision},null,2)+'\n');
+  }
+  return {revision,parent:baselineRevision,sourceRevision:source,paths:selected.map(([path])=>path),removed,storedObjects:resources.size,viewerRevision};
+ };
+ return withLibraryLock(root,publish);
 }
 
 export function assertMixedRetirementWorldPairing({plan,files,prefixes,removePaths,archived,readNew}){
@@ -1427,28 +1137,21 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
   }
   data ||= prepareOwnedLibraryData({ root, fetch: true,
     purpose: prefixes.every(path => path.startsWith('reports/')) ? 'reports' : 'gis', prefixes });
-  if (expectedRevision !== undefined) {
-    // Check after preparation/fetch and before mutating archived data. A later
-    // concurrent publication is still rejected by the normal non-force push.
-    const token = process.env.PANDOLAB_LIBRARY_WRITE_TOKEN;
-    const env = libraryWriteGitEnvironment(token);
-    const remote = execFileSync('git', [...gitOptions, 'ls-remote', '--exit-code', 'origin', `refs/heads/${expectedBranch || 'work/active'}`], { cwd: data.checkout, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim().split(/\s+/)[0];
-    assertExpectedLibraryRevision({ expectedRevision, expectedBranch, branch: git(data.checkout, ['branch', '--show-current']), head: git(data.checkout, ['rev-parse', 'HEAD']), remote });
-  }
+  const pinned=libraryConfig(root).revision;
+  if(expectedRevision!==undefined)assertExpectedLibraryRevision({expectedRevision,expectedBranch,branch:dataBranch,head:pinned,remote:channelHead(dataBranch)});
   if (libraryWriteLeases(librarySharedCheckout(root)).some(lease => lease.alive && lease.owner === libraryOwnerId(root) && lease.prefixes.some(a => prefixes.some(b => scopesOverlap(a, b))))) throw Error('Finish the active library write lease before storing this scope');
-  if (git(data.checkout, ['status', '--porcelain'])) throw Error('Preserve existing data checkout edits before storing library material.');
   if (prefixes && (!Array.isArray(prefixes) || !prefixes.length || prefixes.some(path =>
     typeof path !== 'string' || !/^[\w.-]+(?:\/[\w.-]+)*$/.test(path) || path.split('/').some(part => part === '..' || part === '.')
       || !libraryConfig(root).mounts.some(mount => path === mount || path.startsWith(mount + '/'))))) throw Error('Invalid library storage prefixes.');
   const included = path => !prefixes || prefixes.some(prefix => path === prefix || path.startsWith(prefix + '/'));
   const traversable = path => included(path) || prefixes.some(prefix => prefix.startsWith(path + '/'));
   const pinnedRevision=libraryConfig(root).revision;
-  const archived=JSON.parse(git(data.checkout,['show',pinnedRevision+':archive/index.json'],{allowFetch:true}));
+  const archived=remoteEdition(pinnedRevision).index;
   const oldBytes=p=>{const entry=archived.files[p];if(!entry)throw Error('Missing pinned source: '+p);return decodeArchiveEntry(data.checkout,entry,pinnedRevision,{fetch:true});};
   const newBytes=p=>included(p)&&data.materialized&&existsSync(resolve(data.materialized,p))?readFileSync(resolve(data.materialized,p)):oldBytes(p);
   let retirementEvidenceRevision,retirementEvidenceIndex;let retirementReadRecovery;
   if(retirement?.kind==='mixed-current-identity-retirement'){
-    retirementEvidenceRevision=git(data.checkout,['rev-parse','HEAD']);retirementEvidenceIndex=JSON.parse(git(data.checkout,['show',retirementEvidenceRevision+':archive/index.json']));git(data.checkout,['merge-base','--is-ancestor',pinnedRevision,retirementEvidenceRevision]);
+    retirementEvidenceRevision=channelHead('reports');retirementEvidenceIndex=remoteEdition(retirementEvidenceRevision).index;remoteEdition(pinnedRevision);
     const table=index=>Object.entries(index.files).filter(([p])=>p.startsWith('assets/data/')).map(([p,e])=>[p,e.sha256,e.bytes]).sort(([a],[b])=>a.localeCompare(b));if(!isDeepStrictEqual(table(archived),table(retirementEvidenceIndex)))throw Error('Territorial retirement: reviewed runtime pin/HEAD asset tables differ');
     retirementReadRecovery=p=>{if(typeof p!=='string'||!p.startsWith('reports/')||p.split('/').some(x=>!x||x==='.'||x==='..')||!retirementEvidenceIndex.files[p])throw Error('Territorial retirement: archived report recovery required');return decodeArchiveEntry(data.checkout,retirementEvidenceIndex.files[p],retirementEvidenceRevision,{fetch:false});};
   }
@@ -1474,8 +1177,8 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
   const ensureEvidenceSnapshot=()=>{
     // Non-source stores and old admission methods never request a source census.
     if(!evidenceIndex){
-      evidenceRevision=git(data.checkout,['rev-parse','HEAD']);
-      evidenceIndex=JSON.parse(git(data.checkout,['show',evidenceRevision+':archive/index.json']));
+      evidenceRevision=channelHead('reports');
+      evidenceIndex=remoteEdition(evidenceRevision).index;
     }
   };
   const readSourceEvidence=reference=>{
@@ -1486,7 +1189,7 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
   const getSourceSnapshot=()=>{
     if(sourceSnapshot)return sourceSnapshot;
     ensureEvidenceSnapshot();
-    git(data.checkout,['merge-base','--is-ancestor',pinnedRevision,evidenceRevision]);
+    remoteEdition(pinnedRevision);
     const prefix=territorial+'/source/countries/',paths=index=>Object.keys(index.files).filter(p=>p.startsWith(prefix)).sort(),countryDescriptorPaths=paths(evidenceIndex),pinnedPaths=paths(archived);
     if(JSON.stringify(countryDescriptorPaths)!==JSON.stringify(pinnedPaths))throw Error('Restoration snapshot: source pin/HEAD country sets differ; rebase census');
     for(const p of countryDescriptorPaths){
@@ -1564,32 +1267,12 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
     const countryFileChanged=entry=>(entry.parts||[entry]).some(changedRuntimeFile);
     assertHistoricalStorageChanges({prefixes,sourceIndex:{...sourceIndex,entities:sourceIndex.entities.filter(e=>!verifiedMetadata.has(e.entityId))},previousSourceIndex,builtinIndex:{...builtinIndex,entities:builtinIndex.entities.filter(e=>!verifiedRuntime.has(e.entityId))},previousBuiltinIndex,readSource:e=>source(e,newBytes),readPreviousSource:e=>source(e,oldBytes),readCountry:e=>country(e,builtinIndex,newBytes),readPreviousCountry:previousCountry,sourceFileChanged:e=>{if(!generatedSelected)return false;const p='assets/data/territorial-entities/source/countries/'+e.entityId.replace(':','-')+'.json';return prefixes.some(prefix=>p===prefix||p.startsWith(prefix+'/'))&&contentHash(newBytes(p))!==archived.files[p]?.sha256;},readRawSource:e=>sourceEntity('assets/data/territorial-entities/source/countries/'+e.entityId.replace(':','-')+'.json',newBytes),countryFileChanged});
   }
-  const indexPath = resolve(data.checkout, 'archive/index.json');
-  // A runtime pin owns all unselected data inputs, independently of the
-  // archive checkout's later report or other stored work.
-  if(!reportData)try { git(data.checkout,['merge-base','--is-ancestor',libraryConfig(root).revision,'HEAD']); }
-  catch(error){if(error.status!==1)throw error;throw Error('Integrate the pinned runtime data revision into this archive history before storing; preserve both histories.',{cause:error});}
-  // Report-only storage extends the current archive, independently of the
-  // runtime pin. Starting from that older pin would orphan earlier reports.
-  const reportOnly = prefixes.every(path => path === 'reports' || path.startsWith('reports/'));
-  const currentIndex = JSON.parse(readFileSync(indexPath,'utf8'));
-  const index = reportData || reportOnly ? currentIndex : runtimeStoreIndex(JSON.parse(git(data.checkout,['show',`${libraryConfig(root).revision}:archive/index.json`],{allowFetch:true})), currentIndex);
-  index.branch=dataBranch;
-  const runtimeDirectories = directRuntimeDirectories(index);
-  const changed = new Set();
-  const put = (path, bytes) => {
-    const output = safeChild(data.checkout, path);
-    mkdirSync(dirname(output), { recursive: true });
-    if (existsSync(output) && readFileSync(output).equals(bytes)) return;
-    replaceLibraryFile(librarySharedCheckout(root), output, bytes);
-    if (path.startsWith('reports/') && data.checkout === librarySharedCheckout(root)) shareContentFile(librarySharedCheckout(root), output);
-    changed.add(path);
-  };
+  const parent=remoteEdition(pinnedRevision),index=structuredClone(parent.index);
+  const runtimeDirectories=directRuntimeDirectories(index),resources=new Map();
+  const put=(path,bytes)=>resources.set(path,bytes);
   const store = (path, bytes) => {
     const sha256 = contentHash(bytes);
     const isReport = path.startsWith('reports/');
-    // Pages overlays these public paths with git archive, independently of a
-    // branch's runtime pin. They must remain present in the Git tree.
     const direct = isReport || path.startsWith('assets/data/library-channel/')
       || path.startsWith('assets/data/library-releases/') || runtimeDirectories.has(dirname(path));
     const previous = index.files[path];
@@ -1604,13 +1287,6 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
     throw Error(`Preserve or remove the working original before archiving its deletion: ${path}`);
   }
   const removed = new Set(removePaths);
-  const retiredReports = [...removed].filter(path => path.startsWith('reports/'));
-  const trackedReports = retiredReports.length ? new Set(git(data.checkout, ['ls-files', '-z', '--', 'reports']).split('\0').filter(Boolean)) : new Set();
-  for (const path of retiredReports) {
-    const output = checkedReportPath(data.checkout, path);
-    if ((existsSync(output) && (!lstatSync(output).isFile() || lstatSync(output).isSymbolicLink()))
-      || [...trackedReports].some(file => file.startsWith(path + '/'))) throw Error(`Explicit report deletion must name a plain file: ${path}`);
-  }
   const seen = new Set();
   const territoryWrites=new Map();
   if (verifyRemoteBytes) for (const path of prefixes) {
@@ -1655,54 +1331,15 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
     if (!removed.has(path)) continue;
     if (!included(path) || !(path.startsWith('reports/') || managedMounts.some(mount => path.startsWith(mount + '/'))) || seen.has(path)) continue;
     delete index.files[path];
-    if (entry.stored === path || path.startsWith('reports/')) {
-      if (existsSync(safeChild(data.checkout, path))) removeContentLink(librarySharedCheckout(root),safeChild(data.checkout, path));
-      // A sparse path may have no physical copy but still needs index removal.
-      if (git(data.checkout, ['ls-files', '--', path])) git(data.checkout, ['update-index', '--force-remove', '--', path]);
-    }
   }
-  for (const path of retiredReports) {
-    delete index.files[path];
-    const output = checkedReportPath(data.checkout, path);
-    if (existsSync(output)) removeContentLink(librarySharedCheckout(root), output);
-  }
-  const trackedRetirements = retiredReports.filter(path => trackedReports.has(path));
-  if (trackedRetirements.length) execFileSync('git', [...gitOptions, 'update-index', '-z', '--index-info'], {
-    cwd: data.checkout, input: trackedRetirements.map(path => `0 ${'0'.repeat(40)}\t${path}\0`).join(''), stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  index.sourceRevision = git(root, ['rev-parse', 'HEAD']);
-  put('archive/index.json', Buffer.from(JSON.stringify(index) + '\n'));
-  if (changed.size) execFileSync('git', [...gitOptions, '--literal-pathspecs', 'add', '--sparse', '--pathspec-from-file=-', '--pathspec-file-nul'], {
-    cwd: data.checkout, input: [...changed].join('\0') + '\0', stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  if (git(data.checkout, ['diff', '--cached', '--name-only'])) git(data.checkout, ['-c', 'user.name=Pando library publisher', '-c', 'user.email=library-publisher@users.noreply.github.com', 'commit', '-m', `Store app-produced library material from ${index.sourceRevision}`]);
-  const revision = git(data.checkout, ['rev-parse', 'HEAD']);
-  const reportPaths = [...seen, ...removed].filter(path => path.startsWith('reports/'));
-  if (reportPaths.length) recordReportOwner(root, revision, reportPaths);
-  const compaction = compactOwnedCheckout(data.checkout, true);
-  if (compaction.status !== 'compacted') throw Error(`Stored library checkout could not be compacted: ${compaction.reason}`);
-  if (push) {
-    const token = process.env.PANDOLAB_LIBRARY_WRITE_TOKEN;
-    const env = libraryWriteGitEnvironment(token);
-    execFileSync('git', [...gitOptions, 'push', 'origin', `HEAD:${libraryPublicationRef(dataBranch)}`], { cwd: data.checkout, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    const assertRemoteRevision = () => {
-      const remote = execFileSync('git', [...gitOptions, 'ls-remote', '--exit-code', 'origin', libraryPublicationRef(dataBranch)], { cwd: data.checkout, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim().split(/\s+/)[0];
-      if (remote !== revision) throw Error('Library remote revision changed after push; preserve the stored commit and retry before advancing the pin.');
-    };
-    assertRemoteRevision();
-    if (verifyRemoteBytes) {
-      const storedPaths = new Set(['archive/index.json',...prefixes.flatMap(path=>archiveStoredResources(index.files[path]).map(part=>part.stored))]);
-      const resources = [...storedPaths].map(path => {
-        const oid=git(data.checkout,['rev-parse',revision+':'+path]);
-        return {path,oid,bytes:Number(git(data.checkout,['cat-file','-s',oid]))};
-      });
-      verifyRemoteRuntimeResources({repository:libraryConfig(root).repository,revision,resources});
-      assertRemoteRevision();
-    }
-  }
-  if (!prefixes.every(path => path === 'reports' || path.startsWith('reports/'))) {
-    const config = libraryConfig(root); config.revision = revision;
-    writeFileSync(resolve(root, 'config/library-data.json'), JSON.stringify(config, null, 2) + '\n');
-  }
+  if(!seen.size&&!removed.size)throw Error('Empty storage selection');
+  if(!resources.size&&isDeepStrictEqual(index,parent.index))return pinnedRevision;
+  index.sourceRevision=git(root,['rev-parse','HEAD']);
+  const revision=storeEdition(parent,index,resources);
+  if(push)publishEdition(dataBranch,pinnedRevision,revision);
+  if(verifyRemoteBytes)for(const path of prefixes)remoteEdition(revision).decode(index.files[path]);
+  const config=libraryConfig(root);
+  if(config.revision!==pinnedRevision||git(root,['symbolic-ref','--short','HEAD'])!==publicationBranch)throw Error('Application changed while storing remote edition '+revision);
+  writeFileSync(resolve(root,viewerPinPath),JSON.stringify({...config,revision},null,2)+'\n');
   return revision;
 }

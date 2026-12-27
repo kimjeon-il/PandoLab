@@ -62,47 +62,31 @@ test('GPU world atlas publishes source sample textures without per-screen CPU sa
 test('failed optional detail request retries without camera movement and keeps world visible',async()=>{
  const day='2026-12-31',style={revision:1,country:new Map([['A',{visible:true,rgba:[255,0,0,255]}]]),water:new Map(),backgroundRGBA:[0,0,0,255],landRGBA:[1,1,1,255],oceanRGBA:[0,0,1,255],borders:true,lakes:true},c={sourceDigest,day,generation:1,contextRevision:0,camera,width:2,height:1,viewportWidth,viewportHeight,dpr:1,safeInsets:safe,style};
  const atlas={w:2,h:1,sourceDigest,day,ti:new Uint16Array([1,0]),pi:new Uint16Array([1,0]),territory:[{kind:'face',face:0,faces:[]},{kind:'face',face:10,faces:[10]}],physical:[{land:false,waters:[]},{land:true,waters:[]}],owners:new Map([[10,['A']]])},histories=new Map([[10,['A']]]);let attempts=0,available=false,presented,holds=[],invalidations=[];
- const a=createAnalyticViewerFrameAdapter({preferGpuAtlas:true,readContext:()=>c,openTerritory:async()=>({day,sourceDigest,prepare(){throw Error('unexpected CPU path')},pick:async()=>({kind:'face',face:10,faces:[10],owners:[[10,['A']]]})}),preparePhysical(){throw Error('unexpected CPU path')},prepareStrokes(){throw Error('unexpected CPU path')},prepareLabels:(_,{poseKey})=>({status:'ready',poseKey,hit:()=>null}),prepareAtlas:async(_,{poseKey})=>({gpuAtlas:{atlas,histories},physical:{status:'ready',day,sourceDigest,poseKey,pick:async()=>({status:'ready',ids:[]})}}),prepareDetailAtlas:async()=>{attempts++;if(!available)throw Error('temporary pack transfer failure');return{atlas,histories,detailResolution:16}},submit:next=>{presented=next;return{status:'presented',labelHit:()=>null}},preserve(){},refForId:id=>({id,domain:'territorial'}),onHold:e=>holds.push(e),invalidate:r=>invalidations.push(r)});
+ const a=createAnalyticViewerFrameAdapter({preferGpuAtlas:true,readContext:()=>c,openTerritory:async()=>({day,sourceDigest,prepare(){throw Error('unexpected CPU path')},pick:async()=>{throw Error('unexpected raw source read')}}),preparePhysical(){throw Error('unexpected CPU path')},prepareStrokes(){throw Error('unexpected CPU path')},prepareLabels:(_,{poseKey})=>({status:'ready',poseKey,hit:()=>null}),prepareAtlas:async(_,{poseKey})=>({gpuAtlas:{atlas,histories},physical:{status:'ready',day,sourceDigest,poseKey,pick:async()=>({status:'ready',ids:[]})}}),prepareDetailAtlas:async()=>{attempts++;if(!available)throw Error('temporary pack transfer failure');return{atlas,histories,detailResolution:16}},submit:next=>{presented=next;return{status:'presented',labelHit:()=>null}},preserve(){},refForId:id=>({id,domain:'territorial'}),onHold:e=>holds.push(e),invalidate:r=>invalidations.push(r)});
  try{const frame={frameId:1,viewRevision:1,projectionRevision:1};await waitReady(a,frame);assert(a.commitVisualFrame(frame));const same={...frame,frameId:2};assert(a.renderFrame(same).succeeded);assert(a.commitVisualFrame(same));await delay();assert.equal(attempts,1);assert.equal(presented.gpuAtlas.atlas,atlas);available=true;for(let i=0;i<250&&!invalidations.includes('analytic-detail-retry');i++)await delay();assert(invalidations.includes('analytic-detail-retry'),'failed optional detail must schedule unchanged-pose retry');const next={...frame,frameId:3};assert(a.renderFrame(next).succeeded);assert(a.commitVisualFrame(next));await delay();const final={...frame,frameId:4};assert(a.renderFrame(final).succeeded);assert(a.commitVisualFrame(final));assert.equal(attempts,2);assert.equal(presented.gpuAtlas.detailResolution,16);assert.deepEqual(holds,[]);}finally{a.dispose();}
 });
 
 test('unchanged presentation does not resubmit GPU pixels, but preserved frame recovers',async()=>{const f=fixture(),a=f.adapter;try{let frame=f.frame();await waitReady(a,frame);assert(a.commitVisualFrame(frame));assert.equal(f.stats().submits,1);frame=f.frame();await waitReady(a,frame);assert(a.commitVisualFrame(frame));assert.equal(f.stats().submits,1);a.preserveTemporalFrame();frame=f.frame();await waitReady(a,frame);assert(a.commitVisualFrame(frame));assert.equal(f.stats().submits,2);}finally{a.dispose();}});
 
-test('vector navigation starts precision upgrade once and does not abandon it on every held pointer pose',async()=>{
+test('whole vector world keeps the same pages and picks the displayed face through zoom and programmatic jumps',async()=>{
  const day='2026-12-31',style={revision:1,country:new Map([['A',{visible:true,rgba:[255,0,0,255]}]]),water:new Map(),backgroundRGBA:[0,0,0,255],landRGBA:[1,1,1,255],oceanRGBA:[0,0,1,255],borders:true,lakes:true};
  const cameraAt=(center,zoom)=>createGlobeCamera({center,zoom},{width:viewportWidth,height:viewportHeight,...safe});
  const c={sourceDigest,day,generation:1,contextRevision:0,camera:cameraAt([0,0],1),width:2,height:1,viewportWidth,viewportHeight,dpr:1,safeInsets:safe,style,moving:false};
- const atlas=(covers,coversGeometry)=>({rows:new Float32Array(4),sourceDigest,day,territory:[{kind:'face',face:0,faces:[]},{kind:'face',face:10,faces:[10]}],physical:[{land:false,waters:[]}],covers,coversGeometry});
- const coarse=atlas(x=>x.camera.view.zoom<3,()=>true),exact=atlas(()=>true,()=>true),histories=new Map([[10,['A']]]);let calls=0,aborts=0,resolveUpgrade=null,presented,held=[];
+ const roots=new Float32Array(4050*4);roots.fill(-1);for(let i=0;i<roots.length;i+=4)roots[i]=4050;
+ const world={rootCount:4050,pagedRows:{roots,rowAt:()=>[0,1,0,0]},sourceDigest,day,range:{from:day,to:day},territory:[{kind:'face',face:0,faces:[]},{kind:'face',face:10,faces:[10]}],physical:[{land:false,waters:[]}]};
+ const histories=new Map([[10,['A']]]);let calls=0,presented,held=[];
  const a=createAnalyticViewerFrameAdapter({preferGpuAtlas:true,readContext:()=>c,openTerritory:async()=>({day,sourceDigest,prepare(){throw Error('unexpected CPU path')},pick:async()=>({kind:'face',face:10,faces:[10],owners:[[10,['A']]]})}),preparePhysical(){throw Error('unexpected CPU path')},prepareStrokes(){throw Error('unexpected CPU path')},prepareLabels:(_,{poseKey})=>({status:'ready',poseKey,hit:()=>null}),
- prepareAtlas:async(_,{poseKey,signal})=>{const number=++calls;let world=coarse;if(number>1){signal.addEventListener('abort',()=>aborts++);await new Promise(resolve=>resolveUpgrade=resolve);world=exact;}return{gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day,sourceDigest,poseKey,pick:async()=>({status:'ready',ids:[]})}}},
+ prepareAtlas:async(_,{poseKey})=>{calls++;return{gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day,sourceDigest,poseKey}}},
  submit:n=>{presented=n;return{status:'presented',labelHit:()=>null}},preserve(){},refForId:id=>({id,domain:'territorial'}),onHold:e=>held.push(e)});
  let id=0,frame=()=>({frameId:++id,viewRevision:id,projectionRevision:1});
  try{let f=frame();await waitReady(a,f);assert(a.commitVisualFrame(f));assert.equal(calls,1);
-  c.moving=true;c.camera=cameraAt([1,0],3.6);f=frame();assert(a.renderFrame(f).succeeded);assert(a.commitVisualFrame(f));await delay();assert.equal(calls,2,'start one precise local source plan while coarse geometry is still drawable');
-  for(let i=2;i<6;i++){c.camera=cameraAt([i,0],3.6+i*.01);f=frame();assert(a.renderFrame(f).succeeded);assert(a.commitVisualFrame(f));await delay();}
-  assert.equal(calls,2,'held navigation must not rebuild same containing plan');assert.equal(aborts,0,'do not abort in-flight immutable data on every camera event');resolveUpgrade();await delay();await delay();
-  f=frame();await waitReady(a,f);assert(a.commitVisualFrame(f));assert.equal(presented.gpuAtlas.atlas,exact);assert.equal(presented.context.camera,c.camera);assert.equal(calls,2);assert.deepEqual(held,[]);
- }finally{a.dispose();}
-});
-
-test('explicit world-fit supersedes a pending regional navigation plan without abandoning held pointer updates',async()=>{
- const day='2026-12-31',style={revision:1,country:new Map([['A',{visible:true,rgba:[255,0,0,255]}]]),water:new Map(),backgroundRGBA:[0,0,0,255],landRGBA:[1,1,1,255],oceanRGBA:[0,0,1,255],borders:true,lakes:true};
- const cameraAt=zoom=>createGlobeCamera({center:[15,12],zoom},{width:viewportWidth,height:viewportHeight,...safe});
- const c={sourceDigest,day,generation:1,contextRevision:0,navigationEpoch:0,camera:cameraAt(1.23),width:2,height:1,viewportWidth,viewportHeight,dpr:1,safeInsets:safe,style,moving:false};
- const atlas=(covers,coversGeometry)=>({rows:new Float32Array(4),sourceDigest,day,territory:[{kind:'face',face:0,faces:[]},{kind:'face',face:10,faces:[10]}],physical:[{land:false,waters:[]}],covers,coversGeometry});
- const global=atlas(x=>x.camera.view.zoom<3,()=>true),local=atlas(x=>x.camera.view.zoom>=3&&x.camera.view.zoom<3.4,x=>x.camera.view.zoom>=3),obsolete=atlas(x=>x.camera.view.zoom>=3.4,x=>x.camera.view.zoom>=3);
- const histories=new Map([[10,['A']]]),calls=[],holds=[];let aborts=0,releaseLocal,releaseObsolete,presented,submits=0;
- const a=createAnalyticViewerFrameAdapter({preferGpuAtlas:true,readContext:()=>c,openTerritory:async()=>({day,sourceDigest,prepare(){throw Error('unexpected CPU path')},pick:async()=>({kind:'face',face:10,faces:[10],owners:[[10,['A']]]})}),preparePhysical(){throw Error('unexpected CPU path')},prepareStrokes(){throw Error('unexpected CPU path')},prepareLabels:(_,{poseKey})=>({status:'ready',poseKey,hit:()=>null}),
-  prepareAtlas:async(ctx,{poseKey,signal})=>{const zoom=ctx.camera.view.zoom;calls.push(zoom);let world=global;if(zoom>=3){signal.addEventListener('abort',()=>aborts++);if(zoom<3.4){await new Promise(resolve=>releaseLocal=resolve);world=local;}else{await new Promise(resolve=>releaseObsolete=resolve);world=obsolete;}}return{gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day,sourceDigest,poseKey,pick:async()=>({status:'ready',ids:[]})}}},
-  submit:n=>{submits++;presented=n;return{status:'presented',labelHit:()=>null}},preserve(){},refForId:id=>({id,domain:'territorial'}),onHold:e=>holds.push(e)});
- let id=0;const frame=()=>({frameId:++id,viewRevision:id,projectionRevision:1});const publish=async()=>{const f=frame();await waitReady(a,f);assert(a.commitVisualFrame(f));};
- try{await publish();c.moving=true;c.camera=cameraAt(3.2);await publish();await delay();releaseLocal();await delay();await publish();assert.equal(presented.gpuAtlas.atlas,local);
-  c.camera=cameraAt(3.428);await publish();await delay();c.camera=cameraAt(3.45);await publish();assert.deepEqual(calls,[1.23,3.2,3.428]);assert.equal(aborts,0);
-  c.moving=false;c.navigationEpoch++;c.camera=cameraAt(1.23);const reset=frame();assert(a.renderFrame(reset).deferred);await delay();
-  assert.deepEqual(calls,[1.23,3.2,3.428,1.23],'explicit fit must immediately request the cached global plan');assert.equal(aborts,1);
-  await waitReady(a,reset);assert(a.commitVisualFrame(reset));assert.strictEqual(presented.gpuAtlas.atlas,global);assert.equal(presented.context.camera.view.zoom,1.23);
-  const before=submits;releaseObsolete();await delay();await publish();assert.equal(submits,before,'late cancelled regional result cannot replace or redraw the global frame');assert.strictEqual(presented.gpuAtlas.atlas,global);assert.deepEqual(holds,[]);
+  for(const [center,zoom]of [[[1,0],3.6],[[170,50],8],[[-15,40],2]]){
+   c.camera=cameraAt(center,zoom);c.moving=false;
+   f=frame();assert(a.renderFrame(f).succeeded);assert(a.commitVisualFrame(f));
+   assert.strictEqual(presented.gpuAtlas.atlas,world);assert.equal(calls,1);
+   assert.deepEqual((await a.queryObjectRefs([viewportWidth/2,viewportHeight/2])).map(r=>r.id),['A']);
+  }
+  assert.deepEqual(held,[]);
  }finally{a.dispose();}
 });
 

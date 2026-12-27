@@ -305,6 +305,19 @@ support forward.
 
 ## Rendering
 
+- Follow the [territory storage contract](docs/policies/data-projects.md#통합-영토-정본)
+  for all territory writers, including the workbench. Store shared coordinates,
+  dated ownership, topology, indexes and render-ready face and boundary
+  references in one verified revision. Refresh only affected dependencies
+  during save. Viewer and workbench must read that revision directly.
+- Stop optimizing, running or benchmarking separate territorial mesh and
+  spatial program generators. Do not move that build to CI, deployment,
+  Worker startup or first visit. Reuse verified canonical blocks directly.
+  Device buffer layout, lossless transport and temporary caches are allowed.
+  This is the development direction. Existing generators do not establish a
+  requirement to keep them. Preserve prior releases, unrelated work and
+  integrity checks during conversion. Never publish incomplete data.
+
 - All map resources follow the common dependency policy in
   `src/runtime/resource-dependency-policy.js`. A date, viewport, project
   generation or unrelated revision change alone must not discard resources.
@@ -325,7 +338,7 @@ support forward.
 
 - Keep one visual owner for each rendered geometry whenever possible.
   The current Viewer uses its Three.js globe renderer and existing resource
-  owners. Follow [map rendering policy](docs/policies/map-rendering.md) for LOD,
+  owners. Follow [map rendering policy](docs/policies/map-rendering.md) for fixed geometry,
   labels and frame publication. Do not restore retired renderer implementations.
 - Do not let SVG, Canvas, and WebGL independently render and own the same visual
   state without an explicit ownership/fallback rule.
@@ -375,7 +388,7 @@ change.
   Inspect test setup/imports before running it: a focused test file must not
   silently load and validate the entire real dataset. Use small synthetic
   fixtures for generator logic, and explicit entity scopes for real data.
-- Reuse unchanged generated country assets. When generation needs connected
+- Reuse unchanged territory blocks. When a scoped save needs connected
   geometry or parent dependencies, report that input scope separately from
   the records selected for data validation; do not add a whole-catalog check.
 - Expand the focused test scope only when:

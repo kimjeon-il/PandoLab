@@ -1,3 +1,4 @@
+import {edition as remoteEdition,channelHead,requireAncestor} from './library-editions.mjs';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {libraryConfig,librarySharedCheckout,decodeArchiveEntries} from './library-context.mjs';
@@ -11,7 +12,7 @@ if(action==='reconcile'){
   console.log(JSON.stringify(prepareTerritoryCatalog({base:ids[0]})));
   process.exit(0);
 }
-const show=file=>JSON.parse(execFileSync('git',['show',base+':'+file],{cwd:shared,maxBuffer:128<<20}));
+const show=file=>JSON.parse(remoteEdition(base).read(file));
 const index=show(worldIndexPath);
 const rows=index.readIndex.records.geometryBindings;
 if(index.geometryAssets.some(a=>!a.topology))throw Error('Unified topology required');

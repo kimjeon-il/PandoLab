@@ -1,4 +1,4 @@
-import {outlineCoordinates} from '../geometry/face-outline.js';
+import {outlineCoordinates,indexedCoordinates,inspectionVertex} from '../geometry/face-outline.js';
 
 const sources=new WeakMap();
 const parse=bytes=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
@@ -12,7 +12,9 @@ export function inspectionSource(asset,loader,base){
  let bytes=0,root;
  function load(spec,kind){
   if(!spec?.url||!spec.sha256)throw Error('Missing inspection '+kind);
-  if(kind!=='index'&&spec.url!=='assets/data/analytic-source/inspection-'+kind+'-'+spec.sha256+'.json.gz')
+  const expected=kind==='vertex'?'assets/data/analytic-source/chunks/'+spec.sha256+'.gz':
+   'assets/data/analytic-source/inspection-'+kind+'-'+spec.sha256+'.json.gz';
+  if(kind!=='index'&&spec.url!==expected)
    throw Error('Invalid inspection '+kind+' reference');
   const key=spec.sha256;
   const hit=retained.get(key);
@@ -30,7 +32,7 @@ export function inspectionSource(asset,loader,base){
  }
  function index(){
   return root??=load(asset,'index').then(value=>{
-   const supported=value?.schemaVersion===3?value.cells:value?.schemaVersion===2&&Array.isArray(value.arcs);
+   const supported=value?.schemaVersion===4?Array.isArray(value.vertices):value?.schemaVersion===3?value.cells:value?.schemaVersion===2&&Array.isArray(value.arcs);
    if(!supported||!value.bounds||!value.bindings||!value.outlines)throw Error('Invalid signed inspection catalog');
    return value;
   }).catch(error=>{root=undefined;throw error;});
@@ -40,6 +42,19 @@ export function inspectionSource(asset,loader,base){
   if(!spec)throw Error('Missing inspection outline '+revision);
   // Development globe previews supply their own in-memory signed tables.
   if(catalog.schemaVersion===2)return outlineCoordinates(spec,catalog.arcs);
+  if(catalog.schemaVersion===4){
+   const shape=await load(spec,'shape'),pages=[];
+   let cursor=0;
+   await Promise.all(Array.from({length:Math.min(6,spec.pages.length)},async()=>{
+    while(cursor<spec.pages.length){
+     const slot=cursor++,part=catalog.vertices[spec.pages[slot]];
+     const rows=await load(part,'vertex');
+     if(rows.length!==part.rowCount)throw Error('Incomplete inspection vertex pool');
+     pages[slot]={start:part.start,rows};
+    }
+   }));
+   return indexedCoordinates(shape,inspectionVertex(pages));
+  }
   const {paths,polygons}=await load(spec,'shape');
   const cells=new Map();
   for(const [id]of paths)cells.set(id,null);

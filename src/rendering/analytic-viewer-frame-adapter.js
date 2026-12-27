@@ -1,3 +1,4 @@
+import {queryVectorWorld} from './analytic-vector-world.js';
 import {atlasSupportsDay} from './analytic-display-atlas.js';
 // Exact sample renderer bridge: production shell supplies camera/input, source
 // metadata, labels and the same map presentation session. No triangle packets.
@@ -94,7 +95,7 @@ export function composeAtlasPalette(atlas,histories,style){
  return out;
 }
 export function composeAtlasOwnerMeta(atlas,histories,style){const ids=new Map([...style.country.keys()].map((id,i)=>[id,i+1])),t=atlas.territory.length,meta=new Uint8Array(t*4),roles=new Uint8Array(t*4);for(let i=0;i<t;i++){const sample=atlas.territory[i],own=ownerRows(sample,histories,style),id=own.owner;if(!id)continue;const chain=sample.faces.map(f=>(histories.get(f)??[]).filter(x=>style.country.get(x)?.visible)).find(x=>x.at(-1)===id)??[id],owner=ids.get(id),root=ids.get(chain[0]);if(owner>65535||root>65535)fail('atlas owner encoding overflow');meta.set([owner&255,owner>>8,root&255,root>>8],i*4);roles[i*4]=style.borderOwnerRoles?.get(id)??0;roles[i*4+1]=style.borderOwnerRoles?.get(chain[0])??0;}return{meta,roles};}
-function validateGpuAtlas(g,physical,c){const a=g?.atlas;if(!a||!atlasSupportsDay(a,c.day)||a.sourceDigest!==c.sourceDigest||(g.vector?(!(a.rows instanceof Float32Array)&&!(a.pagedRows?.roots instanceof Float32Array&&typeof a.pagedRows.rowAt==='function'))||typeof a.covers!=='function'||!a.covers(c):!(a.ti instanceof Uint16Array)||!(a.pi instanceof Uint16Array)||a.ti.length!==a.w*a.h||a.pi.length!==a.ti.length)||!(g.histories instanceof Map)||!Array.isArray(a.territory)||!Array.isArray(a.physical)||physical?.status!=='ready'||physical.day!==c.day||physical.sourceDigest!==c.sourceDigest||physical.poseKey!==frameKey(c)||typeof physical.pick!=='function')fail('GPU atlas frame identity mismatch');}
+function validateGpuAtlas(g,physical,c){const a=g?.atlas;if(!a||!atlasSupportsDay(a,c.day)||a.sourceDigest!==c.sourceDigest||(g.vector?(!(a.rows instanceof Float32Array)&&!((a.pagedRows?.roots instanceof Float32Array||a.pagedRows?.roots instanceof Int32Array)&&typeof a.pagedRows.rowAt==='function'))||a.rootCount!==4050:!(a.ti instanceof Uint16Array)||!(a.pi instanceof Uint16Array)||a.ti.length!==a.w*a.h||a.pi.length!==a.ti.length)||!(g.histories instanceof Map)||!Array.isArray(a.territory)||!Array.isArray(a.physical)||physical?.status!=='ready'||physical.day!==c.day||physical.sourceDigest!==c.sourceDigest||physical.poseKey!==frameKey(c)||(!g.vector&&typeof physical.pick!=='function'))fail('GPU atlas frame identity mismatch');}
 export function composeAnalyticFrame(territory,physical,histories,c,stroke){validatePhysical(physical,c);const style=c.style,colors=territory.samples.map(s=>ownerRows(s,histories,style)),out=new Uint8Array(c.width*c.height*4);if(stroke!==null&&(!(stroke instanceof Uint8Array)||stroke.length!==out.length))fail('invalid aligned source strokes');
  for(let i=0;i<territory.slots.length;i++){const s=territory.samples[territory.slots[i]],p=physical.samples[physical.slots[i]],own=colors[territory.slots[i]],paint=style.country.get(own.owner);let color=s.kind==='outside'?style.backgroundRGBA:p.land?style.landRGBA:style.oceanRGBA;
   if(s.kind!=='outside'&&paint){color=rgba(paint.rgba);if(paint.stripeRGBA){const x=(i%c.width+.5)*c.viewportWidth/c.width,y=c.viewportHeight-(Math.floor(i/c.width)+.5)*c.viewportHeight/c.height,u=(x-y)*.70710678,d=Math.abs(((u%9)+9)%9-4.5),aa=.5/c.dpr;color=blend(rgba(paint.stripeRGBA),color,smooth(1.3-aa,1.3+aa,d));}}
@@ -136,22 +137,10 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
  function resetDetailRetry(){if(detailRetryTimer!==null)clearTimeout(detailRetryTimer);detailRetryTimer=null;detailFailures=0;detailFailurePose=null;}
  function retry(){resetDetailRetry();held=false;cancel();exactRequested=null;detailRequested=null;detailJob?.controller.abort();detailJob=null;invalidate('analytic-retry');}
  function renderFrame(frame){if(disposed)return{deferred:true};const context=readContext(frame);if(!context)return{deferred:true};validContext(context);const c={...context,style:frozenStyle(context.style)},poseKey=frameKey(c),key=JSON.stringify([poseKey,c.style.revision,c.labelRevision??0,c.physicalRevision??0,c.strokeRevision??0,!!c.moving,!!c.fastPaint]);desired={...c,key};const done=()=>{presentation?.markTemporalFrame(frame);return {succeeded:true,deferred:false,presentationReady:true,frameId:frame.frameId,viewRevision:frame.viewRevision,projectionRevision:frame.projectionRevision}};
-  // A fit, programmatic jump or layout change supersedes a regional
-  // plan for the old camera. Ordinary held input keeps its immutable
-  // source request coalesced; the epoch is not part of frame identity.
-  if(pending&&!pending.exact&&sameSource(pending.context,c)&&pending.context.navigationEpoch!==c.navigationEpoch&&pending.poseKey!==poseKey)cancel();
   if(staged?.key===key||ready?.key===key){staged=ready??staged;ready=null;staged.frame=frame;return done();}
   const matched=preferGpuAtlas&&baseGpu&&baseGpu.context.generation===c.generation&&baseGpu.context.contextRevision===c.contextRevision&&baseGpu.context.day===c.day&&baseGpu.context.sourceDigest===c.sourceDigest&&atlasSupportsDay(baseGpu.gpuAtlas.atlas,c.day);
-  const covered=matched&&(!baseGpu.gpuAtlas.vector||baseGpu.gpuAtlas.atlas.covers(c));
-  const modern=matched&&(covered||baseGpu.gpuAtlas.atlas.coversGeometry?.(c));
-  if(!modern&&baseGpu){resetDetailRetry();baseGpu=null;detailGpu=null;detailJob?.controller.abort();detailJob=null;detailRequested=null;detailRevision=0;exactRequested=null;}
-  if(modern){
-    // A resident coarse vector surface remains drawable during a pinch while
-    // the complete exact vector region arrives. It is never a scaled image.
-    // Begin the needed precise local source once, while the resident coarse
-    // geometry remains drawable. Pointer events only replace the desired
-    // pose, not the in-flight source request for the same date and generation.
-    if(baseGpu.gpuAtlas.vector&&!covered&&(!pending||pending.exact||!sameSource(pending.context,c)))startFrame(false);
+  if(!matched&&baseGpu){resetDetailRetry();baseGpu=null;detailGpu=null;detailJob?.controller.abort();detailJob=null;detailRequested=null;detailRevision=0;exactRequested=null;}
+  if(matched){
     if(detailFailurePose!==null&&detailFailurePose!==poseKey)resetDetailRetry();
     if(!baseGpu.gpuAtlas.vector&&!c.moving&&detailRequested!==poseKey){detailRequested=poseKey;detailJob?.controller.abort();const controller=new AbortController(),job={controller,poseKey};detailJob=job;const retryDetail=()=>{if(disposed||detailJob!==job||controller.signal.aborted)return;if(detailFailurePose!==poseKey){resetDetailRetry();detailFailurePose=poseKey;}if(detailFailures>=3)return;const wait=500*2**detailFailures++;detailRetryTimer=setTimeout(()=>{detailRetryTimer=null;if(disposed||!desired||frameKey(desired)!==poseKey)return;detailRequested=null;invalidate('analytic-detail-retry');},wait);};Promise.resolve().then(()=>prepareDetailAtlas(c,{poseKey,signal:controller.signal,base:baseGpu.gpuAtlas})).then(d=>{if(disposed||detailJob!==job||controller.signal.aborted||!d)return;detailGpu=d;detailRevision++;resetDetailRetry();invalidate('analytic-detail-ready');}).catch(e=>{if(!controller.signal.aborted){globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('detail unavailable: '+e.message);retryDetail();}}).finally(()=>{if(detailJob===job)detailJob=null;});}
     const density=512*2**c.camera.view.zoom/360*c.dpr,exactNeeded=!baseGpu.gpuAtlas.vector&&!c.moving&&density>64*1.5&&c.width*c.height<=1048576;
@@ -179,15 +168,11 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
      }
      globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('atlas check');const ticket=presentation?.ticket,atlas=exact?null:await prepareAtlas(c,{poseKey,signal,session,preferGpu:preferGpuAtlas,onProgress:(completed,total)=>{if(live()&&ticket)presentation.noteTemporalProgress?.(ticket,token,completed,total);}});if(!live())return;globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.(atlas?'atlas sample ready':'exact territory and physical sampling');
      if(atlas?.gpuAtlas){if(!preferGpuAtlas)fail('GPU atlas without surface support');validateGpuAtlas(atlas.gpuAtlas,atlas.physical,c);const {atlas:sourceAtlas,histories}=atlas.gpuAtlas;
-      // An admitted vector plan can serve the latest camera, rather than
-      // doing label layout and painting an obsolete pointer pose. Never
-      // replace a resident view with a plan that lacks current coverage.
+      // Every admitted vector world covers every pose for this date.
       if(atlas.gpuAtlas.vector&&desired&&sameSource(desired,c)&&frameKey(desired)!==poseKey){
        pending=null;
-       if(sourceAtlas.covers(desired)||(!baseGpu?.gpuAtlas?.atlas.covers(desired)&&sourceAtlas.coversGeometry?.(desired))){
         if(baseGpu?.gpuAtlas?.atlas!==sourceAtlas)detailRevision++;
         baseGpu={key,poseKey,context:c,territory:{status:'ready',day:c.day,sourceDigest:c.sourceDigest},physical:atlas.physical,session,gpuAtlas:{...atlas.gpuAtlas,atlas:sourceAtlas,histories,...gpuPaint(sourceAtlas,histories,c.style)},atlas:true,detailRevision};
-       }
        invalidate('analytic-vector-navigation-ready');return;
       }
       const labels=await prepareLabels(c,{poseKey,signal});if(!live())return;if(labels?.status!=='ready'||labels.poseKey!==poseKey||typeof labels.hit!=='function')fail('labels not admitted');ready={key,poseKey,context:c,territory:{status:'ready',day:c.day,sourceDigest:c.sourceDigest},physical:atlas.physical,labels,session,gpuAtlas:{...atlas.gpuAtlas,atlas:sourceAtlas,histories,...gpuPaint(sourceAtlas,histories,c.style)},atlas:true,detailRevision};baseGpu=ready;pending=null;invalidate('analytic-frame-ready');return;}
@@ -201,7 +186,20 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
  function canPresentVisualFrame(frame,result=null){return !disposed&&!!staged&&staged.frame===frame&&(!result||result.succeeded===true)&&(!presentation||presentation.canPresentVisualFrame(frame,result));}
  function commitVisualFrame(frame){if(!canPresentVisualFrame(frame))return false;const next=staged;staged=null;const before=accepted;try{globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('GPU submit');const result=next.reused&&before&&!held?{status:'presented',labelHit:before.labelHit}:submit(next,before);if(result?.status!=='presented'||typeof result.labelHit!=='function')throw Error('Analytic submit did not publish matching pixels and labels');const publish=()=>{accepted=Object.freeze({...next,labelHit:result.labelHit});if(!next.reused||held)revision++;held=false;stopUnused();onAccepted(accepted);if(next.gpuAtlas&&!next.gpuAtlas.vector&&!detailRequested)queueMicrotask(()=>{if(!disposed)invalidate('analytic-detail-start')});};if(presentation){if(!presentation.commitVisualFrame(frame,publish))throw Error('Temporal publication refused');}else publish();return true;}catch(e){held=true;try{preserve(before,e)}catch{}onHold(e);return false;}}
  function canPickFrame(){return !disposed&&!held&&!!accepted&&(!desired||accepted.context.generation===desired.generation&&accepted.context.contextRevision===desired.contextRevision&&accepted.context.day===desired.day&&accepted.context.sourceDigest===desired.sourceDigest);}
- async function queryObjectRefs(point,{includeHydro=true,includeLabels=true,signal}={}){const scene=accepted;if(!canPickFrame())throw abort();const current=()=>!disposed&&!held&&scene.poseKey===accepted?.poseKey&&!signal?.aborted;const check=()=>{if(!current())throw abort()};check();const label=scene.labelHit(point);if(label&&(includeLabels||label.domain==='territorial'))return[label];const coord=scene.context.camera.screenToGeo(point);if(!coord)return[];const [water,territory]=await Promise.all([scene.physical.pick(coord,{signal}),scene.session.pick({coordinate:coord,...(scene.territory.rootDepth===undefined?{}:{rootDepth:scene.territory.rootDepth})},{signal})]);check();if(water?.status!=='ready'||territory?.kind==='hold'||!Array.isArray(territory?.owners)||!Array.isArray(water.ids))throw Error('Exact displayed source pick unavailable');const visible=water.ids.filter(id=>{const p=scene.context.style.water.get(id);return p?.visible&&(!p.builtin||scene.context.style.lakes!==false)});if(visible.length){if(!includeHydro)return[];const selectable=visible.filter(id=>scene.context.style.water.get(id).selectable!==false);if(!selectable.length)return[];const refs=await admitHydro(selectable,{signal,isCurrent:current});check();return refs;}
-   const histories=new Map(territory.owners),own=ownerRows(territory,histories,scene.context.style);return own.owners.map(refForId).filter(Boolean);}
+ async function queryObjectRefs(point,{includeHydro=true,includeLabels=true,signal}={}){const scene=accepted;if(!canPickFrame())throw abort();const current=()=>!disposed&&!held&&scene.poseKey===accepted?.poseKey&&!signal?.aborted;const check=()=>{if(!current())throw abort()};check();const label=scene.labelHit(point);if(label&&(includeLabels||label.domain==='territorial'))return[label];const coord=scene.context.camera.screenToGeo(point);if(!coord)return[];let water,territory,histories;
+   if(scene.gpuAtlas?.vector){
+    // Use precisely the pages and dated bindings that produced these pixels.
+    // The positive limits are excluded from the half-open world grid.
+    const [lon,lat]=coord;
+    const sample=queryVectorWorld(scene.gpuAtlas.atlas,lon===180?-180:lon,lat===90?90-1e-12:lat);
+    if(!sample)fail('Published vector pick is outside the world');
+    territory=sample.territory;histories=scene.gpuAtlas.histories;
+    water={ids:[...new Set([...sample.lake.waters,...sample.water.waters])]};
+   }else{
+    [water,territory]=await Promise.all([scene.physical.pick(coord,{signal}),scene.session.pick({coordinate:coord,...(scene.territory.rootDepth===undefined?{}:{rootDepth:scene.territory.rootDepth})},{signal})]);check();if(water?.status!=='ready'||territory?.kind==='hold'||!Array.isArray(territory?.owners)||!Array.isArray(water.ids))throw Error('Exact displayed source pick unavailable');
+    histories=new Map(territory.owners);
+   }
+   const visible=water.ids.filter(id=>{const p=scene.context.style.water.get(id);return p?.visible&&(!p.builtin||scene.context.style.lakes!==false)});if(visible.length){if(!includeHydro)return[];const selectable=visible.filter(id=>scene.context.style.water.get(id).selectable!==false);if(!selectable.length)return[];const refs=await admitHydro(selectable,{signal,isCurrent:current});check();return refs;}
+   const own=ownerRows(territory,histories,scene.context.style);return own.owners.map(refForId).filter(Boolean);}
  return Object.freeze({renderFrame,commitVisualFrame,canPresentVisualFrame,queryObjectRefs,canPickFrame,getPickingRevision:()=>revision,isPublishedCurrent:()=>canPickFrame()&&accepted.key===desired?.key,accepted:()=>accepted,preserveTemporalFrame(){cancel();held=true;preserve(accepted)},isFramePreserved:()=>held,resetProjectRenderState(){resetDetailRetry();cancel();detailJob?.controller.abort();baseGpu=detailGpu=detailJob=null;detailRequested=exactRequested=null;detailRevision=0;accepted=null;desired=null;held=false;revision++;stopUnused()},retryMapPreparation:retry,dispose(){disposed=true;resetDetailRetry();cancel();detailJob?.controller.abort();baseGpu=detailGpu=detailJob=null;accepted=null;stopUnused();}});
 }
