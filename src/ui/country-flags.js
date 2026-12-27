@@ -1,3 +1,4 @@
+import {resolveBuiltinFlag} from '../data/builtin-flag-assets.js';
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value || {}, key);
 const text = value => String(value ?? '').trim();
 
@@ -75,7 +76,8 @@ function normalizedFlagUrl(value) {
   return typeof value === 'string' && value.trim() ? value : null;
 }
 
-function displayFlagUrl(value) {
+function displayFlagUrl(input) {
+  const value=resolveBuiltinFlag(input);
   return FRENCH_TRICOLOR_VENDOR_URLS.has(value) ? FRENCH_TRICOLOR_URL : normalizedFlagUrl(value);
 }
 

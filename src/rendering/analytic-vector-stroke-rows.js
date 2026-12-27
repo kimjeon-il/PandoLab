@@ -128,31 +128,36 @@ export function buildVectorStrokeGpuCells(world,{cellRoots=8,dirty=null,maxBytes
  const {counts}=visitVectorStrokeChunks(world,(root,source)=>{
    const x=root%world.rootCols,y=Math.floor(root/world.rootCols),base=Math.floor(x/cellRoots)+':'+Math.floor(y/cellRoots);
    if(dirty&&!dirty.has(base))return;
-   const compact=[];
-   for(let i=0;i<source.length;i+=8){
-    const x=source[i],y=source[i+1],dx=source[i+2]-x,dy=source[i+3]-y;
-    const parts=Math.max(1,Math.ceil(Math.max(Math.abs(dx),Math.abs(dy))/maxSpanRoot));
-    total+=parts*36;if(total>maxBytes)throw Error('GPU vector stroke budget exceeded');
-    for(let j=0;j<parts;j++)compact.push(x+dx*j/parts,y+dy*j/parts,
-     j+1===parts?source[i+2]:x+dx*(j+1)/parts,j+1===parts?source[i+3]:y+dy*(j+1)/parts,
-     source[i+4],source[i+5],source[i+6],source[i+7]);
-   }
-   // Political/shoreline, named water and builtin lake visibility have independent lifetimes.
-   // Store them as separate immutable instances within the same geographic
-   // cell, with no duplicated source coordinates or extra source scan.
+   // Count the exact output lanes before expanding long segments. Avoid
+   // materializing a second world of temporary double-precision points.
    const laneOf=role=>role>=2?role-1:0;
-   const counts=[0,0,0];for(let j=0;j<compact.length;j+=8)counts[laneOf(compact[j+6])]++;
+   const counts=[0,0,0];
+   const splits=i=>Math.max(1,Math.ceil(Math.max(Math.abs(source[i+2]-source[i]),Math.abs(source[i+3]-source[i+1]))/maxSpanRoot));
+   for(let i=0;i<source.length;i+=8){
+    const n=splits(i);
+    total+=n*36;if(total>maxBytes)throw Error('GPU vector stroke budget exceeded');
+    counts[laneOf(source[i+6])]+=n;
+   }
    const lanes=counts.map((n,lane)=>{
     if(!n)return null;
     const key=base+':'+lane;
     let g=groups.get(key);if(!g){g={chunks:[],size:0,hydroRole:lane?lane+1:0,bounds:[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity]};groups.set(key,g);}
     const packed=new Float32Array(n*9);g.chunks.push(packed);g.size+=packed.length;return {g,packed,at:0};
    });
-   for(let j=0;j<compact.length;j+=8){
-    const lane=lanes[laneOf(compact[j+6])],{g,packed,at:i}=lane;
-    const a=xyz(compact[j],compact[j+1]),b=xyz(compact[j+2],compact[j+3]);
-    for(let k=0;k<3;k++){packed[i+k]=a[k];packed[i+3+k]=b[k];g.bounds[k]=Math.min(g.bounds[k],a[k]-boundPad,b[k]-boundPad);g.bounds[k+3]=Math.max(g.bounds[k+3],a[k]+boundPad,b[k]+boundPad);}
-    packed[i+6]=compact[j+4];packed[i+7]=compact[j+5];packed[i+8]=compact[j+6];lane.at+=9;
+   for(let j=0;j<source.length;j+=8){
+    const lane=lanes[laneOf(source[j+6])],{g,packed}=lane;
+    const x=source[j],y=source[j+1],dx=source[j+2]-x,dy=source[j+3]-y,n=splits(j);
+    let a=xyz(x,y);
+    for(let p=1;p<=n;p++){
+     const i=lane.at,b=p===n?xyz(source[j+2],source[j+3]):xyz(x+dx*p/n,y+dy*p/n);
+     for(let k=0;k<3;k++){
+      packed[i+k]=a[k];packed[i+3+k]=b[k];
+      g.bounds[k]=Math.min(g.bounds[k],a[k]-boundPad,b[k]-boundPad);
+      g.bounds[k+3]=Math.max(g.bounds[k+3],a[k]+boundPad,b[k]+boundPad);
+     }
+     packed[i+6]=source[j+4];packed[i+7]=source[j+5];packed[i+8]=source[j+6];
+     lane.at+=9;a=b;
+    }
    }
  });
   const cells=[];for(const [key,g] of groups){const rows=new Float32Array(g.size);let at=0;for(const part of g.chunks){rows.set(part,at);at+=part.length;}cells.push({key,rows,bounds:g.bounds,hydro:g.hydroRole>0,hydroRole:g.hydroRole});}

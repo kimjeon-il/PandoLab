@@ -46,7 +46,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  const cs=spec.certifiedRaster??null;if(cs&&(!hex(cs.manifestSha256)||cs.manifest?.sha256!==cs.manifestSha256||cs.manifest.url!=='assets/data/analytic-certified-raster/manifest-'+cs.manifestSha256+'.json'||cs.manifest.encoding!=='identity'||!Number.isSafeInteger(cs.manifest.decodedBytes)||cs.manifest.decodedBytes<1||cs.manifest.decodedBytes>64*1024*1024||cs.manifest.compressedBytes!==cs.manifest.decodedBytes||cs.sourceDigest!==spec.sourceDigest||cs.catalogSha256!==spec.territorialCatalogSha256||cs.sourceArchiveSha256!==spec.manifestSha256||cs.chunkBase!=='assets/data/analytic-certified-raster/chunks/'||!cs.rendererContract||cs.rendererContract.rootDepth!==cs.rootDepth||cs.rendererContract.N!==cs.N))fail('stale certified raster metadata');
  const cacheBudget=renderCacheBudget();let pendingPersistenceBytes=0;
  const reserveDeferredWrite=bytes=>{const size=bytes*2;if(pendingPersistenceBytes+size>cacheBudget.persistenceBytes)return null;pendingPersistenceBytes+=size;let released=false;return()=>{if(!released){released=true;pendingPersistenceBytes-=size;}};};
- const store=createStoredAssetLoader({dataRevision:meta.dataRevision,cachePolicy:'immutable',deferCacheWrite:true,reserveDeferredWrite,resolveUrl:s=>dataAssetUrl(s.url).href});
+ const store=createStoredAssetLoader({startupAssets,dataRevision:meta.dataRevision,cachePolicy:'immutable',deferCacheWrite:true,reserveDeferredWrite,resolveUrl:s=>dataAssetUrl(s.url).href});
  const json=loadJson??(async(s,signal)=>{if(!hex(s?.sha256)||![s.compressedBytes,s.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0))fail('invalid immutable asset receipt');
   const warmed=await startupAssets?.take(s);
   signal?.throwIfAborted();

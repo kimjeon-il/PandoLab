@@ -7,7 +7,7 @@ import { decodeStoredBuffer, validateAssetLength } from './asset-decompression.j
 const assetFlightsByScope = new WeakMap();
 const processingTimedOut=error=>['PL-ASSET-VERIFY-TIMEOUT','PL-ASSET-DECODE-TIMEOUT'].includes(error?.code);
 // Shared stored-byte cache, integrity and decoding owner for packed world and catalog assets.
-export function createStoredAssetLoader({dataRevision, resolveUrl, report = () => {}, fetchFn = globalThis.fetch, cacheStorage = globalThis.caches, cachePolicy = 'revision', deferCacheWrite = false, reserveDeferredWrite = null, subtle = globalThis.crypto?.subtle,cacheTimeoutMs=1500,processingTimeoutMs=60000}) {
+export function createStoredAssetLoader({startupAssets=null,dataRevision, resolveUrl, report = () => {}, fetchFn = globalThis.fetch, cacheStorage = globalThis.caches, cachePolicy = 'revision', deferCacheWrite = false, reserveDeferredWrite = null, subtle = globalThis.crypto?.subtle,cacheTimeoutMs=1500,processingTimeoutMs=60000}) {
  const flightScope = cacheStorage || fetchFn;
  if (!assetFlightsByScope.has(flightScope))assetFlightsByScope.set(flightScope, new Map());
  const storedFlights = assetFlightsByScope.get(flightScope);
@@ -310,7 +310,7 @@ async function loadAsset(spec, phase, key, label, validate, signal = null){
  const transport={url,sha256,compressedBytes:bytes,decodedBytes:bytes,encoding:'identity'};
  let flight=packs.get(sha256);
  if(!flight){
-  flight=loadRepresentation(transport,phase,sha256,label,b=>b,null,'stored').then(result=>result.value);
+  flight=Promise.resolve(startupAssets?.take(transport)).then(warmed=>warmed??loadRepresentation(transport,phase,sha256,label,b=>b,null,'stored').then(result=>result.value));
   flight.catch(()=>{if(packs.get(sha256)===flight)packs.delete(sha256);});
  }
  packs.delete(sha256);packs.set(sha256,flight);

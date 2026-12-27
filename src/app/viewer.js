@@ -1,3 +1,4 @@
+import {hasRoleSnapshot} from '../rendering/analytic-role-snapshot.js';
 import { openPublishedMap } from '../data/external-runtime-data.js';
 import { presentViewerLoadStatus } from './viewer-load-status.js';
 import { createStoredAssetLoader,createStartupAssetPool } from '../data/stored-asset-loader.js';
@@ -67,7 +68,23 @@ function start() {
           const required=[...(a.coreRead?.parts??[]),a.renderCatalog,a.manifest,a.physical?.manifest,a.countryLabels];
           const maxDecodedBytes=(navigator.deviceMemory<=2?24:48)*1024**2;
           startupAssets=createStartupAssetPool(loader,{signal:controller.signal,maxDecodedBytes});
+          const index=startupAssets.warm([a.manifest]);
           void startupAssets.warm(required,{storedFallback:required});
+          // On a cold start transfer the first coordinate packs alongside
+          // document admission. The renderer consumes the verified buffers.
+          if(navigator.deviceMemory>=4&&a.faceSource==='signed-face-index'){
+            Promise.all([index,hasRoleSnapshot()]).then(([[bytes],cached])=>{
+              if(!bytes||cached||controller.signal.aborted)return;
+              const packs=new Map();
+              for(const {pack} of JSON.parse(new TextDecoder().decode(bytes)).pools.vertex){
+                if(!pack)continue;
+                const {sha256,bytes:size}=pack;
+                packs.set(sha256,{url:a.chunkBase+sha256+'.bin',sha256,encoding:'identity',compressedBytes:size,decodedBytes:size});
+                if(packs.size===6)break;
+              }
+              return startupAssets.warm([...packs.values()]);
+            }).catch(error=>console.debug('Coordinate prefetch deferred',error));
+          }
         }else if (!coreReady) warmCatalog(map,controller.signal).catch(error => {
           if (!controller.signal.aborted) console.debug('Startup catalog prefetch deferred to renderer',error);
         });
