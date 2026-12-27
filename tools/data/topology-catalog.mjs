@@ -4,7 +4,7 @@ import {builtinCountryAssets,validateBuiltinReadIndex} from '../../src/data/buil
 import {builtinIdentityRegistry} from '../../src/data/builtin-country-identity.js';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
 import {createOutlineLookup} from '../../scripts/lib/globe-analytic-outlines.mjs';
-import {facePeriods,lastDay,startDay,splitFaceBinding} from '../../scripts/lib/globe-face-periods.mjs';
+import {facePeriods,lastDay,startDay,splitFaceBinding,resolveDisplayPeriod} from '../../scripts/lib/globe-face-periods.mjs';
 import {parseTemporal,temporalFollowingDay} from '../../src/document/temporal.js';
 import {normalizeTimelineRecords} from '../../src/document/timeline-records.js';
 import {readBuiltinCountryStoredBytes,encodeBuiltinCountries,finalizeBuiltinWorldFiles,applyReviewedDisplayCoalescences} from './builtin-country-bytes.mjs';
@@ -382,9 +382,13 @@ export function refreshOutlineAssets(data,index,bindings){
   for(const [id,update] of updates)Object.assign(assets.get(id),update);
 }
 
-export function topologyCatalog(data,read,batches=[],readSource,scope=null){
-  const previous=JSON.parse(read('index.json')),index=structuredClone(previous);
-  const periods=facePeriods(data),assets=new Map(),files=new Map(),changed=[];
+export function topologyCatalog(data,read,batches=[],readSource,scope=null,{boundaryOnly=false,deferIndex=false,periods=facePeriods(data),previous=JSON.parse(read('index.json'))}={}){
+  if(boundaryOnly&&batches.length)throw Error('Boundary edits cannot replace territory definitions');
+  // Boundary edits replace the read index and asset list, and only assign
+  // top-level descriptor fields. Do not clone the complete historical index.
+  const index=boundaryOnly?{...previous,entities:previous.entities.map(entry=>({...entry}))}:structuredClone(previous);
+  const assets=new Map(),files=new Map(),changed=[];
+  const originalAssets=boundaryOnly?new Map(previous.geometryAssets.map(asset=>[asset.id,asset])):null;
   const coalescences=data.displayCoalescences??[],usedCoalescences=new Set();
   if(!Array.isArray(coalescences))throw Error('Invalid reviewed display coalescences');
   const {outline}=createFaceOutlines(data,new Map(data.shared.links));
@@ -454,6 +458,11 @@ export function topologyCatalog(data,read,batches=[],readSource,scope=null){
         const active=timeline.find(p=>p.from<=from&&p.to>=to);
         if(!active)throw Error('Uncovered face interval '+entry.entityId+' '+from+' '+to);
         const {faces,ref}=active;
+        // A pure boundary edit preserves ownership and reviewed bindings.
+        // The reference binds all input edges at this date. Do not rebuild
+        // other periods just because the same owner appears in them.
+        const existing=originalAssets?.get(ref.id);
+        if(existing&&existing.version===ref.version)assets.set(ref.id,existing);
         if(!assets.has(ref.id)){
           const {geometry}=outline({faces,day:from});
           const raw=JSON.stringify(geometry);
@@ -473,9 +482,22 @@ export function topologyCatalog(data,read,batches=[],readSource,scope=null){
       for(const review of group??[]){
         if(review.owner!==entry.entityId)continue;
         for(const {from,to,ref} of review.periods){
-          if(!descriptor.timelineRecords.geometryBindings.some(row=>startDay(row.validFrom)===from&&
-            (row.validTo??lastDay)===to&&row.geometryRef.id===ref.id&&row.geometryRef.version===ref.version))
-            throw Error('Stale reviewed display binding '+entry.entityId+' '+review.face+' '+from);
+          const bound=(a,b,r)=>descriptor.timelineRecords.geometryBindings.some(row=>startDay(row.validFrom)===a&&
+            (row.validTo??lastDay)===b&&row.geometryRef.id===r.id&&row.geometryRef.version===r.version);
+          if(bound(from,to,ref))continue;
+          // An exclusion on the discarded side of an authenticated display
+          // join stays attached to its original face. Never transfer it to
+          // the selected outline, which must already omit that face.
+          if(group===display.displayOwnerMeshExclusions&&descriptor.timelineRecords.geometryBindings.some(row=>{
+            const a=startDay(row.validFrom),b=row.validTo??lastDay;
+            if(a>from||b<to)return false;
+            const active=timeline.filter(p=>p.from<=b&&p.to>=a);
+            if(active.length<2||!active.some(p=>p.from===from&&p.to===to&&p.ref.id===ref.id&&
+              p.ref.version===ref.version&&p.faces.includes(review.face)))return false;
+            const selected=resolveDisplayPeriod(data,active,entry.entityId,a,b,row.geometryRef,outline);
+            return selected&&!selected.period.faces.includes(review.face);
+          }))continue;
+          throw Error('Stale reviewed display binding '+entry.entityId+' '+review.face+' '+from);
         }
       }
     }
@@ -498,8 +520,8 @@ export function topologyCatalog(data,read,batches=[],readSource,scope=null){
   if(usedCoalescences.size!==coalescences.length)throw Error('Unconsumed reviewed display coalescences');
   index.geometryAssets=[...assets.values()];
   encodeBuiltinCountries(index,changed,files);
-  finalizeBuiltinWorldFiles(index,files,{previousIndex:previous,faceEdition:true});
+  finalizeBuiltinWorldFiles(index,files,{previousIndex:previous,faceEdition:true,deferIndex});
   validateBuiltinReadIndex(index);
   const retained=new Set(builtinCountryAssets(index).map(s=>s.file));
-  return {files,registry,removed:builtinCountryAssets(previous).filter(s=>!retained.has(s.file)),count:changed.length};
+  return {files,registry,index,removed:builtinCountryAssets(previous).filter(s=>!retained.has(s.file)),count:changed.length};
 }

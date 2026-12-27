@@ -1,4 +1,5 @@
 import {isDeepStrictEqual} from 'node:util';
+import {faceManifestHeader} from '../../scripts/lib/globe-analytic-source.mjs';
 import {contentHash} from './library-content.mjs';
 import {territorialCountryPrefix as sourceDirectory} from './territorial-source-archive.mjs';
 
@@ -70,12 +71,32 @@ function integrateTerritories(index,receipt){
   return true;
 }
 
-export function prepareTerritoryWrite(files,baseline,read,removed=new Map()){
+export function prepareTerritoryWrite(files,baseline,read,removed=new Map(),catalog){
   const paths=[...files.keys(),...removed.keys()];
   if(!paths.some(territoryInput))return;
   if(removed.has(worldIndexPath)||removed.has(manifestPath))throw Error('Cannot remove the live territory catalog');
-  const index=JSON.parse(files.get(worldIndexPath)??read(worldIndexPath));
-  const receipt=path=>removed.has(path)?undefined:files.has(path)?contentHash(files.get(path)):baseline[path]?.sha256;
+  if(catalog&&files.has(worldIndexPath))throw Error('Two simultaneous territory catalog writers');
+  const index=catalog?.index??JSON.parse(files.get(worldIndexPath)??read(worldIndexPath));
+  const hashes=new WeakMap();
+  function receipt(path){
+    if(removed.has(path))return;
+    if(!files.has(path))return baseline[path]?.sha256;
+    const bytes=files.get(path);
+    if(!hashes.has(bytes))hashes.set(bytes,contentHash(bytes));
+    return hashes.get(bytes);
+  }
+  if(catalog){
+    // Both objects belong to this save. Identity and observation tables
+    // cannot be edited in a boundary-only transaction.
+    if(index.sourceCatalog!==catalog.previous.sourceCatalog||index.sourceIdentities!==catalog.previous.sourceIdentities)
+      throw Error('Unexpected observation edit in a boundary transaction');
+    integrateTerritories(index,receipt);
+    files.set(worldIndexPath,Buffer.from(JSON.stringify(index)+'\n'));
+    paths.push(worldIndexPath);
+    assertTerritoryScope(paths,baseline,receipt,path=>files.get(path)??read(path),index,read,catalog.previous);
+    // These byte receipts belong to this single synchronous archive write.
+    return hashes;
+  }
   assertTerritoryScope(paths,baseline,receipt,path=>files.get(path)??read(path),index,read);
   if(integrateTerritories(index,receipt)){
     files.set(worldIndexPath,Buffer.from(JSON.stringify(index)+'\n'));
@@ -84,12 +105,12 @@ export function prepareTerritoryWrite(files,baseline,read,removed=new Map()){
   }
 }
 
-export function assertTerritoryScope(paths,baseline,receipt,read,index,readBaseline){
+export function assertTerritoryScope(paths,baseline,receipt,read,index,readBaseline,previous){
   const changed=path=>baseline[path]?.sha256!==receipt(path);
   const parts=paths.filter(p=>p.startsWith(faceDirectory)&&p!==manifestPath&&changed(p));
   if(parts.length||changed(manifestPath)){
     if(!changed(manifestPath))throw Error('Changed territorial faces require a matching manifest');
-    const manifest=JSON.parse(read(manifestPath));
+    const manifest=faceManifestHeader(read(manifestPath));
     if(manifest.schemaVersion!==2||manifest.parent!=='world'||!manifest.chunks)
       throw Error('Invalid shared territory manifest');
     const expected=new Map();
@@ -108,7 +129,7 @@ export function assertTerritoryScope(paths,baseline,receipt,read,index,readBasel
      !Array.isArray(observations.snapshots)||!Array.isArray(observations.lineages))
     throw Error('Missing integrated territory observations');
   if(!changed(worldIndexPath)&&!projected.length)return;
-  const prior=JSON.parse(readBaseline(worldIndexPath)).sourceCatalog;
+  const prior=(previous??JSON.parse(readBaseline(worldIndexPath))).sourceCatalog;
   const revised=!isDeepStrictEqual(observations,prior);
   if(revised&&!paths.some(p=>p.startsWith(sourceRoot)&&changed(p)))
     throw Error('Territory observations cannot be edited independently');

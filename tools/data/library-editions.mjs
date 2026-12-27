@@ -89,40 +89,60 @@ function released(tagName,name,start,length){
     'https://github.com/'+repo+'/releases/download/'+tagName+'/'+name+'?download=1&v='+Date.now()],{stdio:'pipe',maxBuffer:(length??128*1024**2)+1024});
 }
 const worldManifest='assets/data/territories/faces/world/manifest.json';
+const worldIndex='assets/data/territories/index.json';
+const segmented=path=>path===worldManifest||path===worldIndex;
 // Content-defined boundaries re-synchronize after insertion or removal.
 // Hash the original bytes: no JSON parsing, canonicalization or coordinate rewrite.
 const gear=Uint32Array.from({length:256},(_,i)=>parseInt(contentHash(Buffer.from([i])).slice(0,8),16));
-function* manifestBlocks(bytes){
-  let start=0,state=0;
-  for(let i=0;i<bytes.length;i++){
-    state=((state<<1)+gear[bytes[i]])>>>0;
-    const length=i+1-start;
-    if(i+1!==bytes.length&&(length<32768||((state&65535)!==0&&length<262144)))continue;
-    const body=bytes.subarray(start,i+1);
-    yield {body,start,sha256:contentHash(body),bytes:length};
-    start=i+1;state=0;
+const blockOffsets=new WeakMap();
+// Only the low 16 bits decide a boundary. At the first eligible byte
+// all contributions from earlier than 16 positions have shifted out.
+function blockEnd(bytes,start){
+  const limit=Math.min(start+262144,bytes.length);
+  let state=0;
+  for(let i=start+32768-16;i<limit;i++){
+    state=(state<<1)+gear[bytes[i]]|0;
+    if(!(state&65535)&&i>=start+32768-1)return i+1;
   }
+  return limit;
+}
+export function* manifestBlocks(bytes,digest=contentHash(bytes)){
+  const prior=blockOffsets.get(bytes);
+  if(prior?.digest===digest){
+    for(const row of prior.rows)yield {...row,body:bytes.subarray(row.start,row.start+row.bytes)};
+    return;
+  }
+  const rows=[];
+  let start=0;
+  while(start<bytes.length){
+    const end=blockEnd(bytes,start),body=bytes.subarray(start,end);
+    const row={start,sha256:contentHash(body),bytes:end-start};
+    rows.push(row);
+    yield {...row,body};
+    start=end;
+  }
+  blockOffsets.set(bytes,{digest,rows});
 }
 function inherit(entry,revision){
   if(!entry.blocks)return {...entry,edition:entry.edition||revision};
   return {...entry,blocks:entry.blocks.map(b=>b.original||b.origin?b:{...b,origin:revision})};
 }
-function planManifest(parent,prior,body,pack,readPrior){
-  const available=new Map(),entry=parent.index?.files[worldManifest];
+function planManifest(parent,prior,path,body,pack,readPrior,sha256){
+  const available=new Map(),entry=parent.index?.files[path];
   if(prior?.blocks){
     for(const b of prior.blocks)available.set(b.sha256,b);
   }else if(entry){
-    const original=readPrior?readPrior():parent.decode(entry);
+    const original=readPrior?readPrior(path):parent.decode(entry);
     if(original.length!==entry.bytes||contentHash(original)!==entry.sha256)throw Error('Invalid prior world manifest');
-    for(const {start,sha256,bytes} of manifestBlocks(original))
+    for(const {start,sha256,bytes} of manifestBlocks(original,entry.sha256))
       available.set(sha256,{original:parent.revision,start,sha256,bytes});
   }
   const blocks=[];
-  for(const chunk of manifestBlocks(body)){
+  for(const chunk of manifestBlocks(body,sha256)){
     if(!available.has(chunk.sha256))available.set(chunk.sha256,pack(chunk.body));
     blocks.push(available.get(chunk.sha256));
   }
-  return {blocks,bytes:body.length,sha256:contentHash(body)};
+  return {blocks,bytes:body.length,sha256};
 }
 
 export function assembleManifest(spec,original,part){
@@ -158,9 +178,7 @@ export function edition(revision){
     if(!draft)throw error;
     packed=assetBytes(draft.assets.find(a=>a.name==='edition.json.gz'));
   }
-  if(contentHash(packed).slice(0,40)!==revision)throw Error('Edition descriptor hash mismatch');
-  const meta=JSON.parse(gunzipSync(packed,{maxOutputLength:128*1024**2}));
-  if(meta.schema!=='pando-edition-v1')throw Error('Unknown edition schema');
+  const meta=editionDescriptor(revision,packed);
   const {index,parent,base,locations}=meta;
   const packs=new Map();
   function prefetch(paths){
@@ -189,7 +207,7 @@ export function edition(revision){
     const e=locations[path],source=e.edition||revision;
     if(source!==revision)return edition(source).read(path);
     if(!e.blocks)return packedPart(e);
-    if(path!==worldManifest)throw Error('Unexpected segmented asset');
+    if(!segmented(path))throw Error('Unexpected segmented asset');
     const originals=new Map(),sources=new Map();
     return assembleManifest(e,id=>{
       if(!originals.has(id)){
@@ -253,16 +271,49 @@ export function planEdition(parent,index,resources,reviewRecords=[],readPrior){
     if(!needed.has(path))throw Error('Unreferenced edition resource: '+path);
     const body=resources.get(path);
     if(!Buffer.isBuffer(body)||body.length>128*1024**2)throw Error('Invalid edition resource: '+path);
-    locations[path]=path===worldManifest?planManifest(parent,locations[path],body,pack,readPrior):pack(body);
+    const existing=locations[path],sha256=contentHash(body);
+    if(existing?.bytes===body.length&&existing.sha256===sha256)continue;
+    locations[path]=segmented(path)&&index.files[path]?.encoding==='identity'?
+      planManifest(parent,existing,path,body,pack,readPrior,sha256):pack(body);
   }
   flush();
   const manifest={schema:'pando-edition-v1',parent:parent.revision,base:parent.base||parent.revision,locations,index,reviewRecords};
   const packed=gzipSync(json(manifest));
-  return {revision:contentHash(packed).slice(0,40),packed,batches};
+  return {revision:contentHash(packed).slice(0,40),packed,batches,locations};
+}
+
+export function editionDescriptor(revision,packed){
+  if(!Buffer.isBuffer(packed)||contentHash(packed).slice(0,40)!==checked(revision))throw Error('Edition descriptor hash mismatch');
+  const meta=JSON.parse(gunzipSync(packed,{maxOutputLength:128*1024**2}));
+  if(meta.schema!=='pando-edition-v1')throw Error('Unknown edition schema');
+  return meta;
+}
+
+// A workbench process can exit after sealing an edition. Validate every pack
+// against the immutable descriptor before making any remote change on restart.
+export function verifyPreparedEdition({revision,packed,batches},parent,channel){
+  const meta=editionDescriptor(revision,packed);
+  if(meta.parent!==checked(parent)||channel!=='work/active'&&!trialName.test(channel)||
+      meta.index.verification!==(channel==='work/active'?undefined:channel))
+    throw Error('Incorrect prepared edition parent or channel');
+  const expected=new Set();
+  for(const entry of Object.values(meta.locations)){
+    if(entry.edition)continue;
+    for(const b of entry.blocks??[entry])if(!b.original&&!b.origin)expected.add(b.object);
+  }
+  if(batches.size!==expected.size)throw Error('Unexpected prepared edition packs');
+  for(const key of expected){
+    const bytes=batches.get(key);
+    if(!Buffer.isBuffer(bytes)||contentHash(bytes)!==key)throw Error('Invalid prepared edition pack');
+  }
+  return meta;
 }
 
 export function storeEdition(parent,index,resources,reviewRecords=[],readPrior){
-  const {revision,packed,batches}=planEdition(parent,index,resources,reviewRecords,readPrior);
+  return uploadEdition(planEdition(parent,index,resources,reviewRecords,readPrior));
+}
+
+export function uploadEdition({revision,packed,batches}){
   const name=tag(revision);
   const release=list('?per_page=100').find(r=>r.tag_name===name)||
     request('',{tag_name:name,target_commitish:'main',name:'Library edition '+revision,draft:true,make_latest:'false'});

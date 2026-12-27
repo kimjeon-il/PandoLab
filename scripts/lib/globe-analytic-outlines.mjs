@@ -117,7 +117,7 @@ export function readGlobeOutlines(read,root=worldFaceRoot,{mapOwner=null}={}){
 }
 // Rehydrate only the owners whose dated dependencies changed. Preserve
 // source order when choosing the first directed use of a shared run.
-export function indexedOutlineData(index,wanted,mapOwner){
+export function indexedOutlineData(index,wanted,mapOwner,vertexNumbers){
  const {db:{get},base,path,item,manifest}=index;
  const owners=new Map(),arcs=new Map(),sides=new Map(),alternates=new Map(),decoded=new Map(),links=[];
  const owner=id=>mapOwner?mapOwner(id):id;
@@ -167,22 +167,29 @@ export function indexedOutlineData(index,wanted,mapOwner){
  const arcBytes=(id,day)=>edition(id,day).sourceSha256;
  function arcPath(id,day){
   const v=edition(id,day);
-  if(!decoded.has(v.sourceSha256))decoded.set(v.sourceSha256,path(v.refs).map(makePoint));
+  if(!decoded.has(v.sourceSha256))decoded.set(v.sourceSha256,vertexNumbers?
+   path(v.refs,(raw,id)=>{
+    const point=makePoint(raw);
+    vertexNumbers.set(point.xy,id);
+    return point;
+   }):path(v.refs).map(makePoint));
   return decoded.get(v.sourceSha256);
  }
- const features=new Map();
+ const features=new Map(),stable=new Map();
  function feature(face,day){
+  if(stable.has(face))return stable.get(face);
   const ids=sides.get(face);
   const key=JSON.stringify(ids.map(id=>[arcs.get(id).left===face,arcBytes(id,day)]));
   if(!features.has(key))features.set(key,{asset:{contentSha256:sha(key)}});
+  if(!ids.some(id=>alternates.has(id)))stable.set(face,features.get(key));
   return features.get(key);
  }
  return {owners,arcs,sides,alternates,arcBytes,arcPath,feature,shared:{links},outlineRepairs:manifest.outlineRepairs,
   displayCoalescences:(manifest.displayCoalescences??[]).map(r=>({...r,owner:owner(r.owner)}))};
 }
 
-export function createOutlineLookup(data,bindings,{onMismatch}={}){
-  const periods=facePeriods(data),lookup=new Map();
+export function createOutlineLookup(data,bindings,{onMismatch,periods=facePeriods(data)}={}){
+  const lookup=new Map();
   const links=new Map(data.shared.links);
   const {arcs,outline}=createFaceOutlines(data,links);
   for(const {objectRef,validFrom,validTo,geometryRef} of bindings){

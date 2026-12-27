@@ -55,7 +55,7 @@ export function openFaceIndex(cwd,revision,progress=()=>{},{interactive=false}={
   }
   if(dataRevision===revision)store.catalog(revision,meta);
  }
- const {index,bindings,hashes}=meta,stats={files:0,bytes:0,constructed:0};
+ const {index,bindings,hashes}=meta,stats={dataRevision,files:0,bytes:0,constructed:0};
  function batch(paths){
   const files=new Map(paths.map(p=>[p,store.read(dataRevision,p)]));
   for(const b of files.values()){stats.files++;stats.bytes+=b.length;}
@@ -65,7 +65,7 @@ export function openFaceIndex(cwd,revision,progress=()=>{},{interactive=false}={
  const bytes=batch([manifestPath]).get(manifestPath);
  if(sha(bytes)!==spec.sha256)throw Error('Invalid world face manifest');
  const manifest=JSON.parse(bytes);
- const editionReader=()=>createAnalyticInputReader(p=>p===manifestPath?bytes:batch([p]).get(p),batch,null,progress);
+ const editionReader=()=>Object.assign(createAnalyticInputReader(p=>p===manifestPath?bytes:batch([p]).get(p),batch,null,progress),{manifest});
  let topology;
  function open(rebuild=false){
   if(!topology||rebuild){
@@ -94,6 +94,8 @@ export function openFaceIndex(cwd,revision,progress=()=>{},{interactive=false}={
   return raw;
  }
  const drafts=interactive?editCache(store.db,spec.sha256):null;
- return {open,batch,reserve:store.reserve,manifest,index,original,editionReader,drafts,close(){store.close();if(topology&&!topology.stored)reuse.release(topology.sourceDigest);},stats:()=>({...stats,...cache.stats(),drafts:drafts?.stats})};
+ return {open,batch,reserve:store.reserve,manifest,index,original,editionReader,drafts,
+  checkpoint:()=>store.db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get(),
+  close(){store.close();if(topology&&!topology.stored)reuse.release(topology.sourceDigest);},stats:()=>({...stats,...cache.stats(),drafts:drafts?.stats})};
  }catch(error){store.close();throw error;}
 }

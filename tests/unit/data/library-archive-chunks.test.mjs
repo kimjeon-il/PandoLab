@@ -100,6 +100,80 @@ test('actual 32MiB split preserves a larger compressed stream',()=>{const bytes=
 test('declared chunked decompression/packed resource bounds are rejected before allocation',()=>{const x=fixture();x.entry.bytes=2*1024**3+1;assert.throws(()=>decode(x));x.entry.bytes=4096;x.entry.packedBytes=512*1024**2+1;assert.throws(()=>decode(x));});
 test('encoder rejects excessive part inventory before constructing outputs',()=>{const packed=Buffer.alloc(1025);let subarrayCalled=false;packed.subarray=()=>{subarrayCalled=true;throw Error('must not begin constructing parts');};assert.throws(()=>encodeChunkedArchive(packed,{sha256:hash('logical'),bytes:2048},{chunkBytes:1}),/part count exceeds bound/);assert.equal(subarrayCalled,false);});
 
+test('face candidate resumes from verified local inputs without publication or network',async t=>{
+  const {faceEditionInputs,storeLibraryData}=await import('../../../tools/data/library-store.mjs');
+  const {planEdition,verifyPreparedEdition,uploadEdition}=await import('../../../tools/data/library-editions.mjs');
+  const {default:cp}=await import('node:child_process'),{syncBuiltinESMExports}=await import('node:module');
+  const root=fs.mkdtempSync(path.join(tmpdir(),'pando-face-inputs-'));
+  const shared=path.join(root,'.library-data','repository');
+  const old=process.env.PANDOLAB_LIBRARY_DATA_ROOT,exec=cp.execFileSync;
+  process.env.PANDOLAB_LIBRARY_DATA_ROOT=shared;
+  t.after(()=>{
+    cp.execFileSync=exec;syncBuiltinESMExports();
+    if(old===undefined)delete process.env.PANDOLAB_LIBRARY_DATA_ROOT;
+    else process.env.PANDOLAB_LIBRARY_DATA_ROOT=old;
+    fs.rmSync(root,{recursive:true});
+  });
+  const key='assets/data/territories/index.json',body=Buffer.from('parent data');
+  const index=b=>({files:{[key]:{stored:key,sha256:hash(b),bytes:b.length,encoding:'identity'}}});
+  const p=planEdition({revision:'1'.repeat(40)},index(body),new Map([[key,body]]));
+  fs.mkdirSync(path.join(root,'config'));
+  fs.writeFileSync(path.join(root,'config/library-data.json'),JSON.stringify({repository:'kimjeon-il/PandoLab-Data',revision:p.revision}));
+  const transport=new Map([['edition.json.gz',p.packed],...p.batches]);
+  const calls=[];
+  cp.execFileSync=(file,args)=>{
+    assert.equal(file,'curl');
+    const key=new URL(args.at(-1)).pathname.split('/').pop();
+    calls.push(key);assert.ok(transport.has(key));return transport.get(key);
+  };
+  syncBuiltinESMExports();
+  assert.throws(()=>storeLibraryData({root,prefixes:['reports/borders'],materialized:shared}),/cannot select a runtime view/);
+  assert.deepEqual(faceEditionInputs(root,p.revision).read(key),body);
+  assert.equal(calls.length,2);
+  calls.length=0;
+  const {parent,read}=faceEditionInputs(root,p.revision);
+  assert.deepEqual(read(key),body);
+  const same=planEdition(parent,index(body),new Map([[key,body]]));
+  assert.equal(same.batches.size,0);
+  const inherited=verifyPreparedEdition(same,p.revision,'work/active').locations[key];
+  assert.deepEqual(inherited.blocks.map(b=>[b.origin,b.sha256]),[[p.revision,hash(body)]]);
+  const next=Buffer.from('edited data');
+  const plan=planEdition(parent,index(next),new Map([[key,next]]));
+  const verify=(candidate=plan,channel='work/active')=>verifyPreparedEdition(candidate,p.revision,channel);
+  assert.deepEqual(verify().index,index(next));
+  assert.throws(()=>verify({...plan,batches:new Map()}),/packs/);
+  assert.throws(()=>verify({...plan,batches:new Map([[[...plan.batches.keys()][0],body]])}),/pack/);
+  assert.throws(()=>verify({...plan,packed:p.packed}),/descriptor/);
+  assert.throws(()=>verify(plan,'work/review-race-verify-'+'1'.repeat(32)),/channel/);
+  assert.equal(calls.length,0);
+  // Fail after the pack readback. A retry must upload only the descriptor.
+  const release={id:17,tag_name:'library-data-'+plan.revision,draft:true,assets:[]};
+  const saved=new Map(),writes=[];
+  let interrupt=true;
+  cp.execFileSync=(file,args,options)=>{
+    if(file==='gh'){
+      if(args[0]==='auth')return 'fixture';
+      if(args.includes('--paginate'))return JSON.stringify([[release]]);
+      const id=Number(args[1].split('/').pop());
+      assert.ok(saved.has(id));return saved.get(id);
+    }
+    assert.equal(file,process.execPath);
+    const name=new URL(args.at(-1)).searchParams.get('name');
+    if(name==='edition.json.gz'&&interrupt)throw Error('interrupted transfer');
+    const item={id:saved.size+1,name,state:'uploaded',size:options.input.length};
+    saved.set(item.id,options.input);writes.push(name);release.assets.push(item);
+    return JSON.stringify(item);
+  };
+  syncBuiltinESMExports();
+  assert.throws(()=>uploadEdition(plan),/interrupted transfer/);
+  interrupt=false;
+  assert.equal(uploadEdition(plan),plan.revision);
+  assert.equal(uploadEdition(plan),plan.revision);
+  assert.deepEqual(writes,[...plan.batches.keys(),'edition.json.gz']);
+  saved.set(1,Buffer.from('corrupt'));
+  assert.throws(()=>uploadEdition(plan),/Incomplete prior edition asset/);
+});
+
 test('world publication only sends changed blocks and restores earlier release ranges',async()=>{
   const {planEdition,assembleManifest}=await import('../../../tools/data/library-editions.mjs');
   const {fetchReleaseRange}=await import('../../../src/data/external-runtime-data.js');
@@ -115,6 +189,15 @@ test('world publication only sends changed blocks and restores earlier release r
   assert.ok(entry.blocks.some(b=>b.original&&b.start>900000));
   assert.ok([...plan.batches.values()].reduce((n,b)=>n+b.length,0)<body.length/2);
   assert.deepEqual(assembleManifest(entry,()=>original,read),body);
+  const catalog='assets/data/territories/index.json';
+  const catalogIndex=b=>({files:{[catalog]:{stored:catalog,sha256:hash(b),bytes:b.length,encoding:'identity'}}});
+  const catalogPlan=planEdition({...parent,index:catalogIndex(original)},catalogIndex(body),new Map([[catalog,body]]),[],p=>{
+    assert.equal(p,catalog);return original;
+  });
+  const catalogEntry=JSON.parse(gunzipSync(catalogPlan.packed)).locations[catalog];
+  assert.deepEqual(catalogEntry.blocks,entry.blocks);
+  assert.deepEqual(assembleManifest(catalogEntry,()=>original,b=>decodeLibraryArchiveBytes(
+    catalogPlan.batches.get(b.object).subarray(b.offset,b.offset+b.length),b)),body);
   const repeat=planEdition({...meta,revision:plan.revision},index(body),new Map([[key,body]]));
   assert.equal(repeat.batches.size,0);
   const inherited=JSON.parse(gunzipSync(repeat.packed)).locations[key];

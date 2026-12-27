@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
 import {lastDay,facePeriods} from '../../scripts/lib/globe-face-periods.mjs';
 import {encodeFaceTopology} from './face-topology.mjs';
-import {exactSourceCut,exactSourceSubdivision} from './face-source-interpolation.mjs';
+import {canonicalSourcePair,exactSourceStep,exactSourceSubdivision,sourcePairKey} from './face-source-interpolation.mjs';
 import {topologyCells} from '../../scripts/lib/globe-analytic-topology.mjs';
 import {makePoint,readGlobeOutlines,worldFaceRoot} from '../../scripts/lib/globe-analytic-outlines.mjs';
 
@@ -10,6 +10,8 @@ const day=(date,delta)=>new Date(Date.parse(date)+delta*86400000).toISOString().
 const valid=d=>/^\d{4}-\d\d-\d\d$/.test(d)&&day(d,0)===d;
 const at=(list,d)=>list?.find(r=>r.from<=d&&d<=r.to);
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+const pointKey=p=>sourcePairKey(p.raw);
+const pathKey=points=>points.map(pointKey).join(';');
 function split(rows,from,to,change){
   if(!valid(from)||!valid(to)||from>to)throw Error('Invalid edit dates');
   return rows.flatMap(row=>{
@@ -22,20 +24,72 @@ function split(rows,from,to,change){
   });
 }
 
+// Reuse a reviewed span only if every changed edge still passes through the
+// same pair of consecutive source positions exactly once. A literal repair
+// point, a new branch or a changed span boundary requires another review.
+function preservesReviewedWalk(a,b,repair,encoded){
+  if(!encoded.originalVertex||!encoded.revisedVertex||a.length!==b.length)return false;
+  const covered=new Set(),duplicates=new Set(),literal=new Set();
+  for(const polygon of repair.append)for(const ring of polygon)for(const span of ring){
+    if(span.length!==2){literal.add(span[0]+','+span[1]);continue;}
+    for(let i=span[0];i<=span[1];i++){
+      if(covered.has(i))duplicates.add(i);
+      covered.add(i);
+      if(i===span[0]||i===span[1])duplicates.add(i);
+    }
+  }
+  const selected=new Set(repair.remove);
+  let offset=0;
+  for(let p=0;p<a.length;p++){
+    if(a[p].length!==b[p].length)return false;
+    for(let r=0;r<a[p].length;r++){
+      const left=a[p][r],right=b[p][r];
+      if(left.length!==right.length)return false;
+      if(!selected.has(p))continue;
+      let moved=false;
+      for(let i=0;i<left.length-1;i++){
+        const x=encoded.originalVertex(left[i]),y=encoded.revisedVertex(right[i]);
+        if(sourcePairKey(x)===sourcePairKey(y)){moved=false;continue;}
+        if(i===0||i===left.length-2)return false;
+        if(!covered.has(offset+i)||duplicates.has(offset+i)||
+           literal.has(left[i].join(','))||literal.has(right[i].join(',')))return false;
+        // Require an unchanged vertex between substitutions so a rotated
+        // ring cannot masquerade as a sequence of independent point edits.
+        if(moved)return false;
+        moved=true;
+      }
+      offset+=left.length-1;
+    }
+  }
+  return true;
+}
+
 // Compare the actual encoded result, including every island and both sides of a transfer.
 // Preserve reviewed joins for identical directed edge edits or when every
 // resulting leaf is byte-identical. Authenticate both original outlines.
-export function carryUniformEdits(data,encoded,receipt){
+export function carryUniformEdits(data,encoded,receipt,parent){
   const affected=receipt?.edits?.flatMap(e=>e.ranges??[])??[];
   const joins=data.displayCoalescences?.filter(r=>affected.some(t=>
     t.owners.includes(r.owner)&&t.start<=r.right.to&&t.end>=r.left.from));
   const transfers=data.outlineRepairs&&receipt?.edits?receipt.edits.flatMap(({request,ranges})=>
-    request?.face!=null||request?.territories?.some(t=>t.faceChanges)?ranges:[]):[];
+    request?.face!=null||request?.boundary||request?.frontier||request?.territories?.some(t=>t.faceChanges)?ranges:[]):[];
   const retired=receipt?.edits?.filter(e=>e.request?.retire?.length)??[];
+  // Catalog periods can span several consecutive workbench selections.
+  // Join only adjacent approvals for the very same input and output.
+  const reviewed=[];
+  for(const {request,stamp,approval} of receipt?.edits??[]){
+    if(!stamp||approval?.stamp!==stamp||!approval.confirmed||!approval.sources?.length)continue;
+    for(const t of request.frontier?.reviews??[]){
+      const last=reviewed.at(-1);
+      if(last&&last.id===t.id&&last.source===t.source&&last.previous===t.previous&&
+         last.expected===t.expected&&day(last.end,1)===t.start)last.end=t.end;
+      else reviewed.push({...t});
+    }
+  }
   if(!joins?.length&&!transfers.length&&!retired.length)return encoded;
   const path=worldFaceRoot+'manifest.json';
-  const manifest=JSON.parse(encoded.files.get(path));
-  const after=readGlobeOutlines(p=>encoded.files.get(p));
+  const manifest=encoded.manifest??JSON.parse(encoded.files.get(path));
+  const after=encoded.data??readGlobeOutlines(p=>encoded.files.get(p));
   const subjects=new Set([...(joins??[]).map(r=>r.owner),...transfers.flatMap(t=>t.owners)]);
   for(const e of retired)for(const {id} of e.request.bindings)subjects.add(id);
   function edition(source){
@@ -48,7 +102,11 @@ export function carryUniformEdits(data,encoded,receipt){
     const {outline}=createFaceOutlines(source,new Map(source.shared.links));
     return {periods,outline};
   }
-  const old=edition(data),next=edition(after);
+  const fullScope=encoded.data&&encoded.owners?.size===subjects.size&&[...subjects].every(id=>encoded.owners.has(id));
+  const old=fullScope&&parent?(parent.edition??=edition(data)):edition(data),next=edition(after);
+  // The sparse reader has already restricted owners to the changed set.
+  // Keep these periods local to this candidate, including any new splits.
+  if(fullScope)encoded.periods=next.periods;
   // A source cleanup may retire dated claims only when every reviewed
   // outline, including its ancestors and all prior repairs, survives exactly.
   for(const {request,stamp,approval} of retired){
@@ -65,7 +123,7 @@ export function carryUniformEdits(data,encoded,receipt){
   // kilometres away. Rebind only byte-identical inputs in their original order.
   if(transfers.length){
     const raw=source=>createFaceOutlines({...source,outlineRepairs:null},new Map(source.shared.links)).outline;
-    const before=raw(data),updated=raw(after);
+    const before=fullScope&&parent?(parent.raw??=raw(data)):raw(data),updated=raw(after);
     for(const owner of subjects){
       const ranges=transfers.filter(t=>t.owners.includes(owner));
       if(!ranges.length)continue;
@@ -77,17 +135,38 @@ export function carryUniformEdits(data,encoded,receipt){
           if(day>end||!spans.some(t=>t.start<=end&&t.end>=day))continue;
           const a=before({faces:p.faces,day});
           const repair=data.outlineRepairs[a.before];
-          if(!repair)continue;
           const b=updated({faces:q.faces,day});
           if(a.before===b.before)continue;
+          if(!repair){
+            if(!after.outlineRepairs[b.before])continue;
+            const actual=hash(next.outline({faces:q.faces,day}).geometry);
+            if(!reviewed.some(t=>t.id===owner&&t.start<=day&&t.end>=end&&t.source===b.before&&
+              t.previous===a.before&&t.expected===actual))
+              throw Error('Unapproved existing outline repair '+owner+' '+day);
+            continue;
+          }
           // A transfer can restore a reviewed shared frontier. Accept the
           // exact approved resulting outline instead of transplanting an
           // obsolete repair. New repairs also require a signed raw binding.
           const explicit=after.outlineRepairs[b.before];
+          if(encoded.manifest&&!explicit&&(
+             data.displayCoalescences?.some(row=>row.left.contentSha256===b.before||row.right.contentSha256===b.before)||
+             encoded.prior.chunks.presentation?.some(s=>s.content===b.before)))
+            throw Error('Existing outline shares the proposed repair key '+owner+' '+day);
+          if(preservesReviewedWalk(a.geometry.coordinates,b.geometry.coordinates,repair,encoded)){
+            if(explicit&&hash(explicit)!==hash(repair))throw Error('Conflicting reviewed walk '+owner+' '+day);
+            manifest.outlineRepairs[b.before]=after.outlineRepairs[b.before]=repair;
+            continue;
+          }
           {
             const signed=receipt.edits.filter(({stamp,approval})=>stamp&&approval?.confirmed===true&&
               approval.stamp===stamp&&approval.sources?.length);
             const covers=t=>t.id===owner&&t.start<=day&&end<=t.end;
+            if(reviewed.some(t=>covers(t)&&t.source===b.before&&
+              t.previous===hash(old.outline({faces:p.faces,day}).geometry)&&
+              t.expected===hash(next.outline({faces:q.faces,day}).geometry)))continue;
+            if(reviewed.some(t=>t.id===owner&&t.start<=end&&t.end>=day))
+              throw Error('Changed frontier approval '+[owner,day,end,b.before,hash(next.outline({faces:q.faces,day}).geometry)]);
             if(!explicit||hash(data.outlineRepairs[b.before]??null)===hash(explicit)||
               signed.some(({request:r})=>r.bindings?.some(t=>covers(t)&&t.source===b.before)&&
               r.outlineRepairs?.[b.before]&&hash(r.outlineRepairs[b.before])===hash(explicit))){
@@ -168,9 +247,21 @@ export function carryUniformEdits(data,encoded,receipt){
         const b=next.outline({faces:q.faces,day:from}).geometry;
         const value={prior,ref:q.ref,contentSha256:hash(b)};
         outlines.add(value.contentSha256);
-        if((prior!==value.contentSha256||q.from>p.from||q.to<p.to)&&!dated.some(t=>
-            t.id===owner&&t.start<=from&&t.end>=to&&hash(t.geometry)===value.contentSha256))
-          unreviewed.push(from+' '+value.contentSha256);
+        if(prior!==value.contentSha256||q.from>p.from||q.to<p.to){
+          const covers=t=>t.id===owner&&t.start<=from&&t.end>=to;
+          const approved=dated.some(t=>covers(t)&&hash(t.geometry)===value.contentSha256)||
+            reviewed.some(t=>covers(t)&&t.previous===prior&&t.expected===value.contentSha256);
+          // A dated edit can leave a shorter, untouched suffix in the old
+          // catalog period. Verify the same faces, raw and reviewed outlines
+          // and require approval for every day on which a write took place.
+          const retained=!approved&&prior===value.contentSha256&&hash(p.faces)===hash(q.faces)&&
+            reviewed.some(t=>t.id===owner&&t.start<=p.to&&t.end>=p.from)&&
+            old.outline({faces:p.faces,day:from}).before===next.outline({faces:q.faces,day:from}).before&&
+            affected.filter(t=>t.owners.includes(owner)&&t.start<=to&&t.end>=from).every(span=>
+              reviewed.some(t=>t.id===owner&&t.start<=(span.start>from?span.start:from)&&
+                t.end>=(span.end<to?span.end:to)&&t.previous===prior&&t.expected===prior));
+          if(!approved&&!retained)unreviewed.push(from+' '+to+' '+value.contentSha256);
+        }
         const previous=replacements.get(p.ref.id);
         if(previous&&previous.prior!==prior)throw Error('Inconsistent reviewed comparison '+owner);
         if(previous&&hash(previous)!==hash(value))split=true;
@@ -196,7 +287,7 @@ export function carryUniformEdits(data,encoded,receipt){
     if(separate)separated.add(row);
   }
   if(separated.size)manifest.displayCoalescences=manifest.displayCoalescences.filter(row=>!separated.has(row));
-  encoded.files.set(path,Buffer.from(JSON.stringify(manifest)));
+  if(!encoded.manifest)encoded.files.set(path,Buffer.from(JSON.stringify(manifest)));
   return encoded;
 }
 
@@ -363,7 +454,7 @@ export function faceWorkspace(data){
         const run=Math.abs(ref);
         if(seen.has(run))continue;
         seen.add(run);
-        const points=path(run),ends=[points[0].xy,points.at(-1).xy];
+        const points=path(run),ends=[canonicalSourcePair(points[0].raw),canonicalSourcePair(points.at(-1).raw)];
         rows.push({boundary:{edge:String(n),ends,direction:Math.sign(ref)},run,points});
       }
     }
@@ -371,7 +462,7 @@ export function faceWorkspace(data){
   }
   function locate({id,date,boundary,section,inside}){
     if(!boundary||typeof boundary.edge!=='string'||!/^\d+$/.test(boundary.edge))throw Error('Missing permanent edge');
-    const same=(a,b)=>a[0]===b[0]&&a[1]===b[1];
+    const same=(a,b)=>sourcePairKey(a)===sourcePairKey(b);
     const matches=[];
     for(const {run,points,boundary:b} of boundaries(date,id)){
       if(b.edge!==boundary.edge)continue;
@@ -383,7 +474,7 @@ export function faceWorkspace(data){
       if(section.length<2)throw Error('Missing selected vertices');
       const selected=reversed?section.slice().reverse():section;
       for(let start=0;start+selected.length<=points.length;start++){
-        if(!selected.every((p,i)=>same(p,points[start+i].xy)))continue;
+        if(!selected.every((p,i)=>same(p,points[start+i].raw)))continue;
         matches.push({run,points,start,end:start+section.length-1,reversed});
       }
     }
@@ -395,8 +486,8 @@ export function faceWorkspace(data){
       if(Array.isArray(v))return v;
       const hits=[];
       for(let i=start;i<=end;i++){
-        if(v.vertex&&same(points[i].xy,v.vertex))hits.push(i);
-        if(v.cut&&i<end&&same(points[i].xy,v.cut[+reversed])&&same(points[i+1].xy,v.cut[1-Number(reversed)]))hits.push(i);
+        if(v.vertex&&same(points[i].raw,v.vertex))hits.push(i);
+        if(v.cut&&i<end&&same(points[i].raw,v.cut[+reversed])&&same(points[i+1].raw,v.cut[1-Number(reversed)]))hits.push(i);
       }
       if(hits.length!==1)throw Error('Ambiguous source vertex');
       if(v.vertex)return hits[0];
@@ -428,11 +519,234 @@ export function faceWorkspace(data){
     }
     return hash(spans);
   }
+  function keepRuns(edge,date,lo,hi,refs){
+    if(lo>=hi)return;
+    let offset=0;
+    for(const ref of version(edge,date).refs){
+      const line=path(ref),end=offset+line.length-1;
+      const a=Math.max(lo,offset),b=Math.min(hi,end);
+      if(a===offset&&b===end)refs.push(ref);
+      else if(a<b)refs.push(runs.push((ref<0?line.slice().reverse():line).slice(a-offset,b-offset+1)));
+      offset=end;
+    }
+  }
+  // Promote reviewed junctions to actual shared runs. Coordinates only
+  // select vertices on permanent edges. Values always come from the source,
+  // including the exact fractions at intersections.
+  function consolidate({align,retire=[],transfer:move,reviews=[],exact=false},apply){
+    if(exact&&(move||retire.length||reviews.some(r=>r.repair)))
+      throw Error('Exact alignment cannot change ownership or add a repair');
+    const ranges=[],writes=new Map(),proof=[],retired=new Map();
+    const pool=new Map();
+    function remember(points,ref){
+      pool.set(pathKey(points),ref);
+      pool.set(pathKey(points.slice().reverse()),-ref);
+    }
+    function shared(points){
+      const ref=pool.get(pathKey(points));
+      if(ref)return ref;
+      const n=runs.push(points);
+      remember(points,n);
+      return n;
+    }
+    if(!align.length)throw Error('Empty frontier');
+    if(!apply)for(const {id,start,end,previous} of reviews){
+      if(!valid(start)||!valid(end)||end<start||effective(start,id)[1]<end||
+         hash(geometry(start,id,{sharedRuns:true}))!==previous)
+        throw Error('Prior frontier review changed '+id+' '+start);
+    }
+    for(const {line,edges,sources=[],referenceOnly=false} of align){
+      if(referenceOnly&&(!exact||edges.length!==2))
+        throw Error('Expected two exact reference paths');
+      if(exact&&(sources.length||edges.length<2||new Set(edges.map(e=>e.edge)).size!==edges.length||
+         edges.some(e=>e.start!==edges[0].start||e.end!==edges[0].end)))
+        throw Error('Expected paired frontier periods');
+      const order=new Map(line.map((raw,i)=>[sourcePairKey(raw),i]));
+      if(order.size!==line.length||line.length<2||!edges.length)throw Error('Ambiguous frontier');
+      const points=[],cuts=new Set();
+      function collect(ps){
+        for(const p of ps){
+          const i=order.get(pointKey(p));
+          if(i===undefined)continue;
+          points[i]=p;
+        }
+      }
+      for(const edge of sources){
+        if(!Number.isSafeInteger(edge)||history.get(edge)?.length!==1)throw Error('Expected a fixed source');
+        collect(arcPath(edge));
+      }
+      const patches=edges.flatMap(({edge,start,end,face,opposite})=>{
+        if(!Number.isSafeInteger(edge)||!data.arcs.has(edge)||!valid(start)||!valid(end)||end<start||
+           version(edge,start).to<end)throw Error('Split at the source version '+edge);
+        const input=arcPath(edge,start),hits=[];
+        for(let i=0;i<input.length;i++){
+          const j=order.get(pointKey(input[i]));
+          if(j!==undefined)hits.push([i,j]);
+        }
+        if(hits.length<2)throw Error('Missing frontier endpoints '+edge);
+        const arc=data.arcs.get(edge);
+        const groups=[hits];
+        if(referenceOnly){
+          // Bind both sides, including any third party. This operation can
+          // only repartition existing segments, never interpolate a point.
+          if(!face||!(face===arc.left&&opposite===arc.right||face===arc.right&&opposite===arc.left))
+            throw Error('Changed reference faces '+edge);
+          // A closed ring may start inside the common path. Keep its origin
+          // and signed order, splitting both users at the same vertex.
+          if(hits[0][0]===0&&hits.at(-1)[0]===input.length-1&&hits[0][1]===hits.at(-1)[1]){
+            const gap=hits.findIndex(([i],k)=>k&&i!==hits[k-1][0]+1);
+            if(gap<0)throw Error('Ambiguous closed reference '+edge);
+            groups.splice(0,1,hits.slice(0,gap),hits.slice(gap));
+          }
+          const steps=groups.flatMap(g=>g.slice(1).map(([,j],i)=>j-g[i][1]));
+          if(steps.length!==line.length-1||Math.abs(steps[0])!==1||steps.some(s=>s!==steps[0]))
+            throw Error('Reference path must retain every vertex '+edge);
+        }
+        const parts=groups.filter(g=>g.length>1).map(group=>{
+          const [lo,a]=group[0],[hi,b]=group.at(-1);
+          if(hi-lo+1!==group.length||group.some(([,j],i)=>i&&(j-group[i-1][1])*(b-a)<=0))
+            throw Error('Frontier would discard original points '+edge);
+          collect(input.slice(lo,hi+1));
+          cuts.add(a);cuts.add(b);
+          return {lo,hi,a,b,edge,face};
+        });
+        // In the absence of a reviewed alignment, inserting a peer's
+        // junction must conserve every original directed segment exactly.
+        if(!referenceOnly&&(exact||!reviews.length))for(let i=1;i<hits.length;i++){
+          const u=hits[i-1][1],v=hits[i][1],step=Math.sign(v-u);
+          for(let j=u+step;j!==v;j+=step){
+            if(exactSourceStep(line[u],line[v],line[j-step],line[j])!=='ordered')
+              throw Error('Unreviewed frontier changes source segment '+edge);
+          }
+        }
+        for(const ref of version(edge,start).refs){
+          const ps=path(ref);
+          remember(ps,Math.abs(ref));
+          for(const p of [ps[0],ps.at(-1)])if(order.has(pointKey(p)))cuts.add(order.get(pointKey(p)));
+        }
+        let used=false;
+        for(const face of [arc.left,arc.right])for(const row of owners.get(face)??[]){
+          if(row.from>end||row.to<start)continue;
+          used=true;
+          ranges.push({face,owners:row.ids,start:row.from>start?row.from:start,end:row.to<end?row.to:end});
+        }
+        if(!used)throw Error('Inactive frontier '+edge);
+        const k=edge+':'+start+':'+end;
+        if(!writes.has(k))writes.set(k,{edge,start,end,input,parts:[]});
+        writes.get(k).parts.push(...parts);
+        return parts;
+      });
+      if(line.some((_,i)=>!points[i]))throw Error('Missing source vertex');
+      const splitAt=[...cuts].sort((a,b)=>a-b);
+      for(let i=1;i<splitAt.length;i++){
+        const a=splitAt[i-1],b=splitAt[i];
+        if(!patches.some(p=>Math.min(p.a,p.b)<=a&&Math.max(p.a,p.b)>=b))throw Error('Uncovered frontier');
+        if(exact){
+          const pair=patches.filter(p=>Math.min(p.a,p.b)<=a&&Math.max(p.a,p.b)>=b);
+          const occupiedSide=p=>{
+            const {left}=data.arcs.get(p.edge);
+            return Math.sign(p.b-p.a)*((referenceOnly?left===p.face:left)?1:-1);
+          };
+          // A stored path may run either way. Normalize its occupied side
+          // to the requested line before comparing the two territories.
+          if(pair.length!==2||occupiedSide(pair[0])===occupiedSide(pair[1]))
+            throw Error('Expected opposite frontier paths');
+          const {start,end}=edges[0];
+          const occupied=new Set();
+          for(const {edge} of pair){
+            const {left,right}=data.arcs.get(edge);
+            const sides=[left,right].filter(Boolean);
+            if(!referenceOnly&&sides.length!==1)throw Error('Ambiguous frontier faces');
+            for(const side of sides){
+              if(occupied.has(side))throw Error('Ambiguous frontier faces');
+              const rows=owners.get(side)?.filter(row=>row.from<=end&&row.to>=start);
+              if(rows?.length!==1||rows[0].from>start||rows[0].to<end||!rows[0].ids.length)
+                throw Error('Split at the ownership change '+edge);
+              occupied.add(side);
+            }
+          }
+        }
+      }
+      if(splitAt[0]!==0||splitAt.at(-1)!==line.length-1)throw Error('Unbound endpoints');
+      for(const part of patches){
+        const {a,b}=part;
+        const indices=splitAt.filter(i=>i>=Math.min(a,b)&&i<=Math.max(a,b));
+        if(a>b)indices.reverse();
+        part.paths=indices.slice(1).map((j,i)=>a<b?points.slice(indices[i],j+1):points.slice(j,indices[i]+1).reverse());
+      }
+      proof.push(hash(points.map(p=>p.raw)));
+    }
+    const intervals=new Map();
+    for(const {edge,start,end,input,parts} of writes.values()){
+      if(!intervals.has(edge))intervals.set(edge,[]);
+      const spans=intervals.get(edge);
+      if(spans.some(p=>p.start<=end&&start<=p.end))throw Error('Conflicting frontier dates '+edge);
+      spans.push({start,end});
+      parts.sort((a,b)=>a.lo-b.lo);
+      let last=0;
+      for(const {lo,hi} of parts){
+        if(lo<last)throw Error('Overlapping frontier edits '+edge);
+        last=hi;
+      }
+      proof.push(hash(input.map(p=>p.raw)));
+    }
+    for(const {face,ids,start,end} of retire){
+      const rows=owners.get(face),spans=rows?.filter(r=>r.from<=end&&r.to>=start);
+      if(!Number.isSafeInteger(face)||!spans?.length||retired.has(face)||move?.face===face||move?.anchorFace===face||
+         spans[0].from>start||spans.at(-1).to<end||
+         spans.some((r,i)=>hash(r.ids)!==hash(ids)||i&&day(spans[i-1].to,1)!==r.from)||
+         decisions?.batches.some(b=>b.decisions.some(d=>d.face===face&&d.from<=end&&start<=d.to))||
+         !data.sides.get(face).some(n=>intervals.get(n)?.some(t=>t.start<=start&&end<=t.end)))
+        throw Error('Unexpected frontier claim '+face);
+      retired.set(face,split(rows,start,end,r=>({...r,ids:[]})).filter(r=>r.ids.length));
+      ranges.push({face,start,end,owners:ids,source:dependencyHash({sourceFace:face,start,end})});
+    }
+    if(move){
+      const {face,start,end,ids,previous}=transfer(move,false);
+      ranges.push({face,start,end,owners:[...new Set([...ids,...previous])],source:dependencyHash({sourceFace:face,start,end})});
+    }
+    const repairs={};
+    if(apply){
+      if(move)transfer(move,true);
+      for(const [face,rows] of retired)if(rows.length)owners.set(face,rows);else owners.delete(face);
+      for(const {edge,start,end,parts} of writes.values()){
+        const refs=[];
+        let pos=0;
+        for(const {lo,hi,paths} of parts){
+          keepRuns(edge,start,pos,lo,refs);
+          for(const ps of paths)refs.push(shared(ps));
+          pos=hi;
+        }
+        keepRuns(edge,start,pos,Infinity,refs);
+        history.set(edge,split(history.get(edge),start,end,r=>({...r,refs})));
+      }
+      for(const {id,start,source,repair} of reviews){
+        if(!repair)continue;
+        if(hash(geometry(start,id,{sharedRuns:true,unpatched:true}))!==source)
+          throw Error('Changed remaining review input '+id+' '+start);
+        const prior=repairs[source]??data.outlineRepairs?.[source];
+        if(prior&&hash(prior)!==hash(repair))throw Error('Conflicting frontier review '+id+' '+start);
+        repairs[source]=repair;
+      }
+      if(Object.keys(repairs).length)data.outlineRepairs={...data.outlineRepairs,...repairs};
+    }
+    return {ranges:[...new Map(ranges.map(r=>[JSON.stringify(r),r])).values()],proof,
+      ...(Object.keys(repairs).length?{repairs}:{})};
+  }
   function transfer(q,apply){
-    const {face,start,end,owner}=q,prior=owners.get(face);
+    const {face,start,end,owner,anchorFace}=q,prior=owners.get(face);
     const chain=at(prior,start)?.ids;
     if(!chain||chain.at(-1)!==q.from||owner===q.from||!valid(start)||!valid(end)||start>end)
       throw Error('Stale ownership');
+    // The same child can also have detached, independently administered
+    // land. A local seam correction must keep its enclosing owner chain.
+    if(anchorFace!==undefined){
+      if(!Number.isSafeInteger(anchorFace)||anchorFace<=0||anchorFace===face||
+         !data.sides.get(face).some(n=>{
+           const edge=data.arcs.get(n);
+           return (edge.left===face?edge.right:edge.left)===anchorFace;
+         }))throw Error('Expected an adjacent ownership anchor');
+    }
     // Only intervals containing an affected owner can change this transfer.
     const affected=new Set([...chain,owner]),breaks=new Set([start]),relevant=[];
     for(const [id,rows] of candidates(affected)){
@@ -461,8 +775,16 @@ export function faceWorkspace(data){
         const next=list.slice(0,list.indexOf(owner)+1);
         targets.set(JSON.stringify(next),next);
       }
-      if(targets.size!==1||ids&&!targets.has(JSON.stringify(ids)))throw Error('Ambiguous or inactive owner');
-      ids=targets.values().next().value;
+      if(anchorFace!==undefined){
+        const anchor=at(owners.get(anchorFace)??[],d)?.ids;
+        const expected=[...chain.slice(0,-1),owner];
+        if(!anchor||hash(anchor)!==hash(expected)||!targets.has(JSON.stringify(expected)))
+          throw Error('Adjacent ownership anchor changed');
+        ids=expected;
+      }else{
+        if(targets.size!==1||ids&&!targets.has(JSON.stringify(ids)))throw Error('Ambiguous or inactive owner');
+        ids=targets.values().next().value;
+      }
       if(chain.some(id=>!remaining.has(id)&&!ids.includes(id)))throw Error('Transfer would remove the last face of an active territory');
     }
     if(apply){
@@ -499,7 +821,7 @@ export function faceWorkspace(data){
       const previous=new Map(),sources=new Map();
       for(const parent of parents)for(const n of data.sides.get(parent)){
         sources.set(n,parent);
-        const points=arcPath(n,p.start).map(x=>x.xy.join(','));
+        const points=arcPath(n,p.start).map(pointKey);
         for(let j=1;j<points.length;j++){
           const k=key(points[j-1],points[j]);
           if(!previous.has(k))previous.set(k,new Set());
@@ -507,8 +829,8 @@ export function faceWorkspace(data){
         }
       }
       const inherited=new Set();
-      for(const ring of p.rings??[...p.parts.map(ref=>(typeof ref==='number'?path(ref):ref).map(x=>x.xy)),p.original]){
-        const matches=new Set(),points=ring.map(x=>x.join(','));
+      for(const ring of p.rings??[...p.parts.map(ref=>(typeof ref==='number'?path(ref):ref).map(x=>x.raw)),p.original]){
+        const matches=new Set(),points=ring.map(sourcePairKey);
         for(let j=1;j<points.length;j++)for(const n of previous.get(key(points[j-1],points[j]))??[])matches.add(n);
         for(const parent of matches){
           inherited.add(sources.get(parent));
@@ -522,10 +844,13 @@ export function faceWorkspace(data){
     return {face,arc,metadata:allocation?{lineage}:{counts}};
   }
   function restore({restore:{current,original,intervals,exterior=false}},apply,allocation){
-    const key=p=>JSON.stringify(p.xy);
+    const key=pointKey;
+    current=current.map(canonicalSourcePair);
+    original=original.map(canonicalSourcePair);
     const plans=[],ranges=[];
     if(current.length<2||original.length<2||[0,-1].some(i=>
-       JSON.stringify(current.at(i))!==JSON.stringify(original.at(i))))throw Error('Invalid restoration anchors');
+       sourcePairKey(current.at(i))!==sourcePairKey(original.at(i))))throw Error('Invalid restoration anchors');
+    const firstKey=sourcePairKey(current[0]);
     for(const {id,start,end,faces,anchor} of intervals){
       if(!valid(start)||!valid(end)||start>end)throw Error('Invalid restoration dates');
       const selected=active(start,id),members=new Set();
@@ -544,7 +869,7 @@ export function faceWorkspace(data){
           const {left,right}=data.arcs.get(n),other=left===face?right:left;
           if(selected.get(other)?.includes(id))continue;
           const points=arcPath(n,start);
-          if(points.some(p=>key(p)===JSON.stringify(current[0])))members.add(face);
+          if(points.some(p=>key(p)===firstKey))members.add(face);
         }
       }
       if(!members.size)throw Error('Missing restoration anchor');
@@ -576,18 +901,18 @@ export function faceWorkspace(data){
       }
       function trace(line){
         const steps=[];
-        let pos=0,k=JSON.stringify(line[0]);
+        const keys=line.map(sourcePairKey);
+        let pos=0,k=keys[0];
         while(pos<line.length-1){
-          const [x,y]=line[pos],[u,v]=line[pos+1];
           const hits=(edges.get(k)??[]).filter(({part,j})=>{
-            const [a,b]=part.pts[j+1].xy,[m,n]=part.pts[j].xy;
-            return Math.abs((a-x)*(v-y)-(b-y)*(u-x))<1e-12&&
-              (a-u)*(a-x)+(b-v)*(b-y)<=1e-14&&(a-m)*(u-x)+(b-n)*(v-y)>0;
+            const next=part.pts[j+1];
+            if(k===keys[pos]&&key(next)===keys[pos+1])return k!==keys[pos+1];
+            return exactSourceStep(line[pos],line[pos+1],part.pts[j].raw,next.raw)==='ordered';
           });
           if(hits.length!==1||steps.length>=edges.size)return;
           const {part,j}=hits[0];
           steps.push(hits[0]);k=key(part.pts[j+1]);
-          if(k===JSON.stringify(line[pos+1]))pos++;
+          if(k===keys[pos+1])pos++;
         }
         return steps;
       }
@@ -635,12 +960,12 @@ export function faceWorkspace(data){
           if(!side)throw Error('Disconnected exterior');
           pending.delete(key(point));
           const last=Math.round((line.length-1)*(size-pending.size)/size);
-          const endPoint=pending.size?{xy:line[last],raw:line[last]}:side.b;
-          const points=[change.at(-1)?.endPoint??side.a,...line.slice(first+1,last).map(raw=>({raw,xy:raw})),endPoint];
+          const endPoint=pending.size?makePoint(line[last]):side.b;
+          const points=[change.at(-1)?.endPoint??side.a,...line.slice(first+1,last).map(makePoint),endPoint];
           change.push({n:side.n,endPoint,points:side.reverse?points.reverse():points});
           point=side.b;first=last;
         }
-        if(key(point)!==JSON.stringify(line.at(-1)))throw Error('Exterior endpoint mismatch');
+        if(key(point)!==sourcePairKey(line.at(-1)))throw Error('Exterior endpoint mismatch');
         members.delete(anchor);
       }
       const head=steps[0],tail=steps.at(-1);
@@ -655,7 +980,7 @@ export function faceWorkspace(data){
       if(exterior&&rows.length===1)continue;
       if(rows.length&&(exterior||rows.length!==2||rows[0].forward===rows[1].forward||rows[0].id===rows[1].id))
         throw Error('Restoration requires both sides');
-      if(rows.length&&hash(rows[0].anchors.map(p=>p.raw))!==hash(rows[1].anchors.map(p=>p.raw)))
+      if(rows.length&&pathKey(rows[0].anchors)!==pathKey(rows[1].anchors))
         throw Error('Restoration requires identical source junctions');
     }
     const ids=allocate(exterior?[]:plans,allocation,p=>p.parts.length+1);
@@ -676,9 +1001,9 @@ export function faceWorkspace(data){
           continue;
         }
         // Preserve the exact rational junctions used by untouched adjoining arcs.
-        const pair=hash(anchors.map(p=>p.raw));
+        const pair=pathKey(anchors);
         if(!sharedRuns.has(pair))sharedRuns.set(pair,runs.push([
-          anchors[0],...original.slice(1,-1).map(raw=>({xy:raw,raw})),anchors[1]
+          anchors[0],...original.slice(1,-1).map(makePoint),anchors[1]
         ]));
         const shared=sharedRuns.get(pair);
         owners.set(face,[{from:start,to:end,ids:[id]}]);
@@ -694,9 +1019,8 @@ export function faceWorkspace(data){
     }
     return {ranges,before:current,line:original,...ids.metadata};
   }
-  // A separately imported exterior can have the right display vertices but
-  // rounded copies of the neighbour's rational junctions. Reuse signed runs
-  // from the registered peer, including joins *between* runs, in one edit.
+  // Reuse signed peer runs only when the retained source vertices match
+  // exactly. Equal display coordinates alone do not prove a common border.
   function relink({id,peer,date,arcs,chains},apply){
     if(!valid(date)||!id||!peer||id===peer||!arcs.length||new Set(arcs).size!==arcs.length||!chains.length)
       throw Error('Invalid boundary relink');
@@ -706,7 +1030,7 @@ export function faceWorkspace(data){
       for(const ref of refs){
         if(!Number.isSafeInteger(ref)||!ref||!path(ref))throw Error('Missing boundary run');
         const pts=ref<0?[...path(ref)].reverse():path(ref);
-        if(line.length&&hash(line.at(-1).raw)!==hash(pts[0].raw))throw Error('Disconnected boundary runs');
+        if(line.length&&pointKey(line.at(-1))!==pointKey(pts[0]))throw Error('Disconnected boundary runs');
         line.push(...pts.slice(line.length?1:0));
       }
       if(line.length<2)throw Error('Empty boundary chain');
@@ -714,23 +1038,19 @@ export function faceWorkspace(data){
     }
     const proof=chains.map(({before,after,omit=[]})=>{
       if(after.some(n=>!source.has(Math.abs(n))))throw Error('Inactive boundary reference');
-      const a=walk(before),b=walk(after);
-      if(omit.some(i=>!Number.isInteger(i)||i<=0||i>=a.length-1)||new Set(omit).size!==omit.length||
-         hash(a.filter((_,i)=>!omit.includes(i)).map(p=>p.xy))!==hash(b.map(p=>p.xy))||
-         hash([a[0].raw,a.at(-1).raw])!==hash([b[0].raw,b.at(-1).raw]))
+      const a=walk(before),b=walk(after),skipped=new Set(omit);
+      if(omit.some(i=>!Number.isInteger(i)||i<=0||i>=a.length-1)||skipped.size!==omit.length||
+         pathKey(a.filter((_,i)=>!skipped.has(i)))!==pathKey(b))
         throw Error('Mismatched shared boundary');
       // Only a redundant subdivision may disappear. Check the old point
       // against the exact segment, without a distance or area tolerance.
-      const skipped=new Set(omit);
       for(let l=0,r=1;r<a.length;r++){
         if(skipped.has(r))continue;
-        const k=a[l].xy[0]===a[r].xy[0]?1:0;
-        const direction=Math.sign(a[r].xy[k]-a[l].xy[k]);
         for(let i=l+1;i<r;i++){
-          if(!(direction*(a[i].xy[k]-a[i-1].xy[k])>0&&direction*(a[r].xy[k]-a[i].xy[k])>0))
+          const step=exactSourceStep(a[l].raw,a[r].raw,a[i-1].raw,a[i].raw);
+          if(step==='off-line')throw Error('Off-line boundary vertex');
+          if(step!=='ordered'||pointKey(a[i])===pointKey(a[r]))
             throw Error('Unordered boundary subdivision');
-          const {point}=exactSourceCut(a[l],a[r],{axis:k?'latitude':'longitude',value:a[i].raw[k]});
-          if(hash(point.xy)!==hash(a[i].xy))throw Error('Off-line boundary vertex');
         }
         l=r;
       }
@@ -766,9 +1086,7 @@ export function faceWorkspace(data){
     const subdivision=q.sourceSubdivision===true?exactSourceSubdivision(points,start,end,inside,hash(points.map(p=>p.raw))):null;
     const line=subdivision?.line??[points[start],...inside.map(v=>{
       if(Number.isInteger(v)&&start<v&&v<end)return points[v];
-      if(!Array.isArray(v)||v.length!==2||!v.every(Number.isFinite)||Math.abs(v[0])>180||Math.abs(v[1])>90)
-        throw Error('Invalid boundary vertex');
-      return {raw:v,xy:v};
+      return makePoint(canonicalSourcePair(v));
     }),points[end]];
     const next=points.slice(0,start).concat(line,points.slice(end+1));
     if(hash(next.map(p=>p.raw))===hash(points.map(p=>p.raw)))throw Error('Unchanged boundary');
@@ -776,18 +1094,27 @@ export function faceWorkspace(data){
     for(const [id,rows] of consumers(run)){
       if(!rows.some(r=>r.refs.some(ref=>Math.abs(ref)===run)))continue;
       const {left,right}=data.arcs.get(id);
-      const updated=split(rows,from,to,r=>{
-        if(!r.refs.some(ref=>Math.abs(ref)===run))return r;
+      const before=ranges.length;
+      const updated=rows.flatMap(row=>{
+        if(row.from>to||row.to<from||!row.refs.some(ref=>Math.abs(ref)===run))return [row];
+        const start=row.from>from?row.from:from,end=row.to<to?row.to:to;
+        const previous=ranges.length;
         for(const face of [left,right])for(const h of owners.get(face)??[]){
-          if(h.from<=r.to&&h.to>=r.from)ranges.push({start:r.from>h.from?r.from:h.from,end:r.to<h.to?r.to:h.to,owners:h.ids,face});
+          if(h.from<=end&&h.to>=start)ranges.push({start:start>h.from?start:h.from,end:end<h.to?end:h.to,owners:h.ids,face});
         }
-        return {...r,refs:r.refs.map(ref=>Math.abs(ref)===run?Math.sign(ref)*replacement:ref)};
+        // The same run can also occur on an extinct historical border.
+        // With no incident owner in this interval there is no edit to store.
+        if(previous===ranges.length)return [row];
+        return split([row],from,to,r=>({...r,refs:r.refs.map(ref=>Math.abs(ref)===run?Math.sign(ref)*replacement:ref)}));
       });
-      if(apply)history.set(id,updated);
+      if(apply&&ranges.length>before)history.set(id,updated);
     }
     if(!ranges.length)throw Error('No adjacent territory');
     if(apply)runs.push(next);
-    return {ranges,run,...(subdivision?{sourceSubdivisionProof:subdivision.proof}:{}),line:line.map(p=>p.xy),before:points.slice(start,end+1).map(p=>p.xy),candidate:next.map(p=>p.xy)};
+    const exactLine=line.map(p=>canonicalSourcePair(p.raw));
+    return {ranges,run,...(subdivision?{sourceSubdivisionProof:subdivision.proof}:{}),
+      ...(exactLine.some(pair=>pair.some(v=>typeof v==='string'))?{exactLine}:{}),
+      line:line.map(p=>p.xy),before:points.slice(start,end+1).map(p=>p.xy),candidate:next.map(p=>p.xy)};
   }
   function runSpans(id,refs){
     let offset=0;
@@ -1090,26 +1417,36 @@ export function faceWorkspace(data){
           const pos=i=>Math.round(i*(after.length-1)/(before.length-1));
           const lo=pos(Math.min(first.a,last.b)),hi=pos(Math.max(first.a,last.b));
           if(lo>=hi)throw Error('Collapsed source section');
-          let replacement=after.slice(lo,hi+1).map(raw=>({raw,xy:raw}));
           // Preserve exact rational junctions when copying an approved peer chain.
           if(patch.peerArcs!==undefined){
             if(lo!==0||hi!==after.length-1||!Array.isArray(patch.peerArcs)||!patch.peerArcs.length)
               throw Error('Expected one complete peer chain');
-            const chain=[];
+            const chain=[],refs=[];
             for(const ref of patch.peerArcs){
               const n=Math.abs(ref);
               if(!Number.isSafeInteger(ref)||!n||n===arc||history.get(n)?.length!==1)
                 throw Error('Expected a fixed peer arc');
               const part=arcPath(n);
+              const runs=version(n).refs;
+              refs.push(...(ref<0?runs.slice().reverse().map(k=>-k):runs));
               const ordered=ref<0?[...part].reverse():part;
               if(chain.length&&hash(chain.at(-1).raw)!==hash(ordered[0].raw))
                 throw Error('Disconnected peer chain');
               chain.push(...ordered.slice(chain.length?1:0));
             }
-            if(hash(chain.map(p=>p.xy))!==hash(after)||hash([chain[0].raw,chain.at(-1).raw])!==hash([after[0],after.at(-1)]))
+            if(hash(chain.map(p=>p.xy))!==hash(after))
               throw Error('Peer chain differs from approved patch');
-            replacement=chain;
+            if(first.a>last.b){
+              chain.reverse();
+              refs.reverse();
+              for(let i=0;i<refs.length;i++)refs[i]=-refs[i];
+            }
+            if(hash([chain[0].raw,chain.at(-1).raw])!==hash([points[first.j-1].raw,points[last.j].raw]))
+              throw Error('Peer chain differs from approved patch endpoints');
+            patches.push({arc,start,end,refs,lo:first.j-1,hi:last.j,source:hash(chain.map(p=>p.raw))});
+            continue;
           }
+          const replacement=after.slice(lo,hi+1).map(raw=>({raw,xy:raw}));
           if(first.a>last.b)replacement.reverse();
           if(first.a===0||first.a===before.length-1)replacement[0]=points[first.j-1];
           if(last.b===0||last.b===before.length-1)replacement[replacement.length-1]=points[last.j];
@@ -1239,7 +1576,14 @@ export function faceWorkspace(data){
         }
       }
       for(const patch of patches){
-        const refs=[runs.push(patch.points)];
+        // Keep the donor's actual signed runs. A coordinate copy looks the
+        // same today but would diverge on the next shared boundary edit.
+        const refs=[];
+        if(patch.refs){
+          keepRuns(patch.arc,patch.start,0,patch.lo,refs);
+          refs.push(...patch.refs);
+          keepRuns(patch.arc,patch.start,patch.hi,Infinity,refs);
+        }else refs.push(runs.push(patch.points));
         history.set(patch.arc,split(history.get(patch.arc),patch.start,patch.end,r=>({...r,refs})));
       }
       for(const [id,rows] of removed)if(rows.length)owners.set(id,rows);else owners.delete(id);
@@ -1300,7 +1644,8 @@ export function faceWorkspace(data){
       }
     }
     if(Object.keys(repairs).length)data.outlineRepairs={...data.outlineRepairs,...repairs};
-    return {ranges,...ids.metadata,...(Object.keys(repairs).length?{repairs}:{})};
+    const peerSources=patches.filter(p=>p.refs).map(p=>p.source);
+    return {ranges,...ids.metadata,...(peerSources.length?{peerSources}:{}),...(Object.keys(repairs).length?{repairs}:{})};
   }
   function repairOutlines({outlineRepairs,bindings,retire=[]},apply){
     const ranges=[],keys=new Set();
@@ -1389,7 +1734,7 @@ export function faceWorkspace(data){
     }
     return createFaceOutlines({...data,outlineRepairs:unpatched?null:data.outlineRepairs,arcPath,arcBytes:(n,d)=>version(n,d).refs.join(',')},links).outline({faces,day:date}).geometry;
   }
-  const edit=(q,apply=false,allocation)=>q.relink?relink(q.relink,apply):q.outlineRepairs?repairOutlines(q,apply):q.territories?replaceTerritories(q.territories,apply,q.seams,q.definitions,allocation):q.restore?restore(q,apply,allocation):q.face?transfer(q,apply):reshape({...q,...locate(q)},apply);
+  const edit=(q,apply=false,allocation)=>q.frontier?consolidate(q.frontier,apply):q.relink?relink(q.relink,apply):q.outlineRepairs?repairOutlines(q,apply):q.territories?replaceTerritories(q.territories,apply,q.seams,q.definitions,allocation):q.restore?restore(q,apply,allocation):q.face?transfer(q,apply):reshape({...q,...locate(q)},apply);
   const layers=[owners,data.arcs,data.sides,history];
   function applyDelta({request,allocation}){
     const start=runs.length;
@@ -1397,7 +1742,7 @@ export function faceWorkspace(data){
     // Capture writes only. Source runs and untouched index pages remain shared.
     return {start,paths:Array.from({length:runs.length-start},(_,i)=>path(start+i+1)),
       layers:layers.map(layer=>layer.take()),repairs:request.outlineRepairs??result.repairs,
-      decisions:request.face?decisions?.batches:undefined};
+      decisions:request.face||request.frontier?.transfer?decisions?.batches:undefined};
   }
   function restoreDelta(delta){
     if(delta.start!==runs.length||delta.layers.length!==layers.length)throw Error('Mismatched workspace delta prefix');

@@ -108,7 +108,7 @@ export function projectTerritorialIndex(index,selection) {
 }
 /** The compiler creates this coordinate-free projection. Viewer reads the same
   * dated tables without fetching or assembling authoring country descriptors. */
-export function compileBuiltinReadIndex(index, descriptors, previousIndex = null, {replacedStaleHashes = new Set()} = {}) {
+export function compileBuiltinReadIndex(index, descriptors, previousIndex = null, {replacedStaleHashes = new Set(), shareUnchanged = false} = {}) {
   const current = new Map(descriptors.map(country => [country.entityId, country]));
   if (current.size!==descriptors.length)throw Error('Duplicate builtin read index country');
   const previous = previousIndex?.readIndex, priorIds = new Map((previousIndex?.entities||[]).map((entry, i) => [entry.entityId, i]));
@@ -131,11 +131,11 @@ export function compileBuiltinReadIndex(index, descriptors, previousIndex = null
       records = country.timelineRecords;
     }else {
       if (!previous||prior===undefined||previous.sourceHashes[prior]!==entry.sha256)throw Error('Missing exact descriptor for builtin read index: '+entry.entityId);
-      identity = structuredClone(previous.identities[prior]);
+      identity = shareUnchanged ? previous.identities[prior] : structuredClone(previous.identities[prior]);
       records = Object.fromEntries(timelineTables.map(name => [name, previousRows.get(name).get(entry.entityId)||[]]));
     }
     readIndex.sourceHashes.push(entry.sha256); readIndex.identities.push(identity);
-    for (const name of timelineTables)readIndex.records[name].push(...structuredClone(records[name]));
+    for (const name of timelineTables)readIndex.records[name].push(...(shareUnchanged && !country ? records[name] : structuredClone(records[name])));
   }
   validateBuiltinReadIndex({...index, readIndex}); return readIndex;
 }

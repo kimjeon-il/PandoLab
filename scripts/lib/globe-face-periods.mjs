@@ -60,18 +60,22 @@ export function faceReference(data,faces,day){
 }
 
 export function facePeriods(data){
-  const owners=new Map(),events=new Map();
+  const owners=new Map(),events=new Map(),following=new Map();
+  function next(day){
+    if(!following.has(day))following.set(day,after(day));
+    return following.get(day);
+  }
   function event(day){
     if(!events.has(day))events.set(day,{start:[],end:[],changed:new Set()});
     return events.get(day);
   }
   for(const [face,rows] of data.owners)for(const {from,to,ids} of rows){
     event(from).start.push([face,ids]);
-    if(to&&to!==lastDay)event(after(to)).end.push([face,ids]);
+    if(to&&to!==lastDay)event(next(to)).end.push([face,ids]);
   }
   for(const [id,versions] of data.alternates){
     const {left,right}=data.arcs.get(id);
-    for(const {from,to} of versions)for(const day of to===lastDay?[from]:[from,after(to)]){
+    for(const {from,to} of versions)for(const day of to===lastDay?[from]:[from,next(to)]){
       event(day).changed.add(left).add(right);
     }
   }
@@ -86,16 +90,16 @@ export function facePeriods(data){
       if(!active.has(id))active.set(id,new Set());
       active.get(id).add(face);dirty.add(id);
     }
+    const until=days[i+1]?before(days[i+1]):lastDay;
     for(const [owner,set] of active){
       if(!set.size)continue;
       if(!owners.has(owner))owners.set(owner,[]);
       const rows=owners.get(owner),prior=rows.at(-1);
-      const until=days[i+1]?before(days[i+1]):lastDay;
       if(!dirty.has(owner)&&![...changed].some(face=>set.has(face))){
         prior.to=until;continue;
       }
       const faces=[...set].sort((a,b)=>a-b),ref=faceReference(data,faces,day);
-      if(prior?.ref.id===ref.id&&after(prior.to)===day)prior.to=until;
+      if(prior?.ref.id===ref.id&&next(prior.to)===day)prior.to=until;
       else rows.push({from:day,to:until,faces,ref});
     }
   }

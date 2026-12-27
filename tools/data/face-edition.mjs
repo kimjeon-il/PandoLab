@@ -1,29 +1,20 @@
-import {channelHead,reviewChannel} from './library-editions.mjs';
-import {territoryStore} from './territory-store.mjs';
-import {librarySharedCheckout} from './library-context.mjs';
-import {openFaceIndex} from './face-index.mjs';
 import {readFileSync} from 'node:fs';
-import {facePublicationPaths,publishLibraryRuntime} from './library-store.mjs';
+import {publishFaceEdition} from './library-store.mjs';
+import {channelHead,edition} from './library-editions.mjs';
 
 const {base,action,source}=JSON.parse(readFileSync(0,'utf8'));
-if(action!=='publish')throw Error('Unknown face storage action');
+if(!['publish','resumeViewer'].includes(action))throw Error('Unknown face storage action');
 const trial=process.env.PANDO_REVIEW_TEST_BRANCH;
 if(trial!==undefined){
   if(!/^work\/review-race-verify-[a-f0-9]{32}$/.test(trial))throw Error('Invalid review test branch');
-  reviewChannel(trial);
 }
 try{
-  const result=publishLibraryRuntime({prefixes:facePublicationPaths(base,source),expectedRemote:base,sourceRevision:source,
-    branch:trial??'work/active',connectViewer:!trial,updateAppPin:!trial});
-  if(!trial){
-    const shared=librarySharedCheckout(),store=territoryStore(shared);
-    try{
-      const prior=store.active();
-      if(!store.lookup(result.revision))openFaceIndex(shared,result.revision).close();
-      if(channelHead('work/active')===result.revision)store.published(result.revision,prior);
-    }finally{store.close();}
-  }
-  process.stdout.write(JSON.stringify({revision:result.revision,count:result.paths.length}));
+  const branch=trial??'work/active',resume=action==='resumeViewer';
+  if(resume&&channelHead(branch)!==source)throw Error('Data edition changed before Viewer retry');
+  const result=await publishFaceEdition({base:resume?edition(source).parent:base,source,branch,resume});
+  if(!trial&&!result.viewerRevision)throw Error('Missing Viewer publication receipt');
+  process.stdout.write(JSON.stringify({revision:result.revision,count:result.paths.length,
+    viewerRevision:result.viewerRevision,verification:!!trial}));
 }catch(error){
   if(error.remoteRevision)process.stdout.write(JSON.stringify({retryBase:error.remoteRevision}));
   else throw error;

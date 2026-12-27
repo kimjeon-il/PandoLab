@@ -11,6 +11,62 @@ const integer = Number.isSafeInteger;
 const view = new DataView(new ArrayBuffer(8));
 const verifiedClosures = new WeakSet();
 
+// Capture exactly the fields consumed by the archive and SQLite while
+// serializing the candidate. Never retain a mutable reference to its model.
+// Imported editions still go through the ordinary complete JSON reader.
+const manifestHeaders=new WeakMap();
+const repairSections=new WeakMap();
+function freezeSource(value){
+ if(!value||typeof value!=='object')return;
+ for(const child of Array.isArray(value)?value:Object.values(value))freezeSource(child);
+ Object.freeze(value);
+}
+function encodeRepairs(value,prior,revision){
+ // The archive reader is immutable. Only admit its original section once,
+ // never a candidate. Replacements or deletions require a fresh encoding.
+ let saved=repairSections.get(prior);
+ if(saved?.revision!==revision){
+  freezeSource(prior);
+  const keys=Object.keys(prior);
+  saved={revision,keys,bytes:Buffer.from(JSON.stringify(prior))};
+  repairSections.set(prior,saved);
+ }
+ const keys=Object.keys(value);
+ if(saved.keys.some((key,i)=>keys[i]!==key||value[key]!==prior[key]))return [Buffer.from(JSON.stringify(value))];
+ if(keys.length===saved.keys.length)return [saved.bytes];
+ const extra=keys.slice(saved.keys.length).map(k=>JSON.stringify(k)+':'+JSON.stringify(value[k]));
+ return [saved.bytes.subarray(0,-1),Buffer.from((saved.keys.length?',':'')+extra.join(',')+'}')];
+}
+export function encodeFaceManifest(manifest,prior){
+ const fields=[Buffer.from('{')],header=[];
+ for(const [name,value] of Object.entries(manifest)){
+  const prefix=(fields.length===1?'':',')+JSON.stringify(name)+':';
+  if(name==='outlineRepairs'&&prior?.outlineRepairs&&manifest.history?.previous){
+   fields.push(Buffer.from(prefix),...encodeRepairs(value,prior.outlineRepairs,manifest.history.previous));
+   continue;
+  }
+  const json=JSON.stringify(value);
+  if(json===undefined)continue;
+  fields.push(Buffer.from(prefix),Buffer.from(json));
+  if(name==='chunks'){
+   const receipts=Object.fromEntries(Object.entries(value).map(([kind,specs])=>
+    [kind,specs.map(({file,sha256})=>({file,sha256}))]));
+   header.push('"chunks":'+JSON.stringify(receipts));
+  }else if(['schemaVersion','parent','decisions','periods','variants','history','renderIndex'].includes(name))
+   header.push(JSON.stringify(name)+':'+json);
+ }
+ fields.push(Buffer.from('}'));
+ const bytes=Buffer.concat(fields);
+ manifestHeaders.set(bytes,{hash:sha(bytes),json:'{'+header.join(',')+'}'});
+ return bytes;
+}
+export function faceManifestHeader(bytes){
+ const saved=manifestHeaders.get(bytes);
+ if(!saved)return JSON.parse(bytes);
+ if(sha(bytes)!==saved.hash)throw Error('Modified face manifest after serialization');
+ return JSON.parse(saved.json);
+}
+
 // The manifest is always read at the selected pin. Only missing content is
 // requested from the archive, in a single batch shared by both consumers.
 export function createAnalyticInputReader(read,readBatch,reuse,progress=()=>{}){
@@ -18,7 +74,7 @@ export function createAnalyticInputReader(read,readBatch,reuse,progress=()=>{}){
  let manifest,index;
  function getIndex(){
   if(!index){
-   const m=JSON.parse(manifest??=read(manifestPath));
+   const m=reader.manifest??JSON.parse(manifest??=read(manifestPath));
    index=new Map(Object.values(m.chunks).flat().map(s=>[s.file,s]));
    for(const name of ['variants','periods','decisions'])if(m[name])index.set(name+'.json',{file:name+'.json',sha256:m[name]});
   }

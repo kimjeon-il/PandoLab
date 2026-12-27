@@ -1,6 +1,6 @@
 import {storeReports} from './library-report-publication.mjs';
 import {territoryStore} from './territory-store.mjs';
-import {edition as remoteEdition,requireAncestor,channelHead,storeEdition,publishEdition} from './library-editions.mjs';
+import {edition as remoteEdition,requireAncestor,channelHead,storeEdition,publishEdition,planEdition,uploadEdition,verifyPreparedEdition} from './library-editions.mjs';
 import {planSourceGeometryArchive,archiveStoredResources,packLibraryGzip} from './library-archive.mjs';
 import {assertVerifiedScopedWorldRetirement,buildScopedWorldRetirement} from '../build/build-scoped-world-retirement.mjs';
 import {INDEPENDENT_WORLD_RETIREMENT_IDS} from '../../src/data/world-bundle-manifest.js';
@@ -11,14 +11,14 @@ import {createHash,randomUUID} from "node:crypto";
 import {existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,unlinkSync,writeFileSync} from "node:fs";
 import {dirname,resolve} from "node:path";
 import {gunzipSync,gzipSync} from "node:zlib";
-import {contentFiles,contentHash,removeContentLink,replaceLibraryFile,shareContentFile} from "./library-content.mjs";
+import {contentFiles,contentHash,contentPath,publishContent,removeContentLink,replaceLibraryFile,shareContentFile} from "./library-content.mjs";
 import {assertHistoricalStorageChanges} from "../gis/historical-display-storage.mjs";
 import {assertHistoricalSourceStorageChanges,worldPolygonsDisplayEvidencePath} from "../gis/historical-display-review.mjs";
 import {readBuiltinCountry,readBuiltinCountryStoredBytes,refreshBuiltinReadIndex} from "./builtin-country-bytes.mjs";
 import {builtinCountryAssets,builtinCountryFileSpecs,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {decodeTerritorialSource} from './territorial-source-codec.mjs';
 import {assertOriginalAuthoringSourceStorageChanges,assertTerritorialSourceResourceBytes} from './territorial-original-authoring.mjs';
-import {defaultRoot,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,decodeArchiveEntries,withLibraryLock} from "./library-context.mjs";
+import {defaultRoot,gitOptions,git,libraryConfig,libraryRelease,libraryCheckout,libraryMaterializedRoot,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,decodeArchiveEntries,withLibraryLock} from "./library-context.mjs";
 import {reportRegistry,writeReportRegistry,checkedReportPath,assertReportSubject} from "./library-reports.mjs";
 import {libraryWriteLeases,scopesOverlap,prepareOwnedLibraryData,ownedMaterializedView} from "./library-runtime.mjs";
 import {libraryStoragePath, preserveClassifiedStorage} from './library-storage-paths.mjs';
@@ -37,10 +37,9 @@ function validateExpectedBranch(expectedBranch) {
   if (expectedBranch !== undefined && !['main', 'work/active'].includes(expectedBranch)) throw Error('Invalid expected library branch.');
 }
 
-function archiveFile(path,bytes,direct,put){
+function archiveFile(path,bytes,direct,put,sha256=contentHash(bytes)){
   direct ||= path.startsWith('assets/data/territories/faces/');
   direct ||= /^assets\/data\/hydro\/v\d+\.\d+\.\d+\/(?:manifest\.json|hydro\.bin)$/.test(path);
-  const sha256=contentHash(bytes);
   const sourceGeometry=path.startsWith('assets/data/territorial-entities/source/geometries/');
   const packed=direct?bytes:(sourceGeometry?packLibraryGzip(bytes):gzipSync(bytes,{level:9}));
   const chunked=!direct&&planSourceGeometryArchive(path,packed,{sha256,bytes:bytes.length});
@@ -602,19 +601,24 @@ export function prepareTerritoryCatalog({root=defaultRoot,base}){
     prepare:read=>new Map([[builtinIndexPath,read(builtinIndexPath)]])});
 }
 
-export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map(),prior,receipts,batches=[],scope=null,indexOnly=false}){
+export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map(),prior,receipts,batches=[],scope=null,indexOnly=false,delta}){
   validateExpectedLibraryRevision(base);
   const {readGlobeOutlines,worldFaceRoot}=await import('../../scripts/lib/globe-analytic-outlines.mjs');
   const {topologyCatalog,refreshOutlineAssets}=await import('./topology-catalog.mjs');
   const {storeFacePresentation}=await import('../../scripts/lib/globe-analytic-inspection.mjs');
+  const {storedArcChanges}=await import('../../scripts/lib/globe-analytic-topology.mjs');
+  const faceInputs=faceEditionInputs(root,base,prior);
   return storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
     sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
-    readPrior:prior?()=>prior.get('assets/data/territories/faces/world/manifest.json'):undefined,
+    faceInputs,
     removalReceipts,prepare:(read,readMany)=>{
       const input=path=>changed.get(path)??edition.get(path)??read(path);
-      const data=readGlobeOutlines(input);
-      const bytes=read(builtinIndexPath),index=JSON.parse(bytes);
-      const history=scope&&!batches.length&&JSON.parse(input(worldFaceRoot+'manifest.json')).history;
+      const data=delta?.data??readGlobeOutlines(input);
+      const bytes=read(builtinIndexPath);
+      // Only the sparse writer treats every parent row as immutable. Other
+      // operations (e.g. explicit outline reviews) edit their own copy.
+      const index=delta?(lastFaceIndex.catalog??=JSON.parse(bytes)):JSON.parse(bytes);
+      const history=scope&&!batches.length&&(delta?.manifest??JSON.parse(input(worldFaceRoot+'manifest.json'))).history;
       const outlines=history?.base===base&&history.edits.length&&history.edits.every(({request})=>
         request.outlineRepairs&&!request.retire?.length);
       if(outlines){
@@ -629,8 +633,13 @@ export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(
       const specs=index.entities.filter(e=>!scope||scope.has(e.entityId)).flatMap(builtinCountryFileSpecs);
       const batch=readMany([...new Set(specs.map(s=>builtinDirectory+s.file))]);
       batch.set(builtinIndexPath,bytes);
-      const result=topologyCatalog(data,file=>batch.get(builtinDirectory+file)??read(builtinDirectory+file),batches,read,scope);
-      storeFacePresentation({data,index:JSON.parse(result.files.get('index.json')),files:edition,prior,receipts,changed,
+      const result=topologyCatalog(data,file=>batch.get(builtinDirectory+file)??read(builtinDirectory+file),batches,read,scope,
+        {boundaryOnly:!!delta,deferIndex:!!delta,previous:index,periods:delta?.periods});
+      if(delta){
+        faceInputs.catalog={previous:index,index:result.index};
+        faceInputs.arcChanges=(previous,root)=>storedArcChanges(delta.index,previous,root);
+      }
+      storeFacePresentation({data,index:result.index,files:edition,prior,receipts,changed,delta,
         removalReceipts,d3Source:readFileSync(resolve(root,'assets/js-vendor/d3.min.js'))});
       if(result.registry)changed.set(identityRegistryPath,result.registry);
       for(const [file,bytes] of result.files)changed.set(builtinDirectory+file,bytes);
@@ -642,22 +651,100 @@ export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(
     }});
 }
 
-export function facePublicationPaths(base,source,root=defaultRoot){
+function faceCheckout(shared,branch){
+  if(branch==='work/active')return shared;
+  if(!/^work\/review-race-verify-[a-f0-9]{32}$/.test(branch))throw Error('Invalid review test branch');
+  return resolve(shared,'.pando-store',branch.slice('work/review-race-'.length));
+}
+
+// Immutable parent bytes only. A miss hydrates that one dependency and never
+// writes a release, a work channel or the active Viewer pin.
+let lastFaceIndex;
+export function faceEditionInputs(root,revision,prior){
+  const shared=librarySharedCheckout(root);
+  const release=libraryRelease(root,{...libraryConfig(root),revision},{fetch:true});
+  const parent=release.descriptor?{...release.descriptor(),revision}:{index:release.index(),revision};
+  const cache=new Map();
+  function read(path){
+    if(cache.has(path))return cache.get(path);
+    const entry=parent.index.files[path];
+    if(!entry)throw Error('Missing source in Viewer baseline: '+path);
+    let bytes=prior?.get(path);
+    if(!bytes&&path===builtinIndexPath&&lastFaceIndex?.sha256===entry.sha256)
+      bytes=lastFaceIndex.bytes;
+    if(!bytes){
+      const file=contentPath(shared,entry.sha256);
+      if(existsSync(file))bytes=readFileSync(file);
+      else{
+        bytes=release.decode(entry);
+        publishContent(shared,bytes);
+      }
+    }
+    if(bytes.length!==entry.bytes||contentHash(bytes)!==entry.sha256)throw Error('Corrupt library input: '+path);
+    if(path===builtinIndexPath&&lastFaceIndex?.sha256!==entry.sha256)lastFaceIndex={sha256:entry.sha256,bytes};
+    cache.set(path,bytes);
+    return bytes;
+  }
+  return {parent,read};
+}
+
+export async function publishFaceEdition({root=defaultRoot,base,source,branch='work/active',resume=false}){
+  const shared=librarySharedCheckout(root),checkout=faceCheckout(shared,branch);
+  validateExpectedLibraryRevision(base);
+  validateExpectedLibraryRevision(source);
+  if(!base||!source||base===source)throw Error('Missing changed face edition');
+  const head=channelHead(branch);
+  if(resume&&head!==source)throw Error('Viewer retry requires the current data edition');
+  if(head!==base&&head!==source)throw Object.assign(Error('PANDO_RETRY_HEAD'),{remoteRevision:head});
+  const work=branch==='work/active';
+  const store=territoryStore(checkout);
+  try{
+    if(!work&&!store.lookup(source))throw Error('Missing isolated verification edition');
+    const prior=store.active();
+    const plan=head===source?null:store.prepared(source);
+    if(plan){
+      if(plan.revision!==source)throw Error('Unexpected prepared face edition');
+      const candidate=verifyPreparedEdition(plan,base,branch);
+      store.verifyCandidate(source);
+      selectedFacePaths(remoteEdition(base).index.files,candidate.index.files);
+      if(work)viewerPublicationState(root,libraryPublicationRef(branch));
+      uploadEdition(plan);
+    }
+    const result=publishLibraryRuntime({root,prefixes:facePublicationPaths(base,source,root),expectedRemote:base,
+      sourceRevision:source,branch,connectViewer:work,updateAppPin:work,resume});
+    if(!store.lookup(result.revision)){
+      if(!work)throw Error('Verification edition changed during publication');
+      const {openFaceIndex}=await import('./face-index.mjs');
+      openFaceIndex(shared,result.revision).close();
+    }
+    const actual=channelHead(branch);
+    if(actual!==result.revision)throw Object.assign(Error('PANDO_RETRY_HEAD'),{remoteRevision:actual});
+    store.published(result.revision,prior);
+    return result;
+  }finally{store.close();}
+}
+
+function selectedFacePaths(a,b){
+  const paths=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]?.sha256!==b[p]?.sha256);
+  if(!paths.length||paths.some(p=>p!==identityRegistryPath&&(!p.startsWith(builtinDirectory)||
+    !/^(index\.json|(?:faces\/world|countries|country-parts)\/.+)$/.test(p.slice(builtinDirectory.length)))))
+    throw Error('Unexpected face publication scope');
+  return paths;
+}
+
+function facePublicationPaths(base,source,root){
   const shared=librarySharedCheckout(root);
   validateExpectedLibraryRevision(base);
   validateExpectedLibraryRevision(source);
   if(remoteEdition(source).parent!==base)throw Error('Face publication baseline changed');
   const table=rev=>remoteEdition(rev).index.files;
   const a=table(base),b=table(source);
-  const paths=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]?.sha256!==b[p]?.sha256);
+  const paths=selectedFacePaths(a,b);
   if(paths.includes(identityRegistryPath)){
     const index=JSON.parse(decodeArchiveEntry(shared,b[builtinIndexPath],source));
     if(!paths.includes(builtinIndexPath)||index.countryObjects?.sourcePath!==identityRegistryPath||
       index.countryObjects.sourceSha256!==b[identityRegistryPath]?.sha256)throw Error('Unpaired identity registry');
   }
-  if(!paths.length||paths.some(p=>p!==identityRegistryPath&&(!p.startsWith(builtinDirectory)||
-    !/^(index\.json|(?:faces\/world|countries|country-parts)\/.+)$/.test(p.slice(builtinDirectory.length)))))
-    throw Error('Unexpected face publication scope');
   return paths;
 }
 
@@ -811,27 +898,32 @@ function checkBuiltinPublication({baseline,candidate,included,read,readBaseline}
 
 // Keep a verified candidate while another writer uses the checkout. Only
 // retry lock acquisition. A changed ref must go back through preparation.
-function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevision,sourceRevision,kind,prepare,readPrior,candidate=false,reviewWork=false,reviewRecords=[],advanceWorkBranch=false,prepareRemoteWorkBranch=false,retainPin=false,removalReceipts=new Map()}){
+function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevision,sourceRevision,kind,prepare,readPrior,faceInputs,candidate=false,reviewWork=false,reviewRecords=[],advanceWorkBranch=false,prepareRemoteWorkBranch=false,retainPin=false,removalReceipts=new Map()}){
   const prepareEdition=()=>{
     if(!reviewWork&&(git(root,['rev-parse','HEAD'])!==sourceRevision||(!candidate&&git(root,['symbolic-ref','--short','HEAD'])!=='work/active')
       ||libraryConfig(root).revision!==appRevision))
       throw Error('Application revision changed before storing the Viewer edition');
     const shared=librarySharedCheckout(root),head=baselineRevision;
     if((reviewWork||prepareRemoteWorkBranch)&&channelHead('work/active')!==baselineRevision)throw Error('PANDO_RETRY_HEAD');
-    const parent=remoteEdition(baselineRevision),baseline=parent.index;
+    const parent=faceInputs?.parent??remoteEdition(baselineRevision),baseline=parent.index;
     const entryFor=path=>{
       const entry=baseline.files[path];
       if(!entry)throw Error('Missing source in Viewer baseline: '+path);
       return entry;
     };
-    const read=path=>decodeArchiveEntry(shared,entryFor(path),baselineRevision,{fetch:!!candidate});
-    const files=prepare(read,
-      paths=>decodeArchiveEntries(shared,new Map(paths.map(path=>[path,entryFor(path)])),baselineRevision,{fetch:!!candidate}));
-    prepareTerritoryWrite(files,baseline.files,read,removalReceipts);
+    const read=faceInputs?.read??(path=>decodeArchiveEntry(shared,entryFor(path),baselineRevision));
+    const files=prepare(read,paths=>faceInputs?new Map(paths.map(path=>[path,read(path)])):
+      decodeArchiveEntries(shared,new Map(paths.map(path=>[path,entryFor(path)])),baselineRevision));
+    const receipts=prepareTerritoryWrite(files,baseline.files,read,removalReceipts,faceInputs?.catalog);
+    if(faceInputs)for(const [path,bytes] of files){
+      const prior=baseline.files[path];
+      if(prior?.bytes===bytes.length&&prior.sha256===(receipts?.get(bytes)??contentHash(bytes)))files.delete(path);
+    }
     if(files.has(builtinIndexPath))assertModernFreeze(shared,
-      ()=>JSON.parse(decodeArchiveEntry(shared,entryFor(builtinIndexPath),baselineRevision)),
+      ()=>JSON.parse(read(builtinIndexPath)),
       ()=>JSON.parse(files.get(builtinIndexPath)));
-    const archived=structuredClone(baseline),directories=directRuntimeDirectories(archived);
+    const archived=faceInputs?{...baseline,files:{...baseline.files}}:structuredClone(baseline);
+    const directories=directRuntimeDirectories(archived);
     for(const [path,receipt] of removalReceipts){
       if(files.has(path)||receipt.path!==path||baseline.files[path]?.sha256!==receipt.sha256)
         throw Error('Viewer edition has an invalid removal preimage: '+path);
@@ -845,18 +937,38 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
       .flatMap(([,spec])=>archiveStoredResources(spec).map(r=>r.stored)));
     const resources=new Map();
     const put=(path,bytes)=>{
-      if(protectedPaths.has(path)&&!parent.read(path).equals(bytes))throw Error('Shared resource conflict: '+path);
+      if(protectedPaths.has(path)){
+        if(faceInputs){
+          const paired=Object.entries(baseline.files).find(([p,e])=>!selected.has(p)&&e.stored===path);
+          if(!paired||paired[1].encoding==='gzip-chunks'||!read(paired[0]).equals(
+            paired[1].encoding==='identity'?bytes:gunzipSync(bytes,{maxOutputLength:paired[1].bytes+1})))
+            throw Error('Shared resource conflict: '+path);
+          return;
+        }
+        if(!parent.read(path).equals(bytes))throw Error('Shared resource conflict: '+path);
+      }
       resources.set(path,bytes);
     };
-    for(const [logical,bytes] of files)archived.files[logical]=archiveFile(logical,bytes,directories.has(dirname(logical)),put);
+    for(const [logical,bytes] of files)archived.files[logical]=archiveFile(logical,bytes,directories.has(dirname(logical)),put,receipts?.get(bytes));
     archived.sourceRevision=sourceRevision;
-    const revision=storeEdition(parent,archived,resources,reviewRecords,readPrior);
-    if(kind==='territorial faces'){
-      const store=territoryStore(shared);
+    let revision;
+    if(faceInputs){
+      const branch=process.env.PANDO_REVIEW_TEST_BRANCH??'work/active',checkout=faceCheckout(shared,branch);
+      if(archived.verification&&archived.verification!==branch)throw Error('Verification editions cannot be promoted');
+      if(branch!=='work/active')archived.verification=branch;
+      const prepared=planEdition(parent,archived,resources,reviewRecords,read);
+      revision=prepared.revision;
+      const store=territoryStore(checkout);
       try{
-        store.install(revision,archived.files,path=>files.get(path)??read(path),{expected:baselineRevision});
+        // Wait for a concurrent workbench install on this short-lived
+        // connection. Keep the ordinary interactive reader timeout intact.
+        if(candidate)store.db.exec('PRAGMA busy_timeout=180000');
+        const manifest=builtinDirectory+'faces/world/manifest.json';
+        store.install(revision,archived.files,path=>files.get(path)??read(path),{
+          expected:baselineRevision,prepared,arcChanges:faceInputs.arcChanges,
+          priorManifest:files.has(manifest)?read(manifest):undefined});
       }finally{store.close();}
-    }
+    }else revision=storeEdition(parent,archived,resources,reviewRecords,readPrior);
     if(reviewWork)publishEdition('work/active',baselineRevision,revision);
     return {revision,retained:revision,files:[...files.keys()].sort(),removed:[...removalReceipts.keys()].sort()};
   };
@@ -894,6 +1006,7 @@ export function storeLibraryData({ root = defaultRoot, push = false, prefixes = 
     throw Error('Remote byte verification requires an exact runtime work/active publication scope');
   if(prefixes.some(path=>path==='reports'||path.startsWith('reports/'))){
     if(!prefixes.every(path=>path.startsWith('reports/')))throw Error('Store reports separately from runtime data');
+    if(materialized!==undefined)throw Error('Report storage cannot select a runtime view');
     return storeReports({root,prefixes,removePaths,expectedRemote:expectedRevision,push}).revision;
   }
   return withLibraryLock(root, () => storeOwnedLibraryData({ root, push, prefixes, removePaths, expectedRevision, expectedBranch, expectedAppBranch, readPreviousCountry,readPreviousSource,retirement,worldRetirementFiles,materialized,verifyRemoteBytes }));
@@ -955,7 +1068,7 @@ function connectPublishedViewer(root,ref,start,config,revision,assertDataHead){
  return viewerRevision;
 }
 
-export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,sourceRevision,branch='main',updateAppPin=true,connectViewer=false}={}){
+export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,sourceRevision,branch='main',updateAppPin=true,connectViewer=false,resume=false}={}){
  if(!/^work\/review-race-verify-[a-f0-9]{32}$/.test(branch))validateExpectedBranch(branch);
  validateExpectedLibraryRevision(sourceRevision);
  validateExpectedLibraryRevision(expectedRemote);
@@ -985,6 +1098,7 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
   const ref=libraryPublicationRef(branch);
   const candidateView=remoteEdition(source),baselineRevision=expectedRemote??candidateView.parent;
   const dataStart=channelHead(branch);
+  if(resume&&(!workPublication&&!verification||dataStart!==source))throw Error('Cannot resume a superseded edition');
   if(dataStart!==baselineRevision&&dataStart!==source)throw Object.assign(Error('PANDO_RETRY_HEAD'),{remoteRevision:dataStart});
   if(connectViewer&&candidateView.parent!==baselineRevision)throw Error('Unexpected Viewer edition parent');
   const viewerStart=connectViewer?viewerPublicationState(root,ref):null;
@@ -1020,13 +1134,17 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
   if(verification)index.verification=branch;
   if(candidate.verification&&candidate.verification!==branch)throw Error('Verification editions cannot be promoted');
   index.sourceRevision=candidate.sourceRevision;
-  const revision=candidateView.parent===baselineRevision&&isDeepStrictEqual(index,candidate)
-    ?source:resources.size||removed.length?storeEdition(parent,index,resources):baselineRevision;
+  const exact=candidateView.parent===baselineRevision&&isDeepStrictEqual(index,candidate);
+  if(resume&&!exact)throw Error('Viewer retry cannot create another data edition');
+  const revision=exact?source:resources.size||removed.length?storeEdition(parent,index,resources):baselineRevision;
+  const verifyChanged=view=>{
+    for(const [path,entry] of selected)if(!isDeepStrictEqual(entry,baseline.files[path]))view.decode(entry);
+  };
+  if(connectViewer||verification)verifyChanged(remoteEdition(revision));
   checkWriters();
-  publishEdition(branch,baselineRevision,revision);
+  if(!resume)publishEdition(branch,baselineRevision,revision);
   const assertDataHead=()=>{if(channelHead(branch)!==revision)throw Error('Published edition changed');};
-  const published=remoteEdition(revision);
-  for(const [path,entry] of selected)if(!isDeepStrictEqual(entry,baseline.files[path]))published.decode(entry);
+  verifyChanged(remoteEdition(revision));
   assertDataHead();
   let viewerRevision;
   if(connectViewer)viewerRevision=connectPublishedViewer(root,ref,viewerStart,config,revision,assertDataHead);
@@ -1148,10 +1266,9 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, expec
   const dataBranch = expectedBranch ?? publicationBranch;
   // Store the owner's current write view. Preparing a different view here can
   // hide unpublished outputs, and absence from a view never means deletion.
-  if (reportData && explicitView !== undefined) throw Error('Report storage cannot select a runtime view');
   const materialized = explicitView === undefined ? libraryMaterializedRoot(root) : ownedMaterializedView(root, explicitView);
-  let data = reportData;
-  if (!data && existsSync(resolve(materialized, '.complete'))) {
+  let data;
+  if (existsSync(resolve(materialized, '.complete'))) {
     const record = JSON.parse(readFileSync(resolve(materialized, '.cache-owner.json'), 'utf8'));
     if (record.schema !== 'pando-shared-runtime-v1' || record.owner !== libraryOwnerId(root)) throw Error('Unexpected library storage view ownership');
     data = { checkout: libraryCheckout(root), materialized };
