@@ -13,7 +13,7 @@ import {carryUniformEdits,faceWorkspace,indexedWorkspaceData} from './face-works
 const cwd=librarySharedCheckout(),sessions=new Map();
 const sha=b=>createHash('sha256').update(b).digest('hex');
 function edition(base,publish){
- const source=openFaceIndex(cwd,base);
+ const source=openFaceIndex(cwd,base,undefined,{interactive:!publish});
  const {index,manifest}=source;
  let data,workspace,applied=[],appliedRanges=[],prior;
  if(publish){

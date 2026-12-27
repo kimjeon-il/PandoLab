@@ -88,6 +88,59 @@ function released(tagName,name,start,length){
   return execFileSync('curl',['-fsSL','--proto','=https','--proto-redir','=https','--retry','2','--max-time','300',...range,
     'https://github.com/'+repo+'/releases/download/'+tagName+'/'+name+'?download=1&v='+Date.now()],{stdio:'pipe',maxBuffer:(length??128*1024**2)+1024});
 }
+const worldManifest='assets/data/territories/faces/world/manifest.json';
+// Content-defined boundaries re-synchronize after insertion or removal.
+// Hash the original bytes: no JSON parsing, canonicalization or coordinate rewrite.
+const gear=Uint32Array.from({length:256},(_,i)=>parseInt(contentHash(Buffer.from([i])).slice(0,8),16));
+function* manifestBlocks(bytes){
+  let start=0,state=0;
+  for(let i=0;i<bytes.length;i++){
+    state=((state<<1)+gear[bytes[i]])>>>0;
+    const length=i+1-start;
+    if(i+1!==bytes.length&&(length<32768||((state&65535)!==0&&length<262144)))continue;
+    const body=bytes.subarray(start,i+1);
+    yield {body,start,sha256:contentHash(body),bytes:length};
+    start=i+1;state=0;
+  }
+}
+function inherit(entry,revision){
+  if(!entry.blocks)return {...entry,edition:entry.edition||revision};
+  return {...entry,blocks:entry.blocks.map(b=>b.original||b.origin?b:{...b,origin:revision})};
+}
+function planManifest(parent,prior,body,pack,readPrior){
+  const available=new Map(),entry=parent.index?.files[worldManifest];
+  if(prior?.blocks){
+    for(const b of prior.blocks)available.set(b.sha256,b);
+  }else if(entry){
+    const original=readPrior?readPrior():parent.decode(entry);
+    if(original.length!==entry.bytes||contentHash(original)!==entry.sha256)throw Error('Invalid prior world manifest');
+    for(const {start,sha256,bytes} of manifestBlocks(original))
+      available.set(sha256,{original:parent.revision,start,sha256,bytes});
+  }
+  const blocks=[];
+  for(const chunk of manifestBlocks(body)){
+    if(!available.has(chunk.sha256))available.set(chunk.sha256,pack(chunk.body));
+    blocks.push(available.get(chunk.sha256));
+  }
+  return {blocks,bytes:body.length,sha256:contentHash(body)};
+}
+
+export function assembleManifest(spec,original,part){
+  if(!Number.isSafeInteger(spec.bytes)||spec.bytes<1||spec.bytes>128*1024**2||!spec.blocks.length||spec.blocks.length>4096)
+    throw Error('Invalid manifest layout');
+  const bytes=Buffer.allocUnsafe(spec.bytes);
+  let cursor=0;
+  for(const b of spec.blocks){
+    if(!Number.isSafeInteger(b.bytes)||b.bytes<1||cursor+b.bytes>bytes.length)throw Error('Invalid manifest span');
+    if(b.original&&(!Number.isSafeInteger(b.start)||b.start<0))throw Error('Invalid manifest offset');
+    const raw=b.original?original(b.original).subarray(b.start,b.start+b.bytes):part(b);
+    if(raw.length!==b.bytes||contentHash(raw)!==b.sha256)throw Error('Corrupt manifest block');
+    raw.copy(bytes,cursor);cursor+=raw.length;
+  }
+  if(cursor!==spec.bytes||contentHash(bytes)!==spec.sha256)throw Error('World manifest integrity failure');
+  return bytes;
+}
+
 export function edition(revision){
   checked(revision);
   if(cache.has(revision))return cache.get(revision);
@@ -120,11 +173,7 @@ export function edition(revision){
     }
     for(const [source,items]of inherited)edition(source).prefetch?.(items);
   }
-  const read=path=>{
-    if(path==='archive/index.json')return json(index);
-    if(!Object.hasOwn(locations,path))return edition(base).read(path);
-    const e=locations[path],source=e.edition||revision;
-    if(source!==revision)return edition(source).read(path);
+  function packedPart(e){
     if(!packs.has(e.object)){
       const bytes=draft?assetBytes(draft.assets.find(a=>a.name===e.object)):released(name,e.object);
       if(contentHash(bytes)!==e.object)throw Error('Invalid edition pack digest');
@@ -133,24 +182,56 @@ export function edition(revision){
     }
     const p=packs.get(e.object).subarray(e.offset,e.offset+e.length);
     return readPart(p,e);
+  }
+  const read=path=>{
+    if(path==='archive/index.json')return json(index);
+    if(!Object.hasOwn(locations,path))return edition(base).read(path);
+    const e=locations[path],source=e.edition||revision;
+    if(source!==revision)return edition(source).read(path);
+    if(!e.blocks)return packedPart(e);
+    if(path!==worldManifest)throw Error('Unexpected segmented asset');
+    const originals=new Map(),sources=new Map();
+    return assembleManifest(e,id=>{
+      if(!originals.has(id)){
+        if(id===revision||originals.size)throw Error('Unexpected manifest baseline');
+        const prior=edition(id);
+        if(prior.locations?.[path]?.blocks)throw Error('Nested manifest baseline');
+        originals.set(id,prior.decode(prior.index.files[path]));
+      }
+      return originals.get(id);
+    },b=>{
+      if(!b.origin)return packedPart(b);
+      if(!sources.has(b.origin))sources.set(b.origin,edition(b.origin));
+      return sources.get(b.origin).packedPart(b);
+    });
   };
   function location(path){
     if(!Object.hasOwn(locations,path))return edition(base).location(path);
     const e=locations[path];
     if(e.edition)return edition(e.edition).location(path);
     if(draft)throw Error('A draft has no public transport');
+    if(e.blocks){
+      const original=e.blocks.find(b=>b.original)?.original;
+      let baseline;
+      if(original){
+        const prior=edition(original),entry=prior.index.files[path];
+        if(entry.encoding!=='identity')throw Error('Unexpected manifest archive encoding');
+        baseline=prior.location(entry.stored);
+      }
+      return {...e,baseline,blocks:e.blocks.map(b=>b.original?b:{...b,tag:b.origin?tag(b.origin):name})};
+    }
     return {...e,tag:name};
   }
-  return remember(revision,{revision,parent,base,locations,index,read,prefetch,location,draft,packed,reviewRecords:meta.reviewRecords,
+  return remember(revision,{revision,parent,base,locations,index,read,packedPart,prefetch,location,draft,packed,reviewRecords:meta.reviewRecords,
     decode:entry=>decodeLibraryArchiveBytes(read(entry.stored),entry,{readStored:read})});
 }
 
 // Inherit verified locations, never copy unchanged bodies into another release.
-export function planEdition(parent,index,resources,reviewRecords=[]){
+export function planEdition(parent,index,resources,reviewRecords=[],readPrior){
   const locations=Object.create(null),needed=new Set();
   for(const entry of Object.values(index.files))for(const item of archiveStoredResources(entry))needed.add(item.stored);
   for(const [path,e] of Object.entries(parent.locations||{})){
-    if(needed.has(path))locations[path]={...e,edition:e.edition||parent.revision};
+    if(needed.has(path))locations[path]=inherit(e,parent.revision);
   }
   const batches=new Map();
   let parts=[],entries=[],size=0;
@@ -161,15 +242,18 @@ export function planEdition(parent,index,resources,reviewRecords=[]){
     for(const entry of entries)entry.object=object;
     parts=[];entries=[];size=0;
   };
+  function pack(body){
+    const gzip=gzipSync(body,{level:3}),bytes=gzip.length<body.length?gzip:body;
+    if(size+bytes.length>32*1024**2)flush();
+    const entry={sha256:contentHash(body),bytes:body.length,encoding:bytes===body?'identity':'gzip',offset:size,length:bytes.length};
+    entries.push(entry);parts.push(bytes);size+=bytes.length;
+    return entry;
+  }
   for(const path of [...resources.keys()].sort()){
     if(!needed.has(path))throw Error('Unreferenced edition resource: '+path);
     const body=resources.get(path);
     if(!Buffer.isBuffer(body)||body.length>128*1024**2)throw Error('Invalid edition resource: '+path);
-    const gzip=gzipSync(body,{level:3}),bytes=gzip.length<body.length?gzip:body;
-    if(size+bytes.length>32*1024**2)flush();
-    const entry={sha256:contentHash(body),bytes:body.length,encoding:bytes===body?'identity':'gzip',offset:size,length:bytes.length};
-    locations[path]=entry;
-    entries.push(entry);parts.push(bytes);size+=bytes.length;
+    locations[path]=path===worldManifest?planManifest(parent,locations[path],body,pack,readPrior):pack(body);
   }
   flush();
   const manifest={schema:'pando-edition-v1',parent:parent.revision,base:parent.base||parent.revision,locations,index,reviewRecords};
@@ -177,8 +261,8 @@ export function planEdition(parent,index,resources,reviewRecords=[]){
   return {revision:contentHash(packed).slice(0,40),packed,batches};
 }
 
-export function storeEdition(parent,index,resources,reviewRecords=[]){
-  const {revision,packed,batches}=planEdition(parent,index,resources,reviewRecords);
+export function storeEdition(parent,index,resources,reviewRecords=[],readPrior){
+  const {revision,packed,batches}=planEdition(parent,index,resources,reviewRecords,readPrior);
   const name=tag(revision);
   const release=list('?per_page=100').find(r=>r.tag_name===name)||
     request('',{tag_name:name,target_commitish:'main',name:'Library edition '+revision,draft:true,make_latest:'false'});

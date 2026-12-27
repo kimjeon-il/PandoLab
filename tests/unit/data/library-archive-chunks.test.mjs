@@ -99,3 +99,36 @@ test('storage planner chunks only exact immutable source geometry and preserves 
 test('actual 32MiB split preserves a larger compressed stream',()=>{const bytes=Buffer.concat([randomBytes(33*1024*1024),Buffer.alloc(1024*1024)]),packed=gzipSync(bytes,{level:1}),result=encodeChunkedArchive(packed,{sha256:hash(bytes),bytes:bytes.length});assert.equal(result.entry.chunks.length,2);assert.equal(result.entry.chunks[0].bytes,32*1024*1024);assert(result.entry.chunks.every(p=>p.bytes<=32*1024*1024));assert.deepEqual(decode(result),bytes);});
 test('declared chunked decompression/packed resource bounds are rejected before allocation',()=>{const x=fixture();x.entry.bytes=2*1024**3+1;assert.throws(()=>decode(x));x.entry.bytes=4096;x.entry.packedBytes=512*1024**2+1;assert.throws(()=>decode(x));});
 test('encoder rejects excessive part inventory before constructing outputs',()=>{const packed=Buffer.alloc(1025);let subarrayCalled=false;packed.subarray=()=>{subarrayCalled=true;throw Error('must not begin constructing parts');};assert.throws(()=>encodeChunkedArchive(packed,{sha256:hash('logical'),bytes:2048},{chunkBytes:1}),/part count exceeds bound/);assert.equal(subarrayCalled,false);});
+
+test('world publication only sends changed blocks and restores earlier release ranges',async()=>{
+  const {planEdition,assembleManifest}=await import('../../../tools/data/library-editions.mjs');
+  const {fetchReleaseRange}=await import('../../../src/data/external-runtime-data.js');
+  const {gunzipSync}=await import('node:zlib');
+  const key='assets/data/territories/faces/world/manifest.json',tag='library-data-'+'a'.repeat(40);
+  const index=b=>({files:{[key]:{stored:key,sha256:hash(b),bytes:b.length,encoding:'identity'}}});
+  const original=Buffer.from(randomBytes(1024*1024).toString('hex'));
+  const parent={revision:'a'.repeat(40),index:index(original),decode:()=>original};
+  const body=Buffer.concat([original.subarray(0,650000),Buffer.from('insert'),original.subarray(650000)]);
+  const plan=planEdition(parent,index(body),new Map([[key,body]]));
+  const meta=JSON.parse(gunzipSync(plan.packed)),entry=meta.locations[key];
+  const read=b=>decodeLibraryArchiveBytes(plan.batches.get(b.object).subarray(b.offset,b.offset+b.length),b);
+  assert.ok(entry.blocks.some(b=>b.original&&b.start>900000));
+  assert.ok([...plan.batches.values()].reduce((n,b)=>n+b.length,0)<body.length/2);
+  assert.deepEqual(assembleManifest(entry,()=>original,read),body);
+  const repeat=planEdition({...meta,revision:plan.revision},index(body),new Map([[key,body]]));
+  assert.equal(repeat.batches.size,0);
+  const inherited=JSON.parse(gunzipSync(repeat.packed)).locations[key];
+  assert.ok(inherited.blocks.some(b=>b.origin===plan.revision));
+  const baseline={tag,object:hash(original),offset:0,length:original.length,...parent.index.files[key]};
+  const location={...entry,baseline,blocks:entry.blocks.map(b=>({...b,tag}))};
+  const fetchFn=async(url,{headers})=>{
+    const [start,end]=headers.Range.slice(6).split('-').map(Number);
+    const data=url.endsWith(baseline.object)?original:plan.batches.get(url.split('/').pop());
+    return new Response(data.subarray(start,end+1),{status:206});
+  };
+  assert.deepEqual(Buffer.from(await fetchReleaseRange(location,fetchFn)),body);
+  location.blocks[0].start=-1;
+  await assert.rejects(fetchReleaseRange(location,fetchFn),/manifest/);
+  entry.blocks[0].sha256='0'.repeat(64);
+  assert.throws(()=>assembleManifest(entry,()=>original,read),/Corrupt/);
+});

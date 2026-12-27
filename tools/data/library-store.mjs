@@ -609,6 +609,7 @@ export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(
   const {storeFacePresentation}=await import('../../scripts/lib/globe-analytic-inspection.mjs');
   return storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
     sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
+    readPrior:prior?()=>prior.get('assets/data/territories/faces/world/manifest.json'):undefined,
     removalReceipts,prepare:(read,readMany)=>{
       const input=path=>changed.get(path)??edition.get(path)??read(path);
       const data=readGlobeOutlines(input);
@@ -803,7 +804,7 @@ function checkBuiltinPublication({baseline,candidate,included,read,readBaseline}
 
 // Keep a verified candidate while another writer uses the checkout. Only
 // retry lock acquisition. A changed ref must go back through preparation.
-function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevision,sourceRevision,kind,prepare,candidate=false,reviewWork=false,reviewRecords=[],advanceWorkBranch=false,prepareRemoteWorkBranch=false,retainPin=false,removalReceipts=new Map()}){
+function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevision,sourceRevision,kind,prepare,readPrior,candidate=false,reviewWork=false,reviewRecords=[],advanceWorkBranch=false,prepareRemoteWorkBranch=false,retainPin=false,removalReceipts=new Map()}){
   const prepareEdition=()=>{
     if(!reviewWork&&(git(root,['rev-parse','HEAD'])!==sourceRevision||(!candidate&&git(root,['symbolic-ref','--short','HEAD'])!=='work/active')
       ||libraryConfig(root).revision!==appRevision))
@@ -842,7 +843,7 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
     };
     for(const [logical,bytes] of files)archived.files[logical]=archiveFile(logical,bytes,directories.has(dirname(logical)),put);
     archived.sourceRevision=sourceRevision;
-    const revision=storeEdition(parent,archived,resources,reviewRecords);
+    const revision=storeEdition(parent,archived,resources,reviewRecords,readPrior);
     if(kind==='territorial faces'){
       const store=territoryStore(shared);
       try{

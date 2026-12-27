@@ -227,6 +227,17 @@ export function territoryStore(checkout,{ledger}={}){
   }
   throw Error('Number pool unavailable');
  }
+ // A catalog-only publication can point at the same complete world. Readers
+ // must not install a duplicate edition under another editor's writer lock.
+ function matchingRevision(entries){
+  const key=root+'manifest.json',manifest=entries[key];
+  if(!manifest)return;
+  const match=stmt('SELECT m.edition,e.revision FROM member m JOIN block b ON b.id=m.block JOIN edition e ON e.id=m.edition WHERE m.path=? AND b.sha=? LIMIT 1').get(key,manifest.sha256);
+  if(!match)return;
+  const rows=stmt('SELECT m.path,b.sha,b.size FROM member m JOIN block b ON b.id=m.block WHERE m.edition=?').all(match.edition);
+  if(rows.length===Object.keys(entries).length&&rows.every(({path,sha,size})=>entries[path]?.sha256===sha&&entries[path].bytes===size))
+   return match.revision;
+ }
  function missing(entries){
   const absent=new Map();
   for(const [path,s]of Object.entries(entries))if(path.startsWith(root)&&
@@ -346,7 +357,7 @@ export function territoryStore(checkout,{ledger}={}){
    return ed;
   });
  }
- return {db,catalog,missing,reserve,published,lookup,active,install,verify,read,transaction,close:()=>db.close()};
+ return {db,catalog,missing,matchingRevision,reserve,published,lookup,active,install,verify,read,transaction,close:()=>db.close()};
 }
 
 export function restoreTerritory(store,revision,resolve,{activate=false,verify=false}={}){

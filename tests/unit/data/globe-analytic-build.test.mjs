@@ -21,7 +21,7 @@ test('SQLite edition rollback, recovery and row-level owner versioning',async t=
  const path=mkdtempSync(join(tmpdir(),'pando-edition-'));
  let s=territoryStore(path);
  t.after(()=>{s.close();rmSync(path,{recursive:true});});
- const entries=f=>Object.fromEntries([...f].map(([k,v])=>[k,{sha256:hash(v)}]));
+ const entries=f=>Object.fromEntries([...f].map(([k,v])=>[k,{sha256:hash(v),bytes:v.length}]));
  const first=fixture(),second=fixture(true);
  storeFaceIndex(first,null,analyticBandGrid);
  storeFaceIndex(second,null,analyticBandGrid);
@@ -30,6 +30,11 @@ test('SQLite edition rollback, recovery and row-level owner versioning',async t=
  s.transaction(()=>{
   const other=territoryStore(path);
   try{
+   const catalog=entries(first);
+   assert.equal(other.matchingRevision(catalog),'first');
+   const page=Object.keys(catalog).find(key=>key.includes('/owner/'));
+   catalog[page].sha256='0'.repeat(64);
+   assert.equal(other.matchingRevision(catalog),undefined);
    assert.deepEqual(other.read('first',root+'manifest.json'),first.get(root+'manifest.json'));
    assert.equal(other.catalog('first',{id:1}),false);
   }finally{other.close();}

@@ -15,7 +15,7 @@ const cache=developmentMapRecords(process.cwd(),message=>console.error(message))
 const reuse=cache.scope(createMapRecordRecipe(path=>Buffer.from(readFileSync(path,'utf8').replaceAll('\r\n','\n')),
  {dependencyCache:cache.scope('verified-module-closure-v1')}));
 process.once('exit',()=>cache.close());
-export function openFaceIndex(cwd,revision,progress=()=>{}){
+export function openFaceIndex(cwd,revision,progress=()=>{},{interactive=false}={}){
  if(!/^[0-9a-f]{40}$/.test(revision))throw Error('Invalid edition');
  const show=path=>remoteEdition(revision).read(path);
  const manifestPath=root+'manifest.json';
@@ -26,7 +26,7 @@ export function openFaceIndex(cwd,revision,progress=()=>{}){
  const store=territoryStore(remote?cwd+'/.pando-store/'+trial.slice('work/review-race-'.length):cwd,
   {ledger:remote?.ledger??numberLedger()});
  try{
- let meta=store.catalog(revision);
+ let dataRevision=revision,meta=store.catalog(revision);
  if(!meta){
   const files=JSON.parse(show('archive/index.json')).files;
   // Historical snapshots keep their own filenames. Resolve the immutable archive by role.
@@ -43,18 +43,20 @@ export function openFaceIndex(cwd,revision,progress=()=>{}){
   const hashes=Object.fromEntries(geometryAssets.map(a=>[a.id,a.contentSha256]));
   meta={index,bindings,hashes,catalog:sha(catalog)};
   if(!store.lookup(revision)){
-   if(prefix===root)restoreTerritory(store,revision,remoteEdition);
+   const existing=interactive&&prefix===root&&store.matchingRevision(index);
+   if(existing)dataRevision=existing;
+   else if(prefix===root)restoreTerritory(store,revision,remoteEdition);
    else{
    const pending=store.missing(index);
    const incoming=pending.size?decodeArchiveEntries(cwd,pending,revision):new Map();
    store.install(revision,index,p=>incoming.get(p),{expected:null});
    }
   }
-  store.catalog(revision,meta);
+  if(dataRevision===revision)store.catalog(revision,meta);
  }
  const {index,bindings,hashes}=meta,stats={files:0,bytes:0,constructed:0};
  function batch(paths){
-  const files=new Map(paths.map(p=>[p,store.read(revision,p)]));
+  const files=new Map(paths.map(p=>[p,store.read(dataRevision,p)]));
   for(const b of files.values()){stats.files++;stats.bytes+=b.length;}
   return files;
  }

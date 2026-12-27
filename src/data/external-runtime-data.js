@@ -64,6 +64,24 @@ export function validateExternalRuntimeData(value) {
 }
 
 export async function fetchReleaseRange(location,fetchFn,signal,segment=null){
+  if(location.blocks){
+    const {blocks,baseline,bytes,sha256}=location;
+    if(segment||!Number.isSafeInteger(bytes)||bytes<1||bytes>128*1024**2||!Array.isArray(blocks)||
+       !blocks.length||blocks.length>4096||baseline?.blocks)throw Error('Invalid world manifest layout');
+    const original=baseline?new Uint8Array(await fetchReleaseRange(baseline,fetchFn,signal)):null;
+    const output=new Uint8Array(bytes);
+    let cursor=0;
+    for(const b of blocks){
+      if(b.blocks||!Number.isSafeInteger(b.bytes)||b.bytes<=0||cursor+b.bytes>bytes)throw Error('Invalid world manifest span');
+      if(b.original&&(!original||!Number.isSafeInteger(b.start)||b.start<0))throw Error('Invalid manifest offset');
+      const part=b.original?original.subarray(b.start,b.start+b.bytes):new Uint8Array(await fetchReleaseRange(b,fetchFn,signal));
+      if(b.original)await verifyPackedBytes(part,b.bytes,b.sha256,'manifest block');
+      output.set(part,cursor);cursor+=b.bytes;
+    }
+    if(cursor!==bytes)throw Error('Incomplete world manifest');
+    await verifyPackedBytes(output,bytes,sha256,'world manifest');
+    return output.buffer;
+  }
   const {tag,object,offset,length,encoding,bytes,sha256}=location;
   if(!/^library-data-(?:[a-f0-9]{12}|[a-f0-9]{40})$/.test(tag)||!HEX.test(object)||!HEX.test(sha256)||
      ![offset,length,bytes].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=128*1024**2)||
