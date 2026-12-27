@@ -120,6 +120,34 @@ test('indexed workspace edits both sides only in the selected interval and isola
   assert.ok(other.segments(date,id).has(1));
  }
  assert.deepEqual(w.members(date).sort(),['A','B']);
+ // A new worker must restore the shared edge, including its temporal
+ // limits, without asking the editor to execute the approval a second time.
+ const {editCache}=await import('../../../tools/data/face-edit-cache.mjs');
+ const {DatabaseSync}=await import('node:sqlite'),{deflateSync}=await import('node:zlib');
+ const db=new DatabaseSync(':memory:');
+ try{
+  db.exec('CREATE TABLE draft_topology(cache_key TEXT PRIMARY KEY,checksum TEXT,body BLOB,size INTEGER);CREATE TABLE edit_parts(body BLOB,ordinal INTEGER,block BLOB);CREATE TABLE edit_blocks(key BLOB,packed BLOB)');
+  const raw=Buffer.from(JSON.stringify({stamp:'accepted',request:edit})),key=hash(raw);
+  db.prepare('INSERT INTO edit_parts VALUES(?,0,1)').run(Buffer.from(key,'hex'));
+  db.prepare('INSERT INTO edit_blocks VALUES(1,?)').run(deflateSync(raw));
+  const request={stamp:'accepted',journalBody:key};
+  const before=editCache(db,'world'),after=editCache(db,'world'),restored=open();
+  before.apply(open(),request,before.root);
+  after.apply(restored,request,after.root);
+  assert.equal(after.stats.restored,1);
+  assert.equal(after.stats.applied,0);
+  for(const owner of ['A','B']){
+   assert.deepEqual(restored.geometry(date,owner),w.geometry(date,owner));
+   assert.deepEqual(restored.effective(date,owner),edit.periodRange);
+  }
+  db.exec("UPDATE draft_topology SET body=x'00'");
+  after.apply(open(),request,after.root);
+  assert.equal(after.stats.rejected,1);
+  assert.equal(after.stats.applied,1);
+  const otherWorld=editCache(db,'changed');
+  otherWorld.apply(open(),request,otherWorld.root);
+  assert.equal(otherWorld.stats.restored,0);
+ }finally{db.close();}
  const changed=new Map(inputs),m=JSON.parse(changed.get(root+'manifest.json'));
  const vertices=m.chunks.vertex[0],bytes=Buffer.from(JSON.stringify([[0,0],[1,0],[1,1],[0,1],[2,0],[2,1],[1.1,.5]]));
  vertices.count++;vertices.sha256=hash(bytes);changed.set(root+vertices.file,bytes);

@@ -1,6 +1,7 @@
 import {edition as remoteEdition,numberLedger,reviewChannel} from './library-editions.mjs';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+import {editCache} from './face-edit-cache.mjs';
 import {territoryStore,restoreTerritory} from './territory-store.mjs';
 import {decodeArchiveEntries} from './library-context.mjs';
 import {analyticBandGrid} from '../../scripts/lib/globe-analytic-build.mjs';
@@ -92,6 +93,7 @@ export function openFaceIndex(cwd,revision,progress=()=>{},{interactive=false}={
   geometries.set(hash,raw);
   return raw;
  }
- return {open,batch,reserve:store.reserve,manifest,index,original,editionReader,close(){store.close();if(topology&&!topology.stored)reuse.release(topology.sourceDigest);},stats:()=>({...stats,...cache.stats()})};
+ const drafts=interactive?editCache(store.db,spec.sha256):null;
+ return {open,batch,reserve:store.reserve,manifest,index,original,editionReader,drafts,close(){store.close();if(topology&&!topology.stored)reuse.release(topology.sourceDigest);},stats:()=>({...stats,...cache.stats(),drafts:drafts?.stats})};
  }catch(error){store.close();throw error;}
 }

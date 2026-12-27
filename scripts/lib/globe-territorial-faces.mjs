@@ -1,4 +1,4 @@
-import {decodeFaceTopology} from './globe-face-topology.mjs';
+import {decodeFaceTopology,bindDisplayReviews} from './globe-face-topology.mjs';
 import {createFaceOutlines} from './globe-face-outlines.mjs';
 import {facePeriods,startDay,resolveDisplayPeriod} from './globe-face-periods.mjs';
 import {createHash} from 'node:crypto';
@@ -125,6 +125,8 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
   }
   // Reviewed mesh-only normalization for a physically zero-width retrace.
   // Canonical arc bytes, references, source faces and ownership are retained.
+  if(manifest.displayMeshRepairs)manifest.displayMeshRepairs=bindDisplayReviews(manifest.displayMeshRepairs,
+    {owners,arcs,sides,alternates,arcBytes,arcPath});
   const meshRepairs=new Map(),meshDatedSources=new Map(),meshArcs=new Map(),meshClosedArcs=new Set();
   const meshVariantArcs=new Map(),reviewedVariantChecks=new Map(),reviewedVariantApprovals=new Map();
   const variantKey=(id,v)=>JSON.stringify([id,v.from,v.to,v.data]);
@@ -163,7 +165,11 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
         const expected=activeVariants.filter(v=>v.from<=to&&from<=v.to);
         if(expected.length!==arcVariants.length)throw Error('Unlisted reviewed mesh dated arc variant '+face);
         for(const {id,sourceSha256:hash,reviewedTripletsSha256} of arcVariants){
-          const v=expected.find(v=>v.id===id&&v.from===from&&v.to===to&&v.data===hash);
+          // A side can span several successive owners. Require exact
+          // coverage of its intersection with this face's lifetime.
+          const v=expected.find(v=>v.id===id&&v.data===hash&&
+            (v.from<history[0].from?history[0].from:v.from)===from&&
+            (v.to>history.at(-1).to?history.at(-1).to:v.to)===to);
           if(!v||matched.has(v)||!hex(hash))throw Error('Stale reviewed mesh dated arc variant '+face);
           if(reviewedIds.has(id)){
             if(!hex(reviewedTripletsSha256))throw Error('Invalid reviewed display mesh arc '+id+' missing dated triplet approval');

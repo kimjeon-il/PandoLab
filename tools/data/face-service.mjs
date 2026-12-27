@@ -15,7 +15,8 @@ const sha=b=>createHash('sha256').update(b).digest('hex');
 function edition(base,publish){
  const source=openFaceIndex(cwd,base,undefined,{interactive:!publish});
  const {index,manifest}=source;
- let data,workspace,applied=[],appliedRanges=[],prior;
+ let data,workspace,applied=[],appliedRanges=[],prior,checkpoint=source.drafts?.root;
+ const identity=e=>e.journalBody??e.stamp;
  if(publish){
   // The archive already owns unchanged inspection bodies. Resolve their
   // receipts here, without expanding every historical outline on each edit.
@@ -49,12 +50,19 @@ async function handle(q){
   if(q.action==='stats')return source.stats();
   if(q.action==='prepare'&&!publish)throw Error('Separate snapshot required');
   const edits=q.edits??[];
-  if(applied.some((stamp,i)=>edits[i]?.stamp!==stamp)){
+  if(applied.some((stamp,i)=>!edits[i]||identity(edits[i])!==stamp)){
     workspace=null;applied=[];appliedRanges=[];
     data=null;
   }
   const w=workspace??=faceWorkspace(data??=indexedWorkspaceData(source.open()));
+  if(!applied.length&&!publish)checkpoint=source.drafts.root;
   for(const record of edits.slice(applied.length)){
+    if(!publish&&record.journalBody){
+      checkpoint=source.drafts.apply(w,record,checkpoint);
+      applied.push(identity(record));
+      continue;
+    }
+    checkpoint=null;
     if('run' in record.request)throw Error('Reselect the archived boundary by edge number');
     const result=w.edit(record.request,true,record.allocation);
     if(publish&&result.lineage)record.lineage=result.lineage;
@@ -235,7 +243,7 @@ async function handle(q){
  let sequence=[];
  const run=async q=>{
   const count=q.offset??0;
-  if(count>sequence.length||count&&sequence[count-1].stamp!==q.previous)throw Error('Missing edit prefix');
+  if(count>sequence.length||count&&identity(sequence[count-1])!==q.previous)throw Error('Missing edit prefix');
   if(q.edits)sequence=sequence.slice(0,count).concat(q.edits);
   const full=q.edits?{...q,edits:sequence}:q;
   try{return await handle(full);}

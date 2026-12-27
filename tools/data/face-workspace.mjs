@@ -219,13 +219,18 @@ export function indexedWorkspaceData(index){
 // The mutable layer owns only appended runs and changed rows. Lookups read
 // certified pages and never mutate another edition's vertex or history data.
 function overlay(read,maximum){
-  const changes=new Map();
+  const changes=new Map(),dirty=new Set();
   return {
     changes,maximum,
+    take(){
+      const rows=Array.from(dirty,id=>[id,changes.get(id)]);
+      dirty.clear();
+      return rows;
+    },
     get(id){return changes.has(id)?changes.get(id):read(id);},
     has(id){return this.get(id)!=null;},
-    delete(id){changes.set(id,undefined);},
-    set(id,value){this.maximum=Math.max(this.maximum,id);changes.set(id,value);},
+    delete(id){dirty.add(id);changes.set(id,undefined);},
+    set(id,value){dirty.add(id);this.maximum=Math.max(this.maximum,id);changes.set(id,value);},
     *keys(){for(let id=1;id<=this.maximum;id++)if(this.has(id))yield id;},
     *[Symbol.iterator](){for(const id of this.keys())yield [id,this.get(id)];}
   };
@@ -1330,8 +1335,30 @@ export function faceWorkspace(data){
     }
     return createFaceOutlines({...data,outlineRepairs:unpatched?null:data.outlineRepairs,arcPath,arcBytes:(n,d)=>version(n,d).refs.join(',')},links).outline({faces,day:date}).geometry;
   }
+  const edit=(q,apply=false,allocation)=>q.relink?relink(q.relink,apply):q.outlineRepairs?repairOutlines(q,apply):q.territories?replaceTerritories(q.territories,apply,q.seams,q.definitions,allocation):q.restore?restore(q,apply,allocation):q.face?transfer(q,apply):reshape({...q,...locate(q)},apply);
+  const layers=[owners,data.arcs,data.sides,history];
+  function applyDelta({request,allocation}){
+    const start=runs.length;
+    edit(request,true,allocation);
+    // Capture writes only. Source runs and untouched index pages remain shared.
+    return {start,paths:Array.from({length:runs.length-start},(_,i)=>path(start+i+1)),
+      layers:layers.map(layer=>layer.take()),repairs:request.outlineRepairs,
+      decisions:request.face?decisions?.batches:undefined};
+  }
+  function restoreDelta(delta){
+    if(delta.start!==runs.length||delta.layers.length!==layers.length)throw Error('Mismatched workspace delta prefix');
+    for(const points of delta.paths)runs.push(points);
+    layers.forEach((layer,i)=>{
+      for(const [id,value] of delta.layers[i]){
+        if(value===undefined)layer.delete(id);else layer.set(id,value);
+      }
+      layer.take();
+    });
+    if(delta.repairs)data.outlineRepairs={...data.outlineRepairs,...delta.repairs};
+    if(delta.decisions)decisions.batches=delta.decisions;
+  }
   return {active,members,nearby,effective,segments,boundaries,locate,geometry,bindOutlineRepairs,arcPath,path,owners,history,dependencyHash,arcs:data.arcs,sides:data.sides,
     faceGeometry:(day,faces)=>createFaceOutlines({...data,arcPath,arcBytes:(n,d)=>version(n,d).refs.join(',')}).outline({faces,day}).geometry,
-    edit:(q,apply=false,allocation)=>q.relink?relink(q.relink,apply):q.outlineRepairs?repairOutlines(q,apply):q.territories?replaceTerritories(q.territories,apply,q.seams,q.definitions,allocation):q.restore?restore(q,apply,allocation):q.face?transfer(q,apply):reshape({...q,...locate(q)},apply),
+    edit,applyDelta,restoreDelta,
     encode:receipt=>carryUniformEdits(original,encodeFaceTopology(view(),receipt),receipt)};
 }
