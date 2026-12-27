@@ -836,7 +836,26 @@ export function faceWorkspace(data){
           const pos=i=>Math.round(i*(after.length-1)/(before.length-1));
           const lo=pos(Math.min(first.a,last.b)),hi=pos(Math.max(first.a,last.b));
           if(lo>=hi)throw Error('Collapsed source section');
-          const replacement=after.slice(lo,hi+1).map(raw=>({raw,xy:raw}));
+          let replacement=after.slice(lo,hi+1).map(raw=>({raw,xy:raw}));
+          // Preserve exact rational junctions when copying an approved peer chain.
+          if(patch.peerArcs!==undefined){
+            if(lo!==0||hi!==after.length-1||!Array.isArray(patch.peerArcs)||!patch.peerArcs.length)
+              throw Error('Expected one complete peer chain');
+            const chain=[];
+            for(const ref of patch.peerArcs){
+              const n=Math.abs(ref);
+              if(!Number.isSafeInteger(ref)||!n||n===arc||history.get(n)?.length!==1)
+                throw Error('Expected a fixed peer arc');
+              const part=arcPath(n);
+              const ordered=ref<0?[...part].reverse():part;
+              if(chain.length&&hash(chain.at(-1).raw)!==hash(ordered[0].raw))
+                throw Error('Disconnected peer chain');
+              chain.push(...ordered.slice(chain.length?1:0));
+            }
+            if(hash(chain.map(p=>p.xy))!==hash(after)||hash([chain[0].raw,chain.at(-1).raw])!==hash([after[0],after.at(-1)]))
+              throw Error('Peer chain differs from approved patch');
+            replacement=chain;
+          }
           if(first.a>last.b)replacement.reverse();
           if(first.a===0||first.a===before.length-1)replacement[0]=points[first.j-1];
           if(last.b===0||last.b===before.length-1)replacement[replacement.length-1]=points[last.j];

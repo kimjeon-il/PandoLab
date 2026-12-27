@@ -30,6 +30,22 @@ test('relink accepts consecutive cuts only in order on the retained segment',asy
   assert.throws(()=>check(point(.25),point(.75,1e-15)),/Off-line/);
 });
 
+test('a face patch keeps the exact peer junction across different run partitions',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const date='1947-08-15',lo={xy:[0,0],raw:[0,0]},hi={xy:[1,0],raw:[1,0]};
+  const join={xy:[1/3,0],raw:['1/3',0]};
+  const w=faceWorkspace({
+    arcs:new Map([[1,{left:1,right:0,data:'a'}],[2,{left:2,right:0,data:'b'}]]),
+    sides:new Map([[1,[1]],[2,[2]]]),alternates:new Map(),
+    owners:new Map([[1,[{from:date,to:date,ids:['a']}]],[2,[{from:date,to:date,ids:['b']}]]]),
+    topology:{references:new Map([['a',[1]],['b',[2,3]]]),runs:[[lo,hi],[hi,join],[join,lo]]}
+  });
+  const row={id:'a',start:date,end:date,sourceFace:1,before:[lo.xy,hi.xy],after:[lo.xy,join.xy,hi.xy],peerArcs:[-2]};
+  assert.throws(()=>w.edit({territories:[{...row,peerArcs:[2]}]},true),/Peer chain differs/);
+  w.edit({territories:[row]},true);
+  assert.deepEqual(w.arcPath(1,date),[lo,join,hi]);
+});
+
 test('exterior relink shares exact peer junctions without moving display bends',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const date='1918-11-30',lo={xy:[0,0],raw:[0,0]},hi={xy:[1,0],raw:[1,0]};
