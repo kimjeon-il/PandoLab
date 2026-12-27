@@ -8,7 +8,7 @@ import {dirname,join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
 import {gzipSync} from 'node:zlib';
-import {contentHash,publishContent,linkContent,removeContentLink,removeUnlinkedContentBlob} from '../../tools/data/library-content.mjs';
+import {contentHash,shareContentFile,contentFiles,publishContent,linkContent,removeContentLink,removeUnlinkedContentBlob} from '../../tools/data/library-content.mjs';
 import {prepareLibraryData,prepareLibraryMetadata,withLibraryWrite,removeRuntimeView} from '../../tools/data/library-runtime.mjs';
 import {hydrateReports,reportRegistry,regionalOriginal} from '../../tools/data/library-reports.mjs';
 import {storeLibraryData,runtimeStoreIndex,publishLibraryRuntime} from '../../tools/data/library-store.mjs';
@@ -481,9 +481,11 @@ test('cleanup rejects escaping targets without deleting outside bytes',t=>{
 
 test('cleanup retires an archived duplicate only while its independent local original survives',t=>{
  const base=sandbox(t),root=join(base,'library'),keeperRoot=join(base,'toolkit');
- const path='private-evidence/workspace-consolidation/gis/local-inputs/build-native/map-pdf/tool.exe',original='build-native/map-pdf/tool.exe';
+ const path='geography/global/technical/.private/worktree-storage/generated/map-pdf/tool.exe',original='build-native/map-pdf/tool.exe';
  put(root,path,'current executable');put(keeperRoot,original,'current executable');
  const options={roots:[root],duplicateRoots:[keeperRoot],compilerScopes:[{root,kind:'archived-duplicate'}],requests:[{root,path,action:'delete',reason:'Separate retired copy of the current local executable',duplicateOf:original,duplicateRoot:keeperRoot}]};
+ assert.throws(()=>shareContentFile(root,join(root,path)),/Private source/);
+ assert.deepEqual(contentFiles(root,{excludePrivate:true}),[]);
  const manifest=previewGeneratedCleanup(options);
  put(keeperRoot,original,'changed original');
  assert.throws(()=>applyGeneratedCleanup({...options,manifest}),/duplicate source changed/i);

@@ -35,7 +35,7 @@ export function excludeReportStorage(shared) {
   if(!existsSync(resolve(shared,'.git')))return;
   const common = resolve(shared, git(shared, ['rev-parse', '--git-common-dir']));
   const path = resolve(common, 'info/exclude'), text = existsSync(path) ? readFileSync(path, 'utf8') : '';
-  const patterns = ['/.working/', '/.pando-store/', '/.pando-cache/', '/.pando-worktrees/', '/private-evidence/', '/geography/.owners.json', '/geography/.provenance.json', '/geography/.centralization.pending.json', '/geography/.edits/', '/geography/.variants/', '/geography/.views/'];
+  const patterns = ['/.working/', '/.pando-store/', '/.pando-cache/', '/.pando-worktrees/', '/geography/**/.private/', '/geography/.owners.json', '/geography/.provenance.json', '/geography/.centralization.pending.json', '/geography/.edits/', '/geography/.variants/', '/geography/.views/'];
   const missing = patterns.filter(line => !text.split(/\r?\n/).includes(line));
   if (missing.length) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text + '\n' + missing.join('\n') + '\n'); }
 }

@@ -359,7 +359,7 @@ async function main(){
     const roots=[...new Set([...worktrees,...compilerScopes.map(s=>s.root)])];
     if(!settings)throw Error('Worktree storage activation required');
     const protectedPaths=protectedWorktreeFiles(worktrees);
-    const relocationRoots=[resolve(librarySharedCheckout(root),'private-evidence/worktree-storage/generated-cleanup-20261025'),resolve(librarySharedCheckout(root),'private-evidence/worktree-storage/workspace-layout-20261025'),resolve('D:/build/toolchains')];
+    const relocationRoots=[resolve(librarySharedCheckout(root),'geography/global/technical/.private/worktree-storage/generated'),resolve(librarySharedCheckout(root),'geography/global/technical/.private/worktree-storage/layout'),resolve('D:/build/toolchains')];
     const proof=args.find(x=>x.startsWith('--verified-compiler-preview='))?.slice('--verified-compiler-preview='.length);
     const options={roots,compilerScopes,consumers:runningStorageConsumers(),refreshConsumers:runningStorageConsumers,protectedPaths,relocationRoots,verifiedPreview:proof?JSON.parse(readFileSync(proof,'utf8')):null,progress:message=>console.error('Generated cleanup: '+message)};
     const operation=()=>input.schema?applyGeneratedCleanup({...options,manifest:input,journal:resolve(settings.cacheRoot,'generated-retirement.pending.json')}):previewGeneratedCleanup({...options,requests:input.requests});

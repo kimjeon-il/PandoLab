@@ -39,12 +39,12 @@ export function atomicStorageJSON(path, value) {
   try { writeFileSync(temporary, JSON.stringify(value) + '\n', { flag: 'wx' }); created = true; renameSync(temporary, path); }
   finally { if (created && existsSync(temporary)) unlinkSync(temporary); }
 }
-export function contentFiles(base) {
+export function contentFiles(base, {excludePrivate=false}={}) {
   if (!existsSync(base)) return [];
   const result = [];
   const visit = path => {
     const s = lstatSync(path); if (s.isSymbolicLink()) throw Error(`Linked content must be preserved: ${path}`);
-    if (s.isDirectory()) for (const name of readdirSync(path)) visit(resolve(path, name));
+    if (s.isDirectory()) for (const name of readdirSync(path)) { if (!excludePrivate || name.toLowerCase()!=='.private') visit(resolve(path, name)); }
     else if (s.isFile()) result.push({ path, logical: relative(base, path).replaceAll('\\', '/'), bytes: s.size, mtime: s.mtimeMs, ctime: s.ctimeMs });
   }; visit(base); return result;
 }
@@ -140,7 +140,9 @@ export function removeUnlinkedContentBlob(shared, sha256) {
 }
 export function linkContent(shared, sha256, target) {
   recoverContentPermissions(shared); const blob = contentPath(shared, sha256);
-  target = contentTarget(shared, target); exactContent(blob, sha256);
+  target = contentTarget(shared, target);
+  if (target.toLowerCase().split(sep).includes('.private')) throw Error('Private source cannot share a content link');
+  exactContent(blob, sha256);
   if (target === blob) return target;
   mkdirSync(dirname(target), { recursive: true });
   if (existsSync(target)) {
@@ -151,7 +153,9 @@ export function linkContent(shared, sha256, target) {
   linkSync(blob, target); chmodSync(blob, 0o400); return target;
 }
 export function shareContentFile(shared, source, expected = null) {
-  source = contentTarget(shared, source); recoverContentPermissions(shared);
+  source = contentTarget(shared, source);
+  if (source.toLowerCase().split(sep).includes('.private')) throw Error('Private source cannot enter the content store');
+  recoverContentPermissions(shared);
   const bytes = readFileSync(source), sha256 = contentHash(bytes);
   if (expected && (sha256 !== expected.sha256 || bytes.length !== expected.bytes)) throw Error(`Original changed before sharing: ${source}`);
   const blob = contentPath(shared, sha256); mkdirSync(dirname(blob), { recursive: true });

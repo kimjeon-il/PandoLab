@@ -2,7 +2,7 @@
 // library-data.mjs. Every deletion below has a locally verified retained copy.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statfsSync, statSync, unlinkSync } from 'node:fs';
+import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statfsSync, statSync, unlinkSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {defaultRoot,discardDeadLibraryLock,libraryCheckout,libraryConfig,libraryMaterializedRoot,libraryOwnerId,librarySharedCheckout,withLibraryLock,libraryRuntimeLeasePaths} from "./library-context.mjs";
@@ -46,9 +46,9 @@ function snapshot(root, shared, roots, progress=()=>{}, reclaim=false) {
     legacy.push({revision:name,owners,files:contentFiles(directory).map(file=>recordFile(shared,file.path))});
   }
   const immutable=[];
-  progress('hashing report and private originals');
-  for(const scope of ['geography','private-evidence'])for(const file of contentFiles(resolve(shared,scope))){
-    if(scope==='geography' && (file.logical.endsWith('/index.json')||file.logical==='POLICY.md'||file.logical.startsWith('.edits/')||file.logical.startsWith('.views/.manifests/')||file.logical.split('/').length===1 && file.logical.startsWith('.')))continue;
+  progress('hashing public originals');
+  for(const file of contentFiles(resolve(shared,'geography'),{excludePrivate:true})){
+    if((file.logical.endsWith('/index.json')||file.logical==='POLICY.md'||file.logical.startsWith('.edits/')||file.logical.startsWith('.views/.manifests/')||file.logical.split('/').length===1 && file.logical.startsWith('.')))continue;
     immutable.push(recordFile(shared,file.path));
   }
   const misplaced=[];
@@ -128,13 +128,14 @@ function switchViews(root,shared,journal,save){
       else item.ownerDifferences.push({root,retained:existsSync(output)?recordFile(shared,output):null});
     }
     if(!destinations.length){
-      const output=containedPath(shared,`private-evidence/storage-migrations/${journal.id}/previous-cache/${item.sha256}`);
+      const output=containedPath(shared,`geography/global/technical/.private/storage-migrations/${journal.id}/previous-cache/${item.sha256}`);
       if(!existsSync(output)){
         const source=containedPath(shared,item.path);
         if(!same(source,item)&&!same(contentPath(shared,item.sha256),item))throw Error('Previous cache edition changed');
-        if(existsSync(source))shareContentFile(shared,source,item);
-        linkContent(shared,item.sha256,output);
+        mkdirSync(dirname(output),{recursive:true});
+        copyFileSync(same(source,item)?source:contentPath(shared,item.sha256),output,constants.COPYFILE_EXCL);
       }
+      if(lstatSync(output).nlink!==1)throw Error('Private cache edition must have a single owner');
       destinations.push(output);
     }
     for(const destination of destinations)if(!same(destination,item))throw Error(`Retained branch bytes differ: ${destination}`);
@@ -161,10 +162,14 @@ function removeLegacy(root,shared,journal,save){
     removeEmpty(directory);save();
   }
   for(const item of journal.indexes){
-    const source=containedPath(shared,item.path),destination=containedPath(shared,`private-evidence/storage-migrations/${journal.id}/${basename(item.path)}`);
-    if(existsSync(source)){if(!same(source,item))throw Error('Historical Git index changed');mkdirSync(dirname(destination),{recursive:true});renameSync(source,destination);}
+    const source=containedPath(shared,item.path),destination=containedPath(shared,`geography/global/technical/.private/storage-migrations/${journal.id}/${basename(item.path)}`);
+    if(existsSync(source)){
+      if(!same(source,item)||lstatSync(source).nlink!==1)throw Error('Historical Git index changed or is shared');
+      if(existsSync(destination))throw Error('Private index destination already exists');
+      mkdirSync(dirname(destination),{recursive:true});renameSync(source,destination);
+    }
     if(!same(destination,item))throw Error('Relocated historical index differs');
-    shareContentFile(shared,destination,item);
+    if(lstatSync(destination).nlink!==1)throw Error('Private index must have a single owner');
     journal.relocated.push({...item,destination:relative(shared,destination).replaceAll('\\','/')});
   }
   for(const item of journal.misplaced){
@@ -217,10 +222,7 @@ function libraryStorage({root=defaultRoot,apply=false,repack=true,stopAfter=null
     progress('verifying original bytes, private copies, shared file IDs and final space');
     const verification=verify(shared,journal),after=footprint(shared);
     const result={mode:'applied',id:journal.id,shared,startedAt:journal.startedAt,completedAt:new Date().toISOString(),before:journal.before,after,logicalBytesRemoved:journal.deleted.reduce((s,f)=>s+f.bytes,0),fileIdBytesReduction:journal.before.fileIdBytes-after.fileIdBytes,driveFreeBytesChange:after.freeBytes-journal.before.freeBytes,verification,relocated:journal.relocated,deleted:journal.deleted,retainedPrivate:journal.roots.map(o=>({owner:o.owner,view:libraryMaterializedRoot(o.root)}))};
-    const evidence=containedPath(shared,`private-evidence/storage-migrations/${journal.id}`);mkdirSync(evidence,{recursive:true});
-    atomicStorageJSON(resolve(evidence,'source-records.json'),journal);atomicStorageJSON(resolve(evidence,'result.json'),result);
-    for(const name of ['source-records.json','result.json'])shareContentFile(shared,resolve(evidence,name));
-    unlinkSync(pending);return {...result,evidence};
+    unlinkSync(pending);return result;
   };
   if(apply)return withLibraryLock(root,run,{maintenance:true});
   if(existsSync(resolve(shared,'.git/pando-library.lock')))throw Error('Storage is running; preview must wait');
@@ -229,6 +231,6 @@ function libraryStorage({root=defaultRoot,apply=false,repack=true,stopAfter=null
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   const root=process.argv.find(a=>a.startsWith('--root='))?.slice(7)||defaultRoot;
   const result=libraryStorage({root,apply:process.argv.includes('--apply'),repack:!process.argv.includes('--skip-repack'),progress:message=>console.error('Library storage: '+message)});
-  // Full source/deletion lists live in evidence; keep terminal output concise.
+  // Keep the completed journal out of source storage.
   console.log(JSON.stringify({...result,deleted:result.deleted?{files:result.deleted.length,bytes:result.logicalBytesRemoved}:undefined}));
 }
