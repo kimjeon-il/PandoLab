@@ -25,6 +25,23 @@ test('signed pool members share one verified download and reject invalid slices'
  await assert.rejects(load(loader,{...specs[0],pack:{...specs[0].pack,offset:1}}));
 });
 
+test('builtin property references retain the selected flag without duplicating images in Core',async()=>{
+ const {bindBuiltinFlags}=await import('../../src/data/builtin-flag-assets.js');
+ const {effectiveTerritorialFlagUrl}=await import('../../src/ui/country-flags.js');
+ const image='data:image/svg+xml;base64,'+'YQ==';
+ const word=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b;};
+ const text=t=>[word(Buffer.byteLength(t)),Buffer.from(t)];
+ const header=Buffer.concat([word(1),...['id','country','FR','1900-01-01','','flag'].flatMap(text)]);
+ const input=Buffer.concat([header,...text(JSON.stringify({policy:'embedded',embeddedDataUrl:image}))]);
+ const hash=createHash('sha256').update(input).digest('hex');
+ const packet=Buffer.from(bindBuiltinFlags(input,hash));
+ assert.ok(!packet.includes(image));
+ assert.deepEqual(packet.subarray(0,header.length),header);
+ const value=JSON.parse(packet.subarray(header.length+4).toString());
+ assert.equal(effectiveTerritorialFlagUrl({properties:{metadata:{flagDataUrl:value.embeddedDataUrl}}}),image);
+ assert.throws(()=>bindBuiltinFlags(input.subarray(0,-1),'1'.repeat(64)),/Truncated/);
+});
+
 function storageFixture(){
  const values=new Map(),calls={reads:0,writes:0,deletes:0};
  const cache={

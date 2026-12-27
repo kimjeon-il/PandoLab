@@ -1,6 +1,13 @@
 // One disposable entry for the most recently opened world. File replacement
 // commits the metadata, face table and stroke cells together, even across tabs.
 const file='pandolab-signed-world.bin',limit=256*1024*1024;
+export async function hasRoleSnapshot(storage=globalThis.navigator?.storage){
+ if(!storage?.getDirectory)return false;
+ try{
+  const directory=await storage.getDirectory();
+  return (await (await directory.getFileHandle(file)).getFile()).size>68;
+ }catch{return false;}
+}
 const hash=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),b=>b.toString(16).padStart(2,'0')).join('');
 const encode=value=>new TextEncoder().encode(JSON.stringify(value));
 const layout=2;
