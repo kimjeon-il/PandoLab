@@ -1245,7 +1245,16 @@ export function faceWorkspace(data){
   }
   function repairOutlines({outlineRepairs,bindings,retire=[]},apply){
     const ranges=[],keys=new Set();
-    for(const {id,start,end,source,previous} of bindings){
+    for(const {id,start,end,source,previous,faces,remove} of bindings){
+      if(faces){
+        const selected=new Set(faces),current=active(start,id);
+        if(current.size!==selected.size||![...current.keys()].every(n=>selected.has(String(n))))
+          throw Error('Outline membership changed');
+        const raw=geometry(start,id,{sharedRuns:true,unpatched:true});
+        if(hash(raw)!==source||remove.length!==outlineRepairs[source].remove.length||
+          !remove.every(p=>outlineRepairs[source].remove.some(i=>JSON.stringify(raw.coordinates[i])===JSON.stringify(p))))
+          throw Error('Original outline changed');
+      }
       const prior=data.outlineRepairs?.[source];
       if(!id||!valid(start)||!valid(end)||start>end||!/^[a-f0-9]{64}$/.test(source)||
         !outlineRepairs[source]||previous!==(prior?hash(prior):undefined))throw Error('Invalid outline repair binding');
@@ -1279,7 +1288,37 @@ export function faceWorkspace(data){
     if(apply)data.outlineRepairs={...data.outlineRepairs,...outlineRepairs};
     return {ranges};
   }
-  function geometry(date,id,{sharedRuns=false}={}){
+  function bindOutlineRepairs(plans){
+    if(!Array.isArray(plans)||!plans.length)throw Error('Select the affected faces');
+    const bindings=[],outlineRepairs={};
+    for(const {id,start,end,faces,remove,append} of plans){
+      if(!valid(start)||!valid(end)||end<start||effective(start,id)[1]<end)throw Error('Select a single effective interval');
+      const selected=[...active(start,id).keys()].sort((a,b)=>a-b);
+      const members=new Set(faces);
+      if(!Array.isArray(faces)||faces.length!==selected.length||
+        !selected.every(n=>members.has(String(n))))throw Error('Outline membership changed');
+      const raw=geometry(start,id,{sharedRuns:true,unpatched:true});
+      const source=hash(raw),prior=data.outlineRepairs?.[source];
+      const matches=remove.map(polygon=>{
+        const choices=raw.coordinates.flatMap((p,i)=>JSON.stringify(p)===JSON.stringify(polygon)?[i]:[]);
+        if(choices.length!==1)throw Error('Original polygon changed or ambiguous');
+        return choices[0];
+      }).sort((a,b)=>a-b);
+      if(!matches.length||new Set(matches).size!==matches.length)throw Error('Select each polygon once');
+      const patch={remove:matches,append:append.map(poly=>poly.map(ring=>{
+        if(ring.length<4||JSON.stringify(ring[0])!==JSON.stringify(ring.at(-1)))throw Error('Closed repair ring required');
+        return ring.slice(0,-1).map(pair=>{
+          if(pair.length!==2||!pair.every(Number.isFinite)||Math.abs(pair[0])>180||Math.abs(pair[1])>90)throw Error('Invalid repair point');
+          return [...pair,null];
+        });
+      }))};
+      if(outlineRepairs[source]&&hash(outlineRepairs[source])!==hash(patch))throw Error('Conflicting outline repairs');
+      outlineRepairs[source]=patch;
+      bindings.push({id,start,end,faces,remove,source,previous:prior?hash(prior):undefined});
+    }
+    return {bindings,outlineRepairs};
+  }
+  function geometry(date,id,{sharedRuns=false,unpatched=false}={}){
     const faces=[...active(date,id).keys()].sort((a,b)=>a-b);
     if(!faces.length)throw Error('Inactive territory');
     // The stored outline walks the individual runs, including repeated
@@ -1289,9 +1328,9 @@ export function faceWorkspace(data){
       const {refs}=version(n);
       if(refs.length>1)links.set(n,runSpans(n,refs));
     }
-    return createFaceOutlines({...data,arcPath,arcBytes:(n,d)=>version(n,d).refs.join(',')},links).outline({faces,day:date}).geometry;
+    return createFaceOutlines({...data,outlineRepairs:unpatched?null:data.outlineRepairs,arcPath,arcBytes:(n,d)=>version(n,d).refs.join(',')},links).outline({faces,day:date}).geometry;
   }
-  return {active,members,nearby,effective,segments,boundaries,locate,geometry,arcPath,path,owners,history,dependencyHash,arcs:data.arcs,sides:data.sides,
+  return {active,members,nearby,effective,segments,boundaries,locate,geometry,bindOutlineRepairs,arcPath,path,owners,history,dependencyHash,arcs:data.arcs,sides:data.sides,
     faceGeometry:(day,faces)=>createFaceOutlines({...data,arcPath,arcBytes:(n,d)=>version(n,d).refs.join(',')}).outline({faces,day}).geometry,
     edit:(q,apply=false,allocation)=>q.relink?relink(q.relink,apply):q.outlineRepairs?repairOutlines(q,apply):q.territories?replaceTerritories(q.territories,apply,q.seams,q.definitions,allocation):q.restore?restore(q,apply,allocation):q.face?transfer(q,apply):reshape({...q,...locate(q)},apply),
     encode:receipt=>carryUniformEdits(original,encodeFaceTopology(view(),receipt),receipt)};

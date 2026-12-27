@@ -298,7 +298,13 @@ test('revising a reviewed outline requires its current patch and keeps its appro
   data.displayCoalescences=[{owner:id,left:side(periods[0]),right:side(periods[1]),preferred:'left',reason:'same outline'}];
   const w=faceWorkspace(data);
   const bindings=dates.map((start,i)=>({id,start,end:start,source:sources[i]}));
-  const request={bindings,outlineRepairs:Object.fromEntries(sources.map(k=>[k,patch(2)]))};
+  const plans=dates.map(start=>({id,start,end:start,faces:[...w.active(start,id).keys()].map(String),
+    remove:seed.geometry(start,id).coordinates.slice(0,1),append:[[[[0,0],[2,0],[1,1],[0,0]]]]}));
+  const bound=w.bindOutlineRepairs(plans);
+  assert.throws(()=>w.bindOutlineRepairs([{...plans[0],faces:[]}]),/membership/);
+  assert.deepEqual(bound.outlineRepairs,Object.fromEntries(sources.map(k=>[k,patch(2)])));
+  assert.equal(w.edit(bound).ranges.length,dates.length);
+  const request={bindings,outlineRepairs:bound.outlineRepairs};
   assert.throws(()=>w.edit(request),/Invalid outline repair binding/);
   bindings[0].previous=sha(patch(1));
   const edit=w.edit(request,true);

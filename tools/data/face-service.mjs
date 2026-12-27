@@ -108,6 +108,7 @@ async function handle(q){
       }
       return {faces,members:w.members(date)};
     }
+    case 'bindOutlineRepairs':return w.bindOutlineRepairs(q.plans);
     case 'boundaryRanges':return w.edit(q.request).ranges;
     case 'reserve':return source.reserve(q.counts,q.operationId);
     case 'preview':{
