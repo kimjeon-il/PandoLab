@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {openFaceIndex} from './face-index.mjs';
 import {MissingPage,storeFaceIndex} from '../../scripts/lib/globe-analytic-topology.mjs';
 import {analyticBandGrid} from '../../scripts/lib/globe-analytic-build.mjs';
-import {librarySharedCheckout,decodeArchiveEntries} from './library-context.mjs';
+import {librarySharedCheckout} from './library-context.mjs';
 import {worldFaceRoot,readGlobeFaces} from '../../scripts/lib/globe-territorial-faces.mjs';
 
 import {readGlobeOutlines} from '../../scripts/lib/globe-analytic-outlines.mjs';
@@ -32,7 +32,7 @@ function edition(base,publish){
     throw Error('Unbound stored inspection '+spec.content);
    retained.add(path);
   }
-  prior=decodeArchiveEntries(cwd,new Map(Object.entries(index).filter(([path])=>!retained.has(path))),base,{fetch:true});
+  prior=source.batch(Object.keys(index).filter(path=>!retained.has(path)));
   data=readGlobeOutlines(p=>prior.get(p),worldFaceRoot);
  }
 function hits(points,box){
@@ -55,7 +55,8 @@ async function handle(q){
   }
   const w=workspace??=faceWorkspace(data??=indexedWorkspaceData(source.open()));
   for(const record of edits.slice(applied.length)){
-    const result=w.edit(record.request,true);
+    const result=w.edit(record.request,true,record.allocation);
+    if(publish&&result.lineage)record.lineage=result.lineage;
     // Ownership transfers change both chains, including their ancestors.
     appliedRanges.push(record.request.face!=null?
       [{owners:[...new Set([...result.previous,...result.ids])]}]:result.ranges);
@@ -109,6 +110,7 @@ async function handle(q){
       }
       return {faces,members:w.members(date)};
     }
+    case 'reserve':return source.reserve(q.counts);
     case 'preview':{
       const result=w.edit(q.request);
       if(!result.run){
@@ -140,7 +142,11 @@ async function handle(q){
       if(!edits.length&&manifest.renderIndex)return {revision:base};
       const {prepareFaceCatalog}=await import('./library-store.mjs');
       const history={base,previous:sha(prior.get(worldFaceRoot+'manifest.json')),
-        edits:edits.map(({request,stamp,approval,reason,ranges})=>({request,stamp,approval,reason,ranges}))};
+        edits:edits.map(({request,stamp,approval,reason,ranges,allocation,lineage})=>({request,stamp,approval,reason,ranges,allocation,lineage}))};
+      history.lineage=[...(manifest.history?.lineage??[]),...edits.flatMap(e=>e.lineage??[])];
+      history.numbers={...manifest.history?.numbers};
+      for(const {allocation}of edits)if(allocation)for(const [kind,{start,count}]of Object.entries(allocation))
+        history.numbers[kind]=Math.max(history.numbers[kind]??0,start+count-1);
       let files;
       // The first save can adopt an existing edition without inventing a
       // geographic edit or changing its history, owners or stable IDs.
@@ -245,7 +251,10 @@ function drop(base){
 }
 async function request(q){
  const base=q.revision??process.argv[2];
- if(q.action==='prepare')return edition(base,true)(q);
+ if(q.action==='prepare'){
+  const snapshot=edition(base,true);
+  try{return await snapshot(q);}finally{snapshot.close();}
+ }
  const handle=sessions.get(base)??edition(base,false);
  sessions.delete(base);
  sessions.set(base,handle);

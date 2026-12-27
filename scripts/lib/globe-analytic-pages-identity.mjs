@@ -1,3 +1,4 @@
+import {decodeInspection} from '../../src/geometry/territory-pool.js';
 import {inspectionPageLookup} from '../../src/geometry/face-outline.js';
 import {projectAnalyticRenderCatalog,readAnalyticRenderCatalog} from '../../src/rendering/analytic-render-catalog.js';
 import {createHistoricRoleOwnerResolver,signedFaceOwnerTable} from '../../src/rendering/analytic-vector-world-loader.js';
@@ -38,8 +39,10 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
     a.territorialCatalogSha256!==catalogs.territorial.sha256||a.physicalCatalog!==catalogs.physicalLand.catalog||a.physicalCatalogSha256!==catalogs.physicalLand.sha256||
     a.hydroCatalog!==catalogs.lakes.catalog||a.hydroCatalogSha256!==catalogs.lakes.sha256||catalogs.preparedMeshes.current!==false||!a.coreRead)
    fail('Analytic project catalogs disagree');
- const native=JSON.parse(check(a.nativeManifest,base+'native-manifest-'+a.sourceDigest+'.json',{identity:true,read:true}));
- if(a.nativeManifest.sha256!==a.sourceDigest||native.schemaVersion!==2||native.parent!=='world')fail('Analytic native source manifest mismatch');
+ const receipt=check(a.nativeManifest,base+'receipts-'+a.sourceDigest+'.json.gz',{read:true});
+ const raw=gunzipSync(receipt,{maxOutputLength:32*1024**2});
+ const native=JSON.parse(raw);
+ if(raw.length!==a.nativeManifest.decodedBytes||a.nativeManifest.sourceDigest!==a.sourceDigest||native.sourceDigest!==a.sourceDigest||native.schemaVersion!==2||native.parent!=='world')fail('Analytic native source manifest mismatch');
  const manifest=JSON.parse(check(a.manifest,base+'manifest-'+a.manifestSha256+'.json',{identity:true,read:true}));
  if(a.manifest.sha256!==a.manifestSha256||!validatedArchiveClosure(manifest,a.sourceDigest))fail('Analytic archive closure mismatch');
  if(manifest.bands.length!==45||manifest.bands.some((b,i)=>b.bounds[0]!==-90+4*i||b.bounds[1]!==-86+4*i||!Array.isArray(b.chunks)))fail('Analytic root latitude grid mismatch');
@@ -49,7 +52,7 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
   for(const kind of ['vertex','run']){
    const source=native.chunks[kind];
    if(source.length!==pools[kind].length||source.some((s,i)=>
-    pools[kind][i].contentSha256!==s.sha256||pools[kind][i].rowCount!==s.count))
+    pools[kind][i].pool!==kind||pools[kind][i].sourceSha256!==s.sha256||pools[kind][i].rowCount!==s.count))
     fail('Territory coordinate pool differs from native '+kind);
   }
   const records=new Map(native.chunks.render.map(s=>[s.content,s]));
@@ -121,9 +124,14 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
  }
  check(a.countryLabels,base+'labels-'+a.countryLabels?.sha256+'.json.gz');
  function inspectionPart(spec,kind){
-  const packed=check(spec,base+kind+'-'+spec?.sha256+'.json.gz',{read:true});
+  const packed=check(spec,base+kind+'-'+spec?.sha256+(kind==='inspection-shape'?'.bin.gz':'.json.gz'),{read:true});
   const raw=gunzipSync(packed,{maxOutputLength:spec.decodedBytes});
   if(raw.length!==spec.decodedBytes)fail('Inspection part length');
+  if(kind==='inspection-shape'){
+   const shape=decodeInspection(raw);
+   if(spec.format!=='rings'||sha(Buffer.from(JSON.stringify(shape)))!==spec.rawSha256)fail('Inspection body mismatch');
+   return shape;
+  }
   return JSON.parse(raw);
  }
  const history=inspectionPart(historyBounds,'inspection');
@@ -137,7 +145,7 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
   if(!Object.hasOwn(history.bounds,revision)||!Object.hasOwn(history.outlines,revision))fail('Missing inspection revision');
   const part=inspectionPart(history.outlines[revision],'inspection-shape');
    const stored=presentations.get(revision);
-   if(!stored||stored.sha256!==history.outlines[revision].sha256||!same(stored.bounds,history.bounds[revision])||
+   if(!stored||stored.sha256!==history.outlines[revision].sourceSha256||!same(stored.bounds,history.bounds[revision])||
      !same(stored.pages,history.outlines[revision].pages))fail('Unbound signed inspection shape');
    const ranges=stored.pages.map((i,k)=>{
     const p=history.vertices[i];

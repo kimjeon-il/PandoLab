@@ -11,7 +11,7 @@ const addresses=Array.from({length:count},(_,i)=>({x:i%columns,y:Math.floor(i/co
 // GPU layout only. The signed edge ranges and skip offsets are immutable
 // authoring data. Both directions of a border share one device allocation.
 export function bindFaceWorld(layers,physicalNames,previous){
- const prior=new Map(previous?.edges?.map(e=>[e[0],e])),edges=[];
+ const prior=new Map(previous?.edges?.map(e=>[e[10],e])),edges=[];
  let reused=0;
  let bytes=new Float32Array(65536),used=count;
  function reserve(n){
@@ -42,11 +42,11 @@ export function bindFaceWorld(layers,physicalNames,previous){
   }
   function compile(arc){
    const {crossings:tree,hash}=arc;
-   const old=hash&&prior.get(hash);
-   if(old&&old[3]-old[2]===tree?.length/7*2){
+   const old=hash&&arc.id!=null&&prior.get(k+':'+arc.id);
+   if(old&&old[0]===hash&&old[3]-old[2]===tree?.length/7*2){
     // The signed source hash covers the ordered coordinates. Only absolute
     // row addresses move when another edge is inserted or removed.
-    const [,first,base,end,...bounds]=old,start=reserve(end-first),delta=start-first;
+    const [,first,base,end,...bounds]=old.slice(0,10),start=reserve(end-first),delta=start-first;
     bytes.set(previous.rows.subarray(first*4,end*4),start*4);
     for(let i=base+delta;i<end+delta;i+=2){
      bytes[4*i+3]+=delta;bytes[4*i+4]+=delta;
@@ -77,7 +77,7 @@ export function bindFaceWorld(layers,physicalNames,previous){
   for(const arc of arcs){
    const {left,right}=arc,a=slot(left),b=slot(right),entry=compile(arc);
    const [hash,start,root,end,ox,oy,l,bottom,r,top]=entry;
-   if(hash)edges.push(entry);
+   if(hash&&arc.id!=null){entry.push(k+':'+arc.id);edges.push(entry);}
    const edge={root,end,start,length:root-start,a,b,ox,oy,
     south:Math.floor(bottom+22.5),north:Math.floor(top+22.5)};
    for(const id of [left,right])if(id){
@@ -230,7 +230,7 @@ export async function openSignedFaceWorld({archive,physical,spec,json,disposed,p
   const seen=new Map();
   for(const rows of blocks.values())for(const [arc,left,right,hash,points,crossings]of rows){
    if(seen.has(arc)&&seen.get(arc).hash!==hash)fail('conflicting physical edge');
-   seen.set(arc,{left,right,points,crossings,hash});
+   seen.set(arc,{id:arc,left,right,points,crossings,hash});
   }
   return [...seen.values()];
  }
@@ -281,7 +281,7 @@ export async function openSignedFaceWorld({archive,physical,spec,json,disposed,p
     if(!left&&!right)continue;
     const v=a.variants.find(r=>current(r,day))??a;
     selected.push(v,left,right);
-    territory.push({left,right,hash:v.sourceSha256,get points(){return path(v);},crossings:v.crossings});
+    territory.push({id:a.id,left,right,hash:v.sourceSha256,get points(){return path(v);},crossings:v.crossings});
    }
    const same=last?.key===key&&last.selected?.length===selected.length&&selected.every((v,i)=>last.selected[i]===v);
    const world=same?last.world:bindFaceWorld([territory,...natural],physicalNames,previous);

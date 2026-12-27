@@ -7,7 +7,7 @@ const rpc=self.PandoLabWorkerRpc;
 let session=null,sequence=0,physicalSession=null,physicalSequence=0;
 async function boundedChunk(base,key,spec,{signal}={}){
  if(!/^[a-f0-9]{64}$/.test(key))throw Error('Invalid analytic chunk key');
- const url=new URL(key+'.gz',base);
+ const url=new URL(key+(spec.packed?'.bin':'.gz'),base);
  if(url.origin!==self.location.origin)throw Error('Cross-origin analytic source refused');
  const response=await fetch(url,{signal,credentials:'same-origin'});
  if(!response.ok||!response.body)throw Error('Analytic source transfer failed '+response.status);

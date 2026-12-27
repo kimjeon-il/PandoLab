@@ -1,3 +1,4 @@
+import {decodePool,decodeInspection} from '../geometry/territory-pool.js';
 import {outlineCoordinates,indexedCoordinates,inspectionVertex} from '../geometry/face-outline.js';
 
 const sources=new WeakMap();
@@ -13,14 +14,14 @@ export function inspectionSource(asset,loader,base){
  function load(spec,kind){
   if(!spec?.url||!spec.sha256)throw Error('Missing inspection '+kind);
   const expected=kind==='vertex'?'assets/data/analytic-source/chunks/'+spec.sha256+'.gz':
-   'assets/data/analytic-source/inspection-'+kind+'-'+spec.sha256+'.json.gz';
+   'assets/data/analytic-source/inspection-'+kind+'-'+spec.sha256+(spec.format==='rings'?'.bin.gz':'.json.gz');
   if(kind!=='index'&&spec.url!==expected)
    throw Error('Invalid inspection '+kind+' reference');
   const key=spec.sha256;
   const hit=retained.get(key);
   if(hit){retained.delete(key);retained.set(key,hit);return Promise.resolve(hit.value);}
   if(pending.has(key))return pending.get(key);
-  const request=loader.loadAsset({...spec,url:new URL(spec.url,base).href},'history-inspection',kind+'-'+key,'History geometry',parse)
+  const request=loader.loadAsset({...spec,url:new URL(spec.url,base).href},'history-inspection',kind+'-'+key,'History geometry',spec.pool?b=>decodePool(b,spec):spec.format==='rings'?decodeInspection:parse)
    .then(({value})=>{
     if(kind!=='index'&&spec.decodedBytes<=limit){
      retained.set(key,{value,size:spec.decodedBytes});bytes+=spec.decodedBytes;

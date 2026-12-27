@@ -410,7 +410,53 @@ export function faceWorkspace(data){
   }
   // Recreate a dated boundary even when overlay intersections split the
   // original path across runs. Keep every untouched run in its source form.
-  function restore({restore:{current,original,intervals,exterior=false}},apply){
+  function allocate(plans,allocation,edgeCount){
+    if(!plans.length)return {};
+    const counts={face:{min:Math.max(nextId(owners),nextId(data.sides)),count:plans.length},
+      edge:{min:nextId(data.arcs),count:plans.reduce((n,p)=>n+edgeCount(p),0)}};
+    for(const kind of ['face','edge']){
+      const row=allocation?.[kind];
+      if(allocation&&(!row||!Number.isSafeInteger(row.start)||row.start<=0||row.count!==counts[kind].count))
+        throw Error('Invalid reserved '+kind+' range');
+      if(row)for(let i=0;i<row.count;i++){
+        const n=row.start+i;
+        if(kind==='face'?owners.has(n)||data.sides.has(n):data.arcs.has(n))throw Error('Occupied '+kind+' '+n);
+      }
+    }
+    const face=allocation?.face.start??counts.face.min,arc=allocation?.edge.start??counts.edge.min;
+    const lineage=[];
+    let edge=arc;
+    if(allocation)for(const [i,p]of plans.entries()){
+      const parents=p.parents??p.members;
+      // Match inherited directed or reversed segments, including holes.
+      // A new interior cut has no predecessor.
+      const key=(a,b)=>a<b?a+';'+b:b+';'+a;
+      const previous=new Map(),sources=new Map();
+      for(const parent of parents)for(const n of data.sides.get(parent)){
+        sources.set(n,parent);
+        const points=arcPath(n,p.start).map(x=>x.xy.join(','));
+        for(let j=1;j<points.length;j++){
+          const k=key(points[j-1],points[j]);
+          if(!previous.has(k))previous.set(k,new Set());
+          previous.get(k).add(n);
+        }
+      }
+      const inherited=new Set();
+      for(const ring of p.rings??[...p.parts.map(ref=>(typeof ref==='number'?path(ref):ref).map(x=>x.xy)),p.original]){
+        const matches=new Set(),points=ring.map(x=>x.join(','));
+        for(let j=1;j<points.length;j++)for(const n of previous.get(key(points[j-1],points[j]))??[])matches.add(n);
+        for(const parent of matches){
+          inherited.add(sources.get(parent));
+          lineage.push({kind:'edge',parent,child:edge,day:p.start});
+        }
+        edge++;
+      }
+      for(const parent of parents)if(parents.length===1||plans.length===1||inherited.has(parent))
+        lineage.push({kind:'face',parent,child:face+i,day:p.start});
+    }
+    return {face,arc,metadata:allocation?{lineage}:{counts}};
+  }
+  function restore({restore:{current,original,intervals,exterior=false}},apply,allocation){
     const key=p=>JSON.stringify(p.xy);
     const plans=[],ranges=[];
     if(current.length<2||original.length<2||[0,-1].some(i=>
@@ -532,7 +578,7 @@ export function faceWorkspace(data){
         if(key(point)!==JSON.stringify(line.at(-1)))throw Error('Exterior endpoint mismatch');
         members.delete(anchor);
       }
-      plans.push({members,parts,forward,id,start,end,change});
+      plans.push({members,parts,forward,id,start,end,change,original});
       ranges.push({start,end,owners:[id]});
     }
     const dates=new Set(intervals.flatMap(({start,end})=>[start,day(end,1)]));
@@ -542,8 +588,9 @@ export function faceWorkspace(data){
       if(rows.length&&(exterior||rows.length!==2||rows[0].forward===rows[1].forward||rows[0].id===rows[1].id))
         throw Error('Restoration requires both sides');
     }
+    const ids=allocate(exterior?[]:plans,allocation,p=>p.parts.length+1);
     if(apply){
-      let face=nextId(owners),arc=nextId(data.arcs);
+      let {face,arc}=ids;
       const shared=exterior?null:runs.push(original.map(raw=>({xy:raw,raw})));
       for(const {members,parts,forward,id,start,end,change} of plans){
         for(const old of members){
@@ -569,7 +616,7 @@ export function faceWorkspace(data){
         face++;
       }
     }
-    return {ranges,before:current,line:original};
+    return {ranges,before:current,line:original,...ids.metadata};
   }
   // A separately imported exterior can have the right display vertices but
   // rounded copies of the neighbour's rational junctions. Reuse signed runs
@@ -712,7 +759,7 @@ export function faceWorkspace(data){
       runPaths:(id,date)=>version(id,date).refs.map(ref=>ref<0?[...path(ref)].reverse():path(ref)),shared:{revision:data.arcRevision,links},
       arcBytes:(id,d)=>version(id,d).refs.join(',')};
   }
-  function replaceTerritories(rows,apply,seams=[],definitions=[]){
+  function replaceTerritories(rows,apply,seams=[],definitions=[],allocation){
     const ranges=[],removed=new Map(),plans=[],ends=new Map();
     // A parent correction reviews the visible outline but never replaces its signed faces.
     if(definitions.some(d=>d.parentPeriod)){
@@ -1014,6 +1061,7 @@ export function faceWorkspace(data){
             throw Error('Split the addition at the territory change '+id);
         }
       }
+      const parents=[];
       for(const rings of polygons.slice(retainComponents??0)){
         if(!rings.length)throw Error('Empty polygon');
         for(const ring of rings){
@@ -1024,7 +1072,7 @@ export function faceWorkspace(data){
               throw Error('Invalid territorial vertex '+id);
           }
         }
-        plans.push({chain,start,end,rings,referenceCuts});
+        plans.push({chain,start,end,rings,referenceCuts,parents});
       }
       if(retainComponents!==undefined){
         ranges.push({start,end,owners:[id]});
@@ -1037,6 +1085,7 @@ export function faceWorkspace(data){
         if(current.some(r=>r.from<=end&&start<=r.to&&r.ids.includes(id)&&!matches(r.ids))||
           decisions?.batches.some(b=>b.decisions.some(d=>d.face===face&&d.from<=end&&start<=d.to)))
           throw Error('Resolve shared ownership first '+id+' '+face);
+        parents.push(face);
         removed.set(face,split(current,start,end,r=>({...r,ids:[]})).filter(r=>r.ids.length));
       }
       ranges.push({start,end,owners:chain,...(referenceCuts?{partition:hash([...referenceCuts].sort())}:{})});
@@ -1095,9 +1144,9 @@ export function faceWorkspace(data){
       ranges.push({start,end,owners:[id],face});
     }
     if(!plans.length&&!patches.length&&!seams.length&&!removed.size)throw Error('Empty territory batch');
-    const firstFace=Math.max(nextId(owners),nextId(data.sides));
+    const ids=allocate(plans,allocation,p=>p.rings.length);
     if(apply){
-      let face=firstFace,arc=nextId(data.arcs);
+      let {face,arc}=ids;
       // Cut both uses of a border at the same junctions. The encoder interns
       // equal runs (including their reverse) without rounding the vertices.
       const junctions=new Set(),neighbours=new Map();
@@ -1135,7 +1184,7 @@ export function faceWorkspace(data){
         face++;
       }
     }
-    return {ranges};
+    return {ranges,...ids.metadata};
   }
   function repairOutlines({outlineRepairs,bindings,retire=[]},apply){
     const ranges=[],keys=new Set();
@@ -1187,6 +1236,6 @@ export function faceWorkspace(data){
   }
   return {active,members,nearby,effective,segments,geometry,arcPath,path,owners,history,dependencyHash,arcs:data.arcs,sides:data.sides,
     faceGeometry:(day,faces)=>createFaceOutlines({...data,arcPath,arcBytes:(n,d)=>version(n,d).refs.join(',')}).outline({faces,day}).geometry,
-    edit:(q,apply=false)=>q.relink?relink(q.relink,apply):q.outlineRepairs?repairOutlines(q,apply):q.territories?replaceTerritories(q.territories,apply,q.seams,q.definitions):q.restore?restore(q,apply):q.face?transfer(q,apply):reshape(q,apply),
+    edit:(q,apply=false,allocation)=>q.relink?relink(q.relink,apply):q.outlineRepairs?repairOutlines(q,apply):q.territories?replaceTerritories(q.territories,apply,q.seams,q.definitions,allocation):q.restore?restore(q,apply,allocation):q.face?transfer(q,apply):reshape(q,apply),
     encode:receipt=>carryUniformEdits(original,encodeFaceTopology(view(),receipt),receipt)};
 }

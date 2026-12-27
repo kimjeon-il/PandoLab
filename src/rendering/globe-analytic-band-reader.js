@@ -1,3 +1,4 @@
+import {decodePool} from '../geometry/territory-pool.js';
 import {rat,cmp as cmpRat} from './globe-analytic-rational.js';
 const cmp=(a,b)=>typeof a==='number'&&typeof b==='number'?Math.sign(a-b):cmpRat(rat(a),rat(b));
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -188,16 +189,31 @@ export async function createAnalyticBandReader(manifest,{manifestSha256,sourceDi
     if(!(bytes instanceof Uint8Array)||bytes.byteLength!==spec.compressedBytes||await sha(bytes)!==spec.sha256)throw Error('Archive transfer digest mismatch');
     const raw=await unzip(bytes,spec.decodedBytes);
     if(await sha(raw)!==spec.contentSha256)throw Error('Archive content digest mismatch');
-    const entries=JSON.parse(decode.decode(raw));if(!Array.isArray(entries)||entries.length!==spec.rowCount)throw Error('Archive row count mismatch');
+    const entries=spec.pool?decodePool(raw,spec):JSON.parse(decode.decode(raw));if(!Array.isArray(entries)||entries.length!==spec.rowCount)throw Error('Archive row count mismatch');
     return entries;
   }
   if(manifest.format==='signed-face-index'){
    const selected=new Set();
    manifest.bands.forEach(({bounds:[a,b]},i)=>{if(b>min&&a<max)selected.add(i);});
    const controller=new AbortController(),requestSignal=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
+   const packs=new Map();
+   async function member(spec){
+    if(!spec.pack)return getChunk(spec.sha256,spec,{signal:requestSignal});
+    const {sha256:key,bytes,offset}=spec.pack;
+    if(!hex(key)||!Number.isSafeInteger(bytes)||bytes<1||bytes>32*1024**2||
+       !Number.isSafeInteger(offset)||offset<0||offset+spec.compressedBytes>bytes)throw Error('Invalid packed range');
+    if(!packs.has(key)){
+     const job=Promise.resolve(getChunk(key,{compressedBytes:bytes,packed:true},{signal:requestSignal})).then(async b=>{
+      if(b.length!==bytes||await sha(b)!==key)throw Error('Invalid packed transfer');
+      return b;
+     });
+     packs.set(key,job);
+    }
+    return (await packs.get(key)).subarray(offset,offset+spec.compressedBytes);
+   }
    try{return await readFaceScope(manifest,selected,projectedDay,out,async spec=>{
     reserve(spec);
-    return verifiedRows(await getChunk(spec.sha256,spec,{signal:requestSignal}),spec);
+    return verifiedRows(await member(spec),spec);
    },requestSignal);}finally{controller.abort();}
   }
   const range=manifest.preferredRange,preferred=!!range&&projectedDay!==null&&range.from<=projectedDay&&projectedDay<=range.to,specs=[];
