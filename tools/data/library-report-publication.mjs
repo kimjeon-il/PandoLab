@@ -1,7 +1,7 @@
 import {edition as remoteEdition,channelHead,storeEdition,publishEdition} from './library-editions.mjs';
 import {existsSync,lstatSync,readFileSync} from 'node:fs';
 import {defaultRoot,libraryReportEditRoot,libraryReportRoot,reportDigest,libraryOwnerId,plainReportFiles,withLibraryLock} from './library-context.mjs';
-import {reportRegistry,writeReportRegistry,checkedReportPath,assertReportSubject} from './library-reports.mjs';
+import {reportRegistry,writeReportRegistry,checkedReportPath,assertReportSubject,assertRetainedReport} from './library-reports.mjs';
 
 function reportWorkingFiles(root, prefixes, removePaths = [], editRoot = libraryReportEditRoot(root)) {
   if (!Array.isArray(prefixes) || !prefixes.length || prefixes.some(path => typeof path !== 'string'
@@ -29,6 +29,7 @@ function reportWorkingFiles(root, prefixes, removePaths = [], editRoot = library
       const before = lstatSync(file.path), bytes = readFileSync(file.path), after = lstatSync(file.path);
       if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) throw Error(`Report writer is still changing ${file.path}`);
       const logical = prefix + (file.logical ? '/' + file.logical : '');
+      assertRetainedReport(logical);
       files.set(logical, { logical, path: file.path, bytes: bytes.length, sha256: reportDigest(bytes) });
     }
   }

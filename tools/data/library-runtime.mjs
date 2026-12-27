@@ -26,7 +26,7 @@ function pristineCache(directory, files, allowMissing=false, verifyBytes=true) {
       else if (entry.isFile() && !['.complete', '.cache-owner.json'].includes(logical)) {
         seen.add(logical);
         const entry = files[logical];
-        if (!entry || entry.storage === 'private' || (verifyBytes && (typeof entry === 'string' ? entry : entry.sha256) !== createHash('sha256').update(readFileSync(file)).digest('hex'))) pristine = false;
+        if (!entry || (verifyBytes && (typeof entry === 'string' ? entry : entry.sha256) !== createHash('sha256').update(readFileSync(file)).digest('hex'))) pristine = false;
       }
     }
   };
@@ -115,10 +115,10 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
   const archiveIndex=revision=>{
     if(!indexes.has(revision)){
       const pin=libraryConfig(root);
-      const registered=JSON.parse(readFileSync(new URL('../../config/library-releases.json',import.meta.url)));
-      // Unlisted editions require a remote descriptor. Offline cleanup must
-      // retain private files when it cannot prove their recoverability.
-      if(!registered[revision]&&(!remoteRecovery||revision!==pin.revision))return null;
+      const registry=resolve(root,'config/library-releases.json');
+      const registered=existsSync(registry)&&JSON.parse(readFileSync(registry));
+      const descriptor=containedPath(shared,'.pando-cache/editions/'+revision+'.gz');
+      if(!registered[revision]&&!existsSync(descriptor)&&(!remoteRecovery||revision!==pin.revision))return null;
       indexes.set(revision,libraryRelease(root,{...pin,revision},{fetch:remoteRecovery}).index().files);
     }
     return indexes.get(revision);
@@ -140,7 +140,11 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
         const index=archiveIndex(revision);if(!index)continue;
         for(const [logical,entry] of privateFiles){const original=index[logical];if(original?.sha256===entry.sha256&&original.bytes===entry.bytes)archivedFiles[logical]={revision,entry:original};}
       }
-      if(privateFiles.some(([logical])=>!archivedFiles[logical]))continue;
+      // Private edits without an exact archive remain in place. They do not
+      // require retaining every shared link in an inactive view.
+      if(privateFiles.length===Object.keys(record.files).length&&!Object.keys(archivedFiles).length){
+        skipped.push({directory,reason:'unpublished-private-work'});continue;
+      }
       let unavailable=false;
       for(const [logical,original] of Object.entries(archivedFiles)){
         try{proveOriginal(original.entry,original.revision);verifiedOriginals.add(original.entry.sha256);}
@@ -148,7 +152,7 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
       }
       if(unavailable)continue;
     }
-    if(!pristineCache(directory,Object.fromEntries(Object.entries(record.files).map(([logical,entry])=>[logical,archivedFiles[logical]?{...entry,storage:'shared'}:entry])),retiringView(record),false)){skipped.push({directory,reason:'historical-view-changed-or-unhydrated'});continue;}
+    if(!pristineCache(directory,record.files,retiringView(record),false)){skipped.push({directory,reason:'historical-view-changed-or-unhydrated'});continue;}
     const assertIdle=()=>{
       if(libraryOwnerId(root)!==ownerId||libraryConfig(root).revision!==currentRevision)throw Error('Library owner or pin changed during retirement');
       if(libraryWriteLeases(shared).some(lease=>lease.alive&&lease.view&&overlaps(resolve(lease.view),directory)))throw busy('runtime-writer-started');
@@ -176,7 +180,8 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
     };
     try{
     assertBranches();
-    removeRuntimeView(shared,directory,record,{archivedFiles,assertIdle,beforeFinalRemoval,verifyArchivedOriginal:proveOriginal});retiredViews++;
+    removeRuntimeView(shared,directory,record,{archivedFiles,preservePrivate:true,assertIdle,beforeFinalRemoval,verifyArchivedOriginal:proveOriginal});
+    if(!existsSync(owner))retiredViews++;
     for(let parent=dirname(directory);parent!==base&&inside(base,parent)&&existsSync(parent)&&!lstatSync(parent).isSymbolicLink()&&!readdirSync(parent).length;parent=dirname(parent)){
       assertIdle();containedPath(base,parent);try{rmdirSync(parent);}catch(error){if(error.code==='ENOTEMPTY')break;if(error.code!=='ENOENT')throw error;}
     }

@@ -1,3 +1,5 @@
+import childProcess from 'node:child_process';
+import {planEdition} from '../../tools/data/library-editions.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
@@ -358,11 +360,44 @@ test('preparation reads the pinned edition across storage relocation and newer c
  assert.equal(read(f.root,path),'pinned bytes');assert.notEqual(git(f.data,'rev-parse','HEAD'),revision);
 });
 
+// Use the same release descriptor and pack transport as runtime preparation.
+function runtimeFixture(t){
+ const f=fixture(t),transport=new Map(),execute=childProcess.execFileSync;
+ childProcess.execFileSync=(file,args,...options)=>{
+  if(file==='curl'){
+   const url=new URL(args.at(-1)),key=url.pathname.split('/').slice(-2).join('/');
+   if(!transport.has(key))throw Error('Missing fixture asset '+key);
+   return transport.get(key);
+  }
+  if(file==='gh')throw Error('Unexpected remote request');
+  return execute(file,args,...options);
+ };
+ syncBuiltinESMExports();
+ t.after(()=>{childProcess.execFileSync=execute;syncBuiltinESMExports();});
+ function release(files,missing=false){
+  const data=new Map();
+  for(const [path,entry] of Object.entries(files)){
+   const bytes=missing?Buffer.from('x'):readFileSync(join(f.data,path));
+   data.set(entry.stored,bytes);if(!missing)publishContent(f.data,bytes);
+  }
+  const {revision,packed,batches}=planEdition({revision:'1'.repeat(40)},{files},data);
+  put(f.data,'.pando-cache/editions/'+revision+'.gz',packed);
+  transport.set('library-data-'+revision+'/edition.json.gz',packed);
+  if(!missing)for(const [key,value] of batches)transport.set('library-data-'+revision+'/'+key,value);
+  return {revision,files};
+ }
+ const gitRevision=f.revision;
+ f.revision=release(f.files).revision;
+ f.config={...f.config,revision:f.revision,repository:'kimjeon-il/PandoLab-Data'};
+ put(f.root,'config/library-data.json',JSON.stringify(f.config));
+ git(f.root,'add','config/library-data.json');git(f.root,'commit','-qm','pin fixture release');
+ return {...f,gitRevision,release,advance:(values,message)=>release(archive(f.data,values,message).files)};
+}
 test('preparation preserves unfinished working bytes when the pin advances',t=>{
- const f=fixture(t),path='assets/data/selected/input.bin';prepareLibraryData({root:f.root,fetch:false,purpose:'gis',prefixes:[path]});withLibraryWrite({root:f.root,prefixes:[path]},()=>put(f.root,path,'unfinished private bytes'));
- const next=archive(f.data,{[path]:'new baseline'},'advance');put(f.root,'config/library-data.json',JSON.stringify({...f.config,revision:next.revision}));prepareLibraryData({root:f.root,fetch:false,purpose:'gis',prefixes:[path]});
- assert.equal(read(f.root,path),'unfinished private bytes');assert.equal(git(f.data,'show',`${f.revision}:${path}`),'pinned bytes');
- const retired=join(f.data,'.pando-cache/materialized/main/retired'),privatePath='assets/data/selected/private.bin',original=archive(f.data,{[privatePath]:'published private bytes'},'publish former private output');
+ const f=runtimeFixture(t),path='assets/data/selected/input.bin';prepareLibraryData({root:f.root,fetch:false,purpose:'gis',prefixes:[path]});withLibraryWrite({root:f.root,prefixes:[path]},()=>put(f.root,path,'unfinished private bytes'));
+ const next=f.advance({[path]:'new baseline'},'advance');put(f.root,'config/library-data.json',JSON.stringify({...f.config,revision:next.revision}));prepareLibraryData({root:f.root,fetch:false,purpose:'gis',prefixes:[path]});
+ assert.equal(read(f.root,path),'unfinished private bytes');assert.equal(git(f.data,'show',`${f.gitRevision}:${path}`),'pinned bytes');
+ const retired=join(f.data,'.pando-cache/materialized/main/retired'),privatePath='assets/data/selected/private.bin',original=f.advance({[privatePath]:'published private bytes'},'publish former private output');
  const record={schema:'pando-shared-runtime-v1',files:{[privatePath]:{storage:'private',bytes:23,sha256:contentHash(Buffer.from('published private bytes'))}}};
  put(retired,privatePath,'published private bytes');put(retired,'.cache-owner.json',JSON.stringify(record));
  assert.throws(()=>removeRuntimeView(f.data,retired,record),/private/i);
@@ -375,7 +410,7 @@ test('preparation preserves unfinished working bytes when the pin advances',t=>{
  finally{fs.readFileSync=originalRead;syncBuiltinESMExports();}
  assert.equal(read(retired,privatePath),'concurrent private work');
  put(retired,privatePath,'published private bytes');removeRuntimeView(f.data,retired,record,{archivedFiles});
- assert.equal(existsSync(retired),false);assert.equal(git(f.data,'show',`${original.revision}:${privatePath}`),'published private bytes');
+ assert.equal(existsSync(retired),false);assert.equal(decodeArchiveEntry(f.data,original.files[privatePath],original.revision).toString(),'published private bytes');
  const sharedPath='assets/data/selected/shared.bin',blob=publishContent(f.data,Buffer.from('shared generated bytes'));
  put(retired,privatePath,'unfinished work');linkContent(f.data,blob.sha256,join(retired,sharedPath));
  const mixed={schema:'pando-shared-runtime-v1',files:{[privatePath]:{storage:'private',bytes:15,sha256:contentHash(Buffer.from('unfinished work'))},[sharedPath]:{storage:'shared',bytes:22,sha256:blob.sha256}}};
@@ -387,21 +422,21 @@ test('preparation preserves unfinished working bytes when the pin advances',t=>{
  assert.deepEqual(Object.keys(JSON.parse(read(retired,'.cache-owner.json')).files),[privatePath]);
  const unavailablePath='assets/data/selected/unavailable.bin',missingEntry={stored:'archive/blobs/not-present.bin',encoding:'identity',bytes:1,sha256:contentHash(Buffer.from('x'))};
  const latest=JSON.parse(read(f.data,'archive/index.json'));latest.files[unavailablePath]=missingEntry;put(f.data,'archive/index.json',JSON.stringify(latest));git(f.data,'add','archive/index.json');git(f.data,'commit','-qm','metadata-only historical original');
- const scopeId='a'.repeat(64),oldView=join(f.data,'.pando-cache/materialized/main',original.revision,'scopes',scopeId);
- put(oldView,unavailablePath,'x');put(oldView,'.cache-owner.json',JSON.stringify({schema:'pando-shared-runtime-v1',owner:'main',revision:original.revision,preparation:{scopeId},files:{[unavailablePath]:{storage:'private',bytes:1,sha256:missingEntry.sha256}}}));
+ const unavailable=f.release({[unavailablePath]:missingEntry},true),scopeId='a'.repeat(64),oldView=join(f.data,'.pando-cache/materialized/main',unavailable.revision,'scopes',scopeId);
+ put(oldView,unavailablePath,'x');put(oldView,'.cache-owner.json',JSON.stringify({schema:'pando-shared-runtime-v1',owner:'main',revision:unavailable.revision,preparation:{scopeId},files:{[unavailablePath]:{storage:'private',bytes:1,sha256:missingEntry.sha256}}}));
  const prepared=prepareLibraryData({root:f.root,fetch:false,purpose:'gis',prefixes:[path]});
  assert.equal(read(f.root,path),'unfinished private bytes');assert.equal(read(oldView,unavailablePath),'x');
- assert.equal(prepared.cacheRetirement.status,'partial');assert.equal(prepared.cacheRetirement.skipped[0].reason,'historical-original-not-locally-recoverable');
+ assert.equal(prepared.cacheRetirement.status,'partial');assert.ok(prepared.cacheRetirement.skipped.some(item=>item.directory===oldView&&item.reason==='historical-original-not-locally-recoverable'));
 });
 
 test('cache retirement crosses revisions only after pins and writer leases release published originals',t=>{
- const f=fixture(t),path='assets/data/selected/input.bin',oldHash=f.files[path].sha256;
+ const f=runtimeFixture(t),path='assets/data/selected/input.bin',oldHash=f.files[path].sha256;
  const old=prepareLibraryData({root:f.root,fetch:false,purpose:'gis',prefixes:[path]});
  const staleLease=join(f.root,'.library-data/runtime-leases/verification-2147483647.json');
  put(f.root,'.library-data/runtime-leases/verification-2147483647.json',JSON.stringify({pid:2147483647,root:f.root,product:'verification',materialized:[]}));
  withLibraryWrite({root:f.root,prefixes:[path]},()=>put(f.root,path,'published output'));
  const oldAppHead=git(f.root,'rev-parse','HEAD');git(f.root,'branch','work/places');
- const published=archive(f.data,{[path]:'published output'},'published data edition');
+ const published=f.advance({[path]:'published output'},'published data edition');
  put(f.root,'config/library-data.json',JSON.stringify({...f.config,revision:published.revision}));git(f.root,'add','config/library-data.json');git(f.root,'commit','-qm','pin published data');
  archive(f.data,{[path]:'independent tool checkout bytes'},'independent source HEAD');
  prepareLibraryData({root:f.root,fetch:false,purpose:'gis',prefixes:[path]});
@@ -441,6 +476,14 @@ test('cache retirement crosses revisions only after pins and writer leases relea
  assert.equal(read(f.root,path),'published output');assert.equal(git(f.data,'show','HEAD:'+path),'independent tool checkout bytes');
  assert.equal(existsSync(join(f.data,'.pando-store/blobs',oldHash)),false,'the last retired baseline reference does not leak a blob');
  assert.equal(decodeArchiveEntry(f.data,f.files[path],f.revision,{fetch:false}).toString(),'pinned bytes');
+});
+
+test('retired app outputs cannot return through broad report publication or hydration',t=>{
+ const f=fixture(t),path='development/native/web-shell/release-lint.log';
+ put(f.data,'geography/.edits/main/'+path,'old run');
+ assert.throws(()=>publishLibraryReports({root:f.root,prefixes:['reports/development/native']}),/Retired application/);
+ assert.throws(()=>hydrateReports({root:f.root,path,access:'write'}),/Retired application/);
+ assert.equal(read(f.data,'geography/.edits/main/'+path),'old run');
 });
 
 test('cleanup preserves protected source even inside a generated directory',t=>{

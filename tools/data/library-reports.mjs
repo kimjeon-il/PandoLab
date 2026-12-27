@@ -53,6 +53,8 @@ export function reportContext(root){
     if(entry)files[path]=entry;
     else delete files[path];
   }
+  // Older pinned catalogs can still contain retired test and app outputs.
+  for(const key of Object.keys(files))if(isRetiredReport(key))delete files[key];
   const base=libraryReportRoot(root), local=checkedReportPath(base,'.locations.json');
   const locations=existsSync(local)?JSON.parse(readFileSync(local,'utf8')):{};
   return {checkout,owner,revision,overrides,base,files,locations};
@@ -120,6 +122,7 @@ function originalReport(context, logical, entry) {
 
 export function hydrateReports({ root = defaultRoot, path, access } = {}) {
   assertReportSubject(root, 'reports/' + path);
+  assertRetainedReport('reports/'+path.replaceAll('\\','/'));
   if (!['read', 'write'].includes(access)) throw Error('Report access must be read or write');
   checkedReportPath(libraryReportRoot(root), path);
   if (path.split(/[\\/]/).some(part => part.startsWith('.'))) throw Error('Unsafe reserved report path');
@@ -180,6 +183,15 @@ export function assertReportProducersIdle(shared = null) {
     return /--report-directory(?:[=\s])/.test(command) && (!shared || command.replaceAll('\\', '/').toLowerCase().includes(shared.replaceAll('\\', '/').toLowerCase()));
   });
   if (writers.length) throw Error(`Report producers are running; retry after completion: ${writers.map(item => `${item.ProcessId}: ${item.CommandLine}`).join('; ')}`);
+}
+
+function isRetiredReport(path) {
+  return /^reports\/(?:development\/(?:native\/web-shell|performance\/pc-gpu-2026-11-25)|map-analysis\/reports\/plugin-migration\/native-(?:android|windows))(?:\/|$)/i.test(path)
+    || /^reports\/.*\/(?:\.last-run\.json|autosave-(?:project|view)\.json|app-export\.gpkg\.gz|viewer-captures\.zip)$/i.test(path)
+    || /^reports\/borders\/validation\/.*\/pages-predeploy-guard\//i.test(path);
+}
+export function assertRetainedReport(path) {
+  if(isRetiredReport(path))throw Error('Retired application or test output cannot be stored as a report: '+path);
 }
 
 export function assertReportSubject(root, path) {
