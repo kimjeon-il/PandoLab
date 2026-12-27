@@ -143,7 +143,12 @@ async function handle(q){
       // A selection retires only faces whose full owner chain was checked and
       // reported by the workspace. Arc patches can also affect other owners.
       const scoped=edits.every(({request},i)=>appliedRanges[i]?.length&&appliedRanges[i].every(r=>r.owners?.length)&&
-        (request.run||request.relink||request.outlineRepairs||request.restore?.exterior||request.territories?.every(t=>
+        (request.run||request.relink||request.outlineRepairs||request.restore?.exterior||
+          (request.territories?.length&&request.territories.every(t=>t.sourceFace&&
+            Object.keys(t).every(k=>['id','start','end','geometry','sourceFace','before','after','peerArcs'].includes(k))&&
+            data.owners.get(t.sourceFace)?.every(r=>r.ids.length===1&&r.ids[0]===t.id)&&
+            appliedRanges[i].some(r=>r.face===t.sourceFace&&r.start===t.start&&r.end===t.end)))||
+          request.territories?.every(t=>
           t.retainComponents||(t.selection&&!t.selection.patches?.length)))&&
         !request.seams?.length&&!request.definitions?.length);
       const joining=edits.every(({request})=>request.territories?.length&&
