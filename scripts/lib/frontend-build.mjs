@@ -426,7 +426,7 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
    const files=Object.fromEntries([...selected].sort().map(path=>{
      const entry=pinned.index.files[path];
      if(!entry)throw Error('Missing pinned archive entry: '+path);
-     return [path,{stored:entry.stored,encoding:entry.encoding,bytes:entry.bytes,sha256:entry.sha256}];
+     return [path,{stored:entry.stored,encoding:entry.encoding,bytes:entry.bytes,sha256:entry.sha256,location:remoteEdition(pinned.revision).location(entry.stored)}];
    }));
    const hydro=catalogInputs[resource('lakes')].value,hydroBase=resource('lakes').replace(/[^/]+$/,'');
    if(hydro.container){

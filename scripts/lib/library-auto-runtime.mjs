@@ -1,3 +1,4 @@
+import {edition as remoteEdition,channelHead,requireAncestor} from '../../tools/data/library-editions.mjs';
 // Local derivation only. Graph owners remain the sole generator/validator owners.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -27,7 +28,7 @@ function assertCurrent(root,{expectedAppSha,expectedDataSha,branch}){
  assert.equal(localGit(root,['status','--porcelain=v1','--untracked-files=all']),'','AUTO_RUNTIME_DIRTY_CHECKOUT');
 }
 function readPinnedSources(root,revision,paths){
- const archive=JSON.parse(localGit(libraryCheckout(root),['show',revision+':archive/index.json']));
+ const archive=remoteEdition(revision).index;
  return Object.fromEntries(paths.map(p=>{const d=archive.files?.[p];if(!d&&p.startsWith('assets/data/territorial-entities/source/geometries/'))return [p,null];if(!d||!/^[a-f0-9]{64}$/.test(d.sha256)||!Number.isSafeInteger(d.bytes)||d.bytes<0)fail('PINNED_SOURCE_MISSING: '+p);return [p,{sha256:d.sha256,bytes:d.bytes}];}));
 }
 function runCommand(command,cwd,env){

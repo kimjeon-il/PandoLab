@@ -1,3 +1,4 @@
+import {gunzipSync} from 'node:zlib';
 import {edition} from './library-editions.mjs';
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
@@ -31,9 +32,17 @@ export function libraryRelease(root,config,{fetch}){
   if(config.repository!=='kimjeon-il/PandoLab-Data')throw Error('Unexpected release repository');
   const pin=existsSync(file)&&JSON.parse(readFileSync(file,'utf8'))[config.revision];
   if(!pin){
-    if(!fetch)throw Error('Missing remote edition metadata offline');
-    const view=edition(config.revision);
-    return {index:()=>view.index,decode:view.decode};
+    const shared=librarySharedCheckout(root),directory=resolve(shared,'.pando-cache/editions');
+    const file=resolve(directory,config.revision+'.gz');
+    const packed=existsSync(file)?readFileSync(file):fetch?edition(config.revision).packed:null;
+    if(!packed||contentHash(packed).slice(0,40)!==config.revision)throw Error('Missing or invalid edition descriptor: '+config.revision);
+    if(!existsSync(file)){
+      mkdirSync(directory,{recursive:true});
+      writeFileSync(file,packed,{flag:'wx'});
+    }
+    return {index:()=>JSON.parse(gunzipSync(packed,{maxOutputLength:128*1024**2})).index,
+      decode:entry=>edition(config.revision).decode(entry),
+      prefetch:paths=>edition(config.revision).prefetch(paths)};
   }
   const shared=librarySharedCheckout(root);
   const key=[shared,config.revision,pin.tag,pin.object,pin.index,fetch].join('/');
@@ -48,7 +57,7 @@ export function libraryRelease(root,config,{fetch}){
     if(contentHash(bytes)!==pin.index)throw Error('Released library index digest mismatch');
     if(!existsSync(indexPath))publishContent(shared,bytes);
     catalogs.clear();
-    catalogs.set(key,{index:()=>JSON.parse(bytes),decode:entry=>remote().decode(entry)});
+    catalogs.set(key,{index:()=>JSON.parse(bytes),decode:entry=>remote().decode(entry),prefetch:paths=>remote().prefetch(paths)});
   }
   return catalogs.get(key);
 }
@@ -254,33 +263,4 @@ export function discardDeadLibraryLock(path) {
   const after=inspect();
   if(!after||before.ino!==after.ino||before.mtimeNs!==after.mtimeNs||before.size!==after.size)return false;
   unlinkSync(path);return true;
-}
-
-export const libraryCodeDirectories = Object.freeze(['tools', 'tests', 'scripts', 'config', '.github']);
-const sparseMetadata = ['/*', '!/*/', '/archive/', '!/archive/*', '/archive/index.json'];
-
-export function setMetadataCheckout(checkout,{fetch=false}={}) {
-  const shared = dirname(resolve(checkout, git(checkout, ['rev-parse', '--git-common-dir'])));
-  const keepReports = checkout === shared && existsSync(resolve(shared, 'reports/.owners.json'));
-  const patterns=[...sparseMetadata,...(checkout===shared?libraryCodeDirectories.map(path=>'/'+path+'/'):['!/*.md','!/*.markdown','!/*.mdx'])],directories=new Set();
-  const literal=path=>path.replace(/[\\*?[\]]/g,'\\$&');
-  const includeDirectory=path=>{if(directories.has(path))return;const parent=path.slice(0,path.lastIndexOf('/'));if(parent)includeDirectory(parent);directories.add(path);patterns.push('/'+literal(path)+'/','!/'+literal(path)+'/*');};
-  const reports=resolve(shared,'reports');
-  if(keepReports)for(const name of readdirSync(reports).filter(name=>!name.startsWith('.'))){
-    for(const file of plainReportFiles(resolve(reports,name))){
-      const path='reports/'+relative(reports,file.path).replaceAll('\\','/');
-      includeDirectory(path.slice(0,path.lastIndexOf('/')));patterns.push('/'+literal(path));
-    }
-  }
-  execFileSync('git', [...gitOptions, 'sparse-checkout', 'set', '--no-cone', '--stdin'], {
-    cwd: checkout, env:{...process.env,GIT_NO_LAZY_FETCH:fetch?'0':'1'}, input: patterns.join('\n') + '\n', stdio: ['pipe', 'pipe', 'pipe'],
-  });
-}
-
-export function organizationTree(shared, revision) {
-  return git(shared, ['ls-tree', '-rz', revision]).split('\0').filter(Boolean).map(row => {
-    const tab = row.indexOf('\t'), [mode, type, oid] = row.slice(0, tab).split(' ');
-    if (type !== 'blob') throw Error('Unexpected report tree entry');
-    return { mode, oid, path: row.slice(tab + 1) };
-  });
 }

@@ -1,3 +1,4 @@
+import {edition as remoteEdition,mapReleaseStore} from './library-editions.mjs';
 import {publishedPointer} from '../../src/data/external-runtime-data.js';
 import {createHash, randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
@@ -12,7 +13,6 @@ import {buildFrontendSnapshot} from '../../scripts/lib/frontend-build.mjs';
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const json=value=>Buffer.from(JSON.stringify(value));
 const sha=/^[a-f0-9]{40}$/;
-const branch='refs/heads/map-public';
 const config=()=>JSON.parse(readFileSync('config/map-channel.json'));
 const mapFile=path=>/^assets\/(data|world-geometry)\//.test(path);
 
@@ -38,38 +38,7 @@ export function planAssets(snapshot,index,prior={}){
     projectCatalogs,countryBoundarySeed,globePreview,historyBounds,projectChoices}}};
 }
 
-// Stage content on the publication branch. Only the final commit changes
-// current.json. The remote rejects a concurrent, non-fast-forward update.
-export function channelRepository(cwd,remote='origin'){
-  const ref='refs/pando/map-build/'+randomUUID();
-  const git=(args,input)=>execFileSync('git',[...gitOptions,...args],{
-    cwd,input,windowsHide:true,stdio:['pipe','pipe','pipe'],maxBuffer:32*1024*1024,
-    env:{...process.env,GIT_TERMINAL_PROMPT:'0',GIT_NO_LAZY_FETCH:'1'}}).toString().trim();
-  function head(){
-    const remoteHead=git(['ls-remote',remote,branch]).split(/\s+/)[0];
-    if(!remoteHead)return null;
-    // Our own successful push already supplied this commit and tree.
-    // Fetch an unfamiliar head by its exact ID, even if another push races us.
-    try{git(['cat-file','-e',remoteHead+'^{commit}']);}
-    catch{git(['fetch','--no-tags','--no-write-fetch-head',remote,remoteHead]);}
-    if(!git(['ls-tree',remoteHead,'--','current.json']))return {commit:remoteHead};
-    return {commit:remoteHead,pointer:JSON.parse(git(['show',remoteHead+':current.json']))};
-  }
-  function send(parent,files){
-    const chunks=[Buffer.from('commit '+ref+'\ncommitter Pando maps <maps@users.noreply.github.com> '+Math.floor(Date.now()/1000)+' +0000\ndata 4\nmaps\n'+(parent?'from '+parent+'\n':''))];
-    for(const [name,bytes] of files){
-      if(!/^(?:objects\/[a-f0-9]{64}|map\.json|current\.json)$/.test(name))throw Error('Invalid release path');
-      chunks.push(Buffer.from('M 100644 inline '+name+'\ndata '+bytes.length+'\n'),bytes,Buffer.from('\n'));
-    }
-    chunks.push(Buffer.from('\ndone\n'));
-    git(['fast-import','--quiet','--done'],Buffer.concat(chunks));
-    const commit=git(['rev-parse',ref]);
-    try{git(['push',remote,commit+':'+branch]);}
-    finally{git(['update-ref','-d',ref,commit]);}
-    return commit;
-  }
-  return {head,send};
-}
+export const channelRepository=mapReleaseStore;
 
 async function checked(url,hash){
   const response=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(45000)});
@@ -80,7 +49,7 @@ async function checked(url,hash){
 }
 
 async function assemble(shared,revision,prior,repo,parent,origin){
-  const index=JSON.parse(execFileSync('git',['-C',shared,'show',revision+':archive/index.json'],{maxBuffer:32*1024*1024}));
+  const index=remoteEdition(revision).index;
   const reuse=createMapBuildReuse({output:resolve('.library-data/map-publication'),local:true,retainBase:true,
     localBudget:{bytes:5*1024**3,files:65000},log:()=>{}});
   let snapshot;
@@ -94,9 +63,8 @@ async function assemble(shared,revision,prior,repo,parent,origin){
   const disk=statfsSync(shared);
   if(disk.bavail*disk.bsize<peak+5*1024**3)throw Error('지도 파일 전송에 필요한 여유 공간이 부족합니다.');
   const entries=[...added.values()].filter(row=>!row.generated).map(row=>row.entry);
-  if(entries.length)prefetchArchiveEntries({checkout:shared,revision,entries,additionalBytes:peak});
   let release=parent,batch=[],size=0;
-  const content=json(manifest);
+  let content;
   async function flush(final){
     const sources=new Map(batch.filter(([,r])=>!r.generated).map(([,r])=>[r.path,r.entry]));
     const archive=decodeArchiveEntries(shared,sources,revision);
@@ -106,11 +74,12 @@ async function assemble(shared,revision,prior,repo,parent,origin){
       if(!bytes||digest(bytes)!==hash)throw Error('게시 자료 해시 불일치 · '+row.path);
       files.set('objects/'+hash,bytes);
     }
-    if(final)files.set('map.json',content);
+    if(final){content=json(manifest);files.set('map.json',content);}
     release=repo.send(release,files);
+    if(!final)for(const [hash,{path}] of batch)manifest.files[path].release=release;
     const pending=files.entries();
     await Promise.all(Array.from({length:4},async()=>{
-      for(const [name,bytes] of pending)await checked(origin+release+'/'+name,digest(bytes));
+      for(const [name,bytes] of pending)await checked(origin+release+'-'+name.replace('objects/',''),digest(bytes));
     }));
     batch=[];size=0;
   }
@@ -125,11 +94,11 @@ async function assemble(shared,revision,prior,repo,parent,origin){
 
 async function verifyRelease(origin,pointer){
   if(pointer.format!==1||!sha.test(pointer.release)||!/^[0-9a-f]{64}$/.test(pointer.sha256))throw Error('복구판 형식 확인 필요');
-  const manifest=JSON.parse(await checked(origin+pointer.release+'/map.json',pointer.sha256));
+  const manifest=JSON.parse(await checked(origin+pointer.release+'-map.json',pointer.sha256));
   const metadata=manifest.metadata,spec=metadata?.mapProjectManifest,asset=manifest.files?.[spec?.url];
   if(manifest.format!==1||!sha.test(metadata?.dataCommit)||!asset||asset.sha256!==spec.sha256||
       !sha.test(asset.release??pointer.release))throw Error('공개 지도 형식이 맞지 않습니다.');
-  await checked(origin+(asset.release??pointer.release)+'/objects/'+asset.sha256,spec.sha256);
+  await checked(origin+(asset.release??pointer.release)+'-'+asset.sha256,spec.sha256);
   return metadata.dataCommit;
 }
 
@@ -165,7 +134,7 @@ export async function confirmPublication(repo,origin,pointer,previous){
 export async function publish(input){
   const settings=config(),pin=libraryConfig(),shared=librarySharedCheckout();
   if(!settings.enabled)throw Error('독립 게시 전환 전입니다. 기존 사이트를 유지합니다.');
-  const origin='https://raw.githubusercontent.com/'+pin.repository+'/';
+  const origin='https://github.com/'+pin.repository+'/releases/download/library-data-channels-v1/';
   const repo=channelRepository(shared);
   const previous=input.previous,head=repo.head();
   const event=digest(json([input.request,previous?.event??null]));
@@ -186,7 +155,7 @@ export async function publish(input){
     let target=input.restore?.pointer;
     let commit=head?.commit;
     if(!target){
-      const prior=pointer?JSON.parse(await checked(origin+pointer.release+'/map.json',pointer.sha256)).files:{};
+      const prior=pointer?JSON.parse(await checked(origin+pointer.release+'-map.json',pointer.sha256)).files:{};
       if(pointer)for(const spec of Object.values(prior))spec.release??=pointer.release;
       target=await assemble(shared,revision,prior,repo,commit,origin);
       commit=target.release;
@@ -194,8 +163,7 @@ export async function publish(input){
       if(await verifyRelease(origin,target)!==revision)throw Error('복구판 자료 판본 불일치');
     }
     pointer={format:1,event,generation:(head?.pointer?.generation??0)+1,release:target.release,sha256:target.sha256};
-    execFileSync('git',['-C',shared,'update-ref','refs/pando/map-releases/'+event,revision]);
-    repo.send(commit,new Map([['current.json',json(pointer)]]));
+    repo.send(head?.commit,new Map([['current.json',json(pointer)]]));
   }
   const revision=await confirmPublication(repo,origin,pointer,previous);
   return {event,parent,records:input.records,root:previous?.root??settings.initialRevision,revision,pointer};

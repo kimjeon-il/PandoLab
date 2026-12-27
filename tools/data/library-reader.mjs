@@ -11,6 +11,7 @@ function handle({op,revision,path,record}){
     view.prefetch(path.map(key=>view.index.files[key].stored));
     return true;
   }
+  if(op==='stored')return view.read(path);
   if(op==='index')return view.index.files;
   if(op==='parent')return view.parent;
   if(op==='record')return view.reviewRecords?.includes(record)?revision:null;

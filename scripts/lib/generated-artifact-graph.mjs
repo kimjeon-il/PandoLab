@@ -1,3 +1,4 @@
+import {edition as remoteEdition,channelHead,requireAncestor} from '../../tools/data/library-editions.mjs';
 // Generated-artifact dependency graph and transactional staging. Generators retain
 // ownership of formats; this module records dependencies and publishes bytes.
 import assert from 'node:assert/strict';
@@ -411,7 +412,7 @@ export function artifactEvidence(root,{resultSha,expectedSourceSha,evidenceFile,
   // Keep the committed pin as provenance, without hydrating unrelated archives.
   const wasmOnly=Array.isArray(families)&&families.length===0;
   const checkout=config&&!wasmOnly?libraryCheckout(root):null;
-  const archive=config&&!wasmOnly?JSON.parse(execFileSync('git',['show',config.revision+':archive/index.json'],{cwd:checkout,maxBuffer:32*1024*1024})):null;
+  const archive=config&&!wasmOnly?remoteEdition(config.revision).index:null;
   const mounted=p=>config?.mounts.some(mount=>mount!=='reports'&&(p===mount||p.startsWith(mount+'/')));
   const committed=p=>{
     if(!mounted(p))return appCommitted(p);

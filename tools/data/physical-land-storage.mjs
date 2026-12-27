@@ -1,3 +1,4 @@
+import {edition as remoteEdition,channelHead,requireAncestor} from './library-editions.mjs';
 import {createHash} from 'node:crypto';
 import {encodePolygonBlock} from '../../src/data/polygon-coordinate-block.js';
 import {decodePhysicalResource,loadPhysicalLandGeometry,applyPhysicalLandPatch,physicalLandPatchSchema} from '../../src/data/physical-land-patch.js';
@@ -157,7 +158,7 @@ export async function indexPhysicalCoordinates(manifest,read){
 function factorPhysicalLandFiles({root=defaultRoot,apply=false,push=false}={}){
  if(push&&!apply)throw Error('Physical publication requires an applied verified conversion');
  const config=libraryConfig(root),checkout=libraryCheckout(root),manifestPath='assets/data/physical-land/v1/manifest.json';
- const archive=JSON.parse(execFileSync('git',[...gitOptions,'show',config.revision+':archive/index.json'],{cwd:checkout,maxBuffer:16*1024*1024}));
+ const archive=remoteEdition(config.revision).index;
  const read=p=>decodeArchiveEntry(checkout,archive.files[p],config.revision),original=read(manifestPath),manifest=JSON.parse(original);
  const targets=new Map();
  for(const row of manifest.waterObjects.geometries){if(row.land.sha256===manifest.asset.sha256||row.land.storageLayout===regionalLandLayout)continue;
@@ -188,7 +189,7 @@ function factorPhysicalLandFiles({root=defaultRoot,apply=false,push=false}={}){
   }
  });
  if(!push)return {revision:config.revision,applied:apply,changes};
- const revision=storeLibraryData({root,push:true,prefixes:[...files.keys()]}),stored=JSON.parse(execFileSync('git',[...gitOptions,'show',revision+':archive/index.json'],{cwd:checkout,maxBuffer:16*1024*1024}));
+ const revision=storeLibraryData({root,push:true,prefixes:[...files.keys()]}),stored=remoteEdition(revision).index;
  for(const [p,bytes]of files)if(!decodeArchiveEntry(checkout,stored.files[p],revision).equals(bytes))throw Error('Stored physical bytes differ: '+p);
  return {revision,applied:true,changes,verifiedStoredFiles:files.size};
 }

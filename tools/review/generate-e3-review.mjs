@@ -1,3 +1,4 @@
+import {edition as remoteEdition,channelHead,requireAncestor} from '../data/library-editions.mjs';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {existsSync, mkdirSync, writeFileSync, realpathSync} from 'node:fs';
@@ -36,31 +37,19 @@ function parseOptions(argv) {
     error('--batch-size exceeds the maximum of 200 source entities.');
   return options;
 }
-function git(root,...args){
-  return execFileSync('git',['-c','core.autocrlf=false',...args],{
-    cwd:root,encoding:null,maxBuffer:48*1024*1024,timeout:60000,stdio:['ignore','pipe','pipe'],
-    env:{...process.env,GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'0'},
-  });
-}
 function atRevision(root,revision,path){
   if(!/^[a-f0-9]{40}$/.test(revision)||!/^[-A-Za-z0-9_./]+$/.test(path)||path.includes('..')
     ||path.startsWith('/')||path.includes('//'))error('Unsafe immutable Git input ref/path.');
-  return git(root,'show',revision+':'+path);
+  return remoteEdition(revision).read(path);
 }
 function openDataRoot(folder){
-  const root=realpathSync(resolve(folder));
-  if(!existsSync(join(root,'.git')))error('E3 requires an existing prepared data-library Git checkout.');
-  const remote=git(root,'remote','get-url','origin').toString('utf8').trim();
-  if(!/(^https:\/\/github\.com\/kimjeon-il\/PandoLab-Data(?:\.git)?$|^git@github\.com:kimjeon-il\/PandoLab-Data\.git$)/.test(remote))
-    error('E3 refuses a different external data repository: '+remote);
-  return root;
+  return resolve(folder);
 }
 const readIndex=(root,rev)=>{
   return territorialSourceIndex(JSON.parse(atRevision(root,rev,'archive/index.json').toString('utf8')));
 };
 function gitIsAncestor(root,base,candidate){
-  try{git(root,'merge-base','--is-ancestor',base,candidate);}
-  catch {error('Data candidate must descend from the pinned base Git commit.');}
+  requireAncestor(base,candidate);
 }
 function writeOnce(folder,name,content){
   const path=join(folder,name);
@@ -75,8 +64,16 @@ export function generateE3RevisionEvidence(options) {
   const baseIndex=readIndex(root,o.base),candidateIndex=readIndex(root,o.candidate);
   const diff=collectRevisionDiff({
     baseRevision:o.base,candidateRevision:o.candidate,baseIndex,candidateIndex,
-    readEntity:({revision,entityId})=>readTerritorialArchiveEntity(revision===o.base?baseIndex:candidateIndex,
-      entityId,path=>atRevision(root,revision,path)),comparisonMonth:o['comparison-month'],
+    readEntity:({revision,entityId})=>{
+      const view=remoteEdition(revision);
+      const data=readTerritorialArchiveEntity(revision===o.base?baseIndex:candidateIndex,entityId,view.read);
+      // Release downloads lack browser CORS headers. Carry only the selected review inputs.
+      for(const {resource,bytes} of [data,...data.geometryPayloads.values()]){
+        if(bytes.length>16*1024*1024)error('Review resource exceeds the inspector limit');
+        resource.sourceBase64=bytes.toString('base64');
+      }
+      return data;
+    },comparisonMonth:o['comparison-month'],
     maxEntities:o['batch-size']?Number(o['batch-size']):50,
     batchIndex:o['batch-index']?Number(o['batch-index']):null,
   });

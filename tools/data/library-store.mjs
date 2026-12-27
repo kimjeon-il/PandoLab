@@ -17,9 +17,9 @@ import {readBuiltinCountry,readBuiltinCountryStoredBytes,refreshBuiltinReadIndex
 import {builtinCountryAssets,builtinCountryFileSpecs,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {decodeTerritorialSource} from './territorial-source-codec.mjs';
 import {assertOriginalAuthoringSourceStorageChanges,assertTerritorialSourceResourceBytes} from './territorial-original-authoring.mjs';
-import {defaultRoot,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,decodeArchiveEntries,withLibraryLock,organizationTree} from "./library-context.mjs";
+import {defaultRoot,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,decodeArchiveEntries,withLibraryLock} from "./library-context.mjs";
 import {reportRegistry,writeReportRegistry,checkedReportPath,assertReportSubject} from "./library-reports.mjs";
-import {compactOwnedCheckout,libraryWriteLeases,scopesOverlap,prepareOwnedLibraryData,ownedMaterializedView} from "./library-runtime.mjs";
+import {libraryWriteLeases,scopesOverlap,prepareOwnedLibraryData,ownedMaterializedView} from "./library-runtime.mjs";
 import {libraryStoragePath, preserveClassifiedStorage} from './library-storage-paths.mjs';
 import {assertModernFreeze} from './modern-boundary-freeze.mjs';
 import {identityRegistryPath,unmappedTerritories} from './topology-catalog.mjs';
@@ -1114,12 +1114,12 @@ export function runtimeStoreIndex(pinned, current) {
   } };
 }
 
-export function storeOwnedLibraryData({ root, push, prefixes, removePaths, reportData, expectedRevision, expectedBranch, expectedAppBranch, readPreviousCountry,readPreviousSource,retirement,worldRetirementFiles,materialized: explicitView,verifyRemoteBytes=false }) {
+export function storeOwnedLibraryData({ root, push, prefixes, removePaths, expectedRevision, expectedBranch, expectedAppBranch, readPreviousCountry,readPreviousSource,retirement,worldRetirementFiles,materialized: explicitView,verifyRemoteBytes=false }) {
   if (expectedAppBranch !== undefined &&
       (expectedAppBranch !== 'work/active' || expectedBranch !== 'work/active' || expectedRevision === undefined)) {
     throw Error('Invalid application/library publication pair.');
   }
-  const publicationBranch=reportData?'main':git(root,['symbolic-ref','--short','HEAD']);
+  const publicationBranch=git(root,['symbolic-ref','--short','HEAD']);
   if(!publicationBranch)throw Error('Runtime publication requires an explicit application branch.');
   const pairedAppBranch = expectedAppBranch ?? expectedBranch;
   if (pairedAppBranch !== undefined && publicationBranch !== pairedAppBranch) throw Error('Application publication branch differs from expected branch.');
@@ -1137,6 +1137,7 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
   }
   data ||= prepareOwnedLibraryData({ root, fetch: true,
     purpose: prefixes.every(path => path.startsWith('reports/')) ? 'reports' : 'gis', prefixes });
+  if(prefixes.some(path=>path==='reports'||path.startsWith('reports/')))throw Error('Report storage requires the report channel');
   const pinned=libraryConfig(root).revision;
   if(expectedRevision!==undefined)assertExpectedLibraryRevision({expectedRevision,expectedBranch,branch:dataBranch,head:pinned,remote:channelHead(dataBranch)});
   if (libraryWriteLeases(librarySharedCheckout(root)).some(lease => lease.alive && lease.owner === libraryOwnerId(root) && lease.prefixes.some(a => prefixes.some(b => scopesOverlap(a, b))))) throw Error('Finish the active library write lease before storing this scope');
@@ -1282,10 +1283,6 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
     index.files[path]=archiveFile(path,bytes,direct,put);
   };
   if (removePaths.some(path => !included(path) || !/^[\w.-]+(?:\/[\w.-]+)*$/.test(path) || path.split('/').some(part => part === '..' || part === '.'))) throw Error('Invalid explicit library deletion.');
-  const editRoot = resolve(libraryReportRoot(root), '.edits', libraryOwnerId(root));
-  for (const path of removePaths) if (path.startsWith('reports/') && existsSync(safeChild(editRoot, path.slice(8)))) {
-    throw Error(`Preserve or remove the working original before archiving its deletion: ${path}`);
-  }
   const removed = new Set(removePaths);
   const seen = new Set();
   const territoryWrites=new Map();
@@ -1309,7 +1306,7 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
     }
   };
   const managedMounts = libraryConfig(root).mounts.filter(path => path !== 'reports');
-  if (!reportData && data.materialized) for (const path of managedMounts) visit(safeChild(data.materialized, path), path);
+  if (data.materialized) for (const path of managedMounts) visit(safeChild(data.materialized, path), path);
   if(territoryWrites.size||removePaths.some(territoryInput)){
     prepareTerritoryWrite(territoryWrites,archived.files,oldBytes,removed);
     if(territoryWrites.has(builtinIndexPath)&&!included(builtinIndexPath)){
@@ -1321,9 +1318,6 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, repor
     }
     for(const [path,bytes] of territoryWrites)store(path,bytes);
   }
-  // Store only this branch's mutable scope. Shared originals from another
-  // branch must never be implicitly imported into a branch publication.
-  visit(editRoot, 'reports');
   for (const [path, entry] of Object.entries(index.files)) {
     if (path.startsWith('reports/')) continue;
     // Both unprepared paths and absent generated files stay in the archive

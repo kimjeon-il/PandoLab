@@ -118,7 +118,14 @@ export function edition(revision){
     const p=packs.get(e.object).subarray(e.offset,e.offset+e.length);
     return readPart(p,e);
   };
-  return remember(revision,{revision,parent,base,locations,index,read,prefetch,draft,reviewRecords:meta.reviewRecords,
+  function location(path){
+    if(!Object.hasOwn(locations,path))return edition(base).location(path);
+    const e=locations[path];
+    if(e.edition)return edition(e.edition).location(path);
+    if(draft)throw Error('A draft has no public transport');
+    return {...e,tag:name};
+  }
+  return remember(revision,{revision,parent,base,locations,index,read,prefetch,location,draft,packed,reviewRecords:meta.reviewRecords,
     decode:entry=>decodeLibraryArchiveBytes(read(entry.stored),entry,{readStored:read})});
 }
 

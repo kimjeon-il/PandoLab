@@ -6,7 +6,7 @@ import {isAbsolute,relative,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {defaultRoot,git,libraryConfig,libraryReportRoot,libraryReportEditRoot,librarySharedCheckout,withLibraryLock} from "./library-context.mjs";
 import {compactDuplicatePacks,evictRemoteLooseBlobs,pruneUnreferencedLooseObjects,pruneVerifiedPackedLooseObjects,gitPackRetirementGuard} from "./library-git.mjs";
-import {prepareLibraryData,prepareLibraryMetadata,mountLibraryInputs,beginLibraryWrite,endLibraryWrite,withLibraryWrite,retireLibraryRuntimeCaches,currentLibraryStoragePins} from "./library-runtime.mjs";
+import {prepareLibraryData,prepareLibraryMetadata,beginLibraryWrite,endLibraryWrite,withLibraryWrite,retireLibraryRuntimeCaches,currentLibraryStoragePins} from "./library-runtime.mjs";
 import {publishLibraryReports,checkLibraryReports} from "./library-report-publication.mjs";
 import {storeLibraryData,storeLocalTerritorialRetirement,storeLsibDisplay,publishLibraryRuntime} from "./library-store.mjs";
 
@@ -86,10 +86,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const root = process.argv.find(arg => arg.startsWith('--root='))?.slice(7) || defaultRoot;
     const { repository, revision } = prepareLibraryMetadata({ root });
     console.log(`Library metadata prepared: ${repository}@${revision}`);
-  } else if (process.argv[2]?.startsWith('--mount-inputs=')) {
-    const root = process.argv.find(arg => arg.startsWith('--root='))?.slice(7);
-    if (!root) throw Error('Explicit reproduction root is required');
-    console.log(mountLibraryInputs({ source: process.argv[2].slice(15), root }));
   } else if (process.argv[2] === '--begin-write' || process.argv[2] === '--end-write' || process.argv[2] === '--with-write') {
     const root = process.argv.find(arg => arg.startsWith('--root='))?.slice(7) || defaultRoot;
     if (process.argv[2] === '--end-write') endLibraryWrite({ root, id: process.argv.find(arg => arg.startsWith('--lease-id='))?.slice(11) });

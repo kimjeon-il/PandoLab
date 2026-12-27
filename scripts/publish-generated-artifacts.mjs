@@ -1,3 +1,4 @@
+import {edition as remoteEdition,channelHead,requireAncestor} from '../tools/data/library-editions.mjs';
 // Generated-artifact publication transaction: compile/ABI checks run in the workflow,
 // then locally commit WASM and Web outputs before one guarded push.
 import assert from 'node:assert/strict';
@@ -61,19 +62,16 @@ function archiveGeneratedLibraryOutputs(cwd,changed,{store=storeLibraryData,prep
   const record=JSON.parse(readFileSync(resolve(libraryMaterializedRoot(cwd),'.cache-owner.json'))),selected=new Set(runtime);
   for(const [path,file]of Object.entries(record.files))if(file.storage==='private'&&!selected.has(path)&&prefixes.some(prefix=>path===prefix||path.startsWith(prefix+'/')))throw Error('ARTIFACT_UNRELATED_RUNTIME_WIP: '+path);
   if(store===storeLibraryData){
-    const checkout=libraryCheckout(cwd),index=JSON.parse(readFileSync(resolve(checkout,'archive/index.json')));
     const targetBranch=git(cwd,['symbolic-ref','--short','HEAD']);
-    const remoteTarget=validWorkBranch(targetBranch)
-      ?git(checkout,['ls-remote','origin','refs/heads/'+targetBranch]).split(/\s/)[0]:null;
-    assertLibraryPublicationBase({pinnedRevision:before.revision,
-      checkoutHead:git(checkout,['rev-parse','HEAD']),targetBranch,targetRemote:remoteTarget});
-    const pinned=JSON.parse(git(checkout,['show',before.revision+':archive/index.json']));
+    const remoteTarget=channelHead(targetBranch);
+    assertLibraryPublicationBase({pinnedRevision:before.revision,checkoutHead:remoteTarget,targetBranch,targetRemote:remoteTarget});
+    const index=remoteEdition(remoteTarget).index,pinned=remoteEdition(before.revision).index;
     for(const path of new Set([...Object.keys(index.files),...Object.keys(pinned.files)]))if(!path.startsWith('reports/')&&!prefixes.some(prefix=>path===prefix||path.startsWith(prefix+'/')))assert.equal(index.files[path]?.sha256,pinned.files[path]?.sha256,'ARTIFACT_LIBRARY_BASE_RUNTIME_CHANGED: '+path);
   }
-  const revision=store({root:cwd,push:true,prefixes}),after=libraryConfig(cwd);
+  const revision=store({root:cwd,push:true,prefixes,expectedRevision:before.revision,expectedBranch:git(cwd,['branch','--show-current']),...(git(cwd,['branch','--show-current'])==='work/active'?{expectedAppBranch:'work/active'}:{})}),after=libraryConfig(cwd);
   assert.equal(after.revision,revision,'ARTIFACT_LIBRARY_PIN_NOT_STORED');
   assert.deepEqual({...after,revision:before.revision},before,'ARTIFACT_UNEXPECTED_LIBRARY_CONFIG_CHANGE');
-  prepare({root:cwd,fetch:false,purpose:'viewer'});
+  prepare({root:cwd,fetch:true,purpose:'viewer'});
   return{changedPaths:[...changed.filter(path=>!mounted(path)),'config/library-data.json'],libraryRevision:revision};
 }
 

@@ -96,14 +96,6 @@ jobs:
           ref: ${{ needs.gate.outputs.app_branch }}
           fetch-depth: 0
           persist-credentials: true
-      - uses: actions/checkout@v5
-        with:
-          repository: kimjeon-il/PandoLab-Data
-          ref: ${{ needs.gate.outputs.branch }}
-          path: .library-data/repository
-          fetch-depth: 0
-          token: ${{ secrets.PANDOLAB_LIBRARY_WRITE_TOKEN }}
-          persist-credentials: true
       - uses: actions/setup-node@v5
         with:
           node-version: "24"
@@ -116,12 +108,14 @@ jobs:
         uses: ./.github/actions/library-data
       - name: Resolve exact notification or recovery revision
         env:
+          PANDOLAB_LIBRARY_WRITE_TOKEN: ${{ secrets.PANDOLAB_LIBRARY_WRITE_TOKEN }}
           NOTIFIED_SHA: ${{ needs.gate.outputs.revision }}
         run: |-
           node --input-type=module <<'NODE'
           import {execFileSync} from 'node:child_process';
           import {appendFileSync} from 'node:fs';
-          const sha = process.env.NOTIFIED_SHA || execFileSync('git', ['rev-parse', 'HEAD'], {cwd: process.env.PANDOLAB_LIBRARY_DATA_ROOT, encoding: 'utf8'}).trim();
+          const {channelHead}=await import('./tools/data/library-editions.mjs');
+          const sha=process.env.NOTIFIED_SHA || channelHead(process.env.LIBRARY_AUTO_BRANCH);
           if (!/^(?!0{40}$)[a-f0-9]{40}$/.test(sha)) throw new Error('Invalid exact revision');
           appendFileSync(process.env.GITHUB_ENV, `LIBRARY_AUTO_DATA_SHA=${sha}\n`);
           NODE

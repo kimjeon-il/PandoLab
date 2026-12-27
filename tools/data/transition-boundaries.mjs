@@ -1,3 +1,4 @@
+import {edition,channelHead,requireAncestor} from './library-editions.mjs';
 import {readFileSync,writeFileSync,unlinkSync,lstatSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -18,10 +19,11 @@ withLibraryLock(defaultRoot,()=>{
     return;
   }
   if (action!=='cancel') {
-    const tip=git(shared,['ls-remote','--exit-code','origin','refs/heads/work/active']).split(/\s/)[0];
-    git(shared,['merge-base','--is-ancestor',libraryConfig(defaultRoot).revision,tip]);
-    git(shared,['merge-base','--is-ancestor',revision,tip]);
-    const index=JSON.parse(git(shared,['show',tip+':assets/data/territories/index.json']));
+    const tip=channelHead('work/active');
+    requireAncestor(libraryConfig(defaultRoot).revision,tip);
+    requireAncestor(revision,tip);
+    const view=edition(tip);
+    const index=JSON.parse(view.decode(view.index.files['assets/data/territories/index.json']));
     const modern=Object.fromEntries(modernShapes(index));
     if (action==='begin') {
       if(revision!==tip||!Object.keys(modern).length)throw Error('Select the exact modern work revision');

@@ -1,3 +1,4 @@
+import {edition as remoteEdition,channelHead,requireAncestor} from '../data/library-editions.mjs';
 import fs from 'node:fs';
 import {assertHistoricalCompiledChanges,worldPolygonsViewerGeometry} from "../gis/historical-display-review.mjs";
 import path from 'node:path';
@@ -1028,7 +1029,7 @@ async function main(){
  }else if(namesOnly){
    const ids=selected.split(',').filter(Boolean);
    const root=fileURLToPath(new URL("../../",import.meta.url)),config=libraryConfig(root),checkout=libraryCheckout(root);
-   const archive=JSON.parse(execFileSync('git',['-c','maintenance.auto=false','-c','gc.auto=0','show',`${config.revision}:archive/index.json`],{cwd:checkout,maxBuffer:16*1024*1024}));
+   const archive=remoteEdition(config.revision).index;
    files=buildBuiltinWorldNamePublication({entityIds:ids,sourceIndex,previousIndex:index,readSource:selectedRead,formalNames,readCountry:file=>fs.readFileSync(path.join(output,file)),
     readPreviousSource:id=>normalizeTerritorialLibraryEntity(decodeTerritorialSource(JSON.parse(decodeArchiveEntry(checkout,archive.files[`${generation.source('territorialSourceRoot')}/countries/${entityFileName(id)}`],config.revision)),file=>decodeArchiveEntry(checkout,archive.files[generation.source('territorialSourceRoot')+'/'+file],config.revision)))});
    console.log(`Name-only generation: ${ids.length} selected source; geometry and coverage reused without recomputation.`);
