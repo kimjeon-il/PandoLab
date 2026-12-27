@@ -35,7 +35,7 @@ export function excludeReportStorage(shared) {
   if(!existsSync(resolve(shared,'.git')))return;
   const common = resolve(shared, git(shared, ['rev-parse', '--git-common-dir']));
   const path = resolve(common, 'info/exclude'), text = existsSync(path) ? readFileSync(path, 'utf8') : '';
-  const patterns = ['/.working/', '/.pando-store/', '/.pando-cache/', '/.pando-worktrees/', '/private-evidence/', '/reports/.owners.json', '/reports/.provenance.json', '/reports/.centralization.pending.json', '/reports/.edits/', '/reports/.variants/', '/reports/.views/'];
+  const patterns = ['/.working/', '/.pando-store/', '/.pando-cache/', '/.pando-worktrees/', '/geography/**/.private/', '/geography/.owners.json', '/geography/.provenance.json', '/geography/.centralization.pending.json', '/geography/.edits/', '/geography/.variants/', '/geography/.views/'];
   const missing = patterns.filter(line => !text.split(/\r?\n/).includes(line));
   if (missing.length) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text + '\n' + missing.join('\n') + '\n'); }
 }
@@ -53,7 +53,11 @@ export function reportContext(root){
     if(entry)files[path]=entry;
     else delete files[path];
   }
-  return {checkout,owner,revision,overrides,base:libraryReportRoot(root),files};
+  // Older pinned catalogs can still contain retired test and app outputs.
+  for(const key of Object.keys(files))if(isRetiredReport(key))delete files[key];
+  const base=libraryReportRoot(root), local=checkedReportPath(base,'.locations.json');
+  const locations=existsSync(local)?JSON.parse(readFileSync(local,'utf8')):{};
+  return {checkout,owner,revision,overrides,base,files,locations};
 }
 
 export function checkedReportPath(base, path) {
@@ -69,10 +73,44 @@ function matchingReport(path, entry) {
     && lstatSync(path).size === entry.bytes && reportDigest(readFileSync(path)) === entry.sha256;
 }
 
+export function regionalOriginal(context, logical, entry) {
+  const {base,locations}=context;
+  if (Object.hasOwn(locations,logical)) {
+    const location=locations[logical];
+    if (!/^[a-z0-9-]+\/[a-z0-9-]+\//.test(location)||location.split('/').some(p=>!p||p.startsWith('.')||p.includes('\\')||p.includes(':')))
+      throw Error('Invalid local source location');
+    return checkedReportPath(base,location);
+  }
+  if (!context.catalog) {
+    context.catalog=new Map();
+    const directories=path=>readdirSync(path,{withFileTypes:true})
+      .filter(item=>item.isDirectory()&&!item.isSymbolicLink()&&/^[a-z0-9-]+$/.test(item.name));
+    for(const continent of directories(base)) {
+      const parent=checkedReportPath(base,continent.name);
+      for(const region of directories(parent)) {
+        const scope=continent.name+'/'+region.name;
+        const index=checkedReportPath(base,scope+'/index.json');
+        if(!existsSync(index))continue;
+        const catalog=JSON.parse(readFileSync(index,'utf8'));
+        if(catalog.schema!=='pando-region-v1')throw Error('Invalid regional catalog');
+        for(const [key,record] of Object.entries(catalog.files)) {
+          const prefix=key.startsWith('reports/places/')?'global/places/records/':scope+'/';
+          if(!record.location.startsWith(prefix)||record.location.split('/').some(p=>!p||p.startsWith('.')||p.includes('\\')||p.includes(':')))
+            throw Error('Invalid regional location');
+          context.catalog.set(key,record);
+        }
+      }
+    }
+  }
+  const record=context.catalog.get(logical);
+  return record?.sha256===entry.sha256 ? checkedReportPath(base,record.location) : null;
+}
+
 function originalReport(context, logical, entry) {
-  const base = context.base, canonical = checkedReportPath(base, logical.slice(8));
-  if (matchingReport(canonical, entry)) return canonical;
-  const variant = checkedReportPath(base, `.variants/${entry.sha256}`);
+  const base = context.base, canonical = regionalOriginal(context,logical,entry);
+  if (canonical && matchingReport(canonical, entry)) return canonical;
+  const archived = checkedReportPath(base, `.variants/${entry.sha256}`);
+  const variant = canonical && !existsSync(canonical) && !existsSync(archived) ? canonical : archived;
   if (!existsSync(variant)) {
     const bytes = decodeArchiveEntry(context.checkout, entry, context.overrides[logical]??context.revision,{fetch:true});
     mkdirSync(dirname(variant), { recursive: true }); writeFileSync(variant, bytes, { flag: 'wx' });
@@ -84,6 +122,7 @@ function originalReport(context, logical, entry) {
 
 export function hydrateReports({ root = defaultRoot, path, access } = {}) {
   assertReportSubject(root, 'reports/' + path);
+  assertRetainedReport('reports/'+path.replaceAll('\\','/'));
   if (!['read', 'write'].includes(access)) throw Error('Report access must be read or write');
   checkedReportPath(libraryReportRoot(root), path);
   if (path.split(/[\\/]/).some(part => part.startsWith('.'))) throw Error('Unsafe reserved report path');
@@ -144,6 +183,15 @@ export function assertReportProducersIdle(shared = null) {
     return /--report-directory(?:[=\s])/.test(command) && (!shared || command.replaceAll('\\', '/').toLowerCase().includes(shared.replaceAll('\\', '/').toLowerCase()));
   });
   if (writers.length) throw Error(`Report producers are running; retry after completion: ${writers.map(item => `${item.ProcessId}: ${item.CommandLine}`).join('; ')}`);
+}
+
+function isRetiredReport(path) {
+  return /^reports\/(?:development\/(?:native\/web-shell|performance\/pc-gpu-2026-11-25)|map-analysis\/reports\/plugin-migration\/native-(?:android|windows))(?:\/|$)/i.test(path)
+    || /^reports\/.*\/(?:\.last-run\.json|autosave-(?:project|view)\.json|app-export\.gpkg\.gz|viewer-captures\.zip)$/i.test(path)
+    || /^reports\/borders\/validation\/.*\/pages-predeploy-guard\//i.test(path);
+}
+export function assertRetainedReport(path) {
+  if(isRetiredReport(path))throw Error('Retired application or test output cannot be stored as a report: '+path);
 }
 
 export function assertReportSubject(root, path) {

@@ -56,7 +56,7 @@ function assertLibraryPublicationBase({pinnedRevision,checkoutHead,targetBranch,
 // Git receives only the paired revision, never the mounted payload itself.
 function archiveGeneratedLibraryOutputs(cwd,changed,{store=storeLibraryData,prepare=prepareLibraryData}={}){
   if(!existsSync(resolve(cwd,'config/library-data.json')))return{changedPaths:changed,libraryRevision:null};
-  const before=libraryConfig(cwd),mounted=path=>before.mounts.some(mount=>mount!=='reports'&&(path===mount||path.startsWith(mount+'/')));
+  const before=libraryConfig(cwd),mounted=path=>before.mounts.some(mount=>mount!=='geography'&&(path===mount||path.startsWith(mount+'/')));
   const runtime=changed.filter(mounted);if(!runtime.length)return{changedPaths:changed,libraryRevision:null};
   const prefixes=[...new Set(runtime.map(path=>path.startsWith('assets/data/territorial-entities/')?'assets/data/territorial-entities':path))];
   const record=JSON.parse(readFileSync(resolve(libraryMaterializedRoot(cwd),'.cache-owner.json'))),selected=new Set(runtime);

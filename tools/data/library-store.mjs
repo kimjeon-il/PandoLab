@@ -604,16 +604,24 @@ export function prepareTerritoryCatalog({root=defaultRoot,base}){
 
 export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map(),prior,receipts,batches=[],scope=null,indexOnly=false}){
   validateExpectedLibraryRevision(base);
-  const {readGlobeOutlines}=await import('../../scripts/lib/globe-analytic-outlines.mjs');
-  const {topologyCatalog}=await import('./topology-catalog.mjs');
+  const {readGlobeOutlines,worldFaceRoot}=await import('../../scripts/lib/globe-analytic-outlines.mjs');
+  const {topologyCatalog,refreshOutlineAssets}=await import('./topology-catalog.mjs');
   const {storeFacePresentation}=await import('../../scripts/lib/globe-analytic-inspection.mjs');
   return storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
     sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
+    readPrior:prior?()=>prior.get('assets/data/territories/faces/world/manifest.json'):undefined,
     removalReceipts,prepare:(read,readMany)=>{
       const input=path=>changed.get(path)??edition.get(path)??read(path);
       const data=readGlobeOutlines(input);
       const bytes=read(builtinIndexPath),index=JSON.parse(bytes);
-      if(indexOnly){
+      const history=scope&&!batches.length&&JSON.parse(input(worldFaceRoot+'manifest.json')).history;
+      const outlines=history?.base===base&&history.edits.length&&history.edits.every(({request})=>
+        request.outlineRepairs&&!request.retire?.length);
+      if(outlines){
+        refreshOutlineAssets(data,index,history.edits.flatMap(e=>e.request.bindings));
+        changed.set(builtinIndexPath,Buffer.from(JSON.stringify(index)+'\n'));
+      }
+      if(indexOnly||outlines){
         storeFacePresentation({data,index,files:edition,prior,receipts,changed,removalReceipts,
           d3Source:readFileSync(resolve(root,'assets/js-vendor/d3.min.js'))});
         return changed;
@@ -803,7 +811,7 @@ function checkBuiltinPublication({baseline,candidate,included,read,readBaseline}
 
 // Keep a verified candidate while another writer uses the checkout. Only
 // retry lock acquisition. A changed ref must go back through preparation.
-function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevision,sourceRevision,kind,prepare,candidate=false,reviewWork=false,reviewRecords=[],advanceWorkBranch=false,prepareRemoteWorkBranch=false,retainPin=false,removalReceipts=new Map()}){
+function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevision,sourceRevision,kind,prepare,readPrior,candidate=false,reviewWork=false,reviewRecords=[],advanceWorkBranch=false,prepareRemoteWorkBranch=false,retainPin=false,removalReceipts=new Map()}){
   const prepareEdition=()=>{
     if(!reviewWork&&(git(root,['rev-parse','HEAD'])!==sourceRevision||(!candidate&&git(root,['symbolic-ref','--short','HEAD'])!=='work/active')
       ||libraryConfig(root).revision!==appRevision))
@@ -842,7 +850,7 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
     };
     for(const [logical,bytes] of files)archived.files[logical]=archiveFile(logical,bytes,directories.has(dirname(logical)),put);
     archived.sourceRevision=sourceRevision;
-    const revision=storeEdition(parent,archived,resources,reviewRecords);
+    const revision=storeEdition(parent,archived,resources,reviewRecords,readPrior);
     if(kind==='territorial faces'){
       const store=territoryStore(shared);
       try{
@@ -879,6 +887,8 @@ export function storeLibraryData({ root = defaultRoot, push = false, prefixes = 
   if(retirement?.kind==='mixed-current-identity-retirement'){assertVerifiedScopedWorldRetirement(worldRetirementFiles);}else if(worldRetirementFiles)throw Error('Scoped world retirement token requires mixed retirement');
   validateExpectedBranch(expectedBranch);
   if (!prefixes?.length) throw Error("Storage requires explicit library prefixes.");
+  if (prefixes.some(p=>p==='geography'||p.startsWith('geography/')))
+    throw Error('Regional source folders cannot be published as runtime data');
   if (verifyRemoteBytes && (!push||expectedBranch!=='work/active'||expectedAppBranch!=='work/active'||!expectedRevision
     ||removePaths.length||prefixes.some(path=>!path.startsWith('assets/data/'))))
     throw Error('Remote byte verification requires an exact runtime work/active publication scope');
@@ -946,7 +956,7 @@ function connectPublishedViewer(root,ref,start,config,revision,assertDataHead){
 }
 
 export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,sourceRevision,branch='main',updateAppPin=true,connectViewer=false}={}){
- validateExpectedBranch(branch);
+ if(!/^work\/review-race-verify-[a-f0-9]{32}$/.test(branch))validateExpectedBranch(branch);
  validateExpectedLibraryRevision(sourceRevision);
  validateExpectedLibraryRevision(expectedRemote);
  if(connectViewer&&(branch!=='work/active'||!sourceRevision))
@@ -954,6 +964,8 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
  if((!connectViewer&&!expectedRemote)||!Array.isArray(prefixes)||!prefixes.length
    ||prefixes.some(path=>!/^assets\/data\/[A-Za-z0-9._/-]+$/.test(path)||path.split('/').some(part=>!part||part==='.'||part==='..')))
   throw Error('Runtime publication requires explicit data prefixes and an expected remote revision');
+ const verification=branch.startsWith('work/review-race-');
+ if(verification&&(connectViewer||updateAppPin))throw Error('Verification cannot update Viewer pins');
  const workPublication=branch==='work/active';
  const publish=()=>{
   const shared=librarySharedCheckout(root),config=libraryConfig(root),source=sourceRevision??config.revision;
@@ -1005,6 +1017,8 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
     }
     index.files[path]=entry;
   }
+  if(verification)index.verification=branch;
+  if(candidate.verification&&candidate.verification!==branch)throw Error('Verification editions cannot be promoted');
   index.sourceRevision=candidate.sourceRevision;
   const revision=candidateView.parent===baselineRevision&&isDeepStrictEqual(index,candidate)
     ?source:resources.size||removed.length?storeEdition(parent,index,resources):baselineRevision;
@@ -1312,7 +1326,7 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, expec
       }
     }
   };
-  const managedMounts = libraryConfig(root).mounts.filter(path => path !== 'reports');
+  const managedMounts = libraryConfig(root).mounts.filter(path => path !== 'geography');
   if (data.materialized) for (const path of managedMounts) visit(safeChild(data.materialized, path), path);
   if(territoryWrites.size||removePaths.some(territoryInput)){
     prepareTerritoryWrite(territoryWrites,archived.files,oldBytes,removed);

@@ -12,7 +12,7 @@ const scopePattern=/^(?:node_modules\/\.pnpm(?:\/|$)|assets\/(?:worker-runtime(?
 const dependencyPattern=/^node_modules\/\.pnpm(?:\/|$)/;
 const evidencePattern=/^build-native\/(?:reference-analysis(?:\/|$)|reference-release(?:\/|$)|ui-main-sync-20261021(?:\/|$)|(?:editable-library-|polygon-quality-|resource-update-)[^/]+\.(?:log|png|md|txt)$|macro-source-preview\.png$|library-merge-paths\.txt$)/;
 const compilerPatterns={
- 'archived-duplicate':/^(?:private-evidence\/(?:workspace-consolidation|worktree-storage)\/|\.working\/map-toolkit-separation\/release-candidate\/|reports\/\.edits\/[^/]+\/)/,
+ 'archived-duplicate':/^(?:geography\/global\/technical\/\.private\/worktree-storage\/)/,
  'ci-toolchain':/^(?:emsdk-6\.0\.3|llvm-mingw-20261020|micromamba\/root\/pkgs)(?:\/|$)/,
  'ci-transfer-cache':/^(?:pandolab-cargo-[a-f0-9]{32}(?:\/|$)|gh-artifact\.\d+\.zip$)/,
  'ci-build-input':/^build-native\/reference-analysis\/libtorch(?:\.zip$|\/(?:include(?:\/|$)|lib\/[^/]+\.(?:lib|a|pdb|exp)$))/i,
@@ -166,7 +166,9 @@ export function applyGeneratedCleanup({roots,manifest,consumers=[],refreshConsum
    const s=lstatSync(p),physicalBytes=e.action==='delete'&&s.nlink===1?e.bytes:0;
    if(physicalBytes!==planned.physicalBytes){planned.physicalBytes=physicalBytes;save();}
    if(e.action==='relocate'){
-    const d=destination(e,relocationRoots);mkdirSync(dirname(d),{recursive:true});
+    const d=destination(e,relocationRoots);
+    if(d.toLowerCase().split(sep).includes('.private')&&s.nlink!==1)throw Error('Private relocation requires an independent file');
+    mkdirSync(dirname(d),{recursive:true});
     const verify=path=>{const s=lstatSync(path);if(!s.isFile()||s.isSymbolicLink()||s.size!==e.bytes||fileHash(path)!==e.sha256)throw Error('Relocation verification failed: '+path);};
     if(!existsSync(d)){
      try{renameSync(p,d);}catch(error){

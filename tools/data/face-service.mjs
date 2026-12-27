@@ -13,9 +13,10 @@ import {carryUniformEdits,faceWorkspace,indexedWorkspaceData} from './face-works
 const cwd=librarySharedCheckout(),sessions=new Map();
 const sha=b=>createHash('sha256').update(b).digest('hex');
 function edition(base,publish){
- const source=openFaceIndex(cwd,base);
+ const source=openFaceIndex(cwd,base,undefined,{interactive:!publish});
  const {index,manifest}=source;
- let data,workspace,applied=[],appliedRanges=[],prior;
+ let data,workspace,applied=[],appliedRanges=[],prior,checkpoint=source.drafts?.root;
+ const identity=e=>e.journalBody??e.stamp;
  if(publish){
   // The archive already owns unchanged inspection bodies. Resolve their
   // receipts here, without expanding every historical outline on each edit.
@@ -45,16 +46,24 @@ function hits(points,box){
 }
 async function handle(q){
   if(q.action==='publishedStamps')return (manifest.history?.edits??[]).map(e=>e.stamp);
-  if(q.action==='geometry')return source.original(q.ref,q.hash);
+  if(q.action==='geometry')return source.original(q.ref);
   if(q.action==='stats')return source.stats();
   if(q.action==='prepare'&&!publish)throw Error('Separate snapshot required');
   const edits=q.edits??[];
-  if(applied.some((stamp,i)=>edits[i]?.stamp!==stamp)){
+  if(applied.some((stamp,i)=>!edits[i]||identity(edits[i])!==stamp)){
     workspace=null;applied=[];appliedRanges=[];
     data=null;
   }
   const w=workspace??=faceWorkspace(data??=indexedWorkspaceData(source.open()));
+  if(!applied.length&&!publish)checkpoint=source.drafts.root;
   for(const record of edits.slice(applied.length)){
+    if(!publish&&record.journalBody){
+      checkpoint=source.drafts.apply(w,record,checkpoint);
+      applied.push(identity(record));
+      continue;
+    }
+    checkpoint=null;
+    if('run' in record.request)throw Error('Reselect the archived boundary by edge number');
     const result=w.edit(record.request,true,record.allocation);
     if(publish&&result.lineage)record.lineage=result.lineage;
     // Ownership transfers change both chains, including their ancestors.
@@ -64,16 +73,73 @@ async function handle(q){
   }
   const {date,id,box}=q;
   switch(q.action){
-    case 'comparisonVertices':{
-      // Keep distinct rational preimages even when they display at one XY.
-      // Only the selected outline and its dated neighbours need inspection.
-      return q.ids.map(owner=>{
-        const points=new Set();
-        for(const path of w.segments(date,owner).values())for(const p of path)
-          if(!box||p.xy[0]>=box[0]&&p.xy[0]<=box[2]&&p.xy[1]>=box[1]&&p.xy[1]<=box[3])points.add(p);
-        return [owner,Array.from(points,p=>[p.xy,p.raw])];
-      });
+    case 'deltaFaces':{
+      // A whole face can change hands without redrawing any of its sides.
+      const found=new Set(),result=[];
+      for(const [arc,rows] of w.nearby(box)){
+        const span=rows.find(r=>r.from<=date&&date<=r.to);
+        if(!span||!span.refs.some(ref=>hits(w.path(ref),box)))continue;
+        const {left,right}=w.arcs.get(arc);
+        for(const face of [left,right]){
+          if(!face||found.has(face))continue;
+          found.add(face);
+          const owners=w.owners.get(face),owner=owners?.find(r=>r.from<=date&&date<=r.to);
+          if(owner?.ids.length!==1)continue;
+          const sides=w.sides.get(face);
+          if(!sides.every(n=>w.arcPath(n,date).every(({xy:[x,y]})=>
+            box[0]<=x&&x<=box[2]&&box[1]<=y&&y<=box[3])))continue;
+          const versions=sides.map(n=>w.history.get(n).find(r=>r.from<=date&&date<=r.to));
+          const from=versions.map(v=>v.from).sort().at(-1),to=versions.map(v=>v.to).sort()[0];
+          result.push({face,owner:owner.ids[0],from,to,owners,geometry:w.faceGeometry(date,[face])});
+        }
+      }
+      return result;
     }
+    case 'boundaryContext':{
+      // Find both dated owners of every directed edge, even when an outline
+      // crosses several runs. Never infer a neighbour from proximity.
+      const key=(a,b)=>JSON.stringify([a,b]);
+      const edges=new Map();
+      for(let i=1;i<q.line.length;i++){
+        const a=q.line[i-1],b=q.line[i];
+        edges.set(key(a,b),new Set());
+        edges.set(key(b,a),new Set());
+      }
+      for(const [arc,rows] of w.nearby(box)){
+        const span=rows.find(row=>row.from<=date&&date<=row.to);
+        if(!span||!span.refs.some(ref=>hits(w.path(ref),box)))continue;
+        const {left,right}=w.arcs.get(arc);
+        const path=w.arcPath(arc,date);
+        for(let i=1;i<path.length;i++){
+          const a=path[i-1].xy,b=path[i].xy;
+          edges.get(key(a,b))?.add(left);
+          edges.get(key(b,a))?.add(right);
+        }
+      }
+      const owners=new Map();
+      let opposite;
+      for(const sides of edges.values()){
+        const ids=new Set();
+        for(const face of sides){
+          if(!face)continue;
+          const row=w.owners.get(face)?.find(r=>r.from<=date&&date<=r.to);
+          if(!row?.ids.length)continue;
+          if(row.ids.length!==1)return null;
+          ids.add(row.ids[0]);
+        }
+        if(ids.size!==1)return null;
+        const [owner]=ids;
+        if(opposite===owner)return null;
+        opposite=opposite?undefined:owner;
+        owners.set(owner,(owners.get(owner)??0)+1);
+      }
+      if(!owners.has(id)||owners.size!==2||[...owners.values()].some(n=>n!==q.line.length-1))return null;
+      return [...owners.keys()].map(owner=>[owner,...w.effective(date,owner)]);
+    }
+    case 'comparisonPaths':
+      // Keep the walk and its rational vertices together. Several distinct
+      // cuts of a shared side can round to the same display coordinate.
+      return Array.from(w.segments(date,id).values(),line=>line.map(p=>p.raw));
     case 'drafts':return q.ids.map(id=>[id,w.geometry(date,id,q),w.effective(date,id)]);
     case 'draft':return w.geometry(date,id);
     case 'draftTerritories':{
@@ -82,14 +148,11 @@ async function handle(q){
         return w.geometry(start,id,q);
       });
     }
-    case 'near':return [...w.segments(date,id)].filter(([,points])=>hits(points,box))
-      .map(([run,points])=>[run,points.map(p=>p.xy)]);
-    case 'runPath':
-    case 'runSource':{
-      const points=w.segments(date,id,q.run).get(q.run);
-      if(!points)throw Error('Inactive boundary');
-      if(q.action==='runPath')return points.map(p=>p.xy);
-      return {sourceSha256:sha(JSON.stringify(points.map(p=>p.raw))),count:points.length};
+    case 'near':return w.boundaries(date,id).filter(({points})=>hits(points,box))
+      .map(({boundary,points})=>[boundary,points.map(p=>p.xy)]);
+    case 'boundaryPath':{
+      const {points}=w.locate(q);
+      return points.map(p=>p.xy);
     }
     case 'faces':{
       const active=w.active(date,id),faces=[];
@@ -110,8 +173,11 @@ async function handle(q){
       }
       return {faces,members:w.members(date)};
     }
-    case 'reserve':return source.reserve(q.counts);
+    case 'bindOutlineRepairs':return w.bindOutlineRepairs(q.plans);
+    case 'boundaryRanges':return w.edit(q.request).ranges;
+    case 'reserve':return source.reserve(q.counts,q.operationId);
     case 'preview':{
+      if('run' in q.request)throw Error('A permanent boundary is required');
       const result=w.edit(q.request);
       if(!result.run){
         const request=q.request;
@@ -122,9 +188,11 @@ async function handle(q){
         }
         return result;
       }
-      const section=w.path(result.run).slice(q.request.start,q.request.end+1).map(p=>p.raw);
+      const {start,end}=w.locate(q.request);
+      const section=w.path(result.run).slice(start,end+1).map(p=>p.raw);
       result.source=sha(JSON.stringify(section));
       result.reversedSource=sha(JSON.stringify(section.reverse()));
+      const run=result.run;delete result.run;
       if(result.sourceSubdivisionProof?.exactDirectedLineConserved===true)return {...result,neighbours:[]};
       const neighbours=[];
       for(const [arc,rows] of w.nearby(box)){
@@ -132,7 +200,7 @@ async function handle(q){
         for(const row of rows){
           if(!result.ranges.some(r=>r.start<=row.to&&row.from<=r.end&&[left,right].some(f=>
             w.owners.get(f)?.some(h=>h.from<=r.end&&r.start<=h.to&&h.from<=row.to&&row.from<=h.to))))continue;
-          for(const ref of row.refs)if(Math.abs(ref)!==result.run&&hits(w.path(ref),box))
+          for(const ref of row.refs)if(Math.abs(ref)!==run&&hits(w.path(ref),box))
             neighbours.push(w.path(ref).map(p=>p.xy));
         }
       }
@@ -141,8 +209,8 @@ async function handle(q){
     case 'prepare':{
       if(!edits.length&&manifest.renderIndex)return {revision:base};
       const {prepareFaceCatalog}=await import('./library-store.mjs');
-      const history={base,previous:sha(prior.get(worldFaceRoot+'manifest.json')),
-        edits:edits.map(({request,stamp,approval,reason,ranges,allocation,lineage})=>({request,stamp,approval,reason,ranges,allocation,lineage}))};
+      const history={format:'territory-delta-v1',base,previous:sha(prior.get(worldFaceRoot+'manifest.json')),
+        edits:edits.map(({request,stamp,operationId,approval,reason,ranges,allocation,lineage})=>({request,stamp,operationId,approval,reason,ranges,allocation,lineage}))};
       history.lineage=[...(manifest.history?.lineage??[]),...edits.flatMap(e=>e.lineage??[])];
       history.numbers={...manifest.history?.numbers};
       for(const {allocation}of edits)if(allocation)for(const [kind,{start,count}]of Object.entries(allocation))
@@ -204,7 +272,7 @@ async function handle(q){
         (request.definitions?.length===1&&request.definitions[0].fillGap&&
           request.territories?.length===1&&request.territories[0].reuseFrom?.id===request.territories[0].id&&
           request.definitions[0].id===request.territories[0].id&&!request.seams?.length)||
-        (request.face!=null||request.run||request.relink||request.outlineRepairs||request.restore?.exterior||request.territories?.every(t=>
+        (request.face!=null||request.boundary||request.relink||request.outlineRepairs||request.restore?.exterior||request.territories?.every(t=>
           t.faceChanges||t.retainComponents||(t.selection&&!t.selection.patches?.length)))&&
         !request.seams?.length&&!request.definitions?.length));
       const joining=edits.every(({request})=>request.territories?.length&&
@@ -232,7 +300,7 @@ async function handle(q){
  let sequence=[];
  const run=async q=>{
   const count=q.offset??0;
-  if(count>sequence.length||count&&sequence[count-1].stamp!==q.previous)throw Error('Missing edit prefix');
+  if(count>sequence.length||count&&identity(sequence[count-1])!==q.previous)throw Error('Missing edit prefix');
   if(q.edits)sequence=sequence.slice(0,count).concat(q.edits);
   const full=q.edits?{...q,edits:sequence}:q;
   try{return await handle(full);}

@@ -90,7 +90,7 @@ export function libraryMaterializedRoot(root = defaultRoot,{scopeId}={}) {
 export function readLibraryDataFile(path,{root=defaultRoot,fetch=false}={}){
   const config=libraryConfig(root);
   if(typeof path!=='string'||!/^[\w.-]+(?:\/[\w.-]+)*$/.test(path)||path.split('/').some(part=>part==='.'||part==='..')
-    ||!config.mounts.some(mount=>mount!=='reports'&&(path===mount||path.startsWith(mount+'/'))))throw Error('Invalid explicit library input path');
+    ||!config.mounts.some(mount=>mount!=='geography'&&(path===mount||path.startsWith(mount+'/'))))throw Error('Invalid explicit library input path');
   const view=libraryMaterializedRoot(root),file=safeChild(view,path);
   if(existsSync(file)){
     const stamp=lstatSync(file);if(!stamp.isFile()||stamp.isSymbolicLink())throw Error('Invalid library input: '+path);
@@ -119,7 +119,7 @@ export function libraryRuntimeLeasePaths(root){
 }
 
 export function libraryReportRoot(root = defaultRoot) {
-  return resolve(librarySharedCheckout(root), 'reports');
+  return resolve(librarySharedCheckout(root), 'geography');
 }
 
 export function libraryReportEditRoot(root = defaultRoot) {

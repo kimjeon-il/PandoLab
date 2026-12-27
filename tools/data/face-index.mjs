@@ -1,14 +1,13 @@
-import {edition as remoteEdition} from './library-editions.mjs';
+import {edition as remoteEdition,numberLedger,reviewChannel} from './library-editions.mjs';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {territoryStore} from './territory-store.mjs';
+import {editCache} from './face-edit-cache.mjs';
+import {territoryStore,restoreTerritory} from './territory-store.mjs';
 import {decodeArchiveEntries} from './library-context.mjs';
 import {analyticBandGrid} from '../../scripts/lib/globe-analytic-build.mjs';
 import {analyticWorldRoot as root,createAnalyticInputReader} from '../../scripts/lib/globe-analytic-source.mjs';
 import {prepareTopology} from '../../scripts/lib/globe-analytic-topology.mjs';
 import {readStoredOutline} from '../../scripts/lib/globe-analytic-inspection.mjs';
-import {indexedOutlineData,createOutlineLookup} from '../../scripts/lib/globe-analytic-outlines.mjs';
-import {outlineCoordinates} from '../../src/geometry/face-outline.js';
 import {developmentMapRecords} from '../../scripts/lib/map-build-reuse.mjs';
 import {createMapRecordRecipe} from '../../scripts/lib/map-build-recipes.mjs';
 
@@ -17,13 +16,18 @@ const cache=developmentMapRecords(process.cwd(),message=>console.error(message))
 const reuse=cache.scope(createMapRecordRecipe(path=>Buffer.from(readFileSync(path,'utf8').replaceAll('\r\n','\n')),
  {dependencyCache:cache.scope('verified-module-closure-v1')}));
 process.once('exit',()=>cache.close());
-export function openFaceIndex(cwd,revision,progress=()=>{}){
+export function openFaceIndex(cwd,revision,progress=()=>{},{interactive=false}={}){
  if(!/^[0-9a-f]{40}$/.test(revision))throw Error('Invalid edition');
  const show=path=>remoteEdition(revision).read(path);
  const manifestPath=root+'manifest.json';
- const store=territoryStore(cwd);
+ const trial=process.env.PANDO_REVIEW_TEST_BRANCH;
+ const remote=trial===undefined?null:reviewChannel(trial);
+ if(remote&&revision!==remote.base&&remoteEdition(revision).index.verification!==trial)
+  throw Error('Edition is outside the selected verification channel');
+ const store=territoryStore(remote?cwd+'/.pando-store/'+trial.slice('work/review-race-'.length):cwd,
+  {ledger:remote?.ledger??numberLedger()});
  try{
- let meta=store.catalog(revision);
+ let dataRevision=revision,meta=store.catalog(revision);
  if(!meta){
   const files=JSON.parse(show('archive/index.json')).files;
   // Historical snapshots keep their own filenames. Resolve the immutable archive by role.
@@ -40,15 +44,20 @@ export function openFaceIndex(cwd,revision,progress=()=>{}){
   const hashes=Object.fromEntries(geometryAssets.map(a=>[a.id,a.contentSha256]));
   meta={index,bindings,hashes,catalog:sha(catalog)};
   if(!store.lookup(revision)){
+   const existing=interactive&&prefix===root&&store.matchingRevision(index);
+   if(existing)dataRevision=existing;
+   else if(prefix===root)restoreTerritory(store,revision,remoteEdition);
+   else{
    const pending=store.missing(index);
    const incoming=pending.size?decodeArchiveEntries(cwd,pending,revision):new Map();
-   store.install(revision,index,p=>incoming.get(p));
+   store.install(revision,index,p=>incoming.get(p),{expected:null});
+   }
   }
-  store.catalog(revision,meta);
+  if(dataRevision===revision)store.catalog(revision,meta);
  }
  const {index,bindings,hashes}=meta,stats={files:0,bytes:0,constructed:0};
  function batch(paths){
-  const files=new Map(paths.map(p=>[p,store.read(revision,p)]));
+  const files=new Map(paths.map(p=>[p,store.read(dataRevision,p)]));
   for(const b of files.values()){stats.files++;stats.bytes+=b.length;}
   return files;
  }
@@ -69,37 +78,22 @@ export function openFaceIndex(cwd,revision,progress=()=>{}){
   }
   return topology;
  }
- const geometries=new Map();
+ const geometries=new Map(),inspection=editionReader();
  const presentations=manifest.renderIndex&&new Map(manifest.chunks.presentation.map(s=>[s.content,s]));
- function reconstruct(row,ref){
-  const owner=row.objectRef.id;
-  const data=indexedOutlineData(open(),new Set([owner]));
-  const lookup=createOutlineLookup(data,[row]);
-  const outline=lookup.boundary(owner,row.geometryRef);
-  if(!outline)throw Error('Missing registered boundary '+ref);
-  stats.constructed++;
-  return {type:'MultiPolygon',coordinates:outlineCoordinates(outline.polygons,lookup.arcs)};
- }
- function original(ref,hash){
-  const row=bindings[ref];
-  if(!row||hashes[ref]!==hash)throw Error('Unknown registered outline '+ref);
+ function original(ref){
+  const hash=hashes[ref];
+  if(!bindings[ref]||!hash)throw Error('Unknown registered outline '+ref);
   if(geometries.has(hash))return geometries.get(hash);
-  let geometry;
-  if(presentations){
-   const spec=presentations.get(hash);
-   if(!spec)throw Error('Missing stored outline '+ref);
-   // Reuse the edition's verified bytes and decoded vertex pages across
-   // adjacent outlines. A new reader per shape repeats all shared reads.
-   const {read,item}=open();
-   read.prepare([spec,...spec.pages.map(i=>manifest.chunks.vertex[i])]);
-   geometry=readStoredOutline(read,manifest,spec,i=>item('vertex',i));
-  }else geometry=reconstruct(row,ref);
-  const raw=JSON.stringify(geometry);
-  if(!presentations&&sha(raw)!==hash)throw Error('Territorial projection mismatch '+ref);
+  const spec=presentations?.get(hash);
+  if(!spec)throw Error('Missing stored outline '+ref);
+  // An outline binds its own signed vertex pages. Loading it must not
+  // open the editing workspace or prepare unrelated topology.
+  const raw=JSON.stringify(readStoredOutline(inspection,manifest,spec));
   if(geometries.size>=12)geometries.delete(geometries.keys().next().value);
   geometries.set(hash,raw);
   return raw;
  }
- return {open,batch,reserve:store.reserve,manifest,index,original,editionReader,close(){store.close();if(topology&&!topology.stored)reuse.release(topology.sourceDigest);},stats:()=>({...stats,...cache.stats()})};
+ const drafts=interactive?editCache(store.db,spec.sha256):null;
+ return {open,batch,reserve:store.reserve,manifest,index,original,editionReader,drafts,close(){store.close();if(topology&&!topology.stored)reuse.release(topology.sourceDigest);},stats:()=>({...stats,...cache.stats(),drafts:drafts?.stats})};
  }catch(error){store.close();throw error;}
 }

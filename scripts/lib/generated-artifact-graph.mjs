@@ -36,7 +36,7 @@ export function safePath(root,p) {
       const configured=existsSync(resolve(root,'config/library-data.json'))?libraryConfig(root):null;
       assert.ok(configured,'ARTIFACT_SYMLINK_PATH: '+p);
       const mount=normalize(relative(root,cursor));
-      const expected=mount==='reports'?libraryReportRoot(root):resolve(libraryMaterializedRoot(root),mount);
+      const expected=mount==='geography'?libraryReportRoot(root):resolve(libraryMaterializedRoot(root),mount);
       assert.ok(configured?.mounts.includes(mount)&&realpathSync(cursor)===realpathSync(expected),'ARTIFACT_SYMLINK_PATH: '+p);
     }
     cursor=dirname(cursor);
@@ -413,7 +413,7 @@ export function artifactEvidence(root,{resultSha,expectedSourceSha,evidenceFile,
   const wasmOnly=Array.isArray(families)&&families.length===0;
   const checkout=config&&!wasmOnly?libraryCheckout(root):null;
   const archive=config&&!wasmOnly?remoteEdition(config.revision).index:null;
-  const mounted=p=>config?.mounts.some(mount=>mount!=='reports'&&(p===mount||p.startsWith(mount+'/')));
+  const mounted=p=>config?.mounts.some(mount=>mount!=='geography'&&(p===mount||p.startsWith(mount+'/')));
   const committed=p=>{
     if(!mounted(p))return appCommitted(p);
     assert.ok(archive.files[p],'ARTIFACT_RESULT_LIBRARY_PATH_MISSING: '+p);

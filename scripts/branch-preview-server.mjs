@@ -105,7 +105,7 @@ function readOnlyResponse(req,res,root,options,runtime) {
 
 export function createBranchPreviewServer(root=sourceRoot, options={}) {
   const resolved=realpathSync(resolve(root));
-  const runtime=!options.pinnedAssetsOnly&&existsSync(resolve(resolved,'config/library-data.json'))?{path:libraryMaterializedRoot(resolved),mounts:libraryConfig(resolved).mounts.filter(path=>path!=='reports')}:null;
+  const runtime=!options.pinnedAssetsOnly&&existsSync(resolve(resolved,'config/library-data.json'))?{path:libraryMaterializedRoot(resolved),mounts:libraryConfig(resolved).mounts.filter(path=>path!=='geography')}:null;
   return createServer((req,res)=>readOnlyResponse(req,res,resolved,options,runtime));
 }
 

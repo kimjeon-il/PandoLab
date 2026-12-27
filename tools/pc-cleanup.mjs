@@ -146,7 +146,9 @@ function linkedDescendant(root){
 }
 export function discoverProfile({home,library,offline=false,processes=[]}){
  const requests=[],preserved=[],rootKinds=new Map();
- const evidence=join(library,'private-evidence/worktree-storage',task);
+ const evidence=join(library,'geography/global/technical/.private/worktree-storage',task);
+ const bkg=join(library,'geography/europe/central-europe/.private/germany');
+ const lsib=join(library,'geography/global/reference-maps/.private/lsib');
  function add(root,path,kind,action,reason,destination){
   const source=containedPath(root,path);if(!existsSync(source))return;
   const normalize=value=>String(value||'').replaceAll('\\','/').toLowerCase();
@@ -185,9 +187,9 @@ export function discoverProfile({home,library,offline=false,processes=[]}){
   }else if(/^pando-checks-/.test(entry.name)){
    add(temp,entry.name+'/web-site','pc-temp','delete','ended run-application-checks Pages staging generated from published inputs');
    for(const child of children(join(temp,entry.name)).filter(c=>c.name!=='web-site'))add(join(temp,entry.name),child.name,'pc-evidence','relocate','completed check evidence kept with provenance',join(evidence,'Temp',entry.name,child.name));
-  }else if(/^pandolab-ne-europe-20261021-(?:bkg-vg250-2021|lsib10_2)\.zip$/.test(entry.name))add(temp,entry.name,'pc-evidence','relocate','original GIS download preserved; never treat source as temporary cache',join(evidence,'Temp',entry.name));
+  }else if(/^pandolab-ne-europe-20261021-(?:bkg-vg250-2021|lsib10_2)\.zip$/.test(entry.name))add(temp,entry.name,'pc-evidence','relocate','original GIS download preserved; never treat source as temporary cache',join(entry.name.includes('bkg-vg250')?bkg:lsib,entry.name));
  }
- return{requests,compilerScopes:[...rootKinds.values()],roots:[...new Set([...rootKinds.values()].map(s=>s.root))],relocationRoots:[evidence],preserved};
+ return{requests,compilerScopes:[...rootKinds.values()],roots:[...new Set([...rootKinds.values()].map(s=>s.root))],relocationRoots:[evidence,bkg,lsib],preserved};
 }
 async function withPcLock(directory,operation){
  mkdirSync(directory,{recursive:true});const lock=join(directory,'maintenance.lock');

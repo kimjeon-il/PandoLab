@@ -1,7 +1,7 @@
 __pycache__/
 *.py[cod]
-reports/hydro-calibration/.cache/
-reports/places/.cache/
+geography/global/hydrography/.cache/
+geography/global/places/records/.cache/
 node_modules/
 /build-native/
 playwright-report/
@@ -16,7 +16,7 @@ tools/historical-library/generated/german-empire-1914-base.diagnostics.json
 # External library data and fixed local materialization (never tracked in app Git).
 /.library-data/
 /assets/data
-/reports
+/geography
 /tools/historical-library/sources
 /tools/historical-library/working
 /tools/historical-library/review-output

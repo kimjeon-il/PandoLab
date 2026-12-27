@@ -1,4 +1,4 @@
-import {decodeFaceTopology} from './globe-face-topology.mjs';
+import {decodeFaceTopology,bindDisplayReviews} from './globe-face-topology.mjs';
 import {createFaceOutlines} from './globe-face-outlines.mjs';
 import {facePeriods,startDay,resolveDisplayPeriod} from './globe-face-periods.mjs';
 import {createHash} from 'node:crypto';
@@ -104,6 +104,8 @@ export function readGlobeOutlines(read,root=worldFaceRoot,{mapOwner=null}={}){
       }
       for(const [face,history]of owners)for(const row of history)if(!row.ids.length&&!reviewed.has(face+':'+row.from))throw Error('Unreviewed neutral face '+face);
     }
+    if(manifest.displayMeshRepairs)manifest.displayMeshRepairs=bindDisplayReviews(manifest.displayMeshRepairs,
+      {owners,arcs,sides,alternates,arcBytes,arcPath});
     if(mapOwner)for(const history of owners.values())for(const row of history)row.ids=row.ids.map(mapOwner);
     const arcRevision=sha(JSON.stringify(manifest.chunks));
     const displayMetadata=Object.fromEntries(Object.entries(manifest).filter(([key])=>key.startsWith('display')&&key!=='displayCoalescences'));
