@@ -546,11 +546,18 @@ export function faceWorkspace(data){
         throw Error('Mismatched shared boundary');
       // Only a redundant subdivision may disappear. Check the old point
       // against the exact segment, without a distance or area tolerance.
-      for(const i of omit){
-        if(omit.includes(i-1)||omit.includes(i+1))throw Error('Adjacent omitted vertices');
-        const k=a[i-1].xy[0]===a[i+1].xy[0]?1:0;
-        const {point}=exactSourceCut(a[i-1],a[i+1],{axis:k?'latitude':'longitude',value:a[i].raw[k]});
-        if(hash(point.xy)!==hash(a[i].xy))throw Error('Off-line boundary vertex');
+      const skipped=new Set(omit);
+      for(let l=0,r=1;r<a.length;r++){
+        if(skipped.has(r))continue;
+        const k=a[l].xy[0]===a[r].xy[0]?1:0;
+        const direction=Math.sign(a[r].xy[k]-a[l].xy[k]);
+        for(let i=l+1;i<r;i++){
+          if(!(direction*(a[i].xy[k]-a[i-1].xy[k])>0&&direction*(a[r].xy[k]-a[i].xy[k])>0))
+            throw Error('Unordered boundary subdivision');
+          const {point}=exactSourceCut(a[l],a[r],{axis:k?'latitude':'longitude',value:a[i].raw[k]});
+          if(hash(point.xy)!==hash(a[i].xy))throw Error('Off-line boundary vertex');
+        }
+        l=r;
       }
       return {before:hash(a.map(p=>p.raw)),after:hash(b.map(p=>p.raw))};
     });

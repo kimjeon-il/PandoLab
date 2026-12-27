@@ -11,6 +11,25 @@ import {createFaceOutlines} from '../../../scripts/lib/globe-face-outlines.mjs';
 import {encodeFaceTopology} from '../../../tools/data/face-topology.mjs';
 import {readGlobeFaces,worldFaceRoot} from '../../../scripts/lib/globe-territorial-faces.mjs';
 
+test('relink accepts consecutive cuts only in order on the retained segment',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const date='1945-09-02',point=(x,y=0)=>({raw:[x,y],xy:[x,y]});
+  function check(p,q){
+    const l=point(0),r=point(1);
+    const w=faceWorkspace({
+      arcs:new Map([[1,{left:1,right:0,data:'a'}],[2,{left:2,right:0,data:'b'}]]),
+      sides:new Map([[1,[1]],[2,[2]]]),alternates:new Map(),
+      owners:new Map([[1,[{from:date,to:date,ids:['a']}]],[2,[{from:date,to:date,ids:['b']}]]]),
+      topology:{references:new Map([['a',[1]],['b',[2]]]),runs:[[l,p,q,r],[r,l]]}
+    });
+    w.edit({relink:{id:'a',peer:'b',date,arcs:[1],chains:[{before:[1],after:[-2],omit:[1,2]}]}},true);
+    assert.deepEqual(w.arcPath(1,date),[l,r]);
+  }
+  check(point(.25),point(.75));
+  assert.throws(()=>check(point(.75),point(.25)),/Unordered/);
+  assert.throws(()=>check(point(.25),point(.75,1e-15)),/Off-line/);
+});
+
 test('exterior relink shares exact peer junctions without moving display bends',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const date='1918-11-30',lo={xy:[0,0],raw:[0,0]},hi={xy:[1,0],raw:[1,0]};
