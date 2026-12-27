@@ -1,3 +1,6 @@
+import {territoryStore} from './territory-store.mjs';
+import {librarySharedCheckout} from './library-context.mjs';
+import {openFaceIndex} from './face-index.mjs';
 import {readFileSync} from 'node:fs';
 import {facePublicationPaths,publishLibraryRuntime} from './library-store.mjs';
 
@@ -8,6 +11,14 @@ if(trial!==undefined&&!/^work\/review-race-[a-z0-9-]+$/.test(trial))throw Error(
 try{
   const result=publishLibraryRuntime({prefixes:facePublicationPaths(base,source),expectedRemote:base,sourceRevision:source,
     branch:trial??'work/active',connectViewer:!trial,updateAppPin:!trial});
+  if(!trial){
+    const shared=librarySharedCheckout(),store=territoryStore(shared);
+    try{
+      const prior=store.active();
+      if(!store.lookup(result.revision))openFaceIndex(shared,result.revision).close();
+      if(prior===base||prior===result.revision)store.published(result.revision,prior);
+    }finally{store.close();}
+  }
   process.stdout.write(JSON.stringify({revision:result.revision,count:result.paths.length}));
 }catch(error){
   if(error.remoteRevision)process.stdout.write(JSON.stringify({retryBase:error.remoteRevision}));

@@ -268,7 +268,14 @@ export function createMapBuildReuse({ lazyLocal = false, protectedKeys, previous
       mkdirSync(join(output,key.slice(0,2)),{recursive:true});
       try {
         writeFileSync(temp,Buffer.concat([Buffer.from(entry.sha256,'hex'),bytes]),{flag:'wx'});
-        renameSync(temp,file);
+        try{renameSync(temp,file);}
+        catch(error){
+          // Windows may deny replacement while a peer reads its completed entry.
+          if(!['EPERM','EACCES','EEXIST','EBUSY'].includes(error.code))throw error;
+          if(!existsSync(file)||!readFileSync(file).equals(readFileSync(temp)))throw error;
+          localUsed.add(key);
+          return;
+        }
       } finally {if(existsSync(temp))unlinkSync(temp);}
       localUsed.add(key);
       outputBytes+=bytes.length;

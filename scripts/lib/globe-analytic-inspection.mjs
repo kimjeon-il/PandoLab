@@ -1,3 +1,4 @@
+import {encodeInspection,decodeInspection} from '../../src/geometry/territory-pool.js';
 import {analyticHierarchyDateBound} from '../../src/rendering/globe-analytic-hierarchy-source.js';
 import {createHash} from 'node:crypto';
 import {gzipSync,gunzipSync} from 'node:zlib';
@@ -145,9 +146,13 @@ function storedInspection(topology,bindings,allAssets,emit,read,vertices){
   if(!spec)throw Error('Missing stored presentation '+ref.id);
   root.bindings[polygonKey(row)]=content;
   if(root.outlines[content])continue;
-  const bytes=presentationBytes(read,spec),url=base+'inspection-shape-'+spec.sha256+'.json.gz';
+  const original=gunzipSync(presentationBytes(read,spec),{maxOutputLength:spec.size});
+  const raw=encodeInspection(JSON.parse(original));
+  if(!original.equals(Buffer.from(JSON.stringify(decodeInspection(raw)))))throw Error('Inspection round trip '+content);
+  const bytes=gzipSync(raw,{level:9}),sha256=sha(bytes),url=base+'inspection-shape-'+sha256+'.bin.gz';
   emit(url,bytes);
-  root.outlines[content]={url,encoding:'gzip',sha256:spec.sha256,compressedBytes:bytes.length,decodedBytes:spec.size,pages:spec.pages};
+  root.outlines[content]={url,encoding:'gzip',sha256,sourceSha256:spec.sha256,rawSha256:sha(original),
+   format:'rings',compressedBytes:bytes.length,decodedBytes:raw.length,pages:spec.pages};
   root.bounds[content]=spec.bounds;
   outlineBoxes.set(content,spec.boxes);anchors.set(content,{area:spec.area,label:spec.label});
  }

@@ -1,3 +1,4 @@
+import {decodePool} from '../../../src/geometry/territory-pool.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {gunzipSync as unpack,gzipSync as pack} from 'node:zlib';
@@ -206,7 +207,10 @@ test('saved presentation resolves label, bounds and inspection through the same 
   return {value:parse(unpack(assets.get(new URL(spec.url).pathname.slice(1))))};
  }},'https://example.invalid/');
  assert.deepEqual(await inspector.coordinates(content),shape.coordinates);
- assert.equal(JSON.parse(unpack(assets.get(result.bounds.outlines[content].url))).repairs.length,0);
+ const {decodeInspection}=await import('../../../src/geometry/territory-pool.js');
+ const raw=unpack(assets.get(result.bounds.outlines[content].url));
+ assert.equal(decodeInspection(raw).repairs.length,0);
+ assert.throws(()=>decodeInspection(raw.subarray(0,-1)),/Invalid territory pool/);
 });
 
 test('a review index seeds Viewer bands and keeps the previous edition usable after an ownership change',async()=>{
@@ -434,7 +438,7 @@ test('publication fails closed on legacy packets or changed source receipt',asyn
  const loads=new Set(),archive=JSON.parse(assets.get(spec.manifest.url)),water=JSON.parse(assets.get(physical.manifest.url));
  const {loader,ownerResolver}=await openSignedFaceWorld({storage,archive,physical:water,spec:a,disposed:()=>false,json:async s=>{
   assert.ok(!loads.has(s.sha256));loads.add(s.sha256);
-  const raw=unpack(assets.get(s.url));assert.equal(hash(raw),s.decodedSha256);return JSON.parse(raw);
+  const raw=unpack(assets.get(s.url));assert.equal(hash(raw),s.decodedSha256);return s.pool?decodePool(raw,s):JSON.parse(raw);
  }});
  const prepare=day=>loader.prepare(day,loader.displayPlan(day).addresses,{physicalNames:{}});
  const world=await prepare('1900-01-01');

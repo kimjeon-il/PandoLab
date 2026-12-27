@@ -1,3 +1,4 @@
+import {encodePool,decodePool} from '../../src/geometry/territory-pool.js';
 import {createHash} from 'node:crypto';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {buildInspection,countryAreaCalculator} from './globe-analytic-inspection.mjs';
@@ -31,13 +32,16 @@ function transportFaceIndex(index,read,emit,bounds){
   .filter(([key])=>/^[oa]:/.test(key)).map(([,content])=>records.get(content))]);
  // Keep fixed partition boundaries so a local change cannot shift every
  // following transfer. This only concatenates independently verified members.
- function send(spec,group){
+ function send(spec,group,pool){
   const b=read(analyticWorldRoot+spec.file);
   if(!b||hash(b)!==spec.sha256)throw Error('Invalid territory block '+spec.file);
-  const bytes=spec.content?b:gzipSync(b,{level:6});
+  const raw=pool?Buffer.from(encodePool(JSON.parse(b),pool)):b;
+  if(pool&&JSON.stringify(decodePool(raw,{pool,rowCount:spec.count}))!==JSON.stringify(JSON.parse(b)))
+   throw Error('Lossy coordinate transport');
+  const bytes=spec.content?b:gzipSync(raw,{level:6});
   const sha256=spec.content?spec.sha256:hash(bytes);
   if(group)group.push(bytes);else emit(analyticChunkBase+sha256+'.gz',bytes);
-  return {sha256,contentSha256:spec.content??spec.sha256,decodedBytes:spec.size??b.length,
+  return {sha256,...(pool?{pool,sourceSha256:spec.sha256}:{}),contentSha256:spec.content??hash(raw),decodedBytes:spec.size??raw.length,
    compressedBytes:bytes.length,rowCount:spec.count};
  }
  for(const kind of ['vertex','run']){
@@ -45,7 +49,7 @@ function transportFaceIndex(index,read,emit,bounds){
   for(let i=0;i<chunks[kind].length;i+=16){
    const specs=chunks[kind].slice(i,i+16),group=specs.length>1?[]:null;
    for(const spec of specs){
-    pools[kind].push({...send(spec,group),start});
+    pools[kind].push({...send(spec,group,kind),start});
     start+=spec.count;
    }
    if(!group)continue;
@@ -131,8 +135,17 @@ export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticB
   reuse?.put('analytic-band-manifest',identity,manifest);
  }
  if(!validatedArchiveClosure(manifest,sourceDigest))throw Error('Analytic native closure not certified');
- const nativeManifest={url:'assets/data/analytic-source/native-manifest-'+sourceDigest+'.json',sha256:sourceDigest,encoding:'identity',compressedBytes:nativeBytes.length,decodedBytes:nativeBytes.length};
- emit(nativeManifest.url,nativeBytes);
+ // Keep authoring history and repair coordinates private to the pinned
+ // edition. The deployment verifier needs only these source receipts.
+ const {vertex,run,render,presentation}=native.chunks;
+ const evidence=Buffer.from(JSON.stringify({sourceDigest,schemaVersion:native.schemaVersion,parent:native.parent,
+  renderIndex:Boolean(native.renderIndex),chunks:{vertex,run,
+   render:render?.map(({content,sha256,size,count})=>({content,sha256,size,count})),
+   presentation:presentation?.map(({content,sha256,bounds,pages,starts})=>({content,sha256,bounds,pages,starts}))}}));
+ const packet=gzipSync(evidence,{level:9});
+ const nativeManifest={url:'assets/data/analytic-source/receipts-'+sourceDigest+'.json.gz',sourceDigest,
+  sha256:hash(packet),encoding:'gzip',compressedBytes:packet.length,decodedBytes:evidence.length};
+ emit(nativeManifest.url,packet);
  const spec=analyticManifestSpec(manifest);
  emit(spec.url,Buffer.from(JSON.stringify(manifest)));
  return {sourceDigest,nativeManifest,manifestSha256:spec.sha256,manifest:spec,chunkBase:analyticChunkBase,rootDepth:-4,cachedChunks};

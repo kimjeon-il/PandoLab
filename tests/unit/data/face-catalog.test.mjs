@@ -11,6 +11,41 @@ import {createFaceOutlines} from '../../../scripts/lib/globe-face-outlines.mjs';
 import {encodeFaceTopology} from '../../../tools/data/face-topology.mjs';
 import {readGlobeFaces,worldFaceRoot} from '../../../scripts/lib/globe-territorial-faces.mjs';
 
+test('concurrent editors reserve disjoint persistent numbers and record split ancestry',async t=>{
+  const {territoryStore}=await import('../../../tools/data/territory-store.mjs');
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const {mkdtempSync,rmSync}=await import('node:fs');
+  const {join}=await import('node:path');
+  const {tmpdir}=await import('node:os');
+  const root=mkdtempSync(join(tmpdir(),'pando-ids-'));
+  t.after(()=>rmSync(root,{recursive:true}));
+  const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});
+  const edit=coordinates=>({territories:[{id:'a',start:'1950-01-01',end:'1970-01-01',geometry:{type:'MultiPolygon',coordinates}}]});
+  const a=[0,0],b=[1,0],c=[1,1],d=[0,1];
+  w.edit(edit([[[a,b,c,d,a]]]),true);
+  const q=edit([[[a,b,c,a]],[[a,c,d,a]]]),{counts}=w.edit(q);
+  const {Worker}=await import('node:worker_threads');
+  const {fileURLToPath}=await import('node:url');
+  const url=fileURLToPath(new URL('../../../tools/data/territory-store.mjs',import.meta.url));
+  const jobs=Array.from({length:6},()=>new Promise((resolve,reject)=>{
+    const worker=new Worker(`const {parentPort,workerData}=require('node:worker_threads');
+      const s=require(workerData.url).territoryStore(workerData.root);
+      const result=s.reserve(workerData.counts);s.close();parentPort.postMessage(result);`,
+      {eval:true,workerData:{url,root,counts}});
+    worker.on('error',reject);worker.once('message',resolve);
+  }));
+  const reservations=await Promise.all(jobs);
+  for(const k of ['face','edge'])assert.equal(new Set(reservations.flatMap(r=>[r[k].start,r[k].start+1])).size,12);
+  const allocation=reservations[0],{lineage}=w.edit(q,true,allocation);
+  for(const kind of ['face','edge']){
+    const ids=lineage.filter(r=>r.kind===kind&&r.parent===1).map(r=>r.child);
+    assert.deepEqual(ids,[allocation[kind].start,allocation[kind].start+1]);
+  }
+  assert.throws(()=>w.edit(q,true,allocation),/Occupied|Resolve|Unexpected/);
+  const db=territoryStore(root);
+  try{assert.equal(db.reserve(counts).edge.start,14);}finally{db.close();}
+});
+
 test('relink accepts consecutive cuts only in order on the retained segment',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const date='1945-09-02',point=(x,y=0)=>({raw:[x,y],xy:[x,y]});

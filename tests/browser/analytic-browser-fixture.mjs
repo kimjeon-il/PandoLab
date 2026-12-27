@@ -36,7 +36,7 @@ function fixtureIndex(){
  return{index,rows:{[old]:[row(leftId,left,a)],[next]:[row(leftId,left,b),row(rightId,right,c)]}};
 }
 async function prepare(root){
- const nativeManifest=addJson('fixture/native.json',native);if(nativeManifest.sha256!==sourceDigest)throw Error('native fixture digest');
+ const nativeManifest={...addJson('fixture/native.json',native),sourceDigest};if(nativeManifest.sha256!==sourceDigest)throw Error('native fixture digest');
  const bands=[];for(let lat=-90;lat<90;lat+=4)bands.push([lat,lat+4]);
  const territorial=streamAnalyticBandArchive(source,bands,(key,bytes)=>assets.set('/fixture/territorial-chunks/'+key+'.gz',bytes));
  const manifest=addJson('fixture/territorial-manifest.json',territorial.manifest);

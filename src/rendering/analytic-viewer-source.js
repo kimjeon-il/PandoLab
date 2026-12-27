@@ -1,3 +1,4 @@
+import {decodePool} from '../geometry/territory-pool.js';
 import {readAnalyticRenderCatalog} from './analytic-render-catalog.js';
 import {openSignedFaceWorld} from './signed-face-world.js';
 import {decodeDetailIndex,planMixedDetailTiles,mergeMixedDetailPalette,packMixedDetailTiles} from './analytic-detail-atlas.js';
@@ -40,7 +41,7 @@ export async function prepareSignedFaceFrame({c,poseKey,signal,physicalSession,l
  return {gpuAtlas:{atlas:world,histories,vector:true},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:physicalSession.key}};
 }
 export function createAnalyticViewerSource({meta,state,startupAssets=null,projectDomain,documentModel,runtimeAssetUrl,dataAssetUrl=runtimeAssetUrl,physicalResources,physicalServices,hydroModel,objectRefVisible,readGeneration=()=>projectDomain.getGeneration(),makeRpc,loadJson}){
- const spec=meta.globeAnalytic;if(spec?.schemaVersion!==1||!hex(spec.sourceDigest)||!hex(spec.manifestSha256)||spec.manifest?.sha256!==spec.manifestSha256||spec.nativeManifest?.sha256!==spec.sourceDigest||!spec.physical||spec.physical.manifestSha256!==spec.physical.manifest?.sha256)fail('missing hash-pinned source manifests');
+ const spec=meta.globeAnalytic;if(spec?.schemaVersion!==1||!hex(spec.sourceDigest)||!hex(spec.manifestSha256)||spec.manifest?.sha256!==spec.manifestSha256||spec.nativeManifest?.sourceDigest!==spec.sourceDigest||!spec.physical||spec.physical.manifestSha256!==spec.physical.manifest?.sha256)fail('missing hash-pinned source manifests');
  const receipt=mapProjectCatalogSpec(meta,'territorial');if(receipt.sha256!==spec.territorialCatalogSha256)fail('territorial catalog pin mismatch');
  if(mapProjectCatalogSpec(meta,'physicalLand').sha256!==spec.physicalCatalogSha256||mapProjectCatalogSpec(meta,'lakes').sha256!==spec.hydroCatalogSha256)fail('physical source catalog pin mismatch');
  const cs=spec.certifiedRaster??null;if(cs&&(!hex(cs.manifestSha256)||cs.manifest?.sha256!==cs.manifestSha256||cs.manifest.url!=='assets/data/analytic-certified-raster/manifest-'+cs.manifestSha256+'.json'||cs.manifest.encoding!=='identity'||!Number.isSafeInteger(cs.manifest.decodedBytes)||cs.manifest.decodedBytes<1||cs.manifest.decodedBytes>64*1024*1024||cs.manifest.compressedBytes!==cs.manifest.decodedBytes||cs.sourceDigest!==spec.sourceDigest||cs.catalogSha256!==spec.territorialCatalogSha256||cs.sourceArchiveSha256!==spec.manifestSha256||cs.chunkBase!=='assets/data/analytic-certified-raster/chunks/'||!cs.rendererContract||cs.rendererContract.rootDepth!==cs.rootDepth||cs.rendererContract.N!==cs.N))fail('stale certified raster metadata');
@@ -50,8 +51,9 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  const json=loadJson??(async(s,signal)=>{if(!hex(s?.sha256)||![s.compressedBytes,s.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0))fail('invalid immutable asset receipt');
   const warmed=await startupAssets?.take(s);
   signal?.throwIfAborted();
-  if(warmed)return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(warmed));
-  return (await store.loadAsset(s,'background',s.sha256,'지도 원본 자료',buffer=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buffer)),signal)).value;});
+  const decode=b=>s.pool?decodePool(b,s):JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b));
+  if(warmed)return decode(warmed);
+  return (await store.loadAsset(s,'background',s.sha256,'지도 원본 자료',decode,signal)).value;});
  const rpc=makeRpc??(()=>createWorkerRpcClient({createWorker:()=>new Worker(runtimeAssetUrl('workers/globe-analytic-viewport-worker.js'),{type:'module'}),getProjectRevision:readGeneration,defaultTimeoutMs:120000}));
  const refs=[],labelsBySlot=[],hydroSlots=new Map(),slotById=new Map(),rawToRuntime=new Map(),runtimeToRaw=new Map();
  // The verified source catalogs are fixed for this adapter's lifetime. Core

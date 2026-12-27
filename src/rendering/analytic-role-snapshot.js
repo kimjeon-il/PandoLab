@@ -10,7 +10,7 @@ export async function hasRoleSnapshot(storage=globalThis.navigator?.storage){
 }
 const hash=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),b=>b.toString(16).padStart(2,'0')).join('');
 const encode=value=>new TextEncoder().encode(JSON.stringify(value));
-const layout=2;
+const layout=3;
 const receipt=s=>[s.sha256,s.contentSha256,s.start,s.rowCount];
 export function roleDependencies(archive,frame){
  const {vertex,run,owner}=archive.pools;

@@ -1,4 +1,5 @@
 import {storeReports} from './library-report-publication.mjs';
+import {territoryStore} from './territory-store.mjs';
 import {edition as remoteEdition,requireAncestor,channelHead,storeEdition,publishEdition} from './library-editions.mjs';
 import {planSourceGeometryArchive,archiveStoredResources,packLibraryGzip} from './library-archive.mjs';
 import {assertVerifiedScopedWorldRetirement,buildScopedWorldRetirement} from '../build/build-scoped-world-retirement.mjs';
@@ -842,6 +843,12 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
     for(const [logical,bytes] of files)archived.files[logical]=archiveFile(logical,bytes,directories.has(dirname(logical)),put);
     archived.sourceRevision=sourceRevision;
     const revision=storeEdition(parent,archived,resources,reviewRecords);
+    if(kind==='territorial faces'){
+      const store=territoryStore(shared);
+      try{
+        store.install(revision,archived.files,path=>files.get(path)??read(path),{expected:baselineRevision});
+      }finally{store.close();}
+    }
     if(reviewWork)publishEdition('work/active',baselineRevision,revision);
     return {revision,retained:revision,files:[...files.keys()].sort(),removed:[...removalReceipts.keys()].sort()};
   };

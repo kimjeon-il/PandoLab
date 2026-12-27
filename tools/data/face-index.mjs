@@ -1,7 +1,7 @@
-import {edition as remoteEdition,channelHead,requireAncestor} from './library-editions.mjs';
-import {execFileSync} from 'node:child_process';
+import {edition as remoteEdition} from './library-editions.mjs';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
+import {territoryStore} from './territory-store.mjs';
 import {decodeArchiveEntries} from './library-context.mjs';
 import {analyticBandGrid} from '../../scripts/lib/globe-analytic-build.mjs';
 import {analyticWorldRoot as root,createAnalyticInputReader} from '../../scripts/lib/globe-analytic-source.mjs';
@@ -41,20 +41,24 @@ export function openFaceIndex(cwd,revision,progress=()=>{}){
   reuse.put(kind,receipt,meta);
  }
  const {index,bindings,hashes}=meta,stats={files:0,bytes:0,constructed:0};
+ const store=territoryStore(cwd);
+ try{
+  if(!store.lookup(revision)){
+   const pending=store.missing(index);
+   const incoming=pending.size?decodeArchiveEntries(cwd,pending,revision):new Map();
+   store.install(revision,index,p=>incoming.get(p));
+  }
+ }catch(error){store.close();throw error;}
  function batch(paths){
-  const files=decodeArchiveEntries(cwd,new Map(paths.map(p=>[p,index[p]])),revision,{fetch:true});
+  const files=new Map(paths.map(p=>[p,store.read(revision,p)]));
   for(const b of files.values()){stats.files++;stats.bytes+=b.length;}
   return files;
  }
  const spec=index[manifestPath];
- let bytes=reuse.get('analytic-input',spec.sha256,b=>sha(b)===spec.sha256);
- if(!bytes){
-  bytes=batch([manifestPath]).get(manifestPath);
-  if(sha(bytes)!==spec.sha256)throw Error('Invalid world face manifest');
-  reuse.put('analytic-input',spec.sha256,bytes);
- }
+ const bytes=batch([manifestPath]).get(manifestPath);
+ if(sha(bytes)!==spec.sha256){store.close();throw Error('Invalid world face manifest');}
  const manifest=JSON.parse(bytes);
- const editionReader=()=>createAnalyticInputReader(p=>p===manifestPath?bytes:batch([p]).get(p),batch,reuse,progress);
+ const editionReader=()=>createAnalyticInputReader(p=>p===manifestPath?bytes:batch([p]).get(p),batch,null,progress);
  let topology;
  function open(rebuild=false){
   if(!topology||rebuild){
@@ -98,5 +102,5 @@ export function openFaceIndex(cwd,revision,progress=()=>{}){
   geometries.set(hash,raw);
   return raw;
  }
- return {open,manifest,index,original,editionReader,close(){if(topology&&!topology.stored)reuse.release(topology.sourceDigest);},stats:()=>({...stats,...cache.stats()})};
+ return {open,batch,reserve:store.reserve,manifest,index,original,editionReader,close(){store.close();if(topology&&!topology.stored)reuse.release(topology.sourceDigest);},stats:()=>({...stats,...cache.stats()})};
 }
