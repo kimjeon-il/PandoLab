@@ -604,8 +604,8 @@ export function prepareTerritoryCatalog({root=defaultRoot,base}){
 
 export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map(),prior,receipts,batches=[],scope=null,indexOnly=false}){
   validateExpectedLibraryRevision(base);
-  const {readGlobeOutlines}=await import('../../scripts/lib/globe-analytic-outlines.mjs');
-  const {topologyCatalog}=await import('./topology-catalog.mjs');
+  const {readGlobeOutlines,worldFaceRoot}=await import('../../scripts/lib/globe-analytic-outlines.mjs');
+  const {topologyCatalog,refreshOutlineAssets}=await import('./topology-catalog.mjs');
   const {storeFacePresentation}=await import('../../scripts/lib/globe-analytic-inspection.mjs');
   return storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
     sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
@@ -614,7 +614,14 @@ export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(
       const input=path=>changed.get(path)??edition.get(path)??read(path);
       const data=readGlobeOutlines(input);
       const bytes=read(builtinIndexPath),index=JSON.parse(bytes);
-      if(indexOnly){
+      const history=scope&&!batches.length&&JSON.parse(input(worldFaceRoot+'manifest.json')).history;
+      const outlines=history?.base===base&&history.edits.length&&history.edits.every(({request})=>
+        request.outlineRepairs&&!request.retire?.length);
+      if(outlines){
+        refreshOutlineAssets(data,index,history.edits.flatMap(e=>e.request.bindings));
+        changed.set(builtinIndexPath,Buffer.from(JSON.stringify(index)+'\n'));
+      }
+      if(indexOnly||outlines){
         storeFacePresentation({data,index,files:edition,prior,receipts,changed,removalReceipts,
           d3Source:readFileSync(resolve(root,'assets/js-vendor/d3.min.js'))});
         return changed;

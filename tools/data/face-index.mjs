@@ -78,7 +78,7 @@ export function openFaceIndex(cwd,revision,progress=()=>{},{interactive=false}={
   }
   return topology;
  }
- const geometries=new Map();
+ const geometries=new Map(),inspection=editionReader();
  const presentations=manifest.renderIndex&&new Map(manifest.chunks.presentation.map(s=>[s.content,s]));
  function original(ref){
   const hash=hashes[ref];
@@ -86,9 +86,9 @@ export function openFaceIndex(cwd,revision,progress=()=>{},{interactive=false}={
   if(geometries.has(hash))return geometries.get(hash);
   const spec=presentations?.get(hash);
   if(!spec)throw Error('Missing stored outline '+ref);
-  const {read,item}=open();
-  read.prepare([spec,...spec.pages.map(i=>manifest.chunks.vertex[i])]);
-  const raw=JSON.stringify(readStoredOutline(read,manifest,spec,i=>item('vertex',i)));
+  // An outline binds its own signed vertex pages. Loading it must not
+  // open the editing workspace or prepare unrelated topology.
+  const raw=JSON.stringify(readStoredOutline(inspection,manifest,spec));
   if(geometries.size>=12)geometries.delete(geometries.keys().next().value);
   geometries.set(hash,raw);
   return raw;

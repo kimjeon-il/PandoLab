@@ -429,6 +429,26 @@ test('preparation preserves unfinished working bytes when the pin advances',t=>{
  assert.equal(prepared.cacheRetirement.status,'partial');assert.ok(prepared.cacheRetirement.skipped.some(item=>item.directory===oldView&&item.reason==='historical-original-not-locally-recoverable'));
 });
 
+test('cache retirement requires an intact independent private archive scope',async t=>{
+ const {retireLibraryRuntimeCaches}=await import('../../tools/data/library-runtime.mjs');
+ const f=runtimeFixture(t),path='assets/data/selected/input.bin';
+ const live=prepareLibraryData({root:f.root,fetch:false,purpose:'gis',prefixes:[path]});
+ const {owner,schema}=JSON.parse(read(live.materialized,'.cache-owner.json'));
+ const revision='a'.repeat(40),base=join(f.data,'.pando-cache/materialized',owner,revision,'scopes');
+ const source='b'.repeat(64),copy='c'.repeat(64);
+ const files={[path]:{storage:'private',bytes:5,sha256:contentHash(Buffer.from('draft'))}};
+ for(const scopeId of [source,copy]){
+  const preparation={scopeId,...(scopeId===copy?{archiveScopeId:source}:{})};
+  put(join(base,scopeId),'.cache-owner.json',JSON.stringify({owner,schema,revision,preparation,files}));
+  put(join(base,scopeId),path,scopeId===copy?'draft':'newer');
+ }
+ retireLibraryRuntimeCaches({root:f.root});
+ assert.equal(read(join(base,copy),path),'draft');
+ put(join(base,source),path,'draft');
+ retireLibraryRuntimeCaches({root:f.root});
+ assert.equal(existsSync(join(base,copy)),false);
+ assert.equal(read(join(base,source),path),'draft');
+});
 test('cache retirement crosses revisions only after pins and writer leases release published originals',t=>{
  const f=runtimeFixture(t),path='assets/data/selected/input.bin',oldHash=f.files[path].sha256;
  const old=prepareLibraryData({root:f.root,fetch:false,purpose:'gis',prefixes:[path]});

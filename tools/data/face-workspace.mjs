@@ -92,7 +92,10 @@ export function carryUniformEdits(data,encoded,receipt){
               signed.some(({request:r})=>r.bindings?.some(t=>covers(t)&&t.source===b.before)&&
               r.outlineRepairs?.[b.before]&&hash(r.outlineRepairs[b.before])===hash(explicit))){
               // Do not populate the final outline cache before rebinding repairs.
-              const targets=signed.flatMap(({request:r})=>r.territories??[]).filter(t=>t.faceChanges&&covers(t));
+              // A transfer and a selected mainland replacement can be reviewed
+              // together. Compare the complete result, never selection.replacement.
+              const targets=signed.flatMap(({request:r})=>r.territories??[])
+                .filter(t=>(t.faceChanges||t.selection)&&covers(t));
               if(targets.length){
                 const exact=explicit?createFaceOutlines(after,new Map(after.shared.links)).outline({faces:q.faces,day}):b;
                 if(targets.some(t=>hash(t.geometry)===hash(exact.geometry)))continue;
@@ -640,7 +643,10 @@ export function faceWorkspace(data){
         if(key(point)!==JSON.stringify(line.at(-1)))throw Error('Exterior endpoint mismatch');
         members.delete(anchor);
       }
-      plans.push({members,parts,forward,id,start,end,change,original});
+      const head=steps[0],tail=steps.at(-1);
+      const anchors=[head.part.pts[head.j],tail.part.pts[tail.j+1]];
+      if(!forward)anchors.reverse();
+      plans.push({members,parts,forward,id,start,end,change,anchors,original});
       ranges.push({start,end,owners:[id]});
     }
     const dates=new Set(intervals.flatMap(({start,end})=>[start,day(end,1)]));
@@ -649,12 +655,14 @@ export function faceWorkspace(data){
       if(exterior&&rows.length===1)continue;
       if(rows.length&&(exterior||rows.length!==2||rows[0].forward===rows[1].forward||rows[0].id===rows[1].id))
         throw Error('Restoration requires both sides');
+      if(rows.length&&hash(rows[0].anchors.map(p=>p.raw))!==hash(rows[1].anchors.map(p=>p.raw)))
+        throw Error('Restoration requires identical source junctions');
     }
     const ids=allocate(exterior?[]:plans,allocation,p=>p.parts.length+1);
     if(apply){
       let {face,arc}=ids;
-      const shared=exterior?null:runs.push(original.map(raw=>({xy:raw,raw})));
-      for(const {members,parts,forward,id,start,end,change} of plans){
+      const sharedRuns=new Map();
+      for(const {members,parts,forward,id,start,end,change,anchors} of plans){
         for(const old of members){
           const rows=split(owners.get(old),start,end,r=>({...r,ids:[]})).filter(r=>r.ids.length);
           if(rows.length)owners.set(old,rows);
@@ -667,6 +675,12 @@ export function faceWorkspace(data){
           }
           continue;
         }
+        // Preserve the exact rational junctions used by untouched adjoining arcs.
+        const pair=hash(anchors.map(p=>p.raw));
+        if(!sharedRuns.has(pair))sharedRuns.set(pair,runs.push([
+          anchors[0],...original.slice(1,-1).map(raw=>({xy:raw,raw})),anchors[1]
+        ]));
+        const shared=sharedRuns.get(pair);
         owners.set(face,[{from:start,to:end,ids:[id]}]);
         data.sides.set(face,[]);
         for(const ref of [...parts,forward?shared:-shared]){
@@ -1246,7 +1260,45 @@ export function faceWorkspace(data){
         face++;
       }
     }
-    return {ranges,...ids.metadata};
+    const repairs={};
+    if(apply)for(const {id,start,end,selection} of rows){
+      if(!selection?.precisionFaces)continue;
+      // A replacement must retain adjudicated precision faces. Only remove
+      // their exact detached shells from the display, never from ownership.
+      const retained=new Set(selection.precisionFaces);
+      if(!retained.size||retained.size!==selection.precisionFaces.length)
+        throw Error('Invalid precision selection');
+      const current=active(start,id);
+      const verified=new Set();
+      for(const batch of decisions?.batches??[])for(const d of batch.decisions){
+        if(retained.has(d.face)&&d.reason==='shared-precision'&&d.from<=start&&d.to>=end&&
+           d.ids.length===1&&d.ids[0]===id)verified.add(d.face);
+      }
+      if(verified.size!==retained.size||[...retained].some(f=>current.get(f)?.length!==1||
+        !owners.get(f).some(r=>r.from<=start&&end<=r.to&&r.ids.length===1&&r.ids[0]===id)||
+        data.sides.get(f).some(n=>version(n,start).to<end)))
+        throw Error('Unverified retained precision face');
+      const raw=createFaceOutlines({...data,outlineRepairs:null,arcPath,
+        arcBytes:(n,d)=>version(n,d).refs.join(',')}).outline;
+      const shells=raw({faces:[...retained].sort((a,b)=>a-b),day:start}).geometry.coordinates;
+      const keys=new Set(shells.map(hash));
+      if(!keys.size||keys.size!==shells.length||shells.some(poly=>{
+        const [[x,y],...ring]=poly[0];
+        return poly.length!==1||ring.some(([a,b])=>ring.some(([u,v])=>
+          Math.abs((a-x)*(v-y)-(b-y)*(u-x))>2e-12));
+      }))throw Error('Retained face has visible area');
+      for(const sharedRuns of [false,true]){
+        const full=geometry(start,id,{sharedRuns,unpatched:true});
+        const remove=full.coordinates.flatMap((p,i)=>keys.has(hash(p))?[i]:[]);
+        const patch={remove,append:[]},key=hash(full),prior=data.outlineRepairs?.[key];
+        if(remove.length!==keys.size||new Set(remove.map(i=>hash(full.coordinates[i]))).size!==keys.size||
+           remove.length===full.coordinates.length||prior&&hash(prior)!==hash(patch))
+          throw Error('Precision shell changed or still attached');
+        repairs[key]=patch;
+      }
+    }
+    if(Object.keys(repairs).length)data.outlineRepairs={...data.outlineRepairs,...repairs};
+    return {ranges,...ids.metadata,...(Object.keys(repairs).length?{repairs}:{})};
   }
   function repairOutlines({outlineRepairs,bindings,retire=[]},apply){
     const ranges=[],keys=new Set();
@@ -1339,10 +1391,10 @@ export function faceWorkspace(data){
   const layers=[owners,data.arcs,data.sides,history];
   function applyDelta({request,allocation}){
     const start=runs.length;
-    edit(request,true,allocation);
+    const result=edit(request,true,allocation);
     // Capture writes only. Source runs and untouched index pages remain shared.
     return {start,paths:Array.from({length:runs.length-start},(_,i)=>path(start+i+1)),
-      layers:layers.map(layer=>layer.take()),repairs:request.outlineRepairs,
+      layers:layers.map(layer=>layer.take()),repairs:request.outlineRepairs??result.repairs,
       decisions:request.face?decisions?.batches:undefined};
   }
   function restoreDelta(delta){

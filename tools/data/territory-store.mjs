@@ -7,6 +7,34 @@ import {analyticWorldRoot as root} from '../../scripts/lib/globe-analytic-source
 
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const check=(ok,message)=>{if(!ok)throw Error('Territory store: '+message);};
+function appendChange(db,edition,ordinal,body){
+ const hash=digest(body);
+ db.prepare('INSERT INTO change_bodies(sha,body) VALUES(?,?) ON CONFLICT(sha) DO NOTHING').run(hash,body);
+ const row=db.prepare('SELECT id FROM change_bodies WHERE sha=? AND body=?').get(hash,body);
+ check(row,'change payload mismatch');
+ db.prepare('INSERT INTO change_entries VALUES(?,?,?)').run(edition,ordinal,row.id);
+}
+
+function prepareChanges(db){
+ const kind=()=>db.prepare("SELECT type FROM sqlite_master WHERE name='change_log'").get()?.type;
+ if(kind()==='view')return;
+ db.exec('BEGIN IMMEDIATE');
+ try{
+  const prior=kind();
+  if(prior!=='view'){
+   if(prior)db.exec('ALTER TABLE change_log RENAME TO old_change_log');
+   db.exec(`CREATE TABLE change_bodies(id INTEGER PRIMARY KEY, sha TEXT NOT NULL UNIQUE, body TEXT NOT NULL);
+    CREATE TABLE change_entries(edition INTEGER REFERENCES edition,ordinal INTEGER,body_id INTEGER NOT NULL REFERENCES change_bodies,PRIMARY KEY(edition,ordinal)) WITHOUT ROWID;
+    CREATE VIEW change_log AS SELECT edition,ordinal,body FROM change_entries JOIN change_bodies ON body_id=id;`);
+   if(prior){
+    for(const row of db.prepare('SELECT * FROM old_change_log').iterate())appendChange(db,row.edition,row.ordinal,row.body);
+    check(!db.prepare('SELECT * FROM old_change_log EXCEPT SELECT * FROM change_log LIMIT 1').get(),'change log conversion failed');
+    db.exec('DROP TABLE old_change_log');
+   }
+  }
+  db.exec('COMMIT');
+ }catch(error){db.exec('ROLLBACK');throw error;}
+}
 export function territoryPath(checkout){return join(checkout,'.pando-store','world-face-edits.sqlite');}
 export function territoryStore(checkout,{ledger}={}){
  mkdirSync(join(checkout,'.pando-store'),{recursive:true});
@@ -35,13 +63,13 @@ export function territoryStore(checkout,{ledger}={}){
  CREATE TABLE IF NOT EXISTS dependency(block INTEGER REFERENCES block,kind TEXT,number INTEGER,slot INTEGER,PRIMARY KEY(kind,number,block,slot)) WITHOUT ROWID;
  CREATE VIRTUAL TABLE IF NOT EXISTS extent USING rtree(id,minX,maxX,minY,maxY);
  CREATE TABLE IF NOT EXISTS bounds(id INTEGER PRIMARY KEY,block INTEGER REFERENCES block,number INTEGER,first TEXT,last TEXT, UNIQUE(block,number,first));
- CREATE TABLE IF NOT EXISTS change_log(edition INTEGER REFERENCES edition,ordinal INTEGER,body TEXT NOT NULL,PRIMARY KEY(edition,ordinal)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS edition_catalog(root TEXT,rev TEXT,body TEXT NOT NULL,checksum TEXT NOT NULL,PRIMARY KEY(root,rev)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS number_grant(generation INTEGER PRIMARY KEY,scope TEXT NOT NULL,request TEXT UNIQUE NOT NULL,face INTEGER NOT NULL,edge INTEGER NOT NULL,size INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS allocation(request TEXT PRIMARY KEY,body TEXT NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS counter(kind TEXT PRIMARY KEY,n INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS publication(edition INTEGER PRIMARY KEY REFERENCES edition, published TEXT NOT NULL);
  `);
+ prepareChanges(db);
  }catch(error){db.close();throw error;}
  const sql=new Map();
  function stmt(s){if(!sql.has(s))sql.set(s,db.prepare(s));return sql.get(s);}
@@ -345,7 +373,7 @@ export function territoryStore(checkout,{ledger}={}){
      check(['face','edge'].includes(kind)&&Number.isSafeInteger(n)&&n>0,'invalid issued numbers');
      stmt('INSERT INTO counter VALUES(?,?) ON CONFLICT(kind) DO UPDATE SET n=max(n,excluded.n)').run(kind,n);
     }
-    for(const [i,edit]of (manifest?.history?.edits??[]).entries())stmt('INSERT INTO change_log VALUES(?,?,?)').run(ed,i,JSON.stringify(edit));
+    for(const [i,edit]of (manifest?.history?.edits??[]).entries())appendChange(db,ed,i,JSON.stringify(edit));
     for(const {kind,parent,child,day}of [...links,...(manifest?.history?.lineage??manifest?.history?.edits?.flatMap(e=>e.lineage??[])??[])])stmt('INSERT OR IGNORE INTO lineage VALUES(?,?,?,?)').run(register(kind,parent),register(kind,child),ed,day);
    }
    if(changes.length){

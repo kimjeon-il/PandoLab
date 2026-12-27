@@ -36,6 +36,34 @@ function pristineCache(directory, files, allowMissing=false, verifyBytes=true) {
 
 let lastRetirementSignature;
 
+// A scoped preparation can leave a second private copy in its archive scope.
+// Only retire the derived view. The independent archive view stays writable.
+function privateScopeProof(directory,record) {
+  const {scopeId,archiveScopeId}=record.preparation??{};
+  if(!/^[a-f0-9]{64}$/.test(archiveScopeId)||!/^[a-f0-9]{64}$/.test(scopeId)||archiveScopeId===scopeId||
+      resolve(dirname(directory),scopeId)!==directory)return;
+  const sibling=containedPath(dirname(directory),archiveScopeId);
+  const metadata=containedPath(sibling,'.cache-owner.json');
+  if(!existsSync(metadata))return;
+  const verify=()=>{
+    const source=JSON.parse(readFileSync(containedPath(dirname(directory),metadata),'utf8'));
+    if(source.retirement||source.schema!==record.schema||source.owner!==record.owner||
+        source.revision!==record.revision||source.preparation?.scopeId!==archiveScopeId||
+        source.preparation.archiveScopeId||JSON.stringify(source.files)!==JSON.stringify(record.files))return false;
+    for(const [logical,entry] of Object.entries(source.files)){
+      const file=containedPath(sibling,logical);
+      if(entry.storage!=='private'||!existsSync(file))return false;
+      const before=lstatSync(file,{bigint:true});
+      if(!before.isFile()||before.nlink!==1n||before.size!==BigInt(entry.bytes)||
+          contentHash(readFileSync(file))!==entry.sha256)return false;
+      const after=lstatSync(file,{bigint:true});
+      if(before.ino!==after.ino||before.ctimeNs!==after.ctimeNs)return false;
+    }
+    return true;
+  };
+  if(verify())return {sibling,verify};
+}
+
 function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRecovery=false}={}) {
   // Old caches without this ownership record are handled by the separately
   // reviewed cleanup. Never infer ownership from an ignored directory alone.
@@ -134,6 +162,7 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
     // Publication can leave an old private flag behind. Only exact originals
     // recoverable from local Git make those files eligible; unfinished work stays.
     const archivedFiles={};
+    let twin;
     const privateFiles=Object.entries(record.files).filter(([,entry])=>entry.storage!=='shared');
     if(privateFiles.length){
       for(const revision of new Set([record.revision,currentRevision,archiveRevision])){
@@ -143,7 +172,8 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
       // Private edits without an exact archive remain in place. They do not
       // require retaining every shared link in an inactive view.
       if(privateFiles.length===Object.keys(record.files).length&&!Object.keys(archivedFiles).length){
-        skipped.push({directory,reason:'unpublished-private-work'});continue;
+        twin=privateScopeProof(directory,record);
+        if(!twin){skipped.push({directory,reason:'unpublished-private-work'});continue;}
       }
       let unavailable=false;
       for(const [logical,original] of Object.entries(archivedFiles)){
@@ -154,6 +184,7 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
     }
     if(!pristineCache(directory,record.files,retiringView(record),false)){skipped.push({directory,reason:'historical-view-changed-or-unhydrated'});continue;}
     const assertIdle=()=>{
+      if(twin&&(!twin.verify()||libraryWriteLeases(shared).some(l=>l.alive&&l.view&&overlaps(resolve(l.view),twin.sibling))))throw busy('private-source-changed');
       if(libraryOwnerId(root)!==ownerId||libraryConfig(root).revision!==currentRevision)throw Error('Library owner or pin changed during retirement');
       if(libraryWriteLeases(shared).some(lease=>lease.alive&&lease.view&&overlaps(resolve(lease.view),directory)))throw busy('runtime-writer-started');
       for(const worktree of roots){
@@ -180,7 +211,11 @@ function retireOwnedCaches(root, current, {includeInactiveOwners=false,remoteRec
     };
     try{
     assertBranches();
-    removeRuntimeView(shared,directory,record,{archivedFiles,preservePrivate:true,assertIdle,beforeFinalRemoval,verifyArchivedOriginal:proveOriginal});
+    if(twin){
+      for(const [logical,entry] of privateFiles)archivedFiles[logical]={entry,revision:record.revision};
+    }
+    removeRuntimeView(shared,directory,record,{archivedFiles,preservePrivate:true,assertIdle,beforeFinalRemoval,
+      verifyArchivedOriginal:twin?assertIdle:proveOriginal});
     if(!existsSync(owner))retiredViews++;
     for(let parent=dirname(directory);parent!==base&&inside(base,parent)&&existsSync(parent)&&!lstatSync(parent).isSymbolicLink()&&!readdirSync(parent).length;parent=dirname(parent)){
       assertIdle();containedPath(base,parent);try{rmdirSync(parent);}catch(error){if(error.code==='ENOTEMPTY')break;if(error.code!=='ENOENT')throw error;}

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {registerTerritories,identityRegistryPath,topologyCatalog,unmappedTerritories} from '../../../tools/data/topology-catalog.mjs';
+import {registerTerritories,identityRegistryPath,topologyCatalog,unmappedTerritories,refreshOutlineAssets} from '../../../tools/data/topology-catalog.mjs';
 import {builtinIdentityRegistry} from '../../../src/data/builtin-country-identity.js';
 import {facePeriods,splitFaceBinding,uncontestedFaceIntervals} from '../../../scripts/lib/globe-face-periods.mjs';
 import {assertFaceBindingsPreserved} from '../../../tools/data/builtin-country-bytes.mjs';
@@ -50,6 +50,28 @@ test('concurrent editors reserve disjoint persistent numbers and record split an
   assert.throws(()=>w.edit(q,true,allocation),/Occupied|Resolve|Unexpected/);
   const db=territoryStore(root);
   try{assert.equal(db.reserve(counts,'next').edge.start,16);}finally{db.close();}
+});
+
+test('a mainland replacement preserves adjudicated precision faces without exposing detached slivers',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const start='1918-11-01',end='1918-11-30',span={from:start,to:end,ids:['a']};
+  const triangle=[[0,0],[1,0],[1,1],[0,0]];
+  const geometry={type:'MultiPolygon',coordinates:[[triangle]]};
+  const request={territories:[{id:'a',start,end,geometry,
+    selection:{faces:[1],replacement:geometry,precisionFaces:[2]}}]};
+  function open(height,reason='shared-precision'){
+    return faceWorkspace({arcs:new Map([[1,{left:1,right:0,data:'a'}],[2,{left:2,right:0,data:'b'}]]),
+      sides:new Map([[1,[1]],[2,[2]]]),alternates:new Map(),owners:new Map([[1,[span]],[2,[span]]]),
+      decisions:{batches:[{decisions:[{face:2,...span,reason}]}]},
+      topology:{references:new Map([['a',[1]],['b',[2]]]),
+        runs:[triangle,[[2,0],[3,0],[3,height],[2,0]]].map(r=>r.map(xy=>({raw:xy,xy})))}});
+  }
+  const w=open(1e-16);
+  w.edit(request,true);
+  assert.deepEqual(w.geometry(start,'a'),geometry);
+  assert.deepEqual(w.owners.get(2),[span]);
+  assert.throws(()=>open(1).edit(request,true),/visible area/);
+  assert.throws(()=>open(1e-16,'other').edit(request,true),/Unverified retained/);
 });
 
 test('relink accepts consecutive cuts only in order on the retained segment',async()=>{
@@ -796,6 +818,61 @@ test('world edits preserve parent chains and reject removal of a final active fa
   assert.throws(()=>w.edit({...request,face:2}),/last face/);
   assert.throws(()=>w.edit({...request,face:2,start:'1946-04-01'}),/last face/);
   assert.deepEqual(data.owners.get(1)[0].ids,['A']);
+});
+
+test('a transfer with a selected replacement requires the complete approved outline to supersede a repair',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const {readGlobeOutlines}=await import('../../../scripts/lib/globe-analytic-outlines.mjs');
+  const id='state:test',owner='state:peer',start='1918-07-20',end='1918-11-02';
+  const seed=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),
+    periods:[],topology:{runs:[],references:new Map()}});
+  const triangle=x=>[[[x,0],[x+1,0],[x,1],[x,0]]];
+  const multi=(...xs)=>({type:'MultiPolygon',coordinates:xs.map(triangle)});
+  seed.edit({territories:[{id,start,end,geometry:multi(0,2,4)},{id:owner,start,end,geometry:multi(6)}]},true);
+  const {files}=seed.encode({});
+  const sha=g=>createHash('sha256').update(JSON.stringify(g)).digest('hex');
+  function save(complete){
+    const data=readGlobeOutlines(p=>files.get(p));
+    data.outlineRepairs={[sha(seed.geometry(start,id))]:{remove:[0],append:[[[[0,2]]]]}};
+    const w=faceWorkspace(data),[main,face]=w.active(start,id).keys();
+    const transfer={face,from:id,owner,start,end};
+    w.edit(transfer,true);
+    const selection={faces:[main],replacement:multi(8)};
+    const request={territories:[{id,start,end,selection,geometry:selection.replacement}]};
+    const {ranges}=w.edit(request,true);
+    if(complete)request.territories[0].geometry=w.geometry(start,id);
+    const stamp=sha(request),approval={stamp,confirmed:true,sources:[{sha256:sha(selection)}]};
+    return w.encode({edits:[{request:transfer,ranges:[{start,end,owners:[id,owner]}]},
+      {request,ranges,stamp,approval}]}).files;
+  }
+  assert.throws(()=>save(false),/Shared repair span|Changed repair polygon/);
+  const saved=save(true);
+  assert.equal(faceWorkspace(readGlobeOutlines(p=>saved.get(p))).geometry(start,id).coordinates.length,2);
+});
+
+test('outline repairs retain joined dates and reject unreviewed reuse of the same asset',()=>{
+  const start='1916-01-01',end='1916-12-31',id='state:test';
+  const ring=[[0,0],[1,0],[1.1,0],[1,0],[1,1],[0,1],[0,0]];
+  const data={owners:new Map([[1,[{from:start,to:end,ids:[id]}]]]),alternates:new Map(),shared:{links:[]},
+    sides:new Map([[1,[1]]]),arcs:new Map([[1,{left:1,right:0}]]),feature:()=>({asset:{contentSha256:'source'}}),
+    arcBytes:()=> '1',arcPath:()=>ring.map(xy=>({xy,raw:xy}))};
+  const ref=facePeriods(data).get(id)[0].ref;
+  const hash=g=>createHash('sha256').update(JSON.stringify(g)).digest('hex');
+  const source=hash(createFaceOutlines(data).outline({faces:[1]}).geometry);
+  data.outlineRepairs={[source]:{remove:[0],append:[[[[0,1],[4,5]]]]}};
+  const row={objectRef:{domain:'territorial',id},validFrom:start,validTo:end,geometryRef:ref};
+  const asset={...ref,topology:true,contentSha256:source};
+  const index={geometryAssets:[asset],readIndex:{records:{geometryBindings:[row]}}};
+  const parts=[{id,start,end:'1916-02-29'},{id,start:'1916-03-01',end}];
+  assert.throws(()=>refreshOutlineAssets(data,index,[parts[0]]),/Incomplete outline/);
+  const shared=structuredClone(index);
+  shared.readIndex.records.geometryBindings.push({...row,objectRef:{...row.objectRef,id:'other'}});
+  assert.throws(()=>refreshOutlineAssets(data,shared,parts),/Unreviewed shared outline/);
+  const prior=structuredClone(index.readIndex);
+  refreshOutlineAssets(data,index,parts);
+  assert.deepEqual(index.readIndex,prior);
+  assert.notEqual(asset.contentSha256,source);
+  assert.equal(asset.contentSha256,hash(createFaceOutlines(data).outline({faces:[1]}).geometry));
 });
 
 test('a reviewed outline drops only the exact dated backtrack and retains signed arc alignment',async()=>{

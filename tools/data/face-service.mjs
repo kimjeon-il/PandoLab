@@ -73,20 +73,73 @@ async function handle(q){
   }
   const {date,id,box}=q;
   switch(q.action){
+    case 'deltaFaces':{
+      // A whole face can change hands without redrawing any of its sides.
+      const found=new Set(),result=[];
+      for(const [arc,rows] of w.nearby(box)){
+        const span=rows.find(r=>r.from<=date&&date<=r.to);
+        if(!span||!span.refs.some(ref=>hits(w.path(ref),box)))continue;
+        const {left,right}=w.arcs.get(arc);
+        for(const face of [left,right]){
+          if(!face||found.has(face))continue;
+          found.add(face);
+          const owners=w.owners.get(face),owner=owners?.find(r=>r.from<=date&&date<=r.to);
+          if(owner?.ids.length!==1)continue;
+          const sides=w.sides.get(face);
+          if(!sides.every(n=>w.arcPath(n,date).every(({xy:[x,y]})=>
+            box[0]<=x&&x<=box[2]&&box[1]<=y&&y<=box[3])))continue;
+          const versions=sides.map(n=>w.history.get(n).find(r=>r.from<=date&&date<=r.to));
+          const from=versions.map(v=>v.from).sort().at(-1),to=versions.map(v=>v.to).sort()[0];
+          result.push({face,owner:owner.ids[0],from,to,owners,geometry:w.faceGeometry(date,[face])});
+        }
+      }
+      return result;
+    }
+    case 'boundaryContext':{
+      // Find both dated owners of every directed edge, even when an outline
+      // crosses several runs. Never infer a neighbour from proximity.
+      const key=(a,b)=>JSON.stringify([a,b]);
+      const edges=new Map();
+      for(let i=1;i<q.line.length;i++){
+        const a=q.line[i-1],b=q.line[i];
+        edges.set(key(a,b),new Set());
+        edges.set(key(b,a),new Set());
+      }
+      for(const [arc,rows] of w.nearby(box)){
+        const span=rows.find(row=>row.from<=date&&date<=row.to);
+        if(!span||!span.refs.some(ref=>hits(w.path(ref),box)))continue;
+        const {left,right}=w.arcs.get(arc);
+        const path=w.arcPath(arc,date);
+        for(let i=1;i<path.length;i++){
+          const a=path[i-1].xy,b=path[i].xy;
+          edges.get(key(a,b))?.add(left);
+          edges.get(key(b,a))?.add(right);
+        }
+      }
+      const owners=new Map();
+      let opposite;
+      for(const sides of edges.values()){
+        const ids=new Set();
+        for(const face of sides){
+          if(!face)continue;
+          const row=w.owners.get(face)?.find(r=>r.from<=date&&date<=r.to);
+          if(!row?.ids.length)continue;
+          if(row.ids.length!==1)return null;
+          ids.add(row.ids[0]);
+        }
+        if(ids.size!==1)return null;
+        const [owner]=ids;
+        if(opposite===owner)return null;
+        opposite=opposite?undefined:owner;
+        owners.set(owner,(owners.get(owner)??0)+1);
+      }
+      if(!owners.has(id)||owners.size!==2||[...owners.values()].some(n=>n!==q.line.length-1))return null;
+      return [...owners.keys()].map(owner=>[owner,...w.effective(date,owner)]);
+    }
     case 'comparisonPaths':
       // Keep the walk and its rational vertices together. Several distinct
       // cuts of a shared side can round to the same display coordinate.
       return Array.from(w.segments(date,id).values(),line=>line.map(p=>p.raw));
-    case 'comparisonVertices':{
-      // Keep distinct rational preimages even when they display at one XY.
-      // Only the selected outline and its dated neighbours need inspection.
-      return q.ids.map(owner=>{
-        const points=new Set();
-        for(const path of w.segments(date,owner).values())for(const p of path)
-          if(!box||p.xy[0]>=box[0]&&p.xy[0]<=box[2]&&p.xy[1]>=box[1]&&p.xy[1]<=box[3])points.add(p);
-        return [owner,Array.from(points,p=>[p.xy,p.raw])];
-      });
-    }
     case 'drafts':return q.ids.map(id=>[id,w.geometry(date,id,q),w.effective(date,id)]);
     case 'draft':return w.geometry(date,id);
     case 'draftTerritories':{

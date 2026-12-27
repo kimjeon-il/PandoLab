@@ -3,6 +3,7 @@ import {gunzipSync} from 'node:zlib';
 import {builtinCountryAssets,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {builtinIdentityRegistry} from '../../src/data/builtin-country-identity.js';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
+import {createOutlineLookup} from '../../scripts/lib/globe-analytic-outlines.mjs';
 import {facePeriods,lastDay,startDay,splitFaceBinding} from '../../scripts/lib/globe-face-periods.mjs';
 import {parseTemporal,temporalFollowingDay} from '../../src/document/temporal.js';
 import {readBuiltinCountryStoredBytes,encodeBuiltinCountries,finalizeBuiltinWorldFiles,applyReviewedDisplayCoalescences} from './builtin-country-bytes.mjs';
@@ -315,6 +316,45 @@ export function unmappedTerritories(read,definitions,readSource){
   encodeBuiltinCountries(index,countries,files);
   finalizeBuiltinWorldFiles(index,files,{previousIndex});
   return {files,registry};
+}
+
+// An outline repair changes the display digest, never face membership or
+// dated bindings. Resolve the existing refs (including approved joins) and
+// reject changes leaking through a reused ref outside the reviewed ranges.
+export function refreshOutlineAssets(data,index,bindings){
+  const rows=index.readIndex.records.geometryBindings.filter(r=>r.objectRef.domain==='territorial');
+  const targets=new Set();
+  const ranges=Map.groupBy(bindings,b=>b.id);
+  for(const [id,edits] of ranges){
+    const timeline=rows.filter(r=>r.objectRef.id===id);
+    const fragments=new Map();
+    for(const edit of edits.toSorted((a,b)=>a.start.localeCompare(b.start))){
+      const row=timeline.find(r=>startDay(r.validFrom)<=edit.start&&(r.validTo??lastDay)>=edit.end);
+      if(!row)throw Error('Unresolved outline interval '+id+' '+edit.start);
+      const last=fragments.get(row);
+      if(last&&edit.end<=last)continue;
+      if(!last?edit.start!==startDay(row.validFrom):edit.start>last&&
+        String(temporalFollowingDay(parseTemporal(last).startKey))!==String(parseTemporal(edit.start).startKey))
+        throw Error('Incomplete outline repair '+id+' '+edit.start);
+      fragments.set(row,edit.end);
+    }
+    for(const [row,end] of fragments){
+      if(end!==(row.validTo??lastDay))throw Error('Incomplete outline repair '+id+' '+end);
+      targets.add(row);
+    }
+  }
+  const lookup=createOutlineLookup(data,targets);
+  const assets=new Map(index.geometryAssets.map(a=>[a.id,a])),updates=new Map();
+  for(const {objectRef,geometryRef} of targets){
+    const asset=assets.get(geometryRef.id);
+    if(!asset?.topology||asset.version!==geometryRef.version)throw Error('Invalid outline asset '+geometryRef.id);
+    const {geometry}=lookup.boundary(objectRef.id,asset);
+    const raw=JSON.stringify(geometry),contentSha256=createHash('sha256').update(raw).digest('hex');
+    if(contentSha256!==asset.contentSha256)updates.set(asset.id,{type:geometry.type,contentSha256,decodedBytes:Buffer.byteLength(raw)});
+  }
+  for(const r of rows)if(updates.has(r.geometryRef.id)&&!targets.has(r))
+    throw Error('Unreviewed shared outline '+r.objectRef.id+' '+r.validFrom);
+  for(const [id,update] of updates)Object.assign(assets.get(id),update);
 }
 
 export function topologyCatalog(data,read,batches=[],readSource,scope=null){
