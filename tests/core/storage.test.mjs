@@ -10,7 +10,7 @@ import {pathToFileURL} from 'node:url';
 import {gzipSync} from 'node:zlib';
 import {contentHash,publishContent,linkContent,removeContentLink,removeUnlinkedContentBlob} from '../../tools/data/library-content.mjs';
 import {prepareLibraryData,prepareLibraryMetadata,withLibraryWrite,removeRuntimeView} from '../../tools/data/library-runtime.mjs';
-import {hydrateReports,reportRegistry} from '../../tools/data/library-reports.mjs';
+import {hydrateReports,reportRegistry,regionalOriginal} from '../../tools/data/library-reports.mjs';
 import {storeLibraryData,runtimeStoreIndex,publishLibraryRuntime} from '../../tools/data/library-store.mjs';
 import {libraryStoragePath} from '../../tools/data/library-storage-paths.mjs';
 import {decodeArchiveEntry,withLibraryLock} from '../../tools/data/library-context.mjs';
@@ -98,11 +98,11 @@ function archive(data,values,message='archive'){
  put(data,'archive/index.json',JSON.stringify({branch:'main',files}));git(data,'add','--sparse','.');git(data,'commit','-qm',message);return {files,revision:git(data,'rev-parse','HEAD')};
 }
 function fixture(t,values={'assets/data/selected/input.bin':'pinned bytes'}){
- const base=sandbox(t),root=join(base,'app'),data=join(root,'.library-data/repository');init(root);init(data);put(data,'.gitignore','.pando-store/\n.pando-cache/\nreports/.*\n');
- const {files,revision}=archive(data,values),config={repository:'fixture/PandoLab-library',revision,mounts:['assets/data','reports']};
- put(root,'config/library-data.json',JSON.stringify(config));put(root,'.gitignore','.library-data/\nassets/data/\nreports/\n');git(root,'add','.');git(root,'commit','-qm','app');return {base,root,data,files,revision,config};
+ const base=sandbox(t),root=join(base,'app'),data=join(root,'.library-data/repository');init(root);init(data);put(data,'.gitignore','.pando-store/\n.pando-cache/\ngeography/.*\n');
+ const {files,revision}=archive(data,values),config={repository:'fixture/PandoLab-library',revision,mounts:['assets/data','geography']};
+ put(root,'config/library-data.json',JSON.stringify(config));put(root,'.gitignore','.library-data/\nassets/data/\ngeography/\n');git(root,'add','.');git(root,'commit','-qm','app');return {base,root,data,files,revision,config};
 }
-function publication(t){const f=fixture(t),remote=join(f.base,'remote.git');git(f.base,'init','--bare','-q',remote);git(f.data,'remote','add','origin',remote);git(f.data,'push','-qu','origin','main');const edits=join(f.data,'reports/.edits/main');put(edits,'development/task/report.md','# original evidence\n');return {...f,remote,edits};}
+function publication(t){const f=fixture(t),remote=join(f.base,'remote.git');git(f.base,'init','--bare','-q',remote);git(f.data,'remote','add','origin',remote);git(f.data,'push','-qu','origin','main');const edits=join(f.data,'geography/.edits/main');put(edits,'development/task/report.md','# original evidence\n');return {...f,remote,edits};}
 function request(root,path='test-results/output.txt'){return {roots:[root],requests:[{root,path,action:'delete',reason:'Fixture output can be regenerated'}]};}
 const scope=['reports/development/task'];
 
@@ -730,4 +730,18 @@ test('Viewer bundles keep optional inspection lazy and verify split Worker trans
  assert.equal((await verify()).checkedFiles,site.size);
  site.set(store,'wrong revision');
  await assert.rejects(verify(),/Deployment asset mismatch/);
+});
+
+test('regional originals keep owner editions distinct and reject misplaced files',t=>{
+ const base=sandbox(t),logical='reports/borders/reconstruction/prussia/source.json';
+ const file='europe/central-europe/prussia/source.json',sha256=contentHash(Buffer.from('source'));
+ const context=()=>({base,locations:{}});
+ const index=location=>put(base,'europe/central-europe/index.json',JSON.stringify({
+   schema:'pando-region-v1',files:{[logical]:{location,sha256}}
+ }));
+ index(file);
+ assert.equal(regionalOriginal(context(),logical,{sha256}),join(base,file));
+ assert.equal(regionalOriginal(context(),logical,{sha256:'different'}),null);
+ index('europe/central-europe/../../.edits/active/source.json');
+ assert.throws(()=>regionalOriginal(context(),logical,{sha256}),/Invalid regional location/);
 });

@@ -117,7 +117,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (!prefixes.length && process.argv.includes('--store-and-stage')) for (const path of selected) {
     let logical = relative(defaultRoot, resolve(defaultRoot, path)).replaceAll('\\', '/');
     const original = relative(libraryReportRoot(defaultRoot), resolve(defaultRoot, path)).replaceAll('\\', '/');
-    if (!original.startsWith('../') && !isAbsolute(original)) logical = 'reports/' + original;
+    if (!original.startsWith('../') && !isAbsolute(original)) throw Error('Publish geography edits through an explicit reports/<scope> release key.');
     logical = logical.split(/[*?[]/)[0].replace(/\/$/, '');
     if (libraryConfig().mounts.some(mount => logical === mount || logical.startsWith(mount + '/'))) prefixes.push(logical);
   }

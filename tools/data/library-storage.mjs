@@ -47,8 +47,8 @@ function snapshot(root, shared, roots, progress=()=>{}, reclaim=false) {
   }
   const immutable=[];
   progress('hashing report and private originals');
-  for(const scope of ['reports','private-evidence'])for(const file of contentFiles(resolve(shared,scope))){
-    if(scope==='reports' && (file.logical.startsWith('.edits/')||file.logical.startsWith('.views/.manifests/')||file.logical.split('/').length===1 && file.logical.startsWith('.')))continue;
+  for(const scope of ['geography','private-evidence'])for(const file of contentFiles(resolve(shared,scope))){
+    if(scope==='geography' && (file.logical.endsWith('/index.json')||file.logical==='POLICY.md'||file.logical.startsWith('.edits/')||file.logical.startsWith('.views/.manifests/')||file.logical.split('/').length===1 && file.logical.startsWith('.')))continue;
     immutable.push(recordFile(shared,file.path));
   }
   const misplaced=[];
@@ -113,7 +113,7 @@ function switchViews(root,shared,journal,save){
     const legacy=journal.legacy.find(old=>old.revision===owner.config.revision);
     const source=existsSync(resolve(current,'.complete'))?current:legacy?resolve(shared,'.pando-cache/materialized',legacy.revision):null;
     const prepared=prepareOwnedLibraryData({root:owner.root,fetch:false,purpose:'gis',
-      prefixes:owner.config.mounts.filter(path=>path!=='reports'),source});
+      prefixes:owner.config.mounts.filter(path=>path!=='geography'),source});
     views.set(owner.root,prepared.materialized);
     synchronizeRuntimeManifest(shared,views.get(owner.root));
   }

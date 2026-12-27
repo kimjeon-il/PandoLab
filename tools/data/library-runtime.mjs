@@ -528,7 +528,7 @@ export function ownedMaterializedView(root, materialized) {
 export function beginLibraryWrite({ root = defaultRoot, prefixes, pid = process.pid, materialized } = {}) {
   return withLibraryLock(root, () => {
     const config = libraryConfig(root), shared = librarySharedCheckout(root), owner = libraryOwnerId(root);
-    if (!Number.isInteger(pid) || pid <= 0 || !Array.isArray(prefixes) || !prefixes.length || prefixes.some(path => typeof path !== 'string' || !/^[\w.-]+(?:\/[\w.-]+)*$/.test(path) || path.split('/').some(p => p === '.' || p === '..' || p.startsWith('.')) || !config.mounts.some(mount => mount !== 'reports' && (path === mount || path.startsWith(mount + '/'))))) throw Error('Explicit valid runtime write prefixes are required');
+    if (!Number.isInteger(pid) || pid <= 0 || !Array.isArray(prefixes) || !prefixes.length || prefixes.some(path => typeof path !== 'string' || !/^[\w.-]+(?:\/[\w.-]+)*$/.test(path) || path.split('/').some(p => p === '.' || p === '..' || p.startsWith('.')) || !config.mounts.some(mount => mount !== 'geography' && (path === mount || path.startsWith(mount + '/'))))) throw Error('Explicit valid runtime write prefixes are required');
     let view = materialized === undefined ? libraryMaterializedRoot(root) : ownedMaterializedView(root, materialized);
     if (!existsSync(resolve(view, '.complete'))) view = prepareOwnedLibraryData({ root, fetch: false, purpose: 'gis', prefixes }).materialized;
     if (libraryWriteLeases(shared).some(lease => lease.alive && lease.owner === owner && lease.prefixes.some(a => prefixes.some(b => scopesOverlap(a, b))))) throw Error('An overlapping library write lease is running');
@@ -585,7 +585,7 @@ export function withLibraryWrite(options, operation) {
 
 export function withLibraryOutputs({ root = defaultRoot, paths }, operation) {
   if (!existsSync(resolve(root, 'config/library-data.json'))) return operation();
-  const config = libraryConfig(root), prefixes = [...new Set(paths.map(path => relative(root, path instanceof URL ? fileURLToPath(path) : resolve(path)).replaceAll('\\', '/')).filter(path => config.mounts.some(mount => mount !== 'reports' && (path === mount || path.startsWith(mount + '/')))))];
+  const config = libraryConfig(root), prefixes = [...new Set(paths.map(path => relative(root, path instanceof URL ? fileURLToPath(path) : resolve(path)).replaceAll('\\', '/')).filter(path => config.mounts.some(mount => mount !== 'geography' && (path === mount || path.startsWith(mount + '/')))))];
   if (!prefixes.length) return operation();
   const inherited = process.env.PANDOLAB_LIBRARY_WRITE_LEASE;
   if (inherited) {
@@ -646,7 +646,7 @@ export function prepareOwnedLibraryData({ root, fetch, purpose = 'viewer', prefi
   }
   for (const path of config.mounts) {
     const output = safeChild(root, path);
-    const target = path === 'reports' ? reportRoot : safeChild(materialized, path);
+    const target = path === 'geography' ? reportRoot : safeChild(materialized, path);
     mkdirSync(target, { recursive: true });
     mkdirSync(dirname(output), { recursive: true });
     if (existsSync(output)) {
@@ -665,7 +665,7 @@ export function prepareOwnedLibraryData({ root, fetch, purpose = 'viewer', prefi
         verifiedRuntime=record.schema==='pando-shared-runtime-v1'&&record.owner===priorOwner&&record.revision===priorRevision
           &&record.preparation?.scopeId===scope&&readFileSync(resolve(priorView,'.complete'),'utf8').trim()===priorRevision;
       }
-      const owned = path === 'reports' ? previous === reportRoot || previous === resolve(checkout, 'reports') || previous.startsWith(resolve(checkout, '.working') + sep) : verifiedRuntime;
+      const owned = path === 'geography' ? previous === reportRoot || previous === resolve(checkout, 'geography') || previous.startsWith(resolve(checkout, '.working') + sep) : verifiedRuntime;
       if (!owned) throw Error(`Unknown data mount must be preserved: ${output}`);
       unlinkSync(output); // Remove this owned link only, preserving the previous cache.
     }

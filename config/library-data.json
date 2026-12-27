@@ -4,7 +4,7 @@
   "revision": "da46e05235cb89a83c76a07624b6eae54bb9c66b",
   "mounts": [
     "assets/data",
-    "reports",
+    "geography",
     "tools/historical-library/sources",
     "tools/historical-library/working",
     "tools/historical-library/review-output",

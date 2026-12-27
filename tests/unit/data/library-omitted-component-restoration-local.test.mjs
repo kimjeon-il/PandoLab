@@ -32,7 +32,7 @@ function isolatedStore(t,{mutateEvidence,mutateHead,mutateSeed,nonSource=false}=
  for(const[p,b]of f.sourceMap)assert.deepEqual(b,seed.sourceMap.get(p),'revision must not change source seed bytes');
  mutateEvidence?.(f);f.refresh();for(const[p,b]of f.evidence)add(p,b);
  const reportHead=commit('isolated fixed evidence report-only descendant');assert.notEqual(reportHead,pin);
- put(root,'config/library-data.json',json({repository:'fixture/data',revision:pin,mounts:['assets/data','reports']}));put(root,'.gitignore','.library-data/\nassets/data/\nreports/\n');git(root,'add','.');git(root,'commit','-qm','isolated app configuration');
+ put(root,'config/library-data.json',json({repository:'fixture/data',revision:pin,mounts:['assets/data','geography']}));put(root,'.gitignore','.library-data/\nassets/data/\ngeography/\n');git(root,'add','.');git(root,'commit','-qm','isolated app configuration');
  const env={parent,root,data,pin,f,add,commit,get files(){return files;},reportHead};
  // Advance the isolated archive before preparation makes its checkout sparse.
  // This gives the store a clean real descendant, not an uncommitted-file rejection.

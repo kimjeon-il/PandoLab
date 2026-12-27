@@ -872,6 +872,8 @@ export function storeLibraryData({ root = defaultRoot, push = false, prefixes = 
   if(retirement?.kind==='mixed-current-identity-retirement'){assertVerifiedScopedWorldRetirement(worldRetirementFiles);}else if(worldRetirementFiles)throw Error('Scoped world retirement token requires mixed retirement');
   validateExpectedBranch(expectedBranch);
   if (!prefixes?.length) throw Error("Storage requires explicit library prefixes.");
+  if (prefixes.some(p=>p==='geography'||p.startsWith('geography/')))
+    throw Error('Regional source folders cannot be published as runtime data');
   if (verifyRemoteBytes && (!push||expectedBranch!=='work/active'||expectedAppBranch!=='work/active'||!expectedRevision
     ||removePaths.length||prefixes.some(path=>!path.startsWith('assets/data/'))))
     throw Error('Remote byte verification requires an exact runtime work/active publication scope');
@@ -1305,7 +1307,7 @@ export function storeOwnedLibraryData({ root, push, prefixes, removePaths, expec
       }
     }
   };
-  const managedMounts = libraryConfig(root).mounts.filter(path => path !== 'reports');
+  const managedMounts = libraryConfig(root).mounts.filter(path => path !== 'geography');
   if (data.materialized) for (const path of managedMounts) visit(safeChild(data.materialized, path), path);
   if(territoryWrites.size||removePaths.some(territoryInput)){
     prepareTerritoryWrite(territoryWrites,archived.files,oldBytes,removed);
