@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {edition as remoteEdition,channelHead,requireAncestor} from '../tools/data/library-editions.mjs';
 /** Ephemeral Actions-only fixed-repository executor. --check is entirely offline. */
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -63,8 +64,14 @@ function createAutomaticAdapters({root,env=process.env,settings,io={}}){
  const text=(cwd,args)=>git(cwd,args).toString().trim();
  const dataRoot=(io.libraryCheckout||libraryCheckout)(root),branch=settings.branch;
  const origin=(cwd,repo)=>{const url=text(cwd,['remote','get-url','origin']);if(![`https://github.com/${repo}.git`,`https://github.com/${repo}`,`git@github.com:${repo}.git`].includes(url))fail('REMOTE_NOT_ALLOWLISTED');};
- const heads=()=>{origin(root,APP);origin(dataRoot,DATA);const result={};for(const [name,cwd,targetBranch] of [['app',root,appBranch],['data',dataRoot,branch]]){text(cwd,['fetch','--no-tags','origin',`refs/heads/${targetBranch}`]);result[name]=text(cwd,['rev-parse','FETCH_HEAD']);if(!SHA.test(result[name]))fail('INVALID_REMOTE_HEAD');}return result;};
- const blob=(rev,p)=>git(dataRoot,['show',`${rev}:${p}`]);
+ const heads=()=>{
+  origin(root,APP);
+  text(root,['fetch','--no-tags','origin','refs/heads/'+appBranch]);
+  const app=text(root,['rev-parse','FETCH_HEAD']),data=(io.channelHead||channelHead)(branch);
+  if(!SHA.test(app)||!SHA.test(data))fail('INVALID_REMOTE_HEAD');
+  return {app,data};
+ };
+ const blob=(rev,p)=>(io.edition||remoteEdition)(rev).read(p);
  const json=(rev,p)=>JSON.parse(blob(rev,p));
  const config=appSha=>JSON.parse(git(root,['show',`${appSha}:${CONFIG}`]));
  const archive=rev=>json(rev,'archive/index.json');
@@ -77,10 +84,10 @@ function createAutomaticAdapters({root,env=process.env,settings,io={}}){
   if(h.app!==(connected??settings.appSha))fail('APP_HEAD_MOVED');
   if(settings.requestedDataSha&&h.data!==settings.requestedDataSha&&h.data!==stored)fail('REQUEST_DATA_HEAD_MOVED');
   // Outdated source events are notifications, never overwrite the latest head.
-  text(dataRoot,['merge-base','--is-ancestor',settings.dataSha,h.data]);
+  (io.requireAncestor||requireAncestor)(settings.dataSha,h.data);
   if(text(root,['rev-parse','HEAD'])!==h.app||text(root,['branch','--show-current'])!==appBranch)fail('APP_CHECKOUT_NOT_CURRENT');
   const c=config(h.app);if(c.repository!==DATA||!SHA.test(c.revision))fail('INVALID_BASELINE_CONFIG');
-  text(dataRoot,['merge-base','--is-ancestor',c.revision,h.data]);
+  (io.requireAncestor||requireAncestor)(c.revision,h.data);
   const id=generator(h.app),baseArchive=archive(c.revision),nextArchive=archive(h.data);
   const differences=Object.keys({...baseArchive.files,...nextArchive.files}).filter(p=>{const a=baseArchive.files[p],b=nextArchive.files[p];return !a||!b||a.sha256!==b.sha256||a.bytes!==b.bytes;});
   // Obtain source projection without granting trust to changed runtime files.
@@ -90,7 +97,7 @@ function createAutomaticAdapters({root,env=process.env,settings,io={}}){
   const runtimeChanges=differences.filter(p=>!p.startsWith('reports/')&&!sourcePath(p));
   const masked={...nextArchive,files:{...nextArchive.files}};
   for(const p of runtimeChanges){if(baseArchive.files[p])masked.files[p]=baseArchive.files[p];else delete masked.files[p];}
-  const changedPaths=git(dataRoot,['diff','--name-only','-z','--no-renames',c.revision,h.data,'--']).toString().split('\0').filter(Boolean);
+  const changedPaths=differences.flatMap(path=>[baseArchive.files[path]?.stored,nextArchive.files[path]?.stored].filter(Boolean));
   const projection=inspectCanonicalInputs({changedPaths,revision:h.data,baselineRevision:c.revision,readBlob:(rev,p)=>rev===h.data&&p==='archive/index.json'?Buffer.from(JSON.stringify(masked)):blob(rev,p)});
   let receipt=null;try{receipt=JSON.parse(archived(h.data,RECEIPT_PATH)).autoPublication;}catch(error){if(nextArchive.files[RECEIPT_PATH]&&error.code!=='ENOENT')throw error;}
   let completed=null;
@@ -124,11 +131,7 @@ function createAutomaticAdapters({root,env=process.env,settings,io={}}){
   if(regenerationOnly&&!p.receipt)fail('UNSUPPORTED_RUNTIME_EDITS');
   const runtimeProjection=regenerationOnly?{...p.projection,requiredFamilies:[...FAMILIES]}:p.projection;
   if(text(root,['status','--porcelain=v1','--untracked-files=all']))fail('DIRTY_APP_CHECKOUT');
-  if(text(dataRoot,['status','--porcelain=v1','--untracked-files=all']))fail('DIRTY_DATA_CHECKOUT');
-  if(text(dataRoot,['branch','--show-current'])!==branch)fail('DATA_BRANCH_MISMATCH');
-  text(dataRoot,['merge-base','--is-ancestor','HEAD',p.h.data]);
-  text(dataRoot,['merge','--ff-only',p.h.data]);
-  (io.prepareLibraryData||prepareLibraryData)({root,fetch:false,purpose:'viewer'});
+  (io.prepareLibraryData||prepareLibraryData)({root,fetch:true,purpose:'viewer'});
   const result=await (io.deriveAutomaticRuntime||deriveAutomaticRuntime)({root,inputProjection:runtimeProjection,regenerationOnly,inputDataSha:p.h.data,expectedAppSha:p.h.app,expectedDataSha:p.c.revision,branch,generatorIdentity:p.id,stageDir:'build-native/generated-artifacts/automatic'});
   await assertCurrent(token);
   derived={candidate:p.h.data,result};

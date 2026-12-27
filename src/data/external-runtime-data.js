@@ -63,6 +63,23 @@ export function validateExternalRuntimeData(value) {
   return value;
 }
 
+export async function fetchReleaseRange(location,fetchFn,signal,segment=null){
+  const {tag,object,offset,length,encoding,bytes,sha256}=location;
+  if(!/^library-data-(?:[a-f0-9]{12}|[a-f0-9]{40})$/.test(tag)||!HEX.test(object)||!HEX.test(sha256)||
+     ![offset,length,bytes].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=128*1024**2)||
+     !['identity','gzip'].includes(encoding))throw Error('Invalid release range');
+  const first=offset+(segment?.offset??0),size=segment?.bytes??length;
+  const url='https://github.com/kimjeon-il/PandoLab-Data/releases/download/'+tag+'/'+object;
+  if(!size&&bytes===0)return new ArrayBuffer(0);
+  const response=await fetchFn(url,{credentials:'omit',signal,headers:{Range:'bytes='+first+'-'+(first+size-1)}});
+  if(response.status!==206)throw Error('Expected a partial release response');
+  let data=await response.arrayBuffer();
+  if(data.byteLength!==size)throw Error('Unexpected release range length');
+  if(encoding==='gzip')data=(await decodeStoredBuffer(data,{encoding:'gzip',decodedBytes:bytes},'startup',object,object,signal)).buffer;
+  await verifyPackedBytes(data,segment?.bytes??bytes,segment?.sha256??sha256,object);
+  return data;
+}
+
 /** Fetch and verify one logical runtime asset from a single immutable archive. */
 export function createExternalRuntimeDataFetch({ meta, fetchFn = globalThis.fetch } = {}) {
   if(meta?.publication)return publishedFetch(meta.publication,fetchFn);
@@ -82,19 +99,13 @@ export function createExternalRuntimeDataFetch({ meta, fetchFn = globalThis.fetc
     // Code-generated display receipts ship with this Viewer, not the archive.
     if (!entry&&/^assets\/data\/globe-preview\/(?:[a-z-]+\/)*sha256-[a-f0-9]{64}\.bin\.gz$/.test(logical))return fetchFn(input,init);
     if (!entry) throw new Error('Missing pinned external runtime data: ' + logical);
-    const rawUrl = `https://raw.githubusercontent.com/kimjeon-il/PandoLab-Data/${external.revision}/${entry.stored}`;
     const headers = new Headers(init.headers || request?.headers);
     const range = headers.get('Range'), match = range && /^bytes=(\d+)-(\d+)$/.exec(range);
     const start = Number(match?.[1]), end = Number(match?.[2]);
     if (range && (!match || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || end >= entry.bytes))
       throw new RangeError('Invalid external runtime data range: ' + logical);
-    const segment = range && entry.segments?.filter(part => part.offset <= start && part.offset + part.bytes > end)
-      .sort((a,b) => a.bytes - b.bytes)[0];
-    const response = await fetchFn(rawUrl, { signal: init.signal || request?.signal, cache: init.cache,
-      ...(segment ? {headers:{Range:`bytes=${segment.offset}-${segment.offset + segment.bytes - 1}`}} : {}) });
-    if (!response.ok) throw Object.assign(new Error(`External runtime data HTTP ${response.status}: ${logical}`), {httpStatus:response.status});
-    let bytes = await response.arrayBuffer();
-    if (segment && response.status !== 206) throw new Error('External runtime segment requires HTTP 206: ' + logical);
+    const segment=entry.location.encoding==='identity'&&range&&entry.segments?.find(part=>part.offset<=start&&part.offset+part.bytes>end);
+    let bytes=await fetchReleaseRange(entry.location,fetchFn,init.signal??request?.signal,segment);
     if (!segment && entry.encoding === 'gzip') {
       if (typeof DecompressionStream !== 'function') throw new Error('External archive gzip decoding is unavailable');
       bytes = (await decodeStoredBuffer(bytes,{encoding:'gzip',decodedBytes:entry.bytes},'startup',logical,logical,init.signal??request?.signal)).buffer;
@@ -114,28 +125,28 @@ export function createExternalRuntimeDataFetch({ meta, fetchFn = globalThis.fetc
 
 // The deployable app fixes the channel. A session fixes one manifest, including
 // Workers started after a subsequent publication or restoration.
-const publicationRoot='https://raw.githubusercontent.com/kimjeon-il/PandoLab-Data/';
-// Only the pointer moves. GitHub's anonymous API can be rate limited on a
-// shared network, so retain the public raw branch as a second read path.
+const publicationRoot='https://github.com/kimjeon-il/PandoLab-Data/releases/download/library-data-channels-v1/';
 export async function publishedPointer(fetchFn=globalThis.fetch,signal){
-  const endpoint='https://api.github.com/repos/kimjeon-il/PandoLab-Data/contents/current.json?ref=map-public';
-  for(const url of [endpoint,publicationRoot+'map-public/current.json']){
-    try{
-      const timeout=AbortSignal.timeout(3500);
-      const response=await fetchFn(url,{cache:'no-store',credentials:'omit',
-        signal:signal?AbortSignal.any([signal,timeout]):timeout,
-        headers:{Accept:'application/vnd.github.raw+json'}});
-      if(!response.ok)throw Error('지도 판본 요청 실패 · '+response.status);
-      const pointer=await response.json();
-      if(pointer?.format!==1||!Number.isSafeInteger(pointer.generation)||pointer.generation<1||
-          !REVISION.test(pointer.release)||!HEX.test(pointer.sha256))
-        throw Error('지원하지 않는 지도 판본입니다.');
-      return pointer;
-    }catch(error){
-      signal?.throwIfAborted();
-      if(url!==endpoint)throw error;
+  const endpoint='https://api.github.com/repos/kimjeon-il/PandoLab-Data/releases/499295198/assets?per_page=100';
+  let latest=null;
+  for(let page=1;;page++){
+    const timeout=AbortSignal.timeout(10000);
+    const response=await fetchFn(endpoint+'&page='+page,{cache:'no-store',credentials:'omit',
+      signal:signal?AbortSignal.any([signal,timeout]):timeout});
+    if(!response.ok)throw Error('Map pointer HTTP '+response.status);
+    const assets=await response.json();
+    for(const item of assets){
+      if(!/^map-pointer-[1-9][0-9]*$/.test(item.name))continue;
+      const pointer=JSON.parse(item.label);
+      if(item.state!=='uploaded'||pointer.format!==1||!Number.isSafeInteger(pointer.generation)||
+        item.name!=='map-pointer-'+pointer.generation||!REVISION.test(pointer.release)||!HEX.test(pointer.sha256))
+        throw Error('Invalid map pointer');
+      if(!latest||pointer.generation>latest.generation)latest=pointer;
     }
+    if(assets.length<100)break;
   }
+  if(!latest)throw Error('Missing published map');
+  return latest;
 }
 
 export async function openPublishedMap(meta,{fetchFn=globalThis.fetch,signal,pointer,allowFallback=false}={}){
@@ -187,7 +198,7 @@ async function readPublication(meta,current,fetchFn,signal){
   if(current.format!==1||!REVISION.test(current.release)||!HEX.test(current.sha256))
     throw Error('지원하지 않는 지도 판본입니다.');
   const timeout=AbortSignal.timeout(10000);
-  const response=await fetchFn(publicationRoot+current.release+'/map.json',{
+  const response=await fetchFn(publicationRoot+current.release+'-map.json',{
     signal:signal?AbortSignal.any([signal,timeout]):timeout,cache:'default'});
   if(!response.ok)throw Error('지도 목록 요청 실패 · '+response.status);
   const bytes=await response.arrayBuffer();
@@ -218,7 +229,7 @@ function publishedFetch({release,files},fetchFn){
       throw Error('공개판에서 지도 자료를 찾을 수 없습니다 · '+path);
     const headers=new Headers(init.headers??request?.headers);
     const range=headers.get('Range');
-    return fetchFn(publicationRoot+(file.release??release)+'/objects/'+file.sha256,{
+    return fetchFn(publicationRoot+(file.release??release)+'-'+file.sha256,{
       headers:range?{Range:range}:{},signal:init.signal??request?.signal,cache:init.cache,credentials:'omit'
     });
   };

@@ -6,7 +6,7 @@ import {fileURLToPath} from "node:url";
 import {atomicStorageJSON,containedPath,contentFiles,contentHash,contentPath,linkContent,makePrivate,publishContent,removeContentLink,removeUnlinkedContentBlob} from "./library-content.mjs";
 import {runtimeArchiveIndex,isRetiredLibraryDocumentation} from "./library-runtime-index.mjs";
 import {mapProjectManifestSourcePath,validateMapProjectManifest} from '../../src/data/map-project-manifest.js';
-import {defaultRoot,LIBRARY_WORK_OWNERS,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryRuntimeLeasePaths,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,prefetchArchiveEntries,withLibraryLock,withCheckoutLock,setMetadataCheckout,libraryCodeDirectories} from "./library-context.mjs";
+import {defaultRoot,LIBRARY_WORK_OWNERS,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryRuntimeLeasePaths,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,prefetchArchiveEntries,withLibraryLock,withCheckoutLock} from "./library-context.mjs";
 import {excludeReportStorage,reportContext} from "./library-reports.mjs";
 import {compactDuplicatePacks,evictRemoteLooseBlobs,gitPackRetirementGuard,pruneVerifiedPackedLooseObjects} from "./library-git.mjs";
 import {archiveStoredResources} from './library-archive.mjs';
@@ -223,130 +223,6 @@ export function prepareLibraryMetadata({ root = defaultRoot, fetch = true } = {}
   return withLibraryLock(root, () => prepareOwnedLibraryMetadata({ root, fetch }), { compact: false });
 }
 
-export function mountLibraryInputs({ source, root }) {
-  source = realpathSync(source); root = realpathSync(root);
-  const input = safeChild(source, 'assets/data'), output = safeChild(root, 'assets/data');
-  for (const parent of [dirname(input), dirname(output)]) {
-    try { if (lstatSync(parent).isSymbolicLink()) throw Error('Indirect library input parent is forbidden'); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
-  }
-  if (!lstatSync(input).isDirectory() || lstatSync(input).isSymbolicLink()) throw Error('Library inputs must be a regular checkout directory');
-  try { lstatSync(output); throw Error('Existing library input target must not be overwritten'); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
-  if (existsSync(resolve(root, '.git'))) {
-    const exclude = git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'info/exclude']);
-    const previous = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
-    if (!previous.split(/\r?\n/).includes('/assets/data')) {
-      mkdirSync(dirname(exclude), { recursive: true });
-      writeFileSync(exclude, previous + (previous.endsWith('\n') || !previous ? '' : '\n') + '/assets/data\n');
-    }
-  }
-  mkdirSync(dirname(output), { recursive: true });
-  symlinkSync(input, output, process.platform === 'win32' ? 'junction' : 'dir');
-  return output;
-}
-
-function plainChild(checkout, path, checkedDirectories = new Map()) {
-  const output = safeChild(checkout, path);
-  for (let current = dirname(output); current !== checkout; current = dirname(current)) {
-    if (checkedDirectories.get(current) === false) return null;
-    if (checkedDirectories.get(current) === true) break;
-    let stamp;
-    try { stamp = lstatSync(current); } catch (error) { if (error.code === 'ENOENT') { checkedDirectories.set(current, false); return null; } throw error; }
-    if (stamp.isSymbolicLink()) throw Error(`Linked checkout path must be preserved: ${path}`);
-    checkedDirectories.set(current, true);
-  }
-  return output;
-}
-
-export function compactLibraryCheckout({ checkout, apply = false } = {}) {
-  checkout = realpathSync(checkout);
-  if (!apply) {
-    const common = resolve(checkout, git(checkout, ['rev-parse', '--git-common-dir']));
-    if (existsSync(resolve(common, 'pando-library.lock'))) throw Error('Library storage is already running.');
-    return compactOwnedCheckout(checkout, false);
-  }
-  return withCheckoutLock(checkout, () => compactOwnedCheckout(checkout, apply));
-}
-
-export function compactOwnedCheckout(checkout, apply) {
-  const result = { checkout, status: 'protected', eligibleBytes: 0, deletedBytes: 0, files: 0 };
-  if (git(checkout, ['status', '--porcelain'])) return { ...result, reason: 'Checkout has local edits or untracked work.' };
-  const head = git(checkout, ['rev-parse', 'HEAD']);
-  const tree = git(checkout, ['ls-tree', '-rz', 'HEAD']).split('\0').filter(Boolean).map(line => {
-    const match = /^(\d+) blob ([a-f0-9]+)\t([\s\S]+)$/.exec(line);
-    if (!match) throw Error('Unsupported or unavailable archive tree entry; preserve checkout.');
-    return { mode: match[1], oid: match[2], path: match[3] };
-  });
-  const shared = dirname(resolve(checkout, git(checkout, ['rev-parse', '--git-common-dir'])));
-  const keepReports = checkout === shared && existsSync(resolve(shared, 'reports/.owners.json'));
-  const excluded = tree.filter(item => item.path.includes('/') && item.path !== 'archive/index.json' && !(checkout===shared && libraryCodeDirectories.includes(item.path.split('/')[0])) && !(keepReports && item.path.startsWith('reports/')));
-  const parents = [...new Set(excluded.map(item => item.path.split('/')[0]))];
-  const unknown = parents.length ? git(checkout, ['ls-files', '--others', '-z', '--', ...parents]) : '';
-  if (unknown) return { ...result, reason: 'Excluded directories contain untracked or ignored files.' };
-  const checkedDirectories = new Map();
-  const candidates = excluded.filter(item => {
-    const path = plainChild(checkout, item.path, checkedDirectories);
-    if (!path) return false;
-    let stamp;
-    try { stamp = lstatSync(path); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
-    if (!/^100[0-7]{3}$/.test(item.mode) || !stamp.isFile()) throw Error(`Unsupported checkout file: ${item.path}`);
-    item.bytes = stamp.size;
-    return true;
-  });
-  const verified = [];
-  for (let offset = 0; offset < candidates.length;) {
-    const batch = []; let size = 0;
-    do { const item = candidates[offset++]; batch.push(item); size += item.bytes; }
-    while (offset < candidates.length && size + candidates[offset].bytes < 16 * 1024 * 1024);
-    const packed = execFileSync('git', [...gitOptions, 'cat-file', '--batch'], {
-      cwd: checkout, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
-      input: batch.map(item => item.oid).join('\n') + '\n', maxBuffer: size + batch.length * 128 + 1024,
-    });
-    let cursor = 0;
-    for (const item of batch) {
-      const end = packed.indexOf(10, cursor), header = packed.subarray(cursor, end).toString();
-      if (header !== `${item.oid} blob ${item.bytes}`) throw Error(`Offline archive object unavailable: ${item.path}`);
-      const archived = packed.subarray(end + 1, end + 1 + item.bytes);
-      const algorithm = item.oid.length === 64 ? 'sha256' : 'sha1';
-      if (createHash(algorithm).update(`blob ${item.bytes}\0`).update(archived).digest('hex') !== item.oid) throw Error(`Corrupt Git archive object: ${item.path}`);
-      const path = plainChild(checkout, item.path, checkedDirectories), stamp = lstatSync(path);
-      if (!stamp.isFile() || stamp.isSymbolicLink()) throw Error(`Linked checkout file: ${item.path}`);
-      if (!readFileSync(path).equals(archived)) return { ...result, reason: `Modified raw checkout bytes: ${item.path}` };
-      verified.push({ ...item, stamp });
-      cursor = end + 1 + item.bytes + 1;
-    }
-  }
-  result.eligibleBytes = verified.reduce((sum, item) => sum + item.bytes, 0);
-  result.files = verified.length;
-  result.status = 'verified-unused';
-  if (!apply) return result;
-  if (git(checkout, ['rev-parse', 'HEAD']) !== head || git(checkout, ['status', '--porcelain'])) throw Error('Checkout changed during compaction review.');
-  if (parents.length && git(checkout, ['ls-files', '--others', '-z', '--', ...parents])) throw Error('Untracked files appeared during compaction review.');
-  checkedDirectories.clear();
-  for (const item of verified) {
-    const stamp = lstatSync(plainChild(checkout, item.path, checkedDirectories));
-    if (!stamp.isFile() || stamp.isSymbolicLink()) throw Error(`Linked checkout file: ${item.path}`);
-    if (stamp.size !== item.stamp.size || stamp.mtimeMs !== item.stamp.mtimeMs || stamp.ctimeMs !== item.stamp.ctimeMs) throw Error('Checkout file changed during review.');
-  }
-  git(checkout, ['update-index', '--refresh']);
-  setMetadataCheckout(checkout);
-  result.deletedBytes = verified.filter(item => !existsSync(resolve(checkout, item.path))).reduce((sum, item) => sum + item.bytes, 0);
-  if (verified.some(item => existsSync(resolve(checkout, item.path)))) throw Error('Verified checkout copies remain after sparse checkout.');
-  // Keep the canonical storage pathspecs usable by the permanent worktrees.
-  // Empty directories cost no payload copies and cannot stage sparse deletions.
-  for (const path of ['assets', 'assets/data', 'objects', 'reports']) {
-    const output = safeChild(checkout, path);
-    if (existsSync(output)) {
-      const stamp = lstatSync(output);
-      if (!stamp.isDirectory() || stamp.isSymbolicLink()) throw Error(`Unexpected library directory: ${path}`);
-    } else mkdirSync(output);
-  }
-  if (git(checkout, ['status', '--porcelain']) || git(checkout, ['rev-parse', 'HEAD']) !== head) throw Error('Unexpected checkout state after compaction.');
-  result.status = 'compacted';
-  return result;
-}
-
 export function runtimeMaterializationPeak(index, sourceFiles, presentHashes) {
   const source = new Map(sourceFiles.filter(file => !['.complete','.cache-owner.json'].includes(file.logical)).map(file=>[file.logical,file]));
   const pool = new Set(presentHashes);let poolBytes=0,privateBytes=0;
@@ -465,6 +341,8 @@ export function materializeRuntimeView({ root, index, source = null, fetch=false
     const disk = statfsSync(shared); if (disk.bavail * disk.bsize < additional + 5 * 1024 ** 3) throw Error('Runtime sharing requires its peak additional bytes plus 5 GiB headroom');
   }
   mkdirSync(pending, { recursive: true });
+  const missing=incoming.filter(([path,e])=>!sourceByPath.has(path)&&!present.has(e.sha256));
+  if(fetch&&missing.length>=16)release.prefetch(missing.map(([,e])=>e.stored));
   let copyFallbackBudgetChecked = false;
   const write = (logical, bytes, expected = null) => {
     const output = safeChild(pending, logical), sha256 = contentHash(bytes);
@@ -741,7 +619,6 @@ export function prepareOwnedLibraryData({ root, fetch, purpose = 'viewer', prefi
   const hasGit=existsSync(resolve(checkout,'.git'));
   if(hasGit)excludeReportStorage(librarySharedCheckout(root));
   const reportRoot = libraryReportRoot(root);
-  if (existsSync(resolve(checkout, '.working/report-owner.json'))) throw Error('Centralize existing report originals with --centralize-reports --apply before preparing data.');
   mkdirSync(reportRoot, { recursive: true });
   if (purpose === 'reports') return { repository: config.repository, revision: config.revision,
     checkout, materialized: null, files: {}, archiveFiles: index.files };

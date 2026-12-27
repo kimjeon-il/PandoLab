@@ -13,6 +13,26 @@ export function occupationAt(metadata,month) {
   return metadata.occupationHistory.find(row=>row.validFrom<=date&&(row.validTo===null||date<=row.validTo))??null;
 }
 
+// Detail navigation only. Never add occupation edges to the territorial hierarchy.
+export function detailRelations(repository, id, month, objectInfo) {
+  const rows = new Map(repository.children(id).map(child => [child.id, child]));
+  let mixed = false;
+  for (const entity of repository.list()) {
+    if (entity.id === id) continue;
+    const metadata = entity.properties?.metadata;
+    const occupier = metadata?.occupationHistory?.length
+      ? occupationAt(metadata, month)?.occupierId
+      : metadata?.historicalStatus === '군정' ? metadata.administeringEntityId : null;
+    if (occupier !== id) continue;
+    mixed = true;
+    rows.set(entity.id, entity);
+  }
+  return Array.from(rows.values(), child => {
+    const {name, flagUrl} = objectInfo(child.id);
+    return {id:child.id, name, flagUrl, affiliationType:mixed ? '관계' : affiliationTypeAt(child.properties?.metadata, month)};
+  });
+}
+
 // A child's free-text relationship label is source metadata, not a second parent graph.
 // The Core's dated parent relations alone decide whether a child has a parent.
 export function normalizeAffiliationMetadata(raw = {}) {

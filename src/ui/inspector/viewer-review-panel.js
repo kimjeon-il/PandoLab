@@ -7,7 +7,6 @@ import { collectViewerInspection } from './viewer-inspector-state.js';
 import { viewerPolicy } from '../../app/viewer-policy.js';
 import { renderCacheBudget } from '../../rendering/render-cache-budget.js';
 import { setLruEntry, touchLruEntry, trimLruEntries } from '../../runtime/lru-cache.js';
-import { createStoredAssetLoader } from '../../data/stored-asset-loader.js';
 import { territorialSourceLayout, validateTerritorialSourceGeometry } from '../../data/territorial-source-format.js';
 
 const SHA = /^[0-9a-f]{64}$/;
@@ -23,7 +22,7 @@ function element(document, name, className, value) {
 }
 /** Only consume the immutable source objects recorded by E3, after checking both raw and geometry SHA. */
 async function readReviewGeometry(inspection, sourceEntityId, change, {
-  fetchFn = globalThis.fetch, subtle = globalThis.crypto?.subtle, signal,
+  subtle = globalThis.crypto?.subtle, signal,
   sourceBytes = null, decodedResources, byteBudget,
 } = {}) {
   if (!inspection||change?.kind!=='geometry'||change.sourceEntityId!==sourceEntityId)
@@ -31,7 +30,7 @@ async function readReviewGeometry(inspection, sourceEntityId, change, {
   if (!subtle)no('원본 SHA 검증에는 보안 연결이 필요합니다.');
   const dataset = inspection.diff.dataset, output = [];
   if (sourceBytes)decodedResources = new Map();
-  async function readResource(revision, resource, sha256, side) {
+  async function readResource(resource, sha256, side) {
     signal.throwIfAborted();
     if (!resource||typeof resource.url!=='string'||!/^[-A-Za-z0-9_./]+$/.test(resource.url)
       ||resource.url.startsWith('/')||resource.url.split('/').some(p => !p||p==='.'||p==='..')
@@ -39,25 +38,17 @@ async function readReviewGeometry(inspection, sourceEntityId, change, {
       no('원본 자료의 전송 정보가 올바르지 않습니다.');
     const cached = touchLruEntry(decodedResources, sha256);
     if (cached?.byteLength===resource.decodedBytes)return cached;
-    const url = 'https://raw.githubusercontent.com/kimjeon-il/PandoLab-Data/'+revision+'/'+resource.url;
     let raw = sourceBytes?.get(sha256);
     if (!raw) {
       if (sourceBytes)no('원본 descriptor와 선택된 좌표 JSON 파일이 모두 필요합니다.');
-      if (typeof fetchFn!=='function')no('원본 자료를 가져올 연결이 없습니다.');
-      const response = await fetchFn(url, {credentials:'omit', mode:'cors', signal});
-      if (!response?.ok)no('원본 Git 객체를 가져오지 못했습니다 ('+side+').');
-      const header = Number(response.headers?.get('content-length'));
-      if (header>16*1024*1024)no('원본 파일이 허용된 용량을 초과합니다.');
-      raw = new Uint8Array(await response.arrayBuffer());
-      if (raw.byteLength>16*1024*1024)no('원본 파일이 허용된 용량을 초과합니다.');
-      const loader = createStoredAssetLoader({dataRevision:revision, resolveUrl:() => url, cacheStorage:null});
-      const decoded = await loader.decodeStoredAsset(raw.buffer, {...resource, maxDecodedBytes:16*1024*1024},
-        'review','source-'+side,'검수 원본', buffer => new Uint8Array(buffer));
-      raw = decoded.value;
+      const encoded=resource.sourceBase64;
+      if(typeof encoded!=='string'||encoded.length!==4*Math.ceil(resource.decodedBytes/3))
+        no('검수 자료에 원본이 없거나 크기가 다릅니다.');
+      raw=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
     }
     if (!ArrayBuffer.isView(raw)||raw.byteLength!==resource.decodedBytes||raw.byteLength>16*1024*1024||raw.byteLength===0)
       no('원본 파일의 형식 또는 크기가 올바르지 않습니다.');
-    if (hex(await subtle.digest('SHA-256', raw))!==sha256)no('원본 Git 객체 SHA-256 불일치: '+side);
+    if (hex(await subtle.digest('SHA-256', raw))!==sha256)no('원본 객체 SHA-256 불일치: '+side);
     signal.throwIfAborted();
     setLruEntry(decodedResources, sha256, raw);
     trimLruEntries(decodedResources, null, byteBudget, bytes => bytes.byteLength, null, {entryLimit:64});
@@ -71,7 +62,7 @@ async function readReviewGeometry(inspection, sourceEntityId, change, {
     const row = inspection.diff.readObjects.find(x => x.revision===revision
       &&x.sourceEntityId===sourceEntityId);
     if (!row||!SHA.test(row.sha256))no('해당 리비전의 원본 객체 해시가 없습니다.');
-    const raw = await readResource(revision, row.resource, row.sha256, side);
+    const raw = await readResource(row.resource, row.sha256, side);
     let entity;
     try {entity = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(raw));}
     catch{no('원본 객체 JSON을 읽을 수 없습니다.');}
@@ -84,7 +75,7 @@ async function readReviewGeometry(inspection, sourceEntityId, change, {
     if (receipts?.length!==1||receipts[0].sha256!==ref.sha256||receipts[0].resource.decodedBytes!==ref.bytes)
       no('좌표 자원의 해시 또는 전송 정보가 검수 기록과 다릅니다.');
     let geometry;
-    try {geometry = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(await readResource(revision, receipts[0].resource, ref.sha256, side+'-geometry')));}
+    try {geometry = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(await readResource(receipts[0].resource, ref.sha256, side+'-geometry')));}
     catch (error) {no('원본 좌표를 읽을 수 없습니다: '+error.message);}
     if (geometry.type!==ref.type||!['Polygon','MultiPolygon'].includes(geometry.type))no('대상 좌표 형식이 일치하지 않습니다.');
     const body = new TextEncoder().encode(JSON.stringify(geometry));
@@ -178,7 +169,7 @@ function renderGeometryPair(document, geometries) {
   }
 }
 
-/** Overlay-only UI owner; does not own the map, Core document, or Git write access. */
+/** Overlay-only UI owner; does not own the map, Core document, or write access. */
 export function createViewerReviewPanel({document, window, map, documentSession, isBuiltinMap, meta = {}, onError = () => {}, notify = () => {},
   readDiagnostics = () => [], readPerformance = () => null, readMonth = () =>'', createHistory, goToHistoryMonth} = {}) {
   if (!document||!window||!map||typeof documentSession?.documentModel?.snapshot!=='function'||typeof isBuiltinMap!=='function')
@@ -499,7 +490,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
     feedback('reviewCompareStatus','원본 형상 확인 중…','working'); clearPreview();
     try {
       const pair = await readReviewGeometry(current, entity, change, {
-        fetchFn:window.fetch?.bind(window), subtle:window.crypto?.subtle,
+        subtle:window.crypto?.subtle,
         signal:activeFetch.signal, decodedResources, byteBudget, sourceBytes:useLocal?rawObjectBytes:null,
       });
       if (!isCurrent())return;
@@ -532,7 +523,7 @@ export function createViewerReviewPanel({document, window, map, documentSession,
         const digest = hex(await window.crypto.subtle.digest('SHA-256', bytes));
         if (!isCurrent())return;
         const item = current.diff.readObjects.find(x => x.sourceEntityId===subject&&(x.sha256===digest||x.geometryResources.some(g => g.sha256===digest)));
-        if (!item)no('이 파일은 선택된 객체의 E3 Git SHA와 일치하지 않습니다.');
+        if (!item)no('이 파일은 선택된 객체의 E3 SHA와 일치하지 않습니다.');
         records.set(digest, bytes);
       }
       if (!isCurrent())return;

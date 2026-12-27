@@ -1,3 +1,4 @@
+import {edition as remoteEdition,channelHead,requireAncestor} from './library-editions.mjs';
 import {writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {gunzipSync} from 'node:zlib';
@@ -19,7 +20,7 @@ function readLsibDisplayInputs({root=defaultRoot,cutoff,revision=libraryConfig(r
  if(date?.precision!=='date'||date.canonical!==cutoff)throw Error('Specify an exact LSIB display date');
  if(!/^[a-f0-9]{40}$/.test(revision))throw Error('Specify an exact Library revision');
  const checkout=librarySharedCheckout(root);
- const archive=JSON.parse(git(checkout,['show',revision+':archive/index.json']));
+ const archive=remoteEdition(revision).index;
  function entry(path){
   if(!archive.files[path])throw Error('Missing LSIB display input: '+path);
   return archive.files[path];

@@ -4,7 +4,7 @@ import {chmodSync,closeSync,copyFileSync,existsSync,lstatSync,mkdirSync,openSync
 import {dirname,relative,resolve,sep} from "node:path";
 import {REPORT_SUBJECTS} from "./library-report-layout.mjs";
 import {makePrivate,removeContentLink,replaceLibraryFile,shareContentFile} from "./library-content.mjs";
-import {defaultRoot,gitOptions,git,libraryCheckout,libraryReportRoot,librarySharedCheckout,reportDigest,libraryOwnerId,plainReportFiles,safeChild,decodeArchiveEntry,withLibraryLock,setMetadataCheckout} from "./library-context.mjs";
+import {defaultRoot,gitOptions,git,libraryCheckout,libraryReportRoot,librarySharedCheckout,reportDigest,libraryOwnerId,plainReportFiles,safeChild,decodeArchiveEntry,withLibraryLock} from "./library-context.mjs";
 
 export function reportRegistry(root) {
   const path = resolve(libraryReportRoot(root), '.owners.json');

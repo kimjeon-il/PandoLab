@@ -45,10 +45,9 @@ Read [development policy](docs/policies/development.md#브랜치와-작업공간
   to local one-off scripts under .library-data as well as shared generators.
   Use the paired library's GIS storage helpers for temporary extractions and
   review outputs. Keep current inputs, ongoing reviews and unique evidence.
-- Keep library archive contents in the shared Git object store. Check out
-  metadata only for archive blobs. Full report originals live once in the shared library root reports/; hydrate only requested alternate editions.
-  Do not expand all archive blobs or reports in every worktree. An unhydrated
-  file is not a deletion; never stage its absence as one.
+- Library data lives in verified release assets. Never stage library bytes,
+  Git data branches, recovery refs or copies of deleted editions. Keep only
+  requested working inputs locally. Missing inputs never imply deletion.
 - Retain materialized caches only while referenced by a worktree pin, mount,
   running app, development server or verification workflow. Verify all these
   consumers before retiring a cache. Unused, reproducible caches, duplicate
@@ -92,18 +91,18 @@ Read [development policy](docs/policies/development.md#브랜치와-작업공간
 - `kimjeon-il/PandoLab-Data` owns library objects, runtime data, original GIS sources, reports/evidence and non-Viewer authoring/administration tools with their focused tests. This repository owns Viewer code, common product computation, runtime build/storage support, contracts, fixtures and application checks.
 - The library source checkout may run affected tool tests with small fixtures and explicitly selected native CI. Its linked data/metadata worktrees remain storage-only. Data/report changes do not trigger tool checks, whole-catalog validation or GIS regeneration. Keep tool-code pins independent of branch-specific data pins; preserve source directories only in the shared code checkout.
 - `config/library-data.json` pins the paired data revision for this branch. Run `node tools/data/library-data.mjs` to prepare the fixed ignored data cache and mounts. Never add mounted data to app Git.
-- Stored reports belong to the external checkout's `reports/`, following its canonical AGENTS.md and structured archive metadata. `tools/data/report-paths.mjs` uses the central raw originals in the shared library root `reports/`, with explicit read/write access, `.owners.json` revisions, `.variants/<sha256>` editions and independent `.edits/<branch>` work. Runtime preparation must not restore all reports. Use `node tools/data/library-data.mjs --store --include-prefix=reports/<scope>` to archive selected changes; report-only storage leaves the runtime pin unchanged. Missing unhydrated reports are not deletions; explicit removals require `--remove-path=reports/<file>` after the original has been explicitly preserved elsewhere or removed from the working scope. Keep sources, revision, scope and unverified claims; preserve historical compressed evidence and all unique original bytes.
+- Stored reports belong to the external checkout's `reports/`, following its canonical AGENTS.md and structured archive metadata. `tools/data/report-paths.mjs` reads verified remote originals on demand, with explicit read/write access, `.owners.json` revisions, `.variants/<sha256>` editions and independent `.edits/<branch>` work. Runtime preparation must not restore all reports. Use `node tools/data/library-data.mjs --store --include-prefix=reports/<scope>` to archive selected changes; report-only storage leaves the runtime pin unchanged. Missing unhydrated reports are not deletions; explicit removals require `--remove-path=reports/<file>` after the original has been explicitly preserved elsewhere or removed from the working scope. Keep sources, revision, scope and unverified claims; preserve historical compressed evidence and all unique original bytes.
 - Keep branch-specific data/WASM pairings; do not replace a work branch pin with main's pin without reviewing the actual data changes.
 - Until the independent channel is qualified and deployed, public Web publication uses only the data revision pinned by the deployed Pando main commit. The external review tool records local changes independently. Only an explicit publish or restore can promote a selected release through the enabled map-public channel. Viewer sessions and their workers retain the same verified manifest. Store and push completed runtime scopes, verify the remote revision, then integrate the reviewed pin into main; the Pages workflow stages those exact assets and verifies live code/data identities and transfer hashes. Do not overlay an independent storage-main channel, publish from application save/sync, or regenerate the full GIS during deployment. Report-only publication and private branch work remain independent.
 
 ### Report task completion (mandatory)
 
 - Ordinary code changes, bug fixes, refactors, routine checks, and cleanup do not require a separate report or evidence archive. Keep repository Markdown only for agent instructions, current canonical policies/navigation and required third-party notices. Do not create or retain task-specific plans, implementation manuals, execution diaries or completion reports; integrate valid general rules into the existing policy owner and remove the task document and its references. Summarize the change and verification in the final response or commit/PR description. Create a report only when the user explicitly requests one or when the work produces unique research, source data, or evaluation evidence that must be retained.
-- Writing or editing a report/evidence file is not task completion. After finishing the task's selected report scopes, run `node tools/data/library-data.mjs --publish-reports --include-prefix=reports/<scope>`. This single operation archives originals, commits only those reports to the shared library main, pushes, and verifies the remote bytes. Run it again after any later report edit, including final evidence updates.
-- Use `node tools/data/library-data.mjs --check-reports --include-prefix=reports/<scope>` for a fresh completion check. Record the verified library commit and scope in the final response. A local file, local commit, or successful application deployment alone does not establish remote report archival.
+- Writing or editing a report/evidence file is not task completion. After finishing the task's selected report scopes, run `node tools/data/library-data.mjs --publish-reports --include-prefix=reports/<scope>`. This single operation uploads only the selected changes to the reports channel and verifies the remote bytes. Run it again after any later report edit, including final evidence updates.
+- Use `node tools/data/library-data.mjs --check-reports --include-prefix=reports/<scope>` for a fresh completion check. Record the verified release identifier and scope in the final response. A local file, local commit, or successful application deployment alone does not establish remote report archival.
 - Publishing completed task-owned report scopes has standing user authorization. This does not authorize publishing unfinished drafts, other tasks' scopes, runtime data changes, private application commits, application main integration, or deployment. Keep branch-specific runtime pins and other work intact.
 - Scope completion explicitly; never publish all reports merely to hide a missing selected scope. Do not publish on every file write or run a background full-project watcher. Report-only completion must not prepare/copy runtime datasets.
-- If storage is locked, main diverges, or publication/remote verification fails, preserve originals and pending commits, report the exact incomplete step, and do not claim report completion. Do not remove another writer's lock, stash/reset work, force-push, or silently include unrelated unpublished history.
+- If storage is locked, the channel advances, or publication/remote verification fails, preserve originals and pending commits, report the exact incomplete step, and do not claim report completion. Do not remove another writer's lock, stash/reset work, force-push, or silently include unrelated unpublished history.
 
 ### Report subjects and independent editions
 
@@ -118,7 +117,7 @@ and `reports`; development uses `ui`, `rendering`, `performance`, `ci`,
 report and use Node report helpers with these canonical paths; do not
 recreate retired categories or legacy aliases. Keep runtime/GIS mounts fixed.
 Runtime pins and report revisions are independent. Preserve each owner's
-report revision and its `refs/pando/reports/<owner>` protection during runtime
+remote report selection during runtime
 preparation/storage and publish only explicitly completed report scopes.
 
 ## Map Toolkit release completion (mandatory)

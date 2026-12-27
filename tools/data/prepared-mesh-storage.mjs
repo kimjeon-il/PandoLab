@@ -1,3 +1,4 @@
+import {edition as remoteEdition,channelHead,requireAncestor} from './library-editions.mjs';
 import {applyPreparedMeshDelta,preparedMeshDeltaLayout} from '../../src/data/prepared-mesh-delta.js';
 import {decodePhysicalResource,loadPhysicalLandGeometry} from '../../src/data/physical-land-patch.js';
 import {createHash} from 'node:crypto';
@@ -45,7 +46,7 @@ function createPreparedMeshDelta(base,target){
 async function factorPreparedPhysicalMeshes({root=defaultRoot,apply=false,push=false}={}){
  if(push&&!apply)throw Error('Mesh publication requires applied verified storage');
  const config=libraryConfig(root),checkout=libraryCheckout(root),manifestPath='assets/data/prepared-polygons/generated/v2/manifest.json';
- const archive=JSON.parse(execFileSync('git',[...gitOptions,'show',config.revision+':archive/index.json'],{cwd:checkout,maxBuffer:16*1024*1024}));
+ const archive=remoteEdition(config.revision).index;
  const read=p=>decodeArchiveEntry(checkout,archive.files[p],config.revision),original=read(manifestPath),manifest=JSON.parse(original),physical=JSON.parse(read('assets/data/physical-land/v1/manifest.json'));
  const decoded=spec=>{const stored=read(spec.url);if(stored.length!==spec.compressedBytes||hash(stored)!==spec.sha256)throw Error('Prepared source transfer mismatch: '+spec.url);
   const bytes=spec.encoding==='gzip'?gunzipSync(stored):stored;if(bytes.length!==spec.decodedBytes)throw Error('Prepared source decoded size mismatch');return bytes;};
@@ -76,7 +77,7 @@ async function factorPreparedPhysicalMeshes({root=defaultRoot,apply=false,push=f
   }
  });
  if(!push)return {revision:config.revision,applied:apply,changes};
- const revision=storeLibraryData({root,push:true,prefixes:[...files.keys()]}),storedArchive=JSON.parse(execFileSync('git',[...gitOptions,'show',revision+':archive/index.json'],{cwd:checkout,maxBuffer:16*1024*1024}));
+ const revision=storeLibraryData({root,push:true,prefixes:[...files.keys()]}),storedArchive=remoteEdition(revision).index;
  for(const [p,bytes]of files)if(!decodeArchiveEntry(checkout,storedArchive.files[p],revision).equals(bytes))throw Error('Stored mesh bytes differ: '+p);
  return {revision,applied:true,changes,verifiedStoredFiles:files.size};
 }

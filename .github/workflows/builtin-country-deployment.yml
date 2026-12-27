@@ -47,20 +47,11 @@ jobs:
           set -euo pipefail
           test "$(git ls-remote origin refs/heads/work/active | cut -f1)" = "$GITHUB_SHA"
           node --input-type=module -e 'import assert from "node:assert/strict"; import {libraryConfig} from "./tools/data/library-context.mjs"; const pin=libraryConfig(); assert.equal(pin.repository,"kimjeon-il/PandoLab-Data"); assert.match(process.env.DATA_REVISION,/^(?!0{40}$)[a-f0-9]{40}$/); assert.equal(pin.revision,process.env.DATA_REVISION)'
-      - uses: actions/checkout@v5
-        with:
-          repository: kimjeon-il/PandoLab-Data
-          ref: work/active
-          path: .library-data/repository
-          sparse-checkout: archive
-          fetch-depth: 0
-          persist-credentials: false
       - name: Prepare exact pinned library data
         env:
           DATA_REVISION: ${{ inputs.data_revision }}
         run: |
           set -euo pipefail
-          test "$(git -C .library-data/repository rev-parse HEAD)" = "$DATA_REVISION"
           node tools/data/library-data.mjs
       - name: Verify country files and optionally publish the scoped delta
         env:

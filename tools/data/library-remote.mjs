@@ -50,7 +50,11 @@ export function publicCatalog({tag,object,revision},get=download){
     if(part.length!==length)throw Error('Unexpected library range: '+path);
     return decodeLibraryArchiveBytes(part,{stored:path,encoding,bytes,sha256});
   }
-  return {read,prefetch,decode:entry=>decodeLibraryArchiveBytes(read(entry.stored),entry,{readStored:read})};
+  function location(path){
+    if(!Object.hasOwn(catalog.files,path))throw Error('Missing library asset: '+path);
+    return {...catalog.files[path],tag};
+  }
+  return {read,prefetch,location,decode:entry=>decodeLibraryArchiveBytes(read(entry.stored),entry,{readStored:read})};
 }
 
 // Only reviewed public inputs belong here. No repository or visibility changes.

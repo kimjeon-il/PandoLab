@@ -11,30 +11,24 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /tools/build/build-hydro-packfile.mjs
-            /tools/data/library-data.mjs
-            /tools/data/library-report-layout.mjs
-            /tools/data/library-content.mjs
-            /config/library-data.json
-      - uses: actions/checkout@v5
-        with:
-          repository: kimjeon-il/PandoLab-Data
-          ref: 81c45d11d1265e287dd21aaf0127c1112aca1176
-          path: historical-hydro
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /assets/data/hydro/v0.13.0/
-            /assets/data/hydro/v0.13.1/
       - uses: actions/setup-node@v5
         with:
           node-version: "24"
       - name: Reproduce and verify historical fragments outside the published asset tree
         run: |-
+          node --input-type=module <<'NODE'
+          import {edition} from './tools/data/library-editions.mjs';
+          import {libraryConfig,safeChild} from './tools/data/library-context.mjs';
+          import {mkdirSync,writeFileSync} from 'node:fs';
+          import {dirname} from 'node:path';
+          const source=edition(libraryConfig().revision);
+          for(const [path,entry] of Object.entries(source.index.files)){
+            if(!/^assets\/data\/hydro\/v0\.13\.[01]\//.test(path))continue;
+            const out=safeChild('historical-hydro',path);
+            mkdirSync(dirname(out),{recursive:true});
+            writeFileSync(out,source.decode(entry),{flag:'wx'});
+          }
+          NODE
           node tools/build/build-hydro-packfile.mjs --source historical-hydro/assets/data/hydro/v0.13.1 --output "$RUNNER_TEMP/historical-hydro-v0.13.2"
           node tools/build/build-hydro-packfile.mjs --source historical-hydro/assets/data/hydro/v0.13.1 --output "$RUNNER_TEMP/historical-hydro-v0.13.2" --check
       - uses: actions/upload-artifact@v6
