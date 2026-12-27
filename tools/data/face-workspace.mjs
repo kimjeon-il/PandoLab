@@ -1162,7 +1162,9 @@ export function faceWorkspace(data){
           decisions?.batches.some(b=>b.decisions.some(d=>d.face===face&&d.from<=end&&start<=d.to)))
           throw Error('Resolve shared ownership first '+id+' '+face);
         parents.push(face);
-        removed.set(face,split(current,start,end,r=>({...r,ids:[]})).filter(r=>r.ids.length));
+        // The edit window may straddle a transfer on just one island.
+        removed.set(face,current.flatMap(row=>row.ids.includes(id)
+          ?split([row],start,end,()=>null).filter(Boolean):[row]));
       }
       ranges.push({start,end,owners:chain,...(referenceCuts?{partition:hash([...referenceCuts].sort())}:{})});
     }

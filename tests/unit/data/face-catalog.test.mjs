@@ -52,6 +52,18 @@ test('concurrent editors reserve disjoint persistent numbers and record split an
   try{assert.equal(db.reserve(counts,'next').edge.start,16);}finally{db.close();}
 });
 
+test('a replacement spanning a handover preserves the previous owner through the transfer eve',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const previous={from:'1918-10-31',to:'1918-11-03',ids:['AUT']};
+  const end='1919-07-31',ring=[[0,0],[1,0],[1,1],[0,0]];
+  const w=faceWorkspace({arcs:new Map([[1,{left:1,right:0,data:'a'}]]),sides:new Map([[1,[1]]]),
+    alternates:new Map(),owners:new Map([[1,[{...previous},{from:'1918-11-04',to:end,ids:['ITA']}]]]),
+    topology:{references:new Map([['a',[1]]]),runs:[ring.map(xy=>({raw:xy,xy}))]}});
+  w.edit({territories:[{id:'ITA',start:'1918-11-01',end,
+    geometry:{type:'MultiPolygon',coordinates:[[[[2,0],[3,0],[3,1],[2,0]]]]}}]},true);
+  assert.deepEqual(w.owners.get(1),[previous]);
+});
+
 test('a mainland replacement preserves adjudicated precision faces without exposing detached slivers',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const start='1918-11-01',end='1918-11-30',span={from:start,to:end,ids:['a']};
