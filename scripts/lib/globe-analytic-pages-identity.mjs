@@ -59,10 +59,19 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
     fail('Territory index page differs from native source');
   }
  }
+ let lastPack,body;
  const shared=pools?[...pools.vertex,...pools.run,...Object.values(pools.owner)]:[];
  for(const spec of [...shared,...manifest.bands.flatMap(b=>b.chunks)]){
   if(!hex(spec.sha256)||!hex(spec.contentSha256)||!Number.isSafeInteger(spec.rowCount)||spec.rowCount<=0)fail('Invalid exact source chunk');
-  check({...spec,url:a.chunkBase+spec.sha256+'.gz',encoding:'gzip'},a.chunkBase+spec.sha256+'.gz');
+  if(spec.pack){
+   const {sha256,bytes,offset}=spec.pack,url=a.chunkBase+sha256+'.bin';
+   if(!Number.isSafeInteger(offset)||offset<0||!positive(spec.compressedBytes)||offset+spec.compressedBytes>bytes)fail('Invalid pool range');
+   if(lastPack!==sha256){
+    body=check({url,sha256,compressedBytes:bytes,decodedBytes:bytes,encoding:'identity'},url,{identity:true,read:true});
+    lastPack=sha256;
+   }
+   if(body.length!==bytes||sha(body.subarray(offset,offset+spec.compressedBytes))!==spec.sha256)fail('Invalid pool member');
+  }else check({...spec,url:a.chunkBase+spec.sha256+'.gz',encoding:'gzip'},a.chunkBase+spec.sha256+'.gz');
  }
  const physicalBase='assets/data/analytic-physical/',p=a.physical;
  if(!p||p.from!=='0001-01-01'||p.to!=='9999-12-31'||p.chunkBase!==physicalBase+'chunks/'||!hex(p.manifestSha256)||p.manifest?.sha256!==p.manifestSha256)fail('Missing complete analytic physical archive');

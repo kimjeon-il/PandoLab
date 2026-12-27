@@ -210,7 +210,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
   }
  }
  function uploadInitialWorld(a,camera){
-  if(vectorSource||!a.pagedRows)return;
+  if(vectorSource||(!a.pagedRows&&!a.rows))return;
   bindVectorResources(a);
   vectorCache.get(vectorSource).strokePlan?.upload(renderer,camera);
  }

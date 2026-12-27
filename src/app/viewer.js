@@ -64,8 +64,10 @@ function start() {
         if(a&&(!id||id===map.mapProject.projectId)){
           const loader=createStoredAssetLoader({dataRevision:map.dataRevision,cachePolicy:'immutable',deferCacheWrite:true,
             resolveUrl:row=>new URL(row.url,document.baseURI).href});
-          startupAssets=createStartupAssetPool(loader,{signal:controller.signal});
-          void startupAssets.warm([...(a.coreRead?.parts??[]),a.renderCatalog,a.manifest,a.physical?.manifest,a.countryLabels]);
+          const required=[...(a.coreRead?.parts??[]),a.renderCatalog,a.manifest,a.physical?.manifest,a.countryLabels];
+          const maxDecodedBytes=(navigator.deviceMemory<=2?24:48)*1024**2;
+          startupAssets=createStartupAssetPool(loader,{signal:controller.signal,maxDecodedBytes});
+          void startupAssets.warm(required,{storedFallback:required});
         }else if (!coreReady) warmCatalog(map,controller.signal).catch(error => {
           if (!controller.signal.aborted) console.debug('Startup catalog prefetch deferred to renderer',error);
         });

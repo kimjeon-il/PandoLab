@@ -295,7 +295,33 @@ async function loadRepresentation(spec, phase, key, label, validate, signal, rep
 }
 
 
-const loadAsset = (spec, phase, key, label, validate, signal = null) => loadRepresentation(spec, phase, key, label, validate, signal,'decoded');
+// A transfer owns multiple gzip members. Share only verified immutable
+// bytes, retaining a bounded window for adjacent inspection requests.
+const packs=new Map();
+async function loadAsset(spec, phase, key, label, validate, signal = null){
+ if(!spec.pack)return loadRepresentation(spec,phase,key,label,validate,signal,'decoded');
+ signal?.throwIfAborted();
+ const {sha256,bytes,offset}=spec.pack;
+ if(!hasImmutableAssetHash(sha256)||!hasImmutableAssetHash(spec.sha256)||
+    !spec.url.endsWith('/'+spec.sha256+'.gz')||!Number.isSafeInteger(bytes)||bytes<=0||bytes>32*1024*1024||
+    !Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(spec.compressedBytes)||
+    spec.compressedBytes<=0||offset+spec.compressedBytes>bytes)throw Error('Invalid signed block range');
+ const url=spec.url.slice(0,-67)+sha256+'.bin';
+ const transport={url,sha256,compressedBytes:bytes,decodedBytes:bytes,encoding:'identity'};
+ let flight=packs.get(sha256);
+ if(!flight){
+  flight=loadRepresentation(transport,phase,sha256,label,b=>b,null,'stored').then(result=>result.value);
+  flight.catch(()=>{if(packs.get(sha256)===flight)packs.delete(sha256);});
+ }
+ packs.delete(sha256);packs.set(sha256,flight);
+ if(packs.size>8)packs.delete(packs.keys().next().value);
+ const packed=await waitForConsumer(flight,signal);
+ if(packed.byteLength!==bytes)throw Error('Invalid signed transfer size');
+ const member=packed.slice(offset,offset+spec.compressedBytes);
+ const result=await decodeStoredAsset(member,spec,phase,key,label,validate);
+ signal?.throwIfAborted();
+ return result;
+}
 const loadStoredAsset = (spec, phase, key, label, validateStoredBytes, signal = null) => {
  if (typeof validateStoredBytes!=='function')throw new TypeError('A stored-byte format validator is required.');
  return loadRepresentation(spec, phase, key, label, validateStoredBytes, signal,'stored');

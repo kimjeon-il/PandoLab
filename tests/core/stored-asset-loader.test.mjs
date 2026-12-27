@@ -9,6 +9,22 @@ const cacheKey=new URL('/.pandolab-cache/content/'+sha256,spec.url).href;
 const decode=bytes=>new TextDecoder().decode(bytes);
 const load=(loader,row=spec,signal)=>loader.loadAsset(row,'startup','lines','map lines',decode,signal);
 
+test('signed pool members share one verified download and reject invalid slices',async()=>{
+ const {gzipSync}=await import('node:zlib');
+ const hash=b=>createHash('sha256').update(b).digest('hex');
+ const parts=['first','second'].map(v=>gzipSync(v)),bytes=Buffer.concat(parts);
+ const requests=[];
+ const loader=createStoredAssetLoader({dataRevision:'test',resolveUrl:s=>s.url,
+  cachePolicy:'immutable',cacheStorage:null,subtle:webcrypto.subtle,
+  fetchFn:async url=>{requests.push(url);return new Response(bytes);}});
+ const specs=parts.map((p,i)=>({url:'https://viewer.test/'+hash(p)+'.gz',sha256:hash(p),
+  encoding:'gzip',compressedBytes:p.length,decodedBytes:i?6:5,
+  pack:{bytes:bytes.length,sha256:hash(bytes),offset:i?parts[0].length:0}}));
+ assert.deepEqual(await Promise.all(specs.map(s=>load(loader,s).then(r=>r.value))),['first','second']);
+ assert.deepEqual(requests,['https://viewer.test/'+hash(bytes)+'.bin']);
+ await assert.rejects(load(loader,{...specs[0],pack:{...specs[0].pack,offset:1}}));
+});
+
 function storageFixture(){
  const values=new Map(),calls={reads:0,writes:0,deletes:0};
  const cache={
@@ -159,8 +175,10 @@ test('an open Viewer, lake manifest and late place Worker follow one immutable m
  const active={format:1,generation:2,release:'d'.repeat(40),sha256:createHash('sha256').update(data).digest('hex')};
  let current=active;
  const fetchFn=async url=>{
-   if(url.includes('/current.json'))return Response.json(current);
-   assert.ok(url.includes('/'+active.release+'/'));
+   if(url.includes('/releases/499295198/assets?'))return Response.json([
+    {name:'map-pointer-'+current.generation,label:JSON.stringify(current),state:'uploaded'}
+   ]);
+   assert.ok(url.includes('/library-data-channels-v1/'+active.release+'-'));
    return new Response(url.endsWith('map.json')?data:'globe')
  };
  const session=await openPublishedMap(source,{fetchFn});
@@ -179,7 +197,7 @@ test('an open Viewer, lake manifest and late place Worker follow one immutable m
  const service=createHydroService({fetchWithRetry,dataVersion:'test',manifestUrl:()=>new URL('https://viewer.test/'+lake),
    getLoadState:()=>'idle',onLoading(){},onRetry(){},onFailure:assert.fail,acceptManifest:async()=>true});
  assert.equal(await service.load(),true);
- assert.ok(request.mock.calls[0].arguments[0].endsWith('/'+active.release+'/objects/'+manifest.files[lake].sha256));
+ assert.ok(request.mock.calls[0].arguments[0].endsWith('/library-data-channels-v1/'+active.release+'-'+manifest.files[lake].sha256));
  await assert.rejects(openPublishedMap(source,{fetchFn}),/목록/);
  const events=new EventTarget();
  const storage=new Map();
@@ -194,7 +212,7 @@ test('an open Viewer, lake manifest and late place Worker follow one immutable m
  t.mock.method(console,'warn',()=>{});
  const build={...source,...snapshot.buildMeta};
  const open=()=>openPublishedMap(build,{allowFallback:true,fetchFn:async url=>
-   url.includes('api.github.com')?new Response(null,{status:403}):fetchFn(url)});
+   url.includes('api.github.com')&&current.sha256!==active.sha256?new Response(null,{status:403}):fetchFn(url)});
  assert.equal((await open()).mapChannel,false);
  current=active;
  assert.equal((await open()).publication.release,active.release);
