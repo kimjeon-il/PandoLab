@@ -11,8 +11,10 @@ export function territoryPath(checkout){return join(checkout,'.pando-store','wor
 export function territoryStore(checkout){
  mkdirSync(join(checkout,'.pando-store'),{recursive:true});
  const db=new DatabaseSync(territoryPath(checkout));
- db.exec(`PRAGMA busy_timeout=15000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
- PRAGMA foreign_keys=ON;
+ try{
+ db.exec('PRAGMA busy_timeout=15000; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON');
+ if(db.prepare('PRAGMA journal_mode').get().journal_mode!=='wal')db.exec('PRAGMA journal_mode=WAL');
+ if(db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table' AND name IN ('counter','edition_catalog','member','lineage','extent','publication')").get().n!==6)db.exec(`
  CREATE TABLE IF NOT EXISTS edition(id INTEGER PRIMARY KEY, revision TEXT UNIQUE NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP);
  CREATE TABLE IF NOT EXISTS block(id INTEGER PRIMARY KEY, sha TEXT NOT NULL, size INTEGER NOT NULL, packed INTEGER NOT NULL, body BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS member(edition INTEGER REFERENCES edition, path TEXT, block INTEGER REFERENCES block, PRIMARY KEY(edition,path)) WITHOUT ROWID;
@@ -32,9 +34,11 @@ export function territoryStore(checkout){
  CREATE VIRTUAL TABLE IF NOT EXISTS extent USING rtree(id,minX,maxX,minY,maxY);
  CREATE TABLE IF NOT EXISTS bounds(id INTEGER PRIMARY KEY,block INTEGER REFERENCES block,number INTEGER,first TEXT,last TEXT, UNIQUE(block,number,first));
  CREATE TABLE IF NOT EXISTS change_log(edition INTEGER REFERENCES edition,ordinal INTEGER,body TEXT NOT NULL,PRIMARY KEY(edition,ordinal)) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS edition_catalog(root TEXT,rev TEXT,body TEXT NOT NULL,checksum TEXT NOT NULL,PRIMARY KEY(root,rev)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS counter(kind TEXT PRIMARY KEY,n INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS publication(edition INTEGER PRIMARY KEY REFERENCES edition, published TEXT NOT NULL);
  `);
+ }catch(error){db.close();throw error;}
  const sql=new Map();
  function stmt(s){if(!sql.has(s))sql.set(s,db.prepare(s));return sql.get(s);}
  const lookup=revision=>revision==null?undefined:stmt('SELECT id FROM edition WHERE revision=?').get(revision)?.id;
@@ -149,6 +153,28 @@ export function territoryStore(checkout){
   check(!stmt('PRAGMA foreign_key_check').get(),'foreign keys');
   return {...sizes,files:members.length,faces:limits.size};
  }
+ function catalog(revision,meta){
+  const ed=lookup(revision);
+  if(!ed)return;
+  if(meta){
+   const bytes=Buffer.from(JSON.stringify(meta));
+   // This immutable remote receipt can be fetched again. A reader must not
+   // queue behind a journal writer just to populate this optional index.
+   db.exec('PRAGMA busy_timeout=0');
+   try{
+    stmt("INSERT OR IGNORE INTO edition_catalog VALUES('territory-index',?,?,?)").run(revision,gzipSync(bytes,{level:1}),digest(bytes));
+    return true;
+   }catch(error){
+    if((error.errcode&255)!==5)throw error;
+    return false;
+   }finally{db.exec('PRAGMA busy_timeout=15000');}
+  }
+  const record=stmt("SELECT checksum AS sha,body FROM edition_catalog WHERE root='territory-index' AND rev=?").get(revision);
+  if(!record)return;
+  const bytes=gunzipSync(record.body);
+  check(digest(bytes)===record.sha,'damaged catalog');
+  return JSON.parse(bytes);
+ }
  function published(revision,expected){
   return transaction(()=>{
    const ed=lookup(revision);
@@ -181,6 +207,42 @@ export function territoryStore(checkout){
     !stmt('SELECT 1 FROM member m JOIN block b ON b.id=m.block WHERE m.path=? AND b.sha=? LIMIT 1').get(path,s.sha256))absent.set(path,s);
   return absent;
  }
+ // Compare logical rows across page boundaries. Moving a row to a different
+ // compressed page or renumbering vertex slots does not change its version.
+ function differences(previous,changed){
+  const rows=[new Map(),new Map()];
+  const before=new Map(stmt('SELECT path,block FROM member WHERE edition=?').all(lookup(previous)??-1).map(r=>[r.path,r.block]));
+  function collect(target,path,bytes){
+   const kind=path.slice(root.length).split('/')[0];
+   const records=JSON.parse(kind==='render'?gunzipSync(bytes):bytes);
+   if(kind==='render'&&!Array.isArray(records))return;
+   function add(key,value){
+    if(!target.has(key))target.set(key,[]);
+    target.get(key).push(JSON.stringify(value));
+   }
+   for(const row of records){
+    if(kind==='owner')add('face:'+row[0],row.slice(1));
+    if(kind==='render'&&row?.box)add('edge:'+row.id,[row.left,row.right,row.sourceSha256,
+     row.variants.map(v=>[v.from,v.to,v.sourceSha256])]);
+   }
+  }
+  for(const path of new Set([...before.keys(),...changed.keys()])){
+   if(!/^(owner|render)\//.test(path.slice(root.length)))continue;
+   const row=changed.get(path);
+   if(before.has(path)&&before.get(path)===row?.id)continue;
+   if(before.has(path))collect(rows[0],path,read(previous,path));
+   if(row){
+    const origin=row.id&&stmt('SELECT e.revision FROM member m JOIN edition e ON e.id=m.edition WHERE m.block=? LIMIT 1').get(row.id);
+    collect(rows[1],path,row.bytes??read(origin.revision,path));
+   }
+  }
+  const touched=[];
+  for(const key of new Set([...rows[0].keys(),...rows[1].keys()])){
+   if(rows[0].get(key)?.sort().join('\n')===rows[1].get(key)?.sort().join('\n'))continue;
+   const [kind,n]=key.split(':');touched.push([kind,Number(n)]);
+  }
+  return touched;
+ }
  function install(revision,entries,get,{expected=active(),activate=false,links=[]}={}){
   const source=Object.entries(entries).filter(([path])=>path.startsWith(root));
   check(source.length&&entries[root+'manifest.json'],'missing manifest');
@@ -202,6 +264,7 @@ export function territoryStore(checkout){
    const known=stmt('SELECT path,block FROM member WHERE edition=?').all(reference);
    check(known.length===source.length&&known.every(({path,block})=>changed.get(path)?.id===block),'altered members for unchanged manifest');
   }
+  const changes=lookup(revision)?[]:differences(expected,changed);
   return transaction(()=>{
    if(activate)check(expected===active(),'stale head');
    let ed=lookup(revision);
@@ -222,20 +285,13 @@ export function territoryStore(checkout){
     for(const [i,edit]of (manifest?.history?.edits??[]).entries())stmt('INSERT INTO change_log VALUES(?,?,?)').run(ed,i,JSON.stringify(edit));
     for(const {kind,parent,child,day}of [...links,...(manifest?.history?.lineage??manifest?.history?.edits?.flatMap(e=>e.lineage??[])??[])])stmt('INSERT OR IGNORE INTO lineage VALUES(?,?,?,?)').run(register(kind,parent),register(kind,child),ed,day);
    }
-   if(!stmt('SELECT 1 FROM version WHERE edition=? LIMIT 1').get(ed)){
-    const prev=lookup(expected);
-    // Dated sides change with ownership. Geometry changes are tracked
-    // through the affected signed edge pages, not the enclosing file name.
-    const changed=stmt('SELECT block FROM member WHERE edition=? EXCEPT SELECT block FROM member WHERE edition=?').all(ed,prev??-1);
+   if(changes.length){
     const touch=stmt('INSERT OR IGNORE INTO version(object,edition,sequence) SELECT id,?,COALESCE((SELECT MAX(sequence)+1 FROM version WHERE object=o.id),1) FROM object o WHERE kind=? AND number=?');
-    for(const {block}of changed){
-     for(const {face}of stmt('SELECT DISTINCT face FROM ownership WHERE block=?').all(block))touch.run(ed,'face',face);
-     for(const {number}of stmt('SELECT DISTINCT number FROM bounds WHERE block=?').all(block))touch.run(ed,'edge',number);
-    }
+    for(const [kind,n]of changes)touch.run(ed,kind,n);
    }
    if(activate)stmt('INSERT OR REPLACE INTO active VALUES(1,?)').run(ed);
    return ed;
   });
  }
- return {db,missing,reserve,published,lookup,active,install,verify,read,transaction,close:()=>db.close()};
+ return {db,catalog,missing,reserve,published,lookup,active,install,verify,read,transaction,close:()=>db.close()};
 }

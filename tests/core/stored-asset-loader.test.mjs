@@ -310,6 +310,11 @@ test('mandatory compressed startup receipt warms even when its decoded size exce
  assert.equal(decode(await pool.take(spec)),'globe');
  assert.equal(decode(await pool.take(spare)),'other');
  assert.equal(requests.length,3);
+ const eager=createStartupAssetPool(loaderFor({cacheStorage:null,fetchFn(){return new Response(packed);}}),{maxDecodedBytes:role.decodedBytes});
+ const [stored]=await eager.warm([role,role],{preferStored:true});
+ assert.equal(stored.byteLength,packed.length);
+ assert.equal(decode(await eager.take(role)),plain);
+ assert.equal(eager.take(role),null);
 });
 
 test('gzip decoding uses verified in-memory bytes even without Blob stream progress',async()=>{

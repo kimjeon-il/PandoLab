@@ -1,3 +1,4 @@
+import {channelHead} from './library-editions.mjs';
 import {territoryStore} from './territory-store.mjs';
 import {librarySharedCheckout} from './library-context.mjs';
 import {openFaceIndex} from './face-index.mjs';
@@ -16,7 +17,7 @@ try{
     try{
       const prior=store.active();
       if(!store.lookup(result.revision))openFaceIndex(shared,result.revision).close();
-      if(prior===base||prior===result.revision)store.published(result.revision,prior);
+      if(channelHead('work/active')===result.revision)store.published(result.revision,prior);
     }finally{store.close();}
   }
   process.stdout.write(JSON.stringify({revision:result.revision,count:result.paths.length}));
