@@ -1,7 +1,7 @@
 {
   "schema": "pandolab-core-wasm",
   "abiVersion": 1,
-  "sourceSha256": "234c7e49bb91afb01df52995725b152ad8ec6d55dcbfbe38c35c7ff93826a139",
+  "sourceSha256": "5c02d44d7ddf2b1fc780545019cc73fb94b7ac9a810bbffd15e73009d36b96b4",
   "compiler": {
     "name": "emscripten",
     "version": "6.0.3"
@@ -93,11 +93,11 @@
     },
     {
       "path": "src/document/native/bindings/session-bindings.cpp",
-      "sha256": "70c8389c509d3119fe67dea19b179f2a128a4a496326bc2432d324389f2a783f"
+      "sha256": "6de07c5baaa07eb7272408a3d631ebabbf7143aafd0c926e771d6486776b96fd"
     },
     {
       "path": "src/document/native/bindings/timeline-bindings.cpp",
-      "sha256": "fca688f58ae828ff5349a625249868b9fdf28c722995592f2b3688ab24c4bf07"
+      "sha256": "e7a05ca00bc5e98cc7abe97b8a6441d59b60dec62f540270375eba8ae92655fc"
     },
     {
       "path": "src/document/native/include/pandolab/document-session.h",
@@ -141,7 +141,7 @@
     },
     {
       "path": "src/document/native/include/pandolab/timeline-resolver.h",
-      "sha256": "afdc3483ecafcf2c5871429c825439b1e1fdc6b2dd868bf68b16114db3426b00"
+      "sha256": "256a3cbfb7e2fc626ee7b8065c72e85cfd5f128919a98f740aedeb0ee90f5677"
     },
     {
       "path": "src/document/native/include/pandolab/timeline-storage.h",
@@ -157,7 +157,7 @@
     },
     {
       "path": "src/document/native/src/document-session.cpp",
-      "sha256": "bb916050bd38a331c90ee522dd6f8956214164b66719ef0965abfb46af517f24"
+      "sha256": "350529ff1213f61e1fa3939c8b424a1c06e8a052fefc1555b4239eb78b6f3039"
     },
     {
       "path": "src/document/native/src/document.cpp",
@@ -193,11 +193,11 @@
     },
     {
       "path": "src/document/native/src/timeline-records.cpp",
-      "sha256": "3642e34999c481d92e68193759443c3ad9a67b24319ffcc3d935c9b609868afc"
+      "sha256": "f8afda6622a5cbd5c1c6400575cfa4c5c026d8413ec029850061eddc1ec35801"
     },
     {
       "path": "src/document/native/src/timeline-resolver.cpp",
-      "sha256": "16b6d2330cc8152d9c1b6f12e8a7506a7d7b3fe463ef44c24ba8f470e21b7eb9"
+      "sha256": "098c18e1d46e86ee38a785a28d6e4294fc0bd2af0dbeee61764b7d9fa59ba404"
     },
     {
       "path": "src/document/native/src/timeline-storage.cpp",
@@ -419,7 +419,7 @@
     },
     "wasm": {
       "file": "pandolab-core.wasm",
-      "sha256": "597ddf9be14f2298f376295e5f407d6161fd0377deddd2a998ab46d8d4bd2cf6"
+      "sha256": "ea6f82bc43509b6f4b5dbe6d2d98495f0add73c896f22358c20d99c2fbe6d7d0"
     }
   }
 }
