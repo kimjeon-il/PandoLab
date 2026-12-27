@@ -82,7 +82,16 @@ export function openFaceIndex(cwd,revision,progress=()=>{}){
   const row=bindings[ref];
   if(!row||hashes[ref]!==hash)throw Error('Unknown registered outline '+ref);
   if(geometries.has(hash))return geometries.get(hash);
-  const geometry=presentations?readStoredOutline(editionReader(),manifest,presentations.get(hash)):reconstruct(row,ref);
+  let geometry;
+  if(presentations){
+   const spec=presentations.get(hash);
+   if(!spec)throw Error('Missing stored outline '+ref);
+   // Reuse the edition's verified bytes and decoded vertex pages across
+   // adjacent outlines. A new reader per shape repeats all shared reads.
+   const {read,item}=open();
+   read.prepare([spec,...spec.pages.map(i=>manifest.chunks.vertex[i])]);
+   geometry=readStoredOutline(read,manifest,spec,i=>item('vertex',i));
+  }else geometry=reconstruct(row,ref);
   const raw=JSON.stringify(geometry);
   if(!presentations&&sha(raw)!==hash)throw Error('Territorial projection mismatch '+ref);
   if(geometries.size>=12)geometries.delete(geometries.keys().next().value);
