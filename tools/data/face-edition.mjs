@@ -1,4 +1,4 @@
-import {channelHead} from './library-editions.mjs';
+import {channelHead,reviewChannel} from './library-editions.mjs';
 import {territoryStore} from './territory-store.mjs';
 import {librarySharedCheckout} from './library-context.mjs';
 import {openFaceIndex} from './face-index.mjs';
@@ -8,7 +8,10 @@ import {facePublicationPaths,publishLibraryRuntime} from './library-store.mjs';
 const {base,action,source}=JSON.parse(readFileSync(0,'utf8'));
 if(action!=='publish')throw Error('Unknown face storage action');
 const trial=process.env.PANDO_REVIEW_TEST_BRANCH;
-if(trial!==undefined&&!/^work\/review-race-[a-z0-9-]+$/.test(trial))throw Error('Invalid review test branch');
+if(trial!==undefined){
+  if(!/^work\/review-race-verify-[a-f0-9]{32}$/.test(trial))throw Error('Invalid review test branch');
+  reviewChannel(trial);
+}
 try{
   const result=publishLibraryRuntime({prefixes:facePublicationPaths(base,source),expectedRemote:base,sourceRevision:source,
     branch:trial??'work/active',connectViewer:!trial,updateAppPin:!trial});

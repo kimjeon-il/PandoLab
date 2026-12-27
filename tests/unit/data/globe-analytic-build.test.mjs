@@ -103,7 +103,9 @@ test('indexed workspace edits both sides only in the selected interval and isola
  const index=prepareTopology(p=>inputs.get(p),cache(),analyticBandGrid,null,()=>{},{sourceOnly:true});
  const open=()=>faceWorkspace(indexedWorkspaceData(index));
  const w=open(),other=open(),date='1920-01-01';
- const edit={run:1,start:0,end:1,id:'A',date,inside:[[1.1,.5]],periodRange:[date,'1920-12-31']};
+ const boundary=w.boundaries(date,'A').find(b=>b.boundary.edge==='1').boundary;
+ assert.throws(()=>w.edit({run:1,start:0,end:1,id:'A',date}),/permanent edge/);
+ const edit={boundary,section:[[1,0],[1,1]],id:'A',date,inside:[[1.1,.5]],periodRange:[date,'1920-12-31']};
  const {ranges}=w.edit(edit,true);
  assert.deepEqual(ranges.map(r=>r.owners),[['A'],['B']]);
  assert.deepEqual(w.effective(date,'B'),edit.periodRange);
@@ -545,4 +547,41 @@ test('preferred archive reuse stays exact across months in the same source inter
  assert.equal(earlier.spec.sourceDigest,one.spec.sourceDigest);
  const read=createStreamingAnalyticBandReader(em,earlier.spec.manifestSha256,s=>earlier.assets.get(analyticChunkBase+s+'.gz'),{expectedSourceDigest:earlier.spec.sourceDigest});
  assert.deepEqual(read(-1,1).ownerHistories.get(11)[0].ids,['A']);
+});
+
+test('cold territory replay rejects wrong parents, duplicate operations and corrupted deltas before activation',async t=>{
+ const {territoryStore,restoreTerritory}=await import('../../../tools/data/territory-store.mjs');
+ const {mkdtempSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const path=mkdtempSync(join(tmpdir(),'territory-replay-')),s=territoryStore(path);
+ t.after(()=>{s.close();rmSync(path,{recursive:true});});
+ const first=fixture(),second=fixture(true),key=root+'manifest.json';
+ storeFaceIndex(first,null,analyticBandGrid);
+ storeFaceIndex(second,null,analyticBandGrid);
+ const a='a'.repeat(40),b='b'.repeat(40),c='c'.repeat(40),d='d'.repeat(40);
+ function delta(files,base,previous){
+  const raw=JSON.parse(files.get(key));
+  raw.history={format:'territory-delta-v1',base,previous,edits:[{stamp:'approval',operationId:'op'}]};
+  return new Map(files).set(key,Buffer.from(JSON.stringify(raw)));
+ }
+ const next=delta(second,a,hash(first.get(key)));
+ const invalid=delta(first,b,hash(next.get(key)));
+ const all=new Map([[a,first],[b,next],[c,invalid],[d,delta(second,a,'wrong')]]);
+ let damage=true;
+ const resolve=revision=>{
+  const files=all.get(revision);
+  return {revision,index:{files:Object.fromEntries([...files].map(([p,v])=>[p,{stored:p,sha256:hash(v)}]))},
+    decode:({stored})=>damage&&revision===b&&stored.includes('/owner/')?Buffer.from('bad'):files.get(stored)};
+ };
+ const activate=revision=>restoreTerritory(s,revision,resolve,{activate:true,verify:true});
+ assert.throws(()=>activate(b),/input mismatch/);
+ assert.equal(s.active(),undefined);
+ damage=false;
+ assert.throws(()=>activate(d),/mismatched parent/);
+ assert.equal(activate(b).faces,2);
+ assert.equal(activate(b).faces,2);
+ assert.throws(()=>activate(c),/repeated operation/);
+ assert.equal(s.lookup(c),undefined);
+ assert.equal(s.active(),b);
+ assert.equal(s.db.prepare('SELECT sequence FROM version WHERE edition=?').get(s.lookup(b)).sequence,2);
 });

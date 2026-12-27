@@ -948,7 +948,7 @@ function connectPublishedViewer(root,ref,start,config,revision,assertDataHead){
 }
 
 export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,sourceRevision,branch='main',updateAppPin=true,connectViewer=false}={}){
- validateExpectedBranch(branch);
+ if(!/^work\/review-race-verify-[a-f0-9]{32}$/.test(branch))validateExpectedBranch(branch);
  validateExpectedLibraryRevision(sourceRevision);
  validateExpectedLibraryRevision(expectedRemote);
  if(connectViewer&&(branch!=='work/active'||!sourceRevision))
@@ -956,6 +956,8 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
  if((!connectViewer&&!expectedRemote)||!Array.isArray(prefixes)||!prefixes.length
    ||prefixes.some(path=>!/^assets\/data\/[A-Za-z0-9._/-]+$/.test(path)||path.split('/').some(part=>!part||part==='.'||part==='..')))
   throw Error('Runtime publication requires explicit data prefixes and an expected remote revision');
+ const verification=branch.startsWith('work/review-race-');
+ if(verification&&(connectViewer||updateAppPin))throw Error('Verification cannot update Viewer pins');
  const workPublication=branch==='work/active';
  const publish=()=>{
   const shared=librarySharedCheckout(root),config=libraryConfig(root),source=sourceRevision??config.revision;
@@ -1007,6 +1009,8 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
     }
     index.files[path]=entry;
   }
+  if(verification)index.verification=branch;
+  if(candidate.verification&&candidate.verification!==branch)throw Error('Verification editions cannot be promoted');
   index.sourceRevision=candidate.sourceRevision;
   const revision=candidateView.parent===baselineRevision&&isDeepStrictEqual(index,candidate)
     ?source:resources.size||removed.length?storeEdition(parent,index,resources):baselineRevision;

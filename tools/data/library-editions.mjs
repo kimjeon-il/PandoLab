@@ -33,11 +33,27 @@ function assetBytes(item){
   return gh([api+'/assets/'+item.id,'-H','Accept: application/octet-stream'],undefined,item.size+1024);
 }
 const hub=499295198;
-function links(channel){
-  if(!Object.hasOwn(channels,channel))throw Error('Invalid data channel');
+const trialName=/^work\/review-race-(verify-[a-f0-9]{32})$/;
+export function reviewChannel(channel,base){
+  const scope=trialName.exec(channel)?.[1];
+  if(!scope)throw Error('Invalid verification channel');
+  const name='library-data-'+scope;
+  let item=list('?per_page=100').find(r=>r.tag_name===name);
+  if(!item&&base){
+    if(edition(checked(base)).draft)throw Error('Unpublished verification baseline');
+    item=request('',{tag_name:name,target_commitish:'main',name:base,draft:true,make_latest:'false'});
+  }
+  if(!item?.draft||base&&item.name!==base)throw Error('Missing or changed verification channel');
+  return {id:item.id,base:checked(item.name),ledger:numberLedger({release:item.id,scope})};
+}
+function destination(channel){
+  if(Object.hasOwn(channels,channel))return {id:hub,base:channels[channel]};
+  return reviewChannel(channel);
+}
+function links(channel,id){
   const prefix=channel.replace('/','-')+'-';
   const out=new Map();
-  for(const item of list('/'+hub+'/assets?per_page=100')){
+  for(const item of list('/'+id+'/assets?per_page=100')){
     if(!item.name.startsWith(prefix))continue;
     if(item.state!=='uploaded')throw Error('Incomplete channel link');
     const parent=checked(item.name.slice(prefix.length)),revision=checked(item.label);
@@ -47,8 +63,8 @@ function links(channel){
   return out;
 }
 export function channelHead(channel){
-  const edges=links(channel);
-  let revision=channels[channel];
+  const {id,base}=destination(channel),edges=links(channel,id);
+  let revision=base;
   while(edges.has(revision)){
     const next=edges.get(revision);
     edges.delete(revision);
@@ -187,14 +203,17 @@ export function publishEdition(channel,parent,revision){
   if(head!==parent)throw Object.assign(Error('PANDO_RETRY_HEAD'),{remoteRevision:head});
   const view=edition(revision);
   if(view.parent!==parent)throw Error('Edition does not directly follow the selected channel');
-  if(edition(parent).draft)throw Error('Cannot publish an edition based on an unpublished draft');
-  if(view.draft){
+  const target=destination(channel);
+  if(target.id!==hub){
+    if(!view.draft||view.index.verification!==channel)throw Error('Expected a dedicated verification draft');
+  }else if(view.index.verification||edition(parent).draft)throw Error('Cannot publish an edition based on an unpublished draft');
+  if(target.id===hub&&view.draft){
     request('/'+view.draft.id,{draft:false,make_latest:'false'},'PATCH');
     cache.delete(revision);
     if(edition(revision).draft)throw Error('Edition is not public');
   }
   const name=channel.replace('/','-')+'-'+parent;
-  try{upload(hub,name,json({channel,parent,revision}),revision);}
+  try{upload(target.id,name,json({channel,parent,revision}),revision);}
   catch(error){
     const actual=channelHead(channel);
     if(actual!==revision)throw Object.assign(error,{remoteRevision:actual});
@@ -243,4 +262,47 @@ export function mapReleaseStore(){
     return id;
   }
   return {head,send};
+}
+
+// An immutable asset name arbitrates the next generation. Labels are hints
+// only: validate every link against the remote digest before trusting its end.
+export function numberLedger({release=hub,scope='world'}={}){
+ if(!Number.isSafeInteger(release)||release<1||!(release===hub?scope==='world':/^verify-[a-f0-9]{32}$/.test(scope)))throw Error('Invalid number ledger');
+ const prefix='territory-numbers-'+scope+'-';
+ function read(){
+  const rows=list('/'+release+'/assets?per_page=100').filter(a=>a.name.startsWith(prefix))
+   .sort((a,b)=>Number(a.name.slice(prefix.length))-Number(b.name.slice(prefix.length)));
+  let last={generation:0,face:0,edge:0};
+  const grants=[];
+  for(const item of rows){
+   const row=JSON.parse(item.label),data=json(row);
+   if(item.state!=='uploaded'||item.digest!=='sha256:'+contentHash(data)||row.scope!==scope||
+     row.generation!==last.generation+1||item.name!==prefix+row.generation||
+     !['face','edge'].every(k=>Number.isSafeInteger(row[k])&&row[k]>last[k]&&row[k]-last[k]>=row.size)||
+     !Number.isSafeInteger(row.size)||row.size<1)throw Error('Invalid territory number ledger');
+   grants.push(row);last=row;
+  }
+  return {last,grants};
+ }
+ function claim(request,floor,size=100000){
+  if(!/^[a-f0-9-]{36}$/.test(request)||!Number.isSafeInteger(size)||size<1)throw Error('Invalid grant request');
+  for(let retry=0;retry<8;retry++){
+   const {last,grants}=read(),existing=grants.find(r=>r.request===request);
+   if(existing)return existing;
+   const row={scope,request,generation:last.generation+1,size};
+   for(const k of ['face','edge']){
+    row[k]=Math.max(last[k],floor[k])+size;
+    if(!Number.isSafeInteger(row[k])||row[k]<=last[k])throw Error('Invalid number ceiling');
+   }
+   const body=json(row);
+   try{upload(release,prefix+row.generation,body,body.toString('utf8'));return row;}
+   catch(error){
+    const check=read().grants[row.generation-1];
+    if(!check)throw error;
+    if(check.request===request)return check;
+   }
+  }
+  throw Error('Territory reservation contention');
+ }
+ return {read,claim};
 }

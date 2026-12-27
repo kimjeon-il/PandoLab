@@ -344,6 +344,63 @@ export function faceWorkspace(data){
     }
     return result;
   }
+  // A run slot belongs to this reader only. The signed edge and its end
+  // vertices identify a directed path even after repacking the vertex pages.
+  function boundaries(date,id){
+    const selected=active(date,id),seen=new Set(),rows=[];
+    for(const face of selected.keys())for(const n of data.sides.get(face)){
+      const {left,right}=data.arcs.get(n);
+      if(!!selected.get(left)?.includes(id)===!!selected.get(right)?.includes(id))continue;
+      for(const ref of version(n,date).refs){
+        const run=Math.abs(ref);
+        if(seen.has(run))continue;
+        seen.add(run);
+        const points=path(run),ends=[points[0].xy,points.at(-1).xy];
+        rows.push({boundary:{edge:String(n),ends,direction:Math.sign(ref)},run,points});
+      }
+    }
+    return rows;
+  }
+  function locate({id,date,boundary,section,inside}){
+    if(!boundary||typeof boundary.edge!=='string'||!/^\d+$/.test(boundary.edge))throw Error('Missing permanent edge');
+    const same=(a,b)=>a[0]===b[0]&&a[1]===b[1];
+    const matches=[];
+    for(const {run,points,boundary:b} of boundaries(date,id)){
+      if(b.edge!==boundary.edge)continue;
+      const reversed=b.direction!==boundary.direction;
+      if(!section){
+        if(!reversed&&b.ends.every((p,i)=>same(p,boundary.ends[i])))matches.push({run,points});
+        continue;
+      }
+      if(section.length<2)throw Error('Missing selected vertices');
+      const selected=reversed?section.slice().reverse():section;
+      for(let start=0;start+selected.length<=points.length;start++){
+        if(!selected.every((p,i)=>same(p,points[start+i].xy)))continue;
+        matches.push({run,points,start,end:start+section.length-1,reversed});
+      }
+    }
+    if(matches.length!==1)throw Error('Boundary selection changed or ambiguous');
+    const match=matches[0];
+    if(!section)return match;
+    const {points,start,end,reversed}=match;
+    const resolve=v=>{
+      if(Array.isArray(v))return v;
+      const hits=[];
+      for(let i=start;i<=end;i++){
+        if(v.vertex&&same(points[i].xy,v.vertex))hits.push(i);
+        if(v.cut&&i<end&&same(points[i].xy,v.cut[+reversed])&&same(points[i+1].xy,v.cut[1-Number(reversed)]))hits.push(i);
+      }
+      if(hits.length!==1)throw Error('Ambiguous source vertex');
+      if(v.vertex)return hits[0];
+      let parameter=v.parameter;
+      if(reversed&&parameter){
+        const [n,d]=parameter.split('/').map(BigInt);
+        parameter=String(d-n)+'/'+d;
+      }
+      return {sourceCut:{...(parameter?{parameter}:{axis:v.axis,value:v.value}),segmentIndex:hits[0],sourceSha256:hash(points.map(p=>p.raw))}};
+    };
+    return {...match,inside:(reversed?inside.slice().reverse():inside).map(resolve)};
+  }
   // Replayed replacements can receive different face numbers on another
   // edition. A whole-territory review depends on their dated owners and
   // signed paths. Keep exact IDs for persisted faces and explicit selections.
@@ -1234,8 +1291,8 @@ export function faceWorkspace(data){
     }
     return createFaceOutlines({...data,arcPath,arcBytes:(n,d)=>version(n,d).refs.join(',')},links).outline({faces,day:date}).geometry;
   }
-  return {active,members,nearby,effective,segments,geometry,arcPath,path,owners,history,dependencyHash,arcs:data.arcs,sides:data.sides,
+  return {active,members,nearby,effective,segments,boundaries,locate,geometry,arcPath,path,owners,history,dependencyHash,arcs:data.arcs,sides:data.sides,
     faceGeometry:(day,faces)=>createFaceOutlines({...data,arcPath,arcBytes:(n,d)=>version(n,d).refs.join(',')}).outline({faces,day}).geometry,
-    edit:(q,apply=false,allocation)=>q.relink?relink(q.relink,apply):q.outlineRepairs?repairOutlines(q,apply):q.territories?replaceTerritories(q.territories,apply,q.seams,q.definitions,allocation):q.restore?restore(q,apply,allocation):q.face?transfer(q,apply):reshape(q,apply),
+    edit:(q,apply=false,allocation)=>q.relink?relink(q.relink,apply):q.outlineRepairs?repairOutlines(q,apply):q.territories?replaceTerritories(q.territories,apply,q.seams,q.definitions,allocation):q.restore?restore(q,apply,allocation):q.face?transfer(q,apply):reshape({...q,...locate(q)},apply),
     encode:receipt=>carryUniformEdits(original,encodeFaceTopology(view(),receipt),receipt)};
 }

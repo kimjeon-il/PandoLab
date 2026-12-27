@@ -27,11 +27,17 @@ test('concurrent editors reserve disjoint persistent numbers and record split an
   const {Worker}=await import('node:worker_threads');
   const {fileURLToPath}=await import('node:url');
   const url=fileURLToPath(new URL('../../../tools/data/territory-store.mjs',import.meta.url));
-  const jobs=Array.from({length:6},()=>new Promise((resolve,reject)=>{
+  const seed=territoryStore(root,{ledger:{claim(request,floor,size){
+    return {generation:1,scope:'fixture',request,size,edge:floor.edge+size,face:floor.face+size};
+  }}});
+  const first=seed.reserve(counts,'first');
+  assert.deepEqual(seed.reserve(counts,'first'),first);
+  seed.close();
+  const jobs=Array.from({length:6},(_,i)=>new Promise((resolve,reject)=>{
     const worker=new Worker(`const {parentPort,workerData}=require('node:worker_threads');
       const s=require(workerData.url).territoryStore(workerData.root);
-      const result=s.reserve(workerData.counts);s.close();parentPort.postMessage(result);`,
-      {eval:true,workerData:{url,root,counts}});
+      const result=s.reserve(workerData.counts,'editor-'+workerData.i);s.close();parentPort.postMessage(result);`,
+      {eval:true,workerData:{url,root,counts,i}});
     worker.on('error',reject);worker.once('message',resolve);
   }));
   const reservations=await Promise.all(jobs);
@@ -43,7 +49,7 @@ test('concurrent editors reserve disjoint persistent numbers and record split an
   }
   assert.throws(()=>w.edit(q,true,allocation),/Occupied|Resolve|Unexpected/);
   const db=territoryStore(root);
-  try{assert.equal(db.reserve(counts).edge.start,14);}finally{db.close();}
+  try{assert.equal(db.reserve(counts,'next').edge.start,16);}finally{db.close();}
 });
 
 test('relink accepts consecutive cuts only in order on the retained segment',async()=>{
@@ -214,8 +220,8 @@ test('a reviewed join survives a uniform shared edit but rejects a one-sided cha
   }
   function change(end){
     const w=faceWorkspace(reviewedData());
-    const run=[...w.segments(a,id).keys()][0];
-    const edit=w.edit({id,date:a,run,start:0,end:1,inside:[[.5,-.1]],periodRange:[a,end]},true);
+    const [{boundary,points}]=w.boundaries(a,id);
+    const edit=w.edit({id,date:a,boundary,section:points.slice(0,2).map(p=>p.xy),inside:[[.5,-.1]],periodRange:[a,end]},true);
     return w.encode({edits:[edit]}).files;
   }
   assert.throws(()=>change(a),/Nonuniform reviewed boundary/);
