@@ -3,6 +3,61 @@ import{encodeChunkedArchive,decodeLibraryArchiveBytes,archiveStoredResources,arc
 import{decodeArchiveEntry,prefetchArchiveEntries}from'../../../tools/data/library-context.mjs';import{territorialSourceIndex,readTerritorialArchiveEntity}from'../../../tools/data/territorial-source-archive.mjs';
 import{encodeTerritorialSource}from'../../../tools/data/territorial-source-codec.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
+test('remote archive verifies transfer and restore, and refuses a changing source',async t=>{
+  const {archiveRemoteFile,readRemoteFile,restoreRemoteFile}=await import('../../../tools/data/library-remote.mjs');
+  const root=fs.mkdtempSync(path.join(tmpdir(),'pando-remote-'));
+  const file=path.join(root,'original');
+  t.after(()=>{fs.unlinkSync(file);fs.rmdirSync(root);});
+  const objects=new Map();
+  const store={
+    async putIfAbsent(id,data){if(!objects.has(id))objects.set(id,Buffer.from(data));},
+    async read(id){return objects.get(id);}
+  };
+  const original=Buffer.alloc(32*1024**2+3,47);
+  fs.writeFileSync(file,original);
+  const ref=await archiveRemoteFile(store,root,'original');
+  assert.equal(ref.sha256,hash(original));
+  const restored=[];
+  await readRemoteFile(store,ref,part=>restored.push(part));
+  assert.equal(restored.length,2);
+  assert.deepEqual(Buffer.concat(restored),original);
+  await restoreRemoteFile(store,ref,root,'copy');
+  assert.equal(hash(fs.readFileSync(path.join(root,'copy'))),ref.sha256);
+  fs.unlinkSync(path.join(root,'copy'));
+  await assert.rejects(restoreRemoteFile(store,ref,root,'original'),{code:'EEXIST'});
+  const [first]=JSON.parse(objects.get(ref.object)).parts;
+  objects.get(first)[0]^=1;
+  await assert.rejects(readRemoteFile(store,ref,()=>assert.fail()),/failed verification/);
+  await assert.rejects(restoreRemoteFile(store,ref,root,'copy'),/failed verification/);
+  assert.deepEqual(fs.readdirSync(root),['original']);
+  await assert.rejects(archiveRemoteFile(store,root,'original'),/failed verification/);
+  assert.equal(hash(fs.readFileSync(file)),ref.sha256);
+  objects.clear();
+  fs.writeFileSync(file,'before');
+  await assert.rejects(archiveRemoteFile({...store,async putIfAbsent(id,data){
+    await store.putIfAbsent(id,data);
+    fs.appendFileSync(file,'changed');
+  }},root,'original'),/changed during transfer/);
+});
+test('public catalog reads only the selected range and rejects a wrong edition or corrupted range',async()=>{
+  const {publicCatalog}=await import('../../../tools/data/library-remote.mjs');
+  const revision='a'.repeat(40),body=Buffer.from('library bytes'),packed=gzipSync(body);
+  const batch=Buffer.concat([Buffer.from('ignored'),packed,Buffer.from('unused')]);
+  const entry={bytes:body.length,sha256:hash(body),encoding:'identity',stored:'asset'};
+  const files={asset:{...entry,offset:7,length:packed.length,encoding:'gzip',object:hash(batch)}};
+  const catalog=gzipSync(JSON.stringify({schema:'pando-public-data-v1',revision,files}));
+  const pin={revision,tag:'library-data-aaaaaaaaaaaa',object:hash(catalog)};
+  const get=(tag,id,start,length)=>{
+    if(id===pin.object)return catalog;
+    assert.deepEqual([start,length],[7,packed.length]);
+    return batch.subarray(start,start+length);
+  };
+  const source=publicCatalog(pin,get);
+  assert.deepEqual(source.decode(entry),body);
+  assert.throws(()=>publicCatalog({...pin,revision:'b'.repeat(40)},get),/Wrong library edition/);
+  batch[7]^=1;
+  assert.throws(()=>source.decode(entry));
+});
 function fixture(bytes=randomBytes(4096)){const packed=gzipSync(bytes),x=encodeChunkedArchive(packed,{sha256:hash(bytes),bytes:bytes.length},{chunkBytes:127});return{...x,bytes,packed,read:p=>x.outputs.get(p)};}
 function decode(x){return decodeLibraryArchiveBytes(x.outputs.get(x.entry.stored),x.entry,{readStored:p=>x.outputs.get(p)});}
 test('chunk archive preserves exact bytes and ordinary encodings',()=>{const x=fixture();assert.deepEqual(decode(x),x.bytes);for(const encoding of ['identity','gzip'])assert.deepEqual(decodeLibraryArchiveBytes(encoding==='identity'?x.bytes:x.packed,{stored:'test',encoding,bytes:x.bytes.length,sha256:hash(x.bytes)}),x.bytes);assert(x.entry.chunks.length>1);assert.equal(archiveStoredResources(x.entry).length,x.entry.chunks.length+1);assert.deepEqual(archiveStoredPaths({stored:'legacy'}),['legacy']);});

@@ -1,11 +1,13 @@
+import {edition} from './library-editions.mjs';
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {closeSync,existsSync,lstatSync,mkdirSync,openSync,readFileSync,readdirSync,realpathSync,statfsSync,unlinkSync,writeFileSync} from "node:fs";
 import {dirname,isAbsolute,relative,resolve,sep} from "node:path";
 import {fileURLToPath} from "node:url";
 import {decodeLibraryArchiveBytes,archiveStoredResources} from "./library-archive.mjs";
-import {contentHash,contentPath,recoverContentPermissions} from "./library-content.mjs";
+import {contentHash,contentPath,publishContent,recoverContentPermissions} from "./library-content.mjs";
 import {compactDuplicatePacks} from "./library-git.mjs";
+import {publicCatalog} from "./library-remote.mjs";
 
 export const defaultRoot = fileURLToPath(new URL("../../", import.meta.url));
 export const LIBRARY_WORK_OWNERS=Object.freeze(['active','ui','objects','gis','places','gis-raw-modern','maplibre']);
@@ -21,6 +23,34 @@ export function libraryConfig(root = defaultRoot) {
   const config = JSON.parse(readFileSync(resolve(root, 'config/library-data.json'), 'utf8'));
   if (!/^[\w-]+\/[\w.-]+$/.test(config.repository) || !/^[a-f0-9]{40}$/.test(config.revision)) throw Error('Invalid pinned library configuration');
   return config;
+}
+
+const catalogs=new Map();
+export function libraryRelease(root,config,{fetch}){
+  const file=resolve(root,'config/library-releases.json');
+  if(config.repository!=='kimjeon-il/PandoLab-Data')throw Error('Unexpected release repository');
+  const pin=existsSync(file)&&JSON.parse(readFileSync(file,'utf8'))[config.revision];
+  if(!pin){
+    if(!fetch)throw Error('Missing remote edition metadata offline');
+    const view=edition(config.revision);
+    return {index:()=>view.index,decode:view.decode};
+  }
+  const shared=librarySharedCheckout(root);
+  const key=[shared,config.revision,pin.tag,pin.object,pin.index,fetch].join('/');
+  if(!catalogs.has(key)){
+    let catalog;
+    const remote=()=>{
+      if(!fetch)throw Error('Remote library input is unavailable offline');
+      return catalog??=(pin.edition?edition(pin.edition):publicCatalog({...pin,revision:config.revision}));
+    };
+    const indexPath=contentPath(shared,pin.index);
+    const bytes=existsSync(indexPath)?readFileSync(indexPath):remote().read('archive/index.json');
+    if(contentHash(bytes)!==pin.index)throw Error('Released library index digest mismatch');
+    if(!existsSync(indexPath))publishContent(shared,bytes);
+    catalogs.clear();
+    catalogs.set(key,{index:()=>JSON.parse(bytes),decode:entry=>remote().decode(entry)});
+  }
+  return catalogs.get(key);
 }
 
 export function libraryCheckout(root = defaultRoot) {
@@ -59,10 +89,14 @@ export function readLibraryDataFile(path,{root=defaultRoot,fetch=false}={}){
   }
   const manifest=resolve(view,'.cache-owner.json');
   if(existsSync(manifest)&&Object.hasOwn(JSON.parse(readFileSync(manifest,'utf8')).files,path))throw Error('Owned library input is missing: '+path);
-  const checkout=libraryCheckout(root);
-  const archive=JSON.parse(git(checkout,['show',config.revision+':archive/index.json'],{allowFetch:fetch}));
-  const entry=archive.files[path];if(!entry)throw Error('Pinned library input is missing: '+path);
-  return decodeArchiveEntry(checkout,entry,config.revision,{fetch});
+  const release=libraryRelease(root,config,{fetch});
+  if(release){
+    if(!fetch)throw Error('Unprepared library input requires remote access: '+path);
+    const entry=release.index().files[path];
+    if(!entry)throw Error('Pinned library input is missing: '+path);
+    return release.decode(entry);
+  }
+  throw Error('Missing library release');
 }
 
 export function libraryRuntimeLeasePath(root,product,pid=process.pid){
@@ -158,60 +192,22 @@ export function safeChild(root, path) {
   return target;
 }
 
-export function decodeArchiveEntry(checkout, entry, revision = null, {fetch=false}={}) {
-  const local=stored=>readFileSync(safeChild(checkout,stored));
-  const atRevision=(stored,part)=>execFileSync('git',[...gitOptions,'show',revision+':'+stored],{cwd:checkout,env:{...process.env,GIT_NO_LAZY_FETCH:fetch?'0':'1'},maxBuffer:Math.max((part?.bytes||entry.bytes)*2,16*1024*1024),stdio:['pipe','pipe','pipe']});
-  const decode=read=>decodeLibraryArchiveBytes(read(entry.stored,entry.encoding==='gzip-chunks'?{bytes:entry.manifestBytes}:entry),entry,{readStored:read});
-  try{return decode(local);}catch(error){if(!revision)throw error;}
-  return decode(atRevision);
+export function decodeArchiveEntry(checkout,entry,revision){
+  if(revision)return edition(revision).decode(entry);
+  const read=stored=>readFileSync(safeChild(checkout,stored));
+  return decodeLibraryArchiveBytes(read(entry.stored),entry,{readStored:read});
 }
 
-export function decodeArchiveEntries(checkout,entries,revision,{fetch=false}={}) {
-  if(!/^[a-f0-9]{40}$/.test(revision))throw Error('Invalid archive revision');
-  const resources=new Map();
-  for(const entry of entries.values())for(const resource of archiveStoredResources(entry))resources.set(resource.stored,resource.bytes);
-  if(!resources.size)return new Map();
-  const paths=[...resources.keys()];
-  if(paths.some(path=>!/^[-A-Za-z0-9._/]+$/.test(path)||path.split('/').some(part=>!part||part==='.'||part==='..')))
-    throw Error('Invalid archive resource path');
-  if(fetch)prefetchArchiveEntries({checkout,revision,entries:[...entries.values()]});
-  const packed=execFileSync('git',[...gitOptions,'cat-file','--batch'],{cwd:checkout,
-    env:{...process.env,GIT_NO_LAZY_FETCH:'1'},input:paths.map(path=>revision+':'+path).join('\n')+'\n',
-    maxBuffer:paths.reduce((sum,path)=>sum+resources.get(path)*2+1024,0),stdio:['pipe','pipe','pipe']});
-  const blobs=new Map();
-  let cursor=0;
-  for(const path of paths){
-    const lineEnd=packed.indexOf(10,cursor);
-    const header=lineEnd<0?null:/^[a-f0-9]{40} blob (\d+)$/.exec(packed.toString('utf8',cursor,lineEnd));
-    if(!header)throw Error('Missing pinned archive object: '+path);
-    const end=lineEnd+1+Number(header[1]);
-    if(!Number.isSafeInteger(end)||packed[end]!==10)throw Error('Invalid pinned archive object: '+path);
-    blobs.set(path,packed.subarray(lineEnd+1,end));cursor=end+1;
-  }
-  if(cursor!==packed.length)throw Error('Unexpected pinned archive response length');
-  return new Map([...entries].map(([path,entry])=>[path,decodeLibraryArchiveBytes(blobs.get(entry.stored),entry,{readStored:path=>blobs.get(path)})]));
+export function decodeArchiveEntries(checkout,entries,revision){
+  const view=edition(revision);
+  if(entries.size>=16)view.prefetch?.([...entries.values()].map(entry=>entry.stored));
+  return new Map([...entries].map(([path,entry])=>[path,view.decode(entry)]));
 }
 
-export function prefetchArchiveEntries({checkout,revision,entries,additionalBytes=0}){
-  if(!/^[a-f0-9]{40}$/.test(revision))throw Error('Invalid archive revision');
-  const resources=entries.flatMap(archiveStoredResources),byPath=new Map();for(const entry of resources){const old=byPath.get(entry.stored);if(!old||old.bytes<entry.bytes)byPath.set(entry.stored,entry);}const wanted=new Set(byPath.keys()),objects=new Map();
-  const tree=git(checkout,['ls-tree','-rz',revision]);
-  for(const row of tree.split('\0').filter(Boolean)){
-    const match=/^\d+ blob ([a-f0-9]{40})\t([\s\S]+)$/.exec(row);
-    if(match&&wanted.has(match[2])){const entry=byPath.get(match[2]);objects.set(match[1],Math.max(objects.get(match[1])||0,2*entry.bytes+1024));wanted.delete(match[2]);}
-  }
-  if(wanted.size)throw Error('Pinned archive paths are missing: '+[...wanted].join(', '));
-  const ids=[...objects.keys()];if(!ids.length)return {fetched:0};
-  const check=oids=>execFileSync('git',[...gitOptions,'cat-file','--batch-check=%(objectname) %(objecttype)'],{cwd:checkout,input:oids.join('\n')+'\n',encoding:'utf8',env:{...process.env,GIT_NO_LAZY_FETCH:'1'},maxBuffer:4*1024*1024,stdio:['pipe','pipe','pipe']}).trim().split('\n');
-  const missing=check(ids).filter(line=>line.endsWith(' missing')).map(line=>line.split(' ')[0]);
-  if(!missing.length)return {fetched:0};
-  const peak=additionalBytes+missing.reduce((n,oid)=>n+objects.get(oid),0);
-  if(peak>=1024**3){const disk=statfsSync(checkout);if(disk.bavail*disk.bsize<peak+5*1024**3)throw Error('Archive fetch and materialization require their peak plus 5GiB headroom');}
-  // Match Git's promisor fetch recipe: commit negotiation assumes local blobs
-  // are present and can omit a delta base from a metadata-only partial clone.
-  for(let at=0;at<missing.length;at+=128)execFileSync('git',[...gitOptions,'-c','fetch.negotiationAlgorithm=noop','fetch','--no-tags','--no-write-fetch-head','--recurse-submodules=no','--filter=blob:none','--stdin','origin'],{cwd:checkout,input:missing.slice(at,at+128).join('\n')+'\n',env:{...process.env,GIT_NO_LAZY_FETCH:'1'},stdio:['pipe','pipe','pipe']});
-  if(check(missing).some(line=>!line.endsWith(' blob')))throw Error('Archive prefetch did not restore the requested blobs');
-  return {fetched:missing.length};
+export function prefetchArchiveEntries({revision,entries}){
+  const view=edition(revision);
+  for(const entry of entries)view.decode(entry);
+  return {fetched:entries.length};
 }
 
 export function withLibraryLock(root, operation, { maintenance = false, organizing = false, compact = false } = {}) {

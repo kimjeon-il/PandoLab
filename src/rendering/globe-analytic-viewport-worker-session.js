@@ -51,15 +51,5 @@ export async function createAnalyticViewportWorkerSession(args){
   if(token!==generation)throw new DOMException('Stroke pose superseded','AbortError');
   return {...result,day:args.day,sourceDigest:args.sourceDigest};
  }
- async function vectorRoots({addresses},{signal}={}){
-  live();if(!Array.isArray(addresses)||addresses.length>4050)fail('invalid vector root demand');
-  const rows=[],faces=new Set();let sliceStart=performance.now(),sliceRoots=0;for(const a of addresses){
-   signal?.throwIfAborted();const pack=await loader.loadVectorPack(a,{signal});rows.push({address:a,pack});for(const v of pack.samples)for(const f of v.faces)faces.add(f);
-   // Yield after a bounded CPU slice, not after every cheap uniform root.
-   // A costly synchronous root still yields immediately after completing.
-   if(++sliceRoots>=8||performance.now()-sliceStart>=12){await new Promise(resolve=>setTimeout(resolve,0));live();signal?.throwIfAborted();sliceRoots=0;sliceStart=performance.now();}
-  }
-  return {day:args.day,sourceDigest:args.sourceDigest,rows,histories:[...faces].map(f=>[f,loader.ownerIds(f)])};
- }
- return Object.freeze({prepare,pick,strokes,vectorRoots,dispose(){closed=true;generation++;raster?.dispose();certified?.dispose();loader.clear();}});
+ return Object.freeze({prepare,pick,strokes,dispose(){closed=true;generation++;raster?.dispose();certified?.dispose();loader.clear();}});
 }

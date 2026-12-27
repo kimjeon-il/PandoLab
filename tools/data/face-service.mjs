@@ -1,7 +1,8 @@
 import {createInterface} from 'node:readline';
 import {createHash} from 'node:crypto';
 import {openFaceIndex} from './face-index.mjs';
-import {MissingPage} from '../../scripts/lib/globe-analytic-topology.mjs';
+import {MissingPage,storeFaceIndex} from '../../scripts/lib/globe-analytic-topology.mjs';
+import {analyticBandGrid} from '../../scripts/lib/globe-analytic-build.mjs';
 import {librarySharedCheckout,decodeArchiveEntries} from './library-context.mjs';
 import {worldFaceRoot,readGlobeFaces} from '../../scripts/lib/globe-territorial-faces.mjs';
 
@@ -16,7 +17,22 @@ function edition(base,publish){
  const {index,manifest}=source;
  let data,workspace,applied=[],appliedRanges=[],prior;
  if(publish){
-  prior=decodeArchiveEntries(cwd,new Map(Object.entries(index)),base,{fetch:true});
+  // The archive already owns unchanged inspection bodies. Resolve their
+  // receipts here, without expanding every historical outline on each edit.
+  const retained=new Set();
+  for(const spec of manifest.chunks.render??[]){
+   const path=worldFaceRoot+spec.file;
+   if(spec.file!=='render/'+spec.content+'.json.gz'||index[path]?.sha256!==spec.sha256)
+    throw Error('Unbound stored topology '+spec.content);
+   retained.add(path);
+  }
+  for(const spec of manifest.chunks.presentation??[]){
+   const path=worldFaceRoot+spec.file;
+   if(spec.file!=='presentation/'+spec.content+'.json.gz'||index[path]?.sha256!==spec.sha256)
+    throw Error('Unbound stored inspection '+spec.content);
+   retained.add(path);
+  }
+  prior=decodeArchiveEntries(cwd,new Map(Object.entries(index).filter(([path])=>!retained.has(path))),base,{fetch:true});
   data=readGlobeOutlines(p=>prior.get(p),worldFaceRoot);
  }
 function hits(points,box){
@@ -39,7 +55,10 @@ async function handle(q){
   }
   const w=workspace??=faceWorkspace(data??=indexedWorkspaceData(source.open()));
   for(const record of edits.slice(applied.length)){
-    appliedRanges.push(w.edit(record.request,true).ranges);
+    const result=w.edit(record.request,true);
+    // Ownership transfers change both chains, including their ancestors.
+    appliedRanges.push(record.request.face!=null?
+      [{owners:[...new Set([...result.previous,...result.ids])]}]:result.ranges);
     applied.push(record.stamp);
   }
   const {date,id,box}=q;
@@ -118,12 +137,15 @@ async function handle(q){
       return {...result,neighbours};
     }
     case 'prepare':{
-      if(!edits.length)return {revision:base};
+      if(!edits.length&&manifest.renderIndex)return {revision:base};
       const {prepareFaceCatalog}=await import('./library-store.mjs');
       const history={base,previous:sha(prior.get(worldFaceRoot+'manifest.json')),
         edits:edits.map(({request,stamp,approval,reason,ranges})=>({request,stamp,approval,reason,ranges}))};
       let files;
-      if(edits.every(e=>e.request.outlineRepairs)){
+      // The first save can adopt an existing edition without inventing a
+      // geographic edit or changing its history, owners or stable IDs.
+      if(!edits.length)files=new Map(prior);
+      else if(edits.every(e=>e.request.outlineRepairs&&!e.request.retire?.length)){
         const outlineRepairs=Object.assign({},manifest.outlineRepairs,...edits.map(e=>e.request.outlineRepairs));
         files=new Map(prior);
         files.set(worldFaceRoot+'manifest.json',Buffer.from(JSON.stringify({...manifest,history,outlineRepairs})));
@@ -131,33 +153,63 @@ async function handle(q){
       }else files=w.encode(history).files;
       // Exterior edits retain the core face. Only bilateral restorations
       // create standalone restored faces for this additional check.
-      if(edits.some(e=>e.request.restore&&!e.request.restore.exterior)){
+      const restoredFaces=edits.some(e=>e.request.restore&&!e.request.restore.exterior);
+      const affected=new Set(edits.flatMap((e,i)=>[e.request.face,...appliedRanges[i].map(r=>r.face)]).filter(Boolean));
+      const touchesReview=row=>row&&typeof row==='object'&&(
+        affected.has(row.face)||affected.has(row.sourceFace)||affected.has(row.peer)||
+        Object.values(row).some(touchesReview));
+      const reviewed=Object.values(data.displayMetadata??{}).some(touchesReview);
+      if(restoredFaces||reviewed){
         const restored=readGlobeFaces(p=>files.get(p));
-        for(const [face,rows] of restored.owners)if(!data.owners.has(face)){
+        if(restoredFaces)for(const [face,rows] of restored.owners)if(!data.owners.has(face)){
           for(const {from} of rows)restored.feature(face,from).geometry;
         }
       }
+      const render=storeFaceIndex(files,prior,analyticBandGrid,undefined,{read:source.editionReader(),receipts:index});
       const changed=new Map([...files].filter(([p,b])=>index[p]?.sha256!==sha(b)));
       const removalReceipts=new Map([...prior.keys()].filter(p=>!files.has(p)).map(path=>[path,{path,sha256:index[path].sha256}]));
+      const current=new Set(render.map(s=>s.file));
+      for(const {file,sha256} of manifest.chunks.render??[])if(!current.has(file)){
+        const path=worldFaceRoot+file;
+        removalReceipts.set(path,{path,sha256});
+      }
+      if(!edits.length){
+        const result=await prepareFaceCatalog({base,changed,edition:files,prior,receipts:index,removalReceipts,indexOnly:true});
+        return {revision:result.revision,count:result.files.length};
+      }
       const batches=edits.map(e=>e.request).filter(r=>r.territories);
       // A selection retires only faces whose full owner chain was checked and
       // reported by the workspace. Arc patches can also affect other owners.
-      const scoped=edits.every(({request},i)=>appliedRanges[i]?.length&&appliedRanges[i].every(r=>r.owners?.length)&&
-        (request.run||request.relink||request.outlineRepairs||request.restore?.exterior||
-          (request.territories?.length&&request.territories.every(t=>t.sourceFace&&
+      const scoped=edits.every(({request},i)=>appliedRanges[i]?.length&&appliedRanges[i].every(r=>r.owners?.length)&&(
+        // A patch-only batch cannot satisfy the workspace's active-peer
+        // replacement rule. Check for ancestor owners and slivers as well.
+        (request.territories?.length&&!request.seams?.length&&!request.definitions?.length&&
+          request.territories.every(t=>t.sourceFace&&!t.slivers?.length&&
             Object.keys(t).every(k=>['id','start','end','geometry','sourceFace','before','after','peerArcs'].includes(k))&&
             data.owners.get(t.sourceFace)?.every(r=>r.ids.length===1&&r.ids[0]===t.id)&&
             appliedRanges[i].some(r=>r.face===t.sourceFace&&r.start===t.start&&r.end===t.end)))||
-          request.territories?.every(t=>
-          t.retainComponents||(t.selection&&!t.selection.patches?.length)))&&
-        !request.seams?.length&&!request.definitions?.length);
+        // Plain replacements reject shared ownership in replaceTerritories.
+        // New identities and parent-only edits also affect just these descriptors.
+        (request.territories?.length&&!request.seams?.length&&
+          request.territories.every(t=>t.geometry&&Object.keys(t).every(k=>['id','start','end','geometry'].includes(k))&&
+            appliedRanges[i].some(r=>r.owners.length===1&&r.owners[0]===t.id&&r.start===t.start&&r.end===t.end))&&
+          (request.definitions??[]).every(d=>!d.members&&(d.code||d.parentPeriod||d.firstCoverage||d.prepend)&&
+            request.territories.some(t=>t.id===d.id)))||
+        (request.definitions?.length===1&&request.definitions[0].fillGap&&
+          request.territories?.length===1&&request.territories[0].reuseFrom?.id===request.territories[0].id&&
+          request.definitions[0].id===request.territories[0].id&&!request.seams?.length)||
+        (request.face!=null||request.run||request.relink||request.outlineRepairs||request.restore?.exterior||request.territories?.every(t=>
+          t.faceChanges||t.retainComponents||(t.selection&&!t.selection.patches?.length)))&&
+        !request.seams?.length&&!request.definitions?.length));
       const joining=edits.every(({request})=>request.territories?.length&&
         request.territories.every(t=>t.predecessor)&&!request.seams?.length&&
         (request.definitions??[]).every(d=>d.names&&d.id===request.territories[0].id));
       const extending=edits.every(({request})=>request.territories?.length&&
-        request.territories.every(t=>t.reuseNext===true)&&!request.seams?.length&&
-        request.definitions?.length===request.territories.length&&request.territories.every(t=>
-          request.definitions.some(d=>d.prepend&&d.id===t.id&&d.start===t.start&&d.end===t.end)));
+        request.territories.every(t=>t.reuseNext===true||t.reuseFrom)&&!request.seams?.length&&
+        request.definitions?.every(d=>d.members||request.territories.some(t=>
+          (d.prepend||t.reuseFrom&&d.code)&&d.id===t.id&&d.start===t.start&&d.end===t.end))&&
+        request.territories.every(t=>t.retainComponents||request.definitions.some(d=>t.joinExisting?
+          d.members?.includes(t.id):!d.members&&d.id===t.id)));
       const scope=scoped||joining||extending?new Set(appliedRanges.flatMap(rows=>rows.flatMap(r=>r.owners))):null;
       if(joining){
         const old=new Set(batches.map(b=>b.territories[0].predecessor));
@@ -165,7 +217,7 @@ async function handle(q){
         for(const batch of data.decisions?.batches??[])for(const {claims} of batch.decisions)
           if(claims.some(id=>old.has(id)))for(const id of claims)scope.add(id);
       }
-      const result=await prepareFaceCatalog({base,changed,edition:files,removalReceipts,batches,scope});
+      const result=await prepareFaceCatalog({base,changed,edition:files,prior,receipts:index,removalReceipts,batches,scope});
       return {revision:result.revision,count:result.files.length};
     }
     default:throw Error('Unknown topology request');

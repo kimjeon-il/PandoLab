@@ -61,7 +61,9 @@ export function developmentMapRecords(root,log) {
   const source=createMapBuildReuse({local:true,lazyLocal:true,log,output:directory,protectedKeys,
     localBudget:{bytes:512*1024**2,files:8192}});
   const other=createMapBuildReuse({local:true,lazyLocal:true,log,output,
-    localBudget:{bytes:1024**3,files:16384}});
+    // 4 roles x 4050 roots already require 16200 receipts for one date.
+    // Retain their payloads and temporal variants under the same byte cap.
+    localBudget:{bytes:1024**3,files:65536}});
   return {
     scope(recipe){
       const a=source.scope(recipe),b=other.scope(recipe);

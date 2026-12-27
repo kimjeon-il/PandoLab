@@ -98,19 +98,6 @@ test('immediately prior completed full-resolution label-free target can be copie
  }finally{surface.dispose();}
 });
 
-test('first packed preview creates invisible atlas in preflight and only validates real direct draw after fence completion; failures reuse original fill',async()=>{
- const prior=globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW;globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW=true;
- function first(n){const f=frame(3,2,n);f.context.camera=createGlobeCamera({center:[15,12],zoom:1.23},{width:3,height:2});f.gpuAtlas={vector:true,atlas:{rows:new Float32Array(4),certificate:{},requestPackedStrokePlan(){},day:'2026-12-25'},palette:new Uint8Array(16).fill(n),ownerMeta:{meta:new Uint8Array(4),roles:new Uint8Array(4)}};return f;}
- try{
-  const {surface,state,log,canvas}=fixture({fence:true,vector:true,cold:true}),f=first(7);await surface.preflightVectorStrokes(f.gpuAtlas,f.context,{});assert.equal(log.filter(r=>r[0]==='atlas-create').length,1);assert(log.some(r=>r[0]==='preflight'));assert(!log.some(r=>r[0]==='bind'));assert.equal(canvas.__pandoDrawCamera,null);
-  surface.submit(f);assert.equal(log.filter(r=>r[0]==='cold-stroke').length,1);assert.equal(log.filter(r=>r[0]==='stage').length,1);assert(!log.some(r=>r[0]==='cold-complete'));assert.equal(surface.canBeginFrame(),false);state.fenceReady=true;assert(surface.canBeginFrame());assert.deepEqual(log.filter(r=>r[0]==='cold-complete'),[['cold-complete',true,false]]);assert.deepEqual(state.display,new Uint8Array(16).fill(7));surface.dispose();
-  for(const kind of ['failCold','fail']){
-   const {surface,state,log}=fixture({fence:true,vector:true,cold:true}),f=first(9);await surface.preflightVectorStrokes(f.gpuAtlas,f.context,{});state[kind]=true;assert.equal(surface.submit(f).status,'presented');assert.equal(log.filter(r=>r[0]==='cold-stroke').length,1);assert.deepEqual(log.filter(r=>r[0]==='cold-complete'),[['cold-complete',false,true]]);assert.deepEqual(state.display,new Uint8Array(16).fill(9));state.fenceReady=true;assert(surface.canBeginFrame());assert.equal(log.filter(r=>r[0]==='cold-complete').length,1);surface.dispose();
-  }
-  const {surface:s2,state:st2,log:l2}=fixture({fence:true,vector:true,cold:true}),f2=first(3);await s2.preflightVectorStrokes(f2.gpuAtlas,f2.context,{});s2.submit(f2);st2.errorCode=1282;st2.fenceReady=true;assert.throws(()=>s2.canBeginFrame(),/GPU error/);assert.deepEqual(l2.filter(r=>r[0]==='cold-complete'),[['cold-complete',false,true]]);s2.dispose();
- }finally{if(prior===undefined)delete globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW;else globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW=prior;}
-});
-
 test('completed same-pose direct frame ignores invisible label invalidation but redraws visible labels and idle quality',()=>{
  const {surface,state,log,canvas}=fixture({fence:true,vector:true}),camera=createGlobeCamera({center:[15,12],zoom:3.428},{width:3,height:2}),sourceDigest='a'.repeat(64),atlas={day:'1924-12-31',sourceDigest,rows:new Float32Array(4),territory:[{}],physical:[{}],certificate:{}};
  const style={revision:1,borders:true,lakes:true,water:new Map(),backgroundRGBA:[0,0,0,255],strokeStyles:{country:{rgba:[0,0,0,255],width:1,alpha:1}},strokeRoleStyles:[]};

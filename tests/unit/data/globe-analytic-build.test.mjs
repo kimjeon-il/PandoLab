@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {gunzipSync as unpack,gzipSync as pack} from 'node:zlib';
 import {inspectionSource} from '../../../src/data/inspection-source.js';
-import {prepareTopology} from '../../../scripts/lib/globe-analytic-topology.mjs';
+import {prepareTopology,storeFaceIndex} from '../../../scripts/lib/globe-analytic-topology.mjs';
 import {createHash} from 'node:crypto';
 import {analyticBandGrid,buildAnalyticArchive,buildAnalyticPhysicalArchive,buildAnalyticMetadata,analyticChunkBase} from '../../../scripts/lib/globe-analytic-build.mjs';
-import {buildAnalyticVectorWorld} from '../../../scripts/lib/globe-analytic-vector-world.mjs';
+import {readFileSync as sourceBytes} from 'node:fs';
 import {verifyAnalyticPagesArchive} from '../../../scripts/lib/globe-analytic-pages-identity.mjs';
 import {readGlobeOutlines} from '../../../scripts/lib/globe-analytic-outlines.mjs';
 import {facePeriods} from '../../../scripts/lib/globe-face-periods.mjs';
@@ -57,6 +57,7 @@ test('indexed workspace edits both sides only in the selected interval and isola
   inputs.set(root+spec.file,bytes);spec.count=rows.length;spec.sha256=hash(bytes);
  }
  inputs.set(root+'manifest.json',Buffer.from(JSON.stringify(manifest)));
+ storeFaceIndex(inputs,null,analyticBandGrid);
  const index=prepareTopology(p=>inputs.get(p),cache(),analyticBandGrid,null,()=>{},{sourceOnly:true});
  const open=()=>faceWorkspace(indexedWorkspaceData(index));
  const w=open(),other=open(),date='1920-01-01';
@@ -70,7 +71,142 @@ test('indexed workspace edits both sides only in the selected interval and isola
   assert.ok(other.segments(date,id).has(1));
  }
  assert.deepEqual(w.members(date).sort(),['A','B']);
+ const changed=new Map(inputs),m=JSON.parse(changed.get(root+'manifest.json'));
+ const vertices=m.chunks.vertex[0],bytes=Buffer.from(JSON.stringify([[0,0],[1,0],[1,1],[0,1],[2,0],[2,1],[1.1,.5]]));
+ vertices.count++;vertices.sha256=hash(bytes);changed.set(root+vertices.file,bytes);
+ const runs=m.chunks.run[0],paths=Buffer.from(JSON.stringify([[1,2],[2,3,0,1],[1,4,5,2],[1,6,2]]));
+ runs.count++;runs.sha256=hash(paths);changed.set(root+runs.file,paths);
+ const variants=Buffer.from(JSON.stringify([[1,...edit.periodRange,[4]]]));
+ m.variants=hash(variants);changed.set(root+'variants.json',variants);
+ changed.set(root+'manifest.json',Buffer.from(JSON.stringify(m)));
+ storeFaceIndex(changed,inputs,analyticBandGrid);
+ const restored=faceWorkspace(indexedWorkspaceData(prepareTopology(p=>changed.get(p),null,analyticBandGrid,null)));
+ for(const id of ['A','B']){
+  assert.deepEqual(restored.segments(date,id).get(4).map(p=>p.xy),[[1,0],[1.1,.5],[1,1]]);
+  assert.ok(restored.segments('1921-01-01',id).has(1));
+ }
  assert.throws(()=>w.edit({face:11,from:'A',owner:'B',start:date,end:date}),/last face/);
+});
+
+test('stored face index survives a cold read and ownership edits preserve spatial pages',async()=>{
+ const a=fixture(),b=fixture(true),manifest=root+'manifest.json';
+ storeFaceIndex(a,null,analyticBandGrid);
+ const messages=[];
+ storeFaceIndex(b,a,analyticBandGrid,m=>messages.push(m));
+ assert.match(messages.at(-1),/classified 0/);
+ const partial=fixture(true),old=fixture(),receipts={},requested=new Set();
+ old.set(manifest,a.get(manifest));
+ for(const [path,bytes]of a)receipts[path]={sha256:hash(bytes)};
+ const archive={receipts,read:path=>{requested.add(path);return a.get(path);}};
+ const pages=storeFaceIndex(partial,old,analyticBandGrid,undefined,archive);
+ assert.deepEqual(partial.get(manifest),b.get(manifest));
+ const reused=pages.filter(s=>!partial.has(root+s.file));
+ assert.ok(reused.some(s=>!requested.has(root+s.file)));
+ for(const s of reused)assert.equal(receipts[root+s.file].sha256,s.sha256);
+ delete receipts[root+reused[0].file];
+ assert.throws(()=>storeFaceIndex(fixture(true),old,analyticBandGrid,undefined,archive),/unbound retained page/);
+ function open(files,sourceOnly){
+  const read=createAnalyticInputReader(p=>files.get(p));
+  return prepareTopology(read,null,analyticBandGrid,sourceOnly?null:'2026-12-31',()=>{},{sourceOnly});
+ }
+ const review=open(a,true),viewer=open(b,false);
+ const {createOutlineLookup,indexedOutlineData}=await import('../../../scripts/lib/globe-analytic-outlines.mjs');
+ const {outlineCoordinates}=await import('../../../src/geometry/face-outline.js');
+ const data=indexedOutlineData(viewer,new Set(['C']));
+ const geometryRef=facePeriods(readGlobeOutlines(p=>b.get(p))).get('C')[0].ref;
+ const lookup=createOutlineLookup(data,[{objectRef:{domain:'territorial',id:'C'},geometryRef,validFrom:'1900-01-01',validTo:null}]);
+ const outline=lookup.boundary('C',geometryRef);
+ assert.deepEqual(outlineCoordinates(outline.polygons,lookup.arcs),[[[[10,10],[11,10],[11,11],[10,11],[10,10]]]]);
+ assert.equal(review.stored,true);
+ assert.equal(viewer.stored,true);
+ assert.deepEqual(review.db.get('o',22)[0].ids,['B']);
+ assert.deepEqual(viewer.db.get('o',22)[0].ids,['C']);
+ const {createAnalyticBandReader}=await import('../../../src/rendering/globe-analytic-band-reader.js');
+ const {spec,assets}=build(b,null);
+ const transport=JSON.parse(assets.get(spec.manifest.url));
+ assert.equal(transport.format,'signed-face-index');
+ const {signedFaceOwnerTable,createHistoricRoleOwnerResolver}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const pins={sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,from:'1800-01-01',to:'2030-12-31'};
+ const owners=new Map(Object.values(transport.pools.owner).map(({sha256})=>
+  [sha256,JSON.parse(unpack(assets.get(spec.chunkBase+sha256+'.gz')))]));
+ const resolver=createHistoricRoleOwnerResolver(signedFaceOwnerTable(transport,pins,owners),pins);
+ const world={territory:[{faces:[22]}]};
+ assert.deepEqual(resolver.resolve(world,'1900-01-01').get(22),['C']);
+ assert.throws(()=>resolver.resolve(world,'1899-12-31'),/inactive face/);
+ assert.throws(()=>signedFaceOwnerTable(transport,pins,new Map()),/owner page/);
+ const requests=new Set();
+ const reader=await createAnalyticBandReader(transport,{...spec,getChunk:id=>{
+  assert.ok(!requests.has(id));requests.add(id);
+  return assets.get(spec.chunkBase+id+'.gz');
+ }});
+ const scope=await reader(8,15,{projectedDay:'2026-12-31'});
+ assert.deepEqual(scope.ownerHistories.get(22)[0].ids,['C']);
+ assert.deepEqual(scope.segments.map(s=>s.points),[viewer.path(viewer.db.get('a',2).refs)]);
+ requests.clear();
+ assert.deepEqual((await reader(8,15,{projectedDay:'1899-12-31'})).segments,[]);
+ assert.deepEqual(viewer.path(viewer.db.get('a',2).refs),[[10,10],[11,10],[11,11],[10,11],[10,10]]);
+ for(const key of ['a:0','s:0','ra:0','vr:0']){
+  assert.ok(review.base.pages[key]);
+  assert.equal(review.base.pages[key],viewer.base.pages[key]);
+ }
+ const bad=new Map(b);
+ bad.delete(root+'render/'+viewer.base.pages['ra:0']+'.json.gz');
+ assert.throws(()=>open(bad,true).db.get('ra',1),/render page|analytic input/);
+ const stale=JSON.parse(b.get(manifest));
+ stale.chunks.owner[0].sha256='0'.repeat(64);
+ bad.set(manifest,Buffer.from(JSON.stringify(stale)));
+ assert.throws(()=>open(bad,false),/stale render index/);
+ const failed=fixture(true),original=failed.get(manifest);
+ failed.set(root+'owner/00000.json',Buffer.from('[]'));
+ assert.throws(()=>storeFaceIndex(failed,a,analyticBandGrid),/source mismatch/);
+ assert.equal(failed.get(manifest),original);
+ assert.deepEqual(open(a,true).db.get('o',22)[0].ids,['B']);
+});
+
+test('saved presentation resolves label, bounds and inspection through the same vertex pool',async()=>{
+ const {storeFacePresentation,buildInspection,readStoredOutline}=await import('../../../scripts/lib/globe-analytic-inspection.mjs');
+ const prior=fixture(),files=fixture(),changed=new Map(),removalReceipts=new Map();
+ storeFaceIndex(files,null,analyticBandGrid);
+ const read=p=>files.get(p),data=readGlobeOutlines(read),geometryRef=facePeriods(data).get('B')[0].ref;
+ const shape={type:'MultiPolygon',coordinates:[[[[10,10],[11,10],[11,11],[10,11],[10,10]]]]};
+ const content=hash(JSON.stringify(shape)),asset={...geometryRef,contentSha256:content};
+ const bindings=[{objectRef:{domain:'territorial',id:'B'},geometryRef,validFrom:'1900-01-01',validTo:null}];
+ const index={geometryAssets:[asset],readIndex:{records:{geometryBindings:bindings}}};
+ const args={data,index,files,prior,changed,removalReceipts,d3Source:sourceBytes('assets/js-vendor/d3.min.js')};
+ assert.equal(storeFacePresentation(args),1);
+ const next=new Map(files);
+ const delta=new Map([[root+'manifest.json',prior.get(root+'manifest.json')]]);
+ assert.equal(storeFacePresentation({...args,files:next,prior:files,changed:delta}),0);
+ assert.equal(delta.size,0);
+ const manifest=JSON.parse(read(root+'manifest.json')),saved=manifest.chunks.presentation[0],requests=[];
+ const sparse=new Map(files),path=root+saved.file;
+ sparse.delete(path);
+ const edit={...args,files:new Map(sparse),prior:sparse,changed:new Map(),removalReceipts:new Map()};
+ assert.throws(()=>storeFacePresentation(edit),/Missing stored inspection/);
+ edit.receipts={[path]:{sha256:saved.sha256}};
+ assert.equal(storeFacePresentation(edit),0);
+ assert.equal(edit.changed.size,0);
+ assert.equal(edit.removalReceipts.size,0);
+ storeFacePresentation({...edit,index:{geometryAssets:[],readIndex:{records:{geometryBindings:[]}}}});
+ assert.deepEqual(edit.removalReceipts.get(path),{path,sha256:saved.sha256});
+ const direct=createAnalyticInputReader(p=>{requests.push(p);return read(p);});
+ assert.deepEqual(readStoredOutline(direct,manifest,saved),shape);
+ assert.deepEqual(new Set(requests),new Set([root+'manifest.json',root+saved.file,root+'vertex/00000.json']));
+ const bad=createAnalyticInputReader(p=>p.endsWith('/vertex/00000.json')?Buffer.from('[]'):read(p));
+ assert.throws(()=>readStoredOutline(bad,manifest,saved),/Invalid pinned analytic input/);
+ const topology=prepareTopology(read,null,analyticBandGrid,null);
+ const assets=new Map(),emit=(key,bytes)=>assets.set(key,bytes);
+ buildAnalyticArchive({readPinnedData:read,emit,topology});
+ const result=buildInspection({topology,bindings,allAssets:new Map([[JSON.stringify([geometryRef.id,geometryRef.version]),asset]]),
+  readPinnedData:read,vertices:topology.vertexTransport,emit});
+ assert.deepEqual(result.geometryFor(content),shape);
+ assert.ok(result.anchors.get(content).label.coordinate.length===2);
+ assert.deepEqual(result.outlineBoxes.get(content),[[10,10,11,11]]);
+ const inspector=inspectionSource(result.historyBounds,{async loadAsset(spec,kind,id,name,parse){
+  return {value:parse(unpack(assets.get(new URL(spec.url).pathname.slice(1))))};
+ }},'https://example.invalid/');
+ assert.deepEqual(await inspector.coordinates(content),shape.coordinates);
+ assert.equal(JSON.parse(unpack(assets.get(result.bounds.outlines[content].url))).repairs.length,0);
 });
 
 test('a review index seeds Viewer bands and keeps the previous edition usable after an ownership change',async()=>{
@@ -101,6 +237,12 @@ test('a review index seeds Viewer bands and keeps the previous edition usable af
  const read=createAnalyticInputReader(p=>fixture().get(p),null,reuse);
  const repaired=prepareTopology(read,reuse,analyticBandGrid,null,()=>{},{sourceOnly:true,rebuild:true});
  assert.deepEqual(repaired.db.get('o',22)[0].ids,['B']);
+ // Reverse run lookups are first needed by labels, after band preparation.
+ reuse.has=(kind,key)=>reuse.rows.has(JSON.stringify([kind,key]));
+ const key=repaired.base.pages['ra:0'];
+ assert.ok(reuse.rows.delete(JSON.stringify(['analytic-topology-page',key])));
+ const viewer=prepareTopology(read,reuse,analyticBandGrid,'2026-12-31');
+ assert.deepEqual(viewer.db.get('ra',1),repaired.db.get('ra',1));
 });
 
 test('renumbered runs preserve face closure and the reverse index follows the next edit',()=>{
@@ -215,7 +357,6 @@ test('editing one face rebuilds only its latitude band and label and matches an 
   }
   // Force a different shared arc number for the unchanged first polygon.
   if(east>11)records.geometryBindings.reverse();
-  await buildAnalyticVectorWorld({archive,physical,rawIndex,day,readGenerated:p=>assets.get(p),emit,reuse,progress});
   const computed=[];
   const {historyBounds}=await buildAnalyticMetadata({territorial:rawIndex,month:day.slice(0,7),readPinnedData,progress,topology,
    d3Source:'this.d3={geo:{area:()=>1}}',computeLabelAnchor:({geometry})=>{
@@ -237,21 +378,19 @@ test('editing one face rebuilds only its latitude band and label and matches an 
    assert.deepEqual(actual,[[[...rings[i],rings[i][0]]]]);
    const n=loads.length;await source.coordinates(key);assert.equal(loads.length,n);
   }
-  return {assets,computed,messages,requested,bands:messages.filter(s=>s.startsWith('vector world source band'))};
+  return {assets,computed,messages,requested};
  }
  const reuse=cache(),initial=await edition(11,reuse),changed=await edition(11.5,reuse);
- assert.equal(initial.bands.length,45);assert.equal(initial.computed.length,2);
+ assert.equal(initial.computed.length,2);
  assert.deepEqual(changed.requested,[root+'vertex/00000.json']);
  assert.ok(changed.messages.some(s=>s.endsWith('classified 1 verified faces 1')));
  assert.ok(changed.messages.some(s=>s.startsWith('analytic signed outlines built 1 reused 1')));
- assert.deepEqual(changed.bands,['vector world source band 10..14']);
  assert.deepEqual(changed.computed,[[11.5,10.25]]);
  assert.deepEqual(changed.assets,(await edition(11.5)).assets);
  const dated=await edition(11.5,reuse,true);
  assert.deepEqual(dated.requested,[root+'vertex/00000.json',root+'run/00000.json',root+'variants.json']);
  assert.ok(dated.messages.some(s=>s.endsWith('classified 1 verified faces 1')));
  assert.ok(dated.messages.some(s=>s.startsWith('analytic signed outlines built 0 reused 2')));
- assert.deepEqual(dated.bands,[]);
  assert.deepEqual(dated.computed,[]);
  assert.ok([...dated.assets.keys()].some(path=>path.startsWith(analyticChunkBase)&&!changed.assets.has(path)));
  assert.deepEqual(dated.assets,(await edition(11.5,undefined,true)).assets);
@@ -263,47 +402,54 @@ test('corrupt cached bytes rejected instead of silently emitted',()=>{
  assert.throws(()=>build(fixture(),reuse),/Invalid analytic cached chunk/);
  assert.throws(()=>build(fixture(true),reuse),/Invalid analytic cached chunk/);
 });
-function inspectionFixture(assets,files,omit=false){
- function part(kind,value){
-  const raw=Buffer.from(JSON.stringify(value)),bytes=pack(raw),sha256=hash(bytes);
-  const url='assets/data/analytic-source/inspection'+kind+'-'+sha256+'.json.gz';
-  assets.set(url,bytes);files.set(url,{sha256,bytes:bytes.length});
-  return {url,sha256,encoding:'gzip',compressedBytes:bytes.length,decodedBytes:raw.length};
- }
- const path=[[0,0],[0,1],[1,1],[0,0]],key=hash(JSON.stringify(path));
- const shape=part('-shape',{paths:[[0,key]],polygons:[[[-1]]]});
- const cell=part('-cell',omit?{}:{[key]:[1,path]});
- return part('',{schemaVersion:3,bindings:{key:'r'},bounds:{r:[0,0,1,1]},cells:{0:cell},outlines:{r:shape}});
-}
 test('publication fails closed on legacy packets or changed source receipt',async()=>{
- const {spec,assets}=build(fixture(),cache()),files=new Map([...assets].map(([path,b])=>[path,{sha256:hash(b),bytes:b.length}]));
+ const input=fixture();storeFaceIndex(input,null,analyticBandGrid);
+ const {storeFacePresentation,buildInspection}=await import('../../../scripts/lib/globe-analytic-inspection.mjs');
+ const read=p=>input.get(p),data=readGlobeOutlines(read),geometryRef=facePeriods(data).get('B')[0].ref;
+ const asset={...geometryRef,contentSha256:hash(JSON.stringify({type:'MultiPolygon',coordinates:[[[[10,10],[11,10],[11,11],[10,11],[10,10]]]]}))};
+ const bindings=[{objectRef:{domain:'territorial',id:'B'},geometryRef,validFrom:'1900-01-01',validTo:null}];
+ storeFacePresentation({data,index:{geometryAssets:[asset],readIndex:{records:{geometryBindings:bindings}}},files:input,prior:fixture(),
+  changed:new Map(),removalReceipts:new Map(),d3Source:sourceBytes('assets/js-vendor/d3.min.js')});
+ const topology=prepareTopology(read,null,analyticBandGrid,null);
+ const {spec,assets}=build(input,null,{topology});
+ const {historyBounds:b}=buildInspection({topology,bindings,allAssets:new Map([[JSON.stringify([asset.id,asset.version]),asset]]),
+  vertices:topology.vertexTransport,readPinnedData:read,emit:(p,bytes)=>assets.set(p,bytes)});
+ const files=new Map([...assets].map(([path,bytes])=>[path,{sha256:hash(bytes),bytes:bytes.length}]));
  const emit=(name)=>{const b=Buffer.from(name),sha256=hash(b),url='assets/data/analytic-source/'+name+'-'+sha256+'.json.gz';files.set(url,{sha256,bytes:b.length});return {url,sha256,encoding:'gzip',compressedBytes:b.length,decodedBytes:b.length};};
  const d='a'.repeat(64),box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]},physicalCatalog={waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},source=createAnalyticPhysicalCatalog([{role:'land',id:'neutral-land',geometry:box}]);
  const physical=await buildAnalyticPhysicalArchive({physical:physicalCatalog,physicalSha256:d,hydroSha256:d,sourceFactory:()=>source,emit:(p,b)=>{assets.set(p,b);files.set(p,{sha256:hash(b),bytes:b.length});}});
  const a={...spec,physical,schemaVersion:1,renderer:'analytic-source-v1',coreRead:{},countryLabels:emit('labels'),physicalCatalog:'land',physicalCatalogSha256:d,hydroCatalog:'lake',hydroCatalogSha256:d,territorialCatalogSha256:d};
- const b=inspectionFixture(assets,files),catalogs={territorial:{sha256:d},physicalLand:{catalog:'land',sha256:d},lakes:{catalog:'lake',sha256:d},preparedMeshes:{current:false}};
+ const catalogs={territorial:{sha256:d},physicalLand:{catalog:'land',sha256:d},lakes:{catalog:'lake',sha256:d},preparedMeshes:{current:false}};
+ assert.throws(()=>verifyAnalyticPagesArchive(a,b,files,p=>assets.get(p),catalogs),/Missing signed face source/);
+ a.faceSource='signed-face-index';
  assert.equal(verifyAnalyticPagesArchive(a,b,files,p=>assets.get(p),catalogs),true);
- assert.throws(()=>verifyAnalyticPagesArchive(a,inspectionFixture(assets,files,true),files,p=>assets.get(p),catalogs),/Missing shared inspection path/);
+ const {openSignedFaceWorld}=await import('../../../src/rendering/signed-face-world.js');
+ const {queryVectorWorld}=await import('../../../src/rendering/analytic-vector-world.js');
+ const {extractVectorStrokeRows}=await import('../../../src/rendering/analytic-vector-stroke-rows.js');
+ const loads=new Set(),archive=JSON.parse(assets.get(spec.manifest.url)),water=JSON.parse(assets.get(physical.manifest.url));
+ const {loader,ownerResolver}=await openSignedFaceWorld({archive,physical:water,spec:a,disposed:()=>false,json:async s=>{
+  assert.ok(!loads.has(s.sha256));loads.add(s.sha256);
+  const raw=unpack(assets.get(s.url));assert.equal(hash(raw),s.decodedSha256);return JSON.parse(raw);
+ }});
+ const prepare=day=>loader.prepare(day,loader.displayPlan(day).addresses,{physicalNames:{}});
+ const world=await prepare('1900-01-01');
+ assert.equal(queryVectorWorld(world,10.5,10.5).territory.face,22);
+ assert.equal(queryVectorWorld(world,0.25,0.25).land.land,true);
+ assert.equal(queryVectorWorld(world,0.25,0.25).territory.face,11);
+ assert.equal(queryVectorWorld(world,5,5).territory.face,0);
+ assert.deepEqual(ownerResolver.resolve(world,'1900-01-01').get(22),['B']);
+ assert.deepEqual(extractVectorStrokeRows(world).counts,[8,4,0,0]);
+ assert.equal(world,await prepare('2026-12-31'));
+ assert.equal(queryVectorWorld(await prepare('1899-12-31'),10.5,10.5).territory.face,0);
+ assert.equal(queryVectorWorld(world,10.5,10.5).territory.face,22);
+ loader.clear();
  const {projectAnalyticRenderCatalog}=await import('../../../src/rendering/analytic-render-catalog.js');
- const {gzipSync}=await import('node:zlib');
  const rawCatalog={entities:[],geometryAssets:[],sourceIdentities:[],readIndex:{schemaVersion:1,sourceHashes:[],identities:[],records:{schemaVersion:3,lifetimes:[],geometryBindings:[],parentRelations:[],propertyBindings:[]}}};
- const projection=Buffer.from(JSON.stringify(projectAnalyticRenderCatalog(rawCatalog,d))),packed=gzipSync(projection),sha256=hash(packed),url='assets/data/analytic-source/render-catalog-'+sha256+'.json.gz';assets.set(url,packed);files.set(url,{sha256,bytes:packed.length});
+ const projection=Buffer.from(JSON.stringify(projectAnalyticRenderCatalog(rawCatalog,d))),packed=pack(projection),sha256=hash(packed),url='assets/data/analytic-source/render-catalog-'+sha256+'.json.gz';assets.set(url,packed);files.set(url,{sha256,bytes:packed.length});
  const renderCatalog={url,sha256,encoding:'gzip',catalogSha256:d,compressedBytes:packed.length,decodedBytes:projection.length,decodedSha256:hash(projection)};
  assert.equal(verifyAnalyticPagesArchive({...a,renderCatalog},b,files,p=>assets.get(p),catalogs,rawCatalog),true);
  assert.throws(()=>verifyAnalyticPagesArchive({...a,renderCatalog},b,files,p=>assets.get(p),catalogs,{...rawCatalog,sourceIdentities:[{id:'wrong'}]}),/render catalog source projection mismatch/);
  assert.throws(()=>verifyAnalyticPagesArchive({...a,sourceDigest:'b'.repeat(64)},b,files,p=>assets.get(p),catalogs),/receipt mismatch/);
- // A published outer gzip role bundle retains every original compressed
- // member identity and the existing independent LOD/semantic gate.
- const {encodeVectorRoleProgram}=await import('../../../src/rendering/analytic-vector-world.js'),{bundleHistoricRolePrograms}=await import('../../../scripts/lib/globe-analytic-vector-transport.mjs');
- const day='1924-12-31',rawRole=encodeVectorRoleProgram({nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples:[{kind:'face',face:0,faces:[]}],maxDepth:0,maxSlabs:0,maxRuns:0}),roleBytes=gzipSync(rawRole,{level:6,mtime:0}),id=hash(roleBytes),urlRole='assets/data/analytic-source/role-program-'+id+'.bin.gz',role={sha256:id,url:urlRole,encoding:'gzip',compressedBytes:roleBytes.length,decodedBytes:rawRole.byteLength,decodedSha256:hash(rawRole)},epoch=[[day,day,id]],roles={territory:epoch,land:epoch,water:epoch,lake:epoch};
- const hp={sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,physicalSha256:physical.manifestSha256},put=(path,bytes)=>{assets.set(path,bytes);files.set(path,{sha256:hash(bytes),bytes:bytes.length});};
- const roleIndex=bundleHistoricRolePrograms({schema:1,...hp,from:day,to:day,assets:{[id]:role},roots:Array.from({length:4050},(_,i)=>({address:{depth:-4,x:i%90,y:Math.floor(i/90)},roles})),coarseByExact:{[id]:id},coarseTolerance:.025},{read:()=>roleBytes,emit:put,remove:()=>{},outerGzip:true});
- assert.equal(roleIndex.assets[id].bundle.memberEncoding,'decoded');
- const jsonAsset=(name,value)=>{const raw=Buffer.from(JSON.stringify(value)),packed=gzipSync(raw,{level:6,mtime:0}),sha256=hash(packed),url='assets/data/analytic-source/'+name+'-'+sha256+'.json.gz';put(url,packed);return {url,sha256,decodedSha256:hash(raw),encoding:'gzip',compressedBytes:packed.length,decodedBytes:raw.length};};
- const owners=jsonAsset('historic-role-owners',{schema:1,sourceDigest:hp.sourceDigest,archiveSha256:hp.archiveSha256,from:day,to:day,histories:[]}),roleSpec={...hp,range:{from:day,to:day},coarseTolerance:.025,index:jsonAsset('historic-role-index',roleIndex),owners};
- assert.equal(verifyAnalyticPagesArchive({...a,historicRolePrograms:roleSpec},b,files,p=>assets.get(p),catalogs),true);
- const changed=structuredClone(roleIndex);changed.assets[id].bundle.decodedSha256='f'.repeat(64);
- assert.throws(()=>verifyAnalyticPagesArchive({...a,historicRolePrograms:{...roleSpec,index:jsonAsset('historic-role-index',changed)}},b,files,p=>assets.get(p),catalogs),/decoded bundle hash/);
  files.set('assets/data/globe-preview/old.bin.gz',{sha256:d,bytes:1});
  assert.throws(()=>verifyAnalyticPagesArchive(a,b,files,p=>assets.get(p),catalogs),/Legacy mesh/);
 });
@@ -327,73 +473,4 @@ test('preferred archive reuse stays exact across months in the same source inter
  assert.equal(earlier.spec.sourceDigest,one.spec.sourceDigest);
  const read=createStreamingAnalyticBandReader(em,earlier.spec.manifestSha256,s=>earlier.assets.get(analyticChunkBase+s+'.gz'),{expectedSourceDigest:earlier.spec.sourceDigest});
  assert.deepEqual(read(-1,1).ownerHistories.get(11)[0].ids,['A']);
-});
-
-test('world vector coarse bundles store each compressed chunk once and preserve exact bytes',async()=>{
- const {bundleVectorCoarseChunks,packageVectorWorldTransport,stageVectorWorldTransport}=await import('../../../scripts/lib/globe-analytic-vector-transport.mjs');
- const {gzipSync}=await import('node:zlib');
- const data=new Map(),assets=new Map();
- const asset=value=>{const raw=Buffer.from(value),b=gzipSync(raw),sha256=hash(b),url='assets/data/analytic-source/vector-'+sha256+'.bin.gz';data.set(sha256,b);return {url,sha256,encoding:'gzip',compressedBytes:b.length,decodedBytes:raw.length,decodedSha256:hash(raw)};};
- const fine=asset('exact one'),a=asset('coarse one'),b=asset('shared exact and coarse');
- const rows=[{x:0,y:0,asset:fine,coarseAsset:a},{x:8,y:0,asset:b,coarseAsset:b}];
- const out=bundleVectorCoarseChunks(rows,data,(p,bytes)=>assets.set(p,bytes));
- assert.equal(out[0].asset.bundle,undefined);
- assert.equal(out[0].coarseAsset.bundle.sha256,out[1].asset.bundle.sha256);
- assert.deepEqual(out[1].asset,out[1].coarseAsset);
- assert.equal(assets.size,1);
- for(const row of out) {
-  const c=row.coarseAsset,packed=assets.get(c.bundle.url).subarray(c.bundleOffset,c.bundleOffset+c.compressedBytes);
-  assert.deepEqual(packed,data.get(c.sha256));
- }
- const oldRaw=Buffer.from(JSON.stringify({chunks:rows,day:'2026-12-25'})),oldPacked=gzipSync(oldRaw),oldSha=hash(oldPacked);
- const oldIndex={url:'assets/data/analytic-source/vector-index-'+oldSha+'.json.gz',sha256:oldSha,decodedSha256:hash(oldRaw),encoding:'gzip',decodedBytes:oldRaw.length,compressedBytes:oldPacked.length};
- const stage=new Map([[oldIndex.url,oldPacked],...[fine,a,b].map(spec=>[spec.url,data.get(spec.sha256)])]);
- const packaged=packageVectorWorldTransport({index:oldIndex},{read:p=>stage.get(p),emit:(p,bytes)=>stage.set(p,bytes),remove:p=>stage.delete(p)});
- assert.equal(stage.size,3);assert.equal(stage.has(fine.url),true);assert.equal(stage.has(a.url),false);assert.equal(stage.has(b.url),false);assert.equal(stage.has(oldIndex.url),false);
- const {gunzipSync}=await import('node:zlib'),after=JSON.parse(gunzipSync(stage.get(packaged.index.url)));
- assert.deepEqual(after.chunks,out);
- // The frontend owns an append-only global membership set across map projects.
- // Do not ever register a superseded member in that set, or another view's
- // existing asset may be deleted and the cached Pages snapshot will fail.
- const globalFiles=new Map([[b.url,data.get(b.sha256)]]),globalMembership=new Set([b.url]);
- const staged=await stageVectorWorldTransport(async emit=>{
-  emit(oldIndex.url,oldPacked);for(const v of [fine,a,b])emit(v.url,data.get(v.sha256));
-  return {index:oldIndex};
- },(path,bytes)=>{globalMembership.add(path);globalFiles.set(path,bytes);});
- assert.deepEqual(staged,packaged);
- assert.equal(globalFiles.has(b.url),true);assert.equal(globalFiles.has(a.url),false);
- assert.equal(globalFiles.has(oldIndex.url),false);
- assert.deepEqual([...globalMembership].sort(),[...globalFiles.keys()].sort());
-});
-
-test('publication gate independently verifies private exact role derivation and outer gzip decoded offsets; artifact-only gate fails closed',async()=>{
- const {deriveHistoricCoarseOnly}=await import('../../../scripts/lib/globe-analytic-coarse-only-publication.mjs');
- const {bundleHistoricRolePrograms}=await import('../../../scripts/lib/globe-analytic-vector-transport.mjs');
- const {encodeVectorRoleProgram}=await import('../../../src/rendering/analytic-vector-world.js');
- const {gunzipSync,gzipSync}=await import('node:zlib');
- const {spec,assets}=build(fixture(),cache()),files=new Map([...assets].map(([path,b])=>[path,{sha256:hash(b),bytes:b.length}]));
- const emitBytes=(path,b)=>{assets.set(path,b);files.set(path,{sha256:hash(b),bytes:b.length});};
- const emit=(name)=>{const b=Buffer.from(name),sha256=hash(b),url='assets/data/analytic-source/'+name+'-'+sha256+'.json.gz';emitBytes(url,b);return {url,sha256,encoding:'gzip',compressedBytes:b.length,decodedBytes:b.length};};
- const json=(value,prefix)=>{const raw=Buffer.from(JSON.stringify(value)),b=gzipSync(raw,{level:6,mtime:0}),sha256=hash(b),url='assets/data/analytic-source/'+prefix+sha256+'.json.gz';emitBytes(url,b);return {url,sha256,decodedSha256:hash(raw),encoding:'gzip',compressedBytes:b.length,decodedBytes:raw.length};};
- const d='a'.repeat(64),box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]},physicalCatalog={waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},
- physical=await buildAnalyticPhysicalArchive({physical:physicalCatalog,physicalSha256:d,hydroSha256:d,sourceFactory:()=>createAnalyticPhysicalCatalog([{role:'land',id:'neutral-land',geometry:box}]),emit:emitBytes});
- const a={...spec,physical,schemaVersion:1,renderer:'analytic-source-v1',coreRead:{},countryLabels:emit('labels'),physicalCatalog:'land',physicalCatalogSha256:d,hydroCatalog:'lake',hydroCatalogSha256:d,territorialCatalogSha256:d},history=inspectionFixture(assets,files),catalogs={territorial:{sha256:d},physicalLand:{catalog:'land',sha256:d},lakes:{catalog:'lake',sha256:d},preparedMeshes:{current:false}};
- const from='1924-12-31',to='1925-05-31',pins={sourceDigest:spec.sourceDigest,archiveSha256:spec.manifestSha256,physicalSha256:physical.manifestSha256,from,to},exactFiles=new Map(),exactAssets={};
- const samples=[{kind:'face',face:0,faces:[]}],uniform={nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples,maxDepth:0,maxRuns:0,maxSlabs:0};
- const split={nodes:[[2,0,2,0]],children:[],slabs:[[0,.5,0,1],[.5,1,1,1]],runs:[[1,1,0,0],[1,1,0,0]],samples,maxDepth:0,maxRuns:1,maxSlabs:2};
- const id=p=>{const raw=Buffer.from(encodeVectorRoleProgram(p)),b=gzipSync(raw,{level:6,mtime:0}),sha256=hash(b),url='assets/data/analytic-source/role-program-'+sha256+'.bin.gz';exactFiles.set(url,b);exactAssets[sha256]={url,sha256,decodedSha256:hash(raw),encoding:'gzip',compressedBytes:b.length,decodedBytes:raw.length};return sha256;};
- const u=id(uniform),s=id(split),blank=[[from,to,u]],roots=Array.from({length:4050},(_,i)=>({address:{depth:-4,x:i%90,y:Math.floor(i/90)},roles:{territory:i===0?[[from,to,s]]:blank,land:blank,water:blank,lake:blank}}));
- const exact={schema:1,...pins,roots,assets:exactAssets},readExact=a=>exactFiles.get(a.url),staged=new Map(),{index:coarse,proof}=deriveHistoricCoarseOnly(exact,{readExact,emit:(p,b)=>staged.set(p,b)});
- const {coarseByExact:_,...index}=bundleHistoricRolePrograms({...coarse,coarseByExact:Object.fromEntries(Object.keys(coarse.assets).map(id=>[id,id]))},{read:p=>staged.get(p),emit:(p,b)=>staged.set(p,b),remove:p=>staged.delete(p),outerGzip:true});
- for(const [p,b]of staged)emitBytes(p,b);
- assert(Object.values(index.assets).some(a=>a.bundle?.memberEncoding==='decoded'));
- assert(![...exactFiles.keys()].some(p=>files.has(p)));
- const asSpec=index=>({...a,historicRolePrograms:{sourceDigest:pins.sourceDigest,archiveSha256:pins.archiveSha256,physicalSha256:pins.physicalSha256,range:{from,to},coarseOnly:true,coarseTolerance:.025,coarseDerivationSha256:coarse.coarseDerivationSha256,index:json(index,'historic-role-index-'),owners:json({schema:1,...pins,histories:[]},'historic-role-owners-')}});
- const valid=asSpec(index);
- assert.throws(()=>verifyAnalyticPagesArchive(valid,history,files,p=>assets.get(p),catalogs),/Missing private historical/);
- assert.equal(verifyAnalyticPagesArchive(valid,history,files,p=>assets.get(p),catalogs,null,{coarseProof:{proof,readExact}}),true);
- const wrong=structuredClone(index);Object.values(wrong.assets).at(-1).bundleOffset++;
- assert.throws(()=>verifyAnalyticPagesArchive(asSpec(wrong),history,files,p=>assets.get(p),catalogs,null,{coarseProof:{proof,readExact}}),/historic role bundle/);
- const bytes=Object.values(index.assets)[0].bundle;const packed=assets.get(bytes.url);assert.equal(hash(gunzipSync(packed)),bytes.decodedSha256);
- assert.throws(()=>verifyAnalyticPagesArchive(valid,history,files,p=>assets.get(p),catalogs,null,{coarseProof:{proof,readExact:()=>Buffer.from('corrupt')}}),/derivation mismatch/);
 });

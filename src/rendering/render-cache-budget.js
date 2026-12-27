@@ -16,6 +16,8 @@ export function renderCacheBudget(deviceMemory = globalThis.navigator?.deviceMem
   // reservation still constrain decode independently of this I/O window.
   const concurrentLoads = !hasMemoryHint ? 4 : isLowMemory ? 3 : isMediumMemory ? 8 : 12;
   return Object.freeze({
+    vectorGpuBytes:(isLowMemory?128:hasMemoryHint&&ram>=8?512:256)*MiB,
+    vectorCpuBytes:(isLowMemory?192:hasMemoryHint&&ram>=8?768:384)*MiB,
     hydroBytes:Math.round(64*MiB*factor),
     historicalCpuBytes:Math.round(96*MiB*factor),
     physicalCpuBytes:Math.round(64*MiB*factor),

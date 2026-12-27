@@ -1,4 +1,3 @@
-import {filterVectorStrokeCells} from './analytic-vector-stroke-rows.js';
 import {createGlobeRangeCuller} from './globe-spatial-partition.js';
 // Output is a full-frame, transient GPU coverage mask, not a sampled world
 // map. Each channel stores max coverage of an original vector stroke role.
@@ -8,7 +7,9 @@ precision highp float;
 attribute vec3 startPoint,endPoint,sourcePair;
 uniform vec3 eye,right,up,forward;
 uniform vec2 viewportSize,screenCenter,borderWidth,physicalSize;
-uniform sampler2D physicalMeta;
+uniform sampler2D physicalMeta,ownerMeta,ownerRoles;
+uniform vec2 ownerSize;
+uniform int enabledStrokeRoles;
 uniform float focal,dpr,bordersEnabled,hydroWidth;
 uniform int vectorLayers;
 uniform vec4 normalBorder,internalBorder,hydroBorder,selectedBorder[7];
@@ -17,14 +18,23 @@ varying vec2 strokePoint;
 varying float strokeLength,strokeRadius,strokeAlpha,strokeRole,strokeVertical;
 void main(){
  gl_Position=vec4(2.,2.,0.,1.);strokePoint=vec2(0.);strokeLength=strokeRadius=strokeAlpha=strokeRole=strokeVertical=0.;
- // Water visibility changes with zoom. Keep the raw adjacent physical
- // slots in their own immutable buffers and resolve them on the GPU.
- bool hydroSource=sourcePair.z>=2.;
- int role=hydroSource?int(sourcePair.z):int(sourcePair.x);
- if(role<4&&role>=vectorLayers)return;
- if(hydroSource){
-  int w=int(physicalSize.x),a=int(sourcePair.x),b=int(sourcePair.y);
-  if(w<1||a==b||a<0||b<0)return;
+ // The source pair survives selection, zoom and transfers of ownership.
+ int a=int(sourcePair.x),b=int(sourcePair.y),role=int(sourcePair.z);
+ if(a<0||b<0||a==b||role>=vectorLayers)return;
+ if(role==0){
+  int w=int(ownerSize.x);if(w<1)return;
+  ivec2 l=ivec2(a%w,a/w),r=ivec2(b%w,b/w);
+  vec4 leftId=texelFetch(ownerMeta,l,0),rightId=texelFetch(ownerMeta,r,0);
+  if(all(equal(leftId.rg,rightId.rg)))return;
+  bool internalEdge=any(notEqual(leftId.ba,vec2(0.)))&&all(equal(leftId.ba,rightId.ba));
+  vec2 selectedPair=max(texelFetch(ownerRoles,l,0).rg,texelFetch(ownerRoles,r,0).rg);
+  int selectedId=int(round(255.*(internalEdge?selectedPair.x:max(selectedPair.x,selectedPair.y))));
+  role=selectedId>0&&selectedId<7&&(enabledStrokeRoles&(1<<selectedId))!=0?4+selectedId:(internalEdge?1:0);
+ }else if(role==1){
+  if((a>0)==(b>0))return;
+  role=0;
+ }else{
+  int w=int(physicalSize.x);if(w<1)return;
   vec2 left=texelFetch(physicalMeta,ivec2(a%w,a/w),0).rg;
   vec2 right=texelFetch(physicalMeta,ivec2(b%w,b/w),0).rg;
   if(all(equal(left,right)))return;
@@ -70,48 +80,128 @@ void main(){
 `;
 // The slot-pair buffer is uploaded just once per admitted vector plan. The
 // shared uniforms determine current visibility, not rebuilt CPU geometry.
-export function createVectorStrokeGpuPlan(THREE,source,uniforms){
+// Stable instance slots keep unchanged edges resident when an edit changes
+// the length or ordering of a cell. A vacant slot has a==b and emits nothing.
+function layoutSegments(cell,bank){
+ const prior=bank.get(cell.key);
+ if(!prior||prior.buffer.array===cell.rows)return [cell];
+ const input=cell.rows,old=prior.buffer.array;
+ const keys=new Map(),links=new Int32Array(old.length/9),words=new Uint32Array(old.buffer,old.byteOffset,old.length);
+ const incoming=new Uint32Array(input.buffer,input.byteOffset,input.length);
+ function hash(bits,i){
+  let h=0;
+  for(let k=0;k<9;k++)h=Math.imul(h^bits[i+k],16777619);
+  return h;
+ }
+ for(let i=0;i<old.length;i+=9){
+  if(old[i+6]===old[i+7])continue;
+  const h=hash(words,i);links[i/9]=keys.get(h)??0;keys.set(h,i+1);
+ }
+ const slots=new Float32Array(old.length),changed=[];
+ for(let j=0;j<input.length;j+=9){
+  const h=hash(incoming,j);
+  let found=false;
+  search:for(let pos=keys.get(h);pos;pos=links[(pos-1)/9]){
+   const i=pos-1;
+   if(slots[i+6]!==slots[i+7])continue;
+   for(let k=0;k<9;k++)if(words[i+k]!==incoming[j+k])continue search;
+   slots.set(input.subarray(j,j+9),i);found=true;break;
+  }
+  if(!found)changed.push(j);
+ }
+ let n=0;
+ for(let i=0;i<slots.length&&n<changed.length;i+=9)if(slots[i+6]===slots[i+7]){
+  const j=changed[n++];slots.set(input.subarray(j,j+9),i);
+ }
+ const result=[{...cell,rows:slots}];
+ if(n<changed.length){
+  const rows=new Float32Array((changed.length-n)*9);
+  for(let i=0;n<changed.length;n++,i+=9)rows.set(input.subarray(changed[n],changed[n]+9),i);
+  result.push(...layoutSegments({...cell,key:cell.key+'+',rows},bank));
+ }
+ return result;
+}
+function bindSegments(cell){
+ const r=cell.resource,buffer=r.buffer,old=buffer.array,next=cell.rows;
+ if(old===next)return;
+ buffer.array=next;
+ if(!r.uploaded)return;
+ let start=-1;
+ for(let i=0;i<=next.length;i++){
+  if(i<next.length&&old[i]!==next[i]){if(start<0)start=i;continue;}
+  if(start<0)continue;
+  buffer.addUpdateRange(start,i-start);r.dirtyBytes+=(i-start)*4;start=-1;
+ }
+ if(r.dirtyBytes)buffer.needsUpdate=true;
+}
+export function createVectorStrokeGpuPlan(THREE,source,uniforms,resources=new WeakMap(),residentBytes=Infinity,arena=null){
+ let bank=arena&&resources.get(arena);
+ if(arena&&!bank){bank=new Map();resources.set(arena,bank);}
+ const pool=bank??resources;
  const scene=new THREE.Scene(),material=new THREE.ShaderMaterial({uniforms,vertexShader:VECTOR_STROKE_VERTEX,fragmentShader:VECTOR_STROKE_FRAGMENT,
   depthTest:false,depthWrite:false,toneMapped:false,transparent:true,blending:THREE.CustomBlending,blendEquation:THREE.MaxEquation,blendSrc:THREE.OneFactor,blendDst:THREE.OneFactor,blendEquationAlpha:THREE.MaxEquation,blendSrcAlpha:THREE.OneFactor,blendDstAlpha:THREE.OneFactor});
- let cells=[],disposed=false,priorOwner=null,priorPhysical=null,priorRoles=null,priorEnabled=-1,activeBytes=0,activeBuffers=new Set(),lastPrepared=null;
- const filterCache=new Map(),stableSource={cells:source.cells.filter(c=>!c.hydro)},hydroCells=source.cells.filter(c=>c.hydro);
+ let cells=[],disposed=false,lastPrepared=null;
  let geometryUploads=0,geometryUploadBytes=0,submittedSegments=0,submittedCells=0;
  const rawBuffers=new Set(source.cells.map(c=>c.rows.buffer));
  const quadPositions=Float32Array.of(0,-1,0,1,-1,0,0,1,0,1,1,0),quadIndices=Uint16Array.of(0,1,2,2,1,3);
- function clear(){for(const cell of cells){scene.remove(cell.mesh);cell.geometry.dispose();}cells=[];lastPrepared=null;}
- function setVisibility(owner,physical,roles=null,enabled=0){
-  if(priorOwner===owner&&priorPhysical===physical&&priorRoles===roles&&priorEnabled===enabled)return false;
-  const visible=filterVectorStrokeCells(stableSource,owner,physical,roles,enabled,filterCache);
-  // Immutable water rows are shared directly, with GPU role filtering.
-  for(const cell of hydroCells){visible.cells.push(cell);visible.bytes+=cell.rows.byteLength;}
-  const old=new Map(cells.map(c=>[c.key,c]));let changed=false;cells=[];lastPrepared=null;
-  priorOwner=owner;priorPhysical=physical;priorRoles=roles;priorEnabled=enabled;activeBytes=visible.bytes;activeBuffers=new Set(visible.cells.map(c=>c.rows.buffer));
-  for(const cell of visible.cells){
-   const cached=old.get(cell.key);old.delete(cell.key);
-   if(cached?.rows===cell.rows){cells.push(cached);continue;}
-   if(cached){scene.remove(cached.mesh);cached.geometry.dispose();}
-   changed=true;
+ function clear(){for(const cell of cells){scene.remove(cell.mesh);if(!--cell.resource.refs){pool.delete(bank?cell.key:cell.rows);cell.geometry.dispose();}}cells=[];lastPrepared=null;}
+ for(const original of source.cells)for(const cell of bank?layoutSegments(original,bank):[original]){
+   rawBuffers.add(cell.rows.buffer);
+   const id=bank?cell.key:cell.rows;
+   let resource=pool.get(id);
+   if(!resource){
    const geometry=new THREE.InstancedBufferGeometry(),buffer=new THREE.InstancedInterleavedBuffer(cell.rows,9,1);
    // Three.js owns GPU attributes by geometry disposal. Distinct small
    // attribute objects prevent one retired cell deleting the quad/index
    // buffer referenced by another retained cell's VAO.
    geometry.setAttribute('position',new THREE.BufferAttribute(quadPositions,3));geometry.setIndex(new THREE.BufferAttribute(quadIndices,1));
    geometry.setAttribute('startPoint',new THREE.InterleavedBufferAttribute(buffer,3,0));geometry.setAttribute('endPoint',new THREE.InterleavedBufferAttribute(buffer,3,3));geometry.setAttribute('sourcePair',new THREE.InterleavedBufferAttribute(buffer,3,6));geometry.instanceCount=cell.rows.length/9;
+   resource={geometry,buffer,refs:0,uploaded:false,dirtyBytes:0,lastUsed:0};pool.set(id,resource);
+   }
+   const {geometry}=resource;resource.refs++;
    const mesh=new THREE.Mesh(geometry,material);mesh.frustumCulled=false;
-   let first=true;mesh.onBeforeRender=()=>{if(first){first=false;geometryUploads++;geometryUploadBytes+=cell.rows.byteLength;}};scene.add(mesh);cells.push({key:cell.key,rows:cell.rows,mesh,geometry,bounds:cell.bounds,hydro:!!cell.hydro,hydroRole:cell.hydroRole??2});
+   mesh.onBeforeRender=()=>{if(!resource.uploaded||resource.dirtyBytes){geometryUploads++;geometryUploadBytes+=resource.uploaded?resource.dirtyBytes:cell.rows.byteLength;resource.uploaded=true;resource.dirtyBytes=0;}};scene.add(mesh);cells.push({resource,key:cell.key,rows:cell.rows,mesh,geometry,bounds:cell.bounds,hydro:!!cell.hydro,hydroRole:cell.hydroRole??2});
   }
-  for(const cached of old.values()){scene.remove(cached.mesh);cached.geometry.dispose();changed=true;}
-  return changed;
+ let uploaded=false,frame=0,evictedBytes=0;
+ const bytes=cells.reduce((n,c)=>n+c.rows.byteLength,0),fits=bytes<=residentBytes;
+ function trimHidden(){
+  let used=0;
+  const hidden=[];
+  for(const cell of cells){
+   if(cell.mesh.visible){cell.resource.lastUsed=frame;used+=cell.rows.byteLength;}
+   else if(cell.resource.uploaded){hidden.push(cell);used+=cell.rows.byteLength;}
+  }
+  if(used<=residentBytes)return;
+  hidden.sort((a,b)=>a.resource.lastUsed-b.resource.lastUsed);
+  for(const cell of hidden){
+   if(used<=residentBytes)break;
+   // Three rebuilds disposed attributes on next use from the same CPU arrays.
+   cell.geometry.dispose();cell.resource.uploaded=false;
+   evictedBytes+=cell.rows.byteLength;used-=cell.rows.byteLength;
+  }
  }
- return {scene,alive:()=>!disposed,setVisibility,get bytes(){return activeBytes;},get geometryUploads(){return geometryUploads;},get geometryUploadBytes(){return geometryUploadBytes;},get submittedSegments(){return submittedSegments;},get submittedCells(){return submittedCells;},get buffers(){return new Set([...rawBuffers,...activeBuffers,...[...filterCache.values()].flatMap(c=>[c.political.buffer,c.hydro.buffer,c.channels.buffer])]);},toleranceRoot:source.toleranceRoot,maxSpanRoot:source.maxSpanRoot,
+ return {scene,bytes,buffers:rawBuffers,
+  get evictedBytes(){return evictedBytes;},get geometryUploads(){return geometryUploads;},get geometryUploadBytes(){return geometryUploadBytes;},
+  get submittedSegments(){return submittedSegments;},get submittedCells(){return submittedCells;},
+  // Let Three allocate and upload all attributes, including cells on the
+  // far side. A zero instance count produces no fragments.
+  upload(renderer,camera){
+   if(!fits||uploaded&&(!bank||bank.current===scene))return;
+   if(bank)bank.current=scene;
+   for(const cell of cells){bindSegments(cell);cell.mesh.visible=!cell.resource.uploaded||!!cell.resource.dirtyBytes;if(cell.mesh.visible)cell.geometry.instanceCount=0;}
+   try{renderer.render(scene,camera);uploaded=true;}
+   finally{for(const cell of cells)cell.geometry.instanceCount=cell.rows.length/9;lastPrepared=null;}
+  },
   prepare(c,{padding=8,horizonPadding=1e-5,warm=false}={}){
    const layers=uniforms.vectorLayers?.value??4,key=[c.viewportWidth,c.viewportHeight,padding,horizonPadding,warm,layers];
-   if(lastPrepared?.camera===c.camera&&key.every((v,i)=>Object.is(v,lastPrepared.key[i])))return;
+   if((!bank||bank.current===scene)&&lastPrepared?.camera===c.camera&&key.every((v,i)=>Object.is(v,lastPrepared.key[i])))return;
+   if(bank)bank.current=scene;
    const visible=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,padding,{horizonPadding});submittedSegments=submittedCells=0;
-   for(const cell of cells){cell.mesh.visible=(warm||!cell.hydro||layers>cell.hydroRole)&&visible(cell.bounds);if(cell.mesh.visible){submittedCells++;submittedSegments+=cell.geometry.instanceCount;}}
+   for(const cell of cells){cell.mesh.visible=(warm||!cell.hydro||layers>cell.hydroRole)&&visible(cell.bounds);if(cell.mesh.visible){bindSegments(cell);submittedCells++;submittedSegments+=cell.geometry.instanceCount;}}
+   if(!fits){frame++;trimHidden();}
    lastPrepared={camera:c.camera,key};
   },
-  dispose(){if(disposed)return;disposed=true;clear();material.dispose();activeBuffers.clear();filterCache.clear();}
+  dispose(){if(disposed)return;disposed=true;if(bank?.current===scene)bank.current=null;clear();material.dispose();rawBuffers.clear();}
  };
 
 }

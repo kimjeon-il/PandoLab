@@ -60,9 +60,13 @@ test('history bounds include day-only signed outlines and fail on missing bindin
     readIndex:{records:{geometryBindings:[binding('subject','1918-10-30',null,'current'),
       binding('subject','1918-10-29','1918-10-29','day')]}}
   };
-  const faces={arcs:[],boundary:(owner,{id})=>({revision:id,polygons:[],bounds:[[1,1,id==='day'?4:2,3]]})};
+  const path=[[1,1],[2,1],[1,2],[1,1]];
+  const faces={arcs:[[[0,0],[1,0]],path,structuredClone(path)],boundary:(owner,{id})=>({
+    revision:id,polygons:[[[id==='day'?-3:2]]],bounds:[[1,1,id==='day'?4:2,3]]})};
   const result=buildHistoryPreviewBounds(index,faces);
   assert.deepEqual(result.bounds.day,[[1,1,4,3]]);
+  assert.deepEqual(result.arcs,[path]);
+  assert.deepEqual(result.outlines,{current:[[[1]]],day:[[[-1]]]});
   assert.equal(result.bindings[JSON.stringify(['subject','day',1])],'day');
   assert.throws(()=>buildHistoryPreviewBounds(index,{boundary:()=>null}),/Missing signed outline/);
 });

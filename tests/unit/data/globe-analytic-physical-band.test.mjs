@@ -50,56 +50,6 @@ test('physical reader reuses verified immutable rows across adjacent source scop
  assert.ok(b.segments.length);
 });
 
-test('historical uniform role reuse preserves admitted source packs and skips unneeded compiler reads',async()=>{
- const {createPhysicalViewportWorkerSession}=await import('../../../src/rendering/globe-analytic-physical-worker-session.js');
- const {createHistoricUniformPhysicalCache}=await import('../../../src/rendering/analytic-historic-uniform-physical.js');
- const {mergeVectorWorldPacks}=await import('../../../src/rendering/analytic-vector-world.js');
- const {sha256String}=await import('../../../src/rendering/globe-analytic-sha256.js');
- const polygon={type:'Polygon',coordinates:[[[0,0],[10,0],[10,10],[0,10],[0,0]]]};
- const catalog=createAnalyticPhysicalCatalog([{role:'land',id:'land',geometry:polygon},{role:'water',id:'water',geometry:polygon},{role:'lake',id:'lake',geometry:polygon}]);
- const stored=new Map(),built=await prepareAnalyticPhysicalBandArchive({source:catalog,physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},from:'1924-01-01',to:'2026-12-31',put:(id,b)=>stored.set(id,b)});
- const sourceDigest='a'.repeat(64),archiveSha256='b'.repeat(64),modernDay='2026-12-31',historyDay='1924-12-31',address={depth:-4,x:46,y:23};
- let reads=0;const session=day=>createPhysicalViewportWorkerSession({manifest:built.manifest,manifestSha256:built.manifestSha256,sourceDigest,day,options:{vectorFastUniform:true},readVerifiedChunk:async spec=>{reads++;return gunzipSync(stored.get(spec.sha256));}});
- const modern=session(modernDay),historic=session(historyDay),baseline=session(historyDay);
- try{
-  const m=await modern.vectorRoots({addresses:[address]}),original=await baseline.vectorRoots({addresses:[address]});
-  const empty={nodes:[[0,0,0,0]],children:[],slabs:[],runs:[],samples:[{kind:'face',face:0,faces:[]}],maxSlabs:0,maxRuns:0,maxDepth:0};
-  const world={...mergeVectorWorldPacks([{address,roles:{territory:empty,...m.rows[0].roles}}],{physicalNames:m.palette}),sourceDigest,archiveSha256,physicalSha256:built.manifestSha256,day:modernDay};
-  const cache=createHistoricUniformPhysicalCache({manifest:built.manifest,manifestSha256:built.manifestSha256,sourceDigest,archiveSha256,modernDay});
-  assert.deepEqual(cache.materialize(historyDay,address),{});cache.remember(world);
-  const reused=cache.materialize(historyDay,address);assert.deepEqual(reused,original.rows[0].roles);
-  cache.remember(world);assert.equal(cache.stats().residentUniformRoles,3);
-  cache.clear();assert.deepEqual(cache.materialize(historyDay,address),{});
-  cache.remember(world);assert.deepEqual(cache.materialize(historyDay,address),reused);
-  assert.deepEqual(cache.materialize(historyDay,{...address,depth:-3}),{});
-  assert.throws(()=>cache.remember({...world,archiveSha256:'c'.repeat(64)}),/source mismatch/);
-  const before=reads,omitted=await historic.vectorRoots({addresses:[address],rolesByAddress:[[]]});
-  assert.deepEqual(omitted.rows[0].roles,{});assert.equal(reads,before);
-  const partial=await historic.vectorRoots({addresses:[address],rolesByAddress:[['lake']]});
-  assert.deepEqual(partial.rows[0].roles,{lake:original.rows[0].roles.lake});assert.ok(reads>before);
-  await assert.rejects(historic.vectorRoots({addresses:[address],rolesByAddress:[['land','land']]}),/role demand/);
-  const eight=Array.from({length:8},(_,i)=>({...address,x:address.x+i}));
-  const noRoles=eight.map(()=>[]),allEmpty=await historic.vectorRoots({addresses:eight,rolesByAddress:noRoles});
-  assert.deepEqual(allEmpty.rows,eight.map(address=>({address,roles:{}})));
-  // The physical manifest/palette is already admitted in the viewer. A batch
-  // may omit its identical default palette without changing any vector data.
-  const {palette:workerPalette,...withoutPalette}=allEmpty;
-  const admittedPalette=createPhysicalBandReader(built.manifest,built.manifestSha256,()=>{throw Error('unexpected palette geometry read')}).frame(historyDay).palette;
-  assert.deepEqual(workerPalette,admittedPalette);
-  const lean=await historic.vectorRoots({addresses:eight,rolesByAddress:noRoles,includePalette:false});
-  assert.deepEqual(lean,withoutPalette);
-
-  const cancellation=new AbortController(),timer=setTimeout(()=>cancellation.abort(),0);
-  try{await assert.rejects(historic.vectorRoots({addresses:eight,rolesByAddress:noRoles},{signal:cancellation.signal}),{name:'AbortError'});}
-  finally{clearTimeout(timer);}
-
-  const bad=structuredClone(built.manifest),frame=bad.frames[0];bad.geometry[frame.geometry.lake].bands[18]=null;
-  const altered=sha256String(JSON.stringify(bad)),guard=createHistoricUniformPhysicalCache({manifest:bad,manifestSha256:altered,sourceDigest,archiveSha256,modernDay});
-  guard.remember({...world,physicalSha256:altered});
-  assert.deepEqual(guard.materialize(historyDay,address),{land:reused.land,water:reused.water});
- }finally{modern.dispose();historic.dispose();baseline.dispose();}
-});
-
 test('precompiled frame admits source palette without a worker and opens exact picks on demand',async()=>{
  const {createAnalyticPhysicalWorkerClient}=await import('../../../src/rendering/analytic-physical-worker-client.js');
  const catalog=createAnalyticPhysicalCatalog([{role:'land',id:'land',geometry:box(0,0)}]);

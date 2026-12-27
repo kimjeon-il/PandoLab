@@ -6,13 +6,21 @@ import {isAbsolute,relative,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {defaultRoot,git,libraryConfig,libraryReportRoot,libraryReportEditRoot,librarySharedCheckout,withLibraryLock} from "./library-context.mjs";
 import {compactDuplicatePacks,evictRemoteLooseBlobs,pruneUnreferencedLooseObjects,pruneVerifiedPackedLooseObjects,gitPackRetirementGuard} from "./library-git.mjs";
-import {centralizeLibraryReports} from "./library-reports.mjs";
 import {prepareLibraryData,prepareLibraryMetadata,mountLibraryInputs,beginLibraryWrite,endLibraryWrite,withLibraryWrite,retireLibraryRuntimeCaches,currentLibraryStoragePins} from "./library-runtime.mjs";
-import {organizeLibraryReports,publishLibraryReports,checkLibraryReports} from "./library-report-publication.mjs";
+import {publishLibraryReports,checkLibraryReports} from "./library-report-publication.mjs";
 import {storeLibraryData,storeLocalTerritorialRetirement,storeLsibDisplay,publishLibraryRuntime} from "./library-store.mjs";
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (process.argv[2] === '--publish-runtime') {
+  if (['--archive-public-file','--restore-public-file'].includes(process.argv[2])) {
+    const {libraryReleaseStore,archiveRemoteFile,restoreRemoteFile}=await import('./library-remote.mjs');
+    const [action,id,file,object,bytes,sha256]=process.argv.slice(2);
+    const writable=action==='--archive-public-file';
+    if(!file||isAbsolute(file)||file.split(/[\\/]/).some(part=>!part||part==='.'||part==='..')||
+        process.argv.length!==(writable?5:8))throw Error('Specify a release ID and one relative file path. Restoration also needs object, byte count and SHA-256.');
+    const store=await libraryReleaseStore(Number(id),{writable});
+    if(writable)console.log(JSON.stringify(await archiveRemoteFile(store,process.cwd(),file)));
+    else await restoreRemoteFile(store,{object,bytes:Number(bytes),sha256},process.cwd(),file);
+  } else if (process.argv[2] === '--publish-runtime') {
     const root=process.argv.find(arg=>arg.startsWith('--root='))?.slice(7)||defaultRoot;
     const prefixes=process.argv.filter(arg=>arg.startsWith('--include-prefix=')).map(arg=>arg.slice(17));
     const expectedRemote=process.argv.find(arg=>arg.startsWith('--expected-remote='))?.slice(18);
@@ -95,12 +103,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         process.exitCode = status;
       }
     }
-  } else if (process.argv[2] === '--organize-reports') {
-    const root = process.argv.find(arg => arg.startsWith('--root='))?.slice(7) || defaultRoot;
-    console.log(JSON.stringify(organizeLibraryReports({ root, apply: process.argv.includes('--apply') })));
-  } else if (process.argv[2] === '--centralize-reports') {
-    const root = process.argv.find(arg => arg.startsWith('--root='))?.slice(7) || defaultRoot;
-    console.log(JSON.stringify(centralizeLibraryReports({ root, apply: process.argv.includes('--apply') })));
   } else if (process.argv[2] === '--report-edit-root') {
     console.log(libraryReportEditRoot(process.argv[3] || defaultRoot));
   } else if (process.argv[2] === '--report-root') {

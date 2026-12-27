@@ -299,11 +299,3 @@ test('pointer threshold and captured release preserve the full actual drag endpo
     assert.equal(h.input.isMoving(),false);
   }finally{h.dispose();}
 });
-
-test('queued pinch exposes the exact pending camera without consuming input or publishing a pose',()=>{
- const h=harness();try{h.pointer('pointerdown',450,350,1);h.pointer('pointerdown',550,350,2);h.pointer('pointermove',400,350,1);h.pointer('pointermove',600,350,2);
- const start=h.camera,stats=h.stats();const intent=h.input.peekPinchIntent();assert(intent.zoom>start.view.zoom);const predicted=intent.project();
- assert.strictEqual(h.camera,start);assert.deepEqual(h.stats(),stats);assert(h.input.frameStats().pending);assert.deepEqual(h.input.peekPinchIntent().project().view,predicted.view);
- assert(h.input.flushInput());assert.deepEqual(h.camera.view,predicted.view);assert.equal(h.stats().calculations,stats.calculations+1);assert.equal(h.input.peekPinchIntent(),null);
- }finally{h.dispose();}
-});

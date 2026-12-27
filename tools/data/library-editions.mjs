@@ -1,0 +1,239 @@
+import {execFileSync} from 'node:child_process';
+import {readFileSync} from 'node:fs';
+import {gunzipSync,gzipSync} from 'node:zlib';
+import {archiveStoredResources,decodeLibraryArchiveBytes} from './library-archive.mjs';
+import {contentHash} from './library-content.mjs';
+import {publicCatalog} from './library-remote.mjs';
+
+const repo='kimjeon-il/PandoLab-Data',api='repos/'+repo+'/releases';
+const pins=JSON.parse(readFileSync(new URL('../../config/library-releases.json',import.meta.url)));
+const channels={main:'9a55729c135810eeb64738fbcc0c53a0dfb396c7','work/active':'0cfdf292e81d042f78f0f4afd8bb98fe949a21b6',reports:'9a55729c135810eeb64738fbcc0c53a0dfb396c7'};
+const checked=id=>{if(!/^[0-9a-f]{40}$/.test(id))throw Error('Invalid edition identity');return id;};
+const tag=id=>'library-data-'+checked(id);
+const json=value=>Buffer.from(JSON.stringify(value));
+const env=()=>({...process.env,...(process.env.PANDOLAB_LIBRARY_WRITE_TOKEN?{GH_TOKEN:process.env.PANDOLAB_LIBRARY_WRITE_TOKEN}:{})});
+function gh(args,input,maxBuffer=32*1024**2){
+  return execFileSync('gh',['api',...args],{env:env(),input,stdio:'pipe',maxBuffer});
+}
+const request=(path,body,method='POST')=>JSON.parse(gh([api+path,...(body?['-X',method,'--input','-']:[])],body&&json(body)));
+const list=path=>JSON.parse(gh([api+path,'--paginate','--slurp'])).flat();
+function upload(id,name,data,label=''){
+  if(!Number.isSafeInteger(id)||!/^[\w.-]+$/.test(name))throw Error('Invalid upload');
+  const script="const parts=[];for await(const b of process.stdin)parts.push(b);const response=await fetch(process.argv[1],{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+process.env.GH_TOKEN,'Content-Type':'application/octet-stream'},body:Buffer.concat(parts),signal:AbortSignal.timeout(900000)});if(!response.ok)throw Error('Upload failed '+response.status);process.stdout.write(await response.text());";
+  const url='https://uploads.github.com/'+api+'/'+id+'/assets?name='+name+'&label='+encodeURIComponent(label);
+  const auth=env();
+  auth.GH_TOKEN||=execFileSync('gh',['auth','token','--hostname','github.com'],{encoding:'utf8'}).trim();
+  const asset=JSON.parse(execFileSync(process.execPath,['--input-type=module','-e',script,url],{input:data,env:auth,stdio:'pipe'}));
+  if(asset.state!=='uploaded'||asset.size!==data.length||asset.name!==name||
+      contentHash(assetBytes(asset))!==contentHash(data))throw Error('Edition readback failed: '+name);
+  return asset;
+}
+function assetBytes(item){
+  if(!Number.isSafeInteger(item.id)||item.size>160*1024**2)throw Error('Invalid edition asset');
+  return gh([api+'/assets/'+item.id,'-H','Accept: application/octet-stream'],undefined,item.size+1024);
+}
+const hub=499295198;
+function links(channel){
+  if(!Object.hasOwn(channels,channel))throw Error('Invalid data channel');
+  const prefix=channel.replace('/','-')+'-';
+  const out=new Map();
+  for(const item of list('/'+hub+'/assets?per_page=100')){
+    if(!item.name.startsWith(prefix))continue;
+    if(item.state!=='uploaded')throw Error('Incomplete channel link');
+    const parent=checked(item.name.slice(prefix.length)),revision=checked(item.label);
+    if(item.digest!=='sha256:'+contentHash(json({channel,parent,revision})))throw Error('Channel link integrity failure');
+    out.set(parent,revision);
+  }
+  return out;
+}
+export function channelHead(channel){
+  const edges=links(channel);
+  let revision=channels[channel];
+  while(edges.has(revision)){
+    const next=edges.get(revision);
+    edges.delete(revision);
+    revision=next;
+  }
+  if(edges.size)throw Error('Disconnected data channel');
+  return revision;
+}
+const cache=new Map();
+function remember(id,view){
+  if(cache.size>=4)cache.delete(cache.keys().next().value);
+  cache.set(id,view);
+  return view;
+}
+function readPart(bytes,entry){
+  return decodeLibraryArchiveBytes(bytes,entry);
+}
+function released(tagName,name,start,length){
+  if(!/^library-data-[a-z0-9-]+$/.test(tagName)||!/^[\w.-]+$/.test(name))throw Error('Invalid edition address');
+  const range=length===undefined?[]:['--range',start+'-'+(start+length-1)];
+  return execFileSync('curl',['-fsSL','--proto','=https','--proto-redir','=https','--retry','2','--max-time','300',...range,
+    'https://github.com/'+repo+'/releases/download/'+tagName+'/'+name+'?download=1&v='+Date.now()],{stdio:'pipe',maxBuffer:(length??128*1024**2)+1024});
+}
+export function edition(revision){
+  checked(revision);
+  if(cache.has(revision))return cache.get(revision);
+  if(Object.hasOwn(pins,revision)){
+    const pin=pins[revision],catalog=pin.edition?edition(pin.edition):publicCatalog({...pin,revision});
+    const data=catalog.read('archive/index.json');
+    if(contentHash(data)!==pin.index)throw Error('Incorrect release index');
+    return remember(revision,{...catalog,revision,index:JSON.parse(data)});
+  }
+  const name=tag(revision);
+  let packed,draft;
+  try{packed=released(name,'edition.json.gz');}
+  catch(error){
+    draft=list('?per_page=100').find(r=>r.draft&&r.tag_name===name);
+    if(!draft)throw error;
+    packed=assetBytes(draft.assets.find(a=>a.name==='edition.json.gz'));
+  }
+  if(contentHash(packed).slice(0,40)!==revision)throw Error('Edition descriptor hash mismatch');
+  const meta=JSON.parse(gunzipSync(packed,{maxOutputLength:128*1024**2}));
+  if(meta.schema!=='pando-edition-v1')throw Error('Unknown edition schema');
+  const {index,parent,base,locations}=meta;
+  const packs=new Map();
+  function prefetch(paths){
+    const inherited=new Map();
+    for(const path of paths){
+      const source=locations[path]?locations[path].edition:base;
+      if(!source||source===revision)continue;
+      if(!inherited.has(source))inherited.set(source,[]);
+      inherited.get(source).push(path);
+    }
+    for(const [source,items]of inherited)edition(source).prefetch?.(items);
+  }
+  const read=path=>{
+    if(path==='archive/index.json')return json(index);
+    if(!Object.hasOwn(locations,path))return edition(base).read(path);
+    const e=locations[path],source=e.edition||revision;
+    if(source!==revision)return edition(source).read(path);
+    if(!packs.has(e.object)){
+      const bytes=draft?assetBytes(draft.assets.find(a=>a.name===e.object)):released(name,e.object);
+      if(contentHash(bytes)!==e.object)throw Error('Invalid edition pack digest');
+      if(packs.size>=4)packs.delete(packs.keys().next().value);
+      packs.set(e.object,bytes);
+    }
+    const p=packs.get(e.object).subarray(e.offset,e.offset+e.length);
+    return readPart(p,e);
+  };
+  return remember(revision,{revision,parent,base,locations,index,read,prefetch,draft,reviewRecords:meta.reviewRecords,
+    decode:entry=>decodeLibraryArchiveBytes(read(entry.stored),entry,{readStored:read})});
+}
+
+// Inherit verified locations, never copy unchanged bodies into another release.
+export function planEdition(parent,index,resources,reviewRecords=[]){
+  const locations=Object.create(null),needed=new Set();
+  for(const entry of Object.values(index.files))for(const item of archiveStoredResources(entry))needed.add(item.stored);
+  for(const [path,e] of Object.entries(parent.locations||{})){
+    if(needed.has(path))locations[path]={...e,edition:e.edition||parent.revision};
+  }
+  const batches=new Map();
+  let parts=[],entries=[],size=0;
+  const flush=()=>{
+    if(!entries.length)return;
+    const data=Buffer.concat(parts),object=contentHash(data);
+    batches.set(object,data);
+    for(const entry of entries)entry.object=object;
+    parts=[];entries=[];size=0;
+  };
+  for(const path of [...resources.keys()].sort()){
+    if(!needed.has(path))throw Error('Unreferenced edition resource: '+path);
+    const body=resources.get(path);
+    if(!Buffer.isBuffer(body)||body.length>128*1024**2)throw Error('Invalid edition resource: '+path);
+    const gzip=gzipSync(body,{level:3}),bytes=gzip.length<body.length?gzip:body;
+    if(size+bytes.length>32*1024**2)flush();
+    const entry={sha256:contentHash(body),bytes:body.length,encoding:bytes===body?'identity':'gzip',offset:size,length:bytes.length};
+    locations[path]=entry;
+    entries.push(entry);parts.push(bytes);size+=bytes.length;
+  }
+  flush();
+  const manifest={schema:'pando-edition-v1',parent:parent.revision,base:parent.base||parent.revision,locations,index,reviewRecords};
+  const packed=gzipSync(json(manifest));
+  return {revision:contentHash(packed).slice(0,40),packed,batches};
+}
+
+export function storeEdition(parent,index,resources,reviewRecords=[]){
+  const {revision,packed,batches}=planEdition(parent,index,resources,reviewRecords);
+  const name=tag(revision);
+  const release=list('?per_page=100').find(r=>r.tag_name===name)||
+    request('',{tag_name:name,target_commitish:'main',name:'Library edition '+revision,draft:true,make_latest:'false'});
+  const put=(name,data)=>{
+    const item=release.assets.find(a=>a.name===name);
+    if(item){
+      if(item.state!=='uploaded'||contentHash(assetBytes(item))!==contentHash(data))throw Error('Incomplete prior edition asset: '+name);
+    }else{
+      if(!release.draft)throw Error('Cannot change a published edition');
+      upload(release.id,name,data);
+    }
+  };
+  for(const [key,value] of batches)put(key,value);
+  put('edition.json.gz',packed);
+  cache.delete(revision);
+  return revision;
+}
+
+export function publishEdition(channel,parent,revision){
+  const head=channelHead(channel);
+  if(head===revision)return revision;
+  if(head!==parent)throw Object.assign(Error('PANDO_RETRY_HEAD'),{remoteRevision:head});
+  const view=edition(revision);
+  if(view.parent!==parent)throw Error('Edition does not directly follow the selected channel');
+  if(edition(parent).draft)throw Error('Cannot publish an edition based on an unpublished draft');
+  if(view.draft){
+    request('/'+view.draft.id,{draft:false,make_latest:'false'},'PATCH');
+    cache.delete(revision);
+    if(edition(revision).draft)throw Error('Edition is not public');
+  }
+  const name=channel.replace('/','-')+'-'+parent;
+  try{upload(hub,name,json({channel,parent,revision}),revision);}
+  catch(error){
+    const actual=channelHead(channel);
+    if(actual!==revision)throw Object.assign(error,{remoteRevision:actual});
+  }
+  if(channelHead(channel)!==revision)throw Error('Publication link readback failed');
+  return revision;
+}
+
+export function requireAncestor(base,revision){
+  const seen=new Set();
+  while(revision!==base){
+    if(!revision||seen.has(revision))throw Error('Unexpected edition baseline');
+    seen.add(revision);
+    revision=edition(revision).parent;
+  }
+}
+
+// Map objects are immutable. A unique generation name arbitrates pointer updates.
+export function mapReleaseStore(){
+  function head(){
+    const items=list('/'+hub+'/assets?per_page=100').filter(item=>/^map-pointer-[1-9][0-9]*$/.test(item.name));
+    const latest=items.sort((a,b)=>Number(b.name.slice(12))-Number(a.name.slice(12)))[0];
+    if(!latest)return null;
+    const body=assetBytes(latest),pointer=JSON.parse(body);
+    if(latest.digest!=='sha256:'+contentHash(body)||latest.name!=='map-pointer-'+pointer.generation)throw Error('Invalid map pointer');
+    return {commit:pointer.release,pointer};
+  }
+  function send(parent,files){
+    if(files.has('current.json')){
+      const body=files.get('current.json'),pointer=JSON.parse(body),current=head();
+      if(current?.commit!==parent||pointer.generation!==(current?.pointer.generation??0)+1)throw Error('Map publication advanced');
+      upload(hub,'map-pointer-'+pointer.generation,body,body.toString('utf8'));
+      return pointer.release;
+    }
+    const keys=[...files].map(([key,value])=>[key,contentHash(value)]);
+    const id=contentHash(json([parent,keys])).slice(0,40);
+    for(const [key,body] of files){
+      if(!/^(objects\/[a-f0-9]{64}|map\.json)$/.test(key))throw Error('Invalid map path');
+      const name=id+'-'+key.replace('objects/','');
+      try{upload(hub,name,body);}
+      catch(error){
+        const existing=list('/'+hub+'/assets?per_page=100').find(item=>item.name===name);
+        if(!existing||!assetBytes(existing).equals(body))throw error;
+      }
+    }
+    return id;
+  }
+  return {head,send};
+}

@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';
-import {createAnalyticViewerSource,createVectorOwnerHistoryCache} from '../../../src/rendering/analytic-viewer-source.js';
+import {createAnalyticViewerSource} from '../../../src/rendering/analytic-viewer-source.js';
 import {projectAnalyticRenderCatalog} from '../../../src/rendering/analytic-render-catalog.js';
 import {createAnalyticPhysicalCatalog} from '../../../src/rendering/globe-analytic-physical.js';
 import {prepareAnalyticPhysicalBandArchive} from '../../../scripts/lib/globe-analytic-physical-band.mjs';
@@ -108,37 +108,12 @@ test('render source catalog omits document-only identity and property data but p
  assert.equal(index.readIndex.identities[0].properties.metadata.historicalTimeline.massive.length,400000);
 });
 
-test('resident vector plan reuses normalized owner history for the same admitted date',()=>{let calls=0;const cache=createVectorOwnerHistoryCache((ids,active)=>{calls++;return ids.map(id=>active.prefix+id)}),a={histories:[[1,['A']]]},b={histories:[[2,['B']]]},day={prefix:'old:'},next={prefix:'new:'};const first=cache(a,day);cache(b,day);assert.strictEqual(cache(a,day),first);assert.equal(calls,2);assert.deepEqual([...cache(a,next)],[[1,['new:A']]]);assert.equal(calls,3);});
-
-test('historical vector workers advance independently with bounded one-batch lead and ordered admission',async()=>{
- const {runHistoricalVectorBatches}=await import('../../../src/rendering/analytic-viewer-source.js');
- assert.equal(typeof runHistoricalVectorBatches,'function');
- const started=[[],[]],pending=[new Map(),new Map()],accepted=[];
- const lane=n=>batch=>new Promise(resolve=>{started[n].push(batch);pending[n].set(batch,resolve);});
- const tick=()=>new Promise(resolve=>setImmediate(resolve));
- const work=runHistoricalVectorBatches({count:3,prepare:i=>i,readTerritory:lane(0),readPhysical:lane(1),consume:(batch,a,b)=>accepted.push([batch,a,b]),check:()=>{}});
- await tick();assert.deepEqual(started,[[0],[0]]);
- pending[0].get(0)('T0');await tick();assert.deepEqual(started,[[0,1],[0]]);assert.deepEqual(accepted,[]);
- pending[0].get(1)('T1');await tick();assert.deepEqual(started,[[0,1],[0]],'fast lane cannot get two batches ahead');
- pending[1].get(0)('P0');await tick();assert.deepEqual(accepted,[[0,'T0','P0']]);assert.deepEqual(started,[[0,1,2],[0,1]]);
- pending[1].get(1)('P1');await tick();assert.deepEqual(accepted,[[0,'T0','P0'],[1,'T1','P1']]);assert.deepEqual(started,[[0,1,2],[0,1,2]]);
- pending[0].get(2)('T2');pending[1].get(2)('P2');await work;assert.deepEqual(accepted,[[0,'T0','P0'],[1,'T1','P1'],[2,'T2','P2']]);
-});
-
-test('historical vector lookahead cannot admit superseded groups',async()=>{
- const {runHistoricalVectorBatches}=await import('../../../src/rendering/analytic-viewer-source.js');assert.equal(typeof runHistoricalVectorBatches,'function');
- const ctl=new AbortController(),pending=[new Map(),new Map()],started=[[],[]],accepted=[];
- const lane=n=>batch=>new Promise(resolve=>{started[n].push(batch);pending[n].set(batch,resolve);});
- const work=runHistoricalVectorBatches({count:3,prepare:i=>i,readTerritory:lane(0),readPhysical:lane(1),consume:i=>accepted.push(i),check:()=>ctl.signal.throwIfAborted()});
- const tick=()=>new Promise(resolve=>setImmediate(resolve));await tick();ctl.abort();pending[0].get(0)('T0');pending[1].get(0)('P0');await assert.rejects(work,{name:'AbortError'});await tick();assert.deepEqual(started,[[0],[0]]);assert.deepEqual(accepted,[]);
-});
-
-test('precompiled historical frame only loads source programs and resolves dated owners without compiling roots',async()=>{
- const {prepareHistoricPrecompiledFrame}=await import('../../../src/rendering/analytic-viewer-source.js');assert.equal(typeof prepareHistoricPrecompiledFrame,'function');
+test('signed face frame binds the same geometry and dated owners',async()=>{
+ const {prepareSignedFaceFrame}=await import('../../../src/rendering/analytic-viewer-source.js');assert.equal(typeof prepareSignedFaceFrame,'function');
  const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');const camera=createGlobeCamera({center:[15,12],zoom:1.2317863},{width:390,height:844});
  const c={camera,viewportWidth:390,viewportHeight:844,day:'1924-12-31',sourceDigest:digest,generation:7};
  const roles={},program={rows:new Float32Array(16),territory:[{kind:'face',face:10,faces:[10]}],physical:[]},calls=[],physicalSession={key:'session',paletteReader:{frame:()=>({palette:roles})},rpc:{request:async()=>({result:{kind:'land'}})}};
- const result=await prepareHistoricPrecompiledFrame({c,poseKey:'pose',physicalSession,loader:{prepare:async(d,roots,{physicalNames})=>{calls.push({d,roots,physicalNames});return program;}},ownerResolver:{resolve:(w,d)=>{assert.equal(w,program);assert.equal(d,c.day);return new Map([[10,['RAW']]]);}},normalize:ids=>ids.map(x=>'ACTIVE:'+x),check:()=>{}});
+ const result=await prepareSignedFaceFrame({c,poseKey:'pose',physicalSession,loader:{displayPlan:()=>({addresses:Array.from({length:4050},(_,i)=>({depth:-4,x:i%90,y:Math.floor(i/90)}))}),prepare:async(d,roots,{physicalNames})=>{calls.push({d,roots,physicalNames});return program;}},ownerResolver:{resolve:(w,d)=>{assert.equal(w,program);assert.equal(d,c.day);return new Map([[10,['RAW']]]);}},normalize:ids=>ids.map(x=>'ACTIVE:'+x),check:()=>{}});
  assert.equal(calls.length,1);assert(calls[0].roots.length>1000);assert.strictEqual(calls[0].physicalNames,roles);
- assert.strictEqual(result.gpuAtlas.atlas.rows,program.rows);assert.equal(result.gpuAtlas.histories.get(10)[0],'ACTIVE:RAW');assert(result.gpuAtlas.atlas.covers(c));const near={...c,camera:createGlobeCamera({center:[15,12],zoom:8},{width:390,height:844})};assert(!result.gpuAtlas.atlas.covers(near),'detailed historical views keep their exact local precision path');assert.deepEqual(await result.physical.pick([0,0]),{kind:'land'});
+ assert.strictEqual(result.gpuAtlas.atlas.rows,program.rows);assert.equal(result.gpuAtlas.histories.get(10)[0],'ACTIVE:RAW');assert.deepEqual(result.gpuAtlas.atlas.range,{from:c.day,to:c.day});
 });

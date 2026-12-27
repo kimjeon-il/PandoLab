@@ -2115,7 +2115,7 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
     return this.id==='map'?new globalThis.DOMRect(box.x,box.y,this.clientWidth+.25,this.clientHeight-.25):box;
    };
   },process.env.PANDOLAB_PROFILE_GPU_STAGES==='1');
-  page.on('request',r=>{requests.add(r.url());if(/\/vector-(?:bundle-)?[a-f0-9]{64}\.bin(?:\.gz)?(?:[?#]|$)/.test(r.url()))vectorFetches.push(r.url());});page.on('pageerror',e=>errors.push(e.message));
+  page.on('request',r=>{requests.add(r.url());if(/\/analytic-source\/chunks\/[a-f0-9]{64}\.gz(?:[?#]|$)/.test(r.url()))vectorFetches.push(r.url());});page.on('pageerror',e=>errors.push(e.message));
   const cdp=await context.newCDPSession(page);await cdp.send('Network.enable');await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:50,downloadThroughput:40_000_000/8,uploadThroughput:20_000_000/8,connectionType:'cellular4g'});await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});
   const started=performance.now(),status=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v?.rendererStats(),m=globalThis.PANDOLAB_BUILD_META;return{initial:!!v?.initialMapPresented(),ready:s?.mapReady,analytic:s?.analytic,legacy:s?.legacyCountryMeshes,first:s?.firstRaster,accepted:s?.acceptedRaster,atlas:s?.displayAtlas,gpuAtlas:s?.surface?.gpuAtlas,error:s?.errorMessage,visible:v?.visibleTerritorialCount(),asset:m?.sourceCommit,data:m?.dataCommit,manifest:m?.globeAnalytic?.manifest?.url,month:v?.documentState()?.timelineCursor};});
   await page.goto('./?debug=1&diagnose=1',{waitUntil:'domcontentloaded'});let first;
@@ -2125,7 +2125,7 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   const historical=new Set(manifest.bands.flatMap(b=>b.chunks.filter(c=>c.scope==='history').map(c=>c.sha256))),active=new Map(manifest.bands.flatMap(b=>b.chunks.filter(c=>c.scope==='preferred').map(c=>[c.sha256,c.compressedBytes])));
   const chunks=()=>[...requests].map(u=>new URL(u).pathname.match(/\/analytic-source\/chunks\/([a-f0-9]{64})\.gz$/)?.[1]).filter(Boolean);
   expect(first.month).toBe('2027-01');expect(first.atlas).toBe(true);expect(chunks().filter(k=>active.has(k))).toEqual([]);expect(chunks().filter(k=>historical.has(k))).toEqual([]);
-  const initialVectorRequests=vectorFetches.length;expect(initialVectorRequests).toBeLessThan(60);expect(vectorFetches.some(u=>u.includes('/vector-bundle-'))).toBe(true);
+  const initialVectorRequests=vectorFetches.length;expect(initialVectorRequests).toBeGreaterThan(0);expect([...requests].some(u=>u.includes('/vector-bundle-')||u.includes('/role-program-'))).toBe(false);
   console.log('[analytic-mobile] first',firstMs,JSON.stringify({first,initialVectorRequests,territorialChunks:chunks().length,territorialBytes:chunks().reduce((n,k)=>n+(active.get(k)??0),0)}));
   await testInfo.attach('mobile-first',{body:await page.screenshot(),contentType:'image/png'});
   let full;await expect.poll(async()=>{full=await status();if(full.error||errors.length)throw Error(JSON.stringify({full,errors}));return !!(full.accepted&&full.accepted.width*full.accepted.height>160000);},{timeout:120000,message:'Mobile full resolution refinement'}).toBe(true);
@@ -2134,13 +2134,13 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   await testInfo.attach('mobile-refined',{body:await page.screenshot(),contentType:'image/png'});
   // Actual touch events, not setViewState jumps: cross the old fixed 2.5 cutoff.
   const viewCanvas=page.locator('#map canvas:not([data-globe-preserved-frame])'),box=await viewCanvas.boundingBox();const x=box.x+box.width/2,y=box.y+box.height/2;const points=span=>[{id:0,x:x-span,y},{id:1,x:x+span,y}];
-  await expect.poll(async()=>{const s=await status();if(s.gpuAtlas?.strokeFailures)throw Error('Direct vector stroke preparation failed '+JSON.stringify(s.gpuAtlas));return s.gpuAtlas?.strokeReady??0;},{timeout:45000,message:'Original vector stroke geometry prepared once in the background'}).toBeGreaterThan(0);
+  await expect.poll(async()=>{const s=await status();if(s.gpuAtlas?.strokeFailures)throw Error('Direct vector stroke preparation failed '+JSON.stringify(s.gpuAtlas));return s.gpuAtlas?.strokeReady??0;},{timeout:45000,message:'Exact stroke geometry available on the first world'}).toBeGreaterThan(0);
   // Keep the finger down and require multiple completed, changed poses
   // before release, not just a correct camera after a frozen gesture.
   await page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.requestRepaint('mobile-gesture-initial-fence'));
   await expect.poll(()=>page.evaluate(()=>!!document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoCompletedCamera),{timeout:15000}).toBe(true);
   const gestureCamera=()=>page.evaluate(()=>document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoCompletedCamera);
-  const gestureDiagnostic=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v.rendererStats(),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])'),t=window.__pandoGestureTrace;return{requested:window.__PANDOLAB_MAP_HOST__.getViewState().camera,draw:canvas.__pandoDrawCamera,completed:canvas.__pandoCompletedCamera,moving:s.moving,input:s.input,navigationPrefetch:{started:s.navigationPrefetchStarted,cancelled:s.navigationPrefetchCancelled,finished:s.navigationPrefetchFinished},preparationProbe:s.preparationProbe,sourcePreparation:s.sourcePreparation,displayedFrameNoops:s.surface.displayedFrameNoops,cadence:s.surface.gpuCadence,gpu:s.surface.gpuAtlas,labelCache:s.surface.labelCache,preservedScreen:s.preservedScreen,trace:t&&{events:t.events,first:t.first,last:t.last,frames:t.frames}}});
+  const gestureDiagnostic=()=>page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v.rendererStats(),canvas=document.querySelector('#map canvas:not([data-globe-preserved-frame])'),t=window.__pandoGestureTrace;return{requested:window.__PANDOLAB_MAP_HOST__.getViewState().camera,draw:canvas.__pandoDrawCamera,completed:canvas.__pandoCompletedCamera,moving:s.moving,input:s.input,geometry:s.surface?.gpuAtlas?.pagedVector,preparationProbe:s.preparationProbe,sourcePreparation:s.sourcePreparation,displayedFrameNoops:s.surface.displayedFrameNoops,cadence:s.surface.gpuCadence,gpu:s.surface.gpuAtlas,labelCache:s.surface.labelCache,preservedScreen:s.preservedScreen,trace:t&&{events:t.events,first:t.first,last:t.last,frames:t.frames}}});
   const checkHeld=async fn=>{try{await fn();}catch(error){
    console.log('[analytic-mobile-held-failure]',JSON.stringify(await gestureDiagnostic()));
    // Keep the original timing failure, but determine whether the GPU is
@@ -2182,7 +2182,8 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   await checkHeld(()=>expect.poll(async()=>{dragFinished=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.rendererStats().surface.gpuCadence);return !dragFinished.pending;},{timeout:12000,message:'Final touch-drag frame must actually finish on the GPU'}).toBe(true));
   console.log('[analytic-mobile-real-drag]',JSON.stringify({...drag,dragFinished,dispatchAndSettleMs:Math.round(performance.now()-dragStarted)}));
   expect(drag.events.events).toBeGreaterThan(0);expect(drag.gpu.vectorUploads).toBe(beforeDrag.gpu.vectorUploads);expect(drag.gpu.paletteUploads).toBe(beforeDrag.gpu.paletteUploads);expect(dragFinished.submitted-dragFinished.completed).toBe(0);
-  expect((await status()).gpuAtlas.strokeLevels).toBeGreaterThanOrEqual(2);
+  expect(drag.gpu.pagedVector.bytes).toBe(beforeDrag.gpu.pagedVector.bytes);
+  expect(drag.gpu.strokeBufferUploadBytes).toBe(beforeDrag.gpu.strokeBufferUploadBytes);
   await beginGestureTrace();const pinchStarted=performance.now(),beforePinch=await gestureCamera();
   await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:points(24)});
   for(const span of [32,42,52]){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(span)});await page.waitForTimeout(60);}
@@ -2211,11 +2212,14 @@ test('Analytic staged world startup and date navigation on high-DPR mobile',asyn
   const visit=async center=>{await page.evaluate(center=>window.__PANDOLAB_MAP_HOST__.setViewState({projection:'globe',view:{center,zoom:2.5}}),center);
    await expect.poll(()=>page.evaluate(()=>document.querySelector('#map canvas:not([data-globe-preserved-frame])')?.__pandoDrawCamera?.center),{timeout:90000,message:'GPU vector plan admission'}).toEqual(center);return gpuStats();};
   const europe=await visit([15,45]),america=await visit([-100,40]),beforeReturn=vectorFetches.length,returned=await visit([15,45]);
-  expect(vectorFetches.length).toBe(beforeReturn);
-  if(america.vectorUploads===europe.vectorUploads||america.vectorCacheEntries>=2){
-   expect(returned.vectorUploads).toBe(america.vectorUploads);expect(returned.paletteUploads).toBe(america.paletteUploads);expect(returned.ownerUploads).toBe(america.ownerUploads);expect(returned.physicalUploads).toBe(america.physicalUploads);
-   if(america.vectorUploads>europe.vectorUploads)expect(returned.vectorHits).toBeGreaterThan(america.vectorHits);
+  for(const other of [america,returned]){
+   expect(other.pagedVector.bytes).toBe(europe.pagedVector.bytes);
+   expect(other.strokeBufferUploadBytes).toBe(europe.strokeBufferUploadBytes);
+   expect(other.strokeBuilds).toBe(europe.strokeBuilds);
+   expect(other.vectorUploads).toBe(europe.vectorUploads);
+   expect(other.ownerUploads).toBe(europe.ownerUploads);
   }
+  expect(new Set(vectorFetches).size).toBe(vectorFetches.length);
   console.log('[analytic-mobile-offscreen-cache]',JSON.stringify({europe,america,returned,beforeReturn,afterReturn:vectorFetches.length}));expect(errors).toEqual([]);
 
 
@@ -2270,9 +2274,9 @@ test('Analytic staged world startup and date navigation on slow mobile transport
    result=await page.evaluate(()=>{const v=window.__PANDOLAB_VIEWER__,s=v?.rendererStats();return {ready:v?.initialMapPresented()&&s?.mapReady,visible:v?.visibleTerritorialCount(),atlas:s?.surface?.gpuAtlas?.bordersEnabled,legacy:s?.legacyCountryMeshes};});
    return Boolean(result.ready&&result.visible>0&&result.atlas);
   },{timeout:120000,message:'Slow mobile initial complete vector frame'}).toBe(true);
-  const groups=requests.filter(u=>u.includes('/vector-bundle-'));
+  const groups=requests.filter(u=>u.includes('/analytic-source/chunks/'));
   console.log('[analytic-slow-mobile] first',Math.round(performance.now()-started),JSON.stringify({result,groups:groups.length}));
-  expect(groups.length).toBeGreaterThan(0);expect(groups.length).toBeLessThanOrEqual(36);
+  expect(groups.length).toBeGreaterThan(0);expect(new Set(groups).size).toBe(groups.length);
   expect(result.legacy).toBe(0);expect(errors).toEqual([]);
  }finally{await context.close();}
 });
@@ -2305,9 +2309,8 @@ function installHistoricalRpcTimingProbe(){
 
 // Opt-in failure reproduction for the reported Android Edge date transition.
 // The timeline defaults to year view, which resolves a historical year to December.
-for(const {paged,cold} of [{paged:false,cold:false},{paged:true,cold:false},{paged:true,cold:true}])test('Analytic staged world startup and date navigation across 1924'+(cold?' (cold packed immediate date)':paged?' (direct paged candidate)':''),async({browser,baseURL},testInfo)=>{
+for(const cold of [false,true])test('Analytic staged world startup and date navigation across 1924'+(cold?' (immediate date)':''),async({browser,baseURL},testInfo)=>{
   test.skip(process.env.PANDOLAB_ANALYTIC_PREVIEW_SMOKE!=='1','Explicit staged 1924 diagnostic required');
-  test.skip(process.env.PANDOLAB_DIRECT_PAGED==='1'&&!paged,'Explicit paged-only diagnostic');
   const months=cold?[12]:(process.env.PANDOLAB_1924_MONTHS||'12').split(',').map(Number);
   expect(months.every(m=>Number.isInteger(m)&&m>=1&&m<=12)).toBe(true);
   // Measure a coherent historical transition separately from its latency.
@@ -2330,7 +2333,6 @@ for(const {paged,cold} of [{paged:false,cold:false},{paged:true,cold:false},{pag
     }
    }});
   });
-  if(paged)await page.addInitScript(()=>{globalThis.__PANDOLAB_DIRECT_PAGED_ROLES=true;globalThis.__PANDOLAB_PACKED_STROKE_PREVIEW=true;});
   page.on('requestfinished',request=>{
     const pathname=new URL(request.url()).pathname;
     if(/\/analytic-source\/(?:chunks\/|historic-role-|historic-stroke-|stroke-role-|stroke-bundle-|role-program-|vector-bundle-)/.test(pathname)||/\/analytic-physical\//.test(pathname)){
@@ -2371,25 +2373,23 @@ for(const {paged,cold} of [{paged:false,cold:false},{paged:true,cold:false},{pag
     if(cold){
       const g=initial.gpuAtlas,c=initial.cadence;
       const classification=c.submitted===1&&c.completed===1
-        ?g.strokeUsed&&g.strokeDraws===1&&g.strokeReady>0&&g.packedStrokeReady>0&&g.strokePreflightAdopted>0&&g.strokePreflightTimeouts===0?'validated-first-packed-direct':g.strokeUsed?'direct-first-frame-unproven':'first-frame-fallback'
+        ?g.strokeUsed&&g.strokeDraws===1&&g.strokeReady>0&&g.strokePreflightAdopted>0?'validated-first-direct':g.strokeUsed?'direct-first-frame-unproven':'first-frame-fallback'
         :'first-frame-path-not-isolated';
-      firstCompletion={timeMs:firstObservedMs,classification,initialTransfers:transfers.slice(),packedStrokeStarted:g.packedStrokeStarted,packedStrokeReady:g.packedStrokeReady,packedStrokeFallbacks:g.packedStrokeFallbacks,strokePreflightStarted:g.strokePreflightStarted,strokePreflightReady:g.strokePreflightReady,strokePreflightAdopted:g.strokePreflightAdopted,strokePreflightTimeouts:g.strokePreflightTimeouts,strokeDraws:g.strokeDraws,strokeUsed:g.strokeUsed,strokeReady:g.strokeReady,bordersEnabled:g.bordersEnabled,cadence:c};
-      console.log('[cold packed first completed frame]',JSON.stringify(firstCompletion));
+      firstCompletion={timeMs:firstObservedMs,classification,initialTransfers:transfers.slice(),strokePreflightStarted:g.strokePreflightStarted,strokePreflightReady:g.strokePreflightReady,strokePreflightAdopted:g.strokePreflightAdopted,strokeDraws:g.strokeDraws,strokeUsed:g.strokeUsed,strokeReady:g.strokeReady,bordersEnabled:g.bordersEnabled,cadence:c};
+      console.log('[cold first completed frame]',JSON.stringify(firstCompletion));
     }
     if(process.env.GITHUB_SHA)expect(initial.asset).toBe(process.env.GITHUB_SHA);
     if(process.env.PANDOLAB_EXPECT_DATA_SHA)expect(initial.data).toBe(process.env.PANDOLAB_EXPECT_DATA_SHA);
-    if(paged){expect(initial.paged?.usedRows,'admitted direct paged modern world').toBeGreaterThan(4050);expect(initial.paged.cpuBytes).toBeGreaterThan(0);expect(initial.paged.gpuBytes).toBeGreaterThan(0);}
+    {expect(initial.paged?.usedRows,'admitted direct paged modern world').toBeGreaterThan(4050);expect(initial.paged.cpuBytes).toBeGreaterThan(0);expect(initial.paged.gpuBytes).toBeGreaterThan(0);}
     console.log('[1924 initial]',JSON.stringify(initial));
     const review=page.locator('#reviewPanel');
     if(!cold&&await review.isVisible()){await page.locator('#reviewCloseBtn').click();await expect(review).toBeHidden();}
     const targets=months.map(m=>({y:1924,m}));
-    const roleSpec=await page.evaluate(()=>{const r=globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms;return r?{range:r.range,windows:r.windows,packedStrokes:!!r.strokeIndex}:null;});
-    if(cold)test.skip(!roleSpec?.packedStrokes,'Cold packed case requires explicit packed preview assets');
-    if(!cold&&paged&&roleSpec?.packedStrokes){const start=performance.now();await expect.poll(async()=>(await status()).gpuAtlas?.strokeReady??0,{timeout:90000,message:'Warm existing direct stroke shaders before packed date diagnostic'}).toBeGreaterThan(0);console.log('[packed stroke existing shaders warm]',Math.round(performance.now()-start));}
-    const roleRange=roleSpec?.windows?.[0]??roleSpec?.range;
-    if(!cold&&!process.env.PANDOLAB_1924_MONTHS&&roleRange?.from==='1924-12-31'){
-      if(roleRange.to>roleRange.from){const [y,m]=roleRange.to.split('-').map(Number);targets.push({y,m},{y:1924,m:12});}
-      if(roleSpec.windows?.length>1){const [cy,cm]=initial.month.split('-').map(Number);targets.push({y:cy,m:cm},{y:1924,m:12});}}
+    expect(initial.gpuAtlas.strokeUsed).toBe(true);
+    if(!cold&&!process.env.PANDOLAB_1924_MONTHS){
+      const [y,m]=initial.month.split('-').map(Number);
+      targets.push({y,m},{y:1924,m:12});
+    }
 
     for(const {y,m} of targets){
       const previous=cold?initial:await status(),idx={errors:errors.length,network:network.length,logs:logs.length};
@@ -2416,7 +2416,7 @@ for(const {paged,cold} of [{paged:false,cold:false},{paged:true,cold:false},{pag
           const stats=cold?window.__PANDOLAB_VIEWER__.rendererStats().surface:null;
           go.click();return {year:year.value,month:month.value,unit:select.value,busy:get('timelineControls').getAttribute('aria-busy'),...(stats?{gpu:{cadence:stats.gpuCadence,atlas:stats.gpuAtlas}}:{})};
         },{y,m,unit,cold});
-        if(cold){firstCompletion.submitAfterNavigationMs=Math.round(performance.now()-navigationStart);firstCompletion.submitAfterFirstObservedMs=firstCompletion.submitAfterNavigationMs-firstObservedMs;firstCompletion.submissionGpu=submission.gpu;console.log('[cold packed immediate submission]',JSON.stringify({submitAfterNavigationMs:firstCompletion.submitAfterNavigationMs,submitAfterFirstObservedMs:firstCompletion.submitAfterFirstObservedMs,gpu:submission.gpu}));}
+        if(cold){firstCompletion.submitAfterNavigationMs=Math.round(performance.now()-navigationStart);firstCompletion.submitAfterFirstObservedMs=firstCompletion.submitAfterNavigationMs-firstObservedMs;firstCompletion.submissionGpu=submission.gpu;console.log('[cold immediate submission]',JSON.stringify({submitAfterNavigationMs:firstCompletion.submitAfterNavigationMs,submitAfterFirstObservedMs:firstCompletion.submitAfterFirstObservedMs,gpu:submission.gpu}));}
         console.log('[1924 submitted]',target,JSON.stringify(submission));
         expect(submission.year).toBe(String(y));expect(submission.busy).toBe('true');
         let previousLog='';
@@ -2443,8 +2443,8 @@ for(const {paged,cold} of [{paged:false,cold:false},{paged:true,cold:false},{pag
         return [op,{calls:rows.length,roots:sum(row=>row.addresses.length),workerMs:Math.round(sum(row=>row.workerMs??0)),roundTripMs:Math.round(sum(row=>row.finish-row.start)),slowest:rows.slice().sort((a,b)=>(b.workerMs??0)-(a.workerMs??0)).slice(0,12)}];
       }));
       const vectorRows=workerRows.filter(row=>row.operation.endsWith('-vector')),paired=new Map();
-      const precalculated=await page.evaluate(target=>{const r=globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms,[y,m]=target.split('-').map(Number),day=new Date(Date.UTC(y,m,0)).toISOString().slice(0,10);return !!r&&(r.windows??[r.range]).some(w=>w.from<=day&&day<=w.to);},target);
-      if(precalculated&&matched){expect(vectorRows,'Precompiled historical date must not regenerate source vector roots').toEqual([]);expect(byOperation['globe.physical-init'].calls,'Precompiled far-view date must not start the raw physical worker before a pick').toBe(0);}
+      const direct=await page.evaluate(()=>globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.faceSource==='signed-face-index');
+      if(direct&&matched){expect(vectorRows,'Signed face date must not regenerate source vector roots').toEqual([]);expect(byOperation['globe.physical-init'].calls,'Signed face date must not start the raw physical worker before a pick').toBe(0);}
       for(const row of vectorRows){const key=JSON.stringify(row.addresses),pair=paired.get(key)??[];pair.push(row);paired.set(key,pair);}
       const batchRanges=[...paired.values()].map(pair=>[Math.min(...pair.map(r=>r.start)),Math.max(...pair.map(r=>r.finish))]);
       // Bounded lane lookahead allows batches to overlap. Report union
@@ -2454,10 +2454,10 @@ for(const {paged,cold} of [{paged:false,cold:false},{paged:true,cold:false},{pag
       const rpcBatchWallMs=Math.round(union),rpcPairedDurationMs=Math.round(batchRanges.reduce((n,[a,b])=>n+b-a,0));
       const timelinePhases=await page.evaluate(start=>window.__pandoTemporalPhases.slice(start.index).map(row=>({phase:row.phase,ms:Math.round(row.at-start.at)})),traceStart);
       const metrics=Object.fromEntries(Object.entries(finalState.performance??{}).map(([name,v])=>[name,{calls:v.count-(previous.performance?.[name]?.count??0),ms:Math.round(v.totalMs-(previous.performance?.[name]?.totalMs??0))}]).filter(([,v])=>v.calls>0));
-      const profile={precalculated,byOperation,rpcBatchWallMs,rpcPairedDurationMs,batches:paired.size,transferRows:transfers.slice(transferStart),timelinePhases,metrics,requiredGpuFrame,completedGpuFrame:finalState.cadence?.completed};
+      const profile={direct,byOperation,rpcBatchWallMs,rpcPairedDurationMs,batches:paired.size,transferRows:transfers.slice(transferStart),timelinePhases,metrics,requiredGpuFrame,completedGpuFrame:finalState.cadence?.completed};
       record.profile=profile;
       console.log('[1924 RPC profile]',JSON.stringify(profile));
-      if(paged&&matched){
+      if(matched){
         expect(finalState.paged?.usedRows,'accepted direct paged world').toBeGreaterThan(4050);
         expect(finalState.paged.cpuBytes).toBeGreaterThan(0);
         expect(finalState.strokeFailures).toBe(0);
@@ -2467,7 +2467,7 @@ for(const {paged,cold} of [{paged:false,cold:false},{paged:true,cold:false},{pag
         if(results.some(r=>r.target===target)||target===initial.month){
           expect(geometryAppend,'resident backward date must not append geometry').toBe(0);
           expect(record.paged.structuralUpload,'only the small changed root table may upload').toBeLessThanOrEqual(4050*16+1024);
-          expect(profile.transferRows.filter(r=>/historic-role-|historic-stroke-|stroke-role-|stroke-bundle-|role-program-|vector-bundle-/.test(r.pathname)),'resident backward date must not refetch role programs').toEqual([]);
+          expect(profile.transferRows.filter(r=>r.pathname.includes('/analytic-source/chunks/')),'resident backward date must not refetch signed face pages').toEqual([]);
         }
       }
       results.push(record);
@@ -2479,20 +2479,20 @@ for(const {paged,cold} of [{paged:false,cold:false},{paged:true,cold:false},{pag
     }
     expect(results.length,'Every requested month tested').toBe(targets.length);
     expect(results.filter(v=>!v.success),'A failed historical transition and its exact error/requests').toEqual([]);
-    if(!cold&&paged&&roleSpec?.packedStrokes)expect(Math.max(0,...results.map(r=>r.finalState.gpuAtlas?.packedStrokeReady??0)),'At least one admitted packed stroke preview must actually render via the connected plan').toBeGreaterThan(0);
-    // A coarse-only public candidate must not trap the user at the far-view
-    // error limit. Exercise the real historical touch route, then require
-    // the exact source fallback to present the requested higher-zoom pose.
-    const coarseOnly=await page.evaluate(()=>globalThis.PANDOLAB_BUILD_META?.globeAnalytic?.historicRolePrograms?.coarseOnly===true);
-    if(!cold&&coarseOnly){
+    if(!cold){
+      const before=await status();
       const box=await page.locator('#map canvas:not([data-globe-preserved-frame])').boundingBox();expect(box).toBeTruthy();
       const x=Math.round(box.x+box.width/2),y=Math.round(box.y+box.height/2),start=performance.now(),rowStart=await page.evaluate(()=>globalThis.__pandoHistoricalRpcTimingRows.length);
       const touch=(type,n)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{id:0,x:x-n,y},{id:1,x:x+n,y}]});
       await touch('touchStart',24);for(const n of [40,56,72,96,112]){await touch('touchMove',n);await page.waitForTimeout(40);}await touch('touchEnd',0);
       let near;
-      await expect.poll(async()=>{near=await status();if(near.error||near.failed||near.sourceError||errors.length)throw Error(JSON.stringify({near,errors}));return !!(near.ready&&near.camera?.zoom>=3&&near.acceptedCamera?.zoom>=3&&Math.abs(near.camera.zoom-near.acceptedCamera.zoom)<.001);},{timeout:120000,message:'Historical exact-detail view must follow the requested pinch beyond the coarse error bound'}).toBe(true);
-      const rpc=await page.evaluate(start=>globalThis.__pandoHistoricalRpcTimingRows.slice(start),rowStart);expect(rpc.some(r=>r.operation==='globe.analytic-vector'&&r.ok),'Historical source vectors required after leaving verified far coverage').toBe(true);
-      console.log('[historic-coarse-only exact zoom]',JSON.stringify({timeMs:Math.round(performance.now()-start),zoom:near.acceptedCamera.zoom,sourceRoots:rpc.filter(r=>r.operation==='globe.analytic-vector').reduce((n,r)=>n+r.addresses.length,0),data:near.data,asset:near.asset,paged}));
+      await expect.poll(async()=>{near=await status();if(near.error||near.failed||near.sourceError||errors.length)throw Error(JSON.stringify({near,errors}));return !!(near.ready&&near.camera?.zoom>=3&&near.acceptedCamera?.zoom>=3&&Math.abs(near.camera.zoom-near.acceptedCamera.zoom)<.001);},{timeout:120000,message:'Historical exact-detail view must follow the requested pinch at full world precision'}).toBe(true);
+      const rpc=await page.evaluate(start=>globalThis.__pandoHistoricalRpcTimingRows.slice(start),rowStart);
+      expect(rpc.filter(r=>r.operation==='globe.analytic-vector')).toEqual([]);
+      expect(near.paged.bytes).toBe(before.paged.bytes);
+      expect(near.gpuAtlas.strokeBufferUploadBytes).toBe(before.gpuAtlas.strokeBufferUploadBytes);
+      expect(near.gpuAtlas.strokeUsed).toBe(true);
+      console.log('[historic exact zoom]',JSON.stringify({timeMs:Math.round(performance.now()-start),zoom:near.acceptedCamera.zoom,frame:near.cadence}));
       const shot=await page.screenshot();await testInfo.attach('1924-exact-zoom',{body:shot,contentType:'image/png'});
     }
   }finally{

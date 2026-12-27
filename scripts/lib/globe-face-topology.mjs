@@ -35,5 +35,5 @@ export function decodeFaceTopology(rows,makePoint){
     references.set(hash,refs);
     return {hash,result};
   }
-  return {links,path,runs,references};
+  return {links,path,runs,references,points};
 }

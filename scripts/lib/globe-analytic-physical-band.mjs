@@ -21,6 +21,7 @@ export function physicalCalendar(physical,from,to){
  }
  const sorted=[...days].sort();return sorted.map((d,i)=>({from:d,to:i+1<sorted.length?prev(sorted[i+1]):to}));
 }
+import {crossingIndex} from './face-crossings.mjs';
 export async function prepareAnalyticPhysicalBandArchive({source,physical,from,to,put,chunkBytes=2*1024*1024,intervals}){
  if(typeof source?.frame!=='function'||typeof put!=='function'||!Number.isSafeInteger(chunkBytes)||chunkBytes<1024)fail('invalid builder options');
  const calendar=intervals??physicalCalendar(physical,from,to);
@@ -40,7 +41,7 @@ export async function prepareAnalyticPhysicalBandArchive({source,physical,from,t
   for(const a of layer.arcs){
    if(seen.has(a.id)||!Number.isSafeInteger(a.id)||a.id<=0||hash(a.points)!==a.sourceSha256||a.points.length<2)fail('invalid raw run');seen.add(a.id);
    const sides=[a.left,a.right].filter(Boolean);if(sides.length!==1||!layer.ownerHistories[sides[0]])fail('invalid source run owner');
-   const row=[a.id,a.left,a.right,a.sourceSha256,a.points],lo=rat(a.latitude[0]),hi=rat(a.latitude[1]);
+   const row=[a.id,a.left,a.right,a.sourceSha256,a.points,crossingIndex(a.points)],lo=rat(a.latitude[0]),hi=rat(a.latitude[1]);
    for(const band of byBand)if(cmp(lo,rat(band.bounds[1]))<=0&&cmp(hi,rat(band.bounds[0]))>=0)band.rows.push(row);
   }
   const bands=byBand.map(({bounds,rows})=>{

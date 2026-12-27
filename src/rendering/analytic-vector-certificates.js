@@ -4,10 +4,12 @@
 // query. Never infer membership merely from corners or sampled colors.
 const EDGE_EPSILON=1e-6;
 const lerp=(a,b,t)=>a+(b-a)*t;
-export function buildVectorPointCertificates(world,scale=8){
- const rows=world.rows,paged=world.pagedRows,shift=paged?Math.log2(paged.pageRows):0,mask=paged?paged.pageRows-1:0,scalar=paged?i=>i<world.rootCount*4?paged.roots[i]:paged.pages[(i>>>2)>>>shift][((i>>>2)&mask)*4+(i&3)]:i=>rows[i],rowCount=paged?.usedRows??rows?.length/4,cols=world.rootCols,rootRows=world.rootRows,rootCount=world.rootCount;
+import {decodeVectorAddress} from './analytic-paged-role-authority.js';
+export function buildVectorPointCertificates(world,scale=8,previous=null){
+ const reuse=world.pagedRows?.arenaId&&world.pagedRows.arenaId===previous?.pagedRows?.arenaId&&previous.certificate?.scale===scale;
+ const rows=world.rows,paged=world.pagedRows,shift=paged?Math.log2(paged.pageRows):0,mask=paged?paged.pageRows-1:0,scalar=paged?i=>i<world.rootCount*4?paged.roots[i]:decodeVectorAddress(paged.pages[(i>>>2)>>>shift][((i>>>2)&mask)*4+(i&3)]):i=>rows[i],rowCount=paged?.usedRows??rows?.length/4,cols=world.rootCols,rootRows=world.rootRows,rootCount=world.rootCount;
  if(!(rows instanceof Float32Array)&&!paged||!Number.isSafeInteger(rootCount)||rootCount!==cols*rootRows||![4,8,16].includes(scale))throw Error('Invalid vector certificate source');
- const width=cols*scale,height=rootRows*scale,slots=new Float32Array(width*height*4);slots.fill(-1);
+ const width=cols*scale,height=rootRows*scale,slots=reuse?previous.certificate.slots.slice():new Float32Array(width*height*4);if(!reuse)slots.fill(-1);
  function certify(pointer,x0,y0,x1,y1,depth=0){
   if(pointer<0)return 0;
   if(depth>24||!Number.isInteger(pointer)||pointer>=rowCount)return -1;
@@ -48,6 +50,7 @@ export function buildVectorPointCertificates(world,scale=8){
   const base=(ry*scale*width+rx*scale)*4;
   for(let k=0;k<4;k++){
    const pointer=scalar(root+k),dst=base+k;
+   if(reuse&&pointer===previous.pagedRows.roots[root+k])continue;
    let constant;
    if(pointer<0)constant=0;
    else if(!Number.isInteger(pointer)||pointer>=rowCount)constant=-1;

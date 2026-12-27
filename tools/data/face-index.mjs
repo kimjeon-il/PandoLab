@@ -1,3 +1,4 @@
+import {edition as remoteEdition,channelHead,requireAncestor} from './library-editions.mjs';
 import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -5,7 +6,9 @@ import {decodeArchiveEntries} from './library-context.mjs';
 import {analyticBandGrid} from '../../scripts/lib/globe-analytic-build.mjs';
 import {analyticWorldRoot as root,createAnalyticInputReader} from '../../scripts/lib/globe-analytic-source.mjs';
 import {prepareTopology} from '../../scripts/lib/globe-analytic-topology.mjs';
-import {buildInspection,inspectionGeometry} from '../../scripts/lib/globe-analytic-inspection.mjs';
+import {readStoredOutline} from '../../scripts/lib/globe-analytic-inspection.mjs';
+import {indexedOutlineData,createOutlineLookup} from '../../scripts/lib/globe-analytic-outlines.mjs';
+import {outlineCoordinates} from '../../src/geometry/face-outline.js';
 import {developmentMapRecords} from '../../scripts/lib/map-build-reuse.mjs';
 import {createMapRecordRecipe} from '../../scripts/lib/map-build-recipes.mjs';
 
@@ -17,7 +20,7 @@ const kind='analytic-source-index';
 process.once('exit',()=>cache.close());
 export function openFaceIndex(cwd,revision,progress=()=>{}){
  if(!/^[0-9a-f]{40}$/.test(revision))throw Error('Invalid edition');
- const show=path=>execFileSync('git',['show',revision+':'+path],{cwd,maxBuffer:128<<20});
+ const show=path=>remoteEdition(revision).read(path);
  const receipt=['territories',revision],manifestPath=root+'manifest.json';
  let meta=reuse.get(kind,receipt);
  if(!meta){
@@ -37,7 +40,7 @@ export function openFaceIndex(cwd,revision,progress=()=>{}){
   meta={index,bindings,hashes,catalog:sha(catalog)};
   reuse.put(kind,receipt,meta);
  }
- const {index,bindings,hashes}=meta,stats={files:0,bytes:0,inspected:0,constructed:0};
+ const {index,bindings,hashes}=meta,stats={files:0,bytes:0,constructed:0};
  function batch(paths){
   const files=decodeArchiveEntries(cwd,new Map(paths.map(p=>[p,index[p]])),revision,{fetch:true});
   for(const b of files.values()){stats.files++;stats.bytes+=b.length;}
@@ -51,39 +54,40 @@ export function openFaceIndex(cwd,revision,progress=()=>{}){
   reuse.put('analytic-input',spec.sha256,bytes);
  }
  const manifest=JSON.parse(bytes);
- let topology,inspection;
+ const editionReader=()=>createAnalyticInputReader(p=>p===manifestPath?bytes:batch([p]).get(p),batch,reuse,progress);
+ let topology;
  function open(rebuild=false){
   if(!topology||rebuild){
-   const read=createAnalyticInputReader(p=>p===manifestPath?bytes:batch([p]).get(p),batch,reuse,progress);
+   const read=editionReader();
    read.manifest=manifest;
    const t=prepareTopology(read,reuse,analyticBandGrid,null,progress,{sourceOnly:true,rebuild});
    t.commit();
-   if(topology)reuse.release(topology.sourceDigest);
+   if(topology&&!topology.stored)reuse.release(topology.sourceDigest);
    topology={...t,read};
   }
   return topology;
  }
  const geometries=new Map();
+ const presentations=manifest.renderIndex&&new Map(manifest.chunks.presentation.map(s=>[s.content,s]));
+ function reconstruct(row,ref){
+  const owner=row.objectRef.id;
+  const data=indexedOutlineData(open(),new Set([owner]));
+  const lookup=createOutlineLookup(data,[row]);
+  const outline=lookup.boundary(owner,row.geometryRef);
+  if(!outline)throw Error('Missing registered boundary '+ref);
+  stats.constructed++;
+  return {type:'MultiPolygon',coordinates:outlineCoordinates(outline.polygons,lookup.arcs)};
+ }
  function original(ref,hash){
   const row=bindings[ref];
   if(!row||hashes[ref]!==hash)throw Error('Unknown registered outline '+ref);
   if(geometries.has(hash))return geometries.get(hash);
-  inspection??=inspectionGeometry(reuse,spec.sha256);
-  let geometry=inspection(hash);
-  if(geometry)stats.inspected++;
-  else{
-   const t=open(),topology={...t,base:{...t.base},windows:new Map()};
-   const allAssets=new Map([[JSON.stringify([ref,row.geometryRef.version]),{...row.geometryRef,contentSha256:hash}]]);
-   const {geometryFor,bounds}=buildInspection({topology,bindings:[row],allAssets,reuse,
-    emit:()=>{},progress,singleContent:hash});
-   geometry=geometryFor(Object.values(bounds.bindings)[0]);
-   stats.constructed++;
-  }
+  const geometry=presentations?readStoredOutline(editionReader(),manifest,presentations.get(hash)):reconstruct(row,ref);
   const raw=JSON.stringify(geometry);
-  if(sha(raw)!==hash)throw Error('Territorial projection mismatch '+ref);
+  if(!presentations&&sha(raw)!==hash)throw Error('Territorial projection mismatch '+ref);
   if(geometries.size>=12)geometries.delete(geometries.keys().next().value);
   geometries.set(hash,raw);
   return raw;
  }
- return {open,manifest,index,original,close(){if(topology)reuse.release(topology.sourceDigest);},stats:()=>({...stats,...cache.stats()})};
+ return {open,manifest,index,original,editionReader,close(){if(topology&&!topology.stored)reuse.release(topology.sourceDigest);},stats:()=>({...stats,...cache.stats()})};
 }

@@ -7,7 +7,7 @@
   <meta name="description" content="세계지도와 프로젝트를 탐색하는 판도연구소">
   <title>판도연구소</title>
   <link rel="icon" href="data:,">
-  <link rel="preload" href="assets/fonts/pretendard-v1.3.9/PretendardVariable.woff2?v={{assetRevision}}" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/pretendard-v1.3.9/PretendardVariable.woff2?v={{assetRevision}}" as="font" fetchpriority="low" type="font/woff2" crossorigin>
 
   <script>(function(){try{var p=JSON.parse(localStorage.getItem('pandolab-user-preferences')||'null')||{};var a=Number(p.version)===2&&p.appearance||{};var t=a.theme;var dark=typeof window.matchMedia==='function'&&window.matchMedia('(prefers-color-scheme: dark)').matches;document.documentElement.dataset.theme=t==='light'||t==='dark'?t:(dark?'dark':'light');}catch(_){document.documentElement.dataset.theme='light';}}());</script>
   <script>
@@ -29,9 +29,9 @@
   <link rel="stylesheet" href="assets/css/app.css?v={{assetRevision}}">
   <link rel="stylesheet" href="assets/css/ui-viewer.bundle.css?v={{assetRevision}}" data-pandolab-ui="ui-bundle">
   <link rel="stylesheet" href="assets/css/viewer.css?v={{assetRevision}}">
-  <script defer src="assets/js/build-meta.js?v={{assetRevision}}"></script>
+  <script defer fetchpriority="high" src="assets/js/build-meta.js?v={{assetRevision}}"></script>
   <script defer src="assets/js/vendor/d3.min.js?v={{assetRevision}}"></script>
-  <script type="module" src="assets/js/viewer.js?v={{assetRevision}}"></script>
+  <script type="module" fetchpriority="high" src="assets/js/viewer.js?v={{assetRevision}}"></script>
 </head>
 <body>
   <svg class="icon-sprite" aria-hidden="true" focusable="false">

@@ -4,6 +4,7 @@ import {analyticWorldRoot,validatePoint,certifyAnalyticSource} from './globe-ana
 import {validDay,nextDay} from './globe-analytic-date.mjs';
 import {makePoint} from './globe-analytic-outlines.mjs';
 import {classifyEdition} from './globe-analytic-band-archive.mjs';
+import {crossingIndex} from './face-crossings.mjs';
 
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const digest=v=>hash(JSON.stringify(v));
@@ -60,7 +61,7 @@ function topologyPages(reuse,root){
   if(!reuse)return;
   for(const key of changed){
    const rows=loaded.get(key),h=digest(rows);
-   if(root.pages[key]!==h||!reuse.has?.(blockKind,h))reuse.put(blockKind,h,rows);
+   if(root.pages[key]!==h||!reuse.has?.(blockKind,h))reuse.put(blockKind,h,rows,key);
    root.pages[key]=h;
   }
   changed.clear();
@@ -69,12 +70,106 @@ function topologyPages(reuse,root){
  return {get,set,edge,finish};
 }
 
+// The signed references, spatial ranges and reverse edges travel with the
+// vertex pool. Neither the review server nor a Viewer preparation needs the
+// machine that wrote the edition or its private cache.
+function indexInputs(m,bounds){
+ const {vertex,run,arc,owner}=m.chunks;
+ return digest([bounds,vertex,run,arc,owner,m.variants,m.decisions,m.periods]);
+}
+const indexPath=analyticWorldRoot+'manifest.json';
+function storedPages(manifest,read,bounds){
+ const {renderIndex:index,chunks:{render}}=manifest;
+ check(index?.version===1&&index.inputs===indexInputs(manifest,bounds)&&Array.isArray(render),'stale render index');
+ const records=new Map();
+ for(const spec of render){
+  check(/^[a-f0-9]{64}$/.test(spec.content)&&spec.file==='render/'+spec.content+'.json.gz'&&
+   Number.isSafeInteger(spec.size)&&spec.size>0&&spec.size<=128*1024**2&&!records.has(spec.content),'bad render record');
+  records.set(spec.content,spec);
+ }
+ function load(key){
+  const spec=records.get(key);
+  check(spec,'missing render page '+key);
+  const bytes=read(analyticWorldRoot+spec.file);
+  check(bytes&&hash(bytes)===spec.sha256,'render page mismatch '+key);
+  const raw=gunzipSync(bytes,{maxOutputLength:spec.size});
+  check(raw.length===spec.size&&hash(raw)===key,'render content mismatch '+key);
+  return JSON.parse(raw);
+ }
+ const base=load(index.root);
+ for(const key of Object.values(base.pages))check(records.has(key),'incomplete render index');
+ return {base,records,load};
+}
+
+export function storeFaceIndex(files,previous,bounds,progress=()=>{},archive){
+ const manifest=JSON.parse(files.get(indexPath));
+ const prior=previous?.has(indexPath)?JSON.parse(previous.get(indexPath)):null;
+ const saved=prior?.renderIndex||prior?.chunks.render?storedPages(prior,archive?.read??(p=>previous.get(p)),bounds):null;
+ const state=saved?.base??{pages:{},events:{},ownerKeys:{},neutral:{},arcCount:0,variants:0,faces:0,epochs:0};
+ const records=new Map(),pending=new Map();
+ function store(key,value,page=''){
+  if(saved?.records.has(key)||records.has(key))return;
+  const raw=Buffer.from(JSON.stringify(value));
+  check(raw.length<=128*1024**2,'oversized render record');
+  const bytes=gzipSync(raw,{level:6}),file='render/'+key+'.json.gz';
+  const record={file,sha256:hash(bytes),content:key,size:raw.length,count:Array.isArray(value)?value.length:1};
+  if(page.startsWith('a:'))record.bands=[...new Set(value.flatMap(a=>a?.bands??[]))].sort((a,b)=>a-b);
+  records.set(key,record);
+  pending.set(analyticWorldRoot+file,bytes);
+ }
+ const db=topologyPages({get:(_,k)=>saved?.load(k),put:(_,k,v,page)=>store(k,v,page)},state);
+ const inputs=indexInputs(manifest,bounds);
+ // A replaced partition can have the same name as its predecessor.
+ const current=new Map(['vertex','run','arc','owner'].flatMap(kind=>manifest.chunks[kind].map(s=>[s.file,s.sha256])));
+ for(const name of ['decisions','variants','periods'])if(manifest[name])current.set(name+'.json',manifest[name]);
+ const read=Object.assign(p=>files.get(p),{part:spec=>
+  (current.get(spec.file)===spec.sha256?files:previous)?.get(analyticWorldRoot+spec.file)});
+ if(saved)state.manifest=prior;
+ update(db,state,manifest,read,bounds,null,inputs,progress);
+ db.finish();
+ delete state.manifest;
+ const root=digest(state);
+ store(root,state);
+ const render=[];
+ for(const key of new Set([root,...Object.values(state.pages).sort()])){
+  const spec=records.get(key)??saved.records.get(key);
+  const path=analyticWorldRoot+spec.file;
+  if(!pending.has(path)&&archive){
+   check(archive.receipts[path]?.sha256===spec.sha256,'unbound retained page '+path);
+  }else if(!pending.has(path)){
+   const bytes=previous.get(path);
+   check(bytes&&hash(bytes)===spec.sha256,'invalid retained page '+path);
+   pending.set(path,bytes);
+  }
+  render.push(spec);
+ }
+ manifest.renderIndex={version:1,inputs,root};
+ manifest.chunks.render=render;
+ const bytes=Buffer.from(JSON.stringify(manifest));
+ for(const spec of prior?.chunks.render??[])files.delete(analyticWorldRoot+spec.file);
+ for(const [path,block]of pending)files.set(path,block);
+ files.set(indexPath,bytes);
+ return render;
+}
+
 export function prepareTopology(read,reuse,bounds,day,progress=()=>{},{sourceOnly=false,rebuild=false,claimed=false}={}){
  const bytes=read(analyticWorldRoot+'manifest.json'),manifest=read.manifest??JSON.parse(bytes),sourceDigest=hash(bytes);
  check(manifest.schemaVersion===2&&manifest.parent==='world','invalid source');
+ if(manifest.renderIndex||manifest.chunks.render){
+  const {base,load}=storedPages(manifest,read,bounds);
+  const db=topologyPages({get:(_,key)=>load(key)},base);
+  base.manifest=manifest;
+  base.sourceDigest=sourceDigest;
+  const delta=update(db,base,manifest,read,bounds,day,sourceDigest,progress);
+  return {...delta,db,base,prior:null,manifest,sourceDigest,stored:true,commit(){}};
+ }
  const key=['world',bounds,day===null];
  const shared=sourceOnly||reuse?.local;
- const exact=shared&&!rebuild&&reuse?.get(sourceKind,sourceKey(bounds,sourceDigest),v=>v.sourceDigest===sourceDigest);
+ const cached=shared&&!rebuild&&reuse?.get(sourceKind,sourceKey(bounds,sourceDigest),v=>v.sourceDigest===sourceDigest);
+ // A source checkpoint can outlive an evicted reverse index. Viewer labels
+ // read these pages after the calendar has been compiled, outside open().
+ const complete=root=>!reuse?.has||Object.values(root.pages).every(h=>reuse.has(blockKind,h));
+ const exact=cached&&(sourceOnly||complete(cached))?cached:null;
  if(reuse?.exclusive&&!claimed&&!exact){
   return reuse.exclusive(()=>prepareTopology(read,reuse,bounds,day,progress,{sourceOnly,rebuild,claimed:true}));
  }
@@ -128,7 +223,7 @@ export function prepareTopology(read,reuse,bounds,day,progress=()=>{},{sourceOnl
    if(reuse&&base.blocks)reuse.put(headKind,key,base);
   }};
  };
- try{return open(usable&&(sourceOnly&&exact||!reuse.has||Object.values(previous.pages).every(h=>reuse.has(blockKind,h)))?previous:null);}
+ try{return open(usable&&(sourceOnly&&exact||complete(previous))?previous:null);}
  catch(error){
   if(!(error instanceof MissingPage))throw error;
   progress('rebuild evicted topology '+error.message);
@@ -317,7 +412,7 @@ function update(db,state,m,read,bounds,day,sourceDigest,progress){
    const ranges=cached?.ranges??classifyEdition(points,bounds,1024);
    if(!cached)classified++;
    for(const [i]of ranges)bands.add(i);
-   return {refs,from,to,sourceSha256,ranges,box:cached?.box??extent(points),ends:[points[0],points.at(-1)]};
+   return {refs,from,to,sourceSha256,ranges,box:cached?.box??extent(points),crossings:cached?.crossings??crossingIndex(points)};
   }
   const arc={id,left,right,order,...edition({refs}),variants:(variantMap.get(id)??[]).map(edition),bands:[...bands]};
   connect(arc,true);
@@ -467,12 +562,17 @@ function update(db,state,m,read,bounds,day,sourceDigest,progress){
   }
  }
  if(faces.size){
+  function endpoints({refs}){
+   const first=refs[0],last=refs.at(-1);
+   return [item('vertex',item('run',Math.abs(first)).at(first>0?0:-1)),
+    item('vertex',item('run',Math.abs(last)).at(last>0?-1:0))];
+  }
   const closure=certifyAnalyticSource({sourceDigest,ownerHistories:()=>histories,
    *iterateArcs(){
     for(const id of affectedArcs){
      const a=get('a',id);
-     yield {left:faces.has(a.left)?a.left:0,right:faces.has(a.right)?a.right:0,points:a.ends,
-      variants:a.variants.map(v=>({from:v.from,to:v.to,points:v.ends}))};
+     yield {left:faces.has(a.left)?a.left:0,right:faces.has(a.right)?a.right:0,points:endpoints(a),
+      variants:a.variants.map(v=>({from:v.from,to:v.to,points:endpoints(v)}))};
     }
    }
   },(f,n)=>set('epochs',f,n));
