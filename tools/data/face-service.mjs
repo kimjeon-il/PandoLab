@@ -73,6 +73,10 @@ async function handle(q){
   }
   const {date,id,box}=q;
   switch(q.action){
+    case 'comparisonPaths':
+      // Keep the walk and its rational vertices together. Several distinct
+      // cuts of a shared side can round to the same display coordinate.
+      return Array.from(w.segments(date,id).values(),line=>line.map(p=>p.raw));
     case 'comparisonVertices':{
       // Keep distinct rational preimages even when they display at one XY.
       // Only the selected outline and its dated neighbours need inspection.
