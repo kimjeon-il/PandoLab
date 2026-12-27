@@ -16,13 +16,14 @@ const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const cache=developmentMapRecords(process.cwd(),message=>console.error(message));
 const reuse=cache.scope(createMapRecordRecipe(path=>Buffer.from(readFileSync(path,'utf8').replaceAll('\r\n','\n')),
  {dependencyCache:cache.scope('verified-module-closure-v1')}));
-const kind='analytic-source-index';
 process.once('exit',()=>cache.close());
 export function openFaceIndex(cwd,revision,progress=()=>{}){
  if(!/^[0-9a-f]{40}$/.test(revision))throw Error('Invalid edition');
  const show=path=>remoteEdition(revision).read(path);
- const receipt=['territories',revision],manifestPath=root+'manifest.json';
- let meta=reuse.get(kind,receipt);
+ const manifestPath=root+'manifest.json';
+ const store=territoryStore(cwd);
+ try{
+ let meta=store.catalog(revision);
  if(!meta){
   const files=JSON.parse(show('archive/index.json')).files;
   // Historical snapshots keep their own filenames. Resolve the immutable archive by role.
@@ -38,17 +39,14 @@ export function openFaceIndex(cwd,revision,progress=()=>{}){
    bindings[row.geometryRef.id]??=row;
   const hashes=Object.fromEntries(geometryAssets.map(a=>[a.id,a.contentSha256]));
   meta={index,bindings,hashes,catalog:sha(catalog)};
-  reuse.put(kind,receipt,meta);
- }
- const {index,bindings,hashes}=meta,stats={files:0,bytes:0,constructed:0};
- const store=territoryStore(cwd);
- try{
   if(!store.lookup(revision)){
    const pending=store.missing(index);
    const incoming=pending.size?decodeArchiveEntries(cwd,pending,revision):new Map();
    store.install(revision,index,p=>incoming.get(p));
   }
- }catch(error){store.close();throw error;}
+  store.catalog(revision,meta);
+ }
+ const {index,bindings,hashes}=meta,stats={files:0,bytes:0,constructed:0};
  function batch(paths){
   const files=new Map(paths.map(p=>[p,store.read(revision,p)]));
   for(const b of files.values()){stats.files++;stats.bytes+=b.length;}
@@ -56,7 +54,7 @@ export function openFaceIndex(cwd,revision,progress=()=>{}){
  }
  const spec=index[manifestPath];
  const bytes=batch([manifestPath]).get(manifestPath);
- if(sha(bytes)!==spec.sha256){store.close();throw Error('Invalid world face manifest');}
+ if(sha(bytes)!==spec.sha256)throw Error('Invalid world face manifest');
  const manifest=JSON.parse(bytes);
  const editionReader=()=>createAnalyticInputReader(p=>p===manifestPath?bytes:batch([p]).get(p),batch,null,progress);
  let topology;
@@ -103,4 +101,5 @@ export function openFaceIndex(cwd,revision,progress=()=>{}){
   return raw;
  }
  return {open,batch,reserve:store.reserve,manifest,index,original,editionReader,close(){store.close();if(topology&&!topology.stored)reuse.release(topology.sourceDigest);},stats:()=>({...stats,...cache.stats()})};
+ }catch(error){store.close();throw error;}
 }

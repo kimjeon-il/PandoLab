@@ -14,6 +14,47 @@ import {createAnalyticInputReader,analyticWorldRoot as root} from '../../../scri
 import {createAnalyticPhysicalCatalog} from '../../../src/rendering/globe-analytic-physical.js';
 import {createStreamingAnalyticBandReader} from '../../../scripts/lib/globe-analytic-band-archive.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
+test('SQLite edition rollback, recovery and row-level owner versioning',async t=>{
+ const {territoryStore}=await import('../../../tools/data/territory-store.mjs');
+ const {mkdtempSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const path=mkdtempSync(join(tmpdir(),'pando-edition-'));
+ let s=territoryStore(path);
+ t.after(()=>{s.close();rmSync(path,{recursive:true});});
+ const entries=f=>Object.fromEntries([...f].map(([k,v])=>[k,{sha256:hash(v)}]));
+ const first=fixture(),second=fixture(true);
+ storeFaceIndex(first,null,analyticBandGrid);
+ storeFaceIndex(second,null,analyticBandGrid);
+ s.install('first',entries(first),k=>first.get(k),{activate:true});
+ assert.equal(s.verify('first',entries(first)).faces,2);
+ s.transaction(()=>{
+  const other=territoryStore(path);
+  try{
+   assert.deepEqual(other.read('first',root+'manifest.json'),first.get(root+'manifest.json'));
+   assert.equal(other.catalog('first',{id:1}),false);
+  }finally{other.close();}
+ });
+ assert.equal(s.catalog('first',{id:1}),true);
+ assert.deepEqual(s.catalog('first'),{id:1});
+ const missing=s.missing(entries(second));
+ assert.ok([...missing.keys()].every(k=>!k.includes('/vertex/')&&!k.includes('/run/')&&!k.includes('/arc/')));
+ assert.throws(()=>s.install('broken',entries(second),()=>Buffer.from('bad'),{activate:true}),/input mismatch/);
+ assert.equal(s.lookup('broken'),undefined);
+ assert.throws(()=>s.install('stale',entries(second),k=>second.get(k),{expected:'stale',activate:true}),/stale head/);
+ assert.equal(s.active(),'first');
+ const id=s.install('second',entries(second),k=>second.get(k));
+ assert.deepEqual(s.db.prepare('SELECT kind,number,sequence FROM version JOIN object ON object.id=version.object WHERE edition=?').all(id).map(r=>[r.kind,r.number,r.sequence]),[['face',22,2]]);
+ s.published('second','first');
+ s.close();s=territoryStore(path);
+ assert.equal(s.active(),'second');
+ assert.equal(s.verify('second',entries(second)).faces,2);
+ assert.equal(s.verify('first',entries(first)).faces,2);
+ const member=root+'owner/00000.json';
+ s.db.prepare('UPDATE block SET body=zeroblob(12) WHERE id=(SELECT block FROM member WHERE path=? AND edition=?)').run(member,id);
+ assert.throws(()=>s.read('second',member));
+ assert.deepEqual(s.read('first',member),first.get(member));
+});
+
 function fixture(extra=false){
  const inputs=new Map(),chunks={};
  const rows={vertex:[[-2,-1],[2,-1],[2,1],[-2,1],[10,10],[11,10],[11,11],[10,11]],
