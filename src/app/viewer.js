@@ -66,23 +66,31 @@ function start() {
           const loader=createStoredAssetLoader({dataRevision:map.dataRevision,cachePolicy:'immutable',deferCacheWrite:true,
             resolveUrl:row=>new URL(row.url,document.baseURI).href});
           const required=[...(a.coreRead?.parts??[]),a.renderCatalog,a.manifest,a.physical?.manifest,a.countryLabels];
-          const maxDecodedBytes=(navigator.deviceMemory<=2?24:48)*1024**2;
+          const maxDecodedBytes=(navigator.deviceMemory>=8?96:navigator.deviceMemory>=4?56:24)*1024**2;
           startupAssets=createStartupAssetPool(loader,{signal:controller.signal,maxDecodedBytes});
           const index=startupAssets.warm([a.manifest]);
           void startupAssets.warm(required,{storedFallback:required});
-          // On a cold start transfer the first coordinate packs alongside
+          // On a cold start transfer signed pages alongside
           // document admission. The renderer consumes the verified buffers.
           if(navigator.deviceMemory>=4&&a.faceSource==='signed-face-index'){
             Promise.all([index,hasRoleSnapshot()]).then(([[bytes],cached])=>{
               if(!bytes||cached||controller.signal.aborted)return;
               const packs=new Map();
-              for(const {pack} of JSON.parse(new TextDecoder().decode(bytes)).pools.vertex){
+              const {pools,bands}=JSON.parse(new TextDecoder().decode(bytes));
+              for(const {pack} of [...pools.vertex,...pools.run]){
                 if(!pack)continue;
                 const {sha256,bytes:size}=pack;
                 packs.set(sha256,{url:a.chunkBase+sha256+'.bin',sha256,encoding:'identity',compressedBytes:size,decodedBytes:size});
-                if(packs.size===6)break;
               }
-              return startupAssets.warm([...packs.values()]);
+              const pages=new Map();
+              for(const row of bands.flatMap(b=>b.chunks)){
+                if(!row.pack)pages.set(row.sha256,{...row,url:a.chunkBase+row.sha256+'.gz',
+                  encoding:'gzip',decodedSha256:row.contentSha256});
+              }
+              // Large transfers should not wait behind hundreds of small
+              // coordinate decodes. Retain only the verified compressed bytes.
+              const arcs=[...pages.values()].sort((a,b)=>b.compressedBytes-a.compressedBytes);
+              return startupAssets.warm([...packs.values(),...arcs],{preferStored:true});
             }).catch(error=>console.debug('Coordinate prefetch deferred',error));
           }
         }else if (!coreReady) warmCatalog(map,controller.signal).catch(error => {
