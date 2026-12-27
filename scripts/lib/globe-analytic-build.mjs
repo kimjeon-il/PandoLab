@@ -29,20 +29,32 @@ function transportFaceIndex(index,read,emit,bounds){
  const pools={vertex:[],run:[],owner:{}};
  read.prepare?.([...chunks.vertex,...chunks.run,...Object.entries(base.pages)
   .filter(([key])=>/^[oa]:/.test(key)).map(([,content])=>records.get(content))]);
- function send(spec){
+ // Keep fixed partition boundaries so a local change cannot shift every
+ // following transfer. This only concatenates independently verified members.
+ function send(spec,group){
   const b=read(analyticWorldRoot+spec.file);
   if(!b||hash(b)!==spec.sha256)throw Error('Invalid territory block '+spec.file);
   const bytes=spec.content?b:gzipSync(b,{level:6});
   const sha256=spec.content?spec.sha256:hash(bytes);
-  emit(analyticChunkBase+sha256+'.gz',bytes);
+  if(group)group.push(bytes);else emit(analyticChunkBase+sha256+'.gz',bytes);
   return {sha256,contentSha256:spec.content??spec.sha256,decodedBytes:spec.size??b.length,
    compressedBytes:bytes.length,rowCount:spec.count};
  }
  for(const kind of ['vertex','run']){
   let start=kind==='run'?1:0;
-  for(const spec of chunks[kind]){
-   pools[kind].push({...send(spec),start});
-   start+=spec.count;
+  for(let i=0;i<chunks[kind].length;i+=16){
+   const specs=chunks[kind].slice(i,i+16),group=specs.length>1?[]:null;
+   for(const spec of specs){
+    pools[kind].push({...send(spec,group),start});
+    start+=spec.count;
+   }
+   if(!group)continue;
+   const bytes=Buffer.concat(group),sha256=hash(bytes);
+   emit(analyticChunkBase+sha256+'.bin',bytes);
+   let offset=0;
+   for(const entry of pools[kind].slice(i)){
+    entry.pack={sha256,bytes:bytes.length,offset};offset+=entry.compressedBytes;
+   }
   }
  }
  for(const [key,content] of Object.entries(base.pages)){
@@ -56,7 +68,7 @@ function transportFaceIndex(index,read,emit,bounds){
    for(const i of spec.bands)bands[i].chunks.push(receipt);
   }
  }
- return {schemaVersion:2,format:'signed-face-index',sourceDigest,closure,bands,pools};
+ return {schemaVersion:2,format:'signed-face-index',sourceDigest,closure,bands,pools,changeDays:Object.keys(base.events).sort()};
 }
 export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticBandGrid,prebuilt=null,preferredDay=null,progress,topology}){
  validateBands(bounds);

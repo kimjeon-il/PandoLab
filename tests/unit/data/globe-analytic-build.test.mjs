@@ -426,8 +426,13 @@ test('publication fails closed on legacy packets or changed source receipt',asyn
  const {openSignedFaceWorld}=await import('../../../src/rendering/signed-face-world.js');
  const {queryVectorWorld}=await import('../../../src/rendering/analytic-vector-world.js');
  const {extractVectorStrokeRows}=await import('../../../src/rendering/analytic-vector-stroke-rows.js');
+ let blob=null;
+ const storage={getDirectory:async()=>({getFileHandle:async()=>({
+  getFile:async()=>blob??new Blob(),
+  createWritable:async()=>{const parts=[];return {write:async b=>parts.push(b),close:async()=>{blob=new Blob(parts);}};}
+ })})};
  const loads=new Set(),archive=JSON.parse(assets.get(spec.manifest.url)),water=JSON.parse(assets.get(physical.manifest.url));
- const {loader,ownerResolver}=await openSignedFaceWorld({archive,physical:water,spec:a,disposed:()=>false,json:async s=>{
+ const {loader,ownerResolver}=await openSignedFaceWorld({storage,archive,physical:water,spec:a,disposed:()=>false,json:async s=>{
   assert.ok(!loads.has(s.sha256));loads.add(s.sha256);
   const raw=unpack(assets.get(s.url));assert.equal(hash(raw),s.decodedSha256);return JSON.parse(raw);
  }});
@@ -439,8 +444,30 @@ test('publication fails closed on legacy packets or changed source receipt',asyn
  assert.equal(queryVectorWorld(world,5,5).territory.face,0);
  assert.deepEqual(ownerResolver.resolve(world,'1900-01-01').get(22),['B']);
  assert.deepEqual(extractVectorStrokeRows(world).counts,[8,4,0,0]);
+ const {buildVectorStrokeGpuCells}=await import('../../../src/rendering/analytic-vector-stroke-rows.js');
+ world.rows.strokes=buildVectorStrokeGpuCells(world,{cellRoots:4});
+ assert.equal(await loader.persist(),true);
+ const reopen=()=>openSignedFaceWorld({storage,archive,physical:water,spec:a,disposed:()=>false,json:async()=>{throw Error('cache miss');}});
+ const cached=await reopen(),day='1900-01-01';
+ const restore=x=>x.loader.prepare(day,x.loader.displayPlan(day).addresses,{physicalNames:{}});
+ const restored=await restore(cached);
+ assert.equal(cached.loader.stats().restored,true);
+ assert.deepEqual(restored.rows,world.rows);
+ assert.deepEqual(cached.ownerResolver.resolve(restored,day).get(22),['B']);
+ assert.equal(queryVectorWorld(restored,10.5,10.5).territory.face,22);
+ const intact=blob;
+ blob=new Blob([blob.slice(0,-1)]);
+ await assert.rejects(restore(await reopen()),/cache miss/);
+ blob=intact;
+ const vertex=archive.pools.vertex[0],before=vertex.sha256;
+ vertex.sha256='0'.repeat(64);
+ await assert.rejects(restore(await reopen()),/cache miss/);
+ vertex.sha256=before;
  assert.equal(world,await prepare('2026-12-31'));
- assert.equal(queryVectorWorld(await prepare('1899-12-31'),10.5,10.5).territory.face,0);
+ const earlier=await prepare('1899-12-31');
+ assert.ok(earlier.reused>0);
+ assert.equal(queryVectorWorld(earlier,10.5,10.5).territory.face,0);
+ assert.equal(queryVectorWorld(earlier,0.25,0.25).land.land,true);
  assert.equal(queryVectorWorld(world,10.5,10.5).territory.face,22);
  loader.clear();
  const {projectAnalyticRenderCatalog}=await import('../../../src/rendering/analytic-render-catalog.js');

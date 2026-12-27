@@ -28,11 +28,30 @@ export function signedFaceOwnerTable(manifest,pins,pages){
 export function createHistoricRoleOwnerResolver(table,pins){
  if(table?.schema!==2||!['sourceDigest','archiveSha256'].every(k=>hex(table[k])&&table[k]===pins[k])||table.from!==pins.from||table.to!==pins.to||!historicDay(table.from)||!historicDay(table.to)||table.from>table.to||!Array.isArray(table.histories))fail('historic owner source identity');
  const windows=historicRoleWindows(table,pins),histories=new Map(),memo=new WeakMap();
+ const days=new Set();
+ function valid(d){
+  if(days.has(d))return true;
+  if(!historicDay(d))return false;
+  days.add(d);return true;
+ }
  for(const [face,rows]of table.histories){
   if(!Number.isSafeInteger(face)||face<=0||histories.has(face)||!Array.isArray(rows))fail('historic owner face receipt');
   const list=rows.map(row=>({...row,ids:Array.isArray(row.ids)?[...row.ids]:null}));
-  for(const [i,r]of list.entries())if(!historicDay(r.from)||!historicDay(r.to)||r.from>r.to||!r.ids||r.ids.some(id=>typeof id!=='string'||!id)||new Set(r.ids).size!==r.ids.length||i&&list[i-1].to>=r.from)fail('historic owner interval');
+  for(const [i,r]of list.entries())if(!valid(r.from)||!valid(r.to)||r.from>r.to||!r.ids||r.ids.some(id=>typeof id!=='string'||!id)||new Set(r.ids).size!==r.ids.length||i&&list[i-1].to>=r.from)fail('historic owner interval');
   histories.set(face,list);
+ }
+ // Only the most recent date is shared between slot binding and picking.
+ let current;
+ function activeFor(day){
+  if(current?.day===day)return current.faces;
+  if(!historicDay(day)||!historicRoleCovers(windows,day))fail('historic owner date');
+  const faces=new Map();
+  for(const [face,list] of histories){
+   const row=list.find(r=>r.from<=day&&day<=r.to);
+   if(row?.ids.length)faces.set(face,row.ids);
+  }
+  current={day,faces};
+  return faces;
  }
  function resolve(world,day){
   if(!historicDay(day)||!historicRoleCovers(windows,day)||!Array.isArray(world?.territory))fail('historic owner date or program');
@@ -45,5 +64,5 @@ export function createHistoricRoleOwnerResolver(table,pins){
    out.set(face,row.ids);
   }setLruEntry(dates,day,out);while(dates.size>4)dates.delete(dates.keys().next().value);return out;
  }
- return Object.freeze({resolve});
+ return Object.freeze({resolve,activeFor});
 }
