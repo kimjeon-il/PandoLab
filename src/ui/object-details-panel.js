@@ -322,7 +322,11 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
     const info = displayInfo(selected);
     const nextTitle = info?.name||'이름 없는 객체';
     if (title.textContent!==nextTitle)title.textContent = nextTitle;
-    const descriptionText=typeof info?.description==='string'?info.description.trim():'';
+    const descriptionText=[
+      info?.formalName&&info.formalName!==nextTitle?info.formalName:'',
+      info?.unmapped?'이 시점의 경계 자료 없음':'',
+      typeof info?.description==='string'?info.description.trim():'',
+    ].filter(Boolean).join('\n');
     if(description.textContent!==descriptionText)description.textContent=descriptionText;
     description.hidden=!descriptionText;
     const flagUrl = info?.flagUrl||'';

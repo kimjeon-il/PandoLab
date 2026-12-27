@@ -1367,6 +1367,38 @@ async function search(page,touch=false){
   await ready(page);
 }
 
+test('living territories without boundaries stay searchable across month changes',async({page})=>{
+  await open(page);
+  await month(page,'1961-05');
+  const camera=()=>page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.getViewState({withGeographicBounds:false}).camera);
+  const select=async name=>{
+    const before=await camera();
+    await page.locator('#objectSearchInput').click();
+    await page.getByRole('searchbox',{name:'검색'}).fill(name);
+    const result=page.locator('#objectSearchResults').getByRole('option')
+      .filter({has:page.getByRole('button',{name,exact:true})});
+    await expect(result.locator('[data-object-search-focus]')).toBeDisabled();
+    await result.getByRole('button',{name,exact:true}).click();
+    await expect(page.locator('#objectDetailObjectName')).toHaveText(name);
+    await expect(page.locator('#objectDetailDescription')).toContainText('이 시점의 경계 자료 없음');
+    expect(await camera()).toEqual(before);
+  };
+  await select('카탕가');
+  await expect(page.locator('#objectDetailAffiliation')).toBeHidden();
+  await page.locator('#objectDetailCloseBtn').click();
+  await select('영국령 카메룬');
+  await expect(page.locator('#objectDetailAffiliation')).toContainText('영국의 신탁통치령');
+  await expect(page.locator('#objectDetailDescription')).toContainText('영국 관리하의 카메룬 신탁통치령');
+  await expect.poll(()=>page.locator('#objectDetailFlag').evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);
+  await month(page,'1961-06');
+  await expect(page.locator('#objectDetailObjectName')).toHaveText('영국령 남카메룬');
+  await expect(page.locator('#objectDetailDescription')).not.toContainText('이 시점의 경계 자료 없음');
+  await month(page,'1961-05');
+  await expect(page.locator('#objectDetailDescription')).toContainText('이 시점의 경계 자료 없음');
+  await month(page,'1961-10');
+  await expect(page.locator('#objectDetailSurface')).toHaveAttribute('inert','');
+});
+
 test('capital details show the Brazilian transfer and dated history',async({page})=>{
   await open(page);
   await month(page,'1960-03');

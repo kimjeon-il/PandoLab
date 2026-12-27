@@ -134,7 +134,6 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  async function admitCountry(rows,{day,generation,isCurrent=()=>true}={}){await initialize();checkDocument();const want=expected(day),features=new Map(),activeSlots=new Set(),activeSlotByKey=new Map();
   for(const row of rows){
     const id=String(row.id),asset=want.get(id),ref=featureGeometryReference(row),slot=slotById.get(id);
-    if(row.geometryRef===null&&!row.geometry&&!asset&&slot!==undefined)continue;
     if(!asset||slot===undefined||features.has(id)||!ref||ref.id!==asset.id||ref.version!==asset.version||ref.contentSha256!=null&&ref.contentSha256!==asset.contentSha256)fail('unregistered/changed Core geometry '+id);
     const priorRaw=row.properties?.metadata?.legacyRuntimeId;if(priorRaw&&runtimeToRaw.get(id)!==priorRaw)fail('Core owner alias mismatch '+id);
     features.set(id,row);activeSlots.add(slot);activeSlotByKey.set(refs[slot].key,slot);

@@ -4,7 +4,6 @@ import {builtinNormalizedRead,builtinIdentityRegistry} from './builtin-country-i
 import { PROJECT_SCHEMA_VERSION } from '../runtime/version-contract.js';
 
 /** Pure dated catalog selection and project assembly; no file/cache ownership. */
-const contains = (rows, date) => rows.some(row => temporalContains(row, date));
 function validateBuiltinCatalog(index) {
   if (index?.schema!=='pandolab-builtin-world'||index.schemaVersion!==2||!Array.isArray(index.entities))throw new Error('Invalid builtin country catalog');
 }
@@ -13,10 +12,12 @@ export function queryMonthEnd(month) {
   if (value.precision!=='month')throw new Error('A query month is required');
   return temporalMonthEnd(value);
 }
-const countriesAt = (index, date) => index.entities.filter(entry => contains(entry.coverage, date));
 export function selectBuiltinCountries(index, month) {
   validateBuiltinCatalog(index);
-  return countriesAt(index, queryMonthEnd(month));
+  const date = queryMonthEnd(month), active = new Set();
+  for (const life of index.readIndex.records.lifetimes)
+    if (temporalContains(life, date)) active.add(life.objectRef.id);
+  return index.entities.filter(entry => active.has(entry.entityId));
 }
 export function selectBuiltinCountryObjects(index,month) {
   const active=new Set(selectBuiltinCountries(index,month).map(row=>row.entityId));

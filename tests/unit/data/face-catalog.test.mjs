@@ -389,7 +389,11 @@ test('unmapped historical polities have names and lifetimes without invented own
     assert.equal(file,'index.json');
     return JSON.stringify(index);
   },unmapped);
-  const {records}=JSON.parse(build([d]).files.get('index.json')).readIndex;
+  const catalog=JSON.parse(build([d]).files.get('index.json'));
+  const {records}=catalog.readIndex;
+  const {selectBuiltinCountryObjects}=await import('../../../src/data/builtin-world-catalog.js');
+  assert.deepEqual(selectBuiltinCountryObjects(catalog,'1961-06').map(row=>row.countryId),[id]);
+  assert.deepEqual(selectBuiltinCountryObjects(catalog,'1961-07'),[]);
   assert.equal(records.lifetimes[0].validFrom,start);
   assert.equal(records.propertyBindings[0].value.name,d.name);
   assert.equal(records.propertyBindings[0].validTo,end);
@@ -397,6 +401,20 @@ test('unmapped historical polities have names and lifetimes without invented own
   assert.deepEqual(records.parentRelations,[]);
   assert.throws(()=>build([d,d]),/Expected new unmapped/);
   assert.throws(()=>build([{...d,parents:[]}]),/Expected new unmapped/);
+  const parent={...d,id:'state:parent',code:'PRT',end:null};
+  const child={...d,end:null,parents:[{validFrom:start,validTo:null,parentId:parent.id,type:'보호령'}]};
+  const dated=JSON.parse(build([parent,child]).files.get('index.json')).readIndex;
+  assert.equal(dated.records.parentRelations[0].parentId,parent.id);
+  assert.equal(dated.records.parentRelations[0].validTo,null);
+  assert.equal(dated.identities.find(row=>row.id===id).properties.metadata.affiliationTypeHistory[0].type,'보호령');
+  assert.deepEqual(dated.records.geometryBindings,[]);
+  const limited={...child,parents:[{...child.parents[0],validFrom:'1960-01-01',validTo:end}]};
+  const partial=JSON.parse(build([parent,limited]).files.get('index.json')).readIndex.records;
+  assert.deepEqual(partial.parentRelations.map(r=>[r.validFrom,r.validTo]),[['1960-01-01',end]]);
+  assert.throws(()=>build([parent,{...child,parents:[...limited.parents,
+    {...child.parents[0],validFrom:end}]}]),{code:'TIMELINE_OVERLAP'});
+  assert.throws(()=>build([{...parent,end},child]),{code:'TIMELINE_PARENT_INACTIVE'});
+  assert.throws(()=>build([{...parent,parents:[{...child.parents[0],parentId:id}]},child]),{code:'TIMELINE_CYCLE'});
 });
 
 test('first coverage preserves earlier names and assigns only the reviewed period',async()=>{
@@ -420,6 +438,15 @@ test('first coverage preserves earlier names and assigns only the reviewed perio
   for(const field of ['geometryBindings','parentRelations'])
     assert.deepEqual(records[field].map(r=>[r.validFrom,r.validTo]),[[start,end]]);
   assert.throws(()=>build('1958-01-10'),/Invalid first coverage/);
+  const withParent=unmappedTerritories(()=>JSON.stringify(index),[
+    {id:'state:parent',code:'PAR',start:'1958-01-10',end:null,geographicRegion:'Africa',name:'Parent',color:'#345678',...evidence},
+    {id,code:'SUB',start:'1958-01-10',end,geographicRegion:'Africa',name:'Subject',color:'#123456',...evidence,
+      parents:[{validFrom:'1958-01-10',validTo:end,parentId:'state:parent',type:'보호령'}]}]);
+  const cover=parentId=>topologyCatalog(data,p=>withParent.files.get(p),[{territories,definitions:[{
+    ...evidence,id,start,end,firstCoverage:true,parents:[{validFrom:start,validTo:end,parentId}]}]}]);
+  assert.deepEqual(JSON.parse(cover('state:parent').files.get('index.json')).readIndex.records.parentRelations,
+    JSON.parse(withParent.files.get('index.json')).readIndex.records.parentRelations);
+  assert.throws(()=>cover(''),/conflicts with dated parents/);
   const later=build(start).files;
   const early=[{...territories[0],start:'1958-01-20',end:'1958-03-10'}];
   w.edit({territories:early},true);

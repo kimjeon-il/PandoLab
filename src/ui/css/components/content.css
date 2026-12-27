@@ -184,5 +184,6 @@
   margin: var(--ui-space-6) var(--viewer-panel-inset) var(--ui-space-3);
 }
 .object-details-body .ui-panel { padding: 0 var(--viewer-panel-inset); }
+.object-details-description { white-space: pre-line; }
 .object-details-body .ui-empty-state { padding: var(--ui-space-5) 0; color: var(--viewer-secondary); }
 .object-details-body .ui-empty-state p { margin: 0; }
