@@ -65,6 +65,35 @@ function preservesReviewedWalk(a,b,repair,encoded){
   return true;
 }
 
+// Encoding can reorder islands and rotate the starting vertex of closed rings.
+// Keep every coordinate, winding, closure and hole assignment in the comparison.
+function outlineKey(geometry){
+  function ringKey(ring){
+    if(!isDeepStrictEqual(ring[0],ring.at(-1)))throw Error('Open reviewed outline');
+    const points=ring.slice(0,-1);
+    let start=0;
+    for(let i=1;i<points.length;i++){
+      const [x,y]=points[i],a=points[start];
+      if(x<a[0]||x===a[0]&&y<a[1])start=i;
+    }
+    return hash(points.slice(start).concat(points.slice(0,start)));
+  }
+  const polygons=geometry.type==='Polygon'?[geometry.coordinates]:geometry.coordinates;
+  return hash(polygons.map(([outer,...holes])=>
+    hash([ringKey(outer),holes.map(ringKey).sort()])).sort());
+}
+
+function approvedOutline(targets,geometry,from,to){
+  const key=outlineKey(geometry);
+  for(const t of targets.sort((x,y)=>x.start.localeCompare(y.start))){
+    if(t.start>from)break;
+    if(t.end<from||!['Polygon','MultiPolygon'].includes(t.geometry.type)||outlineKey(t.geometry)!==key)continue;
+    if(t.end>=to)return true;
+    from=day(t.end,1);
+  }
+  return false;
+}
+
 // Compare the actual encoded result, including every island and both sides of a transfer.
 // Preserve reviewed joins for identical directed edge edits or when every
 // resulting leaf is byte-identical. Authenticate both original outlines.
@@ -175,10 +204,12 @@ export function carryUniformEdits(data,encoded,receipt,parent){
               // A transfer and a selected mainland replacement can be reviewed
               // together. Compare the complete result, never selection.replacement.
               const targets=signed.flatMap(({request:r})=>r.territories??[])
-                .filter(t=>(t.faceChanges||t.selection)&&covers(t));
+                .filter(t=>t.geometry&&t.id===owner&&t.start<=end&&t.end>=day&&
+                  (t.faceChanges||t.selection||Object.keys(t).every(k=>['id','start','end','geometry'].includes(k))));
               if(targets.length){
                 const exact=explicit?createFaceOutlines(after,new Map(after.shared.links)).outline({faces:q.faces,day}):b;
-                if(targets.some(t=>hash(t.geometry)===hash(exact.geometry)))continue;
+                if(targets.some(t=>covers(t)&&hash(t.geometry)===hash(exact.geometry)))continue;
+                if(approvedOutline(targets,exact.geometry,day,end))continue;
               }
             }
           }

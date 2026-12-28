@@ -656,6 +656,37 @@ test('a reviewed join survives a uniform shared edit but rejects a one-sided cha
   }
 });
 
+test('a complete dated replacement supersedes a stale repair in a transfer batch only for the approved outline',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const {readGlobeOutlines}=await import('../../../scripts/lib/globe-analytic-outlines.mjs');
+  const id='state:test',start='1912-10-18',end='1912-10-24';
+  const seed=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),
+    periods:[],topology:{runs:[],references:new Map()}});
+  const shape=x=>({type:'MultiPolygon',coordinates:[[[[0,0],[x,0],[1,1],[0,0]]]]});
+  seed.edit({territories:[{id,start,end,geometry:shape(1)}]},true);
+  const {files}=seed.encode({});
+  const sha=g=>createHash('sha256').update(JSON.stringify(g)).digest('hex');
+  function encode(x,until){
+    const data=readGlobeOutlines(p=>files.get(p));
+    data.outlineRepairs={[sha(seed.geometry(start,id))]:{remove:[0],append:[[[[0,0],[.5,0,null],[1,2]]]]}};
+    const w=faceWorkspace(data);
+    const [{boundary,points}]=w.boundaries(start,id);
+    const border={id,date:start,boundary,section:points.slice(0,2).map(p=>p.xy),
+      inside:[[.5,-.1]],periodRange:[start,end]};
+    const transfer={request:border,...w.edit(border,true)};
+    const {ranges}=w.edit({territories:[{id,start,end,geometry:shape(2)}]},true);
+    const geometry={type:'Polygon',coordinates:shape(x).coordinates[0]};
+    const request={territories:[{id,start,end:until,geometry}]},stamp=sha(request);
+    const approval={stamp,confirmed:true,sources:[{sha256:sha(shape(1))}]};
+    return w.encode({edits:[transfer,{request,ranges,stamp,approval}]}).files;
+  }
+  assert.throws(()=>encode(3,end),/Shared repair span/);
+  assert.throws(()=>encode(2,start),/Shared repair span/);
+  const result=encode(2,end);
+  const saved=faceWorkspace(readGlobeOutlines(p=>result.get(p)));
+  assert.deepEqual(saved.geometry(start,id),shape(2));
+});
+
 test('revising a reviewed outline requires its current patch and keeps its approved join',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const {readGlobeOutlines}=await import('../../../scripts/lib/globe-analytic-outlines.mjs');
