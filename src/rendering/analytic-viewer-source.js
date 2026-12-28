@@ -86,7 +86,10 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
    if(catalog&&(!hex(catalog.sha256)||catalog.url!=='assets/data/analytic-source/render-catalog-'+catalog.sha256+'.json.gz'||catalog.encoding!=='gzip'||catalog.catalogSha256!==receipt.sha256))fail('invalid render catalog receipt');
    const valuesPromise=Promise.all([
     load('MAP-INDEX',catalog??receipt).then(value=>catalog?readAnalyticRenderCatalog(value,receipt.sha256):value),
-    load('MAP-ARC',spec.manifest),load('MAP-PHYSICAL',spec.physical.manifest),load('MAP-LABELS',spec.countryLabels)]);if(atlasSpec&&(!/^\d{4}-\d{2}$/.test(state.timelineCursor??'')||state.timelineCursor>=atlasSpec.range?.from?.slice(0,7)&&state.timelineCursor<=atlasSpec.range?.to?.slice(0,7)))prepareWorldAtlas().catch(()=>{});const values=await valuesPromise;
+    load('MAP-ARC',spec.manifest),load('MAP-PHYSICAL',spec.physical.manifest).then(value=>{
+     if(spec.faceSource==='signed-face-index')physicalClient.paletteFor({manifest:value,manifestSha256:spec.physical.manifestSha256});
+     return value;
+    }),load('MAP-LABELS',spec.countryLabels)]);if(atlasSpec&&(!/^\d{4}-\d{2}$/.test(state.timelineCursor??'')||state.timelineCursor>=atlasSpec.range?.from?.slice(0,7)&&state.timelineCursor<=atlasSpec.range?.to?.slice(0,7)))prepareWorldAtlas().catch(()=>{});const values=await valuesPromise;
    [rawIndex,archive,physical,labels]=values;const rawRead=validateBuiltinReadIndex(rawIndex);if(cs)certifiedBytes=(await store.loadAsset(cs.manifest,'background',cs.manifestSha256,'인증 지도 자료',buffer=>new Uint8Array(buffer))).value;
    if(archive.sourceDigest!==spec.sourceDigest||physical.from!==spec.physical.from||physical.to!==spec.physical.to||labels.schemaVersion!==1||!Array.isArray(labels.labels))fail('source archive identity mismatch');
    if(spec.faceSource&&archive.format!=='signed-face-index')fail('missing signed face source');

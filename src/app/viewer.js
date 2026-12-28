@@ -108,7 +108,7 @@ function start() {
           const snapshot=signed?primeRoleSnapshot(memory.cpuBytes):null;
           startupAssets=createStartupAssetPool(loader,{admission,snapshot,signal,maxDecodedBytes:Math.min(memory.cpuBytes/5,memory.temporaryBytes*2)});
           const index=startupAssets.warm([a.manifest]);
-          startupAssets.warm(required,{storedFallback:required,preferStored:memory.tier!=='desktop'})
+          startupAssets.warm(required,{storedFallback:required})
             .catch(error=>console.debug('Startup prefetch deferred',error));
           if(signed){
             Promise.all([index,snapshot.available]).then(([[bytes],cached])=>{

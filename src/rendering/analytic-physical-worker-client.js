@@ -63,5 +63,5 @@ export function createAnalyticPhysicalWorkerClient({createRpc,readAdmittedSource
   const s=sessions.get(key(c));if(!s)throw Error('Physical palette not admitted');
   return s.paletteReader.frame(c.day,{zoom:Math.max(0,zoom??c.camera?.view?.zoom??0),lakesVisible}).palette;
  }
- return Object.freeze({preparePhysical,open,palette,acceptPhysical(frame){acceptedKey=frame?.sessionKey??null;retire();},dispose(){disposed=true;acceptedKey=desiredKey=null;for(const s of sessions.values())s.stop();sessions.clear();paletteSource=null;}});
+ return Object.freeze({preparePhysical,open,palette,paletteFor,acceptPhysical(frame){acceptedKey=frame?.sessionKey??null;retire();},dispose(){disposed=true;acceptedKey=desiredKey=null;for(const s of sessions.values())s.stop();sessions.clear();paletteSource=null;}});
 }
