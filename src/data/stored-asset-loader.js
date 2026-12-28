@@ -4,10 +4,21 @@ import { createExternalRuntimeDataFetch } from './external-runtime-data.js';
 import { createStoredAssetCache, hasImmutableAssetHash } from './stored-asset-cache.js';
 import { decodeStoredBuffer, validateAssetLength } from './asset-decompression.js';
 
+export function storedTransfer(spec){
+ if(!spec.pack)return spec;
+ const {sha256,bytes,offset}=spec.pack;
+ if(!hasImmutableAssetHash(sha256)||!hasImmutableAssetHash(spec.sha256)||
+    !spec.url.endsWith('/'+spec.sha256+'.gz')||!Number.isSafeInteger(bytes)||bytes<=0||bytes>32*1024*1024||
+    !Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(spec.compressedBytes)||
+    spec.compressedBytes<=0||offset+spec.compressedBytes>bytes)throw Error('Invalid signed block range');
+ const url=spec.url.slice(0,-67)+sha256+'.bin';
+ return {url,sha256,compressedBytes:bytes,decodedBytes:bytes,encoding:'identity'};
+}
+
 const assetFlightsByScope = new WeakMap();
 const processingTimedOut=error=>['PL-ASSET-VERIFY-TIMEOUT','PL-ASSET-DECODE-TIMEOUT'].includes(error?.code);
 // Shared stored-byte cache, integrity and decoding owner for packed world and catalog assets.
-export function createStoredAssetLoader({startupAssets=null,decodeGate=null,dataRevision, resolveUrl, report = () => {}, fetchFn = globalThis.fetch, cacheStorage = globalThis.caches, cachePolicy = 'revision', deferCacheWrite = false, reserveDeferredWrite = null, subtle = globalThis.crypto?.subtle,cacheTimeoutMs=1500,processingTimeoutMs=60000}) {
+export function createStoredAssetLoader({startupAssets=null,transferGate=null,decodeGate=null,packBudget=16*1024**2,dataRevision, resolveUrl, report = () => {}, fetchFn = globalThis.fetch, cacheStorage = globalThis.caches, cachePolicy = 'revision', deferCacheWrite = false, reserveDeferredWrite = null, subtle = globalThis.crypto?.subtle,cacheTimeoutMs=1500,processingTimeoutMs=60000}) {
  const flightScope = cacheStorage || fetchFn;
  if (!assetFlightsByScope.has(flightScope))assetFlightsByScope.set(flightScope, new Map());
  const storedFlights = assetFlightsByScope.get(flightScope);
@@ -132,7 +143,10 @@ async function loadImmutable(spec,phase,key,label,validate,signal,representation
     if (!read) {
       if (cachedOnly) return null;
       flight.network??=withRetry(async({attempt:current,signal:flightSignal})=>{
-        const {read,responseHeaders}=await downloadStoredAsset({url,spec,phase,key,label,signal:flightSignal,attempt:current});
+        const fetchBody=()=>downloadStoredAsset({url,spec,phase,key,label,signal:flightSignal,attempt:current});
+        const {read,responseHeaders}=await (transferGate
+          ?transferGate.run({bytes:spec.compressedBytes,signal:flightSignal,priority:phase==='startup'?2:phase==='prefetch'?-1:1},fetchBody)
+          :fetchBody());
         flightSignal.throwIfAborted();
         const cache=await flight.cache;
         flightSignal.throwIfAborted();
@@ -298,28 +312,39 @@ async function loadRepresentation(spec, phase, key, label, validate, signal, rep
 
 // A transfer owns multiple gzip members. Share only verified immutable
 // bytes, retaining a bounded window for adjacent inspection requests.
+// In-flight bodies stay addressable until settlement. Only completed,
+// verified packs are eviction candidates.
 const packs=new Map();
+let packBytes=0,packHits=0,packMisses=0;
+function trimPacks(){
+ for(const [key,entry] of packs){
+  if(packBytes<=packBudget)break;
+  if(!entry.size)continue;
+  packs.delete(key);packBytes-=entry.size;
+ }
+}
 async function loadAsset(spec, phase, key, label, validate, signal = null){
  if(!spec.pack)return loadRepresentation(spec,phase,key,label,validate,signal,'decoded');
  signal?.throwIfAborted();
+ const transport=storedTransfer(spec);
  const {sha256,bytes,offset}=spec.pack;
- if(!hasImmutableAssetHash(sha256)||!hasImmutableAssetHash(spec.sha256)||
-    !spec.url.endsWith('/'+spec.sha256+'.gz')||!Number.isSafeInteger(bytes)||bytes<=0||bytes>32*1024*1024||
-    !Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(spec.compressedBytes)||
-    spec.compressedBytes<=0||offset+spec.compressedBytes>bytes)throw Error('Invalid signed block range');
- const url=spec.url.slice(0,-67)+sha256+'.bin';
- const transport={url,sha256,compressedBytes:bytes,decodedBytes:bytes,encoding:'identity'};
- let flight=packs.get(sha256);
- if(!flight){
-  flight=Promise.resolve(startupAssets?.take(transport)).then(warmed=>warmed??loadRepresentation(transport,phase,sha256,label,b=>b,null,'stored').then(result=>result.value));
-  flight.catch(()=>{if(packs.get(sha256)===flight)packs.delete(sha256);});
+ let entry=packs.get(sha256);
+ if(entry){
+  packHits++;packs.delete(sha256);packs.set(sha256,entry);
+ }else{
+  packMisses++;
+  entry={size:0};
+  packs.set(sha256,entry);
+  entry.job=Promise.resolve(startupAssets?.take(transport))
+   .then(warmed=>warmed??loadRepresentation(transport,phase,sha256,label,b=>b,null,'stored').then(result=>result.value))
+   .then(buffer=>{
+    entry.size=buffer.byteLength;packBytes+=entry.size;trimPacks();return buffer;
+   },error=>{packs.delete(sha256);throw error;});
  }
- packs.delete(sha256);packs.set(sha256,flight);
- if(packs.size>8)packs.delete(packs.keys().next().value);
- const packed=await waitForConsumer(flight,signal);
+ const packed=await waitForConsumer(entry.job,signal);
  if(packed.byteLength!==bytes)throw Error('Invalid signed transfer size');
  const member=packed.slice(offset,offset+spec.compressedBytes);
- const result=await decodeStoredAsset(member,spec,phase,key,label,validate);
+ const result=await decodeStoredAsset(member,spec,phase,key,label,validate,{signal});
  signal?.throwIfAborted();
  return result;
 }
@@ -329,24 +354,24 @@ const loadStoredAsset = (spec, phase, key, label, validateStoredBytes, signal = 
 };
 const loadCachedAsset = (spec, phase, key, label, validate, signal = null) => loadRepresentation(spec, phase, key, label, validate, signal,'decoded', true);
 const loadCachedStoredAsset = (spec, phase, key, label, validate, signal = null) => loadRepresentation(spec, phase, key, label, validate, signal,'stored', true);
-async function decodeStoredAsset(storedBuffer, spec, phase, key, label, validate, {persist = false} = {}) {
- await validateStoredAsset(storedBuffer, spec, label);
+async function decodeStoredAsset(storedBuffer, spec, phase, key, label, validate, {persist = false,signal=null} = {}) {
+ await validateStoredAsset(storedBuffer, spec, label,signal);
  const unpack=async()=>{
-  const result = await decodeStoredBuffer(storedBuffer, spec, phase, key, label, null, report,processingTimeoutMs);
+  const result = await decodeStoredBuffer(storedBuffer, spec, phase, key, label, signal, report,processingTimeoutMs);
   validateAssetLength(result, spec, label);
   const value = await validate(result.buffer, label);
   if (persist)await cacheStoredBuffer(await openDataCache(), storedKey(spec, resolveUrl(spec)), storedBuffer);
   return {...result, value};
  };
- return decodeGate?decodeGate.run({bytes:spec.decodedBytes},unpack):unpack();
+ return decodeGate?decodeGate.run({bytes:spec.decodedBytes,signal},unpack):unpack();
 }
-return Object.freeze({storedCache, loadAsset, loadStoredAsset, loadCachedAsset, loadCachedStoredAsset, hasStoredAsset, decodeStoredAsset, validateStoredAsset});
+return Object.freeze({storedCache,packStats:()=>({packBytes,packHits,packMisses}),loadAsset, loadStoredAsset, loadCachedAsset, loadCachedStoredAsset, hasStoredAsset, decodeStoredAsset, validateStoredAsset});
 }
 
 // A small pinned startup handoff, not a second persistent cache. Speculative
 // decoded bytes survive until their first actual consumer even on browsers
 // without Cache Storage; each admitted value is transferred only once.
-export function createStartupAssetPool(loader,{maxDecodedBytes=24*1024*1024,signal=null}={}) {
+export function createStartupAssetPool(loader,{admission=null,snapshot=null,maxDecodedBytes=24*1024*1024,signal=null}={}) {
  const rows=new Map();let reserved=0;
  const identity=s=>JSON.stringify([s.sha256,s.encoding,s.compressedBytes,s.decodedBytes]);
  function warm(specs,{storedFallback=[],preferStored=false}={}) {
@@ -382,5 +407,5 @@ export function createStartupAssetPool(loader,{maxDecodedBytes=24*1024*1024,sign
    return result.value;
   }).catch(()=>null);
  }
- return Object.freeze({warm,take,clear(){rows.clear();reserved=0;}});
+ return Object.freeze({admission,snapshot,warm,take,clear(){snapshot?.clear();rows.clear();reserved=0;}});
 }

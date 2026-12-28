@@ -1,3 +1,4 @@
+import {checkedTransferRange} from '../../geometry/analytic-transfer.js';
 import '../../runtime/workers/worker-rpc-host.js';
 import {createAnalyticViewportWorkerSession} from '../globe-analytic-viewport-worker-session.js';
 import {createPhysicalViewportWorkerSession} from '../globe-analytic-physical-worker-session.js';
@@ -18,20 +19,30 @@ async function boundedChunk(base,key,spec,{signal}={}){
  finally{await reader.cancel();}
  if(at!==bytes.length)throw Error('Incomplete analytic chunk transfer');return bytes;
 }
-async function verifiedPhysicalChunk(base,spec,{signal}={}){
+async function verifiedPhysicalChunk(base,spec,packs,{signal}={}){
  if(!Number.isSafeInteger(spec.compressedBytes)||spec.compressedBytes<1||spec.compressedBytes>3*1024*1024||!Number.isSafeInteger(spec.decodedBytes)||spec.decodedBytes<1||spec.decodedBytes>3*1024*1024)throw Error('Invalid physical source chunk size');
- const bytes=await boundedChunk(base,spec.sha256,spec,{signal});
+ let bytes;
+ if(spec.pack){
+  const {sha256,bytes:length,offset}=checkedTransferRange(spec);
+  if(!packs.has(sha256)){
+   const packed=await boundedChunk(base,sha256,{packed:true,compressedBytes:length},{signal});
+   if(Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',packed)),n=>n.toString(16).padStart(2,'0')).join('')!==sha256)throw Error('Physical pack digest mismatch');
+   if(packs.size>=2)packs.delete(packs.keys().next().value);
+   packs.set(sha256,packed);
+  }
+  bytes=packs.get(sha256).subarray(offset,offset+spec.compressedBytes);
+ }else bytes=await boundedChunk(base,spec.sha256,spec,{signal});
  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
  if(digest!==spec.sha256)throw Error('Physical source transfer digest mismatch');
  const decoded=await decodeStoredBuffer(bytes,{...spec,encoding:'gzip'},'worker','physical','physical source',signal);
  validateAssetLength(decoded,spec,'physical source');return new Uint8Array(decoded.buffer);
 }
 function physicalChunkCache(base,maxBytes=48*1024*1024){
- const cache=new Map();let total=0;
+ const cache=new Map(),packs=new Map();let total=0;
  return async(spec,o)=>{
   const existing=cache.get(spec.sha256);
   if(existing){cache.delete(spec.sha256);cache.set(spec.sha256,existing);return existing;}
-  const b=await verifiedPhysicalChunk(base,spec,o);
+  const b=await verifiedPhysicalChunk(base,spec,packs,o);
   while(cache.size&&total+b.length>maxBytes){const [key,v]=cache.entries().next().value;total-=v.length;cache.delete(key);}
   if(b.length<=maxBytes){cache.set(spec.sha256,b);total+=b.length;}return b;
  };

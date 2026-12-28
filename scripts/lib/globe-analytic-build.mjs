@@ -1,3 +1,4 @@
+import {decodeAnalyticRows,encodeAnalyticRows} from '../../src/geometry/analytic-transfer.js';
 import {encodePool,decodePool} from '../../src/geometry/territory-pool.js';
 import {createHash} from 'node:crypto';
 import {gzipSync,gunzipSync} from 'node:zlib';
@@ -21,58 +22,138 @@ function verifiedChunk(bytes,spec){
  const raw=gunzipSync(bytes,{maxOutputLength:spec.decodedBytes});
  if(raw.length!==spec.decodedBytes||hash(raw)!==spec.contentSha256)throw Error('Invalid analytic cached decoded chunk');
 }
+// Stable groups keep unrelated edits from shifting every later pack. Members
+// remain individually compressed and verified, even on a single shared flight.
+export function packAnalyticMembers(base,entries,emit){
+ const max=1536*1024;
+ let group=[],bytes=0;
+ function flush(){
+  if(!group.length)return;
+  if(group.length===1)emit(base+group[0].spec.sha256+'.gz',group[0].bytes);
+  else{
+   const body=Buffer.concat(group.map(e=>e.bytes),bytes),sha256=hash(body);
+   let offset=0;
+   for(const e of group){
+    e.spec.pack={sha256,bytes,offset};offset+=e.bytes.length;
+   }
+   emit(base+sha256+'.bin',body);
+  }
+  group=[];bytes=0;
+ }
+ for(const [i,entry] of entries.entries()){
+  if(i%32===0||bytes+entry.bytes.length>max)flush();
+  group.push(entry);bytes+=entry.bytes.length;
+ }
+ flush();
+}
+
+function encodePage(rows,codec){
+ const raw=Buffer.from(encodeAnalyticRows(rows,codec)),bytes=gzipSync(raw,{level:6});
+ const spec={codec,sha256:hash(bytes),compressedBytes:bytes.length,contentSha256:hash(raw),decodedBytes:raw.length,rowCount:rows.length};
+ const decoded=decodeAnalyticRows(raw,spec);
+ if(codec==='physical'){
+  if(JSON.stringify(decoded)!==JSON.stringify(rows))throw Error('Lossy physical transfer');
+ }else{
+  const span=({refs,from,to,sourceSha256,ranges,crossings})=>({refs,from,to,sourceSha256,ranges,crossings});
+  for(const [i,r]of rows.entries()){
+   const want={id:r.id,left:r.left,right:r.right,bands:r.bands,...span(r),variants:r.variants.map(span)};
+   if(JSON.stringify(decoded[i])!==JSON.stringify(want))throw Error('Lossy signed arc transfer');
+  }
+ }
+ return {spec,bytes};
+}
+
 // Publish the signed index and its referenced pools, never copies of
 // coordinate sequences clipped to each latitude or each historical window.
 function transportFaceIndex(index,read,emit,bounds){
  const {manifest:{chunks},sourceDigest,closure,base}=index;
  const records=new Map(chunks.render.map(r=>[r.content,r]));
  const bands=bounds.map(bounds=>({bounds,chunks:[]}));
- const pools={vertex:[],run:[],owner:{}};
- read.prepare?.([...chunks.vertex,...chunks.run,...Object.entries(base.pages)
-  .filter(([key])=>/^[oa]:/.test(key)).map(([,content])=>records.get(content))]);
- // Keep fixed partition boundaries so a local change cannot shift every
- // following transfer. This only concatenates independently verified members.
- function send(spec,group,pool){
-  const b=read(analyticWorldRoot+spec.file);
-  if(!b||hash(b)!==spec.sha256)throw Error('Invalid territory block '+spec.file);
-  const raw=pool?Buffer.from(encodePool(JSON.parse(b),pool)):b;
-  if(pool&&JSON.stringify(decodePool(raw,{pool,rowCount:spec.count}))!==JSON.stringify(JSON.parse(b)))
-   throw Error('Lossy coordinate transport');
-  const bytes=spec.content?b:gzipSync(raw,{level:6});
-  const sha256=spec.content?spec.sha256:hash(bytes);
-  if(group)group.push(bytes);else emit(analyticChunkBase+sha256+'.gz',bytes);
-  return {sha256,...(pool?{pool,sourceSha256:spec.sha256}:{}),contentSha256:spec.content??hash(raw),decodedBytes:spec.size??raw.length,
-   compressedBytes:bytes.length,rowCount:spec.count};
+ const pools={vertex:[],run:[],owner:{}},links={},runInputs=[];
+ // The web directory links existing source pages. No coordinate, polygon or
+ // crossing is generated here. Ranges follow the verified pool partitions.
+ function partition(pool,id){
+  let lo=0,hi=pool.length;
+  while(lo+1<hi){
+   const mid=(lo+hi)>>1;
+   if(pool[mid].start<=id)lo=mid;else hi=mid;
+  }
+  const page=pool[lo];
+  if(!Number.isSafeInteger(id)||!page||id<page.start||id>=page.start+page.rowCount)throw Error('Invalid coordinate dependency');
+  return lo;
  }
- for(const kind of ['vertex','run']){
-  let start=kind==='run'?1:0;
-  for(let i=0;i<chunks[kind].length;i+=16){
-   const specs=chunks[kind].slice(i,i+16),group=specs.length>1?[]:null;
-   for(const spec of specs){
-    pools[kind].push({...send(spec,group,kind),start});
-    start+=spec.count;
+ const pages=Object.entries(base.pages).filter(([key])=>/^[oa]:/.test(key));
+ read.prepare?.([...chunks.vertex,...chunks.run,...pages.map(([,content])=>records.get(content))]);
+ function source(spec){
+  const bytes=read(analyticWorldRoot+spec.file);
+  if(!bytes||hash(bytes)!==spec.sha256)throw Error('Invalid territory block '+spec.file);
+  return bytes;
+ }
+ function rows(spec,bytes){
+  const raw=gunzipSync(bytes,{maxOutputLength:spec.size});
+  if(raw.length!==spec.size||hash(raw)!==spec.content)throw Error('Invalid territory content');
+  const list=JSON.parse(raw);
+  if(list.length!==spec.count)throw Error('Incomplete territory page');
+  return list;
+ }
+ for(const pool of ['vertex','run']){
+  let start=pool==='run'?1:0;
+  const entries=chunks[pool].map(record=>{
+   const data=JSON.parse(source(record)),raw=Buffer.from(encodePool(data,pool));
+   if(JSON.stringify(decodePool(raw,{pool,rowCount:record.count}))!==JSON.stringify(data))throw Error('Lossy coordinate transport');
+   const bytes=gzipSync(raw,{level:6}),spec={pool,sourceSha256:record.sha256,sha256:hash(bytes),contentSha256:hash(raw),decodedBytes:raw.length,compressedBytes:bytes.length,rowCount:record.count,start};
+   if(pool==='run')for(const row of data){
+    const vertices=new Set();
+    for(const ref of row)vertices.add(partition(pools.vertex,ref));
+    runInputs.push([...vertices]);
    }
-   if(!group)continue;
-   const bytes=Buffer.concat(group),sha256=hash(bytes);
-   emit(analyticChunkBase+sha256+'.bin',bytes);
-   let offset=0;
-   for(const entry of pools[kind].slice(i)){
-    entry.pack={sha256,bytes:bytes.length,offset};offset+=entry.compressedBytes;
+   pools[pool].push(spec);start+=record.count;
+   return {spec,bytes};
+  });
+  packAnalyticMembers(analyticChunkBase,entries,emit);
+ }
+ const last=new Map(),owners=[];
+ for(const [key,content]of pages)if(key.startsWith('o:')){
+  const page=Number(key.slice(2)),record=records.get(content),bytes=source(record);
+  const spec={sha256:record.sha256,contentSha256:content,decodedBytes:record.size,compressedBytes:bytes.length,rowCount:record.count};
+  owners.push({spec,bytes});pools.owner[page]=spec;
+  rows(record,bytes).forEach((list,i)=>{
+   for(const r of list??[])if(r.ids.length)last.set(page*4096+i,r.to);
+  });
+ }
+ packAnalyticMembers(analyticChunkBase,owners,emit);
+ // Closed editions are separate immutable transfers. No runtime date is
+ // baked into the archive. A later request still reads the exact same arc.
+ const groups=[[],[],[],[]];
+ for(const [key,content] of pages)if(key.startsWith('a:')){
+  const record=records.get(content);
+  if(!Array.isArray(record.bands))throw Error('Missing territorial range membership');
+  if(!record.bands.length)continue;
+  const parts=groups.map(()=>({arcs:[],end:'0001-01-01',bands:new Set()}));
+  for(const arc of rows(record,source(record)))if(arc){
+   const l=last.get(arc.left)??'0001-01-01',r=last.get(arc.right)??'0001-01-01',end=l>r?l:r;
+   const part=parts[end==='9999-12-31'?0:end>='2000-01-01'?1:end>='1900-01-01'?2:3];
+   part.arcs.push(arc);
+   if(end>part.end)part.end=end;
+   for(const i of arc.bands)part.bands.add(i);
+  }
+  for(const [i,part]of parts.entries())if(part.arcs.length){
+   const entry=encodePage(part.arcs,'arcs');
+   Object.assign(entry.spec,{sourceSha256:record.sha256,sourceContentSha256:content,arcCount:part.arcs.length});
+   if(i)entry.spec.deferredAfter=part.end;
+   const runs=new Set(),vertices=new Set();
+   for(const arc of part.arcs)for(const variant of [arc,...arc.variants])for(const ref of variant.refs){
+    const id=Math.abs(ref);
+    runs.add(partition(pools.run,id));
+    for(const page of runInputs[id-1])vertices.add(page);
    }
+   links[entry.spec.sha256]={run:[...runs].sort((a,b)=>a-b),vertex:[...vertices].sort((a,b)=>a-b)};
+   groups[i].push(entry);
+   for(const band of part.bands)bands[band].chunks.push(entry.spec);
   }
  }
- for(const [key,content] of Object.entries(base.pages)){
-  const [kind,page]=key.split(':');
-  if(kind==='o')pools.owner[page]=send(records.get(content));
-  if(kind==='a'){
-   const spec=records.get(content);
-   if(!Array.isArray(spec.bands))throw Error('Missing territorial range membership');
-   if(!spec.bands.length)continue;
-   const receipt=send(spec);
-   for(const i of spec.bands)bands[i].chunks.push(receipt);
-  }
- }
- return {schemaVersion:2,format:'signed-face-index',sourceDigest,closure,bands,pools,changeDays:Object.keys(base.events).sort()};
+ for(const group of groups)packAnalyticMembers(analyticChunkBase,group,emit);
+ return {schemaVersion:2,format:'signed-face-index',sourceDigest,closure,bands,pools,links,changeDays:Object.keys(base.events).sort()};
 }
 export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticBandGrid,prebuilt=null,preferredDay=null,progress,topology}){
  validateBands(bounds);
@@ -138,9 +219,14 @@ export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticB
  // Keep authoring history and repair coordinates private to the pinned
  // edition. The deployment verifier needs only these source receipts.
  const {vertex,run,render,presentation}=native.chunks;
+ const transfers=new Map();
+ for(const band of manifest.bands)for(const s of band.chunks)if(s.codec==='arcs'){
+  if(!transfers.has(s.sourceContentSha256))transfers.set(s.sourceContentSha256,new Set());
+  transfers.get(s.sourceContentSha256).add(s.sha256);
+ }
  const evidence=Buffer.from(JSON.stringify({sourceDigest,schemaVersion:native.schemaVersion,parent:native.parent,
   renderIndex:Boolean(native.renderIndex),chunks:{vertex,run,
-   render:render?.map(({content,sha256,size,count})=>({content,sha256,size,count})),
+   render:render?.map(({content,sha256,size,count})=>({content,sha256,size,count,...(transfers.has(content)?{transfers:[...transfers.get(content)]}:{})})),
    presentation:presentation?.map(({content,sha256,bounds,pages,starts})=>({content,sha256,bounds,pages,starts}))}}));
  const packet=gzipSync(evidence,{level:9});
  const nativeManifest={url:'assets/data/analytic-source/receipts-'+sourceDigest+'.json.gz',sourceDigest,
@@ -151,12 +237,40 @@ export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticB
  return {sourceDigest,nativeManifest,manifestSha256:spec.sha256,manifest:spec,chunkBase:analyticChunkBase,rootDepth:-4,cachedChunks};
 }
 export const analyticPhysicalChunkBase='assets/data/analytic-physical/chunks/';
+// Pack only after selecting immutable physical sources. The authoring cache
+// stays canonical. Transport descriptors participate in layer identity.
+function physicalTransport(manifest,bodies,emit){
+ const members=new Map(),geometry={},keys=new Map();
+ const layers=Object.entries(manifest.geometry);
+ // Group by role and layer to keep dated coastlines independently loadable.
+ for(const [,layer] of layers){
+  const group=[];
+  for(const band of layer.bands)for(const s of band.chunks){
+   if(members.has(s.sha256))continue;
+   const raw=gunzipSync(bodies.get(s.sha256),{maxOutputLength:s.decodedBytes});
+   if(raw.length!==s.decodedBytes||hash(raw)!==s.contentSha256)throw Error('Invalid physical source');
+   const rows=JSON.parse(raw);
+   if(rows.length!==s.rowCount)throw Error('Incomplete physical source');
+   const entry=encodePage(rows,'physical');
+   members.set(s.sha256,entry.spec);group.push(entry);
+  }
+  packAnalyticMembers(analyticPhysicalChunkBase,group,emit);
+ }
+ for(const [id,layer]of layers){
+  const bands=layer.bands.map(b=>({...b,chunks:b.chunks.map(s=>members.get(s.sha256))}));
+  const value={...layer,bands},key=manifestHash(value);
+  keys.set(id,key);geometry[key]=value;
+ }
+ const frames=manifest.frames.map(f=>({...f,geometry:Object.fromEntries(Object.entries(f.geometry).map(([role,id])=>[role,keys.get(id)]))}));
+ return {...manifest,geometry,frames};
+}
 export async function buildAnalyticPhysicalArchive({physical,hydro,hydroPath,physicalSha256,hydroSha256,readPinnedData,emit,reuse,from='0001-01-01',to='9999-12-31',sourceFactory,prebuilt=null}){
  if(![physicalSha256,hydroSha256].every(h=>/^[a-f0-9]{64}$/.test(h)))throw Error('Missing pinned physical catalog hash');
  const [{prepareAnalyticPhysicalBandArchive},{createGlobeAnalyticPhysicalSource},{createPhysicalBandReader}]=await Promise.all([
   import('./globe-analytic-physical-band.mjs'),import('./globe-analytic-physical.mjs'),import('../../src/rendering/globe-analytic-physical-band-reader.js')]);
  const cacheKey=[analyticBuildMode,'crossings',physicalSha256,hydroSha256,from,to];
  const cached=reuse?.get('analytic-physical-manifest',cacheKey);
+ const bodies=new Map();
  let manifest,stats,cachedChunks=0;
  if(prebuilt){
   const candidate=prebuilt.manifest;
@@ -164,7 +278,7 @@ export async function buildAnalyticPhysicalArchive({physical,hydro,hydroPath,phy
      candidate?.from!==from||candidate?.to!==to||manifestHash(candidate)!==prebuilt.manifestSha256)throw Error('Prebuilt physical archive differs from exact source pair');
   createPhysicalBandReader(candidate,prebuilt.manifestSha256,()=>{throw Error('No publication validation chunk read');});
   const chunks=new Map(Object.values(candidate.geometry).flatMap(g=>g.bands.flatMap(b=>b.chunks)).map(spec=>[spec.sha256,spec]));
-  for(const [key,spec]of chunks){const bytes=prebuilt.getChunk(key);verifiedChunk(bytes,spec);emit(analyticPhysicalChunkBase+key+'.gz',bytes);reuse?.put('analytic-physical-chunk',key,bytes);}
+  for(const [key,spec]of chunks){const bytes=prebuilt.getChunk(key);verifiedChunk(bytes,spec);bodies.set(key,bytes);reuse?.put('analytic-physical-chunk',key,bytes);}
   reuse?.put('analytic-physical-manifest',cacheKey,candidate);manifest=candidate;cachedChunks=chunks.size;
  }
  if(!manifest&&cached?.from===from&&cached?.to===to){
@@ -177,7 +291,7 @@ export async function buildAnalyticPhysicalArchive({physical,hydro,hydroPath,phy
    verifiedChunk(bytes,spec);available.set(key,bytes);
   }
   if(complete){
-   manifest=cached;for(const [key,bytes]of available)emit(analyticPhysicalChunkBase+key+'.gz',bytes);cachedChunks=available.size;
+   manifest=cached;for(const [key,bytes]of available)bodies.set(key,bytes);cachedChunks=available.size;
   }
  }
  if(!manifest){
@@ -187,13 +301,14 @@ export async function buildAnalyticPhysicalArchive({physical,hydro,hydroPath,phy
    const prior=reuse?.get('analytic-physical-chunk',key);
    if(prior!==undefined){verifiedChunk(prior,spec);bytes=prior;cachedChunks++;}
    else reuse?.put('analytic-physical-chunk',key,bytes);
-   emit(analyticPhysicalChunkBase+key+'.gz',bytes);
+   bodies.set(key,bytes);
   }});
   manifest=archive.manifest;stats=archive.stats;
   if(archive.manifestSha256!==manifestHash(manifest))throw Error('Physical archive manifest identity mismatch');
   createPhysicalBandReader(manifest,archive.manifestSha256,()=>{throw Error('No publication validation chunk read');});
   reuse?.put('analytic-physical-manifest',cacheKey,manifest);
  }
+ manifest=physicalTransport(manifest,bodies,emit);
  const bytes=Buffer.from(JSON.stringify(manifest)),sha256=hash(bytes),url='assets/data/analytic-physical/manifest-'+sha256+'.json';
  emit(url,bytes);
  return {manifest:{url,sha256,encoding:'identity',compressedBytes:bytes.length,decodedBytes:bytes.length},manifestSha256:sha256,chunkBase:analyticPhysicalChunkBase,from,to,stats,cachedChunks};

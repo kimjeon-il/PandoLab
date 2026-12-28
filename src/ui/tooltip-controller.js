@@ -1,3 +1,4 @@
+import {setFlagImage} from './country-flags.js';
 export function createTooltipController({
   document,
   window,
@@ -89,7 +90,7 @@ export function createTooltipController({
     const nodes = [name];
     if (view.flagUrl) {
       const flag = document.createElement('img');
-      flag.src = view.flagUrl; flag.alt = '';
+      setFlagImage(flag,view.flagUrl); flag.alt = '';
       flag.addEventListener('error', () => flag.remove(), { once: true });
       nodes.unshift(flag);
     }

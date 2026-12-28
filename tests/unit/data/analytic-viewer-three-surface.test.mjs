@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createAnalyticViewerThreeSurface} from '../../../src/rendering/analytic-viewer-three-surface.js';
 import {createGlobeCamera} from '../../../src/rendering/globe-camera.js';
-function fixture({fence=false,fenceTimers=null,vector=false,cold=false}={}){
+function fixture({compile=null,fence=false,fenceTimers=null,vector=false,cold=false}={}){
  const log=[],state={target:null,display:null,fail:false,failCopy:false,disposed:0,fenceReady:false,fences:0,deletedFences:0,waits:0,getErrors:0,errorCode:0,targetAllocations:0};let nextId=0;
  class Scene{constructor(){this.rows=[]}add(v){this.rows.push(v)}remove(v){this.rows=this.rows.filter(x=>x!==v)}}
  class BufferGeometry{setAttribute(){}dispose(){}}class BufferAttribute{}class ShaderMaterial{constructor(v){Object.assign(this,v)}dispose(){}}
@@ -14,7 +14,8 @@ function fixture({fence=false,fenceTimers=null,vector=false,cold=false}={}){
  const renderer={capabilities:{maxTextureSize:4096},extensions:{has:()=>true},debug:{},setClearColor(){},getContext:()=>gl,setRenderTarget(t){state.target=t;log.push(['target',t?.id??null])},getRenderTarget:()=>state.target,
  setDrawingBufferSize(w,h,dpr){state.display=null;log.push(['resize',w,h,dpr])},render(scene){if(state.target){if(state.fail){state.fail=false;throw Error('stage failure')}state.target.texture.data=vector?state.vectorColor.slice():scene.rows[0].material.uniforms.rasterTexture.value.image.data.slice();log.push(['stage',state.target.id]);}else{if(state.failCopy){state.failCopy=false;throw Error('copy failure')}state.display=scene.rows[0].material.uniforms.image.value.data.slice();log.push(['display']);}},dispose(){}};
  const labels={setPalette(){},update:()=>true,hitSnapshot:()=>state.labelHit??(p=>!vector&&p[0]===1?'label':null),drawCalls:()=>state.labelDrawCalls??0,flushUploads(){},restoreTextures(){},dispose(){}};
- const plans=new Map();const createWorldAtlas=()=>{let plan,prepared=null;log.push(['atlas-create']);return{preflightVectorStrokes(g){if(cold){prepared=g.atlas;log.push(['preflight']);}},beginFirstPackedDirect(a){return cold&&prepared===a?{}:null;},completeFirstPackedDirect(t,ok,failed){if(t)log.push(['cold-complete',ok,!!failed]);},present(g){const id=g.atlas.rows;if(!plans.has(id))plans.set(id,{});plan=plans.get(id);state.vectorColor=g.palette;log.push(['bind',g.atlas.day]);},directStrokeIdentity:()=>plan,renderStrokes(_r,_c,_camera,token){log.push(token?['cold-stroke']:['stroke']);if(token&&state.failCold){state.failCold=false;throw Error('direct stroke failure');}return true;},stats:()=>({}),reset(){plans.clear();},dispose(){}};};
+ if(compile)renderer.compileAsync=(scene)=>compile(scene,state.target);
+ const plans=new Map();const createWorldAtlas=()=>{let plan,prepared=null;log.push(['atlas-create']);return{warmScene:new Scene(),preflightVectorStrokes(g){if(cold){prepared=g.atlas;log.push(['preflight']);}},beginFirstPackedDirect(a){return cold&&prepared===a?{}:null;},completeFirstPackedDirect(t,ok,failed){if(t)log.push(['cold-complete',ok,!!failed]);},present(g){const id=g.atlas.rows;if(!plans.has(id))plans.set(id,{});plan=plans.get(id);state.vectorColor=g.palette;log.push(['bind',g.atlas.day]);},directStrokeIdentity:()=>plan,renderStrokes(_r,_c,_camera,token){log.push(token?['cold-stroke']:['stroke']);if(token&&state.failCold){state.failCold=false;throw Error('direct stroke failure');}return true;},stats:()=>({}),reset(){plans.clear();},dispose(){}};};
  const canvas={},residency={set(){},remove(){}};const surface=createAnalyticViewerThreeSurface(THREE,{canvas,context:gl,palette:{background:'#000',labels:{}},residency,cacheBudget:{totalRenderBytes:100000,labelAtlasBytes:4096},createRenderer:()=>renderer,createLabels:()=>labels,createGpuPreparation:()=>({stats:()=>({}),dispose(){},restore(){}}),createGpuBudget:()=>({beginFrame(){}}),...(vector?{createWorldAtlas}:{}),...(fenceTimers??{})});
  return{surface,state,log,canvas};
 }
@@ -55,6 +56,24 @@ test('completed camera only advances after the frame fence signals',()=>{
  surface.restore();assert.equal(canvas.__pandoCompletedCamera,null);surface.dispose();
 });
 
+test('first fill compiles against the linear color target and restores canvas state before readiness',async()=>{
+ const calls=[],pending=Promise.withResolvers();
+ const {surface,state}=fixture({vector:true,compile:(scene,target)=>{calls.push([scene,target]);return pending.promise;}});
+ assert.equal(state.target,null);
+ assert.equal(calls.length,2);
+ assert.equal(calls[0][1].texture.colorSpace,'linear');
+ assert.equal(calls[1][1],null);
+ assert.equal(state.disposed,1);
+ pending.resolve();
+ await surface.preflightVectorStrokes({atlas:{}});
+ surface.restore();
+ assert.equal(calls.length,4);
+ assert.equal(calls[2][0],calls[0][0]);
+ assert.equal(calls[2][1].texture.colorSpace,'linear');
+ assert.equal(state.target,null);
+ assert.equal(state.disposed,2);
+ surface.dispose();
+});
 test('recovery capture cannot enqueue behind an unfinished GPU frame',()=>{
  const {surface,state,canvas}=fixture({fence:true});surface.submit(frame(3,2,7));
  assert.equal(surface.canCaptureRecoveryFrame(),false);assert.equal(state.deletedFences,0);assert.equal(canvas.__pandoCompletedCamera,null);

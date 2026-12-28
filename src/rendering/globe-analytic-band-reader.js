@@ -1,3 +1,4 @@
+import {decodeAnalyticRows} from '../geometry/analytic-transfer.js';
 import {decodePool} from '../geometry/territory-pool.js';
 import {rat,cmp as cmpRat} from './globe-analytic-rational.js';
 const cmp=(a,b)=>typeof a==='number'&&typeof b==='number'?Math.sign(a-b):cmpRat(rat(a),rat(b));
@@ -189,7 +190,7 @@ export async function createAnalyticBandReader(manifest,{manifestSha256,sourceDi
     if(!(bytes instanceof Uint8Array)||bytes.byteLength!==spec.compressedBytes||await sha(bytes)!==spec.sha256)throw Error('Archive transfer digest mismatch');
     const raw=await unzip(bytes,spec.decodedBytes);
     if(await sha(raw)!==spec.contentSha256)throw Error('Archive content digest mismatch');
-    const entries=spec.pool?decodePool(raw,spec):JSON.parse(decode.decode(raw));if(!Array.isArray(entries)||entries.length!==spec.rowCount)throw Error('Archive row count mismatch');
+    const entries=spec.pool?decodePool(raw,spec):spec.codec?decodeAnalyticRows(raw,spec):JSON.parse(decode.decode(raw));if(!Array.isArray(entries)||entries.length!==spec.rowCount)throw Error('Archive row count mismatch');
     return entries;
   }
   if(manifest.format==='signed-face-index'){

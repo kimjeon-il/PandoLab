@@ -1,4 +1,4 @@
-import {createPhysicalBandReader} from './globe-analytic-physical-band-reader.js';
+import {createPhysicalPaletteReader} from './globe-analytic-physical-band-reader.js';
 export function createAnalyticPhysicalWorkerClient({createRpc,readAdmittedSource}){
  if(typeof createRpc!=='function'||typeof readAdmittedSource!=='function')throw Error('Physical worker ports unavailable');
  const sessions=new Map(),pending=new Map();let acceptedKey=null,desiredKey=null,disposed=false,paletteSource=null;
@@ -7,14 +7,12 @@ export function createAnalyticPhysicalWorkerClient({createRpc,readAdmittedSource
  function retire(){
   for(const [k,s]of sessions)if(!live(k)){sessions.delete(k);s.stop();}
  }
- // The source manifest is an authenticated JSON edition, not a dated
- // projection. Freeze the already verified object before retaining its
- // reader, so identical-object reuse cannot bypass verification on mutation.
- function freezeTree(value){if(value&&typeof value==='object'){for(const child of Object.values(value))freezeTree(child);Object.freeze(value);}return value;}
- function paletteFor(args){
-  if(paletteSource?.manifest===args.manifest&&paletteSource.sha===args.manifestSha256)return paletteSource.reader;
-  const reader=createPhysicalBandReader(args.manifest,args.manifestSha256,()=>{throw Error('Main thread physical geometry forbidden');});
-  freezeTree(args.manifest);paletteSource={manifest:args.manifest,sha:args.manifestSha256,reader};return reader;
+ function paletteFor({manifest,manifestSha256}){
+  if(paletteSource?.manifest===manifest&&paletteSource.sha===manifestSha256)return paletteSource.reader;
+  const reader=createPhysicalPaletteReader(manifest,manifestSha256);
+  paletteSource={manifest,sha:manifestSha256,reader};
+  reader.catch(()=>{if(paletteSource?.reader===reader)paletteSource=null;});
+  return reader;
  }
  // A verified precompiled frame only needs the immutable physical palette.
  // Defer the exact source worker until a pick or high-detail viewport
@@ -27,7 +25,7 @@ export function createAnalyticPhysicalWorkerClient({createRpc,readAdmittedSource
    if(!task){task=(async()=>{
     const args=await readAdmittedSource(c,{signal});signal?.throwIfAborted();
     if(args.sourceDigest!==c.sourceDigest||args.day!==c.day)throw Error('Physical Worker source mismatch');
-    const paletteReader=paletteFor(args);
+    const paletteReader=await paletteFor(args);signal?.throwIfAborted();
     // Validate the exact requested day even when no worker is needed yet.
     paletteReader.frame(c.day);
     if(!live(k))throw aborted();

@@ -1,3 +1,4 @@
+import {workerAssetUrl} from '../runtime/worker-asset-url.js';
 // One OPFS replacement atomically commits the pages and their signed directory.
 // Rows are transferred as subviews. Never concatenate a complete world and
 // all of its stroke buffers, even temporarily.
@@ -13,12 +14,13 @@ async function footer(blob,budget){
  if(view.getUint32(0,true)!==layout||!length||length>pageBytes||length>=blob.size-footerBytes)return null;
  return {end:blob.size-footerBytes-length,sha:decoder.decode(new Uint8Array(bytes,8))};
 }
-export async function hasRoleSnapshot(storage=globalThis.navigator?.storage){
- if(!storage?.getDirectory)return false;
+async function openSnapshot(storage,budget){
+ if(!storage?.getDirectory||!globalThis.crypto?.subtle)return null;
  try{
   const directory=await storage.getDirectory();
-  return !!await footer(await (await directory.getFileHandle(file)).getFile(),limit);
- }catch{return false;}
+  const blob=await (await directory.getFileHandle(file)).getFile(),info=await footer(blob,budget);
+  return info?{blob,info}:null;
+ }catch{return null;}
 }
 const receipt=s=>[s.sha256,s.contentSha256,s.start,s.rowCount];
 export function roleDependencies(archive,frame){
@@ -30,25 +32,105 @@ export function roleDependencies(archive,frame){
  const owners=JSON.stringify(Object.entries(owner).map(([id,s])=>[id,receipt(s)]));
  return {geometry,owners};
 }
-export async function readRoleSnapshot(keys,day,budget,storage=globalThis.navigator?.storage){
- if(!storage?.getDirectory||!globalThis.crypto?.subtle)return null;
+// Bound read-ahead to three private slices. Settle read failures locally so
+// abandoning a corrupt directory never strands rejected promises.
+async function* verifiedPages(blob,records,end,needed){
+ const queue=[];
+ let pos=0;
+ for(const [kind,n,sha] of records){
+  if(!['rows','edges','faces','physical','chains','cells','strokes'].includes(kind)||
+      !Number.isSafeInteger(n)||n<=0||n>pageBytes||pos+n>end)return;
+  const start=pos;pos+=n;
+  if(!needed(kind))continue;
+  const read=blob.slice(start,pos).arrayBuffer().then(async bytes=>{
+   if(bytes.byteLength===n&&await hash(bytes)===sha)return bytes;
+   bytes.transfer?.(0);
+   return null;
+  }).catch(()=>null);
+  queue.push(read.then(bytes=>({kind,n,bytes})));
+  if(queue.length===3)yield await queue.shift();
+ }
+ if(pos!==end)return;
+ while(queue.length)yield await queue.shift();
+ yield {kind:'end'};
+}
+// An early read can overlap Core startup, but consumption is authorized
+// only by the effective date, geometry layout and current owner receipts.
+export function primeRoleSnapshot(budget,storage=globalThis.navigator?.storage){
+ const opened=openSnapshot(storage,budget);
+ let stop=null,cancelled=false;
+ let job=opened.then(handle=>{
+  if(!handle||cancelled)return null;
+  if(typeof Worker==='undefined'||storage!==globalThis.navigator?.storage)return readPages(null,null,handle);
+  // Hashing and reconstructing 100+ MiB competes with document admission.
+  // Only a File handle goes out. The verified typed buffers transfer back.
+  return new Promise((resolve,reject)=>{
+   const worker=new Worker(workerAssetUrl(new URL('./workers/analytic-role-snapshot-worker.js',import.meta.url)),{type:'module'});
+   const timer=setTimeout(()=>finish(null,Error('Snapshot verification timed out')),6000);
+   function finish(value,error){
+    clearTimeout(timer);worker.terminate();stop=null;
+    if(error)reject(error);else resolve(value);
+   }
+   stop=()=>finish(null);
+   worker.onmessage=({data})=>{
+    if(data.strokes)data.saved.world.rows.strokes=data.strokes;
+    finish(data.saved);
+   };
+   worker.onerror=event=>{event.preventDefault();finish(null,Error(event.message));};
+   worker.onmessageerror=()=>finish(null,Error('Invalid snapshot response'));
+   try{worker.postMessage(handle);}catch(error){finish(null,error);}
+  });
+ }).catch(error=>{console.debug('Snapshot unavailable, reading signed pages',error);return null;});
+ return {
+  available:opened.then(Boolean),
+  take(keys,day){
+   if(!job)return null;
+   const current=job;job=null;
+   return current.then(async saved=>{
+    if(!saved?.world)return saved;
+    const {meta,world}=saved;
+    if(day<meta.from||day>meta.to||meta.geometry!==await hash(encoder.encode(keys.geometry))){
+     delete world.rows.strokes;
+     return {previous:{rows:world.rows,edges:world.edges}};
+    }
+    return {world,active:meta.owners===await hash(encoder.encode(keys.owners))?saved.active:null};
+   });
+  },
+  clear(){cancelled=true;stop?.();job=null;}
+ };
+}
+export function readRoleSnapshot(keys,day,budget,storage=globalThis.navigator?.storage){
+ return readPages(keys,day,openSnapshot(storage,budget));
+}
+export async function readPages(keys,day,opened){
  try{
-  const dir=await storage.getDirectory(),blob=await (await dir.getFileHandle(file)).getFile();
-  const info=await footer(blob,budget);
-  if(!info)return null;
+  const handle=await opened;
+  if(!handle)return null;
+  const {blob,info}=handle;
   const raw=await blob.slice(info.end,blob.size-footerBytes).arrayBuffer();
   if(await hash(raw)!==info.sha)return null;
   const m=JSON.parse(decoder.decode(raw));
-  if(m.layout!==layout||!Number.isSafeInteger(m.length)||m.length<4050*4||m.length%4||
+  if(m.layout!==layout||typeof m.from!=='string'||typeof m.to!=='string'||m.from>m.to||!Number.isSafeInteger(m.length)||m.length<4050*4||m.length%4||
      !Number.isSafeInteger(m.bytes)||m.bytes<0||m.bytes%36||m.length*4+m.bytes>info.end)return null;
-  const exact=day>=m.from&&day<=m.to&&m.geometry===await hash(encoder.encode(keys.geometry));
-  const restoreOwners=exact&&m.owners===await hash(encoder.encode(keys.owners));
-  const rows=new Float32Array(m.length),edges=[],territory=[],physical=[],cells=[],active=restoreOwners?new Map():null;
-  let pos=0,rowOffset=0,cellBytes=0,cellIndex=0,cellOffset=0,received=0;
-  for(const [kind,n,sha] of m.pages){
-   if(!Number.isSafeInteger(n)||n<=0||n>pageBytes||pos+n>info.end)return null;
-   const bytes=await blob.slice(pos,pos+n).arrayBuffer();pos+=n;
-   if(bytes.byteLength!==n||await hash(bytes)!==sha)return null;
+  let exact=!keys||day>=m.from&&day<=m.to&&m.geometry===await hash(encoder.encode(keys.geometry));
+  const restoreOwners=!keys||exact&&m.owners===await hash(encoder.encode(keys.owners));
+  const rows=new Float32Array(m.length),edges=[],territory=[],physical=[],cells=[],damaged=[];
+  let active=restoreOwners?new Map():null,strokes=exact,complete=false;
+  let rowOffset=0,cellBytes=0,cellIndex=0,cellOffset=0,received=0;
+  const needed=kind=>kind==='rows'||kind==='edges'||exact&&(
+   kind==='chains'?!!active:kind==='cells'||kind==='strokes'?strokes:true);
+  for await(const {kind,n,bytes} of verifiedPages(blob,m.pages,info.end,needed)){
+   if(kind==='end'){complete=true;break;}
+   if(!needed(kind)){bytes?.transfer?.(0);continue;}
+   if(!bytes){
+    if(kind==='rows'){
+     damaged.push([rowOffset/16,(rowOffset+n)/16]);
+     rowOffset+=n;exact=false;
+    }else if(kind==='chains')active=null;
+    else if(kind==='cells'||kind==='strokes'){strokes=false;cells.length=0;}
+    else if(kind!=='edges')exact=false;
+    continue;
+   }
    if(kind==='rows'){
     if(n%4||rowOffset+n>rows.byteLength)return null;
     new Uint8Array(rows.buffer,rowOffset,n).set(new Uint8Array(bytes));
@@ -59,7 +141,6 @@ export async function readRoleSnapshot(keys,day,budget,storage=globalThis.naviga
    }else if(kind==='strokes'){
     if(n%4||received+n>m.bytes)return null;
     received+=n;
-    if(!exact){bytes.transfer?.(0);continue;}
     // A cell can cross any number of page boundaries.
     for(let start=0;start<n;){
      const target=cells[cellIndex]?.rows;
@@ -71,8 +152,6 @@ export async function readRoleSnapshot(keys,day,budget,storage=globalThis.naviga
     }
     bytes.transfer?.(0);
    }else{
-    // A different frame can only reuse the signed edge ranges.
-    if(!exact&&kind!=='edges')continue;
     const list=JSON.parse(decoder.decode(bytes));
     if(!Array.isArray(list))return null;
     if(kind==='edges')edges.push(...list);
@@ -88,12 +167,20 @@ export async function readRoleSnapshot(keys,day,budget,storage=globalThis.naviga
     }else return null;
    }
   }
-  if(pos!==info.end||rowOffset!==rows.byteLength||received!==m.bytes)return null;
-  if(!exact)return {previous:{rows,edges}};
-  if(cellBytes!==m.bytes||cellIndex!==cells.length||cellOffset||territory[0]?.face!==0)return null;
+  if(!complete||rowOffset!==rows.byteLength)return null;
+  // Only previously verified signed edges may be copied into a rebuilt
+  // world. Never expose a partial row buffer as a drawable or pickable map.
+  if(!exact){
+   const intact=damaged.length?edges.filter(([,first,,end])=>!damaged.some(([lo,hi])=>first<hi&&lo<end)):edges;
+   return {previous:{rows,edges:intact}};
+  }
+  if(territory[0]?.face!==0)return null;
   if(active&&(active.size+1!==territory.length||territory.some(({face})=>face&&!active.has(face))))return null;
-  rows.strokes={cells,counts:m.counts,bytes:m.bytes,segments:m.bytes/36};
-  return {world:{rows,edges,territory,physical,rootCount:4050,rootCols:90,rootRows:45},active};
+  if(strokes){
+   if(received!==m.bytes||cellBytes!==m.bytes||cellIndex!==cells.length||cellOffset)return null;
+   rows.strokes={cells,counts:m.counts,bytes:m.bytes,segments:m.bytes/36};
+  }
+  return {world:{rows,edges,territory,physical,rootCount:4050,rootCols:90,rootRows:45},active,...(!keys?{meta:m}:{})};
  }catch(error){
   if(error.name!=='NotFoundError')console.debug('Ignoring unavailable world cache',error);
   return null;

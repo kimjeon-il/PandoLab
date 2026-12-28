@@ -1,4 +1,4 @@
-import {resolveBuiltinFlag} from '../data/builtin-flag-assets.js';
+import {loadBuiltinFlag} from '../data/builtin-flag-assets.js';
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value || {}, key);
 const text = value => String(value ?? '').trim();
 
@@ -76,8 +76,32 @@ function normalizedFlagUrl(value) {
   return typeof value === 'string' && value.trim() ? value : null;
 }
 
-function displayFlagUrl(input) {
-  const value=resolveBuiltinFlag(input);
+const pendingImages=new WeakMap();
+// A reused inspector tile must never receive a previous selection's flag.
+export function setFlagImage(image,value) {
+  const active=pendingImages.get(image);
+  if(active&&active.value===value)return;
+  active?.controller.abort();
+  pendingImages.delete(image);
+  if(!value){image.removeAttribute('src');return;}
+  if(!value.startsWith('pandolab-flag:')){
+    if(image.getAttribute('src')!==value)image.setAttribute('src',value);
+    return;
+  }
+  image.removeAttribute('src');
+  const controller=new AbortController();
+  pendingImages.set(image,{value,controller});
+  loadBuiltinFlag(value,controller.signal).then(url=>{
+    if(!controller.signal.aborted)image.setAttribute('src',url);
+  }).catch(error=>{
+    if(controller.signal.aborted)return;
+    pendingImages.delete(image);
+    console.error('Flag image unavailable',error);
+    image.dispatchEvent(new Event('error'));
+  });
+}
+
+function displayFlagUrl(value) {
   return FRENCH_TRICOLOR_VENDOR_URLS.has(value) ? FRENCH_TRICOLOR_URL : normalizedFlagUrl(value);
 }
 

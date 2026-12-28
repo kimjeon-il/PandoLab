@@ -1,3 +1,4 @@
+import {checkedTransferRange} from '../../src/geometry/analytic-transfer.js';
 import {createHash} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
 import {rat,cmp} from '../../src/rendering/globe-analytic-rational.js';
@@ -62,4 +63,12 @@ export async function prepareAnalyticPhysicalBandArchive({source,physical,from,t
  if(new Set(frames.map(f=>f.geometry.lake)).size!==1)fail('builtin lake geometry changed');
  const manifest={schemaVersion:1,format:FORMAT,from,to,geometry,palette,frames};
  return {manifest,manifestSha256:hash(manifest),stats:{layerBuilds,uniqueChunks:written.size,rawBytes,gzipBytes,frames:frames.length}};
+}
+
+export function readPhysicalMember(read,base,spec){
+ if(!spec.pack)return read(base+spec.sha256+'.gz');
+ const {sha256,bytes,offset}=checkedTransferRange(spec);
+ const body=read(base+sha256+'.bin');
+ if(body.length!==bytes||sha(body)!==sha256)fail('invalid physical transfer');
+ return body.subarray(offset,offset+spec.compressedBytes);
 }

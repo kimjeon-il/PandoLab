@@ -1,3 +1,4 @@
+import {decodeAnalyticRows} from '../geometry/analytic-transfer.js';
 import {sha256String} from './globe-analytic-sha256.js';
 import {rat,cmp} from './globe-analytic-rational.js';
 const MIN='0001-01-01',MAX='9999-12-31',FORMAT='pando-analytic-physical-band-v1';
@@ -14,19 +15,49 @@ const bytesSha=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest
 
 // readVerifiedChunk(spec) authenticates compressedBytes/sha256 and bounds decoded size.
 export function createPhysicalBandReader(manifest,expectedManifestSha256,readVerifiedChunk,{maxRowCacheBytes=6*1024*1024}={}){
- if(hash(manifest)!==expectedManifestSha256||manifest.schemaVersion!==1||manifest.format!==FORMAT||typeof readVerifiedChunk!=='function'||!Number.isSafeInteger(maxRowCacheBytes)||maxRowCacheBytes<0)fail('untrusted manifest');
+ return openReader(manifest,expectedManifestSha256,readVerifiedChunk,maxRowCacheBytes,hash);
+}
+
+// Rendering only consumes palettes on the main thread. Freeze before
+// dispatching immutable digest work so no mutation can race admission.
+export async function createPhysicalPaletteReader(manifest,expectedManifestSha256){
+ function freezeTree(value){
+  if(value&&typeof value==='object'){
+   for(const child of Object.values(value))freezeTree(child);
+   Object.freeze(value);
+  }
+ }
+ freezeTree(manifest);
+ const encoder=new TextEncoder(),digests=new Map();
+ const inputs=[manifest,...Object.values(manifest.geometry),...Object.values(manifest.palette)];
+ await Promise.all(inputs.map(async value=>{
+  digests.set(value,await bytesSha(encoder.encode(JSON.stringify(value))));
+ }));
+ const reader=openReader(manifest,expectedManifestSha256,()=>{throw Error('Main thread physical geometry forbidden');},0,v=>digests.get(v));
+ return Object.freeze({frame:reader.frame});
+}
+function openReader(manifest,expectedManifestSha256,readVerifiedChunk,maxRowCacheBytes,digest){
+ if(digest(manifest)!==expectedManifestSha256||manifest.schemaVersion!==1||manifest.format!==FORMAT||typeof readVerifiedChunk!=='function'||!Number.isSafeInteger(maxRowCacheBytes)||maxRowCacheBytes<0)fail('untrusted manifest');
  const frames=manifest.frames;
  if(!Array.isArray(frames)||!frames.length||frames[0].from!==manifest.from||frames.at(-1).to!==manifest.to||frames.some((f,i)=>!validDay(f.from)||!validDay(f.to)||f.from>f.to||i&&next(frames[i-1].to)!==f.from))fail('invalid frame calendar');
  const geometry=new Map(),palette=new Map();
  for(const [id,g] of Object.entries(manifest.geometry)){
-  if(!hex(id)||hash(g)!==id||!Object.hasOwn(PHYS,g.role)||g.closedPlanarVerified!==true||g.bands.length!==36)fail('invalid geometry spec');
+  if(!hex(id)||digest(g)!==id||!Object.hasOwn(PHYS,g.role)||g.closedPlanarVerified!==true||g.bands.length!==36)fail('invalid geometry spec');
   for(const [i,b] of g.bands.entries())if(JSON.stringify(b.bounds)!==JSON.stringify([-90+5*i,-85+5*i])||!Array.isArray(b.chunks)||b.chunks.some(s=>!hex(s.sha256)||!hex(s.contentSha256)||![s.decodedBytes,s.compressedBytes,s.rowCount].every(x=>Number.isSafeInteger(x)&&x>0)))fail('invalid band spec');
   const ids=new Map(g.identities);if(ids.size!==g.identities.length||[...ids].some(([id,key])=>!Number.isSafeInteger(id)||id<=0||typeof key!=='string'||JSON.parse(key)[0]!==g.role))fail('invalid physical identity');geometry.set(id,{...g,ids});
  }
- for(const [id,p]of Object.entries(manifest.palette)){if(!hex(id)||hash(p)!==id)fail('invalid palette spec');palette.set(id,p);}
+ for(const [id,p]of Object.entries(manifest.palette)){if(!hex(id)||digest(p)!==id)fail('invalid palette spec');palette.set(id,p);}
+ // Many dates share the same lake geometry and palette. Verify each
+ // identity pairing once, keeping frame-specific exclusions independent.
+ const verified=new Map();
  for(const f of frames){
   for(const role of Object.keys(PHYS)){
-   const g=geometry.get(f.geometry[role]),p=palette.get(f.palette[role]);if(!g||g.role!==role||!p||Object.keys(p).length!==g.ids.size||[...g.ids].some(([id,key])=>!p[id]||JSON.stringify([p[id].role,p[id].id])!==key))fail('stale frame identity');
+   const g=geometry.get(f.geometry[role]),p=palette.get(f.palette[role]);
+   if(!g||g.role!==role||!p)fail('stale frame identity');
+   if(!verified.has(g))verified.set(g,new Set());
+   if(verified.get(g).has(p))continue;
+   if(Object.keys(p).length!==g.ids.size||[...g.ids].some(([id,key])=>!p[id]||JSON.stringify([p[id].role,p[id].id])!==key))fail('stale frame identity');
+   verified.get(g).add(p);
   }
   const lakes=geometry.get(f.geometry.lake).ids;if(!Array.isArray(f.hiddenLakeFaces)||new Set(f.hiddenLakeFaces).size!==f.hiddenLakeFaces.length||f.hiddenLakeFaces.some(id=>!lakes.has(id)))fail('invalid hidden lake faces');
  }
@@ -63,7 +94,7 @@ export function createPhysicalBandReader(manifest,expectedManifestSha256,readVer
    const key=JSON.stringify([spec.sha256,spec.contentSha256,spec.decodedBytes,spec.compressedBytes,spec.rowCount]),old=chunkRows.get(key);
    if(old){chunkRows.delete(key);chunkRows.set(key,old);return old.rows;}
    const bytes=await readVerifiedChunk(spec,{signal});if(bytes.byteLength!==spec.decodedBytes||await bytesSha(bytes)!==spec.contentSha256)fail('raw chunk integrity');
-   const rows=JSON.parse(decode.decode(bytes));if(!Array.isArray(rows)||rows.length!==spec.rowCount)fail('row count mismatch');
+   const rows=spec.codec?decodeAnalyticRows(bytes,spec):JSON.parse(decode.decode(bytes));if(!Array.isArray(rows)||rows.length!==spec.rowCount)fail('row count mismatch');
    for(const row of rows){
      const [id,left,right,sourceSha256,points]=row;if(!Number.isSafeInteger(id)||id<=0||!Array.isArray(points)||points.length<2||!hex(sourceSha256)||hash(points)!==sourceSha256||[left,right].filter(Boolean).length!==1)fail('invalid exact raw run');
      for(const p of points)Object.freeze(p);Object.freeze(points);Object.freeze(row);

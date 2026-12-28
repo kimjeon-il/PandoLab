@@ -50,6 +50,23 @@ export function renderCacheBudget(deviceMemory) {
   });
 }
 
+// Bootstrap, Core and signed pages share one network and one decode budget.
+export function createMapAssetBudget(profile=viewerMemoryProfile()){
+ const {parallel,decodeSlots,temporaryBytes}=profile;
+ const transferGate=createRenderLoadGate({concurrency:parallel,byteBudget:temporaryBytes});
+ const decodeGate=createRenderLoadGate({concurrency:decodeSlots,byteBudget:temporaryBytes});
+ let writing=0;
+ const writeLimit=Math.max(2*parallel*MiB,temporaryBytes);
+ function reserveDeferredWrite(bytes){
+  const size=bytes*2;
+  if(writing+size>writeLimit)return null;
+  writing+=size;
+  return ()=>{writing-=size;};
+ }
+ return Object.freeze({transferGate,decodeGate,reserveDeferredWrite,packBudget:temporaryBytes,
+  stats:()=>({writing,transfers:transferGate.stats(),decodes:decodeGate.stats()})});
+}
+
 // Account for distinct backing buffers, not each view of the same packet.
 export function renderPacketBuffers(value) {
   const buffers = new Set(), visited = new Set();

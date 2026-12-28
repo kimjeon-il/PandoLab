@@ -1,3 +1,4 @@
+import {readPhysicalMember} from './globe-analytic-physical-band.mjs';
 import {createHash} from 'node:crypto';import {gunzipSync,gzipSync} from 'node:zlib';
 import {createAnalyticBandReader} from '../../src/rendering/globe-analytic-band-reader.js';
 import {createPhysicalBandReader} from '../../src/rendering/globe-analytic-physical-band-reader.js';
@@ -10,8 +11,8 @@ export async function buildAnalyticDetailAtlas({archive,physical,readGenerated,r
  const manifestBytes=readGenerated(archive.manifest.url),physicalBytes=readGenerated(physical.manifest.url);
  if(sha(manifestBytes)!==archive.manifestSha256||sha(physicalBytes)!==physical.manifestSha256)throw Error('detail atlas source pin mismatch');
  const manifest=JSON.parse(manifestBytes),pmanifest=JSON.parse(physicalBytes),sourceDigest=archive.sourceDigest,range=displayAtlasDateRange(manifest,pmanifest,day);
- const reader=await createAnalyticBandReader(manifest,{sourceDigest,manifestSha256:archive.manifestSha256,getChunk:async k=>readGenerated(archive.chunkBase+k+'.gz')});
- const pr=createPhysicalBandReader(pmanifest,physical.manifestSha256,async spec=>{const b=readGenerated(physical.chunkBase+spec.sha256+'.gz');if(b.length!==spec.compressedBytes||sha(b)!==spec.sha256)throw Error('detail physical chunk mismatch');return gunzipSync(b,{maxOutputLength:spec.decodedBytes});});
+ const reader=await createAnalyticBandReader(manifest,{sourceDigest,manifestSha256:archive.manifestSha256,getChunk:async (k,s)=>readGenerated(archive.chunkBase+k+(s.packed?'.bin':'.gz'))});
+ const pr=createPhysicalBandReader(pmanifest,physical.manifestSha256,async spec=>{const b=readPhysicalMember(readGenerated,physical.chunkBase,spec);if(b.length!==spec.compressedBytes||sha(b)!==spec.sha256)throw Error('detail physical chunk mismatch');return gunzipSync(b,{maxOutputLength:spec.decodedBytes});});
  const palette=pr.frame(day).palette,territory=[{kind:'face',face:0,faces:[]}],pSamples=[{land:false,waters:[]}],tkeys=new Map([[JSON.stringify(territory[0]),0]]),pkeys=new Map([[JSON.stringify(pSamples[0]),0]]),histories=new Map(),tiles=[],w=360*resolution,step=1/resolution,tw=16*resolution;
  const slot=(v,rows,keys)=>{const k=JSON.stringify(v);let i=keys.get(k);if(i===undefined){i=rows.length;if(i>=65535)throw Error('detail atlas dictionary overflow');keys.set(k,i);rows.push(v);}return i;};
  for(const band of manifest.bands){const [min,max]=band.bounds,h=(max-min)*resolution,scope=await reader(min,max,{projectedDay:day}),c=createCanonicalTileCompiler({...scope,hierarchy:buildAnalyticHierarchy(rawIndex,scope,{projectedDay:day})}),t=c.displaySampler(day),pc={};for(const role of ['land','water','lake'])pc[role]=createCanonicalTileCompiler(await pr.readScope(day,role,min,max));const ps=Object.fromEntries(Object.entries(pc).map(([k,v])=>[k,v.displaySampler(day)]));const blocks=Array.from({length:Math.ceil(w/tw)},(_,i)=>{const width=Math.min(tw,w-i*tw);return{width,ti:new Uint16Array(width*h),pi:new Uint16Array(width*h)};});

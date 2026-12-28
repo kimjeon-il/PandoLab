@@ -1,15 +1,16 @@
+import {decodeAnalyticRows} from '../geometry/analytic-transfer.js';
 import {decodePool} from '../geometry/territory-pool.js';
 import {readAnalyticRenderCatalog} from './analytic-render-catalog.js';
 import {openSignedFaceWorld} from './signed-face-world.js';
 import {decodeDetailIndex,planMixedDetailTiles,mergeMixedDetailPalette,packMixedDetailTiles} from './analytic-detail-atlas.js';
 import {createAnalyticDetailPackCache,createAnalyticDetailPlanCache} from './analytic-detail-pack-cache.js';
 import {sameStructuredValue} from '../runtime/structured-value.js';
-import {createRenderLoadGate,viewerMemoryProfile,renderCacheBudget} from './render-cache-budget.js';
+import {createMapAssetBudget,renderCacheBudget} from './render-cache-budget.js';
 import {touchLruEntry,setLruEntry,trimLruCount} from '../runtime/lru-cache.js';
 import {decodeAnalyticDisplayAtlas,displayAtlasFrames,DISPLAY_ATLAS_MAX_ZOOM,atlasSupportsDay,displayAtlasDateRange} from './analytic-display-atlas.js';
 // Authentic Viewer source adapter. Raw owner IDs stay in the archive worker;
 // Core's normalized regime identity is mapped reversibly at this sole port.
-import {createStoredAssetLoader} from '../data/stored-asset-loader.js';
+import {createStoredAssetLoader,storedTransfer} from '../data/stored-asset-loader.js';
 import {mapProjectCatalogSpec} from '../data/map-project-runtime.js';
 import {validateBuiltinReadIndex,projectTerritorialIndex} from '../data/builtin-country-files.js';
 import {builtinIdentityRegistry,builtinNormalizedRead} from '../data/builtin-country-identity.js';
@@ -45,17 +46,19 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  const receipt=mapProjectCatalogSpec(meta,'territorial');if(receipt.sha256!==spec.territorialCatalogSha256)fail('territorial catalog pin mismatch');
  if(mapProjectCatalogSpec(meta,'physicalLand').sha256!==spec.physicalCatalogSha256||mapProjectCatalogSpec(meta,'lakes').sha256!==spec.hydroCatalogSha256)fail('physical source catalog pin mismatch');
  const cs=spec.certifiedRaster??null;if(cs&&(!hex(cs.manifestSha256)||cs.manifest?.sha256!==cs.manifestSha256||cs.manifest.url!=='assets/data/analytic-certified-raster/manifest-'+cs.manifestSha256+'.json'||cs.manifest.encoding!=='identity'||!Number.isSafeInteger(cs.manifest.decodedBytes)||cs.manifest.decodedBytes<1||cs.manifest.decodedBytes>64*1024*1024||cs.manifest.compressedBytes!==cs.manifest.decodedBytes||cs.sourceDigest!==spec.sourceDigest||cs.catalogSha256!==spec.territorialCatalogSha256||cs.sourceArchiveSha256!==spec.manifestSha256||cs.chunkBase!=='assets/data/analytic-certified-raster/chunks/'||!cs.rendererContract||cs.rendererContract.rootDepth!==cs.rootDepth||cs.rendererContract.N!==cs.N))fail('stale certified raster metadata');
- const cacheBudget=renderCacheBudget();let pendingPersistenceBytes=0;
- const reserveDeferredWrite=bytes=>{const size=bytes*2;if(pendingPersistenceBytes+size>cacheBudget.persistenceBytes)return null;pendingPersistenceBytes+=size;let released=false;return()=>{if(!released){released=true;pendingPersistenceBytes-=size;}};};
- const profile=viewerMemoryProfile();
- const decodeGate=createRenderLoadGate({concurrency:profile.decodeSlots,byteBudget:profile.temporaryBytes});
- const store=createStoredAssetLoader({startupAssets,decodeGate,dataRevision:meta.dataRevision,cachePolicy:'immutable',deferCacheWrite:true,reserveDeferredWrite,resolveUrl:s=>dataAssetUrl(s.url).href});
+ const cacheBudget=renderCacheBudget(),admission=startupAssets?.admission??createMapAssetBudget();
+ const store=createStoredAssetLoader({...admission,startupAssets,dataRevision:meta.dataRevision,cachePolicy:'immutable',
+  deferCacheWrite:true,resolveUrl:s=>dataAssetUrl(s.url).href});
  const json=loadJson??(async(s,signal)=>{if(!hex(s?.sha256)||![s.compressedBytes,s.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0))fail('invalid immutable asset receipt');
   const warmed=await startupAssets?.take(s);
   signal?.throwIfAborted();
-  const decode=b=>s.pool?decodePool(b,s,true):JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b));
+  const decode=b=>s.pool?decodePool(b,s,true):s.codec?decodeAnalyticRows(b,s,true):JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b));
   if(warmed)return decode(warmed);
   return (await store.loadAsset(s,'background',s.sha256,'지도 원본 자료',decode,signal)).value;});
+ const preload=loadJson?null:async(page,signal)=>{
+  const transfer=storedTransfer(page);
+  await store.loadStoredAsset(transfer,'prefetch',transfer.sha256,'지도 자료',()=>true,signal);
+ };
  const rpc=makeRpc??(()=>createWorkerRpcClient({createWorker:()=>new Worker(runtimeAssetUrl('workers/globe-analytic-viewport-worker.js'),{type:'module'}),getProjectRevision:readGeneration,defaultTimeoutMs:120000}));
  const refs=[],labelsBySlot=[],hydroSlots=new Map(),slotById=new Map(),rawToRuntime=new Map(),runtimeToRaw=new Map();
  // The verified source catalogs are fixed for this adapter's lifetime. Core
@@ -67,7 +70,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  let opening,faceLoader,background;
  function prepareFaceLoader(){
   if(!opening){
-   const job=openSignedFaceWorld({archive,physical,spec,json,disposed:()=>disposed,pageBudget:Math.floor(cacheBudget.vectorCpuBytes/4)}).then(result=>{
+   const job=openSignedFaceWorld({archive,physical,spec,json,preload,snapshot:startupAssets?.snapshot,disposed:()=>disposed,pageBudget:Math.floor(cacheBudget.vectorCpuBytes/4)}).then(result=>{
     faceLoader=result.loader;return result;
    });
    opening=job;job.catch(()=>{if(opening===job)opening=null;});
@@ -198,8 +201,9 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   if(!isCurrent())throw new DOMException('Hydro pick superseded','AbortError');return visible.map(row=>normalizeObjectRef({domain:'hydro',type:row.properties.category,id:row.properties.pandolab_id??row.id}));
  }
  return Object.freeze({refs,labelsBySlot,hydroSlots,initialize,prepareDated,preparePhysicalContext,admitCountry,openTerritory,prepareAtlas,warmHistory,noteNavigation:()=>faceLoader?.noteNavigation(),prepareDetailAtlas,preparePhysical:physicalClient.preparePhysical,prepareStrokes:createAnalyticSourceStrokeProvider(),acceptPhysical:physicalClient.acceptPhysical,waterPaint,admitHydro,refForId:id=>refs[slotById.get(id)]??null,
-  detailCacheStats:()=>({...detailPacks.stats(),vectorPreflight:faceLoader?.stats(),decode:decodeGate.stats(),plans:detailPlans.stats()}),
+  detailCacheStats:()=>({...detailPacks.stats(),vectorPreflight:faceLoader?.stats(),admission:admission.stats(),packs:store.packStats(),plans:detailPlans.stats()}),
   resetProject(){newest=null;waterPaintCache=null;detailPlans.clear();detailMerged.clear();},
   dispose(){background?.abort();disposed=true;expectedByMonth.clear();waterPaintCache=null;physicalClient.dispose();newest=null;
-   decodeGate.dispose();detailPlans.clear();detailPacks.clear();faceLoader?.clear();faceLoader=null;detailIndexes.clear();detailMerged.clear();}});
+   if(!startupAssets?.admission){admission.transferGate.dispose();admission.decodeGate.dispose();}
+   detailPlans.clear();detailPacks.clear();faceLoader?.clear();faceLoader=null;detailIndexes.clear();detailMerged.clear();}});
 }
