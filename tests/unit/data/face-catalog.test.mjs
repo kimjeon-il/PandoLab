@@ -839,11 +839,16 @@ test('first coverage preserves earlier names and assigns only the reviewed perio
   assert.deepEqual(names.map(t=>t.value.names.ko.formal),[undefined,'State of Subject']);
   periods[0].validTo='1960-04-29';
   assert.throws(()=>topologyCatalog(data,p=>changed.files.get(p),[split]),/Invalid reviewed property split/);
-  const withParent=unmappedTerritories(()=>JSON.stringify(index),[
+  const dependencyUntil=validTo=>unmappedTerritories(()=>JSON.stringify(index),[
     {id:'state:parent',code:'PAR',start:'1958-01-10',end:null,geographicRegion:'Africa',name:'Parent',color:'#345678',...evidence},
     {id,code:'SUB',start:'1958-01-10',end,geographicRegion:'Africa',name:'Subject',color:'#123456',...evidence,
       flags:review.definitions[0].history.flags,
-      parents:[{validFrom:'1958-01-10',validTo:end,parentId:'state:parent',type:'보호령'}]}]);
+      parents:[{validFrom:'1958-01-10',validTo,parentId:'state:parent',type:'보호령'}]}]);
+  const withParent=dependencyUntil(end);
+  // A recorded dependency may end before its first mapped outline ends.
+  // The remaining period needs its own explicit affiliation or root.
+  const partial=dependencyUntil('1976-02-24');
+  assert.throws(()=>topologyCatalog(data,p=>partial.files.get(p),[{territories}]),{code:'TIMELINE_GAP'});
   assert.equal(JSON.parse(withParent.files.get('index.json')).readIndex.records.propertyBindings.find(t=>t.property==='flag').value.policy,'none');
   const cover=parentId=>topologyCatalog(data,p=>withParent.files.get(p),[{territories,definitions:[{
     ...evidence,id,start,end,firstCoverage:true,parents:[{validFrom:start,validTo:end,parentId}]}]}]);
@@ -855,8 +860,6 @@ test('first coverage preserves earlier names and assigns only the reviewed perio
   w.edit({territories:early},true);
   const snapshot=w.encode({}).files;
   const updated=readGlobeFaces(p=>snapshot.get(p),worldFaceRoot);
-  // Reusing the outline alone must not leave a mapped period without a root.
-  assert.throws(()=>topologyCatalog(updated,p=>later.get(p),[{territories:early}]),{code:'TIMELINE_GAP'});
   const prepend=(resume,parentId,base=later)=>topologyCatalog(updated,p=>base.get(p),[{territories:early,
     definitions:[{...evidence,id,start:early[0].start,end:early[0].end,prepend:{resume,flags:[],
       parents:[{validFrom:early[0].start,validTo:early[0].end,parentId}]}}]}]);
