@@ -1,9 +1,8 @@
 import {createHash} from 'node:crypto';
 import {planVertexNormalization,shareBoundaryRuns} from './face-topology.mjs';
 import {worldFaceRoot as root,readGlobeOutlines} from '../../scripts/lib/globe-analytic-outlines.mjs';
-import {retireTriangleReviews,storeFaceIndex} from '../../scripts/lib/globe-analytic-topology.mjs';
+import {storeFaceIndex} from '../../scripts/lib/globe-analytic-topology.mjs';
 import {analyticBandGrid} from '../../scripts/lib/globe-analytic-build.mjs';
-import {planOutlineAbsorption} from '../../scripts/lib/globe-face-outlines.mjs';
 import {facePeriods} from '../../scripts/lib/globe-face-periods.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -108,9 +107,7 @@ function protectContacts(data, vertices, runs, arcs, variants) {
 // workbench save. The pending selections are read, never replayed here.
 export function consolidateBoundaries(base, source, selections, progress = () => {}) {
   const read = source.editionReader(), previous = source.manifest, receipts = source.index;
-  const retirement = retireTriangleReviews(read, analyticBandGrid);
-  if (retirement.held.length) throw Error('Unresolved GPU input ' + JSON.stringify(retirement.held[0]));
-  const manifest = {...retirement.manifest, chunks:{...previous.chunks}};
+  const manifest = {...previous, chunks:{...previous.chunks}};
   const prior = new Map([[manifestPath, read(manifestPath)]]);
   if (hash(prior.get(manifestPath)) !== receipts[manifestPath].sha256) throw Error('Stale base edition');
   const held = new Set(), faces = new Set();
@@ -137,7 +134,7 @@ export function consolidateBoundaries(base, source, selections, progress = () =>
   const contacts = protectContacts(original, vertices, runs, arcs, variants);
   const result = shareBoundaryRuns(vertices, runs, arcs, variants, blocked, contacts);
   const stats = {normalization:{spellings:review.spellings,duplicates:review.duplicates,checked:review.checked},
-    contacts:contacts.size, heldEdges:[...blocked].sort((a,b)=>a-b), ...result.stats, gpu:retirement.retired.length};
+    contacts:contacts.size, heldEdges:[...blocked].sort((a,b)=>a-b), ...result.stats};
   progress('shared', {...stats, heldEdges:blocked.size});
   const files = new Map();
   writeTable('vertex',vertices,manifest,files);
@@ -163,20 +160,14 @@ export function consolidateBoundaries(base, source, selections, progress = () =>
   delete manifest.presentationRecipe;
   delete manifest.chunks.presentation;
   delete manifest.chunks.render;
-  delete manifest.outlineRepairs;
   files.set(manifestPath, Buffer.from(JSON.stringify(manifest)));
-  const revised = readGlobeOutlines(path => files.get(path));
-  const {repairs, summary} = planOutlineAbsorption(original, revised);
-  const {held:unresolved, ...outlines} = summary;
-  stats.outlines = outlines;
-  progress('outlines',outlines);
-  if (Object.keys(repairs).length) manifest.outlineRepairs = repairs;
   if (previous.displayCoalescences?.length) {
+    const revised = readGlobeOutlines(path => files.get(path));
     manifest.displayCoalescences = rebindPeriods(original, revised, previous.displayCoalescences);
   }
 
   const previousHash = receipts[manifestPath].sha256;
-  const request = {sharedBoundaries:{...stats, affectedReviews:unresolved}};
+  const request = {sharedBoundaries:stats};
   const stamp = hash(JSON.stringify([previousHash, request, manifest.chunks, manifest.variants]));
   manifest.history = {format:'territory-delta-v1',base,previous:previousHash,
     lineage:previous.history?.lineage ?? [],numbers:previous.history?.numbers ?? {},

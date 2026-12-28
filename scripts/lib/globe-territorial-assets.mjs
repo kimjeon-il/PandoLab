@@ -30,7 +30,7 @@ function buildGraticule(){
   return encodeGlobeStrokes(coordinates);
 }
 
-export async function prepareGlobeTerritory({faceEdition,readPinnedData,territorial,physical,month,development,startup,dated,regional,sharedLand,reuse,progress,source,physicalChunks,pinnedDependency,emit,emitMeshChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies,experimentalSharedFaces=false,onRadialFoldHold,radialFoldScope}) {
+export async function prepareGlobeTerritory({faceEdition,readPinnedData,territorial,physical,month,development,startup,dated,regional,sharedLand,reuse,progress,source,physicalChunks,pinnedDependency,emit,emitMeshChunks,lodChunks,emitBorderLods,attachAssets,captureAssets,computeLabelAnchor,boundaryIdentity,baseDependencies,experimentalSharedFaces=false,onRadialFoldHold}) {
   // Development reserves per-country slots and materializes legacy meshes.
   // The shared-fill experiment is only valid for an undated world catalog.
   experimentalSharedFaces=Boolean(experimentalSharedFaces&&!dated&&!development&&!regional);
@@ -127,7 +127,7 @@ export async function prepareGlobeTerritory({faceEdition,readPinnedData,territor
       .map(row=>globeTerritoryKey(row.objectRef.id,row.geometryRef))
       .filter(key=>!slotByKey.has(key)))].sort():null;
     const targets=development?[month]:globeHistoryMonths(month,read.records,coastRecords);
-    const sharedFill=experimentalSharedFaces?prepareSharedFaceFill({data:faceData,months:targets,emit,attachAssets,onRadialFoldHold,radialFoldScope}):null;
+    const sharedFill=experimentalSharedFaces?prepareSharedFaceFill({data:faceData,months:targets,emit,attachAssets,onRadialFoldHold}):null;
     for(const target of targets){
       const landKey=await prepareLand(target);
       const rows=target===month?baseRows:resolve(target),versionKeys=keys(rows),roots=rootsOf(rows),signature=signatureOf(versionKeys,roots,landKey);

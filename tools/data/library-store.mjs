@@ -23,6 +23,7 @@ import {reportRegistry,writeReportRegistry,checkedReportPath,assertReportSubject
 import {libraryWriteLeases,scopesOverlap,prepareOwnedLibraryData,ownedMaterializedView} from "./library-runtime.mjs";
 import {libraryStoragePath, preserveClassifiedStorage} from './library-storage-paths.mjs';
 import {assertModernFreeze} from './modern-boundary-freeze.mjs';
+import {freemem} from 'node:os';
 import {identityRegistryPath,unmappedTerritories} from './topology-catalog.mjs';
 import {worldDirectory as builtinDirectory,worldIndexPath as builtinIndexPath,
   assertTerritoryScope,assertTerritoryWrite,prepareTerritoryWrite,territoryInput} from './territory-catalog.mjs';
@@ -603,8 +604,8 @@ export function prepareTerritoryCatalog({root=defaultRoot,base}){
 
 export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(),removalReceipts=new Map(),edition=new Map(),prior,receipts,batches=[],scope=null,indexOnly=false,delta}){
   validateExpectedLibraryRevision(base);
-  const {readGlobeOutlines,worldFaceRoot}=await import('../../scripts/lib/globe-analytic-outlines.mjs');
-  const {topologyCatalog,refreshOutlineAssets}=await import('./topology-catalog.mjs');
+  const {readGlobeOutlines}=await import('../../scripts/lib/globe-analytic-outlines.mjs');
+  const {topologyCatalog}=await import('./topology-catalog.mjs');
   const {storeFacePresentation}=await import('../../scripts/lib/globe-analytic-inspection.mjs');
   const {storedArcChanges}=await import('../../scripts/lib/globe-analytic-topology.mjs');
   const faceInputs=faceEditionInputs(root,base,prior);
@@ -615,17 +616,9 @@ export async function prepareFaceCatalog({root=defaultRoot,base,changed=new Map(
       const input=path=>changed.get(path)??edition.get(path)??read(path);
       const data=delta?.data??readGlobeOutlines(input);
       const bytes=read(builtinIndexPath);
-      // Only the sparse writer treats every parent row as immutable. Other
-      // operations (e.g. explicit outline reviews) edit their own copy.
+      // Only the sparse writer treats every parent row as immutable.
       const index=delta?(lastFaceIndex.catalog??=JSON.parse(bytes)):JSON.parse(bytes);
-      const history=scope&&!batches.length&&(delta?.manifest??JSON.parse(input(worldFaceRoot+'manifest.json'))).history;
-      const outlines=history?.base===base&&history.edits.length&&history.edits.every(({request})=>
-        request.outlineRepairs&&!request.retire?.length);
-      if(outlines){
-        refreshOutlineAssets(data,index,history.edits.flatMap(e=>e.request.bindings));
-        changed.set(builtinIndexPath,Buffer.from(JSON.stringify(index)+'\n'));
-      }
-      if(indexOnly||outlines){
+      if(indexOnly){
         storeFacePresentation({data,index,files:edition,prior,receipts,changed,removalReceipts,
           d3Source:readFileSync(resolve(root,'assets/js-vendor/d3.min.js'))});
         return changed;
@@ -686,6 +679,42 @@ export function faceEditionInputs(root,revision,prior){
     return bytes;
   }
   return {parent,read};
+}
+
+// Reuse an assembled transaction after a writer timeout or a publication
+// outside the territory catalog. Never combine different topology inputs.
+export function resumeFaceCatalog({root=defaultRoot,original,base,changed,removalReceipts,prior}){
+  validateExpectedLibraryRevision(original);
+  validateExpectedLibraryRevision(base);
+  const inputs=faceEditionInputs(root,base,prior);
+  const files=inputs.parent.index.files,old=remoteEdition(original).index.files;
+  const allowed=p=>p===identityRegistryPath||p.startsWith(builtinDirectory);
+  for(const p of new Set([...Object.keys(old),...Object.keys(files)])){
+    if(allowed(p)&&(old[p]?.sha256!==files[p]?.sha256||old[p]?.bytes!==files[p]?.bytes))
+      throw Error('Territorial dependency changed: '+p);
+  }
+  for(const p of [...changed.keys(),...removalReceipts.keys()]){
+    if(!allowed(p))throw Error('Unexpected transaction member: '+p);
+  }
+  const path=builtinDirectory+'faces/world/manifest.json';
+  const bytes=changed.get(path);
+  if(!bytes||!changed.has(builtinIndexPath))throw Error('Incomplete territory transaction');
+  const manifest=JSON.parse(bytes);
+  if(manifest.history?.base!==original||manifest.history.previous!==files[path].sha256)
+    throw Error('Territory transaction preimage changed');
+  const store=territoryStore(librarySharedCheckout(root));
+  try{
+    const members=Object.fromEntries(Object.entries(files).filter(([p])=>p.startsWith(builtinDirectory+'faces/world/')));
+    const parent=store.lookup(base)?base:store.matchingRevision(members);
+    if(!parent)throw Error('Missing verified territory baseline');
+    manifest.history.base=parent;
+    inputs.worldParent=parent;
+  }finally{store.close();}
+  const updates=new Map(changed);
+  updates.set(path,Buffer.from(JSON.stringify(manifest)));
+  return storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
+    sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
+    faceInputs:inputs,removalReceipts,prepare:()=>updates});
 }
 
 export async function publishFaceEdition({root=defaultRoot,base,source,branch='work/active',resume=false}){
@@ -963,9 +992,15 @@ function storeLocalViewerEdition({root,baselineRevision,appRevision=baselineRevi
         // Wait for a concurrent workbench install on this short-lived
         // connection. Keep the ordinary interactive reader timeout intact.
         if(candidate)store.db.exec('PRAGMA busy_timeout=180000');
+        // A joint repartition touches many scattered dependency pages. Keep
+        // them hot only for this writer, without relaxing durable commits.
+        if(candidate&&files.size>1000){
+          const kib=Math.max(32768,Math.min(1048576,Math.floor(freemem()/8192)));
+          store.db.exec('PRAGMA cache_size=-'+kib+'; PRAGMA busy_timeout=3600000');
+        }
         const manifest=builtinDirectory+'faces/world/manifest.json';
         store.install(revision,archived.files,path=>files.get(path)??read(path),{
-          expected:baselineRevision,prepared,arcChanges:faceInputs.arcChanges,
+          expected:faceInputs.worldParent??baselineRevision,prepared,arcChanges:faceInputs.arcChanges,
           priorManifest:files.has(manifest)?read(manifest):undefined});
       }finally{store.close();}
     }else revision=storeEdition(parent,archived,resources,reviewRecords,readPrior);

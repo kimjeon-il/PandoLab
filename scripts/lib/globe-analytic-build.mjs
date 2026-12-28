@@ -216,7 +216,7 @@ export function buildAnalyticArchive({readPinnedData,emit,reuse,bounds=analyticB
   reuse?.put('analytic-band-manifest',identity,manifest);
  }
  if(!validatedArchiveClosure(manifest,sourceDigest))throw Error('Analytic native closure not certified');
- // Keep authoring history and repair coordinates private to the pinned
+ // Keep authoring history private to the pinned
  // edition. The deployment verifier needs only these source receipts.
  const {vertex,run,render,presentation}=native.chunks;
  const transfers=new Map();

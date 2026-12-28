@@ -1,14 +1,13 @@
 import {globeVector} from '../../src/rendering/globe-camera.js';
 import {boundary,refold} from './globe-face-spherical-retriangulation.mjs';
 function determinant(a,b,c){const ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],wx=c[0]-a[0],wy=c[1]-a[1],wz=c[2]-a[2];return a[0]*(uy*wz-uz*wy)+a[1]*(uz*wx-ux*wz)+a[2]*(ux*wy-uy*wx);}
-export function localRefold(source,maxEdgeDegrees,id,{reviewed=false,maxSteps=5,maxCavityTriangles=4096,encodedBad=[]}={}){
+export function localRefold(source,maxEdgeDegrees,id,{maxSteps=5,maxCavityTriangles=4096,encodedBad=[]}={}){
  const {vertices:v,indices}=source,n=v.length/2;
  const xyz=Array.from({length:n},(_,i)=>globeVector(v.subarray(2*i,2*i+2)));
  const bad=new Set(),triCount=indices.length/3;
  for(let t=0;t<triCount;t++)if(determinant(xyz[indices[3*t]],xyz[indices[3*t+1]],xyz[indices[3*t+2]])< -1e-16)bad.add(t);
  for(const i of encodedBad)bad.add(i);
  if(!bad.size)return {mesh:source,holds:[],changedTriangles:0};
- if(reviewed)return {mesh:source,holds:[{id,reason:'reviewed-postimage-must-remain-exact',triangles:bad.size}],changedTriangles:0};
  const edges=new Map(),key=(a,b)=>Math.min(a,b)*n+Math.max(a,b);
  const adj=Array.from({length:triCount},()=>[]);
  for(let t=0;t<triCount;t++)for(let i=0;i<3;i++){

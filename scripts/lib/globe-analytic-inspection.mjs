@@ -41,7 +41,7 @@ export function storeFacePresentation({data,index,files,prior,receipts,changed,r
  const old=delta?.prior??JSON.parse(prior.get(path)),previous=new Map((old.chunks.presentation??[]).map(s=>[s.content,s]));
  const assets=new Map(index.geometryAssets.map(a=>[JSON.stringify([a.id,a.version]),a]));
  const todo=[],kept=new Map(),missing=new Set(),pending=new Map(),retained=new Set();
- const recipe=digest(['face-presentation-1',sha(d3Source)]);
+ const recipe=digest(['face-presentation-2',sha(d3Source)]);
  const vertices=manifest.chunks.vertex;
  const offsets=[];let count=0;
  for(const s of vertices){offsets.push(count);count+=s.count;}
@@ -75,23 +75,17 @@ export function storeFacePresentation({data,index,files,prior,receipts,changed,r
   if(!delta)data.topology.points.forEach(({xy},i)=>ids.set(xy,i));
   for(const row of todo){
    const ref=row.geometryRef,asset=assets.get(JSON.stringify([ref.id,ref.version]));
-   const {geometry,bounds,before}=lookup.boundary(row.objectRef.id,asset);
+   const {geometry,bounds}=lookup.boundary(row.objectRef.id,asset);
    const content=digest(geometry);
    if(content!==asset.contentSha256)throw Error('Stored outline differs from catalog '+ref.id);
-   const used=new Set(),repairs=[];
-   const approved=new Set(manifest.outlineRepairs?.[before]?.append.flat(2)
-    .filter(s=>s.length===3&&s[2]===null).map(([x,y])=>JSON.stringify([x,y])));
+   const used=new Set();
    const rings=geometry.coordinates.map(p=>p.map(r=>r.slice(0,-1).map(point=>{
     const i=ids.get(point);
-    // Explicitly reviewed display patches may contain an inserted point.
-    if(i===undefined){
-     if(!approved.has(JSON.stringify(point)))throw Error('Unregistered inspection vertex '+ref.id);
-     return -repairs.push(point);
-    }
+    if(i===undefined)throw Error('Unregistered inspection vertex '+ref.id);
     used.add(page(i));return i;
    })));
    const pages=[...used].sort((a,b)=>a-b),starts=Object.fromEntries(pages.map(i=>[i,offsets[i]]));
-   const raw=Buffer.from(JSON.stringify({rings,repairs})),bytes=gzipSync(raw,{level:6});
+   const raw=Buffer.from(JSON.stringify({rings})),bytes=gzipSync(raw,{level:6});
    const file='presentation/'+content+'.json.gz';
    kept.set(content,{file,content,sha256:sha(bytes),size:raw.length,count:rings.length,
     pages,starts,bounds,boxes:boundsOf(geometry.coordinates),area:area(geometry),label:anchor({geometry})??null});
@@ -105,7 +99,7 @@ export function storeFacePresentation({data,index,files,prior,receipts,changed,r
   if(pending.has(file)||retained.has(file))removalReceipts.delete(file);
   else{files.delete(file);changed.delete(file);removalReceipts.set(file,{path:file,sha256:s.sha256});}
  }
- pending.set(path,encodeFaceManifest(manifest,delta?.prior));
+ pending.set(path,encodeFaceManifest(manifest));
  for(const [file,bytes] of pending){
   files.set(file,bytes);
   if(!prior.get(file)?.equals(bytes))changed.set(file,bytes);
@@ -235,8 +229,7 @@ export function buildInspection({topology,bindings,allAssets,mapOwner,reuse,emit
    const lo=analyticHierarchyDateBound(start),hi=analyticHierarchyDateBound(end,true);
    return from<=hi&&lo<=to&&(!topology.dates||topology.dates.some(([a,b])=>a<=hi&&lo<=b&&a<=to&&from<=b));
   }));
-  if(!r||relevant||dirty.has(row.objectRef.id)||!same(previous.signatures[key],signatures[key])||
-    !same(prior.manifest.outlineRepairs?.[r.before],manifest.outlineRepairs?.[r.before])){
+  if(!r||relevant||dirty.has(row.objectRef.id)||!same(previous.signatures[key],signatures[key])){
    todo.push(row);continue;
   }
   if(asset.contentSha256!==r.content)throw Error('Analytic outline geometry identity mismatch '+key);
@@ -271,7 +264,7 @@ export function buildInspection({topology,bindings,allAssets,mapOwner,reuse,emit
   const asset=allAssets.get(JSON.stringify([ref.id,ref.version]));
   const outline=tiers.boundary(row.objectRef.id,asset);
   if(!outline)throw Error('Missing inspection outline '+key);
-  const {revision,polygons,bounds,before}=outline;
+  const {revision,polygons,bounds}=outline;
   next[key]=revision;
   if(!records[revision]){
    const geometry={type:'MultiPolygon',coordinates:outlineCoordinates(polygons,tiers.arcs)};
@@ -286,7 +279,7 @@ export function buildInspection({topology,bindings,allAssets,mapOwner,reuse,emit
    const part={paths,polygons:refs};
    adjust(part,1);
    const spec=put('inspection-shape',part);
-   records[revision]={spec,before,bounds,content,boxes:boundsOf(geometry.coordinates)};
+   records[revision]={spec,bounds,content,boxes:boundsOf(geometry.coordinates)};
    built++;
   }
   if(records[revision].content!==asset.contentSha256)throw Error('Conflicting inspection asset '+key);

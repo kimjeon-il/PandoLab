@@ -1,4 +1,4 @@
-import {decodeFaceTopology,bindDisplayReviews} from './globe-face-topology.mjs';
+import {decodeFaceTopology} from './globe-face-topology.mjs';
 import {createFaceOutlines} from './globe-face-outlines.mjs';
 import {facePeriods,startDay,resolveDisplayPeriod} from './globe-face-periods.mjs';
 import {createHash} from 'node:crypto';
@@ -104,14 +104,11 @@ export function readGlobeOutlines(read,root=worldFaceRoot,{mapOwner=null}={}){
       }
       for(const [face,history]of owners)for(const row of history)if(!row.ids.length&&!reviewed.has(face+':'+row.from))throw Error('Unreviewed neutral face '+face);
     }
-    if(manifest.displayMeshRepairs)manifest.displayMeshRepairs=bindDisplayReviews(manifest.displayMeshRepairs,
-      {owners,arcs,sides,alternates,arcBytes,arcPath});
     if(mapOwner)for(const history of owners.values())for(const row of history)row.ids=row.ids.map(mapOwner);
     const arcRevision=sha(JSON.stringify(manifest.chunks));
-    const displayMetadata=Object.fromEntries(Object.entries(manifest).filter(([key])=>key.startsWith('display')&&key!=='displayCoalescences'));
     return {parent:manifest.parent,owners,arcs,sides,alternates,periods,arcBytes,arcPath,feature,decisions,
-      topology,arcRevision,caspian:manifest.caspian,displayMetadata,
-      shared:{links:topology.links,revision:arcRevision},outlineRepairs:manifest.outlineRepairs,
+      topology,arcRevision,caspian:manifest.caspian,
+      shared:{links:topology.links,revision:arcRevision},
       displayCoalescences:(manifest.displayCoalescences??[]).map(row=>mapOwner?{...row,owner:mapOwner(row.owner)}:row)};
   }
 }
@@ -184,7 +181,7 @@ export function indexedOutlineData(index,wanted,mapOwner,vertexNumbers){
   if(!ids.some(id=>alternates.has(id)))stable.set(face,features.get(key));
   return features.get(key);
  }
- return {owners,arcs,sides,alternates,arcBytes,arcPath,feature,shared:{links},outlineRepairs:manifest.outlineRepairs,
+ return {owners,arcs,sides,alternates,arcBytes,arcPath,feature,shared:{links},
   displayCoalescences:(manifest.displayCoalescences??[]).map(r=>({...r,owner:owner(r.owner)}))};
 }
 

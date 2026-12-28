@@ -178,13 +178,7 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
    });
    const findPage=inspectionPageLookup(ranges);
    for(const polygon of part.rings)for(const ring of polygon)for(const ref of ring){
-    if(!int(ref))fail('Invalid inspection vertex');
-    if(ref<0){
-     const point=part.repairs[-1-ref];
-     if(!Array.isArray(point)||point.length!==2||!point.every(Number.isFinite))fail('Invalid inspection repair');
-     continue;
-    }
-    if(!findPage(ref))fail('Invalid inspection vertex');
+    if(!int(ref)||ref<0||!findPage(ref))fail('Invalid inspection vertex');
    }
  }
  if([...files.keys()].some(p=>p.startsWith('assets/data/globe-preview/')||p.startsWith('assets/data/display-boundaries/')))fail('Legacy mesh/stroke bytes entered analytic artifact');

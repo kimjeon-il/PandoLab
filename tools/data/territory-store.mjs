@@ -8,6 +8,18 @@ import {manifestBlocks} from './library-editions.mjs';
 
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const check=(ok,message)=>{if(!ok)throw Error('Territory store: '+message);};
+// A joint partition can give one source edge thousands of successors on
+// the same day. Store the exact numbers once per parent and date.
+export function groupSuccessors(links){
+ const groups=new Map();
+ for(const {kind,parent,child,day} of links){
+  const key=JSON.stringify([kind,parent,day]);
+  if(!groups.has(key))groups.set(key,{kind,parent,day,children:[]});
+  groups.get(key).children.push(child);
+ }
+ return [...groups.values()].map(({kind,parent,day,children})=>children.length===1?
+  {kind,parent,day,child:children[0]}:{kind,parent,day,children});
+}
 function appendChange(db,edition,ordinal,body){
  const hash=digest(body);
  db.prepare('INSERT INTO change_bodies(sha,body) VALUES(?,?) ON CONFLICT(sha) DO NOTHING').run(hash,body);
@@ -61,7 +73,6 @@ export function territoryStore(checkout,{ledger}={}){
  CREATE INDEX IF NOT EXISTS edge_r ON edge(r,block);
  CREATE TABLE IF NOT EXISTS vertex(block INTEGER REFERENCES block,slot INTEGER,x ANY,y ANY,PRIMARY KEY(block,slot)) STRICT, WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS run(block INTEGER REFERENCES block,slot INTEGER,vertices TEXT NOT NULL,PRIMARY KEY(block,slot)) WITHOUT ROWID;
- CREATE TABLE IF NOT EXISTS dependency(block INTEGER REFERENCES block,kind TEXT,number INTEGER,slot INTEGER,PRIMARY KEY(kind,number,block,slot)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS edition_catalog(root TEXT,rev TEXT,body TEXT NOT NULL,checksum TEXT NOT NULL,PRIMARY KEY(root,rev)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS number_grant(generation INTEGER PRIMARY KEY,scope TEXT NOT NULL,request TEXT UNIQUE NOT NULL,face INTEGER NOT NULL,edge INTEGER NOT NULL,size INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS allocation(request TEXT PRIMARY KEY,body TEXT NOT NULL) WITHOUT ROWID;
@@ -166,17 +177,15 @@ export function territoryStore(checkout,{ledger}={}){
   let slot=0;
   for(const row of rows){
    if(kind==='vertex')stmt('INSERT INTO vertex VALUES (?,?,?,?)').run(id,slot,...row);
-   if(kind==='run'){
-    stmt('INSERT INTO run VALUES(?,?,?)').run(id,slot,JSON.stringify(row));
-    for(const v of new Set(row))stmt("INSERT INTO dependency VALUES(?,'vertex',?,?)").run(id,v,slot);
-   }
+   // The signed index owns vertex→run and run→edge lookup (vr, ra).
+   // Re-inserting these by vertex number dirties unrelated SQLite pages.
+   if(kind==='run')stmt('INSERT INTO run VALUES(?,?,?)').run(id,slot,JSON.stringify(row));
    if(kind==='arc'){
     const [n,l,r,refs]=row;
     register('edge',n);
     if(l)register('face',l);
     if(r)register('face',r);
     stmt('INSERT INTO edge VALUES(?,?,?,?,?)').run(id,n,l,r,JSON.stringify(refs));
-    for(const run of new Set(refs.map(Math.abs)))stmt("INSERT INTO dependency VALUES(?,'run',?,?)").run(id,run,n);
    }
    if(kind==='owner'){
     const [face,first,last,owners]=row;
@@ -470,6 +479,26 @@ export function territoryStore(checkout,{ledger}={}){
     return finish(installed);
    });
   }
+  // A catalog-only edition inherits the complete verified world. Replaying
+  // the identical delta would issue the same operations and versions again.
+  // A place-only publication can also move the channel during preparation.
+  // Rebind the transfer only for the same verified world and same parent.
+  if(!activate&&!links.length&&(plan||expected===null)){
+   const alias=matchingRevision(Object.fromEntries(source));
+   const reusable=alias&&(!plan||stmt('SELECT 1 FROM edition_parent JOIN prepared_edition USING(edition) WHERE edition=? AND parent=?')
+    .get(lookup(alias),lookup(expected)??-1));
+   if(reusable&&plan)verifyCandidate(alias);
+   if(reusable)return transaction(()=>{
+    const concurrent=lookup(revision);
+    if(concurrent){assertInstalled(concurrent);return finish(concurrent);}
+    const parent=lookup(alias);
+    const ed=stmt('INSERT INTO edition(revision) VALUES(?)').run(revision).lastInsertRowid;
+    stmt('INSERT INTO edition_parent VALUES(?,?)').run(ed,parent);
+    stmt('INSERT INTO member_origin SELECT ?,source,distance+1 FROM member_origin WHERE edition=?').run(ed,parent);
+    assertInstalled(ed);
+    return finish(ed);
+   });
+  }
   const changed=new Map(),pieces=new Map();
   const baseline=new Map(members(lookup(expected)??-1).map(row=>[row.path,row]));
   for(const [path,s]of source){
@@ -601,8 +630,21 @@ export function territoryStore(checkout,{ledger}={}){
     const added=history?.edits?.flatMap(e=>e.lineage??[])??[];
     // Delta history keeps a cumulative copy for independent recovery. The
     // local parent chain already owns its ancestors' split/merge records.
-    for(const {kind,parent,child,day}of [...links,...(delta?added:history?.lineage??added)])
-      stmt('INSERT OR IGNORE INTO lineage VALUES(?,?,?,?)').run(register(kind,parent),register(kind,child),ed,day);
+    const objects=new Map();
+    function objectId(kind,n){
+     const key=kind+':'+n;
+     if(!objects.has(key))objects.set(key,register(kind,n));
+     return objects.get(key);
+    }
+    const inherit=stmt('INSERT OR IGNORE INTO lineage VALUES(?,?,?,?)');
+    for(const {kind,parent,child,children,day}of [...links,...(delta?added:history?.lineage??added)]){
+     check(children===undefined||(child===undefined&&Array.isArray(children)&&children.length>1),'invalid split');
+     const ancestor=objectId(kind,parent);
+     for(const n of children??[child]){
+      check(n!==parent&&Number.isSafeInteger(n)&&n>0,'invalid successor');
+      inherit.run(ancestor,objectId(kind,n),ed,day);
+     }
+    }
    }
    if(changes.length){
     const touch=stmt(`WITH RECURSIVE chain(id) AS (SELECT ? UNION ALL SELECT parent FROM edition_parent JOIN chain ON edition=id)

@@ -15,36 +15,10 @@ const verifiedClosures = new WeakSet();
 // serializing the candidate. Never retain a mutable reference to its model.
 // Imported editions still go through the ordinary complete JSON reader.
 const manifestHeaders=new WeakMap();
-const repairSections=new WeakMap();
-function freezeSource(value){
- if(!value||typeof value!=='object')return;
- for(const child of Array.isArray(value)?value:Object.values(value))freezeSource(child);
- Object.freeze(value);
-}
-function encodeRepairs(value,prior,revision){
- // The archive reader is immutable. Only admit its original section once,
- // never a candidate. Replacements or deletions require a fresh encoding.
- let saved=repairSections.get(prior);
- if(saved?.revision!==revision){
-  freezeSource(prior);
-  const keys=Object.keys(prior);
-  saved={revision,keys,bytes:Buffer.from(JSON.stringify(prior))};
-  repairSections.set(prior,saved);
- }
- const keys=Object.keys(value);
- if(saved.keys.some((key,i)=>keys[i]!==key||value[key]!==prior[key]))return [Buffer.from(JSON.stringify(value))];
- if(keys.length===saved.keys.length)return [saved.bytes];
- const extra=keys.slice(saved.keys.length).map(k=>JSON.stringify(k)+':'+JSON.stringify(value[k]));
- return [saved.bytes.subarray(0,-1),Buffer.from((saved.keys.length?',':'')+extra.join(',')+'}')];
-}
-export function encodeFaceManifest(manifest,prior){
+export function encodeFaceManifest(manifest){
  const fields=[Buffer.from('{')],header=[];
  for(const [name,value] of Object.entries(manifest)){
   const prefix=(fields.length===1?'':',')+JSON.stringify(name)+':';
-  if(name==='outlineRepairs'&&prior?.outlineRepairs&&manifest.history?.previous){
-   fields.push(Buffer.from(prefix),...encodeRepairs(value,prior.outlineRepairs,manifest.history.previous));
-   continue;
-  }
   const json=JSON.stringify(value);
   if(json===undefined)continue;
   fields.push(Buffer.from(prefix),Buffer.from(json));

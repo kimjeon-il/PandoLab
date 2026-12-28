@@ -275,9 +275,7 @@ export function encodeFaceTopology(data,history){
     decisions:data.decisions?put('decisions.json',data.decisions):null,
     variants:variants.length?put('variants.json',variants):null,
     periods:data.periods.length?put('periods.json',data.periods):null};
-  if(data.outlineRepairs)manifest.outlineRepairs=data.outlineRepairs;
   if(data.displayCoalescences?.length)manifest.displayCoalescences=data.displayCoalescences;
-  Object.assign(manifest,data.displayMetadata);
   put('manifest.json',manifest);
   return {files,stats:{vertices:points.size,visits,runs:count,uses}};
 }
@@ -289,10 +287,10 @@ export function encodeFaceTopology(data,history){
 export function encodeBoundaryTopology(index,w,history,{deferManifest=false,receipts}={}){
   const changes=w.history.changes;
   const alignment=history.edits?.length&&history.edits.every(({request:q})=>
-      q.frontier?.exact===true&&!q.frontier.transfer&&!q.frontier.retire?.length&&!q.frontier.reviews?.some(r=>r.repair)&&
-      !q.boundary&&!q.face&&!q.relink&&!q.restore&&!q.territories&&!q.outlineRepairs);
+      q.frontier?.exact===true&&!q.frontier.transfer&&!q.frontier.retire?.length&&
+      !q.boundary&&!q.face&&!q.relink&&!q.restore&&!q.territories);
   if(!changes?.size||!history.edits?.length||!alignment&&!history.edits.every(({request:q})=>
-      q.boundary&&!q.face&&!q.relink&&!q.restore&&!q.territories&&!q.frontier&&!q.outlineRepairs)||
+      q.boundary&&!q.face&&!q.relink&&!q.restore&&!q.territories&&!q.frontier)||
       w.owners.changes.size||w.arcs.changes.size||w.sides.changes.size)return null;
   const {manifest:prior,db:{get}}=index;
   const count=kind=>prior.chunks[kind].reduce((n,s)=>n+s.count,0);
@@ -336,20 +334,9 @@ export function encodeBoundaryTopology(index,w,history,{deferManifest=false,rece
     affected.add(r.face);
     for(const owner of r.owners)owners.add(owner);
   }
-  // A mesh approval can depend on a neighbouring face, a particular arc,
-  // or a dated binding whose owner includes several disconnected faces.
-  function reviewed(value){
-    return value&&typeof value==='object'&&(
-      affected.has(value.face)||affected.has(value.sourceFace)||affected.has(value.peer)||
-      changes.has(value.id)||owners.has(value.owner)||Object.values(value).some(reviewed));
-  }
-  if(Object.entries(prior).some(([name,value])=>name.startsWith('display')&&
-      name!=='displayCoalescences'&&reviewed(value)))return null;
-
   const files=new Map(),chunks={...prior.chunks};
   const manifest={...prior,history,chunks};
   if(prior.displayCoalescences)manifest.displayCoalescences=structuredClone(prior.displayCoalescences);
-  if(prior.outlineRepairs)manifest.outlineRepairs={...prior.outlineRepairs};
   delete manifest.renderIndex;delete manifest.presentationRecipe;
   delete chunks.render;delete chunks.presentation;
   function put(file,value){

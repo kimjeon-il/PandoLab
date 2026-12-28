@@ -2,6 +2,7 @@ import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {openFaceIndex} from './face-index.mjs';
+import {groupSuccessors} from './territory-store.mjs';
 import {canonicalSourcePair,sourcePairKey} from './face-source-interpolation.mjs';
 import {MissingPage,storeFaceIndex} from '../../scripts/lib/globe-analytic-topology.mjs';
 import {analyticBandGrid} from '../../scripts/lib/globe-analytic-build.mjs';
@@ -30,7 +31,6 @@ function changeHistory(base,previous,manifest,edits){
 // of affected owners in each pinned reader, never an edited workspace.
 const parentScopes=new WeakMap();
 // Build the catalog from the same checked pages as the interactive reader.
-// A review tied to an older outline must not disappear on a changed raw key.
 export function boundaryChange(base,source,edits){
  const {manifest,index:receipts}=source;
  if(!manifest.renderIndex||!edits.length||
@@ -60,21 +60,17 @@ export function boundaryChange(base,source,edits){
  }
  delta.vertexNumbers=new WeakMap();
  delta.data=indexedOutlineData(delta.index,scope,undefined,delta.vertexNumbers);
- if(manifest.outlineRepairs||manifest.displayCoalescences){
+ if(manifest.displayCoalescences?.length){
   const key=JSON.stringify([history.previous,[...scope].sort()]);
   let parent=parentScopes.get(index);
   if(parent?.key!==key){
-   const numbers=new WeakMap();
-   parent={key,numbers,data:indexedOutlineData(index,scope,undefined,numbers)};
+   parent={key,data:indexedOutlineData(index,scope)};
    parentScopes.set(index,parent);
   }
-  delta.originalVertex=xy=>index.item('vertex',parent.numbers.get(xy));
-  delta.revisedVertex=xy=>delta.index.item('vertex',delta.vertexNumbers.get(xy));
   carryUniformEdits(parent.data,delta,history,parent);
   delta.data.displayCoalescences=delta.manifest.displayCoalescences??[];
  }
  delta.data.decisions=input.decisions;
- delta.data.displayMetadata=Object.fromEntries(Object.entries(manifest).filter(([key])=>key.startsWith('display')&&key!=='displayCoalescences'));
  return {base,changed:new Map(files),edition:files,prior,receipts,removalReceipts,scope,delta};
 }
 function edition(base,publish,source=openFaceIndex(librarySharedCheckout(),base,undefined,{interactive:!publish})){
@@ -145,7 +141,7 @@ async function handle(q){
     checkpoint=null;
     if('run' in record.request)throw Error('Reselect the archived boundary by edge number');
     const result=w.edit(record.request,true,record.allocation);
-    if(publish&&result.lineage)record.lineage=result.lineage;
+   if(publish&&result.lineage)record.lineage=groupSuccessors(result.lineage);
     // Ownership transfers change both chains, including their ancestors.
     appliedRanges.push(record.request.face!=null?
       [{owners:[...new Set([...result.previous,...result.ids])]}]:result.ranges);
@@ -230,10 +226,9 @@ async function handle(q){
     case 'draft':return w.geometry(date,id);
     case 'draftFrontier':{
       const {reviews}=edits.at(-1).request.frontier;
-      return reviews.map(({id,start,end,source,expected})=>{
-        const raw=w.geometry(start,id,{sharedRuns:true,unpatched:true});
+      return reviews.map(({id,start,end,expected})=>{
         const result=w.geometry(start,id,{sharedRuns:true});
-        if(w.effective(start,id)[1]<end||sha(JSON.stringify(raw))!==source||sha(JSON.stringify(result))!==expected)
+        if(w.effective(start,id)[1]<end||sha(JSON.stringify(result))!==expected)
           throw Error('Frontier projection mismatch '+id+' '+start);
         return result;
       });
@@ -270,7 +265,6 @@ async function handle(q){
       }
       return {faces,members:w.members(date)};
     }
-    case 'bindOutlineRepairs':return w.bindOutlineRepairs(q.plans);
     case 'boundaryRanges':return w.edit(q.request).ranges;
     case 'preview':{
       if('run' in q.request)throw Error('A permanent boundary is required');
@@ -279,8 +273,8 @@ async function handle(q){
         const request=q.request;
         if(request.face!=null){
           result.boundary=w.dependencyHash({...request,sourceFace:request.face});
-        }else if(request.territories||request.bindings){
-          result.inputs=(request.territories??request.bindings).map(w.dependencyHash);
+        }else if(request.territories){
+          result.inputs=request.territories.map(w.dependencyHash);
         }
         return result;
       }
@@ -310,23 +304,13 @@ async function handle(q){
       // The first save can adopt an existing edition without inventing a
       // geographic edit or changing its history, owners or stable IDs.
       if(!edits.length)files=new Map(prior);
-      else if(edits.every(e=>e.request.outlineRepairs&&!e.request.retire?.length)){
-        const outlineRepairs=Object.assign({},manifest.outlineRepairs,...edits.map(e=>e.request.outlineRepairs));
-        files=new Map(prior);
-        files.set(worldFaceRoot+'manifest.json',Buffer.from(JSON.stringify({...manifest,history,outlineRepairs})));
-        carryUniformEdits(data,{files},history);
-      }else files=w.encode(history).files;
+      else files=w.encode(history).files;
       // Exterior edits retain the core face. Only bilateral restorations
       // create standalone restored faces for this additional check.
       const restoredFaces=edits.some(e=>e.request.restore&&!e.request.restore.exterior);
-      const affected=new Set(edits.flatMap((e,i)=>[e.request.face,...appliedRanges[i].map(r=>r.face)]).filter(Boolean));
-      const touchesReview=row=>row&&typeof row==='object'&&(
-        affected.has(row.face)||affected.has(row.sourceFace)||affected.has(row.peer)||
-        Object.values(row).some(touchesReview));
-      const reviewed=Object.values(data.displayMetadata??{}).some(touchesReview);
-      if(restoredFaces||reviewed){
+      if(restoredFaces){
         const restored=readGlobeFaces(p=>files.get(p));
-        if(restoredFaces)for(const [face,rows] of restored.owners)if(!data.owners.has(face)){
+        for(const [face,rows] of restored.owners)if(!data.owners.has(face)){
           for(const {from} of rows)restored.feature(face,from).geometry;
         }
       }
@@ -382,7 +366,7 @@ async function handle(q){
         (request.definitions?.length===1&&request.definitions[0].fillGap&&
           request.territories?.length===1&&request.territories[0].reuseFrom?.id===request.territories[0].id&&
           request.definitions[0].id===request.territories[0].id&&!request.seams?.length)||
-        (request.face!=null||request.frontier||request.boundary||request.relink||request.outlineRepairs||request.restore?.exterior||request.territories?.every(t=>
+        (request.face!=null||request.frontier||request.boundary||request.relink||request.restore?.exterior||request.territories?.every(t=>
           t.faceChanges||t.retainComponents||(t.selection&&!t.selection.patches?.length)))&&
         !request.seams?.length&&!request.definitions?.length));
       const joining=edits.every(({request})=>request.territories?.length&&

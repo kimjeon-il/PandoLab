@@ -73,7 +73,7 @@ export function encodePool(rows,kind){
   integer(row.length);
   let prev=0;
   for(const n of row){
-   if(!Number.isSafeInteger(n)||(kind==='run'&&n<0))fail();
+   if(!Number.isSafeInteger(n)||n<0)fail();
    const d=n-prev;integer(d<0?-2*d-1:2*d);prev=n;
   }
  }
@@ -105,7 +105,7 @@ export function decodePool(bytes,{pool,rowCount},compact=false){
    let v=0;
    for(let j=0;j<n;j++){
     const d=integer();v+=(d&1)?-(d+1)/2:d/2;
-    if((pool==='run'&&v<0)||Math.abs(v)>0xffffffff)fail();
+    if(v<0||v>0xffffffff)fail();
     if(run)refs[used++]=v;else row.push(v);
    }
    if(run)offsets[i+1]=used;else rows.push(row);
@@ -116,22 +116,22 @@ export function decodePool(bytes,{pool,rowCount},compact=false){
  return rows;
 }
 
-export function encodeInspection({rings,repairs}){
- const header=new TextEncoder().encode(JSON.stringify([rings.map(p=>p.length),repairs]));
+export function encodeInspection({rings}){
+ const header=new TextEncoder().encode(JSON.stringify(rings.map(p=>p.length)));
  const refs=encodePool(rings.flat(),'ring');
  const out=new Uint8Array(8+header.length+refs.length),view=new DataView(out.buffer);
- view.setUint32(0,0x504c4901);view.setUint32(4,header.length,true);
+ view.setUint32(0,0x504c4902);view.setUint32(4,header.length,true);
  out.set(header,8);out.set(refs,8+header.length);return out;
 }
 export function decodeInspection(bytes){
  const b=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes);
  const view=new DataView(b.buffer,b.byteOffset,b.length);
- if(b.length<8||view.getUint32(0)!==0x504c4901)fail();
+ if(b.length<8||view.getUint32(0)!==0x504c4902)fail();
  const end=8+view.getUint32(4,true);
  if(end>=b.length)fail();
- const [sizes,repairs]=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b.subarray(8,end)));
- if(!Array.isArray(repairs)||!Array.isArray(sizes)||sizes.some(n=>!Number.isSafeInteger(n)||n<1))fail();
+ const sizes=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b.subarray(8,end)));
+ if(!Array.isArray(sizes)||sizes.some(n=>!Number.isSafeInteger(n)||n<1))fail();
  const rows=decodePool(b.subarray(end),{pool:'ring',rowCount:sizes.reduce((a,n)=>a+n,0)});
  let pos=0;
- return {rings:sizes.map(n=>rows.slice(pos,pos+=n)),repairs};
+ return {rings:sizes.map(n=>rows.slice(pos,pos+=n))};
 }

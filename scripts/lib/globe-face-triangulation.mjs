@@ -49,6 +49,22 @@ export function ringOrientation(points){
   for(let i=1;i<n;i++)if(compare(points[i],points[first])<0)first=i;
   return turn(points[(first+n-1)%n],points[first],points[(first+1)%n]);
 }
+// Resolve a hole whose projected vertices all lie on a shell edge.
+// The ray crosses the original WGS84 segments, including rational junctions.
+export function containsSourcePoint(ring,point){
+  const [x,y,w]=exact(point);
+  let inside=false;
+  for(let i=1;i<ring.length;i++){
+    const a=ring[i-1],b=ring[i];
+    if(Math.min(a.xy[1],b.xy[1])>point.xy[1]||Math.max(a.xy[1],b.xy[1])<point.xy[1])continue;
+    const [u,v,t]=exact(a),[s,r,k]=exact(b);
+    const low=v*w-y*t,high=r*w-y*k;
+    const side=(s*t-u*k)*(y*t-v*w)-(r*t-v*k)*(x*t-u*w);
+    if(side===0n && low*high<=0n && (u*w-x*t)*(s*w-x*k)<=0n)return false;
+    if((low>0n)!==(high>0n) && (side>0n)===(high>0n))inside=!inside;
+  }
+  return inside;
+}
 function turn(a,b,c){
   const dx=b.xy[0]-a.xy[0],dy=b.xy[1]-a.xy[1];
   const ex=c.xy[0]-a.xy[0],ey=c.xy[1]-a.xy[1];

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {Blob} from 'node:buffer';
 import {gunzipSync as unpack,gzipSync as pack} from 'node:zlib';
 import {inspectionSource} from '../../../src/data/inspection-source.js';
-import {prepareTopology,storeFaceIndex,retireTriangleReviews} from '../../../scripts/lib/globe-analytic-topology.mjs';
+import {prepareTopology,storeFaceIndex} from '../../../scripts/lib/globe-analytic-topology.mjs';
 import {createHash} from 'node:crypto';
 import {analyticBandGrid,buildAnalyticArchive,buildAnalyticPhysicalArchive,buildAnalyticMetadata,analyticChunkBase} from '../../../scripts/lib/globe-analytic-build.mjs';
 import {readFileSync as sourceBytes} from 'node:fs';
@@ -58,7 +58,7 @@ test('SQLite candidate stores world pages once and can reassemble the exact tran
 });
 
 test('SQLite edition rollback, recovery and row-level owner versioning',async t=>{
- const {territoryStore}=await import('../../../tools/data/territory-store.mjs');
+ const {territoryStore,groupSuccessors}=await import('../../../tools/data/territory-store.mjs');
  const {mkdtempSync,rmSync}=await import('node:fs');
  const {tmpdir}=await import('node:os'),{join}=await import('node:path');
  const path=mkdtempSync(join(tmpdir(),'pando-edition-'));
@@ -68,8 +68,15 @@ test('SQLite edition rollback, recovery and row-level owner versioning',async t=
  const first=fixture(),second=fixture(true);
  storeFaceIndex(first,null,analyticBandGrid);
  storeFaceIndex(second,null,analyticBandGrid);
- s.install('first',entries(first),k=>first.get(k),{activate:true});
+ const links=groupSuccessors([2,4,7].map(child=>({kind:'face',parent:1,day:'1945-08-25',child})));
+ assert.equal(links.length,1);
+ s.install('first',entries(first),k=>first.get(k),{activate:true,links});
+ assert.deepEqual(s.db.prepare('SELECT number FROM lineage JOIN object ON child=id WHERE day=? ORDER BY number')
+  .all('1945-08-25').map(r=>r.number),[2,4,7]);
  assert.equal(s.verify('first',entries(first)).faces,2);
+ s.install('same-world',entries(first),()=>assert.fail('catalog-only change reloaded geometry'),{expected:null});
+ assert.deepEqual(s.read('same-world',root+'manifest.json'),first.get(root+'manifest.json'));
+ assert.equal(s.db.prepare('SELECT count(*) n FROM member WHERE edition=?').get(s.lookup('same-world')).n,0);
  // A pending upload survives restart without moving the active pointer.
  const packed=Buffer.from('verified draft'),revision=hash(packed).slice(0,40);
  const object=Buffer.from('pending pack'),batches=new Map([[hash(object),object]]);
@@ -82,6 +89,13 @@ test('SQLite edition rollback, recovery and row-level owner versioning',async t=
  assert.deepEqual(s.read(revision,manifestPath),pending.get(manifestPath));
  assert.deepEqual(s.prepared(revision),prepared);
  assert.equal(s.active(),'first');
+ const next=Buffer.from('moved place edition'),retry={packed:next,revision:hash(next).slice(0,40),batches};
+ const alias=s.install(retry.revision,entries(pending),()=>assert.fail('rebuilt identical world'),{prepared:retry});
+ assert.equal(s.db.prepare('SELECT parent FROM edition_parent WHERE edition=?').get(alias).parent,s.lookup(revision));
+ assert.deepEqual(s.prepared(retry.revision),retry);
+ assert.deepEqual(s.read(retry.revision,manifestPath),pending.get(manifestPath));
+ s.published(retry.revision,'first');
+ s.published('first',retry.revision);
  const pieces=()=>s.db.prepare('SELECT count(*) n FROM manifest_piece').get().n;
  const before=pieces();
  const appended=new Map(pending).set(manifestPath,Buffer.from(JSON.stringify({...large,extra:true})));
@@ -255,40 +269,6 @@ test('indexed workspace edits both sides only in the selected interval and isola
  assert.throws(()=>w.edit({face:11,from:'A',owner:'B',start:date,end:date}),/last face/);
 });
 
-test('triangle retirement preserves signed Viewer paths and dates and keeps only unresolved reviews',()=>{
- const inputs=fixture(),key=root+'manifest.json';
- const read=()=>createAnalyticInputReader(p=>inputs.get(p));
- assert.throws(()=>retireTriangleReviews(read(),analyticBandGrid),/stored signed faces required/);
- storeFaceIndex(inputs,null,analyticBandGrid);
- const source=JSON.parse(inputs.get(key)),unknown={face:99},unbound={face:22,arcs:[{id:999}]};
- source.displayMeshRepairs=[{face:11,arcs:[{id:1}]},unknown,unbound];
- source.displayBoundaryTriangleRepairs=[{operations:[{face:11}],witnesses:[{face:22}]}];
- source.displayCoalescences=[];
- source.displayOther=[{face:11}];
- inputs.set(key,Buffer.from(JSON.stringify(source)));
- const reader=read();
- reader.manifest=source;
- const {manifest,retired,held,epochs}=retireTriangleReviews(reader,analyticBandGrid);
- assert.deepEqual(retired.map(r=>r.faces),[[11],[11,22]]);
- assert.deepEqual(held.map(r=>r.reason),['unbound face 99','unbound edge 999']);
- assert.equal(epochs,2);
- assert.deepEqual(manifest.displayMeshRepairs,[unknown,unbound]);
- assert.ok(!('displayBoundaryTriangleRepairs' in manifest));
- assert.deepEqual(manifest.displayCoalescences,[]);
- assert.deepEqual(manifest.displayOther,source.displayOther);
- assert.deepEqual(source,JSON.parse(inputs.get(key)));
- const viewer=files=>JSON.parse(files.assets.get(files.spec.manifest.url));
- const a=viewer(build(inputs,null));
- inputs.set(key,Buffer.from(JSON.stringify(manifest)));
- const b=viewer(build(inputs,null));
- assert.deepEqual(a.pools,b.pools);
- assert.deepEqual(a.bands,b.bands);
- assert.equal(retireTriangleReviews(read(),analyticBandGrid).retired.length,0);
- const stale=read();
- stale.manifest=source;
- assert.throws(()=>retireTriangleReviews(stale,analyticBandGrid),/changed triangle review base/);
-});
-
 test('stored face index survives a cold read and ownership edits preserve spatial pages',async()=>{
  const a=fixture(),b=fixture(true),manifest=root+'manifest.json';
  storeFaceIndex(a,null,analyticBandGrid);
@@ -407,9 +387,10 @@ test('saved presentation resolves label, bounds and inspection through the same 
   return {value:parse(unpack(assets.get(new URL(spec.url).pathname.slice(1))))};
  }},'https://example.invalid/');
  assert.deepEqual(await inspector.coordinates(content),shape.coordinates);
- const {decodeInspection}=await import('../../../src/geometry/territory-pool.js');
+ const {decodeInspection,encodeInspection}=await import('../../../src/geometry/territory-pool.js');
  const raw=unpack(assets.get(result.bounds.outlines[content].url));
- assert.equal(decodeInspection(raw).repairs.length,0);
+ assert.deepEqual(decodeInspection(raw),{rings:[[[4,5,6,7]]]});
+ assert.throws(()=>encodeInspection({rings:[[[4,-1,6,7]]]}),/Invalid territory pool/);
  assert.throws(()=>decodeInspection(raw.subarray(0,-1)),/Invalid territory pool/);
 });
 
@@ -529,10 +510,6 @@ test('editing one face rebuilds only its latitude band and label and matches an 
    inputs.set(root+'variants.json',variants);manifest.variants=hash(variants);
   }
   replaceRows('vertex',vertices);
-  // A reviewed ring also allocates an output-only signed arc. It must move
-  // with the unchanged polygon when the binding order changes.
-  const before=hash(JSON.stringify({type:'MultiPolygon',coordinates:[[[...rings[0],rings[0][0]]]]}));
-  manifest.outlineRepairs={[before]:{remove:[0],append:[[[[0,3]]]]}};
   inputs.set(root+'manifest.json',Buffer.from(JSON.stringify(manifest)));
   const messages=[],progress=s=>messages.push(s),requested=[];
   const readPinnedData=createAnalyticInputReader(path=>{

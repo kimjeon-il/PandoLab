@@ -1,3 +1,4 @@
+import {refineFaceMesh} from './globe-face-triangulation.mjs';
 import {localRefold} from './globe-face-spherical-cavity.mjs';
 import {refold} from './globe-face-spherical-retriangulation.mjs';
 import {writeGlobePosition} from '../../src/rendering/globe-mesh.js';
@@ -20,9 +21,9 @@ function auditEncoded(mesh){
   else if(x<=epsilon)uncertain.push(i/3);
  }return {negative,uncertain};
 }
-export function protectGlobeFace(mesh,maxEdgeDegrees,id,{reviewed=false}={}){
+export function protectGlobeFace(mesh,maxEdgeDegrees,id){
  const baseline=auditEncoded(mesh);
- const first=localRefold(mesh,maxEdgeDegrees,id,{reviewed,encodedBad:baseline.negative});
+ const first=localRefold(mesh,maxEdgeDegrees,id,{encodedBad:baseline.negative});
  if(!first.holds.length){
   if(first.mesh===mesh){
    if(baseline.uncertain.length)return {mesh,mode:'hold',holds:[{id,reason:'encoded orientation below precision certificate',triangles:baseline.uncertain.length}]};
@@ -30,7 +31,7 @@ export function protectGlobeFace(mesh,maxEdgeDegrees,id,{reviewed=false}={}){
   }
   const check=auditEncoded(first.mesh);
   if(!check.negative.length&&!check.uncertain.length)return {...first,mode:'local'};
- }else if(reviewed)return first;
+ }
  if(mesh.indices.length/3>budget)return {mesh,mode:'hold',holds:[{id,reason:'whole-face fallback budget exceeded',prior:first.holds[0]?.reason}]};
  try{
   const fixed=refold(mesh,maxEdgeDegrees,id,{force:!!baseline.negative.length});
@@ -38,4 +39,12 @@ export function protectGlobeFace(mesh,maxEdgeDegrees,id,{reviewed=false}={}){
   if(fixed===mesh||check.negative.length||check.uncertain.length)throw Error('candidate fails encoded orientation certificate');
   return {mesh:fixed,mode:'whole',holds:[]};
  }catch(e){return {mesh,mode:'hold',holds:[{id,reason:e.message,prior:first.holds[0]?.reason}]};}
+}
+
+export function refineSourceFace(source,lod,{onRadialFoldHold}={}){
+ const mesh=refineFaceMesh(source.geometry,lod.maxEdgeDegrees);
+ if(typeof onRadialFoldHold!=='function')return mesh;
+ const result=protectGlobeFace(mesh,lod.maxEdgeDegrees,source.id);
+ for(const hold of result.holds)onRadialFoldHold({...hold,lod:lod.id});
+ return result.mesh;
 }

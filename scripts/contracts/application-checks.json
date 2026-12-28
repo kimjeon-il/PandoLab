@@ -46,6 +46,7 @@
         "tests/unit/data/core-timeline-preparation.test.mjs",
         "tests/unit/data/core-metadata-pages.test.mjs",
         "tests/unit/data/face-catalog.test.mjs",
+        "tests/unit/data/face-partition.test.mjs",
         "tests/unit/data/territory-catalog.test.mjs",
         "tests/unit/data/globe-camera.test.mjs",
         "tests/unit/data/globe-navigation-frame.test.mjs",

@@ -3,8 +3,7 @@ import {gunzipSync} from 'node:zlib';
 import {builtinCountryAssets,validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 import {builtinIdentityRegistry} from '../../src/data/builtin-country-identity.js';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
-import {createOutlineLookup} from '../../scripts/lib/globe-analytic-outlines.mjs';
-import {facePeriods,lastDay,startDay,splitFaceBinding,resolveDisplayPeriod} from '../../scripts/lib/globe-face-periods.mjs';
+import {facePeriods,lastDay,startDay,splitFaceBinding} from '../../scripts/lib/globe-face-periods.mjs';
 import {parseTemporal,temporalFollowingDay} from '../../src/document/temporal.js';
 import {normalizeTimelineRecords} from '../../src/document/timeline-records.js';
 import {readBuiltinCountryStoredBytes,encodeBuiltinCountries,finalizeBuiltinWorldFiles,applyReviewedDisplayCoalescences} from './builtin-country-bytes.mjs';
@@ -478,45 +477,6 @@ export function unmappedTerritories(read,definitions,readSource){
   return {files,registry};
 }
 
-// An outline repair changes the display digest, never face membership or
-// dated bindings. Resolve the existing refs (including approved joins) and
-// reject changes leaking through a reused ref outside the reviewed ranges.
-export function refreshOutlineAssets(data,index,bindings){
-  const rows=index.readIndex.records.geometryBindings.filter(r=>r.objectRef.domain==='territorial');
-  const targets=new Set();
-  const ranges=Map.groupBy(bindings,b=>b.id);
-  for(const [id,edits] of ranges){
-    const timeline=rows.filter(r=>r.objectRef.id===id);
-    const fragments=new Map();
-    for(const edit of edits.toSorted((a,b)=>a.start.localeCompare(b.start))){
-      const row=timeline.find(r=>startDay(r.validFrom)<=edit.start&&(r.validTo??lastDay)>=edit.end);
-      if(!row)throw Error('Unresolved outline interval '+id+' '+edit.start);
-      const last=fragments.get(row);
-      if(last&&edit.end<=last)continue;
-      if(!last?edit.start!==startDay(row.validFrom):edit.start>last&&
-        String(temporalFollowingDay(parseTemporal(last).startKey))!==String(parseTemporal(edit.start).startKey))
-        throw Error('Incomplete outline repair '+id+' '+edit.start);
-      fragments.set(row,edit.end);
-    }
-    for(const [row,end] of fragments){
-      if(end!==(row.validTo??lastDay))throw Error('Incomplete outline repair '+id+' '+end);
-      targets.add(row);
-    }
-  }
-  const lookup=createOutlineLookup(data,targets);
-  const assets=new Map(index.geometryAssets.map(a=>[a.id,a])),updates=new Map();
-  for(const {objectRef,geometryRef} of targets){
-    const asset=assets.get(geometryRef.id);
-    if(!asset?.topology||asset.version!==geometryRef.version)throw Error('Invalid outline asset '+geometryRef.id);
-    const {geometry}=lookup.boundary(objectRef.id,asset);
-    const raw=JSON.stringify(geometry),contentSha256=createHash('sha256').update(raw).digest('hex');
-    if(contentSha256!==asset.contentSha256)updates.set(asset.id,{type:geometry.type,contentSha256,decodedBytes:Buffer.byteLength(raw)});
-  }
-  for(const r of rows)if(updates.has(r.geometryRef.id)&&!targets.has(r))
-    throw Error('Unreviewed shared outline '+r.objectRef.id+' '+r.validFrom);
-  for(const [id,update] of updates)Object.assign(assets.get(id),update);
-}
-
 export function topologyCatalog(data,read,batches=[],readSource,scope=null,{boundaryOnly=false,deferIndex=false,periods=facePeriods(data),previous=JSON.parse(read('index.json'))}={}){
   if(boundaryOnly&&batches.length)throw Error('Boundary edits cannot replace territory definitions');
   // Boundary edits replace the read index and asset list, and only assign
@@ -636,33 +596,6 @@ export function topologyCatalog(data,read,batches=[],readSource,scope=null,{boun
       }
     }
     applyReviewedDisplayCoalescences(descriptor,assets,coalescences,usedCoalescences);
-    // A changed outline can give the whole country a new reference even
-    // when the small reviewed face was untouched. Check final, joined rows.
-    const display=data.displayMetadata;
-    if(display)for(const group of [display.displayZeroWidthLoopFills,display.displayBorrowedNativeTriangleFills,
-      display.displayOwnerMeshInclusions,display.displayOwnerMeshExclusions]){
-      for(const review of group??[]){
-        if(review.owner!==entry.entityId)continue;
-        for(const {from,to,ref} of review.periods){
-          const bound=(a,b,r)=>descriptor.timelineRecords.geometryBindings.some(row=>startDay(row.validFrom)===a&&
-            (row.validTo??lastDay)===b&&row.geometryRef.id===r.id&&row.geometryRef.version===r.version);
-          if(bound(from,to,ref))continue;
-          // An exclusion on the discarded side of an authenticated display
-          // join stays attached to its original face. Never transfer it to
-          // the selected outline, which must already omit that face.
-          if(group===display.displayOwnerMeshExclusions&&descriptor.timelineRecords.geometryBindings.some(row=>{
-            const a=startDay(row.validFrom),b=row.validTo??lastDay;
-            if(a>from||b<to)return false;
-            const active=timeline.filter(p=>p.from<=b&&p.to>=a);
-            if(active.length<2||!active.some(p=>p.from===from&&p.to===to&&p.ref.id===ref.id&&
-              p.ref.version===ref.version&&p.faces.includes(review.face)))return false;
-            const selected=resolveDisplayPeriod(data,active,entry.entityId,a,b,row.geometryRef,outline);
-            return selected&&!selected.period.faces.includes(review.face);
-          }))continue;
-          throw Error('Stale reviewed display binding '+entry.entityId+' '+review.face+' '+from);
-        }
-      }
-    }
     entry.coverage=descriptor.timelineRecords.geometryBindings.map(({validFrom,validTo})=>({validFrom,validTo}));
     const reviews=new Map();
     for(const batch of data.decisions?.batches??[])for(const {from,to,claims,ids,reason} of batch.decisions){

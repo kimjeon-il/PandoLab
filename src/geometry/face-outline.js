@@ -40,14 +40,13 @@ export function inspectionVertex(pages){
   };
 }
 
-// Nonnegative offsets address the shared vertex array. Negative offsets are
-// limited to explicitly reviewed display-only junctions.
 export function indexedCoordinates(shape,vertex){
   return shape.rings.map(polygon=>polygon.map(ring=>{
     if(ring.length<3)throw Error('Short stored inspection ring');
     const path=ring.map(i=>{
-      const point=i<0?shape.repairs[-1-i]:vertex(i);
-      if(!Number.isSafeInteger(i)||!Array.isArray(point)||point.length!==2)throw Error('Unknown inspection vertex');
+      if(!Number.isSafeInteger(i)||i<0)throw Error('Invalid inspection vertex');
+      const point=vertex(i);
+      if(!Array.isArray(point)||point.length!==2)throw Error('Unknown inspection vertex');
       return point.map(faceCoordinate);
     });
     path.push(path[0]);
