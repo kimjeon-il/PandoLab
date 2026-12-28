@@ -6,7 +6,7 @@ import { createVerifiedCoreWorker } from '../runtime/core-wasm-loader.js';
 import { projectResourceIndex } from '../document/project-resource-index.js';
 import { isBuiltinPlaceId } from '../document/place-contract.js';
 import { mapPlaceLabelRowsAtMonth } from '../data/place-name-policy.js';
-import { temporalMonthEnd } from '../document/temporal.js';
+import { placeMonthEnd } from '../data/place-lifetime-policy.js';
 
 const PLACE_SEARCH_LANGUAGES = Object.freeze({ ko: true, en: true, native: true });
 const sameBounds = (a,b) => a===b||Boolean(a&&b&&a.length===b.length&&a.every((value,i)=>value===b[i]));
@@ -36,7 +36,7 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
   function placeMapDate() {
     const month = dependencies.projectState.state.timelineCursor;
     return typeof month === 'string' && /^\d{4}-\d{2}$/u.test(month)
-      ? temporalMonthEnd(month).canonical : null;
+      ? placeMonthEnd(month) : null;
   }
 
   function activeCapitalOwners() {
@@ -107,17 +107,18 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
     // The camera can change which retained places fit without changing their identities or names.
     const prior=candidateCache;
     if(reuseViewport&&prior&&Object.keys(key).every(name=>key[name]===prior.key[name])&&
-      selectedIds.size===prior.selected.size&&[...selectedIds].every(id=>prior.selected.has(id))&&zoom>=prior.lower&&zoom<prior.upper) {
-      if (limit===prior.limit&&sameBounds(bounds,prior.bounds)&&sameBounds(geographicBounds,prior.geographicBounds)) return prior.result;
-      return presentPlaceCandidates(prior,limit,geographicBounds,bounds);
+      selectedIds.size===prior.selected.size&&[...selectedIds].every(id=>prior.selected.has(id))) {
+      if (zoom>=prior.lower&&zoom<prior.upper&&limit===prior.limit&&sameBounds(bounds,prior.bounds)&&sameBounds(geographicBounds,prior.geographicBounds)) return prior.result;
+      return presentPlaceCandidates(prior,limit,geographicBounds,bounds,zoom);
     }
-    const candidates=[];let lower=-Infinity,upper=Infinity;
+    const candidates=[];
     const labels=dependencies.projectState.state.labels;
     const resources=projectResourceIndex('label',labels);
     const labelSources=new Map(labels.map(row=>[row.id,row]));
     if(snapshot){
+      const presentation=placePresentation();
       const include=row=>{
-        if(row&&!labelSources.has(row.id)&&!resources.isSourceReplaced(row.id)&&builtinPlaces.isActive(row))
+        if(row&&!labelSources.has(row.id)&&!resources.isSourceReplaced(row.id)&&builtinPlaces.isActive(row,presentation))
           labelSources.set(row.id,row);
       };
       for(const row of snapshot.records)include(row);
@@ -132,10 +133,6 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
       const builtinDisplay = isBuiltinPlaceId(label.id) ? label : null;
       const minZoom = placeDisplayMinZoom(builtinDisplay ? Number(builtinDisplay.minZoom)
         : Math.max(settings.minZoom, Number(label.minZoom || 0)));
-      for(const threshold of [minZoom,settings.maxZoom])if(Number.isFinite(threshold)){
-        if(threshold<=zoom)lower=Math.max(lower,threshold);else upper=Math.min(upper,threshold);
-      }
-      if (!isWithinDisplayZoom(zoom, minZoom, settings.maxZoom)) continue;
       const coordinate = settings.pinned && settings.manualPosition ? settings.manualPosition : label.coordinates;
       if (!Array.isArray(coordinate)||!Number.isFinite(coordinate[0])||!Number.isFinite(coordinate[1])||Math.abs(coordinate[1])>90)continue;
       const priority = builtinDisplay ? Number(builtinDisplay.priority) : (settings.priority ?? (label.kind === 'capital' ? dependencies.labelPresentation.LABEL_PRIORITIES.capital : label.kind === 'city' ? dependencies.labelPresentation.LABEL_PRIORITIES.majorCity : label.kind === 'region' ? dependencies.labelPresentation.LABEL_PRIORITIES.administrative : dependencies.labelPresentation.LABEL_PRIORITIES.place));
@@ -153,12 +150,24 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
         selected,
       });
     }
-    candidateCache={key,selected:selectedIds,lower,upper,ranked:rankPlaceLabelCandidates(candidates)};
-    return presentPlaceCandidates(candidateCache,limit,geographicBounds,bounds);
+    candidateCache={key,selected:selectedIds,ranked:rankPlaceLabelCandidates(candidates)};
+    return presentPlaceCandidates(candidateCache,limit,geographicBounds,bounds,zoom);
   }
 
-  function presentPlaceCandidates(cache,limit,geographicBounds,bounds) {
-    const rows=selectPlaceLabelCandidates(cache.ranked,limit,geographicBounds,bounds);
+  function presentPlaceCandidates(cache,limit,geographicBounds,bounds,zoom) {
+    // A zoom threshold changes eligibility, not the dated names, priority
+    // order or symbol identities of the remaining cities.
+    if (!cache.eligible || zoom<cache.lower || zoom>=cache.upper) {
+      let lower=-Infinity,upper=Infinity;
+      cache.eligible=cache.ranked.filter(({minZoom,maxZoom})=>{
+        for(const threshold of [minZoom,maxZoom])if(Number.isFinite(threshold)){
+          if(threshold<=zoom)lower=Math.max(lower,threshold);else upper=Math.min(upper,threshold);
+        }
+        return isWithinDisplayZoom(zoom,minZoom,maxZoom);
+      });
+      cache.lower=lower;cache.upper=upper;
+    }
+    const rows=selectPlaceLabelCandidates(cache.eligible,limit,geographicBounds,bounds);
     const previous=cache.result?.rows;
     // Admission uses visible-first order, but the globe sorts admitted symbols
     // by priority. Crossing the viewport edge alone leaves that input intact.
@@ -169,9 +178,9 @@ export function createTerritorialLabels({ capabilities = {builtinPlaces:true, ea
       changed=rows.some(row=>!cache.members.has(row));
     }
     if (changed) {
-      cache.result={rows,count:cache.ranked.length};
+      cache.result={rows,count:cache.eligible.length};
       cache.members=null;
-    }
+    }else if(cache.result.count!==cache.eligible.length)cache.result={rows:previous,count:cache.eligible.length};
     Object.assign(cache,{limit,geographicBounds,bounds});
     return cache.result;
   }

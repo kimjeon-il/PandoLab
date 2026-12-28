@@ -11,6 +11,108 @@ import {readBuiltinCountryStoredBytes,encodeBuiltinCountries,finalizeBuiltinWorl
 
 // Core admits immutable, byte-checked resources. Only their digest and size
 // live in the catalog. The viewer projects coordinates from its signed runs.
+function matchesDatedParents(existing,parents,start,end){
+  const expected=existing.filter(r=>startDay(r.validFrom)<=end&&(r.validTo??lastDay)>=start)
+    .map(r=>[startDay(r.validFrom)<start?start:r.validFrom,(r.validTo??lastDay)>end?end:(r.validTo??lastDay),r.parentId]);
+  return expected.length>0&&expected[0][0]===start&&expected.at(-1)[1]===end&&
+    expected.every((r,i)=>!i||String(temporalFollowingDay(parseTemporal(expected[i-1][1]).endKey))===String(parseTemporal(r[0]).startKey))&&
+    JSON.stringify(expected)===JSON.stringify(parents.map(r=>[r.validFrom,r.validTo,r.parentId]));
+}
+
+// A reviewed founding batch can arrive after a different part of the same
+// dependency has already been mapped. Reconcile only one adjacent, unmapped
+// interval. Never replace existing political records with the incoming ones.
+function completeDatedCoverage(descriptor,timeline,d,registry){
+  const {entityId:id,timelineRecords:r,identity:{properties:p}}=descriptor;
+  const reject=()=>{throw Error('Cannot replace independent history '+id);};
+  const [life]=r.lifetimes,[name]=r.propertyBindings,[parent]=r.parentRelations;
+  const [proposed]=d.parents??[];
+  if(!d.notes||!d.urls?.length||d.name!==p.name||d.nameHistory||d.members||d.lifetimeStart||
+      !registry?.objects.some(c=>(!d.countryId||c.countryId===d.countryId)&&
+        c.regimes.some(g=>g.regimeId===d.code&&g.legacyRuntimeId===id))||
+      r.lifetimes.length!==1||r.propertyBindings.length!==1||r.parentRelations.length!==1||
+      name.property!=='name'||name.value.name!==p.name||name.validFrom!==life.validFrom||name.validTo!==life.validTo||
+      d.parents?.length!==1||parent.coverageMode!=='explicit'||parent.parentId!==proposed.parentId||
+      proposed.validFrom!==d.start||proposed.validTo!==d.end||d.end!==life.validTo||parent.validTo!==d.end||
+      !d.end||!timeline.length||timeline.at(-1).to!==d.end)reject();
+  const adjacent=(a,b)=>a&&b&&String(temporalFollowingDay(parseTemporal(a).endKey))===String(parseTemporal(b).startKey);
+  const old=[...r.geometryBindings].sort((a,b)=>a.validFrom.localeCompare(b.validFrom));
+  if(old.some((row,i)=>!row.validTo||(i&&!adjacent(old[i-1].validTo,row.validFrom)))||
+     timeline.some((row,i)=>i&&!adjacent(timeline[i-1].to,row.from)))reject();
+  const first=old[0].validFrom,last=old.at(-1).validTo;
+  if(d.start<first&&timeline[0].from===d.start&&last===d.end&&parent.validFrom===first){
+    const end=timeline.find(t=>adjacent(t.to,first))?.to;
+    if(!end)reject();
+    const prepend={parents:[{...proposed,validTo:end}],flags:[]};
+    if(d.start<startDay(life.validFrom)){
+      const history=p.metadata.historicalTimeline.lifetime;
+      if(life.validFrom!==first||history?.validFrom!==first)reject();
+      life.validFrom=name.validFrom=history.validFrom=d.start;
+    }
+    return bindTerritories(descriptor,timeline,{id,start:d.start,end,notes:d.notes,urls:d.urls,prepend});
+  }
+  if(!adjacent(last,d.start)||first!==timeline[0].from||startDay(life.validFrom)>first||
+      startDay(parent.validFrom)>d.start)reject();
+  const added=timeline.filter(t=>t.to>=d.start);
+  if(!added.length||added[0].from>d.start)reject();
+  for(const {from,to,ref} of added){
+    const validFrom=from<d.start?d.start:from;
+    const binding={objectRef:life.objectRef,validFrom,validTo:to,geometryRef:ref};
+    r.geometryBindings.push({...binding,id:'historical-world:geometryBindings:'+id+':'+validFrom});
+    descriptor.sourceBindings.push({...binding,sourceVersionId:id+':faces:'+validFrom});
+  }
+  p.notes=[p.notes,d.notes,...d.urls].filter(Boolean).join('\n');
+}
+
+function bindReviewedHistory(descriptor,d){
+  const {entityId:id,timelineRecords:r}=descriptor,props=descriptor.identity.properties;
+  const {flags=[],affiliations=[]}=d.history??d;
+  if(!d.notes||!d.urls?.length)throw Error('Missing history evidence '+id);
+  // Subdivide only the exact reviewed interval, keeping its previous value
+  // until each dated replacement has passed the ordinary history guards.
+  for(const {property,from,to,periods} of d.history?.splits??[]){
+    const matches=r.propertyBindings.filter(t=>t.property===property&&t.validFrom===from&&t.validTo===to);
+    if(!['name','flag'].includes(property)||matches.length!==1||!Array.isArray(periods)||
+        periods.length<2||periods[0].validFrom!==from||periods.at(-1).validTo!==to||
+        periods.some(({validFrom:a,validTo:b},i)=>!a||!b||a>b||startDay(a)!==a||startDay(b)!==b||
+          (i&&String(temporalFollowingDay(parseTemporal(periods[i-1].validTo).endKey))!==String(parseTemporal(a).startKey))))
+      throw Error('Invalid reviewed property split '+id);
+    const [prior]=matches;
+    r.propertyBindings.splice(r.propertyBindings.indexOf(prior),1,...periods.map(({validFrom,validTo},i)=>({
+      ...structuredClone(prior),id:i?prior.id+':'+validFrom:prior.id,validFrom,validTo
+    })));
+  }
+  for(const {validFrom,validTo,value,previous} of flags){
+    const end=validTo??lastDay;
+    const overlap=r.propertyBindings.filter(t=>t.property==='flag'&&startDay(t.validFrom)<=end&&
+      (t.validTo??lastDay)>=validFrom);
+    if(!validFrom||validFrom>end||!r.lifetimes.some(l=>startDay(l.validFrom)<=validFrom&&(l.validTo??lastDay)>=end)||
+       !['none','embedded','default'].includes(value.policy)||
+       (value.policy==='embedded'&&!/^data:image\/(svg\+xml|png|jpeg);base64,/.test(value.embeddedDataUrl)))
+      throw Error('Invalid flag period '+id+' '+validFrom);
+    if(previous){
+      const [t]=overlap;
+      if(overlap.length!==1||t.validFrom!==validFrom||t.validTo!==validTo||t.value.policy!==previous||
+         previous==='embedded')throw Error('Changed prior flag '+id);
+      t.value=value;
+    }else{
+      if(overlap.length)throw Error('Flag period already occupied '+id+' '+validFrom);
+      r.propertyBindings.push({id:'historical-world:flag:'+id+':'+validFrom,
+        objectRef:{domain:'territorial',id},property:'flag',validFrom,validTo,value});
+    }
+  }
+  for(const {validFrom,validTo,parentId,type} of affiliations){
+    const types=props.metadata.affiliationTypeHistory??=[];
+    if(!type||!parentId||!validFrom||!validTo||validFrom>validTo||
+       !r.parentRelations.some(p=>p.parentId===parentId&&startDay(p.validFrom)<=validFrom&&(p.validTo??lastDay)>=validTo)||
+       types.some(t=>startDay(t.validFrom)<=validTo&&(t.validTo??lastDay)>=validFrom))
+      throw Error('Changed affiliation '+id);
+    types.push({validFrom,validTo,type});
+    types.sort((a,b)=>a.validFrom.localeCompare(b.validFrom));
+  }
+  if(d.history)props.notes=[props.notes,d.notes,...d.urls].filter(Boolean).join('\n');
+}
+
 function bindTerritories(descriptor,timeline,definition,donor){
   const id=descriptor.entityId,records=descriptor.timelineRecords,props=descriptor.identity.properties;
   if(definition?.names){
@@ -38,7 +140,7 @@ function bindTerritories(descriptor,timeline,definition,donor){
   const record=(kind,i,dates)=>({id:'historical-world:'+kind+':'+id+':'+i,objectRef,...dates});
   if(definition){
     const {start,end,notes,urls}=definition;
-    const ongoing=!timeline.length&&end===null;
+    const ongoing=end===null&&(!timeline.length||timeline.at(-1).to===lastDay);
     if(!notes||!urls?.length||!start||(!ongoing&&(!end||start>end)))throw Error('Missing period evidence '+id);
     const span={validFrom:definition.lifetimeStart??start,validTo:end};
     if(definition.lifetimeStart&&(!definition.code||records.lifetimes.length||definition.lifetimeStart>start))
@@ -57,11 +159,7 @@ function bindTerritories(descriptor,timeline,definition,donor){
       const existing=records.parentRelations;
       if(existing.length){
         // A first map can cover only part of an already recorded affiliation.
-        const expected=existing.filter(r=>startDay(r.validFrom)<=end&&(r.validTo??lastDay)>=start)
-          .map(r=>[startDay(r.validFrom)<start?start:r.validFrom,(r.validTo??lastDay)>end?end:r.validTo,r.parentId]);
-        if(!expected.length||expected[0][0]!==start||expected.at(-1)[1]!==end||
-           expected.some((r,i)=>i&&String(temporalFollowingDay(parseTemporal(expected[i-1][1]).endKey))!==String(parseTemporal(r[0]).startKey))||
-           JSON.stringify(expected)!==JSON.stringify(definition.parents.map(r=>[r.validFrom,r.validTo,r.parentId])))
+        if(!matchesDatedParents(existing,definition.parents,start,end))
           throw Error('First coverage conflicts with dated parents '+id);
       }else bindPoliticalHistory(descriptor,definition);
       props.notes=[props.notes,notes,...urls].filter(Boolean).join('\n');
@@ -79,16 +177,21 @@ function bindTerritories(descriptor,timeline,definition,donor){
         !periods.length||periods[0].from!==start||periods.at(-1).to!==end||
         periods.some((r,i)=>i&&next(periods[i-1].to)!==String(parseTemporal(r.from).startKey)))
         throw Error('Incomplete territory gap '+id);
-      for(const rows of [records.geometryBindings,descriptor.sourceBindings,records.parentRelations]){
+      const continuous=records.parentRelations.find(r=>startDay(r.validFrom)<=start&&(r.validTo??lastDay)>=end);
+      for(const rows of [records.geometryBindings,descriptor.sourceBindings,...(continuous?[]:[records.parentRelations])]){
         if(!before(rows)||!after(rows)||after(rows).validFrom!==definition.fillGap.resume||
            rows.some(r=>startDay(r.validFrom)<=end&&(r.validTo??lastDay)>=start))
           throw Error('Changed territory gap '+id);
       }
-      const left=before(records.parentRelations),right=after(records.parentRelations);
-      if(left.parentId!==right.parentId||left.coverageMode!==right.coverageMode)
-        throw Error('Ambiguous territory gap ownership '+id);
-      records.parentRelations.splice(records.parentRelations.indexOf(left)+1,0,
-        {...left,...record('parentRelations',start,span)});
+      if(continuous){
+        if(continuous.parentId!==definition.fillGap.parentId)throw Error('Changed territory gap parent '+id);
+      }else{
+        const left=before(records.parentRelations),right=after(records.parentRelations);
+        if(left.parentId!==right.parentId||left.coverageMode!==right.coverageMode)
+          throw Error('Ambiguous territory gap ownership '+id);
+        records.parentRelations.splice(records.parentRelations.indexOf(left)+1,0,
+          {...left,...record('parentRelations',start,span)});
+      }
       for(const {from,to,ref} of periods){
         const dates={validFrom:from,validTo:to};
         records.geometryBindings.push({...record('geometryBindings',from,dates),geometryRef:ref});
@@ -100,7 +203,7 @@ function bindTerritories(descriptor,timeline,definition,donor){
     }else if(definition.prepend){
       // Earlier geometry for an existing entity. Never rewrite its later
       // identifiers, ownership, names or flag history at the join.
-      const {parents,flags,resume}=definition.prepend;
+      const {parents,flags,resume,extendLifetimeFrom}=definition.prepend;
       const next=d=>temporalFollowingDay(parseTemporal(d).startKey);
       const follows=(a,b)=>a&&b&&String(next(a))===String(parseTemporal(b).startKey);
       const first=rows=>rows.map(r=>r.validFrom).sort()[0];
@@ -110,8 +213,28 @@ function bindTerritories(descriptor,timeline,definition,donor){
       const joins=rows=>resume!==undefined
         ? resume===first(rows)&&end<resume&&(!donor||donor.id===id&&donor.date===resume)
         : follows(end,first(rows))||(donor?.id===id&&donor.date===first(rows)&&end<donor.date);
+      if(extendLifetimeFrom!==undefined){
+        // Only the first name follows an explicitly reviewed earlier lifetime.
+        // Keep all later regimes, dated flags and affiliations independent.
+        const lives=records.lifetimes,names=records.propertyBindings.filter(r=>r.property==='name');
+        const matches=rows=>first(rows)===extendLifetimeFrom&&rows.filter(r=>r.validFrom===extendLifetimeFrom).length===1;
+        if(!extendLifetimeFrom||start>=extendLifetimeFrom||!matches(lives)||!matches(names)||
+           h.lifetime?.validFrom!==extendLifetimeFrom)
+          throw Error('Changed lifetime before earlier coverage '+id);
+        lives.find(r=>r.validFrom===extendLifetimeFrom).validFrom=start;
+        if(definition.prepend.earlierName){
+          if(!follows(end,extendLifetimeFrom))throw Error('Incomplete earlier name '+id);
+          records.propertyBindings.unshift({...record('names',start,span),property:'name',
+            value:{name:definition.prepend.earlierName,nameExplicit:true,names:{ko:{common:definition.prepend.earlierName}}}});
+        }else names.find(r=>r.validFrom===extendLifetimeFrom).validFrom=start;
+        if(h.lifetime)h.lifetime.validFrom=start;
+      }
+      // An earlier map can fall inside an already recorded dependency.
+      // Compare exactly the covered slices and retain their original IDs.
+      const addParents=joins(records.parentRelations);
       if(!records.lifetimes.some(r=>startDay(r.validFrom)<=start&&(r.validTo??lastDay)>=end)||
-         !joins(records.geometryBindings)||!joins(records.parentRelations)||
+         !joins(records.geometryBindings)||!Array.isArray(parents)||
+         (!addParents&&!matchesDatedParents(records.parentRelations,parents,start,end))||
          timeline[0].from!==start||!parents.length||parents[0].validFrom!==start||
          parents.at(-1).validTo!==end||parents.some((r,i)=>typeof r.parentId!=='string'||r.parentId===id||
            !r.validTo||r.validFrom>r.validTo||i&&!follows(parents[i-1].validTo,r.validFrom)))
@@ -121,11 +244,11 @@ function bindTerritories(descriptor,timeline,definition,donor){
       const earlier=flags.map(({validFrom,validTo,value},i)=>{
         if(!validFrom||!validTo||validFrom<start||validTo<validFrom||
            i&&flags[i-1].validTo>=validFrom||existingFlags.some(f=>f.validFrom<=validTo)||
-           value.policy!=='embedded'||!value.embeddedDataUrl?.startsWith('data:image/svg+xml;base64,'))
+           value.policy!=='none'&&(value.policy!=='embedded'||!value.embeddedDataUrl?.startsWith('data:image/svg+xml;base64,')))
           throw Error('Invalid earlier flag '+id+' '+validFrom);
         return {...record('earlier-flag',validFrom,{validFrom,validTo}),property:'flag',value};
       });
-      records.parentRelations.unshift(...prior);
+      if(addParents)records.parentRelations.unshift(...prior);
       records.propertyBindings.push(...earlier);
       props.notes=[props.notes,notes,...urls].filter(Boolean).join('\n');
       // A continuous face can span multiple lifetimes. Keep the later
@@ -272,7 +395,8 @@ function joinEarlierRegime(target,prior){
 // The parent of a new object can change without a change to its boundary.
 function bindPoliticalHistory(descriptor,group,{partial=false}={}){
   const records=descriptor.timelineRecords,id=descriptor.entityId;
-  const {start,end,parents}=group;
+  const {end,parents}=group;
+  const start=group.lifetimeStart??group.start;
   const following=d=>temporalFollowingDay(parseTemporal(d).startKey);
   if(id===group.id){
     // Gaps in the evidence are allowed only without map coverage. Core
@@ -290,7 +414,8 @@ function bindPoliticalHistory(descriptor,group,{partial=false}={}){
     if(types.length)descriptor.identity.properties.metadata.affiliationTypeHistory=types;
     return;
   }
-  splitParentPeriod(descriptor,start,end,group.membershipParents?.[id],group.id);
+  const period=group.memberPeriods?.[id]??group;
+  splitParentPeriod(descriptor,period.start,period.end,group.membershipParents?.[id],group.id);
 }
 
 function splitParentPeriod(descriptor,start,end,expected,parentId){
@@ -322,6 +447,7 @@ export function unmappedTerritories(read,definitions,readSource){
        d.names||!d.code||!d.geographicRegion)throw Error('Expected new unmapped territory '+d.id);
     const descriptor=createTerritory(d);
     bindTerritories(descriptor,[],d);
+    if(d.flags)bindReviewedHistory(descriptor,d);
     if(d.parents)bindPoliticalHistory(descriptor,d,{partial:true});
     index.entities.push({entityId:d.id,coverage:[],geometryRefs:[]});
     countries.push(descriptor);
@@ -393,7 +519,15 @@ export function topologyCatalog(data,read,batches=[],readSource,scope=null,{boun
   if(!Array.isArray(coalescences))throw Error('Invalid reviewed display coalescences');
   const {outline}=createFaceOutlines(data,new Map(data.shared.links));
   const affected=new Set(batches.flatMap(b=>b.territories.map(t=>t.id)));
-  const definitions=new Map(batches.flatMap(b=>(b.definitions??[]).map(d=>[d.id,d])));
+  const gaps=Map.groupBy(batches.flatMap(b=>b.territories.filter(t=>t.geometry===null)),t=>t.id);
+  const definitions=new Map(),histories=new Map();
+  for(const batch of batches)for(const d of batch.definitions??[]){
+    if(d.history){
+      if(histories.has(d.id)||!batch.territories.some(t=>t.id===d.id&&t.historyOnly))
+        throw Error('Unreviewed or repeated history '+d.id);
+      histories.set(d.id,d);
+    }else definitions.set(d.id,d);
+  }
   const donors=new Map(batches.flatMap(b=>b.territories.filter(t=>t.reuseFrom).map(t=>[t.id,t.reuseFrom])));
   const federations=[...definitions.values()].filter(d=>d.members);
   for(const group of federations){
@@ -429,7 +563,11 @@ export function topologyCatalog(data,read,batches=[],readSource,scope=null,{boun
     }
     const definition=definitions.get(entry.entityId);
     const period=definition?.parentPeriod;
-    if(affected.has(entry.entityId))bindTerritories(descriptor,timeline,period?undefined:definition,donors.get(entry.entityId));
+    if(affected.has(entry.entityId)){
+      if(definition?.code&&descriptor.timelineRecords.geometryBindings.length&&definition.parents)
+        completeDatedCoverage(descriptor,timeline,definition,index.countryObjects);
+      else bindTerritories(descriptor,timeline,period?undefined:definition,donors.get(entry.entityId));
+    }
     if(period){
       // Existing colonies retain their dated names, flags, lifetimes and source bindings.
       const {start,end,notes,urls}=definition;
@@ -446,11 +584,26 @@ export function topologyCatalog(data,read,batches=[],readSource,scope=null,{boun
     }
     if(fresh.has(entry.entityId)&&(definition.parents||definition.members))
       bindPoliticalHistory(descriptor,definition);
+    if(fresh.has(entry.entityId)&&definition.flags)bindReviewedHistory(descriptor,definition);
+    const reviewed=histories.get(entry.entityId);
+    if(reviewed){
+      bindReviewedHistory(descriptor,reviewed);
+      if(reviewed.names)bindTerritories(descriptor,timeline,{names:reviewed.names});
+    }
     for(const group of federations)if(group.members.includes(entry.entityId))
       bindPoliticalHistory(descriptor,group);
     const refs=new Map();
     descriptor.timelineRecords.geometryBindings=descriptor.timelineRecords.geometryBindings.flatMap(row=>splitFaceBinding(row,timeline));
     descriptor.sourceBindings=descriptor.sourceBindings.flatMap(row=>splitFaceBinding(row,timeline));
+    for(const {start,end} of gaps.get(entry.entityId)??[]){
+      if(timeline.some(p=>p.from<=end&&p.to>=start))throw Error('Still mapped inside partition '+entry.entityId);
+      // Only remove the reviewed slice. Political history covers the whole interval.
+      for(const rows of [descriptor.timelineRecords.geometryBindings,descriptor.sourceBindings]){
+        const i=rows.findIndex(r=>r.validFrom===start&&r.validTo===end);
+        if(i<0)throw Error('Changed partition dates '+entry.entityId);
+        rows.splice(i,1);
+      }
+    }
     entry.coverage=descriptor.timelineRecords.geometryBindings.map(({validFrom,validTo})=>({validFrom,validTo}));
     for(const rows of [descriptor.timelineRecords.geometryBindings,descriptor.sourceBindings]){
       for(const row of rows){

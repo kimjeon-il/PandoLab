@@ -1,4 +1,5 @@
-import { parseTemporal, sharedCalculationCore, temporalMonthEnd } from '../document/temporal.js';
+import { parseTemporal, sharedCalculationCore } from '../document/temporal.js';
+import { placeMonthEnd } from './place-lifetime-policy.js';
 import { DEFAULT_PLACE_LANGUAGES, placeNamePeriodBoundary } from '../document/place-contract.js';
 
 // Adapt the reviewed period to the Core interface, which consumes active name evidence.
@@ -21,8 +22,18 @@ function placeWithActiveNames(place, date) {
 /** Shared period projection. No evidence exists here for builtin places in BCE. */
 export function placeLabelRowsAtMonth(place, month, languages = DEFAULT_PLACE_LANGUAGES) {
   if (String(month || '').startsWith('-')) return [];
-  const date = typeof month === 'string' && /^\d{4}-\d{2}$/.test(month) ? temporalMonthEnd(month).canonical : null;
+  const date = typeof month === 'string' && /^\d{4}-\d{2}$/.test(month) ? placeMonthEnd(month) : null;
   return resolvePlaceLabelRows(place, languages, date);
+}
+
+let latestReference;
+function referenceCutoff(date) {
+  if (typeof date==='string' && latestReference?.date===date) return latestReference.cutoff;
+  const reference = parseTemporal(date, { nullable:false });
+  if (reference.precision !== 'date') throw new TypeError('Invalid place name reference date');
+  const cutoff = reference.canonical.replace(/-\d{2}-\d{2}$/u, '-01-01');
+  latestReference = {date, cutoff};
+  return cutoff;
 }
 
 /** Select period-appropriate names, then suppress duplicate visual text across all languages. */
@@ -30,10 +41,8 @@ export function resolvePlaceLabelRows(place, languages = DEFAULT_PLACE_LANGUAGES
   sourceReferenceDate = new Date().toISOString().slice(0, 10)) {
   if (mapDate != null && !/^\d{4}-\d{2}-\d{2}$/u.test(mapDate)) throw new TypeError('Invalid map label date');
   if (typeof sharedCalculationCore.placeNameRows !== 'function') throw new Error('Required place naming capability is unavailable');
-  const reference = mapDate == null ? null : parseTemporal(sourceReferenceDate, { nullable: false });
-  if (reference && reference.precision !== 'date') throw new TypeError('Invalid place name reference date');
   // The current year uses the published current names, including earlier months.
-  const historicalCutoff = reference?.canonical.replace(/-\d{2}-\d{2}$/u, '-01-01') || '';
+  const historicalCutoff = mapDate == null ? '' : referenceCutoff(sourceReferenceDate);
   const rows = [], seen = new Set();
   const add = (language, value, modernName) => {
     const name = String(value || '').trim(), key = name.normalize('NFKC').toLocaleLowerCase();

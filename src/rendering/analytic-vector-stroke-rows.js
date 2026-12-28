@@ -169,8 +169,15 @@ export function createVectorStrokeBuilder(world,{cellRoots=8,dirty=null,maxBytes
    // materializing a second world of temporary double-precision points.
    const laneOf=role=>role>=2?role-1:0;
    const counts=[0,0,0];
+   // Land/land is never coastline. Ownership and water visibility, however,
+   // can change without a geometry rebuild and stay in the device rows.
+   const drawable=i=>{
+    const a=source[i+4],b=source[i+5];
+    return a>=0&&b>=0&&a!==b&&(source[i+6]!==1||(a>0)!==(b>0));
+   };
    const splits=i=>Math.max(1,Math.ceil(Math.max(Math.abs(source[i+2]-source[i]),Math.abs(source[i+3]-source[i+1]))/maxSpanRoot));
    for(let i=0;i<source.length;i+=8){
+    if(!drawable(i))continue;
     const n=splits(i);
     total+=n*36;if(total>maxBytes)throw Error('GPU vector stroke budget exceeded');
     counts[laneOf(source[i+6])]+=n;
@@ -182,6 +189,7 @@ export function createVectorStrokeBuilder(world,{cellRoots=8,dirty=null,maxBytes
     const packed=new Float32Array(n*9);g.chunks.push(packed);g.size+=packed.length;return {g,packed,at:0};
    });
    for(let j=0;j<source.length;j+=8){
+    if(!drawable(j))continue;
     const lane=lanes[laneOf(source[j+6])],{g,packed}=lane;
     const x=source[j],y=source[j+1],dx=source[j+2]-x,dy=source[j+3]-y,n=splits(j);
     let a=xyz(x,y);

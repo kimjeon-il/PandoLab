@@ -25,6 +25,7 @@ export function createGlobeViewerInput({
 }) {
   const events = new Map(), pointers = new Map();
   let northFrame=null;
+  let placeDelay=0, wheelPlaceDeadline=0;
   let moving = false, moveTimer, velocity, pointerTravel = 0, lastPointerMove = 0, pending = null;
   let dragOrigin=null,dragStarted=false;
   let wheel=null,wheelWake=false,wheelIdle=true,inertiaAt=null,inertiaDeadline=null,inertiaRemaining=0,inertiaTimer=null,inertiaRequested=false;
@@ -152,7 +153,7 @@ export function createGlobeViewerInput({
   function finishMovement({force=false}={}){
     clearTimer(moveTimer);moveTimer=null;if(!moving)return;
     if(!force)flushDirectInput();
-    clearAnimation();moving=false;emit('moveend');onMovementEnd();
+    clearAnimation();moving=false;emit('moveend');onMovementEnd(force?0:Math.max(placeDelay,wheelPlaceDeadline-now()));
   }
   // Only an unaccepted inertia-only step may be withdrawn. Never drop
   // the user's final drag endpoint just because that endpoint is cold.
@@ -180,7 +181,8 @@ export function createGlobeViewerInput({
       if(presented&&presented!==getCamera())setCamera(presented);
     }
   }
-  function beginMovement(){
+  function beginMovement(delay=0){
+    placeDelay=delay;wheelPlaceDeadline=0;
     clearTimer(moveTimer);moveTimer=null;cancelHover();
     if(moving)return;
     beforeMovement();moving=true;emit('movestart');onMovementStart();
@@ -243,7 +245,7 @@ export function createGlobeViewerInput({
       pointers.set(event.pointerId, point);
       if (pointerTravel<3&&pointers.size===1)return;
       if(wheel)interruptAnimation({rebase:false});
-      beginMovement();
+      beginMovement(event.pointerType==='touch'?150:100);
       if (pointers.size===1) {
         const vx=(point[0]-previous[0])/dt,vy=(point[1]-previous[1])/dt;
         const blend=1-Math.exp(-dt/32),prior=elapsed<=80?velocity:null;
@@ -286,7 +288,7 @@ export function createGlobeViewerInput({
     listen('wheel', event => {
       if (!getCamera())return; event.preventDefault();
       if(inertiaAt!==null||northFrame!==null)interruptAnimation({rebase:true});
-      beginMovement();velocity=null;inertiaAt=null;
+      beginMovement();wheelPlaceDeadline=now()+200;velocity=null;inertiaAt=null;
       const units = event.deltaMode===1?16:event.deltaMode===2?getViewport().height:1;
       const point=screenPoint(event);
       queueWheel(point,clamp(-event.deltaY*units/400,-1,1));

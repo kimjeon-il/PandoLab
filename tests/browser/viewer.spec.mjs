@@ -1946,6 +1946,94 @@ test('Viewer long-duration stability: 100 date transitions and 30 minute navigat
 // One isolated registered browser contract. The synthetic source archive is
 // deliberately tiny but uses the exact production Viewer, source and Workers.
 test.describe('Analytic fixture software WebGL2',()=>{
+ test('Signed globe fill matches picking across long coastlines, hidden owners and lakes',async({page})=>{
+  const {startAnalyticBrowserFixture}=await import('./analytic-browser-fixture.mjs');
+  const {bindFaceWorld}=await import('../../src/rendering/signed-face-world.js');
+  const {crossingIndex}=await import('../../scripts/lib/face-crossings.mjs');
+  const {queryVectorWorld}=await import('../../src/rendering/analytic-vector-world.js');
+  const arc=points=>({left:1,right:0,points,crossings:crossingIndex(points)});
+  const island=(x,y,r)=>arc([[x-r,y-r],[x+r,y-r],[x+r,y+r],[x-r,y+r],[x-r,y-r]]);
+  // The right side crosses the test ray in an internal subtree. The
+  // disconnected islands share this face and span multiple arc batches.
+  const coast=arc([[0,-1],[2,-1],...Array.from({length:48},(_,i)=>[2+i%2*.1,(i+1)/24-1]),[0,1],[0,-1]]);
+  const islands=Array.from({length:17},(_,i)=>island(3,(8-i)*.2,.06));
+  const world=bindFaceWorld([[island(1,0,.7)],[...islands,coast],[],[island(1,0,.1)]],{lake:{1:{id:'lake'}}});
+  const samples=[[.2,.03],[1,.32],[1,0],[2.5,.03],[3,1.6],[3,-1.6],[3,.1]];
+  const site=await startAnalyticBrowserFixture();
+  try{
+   await page.route('**/fixture/scenario.js',route=>route.fulfill({contentType:'text/javascript',body:''}));
+   await page.goto(site.url);
+   const actual=await page.evaluate(async({atlas,samples})=>{
+    const THREE=await import('/vendor/three/three.module.js');
+    const {createThreeAnalyticWorldAtlasSurface}=await import('/assets/js/rendering/three-analytic-world-atlas-surface.js');
+    const {buildVectorStrokeGpuCells}=await import('/assets/js/rendering/analytic-vector-stroke-rows.js');
+    const {createGlobeCamera}=await import('/assets/js/rendering/globe-camera.js');
+    atlas.rows=new Float32Array(atlas.rows);
+    atlas.rows.strokes=buildVectorStrokeGpuCells(atlas);
+    const scene=new THREE.Scene(),renderer=new THREE.WebGLRenderer(),camera=new THREE.Camera();
+    renderer.setSize(33,33);
+    const gl=renderer.getContext(),surface=createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTextureSize:renderer.capabilities.maxTextureSize});
+    const style={backgroundRGBA:[0,0,0,255],water:new Map([['lake',{visible:true,builtin:true}]])};
+    const pixels=[];
+    for(const moving of [true,false])for(const visible of [true,false]){
+     const palette=new Uint8Array(8*(atlas.territory.length+atlas.physical.length));
+     palette.set([255,0,0,visible?255:0],4);
+     palette.set([0,255,0,255],4*(2*atlas.territory.length+1));
+     palette.set([0,0,255,255],4*(2*atlas.territory.length+atlas.physical.length+2));
+     for(const center of samples){
+      const view=createGlobeCamera({center,zoom:moving?8:10},{width:33,height:33});
+      surface.present({atlas,palette},{camera:view,width:33,height:33,viewportWidth:33,viewportHeight:33,dpr:1,style,moving});
+      renderer.render(scene,camera);
+      const pixel=new Uint8Array(4);gl.readPixels(16,16,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+      pixels.push([...pixel.slice(0,3)]);
+     }
+    }
+    // A submitted draw can still be entirely back-face culled. Measure
+    // actual coverage across both stroke directions and a return trip.
+    const palette=new Uint8Array(8*(atlas.territory.length+atlas.physical.length));
+    const ownerMeta={meta:Uint8Array.of(0,0,0,0,1,0,1,0),roles:new Uint8Array(8)};
+    const line={rgba:[255,255,255,255],width:1,alpha:1};
+    const outline={...style,borders:true,strokeStyles:{country:line,'hydro-boundary':line}};
+    const coverage=[];
+    for(const [center,zoom] of [[[0,0],8],[[1,-1],10],[[1,.7],12],[[1,-.7],10],[[1,.1],12],[[0,0],8]]){
+     const view=createGlobeCamera({center,zoom},{width:33,height:33});
+     const c={camera:view,width:33,height:33,viewportWidth:33,viewportHeight:33,dpr:1,style:outline,moving:coverage.length!==5};
+     surface.present({atlas,palette,ownerMeta},c);
+     surface.renderStrokes(renderer,c,camera);
+     renderer.render(scene,camera);
+     const patch=new Uint8Array(3*3*4);
+     gl.readPixels(15,15,3,3,gl.RGBA,gl.UNSIGNED_BYTE,patch);
+     coverage.push(patch.some((v,i)=>i%4===0&&v>100));
+    }
+    const first=surface.stats(),changedPalette=palette.slice();
+    changedPalette[0]=127;
+    const draws=[];
+    function replay(meta,style=outline){
+     const view=createGlobeCamera({center:[0,0],zoom:8},{width:33,height:33});
+     const c={camera:view,width:33,height:33,viewportWidth:33,viewportHeight:33,dpr:1,style,moving:false};
+     surface.present({atlas,palette:changedPalette,ownerMeta:meta},c);
+     surface.renderStrokes(renderer,c,camera);
+     draws.push(surface.stats().strokeDraws-first.strokeDraws);
+    }
+    replay(ownerMeta);
+    const hits=surface.stats().strokeMaskHits-first.strokeMaskHits;
+    replay({...ownerMeta,meta:new Uint8Array(8)});
+    replay(ownerMeta);
+    replay(ownerMeta,{...outline,borders:false});
+    replay(ownerMeta);
+    surface.invalidateStrokeMask();
+    replay(ownerMeta);
+    const uploads=surface.stats().vectorUploads;
+    surface.dispose();renderer.dispose();
+    return {pixels,uploads,coverage,draws,hits};
+   },{atlas:{...world,rows:Array.from(world.rows)},samples});
+   const expected=[true,false].flatMap(visible=>samples.map(point=>{
+    const hit=queryVectorWorld(world,...point);
+    return hit.lake.waters.length?[0,0,255]:visible&&hit.territory.face?[255,0,0]:hit.land.land?[0,255,0]:[0,0,0];
+   }));
+   expect(actual).toEqual({pixels:[...expected,...expected],uploads:1,coverage:Array(6).fill(true),draws:[0,1,2,3,4,5],hits:1});
+  }finally{await site.close();}
+ });
  test('Analytic Viewer signed source browser contract',async({page},testInfo)=>{
   test.setTimeout(180_000);
   const {startAnalyticBrowserFixture}=await import('./analytic-browser-fixture.mjs');

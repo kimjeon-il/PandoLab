@@ -220,7 +220,13 @@ async function handle(q){
       // Keep the walk and its rational vertices together. Several distinct
       // cuts of a shared side can round to the same display coordinate.
       return Array.from(w.segments(date,id).values(),line=>line.map(p=>p.raw));
-    case 'drafts':return q.ids.map(id=>[id,w.geometry(date,id,q),w.effective(date,id)]);
+    case 'drafts':return q.ids.map(id=>{
+      // Prior journal edits can be compact pointers. Only inspect the
+      // underlying requests when the active topology has no outline.
+      const gap=edits.length&&!w.active(date,id).size&&edits.some(e=>
+        source.drafts.hydrate(e).request.territories?.some(t=>t.geometry===null&&t.id===id&&t.start<=date&&t.end>=date));
+      return [id,gap?null:w.geometry(date,id,q),w.effective(date,id)];
+    });
     case 'draft':return w.geometry(date,id);
     case 'draftFrontier':{
       const {reviews}=edits.at(-1).request.frontier;
@@ -233,7 +239,8 @@ async function handle(q){
       });
     }
     case 'draftTerritories':{
-      return edits.at(-1).request.territories.map(({start,id,sourceFace})=>{
+      return edits.at(-1).request.territories.map(({start,id,sourceFace,geometry})=>{
+        if(geometry===null&&!w.active(start,id).size)return null;
         if(sourceFace!==undefined)return w.faceGeometry(start,[sourceFace]);
         return w.geometry(start,id,q);
       });
@@ -338,7 +345,21 @@ async function handle(q){
       const batches=edits.map(e=>e.request).filter(r=>r.territories);
       // A selection retires only faces whose full owner chain was checked and
       // reported by the workspace. Arc patches can also affect other owners.
+      const extending=request=>request.territories?.length&&
+        request.territories.every(t=>t.reuseNext===true||t.reuseFrom)&&!request.seams?.length&&
+        request.definitions?.every(d=>d.members||request.territories.some(t=>
+          (d.prepend||t.reuseFrom&&d.code)&&d.id===t.id&&d.start===t.start&&d.end===t.end))&&
+        request.territories.every(t=>t.retainComponents||request.definitions.some(d=>t.joinExisting?
+          d.members?.includes(t.id):!d.members&&d.id===t.id));
       const scoped=edits.every(({request},i)=>appliedRanges[i]?.length&&appliedRanges[i].every(r=>r.owners?.length)&&(
+        // A dated transfer may free an adjacent face and then prepend it
+        // to its historical owner in the same transaction.
+        extending(request)||
+        (request.territories?.length&&request.territories.every(t=>t.historyOnly===true)&&
+          request.definitions?.every(d=>d.history&&request.territories.some(t=>t.id===d.id)))||
+        (request.territories?.some(t=>t.partitionParent)&&!request.seams?.length&&
+          request.territories.every(t=>Object.keys(t).every(k=>['id','start','end','geometry','partitionParent'].includes(k))&&
+            appliedRanges[i].some(r=>r.owners.includes(t.id))))||
         // A patch-only batch cannot satisfy the workspace's active-peer
         // replacement rule. Check for ancestor owners and slivers as well.
         (request.territories?.length&&!request.seams?.length&&!request.definitions?.length&&
@@ -349,9 +370,14 @@ async function handle(q){
         // Plain replacements reject shared ownership in replaceTerritories.
         // New identities and parent-only edits also affect just these descriptors.
         (request.territories?.length&&!request.seams?.length&&
-          request.territories.every(t=>t.geometry&&Object.keys(t).every(k=>['id','start','end','geometry'].includes(k))&&
+          request.territories.every(t=>(t.geometry||t.geometry===null)&&Object.keys(t).every(k=>['id','start','end','geometry','faceChanges'].includes(k))&&
+            (!t.faceChanges||(!t.faceChanges.add?.length&&t.faceChanges.remove?.every(face=>
+              appliedRanges[i].some(r=>r.face===face&&r.owners.length===1&&r.owners[0]===t.id))))&&
             appliedRanges[i].some(r=>r.owners.length===1&&r.owners[0]===t.id&&r.start===t.start&&r.end===t.end))&&
-          (request.definitions??[]).every(d=>!d.members&&(d.code||d.parentPeriod||d.firstCoverage||d.prepend)&&
+          (request.definitions??[]).every(d=>!d.members&&(d.code||d.parentPeriod||d.firstCoverage||d.prepend||
+            // A bounded gap or lifetime extension only rewrites its own descriptor.
+            (d.fillGap||d.extendFrom)&&request.territories.some(t=>t.id===d.id&&t.geometry&&
+              (d.fillGap?t.start===d.start:t.start>d.extendFrom)&&t.end===d.end))&&
             request.territories.some(t=>t.id===d.id)))||
         (request.definitions?.length===1&&request.definitions[0].fillGap&&
           request.territories?.length===1&&request.territories[0].reuseFrom?.id===request.territories[0].id&&
@@ -362,13 +388,7 @@ async function handle(q){
       const joining=edits.every(({request})=>request.territories?.length&&
         request.territories.every(t=>t.predecessor)&&!request.seams?.length&&
         (request.definitions??[]).every(d=>d.names&&d.id===request.territories[0].id));
-      const extending=edits.every(({request})=>request.territories?.length&&
-        request.territories.every(t=>t.reuseNext===true||t.reuseFrom)&&!request.seams?.length&&
-        request.definitions?.every(d=>d.members||request.territories.some(t=>
-          (d.prepend||t.reuseFrom&&d.code)&&d.id===t.id&&d.start===t.start&&d.end===t.end))&&
-        request.territories.every(t=>t.retainComponents||request.definitions.some(d=>t.joinExisting?
-          d.members?.includes(t.id):!d.members&&d.id===t.id)));
-      const scope=scoped||joining||extending?new Set(appliedRanges.flatMap(rows=>rows.flatMap(r=>r.owners))):null;
+      const scope=scoped||joining?new Set(appliedRanges.flatMap(rows=>rows.flatMap(r=>r.owners))):null;
       if(joining){
         const old=new Set(batches.map(b=>b.territories[0].predecessor));
         for(const id of old)scope.add(id);

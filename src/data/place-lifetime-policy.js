@@ -61,10 +61,18 @@ export function indexPlaceUrbanLifetimes(value) {
   return new Map(validatePlaceUrbanLifetimes(value).entries.map(row => [row.source+':'+row.sourceId, row]));
 }
 
+// All city lifetime and naming checks for one viewport use the same Core date.
+let latestMonth;
+export function placeMonthEnd(month) {
+  if (!latestMonth || latestMonth.month !== month)
+    latestMonth = {month, date:temporalMonthEnd(month).canonical};
+  return latestMonth.date;
+}
+
 /** No evidence is not evidence of absence; do not infer dates from GeoNames. */
 export function placeUrbanLabelActiveAtMonth(place, month, index) {
   if (typeof month!=='string'||!/^\d{4}-\d{2}$/.test(month))return !String(month||'').startsWith('-');
-  return placeUrbanLabelActiveAtDate(place, temporalMonthEnd(month).canonical, index);
+  return placeUrbanLabelActiveAtDate(place, placeMonthEnd(month), index);
 }
 
 export function placeUrbanLabelActiveAtDate(place, date, index) {

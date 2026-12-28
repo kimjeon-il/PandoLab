@@ -3,7 +3,7 @@ import {workerAssetUrl} from '../runtime/worker-asset-url.js';
 // Rows are transferred as subviews. Never concatenate a complete world and
 // all of its stroke buffers, even temporarily.
 const file='pandolab-signed-world.bin',limit=256*1024*1024;
-const layout=4,pageBytes=1024*1024,footerBytes=72;
+const layout=5,pageBytes=1024*1024,footerBytes=72;
 const encoder=new TextEncoder(),decoder=new TextDecoder('utf-8',{fatal:true});
 const hash=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),b=>b.toString(16).padStart(2,'0')).join('');
 const encode=value=>encoder.encode(JSON.stringify(value));

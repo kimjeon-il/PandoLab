@@ -152,11 +152,22 @@ export function createPlaceRuntime({ manifestUrl = new URL('../../data/places/ma
       // contains only identities eligible at the project's selected month.
       const month = view.presentation?.month??null;
       // Source identity is fixed for this runtime. Rank can vary by month.
-      const currentRecords = result.records.map(raw => {
+      const currentRecords = [];
+      let deadline=performance.now()+4;
+      for (const raw of result.records) {
+        // Normalization and dated name checks can span several input frames.
+        // Never publish part of the viewport or resume a superseded query.
+        if (performance.now()>=deadline) {
+          if (typeof globalThis.scheduler?.yield==='function') await globalThis.scheduler.yield();
+          else await new Promise(resolve=>setTimeout(resolve,0));
+          if (!viewportCurrent(current,view,viewKey,result))return false;
+          deadline=performance.now()+4;
+        }
         const prior=bySnapshotId.get(raw.id);
-        return prior&&prior.source===raw.source&&prior.sourceId===raw.sourceId&&prior.kind===raw.kind&&
+        const record=prior&&prior.source===raw.source&&prior.sourceId===raw.sourceId&&prior.kind===raw.kind&&
           prior.minZoom===raw.minZoom&&prior.priority===raw.priority&&prior.population===raw.population?prior:normalizePlace(raw);
-      }).filter(record => sourceActive(record, view.presentation));
+        if (sourceActive(record,view.presentation))currentRecords.push(record);
+      }
       return await publishAccepted(async() => {
         if (!viewportCurrent(current, view, viewKey, result))return false;
         // The worker returns highest priority first. Keep those records
@@ -203,10 +214,13 @@ export function createPlaceRuntime({ manifestUrl = new URL('../../data/places/ma
   }
   function cancelViewport() { desired = null; desiredKey = null; viewportTask = null; viewportContext = null; revision++; scheduler.cancelKey('viewport'); }
   function cancelSearch() { displaySearchGeneration++; return scheduler.cancelKey('search'); }
-  function settle(view = desired) {
+  function endInteraction() {
     const wasMoving = moving;
     moving = false;
     if (wasMoving)onSettled();
+  }
+  function settle(view = desired) {
+    endInteraction();
     if (!view)return Promise.resolve(false);
     const task = prepare(view);
     const settledKey = desiredKey;
@@ -227,7 +241,7 @@ export function createPlaceRuntime({ manifestUrl = new URL('../../data/places/ma
     cancelViewport,
     resetProject,
     beginInteraction() { moving = true; },
-    settle,
+    endInteraction, settle,
     snapshot: () => snapshot,
     selectionReferences: () => references(),
     isActive: sourceActive,

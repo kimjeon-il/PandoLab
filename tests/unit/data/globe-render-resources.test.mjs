@@ -717,8 +717,11 @@ test('moving labels prefetch a sharper tier and reuse it across zoom while capit
   const finish=async()=>{await Promise.resolve();const done=new Promise(resolve=>{ready=resolve;});assert.ok(pending);const complete=pending;pending=null;complete();await done;ready=null;};
   try{
     labels.setCandidateGroups([], [city]);
-    draw(9.5);await finish();
     draw(9.5,true);
+    assert.equal(labels.hitTest([300,200]),null);
+    await finish();
+    draw(9.5,true);
+    assert.equal(labels.hitTest([300,200])?.key,'capital','a cold city becomes pickable before the gesture ends');
     await Promise.resolve();
     assert.ok(jobs.at(-1).some(row=>row.tier===2),'moving camera should request detail before exceeding reference resolution');
     await finish();draw(10,true);assert.equal(labels.cacheStats().detailScale,2);
@@ -1104,6 +1107,16 @@ test('GPU frame budget scales with shared render memory and never mutates its li
  assert.equal(desktop.admitUpload(1024,1,{required:true}),false);
  desktop.beginFrame(2,{moving:true});
  assert.equal(desktop.stats().limits.uploadBytes,high.uploadBytes);
+ desktop.noteFrame({frameId:2,moving:true,painted:true,durationMs:40});
+ const page=2048*2048;
+ desktop.beginFrame(3,{moving:true,startedAt:now});
+ assert.equal(desktop.admitUpload(page),false);
+ assert.equal(desktop.admitUpload(high.maxSingleUploadBytes+1,1,{visiblePage:true}),false);
+ assert.equal(desktop.admitUpload(page,1,{visiblePage:true}),true);
+ assert.equal(desktop.admitUpload(page,1,{visiblePage:true}),false);
+ desktop.beginFrame(4,{moving:true,startedAt:now});
+ now+=16;
+ assert.equal(desktop.admitUpload(page,1,{visiblePage:true}),false);
 });
 
 

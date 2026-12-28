@@ -214,6 +214,7 @@ export function createViewerMap({ runtimeContext,startupAssets=null, owners, pro
     labelResources:{
       preparePlaces:labelOwner.preparePlaces,
       beginPlaceInteraction:() => labelOwner.builtinPlaces.beginInteraction(),
+      endPlaceInteraction:() => labelOwner.builtinPlaces.endInteraction(),
       disposePlaces:labelOwner.disposePlaces,
     },
     getDistributionRenderRows:createDistributionRenderRows({

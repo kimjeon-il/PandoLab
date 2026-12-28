@@ -40,7 +40,10 @@ export function bufferedPlaceBounds(bounds, currentBounds) {
   if (currentBounds) {
     const [left, bottom, right, top] = currentBounds;
     const turns = Math.round(((left + right) - (west + east)) / 720);
-    if (south >= bottom && north <= top && (right - left >= 360 ||
+    // A continent-sized window can exhaust the worker's candidate limit
+    // on distant cities after a zoom. Keep pan reuse at comparable scales.
+    const comparable = right - left <= 2 * (east - west) && top - bottom <= 2 * (north - south);
+    if (comparable && south >= bottom && north <= top && (right - left >= 360 ||
         (west + turns * 360 >= left && east + turns * 360 <= right))) return currentBounds;
   }
   // Keep a modest margin so a small pan and its return share the same query.

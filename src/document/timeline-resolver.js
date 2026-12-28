@@ -37,7 +37,10 @@ export function projectTimelineIdentity(identity, values, {immutableSource = fal
     else delete properties.style.color;
   }
   if (values.flag) {
-    if (values.flag.policy === 'default') delete properties.metadata.flagDataUrl;
+    if (values.flag.policy === 'default') {
+      delete properties.metadata.flagDataUrl;
+      properties.metadata.defaultCountryId = values.flag.defaultCountryId || properties.metadata.legacyRuntimeId || identity.id;
+    }
     else properties.metadata.flagDataUrl = values.flag.policy === 'none' ? null : values.flag.embeddedDataUrl;
   }
   return freeze({ ...identity, properties }, immutableSource);

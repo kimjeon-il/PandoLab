@@ -20,6 +20,9 @@ test('city names mark modern fallback only before the current year',()=>{
  assert.deepEqual(resolve(place,'2025-12-31').map(row=>[row.text,row.modernName]),[
   ['(현)런던',true],['(현)London',true],
  ]);
+ assert.equal(resolvePlaceLabelRows(place,languages,'2025-12-31','2025-01-01')[0].modernName,false);
+ assert.throws(()=>resolvePlaceLabelRows(place,languages,'2025-12-31','2025-02-29'));
+ assert.equal(resolve(place,'2025-12-31')[0].modernName,true);
  const historical={...place,nameTimeline:[{fromYear:100,ko:'론디니움',native:'Londinium'},{fromYear:600,ko:'런던',native:'London'}]};
  assert.deepEqual(resolve(historical,'0200-12-31').map(row=>[row.text,row.modernName]),[
   ['론디니움',false],['Londinium',false],

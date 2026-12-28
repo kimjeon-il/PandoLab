@@ -259,6 +259,37 @@ test('reduced-motion map input coalesces wheel and pointer bursts into one camer
   }finally{input.dispose();}
 });
 
+test('long gestures refresh cities without issuing a request on every camera frame',t=>{
+ const previous=globalThis.requestAnimationFrame,queued=[],queries=[],timers=new Map();
+ let released=0;
+ let now=0;
+ t.mock.method(globalThis.performance,'now',()=>now);
+ globalThis.requestAnimationFrame=fn=>queued.push(fn);
+ const domain=createViewerRenderingDomain({
+  mapRenderer:{loaded:true,getRuntimeState:()=>({mapReady:true,moving:true}),setSelection(){},
+   renderFrame:()=>({deferred:true}),failMapPreparation:e=>assert.fail(e),reportAncillaryError:e=>assert.fail(e)},
+  selectionDomain:{snapshot:()=>({})},prepareView:({frameId})=>({frameId}),
+  setTimer(fn,ms){timers.set(fn,ms);return fn;},clearTimer(fn){timers.delete(fn);},
+  labelResources:{preparePlaces(){queries.push(now);return Promise.resolve(false)},beginPlaceInteraction(){},endPlaceInteraction(){released++;},disposePlaces(){}}
+ });
+ try{
+  for(now of [0,10,25,40,400,599,600,800,1200]){domain.invalidateView('wheel');queued.shift()();}
+  assert.deepEqual(queries,[0,600,1200]);
+  domain.endInteraction('drag',100);
+  assert.equal(released,1);
+  assert.deepEqual([...timers.values()],[100]);
+  now=1250;domain.beginInteraction();
+  assert.equal(timers.size,0);
+  domain.endInteraction('pinch',150);
+  assert.equal(queries.length,3);
+  now=1400;
+  const [finish]=timers.keys();timers.delete(finish);finish();
+  assert.deepEqual(queries,[0,600,1200,1400]);
+  domain.beginInteraction();domain.endInteraction('wheel',60);
+  domain.dispose();assert.equal(timers.size,0);
+ }finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
+});
+
 test('the navigation pose is selected after input and before the immutable visual frame',()=>{
   const previous=globalThis.requestAnimationFrame,queued=[],events=[];
   globalThis.requestAnimationFrame=callback=>{queued.push(callback);return queued.length;};
@@ -334,8 +365,12 @@ test('ordinary notification uses the user-facing summary without internal error 
 
 test('busy GPU coalesces gestures before any new view or map preparation',()=>{
  const previous=globalThis.requestAnimationFrame,queue=[],calls=[];globalThis.requestAnimationFrame=fn=>{queue.push(fn);return queue.length;};
- let ready=false;const domain=createViewerRenderingDomain({mapRenderer:{loaded:true,getRuntimeState:()=>({mapReady:true,moving:true,webglContextLost:false}),canBeginNavigationFrame:()=>ready,prefetchNavigationIntent:()=>calls.push('intent'),flushInput:()=>calls.push('input'),prepareNavigationFrame:()=>calls.push('navigation'),setSelection(){},renderFrame:()=>{calls.push('render');return{succeeded:true}},canPresentVisualFrame:()=>true,commitVisualFrame:()=>{calls.push('commit');return true},failMapPreparation:e=>assert.fail(e),reportAncillaryError:e=>assert.fail(e)},selectionDomain:{snapshot:()=>({})},prepareView:()=>{calls.push('view');return{frameId:1}},labelResources:{preparePlaces:()=>Promise.resolve(false),beginPlaceInteraction(){},disposePlaces(){}}});
- try{domain.invalidateView('drag');queue.shift()();assert.deepEqual(calls,['intent']);assert.equal(queue.length,1);domain.invalidateView('latest-drag');queue.shift()();assert.deepEqual(calls,['intent','intent']);ready=true;queue.shift()();assert.deepEqual(calls,['intent','intent','input','navigation','view','render','commit']);}finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
+ let ready=false;const domain=createViewerRenderingDomain({mapRenderer:{loaded:true,getRuntimeState:()=>({mapReady:true,moving:true,webglContextLost:false}),canBeginNavigationFrame:()=>ready,flushInput:()=>calls.push('input'),prepareNavigationFrame:()=>calls.push('navigation'),setSelection(){},renderFrame:()=>{calls.push('render');return{succeeded:true}},canPresentVisualFrame:()=>true,commitVisualFrame:()=>{calls.push('commit');return true},failMapPreparation:e=>assert.fail(e),reportAncillaryError:e=>assert.fail(e)},selectionDomain:{snapshot:()=>({})},prepareView:()=>{calls.push('view');return{frameId:1}},labelResources:{preparePlaces:()=>Promise.resolve(false),beginPlaceInteraction(){},disposePlaces(){}}});
+ try{
+  domain.invalidateView('drag');queue.shift()();assert.deepEqual(calls,[]);assert.equal(queue.length,1);
+  domain.invalidateView('latest-drag');queue.shift()();assert.deepEqual(calls,[]);assert.equal(queue.length,1);
+  ready=true;queue.shift()();assert.deepEqual(calls,['input','navigation','view','render','commit']);
+ }finally{domain.dispose();globalThis.requestAnimationFrame=previous;}
 });
 
 test('prolonged GPU wait polls at a bounded cadence and preserves latest input',()=>{

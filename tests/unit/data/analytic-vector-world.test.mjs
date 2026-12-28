@@ -69,6 +69,15 @@ test('vector GPU surface binds a structural float texture and retains it across 
  assert.match(surface.mesh.material.fragmentShader,/queryProgram/);
  surface.present({atlas,palette},ctx(12));assert.equal(surface.mesh.material.uniforms.vectorTable.value,t);assert.equal(surface.stats().vectorUploads,1);
  assert.equal(surface.mesh.material.uniforms.nearView.value,1);
+ const water=new Map([['sea',{visible:true}],['lake',{builtin:true,visible:true}]]);
+ const painted=ctx(12);
+ for(const [lakes,expected] of [[true,4],[false,3],[true,4]]){
+  surface.present({atlas,palette},{...painted,style:{...painted.style,water,lakes}});
+  assert.equal(surface.mesh.material.uniforms.vectorLayers.value,expected);
+ }
+ surface.present({atlas,palette},{...painted,style:{...painted.style,water:new Map()}});
+ assert.equal(surface.mesh.material.uniforms.vectorLayers.value,2);
+ assert.equal(surface.stats().vectorUploads,1);
  const other=bindFaceWorld([[edge(10,0,points.map(([x,y])=>[x+4,y]))],[],[],[]],{});
  surface.present({atlas:other,palette},ctx(12));surface.present({atlas,palette},ctx(12));
  assert.equal(surface.mesh.material.uniforms.vectorTable.value,t);assert.equal(surface.stats().vectorUploads,2);surface.dispose();

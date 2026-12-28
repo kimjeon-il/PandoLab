@@ -13,10 +13,10 @@ function fixture({compile=null,fence=false,fenceTimers=null,vector=false,cold=fa
  const gl={NO_ERROR:0,getError:()=>{state.getErrors++;return state.errorCode},isContextLost:()=>false};if(fence)Object.assign(gl,{SYNC_GPU_COMMANDS_COMPLETE:1,ALREADY_SIGNALED:2,CONDITION_SATISFIED:3,TIMEOUT_EXPIRED:4,WAIT_FAILED:5,fenceSync(){state.fences++;return{serial:state.fences}},flush(){},clientWaitSync(){state.waits++;return state.fenceReady?2:4},deleteSync(){state.deletedFences++}});
  const renderer={capabilities:{maxTextureSize:4096},extensions:{has:()=>true},debug:{},setClearColor(){},getContext:()=>gl,setRenderTarget(t){state.target=t;log.push(['target',t?.id??null])},getRenderTarget:()=>state.target,
  setDrawingBufferSize(w,h,dpr){state.display=null;log.push(['resize',w,h,dpr])},render(scene){if(state.target){if(state.fail){state.fail=false;throw Error('stage failure')}state.target.texture.data=vector?state.vectorColor.slice():scene.rows[0].material.uniforms.rasterTexture.value.image.data.slice();log.push(['stage',state.target.id]);}else{if(state.failCopy){state.failCopy=false;throw Error('copy failure')}state.display=scene.rows[0].material.uniforms.image.value.data.slice();log.push(['display']);}},dispose(){}};
- const labels={setPalette(){},update:()=>true,hitSnapshot:()=>state.labelHit??(p=>!vector&&p[0]===1?'label':null),drawCalls:()=>state.labelDrawCalls??0,flushUploads(){},restoreTextures(){},dispose(){}};
+ const labels={setPalette(){},update:()=>true,hitSnapshot:()=>state.labelHit??(p=>!vector&&p[0]===1?'label':null),drawCalls:()=>state.labelDrawCalls??0,flushUploads:()=>!state.deferLabelUpload,restoreTextures(){},dispose(){}};
  if(compile)renderer.compileAsync=(scene)=>compile(scene,state.target);
- const plans=new Map();const createWorldAtlas=()=>{let plan,prepared=null;log.push(['atlas-create']);return{warmScene:new Scene(),preflightVectorStrokes(g){if(cold){prepared=g.atlas;log.push(['preflight']);}},beginFirstPackedDirect(a){return cold&&prepared===a?{}:null;},completeFirstPackedDirect(t,ok,failed){if(t)log.push(['cold-complete',ok,!!failed]);},present(g){const id=g.atlas.rows;if(!plans.has(id))plans.set(id,{});plan=plans.get(id);state.vectorColor=g.palette;log.push(['bind',g.atlas.day]);},directStrokeIdentity:()=>plan,renderStrokes(_r,_c,_camera,token){log.push(token?['cold-stroke']:['stroke']);if(token&&state.failCold){state.failCold=false;throw Error('direct stroke failure');}return true;},stats:()=>({}),reset(){plans.clear();},dispose(){}};};
- const canvas={},residency={set(){},remove(){}};const surface=createAnalyticViewerThreeSurface(THREE,{canvas,context:gl,palette:{background:'#000',labels:{}},residency,cacheBudget:{totalRenderBytes:100000,labelAtlasBytes:4096},createRenderer:()=>renderer,createLabels:()=>labels,createGpuPreparation:()=>({stats:()=>({}),dispose(){},restore(){}}),createGpuBudget:()=>({beginFrame(){}}),...(vector?{createWorldAtlas}:{}),...(fenceTimers??{})});
+ const plans=new Map();const createWorldAtlas=()=>{let plan,prepared=null;log.push(['atlas-create']);return{warmScene:new Scene(),preflightVectorStrokes(g){if(cold){prepared=g.atlas;log.push(['preflight']);}},beginFirstPackedDirect(a){return cold&&prepared===a?{}:null;},completeFirstPackedDirect(t,ok,failed){if(t)log.push(['cold-complete',ok,!!failed]);},present(g){const id=g.atlas.rows;if(!plans.has(id))plans.set(id,{});plan=plans.get(id);state.vectorColor=g.palette;log.push(['bind',g.atlas.day]);},directStrokeIdentity:()=>plan,invalidateStrokeMask(){log.push(['invalidate-mask']);},renderStrokes(_r,_c,_camera,token){log.push(token?['cold-stroke']:['stroke']);if(token&&state.failCold){state.failCold=false;throw Error('direct stroke failure');}return true;},stats:()=>({}),reset(){plans.clear();},dispose(){}};};
+ const canvas={},residency={set(){},remove(){}};const surface=createAnalyticViewerThreeSurface(THREE,{canvas,context:gl,palette:{background:'#000',labels:{}},residency,cacheBudget:{totalRenderBytes:100000,labelAtlasBytes:4096},createRenderer:()=>renderer,createLabels:()=>labels,onLabelReady:()=>log.push(['label-wake']),createGpuPreparation:()=>({stats:()=>({}),dispose(){},restore(){}}),createGpuBudget:()=>({beginFrame(){}}),...(vector?{createWorldAtlas}:{}),...(fenceTimers??{})});
  return{surface,state,log,canvas};
 }
 const frame=(width,height,r)=>{const camera=createGlobeCamera({center:[0,0],zoom:8},{width,height});return{context:{camera,width,height,viewportWidth:width,viewportHeight:height,dpr:1},rgba:new Uint8Array(width*height*4).fill(r)}};
@@ -35,6 +35,16 @@ test('bounded first raster also bounds the actual GPU render target on high-DPR 
 
 test('GPU completion fence prevents preparing a second pending frame and releases without blocking',()=>{const {surface,state}=fixture({fence:true});assert(surface.canBeginFrame());surface.submit(frame(3,2,7));assert.equal(state.fences,1);assert.equal(surface.canBeginFrame(),false);assert.equal(surface.canBeginFrame(),false);assert.equal(state.deletedFences,0);state.fenceReady=true;assert(surface.canBeginFrame());assert.equal(state.deletedFences,1);surface.submit(frame(3,2,9));surface.restore();assert.equal(state.deletedFences,2);surface.dispose();});
 
+test('a stationary camera retries deferred city uploads until drawable',()=>{
+ const {surface,state,log}=fixture();
+ state.deferLabelUpload=true;
+ surface.submit(frame(3,2,7));
+ assert.equal(log.filter(([event])=>event==='label-wake').length,1);
+ state.deferLabelUpload=false;
+ surface.submit(frame(3,2,7));
+ assert.equal(log.filter(([event])=>event==='label-wake').length,1);
+ surface.dispose();
+});
 test('same-frame label preparation is not repeated during GPU submission',()=>{const {surface}=fixture(),f=frame(3,2,7);surface.prepareLabels(f.context,{poseKey:'same'});surface.submit(f);assert.equal(surface.stats().gpuCadence.labelPreparations,1);assert.equal(surface.stats().gpuCadence.duplicateLabelPreparationsAvoided,1);surface.dispose();});
 
 test('steady fenced motion defers driver error round trips until actual GPU completion, without losing error reporting',()=>{
