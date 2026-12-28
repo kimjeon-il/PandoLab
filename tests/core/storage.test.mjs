@@ -16,7 +16,7 @@ import {hydrateReports,reportRegistry,regionalOriginal} from '../../tools/data/l
 import {storeLibraryData,runtimeStoreIndex,publishLibraryRuntime} from '../../tools/data/library-store.mjs';
 import {libraryStoragePath} from '../../tools/data/library-storage-paths.mjs';
 import {decodeArchiveEntry,withLibraryLock} from '../../tools/data/library-context.mjs';
-import {publishLibraryReports,checkLibraryReports} from '../../tools/data/library-report-publication.mjs';
+import {publishLibraryReports,checkLibraryReports,planReportDraftCompaction,switchReportDraft} from '../../tools/data/library-report-publication.mjs';
 import {previewGeneratedCleanup,applyGeneratedCleanup} from '../../tools/data/worktree-generated.mjs';
 import {installFrontendSnapshot} from '../../tools/data/worktree-storage.mjs';
 import {collectRuntimeDataAssets} from '../../src/data/runtime-manifest-assets.js';
@@ -629,6 +629,35 @@ test('scoped report publication keeps local and remote history independent',t=>{
  assert.equal(read(f.root,'config/library-data.json'),pin);
  assert.equal(git(f.data,'show','refs/pando/reports/main:'+path),'# original evidence');
  assert.equal(checkLibraryReports({root:f.root,prefixes:scope}).revision,result.revision);
+});
+
+test('owner draft compaction keeps selected evidence independently readable and rejects stale or shared removals',()=>{
+ const parent={revision:'1'.repeat(40),index:{files:{}}}, id='2'.repeat(40);
+ const root='reports/development/storage/recovery/', kept=root+'objects/original.bin', superseded='reports/history/selected.json';
+ const retired=root+'objects/obsolete.bin', manifest=root+'manifest.json';
+ const source={path:'assets/data/territorial-entities/source/geometry',resources:[{file:'objects/original.bin'}]};
+ const generated={path:'assets/data/builtin-world/generated/v1/index.json',resources:[{file:'objects/obsolete.bin'}]};
+ const bodies=new Map([[kept,Buffer.from('retained evidence')],[retired,Buffer.from('ended')],[superseded,Buffer.from('published')],
+   [manifest,Buffer.from(JSON.stringify({entries:[source,generated]}))]]);
+ const files=Object.fromEntries([...bodies].map(([key,body])=>[key,{stored:key,bytes:body.length,sha256:contentHash(body),encoding:'identity'}]));
+ const original=planEdition(parent,{files},bodies);
+ const draft={draft:true,revision:id,parent:parent.revision,base:parent.revision,locations:original.locations,index:{files},decode:e=>bodies.get(e.stored)};
+ const published={revision:'3'.repeat(40),index:{files:{[superseded]:files[superseded]}},decode:draft.decode};
+ const registry={owners:{active:{revision:parent.revision,overrides:{[kept]:id,[retired]:id,[manifest]:id,[superseded]:published.revision}}}};
+ const args={draft,parent,registry,owner:'active',published,remove:new Map([[retired,files[retired].sha256]])};
+ const {plan,next}=planReportDraftCompaction(args);
+ const e=plan.locations[kept];
+ assert.deepEqual([...plan.batches.get(e.object).subarray(e.offset,e.offset+e.length)],[...bodies.get(kept)]);
+ assert.deepEqual(next.owners.active.overrides,{[kept]:plan.revision,[manifest]:plan.revision,[superseded]:published.revision});
+ const expected=Buffer.from(JSON.stringify({entries:[source]},null,2)+'\n');
+ assert.equal(plan.locations[manifest].sha256,contentHash(expected));
+ assert.throws(()=>planReportDraftCompaction({...args,remove:new Map([[kept,files[kept].sha256]])}),/original recovery/);
+ assert.equal(registry.owners.active.overrides[retired],id);
+ assert.throws(()=>planReportDraftCompaction({...args,remove:new Map([[retired,'stale']])}),/another original/);
+ assert.throws(()=>planReportDraftCompaction({...args,published:{...published,decode:()=>Buffer.from('corrupt')}}),/Unverified/);
+ assert.throws(()=>planReportDraftCompaction({...args,registry:{owners:{...registry.owners,second:registry.owners.active}}}),/Another selection/);
+ const replacement={...draft,revision:plan.revision,decode:()=>Buffer.from('broken')};
+ assert.throws(()=>switchReportDraft({registry,next,previous:draft,replacement,owner:'active'}),/readback failed/);
 });
 
 test('remote report changes retain independent locations and exclude removed originals',async()=>{
