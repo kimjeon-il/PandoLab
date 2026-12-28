@@ -436,6 +436,25 @@ function splitParentPeriod(descriptor,start,end,expected,parentId){
   rows.splice(pos,1,...parts);
 }
 
+// The Viewer checks every dated transition, including ones between month ends.
+// Validate the edited owners with their parent chains before saving. Ancestors
+// supply lifetime and affiliation context without loading their geometry.
+function validateTerritoryDates(index,owners,assets){
+  const records=index.readIndex.records,scope=new Set(owners);
+  const parents=Map.groupBy(records.parentRelations,r=>r.objectRef.id);
+  for(const id of scope)for(const r of parents.get(id)??[])if(r.parentId)scope.add(r.parentId);
+  const included=r=>scope.has(r.objectRef.id);
+  normalizeTimelineRecords({schemaVersion:records.schemaVersion,lifetimes:records.lifetimes.filter(included),
+    parentRelations:records.parentRelations.filter(included),propertyBindings:[],
+    geometryBindings:records.geometryBindings.filter(r=>owners.has(r.objectRef.id))},{
+    entities:index.readIndex.identities.filter(row=>scope.has(row.id)).map(row=>({
+      objectRef:{domain:'territorial',id:row.id},entityKind:row.properties.entityKind})),
+    geometryType:ref=>{
+      const asset=assets.get(ref.id);
+      return asset?.version===ref.version?asset.type:'';
+    }});
+}
+
 // A documented polity can predate its available outlines. Register it without
 // reading face chunks. A documented parent does not imply an outline.
 export function unmappedTerritories(read,definitions,readSource){
@@ -455,17 +474,7 @@ export function unmappedTerritories(read,definitions,readSource){
   const registry=registerTerritories(index,definitions,readSource);
   encodeBuiltinCountries(index,countries,files);
   finalizeBuiltinWorldFiles(index,files,{previousIndex});
-  if(definitions.some(d=>d.parents)){
-    const records=index.readIndex.records,scope=new Set(definitions.map(d=>d.id));
-    const parents=Map.groupBy(records.parentRelations,r=>r.objectRef.id);
-    for(const id of scope)for(const r of parents.get(id)??[])if(r.parentId)scope.add(r.parentId);
-    const included=r=>scope.has(r.objectRef.id);
-    normalizeTimelineRecords({schemaVersion:records.schemaVersion,lifetimes:records.lifetimes.filter(included),
-      parentRelations:records.parentRelations.filter(included),geometryBindings:[],propertyBindings:[]},{
-      entities:index.readIndex.identities.filter(row=>scope.has(row.id)).map(row=>({
-        objectRef:{domain:'territorial',id:row.id},entityKind:row.properties.entityKind})),
-      geometryType:()=>''});
-  }
+  if(definitions.some(d=>d.parents))validateTerritoryDates(index,new Set(definitions.map(d=>d.id)),new Map());
   return {files,registry};
 }
 
@@ -674,6 +683,7 @@ export function topologyCatalog(data,read,batches=[],readSource,scope=null,{boun
   index.geometryAssets=[...assets.values()];
   encodeBuiltinCountries(index,changed,files);
   finalizeBuiltinWorldFiles(index,files,{previousIndex:previous,faceEdition:true,deferIndex});
+  if(affected.size)validateTerritoryDates(index,affected,assets);
   validateBuiltinReadIndex(index);
   const retained=new Set(builtinCountryAssets(index).map(s=>s.file));
   return {files,registry,index,removed:builtinCountryAssets(previous).filter(s=>!retained.has(s.file)),count:changed.length};
