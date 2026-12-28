@@ -8,6 +8,7 @@ import {outlineCoordinates,indexedCoordinates,inspectionVertex} from '../../src/
 import {worldFaceRoot} from './globe-analytic-outlines.mjs';
 import {createCountryLabelAnchorComputer} from './country-label-anchor.mjs';
 import {runInNewContext} from 'node:vm';
+import {encodeFaceManifest} from './globe-analytic-source.mjs';
 
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const digest=v=>sha(JSON.stringify(v));
@@ -34,10 +35,10 @@ export function countryAreaCalculator(d3Source){
 
 // Bind presentation to the same immutable edit as the signed topology.
 // Country names and changes of sovereignty do not change the geometry key.
-export function storeFacePresentation({data,index,files,prior,receipts,changed,removalReceipts,d3Source}){
- const path=worldFaceRoot+'manifest.json',manifest=JSON.parse(files.get(path));
+export function storeFacePresentation({data,index,files,prior,receipts,changed,removalReceipts,d3Source,delta}){
+ const path=worldFaceRoot+'manifest.json',manifest=delta?.manifest??JSON.parse(files.get(path));
  if(!manifest.renderIndex)throw Error('Missing face index before presentation save');
- const old=JSON.parse(prior.get(path)),previous=new Map((old.chunks.presentation??[]).map(s=>[s.content,s]));
+ const old=delta?.prior??JSON.parse(prior.get(path)),previous=new Map((old.chunks.presentation??[]).map(s=>[s.content,s]));
  const assets=new Map(index.geometryAssets.map(a=>[JSON.stringify([a.id,a.version]),a]));
  const todo=[],kept=new Map(),missing=new Set(),pending=new Map(),retained=new Set();
  const recipe=digest(['face-presentation-1',sha(d3Source)]);
@@ -55,8 +56,11 @@ export function storeFacePresentation({data,index,files,prior,receipts,changed,r
   if(!asset)throw Error('Missing presentation binding '+ref.id);
   const content=asset.contentSha256,oldSpec=previous.get(content);
   if(kept.has(content)||missing.has(content))continue;
+  // Boundary deltas only append to a published vertex pool. No existing
+  // presentation can refer to a new slot, even if the tail page grew.
   if(oldSpec&&old.presentationRecipe===recipe&&oldSpec.pages.every(i=>
-    vertices[i]?.sha256===old.chunks.vertex[i]?.sha256&&offsets[i]===oldSpec.starts[i])){
+    offsets[i]===oldSpec.starts[i]&&(vertices[i]?.sha256===old.chunks.vertex[i]?.sha256||
+     (delta&&vertices[i]?.count>=old.chunks.vertex[i].count)))){
    const file=worldFaceRoot+oldSpec.file,bytes=prior.get(file);
    if(bytes){
     if(sha(bytes)!==oldSpec.sha256)throw Error('Corrupt stored inspection '+content);
@@ -66,9 +70,9 @@ export function storeFacePresentation({data,index,files,prior,receipts,changed,r
   }else{todo.push(row);missing.add(content);}
  }
  if(todo.length){
-  const lookup=createOutlineLookup(data,todo),anchor=createCountryLabelAnchorComputer(d3Source),area=countryAreaCalculator(d3Source);
-  const ids=new WeakMap();
-  data.topology.points.forEach(({xy},i)=>ids.set(xy,i));
+  const lookup=createOutlineLookup(data,todo,{periods:delta?.periods}),anchor=createCountryLabelAnchorComputer(d3Source),area=countryAreaCalculator(d3Source);
+  const ids=delta?.vertexNumbers??new WeakMap();
+  if(!delta)data.topology.points.forEach(({xy},i)=>ids.set(xy,i));
   for(const row of todo){
    const ref=row.geometryRef,asset=assets.get(JSON.stringify([ref.id,ref.version]));
    const {geometry,bounds,before}=lookup.boundary(row.objectRef.id,asset);
@@ -101,7 +105,7 @@ export function storeFacePresentation({data,index,files,prior,receipts,changed,r
   if(pending.has(file)||retained.has(file))removalReceipts.delete(file);
   else{files.delete(file);changed.delete(file);removalReceipts.set(file,{path:file,sha256:s.sha256});}
  }
- pending.set(path,Buffer.from(JSON.stringify(manifest)));
+ pending.set(path,encodeFaceManifest(manifest,delta?.prior));
  for(const [file,bytes] of pending){
   files.set(file,bytes);
   if(!prior.get(file)?.equals(bytes))changed.set(file,bytes);

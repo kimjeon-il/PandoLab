@@ -1,5 +1,4 @@
-import {gunzipSync} from 'node:zlib';
-import {edition} from './library-editions.mjs';
+import {edition,editionDescriptor} from './library-editions.mjs';
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {closeSync,existsSync,lstatSync,mkdirSync,openSync,readFileSync,readdirSync,realpathSync,statfsSync,unlinkSync,writeFileSync} from "node:fs";
@@ -38,9 +37,13 @@ export function libraryRelease(root,config,{fetch}){
     if(!packed||contentHash(packed).slice(0,40)!==config.revision)throw Error('Missing or invalid edition descriptor: '+config.revision);
     if(!existsSync(file)){
       mkdirSync(directory,{recursive:true});
-      writeFileSync(file,packed,{flag:'wx'});
+      try{writeFileSync(file,packed,{flag:'wx'});}
+      catch(error){
+        if(error.code!=='EEXIST'||!readFileSync(file).equals(packed))throw error;
+      }
     }
-    return {index:()=>JSON.parse(gunzipSync(packed,{maxOutputLength:128*1024**2})).index,
+    const descriptor=()=>editionDescriptor(config.revision,packed);
+    return {descriptor,index:()=>descriptor().index,
       decode:entry=>edition(config.revision).decode(entry),
       prefetch:paths=>edition(config.revision).prefetch(paths)};
   }

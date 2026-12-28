@@ -177,6 +177,36 @@ test('Core time selection resolves the active lifetime, geometry, name and paren
   } finally {session.delete();}
 });
 
+test('Core keeps living territories and dated parents through unmapped periods',async()=>{
+  const {createDocumentSessionRuntime}=await import('../../src/document/core-document-runtime.js');
+  const {createCoreDocumentReadModel}=await import('../../src/document/core-document-read-model.js');
+  const project=readFixture(),records=project.timelineRecords;
+  records.geometryBindings=records.geometryBindings.filter(row=>row.objectRef.id!=='C');
+  records.parentRelations=records.parentRelations.filter(row=>row.objectRef.id!=='C');
+  records.geometryBindings.find(row=>row.id==='B:modern-shape').validFrom='1916-02';
+  const model=createCoreDocumentReadModel(project);
+  const runtime=createDocumentSessionRuntime({loadModule:core,validateFlagDataUrl(){},currentMonth:()=> '1915-12'});
+  const context={throwIfCancelled(){}};
+  try{
+    const loaded=await runtime.load({storageJson:JSON.stringify(project)},context);
+    (await model.prepareTransition(loaded,'core.document-load'))();
+    const move=async month=>{
+      const result=await runtime.setTimelineCursor({month,expectedEpoch:model.world().sourceEpoch},context);
+      model.acceptTransition(result,'core.document-timeline-cursor');
+      return model.world().byId.get('B');
+    };
+    assert.equal(model.world().byId.get('C').geometryRef,null);
+    assert.equal((await move('1915-12')).parentId,'A');
+    const child=await move('1916-01');
+    assert.deepEqual(child.ancestors,['C']);
+    assert.equal(child.geometryRef,null);
+    assert.equal(model.territorialViews().find(row=>row.id==='B').geometryRef,null);
+    assert.equal((await move('1916-02')).geometryRef.version,1);
+    assert.equal((await move('1916-01')).geometry,null);
+    assert.equal(await move('1920-04'),undefined);
+  }finally{await runtime.dispose();}
+});
+
 test('Core timeline geometry catalog rejects incompatible and missing territory geometry', async()=>{
   const engine=await core();
   const project=readFixture();

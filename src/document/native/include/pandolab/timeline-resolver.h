@@ -4,13 +4,14 @@
 #include <map>
 #include <memory>
 #include <iterator>
+#include <optional>
 #include <set>
 
 namespace pandolab {
 using ResolvedProperties = std::map<std::string, std::string>;
 struct ResolvedEntity {
     ObjectRef objectRef;
-    GeometryRef geometryRef;
+    std::optional<GeometryRef> geometryRef;
     std::string rendering = "{}";
     std::string parentId, coverageMode, rootId;
     std::vector<std::string> ancestors;

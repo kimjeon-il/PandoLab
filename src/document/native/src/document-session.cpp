@@ -23,7 +23,9 @@ std::string temporalWorldSha256(const ResolvedWorld& world) {
     append(std::to_string(world.entities().size()));
     for (const auto& row:world.entities()) {
         append(row.objectRef.domain); append(row.objectRef.id);
-        append(row.geometryRef.id); append(std::to_string(row.geometryRef.version));
+        // Empty IDs are reserved: no geometry binding in this period.
+        append(row.geometryRef?row.geometryRef->id:"");
+        append(row.geometryRef?std::to_string(row.geometryRef->version):"");
         append(row.rendering); append(row.parentId); append(row.coverageMode); append(row.rootId);
         append(std::to_string(row.ancestors.size()));
         for (const auto& parent:row.ancestors)append(parent);

@@ -174,8 +174,9 @@ export function createObjectSearchController({
     focus.dataset.itemId = item.id;
     focus.dataset.searchRowRevision = String(rowRevision);
     focus.dataset.searchProjectScope = projectScope;
-    focus.dataset.tooltip = '선택 객체로 이동';
-    focus.setAttribute('aria-label', `${item.name} 선택 객체로 이동`);
+    focus.disabled = Boolean(item.unmapped);
+    focus.dataset.tooltip = item.unmapped?'이 시점의 경계 자료 없음':'선택 객체로 이동';
+    focus.setAttribute('aria-label', `${item.name} ${focus.dataset.tooltip}`);
     const focusIcon = createIcon?.('focus', 'ui-icon');
     if (focusIcon) focus.append(focusIcon);
     row.append(select, focus);
@@ -296,7 +297,7 @@ export function createObjectSearchController({
   }
   function commitRows(query, rows, truncated) {
     const next = { source: resourceKey(['object-search', projectScope]), content: resourceKey(rows.map(item =>
-      [item.key, item.id, item.layerGroup, item.name || '', item.typeLabel || '', item.flagUrl || ''])),
+      [item.key, item.id, item.layerGroup, item.name || '', item.typeLabel || '', item.flagUrl || '', Boolean(item.unmapped)])),
       preparation: 'search-rows-v1', context: null, presentation: resourceKey([query, truncated]) };
     const results = elements.searchResults;
     if (!resourceUpdate(renderedDependencies, next).present) {
@@ -466,7 +467,7 @@ export function createObjectSearchController({
   }
 
   async function focusResult(target) {
-    if (!currentRow(target)) return false;
+    if (target.disabled || !currentRow(target)) return false;
     const group = target.dataset.objectSearchFocus;
     const id = target.dataset.itemId;
     if (!group || !id) return false;

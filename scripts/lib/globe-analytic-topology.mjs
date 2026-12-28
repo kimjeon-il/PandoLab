@@ -41,7 +41,7 @@ function topologyPages(reuse,root){
   const key=kind+':'+pageFor(id);
   if(!loaded.has(key)){
    const hash=root.pages[key];
-   const rows=hash?reuse.get(blockKind,hash):[];
+   const rows=hash?reuse.get(blockKind,hash,key):[];
    if(!rows)throw new MissingPage(key);
    loaded.set(key,hash?rows.slice():rows);
   }
@@ -60,14 +60,17 @@ function topologyPages(reuse,root){
  function finish(){
   if(!reuse)return;
   for(const key of changed){
-   const rows=loaded.get(key),h=digest(rows);
-   if(root.pages[key]!==h||!reuse.has?.(blockKind,h))reuse.put(blockKind,h,rows,key);
+   const rows=loaded.get(key),json=JSON.stringify(rows),h=hash(json);
+   if(root.pages[key]!==h||!reuse.has?.(blockKind,h))reuse.put(blockKind,h,rows,key,json);
    root.pages[key]=h;
   }
   changed.clear();
   for(const h of Object.values(root.pages))reuse.retain?.(blockKind,h);
  }
- return {get,set,edge,finish};
+ return {get,set,edge,finish,retained(key,hash){
+  // page() slices the array. Edits replace rows through set() and edge().
+  if(root.pages[key]===hash&&!changed.has(key))return loaded.get(key);
+ }};
 }
 
 // The signed references, spatial ranges and reverse edges travel with the
@@ -77,7 +80,98 @@ function indexInputs(m,bounds){
  const {vertex,run,arc,owner}=m.chunks;
  return digest([bounds,vertex,run,arc,owner,m.variants,m.decisions,m.periods]);
 }
+
+// The signed-face Viewer and its picker use the same directed paths and
+// dated owners. None of their inputs is a triangle, LOD or mesh slot. Only
+// retire the named mesh records against an intact, already stored index.
+// Unknown display data, outline repairs and temporal joins are independent.
+const triangleReviews=[
+ 'displayMeshRepairs','displayOwnerMeshExclusions','displayOwnerMeshInclusions',
+ 'displayZeroWidthLoopFills','displayEquivalentMicrofaceInclusions',
+ 'displayBorrowedNativeTriangleFills','displayRefinedDiagonalRepairs',
+ 'displayBoundaryTriangleRepairs','displayBracketedBoundaryTriangleFills'
+];
+export function retireTriangleReviews(read,bounds){
+ const bytes=read(indexPath),source=read.manifest??JSON.parse(bytes);
+ check(source.renderIndex&&source.chunks?.render,'stored signed faces required');
+ if(read.manifest)check(same(JSON.parse(bytes),source),'changed triangle review base');
+ const index=prepareTopology(read,null,bounds,null,undefined,{sourceOnly:true});
+ const {db:{get},path,sourceDigest}=index;
+ check(index.stored&&index.closure.verified,'unverified triangle review base');
+ const manifest={...source},retired=[],held=[],checkedFaces=new Map(),checkedArcs=new Map();
+ function verifyArc(id){
+  if(checkedArcs.has(id))return checkedArcs.get(id);
+  const arc=get('a',id);
+  if(!arc)return;
+  check(arc.id===id,'wrong signed edge '+id);
+  const endpoints=v=>{
+   const points=path(v.refs);
+   check(points.length>=2&&digest(points)===v.sourceSha256,'changed signed path '+id);
+   return [points[0],points.at(-1)];
+  };
+  const verified={left:arc.left,right:arc.right,points:endpoints(arc),
+   variants:arc.variants.map(v=>({from:v.from,to:v.to,points:endpoints(v)}))};
+  checkedArcs.set(id,verified);
+  return verified;
+ }
+ function verifyFace(face){
+  if(checkedFaces.has(face))return checkedFaces.get(face);
+  const sides=get('s',face),history=get('o',face);
+  if(!sides?.length||!history?.length)return;
+  const receipt=certifyAnalyticSource({sourceDigest,ownerHistories:()=>new Map([[face,history]]),
+   *iterateArcs(){
+    for(const id of sides){
+     const arc=verifyArc(id);
+     check(arc&&(arc.left===face||arc.right===face),'wrong signed side '+id);
+     yield {...arc,left:arc.left===face?face:0,right:arc.right===face?face:0};
+    }
+   }
+  });
+  check(receipt.verified&&receipt.faceEpochChecks===get('epochs',face),'invalid dated face '+face);
+  checkedFaces.set(face,receipt);
+  return receipt;
+ }
+ for(const kind of triangleReviews){
+  if(!Object.hasOwn(source,kind))continue;
+  check(Array.isArray(source[kind]),'bad triangle reviews '+kind);
+  const retained=[];
+  for(const row of source[kind]){
+   const faces=new Set(),arcs=new Set();
+   let reason;
+   function visit(value){
+    if(!value||typeof value!=='object')return;
+    for(const [key,child] of Object.entries(value)){
+     if(key==='face'||key==='sourceFace'||key==='peer'){
+      if(positive(child))faces.add(child);else reason='invalid face';
+     }else if(key==='id'&&typeof child==='number'){
+      if(positive(child))arcs.add(child);else reason='invalid edge';
+     }else visit(child);
+    }
+   }
+   visit(row);
+   const receipt={kind,reviewSha256:digest(row),faces:[...faces],arcs:[...arcs]};
+   if(!faces.size)reason='missing face';
+   for(const face of faces)if(!verifyFace(face))reason='unbound face '+face;
+   for(const id of arcs)if(!verifyArc(id))reason='unbound edge '+id;
+   if(reason){held.push({...receipt,reason});retained.push(row);}
+   else retired.push({...receipt,reason:'signed-face-index'});
+  }
+  if(retained.length)manifest[kind]=retained;
+  else delete manifest[kind];
+ }
+ check(indexInputs(manifest,bounds)===source.renderIndex.inputs,'changed signed inputs');
+ return {manifest,retired,held,sourceDigest,faces:checkedFaces.size,arcs:checkedArcs.size,
+  epochs:[...checkedFaces.values()].reduce((n,r)=>n+r.faceEpochChecks,0)};
+}
 const indexPath=analyticWorldRoot+'manifest.json';
+// Only a checked, in-process rebuild from the pinned reader can provide
+// this shortcut. A fresh database derives versions from the stored pages.
+const changedArcSets=new WeakMap();
+export function storedArcChanges(index,previous,root){
+ const known=changedArcSets.get(index);
+ check(known&&known.previous===previous&&known.root===root,'wrong arc change baseline');
+ return known.arcs;
+}
 function storedPages(manifest,read,bounds){
  const {renderIndex:index,chunks:{render}}=manifest;
  check(index?.version===1&&index.inputs===indexInputs(manifest,bounds)&&Array.isArray(render),'stale render index');
@@ -102,14 +196,14 @@ function storedPages(manifest,read,bounds){
 }
 
 export function storeFaceIndex(files,previous,bounds,progress=()=>{},archive){
- const manifest=JSON.parse(files.get(indexPath));
- const prior=previous?.has(indexPath)?JSON.parse(previous.get(indexPath)):null;
+ const manifest=archive?.delta?.manifest??JSON.parse(files.get(indexPath));
+ const prior=archive?.delta?.prior??(previous?.has(indexPath)?JSON.parse(previous.get(indexPath)):null);
  const saved=prior?.renderIndex||prior?.chunks.render?storedPages(prior,archive?.read??(p=>previous.get(p)),bounds):null;
  const state=saved?.base??{pages:{},events:{},ownerKeys:{},neutral:{},arcCount:0,variants:0,faces:0,epochs:0};
  const records=new Map(),pending=new Map();
- function store(key,value,page=''){
+ function store(key,value,page='',json){
   if(saved?.records.has(key)||records.has(key))return;
-  const raw=Buffer.from(JSON.stringify(value));
+  const raw=Buffer.from(json??JSON.stringify(value));
   check(raw.length<=128*1024**2,'oversized render record');
   const bytes=gzipSync(raw,{level:6}),file='render/'+key+'.json.gz';
   const record={file,sha256:hash(bytes),content:key,size:raw.length,count:Array.isArray(value)?value.length:1};
@@ -117,15 +211,18 @@ export function storeFaceIndex(files,previous,bounds,progress=()=>{},archive){
   records.set(key,record);
   pending.set(analyticWorldRoot+file,bytes);
  }
- const db=topologyPages({get:(_,k)=>saved?.load(k),put:(_,k,v,page)=>store(k,v,page)},state);
+ const immutable=archive?.delta?.source;
+ const db=topologyPages({get:(_,k,key)=>immutable?.db.retained(key,k)??saved?.load(k),put:(_,k,v,page,json)=>store(k,v,page,json)},state);
  const inputs=indexInputs(manifest,bounds);
  // A replaced partition can have the same name as its predecessor.
  const current=new Map(['vertex','run','arc','owner'].flatMap(kind=>manifest.chunks[kind].map(s=>[s.file,s.sha256])));
  for(const name of ['decisions','variants','periods'])if(manifest[name])current.set(name+'.json',manifest[name]);
- const read=Object.assign(p=>files.get(p),{part:spec=>
-  (current.get(spec.file)===spec.sha256?files:previous)?.get(analyticWorldRoot+spec.file)});
+ const read=Object.assign(p=>files.get(p)??archive?.delta?.read(p),{part:spec=>{
+  const path=analyticWorldRoot+spec.file;
+  return (current.get(spec.file)===spec.sha256?files:previous)?.get(path)??archive?.delta?.read(path);
+ }});
  if(saved)state.manifest=prior;
- update(db,state,manifest,read,bounds,null,inputs,progress);
+ const updateResult=update(db,state,manifest,read,bounds,null,inputs,progress,immutable?.sourceRows);
  db.finish();
  delete state.manifest;
  const root=digest(state);
@@ -145,10 +242,17 @@ export function storeFaceIndex(files,previous,bounds,progress=()=>{},archive){
  }
  manifest.renderIndex={version:1,inputs,root};
  manifest.chunks.render=render;
- const bytes=Buffer.from(JSON.stringify(manifest));
  for(const spec of prior?.chunks.render??[])files.delete(analyticWorldRoot+spec.file);
  for(const [path,block]of pending)files.set(path,block);
- files.set(indexPath,bytes);
+ if(archive?.delta){
+  // Use the checked topology until presentation has attached its final refs.
+  archive.delta.index={...updateResult,db,base:state,manifest,read};
+  // With day=null update() keeps only changes to left/right, signed
+  // geometry or variant dates. Repacking and layout alone are excluded.
+  if(immutable?.sourceDigest)changedArcSets.set(archive.delta.index,{
+   previous:immutable.sourceDigest,root,arcs:Object.freeze([...updateResult.arcs])
+  });
+ }else files.set(indexPath,Buffer.from(JSON.stringify(manifest)));
  return render;
 }
 
@@ -232,7 +336,7 @@ export function prepareTopology(read,reuse,bounds,day,progress=()=>{},{sourceOnl
  }
 }
 
-function update(db,state,m,read,bounds,day,sourceDigest,progress){
+function update(db,state,m,read,bounds,day,sourceDigest,progress,priorRows){
  const {get,set,edge}=db,old=state.manifest;
  const touched=new Set(),arcs=new Set(),faces=new Set(),dirtyRows=new Set(),changedOwners=new Set();
  const sources={},loaded=new Map(),changed=[],raw=new Map();
@@ -250,6 +354,11 @@ function update(db,state,m,read,bounds,day,sourceDigest,progress){
  read.prepare?.(changed);
  function rows(spec){
   if(!spec)return [];
+  const retained=priorRows?.(spec.sha256);
+  if(retained){
+   check(spec.count===undefined||retained.length===spec.count,'bad length '+spec.file);
+   return retained;
+  }
   if(!loaded.has(spec.sha256)){
    const bytes=read.part?read.part(spec):read(analyticWorldRoot+spec.file);
    if(!bytes)throw new MissingPage(spec.file);
@@ -340,7 +449,7 @@ function update(db,state,m,read,bounds,day,sourceDigest,progress){
    if(v)state.events[d]=v;else delete state.events[d];
   }
  }
- function path(refs){
+ function path(refs,visit){
   check(Array.isArray(refs)&&refs.length,'empty arc');
   const points=[];let last;
   for(const ref of refs){
@@ -348,7 +457,10 @@ function update(db,state,m,read,bounds,day,sourceDigest,progress){
    for(let i=0;i<run.length;i++){
     const id=run[ref>0?i:run.length-1-i];
     if(i===0&&points.length)check(last===id,'disconnected run');
-    else points.push(item('vertex',id));
+    else{
+     const pair=item('vertex',id);
+     points.push(visit?visit(pair,id):pair);
+    }
     last=id;
    }
   }
@@ -590,7 +702,7 @@ function update(db,state,m,read,bounds,day,sourceDigest,progress){
  const closure={schemaVersion:1,sourceDigest,arcCount:state.arcCount,variantCount:state.variants,
   ownerFaceCount:state.faces,faceEpochChecks:state.epochs,verified:true,issues:[],scope:'whole native source, signed incidence only; not overlap-free'};
  progress('analytic topology inputs '+changed.length+' decoded '+loaded.size+' classified '+classified+' verified faces '+faces.size);
- return {dirtyRows,windows,arcs,changedOwners,path,item,closure,active,
+ return {dirtyRows,windows,arcs,changedOwners,path,item,closure,active,sourceRows:hash=>loaded.get(hash),
   dates:onlyVariants&&!beforeOwners.size?changedDates:null};
 }
 // The band format already allows several independently verified members.

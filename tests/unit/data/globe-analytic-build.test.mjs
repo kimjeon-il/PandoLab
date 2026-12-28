@@ -1,9 +1,10 @@
 import {decodePool} from '../../../src/geometry/territory-pool.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {Blob} from 'node:buffer';
 import {gunzipSync as unpack,gzipSync as pack} from 'node:zlib';
 import {inspectionSource} from '../../../src/data/inspection-source.js';
-import {prepareTopology,storeFaceIndex} from '../../../scripts/lib/globe-analytic-topology.mjs';
+import {prepareTopology,storeFaceIndex,retireTriangleReviews} from '../../../scripts/lib/globe-analytic-topology.mjs';
 import {createHash} from 'node:crypto';
 import {analyticBandGrid,buildAnalyticArchive,buildAnalyticPhysicalArchive,buildAnalyticMetadata,analyticChunkBase} from '../../../scripts/lib/globe-analytic-build.mjs';
 import {readFileSync as sourceBytes} from 'node:fs';
@@ -14,6 +15,48 @@ import {createAnalyticInputReader,analyticWorldRoot as root} from '../../../scri
 import {createAnalyticPhysicalCatalog} from '../../../src/rendering/globe-analytic-physical.js';
 import {createStreamingAnalyticBandReader} from '../../../scripts/lib/globe-analytic-band-archive.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
+test('SQLite candidate stores world pages once and can reassemble the exact transfer after restart',async t=>{
+ const {territoryStore}=await import('../../../tools/data/territory-store.mjs');
+ const {planEdition}=await import('../../../tools/data/library-editions.mjs');
+ const {encodeFaceManifest,faceManifestHeader}=await import('../../../scripts/lib/globe-analytic-source.mjs');
+ const {mkdtempSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const path=mkdtempSync(join(tmpdir(),'pando-edition-'));
+ let s=territoryStore(path);
+ t.after(()=>{s.close();rmSync(path,{recursive:true});});
+ const source=fixture();
+ storeFaceIndex(source,null,analyticBandGrid);
+ const manifestPath=root+'manifest.json',manifest=JSON.parse(source.get(manifestPath));
+ const bytes=encodeFaceManifest(manifest);
+ assert.deepEqual(JSON.parse(bytes),manifest);
+ for(const [kind,rows] of Object.entries(manifest.chunks))
+  assert.deepEqual(faceManifestHeader(bytes).chunks[kind],rows.map(({file,sha256})=>({file,sha256})));
+ bytes[1]^=1;
+ assert.throws(()=>faceManifestHeader(bytes),/Modified face manifest/);
+ const files=Object.fromEntries([...source].map(([p,b])=>[p,{stored:p,encoding:'identity',bytes:b.length,sha256:hash(b)}]));
+ const plan=planEdition({revision:'a'.repeat(40),index:{files:{}}},{files},source);
+ const ed=s.install(plan.revision,files,p=>source.get(p),{prepared:plan});
+ const slices=s.db.prepare('SELECT count(*) AS n FROM prepared_slice WHERE edition=?').get(ed);
+ assert.equal(slices.n,[...source.keys()].filter(p=>p.startsWith(root)&&plan.locations[p].object).length);
+ s.close();s=territoryStore(path);
+ assert.deepEqual(s.prepared(plan.revision).batches,plan.batches);
+ const render=root+manifest.chunks.render[0].file;
+ assert.deepEqual(s.read(plan.revision,render),source.get(render));
+ const block=s.db.prepare('SELECT id,body FROM block JOIN member ON member.block=block.id WHERE edition=? AND path=?').get(ed,render);
+ const replace=s.db.prepare('UPDATE block SET body=? WHERE id=?');
+ replace.run(Buffer.alloc(block.body.length),block.id);
+ assert.throws(()=>s.prepared(plan.revision),/damaged prepared pack/);
+ assert.throws(()=>s.install(plan.revision,files,p=>source.get(p),{prepared:plan}));
+ assert.throws(()=>s.published(plan.revision,s.active()));
+ assert.equal(s.active(),undefined);
+ assert.equal(s.db.prepare('SELECT count(*) AS n FROM prepared_slice').get().n,slices.n);
+ replace.run(block.body,block.id);
+ assert.deepEqual(s.prepared(plan.revision).batches,plan.batches);
+ s.published(plan.revision,s.active());
+ assert.equal(s.db.prepare('SELECT count(*) AS n FROM prepared_slice').get().n,0);
+ assert.deepEqual(s.read(plan.revision,render),source.get(render));
+});
+
 test('SQLite edition rollback, recovery and row-level owner versioning',async t=>{
  const {territoryStore}=await import('../../../tools/data/territory-store.mjs');
  const {mkdtempSync,rmSync}=await import('node:fs');
@@ -27,6 +70,44 @@ test('SQLite edition rollback, recovery and row-level owner versioning',async t=
  storeFaceIndex(second,null,analyticBandGrid);
  s.install('first',entries(first),k=>first.get(k),{activate:true});
  assert.equal(s.verify('first',entries(first)).faces,2);
+ // A pending upload survives restart without moving the active pointer.
+ const packed=Buffer.from('verified draft'),revision=hash(packed).slice(0,40);
+ const object=Buffer.from('pending pack'),batches=new Map([[hash(object),object]]);
+ const pending=new Map(first),manifestPath=root+'manifest.json';
+ const large={...JSON.parse(first.get(manifestPath)),padding:'z'.repeat(700000)};
+ pending.set(manifestPath,Buffer.from(JSON.stringify(large)));
+ const prepared={revision,packed,batches};
+ s.install(revision,entries(pending),k=>pending.get(k),{prepared});
+ s.close();s=territoryStore(path);
+ assert.deepEqual(s.read(revision,manifestPath),pending.get(manifestPath));
+ assert.deepEqual(s.prepared(revision),prepared);
+ assert.equal(s.active(),'first');
+ const pieces=()=>s.db.prepare('SELECT count(*) n FROM manifest_piece').get().n;
+ const before=pieces();
+ const appended=new Map(pending).set(manifestPath,Buffer.from(JSON.stringify({...large,extra:true})));
+ s.install('appended',entries(appended),k=>appended.get(k),{expected:revision});
+ assert.equal(pieces(),before+1);
+ const owner=root+'owner/00000.json';
+ const mismatch=entries(pending);
+ mismatch[owner].sha256=hash(second.get(owner));
+ const noLoad=()=>assert.fail('an installed revision should only need member receipts');
+ assert.throws(()=>s.install(revision,mismatch,noLoad,{activate:true}),/revision member mismatch/);
+ mismatch[owner]={...entries(pending)[owner],bytes:1};
+ assert.throws(()=>s.install(revision,mismatch,noLoad),/revision member mismatch/);
+ delete mismatch[owner];
+ assert.throws(()=>s.install(revision,mismatch,noLoad),/revision member mismatch/);
+ assert.equal(s.active(),'first');
+ assert.deepEqual(s.prepared(revision),prepared);
+ s.db.prepare('UPDATE prepared_pack SET body=zeroblob(7) WHERE edition=?').run(s.lookup(revision));
+ assert.throws(()=>s.prepared(revision),/damaged prepared pack/);
+ assert.throws(()=>s.install(revision,entries(first),noLoad,{prepared}),/revision member mismatch/);
+ assert.throws(()=>s.prepared(revision),/damaged prepared pack/);
+ s.install(revision,entries(pending),noLoad,{prepared});
+ assert.deepEqual(s.prepared(revision),prepared);
+ s.published(revision,'first');
+ assert.equal(s.prepared(revision),undefined);
+ assert.equal(s.db.prepare('SELECT count(*) n FROM prepared_pack').get().n,0);
+ s.published('first',revision);
  s.transaction(()=>{
   const other=territoryStore(path);
   try{
@@ -41,6 +122,15 @@ test('SQLite edition rollback, recovery and row-level owner versioning',async t=
  });
  assert.equal(s.catalog('first',{id:1}),true);
  assert.deepEqual(s.catalog('first'),{id:1});
+ // A competing installer can finish while this writer is reading new input.
+ const raced=new Map(first).set(manifestPath,Buffer.from(JSON.stringify({...large,edited:true})));
+ assert.throws(()=>s.install('race',entries(raced),key=>{
+  const other=territoryStore(path);
+  try{other.install('race',entries(first),noLoad);}finally{other.close();}
+  return raced.get(key);
+ },{activate:true}),/revision member mismatch/);
+ assert.deepEqual(s.read('race',manifestPath),first.get(manifestPath));
+ assert.equal(s.active(),'first');
  const missing=s.missing(entries(second));
  assert.ok([...missing.keys()].every(k=>!k.includes('/vertex/')&&!k.includes('/run/')&&!k.includes('/arc/')));
  assert.throws(()=>s.install('broken',entries(second),()=>Buffer.from('bad'),{activate:true}),/input mismatch/);
@@ -163,6 +253,40 @@ test('indexed workspace edits both sides only in the selected interval and isola
   assert.ok(restored.segments('1921-01-01',id).has(1));
  }
  assert.throws(()=>w.edit({face:11,from:'A',owner:'B',start:date,end:date}),/last face/);
+});
+
+test('triangle retirement preserves signed Viewer paths and dates and keeps only unresolved reviews',()=>{
+ const inputs=fixture(),key=root+'manifest.json';
+ const read=()=>createAnalyticInputReader(p=>inputs.get(p));
+ assert.throws(()=>retireTriangleReviews(read(),analyticBandGrid),/stored signed faces required/);
+ storeFaceIndex(inputs,null,analyticBandGrid);
+ const source=JSON.parse(inputs.get(key)),unknown={face:99},unbound={face:22,arcs:[{id:999}]};
+ source.displayMeshRepairs=[{face:11,arcs:[{id:1}]},unknown,unbound];
+ source.displayBoundaryTriangleRepairs=[{operations:[{face:11}],witnesses:[{face:22}]}];
+ source.displayCoalescences=[];
+ source.displayOther=[{face:11}];
+ inputs.set(key,Buffer.from(JSON.stringify(source)));
+ const reader=read();
+ reader.manifest=source;
+ const {manifest,retired,held,epochs}=retireTriangleReviews(reader,analyticBandGrid);
+ assert.deepEqual(retired.map(r=>r.faces),[[11],[11,22]]);
+ assert.deepEqual(held.map(r=>r.reason),['unbound face 99','unbound edge 999']);
+ assert.equal(epochs,2);
+ assert.deepEqual(manifest.displayMeshRepairs,[unknown,unbound]);
+ assert.ok(!('displayBoundaryTriangleRepairs' in manifest));
+ assert.deepEqual(manifest.displayCoalescences,[]);
+ assert.deepEqual(manifest.displayOther,source.displayOther);
+ assert.deepEqual(source,JSON.parse(inputs.get(key)));
+ const viewer=files=>JSON.parse(files.assets.get(files.spec.manifest.url));
+ const a=viewer(build(inputs,null));
+ inputs.set(key,Buffer.from(JSON.stringify(manifest)));
+ const b=viewer(build(inputs,null));
+ assert.deepEqual(a.pools,b.pools);
+ assert.deepEqual(a.bands,b.bands);
+ assert.equal(retireTriangleReviews(read(),analyticBandGrid).retired.length,0);
+ const stale=read();
+ stale.manifest=source;
+ assert.throws(()=>retireTriangleReviews(stale,analyticBandGrid),/changed triangle review base/);
 });
 
 test('stored face index survives a cold read and ownership edits preserve spatial pages',async()=>{
@@ -667,7 +791,7 @@ test('cold territory replay rejects wrong parents, duplicate operations and corr
  let damage=true;
  const resolve=revision=>{
   const files=all.get(revision);
-  return {revision,index:{files:Object.fromEntries([...files].map(([p,v])=>[p,{stored:p,sha256:hash(v)}]))},
+  return {revision,index:{files:Object.fromEntries([...files].map(([p,v])=>[p,{stored:p,sha256:hash(v),bytes:v.length}]))},
     decode:({stored})=>damage&&revision===b&&stored.includes('/owner/')?Buffer.from('bad'):files.get(stored)};
  };
  const activate=revision=>restoreTerritory(s,revision,resolve,{activate:true,verify:true});

@@ -74,6 +74,8 @@ export function createObjectQuery(dependencies) {
       const feature = territorialEntityForRef(ref);
       const parent = dependencies.territorialModel.entityRepository.parent(ref.id);
       return { name: feature ? dependencies.objectPresentation.territorialEntityName(feature) : ref.id,
+        unmapped:feature?.geometryRef===null,
+        formalName:feature?.properties.metadata?.nameDetails?.ko?.formal,
         type: '객체', detail: parent ? dependencies.objectPresentation.territorialEntityName(parent) : '',
         description:typeof feature?.properties?.metadata?.description==='string'?feature.properties.metadata.description:'',
         flagUrl: effectiveTerritorialFlagUrl(feature, { assetRevision: dependencies.layerPresentation.ASSET_REVISION }) };
@@ -103,8 +105,9 @@ export function createObjectQuery(dependencies) {
     let feature = null, members = null;
     if (ref.domain === 'territorial') {
       feature=territorialEntityForRef(ref);
+      if(feature?.geometryRef===null)return false;
       if(feature?.properties.entityKind==='general'&&!feature.properties.parentId)
-        members=[feature,...dependencies.territorialModel.entityRepository.descendants(ref.id,{kind:'general'})];
+        members=[feature,...dependencies.territorialModel.entityRepository.descendants(ref.id,{kind:'general'}).filter(child=>child.geometryRef!==null)];
     }
     else if (ref.domain === 'hydro') feature = (0, dependencies.hydroModel.hydroFeatureById)(ref.id);
     else if (ref.domain === 'distribution') {

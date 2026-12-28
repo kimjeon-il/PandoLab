@@ -1,40 +1,100 @@
 import {createInterface} from 'node:readline';
+import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {openFaceIndex} from './face-index.mjs';
+import {canonicalSourcePair,sourcePairKey} from './face-source-interpolation.mjs';
 import {MissingPage,storeFaceIndex} from '../../scripts/lib/globe-analytic-topology.mjs';
 import {analyticBandGrid} from '../../scripts/lib/globe-analytic-build.mjs';
 import {librarySharedCheckout} from './library-context.mjs';
 import {worldFaceRoot,readGlobeFaces} from '../../scripts/lib/globe-territorial-faces.mjs';
 
-import {readGlobeOutlines} from '../../scripts/lib/globe-analytic-outlines.mjs';
+import {indexedOutlineData,readGlobeOutlines} from '../../scripts/lib/globe-analytic-outlines.mjs';
+import {encodeBoundaryTopology,planVertexNormalization} from './face-topology.mjs';
 
 import {carryUniformEdits,faceWorkspace,indexedWorkspaceData} from './face-workspace.mjs';
 
-const cwd=librarySharedCheckout(),sessions=new Map();
+const sessions=new Map();
 const sha=b=>createHash('sha256').update(b).digest('hex');
-function edition(base,publish){
- const source=openFaceIndex(cwd,base,undefined,{interactive:!publish});
+const manifestPath=worldFaceRoot+'manifest.json';
+function changeHistory(base,previous,manifest,edits){
+ const history={format:'territory-delta-v1',base,previous,
+  edits:edits.map(({request,stamp,operationId,approval,reason,ranges,allocation,lineage})=>({request,stamp,operationId,approval,reason,ranges,allocation,lineage}))};
+ history.lineage=[...(manifest.history?.lineage??[]),...edits.flatMap(e=>e.lineage??[])];
+ history.numbers={...manifest.history?.numbers};
+ for(const {allocation}of edits)if(allocation)for(const [kind,{start,count}]of Object.entries(allocation))
+  history.numbers[kind]=Math.max(history.numbers[kind]??0,start+count-1);
+ return history;
+}
+
+// Only the immutable parent is shared. Bound retention to the last group
+// of affected owners in each pinned reader, never an edited workspace.
+const parentScopes=new WeakMap();
+// Build the catalog from the same checked pages as the interactive reader.
+// A review tied to an older outline must not disappear on a changed raw key.
+export function boundaryChange(base,source,edits){
+ const {manifest,index:receipts}=source;
+ if(!manifest.renderIndex||!edits.length||
+    !edits.every(e=>e.request?.boundary)&&!edits.every(e=>e.request?.frontier?.exact===true))return;
+ const index=source.open(),input=indexedWorkspaceData(index),w=faceWorkspace(input);
+ const records=edits.map(e=>{
+  if('run' in e.request)throw Error('Reselect the archived boundary by edge number');
+  const result=w.edit(e.request,true,e.allocation);
+  return {...e,ranges:result.ranges};
+ });
+ const history=changeHistory(base,receipts[manifestPath].sha256,manifest,records);
+ const delta=encodeBoundaryTopology(index,w,history,{deferManifest:true,receipts});
+ if(!delta)return;
+ const {files,owners:scope}=delta,prior=new Map([[manifestPath,index.read(manifestPath)]]);
+ delta.read=index.read;
+ delta.source=index;
+ delta.prior=manifest;
+ const render=storeFaceIndex(files,prior,analyticBandGrid,undefined,{read:index.read,receipts,delta});
+ const retained=new Set(render.map(s=>s.file)),removalReceipts=new Map();
+ for(const spec of manifest.chunks.render)if(!retained.has(spec.file)){
+  const path=worldFaceRoot+spec.file;
+  removalReceipts.set(path,{path,sha256:spec.sha256});
+ }
+ if(manifest.variants&&!delta.manifest.variants){
+  const path=worldFaceRoot+'variants.json';
+  removalReceipts.set(path,{path,sha256:manifest.variants});
+ }
+ delta.vertexNumbers=new WeakMap();
+ delta.data=indexedOutlineData(delta.index,scope,undefined,delta.vertexNumbers);
+ if(manifest.outlineRepairs||manifest.displayCoalescences){
+  const key=JSON.stringify([history.previous,[...scope].sort()]);
+  let parent=parentScopes.get(index);
+  if(parent?.key!==key){
+   const numbers=new WeakMap();
+   parent={key,numbers,data:indexedOutlineData(index,scope,undefined,numbers)};
+   parentScopes.set(index,parent);
+  }
+  delta.originalVertex=xy=>index.item('vertex',parent.numbers.get(xy));
+  delta.revisedVertex=xy=>delta.index.item('vertex',delta.vertexNumbers.get(xy));
+  carryUniformEdits(parent.data,delta,history,parent);
+  delta.data.displayCoalescences=delta.manifest.displayCoalescences??[];
+ }
+ delta.data.decisions=input.decisions;
+ delta.data.displayMetadata=Object.fromEntries(Object.entries(manifest).filter(([key])=>key.startsWith('display')&&key!=='displayCoalescences'));
+ return {base,changed:new Map(files),edition:files,prior,receipts,removalReceipts,scope,delta};
+}
+function edition(base,publish,source=openFaceIndex(librarySharedCheckout(),base,undefined,{interactive:!publish})){
  const {index,manifest}=source;
  let data,workspace,applied=[],appliedRanges=[],prior,checkpoint=source.drafts?.root;
  const identity=e=>e.journalBody??e.stamp;
  if(publish){
   // The archive already owns unchanged inspection bodies. Resolve their
   // receipts here, without expanding every historical outline on each edit.
-  const retained=new Set();
   for(const spec of manifest.chunks.render??[]){
    const path=worldFaceRoot+spec.file;
    if(spec.file!=='render/'+spec.content+'.json.gz'||index[path]?.sha256!==spec.sha256)
     throw Error('Unbound stored topology '+spec.content);
-   retained.add(path);
   }
   for(const spec of manifest.chunks.presentation??[]){
    const path=worldFaceRoot+spec.file;
    if(spec.file!=='presentation/'+spec.content+'.json.gz'||index[path]?.sha256!==spec.sha256)
     throw Error('Unbound stored inspection '+spec.content);
-   retained.add(path);
   }
-  prior=source.batch(Object.keys(index).filter(path=>!retained.has(path)));
-  data=readGlobeOutlines(p=>prior.get(p),worldFaceRoot);
+  prior=new Map([[manifestPath,source.editionReader()(manifestPath)]]);
  }
 function hits(points,box){
   if(!box)return true;
@@ -45,11 +105,31 @@ function hits(points,box){
   return false;
 }
 async function handle(q){
+  if(q.action==='reviewVertexNormalization'){
+    if(publish||q.edits?.length||q.offset)throw Error('Coordinate review requires the unedited base edition');
+    const {review}=planVertexNormalization(source.editionReader());
+    return {base,manifest:source.index[manifestPath].sha256,...review};
+  }
   if(q.action==='publishedStamps')return (manifest.history?.edits??[]).map(e=>e.stamp);
   if(q.action==='geometry')return source.original(q.ref);
   if(q.action==='stats')return source.stats();
+  if(q.action==='reserve')return source.reserve(q.counts,q.operationId);
   if(q.action==='prepare'&&!publish)throw Error('Separate snapshot required');
   const edits=q.edits??[];
+  if(publish){
+   if(!edits.length&&manifest.renderIndex)return {revision:base};
+   const scoped=boundaryChange(base,source,edits);
+   if(scoped){
+    const {prepareFaceCatalog}=await import('./library-store.mjs');
+    const result=await prepareFaceCatalog(scoped);
+    return {revision:result.revision,count:result.files.length,incremental:scoped.delta.stats};
+   }
+   if(edits.some(e=>e.request?.frontier?.exact))
+     throw Error('Exact frontier requires separate review of its dependent geometry');
+   for(const [p,b] of source.batch(Object.keys(index).filter(p=>p!==manifestPath&&
+      !p.startsWith(worldFaceRoot+'render/')&&!p.startsWith(worldFaceRoot+'presentation/'))))prior.set(p,b);
+   data=readGlobeOutlines(p=>prior.get(p),worldFaceRoot);
+  }
   if(applied.some((stamp,i)=>!edits[i]||identity(edits[i])!==stamp)){
     workspace=null;applied=[];appliedRanges=[];
     data=null;
@@ -98,7 +178,7 @@ async function handle(q){
     case 'boundaryContext':{
       // Find both dated owners of every directed edge, even when an outline
       // crosses several runs. Never infer a neighbour from proximity.
-      const key=(a,b)=>JSON.stringify([a,b]);
+      const key=(a,b)=>sourcePairKey(a)+';'+sourcePairKey(b);
       const edges=new Map();
       for(let i=1;i<q.line.length;i++){
         const a=q.line[i-1],b=q.line[i];
@@ -111,7 +191,7 @@ async function handle(q){
         const {left,right}=w.arcs.get(arc);
         const path=w.arcPath(arc,date);
         for(let i=1;i<path.length;i++){
-          const a=path[i-1].xy,b=path[i].xy;
+          const a=path[i-1].raw,b=path[i].raw;
           edges.get(key(a,b))?.add(left);
           edges.get(key(b,a))?.add(right);
         }
@@ -142,6 +222,16 @@ async function handle(q){
       return Array.from(w.segments(date,id).values(),line=>line.map(p=>p.raw));
     case 'drafts':return q.ids.map(id=>[id,w.geometry(date,id,q),w.effective(date,id)]);
     case 'draft':return w.geometry(date,id);
+    case 'draftFrontier':{
+      const {reviews}=edits.at(-1).request.frontier;
+      return reviews.map(({id,start,end,source,expected})=>{
+        const raw=w.geometry(start,id,{sharedRuns:true,unpatched:true});
+        const result=w.geometry(start,id,{sharedRuns:true});
+        if(w.effective(start,id)[1]<end||sha(JSON.stringify(raw))!==source||sha(JSON.stringify(result))!==expected)
+          throw Error('Frontier projection mismatch '+id+' '+start);
+        return result;
+      });
+    }
     case 'draftTerritories':{
       return edits.at(-1).request.territories.map(({start,id,sourceFace})=>{
         if(sourceFace!==undefined)return w.faceGeometry(start,[sourceFace]);
@@ -149,10 +239,10 @@ async function handle(q){
       });
     }
     case 'near':return w.boundaries(date,id).filter(({points})=>hits(points,box))
-      .map(({boundary,points})=>[boundary,points.map(p=>p.xy)]);
+      .map(({boundary,points})=>[boundary,points.map(p=>q.exact?canonicalSourcePair(p.raw):p.xy)]);
     case 'boundaryPath':{
       const {points}=w.locate(q);
-      return points.map(p=>p.xy);
+      return points.map(p=>q.exact?canonicalSourcePair(p.raw):p.xy);
     }
     case 'faces':{
       const active=w.active(date,id),faces=[];
@@ -175,7 +265,6 @@ async function handle(q){
     }
     case 'bindOutlineRepairs':return w.bindOutlineRepairs(q.plans);
     case 'boundaryRanges':return w.edit(q.request).ranges;
-    case 'reserve':return source.reserve(q.counts,q.operationId);
     case 'preview':{
       if('run' in q.request)throw Error('A permanent boundary is required');
       const result=w.edit(q.request);
@@ -209,12 +298,7 @@ async function handle(q){
     case 'prepare':{
       if(!edits.length&&manifest.renderIndex)return {revision:base};
       const {prepareFaceCatalog}=await import('./library-store.mjs');
-      const history={format:'territory-delta-v1',base,previous:sha(prior.get(worldFaceRoot+'manifest.json')),
-        edits:edits.map(({request,stamp,operationId,approval,reason,ranges,allocation,lineage})=>({request,stamp,operationId,approval,reason,ranges,allocation,lineage}))};
-      history.lineage=[...(manifest.history?.lineage??[]),...edits.flatMap(e=>e.lineage??[])];
-      history.numbers={...manifest.history?.numbers};
-      for(const {allocation}of edits)if(allocation)for(const [kind,{start,count}]of Object.entries(allocation))
-        history.numbers[kind]=Math.max(history.numbers[kind]??0,start+count-1);
+      const history=changeHistory(base,sha(prior.get(manifestPath)),manifest,edits);
       let files;
       // The first save can adopt an existing edition without inventing a
       // geographic edit or changing its history, owners or stable IDs.
@@ -272,7 +356,7 @@ async function handle(q){
         (request.definitions?.length===1&&request.definitions[0].fillGap&&
           request.territories?.length===1&&request.territories[0].reuseFrom?.id===request.territories[0].id&&
           request.definitions[0].id===request.territories[0].id&&!request.seams?.length)||
-        (request.face!=null||request.boundary||request.relink||request.outlineRepairs||request.restore?.exterior||request.territories?.every(t=>
+        (request.face!=null||request.frontier||request.boundary||request.relink||request.outlineRepairs||request.restore?.exterior||request.territories?.every(t=>
           t.faceChanges||t.retainComponents||(t.selection&&!t.selection.patches?.length)))&&
         !request.seams?.length&&!request.definitions?.length));
       const joining=edits.every(({request})=>request.territories?.length&&
@@ -317,11 +401,20 @@ function drop(base){
  sessions.get(base)?.close();
  sessions.delete(base);
 }
+let preparedReader;
 async function request(q){
  const base=q.revision??process.argv[2];
  if(q.action==='prepare'){
-  const snapshot=edition(base,true);
-  try{return await snapshot(q);}finally{snapshot.close();}
+  if(preparedReader?.base!==base){
+   preparedReader?.source.close();
+   preparedReader=undefined;
+   preparedReader={base,source:openFaceIndex(librarySharedCheckout(),base)};
+  }
+  try{return await edition(base,true,preparedReader.source)(q);}
+  catch(error){
+   preparedReader.source.close();preparedReader=undefined;
+   throw error;
+  }
  }
  const handle=sessions.get(base)??edition(base,false);
  sessions.delete(base);
@@ -330,7 +423,27 @@ async function request(q){
  try{return await handle(q);}
  catch(error){drop(base);throw error;}
 }
-for await(const line of createInterface({input:process.stdin})){
-  try{process.stdout.write(JSON.stringify({result:await request(JSON.parse(line))})+'\n');}
-  catch(error){process.stdout.write(JSON.stringify({error:error.message})+'\n');}
+if(process.argv[1]===fileURLToPath(import.meta.url)){
+ try{
+  for await(const line of createInterface({input:process.stdin})){
+   let q;
+   try{
+    q=JSON.parse(line);
+    const result=await request(q);
+    const response=JSON.stringify({result})+'\n';
+    if(q.action==='prepare')await new Promise((resolve,reject)=>
+     process.stdout.write(response,error=>error?reject(error):resolve()));
+    else process.stdout.write(response);
+   }catch(error){process.stdout.write(JSON.stringify({error:error.message})+'\n');continue;}
+   if(q.action==='prepare'){
+    // Keep the durable result independent from a busy passive checkpoint.
+    // A checkpoint error cannot revoke an already committed candidate.
+    try{preparedReader.source.checkpoint();}
+    catch(error){console.error('Territory WAL checkpoint pending:',error);}
+   }
+  }
+ }finally{
+  preparedReader?.source.close();
+  for(const base of sessions.keys())drop(base);
+ }
 }

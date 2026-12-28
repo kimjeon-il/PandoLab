@@ -87,13 +87,13 @@ export function createTerritorialScopeResolver({ entityRepository, clipper }) {
     if (labelRefs)return labelRefs;
     const roots = new Set(), refs = new Map();
     for (const entity of entities) {
-      if (entity.properties.entityKind !== 'general' || entity.properties.parentId)continue;
+      if (entity.geometryRef===null || entity.properties.entityKind !== 'general' || entity.properties.parentId)continue;
       const id = String(entity.id);
       roots.add(id);
       refs.set(id, {domain:'territorial', type:'entity', id});
     }
     for (const unit of entities) {
-      if (!unit.properties.parentId)continue;
+      if (unit.geometryRef===null || !unit.properties.parentId)continue;
       refs.set(territorialSceneDisplayId(unit, roots), {domain:'territorial', type:'entity', id:unit.id});
     }
     // Mutable inputs have no stable label identity across calls.

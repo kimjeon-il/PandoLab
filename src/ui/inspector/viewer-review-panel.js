@@ -333,8 +333,9 @@ export function createViewerReviewPanel({document, window, map, documentSession,
   function updateFocus() {
     if (!chosenEntity)return;
     const ref = sourceMatch(), valid = ref&&map.objectQuery.objectRefExists(ref);
-    get('reviewFocusBtn').disabled = !valid;
-    feedback('reviewFocusStatus', valid
+    const unmapped = valid && map.objectQuery.objectDisplayInfo(ref).unmapped;
+    get('reviewFocusBtn').disabled = !valid || unmapped;
+    feedback('reviewFocusStatus', unmapped?'이 시점의 경계 자료 없음':valid
       ?'현재 지도에 동일 객체 있음'
       :'현재 시점에 일치하는 객체 없음');
   }

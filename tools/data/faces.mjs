@@ -47,9 +47,8 @@ if(action==='decisions'){
 }
 if(action==='publish'){
   if(ids.length!==1||!/^([a-f0-9]{40})$/.test(ids[0]))throw Error('Expected one candidate revision');
-  const {facePublicationPaths,publishLibraryRuntime}=await import('./library-store.mjs');
-  const sourceRevision=ids[0],prefixes=facePublicationPaths(base,sourceRevision);
-  const result=publishLibraryRuntime({prefixes,sourceRevision,expectedRemote:base,branch:'work/active',connectViewer:true});
+  const {publishFaceEdition}=await import('./library-store.mjs');
+  const result=await publishFaceEdition({base,source:ids[0],branch:process.env.PANDO_REVIEW_TEST_BRANCH??'work/active'});
   console.log({data:result.revision,app:result.viewerRevision,added:result.paths.length,removed:result.removed.length});
   process.exit(0);
 }

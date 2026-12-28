@@ -218,7 +218,7 @@ function decodeReadIndexDescriptor(entry,stored){
 }
 
 // Reuse the rows that are already bound to the exact descriptor bytes.
-export function refreshBuiltinReadIndex(index,previousIndex,readStored,{repairIds=[]}={}){
+export function refreshBuiltinReadIndex(index,previousIndex,readStored,{repairIds=[],shareUnchanged=false}={}){
  const prior=new Map(previousIndex.entities.map((entry,i)=>[entry.entityId,previousIndex.readIndex.sourceHashes[i]]));
  const changed=index.entities.filter(entry=>prior.get(entry.entityId)!==entry.sha256);
  const stale=previousIndex.entities.filter(entry=>prior.get(entry.entityId)!==entry.sha256).map(entry=>entry.entityId);
@@ -226,7 +226,7 @@ export function refreshBuiltinReadIndex(index,previousIndex,readStored,{repairId
  if(stale.length!==repaired.size||stale.some(id=>!repaired.has(id)))
   throw Error('Unexpected stale builtin index countries: '+stale.join(', '));
  const descriptors=changed.map(entry=>decodeReadIndexDescriptor(entry,readStored(entry)));
- return compileBuiltinReadIndex(index,descriptors,previousIndex,{replacedStaleHashes:repaired});
+ return compileBuiltinReadIndex(index,descriptors,previousIndex,{replacedStaleHashes:repaired,shareUnchanged});
 }
 /** Full output or a delta over the pinned publication. Only supplied countries
  * are split. Unchanged countries and parts stay references and are never read. */
@@ -240,7 +240,7 @@ export function assertFaceBindingsPreserved(previous,index){
  if(expected.length&&JSON.stringify(expected)!==JSON.stringify(select(index)))
   throw Error('Retired territorial geometry cannot replace face ownership. Publish the face edition instead.');
 }
-export function finalizeBuiltinWorldFiles(index,files,{previousIndex=null,faceEdition=false}={}){
+export function finalizeBuiltinWorldFiles(index,files,{previousIndex=null,faceEdition=false,deferIndex=false}={}){
  if(index?.schema!=='pandolab-builtin-world'||index.schemaVersion!==2||!Array.isArray(index.entities)||!(files instanceof Map))throw Error('Invalid builtin publication');
  if(previousIndex&&(previousIndex.schema!==index.schema||previousIndex.schemaVersion!==2||!Array.isArray(previousIndex.entities)))throw Error('Invalid previous builtin publication');
  const previous=new Map((previousIndex?.entities||[]).map(row=>[row.entityId,row]));
@@ -249,7 +249,7 @@ export function finalizeBuiltinWorldFiles(index,files,{previousIndex=null,faceEd
  for(const row of previous.values())for(const spec of row.parts||[row])priorFiles.set(spec.file,spec);
  const readStored=entry=>files.get(entry.file);
  if(previousIndex){
-  index.readIndex=refreshBuiltinReadIndex(index,previousIndex,readStored);
+  index.readIndex=refreshBuiltinReadIndex(index,previousIndex,readStored,{shareUnchanged:deferIndex});
   if(!faceEdition)assertFaceBindingsPreserved(previousIndex,index);
  }else{
   const descriptors=index.entities.map(entry=>decodeReadIndexDescriptor(entry,readStored(entry)));
@@ -285,5 +285,6 @@ export function finalizeBuiltinWorldFiles(index,files,{previousIndex=null,faceEd
    if(unchanged)files.delete(spec.file);
   }else if(!unchanged)throw Error('Missing exact country bytes: '+spec.file);
  }
- files.set('index.json',Buffer.from(JSON.stringify(index)+'\n'));return files;
+ if(!deferIndex)files.set('index.json',Buffer.from(JSON.stringify(index)+'\n'));
+ return files;
 }

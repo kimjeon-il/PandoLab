@@ -1,8 +1,190 @@
 import {createHash} from 'node:crypto';
 import {sharedArcRuns} from '../../scripts/lib/globe-shared-arcs.mjs';
 import {worldFaceRoot} from '../../scripts/lib/globe-territorial-faces.mjs';
+import {canonicalSourcePair} from './face-source-interpolation.mjs';
 
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+// A run ends at every source endpoint and at a fork. Two chains may use
+// the same storage only if their complete exact vertex sequences agree.
+// Pending selections keep their old partitions until the review resolves.
+export function shareBoundaryRuns(vertices, input, arcs, variants, holds = new Set(), pinned = new Set()) {
+  const ends = new Uint8Array(vertices.length);
+  const first = new Int32Array(vertices.length).fill(-1), second = first.slice();
+  const locked = new Set(pinned);
+  for (const [id,,,refs] of [...arcs, ...variants]) {
+    if (holds.has(id)) for (const n of refs) locked.add(Math.abs(n));
+  }
+  function connect(a, b) {
+    if (first[a] === -1) first[a] = b;
+    else if (first[a] !== b && second[a] === -1) second[a] = b;
+    else if (first[a] !== b && second[a] !== b) ends[a] = 1;
+  }
+  for (const [index, line] of input.entries()) {
+    if (line.length < 2) throw Error('Short source path');
+    for (let i = 0; i < line.length; i++) {
+      const v = line[i];
+      if (!Number.isSafeInteger(v) || v < 0 || v >= ends.length) throw Error('Missing source vertex');
+      if (!i || i === line.length - 1) ends[v] = 1;
+      if (!i) continue;
+      const u = line[i - 1];
+      if (u === v || i > 1 && line[i - 2] === v) locked.add(index + 1);
+      connect(u, v);
+      connect(v, u);
+    }
+  }
+
+  const run = [], lookup = new Map(), replacement = [null];
+  let shared = 0, sections = 0;
+  function intern(path) {
+    const key = path.join(',');
+    const prior = lookup.get(key);
+    if (prior) {
+      shared += path.length - 1;
+      return prior;
+    }
+    const n = run.push(path);
+    lookup.set(path.slice().reverse().join(','), -n);
+    lookup.set(key, n);
+    return n;
+  }
+  for (const [i, path] of input.entries()) {
+    if (locked.has(i + 1)) {
+      replacement.push([run.push(path)]);
+      continue;
+    }
+    const refs = [];
+    let start = 0;
+    for (let j = 1; j < path.length; j++) {
+      if (!ends[path[j]]) continue;
+      refs.push(intern(path.slice(start, j + 1)));
+      start = j;
+    }
+    replacement.push(refs);
+    sections += refs.length - 1;
+  }
+  function* walk(table, refs) {
+    let last;
+    for (const ref of refs) {
+      const path = table[Math.abs(ref) - 1];
+      if (!ref || !path) throw Error('Unknown boundary chain');
+      for (let j = 0; j < path.length; j++) {
+        const vertex = path[ref > 0 ? j : path.length - j - 1];
+        if (!j && last !== undefined) {
+          if (last !== vertex) throw Error('Disconnected shared path');
+        } else yield vertex;
+        last = vertex;
+      }
+    }
+  }
+  function repack([id, a, b, old]) {
+    if (!old.length) throw Error('Missing original edge ' + id);
+    const refs = old.flatMap(n => n > 0 ? replacement[n] : replacement[-n].slice().reverse().map(v => -v));
+    const prior = walk(input, old);
+    for (const v of walk(run, refs)) {
+      if (prior.next().value !== v) throw Error('Changed signed boundary ' + id);
+    }
+    if (!prior.next().done) throw Error('Truncated signed boundary ' + id);
+    return [id, a, b, refs];
+  }
+  return {
+    run, arc:arcs.map(repack), variants:variants.map(repack),
+    stats:{shared, sections, before:input.length, after:run.length, heldRuns:locked.size}
+  };
+}
+
+// An explicit edition review only. A normal boundary save must never walk
+// the world table. This candidate is not an edition: the affected signed
+// bindings and derived pages still need review before any activation.
+export function planVertexNormalization(read){
+  const {manifest}=read;
+  function* rows(kind){
+    for(const {file,count,sha256} of manifest.chunks[kind]){
+      const bytes=read(worldFaceRoot+file);
+      if(digest(bytes)!==sha256)throw Error('Unverified coordinate input '+file);
+      const data=JSON.parse(bytes);
+      if(data.length!==count)throw Error('Wrong coordinate page length '+file);
+      yield* data;
+    }
+  }
+  const original=[...rows('vertex')],pairs=[],first=new Map(),representative=[],holes=[];
+  let spellings=0;
+  for(const [slot,raw] of original.entries()){
+    const p=canonicalSourcePair(raw),key=p.join(',');
+    if(p[0]!==raw[0]||p[1]!==raw[1])spellings++;
+    if(first.has(key))holes.push(slot);
+    else first.set(key,slot);
+    pairs.push(p);
+    representative.push(first.get(key));
+  }
+  // Keep the first occurrence in place. Fill vacated slots from the tail
+  // without ever following a new slot back into the old alias table.
+  const relocated=new Map();
+  let tail=pairs.length-1;
+  for(const slot of holes){
+    if(slot>=first.size)break;
+    while(representative[tail]!==tail)tail--;
+    if(tail<first.size)throw Error('Incomplete coordinate compaction');
+    pairs[slot]=pairs[tail];
+    relocated.set(tail,slot);
+    tail--;
+  }
+  pairs.length=first.size;
+  const target=representative.map(n=>relocated.get(n)??n);
+  for(const [key,n] of first){
+    if(pairs[target[n]].join(',')!==key)throw Error('Changed exact coordinate');
+  }
+  first.clear();
+  const dirtyRuns=new Set(),edges=new Set(),faces=new Set(),owners=new Set();
+  let run=0,checked=0;
+  const moved=[];
+  for(const points of rows('run')){
+    run++;
+    moved.push(points.map(i=>{
+      if(!Number.isSafeInteger(i)||target[i]===undefined)throw Error('Unknown source vertex');
+      const j=target[i],p=pairs[j];
+      if(i!==j||original[i][0]!==p[0]||original[i][1]!==p[1])dirtyRuns.add(run);
+      return j;
+    }));
+  }
+  function affected(refs){
+    checked++;
+    let used=false;
+    for(const ref of refs){
+      if(!ref||!Number.isSafeInteger(ref)||Math.abs(ref)>run)throw Error('Unknown source run');
+      if(dirtyRuns.has(Math.abs(ref)))used=true;
+    }
+    return used;
+  }
+  const dated=new Set();
+  if(manifest.variants){
+    const bytes=read(worldFaceRoot+'variants.json');
+    if(digest(bytes)!==manifest.variants)throw Error('Unverified dated coordinates');
+    for(const [id,,,refs] of JSON.parse(bytes))if(affected(refs))dated.add(id);
+  }
+  for(const [id,l,r,refs] of rows('arc')){
+    if(!affected(refs)&&!dated.has(id))continue;
+    edges.add(id);
+    if(l)faces.add(l);
+    if(r)faces.add(r);
+  }
+  for(const id of dated)if(!edges.has(id))throw Error('Unknown dated edge '+id);
+  for(const [face,,,chain] of rows('owner'))if(faces.has(face))for(const owner of chain)owners.add(owner);
+  const files=new Map(),pages=[];
+  for(const [kind,values] of [['vertex',pairs],['run',moved]]){
+    let start=0;
+    for(const {file,count,sha256} of manifest.chunks[kind]){
+      const next=values.slice(start,start+count);
+      start+=count;
+      const bytes=Buffer.from(JSON.stringify(next)),after=digest(bytes);
+      if(after===sha256)continue;
+      const path=worldFaceRoot+file;
+      files.set(path,next.length?bytes:null);
+      pages.push({path,before:sha256,after:next.length?after:null,count:next.length});
+    }
+  }
+  return {files,review:{spellings,duplicates:holes.length,original:original.length,vertices:pairs.length,
+    checked,runs:dirtyRuns.size,edges:[...edges],faces:[...faces],owners:[...owners],pages}};
+}
 
 // Intern the exact source values, including rational intersections. A run
 // is stored once even when visited backwards by a different dated arc.
@@ -26,10 +208,33 @@ export function encodeFaceTopology(data,history){
   }
   const vertex=writer('vertex'),run=writer('run'),arc=writer('arc'),owner=writer('owner');
   const links=new Map((data.shared&&data.shared.revision===data.arcRevision?data.shared:sharedArcRuns(data)).links);
+  // Arc bindings hash the stored coordinates, including the representation
+  // of a dyadic fraction. Intern by exact value, but reuse the input edition's
+  // spelling even when a new use of that junction is visited first.
+  const sourcePairs=new Map(),originals=data.topology?.points??[];
+  for(const {raw} of originals){
+    if(typeof raw[0]!=='string'&&typeof raw[1]!=='string')continue;
+    const pair=canonicalSourcePair(raw);
+    if(pair[0]===raw[0]&&pair[1]===raw[1])continue;
+    const key=pair.join(',');
+    if(!sourcePairs.has(key))sourcePairs.set(key,new Map());
+    sourcePairs.get(key).set(JSON.stringify(raw),raw);
+  }
+  // Two separately signed runs may already use different spellings for
+  // the same point. Rewriting either one invalidates an unrelated binding.
+  if(sourcePairs.size)for(const {raw} of originals){
+    const forms=sourcePairs.get(raw.join(','));
+    if(forms)forms.set(JSON.stringify(raw),raw);
+  }
   let visits=0,uses=0;
-  function point(pair){
+  function point(raw){
     visits++;
-    const key=JSON.stringify(pair);
+    let pair=canonicalSourcePair(raw),key=pair.join(',');
+    const forms=sourcePairs.get(key);
+    if(forms){
+      pair=forms.get(JSON.stringify(raw))??forms.get(JSON.stringify(pair))??forms.values().next().value;
+      if(forms.size>1)key=JSON.stringify(pair);
+    }
     if(!points.has(key)){
       points.set(key,points.size);
       vertex.add(pair);
@@ -75,4 +280,199 @@ export function encodeFaceTopology(data,history){
   Object.assign(manifest,data.displayMetadata);
   put('manifest.json',manifest);
   return {files,stats:{vertices:points.size,visits,runs:count,uses}};
+}
+
+// Reshapes preserve incidence. A certified frontier can also repartition
+// existing paths, using only vertices already present in the selected arcs.
+// Return null when the edit needs the more general review path. Output is
+// a sparse overlay; its render and presentation checks still have to run.
+export function encodeBoundaryTopology(index,w,history,{deferManifest=false,receipts}={}){
+  const changes=w.history.changes;
+  const alignment=history.edits?.length&&history.edits.every(({request:q})=>
+      q.frontier?.exact===true&&!q.frontier.transfer&&!q.frontier.retire?.length&&!q.frontier.reviews?.some(r=>r.repair)&&
+      !q.boundary&&!q.face&&!q.relink&&!q.restore&&!q.territories&&!q.outlineRepairs);
+  if(!changes?.size||!history.edits?.length||!alignment&&!history.edits.every(({request:q})=>
+      q.boundary&&!q.face&&!q.relink&&!q.restore&&!q.territories&&!q.frontier&&!q.outlineRepairs)||
+      w.owners.changes.size||w.arcs.changes.size||w.sides.changes.size)return null;
+  const {manifest:prior,db:{get}}=index;
+  const count=kind=>prior.chunks[kind].reduce((n,s)=>n+s.count,0);
+  const runCount=count('run'),affected=new Set(),owners=new Set();
+  const replacements=new Map(),retained=new Set(),originals=new Map(),sourceRuns=new Set();
+  for(const [id,rows] of changes){
+    const arc=get('a',id);
+    if(!arc||!rows?.length||arc.variants[0]?.from==='0001-01-01')return null;
+    originals.set(id,arc);
+    for(const row of rows){
+      const before=arc.variants.find(v=>v.from<=row.from&&v.to>=row.from)??arc;
+      if(!alignment&&before.refs.length!==row.refs.length)return null;
+      let touched=false;
+      if(alignment){
+        touched=before.refs.length!==row.refs.length||before.refs.some((r,i)=>r!==row.refs[i]);
+        for(const ref of before.refs)sourceRuns.add(Math.abs(ref));
+        for(const ref of row.refs)if(Math.abs(ref)>runCount)replacements.set(Math.abs(ref),{});
+      }else for(const [i,ref] of row.refs.entries()){
+        const old=Math.abs(before.refs[i]),next=Math.abs(ref);
+        if(before.refs[i]===ref){retained.add(old);continue;}
+        if(next<=runCount||Math.sign(ref)!==Math.sign(before.refs[i]))return null;
+        touched=true;
+        if(replacements.has(next)&&replacements.get(next).old!==old)return null;
+        replacements.set(next,{old});
+      }
+      if(!touched)continue;
+      for(const face of [arc.left,arc.right]){
+        if(!face)continue;
+        affected.add(face);
+        for(const h of get('o',face)??[]){
+          if(row.from>h.to||row.to<h.from)continue;
+          for(const owner of h.ids){
+            owners.add(owner);
+          }
+        }
+      }
+    }
+  }
+  if(!alignment&&!replacements.size||!owners.size)return null;
+  if(alignment)for(const {ranges} of history.edits)for(const r of ranges){
+    affected.add(r.face);
+    for(const owner of r.owners)owners.add(owner);
+  }
+  // A mesh approval can depend on a neighbouring face, a particular arc,
+  // or a dated binding whose owner includes several disconnected faces.
+  function reviewed(value){
+    return value&&typeof value==='object'&&(
+      affected.has(value.face)||affected.has(value.sourceFace)||affected.has(value.peer)||
+      changes.has(value.id)||owners.has(value.owner)||Object.values(value).some(reviewed));
+  }
+  if(Object.entries(prior).some(([name,value])=>name.startsWith('display')&&
+      name!=='displayCoalescences'&&reviewed(value)))return null;
+
+  const files=new Map(),chunks={...prior.chunks};
+  const manifest={...prior,history,chunks};
+  if(prior.displayCoalescences)manifest.displayCoalescences=structuredClone(prior.displayCoalescences);
+  if(prior.outlineRepairs)manifest.outlineRepairs={...prior.outlineRepairs};
+  delete manifest.renderIndex;delete manifest.presentationRecipe;
+  delete chunks.render;delete chunks.presentation;
+  function put(file,value){
+    const bytes=Buffer.from(JSON.stringify(value));
+    files.set(worldFaceRoot+file,bytes);
+    return digest(bytes);
+  }
+  const updates=new Map();
+  function patch(kind,slot,row){
+    if(!updates.has(kind))updates.set(kind,new Map());
+    updates.get(kind).set(slot,row);
+  }
+
+  // Recycle a run slot only when every signed consumer, including dated
+  // alternatives, has moved off its old value. Keep unrelated slots stable.
+  let nextRun=runCount,nextVertex=count('vertex');
+  const used=new Set(),available=new Map(),points=new Map();
+  for(const run of sourceRuns)for(const id of index.item('run',run)){
+    const key=canonicalSourcePair(index.item('vertex',id)).join(',');
+    if(points.has(key)&&points.get(key)!==id)throw Error('Ambiguous source vertex slots');
+    points.set(key,id);
+  }
+  for(const [n,entry] of replacements){
+    if(alignment){
+      const path=w.path(n);
+      if(!path||path.length<2)throw Error('Missing shared frontier '+n);
+      entry.slot=++nextRun;
+      entry.pairs=path.map(p=>canonicalSourcePair(p.raw));
+      entry.ids=entry.pairs.map(p=>{
+        const id=points.get(p.join(','));
+        if(id===undefined)throw Error('New vertex in exact alignment');
+        return id;
+      });
+      continue;
+    }
+    const {old}=entry,users=get('ra',old);
+    if(!users?.length)throw Error('Unindexed boundary run '+old);
+    entry.slot=!retained.has(old)&&!used.has(old)&&users.every(id=>changes.has(id))?old:++nextRun;
+    used.add(entry.slot);
+    const ids=index.item('run',old),path=w.path(n);
+    if(!path||path.length<2)throw Error('Missing edited boundary '+n);
+    const pairs=path.map(p=>canonicalSourcePair(p.raw));
+    const keys=ids.map(id=>canonicalSourcePair(index.item('vertex',id)).join(','));
+    if(keys[0]!==pairs[0].join(',')||keys.at(-1)!==pairs.at(-1).join(','))return null;
+    for(const [i,key] of keys.entries()){
+      const id=ids[i];
+      points.set(key,id);
+      // A signed presentation may share its vertex with another date even
+      // if only one source run owns the slot. Never overwrite those pages.
+      if(!prior.chunks.presentation?.length&&entry.slot===old&&i>0&&i<ids.length-1&&id!==ids[0]&&id!==ids.at(-1))
+        available.set(id,old);
+    }
+    Object.assign(entry,{pairs,ids});
+  }
+  for(const {pairs} of replacements.values())for(const p of pairs)available.delete(points.get(p.join(',')));
+  const spare=[];
+  for(const [id,run] of available){
+    const links=get('vr',id);
+    if(links?.length===1&&links[0]===run)spare.push(id);
+  }
+  for(const {slot,pairs,ids} of replacements.values()){
+    const row=pairs.map((p,i)=>{
+      if(!i)return ids[0];
+      if(i===pairs.length-1)return ids.at(-1);
+      const key=p.join(',');
+      if(!points.has(key)){
+        const id=spare.pop()??nextVertex++;
+        points.set(key,id);
+        patch('vertex',id,p);
+      }
+      return points.get(key);
+    });
+    if(slot>runCount||row.length!==ids.length||row.some((v,i)=>v!==ids[i]))patch('run',slot,row);
+  }
+
+  const same=(a,b)=>a.length===b.length&&a.every((r,i)=>r===b[i]);
+  const remap=refs=>refs.map(ref=>Math.sign(ref)*(replacements.get(Math.abs(ref))?.slot??Math.abs(ref)));
+  const changedVariants=new Map();
+  for(const [id,rows] of changes){
+    const arc=originals.get(id),refs=remap(rows[0].refs);
+    if(!same(refs,arc.refs))patch('arc',arc.order,[id,arc.left,arc.right,refs]);
+    const variants=[];
+    for(const {from,to,refs:raw} of rows.slice(1)){
+      const path=remap(raw);
+      if(!same(path,refs)||arc.variants.some(v=>v.from===from&&v.to===to))
+        variants.push([id,from,to,path]);
+    }
+    if(variants.length!==arc.variants.length||variants.some(([,from,to,path],i)=>{
+      const v=arc.variants[i];return v.from!==from||v.to!==to||!same(path,v.refs);
+    }))changedVariants.set(id,variants);
+  }
+  if(changedVariants.size){
+    const rows=prior.variants?JSON.parse(index.read(worldFaceRoot+'variants.json')):[];
+    const next=rows.filter(([id])=>!changedVariants.has(id));
+    for(const list of changedVariants.values())for(const row of list)next.push(row);
+    manifest.variants=next.length?put('variants.json',next):null;
+  }
+
+  // Only the tail can grow. Preserve every existing page's start offset.
+  for(const [kind,edits] of updates){
+    const specs=chunks[kind]=prior.chunks[kind].slice();
+    let offset=kind==='run'?1:0;
+    const slots=[...edits.keys()].sort((a,b)=>a-b);
+    for(let i=0,j=0;j<slots.length;i++){
+      const spec=specs[i],end=offset+(spec?.count??0);
+      // A run can contain tens of thousands of vertices. Appending to a
+      // heavy tail would reinsert every unchanged reverse dependency.
+      const sealed=i+1<specs.length||spec&&receipts?.[worldFaceRoot+spec.file]?.bytes>=65536;
+      const limit=sealed?end:Math.max(end,offset+4096);
+      if(slots[j]>=limit&&spec){offset=end;continue;}
+      const file=spec?.file??kind+'/'+String(i).padStart(5,'0')+'.json';
+      const rows=spec?JSON.parse(index.read(worldFaceRoot+file)):[];
+      if(spec&&rows.length!==spec.count)throw Error('Changed partition '+file);
+      while(j<slots.length&&slots[j]<limit){
+        const id=slots[j++];
+        if(id<offset||id>offset+rows.length)throw Error('Noncontiguous '+kind+' update');
+        rows[id-offset]=edits.get(id);
+      }
+      if(!rows.length)throw Error('Empty boundary partition '+file);
+      specs[i]={file,count:rows.length,sha256:put(file,rows)};
+      offset+=rows.length;
+    }
+  }
+  if(!deferManifest)put('manifest.json',manifest);
+  return {files,affected,manifest,owners,stats:{vertices:nextVertex,runs:nextRun,changedRuns:replacements.size,changedArcs:changes.size}};
 }

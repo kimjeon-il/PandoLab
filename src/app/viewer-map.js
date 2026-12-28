@@ -235,7 +235,7 @@ export function createViewerMap({ runtimeContext,startupAssets=null, owners, pro
     const hydroFeatures = state.hydroFeatures;
     const hydroChanged = presentedHydroFeatures!==hydroFeatures;
     const propertiesOnly = previous===entities?null:previous&&entityStore.presentationChange(previous, entities);
-    const territorialFeatures = entities.filter(feature => feature.properties.entityKind==='general');
+    const territorialFeatures = entities.filter(feature => feature.properties.entityKind==='general' && feature.geometryRef!==null);
     await initialized; if (generation!==updateGeneration)return false;
     // A dated source is admitted before publishing its frame.
     if (!await renderer.setTerritorialFeatures(territorialFeatures, {sourceRows:entities,
