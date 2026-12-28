@@ -1006,9 +1006,24 @@ export function faceWorkspace(data){
       return {ranges};
     }
     const parent=rows.find(t=>t.partitionParent);
+    // Rebuild a complete existing partition from its unchanged children.
+    // Their separate rings may currently leave a seam in the parent outline.
+    const rejoin=parent&&!definitions.length;
     if(parent){
       const {id,start,end}=parent;
-      if(seams.length||rows.length<3||rows.some(t=>t.start!==start||t.end!==end||
+      if(rejoin){
+        const children=new Set(rows.filter(t=>t!==parent).map(t=>t.id));
+        if(seams.length||children.size<2||children.size!==rows.length-1||children.has(id)||
+          rows.some(t=>t.start!==start||t.end!==end||Object.keys(t).some(k=>
+            !['id','start','end','geometry'].includes(k)&&!(t===parent&&k==='partitionParent'))||
+            t!==parent&&!isDeepStrictEqual(t.geometry,geometry(start,t.id))))
+          throw Error('Changed partition children '+id);
+        for(const [,spans] of candidates([id]))for(const r of spans){
+          if(r.from>end||r.to<start||!r.ids.includes(id))continue;
+          if(r.from!==start||r.to!==end||r.ids.length!==2||r.ids[0]!==id||!children.has(r.ids[1]))
+            throw Error('Incomplete partition children '+id);
+        }
+      }else if(seams.length||rows.length<3||rows.some(t=>t.start!==start||t.end!==end||
         (t!==parent&&(!definitions.some(d=>d.id===t.id&&d.code&&d.parents?.length===1&&
           d.parents[0].parentId===id&&d.start===start&&d.end===end)||t.partitionParent)))||
         !isDeepStrictEqual(geometry(start,id),parent.geometry)||!isDeepStrictEqual(geometry(end,id),parent.geometry))
@@ -1167,6 +1182,10 @@ export function faceWorkspace(data){
       // A child frontier can move together with its parent only when every
       // selected face has the reviewed chain throughout the entire interval.
       const chain=parent&&entry!==parent?[parent.id,id]:selection?.ownerChain===undefined?[id]:selection.ownerChain;
+      if(rejoin&&entry===parent){
+        ranges.push({start,end,owners:chain});
+        continue;
+      }
       const matches=ids=>ids.length===chain.length&&ids.every((owner,i)=>chain[i]===owner);
       let referenceCuts;
       if(selection){

@@ -733,6 +733,9 @@ test('an administrative partition preserves the parent and cancels its internal 
   const territories=[parent,...children.map((id,i)=>({id,start,end,geometry:box(i,i+1)}))];
   const definitions=children.map(id=>({id,start,end,code:id.toUpperCase().repeat(3),parents:[{parentId:'p'}]}));
   w.edit({territories,definitions},true);
+  const existing=[parent,...children.map(id=>({id,start,end,geometry:w.geometry(start,id)}))];
+  assert.throws(()=>w.edit({territories:[parent,existing[1],{...existing[2],geometry:box(1,3)}]}),/Changed partition children/);
+  w.edit({territories:existing},true);
   for(const d of [start,end]){
     const g=w.geometry(d,'p');
     assert.equal(g.coordinates.length,1);
@@ -1124,6 +1127,34 @@ test('shared boundary variants split both owners at exact days and restore the o
     assert.equal(new Set(split.map(r=>r.id)).size,5);
     assert.deepEqual(split.flatMap(r=>splitFaceBinding(r,rows)),split);
   }
+});
+
+test('dated ring repair preserves original points and requires review of inferred ownership',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+  const before=[[0,0],[1,0],[1,1],[0,0]],after=[[0,0],[1,0],[1,2],[0,0]];
+  const start='1920-01-01',end='1920-12-31',id='a';
+  const d={from:'1919-01-01',to:'1921-12-31',ids:[id],face:11,reason:'period-inference'};
+  const make=protectedFace=>faceWorkspace({
+    arcs:new Map([[1,{left:11,right:0,data:hash(before)}]]),sides:new Map([[11,[1]]]),
+    topology:{references:new Map([[hash(before),[1]]]),runs:[before.map(raw=>({raw,xy:raw}))]},
+    owners:new Map([[11,[d]]]),alternates:new Map(),decisions:protectedFace?{batches:[{decisions:[d]}]}:null
+  });
+  const geometry={type:'Polygon',coordinates:[after]},r={id,start,end,geometry};
+  const patch={...r,sourceFace:11,before,after,closedRing:true,sourceIndices:[0,1,null,3]};
+  const edit=(w,t)=>w.edit({territories:[t]},true);
+  assert.throws(()=>edit(make(false),{...patch,sourceIndices:[0,1,2,3]}),/source coordinate/);
+  assert.throws(()=>edit(make(true),patch),/shared closed ring/);
+  const w=make(false);
+  edit(w,patch);
+  assert.deepEqual(w.arcPath(1,start).map(t=>t.raw),after);
+  assert.deepEqual(w.arcPath(1,d.from).map(t=>t.raw),before);
+  assert.throws(()=>edit(make(true),r),/Resolve shared/);
+  const reviewedFragments=hash([id,start,end,[hash([d,[before]])],geometry]);
+  assert.throws(()=>edit(make(true),{...r,end:d.to,reviewedFragments}),/Changed reviewed fragment/);
+  const reviewed=make(true);
+  edit(reviewed,{...r,reviewedFragments});
+  assert.deepEqual([d.from,start,d.to].map(date=>reviewed.active(date,id).has(11)),[true,false,true]);
 });
 
 test('exterior repair absorbs a dated fragment but preserves an occupied neighbouring side',async()=>{
