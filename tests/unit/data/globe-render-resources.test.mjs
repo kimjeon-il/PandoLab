@@ -231,11 +231,33 @@ test('load gate bounds queued work and cancels a superseded waiter',async()=>{
   assert.equal(gate.stats().peakBytes,8);gate.dispose();
 });
 
-test('load gate scales transfer slots independently of the decode budget',async()=>{
-  const {renderCacheBudget}=await import('../../../src/rendering/render-cache-budget.js');
-  for(const [ram,slots] of [[0,4],[2,3],[4,8],[8,12],[32,12]]){
-    assert.equal(renderCacheBudget(ram).concurrentLoads,slots);
+test('viewer memory profile keeps transfers, decodes and caches within the same device tier',async()=>{
+  const {renderCacheBudget,viewerMemoryProfile}=await import('../../../src/rendering/render-cache-budget.js');
+  const MiB=1024**2;
+  for(const [deviceMemory,tier,parallel,decodeSlots,temp,cpu,gpu] of [
+    [2,'low',3,1,8,96,96],[4,'mobile',6,2,16,160,192],[8,'desktop',12,4,48,512,512],
+  ]){
+    const profile=viewerMemoryProfile({deviceMemory}), budget=renderCacheBudget(deviceMemory);
+    assert.deepEqual(profile,{tier,parallel,decodeSlots,temporaryBytes:temp*MiB,cpuBytes:cpu*MiB,gpuBytes:gpu*MiB});
+    assert.equal(budget.concurrentLoads,parallel);
+    assert.equal(budget.vectorGpuBytes,profile.gpuBytes);
+    assert.equal(budget.vectorCpuBytes,profile.cpuBytes);
+    assert.equal(budget.pendingBytes,profile.temporaryBytes);
   }
+  assert.equal(viewerMemoryProfile({deviceMemory:8,userAgentData:{mobile:true}}).tier,'mobile');
+  assert.equal(viewerMemoryProfile({userAgent:'Mozilla/5.0 (iPhone)'}).tier,'mobile');
+  assert.equal(viewerMemoryProfile({platform:'MacIntel',maxTouchPoints:5}).tier,'mobile');
+  assert.equal(viewerMemoryProfile({platform:'MacIntel',maxTouchPoints:0}).tier,'desktop');
+  assert.equal(viewerMemoryProfile({userAgent:'Android',deviceMemory:1}).tier,'low');
+});
+
+test('viewer memory profile retains recovery limits across renderer reinitialization in one document',async()=>{
+  const {renderCacheBudget,viewerMemoryProfile,useViewerRecoveryBudget}=await import('../../../src/rendering/render-cache-budget.js?recovery');
+  assert.equal(viewerMemoryProfile({deviceMemory:8}).tier,'desktop');
+  useViewerRecoveryBudget();
+  assert.equal(viewerMemoryProfile({deviceMemory:8}).tier,'low');
+  assert.equal(renderCacheBudget(8).concurrentLoads,3);
+  assert.equal(renderCacheBudget(8).vectorGpuBytes,96*1024**2);
 });
 
 test('small immutable stroke packets expand original endpoints without rewriting source data',async()=>{

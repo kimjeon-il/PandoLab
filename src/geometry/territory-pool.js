@@ -1,3 +1,4 @@
+import {faceCoordinate} from './face-outline.js';
 // Coordinate tags preserve exact rational intersections, including values
 // outside Number's integer range. Run deltas are relative to the last vertex.
 const fail=()=>{throw Error('Invalid territory pool');};
@@ -31,7 +32,7 @@ export function encodePool(rows,kind){
  }
  return Uint8Array.from(out);
 }
-export function decodePool(bytes,{pool,rowCount}){
+export function decodePool(bytes,{pool,rowCount},compact=false){
  const b=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes);
  const view=new DataView(b.buffer,b.byteOffset,b.length),decoder=new TextDecoder('utf-8',{fatal:true});
  let p=0;
@@ -55,21 +56,36 @@ export function decodePool(bytes,{pool,rowCount}){
   const v=view.getFloat64(p,true);p+=8;if(!Number.isFinite(v))fail();return v;
  }
  if(!Number.isSafeInteger(rowCount)||rowCount<=0||rowCount>b.length)fail();
+ // Decode directly into a page. Keep exact rational tokens out of the
+ // numeric buffer, using the same conversion as the inspection reader.
+ const vertex=compact&&pool==='vertex',run=compact&&pool==='run';
+ const xy=vertex?new Float64Array(rowCount*2):null,exact=vertex?new Map():null;
+ const offsets=run?new Uint32Array(rowCount+1):null,refs=run?new Uint32Array(b.length):null;
+ let used=0;
  const rows=[];
+
  for(let i=0;i<rowCount;i++){
-  if(pool==='vertex')rows.push([value(),value()]);
+  if(vertex){
+   for(let j=2*i;j<2*i+2;j++){
+    const v=value();
+    if(typeof v==='string')exact.set(j,v);
+    xy[j]=faceCoordinate(v);
+   }
+  }else if(pool==='vertex')rows.push([value(),value()]);
   else if(pool==='run'||pool==='ring'){
-   const n=integer(),row=[];if(n<2||n>b.length-p)fail();
+   const n=integer(),row=run?null:[];if(n<2||n>b.length-p)fail();
    let v=0;
    for(let j=0;j<n;j++){
     const d=integer();v+=(d&1)?-(d+1)/2:d/2;
     if((pool==='run'&&v<0)||Math.abs(v)>0xffffffff)fail();
-    row.push(v);
+    if(run)refs[used++]=v;else row.push(v);
    }
-   rows.push(row);
+   if(run)offsets[i+1]=used;else rows.push(row);
   }else fail();
  }
  if(p!==b.length)fail();
+ if(vertex)return {length:rowCount,xy,exact,byteLength:xy.byteLength+exact.size*64};
+ if(run)return {length:rowCount,offsets,refs,byteLength:offsets.byteLength+refs.byteLength};
  return rows;
 }
 

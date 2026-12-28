@@ -28,17 +28,44 @@ test('GPU vector world table relocates nested pointers without sampling a grid',
  assert.equal(queryVectorWorld(w,10,0),null);
  assert(w.rows.length<4050*4+1000);
 });
+test('line worker streams bounded signed-edge batches while exact fill and pick rows stay attached',async t=>{
+ const {requestVectorStrokeCells}=await import('../../../src/rendering/analytic-vector-stroke-client.js');
+ const edges=4097;
+ const {buildVectorStrokeGpuCells}=await import('../../../src/rendering/analytic-vector-stroke-rows.js');
+ const rows=new Float32Array((4055+edges)*4).fill(-1);
+ rows[0]=4050;rows.set([3,4051,1,0,0,0,0,0,0,4053,1,0,0,0,4055,edges,2,3,-45,-22.5],4050*4);
+ for(let i=0;i<edges;i++)rows.set([0,0,1/64,0],4*(4055+i));
+ const w={rootCount:4050,rootCols:90,rootRows:45,rows};
+ const original=w.rows.slice(),expected=buildVectorStrokeGpuCells(w);
+ let stopped=0,batches=0;
+ const worker={postMessage(data,transfer=[]){
+  if(data.world)assert.deepEqual(data.world,{rootCols:90,rootRows:45});
+  if(data.chunks){batches++;assert(transfer.every(b=>b!==w.rows.buffer));assert(transfer.reduce((n,b)=>n+b.byteLength,0)<=256*1024);}
+  const message=structuredClone(data,{transfer});queueMicrotask(()=>globalThis.self.onmessage({data:message}));
+ },terminate(){stopped++;}};
+ const before=globalThis.self;t.after(()=>{if(before===undefined)delete globalThis.self;else globalThis.self=before;});
+ globalThis.self={postMessage(data,transfer=[]){worker.onmessage({data:structuredClone(data,{transfer})});}};
+ await import('../../../src/rendering/workers/analytic-vector-stroke-worker.js');
+ const run=requestVectorStrokeCells(w,{},{createWorker:()=>worker});
+ const result=await run.promise;
+ assert.equal(result.segments,edges);assert.deepEqual(result,expected);assert.equal(batches,2);
+ assert.deepEqual(w.rows,original);assert.equal(stopped,1);
+});
 test('vector GPU surface binds a structural float texture and retains it across zoom',async()=>{
  const points=[[.5,-1],[2,-1],[2,1],[.5,1],[.5,-1]];
  const {createThreeAnalyticWorldAtlasSurface}=await import('../../../src/rendering/three-analytic-world-atlas-surface.js');
  const {createGlobeCamera}=await import('../../../src/rendering/globe-camera.js');
- class V{set(...v){this.v=v;}}class Geo{setAttribute(){}dispose(){}}class Mat{constructor(v){Object.assign(this,v);}dispose(){}}class Mesh{constructor(geo,material){this.geometry=geo;this.material=material;}}class Texture{constructor(data,width,height,format,type){this.image={data,width,height};this.type=type;}dispose(){}}
- const THREE={Vector2:V,Vector3:V,Vector4:V,BufferGeometry:Geo,BufferAttribute:class{},ShaderMaterial:Mat,Mesh,DataTexture:Texture,RGBAFormat:1,UnsignedByteType:2,FloatType:3,NearestFilter:4,NoColorSpace:'none',SRGBColorSpace:'srgb'};
+ const THREE=await import('three'),copies=[];
+ const renderer={getContext:()=>({NO_ERROR:0,getError:()=>0,isContextLost:()=>false}),initTexture(){},
+  copyTextureToTexture(src){copies.push(src.image.data);}};
  const scene={add(){},remove(){}},atlas=bindFaceWorld([[edge(10,0,points)],[],[],[]],{}),palette=new Uint8Array((atlas.territory.length+atlas.physical.length)*8);
  const ctx=zoom=>({camera:createGlobeCamera({center:[1,0],zoom},{width:10,height:10}),width:10,height:10,viewportWidth:10,viewportHeight:10,dpr:1,style:{backgroundRGBA:[0,0,0,255]}});
- const surface=createThreeAnalyticWorldAtlasSurface(THREE,{scene,maxTextureSize:2048,enableDirectStrokes:false});surface.present({atlas,palette},ctx(2));
+ const surface=createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTextureSize:2048,enableDirectStrokes:false});surface.present({atlas,palette},ctx(2));
  const t=surface.mesh.material.uniforms.vectorTable.value;
  assert.equal(t.type,THREE.FloatType);assert.equal(surface.stats().vectorUploads,1);
+ assert.equal(t.image.data,null);assert.equal(t.source.dataReady,false);
+ assert.equal(copies.reduce((sum,v)=>sum+v.byteLength,0),atlas.rows.byteLength);
+ assert(copies.every(v=>v.buffer===atlas.rows.buffer));
  assert.match(surface.mesh.material.fragmentShader,/queryProgram/);
  surface.present({atlas,palette},ctx(12));assert.equal(surface.mesh.material.uniforms.vectorTable.value,t);assert.equal(surface.stats().vectorUploads,1);
  assert.equal(surface.mesh.material.uniforms.nearView.value,1);

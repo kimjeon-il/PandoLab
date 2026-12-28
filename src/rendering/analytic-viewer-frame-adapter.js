@@ -133,12 +133,17 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
  }
  function stopUnused(){for(const [k,s]of sessions)if(s!==accepted?.session&&s!==ready?.session&&s!==staged?.session&&s!==pending?.session){sessions.delete(k);s.dispose?.();}}
  function cancel(){sequence++;pending?.controller.abort();pending=null;ready=null;staged=null;stopUnused();}
+ function covers(atlas,c){
+  if(!atlas.coverage)return true;
+  const [,south,,north]=c.camera.geographicBounds();
+  return atlas.coverage[0]<=south&&north<=atlas.coverage[1];
+ }
  function sameSource(a,b){return a&&b&&a.sourceDigest===b.sourceDigest&&a.day===b.day&&a.generation===b.generation&&a.contextRevision===b.contextRevision;}
  function resetDetailRetry(){if(detailRetryTimer!==null)clearTimeout(detailRetryTimer);detailRetryTimer=null;detailFailures=0;detailFailurePose=null;}
  function retry(){resetDetailRetry();held=false;cancel();exactRequested=null;detailRequested=null;detailJob?.controller.abort();detailJob=null;invalidate('analytic-retry');}
  function renderFrame(frame){if(disposed)return{deferred:true};const context=readContext(frame);if(!context)return{deferred:true};validContext(context);const c={...context,style:frozenStyle(context.style)},poseKey=frameKey(c),key=JSON.stringify([poseKey,c.style.revision,c.labelRevision??0,c.physicalRevision??0,c.strokeRevision??0,!!c.moving,!!c.fastPaint]);desired={...c,key};const done=()=>{presentation?.markTemporalFrame(frame);return {succeeded:true,deferred:false,presentationReady:true,frameId:frame.frameId,viewRevision:frame.viewRevision,projectionRevision:frame.projectionRevision}};
   if(staged?.key===key||ready?.key===key){staged=ready??staged;ready=null;staged.frame=frame;return done();}
-  const matched=preferGpuAtlas&&baseGpu&&baseGpu.context.generation===c.generation&&baseGpu.context.contextRevision===c.contextRevision&&baseGpu.context.day===c.day&&baseGpu.context.sourceDigest===c.sourceDigest&&atlasSupportsDay(baseGpu.gpuAtlas.atlas,c.day);
+  const matched=preferGpuAtlas&&baseGpu&&baseGpu.context.generation===c.generation&&baseGpu.context.contextRevision===c.contextRevision&&baseGpu.context.day===c.day&&baseGpu.context.sourceDigest===c.sourceDigest&&atlasSupportsDay(baseGpu.gpuAtlas.atlas,c.day)&&covers(baseGpu.gpuAtlas.atlas,c);
   if(!matched&&baseGpu){resetDetailRetry();baseGpu=null;detailGpu=null;detailJob?.controller.abort();detailJob=null;detailRequested=null;detailRevision=0;exactRequested=null;}
   if(matched){
     if(detailFailurePose!==null&&detailFailurePose!==poseKey)resetDetailRetry();
@@ -168,9 +173,10 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
      }
      globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.('atlas check');const ticket=presentation?.ticket,atlas=exact?null:await prepareAtlas(c,{poseKey,signal,session,preferGpu:preferGpuAtlas,onProgress:(completed,total)=>{if(live()&&ticket)presentation.noteTemporalProgress?.(ticket,token,completed,total);}});if(!live())return;globalThis.__PANDOLAB_STARTUP_TRACE__?.frame?.(atlas?'atlas sample ready':'exact territory and physical sampling');
      if(atlas?.gpuAtlas){if(!preferGpuAtlas)fail('GPU atlas without surface support');validateGpuAtlas(atlas.gpuAtlas,atlas.physical,c);const {atlas:sourceAtlas,histories}=atlas.gpuAtlas;
-      // Every admitted vector world covers every pose for this date.
+      // A panned frame can reuse a pending upload within its guard strips.
       if(atlas.gpuAtlas.vector&&desired&&sameSource(desired,c)&&frameKey(desired)!==poseKey){
        pending=null;
+        if(!covers(sourceAtlas,desired)){invalidate('analytic-vector-coverage');return;}
         if(baseGpu?.gpuAtlas?.atlas!==sourceAtlas)detailRevision++;
         baseGpu={key,poseKey,context:c,territory:{status:'ready',day:c.day,sourceDigest:c.sourceDigest},physical:atlas.physical,session,gpuAtlas:{...atlas.gpuAtlas,atlas:sourceAtlas,histories,...gpuPaint(sourceAtlas,histories,c.style)},atlas:true,detailRevision};
        invalidate('analytic-vector-navigation-ready');return;

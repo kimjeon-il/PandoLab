@@ -1,4 +1,4 @@
-import {createPagedVectorGpu} from './three-analytic-paged-vector.js';
+import {createPagedVectorGpu,createVectorTexture} from './three-analytic-paged-vector.js';
 import {VECTOR_WORLD_VERTEX,VECTOR_WORLD_FRAGMENT} from './three-analytic-vector-shader.js';
 import {requestVectorStrokeCells} from './analytic-vector-stroke-client.js';
 import {createVectorStrokeGpuPlan} from './three-analytic-vector-strokes.js';
@@ -140,12 +140,12 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
  }
  const vectorKey=a=>a.pagedRows??a.rows,pagedKey={},pagedCpuKey={};let pagedGpu=null,pagedCpuPages=[];
  const localVectorBudget=()=>Math.max(0,vectorCacheBytes-(pagedGpu?.stats().gpuBytes??0));
- function markPaged(active){if(!pagedGpu)return;const st=pagedGpu.stats();pagedCpuPages=st.cpuPages;residency?.set(pagedCpuKey,{protected:true,buffers:new Set(pagedCpuPages.filter(Boolean).map(p=>p.buffer)),extraBytes:0,lastUsed:performance.now()});residency?.set(pagedKey,{protected:active,buffers:new Set(st.cpuRoot?[st.cpuRoot.buffer]:[]),extraBytes:st.gpuBytes,lastUsed:performance.now(),evictionPriority:2,evict:()=>{if(vectorSource?.arenaId===undefined){pagedGpu?.dispose();pagedGpu=null;}}});}
+ function markPaged(active){if(!pagedGpu)return;const st=pagedGpu.stats();pagedCpuPages=st.cpuPages;residency?.set(pagedCpuKey,{protected:true,buffers:new Set(pagedCpuPages.filter(Boolean).map(p=>p.buffer)),extraBytes:0,lastUsed:performance.now()});residency?.set(pagedKey,{protected:active,buffers:new Set(st.cpuRoot?[st.cpuRoot.buffer]:[]),extraBytes:st.gpuBytes,lastUsed:performance.now(),evictionPriority:2,evict:()=>{if(!active){pagedGpu?.dispose();pagedGpu=null;pagedCpuPages=[];residency.remove(pagedCpuKey);}}});}
  const strokePlans=row=>row.strokePlan?[row.strokePlan]:[];
  const strokeBytes=row=>strokePlans(row).reduce((n,plan)=>n+plan.bytes,0);
  const strokeBuffers=row=>strokePlans(row).flatMap(plan=>[...plan.buffers]);
  function discardVector(rows,row){vectorCache.delete(rows);residency?.remove(row.key);row.texture?.dispose();row.rootTexture?.dispose();row.certificateTexture?.dispose();for(const plan of strokePlans(row))plan.dispose();disposePaint(row.paint);if(vectorSource===rows){vectorSource=vectorTexture=null;uniforms.vectorPages.value=uniforms.vectorTable.value=uniforms.rootTable.value=uniforms.certifiedSlots.value=null;uniforms.certificateScale.value=0;}}
- function markVector(rows,row,active){residency?.set(row.key,{protected:active,buffers:new Set([...([row.texture,row.rootTexture,row.certificateTexture,...paintTextures(row.paint)].filter(Boolean).map(t=>t.image.data.buffer)),...strokeBuffers(row)]),extraBytes:row.bytes,lastUsed:performance.now(),evictionPriority:2,evict:()=>{if(vectorSource!==rows)discardVector(rows,row);}});}
+ function markVector(rows,row,active){residency?.set(row.key,{protected:active,buffers:new Set([...(rows.buffer?[rows.buffer]:[]),...([row.rootTexture,row.certificateTexture,...paintTextures(row.paint)].filter(Boolean).map(t=>t.image.data.buffer)),...strokeBuffers(row)]),extraBytes:row.bytes,lastUsed:performance.now(),evictionPriority:2,evict:()=>{if(vectorSource!==rows)discardVector(rows,row);}});}
  function dropPreflight(){
   const p=preflight;if(!p)return;preflight=null;p.signal?.removeEventListener('abort',p.abort);residency?.remove(p.charge);p.job.cancel();
  }
@@ -161,8 +161,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
   const p={identity,job,signal,charge:{},abort:()=>{if(preflight===p)dropPreflight();}};
   preflight=p;strokeBuilds++;strokePreflightStarted++;
   signal?.addEventListener('abort',p.abort,{once:true});
-  const copies=a.pagedRows?a.pagedRows.activePages.length*a.pagedRows.pageRows*16:a.rows.byteLength;
-  residency?.set(p.charge,{protected:true,extraBytes:copies});
+  residency?.set(p.charge,{protected:true,extraBytes:job.transferBytes});
   p.done=job.promise.then(result=>{
    signal?.throwIfAborted();if(preflight!==p)throw new DOMException('Stale stroke source','AbortError');
    identity.strokes=result;strokePreflightReady++;lastStrokePreflightMs=lastStrokeBuildMs=performance.now()-start;
@@ -180,7 +179,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
   if(vectorSource!==vectorKey(a)){
    if(vectorSource){const old=vectorCache.get(vectorSource);if(old){markVector(vectorSource,old,false);}}
    const identity=vectorKey(a);if(preflight&&preflight.identity!==identity)dropPreflight();let entry=touchLruEntry(vectorCache,identity),binding=null;
-   if(a.pagedRows||a.rows.length/4>maxTextureSize**2){
+   if(a.pagedRows||a.rows.length/4>maxTextureSize*2**Math.floor(Math.log2(maxTextureSize))){
     pagedGpu??=createPagedVectorGpu(THREE,{renderer,maxTextureSize,packRoots:packVectorRootConstants});
     // A contiguous signed index can exceed one 2D texture. Expose the
     // same immutable buffer to the array uploader without a second copy.
@@ -195,14 +194,12 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
    else{
     const count=a.rows.length/4,{width:w,height:h,mask,shift}=vectorTextureLayout(count,maxTextureSize);
     if(!Number.isInteger(count)||w<1||h>maxTextureSize||!THREE.FloatType)throw Error('Vector table exceeds GPU texture capacity');
-    const raw=w*h*4===a.rows.length?a.rows:new Float32Array(w*h*4);if(raw!==a.rows)raw.set(a.rows);
-    const texture=new THREE.DataTexture(raw,w,h,THREE.RGBAFormat,THREE.FloatType);
-    texture.flipY=false;texture.generateMipmaps=false;texture.minFilter=texture.magFilter=THREE.NearestFilter;texture.colorSpace=THREE.NoColorSpace;texture.needsUpdate=true;
     const root=packVectorRootConstants(a,maxTextureSize),rootTexture=new THREE.DataTexture(root.data,root.width,root.height,THREE.RGBAFormat,THREE.FloatType);
+    const texture=createVectorTexture(THREE,renderer,a.rows,w,h);
     rootTexture.flipY=false;rootTexture.generateMipmaps=false;rootTexture.minFilter=rootTexture.magFilter=THREE.NearestFilter;rootTexture.colorSpace=THREE.NoColorSpace;rootTexture.needsUpdate=true;
     const cert=a.certificate;let certificateTexture=null;
     if(cert&&cert.width<=maxTextureSize&&cert.height<=maxTextureSize){certificateTexture=new THREE.DataTexture(cert.slots,cert.width,cert.height,THREE.RGBAFormat,THREE.FloatType);certificateTexture.flipY=false;certificateTexture.generateMipmaps=false;certificateTexture.minFilter=certificateTexture.magFilter=THREE.NearestFilter;certificateTexture.colorSpace=THREE.NoColorSpace;certificateTexture.needsUpdate=true;}
-    const structuralBytes=raw.byteLength+root.data.byteLength+(certificateTexture?cert.slots.byteLength:0);
+    const structuralBytes=w*h*16+root.data.byteLength+(certificateTexture?cert.slots.byteLength:0);
     entry={key:{},texture,rootTexture,rootStride:root.stride,rootMask:root.mask,rootShift:root.shift,mask,shift,certificateTexture,certificateScale:certificateTexture?cert.scale:0,w,h,bytes:structuralBytes,structuralBytes,paint:{}};setLruEntry(vectorCache,identity,entry);vectorUploads++;
    }
    // Share resident attributes before the previous frame is evicted.

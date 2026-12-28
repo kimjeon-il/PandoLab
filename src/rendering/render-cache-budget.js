@@ -2,22 +2,35 @@ import { waitForConsumer } from '../runtime/async-request.js';
 import { createWorkerAdmissionQueue } from '../runtime/worker-admission-queue.js';
 import { canStartGlobeWork } from './globe-work-scheduler.js';
 export { touchLruEntry as touchRenderCache, trimLruEntries as trimRenderCache } from '../runtime/lru-cache.js';
-// These are standby-cache ceilings, not limits on the visible world.
-// Unknown device hints keep the original defaults. Do not infer available
-// heap from total device RAM or change the canonical geometry quality.
 const MiB = 1024*1024;
-export function renderCacheBudget(deviceMemory = globalThis.navigator?.deviceMemory) {
-  const ram = Number(deviceMemory);
-  const hasMemoryHint = Number.isFinite(ram) && ram > 0;
-  const isLowMemory = hasMemoryHint && ram <= 2;
-  const isMediumMemory = hasMemoryHint && ram <= 4;
-  const factor = isLowMemory ? 0.375 : isMediumMemory ? 0.625 : 1;
+function profile(tier,parallel,decodeSlots,temporary,cpu,gpu) {
+  return Object.freeze({tier,parallel,decodeSlots,temporaryBytes:temporary*MiB,cpuBytes:cpu*MiB,gpuBytes:gpu*MiB});
+}
+const low=profile('low',3,1,8,96,96), mobile=profile('mobile',6,2,16,160,192), desktop=profile('desktop',12,4,48,512,512);
+// A tab restored after an interrupted first frame keeps one consistent
+// budget throughout that document's lifetime, including renderer rebuilds.
+let recovering=false;
+export function useViewerRecoveryBudget() { recovering=true; }
+export function viewerMemoryProfile(device=globalThis.navigator) {
+  const ram=Number(device?.deviceMemory);
+  if(recovering || ram>0&&ram<=2)return low;
+  // Mobile Safari does not provide deviceMemory. iPadOS may present itself
+  // as a Mac, and phones can report as much RAM as a desktop machine.
+  if(ram>0&&ram<=4 || device?.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(device?.userAgent??'')
+    || device?.maxTouchPoints>0&&(device.platform==='MacIntel'||globalThis.matchMedia?.('(pointer: coarse)').matches))return mobile;
+  return desktop;
+}
+// These are standby-cache ceilings, not limits on the visible world.
+export function renderCacheBudget(deviceMemory) {
+  const budget=viewerMemoryProfile(deviceMemory===undefined?undefined:{deviceMemory});
+  const factor = budget===low ? 0.375 : budget===mobile ? 0.625 : 1;
   // Network slots end at handoff. The Worker scheduler and the byte
   // reservation still constrain decode independently of this I/O window.
-  const concurrentLoads = !hasMemoryHint ? 4 : isLowMemory ? 3 : isMediumMemory ? 8 : 12;
+  const concurrentLoads = budget.parallel;
   return Object.freeze({
-    vectorGpuBytes:(isLowMemory?128:hasMemoryHint&&ram>=8?512:256)*MiB,
-    vectorCpuBytes:(isLowMemory?192:hasMemoryHint&&ram>=8?768:384)*MiB,
+    tier:budget.tier,
+    vectorGpuBytes:budget.gpuBytes,
+    vectorCpuBytes:budget.cpuBytes,
     hydroBytes:Math.round(64*MiB*factor),
     historicalCpuBytes:Math.round(96*MiB*factor),
     physicalCpuBytes:Math.round(64*MiB*factor),
@@ -28,7 +41,7 @@ export function renderCacheBudget(deviceMemory = globalThis.navigator?.deviceMem
     // This ceiling is not an allocation or a standby/prefetch allowance.
     requiredSceneBytes:2048*MiB,
     totalRenderBytes:Math.round(320*MiB*factor),
-    pendingBytes:Math.round(64*MiB*factor),
+    pendingBytes:budget.temporaryBytes,
     // A full network window can complete together (source + Response).
     persistenceBytes:Math.max(Math.round(16*MiB*factor),2*concurrentLoads*MiB),
     neighborBytes:Math.round(12*MiB*factor),

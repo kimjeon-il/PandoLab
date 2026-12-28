@@ -1,7 +1,6 @@
 
 const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
 const fail=m=>{throw Error('Vector map: '+m);};
-import {touchLruEntry,setLruEntry} from '../runtime/lru-cache.js';
 const historicDay=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
 function historicRoleWindows(value,pins=value){
  const from=value?.from,to=value?.to,windows=value?.windows??[{from,to}],expected=pins?.windows??[{from,to}];
@@ -12,57 +11,93 @@ function historicRoleWindows(value,pins=value){
 function historicRoleCovers(windows,day){return windows.some(w=>w.from<=day&&day<=w.to);}
 // The page number and row offset are the canonical face ID. Reuse every
 // dated chain, including periods outside the initially displayed window.
+const dayNumber=day=>Number(day.replaceAll('-',''));
+export function compactOwnerPage(rows){
+ if(!Array.isArray(rows)||rows.length>4096)fail('signed owner page');
+ let count=0;
+ for(const list of rows)if(list!=null){
+  if(!Array.isArray(list))fail('historic owner face receipt');
+  count+=list.length;
+ }
+ const offsets=new Uint32Array(rows.length+1),spans=new Uint32Array(count*3);
+ const chains=[],lookup=new Map(),days=new Map();
+ function date(d){
+  if(!days.has(d)){
+   if(!historicDay(d))fail('historic owner interval');
+   days.set(d,dayNumber(d));
+  }
+  return days.get(d);
+ }
+ let p=0;
+ for(let i=0;i<rows.length;i++){
+  let end=-1;
+  for(const r of rows[i]??[]){
+   const from=date(r.from),to=date(r.to),ids=r.ids;
+   if(from>to||end>=from||!Array.isArray(ids)||ids.some(id=>typeof id!=='string'||!id)||new Set(ids).size!==ids.length)
+    fail('historic owner interval');
+   const key=JSON.stringify(ids);
+   if(!lookup.has(key)){lookup.set(key,chains.length);chains.push(ids);}
+   spans[p++]=from;spans[p++]=to;spans[p++]=lookup.get(key);
+   end=to;
+  }
+  offsets[i+1]=p;
+ }
+ return {offsets,spans,chains,length:rows.length,byteLength:offsets.byteLength+spans.byteLength};
+}
+
 export function signedFaceOwnerTable(manifest,pins,pages){
  if(manifest?.format!=='signed-face-index'||manifest.sourceDigest!==pins.sourceDigest||!manifest.pools?.owner)
   fail('signed owner source identity');
  const histories=[];
  for(const [key,spec]of Object.entries(manifest.pools.owner)){
-  const n=Number(key),rows=pages.get(spec.sha256);
-  if(!Number.isSafeInteger(n)||n<0||String(n)!==key||!Array.isArray(rows)||rows.length!==spec.rowCount||rows.length>4096)
+  const n=Number(key),page=pages.get(spec.sha256);
+  if(!Number.isSafeInteger(n)||n<0||String(n)!==key||!page||page.length!==spec.rowCount||page.length>4096)
    fail('signed owner page');
-  for(let i=0;i<rows.length;i++)if(rows[i]!=null)histories.push([n*4096+i,rows[i]]);
+  const block=Array.isArray(page)?compactOwnerPage(page):page;
+  if(!Number.isSafeInteger(n*4096+page.length)||n===0&&block.offsets[1])fail('historic owner face receipt');
+  histories.push([n*4096,block]);
  }
  return {schema:2,sourceDigest:pins.sourceDigest,archiveSha256:pins.archiveSha256,from:pins.from,to:pins.to,histories};
 }
 
 export function createHistoricRoleOwnerResolver(table,pins){
  if(table?.schema!==2||!['sourceDigest','archiveSha256'].every(k=>hex(table[k])&&table[k]===pins[k])||table.from!==pins.from||table.to!==pins.to||!historicDay(table.from)||!historicDay(table.to)||table.from>table.to||!Array.isArray(table.histories))fail('historic owner source identity');
- const windows=historicRoleWindows(table,pins),histories=new Map(),memo=new WeakMap();
- const days=new Set();
- function valid(d){
-  if(days.has(d))return true;
-  if(!historicDay(d))return false;
-  days.add(d);return true;
- }
- for(const [face,rows]of table.histories){
-  if(!Number.isSafeInteger(face)||face<=0||histories.has(face)||!Array.isArray(rows))fail('historic owner face receipt');
-  const list=rows.map(row=>({...row,ids:Array.isArray(row.ids)?[...row.ids]:null}));
-  for(const [i,r]of list.entries())if(!valid(r.from)||!valid(r.to)||r.from>r.to||!r.ids||r.ids.some(id=>typeof id!=='string'||!id)||new Set(r.ids).size!==r.ids.length||i&&list[i-1].to>=r.from)fail('historic owner interval');
-  histories.set(face,list);
- }
- // Only the most recent date is shared between slot binding and picking.
+ const windows=historicRoleWindows(table,pins);
  let current;
  function activeFor(day){
   if(current?.day===day)return current.faces;
   if(!historicDay(day)||!historicRoleCovers(windows,day))fail('historic owner date');
-  const faces=new Map();
-  for(const [face,list] of histories){
-   const row=list.find(r=>r.from<=day&&day<=r.to);
-   if(row?.ids.length)faces.set(face,row.ids);
+  const when=dayNumber(day),faces=new Map();
+  for(const [base,{offsets,spans,chains,length}]of table.histories){
+   for(let i=0;i<length;i++){
+    const end=offsets[i+1];
+    for(let j=offsets[i];j<end&&spans[j]<=when;j+=3){
+     if(spans[j+1]<when)continue;
+     const chain=chains[spans[j+2]];
+     if(chain.length)faces.set(base+i,chain);
+     break;
+    }
+   }
   }
   current={day,faces};
   return faces;
  }
+
  function resolve(world,day){
-  if(!historicDay(day)||!historicRoleCovers(windows,day)||!Array.isArray(world?.territory))fail('historic owner date or program');
-  let dates=memo.get(world);if(!dates){dates=new Map();memo.set(world,dates);}
-  const prior=touchLruEntry(dates,day);if(prior)return prior;
-  const wanted=new Set(world.activeFaceIds??world.territory.flatMap(s=>s.faces)),out=new Map();
-  for(const face of wanted){const list=histories.get(face);if(!list)fail('historic owner missing face '+face);
-   let lo=0,hi=list.length;while(lo<hi){const m=(lo+hi)>>>1;if(list[m].to<day)lo=m+1;else hi=m;}
-   const row=list[lo];if(!row||row.from>day||!row.ids.length)fail('historic owner inactive face '+face);
-   out.set(face,row.ids);
-  }setLruEntry(dates,day,out);while(dates.size>4)dates.delete(dates.keys().next().value);return out;
+  if(!Array.isArray(world?.territory))fail('historic owner date or program');
+  const active=activeFor(day),out=new Map();
+  for(const face of world.activeFaceIds??world.territory.flatMap(s=>s.faces)){
+   if(!active.has(face))fail('historic owner inactive face '+face);
+   out.set(face,active.get(face));
+  }
+  return out;
  }
- return Object.freeze({resolve,activeFor});
+ function* everActive(){
+  for(const [base,{offsets,spans,chains,length}]of table.histories){
+   for(let i=0;i<length;i++)for(let j=offsets[i];j<offsets[i+1];j+=3){
+    if(chains[spans[j+2]].length){yield base+i;break;}
+   }
+  }
+ }
+ return Object.freeze({resolve,activeFor,everActive});
 }

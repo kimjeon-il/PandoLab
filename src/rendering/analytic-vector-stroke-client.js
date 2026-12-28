@@ -1,4 +1,5 @@
 import {workerAssetUrl} from '../runtime/worker-asset-url.js';
+import {STROKE_BATCH_EDGES,vectorStrokeChunks} from './analytic-vector-stroke-rows.js';
 // A cell owns its west and south seams. The eastmost cell owns the
 // date line. Recompute those dependants even across a cell boundary.
 function changedCells({rootCols:cols,rootRows:rows,pagedRows:p},old,size){
@@ -14,7 +15,26 @@ function changedCells({rootCols:cols,rootRows:rows,pagedRows:p},old,size){
   const j=y*cols+x;needed.add(j);if(x)needed.add(j-1);
   if(y)needed.add(j-cols);if(x===cols-1)needed.add(j-x);
  }
- return {dirty,needed};
+ const roots=p.roots.slice();
+ for(let j=0;j<roots.length;j++)if(!needed.has(j>>2))roots[j]=-1;
+ return {dirty,roots};
+}
+// Acknowledge each bounded batch before allocating another. Only exact
+// boundary segments cross the Worker boundary, never the fill/pick table.
+function* strokeMessages(world){
+ const source=vectorStrokeChunks(world);
+ let chunks=[],length=0;
+ for(;;){
+  const step=source.next();
+  if(step.done){yield {chunks,receipt:step.value};return;}
+  const [root,rows]=step.value;
+  for(let at=0;at<rows.length;){
+   const end=Math.min(at+STROKE_BATCH_EDGES*8-length,rows.length);
+   chunks.push([root,at===0&&end===rows.length?rows:rows.slice(at,end)]);
+   length+=end-at;at=end;
+   if(length===STROKE_BATCH_EDGES*8||chunks.length>=256){yield {chunks};chunks=[];length=0;}
+  }
+ }
 }
 const createStrokeWorker=()=>new Worker(workerAssetUrl(new URL('./workers/analytic-vector-stroke-worker.js',import.meta.url)),{type:'module'});
 export function requestVectorStrokeCells(world,{previous, ...options}={}, {createWorker=createStrokeWorker}={}){
@@ -24,8 +44,17 @@ export function requestVectorStrokeCells(world,{previous, ...options}={}, {creat
   try{
    worker=createWorker();
    const stop=()=>{if(closed)return;closed=true;worker?.terminate();};
+   const messages=strokeMessages(delta?{...world,pagedRows:{...world.pagedRows,roots:delta.roots}}:world);
    worker.onmessage=({data})=>{
-    if(settled||closed)return;settled=true;stop();if(data?.status==='ready'){
+    if(settled||closed)return;
+    if(data?.status==='next'){
+     try{
+      const {value}=messages.next();
+      worker.postMessage(value,value.chunks.map(([,rows])=>rows.buffer));
+     }catch(error){settled=true;stop();reject(error);}
+     return;
+    }
+    settled=true;stop();if(data?.status==='ready'){
     const {result}=data;
     if(delta){
      const old=previous.source.cells.filter(cell=>!delta.dirty.has(cell.key.slice(0,cell.key.lastIndexOf(':'))));
@@ -35,25 +64,10 @@ export function requestVectorStrokeCells(world,{previous, ...options}={}, {creat
     resolve(result);
    }else reject(Error(data?.message??'Vector stroke preparation failed'));};
    worker.onerror=e=>{if(settled||closed){stop();return;}settled=true;stop();reject(Error(e?.message??'Vector stroke worker failed'));};
-   // Transfer a private copy; the authoritative world table remains resident
-   // for exact fill and hit-testing throughout the preparation.
-   if(world.pagedRows){const p=world.pagedRows,pages=[],transfer=[],roots=p.roots.slice();transfer.push(roots.buffer);
-    let selected=p.activePages;
-    if(delta){
-     const active=new Set();selected=active;
-     for(let j=0;j<roots.length;j++){
-      if(!delta.needed.has(j>>2)){roots[j]=-1;continue;}
-      const pos=roots[j];if(pos<0)continue;
-      for(const i of p.programByPtr.get(pos).dependencies)active.add(i);
-      const end=pos+p.programRows.get(pos)-1;
-      for(let k=Math.floor(pos/p.pageRows);k<=Math.floor(end/p.pageRows);k++)active.add(k);
-     }
-     options.dirty=delta.dirty;
-    }
-    for(const i of selected){const page=p.pages[i].slice();pages[i]=page;transfer.push(page.buffer);}
-    worker.postMessage({world:{pagedRows:{pages,pageRows:p.pageRows,usedRows:p.usedRows,roots},rootCols:world.rootCols,rootRows:world.rootRows,rootCount:world.rootCount},options},transfer);}
-   else{const rows=world.rows.slice();worker.postMessage({world:{rows,rootCols:world.rootCols,rootRows:world.rootRows,rootCount:world.rootCount},options},[rows.buffer]);}
+   if(delta)options.dirty=delta.dirty;
+   const {rootCols,rootRows}=world;
+   worker.postMessage({world:{rootCols,rootRows},options});
   }catch(error){closed=true;worker?.terminate();settled=true;reject(error);}
  });
- return {promise,cancel(){if(closed||settled)return;closed=true;settled=true;worker?.terminate();rejectPending(new DOMException('Vector stroke preparation cancelled','AbortError'));}};
+ return {promise,transferBytes:STROKE_BATCH_EDGES*8*8,cancel(){if(closed||settled)return;closed=true;settled=true;worker?.terminate();rejectPending(new DOMException('Vector stroke preparation cancelled','AbortError'));}};
 }

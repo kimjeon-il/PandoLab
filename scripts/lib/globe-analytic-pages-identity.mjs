@@ -96,7 +96,7 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
  const pins={sourceDigest:a.sourceDigest,archiveSha256:a.manifestSha256,from:p.from,to:p.to};
  const ownerPages=new Map(Object.values(pools.owner).map(s=>[s.sha256,rows(s,a.chunkBase)]));
  const table=signedFaceOwnerTable(manifest,pins,ownerPages);
- createHistoricRoleOwnerResolver(table,pins);
+ const owners=createHistoricRoleOwnerResolver(table,pins);
  const visited=new Set(),sides=new Set(),arcIds=new Set();
  for(const band of manifest.bands)for(const s of band.chunks)if(!visited.has(s.sha256)){
   visited.add(s.sha256);
@@ -109,7 +109,7 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
   }
  }
  if(arcIds.size!==manifest.closure.arcCount)fail('Incomplete signed edge coverage');
- for(const [face,list]of table.histories)if(list.some(r=>r.ids.length)&&!sides.has(face))fail('Missing active face boundary');
+ for(const face of owners.everActive())if(!sides.has(face))fail('Missing active face boundary');
  for(const g of Object.values(physical.geometry))for(const band of g.bands)for(const s of band.chunks)if(!visited.has(s.sha256)){
   visited.add(s.sha256);
   for(const row of rows(s,p.chunkBase))if(!row[5]?.length||row[5][4]*7!==row[5].length)fail('Missing physical crossing references');

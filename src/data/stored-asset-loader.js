@@ -7,7 +7,7 @@ import { decodeStoredBuffer, validateAssetLength } from './asset-decompression.j
 const assetFlightsByScope = new WeakMap();
 const processingTimedOut=error=>['PL-ASSET-VERIFY-TIMEOUT','PL-ASSET-DECODE-TIMEOUT'].includes(error?.code);
 // Shared stored-byte cache, integrity and decoding owner for packed world and catalog assets.
-export function createStoredAssetLoader({startupAssets=null,dataRevision, resolveUrl, report = () => {}, fetchFn = globalThis.fetch, cacheStorage = globalThis.caches, cachePolicy = 'revision', deferCacheWrite = false, reserveDeferredWrite = null, subtle = globalThis.crypto?.subtle,cacheTimeoutMs=1500,processingTimeoutMs=60000}) {
+export function createStoredAssetLoader({startupAssets=null,decodeGate=null,dataRevision, resolveUrl, report = () => {}, fetchFn = globalThis.fetch, cacheStorage = globalThis.caches, cachePolicy = 'revision', deferCacheWrite = false, reserveDeferredWrite = null, subtle = globalThis.crypto?.subtle,cacheTimeoutMs=1500,processingTimeoutMs=60000}) {
  const flightScope = cacheStorage || fetchFn;
  if (!assetFlightsByScope.has(flightScope))assetFlightsByScope.set(flightScope, new Map());
  const storedFlights = assetFlightsByScope.get(flightScope);
@@ -152,14 +152,15 @@ async function loadImmutable(spec,phase,key,label,validate,signal,representation
     }
     signal?.throwIfAborted();
     validateStoredSize(read.storedBuffer,spec,label);
-    const decoding=(async()=>{
+    const unpack=async()=>{
       // Raw buffers may be mutated or transferred by a consumer.
       const input=representation==='stored'||spec.encoding!=='gzip'?read.storedBuffer.slice(0):read.storedBuffer;
       const decoded=representation==='decoded'?await decodeStoredBuffer(input,spec,phase,key,label,signal,report,processingTimeoutMs):
         {buffer:input,decodedBytes:input.byteLength,decompressMs:0};
       if (representation==='decoded') validateAssetLength(decoded,spec,label);
       return {...decoded,value:await validate(decoded.buffer,label)};
-    })();
+    };
+    const decoding=decodeGate&&representation==='decoded'?decodeGate.run({signal,bytes:spec.decodedBytes},unpack):unpack();
     // A verified immutable packet may be published before disk-cache I/O
     // completes. Other consumers keep the original synchronous persistence
     // contract; the shared flight remains alive until its write settles.
@@ -330,11 +331,14 @@ const loadCachedAsset = (spec, phase, key, label, validate, signal = null) => lo
 const loadCachedStoredAsset = (spec, phase, key, label, validate, signal = null) => loadRepresentation(spec, phase, key, label, validate, signal,'stored', true);
 async function decodeStoredAsset(storedBuffer, spec, phase, key, label, validate, {persist = false} = {}) {
  await validateStoredAsset(storedBuffer, spec, label);
- const result = await decodeStoredBuffer(storedBuffer, spec, phase, key, label, null, report,processingTimeoutMs);
- validateAssetLength(result, spec, label);
- const value = await validate(result.buffer, label);
- if (persist)await cacheStoredBuffer(await openDataCache(), storedKey(spec, resolveUrl(spec)), storedBuffer);
- return {...result, value};
+ const unpack=async()=>{
+  const result = await decodeStoredBuffer(storedBuffer, spec, phase, key, label, null, report,processingTimeoutMs);
+  validateAssetLength(result, spec, label);
+  const value = await validate(result.buffer, label);
+  if (persist)await cacheStoredBuffer(await openDataCache(), storedKey(spec, resolveUrl(spec)), storedBuffer);
+  return {...result, value};
+ };
+ return decodeGate?decodeGate.run({bytes:spec.decodedBytes},unpack):unpack();
 }
 return Object.freeze({storedCache, loadAsset, loadStoredAsset, loadCachedAsset, loadCachedStoredAsset, hasStoredAsset, decodeStoredAsset, validateStoredAsset});
 }
