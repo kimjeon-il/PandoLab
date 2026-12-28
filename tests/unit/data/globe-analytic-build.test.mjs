@@ -482,6 +482,58 @@ test('corrupt cached bytes rejected instead of silently emitted',()=>{
  assert.throws(()=>build(fixture(),reuse),/Invalid analytic cached chunk/);
  assert.throws(()=>build(fixture(true),reuse),/Invalid analytic cached chunk/);
 });
+test('world snapshot streams bounded pages and rejects damaged rows, stroke pages and metadata',async()=>{
+ const {writeRoleSnapshot,readRoleSnapshot,hasRoleSnapshot}=await import('../../../src/rendering/analytic-role-snapshot.js');
+ const page=1024*1024,budget=6*page,day='1917-02-01',keys={geometry:'world-a',owners:'owners-a'};
+ const rows=new Float32Array(page/4+32),points=new Float32Array(9*30000+2);
+ rows[page/4-1]=17;rows[page/4]=23;points[page/4+1]=41;
+ const cells=[{key:'first',rows:new Float32Array(9)},{key:'second',rows:points.subarray(1,-1)}];
+ const bytes=cells.reduce((size,c)=>size+c.rows.byteLength,0);
+ rows.strokes={cells,counts:[1,2,3,4],bytes,segments:bytes/36};
+ const world={rows,territory:[{face:0},{face:22}],physical:[],edges:[['source',0,1,2]]};
+ const owners=new Map([[22,['A']]]),parts=[];
+ let saved=new Blob(),maxRead=0,maxWrite=0;
+ const handle={
+  async getFile(){return {size:saved.size,slice(start,end){
+   const value=saved.slice(start,end);maxRead=Math.max(maxRead,value.size);return value;
+  }};},
+  async createWritable(){return {
+   async write(value){parts.push(new Blob([value]));maxWrite=Math.max(maxWrite,value.byteLength);},
+   async close(){saved=new Blob(parts);}
+  };}
+ };
+ const storage={getDirectory:async()=>({getFileHandle:async()=>handle})};
+ const load=(changes={},limit=budget)=>readRoleSnapshot({...keys,...changes},day,limit,storage);
+ assert.equal(await writeRoleSnapshot(keys,{from:day,to:day},world,owners,budget,storage),true);
+ assert.equal(await hasRoleSnapshot(storage),true);
+ const restored=await load();
+ assert.deepEqual(restored.active,owners);
+ assert.deepEqual(restored.world.rows,rows);
+ assert.equal(restored.world.rows.buffer.byteLength,rows.byteLength);
+ assert.equal(restored.world.rows.strokes.cells[1].rows.buffer.byteLength,cells[1].rows.byteLength);
+ assert.ok(maxRead<=page&&maxWrite<=page);
+ assert.equal((await load({owners:'owners-b'})).active,null);
+ const {previous}=await load({geometry:'world-b'});
+ assert.deepEqual(previous.edges,world.edges);
+ assert.equal(previous.rows[page/4],23);
+ assert.equal(previous.rows.strokes,undefined);
+ const good=saved;
+ assert.equal(await load({},good.size-1),null);
+ const directory=good.size-parts.at(-1).size-parts.at(-2).size;
+ for(const offset of [page+7,directory-1,directory]){
+  const x=new Uint8Array(await good.slice(offset,offset+1).arrayBuffer());
+  x[0]^=1;
+  saved=new Blob([good.slice(0,offset),x,good.slice(offset+1)]);
+  assert.equal(await load(),null);
+ }
+ saved=good;
+ let aborted=false;
+ handle.createWritable=async()=>({write:async()=>{},abort:async()=>{aborted=true;}});
+ assert.equal(await writeRoleSnapshot(keys,{from:day,to:day},world,owners,good.size-1,storage),false);
+ assert.equal(aborted,true);
+ assert.deepEqual((await load()).world.rows,rows);
+});
+
 test('publication fails closed on legacy packets or changed source receipt',async()=>{
  const input=fixture();storeFaceIndex(input,null,analyticBandGrid);
  const {storeFacePresentation,buildInspection}=await import('../../../scripts/lib/globe-analytic-inspection.mjs');
@@ -514,7 +566,7 @@ test('publication fails closed on legacy packets or changed source receipt',asyn
  const loads=new Set(),archive=JSON.parse(assets.get(spec.manifest.url)),water=JSON.parse(assets.get(physical.manifest.url));
  const {loader,ownerResolver}=await openSignedFaceWorld({storage,archive,physical:water,spec:a,disposed:()=>false,json:async s=>{
   assert.ok(!loads.has(s.sha256));loads.add(s.sha256);
-  const raw=unpack(assets.get(s.url));assert.equal(hash(raw),s.decodedSha256);return s.pool?decodePool(raw,s):JSON.parse(raw);
+  const raw=unpack(assets.get(s.url));assert.equal(hash(raw),s.decodedSha256);return s.pool?decodePool(raw,s,true):JSON.parse(raw);
  }});
  const prepare=day=>loader.prepare(day,loader.displayPlan(day).addresses,{physicalNames:{}});
  const world=await prepare('1900-01-01');
@@ -550,6 +602,18 @@ test('publication fails closed on legacy packets or changed source receipt',asyn
  assert.equal(queryVectorWorld(earlier,0.25,0.25).land.land,true);
  assert.equal(queryVectorWorld(world,10.5,10.5).territory.face,22);
  loader.clear();
+ const {viewerMemoryProfile}=await import('../../../src/rendering/render-cache-budget.js');
+ const scoped=await openSignedFaceWorld({storage:null,profile:viewerMemoryProfile({deviceMemory:2}),archive,physical:water,spec:a,disposed:()=>false,json:async s=>{
+  const raw=unpack(assets.get(s.url));return s.pool?decodePool(raw,s,true):JSON.parse(raw);
+ }});
+ const camera={geographicBounds:()=>[-2,-2,2,2]};
+ const near=await scoped.loader.prepare(day,scoped.loader.displayPlan(day).addresses,{physicalNames:{},camera});
+ assert.ok(near.coverage);
+ assert.equal(queryVectorWorld(near,0.25,0.25).territory.face,11);
+ const expanded=await restore(scoped);
+ assert.equal(expanded.coverage,null);
+ assert.equal(queryVectorWorld(expanded,10.5,10.5).territory.face,22);
+ scoped.loader.clear();
  const {projectAnalyticRenderCatalog}=await import('../../../src/rendering/analytic-render-catalog.js');
  const rawCatalog={entities:[],geometryAssets:[],sourceIdentities:[],readIndex:{schemaVersion:1,sourceHashes:[],identities:[],records:{schemaVersion:3,lifetimes:[],geometryBindings:[],parentRelations:[],propertyBindings:[]}}};
  const projection=Buffer.from(JSON.stringify(projectAnalyticRenderCatalog(rawCatalog,d))),packed=pack(projection),sha256=hash(packed),url='assets/data/analytic-source/render-catalog-'+sha256+'.json.gz';assets.set(url,packed);files.set(url,{sha256,bytes:packed.length});

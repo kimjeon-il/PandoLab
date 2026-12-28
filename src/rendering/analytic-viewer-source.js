@@ -4,7 +4,7 @@ import {openSignedFaceWorld} from './signed-face-world.js';
 import {decodeDetailIndex,planMixedDetailTiles,mergeMixedDetailPalette,packMixedDetailTiles} from './analytic-detail-atlas.js';
 import {createAnalyticDetailPackCache,createAnalyticDetailPlanCache} from './analytic-detail-pack-cache.js';
 import {sameStructuredValue} from '../runtime/structured-value.js';
-import {renderCacheBudget} from './render-cache-budget.js';
+import {createRenderLoadGate,viewerMemoryProfile,renderCacheBudget} from './render-cache-budget.js';
 import {touchLruEntry,setLruEntry,trimLruCount} from '../runtime/lru-cache.js';
 import {decodeAnalyticDisplayAtlas,displayAtlasFrames,DISPLAY_ATLAS_MAX_ZOOM,atlasSupportsDay,displayAtlasDateRange} from './analytic-display-atlas.js';
 // Authentic Viewer source adapter. Raw owner IDs stay in the archive worker;
@@ -26,14 +26,14 @@ const hex=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const key=(id,r)=>JSON.stringify([id,r?.id,r?.version]);
 const dayOK=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d);
 const rgba=color=>{if(typeof color!=='string'||!/^#[0-9a-f]{6}$/i.test(color))fail('unadmitted water color');return[parseInt(color.slice(1,3),16),parseInt(color.slice(3,5),16),parseInt(color.slice(5,7),16),255]};
-async function prepareWorldGeometry(day,loader,physicalSession,signal){
+async function prepareWorldGeometry(day,loader,physicalSession,signal,camera){
  const {addresses}=loader.displayPlan(day);
  const physicalNames=physicalSession.paletteReader.frame(day).palette;
- const program=await loader.prepare(day,addresses,{physicalNames,signal});
+ const program=await loader.prepare(day,addresses,{physicalNames,signal,camera});
  return {program,addresses};
 }
 export async function prepareSignedFaceFrame({c,poseKey,signal,physicalSession,loader,ownerResolver,normalize,check,onProgress}){
- const {program,addresses}=await prepareWorldGeometry(c.day,loader,physicalSession,signal);
+ const {program,addresses}=await prepareWorldGeometry(c.day,loader,physicalSession,signal,c.camera);
  signal?.throwIfAborted();check();
  const histories=new Map([...ownerResolver.resolve(program,c.day)].map(([face,ids])=>[face,normalize(ids)]));
  const world={...program,day:c.day,range:{from:c.day,to:c.day},sourceDigest:c.sourceDigest};
@@ -47,11 +47,13 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  const cs=spec.certifiedRaster??null;if(cs&&(!hex(cs.manifestSha256)||cs.manifest?.sha256!==cs.manifestSha256||cs.manifest.url!=='assets/data/analytic-certified-raster/manifest-'+cs.manifestSha256+'.json'||cs.manifest.encoding!=='identity'||!Number.isSafeInteger(cs.manifest.decodedBytes)||cs.manifest.decodedBytes<1||cs.manifest.decodedBytes>64*1024*1024||cs.manifest.compressedBytes!==cs.manifest.decodedBytes||cs.sourceDigest!==spec.sourceDigest||cs.catalogSha256!==spec.territorialCatalogSha256||cs.sourceArchiveSha256!==spec.manifestSha256||cs.chunkBase!=='assets/data/analytic-certified-raster/chunks/'||!cs.rendererContract||cs.rendererContract.rootDepth!==cs.rootDepth||cs.rendererContract.N!==cs.N))fail('stale certified raster metadata');
  const cacheBudget=renderCacheBudget();let pendingPersistenceBytes=0;
  const reserveDeferredWrite=bytes=>{const size=bytes*2;if(pendingPersistenceBytes+size>cacheBudget.persistenceBytes)return null;pendingPersistenceBytes+=size;let released=false;return()=>{if(!released){released=true;pendingPersistenceBytes-=size;}};};
- const store=createStoredAssetLoader({startupAssets,dataRevision:meta.dataRevision,cachePolicy:'immutable',deferCacheWrite:true,reserveDeferredWrite,resolveUrl:s=>dataAssetUrl(s.url).href});
+ const profile=viewerMemoryProfile();
+ const decodeGate=createRenderLoadGate({concurrency:profile.decodeSlots,byteBudget:profile.temporaryBytes});
+ const store=createStoredAssetLoader({startupAssets,decodeGate,dataRevision:meta.dataRevision,cachePolicy:'immutable',deferCacheWrite:true,reserveDeferredWrite,resolveUrl:s=>dataAssetUrl(s.url).href});
  const json=loadJson??(async(s,signal)=>{if(!hex(s?.sha256)||![s.compressedBytes,s.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0))fail('invalid immutable asset receipt');
   const warmed=await startupAssets?.take(s);
   signal?.throwIfAborted();
-  const decode=b=>s.pool?decodePool(b,s):JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b));
+  const decode=b=>s.pool?decodePool(b,s,true):JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b));
   if(warmed)return decode(warmed);
   return (await store.loadAsset(s,'background',s.sha256,'지도 원본 자료',decode,signal)).value;});
  const rpc=makeRpc??(()=>createWorkerRpcClient({createWorker:()=>new Worker(runtimeAssetUrl('workers/globe-analytic-viewport-worker.js'),{type:'module'}),getProjectRevision:readGeneration,defaultTimeoutMs:120000}));
@@ -105,14 +107,14 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  const physicalClient=createAnalyticPhysicalWorkerClient({createRpc:rpc,readAdmittedSource:async(c)=>{await initialize();return {manifest:physical,manifestSha256:spec.physical.manifestSha256,sourceDigest:spec.sourceDigest,day:c.day,rootDepth:spec.rootDepth??-4,options:{vectorFastUniform:true,maxEdges:48,maxFaces:16,maxDepth:6,maxBudgetDepth:8,maxOverflowDepth:10,exactOnlyFallback:true,maxExactEdges:512,maxExactFaces:128},chunkBase:dataAssetUrl(spec.physical.chunkBase).href};}});
  const signedDay=day=>spec.faceSource==='signed-face-index'&&spec.physical.from<=day&&day<=spec.physical.to;
  function expected(day){if(!dayOK(day))fail('invalid exact day');const month=day.slice(0,7),hit=touchLruEntry(expectedByMonth,month);if(hit)return hit;const rows=new Map(resolveBuiltinWorldGeometry(viewIndex,viewRead,month).map(({owner,asset})=>[owner,asset]));setLruEntry(expectedByMonth,month,rows);trimLruCount(expectedByMonth,Math.round(cacheBudget.historicalCpuBytes/(12*1024*1024)));return rows;}
- async function prepareDated(day,{isCurrent=()=>true,stageInitial,signal}={}){
+ async function prepareDated(day,{isCurrent=()=>true,stageInitial,signal,camera}={}){
   await initialize();expected(day);if(!isCurrent())return false;
   if(signedDay(day)){
    const {loader}=await prepareFaceLoader();
    if(stageInitial&&isCurrent()){
     const session=await physicalClient.open({sourceDigest:spec.sourceDigest,day,generation:readGeneration()},{signal,lazy:true});
     if(!isCurrent())return false;
-    const {program}=await prepareWorldGeometry(day,loader,session,signal);
+    const {program}=await prepareWorldGeometry(day,loader,session,signal,camera);
     if(isCurrent())await stageInitial(program);
    }
   }
@@ -194,8 +196,8 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   if(!isCurrent())throw new DOMException('Hydro pick superseded','AbortError');return visible.map(row=>normalizeObjectRef({domain:'hydro',type:row.properties.category,id:row.properties.pandolab_id??row.id}));
  }
  return Object.freeze({refs,labelsBySlot,hydroSlots,initialize,prepareDated,preparePhysicalContext,admitCountry,openTerritory,prepareAtlas,warmHistory,noteNavigation:()=>faceLoader?.noteNavigation(),prepareDetailAtlas,preparePhysical:physicalClient.preparePhysical,prepareStrokes:createAnalyticSourceStrokeProvider(),acceptPhysical:physicalClient.acceptPhysical,waterPaint,admitHydro,refForId:id=>refs[slotById.get(id)]??null,
-  detailCacheStats:()=>({...detailPacks.stats(),vectorPreflight:faceLoader?.stats(),plans:detailPlans.stats()}),
+  detailCacheStats:()=>({...detailPacks.stats(),vectorPreflight:faceLoader?.stats(),decode:decodeGate.stats(),plans:detailPlans.stats()}),
   resetProject(){newest=null;waterPaintCache=null;detailPlans.clear();detailMerged.clear();},
   dispose(){background?.abort();disposed=true;expectedByMonth.clear();waterPaintCache=null;physicalClient.dispose();newest=null;
-   detailPlans.clear();detailPacks.clear();faceLoader?.clear();faceLoader=null;detailIndexes.clear();detailMerged.clear();}});
+   decodeGate.dispose();detailPlans.clear();detailPacks.clear();faceLoader?.clear();faceLoader=null;detailIndexes.clear();detailMerged.clear();}});
 }

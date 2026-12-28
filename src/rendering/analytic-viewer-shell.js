@@ -24,7 +24,7 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
  const state=deps.projectState.state,spec=meta.globeAnalytic;
  for(const name of ['prepareDated','preparePhysicalContext','admitCountry','openTerritory','preparePhysical','prepareStrokes','waterPaint','admitHydro','refForId','dispose'])if(typeof source?.[name]!=='function')throw Error('Analytic Viewer missing source '+name);
  if(!spec?.moduleUrl&& !meta.globePreview?.moduleUrl)throw Error('Analytic Viewer Three module not admitted');
- const budget=renderCacheBudget(),residency=createRenderResidencyBudget(budget.requiredSceneBytes,{standbyBudget:budget.totalRenderBytes}),metrics=createRenderingMetrics(),lifetime=new AbortController();
+ const budget=renderCacheBudget(),residency=createRenderResidencyBudget(budget.vectorCpuBytes+budget.vectorGpuBytes+budget.pendingBytes,{standbyBudget:Math.min(budget.totalRenderBytes,budget.vectorCpuBytes)}),metrics=createRenderingMetrics(),lifetime=new AbortController();
  const invalidate=reason=>deps.domains.renderingDomain.invalidateView(reason);
  let host,canvas,surface,adapter,paintPort,paint,labelContent,labelFont,framePreserver,admitted=null,pending=null,viewport,camera,lastFrame,firstRaster=null,acceptedRaster=null,loaded=false,ready=false,lost=false,disposed=false,error=null,viewportError=null,initialLoading=true,generation=0,contextRevision=0,labelRevision=0,physicalRevision=0,strokeRevision=0,sourceSequence=0,quality='medium',widthLimit=Infinity,heightLimit=Infinity;
  let phaseProbe=null;const profilePreparation=globalThis.__PANDOLAB_ANALYTIC_PHASE_DIAGNOSTIC__===true;
@@ -102,7 +102,8 @@ export function createAnalyticViewerRenderer(deps,{meta,initialCamera,presentMap
   // The immutable world can be uploaded alongside Core verification. Only
   // the accepted project generation may subsequently supply paint and picks.
   const signal=lifetime.signal;
-  return source.prepareDated(dayFor(month),{...options,signal,stageInitial:async atlas=>{
+  if(budget.tier!=='desktop')await initialize();
+  return source.prepareDated(dayFor(month),{...options,signal,camera,stageInitial:async atlas=>{
    await initialize();
    if(!ready&&!admitted&&!lost&&surface.supportsAtlas&&options.isCurrent?.()!==false)
     await surface.preflightVectorStrokes({atlas,vector:true},null,{signal,initial:true});

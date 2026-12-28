@@ -4,39 +4,51 @@
 // the paint state decides visibility, so no era or camera can change geometry.
 // This does not tessellate territory interiors or modify source rows.
 import {decodeVectorAddress} from './analytic-paged-role-authority.js';
-export function visitVectorStrokeChunks(world,visit){
+export const STROKE_BATCH_EDGES=4096;
+export function* vectorStrokeChunks(world){
  const {rows,pagedRows:paged,rootCols:cols,rootRows:height,rootCount}=world,shift=paged?Math.log2(paged.pageRows):0,mask=paged?paged.pageRows-1:0,scalar=paged?i=>{if(i<rootCount*4)return paged.roots[i];const r=i>>>2,page=paged.pages[r>>>shift];if(!page)throw Error('Missing active vector stroke page');return decodeVectorAddress(page[(r&mask)*4+(i&3)]);}:i=>rows[i],rowCount=paged?.usedRows??rows?.length/4;
  if((!(rows instanceof Float32Array)&&!paged)||!Number.isSafeInteger(rootCount)||rootCount!==cols*height||(!paged&&rows.length%4))throw Error('Invalid vector stroke source');
  const counts=[0,0,0,0];let segments=[];
  // Both faces point to the same edge block. Emit it once, with the
  // currently active left and right slots, directly from that block.
  if(rows&&rows.subarray(0,rootCount*4).some(p=>p>=rootCount&&rows[4*p]===3)){
-  const seen=new Set(),groups=new Map();
+  // Face and edge blocks use disjoint row addresses. One bit per row
+  // replaces a heap entry for every edge in the world.
+  const seen=new Uint8Array(Math.ceil(rowCount/8)),groups=new Map();let pending=0;
+  function firstVisit(address){
+   if(!Number.isSafeInteger(address)||address<rootCount||address>=rowCount)throw Error('Invalid signed stroke address');
+   const i=address>>>3,bit=1<<(address&7);
+   if(seen[i]&bit)return false;
+   seen[i]|=bit;return true;
+  }
+  function* flushGroups(){
+   for(const [id,group]of groups)yield [id,Float64Array.from(group),0];
+   groups.clear();pending=0;
+  }
   for(let i=0;i<rootCount*4;i++){
    const at=4*rows[i],role=i%4;
    if(rows[at]!==3)continue;
    for(let j=0;j<rows[at+2];j++){
     const f=4*(rows[at+1]+2*j+1);
-    if(seen.has(rows[f+1]))continue;
-    seen.add(rows[f+1]);
+    if(!firstVisit(rows[f+1]))continue;
     for(let k=0;k<rows[f+2];k++){
      const a=4*(rows[f+1]+2*k),start=rows[a+2];
-     if(seen.has(start))continue;
-     seen.add(start);
+     if(!firstVisit(start))continue;
      for(let q=0;q<rows[a+3];q++){
       const e=4*(start+q),ox=rows[a+6]+45,oy=rows[a+7]+22.5;
       const x=rows[e]+ox,y=rows[e+1]+oy,u=rows[e+2]+ox,v=rows[e+3]+oy;
       const id=Math.min(height-1,Math.floor(y))*cols+Math.min(cols-1,Math.floor(x));
       if(!groups.has(id))groups.set(id,[]);
       groups.get(id).push(x,y,u,v,rows[a+4],rows[a+5],role,0);counts[role]++;
+      if(++pending===STROKE_BATCH_EDGES)yield* flushGroups();
      }
     }
    }
   }
-  for(const [id,group]of groups)visit(id,Float64Array.from(group),0);
+  yield* flushGroups();
   return {counts};
  }
- function flush(root,phase=0){if(segments.length){visit(root,new Float64Array(segments),phase);segments=[];}}
+ function flush(root,phase=0){const chunk=[root,new Float64Array(segments),phase];segments=[];return chunk;}
  function emit(x0,y0,x1,y1,a,b,role,seam=0){
   if(a===b||(x0===x1&&y0===y1))return;
   segments.push(x0,y0,x1,y1,a,b,role,seam);counts[role]++;
@@ -102,13 +114,18 @@ export function visitVectorStrokeChunks(world,visit){
     if(previousTop[x])connect(previousTop[x][role],a.bottom,(lo,hi)=>[lo,y,hi,y],role);
     top.push(a.top);right.push(a.right);left.push(a.left);
    }
-   nextTop[x]=top;previousRight=right;if(x===0)firstLeft=left;flush(id);
+   nextTop[x]=top;previousRight=right;if(x===0)firstLeft=left;if(segments.length)yield flush(id);
   }
   // The physically coincident dateline is one line, never an empty margin.
-  if(previousRight&&firstLeft){for(let role=0;role<4;role++)connect(previousRight[role],firstLeft[role],(lo,hi)=>[cols,lo,cols,hi],role);flush(y*cols+cols-1,1);}
+  if(previousRight&&firstLeft){for(let role=0;role<4;role++)connect(previousRight[role],firstLeft[role],(lo,hi)=>[cols,lo,cols,hi],role);if(segments.length)yield flush(y*cols+cols-1,1);}
   previousTop=nextTop;
  }
  return Object.freeze({counts:Object.freeze(counts)});
+}
+
+export function visitVectorStrokeChunks(world,visit){
+ const chunks=vectorStrokeChunks(world);
+ for(;;){const step=chunks.next();if(step.done)return step.value;visit(...step.value);}
 }
 
 export function extractVectorStrokeRows(world){
@@ -119,13 +136,13 @@ export function extractVectorStrokeRows(world){
 
 // Split long spherical chords for projection accuracy. Never join, move or
 // discard a source vertex. A world has one immutable set of stroke cells.
-export function buildVectorStrokeGpuCells(world,{cellRoots=8,dirty=null,maxBytes=256*1024*1024}={}){
+export function createVectorStrokeBuilder(world,{cellRoots=8,dirty=null,maxBytes=256*1024*1024}={}){
  const maxSpanRoot=1/64,groups=new Map();let total=0;
  const rad=Math.PI/180,rootLongitude=360/world.rootCols,rootLatitude=180/world.rootRows;
  const xyz=(x,y)=>{const l=(x*rootLongitude-180)*rad,p=(y*rootLatitude-90)*rad,c=Math.cos(p);return [c*Math.cos(l),c*Math.sin(l),Math.sin(p)];};
   if(!Number.isInteger(cellRoots)||cellRoots<1||!Number.isFinite(maxBytes)||maxBytes<=0)throw Error('Invalid GPU stroke budget');
  const boundPad=Math.max(1e-6,(maxSpanRoot*Math.max(rootLongitude,rootLatitude)*rad)**2);
- const {counts}=visitVectorStrokeChunks(world,(root,source)=>{
+ function visit(root,source){
    const x=root%world.rootCols,y=Math.floor(root/world.rootCols),base=Math.floor(x/cellRoots)+':'+Math.floor(y/cellRoots);
    if(dirty&&!dirty.has(base))return;
    // Count the exact output lanes before expanding long segments. Avoid
@@ -159,7 +176,20 @@ export function buildVectorStrokeGpuCells(world,{cellRoots=8,dirty=null,maxBytes
      lane.at+=9;a=b;
     }
    }
- });
-  const cells=[];for(const [key,g] of groups){const rows=new Float32Array(g.size);let at=0;for(const part of g.chunks){rows.set(part,at);at+=part.length;}cells.push({key,rows,bounds:g.bounds,hydro:g.hydroRole>0,hydroRole:g.hydroRole});}
- return {cells,counts,bytes:total,segments:total/36};
+ }
+ function finish({counts}){
+  const cells=[];
+  for(const [key,g] of groups){
+   const rows=g.chunks.length===1?g.chunks[0]:new Float32Array(g.size);
+   if(g.chunks.length>1){let at=0;for(const part of g.chunks){rows.set(part,at);at+=part.length;}}
+   g.chunks.length=0;
+   cells.push({key,rows,bounds:g.bounds,hydro:g.hydroRole>0,hydroRole:g.hydroRole});
+  }
+  return {cells,counts,bytes:total,segments:total/36};
+ }
+ return {visit,finish};
+}
+export function buildVectorStrokeGpuCells(world,options){
+ const builder=createVectorStrokeBuilder(world,options);
+ return builder.finish(visitVectorStrokeChunks(world,builder.visit));
 }

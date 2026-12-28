@@ -34,3 +34,30 @@ test('fragmented root-table transitions use bounded copy count rather than hundr
  next.fill(0);next[4]=12;assert.deepEqual(planPagedRootUploads(old,next),[[1,1]]);
  assert.deepEqual(planPagedRootUploads(old,old),[]);
 });
+test('GPU pages reserve only used rows and preserve a working texture on growth failure',async()=>{
+ const THREE=await import('three'),{createPagedVectorGpu}=await import('../../../src/rendering/three-analytic-paged-vector.js');
+ const gl={NO_ERROR:0,getParameter:()=>2,getError:()=>0,isContextLost:()=>false};
+ let fail=false;
+ const renderer={getContext:()=>gl,initTexture(){},copyTextureToTexture(){if(fail)throw Error('upload failed');}};
+ const gpu=createPagedVectorGpu(THREE,{renderer,maxTextureSize:64,packRoots:()=>({data:new Float32Array(4),width:1,height:1})});
+ const p={arenaId:{},capacityRows:65536,usedRows:4096,pageRows:8192,pages:[new Float32Array(8192*4)]};
+ const first=gpu.present({pagedRows:p});assert.equal(gpu.stats().layers,1);
+ fail=true;
+ assert.throws(()=>gpu.present({pagedRows:{...p,usedRows:8192}}),/upload failed/);
+ assert.throws(()=>gpu.present({pagedRows:{...p,usedRows:8193}}),/capacity/);
+ assert.equal(gpu.present({pagedRows:p}).texture,first.texture);
+ fail=false;gpu.present({pagedRows:{...p,usedRows:8192}});assert.equal(gpu.stats().layers,2);gpu.dispose();
+});
+test('large aligned world uploads contiguous source views in bounded WebGL transfers',async()=>{
+ const THREE=await import('three'),{createVectorTexture}=await import('../../../src/rendering/three-analytic-paged-vector.js');
+ const width=2048,height=129,rows=new Float32Array(width*height*4);
+ let bytes=0;
+ const renderer={getContext:()=>({NO_ERROR:0,getError:()=>0,isContextLost:()=>false}),initTexture(){},
+  copyTextureToTexture(src,dest,region,{x,y}){
+   const {data}=src.image;
+   assert.equal(data.buffer,rows.buffer);assert.equal(data.byteOffset,bytes);
+   assert.equal((x+y*width)*16,bytes);assert(data.byteLength<=4*1024*1024);bytes+=data.byteLength;
+  }};
+ const texture=createVectorTexture(THREE,renderer,rows,width,height);
+ assert.equal(bytes,rows.byteLength);assert.equal(texture.image.data,null);texture.dispose();
+});

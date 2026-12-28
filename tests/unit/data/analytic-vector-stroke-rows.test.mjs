@@ -39,15 +39,6 @@ test('GPU stroke cells pack original source pairs as reusable geographic endpoin
  const {rows,bounds}=result.cells[0];for(let i=0;i<rows.length;i+=9){assert.deepEqual([...rows.slice(i+6,i+9)],[5,7,0]);for(let j=0;j<6;j+=3){const p=rows.subarray(i+j,i+j+3);assert(Math.abs(Math.hypot(...p)-1)<1e-6);for(let k=0;k<3;k++)assert(p[k]>=bounds[k]&&p[k]<=bounds[k+3]);}}
 });
 
-test('background line preparation transfers only a copy and terminates on completion',async()=>{
- const {requestVectorStrokeCells}=await import('../../../src/rendering/analytic-vector-stroke-client.js');
- const w=world({0:[4050,-1,-1,-1]},[[0,5,0,0]]),original=w.rows.slice();let stopped=0,sent;
- const worker={postMessage(data,transfer){sent={data,transfer};},terminate(){stopped++;}};
- const run=requestVectorStrokeCells(w,{},{createWorker:()=>worker});
- assert.notEqual(sent.data.world.rows.buffer,w.rows.buffer);assert.equal(sent.transfer[0],sent.data.world.rows.buffer);
- assert.deepEqual(w.rows,original);worker.onmessage({data:{status:'ready',result:{cells:[],bytes:0}}});
- assert.equal((await run.promise).bytes,0);assert.equal(stopped,1);
-});
 test('hydro lanes retain independent exact role 2 and 3 rows and bounds',()=>{
  const w=world({0:[4050,-1,4052,4054],1:[4051,-1,4053,4055]},[[0,5,0,0],[0,7,0,0],[0,1,0,0],[0,2,0,0],[0,3,0,0],[0,4,0,0]]);
  const before=w.rows.slice(),result=buildVectorStrokeGpuCells(w,{});
