@@ -14,7 +14,12 @@ export function* vectorStrokeChunks(world){
  if(rows&&rows.subarray(0,rootCount*4).some(p=>p>=rootCount&&rows[4*p]===3)){
   // Face and edge blocks use disjoint row addresses. One bit per row
   // replaces a heap entry for every edge in the world.
-  const seen=new Uint8Array(Math.ceil(rowCount/8)),groups=new Map();let pending=0;
+  const seen=new Uint8Array(Math.ceil(rowCount/8));
+  // One fixed staging area per stream. Chain the source records by cell
+  // so no growable JS coordinate arrays are allocated during a frame.
+  const raw=new Float64Array(STROKE_BATCH_EDGES*8),order=new Int32Array(rootCount);
+  const heads=new Int32Array(rootCount),tails=new Int32Array(rootCount),sizes=new Int32Array(rootCount);
+  let pending=0,used=0;
   function firstVisit(address){
    if(!Number.isSafeInteger(address)||address<rootCount||address>=rowCount)throw Error('Invalid signed stroke address');
    const i=address>>>3,bit=1<<(address&7);
@@ -22,8 +27,17 @@ export function* vectorStrokeChunks(world){
    seen[i]|=bit;return true;
   }
   function* flushGroups(){
-   for(const [id,group]of groups)yield [id,Float64Array.from(group),0];
-   groups.clear();pending=0;
+   for(let i=0;i<used;i++){
+    const id=order[i],data=new Float64Array(sizes[id]*8);
+    let offset=heads[id];
+    for(let j=0;j<data.length;j+=8){
+     for(let k=0;k<7;k++)data[j+k]=raw[offset+k];
+     offset=raw[offset+7];
+    }
+    sizes[id]=0;
+    yield [id,data,0];
+   }
+   used=pending=0;
   }
   for(let i=0;i<rootCount*4;i++){
    const at=4*rows[i],role=i%4;
@@ -38,8 +52,14 @@ export function* vectorStrokeChunks(world){
       const e=4*(start+q),ox=rows[a+6]+45,oy=rows[a+7]+22.5;
       const x=rows[e]+ox,y=rows[e+1]+oy,u=rows[e+2]+ox,v=rows[e+3]+oy;
       const id=Math.min(height-1,Math.floor(y))*cols+Math.min(cols-1,Math.floor(x));
-      if(!groups.has(id))groups.set(id,[]);
-      groups.get(id).push(x,y,u,v,rows[a+4],rows[a+5],role,0);counts[role]++;
+      if(id<0||id>=rootCount||!Number.isInteger(id))throw Error('Invalid signed stroke root');
+      const p=pending*8;
+      if(sizes[id]++===0){heads[id]=p;order[used++]=id;}
+      else raw[tails[id]+7]=p;
+      tails[id]=p;
+      raw[p]=x;raw[p+1]=y;raw[p+2]=u;raw[p+3]=v;
+      raw[p+4]=rows[a+4];raw[p+5]=rows[a+5];raw[p+6]=role;
+      counts[role]++;
       if(++pending===STROKE_BATCH_EDGES)yield* flushGroups();
      }
     }

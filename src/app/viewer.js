@@ -1,9 +1,9 @@
-import {hasRoleSnapshot} from '../rendering/analytic-role-snapshot.js';
+import {primeRoleSnapshot} from '../rendering/analytic-role-snapshot.js';
 import { openPublishedMap } from '../data/external-runtime-data.js';
 import { presentViewerLoadStatus } from './viewer-load-status.js';
 import { createStoredAssetLoader,createStartupAssetPool } from '../data/stored-asset-loader.js';
 import { resolveGlobeCatalogPacks } from '../rendering/globe-catalog-packs.js';
-import { createRenderLoadGate, useViewerRecoveryBudget, viewerMemoryProfile } from '../rendering/render-cache-budget.js';
+import { createMapAssetBudget, useViewerRecoveryBudget, viewerMemoryProfile } from '../rendering/render-cache-budget.js';
 import { loadVerifiedCore } from '../runtime/core-wasm-loader.js';
 import { isRecoverableLoadError, waitForStartupPhase } from '../runtime/reliability-core.js';
 
@@ -99,45 +99,30 @@ function start() {
         const id=new URL(location.href).searchParams.get('project'),a=map.globeAnalytic;
         if(memory.tier==='low')return map;
         if(a&&(!id||id===map.mapProject.projectId)){
-          const loader=createStoredAssetLoader({dataRevision:map.dataRevision,cachePolicy:'immutable',deferCacheWrite:true,
+          const admission=createMapAssetBudget(memory);
+          const loader=createStoredAssetLoader({...admission,dataRevision:map.dataRevision,cachePolicy:'immutable',deferCacheWrite:true,
             resolveUrl:row=>new URL(row.url,document.baseURI).href});
-          const required=[...(a.coreRead?.parts??[]),a.renderCatalog,a.manifest,a.physical?.manifest,a.countryLabels];
-          const {signal}=prefetch, maxDecodedBytes=memory.temporaryBytes;
-          const transfers=createRenderLoadGate({concurrency:memory.parallel,byteBudget:maxDecodedBytes});
-          const decodes=createRenderLoadGate({concurrency:memory.decodeSlots,byteBudget:maxDecodedBytes});
-          const limited=(load,size)=>(spec,...args)=>transfers.run({signal,bytes:spec[size]},()=>load(spec,...args));
-          startupAssets=createStartupAssetPool({
-            loadAsset:limited(loader.loadAsset,'decodedBytes'),
-            loadStoredAsset:limited(loader.loadStoredAsset,'compressedBytes'),
-            decodeStoredAsset:(stored,spec,...args)=>decodes.run({signal,bytes:spec.decodedBytes},
-              ()=>loader.decodeStoredAsset(stored,spec,...args)),
-          },{signal,maxDecodedBytes});
-          const desktop=memory.tier==='desktop';
-          const prefetchCoordinates=desktop&&a.faceSource==='signed-face-index';
-          const index=prefetchCoordinates?startupAssets.warm([a.manifest]):null;
-          startupAssets.warm(required,{storedFallback:required,preferStored:!desktop})
+          const required=[...(a.coreRead?.parts??[]),a.renderCatalog,a.physical?.manifest,a.countryLabels];
+          const {signal}=prefetch;
+          const signed=a.faceSource==='signed-face-index';
+          const snapshot=signed?primeRoleSnapshot(memory.cpuBytes):null;
+          startupAssets=createStartupAssetPool(loader,{admission,snapshot,signal,maxDecodedBytes:Math.min(memory.cpuBytes/5,memory.temporaryBytes*2)});
+          const index=startupAssets.warm([a.manifest]);
+          startupAssets.warm(required,{storedFallback:required})
             .catch(error=>console.debug('Startup prefetch deferred',error));
-          // On a cold start transfer signed pages alongside
-          // document admission. The renderer consumes the verified buffers.
-          if(prefetchCoordinates){
-            Promise.all([index,hasRoleSnapshot()]).then(([[bytes],cached])=>{
+          if(signed){
+            Promise.all([index,snapshot.available]).then(([[bytes],cached])=>{
               if(!bytes||cached||signal.aborted)return;
+              // Only invariant packs here. Dated and camera-dependent work
+              // belongs to the signed loader after admission.
+              const {pools}=JSON.parse(new TextDecoder().decode(bytes));
               const packs=new Map();
-              const {pools,bands}=JSON.parse(new TextDecoder().decode(bytes));
-              for(const {pack} of [...pools.vertex,...pools.run]){
+              for(const {pack} of [...Object.values(pools.owner),...pools.run,...pools.vertex]){
                 if(!pack)continue;
                 const {sha256,bytes:size}=pack;
                 packs.set(sha256,{url:a.chunkBase+sha256+'.bin',sha256,encoding:'identity',compressedBytes:size,decodedBytes:size});
               }
-              const pages=new Map();
-              for(const row of bands.flatMap(b=>b.chunks)){
-                if(!row.pack)pages.set(row.sha256,{...row,url:a.chunkBase+row.sha256+'.gz',
-                  encoding:'gzip',decodedSha256:row.contentSha256});
-              }
-              // Large transfers should not wait behind hundreds of small
-              // coordinate decodes. Retain only the verified compressed bytes.
-              const arcs=[...pages.values()].sort((a,b)=>b.compressedBytes-a.compressedBytes);
-              return startupAssets.warm([...packs.values(),...arcs],{preferStored:true});
+              return startupAssets.warm([...packs.values()],{preferStored:true});
             }).catch(error=>console.debug('Coordinate prefetch deferred',error));
           }
         }else if (!coreReady) warmCatalog(map,prefetch.signal).catch(error => {

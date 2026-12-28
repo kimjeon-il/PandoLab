@@ -4,6 +4,20 @@ import {validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js'
 
 import {builtinNormalizedRead} from '../../src/data/builtin-country-identity.js';
 
+// Keep the dated policy in PLT1. Image bytes are an independent immutable
+// transfer, verified and decoded only by a visible image consumer.
+export function packFlagProperty(value,emit,reuse){
+  if(value.policy!=='embedded')return value;
+  const url=value.embeddedDataUrl;
+  if(typeof url!=='string'||!url.trim()||url.startsWith('pandolab-flag:'))throw Error('Invalid embedded flag');
+  if(!url.startsWith('data:image/'))return value;
+  const raw=Buffer.from(url);
+  const bytes=gzipMapRecord(raw,6,reuse,'core-read-gzip');
+  const digest=createHash('sha256').update(bytes).digest('hex');
+  emit('assets/data/core-read/flags/'+digest+'.bin.gz',bytes);
+  return {...value,embeddedDataUrl:'pandolab-flag:'+digest+'/'+bytes.length+'/'+raw.length};
+}
+
 // PLT1. Concatenation order is part of the verified release. No cursor,
 // session ID, view state or native pointer belongs to these immutable parts.
 export function buildCoreReadPackets(index,catalogSha256,emit,reuse) {
@@ -46,8 +60,10 @@ export function buildCoreReadPackets(index,catalogSha256,emit,reuse) {
   });
   table(records.parentRelations,row=>{text(row.parentId);text(row.coverageMode);});
   flush(chunks);chunks=[];
-  // Keep large embedded flags independent from geometry declarations.
-  table(records.propertyBindings,row=>{text(row.property);text(JSON.stringify(row.value));});
+  table(records.propertyBindings,row=>{
+    text(row.property);
+    text(JSON.stringify(row.property==='flag'?packFlagProperty(row.value,emit,reuse):row.value));
+  });
   flush(chunks);
   const header={...index.template,geometries:[],
     geometryResources:index.geometryAssets.map(({id,version,type,contentSha256,decodedBytes})=>

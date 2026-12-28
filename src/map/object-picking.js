@@ -1,3 +1,4 @@
+import {setFlagImage} from '../ui/country-flags.js';
 import { geometryHitsScreenPoint as screenGeometryHit } from '../geometry/geometry-screen-hit.js';
 import { occupationAt } from '../document/territorial-affiliation.js';
 import { layerObjectRank, territorialPaintRole } from '../ui/layer-presentation.js';
@@ -116,7 +117,7 @@ export function createObjectPicking({performanceRecorder = null, closeActiveOver
     flag.alt = '';
     flag.decoding = 'async';
     flag.addEventListener('error',()=>{if(flag.isConnected)flag.replaceWith(icon());},{once:true});
-    flag.src = info.flagUrl;
+    setFlagImage(flag,info.flagUrl);
     return flag;
   }
 

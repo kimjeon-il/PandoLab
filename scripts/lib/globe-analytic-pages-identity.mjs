@@ -1,3 +1,4 @@
+import {decodeAnalyticRows,checkedTransferRange} from '../../src/geometry/analytic-transfer.js';
 import {decodeInspection} from '../../src/geometry/territory-pool.js';
 import {inspectionPageLookup} from '../../src/geometry/face-outline.js';
 import {projectAnalyticRenderCatalog,readAnalyticRenderCatalog} from '../../src/rendering/analytic-render-catalog.js';
@@ -57,24 +58,35 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
   }
   const records=new Map(native.chunks.render.map(s=>[s.content,s]));
   for(const block of [...Object.values(pools.owner),...manifest.bands.flatMap(b=>b.chunks)]){
-   const record=records.get(block.contentSha256);
+   const record=records.get(block.sourceContentSha256??block.contentSha256);
+   if(block.codec==='arcs'){
+    if(!record||record.sha256!==block.sourceSha256||block.arcCount!==block.rowCount||
+       block.arcCount>record.count||!record.transfers?.includes(block.sha256))fail('Arc transfer differs from native receipt');
+    continue;
+   }
    if(!record||record.sha256!==block.sha256||record.size!==block.decodedBytes||record.count!==block.rowCount)
     fail('Territory index page differs from native source');
   }
  }
  let lastPack,body;
+ function member(spec,prefix){
+  if(!spec.pack){
+   const url=prefix+spec.sha256+'.gz';
+   return check({...spec,url,encoding:'gzip'},url,{read:true});
+  }
+  const {sha256,bytes,offset}=checkedTransferRange(spec),url=prefix+sha256+'.bin';
+  if(lastPack!==url){
+   body=check({url,sha256,compressedBytes:bytes,decodedBytes:bytes,encoding:'identity'},url,{identity:true,read:true});
+   lastPack=url;
+  }
+  const data=body.subarray(offset,offset+spec.compressedBytes);
+  if(body.length!==bytes||sha(data)!==spec.sha256)fail('Invalid pool member');
+  return data;
+ }
  const shared=pools?[...pools.vertex,...pools.run,...Object.values(pools.owner)]:[];
  for(const spec of [...shared,...manifest.bands.flatMap(b=>b.chunks)]){
   if(!hex(spec.sha256)||!hex(spec.contentSha256)||!Number.isSafeInteger(spec.rowCount)||spec.rowCount<=0)fail('Invalid exact source chunk');
-  if(spec.pack){
-   const {sha256,bytes,offset}=spec.pack,url=a.chunkBase+sha256+'.bin';
-   if(!Number.isSafeInteger(offset)||offset<0||!positive(spec.compressedBytes)||offset+spec.compressedBytes>bytes)fail('Invalid pool range');
-   if(lastPack!==sha256){
-    body=check({url,sha256,compressedBytes:bytes,decodedBytes:bytes,encoding:'identity'},url,{identity:true,read:true});
-    lastPack=sha256;
-   }
-   if(body.length!==bytes||sha(body.subarray(offset,offset+spec.compressedBytes))!==spec.sha256)fail('Invalid pool member');
-  }else check({...spec,url:a.chunkBase+spec.sha256+'.gz',encoding:'gzip'},a.chunkBase+spec.sha256+'.gz');
+  if(spec.pool)member(spec,a.chunkBase);
  }
  const physicalBase='assets/data/analytic-physical/',p=a.physical;
  if(!p||p.from!=='0001-01-01'||p.to!=='9999-12-31'||p.chunkBase!==physicalBase+'chunks/'||!hex(p.manifestSha256)||p.manifest?.sha256!==p.manifestSha256)fail('Missing complete analytic physical archive');
@@ -82,14 +94,13 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
  if(physical.from!==p.from||physical.to!==p.to)fail('Physical archive date scope mismatch');
  createPhysicalBandReader(physical,p.manifestSha256,()=>{throw Error('No publication validation chunk read');});
  for(const g of Object.values(physical.geometry))for(const b of g.bands)for(const spec of b.chunks)
-  check({...spec,url:p.chunkBase+spec.sha256+'.gz',encoding:'gzip'},p.chunkBase+spec.sha256+'.gz');
+  if(spec.codec!=='physical')fail('Invalid physical codec');
  if(a.faceSource!=='signed-face-index'||manifest.format!==a.faceSource||!pools||!native.chunks.presentation)
   fail('Missing signed face source');
  function rows(s,prefix){
-  const url=prefix+s.sha256+'.gz';
-  const raw=gunzipSync(check({...s,url,encoding:'gzip'},url,{read:true}),{maxOutputLength:s.decodedBytes});
+  const raw=gunzipSync(member(s,prefix),{maxOutputLength:s.decodedBytes});
   if(raw.length!==s.decodedBytes||sha(raw)!==s.contentSha256)fail('Invalid signed page digest');
-  const list=JSON.parse(raw);
+  const list=s.codec?decodeAnalyticRows(raw,s):JSON.parse(raw);
   if(!Array.isArray(list)||list.length!==s.rowCount)fail('Invalid signed page length');
   return list;
  }
@@ -98,9 +109,22 @@ export function verifyAnalyticPagesArchive(a,historyBounds,files,bytesFor,catalo
  const table=signedFaceOwnerTable(manifest,pins,ownerPages);
  const owners=createHistoricRoleOwnerResolver(table,pins);
  const visited=new Set(),sides=new Set(),arcIds=new Set();
+ const endByFace=new Map();
+ for(const [page,spec] of Object.entries(pools.owner))ownerPages.get(spec.sha256).forEach((list,i)=>{
+  for(const span of list??[])if(span.ids.length)endByFace.set(Number(page)*4096+i,span.to);
+ });
  for(const band of manifest.bands)for(const s of band.chunks)if(!visited.has(s.sha256)){
   visited.add(s.sha256);
+  if(s.codec!=='arcs')fail('Invalid signed arc codec');
+  if(s.deferredAfter!==undefined&&!/^\d{4}-\d{2}-\d{2}$/.test(s.deferredAfter))fail('Invalid signed arc lifetime');
+  for(const pool of ['run','vertex']){
+   const indices=manifest.links?.[s.sha256]?.[pool];
+   if(!Array.isArray(indices)||!indices.length||indices.some((i,n)=>
+     !Number.isSafeInteger(i)||!pools[pool][i]||(n>0&&i<=indices[n-1])))fail('Invalid signed block dependencies');
+  }
   for(const edge of rows(s,a.chunkBase))if(edge){
+   if(s.deferredAfter&&[edge.left,edge.right].some(id=>endByFace.get(id)>s.deferredAfter))fail('Deferred active face');
+
    if(!positive(edge.id)||arcIds.has(edge.id))fail('Duplicate or invalid signed edge');
    arcIds.add(edge.id);
    sides.add(edge.left);sides.add(edge.right);

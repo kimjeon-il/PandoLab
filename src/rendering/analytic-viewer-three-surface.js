@@ -70,14 +70,10 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  function noteFlight(c,started=performance.now(),deferredValidation=false,slot=null){if(!canFence){completedCamera=c.camera.view;return;}if(flight){syncGl.deleteSync(flight.sync);flight=null;}const sync=syncGl.fenceSync(syncGl.SYNC_GPU_COMMANDS_COMPLETE,0);if(!sync)throw Error('Analytic GPU frame synchronization unavailable');flight={sync,started,sequence,moving:!!c.moving,waited:false,deferredValidation,camera:c.camera.view,slot};cadence.submitted++;syncGl.flush?.();lastFencePoll=-Infinity;if(fenceTimer!==null)clearFenceTimer(fenceTimer);fenceTimer=setFenceTimer(pollOutstandingFrame,firstInputAt!==null?6:16);}
  const supportsAtlas=typeof THREE.Vector3==='function'&&renderer.capabilities.maxTextureSize>=2048;
  function ensureWorldAtlas(){return worldAtlas??=createWorldAtlas(THREE,{scene,renderer,maxTextureSize:renderer.capabilities.maxTextureSize,residency,detailCacheBytes:cacheBudget.totalRenderBytes>=200*1024*1024?32*1024*1024:16*1024*1024,strokeResidentBytes:Math.floor(cacheBudget.vectorGpuBytes*.42),vectorCacheBytes:cacheBudget.vectorGpuBytes});}
- // Start compiling while the authenticated source bundles are loading.
- const warmFill=supportsAtlas&&renderer.compileAsync&&ensureWorldAtlas().warmScene
-  ?renderer.compileAsync(worldAtlas.warmScene,camera):null;
- warmFill?.catch(()=>{}); // preflight awaits and propagates the same error
  function preflightVectorStrokes(g,c,args){
   if(!supportsAtlas)return;
   const atlas=ensureWorldAtlas();
-  const done=Promise.all([warmFill,atlas.preflightVectorStrokes(g,c,args)]);
+  const done=Promise.all([warmPrograms,atlas.preflightVectorStrokes(g,c,args)]);
   if(!args?.initial)return done;
   return done.then(()=>{args.signal.throwIfAborted();atlas.uploadInitialWorld(g.atlas,camera);});
  }
@@ -92,6 +88,29 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  vertexShader:'varying vec2 uvCopy;void main(){uvCopy=(position.xy+1.0)*0.5;gl_Position=vec4(position.xy,0.,1.);}',
  fragmentShader:'uniform sampler2D image;varying vec2 uvCopy;void main(){gl_FragColor=texture2D(image,uvCopy);\n#include <colorspace_fragment>\n}'});
  const image=new THREE.Mesh(geo,copy);image.frustumCulled=false;copyScene.add(image);
+ function createColorTarget(width,height){
+  const target=new THREE.WebGLRenderTarget(width,height,{depthBuffer:false,stencilBuffer:false,type:halfFloat?THREE.HalfFloatType:THREE.UnsignedByteType,minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});
+  target.texture.colorSpace=THREE.LinearSRGBColorSpace;
+  return target;
+ }
+ function preparePrograms(){
+  if(!supportsAtlas||!renderer.compileAsync||!ensureWorldAtlas().warmScene)return null;
+  // Three selects a different output transform for a render target and the
+  // canvas. compileAsync links synchronously and polls readiness afterwards.
+  const previous=renderer.getRenderTarget(),target=createColorTarget(1,1);
+  try{
+   renderer.setRenderTarget(target);
+   const fill=renderer.compileAsync(worldAtlas.warmScene,camera);
+   renderer.setRenderTarget(null);
+   const programs=Promise.all([fill,renderer.compileAsync(copyScene,camera)]);
+   programs.catch(()=>{}); // preflight awaits and propagates the same error
+   return programs;
+  }finally{
+   renderer.setRenderTarget(previous);
+   target.dispose();
+  }
+ }
+ let warmPrograms=preparePrograms();
  const key={};
  // Two full-size color targets + raster texture + default framebuffer
  // conservative 12 bytes/pixel. Keep both targets counted until disposed.
@@ -164,7 +183,7 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
     check();old.camera=c.camera;if(!same.previousEligible)old.reuse.previousEligible=false;completedCamera=c.camera.view;displayedFrameNoops++;return {status:'presented',labelHit};
    }
   }
-  if(!scratch||scratch.width!==d.width||scratch.height!==d.height){scratchReuse=null;scratch?.dispose();scratch=new THREE.WebGLRenderTarget(d.width,d.height,{depthBuffer:false,stencilBuffer:false,type:halfFloat?THREE.HalfFloatType:THREE.UnsignedByteType,minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});scratch.texture.colorSpace=THREE.LinearSRGBColorSpace;}
+  if(!scratch||scratch.width!==d.width||scratch.height!==d.height){scratchReuse=null;scratch?.dispose();scratch=createColorTarget(d.width,d.height);}
   updateCharge();target=scratch;
   if(next.gpuAtlas){if(!supportsAtlas)throw Error('GPU atlas unavailable');raster.hide();ensureWorldAtlas();worldAtlas.present(next.gpuAtlas,c);}else{worldAtlas?.hide();raster.present({status:'ready',width:c.width,height:c.height,contextRevision:c.contextRevision},next.rgba);}
   if(!labelsPrepared)prepareSubmissionLabels();
@@ -195,6 +214,6 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
   accepted?.target.dispose();scratch?.dispose();accepted=null;scratch=null;
   gpuPreparation.restore();updateCharge();
  }
- return Object.freeze({renderer,labels,prepareLabels,preflightVectorStrokes,beginGesture,submit,preserve,setPalette,supportsAtlas,canBeginFrame,canCaptureRecoveryFrame,abandonFrameFence(){invalidateReusableTargets();if(fenceTimer!==null){clearFenceTimer(fenceTimer);fenceTimer=null;}flight=null;asyncFlightError=null;preparedContext=null;completedCamera=null;releaseDeviceResources();},restore(){invalidateReusableTargets();asyncFlightError=null;preparedContext=null;completedCamera=null;clearFlight();if(accepted||scratch)releaseDeviceResources();labels.restoreTextures();},stats:()=>({analyticRaster:true,legacyCountryMeshes:0,gpuAtlas:worldAtlas?.stats(),colorTargetBytes:bytes(accepted?.target)+bytes(scratch),colorTargetReuses,displayedFrameNoops,gpuPreparation:gpuPreparation.stats(),labelCache:labels.cacheStats?.(),gpuCadence:{...cadence,pending:!!flight}}),
+ return Object.freeze({renderer,labels,prepareLabels,preflightVectorStrokes,beginGesture,submit,preserve,setPalette,supportsAtlas,canBeginFrame,canCaptureRecoveryFrame,abandonFrameFence(){invalidateReusableTargets();if(fenceTimer!==null){clearFenceTimer(fenceTimer);fenceTimer=null;}flight=null;asyncFlightError=null;preparedContext=null;completedCamera=null;releaseDeviceResources();},restore(){invalidateReusableTargets();asyncFlightError=null;preparedContext=null;completedCamera=null;clearFlight();if(accepted||scratch)releaseDeviceResources();warmPrograms=preparePrograms();labels.restoreTextures();},stats:()=>({analyticRaster:true,legacyCountryMeshes:0,gpuAtlas:worldAtlas?.stats(),colorTargetBytes:bytes(accepted?.target)+bytes(scratch),colorTargetReuses,displayedFrameNoops,gpuPreparation:gpuPreparation.stats(),labelCache:labels.cacheStats?.(),gpuCadence:{...cadence,pending:!!flight}}),
  dispose(){if(closed)return;closed=true;invalidateReusableTargets();clearFlight();labels.dispose();raster.dispose();worldAtlas?.dispose();gpuPreparation.dispose();scratch?.dispose();accepted?.target.dispose();accepted=null;scratch=null;residency?.remove(key);copyScene.remove(image);geo.dispose();copy.dispose();delete canvas.__pandoDrawCamera;delete canvas.__pandoCompletedCamera;renderer.dispose();}});
 }

@@ -1,4 +1,3 @@
-import {bindBuiltinFlags} from './builtin-flag-assets.js';
 import { trackPending } from '../runtime/async-request.js';
 import {inspectionSource} from './inspection-source.js';
 import { createStoredAssetLoader } from './stored-asset-loader.js';
@@ -21,7 +20,7 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
   // The mutable catalog belongs to a revision. Content-hashed countries do not:
   // unchanged files must survive a newer catalog/data revision without refetching.
   const catalogs = createStoredAssetLoader(assetOptions);
-  const assets = createStoredAssetLoader({...assetOptions, cachePolicy:'immutable'});
+  const assets = createStoredAssetLoader({...assetOptions,...startupAssets?.admission,cachePolicy:'immutable'});
   let indexPromise, readMetadata, geometryAssetsByRef, outlines;
   const geometries = new Map(), pending = new Map();
   let retainedSourceBytes = 0;
@@ -114,7 +113,6 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
         'builtin-world',spec.sha256,'지도 문서',buffer=>new Uint8Array(buffer));
       return value;
     }));
-    parts[1]=bindBuiltinFlags(parts[1],receipt.parts[1].sha256);
     parts.push(new TextEncoder().encode(','+JSON.stringify(session).slice(1)));
     const length=parts.reduce((total,part)=>total+part.length,0);
     if(length>64*1024*1024)throw Error('Core document exceeds admission budget');

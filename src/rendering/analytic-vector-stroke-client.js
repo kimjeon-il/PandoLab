@@ -19,8 +19,8 @@ function changedCells({rootCols:cols,rootRows:rows,pagedRows:p},old,size){
  for(let j=0;j<roots.length;j++)if(!needed.has(j>>2))roots[j]=-1;
  return {dirty,roots};
 }
-// Acknowledge each bounded batch before allocating another. Only exact
-// boundary segments cross the Worker boundary, never the fill/pick table.
+// Keep at most two bounded batches in flight. The Worker can project
+// one batch while the next is extracted. Fill/pick rows stay attached.
 function* strokeMessages(world){
  const source=vectorStrokeChunks(world);
  let chunks=[],length=0;
@@ -45,12 +45,17 @@ export function requestVectorStrokeCells(world,{previous, ...options}={}, {creat
    worker=createWorker();
    const stop=()=>{if(closed)return;closed=true;worker?.terminate();};
    const messages=strokeMessages(delta?{...world,pagedRows:{...world.pagedRows,roots:delta.roots}}:world);
+   let primed=false,sentLast=false;
    worker.onmessage=({data})=>{
     if(settled||closed)return;
     if(data?.status==='next'){
      try{
-      const {value}=messages.next();
-      worker.postMessage(value,value.chunks.map(([,rows])=>rows.buffer));
+      for(let available=primed?1:2;available>0&&!sentLast;available--){
+       const {value}=messages.next();
+       sentLast=!!value.receipt;
+       worker.postMessage(value,value.chunks.map(([,rows])=>rows.buffer));
+      }
+      primed=true;
      }catch(error){settled=true;stop();reject(error);}
      return;
     }
@@ -69,5 +74,5 @@ export function requestVectorStrokeCells(world,{previous, ...options}={}, {creat
    worker.postMessage({world:{rootCols,rootRows},options});
   }catch(error){closed=true;worker?.terminate();settled=true;reject(error);}
  });
- return {promise,transferBytes:STROKE_BATCH_EDGES*8*8,cancel(){if(closed||settled)return;closed=true;settled=true;worker?.terminate();rejectPending(new DOMException('Vector stroke preparation cancelled','AbortError'));}};
+ return {promise,transferBytes:2*STROKE_BATCH_EDGES*8*8,cancel(){if(closed||settled)return;closed=true;settled=true;worker?.terminate();rejectPending(new DOMException('Vector stroke preparation cancelled','AbortError'));}};
 }

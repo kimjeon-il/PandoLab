@@ -1,3 +1,4 @@
+import {setFlagImage} from './country-flags.js';
 import { normalizeObjectRef } from '../document/object-ref-identity.js';
 import { normalizePlaceQuery, PLACE_LIMITS } from '../document/place-contract.js';
 import { createObjectSearchCatalog } from '../document/object-search-model.js';
@@ -126,7 +127,7 @@ export function createObjectSearchController({
     if (!item.flagUrl) return searchResultIcon(item);
     const flag = document.createElement('img');
     flag.className = 'object-search-result-flag';
-    flag.src = item.flagUrl;
+    setFlagImage(flag,item.flagUrl);
     flag.alt = '';
     flag.decoding = 'async';
     flag.loading='lazy';

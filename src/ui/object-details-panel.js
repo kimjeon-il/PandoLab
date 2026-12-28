@@ -1,3 +1,4 @@
+import {setFlagImage} from './country-flags.js';
 import { createSemanticIcon } from './icon-utils.js';
 import { capitalPresentation } from './capital-presentation.js';
 import {objectListWindow,objectListSpacer,observeObjectList,virtualListMetrics} from './virtual-object-list.js';
@@ -180,7 +181,7 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
       if (button.firstElementChild===image)showFallback();
     }, {once:true});
     button.replaceChildren(image);
-    image.setAttribute('src', child.flagUrl);
+    setFlagImage(image,child.flagUrl);
   }
   function renderGroupTiles(entry,{focusIndex=null}={}) {
     const items=entry.items,focused=document.activeElement;
@@ -330,8 +331,7 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
     if(description.textContent!==descriptionText)description.textContent=descriptionText;
     description.hidden=!descriptionText;
     const flagUrl = info?.flagUrl||'';
-    if (flagUrl&&flag.getAttribute('src')!==flagUrl)flag.setAttribute('src', flagUrl);
-    if (!flagUrl)flag.removeAttribute('src');
+    setFlagImage(flag,flagUrl);
     flag.hidden = !flagUrl;
     renderRelations(selected, {reset:changed});
     if (changed) {

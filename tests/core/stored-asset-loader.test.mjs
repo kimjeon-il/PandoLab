@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {createHash, webcrypto} from 'node:crypto';
 import test from 'node:test';
+import {Blob} from 'node:buffer';
+import {WritableStream} from 'node:stream/web';
 import {createStoredAssetLoader} from '../../src/data/stored-asset-loader.js';
 
 const sha256=createHash('sha256').update('globe').digest('hex');
@@ -14,7 +16,9 @@ test('signed pool members share one verified download and reject invalid slices'
  const hash=b=>createHash('sha256').update(b).digest('hex');
  const parts=['first','second'].map(v=>gzipSync(v)),bytes=Buffer.concat(parts);
  const requests=[];
- const loader=createStoredAssetLoader({dataRevision:'test',resolveUrl:s=>s.url,
+ const {createMapAssetBudget,viewerMemoryProfile}=await import('../../src/rendering/render-cache-budget.js');
+ const budget=createMapAssetBudget(viewerMemoryProfile({deviceMemory:2}));
+ const loader=createStoredAssetLoader({...budget,packBudget:bytes.length-1,dataRevision:'test',resolveUrl:s=>s.url,
   cachePolicy:'immutable',cacheStorage:null,subtle:webcrypto.subtle,
   fetchFn:async url=>{requests.push(url);return new Response(bytes);}});
  const specs=parts.map((p,i)=>({url:'https://viewer.test/'+hash(p)+'.gz',sha256:hash(p),
@@ -22,24 +26,32 @@ test('signed pool members share one verified download and reject invalid slices'
   pack:{bytes:bytes.length,sha256:hash(bytes),offset:i?parts[0].length:0}}));
  assert.deepEqual(await Promise.all(specs.map(s=>load(loader,s).then(r=>r.value))),['first','second']);
  assert.deepEqual(requests,['https://viewer.test/'+hash(bytes)+'.bin']);
+ assert.deepEqual(loader.packStats(),{packBytes:0,packHits:1,packMisses:1});
+ const {transfers,decodes}=budget.stats();
+ assert.equal(transfers.peakActive,1);
+ assert.equal(decodes.peakActive,1);
+ assert.equal(transfers.reservedBytes+decodes.reservedBytes,0);
  await assert.rejects(load(loader,{...specs[0],pack:{...specs[0].pack,offset:1}}));
 });
 
-test('builtin property references retain the selected flag without duplicating images in Core',async()=>{
- const {bindBuiltinFlags}=await import('../../src/data/builtin-flag-assets.js');
+test('Core keeps a dated reference and fetches only the selected authenticated flag image',async()=>{
+ const {packFlagProperty}=await import('../../scripts/lib/core-read-packets.mjs');
+ const {loadBuiltinFlag}=await import('../../src/data/builtin-flag-assets.js');
  const {effectiveTerritorialFlagUrl}=await import('../../src/ui/country-flags.js');
- const image='data:image/svg+xml;base64,'+'YQ==';
- const word=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b;};
- const text=t=>[word(Buffer.byteLength(t)),Buffer.from(t)];
- const header=Buffer.concat([word(1),...['id','country','FR','1900-01-01','','flag'].flatMap(text)]);
- const input=Buffer.concat([header,...text(JSON.stringify({policy:'embedded',embeddedDataUrl:image}))]);
- const hash=createHash('sha256').update(input).digest('hex');
- const packet=Buffer.from(bindBuiltinFlags(input,hash));
- assert.ok(!packet.includes(image));
- assert.deepEqual(packet.subarray(0,header.length),header);
- const value=JSON.parse(packet.subarray(header.length+4).toString());
- assert.equal(effectiveTerritorialFlagUrl({properties:{metadata:{flagDataUrl:value.embeddedDataUrl}}}),image);
- assert.throws(()=>bindBuiltinFlags(input.subarray(0,-1),'1'.repeat(64)),/Truncated/);
+ const image='data:image/svg+xml;base64,YQ==',assets=new Map(),requests=[];
+ const flag={policy:'embedded',embeddedDataUrl:image};
+ const packet=packFlagProperty(flag,(path,bytes)=>assets.set(path,bytes));
+ assert.equal(flag.embeddedDataUrl,image);
+ assert.ok(!JSON.stringify(packet).includes(image));
+ const ref=effectiveTerritorialFlagUrl({properties:{metadata:{flagDataUrl:packet.embeddedDataUrl}}});
+ const loader=createStoredAssetLoader({dataRevision:'test',resolveUrl:s=>new URL(s.url,'https://viewer.test/').href,
+  cachePolicy:'immutable',cacheStorage:null,subtle:webcrypto.subtle,
+  fetchFn:async url=>{requests.push(url);return new Response(assets.get(new URL(url).pathname.slice(1)));}});
+ assert.equal(requests.length,0);
+ assert.equal(await loadBuiltinFlag(ref,null,loader),image);
+ assert.equal(requests.length,1);
+ await assert.rejects(loadBuiltinFlag(ref+'/bogus',null,loader),/Invalid flag receipt/);
+ assert.equal(requests.length,1);
 });
 
 function storageFixture(){

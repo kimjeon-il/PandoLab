@@ -1,3 +1,4 @@
+import {readPhysicalMember} from './globe-analytic-physical-band.mjs';
 import {displayAtlasDateRange} from '../../src/rendering/analytic-display-atlas.js';
 // Build a current-month world-fit display cache from the authenticated source.
 // This is a small raster of sampled source face identities, not a mesh or
@@ -13,8 +14,8 @@ export async function buildAnalyticDisplayAtlas({archive,physical,readGenerated,
  const manifestBytes=readGenerated(archive.manifest.url),physicalBytes=readGenerated(physical.manifest.url);
  if(sha(manifestBytes)!==archive.manifestSha256||sha(physicalBytes)!==physical.manifestSha256)throw Error('Display atlas source pin mismatch');
  const manifest=JSON.parse(manifestBytes),pmanifest=JSON.parse(physicalBytes),sourceDigest=archive.sourceDigest,range=displayAtlasDateRange(manifest,pmanifest,day);
- const reader=await createAnalyticBandReader(manifest,{sourceDigest,manifestSha256:archive.manifestSha256,getChunk:async k=>readGenerated(archive.chunkBase+k+'.gz')});
- const pr=createPhysicalBandReader(pmanifest,physical.manifestSha256,async spec=>{const b=readGenerated(physical.chunkBase+spec.sha256+'.gz');if(b.length!==spec.compressedBytes||sha(b)!==spec.sha256)throw Error('Display atlas physical chunk mismatch');return gunzipSync(b,{maxOutputLength:spec.decodedBytes});});
+ const reader=await createAnalyticBandReader(manifest,{sourceDigest,manifestSha256:archive.manifestSha256,getChunk:async (k,s)=>readGenerated(archive.chunkBase+k+(s.packed?'.bin':'.gz'))});
+ const pr=createPhysicalBandReader(pmanifest,physical.manifestSha256,async spec=>{const b=readPhysicalMember(readGenerated,physical.chunkBase,spec);if(b.length!==spec.compressedBytes||sha(b)!==spec.sha256)throw Error('Display atlas physical chunk mismatch');return gunzipSync(b,{maxOutputLength:spec.decodedBytes});});
  const palette=pr.frame(day).palette,ti=Buffer.alloc(w*h*2),pi=Buffer.alloc(w*h*2),territory=[{kind:'face',face:0,faces:[]}],pSamples=[{land:false,waters:[]}],tkeys=new Map([[JSON.stringify(territory[0]),0]]),pkeys=new Map([[JSON.stringify(pSamples[0]),0]]),histories=new Map();
  const slot=(s,rows,keys)=>{const key=JSON.stringify(s);let id=keys.get(key);if(id===undefined){id=rows.length;if(id>=65535)throw Error('Display atlas dictionary overflow');keys.set(key,id);rows.push(s);}return id;};
  for(const band of manifest.bands){const [min,max]=band.bounds,scope=await reader(min,max,{projectedDay:day}),c=createCanonicalTileCompiler({...scope,hierarchy:buildAnalyticHierarchy(rawIndex,scope,{projectedDay:day})}),t=c.displaySampler(day),pc={};
