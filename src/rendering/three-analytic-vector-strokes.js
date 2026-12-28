@@ -16,17 +16,23 @@ uniform vec4 normalBorder,internalBorder,hydroBorder,selectedBorder[7];
 uniform float selectedWidth[7];
 varying vec2 strokePoint;
 varying float strokeLength,strokeRadius,strokeAlpha,strokeRole,strokeVertical;
+ivec2 slotCoord(int slot,vec2 size){
+ if(size.y<=1.)return ivec2(slot,0);
+ int w=int(size.x);
+ return ivec2(slot%w,slot/w);
+}
 void main(){
  gl_Position=vec4(2.,2.,0.,1.);strokePoint=vec2(0.);strokeLength=strokeRadius=strokeAlpha=strokeRole=strokeVertical=0.;
  // The source pair survives selection, zoom and transfers of ownership.
  int a=int(sourcePair.x),b=int(sourcePair.y),role=int(sourcePair.z);
- if(a<0||b<0||a==b||role>=vectorLayers)return;
+ // The builder rejects invalid pairs and land/land seams. Vacant slots
+ // can still be introduced when the shared arena changes owners.
+ if(a==b||role>=vectorLayers)return;
  // Reject hidden chords before fetching the owner and water textures.
  float fa=dot(startPoint,eye)-1.,fb=dot(endPoint,eye)-1.;
  if(fa<0.&&fb<0.)return;
  if(role==0){
-  int w=int(ownerSize.x);if(w<1)return;
-  ivec2 l=ivec2(a%w,a/w),r=ivec2(b%w,b/w);
+  ivec2 l=slotCoord(a,ownerSize),r=slotCoord(b,ownerSize);
   vec4 leftId=texelFetch(ownerMeta,l,0),rightId=texelFetch(ownerMeta,r,0);
   if(all(equal(leftId.rg,rightId.rg)))return;
   bool internalEdge=any(notEqual(leftId.ba,vec2(0.)))&&all(equal(leftId.ba,rightId.ba));
@@ -37,12 +43,10 @@ void main(){
    if(selectedId>0&&selectedId<7&&(enabledStrokeRoles&(1<<selectedId))!=0)role=4+selectedId;
   }
  }else if(role==1){
-  if((a>0)==(b>0))return;
   role=0;
  }else{
-  int w=int(physicalSize.x);if(w<1)return;
-  vec2 left=texelFetch(physicalMeta,ivec2(a%w,a/w),0).rg;
-  vec2 right=texelFetch(physicalMeta,ivec2(b%w,b/w),0).rg;
+  vec2 left=texelFetch(physicalMeta,slotCoord(a,physicalSize),0).rg;
+  vec2 right=texelFetch(physicalMeta,slotCoord(b,physicalSize),0).rg;
   if(all(equal(left,right)))return;
  }
  if(role==0){
@@ -230,7 +234,9 @@ export function createVectorStrokeGpuPlan(THREE,source,uniforms,resources=new We
    pool.current=scene;
    const visible=tracker??cull;submittedSegments=submittedCells=0;
    for(const cell of cells){
-    cell.mesh.visible=(warm||(cell.hydro?layers>cell.hydroRole:outlines))&&visible(cell.bounds);
+    // The vertex shader clips against dot(eye, endpoint) = 1. The box
+    // includes space below the globe, but no endpoint can use that space.
+    cell.mesh.visible=(warm||(cell.hydro?layers>cell.hydroRole:outlines))&&visible(cell.bounds,0,1);
     if(!cell.mesh.visible)continue;
     const count=warm?cell.rows.length/9:drawableCount(cell,cell.hydro?water:owners);
     if(!count){cell.mesh.visible=false;continue;}

@@ -282,17 +282,26 @@ export function faceWorkspace(data){
     }
     return result;
   }
-  function segments(date,owner,onlyRun){
-    const selected=active(date,owner),result=new Map();
+  function* boundaryRuns(date,owner){
+    const selected=active(date,owner);
     const ids=new Set();
     for(const face of selected.keys())for(const id of data.sides.get(face))ids.add(id);
     for(const id of ids){
       const {left,right}=data.arcs.get(id);
       const a=selected.get(left)?.includes(owner)??false,b=selected.get(right)?.includes(owner)??false;
       if(a===b)continue;
-      for(const ref of version(id,date).refs)if(!onlyRun||Math.abs(ref)===onlyRun)result.set(Math.abs(ref),path(ref));
+      for(const ref of version(id,date).refs)yield Math.abs(ref);
     }
+  }
+  function segments(date,owner,onlyRun){
+    const result=new Map();
+    for(const run of boundaryRuns(date,owner))if(!onlyRun||run===onlyRun)result.set(run,path(run));
     return result;
+  }
+  function comparisonPaths(date,owner){
+    // The checker XORs each undirected edge. Preserve every occurrence,
+    // including a seam traversed by two distinct arcs in opposite directions.
+    return Array.from(boundaryRuns(date,owner),run=>path(run).map(p=>p.raw));
   }
   // A run slot belongs to this reader only. The signed edge and its end
   // vertices identify a directed path even after repacking the vertex pages.
@@ -1149,7 +1158,7 @@ export function faceWorkspace(data){
       }
       return {ranges};
     }
-    const patches=[];
+    const patches=[],retirements=[];
     for(const entry of rows){
       const {id,start,end,geometry:expected,sourceFace,retainComponents,selection}=entry;
       // The review compares the entire expected outline, but a local edit
@@ -1240,6 +1249,32 @@ export function faceWorkspace(data){
         if(!before?.length||!after?.length||!after.every(p=>p.length===2&&p.every(Number.isFinite)&&
           Math.abs(p[0])<=180&&Math.abs(p[1])<=90)||hash([before[0],before.at(-1)])!==hash([after[0],after.at(-1)]))
           throw Error('Expected a fixed-endpoint face patch');
+        // A whole isolated ring can have repeated source vertices. Bind the
+        // complete directed walk instead of matching ambiguous subsequences.
+        if(patch.closedRing===true){
+          const sides=data.sides.get(sourceFace),arc=sides[0],edge=data.arcs.get(arc);
+          if(sides.length!==1||edge.left!==sourceFace||edge.right||slivers.length||
+             !isDeepStrictEqual(before[0],before.at(-1))||after.length<4||
+             spans.some(r=>r.ids.length!==1)||version(arc,start).to<end||
+             decisions?.batches.some(b=>b.decisions.some(d=>d.face===sourceFace&&d.from<=end&&start<=d.to))||
+             !isDeepStrictEqual(arcPath(arc,start).map(p=>p.raw),before))
+            throw Error('Changed or shared closed ring');
+          const original=new Map();
+          for(const point of arcPath(arc,start)){
+            const key=point.xy.join(',');
+            if(original.has(key)&&original.get(key)?.raw.join(',')!==point.raw.join(','))
+              original.set(key,null);
+            else original.set(key,point);
+          }
+          const points=after.map(xy=>{
+            const prior=original.get(xy.join(','));
+            if(prior===null)throw Error('Ambiguous closed ring coordinate');
+            return prior??makePoint(canonicalSourcePair(xy));
+          });
+          patches.push({arc,start,end,points});
+          ranges.push({start,end,owners:[id],face:sourceFace});
+          continue;
+        }
         const key=p=>JSON.stringify(p);
         const index=new Map(before.map((p,i)=>[key(p),i]));
         if(index.size!==before.length)throw Error('Ambiguous source patch');
@@ -1362,18 +1397,32 @@ export function faceWorkspace(data){
         ranges.push({start,end,owners:[id]});
         continue;
       }
+      const reviewed=entry.reviewedFragments;
+      const matched=[];
       for(const [face,original] of candidates([id])){
         if(selected&&!selected.has(face))continue;
         const current=removed.get(face)??original;
         if(!current.some(r=>r.from<=end&&start<=r.to&&r.ids.includes(id)))continue;
-        if(current.some(r=>r.from<=end&&start<=r.to&&r.ids.includes(id)&&!matches(r.ids))||
-          decisions?.batches.some(b=>b.decisions.some(d=>d.face===face&&d.from<=end&&start<=d.to)))
+        if(current.some(r=>r.from<=end&&start<=r.to&&r.ids.includes(id)&&!matches(r.ids)))
           throw Error('Resolve shared ownership first '+id+' '+face);
+        for(const batch of decisions?.batches??[])for(const d of batch.decisions){
+          if(d.face!==face||d.from>end||d.to<start)continue;
+          if(!reviewed||selection||chain.length!==1||!expected||!matches(d.ids)||
+             !['shared-precision','period-inference','period-continuity'].includes(d.reason)||
+             !current.some(r=>r.from<=(d.from<start?start:d.from)&&r.to>=(d.to>end?end:d.to)&&matches(r.ids)))
+            throw Error('Resolve shared ownership first '+id+' '+face);
+          const day=d.from<start?start:d.from;
+          const boundary=data.sides.get(face).map(n=>arcPath(n,day).map(p=>p.raw));
+          matched.push(hash([d,boundary]));
+          retirements.push({face,start,end,review:reviewed});
+        }
         parents.push(face);
         // The edit window may straddle a transfer on just one island.
         removed.set(face,current.flatMap(row=>row.ids.includes(id)
           ?split([row],start,end,()=>null).filter(Boolean):[row]));
       }
+      if(reviewed&&(!matched.length||hash([id,start,end,matched.sort(),expected])!==reviewed))
+        throw Error('Changed reviewed fragment partition '+id);
       if(entry===gap&&!parents.length)throw Error('Inactive partition owner '+id);
       ranges.push({start,end,owners:chain,...(referenceCuts?{partition:hash([...referenceCuts].sort())}:{})});
     }
@@ -1462,6 +1511,12 @@ export function faceWorkspace(data){
     }
     const ids=allocate(plans,allocation,p=>p.rings.length);
     if(apply){
+      // Only the superseded slice is retired. Keep its claims and complete
+      // previous decision as evidence for the approved replacement.
+      for(const {face,start,end,review} of retirements)
+        for(const batch of decisions.batches)batch.decisions=batch.decisions.flatMap(d=>
+          d.face!==face||!d.ids.length?[d]:split([d],start,end,r=>({...r,ids:[],
+            reason:'editor-transfer',source:{previous:r,review}})));
       let {face,arc}=ids;
       // Cut both uses of a border at the same junctions. The encoder interns
       // equal runs (including their reverse) without rounding the vertices.
@@ -1533,7 +1588,8 @@ export function faceWorkspace(data){
     // Capture writes only. Source runs and untouched index pages remain shared.
     return {start,paths:Array.from({length:runs.length-start},(_,i)=>path(start+i+1)),
       layers:layers.map(layer=>layer.take()),
-      decisions:request.face||request.frontier?.transfer?decisions?.batches:undefined};
+      decisions:request.face||request.frontier?.transfer||request.territories?.some(t=>t.reviewedFragments)?
+        decisions?.batches:undefined};
   }
   function restoreDelta(delta){
     if(delta.start!==runs.length||delta.layers.length!==layers.length)throw Error('Mismatched workspace delta prefix');
@@ -1546,7 +1602,7 @@ export function faceWorkspace(data){
     });
     if(delta.decisions)decisions.batches=delta.decisions;
   }
-  return {active,members,nearby,effective,segments,boundaries,locate,geometry,arcPath,path,owners,history,dependencyHash,arcs:data.arcs,sides:data.sides,
+  return {active,members,nearby,effective,segments,comparisonPaths,boundaries,locate,geometry,arcPath,path,owners,history,dependencyHash,arcs:data.arcs,sides:data.sides,
     faceGeometry:(day,faces)=>createFaceOutlines({...data,arcPath,arcBytes:(n,d)=>version(n,d).refs.join(',')}).outline({faces,day}).geometry,
     edit,applyDelta,restoreDelta,
     encode:receipt=>carryUniformEdits(original,encodeFaceTopology(view(),receipt),receipt)};

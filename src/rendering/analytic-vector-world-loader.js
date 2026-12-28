@@ -20,7 +20,7 @@ export function compactOwnerPage(rows){
   count+=list.length;
  }
  const offsets=new Uint32Array(rows.length+1),spans=new Uint32Array(count*3);
- const chains=[],lookup=new Map(),days=new Map();
+ const chains=[],single=new Map(),multiple=new Map(),days=new Map();
  function date(d){
   if(!days.has(d)){
    if(!historicDay(d))fail('historic owner interval');
@@ -33,11 +33,17 @@ export function compactOwnerPage(rows){
   let end=-1;
   for(const r of rows[i]??[]){
    const from=date(r.from),to=date(r.to),ids=r.ids;
-   if(from>to||end>=from||!Array.isArray(ids)||ids.some(id=>typeof id!=='string'||!id)||new Set(ids).size!==ids.length)
-    fail('historic owner interval');
-   const key=JSON.stringify(ids);
-   if(!lookup.has(key)){lookup.set(key,chains.length);chains.push(ids);}
-   spans[p++]=from;spans[p++]=to;spans[p++]=lookup.get(key);
+   if(from>to||end>=from||!Array.isArray(ids))fail('historic owner interval');
+   // Most intervals have a single owner. Keep its ID distinct from the
+   // serialized keys of ordered multi-owner chains, including empty ones.
+   const one=ids.length===1,lookup=one?single:multiple;
+   if(one){
+    if(typeof ids[0]!=='string'||!ids[0])fail('historic owner interval');
+   }else if(ids.some(id=>typeof id!=='string'||!id)||new Set(ids).size!==ids.length)fail('historic owner interval');
+   const key=one?ids[0]:JSON.stringify(ids);
+   let chain=lookup.get(key);
+   if(chain===undefined){chain=chains.length;lookup.set(key,chain);chains.push(ids);}
+   spans[p++]=from;spans[p++]=to;spans[p++]=chain;
    end=to;
   }
   offsets[i+1]=p;

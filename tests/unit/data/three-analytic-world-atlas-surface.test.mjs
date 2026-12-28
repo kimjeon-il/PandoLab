@@ -46,3 +46,67 @@ test('vector table addressing uses exact integer texels and power-of-two rows',(
  for(const i of [0,8191,8192,123456,2421750])assert.equal((i>>layout.shift)*layout.width+(i&layout.mask),i);
  assert.throws(()=>vectorTextureLayout(17,3),/capacity/);
 });
+test('uniform interiors retain the same direct slot across paged and contiguous root tables',()=>{
+ const rootCount=4050,rows=new Float32Array((rootCount+1)*4);
+ rows.fill(rootCount,0,rootCount*4);
+ rows[rootCount*4+1]=37;
+ const roots=rows.slice(0,rootCount*4);
+ const pagedRows={roots,usedRows:rootCount+1,rowAt:i=>rows.subarray(i*4,i*4+4)};
+ for(const atlas of [{rows},{pagedRows}]){
+  const {data}=packVectorRootConstants({...atlas,rootCount},4096);
+  assert.ok(data.subarray(0,rootCount*4).every(v=>v===-39));
+  assert.equal(data[rootCount*4],-1);
+ }
+ assert.equal(roots[0],rootCount);
+});
+
+test('selection moves redraw the mask with borders hidden, but inactive styles and tint reuse it',async()=>{
+ const THREE=await import('three');
+ const surface=createThreeAnalyticWorldAtlasSurface(THREE,{scene:new THREE.Scene(),maxTextureSize:4096});
+ const renderer={
+  getClearColor:color=>color,getClearAlpha:()=>1,getRenderTarget:()=>null,setRenderTarget(){},
+  setClearColor(){},autoClear:true,autoClearColor:true,
+  render(scene){for(const mesh of scene.children)if(mesh.visible)mesh.onBeforeRender();}
+ };
+ const rows=new Float32Array(4096*4).fill(-1);
+ rows.strokes={cells:[{key:'test',rows:Float32Array.of(1,0,0,1,.01,0,1,2,0),bounds:[.99,0,0,1,.01,0]}]};
+ const atlas={rows,rootCount:4050,territory:[{},{},{}],physical:[{waters:[]}]};
+ const camera=createGlobeCamera({center:[0,0],zoom:1},{width:32,height:32});
+ const palette=new Uint8Array(32),meta=Uint8Array.of(0,0,0,0,1,0,0,0,2,0,0,0);
+ function show(slot,red,width){
+  const roles=new Uint8Array(12);
+  roles[slot*4]=1;
+  const style={backgroundRGBA:[0,0,0,255],water:new Map(),borders:false,
+   strokeStyles:{country:{width,alpha:1},'hydro-boundary':{width,alpha:1}},
+   strokeRoleStyles:[null,{width:2,alpha:1,rgba:[red,0,0,255]}]};
+  const c={camera,width:32,height:32,viewportWidth:32,viewportHeight:32,style};
+  surface.present({atlas,palette,ownerMeta:{meta,roles}},c);
+  assert.equal(surface.renderStrokes(renderer,c,camera),true);
+  return surface.stats().strokeDraws;
+ }
+ assert.equal(show(1,128,1),1);
+ assert.equal(show(1,255,2),1);
+ assert.equal(surface.mesh.material.uniforms.vectorSelectedColor.value.x,1);
+ assert.equal(show(2,255,2),2);
+ assert.equal(show(1,255,2),3);
+ assert.equal(surface.stats().strokeBufferUploads,1);
+ surface.dispose();
+});
+
+test('switching atlas dimensions updates the shader only when the sampler type changes',async()=>{
+ const THREE=await import('three');
+ const gl={NO_ERROR:0,getParameter:()=>2,getError:()=>0,isContextLost:()=>false};
+ const renderer={getContext:()=>gl,initTexture(){},copyTextureToTexture(){}};
+ const surface=createThreeAnalyticWorldAtlasSurface(THREE,{renderer,scene:new THREE.Scene(),maxTextureSize:64,vectorCacheBytes:1024*1024,enableDirectStrokes:false});
+ const atlas=length=>({rootCount:Math.min(length,4050),rows:new Float32Array(length*4),territory:[{}],physical:[{waters:[]}]});
+ const small=atlas(16),large=atlas(8192),palette=new Uint8Array(16);
+ const c={camera:createGlobeCamera({center:[0,0],zoom:1},{width:32,height:32}),width:32,height:32,viewportWidth:32,viewportHeight:32,dpr:1,style:{backgroundRGBA:[0,0,0,255],water:new Map()}};
+ const show=a=>{surface.present({atlas:a,palette},c);return surface.mesh.material.version;};
+ const first=show(small);
+ assert.equal(show(large),first+1);
+ assert.ok(surface.mesh.material.uniforms.vectorPages.value.isDataArrayTexture);
+ assert.equal(show(large),first+1);
+ assert.equal(show(small),first+2);
+ assert.ok(surface.mesh.material.uniforms.vectorTable.value.isDataTexture);
+ surface.dispose();
+});

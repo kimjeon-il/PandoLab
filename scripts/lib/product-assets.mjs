@@ -10,6 +10,7 @@ export const runtimeDependencies = Object.freeze({
   'assets/js/modules/globe-packet-tasks.js':['assets/js/workers/globe-packet-worker.js'],
   'assets/js/modules/analytic-viewer-source.js':['assets/js/workers/globe-analytic-viewport-worker.js'],
   'assets/js/modules/analytic-role-snapshot.js':['assets/js/workers/analytic-role-snapshot-worker.js'],
+  'assets/js/modules/signed-face-world.js':['assets/js/workers/analytic-owner-worker.js'],
   'assets/js/modules/analytic-vector-stroke-client.js':['assets/js/workers/analytic-vector-stroke-worker.js'],
   'assets/js/modules/globe-label-sdf-tasks.js':['assets/js/workers/globe-label-sdf-worker.js'],
   'assets/js/modules/three-globe-labels.js':['assets/fonts/noto-serif-kr-985fa52c/NotoSerifKR-VF.woff2'],

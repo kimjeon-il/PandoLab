@@ -76,7 +76,7 @@ export function createPagedVectorGpu(THREE,{renderer,maxTextureSize,packRoots}){
   if(p.usedRows>st.used){st.used=p.usedRows;st.pages=p.pages;}
   }catch(error){if(st!==state){st.texture.dispose();st.rootTexture?.dispose();}throw error;}
   if(st!==state){dispose();state=st;}
-  return {texture:st.texture,rootTexture:st.rootTexture,rootStride:packed.stride,rootMask:packed.mask,rootShift:packed.shift,w:st.width,h:st.height,mask:st.width-1,shift:Math.log2(st.width)};
+  return {texture:st.texture,rootTexture:st.rootTexture,rootMask:packed.mask,rootShift:packed.shift,w:st.width,h:st.height,mask:st.width-1,shift:Math.log2(st.width)};
  }
  return {present,dispose,stats:()=>({layers:state?.layers??0,uploads,bytes,usedRows:state?.used??0,gpuBytes:(state?.structuralBytes??0)+(state?.rootData?.byteLength??0),cpuPages:state?.pages??[],cpuRoot:state?.rootData??null})};
 }

@@ -120,9 +120,9 @@ function trackGlobeCuller(state,rootBounds=null){
   function acceptMargins(){
     for(let i=0;i<clearance.length;i++)clearance[i]=Math.min(clearance[i],margins[i]);
   }
-  function test(bounds,at=0){
+  function test(bounds,at=0,horizon=minNormSquared(bounds,at)){
     recordBounds(bounds,at);
-    let margin=maxDot(bounds,eyeSupport,at)-minNormSquared(bounds,at)+epsilon;
+    let margin=maxDot(bounds,eyeSupport,at)-horizon+epsilon;
     if(margin<0){clearance[0]=Math.min(clearance[0],-margin);return false;}
     margins[0]=margin;
     for(let i=0;i<planes.length;i++){
@@ -168,8 +168,8 @@ export function createGlobeRangeCuller(frame,width,height,padding=0,{track=false
   const state=globeCullState(frame,width,height,padding,horizonPadding);
   if(track)return trackGlobeCuller(state);
   const {eyeSupport,epsilon,planes}=state;
-  const test=(bounds,at=0)=>{
-    if(maxDot(bounds,eyeSupport,at)<minNormSquared(bounds,at)-epsilon)return false;
+  const test=(bounds,at=0,horizon=minNormSquared(bounds,at))=>{
+    if(maxDot(bounds,eyeSupport,at)<horizon-epsilon)return false;
     for(const plane of planes)if(maxDot(bounds,plane,at)<plane.offset)return false;
     return true;
   };

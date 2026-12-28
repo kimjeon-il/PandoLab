@@ -3,7 +3,8 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {editCache} from './face-edit-cache.mjs';
 import {territoryStore,restoreTerritory} from './territory-store.mjs';
-import {decodeArchiveEntries} from './library-context.mjs';
+import {decodeArchiveEntries,defaultRoot} from './library-context.mjs';
+import {faceEditionInputs} from './library-store.mjs';
 import {analyticBandGrid} from '../../scripts/lib/globe-analytic-build.mjs';
 import {analyticWorldRoot as root,createAnalyticInputReader} from '../../scripts/lib/globe-analytic-source.mjs';
 import {prepareTopology} from '../../scripts/lib/globe-analytic-topology.mjs';
@@ -18,7 +19,6 @@ const reuse=cache.scope(createMapRecordRecipe(path=>Buffer.from(readFileSync(pat
 process.once('exit',()=>cache.close());
 export function openFaceIndex(cwd,revision,progress=()=>{},{interactive=false}={}){
  if(!/^[0-9a-f]{40}$/.test(revision))throw Error('Invalid edition');
- const show=path=>remoteEdition(revision).read(path);
  const manifestPath=root+'manifest.json';
  const trial=process.env.PANDO_REVIEW_TEST_BRANCH;
  const remote=trial===undefined?null:reviewChannel(trial);
@@ -29,14 +29,15 @@ export function openFaceIndex(cwd,revision,progress=()=>{},{interactive=false}={
  try{
  let dataRevision=revision,meta=store.catalog(revision);
  if(!meta){
-  const files=JSON.parse(show('archive/index.json')).files;
+  const inputs=faceEditionInputs(defaultRoot,revision);
+  const files=inputs.parent.index.files;
   // Historical snapshots keep their own filenames. Resolve the immutable archive by role.
   const manifests=Object.keys(files).filter(p=>p.endsWith('/faces/world/manifest.json'));
   if(manifests.length!==1)throw Error('Expected one archived world topology: '+revision);
   const prefix=manifests[0].slice(0,-'manifest.json'.length);
   const index=Object.fromEntries(Object.entries(files).filter(([p])=>p.startsWith(prefix))
     .map(([p,entry])=>[root+p.slice(prefix.length),entry]));
-  const catalog=show(prefix.slice(0,-'faces/world/'.length)+'index.json');
+  const catalog=inputs.read(prefix.slice(0,-'faces/world/'.length)+'index.json');
   const {geometryAssets,readIndex}=JSON.parse(catalog);
   const bindings={};
   for(const row of readIndex.records.geometryBindings)if(row.objectRef.domain==='territorial')

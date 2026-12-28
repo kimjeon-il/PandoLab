@@ -52,6 +52,19 @@ test('concurrent editors reserve disjoint persistent numbers and record split an
   try{assert.equal(db.reserve(counts,'next').edge.start,16);}finally{db.close();}
 });
 
+test('comparison keeps both traversals of a shared run while editing exposes it once',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const date='1951-06-04',span={from:date,to:date,ids:['A']};
+  const a=[0,0],b=[1,1],seam=[a,['1/3','1/3'],b];
+  const runs=[seam,[b,[0,1],a],[a,[1,0],b]];
+  const w=faceWorkspace({arcs:new Map([[1,{left:1,right:0,data:'a'}],[2,{left:2,right:0,data:'b'}]]),
+    sides:new Map([[1,[1]],[2,[2]]]),alternates:new Map(),owners:new Map([[1,[span]],[2,[span]]]),
+    topology:{references:new Map([['a',[1,2]],['b',[-1,3]]]),
+      runs:runs.map(line=>line.map(raw=>({raw,xy:raw===seam[1]?[1/3,1/3]:raw})))}});
+  assert.deepEqual(w.comparisonPaths(date,'A'),[seam,runs[1],seam,runs[2]]);
+  assert.equal(w.segments(date,'A').size,3);
+});
+
 test('a replacement spanning a handover preserves the previous owner through the transfer eve',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const previous={from:'1918-10-31',to:'1918-11-03',ids:['AUT']};

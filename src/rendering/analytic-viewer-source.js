@@ -49,11 +49,30 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  const cacheBudget=renderCacheBudget(),admission=startupAssets?.admission??createMapAssetBudget();
  const store=createStoredAssetLoader({...admission,startupAssets,dataRevision:meta.dataRevision,cachePolicy:'immutable',
   deferCacheWrite:true,resolveUrl:s=>dataAssetUrl(s.url).href});
- const json=loadJson??(async(s,signal)=>{if(!hex(s?.sha256)||![s.compressedBytes,s.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0))fail('invalid immutable asset receipt');
+ // A single packed response can release hundreds of page callbacks in the
+ // same task. Share one yield across parallel readers, including warm hits.
+ let resume,decodeDeadline=0;
+ function yieldDecode(){
+  if(!resume)resume=(globalThis.scheduler?.yield?.()??new Promise(resolve=>setTimeout(resolve,0))).then(()=>{
+   decodeDeadline=performance.now()+32;
+   resume=null;
+  });
+  return resume;
+ }
+ const json=loadJson??(async(s,signal,decodePage)=>{if(!hex(s?.sha256)||![s.compressedBytes,s.decodedBytes].every(n=>Number.isSafeInteger(n)&&n>0))fail('invalid immutable asset receipt');
   const warmed=await startupAssets?.take(s);
   signal?.throwIfAborted();
-  const decode=b=>s.pool?decodePool(b,s,true):s.codec?decodeAnalyticRows(b,s,true):JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b));
-  if(warmed)return decode(warmed);
+  const decode=async b=>{
+   if((s.pool||s.codec||decodePage)&&performance.now()>=decodeDeadline){
+    await yieldDecode();
+    signal?.throwIfAborted();
+   }
+   if(decodePage)return decodePage(b);
+   return s.pool?decodePool(b,s,true):s.codec?decodeAnalyticRows(b,s,true):JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b));
+  };
+  // take() hands off one decoded buffer. Ordinary loads already hold the
+  // decode reservation when they call the validator.
+  if(warmed)return decodePage?admission.decodeGate.run({bytes:s.decodedBytes,signal},()=>decode(warmed)):decode(warmed);
   return (await store.loadAsset(s,'background',s.sha256,'지도 원본 자료',decode,signal)).value;});
  const preload=loadJson?null:async(page,signal)=>{
   const transfer=storedTransfer(page);
@@ -114,7 +133,14 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
  const signedDay=day=>spec.faceSource==='signed-face-index'&&spec.physical.from<=day&&day<=spec.physical.to;
  function expected(day){if(!dayOK(day))fail('invalid exact day');const month=day.slice(0,7),hit=touchLruEntry(expectedByMonth,month);if(hit)return hit;const rows=new Map(resolveBuiltinWorldGeometry(viewIndex,viewRead,month).map(({owner,asset})=>[owner,asset]));setLruEntry(expectedByMonth,month,rows);trimLruCount(expectedByMonth,Math.round(cacheBudget.historicalCpuBytes/(12*1024*1024)));return rows;}
  async function prepareDated(day,{isCurrent=()=>true,stageInitial,signal,camera}={}){
-  await initialize();expected(day);if(!isCurrent())return false;
+  await initialize();
+  if(!isCurrent())return false;
+  expected(day);
+  if(stageInitial&&signedDay(day)){
+   await yieldDecode();
+   signal?.throwIfAborted();
+   if(!isCurrent())return false;
+  }
   if(signedDay(day)){
    const {loader}=await prepareFaceLoader();
    if(stageInitial&&isCurrent()){
@@ -126,10 +152,10 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   }
   return isCurrent();
  }
- function warmHistory(){
+ function warmHistory(isMoving){
   if(background||disposed||!faceLoader)return;
   background=new AbortController();const {signal}=background;
-  faceLoader.warmHistory(signal).catch(error=>{
+  faceLoader.warmHistory(signal,isMoving).catch(error=>{
    if(!signal.aborted){background=null;console.error('History preloading failed',error);}
   });
  }

@@ -215,7 +215,7 @@ async function handle(q){
     case 'comparisonPaths':
       // Keep the walk and its rational vertices together. Several distinct
       // cuts of a shared side can round to the same display coordinate.
-      return Array.from(w.segments(date,id).values(),line=>line.map(p=>p.raw));
+      return w.comparisonPaths(date,id);
     case 'drafts':return q.ids.map(id=>{
       // Prior journal edits can be compact pointers. Only inspect the
       // underlying requests when the active topology has no outline.

@@ -1,6 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createVectorStrokeGpuPlan} from '../../../src/rendering/three-analytic-vector-strokes.js';
+test('stroke cells crossing the unit horizon appear again when the camera moves',async()=>{
+ const THREE=await import('three');
+ const frame={eye:[0,0,3],right:[1,0,0],up:[0,1,0],forward:[0,0,-1],focal:600,center:[400,400]};
+ const edge=(z)=>[Math.sqrt(1-z*z),0,z];
+ const a=edge(.2),b=edge(.33);
+ const cell={key:'limb',bounds:[b[0],0,a[2],a[0],0,b[2]],rows:Float32Array.of(...a,...b,1,0,1)};
+ const plan=createVectorStrokeGpuPlan(THREE,{cells:[cell]},{});
+ const show=x=>{
+  plan.prepare({camera:{frame:{...frame,eye:[x,0,3]}},viewportWidth:800,viewportHeight:800});
+  return plan.submittedSegments;
+ };
+ assert.equal(show(0),0);
+ assert.equal(show(.000001),0);
+ assert.equal(show(.02),1,'one front-facing endpoint requires the whole chord');
+ assert.equal(show(0),0);
+ plan.dispose();
+});
 test('retained stroke cells reuse indexed quads and never rebuild for unchanged paint',()=>{
  let disposed=0;class Scene{constructor(){this.rows=[]}add(m){this.rows.push(m)}remove(m){this.rows=this.rows.filter(x=>x!==m)}}class Geometry{constructor(){this.attributes={}}setAttribute(k,v){this.attributes[k]=v}setIndex(v){this.index=v}dispose(){disposed++}}class Attribute{constructor(array,itemSize){Object.assign(this,{array,itemSize})}}class Buffer{constructor(array,stride){Object.assign(this,{array,stride})}}class Interleaved{constructor(data,itemSize,offset){Object.assign(this,{data,itemSize,offset})}}class Mat{dispose(){}}class Mesh{constructor(geometry,material){Object.assign(this,{geometry,material})}}
  const THREE={Scene,ShaderMaterial:Mat,InstancedBufferGeometry:Geometry,InstancedInterleavedBuffer:Buffer,BufferAttribute:Attribute,InterleavedBufferAttribute:Interleaved,Mesh,CustomBlending:1,MaxEquation:2,OneFactor:3};

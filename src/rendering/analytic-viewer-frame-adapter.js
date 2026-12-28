@@ -87,10 +87,12 @@ function ownerRows(sample,histories,style){const rows=sample.faces.map(face=>({f
 function waterPaint(physical,style){for(const id of [...physical.waters].reverse()){const p=style.water.get(id);if(p?.visible&&(!p.builtin||style.lakes!==false))return p;}return null;}
 // Source-sample palettes are indexed by the immutable geographic atlas, not
 // by screen pixels. Preserve the same hierarchy and lake/occupation paint.
-export function composeAtlasPalette(atlas,histories,style){
+export function composeAtlasPalette(atlas,histories,style,territoryPalette){
  const t=atlas.territory.length,p=atlas.physical.length,out=new Uint8Array((t*2+p*2)*4);
  const put=(i,value)=>{if(value)out.set(rgba(value),i*4);};
- for(let i=0;i<t;i++){const own=ownerRows(atlas.territory[i],histories,style),paint=style.country.get(own.owner);if(paint){put(i,paint.rgba);put(t+i,paint.stripeRGBA);}}
+ // The accepted frame may still be displayed while this one is staged.
+ if(territoryPalette)out.set(territoryPalette.subarray(0,t*8));
+ else for(let i=0;i<t;i++){const own=ownerRows(atlas.territory[i],histories,style),paint=style.country.get(own.owner);if(paint){put(i,paint.rgba);put(t+i,paint.stripeRGBA);}}
  for(let i=0;i<p;i++){const sample=atlas.physical[i];put(2*t+i,sample.land?style.landRGBA:style.oceanRGBA);put(2*t+p+i,waterPaint(sample,style)?.rgba);}
  return out;
 }
@@ -124,11 +126,13 @@ export function createAnalyticViewerFrameAdapter({openTerritory,preparePhysical,
   const hit=gpuPaintCache.get(atlas),old=hit?.style,sameHistory=hit?.histories===histories;
   if(sameHistory&&old===style)return hit.paint;
   const sameVisibility=sameHistory&&sameCountryVisibility(old.country,style.country);
-  const keepPalette=sameVisibility&&sameCountryColors(old.country,style.country)&&old.lakes===style.lakes&&sameWaterColors(old.water,style.water)&&samePaintRGBA(old.oceanRGBA,style.oceanRGBA)&&samePaintRGBA(old.landRGBA,style.landRGBA);
+  const keepTerritory=sameVisibility&&sameCountryColors(old.country,style.country);
+  const keepPalette=keepTerritory&&old.lakes===style.lakes&&sameWaterColors(old.water,style.water)&&samePaintRGBA(old.oceanRGBA,style.oceanRGBA)&&samePaintRGBA(old.landRGBA,style.landRGBA);
   // The ordered global country keys define owner encodings even for hidden
   // entries. Preserve that order and the exact border role values.
   const keepOwners=sameVisibility&&sameCountryOrder(old.country,style.country)&&sameOwnerRoles(old.borderOwnerRoles,style.borderOwnerRoles);
-  const paint=keepPalette&&keepOwners?hit.paint:{palette:keepPalette?hit.paint.palette:composeAtlasPalette(atlas,histories,style),ownerMeta:keepOwners?hit.paint.ownerMeta:composeAtlasOwnerMeta(atlas,histories,style)};
+  const palette=keepPalette?hit.paint.palette:composeAtlasPalette(atlas,histories,style,keepTerritory?hit.paint.palette:null);
+  const paint=keepPalette&&keepOwners?hit.paint:{palette,ownerMeta:keepOwners?hit.paint.ownerMeta:composeAtlasOwnerMeta(atlas,histories,style)};
   gpuPaintCache.set(atlas,{histories,style,paint});return paint;
  }
  function stopUnused(){for(const [k,s]of sessions)if(s!==accepted?.session&&s!==ready?.session&&s!==staged?.session&&s!==pending?.session){sessions.delete(k);s.dispose?.();}}

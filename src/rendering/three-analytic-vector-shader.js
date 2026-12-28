@@ -2,31 +2,38 @@
 // entry in vectorTable is a structural index or a continuous source edge;
 // none is a geographic color pixel.
 export const VECTOR_WORLD_VERTEX=`varying vec2 uvAtlas;
-void main(){uvAtlas=vec2((position.x+1.0)*0.5,(1.0-position.y)*0.5);gl_Position=vec4(position.xy,0.0,1.0);}`;
+uniform vec2 viewportSize,rasterSize;
+uniform float focal,eyeC;
+flat out vec3 sampleFootprint;
+void main(){
+ vec2 pixel=viewportSize/rasterSize;
+ float disk=focal/sqrt(max(eyeC,1e-12)),pad=2.0*max(pixel.x,pixel.y)+.005;
+ sampleFootprint=vec3(0.25*pixel,disk+pad);
+ uvAtlas=vec2((position.x+1.0)*0.5,(1.0-position.y)*0.5);gl_Position=vec4(position.xy,0.0,1.0);}`;
 export const VECTOR_WORLD_FRAGMENT=`
 precision highp float;
 precision highp int;
 precision highp sampler2D;
 uniform highp sampler2DArray vectorPages;
 uniform int vectorLayerRows;
-uniform sampler2D vectorTable,rootTable,certifiedSlots,atlasPalette,ownerMeta,ownerRoles,physicalMeta,vectorStrokeMask;
-uniform vec2 vectorSize,rootSize,certificateSize,paletteSize,ownerSize,physicalSize,dictCounts;
+uniform sampler2D vectorTable,rootTable,certifiedSlots,atlasPalette,vectorStrokeMask;
+uniform vec2 certificateSize,paletteSize,dictCounts;
 uniform vec2 viewportSize,rasterSize,screenCenter,centerRoot,centerFraction;
 uniform vec3 eye,right,up,forward,localEye,localRight,localUp,localForward,background,vectorSelectedColor;
-uniform float focal,dpr,nearView,centerLat,eyeC,bordersEnabled,fastMotion,certificateScale,vectorStrokesReady;
-uniform int maxVectorSteps,vectorLayers,aaSamples,borderAxes,rootSlotStride,vectorRowMask,vectorRowShift,rootRowMask,rootRowShift;
-uniform vec4 normalBorder,internalBorder,hydroBorder,selectedBorder[7];
-uniform float hydroWidth;
-uniform vec2 borderWidth;
-uniform float selectedWidth[7];
+uniform float focal,dpr,nearView,centerLat,eyeC,fastMotion,certificateScale,vectorStrokesReady;
+uniform int maxVectorSteps,vectorLayers,aaSamples,vectorRowMask,vectorRowShift,rootRowMask,rootRowShift;
+uniform vec4 normalBorder,hydroBorder;
 varying vec2 uvAtlas;
+flat in vec3 sampleFootprint;
 vec4 vecRow(int i){
  int y=i>>vectorRowShift,x=i&vectorRowMask;
- if(vectorLayerRows>0)return texelFetch(vectorPages,ivec3(x,y%vectorLayerRows,y/vectorLayerRows),0);
+#ifdef VECTOR_ARRAY
+ return texelFetch(vectorPages,ivec3(x,y%vectorLayerRows,y/vectorLayerRows),0);
+#else
  return texelFetch(vectorTable,ivec2(x,y),0);
+#endif
 }
 vec4 rootRow(int i){return texelFetch(rootTable,ivec2(i&rootRowMask,i>>rootRowShift),0);}
-int uniformSlot(int root){return (-root-2)%rootSlotStride;}
 int addressOf(float x){return x<16777216.0?int(x):floatBitsToInt(x)-0x4b800000+16777216;}
 int signedFaceAt(vec4 n,vec2 origin,vec2 offset){
  vec2 point=origin+offset;
@@ -37,7 +44,18 @@ int signedFaceAt(vec4 n,vec2 origin,vec2 offset){
   for(int j=0;j<int(f.z);j++){
    // Conservative padding covers float rounding in both the world and
    // edge-local coordinate systems. Near a bound use the exact test.
-   if(f.w>0.0&&(j&7)==0){
+   if(f.w<0.0){
+    int header=int(-f.w)+(j>>3);
+    if((j&7)==0){
+     vec4 bounds=vecRow(header+j);
+     if(point.y<bounds.x-0.0001)break;
+     if(point.y>bounds.y+0.0001||point.x>bounds.z+0.0001||point.x<bounds.w-0.0002){j+=7;continue;}
+    }
+    // Keep extra west padding for the edge-local whole-run test below.
+    vec4 arcBounds=vecRow(header+j+1);
+    if(point.y<arcBounds.x-0.0001||point.y>arcBounds.y+0.0001||
+       point.x>arcBounds.z+0.0001||point.x<arcBounds.w-0.0002)continue;
+   }else if(f.w>0.0&&(j&7)==0){
     vec3 bounds=vecRow(int(f.w)+(j>>3)).xyz;
     if(point.y<bounds.x-0.0001)break;
     if(point.y>bounds.y+0.0001||point.x>bounds.z+0.0001){j+=7;continue;}
@@ -68,7 +86,7 @@ int signedFaceAt(vec4 n,vec2 origin,vec2 offset){
  return 0;
 }
 int queryProgram(int root,vec2 p,vec2 origin){
- if(root<0)return root<-1?uniformSlot(root):0;
+ if(root<0)return root<-1?-root-2:0;
  vec4 n=vecRow(root);int depth=0;
  if(n.x==3.0)return signedFaceAt(n,origin-vec2(45.0,22.5),p);
  while(n.x==1.0&&depth<maxVectorSteps){depth++;ivec2 c=ivec2(greaterThanEqual(p,vec2(.5)));p=2.0*p-vec2(c);n=vecRow(addressOf(vecRow(addressOf(n.y))[c.x+2*c.y]));}
@@ -106,26 +124,31 @@ vec4 geographicRoot(vec2 css){
 }
 vec4 pointCertificate(vec4 p){if(certificateScale<=0.0)return vec4(-1.0);vec2 at=(p.xy+p.zw)*certificateScale,f=fract(at);if(min(min(f.x,1.0-f.x),min(f.y,1.0-f.y))<0.0001)return vec4(-1.0);vec2 q=floor(at);return texelFetch(certifiedSlots,ivec2(q),0);}
 vec4 paletteAt(float i){int p=int(i),w=int(paletteSize.x);return texelFetch(atlasPalette,ivec2(p%w,p/w),0);}
-vec4 vectorLookRoot(vec4 p){
- if(p.x<0.0)return vec4(-1.0);
- vec4 roots=rootRow(int(p.y)*90+int(p.x));
- if(roots.x==-1.0)return vec4(-1.0);
- vec4 ids=vec4(0.0),cert=pointCertificate(p);
+vec4 sampleRoots(vec4 p){
+ return p.x<0.0?vec4(-1.0):rootRow(int(p.y)*90+int(p.x));
+}
+float sampleSlot(float cert,float root,vec4 p){
+ return cert>=0.0?cert:float(queryProgram(addressOf(root),p.zw,p.xy));
+}
+vec4 vectorLookRoot(vec4 p,vec4 roots,vec4 cert,out vec4 country){
+ country=vec4(0.);
+ if(roots.x==-1.0)return vec4(-1.);
+ vec4 ids=vec4(0.);
  for(int k=0;k<4;k++){
   if(k>=vectorLayers)break;
   // Only the neutral background in paint() reads the land slot. Water
   // and lake slots still participate in both paint and stroke masking.
-  if(k==1&&ids.x>0.0&&paletteAt(ids.x).a>0.5)continue;
-  ids[k]=cert[k]>=0.0?cert[k]:float(queryProgram(addressOf(roots[k]),p.zw,p.xy));
+  if(k==1&&country.a>0.5)continue;
+  ids[k]=sampleSlot(cert[k],roots[k],p);
+  if(k==0&&ids.x>0.0)country=paletteAt(ids.x);
  }
  return ids;
 }
-vec3 paint(vec4 key,vec2 css){
+vec3 paint(vec4 key,vec2 css,vec4 country){
  if(key.x<0.0)return background;
  float t=key.x,p=key.y,waterBase=dictCounts.x*2.0+dictCounts.y;
  if(key.w>0.0){vec4 lake=paletteAt(waterBase+key.w);if(lake.a>0.5)return lake.rgb;}
  if(key.z>0.0){vec4 water=paletteAt(waterBase+key.z);if(water.a>0.5)return water.rgb;}
- vec4 country=t>0.0?paletteAt(t):vec4(0.0);
  if(country.a<=0.5)return paletteAt(dictCounts.x*2.0+p).rgb;
  vec3 color=country.rgb;vec4 stripe=paletteAt(dictCounts.x+t);
  if(stripe.a>0.5){float u=(css.x-(viewportSize.y-css.y))*0.70710678,d=abs(mod(mod(u,9.0)+9.0,9.0)-4.5),aa=0.5/dpr;color=mix(stripe.rgb,color,smoothstep(1.3-aa,1.3+aa,d));}
@@ -133,39 +156,45 @@ vec3 paint(vec4 key,vec2 css){
 }
 vec4 stronger(vec4 a,vec4 b){return a.a>=b.a?a:b;}
 void main(){
- vec2 css=uvAtlas*viewportSize,stepSize=0.25*viewportSize/rasterSize;
+ vec2 css=uvAtlas*viewportSize,stepSize=sampleFootprint.xy;
  // Outside the projected sphere, neither the four AA probes nor the
  // neighboring derivatives can reach a geographic sample. Keep a padded
  // band so derivatives and analytic globe-edge antialiasing are unchanged.
- float disk=focal/sqrt(max(eyeC,1e-12)),pad=2.0*max(viewportSize.x/rasterSize.x,viewportSize.y/rasterSize.y)+.005;
- if(length(css-screenCenter)>disk+pad){
+ if(length(css-screenCenter)>sampleFootprint.z){
   gl_FragColor=vec4(background,1.0);
   #include <colorspace_fragment>
   return;
  }
 
  vec4 center=geographicRoot(css);
- vec4 ids=vectorLookRoot(center);
- vec3 color=paint(ids,css);
- // Only settled edge pixels need extra coverage samples. Both passes
- // classify the same exact source coordinates at every camera scale.
- if(fastMotion<.5&&aaSamples>1&&(center.x<0.||any(lessThan(pointCertificate(center),vec4(0.))))){
-  color=vec3(0.);
+ vec4 roots=sampleRoots(center);
+ vec4 cert=center.x<0.0?vec4(-1.):pointCertificate(center);
+ bool extra=fastMotion<.5&&aaSamples>1&&(center.x<0.||any(lessThan(cert,vec4(0.))));
+ vec4 country;
+ vec4 ids=vectorLookRoot(center,roots,cert,country);
+ vec3 color=vec3(0.);
+ if(extra){
   for(int j=0;j<aaSamples;j++){
    vec2 pos=css+vec2(j%2==0?-stepSize.x:stepSize.x,j<2?-stepSize.y:stepSize.y);
-   color+=paint(vectorLookRoot(geographicRoot(pos)),pos);
+   vec4 p=geographicRoot(pos);
+   vec4 subCountry;
+   vec4 subIds=vectorLookRoot(p,sampleRoots(p),p.x<0.?vec4(-1.):pointCertificate(p),subCountry);
+   color+=paint(subIds,pos,subCountry);
   }
   color/=float(aaSamples);
+ }else{
+  color=paint(ids,css,country);
  }
- if(vectorStrokesReady>.5&&center.x>=0.0&&ids.x>=0.0){
-  // Full-resolution source-vector line coverage. No repeated seam
-  // search exists in this separately compiled interactive program.
-  vec4 mask=texture2D(vectorStrokeMask,vec2(uvAtlas.x,1.-uvAtlas.y)),ink=vec4(0.);
-  ink=stronger(ink,vec4(vectorSelectedColor,mask.a));
-  ink=stronger(ink,vec4(normalBorder.rgb,mask.r));
-  if(paletteAt(dictCounts.x*2.0+dictCounts.y+ids.w).a<=.5)ink=stronger(ink,vec4(hydroBorder.rgb,mask.g));
-  ink=stronger(ink,vec4(hydroBorder.rgb,mask.b));
-  color=mix(color,ink.rgb,ink.a);
+ if(vectorStrokesReady>.5&&roots.x!=-1.0){
+  vec4 mask=texture2D(vectorStrokeMask,vec2(uvAtlas.x,1.-uvAtlas.y));
+  if(any(greaterThan(mask,vec4(0.)))){
+   vec4 ink=stronger(vec4(vectorSelectedColor,mask.a),vec4(normalBorder.rgb,mask.r));
+   if(mask.g>ink.a){
+    if(paletteAt(dictCounts.x*2.0+dictCounts.y+ids.w).a<=.5)ink=vec4(hydroBorder.rgb,mask.g);
+   }
+   ink=stronger(ink,vec4(hydroBorder.rgb,mask.b));
+   color=mix(color,ink.rgb,ink.a);
+  }
  }
  gl_FragColor=vec4(color,1.0);
  #include <colorspace_fragment>

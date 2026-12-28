@@ -3,7 +3,9 @@ import {roleDependencies,readRoleSnapshot,writeRoleSnapshot} from './analytic-ro
 import {viewerMemoryProfile} from './render-cache-budget.js';
 import {faceCoordinate,inspectionPageLookup} from '../geometry/face-outline.js';
 import {validatedArchiveClosure} from './globe-analytic-band-reader.js';
-import {compactOwnerPage,signedFaceOwnerTable,createHistoricRoleOwnerResolver} from './analytic-vector-world-loader.js';
+import {signedFaceOwnerTable,createHistoricRoleOwnerResolver} from './analytic-vector-world-loader.js';
+import {createStatelessWorkerLane} from '../runtime/stateless-worker-lane.js';
+import {workerAssetUrl} from '../runtime/worker-asset-url.js';
 
 const columns=90,height=45,count=columns*height,roles=['territory','land','water','lake'];
 const fail=m=>{throw Error('Signed face world: '+m);};
@@ -37,7 +39,8 @@ export function bindFaceWorld(layers,physicalNames,previous,path,prior=indexEdge
   if(bytes)bytes.fill(empty,0,count*4);
   const territory=[{kind:'face',face:0,faces:[]}],physical=[{land:false,waters:[]}];
   for(const [k,arcs]of layers.entries()){
-   const faces=new Map(),tiles=Array.from({length:count},()=>[]);
+   const perArcBounds=k===0||k===1;
+   const faces=new Map(),tiles=bytes?Array.from({length:count},()=>[]):new Uint32Array(count);
    function slot(id){
     if(!id)return 0;
     if(!faces.has(id)){
@@ -66,7 +69,7 @@ export function bindFaceWorld(layers,physicalNames,previous,path,prior=indexEdge
      reused++;
      return [hash,start,base+delta,end+delta,...bounds];
     }
-    const points=k===0&&path?path(arc.refs):arc.points,flat=points instanceof Float64Array;
+    const points=k===0&&path?path(arc.refs,bytes?null:tree):arc.points,flat=points instanceof Float64Array;
     const size=flat?points.length/2:points.length;
     if(!tree?.length||tree.length%7||tree[4]*7!==tree.length||size<2||!Number.isInteger(size))fail('missing edge index');
     const start=reserve(size-1),root=reserve(tree.length/7*2);
@@ -101,7 +104,11 @@ export function bindFaceWorld(layers,physicalNames,previous,path,prior=indexEdge
     const {left,right}=arc,a=slot(left),b=slot(right),entry=compile(arc);
     const [hash,start,root,end,ox,oy,l,bottom,r,top]=entry;
     if(bytes&&hash&&arc.id!=null){entry.push(k+':'+arc.id);edges.push(entry);}
-    const edge={root,end,start,length:root-start,a,b,ox,oy,bottom,top,r,
+    // Entirely east of a ray origin, a connected arc contributes only
+    // its endpoints. Compare the same local Float32 ordinates as the GPU.
+    // An open crossing must remain eligible all the way to the date line.
+    const west=perArcBounds&&bytes&&bytes[start*4+1]===bytes[root*4+7]?l:-45;
+    const edge={root,end,start,length:root-start,a,b,ox,oy,bottom,top,r,west,
      south:Math.floor(bottom+22.5),north:Math.floor(top+22.5)};
     for(const id of [left,right])if(id){
      const f=faces.get(id);
@@ -112,36 +119,52 @@ export function bindFaceWorld(layers,physicalNames,previous,path,prior=indexEdge
    }
    for(const f of faces.values()){
     for(let y=Math.max(0,Math.floor(f.b+22.5));y<=Math.min(44,Math.floor(f.t+22.5));y++){
-     const spans=f.arcs.filter(e=>e.south<=y&&e.north>=y);
-     if(!spans.length)continue;
-     const base=reserve(spans.length*2);
+     const spans=bytes?f.arcs.filter(e=>e.south<=y&&e.north>=y):null;
+     let n=spans?.length??0;
+     if(!bytes)for(const e of f.arcs)if(e.south<=y&&e.north>=y)n++;
+     if(!n)continue;
+     const base=reserve(n*2);
      // Batch long arc lists by latitude. The CPU picker and stroke pass
      // still consume every original reference at the same stride.
-     const batches=spans.length>=16?reserve(Math.ceil(spans.length/8)):0;
-     if(bytes&&batches){
+     // Negative pointers mark territory and land with one extra bounds row
+     // per arc, interleaved after each eight-arc header.
+     const bounds=n>=16?reserve(Math.ceil(n/8)+(perArcBounds?n:0)):0;
+     const batches=perArcBounds&&bounds?-bounds:bounds;
+     if(bytes&&bounds){
       spans.sort((a,b)=>a.bottom-b.bottom);
       for(let j=0;j<spans.length;j+=8){
-       let north=-Infinity,east=-Infinity;
+       const header=bounds+j/8+(perArcBounds?j:0);
+       let north=-Infinity,east=-Infinity,west=Infinity;
        for(let m=j;m<Math.min(j+8,spans.length);m++){
-        north=Math.max(north,spans[m].top);east=Math.max(east,spans[m].r);
+        const e=spans[m];
+        north=Math.max(north,e.top);east=Math.max(east,e.r);
+        if(perArcBounds){
+         west=Math.min(west,e.west);
+         put(header+1+m-j,e.bottom,e.top,e.r,e.west);
+        }
        }
-       put(batches+j/8,spans[j].bottom,north,east,0);
+       put(header,spans[j].bottom,north,east,perArcBounds?west:0);
       }
      }
      if(bytes)for(const [i,e]of spans.entries()){
       put(base+i*2,e.root,e.end,e.start,e.length);
       put(base+i*2+1,e.a,e.b,e.ox,e.oy);
      }
-     const group={...f,base,batches,arcs:spans};
-     for(let x=Math.max(0,Math.floor(f.l+45));x<=Math.min(89,Math.floor(f.r+45));x++)tiles[y*columns+x].push(group);
+     const group=bytes?{...f,base,batches,n}:null;
+     for(let x=Math.max(0,Math.floor(f.l+45));x<=Math.min(89,Math.floor(f.r+45));x++){
+      const tile=y*columns+x;
+      if(bytes)tiles[tile].push(group);else tiles[tile]++;
+     }
     }
    }
-   for(const [i,list]of tiles.entries())if(list.length){
-    const root=reserve(1+list.length*2);
+   for(const [i,list]of tiles.entries()){
+    const n=bytes?list.length:list;
+    if(!n)continue;
+    const root=reserve(1+n*2);
     if(!bytes)continue;
     bytes[i*4+k]=root;put(root,3,root+1,list.length,0);
     for(const [j,f]of list.entries()){
-     put(root+1+j*2,f.l,f.b,f.r,f.t);put(root+2+j*2,f.index,f.base,f.arcs.length,f.batches);
+     put(root+1+j*2,f.l,f.b,f.r,f.t);put(root+2+j*2,f.index,f.base,f.n,f.batches);
     }
    }
   }
@@ -156,7 +179,7 @@ export async function openSignedFaceWorld({archive,physical,spec,json,disposed,p
  if(archive.format!=='signed-face-index'||!validatedArchiveClosure(archive,pins.sourceDigest)||
     spec.chunkBase!=='assets/data/analytic-source/chunks/'||spec.physical.chunkBase!=='assets/data/analytic-physical/chunks/')fail('source identity');
  const pools=archive.pools,cache=new Map(),pending=new Map();
- let retained=0,quietAfter=0;
+ let retained=0,quietAfter=0,saveAfter=0,writing;
  const lifetime=new AbortController();
  const parallel=profile.parallel;
  const sourceBudget=Math.min(pageBudget,Math.floor(profile.cpuBytes/6));
@@ -180,7 +203,7 @@ export async function openSignedFaceWorld({archive,physical,spec,json,disposed,p
   }
   return out;
  }
- async function fetchPages(list,base=spec.chunkBase,signal,project=null){
+ async function fetchPages(list,base=spec.chunkBase,signal,project=null,decodePage=null){
   const pages=[...new Map(list.map(s=>[s.sha256,s])).values()];
   const queue=ordered(pages);
   let cursor=0;
@@ -198,7 +221,7 @@ export async function openSignedFaceWorld({archive,physical,spec,json,disposed,p
     if(!pending.has(key)){
      requestedTransfers.add(s.pack?.sha256??s.sha256);
      decoded+=s.decodedBytes;
-     const job=json({...s,url:base+key+'.gz',encoding:'gzip',decodedSha256:s.contentSha256},lifetime.signal)
+     const job=json({...s,url:base+key+'.gz',encoding:'gzip',decodedSha256:s.contentSha256},decodePage?signal:lifetime.signal,decodePage)
       .finally(()=>pending.delete(key));
      pending.set(key,job);
     }else joins++;
@@ -206,8 +229,8 @@ export async function openSignedFaceWorld({archive,physical,spec,json,disposed,p
     signal?.throwIfAborted();
     if(rows.length!==s.rowCount)fail('page length');
     result.set(key,project?await project(rows,s):rows);
-    // Owner JSON is replaced by the compact table and never needed again.
-    if(project&&!s.codec)continue;
+    // Compact owner pages live in the resolver, outside the geometry cache.
+    if(decodePage||project&&!s.codec)continue;
     const size=rows.byteLength??Math.max(s.decodedBytes*4,rows.length*1536);
     if(!disposed()&&!cache.has(key)&&size<=sourceBudget){
      cache.set(key,{rows,size});retained+=size;
@@ -230,10 +253,20 @@ export async function openSignedFaceWorld({archive,physical,spec,json,disposed,p
   return resolver.resolve(world,day);
  }};
  function loadOwners(){
-  if(!ownerJob)ownerJob=fetchPages(Object.values(pools.owner),spec.chunkBase,lifetime.signal,compactOwnerPage).then(pages=>{
+  if(ownerJob)return ownerJob;
+  const lane=createStatelessWorkerLane(()=>new Worker(workerAssetUrl(new URL('./workers/analytic-owner-worker.js',import.meta.url)),{type:'module'}),60000);
+  // Owned by the shared load, not an individual date request. A failed
+  // sibling must not reopen the lane after the batch has been retired.
+  const batch=new AbortController(),signal=AbortSignal.any([lifetime.signal,batch.signal]);
+  const decode=async bytes=>{
+   signal.throwIfAborted();
+   const {result}=await lane.acquire().request('map.owner',{bytes},{signal,transfer:[bytes]});
+   return result;
+  };
+  ownerJob=fetchPages(Object.values(pools.owner),spec.chunkBase,signal,null,decode).then(pages=>{
    resolver=createHistoricRoleOwnerResolver(signedFaceOwnerTable(archive,pins,pages),pins);
    return resolver;
-  }).catch(error=>{ownerJob=null;throw error;});
+  }).finally(()=>{batch.abort();lane.dispose('owner-pages-finished');}).catch(error=>{ownerJob=null;throw error;});
   return ownerJob;
  }
  // A ray can cross a distant border at the same latitude. Select whole
@@ -312,12 +345,19 @@ export async function openSignedFaceWorld({archive,physical,spec,json,disposed,p
   if(!coverage&&arcIds.size+excluded!==archive.closure.arcCount)fail('incomplete signed edge coverage');
   arcIds.clear();
   const pages=initialRuns||await readPool(runs);
-  function walk(refs,visit){
-   let prev;
+  function walk(refs,visit,indices){
+   let prev,last=0;
    for(const ref of refs){
     const id=Math.abs(ref),s=findRun(id),page=pages.get(s.sha256),i=id-s.start;
     if(!page)fail('missing signed run block');
     const a=page.offsets[i],b=page.offsets[i+1];
+    if(indices){
+     const end=last+b-a-1;
+     for(const j of indices)if(j>=last&&j<=end){
+      visit(page.refs[ref>0?a+j-last:b-1-(j-last)],j);
+     }
+     last=end;continue;
+    }
     for(let j=0;j<b-a;j++){
      const v=page.refs[ref>0?a+j:b-1-j];
      if(!j&&prev!==undefined){
@@ -326,6 +366,7 @@ export async function openSignedFaceWorld({archive,physical,spec,json,disposed,p
      prev=v;
     }
    }
+   return last+1;
   }
   function requireVertex(v){
    const s=findVertex(v);
@@ -340,12 +381,21 @@ export async function openSignedFaceWorld({archive,physical,spec,json,disposed,p
    const s=findVertex(v),page=s&&coords.get(s.sha256);
    if(!page)fail('missing signed vertex block');
    const xy=page.xy,j=(v-s.start)*2;
-   if(used===scratch.length){
-    const next=new Float64Array(used*2);next.set(scratch);scratch=next;
+   if(used>=scratch.length){
+    const next=new Float64Array(Math.max(scratch.length*2,used+2));next.set(scratch);scratch=next;
    }
    scratch[used++]=xy[j];scratch[used++]=xy[j+1];
   }
-  function path(refs){
+  function path(refs,tree){
+   // Sizing reads only the origin and four extrema. The write pass still
+   // walks every vertex and verifies continuity, including reversed runs.
+   if(tree){
+    const size=walk(refs,(v,j)=>{used=j*2;copy(v);},[0,tree[0],tree[1],tree[2],tree[3]]);
+    if(size*2>scratch.length){
+     const next=new Float64Array(size*2);next.set(scratch);scratch=next;
+    }
+    return scratch.subarray(0,size*2);
+   }
    used=0;walk(refs,copy);return scratch.subarray(0,used);
   }
   return {territory,path,active};
@@ -432,14 +482,44 @@ export async function openSignedFaceWorld({archive,physical,spec,json,disposed,p
     arcs:rows.map(({id,left,right,hash})=>({id,left,right,hash,reuseOnly:true}))}));
    last={world,input,keys,range,active:visible,layers:incidence,persist:true};return world;
   },
-  async persist(){
+  async persist(waitForIdle){
+   if(writing)return writing;
    if(!last?.persist||!last.world.rows.strokes||disposed())return false;
-   const {world,keys,range,active}=last;
-   last.persist=false;
-   return writeRoleSnapshot(keys,range,world,active,budget,storage);
+   const target=last,{world,keys,range,active}=target;
+   async function checkpoint(){
+    if(waitForIdle)await waitForIdle(target);
+    if(target!==last||disposed()||lifetime.signal.aborted)throw new DOMException('Snapshot superseded','AbortError');
+   }
+   writing=writeRoleSnapshot(keys,range,world,active,budget,storage,checkpoint);
+   try{
+    const saved=await writing;
+    if(saved)target.persist=false;
+    return saved;
+   }finally{writing=null;}
   },
-  async warmHistory(signal){
-   await loader.persist();
+  async warmHistory(signal,isMoving){
+   const firstSave=performance.now()+1300;
+   const stopped=()=>signal.aborted||disposed()||lifetime.signal.aborted;
+   async function waitForIdle(target){
+    while(target===last&&!stopped()&&(performance.now()<Math.max(firstSave,saveAfter)||isMoving())){
+     await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    signal.throwIfAborted();
+   }
+   // Retry only a replacement that arrived during this initial warm-up.
+   // A failed storage operation must not start an unbounded retry loop.
+   while(last?.persist&&!stopped()){
+    const target=last;
+    await waitForIdle(target);
+    if(stopped())return;
+    if(target!==last)continue;
+    if(!target.world.rows.strokes){
+     await new Promise(resolve=>setTimeout(resolve,100));continue;
+    }
+    await loader.persist(waitForIdle);
+    if(target===last)break;
+   }
+   if(stopped())return;
    if(!preload||!last)return;
    // Keep background work in verified storage. Never retain a second
    // decoded world, or let speculative reads consume all network slots.
@@ -471,7 +551,7 @@ export async function openSignedFaceWorld({archive,physical,spec,json,disposed,p
     await warm(g.bands.flatMap(b=>b.chunks),spec.physical.chunkBase);
   },
   clear(){lifetime.abort();cache.clear();ownerJob=resolver=last=null;retained=0;},
-  noteNavigation(){quietAfter=performance.now()+300;},stats:()=>({restored,hits,joins,skipped,prepared,reused,reusedEdges:last?.world.reused??0,pages:cache.size,retained,peakPages,decoded})
+  noteNavigation(){const now=performance.now();quietAfter=now+300;saveAfter=now+650;},stats:()=>({restored,hits,joins,skipped,prepared,reused,reusedEdges:last?.world.reused??0,pages:cache.size,retained,peakPages,decoded})
  };
  return {loader,ownerResolver};
 }

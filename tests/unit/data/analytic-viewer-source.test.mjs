@@ -85,6 +85,7 @@ test('production deploy worker and Three dynamic dependency identities are expli
  assert.deepEqual(dynamicExpressions['assets/js/modules/analytic-viewer-shell.js'],['url']);
  const worker='assets/js/workers/globe-analytic-viewport-worker.js';
  assert.deepEqual(runtimeDependencies['assets/js/modules/analytic-viewer-source.js'],[worker]);
+ assert.deepEqual(runtimeDependencies['assets/js/modules/signed-face-world.js'],['assets/js/workers/analytic-owner-worker.js']);
  const meta={appVersion:'fixture',buildId:'fixture',assetRevision:'v1',dataRevision:'d1',workerAssets:{[worker]:{url:'assets/worker-runtime/'+'a'.repeat(32)+'/'+worker}}};
  const runtime=createRuntimeContext({meta,assetBaseUrl:'https://fixture.invalid/PandoLab/assets/js/'});
  const url=workerAssetUrl(runtime.assetUrl('workers/globe-analytic-viewport-worker.js'),meta);
@@ -106,6 +107,20 @@ test('render source catalog omits document-only identity and property data but p
  assert.deepEqual(resolveBuiltinWorldGeometry(p,builtinNormalizedRead(p,p.readIndex),'1942-01'),resolveBuiltinWorldGeometry(index,builtinNormalizedRead(index,index.readIndex),'1942-01'));
  assert.throws(()=>readAnalyticRenderCatalog(packed,digest),/catalog/);
  assert.equal(index.readIndex.identities[0].properties.metadata.historicalTimeline.massive.length,400000);
+});
+
+test('owner page preserves empty slots and distinct single and nested owners at date boundaries',async()=>{
+ const {compactOwnerPage,createHistoricRoleOwnerResolver,signedFaceOwnerTable}=await import('../../../src/rendering/analytic-vector-world-loader.js');
+ const from='1945-01-01',to='1945-01-02',literal='["A","B"]';
+ const page=compactOwnerPage([null,[{from,to:from,ids:[literal]},{from:to,to,ids:['A','B']}],
+  [{from,to,ids:[]}],[{from,to,ids:[literal]}]]);
+ const pins={sourceDigest:digest,archiveSha256:digest,from,to};
+ const manifest={format:'signed-face-index',sourceDigest:digest,pools:{owner:{0:{rowCount:4,sha256:digest}}}};
+ const table=signedFaceOwnerTable(manifest,pins,new Map([[digest,page]]));
+ const resolver=createHistoricRoleOwnerResolver(table,pins);
+ assert.deepEqual([...resolver.activeFor(from)],[[1,[literal]],[3,[literal]]]);
+ assert.deepEqual([...resolver.activeFor(to)],[[1,['A','B']],[3,[literal]]]);
+ for(const ids of [[''],[null],['A','A']])assert.throws(()=>compactOwnerPage([[{from,to,ids}]]),/owner interval/);
 });
 
 test('signed face frame binds the same geometry and dated owners',async()=>{

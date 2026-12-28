@@ -3,7 +3,7 @@ import {workerAssetUrl} from '../runtime/worker-asset-url.js';
 // Rows are transferred as subviews. Never concatenate a complete world and
 // all of its stroke buffers, even temporarily.
 const file='pandolab-signed-world.bin',limit=256*1024*1024;
-const layout=5,pageBytes=1024*1024,footerBytes=72;
+const layout=7,pageBytes=1024*1024,footerBytes=72;
 const encoder=new TextEncoder(),decoder=new TextDecoder('utf-8',{fatal:true});
 const hash=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),b=>b.toString(16).padStart(2,'0')).join('');
 const encode=value=>encoder.encode(JSON.stringify(value));
@@ -186,7 +186,7 @@ export async function readPages(keys,day,opened){
   return null;
  }
 }
-export async function writeRoleSnapshot(keys,range,world,active,budget,storage=globalThis.navigator?.storage){
+export async function writeRoleSnapshot(keys,range,world,active,budget,storage=globalThis.navigator?.storage,checkpoint){
  const {rows}=world,strokes=rows.strokes;
  if(!storage?.getDirectory||!globalThis.crypto?.subtle||!strokes)return false;
  const max=Math.min(limit,budget);
@@ -194,12 +194,17 @@ export async function writeRoleSnapshot(keys,range,world,active,budget,storage=g
  let stream;
  try{
   const dir=await storage.getDirectory(),pages=[];
+  await checkpoint?.();
   stream=await (await dir.getFileHandle(file,{create:true})).createWritable();
+  await checkpoint?.();
   let total=footerBytes;
   async function page(kind,data){
    if(!data.byteLength||data.byteLength>pageBytes||(total+=data.byteLength)>max)throw Error('Snapshot page exceeds budget');
    pages.push([kind,data.byteLength,await hash(data)]);
+   await checkpoint?.();
    await stream.write(data);
+   // Pause before encoding or packing the next page, not after it.
+   await checkpoint?.();
   }
   async function records(kind,list,project){
    let chunk=[];
@@ -233,10 +238,13 @@ export async function writeRoleSnapshot(keys,range,world,active,budget,storage=g
   const tail=new Uint8Array(footerBytes),view=new DataView(tail.buffer);
   view.setUint32(0,layout,true);view.setUint32(4,meta.length,true);
   tail.set(encoder.encode(await hash(meta)),8);
+  await checkpoint?.();
   await stream.write(meta);await stream.write(tail);
+  await checkpoint?.();
   await stream.close();return true;
  }catch(error){
   if(stream?.abort)await stream.abort().catch(()=>{});
-  console.debug('World cache write unavailable',error);return false;
+  if(error.name!=='AbortError')console.debug('World cache write unavailable',error);
+  return false;
  }
 }
