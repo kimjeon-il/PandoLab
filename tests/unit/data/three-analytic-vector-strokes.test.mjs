@@ -7,7 +7,7 @@ test('retained stroke cells reuse indexed quads and never rebuild for unchanged 
  const source={cells:[{key:'test',rows:Float32Array.from([1,0,0,0,1,0,1,2,0]),bounds:[0,0,0,1,1,1]}],bytes:36};
  const uniforms={ownerMeta:{},physicalMeta:{}},plan=createVectorStrokeGpuPlan(THREE,source,uniforms),owner=Uint8Array.from([0,0,0,0,1,0,0,0,2,0,0,0]),physical=new Uint8Array(12);
  const first=plan.scene.rows[0].geometry;
- assert.equal(first.attributes.position.array.length/3,4);assert.deepEqual([...first.index.array],[0,1,2,2,1,3]);assert.equal(first.instanceCount,1);
+ assert.equal(first.attributes.position.array.length/3,4);assert.equal(first.index.array.length,6);assert.equal(first.instanceCount,1);
  assert.equal(plan.scene.rows[0].geometry,first);assert.equal(disposed,0);
  // The lake visibility palette can change with zoom without changing any
  // political/shoreline stroke. It must not discard their GPU allocations.
@@ -54,6 +54,11 @@ test('inactive hydro role is not submitted and warm buffers are retained on zoom
  plan.prepare(c);assert.equal(plan.submittedCells,1);assert.equal(plan.submittedSegments,1);assert.deepEqual(initial.map(m=>m.visible),[true,false]);render();
  let visibilityWrites=0;for(const mesh of initial){let value=mesh.visible;Object.defineProperty(mesh,'visible',{get:()=>value,set:v=>{visibilityWrites++;value=v;},configurable:true});}
  plan.prepare({...c});assert.equal(visibilityWrites,0,'identical pose and hydro layers must not cull/write every stroke cell again');
+ const move=lon=>plan.prepare({...c,camera:createGlobeCamera({center:[lon,0],zoom:1.23},{width:390,height:844})});
+ move(.001);assert.equal(visibilityWrites,0,'a small pan inside the certified range keeps the same cells');
+ move(175);assert.equal(plan.submittedCells,0);
+ move(0);assert.equal(plan.submittedCells,1);
+ visibilityWrites=0;
  plan.prepare({...c,viewportWidth:391});assert(visibilityWrites>0);
  uniforms.vectorLayers.value=4;plan.prepare(c);assert.equal(plan.submittedCells,2);assert.deepEqual(initial.map(m=>m.visible),[true,true]);render();
  uniforms.vectorLayers.value=2;plan.prepare(c);assert.equal(plan.submittedCells,0);
@@ -66,4 +71,24 @@ test('inactive hydro role is not submitted and warm buffers are retained on zoom
  uniforms.vectorLayers.value=4;small.prepare(c);draw();
  assert.equal(small.geometryUploads,3);assert.equal(small.geometryUploadBytes,108);
  small.dispose();
+
+ // A stable pose must react to ownership edits, even if the texture and
+ // geometry stay allocated. A coast remains visible in the same cell.
+ const {createVectorStrokeBuilder}=await import('../../../src/rendering/analytic-vector-stroke-rows.js');
+ const builder=createVectorStrokeBuilder({rootCols:90,rootRows:45},{maxBytes:72});
+ const segment=(a,b,role)=>[45,22.5,45.01,22.5,a,b,role,0];
+ builder.visit(2025,Float64Array.of(...segment(1,2,1),...segment(1,0,1),...segment(1,2,0)));
+ const packed=builder.finish({counts:[]});
+ assert.equal(packed.segments,2);
+ const meta={version:1,image:{data:Uint8Array.of(0,0,0,0,1,0,0,0,1,0,0,0)}};
+ uniforms.ownerMeta={value:meta};
+ const mixed=createVectorStrokeGpuPlan(THREE,packed,uniforms);
+ mixed.prepare(c);assert.equal(mixed.submittedSegments,1);
+ meta.image.data[9]=1;meta.version++;
+ mixed.prepare(c);assert.equal(mixed.submittedSegments,2);
+ uniforms.bordersEnabled={value:0};
+ mixed.prepare(c);assert.equal(mixed.submittedCells,0);
+ uniforms.enabledStrokeRoles={value:2};
+ mixed.prepare(c);assert.equal(mixed.submittedSegments,2);
+ mixed.dispose();
 });

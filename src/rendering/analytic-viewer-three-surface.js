@@ -116,13 +116,13 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  // conservative 12 bytes/pixel. Keep both targets counted until disposed.
  function bytes(slot){return slot?slot.width*slot.height*targetBytes:0}
  function updateCharge(){const n=bytes(accepted?.target)+bytes(scratch)+(accepted?.reuse?.bytes??0)+(scratchReuse?.bytes??0)+ (accepted?accepted.width*accepted.height*4:0);if(n)residency?.set(key,{protected:true,extraBytes:n});else residency?.remove(key);}
- function invalidateReusableTargets(){scratchReuse=null;if(accepted)accepted.reuse=null;}
+ function invalidateReusableTargets(keepMask=false){if(!keepMask)worldAtlas?.invalidateStrokeMask();scratchReuse=null;if(accepted)accepted.reuse=null;}
  function checkContext(){if(renderer.getContext?.()?.isContextLost?.()){invalidateReusableTargets();throw Error('Analytic WebGL context lost');}}
  function check(){checkContext();const gl=renderer.getContext?.(),t=performance.now(),code=gl?.getError?.(),elapsed=performance.now()-t;cadence.errorChecks++;cadence.errorCheckMs+=elapsed;cadence.maxErrorCheckMs=Math.max(cadence.maxErrorCheckMs,elapsed);if(code!==undefined&&code!==gl.NO_ERROR){invalidateReusableTargets();throw Error('Analytic GPU error '+code);}}
  function dimensions(c){return {width:c.width,height:c.height};}
  function configure(c){pixelRatio=Math.min(c.width/c.viewportWidth,c.height/c.viewportHeight);viewport.value.set(c.viewportWidth,c.viewportHeight);const f=c.camera.frame;
  camera.near=f.distance*.01;camera.far=f.distance+4;camera.setViewOffset(c.viewportWidth,c.viewportHeight,c.viewportWidth/2-f.center[0],c.viewportHeight/2-f.center[1],c.viewportWidth,c.viewportHeight);}
- function setPalette(next){if(accepted)invalidateReusableTargets();palette=next;labels.setPalette(next.labels);renderer.setClearColor(next.background);}
+ function setPalette(next){if(accepted)invalidateReusableTargets(true);palette=next;labels.setPalette(next.labels);renderer.setClearColor(next.background);}
  function prepareLabels(c,{poseKey,signal}={}){if(signal?.aborted)throw new DOMException('superseded','AbortError');
  configure(c);gpuFrameBudget.beginFrame(++sequence,{moving:!!c.moving,startedAt:performance.now()});preparedContext=c;cadence.labelPreparations++;const complete=labels.update(c.camera,c.viewportWidth,c.viewportHeight,createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,0),false,Infinity,{moving:!!c.moving});
  // Labels remain optional like existing Viewer. Required initial labels
@@ -169,7 +169,10 @@ export function createAnalyticViewerThreeSurface(THREE,{canvas,context,palette,r
  function prepareSubmissionLabels(){
   // Reconfigure same exact pose; async SDF readiness may have advanced.
   if(!alreadyPrepared){cadence.labelPreparations++;labels.update(c.camera,c.viewportWidth,c.viewportHeight,createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,0),false,Infinity,{moving:!!c.moving});}else cadence.duplicateLabelPreparationsAvoided++;
-  labels.flushUploads();labelHit=labels.hitSnapshot();labelsPrepared=true;
+  // A GPU budget deferral has no worker completion to wake a stationary
+  // camera. Publish only drawable hits and retry with the next frame budget.
+  if(!labels.flushUploads()&&!c.moving)onLabelReady();
+  labelHit=labels.hitSnapshot();labelsPrepared=true;
  }
  try{
   // The accepted canvas already displays this exact completed direct frame.

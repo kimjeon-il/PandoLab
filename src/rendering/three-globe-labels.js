@@ -236,7 +236,8 @@ function motionLabelSeedDisplacement(seed,camera){
  return angle*scale;
 }
 function limitLabelGroups(rows,limit){
-  if(rows.length<=limit||limit<2)return rows.slice(0,limit);
+  if(rows.length<=limit)return rows;
+  if(limit<2)return rows.slice(0,limit);
   const countries=[],places=[];
   for(const row of rows){
     const group=row.place?places:countries;
@@ -250,7 +251,7 @@ export function createGlobeLabelLayoutCadence({now=()=>performance.now()}={}){
   let seed=null,collisionHints=new Map(),nextCollisionHints=new Map();
   function reset(){seed=null;collisionHints.clear();nextCollisionHints.clear();}
   function update({camera,width,height,revision,candidateLimit=Infinity,moving=false,requireComplete=false,
-    totalCandidates,readVisible,ready,measureLabel,previous,pixelBudget=Infinity}){
+    totalCandidates,readVisible,ready,measureLabel,previous,pixelBudget=Infinity,prepareBase=true}){
     const time=now(),zoom=camera.view.zoom,motion=moving&&!requireComplete;
     const reproject=Boolean(motion&&seed&&seed.revision===revision&&seed.width===width&&seed.height===height&&
       seed.candidateLimit===candidateLimit&&time>=seed.time&&seed.reprojects<3&&
@@ -269,15 +270,15 @@ export function createGlobeLabelLayoutCadence({now=()=>performance.now()}={}){
     }else{
       const visible=readVisible();
       spatialCandidates=visible.length;
-      const pending=motion?null:new Set();
+      const pending=prepareBase&&visible.length>candidateLimit?new Set():null;
       available=visible.filter(row=>{
         const prepared=ready(row.atlasKey);
         if(!prepared&&pending)pending.add(row);
         return prepared;
       });
-      if(pending?.size){
+      if(prepareBase&&visible.length!==available.length){
         const limited=limitLabelGroups(visible,candidateLimit);
-        if(limited.some(row=>pending.has(row)))unprepared=limited;
+        if(!pending||limited.some(row=>pending.has(row)))unprepared=limited;
       }
       candidates=limitLabelGroups(available,candidateLimit);
       fullBudgetCandidates=candidates.length;budgetOmitted=spatialCandidates-fullBudgetCandidates;
@@ -548,11 +549,11 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
   function restoreTexture(state) {
     state.uploaded=false;state.pendingFull=true;state.rects.length=0;state.texture.clearUpdateRanges();
   }
-  function uploadFull(state) {
+  function uploadFull(state,visiblePage=false) {
     if (state.uploaded)return true;
     if (!state.pendingFull)return false;
     const bytes=state.texture.image?.data?.byteLength??0;
-    if (gpuFrameBudget&&!gpuFrameBudget.admitUpload(bytes,1))return false;
+    if (gpuFrameBudget&&!gpuFrameBudget.admitUpload(bytes,1,{visiblePage}))return false;
     state.texture.needsUpdate=true;renderer.initTexture(state.texture);
     return state.uploaded;
   }
@@ -686,16 +687,16 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       [...pendingSdf.labels.values()].every(label=>label.rasterScale>1))cancelSdf();
     if (!missing.size){sdfMemory?.clear();return true;}
     if (pendingSdf||sdfRecovery.error)return false;
-    const workerOnly=moving;
+    const hasBase=[...missing.values()].some(label=>!(label.rasterScale>1));
+    const workerOnly=moving&&!hasBase;
     if(workerOnly&&(sdfRecovery.fallback||sdfTasks.fontRasterState(fontUrl)!==true||performance.now()<workerRasterRetryAt))return false;
-    const hasBase=!workerOnly&&[...missing.values()].some(label=>!(label.rasterScale>1));
     const strictJob=lastStrict&&hasBase;
     const labels = new Map(); let bytes = 0;
     for (const label of missing.values()) {
       const estimate = label.width*label.height;
       if(hasBase&&label.rasterScale>1)continue;
       if(workerOnly&&(!(label.rasterScale>1)||maskOnlyKeys.has(label.atlasKey)))continue;
-      if (labels.size&&(labels.size>=(workerOnly?4:24)||bytes+estimate>(workerOnly?256:512)*1024))break;
+      if (labels.size&&(labels.size>=(moving?4:24)||bytes+estimate>(moving?256:512)*1024))break;
       labels.set(label.atlasKey, label); bytes+=estimate;
     }
     if(!labels.size)return false;
@@ -719,7 +720,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
       rasterOwner.reset(); return rows;
     }
     const execute = async() => {
-      const priority = strictJob?25:workerOnly?-2:8;
+      const priority = strictJob?25:moving?-2:8;
       if (sdfRecovery.fallback) {
         const workspace = createGlobeDistanceWorkspace(), result = [];
         // Bound local fallback to one label at a time and yield to input.
@@ -1041,6 +1042,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     lastCamera = camera; lastStrict = requireComplete;lastCandidateLimit=candidateLimit;lastMoving=moving;
     if (!layoutCache||layoutCache.camera!==camera||layoutCache.width!==width||layoutCache.height!==height||layoutCache.revision!==candidateRevision||layoutCache.candidateLimit!==candidateLimit||layoutCache.moving!==moving||layoutCache.strict!==requireComplete) {
       const result=layoutCadence.update({camera,width,height,revision:candidateRevision,candidateLimit,moving,requireComplete,previous,
+        prepareBase:!moving||requireComplete||!pendingSdf,
         totalCandidates:candidateGroups.reduce((sum,group)=>sum+group.rows.length,0),
         readVisible:()=>camera.view.zoom>=COUNTRY_LABEL_MIN_ZOOM?
           candidateGroups.flatMap((group,i)=>{
@@ -1088,7 +1090,7 @@ export function createThreeGlobeLabels(THREE,{scene,renderer,palette,capacity,vi
     return byPage;
   }
   function preparePage(page,rows){
-    if(!uploadFull(page.upload)||!flush(page.upload))return false;
+    if(!uploadFull(page.upload,true)||!flush(page.upload))return false;
     for(let first=0,index=0;first<rows.length;first+=maxRows,index++){
       if(!prepareBatch(page,rows,first,Math.min(maxRows,rows.length-first),index))return false;
     }

@@ -4,6 +4,12 @@ export function createViewerRenderingDomain(options) {
   const measure=(name,work)=>renderer.measureSyncWork?renderer.measureSyncWork(name,work):work();
   let disposed = false, queued = false, frameId = 0, contentDirty = true, selectionDirty = true,gpuRetryTimer=null,consecutiveGpuBusy=0;
   let pendingPlaceViewport = null, previousMovingFrameAt=null, blockedSince=null,previousContinuousPaintAt=null;
+  const movingQueryInterval=600;
+  let nextPlaceQueryAt=0,placeTimer=null;
+  function cancelPlaceTimer(){
+    if(placeTimer!==null)clearTimer(placeTimer);
+    placeTimer=null;
+  }
   const stats = {invalidations:0, visualFrameCommittedCount:0};
   function invalidate(reason = 'map-change', content = false) {
     if (disposed)return false;
@@ -14,6 +20,7 @@ export function createViewerRenderingDomain(options) {
     return true;
   }
   function preparePlacesForPublication() {
+    cancelPlaceTimer();
     // Startup navigation needs only the camera and mandatory globe geometry.
     if (renderer.getRuntimeState().initialViewInteractive)return;
     let task;
@@ -74,7 +81,13 @@ export function createViewerRenderingDomain(options) {
       measure('viewer.input',()=>{renderer.flushInput?.();renderer.prepareNavigationFrame?.();});
       const runtime=renderer.getRuntimeState(),moving=runtime.moving===true;
       const frame=measure('viewer.prepare-view',()=>prepareView({frameId:++frameId}));
-      if (contentDirty) {contentDirty = false; preparePlacesForPublication();}
+      // Sample long gestures without querying on every frame. The place
+      // owner coalesces in-flight queries and reuses its buffered window.
+      if (contentDirty || (moving && runtime.mapReady && started>=nextPlaceQueryAt)) {
+        contentDirty=false;
+        nextPlaceQueryAt=started+movingQueryInterval;
+        preparePlacesForPublication();
+      }
       if (selectionDirty) {selectionDirty = false; renderer.setSelection(selectionDomain.snapshot());}
       const result=measure('viewer.render-frame',()=>renderer.renderFrame(frame,{startedAt:started}));
       const suspended=globalThis.document?.hidden===true;
@@ -121,11 +134,28 @@ export function createViewerRenderingDomain(options) {
     },
     invalidateQuality:reason => invalidate(reason),
     invalidateOverlayStyle:reason => invalidate(reason, renderer.invalidatePresentationStyle?.()===true),
-    beginInteraction() {previousMovingFrameAt=blockedSince=previousContinuousPaintAt=null;labelResources.beginPlaceInteraction();},
-    endInteraction(reason) {previousMovingFrameAt=previousContinuousPaintAt=null;preparePlacesForPublication(); return invalidate(reason);},
-    resetProjectGeneration(generation, presentation) {previousMovingFrameAt=blockedSince=previousContinuousPaintAt=null;renderer.resetProjectRenderState({generation, ...presentation}); return invalidate('project-generation', true);},
+    beginInteraction() {
+      previousMovingFrameAt=blockedSince=previousContinuousPaintAt=null;
+      cancelPlaceTimer();
+      nextPlaceQueryAt=performance.now()+movingQueryInterval;
+      labelResources.beginPlaceInteraction();
+    },
+    endInteraction(reason,delay=0) {
+      previousMovingFrameAt=previousContinuousPaintAt=null;
+      cancelPlaceTimer();
+      if(delay>0){
+        // Release search immediately. Only the new viewport query waits.
+        labelResources.endPlaceInteraction();
+        placeTimer=setTimer(()=>{
+          placeTimer=null;
+          if(!disposed)preparePlacesForPublication();
+        },delay);
+      }else preparePlacesForPublication();
+      return invalidate(reason);
+    },
+    resetProjectGeneration(generation, presentation) {cancelPlaceTimer();previousMovingFrameAt=blockedSince=previousContinuousPaintAt=null;renderer.resetProjectRenderState({generation, ...presentation}); return invalidate('project-generation', true);},
     getStats:() => ({...stats, lastFrameId:frameId}), getDistributionRenderRows:options.getDistributionRenderRows,
-    dispose() {disposed = true;if(gpuRetryTimer!==null)clearTimer(gpuRetryTimer);gpuRetryTimer=null; labelResources.disposePlaces();},
+    dispose() {disposed = true;cancelPlaceTimer();if(gpuRetryTimer!==null)clearTimer(gpuRetryTimer);gpuRetryTimer=null; labelResources.disposePlaces();},
   };
   return Object.freeze(methods);
 }

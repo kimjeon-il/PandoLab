@@ -131,7 +131,7 @@ export function createGlobeGpuFrameBudget({totalRenderBytes=320*MiB,limits=globe
   // Optional creates/uploads yield before required geometry. Settled
   // frames still admit bounded indivisible optional resources so labels
   // cannot be permanently starved by reduced quotas.
-  function admit(kind,bytes,operations,required){
+  function admit(kind,bytes,operations,required,visiblePage=false){
     const size=Math.max(0,Number(bytes)||0),count=Math.max(1,Math.floor(operations)||1);
     if(speculative)return admitSpeculative(kind,size,count);
     const creation=kind==='create',used=creation?creates:uploads,usedBytes=creation?createBytes:uploadBytes;
@@ -139,7 +139,9 @@ export function createGlobeGpuFrameBudget({totalRenderBytes=320*MiB,limits=globe
     const first=!used&&usedBytes===0&&count===1;
     const maximum=limits[creation?'maxSingleCreateBytes':'maxSingleUploadBytes'];
     const fits=usedBytes+size<=quota[kind+'Bytes']&&used+count<=quota[kind+'Operations'];
-    const oversize=first&&(required||(!movingFrame||scale===1)&&size<=maximum);
+    // A visible atlas page has a fixed size. Allow one on a fresh frame
+    // even at reduced throughput, still respecting the deadline and cap.
+    const oversize=first&&(required||(!movingFrame||scale===1||visiblePage)&&size<=maximum);
     const late=(movingFrame||startupFrame)&&startedAt!==null&&now()-startedAt>=policy.preparationDeadlineMs;
     if(late&&!(first&&required)){
       deferred[kind]+=count;timing[creation?'timeDeferredCreate':'timeDeferredUpload']+=count;return false;
@@ -154,7 +156,7 @@ export function createGlobeGpuFrameBudget({totalRenderBytes=320*MiB,limits=globe
     return true;
   }
   const admitCreate=(bytes=0,operations=1,{required=false}={})=>admit('create',bytes,operations,required);
-  const admitUpload=(bytes=0,operations=1,{required=false}={})=>admit('upload',bytes,operations,required);
+  const admitUpload=(bytes=0,operations=1,{required=false,visiblePage=false}={})=>admit('upload',bytes,operations,required,visiblePage);
   function stats() {
     return {frameId,limits:{...frameLimits},baseLimits:{...limits},optionalLimits:{...optionalLimits},creates,createBytes,uploads,uploadBytes,
       timing:{...timing,targetMs:policy.targetMs,nextScale:scale,slowFrames,fastFrames,motionPermit},

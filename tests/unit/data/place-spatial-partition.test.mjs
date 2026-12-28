@@ -6,14 +6,21 @@ import {buildReleaseLifetimes, projectReviewedPlace, serializePlaceLifetimes, va
 import {indexPlaceUrbanLifetimes, placeUrbanLabelActiveAtMonth} from '../../../src/data/place-lifetime-policy.js';
 import {generateApprovedPlaceDisplayRanks} from '../../../tools/build/place-display-rank.mjs';
 import {createTerritorialLabels} from '../../../src/rendering/territorial-labels.js';
-import {automaticLabelSettings, labelKey} from '../../../src/rendering/label-layout.js';
+import {automaticLabelSettings, bufferedPlaceBounds, labelKey} from '../../../src/rendering/label-layout.js';
+
+test('city window drops distant candidates after zooming from Europe to Paris',()=>{
+ const europe=bufferedPlaceBounds([-10,35,40,60]);
+ const paris=[0,47,5,51];
+ assert.deepEqual(bufferedPlaceBounds(paris,europe),bufferedPlaceBounds(paris));
+ assert.equal(bufferedPlaceBounds([-9,36,39,59],europe),europe);
+});
 
 test('a pan inside the loaded city window admits a newly visible city without rebuilding candidates', async t => {
  let currentBounds=[-10,-4,10,4], settingsReads=0, viewportRequests=0;
  let finishRequest;
  t.mock.method(globalThis,'fetch',() => {viewportRequests++; return new Promise(resolve=>{finishRequest=resolve;});});
  const candidates=Array.from({length:256},(_,i)=>({id:`priority-${i}`,kind:'city',name:'City '+i,coordinates:[-12,0]}));
- const target={id:'newly-visible',kind:'town',name:'Newly visible',coordinates:[12,0]};
+ const target={id:'newly-visible',kind:'town',name:'Newly visible',coordinates:[12,0],minZoom:5};
  const labels=createTerritorialLabels(), state={size:{width:600,height:400},projection:'globe',timelineCursor:null,
   labels:[...candidates,target],labelSettings:{},layerVisibility:{labels:true},mapMoving:true};
  labels.connect({projectState:{state},mapHostView:{projectionViewSnapshot:()=>({geographicBounds:currentBounds,zoom:5})},
@@ -40,6 +47,13 @@ test('a pan inside the loaded city window admits a newly visible city without re
   const reverse=labels.placeLabelCandidates({zoom:5,geographicBounds:[-13,-4,7,4],limit:256,reuseViewport:true});
   assert.equal(reverse,visible);
   assert.equal(labels.placeLabelCandidates({zoom:5,geographicBounds:[-10,-4,10,4],limit:256,reuseViewport:true}).rows.length,256);
+  const below=labels.placeLabelCandidates({zoom:4.99,geographicBounds:currentBounds,limit:256,reuseViewport:true});
+  assert.equal(below.count,256);
+  assert.ok(!below.rows.some(row=>row.source===target));
+  const restored=labels.placeLabelCandidates({zoom:5,geographicBounds:currentBounds,limit:256,reuseViewport:true});
+  assert.equal(restored.count,257);
+  assert.equal(restored.rows[0],visible.rows[0]);
+  assert.equal(settingsReads,257);
  } finally {labels.disposePlaces();finishRequest(new Response('',{status:410}));await pending;}
 });
 

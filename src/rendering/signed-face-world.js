@@ -87,7 +87,11 @@ export function bindFaceWorld(layers,physicalNames,previous,path,prior=indexEdge
          !Number.isInteger(n)||n<0||offset!==cursor||offset+n>=size||(n>0)!==(skip===1))fail('invalid crossing range');
       cursor+=n;
       put(p,x(tree[j+2])-ox,y(tree[j+1])-oy,y(tree[j+3])-oy,p+skip*2);
-      put(p+1,start+offset,n,x(tree[j])-ox,0);
+      // The next preorder record after this subtree starts at its end
+      // vertex. Keep its local ordinate for a whole-run parity test.
+      const next=j+7*skip,last=next===tree.length?size-1:tree[next+5];
+      if(!Number.isInteger(last)||last<=offset||last>=size)fail('invalid crossing endpoint');
+      put(p+1,start+offset,n,x(tree[j])-ox,y(last)-oy);
      }
      if(cursor!==size-1)fail('incomplete crossing coverage');
     }
@@ -97,7 +101,7 @@ export function bindFaceWorld(layers,physicalNames,previous,path,prior=indexEdge
     const {left,right}=arc,a=slot(left),b=slot(right),entry=compile(arc);
     const [hash,start,root,end,ox,oy,l,bottom,r,top]=entry;
     if(bytes&&hash&&arc.id!=null){entry.push(k+':'+arc.id);edges.push(entry);}
-    const edge={root,end,start,length:root-start,a,b,ox,oy,
+    const edge={root,end,start,length:root-start,a,b,ox,oy,bottom,top,r,
      south:Math.floor(bottom+22.5),north:Math.floor(top+22.5)};
     for(const id of [left,right])if(id){
      const f=faces.get(id);
@@ -111,11 +115,24 @@ export function bindFaceWorld(layers,physicalNames,previous,path,prior=indexEdge
      const spans=f.arcs.filter(e=>e.south<=y&&e.north>=y);
      if(!spans.length)continue;
      const base=reserve(spans.length*2);
+     // Batch long arc lists by latitude. The CPU picker and stroke pass
+     // still consume every original reference at the same stride.
+     const batches=spans.length>=16?reserve(Math.ceil(spans.length/8)):0;
+     if(bytes&&batches){
+      spans.sort((a,b)=>a.bottom-b.bottom);
+      for(let j=0;j<spans.length;j+=8){
+       let north=-Infinity,east=-Infinity;
+       for(let m=j;m<Math.min(j+8,spans.length);m++){
+        north=Math.max(north,spans[m].top);east=Math.max(east,spans[m].r);
+       }
+       put(batches+j/8,spans[j].bottom,north,east,0);
+      }
+     }
      if(bytes)for(const [i,e]of spans.entries()){
       put(base+i*2,e.root,e.end,e.start,e.length);
       put(base+i*2+1,e.a,e.b,e.ox,e.oy);
      }
-     const group={...f,base,arcs:spans};
+     const group={...f,base,batches,arcs:spans};
      for(let x=Math.max(0,Math.floor(f.l+45));x<=Math.min(89,Math.floor(f.r+45));x++)tiles[y*columns+x].push(group);
     }
    }
@@ -124,7 +141,7 @@ export function bindFaceWorld(layers,physicalNames,previous,path,prior=indexEdge
     if(!bytes)continue;
     bytes[i*4+k]=root;put(root,3,root+1,list.length,0);
     for(const [j,f]of list.entries()){
-     put(root+1+j*2,f.l,f.b,f.r,f.t);put(root+2+j*2,f.index,f.base,f.arcs.length,0);
+     put(root+1+j*2,f.l,f.b,f.r,f.t);put(root+2+j*2,f.index,f.base,f.arcs.length,f.batches);
     }
    }
   }

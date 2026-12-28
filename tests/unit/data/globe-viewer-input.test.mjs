@@ -7,10 +7,10 @@ const size={width:1000,height:800},point=[650,350];
 function harness({reduced=false}={}){
   let time=0,serial=0,starts=0,ends=0,invalidations=0,calculations=0;
   let camera=createGlobeCamera({center:[15,12],zoom:4},size),presented=camera;
-  const handlers=new Map(),timers=new Map(),moves=[];
+  const handlers=new Map(),timers=new Map(),moves=[],delays=[];
   const input=createGlobeViewerInput({getCamera:()=>camera,getPresentedCamera:()=>presented,getViewport:()=>size,
     setCamera:next=>{camera=next;calculations++;moves.push(next.view);},invalidate:()=>{invalidations++;},
-    beforeMovement(){},onMovementStart(){starts++;},onMovementEnd(){ends++;},
+    beforeMovement(){},onMovementStart(){starts++;},onMovementEnd(delay){ends++;delays.push(delay);},
     now:()=>time,reducedMotion:()=>reduced,setTimer:(fn,ms)=>{timers.set(++serial,{fn,at:time+ms});return serial;},clearTimer:id=>timers.delete(id)});
   input.attach({addEventListener:(type,fn)=>handlers.set(type,fn),getBoundingClientRect:()=>({left:0,top:0}),setPointerCapture(){}});
   const wheel=(deltaY,x=point[0],y=point[1])=>handlers.get('wheel')({deltaY,deltaMode:0,clientX:x,clientY:y,preventDefault(){}});
@@ -18,7 +18,7 @@ function harness({reduced=false}={}){
   function tick(ms){time+=ms;for(const [id,timer] of [...timers])if(timer.at<=time){timers.delete(id);timer.fn();}}
   function present(caughtUp=true){if(caughtUp)presented=camera;input.onFramePresented({caughtUp});}
   function frame(ms=1000/60){tick(ms);input.flushInput();present();}
-  return {input,wheel,pointer,tick,present,frame,moves, get camera(){return camera;},get presented(){return presented;},
+  return {input,wheel,pointer,tick,present,frame,moves,delays, get camera(){return camera;},get presented(){return presented;},
     stats:()=>({starts,ends,invalidations,calculations}),dispose:()=>input.dispose()};
 }
 const near=(a,b,eps=1e-8)=>assert.ok(Math.abs(a-b)<=eps,`${a} != ${b}`);
@@ -133,10 +133,12 @@ test('short geometry wait preserves inertia and long wait naturally ends it',()=
 test('reduced motion uses direct wheel zoom and no release inertia',()=>{
   const h=harness({reduced:true});
   try{
-    h.wheel(-100);h.frame();near(h.camera.view.zoom,4.25);h.tick(140);
+    h.wheel(-100);h.frame(16);near(h.camera.view.zoom,4.25);h.tick(140);
+    assert.deepEqual(h.delays,[44]);
     assert.equal(h.input.isMoving(),false);
     h.pointer('pointerdown',500,400);h.tick(16);h.pointer('pointermove',530,400);
     h.input.flushInput();h.present();h.pointer('pointerup',530,400);
+    assert.deepEqual(h.delays,[44,100]);
     assert.equal(h.input.frameStats().inertiaActive,false);assert.equal(h.input.isMoving(),false);
   }finally{h.dispose();}
 });

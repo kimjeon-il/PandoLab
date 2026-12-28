@@ -34,6 +34,17 @@ test('signed pool members share one verified download and reject invalid slices'
  await assert.rejects(load(loader,{...specs[0],pack:{...specs[0].pack,offset:1}}));
 });
 
+test('explicit default flag of a dependency uses its own code while none suppresses the modern image',async()=>{
+ const {projectTimelineIdentity}=await import('../../src/document/timeline-resolver.js');
+ const {effectiveTerritorialFlagUrl,currentCountryFlagUrl}=await import('../../src/ui/country-flags.js');
+ const identity={id:'CIV',properties:{entityKind:'general',parentId:'FRA',metadata:{flagDataUrl:'modern'}}};
+ const display=policy=>effectiveTerritorialFlagUrl(projectTimelineIdentity(identity,{flag:{policy,defaultCountryId:''}}));
+ assert.ok(display('default'));
+ assert.equal(display('default'),currentCountryFlagUrl('CIV'));
+ assert.equal(display('none'),null);
+ assert.equal(identity.properties.metadata.flagDataUrl,'modern');
+});
+
 test('Core keeps a dated reference and fetches only the selected authenticated flag image',async()=>{
  const {packFlagProperty}=await import('../../scripts/lib/core-read-packets.mjs');
  const {loadBuiltinFlag}=await import('../../src/data/builtin-flag-assets.js');

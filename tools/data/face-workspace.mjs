@@ -1159,12 +1159,81 @@ export function faceWorkspace(data){
       });
       displayMetadata={...displayMetadata,displayMeshRepairs};
     }
+    // Interior triangle approvals are tied to exact source bytes. A new
+    // dated path cannot inherit an approval for the old triangulation.
+    // Retain it for every unchanged ownership interval, including periods
+    // when the other side of this edge was the only active face.
+    if(displayMetadata?.displayRefinedDiagonalRepairs){
+      const reviews=displayMetadata.displayRefinedDiagonalRepairs.map(review=>{
+        const {face}=review;
+        const sides=data.sides.get(face);
+        if(review.periods||!sides?.some(n=>alternates.has(n)))return review;
+        const spans=owners.get(face);
+        if(!spans||hash(spans)!==review.ownerHistorySha256||
+          hash(sides.map(n=>{
+            const arc=original.arcs.get(n);
+            return [arc.left===face,arc.data];
+          }))!==review.sourceSha256)throw Error('Changed original diagonal source '+face);
+        const periods=[];
+        for(const {from,to} of spans){
+          const changed=sides.flatMap(n=>alternates.get(n)??[]).filter(v=>v.from<=to&&from<=v.to);
+          if(changed.length){
+            if(!changed.some(v=>v.from<=from&&to<=v.to))
+              throw Error('Split ownership before changing a reviewed diagonal '+face);
+            continue;
+          }
+          const last=periods.at(-1);
+          if(last&&day(last.to,1)===from)last.to=to;
+          else periods.push({from,to});
+        }
+        if(!periods.length)throw Error('Review the replacement diagonal '+face);
+        return {...review,periods};
+      });
+      displayMetadata={...displayMetadata,displayRefinedDiagonalRepairs:reviews};
+    }
     return {...data,owners,arcPath,alternates,decisions,displayMetadata,
       runPaths:(id,date)=>version(id,date).refs.map(ref=>ref<0?[...path(ref)].reverse():path(ref)),shared:{revision:data.arcRevision,links},
       arcBytes:(id,d)=>version(id,d).refs.join(',')};
   }
   function replaceTerritories(rows,apply,seams=[],definitions=[],allocation){
     const ranges=[],removed=new Map(),plans=[],ends=new Map();
+    if(rows.some(t=>t.historyOnly)){
+      if(seams.length||rows.length!==definitions.length||new Set(rows.map(t=>t.id)).size!==rows.length)
+        throw Error('Expected one dated review per history');
+      for(const {historyOnly,id,start,end,geometry:expected} of rows){
+        const d=definitions.find(d=>d.id===id);
+        if(historyOnly!==true||!d?.history||!valid(start)||start!==end||
+           !isDeepStrictEqual(geometry(start,id),expected))throw Error('Changed history review outline '+id);
+        ranges.push({start,end,owners:[id]});
+      }
+      return {ranges};
+    }
+    const parent=rows.find(t=>t.partitionParent);
+    if(parent){
+      const {id,start,end}=parent;
+      if(seams.length||rows.length<3||rows.some(t=>t.start!==start||t.end!==end||
+        (t!==parent&&(!definitions.some(d=>d.id===t.id&&d.code&&d.parents?.length===1&&
+          d.parents[0].parentId===id&&d.start===start&&d.end===end)||t.partitionParent)))||
+        !isDeepStrictEqual(geometry(start,id),parent.geometry)||!isDeepStrictEqual(geometry(end,id),parent.geometry))
+        throw Error('Changed administrative partition '+id);
+      for(const [face,spans] of candidates([id]))for(const r of spans){
+        if(r.from<=end&&r.to>=start&&r.ids.includes(id)&&(r.from>start||r.to<end||
+           data.sides.get(face).some(n=>version(n,start).to<end)))throw Error('Split at parent change '+id);
+      }
+    }
+    // An administrative partition can leave one existing claimant unmapped
+    // between two mapped periods. Never accept a standalone or open-ended cut.
+    const gap=rows.find(t=>t.geometry===null);
+    if(gap){
+      const {id,start,end}=gap;
+      if(seams.length||definitions.length||rows.length<2||new Set(rows.map(r=>r.id)).size!==rows.length||
+         !valid(start)||!valid(end)||start>end||start==='0001-01-01'||end===lastDay||
+         rows.some(r=>r.start!==start||r.end!==end||r!==gap&&!r.geometry||
+           Object.keys(r).some(k=>!['id','start','end','geometry'].includes(k))||
+           !active(start,r.id).size||effective(start,r.id)[1]<end)||
+         !active(day(start,-1),id).size||!active(day(end,1),id).size)
+        throw Error('Invalid bounded territory partition '+id);
+    }
     // A parent correction reviews the visible outline but never replaces its signed faces.
     if(definitions.some(d=>d.parentPeriod)){
       const periods=new Map(definitions.map(d=>[d.id,d]));
@@ -1300,7 +1369,7 @@ export function faceWorkspace(data){
       const selected=selection && new Set(selection.faces);
       // A child frontier can move together with its parent only when every
       // selected face has the reviewed chain throughout the entire interval.
-      const chain=selection?.ownerChain===undefined?[id]:selection.ownerChain;
+      const chain=parent&&entry!==parent?[parent.id,id]:selection?.ownerChain===undefined?[id]:selection.ownerChain;
       const matches=ids=>ids.length===chain.length&&ids.every((owner,i)=>chain[i]===owner);
       let referenceCuts;
       if(selection){
@@ -1470,9 +1539,9 @@ export function faceWorkspace(data){
         ranges.push({start,end,owners:[id],face:sourceFace});
       }
       if(sourceFace!==undefined)continue;
-      const polygons=target.type==='Polygon'?[target.coordinates]:
+      const polygons=entry===gap?[]:target.type==='Polygon'?[target.coordinates]:
         target.type==='MultiPolygon'?target.coordinates:null;
-      if(!polygons?.length)throw Error('Missing territory '+id);
+      if(entry!==gap&&!polygons?.length)throw Error('Missing territory '+id);
       // A detached addition must leave every pre-existing component, including
       // jointly owned faces, untouched. The preview still compares the full result.
       if(retainComponents!==undefined){
@@ -1489,7 +1558,7 @@ export function faceWorkspace(data){
         }
       }
       const parents=[];
-      for(const rings of polygons.slice(retainComponents??0)){
+      for(const rings of entry===parent?[]:polygons.slice(retainComponents??0)){
         if(!rings.length)throw Error('Empty polygon');
         for(const ring of rings){
           if(ring.length<4||JSON.stringify(ring[0])!==JSON.stringify(ring.at(-1)))throw Error('Open polygon');
@@ -1517,6 +1586,7 @@ export function faceWorkspace(data){
         removed.set(face,current.flatMap(row=>row.ids.includes(id)
           ?split([row],start,end,()=>null).filter(Boolean):[row]));
       }
+      if(entry===gap&&!parents.length)throw Error('Inactive partition owner '+id);
       ranges.push({start,end,owners:chain,...(referenceCuts?{partition:hash([...referenceCuts].sort())}:{})});
     }
     // Reuse the adjacent edition's seam without rewriting the enclosing face.
@@ -1573,6 +1643,35 @@ export function faceWorkspace(data){
       ranges.push({start,end,owners:[id],face});
     }
     if(!plans.length&&!patches.length&&!seams.length&&!removed.size)throw Error('Empty territory batch');
+    if(parent){
+      // Both children must reference the same arc so the parent outline
+      // cancels the internal border, including every disconnected component.
+      const directed=new Map(),key=(a,b)=>a.join(',')+';'+b.join(',');
+      for(const [i,p] of plans.entries())for(const ring of p.rings)for(let j=1;j<ring.length;j++){
+        const k=key(ring[j-1],ring[j]);
+        if(directed.has(k))throw Error('Repeated directed partition edge');
+        directed.set(k,i);
+      }
+      for(const [i,p] of plans.entries()){
+        const parts=[];
+        p.peers=[];
+        for(const ring of p.rings){
+          let prior;
+          for(let j=1;j<ring.length;j++){
+            const peer=directed.get(key(ring[j],ring[j-1]));
+            if(peer===i)throw Error('Self-adjacent partition');
+            if(peer<i)continue;
+            if(j===1||prior!==peer||parts.at(-1)?.at(-1)!==ring[j-1]){
+              parts.push([ring[j-1]]);
+              p.peers.push(peer);
+            }
+            parts.at(-1).push(ring[j]);
+            prior=peer;
+          }
+        }
+        p.rings=parts;
+      }
+    }
     const ids=allocate(plans,allocation,p=>p.rings.length);
     if(apply){
       let {face,arc}=ids;
@@ -1580,6 +1679,7 @@ export function faceWorkspace(data){
       // equal runs (including their reverse) without rounding the vertices.
       const junctions=new Set(),neighbours=new Map();
       for(const {rings} of plans)for(const ring of rings){
+        if(parent){junctions.add(ring.at(-1).join(','));continue;}
         const keys=ring.map(p=>p.join(','));
         junctions.add(keys[0]);
         for(let i=0;i<keys.length-1;i++){
@@ -1601,11 +1701,11 @@ export function faceWorkspace(data){
         history.set(patch.arc,split(history.get(patch.arc),patch.start,patch.end,r=>({...r,refs})));
       }
       for(const [id,rows] of removed)if(rows.length)owners.set(id,rows);else owners.delete(id);
-      for(const {chain,start,end,rings,referenceCuts} of plans){
+      for(const [i] of plans.entries())data.sides.set(face+i,[]);
+      for(const {chain,start,end,rings,referenceCuts,peers} of plans){
         replacementFaces.add(face);
         owners.set(face,[{from:start,to:end,ids:[...chain]}]);
-        data.sides.set(face,[]);
-        for(const ring of rings){
+        for(const [j,ring] of rings.entries()){
           const refs=[];
           let from=0;
           for(let i=1;i<ring.length;i++){
@@ -1613,7 +1713,9 @@ export function faceWorkspace(data){
             refs.push(runs.push(ring.slice(from,i+1).map(raw=>({raw,xy:raw}))));
             from=i;
           }
-          data.arcs.set(arc,{left:face,right:0});
+          const right=peers?.[j]===undefined?0:ids.face+peers[j];
+          data.arcs.set(arc,{left:face,right});
+          if(right)data.sides.get(right).push(arc);
           data.sides.get(face).push(arc);
           history.set(arc++,[{from:'0001-01-01',to:lastDay,refs}]);
         }

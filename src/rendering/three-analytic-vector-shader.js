@@ -35,12 +35,26 @@ int signedFaceAt(vec4 n,vec2 origin,vec2 offset){
   if(any(lessThan(point,b.xy))||any(greaterThan(point,b.zw)))continue;
   vec4 f=vecRow(base+1);bool inside=false;
   for(int j=0;j<int(f.z);j++){
+   // Conservative padding covers float rounding in both the world and
+   // edge-local coordinate systems. Near a bound use the exact test.
+   if(f.w>0.0&&(j&7)==0){
+    vec3 bounds=vecRow(int(f.w)+(j>>3)).xyz;
+    if(point.y<bounds.x-0.0001)break;
+    if(point.y>bounds.y+0.0001||point.x>bounds.z+0.0001){j+=7;continue;}
+   }
    vec4 arc=vecRow(int(f.y)+2*j);
    vec2 q=origin-vecRow(int(f.y)+2*j+1).zw+offset;
    for(int p=int(arc.x);p<int(arc.y);){
     vec4 box=vecRow(p);
     if(q.x>=box.x||q.y<box.y||q.y>=box.z){p=int(box.w);continue;}
-    vec4 leaf=vecRow(p+1);p+=2;
+    vec4 leaf=vecRow(p+1);
+    // For a connected run entirely east of the ray origin every
+    // intermediate vertex cancels in pairs, even at a local extremum.
+    if(q.x<leaf.z-0.0001){
+     if((vecRow(int(leaf.x)).y>q.y)!=(leaf.w>q.y))inside=!inside;
+     p=int(box.w);continue;
+    }
+    p+=2;
     for(int k=0;k<int(leaf.y);k++){
      vec4 e=vecRow(int(leaf.x)+k);
      if((e.y>q.y)==(e.w>q.y))continue;
@@ -91,9 +105,21 @@ vec4 geographicRoot(vec2 css){
  return vec4(floor(root),fract(root));
 }
 vec4 pointCertificate(vec4 p){if(certificateScale<=0.0)return vec4(-1.0);vec2 at=(p.xy+p.zw)*certificateScale,f=fract(at);if(min(min(f.x,1.0-f.x),min(f.y,1.0-f.y))<0.0001)return vec4(-1.0);vec2 q=floor(at);return texelFetch(certifiedSlots,ivec2(q),0);}
-vec4 vectorLookRoot(vec4 p,bool onlyOwner){if(p.x<0.0)return vec4(-1.0);vec4 roots=rootRow(int(p.y)*90+int(p.x));if(roots.x==-1.0)return vec4(-1.0);vec4 ids=vec4(0.0),cert=pointCertificate(p);int layers=onlyOwner?1:vectorLayers;for(int k=0;k<4;k++){if(k>=layers)break;ids[k]=cert[k]>=0.0?cert[k]:float(queryProgram(addressOf(roots[k]),p.zw,p.xy));}return ids;}
-vec4 vectorLook(vec2 css,bool onlyOwner){return vectorLookRoot(geographicRoot(css),onlyOwner);}
 vec4 paletteAt(float i){int p=int(i),w=int(paletteSize.x);return texelFetch(atlasPalette,ivec2(p%w,p/w),0);}
+vec4 vectorLookRoot(vec4 p){
+ if(p.x<0.0)return vec4(-1.0);
+ vec4 roots=rootRow(int(p.y)*90+int(p.x));
+ if(roots.x==-1.0)return vec4(-1.0);
+ vec4 ids=vec4(0.0),cert=pointCertificate(p);
+ for(int k=0;k<4;k++){
+  if(k>=vectorLayers)break;
+  // Only the neutral background in paint() reads the land slot. Water
+  // and lake slots still participate in both paint and stroke masking.
+  if(k==1&&ids.x>0.0&&paletteAt(ids.x).a>0.5)continue;
+  ids[k]=cert[k]>=0.0?cert[k]:float(queryProgram(addressOf(roots[k]),p.zw,p.xy));
+ }
+ return ids;
+}
 vec3 paint(vec4 key,vec2 css){
  if(key.x<0.0)return background;
  float t=key.x,p=key.y,waterBase=dictCounts.x*2.0+dictCounts.y;
@@ -119,7 +145,7 @@ void main(){
  }
 
  vec4 center=geographicRoot(css);
- vec4 ids=vectorLookRoot(center,false);
+ vec4 ids=vectorLookRoot(center);
  vec3 color=paint(ids,css);
  // Only settled edge pixels need extra coverage samples. Both passes
  // classify the same exact source coordinates at every camera scale.
@@ -127,7 +153,7 @@ void main(){
   color=vec3(0.);
   for(int j=0;j<aaSamples;j++){
    vec2 pos=css+vec2(j%2==0?-stepSize.x:stepSize.x,j<2?-stepSize.y:stepSize.y);
-   color+=paint(vectorLook(pos,false),pos);
+   color+=paint(vectorLookRoot(geographicRoot(pos)),pos);
   }
   color/=float(aaSamples);
  }

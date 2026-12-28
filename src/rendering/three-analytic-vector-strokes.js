@@ -21,15 +21,21 @@ void main(){
  // The source pair survives selection, zoom and transfers of ownership.
  int a=int(sourcePair.x),b=int(sourcePair.y),role=int(sourcePair.z);
  if(a<0||b<0||a==b||role>=vectorLayers)return;
+ // Reject hidden chords before fetching the owner and water textures.
+ float fa=dot(startPoint,eye)-1.,fb=dot(endPoint,eye)-1.;
+ if(fa<0.&&fb<0.)return;
  if(role==0){
   int w=int(ownerSize.x);if(w<1)return;
   ivec2 l=ivec2(a%w,a/w),r=ivec2(b%w,b/w);
   vec4 leftId=texelFetch(ownerMeta,l,0),rightId=texelFetch(ownerMeta,r,0);
   if(all(equal(leftId.rg,rightId.rg)))return;
   bool internalEdge=any(notEqual(leftId.ba,vec2(0.)))&&all(equal(leftId.ba,rightId.ba));
-  vec2 selectedPair=max(texelFetch(ownerRoles,l,0).rg,texelFetch(ownerRoles,r,0).rg);
-  int selectedId=int(round(255.*(internalEdge?selectedPair.x:max(selectedPair.x,selectedPair.y))));
-  role=selectedId>0&&selectedId<7&&(enabledStrokeRoles&(1<<selectedId))!=0?4+selectedId:(internalEdge?1:0);
+  role=internalEdge?1:0;
+  if(enabledStrokeRoles!=0){
+   vec2 selectedPair=max(texelFetch(ownerRoles,l,0).rg,texelFetch(ownerRoles,r,0).rg);
+   int selectedId=int(round(255.*(internalEdge?selectedPair.x:max(selectedPair.x,selectedPair.y))));
+   if(selectedId>0&&selectedId<7&&(enabledStrokeRoles&(1<<selectedId))!=0)role=4+selectedId;
+  }
  }else if(role==1){
   if((a>0)==(b>0))return;
   role=0;
@@ -50,8 +56,6 @@ void main(){
   strokeRadius=selectedWidth[selected]*.5;strokeAlpha=selectedBorder[selected].a;strokeRole=float(role);
  }
  if(strokeRadius<=0.||strokeAlpha<=0.)return;
- float fa=dot(startPoint,eye)-1.,fb=dot(endPoint,eye)-1.;
- if(fa<0.&&fb<0.)return;
  vec3 A=startPoint,B=endPoint;
  if(fa<0.)A=mix(startPoint,endPoint,fa/(fa-fb));if(fb<0.)B=mix(endPoint,startPoint,fb/(fb-fa));
  vec3 ra=A-eye,rb=B-eye;float da=dot(ra,forward),db=dot(rb,forward);if(min(da,db)<=0.)return;
@@ -121,6 +125,23 @@ function layoutSegments(cell,bank){
  }
  return result;
 }
+// Trim only a provably invisible suffix, including vacant arena slots.
+// Keep offsets fixed for incremental uploads and leave interior gaps to GLSL.
+function drawableCount(cell,meta){
+ const rows=cell.rows,bytes=meta?.image?.data;
+ if(!bytes)return rows.length/9;
+ const identity=meta.id??meta;
+ if(cell.metaIdentity===identity&&cell.metaVersion===meta.version)return cell.drawCount;
+ let end=rows.length;
+ for(;end;end-=9){
+  const a=rows[end-3],b=rows[end-2];
+  if(a===b)continue;
+  if(rows[end-1]===1||4*Math.max(a,b)+1>=bytes.length||
+     bytes[4*a]!==bytes[4*b]||bytes[4*a+1]!==bytes[4*b+1])break;
+ }
+ cell.metaIdentity=identity;cell.metaVersion=meta.version;
+ return cell.drawCount=end/9;
+}
 function bindSegments(cell){
  const r=cell.resource,buffer=r.buffer,old=buffer.array,next=cell.rows;
  if(old===next)return;
@@ -143,7 +164,9 @@ export function createVectorStrokeGpuPlan(THREE,source,uniforms,resources=new We
  let cells=[],disposed=false,lastPrepared=null;
  let geometryUploads=0,geometryUploadBytes=0,submittedSegments=0,submittedCells=0;
  const rawBuffers=new Set(source.cells.map(c=>c.rows.buffer));
- const quadPositions=Float32Array.of(0,-1,0,1,-1,0,0,1,0,1,1,0),quadIndices=Uint16Array.of(0,1,2,2,1,3);
+ // Screen Y points down. Reverse the winding here so the clip-space
+ // Y flip in VECTOR_STROKE_VERTEX leaves both triangles front-facing.
+ const quadPositions=Float32Array.of(0,-1,0,1,-1,0,0,1,0,1,1,0),quadIndices=Uint16Array.of(0,2,1,2,3,1);
  function clear(){for(const cell of cells){scene.remove(cell.mesh);if(!--cell.resource.refs){pool.delete(bank?cell.key:cell.rows);cell.geometry.dispose();}}cells=[];lastPrepared=null;}
  for(const original of source.cells)for(const cell of bank?layoutSegments(original,bank):[original]){
    rawBuffers.add(cell.rows.buffer);
@@ -187,21 +210,37 @@ export function createVectorStrokeGpuPlan(THREE,source,uniforms,resources=new We
   // far side. A zero instance count produces no fragments.
   upload(renderer,camera){
    if(!fits||uploaded&&(!bank||bank.current===scene))return;
-   if(bank)bank.current=scene;
+   pool.current=scene;
    for(const cell of cells){bindSegments(cell);cell.mesh.visible=!cell.resource.uploaded||!!cell.resource.dirtyBytes;if(cell.mesh.visible)cell.geometry.instanceCount=0;}
    try{renderer.render(scene,camera);uploaded=true;}
    finally{for(const cell of cells)cell.geometry.instanceCount=cell.rows.length/9;lastPrepared=null;}
   },
   prepare(c,{padding=8,horizonPadding=1e-5,warm=false}={}){
-   const layers=uniforms.vectorLayers?.value??4,key=[c.viewportWidth,c.viewportHeight,padding,horizonPadding,warm,layers];
-   if((!bank||bank.current===scene)&&lastPrepared?.camera===c.camera&&key.every((v,i)=>Object.is(v,lastPrepared.key[i])))return;
-   if(bank)bank.current=scene;
-   const visible=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,padding,{horizonPadding});submittedSegments=submittedCells=0;
-   for(const cell of cells){cell.mesh.visible=(warm||!cell.hydro||layers>cell.hydroRole)&&visible(cell.bounds);if(cell.mesh.visible){bindSegments(cell);submittedCells++;submittedSegments+=cell.geometry.instanceCount;}}
+   const layers=uniforms.vectorLayers?.value??4,owners=uniforms.ownerMeta?.value,water=uniforms.physicalMeta?.value;
+   const outlines=uniforms.bordersEnabled?.value!==0||!!uniforms.enabledStrokeRoles?.value;
+   const key=[c.viewportWidth,c.viewportHeight,padding,horizonPadding,warm,layers,outlines,owners,owners?.version,water,water?.version];
+   // Both arena slots and immutable shared rows share instanceCount.
+   const reusable=pool.current===scene&&lastPrepared&&key.every((v,i)=>Object.is(v,lastPrepared.key[i]));
+   if(reusable&&lastPrepared.camera===c.camera)return;
+   const cull=createGlobeRangeCuller(c.camera.frame,c.viewportWidth,c.viewportHeight,padding,{horizonPadding});
+   // Keep the proof anchored to the last full traversal. Small camera
+   // movements accumulate against that pose until a cell can change.
+   if(reusable&&lastPrepared.tracker?.stableAgainst(cull))return;
+   const tracker=fits&&cull.shouldTrack(lastPrepared?.cull)?cull.track():null;
+   pool.current=scene;
+   const visible=tracker??cull;submittedSegments=submittedCells=0;
+   for(const cell of cells){
+    cell.mesh.visible=(warm||(cell.hydro?layers>cell.hydroRole:outlines))&&visible(cell.bounds);
+    if(!cell.mesh.visible)continue;
+    const count=warm?cell.rows.length/9:drawableCount(cell,cell.hydro?water:owners);
+    if(!count){cell.mesh.visible=false;continue;}
+    bindSegments(cell);cell.geometry.instanceCount=count;
+    submittedCells++;submittedSegments+=count;
+   }
    if(!fits){frame++;trimHidden();}
-   lastPrepared={camera:c.camera,key};
+   lastPrepared={camera:c.camera,key,tracker,cull};
   },
-  dispose(){if(disposed)return;disposed=true;if(bank?.current===scene)bank.current=null;clear();material.dispose();rawBuffers.clear();}
+  dispose(){if(disposed)return;disposed=true;if(pool.current===scene)pool.current=null;clear();material.dispose();rawBuffers.clear();}
  };
 
 }

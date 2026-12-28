@@ -65,5 +65,5 @@ export function editCache(db,manifestHash){
   if(key)store(key,delta);
   return key;
  }
- return {root,apply,stats};
+ return {root,apply,hydrate,stats};
 }

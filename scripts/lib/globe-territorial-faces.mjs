@@ -817,9 +817,13 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
     const [a,b,c]=points,det=(p,q,r)=>(q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]),area=Math.abs(det(a,b,c))*111195**2/2;
     if(!Number.isFinite(area)||area>0.01||((a[0]-b[0])*(a[0]-c[0])+(a[1]-b[1])*(a[1]-c[1]))>=0)throw Error('Positive or noninterior reviewed bracketed boundary triangle');
     const exactOwner=(face,day)=>JSON.stringify(ownerAt(face,day))===JSON.stringify([target.owner]),hasEdge=(face,p,q,day)=>sides.get(face).some(id=>{const path=arcPath(id,day);return path.slice(1).some((v,i)=>equalPoint(path[i].xy,p)&&equalPoint(v.xy,q)||equalPoint(path[i].xy,q)&&equalPoint(v.xy,p));});
+    // Only the two attested days and the intervening target binding are
+    // inputs. A later use of the same permanent edge is independent.
+    const varies=(face,start,end)=>sides.get(face).some(id=>
+      alternates.get(id)?.some(v=>v.from<=end&&start<=v.to));
     for(const source of [prior,following]){
       const {face,day,index,triangle,sourceSha256,meshSourceSha256,ownerHistorySha256,preimage}=source;
-      if(!owners.has(face)||!Number.isInteger(index)||index<0||sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||sides.get(face).some(id=>alternates.has(id))||!exactOwner(face,day)||
+      if(!owners.has(face)||!Number.isInteger(index)||index<0||sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||varies(face,day,day)||!exactOwner(face,day)||
         owners.get(face).some(h=>h.from<=to&&h.to>=from)||meshRepairs.has(face)||reviewedLoopFills.has(face)||refinedDiagonalReviews.has(face)||boundaryTriangleReviews.has(face))throw Error('Stale reviewed bracketed boundary source '+face);
       const ft=feature(face,day),g=ft.canonicalGeometry,at=index*3;
       if(ft.asset.contentSha256!==sourceSha256||ft.meshContentSha256!==meshSourceSha256||boundaryMeshDigest(g)!==preimage||boundaryMeshDigest(ft.geometry)!==preimage||at+2>=g.indices.length||g.indices.length<=3)throw Error('Stale reviewed bracketed boundary triangle source '+face);
@@ -828,7 +832,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
     }
     if(JSON.stringify(prior.triangle)!==JSON.stringify(following.triangle))throw Error('Nonmatching reviewed bracketed triangles');
     const {face,owner,sourceSha256,meshSourceSha256,ownerHistorySha256,preimage,postimage,binding}=target;
-    if(!owners.has(face)||sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||sides.get(face).some(id=>alternates.has(id))||
+    if(!owners.has(face)||sha(JSON.stringify(owners.get(face)))!==ownerHistorySha256||varies(face,from,to)||
       meshRepairs.has(face)||reviewedLoopFills.has(face)||refinedDiagonalReviews.has(face)||boundaryTriangleReviews.has(face)||sharedTriangleTransfers.has(face)||
       ownerMeshExclusions.some(r=>r.face===face)||ownerMeshInclusions.some(r=>r.face===face)||equivalentOwnerMeshInclusions.some(r=>r.face===face)||
       !owners.get(face).some(h=>h.from===from&&h.to===to&&JSON.stringify(h.ids)===JSON.stringify([owner]))||!hasEdge(face,a,c,from))throw Error('Unbound reviewed bracketed boundary target '+face);

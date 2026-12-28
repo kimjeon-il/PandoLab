@@ -164,9 +164,8 @@ across all zoom levels and rendering LODs.
 - Prioritize macro territorial history: state formation, dissolution, division,
   merger and major territorial gains/losses. Verify the dates and ownership of
   the selected events.
-- Match presentation detail to **Natural Earth 1:10,000,000 (1:10M)**. This is a
-  cartographic generalization target, not a uniform positional accuracy,
-  deletion distance, or a claim that modern data proves historical boundaries.
+- Generalize display geometry for a scale of **1:10,000,000 (1:10M)**.
+  This scale does not define positional accuracy or a deletion distance.
 - Normally omit small parcel exchanges, minor boundary adjustments, deposition,
   erosion, river shifts and seasonal water-level/flow changes. Retain small
   events only when they explain state existence or historically important
@@ -174,10 +173,9 @@ across all zoom levels and rendering LODs.
 - Choose period-appropriate sources sufficient to reconstruct the major route.
   No detailed source scale is mandatory. Investigate finer maps only for a
   concrete important question; do not trace every bend or boundary marker.
-- Compare generalized output with the Natural Earth 1:10M reference at the same
-  extent and projection. Stop when the selected history and recognizable shape
-  are supported and topology is valid. Maximum app zoom and subpixel deviations
-  do not impose further historical reconstruction work.
+- Review the generalized geometry at 1:10M. Stop when the selected history
+  and recognizable shape are supported and topology is valid. Maximum app
+  zoom and subpixel deviations do not impose further historical reconstruction work.
 - Preserve original evidence and master geometry. Generalize a separate display
   derivative, treating shared boundaries consistently and retaining required
   territories and connections. Do not automatically simplify existing vectors.

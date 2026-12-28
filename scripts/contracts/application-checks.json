@@ -30,6 +30,7 @@
         "tests/unit/data/analytic-viewer-shell.test.mjs",
         "tests/unit/data/analytic-viewer-source.test.mjs",
         "tests/unit/data/three-analytic-raster-surface.test.mjs",
+        "tests/unit/data/three-analytic-vector-strokes.test.mjs",
         "tests/unit/data/three-analytic-world-atlas-surface.test.mjs",
         "tests/unit/data/globe-analytic-physical.test.mjs",
         "tests/unit/data/globe-analytic-physical-source.test.mjs",
