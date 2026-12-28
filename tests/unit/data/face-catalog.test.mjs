@@ -419,6 +419,34 @@ test('federation membership shares signed faces only during the union',async()=>
   for(const {id,geometry} of territories)assert.deepEqual(w.geometry(start,id),geometry);
 });
 
+test('federation membership follows each predecessor from accession through withdrawal',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});
+  const start='1823-07-01',end='1839-04-16',join='1824-03-04',leave='1838-11-13';
+  const members=['a','b'],memberPeriods={a:{start,end},b:{start:join,end:leave}};
+  const definitions=[{id:'union',start,end,members,memberPeriods}];
+  const territories=members.map((id,x)=>{
+    const donor='later-'+id,date='1841-01-01';
+    const geometry={type:'Polygon',coordinates:[[[3*x,0],[3*x+1,0],[3*x,1],[3*x,0]]]};
+    w.edit({territories:[{id:donor,start:date,end:'1970-01-01',geometry}]},true);
+    const g=w.geometry(date,donor);
+    return {id,start:'1821-09-15',end:'1840-12-31',geometry:{coordinates:g.coordinates,type:g.type},reuseFrom:{id:donor,date}};
+  });
+  const request={definitions,territories};
+  memberPeriods.b.start='1822-01-01';
+  assert.throws(()=>w.edit(request),/Invalid federation member/);
+  memberPeriods.b.start=join;
+  const preview=w.edit(request);
+  assert.equal(w.active(join,'union').size,0);
+  assert.deepEqual(w.edit(request,true),preview);
+  for(const [date,count] of [['1823-06-30',0],[start,1],['1824-03-03',1],[join,2],[leave,2],['1838-11-14',1],[end,1],['1839-04-17',0]])
+    assert.equal(w.active(date,'union').size,count,date);
+  for(const [date,ids] of [['1824-03-03',['b']],[join,['union','b']],['1838-11-14',['b']]])
+    assert.deepEqual([...w.active(date,'b').values()],[ids]);
+  assert.equal(w.active('1841-01-01','b').size,0);
+  assert.equal(w.active('1841-01-01','later-b').size,1);
+});
+
 test('a dated donor restores earlier control without filling an undocumented gap',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});

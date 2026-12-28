@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
 import {lastDay,facePeriods} from '../../scripts/lib/globe-face-periods.mjs';
 import {encodeFaceTopology} from './face-topology.mjs';
@@ -1198,12 +1199,23 @@ export function faceWorkspace(data){
            !valid(group.start)||!valid(group.end)||group.start>group.end||
            rows.some(t=>t.id===group.id)||active(group.start,group.id).size)
           throw Error('Invalid federation');
+        if(group.memberPeriods&&Object.keys(group.memberPeriods).some(id=>!group.members.includes(id)))
+          throw Error('Unknown federation member');
         for(const member of group.members){
           const row=rows.find(t=>t.id===member);
-          if(!row||membership.has(member)||row.start!==group.start||row.end<group.end||
-             (row.joinExisting&&row.end!==group.end))throw Error('Invalid federation member '+member);
-          membership.set(member,group);
+          const {start,end}=group.memberPeriods?.[member]??group;
+          if(!row||membership.has(member)||!valid(start)||!valid(end)||start>end||
+             start<group.start||end>group.end||row.start>start||row.end<end||
+             (!group.memberPeriods&&row.start!==start)||
+             (row.joinExisting&&(row.start!==start||row.end!==end)))throw Error('Invalid federation member '+member);
+          membership.set(member,{id:group.id,start,end});
         }
+        let next=group.start;
+        for(const m of group.members.map(id=>membership.get(id)).sort((a,b)=>a.start.localeCompare(b.start))){
+          if(m.start>next)throw Error('Gap in federation membership');
+          if(m.end>=next)next=day(m.end,1);
+        }
+        if(next<=group.end)throw Error('Incomplete federation membership');
       }
       for(const row of rows){
         const {id,start,end}=row;
@@ -1214,7 +1226,7 @@ export function faceWorkspace(data){
         const bridge=sourceId===id&&next===day(start,-1)&&definitions.some(d=>
           d.id===id&&d.start===start&&d.end===end&&d.fillGap?.resume===day(end,1));
         if((row.reuseFrom!==undefined?row.reuseNext!==undefined||!row.reuseFrom?.id||!row.reuseFrom.date||
-            !valid(next)||(next<=end&&!bridge)||group:row.reuseNext!==true)||
+            !valid(next)||(next<=end&&!bridge)||(group&&(row.joinExisting||row.retainComponents||sourceId===id)):row.reuseNext!==true)||
           (row.joinExisting!==undefined&&(!group||row.joinExisting!==true))||
           Object.keys(row).some(k=>!['id','start','end','geometry','reuseNext','reuseFrom','joinExisting','retainComponents'].includes(k)))
           throw Error('Invalid earlier territory');
@@ -1223,7 +1235,9 @@ export function faceWorkspace(data){
         if(row.retainComponents!==undefined&&(row.retainComponents!==true||!row.reuseFrom||
            id===sourceId||!active(start,id).size))throw Error('Invalid retained territory '+id);
         const reviewed=row.retainComponents?row.reuseFrom.geometry:row.geometry;
-        if(!row.geometry||!reviewed||hash(reviewed)!==hash(geometry(next,sourceId)))
+        // The workbench sorts JSON object keys for its preview cache. Array
+        // order and every coordinate must still match the signed donor.
+        if(!row.geometry||!reviewed||!isDeepStrictEqual(reviewed,geometry(next,sourceId)))
           throw Error('Changed donor outline '+id);
         for(const [face,prior] of candidates([id,sourceId])){
           if(row.retainComponents&&!donor.has(face))continue;
@@ -1242,7 +1256,7 @@ export function faceWorkspace(data){
             throw Error('Changing earlier boundary '+face);
           const source=dependencyHash({id:sourceId,start:next,end:next,sourceFace:face});
           const history=row.joinExisting?prior:[...prior,{from:start,to:end,ids:[id]}].sort((a,b)=>a.from.localeCompare(b.from));
-          const updated=group?split(history,start,group.end,r=>({...r,ids:[group.id,id]})):history;
+          const updated=group?split(history,group.start,group.end,r=>({...r,ids:[group.id,id]})):history;
           for(const r of updated)if(r.from>=start&&r.to<=end)
             ranges.push({face,start:r.from,end:r.to,owners:r.ids,source});
           removed.set(face,updated);
