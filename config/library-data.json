@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repository": "kimjeon-il/PandoLab-Data",
-  "revision": "1381b79040f61caf77bdbef7bbd01ec4c53c7262",
+  "revision": "da687588aa46ce6a86b50189f6d9637f40bf93d4",
   "mounts": [
     "assets/data",
     "geography",
