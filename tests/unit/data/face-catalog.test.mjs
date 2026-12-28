@@ -855,6 +855,8 @@ test('first coverage preserves earlier names and assigns only the reviewed perio
   w.edit({territories:early},true);
   const snapshot=w.encode({}).files;
   const updated=readGlobeFaces(p=>snapshot.get(p),worldFaceRoot);
+  // Reusing the outline alone must not leave a mapped period without a root.
+  assert.throws(()=>topologyCatalog(updated,p=>later.get(p),[{territories:early}]),{code:'TIMELINE_GAP'});
   const prepend=(resume,parentId,base=later)=>topologyCatalog(updated,p=>base.get(p),[{territories:early,
     definitions:[{...evidence,id,start:early[0].start,end:early[0].end,prepend:{resume,flags:[],
       parents:[{validFrom:early[0].start,validTo:early[0].end,parentId}]}}]}]);
