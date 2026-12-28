@@ -1259,17 +1259,15 @@ export function faceWorkspace(data){
              decisions?.batches.some(b=>b.decisions.some(d=>d.face===sourceFace&&d.from<=end&&start<=d.to))||
              !isDeepStrictEqual(arcPath(arc,start).map(p=>p.raw),before))
             throw Error('Changed or shared closed ring');
-          const original=new Map();
-          for(const point of arcPath(arc,start)){
-            const key=point.xy.join(',');
-            if(original.has(key)&&original.get(key)?.raw.join(',')!==point.raw.join(','))
-              original.set(key,null);
-            else original.set(key,point);
-          }
-          const points=after.map(xy=>{
-            const prior=original.get(xy.join(','));
-            if(prior===null)throw Error('Ambiguous closed ring coordinate');
-            return prior??makePoint(canonicalSourcePair(xy));
+          const original=arcPath(arc,start);
+          if(!Array.isArray(patch.sourceIndices)||patch.sourceIndices.length!==after.length)
+            throw Error('Missing closed ring source indices');
+          const points=after.map((xy,i)=>{
+            const index=patch.sourceIndices[i];
+            if(index===null)return makePoint(canonicalSourcePair(xy));
+            if(!Number.isSafeInteger(index)||!isDeepStrictEqual(original[index]?.xy,xy))
+              throw Error('Changed closed ring source coordinate');
+            return original[index];
           });
           patches.push({arc,start,end,points});
           ranges.push({start,end,owners:[id],face:sourceFace});
