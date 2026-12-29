@@ -326,15 +326,22 @@ export function territoryStore(checkout,{ledger}={}){
   check(typeof request==='string'&&request.length>0&&request.length<=256,'missing allocation request');
   const kinds=['face','edge'];
   for(const k of kinds)check(Number.isSafeInteger(counts[k]?.count)&&counts[k].count>0&&Number.isSafeInteger(counts[k].min)&&counts[k].min>0,'invalid range');
+  // Completed allocations are immutable. A retry can read its numbers
+  // during an unrelated install. Recheck misses under the writer lock.
+  function existing(){
+   const hit=stmt('SELECT body FROM allocation WHERE request=?').get(request);
+   if(!hit)return;
+   const prior=JSON.parse(hit.body);
+   check(kinds.every(k=>prior[k].count===counts[k].count),'changed allocation request');
+   return prior;
+  }
+  const allocated=existing();
+  if(allocated)return allocated;
   for(let attempt=0;attempt<8;attempt++){
    const floor={};
    const done=transaction(()=>{
-    const hit=stmt('SELECT body FROM allocation WHERE request=?').get(request);
-    if(hit){
-     const prior=JSON.parse(hit.body);
-     check(kinds.every(k=>prior[k].count===counts[k].count),'changed allocation request');
-     return prior;
-    }
+    const prior=existing();
+    if(prior)return prior;
     const ranges={},grants=stmt('SELECT * FROM number_grant ORDER BY generation').all();
     for(const k of kinds){
      const {min,count}=counts[k];

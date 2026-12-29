@@ -3,8 +3,27 @@ import assert from 'node:assert/strict';
 import {createFaceOutlines} from '../../../scripts/lib/globe-face-outlines.mjs';
 import {allocateJointPartition,bindDatedPartition,jointLoopChanges,sameReviewedShape,
   partitionProfiles,readDatedPartition,selectDatedPieces,splitReviewedFace} from '../../../tools/data/face-partition.mjs';
-import {makePoint} from '../../../scripts/lib/globe-analytic-outlines.mjs';
+import {makePoint,readGlobeOutlines,worldFaceRoot} from '../../../scripts/lib/globe-analytic-outlines.mjs';
+import {encodeFaceTopology} from '../../../tools/data/face-topology.mjs';
 import {containsSourcePoint} from '../../../scripts/lib/globe-face-triangulation.mjs';
+
+test('adding territories keeps signed inspection vertex pages across repeated saves',()=>{
+  const path=worldFaceRoot+'manifest.json';
+  let files=encodeFaceTopology({arcs:new Map([[1,{left:1,right:0}]]),owners:new Map(),
+    periods:[],alternates:new Map(),arcPath:()=>[[1,0],['1/3',1],[1,0]].map(makePoint)},{}).files;
+  for(const id of [2,3]){
+    const before=JSON.parse(files.get(path)).chunks.vertex;
+    const data=readGlobeOutlines(p=>files.get(p)),previous=data.arcPath;
+    data.arcs=new Map([[id,{left:id,right:0}],...data.arcs]);
+    data.arcPath=i=>i===id?[[id,0],[1,0],['1/3',1],[id,0]].map(makePoint):previous(i);
+    files=encodeFaceTopology(data,{}).files;
+    const after=JSON.parse(files.get(path)).chunks.vertex;
+    assert.deepEqual(after.slice(0,before.length),before);
+    assert.equal(after.at(-1).count,1);
+    const saved=readGlobeOutlines(p=>files.get(p));
+    assert.strictEqual(saved.arcPath(id)[2],saved.arcPath(1)[1]);
+  }
+});
 
 test('a hole inside a shell stays inside when its display position rounds to the edge',()=>{
   const shell=[[1,0],[2,0],[2,2],[1,2],[1,0]].map(makePoint);

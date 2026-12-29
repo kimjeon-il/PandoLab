@@ -76,6 +76,29 @@ export function createAnalyticInputReader(read,readBatch,reuse,progress=()=>{}){
   if(!files.has(spec.sha256))prepare([spec]);
   return files.get(spec.sha256);
  }
+ // Many dated outlines address the same signed pages, often for just a
+ // handful of vertices. Cache decoded coordinates only in this reader.
+ const vertices=new Map();
+ let vertexBytes=0;
+ function vertexRows(spec){
+  const key=spec.sha256;
+  let page=vertices.get(key);
+  if(page)vertices.delete(key);
+  else{
+   const bytes=part(spec);
+   page={rows:JSON.parse(bytes),size:bytes.length};
+   if(!Array.isArray(page.rows))throw Error('Invalid stored vertex page');
+   vertexBytes+=page.size;
+  }
+  vertices.set(key,page);
+  while(vertexBytes>64*1024*1024){
+   const first=vertices.keys().next().value;
+   vertexBytes-=vertices.get(first).size;
+   vertices.delete(first);
+  }
+  if(page.rows.length!==spec.count)throw Error('Incomplete stored vertex page');
+  return page.rows;
+ }
  function reader(path){
   if(path===manifestPath)return manifest??=read(path);
   if(!path.startsWith(analyticWorldRoot))return read(path);
@@ -83,7 +106,7 @@ export function createAnalyticInputReader(read,readBatch,reuse,progress=()=>{}){
   if(!spec)throw Error('Undeclared analytic input '+path);
   return part(spec);
  }
- return Object.assign(reader,{prepare,part});
+ return Object.assign(reader,{prepare,part,vertexRows});
 }
 
 function interval(from,to) {

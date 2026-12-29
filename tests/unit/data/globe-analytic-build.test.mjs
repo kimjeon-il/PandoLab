@@ -372,6 +372,11 @@ test('saved presentation resolves label, bounds and inspection through the same 
  assert.deepEqual(edit.removalReceipts.get(path),{path,sha256:saved.sha256});
  const direct=createAnalyticInputReader(p=>{requests.push(p);return read(p);});
  assert.deepEqual(readStoredOutline(direct,manifest,saved),shape);
+ const page=manifest.chunks.vertex[saved.pages[0]];
+ const decoded=direct.vertexRows(page);
+ assert.equal(direct.vertexRows({...page}),decoded);
+ assert.throws(()=>direct.vertexRows({...page,count:page.count+1}),/Incomplete stored vertex page/);
+ assert.deepEqual(readStoredOutline(direct,manifest,saved),shape);
  assert.deepEqual(new Set(requests),new Set([root+'manifest.json',root+saved.file,root+'vertex/00000.json']));
  const bad=createAnalyticInputReader(p=>p.endsWith('/vertex/00000.json')?Buffer.from('[]'):read(p));
  assert.throws(()=>readStoredOutline(bad,manifest,saved),/Invalid pinned analytic input/);

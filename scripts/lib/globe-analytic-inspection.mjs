@@ -120,9 +120,7 @@ export function readStoredOutline(read,manifest,spec,vertex){
   const parts=spec.pages.map(i=>manifest.chunks.vertex[i]);
   read.prepare([spec,...parts]);
   vertex=inspectionVertex(parts.map((part,k)=>{
-   const rows=JSON.parse(read.part(part));
-   if(rows.length!==part.count)throw Error('Incomplete stored vertex page');
-   return {start:spec.starts[spec.pages[k]],rows};
+   return {start:spec.starts[spec.pages[k]],rows:read.vertexRows(part)};
   }));
  }
  const shape=JSON.parse(gunzipSync(presentationBytes(read,spec),{maxOutputLength:spec.size}));

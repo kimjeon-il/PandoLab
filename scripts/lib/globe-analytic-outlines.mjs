@@ -33,6 +33,7 @@ export function readGlobeOutlines(read,root=worldFaceRoot,{mapOwner=null}={}){
   }
   const owners=new Map(),arcs=new Map(),sides=new Map(),alternates=new Map();
   const topology=decodeFaceTopology(rows,makePoint);
+  topology.vertexPages=manifest.chunks.vertex;
   const decoded=new Map(),features=new Map();
   function content(raw,id){
     const {hash,result}=topology.path(raw,id);

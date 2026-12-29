@@ -31,7 +31,14 @@ test('concurrent editors reserve disjoint persistent numbers and record split an
     return {generation:1,scope:'fixture',request,size,edge:floor.edge+size,face:floor.face+size};
   }}});
   const first=seed.reserve(counts,'first');
-  assert.deepEqual(seed.reserve(counts,'first'),first);
+  seed.transaction(()=>{
+    const other=territoryStore(root);
+    try{
+      other.db.exec('PRAGMA busy_timeout=0');
+      assert.deepEqual(other.reserve(counts,'first'),first);
+      assert.throws(()=>other.reserve({...counts,face:{...counts.face,count:3}},'first'),/changed allocation request/);
+    }finally{other.close();}
+  });
   seed.close();
   const jobs=Array.from({length:6},(_,i)=>new Promise((resolve,reject)=>{
     const worker=new Worker(`const {parentPort,workerData}=require('node:worker_threads');
@@ -312,6 +319,88 @@ test('incremental shared boundary storage preserves prior dates and reuses priva
   assert.deepEqual(check.segments(date,id).get(4)[1].raw,[1.2,.5]);
   assert.deepEqual(check.segments('1921-01-01',id).get(1).map(p=>p.raw),edit.section);
  }
+});
+
+test('source junctions are shared in both directions without rounding a nearby cut',async()=>{
+  const {nodeSourceSegments}=await import('../../../tools/data/face-consolidation.mjs');
+  const vertices=[[0,0],[1,1],['1/3','1/3'],['1/3','33333333333333333/100000000000000000']];
+  const runs=[[0,1],[1,0],[0,3]];
+  assert.deepEqual([...nodeSourceSegments(vertices,runs,[[0,1,[2]]])],[1,2]);
+  assert.deepEqual(runs,[[0,2,1],[1,2,0],[0,3]]);
+  assert.throws(()=>nodeSourceSegments(vertices,[[0,1]],[[0,1,[3]]]),/off-line/);
+});
+
+test('a rational ring collapsed in display precision leaves its source and nearby island intact',()=>{
+  const a={xy:[1,1],raw:[1,1]},b={xy:[1,1],raw:['100000000000000001/100000000000000000',1]};
+  const point=(x,y)=>({xy:[x,y],raw:[x,y]});
+  const main=[point(0,0),point(2,0),point(2,2),point(0,2),point(0,0)];
+  const tiny=[point(3,0),point(3.000000001,0),point(3,0.000000001),point(3,0)];
+  const lines=[main,[a,b,point(1,1.1),a],tiny],before=structuredClone(lines);
+  const data={arcs:new Map(lines.map((_,i)=>[i+1,{left:1,right:0}])),sides:new Map([[1,[1,2,3]]]),
+    arcBytes:i=>String(i),arcPath:i=>lines[i-1]};
+  const out=createFaceOutlines(data,new Map()).outline({faces:[1],day:'1900-01-01'});
+  assert.deepEqual(out.geometry.coordinates,[tiny,main].map(path=>[path.map(p=>p.xy)]));
+  assert.deepEqual(lines.map(path=>path.map(({raw,xy})=>({raw,xy}))),before);
+});
+
+test('reviewed walks replace a dated side without a hole or internal return edge',async()=>{
+  const {absorbWalks,planSharedInteriors,applyInteriorJoins,verifyInteriorJoins}=await import('../../../tools/data/face-consolidation.mjs');
+  const vertices=[[0,0],[2,0],[2,2],[0,2]],runs=[[0,1,2,3,0]],arcs=[[1,1,0,[1]]];
+  const chain=['p','a'],start='1910-01-01',end='1910-12-31';
+  const owners=[[1,'1909-01-01','1911-12-31',chain]];
+  const review={base:'a',first:4,vertices:[[3,1]],sources:['review'],
+    groups:[{start,end,chain,walks:[[2,1],[1,4,2]]}]};
+  assert.throws(()=>absorbWalks(review,'b',vertices,runs,arcs,owners),/Stale/);
+  const temp=absorbWalks(review,'a',vertices,runs,arcs,owners);
+  const plan=planSharedInteriors(vertices,runs,arcs.concat(temp),[],owners);
+  const saved=applyInteriorJoins(plan,{face:{start:3},edge:{start:4}},arcs,owners);
+  assert.deepEqual(saved.owners,[[1,'1909-01-01','1909-12-31',chain],
+    [1,'1911-01-01','1911-12-31',chain],[3,start,end,chain]]);
+  const path=arcs.at(-1)[3].flatMap(n=>{
+    const p=runs[Math.abs(n)-1];
+    return (n<0?p.slice().reverse():p).slice(0,-1);
+  });
+  const i=path.indexOf(0);
+  assert.deepEqual(path.slice(i).concat(path.slice(0,i)),[0,1,4,2,3]);
+  verifyInteriorJoins(arcs.concat(temp),[],owners,saved.owners);
+});
+
+test('dated joins leave unrelated ownership pages reusable during concurrent saves',async()=>{
+  const {applyInteriorJoins}=await import('../../../tools/data/face-consolidation.mjs');
+  const start='1900-01-01',end='1900-12-31',chain=['a'];
+  const before=Array.from({length:8193},(_,i)=>[i+1,start,end,chain]);
+  const plans=[{faces:[1,2],paths:[[1]],start,end,chain}];
+  const counts={face:{count:1},edge:{count:1}};
+  const {owners}=applyInteriorJoins({plans,counts},{face:{start:9000},edge:{start:9}},[],before);
+  assert.deepEqual(owners.slice(4096,8192),before.slice(4096,8192));
+  assert.deepEqual(owners.toSorted((a,b)=>a[0]-b[0]),[...before.slice(2),[9000,start,end,chain]]);
+});
+
+test('opposite interior runs dissolve only for identical dated owner chains',async()=>{
+  const {planInteriorJoins,planSharedInteriors,applyInteriorJoins,verifyInteriorJoins}=await import('../../../tools/data/face-consolidation.mjs');
+  const runs=[[0,1],[1,2],[2,0],[1,3],[3,2]];
+  const arcs=[[11,1,0,[1,2,3]],[12,2,0,[4,5,-2]]];
+  const start='1800-01-01',end='1800-12-31';
+  const before=[[1,start,end,['p','a']],[2,start,'1800-06-30',['p','a']],[2,'1800-07-01',end,['p','b']]];
+  const plan=planInteriorJoins(arcs,[],before,runs);
+  assert.equal(plan.plans.length,1);
+  assert.equal(plan.plans[0].end,'1800-06-30');
+  const {owners}=applyInteriorJoins(plan,{face:{start:3},edge:{start:13}},arcs,before);
+  assert.deepEqual(owners.slice(0,2),[[1,'1800-07-01',end,['p','a']],before[2]]);
+  assert.deepEqual(arcs.at(-1)[3],[1,4,5,3]);
+  verifyInteriorJoins(arcs,[],before,owners);
+  assert.equal(planInteriorJoins(arcs,[],owners,runs).plans.length,0);
+  const paths=[[0,1,2],[2,0],[1,3],[3,2,1]];
+  const split=planSharedInteriors(Array(4),paths,[[11,1,0,[1,2]],[12,2,0,[3,4]]],[],before);
+  assert.equal(split.plans.length,1);
+  assert.equal(split.plans[0].end,'1800-06-30');
+  const outline=split.plans[0].paths.flat().map(n=>{
+    const p=paths[Math.abs(n)-1];
+    return n<0?p.slice().reverse():p;
+  });
+  assert.deepEqual(outline,[[0,1],[1,3],[3,2],[2,0]]);
+  arcs.at(-1)[3].pop();
+  assert.throws(()=>verifyInteriorJoins(arcs,[],before,owners),/Changed signed boundary/);
 });
 
 test('shared boundary consolidation preserves direction, dates and pending partitions',async()=>{
@@ -722,6 +811,21 @@ test('unmapped historical polities have names and lifetimes without invented own
   assert.throws(()=>build([{...parent,parents:[{...child.parents[0],parentId:id}]},child]),{code:'TIMELINE_CYCLE'});
 });
 
+test('a detached child rejoins its parent without losing directly administered territory',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});
+  const start='1908-10-05',end='1918-10-28';
+  const box=(a,b)=>({type:'Polygon',coordinates:[[[a,0],[b,0],[b,1],[a,1],[a,0]]]});
+  const rows=['p','a','b'].map((id,i)=>({id,start,end,geometry:box(i,i+1)}));
+  w.edit({territories:rows},true);
+  const territories=[{...rows[0],geometry:box(0,3),partitionParent:'restore',remainder:box(0,1)},...rows.slice(1)];
+  assert.throws(()=>w.edit({territories:territories.slice(0,2)}),/partition change/);
+  w.edit({territories},true);
+  assert.deepEqual([...w.active(end,'p').values()],[['p'],['p','a'],['p','b']]);
+  assert.equal(w.geometry(start,'p').coordinates.length,1);
+  assert.equal(w.active('1918-10-29','p').size,0);
+});
+
 test('an administrative partition preserves the parent and cancels its internal edge',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});
@@ -1129,6 +1233,29 @@ test('shared boundary variants split both owners at exact days and restore the o
   }
 });
 
+test('retained source walk keeps a rational junction even when both points project together',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const {makePoint}=await import('../../../scripts/lib/globe-analytic-outlines.mjs');
+  const before=[[0,0],[1,0],['9007199254740993/9007199254740992',0],[1,1],[0,0]];
+  const hash=createHash('sha256').update(JSON.stringify(before)).digest('hex');
+  const make=()=>faceWorkspace({
+    arcs:new Map([[1,{left:11,right:0,data:hash}]]),sides:new Map([[11,[1]]]),
+    topology:{references:new Map([[hash,[1]]]),runs:[before.map(makePoint)]},
+    owners:new Map([[11,[{from:'1919-01-01',to:'1921-12-31',ids:['a']}]]]),
+    alternates:new Map(),periods:[]
+  });
+  const start='1920-01-01',w=make();
+  const edit=(workspace,y)=>workspace.edit({territories:[{
+    id:'a',start,end:'1920-12-31',retainSourceWalk:true,
+    geometry:{type:'Polygon',coordinates:[[[0,0],[1,0],[1,y],[0,0]]]}
+  }]},true);
+  assert.throws(()=>edit(make(),2),/Missing or ambiguous retained side/);
+  edit(w,1);
+  const [face]=w.active(start,'a').keys();
+  assert.deepEqual(w.arcPath(w.sides.get(face)[0],start).map(p=>p.raw),before);
+  assert.deepEqual([...w.active('1919-12-31','a').keys()],[11]);
+});
+
 test('dated ring repair preserves original points and requires review of inferred ownership',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -1138,7 +1265,7 @@ test('dated ring repair preserves original points and requires review of inferre
   const make=protectedFace=>faceWorkspace({
     arcs:new Map([[1,{left:11,right:0,data:hash(before)}]]),sides:new Map([[11,[1]]]),
     topology:{references:new Map([[hash(before),[1]]]),runs:[before.map(raw=>({raw,xy:raw}))]},
-    owners:new Map([[11,[d]]]),alternates:new Map(),decisions:protectedFace?{batches:[{decisions:[d]}]}:null
+    owners:new Map([[11,[d]]]),alternates:new Map(),periods:[],decisions:protectedFace?{batches:[{decisions:[d]}]}:null
   });
   const geometry={type:'Polygon',coordinates:[after]},r={id,start,end,geometry};
   const patch={...r,sourceFace:11,before,after,closedRing:true,sourceIndices:[0,1,null,3]};
@@ -1154,6 +1281,10 @@ test('dated ring repair preserves original points and requires review of inferre
   assert.throws(()=>edit(make(true),{...r,end:d.to,reviewedFragments}),/Changed reviewed fragment/);
   const reviewed=make(true);
   edit(reviewed,{...r,reviewedFragments});
+  const decisions=JSON.parse(reviewed.encode({edits:[]}).files.get(worldFaceRoot+'decisions.json'));
+  assert.deepEqual(decisions.batches[0].decisions,[
+    {...d,to:'1919-12-31'},{...d,from:'1921-01-01'}
+  ]);
   assert.deepEqual([d.from,start,d.to].map(date=>reviewed.active(date,id).has(11)),[true,false,true]);
 });
 

@@ -85,8 +85,18 @@ function readPart(bytes,entry){
 function released(tagName,name,start,length){
   if(!/^library-data-[a-z0-9-]+$/.test(tagName)||!/^[\w.-]+$/.test(name))throw Error('Invalid edition address');
   const range=length===undefined?[]:['--range',start+'-'+(start+length-1)];
-  return execFileSync('curl',['-fsSL','--proto','=https','--proto-redir','=https','--retry','2','--max-time','300',...range,
-    'https://github.com/'+repo+'/releases/download/'+tagName+'/'+name+'?download=1&v='+Date.now()],{stdio:'pipe',maxBuffer:(length??128*1024**2)+1024});
+  // stdout is a pipe. curl cannot truncate it after a partial transfer,
+  // so a retry must use fresh stdout or two responses can be concatenated.
+  for(let attempt=0;;attempt++){
+    try{
+      return execFileSync('curl',['-fsSL','--proto','=https','--proto-redir','=https',
+        '--speed-limit','512','--speed-time','30','--max-time','300',...range,
+        'https://github.com/'+repo+'/releases/download/'+tagName+'/'+name+'?download=1&v='+Date.now()],
+        {stdio:'pipe',maxBuffer:(length??128*1024**2)+1024});
+    }catch(error){
+      if(attempt>=2||![6,7,18,22,28,35,52,55,56,92].includes(error.status))throw error;
+    }
+  }
 }
 const worldManifest='assets/data/territories/faces/world/manifest.json';
 const worldIndex='assets/data/territories/index.json';
@@ -178,6 +188,15 @@ export function edition(revision){
     if(!draft)throw error;
     packed=assetBytes(draft.assets.find(a=>a.name==='edition.json.gz'));
   }
+  return remember(revision,editionView(revision,packed,draft));
+}
+
+// Local sealed packs are available before upload. Never cache them as remote.
+export function preparedEditionView({revision,packed,batches}){
+  return editionView(revision,packed,undefined,batches);
+}
+function editionView(revision,packed,draft,batches){
+  const name=tag(revision);
   const meta=editionDescriptor(revision,packed);
   const {index,parent,base,locations}=meta;
   const packs=new Map();
@@ -193,7 +212,7 @@ export function edition(revision){
   }
   function packedPart(e){
     if(!packs.has(e.object)){
-      const bytes=draft?assetBytes(draft.assets.find(a=>a.name===e.object)):released(name,e.object);
+      const bytes=batches?batches.get(e.object):draft?assetBytes(draft.assets.find(a=>a.name===e.object)):released(name,e.object);
       if(contentHash(bytes)!==e.object)throw Error('Invalid edition pack digest');
       if(packs.size>=4)packs.delete(packs.keys().next().value);
       packs.set(e.object,bytes);
@@ -227,7 +246,7 @@ export function edition(revision){
     if(!Object.hasOwn(locations,path))return edition(base).location(path);
     const e=locations[path];
     if(e.edition)return edition(e.edition).location(path);
-    if(draft)throw Error('A draft has no public transport');
+    if(draft||batches)throw Error('A draft has no public transport');
     if(e.blocks){
       const original=e.blocks.find(b=>b.original)?.original;
       let baseline;
@@ -240,8 +259,8 @@ export function edition(revision){
     }
     return {...e,tag:name};
   }
-  return remember(revision,{revision,parent,base,locations,index,read,packedPart,prefetch,location,draft,packed,reviewRecords:meta.reviewRecords,
-    decode:entry=>decodeLibraryArchiveBytes(read(entry.stored),entry,{readStored:read})});
+  return {revision,parent,base,locations,index,read,packedPart,prefetch,location,draft,packed,reviewRecords:meta.reviewRecords,
+    decode:entry=>decodeLibraryArchiveBytes(read(entry.stored),entry,{readStored:read})};
 }
 
 // Inherit verified locations, never copy unchanged bodies into another release.

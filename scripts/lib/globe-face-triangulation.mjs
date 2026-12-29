@@ -65,7 +65,7 @@ export function containsSourcePoint(ring,point){
   }
   return inside;
 }
-function turn(a,b,c){
+export function turn(a,b,c){
   const dx=b.xy[0]-a.xy[0],dy=b.xy[1]-a.xy[1];
   const ex=c.xy[0]-a.xy[0],ey=c.xy[1]-a.xy[1];
   const cross=dx*ey-dy*ex;

@@ -3,6 +3,23 @@ import{encodeChunkedArchive,decodeLibraryArchiveBytes,archiveStoredResources,arc
 import{decodeArchiveEntry,prefetchArchiveEntries}from'../../../tools/data/library-context.mjs';import{territorialSourceIndex,readTerritorialArchiveEntity}from'../../../tools/data/territorial-source-archive.mjs';
 import{encodeTerritorialSource}from'../../../tools/data/territorial-source-codec.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
+test('coastal publication binds only the reviewed dated replacements alongside territory changes',async()=>{
+  const {reviewedLandPaths}=await import('../../../tools/data/library-store.mjs');
+  const base={url:'base'},mp='assets/data/physical-land/v1/manifest.json';
+  const fixture=(id,water=[])=>{
+    const sha256=hash(id),url='assets/data/physical-land/v1/replacements/sha256-'+sha256+'.json.gz';
+    const asset={storageLayout:'regional-land-v1',base,replacement:{url,sha256,compressedBytes:1}};
+    const bytes=Buffer.from(JSON.stringify({asset:base,waterObjects:water,neutralLandPeriods:[{validFrom:'1900-01-01',asset}]}));
+    return {bytes,url,files:{[mp]:{sha256:hash(bytes)},[url]:{sha256,bytes:1},'assets/data/territories/index.json':{sha256}}};
+  };
+  const a=fixture('a'),b=fixture('b'),c=fixture('c',['other']);
+  const allow=n=>reviewedLandPaths(a.files,n.files,{before:a.bytes,after:n.bytes});
+  assert.deepEqual(allow(b),new Set([a.url,b.url,mp]));
+  assert.throws(()=>allow(c),/Unpaired/);
+  delete b.files[b.url];
+  assert.throws(()=>allow(b),/Unverified/);
+});
+
 test('remote archive verifies transfer and restore, and refuses a changing source',async t=>{
   const {archiveRemoteFile,readRemoteFile,restoreRemoteFile}=await import('../../../tools/data/library-remote.mjs');
   const root=fs.mkdtempSync(path.join(tmpdir(),'pando-remote-'));
@@ -102,7 +119,7 @@ test('encoder rejects excessive part inventory before constructing outputs',()=>
 
 test('face candidate resumes from verified local inputs without publication or network',async t=>{
   const {faceEditionInputs,storeLibraryData}=await import('../../../tools/data/library-store.mjs');
-  const {planEdition,verifyPreparedEdition,uploadEdition}=await import('../../../tools/data/library-editions.mjs');
+  const {planEdition,verifyPreparedEdition,preparedEditionView,uploadEdition}=await import('../../../tools/data/library-editions.mjs');
   const {default:cp}=await import('node:child_process'),{syncBuiltinESMExports}=await import('node:module');
   const root=fs.mkdtempSync(path.join(tmpdir(),'pando-face-inputs-'));
   const shared=path.join(root,'.library-data','repository');
@@ -141,6 +158,10 @@ test('face candidate resumes from verified local inputs without publication or n
   const plan=planEdition(parent,index(next),new Map([[key,next]]));
   const verify=(candidate=plan,channel='work/active')=>verifyPreparedEdition(candidate,p.revision,channel);
   assert.deepEqual(verify().index,index(next));
+  const sealed=preparedEditionView(plan);
+  assert.deepEqual(sealed.decode(sealed.index.files[key]),next);
+  assert.equal(calls.length,0);
+  assert.throws(()=>preparedEditionView({...plan,packed:p.packed}),/descriptor hash/);
   assert.throws(()=>verify({...plan,batches:new Map()}),/packs/);
   assert.throws(()=>verify({...plan,batches:new Map([[[...plan.batches.keys()][0],body]])}),/pack/);
   assert.throws(()=>verify({...plan,packed:p.packed}),/descriptor/);

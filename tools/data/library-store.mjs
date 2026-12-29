@@ -717,7 +717,7 @@ export function resumeFaceCatalog({root=defaultRoot,original,base,changed,remova
     faceInputs:inputs,removalReceipts,prepare:()=>updates});
 }
 
-export async function publishFaceEdition({root=defaultRoot,base,source,branch='work/active',resume=false}){
+export async function publishFaceEdition({root=defaultRoot,base,source,landReview,branch='work/active',resume=false}){
   const shared=librarySharedCheckout(root),checkout=faceCheckout(shared,branch);
   validateExpectedLibraryRevision(base);
   validateExpectedLibraryRevision(source);
@@ -735,11 +735,11 @@ export async function publishFaceEdition({root=defaultRoot,base,source,branch='w
       if(plan.revision!==source)throw Error('Unexpected prepared face edition');
       const candidate=verifyPreparedEdition(plan,base,branch);
       store.verifyCandidate(source);
-      selectedFacePaths(remoteEdition(base).index.files,candidate.index.files);
+      selectedFacePaths(remoteEdition(base).index.files,candidate.index.files,landReview);
       if(work)viewerPublicationState(root,libraryPublicationRef(branch));
       uploadEdition(plan);
     }
-    const result=publishLibraryRuntime({root,prefixes:facePublicationPaths(base,source,root),expectedRemote:base,
+    const result=publishLibraryRuntime({root,prefixes:facePublicationPaths(base,source,root,landReview),expectedRemote:base,
       sourceRevision:source,branch,connectViewer:work,updateAppPin:work,resume});
     if(!store.lookup(result.revision)){
       if(!work)throw Error('Verification edition changed during publication');
@@ -753,22 +753,51 @@ export async function publishFaceEdition({root=defaultRoot,base,source,branch='w
   }finally{store.close();}
 }
 
-function selectedFacePaths(a,b){
+// Joint coastline reviews may replace the dated deltas only. The base
+// coastline, water layers and the set of effective dates remain pinned.
+export function reviewedLandPaths(a,b,review){
+  const path='assets/data/physical-land/v1/manifest.json';
+  const selected=new Set();
+  if(!review)return selected;
+  function unpack(files,bytes){
+    if(files[path]?.sha256!==contentHash(bytes))throw Error('Changed coastal review manifest');
+    const manifest=JSON.parse(bytes);
+    for(const row of manifest.neutralLandPeriods){
+      const {asset}=row,part=asset.replacement;
+      if(asset.storageLayout!=='regional-land-v1'||!isDeepStrictEqual(asset.base,manifest.asset)||
+        !/^[a-f0-9]{64}$/.test(part.sha256)||
+        part.url!=='assets/data/physical-land/v1/replacements/sha256-'+part.sha256+'.json.gz'||
+        files[part.url]?.sha256!==part.sha256||files[part.url].bytes!==part.compressedBytes)
+        throw Error('Unverified coastal replacement');
+      selected.add(part.url);
+      delete row.asset;
+    }
+    return manifest;
+  }
+  if(!isDeepStrictEqual(unpack(a,review.before),unpack(b,review.after))||
+    a[path].sha256===b[path].sha256||a[builtinIndexPath]?.sha256===b[builtinIndexPath]?.sha256)
+    throw Error('Unpaired coastal review');
+  selected.add(path);
+  return selected;
+}
+
+function selectedFacePaths(a,b,landReview){
+  const land=reviewedLandPaths(a,b,landReview);
   const paths=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(p=>a[p]?.sha256!==b[p]?.sha256);
-  if(!paths.length||paths.some(p=>p!==identityRegistryPath&&(!p.startsWith(builtinDirectory)||
+  if(!paths.length||paths.some(p=>!land.has(p)&&p!==identityRegistryPath&&(!p.startsWith(builtinDirectory)||
     !/^(index\.json|(?:faces\/world|countries|country-parts)\/.+)$/.test(p.slice(builtinDirectory.length)))))
     throw Error('Unexpected face publication scope');
   return paths;
 }
 
-function facePublicationPaths(base,source,root){
+function facePublicationPaths(base,source,root,landReview){
   const shared=librarySharedCheckout(root);
   validateExpectedLibraryRevision(base);
   validateExpectedLibraryRevision(source);
   if(remoteEdition(source).parent!==base)throw Error('Face publication baseline changed');
   const table=rev=>remoteEdition(rev).index.files;
   const a=table(base),b=table(source);
-  const paths=selectedFacePaths(a,b);
+  const paths=selectedFacePaths(a,b,landReview);
   if(paths.includes(identityRegistryPath)){
     const index=JSON.parse(decodeArchiveEntry(shared,b[builtinIndexPath],source));
     if(!paths.includes(builtinIndexPath)||index.countryObjects?.sourcePath!==identityRegistryPath||

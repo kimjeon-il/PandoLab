@@ -1,4 +1,4 @@
-import {edition as remoteEdition,numberLedger,reviewChannel} from './library-editions.mjs';
+import {edition as remoteEdition,preparedEditionView,numberLedger,reviewChannel} from './library-editions.mjs';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {editCache} from './face-edit-cache.mjs';
@@ -29,7 +29,9 @@ export function openFaceIndex(cwd,revision,progress=()=>{},{interactive=false}={
  try{
  let dataRevision=revision,meta=store.catalog(revision);
  if(!meta){
-  const inputs=faceEditionInputs(defaultRoot,revision);
+  const plan=store.prepared(revision);
+  const local=plan&&preparedEditionView(plan);
+  const inputs=local?{parent:local,read:path=>local.decode(local.index.files[path])}:faceEditionInputs(defaultRoot,revision);
   const files=inputs.parent.index.files;
   // Historical snapshots keep their own filenames. Resolve the immutable archive by role.
   const manifests=Object.keys(files).filter(p=>p.endsWith('/faces/world/manifest.json'));

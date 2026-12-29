@@ -226,20 +226,34 @@ export function encodeFaceTopology(data,history){
     const forms=sourcePairs.get(raw.join(','));
     if(forms)forms.set(JSON.stringify(raw),raw);
   }
-  let visits=0,uses=0;
-  function point(raw){
-    visits++;
+  let visits=0,uses=0,vertexCount=0;
+  function point(raw,stored=false){
+    if(!stored)visits++;
     let pair=canonicalSourcePair(raw),key=pair.join(',');
     const forms=sourcePairs.get(key);
     if(forms){
       pair=forms.get(JSON.stringify(raw))??forms.get(JSON.stringify(pair))??forms.values().next().value;
       if(forms.size>1)key=JSON.stringify(pair);
     }
-    if(!points.has(key)){
-      points.set(key,points.size);
-      vertex.add(pair);
+    if(stored||!points.has(key)){
+      if(!points.has(key))points.set(key,vertexCount);
+      vertex.add(stored?raw:pair);
+      vertexCount++;
     }
     return points.get(key);
+  }
+  // Saved inspections address vertices by slot and signed page. An earlier
+  // arc in traversal order must not renumber an unrelated country's rings.
+  // Seal even a partially filled page before appending new coordinates.
+  if(data.topology?.vertexPages){
+    for(const page of data.topology.vertexPages){
+      for(let i=0;i<page.count;i++)point(originals[vertexCount].raw,true);
+      vertex.flush();
+      const saved=chunks.vertex.at(-1);
+      if(saved.file!==page.file||saved.count!==page.count||saved.sha256!==page.sha256)
+        throw Error('Changed source vertex page '+page.file);
+    }
+    if(vertexCount!==originals.length)throw Error('Incomplete source vertex pages');
   }
   function intern(ids){
     uses++;
@@ -277,7 +291,7 @@ export function encodeFaceTopology(data,history){
     periods:data.periods.length?put('periods.json',data.periods):null};
   if(data.displayCoalescences?.length)manifest.displayCoalescences=data.displayCoalescences;
   put('manifest.json',manifest);
-  return {files,stats:{vertices:points.size,visits,runs:count,uses}};
+  return {files,stats:{vertices:vertexCount,visits,runs:count,uses}};
 }
 
 // Reshapes preserve incidence. A certified frontier can also repartition

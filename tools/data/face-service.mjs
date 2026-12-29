@@ -342,7 +342,7 @@ async function handle(q){
         (request.territories?.length&&request.territories.every(t=>t.historyOnly===true)&&
           request.definitions?.every(d=>d.history&&request.territories.some(t=>t.id===d.id)))||
         (request.territories?.some(t=>t.partitionParent)&&!request.seams?.length&&
-          request.territories.every(t=>Object.keys(t).every(k=>['id','start','end','geometry','partitionParent'].includes(k))&&
+          request.territories.every(t=>Object.keys(t).every(k=>['id','start','end','geometry','partitionParent','reviewedFragments','remainder'].includes(k))&&
             appliedRanges[i].some(r=>r.owners.includes(t.id))))||
         // A patch-only batch cannot satisfy the workspace's active-peer
         // replacement rule. Check for ancestor owners and slivers as well.
@@ -354,7 +354,7 @@ async function handle(q){
         // Plain replacements reject shared ownership in replaceTerritories.
         // New identities and parent-only edits also affect just these descriptors.
         (request.territories?.length&&!request.seams?.length&&
-          request.territories.every(t=>(t.geometry||t.geometry===null)&&Object.keys(t).every(k=>['id','start','end','geometry','faceChanges'].includes(k))&&
+          request.territories.every(t=>(t.geometry||t.geometry===null)&&Object.keys(t).every(k=>['id','start','end','geometry','faceChanges','retainSourceWalk','reviewedFragments'].includes(k))&&
             (!t.faceChanges||(!t.faceChanges.add?.length&&t.faceChanges.remove?.every(face=>
               appliedRanges[i].some(r=>r.face===face&&r.owners.length===1&&r.owners[0]===t.id))))&&
             appliedRanges[i].some(r=>r.owners.length===1&&r.owners[0]===t.id&&r.start===t.start&&r.end===t.end))&&
