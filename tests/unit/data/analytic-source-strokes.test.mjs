@@ -11,6 +11,21 @@ const owners=new Map([[10,[{from:'1900-01-01',to:'9999-12-31',ids:['A']}]], [11,
 async function prepare(arcs){const bytes=new Map(),archive=streamAnalyticBandArchive({sourceDigest,*iterateArcs(){yield*arcs},ownerHistories(){return owners}},bands,(k,v)=>bytes.set(k,v));return createAnalyticBandReader(archive.manifest,{manifestSha256:archive.manifestSha256,sourceDigest,getChunk:async k=>bytes.get(k)});}
 const style={borders:true,normal:{width:1,alpha:1,rgba:[0,0,0,255]},internal:{width:1,alpha:1,rgba:[0,0,0,255],dash:[3,2]},roles:[null,{width:3,alpha:1,rgba:[255,0,0,255]}],selected:[]};
 const width=80,height=70,viewportWidth=80,viewportHeight=70;
+test('split exterior runs respect project visibility and the selected owner',async()=>{
+ const points=[[0,-1],[0,0],[0,1]],day='1918-09-01';
+ const segments=[points,points.toReversed()].map((points,i)=>({arcId:i+1,left:10+i,right:0,points,sourceSha256:sha(points)}));
+ const readScope=async()=>({closedPlanarVerified:true,segments,arcEditions:new Map(segments.map(e=>[e.arcId,{base:e.sourceSha256,variants:[]}])),
+  ownerHistories:new Map([[10,owners.get(10)],[11,[{from:day,to:day,ids:['A','B']}]]])});
+ const camera=createGlobeCamera({center:[0,0],zoom:10,bearing:0,pitch:0,roll:0},{width,height});
+ const frame=(child,id,borders=true)=>rasterizeAnalyticSourceStrokes({camera,day,width,height,viewportWidth,viewportHeight,
+  paint:[['A',true],['B',child]],styles:{...style,borders,selected:[[id,1]]},readScope,bands:[[-90,90]]});
+ assert.equal((await frame(false,'A')).stats.painted,0);
+ assert.equal((await frame(true,'A',false)).stats.painted,0);
+ assert.ok((await frame(true,'A')).stats.painted>0);
+ assert.ok((await frame(true,'B',false)).stats.painted>0);
+ segments.pop();
+ assert.ok((await frame(false,'A')).stats.painted>0);
+});
 async function run(readScope,day,center,override={},bandOrder=bands){const camera=createGlobeCamera({center,zoom:10,bearing:12,pitch:10,roll:8},{width,height,left:6,right:0,top:0,bottom:4});return rasterizeAnalyticSourceStrokes({camera,day,width,height,viewportWidth,viewportHeight,paint:[['A',true],['B',true]],styles:{...style,...override},readScope,bands:bandOrder});}
 test('verified signed borders: exact same terminal owner cancels, dated peer emits selected stroke',async()=>{
  const reader=await prepare([arc(1,10,11,[[0,-2],[0,2]]),arc(2,10,0,[[0,2],[-2,2],[-2,-2],[0,-2]]),arc(3,11,0,[[0,-2],[2,-2],[2,2],[0,2]])]);

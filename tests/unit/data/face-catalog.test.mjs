@@ -72,6 +72,19 @@ test('comparison keeps both traversals of a shared run while editing exposes it 
   assert.equal(w.segments(date,'A').size,3);
 });
 
+test('signed administrative sides follow the dated parent without losing the child boundary',async()=>{
+  const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
+  const from='1918-09-01',to='1919-01-01',line=[[1,0],[1,1]];
+  const w=faceWorkspace({arcs:new Map([[1,{left:1,right:0,data:'a'}],[2,{left:2,right:0,data:'b'}]]),
+    sides:new Map([[1,[1]],[2,[2]]]),alternates:new Map(),
+    owners:new Map([[1,[{from,to,ids:['A']}]],[2,[{from,to:from,ids:['A','B']}]]]),
+    topology:{references:new Map([['a',[1]],['b',[-1]]]),runs:[line.map(raw=>({raw,xy:raw}))]}});
+  assert.deepEqual(w.comparisonPaths(from,'A'),[]);
+  assert.deepEqual(w.comparisonPaths(from,'B'),[line]);
+  assert.equal(w.boundaries(from,'A').length,0);
+  assert.deepEqual(w.comparisonPaths(to,'A'),[line]);
+});
+
 test('a replacement spanning a handover preserves the previous owner through the transfer eve',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const previous={from:'1918-10-31',to:'1918-11-03',ids:['AUT']};

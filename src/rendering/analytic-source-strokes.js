@@ -63,6 +63,9 @@ export async function rasterizeAnalyticSourceStrokes({camera,day,width,height,vi
  }
  function line(a,b,style){if(!style||style.width<=0||style.alpha<=0)return;for(let k=-1;k<=1;k++){const q=cutRange(a,b,west+360*k,south,east+360*k,north);if(q){project(...q,style);break;}}}
  for(const band of bands){signal?.throwIfAborted();if(band[1]<=south||band[0]>=north)continue;const source=await readScope(band[0],band[1],{signal});if(!source.closedPlanarVerified)fail('uncertified source closure');
+  // Separate faces may reference the same run in opposite directions.
+  // Match exact source endpoints before clipping, after project filtering.
+  const exterior=new Map();
   // Arc editions which move out of the band are explicitly represented in
   // the source manifest; do not accidentally render their inactive base.
   for(const run of source.segments){const edition=source.arcEditions.get(run.arcId),active=edition?.variants.find(v=>v.from<=day&&day<=v.to)??{sourceSha256:edition?.base,from:null,to:null};
@@ -75,8 +78,24 @@ export async function rasterizeAnalyticSourceStrokes({camera,day,width,height,vi
     if(a[0]===b[0]&&Math.abs(a[0])===180){const lo=Math.max(Math.min(a[1],b[1]),band[0]),hi=Math.min(Math.max(a[1],b[1]),band[1]);if(lo<hi){const westSide=b[1]>a[1]?l:r,eastSide=b[1]>a[1]?r:l;seam.push({lo,hi,side:a[0]===180?'west':'east',chain:a[0]===180?westSide:eastSide});}continue;}
     // A crossing source segment is stored in both bands; clip to each band
     // rather than drawing duplicate alpha or retaining an unbounded key set.
-    const q=cutRange(a,b,-180,band[0],180,band[1]);if(q)line(...q,style);
+    if(!l.length&&!r.length)continue;
+    const q=cutRange(a,b,-180,band[0],180,band[1]);if(!q)continue;
+    if(l.length&&r.length){line(...q,style);continue;}
+    if(Math.min(a[1],b[1])>north||Math.max(a[1],b[1])<south)continue;
+    const x=run.points[i-1].join(','),y=run.points[i].join(',');
+    const key=x<y?x+';'+y:y+';'+x;
+    let pair=exterior.get(key);
+    if(!pair){pair={q,left:[],right:[],conflict:false};exterior.set(key,pair);}
+    const side=(x<y)===Boolean(l.length)?'left':'right',chain=l.length?l:r;
+    const prev=pair[side];
+    if(prev.some((id,j)=>j<chain.length&&id!==chain[j]))pair.conflict=true;
+    if(chain.length>prev.length)pair[side]=chain;
    }
+  }
+  for(const {q,left,right,conflict} of exterior.values()){
+   if(conflict){
+    for(const chain of [left,right])if(chain.length)line(...q,roleFor(chain,[],normalized,selected));
+   }else line(...q,roleFor(left,right,normalized,selected));
   }
  }
  // Pair physically coincident +/-180 meridian pieces. Different source

@@ -282,16 +282,39 @@ export function faceWorkspace(data){
     }
     return result;
   }
-  function* boundaryRuns(date,owner){
+  // A run can adjoin different administrative faces in successive
+  // periods. Resolve both signed incidences using the dated face set.
+  function* boundaryIncidences(date,owner){
     const selected=active(date,owner);
     const ids=new Set();
     for(const face of selected.keys())for(const id of data.sides.get(face))ids.add(id);
+    const sides=new Map(),ordered=[];
     for(const id of ids){
       const {left,right}=data.arcs.get(id);
       const a=selected.get(left)?.includes(owner)??false,b=selected.get(right)?.includes(owner)??false;
       if(a===b)continue;
-      for(const ref of version(id,date).refs)yield Math.abs(ref);
+      const chain=selected.get(a?left:right);
+      for(const ref of version(id,date).refs){
+        const run=Math.abs(ref);
+        if(!sides.has(run))sides.set(run,[]);
+        const incidence={id,ref,chain,side:a?ref:-ref};
+        sides.get(run).push(incidence);
+        ordered.push(incidence);
+      }
     }
+    for(const rows of sides.values()){
+      // Only a bilateral administrative seam is resolved here. Identical
+      // chains on separate shells remain visible to the outline audit.
+      if(rows.length===2){
+        const [a,b]=rows;
+        if(a.side===-b.side&&a.chain[0]===b.chain[0]&&
+           (a.chain.length!==b.chain.length||a.chain.some((id,i)=>id!==b.chain[i])))a.shared=b.shared=true;
+      }
+    }
+    for(const row of ordered)if(!row.shared)yield row;
+  }
+  function* boundaryRuns(date,owner){
+    for(const {ref} of boundaryIncidences(date,owner))yield Math.abs(ref);
   }
   function segments(date,owner,onlyRun){
     const result=new Map();
@@ -306,17 +329,13 @@ export function faceWorkspace(data){
   // A run slot belongs to this reader only. The signed edge and its end
   // vertices identify a directed path even after repacking the vertex pages.
   function boundaries(date,id){
-    const selected=active(date,id),seen=new Set(),rows=[];
-    for(const face of selected.keys())for(const n of data.sides.get(face)){
-      const {left,right}=data.arcs.get(n);
-      if(!!selected.get(left)?.includes(id)===!!selected.get(right)?.includes(id))continue;
-      for(const ref of version(n,date).refs){
+    const seen=new Set(),rows=[];
+    for(const {id:n,ref} of boundaryIncidences(date,id)){
         const run=Math.abs(ref);
         if(seen.has(run))continue;
         seen.add(run);
         const points=path(run),ends=[canonicalSourcePair(points[0].raw),canonicalSourcePair(points.at(-1).raw)];
         rows.push({boundary:{edge:String(n),ends,direction:Math.sign(ref)},run,points});
-      }
     }
     return rows;
   }
