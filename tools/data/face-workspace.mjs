@@ -284,7 +284,7 @@ export function faceWorkspace(data){
   }
   // A run can adjoin different administrative faces in successive
   // periods. Resolve both signed incidences using the dated face set.
-  function* boundaryIncidences(date,owner){
+  function* boundaryIncidences(date,owner,audit=false){
     const selected=active(date,owner);
     const ids=new Set();
     for(const face of selected.keys())for(const id of data.sides.get(face))ids.add(id);
@@ -297,7 +297,7 @@ export function faceWorkspace(data){
       for(const ref of version(id,date).refs){
         const run=Math.abs(ref);
         if(!sides.has(run))sides.set(run,[]);
-        const incidence={id,ref,chain,side:a?ref:-ref};
+        const incidence={id,ref,chain,side:a?ref:-ref,opposite:a?right:left};
         sides.get(run).push(incidence);
         ordered.push(incidence);
       }
@@ -307,6 +307,9 @@ export function faceWorkspace(data){
       // chains on separate shells remain visible to the outline audit.
       if(rows.length===2){
         const [a,b]=rows;
+        // Two independent exterior records still require a source repair,
+        // even if the project can resolve their visible parent at runtime.
+        if(audit&&!a.opposite&&!b.opposite)continue;
         if(a.side===-b.side&&a.chain[0]===b.chain[0]&&
            (a.chain.length!==b.chain.length||a.chain.some((id,i)=>id!==b.chain[i])))a.shared=b.shared=true;
       }
@@ -324,7 +327,7 @@ export function faceWorkspace(data){
   function comparisonPaths(date,owner){
     // The checker XORs each undirected edge. Preserve every occurrence,
     // including a seam traversed by two distinct arcs in opposite directions.
-    return Array.from(boundaryRuns(date,owner),run=>path(run).map(p=>p.raw));
+    return Array.from(boundaryIncidences(date,owner,true),({ref})=>path(Math.abs(ref)).map(p=>p.raw));
   }
   // A run slot belongs to this reader only. The signed edge and its end
   // vertices identify a directed path even after repacking the vertex pages.
