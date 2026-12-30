@@ -1005,6 +1005,27 @@ test('Three globe preserves polar, date-line and microstate surfaces',async({pag
  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(row=>row.id))).toContain('VAT');
 });
 
+test('Cameroon federation chooser releases the next map click after Escape',async({page})=>{
+ const {go}=await openGeographicSampleMap(page);
+ await month(page,'1962-02');
+ await go([9.44,4.05],9);
+ const west=[9.35841454,4.04347907],east=[9.40392867,3.92782869];
+ const chooser=page.locator('#objectChooser');
+ const options=chooser.getByRole('option');
+ await clickGeographicPoint(page,west);
+ await expect(options.first()).toBeFocused();
+ await page.keyboard.press('Escape');
+ await expect(chooser).toBeHidden();
+ // The east point would land on the previous chooser's parent option.
+ for(const [point,name,id] of [[east,'동카메룬','CME'],[west,'서카메룬','CMW']]){
+  await clickGeographicPoint(page,point);
+  await expect(options).toHaveText(['카메룬',name]);
+  await chooser.getByRole('option',{name,exact:true}).click();
+  await expect(chooser).toBeHidden();
+  await expect.poll(()=>page.evaluate(()=>window.__PANDOLAB_VIEWER__.selectionSnapshot().items.map(row=>row.id))).toEqual([id]);
+ }
+});
+
 test('territorial color follows Soviet parent and restores independent Ukraine',async({page})=>{
  const {go,paint}=await openGeographicSampleMap(page);
  const initial=await page.evaluate(()=>window.__PANDOLAB_VIEWER__.builtinMonth().month);

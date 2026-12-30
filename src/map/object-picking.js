@@ -279,6 +279,11 @@ export function createObjectPicking({performanceRecorder = null, closeActiveOver
       const current = items.indexOf(document.activeElement);
       const delta = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
       event.stopPropagation();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeObjectChooser({ restoreFocus: true });
+        return;
+      }
       if (event.key === 'Delete' || event.key === 'Backspace') {
         event.preventDefault();
         return;
