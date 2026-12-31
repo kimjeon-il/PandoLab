@@ -16,7 +16,7 @@ export const territorialDataRoot=fileURLToPath(new URL("../../assets/data/territ
 export const territorialSourceRoot=process.env.PANDOLAB_LIBRARY_SOURCE_ROOT
   ? path.resolve(process.env.PANDOLAB_LIBRARY_SOURCE_ROOT) : path.join(territorialDataRoot,'source');
 export const entityFileName=entityId=>{
-  if(!/^[a-z]+:[A-Za-z0-9_-]+$/.test(entityId))throw new Error(`Unsafe entity ID: ${entityId}`);
+  if(!/^(?:source|waterbody):[A-Za-z0-9_-]+$/.test(entityId))throw new Error(`Unsafe entity ID: ${entityId}`);
   return `${entityId.replace(':','-')}.json`;
 };
 const read=file=>JSON.parse(fs.readFileSync(file,'utf8'));

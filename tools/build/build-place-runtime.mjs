@@ -22,7 +22,7 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const OUTPUT_PREFIX = 'assets/data/places/';
 const CATALOG_FILE = 'reviewed-records-v1.json', LIFETIMES_FILE = 'urban-lifetimes-v1.json', MANIFEST_FILE = 'manifest.json';
 const APPROVAL_NAME = 'runtime-release-approvals-v1.json';
-const CAPITAL_REVIEW = 'reports/places/territorial-capitals-v1.json';
+const CAPITAL_REVIEW = OUTPUT_PREFIX + 'territorial-capitals-reviewed-v1.json';
 const REVIEW_FILE = /^tier1-major-cities-batch\d{2}[-a-z0-9]*\.json$/u;
 
 const hash = (name, bytes) => createHash(name).update(bytes).digest('hex');
@@ -331,7 +331,8 @@ function applyCapitalReview(catalog, review) {
   }
   const index = Object.create(null);
   for (const {countryId, status, periods} of review.entities) {
-    if (!countryId || Object.hasOwn(index, countryId) || !['documented','none','unknown'].includes(status)
+    if (typeof countryId !== 'string' || !/^(?:[A-Z]{3}|source:[A-Za-z0-9_-]+)$/.test(countryId)
+        || Object.hasOwn(index, countryId) || !['documented','none','unknown'].includes(status)
         || !Array.isArray(periods) || (status === 'documented') !== (periods.length > 0))
       throw new Error('Invalid capital assignment for ' + countryId);
     const rows = [];
@@ -441,10 +442,11 @@ async function generatePlaceRelease({ reviewDirectory, populationDirectory, life
   const displayRanking = generateApprovedPlaceDisplayRanks(catalog.records,
     populationSources.records, populationSources.sourceSha256);
   const baseline = lifetimeBase ?? JSON.parse(readLibraryDataFile(OUTPUT_PREFIX + LIFETIMES_FILE));
-  const reviewPath = reviewDirectory ? join(reviewDirectory, 'territorial-capitals-v1.json')
-    : reportPath(CAPITAL_REVIEW, {access:'read'});
+  const capitalReview = reviewDirectory
+    ? readFileSync(join(reviewDirectory, 'territorial-capitals-reviewed-v1.json'))
+    : readLibraryDataFile(CAPITAL_REVIEW, {fetch:true});
   return buildPlaceEdition({catalog, displayRanking, lifetimeBase:buildReleaseLifetimes(catalog, baseline),
-    capitalReview:JSON.parse(readFileSync(reviewPath, 'utf8'))});
+    capitalReview:JSON.parse(capitalReview)});
 }
 
 async function publishPlaceRelease({ check = false } = {}) {
