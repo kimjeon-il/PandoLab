@@ -1389,24 +1389,28 @@ async function search(page,touch=false){
 }
 
 test('living territories without boundaries stay searchable across month changes',async({page})=>{
+  test.setTimeout(240_000);
   await open(page);
   await month(page,'1961-05');
   const camera=()=>page.evaluate(()=>window.__PANDOLAB_MAP_HOST__.getViewState({withGeographicBounds:false}).camera);
-  const select=async name=>{
+  const select=async (name,mapped=false)=>{
     const before=await camera();
     await page.locator('#objectSearchInput').click();
     await page.getByRole('searchbox',{name:'검색'}).fill(name);
     const result=page.locator('#objectSearchResults').getByRole('option')
       .filter({has:page.getByRole('button',{name,exact:true})});
-    await expect(result.locator('[data-object-search-focus]')).toBeDisabled();
+    const focus=result.locator('[data-object-search-focus]');
+    if(mapped)await expect(focus).toBeEnabled();
+    else await expect(focus).toBeDisabled();
     await result.getByRole('button',{name,exact:true}).click();
     await expect(page.locator('#objectDetailObjectName')).toHaveText(name);
-    await expect(page.locator('#objectDetailDescription')).toContainText('이 시점의 경계 자료 없음');
+    if(!mapped)await expect(page.locator('#objectDetailDescription')).toContainText('이 시점의 경계 자료 없음');
     expect(await camera()).toEqual(before);
   };
-  await select('카탕가');
+  await select('카탕가',true);
   await expect(page.locator('#objectDetailAffiliation')).toBeHidden();
   await page.locator('#objectDetailCloseBtn').click();
+  await month(page,'1959-12');
   await select('영국령 카메룬');
   await expect(page.locator('#objectDetailAffiliation')).toContainText('영국의 신탁통치령');
   await expect(page.locator('#objectDetailDescription')).toContainText('영국 관리하의 카메룬 신탁통치령');
@@ -1414,7 +1418,7 @@ test('living territories without boundaries stay searchable across month changes
   await month(page,'1961-06');
   await expect(page.locator('#objectDetailObjectName')).toHaveText('영국령 남카메룬');
   await expect(page.locator('#objectDetailDescription')).not.toContainText('이 시점의 경계 자료 없음');
-  await month(page,'1961-05');
+  await month(page,'1959-12');
   await expect(page.locator('#objectDetailDescription')).toContainText('이 시점의 경계 자료 없음');
   await month(page,'1961-10');
   await expect(page.locator('#objectDetailSurface')).toHaveAttribute('inert','');

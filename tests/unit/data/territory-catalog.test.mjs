@@ -43,6 +43,24 @@ test('territorial catalog reconciles native and historical owners once, preservi
   assert.equal(files.size,0);
 });
 
+test('two regimes can cite one original while a directly authored territory needs no file',()=>{
+  const {index,save,receipt}=fixture();
+  const timeline=index.readIndex.identities[1].properties.metadata.historicalTimeline;
+  timeline.sourceEntityIds=['source:A'];
+  index.entities.push({entityId:'CCC'});
+  index.readIndex.identities.push({id:'CCC',properties:{metadata:{historicalTimeline:{sourceEntityIds:['source:direct']}}}});
+  const write=()=>save(new Map([[worldIndexPath,bytes(index)]]));
+  const merged=write();
+  const [first,second,direct]=merged.sourceIdentities;
+  assert.deepEqual(first.originals,second.originals);
+  assert.deepEqual(direct.originals,[]);
+  assertTerritoryWrite(merged,receipt);
+  timeline.sourceEntityIds.push('source:A');
+  assert.throws(write,/invalid territory provenance/);
+  timeline.sourceEntityIds=['BBB'];
+  assert.throws(write,/invalid territory provenance/);
+});
+
 test('a face or source change updates the same catalog and rejects a stale publication',()=>{
   const {save,receipt,baseline,before}=fixture();
   const run=worldDirectory+'faces/world/run/00001.json',raw=bytes([[1,2]]);
