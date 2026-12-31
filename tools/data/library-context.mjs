@@ -1,10 +1,11 @@
-import {edition,editionDescriptor} from './library-editions.mjs';
+import {edition,editionDescriptor,decodeEditionEntries} from './library-editions.mjs';
+import {cacheBytes} from '../../scripts/lib/local-cache-budget.mjs';
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {closeSync,existsSync,lstatSync,mkdirSync,openSync,readFileSync,readdirSync,realpathSync,statfsSync,unlinkSync,writeFileSync} from "node:fs";
 import {dirname,isAbsolute,relative,resolve,sep} from "node:path";
 import {fileURLToPath} from "node:url";
-import {decodeLibraryArchiveBytes,archiveStoredResources} from "./library-archive.mjs";
+import {decodeLibraryArchiveBytes} from "./library-archive.mjs";
 import {contentHash,contentPath,publishContent,recoverContentPermissions} from "./library-content.mjs";
 import {compactDuplicatePacks} from "./library-git.mjs";
 import {publicCatalog} from "./library-remote.mjs";
@@ -26,6 +27,20 @@ export function libraryConfig(root = defaultRoot) {
 }
 
 const catalogs=new Map();
+// The pinned descriptor is required offline. Other signed descriptors are
+// optional downloads. Never evict an unverified descriptor on a read.
+function canKeepDescriptor(directory,bytes){
+  let available=cacheBytes.downloads-4096*Math.ceil(bytes/4096);
+  if(!existsSync(directory))return available>=0;
+  if(lstatSync(directory).isSymbolicLink())throw Error('Linked edition cache');
+  for(const name of readdirSync(directory)){
+    if(!/^[a-f0-9]{40}\.gz$/.test(name))continue;
+    const s=lstatSync(resolve(directory,name),{throwIfNoEntry:false});
+    if(s?.isFile())available-=4096*Math.ceil(s.size/4096);
+    if(available<0)return false;
+  }
+  return available>=0;
+}
 export function libraryRelease(root,config,{fetch}){
   const file=resolve(root,'config/library-releases.json');
   if(config.repository!=='kimjeon-il/PandoLab-Data')throw Error('Unexpected release repository');
@@ -35,7 +50,7 @@ export function libraryRelease(root,config,{fetch}){
     const file=resolve(directory,config.revision+'.gz');
     const packed=existsSync(file)?readFileSync(file):fetch?edition(config.revision).packed:null;
     if(!packed||contentHash(packed).slice(0,40)!==config.revision)throw Error('Missing or invalid edition descriptor: '+config.revision);
-    if(!existsSync(file)){
+    if(!existsSync(file)&&(config.revision===libraryConfig(root).revision||canKeepDescriptor(directory,packed.length))){
       mkdirSync(directory,{recursive:true});
       try{writeFileSync(file,packed,{flag:'wx'});}
       catch(error){
@@ -211,15 +226,7 @@ export function decodeArchiveEntry(checkout,entry,revision){
 }
 
 export function decodeArchiveEntries(checkout,entries,revision){
-  const view=edition(revision);
-  if(entries.size>=16)view.prefetch?.([...entries.values()].map(entry=>entry.stored));
-  return new Map([...entries].map(([path,entry])=>[path,view.decode(entry)]));
-}
-
-export function prefetchArchiveEntries({revision,entries}){
-  const view=edition(revision);
-  for(const entry of entries)view.decode(entry);
-  return {fetched:entries.length};
+  return decodeEditionEntries(edition(revision),entries);
 }
 
 export function withLibraryLock(root, operation, { maintenance = false, organizing = false, compact = false } = {}) {

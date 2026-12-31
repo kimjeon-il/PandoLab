@@ -399,7 +399,6 @@ export function joinInteriorBoundaries(base,source,{preview=false,progress=()=>{
   for(const [f,,,ids] of owners)if(plan.rebound.has(f))for(const id of ids)scope.add(id);
   const contributors=plan.plans.map(p=>[p.start,p.end,p.chain,hash(JSON.stringify(p.faces))]);
   plan.plans.length=0;
-  for(const {file} of manifest.chunks.owner)files.delete(root+file);
   writeTable('owner',updated.owners,manifest,files);
   if(absorption?.vertices.length)writeTable('vertex',vertices,manifest,files);
   writeTable('arc',arcs,manifest,files);
@@ -461,13 +460,21 @@ function rebindPeriods(before, after, joins) {
 }
 
 function writeTable(kind, values, manifest, files) {
-  const specs = manifest.chunks[kind] = [];
-  for (let i = 0; i < values.length; i += tablePageSize) {
-    const file = kind + '/' + String(i / tablePageSize).padStart(5, '0') + '.json';
-    const rows = values.slice(i, i + tablePageSize), bytes = Buffer.from(JSON.stringify(rows));
-    files.set(root + file, bytes);
-    specs.push({file, sha256:hash(bytes), count:rows.length});
+  const previous=manifest.chunks[kind];
+  const specs=manifest.chunks[kind]=[];
+  // Appended vertices must not fill an already published partial page.
+  for(let start=0;start<values.length;){
+    const old=previous[specs.length];
+    const size=old?.count??tablePageSize;
+    if(!Number.isSafeInteger(size)||size<=0)throw Error('Invalid source page size');
+    const file=kind+'/'+String(specs.length).padStart(5,'0')+'.json';
+    const rows=values.slice(start,start+size),bytes=Buffer.from(JSON.stringify(rows));
+    const sha256=hash(bytes);
+    if(!files.has(root+file)||old?.sha256!==sha256)files.set(root+file,bytes);
+    specs.push({file,sha256,count:rows.length});
+    start+=rows.length;
   }
+  for(const {file} of previous.slice(specs.length))files.delete(root+file);
 }
 
 // A new cut at a repeated junction can change which hole or island a

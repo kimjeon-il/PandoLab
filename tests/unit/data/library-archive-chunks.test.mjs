@@ -1,6 +1,6 @@
 import test from'node:test';import assert from'node:assert/strict';import{createHash,randomBytes}from'node:crypto';import{gzipSync}from'node:zlib';import fs from'node:fs';import path from'node:path';import{tmpdir}from'node:os';import{execFileSync}from'node:child_process';import{pathToFileURL}from'node:url';
 import{encodeChunkedArchive,decodeLibraryArchiveBytes,archiveStoredResources,archiveStoredPaths,planSourceGeometryArchive}from'../../../tools/data/library-archive.mjs';
-import{decodeArchiveEntry,prefetchArchiveEntries}from'../../../tools/data/library-context.mjs';import{territorialSourceIndex,readTerritorialArchiveEntity}from'../../../tools/data/territorial-source-archive.mjs';
+import{decodeArchiveEntry}from'../../../tools/data/library-context.mjs';import{territorialSourceIndex,readTerritorialArchiveEntity}from'../../../tools/data/territorial-source-archive.mjs';
 import{encodeTerritorialSource}from'../../../tools/data/territorial-source-codec.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 test('coastal publication binds only the reviewed dated replacements alongside territory changes',async()=>{
@@ -56,6 +56,20 @@ test('remote archive verifies transfer and restore, and refuses a changing sourc
     fs.appendFileSync(file,'changed');
   }},root,'original'),/changed during transfer/);
 });
+test('interleaved library members load each pack once and retain their requested order',async()=>{
+ const {decodeEditionEntries}=await import('../../../tools/data/library-editions.mjs');
+ const paths=['a1','b1','c1','d1','e1','a2','e2','c2'];
+ const entries=new Map(paths.map(p=>[p,{stored:p,encoding:'identity',bytes:p.length,sha256:hash(Buffer.from(p))}]));
+ const reads=[],locations=Object.fromEntries(paths.map(p=>[p,{object:p[0]}]));
+ const view={locations,read(p){reads.push(p);return Buffer.from(p);}};
+ const output=decodeEditionEntries(view,entries);
+ assert.deepEqual([...output.keys()],paths);
+ assert.deepEqual([...output.values()].map(b=>b.toString()),paths);
+ assert.deepEqual(reads,['a1','a2','b1','c1','c2','d1','e1','e2']);
+ const x=fixture(),chunks=new Map([...x.outputs].map(([path])=>[path,{object:'chunked'}]));
+ assert.deepEqual(decodeEditionEntries({locations:Object.fromEntries(chunks),read:x.read},new Map([['geo',x.entry]])).get('geo'),x.bytes);
+});
+
 test('public catalog reads only the selected range and rejects a wrong edition or corrupted range',async()=>{
   const {publicCatalog}=await import('../../../tools/data/library-remote.mjs');
   const revision='a'.repeat(40),body=Buffer.from('library bytes'),packed=gzipSync(body);

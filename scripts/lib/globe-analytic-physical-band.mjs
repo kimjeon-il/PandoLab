@@ -23,11 +23,12 @@ export function physicalCalendar(physical,from,to){
  const sorted=[...days].sort();return sorted.map((d,i)=>({from:d,to:i+1<sorted.length?prev(sorted[i+1]):to}));
 }
 import {crossingIndex} from './face-crossings.mjs';
-export async function prepareAnalyticPhysicalBandArchive({source,physical,from,to,put,chunkBytes=2*1024*1024,intervals}){
+export async function prepareAnalyticPhysicalBandArchive({source,physical,from,to,put,chunkBytes=2*1024*1024,intervals,reuse,restore}){
  if(typeof source?.frame!=='function'||typeof put!=='function'||!Number.isSafeInteger(chunkBytes)||chunkBytes<1024)fail('invalid builder options');
  const calendar=intervals??physicalCalendar(physical,from,to);
  if(!calendar.length||calendar[0].from!==from||calendar.at(-1).to!==to||calendar.some((r,i)=>DAY(r.from)>DAY(r.to)||i&&next(calendar[i-1].to)!==r.from))fail('noncontiguous calendar');
  const written=new Set(),memo=new WeakMap(),geometry={},palette={},frames=[];
+ const layers=new Map(),layerKeys=[];
  let rawBytes=0,gzipBytes=0,layerBuilds=0;
  function emit(rows){
   const raw=Buffer.from(JSON.stringify(rows)),bytes=gzipSync(raw,{level:6,mtime:0}),digest=sha(bytes);
@@ -54,15 +55,41 @@ export async function prepareAnalyticPhysicalBandArchive({source,physical,from,t
   const spec={role,closedPlanarVerified:true,bands,identities},id=hash(spec);geometry[id]??=spec;memo.set(layer,id);layerBuilds++;return id;
  }
  for(const r of calendar){
-  const f=await source.frame(r.from,{zoom:Infinity,lakesVisible:true}),g={},p={};
-  for(const role of ROLES){g[role]=layerSpec(f.layers[role],role);const q=role==='lake'?Object.fromEntries(Object.entries(f.palette.lake).map(([id,{active,...row}])=>[id,row])):f.palette[role];p[role]=hash(q);palette[p[role]]??=q;}
-  const hiddenLakeFaces=Object.entries(f.palette.lake).filter(([,q])=>q.active!==true).map(([id])=>+id).sort((a,b)=>a-b);
+  const selection=reuse&&restore&&source.select?await source.select(r.from):null;
+  const current=selection?null:await source.frame(r.from,{zoom:Infinity,lakesVisible:true});
+  const g={},p={};
+  let hiddenLakeFaces;
+  for(const role of ROLES){
+   const key=selection&&hash([role,selection.keys[role],chunkBytes]);
+   let item=key&&layers.get(key);
+   if(!item){
+    item=key&&reuse.get('analytic-physical-layer',key);
+    if(item){
+     if(item.geometry.role!==role||hash(item.geometry)!==item.id||hash(item.colors)!==item.palette)fail('invalid retained layer');
+     if(!item.geometry.bands.every(b=>b.chunks.every(spec=>written.has(spec.sha256)||restore(spec))))item=null;
+    }
+    if(!item){
+     const f=current??await selection[role]();
+     const id=layerSpec(f.layers[role],role);
+     const colors=role==='lake'?Object.fromEntries(Object.entries(f.palette.lake).map(([id,{active,...row}])=>[id,row])):f.palette[role];
+     item={geometry:geometry[id],id,colors,palette:hash(colors)};
+     if(key)reuse.put('analytic-physical-layer',key,item);
+    }
+    if(key){layers.set(key,item);layerKeys.push(key);}
+    geometry[item.id]??=item.geometry;
+    palette[item.palette]??=item.colors;
+   }
+   g[role]=item.id;p[role]=item.palette;
+   if(role==='lake')hiddenLakeFaces=Object.entries(item.colors)
+    .filter(([face,row])=>selection?!selection.activeLake(row.id):current.palette.lake[face].active!==true)
+    .map(([id])=>+id).sort((a,b)=>a-b);
+  }
   if(frames.length&&JSON.stringify(frames.at(-1).hiddenLakeFaces)===JSON.stringify(hiddenLakeFaces)&&JSON.stringify(frames.at(-1).geometry)===JSON.stringify(g)&&JSON.stringify(frames.at(-1).palette)===JSON.stringify(p))frames.at(-1).to=r.to;
   else frames.push({...r,geometry:g,palette:p,hiddenLakeFaces});
  }
  if(new Set(frames.map(f=>f.geometry.lake)).size!==1)fail('builtin lake geometry changed');
  const manifest={schemaVersion:1,format:FORMAT,from,to,geometry,palette,frames};
- return {manifest,manifestSha256:hash(manifest),stats:{layerBuilds,uniqueChunks:written.size,rawBytes,gzipBytes,frames:frames.length}};
+ return {manifest,layerKeys,manifestSha256:hash(manifest),stats:{layerBuilds,uniqueChunks:written.size,rawBytes,gzipBytes,frames:frames.length}};
 }
 
 export function readPhysicalMember(read,base,spec){

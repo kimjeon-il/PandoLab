@@ -6,7 +6,7 @@ import {fileURLToPath} from "node:url";
 import {atomicStorageJSON,containedPath,contentFiles,contentHash,contentPath,linkContent,makePrivate,publishContent,removeContentLink,removeUnlinkedContentBlob} from "./library-content.mjs";
 import {runtimeArchiveIndex,isRetiredLibraryDocumentation} from "./library-runtime-index.mjs";
 import {mapProjectManifestSourcePath,validateMapProjectManifest} from '../../src/data/map-project-manifest.js';
-import {defaultRoot,LIBRARY_WORK_OWNERS,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryRuntimeLeasePaths,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,prefetchArchiveEntries,withLibraryLock,withCheckoutLock} from "./library-context.mjs";
+import {defaultRoot,LIBRARY_WORK_OWNERS,gitOptions,git,libraryConfig,libraryCheckout,libraryMaterializedRoot,libraryRuntimeLeasePaths,libraryReportRoot,librarySharedCheckout,libraryOwnerId,safeChild,decodeArchiveEntry,withLibraryLock,withCheckoutLock} from "./library-context.mjs";
 import {excludeReportStorage,reportContext} from "./library-reports.mjs";
 import {compactDuplicatePacks,evictRemoteLooseBlobs,gitPackRetirementGuard,pruneVerifiedPackedLooseObjects} from "./library-git.mjs";
 import {archiveStoredResources} from './library-archive.mjs';

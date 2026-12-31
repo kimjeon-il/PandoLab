@@ -64,6 +64,7 @@ export function builtinNormalizedRead(index,read) {
     if(metadata.historicalTimeline?.geometryBindings)metadata.historicalTimeline={...metadata.historicalTimeline,geometryBindings:metadata.historicalTimeline.geometryBindings.map(row)};
     if(Array.isArray(metadata.occupationHistory))metadata.occupationHistory=metadata.occupationHistory.map(o=>({...o,
       ...(Object.hasOwn(o,'territorialOwnerId')?{territorialOwnerId:map(o.territorialOwnerId)}:{}),
+      ...(o.regionalOwners?{regionalOwners:o.regionalOwners.map(r=>({...r,territorialOwnerId:map(r.territorialOwnerId)}))}:{}),
       ...(Object.hasOwn(o,'occupierId')?{occupierId:map(o.occupierId)}:{})}));
     if(Array.isArray(metadata.territorialReviews))metadata.territorialReviews=metadata.territorialReviews.map(review=>({...review,...Array.isArray(review.claims)&&{claims:review.claims.map(map)},...Array.isArray(review.ids)&&{ids:review.ids.map(map)}}));
     if(Object.hasOwn(metadata,'administeringEntityId'))metadata.administeringEntityId=map(metadata.administeringEntityId);

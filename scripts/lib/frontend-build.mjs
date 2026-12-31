@@ -59,7 +59,7 @@ function pinnedContext(root,archive){
    readTransient:path=>decodeArchiveEntry(checkout,entry(path),configuration.revision,{fetch}),
    readBatch:paths=>{
     const missing=new Map(paths.filter(path=>!bytes.has(path)).map(path=>[path,entry(path)]));
-    for(const [path,buffer] of decodeArchiveEntries(checkout,missing,configuration.revision,{fetch}))bytes.set(path,buffer);
+    if(missing.size)for(const [path,buffer] of decodeArchiveEntries(checkout,missing,configuration.revision,{fetch}))bytes.set(path,buffer);
     return new Map(paths.map(path=>[path,bytes.get(path)]));
    }};
 }
@@ -500,5 +500,5 @@ export async function buildFrontendSnapshot({root=process.cwd(),sourceCommit,rea
  }
  topology?.commit();
  progress('snapshot ready');
- return{root,sourceCommit,sourceSha256,dataRevision,dataCommit:pinned?.revision||null,assets,index,viewerPaths,html,buildMeta,sourceInputs,readPinnedRuntimeAsset:readPinnedData};
+ return{root,sourceCommit,sourceSha256,dataRevision,dataCommit:pinned?.revision||null,assets,index,viewerPaths,html,buildMeta,sourceInputs,readPinnedRuntimeAsset:readPinnedData,readPinnedRuntimeBatch:pinned?.readBatch??readPinnedBatch};
 }

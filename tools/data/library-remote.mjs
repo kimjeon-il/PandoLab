@@ -6,6 +6,9 @@ import {gunzipSync} from 'node:zlib';
 import {archiveChunkBytes,decodeLibraryArchiveBytes} from './library-archive.mjs';
 import {containedPath,contentHash} from './library-content.mjs';
 
+import {channel} from 'node:diagnostics_channel';
+export const libraryTransfers=channel('pando.library.transfers');
+
 const schema='pando-remote-file-v1';
 const digest=value=>typeof value==='string' && /^[0-9a-f]{64}$/.test(value);
 const identity=s=>[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join('/');
@@ -17,7 +20,9 @@ function download(tag,id,start,length){
   const url='https://github.com/kimjeon-il/PandoLab-Data/releases/download/'+tag+'/'+id;
   const args=['-fsSL','--proto','=https','--proto-redir','=https','--max-time','180','--retry','2'];
   if(length!==undefined)args.push('--range',start+'-'+(start+length-1));
-  return execFileSync('curl',[...args,url],{maxBuffer:(length??128*1024**2)+1024});
+  const bytes=execFileSync('curl',[...args,url],{maxBuffer:(length??128*1024**2)+1024});
+  libraryTransfers.publish({tag,id,start,bytes:bytes.length});
+  return bytes;
 }
 
 export function publicCatalog({tag,object,revision},get=download){

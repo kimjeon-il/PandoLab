@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {readLocalModuleClosure} from './frontend-layout.mjs';
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+export const verifiedBytesRecipe='verified-bytes-v1';
 const lib=name=>'scripts/lib/'+name+'.mjs';
 
 // Include the actual producer and its transitive imports. An assembled packet
@@ -60,9 +61,13 @@ export function createMapRecordRecipe(readSourceBytes,{calculation,zlib=process.
   declare(['border-slices','border-membership','border-phase'],border,{native:true});
   declare(['coast-parts','coast-group','coast-view'],coast,{native:true});
   declare(['land-alignment'],[lib('globe-land-alignment'),...source],{native:true});
-  declare(['label-anchor'],label,{labels:true});
-  declare(['analytic-label-anchor'],[...label,lib('globe-analytic-build')],{labels:true});
-  declare(['analytic-input'],[lib('globe-analytic-source')]);
+  declare(['label-anchor','analytic-label-anchor'],label,{labels:true});
+  // Original bytes are authenticated against the pinned digest on every read.
+  // Reader code and the selected edition do not change this storage format.
+  for(const kind of ['analytic-input','analytic-physical-chunk','pages-library-bytes'])
+    operations.set(kind,()=>verifiedBytesRecipe);
+  declare(['inspection-transfer','pool-transfer'],[lib('globe-analytic-transfer')],{compression:true});
+  declare(['physical-transfer','arcs-transfer'],[lib('globe-analytic-page')],{compression:true});
   declare(['analytic-topology'], [...label,lib('globe-analytic-topology'),lib('globe-analytic-outlines'),lib('globe-analytic-build')],{compression:true,labels:true});
   declare(['analytic-source-index','analytic-topology-page'],[lib('globe-analytic-topology')]);
   declare(['analytic-inspection-part'],[lib('globe-analytic-inspection')],{compression:true});
@@ -79,7 +84,7 @@ export function createMapRecordRecipe(readSourceBytes,{calculation,zlib=process.
   declare(['analytic-band-manifest','analytic-band-chunk'],[lib('globe-analytic-build'),lib('globe-analytic-source'),lib('globe-analytic-band-archive')],{compression:true});
   declare(['analytic-display-atlas'],[lib('globe-analytic-display-atlas')],{compression:true});
   declare(['analytic-detail-atlas'],[lib('globe-analytic-detail-atlas')],{compression:true});
-  declare(['analytic-physical-manifest','analytic-physical-chunk'],[lib('globe-analytic-build'),lib('globe-analytic-physical-band'),lib('globe-analytic-physical')],{native:true,compression:true});
+  declare(['analytic-physical-manifest','analytic-physical-layer'],[lib('globe-analytic-physical-band'),lib('globe-analytic-physical')],{native:true,compression:true});
   return kind=>{
     const recipe=operations.get(kind);
     if(!recipe)throw Error('Unknown map artifact recipe: '+kind);

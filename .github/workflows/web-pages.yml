@@ -113,7 +113,6 @@ jobs:
                 printf 'run=%s\nartifact=%s\n' "$run" "$artifact" >> "$GITHUB_OUTPUT"
                 found_receipt=true
               fi
-              if [[ '${{ steps.ready-map.outputs.cache-hit }}' == 'true' ]]; then break; fi
               map_name=pages-map-build-$sha
               if [[ "$PANDOLAB_ANALYTIC_ONLY" == 1 ]]; then map_name=pages-analytic-map-build-$sha; fi
               map_artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$map_name" \
@@ -137,7 +136,7 @@ jobs:
       - name: Restore reusable map generation results
         uses: actions/download-artifact@v7
         id: previous-map
-        if: steps.ready-map.outputs.cache-hit != 'true' && steps.previous.outputs.map_artifact != ''
+        if: steps.previous.outputs.map_artifact != ''
         continue-on-error: true
         with:
           github-token: ${{ github.token }}

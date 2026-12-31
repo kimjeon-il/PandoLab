@@ -1,9 +1,10 @@
 import {execFileSync} from 'node:child_process';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {readFileSync} from 'node:fs';
 import {gunzipSync,gzipSync} from 'node:zlib';
 import {archiveStoredResources,decodeLibraryArchiveBytes} from './library-archive.mjs';
 import {contentHash} from './library-content.mjs';
-import {publicCatalog} from './library-remote.mjs';
+import {publicCatalog,libraryTransfers} from './library-remote.mjs';
 
 const repo='kimjeon-il/PandoLab-Data',api='repos/'+repo+'/releases';
 const pins=JSON.parse(readFileSync(new URL('../../config/library-releases.json',import.meta.url)));
@@ -74,6 +75,13 @@ export function channelHead(channel){
   return revision;
 }
 const cache=new Map();
+// A face publication assembles both manifests several times. Keep just the
+// inherited bytes read from immutable public releases for this operation.
+// A candidate's own draft and published packs must be read independently.
+const inheritedReads=new AsyncLocalStorage();
+export function withInheritedManifestReads(operation){
+  return inheritedReads.run(new Map(),operation);
+}
 function remember(id,view){
   if(cache.size>=4)cache.delete(cache.keys().next().value);
   cache.set(id,view);
@@ -83,20 +91,75 @@ function readPart(bytes,entry){
   return decodeLibraryArchiveBytes(bytes,entry);
 }
 function released(tagName,name,start,length){
-  if(!/^library-data-[a-z0-9-]+$/.test(tagName)||!/^[\w.-]+$/.test(name))throw Error('Invalid edition address');
+  if(!/^(?:library-data-[a-z0-9-]+|territory-recovery-[a-f0-9]{64})$/.test(tagName)||!/^[\w.-]+$/.test(name))throw Error('Invalid edition address');
   const range=length===undefined?[]:['--range',start+'-'+(start+length-1)];
   // stdout is a pipe. curl cannot truncate it after a partial transfer,
   // so a retry must use fresh stdout or two responses can be concatenated.
   for(let attempt=0;;attempt++){
     try{
-      return execFileSync('curl',['-fsSL','--proto','=https','--proto-redir','=https',
+      const bytes=execFileSync('curl',['-fsSL','--proto','=https','--proto-redir','=https',
         '--speed-limit','512','--speed-time','30','--max-time','300',...range,
         'https://github.com/'+repo+'/releases/download/'+tagName+'/'+name+'?download=1&v='+Date.now()],
         {stdio:'pipe',maxBuffer:(length??128*1024**2)+1024});
+      libraryTransfers.publish({tag:tagName,id:name,start,bytes:bytes.length});
+      return bytes;
     }catch(error){
       if(attempt>=2||![6,7,18,22,28,35,52,55,56,92].includes(error.status))throw error;
     }
   }
+}
+// Recovery releases never participate in destination(), channel links or map pointers.
+export function recoveryPack(source,object){
+  if(!/^[a-f0-9]{64}$/.test(object))throw Error('Invalid recovery object');
+  const bytes=released(source==='recovery'?'territory-recovery-'+object:tag(source),object);
+  if(contentHash(bytes)!==object)throw Error('Recovery object digest mismatch');
+  return bytes;
+}
+export function* pendingRecoveryPacks(known){
+  for(const item of list('?per_page=100')){
+    const object=/^territory-recovery-([0-9a-f]{64})$/.exec(item.tag_name)?.[1];
+    if(!object||item.draft||!item.prerelease||known.has(object))continue;
+    const index=JSON.parse(released(item.tag_name,'blocks.json'));
+    if(index.schema!=='territory-recovery-v1'||index.object!==object||!Array.isArray(index.blocks))
+      throw Error('Invalid recovery index');
+    yield {rows:index.blocks.map(row=>({...row,object,source:'recovery'})),bytes:recoveryPack('recovery',object)};
+  }
+}
+// Use a separate prerelease per immutable pack. A crashed upload can only
+// leave a private draft. Never advance an edition link or an app pin here.
+export function recoveryPublisher(){
+  const target=JSON.parse(gh(['repos/'+repo]));
+  if(target.full_name!==repo||target.visibility!=='public'||!target.permissions?.push)
+    throw Error('Public recovery repository write permission unavailable');
+  const releases=new Map(list('?per_page=100').filter(r=>r.tag_name.startsWith('territory-recovery-'))
+    .map(r=>[r.tag_name,r]));
+  return (bytes,rows,stillInactive)=>{
+    const object=contentHash(bytes),tagName='territory-recovery-'+object;
+    const index=json({schema:'territory-recovery-v1',object,
+      blocks:rows.map(({sha,size,offset,length,encoding})=>({sha,size,offset,length,encoding}))});
+    const title='Territory recovery '+object;
+    if(!stillInactive())return;
+    const release=releases.get(tagName)??request('',{tag_name:tagName,target_commitish:'main',
+      name:title,prerelease:true,draft:true,make_latest:'false'});
+    const expected=new Map([[object,bytes],['blocks.json',index]]);
+    if(release.tag_name!==tagName||release.name!==title||!release.prerelease||release.body||
+       release.assets.some(a=>!expected.has(a.name)))throw Error('Conflicting recovery release');
+    for(const [name,data] of expected){
+      const prior=release.assets.find(a=>a.name===name);
+      if(prior){
+        if(prior.state!=='uploaded'||!assetBytes(prior).equals(data))throw Error('Conflicting recovery asset');
+      }else{
+        if(!release.draft)throw Error('Incomplete public recovery release');
+        upload(release.id,name,data);
+      }
+    }
+    if(release.draft){
+      if(!stillInactive())return;
+      request('/'+release.id,{draft:false,prerelease:true,make_latest:'false'},'PATCH');
+    }
+    if(!released(tagName,'blocks.json').equals(index))throw Error('Recovery index readback failed');
+    return recoveryPack('recovery',object);
+  };
 }
 const worldManifest='assets/data/territories/faces/world/manifest.json';
 const worldIndex='assets/data/territories/index.json';
@@ -191,6 +254,39 @@ export function edition(revision){
   return remember(revision,editionView(revision,packed,draft));
 }
 
+// Read each selected release pack consecutively. Traversing a mixed list
+// in map order can evict a pack before its next member and fetch it again.
+export function decodeEditionEntries(view,entries){
+  const stored=new Map();
+  for(const entry of entries.values())
+    for(const part of archiveStoredResources(entry))stored.set(part.stored,null);
+  function visit(source,paths){
+    const inherited=new Map(),packs=new Map();
+    for(const path of paths){
+      const local=source.locations?.[path];
+      const parent=source.locations?(local?local.edition:source.base):null;
+      const groups=parent?inherited:packs;
+      const key=parent??(source.locations?local?.object:source.location(path).object);
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(path);
+    }
+    for(const members of packs.values()){
+      if(!source.locations&&members.length>=16)source.prefetch(members);
+      for(const path of members)stored.set(path,source.read(path));
+    }
+    for(const [revision,members] of inherited){
+      if(revision===source.revision)throw Error('Invalid self-referencing edition');
+      visit(edition(revision),members);
+    }
+  }
+  visit(view,stored.keys());
+  const readStored=path=>stored.get(path);
+  const decoded=new Map();
+  for(const [path,entry] of entries)
+    decoded.set(path,decodeLibraryArchiveBytes(readStored(entry.stored),entry,{readStored}));
+  return decoded;
+}
+
 // Local sealed packs are available before upload. Never cache them as remote.
 export function preparedEditionView({revision,packed,batches}){
   return editionView(revision,packed,undefined,batches);
@@ -227,19 +323,31 @@ function editionView(revision,packed,draft,batches){
     if(source!==revision)return edition(source).read(path);
     if(!e.blocks)return packedPart(e);
     if(!segmented(path))throw Error('Unexpected segmented asset');
-    const originals=new Map(),sources=new Map();
+    const originals=new Map(),sources=new Map(),reuse=inheritedReads.getStore();
     return assembleManifest(e,id=>{
       if(!originals.has(id)){
         if(id===revision||originals.size)throw Error('Unexpected manifest baseline');
+        const key=JSON.stringify([path,id]);
+        if(reuse?.has(key)){
+          originals.set(id,reuse.get(key));
+          return originals.get(id);
+        }
         const prior=edition(id);
         if(prior.locations?.[path]?.blocks)throw Error('Nested manifest baseline');
         originals.set(id,prior.decode(prior.index.files[path]));
+        if(!prior.draft)reuse?.set(key,originals.get(id));
       }
       return originals.get(id);
     },b=>{
       if(!b.origin)return packedPart(b);
+      const key=reuse&&JSON.stringify([path,b.origin,b.object,b.offset,b.length,b.encoding,b.sha256,b.bytes]);
+      if(reuse?.has(key))return reuse.get(key);
       if(!sources.has(b.origin))sources.set(b.origin,edition(b.origin));
-      return sources.get(b.origin).packedPart(b);
+      const source=sources.get(b.origin),raw=source.packedPart(b);
+      // Do not pin a whole pack through a slice. assembleManifest verifies
+      // each block and the complete assembled file even on reuse.
+      if(reuse&&!source.draft)reuse.set(key,Buffer.from(raw));
+      return raw;
     });
   };
   function location(path){

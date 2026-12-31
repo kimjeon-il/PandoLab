@@ -185,6 +185,7 @@ export async function composeViewer({ meta,startupAssets=null }) {
       const lessee = affiliationType==='조차지'&&metadata?.builtinSubunit?.lesseeCountryId;
       return {
         administration:administration&&{...administration,
+          regionalOwners:administration.regionalOwners?.map(region=>({...region,ownerActive:!!repository.get(region.territorialOwnerId)})),
           occupierActive:!!administration.occupierId&&!!repository.get(administration.occupierId),
           ownerActive:!!administration.territorialOwnerId&&!!repository.get(administration.territorialOwnerId)},
         capitalMonth:projectDomain.activeProject()?.source==='builtin'?month:null,

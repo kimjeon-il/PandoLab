@@ -27,6 +27,7 @@ export function openFaceIndex(cwd,revision,progress=()=>{},{interactive=false}={
  const store=territoryStore(remote?cwd+'/.pando-store/'+trial.slice('work/review-race-'.length):cwd,
   {ledger:remote?.ledger??numberLedger()});
  try{
+ store.retain(revision);
  let dataRevision=revision,meta=store.catalog(revision);
  if(!meta){
   const plan=store.prepared(revision);
@@ -58,6 +59,9 @@ export function openFaceIndex(cwd,revision,progress=()=>{},{interactive=false}={
   }
   if(dataRevision===revision)store.catalog(revision,meta);
  }
+ store.retain(dataRevision);
+ if(interactive&&dataRevision!==store.active()&&!store.resident(dataRevision))
+  store.materialize(dataRevision,{projection:true});
  const {index,bindings,hashes}=meta,stats={dataRevision,files:0,bytes:0,constructed:0};
  function batch(paths){
   const files=new Map(paths.map(p=>[p,store.read(dataRevision,p)]));

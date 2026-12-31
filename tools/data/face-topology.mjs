@@ -189,6 +189,24 @@ export function planVertexNormalization(read){
 // Intern the exact source values, including rational intersections. A run
 // is stored once even when visited backwards by a different dated arc.
 export function encodeFaceTopology(data,history){
+  const prior=data.topology?.sourcePages;
+  // Keep existing slots when the editor walks a new row first. Only holes
+  // from removed rows may be filled by another row, then append the rest.
+  function stableRows(order,rows,identify){
+    if(!order)return rows;
+    const fresh=new Map(rows.map(row=>[identify(row),row]));
+    if(fresh.size!==rows.length)throw Error('Duplicate source row identity');
+    const result=new Array(rows.length);
+    for(let i=0;i<Math.min(order.length,result.length);i++){
+      const key=order[i];
+      if(!fresh.has(key))continue;
+      result[i]=fresh.get(key);
+      fresh.delete(key);
+    }
+    const extra=fresh.values();
+    for(let i=0;i<result.length;i++)if(!result[i])result[i]=extra.next().value;
+    return result;
+  }
   const files=new Map(),chunks={},points=new Map(),runs=new Map();
   const put=(file,value)=>{
     const bytes=Buffer.from(JSON.stringify(value));
@@ -204,7 +222,10 @@ export function encodeFaceTopology(data,history){
       specs.push({file,count:rows.length,sha256:put(file,rows)});
       rows=[];
     }
-    return {add(row){rows.push(row);if(rows.length===4096)flush();},flush};
+    return {add(row){
+      rows.push(row);
+      if(rows.length===(prior?.[name]?.[specs.length]?.count??4096))flush();
+    },flush};
   }
   const vertex=writer('vertex'),run=writer('run'),arc=writer('arc'),owner=writer('owner');
   const links=new Map((data.shared&&data.shared.revision===data.arcRevision?data.shared:sharedArcRuns(data)).links);
@@ -245,8 +266,8 @@ export function encodeFaceTopology(data,history){
   // Saved inspections address vertices by slot and signed page. An earlier
   // arc in traversal order must not renumber an unrelated country's rings.
   // Seal even a partially filled page before appending new coordinates.
-  if(data.topology?.vertexPages){
-    for(const page of data.topology.vertexPages){
+  if(prior){
+    for(const page of prior.vertex){
       for(let i=0;i<page.count;i++)point(originals[vertexCount].raw,true);
       vertex.flush();
       const saved=chunks.vertex.at(-1);
@@ -255,17 +276,37 @@ export function encodeFaceTopology(data,history){
     }
     if(vertexCount!==originals.length)throw Error('Incomplete source vertex pages');
   }
+  // Signed references are one-based. Retain the original orientation even
+  // if the first consumer of the run is now its opposite neighbour.
+  const paths=[],retained=new Set(),newPaths=[];
+  function register(ids,id){
+    runs.set(ids.slice().reverse().join(','),-id);
+    runs.set(ids.join(','),id);
+  }
+  if(prior){
+    const slots=new Map(originals.map((p,i)=>[p,i]));
+    // The workbench appends trial paths to this same array. Only rows
+    // covered by the source receipts belong to the prior signed pool.
+    const limit=prior.run.reduce((n,page)=>n+page.count,0);
+    for(let i=0;i<limit;i++){
+      const ids=data.topology.runs[i].map(p=>slots.get(p));
+      if(ids.includes(undefined))throw Error('Unknown stored boundary vertex');
+      paths.push(ids);
+      if(!runs.has(ids.join(',')))register(ids,paths.length);
+    }
+  }
   function intern(ids){
     uses++;
-    const forward=ids.join(',');
-    if(runs.has(forward))return runs.get(forward);
-    const id=++count;
-    run.add(ids);
-    runs.set(ids.slice().reverse().join(','),-id);
-    runs.set(forward,id);
+    const saved=runs.get(ids.join(','));
+    if(saved){
+      if(Math.abs(saved)<=paths.length)retained.add(Math.abs(saved));
+      return saved;
+    }
+    const id=paths.length+newPaths.push(ids);
+    register(ids,id);
     return id;
   }
-  let count=0;
+  const arcRows=[];
   for(const [id,{left,right}] of data.arcs){
     const path=data.arcPath(id).map(p=>point(p.raw));
     let start=0;
@@ -277,13 +318,27 @@ export function encodeFaceTopology(data,history){
       return ref;
     });
     if(start!==path.length-1)throw Error('Incomplete arc '+id);
-    arc.add([id,left,right,refs]);
+    arcRows.push([id,left,right,refs]);
   }
   const variants=[];
   for(const [id,versions] of data.alternates)for(const {from,to} of versions)
     variants.push([id,from,to,(data.runPaths?.(id,from)??[data.arcPath(id,from)])
       .map(path=>intern(path.map(p=>point(p.raw))))]);
-  for(const [id,rows] of data.owners)for(const {from,to,ids} of rows)owner.add([id,from,to,ids]);
+  const originalCount=paths.length,assigned=[];
+  let slot=1;
+  for(const ids of newPaths){
+    while(retained.has(slot))slot++;
+    paths[slot-1]=ids;
+    assigned.push(slot++);
+  }
+  const count=paths.length;
+  for(const ids of paths)run.add(ids);
+  for(const rows of [arcRows,variants])for(const row of rows)
+    row[3]=row[3].map(ref=>Math.abs(ref)<=originalCount?ref:Math.sign(ref)*assigned[Math.abs(ref)-originalCount-1]);
+  for(const row of stableRows(data.topology?.arcOrder,arcRows,row=>row[0]))arc.add(row);
+  const ownerRows=[];
+  for(const [id,rows] of data.owners)for(const {from,to,ids} of rows)ownerRows.push([id,from,to,ids]);
+  for(const row of stableRows(data.topology?.ownerOrder,ownerRows,([id,from])=>id+'@'+from))owner.add(row);
   for(const w of [vertex,run,arc,owner])w.flush();
   const manifest={schemaVersion:2,parent:'world',chunks,history,caspian:data.caspian,
     decisions:data.decisions?put('decisions.json',data.decisions):null,
@@ -458,7 +513,7 @@ export function encodeBoundaryTopology(index,w,history,{deferManifest=false,rece
       const spec=specs[i],end=offset+(spec?.count??0);
       // A run can contain tens of thousands of vertices. Appending to a
       // heavy tail would reinsert every unchanged reverse dependency.
-      const sealed=i+1<specs.length||spec&&receipts?.[worldFaceRoot+spec.file]?.bytes>=65536;
+      const sealed=i+1<specs.length||spec&&(kind==='vertex'&&prior.chunks.presentation?.length||receipts?.[worldFaceRoot+spec.file]?.bytes>=65536);
       const limit=sealed?end:Math.max(end,offset+4096);
       if(slots[j]>=limit&&spec){offset=end;continue;}
       const file=spec?.file??kind+'/'+String(i).padStart(5,'0')+'.json';

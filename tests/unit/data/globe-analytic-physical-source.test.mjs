@@ -21,5 +21,17 @@ test('native selection changes dated water but reuses land and builtin lake geom
  const a=await source.frame('1914-01-01',{zoom:5}),b=await source.frame('1942-01',{zoom:5}),c=await source.frame('2026-12-24',{zoom:5});
  assert.equal(b.day,'1942-01-31');assert.equal(Object.keys(a.palette.water).length,0);assert.equal(Object.keys(b.palette.water).length,1);assert.equal(b.layers.water,c.layers.water);assert.equal(a.layers.land,b.layers.land);assert.equal(b.layers.land,c.layers.land);assert.equal(a.layers.lake,b.layers.lake);assert.equal(b.layers.lake,c.layers.lake);
  const lf=Object.keys(a.palette.lake)[0];assert.deepEqual([a,b,c].map(f=>f.palette.lake[lf].active),[false,true,false]);
+ const {prepareAnalyticPhysicalBandArchive}=await import('../../../scripts/lib/globe-analytic-physical-band.mjs');
+ const records=new Map(),parts=new Map(),reuse={get:(k,i)=>records.get(k+i),put:(k,i,v)=>records.set(k+i,v)};
+ const args={source,physical:{asset:land,neutralLandPeriods:[],waterObjects},from:'1914-01-01',to:'2026-12-24',
+  put:(key,bytes)=>parts.set(key,bytes),restore:s=>parts.has(s.sha256)};
+ const cold=await prepareAnalyticPhysicalBandArchive(args);
+ const first=await prepareAnalyticPhysicalBandArchive({...args,reuse});
+ assert.deepEqual(first.manifest,cold.manifest);
+ const again=createGlobeAnalyticPhysicalSource({physical:args.physical,builtinLakes:lakes,
+  readPinnedData:()=>assert.fail('unchanged land or water was fetched again')});
+ const warm=await prepareAnalyticPhysicalBandArchive({...args,reuse,source:again});
+ assert.deepEqual(warm.manifest,cold.manifest);
+ assert.equal(warm.stats.layerBuilds,0);
  const address={depth:0,x:800,y:440};assert.equal(physicalRootKey(a,'lake',address),physicalRootKey(b,'lake',address));assert.equal(physicalRootKey(b,'lake',address),physicalRootKey(c,'lake',address));
 });

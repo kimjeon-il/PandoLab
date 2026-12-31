@@ -57,15 +57,21 @@ export function createAnalyticInputReader(read,readBatch,reuse,progress=()=>{}){
  function prepare(specs){
   const missing=new Map();
   for(const spec of specs){
-   if(files.has(spec.sha256))continue;
-   const bytes=reuse?.get('analytic-input',spec.sha256);
-   if(bytes&&sha(bytes)===spec.sha256)files.set(spec.sha256,bytes);
-   else if(getIndex().get(spec.file)?.sha256===spec.sha256)missing.set(analyticWorldRoot+spec.file,spec.sha256);
+   reuse?.observe?.('analytic-input',spec.file,spec.sha256);
+   if(files.has(spec.sha256)||missing.has(spec.sha256))continue;
+   const valid=bytes=>Buffer.isBuffer(bytes)&&sha(bytes)===spec.sha256;
+   let verified;
+   const bytes=reuse?.get('analytic-input',spec.sha256,value=>{
+    if(!valid(value))return false;
+    verified=value;return true;
+   });
+   if(bytes&&(verified===bytes||valid(bytes)))files.set(spec.sha256,bytes);
+   else if(getIndex().get(spec.file)?.sha256===spec.sha256)missing.set(spec.sha256,analyticWorldRoot+spec.file);
   }
   if(!missing.size)return;
   progress('analytic inputs read '+missing.size);
-  const batch=readBatch?.([...missing.keys()]);
-  for(const [key,digest] of missing){
+  const batch=readBatch?.([...missing.values()]);
+  for(const [digest,key] of missing){
    const bytes=batch?batch.get(key):read(key);
    if(!bytes||sha(bytes)!==digest)throw Error('Invalid pinned analytic input '+key);
    reuse?.put('analytic-input',digest,bytes);

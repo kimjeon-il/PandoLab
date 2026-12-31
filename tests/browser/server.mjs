@@ -2,6 +2,7 @@ import {mkdirSync,writeFileSync,unlinkSync} from 'node:fs';
 import {resolve,dirname} from 'node:path';
 import {buildFrontendSnapshot,pagesMapKey} from '../../scripts/lib/frontend-build.mjs';
 import {createMapBuildReuse,developmentMapRecords} from '../../scripts/lib/map-build-reuse.mjs';
+import {cacheBytes} from '../../scripts/lib/local-cache-budget.mjs';
 import {createBranchPreviewServer} from '../../scripts/branch-preview-server.mjs';
 import {libraryConfig,git,libraryRuntimeLeasePath} from '../../tools/data/library-context.mjs';
 
@@ -16,7 +17,7 @@ if(libraryConfig(root).revision!==config.revision)throw Error('Map pin changed b
 const cache=createMapBuildReuse({local:true,output:resolve(root,'.library-data/development-map/browser'),
   // The completed snapshot is mostly immutable gzip members. Keep their
   // bytes intact and avoid recompressing the whole world on every pin.
-  localCompressionLevel:0,localBudget:{bytes:1024**3,files:1}});
+  localCompressionLevel:0,localBudget:{bytes:cacheBytes.browser,files:1,physical:true}});
 const completed=cache.scope(key);
 let snapshot,records;
 try{

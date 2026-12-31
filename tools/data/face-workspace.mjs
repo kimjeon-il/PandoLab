@@ -1087,6 +1087,39 @@ export function faceWorkspace(data){
   }
   function replaceTerritories(rows,apply,seams=[],definitions=[],allocation){
     const ranges=[],removed=new Map(),plans=[],ends=new Map();
+    // An aggregate can give way to independently reviewed local owners over
+    // its first mapped periods. The workbench also verifies the footprint at
+    // every change of local administration, including changes within a period.
+    const retiring=rows.some(t=>Object.hasOwn(t,'retireAggregate'));
+    if(retiring){
+      const {id,start}=rows[0],end=rows.at(-1).end;
+      if(!id||seams.length||definitions.length||!valid(start)||start==='0001-01-01'||
+         !valid(end)||end===lastDay||effective(day(start,-1),id)[0]!=='0001-01-01'||
+         active(day(start,-1),id).size||
+         (!active(day(end,1),id).size&&effective(day(end,1),id)[1]!==lastDay))
+        throw Error('Expected initial aggregate periods '+id);
+      for(const [i,row] of rows.entries()){
+        const {start,end,retireAggregate:local}=row;
+        if(row.id!==id||row.geometry!==null||!valid(start)||!valid(end)||start>end||
+           (i&&day(rows[i-1].end,1)!==start)||!active(start,id).size||
+           !isDeepStrictEqual(effective(start,id),[start,end])||
+           Object.keys(row).some(k=>!['id','start','end','geometry','retireAggregate'].includes(k))||
+           !Array.isArray(local)||local.length<2||new Set(local).size!==local.length||
+           local.some(owner=>typeof owner!=='string'||!owner||owner===id))
+          throw Error('Changed aggregate period '+id+' '+start);
+        const intervals=new Map(local.map(owner=>[owner,[]])),cuts=new Set([start]);
+        for(const [,spans] of candidates(local))for(const r of spans){
+          if(r.to<start||r.from>end||!intervals.has(r.ids.at(-1)))continue;
+          if(r.ids.length!==1)throw Error('Shared aggregate replacement '+r.ids.at(-1));
+          intervals.get(r.ids[0]).push(r);
+          if(r.from>start)cuts.add(r.from);
+          if(r.to<end)cuts.add(day(r.to,1));
+        }
+        const members=[...intervals.values()];
+        if(members.some(spans=>!spans.length)||[...cuts].some(d=>members.filter(spans=>at(spans,d)).length<2))
+          throw Error('Missing aggregate replacements '+id+' '+start);
+      }
+    }
     if(rows.some(t=>t.historyOnly)){
       if(seams.length||rows.length!==definitions.length||new Set(rows.map(t=>t.id)).size!==rows.length)
         throw Error('Expected one dated review per history');
@@ -1146,7 +1179,7 @@ export function faceWorkspace(data){
     // An administrative partition can leave one existing claimant unmapped
     // between two mapped periods. Never accept a standalone or open-ended cut.
     const gap=rows.find(t=>t.geometry===null);
-    if(gap){
+    if(gap&&!retiring){
       const {id,start,end}=gap;
       if(seams.length||definitions.length||rows.length<2||new Set(rows.map(r=>r.id)).size!==rows.length||
          !valid(start)||!valid(end)||start>end||start==='0001-01-01'||end===lastDay||
@@ -1491,9 +1524,9 @@ export function faceWorkspace(data){
         ranges.push({start,end,owners:[id],face:sourceFace});
       }
       if(sourceFace!==undefined)continue;
-      const polygons=entry===gap?[]:target.type==='Polygon'?[target.coordinates]:
+      const polygons=expected===null?[]:target.type==='Polygon'?[target.coordinates]:
         target.type==='MultiPolygon'?target.coordinates:null;
-      if(entry!==gap&&!polygons?.length)throw Error('Missing territory '+id);
+      if(expected!==null&&!polygons?.length)throw Error('Missing territory '+id);
       // A detached addition must leave every pre-existing component, including
       // jointly owned faces, untouched. The preview still compares the full result.
       if(retainComponents!==undefined){
@@ -1556,7 +1589,7 @@ export function faceWorkspace(data){
       }
       if(reviewed&&(!matched.length||hash([id,start,end,matched.sort(),expected])!==reviewed))
         throw Error('Changed reviewed fragment partition '+id);
-      if(entry===gap&&!parents.length)throw Error('Inactive partition owner '+id);
+      if(expected===null&&!parents.length)throw Error('Inactive partition owner '+id);
       ranges.push({start,end,owners:chain,...(referenceCuts?{partition:hash([...referenceCuts].sort())}:{}),
         ...(retain?{source:hash(plans.filter(p=>p.parents===parents).map(p=>p.rings))}:{})});
     }
@@ -1719,13 +1752,16 @@ export function faceWorkspace(data){
     const start=runs.length;
     edit(request,true,allocation);
     // Capture writes only. Source runs and untouched index pages remain shared.
+    const writes=layers.map(layer=>layer.take());
     return {start,paths:Array.from({length:runs.length-start},(_,i)=>path(start+i+1)),
-      layers:layers.map(layer=>layer.take()),
+      layers:writes,
+      replacementFaces:writes[0].filter(([id])=>replacementFaces.has(id)).map(([id])=>id),
       decisions:request.face||request.frontier?.transfer||request.territories?.some(t=>t.reviewedFragments)?
         decisions?.batches:undefined};
   }
   function restoreDelta(delta){
     if(delta.start!==runs.length||delta.layers.length!==layers.length)throw Error('Mismatched workspace delta prefix');
+    for(const id of delta.replacementFaces)replacementFaces.add(id);
     for(const points of delta.paths)runs.push(points);
     layers.forEach((layer,i)=>{
       for(const [id,value] of delta.layers[i]){

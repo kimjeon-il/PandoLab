@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import {mapProjectResourcePath,mapProjectResourcePaths} from '../../src/data/map-project-manifest.js';
 import {validateWorldBundle} from '../../src/data/world-bundle-manifest.js';
 import {MESH_ALGORITHM_REVISION} from '../../src/rendering/country-mesh-codec.js';
-import {decodeArchiveEntries,prefetchArchiveEntries} from '../data/library-context.mjs';
+import {verifiedBytesRecipe} from '../../scripts/lib/map-build-recipes.mjs';
+import {libraryTransfers} from '../data/library-remote.mjs';
 import {prepareLibraryMetadata} from '../data/library-runtime.mjs';
 import { pagesFileNeedsByteCheck, publishedPagesFiles, stagedFileIdentity } from '../../scripts/lib/pages-file-receipts.mjs';
 import { createMapBuildReuse } from '../../scripts/lib/map-build-reuse.mjs';
@@ -81,26 +82,33 @@ export async function readCommittedPagesSources(root, entries = TOOL_ENTRIES) {
   return {sourceCommit,sourceEntries,readSourceBytes};
 }
 
-function readArchiveTransfers({checkout,revision},entries,additionalBytes) {
-  prefetchArchiveEntries({checkout,revision,entries:[...entries.values()],additionalBytes});
-  const queue=entries.entries();
-  let next=queue.next(),decoded=new Map();
-  return path=>{
-    if(!decoded.size){
-      const batch=new Map();
-      let bytes=0;
-      while(!next.done){
-        const [name,entry]=next.value;
-        if(batch.size&&(batch.size>=64||bytes+entry.bytes>64*1024**2))break;
-        batch.set(name,entry);bytes+=entry.bytes;next=queue.next();
-      }
-      decoded=decodeArchiveEntries(checkout,batch,revision);
+// Select misses before reading the remote archive. Only files selected for
+// this Viewer are eligible, even if the private build cache has more records.
+export function readArchiveTransfers(entries,readBatch,reuse) {
+  const buffers=new Map(),missing=new Map();
+  const stats={reused:0,decoded:0,deduplicated:0,reusedBytes:0,decodedBytes:0};
+  for(const [path,spec] of entries){
+    if(!/^[a-f0-9]{64}$/.test(spec.sha256)||!Number.isSafeInteger(spec.bytes)||spec.bytes<0)
+      throw Error('Invalid library transfer identity: '+path);
+    reuse?.observe?.('pages-library-bytes',path,spec.sha256);
+    if(buffers.has(spec.sha256)||missing.has(spec.sha256)){stats.deduplicated++;continue;}
+    const bytes=reuse?.get('pages-library-bytes',spec.sha256,value=>
+      Buffer.isBuffer(value)&&value.length===spec.bytes&&hash('sha256',value)===spec.sha256);
+    if(bytes!==undefined){
+      buffers.set(spec.sha256,bytes);stats.reused++;stats.reusedBytes+=bytes.length;
+    }else missing.set(spec.sha256,path);
+  }
+  if(missing.size){
+    const loaded=readBatch([...missing.values()]);
+    for(const [digest,path] of missing){
+      const bytes=loaded.get(path);
+      if(!bytes||bytes.length!==entries.get(path).bytes||hash('sha256',bytes)!==digest)
+        throw Error('Pinned library transfer mismatch: '+path);
+      reuse?.put('pages-library-bytes',digest,bytes);
+      buffers.set(digest,bytes);stats.decoded++;stats.decodedBytes+=bytes.length;
     }
-    const bytes=decoded.get(path);
-    if(!bytes)throw Error('Missing pinned library transfer: '+path);
-    decoded.delete(path);
-    return bytes;
-  };
+  }
+  return {stats,read:path=>buffers.get(entries.get(path).sha256)};
 }
 
 async function stageWebPages(rootInput, stageInput, manifestInput, {
@@ -146,34 +154,41 @@ async function stageWebPages(rootInput, stageInput, manifestInput, {
       mapChannel:channel.enabled===true,pagesTransport:true,analyticOnly,certifiedRasterScope,
       pagesMapReuse:ready?.scope(pagesMapKey(root,sourceCommit,projectId,readSourceBytes,projectId==='default-world',analyticOnly)),
       mapBuildReuse,buildProgress:phase=>console.log(`+${Math.round(performance.now()-started)}ms ${phase}`)});
-    if (mapBuildReuse) {
+    if(snapshot.dataCommit!==library.revision)throw Error('Prepared library differs from the frontend data pin');
+    if(sourceCommit!==gitHead(root))throw Error('Source commit changed during Pages staging');
+    const transferEntries=new Map([...snapshot.viewerPaths].filter(path=>!snapshot.assets.has(path)).map(path=>{
+      const entry=library.index.files[path];
+      if(!path.startsWith('assets/data/')||!entry)throw Error('Missing protected Web URL: '+path);
+      return [path,entry];
+    }));
+    const transferStart=performance.now();
+    const transfers=readArchiveTransfers(transferEntries,snapshot.readPinnedRuntimeBatch,
+      mapBuildReuse?.scope(verifiedBytesRecipe));
+    const writeStart=performance.now();
+    const result=stageViewerPayload(snapshot,library,stage,manifest,{
+      sourceCommit,sourceEntries,skipChecks,previousDeployment,readLibraryAsset:transfers.read,
+    });
+    console.log('Pages asset transfer and staging: '+JSON.stringify({...transfers.stats,
+      transferMs:Math.round(writeStart-transferStart),stageMs:Math.round(performance.now()-writeStart)}));
+    if(mapBuildReuse){
       mapBuildReuse.finish();
       mapBuildStats=mapBuildReuse.stats();
       console.log('Map build reuse: '+JSON.stringify(mapBuildStats));
+      if(process.env.GITHUB_OUTPUT){
+        // A ready-map hit did not open the record dependency graph. Keep
+        // the last complete archive rather than replacing it with only files.
+        const operations=Object.entries(mapBuildStats.operations);
+        const hasMapRecords=operations.some(([kind,row])=>
+          kind!=='pages-library-bytes'&&(row.generated||row.reused||row.retained));
+        const generated=hasMapRecords&&operations.some(([,row])=>row.generated>0);
+        appendFileSync(process.env.GITHUB_OUTPUT,`map-build-generated=${generated}\n`);
+      }
     }
-  } finally {
+    return result;
+  }finally{
     ready?.close();
     mapBuildReuse?.close();
   }
-  if(snapshot.dataCommit!==library.revision)throw Error('Prepared library differs from the frontend data pin');
-  if(sourceCommit!==gitHead(root))throw Error('Source commit changed during Pages staging');
-  const transferEntries=new Map([...snapshot.viewerPaths].filter(path=>!snapshot.assets.has(path)).map(path=>{
-    const entry=library.index.files[path];
-    if(!path.startsWith('assets/data/')||!entry)throw Error('Missing protected Web URL: '+path);
-    return [path,entry];
-  }));
-  const stagedBytes=[...snapshot.viewerPaths].reduce((total,path)=>total+(snapshot.assets.get(path)?.bytes.length??transferEntries.get(path).bytes),0);
-  const transferStart = performance.now();
-  const result = stageViewerPayload(snapshot, library, stage, manifest, {
-    sourceCommit, sourceEntries, skipChecks, previousDeployment,
-    readLibraryAsset: readArchiveTransfers(library,transferEntries,stagedBytes),
-  });
-  console.log(`Pages asset transfer and staging: ${Math.round(performance.now()-transferStart)}ms`);
-  if (mapBuildStats && process.env.GITHUB_OUTPUT) {
-    const generated=Object.values(mapBuildStats.operations).some(row=>row.generated>0);
-    appendFileSync(process.env.GITHUB_OUTPUT,`map-build-generated=${generated}\n`);
-  }
-  return result;
 }
 
 // Package the already selected Viewer assets. The Pages entry point verifies
@@ -307,6 +322,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const scopePath=arg('--certified-raster-scope');
   let certifiedRasterScope=null;
   if(scopePath){if(args.includes('--finalize'))throw Error('Certified scope applies only during staging');const stat=lstatSync(scopePath);if(!stat.isFile()||stat.size>65536)throw Error('Invalid certified raster scope file');certifiedRasterScope=JSON.parse(readFileSync(scopePath,'utf8'));if(!certifiedRasterScope||Object.getPrototypeOf(certifiedRasterScope)!==Object.prototype||Object.keys(certifiedRasterScope).some(k=>!['requests','N','rootDepth','compilerOptions','limits'].includes(k))||Object.keys(certifiedRasterScope.compilerOptions??{}).length)throw Error('Invalid certified preview scope or non-default compiler options');}
+  const downloads={requests:0,bytes:0,repeatedRequests:0,repeatedBytes:0};
+  const seen=new Set();
+  function track({tag,id,start,bytes}){
+    const key=[tag,id,start,bytes].join('/');
+    downloads.requests++;downloads.bytes+=bytes;
+    if(seen.has(key)){downloads.repeatedRequests++;downloads.repeatedBytes+=bytes;}
+    seen.add(key);
+  }
+  if(!args.includes('--finalize'))libraryTransfers.subscribe(track);
   const result = args.includes('--finalize')
     ? finalizeWebPages(arg('--stage'), arg('--manifest'))
     : await stageWebPages(arg('--root') || '.', arg('--stage'), arg('--manifest'), {
@@ -314,6 +338,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       previousDeployment: arg('--previous-deployment'),
       previousMapBuild: arg('--previous-map-build'), mapBuildOutput: arg('--map-build-output'), certifiedRasterScope,
     });
+  if(!args.includes('--finalize')){
+    libraryTransfers.unsubscribe(track);
+    console.log('Pages library downloads: '+JSON.stringify(downloads));
+  }
   process.stdout.write(`${result.fileCount} Web files, ${result.bytes} bytes, ${result.excludedNativeFiles} native, ${result.excludedSharedFiles} shared and ${result.excludedAppFiles} app source files excluded\n`);
   if (result.transferScope) console.log(JSON.stringify(result.transferScope));
 }

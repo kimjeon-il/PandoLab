@@ -12,14 +12,20 @@ test('adding territories keeps signed inspection vertex pages across repeated sa
   let files=encodeFaceTopology({arcs:new Map([[1,{left:1,right:0}]]),owners:new Map(),
     periods:[],alternates:new Map(),arcPath:()=>[[1,0],['1/3',1],[1,0]].map(makePoint)},{}).files;
   for(const id of [2,3]){
-    const before=JSON.parse(files.get(path)).chunks.vertex;
+    const previousPages=JSON.parse(files.get(path)).chunks;
+    const before=previousPages.vertex;
     const data=readGlobeOutlines(p=>files.get(p)),previous=data.arcPath;
+    // Uncommitted workbench rows have no published slot.
+    data.topology.runs.push([[50,50],[51,50]].map(makePoint));
     data.arcs=new Map([[id,{left:id,right:0}],...data.arcs]);
     data.arcPath=i=>i===id?[[id,0],[1,0],['1/3',1],[id,0]].map(makePoint):previous(i);
     files=encodeFaceTopology(data,{}).files;
-    const after=JSON.parse(files.get(path)).chunks.vertex;
+    const pages=JSON.parse(files.get(path)).chunks,after=pages.vertex;
+    for(const kind of ['arc','run'])
+      assert.deepEqual(pages[kind].slice(0,previousPages[kind].length),previousPages[kind]);
     assert.deepEqual(after.slice(0,before.length),before);
     assert.equal(after.at(-1).count,1);
+    assert.equal(pages.run.at(-1).count,1);
     const saved=readGlobeOutlines(p=>files.get(p));
     assert.strictEqual(saved.arcPath(id)[2],saved.arcPath(1)[1]);
   }

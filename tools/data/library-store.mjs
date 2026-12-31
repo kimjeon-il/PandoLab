@@ -1,6 +1,7 @@
 import {storeReports} from './library-report-publication.mjs';
 import {territoryStore} from './territory-store.mjs';
-import {edition as remoteEdition,requireAncestor,channelHead,storeEdition,publishEdition,planEdition,uploadEdition,verifyPreparedEdition} from './library-editions.mjs';
+import {scheduleTerritoryMaintenance} from './territory-maintenance.mjs';
+import {edition as remoteEdition,requireAncestor,channelHead,storeEdition,publishEdition,planEdition,uploadEdition,verifyPreparedEdition,preparedEditionView} from './library-editions.mjs';
 import {planSourceGeometryArchive,archiveStoredResources,packLibraryGzip} from './library-archive.mjs';
 import {assertVerifiedScopedWorldRetirement,buildScopedWorldRetirement} from '../build/build-scoped-world-retirement.mjs';
 import {INDEPENDENT_WORLD_RETIREMENT_IDS} from '../../src/data/world-bundle-manifest.js';
@@ -11,7 +12,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,unlinkSync,writeFileSync} from "node:fs";
 import {dirname,resolve} from "node:path";
 import {gunzipSync,gzipSync} from "node:zlib";
-import {contentFiles,contentHash,contentPath,publishContent,removeContentLink,replaceLibraryFile,shareContentFile} from "./library-content.mjs";
+import {contentFiles,contentHash,contentPath,removeContentLink,replaceLibraryFile,shareContentFile} from "./library-content.mjs";
 import {assertHistoricalStorageChanges} from "../gis/historical-display-storage.mjs";
 import {assertHistoricalSourceStorageChanges,worldPolygonsDisplayEvidencePath} from "../gis/historical-display-review.mjs";
 import {readBuiltinCountry,readBuiltinCountryStoredBytes,refreshBuiltinReadIndex} from "./builtin-country-bytes.mjs";
@@ -667,10 +668,12 @@ export function faceEditionInputs(root,revision,prior){
       bytes=lastFaceIndex.bytes;
     if(!bytes){
       const file=contentPath(shared,entry.sha256);
-      if(existsSync(file))bytes=readFileSync(file);
-      else{
+      // Only a mounted view owns a persistent blob. A transient baseline
+      // has no link to retire when the next publication replaces its index.
+      try{bytes=readFileSync(file);}
+      catch(error){
+        if(error.code!=='ENOENT')throw error;
         bytes=release.decode(entry);
-        publishContent(shared,bytes);
       }
     }
     if(bytes.length!==entry.bytes||contentHash(bytes)!==entry.sha256)throw Error('Corrupt library input: '+path);
@@ -681,17 +684,60 @@ export function faceEditionInputs(root,revision,prior){
   return {parent,read};
 }
 
-// Reuse an assembled transaction after a writer timeout or a publication
-// outside the territory catalog. Never combine different topology inputs.
-export function resumeFaceCatalog({root=defaultRoot,original,base,changed,removalReceipts,prior}){
+// Recompute the selected catalog rows against concurrent name edits. Reuse
+// the approved world only if every output except the combined index matches.
+async function refreshFaceIndex(inputs,store,source,manifest,updates,removed,base){
+  const retry=()=>Object.assign(Error('PANDO_RETRY_HEAD'),{remoteRevision:base});
+  const edits=manifest.history.edits;
+  if(!edits.length||edits.some(({request:r,ranges})=>
+    !(r.boundary||r.territories?.length)||(r.definitions?.length&&!r.territories?.length)||r.seams?.length||
+    !ranges?.length||ranges.some(p=>!p.owners?.length)))throw retry();
+  const scope=new Set(edits.flatMap(e=>e.ranges.flatMap(p=>p.owners)));
+  const {readGlobeOutlines}=await import('../../scripts/lib/globe-analytic-outlines.mjs');
+  const {topologyCatalog,canReplayEarlierCoverage}=await import('./topology-catalog.mjs');
+  const batches=edits.map(e=>e.request).filter(r=>r.territories);
+  const previous=JSON.parse(inputs.read(builtinIndexPath));
+  if(batches.some(r=>r.definitions?.length)){
+    const release=remoteEdition(manifest.history.base);
+    const original=JSON.parse(release.decode(release.index.files[builtinIndexPath]));
+    if(!canReplayEarlierCoverage(batches,scope,original,previous))throw retry();
+  }
+  const data=readGlobeOutlines(p=>store.read(source,p));
+  const result=topologyCatalog(data,file=>inputs.read(builtinDirectory+file),batches,inputs.read,scope,{previous});
+  const approved=JSON.parse(updates.get(builtinIndexPath));
+  if(result.registry||!isDeepStrictEqual(result.index.geometryAssets,approved.geometryAssets)||
+    !isDeepStrictEqual(result.index.readIndex.records.geometryBindings,approved.readIndex.records.geometryBindings))
+    throw retry();
+  const world=builtinDirectory+'faces/world/';
+  const expected=new Set([...updates.keys()].filter(p=>!p.startsWith(world)&&p!==builtinIndexPath));
+  for(const [file,body] of result.files){
+    const path=builtinDirectory+file;
+    if(path===builtinIndexPath)continue;
+    if(expected.delete(path)?!body.equals(updates.get(path)):inputs.parent.index.files[path]?.sha256!==contentHash(body))
+      throw retry();
+  }
+  const deletions=new Set([...removed.keys()].filter(p=>!p.startsWith(world)));
+  if(expected.size||result.removed.some(s=>!deletions.delete(builtinDirectory+s.file))||deletions.size)throw retry();
+  updates.set(builtinIndexPath,result.files.get('index.json'));
+}
+
+// Never combine different topology inputs.
+export async function resumeFaceCatalog({root=defaultRoot,original,base,changed,removalReceipts,prior,source}){
   validateExpectedLibraryRevision(original);
   validateExpectedLibraryRevision(base);
   const inputs=faceEditionInputs(root,base,prior);
   const files=inputs.parent.index.files,old=remoteEdition(original).index.files;
   const allowed=p=>p===identityRegistryPath||p.startsWith(builtinDirectory);
+  const updates=new Map(changed);
+  let refresh=false;
   for(const p of new Set([...Object.keys(old),...Object.keys(files)])){
-    if(allowed(p)&&(old[p]?.sha256!==files[p]?.sha256||old[p]?.bytes!==files[p]?.bytes))
-      throw Error('Territorial dependency changed: '+p);
+    if(!allowed(p)||old[p]?.sha256===files[p]?.sha256&&old[p]?.bytes===files[p]?.bytes)continue;
+    if(source&&(p===builtinIndexPath||(!changed.has(p)&&!removalReceipts.has(p)&&
+       /^((country-parts|countries|observations)\/)/.test(p.slice(builtinDirectory.length))&&p.startsWith(builtinDirectory)))){
+      refresh=true;
+      continue;
+    }
+    throw Object.assign(Error('Territorial dependency changed: '+p),{remoteRevision:base});
   }
   for(const p of [...changed.keys(),...removalReceipts.keys()]){
     if(!allowed(p))throw Error('Unexpected transaction member: '+p);
@@ -705,29 +751,67 @@ export function resumeFaceCatalog({root=defaultRoot,original,base,changed,remova
   const store=territoryStore(librarySharedCheckout(root));
   try{
     const members=Object.fromEntries(Object.entries(files).filter(([p])=>p.startsWith(builtinDirectory+'faces/world/')));
-    const parent=store.lookup(base)?base:store.matchingRevision(members);
+    if(refresh)await refreshFaceIndex(inputs,store,source,manifest,updates,removalReceipts,base);
+    // Preserve the verified world's parent and operation lineage.
+    const parent=store.lookup(original)&&store.resident(original)?original:
+      store.lookup(base)?base:store.matchingRevision(members);
     if(!parent)throw Error('Missing verified territory baseline');
     manifest.history.base=parent;
     inputs.worldParent=parent;
   }finally{store.close();}
-  const updates=new Map(changed);
-  updates.set(path,Buffer.from(JSON.stringify(manifest)));
+  if(inputs.worldParent!==original)updates.set(path,Buffer.from(JSON.stringify(manifest)));
   return storeLocalViewerEdition({root,baselineRevision:base,appRevision:libraryConfig(root).revision,
     sourceRevision:git(root,['rev-parse','HEAD']),kind:'territorial faces',candidate:true,
     faceInputs:inputs,removalReceipts,prepare:()=>updates});
 }
 
-export async function publishFaceEdition({root=defaultRoot,base,source,landReview,branch='work/active',resume=false}){
+export async function publishFaceEdition(options){
+  try{
+    return await publishPreparedFaces(options);
+  }catch(error){
+    // Uploading immutable assets can outlive the observed channel head.
+    // Recheck the original candidate against the new head once, only if
+    // publication stopped before writing the runtime or the Viewer pin.
+    if(!error.beforeRuntimeWrite||options.resume||options.landReview||
+       (options.branch??'work/active')!=='work/active')throw error;
+    return publishPreparedFaces(options);
+  }
+}
+
+async function publishPreparedFaces({root=defaultRoot,base,source,landReview,branch='work/active',resume=false}){
   const shared=librarySharedCheckout(root),checkout=faceCheckout(shared,branch);
   validateExpectedLibraryRevision(base);
   validateExpectedLibraryRevision(source);
   if(!base||!source||base===source)throw Error('Missing changed face edition');
   const head=channelHead(branch);
   if(resume&&head!==source)throw Error('Viewer retry requires the current data edition');
-  if(head!==base&&head!==source)throw Object.assign(Error('PANDO_RETRY_HEAD'),{remoteRevision:head});
   const work=branch==='work/active';
   const store=territoryStore(checkout);
   try{
+    if(head!==base&&head!==source){
+      // Reuse the prepared world when only labels or places have changed.
+      const retry=()=>Object.assign(Error('PANDO_RETRY_HEAD'),{remoteRevision:head});
+      if(!work||resume||landReview)throw retry();
+      const original=remoteEdition(base).index.files,latest=remoteEdition(head).index.files;
+      for(const p of new Set([...Object.keys(original),...Object.keys(latest)])){
+        if(original[p]?.sha256!==latest[p]?.sha256&&!p.startsWith('assets/data/places/')&&
+          !p.startsWith('assets/data/territorial-entities/source/countries/')&&!p.startsWith(builtinDirectory))throw retry();
+      }
+      const saved=store.prepared(source);
+      if(!saved)throw retry();
+      const candidate=verifyPreparedEdition(saved,base,branch);
+      const paths=selectedFacePaths(original,candidate.index.files);
+      if(!paths.includes(builtinIndexPath)||!paths.includes(builtinDirectory+'faces/world/manifest.json'))throw retry();
+      store.verifyCandidate(source);
+      const view=preparedEditionView(saved),changed=new Map(),removalReceipts=new Map();
+      for(const path of paths){
+        const entry=candidate.index.files[path];
+        if(entry)changed.set(path,view.decode(entry));
+        else removalReceipts.set(path,{path,sha256:original[path].sha256});
+      }
+      source=(await resumeFaceCatalog({root,original:base,base:head,changed,removalReceipts,source})).revision;
+      base=head;
+    }
     if(!work&&!store.lookup(source))throw Error('Missing isolated verification edition');
     const prior=store.active();
     const plan=head===source?null:store.prepared(source);
@@ -749,6 +833,7 @@ export async function publishFaceEdition({root=defaultRoot,base,source,landRevie
     const actual=channelHead(branch);
     if(actual!==result.revision)throw Object.assign(Error('PANDO_RETRY_HEAD'),{remoteRevision:actual});
     store.published(result.revision,prior);
+    if(work)scheduleTerritoryMaintenance(checkout,root);
     return result;
   }finally{store.close();}
 }
@@ -1163,7 +1248,8 @@ export function publishLibraryRuntime({root=defaultRoot,prefixes,expectedRemote,
   const candidateView=remoteEdition(source),baselineRevision=expectedRemote??candidateView.parent;
   const dataStart=channelHead(branch);
   if(resume&&(!workPublication&&!verification||dataStart!==source))throw Error('Cannot resume a superseded edition');
-  if(dataStart!==baselineRevision&&dataStart!==source)throw Object.assign(Error('PANDO_RETRY_HEAD'),{remoteRevision:dataStart});
+  if(dataStart!==baselineRevision&&dataStart!==source)
+    throw Object.assign(Error('PANDO_RETRY_HEAD'),{remoteRevision:dataStart,beforeRuntimeWrite:true});
   if(connectViewer&&candidateView.parent!==baselineRevision)throw Error('Unexpected Viewer edition parent');
   const viewerStart=connectViewer?viewerPublicationState(root,ref):null;
   const parent=remoteEdition(baselineRevision),baseline=parent.index,candidate=candidateView.index;

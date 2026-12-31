@@ -63,3 +63,13 @@ test('exact-day projection retains full scope interval endpoints and inactive st
  for(const day of ['1941-08-01','1941-09-03','1941-09-04','1941-09-05','1945-01-19','2020-01-01']){const p=buildAnalyticHierarchy(i,s,{projectedDay:day}),active=full.scopes.filter(x=>x.from<=day&&day<=x.to),ids=new Set(active.map(x=>x.relationId));assert.equal(p.projectedDay,day);assert.deepEqual(p.scopes,active);assert.deepEqual(p.relations,full.relations.filter(r=>ids.has(r.id)));assert.equal(p.owners,s.ownerHistories);}
  s.segments[0].points[1][0]=Infinity;assert.throws(()=>buildAnalyticHierarchy(i,s,{projectedDay:'2020-01-01'}),/nonfinite/);assert.throws(()=>buildAnalyticHierarchy(i,source(),{projectedDay:'2020-02-30'}),/invalid/i);
 });
+test('a signed regional occupation face cannot inherit the administration default owner',()=>{
+ const regional={validFrom:late,validTo:end,territorialOwnerId:'S',owner:{name:'Local'},sourceId:'local'};
+ const base={phase:'wartime',validFrom:d,validTo:end,occupierId:'O',territorialOwnerId:'P',sourceId:'base'};
+ const info=index({occupation:{C:[{...base,regionalOwners:[regional]}]}});
+ const owners=[[22,[{from:d,to:'1941-09-03',ids:['P','C']},{from:late,to:end,ids:['S','C']}]]];
+ const result=buildAnalyticHierarchy(info,source({owners}));
+ assert.deepEqual(result.scopes.map(s=>[s.face,s.parentId,s.to]),[[22,'P','1941-09-03']]);
+ const other={...regional,sourceId:'invalid',territorialOwnerId:'unknown'};
+ assert.throws(()=>buildAnalyticHierarchy(index({occupation:{C:[{...base,regionalOwners:[other]}]}}),source({owners})),/Unknown regional/);
+});

@@ -1,5 +1,13 @@
 import { runInNewContext } from 'node:vm';
 
+export function countryAreaCalculator(d3Source){
+ const vm={};runInNewContext(String(d3Source),vm);
+ return geometry=>geometry.coordinates.reduce((sum,polygon)=>sum+polygon.reduce((v,ring,i)=>{
+  const area=vm.d3.geo.area({type:'Polygon',coordinates:[ring]}),small=Math.min(area,4*Math.PI-area);
+  return v+(i?-small:small);
+ },0),0);
+}
+
 // Use the same vendored spherical area function as the pinned build inputs.
 export function createCountryLabelAnchorComputer(d3Source) {
   const context = {};

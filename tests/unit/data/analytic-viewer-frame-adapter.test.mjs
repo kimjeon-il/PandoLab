@@ -1,4 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import{createHash}from'node:crypto';
+import {occupationAt,normalizeAffiliationMetadata} from '../../../src/document/territorial-affiliation.js';
 import {createAnalyticViewerFrameAdapter,createAnalyticPaintPort,composeAnalyticFrame,composeAtlasPalette,composeAtlasOwnerMeta}from '../../../src/rendering/analytic-viewer-frame-adapter.js';import {createAnalyticViewportWorkerSession}from '../../../src/rendering/globe-analytic-viewport-worker-session.js';
 import {streamAnalyticBandArchive}from '../../../scripts/lib/globe-analytic-band-archive.mjs';import {createGlobeCamera}from '../../../src/rendering/globe-camera.js';import {createCanonicalTileCompiler}from '../../../src/rendering/globe-analytic-compiler.js';import {createAnalyticPhysicalCatalog}from '../../../src/rendering/globe-analytic-physical.js';import {analyticTileAddress}from '../../../src/rendering/analytic-globe-raster.js';import {createMapPresentationSession}from '../../../src/rendering/map-presentation-session.js';
 const sha=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');const ring=(a,b,c,d)=>[[a,b],[c,b],[c,d],[a,d],[a,b]];const poly=(...rings)=>({type:'Polygon',coordinates:rings});const sourceDigest=sha('adapter fixture');
@@ -132,4 +133,25 @@ test('palette equality includes nested labels, stroke shape and border bytes wit
   change(palette);assert.equal(port.setPalette(palette),true);const next=snap();assert.notStrictEqual(next,prior);prior=next;
   assert.equal(port.setPalette(structuredClone(palette)),false);assert.strictEqual(snap(),prior);
  }
+});
+test('one administration keeps its base owner outside a dated regional intersection',()=>{
+ const local={territorialOwnerId:'D',owner:{name:'Duchy'},validFrom:'1918-09-22',validTo:'1918-11-11',sourceId:'declared'};
+ const occupation={phase:'wartime',occupierId:'G',occupier:{name:'Germany'},territorialOwnerId:'R',owner:{name:'Russia'},
+  kind:'administration',sourceId:'military',referenceDate:'1917-03-01',validFrom:'1918-06-21',validTo:'1918-11-11',regionalOwners:[local]};
+ const metadata=normalizeAffiliationMetadata({occupationHistory:[occupation]});
+ assert.equal(occupationAt(metadata,'1918-09-21').regionalOwners.length,0);
+ assert.equal(occupationAt(metadata,'1918-11-12'),null);
+ assert.throws(()=>normalizeAffiliationMetadata({occupationHistory:[{...occupation,regionalOwners:[local,local]}]}),/regional/);
+ const regionIds=occupationAt(metadata,'1918-09-22').regionalOwners.map(r=>r.territorialOwnerId);
+ const base=[1,2,3,255],duchy=[10,20,30,255],stripe=[7,8,9,255];
+ const style={country:new Map([['A',{visible:true,rgba:base,stripeRGBA:stripe,regionIds}],['D',{visible:true,rgba:duchy}]])};
+ const histories=new Map([[1,['A']],[2,['D','A']],[3,['D']]]);
+ const atlas={territory:[1,2,3].map(face=>({kind:'face',face,faces:[face]})),physical:[]};
+ assert.deepEqual([...composeAtlasPalette(atlas,histories,style)],[...base,...duchy,...duchy,...stripe,...stripe,0,0,0,0]);
+ const {meta}=composeAtlasOwnerMeta(atlas,histories,style);
+ assert.notEqual(meta[0],meta[4]);
+ assert.equal(meta[6],meta[10]);
+ style.country.get('A').regionIds=['D','X'];
+ assert.throws(()=>composeAtlasPalette(atlas,new Map([...histories,[2,['D','X','A']]]),
+   {country:new Map([...style.country,['X',{visible:true,rgba:base}]])}),/conflicting regional/);
 });

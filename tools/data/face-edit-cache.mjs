@@ -1,3 +1,4 @@
+import {cacheBytes} from '../../scripts/lib/local-cache-budget.mjs';
 import {createHash} from 'node:crypto';
 import {deflateRawSync,inflateRawSync,inflateSync} from 'node:zlib';
 import {serialize,deserialize} from 'node:v8';
@@ -9,7 +10,7 @@ const maxPage=64*1024**2;
 // Only the interactive workspace can consume these derived pages. Publication
 // always replays approved records against the original immutable edition.
 export function editCache(db,manifestHash){
- const root=hash('workbench-overlay-1/'+process.versions.v8+'/'+manifestHash);
+ const root=hash('workbench-overlay-2/'+process.versions.v8+'/'+manifestHash);
  const stats={restored:0,applied:0,stored:0,rejected:0,busy:0};
  const enabled=()=>db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='draft_topology'").get();
  function hydrate(row){
@@ -31,8 +32,8 @@ export function editCache(db,manifestHash){
   try{
    db.exec('PRAGMA busy_timeout=0;BEGIN IMMEDIATE');
    db.prepare('INSERT OR REPLACE INTO draft_topology(cache_key,checksum,body,size) VALUES(?,?,?,?)').run(key,sum,packed,packed.length);
-   // Keep the latest 256 MiB of derived deltas. No edits or approvals here.
-   db.exec('DELETE FROM draft_topology WHERE rowid IN (SELECT id FROM (SELECT rowid id,sum(size) OVER (ORDER BY rowid DESC) total FROM draft_topology) WHERE total>268435456);COMMIT');
+   db.prepare('DELETE FROM draft_topology WHERE rowid IN (SELECT id FROM (SELECT rowid id,sum(size) OVER (ORDER BY rowid DESC) total FROM draft_topology) WHERE total>?)').run(cacheBytes.draftTopology);
+   db.exec('COMMIT');
    stats.stored++;
   }catch(error){
    if(db.isTransaction)db.exec('ROLLBACK');

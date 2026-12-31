@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {registerTerritories,identityRegistryPath,topologyCatalog,unmappedTerritories} from '../../../tools/data/topology-catalog.mjs';
+import {registerTerritories,identityRegistryPath,topologyCatalog,unmappedTerritories,canReplayEarlierCoverage} from '../../../tools/data/topology-catalog.mjs';
 import {builtinIdentityRegistry} from '../../../src/data/builtin-country-identity.js';
 import {facePeriods,splitFaceBinding,uncontestedFaceIntervals} from '../../../scripts/lib/globe-face-periods.mjs';
 import {assertFaceBindingsPreserved} from '../../../tools/data/builtin-country-bytes.mjs';
@@ -10,6 +10,37 @@ import {sharedArcRuns} from '../../../scripts/lib/globe-shared-arcs.mjs';
 import {createFaceOutlines} from '../../../scripts/lib/globe-face-outlines.mjs';
 import {encodeFaceTopology,planVertexNormalization} from '../../../tools/data/face-topology.mjs';
 import {readGlobeFaces,worldFaceRoot} from '../../../scripts/lib/globe-territorial-faces.mjs';
+
+test('earlier coverage survives unrelated edits but never a change to the owner or parent',()=>{
+  const catalog=(a,b,c)=>({entities:[a,b,c].map((sha256,i)=>({entityId:['A','B','C'][i],sha256}))});
+  const before=catalog('a','b','c'),other=catalog('a','b','new');
+  const d={id:'A',start:'1911-12-29',end:'1911-12-31',prepend:{parents:[{parentId:'B'}]}};
+  const batch={definitions:[d],territories:[{id:d.id,start:d.start,end:d.end,geometry:{}}]};
+  const replay=(current,batches=[batch])=>canReplayEarlierCoverage(batches,new Set(['A']),before,current);
+  assert.equal(replay(other),true);
+  assert.equal(replay(catalog('changed','b','c')),false);
+  assert.equal(replay(catalog('a','changed','c')),false);
+  assert.equal(replay(other,[batch,batch]),false);
+  assert.equal(replay(other,[{...batch,definitions:[{...d,prepend:undefined,fillGap:true}]}]),false);
+});
+
+test('reviewed flags preserve partial dates and respect the entire lifetime',async()=>{
+  const {compileBuiltinReadIndex}=await import('../../../src/data/builtin-country-files.js');
+  const index={schema:'pandolab-builtin-world',schemaVersion:2,entities:[],geometryAssets:[],storageLayout:'descriptor-geometries-v1'};
+  index.readIndex=compileBuiltinReadIndex(index,[]);
+  const flag=(validFrom,validTo)=>({validFrom,validTo,value:{policy:'none'}});
+  const build=flags=>unmappedTerritories(()=>JSON.stringify(index),[{
+    id:'state:subject',start:'1941-04',end:'1952-09-14',flags,
+    code:'SUB',geographicRegion:'Africa',name:'Subject',color:'#123456',notes:'Review',urls:['https://example.org']
+  }]);
+  const result=build([flag('1941-04','1949'),flag('1950','1952-09-14')]);
+  const rows=JSON.parse(result.files.get('index.json')).readIndex.records.propertyBindings;
+  assert.deepEqual(rows.filter(r=>r.property==='flag').map(r=>[r.validFrom,r.validTo]),
+    [['1941-04','1949'],['1950','1952-09-14']]);
+  assert.throws(()=>build([flag('1941','1949')]),/Invalid flag period/);
+  assert.throws(()=>build([flag('1950','1952-09')]),/Invalid flag period/);
+  assert.throws(()=>build([flag('1941-04','1949'),flag('1949-12','1950')]),/already occupied/);
+});
 
 test('concurrent editors reserve disjoint persistent numbers and record split ancestry',async t=>{
   const {territoryStore}=await import('../../../tools/data/territory-store.mjs');
@@ -599,6 +630,19 @@ test('a bounded administrative partition preserves the claimant on both sides of
   for(const key of ['lifetimes','propertyBindings','parentRelations'])assert.deepEqual(after[key],before[key]);
   assert.deepEqual(after.geometryBindings.filter(r=>r.objectRef.id===ids[1]).map(r=>[r.validFrom,r.validTo]),
     [[start,'1976-11-09'],['1979-08-15',end]]);
+  // Reassign the entire former aggregate, keeping its identity and chronology.
+  const replacements={territories:[{id:ids[0],start,end,geometry:rect(0,1.5)},
+    {id:ids[2],start,end,geometry:rect(1.5,3)}]};
+  w.edit({territories},true);
+  w.edit(replacements,true);
+  const retired={territories:[{id:ids[1],start,end,geometry:null,retireAggregate:[ids[0],ids[2]]}]};
+  w.edit(retired,true);
+  const read=p=>first.files.get(p);
+  assert.throws(()=>topologyCatalog(data(),read,[replacements]),/Missing face owner/);
+  const catalog=topologyCatalog(data(),read,[replacements,retired]);
+  const records=JSON.parse(catalog.files.get('index.json')).readIndex.records;
+  for(const key of ['lifetimes','propertyBindings','parentRelations'])assert.deepEqual(records[key],before[key]);
+  assert(!records.geometryBindings.some(r=>r.objectRef.id===ids[1]));
 });
 
 test('an earlier administration reuses the next verified face without displacing another owner',async()=>{

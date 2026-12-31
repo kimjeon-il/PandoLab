@@ -8,7 +8,7 @@ const fail=m=>{throw Error('Analytic source strokes: '+m)};
 function lineColor(s){if(!s||!finite(s.width)||!finite(s.alpha)||s.width<0||s.alpha<0||s.alpha>1)fail('invalid line appearance');return {...s,rgba:rgba(s.rgba)}}
 function ownerChain(source,face,day){return face?(source.ownerHistories.get(face)?.find(r=>r.from<=day&&day<=r.to)?.ids??[]):[];}
 function visible(chain,paint){return chain.filter(id=>{if(!paint.has(id))fail('missing source owner paint '+id);return paint.get(id)===true});}
-function roleFor(l,r,styles,selected){const left=l.at(-1)??null,right=r.at(-1)??null;if(left===right)return null;
+function roleFor(l,r,styles,selected){const left=l.at(-1)??null,right=r.at(-1)??null;if(left===right&&l[0]===r[0])return null;
  const codes=[...new Set([...l,...r])].filter(id=>l.includes(id)!==r.includes(id)).map(id=>selected.get(id)??0),code=Math.max(0,...codes);
  if(code&&styles.roles[code]?.width>0&&styles.roles[code]?.alpha>0)return{...styles.roles[code],priority:code+2};
  if(!styles.borders)return null;

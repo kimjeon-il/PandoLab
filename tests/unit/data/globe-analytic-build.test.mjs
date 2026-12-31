@@ -164,6 +164,45 @@ test('SQLite edition rollback, recovery and row-level owner versioning',async t=
  assert.deepEqual(s.read('first',member),first.get(member));
 });
 
+test('SQLite recovery preserves live readers and restores an evicted owner page without activating its edition',async t=>{
+ const {territoryStore}=await import('../../../tools/data/territory-store.mjs');
+ const {verifyPack}=await import('../../../tools/data/territory-retention.mjs');
+ const {reclaimVerified}=await import('../../../tools/data/territory-maintenance.mjs');
+ const {mkdtempSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const path=mkdtempSync(join(tmpdir(),'pando-retain-'));
+ const owner=root+'owner/00000.json',old=fixture(),now=fixture(true);
+ for(const f of [old,now])storeFaceIndex(f,null,analyticBandGrid);
+ const bytes=old.get(owner),bundle=pack(bytes);
+ let bad=true,requests=0;
+ const store=territoryStore(path,{loadPack:()=>{requests++;return bad?Buffer.alloc(0):bundle;}});
+ t.after(()=>{store.close();rmSync(path,{recursive:true});});
+ const first='1'.repeat(40),last='2'.repeat(40);
+ for(const [id,f] of [[first,old],[last,now]]){
+  store.install(id,Object.fromEntries([...f].map(([p,v])=>[p,{sha256:hash(v),bytes:v.length}])),p=>f.get(p),{activate:true});
+ }
+ const collect=()=>reclaimVerified(store.db,path,path,fn=>fn());
+ assert.equal(collect(),0);
+ verifyPack(store.db,[{source:'recovery',object:hash(bundle),offset:0,length:bundle.length,encoding:'gzip',
+  size:bytes.length,sha:hash(bytes)}],bundle);
+ const reader=territoryStore(path);
+ reader.retain(first);
+ try{assert.equal(collect(),0);}finally{reader.close();}
+ assert.equal(collect(),1);
+ assert.equal(store.resident(first),false);
+ assert.equal(store.resident(last),true);
+ assert.deepEqual(store.read(last,owner),now.get(owner));
+ assert.equal(requests,0);
+ assert.throws(()=>store.read(first,owner),/Invalid recovery pack/);
+ assert.equal(store.resident(first),false);
+ bad=false;
+ assert.deepEqual(store.read(first,owner),bytes);
+ assert.equal(store.resident(first),true);
+ assert.equal(store.db.prepare('SELECT count(*) n FROM ownership WHERE block=(SELECT block FROM edition_member WHERE edition=? AND path=?)').get(store.lookup(first),owner).n,2);
+ assert.equal(store.active(),last);
+ assert.equal(requests,2);
+});
+
 function fixture(extra=false){
  const inputs=new Map(),chunks={};
  const rows={vertex:[[-2,-1],[2,-1],[2,1],[-2,1],[10,10],[11,10],[11,11],[10,11]],
@@ -212,6 +251,11 @@ test('indexed workspace edits both sides only in the selected interval and isola
  const index=prepareTopology(p=>inputs.get(p),cache(),analyticBandGrid,null,()=>{},{sourceOnly:true});
  const open=()=>faceWorkspace(indexedWorkspaceData(index));
  const w=open(),other=open(),date='1920-01-01';
+ const fresh=open(),resumed=open();
+ const addition={id:'new',start:date,end:'1920-12-31',geometry:{
+  type:'Polygon',coordinates:[[[3,0],[4,0],[4,1],[3,0]]]}};
+ resumed.restoreDelta(fresh.applyDelta({request:{territories:[addition]}}));
+ assert.equal(resumed.dependencyHash(addition),fresh.dependencyHash(addition));
  const boundary=w.boundaries(date,'A').find(b=>b.boundary.edge==='1').boundary;
  assert.throws(()=>w.edit({run:1,start:0,end:1,id:'A',date}),/permanent edge/);
  const edit={boundary,section:[[1,0],[1,1]],id:'A',date,inside:[[1.1,.5]],periodRange:[date,'1920-12-31']};
@@ -360,6 +404,12 @@ test('saved presentation resolves label, bounds and inspection through the same 
  assert.equal(storeFacePresentation({...args,files:next,prior:files,changed:delta}),0);
  assert.equal(delta.size,0);
  const manifest=JSON.parse(read(root+'manifest.json')),saved=manifest.chunks.presentation[0],requests=[];
+ // An identical vertex count is not proof of an unchanged page.
+ const before=structuredClone(manifest);
+ before.chunks.vertex[saved.pages[0]].sha256=hash('different page with same count');
+ const vertexNumbers=new WeakMap(data.topology.points.map(({xy},i)=>[xy,i]));
+ assert.equal(storeFacePresentation({...args,files:new Map(files),prior:files,changed:new Map(),
+  delta:{prior:before,manifest:structuredClone(manifest),vertexNumbers}}),1);
  const sparse=new Map(files),path=root+saved.file;
  sparse.delete(path);
  const edit={...args,files:new Map(sparse),prior:sparse,changed:new Map(),removalReceipts:new Map()};
@@ -382,9 +432,16 @@ test('saved presentation resolves label, bounds and inspection through the same 
  assert.throws(()=>readStoredOutline(bad,manifest,saved),/Invalid pinned analytic input/);
  const topology=prepareTopology(read,null,analyticBandGrid,null);
  const assets=new Map(),emit=(key,bytes)=>assets.set(key,bytes);
- buildAnalyticArchive({readPinnedData:read,emit,topology});
- const result=buildInspection({topology,bindings,allAssets:new Map([[JSON.stringify([geometryRef.id,geometryRef.version]),asset]]),
-  readPinnedData:read,vertices:topology.vertexTransport,emit});
+ const reuse=cache(),allAssets=new Map([[JSON.stringify([geometryRef.id,geometryRef.version]),asset]]);
+ buildAnalyticArchive({readPinnedData:read,emit,topology,reuse});
+ const result=buildInspection({topology,bindings,allAssets,readPinnedData:read,vertices:topology.vertexTransport,emit,reuse});
+ const replay=new Map(),write=(path,b)=>replay.set(path,b);
+ const warm=prepareTopology(read,null,analyticBandGrid,null);
+ buildAnalyticArchive({readPinnedData:read,emit:write,topology:warm,reuse});
+ const noRead=()=>assert.fail('Unchanged stored outline fetched twice');
+ noRead.prepare=noRead;
+ buildInspection({topology:warm,bindings,allAssets,readPinnedData:noRead,vertices:warm.vertexTransport,emit:write,reuse});
+ assert.deepEqual(replay,assets);
  assert.deepEqual(result.geometryFor(content),shape);
  assert.ok(result.anchors.get(content).label.coordinate.length===2);
  assert.deepEqual(result.outlineBoxes.get(content),[[10,10,11,11]]);
@@ -581,6 +638,23 @@ test('editing one face rebuilds only its latitude band and label and matches an 
  assert.ok([...dated.assets.keys()].some(path=>path.startsWith(analyticChunkBase)&&!changed.assets.has(path)));
  assert.deepEqual(dated.assets,(await edition(11.5,undefined,true)).assets);
 });
+test('identical signed pages share a single archive read even after a bad cache entry',()=>{
+ const bytes=Buffer.from('[[1,2]]'),sha256=hash(bytes);
+ const specs=['a','b'].map(file=>({file,sha256,count:1}));
+ const reuse=cache();
+ reuse.put('analytic-input',sha256,Buffer.from('[[2,1]]'));
+ const calls=[];
+ const read=createAnalyticInputReader(()=>assert.fail('expected one batch'),paths=>{
+  calls.push(paths);
+  return new Map(paths.map(path=>[path,bytes]));
+ },reuse);
+ read.manifest={chunks:{vertex:specs}};
+ read.prepare(specs);
+ assert.deepEqual(calls,[[root+'a']]);
+ assert.deepEqual(read(root+'b'),bytes);
+ assert.deepEqual(reuse.get('analytic-input',sha256),bytes);
+});
+
 test('corrupt cached bytes rejected instead of silently emitted',()=>{
  const reuse=cache(),one=build(fixture(),reuse),chunk=[...one.assets].find(([path])=>path.endsWith('.gz'));
  const key=JSON.parse(one.assets.get(one.spec.manifest.url)).bands.flatMap(b=>b.chunks)[0].contentSha256,bad=Buffer.from(chunk[1]);bad[2]^=1;
@@ -786,6 +860,30 @@ test('physical archive exact source pair cache bypasses raw reload; changed hydr
  assert.deepEqual(a.assets,b.assets);assert.deepEqual(a.assets,c.assets);assert.ok(b.meta.cachedChunks>0);assert.ok(c.meta.cachedChunks>0);
 });
 
+test('a new land edition keeps water and lake chunks and matches an uncached publication',async()=>{
+ const polygon=x=>({type:'Polygon',coordinates:[[[x,0],[x+1,0],[x+1,1],[x,1],[x,0]]]});
+ const physical={waterObjects:{timelineRecords:{},builtinLakeStarts:[]}};
+ const reuse=cache();
+ async function publish(x,records){
+  const loads=[],assets=new Map();
+  const rows=[{role:'land',id:'neutral-land',geometry:polygon(x)},
+   {role:'water',id:'dated',geometry:polygon(4)},{role:'lake',id:'builtin',geometry:polygon(8),minZoom:1}];
+  const cold=createAnalyticPhysicalCatalog(rows);
+  const frame=await cold.frame('2000-01-01',{zoom:Infinity,lakesVisible:true});
+  const load=role=>()=>{loads.push(role);return frame;};
+  const select=async()=>({keys:{land:x,water:'dated',lake:'builtin'},activeLake:()=>true,
+   land:load('land'),water:load('water'),lake:load('lake')});
+  await buildAnalyticPhysicalArchive({physical,physicalSha256:hash(String(x)),hydroSha256:hash('lake'),
+   from:'2000-01-01',to:'2000-12-31',sourceFactory:()=>({frame:cold.frame,select}),reuse:records,
+   emit:(name,bytes)=>assets.set(name,bytes)});
+  return {loads,assets};
+ }
+ assert.deepEqual((await publish(0,reuse)).loads,['land','water','lake']);
+ const warm=await publish(1,reuse);
+ assert.deepEqual(warm.loads,['land']);
+ assert.deepEqual(warm.assets,(await publish(1,null)).assets);
+});
+
 test('preferred archive reuse stays exact across months in the same source interval',()=>{
  const reuse=cache(),inputs=fixture(),one=build(inputs,reuse,{preferredDay:'2026-12-31'});
  const m=JSON.parse(one.assets.get(one.spec.manifest.url));
@@ -825,9 +923,12 @@ test('cold territory replay rejects wrong parents, duplicate operations and corr
     decode:({stored})=>damage&&revision===b&&stored.includes('/owner/')?Buffer.from('bad'):files.get(stored)};
  };
  const activate=revision=>restoreTerritory(s,revision,resolve,{activate:true,verify:true});
+ const {verifyRemoteRestore}=await import('../../../tools/data/territory-store.mjs');
+ assert.throws(()=>verifyRemoteRestore(b,resolve),/input mismatch/);
  assert.throws(()=>activate(b),/input mismatch/);
  assert.equal(s.active(),undefined);
  damage=false;
+ assert.equal(verifyRemoteRestore(b,resolve).faces,2);
  assert.throws(()=>activate(d),/mismatched parent/);
  assert.equal(activate(b).faces,2);
  assert.equal(activate(b).faces,2);
@@ -835,4 +936,50 @@ test('cold territory replay rejects wrong parents, duplicate operations and corr
  assert.equal(s.lookup(c),undefined);
  assert.equal(s.active(),b);
  assert.equal(s.db.prepare('SELECT sequence FROM version WHERE edition=?').get(s.lookup(b)).sequence,2);
+});
+
+test('SQLite public recovery excludes working editions and hidden metadata before upload',async t=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const {archiveUnique}=await import('../../../tools/data/territory-recovery.mjs');
+ const {retentionSchema,verifyPack,recoveryReader}=await import('../../../tools/data/territory-retention.mjs');
+ const db=new DatabaseSync(':memory:');
+ t.after(()=>db.close());
+ db.exec(`CREATE TABLE block(id INTEGER PRIMARY KEY,sha,size,packed,body);
+  CREATE TABLE edition(id INTEGER PRIMARY KEY,revision);
+  CREATE TABLE active(edition);
+  CREATE TABLE member(edition,path,block);
+  CREATE VIEW edition_member AS SELECT * FROM member;
+  CREATE TABLE pending_edits(rev);
+  CREATE TABLE pending_viewer(edition);
+  INSERT INTO active VALUES(1);
+  INSERT INTO pending_edits VALUES('rev2');
+  INSERT INTO pending_viewer VALUES('rev3');`);
+ retentionSchema(db);
+ db.exec("INSERT INTO territory_reader VALUES('worker',123,'rev4')");
+ const polygon=root+'presentation/'+'a'.repeat(64)+'.json.gz';
+ const raw=pack(JSON.stringify({rings:[[[0,1,2]]]}));
+ const hidden=Buffer.from(raw);
+ hidden[4]=1; // Optional gzip mtime must not be copied to a public release.
+ const files=[
+  ...[1,2,3,4].map(i=>[root+'vertex/00000.json',Buffer.from(JSON.stringify([[i,i]]))]),
+  [polygon,raw],[polygon,raw],[polygon,hidden],
+  [polygon,pack(JSON.stringify({rings:[[[0,1,2]]],memo:'private'}))],
+  [root+'manifest.json',Buffer.from('{"history":{"actor":"private"}}')]
+ ];
+ const all=files.map(([path,body],i)=>{
+  const id=i+1;
+  db.prepare('INSERT INTO edition VALUES(?,?)').run(id,'rev'+id);
+  db.prepare('INSERT INTO member VALUES(?,?,?)').run(id,path,id);
+  db.prepare('INSERT INTO block VALUES(?,?,?,0,?)').run(id,hash(body),body.length,body);
+  return id;
+ });
+ const plan=await archiveUnique(db,all,{dryRun:true});
+ assert.equal(plan.bytes,raw.length);
+ assert.equal(plan.skipped,files.length-1);
+ const receipt={source:'recovery',object:hash(raw),sha:hash(raw),offset:0,size:raw.length,length:raw.length,encoding:'identity'};
+ assert.throws(()=>verifyPack(db,[receipt],hidden),/Invalid public pack/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM block_restore').get().n,0);
+ verifyPack(db,[receipt],raw);
+ assert.deepEqual(recoveryReader(()=>raw)(db.prepare('SELECT * FROM block_restore').get()),raw);
+ assert.equal((await archiveUnique(db,all,{dryRun:true})).bytes,0);
 });

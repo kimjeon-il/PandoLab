@@ -1,4 +1,4 @@
-import {encodeInspection,decodeInspection} from '../../src/geometry/territory-pool.js';
+import {inspectionTransfer,validTransfer} from './globe-analytic-transfer.mjs';
 import {analyticHierarchyDateBound} from '../../src/rendering/globe-analytic-hierarchy-source.js';
 import {createHash} from 'node:crypto';
 import {gzipSync,gunzipSync} from 'node:zlib';
@@ -6,8 +6,7 @@ import {indexedOutlineData,createOutlineLookup} from './globe-analytic-outlines.
 import {globeTerritoryKey} from '../../src/rendering/globe-mesh.js';
 import {outlineCoordinates,indexedCoordinates,inspectionVertex} from '../../src/geometry/face-outline.js';
 import {worldFaceRoot} from './globe-analytic-outlines.mjs';
-import {createCountryLabelAnchorComputer} from './country-label-anchor.mjs';
-import {runInNewContext} from 'node:vm';
+import {createCountryLabelAnchorComputer,countryAreaCalculator} from './country-label-anchor.mjs';
 import {encodeFaceManifest} from './globe-analytic-source.mjs';
 
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -23,14 +22,6 @@ function boundsOf(coordinates){
   for(const [x,y]of outer){l=Math.min(l,x);r=Math.max(r,x);b=Math.min(b,y);t=Math.max(t,y);}
   return [l,b,r,t];
  });
-}
-
-export function countryAreaCalculator(d3Source){
- const vm={};runInNewContext(String(d3Source),vm);
- return geometry=>geometry.coordinates.reduce((sum,polygon)=>sum+polygon.reduce((v,ring,i)=>{
-  const area=vm.d3.geo.area({type:'Polygon',coordinates:[ring]}),small=Math.min(area,4*Math.PI-area);
-  return v+(i?-small:small);
- },0),0);
 }
 
 // Bind presentation to the same immutable edit as the signed topology.
@@ -56,11 +47,10 @@ export function storeFacePresentation({data,index,files,prior,receipts,changed,r
   if(!asset)throw Error('Missing presentation binding '+ref.id);
   const content=asset.contentSha256,oldSpec=previous.get(content);
   if(kept.has(content)||missing.has(content))continue;
-  // Boundary deltas only append to a published vertex pool. No existing
-  // presentation can refer to a new slot, even if the tail page grew.
+  // Signed vertex pages are sealed on save. A matching length alone would
+  // allow a replacement in the same slot to change an existing outline.
   if(oldSpec&&old.presentationRecipe===recipe&&oldSpec.pages.every(i=>
-    offsets[i]===oldSpec.starts[i]&&(vertices[i]?.sha256===old.chunks.vertex[i]?.sha256||
-     (delta&&vertices[i]?.count>=old.chunks.vertex[i].count)))){
+    offsets[i]===oldSpec.starts[i]&&vertices[i]?.sha256===old.chunks.vertex[i]?.sha256)){
    const file=worldFaceRoot+oldSpec.file,bytes=prior.get(file);
    if(bytes){
     if(sha(bytes)!==oldSpec.sha256)throw Error('Corrupt stored inspection '+content);
@@ -129,10 +119,18 @@ export function readStoredOutline(read,manifest,spec,vertex){
  return geometry;
 }
 
-function storedInspection(topology,bindings,allAssets,emit,read,vertices){
+function storedInspection(topology,bindings,allAssets,emit,read,vertices,reuse){
  if(!vertices)throw Error('Missing signed vertex transport');
  const specs=new Map(topology.manifest.chunks.presentation.map(s=>[s.content,s]));
- read.prepare?.([...specs.values()]);
+ const transfers=new Map(),missing=[];
+ for(const spec of specs.values()){
+  const saved=reuse?.get('inspection-transfer',[spec.sha256,spec.size],validTransfer);
+  if(saved&&validTransfer(saved)){
+   transfers.set(spec.sha256,saved);
+   reuse.retain?.('analytic-input',spec.sha256);
+  }else missing.push(spec);
+ }
+ if(missing.length)read.prepare?.(missing);
  const root={schemaVersion:4,bindings:{},bounds:{},outlines:{},vertices};
  const outlineBoxes=new Map(),anchors=new Map();
  for(const row of bindings){
@@ -142,13 +140,18 @@ function storedInspection(topology,bindings,allAssets,emit,read,vertices){
   if(!spec)throw Error('Missing stored presentation '+ref.id);
   root.bindings[polygonKey(row)]=content;
   if(root.outlines[content])continue;
-  const original=gunzipSync(presentationBytes(read,spec),{maxOutputLength:spec.size});
-  const raw=encodeInspection(JSON.parse(original));
-  if(!original.equals(Buffer.from(JSON.stringify(decodeInspection(raw)))))throw Error('Inspection round trip '+content);
-  const bytes=gzipSync(raw,{level:9}),sha256=sha(bytes),url=base+'inspection-shape-'+sha256+'.bin.gz';
+  let transfer=transfers.get(spec.sha256);
+  if(!transfer){
+   transfer=inspectionTransfer(presentationBytes(read,spec),spec.size);
+   reuse?.put('inspection-transfer',[spec.sha256,spec.size],transfer);
+   transfers.set(spec.sha256,transfer);
+  }
+  const {bytes,sha256,rawSha256,compressedBytes,decodedBytes}=transfer;
+  reuse?.observe?.('inspection-transfer',content,rawSha256);
+  const url=base+'inspection-shape-'+sha256+'.bin.gz';
   emit(url,bytes);
-  root.outlines[content]={url,encoding:'gzip',sha256,sourceSha256:spec.sha256,rawSha256:sha(original),
-   format:'rings',compressedBytes:bytes.length,decodedBytes:raw.length,pages:spec.pages};
+  root.outlines[content]={url,encoding:'gzip',sha256,sourceSha256:spec.sha256,rawSha256,
+   format:'rings',compressedBytes,decodedBytes,pages:spec.pages};
   root.bounds[content]=spec.bounds;
   outlineBoxes.set(content,spec.boxes);anchors.set(content,{area:spec.area,label:spec.label});
  }
@@ -168,7 +171,7 @@ function storedInspection(topology,bindings,allAssets,emit,read,vertices){
 }
 
 export function buildInspection({topology,bindings,allAssets,mapOwner,reuse,emit,progress,readPinnedData,vertices}){
- if(topology.stored)return storedInspection(topology,bindings,allAssets,emit,readPinnedData,vertices);
+ if(topology.stored)return storedInspection(topology,bindings,allAssets,emit,readPinnedData,vertices,reuse);
  const {manifest,base:state,prior}=topology;
  const owner=id=>mapOwner?mapOwner(id):id;
  const dirty=new Set(),affected=new Map();

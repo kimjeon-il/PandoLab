@@ -1,8 +1,10 @@
 import {createInterface} from 'node:readline';
+import {existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {openFaceIndex} from './face-index.mjs';
-import {groupSuccessors} from './territory-store.mjs';
+import {withInheritedManifestReads} from './library-editions.mjs';
+import {groupSuccessors,territoryPath} from './territory-store.mjs';
 import {canonicalSourcePair,sourcePairKey} from './face-source-interpolation.mjs';
 import {MissingPage,storeFaceIndex} from '../../scripts/lib/globe-analytic-topology.mjs';
 import {analyticBandGrid} from '../../scripts/lib/globe-analytic-build.mjs';
@@ -219,8 +221,11 @@ async function handle(q){
     case 'drafts':return q.ids.map(id=>{
       // Prior journal edits can be compact pointers. Only inspect the
       // underlying requests when the active topology has no outline.
-      const gap=edits.length&&!w.active(date,id).size&&edits.some(e=>
-        source.drafts.hydrate(e).request.territories?.some(t=>t.geometry===null&&t.id===id&&t.start<=date&&t.end>=date));
+      // An aggregate audit follows local owners across handovers, including
+      // their inactive intervals in an edition without a pending journal.
+      const coverage=q.aggregateCoverage===true;
+      const gap=(coverage||edits.length)&&!w.active(date,id).size&&(coverage||edits.some(e=>
+        source.drafts.hydrate(e).request.territories?.some(t=>t.geometry===null&&t.id===id&&t.start<=date&&t.end>=date)));
       return [id,gap?null:w.geometry(date,id,q),w.effective(date,id)];
     });
     case 'draft':return w.geometry(date,id);
@@ -354,11 +359,12 @@ async function handle(q){
         // Plain replacements reject shared ownership in replaceTerritories.
         // New identities and parent-only edits also affect just these descriptors.
         (request.territories?.length&&!request.seams?.length&&
-          request.territories.every(t=>(t.geometry||t.geometry===null)&&Object.keys(t).every(k=>['id','start','end','geometry','faceChanges','retainSourceWalk','reviewedFragments'].includes(k))&&
+          request.territories.every(t=>(t.geometry||t.geometry===null)&&Object.keys(t).every(k=>['id','start','end','geometry','faceChanges','retainSourceWalk','retainComponents','reviewedFragments','retireAggregate'].includes(k))&&
             (!t.faceChanges||(!t.faceChanges.add?.length&&t.faceChanges.remove?.every(face=>
               appliedRanges[i].some(r=>r.face===face&&r.owners.length===1&&r.owners[0]===t.id))))&&
             appliedRanges[i].some(r=>r.owners.length===1&&r.owners[0]===t.id&&r.start===t.start&&r.end===t.end))&&
           (request.definitions??[]).every(d=>!d.members&&(d.code||d.parentPeriod||d.firstCoverage||d.prepend||
+            (d.names?.length&&Object.keys(d).every(k=>k==='id'||k==='names'))||
             // A bounded gap or lifetime extension only rewrites its own descriptor.
             (d.fillGap||d.extendFrom)&&request.territories.some(t=>t.id===d.id&&t.geometry&&
               (d.fillGap?t.start===d.start:t.start>d.extendFrom)&&t.end===d.end))&&
@@ -428,26 +434,39 @@ async function request(q){
  catch(error){drop(base);throw error;}
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)){
+ const drain=territoryPath(librarySharedCheckout())+'.drain';
+ let busy=false;
+ function releaseReaders(){
+  const reader=preparedReader;
+  preparedReader=undefined;
+  reader?.source.close();
+  for(const base of sessions.keys())drop(base);
+ }
+ const idle=setInterval(()=>{
+  if(!busy&&(preparedReader||sessions.size)&&existsSync(drain))releaseReaders();
+ },300).unref();
  try{
   for await(const line of createInterface({input:process.stdin})){
+   busy=true;
    let q;
    try{
     q=JSON.parse(line);
-    const result=await request(q);
+    const result=await (q.action==='prepare'?withInheritedManifestReads(()=>request(q)):request(q));
     const response=JSON.stringify({result})+'\n';
     if(q.action==='prepare')await new Promise((resolve,reject)=>
      process.stdout.write(response,error=>error?reject(error):resolve()));
     else process.stdout.write(response);
-   }catch(error){process.stdout.write(JSON.stringify({error:error.message})+'\n');continue;}
+   }catch(error){busy=false;process.stdout.write(JSON.stringify({error:error.message})+'\n');continue;}
    if(q.action==='prepare'){
     // Keep the durable result independent from a busy passive checkpoint.
     // A checkpoint error cannot revoke an already committed candidate.
     try{preparedReader.source.checkpoint();}
     catch(error){console.error('Territory WAL checkpoint pending:',error);}
    }
+   busy=false;
   }
  }finally{
-  preparedReader?.source.close();
-  for(const base of sessions.keys())drop(base);
+  clearInterval(idle);
+  releaseReaders();
  }
 }

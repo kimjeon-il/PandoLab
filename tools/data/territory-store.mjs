@@ -2,9 +2,11 @@ import {DatabaseSync} from 'node:sqlite';
 import {randomUUID,createHash} from 'node:crypto';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {join} from 'node:path';
-import {mkdirSync} from 'node:fs';
+import {mkdirSync,existsSync} from 'node:fs';
 import {analyticWorldRoot as root,faceManifestHeader} from '../../scripts/lib/globe-analytic-source.mjs';
 import {manifestBlocks} from './library-editions.mjs';
+import {retentionSchema,recoveryReader} from './territory-retention.mjs';
+import {readPreparedPack} from './territory-prepared.mjs';
 
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const check=(ok,message)=>{if(!ok)throw Error('Territory store: '+message);};
@@ -22,13 +24,16 @@ export function groupSuccessors(links){
 }
 function appendChange(db,edition,ordinal,body){
  const hash=digest(body);
- db.prepare('INSERT INTO change_bodies(sha,body) VALUES(?,?) ON CONFLICT(sha) DO NOTHING').run(hash,body);
- const row=db.prepare('SELECT id FROM change_bodies WHERE sha=? AND body=?').get(hash,body);
- check(row,'change payload mismatch');
- db.prepare('INSERT INTO change_entries VALUES(?,?,?)').run(edition,ordinal,row.id);
+ const row=db.prepare('SELECT id,body FROM change_bodies WHERE sha=?').get(hash);
+ if(row)check(changeText(row.body)===body,'change payload mismatch');
+ const id=row?.id??db.prepare('INSERT INTO change_bodies(sha,body) VALUES(?,?)')
+  .run(hash,body.length>256?gzipSync(body,{level:3}):body).lastInsertRowid;
+ db.prepare('INSERT INTO change_entries VALUES(?,?,?)').run(edition,ordinal,id);
 }
+const changeText=value=>typeof value==='string'?value:gunzipSync(value).toString('utf8');
 
 function prepareChanges(db){
+ db.function('territory_change_text',{deterministic:true},changeText);
  const kind=()=>db.prepare("SELECT type FROM sqlite_master WHERE name='change_log'").get()?.type;
  if(kind()==='view')return;
  db.exec('BEGIN IMMEDIATE');
@@ -38,7 +43,7 @@ function prepareChanges(db){
    if(prior)db.exec('ALTER TABLE change_log RENAME TO old_change_log');
    db.exec(`CREATE TABLE change_bodies(id INTEGER PRIMARY KEY, sha TEXT NOT NULL UNIQUE, body TEXT NOT NULL);
     CREATE TABLE change_entries(edition INTEGER REFERENCES edition,ordinal INTEGER,body_id INTEGER NOT NULL REFERENCES change_bodies,PRIMARY KEY(edition,ordinal)) WITHOUT ROWID;
-    CREATE VIEW change_log AS SELECT edition,ordinal,body FROM change_entries JOIN change_bodies ON body_id=id;`);
+    CREATE VIEW change_log AS SELECT edition,ordinal,territory_change_text(body) AS body FROM change_entries JOIN change_bodies ON body_id=id;`);
    if(prior){
     for(const row of db.prepare('SELECT * FROM old_change_log').iterate())appendChange(db,row.edition,row.ordinal,row.body);
     check(!db.prepare('SELECT * FROM old_change_log EXCEPT SELECT * FROM change_log LIMIT 1').get(),'change log conversion failed');
@@ -49,11 +54,37 @@ function prepareChanges(db){
  }catch(error){db.exec('ROLLBACK');throw error;}
 }
 export function territoryPath(checkout){return join(checkout,'.pando-store','world-face-edits.sqlite');}
-export function territoryStore(checkout,{ledger}={}){
+export function territoryStore(checkout,{ledger,loadPack}={}){
  mkdirSync(join(checkout,'.pando-store'),{recursive:true});
- const db=new DatabaseSync(territoryPath(checkout));
+ const path=territoryPath(checkout),guard=new DatabaseSync(path+'.switch');
+ let connection;
  try{
- db.exec('PRAGMA busy_timeout=15000; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-32768');
+  guard.exec('PRAGMA busy_timeout=15000; BEGIN IMMEDIATE');
+  check(!existsSync(path+'.rollback'),'interrupted handoff requires verification');
+  connection=new DatabaseSync(path);
+ }finally{guard.close();}
+ return openStore(connection,ledger,loadPack);
+}
+
+// An unnamed SQLite database is private to the connection and cannot be
+// mistaken for a publishable checkout. SQLite removes its temp file on close.
+export function verifyRemoteRestore(revision,resolve,maxBytes){
+ const trial=openStore(new DatabaseSync(''));
+ try{
+  if(maxBytes!==undefined){
+   const pages=Math.floor(maxBytes/trial.db.prepare('PRAGMA page_size').get().page_size);
+   check(Number.isSafeInteger(pages)&&pages>0,'insufficient temporary storage');
+   trial.db.exec('PRAGMA max_page_count='+pages);
+  }
+  return restoreTerritory(trial,revision,resolve,{activate:true,verify:true});
+ }
+ finally{trial.close();}
+}
+
+function openStore(db,ledger,loadPack){
+ try{
+ db.exec('PRAGMA busy_timeout=15000; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-32768; PRAGMA journal_size_limit=8388608');
+ if(!db.prepare('PRAGMA page_count').get().page_count)db.exec('PRAGMA auto_vacuum=INCREMENTAL');
  if(db.prepare('PRAGMA journal_mode').get().journal_mode!=='wal')db.exec('PRAGMA journal_mode=WAL');
  if(db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table' AND name IN ('counter','edition_catalog','member','lineage','publication','number_grant','allocation','edition_parent','territory_operation')").get().n!==9)db.exec(`
  CREATE TABLE IF NOT EXISTS edition(id INTEGER PRIMARY KEY, revision TEXT UNIQUE NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -67,12 +98,7 @@ export function territoryStore(checkout,{ledger}={}){
  CREATE TABLE IF NOT EXISTS version(object INTEGER REFERENCES object,edition INTEGER REFERENCES edition,sequence INTEGER NOT NULL, PRIMARY KEY(object,edition)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS lineage(parent INTEGER REFERENCES object,child INTEGER REFERENCES object,edition INTEGER REFERENCES edition,day TEXT, CHECK(parent<>child),PRIMARY KEY(parent,child,edition,day)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS ownership(block INTEGER REFERENCES block,face INTEGER,first TEXT,last TEXT,chain TEXT NOT NULL, CHECK(first<=last), PRIMARY KEY(block,face,first)) WITHOUT ROWID;
- CREATE INDEX IF NOT EXISTS ownership_date ON ownership(face,first,last);
  CREATE TABLE IF NOT EXISTS edge(block INTEGER REFERENCES block,number INTEGER,l INTEGER,r INTEGER,refs TEXT, PRIMARY KEY(block,number)) WITHOUT ROWID;
- CREATE INDEX IF NOT EXISTS edge_l ON edge(l,block);
- CREATE INDEX IF NOT EXISTS edge_r ON edge(r,block);
- CREATE TABLE IF NOT EXISTS vertex(block INTEGER REFERENCES block,slot INTEGER,x ANY,y ANY,PRIMARY KEY(block,slot)) STRICT, WITHOUT ROWID;
- CREATE TABLE IF NOT EXISTS run(block INTEGER REFERENCES block,slot INTEGER,vertices TEXT NOT NULL,PRIMARY KEY(block,slot)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS edition_catalog(root TEXT,rev TEXT,body TEXT NOT NULL,checksum TEXT NOT NULL,PRIMARY KEY(root,rev)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS number_grant(generation INTEGER PRIMARY KEY,scope TEXT NOT NULL,request TEXT UNIQUE NOT NULL,face INTEGER NOT NULL,edge INTEGER NOT NULL,size INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS allocation(request TEXT PRIMARY KEY,body TEXT NOT NULL) WITHOUT ROWID;
@@ -80,6 +106,7 @@ export function territoryStore(checkout,{ledger}={}){
  CREATE TABLE IF NOT EXISTS publication(edition INTEGER PRIMARY KEY REFERENCES edition, published TEXT NOT NULL);
  `);
  prepareChanges(db);
+ retentionSchema(db);
  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='view' AND name='edition_member'").get()){
   db.exec('BEGIN IMMEDIATE');
   try{
@@ -122,14 +149,57 @@ export function territoryStore(checkout,{ledger}={}){
  const sql=new Map();
  function stmt(s){if(!sql.has(s))sql.set(s,db.prepare(s));return sql.get(s);}
  const lookup=revision=>revision==null?undefined:stmt('SELECT id FROM edition WHERE revision=?').get(revision)?.id;
+ const token=randomUUID(),leases=new Set(),restoreBlock=recoveryReader(loadPack);
+ function retain(revision){
+  if(!revision||leases.has(revision))return;
+  stmt('INSERT INTO territory_reader VALUES(?,?,?)').run(token,process.pid,revision);
+  leases.add(revision);
+ }
+ function close(){
+  try{if(leases.size)stmt('DELETE FROM territory_reader WHERE token=?').run(token);}
+  finally{db.close();}
+ }
+ function resident(revision){
+  const ed=lookup(revision);
+  return !!ed&&!stmt('SELECT 1 FROM archived_block a JOIN edition_member m ON m.block=a.block WHERE m.edition=? LIMIT 1').get(ed);
+ }
+ function hydrate(id){
+  const r=stmt('SELECT r.* FROM block b JOIN block_restore r ON r.sha=b.sha AND r.size=b.size WHERE b.id=? AND b.packed=3').get(id);
+  if(!r){
+   const hit=stmt('SELECT sha,size,packed,body FROM block WHERE id=?').get(id);
+   check(hit&&(hit.packed===0||hit.packed===1),'missing archived receipt');
+   const data=hit.packed?gunzipSync(hit.body,{maxOutputLength:hit.size+1}):Buffer.from(hit.body);
+   check(data.length===hit.size&&digest(data)===hit.sha,'damaged concurrently restored block');
+   return data;
+  }
+  const bytes=restoreBlock(r),encoded=restoreBlock(r,true),packed=Number(r.encoding==='gzip');
+  transaction(()=>{
+   const updated=stmt('UPDATE block SET body=?,packed=? WHERE id=? AND packed=3').run(encoded,packed,id);
+   if(updated.changes)index(id,stmt('SELECT path FROM member WHERE block=? LIMIT 1').get(id).path,bytes);
+   stmt('DELETE FROM archived_block WHERE block=?').run(id);
+  });
+  return bytes;
+ }
+ function materialize(revision,{projection=false}={}){
+  retain(revision);
+  const ed=lookup(revision);
+  check(ed,'unknown recovery edition');
+  const rows=stmt(`SELECT DISTINCT a.block FROM edition_member m JOIN archived_block a ON a.block=m.block
+   JOIN block b INDEXED BY block_receipt ON b.id=a.block JOIN block_restore r ON r.sha=b.sha
+   WHERE m.edition=? AND (?=0 OR m.path GLOB '*/world/arc/*' OR m.path GLOB '*/world/owner/*')
+   ORDER BY r.object`).all(ed,Number(projection));
+  for(const row of rows)hydrate(row.block);
+  if(!projection)check(resident(revision),'incomplete recovery');
+ }
  const active=()=>stmt('SELECT revision FROM active JOIN edition ON active.edition=edition.id').get()?.revision;
  function transaction(fn){
   db.exec('BEGIN IMMEDIATE');
   try{const value=fn();db.exec('COMMIT');return value;}catch(e){db.exec('ROLLBACK');throw e;}
  }
  function read(revision,path){
-  const row=stmt('SELECT sha,size,packed,body FROM edition_member m JOIN block ON block.id=m.block WHERE edition=? AND path=?').get(lookup(revision),path);
+  const row=stmt('SELECT id,sha,size,packed,body FROM edition_member m JOIN block ON block.id=m.block WHERE edition=? AND path=?').get(lookup(revision),path);
   check(row,'missing block '+path);
+  if(row.packed===3)return hydrate(row.id);
   let bytes;
   if(row.packed===2){
    check(path===root+'manifest.json','unexpected segmented block');
@@ -172,14 +242,9 @@ export function territoryStore(checkout,{ledger}={}){
   // Both readers use the edition's signed tile and arc pages. A second
   // spatial tree per changed render blob rewrites thousands of unrelated
   // bounds and loses precision. Keep the verified render block itself.
-  if(!['arc','owner','vertex','run'].includes(kind))return;
+  if(!['arc','owner'].includes(kind))return;
   const rows=JSON.parse(bytes);
-  let slot=0;
   for(const row of rows){
-   if(kind==='vertex')stmt('INSERT INTO vertex VALUES (?,?,?,?)').run(id,slot,...row);
-   // The signed index owns vertex→run and run→edge lookup (vr, ra).
-   // Re-inserting these by vertex number dirties unrelated SQLite pages.
-   if(kind==='run')stmt('INSERT INTO run VALUES(?,?,?)').run(id,slot,JSON.stringify(row));
    if(kind==='arc'){
     const [n,l,r,refs]=row;
     register('edge',n);
@@ -192,12 +257,12 @@ export function territoryStore(checkout,{ledger}={}){
     register('face',face);
     stmt('INSERT INTO ownership VALUES(?,?,?,?,?)').run(id,face,first,last,JSON.stringify(owners));
    }
-   slot++;
   }
  }
  function verify(revision,entries){
   const ed=lookup(revision);
   check(ed,'unknown edition');
+  if(!resident(revision))materialize(revision);
   const members=stmt('SELECT path FROM edition_member WHERE edition=? ORDER BY path').all(ed);
   check(members.length===Object.keys(entries).filter(p=>p.startsWith(root)).length,'incomplete archive');
   const manifest=JSON.parse(read(revision,root+'manifest.json'));
@@ -220,13 +285,10 @@ export function territoryStore(checkout,{ledger}={}){
    const raw=JSON.parse(bytes);
    sizes[kind]+=raw.length;
    if(kind==='vertex'){
-    const result=stmt('SELECT x,y FROM vertex WHERE block=? ORDER BY slot').all(block);
-    check(raw.length===result.length&&raw.every(([x,y],i)=>x===result[i].x&&y===result[i].y),'vertex mismatch');
+    check(raw.every(row=>Array.isArray(row)&&row.length===2&&row.every(v=>Number.isFinite(v)||typeof v==='string')),'vertex mismatch');
    }else if(kind==='run'){
-    const runs=stmt('SELECT vertices FROM run WHERE block=? ORDER BY slot').all(block);
-    check(raw.length===runs.length,'run count');
-    for(const [i,row]of raw.entries()){
-     check(row.length>=2&&runs[i].vertices===JSON.stringify(row),'run mismatch');
+    for(const row of raw){
+     check(Array.isArray(row)&&row.length>=2,'run mismatch');
      for(const v of row){check(Number.isSafeInteger(v)&&v>=0,'vertex reference');maxVertex=Math.max(maxVertex,v);}
     }
    }else if(kind==='arc'){
@@ -286,6 +348,7 @@ export function territoryStore(checkout,{ledger}={}){
    read(revision,path);
  }
  function published(revision,expected){
+  if(lookup(revision)&&!resident(revision))materialize(revision);
   verifyCandidate(revision);
   return transaction(()=>{
    const ed=lookup(revision);
@@ -303,9 +366,14 @@ export function territoryStore(checkout,{ledger}={}){
   if(!ed)return;
   const row=stmt('SELECT packed FROM prepared_edition WHERE edition=?').get(ed);
   if(!row)return;
+  retain(revision);
+  for(const {block} of stmt(`SELECT DISTINCT s.block FROM prepared_slice s JOIN archived_block a USING(block)
+    JOIN block b INDEXED BY block_receipt ON b.id=s.block JOIN block_restore r ON r.sha=b.sha
+    WHERE s.edition=? ORDER BY r.object`).all(ed))hydrate(block);
   const packed=Buffer.from(row.packed),batches=new Map();
   check(digest(packed).slice(0,40)===revision,'damaged prepared descriptor');
-  for(const {object,body} of stmt('SELECT object,body FROM prepared_pack WHERE edition=?').iterate(ed)){
+  for(const {object,body:stored} of stmt('SELECT object,body FROM prepared_pack WHERE edition=?').iterate(ed)){
+   const body=readPreparedPack(db,ed,object,stored,loadPack);
    const parts=[];
    let cursor=0,offset=0;
    for(const span of stmt('SELECT offset,b.body FROM prepared_slice p JOIN block b ON p.block=b.id WHERE edition=? AND object=? ORDER BY offset').iterate(ed,object)){
@@ -378,9 +446,8 @@ export function territoryStore(checkout,{ledger}={}){
  function matchingRevision(entries){
   const key=root+'manifest.json',manifest=entries[key];
   if(!manifest)return;
-  const match=stmt('SELECT m.edition,e.revision FROM member m JOIN block b ON b.id=m.block JOIN edition e ON e.id=m.edition WHERE m.path=? AND b.sha=? LIMIT 1').get(key,manifest.sha256);
-  if(!match)return;
-  if(sameMembers(match.edition,entries,Object.keys(entries).length))return match.revision;
+  const matches=stmt('SELECT m.edition,e.revision FROM member m JOIN block b ON b.id=m.block JOIN edition e ON e.id=m.edition WHERE m.path=? AND b.sha=? ORDER BY m.edition DESC').all(key,manifest.sha256);
+  for(const match of matches)if(resident(match.revision)&&sameMembers(match.edition,entries,Object.keys(entries).length))return match.revision;
  }
  function missing(entries){
   const absent=new Map();
@@ -479,6 +546,7 @@ export function territoryStore(checkout,{ledger}={}){
   const installed=lookup(revision);
   if(installed){
    assertInstalled(installed);
+   if(!resident(revision))materialize(revision);
    if(!activate&&!plan)return installed;
    verifyCandidate(revision);
    return transaction(()=>{
@@ -513,7 +581,10 @@ export function territoryStore(checkout,{ledger}={}){
    const current=baseline.get(path);
    if(current&&current.sha===s.sha256&&current.size===s.bytes){changed.set(path,{id:current.id});continue;}
    const prior=stmt('SELECT b.id FROM member m JOIN block b INDEXED BY block_receipt ON b.id=m.block WHERE m.path=? AND b.sha=? AND b.size=? ORDER BY m.edition DESC LIMIT 1').get(path,s.sha256,s.bytes);
-   if(prior){changed.set(path,{id:prior.id});continue;}
+   if(prior){
+    if(stmt('SELECT 1 FROM archived_block WHERE block=?').get(prior.id))hydrate(prior.id);
+    changed.set(path,{id:prior.id});continue;
+   }
    const bytes=get(path);
    check(bytes&&bytes.length===s.bytes&&digest(bytes)===s.sha256,'input mismatch '+path);
    if(path===root+'manifest.json'&&bytes.length>262144){
@@ -661,10 +732,11 @@ export function territoryStore(checkout,{ledger}={}){
    return finish(ed,inserted);
   });
  }
- return {db,catalog,missing,matchingRevision,reserve,published,prepared,verifyCandidate,lookup,active,install,verify,read,transaction,close:()=>db.close()};
+ return {db,catalog,missing,matchingRevision,reserve,published,prepared,verifyCandidate,lookup,active,install,verify,read,transaction,close,retain,resident,materialize};
 }
 
 export function restoreTerritory(store,revision,resolve,{activate=false,verify=false}={}){
+ if(store.lookup(revision)&&!store.resident(revision))store.materialize(revision);
  const expected=store.active(),seen=new Set(),stack=[],manifestPath=root+'manifest.json';
  function snapshot(id){
   const view=resolve(id),entries=view.index.files;

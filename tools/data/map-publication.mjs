@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {readFileSync,statfsSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {libraryConfig,librarySharedCheckout,gitOptions,decodeArchiveEntries,prefetchArchiveEntries} from './library-context.mjs';
+import {libraryConfig,librarySharedCheckout,gitOptions,decodeArchiveEntries} from './library-context.mjs';
 import {prepareReviewedRelease} from './library-store.mjs';
 import {createMapBuildReuse} from '../../scripts/lib/map-build-reuse.mjs';
 import {buildFrontendSnapshot} from '../../scripts/lib/frontend-build.mjs';

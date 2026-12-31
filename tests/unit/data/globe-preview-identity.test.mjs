@@ -10,7 +10,7 @@ import {existsSync,lstatSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,real
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import test from 'node:test';
-import {finalizeWebPages,readCommittedPagesSources,stageViewerPayload} from '../../../tools/build/stage-monorepo-pages.mjs';
+import {finalizeWebPages,readCommittedPagesSources,stageViewerPayload,readArchiveTransfers} from '../../../tools/build/stage-monorepo-pages.mjs';
 import {buildFrontendSnapshot} from '../../../scripts/lib/frontend-build.mjs';
 import {contentAddress,WORLD_BUNDLE_ROLES} from '../../../src/data/world-bundle-manifest.js';
 import {verifyGlobePreviewIdentity} from '../../../tools/checks/verify-pages-identity.mjs';
@@ -66,8 +66,8 @@ test('development map records retire old cache entries across restarts', async t
 test('development snapshot survives restart and rejects stale or damaged map bytes',()=>{
  const root=mkdtempSync(join(tmpdir(),'pando-map-'));
  const directory=join(root,'.library-data','development-map');
- const open=()=>developmentMapDisk(root,()=>{});
- const entry={key:'pin-month-recipe',packs:{assets:new Map()},globe:{
+ const open=()=>developmentMapDisk(root,()=>{},4096);
+ const entry={key:'pin-month-recipe',prepared:{},globe:{preview:{},
    assets:new Map([['tile',Buffer.from('world')]]),landSurface:{coastLand:new Map(),prepare(){}}}};
  try{
   open().write('world',entry);
@@ -75,13 +75,16 @@ test('development snapshot survives restart and rejects stale or damaged map byt
   assert.deepEqual(hit.globe.assets,entry.globe.assets);
   assert.ok(hit.globe.landSurface.coastLand instanceof Map);
   assert.equal(open().read('world','changed'),undefined);
-  const [filename]=readdirSync(directory);
+  const filename=readdirSync(directory).find(n=>n.endsWith('.bin'));
   const path=join(directory,filename),bytes=readFileSync(path);
   bytes[bytes.length-1]^=1;
   writeFileSync(path,bytes);
   assert.equal(open().read('world',entry.key),undefined);
   open().write('world',{...entry,key:'changed'});
   assert.equal(open().read('world','changed').key,'changed');
+  open().write('second',entry);
+  assert.equal(open().read('world','changed'),undefined);
+  assert.equal(open().read('second',entry.key).key,entry.key);
  }finally{
   for(const name of readdirSync(directory))unlinkSync(join(directory,name));
   rmdirSync(directory);rmdirSync(dirname(directory));rmdirSync(root);
@@ -131,6 +134,44 @@ test('frontend refresh rejects tampered Core files while the manifest is unchang
   assert.ok(initial.assets.has(path));
   await assert.rejects(build(path),{code:'PL-CORE-WASM-INTEGRITY'});
  }
+});
+
+test('Pages reads only missing library bytes after restart and repairs corrupt records',t=>{
+ const tmp=mkdtempSync(join(tmpdir(),'pando-page-transfer-'));
+ const dirs=[];
+ t.after(()=>{
+  for(const dir of dirs){
+   for(const name of ['index.json','records.bin'])if(existsSync(join(dir,name)))unlinkSync(join(dir,name));
+   rmdirSync(dir);
+  }
+  rmdirSync(tmp);
+ });
+ function run(value,expected){
+  const previous=dirs.at(-1),output=join(tmp,String(dirs.length));
+  dirs.push(output);
+  const store=createMapBuildReuse({previous,output,log:()=>{}});
+  const cells=new Map([['a','original'],['b',value],['c','original']]);
+  const entries=new Map([...cells].map(([key,b])=>[key,{sha256:digest(b),bytes:b.length}]));
+  const requested=[];
+  try{
+   const batch=readArchiveTransfers(entries,paths=>{
+    requested.push(...paths);
+    return new Map(paths.map(p=>[p,Buffer.from(cells.get(p))]));
+   },store.scope('bytes'));
+   for(const [name,content] of cells)assert.equal(batch.read(name).toString(),content);
+   assert.deepEqual(requested,expected);
+   store.finish();
+   return store.stats().operations['pages-library-bytes'];
+  }finally{store.close();}
+ }
+ run('before',['a','b']);
+ const changed=run('after',['b']);
+ assert.equal(changed.reused,1);assert.equal(changed.inputChanged,1);
+ const file=join(dirs.at(-1),'records.bin'),bytes=readFileSync(file);
+ bytes[0]^=1;writeFileSync(file,bytes);
+ const fixed=run('after',['b']);
+ assert.equal(fixed.rejected,1);
+ assert.equal(run('after',[]).reused,2);
 });
 
 test('Pages staging uses the archive receipt and rejects a same-sized working payload',()=>{

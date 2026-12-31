@@ -1,0 +1,12 @@
+{
+  "review": 512,
+  "draftPaths": 64,
+  "draftTopology": 160,
+  "source": 288,
+  "analytic": 384,
+  "browser": 112,
+  "records": 96,
+  "snapshots": 288,
+  "overhead": 64,
+  "downloads": 80
+}

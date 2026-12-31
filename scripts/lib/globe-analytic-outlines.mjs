@@ -33,7 +33,9 @@ export function readGlobeOutlines(read,root=worldFaceRoot,{mapOwner=null}={}){
   }
   const owners=new Map(),arcs=new Map(),sides=new Map(),alternates=new Map();
   const topology=decodeFaceTopology(rows,makePoint);
-  topology.vertexPages=manifest.chunks.vertex;
+  topology.sourcePages=manifest.chunks;
+  topology.ownerOrder=[];
+  topology.arcOrder=[];
   const decoded=new Map(),features=new Map();
   function content(raw,id){
     const {hash,result}=topology.path(raw,id);
@@ -42,11 +44,13 @@ export function readGlobeOutlines(read,root=worldFaceRoot,{mapOwner=null}={}){
   }
   const periods=manifest.periods?file('periods.json',manifest.periods):manifest.chunks.period?[...rows('period')]:[];
   for(const [face,from,to,ids] of rows('owner')){
+    topology.ownerOrder.push(face+'@'+from);
     if(!owners.has(face))owners.set(face,[]);
     owners.get(face).push({from,to,ids});
   }
   for(const [id,left,right,data] of rows('arc')){
     if(arcs.has(id))throw Error('Duplicate territorial arc '+id);
+    topology.arcOrder.push(id);
     arcs.set(id,{left,right,data:content(data,id)});
     for(const face of [left,right]){
       if(!owners.has(face))continue;

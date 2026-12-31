@@ -264,7 +264,9 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
         line.append(button);
       }
       relation(admin.phase==='postwar'?'관리국':'점령국',admin.occupier,admin.occupierId,admin.occupierActive);
-      relation('원소속국',admin.owner,admin.territorialOwnerId,admin.ownerActive,admin.referenceDate);
+      relation(admin.regionalOwners?.length?'기타 지역 원소속국':'원소속국',admin.owner,admin.territorialOwnerId,admin.ownerActive,admin.referenceDate);
+      for(const region of admin.regionalOwners??[])
+        relation('지역별 원소속국',region.owner,region.territorialOwnerId,region.ownerActive,region.validFrom);
     }else if (affiliation.textContent!==subtitle)affiliation.textContent = subtitle;
     affiliation.hidden = !admin&&!parentName;
     const groups = groupObjectDetailChildren(view.children);

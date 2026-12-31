@@ -84,9 +84,12 @@ export function createGlobePaintState({
         }
         const color=colors?(wartime?territorialReferenceColor(relation.territorialOwnerId):territorialColor(feature)):null;
         const stripeColor=wartime&&colors?territorialReferenceColor(relation.occupierId):undefined, ownerId=wartime?relation.territorialOwnerId:undefined;
+        const regionIds=wartime&&relation.regionalOwners?.length?relation.regionalOwners.map(r=>r.territorialOwnerId):undefined;
+        const regionChange=regionIds?.length!==previous?.regionIds?.length||regionIds?.some((id,i)=>id!==previous.regionIds[i]);
+        if(regionChange){onPickingChanged();countryRolesDirty=true;}
         if(previous&&previous.ownerId!==ownerId)countryRolesDirty=true;
-        if(fullPaintDirty||!previous||previous.color!==color||previous.visible!==visible||previous.stripeColor!==stripeColor||previous.ownerId!==ownerId){
-          basePaint.set(slot,wartime?{color,visible,stripeColor,ownerId}:{color,visible});changed.add(slot);
+        if(fullPaintDirty||!previous||previous.color!==color||previous.visible!==visible||previous.stripeColor!==stripeColor||previous.ownerId!==ownerId||regionChange){
+          basePaint.set(slot,wartime?{color,visible,stripeColor,ownerId,regionIds}:{color,visible});changed.add(slot);
         }
         if (visible!==visiblePaintSlots.has(slot)) {
           nextVisible??=new Set(visiblePaintSlots); if (visible)nextVisible.add(slot); else nextVisible.delete(slot);

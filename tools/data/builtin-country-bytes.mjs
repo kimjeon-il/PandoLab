@@ -112,6 +112,18 @@ export function applyReviewedDisplayCoalescences(descriptor,assets,approvals,use
     descriptor.timelineRecords.geometryBindings=merged.timelineRecords.geometryBindings;
     used.add(i);
   }
+  // Rebuilding a catalog can introduce cuts for an administrative event
+  // inside one face period. Keep those dates only on the source records.
+  const rows=descriptor.timelineRecords.geometryBindings,pairs=[];
+  for(let i=1;i<rows.length;i++){
+    const a=rows[i-1],b=rows[i];
+    if(a.geometryRef.id.startsWith('territorial-face:')&&refKey(a.geometryRef)===refKey(b.geometryRef)&&
+       a.objectRef.id===b.objectRef.id&&a.objectRef.domain===b.objectRef.domain&&
+       Date.parse(b.validFrom+'T00:00:00Z')-Date.parse(a.validTo+'T00:00:00Z')===86400000)
+      pairs.push({left:a.id,right:b.id});
+  }
+  if(pairs.length)descriptor.timelineRecords.geometryBindings=coalesceBuiltinGeometryPeriods(
+    descriptor,pairs,(a,b)=>refKey(a)===refKey(b)).timelineRecords.geometryBindings;
 }
 
 export function sameCountryGeometry(country,left,right){

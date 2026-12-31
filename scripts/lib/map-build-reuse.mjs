@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
+import {cacheBytes} from './local-cache-budget.mjs';
 import { closeSync, existsSync, renameSync, unlinkSync, mkdirSync, openSync, readFileSync, readSync, statSync, statfsSync, writeFileSync, writeSync, lstatSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { deserialize, serialize } from 'node:v8';
@@ -8,7 +9,7 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const schema = 'pando-map-build-reuse-v1';
 const hash = /^[0-9a-f]{64}$/;
 const maxRecordBytes = 2_000_000_000;
-const localLimits = { bytes: 512 * 1024 ** 2, files: 8192 };
+const localLimits = { bytes: cacheBytes.records, files: 8192, physical:true };
 
 // The interactive editor and local Viewer share the same immutable records.
 // Open lazily so an ordinary lookup never scans or trims a writer's cache.
@@ -59,11 +60,11 @@ export function developmentMapRecords(root,log) {
     claims.close();claims=null;
   }
   const source=createMapBuildReuse({local:true,lazyLocal:true,log,output:directory,protectedKeys,
-    localBudget:{bytes:512*1024**2,files:8192}});
+    localBudget:{bytes:cacheBytes.source,files:8192,physical:true}});
   const other=createMapBuildReuse({local:true,lazyLocal:true,log,output,
     // 4 roles x 4050 roots already require 16200 receipts for one date.
     // Retain their payloads and temporal variants under the same byte cap.
-    localBudget:{bytes:1024**3,files:65536}});
+    localBudget:{bytes:cacheBytes.analytic,files:65536,physical:true}});
   return {
     scope(recipe){
       const a=source.scope(recipe),b=other.scope(recipe);
@@ -96,7 +97,7 @@ export function developmentMapRecords(root,log) {
 // Local records are reproducible. Bound the cache across revisions and worker
 // restarts. Evict unreferenced revisions first, then the oldest active
 // records if even the current dependency set exceeds the budget.
-export function trimDevelopmentMapRecords(output, {bytes = localLimits.bytes, files = localLimits.files} = {}, used = new Set(), protectedKeys = new Set()) {
+export function trimDevelopmentMapRecords(output, {bytes = localLimits.bytes, files = localLimits.files,physical=false} = {}, used = new Set(), protectedKeys = new Set()) {
   const root = resolve(output);
   if (!Number.isSafeInteger(bytes) || bytes < 0 || !Number.isSafeInteger(files) || files < 0)
     throw Error('Invalid local map cache budget');
@@ -118,13 +119,14 @@ export function trimDevelopmentMapRecords(output, {bytes = localLimits.bytes, fi
     }
   }
   records.sort((a,b)=>a.active!==b.active?Number(a.active)-Number(b.active):a.info.mtimeNs<b.info.mtimeNs?-1:a.info.mtimeNs>b.info.mtimeNs?1:a.path.localeCompare(b.path));
-  let total = records.reduce((sum,record)=>sum+Number(record.info.size),0), count = records.length;
+  const cost=info=>physical?Math.ceil(Number(info.size)/4096)*4096:Number(info.size);
+  let total = records.reduce((sum,record)=>sum+cost(record.info),0), count = records.length;
   let removedBytes = 0, removedFiles = 0;
   for (const record of records) {
     if (total <= bytes && count <= files) break;
     if(protectedKeys.has(record.path.slice(-68,-4)))continue;
     const current = lstatSync(record.path,{bigint:true,throwIfNoEntry:false});
-    if (!current) { total-=Number(record.info.size); count--; continue; }
+    if (!current) { total-=cost(record.info); count--; continue; }
     const bucket = lstatSync(dirname(record.path),{throwIfNoEntry:false});
     if (!bucket?.isDirectory() || bucket.isSymbolicLink() || !current.isFile() || current.isSymbolicLink() ||
         current.nlink !== 1n || current.dev !== record.info.dev || current.ino !== record.info.ino ||
@@ -133,7 +135,7 @@ export function trimDevelopmentMapRecords(output, {bytes = localLimits.bytes, fi
     try { unlinkSync(record.path); }
     catch(error) { if (['ENOENT','EBUSY','EPERM','EACCES'].includes(error.code)) continue; throw error; }
     const size = Number(current.size);
-    total -= size; count--; removedBytes += size; removedFiles++;
+    total -= cost(current); count--; removedBytes += size; removedFiles++;
   }
   return {removedBytes,removedFiles,bytes:total,files:count};
 }
@@ -149,7 +151,7 @@ export function createMapBuildReuse({ lazyLocal = false, protectedKeys, previous
     if (!local) return;
     const result=trimDevelopmentMapRecords(output,{
       bytes:Math.max(0,localBudget.bytes-reserveBytes),
-      files:Math.max(0,localBudget.files-reserveFiles)
+      files:Math.max(0,localBudget.files-reserveFiles),physical:localBudget.physical
     },localUsed,protectedKeys?.());
     localBytes=result.bytes??0;localCount=result.files??0;
     localSinceTrim = 0; localWrites = 0;
@@ -157,6 +159,10 @@ export function createMapBuildReuse({ lazyLocal = false, protectedKeys, previous
   let initialized = !lazyLocal;
   if (local && initialized) trimLocal();
   const records = new Map(), written = new Map(), usedPrevious = new Set(), counts = new Map();
+  // Diagnostics never participate in admission. Only the authenticated
+  // record and the current producer's inputs can supply a cache hit.
+  const recipes=new Map(),inputs=new Map();
+  let priorRecipes=new Map(),priorInputs=new Map(),indexRejected=false;
   let previousFd, previousBytes = 0, outputFd, outputBytes = 0, carryForwardMs = 0, closed = false;
   if (previous) {
     try {
@@ -175,10 +181,12 @@ export function createMapBuildReuse({ lazyLocal = false, protectedKeys, previous
           throw Error('Invalid map build cache record');
         records.set(key, entry);
       }
+      priorRecipes=new Map(index.recipes);
+      priorInputs=new Map(index.inputs);
       previousFd = openSync(file, 'r');
       previousBytes = size;
     } catch (error) {
-      records.clear();
+      records.clear();indexRejected=true;
       log('Map build reuse unavailable: ' + error.message);
     }
   }
@@ -205,14 +213,15 @@ export function createMapBuildReuse({ lazyLocal = false, protectedKeys, previous
       try {
         const data = readFileSync(fileFor(key)), bytes = data.subarray(32);
         readBytes+=data.length;
-        if (!bytes.length || digest(bytes) !== data.toString('hex',0,32)) return null;
+        if (!bytes.length || digest(bytes) !== data.toString('hex',0,32)) throw Error('Local record digest mismatch');
         return {bytes,entry:{decodedBytes:maxRecordBytes}};
       } catch(error) {if(error.code==='ENOENT')return null;throw error;}
     }
     const fresh = written.get(key), entry = fresh ?? records.get(key);
     if (!entry) return null;
     const bytes = readRange(fresh ? outputFd : previousFd, entry.offset, entry.bytes);
-    if (!bytes || digest(bytes) !== entry.sha256) return null;
+    if (!bytes || digest(bytes) !== entry.sha256) throw Error('Packed record digest mismatch');
+    readBytes+=bytes.length;
     return { bytes, entry };
   }
 
@@ -256,7 +265,7 @@ export function createMapBuildReuse({ lazyLocal = false, protectedKeys, previous
   function append(key, bytes, entry) {
     if(local){
       if(!initialized){trimLocal();initialized=true;}
-      const size=bytes.length+32;
+      const size=localBudget.physical?Math.ceil((bytes.length+32)/4096)*4096:bytes.length+32;
       if (size > localBudget.bytes || !localBudget.files) return;
       if (localBytes+size>localBudget.bytes||localCount+1>localBudget.files)
         trimLocal(Math.max(size,Math.min(64*1024**2,Math.floor(localBudget.bytes/8))),
@@ -331,15 +340,21 @@ export function createMapBuildReuse({ lazyLocal = false, protectedKeys, previous
     const keyFor = (kind, inputs) => {
       const identity=typeof recipe==='function'?recipe(kind):recipe;
       if(typeof identity!=='string'||!identity)throw Error('Missing map build recipe: '+kind);
+      if(!local)recipes.set(kind,identity);
       return digest(JSON.stringify([identity,kind,inputs]));
     };
     function lookup(key, kind, accept) {
       try {
         const cached=read(key);
-        if (!cached) return null;
+        if (!cached){
+          const reason=priorRecipes.has(kind)&&priorRecipes.get(kind)!==recipes.get(kind)?'recipeChanged':
+            !local&&previousFd===undefined?'noArchive':'recordMissing';
+          count(kind,reason,0);
+          return null;
+        }
         const { bytes, entry } = cached;
         const value = deserialize(inflateRawSync(bytes, { maxOutputLength: entry.decodedBytes }));
-        if (accept && !accept(value)) return null;
+        if (accept && !accept(value))throw Error('Record content validation failed');
         if (local)localUsed.add(key);
         else if (!written.has(key))usedPrevious.add(key);
         return { value };
@@ -405,12 +420,22 @@ export function createMapBuildReuse({ lazyLocal = false, protectedKeys, previous
       const key = keyFor(kind, inputs);
       return local ? existsSync(fileFor(key)) : written.has(key) || records.has(key);
     }
-    return { get, put, checkpoint, keyFor, has, retain, local };
+    function observe(kind,name,sha256){
+      if(local)return;
+      const key=kind+'/'+name;
+      if(inputs.has(key))return;
+      inputs.set(key,sha256);
+      if(!priorInputs.has(key))count(kind,'newInput',0);
+      else if(priorInputs.get(key)!==sha256)
+        count(kind,kind==='inspection-transfer'?'vertexReferencesChanged':'inputChanged',0);
+      else count(kind,'unchangedInput',0);
+    }
+    return { get, put, checkpoint, keyFor, has, retain, local, observe };
   }
 
   return {
     scope,
-    stats: () => ({ readBytes, previousBytes, outputBytes, carryForwardMs, records: written.size, operations: Object.fromEntries(counts) }),
+    stats: () => ({ readBytes, previousBytes, outputBytes, carryForwardMs, indexRejected, records: written.size, operations: Object.fromEntries(counts) }),
     finish() {
       if(local){trimLocal();return;}
       if (closed) throw Error('Map build cache is closed');
@@ -421,7 +446,7 @@ export function createMapBuildReuse({ lazyLocal = false, protectedKeys, previous
         carryForward();
         carryForwardMs = performance.now() - started;
       }
-      writeFileSync(join(output, 'index.json'), JSON.stringify({ schema, bytes: outputBytes, records: [...written] }), { flag: 'wx' });
+      writeFileSync(join(output, 'index.json'), JSON.stringify({ schema, bytes: outputBytes, recipes:[...recipes], inputs:[...inputs], records: [...written] }), { flag: 'wx' });
     },
     close() {
       if (closed) return;

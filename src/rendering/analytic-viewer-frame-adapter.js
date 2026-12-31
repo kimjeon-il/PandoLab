@@ -70,7 +70,7 @@ export function createAnalyticPaintPort(THREE,{refs,readPalette}){
  const convert=(color,highlight,tint)=>{const c=new THREE.Color(color??palette.defaultLand);if(tint&&color)c.convertLinearToSRGB().lerp(new THREE.Color(palette.defaultLand).convertLinearToSRGB(),.25).convertSRGBToLinear();if(highlight?.alpha>0)c.lerp(new THREE.Color(highlight.color),highlight.alpha);c.convertLinearToSRGB();return [clamp(c.r*255),clamp(c.g*255),clamp(c.b*255),255]};
  const css=color=>convert(color,null,false);
  return Object.freeze({
-  setCountryPaint(rows){for(const [slot,p]of rows){const id=refs[slot]?.id;if(id===undefined)fail('unknown country paint slot');country.set(id,copy({visible:p.visible===true,rgba:convert(p.color,p.highlight,true),stripeRGBA:p.stripeColor?convert(p.stripeColor,p.highlight,false):null,ownerId:p.ownerId}));}revision++;},
+  setCountryPaint(rows){for(const [slot,p]of rows){const id=refs[slot]?.id;if(id===undefined)fail('unknown country paint slot');country.set(id,copy({visible:p.visible===true,rgba:convert(p.color,p.highlight,true),stripeRGBA:p.stripeColor?convert(p.stripeColor,p.highlight,false):null,ownerId:p.ownerId,regionIds:p.regionIds&&Object.freeze([...p.regionIds])}));}revision++;},
   setPalette(p){if(samePaintPalette(palette,p))return false;palette=copyPaintPalette(p);revision++;return true;},
   setBorderRoles(r,s){const sameRoles=samePaintRoleMap(borderRoles,r),sameStyles=samePaintRoleStyles(roleStyles,s);if(sameRoles&&sameStyles)return;if(!sameRoles)borderRoles=new Map(r);if(!sameStyles)roleStyles=copyPaintRoleStyles(s);revision++;},
   setHydroPaint(h,w,s){const sameHydro=samePaintRoleMap(hydroRoles,h),sameWater=samePaintRoleMap(waterRoles,w),sameStyles=samePaintRoleStyles(roleStyles,s);if(sameHydro&&sameWater&&sameStyles)return;if(!sameHydro)hydroRoles=new Map(h);if(!sameWater)waterRoles=new Map(w);if(!sameStyles)roleStyles=copyPaintRoleStyles(s);revision++;},
@@ -83,7 +83,14 @@ function validateTerritory(frame,c){if(frame.status!=='ready')return false;if(fr
  for(const s of frame.samples){if(!['outside','face','boundary'].includes(s.kind)||!Array.isArray(s.faces)||new Set(s.faces).size!==s.faces.length||s.faces.some(f=>!histories.has(f))||s.kind==='face'&&s.face!==0&&!s.faces.includes(s.face))fail('invalid territorial sample');}
  for(const slot of frame.slots)if(slot>=frame.samples.length)fail('territorial sample slot out of range');return histories;}
 function validatePhysical(p,c){if(p?.status!=='ready'||p.day!==c.day||p.sourceDigest!==c.sourceDigest||p.poseKey!==frameKey(c)||!(p.slots instanceof Uint32Array)||p.slots.length!==c.width*c.height||!Array.isArray(p.samples)||typeof p.pick!=='function')fail('physical layer not admitted');for(const s of p.samples){if(typeof s.land!=='boolean'||!Array.isArray(s.waters)||s.waters.some(x=>typeof x!=='string')||new Set(s.waters).size!==s.waters.length)fail('invalid physical sample');}for(const k of p.slots)if(k>=p.samples.length)fail('physical sample slot out of range');}
-function ownerRows(sample,histories,style){const rows=sample.faces.map(face=>({face,ids:(histories.get(face)??[]).filter(id=>{if(!style.country.has(id))fail('unadmitted territorial paint identity '+id);return style.country.get(id).visible===true;})})).filter(r=>r.ids.length);rows.sort((a,b)=>b.ids.length-a.ids.length||a.face-b.face);const prefer=rows.find(r=>r.face===sample.face),chosen=prefer??rows[0];if(sample.kind!=='boundary'&&!prefer&&chosen&&rows.some(r=>!r.ids.every((id,i)=>id===chosen.ids[i])))fail('ambiguous active territorial ownership');return{owner:chosen?.ids.at(-1)??null,owners:[...new Set(rows.flatMap(r=>[...r.ids].reverse()))]};}
+function ownerRows(sample,histories,style){const rows=sample.faces.map(face=>({face,ids:(histories.get(face)??[]).filter(id=>{if(!style.country.has(id))fail('unadmitted territorial paint identity '+id);return style.country.get(id).visible===true;})})).filter(r=>r.ids.length);rows.sort((a,b)=>b.ids.length-a.ids.length||a.face-b.face);const prefer=rows.find(r=>r.face===sample.face),chosen=prefer??rows[0];if(sample.kind!=='boundary'&&!prefer&&chosen&&rows.some(r=>!r.ids.every((id,i)=>id===chosen.ids[i])))fail('ambiguous active territorial ownership');const owner=chosen?.ids.at(-1)??null,chain=chosen?histories.get(chosen.face):null;
+ const matches=style.country.get(owner)?.regionIds?.filter(id=>chain.includes(id));
+ if(matches?.length>1)fail('conflicting regional owners on the same face');
+ return{owner,region:matches?.[0],root:chosen?.ids[0],owners:[...new Set(rows.flatMap(r=>[...r.ids].reverse()))]};}
+function facePaint(own,style){
+ const paint=style.country.get(own.owner);
+ return own.region?{...paint,rgba:style.country.get(own.region).rgba}:paint;
+}
 function waterPaint(physical,style){for(const id of [...physical.waters].reverse()){const p=style.water.get(id);if(p?.visible&&(!p.builtin||style.lakes!==false))return p;}return null;}
 // Source-sample palettes are indexed by the immutable geographic atlas, not
 // by screen pixels. Preserve the same hierarchy and lake/occupation paint.
@@ -92,14 +99,37 @@ export function composeAtlasPalette(atlas,histories,style,territoryPalette){
  const put=(i,value)=>{if(value)out.set(rgba(value),i*4);};
  // The accepted frame may still be displayed while this one is staged.
  if(territoryPalette)out.set(territoryPalette.subarray(0,t*8));
- else for(let i=0;i<t;i++){const own=ownerRows(atlas.territory[i],histories,style),paint=style.country.get(own.owner);if(paint){put(i,paint.rgba);put(t+i,paint.stripeRGBA);}}
+ else for(let i=0;i<t;i++){const own=ownerRows(atlas.territory[i],histories,style),paint=facePaint(own,style);if(paint){put(i,paint.rgba);put(t+i,paint.stripeRGBA);}}
  for(let i=0;i<p;i++){const sample=atlas.physical[i];put(2*t+i,sample.land?style.landRGBA:style.oceanRGBA);put(2*t+p+i,waterPaint(sample,style)?.rgba);}
  return out;
 }
-export function composeAtlasOwnerMeta(atlas,histories,style){const ids=new Map([...style.country.keys()].map((id,i)=>[id,i+1])),t=atlas.territory.length,meta=new Uint8Array(t*4),roles=new Uint8Array(t*4);for(let i=0;i<t;i++){const sample=atlas.territory[i],own=ownerRows(sample,histories,style),id=own.owner;if(!id)continue;const chain=sample.faces.map(f=>(histories.get(f)??[]).filter(x=>style.country.get(x)?.visible)).find(x=>x.at(-1)===id)??[id],owner=ids.get(id),root=ids.get(chain[0]);if(owner>65535||root>65535)fail('atlas owner encoding overflow');meta.set([owner&255,owner>>8,root&255,root>>8],i*4);roles[i*4]=style.borderOwnerRoles?.get(id)??0;roles[i*4+1]=style.borderOwnerRoles?.get(chain[0])??0;}return{meta,roles};}
+export function composeAtlasOwnerMeta(atlas,histories,style){
+ const ids=new Map([...style.country.keys()].map((id,i)=>[id,i+1])),t=atlas.territory.length,meta=new Uint8Array(t*4),roles=new Uint8Array(t*4);
+ // The border texture distinguishes adjacent regions of the same administration.
+ // Picking and details retain the original object identities.
+ const regions=new Map();
+ let last=ids.size;
+ for(let i=0;i<t;i++){
+  const own=ownerRows(atlas.territory[i],histories,style),id=own.owner;
+  if(!id)continue;
+  let owner=ids.get(id);
+  if(own.region){
+   if(!regions.has(id))regions.set(id,new Map());
+   const byRegion=regions.get(id);
+   if(!byRegion.has(own.region))byRegion.set(own.region,++last);
+   owner=byRegion.get(own.region);
+  }
+  const rootId=own.region??own.root,root=ids.get(rootId);
+  if(owner>65535||root>65535)fail('atlas owner encoding overflow');
+  meta.set([owner&255,owner>>8,root&255,root>>8],i*4);
+  roles[i*4]=style.borderOwnerRoles?.get(id)??0;
+  roles[i*4+1]=style.borderOwnerRoles?.get(rootId)??0;
+ }
+ return {meta,roles};
+}
 function validateGpuAtlas(g,physical,c){const a=g?.atlas;if(!a||!atlasSupportsDay(a,c.day)||a.sourceDigest!==c.sourceDigest||(g.vector?(!(a.rows instanceof Float32Array)&&!((a.pagedRows?.roots instanceof Float32Array||a.pagedRows?.roots instanceof Int32Array)&&typeof a.pagedRows.rowAt==='function'))||a.rootCount!==4050:!(a.ti instanceof Uint16Array)||!(a.pi instanceof Uint16Array)||a.ti.length!==a.w*a.h||a.pi.length!==a.ti.length)||!(g.histories instanceof Map)||!Array.isArray(a.territory)||!Array.isArray(a.physical)||physical?.status!=='ready'||physical.day!==c.day||physical.sourceDigest!==c.sourceDigest||physical.poseKey!==frameKey(c)||(!g.vector&&typeof physical.pick!=='function'))fail('GPU atlas frame identity mismatch');}
 export function composeAnalyticFrame(territory,physical,histories,c,stroke){validatePhysical(physical,c);const style=c.style,colors=territory.samples.map(s=>ownerRows(s,histories,style)),out=new Uint8Array(c.width*c.height*4);if(stroke!==null&&(!(stroke instanceof Uint8Array)||stroke.length!==out.length))fail('invalid aligned source strokes');
- for(let i=0;i<territory.slots.length;i++){const s=territory.samples[territory.slots[i]],p=physical.samples[physical.slots[i]],own=colors[territory.slots[i]],paint=style.country.get(own.owner);let color=s.kind==='outside'?style.backgroundRGBA:p.land?style.landRGBA:style.oceanRGBA;
+ for(let i=0;i<territory.slots.length;i++){const s=territory.samples[territory.slots[i]],p=physical.samples[physical.slots[i]],own=colors[territory.slots[i]],paint=facePaint(own,style);let color=s.kind==='outside'?style.backgroundRGBA:p.land?style.landRGBA:style.oceanRGBA;
   if(s.kind!=='outside'&&paint){color=rgba(paint.rgba);if(paint.stripeRGBA){const x=(i%c.width+.5)*c.viewportWidth/c.width,y=c.viewportHeight-(Math.floor(i/c.width)+.5)*c.viewportHeight/c.height,u=(x-y)*.70710678,d=Math.abs(((u%9)+9)%9-4.5),aa=.5/c.dpr;color=blend(rgba(paint.stripeRGBA),color,smooth(1.3-aa,1.3+aa,d));}}
   const water=s.kind==='outside'?null:waterPaint(p,style);if(water)color=rgba(water.rgba);
   if(s.kind!=='outside'&&stroke&&stroke[i*4+3])color=blend(color,stroke.subarray(i*4,i*4+4),stroke[i*4+3]/255);
@@ -110,7 +140,7 @@ export function composeAnalyticFrame(territory,physical,histories,c,stroke){vali
 // but a color/water refresh cannot change owner IDs or border-role bytes.
 const samePaintRGBA=(a,b)=>a===b||sameArray(a,b);
 function samePaintRows(a,b,compare){if(a===b)return true;if(a.size!==b.size)return false;for(const [id,row]of a){if(!b.has(id)||!compare(row,b.get(id)))return false;}return true;}
-function sameCountryVisibility(a,b){return samePaintRows(a,b,(x,y)=>Object.is(x.visible,y.visible));}
+function sameCountryVisibility(a,b){return samePaintRows(a,b,(x,y)=>Object.is(x.visible,y.visible)&&(x.regionIds===y.regionIds||sameArray(x.regionIds,y.regionIds)));}
 function sameCountryOrder(a,b){if(a===b)return true;if(a.size!==b.size)return false;const keys=b.keys();for(const id of a.keys())if(!Object.is(id,keys.next().value))return false;return true;}
 function sameOwnerRoles(a,b){return a===b||a instanceof Map&&b instanceof Map&&samePaintRoleMap(a,b);}
 function sameCountryColors(a,b){return samePaintRows(a,b,(x,y)=>samePaintRGBA(x.rgba,y.rgba)&&samePaintRGBA(x.stripeRGBA,y.stripeRGBA));}

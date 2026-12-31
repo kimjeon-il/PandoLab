@@ -80,22 +80,21 @@ function retain(cache,key,value,limit){
  * palette-only date/minZoom/hidden changes unchanged. */
 export function createGlobeAnalyticPhysicalSource({physical,builtinLakes,hydro,hydroPath,readPinnedData,maxContexts=4,maxGeometryAssets=8}){
  if(!physical||typeof readPinnedData!=='function'||!Number.isSafeInteger(maxContexts)||maxContexts<1||!Number.isSafeInteger(maxGeometryAssets)||maxGeometryAssets<1)fail('invalid source options');
- const lakes=builtinLakes??readAnalyticBuiltinLakes({hydro,hydroPath,readPinnedData});
- const builtinCatalog=createAnalyticPhysicalCatalog(physicalRowsFromSelection({lakes}));
+ let lakes=builtinLakes,builtinCatalog;
+ const lakeKey=sha256(JSON.stringify(builtinLakes??[hydro,hydroPath]));
  const landContexts=new Map(),waterContexts=new Map(),geometryAssets=new Map(),baseGeometryAssets=new Map();
  let nativeModules;
  async function modules(){
   if(!nativeModules)nativeModules=Promise.all([import('../../src/data/physical-land-patch.js'),import('../../src/data/physical-water-model.js'),import('../../src/document/temporal.js')]);
   return nativeModules;
  }
- async function frame(input,{zoom=Infinity,lakesVisible=true}={}){
+ async function select(input){
   const [landModel,waterModel,temporal]=await modules();
   const point=temporal.parseTemporal(input,{nullable:false}),day=(point.precision==='month'?temporal.temporalMonthEnd(point):point).canonical;
   if(!/^\d{4}-\d{2}-\d{2}$/.test(day))fail('exact day or month required');
   const catalog=physical.waterObjects,selected=waterModel.resolvePhysicalWaterObjects(catalog,day).sort((a,b)=>a.objectRef.id.localeCompare(b.objectRef.id));
   const landSpec=landModel.neutralLandAsset(physical.modernCoast?.asset,physical.neutralLandPeriods,day)??physical.asset;
   const reference=waterModel.physicalWaterReferenceView(catalog,selected,true,waterModel.hiddenBuiltinLakeIds(catalog,day));
-  const hiddenLakeIds=[...new Set(lakes.map(q=>String(q.id)).filter(id=>!reference.isActive(id)))];
   const assetKey=spec=>spec??null;
   async function direct(spec,cache=geometryAssets,limit=maxGeometryAssets){
    const key=JSON.stringify(assetKey(spec));if(!spec?.sha256)fail('missing source asset fingerprint');
@@ -110,18 +109,35 @@ export function createGlobeAnalyticPhysicalSource({physical,builtinLakes,hydro,h
    return retain(geometryAssets,key,freezeRawGeometry(geometry),maxGeometryAssets);
   }
   const landKey=JSON.stringify(assetKey(landSpec));
-  let landFrame=landContexts.get(landKey);
-  if(!landFrame)landFrame=createAnalyticPhysicalCatalog(physicalRowsFromSelection({landGeometry:await landGeometry()})).frame(day);
-  retain(landContexts,landKey,landFrame,maxContexts);
   const waterKey=JSON.stringify(selected.map(q=>[q.objectRef,assetKey(q.assets.asset),q.identity,q.assets.coastlineProvenance??null]));
-  let waterFrame=waterContexts.get(waterKey);
-  if(!waterFrame){
-   const waters=[];for(const row of selected)waters.push({...row,geometry:await direct(row.assets.asset)});
-   waterFrame=createAnalyticPhysicalCatalog(physicalRowsFromSelection({waters})).frame(day);
-  }
-  retain(waterContexts,waterKey,waterFrame,maxContexts);
-  const builtin=builtinCatalog.frame(day,{zoom,lakesVisible,hiddenLakeIds});
-  return Object.freeze({...landFrame,day,layers:Object.freeze({land:landFrame.layers.land,water:waterFrame.layers.water,lake:builtin.layers.lake}),palette:Object.freeze({land:landFrame.palette.land,water:waterFrame.palette.water,lake:builtin.palette.lake})});
+  // Evaluate dates and hiding on every frame, but only open the geometry
+  // for a layer whose selected immutable inputs are not already available.
+  return {day,keys:{land:sha256(landKey),water:sha256(waterKey),lake:lakeKey},
+   activeLake:id=>reference.isActive(id),
+   async land(){
+    const frame=landContexts.get(landKey)??createAnalyticPhysicalCatalog(physicalRowsFromSelection({landGeometry:await landGeometry()})).frame(day);
+    return retain(landContexts,landKey,frame,maxContexts);
+   },
+   async water(){
+    let frame=waterContexts.get(waterKey);
+    if(!frame){
+     const waters=[];for(const row of selected)waters.push({...row,geometry:await direct(row.assets.asset)});
+     frame=createAnalyticPhysicalCatalog(physicalRowsFromSelection({waters})).frame(day);
+    }
+    return retain(waterContexts,waterKey,frame,maxContexts);
+   },
+   lake({zoom=Infinity,lakesVisible=true}={}){
+    lakes??=readAnalyticBuiltinLakes({hydro,hydroPath,readPinnedData});
+    builtinCatalog??=createAnalyticPhysicalCatalog(physicalRowsFromSelection({lakes}));
+    const hiddenLakeIds=[...new Set(lakes.map(q=>String(q.id)).filter(id=>!reference.isActive(id)))];
+    return builtinCatalog.frame(day,{zoom,lakesVisible,hiddenLakeIds});
+   }
+  };
  }
- return Object.freeze({frame});
+ async function frame(input,options){
+  const selection=await select(input);
+  const land=await selection.land(),water=await selection.water(),builtin=selection.lake(options);
+  return Object.freeze({...land,day:selection.day,layers:Object.freeze({land:land.layers.land,water:water.layers.water,lake:builtin.layers.lake}),palette:Object.freeze({land:land.palette.land,water:water.palette.water,lake:builtin.palette.lake})});
+ }
+ return Object.freeze({frame,select});
 }

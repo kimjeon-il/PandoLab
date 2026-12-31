@@ -4,7 +4,7 @@ import {builtinCountryAssets,validateBuiltinReadIndex} from '../../src/data/buil
 import {builtinIdentityRegistry} from '../../src/data/builtin-country-identity.js';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
 import {facePeriods,lastDay,startDay,splitFaceBinding} from '../../scripts/lib/globe-face-periods.mjs';
-import {parseTemporal,temporalFollowingDay} from '../../src/document/temporal.js';
+import {compareTemporal,parseTemporal,temporalFollowingDay,temporalIntervalsOverlap} from '../../src/document/temporal.js';
 import {normalizeTimelineRecords} from '../../src/document/timeline-records.js';
 import {readBuiltinCountryStoredBytes,encodeBuiltinCountries,finalizeBuiltinWorldFiles,applyReviewedDisplayCoalescences} from './builtin-country-bytes.mjs';
 
@@ -83,9 +83,10 @@ function bindReviewedHistory(descriptor,d){
   }
   for(const {validFrom,validTo,value,previous} of flags){
     const end=validTo??lastDay;
-    const overlap=r.propertyBindings.filter(t=>t.property==='flag'&&startDay(t.validFrom)<=end&&
-      (t.validTo??lastDay)>=validFrom);
-    if(!validFrom||validFrom>end||!r.lifetimes.some(l=>startDay(l.validFrom)<=validFrom&&(l.validTo??lastDay)>=end)||
+    const overlap=r.propertyBindings.filter(t=>t.property==='flag'&&temporalIntervalsOverlap(t,{validFrom,validTo}));
+    if(!validFrom||compareTemporal(validFrom,end,{rightBoundary:'end'})>0||
+       !r.lifetimes.some(l=>(!l.validFrom||compareTemporal(l.validFrom,validFrom)<=0)&&
+         compareTemporal(l.validTo??lastDay,end,{leftBoundary:'end',rightBoundary:'end'})>=0)||
        !['none','embedded','default'].includes(value.policy)||
        (value.policy==='embedded'&&!/^data:image\/(svg\+xml|png|jpeg);base64,/.test(value.embeddedDataUrl)))
       throw Error('Invalid flag period '+id+' '+validFrom);
@@ -115,19 +116,28 @@ function bindReviewedHistory(descriptor,d){
 function bindTerritories(descriptor,timeline,definition,donor){
   const id=descriptor.entityId,records=descriptor.timelineRecords,props=descriptor.identity.properties;
   if(definition?.names){
+    const {referenceDate,nameDetails}=props.metadata;
     for(const {start,end,previous,name,formal,previousFormal} of definition.names){
       const matches=records.propertyBindings.filter(r=>r.property==='name'&&r.validFrom===start&&r.validTo===end);
-      if(!name||matches.length!==1||matches[0].value.name!==previous||matches[0].value.names.ko.common!==previous)
+      if(!name?.trim()||matches.length!==1||matches[0].value.name!==previous||matches[0].value.names.ko.common!==previous)
         throw Error('Changed historical name '+id+' '+start);
       const ko=matches[0].value.names.ko;
+      // The identity describes the reference date. An edit to a different
+      // period must not promote its title to the default display name.
+      const current=referenceDate&&startDay(start)<=referenceDate&&referenceDate<=(end??lastDay);
+      if(current&&(props.name!==previous||nameDetails?.ko?.common!==previous||
+          formal!==undefined&&nameDetails.ko.formal!==previousFormal))
+        throw Error('Changed default name '+id+' '+start);
       if(formal!==undefined){
         if(!formal.trim()||ko.formal!==previousFormal)throw Error('Changed formal name '+id+' '+start);
         ko.formal=formal;
+        if(current)nameDetails.ko.formal=formal;
       }
       matches[0].value.name=ko.common=name;
+      if(current)props.name=nameDetails.ko.common=name;
     }
   }
-  if(records.geometryBindings.length&&(!definition||definition.names)){
+  if(records.geometryBindings.length&&(!definition||definition.names&&!definition.prepend)){
     for(const {from,to} of timeline){
       if(!records.geometryBindings.some(r=>startDay(r.validFrom)<=from&&(r.validTo??lastDay)>=from)||
         !records.geometryBindings.some(r=>startDay(r.validFrom)<=to&&(r.validTo??lastDay)>=to))
@@ -294,13 +304,16 @@ function bindTerritories(descriptor,timeline,definition,donor){
       records.lifetimes=[record('lifetimes',0,span)];
       const names=definition.nameHistory??[{...span,name:props.name}];
       if(!Array.isArray(names)||names[0]?.validFrom!==span.validFrom||names.at(-1)?.validTo!==end||
-        names.some((r,i)=>!r.name?.trim()||!r.validFrom||(r.validTo===null?i!==names.length-1:!r.validTo||r.validFrom>r.validTo)||
+        names.some((r,i)=>!r.name?.trim()||(r.formal!==undefined&&!r.formal.trim())||!r.validFrom||(r.validTo===null?i!==names.length-1:!r.validTo||r.validFrom>r.validTo)||
           i&&String(parseTemporal(r.validFrom).startKey)!==String(temporalFollowingDay(parseTemporal(names[i-1].validTo).startKey))))
         throw Error('Incomplete territorial name history '+id);
       records.propertyBindings=names.map(({validFrom,validTo,name,formal},i)=>({
         ...record('names',i,{validFrom,validTo}),property:'name',
         value:{name,nameExplicit:true,names:formal?{ko:{common:name,formal}}:
           name===props.name?meta.nameDetails:{ko:{common:name}}}}));
+      const initial=names.find(r=>r.validFrom<=meta.referenceDate&&meta.referenceDate<=(r.validTo??lastDay));
+      if(initial?.formal&&initial.name===props.name)
+        meta.nameDetails={...meta.nameDetails,ko:{...meta.nameDetails.ko,formal:initial.formal}};
       records.parentRelations=[];
       if(definition.reviewKind)meta.reviewKind=definition.reviewKind;
     }
@@ -396,15 +409,13 @@ function bindPoliticalHistory(descriptor,group,{partial=false}={}){
   const records=descriptor.timelineRecords,id=descriptor.entityId;
   const {end,parents}=group;
   const start=group.lifetimeStart??group.start;
-  const following=d=>temporalFollowingDay(parseTemporal(d).startKey);
   if(id===group.id){
-    // Gaps in the evidence are allowed only without map coverage. Core
-    // validates the resulting intervals against both lifetimes and the graph.
+    // A polity can disappear from the map and return under a different
+    // parent. Core requires an explicit parent or root on every mapped day.
     if(!parents?.length||(!partial&&(parents[0].validFrom!==start||parents.at(-1).validTo!==end))||
        parents.some(({validFrom,validTo,parentId},i)=>!validFrom||(validTo===null?i!==parents.length-1:!validTo||validFrom>validTo)||
          typeof parentId!=='string'||parentId===id||group.members?.includes(parentId)||
-         (i&&(partial?validFrom<=parents[i-1].validFrom:
-           String(following(parents[i-1].validTo))!==String(parseTemporal(validFrom).startKey)))))
+         (i&&validFrom<=parents[i-1].validTo)))
       throw Error('Invalid historical parents '+id);
     const [root={id:'historical-world:parentRelations:'+id+':0',objectRef:{domain:'territorial',id},coverageMode:'explicit'}]=records.parentRelations;
     records.parentRelations=parents.map(({validFrom,validTo,parentId})=>({
@@ -477,6 +488,26 @@ export function unmappedTerritories(read,definitions,readSource){
   return {files,registry};
 }
 
+// Only replay a reviewed earlier period against identical owner and parent
+// descriptors. The caller separately checks face inputs and regenerated bytes.
+export function canReplayEarlierCoverage(batches,scope,original,current){
+  const required=new Set(scope),defined=new Set();
+  for(const {territories,definitions} of batches){
+    if(!territories.every(t=>scope.has(t.id)&&t.geometry&&
+      Object.keys(t).every(k=>['id','start','end','geometry'].includes(k))))return false;
+    for(const d of definitions??[]){
+      if(!d.prepend||defined.has(d.id)||!Array.isArray(d.prepend.parents)||
+         Object.keys(d).some(k=>!['id','start','end','notes','urls','prepend'].includes(k))||
+         !territories.some(t=>t.id===d.id&&t.start===d.start))return false;
+      defined.add(d.id);
+      for(const {parentId} of d.prepend.parents)if(parentId)required.add(parentId);
+    }
+  }
+  const hashes=index=>new Map(index.entities.filter(e=>required.has(e.entityId)).map(e=>[e.entityId,e.sha256]));
+  const before=hashes(original),after=hashes(current);
+  return [...required].every(id=>before.get(id)&&before.get(id)===after.get(id));
+}
+
 export function topologyCatalog(data,read,batches=[],readSource,scope=null,{boundaryOnly=false,deferIndex=false,periods=facePeriods(data),previous=JSON.parse(read('index.json'))}={}){
   if(boundaryOnly&&batches.length)throw Error('Boundary edits cannot replace territory definitions');
   // Boundary edits replace the read index and asset list, and only assign
@@ -489,6 +520,19 @@ export function topologyCatalog(data,read,batches=[],readSource,scope=null,{boun
   const {outline}=createFaceOutlines(data,new Map(data.shared.links));
   const affected=new Set(batches.flatMap(b=>b.territories.map(t=>t.id)));
   const gaps=Map.groupBy(batches.flatMap(b=>b.territories.filter(t=>t.geometry===null)),t=>t.id);
+  // When every mapped period has been reassigned, retain the historical
+  // object and its non-spatial timeline. Ordinary gaps still need both ends.
+  const retired=new Set();
+  for(const [id,rows] of gaps){
+    if(periods.has(id)||!rows.every(r=>r.retireAggregate?.length>=2))continue;
+    const prior=previous.entities.find(e=>e.entityId===id)?.coverage;
+    if(!prior?.length||prior[0].validFrom!==rows[0].start||prior.at(-1).validTo!==rows.at(-1).end||
+       rows.some((r,i)=>i&&String(temporalFollowingDay(parseTemporal(rows[i-1].end).endKey))!==String(parseTemporal(r.start).startKey)))
+      throw Error('Incomplete aggregate retirement '+id);
+    if(!retired.size)periods=new Map(periods);
+    periods.set(id,[]);
+    retired.add(id);
+  }
   const definitions=new Map(),histories=new Map();
   for(const batch of batches)for(const d of batch.definitions??[]){
     if(d.history){
@@ -564,7 +608,10 @@ export function topologyCatalog(data,read,batches=[],readSource,scope=null,{boun
     const refs=new Map();
     descriptor.timelineRecords.geometryBindings=descriptor.timelineRecords.geometryBindings.flatMap(row=>splitFaceBinding(row,timeline));
     descriptor.sourceBindings=descriptor.sourceBindings.flatMap(row=>splitFaceBinding(row,timeline));
-    for(const {start,end} of gaps.get(entry.entityId)??[]){
+    if(retired.has(entry.entityId)){
+      descriptor.timelineRecords.geometryBindings=[];
+      descriptor.sourceBindings=[];
+    }else for(const {start,end} of gaps.get(entry.entityId)??[]){
       if(timeline.some(p=>p.from<=end&&p.to>=start))throw Error('Still mapped inside partition '+entry.entityId);
       // Only remove the reviewed slice. Political history covers the whole interval.
       for(const rows of [descriptor.timelineRecords.geometryBindings,descriptor.sourceBindings]){

@@ -13,6 +13,18 @@ import {buildBuiltinWorldAffiliationPublication,buildBuiltinWorldLifetimePublica
 import {applyReviewedDisplayCoalescences,coalesceBuiltinGeometryPeriods,encodeBuiltinCountries,finalizeBuiltinWorldFiles,refreshBuiltinReadIndex,sameCountryGeometry} from '../../tools/data/builtin-country-bytes.mjs';
 import {sameBuiltinGeometryCoordinates} from '../../tools/data/builtin-geometry-bytes.mjs';
 
+test('administrative cuts cannot split an unchanged territorial face on catalog rebuild',()=>{
+ const row=(day,id='same')=>({id:day,validFrom:day,validTo:day,objectRef:{domain:'territorial',id:'A'},
+  geometryRef:{id:'territorial-face:'+id,version:1}});
+ const source=[row('1918-11-09'),row('1918-11-10'),row('1918-11-11'),row('1918-11-13'),row('1918-11-14','other')];
+ const relations=[{validFrom:'1918-11-10',parentId:'B'}];
+ const d={entityId:'A',sourceBindings:structuredClone(source),timelineRecords:{geometryBindings:structuredClone(source),parentRelations:relations}};
+ for(let i=0;i<2;i++)applyReviewedDisplayCoalescences(d,new Map(),[],new Set());
+ assert.deepEqual(d.timelineRecords.geometryBindings,[{...source[0],validTo:'1918-11-11'},...source.slice(3)]);
+ assert.deepEqual(d.sourceBindings,source);
+ assert.deepEqual(d.timelineRecords.parentRelations,[{validFrom:'1918-11-10',parentId:'B'}]);
+});
+
 test('identical adjacent display periods retain source periods and the latest exact geometry reference',()=>{
  const polygon={type:'Polygon',coordinates:[[[0,0],[2,0],[2,2],[0,2],[0,0]],[[.5,.5],[.5,1],[1,1],[1,.5],[.5,.5]]]};
  const rotated={type:'MultiPolygon',coordinates:[[[[2,2],[2,0],[0,0],[0,2],[2,2]],[[1,1],[.5,1],[.5,.5],[1,.5],[1,1]]]]};

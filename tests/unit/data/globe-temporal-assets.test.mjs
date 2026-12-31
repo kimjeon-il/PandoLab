@@ -290,8 +290,13 @@ test('map recipe invalidation follows the computation owner',()=>{
   const baseline=createMapRecordRecipe(read,{calculation:'fixture'});
   const changed=path=>createMapRecordRecipe(file=>file===path?Buffer.concat([read(file),Buffer.from('\n// changed recipe\n')]):read(file),{calculation:'fixture'});
   for(const [path,expected,stable] of [
+    ['scripts/lib/globe-analytic-source.mjs',['analytic-topology'],['analytic-input','analytic-physical-manifest','analytic-physical-chunk','inspection-transfer']],
+    ['scripts/lib/globe-analytic-inspection.mjs',['analytic-topology'],['analytic-input','pool-transfer','analytic-physical-layer','physical-transfer']],
+    ['scripts/lib/globe-analytic-physical-band.mjs',['analytic-physical-layer','analytic-physical-manifest'],['analytic-physical-chunk','inspection-transfer','analytic-input']],
+    ['scripts/lib/globe-analytic-transfer.mjs',['pool-transfer','inspection-transfer'],['analytic-input','analytic-physical-layer']],
     ['src/data/physical-water-model.js',['globe-physical'],['globe-base','face-mesh','physical-mesh','lake-mesh','border-contact','label-anchor']],
-    ['scripts/lib/country-label-anchor.mjs',['label-anchor','globe-base'],['face-mesh','border-contact','physical-mesh','lake-mesh','country-cell']],
+    ['scripts/lib/country-label-anchor.mjs',['label-anchor','analytic-label-anchor','globe-base'],['face-mesh','border-contact','physical-mesh','lake-mesh','country-cell','analytic-input','analytic-physical-layer']],
+    ['src/ui/inspector/viewer-review-panel.js',[],['analytic-input','analytic-physical-layer','inspection-transfer','analytic-label-anchor','pages-library-bytes']],
     ['src/rendering/workers/polygon-mesh-core.js',['physical-mesh','lake-mesh','globe-base'],['border-contact','border-view','label-anchor','country-cell','core-read-gzip']],
     ['scripts/lib/map-record-gzip.mjs',['core-read-gzip','stroke-gzip','country-cell'],['face-mesh','border-contact','label-anchor']],
   ]){

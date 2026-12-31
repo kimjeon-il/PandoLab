@@ -6,6 +6,55 @@ import {worldFaceRoot} from '../../scripts/lib/globe-territorial-faces.mjs';
 import {worldIndexPath} from './territory-catalog.mjs';
 const [action,...ids]=process.argv.slice(2);
 const shared=librarySharedCheckout(),base=libraryConfig().revision;
+if(['retention-roots','retention-verify','retention-archive','retention-preview','retention-resume'].includes(action)){
+  const {territoryStore,territoryPath}=await import('./territory-store.mjs');
+  const {protection,checkHandoff}=await import('./territory-protection.mjs');
+  const {defaultRoot}=await import('./library-context.mjs');
+  const store=territoryStore(shared),db=store.db;
+  try{
+    const roots=()=>protection(db,shared,defaultRoot);
+    if(action==='retention-roots'){
+      db.exec('PRAGMA query_only=ON; BEGIN');
+      const {editions,blocks}=roots();
+      checkHandoff(db,territoryPath(shared));
+      db.exec('COMMIT');
+      console.log(JSON.stringify({editions,blocks:[...blocks]}));
+    }else if(action==='retention-resume'){
+      const {pendingRecoveryPacks}=await import('./library-editions.mjs');
+      const {verifyPack}=await import('./territory-retention.mjs');
+      const known=new Set(db.prepare("SELECT DISTINCT object FROM block_restore WHERE source='recovery'").all().map(r=>r.object));
+      for(const {rows,bytes} of pendingRecoveryPacks(known)){
+        verifyPack(db,rows,bytes);
+        console.log({resumed:rows.length,object:rows[0].object});
+      }
+    }else if(action==='retention-verify'){
+      const {verifyPublicBlocks}=await import('./territory-retention.mjs');
+      console.log(await verifyPublicBlocks(db,shared,{log:console.log,encodedOnly:ids[0]==='encoded'}));
+    }else{
+      const {archiveUnique}=await import('./territory-recovery.mjs');
+      const {inactive,editions,blocks}=roots();
+      console.log({editions,protected:blocks.size,inactive:inactive.length});
+      const known=new Set(db.prepare('SELECT id FROM block INDEXED BY block_receipt WHERE sha IN (SELECT sha FROM block_restore)').all().map(r=>r.id));
+      const [part=0,total=1]=ids.map(Number);
+      if(!Number.isInteger(part)||!Number.isInteger(total)||part<0||part>=total||total>4)throw Error('Invalid recovery partition');
+      const selected=new Set(db.prepare('SELECT id,sha FROM block INDEXED BY block_receipt').all().filter(b=>parseInt(b.sha.slice(0,8),16)%total===part).map(b=>b.id));
+      console.log(await archiveUnique(db,inactive.filter(id=>selected.has(id)&&!known.has(id)),{
+        eligible:()=>roots().inactive,log:console.log,dryRun:action==='retention-preview'}));
+    }
+  }finally{store.close();}
+  process.exit(0);
+}
+if(action==='verify-restore'){
+  if(ids.length!==1||!/^[0-9a-f]{40}$/.test(ids[0]))throw Error('Expected one immutable verification revision');
+  const {verifyRemoteRestore}=await import('./territory-store.mjs');
+  const {statfsSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const disk=statfsSync(tmpdir());
+  // Leave room for the rollback journal and preserve the storage floor.
+  const limit=Math.floor((disk.bavail*disk.bsize-5*1024**3)/2);
+  console.log(verifyRemoteRestore(ids[0],remoteEdition,limit));
+  process.exit(0);
+}
 if(action==='reconcile'){
   if(ids.length!==1||!/^[0-9a-f]{40}$/.test(ids[0]))throw Error('Expected the reviewed data baseline');
   const {prepareTerritoryCatalog}=await import('./library-store.mjs');
@@ -52,4 +101,4 @@ if(action==='publish'){
   console.log({data:result.revision,app:result.viewerRevision,added:result.paths.length,removed:result.removed.length});
   process.exit(0);
 }
-throw Error('Expected inventory, decisions, reconcile or publish');
+throw Error('Expected inventory, decisions, reconcile, verify-restore or publish');

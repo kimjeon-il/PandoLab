@@ -1,4 +1,5 @@
 import {validateBuiltinReadIndex} from '../data/builtin-country-files.js';
+import {validateRegionalOwners} from '../document/territorial-affiliation.js';
 import {rat,cmp} from './globe-analytic-rational.js';
 
 const START='0001-01-01',END='9999-12-31';
@@ -156,9 +157,17 @@ export function prepareAnalyticHierarchy(index,{dateBound=analyticHierarchyDateB
     }
     presence.set(id,disjoint(spans,'active geometry presence '+id));
   }
-  const allRelations=new Map();
+  const allRelations=new Map(),regionalOwners=new Map();
   for(const [id,identity]of known){
     const occupations=disjoint((identity.properties.metadata?.occupationHistory??[]).map(o=>{
+      validateRegionalOwners(o);
+      if(o.regionalOwners?.length){
+        const regions=regionalOwners.get(id)??[];
+        regions.push(...o.regionalOwners);
+        regionalOwners.set(id,regions);
+      }
+      for(const region of o.regionalOwners??[])if(!known.has(region.territorialOwnerId)||region.territorialOwnerId===id)
+        throw Error('Unknown regional occupation identity '+id);
       if(!['wartime','postwar','transition'].includes(o.phase)||typeof o.sourceId!=='string'||!o.sourceId)throw Error('Invalid occupation evidence '+id);
       if(o.territorialOwnerId!=null&&!known.has(o.territorialOwnerId)||o.occupierId!=null&&!known.has(o.occupierId))throw Error('Unknown occupation identity '+id);
       return {...o,...interval(o,dateBound)};
@@ -208,6 +217,17 @@ export function prepareAnalyticHierarchy(index,{dateBound=analyticHierarchyDateB
       const id=own.ids.at(-1);
       for(const r of allRelations.get(id)??[]){
         const t=intersection(own,r);if(!t)continue;
+        // A regional owner is already in the signed chain on its own faces.
+        // Scope the default owner's authority only outside that intersection.
+        if(r.presentation==='occupation'&&own.ids.length>1&&regionalOwners.has(id)){
+          const matches=regionalOwners.get(id).filter(v=>own.ids.includes(v.territorialOwnerId)&&v.validFrom<=t.to&&t.from<=v.validTo);
+          if(matches.length>1)throw Error('Conflicting regional occupation on face '+face);
+          if(matches.length){
+            if(matches[0].validFrom>t.from||matches[0].validTo<t.to)
+              throw Error('Split ownership at regional occupation change '+face);
+            continue;
+          }
+        }
         const parts=candidates.get(face)??[];
         parts.push({...t,face,childId:id,parentId:r.parentId,relationId:r.id,childGeometryRef:r.childGeometryRef,parentGeometryRef:r.parentGeometryRef,
           childBindingId:r.childBindingId,parentBindingId:r.parentBindingId});
