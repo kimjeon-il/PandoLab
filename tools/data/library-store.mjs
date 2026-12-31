@@ -342,7 +342,7 @@ export async function storeBuiltinHistoricalViewerIntegration({root=defaultRoot,
  const scopedInputs=[];
  for(const path of new Set([...Object.keys(common),...Object.keys(history)])){
   if(!path.startsWith('assets/data/')||(path.startsWith(prefix)&&!path.startsWith(prefix+'observations/'))||same(common[path],history[path]))continue;
-  const isHistoricalSource=/^assets\/data\/(?:territorial-entities\/source\/countries\/state-soviet-union[-\w]*\.json|territories\/observations\/state-soviet-union[-\w]*\.json\.gz)$/.test(path);
+  const isHistoricalSource=/^assets\/data\/(?:territorial-entities\/source\/countries\/source-soviet-union[-\w]*\.json|territories\/observations\/source-soviet-union[-\w]*\.json\.gz)$/.test(path);
   if(!isHistoricalSource&&!/^assets\/data\/builtin-world\/source\/lsib-11\.4-historical-display\/[a-f0-9]{64}\.json\.gz$/.test(path))
    throw Error('Unexpected input in the historical Viewer release: '+path);
   if(!history[path]||!same(published[path],common[path]))throw Error('Historical Viewer source input conflicts with publication: '+path);
@@ -506,7 +506,7 @@ export async function storeLocalTerritorialRetirement({root=defaultRoot,retireme
   const adjacent=plan.independentId==='CNM'?['CYN','CYP','ESB','WSB']:['ARG','CHL'];
   const survivingDescriptors=new Map(Object.entries(archive.files)
     .filter(([path])=>path.startsWith(territorial+'/source/countries/')&&!plan.removePaths.includes(path)
-      &&(!independent||adjacent.some(id=>path===territorial+'/source/countries/state-'+id+'.json'))));
+      &&(!independent||adjacent.some(id=>path===territorial+'/source/countries/source-'+id+'.json'))));
   for(const bytes of decodeArchiveEntries(shared,survivingDescriptors,baselineRevision).values())
     assertNoRetiredReferences(JSON.parse(bytes),retiredReferences);
   const publication=split?buildMinorOutlyingIslandPublication({plan,previousSourceIndex,policy,readBaseline:read,readRecovery}):{

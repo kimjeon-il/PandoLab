@@ -4,48 +4,48 @@
     {
       "target": "HRV",
       "predecessors": [
-        "state:independent-state-of-croatia"
+        "source:independent-state-of-croatia"
       ]
     },
     {
       "target": "RUS",
       "predecessors": [
-        "state:russian-empire"
+        "source:russian-empire"
       ]
     },
     {
       "target": "SRB",
       "predecessors": [
-        "state:principality-of-serbia",
-        "state:kingdom-of-serbia"
+        "source:principality-of-serbia",
+        "source:kingdom-of-serbia"
       ]
     },
     {
       "target": "MNE",
       "predecessors": [
-        "state:historical-montenegro"
+        "source:historical-montenegro"
       ]
     },
     {
       "target": "AUT",
       "predecessors": [
-        "state:austrian-empire"
+        "source:austrian-empire"
       ]
     },
     {
-      "target": "state:khanate-of-khiva",
+      "target": "source:khanate-of-khiva",
       "predecessors": [
-        "state:khorezm-soviet-republic"
+        "source:khorezm-soviet-republic"
       ]
     },
     {
-      "target": "state:emirate-of-bukhara",
+      "target": "source:emirate-of-bukhara",
       "predecessors": [
-        "state:bukhara-soviet-republic"
+        "source:bukhara-soviet-republic"
       ]
     }
   ],
   "keepPredecessorColorFor": [
-    "state:russian-empire"
+    "source:russian-empire"
   ]
 }

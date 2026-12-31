@@ -27,13 +27,13 @@ jobs:
           import {createHash} from 'node:crypto';
           import {readTerritorialSources} from './tools/data/territorial-entity-sources.mjs';
           const sources=readTerritorialSources();
-          const east=sources.find(x=>x.entityId==='state:east-prussia');
+          const east=sources.find(x=>x.entityId==='source:east-prussia');
           if(!east)throw Error('East Prussia object missing');
           const versions=east.geometryVersions.map(version=>({
             versionId:version.versionId,certainty:version.certainty,
             coordinateSha256:createHash('sha256').update(JSON.stringify(version.geometry)).digest('hex'),
           }));
-          const children=sources.filter(x=>x.parentEntityId==='state:soviet-union').map(x=>({
+          const children=sources.filter(x=>x.parentEntityId==='source:soviet-union').map(x=>({
             entityId:x.entityId,flagged:Boolean(x.metadata?.defaultFlagDataUrl),
             approximateGeometry:x.metadata?.approximateGeometry??null,
             historicalProvenance:x.metadata?.historicalProvenance??null,

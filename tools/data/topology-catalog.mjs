@@ -335,10 +335,12 @@ function bindTerritories(descriptor,timeline,definition,donor){
     ...record('parentRelations',i,{validFrom,validTo}),parentId:'',coverageMode:'explicit'}));
 }
 
+const directSourceId=id=>'source:'+createHash('sha256').update('direct:'+id).digest('hex').slice(0,24);
+
 function createTerritory({id,name,color,start,geographicRegion='Asia'}){
   if(!/^[A-Z]{3}$/.test(id)||!name||!/^#[0-9a-f]{6}$/i.test(color))throw Error('Invalid territory identity '+id);
   const metadata={geographicRegion,referenceDate:start,defaultColor:color,nameDetails:{ko:{common:name}},
-    historicalTimeline:{entityId:id,geometryVersions:[]}};
+    historicalTimeline:{entityId:id,sourceEntityIds:[directSourceId(id)],geometryVersions:[]}};
   return {schemaVersion:3,entityId:id,identity:{type:'Feature',id,geometry:null,
     properties:{schemaVersion:7,entityKind:'general',name,style:{color},locked:false,metadata}},
     timelineRecords:{schemaVersion:3,lifetimes:[],propertyBindings:[],parentRelations:[],geometryBindings:[]},geometryRefs:[],sourceBindings:[]};
@@ -375,7 +377,7 @@ export function registerTerritories(index,definitions,read,mergers=new Map()){
       if(!country)throw Error('Unknown country for new regime '+id);
       country.regimes.push(regime);
     }
-    index.sourceIdentities.push({projectEntityId:id,sourceEntityIds:['source:'+createHash('sha256').update('direct:'+id).digest('hex').slice(0,24)],sourceFeatureIds:[]});
+    index.sourceIdentities.push({projectEntityId:id,sourceEntityIds:[directSourceId(id)],sourceFeatureIds:[]});
   }
   registry.objects.sort((a,b)=>a.countryId.localeCompare(b.countryId));
   builtinIdentityRegistry(index);

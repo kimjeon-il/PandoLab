@@ -9,7 +9,7 @@
     "world": {"catalog": "assets/data/world/current.json"},
     "territorial": {
       "catalog": "assets/data/territories/index.json",
-      "selection": {"include": ["DEU", "state:east-prussia", "state:west-prussia"]}
+      "selection": {"include": ["DEU", "EPR", "WPR"]}
     },
     "lakes": {"catalog": "assets/data/hydro/v0.14.51/manifest.json"},
     "places": {"catalog": "assets/data/places/manifest.json"},

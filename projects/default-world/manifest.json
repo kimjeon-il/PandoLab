@@ -11,7 +11,7 @@
     },
     "territorial": {
       "catalog": "assets/data/territories/index.json",
-      "selection": {"exclude": ["state:east-prussia", "state:west-prussia"]}
+      "selection": {"exclude": ["EPR", "WPR"]}
     },
     "lakes": {
       "catalog": "assets/data/hydro/v0.14.51/manifest.json"

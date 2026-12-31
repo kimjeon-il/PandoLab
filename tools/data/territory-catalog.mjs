@@ -28,9 +28,9 @@ function territoryLinks(index,receipt){
     if(owners.has(id)||!timelines.has(id))throw Error('Invalid territory owner '+id);
     owners.add(id);
     const row=previous.get(id),history=timelines.get(id);
-    const ids=row?.sourceEntityIds??history?.sourceEntityIds??(history?.entityId===id?[id]:[]);
+    const ids=row?.sourceEntityIds??history?.sourceEntityIds;
     if(!Array.isArray(ids)||!ids.length||new Set(ids).size!==ids.length||
-       ids.some(k=>typeof k!=='string'||!/^[a-z][a-z-]*:[\w.-]+$/.test(k)))
+       ids.some(k=>typeof k!=='string'||!/^source:[\w.-]+$/.test(k)))
       throw Error('Missing or invalid territory provenance '+id);
     if(history?.sourceEntityIds?.length&&!isDeepStrictEqual(new Set(ids),new Set(history.sourceEntityIds)))
       throw Error('Ambiguous territory provenance '+id);

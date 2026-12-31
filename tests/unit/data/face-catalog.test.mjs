@@ -809,7 +809,7 @@ test('dated coastal corrections reuse missing faces and preserve the parent and 
   assert.deepEqual(w.active('1918-10-31').get(3),['empire']);
 });
 
-test('new dated territories resolve through the same source and runtime identity',()=>{
+test('new dated territories keep a distinct source key and regime identity',()=>{
   const bytes=Buffer.from('{"countryObjects":[],"notes":"keep"}');
   const hash=b=>createHash('sha256').update(b).digest('hex');
   const id='TST',code=id;
@@ -817,6 +817,8 @@ test('new dated territories resolve through the same source and runtime identity
     sourcePath:identityRegistryPath,sourceSha256:hash(bytes)}};
   const next=registerTerritories(index,[{id,code}],()=>bytes);
   assert.equal(index.countryObjects.sourceSha256,hash(next));
+  assert.equal(index.sourceIdentities[0].projectEntityId,id);
+  assert.match(index.sourceIdentities[0].sourceEntityIds[0],/^source:[a-f0-9]{24}$/);
   assert.equal(JSON.parse(next).notes,'keep');
   assert.deepEqual(JSON.parse(next).countryObjects,index.countryObjects.objects);
   assert.equal(builtinIdentityRegistry(index).resolveObject(code).regimeId,id);
