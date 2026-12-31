@@ -1,5 +1,5 @@
 import {validateBuiltinReadIndex} from '../data/builtin-country-files.js';
-import {validateRegionalOwners} from '../document/territorial-affiliation.js';
+import {validateRegionalOwners} from '../document/regional-owners.js';
 import {rat,cmp} from './globe-analytic-rational.js';
 
 const START='0001-01-01',END='9999-12-31';
