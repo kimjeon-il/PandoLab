@@ -24,12 +24,12 @@ export function historicalWorldCases() {
   })) };
   return {
     entities: [...sources,
-      entity('state:test-ukraine', '1991-08-24', '2014-03-17', [version('ukraine-v1', '1991-08-24', '2014-03-17', 10)]),
-      entity('state:single-day', '1989-04-25', '1989-04-25', [version('day-v1', '1989-04-25', '1989-04-25', 12)]),
-      entity('state:parent', '1900', '1903', [version('parent-v1', '1900', '1900', 14), version('parent-v2', '1902', '1903', 14)]),
-      entity('state:child', '1900', '1903', [version('child-v1', '1900', '1903', 14)], 'state:parent'),
-      entity('state:changing', '2020-01-01', '2020-12-31', [version('before', '2020-01-01', '2020-11-09', 16), version('after', '2020-11-10', '2020-12-31', 17)]),
-      entity('state:leap', '2000-02-29', '2000-02-29', [version('leap-v1', '2000-02-29', '2000-02-29', 19)]),
+      entity('source:test-ukraine', '1991-08-24', '2014-03-17', [version('ukraine-v1', '1991-08-24', '2014-03-17', 10)]),
+      entity('source:single-day', '1989-04-25', '1989-04-25', [version('day-v1', '1989-04-25', '1989-04-25', 12)]),
+      entity('source:parent', '1900', '1903', [version('parent-v1', '1900', '1900', 14), version('parent-v2', '1902', '1903', 14)]),
+      entity('source:child', '1900', '1903', [version('child-v1', '1900', '1903', 14)], 'source:parent'),
+      entity('source:changing', '2020-01-01', '2020-12-31', [version('before', '2020-01-01', '2020-11-09', 16), version('after', '2020-11-10', '2020-12-31', 17)]),
+      entity('source:leap', '2000-02-29', '2000-02-29', [version('leap-v1', '2000-02-29', '2000-02-29', 19)]),
     ], currentSnapshot: snapshot, currentWorld,
     policy: { schemaVersion: 1, unknownPeerOverlap: 'exclude-from-all', replacements: [] },
     displayPolicy,

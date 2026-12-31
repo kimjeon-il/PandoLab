@@ -6,7 +6,7 @@ import {applyHistoricalLsibDisplay,extendReviewedDisplayStart} from '../../../to
 import {assertHistoricalDisplayChanges,assertHistoricalCompiledChanges,historicalComponentSubset,historicalLsibDisplayEvidencePath} from '../../../tools/gis/historical-display-review.mjs';
 
 test('a reviewed earlier opening moves the first compiled period and its selection coverage together',()=>{
- const entityId='state:example',validFrom='1840-01-01',priorStart='1850-01-01';
+ const entityId='source:example',validFrom='1840-01-01',priorStart='1850-01-01';
  const period={validFrom:priorStart,validTo:'1860-12-31'};
  const binding={...period,objectRef:{id:entityId},sourceVersionId:'v',geometryRef:{id:'g',version:1}};
  const entry={entityId,sha256:'a'.repeat(64),coverage:[{...period}]};
@@ -33,13 +33,13 @@ test('a dated subset must reconstruct its reviewed donor including omitted islan
  const before={id:'historical-world:'+hash(JSON.stringify(donor)),version:1};
  const dates={validFrom:'1945-08-17',validTo:'1963-04-30'};
  const binding={...dates,objectRef:{domain:'territorial',id:'T'},sourceVersionId:'v',geometryRef:before};
- const historicalTimeline={entityId:'state:T',geometryVersions:[{versionId:'v',...dates}]};
+ const historicalTimeline={entityId:'source:T',geometryVersions:[{versionId:'v',...dates}]};
  const previous={entityId:'T',identity:{properties:{metadata:{historicalTimeline}}},sourceBindings:[binding],
   timelineRecords:{geometryBindings:[{...binding,id:'t'}]},geometries:[{...before,geojson:donor}]};
  const subset=historicalComponentSubset(donor,[1],before);
  assert.deepEqual(subset.geometry.coordinates,[donor.coordinates[0],donor.coordinates[2]]);
  const verify=selection=>{
-  const row={...dates,entityId:'T',sourceEntityId:'state:T',sourceVersionId:'v',before,kind:'verified-component-subset',...selection};
+  const row={...dates,entityId:'T',sourceEntityId:'source:T',sourceVersionId:'v',before,kind:'verified-component-subset',...selection};
   const bytes=gzipSync(JSON.stringify({schemaVersion:1,method:'lsib-historical-common-display',rows:[row]}));
   const sha256=hash(bytes),reference=historicalLsibDisplayEvidencePath(sha256);
   const next=applyHistoricalLsibDisplay(previous,row,{reference,sha256});

@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
 
 const base='assets/data/territorial-entities/source/';
-const versionId='state:FIN:natural-earth-5.1.1';
+const versionId='source:FIN:natural-earth-5.1.1';
 const resourceSha256='cd0a7cd7ce06a571d6a2952dcc2e286ce7577b205b45d7c38d941a13c5a0269b';
 const priorResourceSha256='7245719b9e1fa5c412e624cce32a91a57a89a1567d6ad0dd75b1846cc4e7fba2';
 const priorDescriptorSha256='9ac1403929cd1b079597b24da0fea1c80d5660907c3c32863c0ca8101ef401a0';
@@ -22,7 +22,7 @@ export const hasFinDetachedOriginal=e=>e?.geometryVersions?.some(v=>v.modernBoun
 
 export function validateFinDetachedIslands(next,previous,pairs,count=3229){
   const v=next?.geometryVersions?.[0],old=previous?.geometryVersions?.[0];
-  if(next?.entityId!=='state:FIN'||previous?.entityId!==next.entityId||
+  if(next?.entityId!=='source:FIN'||previous?.entityId!==next.entityId||
     next.geometryVersions?.length!==1||previous.geometryVersions?.length!==1||
     ![v,old].every(x=>x.versionId===versionId&&x.validFrom===null&&x.validTo===null&&
       x.geometry?.type==='MultiPolygon'&&x.geometry.coordinates.length===count)||
@@ -69,7 +69,7 @@ export function assertFinDetachedOriginal(next,previous,{prefixes,readEvidence}=
      p.existingALDReservedComponents!==43||p.pairs?.length!==32||
      !equal(p.peers?.map(x=>x.code),peers))reject('incomplete frozen regional evidence');
   for(const row of [p.current,...p.peers]){
-    const b=readEvidence(base+'countries/state-'+row.code+'.json');
+    const b=readEvidence(base+'countries/source-'+row.code+'.json');
     if(!Buffer.isBuffer(b)||sha(b)!==row.descriptorSha256)reject('reviewed current descriptor changed: '+row.code);
     const g=JSON.parse(b).geometryVersions.find(x=>x.versionId===row.versionId);
     if(!g||g.validFrom!==row.validFrom||g.validTo!==row.validTo||g.geometryResource?.sha256!==row.resourceSha256)
@@ -83,7 +83,7 @@ export function assertFinDetachedOriginal(next,previous,{prefixes,readEvidence}=
   validateFinDetachedIslands(next,previous,p.pairs);
   if(resource(v.geometry)!==resourceSha256||!equal(v.modernBoundarySupplement,finDetachedSupplement(old.modernBoundarySupplement,v.geometry))||
      next.sourceInfo?.geometrySha256!==digest(v.geometry))reject('fixed coordinate payload or source-only attribution differs');
-  const paths=[base+'countries/state-FIN.json',base+'geometries/sha256-'+resourceSha256+'.json'];
+  const paths=[base+'countries/source-FIN.json',base+'geometries/sha256-'+resourceSha256+'.json'];
   if(!Array.isArray(prefixes)||!equal([...prefixes].sort(),paths.sort()))reject('exact two source paths required');
   return 1;
 }

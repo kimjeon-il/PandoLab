@@ -5,7 +5,7 @@ import {encodeTerritorialSource,decodeTerritorialSource} from '../../../tools/da
 import {prepareLibraryData,withLibraryWrite} from '../../../tools/data/library-runtime.mjs';
 import {storeLibraryData} from '../../../tools/data/library-store.mjs';
 import {decodeArchiveEntry,libraryCheckout} from '../../../tools/data/library-context.mjs';
-const GENERATED='assets/data/territories/'+'index.json',SOURCE=base+'countries/state-AAA.json',SENTINEL='assets/data/detached-sentinel.json';
+const GENERATED='assets/data/territories/'+'index.json',SOURCE=base+'countries/source-AAA.json',SENTINEL='assets/data/detached-sentinel.json';
 import {put,git,rejected,initFixtureRepository} from './helpers/isolated-library-store.mjs';
 function isolated(t,{mutate,headChange,omitReview=false,stripReceipt=false}={}){
  for(const k of ['PANDOLAB_LIBRARY_DATA_ROOT','GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE'])assert(!process.env[k],'unset '+k+' for isolated store');
@@ -24,7 +24,7 @@ function isolated(t,{mutate,headChange,omitReview=false,stripReceipt=false}={}){
  return {f,root,data,pin,head,index,config,store:()=>storeLibraryData({root,prefixes:f.prefixes,push:false}),read:(p,rev)=>{const i=JSON.parse(git(data,'show',rev+':archive/index.json'));return decodeArchiveEntry(data,i.files[p],rev,{fetch:false});}};
 }
 test('detached actual store admits exactly two source paths after report-only advance',t=>{const s=isolated(t),rev=s.store(),after=JSON.parse(git(s.data,'show',rev+':archive/index.json')),before=JSON.parse(s.index);assert.notEqual(rev,s.head);const changed=Object.keys(after.files).filter(p=>JSON.stringify(after.files[p])!==JSON.stringify(before.files[p]));assert.deepEqual(changed.sort(),s.f.prefixes.slice().sort());assert(Object.keys(before.files).every(p=>after.files[p]));for(const [p,b]of s.f.sourceMap)assert.deepEqual(s.read(p,s.pin),b);const decoded=decodeTerritorialSource(JSON.parse(s.read(SOURCE,rev)),p=>s.read(base+p,rev));assert.deepEqual(decoded,s.f.next);assert.equal(JSON.parse(fs.readFileSync(path.join(s.root,'config/library-data.json'))).revision,rev);});
-test('detached actual store rejects hidden authoritative country',t=>{const s=isolated(t,{headChange:({f,add,commit})=>{const d=JSON.parse(f.sourceMap.get(base+'countries/state-BBB.json'));d.entityId='state:CCC';add(base+'countries/state-CCC.json',json(d));commit('unreviewed country');}});rejected(s,/source pin\/HEAD country sets differ/);});
+test('detached actual store rejects hidden authoritative country',t=>{const s=isolated(t,{headChange:({f,add,commit})=>{const d=JSON.parse(f.sourceMap.get(base+'countries/source-BBB.json'));d.entityId='source:CCC';add(base+'countries/source-CCC.json',json(d));commit('unreviewed country');}});rejected(s,/source pin\/HEAD country sets differ/);});
 test('detached actual store rejects rehashed omitted census member',t=>{const s=isolated(t,{mutate:f=>f.universe.countries.pop()});rejected(s,/authoritative census membership mismatch/);});
 test('detached actual store rejects fake appended coordinate despite new candidate hash',t=>{const s=isolated(t,{mutate:f=>{f.next.geometryVersions[0].geometry.coordinates[2]=poly(50);}});rejected(s,/exact old prefix plus original arrays/);});
 

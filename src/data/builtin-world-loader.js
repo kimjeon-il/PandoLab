@@ -6,7 +6,7 @@ import { normalizeTemporalInterval } from '../document/temporal.js';
 import { builtinGeometryKey as geometryKey, queryMonthEnd, resolveBuiltinWorldGeometry,
   selectBuiltinCountries, selectBuiltinCountryObjects, assembleBuiltinWorld } from './builtin-world-catalog.js';
 import { builtinCountryAssets, projectTerritorialIndex, validateBuiltinReadIndex } from './builtin-country-files.js';
-import {builtinNormalizedRead,builtinIdentityRegistry,createBuiltinCountryObjectCatalog} from './builtin-country-identity.js';
+import {builtinCountryRead,builtinIdentityRegistry,createBuiltinCountryObjectCatalog} from './builtin-country-identity.js';
 import { PROJECT_SCHEMA_VERSION } from '../runtime/version-contract.js';
 
 export { selectBuiltinCountries, selectBuiltinCountryObjects, assembleBuiltinWorld, resolveBuiltinWorldGeometry };
@@ -40,7 +40,7 @@ export function createBuiltinWorldLoader({manifestUrl, manifestSpec, dataRevisio
         ||Object.hasOwn(value.template,'projectSetup'))throw new Error('Invalid builtin world index');
     const read = validateBuiltinReadIndex(value);
     const freeze = value => {if (value&&typeof value==='object'&&!Object.isFrozen(value)) {for (const child of Object.values(value))freeze(child); Object.freeze(value);}return value;};
-    const projected=freeze(builtinNormalizedRead(value,read)); freeze(value.template);
+    const projected=freeze(builtinCountryRead(value,read)); freeze(value.template);
     readMetadata = {...value.template, territorialEntities:projected.identities, timelineRecords:projected.records,
         geometryResources:freeze(value.geometryAssets.map(({id, version, type, contentSha256, decodedBytes}) => ({id, version, type, contentSha256, decodedBytes})))};
     for (const row of value.entities) {

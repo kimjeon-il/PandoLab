@@ -1,4 +1,3 @@
-import {builtinSubunitId} from '../../src/document/territorial-display-identity.js';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {retainAbsorbedTerritory} from '../gis/territorial-retirement.mjs';
@@ -115,11 +114,11 @@ export async function buildScopedWorldRetirement({worldBytes,currentWorldBytes,r
  store('canonicalCountryPacket',Buffer.from(pcg),inspectCanonicalCountryPacket(pcg).words);for(const[role,mesh]of [['canonicalMesh',canonical],['previewMesh',preview]])store(role,Buffer.from(mesh.buffer),[...new Uint32Array(mesh.buffer,0,12)]);
  store('previewCountries',Buffer.from(JSON.stringify(after.preview)));store('labelAnchors',Buffer.from(JSON.stringify(anchors)+'\n'));
  const currentBytes=Buffer.from(JSON.stringify(after.currentworld)+'\n');files.set('assets/data/'+world.source.url,currentBytes);next.source={...next.source,sha256:sha(currentBytes),countryCount:after.currentworld.features.length};
- const classification=next.defaultClassification;for(const key of ['countries','changed','units'])if(classification[key])for(const id of [...retired,...retired.map(builtinSubunitId)])delete classification[key][id];if(classification.removedIds)classification.removedIds=classification.removedIds.filter(id=>!retired.includes(id));
+ const classification=next.defaultClassification;for(const key of ['countries','changed','units'])if(classification[key])for(const id of retired)delete classification[key][id];if(classification.removedIds)classification.removedIds=classification.removedIds.filter(id=>!retired.includes(id));
  if(split){
   const units=classification.units??={};
-  const revision=world.defaultClassification.units[builtinSubunitId('UMI')].revision;
-  for(const {id,geometry} of replacements)units[builtinSubunitId(id)]={parentId:'USA',geometry:geometryFingerprint(geometry),revision};
+  const revision=world.defaultClassification.units['UMI'].revision;
+  for(const {id,geometry} of replacements)units[id]={parentId:'USA',geometry:geometryFingerprint(geometry),revision};
   classification.removedIds=[...(classification.removedIds||[]),...recipients];
  }
  for(const feature of after.pcg.features.filter(f=>recipients.includes(String(f.id)))){if(Object.hasOwn(classification.countries,feature.id))classification.countries[feature.id]=geometryFingerprint(feature.geometry);if(classification.changed&&Object.hasOwn(classification.changed,feature.id))classification.changed[feature.id]=geometryFingerprint(feature.geometry);}

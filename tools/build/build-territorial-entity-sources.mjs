@@ -12,10 +12,10 @@ export function territorialSourceFromNaturalEarth(feature) {
   const flag=currentCountryFlagUrl(id);
   const defaultFlagDataUrl=flag ? path.relative(root,fileURLToPath(flag)).split(path.sep).join('/') : '';
   return {
-    schemaVersion:2,entityId:`state:${id}`,entityKind:'general',
+    schemaVersion:2,entityId:`source:${id}`,entityKind:'general',
     names:{ko:feature.properties.name},alternateNames:[],lifetime:{validFrom:null,validTo:null},
-    parentEntityId:parents.has(id)?`state:${parents.get(id)}`:'',
-    geometryVersions:[{versionId:`state:${id}:natural-earth-5.1.1`,validFrom:null,validTo:null,certainty:'high',sourceId:'natural-earth-5.1.1',geometry:feature.geometry}],
+    parentEntityId:parents.has(id)?`source:${parents.get(id)}`:'',
+    geometryVersions:[{versionId:`source:${id}:natural-earth-5.1.1`,validFrom:null,validTo:null,certainty:'high',sourceId:'natural-earth-5.1.1',geometry:feature.geometry}],
     metadata:{sourceFeatureId:id,...(defaultFlagDataUrl?{defaultFlagDataUrl}:{})},
     sourceInfo:{sourceId:'natural-earth-5.1.1',title:'Natural Earth 5.1.1 Admin 0 Countries',license:'Public domain',featureId:feature.id,featureProperties:feature.properties,geometrySha256:sha(feature.geometry)},
   };

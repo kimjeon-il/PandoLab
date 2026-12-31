@@ -12,9 +12,9 @@ import {createGlobeTemporalPresentation} from '../../../src/rendering/globe-temp
 test('dated control colors distinguish wartime administrations and transfer without changing the parent',()=>{
  const fixture=historicalWorldCases();
  const [parent,base,city,administration]=['republic','base','city','administration'].map((key,i)=>{
-  const source=structuredClone(fixture.entities.find(e=>e.entityId==='state:child'));
-  source.entityId='state:'+key;
-  source.parentEntityId=i?'state:republic':'';
+  const source=structuredClone(fixture.entities.find(e=>e.entityId==='source:child'));
+  source.entityId='source:'+key;
+  source.parentEntityId=i?'source:republic':'';
   source.metadata.defaultColor='#2255aa';
   source.lifetime={validFrom:'1937-01-01',validTo:'1955-12-31'};
   source.geometryVersions=[{versionId:key,...source.lifetime,geometry:{type:'Polygon',coordinates:[
@@ -75,14 +75,14 @@ test('dated control colors distinguish wartime administrations and transfer with
  other.color='#b07841';
  periods.push({...periods[1]});
  assert.throws(compile,/overlapping control/);
- periods[2].entityId='state:missing';
+ periods[2].entityId='source:missing';
  assert.throws(compile,/control color source/);
 });
 
 const periods=[{validFrom:'1900',validTo:'1910'},{validFrom:'1991-08-24',validTo:'2014-03-17'}];
 
 function source() {
- const example=historicalWorldCases().entities.find(row=>row.entityId==='state:test-ukraine');
+ const example=historicalWorldCases().entities.find(row=>row.entityId==='source:test-ukraine');
  return {...example,instantiation:{mode:"independent",countryUpdates:{},coverageMode:"explicit"},schemaVersion:2,lifetime:structuredClone(periods),metadata:{
   ...example.metadata,flagHistory:[{validFrom:'1900',validTo:'2014-03-17',policy:'none'}]},
   sourceInfo:{sourceId:'fixture'},geometryVersions:[

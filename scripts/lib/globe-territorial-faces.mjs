@@ -51,7 +51,7 @@ function collapsedFaces(packet,faces){
   return faces.filter((_,slot)=>!distinct[slot]);
 }
 
-export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFoldHold}={}){
+export function readGlobeFaces(read,root=worldFaceRoot,{onRadialFoldHold}={}){
   const manifest=JSON.parse(read(root+'manifest.json'));
   const unified=manifest.schemaVersion===2&&manifest.parent==='world';
   if(!unified)throw Error('Unsupported territorial face edition');
@@ -173,10 +173,7 @@ export function readGlobeFaces(read,root=worldFaceRoot,{mapOwner=null,onRadialFo
     for(const [face,history] of owners)for(const row of history)
       if(!row.ids.length&&!reviewed.has(face+':'+row.from))throw Error('Unreviewed neutral face '+face);
   }
-  if(mapOwner){
-    for(const history of owners.values())for(const row of history)row.ids=row.ids.map(mapOwner);
-  }
-  return {arcRevision,shared,decisions,displayCoalescences:(manifest.displayCoalescences??[]).map(row=>mapOwner?{...row,owner:mapOwner(row.owner)}:row),caspian:manifest.caspian,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
+  return {arcRevision,shared,decisions,displayCoalescences:manifest.displayCoalescences??[],caspian:manifest.caspian,parent:manifest.parent,owners,arcs,feature,prepare,periods,alternates,sides,arcBytes,arcPath,
     topology,resolveFaceOwners,resolveEntityFaces,releaseMeshSources(){features.clear();previous=undefined;}};
 }
 

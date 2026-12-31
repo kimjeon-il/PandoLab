@@ -23,13 +23,13 @@ function assemble(before,geometry,source){
  const next=structuredClone(before),old=before.geometryVersions[0],v=next.geometryVersions[0];v.geometry=geometry;v.sourceId='dos-world-polygons-11.4-beta-raw';
  v.modernBoundarySupplement={...old.modernBoundarySupplement,sourceId:v.sourceId,status:'raw-source-only-not-display-approved',geometrySha256:digest(geometry),adoptionMode:'lossless-original-feature',wholeCountryRaw:true,priorPreparedAttribution:structuredClone(old.modernBoundarySupplement),wholeFeatureCompletion:marker(),rawSourceFile:source.sourcePath,rawSourceFileSha256:source.sourceFileReceipt?.gpkgSha256,rawFeatureId:source.featureId,sourceFileRole:'Preserved prepared attribution; rawSourceFile identifies current original.'};
  next.sourceInfo={...before.sourceInfo,sourceId:v.sourceId,title:'Whole original',geometryVersionId:v.versionId,geometrySha256:digest(geometry)};
- const review={schemaVersion:1,status:'raw-source-only-not-display-approved',entityId:next.entityId,versionId:v.versionId,validFrom:null,validTo:null,method:'lossless-original-feature',wholeCountryRaw:true,wholeFeatureCompletion:marker(),rawCoordinateRoundtrip:true,sourceInfoGeometryDigestFormat:'sha256(JSON.stringify([geometry.type, geometry.coordinates]))',topology:{status:'passed',checks:['validity','shared-boundary','gaps-overlaps','holes-islands','ownership'],counterpartVersions:[{entityId:'state:BBB',versionId:'modern',geometrySha256:hash('fixed-peer')}]} };
+ const review={schemaVersion:1,status:'raw-source-only-not-display-approved',entityId:next.entityId,versionId:v.versionId,validFrom:null,validTo:null,method:'lossless-original-feature',wholeCountryRaw:true,wholeFeatureCompletion:marker(),rawCoordinateRoundtrip:true,sourceInfoGeometryDigestFormat:'sha256(JSON.stringify([geometry.type, geometry.coordinates]))',topology:{status:'passed',checks:['validity','shared-boundary','gaps-overlaps','holes-islands','ownership'],counterpartVersions:[{entityId:'source:BBB',versionId:'modern',geometrySha256:hash('fixed-peer')}]} };
  const f={before,next,source,review};f.refresh=()=>{review.previousGeometrySha256=digest(old.geometry);review.geometrySha256=digest(v.geometry);next.sourceInfo.geometrySha256=v.modernBoundarySupplement.geometrySha256=digest(v.geometry);f.sourceBytes=json(source);review.source={reference:sourcePath,sha256:hash(f.sourceBytes)};v.modernBoundarySupplement.rawOriginalSource=structuredClone(review.source);f.reviewBytes=json(review);v.modernBoundarySupplement.sourceAdoptionReview={reference:reviewPath,sha256:hash(f.reviewBytes)};f.prefixes=[base+'countries/'+next.entityId.replace(':','-')+'.json',base+'geometries/sha256-'+hash(json(v.geometry))+'.json'];};f.readEvidence=p=>p===sourcePath?f.sourceBytes:p===reviewPath?f.reviewBytes:undefined;f.refresh();return f;
 }
 function fixture({oldType='Polygon'}={}){
  const ring=[[0,0],[1,0],[1,1],[0,1],[0,0]],oldGeometry={type:oldType,coordinates:oldType==='Polygon'?[ring]:[[ring]]},geometry={type:'MultiPolygon',coordinates:[[[[0,0],[1.1,0],[1.1,1],[0,1],[0,0]]]]};
  const prior={sourceId:'mixed-prepared-and-original',status:'partial',wholeCountryRaw:false,sourceFile:'prepared.geojson',sourceFileSha256:hash('prepared'),featureId:'AAA-prepared',rawLayer:'older-layer',sourceWP_IDs:['older-evidence'],rawBlobSha256:hash('older-blob'),microstateSharedBoundaryReview:{scope:'Existing paired border, preserved'},politicalCaveat:'Unchanged'};
- const before={schemaVersion:2,entityId:'state:AAA',entityKind:'general',names:{en:'A'},parentEntityId:'',instantiation:{mode:'independent',countryUpdates:{}},lifetime:{validFrom:null,validTo:null},metadata:{representativeGeometryVersionId:'modern'},sourceInfo:{geometryVersionId:'modern',license:'preserved'},geometryVersions:[{versionId:'modern',validFrom:null,validTo:null,geometry:oldGeometry,historicalProvenance:{status:'provisional-modern-proxy',note:'not newly dated'},modernBoundarySupplement:prior}]};
+ const before={schemaVersion:2,entityId:'source:AAA',entityKind:'general',names:{en:'A'},parentEntityId:'',instantiation:{mode:'independent',countryUpdates:{}},lifetime:{validFrom:null,validTo:null},metadata:{representativeGeometryVersionId:'modern'},sourceInfo:{geometryVersionId:'modern',license:'preserved'},geometryVersions:[{versionId:'modern',validFrom:null,validTo:null,geometry:oldGeometry,historicalProvenance:{status:'provisional-modern-proxy',note:'not newly dated'},modernBoundarySupplement:prior}]};
  const source={sourcePath:'original.gpkg',sourceFileReceipt:{gpkgSha256:hash('original-fullfile')},schemaVersion:1,method:'exact-gpkg-original-feature',featureId:'original-AAA',properties:{WP_ID:'original-AAA',WP_PAR_ID:'original-AAA',GENC_3:'AAA',US_Recog:'Independent',Map_Disp:null,Show_Disp:null},geometry:structuredClone(geometry)};const f=assemble(before,geometry,source);bindBlob(f,blob(geometry));f.refresh();return f;
 }
 const run=f=>assertHistoricalSourceStorageChanges(f.next,f.before,{prefixes:f.prefixes,readEvidence:f.readEvidence});
@@ -85,8 +85,8 @@ const cases={
  'disputed display':f=>{f.source.properties.Show_Disp='Yes';},
  'disputed membership':f=>{f.source.properties.Map_Disp='AAA,BBB';},
  'application dependent':f=>{f.before.instantiation.mode=f.next.instantiation.mode='dependent';},
- 'existing application parent':f=>{f.before.parentEntityId=f.next.parentEntityId='state:BBB';},
- 'changed parent':f=>{f.next.parentEntityId='state:BBB';},
+ 'existing application parent':f=>{f.before.parentEntityId=f.next.parentEntityId='source:BBB';},
+ 'changed parent':f=>{f.next.parentEntityId='source:BBB';},
  'changed historical caveat':f=>{f.next.geometryVersions[0].historicalProvenance.note='new';},
  'changed old prepared file':f=>{f.next.geometryVersions[0].modernBoundarySupplement.sourceFile='new';},
  'changed old prepared hash':f=>{f.next.geometryVersions[0].modernBoundarySupplement.sourceFileSha256=hash('new');},
@@ -112,7 +112,7 @@ test('completion cannot bypass source gate by deleting admission receipt',()=>{c
 test('already completed geometry cannot lose completion attribution',()=>{const f=fixture(),next=structuredClone(f.next);delete next.geometryVersions[0].modernBoundarySupplement.wholeFeatureCompletion;assert.throws(()=>assertHistoricalSourceStorageChanges(next,f.next,{prefixes:f.prefixes,readEvidence:f.readEvidence}),/whole-feature completion/);});
 test('already completed unchanged source permits ordinary name edit without replay',()=>{const f=fixture(),next=structuredClone(f.next);next.names.en='Revised name';assert.equal(assertHistoricalSourceStorageChanges(next,f.next,{prefixes:[f.prefixes[0]]}),0);});
 
-test('completion rejects extra source path scope',()=>{const f=fixture();f.prefixes.push(base+'countries/state-BBB.json');assert.throws(()=>run(f),/whole-feature completion: exact descriptor/);});
+test('completion rejects extra source path scope',()=>{const f=fixture();f.prefixes.push(base+'countries/source-BBB.json');assert.throws(()=>run(f),/whole-feature completion: exact descriptor/);});
 test('completion rejects substituted new raw source reference',()=>{const f=fixture();f.next.geometryVersions[0].modernBoundarySupplement.rawOriginalSource={reference:'reports/wrong.json',sha256:hash('wrong')};assert.throws(()=>run(f),/whole-feature completion: separate exact new raw attribution/);});
 
 const immutableCompletedMutations={
@@ -125,7 +125,7 @@ const immutableCompletedMutations={
 for(const [name,mutate]of Object.entries(immutableCompletedMutations))test('completed immutable metadata rejects '+name,()=>{const f=fixture();assert.equal(run(f),1);const next=structuredClone(f.next);mutate(next);assert.throws(()=>assertHistoricalSourceStorageChanges(next,f.next,{prefixes:[f.prefixes[0]]}),/whole-feature completion/);});
 test('completed source allows ordinary metadata updates without replaying archived geometry evidence',()=>{
  const f=fixture();assert.equal(run(f),1);const next=structuredClone(f.next);
- next.names.en='Revised name';next.parentEntityId='state:BBB';
+ next.names.en='Revised name';next.parentEntityId='source:BBB';
  next.instantiation={mode:'territory-replacement',countryUpdates:{BBB:true}};
  next.lifetime.validFrom='2000';next.geometryVersions[0].validFrom='2000';
  next.sourceInfo.title='Corrected source title';

@@ -25,7 +25,7 @@ const names = new Map([
 let countryNamesChanged=0;
 const sources=readTerritorialSources();
 for(const [id,name] of names){
-  const entity=sources.find(e=>e.entityId===`state:${id}`);
+  const entity=sources.find(e=>e.entityId===`source:${id}`);
   assert.ok(entity, `missing country ${id}`);
   const previous=entity.sourceInfo.featureProperties.name;
   if(previous===name)continue;

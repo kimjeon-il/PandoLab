@@ -170,13 +170,11 @@ function storedInspection(topology,bindings,allAssets,emit,read,vertices,reuse){
  return {bounds:root,historyBounds,geometryFor,outlineBoxes,anchors};
 }
 
-export function buildInspection({topology,bindings,allAssets,mapOwner,reuse,emit,progress,readPinnedData,vertices}){
+export function buildInspection({topology,bindings,allAssets,reuse,emit,progress,readPinnedData,vertices}){
  if(topology.stored)return storedInspection(topology,bindings,allAssets,emit,readPinnedData,vertices,reuse);
  const {manifest,base:state,prior}=topology;
- const owner=id=>mapOwner?mapOwner(id):id;
  const dirty=new Set(),affected=new Map();
- for(const [raw,windows]of topology.windows){
-  const id=owner(raw);
+ for(const [id,windows]of topology.windows){
   if(!affected.has(id))affected.set(id,[]);
   affected.get(id).push(...windows.values());
  }
@@ -206,15 +204,8 @@ export function buildInspection({topology,bindings,allAssets,mapOwner,reuse,emit
   return {url,sha256,encoding:'gzip',compressedBytes:bytes.length,decodedBytes:raw.length};
  }
  const previous=old&&Object.values(old.cells).every(read)&&Object.values(old.records).every(r=>read(r.spec))?old:null;
- const aliases={};
- for(const raw of Object.keys(state.ownerKeys)){
-  const id=owner(raw);
-  if(id!==raw)aliases[raw]=id;
-  const before=previous?.aliases[raw]??raw;
-  if(id!==before){dirty.add(id);dirty.add(before);}
- }
  if(!same(prior?.manifest.displayCoalescences,manifest.displayCoalescences)){
-  for(const m of [prior?.manifest,manifest])for(const r of m?.displayCoalescences??[])dirty.add(owner(r.owner));
+  for(const m of [prior?.manifest,manifest])for(const r of m?.displayCoalescences??[])dirty.add(r.owner);
  }
  const next={},records={},todo=[],catalog={},signatures={};
  for(const row of bindings){
@@ -237,7 +228,7 @@ export function buildInspection({topology,bindings,allAssets,mapOwner,reuse,emit
   next[key]=revision;records[revision]=r;
  }
  const wanted=new Set(todo.map(r=>r.objectRef.id));
- const tiers=todo.length?createOutlineLookup(indexedOutlineData(topology,wanted,mapOwner),todo):null;
+ const tiers=todo.length?createOutlineLookup(indexedOutlineData(topology,wanted),todo):null;
  const cells={...previous?.cells},edits=new Map(),keys=new Map();
  function edit(cell){
   if(!edits.has(cell))edits.set(cell,cells[cell]?load(cells[cell]):{});
@@ -300,7 +291,7 @@ export function buildInspection({topology,bindings,allAssets,mapOwner,reuse,emit
  for(const spec of [...Object.values(catalog),...Object.values(cells)])emit(spec.url,read(spec));
  const historyBounds=put('inspection',root);
  emit(historyBounds.url,read(historyBounds));
- state.inspection={signatures,aliases,bindings:next,records,cells};
+ state.inspection={signatures,bindings:next,records,cells};
  progress('analytic signed outlines built '+built+' reused '+(Object.keys(records).length-built)+' cells updated '+edits.size);
  function geometryFor(revision){
   if(!geometries.has(revision)){

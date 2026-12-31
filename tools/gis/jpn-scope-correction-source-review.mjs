@@ -5,11 +5,11 @@ const hash=b=>createHash('sha256').update(b).digest('hex'),base='assets/data/ter
 export const jpnCorrectionReport='reports/borders/validation/modern-raw-source-20261110/inherited-three-scope-recovery-20261113/';
 export const jpnCorrectionHashes={before:'276c23d4ac7c92aba37e3222d72fc4acb0353521721ea72d6066f61c87492741',after:'4c281466af2269ab94646fccefadc1dbfcf6882992430a682e5f238e3c578003',resource:'b3ab41475cb3bdad96a8f8a314477ad544390c1144ce3b88cd830e8ec95865fe'};
 const encodedHash=e=>hash(Buffer.from(JSON.stringify(encodeTerritorialSource(e).descriptor,null,2)+'\n'));
-export const hasJpnScopeCorrection=(next,previous)=>next?.entityId==='state:JPN'&&previous?.entityId==='state:JPN'&&!eq(next,previous)&&next.geometryVersions?.some(v=>v.modernBoundarySupplement?.adoptionMode==='fixed-existing-approved-JPN-scope-restoration');
+export const hasJpnScopeCorrection=(next,previous)=>next?.entityId==='source:JPN'&&previous?.entityId==='source:JPN'&&!eq(next,previous)&&next.geometryVersions?.some(v=>v.modernBoundarySupplement?.adoptionMode==='fixed-existing-approved-JPN-scope-restoration');
 /** A fixed existing-CAS scope repair only. Current user-approved lifetime and all
  * unrelated metadata remain bound by the exact before/after descriptor hashes. */
 export function assertJpnScopeCorrection(next,previous,{prefixes,readEvidence,getSourceSnapshot}={}){
- const fail=m=>{throw Error('JPN scope correction: '+m)},target=base+'countries/state-JPN.json';
+ const fail=m=>{throw Error('JPN scope correction: '+m)},target=base+'countries/source-JPN.json';
  if(!eq(prefixes,[target])||!hasJpnScopeCorrection(next,previous))fail('only fixed JPN descriptor correction allowed');
  if(typeof readEvidence!=='function'||typeof getSourceSnapshot!=='function')fail('archive evidence and authoritative source snapshot required');
  const current=readEvidence(target),restoredBytes=readEvidence(jpnCorrectionReport+'restored-JPN-descriptor.json');

@@ -1,5 +1,4 @@
 import {createTerritorialFeature} from '../../src/document/territorial-units.js';
-import {builtinSubunitId} from '../../src/document/territorial-display-identity.js';
 
 // Generator-owned display merge. This is not a Viewer document mutation.
 const polygons = geometry => geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
@@ -61,7 +60,7 @@ export function classifyBuiltinCountries(collection,{availableSourceIds=null,dis
       continue;
     }
     subunits.push(createTerritorialFeature({
-      id:builtinSubunitId(row.sourceCountryId),entityKind:'general',
+      id:row.sourceCountryId,entityKind:'general',
       name:feature.properties.name,geometry:feature.geometry,
       parentId:row.parentId,coverageMode:'explicit',
       notes:row.note||'',metadata:{

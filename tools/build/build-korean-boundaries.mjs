@@ -122,8 +122,8 @@ function restoreChinesePaektuSource(entity,countries,lines,geometryVersionId) {
 function buildKoreanBaselineSources({sources,countries,lines}) {
   const chains=baselineChains(countries,lines),updates=new Map();
   for(const code of ['KOR','PRK']){
-    const entity=sources.get('state:'+code),north=code==='PRK';
-    const expected=north?['state:PRK:38th-parallel-1948','state:PRK:armistice-1953','state:PRK:sino-korean-protocol-1964']:['state:KOR:38th-parallel-1948','state:KOR:armistice-1953'];
+    const entity=sources.get('source:'+code),north=code==='PRK';
+    const expected=north?['source:PRK:38th-parallel-1948','source:PRK:armistice-1953','source:PRK:sino-korean-protocol-1964']:['source:KOR:38th-parallel-1948','source:KOR:armistice-1953'];
     assert.deepEqual(entity.geometryVersions.map(v=>v.versionId),expected,'Unexpected Korean phase structure requires a scoped review');
     const geometryVersions=entity.geometryVersions.map(v=>{
       let geometry=v.geometry;if(north)geometry=restoreChain(geometry,chains.paektu);
@@ -135,14 +135,14 @@ function buildKoreanBaselineSources({sources,countries,lines}) {
     updates.set(entity.entityId,{...entity,geometryVersions,metadata:{...entity.metadata,directLsibRollbackReport:ROLLBACK_REPORT},
       sourceInfo:{...entity.sourceInfo,sourceId:'natural-earth-5.1.1',title:'Natural Earth display baseline with retained Korean historical phase dates',geometrySha256:sha(representative.geometry)}});
   }
-  const china=sources.get('state:CHN');updates.set(china.entityId,restoreChinesePaektuSource(china,countries,lines,china.metadata.representativeGeometryVersionId));
+  const china=sources.get('source:CHN');updates.set(china.entityId,restoreChinesePaektuSource(china,countries,lines,china.metadata.representativeGeometryVersionId));
   return updates;
 }
 export function run({check=false}={}) {
   const countries=read(BASELINE_FILE),lines=read(RETIRED_FILE),evidence=read('tools/historical-library/sources/korea/provenance.json');
   assert.equal(sha(countries),evidence.base.contentSha256,'Pinned Natural Earth base changed');
   assert.equal(sha(lines),evidence.vector.contentSha256,'Retained original LSIB evidence changed');
-  const sources=new Map(['KOR','PRK','CHN'].map(code=>{const id='state:'+code;return [id,readTerritorialSource(id)];}));
+  const sources=new Map(['KOR','PRK','CHN'].map(code=>{const id='source:'+code;return [id,readTerritorialSource(id)];}));
   const updates=buildKoreanBaselineSources({sources,countries,lines});
   const outputs=[...updates].map(([id,value])=>({id,value:normalizeTerritorialLibraryEntity(value)}));
   if(check)for(const row of outputs)assert.deepEqual(sources.get(row.id),row.value,'Stale Korean NE-baseline source: '+row.id);

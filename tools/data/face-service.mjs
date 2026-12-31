@@ -61,7 +61,7 @@ export function boundaryChange(base,source,edits){
   removalReceipts.set(path,{path,sha256:manifest.variants});
  }
  delta.vertexNumbers=new WeakMap();
- delta.data=indexedOutlineData(delta.index,scope,undefined,delta.vertexNumbers);
+ delta.data=indexedOutlineData(delta.index,scope,delta.vertexNumbers);
  if(manifest.displayCoalescences?.length){
   const key=JSON.stringify([history.previous,[...scope].sort()]);
   let parent=parentScopes.get(index);

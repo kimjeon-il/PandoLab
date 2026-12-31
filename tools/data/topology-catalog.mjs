@@ -28,7 +28,7 @@ function completeDatedCoverage(descriptor,timeline,d,registry){
   const [proposed]=d.parents??[];
   if(!d.notes||!d.urls?.length||d.name!==p.name||d.nameHistory||d.members||d.lifetimeStart||
       !registry?.objects.some(c=>(!d.countryId||c.countryId===d.countryId)&&
-        c.regimes.some(g=>g.regimeId===d.code&&g.legacyRuntimeId===id))||
+        c.regimes.some(g=>g.regimeId===id&&d.code===id))||
       r.lifetimes.length!==1||r.propertyBindings.length!==1||r.parentRelations.length!==1||
       name.property!=='name'||name.value.name!==p.name||name.validFrom!==life.validFrom||name.validTo!==life.validTo||
       d.parents?.length!==1||parent.coverageMode!=='explicit'||parent.parentId!==proposed.parentId||
@@ -336,7 +336,7 @@ function bindTerritories(descriptor,timeline,definition,donor){
 }
 
 function createTerritory({id,name,color,start,geographicRegion='Asia'}){
-  if(!/^state:[a-z0-9-]+$/.test(id)||!name||!/^#[0-9a-f]{6}$/i.test(color))throw Error('Invalid territory identity '+id);
+  if(!/^[A-Z]{3}$/.test(id)||!name||!/^#[0-9a-f]{6}$/i.test(color))throw Error('Invalid territory identity '+id);
   const metadata={geographicRegion,referenceDate:start,defaultColor:color,nameDetails:{ko:{common:name}},
     historicalTimeline:{entityId:id,geometryVersions:[]}};
   return {schemaVersion:3,entityId:id,identity:{type:'Feature',id,geometry:null,
@@ -356,9 +356,9 @@ export function registerTerritories(index,definitions,read,mergers=new Map()){
   if(hash(bytes)!==registry.sourceSha256||JSON.stringify(source.countryObjects)!==JSON.stringify(registry.objects))
     throw Error('Changed identity registry');
   for(const [id,prior] of mergers){
-    const country=registry.objects.find(c=>c.regimes.some(r=>r.legacyRuntimeId===id));
-    if(!country?.regimes.some(r=>r.legacyRuntimeId===prior))throw Error('Cannot merge different countries');
-    country.regimes=country.regimes.filter(r=>r.legacyRuntimeId!==prior);
+    const country=registry.objects.find(c=>c.regimes.some(r=>r.regimeId===id));
+    if(!country?.regimes.some(r=>r.regimeId===prior))throw Error('Cannot merge different countries');
+    country.regimes=country.regimes.filter(r=>r.regimeId!==prior);
     const current=index.sourceIdentities.find(r=>r.projectEntityId===id);
     const previous=index.sourceIdentities.find(r=>r.projectEntityId===prior);
     for(const key of ['sourceEntityIds','sourceFeatureIds','originals'])
@@ -367,15 +367,15 @@ export function registerTerritories(index,definitions,read,mergers=new Map()){
     index.entities=index.entities.filter(e=>e.entityId!==prior);
   }
   for(const {id,code,countryId} of definitions){
-    if(!/^[A-Z]{3}$/.test(code??''))throw Error('Missing territorial object code '+id);
-    const regime={regimeId:code,legacyRuntimeId:id};
+    if(id!==code||!/^[A-Z]{3}$/.test(code??''))throw Error('Missing territorial object code '+id);
+    const regime={regimeId:id};
     if(countryId===undefined)registry.objects.push({countryId:code,regimes:[regime]});
     else{
       const country=registry.objects.find(c=>c.countryId===countryId);
       if(!country)throw Error('Unknown country for new regime '+id);
       country.regimes.push(regime);
     }
-    index.sourceIdentities.push({projectEntityId:id,sourceEntityIds:[id],sourceFeatureIds:[]});
+    index.sourceIdentities.push({projectEntityId:id,sourceEntityIds:['source:'+createHash('sha256').update('direct:'+id).digest('hex').slice(0,24)],sourceFeatureIds:[]});
   }
   registry.objects.sort((a,b)=>a.countryId.localeCompare(b.countryId));
   builtinIdentityRegistry(index);

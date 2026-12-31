@@ -10,8 +10,7 @@ import { normalizeObjectRef } from '../../../src/document/object-ref-identity.js
 
 test('country and subunit label keys resolve to canonical entities across document changes',async()=>{
  const {createTerritorialScopeResolver}=await import('../../../src/document/territorial-scope.js');
- const {builtinSubunitId}=await import('../../../src/document/territorial-display-identity.js');
- const childId=builtinSubunitId('GUF');
+ const childId='FGU';
  const general=id=>({id,properties:{entityKind:'general'}});
  const child={id:childId,properties:{entityKind:'general',parentId:'FRA',metadata:{builtinSubunit:{sourceCountryId:'GUF'}}}};
  let entities=[general('FRA'),child];

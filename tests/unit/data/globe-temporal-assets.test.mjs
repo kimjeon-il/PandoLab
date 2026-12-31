@@ -214,7 +214,7 @@ test('face edition builds borders, labels and inspection without reading convert
   const {facePeriods}=await import('../../../scripts/lib/globe-face-periods.mjs');
   const {outlineCoordinates}=await import('../../../src/geometry/face-outline.js');
   const {createHistoryShapeInspection}=await import('../../../src/document/history-shape-inspection.js');
-  const fixture=reuseFixture({custom:true}),parent='state:soviet-union';
+  const fixture=reuseFixture({custom:true}),parent='SUN';
   fixture.territorial=JSON.parse(JSON.stringify(fixture.territorial).replaceAll('country-a',parent));
   const blobs=fixtureFaces([1,2,3,4,5].map(i=>[i,'1900-01-01','2050-12-31',JSON.stringify([i<3?parent:'country-'+['b','c','d'][i-3]])]),[
     [1,0,[[.5,1],[0,1],[0,0],[.5,0]]],[1,2,[[.5,0],[.5,1]]],

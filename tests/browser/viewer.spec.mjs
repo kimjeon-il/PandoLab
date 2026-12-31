@@ -889,7 +889,7 @@ test('Three globe uses territorial coastlines for coastal fill',async({page})=>{
   ['NCL',[166.216213,-22.126016],globeCountryHex('FRA')],
   ['CHL',[-74.209291,-42.942997],globeCountryHex('CHL')],
  ]){
-  const identity=index.sourceIdentities.find(row=>row.sourceEntityIds.includes('state:'+code));
+  const identity=index.sourceIdentities.find(row=>row.sourceEntityIds.includes('source:'+code));
   expect(identity,'source identity '+code).toBeDefined();
   const slot=meta.globePreview.countrySlots.find(row=>row.id===identity.projectEntityId);
   expect(slot,'current territory '+code).toBeDefined();

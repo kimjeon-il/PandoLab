@@ -19,10 +19,10 @@ const bad={
  'actual WKB hash wrong':f=>{f.original.rawWkbSha256=hash('bad');},
  'missing authoritative snapshot':f=>{f.getSourceSnapshot=undefined;},
  'stale source revision':f=>{f.authority.sourcePin='b'.repeat(40);},
- 'hidden authoritative country':f=>{f.authority.countryDescriptorPaths.push(base+'countries/state-CCC.json');},
+ 'hidden authoritative country':f=>{f.authority.countryDescriptorPaths.push(base+'countries/source-CCC.json');},
  'duplicate authoritative path':f=>{f.authority.countryDescriptorPaths.push(f.authority.countryDescriptorPaths[0]);},
  'missing census country':f=>{f.universe.countries.pop();},
- 'rehashed hidden current version':f=>{const p=base+'countries/state-BBB.json',d=JSON.parse(f.sourceMap.get(p));d.geometryVersions.push({...d.geometryVersions[0],versionId:'hidden'});f.sourceMap.set(p,json(d));f.universe.countries[1].sha256=hash(json(d));},
+ 'rehashed hidden current version':f=>{const p=base+'countries/source-BBB.json',d=JSON.parse(f.sourceMap.get(p));d.geometryVersions.push({...d.geometryVersions[0],versionId:'hidden'});f.sourceMap.set(p,json(d));f.universe.countries[1].sha256=hash(json(d));},
  'peer containment':f=>{f.peer.geometryVersions[0].geometry=multi([[[[9,-1],[12,-1],[12,2],[9,2],[9,-1]]]]);f.rebuildSources();},
  'peer point contact':f=>{f.peer.geometryVersions[0].geometry=multi([[[[11,1],[12,1],[12,2],[11,2],[11,1]]]]);f.rebuildSources();},
  'peer shared edge':f=>{f.peer.geometryVersions[0].geometry=multi([poly(11)]);f.rebuildSources();},
@@ -37,8 +37,8 @@ for(const [name,change]of Object.entries({
  'whole flag promoted':f=>{f.next.geometryVersions[0].modernBoundarySupplement.wholeCountryRaw=true;},
  'old caveat altered':f=>{f.next.geometryVersions[0].modernBoundarySupplement.limitations='gone';},
  'version date changed':f=>{f.next.geometryVersions[0].validFrom='2000';},
- 'ownership changed':f=>{f.next.parentEntityId='state:BBB';},
- 'extra source path':f=>{f.prefixes.push(base+'countries/state-BBB.json');},
+ 'ownership changed':f=>{f.next.parentEntityId='source:BBB';},
+ 'extra source path':f=>{f.prefixes.push(base+'countries/source-BBB.json');},
 }))test('detached append preserves '+name,()=>{const f=fixture();f.refresh();change(f);assert.throws(()=>run(f),/Raw source adoption:/);});
 for(const [name,mutate]of Object.entries({
  'version array deleted':n=>{delete n.geometryVersions;},
@@ -52,7 +52,7 @@ for(const [name,mutate]of Object.entries({
 test('admitted append allows ordinary metadata edits without replaying the source proof',()=>{
  const f=fixture();assert.equal(run(f),1);
  const n=structuredClone(f.next);
- n.names.en='New display name';n.parentEntityId='state:BBB';n.geometryVersions[0].validFrom='1900';
+ n.names.en='New display name';n.parentEntityId='source:BBB';n.geometryVersions[0].validFrom='1900';
  assert.equal(assertHistoricalSourceStorageChanges(n,f.next,{prefixes:[f.prefixes[0]],readEvidence:()=>assert.fail('metadata edit replayed source evidence')}),0);
  assert.deepEqual(n.geometryVersions[0].geometry,f.next.geometryVersions[0].geometry);
  assert.deepEqual(n.geometryVersions[0].modernBoundarySupplement,f.next.geometryVersions[0].modernBoundarySupplement);
@@ -68,9 +68,9 @@ for(const [name,change]of Object.entries({
  'receipt only unarchived':f=>{delete f.next.geometryVersions[0].modernBoundarySupplement.detachedComponentAppend;delete f.next.geometryVersions[0].modernBoundarySupplement.adoptionMode;f.readEvidence=()=>undefined;},
 }))test('unchanged geometry rejects new append '+name,()=>{const f=fixture();f.next.geometryVersions[0].geometry=structuredClone(f.before.geometryVersions[0].geometry);f.refresh();change(f);assert.throws(()=>run(f),/Raw source adoption:.*(?:unchanged|receipt|archiv)/);});
 
-test('shared peer resource cannot hide inconsistent descriptor byte count through dedupe',()=>{const f=fixture();f.peer.geometryVersions[0].geometry=structuredClone(f.before.geometryVersions[0].geometry);f.rebuildSources();const p=base+'countries/state-BBB.json',d=JSON.parse(f.sourceMap.get(p));d.geometryVersions[0].geometryResource.bytes++;f.sourceMap.set(p,json(d));f.universe.countries[1].sha256=hash(json(d));f.refresh();assert.throws(()=>run(f),/detached-component append:.*resource/);});
+test('shared peer resource cannot hide inconsistent descriptor byte count through dedupe',()=>{const f=fixture();f.peer.geometryVersions[0].geometry=structuredClone(f.before.geometryVersions[0].geometry);f.rebuildSources();const p=base+'countries/source-BBB.json',d=JSON.parse(f.sourceMap.get(p));d.geometryVersions[0].geometryResource.bytes++;f.sourceMap.set(p,json(d));f.universe.countries[1].sha256=hash(json(d));f.refresh();assert.throws(()=>run(f),/detached-component append:.*resource/);});
 
-test('ordinary unchanged metadata with unchanged receipt stays lazy',()=>{const f=fixture(),before=structuredClone(f.before),next=structuredClone(before);next.names.en='Ordinary rename';assert.equal(assertHistoricalSourceStorageChanges(next,before,{prefixes:[base+'countries/state-AAA.json']}),0);});
+test('ordinary unchanged metadata with unchanged receipt stays lazy',()=>{const f=fixture(),before=structuredClone(f.before),next=structuredClone(before);next.names.en='Ordinary rename';assert.equal(assertHistoricalSourceStorageChanges(next,before,{prefixes:[base+'countries/source-AAA.json']}),0);});
 test('nonappend archived new receipt keeps its existing unchanged-geometry behavior',()=>{const f=fixture(),n=structuredClone(f.before),bytes=json({schemaVersion:1,method:'ordinary-review'}),r={reference:'reports/detached-test/ordinary.json',sha256:hash(bytes)};n.geometryVersions[0].modernBoundarySupplement.sourceAdoptionReview=r;assert.equal(assertHistoricalSourceStorageChanges(n,f.before,{prefixes:f.prefixes,readEvidence:p=>p===r.reference?bytes:undefined}),0);});
 test('strictly separated binary64 near edge is not rounded into contact',()=>{const f=fixture();setRaw(f,multi([poly(0),poly(1+2**-50),poly(20)]));f.refresh();assert.equal(run(f),1);});
 test('addition inside an existing polygon hole is genuinely detached',()=>{const f=fixture();f.peer.geometryVersions[0].geometry=multi([[[[5,-5],[15,-5],[15,5],[5,5],[5,-5]],[[9,-1],[12,-1],[12,2],[9,2],[9,-1]]]]);f.rebuildSources();f.refresh();assert.equal(run(f),1);});

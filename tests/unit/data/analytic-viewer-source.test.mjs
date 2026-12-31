@@ -3,21 +3,21 @@ import {createAnalyticViewerSource} from '../../../src/rendering/analytic-viewer
 import {projectAnalyticRenderCatalog} from '../../../src/rendering/analytic-render-catalog.js';
 import {createAnalyticPhysicalCatalog} from '../../../src/rendering/globe-analytic-physical.js';
 import {prepareAnalyticPhysicalBandArchive} from '../../../scripts/lib/globe-analytic-physical-band.mjs';
-import {builtinNormalizedRead} from '../../../src/data/builtin-country-identity.js';
+import {builtinCountryRead} from '../../../src/data/builtin-country-identity.js';
 import {resolveBuiltinWorldGeometry} from '../../../src/data/builtin-world-catalog.js';
 import {sharedCalculationCore} from '../../../src/document/temporal.js';
 import {MAP_PROJECT_ROLES} from '../../../src/data/map-project-manifest.js';
 const sha=s=>createHash('sha256').update(s).digest('hex'),h='a'.repeat(64),digest='b'.repeat(64),day='1942-01-31';
 const box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]};
-for(const compact of [false,true])test('synthetic admitted catalog geometry binding and normalized regime IDs, exact day admission, custom edit refusal'+(compact?' with compact source':' using original catalog'),async()=>{
- const geo={id:'territorial-face:world:'+h,version:1},rawId='state:soviet-union',ref={domain:'territorial',id:rawId};
+for(const compact of [false,true])test('synthetic admitted catalog geometry binding and direct regime IDs, exact day admission, custom edit refusal'+(compact?' with compact source':' using original catalog'),async()=>{
+ const geo={id:'territorial-face:world:'+h,version:1},rawId='SUN',ref={domain:'territorial',id:rawId};
  const index={entities:[{entityId:rawId,sha256:h,geometryRefs:[geo]}],geometryAssets:[{...geo,type:'MultiPolygon',contentSha256:digest,decodedBytes:128}],
-  countryObjects:{schemaVersion:1,sourcePath:'fixture.json',sourceSha256:h,runtimeIdentity:'normalized-v1',objects:[{countryId:'SUN',regimes:[{regimeId:'SUN',legacyRuntimeId:rawId}]}]},
+  countryObjects:{schemaVersion:1,sourcePath:'fixture.json',sourceSha256:h,objects:[{countryId:'SUN',regimes:[{regimeId:'SUN'}]}]},
   readIndex:{schemaVersion:1,sourceHashes:[h],identities:[{type:'Feature',id:rawId,geometry:null,properties:{entityKind:'general',metadata:{}}}],
    records:{schemaVersion:3,lifetimes:[{id:'l:1',objectRef:ref,validFrom:'1922-12-30',validTo:'1991-12-25'}],
     geometryBindings:[{id:'g:1',objectRef:ref,geometryRef:geo,validFrom:'1922-12-30',validTo:'1991-12-25'}],parentRelations:[{id:'p:1',objectRef:ref,parentId:'',coverageMode:'explicit',validFrom:'1922-12-30',validTo:'1991-12-25'}],propertyBindings:[]}}};
  const raw=JSON.stringify(index),indexSha=sha(raw);
- const read=builtinNormalizedRead(index,index.readIndex),resolved=resolveBuiltinWorldGeometry(index,read,'1942-01'),all=new Map(read.identities.map(i=>[i.id,i]));
+ const read=builtinCountryRead(index,index.readIndex),resolved=resolveBuiltinWorldGeometry(index,read,'1942-01'),all=new Map(read.identities.map(i=>[i.id,i]));
  assert(resolved.some(r=>r.owner==='SUN'));
  const rows=resolved.map(({owner,asset})=>({id:owner,geometryRef:{id:asset.id,version:asset.version,contentSha256:asset.contentSha256},properties:{...all.get(owner).properties}}));
  const physical=createAnalyticPhysicalCatalog([{role:'land',id:'land',geometry:box},{role:'lake',id:'lake0',geometry:box,minZoom:4,properties:{category:'lake',layer_id:'lakes'}}]);
@@ -33,13 +33,9 @@ for(const compact of [false,true])test('synthetic admitted catalog geometry bind
  const state={hydroFeatures:[],layerVisibility:{lakes:true},physicalSettings:{},itemVisibility:{}};
  const source=createAnalyticViewerSource({meta,state,documentModel:{snapshot:()=>({mapProjectIdentity:identity})},projectDomain:{getGeneration:()=>7},runtimeAssetUrl:()=>{throw Error('Data must not resolve through Worker base')},dataAssetUrl:x=>new URL(x,'https://fixture.invalid/PandoLab/'),physicalResources:{},physicalServices:{},hydroModel:{},
  loadJson:async spec=>{if(spec.sha256===indexSha){assert(!compact,'compact startup must not read full document catalog');return index;}if(compact&&spec.url===meta.globeAnalytic.renderCatalog.url)return renderPacket;return spec.url==='archive.json'?{sourceDigest:digest}:spec.url==='physical.json'?built.manifest:{schemaVersion:1,labels:[]};},
- makeRpc:()=>({stop(){},async request(operation,args){calls.push([operation,args]);if(operation.endsWith('-init'))return{result:{sourceDigest:digest,day}};if(operation==='globe.analytic-viewport')return{result:{status:'ready',histories:[[1,[{from:day,to:day,ids:['state:soviet-union']}]]]}};if(operation==='globe.analytic-pick')return{result:{kind:'face',owners:[[1,['state:soviet-union']]]}};if(operation==='globe.analytic-strokes')return{result:{rgba:new Uint8Array([1,2,3,4])}};if(operation==='globe.physical-viewport')return{result:{status:'ready',slots:new Uint32Array([1])}};if(operation==='globe.physical-pick')return{result:{kind:'land'}};throw Error(operation)}})});
- // Each identity registry build reads the same immutable object table.
- // Startup has three required builds, not an additional build per country.
- const objects=index.countryObjects.objects;let registryReads=0;
- Object.defineProperty(index.countryObjects,'objects',{enumerable:true,get(){registryReads++;return objects;}});
- await source.initialize();assert.equal(registryReads,6,'reuse the raw registry while mapping owner IDs');
- assert(source.refs.some(r=>r.id==='SUN'));assert(!source.refs.some(r=>r.id==='state:soviet-union'));
+ makeRpc:()=>({stop(){},async request(operation,args){calls.push([operation,args]);if(operation.endsWith('-init'))return{result:{sourceDigest:digest,day}};if(operation==='globe.analytic-viewport')return{result:{status:'ready',histories:[[1,[{from:day,to:day,ids:['SUN']}]]]}};if(operation==='globe.analytic-pick')return{result:{kind:'face',owners:[[1,['SUN']]]}};if(operation==='globe.analytic-strokes')return{result:{rgba:new Uint8Array([1,2,3,4])}};if(operation==='globe.physical-viewport')return{result:{status:'ready',slots:new Uint32Array([1])}};if(operation==='globe.physical-pick')return{result:{kind:'land'}};throw Error(operation)}})});
+ await source.initialize();
+ assert(source.refs.some(r=>r.id==='SUN'));assert.equal(source.refs.filter(r=>r.id==='SUN').length,1);
  const originalResolve=sharedCalculationCore.timelineResolveWorld;let resolutions=0,admitted;
  sharedCalculationCore.timelineResolveWorld=function(...args){resolutions++;return Reflect.apply(originalResolve,this,args);};
  try{
@@ -104,7 +100,7 @@ test('render source catalog omits document-only identity and property data but p
  const packed=projectAnalyticRenderCatalog(index,h),p=readAnalyticRenderCatalog(packed,h);
  assert(JSON.stringify(packed).length<2000);
  assert.deepEqual(p.readIndex.records.geometryBindings,[geometry]);assert.deepEqual(p.readIndex.records.parentRelations,[relation]);assert.deepEqual(p.readIndex.identities[0].properties.metadata.occupationHistory,[]);
- assert.deepEqual(resolveBuiltinWorldGeometry(p,builtinNormalizedRead(p,p.readIndex),'1942-01'),resolveBuiltinWorldGeometry(index,builtinNormalizedRead(index,index.readIndex),'1942-01'));
+ assert.deepEqual(resolveBuiltinWorldGeometry(p,builtinCountryRead(p,p.readIndex),'1942-01'),resolveBuiltinWorldGeometry(index,builtinCountryRead(index,index.readIndex),'1942-01'));
  assert.throws(()=>readAnalyticRenderCatalog(packed,digest),/catalog/);
  assert.equal(index.readIndex.identities[0].properties.metadata.historicalTimeline.massive.length,400000);
 });

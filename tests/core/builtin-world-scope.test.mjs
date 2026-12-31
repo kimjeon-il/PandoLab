@@ -76,10 +76,10 @@ test('reviewed display coalescence keeps exact dated source refs, chooses detail
 
 
 test('a reviewed opening preserves the later dependent island and admits its earlier independent period',()=>{
- const id='state:example-island',priorStart='1834-08-31',validFrom='1830-02-03',validTo='1913-03-14';
+ const id='source:example-island',priorStart='1834-08-31',validFrom='1830-02-03',validTo='1913-03-14';
  const objectRef={domain:'territorial',id},geometryRef={id:'island-outline',version:1};
  const source={objectRef,validFrom:priorStart,validTo,geometryRef,sourceVersionId:'island-version'};
- const parent={id:'parent',objectRef,validFrom:priorStart,validTo:'1912-11-23',parentId:'state:example-empire',coverageMode:'explicit'};
+ const parent={id:'parent',objectRef,validFrom:priorStart,validTo:'1912-11-23',parentId:'source:example-empire',coverageMode:'explicit'};
  const last={...parent,id:'last',validFrom:'1912-11-24',validTo,parentId:''};
  const country={entityId:id,sourceBindings:[source],identity:{properties:{metadata:{referenceDate:priorStart,
   historicalTimeline:{entityId:id,lifetime:{validFrom:priorStart,validTo},geometryBindings:[structuredClone(source)],
@@ -133,7 +133,7 @@ test('historical island dependency reuses the admitted outline and establishes d
  const bytes=finalizeBuiltinWorldFiles(index,encodeBuiltinCountries(index,countries,new Map()));
  bytes.set('coverage-report.json',Buffer.from('{"entities":[]}'));
  const read=path=>bytes.get(path.slice(root.length));
- const dependency={id:'state:island-colony',donor:'I',parent:'P',name:'Island',formalName:'Island Colony',
+ const dependency={id:'ISC',donor:'I',parent:'P',name:'Island',formalName:'Island Colony',
   affiliation:'colony',validFrom:'1900-01-01',validTo:'1948-02-03',
   sources:['https://example.org/treaty','https://example.net/archive'],notes:'Verified fixture'};
  const files=buildHistoricalIslandDependencyPublication({baseline:'a'.repeat(40),read,dependencies:[dependency]});
@@ -311,7 +311,7 @@ test('provisional display gaps retain the adjoining admitted geometry and exact 
 });
 
 function historicalPublicationFixture(parentId=null){
-  const id='state:history',objectRef={domain:'territorial',id},geometryRef={id:'territorial-face:world:'+'a'.repeat(64),version:1};
+  const id='source:history',objectRef={domain:'territorial',id},geometryRef={id:'territorial-face:world:'+'a'.repeat(64),version:1};
   const lifetime={validFrom:'1922-12-30',validTo:'1991'};
   const geometryVersions=[{versionId:'source',...lifetime}];
   const raw={entityId:id,lifetime,geometryVersions};
@@ -324,7 +324,7 @@ function historicalPublicationFixture(parentId=null){
   if(parentId)Object.assign(country.identity.properties.metadata,{administeringEntityId:parentId,historicalStatus:'colony'});
   const format=value=>Buffer.from(JSON.stringify(value,null,2)+'\n');
   const sourceBytes=gzipSync(format(raw)),sha256=createHash('sha256').update(sourceBytes).digest('hex');
-  const source={entities:[{...raw,...lifetime,file:'state-history.json.gz',compressedBytes:sourceBytes.length,sha256}]};
+  const source={entities:[{...raw,...lifetime,file:'source-history.json.gz',compressedBytes:sourceBytes.length,sha256}]};
   const index={schema:'pandolab-builtin-world',schemaVersion:2,entities:[{entityId:id,geometryRefs:[geometryRef]}],
     geometryAssets:[{...geometryRef,topology:true,contentSha256:'a'.repeat(64),type:'MultiPolygon',decodedBytes:123}],
     sourceIdentities:[{projectEntityId:id,sourceEntityIds:[id]}],inputHashes:{sourceRevisions:{[id]:sha256}}};
@@ -339,8 +339,8 @@ function historicalPublicationFixture(parentId=null){
   const worldIndex='world/index.json';
   const paths={territorialSourceRoot:'territorial/source'};
   const generation={source:name=>paths[name],catalogs:{territorial:worldIndex}};
-  const input=new Map([['territorial/source/countries/state-history.json',format(raw)],
-    ['world/observations/state-history.json.gz',sourceBytes],...[...stored].map(([file,bytes])=>['world/'+file,bytes])]);
+  const input=new Map([['territorial/source/countries/source-history.json',format(raw)],
+    ['world/observations/source-history.json.gz',sourceBytes],...[...stored].map(([file,bytes])=>['world/'+file,bytes])]);
   input.set(worldIndex,format({...JSON.parse(input.get(worldIndex)),sourceCatalog:source}));
   const read=file=>{assert.ok(input.has(file),'Unexpected read '+file);return input.get(file);};
   return {id,objectRef,index:JSON.parse(read(worldIndex)),worldIndex,input,format,generation,read,geometryBindings,parentRelations,lifetime};
@@ -423,12 +423,12 @@ test('World Polygons composes the two Palestinian source polygons with their ori
   const publication={geometries:{[first]:gaza,[second]:westBank},sourceFeatures:{
    [first]:{name:'Gaza Strip',genc:'XGZ'},[second]:{name:'West Bank',genc:'XWB'},
   }};
-  const row={entityId:'state:PSX',method:'west-bank-and-gaza',candidateIds:[first,second]};
+  const row={entityId:'source:PSX',method:'west-bank-and-gaza',candidateIds:[first,second]};
   assert.deepEqual(worldPolygonsCompositionGeometry(publication,row),{
     type:'MultiPolygon',coordinates:[gaza.coordinates,...westBank.coordinates],
   });
   assert.throws(()=>worldPolygonsCompositionGeometry(publication,{...row,candidateIds:[first,first]}));
-  assert.throws(()=>worldPolygonsCompositionGeometry(publication,{...row,entityId:'state:UMI'}));
+  assert.throws(()=>worldPolygonsCompositionGeometry(publication,{...row,entityId:'source:UMI'}));
   assert.throws(()=>worldPolygonsCompositionGeometry({...publication,geometries:{[first]:gaza,[second]:gaza}},row),/non-overlapping/);
 });
 
@@ -436,7 +436,7 @@ test('World Polygons resolves Colombia to its exact 99.5% source feature',()=>{
   const id='0d62fc32-17cb-4754-be06-a7e918ecfe3b';
   const geometry={type:'Polygon',coordinates:[[[0,0],[2,0],[0,2],[0,0]]]};
   const publication={geometries:{[id]:geometry},sourceFeatures:{[id]:{genc:'COL',wkbSha256:'a'.repeat(64)}}};
-  const row={entityId:'state:COL',method:'confirmed-original-features',candidateIds:[id]};
+  const row={entityId:'source:COL',method:'confirmed-original-features',candidateIds:[id]};
   assert.deepEqual(worldPolygonsCompositionGeometry(publication,row),geometry);
   assert.throws(()=>worldPolygonsCompositionGeometry(publication,{...row,candidateIds:[id,id]}));
 });
@@ -446,7 +446,7 @@ test('the Australian Indian Ocean Territories require both original islands',()=
   const polygons=ids.map((_,i)=>({type:'Polygon',coordinates:[[[3*i,0],[3*i+1,0],[3*i,1],[3*i,0]]]}));
   const publication={geometries:Object.fromEntries(ids.map((id,i)=>[id,polygons[i]])),
     sourceFeatures:Object.fromEntries(ids.map((id,i)=>[id,{genc:['CCK','CXR'][i],wkbSha256:'a'.repeat(64)}]))};
-  const row={entityId:'state:IOA',method:'confirmed-original-features',candidateIds:ids};
+  const row={entityId:'source:IOA',method:'confirmed-original-features',candidateIds:ids};
   assert.deepEqual(worldPolygonsCompositionGeometry(publication,row),{type:'MultiPolygon',coordinates:polygons.map(p=>p.coordinates)});
   assert.throws(()=>worldPolygonsCompositionGeometry(publication,{...row,candidateIds:ids.slice(1)}));
 });
@@ -456,7 +456,7 @@ test('a reviewed composite uses the original owner and member polygons from the 
   const amended=[[[6,0],[7,0],[7,1],[6,1],[6,0]]];
   const owner={type:'Polygon',coordinates:mainland};
   const donor={type:'MultiPolygon',coordinates:[amended]};
-  const row={ownerSourceEntityId:'state:BRA',entityId:'state:BRI',ownerFeatureId:'brazil'};
+  const row={ownerSourceEntityId:'source:BRA',entityId:'source:BRI',ownerFeatureId:'brazil'};
   assert.deepEqual(worldPolygonsReviewedGeometry(donor,row,owner),{type:'MultiPolygon',coordinates:[mainland,amended]});
   assert.throws(()=>worldPolygonsReviewedGeometry(donor,row),/original owner/);
   assert.throws(()=>worldPolygonsReviewedGeometry(donor,row,donor),/overlap/);
@@ -476,14 +476,14 @@ test('World Polygons replaces one display binding without changing the earlier t
     sourceBindings:[olderRow,currentRow],timelineRecords:{geometryBindings:[
       {id:'old',objectRef,geometryRef:oldRef,validFrom:olderRow.validFrom,validTo:olderRow.validTo},
       {id:'current',objectRef,geometryRef:currentRef,validFrom:currentRow.validFrom,validTo:null},
-    ]},identity:{properties:{metadata:{historicalTimeline:{entityId:'state:AAA',geometryVersions:[
+    ]},identity:{properties:{metadata:{historicalTimeline:{entityId:'source:AAA',geometryVersions:[
       {versionId:'old',validFrom:olderRow.validFrom,validTo:olderRow.validTo},
       {versionId:'current',validFrom:currentRow.validFrom,validTo:null},
     ]}}}}};
   const featureId='00000000-0000-4000-a000-000000000001';
   const source=gzipSync(JSON.stringify({sourceLayer:'DoS_WP_11_4_G99_5',sourceCrs:'EPSG:4326',
     sourcePackageSha256:'55fab422ef09e35eb48d68141b9ece0ace86d4276dfe332a04dfd401c0bfc80c',
-    current:[{entityId:'state:AAA',versionId:'current',outcome:'candidate',candidateIds:[featureId]}],
+    current:[{entityId:'source:AAA',versionId:'current',outcome:'candidate',candidateIds:[featureId]}],
     geometries:{[featureId]:generalized}}));
   const reference={reference:'assets/data/builtin-world/source/world-polygons-11.4-g99_5.json.gz',
     sha256:createHash('sha256').update(source).digest('hex')};
@@ -513,18 +513,18 @@ test('World Polygons partitions one original feature and switches both display b
   const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
   const edition={sourceLayer:'DoS_WP_11_4_G99_5',sourceCrs:'EPSG:4326',
     sourcePackageSha256:'55fab422ef09e35eb48d68141b9ece0ace86d4276dfe332a04dfd401c0bfc80c'};
-  const original=gzipSync(JSON.stringify({...edition,current:[{entityId:'state:SOM',outcome:'candidate',candidateIds:['donor']}],geometries:{donor:host}}));
+  const original=gzipSync(JSON.stringify({...edition,current:[{entityId:'source:SOM',outcome:'candidate',candidateIds:['donor']}],geometries:{donor:host}}));
   const originalSource={reference:worldPolygonsDisplayEvidencePath(),sha256:hash(original)};
   const receipt=gzipSync(JSON.stringify({...edition,...period,originalSource,partitions:[{
-    ownerEntityId:'state:SOM',memberEntityId:'state:SOL',featureId:'donor',mask,
+    ownerEntityId:'source:SOM',memberEntityId:'source:SOL',featureId:'donor',mask,
     references:[{reference:'https://example.org/survey',sha256:'a'.repeat(64)},{reference:'https://example.org/map',sha256:'b'.repeat(64)}],
   }]}));
   const source={reference:worldPolygonsDisplayEvidencePath(hash(receipt),'partitions'),sha256:hash(receipt)};
   const readDisplayEvidence=path=>path===source.reference?receipt:original;
   for(const [entityId,validFrom,before,after] of [
-    ['state:SOM',null,host,owner],['state:SOL','1991-05-18',rectangle(0,1,5,4),member],
+    ['source:SOM',null,host,owner],['source:SOL','1991-05-18',rectangle(0,1,5,4),member],
   ]){
-    const objectRef={domain:'territorial',id:entityId.slice(6)},geometryRef={id:'before',version:1};
+    const objectRef={domain:'territorial',id:entityId.slice('source:'.length)},geometryRef={id:'before',version:1};
     const binding={objectRef,geometryRef,validFrom,validTo:null,sourceVersionId:'current'};
     const country={entityId:objectRef.id,geometries:[{...geometryRef,geojson:before}],sourceBindings:[binding],
       timelineRecords:{geometryBindings:[{id:'binding',objectRef,geometryRef,validFrom,validTo:null}]},
@@ -541,7 +541,7 @@ test('World Polygons partitions one original feature and switches both display b
 });
 
 test('a reviewed waterway uses the exact midpoint of each surveyed cross section',()=>{
-  const baseline='a'.repeat(40),entities=['state:AAA','state:BBB'];
+  const baseline='a'.repeat(40),entities=['source:AAA','source:BBB'];
   const arc=[[1,.03],[1.1,.5],[1,.97]],before=[[1,0],[1,1]];
   const section={before,beforeSha256:coordinateDigest(before),after:[before[0],...arc,before[1]]};
   const authority={schemaVersion:1,baseline,entities,kind:'surveyed-bank-midpoints',source:{reference:'https://example.org/water',sha256:'b'.repeat(64)},arcs:[{coordinates:arc,banks:[[[.99,.03],[1.01,.03]],[[1.09,.5],[1.11,.5]],[[.99,.97],[1.01,.97]]]}]};
@@ -621,7 +621,7 @@ test('a verified display review can follow a stored shared-arc correction',()=>{
     archive.set(reference,bytes);
     return {reference,sha256:hash(bytes)};
   };
-  const binding={entityId:'state:AAA',versionId:'current',validFrom:'2000-01-01',validTo:null,geometrySha256};
+  const binding={entityId:'source:AAA',versionId:'current',validFrom:'2000-01-01',validTo:null,geometrySha256};
   const method='lossless-original-current-version-shared-arc',status='raw-source-only-not-display-approved';
   const originalReview=archived('reports/borders/validation/source.json',{schemaVersion:1,...binding,method,status});
   const before={entityId:binding.entityId,sourceInfo:{featureId:'AAA'},geometryVersions:[{
@@ -639,11 +639,11 @@ test('a verified display review can follow a stored shared-arc correction',()=>{
       projection:{definition:'EPSG:3857',units:'metre',evidence:reviewEvidence}},
     visual:reviewEvidence,topology:{status:'passed',evidence:reviewEvidence,
       checks:['validity','shared-boundary','union','gaps-overlaps','connectivity','holes-islands','dates']},
-    counterpartVersions:[{entityId:'state:BBB',versionId:'current',geometrySha256}],fixedAnchors:[[0,0],[1,0]],
+    counterpartVersions:[{entityId:'source:BBB',versionId:'current',geometrySha256}],fixedAnchors:[[0,0],[1,0]],
   };
   const review=version.historicalProvenance.displayDetailReview;
   review.compiledDerivatives=[{...review,entityId:'AAA'}];
-  const input={prefixes:['assets/data/territorial-entities/source/countries/state-AAA.json'],readEvidence:p=>archive.get(p)};
+  const input={prefixes:['assets/data/territorial-entities/source/countries/source-AAA.json'],readEvidence:p=>archive.get(p)};
   assert.equal(assertHistoricalSourceStorageChanges(next,before,input),1);
   const withoutProvenance=structuredClone(before),withFirstReview=structuredClone(next);
   delete withoutProvenance.geometryVersions[0].historicalProvenance;
@@ -674,11 +674,11 @@ test('the reviewed modern coast is selected without replacing historical land ma
 
 import {builtinIdentityRegistry,builtinIdentityMetadata,projectBuiltinIdentityRegistry} from '../../src/data/builtin-country-identity.js';
 test('canonical country identity separates normalized ID and simultaneous regime genealogy',()=>{
- const index={entities:[{entityId:'CHN'},{entityId:'TWN'},{entityId:'state:japanese-taiwan'},{entityId:'state:qing'}],countryObjects:{schemaVersion:1,sourcePath:'identity.json',sourceSha256:'a'.repeat(64),objects:[{countryId:'CHN',regimes:[{regimeId:'CHN',legacyRuntimeId:'CHN'},{regimeId:'TWN',legacyRuntimeId:'TWN'},{regimeId:'JTW',legacyRuntimeId:'state:japanese-taiwan'}]},{countryId:'QNG',regimes:[{regimeId:'QNG',legacyRuntimeId:'state:qing'}]}]}};
+ const index={entities:[{entityId:'CHN'},{entityId:'TWN'},{entityId:'JTW'},{entityId:'QNG'}],countryObjects:{schemaVersion:1,sourcePath:'identity.json',sourceSha256:'a'.repeat(64),objects:[{countryId:'CHN',regimes:[{regimeId:'CHN'},{regimeId:'TWN'},{regimeId:'JTW'}]},{countryId:'QNG',regimes:[{regimeId:'QNG'}]}]}};
  const registry=builtinIdentityRegistry(index);
  assert.equal(registry.objects.length,2);assert.equal(registry.resolveCountry('CHN').regimes.length,3);
- assert.equal(registry.resolveObject('JTW'),registry.resolveObject('state:japanese-taiwan'));
- assert.equal(registry.resolveCountry('QNG').regimes[0].legacyRuntimeId,'state:qing');
+ assert.equal(registry.resolveObject('JTW').countryId,'CHN');assert.equal(registry.resolveObject('source:japanese-taiwan'),null);
+ assert.equal(registry.resolveCountry('QNG').regimes[0].regimeId,'QNG');
  const raw=index.entities.map(({entityId:id})=>({id,properties:{metadata:{flagDataUrl:'flag:'+id}}}));
  const rows=builtinIdentityMetadata(raw,index);assert.equal(rows[2].properties.metadata.normalizedObjectId,'JTW');
  assert.equal(rows[2].properties.metadata.countryObjectId,'CHN');assert.equal(rows[2].properties.metadata.flagDataUrl,raw[2].properties.metadata.flagDataUrl);
@@ -690,20 +690,10 @@ test('canonical country identity separates normalized ID and simultaneous regime
  assert.strictEqual(builtinIdentityMetadata(raw,{entities:index.entities}),raw);
 });
 
-import {builtinNormalizedRead,builtinRuntimeOwnerMapper} from '../../src/data/builtin-country-identity.js';
-test('normalized runtime owner projection preserves immutable geometry and provenance',()=>{
- const identity={id:'state:example',properties:{metadata:{historicalTimeline:{entityId:'state:example',geometryBindings:[{objectRef:{domain:'territorial',id:'state:example'},geometryRef:{id:'shape',version:1}}]},occupationHistory:[{territorialOwnerId:'state:example',occupierId:'GBR'}]}}};
- const record={id:'original-event',objectRef:{domain:'territorial',id:'state:example'},parentId:'state:example',geometryRef:{id:'shape',version:1},validFrom:'1900-01-01',validTo:null};
- const index={entities:[{entityId:'state:example'},{entityId:'GBR'}],countryObjects:{schemaVersion:1,sourcePath:'ids.json',sourceSha256:'a'.repeat(64),runtimeIdentity:'normalized-v1',objects:[{countryId:'EXP',regimes:[{regimeId:'EXP',legacyRuntimeId:'state:example'}]},{countryId:'GBR',regimes:[{regimeId:'GBR',legacyRuntimeId:'GBR'}]}]}};
- const read={identities:[identity],records:{schemaVersion:3,lifetimes:[],geometryBindings:[record],parentRelations:[record],propertyBindings:[]}};
- const next=builtinNormalizedRead(index,read);assert.equal(next.identities[0].id,'EXP');assert.equal(next.records.geometryBindings[0].objectRef.id,'EXP');assert.equal(next.records.parentRelations[0].parentId,'EXP');assert.deepEqual(next.records.geometryBindings[0].geometryRef,record.geometryRef);assert.equal(next.records.geometryBindings[0].id,record.id);assert.equal(next.identities[0].properties.metadata.historicalTimeline.entityId,'state:example');assert.equal(next.identities[0].properties.metadata.historicalTimeline.geometryBindings[0].objectRef.id,'EXP');assert.equal(next.identities[0].properties.metadata.occupationHistory[0].territorialOwnerId,'EXP');assert.equal(builtinRuntimeOwnerMapper(index)('state:example'),'EXP');assert.equal(read.identities[0].id,'state:example');assert.equal(read.records.geometryBindings[0].objectRef.id,'state:example');
- const old={...index,countryObjects:{...index.countryObjects,runtimeIdentity:undefined}};assert.equal(builtinNormalizedRead(old,read).identities[0].id,'state:example');assert.equal(builtinRuntimeOwnerMapper(old),null);
-});
-
 import {createBuiltinCountryObjectCatalog} from '../../src/data/builtin-country-identity.js';
 test('canonical object owns separate complete dated regime histories',()=>{
- const ids=['A','B'],records={schemaVersion:3,lifetimes:[],geometryBindings:[],parentRelations:[],propertyBindings:[]};
+ const ids=['AAA','BBB'],records={schemaVersion:3,lifetimes:[],geometryBindings:[],parentRelations:[],propertyBindings:[]};
  for(const id of ids){let row={id:'event:'+id,objectRef:{domain:'territorial',id},validFrom:'1900-01-01',validTo:null};records.lifetimes.push(row);records.geometryBindings.push({...row,geometryRef:{id:'shape:'+id,version:1}});records.propertyBindings.push({...row,property:'name',value:{name:id}});}
- const index={entities:ids.map(entityId=>({entityId,geometryRefs:[{id:'shape:'+entityId,version:1}],coverage:[{validFrom:'1900-01-01',validTo:null}]})),readIndex:{identities:ids.map(id=>({id,properties:{name:id,metadata:{}}})),records},countryObjects:{schemaVersion:1,sourcePath:'ids.json',sourceSha256:'a'.repeat(64),runtimeIdentity:'normalized-v1',objects:[{countryId:'ABC',regimes:[{regimeId:'AAA',legacyRuntimeId:'A'},{regimeId:'BBB',legacyRuntimeId:'B'}]}]}};
- const c=createBuiltinCountryObjectCatalog(index);assert.equal(c.objects.length,1);assert.equal(c.get('ABC').regimes.length,2);assert.equal(c.regime('A'),c.regime('AAA'));assert.equal(c.regime('B').records.propertyBindings[0].value.name,'B');assert.equal(c.regime('BBB').records.geometryBindings[0].geometryRef.id,'shape:B');assert.equal(c.regime('AAA').records.lifetimes[0].objectRef.id,'AAA');assert.equal(index.readIndex.identities[0].id,'A');
+ const index={entities:ids.map(entityId=>({entityId,geometryRefs:[{id:'shape:'+entityId,version:1}],coverage:[{validFrom:'1900-01-01',validTo:null}]})),readIndex:{identities:ids.map(id=>({id,properties:{name:id,metadata:{}}})),records},countryObjects:{schemaVersion:1,sourcePath:'ids.json',sourceSha256:'a'.repeat(64),objects:[{countryId:'ABC',regimes:[{regimeId:'AAA'},{regimeId:'BBB'}]}]}};
+ const c=createBuiltinCountryObjectCatalog(index);assert.equal(c.objects.length,1);assert.equal(c.get('ABC').regimes.length,2);assert.equal(c.regime('A'),null);assert.equal(c.regime('BBB').records.propertyBindings[0].value.name,'BBB');assert.equal(c.regime('BBB').records.geometryBindings[0].geometryRef.id,'shape:BBB');assert.equal(c.regime('AAA').records.lifetimes[0].objectRef.id,'AAA');assert.equal(index.readIndex.identities[0].id,'AAA');
 });

@@ -12,8 +12,6 @@ export function createHistoryShapeInspection(index,bindings={}) {
     id:identity.id,name:identity.properties.name, lifetimes:[],shapes:[],parents:[],names:[],
     reviews:identity.properties.metadata?.territorialReviews??[],
   }]));
-  const sourceAliases=new Map(identities.flatMap(identity=>identity.properties.metadata?.legacyRuntimeId?[[identity.properties.metadata.legacyRuntimeId,identity.id]]:[]));
-  const resolveId=id=>sourceAliases.get(id)??id;
   const assets = new Map(index.geometryAssets.map(asset => [builtinGeometryKey(asset),asset]));
   const append = (rows,field,select = row => row) => {
     for (const row of rows) {
@@ -32,7 +30,7 @@ export function createHistoryShapeInspection(index,bindings={}) {
   append(records.propertyBindings.filter(row => row.property==='name'),'names');
 
   function periods(id) {
-    const subject = subjects.get(resolveId(id));
+    const subject = subjects.get(id);
     if (!subject) return [];
     const rows = [];
     for (const binding of subject.shapes) for (const lifetime of subject.lifetimes) {
@@ -75,7 +73,6 @@ export function createHistoryShapeInspection(index,bindings={}) {
     return result;
   }
   function candidates(id,value) {
-    id=resolveId(id);
     const date = parseTemporal(value,{nullable:false});
     const excluded = ancestors(id,date);
     excluded.add(id);

@@ -100,7 +100,7 @@ test('inactive cities do not enter the Worker search or viewport candidate budge
 
 test('territorial history can precede its capital review without claiming that it had no capital',()=>{
  const manifest={version:1,revision:'fixture',stages:[],tiles:{},shards:{},search:{}};
- const id='state:fixture';
+ const id='FIX';
  assert.throws(()=>createPlaceWorkerStore({manifest}).capitals(id),/capital index/i);
  const store=createPlaceWorkerStore({manifest:{...manifest,capitalIndex:{
   other:{status:'none',periods:[]},pending:{status:'unknown',periods:[]}
@@ -112,8 +112,8 @@ test('territorial history can precede its capital review without claiming that i
 });
 
 test('city tiles carry capital periods through viewport reads without changing rank or zoom',async()=>{
- const capitalPeriods=[{countryId:'state:fixture',role:'joint',functions:['legislative'],fromDate:'1922-02-28',untilDateExclusive:'1922-04-01',source:'Fixture record'},
-   {countryId:'state:fixture',role:'secondary',functions:[],fromMonth:'1922-04',untilYear:1924,source:'Second designation'}];
+ const capitalPeriods=[{countryId:'source:fixture',role:'joint',functions:['legislative'],fromDate:'1922-02-28',untilDateExclusive:'1922-04-01',source:'Fixture record'},
+   {countryId:'source:fixture',role:'secondary',functions:[],fromMonth:'1922-04',untilYear:1924,source:'Second designation'}];
  const cities=[
   {source:'fixture',sourceId:'ordinary',name:'Ordinary',kind:'city',coordinates:[0,0],priority:70,minZoom:1.25},
   {source:'fixture',sourceId:'capital',name:'Capital',kind:'city',coordinates:[1,1],priority:70,minZoom:1.25,capitalPeriods},

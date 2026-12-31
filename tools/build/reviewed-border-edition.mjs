@@ -212,7 +212,7 @@ function proveNeighbors({sourceIndex,builtin,policy,ids,binding,rawSections,disp
 
 export function buildReviewedBorderEdition({baseline,entityIds,receipt,readBaseline,readEvidence,sourceRoot,builtinIndexPath,policyPath}){
  const selected=[...entityIds].sort();
- if(selected.length!==2||selected[0]===selected[1]||selected.some(id=>!/^state:[A-Z]{3}$/.test(id)))fail('exactly two country IDs required');
+ if(selected.length!==2||selected[0]===selected[1]||selected.some(id=>!/^source:[A-Z]{3}$/.test(id)))fail('exactly two country IDs required');
  const reportFiles=new Map();
  const archived=ref=>{
   if(!ref||!/^reports\/borders\/(?:[\w.-]+\/)*[\w.-]+$/.test(ref.reference)
@@ -1186,8 +1186,8 @@ function readHistoricalGeometryProof(proof,readBaseline){
 }
 
 function assertHistoricalLsibCoast(row,readBaseline){
- if(row.sourceEntityId!=='state:SDN'||row.donorSourceEntityId!==row.sourceEntityId
-  ||row.sourceVersionId!=='state:sudan:1956-2011-r1'||row.validFrom!=='1956-01-01'||row.validTo!=='2011-07-08'
+ if(row.sourceEntityId!=='source:SDN'||row.donorSourceEntityId!==row.sourceEntityId
+  ||row.sourceVersionId!=='source:sudan:1956-2011-r1'||row.validFrom!=='1956-01-01'||row.validTo!=='2011-07-08'
   ||row.review?.reference!==reviewedSudanCoast)
   fail('unreviewed historical LSIB coastline '+row.entityId);
  const {topology}=readHistoricalGeometryProof(row.review,readBaseline);
@@ -1208,13 +1208,13 @@ function readHistoricalLsibDonor(country,sourceEntityId,geometryRef){
 }
 
 function assertHistoricalLsibUnion(row,readBaseline,readCountry){
- if(row.sourceEntityId!=='state:IDN'||row.donorSourceEntityId!==row.sourceEntityId
+ if(row.sourceEntityId!=='source:IDN'||row.donorSourceEntityId!==row.sourceEntityId
   ||row.review?.reference!==reviewedIndonesiaUnion||row.additionalDonor?.entityId!=='TLS'
-  ||row.additionalDonor.sourceEntityId!=='state:TLS')fail('unreviewed historical LSIB union '+row.entityId);
+  ||row.additionalDonor.sourceEntityId!=='source:TLS')fail('unreviewed historical LSIB union '+row.entityId);
  const review=readHistoricalGeometryProof(row.review,readBaseline);
  const target=review.originalVersion;
  if(target?.versionId!==row.sourceVersionId||target.validFrom!==row.validFrom||target.validTo!==row.validTo
-  ||!equal(review.donors?.map(donor=>donor.versionId.split(':').slice(0,2).join(':')),['state:IDN','state:TLS']))
+  ||!equal(review.donors?.map(donor=>donor.versionId.split(':').slice(0,2).join(':')),['source:IDN','source:TLS']))
   fail('historical LSIB union differs from the reviewed territorial grouping');
  const {entityId,sourceEntityId,geometryRef}=row.additionalDonor;
  readHistoricalLsibDonor(readCountry(entityId),sourceEntityId,geometryRef);
@@ -1536,7 +1536,7 @@ export function buildWorldPolygonsDisplayEdition({baseline,readBaseline,indexPat
  const mapped=composition&&publication.current.some(row=>row.method==='confirmed-original-features');
  const reviewed=sourcePath===worldPolygonsDisplayEvidencePath(source.sha256,'reviewed');
  const partition=sourcePath===worldPolygonsDisplayEvidencePath(source.sha256,'partitions');
- if(composition&&!mapped&&(publication.current.length!==1||publication.current[0].entityId!=='state:PSX'
+ if(composition&&!mapped&&(publication.current.length!==1||publication.current[0].entityId!=='source:PSX'
   ||publication.historical.length))fail('composition is limited to current Palestine');
  if((reviewed||mapped)&&(publication.baseline!==baseline||!publication.current.length||publication.historical.length
   ||new Set(publication.current.map(row=>row.entityId)).size!==publication.current.length
@@ -1731,7 +1731,7 @@ export function extendReviewedDisplayStart(country,entry,review){
  const first=country.sourceBindings[0];
  const parent=records.parentRelations[0],name=records.propertyBindings.find(b=>b.property==='name');
  const independentOpening=review.openingParentId==='';
- if(!id.startsWith('state:')||review.entityId!==id||entry.entityId!==id||timeline.entityId!==id||
+ if(!id.startsWith('source:')||review.entityId!==id||entry.entityId!==id||timeline.entityId!==id||
     review.descriptorSha256!==entry.sha256||!shaPattern.test(entry.sha256)||
     !Array.isArray(review.sources)||new Set(review.sources).size<2||
     review.sources.some(url=>typeof url!=='string'||!url.startsWith('https://'))||

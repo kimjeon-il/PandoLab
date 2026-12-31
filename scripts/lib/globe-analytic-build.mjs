@@ -341,9 +341,9 @@ export async function analyticLabelWorldMembership(territorial,read,months,{pari
 // geometry binding hashes and source policy. The actual renderer uses native
 // directed source arcs, never these projected inspection polygons.
 export async function buildAnalyticMetadata({territorial,outlineTerritorial=territorial,sharedOutlines=null,topology,month,readPinnedData,emit,computeLabelAnchor,d3Source,reuse,progress=()=>{}}){
- const [{builtinNormalizedRead,builtinRuntimeOwnerMapper},{validateBuiltinReadIndex},{resolveCountryLabelPositions},{globeHistoryMonths},{globeTerritoryKey}]=await Promise.all([
+ const [{builtinCountryRead},{validateBuiltinReadIndex},{resolveCountryLabelPositions},{globeHistoryMonths},{globeTerritoryKey}]=await Promise.all([
   import('../../src/data/builtin-country-identity.js'),import('../../src/data/builtin-country-files.js'),import('./country-label-anchor.mjs'),import('./globe-history-months.mjs'),import('../../src/rendering/globe-mesh.js')]);
- const read=builtinNormalizedRead(territorial,validateBuiltinReadIndex(territorial));
+ const read=builtinCountryRead(territorial,validateBuiltinReadIndex(territorial));
  const allAssets=new Map(outlineTerritorial.geometryAssets.map(a=>[JSON.stringify([a.id,a.version]),a]));
  let standalone=false;
  if(!sharedOutlines){
@@ -351,9 +351,9 @@ export async function buildAnalyticMetadata({territorial,outlineTerritorial=terr
    topology=prepareTopology(readPinnedData,reuse,analyticBandGrid,null,progress);
    standalone=true;
   }
-  const outlineRead=builtinNormalizedRead(outlineTerritorial,validateBuiltinReadIndex(outlineTerritorial));
+  const outlineRead=builtinCountryRead(outlineTerritorial,validateBuiltinReadIndex(outlineTerritorial));
   sharedOutlines=buildInspection({topology,bindings:outlineRead.records.geometryBindings,allAssets,
-   mapOwner:builtinRuntimeOwnerMapper(outlineTerritorial),reuse,emit,progress,readPinnedData,vertices:topology.vertexTransport});
+   reuse,emit,progress,readPinnedData,vertices:topology.vertexTransport});
  }
  const {bounds,historyBounds,geometryFor,outlineBoxes}=sharedOutlines;
  const rows=[],slotByKey=new Map(),worldSlots=[],worldKeys=new Set();

@@ -7,7 +7,7 @@ const base='assets/data/territorial-entities/source/',method='lossless-original-
 const resource=g=>hash(JSON.stringify(g)+'\n');
 function fixture(previous){
  const geometry={type:'MultiPolygon',coordinates:[[[[0,0],[2,0],[2,2],[0,2],[0,0]]],[[[9,9],[10,9],[10,10],[9,9]]]]};
- const before=previous?structuredClone(previous.next):{entityId:'state:AAA',parentEntityId:'',names:{en:'A'},lifetime:{validFrom:'1900',validTo:null},metadata:{representativeGeometryVersionId:'modern'},sourceInfo:{geometryVersionId:'modern',license:'retained'},geometryVersions:[{versionId:'modern',validFrom:null,validTo:null,sourceId:'prepared',geometry,historicalProvenance:{status:'provisional-modern-proxy',displayDetailReview:{status:'old-display-only',geometrySha256:digest(geometry)}}}]};
+ const before=previous?structuredClone(previous.next):{entityId:'source:AAA',parentEntityId:'',names:{en:'A'},lifetime:{validFrom:'1900',validTo:null},metadata:{representativeGeometryVersionId:'modern'},sourceInfo:{geometryVersionId:'modern',license:'retained'},geometryVersions:[{versionId:'modern',validFrom:null,validTo:null,sourceId:'prepared',geometry,historicalProvenance:{status:'provisional-modern-proxy',displayDetailReview:{status:'old-display-only',geometrySha256:digest(geometry)}}}]};
  const evidence=new Map(previous?.evidence||[]),put=(name,value)=>{const bytes=Buffer.from(JSON.stringify(value));evidence.set(name,bytes);return {reference:name,sha256:hash(bytes)};};
  let old=before.geometryVersions[0],priorPreparedSourceReview=previous?.proof.priorPreparedSourceReview;
  if(!previous){
@@ -19,7 +19,7 @@ function fixture(previous){
  const original={featureId:'original-A',blobSha256:hash('gpkg-feature-blob'),polygonIndex:0,ringIndex:0,startIndex:10,endIndex:12,coordinates:newChain,coordinatesSha256:chainHash(newChain)};
  const raw={schemaVersion:1,method:'exact-gpkg-wkb-chain-extraction',sourcePath:'original.gpkg',rows:[{code:'AAA',WP_ID:original.featureId,rawBlobSha256:original.blobSha256,rawPolygon:0,rawRing:0,rawRange:[10,12],coordinates:structuredClone(newChain),coordinatesSha256:chainHash(newChain),candidateExactOriginal:true}]};
  const source=put('reports/borders/raw-'+(previous?'second':'first')+'.json',raw);
- const cp={entityId:'state:BBB',versionId:'current',previousGeometrySha256:hash('peer-before'),geometrySha256:hash('peer-after'),geometryResourceSha256:hash('peer-resource'),previousCoordinates:[...oldChain].reverse(),coordinates:[...newChain].reverse(),previousCoordinatesSha256:chainHash([...oldChain].reverse()),coordinatesSha256:chainHash([...newChain].reverse())};
+ const cp={entityId:'source:BBB',versionId:'current',previousGeometrySha256:hash('peer-before'),geometrySha256:hash('peer-after'),geometryResourceSha256:hash('peer-resource'),previousCoordinates:[...oldChain].reverse(),coordinates:[...newChain].reverse(),previousCoordinatesSha256:chainHash([...oldChain].reverse()),coordinatesSha256:chainHash([...newChain].reverse())};
  const proof={schemaVersion:1,status:'raw-source-only-not-display-approved',method,entityId:before.entityId,versionId:'modern',validFrom:null,validTo:null,wholeCountryRaw:false,rawCoordinateRoundtrip:true,previousGeometrySha256:digest(old.geometry),geometrySha256:digest(v.geometry),source,priorPreparedSourceReview,sourceInfoGeometryDigestFormat:'sha256(JSON.stringify([geometry.type, geometry.coordinates]))',topology:{status:'passed',checks:['validity','shared-boundary','gaps-overlaps','holes-islands','ownership'],counterpartVersions:[{entityId:cp.entityId,versionId:cp.versionId,geometrySha256:cp.geometrySha256,geometryResourceSha256:cp.geometryResourceSha256}]},sharedArcChanges:[{target:{polygonIndex:0,ringIndex:0,startIndex:start,endIndex:end},previousCoordinatesSha256:chainHash(oldChain),coordinatesSha256:chainHash(newChain),original,counterpartVersion:cp}]};
  if(previous)proof.previousSharedArcReview=structuredClone(old.modernBoundarySupplement.sourceAdoptionReview);
  v.sourceId='partial-original';v.modernBoundarySupplement={...old.modernBoundarySupplement,status:'partial-original-shared-arcs-not-display-approved',adoptionMode:method,wholeCountryRaw:false,geometrySha256:digest(v.geometry),priorPreparedAttribution:structuredClone(old.modernBoundarySupplement)};
@@ -53,13 +53,13 @@ const mutations={
  'corrupt source':f=>f.evidence.set(f.proof.source.reference,Buffer.from('{}')),
  'missing prepared':f=>f.evidence.delete(f.proof.priorPreparedSourceReview.reference),
  'compiled scope':f=>f.prefixes.push('assets/data/territorial-entities/compiled/state-AAA.json'),
- 'unrelated source scope':f=>f.prefixes.push(base+'countries/state-OTHER.json'),
+ 'unrelated source scope':f=>f.prefixes.push(base+'countries/source-OTHER.json'),
  'duplicate scope':f=>f.prefixes.push(f.prefixes[0]),
 };
 for(const [name,mutate] of Object.entries(mutations))test('shared arc rejects '+name,()=>{const f=fixture();mutate(f);assert.throws(()=>validate(f.next,f.before,f));});
 const proofMutations={
  'stale previous':f=>f.proof.previousGeometrySha256=hash('stale'),
- 'stale identity':f=>f.proof.entityId='state:OTHER',
+ 'stale identity':f=>f.proof.entityId='source:OTHER',
  'dated receipt':f=>f.proof.validFrom='1900',
  'whole-feature claim':f=>f.proof.wholeCountryRaw=true,
  'wrong method':f=>f.proof.method='lossless-original-feature',
@@ -92,7 +92,7 @@ const proofMutations={
  'geometry metadata':f=>f.next.geometryVersions[0].geometry.bbox=[0,0,10,10],
  'provenance change':f=>f.next.geometryVersions[0].historicalProvenance.status='verified',
  'display receipt digest rewrite':f=>f.next.geometryVersions[0].historicalProvenance.displayDetailReview.geometrySha256=f.proof.geometrySha256,
- 'ownership change':f=>f.next.parentEntityId='state:OTHER',
+ 'ownership change':f=>f.next.parentEntityId='source:OTHER',
  'period change':f=>f.next.geometryVersions[0].validFrom='1900',
  'dated source':f=>{f.before.geometryVersions[0].validFrom='1900';f.next.geometryVersions[0].validFrom='1900';},
  'multiple versions':f=>{f.before.geometryVersions.push({...structuredClone(f.before.geometryVersions[0]),versionId:'second'});f.next.geometryVersions.push({...structuredClone(f.before.geometryVersions[1])});},
@@ -119,7 +119,7 @@ for(const kind of ['stale prepared row','false copy','wrong source row coordinat
  if(kind==='stale prepared row'||kind==='false copy'){const ref=f.proof.priorPreparedSourceReview.reference,p=JSON.parse(f.evidence.get(ref));if(kind==='stale prepared row')p.rows[0].candidateGeometrySha256=hash('stale');else p.rows[0].exactDonorCoordinateCopy=false;const b=Buffer.from(JSON.stringify(p));f.evidence.set(ref,b);const sha=hash(b);f.proof.priorPreparedSourceReview.sha256=sha;for(const e of [f.before,f.next])e.geometryVersions[0].historicalProvenance.currentGeometrySource.sourceReview.sha256=sha;}
  if(kind==='wrong source row coordinates'){f.raw.rows[0].coordinates[1]=[1,0.2];const b=Buffer.from(JSON.stringify(f.raw));f.evidence.set(f.proof.source.reference,b);f.proof.source.sha256=hash(b);}
  if(kind==='wrong root digest')for(const e of [f.before,f.next])e.geometryVersions[0].historicalProvenance.currentGeometrySource.geometrySha256=hash('other');
- if(kind==='unrelated declared row')f.proof.sourceScope.push({entityId:'state:OTHER',versionId:'current',geometrySha256:hash('other'),geometryResourceSha256:hash('other-resource')});
+ if(kind==='unrelated declared row')f.proof.sourceScope.push({entityId:'source:OTHER',versionId:'current',geometrySha256:hash('other'),geometryResourceSha256:hash('other-resource')});
  if(kind==='partial source scope')f.proof.sourceScope.shift();
  if(kind==='counterpart previous digest missing')delete f.proof.sharedArcChanges[0].counterpartVersion.previousGeometrySha256;
  if(kind==='nonfinite original')f.proof.sharedArcChanges[0].original.coordinates[1]=[Infinity,0];
@@ -128,7 +128,7 @@ for(const kind of ['stale prepared row','false copy','wrong source row coordinat
 });
 
 test('partial arc cannot relabel original source evidence allowed by whole-feature attribution',()=>{const f=fixture();for(const e of [f.before,f.next])e.geometryVersions[0].modernBoundarySupplement.sourceFile='preserved.gpkg';f.next.geometryVersions[0].modernBoundarySupplement.priorPreparedAttribution.sourceFile='preserved.gpkg';f.next.geometryVersions[0].modernBoundarySupplement.sourceFile='unrelated.gpkg';assert.throws(()=>validate(f.next,f.before,f),/prior source evidence/);});
-test('already admitted shared-arc metadata-only save retains the existing receipt without revalidation',()=>{const f=fixture(),next=structuredClone(f.next);next.names.en='Updated name';assert.equal(validate(next,f.next,{prefixes:[base+'countries/state-AAA.json']}),0);});
+test('already admitted shared-arc metadata-only save retains the existing receipt without revalidation',()=>{const f=fixture(),next=structuredClone(f.next);next.names.en='Updated name';assert.equal(validate(next,f.next,{prefixes:[base+'countries/source-AAA.json']}),0);});
 
 test('rehashed previous receipt must still reach the immutable prepared root',()=>{const f=fixture(fixture()),ref=f.proof.previousSharedArcReview.reference,p=JSON.parse(f.evidence.get(ref));p.previousGeometrySha256=hash('different-root');const b=Buffer.from(JSON.stringify(p));f.evidence.set(ref,b);for(const r of [f.proof.previousSharedArcReview,f.before.geometryVersions[0].modernBoundarySupplement.sourceAdoptionReview,f.next.geometryVersions[0].modernBoundarySupplement.priorPreparedAttribution.sourceAdoptionReview])r.sha256=hash(b);seal(f);assert.throws(()=>validate(f.next,f.before,f),/does not reach prepared source/);});
 test('rehashed source and counterpart cannot authorize moved splice endpoints',()=>{const f=fixture(),c=f.proof.sharedArcChanges[0],v=f.next.geometryVersions[0];c.original.coordinates[0]=[0.1,0];c.coordinatesSha256=c.original.coordinatesSha256=chainHash(c.original.coordinates);c.counterpartVersion.coordinates=[...c.original.coordinates].reverse();c.counterpartVersion.coordinatesSha256=chainHash(c.counterpartVersion.coordinates);f.raw.rows[0].coordinates=structuredClone(c.original.coordinates);f.raw.rows[0].coordinatesSha256=c.coordinatesSha256;const b=Buffer.from(JSON.stringify(f.raw));f.evidence.set(f.proof.source.reference,b);f.proof.source.sha256=hash(b);v.geometry.coordinates[0][0][0]=[0.1,0];v.geometry.coordinates[0][0][v.geometry.coordinates[0][0].length-1]=[0.1,0];bindGeometry(f);assert.throws(()=>validate(f.next,f.before,f),/exact endpoints/);});

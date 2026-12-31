@@ -18,7 +18,6 @@ import {territorialIndexEntry} from '../gis/territorial-index-entry.js';
 import {INDEPENDENT_WORLD_RETIREMENT_IDS,MINOR_OUTLYING_ISLAND_FEATURE_IDS} from '../../src/data/world-bundle-manifest.js';
 import {buildCurrentWorld,indexedTerritorialWorldView} from "../data/territorial-current-world.mjs";
 import {addBuiltinWorldFormalName,applyBuiltinAffiliation,compileBuiltinWorldCatalog,compileBuiltinWorldColorBindings,readBuiltinWorldFormalNames,replaceBuiltinWorldCountryNames} from "./builtin-world-compiler.mjs";
-import {builtinSubunitId} from "../../src/document/territorial-display-identity.js";
 import {loadBuiltinDisplayPolicy,validateBuiltinDisplayPolicy} from "../gis/builtin-display-policy.mjs";
 import {encodeBuiltinCountries,finalizeBuiltinWorldFiles,readBuiltinCountryStoredBytes,readBuiltinCountry} from "../data/builtin-country-bytes.mjs";
 import {sameBuiltinGeometryCoordinates} from '../data/builtin-geometry-bytes.mjs';
@@ -201,7 +200,7 @@ export function buildHistoricalIslandDependencyPublication({baseline,read,depend
  for(const row of dependencies){
   const {id,donor,parent,name,formalName,affiliation,validFrom,validTo,sources,notes}=row;
   const period={validFrom,validTo};
-  if(!/^state:[a-z0-9-]+$/.test(id)||entries.has(id)||seen.has(id)||
+  if(!/^[A-Z]{3}$/.test(id)||entries.has(id)||seen.has(id)||
      !entries.has(donor)||!entries.has(parent)||parent===donor||
      !name||!formalName||!affiliation||!Array.isArray(sources)||new Set(sources).size<2||
      !sources.every(url=>typeof url==='string'&&url.startsWith('https://')))
@@ -562,7 +561,7 @@ export function buildDirectIslandPublication({generation,read,periods,remove}){
  const json=value=>Buffer.from(JSON.stringify(value,null,2)+'\n');
  const readGeometry=file=>read(root+'/'+file);
  const load=code=>{
-  const id='state:'+code,entry=source.entities.find(e=>e.entityId===id);
+  const id='source:'+code,entry=source.entities.find(e=>e.entityId===id);
   const projectId=before.sourceIdentities.find(e=>isDeepStrictEqual(e.sourceEntityIds,[id]))?.projectEntityId;
   const descriptor=before.entities.find(e=>e.entityId===projectId);
   if(!descriptor||!entry||before.inputHashes.sourceRevisions[id]!==entry.sha256)throw Error('Unpaired island input '+code);
@@ -586,7 +585,7 @@ export function buildDirectIslandPublication({generation,read,periods,remove}){
     rows.some((p,i)=>i&&(!rows[i-1].validTo||rows[i-1].validTo>=p.validFrom))||
     !display.subunits.some(s=>s.sourceCountryId===code&&s.parentId===owner))throw Error('Island ownership mismatch '+code);
   const {id,entry,rawPath,chunkPath,raw,chunk,country}=load(code);
-  if(country.entityId!==builtinSubunitId(code)||country.geometries.length!==1||
+  if(country.entityId!==code||country.geometries.length!==1||
     !country.timelineRecords.parentRelations.every(r=>r.parentId===owner))throw Error('Unexpected island '+code);
   donors.set(code,{raw:raw.geometryVersions[0].geometry,chunk:chunk.geometryVersions[0].geometry,
     display:country.geometries[0].geojson});
@@ -810,7 +809,7 @@ export function buildBuiltinWorldRetirementPublication({retirement,sourceIndex,p
   const revisions={...previousIndex.inputHashes.sourceRevisions};
   for(const id of plan.sourceIds)delete revisions[id];
   for(const [id,row] of plan.metadataUpdates)revisions[id]=row.nextEntry.sha256;
-  if(plan.existingColombia)revisions['state:COL']=plan.colombianChunk.nextEntry.sha256;
+  if(plan.existingColombia)revisions['source:COL']=plan.colombianChunk.nextEntry.sha256;
   recordBuiltinWorldInputs(index,revisions,view,policy);
   files.set('coverage-report.json',Buffer.from(JSON.stringify(coverage)+'\n'));
   index.sourceCatalog=sourceIndex;
@@ -819,7 +818,7 @@ export function buildBuiltinWorldRetirementPublication({retirement,sourceIndex,p
    readDescriptor:entry=>JSON.parse(gunzipSync(readBuiltinCountryStoredBytes(entry,file=>files.get(file))))});
   return rememberRetirementPublication(files,{retirement,sourceIndex,previousSourceIndex,view,policy,displayPolicy});
  }
- const retired=plan.independentId?plan.featureIds:new Set([...plan.featureIds].map(builtinSubunitId));
+ const retired=plan.featureIds;
  const index=structuredClone(previousIndex),coverage=structuredClone(previousCoverage);
  index.sourceCatalog=sourceIndex;
  index.entities=index.entities.filter(row=>!retired.has(row.entityId));
@@ -852,14 +851,14 @@ export function buildMinorOutlyingIslandPublication({plan,previousSourceIndex,po
   ||!isDeepStrictEqual(source.features?.map(r=>r.feature.genc),codes)
   ||new Set(source.features.map(r=>r.id)).size!==codes.length)fail('exact nine original features required');
  const sourceRoot='assets/data/territorial-entities/source/',generated='assets/data/territories/observations/';
- const usa=decodeTerritorialSource(JSON.parse(readBaseline(sourceRoot+'countries/state-USA.json')),file=>readBaseline(sourceRoot+file));
- const usaSelection=plan.index.views[0].selections.find(row=>row.entityId==='state:USA');
+ const usa=decodeTerritorialSource(JSON.parse(readBaseline(sourceRoot+'countries/source-USA.json')),file=>readBaseline(sourceRoot+file));
+ const usaSelection=plan.index.views[0].selections.find(row=>row.entityId==='source:USA');
  const sourceId='dos-world-polygons-11.4-g99_5',displayFrom='2025-02-24';
  const json=value=>Buffer.from(JSON.stringify(value,null,2)+'\n');
  const entities=[],selections=[],sourceFiles=new Map([[receipt.path,sourceBytes]]);
  const nextSourceIndex=structuredClone(plan.index);
  for(const {id,feature,geometry:raw} of source.features){
-  const code=feature.genc,[ko,en]=outlyingIslandNames[code],entityId='state:'+code,lineageId=code.toLowerCase();
+  const code=feature.genc,[ko,en]=outlyingIslandNames[code],entityId='source:'+code,lineageId=code.toLowerCase();
   if(feature.name!==en||feature.parents!=='c67465de-2c9f-4ea8-8e98-3c99e1942b44'||!Number.isSafeInteger(feature.fid)
    ||!/^[-0-9a-f]{36}$/.test(id)||!/^[a-f0-9]{64}$/.test(feature.wkbSha256)
    ||nextSourceIndex.entities.some(e=>e.entityId===entityId))fail('unverified or duplicate original feature: '+code);
@@ -867,7 +866,7 @@ export function buildMinorOutlyingIslandPublication({plan,previousSourceIndex,po
   if(!isDeepStrictEqual(raw,geometry))fail('original coordinates changed: '+code);
   const versionId=entityId+':'+sourceId;
   const entity=normalizeTerritorialLibraryEntity({schemaVersion:2,entityId,entityKind:'general',lineageId,
-   names:{ko,en},alternateNames:[],lifetime:{validFrom:null,validTo:null},parentEntityId:'state:USA',
+   names:{ko,en},alternateNames:[],lifetime:{validFrom:null,validTo:null},parentEntityId:'source:USA',
    geometryVersions:[{versionId,validFrom:displayFrom,validTo:null,geometry,certainty:'high',sourceId}],
    instantiation:{mode:'independent',countryUpdates:{}},
    metadata:{sourceFeatureId:code,representativeGeometryVersionId:versionId,defaultFlagDataUrl:usa.metadata.defaultFlagDataUrl},
@@ -880,7 +879,7 @@ export function buildMinorOutlyingIslandPublication({plan,previousSourceIndex,po
   const entry=territorialIndexEntry(entity,{sha256:sha(stored),compressedBytes:stored.length,decodedBytes:decoded.length,storageLayout:territorialSourceLayout});
   nextSourceIndex.entities.push(entry);
   nextSourceIndex.lineages.push(lineage);
-  sourceFiles.set(sourceRoot+'countries/state-'+code+'.json',decoded);
+  sourceFiles.set(sourceRoot+'countries/source-'+code+'.json',decoded);
   sourceFiles.set(sourceRoot+'lineages/'+lineageId+'.json',json(lineage));
   sourceFiles.set(generated+entry.file,stored);
   for(const [file,bytes] of geometries)sourceFiles.set(sourceRoot+file,bytes);
@@ -901,10 +900,10 @@ export function buildMinorOutlyingIslandPublication({plan,previousSourceIndex,po
   policy:{...policy,replacements:[],parentRelations:[]},displayPolicy:{...displayPolicy,subunits,territoryMerges:[],
     controlColors:(displayPolicy.controlColors??[]).map(rule=>({...rule,
       periods:rule.periods.filter(period=>localSourceIds.has(period.entityId))})).filter(rule=>rule.periods.length)}});
- const expectedIds=codes.map(builtinSubunitId),countries=compiled.countries.filter(c=>expectedIds.includes(c.entityId));
+ const expectedIds=codes,countries=compiled.countries.filter(c=>expectedIds.includes(c.entityId));
  const replacements=buildCurrentWorld({entities,view:{...view,selections}}).features;
  for(const feature of replacements){
-  const country=countries.find(c=>c.entityId===builtinSubunitId(feature.id));
+  const country=countries.find(c=>c.entityId===feature.id);
   if(country?.geometries.length!==1||!isDeepStrictEqual(country.geometries[0].geojson,feature.geometry)
    ||country.timelineRecords.parentRelations.length!==1||country.timelineRecords.parentRelations[0].parentId!=='USA')
    fail('compiled geometry or parent differs: '+feature.id);
@@ -923,7 +922,7 @@ export function buildMinorOutlyingIslandPublication({plan,previousSourceIndex,po
  encodeBuiltinCountries(index,countries,files);
  finalizeBuiltinWorldFiles(index,files,{previousIndex:plan.previousBuiltinIndex});
  files.set('coverage-report.json',json(coverage));
- const retired=new Set(['state:UMI','UMI','umi',builtinSubunitId('UMI')]);
+ const retired=new Set(['source:UMI','UMI','umi']);
  assertNoRetiredReferences(nextSourceIndex,retired);
  assertNoRetiredReferences(index,retired);
  return {files,sourceFiles,replacements,sourceIndex:nextSourceIndex,displayPolicy,view};

@@ -4,8 +4,8 @@ import {decodeOriginalBlobGeometry as standardDecoder} from '../data/chunked-ori
 export const method='retained-current-original-common-seam';
 export const baseRevision='a3c495bb3d4a3d5961303a91de44cff00196d0fb';
 const base='assets/data/territorial-entities/source/';
-export const descriptor=base+'countries/state-RUS.json';
-export const versionId='state:RUS:natural-earth-5.1.1';
+export const descriptor=base+'countries/source-RUS.json';
+export const versionId='source:RUS:natural-earth-5.1.1';
 const prefix='reports/borders/validation/modern-raw-source-20261110/';
 export const SHA=b=>createHash('sha256').update(b).digest('hex');
 export const geometrySHA=g=>SHA(JSON.stringify([g.type,g.coordinates]));
@@ -30,7 +30,7 @@ export const donorsFixed=Object.freeze({
 });
 const check=(x,msg)=>{if(!x)throw Error('Russia common seam: '+msg);};
 const bytes=(read,p,sha)=>{const b=read(p);check(Buffer.isBuffer(b)&&SHA(b)===sha,'pinned receipt mismatch: '+p);return b;};
-const iso=k=>base+'countries/state-'+k+'.json';
+const iso=k=>base+'countries/source-'+k+'.json';
 const isCandidate=v=>v?.modernBoundarySupplement?.adoptionMode===method;
 export const hasRussiaSeam=x=>x?.geometryVersions?.some(isCandidate)===true;
 const point=(x,y)=>Array.isArray(x)&&Array.isArray(y)&&x.length===2&&y.length===2&&x[0]===y[0]&&x[1]===y[1];
@@ -69,7 +69,7 @@ function evidence(read,decode){
  const donors={};
  for(const [k,f] of Object.entries(donorsFixed)){
   const p=JSON.parse(bytes(read,iso(k),f.descriptor)),v=p.geometryVersions.find(v=>v.validTo===null&&v.geometryResource.sha256===f.resource);
-  check(p.entityId==='state:'+k&&v?.geometryResource.file==='geometries/sha256-'+f.resource+'.json','exact live peer resource '+k);
+  check(p.entityId==='source:'+k&&v?.geometryResource.file==='geometries/sha256-'+f.resource+'.json','exact live peer resource '+k);
   bytes(read,base+v.geometryResource.file,f.resource);
   if(!f.source)continue;
   const o=JSON.parse(bytes(read,originalPath(k),f.source)),b=Buffer.from(o.rawBlobBase64,'base64');
@@ -81,7 +81,7 @@ function evidence(read,decode){
 const supplement=old=>({adoptionMode:method,status:'partial-original-common-seam',wholeCountryRaw:false,geometrySha256:fixed.result,
  originalCommonSeam:{operations:{reference:operationsPath,sha256:fixed.ops},topology:{reference:topologyPath,sha256:fixed.topology}},priorPreparedAttribution:old});
 function derive(previous,read,decoder){
- check(previous?.entityId==='state:RUS'&&previous.lifetime?.validFrom==='1991-12-25'&&previous.lifetime.validTo===null,'Russia identity/lifetime');
+ check(previous?.entityId==='source:RUS'&&previous.lifetime?.validFrom==='1991-12-25'&&previous.lifetime.validTo===null,'Russia identity/lifetime');
  const before=previous.geometryVersions.find(v=>v.versionId===versionId);
  check(before?.validTo===null&&!isCandidate(before)&&SHA(JSON.stringify(before.geometry)+'\n')===fixed.resource,'exact old coordinate preimage');
  const {ix,donors}=evidence(read,decoder);

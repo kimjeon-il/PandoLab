@@ -20,7 +20,7 @@ Usage:
   node tools/gis/inspect-world-data.mjs --bbox 4,50,8,54 --mode lakes --out /tmp/lakes.geojson
 
 Options:
-  --country ID       ISO3 or exact entity ID (state:DEU); lineage name when unambiguous
+  --country ID       ISO3 or exact entity ID (source:DEU); lineage name when unambiguous
   --bbox W,S,E,N     EPSG:4326 degrees, non-dateline-crossing; split crossing queries
   --date YYYY-MM-DD  Select a recorded geometry version (not a reconstructed world snapshot)
   --mode NAME        list | summary | polygon | boundary | rivers | lakes
@@ -176,11 +176,11 @@ function selectedRows(index, args) {
   let rows;
   if (args.country) {
     const input = args.country.trim();
-    const ids = new Set([input, `state:${input.toUpperCase()}`]);
+    const ids = new Set([input, `source:${input.toUpperCase()}`]);
     rows = all.filter(e => ids.has(e.entityId));
     if (!rows.length) rows = all.filter(e => e.lineageId === input.toLowerCase());
     if (!rows.length) fail(`No entity matching ${input}; use --mode list to find the canonical ID`);
-    if (rows.length > 1) fail(`Ambiguous lineage ${input}: ${rows.map(e => e.entityId).join(', ')}. Specify --country state:ID`);
+    if (rows.length > 1) fail(`Ambiguous lineage ${input}: ${rows.map(e => e.entityId).join(', ')}. Specify --country source:ID`);
   } else {
     const view = index.views?.find(s => s.id === 'world:catalog');
     if (!view) fail('World object/version view missing');

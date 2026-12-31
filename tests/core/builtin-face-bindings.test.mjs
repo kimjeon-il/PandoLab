@@ -45,7 +45,7 @@ const formalNameEvidence = (entityId,ko,validFrom,options={})=>{
 
 test('a composite country accepts names only from its recorded representative',()=>{
  const {index}=fixture();
- const sourceId='state:CAN',minorId='state:minor',entry=index.entities[0],readIndex=index.readIndex;
+ const sourceId='source:CAN',minorId='source:minor',entry=index.entities[0],readIndex=index.readIndex;
  const timelineRecords=Object.fromEntries(Object.entries(readIndex.records).map(([key,value])=>
   [key,Array.isArray(value)?value.filter(row=>row.objectRef.id==='CAN'):value]));
  const priorName={id:'historical-world:names:CAN:0',objectRef:{domain:'territorial',id:'CAN'},property:'name',validFrom:'2026-01-01',validTo:null,
@@ -186,19 +186,19 @@ test('a fresh builtin compilation applies the dated formal name source and prese
 });
 
 test('formal name date evidence distinguishes actual dated use from publication metadata',()=>{
- const accepted=formalNameEvidence('state:AZE','아제르바이잔 공화국','1995-11-12',{dateBasis:'documented-use'});
+ const accepted=formalNameEvidence('source:AZE','아제르바이잔 공화국','1995-11-12',{dateBasis:'documented-use'});
  const source={schema:'pandolab-builtin-formal-names',schemaVersion:1,names:[accepted]};
- assert.deepEqual(readBuiltinWorldFormalNames(source).get('state:AZE'),[
+ assert.deepEqual(readBuiltinWorldFormalNames(source).get('source:AZE'),[
   {ko:'아제르바이잔 공화국',start:[1995,11,12],end:null},
  ]);
- const monthly=formalNameEvidence('state:GIN','기니 인민혁명공화국','1978-11',{dateBasis:'documented-use'});
- const earlier=formalNameEvidence('state:GIN','기니 공화국','1958-10-02',{validTo:'1978-10'});
- assert.deepEqual(readBuiltinWorldFormalNames({...source,names:[earlier,monthly]}).get('state:GIN'),[
+ const monthly=formalNameEvidence('source:GIN','기니 인민혁명공화국','1978-11',{dateBasis:'documented-use'});
+ const earlier=formalNameEvidence('source:GIN','기니 공화국','1958-10-02',{validTo:'1978-10'});
+ assert.deepEqual(readBuiltinWorldFormalNames({...source,names:[earlier,monthly]}).get('source:GIN'),[
   {ko:'기니 공화국',start:[1958,10,2],end:[1978,10,31]},
   {ko:'기니 인민혁명공화국',start:[1978,11,1],end:null},
  ]);
  assert.throws(()=>readBuiltinWorldFormalNames({...source,names:[{...earlier,validTo:'1978-11'},monthly]}),/overlap/i);
- assert.throws(()=>readBuiltinWorldFormalNames({...source,names:[formalNameEvidence('state:GIN','기니 공화국','1978')]}),/Invalid builtin formal name/i);
+ assert.throws(()=>readBuiltinWorldFormalNames({...source,names:[formalNameEvidence('source:GIN','기니 공화국','1978')]}),/Invalid builtin formal name/i);
  for(const row of [{...accepted,validFrom:'2012-05-21',dateEvidence:undefined},
   {...accepted,dateBasis:'publication-date'},
   {...accepted,validFrom:'2012-05-21'},

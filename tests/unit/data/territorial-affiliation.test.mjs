@@ -15,12 +15,12 @@ test('child-authored free-text affiliation is preserved in project identity and 
   assert.equal(metadata.affiliationType,'구성국');
   assert.equal(metadata.other,'preserved');
   assert.equal(affiliationTypeAt(metadata,'1950-01'),'구성국');
-  const identity=normalizeTerritorialIdentity({type:'Feature',id:'state:TEST',geometry:null,
+  const identity=normalizeTerritorialIdentity({type:'Feature',id:'source:TEST',geometry:null,
     properties:{schemaVersion:7,entityKind:'general',name:'테스트',metadata}});
   assert.equal(identity.properties.metadata.affiliationType,'구성국');
   const library=normalizeTerritorialLibraryEntity({
-    schemaVersion:2,entityId:'state:TEST',entityKind:'general',names:{ko:'테스트'},lifetime:{validFrom:null,validTo:null},
-    parentEntityId:'state:ROOT',geometryVersions:[{versionId:'v1',validFrom:null,validTo:null}],
+    schemaVersion:2,entityId:'source:TEST',entityKind:'general',names:{ko:'테스트'},lifetime:{validFrom:null,validTo:null},
+    parentEntityId:'source:ROOT',geometryVersions:[{versionId:'v1',validFrom:null,validTo:null}],
     metadata:{affiliationType:' 구성국 '},
   },{normalizeVersionGeometry:()=>({geometry:{type:'Polygon',coordinates:[]}})});
   assert.equal(library.metadata.affiliationType,'구성국');

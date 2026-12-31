@@ -14,7 +14,7 @@ import {createAnalyticPhysicalCatalog} from '../../src/rendering/globe-analytic-
 import {MAP_PROJECT_ROLES} from '../../src/data/map-project-manifest.js';
 const hash=b=>createHash('sha256').update(b).digest('hex'),digest=x=>hash(Buffer.from(JSON.stringify(x))),ring=(x0,y0,x1,y1)=>[[x0,y0],[x1,y0],[x1,y1],[x0,y1],[x0,y0]],box=(...bounds)=>({type:'Polygon',coordinates:[ring(...bounds)]});
 const seam=1.234567890123,old='1949-12',next='1950-01',firstDay='1949-12-31',nextDay='1950-01-01',end='1950-01-31';
-const left='state:fixture-left',right='state:fixture-right',leftId='FIXL',rightId='FIXR',lake='fixture-lake',lakePoint=[seam-.012,-.012],labelPoint=[seam-.018,.018];
+const left='FIXL',right='FIXR',lake='fixture-lake',lakePoint=[seam-.012,-.012],labelPoint=[seam-.018,.018];
 const native={scope:'synthetic signed source fixture',seam,from:firstDay,to:end},sourceDigest=digest(native);
 const arc=(id,left,right,points)=>({id,left,right,points,sourceSha256:digest(points),variants:[]});
 const source={sourceDigest,*iterateArcs(){yield arc(1,10,11,[[seam,-1],[seam,1]]);yield arc(2,10,0,[[seam,1],[seam-1,1],[seam-1,-1],[seam,-1]]);yield arc(3,11,0,[[seam,-1],[seam+1,-1],[seam+1,1],[seam,1]]);},
@@ -23,17 +23,17 @@ const json=b=>Buffer.from(JSON.stringify(b)),assets=new Map();
 function addJson(path,value){const bytes=json(value);assets.set('/'+path,bytes);return {url:path,sha256:hash(bytes),encoding:'identity',compressedBytes:bytes.length,decodedBytes:bytes.length}}
 function fixtureIndex(){
  const a={id:'territorial-face:world:'+digest(ring(seam-1,-1,seam+1,1)),version:1},b={id:'territorial-face:world:'+digest(ring(seam-1,-1,seam,1)),version:1},c={id:'territorial-face:world:'+digest(ring(seam,-1,seam+1,1)),version:1};
- const members=[{raw:left,id:leftId,geos:[a,b],from:firstDay},{raw:right,id:rightId,geos:[c],from:nextDay}];
- const entities=members.map(r=>({entityId:r.raw,sha256:digest(r.raw),geometryRefs:r.geos})),identities=members.map(r=>({type:'Feature',id:r.raw,geometry:null,properties:{entityKind:'general',name:r.id,metadata:{}}}));
+ const members=[{id:left,geos:[a,b],from:firstDay},{id:right,geos:[c],from:nextDay}];
+ const entities=members.map(r=>({entityId:r.id,sha256:digest(r.id),geometryRefs:r.geos})),identities=members.map(r=>({type:'Feature',id:r.id,geometry:null,properties:{entityKind:'general',name:r.id,metadata:{}}}));
  const ref=id=>({domain:'territorial',id});
- const records={schemaVersion:3,lifetimes:members.map(r=>({id:'life:'+r.raw,objectRef:ref(r.raw),validFrom:r.from,validTo:end})),
+ const records={schemaVersion:3,lifetimes:members.map(r=>({id:'life:'+r.id,objectRef:ref(r.id),validFrom:r.from,validTo:end})),
   geometryBindings:[{id:'geo:left:old',objectRef:ref(left),geometryRef:a,validFrom:firstDay,validTo:firstDay},{id:'geo:left:new',objectRef:ref(left),geometryRef:b,validFrom:nextDay,validTo:end},{id:'geo:right:new',objectRef:ref(right),geometryRef:c,validFrom:nextDay,validTo:end}],
-  parentRelations:members.map(r=>({id:'parent:'+r.raw,objectRef:ref(r.raw),parentId:'',coverageMode:'explicit',validFrom:r.from,validTo:end})),propertyBindings:[]};
+  parentRelations:members.map(r=>({id:'parent:'+r.id,objectRef:ref(r.id),parentId:'',coverageMode:'explicit',validFrom:r.from,validTo:end})),propertyBindings:[]};
  const index={entities,geometryAssets:[a,b,c].map(g=>({...g,type:'MultiPolygon',contentSha256:digest(g),decodedBytes:1024})),
-  countryObjects:{schemaVersion:1,sourcePath:'fixture-regimes.json',sourceSha256:digest(members),runtimeIdentity:'normalized-v1',objects:members.map(r=>({countryId:r.id,regimes:[{regimeId:r.id,legacyRuntimeId:r.raw}]}))},
+  countryObjects:{schemaVersion:1,sourcePath:'fixture-regimes.json',sourceSha256:digest(members),objects:members.map(r=>({countryId:r.id,regimes:[{regimeId:r.id}]}))},
   readIndex:{schemaVersion:1,sourceHashes:entities.map(e=>e.sha256),identities,records}};
- const row=(id,raw,g)=>({id,geometryRef:{...g,contentSha256:digest(g)},properties:{entityKind:'general',name:id,metadata:{legacyRuntimeId:raw}}});
- return{index,rows:{[old]:[row(leftId,left,a)],[next]:[row(leftId,left,b),row(rightId,right,c)]}};
+ const row=(id,g)=>({id,geometryRef:{...g,contentSha256:digest(g)},properties:{entityKind:'general',name:id,metadata:{}}});
+ return{index,rows:{[old]:[row(left,a)],[next]:[row(left,b),row(right,c)]}};
 }
 async function prepare(root){
  const nativeManifest={...addJson('fixture/native.json',native),sourceDigest};if(nativeManifest.sha256!==sourceDigest)throw Error('native fixture digest');

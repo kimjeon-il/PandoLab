@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {gzipMapRecord} from './map-record-gzip.mjs';
 import {validateBuiltinReadIndex} from '../../src/data/builtin-country-files.js';
 
-import {builtinNormalizedRead} from '../../src/data/builtin-country-identity.js';
+import {builtinCountryRead} from '../../src/data/builtin-country-identity.js';
 
 // Keep the dated policy in PLT1. Image bytes are an independent immutable
 // transfer, verified and decoded only by a visible image consumer.
@@ -21,7 +21,7 @@ export function packFlagProperty(value,emit,reuse){
 // PLT1. Concatenation order is part of the verified release. No cursor,
 // session ID, view state or native pointer belongs to these immutable parts.
 export function buildCoreReadPackets(index,catalogSha256,emit,reuse) {
-  const {identities,records}=builtinNormalizedRead(index,validateBuiltinReadIndex(index));
+  const {identities,records}=builtinCountryRead(index,validateBuiltinReadIndex(index));
   const parts=[];
   function flush(chunks) {
     const raw=Buffer.concat(chunks);

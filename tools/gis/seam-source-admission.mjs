@@ -49,10 +49,10 @@ function checkBilateral(review,receipt,entityId,version,geometrySha256,options){
  // A previously committed reciprocal side is valid; unrelated peers are not read.
  if(typeof options.readCandidateDescriptor!=='function')fail('bilateral candidate descriptors required');
  for(const [member,row] of members){
-  if(!/^[A-Z0-9_-]+$/.test(member)||row.descriptor!==descriptorPath('state:'+member)||!sha(row.cas)||!sha(row.domain))fail('invalid bilateral member receipt');
+  if(!/^[A-Z0-9_-]+$/.test(member)||row.descriptor!==descriptorPath('source:'+member)||!sha(row.cas)||!sha(row.domain))fail('invalid bilateral member receipt');
   const descriptor=options.readCandidateDescriptor(row.descriptor);
   const candidate=descriptor?.geometryVersions?.find(v=>v.versionId===row.versionId);
-  if(descriptor?.entityId!=='state:'+member||candidate?.geometryResource?.sha256!==row.cas
+  if(descriptor?.entityId!=='source:'+member||candidate?.geometryResource?.sha256!==row.cas
     ||candidate.modernBoundarySupplement?.geometrySha256!==row.domain
     ||!equal(candidate.modernBoundarySupplement?.seamReview,receipt))fail('bilateral candidate is missing or differs from receipt: '+member);
  }

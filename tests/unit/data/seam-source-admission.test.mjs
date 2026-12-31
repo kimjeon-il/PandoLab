@@ -6,7 +6,7 @@ import {assertCommonSeamSourceChanges,sourceGeometryChanges,geometryDigest} from
 const geometry=x=>({type:'Polygon',coordinates:[[[0,0],[x,0],[x,1],[0,0]]]});
 const mode='exact-original-aaa-bbb-readonly-counterpart-seam';
 const status='raw-source-only-not-display-approved';
-const entity=(id,g)=>({entityId:'state:'+id,geometryVersions:[{versionId:'v1',validFrom:null,validTo:null,geometry:g}]});
+const entity=(id,g)=>({entityId:'source:'+id,geometryVersions:[{versionId:'v1',validFrom:null,validTo:null,geometry:g}]});
 const receipt=review=>{
  const bytes=Buffer.from(JSON.stringify(review));
  return {bytes,ref:{reference:'reports/borders/source-review.json',sha256:createHash('sha256').update(bytes).digest('hex')}};

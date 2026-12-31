@@ -36,9 +36,9 @@ export function approvedLsibSource({sourceId,review},read){
    return {wpIds:[current.ownerFeatureId,...ids]};
   return {wpIds:[]};
  }
- const code=sourceId.startsWith('state:')?sourceId.slice(6):'';
+ const code=sourceId.startsWith('source:')?sourceId.slice('source:'.length):'';
  if(!read||!MINOR_OUTLYING_ISLAND_FEATURE_IDS.includes(code))return {wpIds:[]};
- const descriptor=JSON.parse(read('assets/data/territorial-entities/source/countries/state-'+code+'.json'));
+ const descriptor=JSON.parse(read('assets/data/territorial-entities/source/countries/source-'+code+'.json'));
  const {originalFeature,sourceReview}=descriptor.sourceInfo??{};
  if(descriptor.entityId!==sourceId||originalFeature?.genc!==code||!sourceReview)return {wpIds:[]};
  const evidence=readProof(read,sourceReview.path,sourceReview.sha256);

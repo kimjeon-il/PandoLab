@@ -27,7 +27,7 @@ function rejectedMutations(check,row,opts,versionId){
  for(const [name,mutate] of Object.entries({metadata:n=>{n.sourceInfo.title+=' altered';},date:n=>{n.geometryVersions.find(v=>v.versionId===versionId).validFrom='1801-01-01';},coordinate:n=>{const g=n.geometryVersions.find(v=>v.versionId===versionId).geometry;const r=g.type==='Polygon'?g.coordinates[0]:g.coordinates[0][0];r[1][0]+=0.001;}})){
   const n=structuredClone(row.next);mutate(n);assert.throws(()=>check(n,row.before,opts),name);
  }
- assert.throws(()=>check(row.next,row.before,{...opts,prefixes:[...opts.prefixes,base+'countries/state-UNRELATED.json']}),'extra write scope');
+ assert.throws(()=>check(row.next,row.before,{...opts,prefixes:[...opts.prefixes,base+'countries/source-UNRELATED.json']}),'extra write scope');
 }
 test('IRN live gate accepts fixed three histories and rejects unrelated changes',{skip:!enabled},async()=>{
  const {assertIrnGulfLiteral:check,irnGulfVersions}=await import('../../../tools/gis/irn-historical-gulf-source-review.mjs');

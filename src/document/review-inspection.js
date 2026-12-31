@@ -47,7 +47,7 @@ function validDiff(diff) {
     || diff.totalChangedEntities<diff.indexChangedEntities))invalid('E3 전체 변경 객체 수가 잘못됐습니다.');
   const found = new Set();
   for (const row of diff.changes) {
-    if (!row || !/^state:[A-Za-z0-9_-]+$/.test(row.sourceEntityId||'')
+    if (!row || !/^source:[A-Za-z0-9_-]+$/.test(row.sourceEntityId||'')
       || !Object.hasOwn(types, row.kind)||typeof row.field!=='string'
       || !Object.hasOwn(row,'before') || !Object.hasOwn(row,'after')
       || !Object.hasOwn(row,'validFrom') || !Object.hasOwn(row,'validTo'))
@@ -59,7 +59,7 @@ function validDiff(diff) {
   const receiptKeys = new Set();
   for (const row of diff.readObjects) {
     const resource = row?.resource;
-    if (!row||!/^state:[A-Za-z0-9_-]+$/.test(row.sourceEntityId||'')
+    if (!row||!/^source:[A-Za-z0-9_-]+$/.test(row.sourceEntityId||'')
       || !sha.test(row.revision||'') || !digest.test(row.sha256||'')
       || ![diff.dataset.baseRevision, diff.dataset.candidateRevision].includes(row.revision)
       ||!resource||typeof resource.url!=='string'||!/^[-A-Za-z0-9_./]+$/.test(resource.url)
@@ -149,7 +149,7 @@ export function inspectReviewEvidence({diff, proposal = null, verification = nul
   });
 }
 export function reviewObjectMapRef(project, sourceEntityId) {
-  if (!/^state:[A-Za-z0-9_-]+$/.test(sourceEntityId||''))return null;
+  if (!/^source:[A-Za-z0-9_-]+$/.test(sourceEntityId||''))return null;
   const entities = project?.territorialEntities;
   if (!Array.isArray(entities))return null;
   const matched = entities.filter(row => row?.id===sourceEntityId

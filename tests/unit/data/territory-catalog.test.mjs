@@ -4,20 +4,20 @@ import {contentHash} from '../../../tools/data/library-content.mjs';
 import {worldDirectory,worldIndexPath,prepareTerritoryWrite,assertTerritoryWrite} from '../../../tools/data/territory-catalog.mjs';
 
 const face=worldDirectory+'faces/world/manifest.json';
-const original='assets/data/territorial-entities/source/countries/state-A.json';
-const generated='assets/data/territories/observations/state-A.json.gz';
+const original='assets/data/territorial-entities/source/countries/source-A.json';
+const generated='assets/data/territories/observations/source-A.json.gz';
 const bytes=x=>Buffer.from(JSON.stringify(x));
 function fixture(){
   const index={
     sourceCatalog:{entities:[],views:[],snapshots:[],lineages:[]},
-    entities:[{entityId:'A'},{entityId:'state:B'}],
+    entities:[{entityId:'A'},{entityId:'BBB'}],
     readIndex:{
-      identities:[{id:'A',properties:{metadata:{historicalTimeline:{sourceEntityIds:['state:A','state:former']}}}},
-        {id:'state:B',properties:{metadata:{historicalTimeline:{entityId:'state:B'}}}}],
+      identities:[{id:'A',properties:{metadata:{historicalTimeline:{sourceEntityIds:['source:A','source:former']}}}},
+        {id:'BBB',properties:{metadata:{historicalTimeline:{entityId:'BBB',sourceEntityIds:['source:B']}}}}],
       records:{geometryBindings:[{validFrom:'1910',validTo:'1915',geometryRef:{id:'shared'}}]}
     },
-    sourceIdentities:[{projectEntityId:'A',sourceEntityIds:['state:A','state:former'],sourceFeatureIds:['A']},
-      {projectEntityId:'retired',sourceEntityIds:['state:retired'],sourceFeatureIds:[]}]
+    sourceIdentities:[{projectEntityId:'A',sourceEntityIds:['source:A','source:former'],sourceFeatureIds:['A']},
+      {projectEntityId:'retired',sourceEntityIds:['source:retired'],sourceFeatureIds:[]}]
   };
   const before=new Map([[worldIndexPath,bytes(index)],[original,bytes({title:'survey'})],[face,bytes({parent:'world'})]]);
   const baseline=Object.fromEntries([...before].map(([path,b])=>[path,{sha256:contentHash(b)}]));
@@ -36,8 +36,8 @@ test('territorial catalog reconciles native and historical owners once, preservi
   assert.deepEqual([...files.keys()],[worldIndexPath]);
   assert.deepEqual(merged.readIndex,index.readIndex);
   assert.deepEqual(merged.sourceCatalog,index.sourceCatalog);
-  assert.deepEqual(merged.sourceIdentities.map(x=>x.sourceEntityIds),[['state:A','state:former'],['state:B']]);
-  assert.deepEqual(merged.sourceIdentities[0].originals,[{entityId:'state:A',sha256:receipt(original)}]);
+  assert.deepEqual(merged.sourceIdentities.map(x=>x.sourceEntityIds),[['source:A','source:former'],['source:B']]);
+  assert.deepEqual(merged.sourceIdentities[0].originals,[{entityId:'source:A',sha256:receipt(original)}]);
   assertTerritoryWrite(merged,receipt);
   save(files);
   assert.equal(files.size,0);
@@ -58,7 +58,7 @@ test('a face or source change updates the same catalog and rejects a stale publi
   assert.throws(()=>save(new Map([[worldDirectory+'faces/world/run/00001.json',bytes([])]])),/manifest/);
   assert.throws(()=>save(new Map([[face,bytes({...JSON.parse(manifest),history:{}})],[run,bytes([])]])),/does not match/);
   assert.throws(()=>prepareTerritoryWrite(new Map(),baseline,p=>before.get(p),new Set([original])),/previously linked/);
-  second.sourceIdentities[0].sourceEntityIds=['state:wrong'];
+  second.sourceIdentities[0].sourceEntityIds=['source:wrong'];
   assert.throws(()=>save(new Map([[worldIndexPath,bytes(second)]])),/Ambiguous/);
 });
 
@@ -66,7 +66,7 @@ test('one catalog binds observation bytes and preserves the displayed timeline',
   const {save,receipt}=fixture();
   const index=save(new Map([[original,bytes({title:'old'})]]));
   const packed=Buffer.from('observation');
-  index.sourceCatalog.entities.push({entityId:'state:A',file:'state-A.json.gz',sha256:contentHash(packed)});
+  index.sourceCatalog.entities.push({entityId:'source:A',file:'source-A.json.gz',sha256:contentHash(packed)});
   assert.throws(()=>save(new Map([[worldIndexPath,bytes(index)]])),/independently/);
   const files=new Map([[original,bytes({title:'survey 2'})],[generated,packed],[worldIndexPath,bytes(index)]]);
   const saved=save(files);

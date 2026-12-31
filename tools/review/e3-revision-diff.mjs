@@ -131,7 +131,7 @@ function enumMetadataDifferences(before,after){
 export function diffTerritorialEntities(beforeInput,afterInput,{sourceEntityId}={}) {
   const sample=afterInput||beforeInput;
   const id=sourceEntityId||sample?.entityId;
-  if(!ID.test(id||'')||!id.startsWith('state:'))invalid('E3 must use a canonical state source entity ID.');
+  if(!ID.test(id||'')||!id.startsWith('source:'))invalid('E3 must use a canonical source entity ID.');
   if(beforeInput&&beforeInput.entityId!==id||afterInput&&afterInput.entityId!==id)invalid('Source entity ID mismatch.');
   if(beforeInput)normalizeTerritorialLibraryEntity(beforeInput);
   if(afterInput)normalizeTerritorialLibraryEntity(afterInput);
@@ -188,7 +188,7 @@ export function collectRevisionDiff({baseRevision,candidateRevision,baseIndex,ca
   const changed=batchIndex===null?allChanged:allChanged.slice((batchIndex-1)*maxEntities,batchIndex*maxEntities);
   const changes=[],issues=[],nonMapMetadata=[],readHashes=[];
   for(const row of changed){
-    if(!row.sourceEntityId.startsWith('state:')) {
+    if(!row.sourceEntityId.startsWith('source:')) {
       issues.push(issue(row.sourceEntityId,'unsupported-object-domain','This review records only country source entities; historical water/other records need their own canonical contract.'));
       continue;
     }

@@ -23,7 +23,7 @@ export const hasWholeOriginalBatch=e=>e?.geometryVersions?.some(v=>v.modernBound
 
 function originalCodeMatches(source,next,review,descriptor,archived){
 
- const p=source.properties,code=next.entityId.slice(6);
+ const p=source.properties,code=next.entityId.slice('source:'.length);
 
  if(p?.GENC_3===code)return review.identityFallback===undefined;
  if(code==='KOS'&&p?.GENC_3==='XKS')return existingKosovoAlias(source,review,descriptor,archived);
@@ -70,19 +70,19 @@ function existingKosovoAlias(source,review,descriptor,archived){
 
 // Exactly three existing dependent children. Operational instantiation is not sovereignty.
 const dependentTuples=Object.freeze({
- GIB:['state:GBR','9c6cbaf6-8bb7-48e9-8036-7429ad4154e0','4f9b1dfc-e287-4b05-abc0-27793984fa5c'],
- HKG:['state:CHN','f9c2b465-9fe6-46eb-9a56-5df0f4fb1f69','422131df-82bc-4f1b-9a1f-ee89cc970e19'],
- MAC:['state:CHN','942a1f06-0142-4010-bfc8-4f140ba2f7a3','422131df-82bc-4f1b-9a1f-ee89cc970e19'],
+ GIB:['source:GBR','9c6cbaf6-8bb7-48e9-8036-7429ad4154e0','4f9b1dfc-e287-4b05-abc0-27793984fa5c'],
+ HKG:['source:CHN','f9c2b465-9fe6-46eb-9a56-5df0f4fb1f69','422131df-82bc-4f1b-9a1f-ee89cc970e19'],
+ MAC:['source:CHN','942a1f06-0142-4010-bfc8-4f140ba2f7a3','422131df-82bc-4f1b-9a1f-ee89cc970e19'],
 });
 function assertDependentOriginal(source,next,previous,review,supplement,{archived,readEvidence,prefixes,fail}){
- const code=next.entityId.slice(6),tuple=dependentTuples[code],scope=review.dependencyScope,p=source.properties;
+ const code=next.entityId.slice('source:'.length),tuple=dependentTuples[code],scope=review.dependencyScope,p=source.properties;
  if(!tuple||!scope||scope.method!=='preserve-existing-dependent-parent'||!eq(scope,supplement.dependencyScope)||scope.parentEntityId!==tuple[0]||scope.parentOriginalWP_ID!==tuple[2])fail('explicit existing dependent tuple required');
  if(previous.parentEntityId!==tuple[0]||next.parentEntityId!==tuple[0]||previous.instantiation?.mode!=='independent'||next.instantiation?.mode!=='independent'||!eq(previous.instantiation?.countryUpdates,{}))fail('dependent project parent/instantiation changed');
  if(previous.geometryVersions.length!==1||next.geometryVersions.length!==1||previous.geometryVersions[0].validFrom!==null||previous.geometryVersions[0].validTo!==null)fail('one undated dependent current version required');
  if(source.featureId!==tuple[1]||p?.WP_ID!==tuple[1]||p.WP_PAR_ID!==tuple[2]||p.GENC_3!==code||p.US_Recog!=='Dependency or Area of Special Sovereignty'||review.identityFallback!==undefined)fail('dependent original identity/parent mismatch');
  const parentPath=base+'countries/'+tuple[0].replace(':','-')+'.json',bytes=readEvidence(parentPath);
  if(!Buffer.isBuffer(bytes)||hash(bytes)!==scope.parentDescriptorSha256)fail('stale dependent parent descriptor');
- const parent=JSON.parse(bytes);if(parent.entityId!==tuple[0]||parent.parentEntityId!==''||parent.metadata?.sourceFeatureId!==tuple[0].slice(6))fail('dependent parent catalog identity mismatch');
+ const parent=JSON.parse(bytes);if(parent.entityId!==tuple[0]||parent.parentEntityId!==''||parent.metadata?.sourceFeatureId!==tuple[0].slice('source:'.length))fail('dependent parent catalog identity mismatch');
  const parentPaths=[parentPath,...parent.geometryVersions.map(v=>base+v.geometryResource.file)];if(parentPaths.some(p=>prefixes.includes(p)))fail('dependent parent is read-only');
  const mapping=archived(scope.existingOriginalMapping),rows=mapping.rows?.filter(x=>x.code===code&&x.versionId===review.versionId);
  if(rows?.length!==1)fail('single existing dependent mapping required');
@@ -102,7 +102,7 @@ export function assertWholeOriginalBatch(next,previous,{prefixes,readEvidence}={
  const sha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
  const archived=r=>{if(!r||!/^reports\/(?:[\w.-]+\/)*[\w.-]+\.json$/.test(r.reference||'')||r.reference.split('/').includes('..')||!sha(r.sha256)||typeof readEvidence!=='function')fail('archived receipt required');const b=readEvidence(r.reference);if(!Buffer.isBuffer(b)||hash(b)!==r.sha256)fail('archive evidence hash mismatch');return parseJsonBuffer(b);};
  if(eq(next,previous))return 0;
- if(!previous||!/^state:[A-Z]{3}$/.test(next.entityId)||(next.parentEntityId!==''&&!dependentTuples[next.entityId.slice(6)])||next.instantiation?.mode!=='independent'||!Array.isArray(next.geometryVersions)||!eq(next.geometryVersions.map(v=>v.versionId),previous.geometryVersions?.map(v=>v.versionId)))fail('existing independent identity/version inventory required');
+ if(!previous||!/^source:[A-Z]{3}$/.test(next.entityId)||(next.parentEntityId!==''&&!dependentTuples[next.entityId.slice('source:'.length)])||next.instantiation?.mode!=='independent'||!Array.isArray(next.geometryVersions)||!eq(next.geometryVersions.map(v=>v.versionId),previous.geometryVersions?.map(v=>v.versionId)))fail('existing independent identity/version inventory required');
  const changed=next.geometryVersions.filter((v,i)=>!eq(v.geometry,previous.geometryVersions[i].geometry));
  if(changed.length!==1)fail('exactly one changed current geometry required');
  const v=changed[0],old=previous.geometryVersions.find(x=>x.versionId===v.versionId),s=v.modernBoundarySupplement;
@@ -120,7 +120,7 @@ export function assertWholeOriginalBatch(next,previous,{prefixes,readEvidence}={
  if(!Buffer.isBuffer(pre)||r.previousDescriptorSha256!==hash(pre)||!eq(decodeTerritorialSource(descriptor,p=>readEvidence(base+p)),previous))fail('actual archived descriptor preimage mismatch');
  const resource=base+'geometries/sha256-'+jsonHash(v.geometry,'\n')+'.json';
  if(batch.schemaVersion!==1||batch.method!==wholeOriginalBatchMethod||!eq(batch.topology,deferred)||!Array.isArray(batch.members)||!batch.members.length)fail('typed batch receipt required');
- const scope=[],ids=new Set();for(const member of batch.members){if(!/^state:[A-Z]{3}$/.test(member.entityId||'')||ids.has(member.entityId)||member.descriptor!==base+'countries/'+member.entityId.replace(':','-')+'.json'||!new RegExp('^'+base+'geometries/sha256-[a-f0-9]{64}\\.json$').test(member.resource||'')||!sha(member.previousDescriptorSha256))fail('invalid batch member');ids.add(member.entityId);scope.push(member.descriptor,member.resource);}
+ const scope=[],ids=new Set();for(const member of batch.members){if(!/^source:[A-Z]{3}$/.test(member.entityId||'')||ids.has(member.entityId)||member.descriptor!==base+'countries/'+member.entityId.replace(':','-')+'.json'||!new RegExp('^'+base+'geometries/sha256-[a-f0-9]{64}\\.json$').test(member.resource||'')||!sha(member.previousDescriptorSha256))fail('invalid batch member');ids.add(member.entityId);scope.push(member.descriptor,member.resource);}
  if(!Array.isArray(prefixes)||new Set(prefixes).size!==prefixes.length||!eq([...prefixes].sort(),[...new Set(scope)].sort()))fail('exact batch source-only scope required');
  const member=batch.members.find(m=>m.entityId===next.entityId);if(!member||member.resource!==resource||member.previousDescriptorSha256!==hash(pre))fail('batch target preimage mismatch');
  const p=source.properties,chunked=source.storageLayout===chunkedOriginalLayout;

@@ -5,7 +5,7 @@ import {decodeOriginalBlobGeometry,readChunkedOriginalBlob} from '../data/chunke
 import {sharedExactEdges} from './retained-coast-source-review.mjs';
 
 const base='assets/data/territorial-entities/source/';
-const versionId='state:KOR:armistice-1953',resource='7b19986b6584cb08e92ce9e7777f75de1b10475898ebd661dcc3f21637446c94';
+const versionId='source:KOR:armistice-1953',resource='7b19986b6584cb08e92ce9e7777f75de1b10475898ebd661dcc3f21637446c94';
 const rawId='c1feb3b8-ed1a-4882-95bb-e8f1def554f0',rawSha='30f64f932d49802f685e6c43d7addcb686f2cc94858c5da48fc89ef259ee448e',wkbSha='103a3d502a3d78f379e72e287e8fb3b53d2a3989e2d7081dca66e15d8e7834b8';
 const sha=b=>createHash('sha256').update(b).digest('hex'),geometryHash=g=>sha(JSON.stringify([g.type,g.coordinates]));
 const reject=m=>{throw Error('KOR southwest islands: '+m);};
@@ -25,7 +25,7 @@ export function assertKorSouthwestOriginal(next,previous,{prefixes,readEvidence}
   const p=fixed(korSouthwestProof,'fixed archived proof required');
   const source=fixed(archivedSource,'existing coast original evidence required');
   const old=previous?.geometryVersions?.find(x=>x.versionId===versionId),v=next?.geometryVersions?.find(x=>x.versionId===versionId);
-  if(!old||!v||previous.entityId!=='state:KOR'||next.entityId!==previous.entityId||old.validFrom!=='1953-07-27'||old.validTo!==null||
+  if(!old||!v||previous.entityId!=='source:KOR'||next.entityId!==previous.entityId||old.validFrom!=='1953-07-27'||old.validTo!==null||
     v.validFrom!==old.validFrom||v.validTo!==null||old.geometry.type!=='MultiPolygon'||old.geometry.coordinates.length!==646||
     !old.modernBoundarySupplement?.retainedCoastReview||p.current?.versionId!==versionId||p.valid!==true||p.oldCount!==646||
     p.newCount!==646||p.unchangedComponents!==630||!eq(p.replacements?.map(r=>[r.oldIndex,r.rawIndex]),selected)||
@@ -34,7 +34,7 @@ export function assertKorSouthwestOriginal(next,previous,{prefixes,readEvidence}
     source.featureId!==rawId||source.rawBlobSha256!==rawSha||source.rawWkbSha256!==wkbSha)reject('original source identity drift');
   const raw=decodeOriginalBlobGeometry(readChunkedOriginalBlob(source,readEvidence),{expectedWkbSha256:wkbSha});
   function entity(r){
-    const k=base+'countries/state-'+r.code+'.json',b=readEvidence(k);
+    const k=base+'countries/source-'+r.code+'.json',b=readEvidence(k);
     if(k!==r.descriptorPath||!Buffer.isBuffer(b)||sha(b)!==r.descriptorSha256)reject('current descriptor drift: '+r.code);
     const d=JSON.parse(b),rv=d.geometryVersions.find(x=>x.versionId===r.versionId);
     if(!rv||rv.validFrom!==r.validFrom||rv.validTo!==r.validTo||rv.geometryResource.sha256!==r.resourceSha256||
@@ -59,7 +59,7 @@ export function assertKorSouthwestOriginal(next,previous,{prefixes,readEvidence}
   e.geometry=g;e.modernBoundarySupplement=korSouthwestSupplement(old.modernBoundarySupplement,g);
   expected.sourceInfo.geometrySha256=geometryHash(g);
   if(!eq(next,expected))reject('protected metadata or provenance changed');
-  const paths=[base+'countries/state-KOR.json',base+'geometries/sha256-'+resource+'.json'];
+  const paths=[base+'countries/source-KOR.json',base+'geometries/sha256-'+resource+'.json'];
   if(!Array.isArray(prefixes)||!eq([...prefixes].sort(),paths.sort()))reject('exact two source paths required');
   return 1;
 }

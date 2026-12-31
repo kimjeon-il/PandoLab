@@ -16,7 +16,7 @@ import {decodeArchiveEntry,libraryCheckout} from '../../../tools/data/library-co
 import {fixture as createRestorationFixture,hash,json,gh,base,R,marker,wkb,blob,poly,multi,componentHash} from './helpers/restoration-fixture.mjs';
 const fixture=revision=>createRestorationFixture(revision,{storageFixture:true});
 const GENERATED='assets/data/territories/'+'index.json';
-const SOURCE=base+'countries/state-AAA.json';
+const SOURCE=base+'countries/source-AAA.json';
 const SENTINEL='assets/data/restoration-local-sentinel.json';
 import {put,git,initFixtureRepository} from './helpers/isolated-library-store.mjs';
 function isolatedStore(t,{mutateEvidence,mutateHead,mutateSeed,nonSource=false}={}){
@@ -66,12 +66,12 @@ test('isolated restoration actual store accepts report-only HEAD beyond source p
 });
 
 test('isolated restoration actual store refuses authoritative source descriptor drift after the reviewed source pin',t=>{
- const s=isolatedStore(t,{mutateHead:e=>{const p=base+'countries/state-BBB.json',d=JSON.parse(e.f.sourceMap.get(p));d.names.en='Unreviewed peer descriptor';e.add(p,json(d));e.commit('isolated source descriptor drift');}});
+ const s=isolatedStore(t,{mutateHead:e=>{const p=base+'countries/source-BBB.json',d=JSON.parse(e.f.sourceMap.get(p));d.names.en='Unreviewed peer descriptor';e.add(p,json(d));e.commit('isolated source descriptor drift');}});
  rejectsWithoutArchiveMutation(s,/source|snapshot|pin|review|restor|changed/i);
 });
 
 test('isolated restoration actual store refuses a new country hidden from the reviewed census',t=>{
- const s=isolatedStore(t,{mutateHead:e=>{const d=JSON.parse(e.f.sourceMap.get(base+'countries/state-BBB.json'));d.entityId='state:CCC';d.geometryVersions[0].versionId='new-current';d.metadata.representativeGeometryVersionId='new-current';d.sourceInfo.geometryVersionId='new-current';e.add(base+'countries/state-CCC.json',json(d));e.commit('isolated hidden country');}});
+ const s=isolatedStore(t,{mutateHead:e=>{const d=JSON.parse(e.f.sourceMap.get(base+'countries/source-BBB.json'));d.entityId='source:CCC';d.geometryVersions[0].versionId='new-current';d.metadata.representativeGeometryVersionId='new-current';d.sourceInfo.geometryVersionId='new-current';e.add(base+'countries/source-CCC.json',json(d));e.commit('isolated hidden country');}});
  rejectsWithoutArchiveMutation(s,/source|snapshot|pin|census|country|restor|changed/i);
 });
 
@@ -96,11 +96,11 @@ test('isolated restoration actual store refuses a valid but non-ancestor source 
 });
 
 test('non-source actual store stays lazy and does not parse unrelated malformed source descriptors',t=>{
- const s=isolatedStore(t,{nonSource:true,mutateSeed:e=>{e.add(base+'countries/state-UNREAD.json',Buffer.from('not JSON; non-source store must not inspect this'));}});
+ const s=isolatedStore(t,{nonSource:true,mutateSeed:e=>{e.add(base+'countries/source-UNREAD.json',Buffer.from('not JSON; non-source store must not inspect this'));}});
  withLibraryWrite({root:s.root,prefixes:[SENTINEL]},()=>put(s.root,SENTINEL,json({value:1})));
  const revision=storeLibraryData({root:s.root,prefixes:[SENTINEL],push:false});assert.notEqual(revision,s.beforeHead);
  assert.deepEqual(JSON.parse(s.read(SENTINEL,revision)),{value:1});
- const index=JSON.parse(fs.readFileSync(path.join(s.data,'archive/index.json')));assert.deepEqual(index.files[base+'countries/state-UNREAD.json'],s.sourceBefore.files[base+'countries/state-UNREAD.json']);assert.deepEqual(index.files[SOURCE],s.sourceBefore.files[SOURCE]);
+ const index=JSON.parse(fs.readFileSync(path.join(s.data,'archive/index.json')));assert.deepEqual(index.files[base+'countries/source-UNREAD.json'],s.sourceBefore.files[base+'countries/source-UNREAD.json']);assert.deepEqual(index.files[SOURCE],s.sourceBefore.files[SOURCE]);
 });
 
 
@@ -128,7 +128,7 @@ test('isolated restoration cannot replace the added raw component by rehashing e
 
 test('isolated restoration actual store refuses referenced peer resource drift with unchanged descriptor entries',t=>{
  const s=isolatedStore(t,{mutateHead:e=>{
-  const resource=e.f.universe.versions.find(v=>v.entityId==='state:BBB').resourcePath;
+  const resource=e.f.universe.versions.find(v=>v.entityId==='source:BBB').resourcePath;
   e.add(resource,json(multi([poly(101)])));e.commit('isolated referenced source resource drift');
  }});
  rejectsWithoutArchiveMutation(s,/source|snapshot|pin|resource|hash|changed|restor/i);

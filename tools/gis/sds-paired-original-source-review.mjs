@@ -7,7 +7,7 @@ import {exactCyclicChain,replayRetainedCoast,sharedExactEdges} from './retained-
 const base='assets/data/territorial-entities/source/';
 const reports='reports/borders/validation/modern-raw-source-20261110/sds-western-paired-original-20261114/';
 const resource='3a513755c58d8e293dd6a7eb1b0852a3826fe896b13833a7af43e7a4ad2f7455';
-const versionId='state:SDS:2011-07-09-independence-r1';
+const versionId='source:SDS:2011-07-09-independence-r1';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const digest=g=>sha(JSON.stringify([g.type,g.coordinates]));
 const fail=m=>{throw Error('SDS paired arcs: '+m);};
@@ -41,12 +41,12 @@ export function assertSdsPairedOriginal(next,previous,{prefixes,readEvidence}={}
   const evidence=ref=>{const b=readEvidence?.(ref.reference);if(!Buffer.isBuffer(b)||sha(b)!==ref.sha256)fail('fixed archived evidence required');return JSON.parse(b);};
   const proof=evidence(sdsPairedProof),source=evidence(sdsPairedSource);
   const old=previous?.geometryVersions?.find(x=>x.versionId===versionId),v=next?.geometryVersions?.find(x=>x.versionId===versionId);
-  if(!old||!v||previous.entityId!=='state:SDS'||next.entityId!==previous.entityId||old.validFrom!=='2011-07-09'||
+  if(!old||!v||previous.entityId!=='source:SDS'||next.entityId!==previous.entityId||old.validFrom!=='2011-07-09'||
     old.validTo!==null||v.validFrom!==old.validFrom||v.validTo!==null||proof.current?.versionId!==versionId||
     proof.candidateValid!==true||proof.uncoveredLoss>1e-12||
     !eq(proof.peerRows?.map(x=>x.code),['CAF','COD','UGA','KEN','ETH','SDN']))fail('fixed current scope required');
   const entity=row=>{
-    const f=base+'countries/state-'+row.code+'.json',b=readEvidence(f);
+    const f=base+'countries/source-'+row.code+'.json',b=readEvidence(f);
     if(row.descriptorPath!==f||!Buffer.isBuffer(b)||sha(b)!==row.descriptorSha256)fail('current descriptor drift: '+row.code);
     const d=JSON.parse(b),rv=d.geometryVersions.find(x=>x.versionId===row.versionId);
     if(!rv||rv.geometryResource?.sha256!==row.resourceSha256||row.validFrom!==rv.validFrom||row.validTo!==rv.validTo)fail('current version drift: '+row.code);
@@ -66,7 +66,7 @@ export function assertSdsPairedOriginal(next,previous,{prefixes,readEvidence}={}
   e.geometry=exact;e.modernBoundarySupplement=sdsPairedSupplement(old.modernBoundarySupplement,exact);
   expected.sourceInfo.geometrySha256=digest(exact);
   if(!eq(next,expected))fail('nonselected version, attribution or metadata changed');
-  const expectedPaths=[base+'countries/state-SDS.json',base+'geometries/sha256-'+resource+'.json'];
+  const expectedPaths=[base+'countries/source-SDS.json',base+'geometries/sha256-'+resource+'.json'];
   if(!Array.isArray(prefixes)||!eq([...prefixes].sort(),expectedPaths.sort()))fail('exact two source paths required');
   return 1;
 }

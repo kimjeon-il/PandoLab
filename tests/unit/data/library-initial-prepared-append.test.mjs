@@ -24,7 +24,7 @@ const bad={
  'marker blob differs from original':f=>{f.next.geometryVersions[0].modernBoundarySupplement.initialPreparedAppend.rawBlobSha256=hash('bad');},
  'forged prior raw anchor added':f=>{f.next.geometryVersions[0].modernBoundarySupplement.pairedSourceReview={rawFeatureId:f.original.featureId,rawBlobSha256:f.original.rawBlobSha256};},
  'current dates changed':f=>{f.next.geometryVersions[0].validFrom='2000-01-01';},
- 'current ownership changed':f=>{f.next.parentEntityId='state:BBB';},
+ 'current ownership changed':f=>{f.next.parentEntityId='source:BBB';},
  'prior caveat altered':f=>{f.next.geometryVersions[0].modernBoundarySupplement.limitations='removed';},
  'whole source claimed':f=>{f.next.geometryVersions[0].modernBoundarySupplement.wholeCountryRaw=true;},
  'old prefix moved':f=>{f.next.geometryVersions[0].geometry.coordinates[0][0][0][0]-=.1;},
@@ -38,7 +38,7 @@ for(const [name,change]of Object.entries({
  'unpreserved period':root=>{root.rows[0].periodPreserved=false;},
  'nonexact donor copy':root=>{root.rows[0].exactDonorCoordinateCopy=false;},
  'duplicate root row':root=>{root.rows.push(structuredClone(root.rows[0]));},
-}))test('initial append rejects an immutably bound but unsuitable prepared root: '+name,()=>{const f=fixture();change(f.root);const p=f.before.geometryVersions[0].modernBoundarySupplement,s=f.next.geometryVersions[0].modernBoundarySupplement;p.sourceReview.sha256=hash(json(f.root));s.sourceReview=structuredClone(p.sourceReview);s.priorPreparedAttribution=structuredClone(p);f.rebuildSources();const d=hash(f.sourceMap.get(base+'countries/state-AAA.json'));for(const a of [f.originalAnchor,f.preparedAnchor])a.rows[0].descriptorSha256=d;f.pinned.set('reports/initial-test/original-scope.json',json(f.originalAnchor));f.pinned.set('reports/initial-test/prepared-scope.json',json(f.preparedAnchor));f.refresh();assert.throws(()=>run(f),/prepared adoption root row mismatch/);});
+}))test('initial append rejects an immutably bound but unsuitable prepared root: '+name,()=>{const f=fixture();change(f.root);const p=f.before.geometryVersions[0].modernBoundarySupplement,s=f.next.geometryVersions[0].modernBoundarySupplement;p.sourceReview.sha256=hash(json(f.root));s.sourceReview=structuredClone(p.sourceReview);s.priorPreparedAttribution=structuredClone(p);f.rebuildSources();const d=hash(f.sourceMap.get(base+'countries/source-AAA.json'));for(const a of [f.originalAnchor,f.preparedAnchor])a.rows[0].descriptorSha256=d;f.pinned.set('reports/initial-test/original-scope.json',json(f.originalAnchor));f.pinned.set('reports/initial-test/prepared-scope.json',json(f.preparedAnchor));f.refresh();assert.throws(()=>run(f),/prepared adoption root row mismatch/);});
 function followup(){const first=fixture();assert.equal(run(first),1);const f=partialFixture(),v=f.next.geometryVersions[0];f.before=structuredClone(first.next);Object.assign(f.next,structuredClone(f.before));f.next.geometryVersions=[v];Object.assign(v,structuredClone(f.before.geometryVersions[0]));v.geometry.coordinates.push(poly(20));v.modernBoundarySupplement.priorPreparedAttribution=structuredClone(f.before.geometryVersions[0].modernBoundarySupplement);f.scope.selectedRawIndexes=[2];f.rebuildSources();f.refresh();return f;}
 test('admitted initial anchor permits a later ordinary append without fabricated paired review',()=>{const f=followup();assert.equal(run(f),1);assert.equal(f.next.geometryVersions[0].modernBoundarySupplement.pairedSourceReview,undefined);});
 for(const [name,mutate]of Object.entries({

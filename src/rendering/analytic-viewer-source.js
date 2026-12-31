@@ -13,7 +13,7 @@ import {decodeAnalyticDisplayAtlas,displayAtlasFrames,DISPLAY_ATLAS_MAX_ZOOM,atl
 import {createStoredAssetLoader,storedTransfer} from '../data/stored-asset-loader.js';
 import {mapProjectCatalogSpec} from '../data/map-project-runtime.js';
 import {validateBuiltinReadIndex,projectTerritorialIndex} from '../data/builtin-country-files.js';
-import {builtinIdentityRegistry,builtinNormalizedRead} from '../data/builtin-country-identity.js';
+import {builtinCountryRead} from '../data/builtin-country-identity.js';
 import {resolveBuiltinWorldGeometry} from '../data/builtin-world-catalog.js';
 import {featureGeometryReference} from '../geometry/geometry-version-store.js';
 import {normalizeObjectRef} from '../document/object-ref-identity.js';
@@ -79,7 +79,7 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   await store.loadStoredAsset(transfer,'prefetch',transfer.sha256,'지도 자료',()=>true,signal);
  };
  const rpc=makeRpc??(()=>createWorkerRpcClient({createWorker:()=>new Worker(runtimeAssetUrl('workers/globe-analytic-viewport-worker.js'),{type:'module'}),getProjectRevision:readGeneration,defaultTimeoutMs:120000}));
- const refs=[],labelsBySlot=[],hydroSlots=new Map(),slotById=new Map(),rawToRuntime=new Map(),runtimeToRaw=new Map();
+ const refs=[],labelsBySlot=[],hydroSlots=new Map(),slotById=new Map(),ownerIds=new Set();
  // The verified source catalogs are fixed for this adapter's lifetime. Core
  // date preparation and its later admission must not independently resolve
  // the same complete timeline through WASM. Retain only a bounded month LRU.
@@ -115,10 +115,12 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
    if(atlasSpec?.range&&JSON.stringify(atlasSpec.range)!==JSON.stringify(displayAtlasDateRange(archive,physical,atlasSpec.day)))fail('display atlas date equivalence mismatch');
    // Full raw index is the authority for the Worker hierarchy. The selected
    // projection is only for matching the admitted Core document/view.
-   const registry=builtinIdentityRegistry(rawIndex),normalized=rawIndex.countryObjects?.runtimeIdentity==='normalized-v1';
-   for(const entry of rawIndex.entities){const raw=entry.entityId,member=registry?.resolveObject(raw),id=normalized?(member?.regimeId??raw):raw;if(member&&member.legacyRuntimeId!==raw||rawToRuntime.has(raw)||runtimeToRaw.has(id))fail('ambiguous raw/runtime identity');rawToRuntime.set(raw,id);runtimeToRaw.set(id,raw);}
+   for(const {entityId} of rawIndex.entities){
+    if(!entityId||ownerIds.has(entityId))fail('ambiguous territory owner');
+    ownerIds.add(entityId);
+   }
    viewIndex=projectTerritorialIndex(rawIndex,meta.mapProject.resources.territorial.selection);
-   viewRead=builtinNormalizedRead(viewIndex,viewIndex===rawIndex?rawRead:validateBuiltinReadIndex(viewIndex));expectedByMonth.clear();
+   viewRead=builtinCountryRead(viewIndex,viewIndex===rawIndex?rawRead:validateBuiltinReadIndex(viewIndex));expectedByMonth.clear();
    for(const identity of viewRead.identities){const id=identity.id,ref=normalizeObjectRef({domain:'territorial',type:'entity',id});if(!ref||slotById.has(id))fail('invalid selected object');slotById.set(id,refs.length);refs.push(ref);labelsBySlot.push(null);}
    const allowed=new Set(viewRead.records.geometryBindings.map(r=>key(r.objectRef.id,r.geometryRef))),labelMap=new Map();
    for(const l of labels.labels){const k=key(l.id,l.geometry);if(!allowed.has(k)||labelMap.has(k)||!Array.isArray(l.coordinate)||l.coordinate.length!==2||!l.coordinate.every(Number.isFinite)||!Number.isFinite(l.area)||l.area<=0)fail('invalid label binding');labelMap.set(k,l);}
@@ -169,7 +171,6 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   for(const row of rows){
     const id=String(row.id),asset=want.get(id),ref=featureGeometryReference(row),slot=slotById.get(id);
     if(!asset||slot===undefined||features.has(id)||!ref||ref.id!==asset.id||ref.version!==asset.version||ref.contentSha256!=null&&ref.contentSha256!==asset.contentSha256)fail('unregistered/changed Core geometry '+id);
-    const priorRaw=row.properties?.metadata?.legacyRuntimeId;if(priorRaw&&runtimeToRaw.get(id)!==priorRaw)fail('Core owner alias mismatch '+id);
     features.set(id,row);activeSlots.add(slot);activeSlotByKey.set(refs[slot].key,slot);
   }
   if(features.size!==want.size||[...want.keys()].some(id=>!features.has(id)))fail('Core country membership differs from source date');
@@ -183,35 +184,42 @@ export function createAnalyticViewerSource({meta,state,startupAssets=null,projec
   newest={sourceDigest:spec.sourceDigest,day,generation,key:JSON.stringify([spec.sourceDigest,day,[...features].map(([id])=>key(id,want.get(id))).sort()]),features,activeSlots,activeSlotByKey,descendantsOf};
   return newest;
  }
- function rawChain(ids,active){return ids.flatMap(raw=>{const id=rawToRuntime.get(raw);if(!id)fail('unregistered native owner '+raw);if(!slotById.has(id))return []; // explicitly excluded project objects only
+ function admittedChain(ids,active){return ids.flatMap(id=>{if(!ownerIds.has(id))fail('unregistered native owner '+id);if(!slotById.has(id))return []; // explicitly excluded project objects only
   if(!active.features.has(id))fail('native owner has no admitted dated Core binding '+id);return[id]});}
  async function openTerritory(c,o){const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted territorial date');
   const lazy=signedDay(c.day)||atlasSupportsDay(atlasSpec,c.day);let pending=null,closed=false;
   const getWorker=async()=>{if(closed)throw new DOMException('Territory session closed','AbortError');if(!pending){pending=territoryClient(c,lazy?{}:o);pending.catch(()=>{pending=null});}const w=await pending;if(closed){w.dispose();throw new DOMException('Territory session closed','AbortError');}return w;};
   if(!lazy)await getWorker();
-  return Object.freeze({day:c.day,sourceDigest:c.sourceDigest,dispose(){closed=true;pending?.then(w=>w.dispose()).catch(()=>{});},async prepare(args,opts){const worker=await getWorker();const f=await worker.prepare(args,opts);if(f.status!=='ready')return f;return {...f,histories:f.histories.map(([id,rows])=>[id,rows.map(r=>({...r,ids:rawChain(r.ids,active)}))])};},
-   async pick(args,opts){const worker=await getWorker();const hit=await worker.pick(args,opts);if(hit.kind==='hold')return hit;return {...hit,owners:hit.owners.map(([id,ids])=>[id,rawChain(ids,active)])};},
-   async strokes(args,opts){const worker=await getWorker();const paint=new Map([...rawToRuntime].filter(([,id])=>!slotById.has(id)).map(([raw])=>[raw,false]));for(const [id,value]of args.paint){const raw=runtimeToRaw.get(id);if(!raw)fail('unknown stroke owner '+id);paint.set(raw,value);}const selected=args.styles.selected.map(([id,role])=>{const raw=runtimeToRaw.get(id);if(!raw)fail('unknown stroke role owner '+id);return[raw,role]});return worker.strokes({...args,paint:[...paint],styles:{...args.styles,selected}},opts);}});
+  return Object.freeze({day:c.day,sourceDigest:c.sourceDigest,dispose(){closed=true;pending?.then(w=>w.dispose()).catch(()=>{});},async prepare(args,opts){const worker=await getWorker();const f=await worker.prepare(args,opts);if(f.status!=='ready')return f;return {...f,histories:f.histories.map(([id,rows])=>[id,rows.map(r=>({...r,ids:admittedChain(r.ids,active)}))])};},
+   async pick(args,opts){const worker=await getWorker();const hit=await worker.pick(args,opts);if(hit.kind==='hold')return hit;return {...hit,owners:hit.owners.map(([id,ids])=>[id,admittedChain(ids,active)])};},
+   async strokes(args,opts){
+    const worker=await getWorker(),paint=new Map(args.paint);
+    for(const id of paint.keys())if(!ownerIds.has(id))fail('unknown stroke owner '+id);
+    for(const [id]of args.styles.selected)if(!ownerIds.has(id))fail('unknown stroke role owner '+id);
+    for(const id of ownerIds)if(!slotById.has(id))paint.set(id,false);
+    return worker.strokes({...args,paint:[...paint]},opts);
+   }});
+
  }
  async function prepareAtlas(c,{poseKey,signal,preferGpu=false,onProgress}){
   if(preferGpu&&signedDay(c.day)){
    const active=newest,check=()=>{signal?.throwIfAborted();if(newest!==active||!active||active.day!==c.day||active.generation!==c.generation)throw new DOMException('Historical vector superseded','AbortError');};check();
    const [{loader,ownerResolver},physicalSession]=await Promise.all([prepareFaceLoader(),physicalClient.open(c,{signal,lazy:true})]);check();
-   return prepareSignedFaceFrame({c,poseKey,signal,physicalSession,loader,ownerResolver,normalize:ids=>rawChain(ids,active),check,onProgress});
+   return prepareSignedFaceFrame({c,poseKey,signal,physicalSession,loader,ownerResolver,normalize:ids=>admittedChain(ids,active),check,onProgress});
   }
   if(!atlasSupportsDay(atlasSpec,c.day)||!preferGpu&&c.camera.view.zoom>DISPLAY_ATLAS_MAX_ZOOM)return null;
   const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation)fail('unadmitted atlas date');
   const atlas=await prepareWorldAtlas();globalThis.__PANDOLAB_STARTUP_TRACE__?.mark('ATLAS-DRAW · 채색 표시');signal?.throwIfAborted();const session=await physicalClient.open(c,{signal});
   const pick=async(coordinate,{signal}={})=>(await session.rpc.request('globe.physical-pick',{coordinate},{signal})).result;
-  if(preferGpu)return {gpuAtlas:{atlas,histories:new Map([...atlas.owners].map(([face,ids])=>[face,rawChain(ids,active)]))},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:session.key,pick}};
-  return displayAtlasFrames(atlas,c,{poseKey,sessionKey:session.key,ownerChain:ids=>rawChain(ids,active),pick});
+  if(preferGpu)return {gpuAtlas:{atlas,histories:new Map([...atlas.owners].map(([face,ids])=>[face,admittedChain(ids,active)]))},physical:{status:'ready',day:c.day,sourceDigest:c.sourceDigest,poseKey,sessionKey:session.key,pick}};
+  return displayAtlasFrames(atlas,c,{poseKey,sessionKey:session.key,ownerChain:ids=>admittedChain(ids,active),pick});
  }
  const compactDetails=cacheBudget.totalRenderBytes<200*1024*1024;
  const detailIndexes=new Map(),detailMerged=new Map(),detailPacks=createAnalyticDetailPackCache({decodedBudget:(compactDetails?12:24)*1024*1024,storedBudget:8*1024*1024,load:a=>store.loadAsset(a,'background',a.sha256,'지도 상세 타일',v=>new Uint8Array(v)),decode:async(a,b)=>(await store.decodeStoredAsset(b,a,'background',a.sha256,'지도 상세 타일',v=>new Uint8Array(v))).value}),detailPlans=createAnalyticDetailPlanCache((compactDetails?16:32)*1024*1024);
  async function prepareDetailAtlas(c,{signal,base}){const active=newest;if(!active||active.day!==c.day||active.generation!==c.generation||!base?.atlas||base.vector)return null;const specs=(spec.detailAtlases??[]).filter(d=>atlasSupportsDay(d,c.day)&&d.sourceDigest===spec.sourceDigest&&d.archiveSha256===spec.manifestSha256&&d.physicalSha256===spec.physical.manifestSha256);if(!specs.length)return null;
   const level=async d=>{let job=detailIndexes.get(d.resolution);if(!job){job=store.loadAsset(d.index,'background',d.index.sha256,'지도 상세 색인',b=>decodeDetailIndex(b,d)).then(r=>r.value);detailIndexes.set(d.resolution,job);job.catch(()=>detailIndexes.delete(d.resolution));}return job;};
   const indices=await Promise.all(specs.map(level));signal?.throwIfAborted();const plan=planMixedDetailTiles(indices,c,2048),key=JSON.stringify([c.day,c.generation,plan.key]);if(!plan.entries.length)return null;const existing=detailPlans.get(key);if(existing)return existing;
-  const packs=[...new Map(plan.entries.map(({tile:t})=>[t.asset.sha256,t.asset])).values()],raw=new Map();let next=0;const load=async()=>{for(;;){const i=next++;if(i>=packs.length)return;signal?.throwIfAborted();const a=packs[i];const b=await detailPacks.get(a);raw.set(a.sha256,b);}};await Promise.all(Array.from({length:Math.min(8,packs.length)},load));signal?.throwIfAborted();if(newest!==active)return null;const mergeKey=JSON.stringify([c.day,c.generation]);let merged=touchLruEntry(detailMerged,mergeKey);if(!merged){merged=mergeMixedDetailPalette(base.atlas,indices,ids=>rawChain(ids,active));setLruEntry(detailMerged,mergeKey,merged);trimLruCount(detailMerged,4);}const detail=packMixedDetailTiles(plan,k=>raw.get(k),merged),value={atlas:merged.atlas,histories:merged.histories,detail,detailResolution:detail.resolution};return detailPlans.put(key,value);
+  const packs=[...new Map(plan.entries.map(({tile:t})=>[t.asset.sha256,t.asset])).values()],raw=new Map();let next=0;const load=async()=>{for(;;){const i=next++;if(i>=packs.length)return;signal?.throwIfAborted();const a=packs[i];const b=await detailPacks.get(a);raw.set(a.sha256,b);}};await Promise.all(Array.from({length:Math.min(8,packs.length)},load));signal?.throwIfAborted();if(newest!==active)return null;const mergeKey=JSON.stringify([c.day,c.generation]);let merged=touchLruEntry(detailMerged,mergeKey);if(!merged){merged=mergeMixedDetailPalette(base.atlas,indices,ids=>admittedChain(ids,active));setLruEntry(detailMerged,mergeKey,merged);trimLruCount(detailMerged,4);}const detail=packMixedDetailTiles(plan,k=>raw.get(k),merged),value={atlas:merged.atlas,histories:merged.histories,detail,detailResolution:detail.resolution};return detailPlans.put(key,value);
  }
  let waterPaintCache=null;
  function waterPaint(admitted,view,palette){const lakes=state.layerVisibility.lakes!==false,p=physicalClient.palette(admitted,{zoom:Math.max(0,view.zoom),lakesVisible:lakes}),resources=projectResourceIndex('hydro',state.hydroFeatures??[]),key=JSON.stringify([lakes,palette.ocean,resources.replacedSourceIds,state.itemVisibility?.hydro??{},state.physicalSettings?.hydroLayers??{}]);

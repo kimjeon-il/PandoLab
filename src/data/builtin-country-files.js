@@ -1,5 +1,5 @@
 
-import {builtinIdentityRegistry,projectBuiltinIdentityRegistry} from './builtin-country-identity.js';
+import {projectBuiltinIdentityRegistry} from './builtin-country-identity.js';
 
 // One physical-file contract for generation, loading and Web/App publication.
 // This cap bounds a transfer file, not a country's identity or geometry.
@@ -82,8 +82,7 @@ const geometryKey = ref => JSON.stringify([ref?.id, ref?.version]);
 export function projectTerritorialIndex(index,selection) {
   if (!selection)return index;
   const include=Boolean(selection.include);
-  const identityRegistry=builtinIdentityRegistry(index);
-  const requested=new Set(Array.from(include?selection.include:selection.exclude,id=>identityRegistry?.resolveObject(id)?.legacyRuntimeId??id));
+  const requested=new Set(include?selection.include:selection.exclude);
   const read=index.readIndex,positions=[],owners=new Set(),references=new Set();
   for (const [i,entry] of index.entities.entries()) {
     const selected=requested.delete(entry.entityId);

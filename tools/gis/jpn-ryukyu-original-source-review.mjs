@@ -5,7 +5,7 @@ import {sharedExactEdges} from './retained-coast-source-review.mjs';
 
 const base='assets/data/territorial-entities/source/';
 const reports='reports/borders/validation/modern-raw-source-20261110/jpn-ryukyu-detached-original-20261114/';
-const versionId='state:JPN:natural-earth-5.1.1';
+const versionId='source:JPN:natural-earth-5.1.1';
 const resource='6771c73a8325143c9294cfaddad86b013e98ac67218e5b21ce5f8251faea97ae';
 const rawId='1d116ea2-5067-4f6b-b34d-057e3ac7da6f';
 const blobSha='7a0d01cd76bf28376dc6bbf979276286c65b1fffdb75c5e98fe382ec88c7c34b',wkbSha='0ede5be1c255e510612804a600864f72cc607c6bdafe72dc54959b00fe597b14';
@@ -34,7 +34,7 @@ export function assertJpnRyukyuOriginal(next,previous,{prefixes,readEvidence}={}
   const read=ref=>{const b=readEvidence?.(ref.reference);if(!Buffer.isBuffer(b)||sha(b)!==ref.sha256)fail('fixed archived proof required');return JSON.parse(b);};
   const p=read(jpnRyukyuProof),s=read(jpnRyukyuSource);
   const old=previous?.geometryVersions?.[0],v=next?.geometryVersions?.[0];
-  if(previous?.entityId!=='state:JPN'||next?.entityId!==previous.entityId||previous.geometryVersions.length!==1||next.geometryVersions?.length!==1||
+  if(previous?.entityId!=='source:JPN'||next?.entityId!==previous.entityId||previous.geometryVersions.length!==1||next.geometryVersions?.length!==1||
     ![old,v].every(x=>x.versionId===versionId&&x.validFrom===null&&x.validTo===null&&x.geometry?.type==='MultiPolygon'&&x.geometry.coordinates.length===754)||
     old.modernBoundarySupplement?.adoptionMode!=='fixed-existing-approved-JPN-scope-restoration'||p.current?.versionId!==versionId||
     p.excludedPreparedCount!==26||p.oldCount!==754||p.newCount!==754||p.unchangedComponents!==738||p.valid!==true||
@@ -44,7 +44,7 @@ export function assertJpnRyukyuOriginal(next,previous,{prefixes,readEvidence}={}
     s.selectionSha256!==p.approvedPreparedSelectionSha256||s.priorCorrespondenceSha256!==p.priorCorrespondenceSha256||
     s.componentCount!==16||p.replacements?.length!==16||s.components?.length!==16)fail('fixed original feature and admission selection required');
   function entity(row){
-    const path=base+'countries/state-'+row.code+'.json',b=readEvidence(path);
+    const path=base+'countries/source-'+row.code+'.json',b=readEvidence(path);
     if(row.descriptorPath!==path||!Buffer.isBuffer(b)||sha(b)!==row.descriptorSha256)fail('descriptor changed: '+row.code);
     const d=JSON.parse(b),g=d.geometryVersions.find(x=>x.versionId===row.versionId);
     if(!g||g.validFrom!==row.validFrom||g.validTo!==row.validTo||g.geometryResource.sha256!==row.resourceSha256||
@@ -71,7 +71,7 @@ export function assertJpnRyukyuOriginal(next,previous,{prefixes,readEvidence}={}
   c.geometryVersions[0].modernBoundarySupplement=jpnRyukyuSupplement(old.modernBoundarySupplement,exact);
   c.sourceInfo.geometrySha256=digest(exact);
   if(!eq(c,next))fail('unselected metadata or existing scope changed');
-  const paths=[base+'countries/state-JPN.json',base+'geometries/sha256-'+resource+'.json'];
+  const paths=[base+'countries/source-JPN.json',base+'geometries/sha256-'+resource+'.json'];
   if(!Array.isArray(prefixes)||!eq([...prefixes].sort(),paths.sort()))fail('exact two source paths required');
   return 1;
 }

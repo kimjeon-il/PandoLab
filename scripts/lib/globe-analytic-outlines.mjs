@@ -14,7 +14,7 @@ export function makePoint(pair){
   if(!(Math.abs(point[0])<=180&&Math.abs(point[1])<=90))throw Error('Invalid face coordinate');
   return {raw:pair,xy:point};
 }
-export function readGlobeOutlines(read,root=worldFaceRoot,{mapOwner=null}={}){
+export function readGlobeOutlines(read,root=worldFaceRoot){
   const manifest=JSON.parse(read(root+'manifest.json'));
   const unified=manifest.schemaVersion===2&&manifest.parent==='world';
   if(!unified)throw Error('Unsupported territorial face edition');
@@ -109,22 +109,20 @@ export function readGlobeOutlines(read,root=worldFaceRoot,{mapOwner=null}={}){
       }
       for(const [face,history]of owners)for(const row of history)if(!row.ids.length&&!reviewed.has(face+':'+row.from))throw Error('Unreviewed neutral face '+face);
     }
-    if(mapOwner)for(const history of owners.values())for(const row of history)row.ids=row.ids.map(mapOwner);
     const arcRevision=sha(JSON.stringify(manifest.chunks));
     return {parent:manifest.parent,owners,arcs,sides,alternates,periods,arcBytes,arcPath,feature,decisions,
       topology,arcRevision,caspian:manifest.caspian,
       shared:{links:topology.links,revision:arcRevision},
-      displayCoalescences:(manifest.displayCoalescences??[]).map(row=>mapOwner?{...row,owner:mapOwner(row.owner)}:row)};
+      displayCoalescences:manifest.displayCoalescences??[]};
   }
 }
 // Rehydrate only the owners whose dated dependencies changed. Preserve
 // source order when choosing the first directed use of a shared run.
-export function indexedOutlineData(index,wanted,mapOwner,vertexNumbers){
+export function indexedOutlineData(index,wanted,vertexNumbers){
  const {db:{get},base,path,item,manifest}=index;
  const owners=new Map(),arcs=new Map(),sides=new Map(),alternates=new Map(),decoded=new Map(),links=[];
- const owner=id=>mapOwner?mapOwner(id):id;
  const selected=new Set();
- for(const [raw,n]of Object.entries(base.ownerKeys))if(wanted.has(owner(raw)))
+ for(const [raw,n]of Object.entries(base.ownerKeys))if(wanted.has(raw))
   for(const f of get('of',n)??[])selected.add(f);
  const ordered=ids=>[...ids].sort((a,b)=>get('a',a).order-get('a',b).order);
  const runSource=new Map(),spans=new Map();
@@ -152,7 +150,7 @@ export function indexedOutlineData(index,wanted,mapOwner,vertexNumbers){
   return parts;
  }
  for(const f of selected){
-  const rows=get('o',f).map(r=>({...r,ids:r.ids.map(owner).filter(id=>wanted.has(id))})).filter(r=>r.ids.length);
+  const rows=get('o',f).map(r=>({...r,ids:r.ids.filter(id=>wanted.has(id))})).filter(r=>r.ids.length);
   owners.set(f,rows);
   const ids=ordered(get('s',f));sides.set(f,ids);
   for(const id of ids)if(!arcs.has(id)){
@@ -187,7 +185,7 @@ export function indexedOutlineData(index,wanted,mapOwner,vertexNumbers){
   return features.get(key);
  }
  return {owners,arcs,sides,alternates,arcBytes,arcPath,feature,shared:{links},
-  displayCoalescences:(manifest.displayCoalescences??[]).map(r=>({...r,owner:owner(r.owner)}))};
+  displayCoalescences:manifest.displayCoalescences??[]};
 }
 
 export function createOutlineLookup(data,bindings,{onMismatch,periods=facePeriods(data)}={}){

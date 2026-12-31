@@ -4,9 +4,9 @@ export const espRetainedMethod='exact-esp-original-family-plus-existing-ceuta-co
 export const hasEspRetainedOriginal=e=>e?.geometryVersions?.some(v=>v.modernBoundarySupplement?.adoptionMode===espRetainedMethod);
 // The helper verifies structure, not admission. Storage requires a separately pinned proof.
 export function validateEspRetainedComponents(next,previous,sources){
- if(previous?.entityId!=='state:ESP'||next?.entityId!=='state:ESP'||previous.geometryVersions?.length!==1||next.geometryVersions?.length!==1||!Array.isArray(sources)||!eq(sources.map(s=>s?.length),[465,32,10]))fail('fixed identity and three source inventories required');
+ if(previous?.entityId!=='source:ESP'||next?.entityId!=='source:ESP'||previous.geometryVersions?.length!==1||next.geometryVersions?.length!==1||!Array.isArray(sources)||!eq(sources.map(s=>s?.length),[465,32,10]))fail('fixed identity and three source inventories required');
  const old=previous.geometryVersions[0],v=next.geometryVersions[0];
- if(old.versionId!=='state:ESP:natural-earth-5.1.1'||v.versionId!==old.versionId||old.validFrom!==null||old.validTo!==null||v.validFrom!==null||v.validTo!==null||old.geometry?.type!=='MultiPolygon'||v.geometry?.type!=='MultiPolygon'||old.geometry.coordinates.length!==97||v.geometry.coordinates.length!==508)fail('fixed undated current inventory required');
+ if(old.versionId!=='source:ESP:natural-earth-5.1.1'||v.versionId!==old.versionId||old.validFrom!==null||old.validTo!==null||v.validFrom!==null||v.validTo!==null||old.geometry?.type!=='MultiPolygon'||v.geometry?.type!=='MultiPolygon'||old.geometry.coordinates.length!==97||v.geometry.coordinates.length!==508)fail('fixed undated current inventory required');
  const stable=e=>{const c=structuredClone(e);delete c.geometryVersions[0].geometry;delete c.geometryVersions[0].modernBoundarySupplement;if(c.sourceInfo)delete c.sourceInfo.geometrySha256;return c;};
  if(!eq(stable(next),stable(previous)))fail('identity, lifetime or other metadata changed');
  if(!eq(v.geometry.coordinates,[...sources.flat(),old.geometry.coordinates[56]]))fail('original coordinates or retained exception changed');
@@ -27,6 +27,6 @@ export function assertEspRetainedOriginal(next,previous,{prefixes,readEvidence}=
  const resource=hash(JSON.stringify(v.geometry)+'\n'),digest=hash(JSON.stringify([v.geometry.type,v.geometry.coordinates]));if(resource!=='d5dd4a44a16afdc8965b73283d76d14e0ca4ac47c85c4f6f7872e2bfc08914d2'||proof.candidateResourceSha256!==resource)fail('fixed original coordinate payload required');
  const expected={...old.modernBoundarySupplement,priorPreparedAttribution:old.modernBoundarySupplement,adoptionMode:espRetainedMethod,status:'raw-source-only-not-display-approved',wholeCountryRaw:false,equalsSingleOriginal:false,result:'exact-three-original-features-plus-retained-ceuta-component',geometrySha256:digest,sourceAdoptionReview:espRetainedProof,topology:{status:'deferred-until-complete-modern-replacement',displayApproved:false}};
  if(!eq(v.modernBoundarySupplement,expected)||(next.sourceInfo&&next.sourceInfo.geometrySha256!==digest))fail('source-only attribution or prior caveat mismatch');
- const base='assets/data/territorial-entities/source/',paths=[base+'countries/state-ESP.json',base+'geometries/sha256-'+resource+'.json'];if(!Array.isArray(prefixes)||!eq([...prefixes].sort(),paths.sort()))fail('exact two source paths required');
+ const base='assets/data/territorial-entities/source/',paths=[base+'countries/source-ESP.json',base+'geometries/sha256-'+resource+'.json'];if(!Array.isArray(prefixes)||!eq([...prefixes].sort(),paths.sort()))fail('exact two source paths required');
  return 1;
 }

@@ -17,7 +17,7 @@ const originalCountry = {
   geometries: [{ ...geometryRef, geojson: polygon(1) }],
   timelineRecords: { geometryBindings: [{ ...original, id: 'display' }] },
   identity: { properties: { metadata: { historicalTimeline: {
-    entityId: 'state:ROU', geometryVersions: [{
+    entityId: 'source:ROU', geometryVersions: [{
       versionId: original.sourceVersionId, validFrom: original.validFrom, validTo: null,
       historicalProvenance: { worldPolygonsDisplay: [{
         validFrom: original.validFrom, validTo: null, featureId: '2c6696e3-17b7-4dec-b599-50901cccf1ed',
@@ -28,7 +28,7 @@ const originalCountry = {
 const feature = {
   type: 'Feature',
   id: 'ROU',
-  properties: { sourceEntityId: 'state:ROU', before: geometryRef, wpIds: ['2c6696e3-17b7-4dec-b599-50901cccf1ed'] },
+  properties: { sourceEntityId: 'source:ROU', before: geometryRef, wpIds: ['2c6696e3-17b7-4dec-b599-50901cccf1ed'] },
   geometry: polygon(2),
 };
 const cutoff = { displayValidFrom: '2026-11-26', previousDisplayThrough: '2026-11-25' };
@@ -244,7 +244,7 @@ test('NE alignment separates a reviewed coastal island without moving unrelated 
 test('archived display restoration preserves the current roster and binding dates', () => {
   function country(id, size, date, historical = false) {
     const result = structuredClone(originalCountry);
-    const sourceId = 'state:' + id;
+    const sourceId = 'source:' + id;
     const geometryRef = { id: id + ':' + size, version: 1 };
     const binding = { ...original, objectRef: { domain: 'territorial', id }, geometryRef, validFrom: date };
     result.schemaVersion = 2;
@@ -382,7 +382,7 @@ test('LSIB admission requires the approved World Polygons ownership mapping', ()
 test('LSIB compiles a one-sided correction without rewriting the retained division member', () => {
   const featureId = feature.properties.wpIds[0];
   const division = gzipSync(JSON.stringify({ partitions: [{
-    featureId, ownerEntityId: 'state:ROU', memberEntityId: 'state:MEM',
+    featureId, ownerEntityId: 'source:ROU', memberEntityId: 'source:MEM',
   }] }));
   const sha256 = createHash('sha256').update(division).digest('hex');
   const divisionSource = { reference: worldPolygonsDisplayEvidencePath(sha256, 'partitions'), sha256 };
@@ -394,7 +394,7 @@ test('LSIB compiles a one-sided correction without rewriting the retained divisi
     Object.assign(country.timelineRecords, { schemaVersion: 3, lifetimes: [], parentRelations: [], propertyBindings: [] });
     Object.assign(country.timelineRecords.geometryBindings[0], { id: id + ':display', objectRef: { domain: 'territorial', id } });
     const timeline = country.identity.properties.metadata.historicalTimeline;
-    timeline.entityId = 'state:' + id;
+    timeline.entityId = 'source:' + id;
     timeline.geometryVersions[0].historicalProvenance.worldPolygonsDisplay[0].source = divisionSource;
     return country;
   });
@@ -409,7 +409,7 @@ test('LSIB compiles a one-sided correction without rewriting the retained divisi
   };
   const selected = countries.map(({ entityId }) => ({
     ...feature, id: entityId, geometry: entityId === 'ROU' ? feature.geometry : polygon(1),
-    properties: { ...feature.properties, divisionSource, sourceEntityId: 'state:' + entityId },
+    properties: { ...feature.properties, divisionSource, sourceEntityId: 'source:' + entityId },
   }));
   const build = features => buildLsibDisplayEdition({
     baseline: 'fixture', readBaseline: read, indexPath, expectedDisplayValidFrom: cutoff.displayValidFrom,
@@ -437,7 +437,7 @@ test('historical LSIB replacement preserves its exact date and current binding',
   country.sourceBindings.unshift(past);
   country.timelineRecords.geometryBindings.unshift({ ...past, id: 'past' });
   const candidate = {
-    entityId: 'ROU', sourceEntityId: 'state:ROU', sourceVersionId: past.sourceVersionId,
+    entityId: 'ROU', sourceEntityId: 'source:ROU', sourceVersionId: past.sourceVersionId,
     validFrom: past.validFrom, validTo: past.validTo, before: geometryRef,
     geometry: modern, donor: 'ROU', donorGeometryRef: modernRef,
   };

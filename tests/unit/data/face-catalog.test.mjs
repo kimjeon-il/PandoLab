@@ -30,7 +30,7 @@ test('reviewed flags preserve partial dates and respect the entire lifetime',asy
   index.readIndex=compileBuiltinReadIndex(index,[]);
   const flag=(validFrom,validTo)=>({validFrom,validTo,value:{policy:'none'}});
   const build=flags=>unmappedTerritories(()=>JSON.stringify(index),[{
-    id:'state:subject',start:'1941-04',end:'1952-09-14',flags,
+    id:'SUB',start:'1941-04',end:'1952-09-14',flags,
     code:'SUB',geographicRegion:'Africa',name:'Subject',color:'#123456',notes:'Review',urls:['https://example.org']
   }]);
   const result=build([flag('1941-04','1949'),flag('1950','1952-09-14')]);
@@ -608,7 +608,7 @@ test('a bounded administrative partition preserves the claimant on both sides of
   const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});
   const index={schema:'pandolab-builtin-world',schemaVersion:2,entities:[],geometryAssets:[],storageLayout:'descriptor-geometries-v1'};
   index.readIndex=compileBuiltinReadIndex(index,[]);
-  const start='1976-02-27',end='1981-12-31',ids=['state:west','state:middle','state:east'];
+  const start='1976-02-27',end='1981-12-31',ids=['WES','MID','EAS'];
   const definitions=ids.map((id,i)=>({id,start,end,code:['WES','MID','EAS'][i],name:id,color:'#123456',
     geographicRegion:'Africa',notes:'Review',urls:['https://example.org']}));
   const source=unmappedTerritories(()=>JSON.stringify(index),definitions);
@@ -672,7 +672,7 @@ test('an earlier administration reuses the next verified face without displacing
 test('detached additions preserve existing faces and expire with their own interval',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});
-  const id='state:test',start='1804-08-11',end='1805-12-25';
+  const id='TST',start='1804-08-11',end='1805-12-25';
   const triangle=x=>[[[x,0],[x+1,0],[x,1],[x,0]]];
   w.edit({territories:[{id,start,end:'1806-01-01',geometry:{type:'Polygon',coordinates:triangle(0)}}]},true);
   const [face]=w.owners.keys(),before=w.geometry(start,id);
@@ -692,7 +692,7 @@ test('nested reviewed joins retain the selected face for the combined dates',asy
   const {compileBuiltinReadIndex}=await import('../../../src/data/builtin-country-files.js');
   const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),
     periods:[],topology:{runs:[],references:new Map()}});
-  const id='state:test',start='1944-11-24',middle='1944-11-25',end='1944-11-26';
+  const id='TST',start='1944-11-24',middle='1944-11-25',end='1944-11-26';
   const geometry={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,0]]]};
   const territories=[start,middle,end].map(d=>({id,start:d,end:d,geometry}));
   w.edit({territories},true);
@@ -713,7 +713,7 @@ test('nested reviewed joins retain the selected face for the combined dates',asy
 test('a reviewed join survives a uniform shared edit but rejects a one-sided change',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const {readGlobeOutlines}=await import('../../../scripts/lib/globe-analytic-outlines.mjs');
-  const id='state:test',a='1918-10-30',b='1918-10-31';
+  const id='TST',a='1918-10-30',b='1918-10-31';
   const seed=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),
     periods:[],topology:{runs:[],references:new Map()}});
   const geometry={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,0]]]};
@@ -812,29 +812,29 @@ test('dated coastal corrections reuse missing faces and preserve the parent and 
 test('new dated territories resolve through the same source and runtime identity',()=>{
   const bytes=Buffer.from('{"countryObjects":[],"notes":"keep"}');
   const hash=b=>createHash('sha256').update(b).digest('hex');
-  const id='state:test',code='TST';
+  const id='TST',code=id;
   const index={entities:[{entityId:id}],sourceIdentities:[],countryObjects:{schemaVersion:1,objects:[],
     sourcePath:identityRegistryPath,sourceSha256:hash(bytes)}};
   const next=registerTerritories(index,[{id,code}],()=>bytes);
   assert.equal(index.countryObjects.sourceSha256,hash(next));
   assert.equal(JSON.parse(next).notes,'keep');
   assert.deepEqual(JSON.parse(next).countryObjects,index.countryObjects.objects);
-  assert.equal(builtinIdentityRegistry(index).resolveObject(code).legacyRuntimeId,id);
+  assert.equal(builtinIdentityRegistry(index).resolveObject(code).regimeId,id);
   assert.throws(()=>registerTerritories(index,[{id,code}],()=>bytes),/Changed identity/);
-  const earlier={id:'state:earlier',code:'EAR',countryId:code};
+  const earlier={id:'EAR',code:'EAR',countryId:code};
   index.entities.push({entityId:earlier.id});
   assert.throws(()=>registerTerritories(index,[{...earlier,countryId:'BAD'}],()=>next),/Unknown country/);
   const linked=registerTerritories(index,[earlier],()=>next);
   assert.equal(JSON.parse(linked).countryObjects.length,1);
   assert.equal(builtinIdentityRegistry(index).resolveObject('EAR').countryId,code);
-  assert.equal(builtinIdentityRegistry(index).resolveObject(code).legacyRuntimeId,id);
+  assert.equal(builtinIdentityRegistry(index).resolveObject(code).regimeId,id);
 });
 
 test('unmapped historical polities have names and lifetimes without invented ownership',async()=>{
   const {compileBuiltinReadIndex}=await import('../../../src/data/builtin-country-files.js');
   const index={schema:'pandolab-builtin-world',schemaVersion:2,entities:[],geometryAssets:[],storageLayout:'descriptor-geometries-v1'};
   index.readIndex=compileBuiltinReadIndex(index,[]);
-  const id='state:test',start='1958-12-19',end='1961-06-30';
+  const id='TST',start='1958-12-19',end='1961-06-30';
   const d={id,start,end,code:'TST',geographicRegion:'Africa',name:'Test',notes:'Example',urls:['https://example.org'],color:'#123456'};
   const build=unmapped=>unmappedTerritories(file=>{
     assert.equal(file,'index.json');
@@ -852,7 +852,7 @@ test('unmapped historical polities have names and lifetimes without invented own
   assert.deepEqual(records.parentRelations,[]);
   assert.throws(()=>build([d,d]),/Expected new unmapped/);
   assert.throws(()=>build([{...d,parents:[]}]),/Expected new unmapped/);
-  const parent={...d,id:'state:parent',code:'PRT',end:null};
+  const parent={...d,id:'PRT',code:'PRT',end:null};
   const child={...d,end:null,parents:[{validFrom:start,validTo:null,parentId:parent.id,type:'보호령'}]};
   const dated=JSON.parse(build([parent,child]).files.get('index.json')).readIndex;
   assert.equal(dated.records.parentRelations[0].parentId,parent.id);
@@ -863,7 +863,7 @@ test('unmapped historical polities have names and lifetimes without invented own
   const partial=JSON.parse(build([parent,limited]).files.get('index.json')).readIndex.records;
   assert.deepEqual(partial.parentRelations.map(r=>[r.validFrom,r.validTo]),[['1960-01-01',end]]);
   assert.throws(()=>build([parent,{...child,parents:[...limited.parents,
-    {...child.parents[0],validFrom:end}]}]),{code:'TIMELINE_OVERLAP'});
+    {...child.parents[0],validFrom:end}]}]),/Invalid historical parents/);
   assert.throws(()=>build([{...parent,end},child]),{code:'TIMELINE_PARENT_INACTIVE'});
   assert.throws(()=>build([{...parent,parents:[{...child.parents[0],parentId:id}]},child]),{code:'TIMELINE_CYCLE'});
 });
@@ -913,7 +913,7 @@ test('first coverage preserves earlier names and assigns only the reviewed perio
   const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});
   const index={schema:'pandolab-builtin-world',schemaVersion:2,entities:[],geometryAssets:[],storageLayout:'descriptor-geometries-v1'};
   index.readIndex=compileBuiltinReadIndex(index,[]);
-  const id='state:subject',start='1958-04-10',end='1976-02-25';
+  const id='SUB',start='1958-04-10',end='1976-02-25';
   const evidence={notes:'Review',urls:['https://example.org']};
   const original=unmappedTerritories(()=>JSON.stringify(index),[{id,start:'1958-01-10',end,
     code:'SUB',geographicRegion:'Africa',name:'Subject',color:'#123456',...evidence}]);
@@ -954,10 +954,10 @@ test('first coverage preserves earlier names and assigns only the reviewed perio
   periods[0].validTo='1960-04-29';
   assert.throws(()=>topologyCatalog(data,p=>changed.files.get(p),[split]),/Invalid reviewed property split/);
   const dependencyUntil=validTo=>unmappedTerritories(()=>JSON.stringify(index),[
-    {id:'state:parent',code:'PAR',start:'1958-01-10',end:null,geographicRegion:'Africa',name:'Parent',color:'#345678',...evidence},
+    {id:'PAR',code:'PAR',start:'1958-01-10',end:null,geographicRegion:'Africa',name:'Parent',color:'#345678',...evidence},
     {id,code:'SUB',start:'1958-01-10',end,geographicRegion:'Africa',name:'Subject',color:'#123456',...evidence,
       flags:review.definitions[0].history.flags,
-      parents:[{validFrom:'1958-01-10',validTo,parentId:'state:parent',type:'보호령'}]}]);
+      parents:[{validFrom:'1958-01-10',validTo,parentId:'PAR',type:'보호령'}]}]);
   const withParent=dependencyUntil(end);
   // A recorded dependency may end before its first mapped outline ends.
   // The remaining period needs its own explicit affiliation or root.
@@ -966,7 +966,7 @@ test('first coverage preserves earlier names and assigns only the reviewed perio
   assert.equal(JSON.parse(withParent.files.get('index.json')).readIndex.records.propertyBindings.find(t=>t.property==='flag').value.policy,'none');
   const cover=parentId=>topologyCatalog(data,p=>withParent.files.get(p),[{territories,definitions:[{
     ...evidence,id,start,end,firstCoverage:true,parents:[{validFrom:start,validTo:end,parentId}]}]}]);
-  assert.deepEqual(JSON.parse(cover('state:parent').files.get('index.json')).readIndex.records.parentRelations,
+  assert.deepEqual(JSON.parse(cover('PAR').files.get('index.json')).readIndex.records.parentRelations,
     JSON.parse(withParent.files.get('index.json')).readIndex.records.parentRelations);
   assert.throws(()=>cover(''),/conflicts with dated parents/);
   const later=build(start).files;
@@ -979,9 +979,9 @@ test('first coverage preserves earlier names and assigns only the reviewed perio
       parents:[{validFrom:early[0].start,validTo:early[0].end,parentId}]}}]}]);
   assert.throws(()=>prepend('1958-04-11',''),/Invalid earlier ownership/);
   assert.throws(()=>prepend(start,undefined),/Invalid earlier ownership/);
-  const dependency=cover('state:parent').files;
+  const dependency=cover('PAR').files;
   assert.throws(()=>prepend(start,'',dependency),/Invalid earlier ownership/);
-  const mapped=JSON.parse(prepend(start,'state:parent',dependency).files.get('index.json')).readIndex.records;
+  const mapped=JSON.parse(prepend(start,'PAR',dependency).files.get('index.json')).readIndex.records;
   assert.deepEqual(mapped.parentRelations,JSON.parse(dependency.get('index.json')).readIndex.records.parentRelations);
   assert.deepEqual(mapped.geometryBindings.map(r=>[r.validFrom,r.validTo]),[[early[0].start,early[0].end],[start,end]]);
   const restored=JSON.parse(prepend(start,'').files.get('index.json')).readIndex.records;
@@ -1005,7 +1005,7 @@ test('territorial renaming keeps one geometry and requires continuous names',asy
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const {compileBuiltinReadIndex}=await import('../../../src/data/builtin-country-files.js');
   const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});
-  const id='state:test',start='1967-11-30',end='1990-05-21';
+  const id='TST',start='1967-11-30',end='1990-05-21';
   const territories=[{id,start,end,geometry:{type:'Polygon',coordinates:[[[0,0],[1,0],[0,1],[0,0]]]}}];
   w.edit({territories},true);
   const {files}=w.encode({}),data=readGlobeFaces(p=>files.get(p),worldFaceRoot);
@@ -1047,7 +1047,7 @@ test('a reviewed parent period preserves the existing name history and independe
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const {compileBuiltinReadIndex}=await import('../../../src/data/builtin-country-files.js');
   const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});
-  const start='1935-11-15',end='1950-12-31',id='state:islands',parentId='state:union';
+  const start='1935-11-15',end='1950-12-31',id='ISL',parentId='UNI';
   const territories=[id,parentId].map((key,i)=>({id:key,start,end,geometry:{
     type:'Polygon',coordinates:[[[i*2,0],[i*2+1,0],[i*2,1],[i*2,0]]]}}));
   w.edit({territories},true);
@@ -1075,13 +1075,13 @@ test('a reviewed parent period preserves the existing name history and independe
   assert.deepEqual(records.parentRelations.filter(r=>r.objectRef.id===id).map(r=>[r.validFrom,r.validTo,r.parentId]),
     [[start,'1946-07-03',parentId],['1946-07-04',end,'']]);
   for(const table of ['lifetimes','propertyBindings','geometryBindings'])assert.deepEqual(records[table],read(prior)[table]);
-  assert.throws(()=>review('state:other'),/Changed territorial parent/);
+  assert.throws(()=>review('OTH'),/Changed territorial parent/);
 });
 
 test('a scoped island replacement preserves other faces and rejects stale selections',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});
-  const span={id:'state:test',start:'1912-01-01',end:'1912-12-31'};
+  const span={id:'TST',start:'1912-01-01',end:'1912-12-31'};
   const island=x=>[[[x,0],[x+1,0],[x,1],[x,0]]];
   const area=(...xs)=>({type:'MultiPolygon',coordinates:xs.map(island)});
   w.edit({territories:[{...span,geometry:area(0,4)}]},true);
@@ -1121,7 +1121,7 @@ test('a selected frontier preserves the reviewed parent chain only for the match
 test('a dated seam repair reuses the preceding sliver and preserves a gap',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const w=faceWorkspace({arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}});
-  const id='state:test',reference='1917-12-05',start='1917-12-06',end='1918-11-12';
+  const id='TST',reference='1917-12-05',start='1917-12-06',end='1918-11-12';
   const sliver=y=>({type:'Polygon',coordinates:[[[0,0],[.002,0],[.001,y],[0,0]]]});
   w.edit({territories:[{id,start:reference,end:reference,geometry:sliver(1e-10)},
     {id,start,end,geometry:sliver(2e-10)}]},true);
@@ -1136,7 +1136,7 @@ test('a dated seam repair reuses the preceding sliver and preserves a gap',async
 
 test('a missing rounded seam can rejoin its owner without taking an adjacent territory',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
-  const id='state:test',reference='1918-01-21',start='1918-01-22',end='1918-02-28';
+  const id='TST',reference='1918-01-21',start='1918-01-22',end='1918-02-28';
   const row={from:reference,to:end,ids:[id]};
   const paths=[[[0,0],[.001,0],[0,1e-14]],[[0,1e-14],[0,-1],[1,-1],[0,0]],[[0,0],[0,1e-14]]];
   const fixture=()=>faceWorkspace({
@@ -1150,18 +1150,18 @@ test('a missing rounded seam can rejoin its owner without taking an adjacent ter
   w.edit(q,true);
   assert.deepEqual(w.geometry(start,id),w.geometry(reference,id));
   const occupied=fixture();
-  occupied.owners.get(2).push({from:start,to:end,ids:['state:other']});
+  occupied.owners.get(2).push({from:start,to:end,ids:['OTH']});
   assert.throws(()=>occupied.edit(q,true),/seam incidence/);
 });
 
 test('a first territorial assignment survives storage and shares its dated frontier',async()=>{
   const {faceWorkspace}=await import('../../../tools/data/face-workspace.mjs');
   const data={arcs:new Map(),sides:new Map(),owners:new Map(),alternates:new Map(),periods:[],topology:{runs:[],references:new Map()}};
-  const w=faceWorkspace(data),start='1920-03-08',end='1920-07-24',id='state:test';
+  const w=faceWorkspace(data),start='1920-03-08',end='1920-07-24',id='TST';
   const geometry={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]};
   const q={territories:[{id,start,end,geometry}]};
   const peer={type:'Polygon',coordinates:[[[1,0],[2,0],[2,1],[1,1],[1,0]]]};
-  q.territories.push({id:'state:neighbour',start,end,geometry:peer});
+  q.territories.push({id:'NEI',start,end,geometry:peer});
   w.edit(q);assert.equal(w.active(start).size,0);
   assert.throws(()=>w.edit({territories:[q.territories[0],q.territories[0]]}),/overlapping/);
   w.edit(q,true);
@@ -1170,8 +1170,8 @@ test('a first territorial assignment survives storage and shares its dated front
   assert.equal(restored.active('1920-07-25').size,0);
   assert.equal(restored.active('1920-03-07').size,0);
   assert.deepEqual(restored.geometry(end,id).coordinates,[geometry.coordinates]);
-  assert.deepEqual(restored.geometry(start,'state:neighbour').coordinates,[peer.coordinates]);
-  const a=restored.segments(start,id),b=restored.segments(start,'state:neighbour');
+  assert.deepEqual(restored.geometry(start,'NEI').coordinates,[peer.coordinates]);
+  const a=restored.segments(start,id),b=restored.segments(start,'NEI');
   assert.equal([...a.keys()].filter(k=>b.has(k)).length,1);
   const {readGlobeOutlines}=await import('../../../scripts/lib/globe-analytic-outlines.mjs');
   const analytic=faceWorkspace(readGlobeOutlines(p=>files.get(p)));
