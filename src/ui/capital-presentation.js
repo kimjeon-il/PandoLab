@@ -1,4 +1,4 @@
-import { capitalActiveAtDate, placeNamePeriodBoundary } from '../document/place-contract.js';
+import { CAPITAL_FUNCTIONS, capitalActiveAtDate, placeNamePeriodBoundary } from '../document/place-contract.js';
 import { shiftTemporalMonth, temporalMonthEnd } from '../document/temporal.js';
 import { resolvePlaceLabelRows } from '../data/place-name-policy.js';
 
@@ -61,13 +61,16 @@ function cityName(period, date) {
 export function capitalPresentation({periods, status}, month) {
   if (status === 'unlisted') return {current:[], history:[], empty:'수도 자료 미수록'};
   const date = temporalMonthEnd(month).canonical;
-  const current = [];
+  const seats = new Map();
   for (const period of periods) {
-    const start = placeNamePeriodBoundary(period);
-    const active = capitalActiveAtDate(period, date);
-    const label = roleName(period);
-    const name = cityName(period, active ? date : start);
-    if (active) current.push({label, value:name});
+    if (!capitalActiveAtDate(period, date)) continue;
+    const key = period.role + ':' + (period.placeId ?? period.name);
+    if (!seats.has(key)) seats.set(key, {period, duties:new Set()});
+    for (const duty of period.functions) seats.get(key).duties.add(duty);
   }
+  const current = Array.from(seats.values(), ({period, duties}) => ({
+    label:roleName({role:period.role, functions:CAPITAL_FUNCTIONS.filter(key => duties.has(key))}),
+    value:cityName(period, date),
+  }));
   return {current, history:capitalTransfers(periods), empty:status === 'none' ? '공식 수도 없음' : '이 시기의 공식 수도 미확인'};
 }

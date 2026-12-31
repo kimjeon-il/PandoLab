@@ -8,7 +8,7 @@ import {withLibraryOutputs} from "../data/library-runtime.mjs";
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
-import { normalizeCapitalPeriods, normalizePlace, PLACE_LIMITS, placeNamePeriodBoundary } from "../../src/document/place-contract.js";
+import { capitalPeriodStart, normalizeCapitalPeriods, normalizePlace, PLACE_LIMITS, placeNamePeriodBoundary } from "../../src/document/place-contract.js";
 import { buildPlaceSpatialPartition } from './place-spatial-partition.mjs';
 import { reportPath } from "../data/report-paths.mjs";
 import { libraryReportEditRoot, readLibraryDataFile } from '../data/library-context.mjs';
@@ -321,7 +321,7 @@ async function loadArchivedDisplayPopulationSources(directory) {
 
 /** Project the reviewed relationships into both lookup directions in one pass.
  * A designated district or atoll need not be an approved urban settlement. */
-function applyCapitalReview(catalog, review) {
+export function applyCapitalReview(catalog, review) {
   if (review.schema !== 'pando-territorial-capitals-v1' || !Array.isArray(review.entities))
     throw new Error('Invalid territorial capital review');
   const cities = new Map();
@@ -342,8 +342,10 @@ function applyCapitalReview(catalog, review) {
       if (entry.placeId ? !city || entry.seatName : !entry.seatName?.trim())
         throw new Error('Invalid capital place for ' + countryId + ': ' + entry.placeId);
       if (rows.some(row => (city ? row.placeId === entry.placeId : !row.placeId && row.name === entry.seatName)
-        && placeNamePeriodBoundary(row) < (placeNamePeriodBoundary(period, true) ?? '9999-12-31')
-        && placeNamePeriodBoundary(period) < (placeNamePeriodBoundary(row, true) ?? '9999-12-31')))
+        && (row.functions.some(key => period.functions.includes(key))
+          || (!row.functions.length && !period.functions.length && row.role === period.role))
+        && capitalPeriodStart(row) < (placeNamePeriodBoundary(period, true) ?? '9999-12-31')
+        && capitalPeriodStart(period) < (placeNamePeriodBoundary(row, true) ?? '9999-12-31')))
         throw new Error('Overlapping capital periods for the same place in ' + countryId);
       if (city) city.capitalPeriods.push(period);
       rows.push({...period, placeId:entry.placeId, name:city?.name ?? entry.seatName,

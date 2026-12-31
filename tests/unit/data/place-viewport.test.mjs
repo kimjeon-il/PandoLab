@@ -6,6 +6,7 @@ import {createPlaceWorkerStore} from '../../../src/data/place-worker-store.js';
 import {createPlaceTileWindow,placeTileSpecsForWindow} from '../../../src/data/place-tile-window.js';
 import {mapPlaceLabelRowsAtMonth,resolvePlaceLabelRows} from '../../../src/data/place-name-policy.js';
 import {normalizePlace,PLACE_LIMITS} from '../../../src/document/place-contract.js';
+import {applyCapitalReview} from '../../../tools/build/build-place-runtime.mjs';
 import {capitalPresentation} from '../../../src/ui/capital-presentation.js';
 
 test('city names mark modern fallback only before the current year',()=>{
@@ -289,4 +290,20 @@ test('cancelling place search during Core admission restores the last accepted c
    assert.equal(runtime.resolve('builtin:place:fixture:obsolete'),null);
   } finally {finish.resolve();runtime.dispose();}
  }
+});
+
+test('capital review keeps independent duties and rejects duplicate duties at the same seat',()=>{
+ const period={seatName:'Seat',role:'temporary',functions:['administrative'],source:'Fixture'};
+ const periods=[{...period,fromYear:1948,untilDateExclusive:'1950-12-31'},
+  {...period,fromYear:1950},{...period,fromDate:'1951-03-01',functions:['legislative']}];
+ const build=()=>applyCapitalReview({records:[]},{schema:'pando-territorial-capitals-v1',
+  entities:[{countryId:'KOR',status:'documented',periods}]}).KOR;
+ const entry=build();
+ assert.deepEqual(capitalPresentation(entry,'1950-11').current,capitalPresentation(entry,'1950-12').current);
+ const joint=capitalPresentation(entry,'1951-03');
+ assert.equal(joint.current.length,1);
+ assert.match(joint.current[0].label,/\u00b7/);
+ assert.deepEqual(joint.history,[]);
+ periods.push({...period,fromDate:'1951-03-02'});
+ assert.throws(build,/Overlapping/);
 });

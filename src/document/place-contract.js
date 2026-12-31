@@ -53,11 +53,14 @@ export const CAPITAL_FUNCTIONS = Object.freeze(['administrative', 'legislative',
 
 // For an imprecise handover the incoming city is certain only at the
 // end of that month/year. Do not show it on an invented January 1.
-export function capitalActiveAtDate(period, date) {
-  const start = period.fromYear != null ? String(period.fromYear).padStart(4, '0') + '-12-31'
+export function capitalPeriodStart(period) {
+  return period.fromYear != null ? String(period.fromYear).padStart(4, '0') + '-12-31'
     : placeNamePeriodBoundary(period);
+}
+
+export function capitalActiveAtDate(period, date) {
   const end = placeNamePeriodBoundary(period, true);
-  return date >= start && (!end || date < end);
+  return date >= capitalPeriodStart(period) && (!end || date < end);
 }
 
 export function normalizeCapitalPeriods(value) {
