@@ -15,7 +15,14 @@ const box=(x,y)=>({type:'Polygon',coordinates:[[[x,y],[x+1,y],[x+1,y+1],[x,y+1],
 test('native selection changes dated water but reuses land and builtin lake geometry',async()=>{
  const stored=new Map(),asset=(id,geometry)=>{const raw=Buffer.from(JSON.stringify(geometry)),zip=gzipSync(raw),url='assets/data/test-'+id+'.json.gz';stored.set(url,zip);return {url,encoding:'gzip',sha256:createHash('sha256').update(zip).digest('hex'),compressedBytes:zip.length,decodedBytes:raw.length};};
  const land=asset('land',box(0,0)),water=asset('water',box(10,10)),objectRef={domain:'hydroBuiltin',id:'waterbody:test'},geometryRef={id:'waterbody:test:v1',version:1};
- const waterObjects={identities:[{objectRef,entityKind:'lake',name:'Dated',layerId:'lakes',source:'fixture',sourceId:'water'}],geometries:[{geometryRef,asset:water,land}],timelineRecords:{schemaVersion:3,lifetimes:[{id:'life:test',objectRef,validFrom:'1942-01-01',validTo:null}],geometryBindings:[{id:'geometry:test',objectRef,validFrom:'1942-01-01',validTo:null,geometryRef}],propertyBindings:[],parentRelations:[]},builtinLakeStarts:[{id:'lake:test',validFrom:'1938-01-01',validTo:'1950-12-31',source:'https://example.com/source',endSource:'https://example.com/end'}]};
+ const waterObjects={identities:[{objectRef,entityKind:'lake',name:'Dated',layerId:'lakes',source:'fixture',sourceId:'water'}],geometries:[{geometryRef,asset:water,land}],timelineRecords:{schemaVersion:3,lifetimes:[{id:'life:test',objectRef,validFrom:'1942-01-01',validTo:null}],geometryBindings:[{id:'geometry:test',objectRef,validFrom:'1942-01-01',validTo:null,geometryRef}],propertyBindings:[],parentRelations:[]}};
+ const ref={domain:'hydroBuiltin',id:'lake:test'},shape={id:'cached',version:1};
+ const period={objectRef:ref,validFrom:'1938-01-01',validTo:'1950-12-31'};
+ waterObjects.identities.push({objectRef:ref,entityKind:'lake'});
+ waterObjects.timelineRecords.lifetimes.push({...period,id:'life:cached'});
+ waterObjects.timelineRecords.geometryBindings.push({...period,id:'geometry:cached',geometryRef:shape});
+ waterObjects.geometries.push({geometryRef:shape,asset:asset('cached',box(20,20)),land});
+ waterObjects.lakeCache={byId:{'lake:test':waterObjects.geometries[1].asset.sha256}};
  const lakes=[{id:'lake:test',geometry:box(20,20),properties:{category:'lake',min_zoom:3,name:'Builtin',source:'fixture',source_id:'lake',layer_id:'lakes'}}];
  const source=createGlobeAnalyticPhysicalSource({physical:{asset:land,neutralLandPeriods:[],waterObjects},builtinLakes:lakes,readPinnedData:p=>{if(!stored.has(p))throw Error('unknown source');return stored.get(p);}});
  const a=await source.frame('1914-01-01',{zoom:5}),b=await source.frame('1942-01',{zoom:5}),c=await source.frame('2026-12-24',{zoom:5});

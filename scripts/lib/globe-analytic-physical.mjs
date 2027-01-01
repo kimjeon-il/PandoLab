@@ -92,9 +92,10 @@ export function createGlobeAnalyticPhysicalSource({physical,builtinLakes,hydro,h
   const [landModel,waterModel,temporal]=await modules();
   const point=temporal.parseTemporal(input,{nullable:false}),day=(point.precision==='month'?temporal.temporalMonthEnd(point):point).canonical;
   if(!/^\d{4}-\d{2}-\d{2}$/.test(day))fail('exact day or month required');
-  const catalog=physical.waterObjects,selected=waterModel.resolvePhysicalWaterObjects(catalog,day).sort((a,b)=>a.objectRef.id.localeCompare(b.objectRef.id));
+  const catalog=physical.waterObjects,{rows:selected,hidden}=waterModel.selectPhysicalWater(catalog,day);
+  if(catalog.lakeCache && !builtinLakes && catalog.lakeCache.sha256!==hydro?.container?.sha256)fail('stale lake cache');
   const landSpec=landModel.neutralLandAsset(physical.modernCoast?.asset,physical.neutralLandPeriods,day)??physical.asset;
-  const reference=waterModel.physicalWaterReferenceView(catalog,selected,true,waterModel.hiddenBuiltinLakeIds(catalog,day));
+  const reference=waterModel.physicalWaterReferenceView(hidden);
   const assetKey=spec=>spec??null;
   async function direct(spec,cache=geometryAssets,limit=maxGeometryAssets){
    const key=JSON.stringify(assetKey(spec));if(!spec?.sha256)fail('missing source asset fingerprint');

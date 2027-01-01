@@ -64,7 +64,7 @@ export async function buildGlobePreviewAssets({
   const timeline=[];
   if(!development){
     const targets=globeHistoryMonths(month,territorial.readIndex.records,physical.waterObjects.timelineRecords,
-      {lifetimes:physical.waterObjects.builtinLakeStarts??[],geometryBindings:physical.neutralLandPeriods??[]});
+      {lifetimes:[],geometryBindings:physical.neutralLandPeriods??[]});
     let territoryIndex=0,physicalIndex=0;
     const atOrBefore=(a,b)=>compareTemporalKeys(parseTemporal(a).startKey,parseTemporal(b).startKey)<=0;
     for(const target of targets){

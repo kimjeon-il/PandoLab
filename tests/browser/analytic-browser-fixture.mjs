@@ -42,7 +42,7 @@ async function prepare(root){
  const manifest=addJson('fixture/territorial-manifest.json',territorial.manifest);
  if(manifest.sha256!==territorial.manifestSha256)throw Error('territorial fixture digest');
  const physical=createAnalyticPhysicalCatalog([{role:'land',id:'fixture-land',geometry:box(seam-1.1,-1.1,seam+1.1,1.1)},{role:'lake',id:lake,geometry:box(lakePoint[0]-.003,lakePoint[1]-.003,lakePoint[0]+.003,lakePoint[1]+.003),from:nextDay,minZoom:3,properties:{category:'lake',layer_id:'lakes'}}]);
- const built=await prepareAnalyticPhysicalBandArchive({source:physical,physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[{validFrom:nextDay}]}},from:firstDay,to:end,put:(key,bytes)=>assets.set('/fixture/physical-chunks/'+key+'.gz',bytes)});
+ const built=await prepareAnalyticPhysicalBandArchive({source:physical,physical:{waterObjects:{timelineRecords:{lifetimes:[{validFrom:nextDay}],geometryBindings:[]}}},from:firstDay,to:end,put:(key,bytes)=>assets.set('/fixture/physical-chunks/'+key+'.gz',bytes)});
  const physicalManifest=addJson('fixture/physical-manifest.json',built.manifest);
  if(physicalManifest.sha256!==built.manifestSha256)throw Error('physical fixture digest');
  const {index,rows}=fixtureIndex(),catalog=addJson('assets/data/fixture/territorial.json',index),physicalCatalog=addJson('assets/data/fixture/physicalLand.json',{}),hydroCatalog=addJson('assets/data/fixture/lakes.json',{}),labels=addJson('fixture/labels.json',{schemaVersion:1,labels:[]});

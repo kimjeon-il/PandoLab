@@ -10,10 +10,9 @@ import "../../src/rendering/workers/polygon-mesh-core.js";
 import { decodePolygonMesh, encodePolygonMesh, POLYGON_MESH_FORMAT_VERSION } from "../../src/rendering/polygon-mesh-codec.js";
 import "./load-spherical-core.mjs";
 import {parseTemporal} from '../../src/document/temporal.js';
-import {resolvePhysicalWaterObjects,composePhysicalWaterGeometry} from "../../src/data/physical-water-model.js";
-import {decodePhysicalResource,applyPhysicalLandPatch,selectPhysicalLandAsset} from '../../src/data/physical-land-patch.js';
+import {selectPhysicalWater,composePhysicalWaterGeometry} from "../../src/data/physical-water-model.js";
+import {decodePhysicalResource,applyPhysicalLandPatch,neutralLandAsset} from '../../src/data/physical-land-patch.js';
 import {regionalLandLayout} from '../../src/data/map-project-manifest.js';
-import {timelineObjectKey} from "../../src/document/timeline-records.js";
 import {readProjectGenerationContext} from './project-generation-context.mjs';
 
 const defaultRoot=fileURLToPath(new URL("../../",import.meta.url));
@@ -53,10 +52,8 @@ function readPhysicalLand(spec){
 if(physicalMonth){
  const manifestPath=physicalManifestPath,manifest=readJson(manifestPath);
  inputHashes[manifestPath]=sha256(readFileSync(resolve(root,manifestPath)));
- const selected=resolvePhysicalWaterObjects(manifest.waterObjects,physicalMonth).sort((a,b)=>timelineObjectKey(a.objectRef).localeCompare(timelineObjectKey(b.objectRef)));
- const land=selected[0]?.assets.land??manifest.asset;
- if(selected.some(row=>row.assets.land.sha256!==land.sha256))throw Error('Selected waters require one coherent land derivative.');
- const current=selectPhysicalLandAsset(manifest.asset,manifest.modernCoast,land,physicalMonth);
+ const selected=selectPhysicalWater(manifest.waterObjects,physicalMonth).rows;
+ const current=neutralLandAsset(manifest.modernCoast?.asset,manifest.neutralLandPeriods,physicalMonth)??manifest.asset;
  if(!selected.length&&current===manifest.asset)throw Error('No dated physical context is selected for '+physicalMonth);
  collect(readPhysicalLand(current));
  if(selected.length)collect(composePhysicalWaterGeometry(selected.map(row=>readPhysicalAsset(row.assets.asset))));
@@ -65,7 +62,9 @@ if(physicalMonth){
  inputHashes[physicalManifestPath]=sha256(readFileSync(resolve(root,physicalManifestPath)));
  const physicalCatalog=readJson(physicalManifestPath);
  if(physicalCatalog.modernCoast)collect(readPhysicalLand(physicalCatalog.modernCoast.asset));
+ const cached=new Set(Object.values(physicalCatalog.waterObjects?.lakeCache?.byId??{}));
  for(const context of physicalCatalog.waterObjects?.geometries||[]){
+  if(cached.has(context.asset.sha256))continue;
   collect(readPhysicalLand(context.land));collect(readPhysicalAsset(context.asset));
  }
 }

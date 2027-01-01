@@ -1,39 +1,5 @@
-import { compareTemporal, parseTemporal, sharedCalculationCore, temporalContains, temporalMonthEnd } from '../document/temporal.js';
+import { sharedCalculationCore } from '../document/temporal.js';
 import { timelineObjectKey } from '../document/timeline-records.js';
-
-// Pure immutable physical water catalog and derived-mask identity policy.
-const builtinLakeStarts = new WeakMap();
-
-export function hiddenBuiltinLakeIds(catalog, date) {
-  if (!catalog?.builtinLakeStarts) return [];
-  let entries = builtinLakeStarts.get(catalog);
-  if (!entries) {
-    const starts = catalog.builtinLakeStarts;
-    if (!Array.isArray(starts)) throw new TypeError('Invalid built-in lake starts');
-    const ids = new Set();
-    entries = starts.map(({id, validFrom, validTo, source, endSource}) => {
-      if (typeof id !== 'string' || !id || typeof source !== 'string' || !source.startsWith('https://'))
-        throw new TypeError('Invalid built-in lake start evidence');
-      if (ids.has(id)) throw new TypeError('Duplicate built-in lake start: '+id);
-      ids.add(id);
-      const start = parseTemporal(validFrom, {nullable:false});
-      if (start.precision !== 'date') throw new TypeError('Built-in lake visibility requires a display boundary date');
-      const end = validTo == null ? null : parseTemporal(validTo, {nullable:false});
-      if (end && end.precision !== 'date')
-        throw new TypeError('Built-in lake visibility requires a display boundary date');
-      if (end && (typeof endSource !== 'string' || !endSource.startsWith('https://')))
-        throw new TypeError('Invalid built-in lake end evidence');
-      if (end && compareTemporal(start, end) > 0)
-        throw new TypeError('Invalid built-in lake visibility range');
-      return {id, start, end};
-    });
-    builtinLakeStarts.set(catalog, entries);
-  }
-  if (!date) return [];
-  const cursor = parseTemporal(date, {nullable:false});
-  const at = cursor.precision === 'month' ? temporalMonthEnd(cursor) : cursor;
-  return entries.filter(row => !temporalContains(row, at)).map(({id}) => id).sort();
-}
 
 export function resolvePhysicalWaterObjects(catalog, date) {
   if (!catalog || !Array.isArray(catalog.identities) || !Array.isArray(catalog.geometries))throw new Error('Missing common physical-water catalog.');
@@ -48,25 +14,64 @@ export function resolvePhysicalWaterObjects(catalog, date) {
   }, date).entities.map(row => ({...row, identity:identities.get(timelineObjectKey(row.objectRef)), assets:assets.get(JSON.stringify(row.geometryRef))}));
 }
 
-/** Native-selected source water is the only dated water catalog. The separate
- * hydro tile library has no lifetime records, so unknown tile IDs remain
- * untimed; never manufacture perpetual C++ records for them. */
-export function physicalWaterReferenceView(catalog, selected, ready = false, hidden = []) {
-  const known = new Set(catalog.identities.map(row => timelineObjectKey(row.objectRef)));
-  const active = new Set(selected.map(row => timelineObjectKey(row.objectRef)));
-  const replaced = new Set();
-  const hiddenIds = new Set(hidden);
-  if (ready)for (const row of selected)for (const ref of row.assets.replaces||[]) {
-    if (ref?.domain!=='hydroBuiltin'||!ref.id)
-      throw new TypeError('Invalid physical water source replacement reference');
-    replaced.add(timelineObjectKey(ref));
-  }
-  return Object.freeze({
-    isActive:id => {
-      const key = timelineObjectKey({domain:'hydroBuiltin', id:String(id)});
-      return !hiddenIds.has(String(id))&&(!known.has(key)||active.has(key))&&!replaced.has(key);
+// After the first native resolution an immutable catalog can omit permanently
+// active, unchanged pack entries from subsequent queries. Keep all relations
+// together and still apply dated replacements to the complete pack.
+const selectionInputs = new WeakMap();
+function varyingInputs(catalog, selected) {
+  const tr = catalog.timelineRecords;
+  if (!catalog.lakeCache || tr.parentRelations?.length || tr.propertyBindings?.length) return catalog;
+  const fixed = new Set(selected.filter(row =>
+    row.assets?.asset?.sha256 && !row.assets.replaces?.length &&
+    catalog.lakeCache.byId[row.objectRef.id] === row.assets.asset.sha256
+  ).map(row => row.objectRef.id));
+  for (const rows of [tr.lifetimes, tr.geometryBindings]) {
+    const seen = new Set();
+    for (const {objectRef:{id}, validFrom, validTo} of rows) {
+      if (validFrom || validTo || seen.has(id)) fixed.delete(id);
+      seen.add(id);
     }
-  });
+  }
+  if (!fixed.size) return catalog;
+  const varies = row => !fixed.has(row.objectRef.id);
+  const geometryBindings = tr.geometryBindings.filter(varies);
+  const refs = new Set(geometryBindings.map(row => JSON.stringify(row.geometryRef)));
+  return {
+    identities:catalog.identities.filter(varies),
+    geometries:catalog.geometries.filter(row => refs.has(JSON.stringify(row.geometryRef))),
+    timelineRecords:{...tr, geometryBindings, lifetimes:tr.lifetimes.filter(varies)},
+    lakeCache:{byId:Object.fromEntries(Object.entries(catalog.lakeCache.byId).filter(([id]) => !fixed.has(id)))},
+  };
+}
+
+// A hydro pack is only a rendering cache. The timeline chooses the geometry
+// first, including when a lake switches between a cached and a new outline.
+export function selectPhysicalWater(catalog, date) {
+  const inputs = date && selectionInputs.get(catalog) || catalog;
+  const selected = resolvePhysicalWaterObjects(inputs, date);
+  if (date && !selectionInputs.has(catalog)) selectionInputs.set(catalog, varyingInputs(catalog, selected));
+  const packed = inputs.lakeCache?.byId ?? {};
+  const hidden = new Set(Object.keys(packed));
+  const rows = [], replaced = new Set();
+  for (const row of selected) {
+    const id = row.objectRef.id;
+    if (!row.assets?.asset?.sha256 || !row.identity) throw new Error('Unresolved lake geometry '+id);
+    if (packed[id] === row.assets.asset.sha256) hidden.delete(id);
+    else rows.push(row);
+  }
+  for (const row of selected)for (const ref of row.assets.replaces ?? []) {
+    if (ref.domain !== 'hydroBuiltin' || !ref.id) throw new TypeError('Invalid water replacement');
+    hidden.add(ref.id);
+    replaced.add(ref.id);
+  }
+  const visible = rows.filter(row => !replaced.has(row.objectRef.id));
+  visible.sort((a,b) => timelineObjectKey(a.objectRef).localeCompare(timelineObjectKey(b.objectRef)));
+  return {rows:visible, hidden:[...hidden].sort()};
+}
+
+export function physicalWaterReferenceView(hidden) {
+  const excluded = new Set(hidden);
+  return Object.freeze({isActive:id => !excluded.has(String(id))});
 }
 // Runtime and prepared-mesh generation must concatenate the same selected
 // waters in the canonical selection order, including islands and holes.

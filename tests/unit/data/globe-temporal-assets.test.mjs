@@ -328,7 +328,7 @@ test('map build reuse recompiles only an edited lake or country and preserves co
     const first=await build('first',null);
     assert.equal(first.operations['physical-mesh'].generated,3);
     const lifetime=reuseFixture();
-    lifetime.physical.waterObjects.builtinLakeStarts=[{id:'lake-1',validFrom:'1955-12-31',source:'https://example.org/reservoir'}];
+    cachedLake(lifetime.physical.waterObjects,'lake-1');
     const datedLake=await build('lifetime','first',lifetime);
     assert.equal(datedLake.operations['globe-base'].reused,1);
     assert.equal(datedLake.operations['globe-physical'].generated,1);
@@ -338,7 +338,7 @@ test('map build reuse recompiles only an edited lake or country and preserves co
     assert.deepEqual(outputHashes(datedLake.result),outputHashes(coldLifetime));
     assert.deepEqual(datedLake.result.preview,coldLifetime.preview);
     const secondLifetime=reuseFixture();
-    secondLifetime.physical.waterObjects.builtinLakeStarts=[{id:'lake-2',validFrom:'1955-12-31',source:'https://example.org/reservoir'}];
+    cachedLake(secondLifetime.physical.waterObjects,'lake-2');
     const changedMask=await build('second-lifetime','lifetime',secondLifetime);
     assert.equal(changedMask.operations['globe-base'].reused,1);
     assert.equal(changedMask.operations['lake-mesh']?.generated??0,0);
@@ -813,26 +813,34 @@ test('historical contact windows preserve the shared edge after an island change
   assert.equal(contacts().length,1);
 });
 
-test('dated built-in lake visibility gates only the verified reservoir and shares the history cache key',async()=>{
-  const {hiddenBuiltinLakeIds,physicalWaterReferenceView,physicalWaterContextKey}=await import('../../../src/data/physical-water-model.js');
-  const narva='lakes_base:1159116153',natural='lakes_base:peipus';
-  const catalog={identities:[],geometries:[],builtinLakeStarts:[
-    {id:narva,validFrom:'1955-12-31',source:'https://narvamuuseum.ee/est/virtuaalmuuseum/narva-veehoidla/'},
-  ]};
-  const old=hiddenBuiltinLakeIds(catalog,'1919-12'),november=hiddenBuiltinLakeIds(catalog,'1955-11');
-  const december=hiddenBuiltinLakeIds(catalog,'1955-12'),modern=hiddenBuiltinLakeIds(catalog,'2026-12');
-  assert.deepEqual(old,[narva]);
-  assert.deepEqual(november,[narva]);
-  assert.deepEqual(december,[]);
-  assert.deepEqual(modern,[]);
-  assert.equal(physicalWaterReferenceView(catalog,[],true,old).isActive(narva),false);
-  assert.equal(physicalWaterReferenceView(catalog,[],true,old).isActive(natural),true);
-  assert.equal(physicalWaterReferenceView(catalog,[],true,december).isActive(narva),true);
-  assert.equal(physicalWaterReferenceView(catalog,[],true,['lakes_base:local']).isActive(narva),true);
-  assert.notEqual(physicalWaterContextKey([],old),physicalWaterContextKey([],december));
-  assert.equal(physicalWaterContextKey([],modern),physicalWaterContextKey([]));
-  assert.ok(globeHistoryMonths('2026-12',{lifetimes:catalog.builtinLakeStarts,geometryBindings:[]}).includes('1955-12'));
-  assert.throws(()=>hiddenBuiltinLakeIds({...catalog,builtinLakeStarts:[...catalog.builtinLakeStarts,...catalog.builtinLakeStarts]},'1955-12'),/duplicate/i);
+function cachedLake(catalog,id,validTo=null) {
+  const objectRef={domain:'hydroBuiltin',id},geometryRef={id:id+':initial',version:1};
+  const dates={objectRef,validFrom:'1955-12-31',validTo};
+  const asset={sha256:'a'.repeat(64)};
+  catalog.identities.push({objectRef,entityKind:'lake'});
+  catalog.geometries.push({geometryRef,asset,land:asset});
+  catalog.timelineRecords.lifetimes.push({...dates,id:'life:'+id});
+  catalog.timelineRecords.geometryBindings.push({...dates,id:'initial:'+id,geometryRef});
+  catalog.lakeCache={byId:{[id]:asset.sha256}};
+  return objectRef;
+}
+
+test('one lake switches between stored outlines, never drawing the cache twice',async()=>{
+  const {selectPhysicalWater}=await import('../../../src/data/physical-water-model.js');
+  const catalog=reuseFixture().physical.waterObjects,id='lake-1';
+  const objectRef=cachedLake(catalog,id,'2023-06-17');
+  const geometryRef={id:'updated',version:1},asset={sha256:'b'.repeat(64)};
+  catalog.geometries.push({geometryRef,asset,land:asset});
+  catalog.timelineRecords.geometryBindings[0].validTo='2000-01-14';
+  catalog.timelineRecords.geometryBindings.push({id:'later',objectRef,geometryRef,validFrom:'2000-01-15',validTo:'2023-06-17'});
+  const at=date=>selectPhysicalWater(catalog,date);
+  assert.deepEqual(at('1955-11'),{rows:[],hidden:[id]});
+  assert.deepEqual(at('1955-12'),{rows:[],hidden:[]});
+  const switched=at('2000-01');
+  assert.deepEqual(switched.hidden,[id]);
+  assert.deepEqual(switched.rows.map(q=>q.geometryRef),[geometryRef]);
+  assert.deepEqual(at('2000-01-14'),{rows:[],hidden:[]});
+  assert.deepEqual(at('2023-06-18'),{rows:[],hidden:[id]});
 });
 
 test('dated physical water loads verified geometry and keeps its source metadata',async()=>{
@@ -853,10 +861,7 @@ test('dated built-in lake visibility reaches packed globe meshes without changin
   const build=async (month,bounded=false)=>{
     const fixture=reuseFixture();
     fixture.month=month;
-    fixture.physical.waterObjects.builtinLakeStarts=[
-      {id:'lake-1',validFrom:'1955-12-31',source:'https://example.org/reservoir',
-        ...(bounded?{validTo:'2023-06-17',endSource:'https://example.org/satellite'}:{})},
-    ];
+    cachedLake(fixture.physical.waterObjects,'lake-1',bounded?'2023-06-17':null);
     return globeAssets.buildGlobePreviewAssets(fixture);
   };
   const early=await build('1919-12'),modern=await build('2026-12');

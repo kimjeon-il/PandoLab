@@ -21,7 +21,7 @@ for(const compact of [false,true])test('synthetic admitted catalog geometry bind
  assert(resolved.some(r=>r.owner==='SUN'));
  const rows=resolved.map(({owner,asset})=>({id:owner,geometryRef:{id:asset.id,version:asset.version,contentSha256:asset.contentSha256},properties:{...all.get(owner).properties}}));
  const physical=createAnalyticPhysicalCatalog([{role:'land',id:'land',geometry:box},{role:'lake',id:'lake0',geometry:box,minZoom:4,properties:{category:'lake',layer_id:'lakes'}}]);
- const built=await prepareAnalyticPhysicalBandArchive({source:physical,physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},from:'1942-01-01',to:'1942-02-01',put(){}});
+ const built=await prepareAnalyticPhysicalBandArchive({source:physical,physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]}}},from:'1942-01-01',to:'1942-02-01',put(){}});
  const project={format:'pandolab-map-project-manifest',schemaVersion:1,projectId:'fixture-world',name:'Fixture',documentFormat:'pandolab-project-state',resources:Object.fromEntries(MAP_PROJECT_ROLES.map(role=>[role,{catalog:'assets/data/fixture/'+role+'.json'}])),relatedProjects:[]};
  const projectCatalogs=Object.fromEntries(MAP_PROJECT_ROLES.map(role=>[role,{catalog:project.resources[role].catalog,sha256:role==='territorial'?indexSha:h,bytes:role==='territorial'?raw.length:100}]));
  const asset=(url,sha256=h)=>({url,sha256,compressedBytes:100,decodedBytes:100,encoding:'identity'});

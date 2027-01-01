@@ -16,7 +16,7 @@ export function physicalCalendar(physical,from,to){
  DAY(from);DAY(to);if(from>to)fail('reversed calendar');
  const cat=physical.waterObjects,tr=cat.timelineRecords,days=new Set([from]);
  const add=d=>{if(d&&d>=from&&d<=to)days.add(d)};
- for(const r of [...(physical.neutralLandPeriods??[]),...(physical.modernCoast?[physical.modernCoast]:[]),...(tr.lifetimes??[]),...(tr.geometryBindings??[]),...(tr.propertyBindings??[]),...(tr.parentRelations??[]),...(cat.builtinLakeStarts??[])]){
+ for(const r of [...(physical.neutralLandPeriods??[]),...(physical.modernCoast?[physical.modernCoast]:[]),...(tr.lifetimes??[]),...(tr.geometryBindings??[]),...(tr.propertyBindings??[]),...(tr.parentRelations??[])]){
   if(r.validFrom)add(keyDay(parseTemporal(r.validFrom,{nullable:false}).startKey));
   if(r.validTo){const k=parseTemporal(r.validTo,{nullable:false}).endKey;if(keyDay(k)!==MAX)add(keyDay(temporalFollowingDay(k)));}
  }

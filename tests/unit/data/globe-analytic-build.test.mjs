@@ -582,7 +582,7 @@ test('editing one face rebuilds only its latitude band and label and matches an 
   const topology=prepareTopology(readPinnedData,reuse,analyticBandGrid,day,progress);
   const {spec:archive,assets}=build(inputs,reuse,{preferredDay:day,progress,readPinnedData,topology});
   const emit=(path,bytes)=>assets.set(path,bytes);
-  const physical=await buildAnalyticPhysicalArchive({physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},
+  const physical=await buildAnalyticPhysicalArchive({physical:{waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]}}},
    physicalSha256:d,hydroSha256:d,sourceFactory:()=>createAnalyticPhysicalCatalog([]),emit,reuse});
   const records={schemaVersion:3,lifetimes:[],geometryBindings:[],parentRelations:[],propertyBindings:[]};
   const readIndex={schemaVersion:1,sourceHashes:[],identities:[],records};
@@ -750,7 +750,7 @@ test('publication fails closed on legacy packets or changed source receipt',asyn
   vertices:topology.vertexTransport,readPinnedData:read,emit:(p,bytes)=>assets.set(p,bytes)});
  const files=new Map([...assets].map(([path,bytes])=>[path,{sha256:hash(bytes),bytes:bytes.length}]));
  const emit=(name)=>{const b=Buffer.from(name),sha256=hash(b),url='assets/data/analytic-source/'+name+'-'+sha256+'.json.gz';files.set(url,{sha256,bytes:b.length});return {url,sha256,encoding:'gzip',compressedBytes:b.length,decodedBytes:b.length};};
- const d='a'.repeat(64),box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]},physicalCatalog={waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},source=createAnalyticPhysicalCatalog([{role:'land',id:'neutral-land',geometry:box}]);
+ const d='a'.repeat(64),box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]},physicalCatalog={waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]}}},source=createAnalyticPhysicalCatalog([{role:'land',id:'neutral-land',geometry:box}]);
  const physical=await buildAnalyticPhysicalArchive({physical:physicalCatalog,physicalSha256:d,hydroSha256:d,sourceFactory:()=>source,emit:(p,b)=>{assets.set(p,b);files.set(p,{sha256:hash(b),bytes:b.length});}});
  const a={...spec,physical,schemaVersion:1,renderer:'analytic-source-v1',coreRead:{},countryLabels:emit('labels'),physicalCatalog:'land',physicalCatalogSha256:d,hydroCatalog:'lake',hydroCatalogSha256:d,territorialCatalogSha256:d};
  const catalogs={territorial:{sha256:d},physicalLand:{catalog:'land',sha256:d},lakes:{catalog:'lake',sha256:d},preparedMeshes:{current:false}};
@@ -854,7 +854,7 @@ test('packed analytic members preserve exact coordinates, crossings and dated sh
 });
 
 test('physical archive exact source pair cache bypasses raw reload; changed hydro preserves unchanged content',async()=>{
- const d='a'.repeat(64),e='b'.repeat(64),box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]},physical={waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]},builtinLakeStarts:[]}},source=createAnalyticPhysicalCatalog([{role:'land',id:'neutral-land',geometry:box}]);
+ const d='a'.repeat(64),e='b'.repeat(64),box={type:'Polygon',coordinates:[[[0,0],[1,0],[1,1],[0,1],[0,0]]]},physical={waterObjects:{timelineRecords:{lifetimes:[],geometryBindings:[]}}},source=createAnalyticPhysicalCatalog([{role:'land',id:'neutral-land',geometry:box}]);
  const reuse=cache(),build=async(hydroSha256,sourceFactory)=>{const assets=new Map(),meta=await buildAnalyticPhysicalArchive({physical,physicalSha256:d,hydroSha256,sourceFactory,emit:(p,b)=>assets.set(p,b),reuse});return {assets,meta};};
  const a=await build(d,()=>source),b=await build(d,()=>{throw Error('unchanged source should not reload');}),c=await build(e,()=>source);
  assert.deepEqual(a.assets,b.assets);assert.deepEqual(a.assets,c.assets);assert.ok(b.meta.cachedChunks>0);assert.ok(c.meta.cachedChunks>0);
@@ -862,7 +862,7 @@ test('physical archive exact source pair cache bypasses raw reload; changed hydr
 
 test('a new land edition keeps water and lake chunks and matches an uncached publication',async()=>{
  const polygon=x=>({type:'Polygon',coordinates:[[[x,0],[x+1,0],[x+1,1],[x,1],[x,0]]]});
- const physical={waterObjects:{timelineRecords:{},builtinLakeStarts:[]}};
+ const physical={waterObjects:{timelineRecords:{}}};
  const reuse=cache();
  async function publish(x,records){
   const loads=[],assets=new Map();
