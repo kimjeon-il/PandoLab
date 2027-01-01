@@ -329,6 +329,32 @@ test('virtual windows bound mounted rows and preserve the final partial grid row
   assert.equal(end.end,100001);assert.equal(end.after,0);
 });
 
+test('occupation details show only the concise administration relationship and preserve ordinary descriptions',()=>{
+  const nodes=new Map(),get=id=>{if(!nodes.has(id))nodes.set(id,fakeElement(id));return nodes.get(id);};
+  const createdPanels=[];
+  get('objectDetailCapitals').before=node=>{createdPanels.push(node);node.remove=()=>{createdPanels.splice(createdPanels.indexOf(node),1);};};
+  let view={administration:{phase:'wartime',kind:'군사행정청',occupier:{name:'오스트리아-헝가리'},occupierId:'AHU',occupierActive:true,owner:{name:'폴란드'},territorialOwnerId:'POL',ownerActive:false,referenceDate:'1915-01-01',regionalOwners:[]}};
+  let info={name:'폴란드 군정총독부',formalName:'폴란드 군정 총독부',description:'오스트리아-헝가리군의 관리 지역'};
+  const panel=createObjectDetailsPanel({document:{getElementById:get,createElement:fakeElement},surfaces:{openSurface(){return true;},closeSurface(){return true;}},displayInfo:()=>info,relations:()=>view});
+  const select=id=>panel.syncSelection({projectGeneration:1,selection:{items:[ref(id)]}});
+  select('LMG');
+  assert.equal(get('objectDetailAffiliation').textContent,'오스트리아-헝가리의 군정총독부');
+  assert.equal(get('objectDetailDescription').textContent,'');
+  assert.equal(get('objectDetailDescription').hidden,true);
+  assert.deepEqual(createdPanels,[]);
+  view={administration:{phase:'wartime',kind:'민정청',occupier:{name:'독일'}}}; select('KKA');
+  assert.equal(get('objectDetailAffiliation').textContent,'독일의 민정청');
+  view={administration:{phase:'transition',kind:'점령지 이관 과도기',owner:{name:'유고슬라비아'}}}; select('YOT');
+  assert.equal(get('objectDetailAffiliation').textContent,'점령지 이관 과도기');
+  view={parentName:'영국',affiliationType:'식민지'};
+  info={name:'지역',formalName:'지역 정식명칭',description:'영국의 관리 지역'};select('ordinary');
+  assert.equal(get('objectDetailAffiliation').textContent,'영국의 식민지');
+  assert.equal(get('objectDetailDescription').textContent,'영국의 관리 지역');
+  assert.equal(get('objectDetailDescription').hidden,false);
+  assert.deepEqual(createdPanels,[]);
+  panel.dispose();
+});
+
 test('capital presentation distinguishes a temporary legislative seat from the legal capital',()=>{
   const berlin={role:'capital',name:'베를린',functions:[],fromDate:'1990-10-03',untilDateExclusive:'1999-09-07'};
   const bonn={role:'temporary',name:'본',functions:['legislative'],fromDate:'1990-10-03',untilDateExclusive:'1999-09-07'};
@@ -336,7 +362,7 @@ test('capital presentation distinguishes a temporary legislative seat from the l
   const data={status:'documented',periods:[berlin,bonn,berlinLater]};
   const before=capitalPresentation(data,'1999-08'),after=capitalPresentation(data,'1999-09');
   assert.deepEqual(before.current,[{label:'수도',value:'베를린'},{label:'의회 소재지',value:'본'}]);
-  assert.deepEqual(after.current,[{label:'수도 (입법)',value:'베를린'}]);
+  assert.deepEqual(after.current,[{label:'수도',value:'베를린'}]);
   assert.deepEqual(after.history,[]);
   assert.deepEqual(capitalPresentation({...data,periods:[{...bonn,functions:[]}]},'1999-08').current,
     [{label:'임시수도',value:'본'}]);

@@ -302,7 +302,9 @@ test('capital review keeps independent duties and rejects duplicate duties at th
  assert.deepEqual(capitalPresentation(entry,'1950-11').current,capitalPresentation(entry,'1950-12').current);
  const joint=capitalPresentation(entry,'1951-03');
  assert.equal(joint.current.length,1);
- assert.match(joint.current[0].label,/\u00b7/);
+ assert.equal(joint.current[0].label,'임시수도');
+ assert.ok(entry.periods.some(row=>row.functions.includes('administrative')));
+ assert.ok(entry.periods.some(row=>row.functions.includes('legislative')));
  assert.deepEqual(joint.history,[]);
  periods.push({...period,fromDate:'1951-03-02'});
  assert.throws(build,/Overlapping/);

@@ -37,7 +37,6 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
     {name:'info', button:get('objectDetailTabInfo'), pane:get('objectDetailInfoPane')},
     {name:'history', button:get('objectDetailTabHistory'), pane:get('objectDetailHistoryPane')},
   ];
-  let administrationPanel=null;
   let currentKey = null, projectGeneration = null, disposed = false;
   let capitalSelection = null;
   let renderedGroups = new Map();
@@ -242,31 +241,12 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
     const affiliationSubjectName = view.affiliationSubjectName||parentName;
     const subtitle=parentName?(type?`${affiliationSubjectName}의 ${type}`:`${parentName} 소속`):'';
     const admin=view.administration;
-    administrationPanel?.remove();
-    administrationPanel=null;
     if(admin){
-      const phase={wartime:'전시 점령',postwar:'전후 군정',transition:'점령지 이관기'}[admin.phase];
-      affiliation.textContent=phase+' · '+admin.kind;
-      administrationPanel=document.createElement('div');
-      administrationPanel.className='ui-content-section';
-      capitals.before(administrationPanel);
-      function relation(label,subject,id,active,date){
-        if(!subject)return;
-        const line=document.createElement('div');
-        administrationPanel.append(line);
-        line.append(label+' ');
-        if(!active){line.append(subject.name+(date?' ('+date+' 기준)':''));return;}
-        const button=document.createElement('button');
-        button.type='button';button.className='ui-button';button.textContent=subject.name;
-        button.addEventListener('click',async()=>{
-          try{if(!disposed)await selectObject(id);}catch(error){onError(error);}
-        });
-        line.append(button);
-      }
-      relation(admin.phase==='postwar'?'관리국':'점령국',admin.occupier,admin.occupierId,admin.occupierActive);
-      relation(admin.regionalOwners?.length?'기타 지역 원소속국':'원소속국',admin.owner,admin.territorialOwnerId,admin.ownerActive,admin.referenceDate);
-      for(const region of admin.regionalOwners??[])
-        relation('지역별 원소속국',region.owner,region.territorialOwnerId,region.ownerActive,region.validFrom);
+      const subject=admin.occupier?.name?.trim()||'';
+      const kind=admin.kind==='군사행정청'?'군정총독부':admin.kind;
+      affiliation.textContent=subject?`${subject}의 ${kind}`:kind;
+      description.textContent='';
+      description.hidden=true;
     }else if (affiliation.textContent!==subtitle)affiliation.textContent = subtitle;
     affiliation.hidden = !admin&&!parentName;
     const groups = groupObjectDetailChildren(view.children);
@@ -314,7 +294,6 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
       clearHover();
       currentKey = null; projectGeneration = null; capitalSelection = null; renderedGroups.clear();
       if (affiliation.textContent!=='')affiliation.textContent = '';
-      administrationPanel?.remove();administrationPanel=null;
       affiliation.hidden = true; description.textContent=''; description.hidden=true;
       if (groupHost.children.length)groupHost.replaceChildren();
       surfaces.closeSurface('details');
@@ -326,7 +305,6 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
     const nextTitle = info?.name||'이름 없는 객체';
     if (title.textContent!==nextTitle)title.textContent = nextTitle;
     const descriptionText=[
-      info?.formalName&&info.formalName!==nextTitle?info.formalName:'',
       info?.unmapped?'이 시점의 경계 자료 없음':'',
       typeof info?.description==='string'?info.description.trim():'',
     ].filter(Boolean).join('\n');
@@ -349,7 +327,7 @@ export function createObjectDetailsPanel({document, surfaces, displayInfo, loadC
   return Object.freeze({syncSelection, reveal, selectTab, clearHover, dispose() {
     if (disposed)return;
     clearHover();
-    administrationPanel?.remove();disposed = true;stopVirtual();renderedGroups.clear();
+    disposed = true;stopVirtual();renderedGroups.clear();
     for (const unsubscribe of subscriptions.splice(0))unsubscribe();
   }});
 }
