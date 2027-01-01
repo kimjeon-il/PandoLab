@@ -3,6 +3,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {createFaceOutlines} from '../../scripts/lib/globe-face-outlines.mjs';
 import {lastDay,facePeriods} from '../../scripts/lib/globe-face-periods.mjs';
 import {encodeFaceTopology} from './face-topology.mjs';
+import {exactBoundaryPartition} from './face-parity.mjs';
 import {canonicalSourcePair,exactSourceStep,exactSourceSubdivision,sourcePairKey} from './face-source-interpolation.mjs';
 import {topologyCells} from '../../scripts/lib/globe-analytic-topology.mjs';
 import {makePoint,readGlobeOutlines,worldFaceRoot} from '../../scripts/lib/globe-analytic-outlines.mjs';
@@ -70,7 +71,8 @@ export function carryUniformEdits(data,encoded,receipt,parent){
   // A run edit or a partial preview alone cannot authorize that split.
   const dated=receipt.edits.flatMap(({request,stamp,approval})=>
     stamp&&approval?.confirmed===true&&approval.stamp===stamp&&approval.sources?.length?
-      (request?.territories??[]).filter(t=>t.selection||t.faceChanges):[]);
+      (request?.territories??[]).filter(t=>t.geometry&&
+        (t.selection||t.faceChanges||Object.keys(t).every(k=>['id','start','end','geometry'].includes(k)))):[]);
   const separated=new Set();
   function edits(a,b){
     const counts=new Map();
@@ -101,13 +103,16 @@ export function carryUniformEdits(data,encoded,receipt,parent){
         outlines.add(value.contentSha256);
         if(prior!==value.contentSha256||q.from>p.from||q.to<p.to){
           const covers=t=>t.id===owner&&t.start<=from&&t.end>=to;
-          const approved=dated.some(t=>covers(t)&&hash(t.geometry)===value.contentSha256)||
+          // Complete replacements can rotate rings or acquire shared junctions.
+          // Require an exact partition of every approved edge in that case.
+          const approved=dated.some(t=>covers(t)&&(hash(t.geometry)===value.contentSha256||
+            (!t.selection&&!t.faceChanges&&exactBoundaryPartition(t.geometry,after,q.faces,from))))||
             reviewed.some(t=>covers(t)&&t.previous===prior&&t.expected===value.contentSha256);
           // A dated edit can leave a shorter, untouched suffix in the old
           // catalog period. Verify the same faces, outlines
           // and require approval for every day on which a write took place.
           const retained=!approved&&prior===value.contentSha256&&hash(p.faces)===hash(q.faces)&&
-            reviewed.some(t=>t.id===owner&&t.start<=p.to&&t.end>=p.from)&&
+            [reviewed,dated].some(list=>list.some(t=>t.id===owner&&t.start<=p.to&&t.end>=p.from))&&
             affected.filter(t=>t.owners.includes(owner)&&t.start<=to&&t.end>=from).every(span=>
               reviewed.some(t=>t.id===owner&&t.start<=(span.start>from?span.start:from)&&
                 t.end>=(span.end<to?span.end:to)&&t.previous===prior&&t.expected===prior));

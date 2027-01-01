@@ -752,6 +752,22 @@ test('a reviewed join survives a uniform shared edit but rejects a one-sided cha
   }
   assert.throws(()=>datedReplacement(false),/Nonuniform reviewed boundary/);
   assert.throws(()=>datedReplacement(false,true),/Nonuniform reviewed boundary/);
+  function completeReplacement(approved){
+    const data=reviewedData(),earlier='1918-10-29';
+    data.owners.values().next().value[0].from=earlier;
+    data.displayCoalescences[0].left.from=earlier;
+    const w=faceWorkspace(data);
+    const request={territories:[{id,start:a,end:a,geometry:{
+      type:'Polygon',coordinates:[[[2,0],[1,1],[0,0],[2,0]]]
+    }}]};
+    const {ranges}=w.edit(request,true);
+    if(!approved)request.territories[0].geometry=geometry;
+    const stamp=sha(request),approval={stamp,confirmed:true,sources:[{sha256:sha(geometry)}]};
+    const encoded=w.encode({edits:[{request,ranges,stamp,approval}]}).files;
+    return readGlobeOutlines(p=>encoded.get(p));
+  }
+  assert.throws(()=>completeReplacement(false),/Nonuniform reviewed boundary/);
+  assert.deepEqual(completeReplacement(true).displayCoalescences,[]);
   function datedAddition(approve){
     const data=reviewedData();
     const workspace=faceWorkspace(data),later='1918-11-01';
