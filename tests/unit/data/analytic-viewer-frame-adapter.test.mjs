@@ -61,7 +61,7 @@ test('GPU world atlas publishes source sample textures without per-screen CPU sa
  const updatePaint=(frameId)=>{const f={...frame,frameId};assert(a.renderFrame(f).succeeded);assert(a.commitVisualFrame(f));assert.deepEqual(presented.gpuAtlas.palette,composeAtlasPalette(atlas,presented.gpuAtlas.histories,presented.context.style));assert.deepEqual(presented.gpuAtlas.ownerMeta,composeAtlasOwnerMeta(atlas,presented.gpuAtlas.histories,presented.context.style));};
  let prior=presented.gpuAtlas;style.country.set('A',{...style.country.get('A'),rgba:[128,0,0,255]});style.revision++;updatePaint(33);assert.notStrictEqual(presented.gpuAtlas.palette,prior.palette);assert.strictEqual(presented.gpuAtlas.ownerMeta,prior.ownerMeta,'country color does not change encoded owner identity');
  prior=presented.gpuAtlas;style.borderOwnerRoles=new Map([['A',2]]);style.revision++;updatePaint(34);assert.strictEqual(presented.gpuAtlas.palette,prior.palette,'border roles do not change fill palette');assert.notStrictEqual(presented.gpuAtlas.ownerMeta,prior.ownerMeta);
- prior=presented.gpuAtlas;style.borderOwnerRoles.set('A',4);style.revision++;updatePaint(35);assert.strictEqual(presented.gpuAtlas.palette,prior.palette);assert.notStrictEqual(presented.gpuAtlas.ownerMeta,prior.ownerMeta,'in-place raw role-map change is observed');assert.equal(presented.gpuAtlas.ownerMeta.roles[4],4);
+ prior=presented.gpuAtlas;style.borderOwnerRoles.set('A',4);style.revision++;updatePaint(35);assert.strictEqual(presented.gpuAtlas.palette,prior.palette);assert.notStrictEqual(presented.gpuAtlas.ownerMeta,prior.ownerMeta,'in-place raw role-map change is observed');assert.equal(presented.gpuAtlas.ownerMeta.roles[7],1);
  prior=presented.gpuAtlas;style.country=new Map([...style.country].reverse());style.revision++;updatePaint(36);assert.strictEqual(presented.gpuAtlas.palette,prior.palette,'country map order is irrelevant to fill');assert.notStrictEqual(presented.gpuAtlas.ownerMeta,prior.ownerMeta,'country map order defines global owner encodings');
  prior=presented.gpuAtlas;style.country.set('A',{...style.country.get('A'),visible:false});style.revision++;updatePaint(37);assert.notStrictEqual(presented.gpuAtlas.palette,prior.palette);assert.notStrictEqual(presented.gpuAtlas.ownerMeta,prior.ownerMeta,'owner visibility changes both inputs');
  prior=presented.gpuAtlas;style.backgroundRGBA=[90,80,70,255];style.revision++;updatePaint(38);assert.strictEqual(presented.gpuAtlas.palette,prior.palette);assert.strictEqual(presented.gpuAtlas.ownerMeta,prior.ownerMeta,'background-only change is a shader uniform');
@@ -154,4 +154,23 @@ test('one administration keeps its base owner outside a dated regional intersect
  style.country.get('A').regionIds=['D','X'];
  assert.throws(()=>composeAtlasPalette(atlas,new Map([...histories,[2,['D','X','A']]]),
    {country:new Map([...style.country,['X',{visible:true,rgba:base}]])}),/conflicting regional/);
+});
+
+test('selection outlines use exact object membership instead of displayed owner and hierarchy',()=>{
+ const country=new Map(['P','C','D','N'].map(id=>[id,{visible:true,rgba:[1,2,3,255]}]));
+ const histories=new Map([[1,['P']],[2,['P','C']],[3,['P','D']],[4,['C']],[5,['N']],[6,['P','C','D']]]);
+ const atlas={territory:[{kind:'face',face:0,faces:[]},...[1,2,3,4,5,6].map(face=>({kind:'face',face,faces:[face]}))],physical:[]};
+ const roles=borderOwnerRoles=>composeAtlasOwnerMeta(atlas,histories,{country,borderOwnerRoles}).roles;
+ const row=(data,slot)=>Array.from(data.subarray(slot*4,slot*4+4));
+ const parent=roles(new Map([['P',4]]));
+ assert.deepEqual(row(parent,1),row(parent,2),'parent directly owned and child-covered faces share its exact membership');
+ assert.deepEqual(row(parent,2),row(parent,3),'child-child seam is not a parent outline');
+ assert.notDeepEqual(row(parent,2),row(parent,4),'child beyond the parent source boundary cannot extend its outline');
+ assert.deepEqual(row(parent,4),row(parent,5),'unrelated and child-only areas are outside the selected parent');
+ const children=roles(new Map([['P',4],['C',3],['D',3]]));
+ assert.equal(row(children,2)[3],row(children,3)[3]);
+ assert.notEqual(row(children,2)[2],row(children,3)[2],'distinct selected children of equal priority retain their individual outlines');
+ assert.notEqual(row(children,2)[2],row(children,6)[2],'overlapping selections retain the exact membership set, not its maximum role');
+ const hidden=new Map(country);hidden.set('P',{...country.get('P'),visible:false});
+ assert.deepEqual(row(composeAtlasOwnerMeta(atlas,histories,{country:hidden,borderOwnerRoles:new Map([['C',4]])}).roles,2),row(roles(new Map([['C',4]])),2),'visibility of another object is irrelevant to the selected source outline');
 });

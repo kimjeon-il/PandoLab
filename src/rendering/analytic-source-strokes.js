@@ -1,5 +1,6 @@
 import {rat,num} from './globe-analytic-rational.js';
 import {globeVector} from './globe-camera.js';
+import {selectionBoundaryRole} from './analytic-selection-boundary.js';
 const dot=(a,b)=>a.reduce((s,n,i)=>s+n*b[i],0),radians=Math.PI/180;
 const finite=x=>Number.isFinite(x),asNum=x=>typeof x==='number'?x:num(rat(x));
 const lerp=(a,b,t)=>a.map((x,i)=>x+(b[i]-x)*t);
@@ -8,10 +9,10 @@ const fail=m=>{throw Error('Analytic source strokes: '+m)};
 function lineColor(s){if(!s||!finite(s.width)||!finite(s.alpha)||s.width<0||s.alpha<0||s.alpha>1)fail('invalid line appearance');return {...s,rgba:rgba(s.rgba)}}
 function ownerChain(source,face,day){return face?(source.ownerHistories.get(face)?.find(r=>r.from<=day&&day<=r.to)?.ids??[]):[];}
 function visible(chain,paint){return chain.filter(id=>{if(!paint.has(id))fail('missing source owner paint '+id);return paint.get(id)===true});}
-function roleFor(l,r,styles,selected){const left=l.at(-1)??null,right=r.at(-1)??null;if(left===right&&l[0]===r[0])return null;
- const codes=[...new Set([...l,...r])].filter(id=>l.includes(id)!==r.includes(id)).map(id=>selected.get(id)??0),code=Math.max(0,...codes);
- if(code&&styles.roles[code]?.width>0&&styles.roles[code]?.alpha>0)return{...styles.roles[code],priority:code+2};
- if(!styles.borders)return null;
+function roleFor(l,r,styles,selected){
+ const code=selectionBoundaryRole(l,r,selected,role=>styles.roles[role]?.width>0&&styles.roles[role]?.alpha>0);
+ if(code)return{...styles.roles[code],priority:code+2};
+ const left=l.at(-1)??null,right=r.at(-1)??null;if(left===right&&l[0]===r[0]||!styles.borders)return null;
  const internal=l.length&&r.length&&l[0]===r[0];return{...(internal?styles.internal:styles.normal),priority:internal?1:2};}
 function cutRange(a,b,w,s,e,n){let lo=0,hi=1;for(const [p,q]of [[a[0]-b[0],a[0]-w],[b[0]-a[0],e-a[0]],[a[1]-b[1],a[1]-s],[b[1]-a[1],n-a[1]]]){if(!p){if(q<0)return null;continue}const t=q/p;if(p<0)lo=Math.max(lo,t);else hi=Math.min(hi,t);if(lo>hi)return null}return [lerp(a,b,lo),lerp(a,b,hi)]}
 function distance(p,a,b){const dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy||1)));return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy)}

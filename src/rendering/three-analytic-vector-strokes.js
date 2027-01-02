@@ -1,4 +1,5 @@
 import {createGlobeRangeCuller} from './globe-spatial-partition.js';
+import {SELECTION_BOUNDARY_GLSL,selectionMembershipChanges} from './analytic-selection-boundary.js';
 // Output is a full-frame, transient GPU coverage mask, not a sampled world
 // map. Each channel stores max coverage of an original vector stroke role.
 // The exact vector fill and source picking remain authoritative.
@@ -7,7 +8,8 @@ precision highp float;
 attribute vec3 startPoint,endPoint,sourcePair;
 uniform vec3 eye,right,up,forward;
 uniform vec2 viewportSize,screenCenter,borderWidth,physicalSize;
-uniform sampler2D physicalMeta,ownerMeta,ownerRoles;
+uniform sampler2D physicalMeta,ownerMeta;
+uniform highp sampler2D ownerRoles;
 uniform vec2 ownerSize;
 uniform int enabledStrokeRoles;
 uniform float focal,dpr,bordersEnabled,hydroWidth;
@@ -21,6 +23,7 @@ ivec2 slotCoord(int slot,vec2 size){
  int w=int(size.x);
  return ivec2(slot%w,slot/w);
 }
+${SELECTION_BOUNDARY_GLSL}
 void main(){
  gl_Position=vec4(2.,2.,0.,1.);strokePoint=vec2(0.);strokeLength=strokeRadius=strokeAlpha=strokeRole=strokeVertical=0.;
  // The source pair survives selection, zoom and transfers of ownership.
@@ -34,13 +37,12 @@ void main(){
  if(role==0){
   ivec2 l=slotCoord(a,ownerSize),r=slotCoord(b,ownerSize);
   vec4 leftId=texelFetch(ownerMeta,l,0),rightId=texelFetch(ownerMeta,r,0);
-  if(all(equal(leftId.rg,rightId.rg)))return;
-  bool internalEdge=any(notEqual(leftId.ba,vec2(0.)))&&all(equal(leftId.ba,rightId.ba));
-  role=internalEdge?1:0;
-  if(enabledStrokeRoles!=0){
-   vec2 selectedPair=max(texelFetch(ownerRoles,l,0).rg,texelFetch(ownerRoles,r,0).rg);
-   int selectedId=int(round(255.*(internalEdge?selectedPair.x:max(selectedPair.x,selectedPair.y))));
-   if(selectedId>0&&selectedId<7&&(enabledStrokeRoles&(1<<selectedId))!=0)role=4+selectedId;
+  int selectedId=enabledStrokeRoles!=0?selectedBoundaryRole(texelFetch(ownerRoles,l,0),texelFetch(ownerRoles,r,0),enabledStrokeRoles):0;
+  if(selectedId>0)role=4+selectedId;
+  else{
+   if(all(equal(leftId.rg,rightId.rg)))return;
+   bool internalEdge=any(notEqual(leftId.ba,vec2(0.)))&&all(equal(leftId.ba,rightId.ba));
+   role=internalEdge?1:0;
   }
  }else if(role==1){
   role=0;
@@ -131,19 +133,19 @@ function layoutSegments(cell,bank){
 }
 // Trim only a provably invisible suffix, including vacant arena slots.
 // Keep offsets fixed for incremental uploads and leave interior gaps to GLSL.
-function drawableCount(cell,meta){
+function drawableCount(cell,meta,roles=null,selected=0){
  const rows=cell.rows,bytes=meta?.image?.data;
  if(!bytes)return rows.length/9;
- const identity=meta.id??meta;
- if(cell.metaIdentity===identity&&cell.metaVersion===meta.version)return cell.drawCount;
+ const identity=meta.id??meta,roleRows=roles?.image?.data;
+ if(cell.metaIdentity===identity&&cell.metaVersion===meta.version&&cell.roleTexture===roles&&cell.roleVersion===roles?.version&&cell.selectedMask===selected)return cell.drawCount;
  let end=rows.length;
  for(;end;end-=9){
   const a=rows[end-3],b=rows[end-2];
   if(a===b)continue;
   if(rows[end-1]===1||4*Math.max(a,b)+1>=bytes.length||
-     bytes[4*a]!==bytes[4*b]||bytes[4*a+1]!==bytes[4*b+1])break;
+     bytes[4*a]!==bytes[4*b]||bytes[4*a+1]!==bytes[4*b+1]||selectionMembershipChanges(roleRows,a,b,selected))break;
  }
- cell.metaIdentity=identity;cell.metaVersion=meta.version;
+ cell.metaIdentity=identity;cell.metaVersion=meta.version;cell.roleTexture=roles;cell.roleVersion=roles?.version;cell.selectedMask=selected;
  return cell.drawCount=end/9;
 }
 function bindSegments(cell){
@@ -221,8 +223,9 @@ export function createVectorStrokeGpuPlan(THREE,source,uniforms,resources=new We
   },
   prepare(c,{padding=8,horizonPadding=1e-5,warm=false}={}){
    const layers=uniforms.vectorLayers?.value??4,owners=uniforms.ownerMeta?.value,water=uniforms.physicalMeta?.value;
-   const outlines=uniforms.bordersEnabled?.value!==0||!!uniforms.enabledStrokeRoles?.value;
-   const key=[c.viewportWidth,c.viewportHeight,padding,horizonPadding,warm,layers,outlines,owners,owners?.version,water,water?.version];
+   const selected=uniforms.enabledStrokeRoles?.value??0,roles=selected?uniforms.ownerRoles?.value:null;
+   const outlines=uniforms.bordersEnabled?.value!==0||!!selected;
+   const key=[c.viewportWidth,c.viewportHeight,padding,horizonPadding,warm,layers,outlines,owners,owners?.version,water,water?.version,roles,roles?.version,selected];
    // Both arena slots and immutable shared rows share instanceCount.
    const reusable=pool.current===scene&&lastPrepared&&key.every((v,i)=>Object.is(v,lastPrepared.key[i]));
    if(reusable&&lastPrepared.camera===c.camera)return;
@@ -238,7 +241,7 @@ export function createVectorStrokeGpuPlan(THREE,source,uniforms,resources=new We
     // includes space below the globe, but no endpoint can use that space.
     cell.mesh.visible=(warm||(cell.hydro?layers>cell.hydroRole:outlines))&&visible(cell.bounds,0,1);
     if(!cell.mesh.visible)continue;
-    const count=warm?cell.rows.length/9:drawableCount(cell,cell.hydro?water:owners);
+    const count=warm?cell.rows.length/9:drawableCount(cell,cell.hydro?water:owners,cell.hydro?null:roles,cell.hydro?0:selected);
     if(!count){cell.mesh.visible=false;continue;}
     bindSegments(cell);cell.geometry.instanceCount=count;
     submittedCells++;submittedSegments+=count;

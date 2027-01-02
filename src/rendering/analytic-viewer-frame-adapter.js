@@ -1,5 +1,6 @@
 import {queryVectorWorld} from './analytic-vector-world.js';
 import {atlasSupportsDay} from './analytic-display-atlas.js';
+import {selectionMembership} from './analytic-selection-boundary.js';
 // Exact sample renderer bridge: production shell supplies camera/input, source
 // metadata, labels and the same map presentation session. No triangle packets.
 import {resourceUpdate} from '../runtime/resource-dependency-policy.js';
@@ -104,7 +105,7 @@ export function composeAtlasPalette(atlas,histories,style,territoryPalette){
  return out;
 }
 export function composeAtlasOwnerMeta(atlas,histories,style){
- const ids=new Map([...style.country.keys()].map((id,i)=>[id,i+1])),t=atlas.territory.length,meta=new Uint8Array(t*4),roles=new Uint8Array(t*4);
+ const ids=new Map([...style.country.keys()].map((id,i)=>[id,i+1])),t=atlas.territory.length,meta=new Uint8Array(t*4),roles=selectionMembership(atlas,histories,style.borderOwnerRoles);
  // The border texture distinguishes adjacent regions of the same administration.
  // Picking and details retain the original object identities.
  const regions=new Map();
@@ -122,8 +123,6 @@ export function composeAtlasOwnerMeta(atlas,histories,style){
   const rootId=own.region??own.root,root=ids.get(rootId);
   if(owner>65535||root>65535)fail('atlas owner encoding overflow');
   meta.set([owner&255,owner>>8,root&255,root>>8],i*4);
-  roles[i*4]=style.borderOwnerRoles?.get(id)??0;
-  roles[i*4+1]=style.borderOwnerRoles?.get(rootId)??0;
  }
  return {meta,roles};
 }
