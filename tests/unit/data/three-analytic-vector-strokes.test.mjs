@@ -107,5 +107,15 @@ test('inactive hydro role is not submitted and warm buffers are retained on zoom
  mixed.prepare(c);assert.equal(mixed.submittedCells,0);
  uniforms.enabledStrokeRoles={value:2};
  mixed.prepare(c);assert.equal(mixed.submittedSegments,2);
+ // Even with identical displayed owners, an exact selected membership
+ // transition must survive suffix culling (including a role-only change).
+ meta.image.data[9]=0;meta.version++;
+ const roleTexture={version:1,image:{data:new Float32Array(12)}};
+ uniforms.ownerRoles={value:roleTexture};
+ mixed.prepare(c);assert.equal(mixed.submittedSegments,1);
+ roleTexture.image.data[4]=1;roleTexture.version++;
+ mixed.prepare(c);assert.equal(mixed.submittedSegments,2);
+ roleTexture.image.data[8]=1;roleTexture.version++;
+ mixed.prepare(c);assert.equal(mixed.submittedSegments,1);
  mixed.dispose();
 });

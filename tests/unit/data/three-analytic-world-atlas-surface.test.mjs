@@ -16,7 +16,7 @@ test('returning to a resident vector plan retains its distinct GPU palette and o
  class V{set(...v){this.v=v}}class Geo{setAttribute(){}dispose(){}}class Mat{constructor(v){Object.assign(this,v)}dispose(){}}class Mesh{constructor(geometry,material){Object.assign(this,{geometry,material})}}class Texture{constructor(data,width,height){this.image={data,width,height};this.disposed=false}dispose(){this.disposed=true}}
  const THREE={Vector2:V,Vector3:V,Vector4:V,BufferGeometry:Geo,BufferAttribute:class{},ShaderMaterial:Mat,Mesh,DataTexture:Texture,RGBAFormat:1,UnsignedByteType:2,FloatType:4,NearestFilter:3,NoColorSpace:'none',SRGBColorSpace:'srgb'};
  const s=createThreeAnalyticWorldAtlasSurface(THREE,{scene:{add(){},remove(){}},maxTextureSize:2048,vectorCacheBytes:512});
- const plan=(color,id)=>({atlas:{rows:new Float32Array(16),territory:[{}],physical:[{land:false,waters:[id]}]},palette:Uint8Array.from([color,0,0,255,0,0,0,0,0,0,0,255,0,0,0,255]),ownerMeta:{meta:Uint8Array.from([color,0,0,0]),roles:new Uint8Array(4)}});
+ const plan=(color,id)=>({atlas:{rows:new Float32Array(16),territory:[{}],physical:[{land:false,waters:[id]}]},palette:Uint8Array.from([color,0,0,255,0,0,0,0,0,0,0,255,0,0,0,255]),ownerMeta:{meta:Uint8Array.from([color,0,0,0]),roles:new Float32Array(4)}});
  const a=plan(1,'A'),b=plan(2,'B'),camera=createGlobeCamera({center:[0,0],zoom:1},{width:10,height:10});
  const c={camera,width:10,height:10,viewportWidth:10,viewportHeight:10,dpr:1,style:{backgroundRGBA:[255,255,255,255],water:new Map([['A',{visible:true}],['B',{visible:false}]])}};
  const refs=()=>['vectorTable','rootTable','atlasPalette','ownerMeta','ownerRoles','physicalMeta'].map(k=>s.mesh.material.uniforms[k].value);
@@ -28,7 +28,7 @@ test('returning to a resident vector plan retains its distinct GPU palette and o
  const hide={...c,style:{...c.style,water:new Map([['A',{visible:false}],['B',{visible:false}]])}};
  s.present({...a,palette:changed},hide);assert.equal(s.stats().physicalMetaBuilds,3);assert.equal(s.stats().physicalUploads,3);assert.equal(s.mesh.material.uniforms.physicalMeta.value.image.data[0],0);
  const m=()=>s.mesh.material.uniforms.ownerMeta.value,r=()=>s.mesh.material.uniforms.ownerRoles.value,oldM=m(),oldR=r();oldM.needsUpdate=false;oldR.needsUpdate=false;
- const differentRoles={meta:a.ownerMeta.meta,roles:Uint8Array.from([2,0,0,0])};
+ const differentRoles={meta:a.ownerMeta.meta,roles:Float32Array.from([2,0,0,0])};
  s.present({...a,palette:changed,ownerMeta:differentRoles},hide);
  assert.strictEqual(m(),oldM);assert.strictEqual(r(),oldR);assert.equal(oldM.needsUpdate,false,'selection role change must not re-upload owner identity');assert.equal(oldR.needsUpdate,true);assert.equal(oldR.image.data[0],2);
  oldM.needsUpdate=false;oldR.needsUpdate=false;
@@ -74,7 +74,7 @@ test('selection moves redraw the mask with borders hidden, but inactive styles a
  const camera=createGlobeCamera({center:[0,0],zoom:1},{width:32,height:32});
  const palette=new Uint8Array(32),meta=Uint8Array.of(0,0,0,0,1,0,0,0,2,0,0,0);
  function show(slot,red,width){
-  const roles=new Uint8Array(12);
+  const roles=new Float32Array(12);
   roles[slot*4]=1;
   const style={backgroundRGBA:[0,0,0,255],water:new Map(),borders:false,
    strokeStyles:{country:{width,alpha:1},'hydro-boundary':{width,alpha:1}},

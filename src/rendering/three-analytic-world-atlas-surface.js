@@ -2,6 +2,7 @@ import {createPagedVectorGpu,createVectorTexture} from './three-analytic-paged-v
 import {VECTOR_WORLD_VERTEX,VECTOR_WORLD_FRAGMENT} from './three-analytic-vector-shader.js';
 import {requestVectorStrokeCells} from './analytic-vector-stroke-client.js';
 import {createVectorStrokeGpuPlan} from './three-analytic-vector-strokes.js';
+import {SELECTION_BOUNDARY_GLSL,activeSelectionRoleMask} from './analytic-selection-boundary.js';
 import {setLruEntry,touchLruEntry,trimLruEntries} from '../runtime/lru-cache.js';
 // Fixed screen triangle, GPU ray-to-globe texture lookup. The texture stores
 // display sample IDs only; exact geographic picking stays in the vector Worker.
@@ -58,15 +59,6 @@ function setColor(out,rgb){
 function sameBytes(a,b){
  return a===b||!!b&&a.length===b.length&&!a.some((x,i)=>x!==b[i]);
 }
-function selectedRoleMask(roles){
- let mask=0;
- for(let i=0;i<roles.length;i+=4){
-  const a=roles[i],b=roles[i+1];
-  if(a>0&&a<7)mask|=1<<a;
-  if(b>0&&b<7)mask|=1<<b;
- }
- return mask;
-}
 // Slots with the same top visible water body share an identity, even
 // when the layers below them differ. This prevents internal lake seams.
 function waterIdentities(physical,active){
@@ -91,9 +83,11 @@ void main(){uvAtlas=vec2((position.x+1.0)*0.5,(1.0-position.y)*0.5);gl_Position=
 export const WORLD_ATLAS_FRAGMENT=`precision highp float;
 uniform sampler2D atlasIds;
 uniform sampler2D atlasPalette;
-uniform sampler2D detailIds,detailLookup,ownerMeta,ownerRoles;
+uniform sampler2D detailIds,detailLookup,ownerMeta;
+uniform highp sampler2D ownerRoles;
 uniform vec2 detailSize,detailTileSize,ownerSize;
 uniform float detailCols, detailResolution,detailEnabled, bordersEnabled,fastMotion;
+uniform int enabledStrokeRoles;
 uniform vec4 normalBorder,internalBorder;
 uniform vec2 borderWidth;
 uniform vec4 selectedBorder[7];
@@ -129,8 +123,9 @@ vec3 paint(vec4 key,vec2 css){
  if(stripe.a>0.5&&country.a>0.5){float u=(css.x-(viewportSize.y-css.y))*0.70710678,d=abs(mod(mod(u,9.0)+9.0,9.0)-4.5),aa=0.5/dpr;color=mix(stripe.rgb,color,smoothstep(1.3-aa,1.3+aa,d));}
  return color;
 }
-vec4 ownerAt(vec4 key,sampler2D table){if(all(equal(key,vec4(1.0))))return vec4(0.0);vec4 code=floor(key*255.0+0.5);float t=code.r+256.0*code.g;return floor(texture2D(table,(vec2(mod(t,ownerSize.x),floor(t/ownerSize.x))+0.5)/ownerSize)*255.0+0.5);}
-vec4 borderPair(vec4 a,vec4 b,float along,out float width){width=0.0;if(all(equal(a,vec4(1.0)))||all(equal(b,vec4(1.0))))return vec4(0.0);vec4 aa=ownerAt(a,ownerMeta),bb=ownerAt(b,ownerMeta);if(all(equal(aa.xy,bb.xy)))return vec4(0.0);vec4 ar=ownerAt(a,ownerRoles),br=ownerAt(b,ownerRoles);bool internal=all(equal(aa.zw,bb.zw))&&any(notEqual(aa.zw,vec2(0.0)));int role=int(max(max(ar.x,br.x),internal?0.0:max(ar.y,br.y)));if(role>0&&role<7&&selectedBorder[role].a>0.0){width=selectedWidth[role];return selectedBorder[role];}if(bordersEnabled<0.5)return vec4(0.0);if(internal){width=borderWidth.y;return mod(along,5.0)<3.0?internalBorder:vec4(0.0);}width=borderWidth.x;return normalBorder;}
+vec4 ownerAt(vec4 key,sampler2D table){if(all(equal(key,vec4(1.0))))return vec4(0.0);vec4 code=floor(key*255.0+0.5);float t=code.r+256.0*code.g;return texture2D(table,(vec2(mod(t,ownerSize.x),floor(t/ownerSize.x))+0.5)/ownerSize);}
+${SELECTION_BOUNDARY_GLSL}
+vec4 borderPair(vec4 a,vec4 b,float along,out float width){width=0.0;if(all(equal(a,vec4(1.0)))||all(equal(b,vec4(1.0))))return vec4(0.0);if(enabledStrokeRoles!=0){int role=selectedBoundaryRole(ownerAt(a,ownerRoles),ownerAt(b,ownerRoles),enabledStrokeRoles);if(role>0){width=selectedWidth[role];return selectedBorder[role];}}vec4 aa=ownerAt(a,ownerMeta),bb=ownerAt(b,ownerMeta);if(all(equal(aa.xy,bb.xy)))return vec4(0.0);bool internal=all(equal(aa.zw,bb.zw))&&any(notEqual(aa.zw,vec2(0.0)));if(bordersEnabled<0.5)return vec4(0.0);if(internal){width=borderWidth.y;return mod(along,5.0)<3.0?internalBorder:vec4(0.0);}width=borderWidth.x;return normalBorder;}
 vec4 strokeAt(vec2 css,vec2 axis,float along,float maxRadius){float width;vec4 ink=borderPair(look(css-axis*maxRadius),look(css+axis*maxRadius),along,width);if(ink.a<=0.0||width<=0.0)return vec4(0.0);float aa=0.5/dpr,outer=width*.5+aa,inner=max(0.0,width*.5-aa),unused;vec4 o=borderPair(look(css-axis*outer),look(css+axis*outer),along,unused);if(o.a<=0.0)return vec4(0.0);vec4 i=borderPair(look(css-axis*inner),look(css+axis*inner),along,unused);ink.a*=i.a>0.0?1.0:0.5;return ink;}
 void main(){vec2 css=uvAtlas*viewportSize,stepSize=0.25*viewportSize/rasterSize;
  fastGeo=false;
@@ -158,11 +153,11 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
  let preflight=null,strokePreflightStarted=0,strokePreflightReady=0,strokePreflightAdopted=0,lastStrokeBuildMs=null,lastStrokePreflightMs=null;
  const strokeResources=new WeakMap();
  let source=null,ids=null,vectorTexture=null,vectorSource=null,vectorUploads=0,vectorHits=0,uploads=0,paletteUploads=0,detailUploads=0,detailHits=0,detailSource=null,detailVisible=false,physicalMetaBuilds=0,ownerUploads=0,physicalUploads=0,rasterPaint={},strokeMask=null,strokeBuilds=0,strokeReady=0,strokeFailures=0,strokeDraws=0,lastStrokePlan=null;let physicalRowsCache=new WeakMap();const key={},strokeMaskKey={},detailCache=new Map(),vectorCache=new Map();
- const texture=(data,w,h,colorSpace)=>{const t=new THREE.DataTexture(data,w,h,THREE.RGBAFormat,THREE.UnsignedByteType);t.flipY=false;t.generateMipmaps=false;t.minFilter=t.magFilter=THREE.NearestFilter;t.colorSpace=colorSpace;t.needsUpdate=true;return t;};
+ const texture=(data,w,h,colorSpace)=>{const t=new THREE.DataTexture(data,w,h,THREE.RGBAFormat,data instanceof Float32Array?THREE.FloatType:THREE.UnsignedByteType);t.flipY=false;t.generateMipmaps=false;t.minFilter=t.magFilter=THREE.NearestFilter;t.colorSpace=colorSpace;t.needsUpdate=true;return t;};
  function updatePaletteTexture(prior,data,colorSpace){
   const count=data.length/4,w=Math.min(maxTextureSize,count),h=Math.ceil(count/w);
   if(!Number.isInteger(count)||!w||h>maxTextureSize)throw Error('GPU atlas palette texture limit');
-  if(prior?.image.width===w&&prior.image.height===h){
+  if(prior?.image.width===w&&prior.image.height===h&&prior.image.data.constructor===data.constructor){
    const bytes=prior.image.data;
    bytes.set(data);
    if(bytes.length>data.length)bytes.fill(0,data.length);
@@ -170,7 +165,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
    return prior;
   }
   prior?.dispose();
-  const bytes=new Uint8Array(w*h*4);
+  const bytes=new data.constructor(w*h*4);
   bytes.set(data);
   return texture(bytes,w,h,colorSpace);
  }
@@ -332,7 +327,7 @@ export function createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTe
    }
    if(!sameBytes(meta.roles,previous?.roles)){
     p.rolesTex=updatePaletteTexture(p.rolesTex,meta.roles,THREE.NoColorSpace);
-    p.activeSelectedMask=selectedRoleMask(meta.roles);
+    p.activeSelectedMask=activeSelectionRoleMask(meta.roles);
     changed=true;
    }
    // The immutable source and the mutable textures have separate lifetimes.

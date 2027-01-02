@@ -2016,7 +2016,7 @@ test.describe('Analytic fixture software WebGL2',()=>{
     // A submitted draw can still be entirely back-face culled. Measure
     // actual coverage across both stroke directions and a return trip.
     const palette=new Uint8Array(8*(atlas.territory.length+atlas.physical.length));
-    const ownerMeta={meta:Uint8Array.of(0,0,0,0,1,0,1,0),roles:new Uint8Array(8)};
+    const ownerMeta={meta:Uint8Array.of(0,0,0,0,1,0,1,0),roles:new Float32Array(8)};
     const line={rgba:[255,255,255,255],width:1,alpha:1};
     const outline={...style,borders:true,strokeStyles:{country:line,'hydro-boundary':line}};
     const coverage=[];
@@ -2057,6 +2057,54 @@ test.describe('Analytic fixture software WebGL2',()=>{
     return hit.lake.waters.length?[0,0,255]:visible&&hit.territory.face?[255,0,0]:hit.land.land?[0,255,0]:[0,0,0];
    }));
    expect(actual).toEqual({pixels:[...expected,...expected],uploads:1,coverage:Array(6).fill(true),draws:[0,1,2,3,4,5],hits:1});
+  }finally{await site.close();}
+ });
+ test('Selection outline uses exact face membership in the actual WebGL2 mask',async({page})=>{
+  const {startAnalyticBrowserFixture}=await import('./analytic-browser-fixture.mjs');
+  const {bindFaceWorld}=await import('../../src/rendering/signed-face-world.js');
+  const {crossingIndex}=await import('../../scripts/lib/face-crossings.mjs');
+  const arc=(left,right,points)=>({left,right,points,crossings:crossingIndex(points)});
+  const arcs=[arc(1,0,[[1,1],[0,1],[0,-1],[1,-1]]),arc(2,0,[[2,1],[1,1]]),arc(2,0,[[1,-1],[2,-1]]),arc(3,0,[[2,-1],[3,-1],[3,1],[2,1]]),arc(1,2,[[1,-1],[1,1]]),arc(2,3,[[2,-1],[2,1]])];
+  const world=bindFaceWorld([arcs,[],[],[]],{});
+  const site=await startAnalyticBrowserFixture();
+  try{
+   await page.route('**/fixture/scenario.js',route=>route.fulfill({contentType:'text/javascript',body:''}));
+   await page.goto(site.url);
+   const actual=await page.evaluate(async atlas=>{
+    const THREE=await import('/vendor/three/three.module.js');
+    const {createThreeAnalyticWorldAtlasSurface}=await import('/assets/js/rendering/three-analytic-world-atlas-surface.js');
+    const {buildVectorStrokeGpuCells}=await import('/assets/js/rendering/analytic-vector-stroke-rows.js');
+    const {composeAtlasOwnerMeta,composeAtlasPalette}=await import('/assets/js/rendering/analytic-viewer-frame-adapter.js');
+    const {createGlobeCamera}=await import('/assets/js/rendering/globe-camera.js');
+    atlas.rows=Float32Array.from(atlas.rows);atlas.rows.strokes=buildVectorStrokeGpuCells(atlas);
+    const renderer=new THREE.WebGLRenderer(),scene=new THREE.Scene(),camera=new THREE.Camera(),gl=renderer.getContext();
+    renderer.setSize(33,33);
+    const surface=createThreeAnalyticWorldAtlasSurface(THREE,{scene,renderer,maxTextureSize:renderer.capabilities.maxTextureSize});
+    const black=[0,0,0,255],magenta=[255,0,255,255],line={rgba:magenta,width:3,alpha:1};
+    const country=new Map(['P','C'].map(id=>[id,{visible:true,rgba:black}]));
+    const histories=new Map([[1,['P']],[2,['P','C']],[3,['C']]]);
+    const base={country,water:new Map(),backgroundRGBA:black,landRGBA:black,oceanRGBA:black,borders:false,strokeRoleStyles:[null,null,null,null,line]};
+    const results=[];
+    for(const id of ['P','C']){
+     const style={...base,borderOwnerRoles:new Map([[id,4]])};
+     const ownerMeta=composeAtlasOwnerMeta(atlas,histories,style),palette=composeAtlasPalette(atlas,histories,style);
+     const coverage=[];
+     for(const lon of [0,1,2,3]){
+      const view=createGlobeCamera({center:[lon,0],zoom:10},{width:33,height:33});
+      const c={camera:view,width:33,height:33,viewportWidth:33,viewportHeight:33,dpr:1,style};
+      surface.present({atlas,palette,ownerMeta},c);
+      if(!surface.renderStrokes(renderer,c,camera))throw Error('selection stroke plan unavailable');
+      renderer.render(scene,camera);
+      const patch=new Uint8Array(3*3*4);gl.readPixels(15,15,3,3,gl.RGBA,gl.UNSIGNED_BYTE,patch);
+      coverage.push(patch.some((v,i)=>i%4===0&&v>150&&patch[i+1]<50&&patch[i+2]>150));
+     }
+     results.push(coverage);
+    }
+    const error=gl.getError();surface.dispose();renderer.dispose();return {results,error};
+   },{...world,rows:Array.from(world.rows)});
+   // P's direct-to-child seam at x=1 is not P's outline. At x=2 both
+   // visible owners are C but P's own source ends, so it must be outlined.
+   expect(actual).toEqual({results:[[true,false,true,false],[false,true,false,true]],error:0});
   }finally{await site.close();}
  });
  test('Analytic Viewer signed source browser contract',async({page},testInfo)=>{
